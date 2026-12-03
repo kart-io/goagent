@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -461,6 +463,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				return nil, e
 			}
 		}
+		// 与 durable 日志的 InputHash 同值，事件可直接关联到日志条目。
+		sum := sha256.Sum256(intent)
+		observe.SetIntentID(ctx, hex.EncodeToString(sum[:]))
 		policy := durable.OperationPolicy{MaxAttempts: d.config.MaxAttempts, RetryFailed: true, RetryInterrupted: true}
 		if entry.policy != nil {
 			policy = *entry.policy

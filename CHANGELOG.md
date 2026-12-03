@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Compaction` 不再压缩目标锚点：用 `contextpolicy.AnchorMessage(state.GoalAnchor)` 生成的消息原样保留，不计入 `KeepTokens`，也不交给摘要模型。
 - 无摘要模型（或摘要失败）时的省略说明保留工具错误签名：工具名、参数键、错误码与错误信息前 200 字，相同错误合并计数，最多列 20 种。
 
+### 新增：工具事件携带 `IntentID`，重试与回放可归并为同一次调用
+
+- `observe.Event` 新增 `IntentID`；`observe.SetIntentID(ctx, id)` 在生命周期开始后补记意图，写进结束事件。
+- `tools.Dispatcher` 在审批改写参数后、进入 durable 前，把意图的 SHA-256 十六进制写入工具事件，与 durable 日志的 `InputHash` 同值。
+- 同一 `CallID` 的每次执行（失败重试或完成后回放）`IntentID` 相同、`SpanID` 不同；只有从日志交付的那次 `Replayed` 为真。
+
 ## [0.67.1] - 2026-11-27
 
 ### 修复

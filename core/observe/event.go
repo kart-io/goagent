@@ -28,6 +28,7 @@ type Event struct {
 	RunID, OperationKey, VisitID, EventID, Type string
 	TraceID, SpanID, ParentSpanID               string
 	Path, ErrorKind                             string
+	IntentID                                    string
 	At                                          time.Time
 	Duration                                    time.Duration
 	Replayed                                    bool
@@ -168,9 +169,25 @@ func disabledEnd(error, bool) {}
 // MarkCached marks the most recently started lifecycle that ctx belongs to, so
 // its end event carries Cached. It does nothing when observation is disabled.
 func MarkCached(ctx context.Context) {
-	if cached, ok := ctx.Value(cachedKey{}).(*atomic.Bool); ok {
-		cached.Store(true)
+	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
+		m.cached.Store(true)
 	}
+}
+
+// SetIntentID records the intent of the most recently started lifecycle that
+// ctx belongs to, so its end event carries IntentID. Callers set it once the
+// intent is final, e.g. after approval may have rewritten tool arguments. It
+// does nothing when observation is disabled.
+func SetIntentID(ctx context.Context, id string) {
+	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
+		m.intent.Store(&id)
+	}
+}
+
+// marks 承载生命周期开始后才确定、要写进结束事件的标注。
+type marks struct {
+	cached atomic.Bool
+	intent atomic.Pointer[string]
 }
 
 // Start propagates the actual OTel child context; end must be called exactly once.
@@ -196,8 +213,8 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
 		e.Path = prefix + "/" + e.Path
 	}
-	cached := new(atomic.Bool)
-	ctx = context.WithValue(context.WithValue(ctx, pathKey{}, e.Path), cachedKey{}, cached)
+	m := new(marks)
+	ctx = context.WithValue(context.WithValue(ctx, pathKey{}, e.Path), cachedKey{}, m)
 	if e.OperationKey == "" {
 		e.OperationKey = durable.ExecutionKey(ctx)
 	}
@@ -225,7 +242,10 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 			e.At = time.Now()
 			e.ErrorKind = ErrorKind(err)
 			e.Replayed = replayed
-			e.Cached = cached.Load()
+			e.Cached = m.cached.Load()
+			if id := m.intent.Load(); id != nil {
+				e.IntentID = *id
+			}
 			e.Type = kind + "_end"
 			if replayed {
 				e.Type = kind + "_replayed"
