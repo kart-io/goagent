@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -11,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -65,7 +68,9 @@ type CompactionConfig struct {
 // Compaction compacts overly long conversations. The Builder installs it via
 // WithCompaction as a PreStep with an identity, and when a request fails
 // because it exceeds the context, forces one compaction and retries. The
-// rewritten conversation is recorded by the session log as history/rewrite: the
+// Goal anchor messages (AnchorMessage) never enter the compacted span: they
+// are kept verbatim regardless of KeepTokens and are not sent to the summary
+// model. The rewritten conversation is recorded by the session log as history/rewrite: the
 // originals stay in the log and can be retrieved via RecallTool, Rewind undoes
 // the summary, and durable replay does not request the summary model again.
 type Compaction struct {
@@ -77,6 +82,15 @@ type Compaction struct {
 const (
 	SummaryPrefix  = "[此前对话的摘要]\n"
 	annotationMark = "\n\n[附注]\n"
+	// AnchorPrefix starts a goal anchor message.
+	AnchorPrefix = "[任务目标锚点]\n"
+)
+
+const (
+	// maxErrorSignatures 限制省略说明列出的不同工具错误条数，保留最近的。
+	maxErrorSignatures = 20
+	// maxErrorMessageRunes 是每条错误信息保留的字数，足以容纳路径、行号与数值。
+	maxErrorMessageRunes = 200
 )
 
 const compactionPrompt = "你负责压缩 Agent 的对话历史。把用户给出的对话整理成摘要，供 Agent 接着完成任务：" +
@@ -184,7 +198,14 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	if cut <= head {
 		return messages, false, nil
 	}
-	span := messages[head:cut]
+	var anchors, span []llm.Message
+	for _, m := range messages[head:cut] {
+		if IsAnchor(m) {
+			anchors = append(anchors, m)
+		} else {
+			span = append(span, m)
+		}
+	}
 	kept := c.config.Keep(span, c.config.KeepTokens/2)
 	summaries := 0
 	for _, m := range span {
@@ -209,6 +230,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	}
 	out := append([]llm.Message{}, messages[:head]...)
 	out = append(out, llm.UserMessage(SummaryPrefix+summary))
+	out = append(out, anchors...)
 	out = append(out, kept...)
 	return append(out, messages[cut:]...), true, nil
 }
@@ -262,18 +284,29 @@ func (c *Compaction) estimate(messages []llm.Message) int {
 }
 
 // omitted 说明省略了什么，模型据此知道需要时用 recall_history 取回；区间里的旧摘要原样接在后面，不因省略丢失。
+// 工具错误单独列出错误码、参数键与错误信息：没有摘要模型时，这是避免重蹈覆辙的唯一线索。
 func omitted(span []llm.Message, cause error) string {
 	var names, earlier []string
 	counts := map[string]int{}
+	calls := map[string]llm.ToolCall{}
+	var failures []string
+	failed := map[string]int{}
 	for _, m := range span {
 		if IsSummary(m) {
 			earlier = append(earlier, SummaryBody(m.Content))
 		}
 		for _, tc := range m.ToolCalls {
+			calls[tc.ID] = tc
 			if counts[tc.Function.Name] == 0 {
 				names = append(names, tc.Function.Name)
 			}
 			counts[tc.Function.Name]++
+		}
+		if sig, ok := errorSignature(m, calls); ok {
+			if failed[sig] == 0 {
+				failures = append(failures, sig)
+			}
+			failed[sig]++
 		}
 	}
 	text := fmt.Sprintf("较早的 %d 条消息已省略。", len(span))
@@ -287,11 +320,80 @@ func omitted(span []llm.Message, cause error) string {
 		}
 		text += "其中调用过的工具：" + strings.Join(parts, "、") + "。"
 	}
+	if len(failures) > 0 {
+		text += "其中的工具错误："
+		if n := len(failures) - maxErrorSignatures; n > 0 {
+			text += fmt.Sprintf("（另有更早的 %d 种未列出）", n)
+			failures = failures[n:]
+		}
+		for _, sig := range failures {
+			text += "\n- " + sig
+			if failed[sig] > 1 {
+				text += fmt.Sprintf("（%d 次）", failed[sig])
+			}
+		}
+		text += "\n"
+	}
 	text += "需要其中的信息时请重新查看或用 recall_history 取回原文。"
 	for _, e := range earlier {
 		text += "\n\n更早的摘要：\n" + e
 	}
 	return text
+}
+
+// errorSignature 把形如 {"error":...,"message":...} 的工具结果写成一行：工具名、参数键、错误码与截断的错误信息。
+func errorSignature(m llm.Message, calls map[string]llm.ToolCall) (string, bool) {
+	if m.Role != "tool" {
+		return "", false
+	}
+	var result map[string]any
+	if json.Unmarshal([]byte(m.Content), &result) != nil {
+		return "", false
+	}
+	code, ok := result["error"].(string)
+	if !ok || code == "" {
+		return "", false
+	}
+	sig := "未知工具"
+	if call, ok := calls[m.ToolCallID]; ok {
+		sig = call.Function.Name
+		var args map[string]any
+		if json.Unmarshal([]byte(call.Function.Arguments), &args) == nil && len(args) > 0 {
+			sig += "（参数键 " + strings.Join(slices.Sorted(maps.Keys(args)), "、") + "）"
+		}
+	}
+	sig += " error=" + code
+	if message, ok := result["message"].(string); ok && message != "" {
+		sig += "：" + truncateRunes(message, maxErrorMessageRunes)
+	}
+	return sig, true
+}
+
+// AnchorMessage renders a goal anchor as a user message that Compaction always
+// keeps verbatim. It returns an error when the anchor is invalid.
+func AnchorMessage(a state.GoalAnchor) (llm.Message, error) {
+	if err := a.Validate(); err != nil {
+		return llm.Message{}, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s目标（%s）：%s", AnchorPrefix, a.GoalID, a.Objective)
+	for _, part := range []struct {
+		title string
+		items []string
+	}{{"不做", a.NonGoals}, {"硬约束", a.HardConstraints}, {"验收标准", a.AcceptanceCriteria}} {
+		if len(part.items) > 0 {
+			b.WriteString("\n" + part.title + "：")
+			for _, item := range part.items {
+				b.WriteString("\n- " + item)
+			}
+		}
+	}
+	return llm.UserMessage(b.String()), nil
+}
+
+// IsAnchor reports whether m is a goal anchor message built by AnchorMessage.
+func IsAnchor(m llm.Message) bool {
+	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, AnchorPrefix)
 }
 
 // IsSummary reports whether m is a summary message produced by compaction.

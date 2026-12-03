@@ -44,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `examples/advanced/tool-selector` 随之删除；`examples/advanced/observability` 不再挂载中间件。
 
+### 修复：上下文策略在长任务中丢失关键信息
+
+- `contextpolicy.OffloadConfig` 新增 `MaxFinalRestoreTokens`：final 轮此前把全部卸载结果原样还原，长任务累计内容会超出模型上下文。设置后按最近优先还原，超出预算的结果保留首尾、中间标注省略字数。0（默认）保持原行为，身份不变；设置后身份随之变化，旧 durable 运行须用原配置恢复。
+- `Compaction` 不再压缩目标锚点：用 `contextpolicy.AnchorMessage(state.GoalAnchor)` 生成的消息原样保留，不计入 `KeepTokens`，也不交给摘要模型。
+- 无摘要模型（或摘要失败）时的省略说明保留工具错误签名：工具名、参数键、错误码与错误信息前 200 字，相同错误合并计数，最多列 20 种。
+
 ## [0.67.1] - 2026-11-27
 
 ### 修复

@@ -2,6 +2,7 @@ package contextpolicy
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -24,16 +25,22 @@ import (
 // MaxToolResultRunes is the offload threshold and must be positive. ReadPageRunes
 // caps one page returned by the read tool; 0 returns the rest of the result in
 // one page (it previously meant 1024).
+// MaxFinalRestoreTokens caps the estimated tokens (one third of the UTF-8 byte
+// count, as in EstimateTokens) of results restored on the final request, when
+// references can no longer be read: the most recent results are restored
+// whole, and the rest are inlined with their middle omitted. 0 means
+// unlimited; the budget must leave room for one omission marker per result.
 // Namespace identifies host storage configuration; changing backends requires a new namespace/version.
 type OffloadConfig struct {
-	ID                   string      `json:"id"`
-	Version              string      `json:"version"`
-	Namespace            string      `json:"namespace"`
-	MaxToolResultRunes   int         `json:"max_tool_result_runes"`
-	KeepRecentToolRounds int         `json:"keep_recent_tool_rounds"`
-	ReadPageRunes        int         `json:"read_page_runes"`
-	ExcludeTools         []string    `json:"exclude_tools"`
-	Store                ResultStore `json:"-"`
+	ID                    string      `json:"id"`
+	Version               string      `json:"version"`
+	Namespace             string      `json:"namespace"`
+	MaxToolResultRunes    int         `json:"max_tool_result_runes"`
+	KeepRecentToolRounds  int         `json:"keep_recent_tool_rounds"`
+	ReadPageRunes         int         `json:"read_page_runes"`
+	MaxFinalRestoreTokens int         `json:"max_final_restore_tokens,omitzero"`
+	ExcludeTools          []string    `json:"exclude_tools"`
+	Store                 ResultStore `json:"-"`
 }
 
 // Offload writes oversized tool results to the ResultStore and replaces them in
@@ -79,7 +86,7 @@ type reference struct {
 
 // NewOffload validates immutable configuration.
 func NewOffload(cfg OffloadConfig) (*Offload, error) {
-	if cfg.MaxToolResultRunes < 1 || cfg.KeepRecentToolRounds < 0 || cfg.ReadPageRunes < 0 || cfg.Store == nil {
+	if cfg.MaxToolResultRunes < 1 || cfg.KeepRecentToolRounds < 0 || cfg.ReadPageRunes < 0 || cfg.MaxFinalRestoreTokens < 0 || cfg.Store == nil {
 		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "offload requires store and positive limits").WithComponent("builder/contextpolicy").WithOperation("new_offload")
 	}
 	if cfg.ID == "" {
@@ -100,7 +107,8 @@ func NewOffload(cfg OffloadConfig) (*Offload, error) {
 		ID, Version, Namespace string
 		Max, Keep, Page        int
 		Exclude                []string
-	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools})
+		Restore                int `json:",omitzero"`
+	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools, cfg.MaxFinalRestoreTokens})
 	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}}
 	if !persistent {
 		p.nonce = uuid.NewString()
@@ -174,7 +182,7 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // Reduce returns the rewritten conversation: oversized tool results are written
 // to the store and replaced with references; when final is true (the last
 // request, after which the model can no longer read), references are restored
-// to the originals. The result depends only on the conversation and
+// to the originals within MaxFinalRestoreTokens. The result depends only on the conversation and
 // configuration, so repeated calls with the same conversation yield
 // byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
@@ -193,14 +201,8 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	out := slices.Clone(messages)
 	table := p.track(run, out)
 	if final {
-		for i, m := range out {
-			if _, ref, ok := parse(run, m.Content); ok && m.Role == "tool" {
-				data, err := p.config.Store.Get(ctx, ref)
-				if err != nil {
-					return nil, err
-				}
-				out[i].Content = string(data)
-			}
+		if err := p.restore(ctx, run, out); err != nil {
+			return nil, err
 		}
 		return out, nil
 	}
@@ -243,6 +245,55 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		p.offloaded++
 	}
 	return out, nil
+}
+
+// restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；
+// 从最近一条往前分配，放不下的结果平分剩余预算，结果只取决于对话与配置。
+func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
+	var refs []int
+	for i, m := range out {
+		if _, _, ok := parse(run, m.Content); ok && m.Role == "tool" {
+			refs = append(refs, i)
+		}
+	}
+	limit, left := p.config.MaxFinalRestoreTokens, p.config.MaxFinalRestoreTokens
+	for k := len(refs) - 1; k >= 0; k-- {
+		i := refs[k]
+		_, ref, _ := parse(run, out[i].Content)
+		data, err := p.config.Store.Get(ctx, ref)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		if limit > 0 {
+			if len(text)/3 > left {
+				text = clipMiddle(text, left/(k+1)*3)
+			}
+			left = max(left-len(text)/3, 0)
+		}
+		out[i].Content = text
+	}
+	return nil
+}
+
+func omission(n int) string { return fmt.Sprintf("\n…（已省略 %d 字）…\n", n) }
+
+// clipMiddle 保留 s 的首尾，中间换成省略标记，结果不超过 limit 字节；放不下首尾时只留标记。
+func clipMiddle(s string, limit int) string {
+	r := []rune(s)
+	// 按省略全部字数的标记预留空间，实际省略数更少、标记不会更长。
+	room := max(limit-len(omission(len(r))), 0)
+	head, used := 0, 0
+	for head < len(r) && used+utf8.RuneLen(r[head]) <= room/2 {
+		used += utf8.RuneLen(r[head])
+		head++
+	}
+	tail := len(r)
+	for tail > head && used+utf8.RuneLen(r[tail-1]) <= room {
+		used += utf8.RuneLen(r[tail-1])
+		tail--
+	}
+	return string(r[:head]) + omission(tail-head) + string(r[tail:])
 }
 
 // Name returns constants.ToolReadContextResult.
