@@ -31,6 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools.NewRunnableTool` 的工具不再声明 `DurableCalls`（此前把 `Resumable` 误报为可持久调用）；需要持久调用须经 `Dispatcher.Tools()`。
 - `DurablePolicyProvider`、`DurableCallPolicyProvider`、`ValidatableTool`、`ReconcilableTool` 属于行为接口，保留不变。
 
+### 破坏性变更：删除顶层 `middleware` 包
+
+顶层 `github.com/kart-io/goagent/middleware`（experimental）的状态式实现通过 `Process(ctx, core.State)` 读写 `state["tools"]`，`builder` 从不读取这些键，与运行路径脱节。整包删除，不保留兼容层。
+
+| 删除项 | 迁移 |
+|---|---|
+| `ObservabilityMiddleware` | Agent 运行事件用 `core/observe`（`observe.WithObserver`）；指标与追踪直接用 `observability.AgentMetrics`、`observability.AgentTracer` |
+| `LLMToolSelectorMiddleware` | 无直接替代；按步筛选工具将由 `builder` 的 `ToolFilterHook` 提供 |
+| `DynamicPromptMiddleware` | `core/middleware.NewDynamicPromptMiddleware`，经 `builder.WithMiddleware` 挂载 |
+| `ContextEnrichmentMiddleware`、`AdaptiveMiddleware`、`LLMToolEmulatorMiddleware` | 无替代；需要时在宿主侧实现 `core/middleware.Middleware` |
+
+`examples/advanced/tool-selector` 随之删除；`examples/advanced/observability` 不再挂载中间件。
+
 ## [0.67.1] - 2026-11-27
 
 ### 修复

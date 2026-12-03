@@ -9,4 +9,3 @@ Multi-feature examples. Run from the repository root with `go run ./examples/adv
 | `multi-agent-modular` | The three agents and a coordinator split into the `agents` package; same provider fallback |
 | `multi-agent-demo` | Printed walkthrough of the multi-agent flow, no LLM |
 | `observability` | `observability` telemetry provider, tracer and metrics around an agent, with a mock LLM |
-| `tool-selector` | `middleware` tool selector: always-include, max limit, caching, token comparison |

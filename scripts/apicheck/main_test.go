@@ -16,8 +16,8 @@ func TestImportRulesUseCurrentModuleAndLayeredExceptions(t *testing.T) {
 		bad       bool
 	}{
 		{"core/sub/x.go", "tools/compute", true},
-		{"builder/new.go", "middleware", true},
-		{"parsers/x.go", "middleware", true},
+		{"core/x.go", "parsers", true},
+		{"parsers/x.go", "builder", true},
 		{"tools/x.go", "core", false},
 		{"tools/x.go", "tools/middleware", true},
 		{"tools/x_test.go", "tools/middleware", false},
@@ -197,7 +197,7 @@ func TestScanEnforcesErrorConstructionOutsideIndependentTools(t *testing.T) {
 }
 
 func TestExecutionFacadeCannotBeImportedByLowerLayers(t *testing.T) {
-	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "parsers/x.go", "middleware/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "parsers/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"execution"), file)
 	}
 	for _, file := range []string{"execution/scope.go", "examples/host/main.go", "evaluation/executionbench/probe.go", "cmd/host/main.go"} {
@@ -215,7 +215,7 @@ func TestPluginIsTopLevel(t *testing.T) {
 }
 
 func TestMultiagentIsAboveMechanismLayers(t *testing.T) {
-	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "parsers/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "middleware/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "parsers/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"multiagent"), file)
 	}
 	for _, file := range []string{"examples/multi-agent-patterns/main.go", "execution/scope.go", "plugin/install.go", "evaluation/bench/x.go", "testing/mocks/x.go"} {

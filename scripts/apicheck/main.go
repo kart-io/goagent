@@ -30,7 +30,7 @@ var layers = [][]string{
 	{"llm", "store", "revision", "harness", "core/durable", "core/middleware", "core/session", "core/budget", "core/observe"},
 	{"core"},
 	{"tools", "workflow", "memory", "observability"},
-	{"builder", "a2a", "mcp", "middleware", "devtools"},
+	{"builder", "a2a", "mcp", "devtools"},
 	{"execution", "multiagent", "plugin", "evaluation"},
 	{"management", "testing", "scripts", "cmd", "examples"},
 }
@@ -89,21 +89,21 @@ func forbidden(file, path string) bool {
 	// execution 是宿主装配薄层，基础和执行机制不得反向依赖它。
 	if dest == "execution" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "devtools", "harness", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness", "multiagent":
 			return true
 		}
 	}
 	// multiagent 组合 workflow、builder 与 tools 的预置模式，基础与执行机制不得反向依赖它。
 	if dest == "multiagent" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "devtools", "harness":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness":
 			return true
 		}
 	}
 	// plugin 在 builder 之上组合能力，执行机制不得反向依赖它。
 	if dest == "plugin" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "multiagent":
 			return true
 		}
 	}
@@ -128,9 +128,7 @@ func forbidden(file, path string) bool {
 		// interfaces 根包只依赖 constants，cache 的契约以别名指向它不会成环。
 		return dest != "cache" && dest != "codec" && dep != "constants" && dep != "errors" && dep != "interfaces"
 	case "core":
-		return dest == "tools" || dest == "middleware" || dest == "parsers" || dest == "builder" || dest == "skills" || dest == "revision"
-	case "builder", "parsers":
-		return dest == "middleware"
+		return dest == "tools" || dest == "parsers" || dest == "builder" || dest == "skills" || dest == "revision"
 	}
 	return false
 }

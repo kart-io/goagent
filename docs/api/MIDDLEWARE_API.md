@@ -83,8 +83,6 @@ func (c *MiddlewareChain) Size() int
 
 整轮响应缓存中间件已删除。缓存模型答案用 `builder.WithModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。
 
-根包 `github.com/kart-io/goagent/middleware` 另有 `ObservabilityMiddleware`（实现上面的 `Middleware` 接口，基于 `observability.TelemetryProvider`），以及 `AdaptiveMiddleware`、`ContextEnrichmentMiddleware`、`DynamicPromptMiddleware`、`LLMToolSelectorMiddleware`、`LLMToolEmulatorMiddleware`。后五者提供 `Process(ctx, core.State) (core.State, error)`，不实现 `Middleware` 接口，不能传给 `WithMiddleware`。
-
 ### 自定义中间件示例
 
 ```go
