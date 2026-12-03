@@ -182,7 +182,7 @@ func (a *ConfigurableAgent[S]) buildSystemPromptContent() string {
 	return sb.String()
 }
 
-// invokeToolCall 为未声明 ObservedCallTool 的工具发出 tool 生命周期事件；Dispatcher 派发的工具自己发出，不重复。
+// invokeToolCall 为未声明 ToolMetadata.EmitsEvents 的工具发出 tool 生命周期事件；Dispatcher 派发的工具自己发出，不重复。
 func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall) (out *interfaces.ToolOutput, err error) {
 	if a.emitsToolEvents(call.Name) {
 		return a.callTool(ctx, call)
@@ -204,8 +204,7 @@ func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall
 func (a *ConfigurableAgent[S]) emitsToolEvents(name string) bool {
 	for _, tool := range a.tools {
 		if tool.Name() == name {
-			o, ok := tool.(interfaces.ObservedCallTool)
-			return ok && o.EmitsToolEvents()
+			return interfaces.DescribeTool(tool).EmitsEvents
 		}
 	}
 	return false

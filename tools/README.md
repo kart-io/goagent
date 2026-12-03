@@ -119,7 +119,7 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 - `Tools()` returns wrapped tools for use with `WithTools`; `AsRunnable()` returns `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`; a single `Invoke` does not retry.
 - `DispatchConfig` also has `MaxAttempts` (the cap on recovery attempts for the same CallID in the durable journal, default 3), `MaxAdmissionConcurrency`, `MaxQueued` (returns `errors.ErrDispatcherBusy` when exceeded), `Authorize` (host authorization; rejection aborts), and `OnResult` (synchronous callback after each result, also triggered on replay).
 - `Pipeline` runs in order `Pre` (`PreHook` decides `PreAllow`, `PreDeny`, `PreAsk`, `PreStop`, or `PreSubstitute`) → `Approver` approval → `Guards` → `Around` (counts toward the timeout) → the tool → `Post` (replace the result or append context). The admission stage (Pre, approval, Guard) is outside the operation journal and does not count toward `Timeout`. Session-level approvals distinguish sessions with `tools.WithSessionID(ctx, id)`, and `Grants`/`RevokeGrants`/`PruneGrants` manage granted approvals.
-- Tools can implement optional interfaces such as `DispatchTimeoutProvider` (custom timeout), `DurablePolicyProvider` (operation policy in durable runs), and `DurableIntentVersioner`.
+- Tools declare capabilities such as `Timeout`, `IntentVersion`, `ConcurrentSafe` and `Interruptible` in `interfaces.ToolMetadata` (via `BaseTool.WithMetadata` or `Descriptor()`), and can implement behavioral interfaces such as `DurablePolicyProvider` (operation policy in durable runs).
 
 For the error and recovery semantics of the extension points see the [Extension Contract](../docs/guides/EXTENSION_CONTRACT.md).
 

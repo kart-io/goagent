@@ -36,7 +36,7 @@
 
 | 方法 | 说明 |
 |---|---|
-| `WithParallelToolCalls(n int)` | 同一轮工具调用并发上限；默认 0 按顺序。只有每个工具都实现 `interfaces.ConcurrentCallTool`（如 `Dispatcher` 的工具）时才并发 |
+| `WithParallelToolCalls(n int)` | 同一轮工具调用并发上限；默认 0 按顺序。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher` 的工具）时才并发 |
 | `WithReturnDirectTools(names ...string)` | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
 | `WithEmptyAnswerRetries(n int)` | 模型返回空回答时重问次数；默认 0，每次重问占用一次迭代额度 |
 | `WithOffload(*contextpolicy.Offload)` | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |

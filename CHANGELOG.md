@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：工具能力声明统一为 `ToolMetadata`
+
+工具的声明类能力此前分散在七个可选接口里，包装器漏转发任何一个都会让能力静默丢失（如 `WrappedTool` 只转发并发声明）。现在统一由 `interfaces.ToolMetadata` 描述、经 `interfaces.DescribedTool.Descriptor()` 声明，框架只通过 `interfaces.DescribeTool(tool)` 读取；未实现 `DescribedTool` 的工具元数据为零值。旧接口直接删除，不保留兼容层。
+
+| 删除项 | 迁移 |
+|---|---|
+| `interfaces.ConcurrentCallTool`（`SupportsConcurrentCalls`） | `Descriptor()` 返回 `ConcurrentSafe: true` |
+| `interfaces.ObservedCallTool`（`EmitsToolEvents`） | `EmitsEvents: true` |
+| `interfaces.DurableCallTool`（`SupportsDurableCalls`） | `DurableCalls: true` |
+| `interfaces.ArgumentErrorTool`（`ReturnsArgumentErrors`） | `ReturnArgErrors: true` |
+| `tools.InterruptibleTool`（`InterruptibleVersion`） | `Interruptible: true` 且 `IntentVersion: "v1"`；缺版本时 Dispatcher 构造失败 |
+| `tools.DurableIntentVersioner`（`DurableIntentVersion`） | `IntentVersion` |
+| `tools.DispatchTimeoutProvider`（`DispatchTimeout`） | `Timeout`；负值在构造 Dispatcher 时报错 |
+| `tools.(*FunctionToolBuilder).WithInterruptible(v)`、`(*FunctionTool).InterruptibleVersion` | `WithMetadata(interfaces.ToolMetadata{Interruptible: true, IntentVersion: v})` |
+| `middleware.(*WrappedTool).SupportsConcurrentCalls`、`contextpolicy` 工具上的同名方法与 `(*Offload).DurableIntentVersion` | 由各自的 `Descriptor()` 给出 |
+
+其他迁移要点：
+
+- 基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明，无需自己实现 `Descriptor`。
+- 自定义包装器必须转发内层 `interfaces.DescribeTool(inner)`；只想追加能力时先取内层元数据再改字段，不要整体覆盖，否则会丢掉 `Interruptible`、`IntentVersion` 等声明。`middleware.Wrap` 已原样转发。
+- `ToolMetadata.Version` 只用于观测与认证，不进入持久意图；改变回放语义用 `IntentVersion`。
+- `tools.NewRunnableTool` 的工具不再声明 `DurableCalls`（此前把 `Resumable` 误报为可持久调用）；需要持久调用须经 `Dispatcher.Tools()`。
+- `DurablePolicyProvider`、`DurableCallPolicyProvider`、`ValidatableTool`、`ReconcilableTool` 属于行为接口，保留不变。
+
 ## [0.67.1] - 2026-11-27
 
 ### 修复

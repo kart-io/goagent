@@ -253,8 +253,8 @@ func (b *AgentBuilder[S]) WithEmptyAnswerRetries(n int) *AgentBuilder[S] {
 // keeps tool calls sequential, which is the behaviour with no extra feature.
 //
 // [Advanced] It applies only to the native tool stream. With n>=2, when a round
-// has multiple calls and every called tool implements
-// interfaces.ConcurrentCallTool and returns true (Dispatcher.Tools forwards the
+// has multiple calls and every called tool declares
+// interfaces.ToolMetadata.ConcurrentSafe (Dispatcher.Tools forwards the
 // registered tool's declaration and is false when it has none), up to n calls run
 // concurrently; the actual peak is also bounded by the tool's own throttling
 // (Dispatcher.MaxConcurrency). Pass math.MaxInt for no extra limit. n<2 runs

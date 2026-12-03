@@ -47,7 +47,7 @@ if errors.As(err, &pending) {
 | `WithToolErrorsAsRejected()` | Returns remote `IsError` results to the model as `tools.Rejected` instead of aborting |
 | `WithDurablePolicy(durable.OperationPolicy)` | Declares the journal policy for durable runs (`tools.DurablePolicyProvider`) |
 | `WithInputHandler(handler, maxRounds)` | Host callback that collects input within the same tool call, up to `maxRounds` (1-64) |
-| `WithDurableInput(version)` | In durable runs, pauses on input requests with `durable.AwaitInput` (`tools.InterruptibleTool`) |
+| `WithDurableInput(version)` | In durable runs, pauses on input requests with `durable.AwaitInput` (declares `ToolMetadata.Interruptible`) |
 | `InputRequiredError` | JSON-serializable checkpoint: tool name, arguments, request state, and input requests |
 | `InputRequiredError.Continue(ctx, session, responses)` | Sends the continuation; returns a new `*InputRequiredError` if more input is needed |
 

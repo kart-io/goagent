@@ -48,7 +48,9 @@ func (m *panicModel) CompleteToolsStream(context.Context, *llm.CompletionRequest
 // concurrentPanicTool 不经 Dispatcher 直接声明可并发，覆盖并发派发路径自身的恢复。
 type concurrentPanicTool struct{ interfaces.Tool }
 
-func (concurrentPanicTool) SupportsConcurrentCalls() bool { return true }
+func (concurrentPanicTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 type printObserver struct{}
 
@@ -321,10 +323,10 @@ func (failingCompleteModel) CompleteStream(context.Context, *llm.CompletionReque
 	return nil, errors.New("complete failed")
 }
 
-// durablePanicTool 在 ExecuteStream 启动 goroutine 前的持久能力检查中 panic。
+// durablePanicTool 在 ExecuteStream 启动 goroutine 前读取元数据时 panic。
 type durablePanicTool struct{ interfaces.Tool }
 
-func (durablePanicTool) SupportsDurableCalls() bool { panic("durable check boom") }
+func (durablePanicTool) Descriptor() interfaces.ToolMetadata { panic("durable check boom") }
 
 // 同步入口中宿主代码的 panic 发生在调用方 goroutine，回归时调用方能接住，因此直接在本进程测试。
 // frame 断言调用栈指向 panic 发生的函数，而不只是测试函数本身。
@@ -389,7 +391,7 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 			wantCalls: map[string]int{"OnShutdown": 1},
 		},
 		{
-			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.SupportsDurableCalls",
+			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.Descriptor",
 			build: func(cb *panicCallback) *SimpleAgentBuilder {
 				return NewSimpleBuilder(answerModel()).WithTools(durablePanicTool{NewMockTool("boom", "x")}).
 					WithDurableScope("panic").WithCallbacks(cb)

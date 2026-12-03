@@ -104,7 +104,7 @@ func weatherDispatcher() (*tools.Dispatcher, error) {
 }
 ```
 
-可选能力接口：`interfaces.ValidatableTool`（自定义校验）、`tools.ReconcilableTool`（崩溃后查询效果是否已生效）、`tools.DispatchTimeoutProvider`（自定义超时）、`tools.DurablePolicyProvider` / `DurableIntentVersioner`（持久策略与意图版本）。工具的契约见 [工具 API](../api/TOOL_API.md)。
+能力声明经 `interfaces.DescribedTool.Descriptor()` 返回 `interfaces.ToolMetadata`（并发、超时、意图版本、可中断等），基于 `tools.BaseTool` 的工具用 `WithMetadata`。行为接口：`interfaces.ValidatableTool`（自定义校验）、`tools.ReconcilableTool`（崩溃后查询效果是否已生效）、`tools.DurablePolicyProvider`（持久策略）。工具的契约见 [工具 API](../api/TOOL_API.md)。
 
 ### 新 LLM Provider
 

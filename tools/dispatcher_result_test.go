@@ -223,7 +223,9 @@ type timeoutTool struct {
 	timeout time.Duration
 }
 
-func (t *timeoutTool) DispatchTimeout() time.Duration { return t.timeout }
+func (t *timeoutTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{Timeout: t.timeout}
+}
 
 // remainingTool 报告工具开始执行时 ctx 剩余的时间。
 func remainingTool(name string, timeout time.Duration, block <-chan struct{}) *timeoutTool {
@@ -318,7 +320,7 @@ func TestRunnableToolTimeout(t *testing.T) {
 	})
 	tool, err := NewRunnableTool(run, cfg)
 	require.NoError(t, err)
-	require.Equal(t, time.Hour, tool.(DispatchTimeoutProvider).DispatchTimeout())
+	require.Equal(t, time.Hour, interfaces.DescribeTool(tool).Timeout)
 	d := argDispatcher(t, DispatchConfig{}, tool)
 	_, err = d.Invoke(context.Background(), ToolRequest{Name: "increment", Input: &interfaces.ToolInput{Args: map[string]any{"n": float64(1)}}})
 	require.NoError(t, err)

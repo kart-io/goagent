@@ -158,7 +158,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 每次预留模型请求都会检查根预算的 `DeadlineUnixMilli`，而预算配置在运行生命周期内不能改。有人工等待的流程，截止时间必须覆盖全部等待窗口（业务默认每次等待 48 小时，一个运行可能先追问再审核，设为全部等待时限之和加余量），或者不设截止时间，改用 `MaxModelRequests` 控制花费、由宿主实现运行 TTL：快照 `Waiting` 为真且超过时限即放弃，换运行 ID 转人工。按单次请求时长设截止时间时，客户隔几小时回复，续跑中的模型请求必然以 `context.DeadlineExceeded` 失败。超时由宿主以 `{"approved": false, "reason": "timeout"}` 回应中断，流程按拒绝分支结束。
 
-其他中断规则：Agent 工具内的中断需要工具声明可中断（`WithInterruptible`），或是声明 `Resumable` 的 Runnable 工具；Agent 调用的子图如果是纯审批等待，在外层持久图里按节点失败处理。审批与中断的通用语义见[人工介入](HUMAN_IN_THE_LOOP_CN.md)。
+其他中断规则：Agent 工具内的中断需要工具声明可中断（`ToolMetadata.Interruptible`），或是声明 `Resumable` 的 Runnable 工具；Agent 调用的子图如果是纯审批等待，在外层持久图里按节点失败处理。审批与中断的通用语义见[人工介入](HUMAN_IN_THE_LOOP_CN.md)。
 
 ## SupervisorTools
 

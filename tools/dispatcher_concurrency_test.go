@@ -22,7 +22,9 @@ type declaredTool struct {
 	concurrent bool
 }
 
-func (t *declaredTool) SupportsConcurrentCalls() bool { return t.concurrent }
+func (t *declaredTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: t.concurrent}
+}
 
 // 包装只转述内层工具的声明：未声明的工具不再因经过 Dispatcher 就被当作可并发。
 func TestDispatchedToolConcurrencyFollowsInner(t *testing.T) {
@@ -43,9 +45,7 @@ func TestDispatchedToolConcurrencyFollowsInner(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wrapped := newTestDispatcher(t, tc.tool, tools.DispatchConfig{}).Tools()
 			require.Len(t, wrapped, 1)
-			c, ok := wrapped[0].(interfaces.ConcurrentCallTool)
-			require.True(t, ok)
-			require.Equal(t, tc.want, c.SupportsConcurrentCalls())
+			require.Equal(t, tc.want, interfaces.DescribeTool(wrapped[0]).ConcurrentSafe)
 		})
 	}
 }
@@ -61,7 +61,7 @@ func TestRunnableToolConcurrencyFollowsConfig(t *testing.T) {
 		})
 		require.NoError(t, err)
 		wrapped := newTestDispatcher(t, tool, tools.DispatchConfig{}).Tools()
-		require.Equal(t, concurrent, wrapped[0].(interfaces.ConcurrentCallTool).SupportsConcurrentCalls())
+		require.Equal(t, concurrent, interfaces.DescribeTool(wrapped[0]).ConcurrentSafe)
 	}
 }
 

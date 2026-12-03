@@ -82,7 +82,9 @@ func New(catalog *skills.Catalog) interfaces.Tool {
 // loadTool only reads the catalog, which is safe for concurrent use.
 type loadTool struct{ *tools.BaseTool }
 
-func (loadTool) SupportsConcurrentCalls() bool { return true }
+func (loadTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 func loadError(ctx context.Context, catalog *skills.Catalog, resp *tools.ToolErrorResponse, name, file string, err error) (*interfaces.ToolOutput, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {

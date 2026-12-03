@@ -435,20 +435,26 @@ func TestWrap_MixedTypes(t *testing.T) {
 	assert.True(t, output2.Metadata["cache_hit"].(bool))
 }
 
-type concurrentBase struct{ *tools.BaseTool }
-
-func (concurrentBase) SupportsConcurrentCalls() bool { return true }
-
-// 包装转述内层工具的并发声明，否则经中间件包装的只读工具会让整轮串行。
-func TestWrappedToolForwardsConcurrency(t *testing.T) {
+// 包装原样转述内层工具的元数据，否则经中间件包装的工具会丢掉并发、持久、超时等声明。
+func TestWrappedToolForwardsDescriptor(t *testing.T) {
 	pass := func(_ interfaces.Tool, next middleware.ToolInvoker) middleware.ToolInvoker { return next }
-	base := tools.NewBaseTool("t", "t", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil })
+	run := func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil }
+	full := interfaces.ToolMetadata{
+		Version: "v2", IntentVersion: "i1", ReadOnly: true, Idempotent: true, ConcurrentSafe: true,
+		RequiresFreshState: true, EmitsEvents: true, DurableCalls: true, ReturnArgErrors: true,
+		Interruptible: true, Danger: interfaces.DangerHigh, PermissionScope: "refund",
+		RollbackStrategy: "compensate", Timeout: time.Minute,
+	}
 	for _, tc := range []struct {
+		name string
 		tool interfaces.Tool
-		want bool
-	}{{concurrentBase{base}, true}, {base, false}} {
-		c, ok := middleware.Wrap(tc.tool, pass).(interfaces.ConcurrentCallTool)
-		require.True(t, ok)
-		require.Equal(t, tc.want, c.SupportsConcurrentCalls())
+	}{
+		{"全部字段", tools.NewBaseTool("t", "t", `{"type":"object"}`, run).WithMetadata(full)},
+		{"零值", tools.NewBaseTool("t", "t", `{"type":"object"}`, run)},
+		{"嵌套包装", middleware.Wrap(tools.NewBaseTool("t", "t", `{"type":"object"}`, run).WithMetadata(full), pass)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, interfaces.DescribeTool(tc.tool), interfaces.DescribeTool(middleware.Wrap(tc.tool, pass)))
+		})
 	}
 }

@@ -15,15 +15,7 @@ import (
 type FunctionTool struct {
 	*BaseTool
 	fn func(context.Context, map[string]interface{}) (interface{}, error)
-
-	interruptible bool
-	version       string
 }
-
-// InterruptibleVersion reports whether the tool declares that it may call
-// durable.AwaitInput mid-execution, and the corresponding durable intent
-// version.
-func (f *FunctionTool) InterruptibleVersion() (string, bool) { return f.version, f.interruptible }
 
 // NewFunctionTool creates a function tool.
 //
@@ -64,9 +56,7 @@ type FunctionToolBuilder struct {
 	description string
 	argsSchema  string
 	fn          func(context.Context, map[string]interface{}) (interface{}, error)
-
-	interruptible bool
-	version       string
+	metadata    interfaces.ToolMetadata
 }
 
 // NewFunctionToolBuilder creates a function tool builder.
@@ -105,13 +95,9 @@ func (b *FunctionToolBuilder) WithFunction(
 	return b
 }
 
-// WithInterruptible declares that the tool may pause mid-execution by calling
-// durable.AwaitInput. Resuming reruns the whole tool, so side effects before
-// AwaitInput that were not recorded via durable.Do are repeated; confirm this
-// is acceptable before enabling it. version is the durable intent version and
-// must be bumped when the tool's semantics change.
-func (b *FunctionToolBuilder) WithInterruptible(version string) *FunctionToolBuilder {
-	b.interruptible, b.version = true, version
+// WithMetadata sets unified tool governance and capability metadata.
+func (b *FunctionToolBuilder) WithMetadata(meta interfaces.ToolMetadata) *FunctionToolBuilder {
+	b.metadata = meta
 	return b
 }
 
@@ -129,7 +115,7 @@ func (b *FunctionToolBuilder) Build() (*FunctionTool, error) {
 		b.argsSchema = "{}"
 	}
 	tool := NewFunctionTool(b.name, b.description, b.argsSchema, b.fn)
-	tool.interruptible, tool.version = b.interruptible, b.version
+	tool.WithMetadata(b.metadata)
 	return tool, nil
 }
 

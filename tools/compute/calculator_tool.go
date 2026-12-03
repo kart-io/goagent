@@ -22,9 +22,11 @@ type CalculatorTool struct {
 	*tools.BaseTool
 }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool: evaluating
-// an expression has no side effects and shares no mutable state.
-func (c *CalculatorTool) SupportsConcurrentCalls() bool { return true }
+// Descriptor implements interfaces.DescribedTool: evaluating an expression has
+// no side effects and shares no mutable state, so calls may run concurrently.
+func (c *CalculatorTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 // NewCalculatorTool 创建计算器工具
 func NewCalculatorTool() *CalculatorTool {
@@ -240,9 +242,11 @@ type AdvancedCalculatorTool struct {
 	operations CalculatorOperations
 }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool: the
-// operations have no side effects and the operation set is read-only.
-func (c *AdvancedCalculatorTool) SupportsConcurrentCalls() bool { return true }
+// Descriptor implements interfaces.DescribedTool: the operations have no side
+// effects and the operation set is read-only, so calls may run concurrently.
+func (c *AdvancedCalculatorTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 // NewAdvancedCalculatorTool 创建高级计算器工具
 func NewAdvancedCalculatorTool(operations CalculatorOperations) *AdvancedCalculatorTool {

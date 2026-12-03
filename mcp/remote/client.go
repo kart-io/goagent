@@ -60,7 +60,7 @@ type options struct {
 // Info is the JSON of an InputRequiredError. After the host resumes with the
 // JSON of an mcp.InputResponseMap, the continuation is sent, and completed
 // remote calls are replayed rather than resent. version is the durable intent
-// version (tools.InterruptibleTool) and cannot be combined with
+// version (ToolMetadata.IntentVersion) and cannot be combined with
 // WithDurablePolicy. Outside durable runs, WithInputHandler is used, or an
 // InputRequiredError is returned.
 func WithDurableInput(version string) Option {
@@ -157,13 +157,14 @@ type remoteTool struct {
 // maxInputRounds 限制单次调用的连续输入轮数。
 const maxInputRounds = 64
 
-// InterruptibleVersion implements tools.InterruptibleTool and is only enabled
-// with WithDurableInput.
-func (t *remoteTool) InterruptibleVersion() (string, bool) {
-	return t.durableInput, t.durableInput != ""
+// Descriptor implements interfaces.DescribedTool; the tool is interruptible
+// only with WithDurableInput.
+func (t *remoteTool) Descriptor() interfaces.ToolMetadata {
+	if t.durableInput == "" {
+		return interfaces.ToolMetadata{}
+	}
+	return interfaces.ToolMetadata{IntentVersion: t.durableInput, Interruptible: true}
 }
-
-var _ tools.InterruptibleTool = (*remoteTool)(nil)
 
 type policyTool struct {
 	*remoteTool

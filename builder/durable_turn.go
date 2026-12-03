@@ -118,8 +118,7 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型返回的工具 %q 参数不是 JSON 对象", name).WithComponent("builder").WithOperation("validate_durable_turn")
 		}
 		// 工具会把参数错误作为结果交还模型时，回合照常提交。
-		returns, ok := byName[call.Function.Name].(interfaces.ArgumentErrorTool)
-		if !ok || !returns.ReturnsArgumentErrors() {
+		if !interfaces.DescribeTool(byName[call.Function.Name]).ReturnArgErrors {
 			if err := toolargs.Validate(known[call.Function.Name], args); err != nil {
 				return fmt.Errorf("model returned invalid arguments for %q: %w", call.Function.Name, err)
 			}
@@ -140,8 +139,7 @@ func (a *ConfigurableAgent[S]) scopeDurableExecution(ctx context.Context) (conte
 			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable tools require llm.ToolStreamClient; legacy tool selection is not journaled").WithComponent("builder").WithOperation("scope_durable_execution")
 		}
 		for _, tool := range a.tools {
-			capability, ok := tool.(interfaces.DurableCallTool)
-			if !ok || !capability.SupportsDurableCalls() {
+			if !interfaces.DescribeTool(tool).DurableCalls {
 				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable tool %q requires a journaled adapter such as Dispatcher.Tools", tool.Name()).WithComponent("builder").WithOperation("scope_durable_execution")
 			}
 		}

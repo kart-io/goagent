@@ -75,11 +75,10 @@ func (w *WrappedTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (
 	return w.invoker(ctx, input)
 }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool by
-// forwarding the wrapped tool's declaration; undeclared tools stay serial.
-func (w *WrappedTool) SupportsConcurrentCalls() bool {
-	c, ok := w.tool.(interfaces.ConcurrentCallTool)
-	return ok && c.SupportsConcurrentCalls()
+// Descriptor implements interfaces.DescribedTool by forwarding the wrapped
+// tool's metadata unchanged.
+func (w *WrappedTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.DescribeTool(w.tool)
 }
 
 // Unwrap returns the original wrapped tool.

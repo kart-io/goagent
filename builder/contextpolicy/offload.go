@@ -245,15 +245,16 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	return out, nil
 }
 
-// DurableIntentVersion binds reader operations to the offload configuration.
-func (p *Offload) DurableIntentVersion() string { return p.identity }
-
 // Name returns constants.ToolReadContextResult.
 func (p *Offload) Name() string { return constants.ToolReadContextResult }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool: the reader
-// only reads stored evidence and the reference table is guarded by a mutex.
-func (p *Offload) SupportsConcurrentCalls() bool { return true }
+// Descriptor implements interfaces.DescribedTool. The intent version binds
+// reader operations to the offload configuration; calls may run concurrently
+// because the reader only reads stored evidence and the reference table is
+// guarded by a mutex.
+func (p *Offload) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{IntentVersion: p.identity, ConcurrentSafe: true}
+}
 
 // Description returns the model-facing description of the evidence reader.
 func (p *Offload) Description() string {

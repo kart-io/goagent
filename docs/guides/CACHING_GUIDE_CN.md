@@ -47,7 +47,7 @@ cachedTool := middleware.Wrap(originalTool, middleware.Caching(
 
 - 只缓存成功结果；键由工具名与参数的完整 SHA256 组成，并按会话（`tools.WithSessionID`，Builder 以 `SessionID` 设置）与 `ToolInput.CallerID` 隔离。租户、知识版本等其他影响结果的维度仍须用 `WithCacheKeyFunc` 放进键，或不缓存。
 - 有副作用的工具不要缓存：命中时工具不执行。
-- 持久运行已由 Dispatcher 调用日志保证恢复时回放、不重复执行；工具缓存解决的是跨运行的重复计算，二者无关。包装后的工具不转发 `DispatchTimeoutProvider` 等可选接口，注意事项见[工具中间件](TOOL_MIDDLEWARE_CN.md#middlewarewrap)。
+- 持久运行已由 Dispatcher 调用日志保证恢复时回放、不重复执行；工具缓存解决的是跨运行的重复计算，二者无关。包装后的工具转发 `ToolMetadata`，但不转发 `DurablePolicyProvider` 等行为接口，注意事项见[工具中间件](TOOL_MIDDLEWARE_CN.md#middlewarewrap)。
 
 ## 模型调用缓存
 

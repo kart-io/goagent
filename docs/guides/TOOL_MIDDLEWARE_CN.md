@@ -35,7 +35,7 @@ output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a
 ```
 
 `middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` 按洋葱模型包装，第一个函数在最外层。`Logging`、`Caching`、`RateLimit` 返回同一种强类型函数；需要保留对象以读取统计时显式传 `NewCachingMiddleware(...).Wrap` 或 `NewRateLimitMiddleware(...).Wrap`。对象或其他任意类型不能作为参数通过编译；中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.CodeInvalidConfig` 错误 panic。
-不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.ConcurrentCallTool`（`SupportsConcurrentCalls` 转发原工具的声明），**不转发**原工具声明的其他可选接口（如 `DispatchTimeoutProvider`、`DurablePolicyProvider`、`interfaces.ArgumentErrorTool`），Dispatcher 也不会调用 `Unwrap`；依赖这些声明的工具不要先包装再注册。
+不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.DescribedTool`（`Descriptor()` 原样转发原工具的 `ToolMetadata`，含 `Timeout`、`ConcurrentSafe`、`ReturnArgErrors`、`Interruptible`、`IntentVersion`），**不转发**原工具的行为接口（如 `DurablePolicyProvider`、`interfaces.ValidatableTool`、`tools.ReconcilableTool`），Dispatcher 也不会调用 `Unwrap`；依赖这些行为的工具不要先包装再注册。
 
 ### 内置中间件
 

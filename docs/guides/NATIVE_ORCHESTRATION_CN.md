@@ -51,7 +51,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 Dispatcher 构造时冻结工具名、描述与 Schema，Registry 后续增删不影响已构造实例。工具实现仍需支持并发；不支持时设置 MaxConcurrency=1。Schema 根类型要求 object，按已固定版本的 JSON Schema 实现校验嵌套对象、额外字段、数值约束等；外部 `$ref` 无加载器，构造时拒绝。不会自动填充默认参数，也不重试。
 
-`DispatchConfig.Timeout` 是单次调用的默认超时（默认 30 秒）。工具实现 `tools.DispatchTimeoutProvider`（`DispatchTimeout() time.Duration`）时，以声明的正值替代默认值，可长可短；返回 0 沿用默认值，负值在构造 Dispatcher 时拒绝。子 Agent 通常需要远超 30 秒，应在组合工具上设置 `RunnableToolConfig.Timeout`，而不是调大整个 Dispatcher 的默认值；它只在经 Dispatcher 调用时生效。计时从取得并发槽位开始，不含排队，排队只受调用方 ctx 约束；需要限制总耗时的宿主应在 ctx 上设置截止时间。执行中的工具必须响应 context，执行器不会启动一个无法回收的后台 goroutine 来伪造超时。nil 输出、Success=false、Error 字段非空、panic、取消均返回错误。Authorize 可为空（无额外调度层授权）；涉及业务权限必须由宿主提供授权或由业务服务执行检查。CallerID 与审批身份不能来自模型参数。
+`DispatchConfig.Timeout` 是单次调用的默认超时（默认 30 秒）。工具声明 `ToolMetadata.Timeout` 时，以正值替代默认值，可长可短；0 沿用默认值，负值在构造 Dispatcher 时拒绝。子 Agent 通常需要远超 30 秒，应在组合工具上设置 `RunnableToolConfig.Timeout`，而不是调大整个 Dispatcher 的默认值；它只在经 Dispatcher 调用时生效。计时从取得并发槽位开始，不含排队，排队只受调用方 ctx 约束；需要限制总耗时的宿主应在 ctx 上设置截止时间。执行中的工具必须响应 context，执行器不会启动一个无法回收的后台 goroutine 来伪造超时。nil 输出、Success=false、Error 字段非空、panic、取消均返回错误。Authorize 可为空（无额外调度层授权）；涉及业务权限必须由宿主提供授权或由业务服务执行检查。CallerID 与审批身份不能来自模型参数。
 
 ### 参数错误交还模型
 
@@ -64,7 +64,7 @@ Dispatcher 构造时冻结工具名、描述与 Schema，Registry 后续增删�
 
 `Dispatcher.Invoke` 与 `AsRunnable`（workflow 节点等宿主路径）不受开关影响，仍以 error 报告参数错误。授权拒绝、超时与取消、嵌套深度超限、Dispatcher 重入、等待宿主继续、未知工具、参数不是 JSON 对象仍然中止；参数不合法时也会先执行 `Authorize`，拒绝即中止，因此 `Authorize` 可能收到不满足 Schema 的参数。子会话或内层 Dispatcher 报告的任何错误（包括内层的参数错误）都属于本工具执行失败，外层不会当作自己模型的参数错误。内层 Dispatcher、组合工具和 Builder Agent 的执行入口会自动登记；自己调用其他内层组件的包装器须透传收到的 ctx，并用 `tools.Settle(ctx, err)` 登记返回的错误；丢弃 ctx 时屏障、重入与深度保护都会失效。工具把内层错误重新包进新的参数错误，视为本层重新定性；这一判定按错误值身份在本次调用内登记完成，不包装错误，经 Dispatcher 与组合工具返回的 error 仍是工具原始返回的同一个值。同一包级哨兵若在同一次调用中既由内层返回、又由工具自己返回，会保守地按内层错误中止。同一轮的其他合法调用照常执行。
 
-参数错误结果与正常执行使用同一调用意图和日志记录，按已完成写入，恢复时回放原结果而不执行工具；开关不进入意图，切换后合法调用照常回放，但参数错误记录在未开启恢复的路径上回放会中止。开关关闭时已写入的失败记录，打开开关后只有允许重试失败的操作（默认工具策略）会重新判定；组合工具（`MaxAttempts=1`）与被拒绝的模型回合仍需宿主处理。Builder 持久模式下，实现 `interfaces.ArgumentErrorTool` 且返回 true 的工具，参数不合法时模型回合照常提交；包装器须显式转发该接口。直接返回工具遇到参数错误时，错误按普通工具结果交还模型改正并继续循环，不会把错误当作答案；最后一轮仍传错时按额度耗尽报错并附带该参数错误，直接返回工具的其他失败仍中止。反复传错由 `WithMaxIterations` 兜底，耗尽时报错附带最后一次工具失败信息（之后的调用成功则不附带，超过 500 字符截断）。
+参数错误结果与正常执行使用同一调用意图和日志记录，按已完成写入，恢复时回放原结果而不执行工具；开关不进入意图，切换后合法调用照常回放，但参数错误记录在未开启恢复的路径上回放会中止。开关关闭时已写入的失败记录，打开开关后只有允许重试失败的操作（默认工具策略）会重新判定；组合工具（`MaxAttempts=1`）与被拒绝的模型回合仍需宿主处理。Builder 持久模式下，声明 `ToolMetadata.ReturnArgErrors` 的工具，参数不合法时模型回合照常提交；包装器须转发 `Descriptor()`。直接返回工具遇到参数错误时，错误按普通工具结果交还模型改正并继续循环，不会把错误当作答案；最后一轮仍传错时按额度耗尽报错并附带该参数错误，直接返回工具的其他失败仍中止。反复传错由 `WithMaxIterations` 兜底，耗尽时报错附带最后一次工具失败信息（之后的调用成功则不附带，超过 500 字符截断）。
 
 ## 持久图的统一入口
 
@@ -211,9 +211,9 @@ reviewer, err := builder.NewSimpleBuilder(client).
 
 调用键派生为 `durable.ChildKey(nodeKey, "agent/" + scope)`，模型和工具日志均在此键下。重用同一个 scope 表示恢复**同一次逻辑调用**，不是启动新工作；同一 Agent 在一个节点内处理多个业务项时，宿主应使用稳定业务 ID 派生不同父键，或使用不同作用域/图节点。不要使用随机 ID、进程指针或并发完成顺序。没有作用域、空白作用域或旧的无作用域日志都会在模型请求前报错。
 
-无工具的 `llm.Client` 也通过相同的模型操作日志执行，成功结果可重放，失败保留已知用量并停止重复请求。有工具的持久化 Agent 必须使用 `ToolStreamClient` 和 `Dispatcher.Tools()`（或等价 DurableCallTool）；这些检查在中间件、检索及模型请求前完成，日志检查的锁等待计入 Agent 超时。
+无工具的 `llm.Client` 也通过相同的模型操作日志执行，成功结果可重放，失败保留已知用量并停止重复请求。有工具的持久化 Agent 必须使用 `ToolStreamClient` 和 `Dispatcher.Tools()`（或等价的声明 `ToolMetadata.DurableCalls` 的工具）；这些检查在中间件、检索及模型请求前完成，日志检查的锁等待计入 Agent 超时。
 
-同一轮的多个工具调用默认按顺序执行。`WithParallelToolCalls(n)` 设为 n>=2（不另设上限传 `math.MaxInt`）且每个工具都实现 `interfaces.ConcurrentCallTool`（`Dispatcher.Tools()` 已实现，包装器须显式转发）时并发执行，峰值为 `min(n, MaxConcurrency)`；任一工具未实现该接口时整轮顺序执行（直接注册、未经 Dispatcher 的 `contextpolicy.Offload` 读取工具即未实现）。并发时执行先后不保证与模型给出的顺序一致，即使 `MaxConcurrency=1` 也一样。工具消息与 `tool_start`/`tool_end` 事件按模型给出的顺序，与完成顺序无关；`OnResult` 推迟到整轮结束后按同一顺序触发。某个调用失败不取消其他调用，全部结束后返回顺序最靠前的错误，避免兄弟调用被记为取消失败而在恢复时需要宿主处理。工具内部不要按执行顺序分配编号或依赖同轮调用的先后。直接返回工具只在本轮只有它一个调用时生效，因此不参与并发。
+同一轮的多个工具调用默认按顺序执行。`WithParallelToolCalls(n)` 设为 n>=2（不另设上限传 `math.MaxInt`）且每个工具都声明 `ToolMetadata.ConcurrentSafe`（`Dispatcher.Tools()` 转发注册工具的声明，包装器须转发 `Descriptor()`）时并发执行，峰值为 `min(n, MaxConcurrency)`；任一工具未声明时整轮顺序执行。并发时执行先后不保证与模型给出的顺序一致，即使 `MaxConcurrency=1` 也一样。工具消息与 `tool_start`/`tool_end` 事件按模型给出的顺序，与完成顺序无关；`OnResult` 推迟到整轮结束后按同一顺序触发。某个调用失败不取消其他调用，全部结束后返回顺序最靠前的错误，避免兄弟调用被记为取消失败而在恢复时需要宿主处理。工具内部不要按执行顺序分配编号或依赖同轮调用的先后。直接返回工具只在本轮只有它一个调用时生效，因此不参与并发。
 
 `WithEmptyAnswerRetries(n)` 默认关闭。开启后，模型以 stop 结束且既无正文也无工具调用的回合按已完成写入日志，不追加空 assistant 消息，而是追加一条固定 user 消息重问；重问计入 MaxIterations 并占用一次预算。超过 n 次或已是最后一轮时按原方式报错，持久回合记为失败。
 

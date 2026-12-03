@@ -20,7 +20,7 @@ import (
 func confirmRefundTool(t *testing.T, calls *int) interfaces.Tool {
 	t.Helper()
 	tool, err := tools.NewFunctionToolBuilder("confirm_refund").WithDescription("向用户确认退款").
-		WithArgsSchema(`{"type":"object","properties":{}}`).WithInterruptible("v1").
+		WithArgsSchema(`{"type":"object","properties":{}}`).WithMetadata(interfaces.ToolMetadata{Interruptible: true, IntentVersion: "v1"}).
 		WithFunction(func(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
 			*calls++
 			raw, err := durable.AwaitInput(ctx, "confirm", json.RawMessage(`{"question":"确认退款？"}`), nil)

@@ -36,7 +36,7 @@ The following options apply only to native tool streaming: the client implements
 
 | Method | Description |
 |---|---|
-| `WithParallelToolCalls(n int)` | Concurrency limit for tool calls within one round; default 0 means sequential. Calls run concurrently only when every tool implements `interfaces.ConcurrentCallTool` (such as the `Dispatcher`'s tools) |
+| `WithParallelToolCalls(n int)` | Concurrency limit for tool calls within one round; default 0 means sequential. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` (such as the `Dispatcher`'s tools) |
 | `WithReturnDirectTools(names ...string)` | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
 | `WithEmptyAnswerRetries(n int)` | Number of re-asks when the model returns an empty answer; default 0, and each re-ask consumes one iteration |
 | `WithOffload(*contextpolicy.Offload)` | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |

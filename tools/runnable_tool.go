@@ -18,16 +18,6 @@ import (
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
-// DurableIntentVersioner versions otherwise opaque tool implementation semantics.
-type DurableIntentVersioner interface{ DurableIntentVersion() string }
-
-// InterruptibleTool declares that the tool may call durable.AwaitInput
-// mid-execution; ok being false means it is not declared. version is the
-// durable intent version and is required when enabled.
-type InterruptibleTool interface {
-	InterruptibleVersion() (version string, ok bool)
-}
-
 // DurablePolicyProvider specifies an explicit journal policy for composite calls.
 type DurablePolicyProvider interface {
 	DurableOperationPolicy() durable.OperationPolicy
@@ -43,14 +33,10 @@ type DurableCallPolicyProvider interface {
 	DurableCallPolicy(args map[string]any) (policy durable.OperationPolicy, declared bool)
 }
 
-// DispatchTimeoutProvider declares the tool's timeout when called through the
-// Dispatcher; a positive value replaces DispatchConfig.Timeout, and 0 keeps it.
-type DispatchTimeoutProvider interface{ DispatchTimeout() time.Duration }
-
 // RunnableToolConfig defines trusted codecs and version identity. ModelInvoking is
 // a host declaration, not a mechanism to discover hidden SDK requests.
 // CleanupTimeout bounds OwnedRunnable.Close after parent cancellation; 0 means 5s.
-// Timeout is passed to the Dispatcher via DispatchTimeoutProvider; 0 keeps the
+// Timeout is passed to the Dispatcher via ToolMetadata.Timeout; 0 keeps the
 // Dispatcher default. Sub-agents usually need it raised explicitly. It has no
 // effect when Invoke is called directly; the timeout is then determined by the
 // caller's ctx.
@@ -71,7 +57,7 @@ type DispatchTimeoutProvider interface{ DispatchTimeout() time.Duration }
 // policy limit, because recursive delegation would otherwise never stop: 0
 // means constants.DefaultRunnableToolMaxDepth and UnlimitedRunnableDepth removes the cap.
 // ConcurrentCalls declares that calls may run in the same parallel round as
-// other concurrent tools (interfaces.ConcurrentCallTool). Only the host knows
+// other concurrent tools (interfaces.ToolMetadata.ConcurrentSafe). Only the host knows
 // whether the subflow has side effects, so it defaults to false and the
 // Dispatcher runs such a round serially.
 type RunnableToolConfig[I, O any] struct {
@@ -178,10 +164,9 @@ func newRunnableTool[I, O any](cfg RunnableToolConfig[I, O]) (*runnableTool[I, O
 	}
 	return &runnableTool[I, O]{config: cfg, schema: resolved}, nil
 }
-func (t *runnableTool[I, O]) Name() string                 { return t.config.Name }
-func (t *runnableTool[I, O]) Description() string          { return t.config.Description }
-func (t *runnableTool[I, O]) ArgsSchema() string           { return t.config.ArgsSchema }
-func (t *runnableTool[I, O]) DurableIntentVersion() string { return t.config.Version }
+func (t *runnableTool[I, O]) Name() string        { return t.config.Name }
+func (t *runnableTool[I, O]) Description() string { return t.config.Description }
+func (t *runnableTool[I, O]) ArgsSchema() string  { return t.config.ArgsSchema }
 func (t *runnableTool[I, O]) DurableOperationPolicy() durable.OperationPolicy {
 	if t.config.Resumable {
 		return durable.OperationPolicy{MaxAttempts: t.config.MaxAttempts, Resumable: true}
@@ -189,11 +174,14 @@ func (t *runnableTool[I, O]) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 1}
 }
 
-func (t *runnableTool[I, O]) DispatchTimeout() time.Duration { return t.config.Timeout }
-
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool from
-// RunnableToolConfig.ConcurrentCalls.
-func (t *runnableTool[I, O]) SupportsConcurrentCalls() bool { return t.config.ConcurrentCalls }
+// Descriptor implements interfaces.DescribedTool.
+func (t *runnableTool[I, O]) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{
+		IntentVersion:  t.config.Version,
+		ConcurrentSafe: t.config.ConcurrentCalls,
+		Timeout:        t.config.Timeout,
+	}
+}
 func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolInput) (out *interfaces.ToolOutput, err error) {
 	defer func() {
 		if v := recover(); v != nil {

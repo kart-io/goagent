@@ -440,7 +440,7 @@ func (a *ConfigurableAgent[S]) concurrentCalls(calls []ToolCall) bool {
 		if i < 0 {
 			return false
 		}
-		if c, ok := a.tools[i].(interfaces.ConcurrentCallTool); !ok || !c.SupportsConcurrentCalls() {
+		if !interfaces.DescribeTool(a.tools[i]).ConcurrentSafe {
 			return false
 		}
 	}

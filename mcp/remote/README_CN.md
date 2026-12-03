@@ -47,7 +47,7 @@ if errors.As(err, &pending) {
 | `WithToolErrorsAsRejected()` | 远端 `IsError` 结果以 `tools.Rejected` 交给模型，而不是中止运行 |
 | `WithDurablePolicy(durable.OperationPolicy)` | 声明持久运行中的日志策略（`tools.DurablePolicyProvider`） |
 | `WithInputHandler(handler, maxRounds)` | 由宿主回调在同一次工具调用内收集输入，最多 `maxRounds` 轮（1–64） |
-| `WithDurableInput(version)` | 持久运行中遇到输入请求时以 `durable.AwaitInput` 暂停（`tools.InterruptibleTool`） |
+| `WithDurableInput(version)` | 持久运行中遇到输入请求时以 `durable.AwaitInput` 暂停（声明 `ToolMetadata.Interruptible`） |
 | `InputRequiredError` | 可 JSON 序列化的检查点：工具名、参数、请求状态与输入请求 |
 | `InputRequiredError.Continue(ctx, session, responses)` | 发送续接；仍需输入时返回新的 `*InputRequiredError` |
 

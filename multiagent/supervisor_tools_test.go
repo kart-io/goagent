@@ -206,7 +206,7 @@ func TestSupervisorToolsArgumentErrors(t *testing.T) {
 func interruptibleConfirm(t *testing.T) interfaces.Tool {
 	t.Helper()
 	tool, err := tools.NewFunctionToolBuilder("confirm").WithDescription("向客户确认").
-		WithArgsSchema(`{"type":"object","properties":{}}`).WithInterruptible("v1").
+		WithArgsSchema(`{"type":"object","properties":{}}`).WithMetadata(interfaces.ToolMetadata{Interruptible: true, IntentVersion: "v1"}).
 		WithFunction(func(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
 			raw, err := durable.AwaitInput(ctx, "confirm", json.RawMessage(`{"question":"确认账单？"}`), nil)
 			if err != nil {
@@ -278,6 +278,6 @@ func TestSupervisorToolsConcurrencyFollowsMember(t *testing.T) {
 	factory := s.fake(func(context.Context, any) (any, error) { return "", nil })
 	for _, concurrent := range []bool{true, false} {
 		tool := memberTool(t, Member{Name: "billing", Description: "账单专家", Version: "v1", Factory: factory, ConcurrentCalls: concurrent})
-		require.Equal(t, concurrent, tool.(interfaces.ConcurrentCallTool).SupportsConcurrentCalls())
+		require.Equal(t, concurrent, interfaces.DescribeTool(tool).ConcurrentSafe)
 	}
 }

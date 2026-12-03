@@ -52,7 +52,7 @@ harness/env：工具使用的文件系统与命令执行能力接口
 
 - 同一个 `ConfigurableAgent` 同一时间只执行一次，后到的调用排队，排队时间计入 `WithTimeout`。不同实例互不影响。
 - Builder 是可变对象，不要并发配置。
-- `WithParallelToolCalls(n)`：同一轮多个调用且每个工具实现 `interfaces.ConcurrentCallTool`（如 `Dispatcher.Tools()`）时并发执行；结果、`tool_end` 事件与 `OnResult` 仍按模型给出的顺序。
+- `WithParallelToolCalls(n)`：同一轮多个调用且每个工具声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher.Tools()`）时并发执行；结果、`tool_end` 事件与 `OnResult` 仍按模型给出的顺序。
 - `Dispatcher` 的工具须支持并发调用，否则设 `MaxConcurrency=1`；审批等待不占执行槽位。
 - 编译后的 `workflow` 图可并发运行，前提是节点与调用方状态支持并发。
 

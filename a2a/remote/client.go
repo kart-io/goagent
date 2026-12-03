@@ -58,7 +58,9 @@ type interruptibleAgentTool struct {
 	version string
 }
 
-func (t *interruptibleAgentTool) InterruptibleVersion() (string, bool) { return t.version, true }
+func (t *interruptibleAgentTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{IntentVersion: t.version, Interruptible: true}
+}
 
 // maxInputRounds 限制单次发送的连续输入轮数。
 const maxInputRounds = 64
@@ -71,7 +73,7 @@ type options struct{ durableInput *string }
 // WithDurableInput 让 send 在持久运行中以 durable 等待处理远端的 input-required：每次发送记入日志，
 // 任务等待输入时以 durable.AwaitInput 暂停，Continuation 的 Info 是该任务的 JSON；宿主以任意 JSON 恢复后，
 // 该输入作为下一条消息发往同一任务，消息 ID 由原 message_id 派生，已完成的发送回放而不重发。
-// version 是持久 intent 版本（tools.InterruptibleTool），不能为空；此时工具不再声明持久策略。
+// version 是持久 intent 版本（ToolMetadata.IntentVersion），不能为空；此时工具不再声明持久策略。
 // 不在持久运行中时 send 照旧返回等待输入的任务。
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }

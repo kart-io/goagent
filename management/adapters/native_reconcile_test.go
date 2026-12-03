@@ -57,7 +57,9 @@ func newFakeTool(name string, single, concurrent bool, run func(ctx context.Cont
 	return f
 }
 
-func (f *fakeTool) SupportsConcurrentCalls() bool { return f.concurrent }
+func (f *fakeTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: f.concurrent}
+}
 
 // writeTool 声明 MaxAttempts 1：崩溃后不自动重跑。
 type writeTool struct{ *fakeTool }

@@ -121,13 +121,16 @@ classDiagram
         <<interface interfaces>>
         +Validate(ctx, *ToolInput) error
     }
-    class DurableCallTool {
+    class DescribedTool {
         <<interface interfaces>>
-        +SupportsDurableCalls() bool
+        +Descriptor() ToolMetadata
     }
-    class ConcurrentCallTool {
-        <<interface interfaces>>
-        +SupportsConcurrentCalls() bool
+    class ToolMetadata {
+        <<interfaces>>
+        IntentVersion string
+        ConcurrentSafe, DurableCalls, EmitsEvents bool
+        ReturnArgErrors, Interruptible bool
+        Timeout time.Duration
     }
     class Registry {
         <<tools>>
@@ -159,13 +162,13 @@ classDiagram
         Post []PostHook
     }
     Tool <|-- ValidatableTool
-    Tool <|-- DurableCallTool
-    Tool <|-- ConcurrentCallTool
+    Tool <|-- DescribedTool
+    DescribedTool --> ToolMetadata
     Registry o-- Tool
     Dispatcher --> Registry : NewDispatcher 快照
     Dispatcher --> DispatchConfig
     DispatchConfig --> Pipeline
-    Dispatcher ..> DurableCallTool : Tools() 返回的工具实现
+    Dispatcher ..> DescribedTool : Tools() 返回的工具声明 DurableCalls
 ```
 
 内置实现：`tools.FunctionTool`（`NewFunctionTool` / `NewTypedFunctionTool` / `NewFunctionToolBuilder`）、`tools/compute`、`tools/http`、`tools/search`、`tools/shell`、`tools/spill`、`contextpolicy.Offload`（读取工具）、`mcp/remote.Tools`（MCP 远程工具）。`tools/policy.Policy` 作为 `Pipeline` 的调用前钩子使用；`tools/middleware` 提供日志、缓存、限流工具中间件。

@@ -66,14 +66,22 @@ func (p *concurrencyProbe) invoke(ctx context.Context, in *interfaces.ToolInput)
 	return &interfaces.ToolOutput{Success: true, Result: "probe:" + id}, nil
 }
 
-// concurrentBase 与 concurrentFunc 为测试工具声明可并发：Dispatcher 只转述内层工具的声明。
+// concurrentBase 与 concurrentFunc 在内层元数据上追加可并发声明：Dispatcher 只转述内层工具的声明。
 type concurrentBase struct{ *tools.BaseTool }
 
-func (concurrentBase) SupportsConcurrentCalls() bool { return true }
+func (c concurrentBase) Descriptor() interfaces.ToolMetadata {
+	meta := c.BaseTool.Descriptor()
+	meta.ConcurrentSafe = true
+	return meta
+}
 
 type concurrentFunc struct{ *tools.FunctionTool }
 
-func (concurrentFunc) SupportsConcurrentCalls() bool { return true }
+func (c concurrentFunc) Descriptor() interfaces.ToolMetadata {
+	meta := c.FunctionTool.Descriptor()
+	meta.ConcurrentSafe = true
+	return meta
+}
 
 func probeTools(t *testing.T, probe *concurrencyProbe, maxConcurrency int) []interfaces.Tool {
 	t.Helper()

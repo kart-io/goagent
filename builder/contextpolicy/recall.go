@@ -56,9 +56,11 @@ func NewRecallToolConfig(store session.Store, cfg RecallConfig) (*RecallTool, er
 // Name returns constants.ToolRecallHistory.
 func (r *RecallTool) Name() string { return constants.ToolRecallHistory }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool: a recall
-// only reads the session log.
-func (r *RecallTool) SupportsConcurrentCalls() bool { return true }
+// Descriptor implements interfaces.DescribedTool: a recall only reads the
+// session log, so calls may run concurrently.
+func (r *RecallTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 // Description returns the model-facing description of recall_history.
 func (r *RecallTool) Description() string {

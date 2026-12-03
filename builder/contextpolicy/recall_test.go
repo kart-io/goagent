@@ -103,7 +103,7 @@ func TestRecallToolRequiresSessionID(t *testing.T) {
 	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
 
 	require.Equal(t, constants.ToolRecallHistory, r.Name())
-	require.True(t, r.SupportsConcurrentCalls())
+	require.True(t, r.Descriptor().ConcurrentSafe)
 	require.NotEmpty(t, r.Description())
 
 	_, err = NewRecallTool(nil)

@@ -94,7 +94,7 @@ if err != nil {
 - `id` 在同一节点或工具内必须唯一，循环中须带序号，否则会回放上一次的答案。`info` 必须是确定性的 JSON，不得包含凭证。
 - 并行节点中一个分支暂停时，兄弟分支照常完成，中断逐个回应。嵌套子图的 `ChildContinuation.Interrupts` 给出最内层中断键。
 - 只有中断等待（来自 `AwaitInput`，可经子图逐层上报）会让节点暂停；节点内的其他等待，例如子图的审批等待，仍按节点失败处理。
-- 工具须用 `tools.NewFunctionToolBuilder(...).WithInterruptible(version)` 显式开启；自定义工具实现 `tools.InterruptibleTool`。开启或改变语义时提升版本。等使用该工具的进行中运行结束后再切换；自行实现 `DurablePolicyProvider` 的工具，只改 `Resumable` 不会被框架检测到。
+- 工具须显式声明 `interfaces.ToolMetadata{Interruptible: true, IntentVersion: version}`：函数工具用 `tools.NewFunctionToolBuilder(...).WithMetadata(...)`，自定义工具在 `Descriptor()` 中返回。开启或改变语义时提升版本。等使用该工具的进行中运行结束后再切换；自行实现 `DurablePolicyProvider` 的工具，只改 `Resumable` 不会被框架检测到。
 - 动态中断的回应不经过 `WithResumeHandler`、`WithBeforeApprove`。中断键不是授权凭证：宿主必须先认证回应者，并确认其有权回应该中断。
 
 | 机制 | 适用 |

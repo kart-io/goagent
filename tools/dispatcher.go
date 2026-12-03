@@ -52,9 +52,8 @@ type DispatchConfig struct {
 	// do not consume queue quota.
 	MaxQueued int `json:"max_queued"`
 	// Timeout is the default per-call timeout; 0 means no per-call timeout (it
-	// previously meant 30 seconds), negative values are rejected. Tools that
-	// implement DispatchTimeoutProvider replace it with their own positive
-	// value, longer or shorter. Validation, authorization, journaling and execution
+	// previously meant 30 seconds), negative values are rejected. A positive
+	// ToolMetadata.Timeout replaces it, longer or shorter. Validation, authorization, journaling and execution
 	// share the clock; admission and both queueing stages pause it, and waiting
 	// is bounded only by the host and root budget ctx.
 	Timeout time.Duration `json:"timeout"`
@@ -122,6 +121,7 @@ type dispatchEntry struct {
 	version                   string
 	policy                    *durable.OperationPolicy
 	timeout                   time.Duration
+	metadata                  interfaces.ToolMetadata
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -196,26 +196,17 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		if e != nil {
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
 		}
-		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, resolved: resolved, timeout: cfg.Timeout}
-		if v, ok := tool.(DispatchTimeoutProvider); ok {
-			if timeout := v.DispatchTimeout(); timeout > 0 {
-				entry.timeout = timeout
-			} else if timeout < 0 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q timeout must not be negative", name).
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
-			}
+		meta := interfaces.DescribeTool(tool)
+		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
+		if meta.Timeout > 0 {
+			entry.timeout = meta.Timeout
+		} else if meta.Timeout < 0 {
+			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q timeout must not be negative", name).
+				WithComponent("dispatcher").
+				WithOperation("initialize").
+				WithContext("tool_name", name)
 		}
-		if v, ok := tool.(DurableIntentVersioner); ok {
-			entry.version = v.DurableIntentVersion()
-			if entry.version == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool version required").
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
-			}
-		}
+		entry.version = meta.IntentVersion
 		if v, ok := tool.(DurablePolicyProvider); ok {
 			policy := v.DurableOperationPolicy()
 			if policy.MaxAttempts < 1 {
@@ -226,24 +217,22 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			}
 			entry.policy = &policy
 		}
-		if v, ok := tool.(InterruptibleTool); ok {
-			if version, on := v.InterruptibleVersion(); on {
-				if entry.policy != nil {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name).
-						WithComponent("dispatcher").
-						WithOperation("initialize").
-						WithContext("tool_name", name)
-				}
-				if version == "" {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "可中断工具 %q 必须声明版本", name).
-						WithComponent("dispatcher").
-						WithOperation("initialize").
-						WithContext("tool_name", name)
-				}
-				// MaxAttempts 为 1：只允许从等待中重入，崩溃留下的 pending 仍交给宿主处理。
-				policy := durable.OperationPolicy{Resumable: true, MaxAttempts: 1}
-				entry.policy, entry.version = &policy, version
+		if meta.Interruptible {
+			if entry.policy != nil {
+				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name).
+					WithComponent("dispatcher").
+					WithOperation("initialize").
+					WithContext("tool_name", name)
 			}
+			if entry.version == "" {
+				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "可中断工具 %q 必须声明版本", name).
+					WithComponent("dispatcher").
+					WithOperation("initialize").
+					WithContext("tool_name", name)
+			}
+			// MaxAttempts 为 1：只允许从等待中重入，崩溃留下的 pending 仍交给宿主处理。
+			policy := durable.OperationPolicy{Resumable: true, MaxAttempts: 1}
+			entry.policy = &policy
 		}
 		d.entries[name] = entry
 		d.names = append(d.names, name)
@@ -948,10 +937,6 @@ func argumentResultMessage(out *interfaces.ToolOutput) (string, bool) {
 	return message, !out.Success && out.Error == "" && m["error"] == "invalid_arguments"
 }
 
-// ReturnsArgumentErrors implements interfaces.ArgumentErrorTool: the Builder
-// does not reject invalid arguments before committing the model turn.
-func (t *dispatchedTool) ReturnsArgumentErrors() bool { return t.d.config.ReturnArgumentErrors }
-
 func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.ToolOutput] {
 	return core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, req ToolRequest, emit func(core.StreamChunk[*interfaces.ToolOutput]) error) error {
 		// runnable 返回后流已结束、内部 ctx 已取消，推迟的 tool_end 无处可发，因此不推迟。
@@ -969,7 +954,7 @@ func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.
 // Tools returns wrappers suitable for Builder.WithTools. They use the same
 // dispatcher limits, validation and authorization as AsRunnable, without retry.
 // A wrapper supports concurrent calls (Builder.WithParallelToolCalls) only when
-// the registered tool declares interfaces.ConcurrentCallTool; one undeclared
+// the registered tool declares ToolMetadata.ConcurrentSafe; one undeclared
 // tool in a round makes the whole round sequential.
 func (d *Dispatcher) Tools() []interfaces.Tool {
 	if d == nil {
@@ -987,23 +972,27 @@ type dispatchedTool struct {
 	entry dispatchEntry
 }
 
-func (t *dispatchedTool) SupportsDurableCalls() bool { return true }
-func (t *dispatchedTool) Name() string               { return t.entry.name }
-func (t *dispatchedTool) Description() string        { return t.entry.description }
-func (t *dispatchedTool) ArgsSchema() string         { return t.entry.schema }
+func (t *dispatchedTool) Name() string        { return t.entry.name }
+func (t *dispatchedTool) Description() string { return t.entry.description }
+func (t *dispatchedTool) ArgsSchema() string  { return t.entry.schema }
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	return t.d.invoke(ctx, ToolRequest{Name: t.entry.name, Input: in}, func(*core.StreamEvent) error { return nil }, t.d.config.ReturnArgumentErrors)
 }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool by
-// forwarding the wrapped tool's declaration: it is true only when that tool
-// implements interfaces.ConcurrentCallTool and returns true. Concurrent calls
-// still share the MaxConcurrency limit.
-func (t *dispatchedTool) SupportsConcurrentCalls() bool {
-	c, ok := t.entry.tool.(interfaces.ConcurrentCallTool)
-	return ok && c.SupportsConcurrentCalls()
+// Descriptor implements interfaces.DescribedTool. It forwards the registered
+// tool's metadata (ConcurrentSafe calls still share MaxConcurrency) and adds
+// the Dispatcher's journaling, event and argument-error guarantees; with
+// ReturnArgumentErrors the Builder does not reject invalid arguments before
+// committing the model turn.
+func (t *dispatchedTool) Descriptor() interfaces.ToolMetadata {
+	meta := t.entry.metadata
+	meta.IntentVersion = t.entry.version
+	meta.Timeout = t.entry.timeout
+	meta.DurableCalls = true
+	meta.EmitsEvents = true
+	meta.ReturnArgErrors = t.d.config.ReturnArgumentErrors
+	return meta
 }
-func (t *dispatchedTool) EmitsToolEvents() bool { return true }
 
 // withCallDeadline 绑定单次调用的截止时间；零值表示不限时，只受 ctx 约束。
 func withCallDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {

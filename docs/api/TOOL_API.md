@@ -25,11 +25,21 @@ type Tool interface {
 | 接口 | 方法 | 作用 |
 |---|---|---|
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前的自定义校验 |
-| `ArgumentErrorTool` | `ReturnsArgumentErrors() bool` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
-| `ConcurrentCallTool` | `SupportsConcurrentCalls() bool` | 允许同一轮多个调用并发；还需 Builder `WithParallelToolCalls(n>=2)` |
-| `DurableCallTool` | `SupportsDurableCalls() bool` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力，经 `interfaces.DescribeTool` 读取；未实现时为零值 |
 
-`tools.Dispatcher.Tools()` 返回的工具实现后三个接口。
+`ToolMetadata` 的能力字段：
+
+| 字段 | 作用 |
+|---|---|
+| `ReturnArgErrors` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
+| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `WithParallelToolCalls(n>=2)` |
+| `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
+| `Interruptible` | 可在执行中途调用 `durable.AwaitInput`，须同时声明 `IntentVersion` |
+| `IntentVersion` | 持久意图版本；改变会拒绝旧版本的日志记录 |
+| `Timeout` | 经 Dispatcher 调用时替代默认单次超时 |
+
+`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，并声明 `DurableCalls`、`EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
 
 ### ToolInput / ToolOutput
 
@@ -215,7 +225,7 @@ Get 未找到返回 nil；List/Names 不保证顺序。Dispatcher 快照 Registr
 | OnResult | 首次与完成回放均调用，宿主应据稳定 ExecutionKey 幂等重建状态 |
 | Pipeline | 可选调用管线 |
 
-实现 DispatchTimeoutProvider 的工具可用正值覆盖默认单次超时，零值沿用默认；直接 Tool.Invoke 仍只受宿主 context 约束。宿主及根预算期限始终有效。OnResult 不受工具单次 Timeout 限制，应合作处理宿主 context。框架不能强杀忽略 context 的同步工具。
+声明 `ToolMetadata.Timeout` 的工具可用正值覆盖默认单次超时，零值沿用默认；直接 Tool.Invoke 仍只受宿主 context 约束。宿主及根预算期限始终有效。OnResult 不受工具单次 Timeout 限制，应合作处理宿主 context。框架不能强杀忽略 context 的同步工具。
 
 ## 参数错误、拒绝与恢复
 

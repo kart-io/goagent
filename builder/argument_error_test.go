@@ -141,12 +141,14 @@ func TestDirectToolNonArgumentFailureStillAborts(t *testing.T) {
 	require.Len(t, model.requests, 1)
 }
 
-// 只转发持久调用、未转发 ArgumentErrorTool 的包装器：持久回合仍在提交前校验参数。
+// 只声明持久调用、未转发 ReturnArgErrors 的包装器：持久回合仍在提交前校验参数。
 type durableOnlyTool struct{ interfaces.Tool }
 
-func (durableOnlyTool) SupportsDurableCalls() bool { return true }
+func (durableOnlyTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{DurableCalls: true}
+}
 
-func TestDurableTurnValidatesWhenArgumentErrorToolNotForwarded(t *testing.T) {
+func TestDurableTurnValidatesWhenArgumentErrorsNotForwarded(t *testing.T) {
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "arg-wrap"), store)
