@@ -17,7 +17,7 @@ import (
 type Plugin interface {
 	// Name 在一个 Host 内唯一：非空、无首尾空白、不含 "/"、"@" 与 "."（"." 是资源命名空间的分隔符）。
 	Name() string
-	// Version 进入持久运行中 PreStep 的身份：非空、无首尾空白、不含 "/"。
+	// Version 进入插件循环钩子的 HookSpec.Version，持久运行的意图随之变化：非空、无首尾空白、不含 "/"。
 	Version() string
 	// Contribute 在每次 Install 时调用，返回要装进本次构建的 Agent 的能力。
 	Contribute(ctx context.Context, env *Env) (Contribution, error)
@@ -35,28 +35,24 @@ type Dependent interface {
 	Requires() []string
 }
 
-// PreStep 是带身份的 PreStep 钩子；持久运行中以 "plugin/<名称>@<版本>/<Identity>" 进入日志，
-// 插件升级版本或改变 Identity 后，恢复旧运行以 operation intent or attempt policy changed 失败。
-// 持久意图由 Agent 上全部 PreStep 身份按注册顺序合并而成（宿主未带身份的 PreStep 计为空串），
-// 因此增删或调整含 PreStep 的插件、改变 Only 选择或注册顺序、升级任一含 PreStep 插件的版本（含补丁版本）、
-// 宿主增删 PreStep，都会使在途持久运行无法恢复；须先排空在途运行再做这些变更。
-type PreStep struct {
-	Identity string
-	Hook     builder.PreStepHook
-}
-
 // Contribution 是插件向 Agent 贡献的能力，各字段对应 Builder 的同名扩展点。
+//
+// 循环钩子的 Spec.Name 在插件内唯一且非空，安装时改写为 "plugin/<插件名>/<Name>"，Version 改写为插件版本
+// （Spec.Version 非空时为 "<插件版本>/<Version>"），Owner 为空时取插件名。持久运行的意图由全部钩子的 Name@Version
+// 按执行顺序组成，因此增删含钩子的插件、改变 Only 选择、升级插件版本（含补丁版本）都会使在途持久运行无法恢复，
+// 须先排空在途运行再做这些变更。
 type Contribution struct {
 	Tools          []interfaces.Tool
 	PromptSections []builder.PromptSection
 	PromptContexts []builder.PromptContext
-	PreSteps       []PreStep
-	RequestHooks   []builder.RequestHook
-	RequestErrors  []builder.RequestErrorHook
+	PreSteps       []builder.HookRule[builder.PreStepHook]
+	ToolFilters    []builder.HookRule[builder.ToolFilterHook]
+	RequestHooks   []builder.HookRule[builder.RequestHook]
+	RequestErrors  []builder.HookRule[builder.RequestErrorHook]
 	// MaxRecoveries 只对 RequestErrors 生效，是首次请求之后的重试次数；所选插件取最大值，全为 0 时不恢复。
-	// Install 会覆盖此前 WithRequestError 设置的上限；宿主要自定义上限，须在 Install 之后调用 WithRequestError。
+	// Install 会覆盖此前 WithMaxRequestRecoveries 设置的上限；宿主要自定义上限，须在 Install 之后调用。
 	MaxRecoveries int
-	TurnStopping  []builder.TurnStoppingHook
+	TurnStopping  []builder.HookRule[builder.TurnStoppingHook]
 	Middleware    []middleware.Middleware
 	Callbacks     []core.Callback
 }

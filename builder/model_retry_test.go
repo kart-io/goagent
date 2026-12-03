@@ -52,7 +52,7 @@ func TestModelRetryRecoversTransientFailure(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 3})
 	require.NoError(t, err)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 5)), steps: []error{unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithRequestError(2, RetryTransient(2, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(budget.WithController(context.Background(), c), "q")
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestModelRetryStopsWhenNotRetryable(t *testing.T) {
 				ctx, cancel = tc.ctx()
 			}
 			defer cancel()
-			agent, err := NewSimpleBuilder(tc.model).WithRequestError(tc.retries, RetryTransient(tc.retries, noWait)).Build()
+			agent, err := NewSimpleBuilder(tc.model).WithMaxRequestRecoveries(tc.retries).WithRequestError(testSpec("recover", ""), RetryTransient(tc.retries, noWait)).Build()
 			require.NoError(t, err)
 			started := time.Now()
 			_, err = agent.AsRunnable().Invoke(ctx, "q")
@@ -98,7 +98,7 @@ func TestModelRetryStopsWhenNotRetryable(t *testing.T) {
 
 func TestModelRetryDoesNotRepeatEmittedText(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Delta: "半句"}, {Done: true, Error: unavailable(503, 0)}}, answerTurn("完整", 1))}
-	agent, err := NewSimpleBuilder(model).WithRequestError(2, RetryTransient(2, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 	var pe *llm.ProviderError
@@ -109,7 +109,7 @@ func TestModelRetryDoesNotRepeatEmittedText(t *testing.T) {
 // 调用方声明能丢弃中途输出后，已输出片段的失败请求照常重试，最终答复只来自重试成功的那次。
 func TestModelRetryReplaysPartialOutputWhenAllowed(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Delta: "半句"}, {Done: true, Error: unavailable(503, 0)}}, answerTurn("完整", 1))}
-	agent, err := NewSimpleBuilder(model).WithRequestError(2, RetryTransient(2, noWait)).WithReplayablePartialOutput().Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).WithReplayablePartialOutput().Build()
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "q")
 	require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestModelRetryReplaysPartialOutputWhenAllowed(t *testing.T) {
 
 func TestModelRetryHonorsRetryAfter(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(429, 60*time.Millisecond)}}
-	agent, err := NewSimpleBuilder(model).WithRequestError(1, RetryTransient(1, func(int) time.Duration { return time.Hour })).Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, func(int) time.Duration { return time.Hour })).Build()
 	require.NoError(t, err)
 	started := time.Now()
 	out, err := agent.AsRunnable().Invoke(context.Background(), "q")
@@ -130,7 +130,7 @@ func TestModelRetryHonorsRetryAfter(t *testing.T) {
 
 func TestModelRetryDoesNotWaitBeyondRetryAfterCap(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(429, 2*constants.MaxModelRetryAfter)}}
-	agent, err := NewSimpleBuilder(model).WithRequestError(1, RetryTransient(1, noWait)).WithTimeout(time.Hour).Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, noWait)).WithTimeout(time.Hour).Build()
 	require.NoError(t, err)
 	started := time.Now()
 	_, err = agent.AsRunnable().Invoke(context.Background(), "q")
@@ -144,7 +144,7 @@ func TestModelRetryRejectedByBudgetBeforeSend(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 1})
 	require.NoError(t, err)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithRequestError(3, RetryTransient(3, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(3).WithRequestError(testSpec("recover", ""), RetryTransient(3, noWait)).Build()
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(budget.WithController(context.Background(), c), "q")
 	require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
@@ -172,13 +172,13 @@ func TestModelRetryDurableReplayUsesSuccessfulAttemptKey(t *testing.T) {
 	require.NoError(t, err)
 	ctx = budget.WithController(ctx, c)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 7)), steps: []error{unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithRequestError(2, RetryTransient(2, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
 	require.NoError(t, err)
 	first, err := agent.AsRunnable().Invoke(ctx, "q")
 	require.NoError(t, err)
 
 	// 修改重试配置后恢复：不因意图变化被拒绝，也不发新请求。
-	resumed, err := NewSimpleBuilder(model).WithDurableScope("retry").WithRequestError(5, RetryTransient(5, noWait)).Build()
+	resumed, err := NewSimpleBuilder(model).WithDurableScope("retry").WithMaxRequestRecoveries(5).WithRequestError(testSpec("recover", ""), RetryTransient(5, noWait)).Build()
 	require.NoError(t, err)
 	model.turns = nil
 	second, err := resumed.AsRunnable().Invoke(ctx, "q")
@@ -215,7 +215,7 @@ func TestModelRetryCrashDuringRetryNeedsHostAttention(t *testing.T) {
 	require.NoError(t, err)
 	ctx = budget.WithController(ctx, c)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 7)), steps: []error{unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithRequestError(2, RetryTransient(2, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "q")
 	require.ErrorContains(t, err, "crash")
@@ -236,7 +236,7 @@ func TestModelRetryInToolLoop(t *testing.T) {
 		answerTurn("三十天", 1),
 	), steps: []error{nil, unavailable(502, 0)}}
 	lookup := &countingEventTool{MockTool: NewMockTool("lookup", "30")}
-	agent, err := NewSimpleBuilder(model).WithTools(lookup).WithMaxIterations(2).WithRequestError(1, RetryTransient(1, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithTools(lookup).WithMaxIterations(2).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, noWait)).Build()
 	require.NoError(t, err)
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 3})
 	require.NoError(t, err)
@@ -259,7 +259,7 @@ func TestRequestErrorInDurableToolLoop(t *testing.T) {
 		require.NoError(t, reg.Register(plainTool()))
 		dispatch, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, err)
-		agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithTools(dispatch.Tools()...).WithRequestError(1, hook).Build()
+		agent, err := NewSimpleBuilder(model).WithDurableScope("retry").WithTools(dispatch.Tools()...).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), hook).Build()
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "q")
 		return model, err

@@ -66,10 +66,11 @@ After `Interrupt`, the Handle waits for the current ExecuteStream to exit (inclu
 
 | Option | When | Capability |
 |---|---|---|
-| `WithPreStep` / `WithIdentifiedPreStep` | After claiming inbox inputs, before sending the request | Rewrite messages (e.g. compression), or `Halt` to finish without calling the model; the identified version refuses to resume old durable runs after the configuration changes |
+| `WithPreStep` | After claiming inbox inputs, before sending the request | Rewrite messages (e.g. compression), or `Halt` to finish without calling the model; the hooks' `Name@Version` form the durable intent, so changing them refuses to resume old durable runs |
+| `WithToolFilter` | Before every model request | Narrow the tools offered to the model for this step; authorization stays with the Dispatcher, and durable runs replay the journaled selection |
 | `WithOffload` | Same as PreStep | Replace oversized tool results with references; see [Context Policy](../docs/guides/CONTEXT_POLICY.md) |
 | `WithRequestHook` | Before sending the model request | Replace the client (routing, switching models), adjust parameters |
-| `WithRequestError` | Model request failed | Decide to retry, compress (replace messages), or fall back (replace the client) based on the classification from `llm.ClassifyError`; `RetryTransient` is the component that retries transient failures unchanged |
+| `WithRequestError` | Model request failed | Decide to retry, compress (replace messages), or fall back (replace the client) based on the classification from `llm.ClassifyError`; `RetryTransient` is the component that retries transient failures unchanged; `WithMaxRequestRecoveries` sets the per-step limit (default 3) |
 | `WithTurnStopping` | Model gave a final answer and no Steer is pending | Return a user message to continue (goal-driven, Stop hook) |
 | `WithPromptSections` | Computed once at the start of each turn | Appended to the system prompt; bytes stay unchanged within a turn to keep the prompt-cache prefix |
 | `WithPromptContexts` | Recomputed every step | Attached as a user message at the end of this request; does not enter later history |

@@ -48,7 +48,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 	agent, err := NewSimpleBuilder(model).WithSystemPrompt("你是助手").WithSessionID("s").WithSessionLog(store).
 		WithTools(plainTool()).WithMaxIterations(5).
 		// 第三步前压缩：只保留最近一次工具调用。
-		WithPreStep(func(_ context.Context, s *Step) (PreStepResult, error) {
+		WithPreStep(testSpec("pre", ""), func(_ context.Context, s *Step) (PreStepResult, error) {
 			if s.Index == 2 {
 				n := len(s.Messages)
 				s.Messages = []llm.Message{s.Messages[0], llm.UserMessage("[摘要] 已查询一次"), s.Messages[n-2], s.Messages[n-1]}
@@ -56,7 +56,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 			return PreStepResult{}, nil
 		}).
 		WithPromptContexts(PromptContext{Name: "n", Text: func(p PromptScope) string { return "步骤上下文" }}).
-		WithRequestHook(func(ctx context.Context, req *ModelRequest) error {
+		WithRequestHook(testSpec("request", ""), func(ctx context.Context, req *ModelRequest) error {
 			derived, err := session.DeriveMessages(sessionEvents(t, store, "s"))
 			require.NoError(t, err)
 			msgs := req.Request.Messages

@@ -98,8 +98,8 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
     Timeout:              30 * time.Second, // per-call timeout; 0 = no deadline
     ReturnArgumentErrors: true,             // hand argument errors back to the model to correct instead of aborting
     Pipeline: &tools.Pipeline{
-        Pre:  []tools.PreHook{(&policy.Policy{Default: policy.Allow}).Hook()},
-        Post: []tools.PostHook{spillStore.Hook()},
+        Pre:  []tools.PreRule{{Spec: tools.HookSpec{Name: "policy"}, Hook: (&policy.Policy{Default: policy.Allow}).Hook()}},
+        Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "spill"}, Hook: spillStore.Hook()}},
     },
 })
 if err != nil {

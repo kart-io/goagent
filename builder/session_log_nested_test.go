@@ -105,7 +105,7 @@ func TestNestedPlainAgentAllowsParentDurableResume(t *testing.T) {
 	build := func() *SimpleAgent {
 		t.Helper()
 		a, err := NewSimpleBuilder(model).WithTools(dispatched...).WithSessionID("parent").WithSessionLog(store).WithDurableScope("parent").
-			WithRequestHook(func(_ context.Context, req *ModelRequest) error {
+			WithRequestHook(testSpec("request", ""), func(_ context.Context, req *ModelRequest) error {
 				if req.Step == 1 && !stopped {
 					stopped = true
 					return errors.New("注入中断")

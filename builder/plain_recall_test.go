@@ -206,7 +206,7 @@ func TestPlainRecallRetryHydratesAfterForget(t *testing.T) {
 			model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "暂时失败", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
 				return mocks.ScriptedReply{}, errors.New("暂时失败")
 			}}, mocks.TextReply("再次发送", "好"))
-			a, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithLongTermMemory(m).WithRequestError(1, func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
+			a, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithLongTermMemory(m).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
 				if err := m.Forget(ctx, ids[0]); err != nil {
 					return RequestErrorDecision{}, err
 				}

@@ -24,7 +24,7 @@ p := &policy.Policy{
 
 dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
     Pipeline: &tools.Pipeline{
-        Pre:      []tools.PreHook{p.Hook()},
+        Pre:      []tools.PreRule{{Spec: tools.HookSpec{Name: "policy"}, Hook: p.Hook()}},
         Approver: approver, // receives PreAsk calls
     },
 })

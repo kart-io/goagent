@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
@@ -81,9 +83,19 @@ type SessionGrant interface {
 // PreHook hooks all run in order, and verdicts are aggregated as Stop > Deny >
 // Substitute > Ask > Allow regardless of hook order: feedback from multiple
 // Denys is merged and passed to the model; multiple Asks are merged into one
-// approval; multiple Substitutes are an error. Returning an error aborts the
-// run.
+// approval; multiple Substitutes are an error. A returned error (or panic) is
+// handled by the rule's FailurePolicy.
 type PreHook func(ctx context.Context, call *Call) (PreDecision, error)
+
+// PreRule is a PreHook with its declaration. Spec.Stage is StagePreTool.
+// Spec.Mode applies to the hook's verdict: HookMonitor records the verdict in
+// observe and allows the call; HookSoft turns a Deny into an Ask without a
+// session grant. Spec.FailurePolicy applies when the hook fails: FailOpen
+// allows the call, FailClosed rejects it, FailEscalate asks the Approver.
+type PreRule struct {
+	Spec HookSpec
+	Hook PreHook
+}
 
 // Guard can only deny, never allow, and is meant for non-bypassable hard
 // constraints; returning a non-empty string denies the call, which is passed
@@ -104,9 +116,17 @@ type PostDecision struct {
 }
 
 // PostHook hooks process successful results and Rejected results (including
-// denied calls) in order, and may replace the result or append context.
-// Returning an error aborts the run.
+// denied calls) in order, and may replace the result or append context. A
+// returned error (or panic) aborts the run unless the rule is FailOpen.
 type PostHook func(ctx context.Context, call *Call, out *interfaces.ToolOutput) (PostDecision, error)
+
+// PostRule is a PostHook with its declaration. Spec.Stage is StagePostTool.
+// The tool has already run, so FailClosed is not allowed; FailOpen keeps the
+// result unchanged when the hook fails.
+type PostRule struct {
+	Spec HookSpec
+	Hook PostHook
+}
 
 // ApprovalOutcome is the outcome of an approval. The zero value is
 // ApprovalUnavailable: when no one can answer, the call is treated as denied.
@@ -161,8 +181,12 @@ func (f ApproverFunc) Approve(ctx context.Context, req ApprovalRequest) (Approva
 // DispatchConfig.Timeout; Around, the tool and PostHook run within the
 // timeout. Hooks and the Approver must not modify Call.Args: the Dispatcher
 // fails the call if they do. Use PreSubstitute to change arguments.
+//
+// Pre and Post rules run in HookSpec.Priority order (lowest first, ties in
+// slice order). NewDispatcher validates them with BuildHookGraph and fixes the
+// order; changing Pre or Post afterwards has no effect.
 type Pipeline struct {
-	Pre      []PreHook
+	Pre      []PreRule
 	Approver Approver
 	// ApprovalTimeout bounds a single wait for approval; after it expires, a
 	// late approval is still treated as denied. 0 means no timeout, so the wait
@@ -174,7 +198,13 @@ type Pipeline struct {
 	GrantTTL time.Duration
 	Guards   []Guard
 	Around   []Around
-	Post     []PostHook
+	Post     []PostRule
+
+	prepared  sync.Once
+	preRules  []PreRule
+	postRules []PostRule
+	specs     []HookSpec
+	initErr   error
 
 	grantsMu sync.Mutex // 串行协调授权映射的清理、新增和撤销
 	grants   sync.Map   // SessionID -> *grantSet
@@ -404,10 +434,15 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool) (
 		subs   []*Substitution
 		asks   []hookAsk
 	)
-	for i, hook := range p.Pre {
-		d, err := callPre(ctx, hook, call)
+	for i, rule := range p.preRules {
+		d, err := callPre(ctx, rule.Hook, call)
 		if err != nil {
-			return nil, nil, err
+			if d, err = preFailure(ctx, rule.Spec, call, err); err != nil {
+				return nil, nil, err
+			}
+		}
+		if _, ok := preKindNames[d.Kind]; ok {
+			d = applyMode(ctx, rule.Spec, call, d)
 		}
 		switch d.Kind {
 		case PreAllow:
@@ -543,10 +578,14 @@ func (p *Pipeline) around(ctx context.Context, call *Call, body func(context.Con
 
 // post 依次执行 PostHook。
 func (p *Pipeline) post(ctx context.Context, call *Call, out *interfaces.ToolOutput) (*interfaces.ToolOutput, error) {
-	for _, hook := range p.Post {
-		d, err := callPost(ctx, hook, call, out)
+	for _, rule := range p.postRules {
+		d, err := callPost(ctx, rule.Hook, call, out)
 		if err != nil {
-			return nil, err
+			if rule.Spec.FailurePolicy != FailOpen || isContextError(err) {
+				return nil, err
+			}
+			emitHook(ctx, "hook_fail_open", rule.Spec, observe.ErrorKind(err))
+			continue
 		}
 		if d.Replace != nil {
 			out = d.Replace
@@ -558,6 +597,107 @@ func (p *Pipeline) post(ctx context.Context, call *Call, out *interfaces.ToolOut
 		}
 	}
 	return out, nil
+}
+
+var preKindNames = map[PreKind]string{
+	PreAllow:      "allow",
+	PreDeny:       "deny",
+	PreAsk:        "ask",
+	PreStop:       "stop",
+	PreSubstitute: "substitute",
+}
+
+// prepare 在首个 Dispatcher 创建时校验规则并按 Priority 固定执行顺序；共享同一 Pipeline 的 Dispatcher 复用结果。
+func (p *Pipeline) prepare() error {
+	p.prepared.Do(func() {
+		pre, post := slices.Clone(p.Pre), slices.Clone(p.Post)
+		var errs []error
+		for i := range pre {
+			pre[i].Spec, errs = withStage(pre[i].Spec, StagePreTool, pre[i].Hook == nil, errs)
+		}
+		for i := range post {
+			post[i].Spec, errs = withStage(post[i].Spec, StagePostTool, post[i].Hook == nil, errs)
+		}
+		if len(errs) > 0 {
+			p.initErr = errors.Join(errs...)
+			return
+		}
+		slices.SortStableFunc(pre, func(a, b PreRule) int { return cmp.Compare(a.Spec.Priority, b.Spec.Priority) })
+		slices.SortStableFunc(post, func(a, b PostRule) int { return cmp.Compare(a.Spec.Priority, b.Spec.Priority) })
+		specs := make([]HookSpec, 0, len(pre)+len(post))
+		for _, r := range pre {
+			specs = append(specs, r.Spec)
+		}
+		for _, r := range post {
+			specs = append(specs, r.Spec)
+		}
+		if _, p.initErr = BuildHookGraph(specs); p.initErr != nil {
+			return
+		}
+		p.preRules, p.postRules, p.specs = pre, post, specs
+	})
+	return p.initErr
+}
+
+func withStage(spec HookSpec, stage HookStage, nilHook bool, errs []error) (HookSpec, []error) {
+	if nilHook {
+		errs = append(errs, hookSpecError("hook %q at stage %s is nil", spec.Name, stage))
+	}
+	spec, err := spec.WithStage(stage)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	return spec, errs
+}
+
+// HookSpecs returns the declarations of the Pre and Post rules, with Stage
+// filled in, as validated by NewDispatcher. It returns nil before the
+// Pipeline has been given to NewDispatcher or when validation failed.
+func (p *Pipeline) HookSpecs() []HookSpec {
+	if p == nil {
+		return nil
+	}
+	return slices.Clone(p.specs)
+}
+
+// preFailure 按失败策略把钩子自身的失败转为裁决；上下文取消与未声明策略时原样返回错误。
+func preFailure(ctx context.Context, spec HookSpec, call *Call, err error) (PreDecision, error) {
+	if isContextError(err) {
+		return PreDecision{}, err
+	}
+	reason := fmt.Sprintf("policy hook %s failed", spec.Name)
+	switch spec.FailurePolicy {
+	case FailOpen:
+		emitHook(ctx, "hook_fail_open", spec, observe.ErrorKind(err))
+		return PreDecision{}, nil
+	case FailClosed:
+		emitHook(ctx, "hook_fail_closed", spec, observe.ErrorKind(err))
+		return PreDecision{Kind: PreDeny, Feedback: call.Tool + " is denied: " + reason}, nil
+	case FailEscalate:
+		emitHook(ctx, "hook_escalate", spec, observe.ErrorKind(err))
+		return PreDecision{Kind: PreAsk, Feedback: reason}, nil
+	}
+	return PreDecision{}, err
+}
+
+// applyMode 按灰度模式改写裁决：monitor 只记录不拦截，soft 把拒绝降为不带会话授权的审批。
+func applyMode(ctx context.Context, spec HookSpec, call *Call, d PreDecision) PreDecision {
+	switch spec.Mode {
+	case HookMonitor:
+		emitHook(ctx, "hook_monitor", spec, preKindNames[d.Kind])
+		return PreDecision{}
+	case HookSoft:
+		if d.Kind == PreDeny {
+			emitHook(ctx, "hook_soft", spec, preKindNames[d.Kind])
+			return PreDecision{Kind: PreAsk, Feedback: d.Feedback}
+		}
+	}
+	return d
+}
+
+// emitHook 记录钩子裁决或失败；Path 为钩子名（工具名已由工具事件的路径前缀给出），ErrorKind 为裁决名或错误类别。
+func emitHook(ctx context.Context, typ string, spec HookSpec, kind string) {
+	observe.Emit(ctx, observe.Event{Type: typ, Path: spec.Name, ErrorKind: kind})
 }
 
 func callPre(ctx context.Context, hook PreHook, call *Call) (d PreDecision, err error) {

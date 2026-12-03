@@ -208,7 +208,7 @@ func TestModelResendSkipsOrdinaryFailure(t *testing.T) {
 func TestModelResendWithRequestRetries(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("好的", 7)), steps: []error{unavailable(503, 0), nil, unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("resend").WithInterruptedModelResends(2).WithRequestError(2, RetryTransient(2, noWait)).Build()
+	agent, err := NewSimpleBuilder(model).WithDurableScope("resend").WithInterruptedModelResends(2).WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
 	require.NoError(t, err)
 
 	*f.crash = true

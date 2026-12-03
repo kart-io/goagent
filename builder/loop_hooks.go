@@ -52,12 +52,6 @@ type PreStepResult struct {
 // assembled; returning an error aborts the run.
 type PreStepHook func(ctx context.Context, step *Step) (PreStepResult, error)
 
-// preStep 是注册的 PreStep 钩子与其身份。
-type preStep struct {
-	identity string
-	hook     PreStepHook
-}
-
 // ModelRequest is the model request about to be sent. Request hooks may replace
 // Client (routing, switching models) or modify the parameters of Request; Tools
 // is read-only.
@@ -126,7 +120,7 @@ func defaultRetryBackoff(retry int) time.Duration {
 // starting at 500ms, capped at 8s). It gives up when the wait would pass the
 // ctx deadline or Retry-After exceeds 1 minute. retries is the number of
 // retries after the first request, so 0 never retries; it caps the recoveries
-// already made in this step and shares WithRequestError's maxRecoveries with
+// already made in this step and shares WithMaxRequestRecoveries with
 // recoveries by other hooks.
 func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestErrorHook {
 	if backoff == nil {
@@ -210,44 +204,43 @@ type PromptContext struct {
 	Text  func(PromptScope) string
 }
 
-// WithPreStep appends PreStep hooks.
-func (b *AgentBuilder[S]) WithPreStep(hooks ...PreStepHook) *AgentBuilder[S] {
-	for _, hook := range hooks {
-		b.config.PreStep = append(b.config.PreStep, preStep{hook: hook})
-	}
+// WithPreStep appends a PreStep hook (stage toolspkg.StagePreStep). In durable
+// runs the Name@Version of every PreStep hook, in execution order, becomes the
+// intent of the step's PreStep record: after hooks are added, removed, renamed
+// or given a new Version, resuming an old run fails with intent changed
+// instead of replaying results computed under the old configuration. Put a
+// configuration digest in Spec.Version when the hook's behavior depends on it.
+func (b *AgentBuilder[S]) WithPreStep(spec toolspkg.HookSpec, hook PreStepHook) *AgentBuilder[S] {
+	b.config.PreStep = append(b.config.PreStep, HookRule[PreStepHook]{Spec: spec, Hook: hook})
 	return b
 }
 
-// WithIdentifiedPreStep appends a PreStep hook with an identity. identity
-// identifies the hook's configuration (such as a version and configuration
-// digest) and becomes part of the intent of the PreStep record in the durable
-// journal: after the configuration changes, resuming an old run fails with
-// intent changed instead of replaying results computed under the old
-// configuration.
-func (b *AgentBuilder[S]) WithIdentifiedPreStep(identity string, hook PreStepHook) *AgentBuilder[S] {
-	b.config.PreStep = append(b.config.PreStep, preStep{identity: identity, hook: hook})
+// WithRequestHook appends a Request hook (stage toolspkg.StagePreModel).
+func (b *AgentBuilder[S]) WithRequestHook(spec toolspkg.HookSpec, hook RequestHook) *AgentBuilder[S] {
+	b.config.RequestHooks = append(b.config.RequestHooks, HookRule[RequestHook]{Spec: spec, Hook: hook})
 	return b
 }
 
-// WithRequestHook appends Request hooks.
-func (b *AgentBuilder[S]) WithRequestHook(hooks ...RequestHook) *AgentBuilder[S] {
-	b.config.RequestHooks = append(b.config.RequestHooks, hooks...)
+// WithRequestError appends a RequestError hook (stage toolspkg.StageModelError).
+// Hooks are consulted only while the step has recoveries left; see
+// WithMaxRequestRecoveries.
+func (b *AgentBuilder[S]) WithRequestError(spec toolspkg.HookSpec, hook RequestErrorHook) *AgentBuilder[S] {
+	b.config.RequestErrorHooks = append(b.config.RequestErrorHooks, HookRule[RequestErrorHook]{Spec: spec, Hook: hook})
 	return b
 }
 
-// WithRequestError appends RequestError hooks; maxRecoveries is the per-step
-// number of retries hooks may decide, not counting the first request. 0 means
-// no recovery (hooks are not consulted) and negative values are rejected by
-// Build. The previous default for 0 was 3.
-func (b *AgentBuilder[S]) WithRequestError(maxRecoveries int, hooks ...RequestErrorHook) *AgentBuilder[S] {
-	b.config.RequestErrorHooks = append(b.config.RequestErrorHooks, hooks...)
-	b.config.MaxRequestRecoveries = maxRecoveries
+// WithMaxRequestRecoveries sets the per-step number of retries RequestError
+// hooks may decide, not counting the first request. 0 (the default) means no
+// recovery: hooks are not consulted. Negative values are rejected by Build.
+func (b *AgentBuilder[S]) WithMaxRequestRecoveries(n int) *AgentBuilder[S] {
+	b.config.MaxRequestRecoveries = n
 	return b
 }
 
-// WithTurnStopping appends TurnStopping hooks.
-func (b *AgentBuilder[S]) WithTurnStopping(hooks ...TurnStoppingHook) *AgentBuilder[S] {
-	b.config.TurnStopping = append(b.config.TurnStopping, hooks...)
+// WithTurnStopping appends a TurnStopping hook (stage
+// toolspkg.StageTurnStopping).
+func (b *AgentBuilder[S]) WithTurnStopping(spec toolspkg.HookSpec, hook TurnStoppingHook) *AgentBuilder[S] {
+	b.config.TurnStopping = append(b.config.TurnStopping, HookRule[TurnStoppingHook]{Spec: spec, Hook: hook})
 	return b
 }
 
@@ -353,23 +346,6 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	return append([]llm.Message{llm.SystemMessage(text)}, messages...)
 }
 
-// preStepIntent 是 PreStep 记录的意图：没有带身份的钩子时同其他扩展点，否则包含按注册顺序的全部身份。
-func (a *ConfigurableAgent[S]) preStepIntent() (json.RawMessage, error) {
-	identities := make([]string, len(a.config.PreStep))
-	named := false
-	for i, p := range a.config.PreStep {
-		identities[i] = p.identity
-		named = named || p.identity != ""
-	}
-	if !named {
-		return loopIntent, nil
-	}
-	return json.Marshal(struct {
-		Version string   `json:"version"`
-		PreStep []string `json:"pre_step"`
-	}{"goagent-loop-v1", identities})
-}
-
 func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) ([]llm.Message, PreStepResult, error) {
 	if len(a.config.PreStep) == 0 {
 		return messages, PreStepResult{}, nil
@@ -378,17 +354,22 @@ func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int
 		Messages []llm.Message `json:"messages"`
 		Result   PreStepResult `json:"result"`
 	}
-	intent, err := a.preStepIntent()
+	intent, err := hookIntent(a.config.PreStep)
 	if err != nil {
 		return nil, PreStepResult{}, err
 	}
 	o, err := journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (outcome, error) {
 		step := &Step{Index: round, Messages: messages, Inputs: inputs, Final: final}
 		for _, p := range a.config.PreStep {
-			hook := p.hook
+			before := step.Messages
 			var r PreStepResult
-			if err := callHook("PreStep", func() (e error) { r, e = hook(ctx, step); return }); err != nil {
+			ok, err := runRule(ctx, "PreStep", p.Spec, func() (e error) { r, e = p.Hook(ctx, step); return })
+			if err != nil {
 				return outcome{}, err
+			}
+			if !ok {
+				step.Messages = before
+				continue
 			}
 			if r.Halt {
 				return outcome{Messages: step.Messages, Result: r}, nil
@@ -401,10 +382,10 @@ func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int
 
 func (a *ConfigurableAgent[S]) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
 	return journaled(ctx, fmt.Sprintf("loop/stopping/%d", stopping.Step), func(ctx context.Context) (string, error) {
-		for _, hook := range a.config.TurnStopping {
+		for _, rule := range a.config.TurnStopping {
 			var next string
-			if err := callHook("TurnStopping", func() (e error) {
-				next, e = hook(ctx, stopping)
+			if _, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
+				next, e = rule.Hook(ctx, stopping)
 				return
 			}); err != nil {
 				return "", err
@@ -428,9 +409,9 @@ func (a *ConfigurableAgent[S]) requestRecovery(step int, messages *[]llm.Message
 			return nil, nil
 		}
 		failure := &RequestFailure{Step: step, Attempt: *attempt, Err: err, Class: llm.ClassifyError(err), Messages: *messages, Emitted: emitted && !a.config.ReplayablePartialOutput}
-		for _, hook := range a.config.RequestErrorHooks {
+		for _, rule := range a.config.RequestErrorHooks {
 			var d RequestErrorDecision
-			if herr := callHook("RequestError", func() (e error) { d, e = hook(ctx, failure); return }); herr != nil {
+			if _, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return }); herr != nil {
 				return nil, herr
 			}
 			if d.Action == RequestRetry {
@@ -485,9 +466,14 @@ func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, roun
 		return nil, nil, messages, err
 	}
 	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
-	for _, hook := range a.config.RequestHooks {
-		if err := callHook("Request", func() error { return hook(ctx, req) }); err != nil {
+	for _, rule := range a.config.RequestHooks {
+		saved := *req
+		ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
+		if err != nil {
 			return nil, nil, messages, err
+		}
+		if !ok {
+			*req = saved
 		}
 	}
 	if req.Client == nil || req.Request == nil {

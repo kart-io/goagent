@@ -95,9 +95,9 @@ func TestNativeFactoryApprovalBoundToStoredDecision(t *testing.T) {
 				if err != nil {
 					return nil, nil, err
 				}
-				d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Approver: ap, Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+				d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Approver: ap, Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 					return tools.PreDecision{Kind: tools.PreAsk}, nil
-				}}}})
+				}}}}})
 				if err != nil {
 					return nil, nil, err
 				}

@@ -40,12 +40,13 @@
 | `WithReturnDirectTools(names ...string)` | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
 | `WithEmptyAnswerRetries(n int)` | 模型返回空回答时重问次数；默认 0，每次重问占用一次迭代额度 |
 | `WithOffload(*contextpolicy.Offload)` | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |
-| `WithPreStep(...PreStepHook)` | 每次模型请求前改写 `Step.Messages`，或以 `PreStepResult{Halt: true}` 直接结束 |
-| `WithIdentifiedPreStep(identity, hook)` | 带身份的 PreStep；身份改变后恢复旧的持久运行以 `intent changed` 失败 |
-| `WithRequestHook(...RequestHook)` | 发送前替换 `ModelRequest.Client` 或修改 `Request` 参数 |
-| `WithRequestError(maxRecoveries int, ...RequestErrorHook)` | 模型请求失败时决定重试、替换消息或替换客户端；`maxRecoveries` 为单步恢复上限（默认 3） |
+| `WithPreStep(spec, PreStepHook)` | 每次模型请求前改写 `Step.Messages`，或以 `PreStepResult{Halt: true}` 直接结束；任一 PreStep 的 `Name@Version` 改变后，恢复旧的持久运行以 `intent changed` 失败 |
+| `WithToolFilter(spec, ToolFilterHook)` | 每次请求前收窄提供给模型的工具；持久运行回放记录的选择 |
+| `WithRequestHook(spec, RequestHook)` | 发送前替换 `ModelRequest.Client` 或修改 `Request` 参数 |
+| `WithRequestError(spec, RequestErrorHook)` | 模型请求失败时决定重试、替换消息或替换客户端 |
+| `WithMaxRequestRecoveries(n)` | `WithRequestError` 钩子的单步恢复上限（默认 3，0 表示不恢复） |
 | `RetryTransient(retries, backoff)` | 原样重试 `llm.ClassifyError` 判定为暂时性的失败（429、5xx、连接错误）；已输出文本后不重试 |
-| `WithTurnStopping(...TurnStoppingHook)` | 模型给出最终答复时返回非空字符串，作为 user 消息续跑 |
+| `WithTurnStopping(spec, TurnStoppingHook)` | 模型给出最终答复时返回非空字符串，作为 user 消息续跑 |
 | `WithPromptSections(...PromptSection)` | 每轮开始时计算一次，进入 system，保持提示词缓存前缀稳定 |
 | `WithPromptContexts(...PromptContext)` | 每步重算，作为一条 user 消息附在本次请求末尾，不进入历史 |
 | `WithSessionLog(session.Store)` | 会话写入 [core/session](../../core/session/README_CN.md) 事件日志，模型历史从日志推导 |
@@ -73,14 +74,15 @@ return builder.NewSimpleBuilder(client).
         Name: "rules",
         Text: func(builder.PromptScope) string { return "只回答与订单有关的问题。" },
     }).
-    WithRequestHook(func(ctx context.Context, req *builder.ModelRequest) error {
+    WithRequestHook(tools.HookSpec{Name: "temperature"}, func(ctx context.Context, req *builder.ModelRequest) error {
         req.Request.Temperature = 0.2
         return nil
     }).
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 200 * time.Millisecond
     })).
-    WithTurnStopping(func(ctx context.Context, s *builder.Stopping) (string, error) {
+    WithTurnStopping(tools.HookSpec{Name: "require-answer"}, func(ctx context.Context, s *builder.Stopping) (string, error) {
         if s.Answer == "" && s.Continued == 0 {
             return "请给出最终答复。", nil
         }

@@ -126,7 +126,7 @@ if err != nil {
 }
 ```
 
-Classification relies on `*llm.ProviderError`, which every Provider constructs for both streaming and non-streaming request failures. To retry model requests in the Builder, use `WithRequestError(n, builder.RetryTransient(n, nil))`; see [Core API](../api/CORE_API.md#模型请求恢复).
+Classification relies on `*llm.ProviderError`, which every Provider constructs for both streaming and non-streaming request failures. To retry model requests in the Builder, use `WithMaxRequestRecoveries(n).WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(n, nil))`; see [Core API](../api/CORE_API.md#模型请求恢复).
 
 ## Timeouts
 

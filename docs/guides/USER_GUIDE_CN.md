@@ -67,7 +67,7 @@ fmt.Println(output.Result)
 ## 上下文、重试与观察
 
 - 长工具结果通过 WithOffload 和已注册的读取工具处理；旧 ContextPolicy/WithContextPolicies 已删除，迁移见 [上下文指南](CONTEXT_POLICY_CN.md)。
-- 自定义请求前改写通过 WithIdentifiedPreStep 管理持久身份；角色和业务分派不放进通用上下文钩子。
+- 自定义请求前改写用 WithPreStep，持久运行把配置写进 HookSpec.Version；角色和业务分派不放进通用上下文钩子。
 - 模型暂时错误使用 WithRequestError 与 RetryTransient；WithModelRetry 已删除。每次尝试分别占预算，子 Agent 不自动继承父层重试钩子。
 - WithMiddleware 接收 core/middleware 的处理链协议；工具准入与 Around/Post 由 tools.Pipeline 处理，详见 [中间件 API](../api/MIDDLEWARE_API.md)。
 - Observer 只读，不是业务状态或检查点；宿主负责关闭借用资源。
@@ -338,7 +338,8 @@ agent, err := builder.NewSimpleBuilder(client).
 
 ```go
 agent, err := builder.NewSimpleBuilder(client).
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 100 * time.Millisecond
     })).
     Build()

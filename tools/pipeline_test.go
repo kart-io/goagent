@@ -74,9 +74,9 @@ func TestPipelinePreDecisions(t *testing.T) {
 	ctx := context.Background()
 	var seenPost []string
 	p := &Pipeline{
-		Pre: []PreHook{
-			decide(PreAllow, ""),
-			func(_ context.Context, c *Call) (PreDecision, error) {
+		Pre: []PreRule{
+			{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAllow, "")},
+			{Spec: HookSpec{Name: "pre-1"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 				switch c.Args["cmd"] {
 				case "rm":
 					return PreDecision{Kind: PreDeny, Feedback: "use trash instead"}, nil
@@ -84,19 +84,19 @@ func TestPipelinePreDecisions(t *testing.T) {
 					return PreDecision{Kind: PreStop, Feedback: "budget exhausted"}, nil
 				}
 				return PreDecision{}, nil
-			},
+			}},
 			// 全部钩子都执行，后面钩子的 Deny 与前面的 Deny 合并。
-			func(_ context.Context, c *Call) (PreDecision, error) {
+			{Spec: HookSpec{Name: "pre-2"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 				if c.Args["cmd"] == "rm" {
 					return PreDecision{Kind: PreDeny, Feedback: "rm is blocked"}, nil
 				}
 				return PreDecision{}, nil
-			},
+			}},
 		},
-		Post: []PostHook{func(_ context.Context, c *Call, out *interfaces.ToolOutput) (PostDecision, error) {
+		Post: []PostRule{{Spec: HookSpec{Name: "post-0"}, Hook: func(_ context.Context, c *Call, out *interfaces.ToolOutput) (PostDecision, error) {
 			seenPost = append(seenPost, c.Args["cmd"].(string))
 			return PostDecision{}, nil
-		}},
+		}}},
 	}
 	f := newPipelineFixture(t, p, DispatchConfig{})
 
@@ -129,7 +129,7 @@ func TestPipelineApproval(t *testing.T) {
 	answer := ApprovalResult{Outcome: ApprovalAllowedSession}
 	var mu sync.Mutex
 	p := &Pipeline{
-		Pre: []PreHook{askWithGrant},
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}},
 		Approver: ApproverFunc(func(_ context.Context, req ApprovalRequest) (ApprovalResult, error) {
 			asked.Add(1)
 			require.Equal(t, "run commands starting with go ", req.Grant.Describe())
@@ -171,12 +171,12 @@ func TestPipelineApproval(t *testing.T) {
 	out, err = f.call(ctx, "go vet")
 	requireRejected(t, out, err, "the user denied run")
 
-	noApprover := newPipelineFixture(t, &Pipeline{Pre: []PreHook{askWithGrant}}, DispatchConfig{})
+	noApprover := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}}, DispatchConfig{})
 	out, err = noApprover.call(ctx, "go test")
 	requireRejected(t, out, err, "no approver is available")
 	require.Zero(t, noApprover.calls.Load())
 
-	failing := newPipelineFixture(t, &Pipeline{Pre: []PreHook{askWithGrant}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	failing := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		return ApprovalResult{}, errors.New("approval service down")
 	})}, DispatchConfig{})
 	_, err = failing.call(ctx, "go test")
@@ -186,7 +186,7 @@ func TestPipelineApproval(t *testing.T) {
 // 审批等待不计入工具超时；超时后迟到的批准按拒绝处理。
 func TestPipelineApprovalTiming(t *testing.T) {
 	ctx := context.Background()
-	slow := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	slow := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		time.Sleep(100 * time.Millisecond)
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 	})}
@@ -195,7 +195,7 @@ func TestPipelineApprovalTiming(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ran ls", out.Result)
 
-	late := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, ApprovalTimeout: 20 * time.Millisecond, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
+	late := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, ApprovalTimeout: 20 * time.Millisecond, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
 		<-ctx.Done()
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 	})}
@@ -209,7 +209,7 @@ func TestPipelineApprovalTiming(t *testing.T) {
 func TestPipelineCoalescesApprovals(t *testing.T) {
 	var asked atomic.Int32
 	release := make(chan struct{})
-	p := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		asked.Add(1)
 		<-release
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
@@ -236,7 +236,7 @@ func TestPipelineCoalescesApprovals(t *testing.T) {
 // Guard 在审批之后执行，人的批准也无法越过它。
 func TestPipelineGuardOverridesApproval(t *testing.T) {
 	p := &Pipeline{
-		Pre: []PreHook{decide(PreAsk, "")},
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}},
 		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 		}),
@@ -265,15 +265,15 @@ func TestPipelineAroundAndPost(t *testing.T) {
 	}
 	p := &Pipeline{
 		Around: []Around{wrap("outer"), wrap("inner")},
-		Post: []PostHook{
-			func(_ context.Context, _ *Call, out *interfaces.ToolOutput) (PostDecision, error) {
+		Post: []PostRule{
+			{Spec: HookSpec{Name: "post-0"}, Hook: func(_ context.Context, _ *Call, out *interfaces.ToolOutput) (PostDecision, error) {
 				return PostDecision{AdditionalContext: []string{"lint passed"}}, nil
-			},
-			func(_ context.Context, _ *Call, out *interfaces.ToolOutput) (PostDecision, error) {
+			}},
+			{Spec: HookSpec{Name: "post-1"}, Hook: func(_ context.Context, _ *Call, out *interfaces.ToolOutput) (PostDecision, error) {
 				replaced := *out
 				replaced.Result = "[truncated] " + out.Result.(string)
 				return PostDecision{Replace: &replaced, AdditionalContext: []string{"output was truncated"}}, nil
-			},
+			}},
 		},
 	}
 	f := newPipelineFixture(t, p, DispatchConfig{})
@@ -301,7 +301,7 @@ func TestPipelineSubstitute(t *testing.T) {
 			return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: tool, Args: args}}, nil
 		}
 	}
-	f := newPipelineFixture(t, &Pipeline{Pre: []PreHook{substitute("safe_run", map[string]any{"cmd": "ls"})}}, DispatchConfig{})
+	f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: substitute("safe_run", map[string]any{"cmd": "ls"})}}}, DispatchConfig{})
 	out, err := f.call(context.Background(), "rm -rf")
 	require.NoError(t, err)
 	require.Equal(t, "safely ran ls", out.Result)
@@ -309,20 +309,20 @@ func TestPipelineSubstitute(t *testing.T) {
 	require.Equal(t, "safe_run", out.Metadata["substitute"])
 	require.Zero(t, f.calls.Load())
 
-	for _, hook := range []PreHook{
-		substitute("missing", map[string]any{"cmd": "x"}),
-		substitute("safe_run", map[string]any{"bad": 1}),
-		substitute("safe_run", nil),
+	for _, hook := range []PreRule{
+		{Spec: HookSpec{Name: "pre-0"}, Hook: substitute("missing", map[string]any{"cmd": "x"})},
+		{Spec: HookSpec{Name: "pre-1"}, Hook: substitute("safe_run", map[string]any{"bad": 1})},
+		{Spec: HookSpec{Name: "pre-2"}, Hook: substitute("safe_run", nil)},
 	} {
-		f = newPipelineFixture(t, &Pipeline{Pre: []PreHook{hook}}, DispatchConfig{})
+		f = newPipelineFixture(t, &Pipeline{Pre: []PreRule{hook}}, DispatchConfig{})
 		_, err = f.call(context.Background(), "x")
 		require.Error(t, err)
 	}
 
 	// 替代调用不能再被替代。
-	loop := newPipelineFixture(t, &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+	loop := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 		return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "safe_run", Args: map[string]any{"cmd": "x"}}}, nil
-	}}}, DispatchConfig{})
+	}}}}, DispatchConfig{})
 	_, err = loop.call(context.Background(), "x")
 	require.ErrorContains(t, err, "invalid substitution")
 }
@@ -330,17 +330,17 @@ func TestPipelineSubstitute(t *testing.T) {
 func TestPipelineHookPanics(t *testing.T) {
 	boom := func() { panic("boom") }
 	cases := map[string]*Pipeline{
-		"调用前钩子": {Pre: []PreHook{func(context.Context, *Call) (PreDecision, error) { boom(); return PreDecision{}, nil }}},
+		"调用前钩子": {Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(context.Context, *Call) (PreDecision, error) { boom(); return PreDecision{}, nil }}}},
 		"守卫":    {Guards: []Guard{func(context.Context, *Call) string { boom(); return "" }}},
 		"执行包装": {Around: []Around{func(context.Context, *Call, func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
 			boom()
 			return nil, nil
 		}}},
-		"调用后钩子": {Post: []PostHook{func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
+		"调用后钩子": {Post: []PostRule{{Spec: HookSpec{Name: "post-0"}, Hook: func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
 			boom()
 			return PostDecision{}, nil
-		}}},
-		"审批回调": {Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) { boom(); return ApprovalResult{}, nil })},
+		}}}},
+		"审批回调": {Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) { boom(); return ApprovalResult{}, nil })},
 	}
 	for name, p := range cases {
 		f := newPipelineFixture(t, p, DispatchConfig{})
@@ -356,12 +356,12 @@ func TestPipelineDecisionsAreJournaled(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "parent"), store)
 	var asked atomic.Int32
 	p := &Pipeline{
-		Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 			if c.Args["cmd"] == "rm" {
 				return PreDecision{Kind: PreDeny, Feedback: "no"}, nil
 			}
 			return PreDecision{Kind: PreAsk}, nil
-		}},
+		}}},
 		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 			asked.Add(1)
 			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
@@ -391,12 +391,12 @@ func TestPipelineAdmissionOutsideJournal(t *testing.T) {
 	stop.Store(true)
 	approverCalls := make(chan struct{}, 4)
 	p := &Pipeline{
-		Pre: []PreHook{func(context.Context, *Call) (PreDecision, error) {
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(context.Context, *Call) (PreDecision, error) {
 			if stop.Load() {
 				return PreDecision{Kind: PreStop, Feedback: "halt"}, nil
 			}
 			return PreDecision{Kind: PreAsk}, nil
-		}},
+		}}},
 		Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
 			approverCalls <- struct{}{}
 			if block.Load() {
@@ -433,7 +433,7 @@ func TestPipelineAdmissionOutsideJournal(t *testing.T) {
 // 发起询问的调用被取消时，合并等待的调用重新询问，而不是跟着失败。
 func TestPipelineCoalescedApprovalSurvivesLeaderCancel(t *testing.T) {
 	var asked atomic.Int32
-	p := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
 		if asked.Add(1) == 1 {
 			<-ctx.Done()
 			return ApprovalResult{}, ctx.Err()
@@ -462,7 +462,7 @@ func TestPipelineCoalescedApprovalSurvivesLeaderCancel(t *testing.T) {
 // 没有会话 ID 时不合并审批，会话级批准降级为单次批准。
 func TestPipelineWithoutSessionID(t *testing.T) {
 	var asked atomic.Int32
-	p := &Pipeline{Pre: []PreHook{askWithGrant}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		asked.Add(1)
 		return ApprovalResult{Outcome: ApprovalAllowedSession}, nil
 	})}
@@ -478,12 +478,12 @@ func TestPipelineWithoutSessionID(t *testing.T) {
 // 替代调用按目标工具执行授权与自定义校验。
 func TestPipelineSubstituteIsAuthorized(t *testing.T) {
 	var authorized []string
-	p := &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 		if c.Tool != "run" {
 			return PreDecision{}, nil
 		}
 		return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "safe_run", Args: map[string]any{"cmd": "ls"}}}, nil
-	}}}
+	}}}}
 	f := newPipelineFixture(t, p, DispatchConfig{Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
 		authorized = append(authorized, name)
 		if name == "safe_run" {
@@ -510,7 +510,7 @@ func TestPipelineTimeoutsCoverExecution(t *testing.T) {
 	_, err := f.call(context.Background(), "ls")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
-	stubborn := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, ApprovalTimeout: 20 * time.Millisecond, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	stubborn := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, ApprovalTimeout: 20 * time.Millisecond, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		time.Sleep(500 * time.Millisecond)
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 	})}
@@ -523,9 +523,9 @@ func TestPipelineTimeoutsCoverExecution(t *testing.T) {
 
 // Around 与 PostHook 给出的失败结果按工具失败处理。
 func TestPipelineRejectsUnsuccessfulHookOutput(t *testing.T) {
-	p := &Pipeline{Post: []PostHook{func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
+	p := &Pipeline{Post: []PostRule{{Spec: HookSpec{Name: "post-0"}, Hook: func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
 		return PostDecision{Replace: &interfaces.ToolOutput{Success: false, Error: "broken"}}, nil
-	}}}
+	}}}}
 	f := newPipelineFixture(t, p, DispatchConfig{})
 	_, err := f.call(context.Background(), "ls")
 	require.ErrorContains(t, err, "broken")
@@ -544,26 +544,26 @@ func TestPipelineAggregatesDecisions(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		hooks []PreHook
+		hooks []PreRule
 		check func(t *testing.T, out *interfaces.ToolOutput, err error)
 	}{
-		{"ask then deny", []PreHook{decide(PreAsk, ""), decide(PreDeny, "no")}, func(t *testing.T, out *interfaces.ToolOutput, err error) {
+		{"ask then deny", []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}, {Spec: HookSpec{Name: "pre-1"}, Hook: decide(PreDeny, "no")}}, func(t *testing.T, out *interfaces.ToolOutput, err error) {
 			requireRejected(t, out, err, "no")
 		}},
-		{"deny then stop", []PreHook{decide(PreDeny, "no"), decide(PreStop, "halt")}, func(t *testing.T, _ *interfaces.ToolOutput, err error) {
+		{"deny then stop", []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreDeny, "no")}, {Spec: HookSpec{Name: "pre-1"}, Hook: decide(PreStop, "halt")}}, func(t *testing.T, _ *interfaces.ToolOutput, err error) {
 			var stop *StopError
 			require.ErrorAs(t, err, &stop)
 		}},
-		{"ask then substitute", []PreHook{decide(PreAsk, ""), sub}, func(t *testing.T, out *interfaces.ToolOutput, err error) {
+		{"ask then substitute", []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}, {Spec: HookSpec{Name: "pre-1"}, Hook: sub}}, func(t *testing.T, out *interfaces.ToolOutput, err error) {
 			require.NoError(t, err)
 			require.Equal(t, "safely ran ls", out.Result)
 		}},
-		{"two substitutes", []PreHook{sub, sub}, func(t *testing.T, _ *interfaces.ToolOutput, err error) {
+		{"two substitutes", []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: sub}, {Spec: HookSpec{Name: "pre-1"}, Hook: sub}}, func(t *testing.T, _ *interfaces.ToolOutput, err error) {
 			require.ErrorContains(t, err, "invalid substitution")
 		}},
 	}
 	for _, c := range cases {
-		for _, hooks := range [][]PreHook{c.hooks, {c.hooks[1], c.hooks[0]}} {
+		for _, hooks := range [][]PreRule{c.hooks, {c.hooks[1], c.hooks[0]}} {
 			f := newPipelineFixture(t, &Pipeline{Pre: hooks, Approver: approveAll}, DispatchConfig{})
 			out, err := f.call(context.Background(), "x")
 			c.check(t, out, err)
@@ -581,14 +581,14 @@ func (toolOnlyGrant) Matches(c *Call) bool { return c.Tool == "run" }
 func TestPipelineCombinesAsks(t *testing.T) {
 	var requests []ApprovalRequest
 	p := &Pipeline{
-		Pre: []PreHook{
-			askWithGrant,
-			func(_ context.Context, c *Call) (PreDecision, error) {
+		Pre: []PreRule{
+			{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant},
+			{Spec: HookSpec{Name: "pre-1"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 				if c.Args["cmd"] == "go build" {
 					return PreDecision{Kind: PreAsk, Feedback: "builds are slow", Grant: toolOnlyGrant{}}, nil
 				}
 				return PreDecision{}, nil
-			},
+			}},
 		},
 		Approver: ApproverFunc(func(_ context.Context, req ApprovalRequest) (ApprovalResult, error) {
 			requests = append(requests, req)
@@ -623,7 +623,7 @@ func TestPipelineCombinesAsks(t *testing.T) {
 func TestPipelineCombinedAskWithoutGrant(t *testing.T) {
 	var asked atomic.Int32
 	p := &Pipeline{
-		Pre: []PreHook{askWithGrant, decide(PreAsk, "")},
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}, {Spec: HookSpec{Name: "pre-1"}, Hook: decide(PreAsk, "")}},
 		Approver: ApproverFunc(func(_ context.Context, req ApprovalRequest) (ApprovalResult, error) {
 			asked.Add(1)
 			require.Nil(t, req.Grant)

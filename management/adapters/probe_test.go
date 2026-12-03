@@ -83,9 +83,9 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 		return nil, err
 	}
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{
-		Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+		Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 			return tools.PreDecision{Kind: tools.PreAsk}, nil
-		}},
+		}}},
 		Approver: tools.ApproverFunc(func(ctx context.Context, r tools.ApprovalRequest) (tools.ApprovalResult, error) {
 			raw, err := durable.AwaitInput(durable.AllowInterrupt(ctx), "approval/"+r.Call.CallID, json.RawMessage(`{"kind":"approval"}`), nil)
 			if err != nil {

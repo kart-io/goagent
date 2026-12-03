@@ -37,7 +37,7 @@ The last model request (`Step.Final`) no longer provides tools, so the model can
 - Scope: when the host supplies one via `contextpolicy.WithResultScope`, the host calls `offload.Release` after the run will no longer be resumed; otherwise durable executions use the execution key (also released by the host), and non-durable executions use a temporary scope released when execution ends (success or failure).
 - Evidence is written to the store before the reference is emitted; the same logical result with different content is rejected, and the digest is verified on read-back.
 - Durable runs require a durable result store and a stable execution key. On recovery the PreStep results are replayed, not recomputed; the Builder rebuilds the reference table from the replayed conversation, and reads are unaffected.
-- `Offload.Identity()` is computed from the ID, Version, Namespace, and all limits, and enters the journal as the PreStep identity: if you change the configuration and then resume an old run, it fails with `intent changed` before the model is requested. `Namespace` must identify the actual storage backend; change it when switching backends.
+- `Offload.Identity()` is computed from the ID, Version, Namespace, and all limits, and enters the journal as the PreStep's `Version`: if you change the configuration and then resume an old run, it fails with `intent changed` before the model is requested. `Namespace` must identify the actual storage backend; change it when switching backends.
 - `offload.Stats()["offloaded_results"]` is the instance's cumulative offload count.
 
 For releasing durable result stores, tombstones, and `PruneReleased`, see the [Composable Orchestration guide](COMPOSABLE_ORCHESTRATION.md#context-result-offloading).
@@ -64,7 +64,7 @@ agent, err := builder.NewSimpleBuilder(client).
 - When summarization fails, it falls back to an omission note, with the old summary appended unchanged; cancellation and root budget exhaustion return errors. Summary requests count against the root budget.
 - When a request fails because it exceeds the context, compaction is forced once, keeping only the most recent interaction, and the request is retried.
 - `Estimate` by default estimates tokens as one third of the UTF-8 byte count, which is conservative for English.
-- `Compaction.Identity()` is computed from the ID, Version, and all limits, and enters the durable journal as the PreStep identity; change `Version` when the behavior of `Keep` or `Annotate` changes.
+- `Compaction.Identity()` is computed from the ID, Version, and all limits, and enters the durable journal as the PreStep's `Version`; change `Version` when the behavior of `Keep` or `Annotate` changes.
 
 The session log records the compacted conversation as a `history/rewrite` with a `Surface`: the original text remains in the log, `session/rewind` undoes the summary, and durable runs replay the summary on recovery without requesting the model again. `recall_history` retrieves original text in this session that was rewritten away: `query` filters by substring, `before` pages backwards using the previous result's `next_before`, and `limit` defaults to 20 with a maximum of 100. The session ID is taken from the request context; other sessions and undone ranges cannot be read.
 
@@ -74,13 +74,13 @@ Write other rewrites directly as a PreStep:
 
 ```go
 b := builder.NewSimpleBuilder(client)
-b.WithIdentifiedPreStep("glossary/"+version+"/"+hash, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
+b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
     step.Messages = withGlossary(step.Messages) // the rewritten messages become the history from then on; must be idempotent
     return builder.PreStepResult{}, nil
 })
 ```
 
-`identity` identifies the hook's configuration; when it changes, old durable journals are not reused. Hooks that do not affect results use `WithPreStep`. A hook may rewrite any message, but it must keep tool calls paired with their results and must not modify messages carrying `ProviderState` (native signatures would become invalid).
+`Name@Version` of every PreStep forms the durable intent; put the hook's configuration into `Version`, and when it changes old durable journals are not reused. A hook may rewrite any message, but it must keep tool calls paired with their results and must not modify messages carrying `ProviderState` (native signatures would become invalid).
 
 ## Migration
 
@@ -88,7 +88,7 @@ b.WithIdentifiedPreStep("glossary/"+version+"/"+hash, func(ctx context.Context, 
 |---|---|
 | `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `WithOffload(offload)`, and register `offload` as a tool; fields such as `ExcludeTools` move to `OffloadConfig` |
 | `ContextPolicy.HistorySummary` | `WithCompaction(contextpolicy.NewCompaction(...))` |
-| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload: `WithOffload`, with the read tool going through the Dispatcher together with business tools; custom policies: `WithIdentifiedPreStep` |
+| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload: `WithOffload`, with the read tool going through the Dispatcher together with business tools; custom policies: `WithPreStep(spec, hook)` |
 | `contextpolicy.Policy`, `Descriptor`, `Turn`, `Factory` | Removed; the role of `Descriptor.ConfigHash` is taken over by the PreStep identity |
 | Metadata `context_offloaded_results`, `policy.<id>.*`, `summary_calls` | Removed; use `offload.Stats()` |
 

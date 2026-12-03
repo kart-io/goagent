@@ -66,7 +66,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 | `NewRateLimiterMiddleware(max, window)` | 按用户 ID 的固定窗口限流 |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open 熔断器 |
 | `NewValidationMiddleware`、`NewAuthenticationMiddleware`、`NewTransformMiddleware` | 请求校验、认证检查、输入/输出转换 |
-| `NewDynamicPromptMiddleware`、`NewToolSelectorMiddleware` | 改写提示词、筛选工具列表 |
+| `NewDynamicPromptMiddleware` | 改写提示词 |
 
 ## 行为说明
 

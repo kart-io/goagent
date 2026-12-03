@@ -97,7 +97,7 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 	var stepImages, hookImages [][]llm.ImagePart
 	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
 		return b.WithTools(plainTool()).
-			WithPreStep(func(_ context.Context, s *Step) (PreStepResult, error) {
+			WithPreStep(testSpec("pre", ""), func(_ context.Context, s *Step) (PreStepResult, error) {
 				for _, m := range s.Messages {
 					if m.Role == constants.RoleUser {
 						stepImages = append(stepImages, m.Images)
@@ -105,7 +105,7 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 				}
 				return PreStepResult{}, nil
 			}).
-			WithRequestHook(func(_ context.Context, req *ModelRequest) error {
+			WithRequestHook(testSpec("request", ""), func(_ context.Context, req *ModelRequest) error {
 				hookImages = append(hookImages, lastUser(t, *req.Request).Images)
 				return nil
 			})
@@ -285,7 +285,7 @@ func TestTurnAgeCountsSessionTurnsNotInTurnMessages(t *testing.T) {
 	r := resolveTo(dataURL)
 	continued := 0
 	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
-		return b.WithTools(plainTool()).WithTurnStopping(func(context.Context, *Stopping) (string, error) {
+		return b.WithTools(plainTool()).WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
 			// 只在第 2 轮续跑一次：轮次内追加的用户消息不开始新轮次。
 			if len(model.Requests()) == 2 && continued == 0 {
 				continued++
@@ -392,7 +392,7 @@ func TestTransientResolverErrorFailsRequest(t *testing.T) {
 		}}
 		var seen []error
 		retry := func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
-			return b.WithRequestError(1, func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+			return b.WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 				seen = append(seen, f.Err)
 				return RequestErrorDecision{Action: RequestRetry}, nil
 			})

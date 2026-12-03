@@ -102,14 +102,15 @@ type AgentConfig struct {
 
 	// Loop extension points and prompt assembly; see loop_hooks.go. They apply
 	// only to the native tool stream.
-	PreStep              []preStep          `json:"-"`
-	RequestHooks         []RequestHook      `json:"-"`
-	RequestErrorHooks    []RequestErrorHook `json:"-"`
+	PreStep              []HookRule[PreStepHook]      `json:"-"`
+	ToolFilters          []HookRule[ToolFilterHook]   `json:"-"`
+	RequestHooks         []HookRule[RequestHook]      `json:"-"`
+	RequestErrorHooks    []HookRule[RequestErrorHook] `json:"-"`
 	MaxRequestRecoveries int
-	TurnStopping         []TurnStoppingHook `json:"-"`
-	PromptSections       []PromptSection    `json:"-"`
-	PromptContexts       []PromptContext    `json:"-"`
-	SessionLog           session.Store      `json:"-"`
+	TurnStopping         []HookRule[TurnStoppingHook] `json:"-"`
+	PromptSections       []PromptSection              `json:"-"`
+	PromptContexts       []PromptContext              `json:"-"`
+	SessionLog           session.Store                `json:"-"`
 	// SessionState: see WithSessionState.
 	SessionState bool
 

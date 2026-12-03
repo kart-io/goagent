@@ -78,7 +78,6 @@ func (c *MiddlewareChain) Size() int
 | `NewTransformMiddleware(inputFn, outputFn)` | 转换 `Input` 与 `Output` |
 | `NewAuthenticationMiddleware(authFunc)` | `authFunc` 返回 false 或错误时拒绝请求 |
 | `NewDynamicPromptMiddleware(modifier)` | `Input` 为字符串时，用 modifier 的结果并附加 `State` 中的 `user_name`、`conversation_history` |
-| `NewToolSelectorMiddleware(tools, maxTools)` | 按输入选出工具名写入 `Metadata["selected_tools"]`；`WithSelector` 自定义选择函数。不改变 Builder 实际提供给模型的工具 |
 | `NewRandomDelayMiddleware(min, max)` | 随机延迟，用于测试 |
 
 整轮响应缓存中间件已删除。缓存模型答案用 `builder.WithModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。

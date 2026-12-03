@@ -223,7 +223,7 @@ func TestRunnableDepthAntiAbuseCap(t *testing.T) {
 
 func TestApprovalTimeoutZeroWaitsForContext(t *testing.T) {
 	var hasDeadline atomic.Bool
-	p := &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
 		_, has := ctx.Deadline()
 		hasDeadline.Store(has)
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil

@@ -16,7 +16,7 @@ classDiagram
         +WithSessionID(string)
         +WithSessionLog(session.Store)
         +WithDurableScope(string)
-        +WithPreStep / WithIdentifiedPreStep
+        +WithPreStep / WithToolFilter
         +WithRequestHook / WithRequestError / WithTurnStopping
         +WithOffload(*contextpolicy.Offload)
         +WithCompaction(*contextpolicy.Compaction)

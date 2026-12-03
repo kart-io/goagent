@@ -17,7 +17,7 @@ func TestHandleFailedTurnRetainsFollowup(t *testing.T) {
 	boom := errors.New("provider unavailable")
 	model := newScriptModel(answer("draft"))
 	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(3).
-		WithTurnStopping(func(context.Context, *Stopping) (string, error) {
+		WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
 			close(started)
 			<-release
 			return "", boom
@@ -37,7 +37,7 @@ func TestHandlePendingInputsAtStoppingBoundary(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(answer("finished"))
 	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(3).
-		WithTurnStopping(func(context.Context, *Stopping) (string, error) {
+		WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
 			close(started) // The loop has already checked whether Steer should wake it.
 			<-release
 			return "", nil

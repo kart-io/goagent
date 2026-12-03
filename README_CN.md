@@ -136,7 +136,8 @@ agent, err := builder.NewSimpleBuilder(client).
     WithSystemPrompt("你可以查询天气。").
     WithTools(weather).
     WithMaxIterations(6). // 包含最终回答
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 200 * time.Millisecond
     })).
     Build()
@@ -188,7 +189,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 
 ### 运行句柄与循环钩子
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`WithPreStep`、`WithIdentifiedPreStep`、`WithRequestHook`、`WithRequestError`、`WithTurnStopping`、`WithPromptSections`、`WithPromptContexts`）、工具结果卸载（`WithOffload`）与会话日志（`WithSessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`WithPreStep`、`WithToolFilter`、`WithRequestHook`、`WithRequestError`、`WithTurnStopping`、`WithPromptSections`、`WithPromptContexts`）、工具结果卸载（`WithOffload`）与会话日志（`WithSessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
 
 ### 持久执行与编排
 

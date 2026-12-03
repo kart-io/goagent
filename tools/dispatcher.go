@@ -159,6 +159,11 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			WithComponent("dispatcher").
 			WithOperation("initialize")
 	}
+	if cfg.Pipeline != nil {
+		if err := cfg.Pipeline.prepare(); err != nil {
+			return nil, err
+		}
+	}
 	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg}
 	if cfg.MaxConcurrency > 0 {
 		d.slots = make(chan struct{}, cfg.MaxConcurrency)
@@ -954,6 +959,15 @@ func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.
 		}
 		return emit(core.StreamChunk[*interfaces.ToolOutput]{Done: true, Data: out})
 	})
+}
+
+// HookSpecs returns the declarations of the Pipeline's Pre and Post rules, so
+// that the Builder can validate them together with its own hooks.
+func (d *Dispatcher) HookSpecs() []HookSpec {
+	if d == nil {
+		return nil
+	}
+	return d.config.Pipeline.HookSpecs()
 }
 
 // Tools returns wrappers suitable for Builder.WithTools. They use the same

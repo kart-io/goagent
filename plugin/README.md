@@ -4,7 +4,7 @@ Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子�
 
 | 文件 | 内容 |
 |---|---|
-| `plugin.go` | `Plugin`、`Starter`、`Dependent`、`PreStep`、`Contribution` |
+| `plugin.go` | `Plugin`、`Starter`、`Dependent`、`Contribution`（循环钩子用 `builder.HookRule` 声明） |
 | `resources.go` | `Env`、`Resources`、`Lookup` |
 | `host.go` | `Host`：依赖排序、启动回滚、停止 |
 | `install.go` | `Install`、`Only`、`Dispatch` |

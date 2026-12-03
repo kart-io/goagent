@@ -270,9 +270,9 @@ func example3AgentWithSessionManagement(apiKey, providerName string) {
 		WithTools(calculator).
 
 		// Core API - 对话记忆
-		WithSessionLog(sessions).   // 历史来自会话日志
-		WithCompaction(compaction). // 超长时压缩较早的消息
-		WithRequestError(3).        // 请求超出上下文时允许压缩后重试
+		WithSessionLog(sessions).    // 历史来自会话日志
+		WithCompaction(compaction).  // 超长时压缩较早的消息
+		WithMaxRequestRecoveries(3). // 请求超出上下文时允许压缩后重试
 
 		// Advanced API - 会话管理
 		WithSessionID(sessionID). // 设置会话 ID

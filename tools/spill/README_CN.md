@@ -22,7 +22,7 @@ if err := registry.Register(store.ReadTool()); err != nil {
     return err
 }
 dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
-    Pipeline: &tools.Pipeline{Post: []tools.PostHook{store.Hook()}},
+    Pipeline: &tools.Pipeline{Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "spill"}, Hook: store.Hook()}}},
 })
 
 // 删除一天前的落盘文件

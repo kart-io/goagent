@@ -136,7 +136,8 @@ agent, err := builder.NewSimpleBuilder(client).
     WithSystemPrompt("You can look up the weather.").
     WithTools(weather).
     WithMaxIterations(6). // includes the final answer
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 200 * time.Millisecond
     })).
     Build()
@@ -188,7 +189,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever, a Retrieve
 
 ### Running Handle and Loop Hooks
 
-With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`WithPreStep`, `WithIdentifiedPreStep`, `WithRequestHook`, `WithRequestError`, `WithTurnStopping`, `WithPromptSections`, `WithPromptContexts`), tool-result offloading (`WithOffload`) and session logs (`WithSessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
+With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`WithPreStep`, `WithToolFilter`, `WithRequestHook`, `WithRequestError`, `WithTurnStopping`, `WithPromptSections`, `WithPromptContexts`), tool-result offloading (`WithOffload`) and session logs (`WithSessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
 
 ### Durable Execution and Orchestration
 

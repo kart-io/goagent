@@ -67,7 +67,7 @@ fmt.Println(output.Result)
 ## Context, Retries, and Observation
 
 - Long tool results are handled through WithOffload and a registered read tool; the old ContextPolicy/WithContextPolicies has been removed, see the [Context Guide](CONTEXT_POLICY.md) for migration.
-- Custom pre-request rewrites use WithIdentifiedPreStep to manage durable identity; role and business dispatch do not belong in generic context hooks.
+- Custom pre-request rewrites use WithPreStep, with the configuration in HookSpec.Version for durable runs; role and business dispatch do not belong in generic context hooks.
 - Transient model errors use WithRequestError with RetryTransient; WithModelRetry has been removed. Each attempt consumes budget separately, and sub-agents do not automatically inherit the parent's retry hooks.
 - WithMiddleware accepts the handler-chain protocol from core/middleware; tool admission and Around/Post are handled by tools.Pipeline, see [Middleware API](../api/MIDDLEWARE_API.md).
 - Observers are read-only and are not business state or checkpoints; the host is responsible for closing borrowed resources.
@@ -338,7 +338,8 @@ agent, err := builder.NewSimpleBuilder(client).
 
 ```go
 agent, err := builder.NewSimpleBuilder(client).
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 100 * time.Millisecond
     })).
     Build()

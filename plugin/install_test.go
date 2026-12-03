@@ -72,8 +72,8 @@ func TestInstallRejectsConflictsWithoutChangingBuilder(t *testing.T) {
 		{"上下文重名", Contribution{PromptContexts: []builder.PromptContext{{Name: "ctx", Text: func(builder.PromptScope) string { return "" }}}}, "同名提示词上下文"},
 		{"中间件重名", Contribution{Middleware: []middleware.Middleware{middleware.NewBaseMiddleware("audit")}}, "同名中间件"},
 		{"片段缺少名称", Contribution{PromptSections: []builder.PromptSection{section("", "x")}}, "缺少 Name"},
-		{"缺少身份", Contribution{PreSteps: []PreStep{{Hook: noop}}}, "缺少 Identity"},
-		{"nil 钩子", Contribution{TurnStopping: []builder.TurnStoppingHook{nil}}, "为 nil"},
+		{"钩子缺少名称", Contribution{PreSteps: []builder.HookRule[builder.PreStepHook]{{Hook: noop}}}, "缺少 Spec.Name"},
+		{"nil 钩子", Contribution{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "stop"}}}}, "为 nil"},
 		{"nil 工具", Contribution{Tools: []interfaces.Tool{nil}}, "为 nil"},
 		{"负的恢复次数", Contribution{MaxRecoveries: -1}, "MaxRecoveries"},
 	} {
@@ -111,18 +111,18 @@ func TestInstallMergesRequestErrors(t *testing.T) {
 	var observed, retried atomic.Int32
 	observer := contributing("observer", Contribution{
 		MaxRecoveries: 1,
-		RequestErrors: []builder.RequestErrorHook{func(context.Context, *builder.RequestFailure) (builder.RequestErrorDecision, error) {
+		RequestErrors: []builder.HookRule[builder.RequestErrorHook]{{Spec: tools.HookSpec{Name: "observe"}, Hook: func(context.Context, *builder.RequestFailure) (builder.RequestErrorDecision, error) {
 			observed.Add(1)
 			return builder.RequestErrorDecision{}, nil
-		}},
+		}}},
 	})
 	retry := contributing("retry", Contribution{
 		Tools:         []interfaces.Tool{toolNamed("lookup", nil)},
 		MaxRecoveries: 2,
-		RequestErrors: []builder.RequestErrorHook{func(context.Context, *builder.RequestFailure) (builder.RequestErrorDecision, error) {
+		RequestErrors: []builder.HookRule[builder.RequestErrorHook]{{Spec: tools.HookSpec{Name: "retry"}, Hook: func(context.Context, *builder.RequestFailure) (builder.RequestErrorDecision, error) {
 			retried.Add(1)
 			return builder.RequestErrorDecision{Action: builder.RequestRetry}, nil
-		}},
+		}}},
 	})
 	h := startedHost(t, observer, retry)
 

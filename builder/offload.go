@@ -12,9 +12,11 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/tools"
 )
 
-// WithOffload installs o as a PreStep with an identity (o.Identity()):
+// WithOffload installs o as the PreStep hook "offload" with Version
+// o.Identity():
 // oversized tool results are written to the result store and replaced with
 // references, and the originals are restored before the last request. The read
 // tool is o itself and must be registered by the host along with the other
@@ -30,7 +32,7 @@ func (b *AgentBuilder[S]) WithOffload(o *contextpolicy.Offload) *AgentBuilder[S]
 	if o == nil {
 		return b
 	}
-	return b.WithIdentifiedPreStep("offload/"+o.Identity(), func(ctx context.Context, step *Step) (PreStepResult, error) {
+	return b.WithPreStep(tools.HookSpec{Name: "offload", Version: o.Identity(), Owner: "goagent"}, func(ctx context.Context, step *Step) (PreStepResult, error) {
 		messages, err := o.Reduce(ctx, step.Messages, step.Final)
 		if err != nil {
 			return PreStepResult{}, err

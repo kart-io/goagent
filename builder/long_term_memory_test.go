@@ -281,7 +281,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 				dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 				require.NoError(t, err)
 				agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("memory").
-					WithTools(dispatched...).WithLongTermMemory(m).WithRequestHook(c.hook).WithMaxIterations(4).Build()
+					WithTools(dispatched...).WithLongTermMemory(m).WithRequestHook(testSpec("request", ""), c.hook).WithMaxIterations(4).Build()
 				require.NoError(t, err)
 				crash.Store = session.DurableStore(store, "s")
 				_, err = agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), crash), "推荐一杯咖啡")

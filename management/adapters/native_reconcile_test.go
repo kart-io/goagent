@@ -130,9 +130,9 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 			cfg := tools.DispatchConfig{}
 			if ask {
 				cfg.Pipeline = &tools.Pipeline{
-					Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+					Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 						return tools.PreDecision{Kind: tools.PreAsk}, nil
-					}},
+					}}},
 					Approver: approver,
 				}
 			}

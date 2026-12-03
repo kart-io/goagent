@@ -87,12 +87,3 @@ func TestReviewRT08PoolReset(t *testing.T) {
 	}()
 	require.Nil(t, GetMiddlewareResponse().TokenUsage)
 }
-
-func TestReviewRT09SelectorMatches(t *testing.T) {
-	m := NewToolSelectorMiddleware([]string{"calculator", "search"}, 2)
-	for query, want := range map[string]int{"你好": 0, "PLEASE SEARCH": 1, "calculate 2": 1, "address": 0} {
-		r, err := m.OnBefore(context.Background(), &MiddlewareRequest{Input: query})
-		require.NoError(t, err)
-		require.Len(t, r.Metadata["selected_tools"], want)
-	}
-}

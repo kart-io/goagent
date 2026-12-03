@@ -40,7 +40,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 			tool := NewMockTool("lookup", "合成工具")
 			switch mode {
 			case "钩子额度不足":
-				b.WithTools(tool).WithTurnStopping(func(context.Context, *Stopping) (string, error) {
+				b.WithTools(tool).WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
 					t.Fatal("额度不足时不会运行纠正钩子")
 					return "", nil
 				})
@@ -48,7 +48,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 				model.turns = [][]*llm.StreamChunk{{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "lookup", "{}")}}}}
 				b.WithTools(tool).WithReturnDirectTools("lookup")
 			case "提前结束":
-				b.WithTools(tool).WithPreStep(func(context.Context, *Step) (PreStepResult, error) {
+				b.WithTools(tool).WithPreStep(testSpec("pre", ""), func(context.Context, *Step) (PreStepResult, error) {
 					return PreStepResult{Halt: true, Answer: "无效"}, nil
 				})
 			case "中间件改写":

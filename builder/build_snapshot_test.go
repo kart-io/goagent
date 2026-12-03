@@ -56,7 +56,7 @@ func TestBuiltAgentDoesNotAcquireLaterBuilderHooks(t *testing.T) {
 	agent, err := b.Build()
 	require.NoError(t, err)
 	later := errors.New("后续构建专用钩子")
-	b.WithRequestHook(func(context.Context, *ModelRequest) error { return later })
+	b.WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error { return later })
 	out, err := agent.AsRunnable().Invoke(context.Background(), "原配置输入")
 	require.NoError(t, err, "已构建 Agent 不应获取后加的钩子")
 	require.Equal(t, "正常回答", out.Result)

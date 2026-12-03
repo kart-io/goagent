@@ -44,7 +44,7 @@ func TestHandleFollowupApprovalRecoveryUsesRecordedBatch(t *testing.T) {
 		var first sync.Once
 		agent, err := NewSimpleBuilder(model).WithDurableScope("followup").WithMaxIterations(2).
 			WithTools(dispatcherFor(t, refundTool(t, refundGraph(t, store, effects), "refund_workflow")).Tools()...).
-			WithRequestHook(func(context.Context, *ModelRequest) error {
+			WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
 				if gate != nil {
 					first.Do(gate)
 				}

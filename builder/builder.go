@@ -126,6 +126,9 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 	if err := b.validateLoopCapabilities(toolset); err != nil {
 		return nil, err
 	}
+	if err := b.validateHooks(); err != nil {
+		return nil, err
+	}
 	if b.inputSerializer == nil {
 		return nil, agentErrors.NewInvalidConfigError("builder", "input_serializer", "input serializer must not be nil")
 	}

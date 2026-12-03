@@ -40,12 +40,13 @@ The following options apply only to native tool streaming: the client implements
 | `WithReturnDirectTools(names ...string)` | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
 | `WithEmptyAnswerRetries(n int)` | Number of re-asks when the model returns an empty answer; default 0, and each re-ask consumes one iteration |
 | `WithOffload(*contextpolicy.Offload)` | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |
-| `WithPreStep(...PreStepHook)` | Rewrites `Step.Messages` before each model request, or ends directly with `PreStepResult{Halt: true}` |
-| `WithIdentifiedPreStep(identity, hook)` | PreStep with an identity; after the identity changes, resuming an old durable run fails with `intent changed` |
-| `WithRequestHook(...RequestHook)` | Replaces `ModelRequest.Client` or modifies `Request` parameters before sending |
-| `WithRequestError(maxRecoveries int, ...RequestErrorHook)` | Decides on a model request failure whether to retry, replace messages, or replace the client; `maxRecoveries` is the per-step recovery limit (default 3) |
+| `WithPreStep(spec, PreStepHook)` | Rewrites `Step.Messages` before each model request, or ends directly with `PreStepResult{Halt: true}`; after any PreStep's `Name@Version` changes, resuming an old durable run fails with `intent changed` |
+| `WithToolFilter(spec, ToolFilterHook)` | Narrows the tools offered to the model before each request; durable runs replay the journaled selection |
+| `WithRequestHook(spec, RequestHook)` | Replaces `ModelRequest.Client` or modifies `Request` parameters before sending |
+| `WithRequestError(spec, RequestErrorHook)` | Decides on a model request failure whether to retry, replace messages, or replace the client |
+| `WithMaxRequestRecoveries(n)` | Per-step recovery limit for `WithRequestError` hooks (default 3; 0 disables recovery) |
 | `RetryTransient(retries, backoff)` | Retries unchanged the failures that `llm.ClassifyError` classifies as transient (429, 5xx, connection errors); does not retry once text has been emitted |
-| `WithTurnStopping(...TurnStoppingHook)` | When the model gives its final reply, a non-empty returned string is sent as a user message to continue the run |
+| `WithTurnStopping(spec, TurnStoppingHook)` | When the model gives its final reply, a non-empty returned string is sent as a user message to continue the run |
 | `WithPromptSections(...PromptSection)` | Computed once at the start of each turn and placed in system, keeping the prompt cache prefix stable |
 | `WithPromptContexts(...PromptContext)` | Recomputed every step and attached as one user message at the end of the current request; not added to history |
 | `WithSessionLog(session.Store)` | Writes the session to the [core/session](../../core/session/README.md) event log; model history is derived from the log |
@@ -73,14 +74,15 @@ return builder.NewSimpleBuilder(client).
         Name: "rules",
         Text: func(builder.PromptScope) string { return "Only answer questions about orders." },
     }).
-    WithRequestHook(func(ctx context.Context, req *builder.ModelRequest) error {
+    WithRequestHook(tools.HookSpec{Name: "temperature"}, func(ctx context.Context, req *builder.ModelRequest) error {
         req.Request.Temperature = 0.2
         return nil
     }).
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
         return time.Duration(retry) * 200 * time.Millisecond
     })).
-    WithTurnStopping(func(ctx context.Context, s *builder.Stopping) (string, error) {
+    WithTurnStopping(tools.HookSpec{Name: "require-answer"}, func(ctx context.Context, s *builder.Stopping) (string, error) {
         if s.Answer == "" && s.Continued == 0 {
             return "Please give your final answer.", nil
         }

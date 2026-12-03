@@ -69,6 +69,6 @@ func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *t
 	if err != nil {
 		return nil, GovernanceReport{}, err
 	}
-	b.WithRequestHook(func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) })
+	b.WithRequestHook(tools.HookSpec{Name: "execution/governance", Owner: "goagent"}, func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) })
 	return b, report, nil
 }

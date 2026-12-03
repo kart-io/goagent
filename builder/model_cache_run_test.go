@@ -964,7 +964,7 @@ func TestModelCacheReplannedClient(t *testing.T) {
 	switchClient := func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Client: backup}, nil
 	}
-	agent, err := NewSimpleBuilder(primary).WithSessionID("s").WithTools(plainTool()).WithRequestError(1, switchClient).WithModelCache(mc).Build()
+	agent, err := NewSimpleBuilder(primary).WithSessionID("s").WithTools(plainTool()).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), switchClient).WithModelCache(mc).Build()
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -1019,7 +1019,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 	build := func(t *testing.T, model, backup *cacheModel, mc *ModelCache) *ConfigurableAgent[*core.AgentState] {
 		b := NewSimpleBuilder(model).WithSessionID("s").WithTools(schemaTool(`{"type":"object"}`))
 		if backup != nil {
-			b = b.WithRequestError(1, failover(backup))
+			b = b.WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), failover(backup))
 		}
 		if mc != nil {
 			b = b.WithModelCache(*mc)

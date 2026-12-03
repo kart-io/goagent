@@ -66,7 +66,7 @@ A fixed set of middleware can use `NewImmutableMiddlewareChain(handler, mws...)`
 | `NewRateLimiterMiddleware(max, window)` | Fixed-window limit per user ID |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open breaker |
 | `NewValidationMiddleware`, `NewAuthenticationMiddleware`, `NewTransformMiddleware` | Request validators, auth check, input/output transforms |
-| `NewDynamicPromptMiddleware`, `NewToolSelectorMiddleware` | Prompt rewriting and tool list selection |
+| `NewDynamicPromptMiddleware` | Prompt rewriting |
 
 ## Behavior Notes
 

@@ -66,10 +66,11 @@ pending := h.PendingInputs()   // 独立快照：仍在队列、尚未被执行�
 
 | 选项 | 时机 | 能力 |
 |---|---|---|
-| `WithPreStep` / `WithIdentifiedPreStep` | 领取收件箱输入之后、发送请求之前 | 改写消息（如压缩），或以 `Halt` 不请求模型直接结束；带身份的版本在配置改变后拒绝恢复旧的持久运行 |
+| `WithPreStep` | 领取收件箱输入之后、发送请求之前 | 改写消息（如压缩），或以 `Halt` 不请求模型直接结束；钩子的 `Name@Version` 构成持久意图，改变后拒绝恢复旧的持久运行 |
+| `WithToolFilter` | 每次模型请求前 | 收窄本步提供给模型的工具；授权仍由 Dispatcher 负责，持久运行回放记录的选择 |
 | `WithOffload` | 同 PreStep | 超长工具结果换成引用，见[上下文治理](../docs/guides/CONTEXT_POLICY_CN.md) |
 | `WithRequestHook` | 发送模型请求前 | 替换客户端（路由、换模型）、调整参数 |
-| `WithRequestError` | 模型请求失败 | 依据 `llm.ClassifyError` 的分类决定重试、压缩（替换消息）或回退（替换客户端）；`RetryTransient` 是原样重试暂时性失败的组件 |
+| `WithRequestError` | 模型请求失败 | 依据 `llm.ClassifyError` 的分类决定重试、压缩（替换消息）或回退（替换客户端）；`RetryTransient` 是原样重试暂时性失败的组件；`WithMaxRequestRecoveries` 设置单步恢复上限（默认 3） |
 | `WithTurnStopping` | 模型给出最终答复、没有待处理的 Steer | 返回一条 user 消息续跑（目标驱动、Stop 钩子） |
 | `WithPromptSections` | 每轮开始时计算一次 | 追加到 system，同一轮内字节不变，保持提示词缓存前缀 |
 | `WithPromptContexts` | 每步重算 | 作为一条 user 消息附在本次请求末尾，不进入之后的历史 |

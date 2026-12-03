@@ -6,11 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	agentErrors "github.com/kart-io/goagent/errors"
 )
@@ -61,122 +58,6 @@ func (m *DynamicPromptMiddleware) OnBefore(ctx context.Context, request *Middlew
 		}
 	}
 	return request, nil
-}
-
-// ToolSelectorMiddleware filters and selects appropriate tools
-type ToolSelectorMiddleware struct {
-	*BaseMiddleware
-	availableTools []string
-	maxTools       int
-	selector       func(query string, tools []string) []string
-}
-
-// NewToolSelectorMiddleware creates a middleware that selects tools based on the query
-func NewToolSelectorMiddleware(tools []string, maxTools int) *ToolSelectorMiddleware {
-	return &ToolSelectorMiddleware{
-		BaseMiddleware: NewBaseMiddleware("tool-selector"),
-		availableTools: slices.Clone(tools),
-		maxTools:       maxTools,
-		selector:       defaultToolSelector,
-	}
-}
-
-// WithSelector sets a custom tool selection function
-func (m *ToolSelectorMiddleware) WithSelector(selector func(query string, tools []string) []string) *ToolSelectorMiddleware {
-	m.selector = selector
-	return m
-}
-
-// OnBefore selects appropriate tools for the request
-func (m *ToolSelectorMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
-	// Extract query from input
-	query := ""
-	switch v := request.Input.(type) {
-	case string:
-		query = v
-	case map[string]interface{}:
-		if q, ok := v["query"].(string); ok {
-			query = q
-		}
-	}
-
-	// Select tools
-	selectedTools := m.selector(query, slices.Clone(m.availableTools))
-	// 自定义选择器只能收窄候选集，不能增加未知工具或重复工具。
-	filtered := make([]string, 0, len(selectedTools))
-	for _, name := range selectedTools {
-		if slices.Contains(m.availableTools, name) && !slices.Contains(filtered, name) {
-			filtered = append(filtered, name)
-		}
-	}
-	selectedTools = filtered
-
-	// Limit number of tools
-	if m.maxTools >= 0 && len(selectedTools) > m.maxTools {
-		selectedTools = selectedTools[:m.maxTools]
-	}
-
-	// Add selected tools to metadata
-	if request.Metadata == nil {
-		request.Metadata = make(map[string]interface{})
-	}
-	request.Metadata["selected_tools"] = selectedTools
-	request.Metadata["tool_count"] = len(selectedTools)
-
-	return request, nil
-}
-
-// defaultToolSelector is a simple tool selector based on keywords
-func defaultToolSelector(query string, tools []string) []string {
-	// Simple keyword-based selection (in real implementation, use NLP)
-	selected := []string{}
-	for _, tool := range tools {
-		// Simplified logic - select tools that might be relevant
-		if shouldSelectTool(query, tool) {
-			selected = append(selected, tool)
-		}
-	}
-	return selected
-}
-
-// shouldSelectTool determines if a tool should be selected for a query
-func shouldSelectTool(query string, tool string) bool {
-	if containsKeyword(query, tool) {
-		return true
-	}
-	// Simplified logic - in production, use more sophisticated matching
-	keywordMap := map[string][]string{
-		"calculator":   {"calculate", "math", "add", "subtract", "multiply", "divide"},
-		"search":       {"search", "find", "look", "query"},
-		"database":     {"database", "sql", "query", "table"},
-		"file_reader":  {"read", "file", "open", "load"},
-		"file_writer":  {"write", "save", "create", "store"},
-		"web_scraper":  {"scrape", "web", "url", "fetch"},
-		"translator":   {"translate", "language", "convert"},
-		"code_runner":  {"run", "execute", "code", "script"},
-		"image_reader": {"image", "picture", "photo", "visual"},
-		"api_caller":   {"api", "endpoint", "request", "call"},
-	}
-
-	if keywords, ok := keywordMap[tool]; ok {
-		for _, keyword := range keywords {
-			// Simple contains check (case-insensitive would be better)
-			if containsKeyword(query, keyword) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// containsKeyword checks if a query contains a keyword
-func containsKeyword(query, keyword string) bool {
-	if keyword == "" {
-		return false
-	}
-	words := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-	return slices.Contains(words, strings.ToLower(keyword))
 }
 
 // RateLimiterMiddleware implements rate limiting

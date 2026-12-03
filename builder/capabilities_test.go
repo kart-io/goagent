@@ -15,13 +15,13 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 		configure func(*SimpleAgentBuilder)
 	}{
 		{"PreStep", func(b *SimpleAgentBuilder) {
-			b.WithPreStep(func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil })
+			b.WithPreStep(testSpec("pre", ""), func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil })
 		}},
 		{"RequestHook", func(b *SimpleAgentBuilder) {
-			b.WithRequestHook(func(context.Context, *ModelRequest) error { return nil })
+			b.WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error { return nil })
 		}},
 		{"TurnStopping", func(b *SimpleAgentBuilder) {
-			b.WithTurnStopping(func(context.Context, *Stopping) (string, error) { return "", nil })
+			b.WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) { return "", nil })
 		}},
 		{"PromptSections", func(b *SimpleAgentBuilder) {
 			b.WithPromptSections(PromptSection{Text: func(PromptScope) string { return "说明" }})
@@ -59,7 +59,7 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 func TestBuildAllowsPlainRetryAndFinalValidation(t *testing.T) {
 	checked := false
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "完成"}}}
-	a, err := NewSimpleBuilder(model).WithRequestError(1, RetryTransient(1, nil)).WithOutputValidator(func(context.Context, *AgentOutput) error { checked = true; return nil }).Build()
+	a, err := NewSimpleBuilder(model).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, nil)).WithOutputValidator(func(context.Context, *AgentOutput) error { checked = true; return nil }).Build()
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "请求")
 	require.NoError(t, err)

@@ -29,13 +29,13 @@ Builder 是可变对象，不要并发配置。所有 `With*` 方法返回同一
 | 提示与输出 | `WithSystemPrompt`、`WithOutputFormat(OutputFormat)`、`WithCustomOutputFormat(prompt)`、`WithPromptSections`、`WithPromptContexts` |
 | 生成参数 | `WithMaxTokens`、`WithTemperature`、`WithMaxIterations`、`WithTimeout` |
 | 工具 | `WithTools(...interfaces.Tool)`、`WithReturnDirectTools(names...)`、`WithParallelToolCalls(n)`、`WithEmptyAnswerRetries(n)` |
-| 循环钩子 | `WithPreStep`、`WithIdentifiedPreStep(identity, hook)`、`WithRequestHook`、`WithRequestError(maxRecoveries, hooks...)`、`WithTurnStopping`、`WithOffload(*contextpolicy.Offload)`、`WithTokenEstimator` |
+| 循环钩子 | `WithPreStep(spec, hook)`、`WithToolFilter(spec, hook)`、`WithRequestHook(spec, hook)`、`WithRequestError(spec, hook)`、`WithMaxRequestRecoveries(n)`、`WithTurnStopping(spec, hook)`、`WithOffload(*contextpolicy.Offload)`、`WithTokenEstimator` |
 | 会话与持久化 | `WithSessionID`、`WithSessionLog(session.Store)`、`WithDurableScope`、`WithState(S)` |
 | 记忆与检索 | `WithSessionLog(session.Store)`、`WithCompaction(*contextpolicy.Compaction)`、`WithLongTermMemory(*memory.Memory)`、`WithRetriever(interfaces.DocumentRetriever, ...RetrievalConfig)` |
 | 横切 | `WithMiddleware(...middleware.Middleware)`、`WithCallbacks(...core.Callback)`、`WithErrorHandler`、`WithMetadata`、`WithInputSerializer`、`WithVerbose` |
 | 预设 | `ConfigureForChatbot`、`ConfigureForRAG`、`ConfigureForAnalysis` |
 
-循环钩子、`WithReturnDirectTools`、`WithEmptyAnswerRetries`、`WithOffload` 只作用于原生工具流，要求客户端实现 `llm.ToolStreamClient`。`WithParallelToolCalls(n>=2)` 只对声明 `ToolMetadata.ConcurrentSafe` 的工具并发执行。`WithMiddleware` 的中间件见 [Middleware API](MIDDLEWARE_API.md)。
+所有循环钩子以 `(tools.HookSpec, hook)` 注册；`Spec.Name` 在整个 Agent（含 Dispatcher 管道）内唯一，`Mode`、`FailurePolicy`、`Priority` 生效，声明冲突时 `Build` 失败。循环钩子、`WithReturnDirectTools`、`WithEmptyAnswerRetries`、`WithOffload` 只作用于原生工具流，要求客户端实现 `llm.ToolStreamClient`。`WithParallelToolCalls(n>=2)` 只对声明 `ToolMetadata.ConcurrentSafe` 的工具并发执行。`WithMiddleware` 的中间件见 [Middleware API](MIDDLEWARE_API.md)。
 
 `OutputFormat` 取值：`OutputFormatDefault`（空字符串）、`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`、`OutputFormatCustom`。
 
@@ -54,11 +54,12 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 
 ```go
 agent, err := builder.NewSimpleBuilder(client).
-    WithRequestError(3, builder.RetryTransient(3, nil)).
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, nil)).
     BuildContext(ctx)
 ```
 
-其他钩子类型：`PreStepHook func(ctx, *Step) (PreStepResult, error)`、`RequestHook func(ctx, *ModelRequest) error`、`TurnStoppingHook func(ctx, *Stopping) (continueWith string, err error)`。
+其他钩子类型：`PreStepHook func(ctx, *Step) (PreStepResult, error)`、`ToolFilterHook func(ctx, *ToolSelection) (ToolFilterResult, error)`、`RequestHook func(ctx, *ModelRequest) error`、`TurnStoppingHook func(ctx, *Stopping) (continueWith string, err error)`。
 
 ## ConfigurableAgent
 
@@ -86,7 +87,8 @@ agent, err := builder.NewSimpleBuilder(client).
     WithSystemPrompt("你是一个有帮助的助手").
     WithTools(calculatorTool).
     WithMaxIterations(5).
-    WithRequestError(3, builder.RetryTransient(3, nil)).
+    WithMaxRequestRecoveries(3).
+    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, nil)).
     BuildContext(ctx)
 if err != nil {
     return err

@@ -53,7 +53,7 @@ func (m *explainabilityModel) ValidateReasoning(req *llm.CompletionRequest) erro
 func TestReasoningRequestHookDoesNotMutateDefaults(t *testing.T) {
 	m := &explainabilityModel{nativeModel(answerTurn("first", 3), answerTurn("second", 3))}
 	var seen []string
-	a, err := NewSimpleBuilder(m).WithTools(plainTool()).WithReasoning(usage.ReasoningConfig{Effort: "low"}).WithRequestHook(func(_ context.Context, r *ModelRequest) error {
+	a, err := NewSimpleBuilder(m).WithTools(plainTool()).WithReasoning(usage.ReasoningConfig{Effort: "low"}).WithRequestHook(testSpec("request", ""), func(_ context.Context, r *ModelRequest) error {
 		seen = append(seen, r.Request.Reasoning.Effort)
 		r.Request.Reasoning.Effort = "high"
 		return nil

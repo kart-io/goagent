@@ -82,7 +82,7 @@ func TestBuilderRejectsNegativeLimits(t *testing.T) {
 		"Timeout":         func(b *SimpleAgentBuilder) { b.WithTimeout(-time.Second) },
 		"PersistTimeout":  func(b *SimpleAgentBuilder) { b.WithPersistTimeout(-time.Second) },
 		"ModelResends":    func(b *SimpleAgentBuilder) { b.WithInterruptedModelResends(-1) },
-		"RequestRecovery": func(b *SimpleAgentBuilder) { b.WithRequestError(-1) },
+		"RequestRecovery": func(b *SimpleAgentBuilder) { b.WithMaxRequestRecoveries(-1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := NewSimpleBuilder(NewMockLLMClient())
@@ -108,7 +108,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 func TestRequestErrorZeroRecoveriesNeverRetries(t *testing.T) {
 	down := &llm.ProviderError{StatusCode: 503, Err: fmt.Errorf("unavailable")}
 	model := newScriptModel(failing(down), answer("不会到这里"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithRequestError(0, RetryTransient(5, func(int) time.Duration { return 0 })).Build()
+	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxRequestRecoveries(0).WithRequestError(testSpec("recover", ""), RetryTransient(5, func(int) time.Duration { return 0 })).Build()
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.Error(t, err)

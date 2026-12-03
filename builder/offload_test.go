@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -72,7 +73,7 @@ func TestOffloadThroughNativeLoop(t *testing.T) {
 	var finals []bool
 	agent, err := NewSimpleBuilder(model).WithSystemPrompt("instructions").WithTools(NewMockTool("lookup", "甲乙丙丁戊"), offload).
 		WithMaxIterations(4).WithOffload(offload).
-		WithPreStep(func(_ context.Context, step *Step) (PreStepResult, error) {
+		WithPreStep(testSpec("pre", ""), func(_ context.Context, step *Step) (PreStepResult, error) {
 			finals = append(finals, step.Final)
 			return PreStepResult{}, nil
 		}).Build()
@@ -106,9 +107,12 @@ func TestOffloadReadsAfterResume(t *testing.T) {
 	ctx, results := durableOffloadContext(t, "resume")
 	build := func(model llm.ToolStreamClient, hooks ...RequestHook) *ConfigurableAgent[*core.AgentState] {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
-		agent, err := NewSimpleBuilder(model).WithDurableScope("offload").WithSystemPrompt("system").
-			WithTools(dispatched(t, NewMockTool("lookup", "long evidence"), offload)...).WithMaxIterations(4).WithOffload(offload).
-			WithRequestHook(hooks...).Build()
+		b := NewSimpleBuilder(model).WithDurableScope("offload").WithSystemPrompt("system").
+			WithTools(dispatched(t, NewMockTool("lookup", "long evidence"), offload)...).WithMaxIterations(4).WithOffload(offload)
+		for i, h := range hooks {
+			b.WithRequestHook(testSpec(fmt.Sprintf("request-%d", i), ""), h)
+		}
+		agent, err := b.Build()
 		require.NoError(t, err)
 		return agent
 	}
@@ -290,15 +294,15 @@ func TestIdentifiedPreStepIntent(t *testing.T) {
 	}
 	noop := func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil }
 	require.NoError(t, run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
-		return b.WithIdentifiedPreStep("glossary/v1", noop).WithPreStep(noop)
+		return b.WithPreStep(testSpec("glossary", "v1"), noop).WithPreStep(testSpec("noop", ""), noop)
 	}))
 	require.NoError(t, run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
-		return b.WithIdentifiedPreStep("glossary/v1", noop).WithPreStep(func(context.Context, *Step) (PreStepResult, error) {
+		return b.WithPreStep(testSpec("glossary", "v1"), noop).WithPreStep(testSpec("noop", ""), func(context.Context, *Step) (PreStepResult, error) {
 			return PreStepResult{}, errors.New("回放时不应执行")
 		})
 	}), "身份不变时回放记录")
 	err := run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
-		return b.WithIdentifiedPreStep("glossary/v2", noop).WithPreStep(noop)
+		return b.WithPreStep(testSpec("glossary", "v2"), noop).WithPreStep(testSpec("noop", ""), noop)
 	})
 	require.ErrorContains(t, err, "intent")
 }

@@ -150,14 +150,6 @@ func validate(selected []Plugin, cs []Contribution) error {
 			}
 			claim("提示词上下文", s.Name, name)
 		}
-		for j, s := range c.PreSteps {
-			if strings.TrimSpace(s.Identity) == "" {
-				bad("第 %d 个 PreStep 缺少 Identity", j)
-			}
-			if s.Hook == nil {
-				bad("第 %d 个 PreStep 的 Hook 为 nil", j)
-			}
-		}
 		for j, m := range c.Middleware {
 			if m == nil {
 				bad("第 %d 个中间件为 nil", j)
@@ -165,9 +157,11 @@ func validate(selected []Plugin, cs []Contribution) error {
 			}
 			claim("中间件", m.Name(), name)
 		}
-		nilHooks(bad, "RequestHook", c.RequestHooks)
-		nilHooks(bad, "RequestError", c.RequestErrors)
-		nilHooks(bad, "TurnStopping", c.TurnStopping)
+		hookRules(bad, "PreStep", c.PreSteps)
+		hookRules(bad, "ToolFilter", c.ToolFilters)
+		hookRules(bad, "RequestHook", c.RequestHooks)
+		hookRules(bad, "RequestError", c.RequestErrors)
+		hookRules(bad, "TurnStopping", c.TurnStopping)
 		for j, cb := range c.Callbacks {
 			if cb == nil {
 				bad("第 %d 个回调为 nil", j)
@@ -180,12 +174,33 @@ func validate(selected []Plugin, cs []Contribution) error {
 	return errors.Join(errs...)
 }
 
-func nilHooks[F any](bad func(string, ...any), kind string, hooks []F) {
-	for j, h := range hooks {
-		if isNilFunc(h) {
+func hookRules[F any](bad func(string, ...any), kind string, rules []builder.HookRule[F]) {
+	for j, r := range rules {
+		if strings.TrimSpace(r.Spec.Name) == "" {
+			bad("第 %d 个 %s 钩子缺少 Spec.Name", j, kind)
+		}
+		if isNilFunc(r.Hook) {
 			bad("第 %d 个 %s 钩子为 nil", j, kind)
 		}
 	}
+}
+
+// pluginRules 把钩子声明改写到插件命名空间，避免不同插件同名，并让插件版本进入持久意图。
+func pluginRules[F any](p Plugin, rules []builder.HookRule[F]) []builder.HookRule[F] {
+	out := make([]builder.HookRule[F], len(rules))
+	for i, r := range rules {
+		r.Spec.Name = "plugin/" + p.Name() + "/" + r.Spec.Name
+		version := p.Version()
+		if r.Spec.Version != "" {
+			version += "/" + r.Spec.Version
+		}
+		r.Spec.Version = version
+		if r.Spec.Owner == "" {
+			r.Spec.Owner = p.Name()
+		}
+		out[i] = r
+	}
+	return out
 }
 
 // isNilFunc 判断函数类型的值是否为 nil；钩子都是函数类型，装进 any 后不能直接与 nil 比较。
@@ -217,24 +232,33 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfac
 
 func apply[S core.State](b *builder.AgentBuilder[S], selected []Plugin, cs []Contribution, toolset []interfaces.Tool) {
 	b.WithTools(toolset...)
-	var recoveries []builder.RequestErrorHook
+	recoveries := false
 	maxRecoveries := 0
 	for i, p := range selected {
 		c := cs[i]
-		prefix := "plugin/" + p.Name() + "@" + p.Version() + "/"
 		b.WithPromptSections(c.PromptSections...)
 		b.WithPromptContexts(c.PromptContexts...)
-		for _, s := range c.PreSteps {
-			b.WithIdentifiedPreStep(prefix+s.Identity, s.Hook)
+		for _, r := range pluginRules(p, c.PreSteps) {
+			b.WithPreStep(r.Spec, r.Hook)
 		}
-		b.WithRequestHook(c.RequestHooks...)
-		b.WithTurnStopping(c.TurnStopping...)
+		for _, r := range pluginRules(p, c.ToolFilters) {
+			b.WithToolFilter(r.Spec, r.Hook)
+		}
+		for _, r := range pluginRules(p, c.RequestHooks) {
+			b.WithRequestHook(r.Spec, r.Hook)
+		}
+		for _, r := range pluginRules(p, c.TurnStopping) {
+			b.WithTurnStopping(r.Spec, r.Hook)
+		}
+		for _, r := range pluginRules(p, c.RequestErrors) {
+			b.WithRequestError(r.Spec, r.Hook)
+			recoveries = true
+		}
 		b.WithMiddleware(c.Middleware...)
 		b.WithCallbacks(c.Callbacks...)
-		recoveries = append(recoveries, c.RequestErrors...)
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
-	if len(recoveries) > 0 {
-		b.WithRequestError(maxRecoveries, recoveries...)
+	if recoveries {
+		b.WithMaxRequestRecoveries(maxRecoveries)
 	}
 }

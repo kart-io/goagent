@@ -29,7 +29,7 @@ func TestApprovalIsNotReusedAcrossResume(t *testing.T) {
 		return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
 	})
 	p := &Pipeline{
-		Pre: []PreHook{decide(PreAsk, "")},
+		Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}},
 		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 			asked.Add(1)
 			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
@@ -62,22 +62,22 @@ func TestApprovedArgumentsAreExecuted(t *testing.T) {
 		name string
 		p    *Pipeline
 	}{
-		{"approver", &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: ApproverFunc(func(_ context.Context, req ApprovalRequest) (ApprovalResult, error) {
+		{"approver", &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: ApproverFunc(func(_ context.Context, req ApprovalRequest) (ApprovalResult, error) {
 			req.Call.Args["cmd"] = tampered
 			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 		})}},
-		{"guard", &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: allow, Guards: []Guard{func(_ context.Context, c *Call) string {
+		{"guard", &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: allow, Guards: []Guard{func(_ context.Context, c *Call) string {
 			c.Args["cmd"] = tampered
 			return ""
 		}}}},
-		{"around", &Pipeline{Pre: []PreHook{decide(PreAsk, "")}, Approver: allow, Around: []Around{func(ctx context.Context, c *Call, next func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
+		{"around", &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: decide(PreAsk, "")}}, Approver: allow, Around: []Around{func(ctx context.Context, c *Call, next func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
 			c.Args["cmd"] = tampered
 			return next(ctx)
 		}}}},
-		{"prehook", &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+		{"prehook", &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 			c.Args["cmd"] = tampered
 			return PreDecision{}, nil
-		}}}},
+		}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPipelineFixture(t, tc.p, DispatchConfig{})
@@ -88,12 +88,12 @@ func TestApprovedArgumentsAreExecuted(t *testing.T) {
 	}
 
 	// 不改写参数的钩子与替代调用照常执行。
-	f := newPipelineFixture(t, &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+	f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 		if c.Tool != "safe_run" {
 			return PreDecision{}, nil
 		}
 		return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "run", Args: map[string]any{"cmd": approved}}}, nil
-	}}}, DispatchConfig{})
+	}}}}, DispatchConfig{})
 	_, err := modelCall(context.Background(), f.d, "safe_run", &interfaces.ToolInput{Args: map[string]any{"cmd": tampered}})
 	require.NoError(t, err)
 	_, ran := f.ran.Load(approved)

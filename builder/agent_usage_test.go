@@ -43,7 +43,7 @@ func TestAgentUsagePanicRetryDoesNotReusePreviousEvidence(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "panic-retry", Version: "v1", MaxModelRequests: 2, MaxAgentCalls: 2})
 	require.NoError(t, err)
 	m := &panicRetryUsageModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Usage: &llm.Usage{TotalTokens: 3}, Error: unavailable(503, 0)}})}
-	a, err := NewSimpleBuilder(m).WithAgentID("root").WithTools(plainTool()).WithRequestError(1, RetryTransient(1, noWait)).Build()
+	a, err := NewSimpleBuilder(m).WithAgentID("root").WithTools(plainTool()).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, noWait)).Build()
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "task")
 	require.Error(t, err)
@@ -60,7 +60,7 @@ func TestAgentUsageRetryUnknownAndBudgetRejection(t *testing.T) {
 	sink := &agentUsageSink{}
 	ctx := observe.WithObserver(budget.WithController(context.Background(), c), sink)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 7)), steps: []error{unavailable(503, 0)}}
-	a, err := NewSimpleBuilder(model).WithAgentID("retrying").WithTools(plainTool()).WithRequestError(1, RetryTransient(1, noWait)).Build()
+	a, err := NewSimpleBuilder(model).WithAgentID("retrying").WithTools(plainTool()).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), RetryTransient(1, noWait)).Build()
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, "task")
 	require.NoError(t, err)

@@ -84,7 +84,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		b.WithMaxIterations(5).WithTurnStopping(contract.Stop).WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		b.WithMaxIterations(5).WithTurnStopping(tools.HookSpec{Name: "tool-contract"}, contract.Stop).WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
 			if got.Effects != 1 {
 				return fmt.Errorf("必须恰好执行一次核验工具")
 			}

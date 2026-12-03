@@ -43,20 +43,20 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 		Tools:          []interfaces.Tool{toolNamed("lookup_order", &toolRuns)},
 		PromptSections: []builder.PromptSection{section("orders", "退款须提供订单号")},
 		PromptContexts: []builder.PromptContext{{Name: "clock", Text: func(builder.PromptScope) string { return "现在是工作时间" }}},
-		PreSteps: []PreStep{{Identity: "count", Hook: func(context.Context, *builder.Step) (builder.PreStepResult, error) {
+		PreSteps: []builder.HookRule[builder.PreStepHook]{{Spec: tools.HookSpec{Name: "count"}, Hook: func(context.Context, *builder.Step) (builder.PreStepResult, error) {
 			preSteps.Add(1)
 			return builder.PreStepResult{}, nil
 		}}},
-		RequestHooks: []builder.RequestHook{func(_ context.Context, r *builder.ModelRequest) error {
+		RequestHooks: []builder.HookRule[builder.RequestHook]{{Spec: tools.HookSpec{Name: "temperature"}, Hook: func(_ context.Context, r *builder.ModelRequest) error {
 			r.Request.Temperature = 0.3
 			return nil
-		}},
-		TurnStopping: []builder.TurnStoppingHook{func(_ context.Context, s *builder.Stopping) (string, error) {
+		}}},
+		TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "order-id"}, Hook: func(_ context.Context, s *builder.Stopping) (string, error) {
 			if stops.Add(1) == 1 {
 				return "请给出订单号", nil
 			}
 			return "", nil
-		}},
+		}}},
 		Middleware: []middleware.Middleware{&countingMiddleware{BaseMiddleware: middleware.NewBaseMiddleware("count"), calls: &mw}},
 		Callbacks:  []core.Callback{&startCallback{BaseCallback: core.NewBaseCallback(), calls: &cb}},
 	})
@@ -81,7 +81,7 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 	require.GreaterOrEqual(t, cb.Load(), int32(1))
 }
 
-// 持久运行中插件 PreStep 的身份包含名称与版本：升级版本后恢复旧运行以 intent or attempt policy changed 失败。
+// 持久运行中插件钩子的声明包含名称与版本：升级版本后恢复旧运行以 intent or attempt policy changed 失败。
 func TestPluginVersionEntersDurableIdentity(t *testing.T) {
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestPluginVersionEntersDurableIdentity(t *testing.T) {
 		p := &testPlugin{name: "redact", version: version, contribute: func(context.Context, *Env) (Contribution, error) {
 			return Contribution{
 				Tools: []interfaces.Tool{toolNamed("lookup_order", &runs)},
-				PreSteps: []PreStep{{Identity: "mask", Hook: func(context.Context, *builder.Step) (builder.PreStepResult, error) {
+				PreSteps: []builder.HookRule[builder.PreStepHook]{{Spec: tools.HookSpec{Name: "mask"}, Hook: func(context.Context, *builder.Step) (builder.PreStepResult, error) {
 					return builder.PreStepResult{}, nil
 				}}},
 			}, nil

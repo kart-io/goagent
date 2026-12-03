@@ -93,7 +93,7 @@ func runPanicCase(name string) error {
 	var b *SimpleAgentBuilder
 	switch name {
 	case "pre_step":
-		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithPreStep(func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") })
+		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithPreStep(testSpec("pre", ""), func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") })
 	case "raw_tool":
 		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3)
 	case "concurrent_tool":

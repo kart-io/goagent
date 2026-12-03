@@ -28,6 +28,7 @@ func (b *AgentBuilder[S]) validateLoopCapabilities(toolset []interfaces.Tool) er
 		enabled bool
 	}{
 		{"PreStep", len(b.config.PreStep) > 0},
+		{"ToolFilter", len(b.config.ToolFilters) > 0},
 		{"RequestHook", len(b.config.RequestHooks) > 0},
 		{"TurnStopping", len(b.config.TurnStopping) > 0},
 		{"PromptSections", len(b.config.PromptSections) > 0},

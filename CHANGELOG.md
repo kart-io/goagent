@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：钩子统一由 `HookSpec` 声明
+
+循环钩子与工具管道钩子此前各自注册：有的带身份、有的不带，名字、优先级、失败处理都没有统一约定，冲突只能在运行时暴露。现在每个钩子都以 `(tools.HookSpec, hook)` 注册，`HookSpec` 声明 `Name`、`Version`、`Stage`、`Mode`、`FailurePolicy`、`Priority`、`Writes`；`Build` 与 `NewDispatcher` 用 `tools.BuildHookGraph` 校验整张图。旧入口直接替换，不保留兼容层。
+
+| 旧 | 新 |
+|---|---|
+| `WithPreStep(hook)` | `WithPreStep(tools.HookSpec{Name: "..."}, hook)` |
+| `WithIdentifiedPreStep(identity, hook)` | `WithPreStep(tools.HookSpec{Name: "...", Version: "..."}, hook)`；原身份中的配置写进 `Version` |
+| `WithRequestHook(hooks...)` | 每个钩子一次 `WithRequestHook(spec, hook)` |
+| `WithRequestError(n, hooks...)` | `WithMaxRequestRecoveries(n)` 加每个钩子一次 `WithRequestError(spec, hook)`；上限默认仍为 3 |
+| `WithTurnStopping(hooks...)` | 每个钩子一次 `WithTurnStopping(spec, hook)` |
+| `tools.Pipeline.Pre []PreHook`、`Post []PostHook` | `Pre []tools.PreRule`、`Post []tools.PostRule`（`{Spec, Hook}`） |
+| `plugin.PreStep{Identity, Hook}`、`Contribution` 中的各类钩子切片 | `builder.HookRule[H]{Spec, Hook}`，以 `Spec.Name` 代替 `Identity` |
+| `core/middleware.ToolSelectorMiddleware`、`NewToolSelectorMiddleware`、`Metadata["selected_tools"]` | `builder.WithToolFilter(spec, hook)`；示例见 `examples/advanced/tool-selector` |
+
+新增与行为变化：
+
+- `builder.WithToolFilter(spec, ToolFilterHook)`：每次模型请求前收窄提供给模型的工具，后一个过滤器只看到前一个留下的工具；只改变模型可见工具，授权仍由 Dispatcher 负责；被去掉的工具发出 `tool_filtered` 事件，持久运行按步记录选择与理由并在恢复时回放。
+- `Mode`：`monitor` 只记录（`hook_monitor` 事件）不生效，支持 ToolSelect 与 PreTool；`soft` 只用于 PreTool，把拒绝转为审批请求（`hook_soft`）。
+- `FailurePolicy`：`FailOpen` 跳过失败的钩子并发出 `hook_fail_open`（上下文取消除外），各阶段均支持；`FailClosed`（拒绝调用）与 `FailEscalate`（交给审批）只用于 PreTool。未声明时错误照旧中止运行。
+- `Build` 失败的情形：名字为空或在整个 Agent（含 Dispatcher 管道）内重复、同阶段两个钩子 `Writes` 同一处、阶段不支持所声明的模式或失败策略、`Stage` 与注册点不符、钩子为 nil。
+- 同阶段钩子按 `Priority` 升序执行，相同时按注册顺序。
+- 插件钩子改名为 `plugin/<名称>/<Spec.Name>`，版本为 `<插件版本>[/<Spec.Version>]`；只要所选插件提供了 `RequestErrors`，`Install` 就覆盖此前 `WithMaxRequestRecoveries` 的设置。
+- 持久意图改为 `{"version":"goagent-loop-v1","hooks":["Name@Version", ...]}`（按执行顺序）。**升级前须排空在途持久运行**：升级后恢复旧运行以 `operation intent or attempt policy changed` 失败。
+
 ### 破坏性变更：工具能力声明统一为 `ToolMetadata`
 
 工具的声明类能力此前分散在七个可选接口里，包装器漏转发任何一个都会让能力静默丢失（如 `WrappedTool` 只转发并发声明）。现在统一由 `interfaces.ToolMetadata` 描述、经 `interfaces.DescribedTool.Descriptor()` 声明，框架只通过 `interfaces.DescribeTool(tool)` 读取；未实现 `DescribedTool` 的工具元数据为零值。旧接口直接删除，不保留兼容层。
@@ -38,11 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | 删除项 | 迁移 |
 |---|---|
 | `ObservabilityMiddleware` | Agent 运行事件用 `core/observe`（`observe.WithObserver`）；指标与追踪直接用 `observability.AgentMetrics`、`observability.AgentTracer` |
-| `LLMToolSelectorMiddleware` | 无直接替代；按步筛选工具将由 `builder` 的 `ToolFilterHook` 提供 |
+| `LLMToolSelectorMiddleware` | `builder.WithToolFilter`，见下方“钩子统一由 `HookSpec` 声明” |
 | `DynamicPromptMiddleware` | `core/middleware.NewDynamicPromptMiddleware`，经 `builder.WithMiddleware` 挂载 |
 | `ContextEnrichmentMiddleware`、`AdaptiveMiddleware`、`LLMToolEmulatorMiddleware` | 无替代；需要时在宿主侧实现 `core/middleware.Middleware` |
 
-`examples/advanced/tool-selector` 随之删除；`examples/advanced/observability` 不再挂载中间件。
+`examples/advanced/tool-selector` 改用 `builder.WithToolFilter` 重写；`examples/advanced/observability` 不再挂载中间件。
 
 ### 修复：上下文策略在长任务中丢失关键信息
 

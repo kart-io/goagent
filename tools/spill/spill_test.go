@@ -23,7 +23,7 @@ func dispatcher(t *testing.T, s *Store, extra ...interfaces.Tool) *tools.Dispatc
 	for _, tool := range append(extra, s.ReadTool()) {
 		require.NoError(t, registry.Register(tool))
 	}
-	d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Pipeline: &tools.Pipeline{Post: []tools.PostHook{s.Hook()}}})
+	d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Pipeline: &tools.Pipeline{Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "post-0"}, Hook: s.Hook()}}}})
 	require.NoError(t, err)
 	return d
 }

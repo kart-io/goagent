@@ -17,7 +17,7 @@ func TestNestedAgentDoesNotClaimParentHandleInputs(t *testing.T) {
 	var once sync.Once
 	childModel := newScriptModel(answer("child answer"), answer("stolen wake"))
 	child, err := NewSimpleBuilder(childModel).WithTools(plainTool()).WithMaxIterations(2).
-		WithRequestHook(func(context.Context, *ModelRequest) error {
+		WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
 			once.Do(func() {
 				close(entered)
 				<-release
@@ -60,7 +60,7 @@ func TestNestedAgentDoesNotInheritParentFollowupHistory(t *testing.T) {
 	parentModel := newScriptModel(answer("secret from first turn"), callTool("call-1", "delegate"), answer("second turn done"))
 	started, release := make(chan struct{}), make(chan struct{})
 	parent, err := NewSimpleBuilder(parentModel).WithTools(delegate).WithMaxIterations(4).
-		WithTurnStopping(func() func(context.Context, *Stopping) (string, error) {
+		WithTurnStopping(testSpec("stopping", ""), func() func(context.Context, *Stopping) (string, error) {
 			var once sync.Once
 			return func(context.Context, *Stopping) (string, error) {
 				once.Do(func() {

@@ -37,7 +37,7 @@ assistant 的工具调用、reasoning_content、结果角色和 tool_call_id 保
 - 作用域：宿主经 `contextpolicy.WithResultScope` 提供时由宿主在运行不再恢复后调用 `offload.Release`；否则持久执行使用执行键（同样由宿主释放），非持久执行使用临时作用域，执行结束（成功或失败）时释放。
 - 证据先写入存储再发出引用；同一逻辑结果内容不同时拒绝，读回时核对摘要。
 - 持久运行要求持久的结果存储与稳定的执行键。恢复时 PreStep 的结果被回放、不重新计算，Builder 用回放的对话重建引用表，读取不受影响。
-- `Offload.Identity()` 由 ID、Version、Namespace 与各项限制计算，作为 PreStep 的身份进入日志：改了配置再恢复旧运行，在请求模型前以 `intent changed` 失败。`Namespace` 须标识真实的存储后端，切换后端时修改它。
+- `Offload.Identity()` 由 ID、Version、Namespace 与各项限制计算，作为 PreStep 的 `Version` 进入日志：改了配置再恢复旧运行，在请求模型前以 `intent changed` 失败。`Namespace` 须标识真实的存储后端，切换后端时修改它。
 - `offload.Stats()["offloaded_results"]` 是实例累计的卸载数。
 
 持久结果存储的释放、墓碑与 `PruneReleased` 见 [可组合编排指南](COMPOSABLE_ORCHESTRATION_CN.md#上下文结果卸载)。
@@ -64,7 +64,7 @@ agent, err := builder.NewSimpleBuilder(client).
 - 摘要失败时退化为省略说明，旧摘要原样接在后面；取消与根预算耗尽时返回错误。摘要请求计入根预算。
 - 请求因超出上下文失败时，只保留最近一次交互强制压缩一次后重试。
 - `Estimate` 默认按 UTF-8 字节数的三分之一估算 token，对英文偏保守。
-- `Compaction.Identity()` 由 ID、Version 与各项限制计算，作为 PreStep 的身份进入持久日志；`Keep`、`Annotate` 的行为改变时修改 `Version`。
+- `Compaction.Identity()` 由 ID、Version 与各项限制计算，作为 PreStep 的 `Version` 进入持久日志；`Keep`、`Annotate` 的行为改变时修改 `Version`。
 
 压缩后的对话由会话日志记为带 `Surface` 的 `history/rewrite`：原文仍在日志中，`session/rewind` 撤销摘要，持久运行恢复时回放摘要、不再请求模型。`recall_history` 取回本会话被改写掉的原文：`query` 按子串过滤，`before` 用上次结果的 `next_before` 向前翻页，`limit` 默认 20、最大 100；会话 ID 取自请求上下文，读不到其他会话与已撤销的区间。
 
@@ -74,13 +74,13 @@ agent, err := builder.NewSimpleBuilder(client).
 
 ```go
 b := builder.NewSimpleBuilder(client)
-b.WithIdentifiedPreStep("glossary/"+version+"/"+hash, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
+b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
     step.Messages = withGlossary(step.Messages) // 改写后的消息成为之后的历史；须幂等
     return builder.PreStepResult{}, nil
 })
 ```
 
-`identity` 标识钩子的配置，改变后旧的持久日志不被复用；不影响结果的钩子用 `WithPreStep`。钩子可以改写任意消息，须自行保持工具调用与结果的配对，并且不改动带 `ProviderState` 的消息（原生签名会失效）。
+全部 PreStep 的 `Name@Version` 构成持久意图；把钩子的配置写进 `Version`，改变后旧的持久日志不被复用。钩子可以改写任意消息，须自行保持工具调用与结果的配对，并且不改动带 `ProviderState` 的消息（原生签名会失效）。
 
 ## 迁移
 
@@ -88,8 +88,8 @@ b.WithIdentifiedPreStep("glossary/"+version+"/"+hash, func(ctx context.Context, 
 |---|---|
 | `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `WithOffload(offload)`，并把 `offload` 注册为工具；`ExcludeTools` 等字段移到 `OffloadConfig` |
 | `ContextPolicy.HistorySummary` | `WithCompaction(contextpolicy.NewCompaction(...))` |
-| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`WithOffload`，读取工具与业务工具一起经 Dispatcher；自定义策略：`WithIdentifiedPreStep` |
-| `contextpolicy.Policy`、`Descriptor`、`Turn`、`Factory` | 删除；`Descriptor.ConfigHash` 的作用由 PreStep 的身份承担 |
+| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`WithOffload`，读取工具与业务工具一起经 Dispatcher；自定义策略：`WithPreStep(spec, hook)` |
+| `contextpolicy.Policy`、`Descriptor`、`Turn`、`Factory` | 删除；`Descriptor.ConfigHash` 的作用由 PreStep 的 `Version` 承担 |
 | 元数据 `context_offloaded_results`、`policy.<id>.*`、`summary_calls` | 删除；用 `offload.Stats()` |
 
 用旧版本记录的持久运行在升级前须结束：模型请求的意图不再包含策略描述符，Offload 的引用格式也已改变。

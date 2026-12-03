@@ -11,10 +11,11 @@ import (
 
 func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	var approvals atomic.Int32
-	p := &Pipeline{GrantTTL: time.Hour, Pre: []PreHook{askWithGrant}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{GrantTTL: time.Hour, Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		approvals.Add(1)
 		return ApprovalResult{Outcome: ApprovalAllowedSession}, nil
 	})}
+	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	for i := 0; i < 2; i++ {
 		out, _, err := p.gate(context.Background(), call, true)
@@ -42,10 +43,11 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 
 func TestPipelineExpiredGrantRequiresApprovalBeforePrune(t *testing.T) {
 	var approvals atomic.Int32
-	p := &Pipeline{GrantTTL: time.Hour, Pre: []PreHook{askWithGrant}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{GrantTTL: time.Hour, Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		approvals.Add(1)
 		return ApprovalResult{Outcome: ApprovalAllowedSession}, nil
 	})}
+	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	_, _, err := p.gate(context.Background(), call, true)
 	require.NoError(t, err)
@@ -66,12 +68,13 @@ func TestPipelineZeroTTLAndInflightApprovalSurvivePrune(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var approvals atomic.Int32
-	p := &Pipeline{Pre: []PreHook{askWithGrant}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: askWithGrant}}, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
 		approvals.Add(1)
 		close(entered)
 		<-release
 		return ApprovalResult{Outcome: ApprovalAllowedSession}, nil
 	})}
+	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	done := make(chan error, 1)
 	go func() { _, _, err := p.gate(context.Background(), call, true); done <- err }()
