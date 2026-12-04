@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -16,6 +17,160 @@ import (
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
+
+// ToolIntentDefinition is the tool metadata included in a durable model turn
+// intent.
+type ToolIntentDefinition struct {
+	Name        string `json:"Name"`
+	Description string `json:"Description"`
+	Schema      string `json:"Schema"`
+}
+
+// TurnIntent is the normalized model-turn payload hashed into durable
+// operation intents. Hosts may inspect or transform a copy in
+// TurnMigrationPolicy.PriorIntents to match completed turns written by a prior
+// deployment.
+type TurnIntent struct {
+	Provider string
+	Request  *llm.CompletionRequest
+	Tools    []ToolIntentDefinition
+}
+
+// TurnMigrationPolicy declares which non-structural differences are accepted
+// when replaying an already-completed durable model turn (model/turn/* or
+// model/answer/*). Structural changes (different Provider, Model, Reasoning,
+// tool set, tool schemas, or non-system conversation turns) are always refused
+// unless explicitly matched by PriorIntents.
+type TurnMigrationPolicy struct {
+	// AllowPromptWording accepts completed turns whose system prompt wording
+	// changed while the structural fingerprint matches.
+	AllowPromptWording bool
+	// AllowToolDescription accepts completed turns whose tool descriptions
+	// changed while tool names and schemas remain identical.
+	AllowToolDescription bool
+	// AllowThresholdRelaxation accepts completed turns when non-structural
+	// decoding thresholds (MaxTokens, Temperature, TopP, Stop) changed.
+	AllowThresholdRelaxation bool
+	// PriorIntents lists host functions that map the current TurnIntent back to
+	// a prior version's TurnIntent. If any candidate produces a durable intent
+	// hash matching the stored completed record, replay is accepted.
+	PriorIntents []func(TurnIntent) TurnIntent
+}
+
+type turnMigrationKey struct{}
+
+// withTurnMigration 与 withInterruptedModelResend 一样由每条请求路径安装，子 Agent 不继承。
+func withTurnMigration(ctx context.Context, policy *TurnMigrationPolicy) context.Context {
+	return context.WithValue(ctx, turnMigrationKey{}, policy)
+}
+
+type turnFingerprint struct {
+	CoreHash      string `json:"core_hash,omitempty"`
+	PromptHash    string `json:"prompt_hash,omitempty"`
+	ToolDescHash  string `json:"tool_desc_hash,omitempty"`
+	ThresholdHash string `json:"threshold_hash,omitempty"`
+}
+
+type turnMigrationSpec struct {
+	current TurnIntent
+	encode  func(TurnIntent) (json.RawMessage, error)
+}
+
+func cloneTurnIntent(in TurnIntent) TurnIntent {
+	out := TurnIntent{
+		Provider: in.Provider,
+		Tools:    slices.Clone(in.Tools),
+	}
+	if in.Request != nil {
+		reqCopy := *in.Request
+		reqCopy.Reasoning = in.Request.Reasoning.Clone()
+		reqCopy.Messages = slices.Clone(in.Request.Messages)
+		for i := range reqCopy.Messages {
+			reqCopy.Messages[i].ToolCalls = slices.Clone(reqCopy.Messages[i].ToolCalls)
+			reqCopy.Messages[i].Images = slices.Clone(reqCopy.Messages[i].Images)
+		}
+		reqCopy.Stop = slices.Clone(in.Request.Stop)
+		out.Request = &reqCopy
+	}
+	return out
+}
+
+func computeTurnFingerprint(ti TurnIntent, meteredExtra any) (*turnFingerprint, error) {
+	type toolCore struct {
+		Name   string
+		Schema string
+	}
+	toolCores := make([]toolCore, len(ti.Tools))
+	toolDescs := make([]string, len(ti.Tools))
+	for i, t := range ti.Tools {
+		toolCores[i] = toolCore{Name: t.Name, Schema: t.Schema}
+		toolDescs[i] = t.Description
+	}
+	var (
+		model     string
+		reasoning any
+		roles     []string
+		nonSystem []llm.Message
+		sysMsgs   []llm.Message
+		threshold any
+	)
+	if ti.Request != nil {
+		model = ti.Request.Model
+		reasoning = ti.Request.Reasoning
+		roles = make([]string, len(ti.Request.Messages))
+		for i, m := range ti.Request.Messages {
+			roles[i] = m.Role
+			if m.Role == "system" {
+				sysMsgs = append(sysMsgs, m)
+			} else {
+				nonSystem = append(nonSystem, m)
+			}
+		}
+		threshold = struct {
+			Temperature float64
+			MaxTokens   int
+			Stop        []string
+			TopP        float64
+		}{ti.Request.Temperature, ti.Request.MaxTokens, ti.Request.Stop, ti.Request.TopP}
+	}
+	hashOf := func(v any) (string, error) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		return durable.IntentHash(raw), nil
+	}
+	coreHash, err := hashOf(struct {
+		Provider  string
+		Model     string
+		Reasoning any
+		Tools     []toolCore
+		Roles     []string
+		Messages  []llm.Message
+		Metered   any
+	}{ti.Provider, model, reasoning, toolCores, roles, nonSystem, meteredExtra})
+	if err != nil {
+		return nil, err
+	}
+	promptHash, err := hashOf(sysMsgs)
+	if err != nil {
+		return nil, err
+	}
+	toolDescHash, err := hashOf(toolDescs)
+	if err != nil {
+		return nil, err
+	}
+	thresholdHash, err := hashOf(threshold)
+	if err != nil {
+		return nil, err
+	}
+	return &turnFingerprint{
+		CoreHash:      coreHash,
+		PromptHash:    promptHash,
+		ToolDescHash:  toolDescHash,
+		ThresholdHash: thresholdHash,
+	}, nil
+}
 
 // allowEmpty 为真时，正常结束的空回答按已完成记录，由调用方重问。
 // recall 是本步的召回消息：意图中按 recallIntent 换成占位消息。
@@ -47,24 +202,27 @@ func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *l
 	cacheable := func(turn *llm.StreamChunk) error { return validateDurableTurn(turn, tools, false, false) }
 	cr := cacheRequest{client: client, req: req, tools: tools}
 	if !durable.HasJournal(ctx) {
-		return modelOperation(ctx, fmt.Sprintf("model/turn/%d", round), nil, invoke, nil, cacheable, cr, emit)
+		return modelOperation(ctx, fmt.Sprintf("model/turn/%d", round), nil, nil, invoke, nil, cacheable, cr, emit)
 	}
-	type definition struct{ Name, Description, Schema string }
-	definitions := make([]definition, 0, len(tools))
+	definitions := make([]ToolIntentDefinition, 0, len(tools))
 	for _, tool := range tools {
-		definitions = append(definitions, definition{tool.Name(), tool.Description(), tool.ArgsSchema()})
+		definitions = append(definitions, ToolIntentDefinition{Name: tool.Name(), Description: tool.Description(), Schema: tool.ArgsSchema()})
 	}
 	normalized := *req
 	normalized.Messages = recallIntent(req.Messages, recall)
-	intent, err := json.Marshal(struct {
-		Provider string
-		Request  *llm.CompletionRequest
-		Tools    []definition
-	}{string(client.Provider()), &normalized, definitions})
+	encode := func(ti TurnIntent) (json.RawMessage, error) {
+		return json.Marshal(struct {
+			Provider string
+			Request  *llm.CompletionRequest
+			Tools    []ToolIntentDefinition
+		}{ti.Provider, ti.Request, ti.Tools})
+	}
+	ti := TurnIntent{Provider: string(client.Provider()), Request: &normalized, Tools: definitions}
+	intent, err := encode(ti)
 	if err != nil {
 		return nil, err
 	}
-	return modelOperation(ctx, fmt.Sprintf("model/turn/%d", round), intent, invoke, func(turn *llm.StreamChunk) error { return validateDurableTurn(turn, tools, allowEmpty, feedback) }, cacheable, cr, emit)
+	return modelOperation(ctx, fmt.Sprintf("model/turn/%d", round), intent, &turnMigrationSpec{current: ti, encode: encode}, invoke, func(turn *llm.StreamChunk) error { return validateDurableTurn(turn, tools, allowEmpty, feedback) }, cacheable, cr, emit)
 }
 
 // feedback 为真时未提供的工具与非 JSON 参数照常提交，由工具循环交还模型。

@@ -503,7 +503,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()

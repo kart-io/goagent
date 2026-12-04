@@ -66,6 +66,10 @@ type AgentConfig struct {
 	// It must be unique among siblings and stable across restarts.
 	DurableScope string
 
+	// TurnMigration declares which non-structural intent differences are
+	// accepted when replaying already-completed durable model turns.
+	TurnMigration *TurnMigrationPolicy `json:"-"`
+
 	// Offloads are the result offloads installed by WithOffload; they apply
 	// only to the native tool stream.
 	Offloads []*contextpolicy.Offload `json:"-"`
@@ -162,6 +166,19 @@ type AgentConfig struct {
 // Reusing the same scope means replaying the same logical invocation.
 func (b *AgentBuilder) WithDurableScope(scope string) *AgentBuilder {
 	b.config.DurableScope = scope
+	return b
+}
+
+// WithTurnMigration registers a declarative migration policy for replaying
+// already-completed durable model turns after compatible micro-tweaks (such as
+// system prompt wording edits, tool description updates, or threshold
+// relaxations) or via explicit PriorIntents matchers.
+func (b *AgentBuilder) WithTurnMigration(policy TurnMigrationPolicy) *AgentBuilder {
+	copied := policy
+	if len(policy.PriorIntents) > 0 {
+		copied.PriorIntents = append([]func(TurnIntent) TurnIntent(nil), policy.PriorIntents...)
+	}
+	b.config.TurnMigration = &copied
 	return b
 }
 

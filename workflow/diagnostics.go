@@ -42,7 +42,12 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 		if cp.Plan != d.plan {
 			report.Blockers = append(report.Blockers, "plan_mismatch")
 		}
-		if len(report.Blockers) == 0 {
+		if len(report.Blockers) > 0 && d.canMigrateMetadata(id, cp) {
+			report.Blockers = nil
+			report.Position = cp.Next
+			report.Status = "migratable"
+			report.Actions = []string{"resume_to_migrate_checkpoint"}
+		} else if len(report.Blockers) == 0 {
 			// 仅解码原始 JSON 元数据，避免调用宿主的 T.UnmarshalJSON 或暴露业务状态。
 			state, e := d.decodeDiagnosticCheckpoint(id, cp)
 			if e != nil {

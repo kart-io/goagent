@@ -70,7 +70,7 @@ func TestBudgetRejectsObsoleteModelIntentBeforeSending(t *testing.T) {
 	})
 	require.NoError(t, err)
 	called := false
-	turn, err := modelOperation(ctx, "model", intent, func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error) {
+	turn, err := modelOperation(ctx, "model", intent, nil, func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error) {
 		called = true
 		return nil, errors.New("不应重新请求模型")
 	}, nil, nil, cacheRequest{}, func(AgentEvent) error { return nil })

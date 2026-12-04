@@ -92,7 +92,19 @@ type OperationPolicy struct {
 	// have taken effect, so the caller must accept duplicate effects; ordinary
 	// failures are not interruptions.
 	RetryInterrupted bool `json:"retry_interrupted"`
+	// MigrateIntent is invoked inside the operation lock when an existing
+	// completed record has a different InputHash (while MaxAttempts still
+	// matches). It receives a copy of the stored record and the new InputHash;
+	// returning accept=true replays the completed record and upgrades its stored
+	// InputHash (without writing under WithReplayOnly). Returning accept=false
+	// refuses replay with ErrOperationIntentChanged. Non-completed records never
+	// invoke MigrateIntent.
+	MigrateIntent func(ctx context.Context, stored OperationRecord, newInputHash string) (accept bool, err error) `json:"-"`
 }
+
+// IntentHash computes the canonical SHA-256 hex digest that Do stores in
+// OperationRecord.InputHash for the given JSON intent.
+func IntentHash(input json.RawMessage) string { return digest(string(input)) }
 
 // OperationRecord is the journaled state of one operation, keyed by Key
 // (derived from the parent execution key and ID). Replayed is set in memory
@@ -339,8 +351,31 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	parentKey := ExecutionKey(ctx)
 	if err == nil {
 		record.ParentKey = parentKey
-		if record.InputHash != inputHash || record.MaxAttempts != policy.MaxAttempts {
+		if record.MaxAttempts != policy.MaxAttempts {
 			return record, agentErrors.Wrap(agentErrors.ErrOperationIntentChanged, agentErrors.CodeConflict, "replay refused").WithComponent("durable_operation").WithOperation("do")
+		}
+		if record.InputHash != inputHash {
+			if record.Status != "completed" || policy.MigrateIntent == nil {
+				return record, agentErrors.Wrap(agentErrors.ErrOperationIntentChanged, agentErrors.CodeConflict, "replay refused").WithComponent("durable_operation").WithOperation("do")
+			}
+			storedCopy := *record
+			storedCopy.Value = slices.Clone(record.Value)
+			storedCopy.Continuation = slices.Clone(record.Continuation)
+			accept, merr := migrateOperationIntent(childCtx, policy.MigrateIntent, storedCopy, inputHash)
+			if merr != nil {
+				return record, merr
+			}
+			if !accept {
+				return record, agentErrors.Wrap(agentErrors.ErrOperationIntentChanged, agentErrors.CodeConflict, "replay refused").WithComponent("durable_operation").WithOperation("do")
+			}
+			record.InputHash = inputHash
+			if !replayOnly {
+				if err = saveOperation(ctx, store, storageID, record); err != nil {
+					return record, err
+				}
+			}
+			record.Replayed = true
+			return record, nil
 		}
 		if record.Status == "completed" {
 			record.Replayed = true
@@ -489,4 +524,13 @@ func invokeOperation(ctx context.Context, run func(context.Context) (json.RawMes
 		}
 	}()
 	return run(ctx)
+}
+
+func migrateOperationIntent(ctx context.Context, fn func(context.Context, OperationRecord, string) (bool, error), stored OperationRecord, newInputHash string) (accept bool, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			accept, err = false, agentErrors.NewPanicError("持久操作意图迁移", v)
+		}
+	}()
+	return fn(ctx, stored, newInputHash)
 }

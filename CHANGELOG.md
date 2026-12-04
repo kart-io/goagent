@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增：声明式断点兼容迁移策略
+
+此前发版微调 Prompt 措辞、工具描述、解码阈值或升级工作流版本/状态结构后，挂起或待恢复的持久运行都会被一刀切拒绝对齐（`CodeStateValidation` 或 `ErrOperationIntentChanged`），只能人工丢弃。
+
+- `core/durable`：`OperationPolicy` 新增 `MigrateIntent func(ctx, stored OperationRecord, newInputHash) (accept bool, err error)`，并在持锁路径内仅对 `completed` 记录调用，接受后升级 `InputHash`（`WithReplayOnly` 下只回放不写盘），未配置或返回 `false` 照旧以 `ErrOperationIntentChanged` 拒绝；导出 `durable.IntentHash(json.RawMessage)` 供调用方计算一致的 SHA-256 摘要。
+- `workflow`：新增 `MigrationKind`（`MigrationCompatible` / `MigrationBreaking`）、`MigrationRule[T]`、`MigrationPolicy[T]` 与 `WithMigrationPolicy[T]`（`CompileDurable` 校验规则合法性）。`Run` 在持锁加载不匹配的旧检查点时按规则就地迁移并原子写回，无规则仍报 `CodeStateValidation`；`MigrationCompatible` 支持节点内挂起（审批或中断等待，`cp.Key != ""`）保留原执行键与子操作日志（经 `KeyPlan` 追踪原计划指纹，节点结束后切回新计划）；`MigrationBreaking` 支持 `NodeMap` 与 `TransformState`，但仅允许在节点边界（`cp.Key == ""`）执行；`Diagnose` 保持只读，对可迁移检查点报告 `Status: "migratable"` 与 `Actions: ["resume_to_migrate_checkpoint"]`。
+- `builder`：新增 `ToolIntentDefinition`、`TurnIntent`、`TurnMigrationPolicy` 与 `WithTurnMigration`。`savedTurn` 增记结构指纹（`CoreHash` 锁定 Provider、Model、Reasoning、工具名与 Schema、消息角色骨架与非 system 消息；`PromptHash`/`ToolDescHash`/`ThresholdHash` 分别对应系统提示、工具描述与解码阈值），支持按 `AllowPromptWording`、`AllowToolDescription`、`AllowThresholdRelaxation` 声明式放行已完成的兼容微调回合，并支持 `PriorIntents` 精确匹配旧版无指纹日志；结构变更与非 `completed` 记录一律拒绝。
+
 ### 新增：Dispatcher 结构写回门禁
 
 此前工具写外部系统或状态对象时，作用域、内容格式、引用对象是否存在、内容是否来自已验收结果都靠工具自己把关；同一写入被模型重复发出会再执行一次，写入后也没有回执与撤销句柄可查，计划“全部步骤完成”也不代表目标要求的对象都已写入。

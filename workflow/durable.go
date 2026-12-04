@@ -44,6 +44,7 @@ type DurableGraph[T any] struct {
 	approvals     map[string]bool
 	beforeApprove func(context.Context, string, *GraphSnapshot[T]) error
 	resumeHandler func(context.Context, string, *GraphSnapshot[T], json.RawMessage) (T, error)
+	migration     MigrationPolicy[T]
 }
 
 // DurableOption configures durable graph behavior that depends on the state
@@ -98,6 +99,9 @@ type graphState[T any] struct {
 	Routing    bool                `json:"routing"`
 	State      T                   `json:"state"`
 	Interrupts []InterruptPoint    `json:"interrupts,omitempty"`
+	// KeyPlan records the original plan digest when a mid-node paused checkpoint
+	// is upgraded via MigrationCompatible while preserving its execution Key.
+	KeyPlan string `json:"key_plan,omitempty"`
 }
 
 // DurableKey identifies this node/branch visit across retries. External effect
@@ -160,6 +164,9 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 	for _, opt := range opts {
 		opt(d)
 	}
+	if err := d.validateMigrationPolicy(); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -219,6 +226,15 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		}
 	} else if err != nil {
 		return nil, err
+	}
+	if checkpoint.Version != d.version || checkpoint.Plan != d.plan {
+		migrated, merr := d.migrateCheckpoint(ctx, store, id, checkpoint)
+		if merr != nil {
+			return nil, merr
+		}
+		if migrated != nil {
+			checkpoint = migrated
+		}
 	}
 	state, err := d.decodeCheckpoint(id, checkpoint)
 	if err != nil {
@@ -310,7 +326,11 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		}
 		// 意图快照只改位置与键，状态沿用 checkpoint.Data，不重新编码。
 		intent := *checkpoint
-		intent.Key = graphDigest([]any{id, d.plan, state.Node, checkpoint.Next})
+		keyPlan := d.plan
+		if state.KeyPlan != "" {
+			keyPlan = state.KeyPlan
+		}
+		intent.Key = graphDigest([]any{id, keyPlan, state.Node, checkpoint.Next})
 		if d.approvals[state.Node] && !intent.Approved {
 			if approvalKey == intent.Key {
 				intent.Approved = true
@@ -498,7 +518,7 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 }
 
 func (d *DurableGraph[T]) validateContinuation(id string, cp *durable.Snapshot, state graphState[T]) error {
-	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts}); err != nil {
+	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts, KeyPlan: state.KeyPlan}); err != nil {
 		return err
 	}
 	if state.Parallel != nil {
@@ -526,7 +546,7 @@ func (d *DurableGraph[T]) validateContinuationMetadata(id string, cp *durable.Sn
 		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph completion position").WithComponent("workflow").WithOperation("validate_continuation")
 	}
 	if state.Routing || state.Node == constants.WorkflowEnd {
-		if cp.Key != "" || cp.Waiting || cp.Approved || interrupted {
+		if cp.Key != "" || state.KeyPlan != "" || cp.Waiting || cp.Approved || interrupted {
 			return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt completed node intent").WithComponent("workflow").WithOperation("validate_continuation")
 		}
 		return nil
@@ -551,7 +571,14 @@ func (d *DurableGraph[T]) validateContinuationMetadata(id string, cp *durable.Sn
 			}
 		}
 	}
-	expected := graphDigest([]any{id, d.plan, state.Node, cp.Next})
+	if cp.Key == "" && state.KeyPlan != "" {
+		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph execution key").WithComponent("workflow").WithOperation("validate_continuation")
+	}
+	keyPlan := d.plan
+	if state.KeyPlan != "" {
+		keyPlan = state.KeyPlan
+	}
+	expected := graphDigest([]any{id, keyPlan, state.Node, cp.Next})
 	if cp.Key != "" && cp.Key != expected {
 		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph execution key").WithComponent("workflow").WithOperation("validate_continuation")
 	}

@@ -78,11 +78,14 @@ type savedTurn struct {
 	// Cached reports that the turn came from the model call cache: nothing was
 	// reserved, and replay does not charge it.
 	Cached bool `json:"model_cached,omitzero"`
+	// Fingerprint records structural and non-structural intent digests for
+	// declarative TurnMigrationPolicy matching on future resumes.
+	Fingerprint *turnFingerprint `json:"turn_fingerprint,omitzero"`
 }
 
 // modelOperation 执行一次模型回合。cacheable 是写入缓存前的校验，与 cr 一起决定本次能否查找与写入缓存；
 // cacheable 为 nil 时不缓存。
-func modelOperation(ctx context.Context, id string, intent json.RawMessage, invoke func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error), validate, cacheable func(*llm.StreamChunk) error, cr cacheRequest, emit func(AgentEvent) error) (result *llm.StreamChunk, resultErr error) {
+func modelOperation(ctx context.Context, id string, intent json.RawMessage, migSpec *turnMigrationSpec, invoke func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error), validate, cacheable func(*llm.StreamChunk) error, cr cacheRequest, emit func(AgentEvent) error) (result *llm.StreamChunk, resultErr error) {
 	c, metered := budget.FromContext(ctx)
 	key := durable.ChildKey(durable.ExecutionKey(ctx), id)
 	if (metered || observe.Enabled(ctx) || budget.HasUsageHook(ctx)) && (!durable.HasJournal(ctx) || key == "") {
@@ -242,14 +245,41 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 		}
 		return turn, err
 	}
-	if metered {
-		var err error
-		intent, err = json.Marshal(struct {
+	type meteredEnvelope struct {
+		Budget budget.Config
+		Owners []usage.Owner
+		Model  modelMetadata
+	}
+	var meteredExtra any
+	wrapIntent := func(raw json.RawMessage) (json.RawMessage, error) {
+		if !metered {
+			return raw, nil
+		}
+		env := meteredExtra.(meteredEnvelope)
+		return json.Marshal(struct {
 			Original json.RawMessage
 			Budget   budget.Config
 			Owners   []usage.Owner
 			Model    modelMetadata
-		}{intent, c.Configuration(), usage.Lineage(ctx), func() modelMetadata { m, _ := ctx.Value(modelMetadataKey{}).(modelMetadata); return m }()})
+		}{raw, env.Budget, env.Owners, env.Model})
+	}
+	if metered {
+		meta, _ := ctx.Value(modelMetadataKey{}).(modelMetadata)
+		meteredExtra = meteredEnvelope{
+			Budget: c.Configuration(),
+			Owners: usage.Lineage(ctx),
+			Model:  meta,
+		}
+		var err error
+		intent, err = wrapIntent(intent)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var currentFP *turnFingerprint
+	if migSpec != nil {
+		var err error
+		currentFP, err = computeTurnFingerprint(migSpec.current, meteredExtra)
 		if err != nil {
 			return nil, err
 		}
@@ -258,6 +288,50 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 	policy := durable.OperationPolicy{}
 	if resends, _ := ctx.Value(modelResendKey{}).(int); resends > 0 {
 		policy = durable.OperationPolicy{MaxAttempts: resends + 1, RetryInterrupted: true}
+	}
+	if migPolicy, _ := ctx.Value(turnMigrationKey{}).(*TurnMigrationPolicy); migPolicy != nil && migSpec != nil {
+		policy.MigrateIntent = func(_ context.Context, stored durable.OperationRecord, _ string) (bool, error) {
+			for _, priorFn := range migPolicy.PriorIntents {
+				if priorFn == nil {
+					continue
+				}
+				candidate := priorFn(cloneTurnIntent(migSpec.current))
+				raw, err := migSpec.encode(candidate)
+				if err != nil {
+					return false, err
+				}
+				wrapped, err := wrapIntent(raw)
+				if err != nil {
+					return false, err
+				}
+				if durable.IntentHash(wrapped) == stored.InputHash {
+					return true, nil
+				}
+			}
+			if !migPolicy.AllowPromptWording && !migPolicy.AllowToolDescription && !migPolicy.AllowThresholdRelaxation {
+				return false, nil
+			}
+			if currentFP == nil || len(stored.Value) == 0 || string(stored.Value) == "null" {
+				return false, nil
+			}
+			var saved savedTurn
+			if err := json.Unmarshal(stored.Value, &saved); err != nil || saved.Fingerprint == nil {
+				return false, nil
+			}
+			if saved.Fingerprint.CoreHash != currentFP.CoreHash {
+				return false, nil
+			}
+			if saved.Fingerprint.PromptHash != currentFP.PromptHash && !migPolicy.AllowPromptWording {
+				return false, nil
+			}
+			if saved.Fingerprint.ToolDescHash != currentFP.ToolDescHash && !migPolicy.AllowToolDescription {
+				return false, nil
+			}
+			if saved.Fingerprint.ThresholdHash != currentFP.ThresholdHash && !migPolicy.AllowThresholdRelaxation {
+				return false, nil
+			}
+			return true, nil
+		}
 	}
 	record, opErr := durable.Do(ctx, id, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		attempted = true
@@ -274,7 +348,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 		if turn == nil {
 			return nil, err
 		}
-		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit}
+		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit, Fingerprint: currentFP}
 		if meta, ok := ctx.Value(modelMetadataKey{}).(modelMetadata); ok {
 			saved.Metadata = &meta
 			saved.EvidenceSource = "provider"
@@ -361,17 +435,23 @@ func readPlainModelTurnWithIntent(ctx context.Context, id string, client llm.Cli
 	ctx = withModelMetadata(ctx, client, req)
 	ctx = withTokenRequest(ctx, req, nil)
 	var intent json.RawMessage
+	var migSpec *turnMigrationSpec
 	var err error
 	if durable.HasJournal(ctx) {
-		intent, err = json.Marshal(struct {
-			Provider string
-			Request  *llm.CompletionRequest
-		}{string(client.Provider()), intentReq})
+		encode := func(ti TurnIntent) (json.RawMessage, error) {
+			return json.Marshal(struct {
+				Provider string
+				Request  *llm.CompletionRequest
+			}{ti.Provider, ti.Request})
+		}
+		ti := TurnIntent{Provider: string(client.Provider()), Request: intentReq}
+		intent, err = encode(ti)
+		migSpec = &turnMigrationSpec{current: ti, encode: encode}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return modelOperation(ctx, id, intent, func(callCtx context.Context, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
+	return modelOperation(ctx, id, intent, migSpec, func(callCtx context.Context, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
 		current := req
 		if currentRequest != nil {
 			var e error

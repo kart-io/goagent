@@ -234,7 +234,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 		return nil, fmt.Errorf("会话日志: %w", err)
 	}
 	attempt := 0
-	ctx = withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends)
+	ctx = withTurnMigration(withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration)
 	before, counted := modelCacheCounts(ctx)
 	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: messages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}
 	var turn *llm.StreamChunk

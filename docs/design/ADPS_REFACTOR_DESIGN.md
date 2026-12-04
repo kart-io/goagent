@@ -693,7 +693,7 @@ type ProceduralAsset struct {
 
 ### Phase 3：编排升级、写回门禁与 `multiagent` 重构
 
-- [ ] **T3.1**：在 `workflow/` 与 `builder/` 实现 `PlanStep` DAG 调度、运行期局部 Replan 与 `StructuralWritebackGate`（`APPLIED / BLOCKED / NOOP`）。
+- [x] **T3.1**：在 `workflow/` 与 `builder/` 实现 `PlanStep` DAG 调度、运行期局部 Replan 与 `StructuralWritebackGate`（`APPLIED / BLOCKED / NOOP`）。
   - 失败场景：中间步骤失败后整份计划重来，已完成步骤的副作用被重复执行。
   - 验收：Replan 只替换失败节点及其下游、已完成节点不重跑的测试；`needs_review` 步骤的下游保持 `blocked` 的测试；写回门禁七项检查各至少一条阻断用例，`APPLIED`/`BLOCKED`/`NOOP` 各一条测试，`APPLIED` 结果带回执与撤销句柄。
   - 现状（2026-12-04 调研）：
@@ -823,9 +823,18 @@ type ProceduralAsset struct {
     - `PayloadSchema` 必填：没有 schema 无法完成检查 2。`UndoPath` 处的值须为字符串，其他类型按未返回处理，裁决为 `applied_with_warnings`。
     - 裁决值使用小写（`applied`、`applied_with_warnings`、`noop`、`blocked`），与事件名 `writeback_<verdict>` 一致。
     - 宿主 reconcile 确认副作用已发生时，只补写回执与目标 Cell，不补输出绑定的 Cell（宿主给出的结果不保证有绑定所需的字段）。
-- [ ] **T3.2**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 引入声明式断点兼容迁移策略。
+- [x] **T3.2**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 引入声明式断点兼容迁移策略。
   - 失败场景：部署新版本后，旧版本挂起的运行因步骤结构变化无法恢复，只能人工丢弃。
   - 验收：用旧版本日志在新版本上按迁移规则恢复成功、无规则时明确拒绝的测试。
+  - 现状（2026-12-04 核实）：
+    - `workflow/durable.go`：`CompileDurable` 将 `Format/Version/Config/Nodes/Edges/Branches/Approvals/Parallel/StateVersion/Components` 哈希为 `d.plan`；`decodeCheckpoint` 要求 `Version` 与 `Plan` 完全相等，否则报 `CodeStateValidation`。节点内挂起（审批或 `Interrupts`）时 `cp.Key = graphDigest([id, d.plan, state.Node, cp.Next])` 非空，节点内子操作均挂在该键下。`Diagnose` 仅报 `version_mismatch`/`plan_mismatch`。
+    - `builder/durable_turn.go` & `builder/model_call.go`：`readJournaledTurn` 将 `Provider`、完整 `llm.CompletionRequest`（含 System Prompt、MaxTokens 等）与工具 `{Name, Description, Schema}` 编入 `intent`；`core/durable.Do` 只持久化 `InputHash`（SHA-256），不存原始输入。部署时微调 Prompt 措辞、工具描述或放宽阈值，恢复即对已完成的 `model/turn/<n>` 报 `ErrOperationIntentChanged`。
+    - `core/durable/migrate` 仅有离线 `OperationsV1` 格式转换，不参与在线恢复。
+  - 方案（owner 2026-12-04 全选推荐 1A/2A/3A/4A）：
+    1. `workflow` 图检查点迁移：新增 `MigrationPolicy[T]` 与 `WithMigrationPolicy[T]`（`DurableOption[T]`），按来源 `Version`（及可选 `FromPlan`）声明兼容级别（`MigrationCompatible` vs `MigrationBreaking`）与转换器（`NodeMap`、`TransformState`）。`Run` 持锁加载不匹配检查点时按规则就地迁移并写回；无规则明确拒绝；`Snapshot`/`Diagnose` 只读不写，在诊断结果中标明 `migratable`。
+    2. `builder` 模型回合迁移：新增 `TurnMigrationPolicy` 与 `WithTurnMigration`，并在 `savedTurn` 记录结构指纹（`CoreHash` + `PromptHash`/`ToolDescHash`/`ThresholdHash`），区分兼容微调（Prompt 措辞、工具描述、非结构性阈值放宽）与破坏性变更（换模型/Provider/Reasoning、工具增删或 Schema 变更）；同时支持 `PriorIntents` 匹配旧版无结构指纹的日志。仅对已完成的回合放行。
+    3. `core/durable` 最小增量：在 `OperationPolicy` 增加 `MigrateIntent` 回调与 `durable.IntentHash`，在 `durable.Do` 持锁路径内对已完成记录核验并升级 `InputHash`（`WithReplayOnly` 下只回放不写盘）。
+  - 进度（2026-12-04）：已在工作区完成，待提交。纯增量改动，无破坏性 API 变更。测试：`core/durable/migration_test.go`、`workflow/migration_test.go`、`builder/turn_migration_test.go`；`go build ./...`、`go vet ./...`、`verify_imports.sh`（0 findings）与受影响包 `-race` 测试全部通过。
 - [ ] **T3.3**：重构 `multiagent/`（experimental）：删除 `text.go` 与旧字符串包装，实现 `HandoffPacket`、C5 子代理权限/上下文/环境隔离与回收、C3 独立对抗评审及拓扑降阶元信息保留。
   - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）。
   - 失败场景：子 Agent 继承父 Agent 全部工具与权限；交接只传自由文本，目标与约束在交接中丢失。
@@ -869,7 +878,7 @@ type ProceduralAsset struct {
 
 - ~~P1 工具筛选轨迹~~（已核实，关闭）：仓库内不存在 `tool_search` 延迟目录（`tools/search` 是网页搜索工具），`ToolFilterHook` 的 `selected / deferred / dropped / unavailable` 记录粒度由 T2.2 自行定义。另：ADPS 中 P1 是上下文分诊，工具逐步放开对应 P3 渐进发现与 A5。
 - **harness `effects` 与内核 durable 意图日志**：两者都是“决定先落盘、提交后执行”。T3.1 定义写回回执前核对是否重复；回执类型只在 goagent 定义一次（定位文档 4.4）。
-- **`a2a/remote`、`mcp/remote` 内部**：委托链透传与元数据来源的现状未逐行核实，T3.4 前补读。
+- ~~**`a2a/remote`、`mcp/remote` 内部**~~（2026-12-04 已核实）：两包均已通过 `Descriptor()` 声明 `ToolMetadata{Remote: true}`（`tools.Dispatcher` 对未登记 `Remote` 工具默认按 `DangerHigh`/非只读/不可信处理），但**均未透传 `Principal` 与 `DelegationChain`**——`a2a/remote` 的 `SendMessage`/`GetTask`/`CancelTask` 未写入 `Message.Metadata` 或请求头，`mcp/remote` 的 `CallTool` 未写入 `CallToolParams.Meta` 或传输头；T3.4 需补齐透传与端到端覆盖测试。
 - ~~`builder/loop_hooks.go` 的 G1 细节与 `tools/policy` 规则表达力~~（已核实，关闭）：
   - G1 不在 `builder`：审批全部在 `tools.Pipeline.gate`（`tools/pipeline.go:400`），裁决合并为 Stop > Deny > Substitute > Ask，多个 Ask 合并成一次审批；`builder` 只接收宿主配好的 Dispatcher。
   - `policy.Rule` 只按工具名与命令前缀匹配，输入只有 `tools.Call`，看不到运行状态与工具元数据，**承载不了污点裁决**。污点做成独立的 `PreTool` 钩子：构造时传入 T2.3 的宿主覆盖表判断只读，运行时从 ctx 读 T2.6 绑定的污点集合，返回不带 `Grant` 的 `PreAsk`；`policy.Rule` 不扩展。（T2.8 改为 Dispatcher 内置，见 T2.8 方案第 4 点。）
