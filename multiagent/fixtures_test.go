@@ -2,16 +2,23 @@ package multiagent
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
+	"github.com/kart-io/goagent/workflow"
 )
 
 // record 是单元测试用的类型化状态：Log 记录执行过的 Step，N 供路由读取。
@@ -98,4 +105,99 @@ func countingTool(t *testing.T, name, result string, calls *atomic.Int32) interf
 		}).Build()
 	require.NoError(t, err)
 	return tool
+}
+
+// testTurn / testConversation are test-only state fixtures used by existing
+// workflow/durable scenario tests after TextStep/Conversation were removed from
+// the exported multiagent API.
+type testTurn struct {
+	Agent  string
+	Output string
+}
+
+type testConversation struct {
+	Input string
+	Turns []testTurn
+}
+
+func renderTurns(c testConversation, k int) string {
+	turns := c.Turns
+	if k > 0 && len(turns) > k {
+		turns = turns[len(turns)-k:]
+	}
+	var b strings.Builder
+	b.WriteString(c.Input)
+	for _, t := range turns {
+		b.WriteString("\n[")
+		b.WriteString(t.Agent)
+		b.WriteString("]: ")
+		b.WriteString(t.Output)
+	}
+	return b.String()
+}
+
+func memoryBudget(t *testing.T) context.Context {
+	t.Helper()
+	c, err := budget.New(budget.Config{RootKey: t.Name(), Version: "v1", MaxModelRequests: 20, MaxAgentCalls: constants.DefaultMaxAgentCalls})
+	require.NoError(t, err)
+	return budget.WithController(context.Background(), c)
+}
+
+func testStep(name string, agent AgentFactory, render func(testConversation) any) (Step[testConversation], error) {
+	if render == nil {
+		render = func(c testConversation) any { return renderTurns(c, 0) }
+	}
+	in := func(c testConversation) (any, error) { return render(c), nil }
+	out := func(c testConversation, o *builder.AgentOutput) (testConversation, error) {
+		text, err := resultText(o.Result)
+		if err != nil {
+			return c, err
+		}
+		c.Turns = append(slices.Clip(c.Turns), testTurn{Agent: name, Output: text})
+		return c, nil
+	}
+	return AgentStep(name, agent, in, out)
+}
+
+func testCloneConversation(c testConversation) testConversation {
+	return testConversation{Input: c.Input, Turns: slices.Clone(c.Turns)}
+}
+
+func testMergeTurns(_ context.Context, base testConversation, results []workflow.BranchResult[testConversation]) (testConversation, error) {
+	out := testCloneConversation(base)
+	n := len(base.Turns)
+	for i, r := range results {
+		if r.Err != nil {
+			if f := r.Failure; f != nil {
+				out.Turns = append(out.Turns, testTurn{Agent: f.Branch, Output: fmt.Sprintf("分支失败 [%s]：%s", f.Code, f.Message)})
+			} else {
+				out.Turns = append(out.Turns, testTurn{Agent: fmt.Sprintf("第 %d 个分支", i+1), Output: "分支失败：" + r.Err.Error()})
+			}
+			continue
+		}
+		b := r.Value
+		if len(b.Turns) < n || !slices.Equal(b.Turns[:n], base.Turns) {
+			return testConversation{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "第 %d 个分支的记录不以合并前的记录为前缀", i+1)
+		}
+		out.Turns = append(out.Turns, b.Turns[n:]...)
+	}
+	return out, nil
+}
+
+func testNext(members ...Step[testConversation]) (func(context.Context, testConversation) (string, error), error) {
+	names := make(map[string]bool, len(members))
+	for _, m := range members {
+		names[m.Name] = true
+	}
+	return func(_ context.Context, c testConversation) (string, error) {
+		if len(c.Turns) == 0 {
+			return "", fmt.Errorf("%w：记录为空", agentErrors.ErrInvalidRoute)
+		}
+		line, _, _ := strings.Cut(c.Turns[len(c.Turns)-1].Output, "\n")
+		line = strings.TrimSpace(line)
+		if line == "" || (line != constants.MultiagentFinish && !names[line]) {
+			return "", fmt.Errorf("%w：%q 无效", agentErrors.ErrInvalidRoute, line)
+		}
+		return line, nil
+	}, nil
 }

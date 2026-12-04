@@ -18,6 +18,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -44,15 +45,15 @@ func execute[T any](t *testing.T, g *workflow.Graph[T], durableMode bool, init T
 	return out, snap, err
 }
 
-func textAgent(t *testing.T, name string, client *mocks.ScriptedClient, opts ...TextOption) Step[Conversation] {
+func textAgent(t *testing.T, name string, client *mocks.ScriptedClient) Step[testConversation] {
 	t.Helper()
 	var s sessions
-	step, err := TextStep(name, s.scripted(client, name, nil), opts...)
+	step, err := testStep(name, s.scripted(client, name, nil), nil)
 	require.NoError(t, err)
 	return step
 }
 
-func agents(c Conversation) []string {
+func agents(c testConversation) []string {
 	out := make([]string, len(c.Turns))
 	for i, turn := range c.Turns {
 		out[i] = turn.Agent
@@ -61,7 +62,7 @@ func agents(c Conversation) []string {
 }
 
 // parseVerdict 读取最后一轮评审结论：首行 PASS 为通过，以 REJECT 开头为不通过，其余无法解析。
-func parseVerdict(c Conversation) (bool, error) {
+func parseVerdict(c testConversation) (bool, error) {
 	for i := len(c.Turns) - 1; i >= 0; i-- {
 		if c.Turns[i].Agent != "review" {
 			continue
@@ -78,13 +79,13 @@ func parseVerdict(c Conversation) (bool, error) {
 	return false, fmt.Errorf("%w：没有评审结论", agentErrors.ErrInvalidRoute)
 }
 
-func untilPassed(_ context.Context, c Conversation) (bool, error) { return parseVerdict(c) }
+func untilPassed(_ context.Context, c testConversation) (bool, error) { return parseVerdict(c) }
 
 // transferToHuman 是转人工兜底：记录收到的状态并追加交接结果。
-func transferToHuman(received *[]Conversation) *Step[Conversation] {
-	return &Step[Conversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c Conversation) (Conversation, error) {
-		*received = append(*received, CloneConversation(c))
-		c.Turns = append(c.Turns, Turn{Agent: "human", Output: "已转人工"})
+func transferToHuman(received *[]testConversation) *Step[testConversation] {
+	return &Step[testConversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c testConversation) (testConversation, error) {
+		*received = append(*received, testCloneConversation(c))
+		c.Turns = append(c.Turns, testTurn{Agent: "human", Output: "已转人工"})
 		return c, nil
 	})}
 }
@@ -100,14 +101,14 @@ func TestScenarioTicketRouting(t *testing.T) {
 			)
 			refund := textAgent(t, "refund", mocks.NewScriptedClient(mocks.TextReply("退款", "已登记退款")))
 			logistics := textAgent(t, "logistics", mocks.NewScriptedClient(mocks.TextReply("物流", "已催单")))
-			next, err := TextNext(refund, logistics)
+			next, err := testNext(refund, logistics)
 			require.NoError(t, err)
-			g, err := RouterSupervisor(workflow.Config{}, RouterConfig[Conversation]{
+			g, err := RouterSupervisor(workflow.Config{}, RouterConfig[testConversation]{
 				Supervisor: textAgent(t, "triage", triage),
-				Members:    []Step[Conversation]{refund, logistics}, Next: next, MaxRounds: 4,
+				Members:    []Step[testConversation]{refund, logistics}, Next: next, MaxRounds: 4,
 			})
 			require.NoError(t, err)
-			out, _, err := execute(t, g, mode.durable, Conversation{Input: ticketText})
+			out, _, err := execute(t, g, mode.durable, testConversation{Input: ticketText})
 			require.NoError(t, err)
 			require.Equal(t, []string{"triage", "refund", "triage", "logistics", "triage"}, agents(out))
 			require.Equal(t, 3, triage.Calls(), "分流角色共享一个脚本实例")
@@ -126,12 +127,12 @@ func TestScenarioReplyReview(t *testing.T) {
 				mocks.ScriptedRule{Name: "按意见重写", Match: mocks.RequestContains("[write]: 您好，退款已处理。", "[review]: REJECT 缺少到账时间"), Reply: mocks.ScriptedReply{Text: "您好，退款已处理，预计 3 个工作日到账。"}},
 			)
 			reviewer := mocks.NewScriptedClient(mocks.TextReply("不通过", "REJECT 缺少到账时间"), mocks.TextReply("通过", "PASS"))
-			g, err := Loop(workflow.Config{}, LoopConfig[Conversation]{
-				Steps: []Step[Conversation]{textAgent(t, "write", writer), textAgent(t, "review", reviewer)},
+			g, err := Loop(workflow.Config{}, LoopConfig[testConversation]{
+				Steps: []Step[testConversation]{textAgent(t, "write", writer), textAgent(t, "review", reviewer)},
 				Until: untilPassed, MaxIterations: 3,
 			})
 			require.NoError(t, err)
-			out, _, err := execute(t, g, mode.durable, Conversation{Input: "客户询问退款进度"})
+			out, _, err := execute(t, g, mode.durable, testConversation{Input: "客户询问退款进度"})
 			require.NoError(t, err)
 			require.Equal(t, []string{"write", "review", "write", "review"}, agents(out))
 			require.Equal(t, "PASS", out.Turns[3].Output)
@@ -143,11 +144,11 @@ func TestScenarioReplyReview(t *testing.T) {
 func TestScenarioParallelLookup(t *testing.T) {
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
-			lookup, err := ParallelStep("lookup", ParallelConfig[Conversation]{Steps: []Step[Conversation]{
+			lookup, err := ParallelStep("lookup", ParallelConfig[testConversation]{Steps: []Step[testConversation]{
 				textAgent(t, "kb", mocks.NewScriptedClient(mocks.TextReply("知识库", "七天无理由"))),
 				textAgent(t, "order", mocks.NewScriptedClient(mocks.TextReply("订单", "A1 已签收"))),
 				textAgent(t, "shipping", mocks.NewScriptedClient(mocks.TextReply("物流", "签收于 11-01"))),
-			}, Clone: CloneConversation, Merge: MergeTurns})
+			}, Clone: testCloneConversation, Merge: testMergeTurns})
 			require.NoError(t, err)
 			answer := mocks.NewScriptedClient(mocks.ScriptedRule{
 				Name:  "汇总",
@@ -156,7 +157,7 @@ func TestScenarioParallelLookup(t *testing.T) {
 			})
 			g, err := Sequential(workflow.Config{}, lookup, textAgent(t, "answer", answer))
 			require.NoError(t, err)
-			out, snap, err := execute(t, g, mode.durable, Conversation{Input: "A1 能退货吗"})
+			out, snap, err := execute(t, g, mode.durable, testConversation{Input: "A1 能退货吗"})
 			require.NoError(t, err)
 			require.Equal(t, []string{"kb", "order", "shipping", "answer"}, agents(out), "结果按登记顺序合并")
 			if snap != nil {
@@ -221,17 +222,36 @@ func TestScenarioPipeline(t *testing.T) {
 }
 
 func TestScenarioDelegation(t *testing.T) {
-	t.Run("普通成员", func(t *testing.T) {
-		members := runDelegation(t)
-		require.EqualValues(t, 2, members.closed.Load())
+	var memberSessions sessions
+	members, err := HandoffTools(Member{
+		Name:        "billing",
+		Description: "账单专家",
+		Version:     "v1",
+		Factory: memberSessions.fake(func(_ context.Context, in any) (any, error) {
+			pkt := in.(HandoffPacket)
+			return "handled: " + pkt.Goal.Objective, nil
+		}),
 	})
-	t.Run("Resumable 成员", runResumableDelegation)
+	require.NoError(t, err)
+	parent := mocks.NewScriptedClient(
+		mocks.ToolCallReply("委派账单", mocks.ToolCall("c1", "billing", `{"goal":{"objective":"查账单"}}`)),
+		mocks.TextReply("汇总", "账单已核对"),
+	)
+	var parentSessions sessions
+	factory := parentSessions.scripted(parent, "supervisor", withTools(t, tools.DispatchConfig{}, members...))
+	owned, err := factory(memoryBudget(t))
+	require.NoError(t, err)
+	defer func() { _ = owned.Close(context.Background()) }()
+	out, err := owned.Runnable.Invoke(memoryBudget(t), "帮我查账单")
+	require.NoError(t, err)
+	require.Equal(t, "账单已核对", out.Result)
+	require.EqualValues(t, 1, memberSessions.closed.Load())
 }
 
 func TestScenarioEscalation(t *testing.T) {
-	loop := func(t *testing.T, reviewer *mocks.ScriptedClient, writer *mocks.ScriptedClient) *workflow.Graph[Conversation] {
-		g, err := Loop(workflow.Config{}, LoopConfig[Conversation]{
-			Steps: []Step[Conversation]{textAgent(t, "write", writer), textAgent(t, "review", reviewer)},
+	loop := func(t *testing.T, reviewer *mocks.ScriptedClient, writer *mocks.ScriptedClient) *workflow.Graph[testConversation] {
+		g, err := Loop(workflow.Config{}, LoopConfig[testConversation]{
+			Steps: []Step[testConversation]{textAgent(t, "write", writer), textAgent(t, "review", reviewer)},
 			Until: untilPassed, MaxIterations: 2,
 		})
 		require.NoError(t, err)
@@ -245,17 +265,17 @@ func TestScenarioEscalation(t *testing.T) {
 		return mocks.NewScriptedClient(rules...)
 	}
 	t.Run("Loop 普通", func(t *testing.T) {
-		_, _, err := execute(t, loop(t, always("REJECT 仍不合格", 2), always("稿", 2)), false, Conversation{Input: "q"})
+		_, _, err := execute(t, loop(t, always("REJECT 仍不合格", 2), always("稿", 2)), false, testConversation{Input: "q"})
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
 	})
 	t.Run("Router 普通", func(t *testing.T) {
 		refund := textAgent(t, "refund", always("处理中", 2))
-		next, err := TextNext(refund)
+		next, err := testNext(refund)
 		require.NoError(t, err)
 		triage := always("refund", 3)
-		g, err := RouterSupervisor(workflow.Config{}, RouterConfig[Conversation]{Supervisor: textAgent(t, "triage", triage), Members: []Step[Conversation]{refund}, Next: next, MaxRounds: 2})
+		g, err := RouterSupervisor(workflow.Config{}, RouterConfig[testConversation]{Supervisor: textAgent(t, "triage", triage), Members: []Step[testConversation]{refund}, Next: next, MaxRounds: 2})
 		require.NoError(t, err)
-		_, _, err = execute(t, g, false, Conversation{Input: "q"})
+		_, _, err = execute(t, g, false, testConversation{Input: "q"})
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
 		require.Equal(t, 3, triage.Calls(), "第 MaxRounds 次成员后 Supervisor 再请求一次")
 	})
@@ -263,14 +283,14 @@ func TestScenarioEscalation(t *testing.T) {
 		e := newEnv(t, "ticket-1")
 		reviewer, writer := always("REJECT 仍不合格", 2), always("稿", 2)
 		d := compile(t, e, loop(t, reviewer, writer), "v1")
-		_, err := d.Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err := d.Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
-		_, err = d.Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err = d.Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps, "同一运行 ID 再 Run 仍报错")
 		require.Equal(t, 2, reviewer.Calls())
 
 		e.renew("ticket-1-human")
-		snap, err := compile(t, e, loop(t, always("PASS", 1), always("人工改写稿", 1)), "v1").Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		snap, err := compile(t, e, loop(t, always("PASS", 1), always("人工改写稿", 1)), "v1").Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.NoError(t, err, "换运行 ID 与新根预算后可重新处理")
 		require.Equal(t, "PASS", snap.State.Turns[1].Output)
 	})
@@ -279,29 +299,29 @@ func TestScenarioEscalation(t *testing.T) {
 func TestScenarioInvalidDecision(t *testing.T) {
 	for _, mode := range modes {
 		t.Run("Router/"+mode.name, func(t *testing.T) {
-			var received []Conversation
+			var received []testConversation
 			refund := textAgent(t, "refund", mocks.NewScriptedClient())
-			next, err := TextNext(refund)
+			next, err := testNext(refund)
 			require.NoError(t, err)
-			g, err := RouterSupervisor(workflow.Config{}, RouterConfig[Conversation]{
+			g, err := RouterSupervisor(workflow.Config{}, RouterConfig[testConversation]{
 				Supervisor: textAgent(t, "triage", mocks.NewScriptedClient(mocks.TextReply("无效", "退款（原因：重复扣款）"))),
-				Members:    []Step[Conversation]{refund}, Next: next, MaxRounds: 3, Fallback: transferToHuman(&received),
+				Members:    []Step[testConversation]{refund}, Next: next, MaxRounds: 3, Fallback: transferToHuman(&received),
 			})
 			require.NoError(t, err)
-			out, _, err := execute(t, g, mode.durable, Conversation{Input: "重复扣款"})
+			out, _, err := execute(t, g, mode.durable, testConversation{Input: "重复扣款"})
 			require.NoError(t, err)
 			require.Equal(t, []string{"triage", "human"}, agents(out))
 			require.Len(t, received, 1)
 			require.Equal(t, "退款（原因：重复扣款）", received[0].Turns[0].Output)
 		})
 		t.Run("Loop/"+mode.name, func(t *testing.T) {
-			var received []Conversation
-			g, err := Loop(workflow.Config{}, LoopConfig[Conversation]{Steps: []Step[Conversation]{
+			var received []testConversation
+			g, err := Loop(workflow.Config{}, LoopConfig[testConversation]{Steps: []Step[testConversation]{
 				textAgent(t, "write", mocks.NewScriptedClient(mocks.TextReply("稿", "回复稿"))),
 				textAgent(t, "review", mocks.NewScriptedClient(mocks.TextReply("无法解析", "看起来还行吧"))),
 			}, Until: untilPassed, MaxIterations: 3, Fallback: transferToHuman(&received)})
 			require.NoError(t, err)
-			out, _, err := execute(t, g, mode.durable, Conversation{Input: "q"})
+			out, _, err := execute(t, g, mode.durable, testConversation{Input: "q"})
 			require.NoError(t, err)
 			require.Equal(t, []string{"write", "review", "human"}, agents(out))
 			require.Equal(t, "看起来还行吧", received[0].Turns[1].Output)
@@ -312,7 +332,7 @@ func TestScenarioInvalidDecision(t *testing.T) {
 const reviewRounds = 2 // MaxSteps = 3 + 2*reviewRounds：抽取、并行查询、合规各 1 步
 
 // reviewExit 是组合流程中评审后的出口路由：先看解析错误，再看是否通过，最后从状态数出轮数。
-func reviewExit(_ context.Context, c Conversation) (string, error) {
+func reviewExit(_ context.Context, c testConversation) (string, error) {
 	passed, err := parseVerdict(c)
 	if err != nil {
 		return "", err
@@ -334,15 +354,15 @@ func reviewExit(_ context.Context, c Conversation) (string, error) {
 
 type composedScripts struct{ writer, reviewer, compliance *mocks.ScriptedClient }
 
-func composedGraph(t *testing.T, sc composedScripts, received *[]Conversation) *workflow.Graph[Conversation] {
+func composedGraph(t *testing.T, sc composedScripts, received *[]testConversation) *workflow.Graph[testConversation] {
 	t.Helper()
-	g := workflow.NewGraph[Conversation](workflow.Config{MaxSteps: 3 + 2*reviewRounds})
-	lookup, err := ParallelStep("lookup", ParallelConfig[Conversation]{Steps: []Step[Conversation]{
+	g := workflow.NewGraph[testConversation](workflow.Config{MaxSteps: 3 + 2*reviewRounds})
+	lookup, err := ParallelStep("lookup", ParallelConfig[testConversation]{Steps: []Step[testConversation]{
 		textAgent(t, "kb", mocks.NewScriptedClient(mocks.TextReply("知识库", "七天无理由"))),
 		textAgent(t, "order", mocks.NewScriptedClient(mocks.TextReply("订单", "A1 已签收"))),
-	}, Clone: CloneConversation, Merge: MergeTurns})
+	}, Clone: testCloneConversation, Merge: testMergeTurns})
 	require.NoError(t, err)
-	for _, s := range []Step[Conversation]{
+	for _, s := range []Step[testConversation]{
 		textAgent(t, "extract", mocks.NewScriptedClient(mocks.TextReply("抽取", "A1"))), lookup,
 		textAgent(t, "write", sc.writer), textAgent(t, "review", sc.reviewer), textAgent(t, "compliance", sc.compliance), *transferToHuman(received),
 	} {
@@ -368,7 +388,7 @@ func TestScenarioComposedPipeline(t *testing.T) {
 	for _, mode := range modes {
 		t.Run("第 N 轮通过/"+mode.name, func(t *testing.T) {
 			sc := composedScripts{script("稿一", "稿二"), script("REJECT 太长", "PASS"), script("合规")}
-			out, snap, err := execute(t, composedGraph(t, sc, nil), mode.durable, Conversation{Input: "A1 能退货吗"})
+			out, snap, err := execute(t, composedGraph(t, sc, nil), mode.durable, testConversation{Input: "A1 能退货吗"})
 			require.NoError(t, err, "MaxSteps 恰好够用")
 			require.Equal(t, []string{"extract", "kb", "order", "write", "review", "write", "review", "compliance"}, agents(out))
 			if snap != nil {
@@ -376,9 +396,9 @@ func TestScenarioComposedPipeline(t *testing.T) {
 			}
 		})
 		t.Run("评审结论无法解析/"+mode.name, func(t *testing.T) {
-			var received []Conversation
+			var received []testConversation
 			sc := composedScripts{script("稿一"), script("嗯"), script()}
-			out, _, err := execute(t, composedGraph(t, sc, &received), mode.durable, Conversation{Input: "q"})
+			out, _, err := execute(t, composedGraph(t, sc, &received), mode.durable, testConversation{Input: "q"})
 			require.NoError(t, err)
 			require.Equal(t, "human", out.Turns[len(out.Turns)-1].Agent)
 			require.Len(t, received, 1)
@@ -386,7 +406,7 @@ func TestScenarioComposedPipeline(t *testing.T) {
 	}
 	t.Run("始终不通过/普通", func(t *testing.T) {
 		sc := composedScripts{script("稿一", "稿二"), script("REJECT", "REJECT"), script()}
-		_, _, err := execute(t, composedGraph(t, sc, nil), false, Conversation{Input: "q"})
+		_, _, err := execute(t, composedGraph(t, sc, nil), false, testConversation{Input: "q"})
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
 		require.Equal(t, reviewRounds, sc.writer.Calls())
 		require.Equal(t, reviewRounds, sc.reviewer.Calls())
@@ -396,14 +416,14 @@ func TestScenarioComposedPipeline(t *testing.T) {
 		sc := composedScripts{script("稿一", "稿二"), script("REJECT", "REJECT"), script()}
 		e := newEnv(t, "composed")
 		d := compile(t, e, composedGraph(t, sc, nil), "v1")
-		_, err := d.Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err := d.Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
 		snap, err := d.Snapshot(context.Background(), e.id)
 		require.NoError(t, err)
 		require.Equal(t, "review", snap.Node)
 		require.True(t, snap.Routing)
 		require.Equal(t, 2+2*reviewRounds, snap.Steps)
-		_, err = d.Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err = d.Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps, "同一运行 ID 再 Run 重新路由，得到同样的错误")
 		require.Equal(t, reviewRounds, sc.writer.Calls())
 		require.Equal(t, reviewRounds, sc.reviewer.Calls())
@@ -553,15 +573,15 @@ func newRefundCase(t *testing.T, root string, amount, threshold int64, agentDisp
 	}
 }
 
-func (rc *refundCase) graph(t *testing.T) *workflow.DurableGraph[Conversation] {
+func (rc *refundCase) graph(t *testing.T) *workflow.DurableGraph[testConversation] {
 	t.Helper()
 	var s sessions
 	member := refundMember(rc.desk, s.scripted(rc.refund, "refund", nil))
-	next, err := TextNext(member)
+	next, err := testNext(member)
 	require.NoError(t, err)
-	g, err := RouterSupervisor(workflow.Config{}, RouterConfig[Conversation]{
+	g, err := RouterSupervisor(workflow.Config{}, RouterConfig[testConversation]{
 		Supervisor: textAgent(t, "triage", rc.triage),
-		Members:    []Step[Conversation]{member}, Next: next, MaxRounds: 2,
+		Members:    []Step[testConversation]{member}, Next: next, MaxRounds: 2,
 	})
 	require.NoError(t, err)
 	return compile(t, rc.e, g, "v1")
@@ -570,7 +590,7 @@ func (rc *refundCase) graph(t *testing.T) *workflow.DurableGraph[Conversation] {
 // start 运行到审核等待，返回中断。
 func (rc *refundCase) start(t *testing.T) workflow.InterruptPoint {
 	t.Helper()
-	snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{Input: "订单 A1 重复扣款，申请退款"}, "")
+	snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{Input: "订单 A1 重复扣款，申请退款"}, "")
 	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
 	require.Len(t, snap.Interrupts, 1)
 	require.Equal(t, "refund-review", snap.Interrupts[0].ID)
@@ -578,13 +598,13 @@ func (rc *refundCase) start(t *testing.T) workflow.InterruptPoint {
 	return snap.Interrupts[0]
 }
 
-func (rc *refundCase) answer(t *testing.T, key, input string) (*workflow.GraphSnapshot[Conversation], error) {
+func (rc *refundCase) answer(t *testing.T, key, input string) (*workflow.GraphSnapshot[testConversation], error) {
 	t.Helper()
 	rc.e.restart()
 	return rc.graph(t).Resume(rc.e.ctx(), rc.e.id, workflow.ResumeRequest{Key: key, Input: json.RawMessage(input)})
 }
 
-func lastOutput(c Conversation, agent string) string {
+func lastOutput(c testConversation, agent string) string {
 	for i := len(c.Turns) - 1; i >= 0; i-- {
 		if c.Turns[i].Agent == agent {
 			return c.Turns[i].Output
@@ -629,7 +649,7 @@ func TestScenarioRefundApproval(t *testing.T) {
 	})
 	t.Run("无争议时直接退款", func(t *testing.T) {
 		rc := newRefundCase(t, "refund-direct", 3000, 50000, false)
-		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{Input: "订单 A1 申请退款"}, "")
+		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{Input: "订单 A1 申请退款"}, "")
 		require.NoError(t, err)
 		require.Contains(t, lastOutput(snap.State, "refund"), "已退款：")
 		require.Equal(t, 1, rc.desk.ledger.refunds())
@@ -676,7 +696,7 @@ func TestScenarioRefundApproval(t *testing.T) {
 		require.Equal(t, 1, rc.desk.ledger.refunds())
 
 		rc.e.restart()
-		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{}, "")
+		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{}, "")
 		require.NoError(t, err, "已回应的中断无需再次提交，用 Run 续跑")
 		require.Contains(t, lastOutput(snap.State, "refund"), "已退款：")
 		require.Equal(t, 1, rc.desk.ledger.refunds(), "Reconcile 补记完成，不重复退款")
@@ -696,7 +716,7 @@ func TestScenarioRefundApproval(t *testing.T) {
 		// 退款后订单事实可能变化（如退款更新订单版本）；重跑若先比对订单或重新批准，会把已完成的退款误报为需重新申请。
 		rc.desk.ledger.changeOrder()
 		rc.e.restart()
-		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{}, "")
+		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{}, "")
 		require.NoError(t, err)
 		receipt, ok := rc.desk.receipt("refund-A1")
 		require.True(t, ok)
@@ -711,12 +731,12 @@ func TestScenarioRefundApproval(t *testing.T) {
 	t.Run("登记记录停在 pending 时按申请与判定补记", func(t *testing.T) {
 		rc := newRefundCase(t, "refund-register-reconcile", 80000, 50000, false)
 		rc.e.fault.arm(false, operationFails("refund/register", "completed"))
-		_, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{Input: "订单 A1 重复扣款，申请退款"}, "")
+		_, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{Input: "订单 A1 重复扣款，申请退款"}, "")
 		require.ErrorIs(t, err, errInjected)
 		require.Equal(t, "pending", inspectAt(t, rc.e, rc.desk.nodeKey.Load().(string), "refund/register").Status)
 
 		rc.e.restart()
-		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{}, "")
+		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{}, "")
 		require.ErrorIs(t, err, agentErrors.ErrApprovalRequired, "补记的判定仍为有争议，停在审核")
 		require.Len(t, snap.Interrupts, 1)
 		require.Equal(t, "refund-review", snap.Interrupts[0].ID)
@@ -729,13 +749,13 @@ func TestScenarioRefundApproval(t *testing.T) {
 	t.Run("只有申请没有判定时不补记也不放行", func(t *testing.T) {
 		rc := newRefundCase(t, "refund-register-no-verdict", 80000, 50000, false)
 		rc.e.fault.arm(false, operationFails("refund/register", "completed"))
-		_, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{Input: "订单 A1 重复扣款，申请退款"}, "")
+		_, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{Input: "订单 A1 重复扣款，申请退款"}, "")
 		require.ErrorIs(t, err, errInjected)
 		// 内存账本的事务是原子的，无法自然出现“有申请无判定”，这里直接删除判定来构造。
 		rc.desk.ledger.read(func(s *ledgerState) { delete(s.verdicts, "refund-A1") })
 
 		rc.e.restart()
-		_, err = rc.graph(t).Run(rc.e.ctx(), rc.e.id, Conversation{}, "")
+		_, err = rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{}, "")
 		require.ErrorContains(t, err, "缺少争议判定")
 		require.EqualValues(t, 2, rc.desk.registers.Load(), "未补记，RetryInterrupted 重跑登记")
 		r := inspectAt(t, rc.e, rc.desk.nodeKey.Load().(string), "refund/register")

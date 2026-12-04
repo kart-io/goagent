@@ -241,14 +241,14 @@ func TestDurableLoopRoundsUseDistinctKeys(t *testing.T) {
 		keys = append(keys, workflow.DurableKey(ctx))
 		return inner(ctx)
 	}
-	write, err := TextStep("write", factory)
+	write, err := testStep("write", factory, nil)
 	require.NoError(t, err)
-	g, err := Loop(workflow.Config{}, LoopConfig[Conversation]{
-		Steps: []Step[Conversation]{write}, MaxIterations: 2,
-		Until: func(_ context.Context, c Conversation) (bool, error) { return len(c.Turns) >= 2, nil },
+	g, err := Loop(workflow.Config{}, LoopConfig[testConversation]{
+		Steps: []Step[testConversation]{write}, MaxIterations: 2,
+		Until: func(_ context.Context, c testConversation) (bool, error) { return len(c.Turns) >= 2, nil },
 	})
 	require.NoError(t, err)
-	snap, err := compile(t, e, g, "v1").Run(e.ctx(), e.id, Conversation{Input: "写回复"}, "")
+	snap, err := compile(t, e, g, "v1").Run(e.ctx(), e.id, testConversation{Input: "写回复"}, "")
 	require.NoError(t, err)
 	require.Len(t, snap.State.Turns, 2)
 	require.Len(t, keys, 2)
@@ -301,20 +301,20 @@ func TestDurableBudgetConfiguration(t *testing.T) {
 }
 
 // triageGraph 构造文本分流：triage 的输出首行决定成员；fallback 为真时配置转人工兜底。
-func triageGraph(t *testing.T, triage, refund *mocks.ScriptedClient, fallback bool, human *[]Conversation) *workflow.Graph[Conversation] {
+func triageGraph(t *testing.T, triage, refund *mocks.ScriptedClient, fallback bool, human *[]testConversation) *workflow.Graph[testConversation] {
 	t.Helper()
 	var s sessions
-	sup, err := TextStep("triage", s.scripted(triage, "triage", nil))
+	sup, err := testStep("triage", s.scripted(triage, "triage", nil), nil)
 	require.NoError(t, err)
-	member, err := TextStep("refund", s.scripted(refund, "refund", nil))
+	member, err := testStep("refund", s.scripted(refund, "refund", nil), nil)
 	require.NoError(t, err)
-	next, err := TextNext(member)
+	next, err := testNext(member)
 	require.NoError(t, err)
-	cfg := RouterConfig[Conversation]{Supervisor: sup, Members: []Step[Conversation]{member}, Next: next, MaxRounds: 3}
+	cfg := RouterConfig[testConversation]{Supervisor: sup, Members: []Step[testConversation]{member}, Next: next, MaxRounds: 3}
 	if fallback {
-		cfg.Fallback = &Step[Conversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c Conversation) (Conversation, error) {
+		cfg.Fallback = &Step[testConversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c testConversation) (testConversation, error) {
 			*human = append(*human, c)
-			c.Turns = append(c.Turns, Turn{Agent: "human", Output: "已转人工"})
+			c.Turns = append(c.Turns, testTurn{Agent: "human", Output: "已转人工"})
 			return c, nil
 		})}
 	}
@@ -326,8 +326,8 @@ func triageGraph(t *testing.T, triage, refund *mocks.ScriptedClient, fallback bo
 func TestDurableFallback(t *testing.T) {
 	e := newEnv(t, "fallback")
 	triage := mocks.NewScriptedClient(mocks.TextReply("无效分流", "退款（原因：重复扣款）"))
-	var human []Conversation
-	snap, err := compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), true, &human), "v1").Run(e.ctx(), e.id, Conversation{Input: "重复扣款"}, "")
+	var human []testConversation
+	snap, err := compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), true, &human), "v1").Run(e.ctx(), e.id, testConversation{Input: "重复扣款"}, "")
 	require.NoError(t, err)
 	require.Len(t, human, 1)
 	require.Equal(t, "已转人工", snap.State.Turns[1].Output)
@@ -335,9 +335,9 @@ func TestDurableFallback(t *testing.T) {
 	e = newEnv(t, "no-fallback")
 	triage = mocks.NewScriptedClient(mocks.TextReply("无效分流", "退款（原因：重复扣款）"))
 	d := compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), false, nil), "v1")
-	_, err = d.Run(e.ctx(), e.id, Conversation{Input: "重复扣款"}, "")
+	_, err = d.Run(e.ctx(), e.id, testConversation{Input: "重复扣款"}, "")
 	require.ErrorIs(t, err, agentErrors.ErrInvalidRoute)
-	_, err = d.Run(e.ctx(), e.id, Conversation{Input: "重复扣款"}, "")
+	_, err = d.Run(e.ctx(), e.id, testConversation{Input: "重复扣款"}, "")
 	require.ErrorIs(t, err, agentErrors.ErrInvalidRoute, "无兜底时对该运行 ID 是终态")
 	require.Equal(t, 1, triage.Calls())
 }
@@ -354,10 +354,10 @@ func TestDurableFallbackRerouteWindow(t *testing.T) {
 	t.Run("Router", func(t *testing.T) {
 		e := newEnv(t, "reroute-router")
 		triage := mocks.NewScriptedClient(mocks.TextReply("无效分流", "不知道"))
-		var human []Conversation
+		var human []testConversation
 		e.fault.arm(false, routedTo("human"))
 		d := compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), true, &human), "v1")
-		_, err := d.Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err := d.Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.ErrorIs(t, err, errInjected)
 		require.Equal(t, 1, e.fault.Hits())
 		snap, err := d.Snapshot(context.Background(), e.id)
@@ -366,7 +366,7 @@ func TestDurableFallbackRerouteWindow(t *testing.T) {
 		require.True(t, snap.Routing)
 
 		e.restart()
-		_, err = compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), true, &human), "v1").Run(e.ctx(), e.id, Conversation{Input: "q"}, "")
+		_, err = compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), true, &human), "v1").Run(e.ctx(), e.id, testConversation{Input: "q"}, "")
 		require.NoError(t, err)
 		require.Equal(t, 1, triage.Calls(), "重新路由不重新请求分流模型")
 		require.Len(t, human, 1)
@@ -399,27 +399,27 @@ func TestDurableFallbackRerouteWindow(t *testing.T) {
 }
 
 func TestDurableRenderDeterminism(t *testing.T) {
-	graph := func(t *testing.T, client *mocks.ScriptedClient, render func(Conversation) any) *workflow.Graph[Conversation] {
+	graph := func(t *testing.T, client *mocks.ScriptedClient, render func(testConversation) any) *workflow.Graph[testConversation] {
 		var s sessions
-		step, err := TextStep("answer", s.scripted(client, "answer", nil), WithRender(render))
+		step, err := testStep("answer", s.scripted(client, "answer", nil), render)
 		require.NoError(t, err)
 		g, err := Sequential(workflow.Config{}, step)
 		require.NoError(t, err)
 		return g
 	}
-	upper := func(c Conversation) any { return strings.ToUpper(c.Input) }
-	for name, after := range map[string]func(Conversation) any{
+	upper := func(c testConversation) any { return strings.ToUpper(c.Input) }
+	for name, after := range map[string]func(testConversation) any{
 		"相同 render 回放": upper,
-		"替换 render 报错": func(c Conversation) any { return "新格式：" + c.Input },
+		"替换 render 报错": func(c testConversation) any { return "新格式：" + c.Input },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, "render")
 			client := mocks.NewScriptedClient(mocks.TextReply("回答", "ok"))
 			crashBeforeNodeCommit(e)
-			_, err := compile(t, e, graph(t, client, upper), "v1").Run(e.ctx(), e.id, Conversation{Input: "refund"}, "")
+			_, err := compile(t, e, graph(t, client, upper), "v1").Run(e.ctx(), e.id, testConversation{Input: "refund"}, "")
 			require.ErrorIs(t, err, errInjected)
 			e.restart()
-			_, err = compile(t, e, graph(t, client, after), "v1").Run(e.ctx(), e.id, Conversation{Input: "refund"}, "")
+			_, err = compile(t, e, graph(t, client, after), "v1").Run(e.ctx(), e.id, testConversation{Input: "refund"}, "")
 			if name == "相同 render 回放" {
 				require.NoError(t, err)
 			} else {

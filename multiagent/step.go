@@ -14,11 +14,44 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
+// StepMeta preserves multi-agent topology-reduction metadata (DesignPattern,
+// Role, Owner, Acceptance) when steps are lowered into a workflow.Graph.
+type StepMeta struct {
+	DesignPattern string `json:"design_pattern,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	Acceptance    string `json:"acceptance,omitempty"`
+}
+
 // Step 是图中的一步。Run 必须非 nil；ParallelStep 返回的 Step 由私有字段描述并行分支，忽略 Run。
 type Step[T any] struct {
 	Name     string
 	Run      core.Runnable[T, T]
+	Meta     StepMeta
 	parallel *parallelSpec[T]
+}
+
+// WithMeta returns a copy of the step with topology-reduction metadata attached.
+func (s Step[T]) WithMeta(meta StepMeta) Step[T] {
+	s.Meta = meta
+	return s
+}
+
+// TopologyMetadata extracts per-node StepMeta for a multiagent topology,
+// filling DesignPattern whenever a step did not specify one.
+func TopologyMetadata[T any](designPattern string, steps ...Step[T]) map[string]StepMeta {
+	out := make(map[string]StepMeta, len(steps))
+	for _, s := range steps {
+		m := s.Meta
+		if m.DesignPattern == "" {
+			m.DesignPattern = designPattern
+		}
+		if m.Role == "" {
+			m.Role = s.Name
+		}
+		out[s.Name] = m
+	}
+	return out
 }
 
 // parallelSpec 是 ParallelStep 复制保存的分支配置，由 AddStep 注册为并行节点。

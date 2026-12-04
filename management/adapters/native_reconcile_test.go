@@ -602,9 +602,9 @@ func TestNestedMemberReconcileReachesInnerWrite(t *testing.T) {
 				}
 				return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: agent.AsRunnable(), Close: agent.Shutdown}, nil
 			}}
-			members, err := multiagent.SupervisorTools(member)
+			members, err := multiagent.HandoffTools(member)
 			require.NoError(t, err)
-			parent := mocks.NewScriptedClient(mocks.ToolCallReply("委派", mocks.ToolCall("call-billing", "billing", `{"task":"写入"}`)), mocks.TextReply("结束", "完成"))
+			parent := mocks.NewScriptedClient(mocks.ToolCallReply("委派", mocks.ToolCall("call-billing", "billing", `{"goal":{"objective":"写入"}}`)), mocks.TextReply("结束", "完成"))
 			h := newNativeHarness(t, parent, members, 1, false)
 			task := h.wait(h.submit("task").ID, mg.Attention)
 			require.Len(t, task.Operations, 1)

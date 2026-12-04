@@ -835,11 +835,12 @@ type ProceduralAsset struct {
     2. `builder` 模型回合迁移：新增 `TurnMigrationPolicy` 与 `WithTurnMigration`，并在 `savedTurn` 记录结构指纹（`CoreHash` + `PromptHash`/`ToolDescHash`/`ThresholdHash`），区分兼容微调（Prompt 措辞、工具描述、非结构性阈值放宽）与破坏性变更（换模型/Provider/Reasoning、工具增删或 Schema 变更）；同时支持 `PriorIntents` 匹配旧版无结构指纹的日志。仅对已完成的回合放行。
     3. `core/durable` 最小增量：在 `OperationPolicy` 增加 `MigrateIntent` 回调与 `durable.IntentHash`，在 `durable.Do` 持锁路径内对已完成记录核验并升级 `InputHash`（`WithReplayOnly` 下只回放不写盘）。
   - 进度（2026-12-04）：已在工作区完成，待提交。纯增量改动，无破坏性 API 变更。测试：`core/durable/migration_test.go`、`workflow/migration_test.go`、`builder/turn_migration_test.go`；`go build ./...`、`go vet ./...`、`verify_imports.sh`（0 findings）与受影响包 `-race` 测试全部通过。
-- [ ] **T3.3**：重构 `multiagent/`（experimental）：删除 `text.go` 与旧字符串包装，实现 `HandoffPacket`、C5 子代理权限/上下文/环境隔离与回收、C3 独立对抗评审及拓扑降阶元信息保留。
-  - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）。
+- [x] **T3.3**：重构 `multiagent/`（experimental）：删除 `text.go` 与旧字符串包装，实现 `HandoffPacket`、C5 子代理权限/上下文/环境隔离与回收、C3 独立对抗评审及拓扑降阶元信息保留。
+  - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）；owner 2026-12-04 确认在缺少 `feat/cs-memory` 基线分支情况下直接推进完整版 T3.3。
   - 失败场景：子 Agent 继承父 Agent 全部工具与权限；交接只传自由文本，目标与约束在交接中丢失。
   - 验收：子 Agent 权限为父的子集且退出后回收的测试；`HandoffPacket` 往返后 `GoalAnchor` 不变的测试。
   - 同时实现 3.5 的交接路由约束与 C3 红旗：白名单外目标被拒、A→B→A 回环与超出 `MaxHops` 进入 `escalated` 的测试；Critic 与 Generator 同客户端且未声明独立数据源时构造失败的测试；零问题评审被标 `suspicious` 的测试；`LoopExhaustedError` 转换为 `HandoffPacket` 的测试。
+  - 进度（2026-12-04）：已在工作区完成，待提交。删除 `multiagent/text.go`、`multiagent/text_test.go`、`multiagent/supervisor_tools.go`、`multiagent/supervisor_tools_test.go`；新增 `multiagent/handoff.go`、`multiagent/isolation.go`、`multiagent/handoff_tools.go`、`multiagent/adversarial.go` 与 `StepMeta`/`TopologyMetadata`；同步迁移 `examples/multi-agent-patterns/main.go` 与 `management/adapters/native_reconcile_test.go`。测试：`multiagent/handoff_test.go`、`multiagent/adversarial_test.go`。
 - [x] **T3.4**：升级 `a2a/remote` 与 `mcp/remote`，透传 `Principal` 委托链，元数据经宿主覆盖表合并后再使用。
   - 失败场景：远程调用在对端丢失调用者身份，审计只能看到服务账号。
   - 验收：两跳委托后对端看到完整 `DelegationChain` 的测试；未登记远程工具按 `DangerHigh` 处理的测试。

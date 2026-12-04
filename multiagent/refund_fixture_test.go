@@ -286,10 +286,10 @@ func (d *refundDesk) reconcileExecute(id string) func(context.Context) (json.Raw
 }
 
 // refundMember 是 S5 的退款成员：提议 → 登记（固定判定）→ 有争议时等待审核 → 执行（先查回执）。
-func refundMember(desk *refundDesk, agent AgentFactory) Step[Conversation] {
-	return Step[Conversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c Conversation) (Conversation, error) {
-		reply := func(text string) (Conversation, error) {
-			c.Turns = append(c.Turns, Turn{Agent: "refund", Output: text})
+func refundMember(desk *refundDesk, agent AgentFactory) Step[testConversation] {
+	return Step[testConversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c testConversation) (testConversation, error) {
+		reply := func(text string) (testConversation, error) {
+			c.Turns = append(c.Turns, testTurn{Agent: "refund", Output: text})
 			return c, nil
 		}
 		desk.nodeKey.Store(workflow.DurableKey(ctx))

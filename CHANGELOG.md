@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
+
+此前 `multiagent/text.go` 通过 `"[Agent]: Output"` 字符串拼接与首行文本做路由，混杂控制平面与叙事平面；`SupervisorTools` 参数写死 `{"task": string}`，子代理缺乏权限交集收窄、临时授权回收与独立评审红旗。
+
+| 旧 | 新 |
+|---|---|
+| `multiagent.TextStep`、`TextNext`、`Conversation`、`Turn`、`CloneConversation`、`MergeTurns`、`TextOption`/`WithRender`/`WithLastTurns`（已删除） | 使用类型化状态搭配 `AgentStep`，或使用结构化 `HandoffPacket`（保留完整 `state.GoalAnchor`、工件、决策、否决路径与未决问题） |
+| `multiagent.SupervisorTools`（`{"task": string}`） | `multiagent.HandoffTools`（接收结构化 `HandoffPacket`，`Member` 新增 `RoleScope`、`CanHandoffTo`、`RevokeGrants`、`IsolateEnv`） |
+| — | `multiagent.RouteHandoff` + `RolePolicy`（白名单拒绝 `ErrHandoffDenied`，A→B→A 回环与超出 `MaxHops` 标记 `HandoffEscalated` 并返回 `ErrHandoffEscalated`）与 `HandoffPacketFromLoopExhausted` |
+| — | `multiagent.IsolateMember`（权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `DelegationChain`，退出或失败时自动回收 `RevokeGrants` 与环境句柄） |
+| — | `multiagent.NewAdversarialReview` / `AdversarialReviewer`（构造强校验独立性来源，非平凡产出零问题标记 `VerdictSuspicious`，每轮向 `observe` 写 `issues_per_turn`）与 `StepMeta` / `TopologyMetadata` |
+
 ### 新增：`a2a/remote` 与 `mcp/remote` 透传 `Principal` 委托链
 
 此前经 `a2a/remote` 或 `mcp/remote` 调用远端 Agent/工具时，调用者 `Principal` 与 `DelegationChain` 未随请求透传，对端审计只能看到服务账号。
