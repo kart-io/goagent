@@ -36,12 +36,25 @@ agent, err := builder.NewSimpleBuilder(client).
 
 持久运行必须配持久Controller，包括纯工具任务；内存预算不能在重启后保留额度。新增Config字段的零值JSON被省略，旧ledger与completed模型intent保持可恢复；启用或改变新限制、估计版本时拒绝旧运行，需新RootKey/版本，不能偷偷修改原账本。
 
+## 主体与权限绑定
+
+授权从 ctx 读取调用者的 `interfaces.Principal` 和 `interfaces.AuthorityScope`，二者只能由 `interfaces.BindAuthority(ctx, principal, scope)` 写入。一个 ctx 上的第一次绑定是根绑定；之后在派生 ctx 上的每次绑定必须相同或更窄，否则返回 `*interfaces.AuthorityBindingError`，并指出越界的字段。“更窄”指：
+
+- `Subject`、`TenantID`、`Environment`、`AgentVersion` 不变；`Roles` 取子集；`DelegationChain` 只在末尾追加。
+- 父级 `AllowedTools` 非空时，子级必须非空且不超出父列表；`DeniedTools` 保留父级全部项。
+- 父级设置了 `MaxRiskLevel`、`ExpiresAtUnix` 后，子级不能更宽；父级风险等级未知时，子级必须原样相同。
+- 父级 `ResourceScopes` 中值非空的键，子级保持原值；父级为空或没有的键，子级可以填写。
+
+放宽的绑定直接报错，不自动取交集，让配置错误暴露出来，而不是悄悄缩小权限。`AuthorityScope.Narrow` 计算出的更窄范围总能通过这项检查。
+
+`execution.Config.Principal` 与 `Config.Authority` 把本次运行的身份交给 Scope；`Scope.Bind` 调用 `BindAuthority`，超出宿主中间件已绑定的范围时返回 `CodeAccessDenied`。`NewGovernedBuilder` 要求 `Principal` 有效。它的模型请求和工具授权只接受来自该 Scope `Bind` 的 ctx，因此持有 Dispatcher 的代码无法在 `context.Background()` 上另建根绑定来更换身份；入口处不再单独复核身份，因为 Scope 标记是未导出类型，且 `Bind` 只在绑定成功后才写入它。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了新建的根绑定：宿主须在自己的请求入口完成绑定，不要把未绑定的 ctx 交给调用方。
+
 ## Dispatcher 的两阶段准入
 
 - `MaxConcurrency`（默认4）只约束实际执行，不再被审批等待占用。
 - `MaxAdmissionConcurrency`（默认0，不限）独立约束校验及Pipeline准入；需控制大量待审批请求的宿主应显式配置。
 - `MaxQueued`（默认0，不限）限制两阶段共用的阻塞等待人数；立即取得空槽不占排队名额。超限返回可errors.Is匹配的 `agentErrors.ErrDispatcherBusy`。
-- 两段排队仅受宿主/根预算ctx约束。校验、Authorize、日志和执行累计消耗单次Timeout；Pipeline准入与等待执行槽暂停计时。取得槽位后再次检查取消，避免迟到执行。
+- 两段排队仅受宿主/根预算ctx约束。校验、授权、日志和执行累计消耗单次Timeout；Pipeline准入与等待执行槽暂停计时。取得槽位后再次检查取消，避免迟到执行。
 - 回放、准入拒绝不需要执行槽；取消或排队失败不新建pending操作。第三方不响应context不能靠超时强行停止。
 
 审批不再占执行槽是有意的语义修复。若宿主依赖旧MaxConcurrency同时限制待审批人数，应新增MaxAdmissionConcurrency；它们不保证公平调度。

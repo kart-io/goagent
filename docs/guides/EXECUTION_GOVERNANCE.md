@@ -36,12 +36,25 @@ The root budget is shared across child calls. Independent per-subtask quotas and
 
 Durable runs must use a durable Controller, including tool-only tasks; an in-memory budget cannot retain its quota across restarts. Zero values of the new Config fields are omitted from JSON, so old ledgers and completed model intents remain recoverable. Enabling or changing a new limit or the estimator version rejects old runs; a new RootKey/version is required, and the original ledger cannot be silently modified.
 
+## Principal and Authority Binding
+
+Authorization reads the caller's `interfaces.Principal` and `interfaces.AuthorityScope` from ctx, and both are written only by `interfaces.BindAuthority(ctx, principal, scope)`. The first binding on a ctx is the root; every later binding on a derived ctx must be equal or narrower, otherwise it returns `*interfaces.AuthorityBindingError` naming the offending field. Narrower means:
+
+- `Subject`, `TenantID`, `Environment` and `AgentVersion` stay the same; `Roles` is a subset; `DelegationChain` only appends.
+- A non-empty parent `AllowedTools` requires a non-empty child list within it; `DeniedTools` keeps every parent entry.
+- `MaxRiskLevel` and `ExpiresAtUnix` are no looser than the parent's once the parent sets them; an unknown parent risk level must be repeated exactly.
+- `ResourceScopes` keys the parent sets to a non-empty value keep that value; the child may fill keys the parent leaves empty or absent.
+
+A widening binding is rejected rather than intersected, so a configuration mistake surfaces instead of silently shrinking permissions. `AuthorityScope.Narrow` computes a narrower scope that always passes this check.
+
+`execution.Config.Principal` and `Config.Authority` hand the run's identity to the Scope; `Scope.Bind` calls `BindAuthority` and fails with `CodeAccessDenied` when they exceed what host middleware already bound. `NewGovernedBuilder` requires a valid `Principal`. Its model requests and tool authorization accept only a ctx from that Scope's `Bind`, so code holding the Dispatcher cannot bind a fresh root on `context.Background()` to change identity; no separate re-check at those entry points is needed, because the Scope marker is unexported and `Bind` writes it only after the binding succeeds. A plain `tools.Dispatcher` used without this assembly cannot detect a fresh root binding: the host must bind authority at its own request boundary and not hand callers an unbound ctx.
+
 ## Two-Phase Admission in the Dispatcher
 
 - `MaxConcurrency` (default 4) only constrains actual execution and is no longer occupied by approval waits.
 - `MaxAdmissionConcurrency` (default 0, unlimited) independently constrains validation and Pipeline admission; hosts that need to control large numbers of pending-approval requests should configure it explicitly.
 - `MaxQueued` (default 0, unlimited) limits the number of blocked waiters shared by both phases; immediately acquiring a free slot does not take a queue position. Exceeding it returns `agentErrors.ErrDispatcherBusy`, which can be matched with errors.Is.
-- Both queues are bounded only by the host/root-budget ctx. Validation, Authorize, journaling, and execution cumulatively consume the single-call Timeout; Pipeline admission and waiting for an execution slot pause the clock. Cancellation is checked again after a slot is acquired, to avoid late execution.
+- Both queues are bounded only by the host/root-budget ctx. Validation, authorization, journaling, and execution cumulatively consume the single-call Timeout; Pipeline admission and waiting for an execution slot pause the clock. Cancellation is checked again after a slot is acquired, to avoid late execution.
 - Replays and admission rejections need no execution slot; cancellation or queuing failure does not create a new pending operation. A third party that does not honor the context cannot be forcibly stopped by a timeout.
 
 Approvals no longer occupying execution slots is an intentional semantic fix. If a host relied on the old MaxConcurrency to also limit the number of pending approvals, it should add MaxAdmissionConcurrency; neither guarantees fair scheduling.

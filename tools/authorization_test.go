@@ -82,9 +82,9 @@ func TestDispatcherAuthorizationRequestFromContext(t *testing.T) {
 		got = req
 		return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "租户不符", PolicyID: "tenant", PolicyVersion: "v2"}, nil
 	})})
-	ctx := interfaces.WithPrincipal(context.Background(), interfaces.Principal{Subject: "u1", TenantID: "t1"})
-	ctx = interfaces.WithAuthorityScope(ctx, interfaces.AuthorityScope{AllowedTools: []string{"run"}})
-	_, err := f.call(ctx, "ls")
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1", TenantID: "t1"}, interfaces.AuthorityScope{AllowedTools: []string{"run"}})
+	require.NoError(t, err)
+	_, err = f.call(ctx, "ls")
 	var agentErr *agentErrors.AgentError
 	require.ErrorAs(t, err, &agentErr)
 	require.Equal(t, "tenant", agentErr.Context["policy_id"])
@@ -311,10 +311,10 @@ func TestAuthorizationLayersShareProvider(t *testing.T) {
 			calls.Add(1)
 			return &interfaces.ToolOutput{Success: true}, nil
 		}), meta: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow}})
-	ctx := interfaces.WithPrincipal(context.Background(), interfaces.Principal{Subject: "u1"})
-	ctx = interfaces.WithAuthorityScope(ctx, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerMedium})
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1"}, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerMedium})
+	require.NoError(t, err)
 
-	_, _, err := AuthorizeExposure(ctx, d.Tools())
+	_, _, err = AuthorizeExposure(ctx, d.Tools())
 	require.NoError(t, err)
 	_, err = modelCall(ctx, d, "remote", &interfaces.ToolInput{Args: map[string]any{}})
 	require.NoError(t, err)

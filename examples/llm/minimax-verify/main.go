@@ -56,7 +56,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		scope, e := execution.NewScope(execution.Config{RunID: "minimax-probe", Journal: store, Budget: ctrl, Timeout: 150 * time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "minimax-probe", Journal: store, Budget: ctrl, Timeout: 150 * time.Second, Principal: interfaces.Principal{Subject: "minimax-probe"}})
 		if e != nil {
 			return got, e
 		}

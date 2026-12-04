@@ -84,7 +84,8 @@ func (s AuthorityScope) AllowsDanger(level DangerLevel) bool {
 }
 
 // Narrow intersects this scope with child so delegated executions can only
-// tighten capabilities, never widen them.
+// tighten capabilities, never widen them. Resource keys already constrained by
+// the parent keep the parent value; child may add keys or fill empty values.
 func (s AuthorityScope) Narrow(child AuthorityScope) AuthorityScope {
 	out := AuthorityScope{
 		DeniedTools:    mergeUniqueStrings(s.DeniedTools, child.DeniedTools),
@@ -104,19 +105,26 @@ func (s AuthorityScope) Narrow(child AuthorityScope) AuthorityScope {
 			}
 		}
 	}
-	// 移除已被拒绝集合覆盖的允许项，避免调用方误读。
-	out.AllowedTools = slices.DeleteFunc(out.AllowedTools, func(t string) bool {
+	restricted := len(s.AllowedTools) > 0 || len(child.AllowedTools) > 0
+	allowed := slices.DeleteFunc(slices.Clone(out.AllowedTools), func(t string) bool {
 		return slices.Contains(out.DeniedTools, t)
 	})
-	if len(child.ResourceScopes) > 0 {
+	if restricted && len(allowed) == 0 {
+		// 空允许列表表示不限，交集为空时改为保留原列表并全部拒绝，表达“一个都不允许”。
+		if len(s.AllowedTools) > 0 {
+			allowed = slices.Clone(s.AllowedTools)
+		} else {
+			allowed = slices.Clone(child.AllowedTools)
+		}
+		out.DeniedTools = mergeUniqueStrings(out.DeniedTools, allowed)
+	}
+	out.AllowedTools = allowed
+	for k, v := range child.ResourceScopes {
 		if out.ResourceScopes == nil {
 			out.ResourceScopes = make(map[string]string, len(child.ResourceScopes))
 		}
-		for k, v := range child.ResourceScopes {
-			// 子作用域可补充新资源键，或将已有键收敛为非空更窄范围；不允许清空父约束。
-			if existing, ok := out.ResourceScopes[k]; !ok || (v != "" && existing == "") || v != "" {
-				out.ResourceScopes[k] = v
-			}
+		if out.ResourceScopes[k] == "" {
+			out.ResourceScopes[k] = v
 		}
 	}
 	return out
@@ -162,8 +170,12 @@ func stricterDanger(a, b DangerLevel) DangerLevel {
 	}
 	ra, okA := dangerRank(a)
 	rb, okB := dangerRank(b)
-	if !okA || !okB {
-		return DangerLow
+	// 未知等级在 AllowsDanger 中拒绝一切，保留它才不会放宽。
+	if !okA {
+		return a
+	}
+	if !okB {
+		return b
 	}
 	if ra <= rb {
 		return a
@@ -231,31 +243,121 @@ func (f AuthorizationFunc) AuthorizeTool(ctx context.Context, req AuthRequest) (
 	return f(ctx, req)
 }
 
-type (
-	principalKey      struct{}
-	authorityScopeKey struct{}
-)
-
-// WithPrincipal returns a context carrying a copy of the trusted principal.
-// Authorization requests and observation events read it from there.
-func WithPrincipal(ctx context.Context, p Principal) context.Context {
-	return context.WithValue(ctx, principalKey{}, p.Clone())
+// AuthorityBindingError reports why BindAuthority refused a binding. Field
+// names the Principal or AuthorityScope field that would have been widened.
+type AuthorityBindingError struct {
+	Field  string
+	Reason string
 }
 
-// PrincipalFrom returns a copy of the principal bound by WithPrincipal.
+// Error implements error.
+func (e *AuthorityBindingError) Error() string {
+	return "interfaces: authority binding rejected: " + e.Field + " " + e.Reason
+}
+
+type authorityBinding struct {
+	principal Principal
+	scope     AuthorityScope
+}
+
+type authorityKey struct{}
+
+// BindAuthority returns a context carrying copies of the trusted principal and
+// authority scope. The first binding in a context chain is the root; any later
+// binding must be within the bound one: Subject, TenantID, Environment and
+// AgentVersion stay equal, Roles form a subset, DelegationChain only appends,
+// and s must satisfy the same tightening rules Narrow produces. A widening
+// binding returns *AuthorityBindingError and leaves ctx unchanged.
+func BindAuthority(ctx context.Context, p Principal, s AuthorityScope) (context.Context, error) {
+	if !p.Valid() {
+		return nil, &AuthorityBindingError{Field: "Principal.Subject", Reason: "must be non-empty"}
+	}
+	if parent, ok := ctx.Value(authorityKey{}).(authorityBinding); ok {
+		if err := principalWithin(parent.principal, p); err != nil {
+			return nil, err
+		}
+		if err := scopeWithin(parent.scope, s); err != nil {
+			return nil, err
+		}
+	}
+	return context.WithValue(ctx, authorityKey{}, authorityBinding{principal: p.Clone(), scope: s.Clone()}), nil
+}
+
+// PrincipalFrom returns a copy of the principal bound by BindAuthority.
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
-	p, ok := ctx.Value(principalKey{}).(Principal)
-	return p.Clone(), ok
+	b, ok := ctx.Value(authorityKey{}).(authorityBinding)
+	return b.principal.Clone(), ok
 }
 
-// WithAuthorityScope returns a context carrying a copy of the authority scope
-// that authorization requests evaluate against.
-func WithAuthorityScope(ctx context.Context, s AuthorityScope) context.Context {
-	return context.WithValue(ctx, authorityScopeKey{}, s.Clone())
-}
-
-// AuthorityScopeFrom returns a copy of the scope bound by WithAuthorityScope.
+// AuthorityScopeFrom returns a copy of the scope bound by BindAuthority.
 func AuthorityScopeFrom(ctx context.Context) (AuthorityScope, bool) {
-	s, ok := ctx.Value(authorityScopeKey{}).(AuthorityScope)
-	return s.Clone(), ok
+	b, ok := ctx.Value(authorityKey{}).(authorityBinding)
+	return b.scope.Clone(), ok
+}
+
+func principalWithin(parent, child Principal) error {
+	for _, f := range []struct {
+		name      string
+		old, next string
+	}{
+		{"Principal.Subject", parent.Subject, child.Subject},
+		{"Principal.TenantID", parent.TenantID, child.TenantID},
+		{"Principal.Environment", parent.Environment, child.Environment},
+		{"Principal.AgentVersion", parent.AgentVersion, child.AgentVersion},
+	} {
+		if f.old != f.next {
+			return &AuthorityBindingError{Field: f.name, Reason: "must not change"}
+		}
+	}
+	for _, r := range child.Roles {
+		if !slices.Contains(parent.Roles, r) {
+			return &AuthorityBindingError{Field: "Principal.Roles", Reason: "must be a subset of the bound roles"}
+		}
+	}
+	if len(child.DelegationChain) < len(parent.DelegationChain) || !slices.Equal(parent.DelegationChain, child.DelegationChain[:len(parent.DelegationChain)]) {
+		return &AuthorityBindingError{Field: "Principal.DelegationChain", Reason: "may only append to the bound chain"}
+	}
+	return nil
+}
+
+func scopeWithin(parent, child AuthorityScope) error {
+	if len(parent.AllowedTools) > 0 {
+		if len(child.AllowedTools) == 0 {
+			return &AuthorityBindingError{Field: "AuthorityScope.AllowedTools", Reason: "must not drop the bound allow list"}
+		}
+		for _, t := range child.AllowedTools {
+			if !slices.Contains(parent.AllowedTools, t) {
+				return &AuthorityBindingError{Field: "AuthorityScope.AllowedTools", Reason: "must be a subset of the bound allow list"}
+			}
+		}
+	}
+	for _, t := range parent.DeniedTools {
+		// Narrow 丢弃空名，空名工具本就被 AllowsTool 拒绝，不要求保留。
+		if t != "" && !slices.Contains(child.DeniedTools, t) {
+			return &AuthorityBindingError{Field: "AuthorityScope.DeniedTools", Reason: "must keep every bound denial"}
+		}
+	}
+	if parent.MaxRiskLevel != "" && !riskWithin(parent.MaxRiskLevel, child.MaxRiskLevel) {
+		return &AuthorityBindingError{Field: "AuthorityScope.MaxRiskLevel", Reason: "must not exceed the bound risk cap"}
+	}
+	if parent.ExpiresAtUnix > 0 && (child.ExpiresAtUnix <= 0 || child.ExpiresAtUnix > parent.ExpiresAtUnix) {
+		return &AuthorityBindingError{Field: "AuthorityScope.ExpiresAtUnix", Reason: "must not be later than the bound expiry"}
+	}
+	for k, v := range parent.ResourceScopes {
+		if v != "" && child.ResourceScopes[k] != v {
+			return &AuthorityBindingError{Field: "AuthorityScope.ResourceScopes[" + k + "]", Reason: "must keep the bound value"}
+		}
+	}
+	return nil
+}
+
+// riskWithin reports whether child caps risk at or below the non-empty parent cap.
+// An unknown parent cap rejects everything, so only the same value stays within it.
+func riskWithin(parent, child DangerLevel) bool {
+	if child == parent {
+		return true
+	}
+	pr, okP := dangerRank(parent)
+	cr, okC := dangerRank(child)
+	return okP && child != "" && (!okC || cr <= pr)
 }

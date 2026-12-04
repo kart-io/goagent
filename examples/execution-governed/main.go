@@ -42,7 +42,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		scope, e := execution.NewScope(execution.Config{RunID: "demo", Journal: journal, Budget: controller, Timeout: 10 * time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "demo", Journal: journal, Budget: controller, Timeout: 10 * time.Second, Principal: interfaces.Principal{Subject: "demo-user"}})
 		if e != nil {
 			return e
 		}

@@ -63,8 +63,8 @@ type DispatchConfig struct {
 	Timeout time.Duration `json:"timeout"`
 	// Authorization decides each call after argument validation and before the
 	// journal and pipeline. The request carries the Principal and
-	// AuthorityScope bound to ctx by interfaces.WithPrincipal and
-	// interfaces.WithAuthorityScope, the tool's metadata and the call
+	// AuthorityScope bound to ctx by interfaces.BindAuthority
+	// (execution.Scope.Bind calls it from Config.Principal), the tool's metadata and the call
 	// arguments; the provider must not modify Args. Deny, an error, a panic or
 	// an unknown decision aborts the call with ACCESS_DENIED. Ask sends the call
 	// to the Pipeline approver together with any hook asks, without offering a

@@ -44,7 +44,8 @@ func newTestDispatcher(t *testing.T, tool interfaces.Tool, cfg tools.DispatchCon
 }
 
 func TestDispatcherValidationAuthorizationAndEffectKey(t *testing.T) {
-	ctx := interfaces.WithPrincipal(durable.WithExecutionKey(context.Background(), "node-key"), interfaces.Principal{Subject: "trusted-user"})
+	ctx, err := interfaces.BindAuthority(durable.WithExecutionKey(context.Background(), "node-key"), interfaces.Principal{Subject: "trusted-user"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
 	authorized := 0
 	tool := &dispatchTestTool{name: "refund", schema: strictOrderSchema, run: func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		if in.ExecutionKey != "node-key" || in.CallerID != "trusted-user" {
@@ -77,7 +78,11 @@ func TestDispatcherValidationAuthorizationAndEffectKey(t *testing.T) {
 	require.Zero(t, tool.calls.Load())
 	require.Zero(t, authorized)
 	in := validToolInput()
-	_, err := d.Invoke(interfaces.WithPrincipal(ctx, interfaces.Principal{Subject: "attacker"}), tools.ToolRequest{Name: "refund", Input: in})
+	_, err = interfaces.BindAuthority(ctx, interfaces.Principal{Subject: "attacker"}, interfaces.AuthorityScope{})
+	require.Error(t, err, "已绑定的身份不能被替换")
+	attacker, err := interfaces.BindAuthority(durable.WithExecutionKey(context.Background(), "node-key"), interfaces.Principal{Subject: "attacker"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	_, err = d.Invoke(attacker, tools.ToolRequest{Name: "refund", Input: in})
 	require.ErrorContains(t, err, "denied")
 	require.Zero(t, tool.calls.Load())
 	in = validToolInput()

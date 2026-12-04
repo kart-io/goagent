@@ -14,7 +14,11 @@ controller, err := budget.New(budget.Config{RootKey: runID, Version: "v1", MaxMo
 if err != nil {
     return err
 }
-scope, err := execution.NewScope(execution.Config{RunID: runID, SessionID: "user-42", Budget: controller, Timeout: time.Minute})
+scope, err := execution.NewScope(execution.Config{
+    RunID: runID, SessionID: "user-42", Budget: controller, Timeout: time.Minute,
+    Principal: interfaces.Principal{Subject: "user-42", TenantID: "acme"},
+    Authority: interfaces.AuthorityScope{AllowedTools: []string{"lookup"}},
+})
 if err != nil {
     return err
 }
@@ -45,12 +49,12 @@ b, report, err := execution.NewGovernedBuilder(client, scope, "assistant", regis
     Timeout:                 30 * time.Second,
     MaxAdmissionConcurrency: 2,
     MaxQueued:               8,
-    Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
-        if name != "lookup" {
-            return fmt.Errorf("tool %s is not authorized", name)
+    Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+        if req.Tool != "lookup" {
+            return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "工具未获授权"}, nil
         }
-        return nil
-    },
+        return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+    }),
 })
 if err != nil {
     return err
@@ -65,9 +69,9 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 
 | 标识符 | 说明 |
 |---|---|
-| `Config` | 宿主提供的 `RunID`、`SessionID`、`Journal`（`durable.Store`）、`Budget`（`*budget.Controller`）、`Timeout`、`Observer`、`Tracer` |
+| `Config` | 宿主提供的 `RunID`、`SessionID`、`Journal`（`durable.Store`）、`Budget`（`*budget.Controller`）、`Timeout`、`Observer`、`Tracer`，以及本次运行的 `Principal` 和 `Authority` |
 | `NewScope(Config)` | 校验身份、预算和可选组件；不访问存储 |
-| `Scope.Bind(ctx)` | 返回携带会话、执行键、日志、运行 ID、观测器、Tracer、超时和预算的派生 context 及其 cancel 函数 |
+| `Scope.Bind(ctx)` | 返回携带会话、执行键、日志、运行 ID、观测器、Tracer、超时、预算以及（设置了 `Principal` 时）身份与权限绑定的派生 context 及其 cancel 函数 |
 | `Scope.RunID()` / `Scope.SessionID()` | 根运行身份（供图的 `RunRequest` 使用）与宿主会话身份 |
 | `ConfigureBuilder(b, scope, agentID)` | 在 `AgentBuilder` 上设置 `WithSessionID`、`WithDurableScope(agentID)`、`WithAgentID(agentID)`；不执行构建 |
 | `NewGovernedBuilder(client, scope, agentID, registry, cfg)` | 返回接入 `tools.Dispatcher` 的 `*builder.SimpleBuilder` 和一份 `GovernanceReport` |
@@ -79,9 +83,10 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 - `Journal`、`Observer`、`Tracer` 可以为 nil，但不能是带类型的 nil。设置 `Budget` 时其 `RootKey` 必须等于 `RunID`；同时设置 `Journal` 时预算必须是持久预算。
 - Scope 不关闭日志、观测器或 Tracer。`Bind` 返回的 cancel 只取消派生 context。
 - `Bind` 拒绝：nil 或已结束的 context；已绑定 Scope 或日志的 context；执行键、会话 ID、观测 RunID 或预算控制器与 Scope 冲突的 context。每次 `Bind` 使用新的宿主 context。
+- `NewScope` 不要求 `Principal`，但设置了 `Authority` 或 `Principal` 的任一字段而 `Principal.Subject` 为空时报错。`Principal` 有效时，`Bind` 调用 `interfaces.BindAuthority`：宿主 context 尚无绑定时，它成为根绑定；context 已被绑定（例如宿主中间件）时，Scope 的身份和权限必须相同或更窄，否则 `Bind` 返回 `CodeAccessDenied`，其中包装 `*interfaces.AuthorityBindingError`。“更窄”指：主体、租户、环境、Agent 版本不变；角色取子集；委托链只在末尾追加；允许列表不超出父列表；拒绝列表保留父列表全部项；风险上限、过期时间和父级非空的资源范围都不比父级宽。
 - `Timeout > 0` 时追加 `context.WithTimeout`；预算通过 `budget.Bind` 绑定。
-- `NewGovernedBuilder` 要求：Scope 带预算、`MaxToolCalls >= 1`、有根期限（Scope 的 `Timeout` 或预算的 `DeadlineUnixMilli`）、`Authorize` 非 nil、`MaxAdmissionConcurrency >= 1`、`MaxQueued >= 1`、客户端实现 `llm.ToolStreamClient`、至少注册一个工具。context 不是来自同一 Scope 的 `Bind` 时，模型请求和工具授权都会失败。
-- 所有校验错误都是 `*errors.AgentError`，错误码为 `CodeInvalidConfig` 或 `CodeInvalidInput`。
+- `NewGovernedBuilder` 要求：Scope 带预算、`MaxToolCalls >= 1`、有根期限（Scope 的 `Timeout` 或预算的 `DeadlineUnixMilli`）、`Config.Principal` 有效、`DispatchConfig.Authorization` 非 nil、`MaxAdmissionConcurrency >= 1`、`MaxQueued >= 1`、客户端实现 `llm.ToolStreamClient`、至少注册一个工具。context 不是来自同一 Scope 的 `Bind` 时，模型请求和工具授权都会失败，因此调用方无法在 `context.Background()` 上另建根绑定来替换身份。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了这种新建的根绑定，宿主需要在自己的入口处完成绑定。
+- 所有校验错误都是 `*errors.AgentError`，错误码为 `CodeInvalidConfig` 或 `CodeInvalidInput`；`Bind` 中的身份与权限冲突使用 `CodeAccessDenied`。
 
 ## 另见
 

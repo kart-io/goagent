@@ -16,11 +16,14 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
 )
 
 // Config is supplied by the host. Scope does not create default stores or
-// quotas, and does not close these resources.
+// quotas, and does not close these resources. Principal and Authority are the
+// trusted identity and authority envelope Bind passes to
+// interfaces.BindAuthority; Authority requires a valid Principal.
 type Config struct {
 	RunID     string
 	SessionID string
@@ -29,6 +32,8 @@ type Config struct {
 	Timeout   time.Duration
 	Observer  observe.Observer
 	Tracer    trace.Tracer
+	Principal interfaces.Principal
+	Authority interfaces.AuthorityScope
 }
 
 // Scope holds the immutable wiring of one logical execution. Each call binds
@@ -63,6 +68,11 @@ func NewScope(config Config) (*Scope, error) {
 	if typedNil(config.Journal) || typedNil(config.Observer) || typedNil(config.Tracer) {
 		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: Journal、Observer 或 Tracer 不能为带类型的 nil").WithComponent("execution").WithOperation("new_scope")
 	}
+	if !config.Principal.Valid() && (!reflect.ValueOf(config.Principal).IsZero() || !reflect.ValueOf(config.Authority).IsZero()) {
+		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: 设置身份或权限时 Principal.Subject 不能为空").WithComponent("execution").WithOperation("new_scope")
+	}
+	config.Principal = config.Principal.Clone()
+	config.Authority = config.Authority.Clone()
 	if config.SessionID == "" {
 		config.SessionID = config.RunID
 	}
@@ -94,7 +104,8 @@ func (s *Scope) SessionID() string {
 }
 
 // Bind binds the root execution key; graphs and agents still derive their own
-// durable keys. The returned cancel only cancels the derived context and does
+// durable keys. With a valid Principal it also binds the identity and authority;
+// if ctx already carries a binding, the Scope's must be within it. The returned cancel only cancels the derived context and does
 // not close the host's journal or observation resources.
 func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if s == nil || !s.valid {
@@ -123,6 +134,13 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	}
 	if c, ok := budget.FromContext(ctx); ok && c != s.config.Budget {
 		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: 预算控制器冲突").WithComponent("execution").WithOperation("bind")
+	}
+	if s.config.Principal.Valid() {
+		bound, err := interfaces.BindAuthority(ctx, s.config.Principal, s.config.Authority)
+		if err != nil {
+			return nil, nil, agentErrors.Wrap(err, agentErrors.CodeAccessDenied, "execution: 身份或权限超出宿主 context 已绑定的范围").WithComponent("execution").WithOperation("bind")
+		}
+		ctx = bound
 	}
 	ctx = context.WithValue(ctx, scopeKey{}, s)
 	ctx = tools.WithSessionID(ctx, s.config.SessionID)

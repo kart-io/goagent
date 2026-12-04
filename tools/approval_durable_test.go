@@ -361,7 +361,11 @@ func askGrant(g SessionGrant) PreHook {
 }
 
 func principalCtx(subject, tenant string) context.Context {
-	return interfaces.WithPrincipal(WithSessionID(context.Background(), "s1"), interfaces.Principal{Subject: subject, TenantID: tenant})
+	ctx, err := interfaces.BindAuthority(WithSessionID(context.Background(), "s1"), interfaces.Principal{Subject: subject, TenantID: tenant}, interfaces.AuthorityScope{})
+	if err != nil {
+		panic(err)
+	}
+	return ctx
 }
 
 // 持久化的会话授权按 HookSpec.Name 记录：调整钩子顺序后，恢复的授权仍只匹配原钩子。

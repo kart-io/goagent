@@ -12,7 +12,9 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -43,6 +45,8 @@ func TestScopeConfiguration(t *testing.T) {
 		{RunID: "run", Journal: store},
 		{RunID: "run", Observer: observer},
 		{RunID: "run", Tracer: tracer},
+		{RunID: "run", Principal: interfaces.Principal{TenantID: "t1"}},
+		{RunID: "run", Authority: interfaces.AuthorityScope{AllowedTools: []string{"read"}}},
 	} {
 		_, err := execution.NewScope(cfg)
 		require.Error(t, err, "%+v", cfg)
@@ -220,4 +224,60 @@ func TestScopeSessionIsolationAndFreshBindings(t *testing.T) {
 			cancel()
 		}
 	}
+}
+
+func TestScopeBindAuthority(t *testing.T) {
+	principal := interfaces.Principal{Subject: "u1", TenantID: "t1", Roles: []string{"ops"}}
+	authority := interfaces.AuthorityScope{AllowedTools: []string{"read"}, MaxRiskLevel: interfaces.DangerMedium}
+	cfg := execution.Config{RunID: "run", Principal: principal.Clone(), Authority: authority.Clone()}
+	s, err := execution.NewScope(cfg)
+	require.NoError(t, err)
+	// NewScope 保存副本，宿主之后修改切片不影响 Scope。
+	cfg.Principal.Roles[0] = "admin"
+	cfg.Authority.AllowedTools[0] = "write"
+
+	host := func(p interfaces.Principal, a interfaces.AuthorityScope) context.Context {
+		ctx, err := interfaces.BindAuthority(context.Background(), p, a)
+		require.NoError(t, err)
+		return ctx
+	}
+	tests := []struct {
+		name string
+		ctx  context.Context
+		ok   bool
+	}{
+		{"宿主未绑定时 Scope 成为根绑定", context.Background(), true},
+		{"宿主绑定更宽时 Scope 收窄", host(interfaces.Principal{Subject: "u1", TenantID: "t1", Roles: []string{"ops", "dev"}}, interfaces.AuthorityScope{}), true},
+		{"宿主绑定了其他主体", host(interfaces.Principal{Subject: "u2", TenantID: "t1", Roles: []string{"ops"}}, interfaces.AuthorityScope{}), false},
+		{"Scope 权限比宿主绑定更宽", host(principal, interfaces.AuthorityScope{AllowedTools: []string{"read"}, MaxRiskLevel: interfaces.DangerLow}), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bound, done, err := s.Bind(tt.ctx)
+			if !tt.ok {
+				require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+				var be *interfaces.AuthorityBindingError
+				require.ErrorAs(t, err, &be)
+				require.Nil(t, bound)
+				require.Nil(t, done)
+				return
+			}
+			require.NoError(t, err)
+			defer done()
+			got, ok := interfaces.PrincipalFrom(bound)
+			require.True(t, ok)
+			require.Equal(t, principal, got)
+			scope, ok := interfaces.AuthorityScopeFrom(bound)
+			require.True(t, ok)
+			require.Equal(t, authority, scope)
+		})
+	}
+
+	plain, err := execution.NewScope(execution.Config{RunID: "run"})
+	require.NoError(t, err)
+	bound, done, err := plain.Bind(context.Background())
+	require.NoError(t, err)
+	defer done()
+	_, ok := interfaces.PrincipalFrom(bound)
+	require.False(t, ok, "未配置 Principal 时不写入身份")
 }

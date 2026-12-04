@@ -68,7 +68,7 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		if e != nil {
 			return got, e
 		}
-		scope, e := execution.NewScope(execution.Config{RunID: "run", SessionID: "session", Journal: journal, Budget: ctrl, Timeout: 3 * time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "run", SessionID: "session", Journal: journal, Budget: ctrl, Timeout: 3 * time.Second, Principal: interfaces.Principal{Subject: "soak"}})
 		if e != nil {
 			return got, e
 		}

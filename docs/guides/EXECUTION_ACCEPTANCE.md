@@ -26,7 +26,7 @@ A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Contex
 
 `execution.NewGovernedBuilder(client, scope, agentID, registry, dispatchConfig)` returns an ordinary `SimpleAgentBuilder`, a `GovernanceReport`, and an error, reusing Scope, Dispatcher, and Builder.
 
-Creation requirements: the Scope has an explicit root request budget and a positive tool quota; a Scope timeout or an absolute root budget deadline is configured; Authorize, a positive `MaxAdmissionConcurrency`, and `MaxQueued` are provided explicitly; at least one tool is registered, and the client implements `ToolStreamClient`. Other Dispatcher parameters keep their existing defaults, and the host still owns and closes the resources.
+Creation requirements: the Scope has a valid `Principal`, an explicit root request budget and a positive tool quota; a Scope timeout or an absolute root budget deadline is configured; `Authorization`, a positive `MaxAdmissionConcurrency`, and `MaxQueued` are provided explicitly; at least one tool is registered, and the client implements `ToolStreamClient`. Other Dispatcher parameters keep their existing defaults, and the host still owns and closes the resources.
 
 The host must call `scope.Bind` from creation and pass the derived context to `BuildContext` and to execution. The assembled request hook checks Scope, budget, and session identity before each model call, and checks them again before tool authorization; if Bind is forgotten, no model request is sent. Side effects of other host callbacks and custom hooks must still be controlled by the host.
 

@@ -23,12 +23,15 @@ type GovernanceReport struct {
 	Dispatch                       tools.DispatchGovernance
 }
 
-// NewGovernedBuilder assembles a standard Builder with an explicit budget,
-// deadline, authorization and bounded admission. The host must use the same
+// NewGovernedBuilder assembles a standard Builder with an explicit principal,
+// budget, deadline, authorization and bounded admission. The host must use the same
 // Scope.Bind for the run.
 func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *tools.Registry, cfg tools.DispatchConfig) (*builder.SimpleAgentBuilder, GovernanceReport, error) {
 	if s == nil || !s.valid || client == nil || typedNil(client) || !validID(agentID) {
 		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要有效Scope、客户端和Agent身份").WithComponent("execution").WithOperation("new_governed_builder")
+	}
+	if !s.config.Principal.Valid() {
+		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要Scope提供有效Principal").WithComponent("execution").WithOperation("new_governed_builder")
 	}
 	if s.config.Budget == nil {
 		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要显式根预算").WithComponent("execution").WithOperation("new_governed_builder")

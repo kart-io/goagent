@@ -124,7 +124,8 @@ func TestMarkCached(t *testing.T) {
 func TestObserveEnrichesPrincipalVersionsAndCausalFields(t *testing.T) {
 	sink := &collector{}
 	ctx := WithObserver(context.Background(), sink)
-	ctx = interfaces.WithPrincipal(ctx, interfaces.Principal{Subject: "u-1", TenantID: "t-1", Roles: []string{"ops"}})
+	ctx, err := interfaces.BindAuthority(ctx, interfaces.Principal{Subject: "u-1", TenantID: "t-1", Roles: []string{"ops"}}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
 	ctx = WithVersions(ctx, ComponentVersions{
 		PromptVersion:     "p-v2",
 		ModelVersion:      "m-v1",

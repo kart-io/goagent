@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：执行范围绑定主体与权限
+
+此前主体与权限范围用 `WithPrincipal`、`WithAuthorityScope` 写入 ctx，任何拿到 ctx 的代码都能换成别的身份或更宽的权限；治理装配也不知道这次运行替谁执行。现在只能经 `interfaces.BindAuthority` 写入：第一次绑定为根，之后只能收窄，放宽直接报错；`execution.Scope` 从配置写入身份，治理装配要求必须有身份。
+
+| 旧 | 新 |
+|---|---|
+| `interfaces.WithPrincipal(ctx, p)`、`interfaces.WithAuthorityScope(ctx, s)` | `ctx, err := interfaces.BindAuthority(ctx, p, s)`，处理错误；`p.Subject` 不能为空 |
+| 在已有身份的 ctx 上覆盖为另一主体或更宽的权限 | 返回 `*interfaces.AuthorityBindingError`（`Field` 指出越界字段）；需要换身份时从宿主入口重新建根 ctx |
+| `execution.Config` 无身份字段 | 新增 `Config.Principal`、`Config.Authority`，`Scope.Bind` 据此调用 `BindAuthority`；超出宿主已绑定范围时 `Bind` 返回 `CodeAccessDenied` |
+| `execution.NewGovernedBuilder` 不要求身份 | 要求 `Config.Principal.Valid()`，否则 `CodeInvalidConfig` |
+
+- 收窄规则：主体、租户、环境、Agent 版本不变；角色取子集；委托链只追加；允许列表不超出父列表；拒绝列表保留父级全部项；风险上限与过期时间不比父级宽；父级非空的资源范围不可改写。
+- `NewScope` 仍不要求 `Principal`；只设置 `Authority` 或 `Principal` 的其他字段而 `Subject` 为空时报 `CodeInvalidConfig`。
+- **修复**：`AuthorityScope.Narrow` 此前在三种情况下会放宽权限：子级可改写父级已设的资源范围；允许列表交集为空时变成“不限”；未知风险等级退回 `DangerLow`。现在保留父级资源范围；交集为空时保留原列表并把其中的工具全部加入拒绝列表；未知风险等级原样保留，按拒绝一切处理。
+- 治理装配的模型请求与工具授权只接受该 Scope `Bind` 出的 ctx，在 `context.Background()` 上另建根绑定无法换身份。单独使用的 `tools.Dispatcher` 识别不了新建的根绑定，须由宿主在请求入口绑定。
+
+迁移：
+
+1. 把 `WithPrincipal`/`WithAuthorityScope` 调用合并为一次 `BindAuthority` 并处理错误。
+2. 使用 `NewGovernedBuilder` 的宿主在 `execution.Config` 中填入 `Principal`（需要时一并填 `Authority`）。
+3. 依赖 `Narrow` 旧行为（交集为空即不限、子级改写资源范围）的调用方，改为在父级显式放开对应权限。
+
 ### 破坏性变更：审批写入运行日志，会话授权可持久化
 
 此前审批在工具日志之外进行：进程在批准后、工具执行前崩溃，恢复后会再问一次人；会话授权按 `Pre` 下标存在内存，重启即丢，调整钩子顺序会让授权挂到别的钩子上。现在每次调用的审批答复写成 `approval/<CallID>/<意图哈希前缀>` 持久操作，会话授权按 `HookSpec.Name` 记录，并可存进 `Pipeline.GrantStore`。
@@ -30,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 迁移：
 
 1. `p.Grants(sid)` 改为 `p.Grants(ctx, sid)` 并处理错误；`p.RevokeGrants(sid)` 改为 `p.RevokeGrants(ctx, sid)` 并处理错误。
-2. 需要会话授权跨进程保留时，给 `Pipeline.GrantStore` 设一个按会话共享的 `durable.Store`（不要用按运行划分的日志 Store），并确保请求 ctx 带 `interfaces.WithPrincipal`。
+2. 需要会话授权跨进程保留时，给 `Pipeline.GrantStore` 设一个按会话共享的 `durable.Store`（不要用按运行划分的日志 Store），并确保请求 ctx 经 `interfaces.BindAuthority` 绑定了主体。
 3. 改名的钩子需要用户重新批准；改名前如需保留，先记下 `Grants` 列表告知用户。
 4. 无需排空在途运行：工具日志的意图编码不变；旧版本没有审批记录，恢复时照旧重新询问一次。
 
@@ -105,7 +127,7 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 | `DispatchConfig.Authorize func(ctx, name string, in *interfaces.ToolInput) error` | `DispatchConfig.Authorization interfaces.AuthorizationProvider`；普通函数用 `interfaces.AuthorizationFunc(func(ctx, req interfaces.AuthRequest) (interfaces.AuthResult, error))` 适配 |
 | 返回 `nil` 放行、返回错误拒绝 | 返回 `AuthResult{Decision: AuthAllow}` 放行、`AuthDeny` 拒绝；新增 `AuthAsk`，与 `PreHook` 的 Ask 合并为一次审批（不提供会话授权），没有 `Pipeline` 或审批人时按“需要审批但无审批人”拒绝 |
 | 回调里的 `name`、`in.Args` | `req.Tool`、`req.Args`（绑定注入后的参数）；`req.Meta` 为合并覆盖表后的元数据 |
-| 自行从 ctx 取调用者身份 | `req.Principal`、`req.Scope`，由宿主经 `interfaces.WithPrincipal`、`interfaces.WithAuthorityScope` 写入 ctx |
+| 自行从 ctx 取调用者身份 | `req.Principal`、`req.Scope`，由宿主经 `interfaces.BindAuthority` 或 `execution.Config.Principal`、`Config.Authority` 写入 ctx |
 | `execution.NewGovernedBuilder` 要求 `Authorize` | 改为要求 `Authorization` |
 
 - provider 报错、空裁决或未知裁决一律以 `CodeAccessDenied` 中止，panic 以 `PanicError` 中止（失败即关闭）。日志中已完成的调用回放时不再询问。

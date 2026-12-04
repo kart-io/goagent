@@ -14,7 +14,11 @@ controller, err := budget.New(budget.Config{RootKey: runID, Version: "v1", MaxMo
 if err != nil {
     return err
 }
-scope, err := execution.NewScope(execution.Config{RunID: runID, SessionID: "user-42", Budget: controller, Timeout: time.Minute})
+scope, err := execution.NewScope(execution.Config{
+    RunID: runID, SessionID: "user-42", Budget: controller, Timeout: time.Minute,
+    Principal: interfaces.Principal{Subject: "user-42", TenantID: "acme"},
+    Authority: interfaces.AuthorityScope{AllowedTools: []string{"lookup"}},
+})
 if err != nil {
     return err
 }
@@ -45,12 +49,12 @@ b, report, err := execution.NewGovernedBuilder(client, scope, "assistant", regis
     Timeout:                 30 * time.Second,
     MaxAdmissionConcurrency: 2,
     MaxQueued:               8,
-    Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
-        if name != "lookup" {
-            return fmt.Errorf("tool %s is not authorized", name)
+    Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+        if req.Tool != "lookup" {
+            return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "tool not authorized"}, nil
         }
-        return nil
-    },
+        return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+    }),
 })
 if err != nil {
     return err
@@ -65,9 +69,9 @@ The full example, including rebuild and replay, is in [examples/execution-govern
 
 | Identifier | Description |
 |---|---|
-| `Config` | Host-supplied `RunID`, `SessionID`, `Journal` (`durable.Store`), `Budget` (`*budget.Controller`), `Timeout`, `Observer`, `Tracer` |
+| `Config` | Host-supplied `RunID`, `SessionID`, `Journal` (`durable.Store`), `Budget` (`*budget.Controller`), `Timeout`, `Observer`, `Tracer`, plus the run's `Principal` and `Authority` |
 | `NewScope(Config)` | Validates identities, budget, and optional components; does not access the store |
-| `Scope.Bind(ctx)` | Returns a derived context carrying session, execution key, journal, run ID, observer, tracer, timeout, and budget, plus its cancel function |
+| `Scope.Bind(ctx)` | Returns a derived context carrying session, execution key, journal, run ID, observer, tracer, timeout, budget, and (when `Principal` is set) the authority binding, plus its cancel function |
 | `Scope.RunID()` / `Scope.SessionID()` | Root run identity (for a graph `RunRequest`) and host session identity |
 | `ConfigureBuilder(b, scope, agentID)` | Sets `WithSessionID`, `WithDurableScope(agentID)`, and `WithAgentID(agentID)` on an `AgentBuilder`; does not build |
 | `NewGovernedBuilder(client, scope, agentID, registry, cfg)` | Returns a `*builder.SimpleBuilder` wired with a `tools.Dispatcher`, plus a `GovernanceReport` |
@@ -79,9 +83,10 @@ The full example, including rebuild and replay, is in [examples/execution-govern
 - `Journal`, `Observer`, and `Tracer` may be nil but not a typed nil. When `Budget` is set, its `RootKey` must equal `RunID`; when a `Journal` is also set, the budget must be durable.
 - Scope does not close the journal, observer, or tracer. The cancel returned by `Bind` only cancels the derived context.
 - `Bind` rejects a nil or already-done context, a context already bound to a Scope or to a journal, and a context whose execution key, session ID, observation run ID, or budget controller conflicts with the Scope. Use a fresh host context for each `Bind`.
+- `Principal` is optional for `NewScope`, but setting `Authority` or any `Principal` field without `Principal.Subject` fails. When `Principal` is valid, `Bind` calls `interfaces.BindAuthority`: on a host context with no binding it becomes the root; on a context already bound (for example by host middleware) the Scope's principal and authority must be equal or narrower, otherwise `Bind` fails with `CodeAccessDenied` wrapping `*interfaces.AuthorityBindingError`. Narrower means the same subject, tenant, environment and agent version; a subset of roles; a delegation chain that only appends; an allow list that stays within the parent's; a deny list that keeps every parent entry; a risk ceiling, expiry and non-empty resource scopes no looser than the parent's.
 - `Timeout > 0` adds a `context.WithTimeout`; the budget is bound with `budget.Bind`.
-- `NewGovernedBuilder` requires a Scope with a budget, `MaxToolCalls >= 1`, a root deadline (Scope `Timeout` or budget `DeadlineUnixMilli`), a non-nil `Authorize`, `MaxAdmissionConcurrency >= 1`, `MaxQueued >= 1`, a client that implements `llm.ToolStreamClient`, and at least one registered tool. Model requests and tool authorization fail unless the context comes from `Bind` of the same Scope.
-- All validation errors are `*errors.AgentError` with code `CodeInvalidConfig` or `CodeInvalidInput`.
+- `NewGovernedBuilder` requires a Scope with a budget, `MaxToolCalls >= 1`, a root deadline (Scope `Timeout` or budget `DeadlineUnixMilli`), a valid `Config.Principal`, a non-nil `DispatchConfig.Authorization`, `MaxAdmissionConcurrency >= 1`, `MaxQueued >= 1`, a client that implements `llm.ToolStreamClient`, and at least one registered tool. Model requests and tool authorization fail unless the context comes from `Bind` of the same Scope, so a caller cannot swap in a principal by binding a fresh root on `context.Background()`. A plain `tools.Dispatcher` outside this assembly cannot detect such a fresh root binding; the host is responsible for binding authority at its own boundary.
+- All validation errors are `*errors.AgentError` with code `CodeInvalidConfig` or `CodeInvalidInput`, except authority conflicts in `Bind`, which use `CodeAccessDenied`.
 
 ## See also
 

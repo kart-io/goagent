@@ -2,6 +2,7 @@ package execution_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,11 +18,16 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
+var (
+	governedPrincipal = interfaces.Principal{Subject: "u1", TenantID: "t1"}
+	governedAuthority = interfaces.AuthorityScope{AllowedTools: []string{"lookup"}}
+)
+
 func governedScope(t *testing.T, cfg budget.Config, timeout time.Duration) *execution.Scope {
 	t.Helper()
 	c, err := budget.New(cfg)
 	require.NoError(t, err)
-	s, err := execution.NewScope(execution.Config{RunID: "run", Budget: c, Timeout: timeout})
+	s, err := execution.NewScope(execution.Config{RunID: "run", Budget: c, Timeout: timeout, Principal: governedPrincipal, Authority: governedAuthority})
 	require.NoError(t, err)
 	return s
 }
@@ -45,7 +51,7 @@ func governedConfig() *tools.DispatchConfig {
 func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
 	effects := 0
 	registry := governedRegistry(t, &effects)
-	for _, which := range []string{"无预算", "无工具额度", "无期限", "无授权", "无准入限制", "无排队限制", "无工具"} {
+	for _, which := range []string{"无主体", "无预算", "无工具额度", "无期限", "无授权", "无准入限制", "无排队限制", "无工具"} {
 		t.Run(which, func(t *testing.T) {
 			budgetCfg := budget.Config{RootKey: "run", Version: "v1", MaxModelRequests: 2, MaxToolCalls: 1}
 			timeout := time.Second
@@ -56,9 +62,14 @@ func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
 				timeout = 0
 			}
 			scope := governedScope(t, budgetCfg, timeout)
-			if which == "无预算" {
-				var err error
-				scope, err = execution.NewScope(execution.Config{RunID: "run", Timeout: time.Second})
+			if which == "无预算" || which == "无主体" {
+				c, err := budget.New(budgetCfg)
+				require.NoError(t, err)
+				cfg := execution.Config{RunID: "run", Timeout: time.Second, Budget: c}
+				if which == "无预算" {
+					cfg = execution.Config{RunID: "run", Timeout: time.Second, Principal: governedPrincipal}
+				}
+				scope, err = execution.NewScope(cfg)
 				require.NoError(t, err)
 			}
 			cfg := *governedConfig()
@@ -89,6 +100,9 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.ToolCallReply("查询", mocks.ToolCall("c1", "lookup", "{}")), mocks.TextReply("完成", "回执"))
 	cfg := *governedConfig()
 	cfg.Authorization = interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		if req.Principal.Subject != governedPrincipal.Subject || !slices.Equal(req.Scope.AllowedTools, governedAuthority.AllowedTools) {
+			return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "身份或权限未从 Scope 传入"}, nil
+		}
 		if req.Args == nil {
 			exposed++
 		} else {
@@ -108,6 +122,11 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	a, err := b.BuildContext(context.Background())
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "没有绑定")
+	require.Error(t, err)
+	// 绕过 Scope.Bind，自建同一主体的根绑定也不能通过治理入口。
+	forged, err := interfaces.BindAuthority(context.Background(), governedPrincipal, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	_, err = a.AsRunnable().Invoke(forged, "伪造绑定")
 	require.Error(t, err)
 	require.Empty(t, model.Requests())
 	ctx, cancel, err := scope.Bind(context.Background())
@@ -161,7 +180,7 @@ func TestGovernedBuilderDurableReplay(t *testing.T) {
 	for range 2 {
 		controller, e := budget.NewDurable(budget.Config{RootKey: "run", Version: "v1", MaxModelRequests: 2, MaxToolCalls: 1}, store)
 		require.NoError(t, e)
-		scope, e := execution.NewScope(execution.Config{RunID: "run", Journal: store, Budget: controller, Timeout: time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "run", Journal: store, Budget: controller, Timeout: time.Second, Principal: governedPrincipal})
 		require.NoError(t, e)
 		b, report, e := execution.NewGovernedBuilder(model, scope, "agent", governedRegistry(t, &effects), *governedConfig())
 		require.NoError(t, e)
