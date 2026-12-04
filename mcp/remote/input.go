@@ -53,6 +53,7 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 	if err != nil {
 		return nil, err
 	}
+	attachPrincipalMeta(ctx, r, "")
 	result, err := s.CallTool(ctx, r)
 	if err != nil {
 		return nil, err

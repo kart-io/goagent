@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增：`a2a/remote` 与 `mcp/remote` 透传 `Principal` 委托链
+
+此前经 `a2a/remote` 或 `mcp/remote` 调用远端 Agent/工具时，调用者 `Principal` 与 `DelegationChain` 未随请求透传，对端审计只能看到服务账号。
+
+- `a2a/remote`：导出 `PrincipalMetaKey`（`"goagent.principal"`）、`PrincipalHeader`（`"X-GoAgent-Principal"`）、`WithDelegationRole`、`PrincipalFromMetadata` 与 `PrincipalFromHeader`。`Connect` 包装传输层（不修改调用方 `*http.Client`），当 ctx 存在有效 `Principal` 时写入 `X-GoAgent-Principal`；`Tool` 在 `send`/`cancel`/`get` 中填充 `Tenant`，在 `send`/`cancel` 的请求与消息 `Metadata` 写入 `Principal`（并在 `sendDurable` 意图中纳入 `principal`）。
+- `mcp/remote`：导出 `PrincipalMetaKey`（`"goagent.principal"`）、`WithDelegationRole` 与 `PrincipalFromMeta`。`Invoke`、`invokeDurable` 续接轮次与 `InputRequiredError.Continue` 将 ctx 中的 `Principal`（含可选追加的委托角色）写入 `CallToolParams.Meta`。
+- 验收测试覆盖两跳委托链路与 `tools.Dispatcher` 对未登记远端工具默认按 `DangerHigh` 处理、登记 `MetadataOverrides` 后按宿主值裁决的端到端行为。
+
 ### 新增：声明式断点兼容迁移策略
 
 此前发版微调 Prompt 措辞、工具描述、解码阈值或升级工作流版本/状态结构后，挂起或待恢复的持久运行都会被一刀切拒绝对齐（`CodeStateValidation` 或 `ErrOperationIntentChanged`），只能人工丢弃。

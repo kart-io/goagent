@@ -16,6 +16,50 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
+// PrincipalMetaKey is the MCP _meta key used to propagate the trusted caller
+// Principal and its DelegationChain to remote MCP servers.
+const PrincipalMetaKey = "goagent.principal"
+
+// PrincipalFromMeta extracts a propagated Principal from MCP request _meta.
+func PrincipalFromMeta(meta mcp.Meta) (interfaces.Principal, bool) {
+	if len(meta) == 0 {
+		return interfaces.Principal{}, false
+	}
+	raw, ok := meta[PrincipalMetaKey]
+	if !ok || raw == nil {
+		return interfaces.Principal{}, false
+	}
+	if p, ok := raw.(interfaces.Principal); ok {
+		return p.Clone(), p.Valid()
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return interfaces.Principal{}, false
+	}
+	var p interfaces.Principal
+	if err := json.Unmarshal(data, &p); err != nil || !p.Valid() {
+		return interfaces.Principal{}, false
+	}
+	return p, true
+}
+
+func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegationRole string) {
+	if req == nil {
+		return
+	}
+	p, ok := interfaces.PrincipalFrom(ctx)
+	if !ok || !p.Valid() {
+		return
+	}
+	if delegationRole != "" {
+		p = p.Delegate(delegationRole)
+	}
+	if req.Meta == nil {
+		req.Meta = mcp.Meta{}
+	}
+	req.Meta[PrincipalMetaKey] = p
+}
+
 // Connect negotiates MCP over an SDK transport (StreamableClientTransport or
 // CommandTransport, for example). The caller must Close the returned session.
 func Connect(ctx context.Context, transport mcp.Transport) (*mcp.ClientSession, error) {
@@ -52,6 +96,13 @@ type options struct {
 	inputHandler   InputHandler
 	maxInputRounds int
 	durableInput   *string
+	delegationRole string
+}
+
+// WithDelegationRole appends role to the caller Principal's DelegationChain
+// before attaching it to MCP CallTool _meta.
+func WithDelegationRole(role string) Option {
+	return func(o *options) { o.delegationRole = role }
 }
 
 // WithDurableInput makes remote tools handle input requests in durable runs by
@@ -132,7 +183,7 @@ func Tools(ctx context.Context, session *mcp.ClientSession, opts ...Option) ([]i
 		if err != nil {
 			return nil, fmt.Errorf("MCP tool schema %s: %w", tool.Name, err)
 		}
-		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds}
+		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds, delegationRole: o.delegationRole}
 		if o.durableInput != nil {
 			rt.durableInput = *o.durableInput
 		}
@@ -152,6 +203,7 @@ type remoteTool struct {
 	inputHandler                          InputHandler
 	maxInputRounds                        int
 	durableInput                          string
+	delegationRole                        string
 }
 
 // maxInputRounds 限制单次调用的连续输入轮数。
@@ -186,6 +238,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 			WithContext("tool_name", t.name)
 	}
 	request := &mcp.CallToolParams{Name: t.remoteName, Arguments: input.Args}
+	attachPrincipalMeta(ctx, request, t.delegationRole)
 	if t.durableInput != "" && durable.CanWait(ctx) {
 		result, err := t.invokeDurable(ctx, request)
 		if err != nil {
@@ -296,6 +349,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		if request, e = decode(raw); e != nil {
 			return nil, e
 		}
+		attachPrincipalMeta(ctx, request, t.delegationRole)
 		result, err = call(step+1, request)
 	}
 	return result, err

@@ -840,9 +840,10 @@ type ProceduralAsset struct {
   - 失败场景：子 Agent 继承父 Agent 全部工具与权限；交接只传自由文本，目标与约束在交接中丢失。
   - 验收：子 Agent 权限为父的子集且退出后回收的测试；`HandoffPacket` 往返后 `GoalAnchor` 不变的测试。
   - 同时实现 3.5 的交接路由约束与 C3 红旗：白名单外目标被拒、A→B→A 回环与超出 `MaxHops` 进入 `escalated` 的测试；Critic 与 Generator 同客户端且未声明独立数据源时构造失败的测试；零问题评审被标 `suspicious` 的测试；`LoopExhaustedError` 转换为 `HandoffPacket` 的测试。
-- [ ] **T3.4**：升级 `a2a/remote` 与 `mcp/remote`，透传 `Principal` 委托链，元数据经宿主覆盖表合并后再使用。
+- [x] **T3.4**：升级 `a2a/remote` 与 `mcp/remote`，透传 `Principal` 委托链，元数据经宿主覆盖表合并后再使用。
   - 失败场景：远程调用在对端丢失调用者身份，审计只能看到服务账号。
   - 验收：两跳委托后对端看到完整 `DelegationChain` 的测试；未登记远程工具按 `DangerHigh` 处理的测试。
+  - 进度（2026-12-04）：已在工作区完成，待提交。纯增量改动。`a2a/remote` 新增 `PrincipalMetaKey`/`PrincipalHeader`/`WithDelegationRole`/`PrincipalFromMetadata`/`PrincipalFromHeader`，经请求/消息 Metadata 与 HTTP 头透传（`sendDurable` 意图同步纳入 `principal`）；`mcp/remote` 新增 `PrincipalMetaKey`/`WithDelegationRole`/`PrincipalFromMeta`，经 `CallToolParams.Meta` 透传（含 `invokeDurable` 续接与 `InputRequiredError.Continue`）。验收测试：`a2a/remote/client_test.go` 与 `mcp/remote/client_test.go` 的 `TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides`。
 
 ### 另行立项：记忆分层、程序性记忆、外部验收与授权闭环（原 Phase 4）
 
