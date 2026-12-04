@@ -66,6 +66,7 @@ harness/env：工具使用的文件系统与命令执行能力接口
 
 ## 相关文档
 
+- [定位与四仓库边界](GOAGENT_POSITIONING.md)
 - [流程图](FLOW_DIAGRAMS.md)
 - [时序图](SEQUENCE_DIAGRAMS.md)
 - [组件关系图](../architecture/COMPONENT_DIAGRAM.md)

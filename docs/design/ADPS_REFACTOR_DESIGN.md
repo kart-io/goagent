@@ -1,0 +1,629 @@
+# GoAgent 基于 ADPS 架构体系的清袱重构设计方案
+
+状态：提案（评审修订版）　日期：2026-12-03　基线版本：`v0.67.2`（pre-v1.0，以 `scripts/check_api_compat.sh` 输出为准）　路线：主干分阶段清袱重构（放弃历史包袱，稳定包与实验包一律直接破坏，不保留兼容代码）
+
+> 本文对照 ADPS（Agent 设计模式共同体）白皮书 v0.9 及核心工程概念体系，系统梳理 `goagent` 当前代码库的结构性缺失与历史包袱，提出在 `v1.0` 封版前的主干演进式重构设计方案与任务拆解。
+>
+> **兼容策略（2026-12-03 负责人决定）**：本次重构不保留任何兼容代码——不加 `// Deprecated:`、不留垫片、不设弃用期，旧入口在新契约就位的同一提交内删除。此决定覆盖 [API_STABILITY.md](../API_STABILITY.md) 的弃用期规则，仅适用于本方案范围内的改动。
+>
+> **评审修订（2026-12-03）**：修正 G3 与能力认证生命周期的混淆、三平面中叙事平面的缺失；拆分 `ToolMetadata.Version` 与持久意图版本（已改代码）；收窄 `ToolMetadata` 的收敛范围；修正 `Offload` final 轮方案；补齐机械状态持久化、审批幂等与主体绑定约束；Phase 2/3 每项任务补验收标准，Phase 4 拆出另行立项。
+>
+> **差距补充（2026-12-03）**：重新对照白皮书全部模式族，补入代码已核实的缺口——不可信内容污点传播、并行分支结果与部分失败披露、循环停滞与耗尽交接、Hook 灰度档位、G2 跨运行聚合池、M3 台账不变量与待复核状态、记忆信任状态与证据、交接路由约束、C3 评审红旗；修正 `HandoffPacket.Decisions`、写回门禁检查项与记忆状态混用的误读。不纳入与待核实项列于第 6 节。
+>
+> **定位约束（2026-12-03）**：任务归属以 [GOAGENT_POSITIONING.md](GOAGENT_POSITIONING.md) 为准。据此：评测运行器移出内核（harness `eval`）；T2.10 只留机制，判定规则归 harness `loop-detect`；T3.3 以单 Agent 基线为前置；G3 档位记录归 harness。
+
+---
+
+## 1. 背景与现状诊断
+
+### 1.1 应当保留的高价值核心资产
+
+`goagent` 在执行内核与工程可靠性底座方面已经积累了显著优势，重构必须完整复用这些已验证的底层能力，避免重复踩坑：
+
+| 模块 | 核心资产 | 说明 |
+| :--- | :--- | :--- |
+| `core/durable` | 显式持久操作日志、Intent+Version 校验、`AwaitInput`、`leasestore` | 崩溃恢复与跨进程暂停/恢复的基础设施扎实 |
+| `core/session` | 追加写会话事件日志、`Surface` 区间遮蔽与 `DeriveMessages` | 保证“模型可见即已记录”与无损历史投影 |
+| `core/budget` | 根执行预算控制、保守预留、多 Agent 归因树（`AttributionReport`） | 防止重试/并发/子调用突破费用与配额边界 |
+| `execution` | `Scope` 统一装配与 `NewGovernedBuilder` 绑定校验 | 强约束运行身份、期限与预算不丢失 |
+| `llm/providers` | OpenAI / DeepSeek / Gemini / Anthropic / MiniMax 等流式与工具适配 | 已覆盖推理模型参数改写、思考链切分与自动续传屏蔽 |
+| `tools.Dispatcher` | 统一执行路径、Schema 校验、并发/排队闸门、延迟结果回调 `DeferResults` | 工具并发与顺序交付语义清晰 |
+| `memory` | 增量状态提交、时序图谱、失效/遗忘物理擦除与派生级联 | 长期记忆存储引擎和回退机制完备 |
+
+### 1.2 代码实测发现的结构性缺失
+
+对照 ADPS“7 个认知功能 × 6 种执行拓扑 + X1–X3 横切工程面 + 6 类工程契约”，`goagent` 当前存在以下核心缺失：
+
+1. **缺失“三平面状态正交分离”与机械状态平面（Mechanical State Plane）**
+   - ADPS 的三平面是 `SessionNarrative`（叙事：锚 Anchor + 账 Ledger + 集 Collection）、`SessionState`（机械参数：`scope + key + value + producer + provenance`）与 `Workspace`（任务 DAG 与节点状态），三者共享会话 ID 与事件时间线，但数据模型与读取方各自独立（见 ADPS `concepts/unified-session-state.md`、`anchor-ledger-collection.md`、`mechanical-state-plane.md`）。
+   - `core/state/state.go`（`AgentState`）与 `core/state/typed_state.go`（`TypedState`）仅为通用 KV/Schema 内存容器，`builder/session_log.go` 的 `WithSessionState()` 仅在 `turn/end` 整包序列化状态。
+   - **没有字段级 `Provenance`（来源坐标 `call_id`、`receipt_ref`、`valid_until`、单写者约束）**：在 `builder/tool_events.go` 中，所有工具参数均由模型自由生成、仅过 JSON Schema 校验，内核缺乏阻止模型在长上下文中转述篡改 ID、金额、版本号的通道。
+   - **缺失独立 `GoalAnchor` 保护**：`builder/contextpolicy/compaction.go` 的 `KeepUserMessages` 仅保留首尾 user 消息，无法替代包含目标、non-goals、硬约束和验收标准的不可变 `GoalContract`。
+2. **缺失类型化规划（A2）、进度台账（M3）与双尺度治理**
+   - 运行模式在“完全自由的 ReAct 循环（`builder/tool_events.go`）”与“编译期静态有界图（`workflow/graph.go`、`workflow/durable.go`）”之间断层，内核缺少运行期 `PlanStep` DAG、局部 Replan 与机器可读的任务台账。
+   - 治理集中在资源配额与单步工具准入（动作尺度），缺乏里程碑级的目标尺度治理（防长程目标漂移）、写前结构写回门禁（Structural Writeback Gate），且 `builder/output_validation.go` 失败后不触发局部重规划或补偿回滚。
+3. **缺失一等主体身份（X3）与双层同源授权（Layer 1 + Layer 2）**
+   - `management/auth.go` 有 `Actor{TenantID, Subject}`，但进入执行内核（`execution/scope.go`、`tools/pipeline.go`、`interfaces/tool.go`）后只剩孤立的 `RunID/SessionID/AgentID/CallerID`，缺少可传递、可收窄的 `Principal` 与委托链。
+   - `tools/policy/policy.go` 仅作用于 Layer 2 调用拦截，**未打通 Layer 1 装配时/步级工具可见性过滤**。
+   - 缺乏跨运行的域级/租户级累计爆炸半径控制（G2；单次运行层已有，见第 5 点），以及按 `authority_key = (agent_version, capability, scenario, resource_scope, environment)` 分档管理局部自治权的渐进承诺（G3：Shadow → Recommend → Bounded Execute → Expanded Execute → Frozen/Retired）。
+   - 另有 ADPS **候选概念**“能力认证生命周期”（`draft → candidate → active`，认证对象是管线、Skill、工具封装或子流程，版本漂移后失效），它不是 G3，也不作用于整个 Agent。
+4. **缺失记忆分层准入、M4 失败日记、M5 程序性记忆与反思/评测演进闭环**
+   - **四类记忆发展不均衡**：工作与会话记忆（`core/session` + `contextpolicy`）与情景/语义记忆（`memory/` 的 `KindFact`/`KindEpisode` + 时序图谱）工程化较深；但**程序记忆（Procedural Memory）处于割裂与空白状态**——`memory.KindSkill` 仅保存一段自由文本（[memory/record.go](../../memory/record.go)），而 `skills/` 则是完全独立的静态只读目录加载器（[skills/catalog.go](../../skills/catalog.go)），两者既不连通，也缺乏触发条件、前置检查、依赖版本认证与回放验证。
+   - **缺乏 M1 正交分层与准入门禁**：`builder/long_term_memory.go` 异步抽取结果和中止轮次的 `KindReflection` 直接入库参与在线召回，缺少 `candidate → accepted → retired` 准入审核门；`memory.Retention` 仅按总条数淘汰非 `Pinned` 记录，未保护低频高风险安全/合规规则。
+   - **缺乏 M4 失败日记与 F3 经验回放**：缺少 `FailureEvent → CandidateDiagnosis → VerifiedLesson` 结构化闭环，也未建立从 `core/session` 轨迹离线合并并关联延迟结果后的经验发布链路。
+   - **缺乏 M2 知识编译与完整证据链**：`builder/retrieval.go` 的 `RetrievalSource` 缺少文档版本、有效时间、作用域校验及选/丢理由 `RetrievalTrace`。
+   - **X1/X2 反馈断链**：`core/observe/event.go` 缺少组件全版本指纹（`PromptVersion`、`ToolSchemaVersion`、`PolicyVersion`）、状态差异与外部回执；`evaluation/` 缺少业务级 `EvalContract`、外部验收探针（External Acceptance Probe）与双反馈时钟（延迟业务结果回链 Trace）。
+   - **教训写入无信任状态（M4）**：`memory/worker.go` 的 `planLesson` 把模型生成的自由文本教训直接写成 `KindReflection` 参与召回，没有候选态和证据。
+5. **执行链路的失败语义与信任传播缺口**
+   - **不可信内容没有污点传播（P4/X3）**：`ToolOutput.Labels` 注释为“预留给来源/信任标签，尚未传播”，仓库内没有非测试读取方。上下文读入网页、邮件或远程 MCP 结果后，后续写操作的授权判定看不到这一事实。
+   - **并行分支只有“全部成功”一种合并语义（R3/C1/C2）**：`workflow/parallel.go` 首个分支失败即取消其余分支，`Merge` 只在全部成功后执行；`workflow/durable_parallel.go` 在 `firstErr` 后停止派发；`multiagent` 的 Supervisor 成员只回传文本（`multiagent/supervisor_tools.go` 的 `encodeAgentResult`）。已完成分支的结果与失败原因都被丢弃，无法表达 Any/Quorum，也无法向调用方披露部分失败。
+   - **循环没有停滞检测，耗尽时只给字符串（R4/F1/C4）**：`builder`、`core`、`tools` 中没有重复调用或无进展检测；`builder/tool_events.go` 的 `exhausted()` 只返回 `CodeExecutionLimit` 加最后一次失败文本，宿主拿不到尝试证据，也无法据此转交人工。
+   - **Hook 没有灰度档位（A4/G4）**：`tools/pipeline.go` 的 Pre/Post Hook 一接入即生效，没有只记录不拦截的观察档；`PostHook` 只能替换结果，此时动作已经发生。
+   - **G2 只有单次运行层**：`core/budget` 已有 `MaxModelRequests`、`MaxToolCalls`、`MaxAgentCalls`、`Deadline`，`RunnableTool` 有 `MaxDepth`（默认 8）；缺的是跨运行的主体/租户聚合池——`budget.Config.RootKey` 按运行划分，没有父池。
+   - **M3 台账缺不变量与待复核状态**：`core/state/planes.go` 的 `StepStatus` 没有“待复核”，验证失败的步骤只能标 `failed`，随后可能被重试或被 Replan 重置。
+
+### 1.3 必须清理的历史包袱与具体设计缺陷
+
+1. **三套拦截与筛选机制割裂，封死每步最小工具集（A5）**：
+   - `core/middleware`（`MiddlewareChain`）在 `builder/events.go` 外层整轮只跑一次；`core/middleware/advanced.go` 的 `ToolSelectorMiddleware` 把工具名写入 `request.Metadata["selected_tools"]`，由 `builder/tool_events.go:147` 读取，使整轮可见工具集静态锁死；`examples/integration/langchain-phase2` 也依赖该键。
+   - 顶层 `middleware/` 包（如 `middleware/tool_selector_advanced.go`）基于 `Process(ctx, core.State)` 读写 `state["tools"]`，但 `builder/tool_events.go` 根本不读取 `state["tools"]`，两个包实际脱节；仓库内仅 `examples/advanced/observability` 与 `examples/advanced/tool-selector` 引用它。
+   - 真正每步运行的 `builder/loop_hooks.go`（`PreStep` / `RequestHook`）将 `ModelRequest.Tools` 设为只读，没有步级动态工具裁剪入口。
+2. **`interfaces.Tool` 依赖 11 个分散的运行时类型断言接口**：
+   - `DurableCallTool`、`ArgumentErrorTool`、`ConcurrentCallTool`、`ObservedCallTool`、`ValidatableTool`、`InterruptibleTool`、`ReconcilableTool`、`DurablePolicyProvider`、`DurableCallPolicyProvider`、`DispatchTimeoutProvider`、`DurableIntentVersioner` 分散在 `interfaces/tool.go`、`tools/runnable_tool.go`、`tools/rejected.go` 等处，极易在包装器（Wrapper）中因漏转发而静默退化。
+   - 其中只有**声明类**接口（前四个布尔声明，以及 `InterruptibleTool`、`DispatchTimeoutProvider`、`DurableIntentVersioner` 的值声明）可以收敛为数据；**行为类**接口（`ValidatableTool.Validate`、`ReconcilableTool.Reconcile`、依赖参数的 `DurableCallPolicy(args)`、返回结构体的 `DurableOperationPolicy`）承载逻辑，不能用字段替代。
+3. **`Offload` 在 `final` 轮全量塞回原文引发上下文溢出隐患**：
+   - `builder/contextpolicy/offload.go` 在 `final == true` 时把对话中全部卸载结果从 `ResultStore` 取回并覆盖 `out[i].Content`，若前序卸载体量较大，会在最后一轮直接打爆模型上下文窗口，进而触发 `Compaction.Recover` 把刚还原的内容再次抹成摘要。
+4. **`tools.Pipeline` 的 `PreAsk` 与 `SessionGrant` 纯内存非持久**：
+   - `tools/pipeline.go` 的 `grants` 存在 `sync.Map` 内存结构中，`PreAsk` 在 `durable.Do` 之外同步阻塞等待；进程重启后阻塞审批与会话授权全部丢失，与 `workflow.DurableGraph` 的持久化等待形成语义割裂。
+5. **纯文本多 Agent 接力与无隔离封装**：
+   - `multiagent/text.go` 通过 `"[Agent]: Output"` 字符串拼接历史、截取首行文本做路由，混杂控制平面与叙事平面；`multiagent/supervisor_tools.go` 参数写死 `{"task": string}`、结果压平为纯文本，丢失结构化工件、决策、否决路径与委托权限收缩。
+6. **重放确定性过于刚性，缺少受控迁移与局部恢复通道**：
+   - `builder/durable_turn.go`、`compaction.go`、`workflow/durable.go` 对配置与描述哈希执行一刀切校验，而 `core/durable/migrate` 仅支持停机离线格式转换，缺少在线兼容升级与断点局部重规划机制。
+
+---
+
+## 2. 重构原则与目标分层架构
+
+### 2.1 执行策略（路线 A：pre-v1.0 主干清袱）
+
+- **不留兼容代码**：
+  - 新契约与删除旧入口放在同一提交：新接口就位、仓库内调用方（含 `examples/`、`contrib/`）全部改完、旧类型与旧接口一并删除，不经过 `// Deprecated:` 阶段，不写适配垫片或双读逻辑。
+  - `experimental` 与 `stable` 包同等对待；涉及稳定包的 PR 一律加 `breaking-change` 标签（`pr.yml` 据此设置 `ALLOW_BREAKING=1`，`check_api_compat.sh` 只报告不失败），本地验证同样以 `ALLOW_BREAKING=1` 运行并把报告附在 PR 中。
+  - 每个破坏性 PR 在 `CHANGELOG.md`“破坏性变更”下写迁移步骤（旧用法 → 新用法），这是下游唯一的迁移依据。
+  - durable 日志不跨本次重构迁移：升级前须排空待恢复的运行；旧版本记录在新版本上按 `Intent changed` 明确拒绝，不做静默兼容。
+  - **v1.0 影响**：v1.0 要求连续两个次版本稳定包无不兼容变更，计数从本方案最后一个破坏性 PR 之后的次版本开始。
+- **新增导出 API 先有调用方**：没有弃用期意味着形状错了也能直接改，但新类型仍须在同一阶段内被内核真实调用（不只是测试），以免把未经使用的设计带进 v1.0。
+- **ADPS 候选概念不进稳定包**：标记为“候选概念”或仅来自研讨会的条目（能力认证生命周期、推理资产化、双反馈时钟等）只在 experimental 包或 contrib 中落地。
+- **问题驱动**：每项任务必须写明它修复的、可用测试复现的失败场景与验收标准（见第 5 节）；无法给出复现场景的模式不进入本方案。
+- **严格遵守 [导入层级规范](../architecture/IMPORT_LAYERING.md)**：每项新增类型与接口按 0–7 层归属，保证 `bash scripts/verify_imports.sh` 始终为 `0 findings`。
+
+### 2.2 目标四层正交架构
+
+```mermaid
+flowchart TD
+    L4["演进与评测闭环层 (Layer 6-7，另行立项)<br/>management(G3 渐进承诺/G2 域限额) · evaluation(EvalContract)"]
+    L3["编排与多 Agent 协作层 (Layer 4-6)<br/>execution(Scope+Principal) · multiagent(HandoffPacket/C5隔离/C3评审) · workflow(PlanDAG/WritebackGate)"]
+    L2["受控执行与上下文层 (Layer 4-5)<br/>builder(统一HookSpec/A5工具过滤) · contextpolicy(Anchor保护/预算还原) · tools(双层授权/持久审批)"]
+    L1["契约、状态与确定性底盘 (Layer 0-3)<br/>interfaces(Principal/ToolMetadata/Probe) · core/state(三平面) · core/durable · core/budget · core/session · core/observe · llm"]
+
+    L4 --> L3
+    L3 --> L2
+    L2 --> L1
+```
+
+---
+
+## 3. 核心模块详细设计
+
+### 3.1 一等主体身份与双层授权体系（Layer 0 & Layer 4–6）
+
+#### 3.1.1 `interfaces` 新增主体与授权契约（Layer 0）
+在 `interfaces/authority.go` 新增零外部依赖的基础契约（仅允许依赖标准库与 `constants`）：
+
+```go
+// Principal 表示可信执行主体（由宿主网关/运行时上下文注入，禁止从模型参数解析）。
+type Principal struct {
+	Subject         string   `json:"subject"`
+	TenantID        string   `json:"tenant_id,omitempty"`
+	Roles           []string `json:"roles,omitempty"`
+	Environment     string   `json:"environment,omitempty"` // dev | staging | prod
+	DelegationChain []string `json:"delegation_chain,omitempty"`
+	AgentVersion    string   `json:"agent_version,omitempty"`
+}
+
+// AuthorityScope 描述单次运行或交接后的最小权限包络。
+type AuthorityScope struct {
+	AllowedTools   []string          `json:"allowed_tools,omitempty"`
+	DeniedTools    []string          `json:"denied_tools,omitempty"`
+	ResourceScopes map[string]string `json:"resource_scopes,omitempty"`
+	MaxRiskLevel   string            `json:"max_risk_level,omitempty"`
+	ExpiresAtUnix  int64             `json:"expires_at_unix,omitzero"`
+}
+
+// AuthDecision 表示双层授权裁决结果。
+type AuthDecision string
+
+const (
+	AuthAllow AuthDecision = "allow"
+	AuthDeny  AuthDecision = "deny"
+	AuthAsk   AuthDecision = "ask"
+)
+
+type AuthRequest struct {
+	Principal Principal
+	Scope     AuthorityScope
+	Tool      string
+	Meta      ToolMetadata   // 宿主侧解析后的可信元数据，见下文“元数据可信来源”
+	Args      map[string]any // Layer 1 装配过滤时为 nil；Layer 2 调用校验时非空
+	TaintedBy []string       // 本次运行上下文已引入的不可信来源标签，只增不减
+}
+
+type AuthResult struct {
+	Decision AuthDecision
+	Reason   string
+	PolicyID string
+	PolicyVersion string
+}
+
+// AuthorizationProvider 同时承担 Layer 1（装配/步级过滤）与 Layer 2（调用前资源级复核）。
+type AuthorizationProvider interface {
+	AuthorizeTool(ctx context.Context, req AuthRequest) (AuthResult, error)
+}
+```
+
+- **Layer 1 与 Layer 2 使用同一个 provider 实例**（ADPS A1 原文要求）；Layer 1 收窄后的工具集同时用于本轮调用校验。现状已满足（`builder/loop_hooks.go` 把本轮工具集传给 `validateDurableTurn`，未提供的工具调用被拒或回填错误），T2.2 改为步级过滤后须保持。
+- **元数据可信来源**：`ToolMetadata` 中的 `Danger`、`PermissionScope`、`ReadOnly` 由工具实现自报，只能作为默认值。进入 `AuthRequest.Meta` 前须经宿主侧覆盖表（按工具名登记风险等级与权限范围）合并，覆盖表优先；未登记的远程工具（MCP、A2A）一律按 `DangerHigh` 处理，不信任对端声明。
+- **污点传播（P4/X3）**：
+  - 来源：宿主覆盖表为每个工具登记结果的信任级别，未登记的远程工具、网页抓取与检索类工具默认不可信；工具也可在 `ToolOutput.Labels` 中声明更细的来源标签，但只能追加污点，不能声明自己可信。
+  - 传播：工具结果进入上下文时，Dispatcher 把不可信来源标签追加到 `UnifiedState` 的运行级污点集合（只增不减，运行内不清除），与工具结果写在同一条 durable 记录中，恢复后不丢失。
+  - 裁决：Layer 2 收到非空 `TaintedBy` 时，对非只读工具默认返回 `AuthAsk`（宿主策略可改为 `AuthDeny`），只读工具不受影响。
+  - 同一提交删除 `ToolOutput.Labels` 注释中的“尚未传播”。
+
+#### 3.1.2 `execution.Scope` 强制绑定（Layer 6）
+- 在 `execution/scope.go` 的 `Config` 中增加 `Principal interfaces.Principal`、`Authority interfaces.AuthorityScope` 与 `Authorizer interfaces.AuthorizationProvider`（在 `NewGovernedBuilder` 中设为必填校验项）。
+- `Scope.Bind(ctx)` 将 `Principal` 与 `AuthorityScope` 注入 context 私有键，同步写入 `observe` 事件头与 `tools.Call` 上下文。Go 的 context 无法阻止子 context 用同一键遮盖，因此约束靠规则而非键本身：
+  - 已绑定时再次 `Bind` 只允许收窄（新 `AuthorityScope` 必须是旧的子集，`DelegationChain` 只能追加），否则返回错误；
+  - `tools.Dispatcher` 在调用入口复核当前权限是否为根绑定的子集，不符即拒绝。
+
+---
+
+### 3.2 声明式 `ToolMetadata` 与统一 `HookSpec` 流水线
+
+#### 3.2.1 用 `ToolMetadata` 收敛声明类隐式能力接口（Layer 0 & Layer 4）
+在 `interfaces/tool.go` 定义显式元数据结构体，通过单个可选接口 `DescribedTool`（`Descriptor() ToolMetadata`）收敛**声明类**能力接口；行为类接口（`ValidatableTool`、`ReconcilableTool`、`DurableCallPolicyProvider`、`DurablePolicyProvider`）保持为接口，不做收敛：
+
+```go
+type DangerLevel string
+
+const (
+	DangerLow      DangerLevel = "low"
+	DangerMedium   DangerLevel = "medium"
+	DangerHigh     DangerLevel = "high"
+	DangerCritical DangerLevel = "critical"
+)
+
+type ToolMetadata struct {
+	Version            string            `json:"version,omitempty"`        // 描述版本：供观测与认证，不参与重放
+	IntentVersion      string            `json:"intent_version,omitempty"` // 持久意图版本：并入日志 intent，变更即拒绝旧记录
+	ReadOnly           bool              `json:"read_only,omitzero"`
+	Idempotent         bool              `json:"idempotent,omitzero"`
+	ConcurrentSafe     bool              `json:"concurrent_safe,omitzero"`
+	RequiresFreshState bool              `json:"requires_fresh_state,omitzero"` // 写前强制状态新鲜度检查
+	EmitsEvents        bool              `json:"emits_events,omitzero"`
+	DurableCalls       bool              `json:"durable_calls,omitzero"`
+	ReturnArgErrors    bool              `json:"return_arg_errors,omitzero"`
+	Interruptible      bool              `json:"interruptible,omitzero"`
+	Danger             DangerLevel       `json:"danger_level,omitempty"`
+	PermissionScope    string            `json:"permission_scope,omitempty"`
+	RollbackStrategy   string            `json:"rollback_strategy,omitempty"`
+	Timeout            time.Duration     `json:"timeout,omitzero"`
+}
+```
+
+- **两种版本严格分开**：`Version` 只描述工具（observe 指纹、G3 授权记录引用），改动它不影响已记录调用的重放；`IntentVersion` 并入 durable intent，只在“旧记录按新语义重放会出错”时才改。二者混用会导致一次描述性升级就让所有待恢复调用报 `Intent changed`。（已在 Phase 1 代码中拆分，回归测试 `tools/interruptible_test.go` 的 `TestMetadataVersionDoesNotAffectDurableIntent`。）
+- **清理策略**：直接删除 `ConcurrentCallTool`、`ObservedCallTool`、`DurableCallTool`、`ArgumentErrorTool`、`InterruptibleTool`（版本部分）、`DispatchTimeoutProvider`、`DurableIntentVersioner` 七个声明类接口，以及 Phase 1 中为折叠它们而写的 `interfaces.DescribeTool` 兼容逻辑；工具只通过 `Descriptor()` 声明能力，未实现 `DescribedTool` 的工具取零值元数据。`tools.Dispatcher`、`tools.NewRunnableTool`、`tools/middleware.Wrap` 只读取 `Descriptor()`，不再做任何类型断言回退。
+
+#### 3.2.2 消灭 `middleware/` 双轨，统一为 `HookSpec` 流水线（Layer 2 & Layer 5）
+1. **彻底删除顶层 `middleware/` 包**：移除与 `builder` 断联的 `LLMToolSelectorMiddleware`、`DynamicPromptMiddleware` 等状态式遗留实现；同步从 `scripts/apicheck/main.go` 移除该目录分层与示例引用。
+2. **废除 `core/middleware/advanced.go` 的静态 `ToolSelectorMiddleware`**：不再通过 `request.Metadata["selected_tools"]` 在整轮前锁死工具集。
+3. **升级 `builder/loop_hooks.go` 为显式 `HookSpec`（G4）**：
+   - 定义 `HookSpec` 元信息：`Name`、`Stage`（`PreTurn | PreStep | ToolSelect | PreModel | ModelError | PreTool | PostTool | TurnStopping | PostTurn`）、`Priority`、`Reads []string`、`Writes []string`、`FailurePolicy`（`FailClosed | FailOpen | Escalate`）、`Mode`、`Owner`、`Version`。
+   - **灰度档位 `Mode`（A4）**：`monitor`（只把裁决写入 `observe`，不拦截）→ `soft`（拒绝降级为审批）→ `enforce`（直接拒绝）。新规则先以 `monitor` 上线，核对误拦率后再升档；档位是 `HookSpec` 的数据字段，不为每个 Hook 单独写开关。
+   - **阶段语义**：`PostTool` 发生在动作之后，只能校验、改写返回给模型的结果、写审计或触发补偿，不能阻止动作；需要阻止的规则必须挂在 `PreTool`。`BuildHookGraph()` 对挂在 `PostTool` 却声明 `FailClosed` 的 Hook 报错。
+   - 新增 **`ToolFilterHook`（A5 最小工具集）**：允许在每步（`round`）准备模型请求前，基于当前 `PlanStep`、风险、环境动态收窄模型可见工具列表，**但只能从“已通过 `AuthorizationProvider` Layer 1 准入过滤”的集合中取子集**，并将过滤与拒绝原因记录到 `observe`。
+   - 提供 `BuildHookGraph()` 静态检查能力，检测同阶段 `Writes` 冲突并导出可读控制顺序，供单测回归验证。
+
+---
+
+### 3.3 三平面状态模型与上下文安全治理
+
+#### 3.3.1 `core/state` 引入三平面结构（Layer 1）
+在 `core/state/planes.go` 新增结构化三平面状态 `UnifiedState`，取代 `AgentState` / `TypedState`；后两者在调用方（目前 13 个非测试文件）迁移完成的同一提交内删除，不保留过渡类型。三平面按 ADPS 原文对齐：读取方各不相同（推理读叙事投影、工具管线读机械参数、调度器读任务图），任何模块不得从另一平面推断自己的核心状态。
+
+1. **叙事平面 `SessionNarrative` = 锚 + 账 + 集**：
+   - **锚 `GoalAnchor`**：字段 `GoalID`、`Objective`、`NonGoals []string`、`HardConstraints []string`、`AcceptanceCriteria []string`、`CreatedAt`。创建后不可变（除非宿主显式发起目标变更记录新版本）；始终以最高优先级注入 Prompt 稳定前缀或独立锚点槽位，**绝不参与 `Compaction` 摘要压缩**。
+   - **账 Ledger**：直接复用 `core/session` 追加写事件日志，关键步骤完成后追加结构化里程碑事件，不另建存储。
+   - **集 Collection**：由 `builder/contextpolicy` 按当前步骤从 Ledger 投影生成的临时读取视图，不持久化。
+   - 现有 `UnifiedState.Narrative map[string]any` 是无类型占位，应替换为只含 `GoalAnchor` 与 Ledger 游标的类型化结构（T1.5）。
+2. **`MechanicalState`（机械状态平面 + Provenance）**：
+   - 结构：`Cells map[string]StateCell`，其中：
+     ```go
+     type Provenance struct {
+         ProducerTool string    `json:"producer_tool"`
+         CallID       string    `json:"call_id"`
+         ReceiptRef   string    `json:"receipt_ref,omitempty"`
+         CapturedAt   time.Time `json:"captured_at"`
+         ValidUntil   time.Time `json:"valid_until,omitzero"`
+         Version      int64     `json:"version,omitzero"`
+     }
+     type StateCell struct {
+         Scope      string     `json:"scope"` // 租户/会话/子 Agent 作用域，与 Key 共同构成坐标
+         Key        string     `json:"key"`
+         Value      any        `json:"value"`
+         Provenance Provenance `json:"provenance"`
+         Immutable  bool       `json:"immutable,omitzero"`
+     }
+     ```
+   - 坐标：Cell 以 `(Scope, Key)` 唯一定位，现有实现缺 `Scope`，须补上（T1.5）；同一 Key 在不同租户或子 Agent 之间不得串用。
+   - 机制：工具通过 `ToolBindingSpec` 声明输入坐标（字段名 → `(Scope, Key)`、预期生产工具）与输出坐标（回执路径 → `(Scope, Key)`、有效期、覆盖规则）。
+     - 被绑定的输入字段**从模型可见 schema 中移除**，由 Dispatcher 在校验参数前注入；坐标找不到、来源不符或已过期时调用立即失败，不回退到模型生成。
+     - 回执由 Dispatcher 按输出坐标解析成 Cell，工具实现不直接写 `MechanicalState`。
+     - `RequiresFreshState == true` 的写操作执行前，校验关联 Cell 未过期且版本与来源匹配。
+   - **持久化**：Cell 写入与产生它的工具结果放在同一条 durable 日志记录中，重放时从日志重建，不依赖 `WithSessionState` 在 `turn/end` 的整包序列化；否则崩溃恢复后 Provenance 丢失。
+3. **`PlanWorkspace`（Workspace：任务 DAG 与进度台账 M3）**：
+   - 保存 `Steps []PlanStep`（含 `ID`、`Title`、`DependsOn`、`AllowedTools`、`ExpectedOutputs`、`Verification`、`RollbackHint`、`Status`、`ArtifactRefs`、`Attempt`）。
+   - **台账不变量（M3）**：有依赖关系的两个步骤不能同时 `running`；`completed` 步骤不能被 Replan 改回 `pending` 或被替换。
+   - **新增状态 `needs_review`**：步骤的 `Verification` 失败时进入该状态，不自动重试，Replan 也不能把它重置为 `pending`；离开该状态必须附复核记录（复核者、结论、证据引用）。依赖它的下游步骤保持 `blocked`。
+
+#### 3.3.2 修复 `builder/contextpolicy` 上下文溢出的设计缺陷（Layer 5）
+- **修复 `Offload.Reduce(ctx, messages, true)`**：
+  - 现状：final 轮已不再提供 `read_context_result`，引用在该轮不可读，所以 `offload.go:195` 才全量还原；问题在于还原量不受预算约束。
+  - 修复：增加 `MaxFinalRestoreTokens`（默认取模型上下文剩余预算）；`final == true` 时按最近优先还原预算内条目，**超出预算的条目替换为内联的首尾截断原文**（标注省略的字符数），而不是保留引用——final 轮里引用和偏移指引都无法被读取，留下等于丢信息。
+  - 截断结果只由对话内容与配置决定，保持 `Reduce` 现有的“同输入字节级一致”约束，以免破坏重放。
+- **升级 `Compaction`**：
+  - 保护 `GoalAnchor` 永不进入压缩 `span`；
+  - `omitted()` 降级逻辑必须保留结构化错误签名（错误码、关键路径、行号、数值与被否决调用参数键），不再只保留工具名称与次数。
+
+---
+
+### 3.4 持久化审批（G1）、Plan 执行与结构写回门禁
+
+#### 3.4.1 `tools.Pipeline` 审批与授权持久化（Layer 2 & Layer 4）
+- **消除纯内存审批断点**：重构 `tools/pipeline.go`，支持配置 `GrantStore`（默认由 `durable.Store` 驱动，内存模式仅作无持久化测试用）。
+- **`DurableIntent + ApprovalRecord` 绑定**：
+  - `PreAsk` 在持久模式下不再仅阻塞进程内 goroutine；当 `Approver` 需要异步人工输入时，走 `durable.AwaitInput` 语义生成带 `IntentHash`（工具名 + 工具版本 + 规范化参数 + 资源范围 + 业务前置条件 `PreconditionVersion`）、`ExpiresAt` 与 `MaxUses: 1` 的审批请求。
+  - `SessionGrant` 序列化落盘到 `durable.Store`（按 `SessionID + Principal.Subject + GrantDigest` 索引），进程重启后可恢复与统一吊销；恢复执行时复验 `ExpiresAt` 与关联 `MechanicalState` 版本，过期或状态变化则退回重审。
+- **幂等与重放语义**：
+  - 写入顺序固定为“审批记录 → 工具 intent → 工具结果”，审批记录与 intent 以 `IntentHash` 关联；
+  - `MaxUses: 1` 的消费与 intent 首次写入在同一次存储提交中完成（条件写，按 `ApprovalID` 判重），崩溃后重试只读不再消费；
+  - 重放一个已有 intent 记录的调用时不重新要求审批，也不再次消费；intent 未写入而审批已消费的半途状态，按审批记录恢复，不重复询问人工。
+
+#### 3.4.2 探索—执行切换与 `StructuralWritebackGate`（`workflow` / `builder`）
+- **探索到执行（A2）**：在 `builder` 中增加可选 `PlanStep` 驱动循环模式——先由探索阶段生成类型化 `PlanWorkspace`，随后仅调度前置依赖均 `completed` 的 `ready` 节点；步骤失败或证据不足时允许在预算内触发局部 Replan（已 `completed` 步骤不可被回退覆盖）。
+- **结构写回门禁（`StructuralWritebackGate`）**：在 `tools.Dispatcher` 对非只读工具（`!Meta.ReadOnly`）或 `workflow` 状态提交前，提供标准门禁接口，按 ADPS `structural-writeback-gate.md` 的七项检查泛化为：
+  1. 写入作用域存在、唯一且允许写入（与 `AuthorityScope.ResourceScopes` 对照）；
+  2. 写入对象的类型与结构合法（按工具声明的输出 schema）；
+  3. 引用闭包：写入内容引用的 ID 都能在 `MechanicalState` 或本次写入中找到；
+  4. 用户在 `GoalAnchor` 中明确列举的对象全部进入写入计划，缺项即阻断；
+  5. 写入内容是已验收结果的子集，不夹带未经 `Verification` 的内容；
+  6. 存在真实增量，空变更短路返回 `NOOP`，不触发下游；
+  7. 只经唯一写回通道（Dispatcher）提交，并生成回执与撤销句柄（`ReceiptRef`、`UndoRef`），回执按 3.3.1 写成 Cell。
+  - 幂等键完备性作为第 7 项的前提检查。裁决枚举为 `APPLIED | APPLIED_WITH_WARNINGS | BLOCKED | NOOP`。
+- **断点兼容迁移**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 增加 `MigrationPolicy`，区分“兼容微调（如 Prompt 措辞优化、非结构性阈值放宽）”与“破坏性拓扑/Schema 变更”，允许宿主注册迁移器升级待恢复检查点，而不是统一粗暴报 `Intent changed`。
+
+#### 3.4.3 并行分支结果与部分失败披露（`workflow` / `multiagent`，R3 / C1 / C2）
+`workflow` 与 `multiagent` 共用一套分支结果语义，`multiagent` 直接复用 `workflow` 的类型，不另写一份：
+- **分支结果**：`BranchResult[T]{Index int; Value T; Err error; Failure *FailureArtifact}`，`FailureArtifact{Branch, Code, Message, Attempt}` 可序列化，用于交接、审计与向调用方披露。
+- **`Merge` 接收全部分支结果**：签名改为 `Merge(ctx, base T, results []BranchResult[T]) (T, error)`，同一提交删除旧签名；`workflow` 是稳定包，PR 走 `breaking-change` 标签。
+- **完成策略写成数据**：`Completion{Mode: All | Any | Quorum; N int; OnBranchError: FailFast | Isolate}`。`FailFast` 保持现语义（首错取消其余）；`Isolate` 让其余分支跑完，由 `Mode` 判定整体成败。被取消分支的 `Err` 填取消原因，不留空。
+- **部分失败必须披露**：整体成功但有失败分支时，返回值与 `observe` 事件都带失败分支列表；`multiagent` Supervisor 的成员结果改为结构化 `Outcome`（值 + `FailureArtifact`），不再只回传文本。
+- **durable 恢复不重跑已完成分支**：每个分支结果单独写 durable 记录，恢复时只派发未完成分支。
+
+#### 3.4.4 循环停滞检测与耗尽交接（`builder`，R4 / F1 / C4）
+- **停止信号**：`HookSpec` 提供停止信号，Hook 发出后本轮不再调用模型，以 `LoopExhaustedError` 结束。“同签名第 K 次拒绝”“连续 N 轮无进展”等判定规则属策略，不内置，由 harness `loop-detect` 组件基于此信号实现（见[定位文档](GOAGENT_POSITIONING.md) 4.2）。
+- **耗尽返回类型化错误**：`exhausted()` 改为返回 `*LoopExhaustedError{Code, Rounds, Attempts []ToolAttempt}`（`ToolAttempt` 含工具名、参数摘要、错误码、轮次），调用方用 `errors.As` 取证据。`builder` 不导入 `multiagent`；证据字段与 `HandoffPacket` 的 `RejectedPaths`、`OpenQuestions` 对齐，由 `multiagent` 层转成交接包，交给人工或上级 Agent。
+
+---
+
+### 3.5 结构化多 Agent 协作与隔离（`multiagent` & `a2a`）
+
+彻底改造实验包 `multiagent`（Layer 6）：
+
+1. **删除 `multiagent/text.go` 与纯字符串 `SupervisorTools`**：
+   - 废除 `TextStep`、`TextNext`（首行字符串路由）及 `{"task": string}` 扁平文本工具封装。
+2. **引入强类型交接合同 `HandoffPacket`（C4）**：
+   ```go
+   type ArtifactRef struct {
+       ID, URI, Digest, MediaType string
+   }
+   type Decision struct {
+       What     string        `json:"what"`
+       Why      string        `json:"why"`
+       Evidence []ArtifactRef `json:"evidence,omitempty"`
+   }
+   type HandoffPacket struct {
+       HandoffID        string                    `json:"handoff_id"`
+       Goal             string                    `json:"goal"`
+       FromRole         string                    `json:"from_role"`
+       ToRole           string                    `json:"to_role"`
+       Artifacts        []ArtifactRef             `json:"artifacts,omitempty"`
+       Decisions        []Decision                `json:"decisions,omitempty"`
+       RejectedPaths    []string                  `json:"rejected_paths,omitempty"`
+       OpenQuestions    []string                  `json:"open_questions,omitempty"`
+       DelegatedScope   interfaces.AuthorityScope `json:"delegated_scope"`
+       AcceptanceChecks []string                  `json:"acceptance_checks,omitempty"`
+       NextRequired     []string                  `json:"next_required,omitempty"` // 接收方必须先完成的动作
+       Visited          []string                  `json:"visited,omitempty"`       // 已经手的角色，按顺序
+       MaxHops          int                       `json:"max_hops"`
+   }
+   ```
+   - **交接路由约束**：每个角色声明 `CanHandoffTo []string` 白名单，目标不在白名单内即拒绝；`ToRole` 已在 `Visited` 中（A→B→A 回环）或 `len(Visited) >= MaxHops` 时不再转交，以独立状态 `escalated` 交给人工，与普通失败分开统计。
+3. **子代理深度隔离（C5）**：
+   - 子 Agent 仅接收经 `HandoffPacket` 投影的最小任务输入，严格不继承父历史；
+   - 运行权限按 `ParentScope ∩ MemberRoleScope ∩ HandoffPacket.DelegatedScope` 自动取交集收缩，`DelegationChain` 追加子角色；
+   - 支持注入独立的工作区/环境隔离（`harness/env` 隔离视图），任务结束或失败时回收临时 `SessionGrant` 与句柄。
+4. **独立对抗评审原语（C3）**：
+   - 提供 `AdversarialReview` 编排器，强制要求 `Critic` 与 `Generator` 拥有独立上下文投影、独立规则/数据源校验或不同模型客户端，输出结构化问题清单与阻断判定。
+   - **独立性声明**：构造时必须声明独立性来源（不同模型客户端，或不同数据源/规则集）；两者共用同一模型客户端且未声明独立数据源时构造失败。
+   - **红旗规则**：Critic 对非平凡产出返回零问题时，结果标记 `suspicious` 而非直接通过；每轮问题数写入 `observe`（`issues_per_turn`），用于发现走过场的评审。
+5. **保留拓扑降阶语义**：`multiagent` 构建 `workflow.Graph` 时在节点元信息中保留 `DesignPattern`、`Role`、`Owner`、`Acceptance` 引用。
+
+---
+
+### 3.6 记忆分层重构与程序性记忆闭环（`memory` / `skills` / `retrieval`）
+
+> **范围说明**：本节内容（M1/M2/M4/M5/F2/F3）全部落在 experimental 包，且依赖 Phase 2/3 的主体身份与三平面先稳定，拆出另行立项（原 Phase 4），此处保留为方向性设计，不在本方案验收范围内。
+
+对照 ADPS 记忆模块总纲与 `M1`、`M2`、`M4`、`M5`、`F2`、`F3` 模式规范，重构现有 `memory/` 与 `skills/` 的边界与数据流，保留 `memory/` 已成熟的增量提交、物理擦除与时序图谱底座，补齐准入治理、失败日记与可认证的程序性记忆资产库：
+
+#### 3.6.1 M1 正交分层、高风险硬保留与边界召回
+1. **四个正交维度拆分**：在 `memory.Record` 中明确区分以下正交属性（不再混成单一标签）：
+   - **作用域（Scope）**：`tenant / project / team / user / session / turn`，由可信身份绑定，内容进入热缓存或衍生索引时作用域不得扩大。
+   - **功能类型（Kind）**：`working | episodic | semantic | procedural | meta`，其中 `meta` 用于系统运行与淘汰记录。
+   - **访问成本层（Tier）**：`hot`（核心/工作集）、`warm`（当前活跃检索）、`cold`（归档/审计），通过分层预算装配 Working Set，防止低优先级历史挤占 `GoalAnchor` 与关键错误。
+   - **信任状态（Trust）**：`candidate | accepted | rejected | retired`；晋级 `accepted` 必须附 `Evidence`（复现记录或人工审核引用）；新增 `ReviewedBy`、`RiskClass`（`normal | high_risk_rule`）与 `ReasonLog`。
+   - **复验标记（`NeedsRevalidation`，M5）**：依赖版本漂移引起，是独立字段，与信任状态正交——已 `accepted` 的条目可以同时待复验，复验通过后清除标记，不经过 `candidate`。
+2. **禁止“命中频次 = 正确率”与硬保留策略**：
+   - `builder/long_term_memory.go` 异步抽取产物与 `memory/worker.go` `planLesson` 写入的教训**默认只进入 `candidate` 候选区**；在线生产召回默认仅检索 `accepted` 记忆（仅沙箱/影子路径可显式开启 `IncludeCandidates`）。
+   - `memory.Prune` 淘汰策略中，标记为 `RiskClass == high_risk_rule`（如安全规范、合规限制、撤销名单）的条目受**硬保留保护**，不因长期未命中而被容量淘汰；所有 `Forget` / `Prune` 动作追加写入可审计的 `EvictionReasonLog`（含原因、操作者、时间）。
+3. **高价值边界按需召回与 L1/L2/L3 引用分页**：
+   - 将长期记忆召回收敛至高价值推理边界（会话首轮、规划开始前、关键状态切换/阶段边界），并在每层设置独立 Token 预算；L3（提炼结论/经验）只向上下文返回轻量摘要并保留指向 L2（会话日志/原始事实 ID）的溯源引用，严禁用记忆或 RAG 摘要替代 `MechanicalState` 权威真值。
+
+#### 3.6.2 M2 知识编译与完整证据链
+- **写入侧（知识编译）**：构建 `KnowledgeCompiler` 契约，保留 `SourceHash`、`ParserVersion`、`ChunkStrategy`、`ValidFrom / ValidTo`、`SupersededBy` 与原文偏移指针；材料更新时只重编译受影响单元并建立覆盖链，而非全量覆盖丢失历史版本。
+- **检索侧（`builder/retrieval.go`）**：`RetrievalSource` 补齐 `Version`、`ValidFrom/ValidTo`、`Scope/ACL` 与保留的冲突提示（不把冲突证据压扁成单一结论），并生成 `RetrievalTrace`（记录 `selected`、`reranked_out`、`denied_by_scope`、`expired` 原因）。
+
+#### 3.6.3 M4 失败日记与 F3 经验回放
+1. **M4 三段式失败沉淀（禁止自评直接入库）**：
+   - **`FailureEvent`（不可变事实）**：记录失败轮次、工具调用、错误码/签名、`Principal` 与环境版本快照。
+   - **`CandidateDiagnosis`（待验证根因）**：由中止轮次诊断或离线分析生成，**仅作为候选**，不能直接用于指导未来生产决策。
+   - **`VerifiedLesson`（已验证预防规则）**：必须经过“同类故障复现验证”或“人工审核确认”后方晋级，附带触发签名（如特定工具 + 参数模式 + 环境）与有效期限，在匹配场景主动注入预防警示。
+2. **F3 经验回放通道**：基于 `core/session` 导出的轨迹构建离线合并与关联管道——对局部修复补丁去重合并、等待延迟业务结果回填（`OutcomeKey`）、经回归集回放验证有效后再发布至在线检索层。
+
+#### 3.6.4 M5 程序性记忆 × F2 技能包 × 推理资产化闭环
+打通目前割裂的 `memory.KindSkill` 与 `skills/` 包，将“程序记忆”从纯文本提升为**可触发、可验证、可认证、可淘汰的工程资产**：
+
+```go
+type ProceduralMode string
+const (
+    ProceduralInstruction ProceduralMode = "instruction" // SKILL.md 指令型：允许 Agent 处理例外
+    ProceduralExecutable  ProceduralMode = "executable"  // 编译固化为代码/Workflow：确定性执行
+)
+
+type ProceduralSource string
+const (
+    SourceHuman          ProceduralSource = "human"          // 人工编写并经 Git/Review
+    SourceAgentDistilled ProceduralSource = "agent_distilled" // Agent 从轨迹自动蒸馏（低初始信任）
+    SourceRefined        ProceduralSource = "refined"
+)
+
+type ProceduralAsset struct {
+    ID                 string            `json:"id"`
+    Name               string            `json:"name"`
+    Description        string            `json:"description"`
+    Mode               ProceduralMode    `json:"mode"`
+    Source             ProceduralSource  `json:"source"`
+    Triggers           []string          `json:"triggers"`
+    Preconditions      []string          `json:"preconditions"`
+    Steps              []string          `json:"steps,omitempty"`       // instruction 模式
+    WorkflowRef        string            `json:"workflow_ref,omitempty"` // executable 模式
+    AcceptanceChecks   []string          `json:"acceptance_checks"`
+    PermissionScope    interfaces.AuthorityScope `json:"permission_scope"`
+    RollbackStrategy   string            `json:"rollback_strategy,omitempty"`
+    DependencyVersions map[string]string `json:"dependency_versions"` // tool_name/schema/policy -> version
+    Status             string            `json:"status"`              // candidate | active | needs_revalidation | retired
+    UseCount           int64             `json:"use_count"`
+    SuccessCount       int64             `json:"success_count"`
+}
+```
+
+- **两级固化与推理资产化**：对高频、规则清晰且可枚举的低频判断（如固定数据发布、标准运维），在设计期经“知识 + 样例 + 模型 + 人工审阅”固化为 `executable` 资产，运行时只负责输入签名匹配、权限/参数校验与确定性执行，消除模型每次重选参数的风险；对需要保留例外判断的场景，使用人机同读的 `SKILL.md` + YAML frontmatter（`instruction` 模式），继续沿用 `skills/` 的三阶段渐进加载（`discover → activate → read reference`）。
+- **自蒸馏隔离与依赖漂移自动失效**：
+  - 从成功轨迹自动蒸馏出的程序资产（`SourceAgentDistilled`）**绝不直接投产**：必须先入 `candidate` 队列，在 Replay / Shadow 双轨对比中证明优于或等价于探索基线且经人工确认后才升为 `active`；
+  - 资产绑定 `DependencyVersions`（所依赖的工具 Schema 版本、业务策略版本、宿主机接口版本）：任一依赖版本发生变更时，关联资产**自动退回 `needs_revalidation`**，禁止在依赖变化后继续静默调用；
+  - 持续统计 `UseCount`、`SuccessCount` 与人工纠错率，低质量或长期过期资产转入 `retired` 退出活动集（保留撤销原因与回退版本）。
+
+---
+
+### 3.7 观测全链路与评测/授权闭环（`observe` / `evaluation` / `management`）
+
+> 本节第 1 点（X1）与第 3 点中的 G2 聚合池属本方案范围；第 2 点与第 3 点其余内容随 3.6 一并拆出另行立项，此处仅保留设计约束。
+
+1. **`core/observe` 全因果链（X1）**：
+   - `observe.Event` 新增 `Versions`（`PromptVersion`、`ModelVersion`、`PolicyVersion`、`ToolSchemaVersion`）、`IntentID`、`ApprovalID`、`OutcomeKey` 与 `StateDeltaDigest`（延续敏感原文脱敏与 best-effort 非阻断原则，不将 X2 评分结论混入 X1 观测事实）。
+   - 重试因果已有字段支撑（`TraceID/SpanID/ParentSpanID`、`Replayed`），缺的是验收：同一调用 durable 重试时 `IntentID` 相同、`SpanID` 不同、`Replayed` 正确，补表驱动测试锁定。
+2. **`evaluation` 业务评测与外部验收探针（X2）**（归属已调整：运行器与发布门归 harness `eval`，内核只保留 `ExternalAcceptanceProbe` 接口与调用点，见[定位文档](GOAGENT_POSITIONING.md) 4.1；以下作为设计约束随之迁移）：
+   - 在 `interfaces` 定义 `ExternalAcceptanceProbe`，支持对写后业务状态（如 DB 回读、HTTP 真实接口响应、文件 Diff 实质增量）进行消费端验收，挂载至 `Builder` 终态与 `Workflow` 提交门后；同时确保评测器与发布门置于受保护隔离边界，Agent 运行时不可改写评测规则或读取生产密钥。
+   - 在 `evaluation/` 新增 `EvalContract` 运行器，支持 `Trials` 多次运行分布（统计 P0 极端失败而非仅平均值）、`ForbiddenOutcomes` 断言、技能组合共存冲突评测（防误触发/漏触发/能力退化）及 `DualFeedbackClock`（支持延迟业务结果通过 `OutcomeKey` 回链更新历史 Trace 的业务结论）。
+3. **`management` 渐进承诺与域级爆炸半径（G3 + G2）**：
+   - **G3 渐进承诺**：授权记录以 `authority_key = (agent_version, capability, scenario, resource_scope, environment)` 为键，不给整个 Agent 打“可信/不可信”标签；档位为 `shadow | recommend | bounded_execute | expanded_execute | frozen | retired`，晋级需对应证据（对照结果、采纳率、外部验收），事故、依赖版本变化或版本切换时自动后退。
+   - **能力认证生命周期**（ADPS 候选概念，放 experimental）：对管线、Skill、工具封装、子流程按 `draft → candidate → active` 管理自动运行权，绑定版本、样例与证据，关联的 Model、Prompt、ToolSchema 或 Policy 版本变化时退回待认证；它是 G3 中“capability”维度的准入来源之一，不替代 G3。
+   - **G2 分两层**：单次运行层已具备（`core/budget` 的 `MaxModelRequests`/`MaxToolCalls`/`MaxAgentCalls`/`Deadline` 与 `RunnableTool.MaxDepth`），不重做。缺的是跨运行聚合层：`budget.Config` 增加 `Parent`（按主体/租户共享的池），运行预留时两层同时预留、结算时同时扣减、任一层不足即拒绝；durable 重放按 intent 判重，不重复扣减；全局 Kill Switch 是 `Parent` 池的冻结开关。日风险配额等更细的域级策略随 G3 另行立项。
+
+---
+
+## 4. 仓库分层与清理影响检查
+
+1. **分层合规性核验（对照 `IMPORT_LAYERING.md`）**：
+   - `Principal`、`AuthorityScope`、`ToolMetadata`、`AuthorizationProvider`、`ExternalAcceptanceProbe` 放入 **Layer 0 `interfaces`**（仅依赖标准库与 `constants`），不会破坏任何下游导入约束。
+   - `GoalAnchor`、`MechanicalState`、`PlanWorkspace` 放入 **Layer 1 `core/state`**，可被 `core/*`、`tools`、`workflow`、`builder` 直接导入，不造成反向依赖。这些类型目前只有测试在用，发版前须由 T2.3/T2.5/T3.1 的调用方驱动定型；若届时仍无调用方，移到 experimental 包。
+   - 能力认证、`ProceduralAsset` 等候选概念只进入 experimental 包（`memory`、`skills`），不进入稳定包；G3 档位记录与 `EvalContract` 运行器不进内核，归 harness（见定位文档第 4 节）。
+   - `HookSpec` 留在 `core` / `builder` 层，删除 `middleware/` 后消除了 Layer 5 孤立包。
+   - `HandoffPacket` 与 C5/C3 编排留在 **Layer 6 `multiagent`**。
+   - `BranchResult`、`FailureArtifact`、`Completion` 放 `workflow`，`multiagent` 复用；`LoopExhaustedError` 放 `builder`；运行级污点集合放 `core/state` 的 `UnifiedState`；`budget.Config.Parent` 留在 `core/budget`。
+2. **明确删除或退役清单**：
+   - 删除顶层 `middleware/` 包全部源码与单测，同步改写 `examples/advanced/observability`、`examples/advanced/tool-selector`（对应文档更新至 `CHANGELOG.md` 破坏性变更）。
+   - 删除 `multiagent/text.go` 及对应测试。
+   - 删除 `core/middleware/advanced.go` 中的 `ToolSelectorMiddleware`、`builder/tool_events.go:147` 对 `Metadata["selected_tools"]` 的读取，改写 `examples/integration/langchain-phase2` 使用 `ToolFilterHook`。
+   - 删除七个声明类工具接口与 `interfaces.DescribeTool` 的折叠逻辑（见 3.2.1）。
+   - 删除 `core/state` 的 `AgentState` / `TypedState`（见 3.3.1）。
+   - 同步更新 `scripts/apicheck/main.go`（移除 `middleware` 分层与禁止规则、补充退役符号防回流）、`scripts/stable-packages.txt` 与 `scripts/api-exposure.txt`。
+
+---
+
+## 5. 分阶段实施任务分解（Task List）
+
+每项任务写明**失败场景**（现状下可用测试复现的错误）与**验收**（合入前必须通过的检查）。所有任务通用验收：`go build ./...`（含 `examples/`、`contrib/`）、`go vet`、受影响包测试（按 `taskset -c 2,3,6-27` 运行）、`bash scripts/verify_imports.sh`、`ALLOW_BREAKING=1 bash scripts/check_api_compat.sh` 的报告附进 PR、`CHANGELOG.md` 写迁移步骤；`grep` 确认被替换的旧标识符在仓库中零引用。
+
+### Phase 1：基础契约与三平面状态基座（T1.6 已提交至分支 `refactor/tool-metadata`（`edbb609f`）；T1.1–T1.5 随 T2.3 提交（`b9a4b91c`））
+
+- [x] **T1.1**：在 `interfaces/` 定义 `Principal`、`AuthorityScope`、`AuthorizationProvider` 与 `ExternalAcceptanceProbe`，补全英文 godoc 与单测。
+- [x] **T1.2**：在 `interfaces/` 与 `tools/` 定义 `ToolMetadata`、`DescribedTool` 与 `DescribeTool`，`BaseTool`、`FunctionTool`、`RunnableTool`、`tools/middleware.Wrap` 透传 `Descriptor()`；`Version` 与 `IntentVersion` 已拆分。
+  - 折叠旧声明类接口的兼容代码已由 T1.6 删除。
+- [x] **T1.3**：在 `core/state/` 实现 `UnifiedState`（`GoalAnchor`、`MechanicalState`、`PlanWorkspace`）及 JSON 编解码与不变量单测。
+- [x] **T1.4**：扩展 `core/observe/event.go` 支持版本指纹、`IntentID`/`ApprovalID`/`OutcomeKey` 与 `StateDeltaDigest` 脱敏采集。
+- [x] **T1.5**：按 3.3.1 修订 `core/state/planes.go`：`StateCell` 增加 `Scope`，`Narrative map[string]any` 换成只含 `GoalAnchor` 与 Ledger 游标的类型化结构。
+  - 失败场景：两个子 Agent 写同名 Key 时互相覆盖；`Narrative` 可塞任意值，叙事平面边界无从校验。
+  - 验收：同 Key 不同 Scope 的 Cell 并存且各自可读的表驱动测试；JSON 往返测试。
+  - 同时补 3.3.1 的 `needs_review` 状态、台账不变量与运行级污点集合字段：验证失败进入 `needs_review` 后 Replan 重置被拒、无复核记录不能离开的测试；`completed` 改回 `pending` 被拒的测试。
+  - 结果：已实现并写入 CHANGELOG，随 T2.3 一并提交。`MechanicalState` 以 `CellRef{Scope, Key}` 为键；同版本重写允许（重放幂等），版本回退与覆盖不可变 Cell 被拒。
+- [x] **T1.6**：删除七个声明类工具接口与 `DescribeTool` 折叠逻辑，仓库内所有工具（含 `tools/` 内置工具、`mcp/remote`、`examples/`、`contrib/`）改为实现 `Descriptor()`。
+  - 失败场景：包装器只转发 `Descriptor()` 而工具只实现旧接口时，能力声明在包装后静默丢失（当前靠折叠逻辑兜底，删掉兜底前必须先改完所有实现）。
+  - 验收：七个接口名在仓库中零引用；每个内置工具经 `tools/middleware.Wrap` 包装前后 `Descriptor()` 相等的表驱动测试；durable、中断、并发相关既有测试全部通过。
+  - 结果：代码与文档零引用（仅 CHANGELOG 迁移表保留旧名）；`DescribeTool` 只读 `Descriptor()`；`FunctionToolBuilder.WithInterruptible` 改为 `WithMetadata`；`RunnableTool` 不再误报 `DurableCalls`；`TestWrappedToolForwardsDescriptor` 覆盖包装前后相等；`go test ./...` 全过。
+- [x] **T1.7**：X1 重试因果验收测试（3.7 第 1 点）。
+  - 失败场景：durable 重试时若 `IntentID` 被重新生成，审计会把一次调用当成两次，且无法从事件判断哪次是重放。
+  - 验收：同一调用重试后 `IntentID` 相同、`SpanID` 不同、`Replayed` 为真的表驱动测试；首次执行 `Replayed` 为假。
+  - 结果：`observe.SetIntentID` 在审批改写参数后由 Dispatcher 写入，值与 durable `InputHash` 相同。`TestDispatcherRetryCausality` 区分两种情形：失败后重试是真实重新执行，两次 `Replayed` 都为假、工具执行两次；完成后回放第二次 `Replayed` 为真、工具只执行一次。两种情形 `IntentID` 都相同，`SpanID` 都不同。原验收里写的“重试后 `Replayed` 为真”只对回放成立。只提交了 T1.4 中 `IntentID` 这一项，T1.4 其余字段仍按上条约定等 T2.3/T2.6 再提交。
+
+**Phase 1 发版风险**：以上新增导出类型落在稳定包（`interfaces`、`core/state`、`core/observe`），目前除 `DescribeTool` 外没有内核调用方。不留兼容代码意味着形状可随 Phase 2 直接调整，但不宜单独发版：建议 Phase 1 与 Phase 2 中首个使用这些类型的任务（T2.3、T2.6）合并提交，按真实用法定型。
+
+### Phase 2：清除双轨拦截，落地双层授权与上下文修复
+
+- [x] **T2.1**：清除双轨工具筛选（随 T2.2 提交，`79f3572b`）。
+  - 内容：删除顶层 `middleware/`（experimental），改写 `examples/advanced/observability`、`examples/advanced/tool-selector`；与 T2.2 同一提交删除 `core/middleware/advanced.go` 的 `ToolSelectorMiddleware` 与 `builder/tool_events.go:147` 对 `selected_tools` 的读取，改写 `examples/integration/langchain-phase2`；同步 `scripts/apicheck/` 与 `docs/architecture/IMPORT_LAYERING.md`。
+  - 失败场景：同时配置两套选择器时，`state["tools"]` 的结果被静默忽略，只有 `selected_tools` 生效。
+  - 验收：`selected_tools`、`ToolSelectorMiddleware` 与顶层 `middleware` 包在仓库中零引用；examples 全部编译。
+  - 进度：顶层 `middleware/` 已删除（`examples/advanced/tool-selector` 一并删除，新示例随 T2.2 的 `ToolFilterHook` 补上；`examples/advanced/observability` 不再挂中间件），apicheck 分层与 `IMPORT_LAYERING.md` 已同步。`ToolSelectorMiddleware` 与 `selected_tools` 已随 T2.2 删除，`examples/advanced/tool-selector` 已用 `WithToolFilter` 补回。
+- [x] **T2.2**：在 `builder/` 实现统一 `HookSpec` 流水线与步级 `ToolFilterHook`（A5 动态最小工具集 + `HookGraph` 冲突检验）。
+  - 失败场景：多步任务第 2 步需要的工具在整轮静态筛选时被裁掉，模型只能放弃或乱用替代工具。
+  - 验收：两步任务每步可见工具集不同的测试；两个 Hook 声明冲突时 `Build` 报错的测试；`monitor` 档只记录不拦截、`soft` 档拒绝转审批的测试；`PostTool` 挂 `FailClosed` 时 `BuildHookGraph()` 报错的测试。
+  - 实现计划（2026-12-03）：
+    1. `tools/hookspec.go` 定义 `HookStage`、`FailurePolicy`、`HookMode`（零值为 `enforce`）、`HookSpec` 与 `BuildHookGraph(specs) (HookGraph, error)`。放在 `tools` 是因为 `PreTool`/`PostTool` 由 `tools.Pipeline` 执行，`builder` 已依赖 `tools`，不新建包。图检查三条：`Name` 非空且全局唯一；同阶段 `Writes` 重叠报错；`PostTool` 声明 `FailClosed` 报错。`HookGraph.Order(stage)` 按 `Priority`、注册序导出控制顺序。→ 验证：表驱动测试覆盖三条报错与顺序导出。
+    2. `tools.Pipeline.Pre/Post` 改为 `[]PreRule{Spec, Hook}`、`[]PostRule{Spec, Hook}`，旧 `[]PreHook` 字段直接替换。`gate` 按 `Spec.Mode` 变换裁决：`monitor` 一律放行并 `observe.Emit` 原裁决（含 Stop、Substitute）；`soft` 把 Deny 改为不带 `Grant` 的 Ask。`NewDispatcher` 调 `BuildHookGraph` 校验 Pipeline 内的规则。→ 验证：monitor 不拦截且有事件、soft 走审批的测试。
+    3. `builder` 的 `WithPreStep`、`WithRequestHook`、`WithRequestError`、`WithTurnStopping` 改为接收 `HookSpec` + 钩子；`WithIdentifiedPreStep` 删除，身份由 `Spec.Name`+`Spec.Version` 给出并进入 PreStep 意图。新增 `WithToolFilter(spec, ToolFilterHook)`，阶段为 `ToolSelect`，每步在 final 收窄前执行，只能返回入参工具集的子集（越界报错），收窄结果与原因写入 `observe`，在持久运行中记入日志。`Build` 合并 builder 与 Dispatcher Pipeline 的 spec 调 `BuildHookGraph`。→ 验证：两步任务每步可见工具不同；冲突声明 `Build` 报错。
+    4. 同一提交删除 `core/middleware/advanced.go` 的 `ToolSelectorMiddleware`、`builder/tool_events.go` 对 `selected_tools` 的读取；`examples/integration/langchain-phase2` 改用 `WithToolFilter`；补回 `examples/advanced/tool-selector`。→ 验证：`selected_tools`、`ToolSelectorMiddleware` 零引用；`go build ./...`、全量测试、`verify_imports`、`check_api_compat`（预期只多出本任务的删除项）。
+    5. CHANGELOG 写“破坏性变更：钩子统一由 `HookSpec` 声明”迁移表；稳定包 PR 加 breaking-change 标签。
+  - 进度（2026-12-03）：五步已在工作区完成，待提交。`ToolFilter` 只支持 `enforce`/`monitor` 与 `FailOpen`，`soft`、`FailClosed`、`FailEscalate` 只用于 PreTool；循环钩子的持久意图为 `goagent-loop-v1` + 按执行顺序的 `Name@Version`，在途持久运行升级后无法恢复，已写入 CHANGELOG。验证：`go build`、`go vet`、全量测试、`verify_imports` 通过；`check_api_compat` 只多出本任务的签名变更与删除项（PR 须加 breaking-change 标签）。下游 goagent-contrib（acp、httpagent、management）、goagent-examples、goagent-harness（preset、eval/swebench、tools/coding）升级时需按迁移表改写。
+- [x] **T2.3**：升级 `tools/policy` 与 `tools/dispatcher.go`，打通 Layer 1/Layer 2 同一 provider、宿主侧元数据覆盖表、`ToolBindingSpec` 参数绑定与 `RequiresFreshState` 写前校验。
+  - 失败场景：① MCP 远程工具自报 `DangerLow` 绕过审批；② 模型凭记忆填写过期的订单号写入。
+  - 验收：两个场景各一条复现测试先失败后通过；被绑定字段不出现在模型可见 schema 的测试；崩溃后从 durable 日志重建 Cell 且 Provenance 完整的测试。
+  - 实现计划（2026-12-04）：
+    1. Layer 2 换成 provider：`DispatchConfig.Authorize` 删除，换成 `Authorization interfaces.AuthorizationProvider`，另加 `interfaces.AuthorizationFunc` 适配函数。`Principal` 与 `AuthorityScope` 经 `interfaces.WithPrincipal`/`PrincipalFrom`、`WithAuthorityScope`/`AuthorityScopeFrom` 从 ctx 取（T1.4 未提交的 `observe.WithPrincipal` 并入此处，观测从同一键读取；T2.6 由 `execution.Scope` 写入）。授权点不变：参数校验后、日志判断前，`Meta` 为合并覆盖表后的元数据，`Args` 为绑定注入后的参数。`AuthDeny`、provider 报错、空或未知裁决一律中止（`CodeAccessDenied`，失败即关闭）；`AuthAsk` 交给准入阶段，作为一条不带 `Grant` 的 Ask 与 PreHook 的 Ask 合并审批（不提供会话授权）；没有 Pipeline 或审批人时按“需要审批但无审批人”拒绝。日志中已完成的调用不再询问；替代目标的 Ask 交给第二次 `gate`。→ 验证：deny 中止、ask 走审批、无审批人被拒、已完成调用回放不询问的表驱动测试。
+    2. 宿主覆盖表：`DispatchConfig.MetadataOverrides map[string]MetadataOverride{Danger, PermissionScope, ReadOnly}`，登记即整体替换三项自报值；未知工具名、非法风险等级在 `NewDispatcher` 报配置错误。`ToolMetadata` 增加 `Remote`，由 `mcp/remote` 与 `a2a/remote` 的工具设置；`Remote` 且未登记的工具按 `DangerHigh`、非只读、无权限范围处理。`Descriptor()` 与 `Governance()` 给出合并后的值。→ 验证：失败场景 ① 的复现测试（远程工具自报 `DangerLow`、按风险要求审批的 provider 被绕过）先失败后通过；登记覆盖后按登记值裁决的测试。
+    3. Layer 1：`tools.AuthorizeExposure(ctx, ts)` 对 `Dispatcher.Tools()` 返回的工具以 `Args == nil` 调同一 provider，去掉 `AuthDeny` 的工具（`AuthAsk` 保留，到 Layer 2 再审批）。builder 的 `filterTools` 在工具过滤器之前执行它，去掉的工具发 `tool_filtered`（路径 `authorization/<工具名>`）。持久运行中 Layer 1 的结果与过滤器结果写在同一条 `loop/tools/<步>` 记录里，意图加入 `authorization` 标识：模型轮意图包含工具定义，策略在恢复时变化若不落日志会让已完成的模型轮无法回放；Layer 2 在回放时仍会复核尚未完成的调用。被包装（如 `tools/middleware.Wrap`）的 Dispatcher 工具不在 Layer 1 覆盖范围内，写进 godoc。→ 验证：deny 工具不进入模型可见工具集、`ask` 工具保留的测试；持久运行恢复时沿用日志中的工具集。
+       - 进度（2026-12-04）：已在工作区完成，待提交。`AuthorizeExposure` 与 Layer 2 共用 `Dispatcher.decide`（失败即关闭、panic 上报一致）；按参数裁决的 provider 须对 `Args == nil` 放行，`examples/llm/minimax-verify` 与 `evaluation/agentbench` 已按此改写。
+    4. 参数绑定（与 3.3.1 的偏差：绑定由宿主在 `DispatchConfig.Bindings map[string]ToolBinding` 声明，而非工具自报——与覆盖表同理，坐标与预期来源属于宿主信任边界）：`ToolBinding{Inputs []InputBinding{Field, Cell state.CellRef, Producer}, Outputs []OutputBinding{Path, Cell, TTL, Immutable}}`。`MechanicalState` 经 `state.WithMechanicalState`/`MechanicalStateFrom` 从 ctx 取，声明了绑定而 ctx 无状态时报配置错误。
+       - 输入：被绑定字段从模型可见 `ArgsSchema()` 的 `properties` 与 `required` 中去掉；日志意图与参数校验仍用完整 schema。模型自填被绑定字段、Cell 缺失、来源工具不符或已过期都是 `ArgumentError`（模型路径回给模型改正，不回退到模型生成的值）。注入在参数校验之前。
+       - 输出：工具成功后在 `durable.Do` 闭包内按 `Path`（点分路径，读 `Result` 的 JSON 形式）生成 Cell：`Version` 为当前版本加一，`Provenance{ProducerTool, CallID, CapturedAt, ValidUntil = CapturedAt + TTL}`，与工具结果写进同一条日志记录（`journaledOutput` 增加 `goagent_cells`）。首次执行与回放都在解码后把这些 Cell 写回 `MechanicalState`，内容相同的 Cell 跳过（不可变 Cell 回放幂等）。路径缺失不写 Cell，发 `state_binding_missing` 事件；输出到已存在的不可变 Cell 在执行前拒绝。
+       → 验证：失败场景 ② 的复现测试（模型凭记忆填写订单号被写入）先失败后通过；被绑定字段不出现在模型可见 schema 的测试；崩溃后用新的 `MechanicalState` 重放日志重建 Cell 且 Provenance 完整的测试。
+       - 进度（2026-12-04）：已在工作区完成，待提交。补充约定：日志意图不含被绑定字段，已完成的调用在输入 Cell 过期后仍可回放（过期只对日志中已完成的 CallID 放行）；有输出绑定的调用必须带 `CallID`；`ReplaceWith` 替换后的结果与业务拒绝不产生 Cell；工具 `Reconcile` 取回的结果同样记录 Cell。恢复时宿主绑定运行开始时的 `MechanicalState`（通常为空），按序重放日志即重建。
+    5. `RequiresFreshState`：声明它的工具必须有输入绑定，否则 `NewDispatcher` 报配置错误；执行前（准入与审批之后）复核注入的 Cell 仍在、未过期且版本未变，否则中止。→ 验证：审批等待期间 Cell 被新版本覆盖或过期后调用被拒的测试。
+       - 进度（2026-12-04）：已在工作区完成，待提交。复核在执行槽位取得之后、`durable.Do` 之前，失效时以 `CodeConflict` 中止且不留日志记录，恢复后重新绑定与审批；“版本未变”按注入时的 `Version` 与 `CallID` 比较；`ReplaceWith` 替换后按目标工具的声明与注入值复核；日志中已完成的调用直接回放，不复核。
+    6. 迁移全部 `Authorize` 调用方（`execution/governed.go` 改为要求 `Authorization`、`scripts/stabilitysoak`、`examples/llm/minimax-verify`、`examples/execution-governed`、`evaluation/agentbench`、相关测试）；`Governance().AuthorizationConfigured` 读 `Authorization`。CHANGELOG 写“破坏性变更：工具授权改为 `AuthorizationProvider`”迁移表，PR 加 breaking-change 标签。→ 验证：`Authorize` 字段零引用；通用验收全套。
+       - 进度（2026-12-04）：已在工作区完成，待提交。调用方迁移随第 1 步完成，本步核对 `Authorize` 字段零引用，补 CHANGELOG 迁移表（含第 2 步的 `Remote` 与 `MetadataOverrides` 行为变化）；通用验收全套通过。T2.3 六步全部完成，已提交 `b9a4b91c`（连同 T1.1–T1.5）。
+- [ ] **T2.4**：将 `tools/pipeline.go` 的 `PreAsk` 审批等待与 `SessionGrant` 接入 `durable.Store`，按 3.4.1 的写入顺序与条件写落实单次消费。
+  - 失败场景：① 进程在审批通过后、工具执行前崩溃，恢复后重复询问人工；② 重放已批准调用再次消费 `MaxUses: 1`，导致第二次正当调用被拒。
+  - 验收：在“审批已写、intent 未写”与“intent 已写、结果未写”两个点注入崩溃的恢复测试；并发重放同一审批只消费一次的测试（`-race`）；持久化的会话授权按 `HookSpec.Name` 记录，调整钩子顺序后恢复的授权仍只匹配原钩子的测试（见 6.2）。
+- [x] **T2.5**：修复 `builder/contextpolicy/offload.go` final 轮还原，升级 `Compaction` 保护 `GoalAnchor` 与关键错误摘要。
+  - 失败场景：长任务累计卸载内容超过上下文窗口，final 轮全量还原后请求被模型拒绝。
+  - 验收：卸载总量超过 `MaxFinalRestoreTokens` 时输出不超预算、超出条目为首尾截断原文的测试；同输入两次 `Reduce` 字节一致；`Compaction` 后 `GoalAnchor` 原文仍在。
+  - 进度：已实现。与 3.3.2 的偏差：`MaxFinalRestoreTokens` 默认 0 表示不限，而不是“模型上下文剩余预算”——builder 没有上下文窗口的概念，沿用 Compaction“上限由调用方定”的约定；预算须够每条结果留一个省略标记。锚点经 `contextpolicy.AnchorMessage` 进入对话，宿主负责注入；T3.1 落地后改由 `UnifiedState` 自动注入。
+- [ ] **T2.6**：升级 `execution/scope.go` 与 `execution/governed.go`，强制绑定 `Principal`、`AuthorizationProvider` 与三平面状态，实现 3.1.2 的只收窄规则。
+  - 失败场景：工具实现内部用新 context 覆盖 `Principal`，以更高权限调用下游工具。
+  - 验收：再次 `Bind` 扩大权限返回错误的测试；绕过 `Bind` 直接改 context 后 Dispatcher 入口拒绝的测试。
+- [ ] **T2.7**：13 个非测试文件从 `AgentState` / `TypedState` 迁移到 `UnifiedState`，同一提交删除这两个类型。
+  - 失败场景：机械参数、叙事与计划混在同一个 `map` 里，Compaction 摘要会连带压掉机械参数，工具读到的是模型复述后的值。
+  - 验收：两个类型在仓库中零引用；`Compaction` 后机械参数原值不变的测试。
+- [ ] **T2.8**：按 3.1.1 实现污点传播，依赖 T2.3 的覆盖表与 T1.5 的污点集合字段。
+  - 失败场景：模型读取一封含注入指令的邮件后调用写工具转账，授权层只看到正常参数，放行。
+  - 验收：读取不可信来源后调用非只读工具得到 `AuthAsk` 的测试；只读工具不受影响的测试；未读不可信内容时行为不变的测试；崩溃恢复后污点仍在的测试；`ToolOutput.Labels` 有非测试读取方；本会话已有“本会话允许”授权时，污点出现后同一调用仍须审批的测试；污点出现前后的两个同参并发调用不共用一次审批的测试（`-race`）。
+- [ ] **T2.9**：按 3.4.3 改造 `workflow/parallel.go`、`workflow/durable_parallel.go` 与 `multiagent` 并行/Supervisor 的分支结果语义（`breaking-change`）。
+  - 失败场景：五路检索中一路超时，其余四路已成功的结果全部丢弃，整次运行失败；或恢复后已完成分支被重跑，副作用重复。
+  - 验收：`All`/`Any`/`Quorum` × `FailFast`/`Isolate` 的表驱动测试；被取消分支 `Err` 非空；部分失败时返回值带失败分支列表；在一个分支完成后注入崩溃，恢复时该分支不再执行的测试；旧 `Merge` 签名零引用。
+- [ ] **T2.10**：按 3.4.4 实现 `HookSpec` 停止信号与 `LoopExhaustedError`（依赖 T2.2）。
+  - 失败场景：模型对同一参数反复调用失败的工具直到轮次耗尽，宿主只拿到一段字符串，不知道试过什么。
+  - 验收：耗尽时 `errors.As` 取到 `Attempts` 且数量与实际调用一致的测试；Hook 发出停止信号后本轮不再调用模型的测试；未启用时行为不变。
+  - 下游跟进（harness，不阻塞）：`loop-detect` 改用停止信号并以 `LoopExhaustedError` 结束。
+- [ ] **T2.11**：按 3.7 第 3 点为 `core/budget` 增加 `Parent` 聚合池与冻结开关。
+  - 失败场景：同一租户并发启动多次运行，每次都在单次预算内，合计远超租户额度。
+  - 验收：两次运行共享 `Parent` 时合计超额被拒的并发测试（`-race`）；durable 重放不重复扣减的测试；冻结后新预留全部拒绝、已在跑的运行在下一次预留时停止的测试。
+
+### Phase 3：编排升级、写回门禁与 `multiagent` 重构
+
+- [ ] **T3.1**：在 `workflow/` 与 `builder/` 实现 `PlanStep` DAG 调度、运行期局部 Replan 与 `StructuralWritebackGate`（`APPLIED / BLOCKED / NOOP`）。
+  - 失败场景：中间步骤失败后整份计划重来，已完成步骤的副作用被重复执行。
+  - 验收：Replan 只替换失败节点及其下游、已完成节点不重跑的测试；`needs_review` 步骤的下游保持 `blocked` 的测试；写回门禁七项检查各至少一条阻断用例，`APPLIED`/`BLOCKED`/`NOOP` 各一条测试，`APPLIED` 结果带回执与撤销句柄。
+- [ ] **T3.2**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 引入声明式断点兼容迁移策略。
+  - 失败场景：部署新版本后，旧版本挂起的运行因步骤结构变化无法恢复，只能人工丢弃。
+  - 验收：用旧版本日志在新版本上按迁移规则恢复成功、无规则时明确拒绝的测试。
+- [ ] **T3.3**：重构 `multiagent/`（experimental）：删除 `text.go` 与旧字符串包装，实现 `HandoffPacket`、C5 子代理权限/上下文/环境隔离与回收、C3 独立对抗评审及拓扑降阶元信息保留。
+  - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）。
+  - 失败场景：子 Agent 继承父 Agent 全部工具与权限；交接只传自由文本，目标与约束在交接中丢失。
+  - 验收：子 Agent 权限为父的子集且退出后回收的测试；`HandoffPacket` 往返后 `GoalAnchor` 不变的测试。
+  - 同时实现 3.5 的交接路由约束与 C3 红旗：白名单外目标被拒、A→B→A 回环与超出 `MaxHops` 进入 `escalated` 的测试；Critic 与 Generator 同客户端且未声明独立数据源时构造失败的测试；零问题评审被标 `suspicious` 的测试；`LoopExhaustedError` 转换为 `HandoffPacket` 的测试。
+- [ ] **T3.4**：升级 `a2a/remote` 与 `mcp/remote`，透传 `Principal` 委托链，元数据经宿主覆盖表合并后再使用。
+  - 失败场景：远程调用在对端丢失调用者身份，审计只能看到服务账号。
+  - 验收：两跳委托后对端看到完整 `DelegationChain` 的测试；未登记远程工具按 `DangerHigh` 处理的测试。
+
+### 另行立项：记忆分层、程序性记忆、外部验收与授权闭环（原 Phase 4）
+
+这部分全部落在 experimental 包，依赖 Phase 2/3 定型后的主体身份与三平面，且多项属 ADPS 候选概念，不纳入本方案验收。立项时须为每项补上失败场景与验收，范围参考 3.6、3.7 第 2–3 点：
+
+- 记忆：M1 正交分层与 `EvictionReasonLog`、准入状态机、M4 失败日记、F3 离线经验回放；M2 知识编译契约与 `RetrievalTrace`。
+- 程序性记忆：M5 + F2（`ProceduralAsset` 两级固化、隔离试跑、依赖漂移转 `needs_revalidation`）。
+- 评测：`EvalContract` 运行器与 Skill 组合共存评测在 harness `eval` 实现，任务集与基线在 goagent-examples；内核只做 `ExternalAcceptanceProbe` 调用点与 `OutcomeKey` 回链所需的事件字段。
+- 授权：G3 渐进承诺（`authority_key` 分档授权记录与自动后退）、能力认证生命周期（候选概念）、G2 中比 `Parent` 聚合池更细的域级策略（日风险配额等）。
+  - 归属：档位记录与晋级策略在 harness，存储后端在 contrib，内核只提供 `AuthorizationProvider` 判定点；晋级不得以“Eval 通过”为唯一证据，须有外部验收。
+
+收尾时统一执行 `make build`、`bash scripts/verify_imports.sh`、`bash scripts/check_api_compat.sh`、`make test`、`make test-management`、`make coverage`，并同步 `CHANGELOG.md` 与中英文用户指南。
+
+---
+
+## 6. ADPS 对照：不纳入项与待核实项
+
+### 6.1 明确不纳入
+
+| ADPS 内容 | 不纳入理由 |
+| --- | --- |
+| 程序化工具调用 / CodeAct 沙箱 | 需要独立的代码执行隔离，超出本方案的内核范围；无现存问题驱动 |
+| R2 复杂度分类器、R5 快慢双系统 | 属模型路由策略，可由宿主在 `HookSpec` 的 `PreModel` 阶段实现，内核不内置 |
+| 可恢复澄清 | 已有 `durable.AwaitInput` 与 `core/durable/inbox.go` |
+| 磁盘事实平面、Scratchpad 黑板 | 与三平面中的 `MechanicalState` / Ledger 重叠，另建会形成并行机制 |
+| GUI 操作类动作 | 不属于 Go 库内核职责 |
+| M2 知识编译流水线、能力认证生命周期、推理资产化、双反馈时钟 | 已归入“另行立项”，且多为候选概念，暂无复现场景 |
+| 三类协作平面、Agent 三种权力 | 作为评审检查清单使用，不落成类型 |
+| 完整 C6 事件契约 | 现有 `observe` 事件 + 3.4.3 的 `FailureArtifact` 已覆盖当前需要 |
+| 写入冲突域 | 尚无可复现的并发写冲突；出现后再按机械状态的单写者约束补 |
+
+### 6.2 待核实（立项前先读代码确认）
+
+- ~~P1 工具筛选轨迹~~（已核实，关闭）：仓库内不存在 `tool_search` 延迟目录（`tools/search` 是网页搜索工具），`ToolFilterHook` 的 `selected / deferred / dropped / unavailable` 记录粒度由 T2.2 自行定义。另：ADPS 中 P1 是上下文分诊，工具逐步放开对应 P3 渐进发现与 A5。
+- **harness `effects` 与内核 durable 意图日志**：两者都是“决定先落盘、提交后执行”。T3.1 定义写回回执前核对是否重复；回执类型只在 goagent 定义一次（定位文档 4.4）。
+- **`a2a/remote`、`mcp/remote` 内部**：委托链透传与元数据来源的现状未逐行核实，T3.4 前补读。
+- ~~`builder/loop_hooks.go` 的 G1 细节与 `tools/policy` 规则表达力~~（已核实，关闭）：
+  - G1 不在 `builder`：审批全部在 `tools.Pipeline.gate`（`tools/pipeline.go:400`），裁决合并为 Stop > Deny > Substitute > Ask，多个 Ask 合并成一次审批；`builder` 只接收宿主配好的 Dispatcher。
+  - `policy.Rule` 只按工具名与命令前缀匹配，输入只有 `tools.Call`，看不到运行状态与工具元数据，**承载不了污点裁决**。污点做成独立的 `PreTool` 钩子：构造时传入 T2.3 的宿主覆盖表判断只读，运行时从 ctx 读 T2.6 绑定的污点集合，返回不带 `Grant` 的 `PreAsk`；`policy.Rule` 不扩展。
+  - `soft`/`monitor` 不需要改 `policy`：由 `HookSpec` 对钩子的 `PreDecision` 做一层变换（`soft` 把 Deny 改为不带 `Grant` 的 Ask；`monitor` 一律放行并写 `observe`，Stop、Substitute 也只记录）。
+  - 两处须随任务修正：① 会话授权按钩子在 `Pre` 中的下标匹配（`hookGrant.hook`）。目前授权只存在 Pipeline 内存里，不构成绕过；T2.4 把授权写入 `durable.Store` 后，新版本调整钩子顺序会让旧授权落到别的钩子上，须改为按 `HookSpec.Name` 记录（T2.4）。② 并发审批合并键只有会话、工具与参数（`tools/pipeline.go:320`），污点出现前后的同参调用会共用一次未提示污点的审批，合并键须包含提出 Ask 的钩子集合（T2.8）。
+- **M5 两级固化、X3 短时窄权凭证**：当前没有凭证签发与吊销能力，是否立项待 G3 方案确定后再议。
