@@ -117,9 +117,33 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 ```
 
 - `Tools()` returns wrapped tools for use with `WithTools`; `AsRunnable()` returns `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`; a single `Invoke` does not retry.
-- `DispatchConfig` also has `MaxAttempts` (the cap on recovery attempts for the same CallID in the durable journal, default 3), `MaxAdmissionConcurrency`, `MaxQueued` (returns `errors.ErrDispatcherBusy` when exceeded), `Authorize` (host authorization; rejection aborts), and `OnResult` (synchronous callback after each result, also triggered on replay).
+- `DispatchConfig` also has `MaxAttempts` (the cap on recovery attempts for the same CallID in the durable journal, default 3), `MaxAdmissionConcurrency`, `MaxQueued` (returns `errors.ErrDispatcherBusy` when exceeded), `Authorization` (Layer 1 host authorization; denial aborts), `MetadataOverrides`, `Bindings` (fill arguments from and record results as state cells), `Writeback` (below), and `OnResult` (synchronous callback after each result, also triggered on replay).
 - `Pipeline` runs in order `Pre` (`PreHook` decides `PreAllow`, `PreDeny`, `PreAsk`, `PreStop`, or `PreSubstitute`) → `Approver` approval → `Guards` → `Around` (counts toward the timeout) → the tool → `Post` (replace the result or append context). The admission stage (Pre, approval, Guard) is outside the operation journal and does not count toward `Timeout`. Session-level approvals distinguish sessions with `tools.WithSessionID(ctx, id)`, and `Grants`/`RevokeGrants`/`PruneGrants` manage granted approvals.
 - Tools declare capabilities such as `Timeout`, `IntentVersion`, `ConcurrentSafe` and `Interruptible` in `interfaces.ToolMetadata` (via `BaseTool.WithMetadata` or `Descriptor()`), and can implement behavioral interfaces such as `DurablePolicyProvider` (operation policy in durable runs).
+
+### Writeback Gate
+
+`DispatchConfig.Writeback` declares, per tool, that its calls write a state object and must pass the writeback gate:
+
+```go
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+    Writeback: map[string]tools.WritebackSpec{
+        "update_ticket": {
+            ScopeKey: "tenant", ScopePath: "tenant",           // must equal AuthorityScope.ResourceScopes["tenant"]
+            TargetScope: "ticket", TargetKeyPath: "ticket_id", // target cell {ticket, <ticket_id>}
+            PayloadPath: "patch", PayloadSchema: patchSchema,  // the content written, checked before the tool runs
+            References:     []tools.WritebackReference{{Path: "related", Scope: "ticket"}},
+            IdempotencyKey: []string{"ticket_id", "request_id"},
+            UndoPath:       "undo", // undo handle in the tool result
+        },
+    },
+})
+```
+
+- Before the tool runs, a scope mismatch, a missing payload or one failing `PayloadSchema`, a reference to an unrecorded cell, an `AcceptedPaths` value not filled by an input binding from a cell carrying `Provenance.ReceiptRef`, a missing idempotency key value, or an empty or immutable target makes the verdict `blocked`: the model gets a `Rejected` result listing the violations. A recorded receipt for the same tool and idempotency key, or a gate-written target already holding the payload, makes it `noop`. In both cases the tool does not run.
+- A successful call records, in the same journal record as the result, an immutable `state.WritebackReceipt` cell in `state.WritebackScope` and the target cell, whose `Provenance.ReceiptRef` names the receipt. Without an undo handle at `UndoPath` the verdict is `applied_with_warnings`.
+- The verdict is journaled, so replay returns it unchanged; `DispatchResult.Writeback` carries it, and a `writeback_<verdict>` event is emitted unless the call is replayed.
+- Gated calls need a CallID and a `MechanicalState` on ctx. Calls with the same idempotency key or target are serialized within one Dispatcher; deduplication across processes is left to the tool or the harness `effects` queue.
 
 For the error and recovery semantics of the extension points see the [Extension Contract](../docs/guides/EXTENSION_CONTRACT.md).
 

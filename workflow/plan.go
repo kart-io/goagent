@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -82,6 +83,16 @@ type PlanConfig struct {
 	// confirms the effect is absent; under the zero Policy the next Run
 	// returns the ErrOperationAttention error again.
 	Policy durable.OperationPolicy
+	// State, when set, is the unified state the steps' tools write, such as
+	// the one bound to the agent the Executor runs. A run that completes
+	// every step stops with PlanWritebackIncomplete while a cell in
+	// State.Anchor().RequiredWrites was not written through the tool
+	// Dispatcher's writeback gate: the cell is missing, or its
+	// Provenance.ReceiptRef does not name an immutable receipt cell in
+	// state.WritebackScope whose Target is that cell and whose CallID matches
+	// the cell's. Without State the
+	// check is skipped.
+	State *state.UnifiedState
 }
 
 // PlanResult is the state of a plan when Run returns.
@@ -108,6 +119,10 @@ const (
 	// PlanBudget means a step or the Replanner hit a budget stop; Err matches
 	// the budget sentinel.
 	PlanBudget PlanStopReason = "budget"
+	// PlanWritebackIncomplete means every step completed, but a cell in
+	// PlanConfig.State's GoalAnchor.RequiredWrites was not written through
+	// the writeback gate. StepID is empty.
+	PlanWritebackIncomplete PlanStopReason = "writeback_incomplete"
 )
 
 // PlanStoppedError reports a plan run that stopped before every step
@@ -120,6 +135,12 @@ type PlanStoppedError struct {
 }
 
 func (e *PlanStoppedError) Error() string {
+	if e.StepID == "" {
+		if e.Err == nil {
+			return fmt.Sprintf("计划停止（%s）", e.Reason)
+		}
+		return fmt.Sprintf("计划停止（%s）：%v", e.Reason, e.Err)
+	}
 	if e.Err == nil {
 		return fmt.Sprintf("计划在步骤 %q 处停止（%s）", e.StepID, e.Reason)
 	}
@@ -166,7 +187,8 @@ func planConfigError(format string, args ...any) error {
 }
 
 // NewPlanExecutor validates cfg and the initial plan. Initial steps may not be
-// running, awaiting_approval or failed.
+// running, awaiting_approval or failed, and with cfg.State set every
+// RequiredWrites entry needs a non-empty Scope and Key.
 func NewPlanExecutor(cfg PlanConfig, steps []state.PlanStep) (*PlanExecutor, error) {
 	switch {
 	case cfg.Executor == nil:
@@ -175,6 +197,14 @@ func NewPlanExecutor(cfg PlanConfig, steps []state.PlanStep) (*PlanExecutor, err
 		return nil, planConfigError("MaxReplans 与 MaxConcurrency 不能为负")
 	case cfg.MaxReplans > 0 && cfg.Replanner == nil:
 		return nil, planConfigError("MaxReplans > 0 需要 Replanner")
+	}
+	if cfg.State != nil {
+		// 空坐标永远等不到回执，在构造时报错，不拖到计划跑完才以 writeback_incomplete 暴露。
+		for _, ref := range cfg.State.Anchor().RequiredWrites {
+			if strings.TrimSpace(ref.Scope) == "" || strings.TrimSpace(ref.Key) == "" {
+				return nil, planConfigError("RequiredWrites 含空的 Scope 或 Key：%q", ref.String())
+			}
+		}
 	}
 	if cfg.MaxConcurrency == 0 {
 		cfg.MaxConcurrency = 1
@@ -355,7 +385,10 @@ func (e *PlanExecutor) run(ctx context.Context, st *planState, save func() error
 		st.Workspace.SyncBlocked()
 		ready := st.Workspace.ReadySteps()
 		if len(ready) == 0 {
-			return stopReason(st)
+			if err := stopReason(st); err != nil {
+				return err
+			}
+			return e.checkRequiredWrites()
 		}
 		outcomes := make([]stepOutcome, len(ready))
 		pending := make([]int, len(ready))
@@ -607,6 +640,48 @@ func stopReason(st *planState) error {
 		}
 	}
 	return nil
+}
+
+// checkRequiredWrites 在全部步骤完成后确认目标要求的写入都经写回门禁落地。
+func (e *PlanExecutor) checkRequiredWrites() error {
+	if e.cfg.State == nil || e.cfg.State.Mechanical == nil {
+		return nil
+	}
+	var missing []string
+	for _, ref := range e.cfg.State.Anchor().RequiredWrites {
+		if !gateWritten(e.cfg.State.Mechanical, ref) {
+			missing = append(missing, ref.String())
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &PlanStoppedError{Reason: PlanWritebackIncomplete, Err: agentErrors.Newf(agentErrors.CodeStateValidation, "必需写入 %s 未经写回门禁完成", strings.Join(missing, "、")).
+		WithComponent("workflow").
+		WithOperation("plan")}
+}
+
+// gateWritten 要求 ReceiptRef 指向真实存在、以 ref 为目标且与 Cell 同一次调用产生的回执；
+// 只填了 ReceiptRef，或带着旧 ReceiptRef 被其他路径覆盖的 Cell 都不算门禁写入。
+func gateWritten(ms *state.MechanicalState, ref state.CellRef) bool {
+	cell, ok := ms.GetCell(ref)
+	if !ok {
+		return false
+	}
+	key, ok := strings.CutPrefix(cell.Provenance.ReceiptRef, state.WritebackScope+"/")
+	if !ok {
+		return false
+	}
+	rc, ok := ms.GetCell(state.CellRef{Scope: state.WritebackScope, Key: key})
+	if !ok || !rc.Immutable {
+		return false
+	}
+	data, err := json.Marshal(rc.Value)
+	if err != nil {
+		return false
+	}
+	var receipt state.WritebackReceipt
+	return json.Unmarshal(data, &receipt) == nil && receipt.Target == ref && receipt.CallID == cell.Provenance.CallID
 }
 
 func (st *planState) failure(s state.PlanStep) core.FailureArtifact {

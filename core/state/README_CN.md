@@ -61,6 +61,8 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 | `UnifiedState.AddTaint`、`TaintedBy` | 运行级不可信来源标签集合，只增不减；工具 Dispatcher 向它写入，非空时调用非只读工具前先要求审批 |
 | `UnifiedState.Clone`、`MarshalJSON`、`UnmarshalJSON` | 全部平面的深拷贝与 JSON 往返 |
 | `GoalAnchor.Validate` | 要求 `GoalID` 与 `Objective` 非空 |
+| `GoalAnchor.RequiredWrites` | 目标必须经工具 Dispatcher 写回门禁写入的单元；`workflow.PlanExecutor` 在计划完成时检查 |
+| `WritebackScope` / `WritebackReceipt` | 写回门禁记录的不可变回执单元的作用域与值；被写入单元的 `Provenance.ReceiptRef` 指向其回执 |
 | `MechanicalState.SetCell`、`GetCell`、`RequireFresh`、`Snapshot`、`Clone` | 写入、读取、校验新鲜度与复制单元 |
 | `CellRef` / `StateCell` / `Provenance` | 单元坐标（`Scope`、`Key`）、带来源的值、产出它的调用 |
 | `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | 在 context 中绑定与读取机械平面 |

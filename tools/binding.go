@@ -144,14 +144,20 @@ func stripBoundFields(name, raw string, fields []string) (string, error) {
 	return string(data), err
 }
 
-// boundState 返回绑定所需的机械状态；没有绑定时返回 nil。
+// boundState 返回绑定与写回门禁所需的机械状态；都没有时返回 nil。
 func boundState(ctx context.Context, entry dispatchEntry, callID string) (*state.MechanicalState, error) {
-	if len(entry.binding.Inputs) == 0 && len(entry.binding.Outputs) == 0 {
+	if len(entry.binding.Inputs) == 0 && len(entry.binding.Outputs) == 0 && entry.writeback == nil {
 		return nil, nil
 	}
 	ms, ok := state.MechanicalStateFrom(ctx)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了参数绑定，但 ctx 未绑定 MechanicalState", entry.name).
+		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了参数绑定或写回门禁，但 ctx 未绑定 MechanicalState", entry.name).
+			WithComponent("dispatcher").
+			WithOperation("invoke").
+			WithContext("tool_name", entry.name)
+	}
+	if entry.writeback != nil && callID == "" {
+		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了写回门禁，调用需要 CallID 作为回执来源", entry.name).
 			WithComponent("dispatcher").
 			WithOperation("invoke").
 			WithContext("tool_name", entry.name)

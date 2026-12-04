@@ -61,6 +61,8 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 | `UnifiedState.AddTaint`, `TaintedBy` | Run-level set of untrusted source labels; it only grows. The tool Dispatcher adds to it and asks for approval before non-read-only tools while it is non-empty |
 | `UnifiedState.Clone`, `MarshalJSON`, `UnmarshalJSON` | Deep copy and JSON round trip of all planes |
 | `GoalAnchor.Validate` | Requires a non-empty `GoalID` and `Objective` |
+| `GoalAnchor.RequiredWrites` | Cells the goal must write through the tool Dispatcher's writeback gate; `workflow.PlanExecutor` checks them when the plan completes |
+| `WritebackScope` / `WritebackReceipt` | Scope and value of the immutable receipt cells the writeback gate records; the written cell's `Provenance.ReceiptRef` names its receipt |
 | `MechanicalState.SetCell`, `GetCell`, `RequireFresh`, `Snapshot`, `Clone` | Write, read, check freshness and copy cells |
 | `CellRef` / `StateCell` / `Provenance` | Cell coordinate (`Scope`, `Key`), value with provenance, and the producing call |
 | `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | Bind and read the mechanical plane in a context |

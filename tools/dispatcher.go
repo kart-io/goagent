@@ -86,6 +86,13 @@ type DispatchConfig struct {
 	// to a bound tool fail with INVALID_CONFIG when ctx has no MechanicalState,
 	// or, for output bindings, when the call has no CallID.
 	Bindings map[string]ToolBinding `json:"bindings,omitempty"`
+	// Writeback declares, per tool name, the writeback gate for calls that
+	// write a state object; see WritebackSpec. An unknown or read-only tool,
+	// a missing target, payload, schema, idempotency key or undo path, an
+	// invalid path or schema, an accepted path outside the tool's input
+	// bindings, or an output binding into the target scope or into
+	// state.WritebackScope fails NewDispatcher.
+	Writeback map[string]WritebackSpec `json:"writeback,omitempty"`
 	// OnResult is called synchronously after each result is obtained and
 	// before tool_end: first executions, journal replays and argument error
 	// results returned to the model all trigger it, so the host can rebuild its
@@ -140,6 +147,10 @@ type DispatchResult struct {
 	// json.Number), so first execution and replay yield the same value.
 	Output   *interfaces.ToolOutput
 	Replayed bool
+	// Writeback is the writeback gate's verdict for calls of a tool declared
+	// in DispatchConfig.Writeback; nil otherwise. Replay returns the
+	// journaled verdict.
+	Writeback *WritebackOutcome
 }
 
 // ToolRequest selects a registered tool. Identity and execution metadata must
@@ -160,6 +171,7 @@ type dispatchEntry struct {
 	timeout     time.Duration
 	metadata    interfaces.ToolMetadata
 	binding     ToolBinding
+	writeback   *writebackEntry
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -173,6 +185,7 @@ type Dispatcher struct {
 	admissionSlots chan struct{}
 	queueMu        sync.Mutex
 	queued         int
+	writebackLocks keyedLock
 }
 
 func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatcher, err error) {
@@ -287,6 +300,9 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 	if err := d.checkBindings(); err != nil {
 		return nil, err
 	}
+	if err := d.checkWriteback(); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -341,6 +357,8 @@ func (d *Dispatcher) Invoke(ctx context.Context, req ToolRequest) (out *interfac
 func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*core.StreamEvent) error, recoverArgs bool) (out *interfaces.ToolOutput, err error) {
 	endTool := func(error, bool) {}
 	replayed := false
+	var writeback *WritebackOutcome
+	releaseWriteback := func() {}
 	// 推迟交付时观测交给 deliver 或放弃交付结束，使观测结果与回调结果一致。
 	handedOff := false
 	defer func() {
@@ -511,6 +529,19 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			return nil, waitErr
 		}
 		defer releaseExecution()
+		// 同一幂等键或写回目标的调用串行，后到者在锁内看到先到者写入的回执与目标单元。
+		w, prepErr := prepareWriteback(admitted)
+		if prepErr != nil {
+			return nil, prepErr
+		}
+		if w != nil {
+			unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
+			if lockErr != nil {
+				return nil, lockErr
+			}
+			releaseWriteback = unlock
+			defer unlock()
+		}
 		resume()
 		// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。
 		if err = recheckFresh(ctx, admitted); err != nil {
@@ -519,7 +550,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	}
 	ectx, ecancel := withCallDeadline(ctx, deadline)
 	defer ecancel()
-	invoke := func(callCtx context.Context) (*interfaces.ToolOutput, error) {
+	invoke := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, error) {
 		if err := callCtx.Err(); err != nil {
 			return nil, err
 		}
@@ -539,7 +570,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		return result, e
 	}
 	if input.CallID == "" {
-		out, err = invoke(ectx)
+		out, err = invoke(ectx, admitted)
 	} else {
 		intent, e := toolIntent(entry, input.CallerID, intentArgs(entry, input.Args))
 		if e != nil {
@@ -589,7 +620,11 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				if e != nil {
 					return nil, false, e
 				}
-				data, e := encodeJournaledOutput(result, cells...)
+				wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
+				if e != nil {
+					return nil, false, e
+				}
+				data, e := encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
 				return data, e == nil, e
 			}
 		}
@@ -597,39 +632,75 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		if resolution, listed := reconciliationFor(ctx, durable.ExecutionKey(ctx), "tool/"+input.CallID); listed && argResult == nil {
 			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
 				if resolution == "not_applied" {
-					data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil))
+					data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil), nil)
 					return data, e == nil, e
 				}
+				result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
 				if toolReconcile != nil {
-					if result, found, e := toolReconcile(callCtx); e == nil && found && result.Success {
-						data, e := encodeJournaledOutput(result)
-						return data, e == nil, e
+					if found, ok, e := toolReconcile(callCtx); e == nil && ok && found.Success {
+						result = found
 					}
 				}
-				data, e := encodeJournaledOutput(&interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput})
+				// 宿主确认已生效：写回目标照样记下回执，缺撤销句柄时判为 APPLIED_WITH_WARNINGS。
+				wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
+				if e != nil {
+					return nil, false, e
+				}
+				data, e := encodeJournaledOutput(result, wb, wbCells...)
 				return data, e == nil, e
 			}
 		}
 		record, e := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
-			result, invokeErr := invoke(callCtx)
+			// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
+			decision, decideErr := decideWriteback(callCtx, admitted)
+			if decideErr != nil {
+				return nil, decideErr
+			}
+			if decision != nil && decision.noop != nil {
+				return encodeJournaledOutput(noopOutput(decision.noop), decision.noop)
+			}
+			a := admitted
+			if decision != nil && decision.blocked != nil {
+				blocked := *admitted
+				blocked.rejected = blockedOutput(admitted.entry.name, decision.blocked)
+				a = &blocked
+			}
+			result, invokeErr := invoke(callCtx, a)
 			if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
 				return nil, invokeErr
 			}
 			// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
-			cells, cellErr := produceCells(callCtx, ms, admitted, input.CallID, result)
+			cells, cellErr := produceCells(callCtx, ms, a, input.CallID, result)
 			if cellErr != nil {
 				return nil, cellErr
 			}
-			return encodeJournaledOutput(result, cells...)
+			wb, wbCells, wbErr := decision.outcome(callCtx, input.CallID, result)
+			if wbErr != nil {
+				return nil, wbErr
+			}
+			return encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
 		})
 		if e != nil {
 			return nil, e
 		}
 		// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
 		var cells []state.StateCell
-		out, cells, err = decodeJournaledOutput(record.Value)
-		if err == nil && ms != nil {
-			err = applyCells(ms, cells)
+		out, cells, writeback, err = decodeJournaledOutput(record.Value)
+		if err == nil && len(cells) > 0 {
+			// 替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
+			cms, bound := state.MechanicalStateFrom(ctx)
+			if !bound {
+				err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", req.Name).
+					WithComponent("dispatcher").
+					WithOperation("invoke").
+					WithContext("tool_name", req.Name)
+			} else {
+				err = applyCells(cms, cells)
+			}
+		}
+		releaseWriteback()
+		if err == nil && writeback != nil && !record.Replayed {
+			observe.Emit(ctx, observe.Event{Type: "writeback_" + string(writeback.Verdict)})
 		}
 		if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
 			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", req.Name).
@@ -646,7 +717,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		return nil, err
 	}
 	absorbTaint(ctx, out)
-	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed}
+	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed, Writeback: writeback}
 	if deferred != nil {
 		if err = deferred.add(deferredCall{
 			deliver: func() error {

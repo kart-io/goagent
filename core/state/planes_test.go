@@ -241,6 +241,28 @@ func TestUnifiedStateLedgerAndTaint(t *testing.T) {
 	require.Equal(t, "mcp:search", u.TaintedBy()[0], "返回副本")
 }
 
+func TestGoalAnchorValidateRequiredWrites(t *testing.T) {
+	cases := []struct {
+		name string
+		refs []CellRef
+		ok   bool
+	}{
+		{name: "合法", refs: []CellRef{{Scope: "ticket", Key: "t-1"}}, ok: true},
+		{name: "缺 Scope", refs: []CellRef{{Key: "t-1"}}},
+		{name: "缺 Key", refs: []CellRef{{Scope: "ticket", Key: "t-1"}, {Scope: "ticket"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := GoalAnchor{GoalID: "g1", Objective: "关闭工单", RequiredWrites: tc.refs}.Validate()
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+		})
+	}
+}
+
 func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	u := NewUnifiedState(GoalAnchor{
@@ -248,10 +270,13 @@ func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 		Objective:       "调整员工交通津贴",
 		NonGoals:        []string{"不修改基本工资"},
 		HardConstraints: []string{"必须经过审批"},
+		RequiredWrites:  []CellRef{{Scope: "payroll", Key: "E-1"}},
 		Version:         1,
 		CreatedAt:       now,
 	})
 	require.NoError(t, u.Anchor().Validate())
+	u.Anchor().RequiredWrites[0].Key = "E-2"
+	require.Equal(t, []CellRef{{Scope: "payroll", Key: "E-1"}}, u.Anchor().RequiredWrites)
 	require.NoError(t, u.AdvanceLedger(7))
 	for _, scope := range []string{"agent/a", "agent/b"} {
 		require.NoError(t, u.Mechanical.SetCell(StateCell{

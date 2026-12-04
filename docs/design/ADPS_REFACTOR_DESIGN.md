@@ -710,7 +710,7 @@ type ProceduralAsset struct {
       3. `builder` 提供步骤执行适配器：每个步骤跑一次 Agent 循环，模型可见工具按 `AllowedTools` 收窄，预算共用同一个 `core/budget.Controller`。
       4. 持久：步骤结果按 `plan/step/<id>/<attempt>`、Replan 结果按 `plan/replan/<n>` 写 durable 记录，恢复时已完成步骤取回结果、不重跑。
       - 测试：Replan 只替换失败步骤及后代且已完成步骤只执行一次；替换范围外的步骤被拒；`needs_review` 下游为 `blocked` 且 Replan 不能重置；崩溃恢复不重跑已完成步骤；`MaxReplans` 用尽与预算耗尽时停止。
-    - **T3.1b 结构写回门禁**：宿主在 `Dispatcher` 按工具声明 `WritebackSpec`（输出 schema、作用域映射、引用字段、幂等键），对非只读工具裁决七项检查；回执与撤销句柄写成 Cell 并随结果返回。T3.1a 合入后再细化方案与取舍点。
+    - **T3.1b 结构写回门禁**：宿主在 `Dispatcher` 按工具声明 `WritebackSpec`，对非只读工具裁决七项检查；回执与撤销句柄写成 Cell 并随结果返回。方案见下方“T3.1b 方案”。
       - 测试：七项各一条阻断用例；`APPLIED`/`BLOCKED`/`NOOP` 各一条；`APPLIED` 带回执与撤销句柄；重放同一调用不重复写回。
   - 取舍点（T3.1a，owner 2026-12-04 全选推荐 A）：
     1. **计划执行器放哪层**：
@@ -728,7 +728,7 @@ type ProceduralAsset struct {
     5. **同批就绪步骤是否并行**：
        - (A，推荐) 默认串行（`MaxConcurrency` 1），宿主显式调大才并行；有依赖的步骤本就不会同批，台账已拒绝两者同时 `running`。
        - (B) 默认全部并行。吞吐高，但多数宿主的步骤共享工作目录或外部系统，默认并行易冲突。
-  - 进度（2026-12-04）：T3.1a 已实现，待复审与提交；T3.1b 未开始。实现与方案的差异：
+  - 进度（2026-12-04）：T3.1a 已提交（96519791）；T3.1b 已实现，差异见 T3.1b 方案后的“T3.1b 实现与方案的差异”。T3.1a 实现与方案的差异：
     - durable 键：步骤为 `plan/step/<代次>/<id>/<attempt>`，代次是该步骤由第几次 Replan 产生（初始计划为 0）。Replan 可能产出与旧步骤同 ID 的新步骤，不带代次会命中旧记录。重规划为 `plan/replan/<n>/<try>`，`try` 是该次重规划因预算停止的次数，解冻后以新键重新调用 Replanner，而不是回放失败记录；探针 `OutcomeKey` 用步骤的操作名；计划状态另写检查点 `goagent/plan/<执行键>`，初始计划的摘要与 `MaxReplans` 是恢复时的意图。
     - 同批步骤固定按 `CompleteAll` + `BranchIsolate` 汇总：一个步骤失败不取消同批其他步骤，失败交给 Replan，不由完成策略决定。
     - `AllowedTools` 不经 `AuthorityScope.AllowedTools` 实现（它只对配置了 Authorization 的 Dispatcher 工具生效，且为空表示不限），改由 `builder.NewPlanStepExecutor` 在 ctx 上为该 Agent 实例放白名单，`filterTools` 按白名单 → Layer 1 授权 → 过滤钩子的顺序收窄，授权只审白名单内的工具，过滤钩子选白名单外的工具时报 `CodeInvalidOutput`；白名单计入工具选择的日志意图，只有计划步骤收窄时才改变意图格式，既有日志不受影响。
@@ -736,6 +736,93 @@ type ProceduralAsset struct {
     - 中断：有日志时步骤或重规划自身的取消、超时与 durable 回放一致地算中断，步骤保持待执行；无日志时副作用无从核对，步骤记为失败交给 Replan（避免单步超时反复重跑而永不重规划），重规划则以 `replan_failed` 停止。有日志时是否重跑由 `PlanConfig.Policy` 决定，执行器不另设默认值（零值 Policy 下返回 `ErrOperationAttention`，需 `RetryInterrupted` 且 `MaxAttempts` 有余量，或 `Policy.Reconcile` 确认副作用未发生）。
     - 复核：`needs_review` 步骤的输出保留在 `PlanResult.Outputs` 中，复核结论不是完成时删除。
     - 已知限制：预算停止时该步骤记为失败，解冻后只能经 Replan 继续；`MaxReplans` 为 0 时计划保持停止。持久运行中预算停止后崩溃或检查点存盘失败（`ReplanTry` 未落盘），回放得到的是 execution 失败，下一次 `Run` 以 `step_failed` 或 `replan_failed` 报告；存盘失败本身仍以 `PlanBudget` 返回，错误中带存盘错误。
+  - T3.1b 方案（2026-12-04 调研，owner 已确认）：
+    - 现状：
+      - `Dispatcher.invoke` 的顺序为：预算 → 查工具 → 执行键 → 准入槽 → `bindInputs` → 参数校验 → Layer 1 授权 → `immutableConflict` → Pipeline 审批 → 执行槽 → `recheckFresh` → `durable.Do("tool/<CallID>")`，在闭包内执行工具并调用 `produceCells`，结果与 Cell 写进同一条记录 → `applyCells` → `absorbTaint`。
+      - 已有的可复用部分：
+        - 宿主侧声明：`DispatchConfig.Bindings`、`MetadataOverrides`，均在 `NewDispatcher` 校验。
+        - 拒绝结果：`Rejected` 返回给模型，`immutableConflict` 已用这条路径。
+        - Cell 落盘：`produceCells`/`applyCells` 按 CallID 与版本做到幂等。
+        - 参数校验：`toolargs.Validate`。
+        - 验收回执：`Provenance.ReceiptRef`，以及 `AcceptanceResult.ReceiptRef`（计划执行器已收进 `PlanStep.ArtifactRefs`）。
+      - `ResourceScopes` 是“键 → 精确值”，空值表示不限。
+      - `ToolMetadata` 只有 `Idempotent bool` 与自由文本 `RollbackStrategy`，不足以生成撤销句柄。
+    - 声明：`DispatchConfig.Writeback map[string]WritebackSpec`，按工具名声明。只允许声明在合并治理覆盖后仍非只读的工具上，`NewDispatcher` 校验路径、schema 与相互冲突，例如目标 Cell 同时被输出绑定写入。
+      ```go
+      type WritebackSpec struct {
+          // 写入作用域：参数路径给出资源值，须与 ResourceScopes[ScopeKey] 相等（检查 1）。
+          ScopeKey, ScopePath string
+          // 写入目标与内容：Target 的 Key 取自参数路径；Payload 是参数中要写入的内容（检查 2、6）。
+          TargetScope, TargetKeyPath, PayloadPath string
+          PayloadSchema string
+          // 引用字段：Payload 内路径 → 须存在的 Cell 作用域（检查 3）。
+          References []WritebackReference
+          // 须来自已验收结果的字段：必须由输入绑定注入（检查 5）。
+          AcceptedPaths []string
+          // 幂等键：参数路径，缺任一即阻断（检查 7 的前提）。
+          IdempotencyKey []string
+          // 撤销句柄在工具结果中的路径（检查 7）。
+          UndoPath string
+      }
+      ```
+    - 七项检查的落点：
+      - 执行前检查以下几项，任一不过即 `BLOCKED`，工具不执行：
+        - 检查 1（作用域）。
+        - 检查 2（按 `PayloadSchema` 校验的是待写入的参数内容，不是工具输出：输出在副作用发生后才有，事后阻断已无意义）。
+        - 检查 3（引用闭包）。
+        - 检查 5（已验收）。
+        - 幂等键完备。
+      - 检查 6：`Payload` 与目标 Cell 当前值规范化后相等，或该幂等键已有回执，则返回 `NOOP`，工具不执行，不写 Cell，结果中带已有回执。
+      - 检查 7 在执行后完成：
+        - Dispatcher 在 `produceCells` 同一批写入：回执 Cell（作用域 `writeback`，键为 `<工具>/<幂等键摘要>`，不可变）；目标 Cell（值为 Payload，`Provenance.ReceiptRef` 指向回执）。
+        - 两者与工具结果同一条 durable 记录，不会出现“工具成功、回执丢失”。
+      - 检查 4 见取舍点 3。
+    - 位置与重放：门禁在 `durable.Do` 闭包内、调用工具之前执行。`BLOCKED`/`NOOP` 的裁决与 `APPLIED` 一样写进该调用的记录，恢复时回放原裁决，不按变化后的状态重判。这样模型在后续轮次看到的结果与日志一致。受门禁约束的调用必须带 CallID（回执来源），否则报 `CodeInvalidConfig`。
+    - 并发：同一 Dispatcher 内按幂等键加锁，锁住从判定到 `applyCells` 的全过程，第二个同键调用看到回执后返回 `NOOP`。跨进程去重不在本任务内，由工具自身幂等或 harness `effects` 负责，写进指南。
+    - 结果：`DispatchResult.Writeback *WritebackOutcome{Verdict, Violations []WritebackViolation{Check, Path, Reason}, Receipt *state.WritebackReceipt}`。`BLOCKED` 经 `Rejected` 交给模型，带违规项以便修正。每种裁决发 `writeback_<verdict>` 事件。
+    - 回执类型 `state.WritebackReceipt{Tool, CallID, IdempotencyKey, Target CellRef, PreviousVersion, UndoRef, AppliedAt}` 放在 `core/state`（Layer 1），harness `effects` 直接映射，不另定义（定位文档 4.4）。
+    - 兼容：`tools`、`core/state` 均只增不改。
+    - 测试（表驱动，`tools` 包）：
+      - 七项各一条阻断用例，检查 4 在其所在层。
+      - `APPLIED` 带回执、撤销句柄、目标 Cell。
+      - 同值写入为 `NOOP` 且工具未执行。
+      - 同 CallID 回放不重复执行。
+      - 不同 CallID 同幂等键为 `NOOP`。
+      - 并发同键只执行一次。
+      - `BLOCKED` 恢复后回放原裁决。
+      - 声明错误在 `NewDispatcher` 报 `CodeInvalidConfig`。
+  - 取舍点（T3.1b，owner 2026-12-04 全选推荐 A）：
+    1. **`WritebackSpec` 由谁声明**：
+       - (A，推荐) 宿主在 `DispatchConfig.Writeback` 声明。与 `Bindings`、`MetadataOverrides` 一致，属宿主信任边界，第三方工具或 MCP 工具无需改动。
+       - (B) 工具在 `Descriptor` 中自带。声明随工具走，但工具可自行放宽作用域与幂等要求，与“治理由宿主决定”冲突。
+    2. **`BLOCKED` 如何处置**：
+       - (A，推荐) 作为 `Rejected` 结果交给模型，带违规项。模型可以修正参数重试，反复被拒由 T2.10 的停止信号与 `LoopExhaustedError` 兜底；宿主要中止可在 `OnResult` 中处理。
+       - (B) 返回错误、中止本轮。更保守，但模型失去修正机会，一次参数错误就要人工介入。
+    3. **检查 4（`GoalAnchor` 必含对象）在哪层判定**：现在 `GoalAnchor` 没有对应字段，需新增 `RequiredWrites []CellRef`（`core/state` 增量）。
+       - (A，推荐) 计划层判定：`PlanExecutor` 在全部步骤完成后检查每个 `RequiredWrites` 都有经门禁写入的 Cell（实现改为核验回执本身，见“T3.1b 实现与方案的差异”），缺项即以新停止原因 `writeback_incomplete` 结束。单次工具调用通常只写一个对象，在调用层判定会把每次部分写入都拦下。
+       - (B) 调用层判定：仅对批量写入工具，Payload 须覆盖目标作用域内的全部必含对象。只适用批量写入，逐个写入的工具无法表达。
+    4. **检查 5（已验收）的依据**：
+       - (A，推荐) `AcceptedPaths` 中的字段必须由输入绑定（T2.3）从 Cell 注入，且来源 Cell 的 `Provenance.ReceiptRef` 非空。内容出自已核验的状态，而不是模型生成；`ReceiptRef` 由宿主在验收通过后写入，或来自门禁写入的目标 Cell。纯声明式，可回放。
+       - (B) 宿主注入判定函数 `Accepted(ctx, payload) error`。灵活，但规则藏在回调里，回放时须保证函数确定。
+    5. **撤销句柄从哪来**：
+       - (A，推荐) 工具在结果的 `UndoPath` 处返回，Dispatcher 只负责收进回执。只有工具知道如何撤销外部系统的写入；`UndoPath` 在声明时必填。
+       - (B) Dispatcher 用目标 Cell 的旧版本生成。只能撤销 Cell 状态，撤销不了外部系统的副作用。
+    6. **工具执行后未返回撤销句柄**：副作用已经发生，不能再阻断。
+       - (A，推荐) 裁决记为 `APPLIED_WITH_WARNINGS`，回执的 `UndoRef` 为空并附警告，发 `writeback_applied_with_warnings` 事件。`APPLIED_WITH_WARNINGS` 只用于这一种情形。
+       - (B) 不引入 `APPLIED_WITH_WARNINGS`，把结果改成失败。会让模型或宿主以为没写入，可能重复执行。
+    7. **`workflow` 状态提交是否纳入本任务**：
+       - (A，推荐) 不纳入。T3.1b 只覆盖 Dispatcher，需要门禁的状态提交改为经 Dispatcher 工具完成；`workflow` 侧门禁另立任务，待有调用方再做。
+       - (B) 纳入。须在 `workflow` 再实现一套判定入口，现在没有调用方。
+  - T3.1b 实现与方案的差异（2026-12-04）：
+    - 前置条件：受门禁约束的调用必须带 CallID，ctx 必须绑定 `MechanicalState`，否则报 `CodeInvalidConfig`。没有 CallID 就没有回执来源与 durable 记录，不再设“无 CallID 直接判定”的分支。
+    - 计划层核验回执本身（取代取舍点 3(A) 的“`ReceiptRef` 非空”）：`RequiredWrites` 的 Cell 须有 `ReceiptRef`，且它指向写回作用域中不可变、`Target` 为该 Cell、`CallID` 与该 Cell 相同的回执；只填 `ReceiptRef`、或带旧 `ReceiptRef` 被其他调用覆盖都不算门禁写入。`GoalAnchor.Validate` 与设置了 `State` 的 `NewPlanExecutor` 拒绝 Scope 或 Key 为空的项。
+    - `NOOP` 只认门禁写过的目标：同幂等键已有回执，或目标 Cell 带 `ReceiptRef` 且值与 Payload 规范化后相等。宿主或输出绑定写入的同值 Cell 仍按 `APPLIED` 执行，否则外部系统从未被写过却被判为无需写入。
+    - 检查 4 的计划层判定需要宿主给 `PlanConfig.State`（`*state.UnifiedState`）：执行器本身拿不到步骤 Agent 的状态。未设置时不检查。
+    - 锁的范围：按幂等键与目标 Cell 两把键加锁，不同幂等键写同一目标也串行，避免两次写入读到同一旧版本。锁在执行槽之后获取，在 `applyCells` 后释放。
+    - 替换工具：门禁按 `PreSubstitute` 实际执行的工具的声明判定，原工具的声明不随调用转移。
+    - `PayloadSchema` 必填：没有 schema 无法完成检查 2。`UndoPath` 处的值须为字符串，其他类型按未返回处理，裁决为 `applied_with_warnings`。
+    - 裁决值使用小写（`applied`、`applied_with_warnings`、`noop`、`blocked`），与事件名 `writeback_<verdict>` 一致。
+    - 宿主 reconcile 确认副作用已发生时，只补写回执与目标 Cell，不补输出绑定的 Cell（宿主给出的结果不保证有绑定所需的字段）。
 - [ ] **T3.2**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 引入声明式断点兼容迁移策略。
   - 失败场景：部署新版本后，旧版本挂起的运行因步骤结构变化无法恢复，只能人工丢弃。
   - 验收：用旧版本日志在新版本上按迁移规则恢复成功、无规则时明确拒绝的测试。

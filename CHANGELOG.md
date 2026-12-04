@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增：Dispatcher 结构写回门禁
+
+此前工具写外部系统或状态对象时，作用域、内容格式、引用对象是否存在、内容是否来自已验收结果都靠工具自己把关；同一写入被模型重复发出会再执行一次，写入后也没有回执与撤销句柄可查，计划“全部步骤完成”也不代表目标要求的对象都已写入。
+
+- `tools.DispatchConfig.Writeback map[string]WritebackSpec`：宿主按工具名声明写回门禁，只能声明在合并 `MetadataOverrides` 后仍非只读的工具上，`NewDispatcher` 校验路径、`PayloadSchema`（必填）、引用、`AcceptedPaths`（首段须是输入绑定字段）、幂等键与 `UndoPath`（必填），以及与输出绑定的冲突（目标 Cell 不能同时由输出绑定写入，输出绑定不能写入回执作用域），错误为 `CodeInvalidConfig`。
+- 执行前裁决：作用域与 `ResourceScopes[ScopeKey]` 不符、Payload 缺失或不符 schema、引用的 Cell 不存在、`AcceptedPaths` 的值不是从带 `Provenance.ReceiptRef` 的 Cell 注入、幂等键缺项、目标键为空或目标 Cell 不可变时为 `blocked`，以 `Rejected` 结果交给模型并列出违规项，工具不执行。同一工具同一幂等键已有回执，或目标 Cell 由门禁写入且值与 Payload 相同时为 `noop`，工具不执行。
+- 执行后：成功结果在同一条 durable 记录中写入不可变回执 Cell（作用域 `state.WritebackScope`，键 `<工具>/<幂等键 SHA-256>`，值为 `state.WritebackReceipt`）与目标 Cell（`Provenance.ReceiptRef` 指向回执）。撤销句柄取结果中 `UndoPath` 处的字符串，缺失时裁决为 `applied_with_warnings`，回执 `UndoRef` 为空。
+- 裁决随调用记录持久化，回放返回原裁决，不按变化后的状态重判；非回放时发 `writeback_<verdict>` 事件；`DispatchResult.Writeback *WritebackOutcome` 给出裁决、违规项、警告与回执。
+- 同一 Dispatcher 内同幂等键或同目标的调用串行执行；跨进程去重仍由工具自身幂等或 harness `effects` 负责。经 `PreSubstitute` 替换的调用按实际执行工具的声明判定。
+- 受门禁约束的调用须带 CallID，ctx 须绑定 `MechanicalState`，否则报 `CodeInvalidConfig`。
+- `state.GoalAnchor.RequiredWrites []CellRef`：目标必须经门禁写入的对象，`GoalAnchor.Validate` 与设置了 `State` 的 `NewPlanExecutor` 拒绝 Scope 或 Key 为空的项。`workflow.PlanConfig.State` 设置后，全部步骤完成时若某个对象缺失，或其 `ReceiptRef` 没有指向写回作用域中以它为目标、由同一次调用产生的不可变回执，`Run` 以 `PlanWritebackIncomplete`（`writeback_incomplete`，`CodeStateValidation`）停止。
+
 ### 新增：计划执行器按 DAG 调度步骤，失败时只重规划失败步骤及其下游
 
 此前中间步骤失败只能整份计划重来，已完成步骤的副作用会被再执行一次；`needs_review` 步骤的下游也不会被拦住。

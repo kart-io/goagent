@@ -62,6 +62,17 @@ Content a tool fetches from outside the system (web pages, search results, HTTP 
 - Taint lives as long as the `UnifiedState`: it is not cleared between runs, because the untrusted content stays in the session history, and it persists with `WithSessionState`. A host that wants a clean slate supplies a new state. Because taint belongs to the state, an agent shared by several sessions shares their taint: give each session its own agent.
 - The Builder binds its state with `state.WithUnifiedState` on every execution. A nested agent starts with the outer agent's taint and hands its own back when it returns, including on failure. A Dispatcher used without a bound `UnifiedState` does not track taint, and tools given with `WithTools` bypass the Dispatcher entirely: use `WithDispatcher` where taint matters.
 
+## Structural Writeback Gate
+
+A tool that writes a state object (a ticket, an invoice, a payroll record) relies on the host to keep the write inside the caller's tenant, well formed, pointing at objects that exist, and built from accepted results rather than model text. `DispatchConfig.Writeback` declares these rules per tool, and the Dispatcher enforces them before the tool runs; see [tools](../../tools/README.md#writeback-gate) for the declaration.
+
+- Scope: `ScopePath` must equal `AuthorityScope.ResourceScopes[ScopeKey]` when the bound scope sets that key, so the writeback gate follows the authority binding above.
+- Accepted content: `AcceptedPaths` must be filled by input bindings from cells carrying `Provenance.ReceiptRef`, which the host sets after acceptance or the gate sets on the cells it writes. Model-supplied values for those fields are rejected.
+- Required objects: `GoalAnchor.RequiredWrites` lists the cells the goal must write. `workflow.PlanExecutor` with `PlanConfig.State` stops with `writeback_incomplete` when the plan completes while one of them has no receipt naming it in `state.WritebackScope`, so a hand-set `ReceiptRef` does not count; a single call is not held to the whole list.
+- A blocked call returns to the model as a `Rejected` result listing the violations, so the model can correct it; repeated rejections end through `LoopExhaustedError` or a `PreStep` stop. Hosts that want to abort on the first block do so in `OnResult`.
+- The gate serializes calls with the same idempotency key or target within one Dispatcher. Several processes writing the same object need the tool to be idempotent itself, or the harness `effects` queue; the receipt's idempotency key is the hash those layers can share.
+- The undo handle comes from the tool, since only the tool knows how to reverse its external effect. A tool that returns none still has its write recorded, with verdict `applied_with_warnings`, rather than being reported as failed and retried.
+
 ## Two-Phase Admission in the Dispatcher
 
 - `MaxConcurrency` (default 4) only constrains actual execution and is no longer occupied by approval waits.

@@ -132,6 +132,7 @@ func TestNewPlanExecutorValidatesConfig(t *testing.T) {
 		{"初始步骤已失败", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepFailed}}, agentErrors.CodeInvalidConfig},
 		{"初始步骤运行中", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepRunning}}, agentErrors.CodeInvalidConfig},
 		{"依赖不存在", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", DependsOn: []string{"zz"}}}, agentErrors.CodeStateValidation},
+		{"必需写入缺 Key", PlanConfig{Executor: exec, State: state.NewUnifiedState(state.GoalAnchor{RequiredWrites: []state.CellRef{{Scope: "ticket"}}})}, chainPlan(), agentErrors.CodeInvalidConfig},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -742,4 +743,69 @@ func (f *toggleSave) Save(ctx context.Context, id string, snap *durable.Snapshot
 		return errors.New("磁盘写满")
 	}
 	return f.FileStore.Save(ctx, id, snap)
+}
+
+// 步骤全部完成但目标要求的写入未经写回门禁落地时，计划不能报告完成。
+func TestPlanExecutorRequiredWrites(t *testing.T) {
+	ticket := state.CellRef{Scope: "ticket", Key: "t-1"}
+	prov := func(callID, receiptRef string) state.Provenance {
+		return state.Provenance{ProducerTool: "update_ticket", CallID: callID, ReceiptRef: receiptRef, CapturedAt: time.Now(), Version: 1}
+	}
+	target := func(receiptRef string) *state.StateCell {
+		return &state.StateCell{Scope: ticket.Scope, Key: ticket.Key, Value: "closed", Provenance: prov("c1", receiptRef)}
+	}
+	receipt := func(to state.CellRef, immutable bool) *state.StateCell {
+		return &state.StateCell{
+			Scope: state.WritebackScope, Key: "update_ticket/k1", Immutable: immutable, Provenance: prov("c1", ""),
+			Value: state.WritebackReceipt{Tool: "update_ticket", CallID: "c1", IdempotencyKey: "k1", Target: to},
+		}
+	}
+	const ref = "writeback/update_ticket/k1"
+	overwritten := target(ref)
+	overwritten.Provenance = prov("c2", ref)
+	cases := []struct {
+		name      string
+		cells     []*state.StateCell
+		roundTrip bool
+		missing   bool
+	}{
+		{name: "经门禁写入", cells: []*state.StateCell{receipt(ticket, true), target(ref)}},
+		{name: "经门禁写入且状态经 JSON 往返", cells: []*state.StateCell{receipt(ticket, true), target(ref)}, roundTrip: true},
+		{name: "带旧 ReceiptRef 被其他调用覆盖", cells: []*state.StateCell{receipt(ticket, true), overwritten}, missing: true},
+		{name: "未写入", missing: true},
+		{name: "绕过门禁写入", cells: []*state.StateCell{target("")}, missing: true},
+		{name: "ReceiptRef 不在写回作用域", cells: []*state.StateCell{target("other/update_ticket/k1")}, missing: true},
+		{name: "回执不存在", cells: []*state.StateCell{target(ref)}, missing: true},
+		{name: "回执指向其他对象", cells: []*state.StateCell{receipt(state.CellRef{Scope: "ticket", Key: "t-2"}, true), target(ref)}, missing: true},
+		{name: "回执可变", cells: []*state.StateCell{receipt(ticket, false), target(ref)}, missing: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "关闭工单", RequiredWrites: []state.CellRef{ticket}})
+			for _, c := range tc.cells {
+				require.NoError(t, st.Mechanical.SetCell(*c))
+			}
+			if tc.roundTrip {
+				data, err := json.Marshal(st)
+				require.NoError(t, err)
+				st = &state.UnifiedState{}
+				require.NoError(t, json.Unmarshal(data, st))
+			}
+			exec := newScripted()
+			p, err := NewPlanExecutor(PlanConfig{Executor: exec, State: st}, chainPlan())
+			require.NoError(t, err)
+			res, err := p.Run(context.Background())
+			for _, s := range res.Steps {
+				require.Equal(t, state.StepCompleted, s.Status)
+			}
+			if !tc.missing {
+				require.NoError(t, err)
+				return
+			}
+			stop := requireStopped(t, err, PlanWritebackIncomplete, "")
+			require.True(t, agentErrors.IsCode(stop.Err, agentErrors.CodeStateValidation), "%v", stop.Err)
+			require.Contains(t, err.Error(), "计划停止（writeback_incomplete）")
+			require.Contains(t, err.Error(), "ticket/t-1")
+		})
+	}
 }

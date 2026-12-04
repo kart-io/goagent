@@ -15,13 +15,19 @@ import (
 // GoalAnchor captures the immutable mission goal, non-goals, hard constraints,
 // and acceptance criteria across long-horizon turns.
 type GoalAnchor struct {
-	GoalID             string    `json:"goal_id"`
-	Objective          string    `json:"objective"`
-	NonGoals           []string  `json:"non_goals,omitempty"`
-	HardConstraints    []string  `json:"hard_constraints,omitempty"`
-	AcceptanceCriteria []string  `json:"acceptance_criteria,omitempty"`
-	Version            int64     `json:"version,omitzero"`
-	CreatedAt          time.Time `json:"created_at,omitzero"`
+	GoalID             string   `json:"goal_id"`
+	Objective          string   `json:"objective"`
+	NonGoals           []string `json:"non_goals,omitempty"`
+	HardConstraints    []string `json:"hard_constraints,omitempty"`
+	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
+	// RequiredWrites are the cells the mission must write through the tool
+	// Dispatcher's writeback gate. workflow.PlanExecutor stops with
+	// writeback_incomplete when the plan finishes while one of them has no
+	// receipt in WritebackScope naming it. Validate rejects entries with an
+	// empty Scope or Key.
+	RequiredWrites []CellRef `json:"required_writes,omitempty"`
+	Version        int64     `json:"version,omitzero"`
+	CreatedAt      time.Time `json:"created_at,omitzero"`
 }
 
 // Validate checks that the anchor carries a valid goal ID and objective.
@@ -31,6 +37,13 @@ func (g GoalAnchor) Validate() error {
 			WithComponent("state").
 			WithOperation("validate_goal_anchor")
 	}
+	for _, ref := range g.RequiredWrites {
+		if !ref.valid() {
+			return agentErrors.Newf(agentErrors.CodeStateValidation, "目标锚点的 RequiredWrites 含空的 Scope 或 Key：%q", ref.String()).
+				WithComponent("state").
+				WithOperation("validate_goal_anchor")
+		}
+	}
 	return nil
 }
 
@@ -39,6 +52,7 @@ func (g GoalAnchor) Clone() GoalAnchor {
 	g.NonGoals = slices.Clone(g.NonGoals)
 	g.HardConstraints = slices.Clone(g.HardConstraints)
 	g.AcceptanceCriteria = slices.Clone(g.AcceptanceCriteria)
+	g.RequiredWrites = slices.Clone(g.RequiredWrites)
 	return g
 }
 
@@ -70,6 +84,26 @@ type CellRef struct {
 }
 
 func (r CellRef) String() string { return r.Scope + "/" + r.Key }
+
+// WritebackScope is the scope of the receipt cells the tool Dispatcher's
+// writeback gate records; a receipt's key is "<tool>/<idempotency key>".
+const WritebackScope = "writeback"
+
+// WritebackReceipt records one write applied through the tool Dispatcher's
+// writeback gate. It is stored as an immutable cell in WritebackScope, and the
+// written target cell's Provenance.ReceiptRef names that cell. IdempotencyKey
+// is the hex SHA-256 of the declared idempotency key values; PreviousVersion
+// is the target cell's version before the write (0 when it did not exist);
+// UndoRef is the undo handle the tool returned, empty when it returned none.
+type WritebackReceipt struct {
+	Tool            string    `json:"tool"`
+	CallID          string    `json:"call_id"`
+	IdempotencyKey  string    `json:"idempotency_key"`
+	Target          CellRef   `json:"target"`
+	PreviousVersion int64     `json:"previous_version,omitzero"`
+	UndoRef         string    `json:"undo_ref,omitempty"`
+	AppliedAt       time.Time `json:"applied_at"`
+}
 
 func (r CellRef) valid() bool {
 	return strings.TrimSpace(r.Scope) != "" && strings.TrimSpace(r.Key) != ""
