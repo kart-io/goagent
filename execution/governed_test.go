@@ -37,7 +37,9 @@ func governedRegistry(t *testing.T, effects *int) *tools.Registry {
 }
 
 func governedConfig() *tools.DispatchConfig {
-	return &tools.DispatchConfig{MaxAdmissionConcurrency: 2, MaxQueued: 4, Authorize: func(context.Context, string, *interfaces.ToolInput) error { return nil }}
+	return &tools.DispatchConfig{MaxAdmissionConcurrency: 2, MaxQueued: 4, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})}
 }
 
 func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
@@ -61,7 +63,7 @@ func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
 			}
 			cfg := *governedConfig()
 			if which == "无授权" {
-				cfg.Authorize = nil
+				cfg.Authorization = nil
 			}
 			if which == "无准入限制" {
 				cfg.MaxAdmissionConcurrency = 0
@@ -82,11 +84,18 @@ func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
 
 func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	scope := governedScope(t, budget.Config{RootKey: "run", Version: "v1", MaxModelRequests: 2, MaxToolCalls: 1}, time.Second)
-	effects, authorized := 0, 0
+	effects, exposed, authorized := 0, 0, 0
 	registry := governedRegistry(t, &effects)
 	model := mocks.NewScriptedClient(mocks.ToolCallReply("查询", mocks.ToolCall("c1", "lookup", "{}")), mocks.TextReply("完成", "回执"))
 	cfg := *governedConfig()
-	cfg.Authorize = func(context.Context, string, *interfaces.ToolInput) error { authorized++; return nil }
+	cfg.Authorization = interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		if req.Args == nil {
+			exposed++
+		} else {
+			authorized++
+		}
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})
 	b, report, err := execution.NewGovernedBuilder(model, scope, "agent", registry, cfg)
 	require.NoError(t, err)
 	require.Equal(t, "run", report.RunID)
@@ -109,6 +118,7 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	require.Equal(t, "回执", out.Result)
 	require.Equal(t, 1, effects)
 	require.Equal(t, 1, authorized)
+	require.Equal(t, 2, exposed, "每轮模型请求前做一次 Layer 1 暴露裁决")
 	_, err = a.AsRunnable().Invoke(ctx, "额度耗尽")
 	require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
 	require.Len(t, model.Requests(), 2)

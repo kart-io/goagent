@@ -74,12 +74,19 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		b, _, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 1, MaxQueued: 1,
-			Authorize: func(_ context.Context, name string, in *interfaces.ToolInput) error {
-				if name != "verify" {
-					return fmt.Errorf("未知工具")
+			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if req.Tool != "verify" {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "未知工具"}, nil
 				}
-				return contract.CheckArguments(in)
-			},
+				// Args 为 nil 是 Layer 1 暴露裁决，参数留到调用时校验。
+				if req.Args == nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+				}
+				if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+				}
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}),
 		})
 		if e != nil {
 			return got, e

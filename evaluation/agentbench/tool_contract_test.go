@@ -39,9 +39,12 @@ func TestToolContractRejectsRoundedAndWrongArguments(t *testing.T) {
 				effects++
 				return &interfaces.ToolOutput{Success: true, Result: contract.Receipt}, nil
 			})))
-			dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorize: func(_ context.Context, _ string, input *interfaces.ToolInput) error {
-				return contract.CheckArguments(input)
-			}})
+			dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+				}
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			})})
 			require.NoError(t, err)
 			args, ok := toolargs.Parse(tc.raw)
 			require.True(t, ok)
@@ -73,7 +76,15 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 			effects++
 			return &interfaces.ToolOutput{Success: true, Result: map[string]string{"receipt": contract.Receipt}}, nil
 		})))
-		d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error { return contract.CheckArguments(in) }})
+		d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			if req.Args == nil {
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}
+			if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+				return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+			}
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})})
 		require.NoError(t, err)
 		ctrl, err := budget.NewDurable(budget.Config{RootKey: "receipt", Version: "v2", MaxModelRequests: 3, MaxToolCalls: 1}, store)
 		require.NoError(t, err)

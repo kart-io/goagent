@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 type collector struct{ events []Event }
@@ -118,4 +119,46 @@ func TestMarkCached(t *testing.T) {
 		})
 	}
 	t.Run("disabled", func(t *testing.T) { MarkCached(context.Background()) })
+}
+
+func TestObserveEnrichesPrincipalVersionsAndCausalFields(t *testing.T) {
+	sink := &collector{}
+	ctx := WithObserver(context.Background(), sink)
+	ctx = interfaces.WithPrincipal(ctx, interfaces.Principal{Subject: "u-1", TenantID: "t-1", Roles: []string{"ops"}})
+	ctx = WithVersions(ctx, ComponentVersions{
+		PromptVersion:     "p-v2",
+		ModelVersion:      "m-v1",
+		PolicyVersion:     "pol-v3",
+		ToolSchemaVersion: "ts-v1",
+		SkillVersions:     []string{"skill-a@1"},
+	})
+	ctx = WithOutcomeKey(ctx, "outcome-99")
+
+	ctx, end := Start(ctx, Event{
+		Type:             "tool",
+		Path:             "refund",
+		IntentID:         "intent-1",
+		ApprovalID:       "appr-1",
+		StateDeltaDigest: "sha256:abc",
+	})
+	end(nil, false)
+	_ = ctx
+
+	require.Len(t, sink.events, 2)
+	for _, ev := range sink.events {
+		require.NotNil(t, ev.Principal)
+		require.Equal(t, "u-1", ev.Principal.Subject)
+		require.NotNil(t, ev.Versions)
+		require.Equal(t, "p-v2", ev.Versions.PromptVersion)
+		require.Equal(t, "pol-v3", ev.Versions.PolicyVersion)
+		require.Equal(t, []string{"skill-a@1"}, ev.Versions.SkillVersions)
+		require.Equal(t, "intent-1", ev.IntentID)
+		require.Equal(t, "appr-1", ev.ApprovalID)
+		require.Equal(t, "outcome-99", ev.OutcomeKey)
+		require.Equal(t, "sha256:abc", ev.StateDeltaDigest)
+	}
+
+	// 修改回调拿到的切片不应影响后续事件。
+	sink.events[0].Versions.SkillVersions[0] = "tampered"
+	require.Equal(t, "skill-a@1", sink.events[1].Versions.SkillVersions[0])
 }

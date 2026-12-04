@@ -69,6 +69,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `examples/advanced/tool-selector` 改用 `builder.WithToolFilter` 重写；`examples/advanced/observability` 不再挂载中间件。
 
+### 破坏性变更：工具授权改为 `AuthorizationProvider`
+
+Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权限范围与合并覆盖表后的元数据；远程工具自报的风险等级不再被信任。
+
+| 原用法 | 迁移 |
+|---|---|
+| `DispatchConfig.Authorize func(ctx, name string, in *interfaces.ToolInput) error` | `DispatchConfig.Authorization interfaces.AuthorizationProvider`；普通函数用 `interfaces.AuthorizationFunc(func(ctx, req interfaces.AuthRequest) (interfaces.AuthResult, error))` 适配 |
+| 返回 `nil` 放行、返回错误拒绝 | 返回 `AuthResult{Decision: AuthAllow}` 放行、`AuthDeny` 拒绝；新增 `AuthAsk`，与 `PreHook` 的 Ask 合并为一次审批（不提供会话授权），没有 `Pipeline` 或审批人时按“需要审批但无审批人”拒绝 |
+| 回调里的 `name`、`in.Args` | `req.Tool`、`req.Args`（绑定注入后的参数）；`req.Meta` 为合并覆盖表后的元数据 |
+| 自行从 ctx 取调用者身份 | `req.Principal`、`req.Scope`，由宿主经 `interfaces.WithPrincipal`、`interfaces.WithAuthorityScope` 写入 ctx |
+| `execution.NewGovernedBuilder` 要求 `Authorize` | 改为要求 `Authorization` |
+
+- provider 报错、空裁决或未知裁决一律以 `CodeAccessDenied` 中止，panic 以 `PanicError` 中止（失败即关闭）。日志中已完成的调用回放时不再询问。
+- `Governance().AuthorizationConfigured` 改为反映 `Authorization` 是否配置。
+- 新增 `ToolMetadata.Remote`，`mcp/remote` 与 `a2a/remote` 的工具自动设置。**行为变化**：`Remote` 且未登记的工具按 `DangerHigh`、非只读、无权限范围处理，按风险放行的 provider 会对这类工具改判。需要沿用原等级时在新增的 `DispatchConfig.MetadataOverrides map[string]tools.MetadataOverride{Danger, ReadOnly, PermissionScope}` 中登记；登记即整体替换三项自报值，对本地工具同样生效。未知工具名、非法风险等级在 `NewDispatcher` 报配置错误。`Descriptor()` 与 `Governance()` 给出合并后的值。
+
+### 变更：工具授权在组装工具列表时先做一次（Layer 1）
+
+- 新增 `tools.AuthorizeExposure(ctx, ts)`：对 `Dispatcher.Tools()` 返回的工具以 `Args == nil` 调用 `DispatchConfig.Authorization`，去掉 `AuthDeny` 的工具，`AuthAsk` 保留到调用时审批；provider 报错、panic 或未知裁决时整体失败（失败即关闭）。另有 `tools.ExposureAuthorized`、`tools.ExposureDenial`。
+- builder 每步在工具过滤器之前执行它：被拒工具不进入模型可见列表，发 `tool_filtered` 事件（路径 `authorization/<工具名>`）；过滤器只在授权后的工具中选择。持久运行中结果与过滤器结果写进同一条 `loop/tools/<步>` 记录，恢复时沿用日志中的工具集。
+- **行为变化**：只按参数裁决的 provider 须在 `req.Args == nil` 时放行，否则工具在组装阶段就被去掉，模型看不到。每轮模型请求前会对每个工具调用一次 provider。
+- 启用授权的持久运行，工具选择记录的意图新增 `authorization` 标识，升级前在途的运行无法恢复。
+- 被包装（如 `tools/middleware.Wrap`）的 Dispatcher 工具不做 Layer 1 裁决，调用时的 Layer 2 不受影响。
+
+### 新增：工具参数绑定到机械状态
+
+- `DispatchConfig.Bindings map[string]tools.ToolBinding`：宿主声明工具的哪些参数从 ctx 中的 `MechanicalState`（`state.WithMechanicalState` 绑定，`state.MechanicalStateFrom` 读取）注入（`InputBinding{Field, Cell, Producer}`），以及成功结果中哪些字段记为 Cell（`OutputBinding{Path, Cell, TTL, Immutable}`）。未登记的工具、字段不在 schema 顶层、坐标为空、重复绑定、负有效期、空路径段在 `NewDispatcher` 报 `CodeInvalidConfig`。
+- 输入：被绑定字段从模型可见的 `ArgsSchema()` 中去掉；模型自填、Cell 缺失、来源工具不符或已过期都按参数错误返回给模型，不回退到模型生成的值。调用时 ctx 未绑定 `MechanicalState`，或有输出绑定的调用缺 `CallID`，报 `CodeInvalidConfig`。
+- 输出：Cell 的 `Provenance` 记录来源工具、`CallID`、捕获时间与有效期，和工具结果写进同一条持久记录（`goagent_cells`），首次执行与回放都写回 `MechanicalState`；路径缺失发 `state_binding_missing` 事件；会覆盖已有不可变 Cell 的调用在执行前以业务拒绝返回。
+- `ToolMetadata.RequiresFreshState` 生效：声明它的工具必须登记输入绑定，否则 `NewDispatcher` 报 `CodeInvalidConfig`；准入与审批之后、执行之前复核注入的 Cell，已删除、过期或被其他版本覆盖时以 `CodeConflict` 中止，工具不执行。
+
+### 变更：`core/state` 三平面按 `(Scope, Key)` 定位，叙事平面类型化
+
+`core/state/planes.go` 尚未进入任何发布版本，以下只影响直接依赖 master 的代码。
+
+| 旧 | 新 |
+|---|---|
+| `MechanicalState.GetCell(key)`、`RequireFresh(key, ...)` | `GetCell(state.CellRef{Scope, Key})`、`RequireFresh(ref, ...)`；不同 Scope 的同名 Key 互不覆盖 |
+| `StateCell` 只有 `Key` | 新增必填 `Scope`，`SetCell` 缺 Scope、Key、`ProducerTool` 或 `CallID` 时拒绝 |
+| `MechanicalState` 的 JSON 为 `{key: cell}` | 按 Scope、Key 排序的数组；反序列化拒绝缺坐标、缺来源或重复的单元 |
+| `UnifiedState.Anchor` 字段 | `Anchor()`；完整叙事平面用 `Narrative()`（`SessionNarrative{Anchor, LedgerSeq}`） |
+| `UnifiedState` 上的 `Get`/`Set`/`Update`/`Snapshot`/`Delete`/`Clear`/`Keys`/`Size` | 删除，三平面不再实现 `state.State` 键值接口 |
+| `UnifiedState.Clone()` 返回 `state.State` | 返回 `*UnifiedState` |
+
+新增：
+
+- `UnifiedState.AdvanceLedger(seq)` 推进已消费的 Ledger 序号，回退返回 `CodeConflict`；`AddTaint`/`TaintedBy` 记录只增不减的污点标签。
+- 计划步骤新增 `needs_review` 状态：下游保持阻塞，只能经 `PlanWorkspace.Review(id, ReviewRecord)` 带审阅人、结论与证据引用解除；重新规划不能删除或改写已完成与待审阅的步骤，也不能伪造审阅记录。
+- 存在（传递）依赖关系的两个步骤不能同时处于 running。
+
 ### 修复：上下文策略在长任务中丢失关键信息
 
 - `contextpolicy.OffloadConfig` 新增 `MaxFinalRestoreTokens`：final 轮此前把全部卸载结果原样还原，长任务累计内容会超出模型上下文。设置后按最近优先还原，超出预算的结果保留首尾、中间标注省略字数。0（默认）保持原行为，身份不变；设置后身份随之变化，旧 durable 运行须用原配置恢复。

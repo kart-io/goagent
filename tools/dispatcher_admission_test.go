@@ -210,19 +210,20 @@ func TestDispatcherSubstituteAuthorizationConsumesOriginalTimeout(t *testing.T) 
 		}
 		return PreDecision{}, nil
 	}}}}
-	d := argDispatcher(t, DispatchConfig{Timeout: 40 * time.Millisecond, Pipeline: p, Authorize: func(ctx context.Context, name string, _ *interfaces.ToolInput) error {
-		if name != "target" {
-			return nil
+	d := argDispatcher(t, DispatchConfig{Timeout: 40 * time.Millisecond, Pipeline: p, Authorization: interfaces.AuthorizationFunc(func(ctx context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		allow := interfaces.AuthResult{Decision: interfaces.AuthAllow}
+		if req.Tool != "target" {
+			return allow, nil
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			return nil
+			return allow, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return interfaces.AuthResult{}, ctx.Err()
 		}
-	}}, source, target)
+	})}, source, target)
 	_, err := d.Invoke(ctx, admissionRequest("source"))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Zero(t, calls.Load())

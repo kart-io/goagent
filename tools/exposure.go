@@ -1,0 +1,60 @@
+package tools
+
+import (
+	"context"
+
+	"github.com/kart-io/goagent/interfaces"
+)
+
+// ExposureDenial records a tool that AuthorizeExposure removed, with the
+// provider's reason and policy provenance.
+type ExposureDenial struct {
+	Tool          string `json:"tool"`
+	Reason        string `json:"reason,omitempty"`
+	PolicyID      string `json:"policy_id,omitempty"`
+	PolicyVersion string `json:"policy_version,omitempty"`
+}
+
+// ExposureAuthorized reports whether AuthorizeExposure consults a provider for
+// any of ts, that is whether ts contains a tool returned by Dispatcher.Tools
+// whose Dispatcher has an Authorization provider.
+func ExposureAuthorized(ts []interfaces.Tool) bool {
+	for _, t := range ts {
+		if dt, ok := t.(*dispatchedTool); ok && dt.d.config.Authorization != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// AuthorizeExposure is Layer 1 authorization: before a model request, it asks
+// each Dispatcher tool's Authorization provider (the same one that authorizes
+// calls) with nil Args, the Principal and AuthorityScope bound to ctx and the
+// merged metadata. Tools denied are removed and reported in order; Ask keeps
+// the tool, to be approved when called. An error, a panic or an unknown
+// decision fails with ACCESS_DENIED.
+//
+// Only tools returned by Dispatcher.Tools are checked; other tools, including
+// Dispatcher tools wrapped by tools/middleware.Wrap, are kept unchanged. Layer
+// 2 still authorizes every call.
+func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool) ([]interfaces.Tool, []ExposureDenial, error) {
+	kept := make([]interfaces.Tool, 0, len(ts))
+	var denials []ExposureDenial
+	for _, t := range ts {
+		dt, ok := t.(*dispatchedTool)
+		if !ok || dt.d.config.Authorization == nil {
+			kept = append(kept, t)
+			continue
+		}
+		res, err := dt.d.decide(ctx, dt.entry, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if res.Decision == interfaces.AuthDeny {
+			denials = append(denials, ExposureDenial{Tool: dt.entry.name, Reason: res.Reason, PolicyID: res.PolicyID, PolicyVersion: res.PolicyVersion})
+			continue
+		}
+		kept = append(kept, t)
+	}
+	return kept, denials, nil
+}

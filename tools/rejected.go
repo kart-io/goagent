@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
@@ -52,36 +53,38 @@ func (r rejection) MarshalJSON() ([]byte, error) {
 type journaledOutput struct {
 	*interfaces.ToolOutput
 	Rejected bool `json:"goagent_rejected,omitzero"`
+	// Cells 是按输出绑定从本次结果生成的机械状态单元，与结果同记录写入，回放时据此重建。
+	Cells []state.StateCell `json:"goagent_cells,omitempty"`
 }
 
-func encodeJournaledOutput(out *interfaces.ToolOutput) (json.RawMessage, error) {
+func encodeJournaledOutput(out *interfaces.ToolOutput, cells ...state.StateCell) (json.RawMessage, error) {
 	_, rejected := RejectedResult(out)
-	return json.Marshal(journaledOutput{ToolOutput: out, Rejected: rejected})
+	return json.Marshal(journaledOutput{ToolOutput: out, Rejected: rejected, Cells: cells})
 }
 
 // decodeJournaledOutput 解码日志中的工具结果，数字为 json.Number。
-func decodeJournaledOutput(data json.RawMessage) (*interfaces.ToolOutput, error) {
+func decodeJournaledOutput(data json.RawMessage) (*interfaces.ToolOutput, []state.StateCell, error) {
 	var j journaledOutput
 	if err := json.Unmarshal(data, &j, json.UseNumber); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !j.Rejected {
-		return j.ToolOutput, nil
+		return j.ToolOutput, j.Cells, nil
 	}
 	if j.ToolOutput == nil || j.Success || j.Error != "" {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
+		return nil, nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
 			WithComponent("dispatcher").
 			WithOperation("decode_journaled_output")
 	}
 	m, _ := j.Result.(map[string]any)
 	message, ok := m["message"].(string)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
+		return nil, nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
 			WithComponent("dispatcher").
 			WithOperation("decode_journaled_output")
 	}
 	j.Result = rejection{message: message, data: m["data"]}
-	return j.ToolOutput, nil
+	return j.ToolOutput, nil, nil
 }
 
 // ReconcilableTool is implemented by tools that cannot be idempotent but can

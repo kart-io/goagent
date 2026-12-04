@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // Agent Card 只能把调用引向发现地址同源的接口，其他源的接口被忽略。
@@ -48,5 +50,14 @@ func TestConnectOnlyUsesSameOriginInterfaces(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, client.Destroy())
 		})
+	}
+}
+
+// 远程 Agent 工具标记为 Remote，其风险等级由 Dispatcher 按宿主登记裁决。
+func TestToolIsRemote(t *testing.T) {
+	for _, opts := range [][]Option{nil, {WithDurableInput("v1")}} {
+		tool, err := Tool(&a2aclient.Client{}, "remote_agent", "test", opts...)
+		require.NoError(t, err)
+		require.True(t, interfaces.DescribeTool(tool).Remote)
 	}
 }

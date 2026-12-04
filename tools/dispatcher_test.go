@@ -44,7 +44,7 @@ func newTestDispatcher(t *testing.T, tool interfaces.Tool, cfg tools.DispatchCon
 }
 
 func TestDispatcherValidationAuthorizationAndEffectKey(t *testing.T) {
-	ctx := durable.WithExecutionKey(context.Background(), "node-key")
+	ctx := interfaces.WithPrincipal(durable.WithExecutionKey(context.Background(), "node-key"), interfaces.Principal{Subject: "trusted-user"})
 	authorized := 0
 	tool := &dispatchTestTool{name: "refund", schema: strictOrderSchema, run: func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		if in.ExecutionKey != "node-key" || in.CallerID != "trusted-user" {
@@ -55,13 +55,13 @@ func TestDispatcherValidationAuthorizationAndEffectKey(t *testing.T) {
 		}
 		return &interfaces.ToolOutput{Success: true, Result: "receipt"}, nil
 	}}
-	d := newTestDispatcher(t, tool, tools.DispatchConfig{Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error {
+	d := newTestDispatcher(t, tool, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
 		authorized++
-		if in.CallerID != "trusted-user" {
-			return errors.New("denied")
+		if req.Principal.Subject != "trusted-user" {
+			return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "denied"}, nil
 		}
-		return nil
-	}})
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})})
 	for _, change := range []func(*interfaces.ToolInput){
 		func(in *interfaces.ToolInput) { in.Args["extra"] = "no" },
 		func(in *interfaces.ToolInput) { in.Args["order"] = map[string]any{"id": ""} },
@@ -77,8 +77,7 @@ func TestDispatcherValidationAuthorizationAndEffectKey(t *testing.T) {
 	require.Zero(t, tool.calls.Load())
 	require.Zero(t, authorized)
 	in := validToolInput()
-	in.CallerID = "attacker"
-	_, err := d.Invoke(ctx, tools.ToolRequest{Name: "refund", Input: in})
+	_, err := d.Invoke(interfaces.WithPrincipal(ctx, interfaces.Principal{Subject: "attacker"}), tools.ToolRequest{Name: "refund", Input: in})
 	require.ErrorContains(t, err, "denied")
 	require.Zero(t, tool.calls.Load())
 	in = validToolInput()

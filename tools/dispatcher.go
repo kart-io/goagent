@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools/toolargs"
@@ -59,10 +61,31 @@ type DispatchConfig struct {
 	// share the clock; admission and both queueing stages pause it, and waiting
 	// is bounded only by the host and root budget ctx.
 	Timeout time.Duration `json:"timeout"`
-	// Authorize also runs for model calls with invalid arguments when
-	// ReturnArgumentErrors is enabled, so it may receive arguments that do not
-	// satisfy the schema.
-	Authorize func(context.Context, string, *interfaces.ToolInput) error `json:"-"`
+	// Authorization decides each call after argument validation and before the
+	// journal and pipeline. The request carries the Principal and
+	// AuthorityScope bound to ctx by interfaces.WithPrincipal and
+	// interfaces.WithAuthorityScope, the tool's metadata and the call
+	// arguments; the provider must not modify Args. Deny, an error, a panic or
+	// an unknown decision aborts the call with ACCESS_DENIED. Ask sends the call
+	// to the Pipeline approver together with any hook asks, without offering a
+	// session grant; with no Pipeline or approver the call is rejected back to
+	// the model. Calls already completed in the journal replay without being
+	// asked again. When ReturnArgumentErrors is enabled it also sees calls with
+	// invalid arguments, where only Deny takes effect.
+	Authorization interfaces.AuthorizationProvider `json:"-"`
+	// MetadataOverrides replaces, per tool name, the tool's self-reported
+	// Danger, ReadOnly and PermissionScope as a whole; it is the only way to
+	// lower the DangerHigh a Remote tool otherwise gets. An unknown tool name
+	// or a missing or unknown Danger fails NewDispatcher. Authorization,
+	// Descriptor and Governance all see the merged metadata.
+	MetadataOverrides map[string]MetadataOverride `json:"metadata_overrides,omitempty"`
+	// Bindings declares, per tool name, the arguments filled from and the
+	// result fields recorded into the MechanicalState bound to ctx; see
+	// ToolBinding. An unknown tool name, a bound field that is not a top-level
+	// schema property, or an invalid cell or path fails NewDispatcher. Calls
+	// to a bound tool fail with INVALID_CONFIG when ctx has no MechanicalState,
+	// or, for output bindings, when the call has no CallID.
+	Bindings map[string]ToolBinding `json:"bindings,omitempty"`
 	// OnResult is called synchronously after each result is obtained and
 	// before tool_end: first executions, journal replays and argument error
 	// results returned to the model all trigger it, so the host can rebuild its
@@ -90,9 +113,16 @@ type DispatchConfig struct {
 	// Pipeline runs pre-call hooks, approval, guards, execution wrappers and
 	// post-call hooks for calls with valid arguments; nil means execute
 	// directly. It targets model behavior (rejections go back to the model for
-	// revision); Authorize targets host authorization (rejection aborts). The
+	// revision); Authorization targets host authorization (denial aborts). The
 	// two are complementary.
 	Pipeline *Pipeline `json:"-"`
+}
+
+// MetadataOverride is the host's registered governance metadata for one tool.
+type MetadataOverride struct {
+	Danger          interfaces.DangerLevel `json:"danger_level"`
+	ReadOnly        bool                   `json:"read_only,omitzero"`
+	PermissionScope string                 `json:"permission_scope,omitempty"`
 }
 
 // DispatchResult is the result of one call passed to OnResult. Args and Output
@@ -119,11 +149,14 @@ type ToolRequest struct {
 type dispatchEntry struct {
 	tool                      interfaces.Tool
 	name, description, schema string
-	resolved                  *jsonschema.Resolved
-	version                   string
-	policy                    *durable.OperationPolicy
-	timeout                   time.Duration
-	metadata                  interfaces.ToolMetadata
+	// modelSchema 是模型可见的 schema：去掉了输入绑定字段；日志意图与参数校验仍用 schema。
+	modelSchema string
+	resolved    *jsonschema.Resolved
+	version     string
+	policy      *durable.OperationPolicy
+	timeout     time.Duration
+	metadata    interfaces.ToolMetadata
+	binding     ToolBinding
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -203,8 +236,8 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		if e != nil {
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
 		}
-		meta := interfaces.DescribeTool(tool)
-		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
+		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
+		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
 		if meta.Timeout > 0 {
 			entry.timeout = meta.Timeout
 		} else if meta.Timeout < 0 {
@@ -245,7 +278,41 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		d.names = append(d.names, name)
 	}
 	slices.Sort(d.names)
+	if err := d.checkOverrides(); err != nil {
+		return nil, err
+	}
+	if err := d.checkBindings(); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// governedMetadata 用宿主登记值替换自报的治理元数据；远程工具的自报值不可信，未登记时按最严处理。
+func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
+	if o, ok := overrides[name]; ok {
+		meta.Danger, meta.ReadOnly, meta.PermissionScope = o.Danger, o.ReadOnly, o.PermissionScope
+	} else if meta.Remote {
+		meta.Danger, meta.ReadOnly, meta.PermissionScope = interfaces.DangerHigh, false, ""
+	}
+	return meta
+}
+
+var dangerLevels = []interfaces.DangerLevel{interfaces.DangerLow, interfaces.DangerMedium, interfaces.DangerHigh, interfaces.DangerCritical}
+
+func (d *Dispatcher) checkOverrides() error {
+	for _, name := range slices.Sorted(maps.Keys(d.config.MetadataOverrides)) {
+		var err *agentErrors.AgentError
+		switch o := d.config.MetadataOverrides[name]; {
+		case d.entries[name].tool == nil:
+			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
+		case !slices.Contains(dangerLevels, o.Danger):
+			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
+		default:
+			continue
+		}
+		return err.WithComponent("dispatcher").WithOperation("initialize").WithContext("tool_name", name)
+	}
+	return nil
 }
 
 func nilTool(tool interfaces.Tool) bool {
@@ -371,18 +438,25 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = vctx.Err(); err != nil {
 		return nil, err
 	}
-	// 参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。
+	ms, err := boundState(vctx, entry, input.CallID)
+	if err != nil {
+		return nil, err
+	}
+	// 参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。绑定注入在校验之前。
 	var argResult *interfaces.ToolOutput
-	if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-		message := err.Error()
-		if detail, ok := err.(*agentErrors.AgentError); ok {
-			message = detail.Message
-		}
-		err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", req.Name, message), Err: err}
-	} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
-		if err = custom.Validate(vctx, &input); err == nil {
-			if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-				return nil, err
+	pinned, err := bindInputs(vctx, ms, entry, &input)
+	if err == nil {
+		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+			message := err.Error()
+			if detail, ok := err.(*agentErrors.AgentError); ok {
+				message = detail.Message
+			}
+			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", req.Name, message), Err: err}
+		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
+			if err = custom.Validate(vctx, &input); err == nil {
+				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -393,7 +467,8 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		}
 		err = nil
 	}
-	if err = d.authorize(vctx, req.Name, &input); err != nil {
+	authAsk, err := d.authorize(vctx, entry, &input)
+	if err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -412,9 +487,15 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		if checkErr != nil {
 			return nil, checkErr
 		}
-		if !completed {
-			if admitted, err = d.admit(ctx, entry, input, &deadline); err != nil {
+		if conflict := immutableConflict(ms, entry); !completed && conflict != "" {
+			// 不可变单元已存在时执行前拒绝，交还模型；不必再走审批。
+			admitted = &admission{call: newCall(ctx, entry, input), entry: entry, input: input, rejected: Rejected(conflict, nil)}
+		} else if !completed {
+			if admitted, err = d.admit(ctx, entry, input, authAsk, &deadline); err != nil {
 				return nil, err
+			}
+			if admitted.substitutedFor == "" {
+				admitted.pinned = pinned
 			}
 		}
 	}
@@ -431,6 +512,10 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		}
 		defer releaseExecution()
 		resume()
+		// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。
+		if err = recheckFresh(ctx, admitted); err != nil {
+			return nil, err
+		}
 	}
 	ectx, ecancel := withCallDeadline(ctx, deadline)
 	defer ecancel()
@@ -455,7 +540,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		intent, e := json.Marshal(struct {
 			Name, Schema, Caller string
 			Args                 map[string]any
-		}{entry.name, entry.schema, input.CallerID, input.Args})
+		}{entry.name, entry.schema, input.CallerID, intentArgs(entry, input.Args)})
 		if e != nil {
 			return nil, e
 		}
@@ -507,7 +592,11 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				if e != nil || !found {
 					return nil, false, e
 				}
-				data, e := encodeJournaledOutput(result)
+				cells, e := produceCells(callCtx, ms, admitted, input.CallID, result)
+				if e != nil {
+					return nil, false, e
+				}
+				data, e := encodeJournaledOutput(result, cells...)
 				return data, e == nil, e
 			}
 		}
@@ -534,13 +623,21 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				return nil, invokeErr
 			}
 			// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
-			return encodeJournaledOutput(result)
+			cells, cellErr := produceCells(callCtx, ms, admitted, input.CallID, result)
+			if cellErr != nil {
+				return nil, cellErr
+			}
+			return encodeJournaledOutput(result, cells...)
 		})
 		if e != nil {
 			return nil, e
 		}
 		// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
-		out, err = decodeJournaledOutput(record.Value)
+		var cells []state.StateCell
+		out, cells, err = decodeJournaledOutput(record.Value)
+		if err == nil && ms != nil {
+			err = applyCells(ms, cells)
+		}
 		if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
 			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", req.Name).
 				WithComponent("dispatcher").
@@ -583,6 +680,8 @@ type admission struct {
 	input          interfaces.ToolInput
 	rejected       *interfaces.ToolOutput
 	substitutedFor string
+	// pinned 是绑定注入时的单元，RequiresFreshState 工具执行前据此复核。
+	pinned []state.StateCell
 	// args 是进入管线前的参数编码。Call.Args 与执行参数共用同一个 map，钩子改写它会让执行偏离审批过的参数。
 	args json.RawMessage
 }
@@ -615,26 +714,31 @@ func newCall(ctx context.Context, entry dispatchEntry, input interfaces.ToolInpu
 }
 
 // admit 执行管线的调用前钩子、审批与守卫；替代调用按目标工具重新校验、授权并经过准入，但不能再被替代。
-func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, deadline *time.Time) (*admission, error) {
+// authAsk 非 nil 表示授权要求审批，与钩子的 Ask 合并为一次询问。
+func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, authAsk *hookAsk, deadline *time.Time) (*admission, error) {
 	p := d.config.Pipeline
 	if p == nil {
-		return &admission{call: newCall(ctx, entry, input), entry: entry, input: input}, nil
+		a := &admission{call: newCall(ctx, entry, input), entry: entry, input: input}
+		if authAsk != nil {
+			a.rejected = Rejected(entry.name+" requires approval but no approver is available", nil)
+		}
+		return a, nil
 	}
 	a, err := newAdmission(ctx, entry, input, "")
 	if err != nil {
 		return nil, err
 	}
 	// 仅管线准入暂停原超时计时；替代目标的校验、授权仍消耗原调用的剩余额度。
-	gate := func(call *Call, allowSubstitution bool) (*interfaces.ToolOutput, *Substitution, error) {
+	gate := func(call *Call, allowSubstitution bool, authAsk *hookAsk) (*interfaces.ToolOutput, *Substitution, error) {
 		resume, err := pauseClock(deadline)
 		if err != nil {
 			return nil, nil, err
 		}
-		rejected, sub, err := p.gate(ctx, call, allowSubstitution)
+		rejected, sub, err := p.gate(ctx, call, allowSubstitution, authAsk)
 		resume()
 		return rejected, sub, err
 	}
-	rejected, sub, err := gate(a.call, true)
+	rejected, sub, err := gate(a.call, true, authAsk)
 	if err != nil {
 		return nil, err
 	}
@@ -656,47 +760,99 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	input.Args = sub.Args
 	vctx, cancel := withCallDeadline(ctx, *deadline)
 	defer cancel()
-	if err = d.checkSubstitute(vctx, target, &input); err != nil {
+	targetAsk, pinned, err := d.checkSubstitute(vctx, target, &input)
+	if err != nil {
 		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, err)
 	}
 	if a, err = newAdmission(ctx, target, input, entry.name); err != nil {
 		return nil, err
 	}
-	if a.rejected, _, err = gate(a.call, false); err != nil {
+	a.pinned = pinned
+	if a.rejected, _, err = gate(a.call, false, targetAsk); err != nil {
 		return nil, err
 	}
 	return a, a.checkArgs("admit")
 }
 
 // checkSubstitute 对替代调用执行与模型调用相同的校验与授权。替代参数来自宿主钩子，不合法即中止。
-func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) error {
+func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) (*hookAsk, []state.StateCell, error) {
 	vctx, cancel := context.WithTimeout(ctx, target.timeout)
 	defer cancel()
+	ms, err := boundState(vctx, target, input.CallID)
+	if err != nil {
+		return nil, nil, err
+	}
+	pinned, err := bindInputs(vctx, ms, target, input)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := toolargs.Validate(target.resolved, input.Args); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if custom, ok := target.tool.(interfaces.ValidatableTool); ok {
 		if err := custom.Validate(vctx, input); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := toolargs.Validate(target.resolved, input.Args); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
-	return d.authorize(vctx, target.name, input)
+	ask, err := d.authorize(vctx, target, input)
+	return ask, pinned, err
 }
 
-// authorize 执行 DispatchConfig.Authorize。参数可能不满足 Schema，其 panic 单独报告，不算作工具失败。
-func (d *Dispatcher) authorize(ctx context.Context, name string, input *interfaces.ToolInput) (err error) {
-	if d.config.Authorize == nil {
-		return nil
+// authorize 是 Layer 2：按调用参数裁决，拒绝中止调用。
+// 返回非 nil 的 hookAsk 表示需要审批；它不带 Grant，审批人不会看到"本会话允许"。
+func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *interfaces.ToolInput) (*hookAsk, error) {
+	if d.config.Authorization == nil {
+		return nil, nil
 	}
+	res, err := d.decide(ctx, entry, input.Args)
+	if err != nil {
+		return nil, err
+	}
+	switch res.Decision {
+	case interfaces.AuthAsk:
+		return &hookAsk{hook: authorizationAsk, decision: PreDecision{Kind: PreAsk, Feedback: res.Reason}}, nil
+	case interfaces.AuthDeny:
+		e := authDenied(entry.name, "工具 %q 被授权策略拒绝：%s", entry.name, nonEmpty(res.Reason, "未给出原因"))
+		if res.PolicyID != "" {
+			e = e.WithContext("policy_id", res.PolicyID).WithContext("policy_version", res.PolicyVersion)
+		}
+		return nil, e
+	}
+	return nil, nil
+}
+
+// decide 向 DispatchConfig.Authorization 请求裁决，失败一律关闭：出错与未知裁决返回 ACCESS_DENIED，panic 返回 PanicError，
+// 成功时裁决必为 Allow、Ask 或 Deny 之一。Layer 1 与 Layer 2 共用它，保证同一提供方、同一请求形状。
+func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[string]any) (res interfaces.AuthResult, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的授权回调", name), v)
+			res, err = interfaces.AuthResult{}, agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的授权回调", entry.name), v)
 		}
 	}()
-	return d.config.Authorize(ctx, name, input)
+	principal, _ := interfaces.PrincipalFrom(ctx)
+	scope, _ := interfaces.AuthorityScopeFrom(ctx)
+	res, err = d.config.Authorization.AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args})
+	if err != nil {
+		return interfaces.AuthResult{}, agentErrors.Wrapf(err, agentErrors.CodeAccessDenied, "工具 %q 授权失败", entry.name).
+			WithComponent("dispatcher").
+			WithOperation("authorize").
+			WithContext("tool_name", entry.name)
+	}
+	switch res.Decision {
+	case interfaces.AuthAllow, interfaces.AuthAsk, interfaces.AuthDeny:
+		return res, nil
+	}
+	return interfaces.AuthResult{}, authDenied(entry.name, "工具 %q 的授权裁决无效：%q", entry.name, res.Decision)
+}
+
+func authDenied(tool, format string, args ...any) *agentErrors.AgentError {
+	return agentErrors.Newf(agentErrors.CodeAccessDenied, format, args...).
+		WithComponent("dispatcher").
+		WithOperation("authorize").
+		WithContext("tool_name", tool)
 }
 
 // journalCompleted 报告 CallID 在日志中是否已有完成记录。
@@ -718,6 +874,9 @@ func journalCompleted(ctx context.Context, callID string) (bool, error) {
 func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
 	p := d.config.Pipeline
 	if p == nil {
+		if a.rejected != nil {
+			return a.rejected, nil
+		}
 		return d.runTool(ctx, a.entry, a.input, settled, recoverArgs)
 	}
 	out := a.rejected
@@ -993,7 +1152,7 @@ type dispatchedTool struct {
 
 func (t *dispatchedTool) Name() string        { return t.entry.name }
 func (t *dispatchedTool) Description() string { return t.entry.description }
-func (t *dispatchedTool) ArgsSchema() string  { return t.entry.schema }
+func (t *dispatchedTool) ArgsSchema() string  { return t.entry.modelSchema }
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	return t.d.invoke(ctx, ToolRequest{Name: t.entry.name, Input: in}, func(*core.StreamEvent) error { return nil }, t.d.config.ReturnArgumentErrors)
 }
@@ -1004,12 +1163,16 @@ func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (
 // ReturnArgumentErrors the Builder does not reject invalid arguments before
 // committing the model turn.
 func (t *dispatchedTool) Descriptor() interfaces.ToolMetadata {
-	meta := t.entry.metadata
-	meta.IntentVersion = t.entry.version
-	meta.Timeout = t.entry.timeout
+	return t.d.describe(t.entry)
+}
+
+func (d *Dispatcher) describe(entry dispatchEntry) interfaces.ToolMetadata {
+	meta := entry.metadata
+	meta.IntentVersion = entry.version
+	meta.Timeout = entry.timeout
 	meta.DurableCalls = true
 	meta.EmitsEvents = true
-	meta.ReturnArgErrors = t.d.config.ReturnArgumentErrors
+	meta.ReturnArgErrors = d.config.ReturnArgumentErrors
 	return meta
 }
 

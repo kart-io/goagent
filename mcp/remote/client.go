@@ -157,13 +157,13 @@ type remoteTool struct {
 // maxInputRounds 限制单次调用的连续输入轮数。
 const maxInputRounds = 64
 
-// Descriptor implements interfaces.DescribedTool; the tool is interruptible
-// only with WithDurableInput.
+// Descriptor implements interfaces.DescribedTool. The tool is Remote, and
+// interruptible only with WithDurableInput.
 func (t *remoteTool) Descriptor() interfaces.ToolMetadata {
 	if t.durableInput == "" {
-		return interfaces.ToolMetadata{}
+		return interfaces.ToolMetadata{Remote: true}
 	}
-	return interfaces.ToolMetadata{IntentVersion: t.durableInput, Interruptible: true}
+	return interfaces.ToolMetadata{Remote: true, IntentVersion: t.durableInput, Interruptible: true}
 }
 
 type policyTool struct {

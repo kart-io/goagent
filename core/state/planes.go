@@ -1,7 +1,8 @@
 package state
 
 import (
-	"maps"
+	"cmp"
+	"context"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,14 @@ func (g GoalAnchor) Clone() GoalAnchor {
 	return g
 }
 
+// SessionNarrative is the narrative plane: the goal anchor plus a cursor into
+// the core/session event ledger. LedgerSeq is the Seq of the last ledger event
+// already projected into the context; the ledger itself stays in core/session.
+type SessionNarrative struct {
+	Anchor    GoalAnchor `json:"anchor"`
+	LedgerSeq int64      `json:"ledger_seq,omitzero"`
+}
+
 // Provenance identifies the trusted tool call and receipt that produced a
 // mechanical state cell.
 type Provenance struct {
@@ -52,14 +61,32 @@ type Provenance struct {
 	Version      int64     `json:"version,omitzero"`
 }
 
+// CellRef locates a mechanical state cell. Scope names the tenant, session,
+// or sub-agent the value belongs to; the same Key under different scopes
+// refers to different cells.
+type CellRef struct {
+	Scope string `json:"scope"`
+	Key   string `json:"key"`
+}
+
+func (r CellRef) String() string { return r.Scope + "/" + r.Key }
+
+func (r CellRef) valid() bool {
+	return strings.TrimSpace(r.Scope) != "" && strings.TrimSpace(r.Key) != ""
+}
+
 // StateCell stores an authoritative mechanical value with provenance and
 // freshness boundaries; models cannot overwrite it through free-form text.
 type StateCell struct {
+	Scope      string     `json:"scope"`
 	Key        string     `json:"key"`
 	Value      any        `json:"value"`
 	Provenance Provenance `json:"provenance"`
 	Immutable  bool       `json:"immutable,omitzero"`
 }
+
+// Ref returns the cell's (Scope, Key) coordinate.
+func (c StateCell) Ref() CellRef { return CellRef{Scope: c.Scope, Key: c.Key} }
 
 // IsFresh reports whether the cell is valid at the given time.
 func (c StateCell) IsFresh(now time.Time) bool {
@@ -76,24 +103,40 @@ func (c StateCell) Clone() StateCell {
 }
 
 // MechanicalState maintains authoritative mechanical parameters and receipts
-// separate from conversational narratives.
+// separate from conversational narratives. Cells are keyed by CellRef.
 type MechanicalState struct {
 	mu    sync.RWMutex
-	cells map[string]StateCell
+	cells map[CellRef]StateCell
 }
 
 // NewMechanicalState creates an empty mechanical state plane.
 func NewMechanicalState() *MechanicalState {
-	return &MechanicalState{cells: make(map[string]StateCell)}
+	return &MechanicalState{cells: make(map[CellRef]StateCell)}
 }
 
-// SetCell writes or updates a state cell after verifying provenance,
-// immutability, and monotonic version constraints.
+type mechanicalStateKey struct{}
+
+// WithMechanicalState binds m to ctx. The tool Dispatcher reads it to fill
+// bound arguments and to record cells produced by tool results.
+func WithMechanicalState(ctx context.Context, m *MechanicalState) context.Context {
+	return context.WithValue(ctx, mechanicalStateKey{}, m)
+}
+
+// MechanicalStateFrom returns the MechanicalState bound by WithMechanicalState.
+func MechanicalStateFrom(ctx context.Context) (*MechanicalState, bool) {
+	m, _ := ctx.Value(mechanicalStateKey{}).(*MechanicalState)
+	return m, m != nil
+}
+
+func mechanicalError(code agentErrors.ErrorCode, op, format string, args ...any) error {
+	return agentErrors.Newf(code, format, args...).WithComponent("mechanical_state").WithOperation(op)
+}
+
+// SetCell writes or updates a state cell after verifying its coordinate,
+// provenance, immutability, and monotonic version constraints.
 func (m *MechanicalState) SetCell(cell StateCell) error {
-	if strings.TrimSpace(cell.Key) == "" || strings.TrimSpace(cell.Provenance.ProducerTool) == "" || strings.TrimSpace(cell.Provenance.CallID) == "" {
-		return agentErrors.New(agentErrors.CodeStateValidation, "机械状态单元需要 Key、ProducerTool 与 CallID").
-			WithComponent("mechanical_state").
-			WithOperation("set_cell")
+	if !cell.Ref().valid() || strings.TrimSpace(cell.Provenance.ProducerTool) == "" || strings.TrimSpace(cell.Provenance.CallID) == "" {
+		return mechanicalError(agentErrors.CodeStateValidation, "set_cell", "机械状态单元需要 Scope、Key、ProducerTool 与 CallID")
 	}
 	if cell.Provenance.CapturedAt.IsZero() {
 		cell.Provenance.CapturedAt = time.Now().UTC()
@@ -101,94 +144,107 @@ func (m *MechanicalState) SetCell(cell StateCell) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cells == nil {
-		m.cells = make(map[string]StateCell)
+		m.cells = make(map[CellRef]StateCell)
 	}
-	if existing, ok := m.cells[cell.Key]; ok {
+	if existing, ok := m.cells[cell.Ref()]; ok {
 		if existing.Immutable {
-			return agentErrors.Newf(agentErrors.CodeConflict, "不可变机械状态单元 %q 不能被覆盖", cell.Key).
-				WithComponent("mechanical_state").
-				WithOperation("set_cell")
+			return mechanicalError(agentErrors.CodeConflict, "set_cell", "不可变机械状态单元 %s 不能被覆盖", cell.Ref())
 		}
 		if cell.Provenance.Version > 0 && existing.Provenance.Version > cell.Provenance.Version {
-			return agentErrors.Newf(agentErrors.CodeConflict, "机械状态单元 %q 版本回退（当前 %d，传入 %d）", cell.Key, existing.Provenance.Version, cell.Provenance.Version).
-				WithComponent("mechanical_state").
-				WithOperation("set_cell")
+			return mechanicalError(agentErrors.CodeConflict, "set_cell", "机械状态单元 %s 版本回退（当前 %d，传入 %d）", cell.Ref(), existing.Provenance.Version, cell.Provenance.Version)
 		}
 	}
-	m.cells[cell.Key] = cell.Clone()
+	m.cells[cell.Ref()] = cell.Clone()
 	return nil
 }
 
-// GetCell retrieves a copy of the state cell by key.
-func (m *MechanicalState) GetCell(key string) (StateCell, bool) {
+// GetCell retrieves a copy of the state cell at ref.
+func (m *MechanicalState) GetCell(ref CellRef) (StateCell, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	cell, ok := m.cells[key]
+	cell, ok := m.cells[ref]
 	if !ok {
 		return StateCell{}, false
 	}
 	return cell.Clone(), true
 }
 
-// RequireFresh verifies that key exists, meets minVersion, and has not expired
-// at now before executing state-sensitive side effects.
-func (m *MechanicalState) RequireFresh(key string, minVersion int64, now time.Time) (StateCell, error) {
-	cell, ok := m.GetCell(key)
+// RequireFresh verifies that the cell at ref exists, meets minVersion, and has
+// not expired at now before executing state-sensitive side effects.
+func (m *MechanicalState) RequireFresh(ref CellRef, minVersion int64, now time.Time) (StateCell, error) {
+	cell, ok := m.GetCell(ref)
 	if !ok {
-		return StateCell{}, agentErrors.Newf(agentErrors.CodeStateValidation, "缺少必需的机械状态单元 %q", key).
-			WithComponent("mechanical_state").
-			WithOperation("require_fresh")
+		return StateCell{}, mechanicalError(agentErrors.CodeStateValidation, "require_fresh", "缺少必需的机械状态单元 %s", ref)
 	}
 	if minVersion > 0 && cell.Provenance.Version < minVersion {
-		return StateCell{}, agentErrors.Newf(agentErrors.CodeConflict, "机械状态单元 %q 版本过期（当前 %d，需要 >= %d）", key, cell.Provenance.Version, minVersion).
-			WithComponent("mechanical_state").
-			WithOperation("require_fresh")
+		return StateCell{}, mechanicalError(agentErrors.CodeConflict, "require_fresh", "机械状态单元 %s 版本过期（当前 %d，需要 >= %d）", ref, cell.Provenance.Version, minVersion)
 	}
 	if !cell.IsFresh(now) {
-		return StateCell{}, agentErrors.Newf(agentErrors.CodeConflict, "机械状态单元 %q 已超过有效期", key).
-			WithComponent("mechanical_state").
-			WithOperation("require_fresh")
+		return StateCell{}, mechanicalError(agentErrors.CodeConflict, "require_fresh", "机械状态单元 %s 已超过有效期", ref)
 	}
 	return cell, nil
 }
 
-// Snapshot returns a deep-copied map of all mechanical cells.
-func (m *MechanicalState) Snapshot() map[string]StateCell {
+// Snapshot returns deep copies of all cells ordered by Scope, then Key.
+func (m *MechanicalState) Snapshot() []StateCell {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make(map[string]StateCell, len(m.cells))
-	for k, v := range m.cells {
-		out[k] = v.Clone()
+	out := make([]StateCell, 0, len(m.cells))
+	for _, c := range m.cells {
+		out = append(out, c.Clone())
 	}
+	slices.SortFunc(out, func(a, b StateCell) int {
+		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.Key, b.Key))
+	})
 	return out
 }
 
 // Clone returns an independent copy of the mechanical state plane.
 func (m *MechanicalState) Clone() *MechanicalState {
+	c := NewMechanicalState()
 	if m == nil {
-		return NewMechanicalState()
+		return c
 	}
-	return &MechanicalState{cells: m.Snapshot()}
+	for _, cell := range m.Snapshot() {
+		c.cells[cell.Ref()] = cell
+	}
+	return c
 }
 
-// MarshalJSON serializes mechanical cells as a JSON object.
+// MarshalJSON serializes the cells as a JSON array ordered by Scope, then Key.
 func (m *MechanicalState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m.Snapshot())
 }
 
-// UnmarshalJSON restores mechanical cells from JSON.
+// UnmarshalJSON restores cells from JSON, rejecting invalid or duplicate
+// coordinates.
 func (m *MechanicalState) UnmarshalJSON(data []byte) error {
-	var cells map[string]StateCell
-	if err := json.Unmarshal(data, &cells); err != nil {
+	var list []StateCell
+	if err := json.Unmarshal(data, &list); err != nil {
 		return err
 	}
-	if cells == nil {
-		cells = make(map[string]StateCell)
+	cells, err := indexCells(list)
+	if err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cells = cells
 	return nil
+}
+
+func indexCells(list []StateCell) (map[CellRef]StateCell, error) {
+	cells := make(map[CellRef]StateCell, len(list))
+	for _, c := range list {
+		if !c.Ref().valid() || strings.TrimSpace(c.Provenance.ProducerTool) == "" || strings.TrimSpace(c.Provenance.CallID) == "" {
+			return nil, mechanicalError(agentErrors.CodeStateValidation, "decode", "机械状态单元 %s 缺少坐标或来源", c.Ref())
+		}
+		if _, dup := cells[c.Ref()]; dup {
+			return nil, mechanicalError(agentErrors.CodeStateValidation, "decode", "机械状态单元 %s 重复", c.Ref())
+		}
+		cells[c.Ref()] = c
+	}
+	return cells, nil
 }
 
 // StepStatus describes the execution lifecycle state of one PlanStep.
@@ -202,21 +258,35 @@ const (
 	StepCompleted        StepStatus = "completed"
 	StepBlocked          StepStatus = "blocked"
 	StepFailed           StepStatus = "failed"
+	// StepNeedsReview marks a step whose Verification failed. It is not
+	// retried automatically, a replan cannot reset it, and it can only be
+	// left through PlanWorkspace.Review. Dependent steps stay blocked.
+	StepNeedsReview StepStatus = "needs_review"
 )
+
+// ReviewRecord is the review that lets a step leave StepNeedsReview.
+type ReviewRecord struct {
+	Reviewer     string     `json:"reviewer"`
+	Conclusion   string     `json:"conclusion"`
+	EvidenceRefs []string   `json:"evidence_refs"`
+	Next         StepStatus `json:"next"`
+	ReviewedAt   time.Time  `json:"reviewed_at"`
+}
 
 // PlanStep represents a typed unit of work in the execution workspace DAG.
 type PlanStep struct {
-	ID              string     `json:"id"`
-	Title           string     `json:"title"`
-	DependsOn       []string   `json:"depends_on,omitempty"`
-	AllowedTools    []string   `json:"allowed_tools,omitempty"`
-	ExpectedOutputs []string   `json:"expected_outputs,omitempty"`
-	Verification    string     `json:"verification,omitempty"`
-	RollbackHint    string     `json:"rollback_hint,omitempty"`
-	Status          StepStatus `json:"status"`
-	ArtifactRefs    []string   `json:"artifact_refs,omitempty"`
-	Attempt         int        `json:"attempt,omitzero"`
-	Error           string     `json:"error,omitempty"`
+	ID              string         `json:"id"`
+	Title           string         `json:"title"`
+	DependsOn       []string       `json:"depends_on,omitempty"`
+	AllowedTools    []string       `json:"allowed_tools,omitempty"`
+	ExpectedOutputs []string       `json:"expected_outputs,omitempty"`
+	Verification    string         `json:"verification,omitempty"`
+	RollbackHint    string         `json:"rollback_hint,omitempty"`
+	Status          StepStatus     `json:"status"`
+	ArtifactRefs    []string       `json:"artifact_refs,omitempty"`
+	Attempt         int            `json:"attempt,omitzero"`
+	Error           string         `json:"error,omitempty"`
+	Reviews         []ReviewRecord `json:"reviews,omitempty"`
 }
 
 // Clone returns an independent copy of the plan step.
@@ -225,10 +295,17 @@ func (s PlanStep) Clone() PlanStep {
 	s.AllowedTools = slices.Clone(s.AllowedTools)
 	s.ExpectedOutputs = slices.Clone(s.ExpectedOutputs)
 	s.ArtifactRefs = slices.Clone(s.ArtifactRefs)
+	s.Reviews = slices.Clone(s.Reviews)
+	for i := range s.Reviews {
+		s.Reviews[i].EvidenceRefs = slices.Clone(s.Reviews[i].EvidenceRefs)
+	}
 	return s
 }
 
-// PlanWorkspace tracks the typed execution DAG and milestone progress.
+// PlanWorkspace tracks the typed execution DAG and milestone progress. It
+// enforces the ledger invariants: completed and needs_review steps cannot be
+// reset or removed by a replan, and two steps related by dependency cannot
+// both be running.
 type PlanWorkspace struct {
 	mu    sync.RWMutex
 	steps []PlanStep
@@ -239,21 +316,23 @@ func NewPlanWorkspace() *PlanWorkspace {
 	return &PlanWorkspace{}
 }
 
-// SetSteps validates and installs a plan DAG, rejecting unknown dependencies,
-// cycles, or attempts to revert already completed steps.
+func planError(code agentErrors.ErrorCode, op, format string, args ...any) error {
+	return agentErrors.Newf(code, format, args...).WithComponent("plan_workspace").WithOperation(op)
+}
+
+// SetSteps validates and installs a plan DAG (initial plan or replan). It
+// rejects unknown dependencies, cycles, concurrently running dependent steps,
+// and any change that resets or removes a completed or needs_review step.
+// Review records of existing steps are kept; the input cannot replace them.
 func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
 	cloned := make([]PlanStep, len(steps))
 	byID := make(map[string]int, len(steps))
 	for i, s := range steps {
 		if strings.TrimSpace(s.ID) == "" {
-			return agentErrors.New(agentErrors.CodeStateValidation, "计划步骤需要非空 ID").
-				WithComponent("plan_workspace").
-				WithOperation("set_steps")
+			return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤需要非空 ID")
 		}
 		if _, dup := byID[s.ID]; dup {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "计划步骤 ID %q 重复", s.ID).
-				WithComponent("plan_workspace").
-				WithOperation("set_steps")
+			return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤 ID %q 重复", s.ID)
 		}
 		c := s.Clone()
 		if c.Status == "" {
@@ -265,28 +344,36 @@ func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
 	for _, s := range cloned {
 		for _, dep := range s.DependsOn {
 			if _, ok := byID[dep]; !ok {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep).
-					WithComponent("plan_workspace").
-					WithOperation("set_steps")
+				return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
 			}
 		}
 	}
 	if err := detectPlanCycle(cloned, byID); err != nil {
 		return err
 	}
+	if err := checkRunningPairs(cloned); err != nil {
+		return err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// 已提交完成的步骤在局部重规划中不得静默回退。
+	for _, old := range w.steps {
+		if old.Status != StepCompleted && old.Status != StepNeedsReview {
+			continue
+		}
+		i, ok := byID[old.ID]
+		if !ok {
+			return planError(agentErrors.CodeConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被移除", old.Status, old.ID)
+		}
+		if cloned[i].Status != old.Status {
+			return planError(agentErrors.CodeConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被改为 %q", old.Status, old.ID, cloned[i].Status)
+		}
+	}
 	prev := make(map[string]PlanStep, len(w.steps))
 	for _, s := range w.steps {
 		prev[s.ID] = s
 	}
-	for _, next := range cloned {
-		if old, ok := prev[next.ID]; ok && old.Status == StepCompleted && next.Status != StepCompleted {
-			return agentErrors.Newf(agentErrors.CodeConflict, "已完成步骤 %q 不能在重规划中被回退为 %q", next.ID, next.Status).
-				WithComponent("plan_workspace").
-				WithOperation("set_steps")
-		}
+	for i := range cloned {
+		cloned[i].Reviews = prev[cloned[i].ID].Clone().Reviews
 	}
 	w.steps = cloned
 	return nil
@@ -299,9 +386,7 @@ func detectPlanCycle(steps []PlanStep, byID map[string]int) error {
 	visit = func(idx int) error {
 		switch mark[idx] {
 		case 1:
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "计划 DAG 存在循环依赖（涉及步骤 %q）", steps[idx].ID).
-				WithComponent("plan_workspace").
-				WithOperation("validate_dag")
+			return planError(agentErrors.CodeStateValidation, "validate_dag", "计划 DAG 存在循环依赖（涉及步骤 %q）", steps[idx].ID)
 		case 2:
 			return nil
 		}
@@ -318,6 +403,40 @@ func detectPlanCycle(steps []PlanStep, byID map[string]int) error {
 		if mark[i] == 0 {
 			if err := visit(i); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ancestors 返回 id 的全部传递前置步骤。
+func ancestors(steps []PlanStep, id string) map[string]bool {
+	deps := make(map[string][]string, len(steps))
+	for _, s := range steps {
+		deps[s.ID] = s.DependsOn
+	}
+	seen := map[string]bool{}
+	stack := slices.Clone(deps[id])
+	for len(stack) > 0 {
+		d := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if !seen[d] {
+			seen[d] = true
+			stack = append(stack, deps[d]...)
+		}
+	}
+	return seen
+}
+
+// checkRunningPairs 拒绝存在传递依赖关系的两个步骤同时 running。
+func checkRunningPairs(steps []PlanStep) error {
+	for _, s := range steps {
+		if s.Status != StepRunning {
+			continue
+		}
+		for dep := range ancestors(steps, s.ID) {
+			if i := slices.IndexFunc(steps, func(p PlanStep) bool { return p.ID == dep }); steps[i].Status == StepRunning {
+				return planError(agentErrors.CodeConflict, "check_running", "步骤 %q 依赖 %q，二者不能同时运行", s.ID, dep)
 			}
 		}
 	}
@@ -353,31 +472,75 @@ func (w *PlanWorkspace) ReadySteps() []PlanStep {
 }
 
 // MarkStatus updates the status, artifacts, and error message of step id.
+// A completed step cannot change status, a needs_review step can only be left
+// through Review, and a step cannot start running while a step it depends on,
+// or that depends on it, is running.
 func (w *PlanWorkspace) MarkStatus(id string, status StepStatus, artifacts []string, errMsg string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for i := range w.steps {
-		if w.steps[i].ID != id {
-			continue
-		}
-		if w.steps[i].Status == StepCompleted && status != StepCompleted {
-			return agentErrors.Newf(agentErrors.CodeConflict, "已完成步骤 %q 状态不可变", id).
-				WithComponent("plan_workspace").
-				WithOperation("mark_status")
-		}
-		w.steps[i].Status = status
-		if len(artifacts) > 0 {
-			w.steps[i].ArtifactRefs = append(slices.Clone(w.steps[i].ArtifactRefs), artifacts...)
-		}
-		w.steps[i].Error = errMsg
-		if status == StepRunning {
-			w.steps[i].Attempt++
-		}
-		return nil
+	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
+	if i < 0 {
+		return planError(agentErrors.CodeNotFound, "mark_status", "计划步骤 %q 不存在", id)
 	}
-	return agentErrors.Newf(agentErrors.CodeNotFound, "计划步骤 %q 不存在", id).
-		WithComponent("plan_workspace").
-		WithOperation("mark_status")
+	switch cur := w.steps[i].Status; {
+	case cur == StepCompleted && status != StepCompleted:
+		return planError(agentErrors.CodeConflict, "mark_status", "已完成步骤 %q 状态不可变", id)
+	case cur == StepNeedsReview && status != StepNeedsReview:
+		return planError(agentErrors.CodeConflict, "mark_status", "待复核步骤 %q 只能经复核记录离开", id)
+	}
+	next := slices.Clone(w.steps)
+	next[i].Status = status
+	if status == StepRunning {
+		if err := checkRunningPairs(next); err != nil {
+			return err
+		}
+	}
+	s := &w.steps[i]
+	s.Status = status
+	if len(artifacts) > 0 {
+		s.ArtifactRefs = append(slices.Clone(s.ArtifactRefs), artifacts...)
+	}
+	s.Error = errMsg
+	if status == StepRunning {
+		s.Attempt++
+	}
+	return nil
+}
+
+// Review records a review of a needs_review step and moves it to rec.Next.
+// The record needs a reviewer, a conclusion, at least one evidence reference,
+// and a Next status other than needs_review.
+func (w *PlanWorkspace) Review(id string, rec ReviewRecord) error {
+	if strings.TrimSpace(rec.Reviewer) == "" || strings.TrimSpace(rec.Conclusion) == "" || len(rec.EvidenceRefs) == 0 {
+		return planError(agentErrors.CodeStateValidation, "review", "复核记录需要复核者、结论与证据引用")
+	}
+	if rec.Next == "" || rec.Next == StepNeedsReview {
+		return planError(agentErrors.CodeStateValidation, "review", "复核记录需要指明离开 needs_review 后的状态")
+	}
+	if rec.ReviewedAt.IsZero() {
+		rec.ReviewedAt = time.Now().UTC()
+	}
+	rec.EvidenceRefs = slices.Clone(rec.EvidenceRefs)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
+	if i < 0 {
+		return planError(agentErrors.CodeNotFound, "review", "计划步骤 %q 不存在", id)
+	}
+	if w.steps[i].Status != StepNeedsReview {
+		return planError(agentErrors.CodeConflict, "review", "步骤 %q 不处于 needs_review", id)
+	}
+	next := slices.Clone(w.steps)
+	next[i].Status = rec.Next
+	if err := checkRunningPairs(next); err != nil {
+		return err
+	}
+	w.steps[i].Status = rec.Next
+	w.steps[i].Reviews = append(slices.Clone(w.steps[i].Reviews), rec)
+	if rec.Next == StepRunning {
+		w.steps[i].Attempt++
+	}
+	return nil
 }
 
 // Steps returns a cloned slice of all steps in order.
@@ -404,194 +567,154 @@ func (w *PlanWorkspace) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w.Steps())
 }
 
-// UnmarshalJSON restores workspace steps and validates DAG invariants.
+// UnmarshalJSON restores workspace steps, including review records, and
+// validates DAG invariants.
 func (w *PlanWorkspace) UnmarshalJSON(data []byte) error {
 	var steps []PlanStep
 	if err := json.Unmarshal(data, &steps); err != nil {
 		return err
 	}
-	return w.SetSteps(steps)
+	restored, err := restoreWorkspace(steps)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.steps = restored.steps
+	return nil
+}
+
+// restoreWorkspace 从持久化数据重建工作区：复核记录随数据恢复，而 SetSteps 会丢弃输入中的复核记录。
+func restoreWorkspace(steps []PlanStep) (*PlanWorkspace, error) {
+	ws := NewPlanWorkspace()
+	if err := ws.SetSteps(steps); err != nil {
+		return nil, err
+	}
+	for i := range ws.steps {
+		ws.steps[i].Reviews = steps[i].Clone().Reviews
+	}
+	return ws, nil
 }
 
 // UnifiedState separates agent runtime state into three orthogonal planes:
-// narrative anchor, mechanical state with provenance, and task workspace DAG.
+// the narrative (goal anchor and ledger cursor), mechanical state with
+// provenance, and the task workspace DAG. It also carries the run-level taint
+// set, which only grows.
 type UnifiedState struct {
-	Anchor     GoalAnchor       `json:"anchor"`
-	Mechanical *MechanicalState `json:"mechanical"`
-	Workspace  *PlanWorkspace   `json:"workspace"`
-	narrative  *AgentState      // 兼容过渡的轻量叙事键值投影
+	Mechanical *MechanicalState
+	Workspace  *PlanWorkspace
 	mu         sync.RWMutex
+	narrative  SessionNarrative
+	taintedBy  []string
 }
 
 // NewUnifiedState creates a UnifiedState initialized with the given GoalAnchor.
 func NewUnifiedState(anchor GoalAnchor) *UnifiedState {
 	return &UnifiedState{
-		Anchor:     anchor.Clone(),
 		Mechanical: NewMechanicalState(),
 		Workspace:  NewPlanWorkspace(),
-		narrative:  NewAgentState(),
+		narrative:  SessionNarrative{Anchor: anchor.Clone()},
 	}
 }
 
-func (u *UnifiedState) ensure() {
-	if u.Mechanical == nil {
-		u.Mechanical = NewMechanicalState()
-	}
-	if u.Workspace == nil {
-		u.Workspace = NewPlanWorkspace()
-	}
-	if u.narrative == nil {
-		u.narrative = NewAgentState()
-	}
-}
-
-// Get retrieves a narrative metadata value by key (State interface compatibility).
-func (u *UnifiedState) Get(key string) (any, bool) {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n == nil {
-		return nil, false
-	}
-	return n.Get(key)
-}
-
-// Set writes a narrative metadata value by key (State interface compatibility).
-func (u *UnifiedState) Set(key string, value any) {
-	u.mu.Lock()
-	u.ensure()
-	n := u.narrative
-	u.mu.Unlock()
-	n.Set(key, value)
-}
-
-// Update applies batch updates to narrative metadata (State interface compatibility).
-func (u *UnifiedState) Update(updates map[string]any) {
-	u.mu.Lock()
-	u.ensure()
-	n := u.narrative
-	u.mu.Unlock()
-	n.Update(updates)
-}
-
-// Snapshot returns a copy of narrative metadata (State interface compatibility).
-func (u *UnifiedState) Snapshot() map[string]any {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n == nil {
-		return map[string]any{}
-	}
-	return n.Snapshot()
-}
-
-// Clone returns an independent deep copy of all three planes.
-func (u *UnifiedState) Clone() State {
+// Narrative returns a copy of the narrative plane.
+func (u *UnifiedState) Narrative() SessionNarrative {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	cloned := &UnifiedState{
-		Anchor:     u.Anchor.Clone(),
+	n := u.narrative
+	n.Anchor = n.Anchor.Clone()
+	return n
+}
+
+// Anchor returns a copy of the goal anchor.
+func (u *UnifiedState) Anchor() GoalAnchor { return u.Narrative().Anchor }
+
+// AdvanceLedger moves the ledger cursor to seq; the cursor never moves back.
+func (u *UnifiedState) AdvanceLedger(seq int64) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if seq < u.narrative.LedgerSeq {
+		return agentErrors.Newf(agentErrors.CodeConflict, "Ledger 游标不能回退（当前 %d，传入 %d）", u.narrative.LedgerSeq, seq).
+			WithComponent("state").
+			WithOperation("advance_ledger")
+	}
+	u.narrative.LedgerSeq = seq
+	return nil
+}
+
+// AddTaint adds untrusted source labels to the run-level taint set. Labels
+// are never removed within a run.
+func (u *UnifiedState) AddTaint(labels ...string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, l := range labels {
+		if l = strings.TrimSpace(l); l != "" && !slices.Contains(u.taintedBy, l) {
+			u.taintedBy = append(u.taintedBy, l)
+		}
+	}
+	slices.Sort(u.taintedBy)
+}
+
+// TaintedBy returns the sorted untrusted source labels seen in this run.
+func (u *UnifiedState) TaintedBy() []string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return slices.Clone(u.taintedBy)
+}
+
+// Clone returns an independent deep copy of all planes and the taint set.
+func (u *UnifiedState) Clone() *UnifiedState {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	n := u.narrative
+	n.Anchor = n.Anchor.Clone()
+	return &UnifiedState{
 		Mechanical: u.Mechanical.Clone(),
 		Workspace:  u.Workspace.Clone(),
-		narrative:  NewAgentState(),
+		narrative:  n,
+		taintedBy:  slices.Clone(u.taintedBy),
 	}
-	if u.narrative != nil {
-		cloned.narrative = u.narrative.Clone().(*AgentState)
-	}
-	return cloned
-}
-
-// Delete removes a key from narrative metadata.
-func (u *UnifiedState) Delete(key string) {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n != nil {
-		n.Delete(key)
-	}
-}
-
-// Clear resets narrative metadata.
-func (u *UnifiedState) Clear() {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n != nil {
-		n.Clear()
-	}
-}
-
-// Keys returns all narrative metadata keys.
-func (u *UnifiedState) Keys() []string {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n == nil {
-		return nil
-	}
-	return n.Keys()
-}
-
-// Size returns the number of narrative metadata entries.
-func (u *UnifiedState) Size() int {
-	u.mu.RLock()
-	n := u.narrative
-	u.mu.RUnlock()
-	if n == nil {
-		return 0
-	}
-	return n.Size()
 }
 
 type unifiedStateWire struct {
-	Anchor     GoalAnchor           `json:"anchor"`
-	Mechanical map[string]StateCell `json:"mechanical,omitempty"`
-	Workspace  []PlanStep           `json:"workspace,omitempty"`
-	Narrative  map[string]any       `json:"narrative,omitempty"`
+	Narrative  SessionNarrative `json:"narrative"`
+	Mechanical []StateCell      `json:"mechanical,omitempty"`
+	Workspace  []PlanStep       `json:"workspace,omitempty"`
+	TaintedBy  []string         `json:"tainted_by,omitempty"`
 }
 
-// MarshalJSON encodes all three state planes into JSON.
+// MarshalJSON encodes all planes and the taint set into JSON.
 func (u *UnifiedState) MarshalJSON() ([]byte, error) {
-	u.mu.RLock()
-	anchor := u.Anchor.Clone()
-	mech := u.Mechanical
-	ws := u.Workspace
-	nar := u.narrative
-	u.mu.RUnlock()
-	wire := unifiedStateWire{Anchor: anchor}
-	if mech != nil {
-		wire.Mechanical = mech.Snapshot()
-	}
-	if ws != nil {
-		wire.Workspace = ws.Steps()
-	}
-	if nar != nil {
-		wire.Narrative = nar.Snapshot()
-	}
-	return json.Marshal(wire)
+	c := u.Clone()
+	return json.Marshal(unifiedStateWire{
+		Narrative:  c.narrative,
+		Mechanical: c.Mechanical.Snapshot(),
+		Workspace:  c.Workspace.Steps(),
+		TaintedBy:  c.taintedBy,
+	})
 }
 
-// UnmarshalJSON restores all three state planes from JSON.
+// UnmarshalJSON restores all planes and the taint set from JSON.
 func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 	var wire unifiedStateWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	mech := NewMechanicalState()
-	if len(wire.Mechanical) > 0 {
-		mech.cells = maps.Clone(wire.Mechanical)
+	cells, err := indexCells(wire.Mechanical)
+	if err != nil {
+		return err
 	}
-	ws := NewPlanWorkspace()
-	if len(wire.Workspace) > 0 {
-		if err := ws.SetSteps(wire.Workspace); err != nil {
-			return err
-		}
+	ws, err := restoreWorkspace(wire.Workspace)
+	if err != nil {
+		return err
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.Anchor = wire.Anchor.Clone()
-	u.Mechanical = mech
+	u.narrative = wire.Narrative
+	u.Mechanical = &MechanicalState{cells: cells}
 	u.Workspace = ws
-	u.narrative = NewAgentStateWithData(wire.Narrative)
+	taint := slices.Clone(wire.TaintedBy)
+	slices.Sort(taint)
+	u.taintedBy = slices.Compact(taint)
 	return nil
 }

@@ -18,7 +18,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	for i := 0; i < 2; i++ {
-		out, _, err := p.gate(context.Background(), call, true)
+		out, _, err := p.gate(context.Background(), call, true, nil)
 		require.NoError(t, err)
 		require.Nil(t, out)
 	}
@@ -35,7 +35,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	require.Equal(t, 1, p.PruneGrants())
 	_, ok := p.grants.Load("s")
 	require.False(t, ok)
-	out, _, err := p.gate(context.Background(), call, true)
+	out, _, err := p.gate(context.Background(), call, true, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 2, approvals.Load())
@@ -49,14 +49,14 @@ func TestPipelineExpiredGrantRequiresApprovalBeforePrune(t *testing.T) {
 	})}
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
-	_, _, err := p.gate(context.Background(), call, true)
+	_, _, err := p.gate(context.Background(), call, true, nil)
 	require.NoError(t, err)
 	v, _ := p.grants.Load("s")
 	set := v.(*grantSet)
 	set.mu.Lock()
 	set.grants[0].expiresAt = time.Now().Add(-time.Second)
 	set.mu.Unlock()
-	out, _, err := p.gate(context.Background(), call, true)
+	out, _, err := p.gate(context.Background(), call, true, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 2, approvals.Load())
@@ -77,7 +77,7 @@ func TestPipelineZeroTTLAndInflightApprovalSurvivePrune(t *testing.T) {
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	done := make(chan error, 1)
-	go func() { _, _, err := p.gate(context.Background(), call, true); done <- err }()
+	go func() { _, _, err := p.gate(context.Background(), call, true, nil); done <- err }()
 	<-entered
 	require.Zero(t, p.PruneGrants())
 	var pending int
@@ -87,7 +87,7 @@ func TestPipelineZeroTTLAndInflightApprovalSurvivePrune(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Zero(t, p.PruneGrants())
 	require.Len(t, p.Grants("s"), 1)
-	out, _, err := p.gate(context.Background(), call, true)
+	out, _, err := p.gate(context.Background(), call, true, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 1, approvals.Load())

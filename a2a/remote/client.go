@@ -59,7 +59,7 @@ type interruptibleAgentTool struct {
 }
 
 func (t *interruptibleAgentTool) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{IntentVersion: t.version, Interruptible: true}
+	return interfaces.ToolMetadata{Remote: true, IntentVersion: t.version, Interruptible: true}
 }
 
 // maxInputRounds 限制单次发送的连续输入轮数。
@@ -151,6 +151,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		}
 		return &interfaces.ToolOutput{Success: true, Result: result}, nil
 	})
+	t.WithMetadata(interfaces.ToolMetadata{Remote: true})
 	if o.durableInput != nil {
 		return &interruptibleAgentTool{BaseTool: t, version: *o.durableInput}, nil
 	}

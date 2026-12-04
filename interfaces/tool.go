@@ -34,7 +34,11 @@ type ToolMetadata struct {
 	// ConcurrentSafe declares that Invoke may run concurrently with other
 	// calls of the same turn and limits its own concurrency. It only permits
 	// concurrency; Builder also needs WithParallelToolCalls(n>=2).
-	ConcurrentSafe     bool `json:"concurrent_safe,omitzero"`
+	ConcurrentSafe bool `json:"concurrent_safe,omitzero"`
+	// RequiresFreshState declares that the tool must not run on stale bound
+	// state. A Dispatcher requires input bindings for it and, after admission
+	// and approval, aborts the call if an injected cell is gone, expired or
+	// replaced by another version.
 	RequiresFreshState bool `json:"requires_fresh_state,omitzero"`
 	// EmitsEvents declares that Invoke emits the tool lifecycle observe events
 	// (tool_start, tool_end, tool_error, tool_replayed) itself, so Builder
@@ -53,7 +57,13 @@ type ToolMetadata struct {
 	// mid-execution. It requires IntentVersion and excludes an explicit
 	// durable policy. Resuming reruns the whole tool, so side effects before
 	// AwaitInput that were not recorded via durable.Do are repeated.
-	Interruptible    bool        `json:"interruptible,omitzero"`
+	Interruptible bool `json:"interruptible,omitzero"`
+	// Remote marks a tool executed by another process or service, such as
+	// an MCP or A2A remote. Its self-reported Danger, ReadOnly and
+	// PermissionScope are untrusted: a Dispatcher treats it as DangerHigh,
+	// not read-only and without a permission scope unless
+	// DispatchConfig.MetadataOverrides registers it.
+	Remote           bool        `json:"remote,omitzero"`
 	Danger           DangerLevel `json:"danger_level,omitempty"`
 	PermissionScope  string      `json:"permission_scope,omitempty"`
 	RollbackStrategy string      `json:"rollback_strategy,omitempty"`

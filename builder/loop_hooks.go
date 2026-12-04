@@ -354,7 +354,7 @@ func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int
 		Messages []llm.Message `json:"messages"`
 		Result   PreStepResult `json:"result"`
 	}
-	intent, err := hookIntent(a.config.PreStep)
+	intent, err := hookIntent(a.config.PreStep, false)
 	if err != nil {
 		return nil, PreStepResult{}, err
 	}

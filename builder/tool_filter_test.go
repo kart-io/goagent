@@ -131,7 +131,9 @@ func TestToolFilterCannotBypassHostAuthorization(t *testing.T) {
 		executed = true
 		return &interfaces.ToolOutput{Success: true, Result: "结果"}, nil
 	})))
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Authorize: func(context.Context, string, *interfaces.ToolInput) error { return denied }})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		return interfaces.AuthResult{}, denied
+	})})
 	require.NoError(t, err)
 	model := nativeModel(toolCalls(nativeCall("1", "search", "{}")))
 	agent, err := NewSimpleBuilder(model).WithDispatcher(d).WithToolFilter(testSpec("keep-search", ""), keepFilter("search")).WithMaxIterations(2).Build()
@@ -161,6 +163,135 @@ func TestToolFilterReplaysFromJournal(t *testing.T) {
 	})
 	require.NoError(t, err, "声明不变时回放记录")
 	_, err = run(testSpec("f", "v2"), keepFilter("search"))
+	require.ErrorContains(t, err, "intent")
+}
+
+// authDispatcher 的提供方按工具名裁决并记录 Layer 1 请求次数；名单外的工具允许。
+func authDispatcher(t *testing.T, decisions map[string]interfaces.AuthDecision, layer1 *int, ts ...interfaces.Tool) *tools.Dispatcher {
+	t.Helper()
+	reg := tools.NewRegistry()
+	for _, tool := range ts {
+		require.NoError(t, reg.Register(tool))
+	}
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		if req.Args == nil {
+			*layer1++
+		}
+		if dec, ok := decisions[req.Tool]; ok {
+			return interfaces.AuthResult{Decision: dec, Reason: "策略"}, nil
+		}
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})})
+	require.NoError(t, err)
+	return d
+}
+
+// Layer 1：拒绝的工具不进入模型可见工具集，Ask 保留；过滤器只能从授权后的集合中选择；模型仍调用被拒工具时不执行。
+func TestToolExposureAuthorization(t *testing.T) {
+	deny := map[string]interfaces.AuthDecision{"delete": interfaces.AuthDeny, "write": interfaces.AuthAsk}
+	executed := false
+	deleteTool := tools.NewBaseTool("delete", "删除", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		executed = true
+		return &interfaces.ToolOutput{Success: true}, nil
+	})
+	newTools := func() []interfaces.Tool {
+		return []interfaces.Tool{NewMockTool("search", ""), NewMockTool("write", ""), deleteTool}
+	}
+
+	t.Run("无过滤器", func(t *testing.T) {
+		var layer1 int
+		model := nativeModel(finalAnswer("答案"))
+		agent, err := NewSimpleBuilder(model).WithDispatcher(authDispatcher(t, deny, &layer1, newTools()...)).Build()
+		require.NoError(t, err)
+		sink := &filterSink{}
+		_, err = agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问")
+		require.NoError(t, err)
+		require.Equal(t, []string{"search", "write"}, toolNames(model.toolSets[0]))
+		require.Equal(t, []string{"tool_filtered:agent/authorization/delete"}, sink.events)
+		require.Equal(t, 3, layer1)
+	})
+
+	t.Run("过滤器只看到授权后的工具", func(t *testing.T) {
+		var layer1 int
+		var seen []string
+		model := nativeModel(finalAnswer("答案"))
+		agent, err := NewSimpleBuilder(model).WithDispatcher(authDispatcher(t, deny, &layer1, newTools()...)).
+			WithToolFilter(testSpec("f", ""), func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+				seen = toolNames(s.Tools)
+				return ToolFilterResult{Keep: []string{"search"}}, nil
+			}).Build()
+		require.NoError(t, err)
+		_, err = agent.AsRunnable().Invoke(context.Background(), "问")
+		require.NoError(t, err)
+		require.Equal(t, []string{"search", "write"}, seen)
+		require.Equal(t, []string{"search"}, toolNames(model.toolSets[0]))
+	})
+
+	t.Run("模型调用被拒工具", func(t *testing.T) {
+		// 只在 Layer 1 拒绝，证明本轮调用按收窄后的工具集校验，而不只靠 Layer 2。
+		reg := tools.NewRegistry()
+		for _, tool := range newTools() {
+			require.NoError(t, reg.Register(tool))
+		}
+		d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			if req.Args == nil && req.Tool == "delete" {
+				return interfaces.AuthResult{Decision: interfaces.AuthDeny}, nil
+			}
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})})
+		require.NoError(t, err)
+		model := nativeModel(toolCalls(nativeCall("1", "delete", "{}")), finalAnswer("答案"))
+		agent, err := NewSimpleBuilder(model).WithDispatcher(d).WithMaxIterations(3).Build()
+		require.NoError(t, err)
+		_, _ = agent.AsRunnable().Invoke(context.Background(), "删")
+		require.False(t, executed)
+	})
+
+	t.Run("提供方出错中止且不发模型请求", func(t *testing.T) {
+		boom := errors.New("策略服务不可用")
+		reg := tools.NewRegistry()
+		require.NoError(t, reg.Register(NewMockTool("search", "")))
+		d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			return interfaces.AuthResult{}, boom
+		})})
+		require.NoError(t, err)
+		model := nativeModel(finalAnswer("答案"))
+		agent, err := NewSimpleBuilder(model).WithDispatcher(d).Build()
+		require.NoError(t, err)
+		_, err = agent.AsRunnable().Invoke(context.Background(), "问")
+		require.ErrorIs(t, err, boom)
+		require.Empty(t, model.toolSets)
+	})
+}
+
+// 持久运行恢复时沿用日志中的 Layer 1 结果，不再询问提供方；开启或关闭授权后恢复以意图变更失败。
+func TestToolExposureReplaysFromJournal(t *testing.T) {
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "exposure"), store)
+	run := func(d *tools.Dispatcher) (*nativeEventModel, error) {
+		model := nativeModel(finalAnswer("答案"))
+		agent, err := NewSimpleBuilder(model).WithDurableScope("exposure").WithDispatcher(d).Build()
+		require.NoError(t, err)
+		_, err = agent.AsRunnable().Invoke(ctx, "问")
+		return model, err
+	}
+	var first, second int
+	model, err := run(authDispatcher(t, map[string]interfaces.AuthDecision{"delete": interfaces.AuthDeny}, &first, NewMockTool("search", ""), NewMockTool("delete", "")))
+	require.NoError(t, err)
+	require.Equal(t, []string{"search"}, toolNames(model.toolSets[0]))
+	require.Equal(t, 2, first)
+
+	_, err = run(authDispatcher(t, nil, &second, NewMockTool("search", ""), NewMockTool("delete", "")))
+	require.NoError(t, err)
+	require.Zero(t, second, "恢复时回放日志，不重新裁决")
+
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(NewMockTool("search", "")))
+	require.NoError(t, reg.Register(NewMockTool("delete", "")))
+	unauthorized, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	require.NoError(t, err)
+	_, err = run(unauthorized)
 	require.ErrorContains(t, err, "intent")
 }
 

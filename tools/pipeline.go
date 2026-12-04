@@ -420,6 +420,9 @@ func callApprover(ctx context.Context, a Approver, req ApprovalRequest) (res App
 	return a.Approve(ctx, req)
 }
 
+// authorizationAsk 是授权提供方给出的 Ask 所用的钩子序号，不与任何 PreHook 重合。
+const authorizationAsk = -1
+
 // hookAsk 是第 hook 个 PreHook 给出的 Ask。
 type hookAsk struct {
 	hook     int
@@ -427,13 +430,17 @@ type hookAsk struct {
 }
 
 // gate 执行全部 PreHook 并聚合裁决，再执行 Guard。返回非 nil 的 out 表示调用不执行（拒绝），返回 sub 表示改为执行替代调用。
-func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool) (out *interfaces.ToolOutput, sub *Substitution, err error) {
+// authAsk 是授权提供方的 Ask，与钩子的 Ask 合并询问。
+func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, authAsk *hookAsk) (out *interfaces.ToolOutput, sub *Substitution, err error) {
 	var (
 		stop   *StopError
 		denied []string
 		subs   []*Substitution
 		asks   []hookAsk
 	)
+	if authAsk != nil {
+		asks = append(asks, *authAsk)
+	}
 	for i, rule := range p.preRules {
 		d, err := callPre(ctx, rule.Hook, call)
 		if err != nil {

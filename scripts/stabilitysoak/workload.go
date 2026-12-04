@@ -80,7 +80,9 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		if e != nil {
 			return got, e
 		}
-		b, _, e := execution.NewGovernedBuilder(model, scope, shared.RoleAssistant, registry, tools.DispatchConfig{MaxConcurrency: 4, Timeout: 30 * time.Second, MaxAdmissionConcurrency: 1, MaxQueued: 2, Authorize: func(context.Context, string, *interfaces.ToolInput) error { return nil }})
+		b, _, e := execution.NewGovernedBuilder(model, scope, shared.RoleAssistant, registry, tools.DispatchConfig{MaxConcurrency: 4, Timeout: 30 * time.Second, MaxAdmissionConcurrency: 1, MaxQueued: 2, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})})
 		if e != nil {
 			return got, e
 		}

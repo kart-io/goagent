@@ -5,6 +5,7 @@ package observe
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,16 +20,35 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
+
+// ComponentVersions records the component, prompt, model, policy, and skill
+// versions active for an observed execution span.
+type ComponentVersions struct {
+	PromptVersion     string   `json:"prompt_version,omitempty"`
+	ModelVersion      string   `json:"model_version,omitempty"`
+	PolicyVersion     string   `json:"policy_version,omitempty"`
+	ToolSchemaVersion string   `json:"tool_schema_version,omitempty"`
+	SkillVersions     []string `json:"skill_versions,omitempty"`
+}
+
+func (v ComponentVersions) clone() ComponentVersions {
+	v.SkillVersions = slices.Clone(v.SkillVersions)
+	return v
+}
 
 // Event deliberately excludes raw inputs, outputs and provider error messages.
 type Event struct {
-	Agent                                       *usage.Invocation    `json:",omitzero"`
-	Usage                                       *usage.ModelEvidence `json:",omitzero"`
+	Agent                                       *usage.Invocation     `json:",omitzero"`
+	Usage                                       *usage.ModelEvidence  `json:",omitzero"`
+	Principal                                   *interfaces.Principal `json:",omitzero"`
+	Versions                                    *ComponentVersions    `json:",omitzero"`
 	RunID, OperationKey, VisitID, EventID, Type string
 	TraceID, SpanID, ParentSpanID               string
 	Path, ErrorKind                             string
-	IntentID                                    string
+	IntentID, ApprovalID, OutcomeKey            string
+	StateDeltaDigest                            string
 	At                                          time.Time
 	Duration                                    time.Duration
 	Replayed                                    bool
@@ -46,12 +66,24 @@ type (
 	scopeKey    struct{}
 	pathKey     struct{}
 	cachedKey   struct{}
+	versionsKey struct{}
+	outcomeKey  struct{}
 	scope       struct {
 		id         string
 		invocation string
 		seq        atomic.Uint64
 	}
 )
+
+// WithVersions attaches active component versions to observation events.
+func WithVersions(ctx context.Context, v ComponentVersions) context.Context {
+	return context.WithValue(ctx, versionsKey{}, v.clone())
+}
+
+// WithOutcomeKey attaches the delayed business outcome correlation key to events.
+func WithOutcomeKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, outcomeKey{}, key)
+}
 
 var noTracer = noop.NewTracerProvider().Tracer("goagent")
 
@@ -104,7 +136,34 @@ func cloneEvent(e Event) Event {
 		v := *e.Usage
 		e.Usage = &v
 	}
+	if e.Principal != nil {
+		v := e.Principal.Clone()
+		e.Principal = &v
+	}
+	if e.Versions != nil {
+		v := e.Versions.clone()
+		e.Versions = &v
+	}
 	return e
+}
+
+func enrichEventFromContext(ctx context.Context, e *Event) {
+	if e.Principal == nil {
+		if p, ok := interfaces.PrincipalFrom(ctx); ok && p.Valid() {
+			e.Principal = &p
+		}
+	}
+	if e.Versions == nil {
+		if v, ok := ctx.Value(versionsKey{}).(ComponentVersions); ok {
+			cv := v.clone()
+			e.Versions = &cv
+		}
+	}
+	if e.OutcomeKey == "" {
+		if k, ok := ctx.Value(outcomeKey{}).(string); ok && k != "" {
+			e.OutcomeKey = k
+		}
+	}
 }
 
 // Emit delivers a standalone read-only event without creating a lifecycle span.
@@ -123,6 +182,7 @@ func Emit(ctx context.Context, e Event) {
 	if in, ok := usage.FromContext(ctx); ok {
 		e.Agent = &in
 	}
+	enrichEventFromContext(ctx, &e)
 	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
 		if e.Path == "" {
 			e.Path = prefix
@@ -203,6 +263,7 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	if in, ok := usage.FromContext(ctx); ok {
 		e.Agent = &in
 	}
+	enrichEventFromContext(ctx, &e)
 	sc, _ := ctx.Value(scopeKey{}).(*scope)
 	if sc == nil {
 		in, _ := usage.FromContext(ctx)

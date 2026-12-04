@@ -56,12 +56,12 @@ func run(ctx context.Context) (err error) {
 		b, report, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 2, MaxQueued: 8,
-			Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
-				if name != "lookup" {
-					return fmt.Errorf("工具未获授权")
+			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if req.Tool != "lookup" {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "工具未获授权"}, nil
 				}
-				return nil
-			},
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}),
 		})
 		if e != nil {
 			return e

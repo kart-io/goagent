@@ -484,13 +484,13 @@ func TestPipelineSubstituteIsAuthorized(t *testing.T) {
 		}
 		return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "safe_run", Args: map[string]any{"cmd": "ls"}}}, nil
 	}}}}
-	f := newPipelineFixture(t, p, DispatchConfig{Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
-		authorized = append(authorized, name)
-		if name == "safe_run" {
-			return errors.New("safe_run is not allowed")
+	f := newPipelineFixture(t, p, DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		authorized = append(authorized, req.Tool)
+		if req.Tool == "safe_run" {
+			return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "safe_run is not allowed"}, nil
 		}
-		return nil
-	}})
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})})
 	_, err := f.call(context.Background(), "x")
 	require.ErrorContains(t, err, "safe_run is not allowed")
 	require.Equal(t, []string{"run", "safe_run"}, authorized)

@@ -133,10 +133,10 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 			calls++
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
 			authorized++
-			return nil
-		}}, tool)
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})}, tool)
 		for _, args := range []map[string]any{{}, {"id": ""}, {"id": 1}, {"id": "x", "extra": true}} {
 			out, err := modelCall(ctx, d, "lookup", &interfaces.ToolInput{Args: args})
 			require.NoError(t, err, args)
@@ -190,12 +190,13 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 		tool := NewBaseTool("op", "test", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
-			return &ArgumentError{Message: "denied"}
-		}}, tool)
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			return interfaces.AuthResult{}, &ArgumentError{Message: "denied"}
+		})}, tool)
 		out, err := modelCall(ctx, d, "op", &interfaces.ToolInput{Args: map[string]any{"id": "x"}})
 		require.Nil(t, out)
-		require.EqualError(t, err, "denied")
+		require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+		require.ErrorContains(t, err, "denied")
 	})
 	t.Run("授权拒绝先于参数错误结果", func(t *testing.T) {
 		calls, authorized := 0, 0
@@ -203,13 +204,14 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 			calls++
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
 			authorized++
-			return errors.New("denied")
-		}}, tool)
+			return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "denied"}, nil
+		})}, tool)
 		out, err := modelCall(ctx, d, "op", &interfaces.ToolInput{Args: map[string]any{}})
 		require.Nil(t, out)
-		require.EqualError(t, err, "denied")
+		require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+		require.ErrorContains(t, err, "denied")
 		require.Equal(t, 1, authorized)
 		require.Zero(t, calls)
 	})
@@ -678,15 +680,15 @@ func TestArgumentResultShapeNotTrusted(t *testing.T) {
 	require.ErrorContains(t, err, `tool "fwd" failed`)
 }
 
-// 参数不合法时 Authorize 仍会执行；它的 panic 单独报告，不算作工具 panic。
+// 参数不合法时授权仍会执行；它的 panic 单独报告，不算作工具 panic。
 func TestAuthorizePanicReported(t *testing.T) {
 	tool := NewBaseTool("op", "t", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error {
-		_ = in.Args["id"].(string)
-		return nil
-	}}, tool)
+	d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		_ = req.Args["id"].(string)
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})}, tool)
 	out, err := modelCall(context.Background(), d, "op", &interfaces.ToolInput{Args: map[string]any{}})
 	require.Nil(t, out)
 	require.EqualError(t, err, `工具 "op" 的授权回调 发生 panic`)

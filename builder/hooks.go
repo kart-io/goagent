@@ -53,8 +53,11 @@ type ToolFilterResult struct {
 type ToolFilterHook func(ctx context.Context, selection *ToolSelection) (ToolFilterResult, error)
 
 // WithToolFilter appends a ToolFilter hook (stage tools.StageToolSelect). It
-// runs before every model request, before the final request is narrowed to
-// ReturnDirectTools. Each removed tool emits a tool_filtered event; in
+// runs before every model request, after tools.AuthorizeExposure has removed
+// the Dispatcher tools its Authorization denies (each emitting a
+// tool_filtered event with path authorization/<tool>), and before the final
+// request is narrowed to ReturnDirectTools, so it only chooses among
+// authorized tools. Each removed tool emits a tool_filtered event; in
 // monitor mode (tools.HookMonitor) the result is recorded as hook_monitor
 // events and nothing is narrowed. In durable runs the result and Reason are
 // journaled per step and replayed on resume.
@@ -112,15 +115,17 @@ func sortedRules[H any](rules []HookRule[H]) []HookRule[H] {
 }
 
 // hookIntent 是循环钩子记录的意图：按执行顺序的 Name@Version，钩子增删、改名或升级版本后恢复旧运行以意图变更失败。
-func hookIntent[H any](rules []HookRule[H]) (json.RawMessage, error) {
+// authorization 标识工具选择是否经过 Layer 1 授权；为 false 时意图与未引入授权前相同，已有日志照常恢复。
+func hookIntent[H any](rules []HookRule[H], authorization bool) (json.RawMessage, error) {
 	ids := make([]string, len(rules))
 	for i, r := range rules {
 		ids[i] = r.Spec.Name + "@" + r.Spec.Version
 	}
 	return json.Marshal(struct {
-		Version string   `json:"version"`
-		Hooks   []string `json:"hooks"`
-	}{"goagent-loop-v1", ids})
+		Version       string   `json:"version"`
+		Hooks         []string `json:"hooks"`
+		Authorization bool     `json:"authorization,omitzero"`
+	}{"goagent-loop-v1", ids, authorization})
 }
 
 // runRule 执行一个钩子并把 panic 转为错误。声明 FailOpen 的钩子失败时（上下文取消除外）记录 hook_fail_open 并返回 false，
@@ -168,22 +173,36 @@ type toolFilterOutcome struct {
 
 // toolSelection 是一步工具选择的日志记录：Tools 为 nil 表示不收窄。
 type toolSelection struct {
-	Tools   []string            `json:"tools"`
-	Filters []toolFilterOutcome `json:"filters"`
+	Tools   []string               `json:"tools"`
+	Denied  []tools.ExposureDenial `json:"denied,omitempty"`
+	Filters []toolFilterOutcome    `json:"filters"`
 }
 
-// filterTools 依次执行工具过滤器，返回本步提供给模型的工具。
+// filterTools 先按 Layer 1 授权去掉被拒绝的工具，再依次执行工具过滤器，返回本步提供给模型的工具。
+// 持久运行中两者的结果写在同一条记录里：模型轮意图包含工具定义，策略在恢复时变化不能改变已完成轮次的工具集。
 func (a *ConfigurableAgent[S]) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
-	if len(a.config.ToolFilters) == 0 {
+	authorize := tools.ExposureAuthorized(a.tools)
+	if len(a.config.ToolFilters) == 0 && !authorize {
 		return a.tools, nil
 	}
-	intent, err := hookIntent(a.config.ToolFilters)
+	intent, err := hookIntent(a.config.ToolFilters, authorize)
 	if err != nil {
 		return nil, err
 	}
 	record, err := journaledIntent(ctx, fmt.Sprintf("loop/tools/%d", round), intent, func(ctx context.Context) (toolSelection, error) {
 		offered := a.tools
 		narrowed := false
+		var denied []tools.ExposureDenial
+		if authorize {
+			var err error
+			if offered, denied, err = tools.AuthorizeExposure(ctx, offered); err != nil {
+				return toolSelection{}, err
+			}
+			for _, d := range denied {
+				observe.Emit(ctx, observe.Event{Type: "tool_filtered", Path: "authorization/" + d.Tool, ErrorKind: "tool_filtered"})
+			}
+			narrowed = len(denied) > 0
+		}
 		var outcomes []toolFilterOutcome
 		for _, rule := range a.config.ToolFilters {
 			var kept []interfaces.Tool
@@ -216,7 +235,7 @@ func (a *ConfigurableAgent[S]) filterTools(ctx context.Context, round int, final
 				offered, narrowed = kept, true
 			}
 		}
-		sel := toolSelection{Filters: outcomes}
+		sel := toolSelection{Denied: denied, Filters: outcomes}
 		if narrowed {
 			sel.Tools = make([]string, 0, len(offered))
 			for _, t := range offered {

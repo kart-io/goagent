@@ -10,16 +10,24 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
+func cellAt(scope, key, value, call string) StateCell {
+	return StateCell{Scope: scope, Key: key, Value: value, Provenance: Provenance{ProducerTool: "lookup_order", CallID: call}}
+}
+
 func TestMechanicalStateProvenanceAndFreshness(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	ref := CellRef{Scope: "tenant-a", Key: "order_id"}
 	m := NewMechanicalState()
 
-	// 缺少来源坐标的写入必须被拒绝。
-	err := m.SetCell(StateCell{Key: "order_id", Value: "ord-1"})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation))
+	for _, bad := range []StateCell{
+		{Key: "order_id", Value: "ord-1", Provenance: Provenance{ProducerTool: "t", CallID: "c"}},
+		{Scope: "tenant-a", Key: "order_id", Value: "ord-1"},
+	} {
+		require.True(t, agentErrors.IsCode(m.SetCell(bad), agentErrors.CodeStateValidation), "缺少坐标或来源：%+v", bad)
+	}
 
-	// 正常写入带来源与有效期的单元。
-	err = m.SetCell(StateCell{
+	require.NoError(t, m.SetCell(StateCell{
+		Scope:     "tenant-a",
 		Key:       "order_id",
 		Value:     "ord-1",
 		Immutable: true,
@@ -31,46 +39,80 @@ func TestMechanicalStateProvenanceAndFreshness(t *testing.T) {
 			ValidUntil:   now.Add(10 * time.Minute),
 			Version:      2,
 		},
-	})
-	require.NoError(t, err)
+	}))
+	err := m.SetCell(StateCell{Scope: "tenant-a", Key: "order_id", Value: "ord-2", Provenance: Provenance{ProducerTool: "other", CallID: "call-2", Version: 3}})
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "不可变单元禁止覆盖")
 
-	// 不可变单元禁止覆盖。
-	err = m.SetCell(StateCell{
-		Key:        "order_id",
-		Value:      "ord-2",
-		Provenance: Provenance{ProducerTool: "other", CallID: "call-2", Version: 3},
-	})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
-
-	// 新鲜度与版本检查。
-	got, err := m.RequireFresh("order_id", 2, now.Add(5*time.Minute))
+	got, err := m.RequireFresh(ref, 2, now.Add(5*time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, "ord-1", got.Value)
+	_, err = m.RequireFresh(ref, 3, now.Add(5*time.Minute))
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "版本不足")
+	_, err = m.RequireFresh(ref, 2, now.Add(11*time.Minute))
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "已过期")
+	_, err = m.RequireFresh(CellRef{Scope: "tenant-b", Key: "order_id"}, 0, now)
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "其他作用域读不到")
+}
 
-	_, err = m.RequireFresh("order_id", 3, now.Add(5*time.Minute))
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+// 同一 Key 在不同 Scope 下是不同单元，写入互不覆盖。
+func TestMechanicalStateScopesAreIsolated(t *testing.T) {
+	tests := []struct {
+		name  string
+		write []StateCell
+		want  map[CellRef]string
+	}{
+		{
+			name:  "两个子 Agent 写同名 Key",
+			write: []StateCell{cellAt("agent/a", "order_id", "ord-a", "c1"), cellAt("agent/b", "order_id", "ord-b", "c2")},
+			want:  map[CellRef]string{{Scope: "agent/a", Key: "order_id"}: "ord-a", {Scope: "agent/b", Key: "order_id"}: "ord-b"},
+		},
+		{
+			name:  "同 Scope 同 Key 后写覆盖前写",
+			write: []StateCell{cellAt("agent/a", "order_id", "ord-1", "c1"), cellAt("agent/a", "order_id", "ord-2", "c2")},
+			want:  map[CellRef]string{{Scope: "agent/a", Key: "order_id"}: "ord-2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewMechanicalState()
+			for _, c := range tt.write {
+				require.NoError(t, m.SetCell(c))
+			}
+			require.Len(t, m.Snapshot(), len(tt.want))
+			for ref, v := range tt.want {
+				cell, ok := m.GetCell(ref)
+				require.True(t, ok, ref.String())
+				require.Equal(t, v, cell.Value)
+			}
+		})
+	}
+}
 
-	_, err = m.RequireFresh("order_id", 2, now.Add(11*time.Minute))
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+func TestMechanicalStateJSONRejectsBadCells(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"缺 Scope", `[{"key":"k","value":1,"provenance":{"producer_tool":"t","call_id":"c"}}]`},
+		{"坐标重复", `[{"scope":"s","key":"k","provenance":{"producer_tool":"t","call_id":"c"}},{"scope":"s","key":"k","provenance":{"producer_tool":"t","call_id":"d"}}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var m MechanicalState
+			require.True(t, agentErrors.IsCode(json.Unmarshal([]byte(tt.raw), &m), agentErrors.CodeStateValidation))
+		})
+	}
 }
 
 func TestPlanWorkspaceDAGInvariants(t *testing.T) {
 	ws := NewPlanWorkspace()
+	err := ws.SetSteps([]PlanStep{{ID: "a", DependsOn: []string{"b"}}, {ID: "b", DependsOn: []string{"a"}}})
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "环依赖")
 
-	// 环依赖必须被拒绝。
-	err := ws.SetSteps([]PlanStep{
-		{ID: "a", DependsOn: []string{"b"}},
-		{ID: "b", DependsOn: []string{"a"}},
-	})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation))
-
-	// 合法 DAG 与依赖就绪调度。
-	err = ws.SetSteps([]PlanStep{
+	require.NoError(t, ws.SetSteps([]PlanStep{
 		{ID: "fetch", Title: "取证", Status: StepPending},
 		{ID: "approve", Title: "审批", DependsOn: []string{"fetch"}, Status: StepPending},
-	})
-	require.NoError(t, err)
-
+	}))
 	ready := ws.ReadySteps()
 	require.Len(t, ready, 1)
 	require.Equal(t, "fetch", ready[0].ID)
@@ -80,15 +122,123 @@ func TestPlanWorkspaceDAGInvariants(t *testing.T) {
 	require.Len(t, ready, 1)
 	require.Equal(t, "approve", ready[0].ID)
 
-	// 已完成步骤不可被状态回退。
-	err = ws.MarkStatus("fetch", StepFailed, nil, "retry")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+	require.True(t, agentErrors.IsCode(ws.MarkStatus("fetch", StepFailed, nil, "retry"), agentErrors.CodeConflict), "completed 不可回退")
+}
 
-	// 重规划不能回退已完成步骤。
-	err = ws.SetSteps([]PlanStep{
-		{ID: "fetch", Title: "取证", Status: StepPending},
+func TestPlanWorkspaceReplanCannotResetSettledSteps(t *testing.T) {
+	tests := []struct {
+		name   string
+		status StepStatus
+		replan []PlanStep
+	}{
+		{"completed 改回 pending", StepCompleted, []PlanStep{{ID: "s", Status: StepPending}}},
+		{"completed 被移除", StepCompleted, []PlanStep{{ID: "t"}}},
+		{"needs_review 改回 pending", StepNeedsReview, []PlanStep{{ID: "s", Status: StepPending}}},
+		{"needs_review 省略状态视为 pending", StepNeedsReview, []PlanStep{{ID: "s"}}},
+		{"needs_review 被移除", StepNeedsReview, []PlanStep{{ID: "t"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := NewPlanWorkspace()
+			require.NoError(t, ws.SetSteps([]PlanStep{{ID: "s"}}))
+			require.NoError(t, ws.MarkStatus("s", tt.status, nil, ""))
+			require.True(t, agentErrors.IsCode(ws.SetSteps(tt.replan), agentErrors.CodeConflict))
+			require.Equal(t, tt.status, ws.Steps()[0].Status)
+		})
+	}
+}
+
+func TestPlanWorkspaceNeedsReview(t *testing.T) {
+	newWS := func(t *testing.T) *PlanWorkspace {
+		ws := NewPlanWorkspace()
+		require.NoError(t, ws.SetSteps([]PlanStep{{ID: "pay", Verification: "金额一致"}, {ID: "notify", DependsOn: []string{"pay"}}}))
+		require.NoError(t, ws.MarkStatus("pay", StepRunning, nil, ""))
+		require.NoError(t, ws.MarkStatus("pay", StepNeedsReview, nil, "验证失败：金额不一致"))
+		return ws
+	}
+	valid := ReviewRecord{Reviewer: "ops@corp", Conclusion: "人工核对金额无误", EvidenceRefs: []string{"receipt/42"}, Next: StepCompleted}
+
+	t.Run("下游保持阻塞且 MarkStatus 不能离开", func(t *testing.T) {
+		ws := newWS(t)
+		require.Empty(t, ws.ReadySteps())
+		for _, s := range []StepStatus{StepPending, StepRunning, StepCompleted} {
+			require.True(t, agentErrors.IsCode(ws.MarkStatus("pay", s, nil, ""), agentErrors.CodeConflict), s)
+		}
 	})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+	t.Run("复核记录不完整被拒", func(t *testing.T) {
+		for _, bad := range []ReviewRecord{
+			{Conclusion: valid.Conclusion, EvidenceRefs: valid.EvidenceRefs, Next: StepCompleted},
+			{Reviewer: valid.Reviewer, EvidenceRefs: valid.EvidenceRefs, Next: StepCompleted},
+			{Reviewer: valid.Reviewer, Conclusion: valid.Conclusion, Next: StepCompleted},
+			{Reviewer: valid.Reviewer, Conclusion: valid.Conclusion, EvidenceRefs: valid.EvidenceRefs},
+			{Reviewer: valid.Reviewer, Conclusion: valid.Conclusion, EvidenceRefs: valid.EvidenceRefs, Next: StepNeedsReview},
+		} {
+			ws := newWS(t)
+			require.True(t, agentErrors.IsCode(ws.Review("pay", bad), agentErrors.CodeStateValidation), "%+v", bad)
+			require.Equal(t, StepNeedsReview, ws.Steps()[0].Status)
+		}
+	})
+	t.Run("复核后离开并解除下游阻塞", func(t *testing.T) {
+		ws := newWS(t)
+		require.NoError(t, ws.Review("pay", valid))
+		steps := ws.Steps()
+		require.Equal(t, StepCompleted, steps[0].Status)
+		require.Len(t, steps[0].Reviews, 1)
+		require.Equal(t, "ops@corp", steps[0].Reviews[0].Reviewer)
+		require.Equal(t, "notify", ws.ReadySteps()[0].ID)
+		require.True(t, agentErrors.IsCode(ws.Review("pay", valid), agentErrors.CodeConflict), "不在 needs_review 时不能复核")
+	})
+	t.Run("重规划不能伪造或抹掉复核记录", func(t *testing.T) {
+		ws := newWS(t)
+		require.NoError(t, ws.Review("pay", valid))
+		require.NoError(t, ws.SetSteps([]PlanStep{{ID: "pay", Status: StepCompleted, Reviews: []ReviewRecord{{Reviewer: "forged"}}}, {ID: "notify", DependsOn: []string{"pay"}}}))
+		require.Equal(t, "ops@corp", ws.Steps()[0].Reviews[0].Reviewer)
+	})
+}
+
+// 有依赖关系（含传递依赖）的两个步骤不能同时 running。
+func TestPlanWorkspaceDependentStepsCannotRunTogether(t *testing.T) {
+	plan := []PlanStep{{ID: "a"}, {ID: "b", DependsOn: []string{"a"}}, {ID: "c", DependsOn: []string{"b"}}, {ID: "x"}}
+	tests := []struct {
+		name    string
+		running string
+		start   string
+		wantErr bool
+	}{
+		{"下游在上游运行时启动", "a", "b", true},
+		{"上游在下游运行时启动", "b", "a", true},
+		{"传递依赖", "a", "c", true},
+		{"无依赖关系可并行", "a", "x", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := NewPlanWorkspace()
+			require.NoError(t, ws.SetSteps(plan))
+			require.NoError(t, ws.MarkStatus(tt.running, StepRunning, nil, ""))
+			err := ws.MarkStatus(tt.start, StepRunning, nil, "")
+			if tt.wantErr {
+				require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+	ws := NewPlanWorkspace()
+	err := ws.SetSteps([]PlanStep{{ID: "a", Status: StepRunning}, {ID: "b", DependsOn: []string{"a"}, Status: StepRunning}})
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "重规划也不能让依赖步骤同时运行")
+}
+
+func TestUnifiedStateLedgerAndTaint(t *testing.T) {
+	u := NewUnifiedState(GoalAnchor{GoalID: "g", Objective: "o"})
+	require.NoError(t, u.AdvanceLedger(5))
+	require.True(t, agentErrors.IsCode(u.AdvanceLedger(4), agentErrors.CodeConflict), "游标不回退")
+	require.Equal(t, int64(5), u.Narrative().LedgerSeq)
+
+	u.AddTaint("web:example.com", "", "mcp:search", "web:example.com")
+	require.Equal(t, []string{"mcp:search", "web:example.com"}, u.TaintedBy())
+	labels := u.TaintedBy()
+	labels[0] = "changed"
+	require.Equal(t, "mcp:search", u.TaintedBy()[0], "返回副本")
 }
 
 func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
@@ -101,34 +251,40 @@ func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 		Version:         1,
 		CreatedAt:       now,
 	})
-	require.NoError(t, u.Anchor.Validate())
-	u.Set("summary", "待提交")
-	require.NoError(t, u.Mechanical.SetCell(StateCell{
-		Key:        "employee_id",
-		Value:      "E-1842",
-		Provenance: Provenance{ProducerTool: "hr_lookup", CallID: "c1", CapturedAt: now, Version: 1},
-	}))
-	require.NoError(t, u.Workspace.SetSteps([]PlanStep{{ID: "s1", Title: "校验", Status: StepCompleted}}))
+	require.NoError(t, u.Anchor().Validate())
+	require.NoError(t, u.AdvanceLedger(7))
+	for _, scope := range []string{"agent/a", "agent/b"} {
+		require.NoError(t, u.Mechanical.SetCell(StateCell{
+			Scope:      scope,
+			Key:        "employee_id",
+			Value:      "E-" + scope,
+			Provenance: Provenance{ProducerTool: "hr_lookup", CallID: "c-" + scope, ReceiptRef: "r1", CapturedAt: now, ValidUntil: now.Add(time.Hour), Version: 1},
+		}))
+	}
+	require.NoError(t, u.Workspace.SetSteps([]PlanStep{{ID: "s1", Title: "校验"}, {ID: "s2", DependsOn: []string{"s1"}}}))
+	require.NoError(t, u.Workspace.MarkStatus("s1", StepNeedsReview, nil, "验证失败"))
+	require.NoError(t, u.Workspace.Review("s1", ReviewRecord{Reviewer: "r", Conclusion: "ok", EvidenceRefs: []string{"e"}, Next: StepCompleted, ReviewedAt: now}))
+	u.AddTaint("web:example.com")
 
 	raw, err := json.Marshal(u)
 	require.NoError(t, err)
-
 	var restored UnifiedState
 	require.NoError(t, json.Unmarshal(raw, &restored))
-	require.Equal(t, "goal-1", restored.Anchor.GoalID)
-	require.Equal(t, []string{"不修改基本工资"}, restored.Anchor.NonGoals)
-	cell, ok := restored.Mechanical.GetCell("employee_id")
-	require.True(t, ok)
-	require.Equal(t, "E-1842", cell.Value)
-	steps := restored.Workspace.Steps()
-	require.Len(t, steps, 1)
-	require.Equal(t, StepCompleted, steps[0].Status)
-	summary, ok := restored.Get("summary")
-	require.True(t, ok)
-	require.Equal(t, "待提交", summary)
 
-	cloned := u.Clone().(*UnifiedState)
-	cloned.Set("summary", "已修改")
-	origSummary, _ := u.Get("summary")
-	require.Equal(t, "待提交", origSummary)
+	require.Equal(t, u.Narrative(), restored.Narrative())
+	require.Equal(t, u.Mechanical.Snapshot(), restored.Mechanical.Snapshot())
+	require.Equal(t, u.Workspace.Steps(), restored.Workspace.Steps())
+	require.Equal(t, []string{"web:example.com"}, restored.TaintedBy())
+	again, err := json.Marshal(&restored)
+	require.NoError(t, err)
+	require.JSONEq(t, string(raw), string(again))
+
+	cloned := u.Clone()
+	cloned.AddTaint("mcp:other")
+	require.NoError(t, cloned.AdvanceLedger(9))
+	require.NoError(t, cloned.Mechanical.SetCell(cellAt("agent/a", "employee_id", "changed", "c9")))
+	require.Equal(t, []string{"web:example.com"}, u.TaintedBy())
+	require.Equal(t, int64(7), u.Narrative().LedgerSeq)
+	cell, _ := u.Mechanical.GetCell(CellRef{Scope: "agent/a", Key: "employee_id"})
+	require.Equal(t, "E-agent/a", cell.Value)
 }

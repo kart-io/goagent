@@ -41,6 +41,7 @@ func TestOfficialSDKHTTPInteroperability(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tools, 1)
 	require.Contains(t, tools[0].ArgsSchema(), "text")
+	require.True(t, interfaces.DescribeTool(tools[0]).Remote)
 	out, err := tools[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]interface{}{"text": "hello"}})
 	require.NoError(t, err)
 	require.True(t, out.Success)

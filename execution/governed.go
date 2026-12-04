@@ -37,8 +37,8 @@ func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *t
 	if limits.MaxToolCalls < 1 || (s.config.Timeout <= 0 && limits.DeadlineUnixMilli <= 0) {
 		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要工具额度和根期限").WithComponent("execution").WithOperation("new_governed_builder")
 	}
-	if cfg.Authorize == nil || cfg.MaxAdmissionConcurrency < 1 || cfg.MaxQueued < 1 {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要授权回调和有限准入、排队额度").WithComponent("execution").WithOperation("new_governed_builder")
+	if cfg.Authorization == nil || cfg.MaxAdmissionConcurrency < 1 || cfg.MaxQueued < 1 {
+		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要授权提供方和有限准入、排队额度").WithComponent("execution").WithOperation("new_governed_builder")
 	}
 	if _, ok := client.(llm.ToolStreamClient); !ok {
 		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理工具循环需要ToolStreamClient").WithComponent("execution").WithOperation("new_governed_builder")
@@ -50,13 +50,13 @@ func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *t
 		}
 		return ctx.Err()
 	}
-	authorize := cfg.Authorize
-	cfg.Authorize = func(ctx context.Context, name string, in *interfaces.ToolInput) error {
+	provider := cfg.Authorization
+	cfg.Authorization = interfaces.AuthorizationFunc(func(ctx context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
 		if err := check(ctx); err != nil {
-			return err
+			return interfaces.AuthResult{}, err
 		}
-		return authorize(ctx, name, in)
-	}
+		return provider.AuthorizeTool(ctx, req)
+	})
 	d, err := tools.NewDispatcher(registry, cfg)
 	if err != nil {
 		return nil, GovernanceReport{}, err
