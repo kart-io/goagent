@@ -20,7 +20,7 @@
 |---|---|---|
 | `WithSystemPrompt(string)` | 空 | 系统提示词 |
 | `WithTools(...interfaces.Tool)` | 无 | 追加工具 |
-| `WithMaxIterations(int)` | 10 | 模型请求上限，包含最终回答；非正数忽略 |
+| `WithMaxIterations(int)` | 10 | 模型请求上限，包含最终回答；非正数忽略。用尽时返回 `*builder.LoopExhaustedError`（错误码 `EXECUTION_LIMIT`） |
 | `WithTimeout(time.Duration)` | 5 分钟 | 单次执行超时，排队等待会话串行锁也计入 |
 | `WithMaxTokens(int)` | 未设置，沿用客户端配置 | 模型最大输出 Token |
 | `WithTemperature(float64)` | 未设置，沿用客户端配置 | 采样温度，支持显式 `0`；Builder 值优先于客户端配置 |
@@ -39,7 +39,7 @@
 | `WithReturnDirectTools(names ...string)` | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
 | `WithEmptyAnswerRetries(n int)` | 模型返回空回答时重问次数；默认 0，每次重问占用一次迭代额度 |
 | `WithOffload(*contextpolicy.Offload)` | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |
-| `WithPreStep(spec, PreStepHook)` | 每次模型请求前改写 `Step.Messages`，或以 `PreStepResult{Halt: true}` 直接结束；任一 PreStep 的 `Name@Version` 改变后，恢复旧的持久运行以 `intent changed` 失败 |
+| `WithPreStep(spec, PreStepHook)` | 每次模型请求前改写 `Step.Messages`，以 `PreStepResult{Halt: true}` 成功结束，或以 `PreStepResult{Stop: 原因}` 失败结束（`*builder.LoopExhaustedError`，错误码 `LOOP_STOPPED`）；任一 PreStep 的 `Name@Version` 改变后，恢复旧的持久运行以 `intent changed` 失败 |
 | `WithToolFilter(spec, ToolFilterHook)` | 每次请求前收窄提供给模型的工具；持久运行回放记录的选择 |
 | `WithRequestHook(spec, RequestHook)` | 发送前替换 `ModelRequest.Client` 或修改 `Request` 参数 |
 | `WithRequestError(spec, RequestErrorHook)` | 模型请求失败时决定重试、替换消息或替换客户端 |
@@ -88,6 +88,19 @@ return builder.NewSimpleBuilder(client).
         return "", nil
     }).
     Build()
+```
+
+循环没有得到答复就结束时，错误是 `*builder.LoopExhaustedError`。`Attempts` 按顺序列出模型请求过的每个工具调用：回合、工具名、参数（键排序后的 JSON，截断到 200 字符）与错误码（成功为空），可直接交给人工或另一个 Agent 接手，不必去读运行日志。参数可能含用户数据，`Error()` 不会输出。
+
+```go
+_, err := agent.AsRunnable().Invoke(ctx, input)
+var ex *builder.LoopExhaustedError
+if errors.As(err, &ex) {
+    // ex.Code 为 EXECUTION_LIMIT；PreStep 钩子（ex.Hook）返回 Stop 时为 LOOP_STOPPED。
+    for _, a := range ex.Attempts {
+        log.Printf("第 %d 轮 %s %s -> %q", a.Round, a.Tool, a.Args, a.Code)
+    }
+}
 ```
 
 ## 检索、记忆与状态

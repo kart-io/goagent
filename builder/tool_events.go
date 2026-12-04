@@ -101,13 +101,18 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		}
 		return a.finishEvents(ctx, request, input, answer, usage, metadata, emit)
 	}
-	// 反复失败直至额度耗尽时，把最近一次工具失败带进报错，便于定位。
+	// 反复失败直至额度耗尽时，把最近一次工具失败与全部调用带进报错，便于定位与交接。
+	// 持久恢复时调用结果来自日志，attempts 随回放重建，不另外落盘。
 	lastFailure := ""
-	exhausted := func() error {
-		if lastFailure != "" {
-			return agentErrors.Newf(agentErrors.CodeExecutionLimit, "模型调用达到 MaxIterations 上限，尚未生成答案；最近一次工具失败：%s", lastFailure).WithComponent("builder").WithOperation("run_tool_events")
+	var attempts []ToolAttempt
+	exhausted := func(rounds int) error {
+		return &LoopExhaustedError{Code: agentErrors.CodeExecutionLimit, Rounds: rounds, LastFailure: lastFailure, Attempts: slices.Clone(attempts)}
+	}
+	// unrun 记下本轮模型请求但不会执行的调用。
+	unrun := func(round int, calls []llm.ToolCall, code agentErrors.ErrorCode) {
+		for _, tc := range calls {
+			attempts = append(attempts, ToolAttempt{Round: round, Tool: tc.Function.Name, Args: attemptArgs(tc.Function.Arguments), Code: code})
 		}
-		return agentErrors.Newf(agentErrors.CodeExecutionLimit, "模型调用达到 MaxIterations 上限，尚未生成答案").WithComponent("builder").WithOperation("run_tool_events")
 	}
 	emptyRetries := 0
 	// cachedRounds 是完全来自缓存的回合数，不计入 model_calls。
@@ -116,7 +121,8 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 	inputs := 1
 	// recall 是本轮的召回快照，第 0 步 PreStep 之前生成。
 	var recall *memory.Snapshot
-	for round := 0; !a.config.reachedIterations(round); round++ {
+	round := 0
+	for ; !a.config.reachedIterations(round); round++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -164,15 +170,19 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 				return nil, err
 			}
 		}
-		var pre PreStepResult
-		if messages, pre, err = a.runPreStep(ctx, round, inputs, final, messages); err != nil {
+		pre, err := a.runPreStep(ctx, round, inputs, final, messages)
+		if err != nil {
 			return nil, err
 		}
+		messages = pre.Messages
 		a.trackOffloads(ctx, messages)
 		inputs = 0
-		if pre.Halt {
+		if pre.Result.Halt {
 			metadata["answer_source"] = "pre_step"
-			return finish(pre.Answer, llm.Message{Role: "assistant", Content: pre.Answer})
+			return finish(pre.Result.Answer, llm.Message{Role: "assistant", Content: pre.Result.Answer})
+		}
+		if pre.Result.Stop != "" {
+			return nil, &LoopExhaustedError{Code: agentErrors.CodeLoopStopped, Rounds: round + 1, Hook: pre.Hook, Reason: pre.Result.Stop, LastFailure: lastFailure, Attempts: slices.Clone(attempts)}
 		}
 		if err := slog.sync(ctx, messages); err != nil {
 			return nil, fmt.Errorf("会话日志: %w", err)
@@ -200,7 +210,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			}
 			inputs += len(redirected.messages)
 			if a.config.reachedIterations(round + 1) {
-				return nil, exhausted()
+				return nil, exhausted(round + 1)
 			}
 			continue
 		}
@@ -219,7 +229,8 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		metadata["usage_complete"] = reports == modelCalls
 		if len(tools) == 0 && len(turn.ToolCalls) > 0 {
 			if lastFailure != "" {
-				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", exhausted())
+				unrun(round, turn.ToolCalls, agentErrors.CodeToolNotFound)
+				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", exhausted(round+1))
 			}
 			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终回答回合未提供工具，模型仍返回工具调用").WithComponent("builder").WithOperation("run_tool_events")
 		}
@@ -269,12 +280,14 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		direct := len(turn.ToolCalls) == 1 && slices.Contains(a.config.ReturnDirectTools, turn.ToolCalls[0].Function.Name)
 		// 直接返回无需下一次模型请求；其余路径预留最终答案额度。
 		if !direct && a.config.reachedIterations(round+1) {
-			return nil, exhausted()
+			unrun(round, turn.ToolCalls, agentErrors.CodeExecutionLimit)
+			return nil, exhausted(round + 1)
 		}
 		calls := make([]ToolCall, len(turn.ToolCalls))
 		ids := map[string]bool{}
-		// invalid 记录交还模型的无效调用，这些调用不执行。
+		// invalid 记录交还模型的无效调用，这些调用不执行；invalidCode 是它们在 Attempts 中的错误码。
 		invalid := map[int]string{}
+		invalidCode := map[int]agentErrors.ErrorCode{}
 		for i, tc := range turn.ToolCalls {
 			if tc.ID == "" || ids[tc.ID] || tc.Function.Name == "" {
 				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具调用 ID 或名称无效").WithComponent("builder").WithOperation("run_tool_events")
@@ -286,6 +299,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model requested unoffered tool %q", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
 				}
 				invalid[i] = unofferedToolMessage(tc.Function.Name, tools)
+				invalidCode[i] = agentErrors.CodeToolNotFound
 				continue
 			}
 			if durable.HasJournal(ctx) {
@@ -299,6 +313,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具 %s 的参数必须为 JSON 对象", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
 				}
 				invalid[i] = fmt.Sprintf("工具 %s 的参数必须为 JSON 对象，请修正后重新调用", tc.Function.Name)
+				invalidCode[i] = agentErrors.CodeToolValidation
 			}
 		}
 		messages = append(messages, llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ToolCalls: turn.ToolCalls, ProviderState: turn.ProviderState})
@@ -321,7 +336,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			results = invokeConcurrently(ctx, calls, a.config.ParallelToolCalls, invoke)
 			for i := range results {
 				if out, ok := a.errorFeedback(ctx, results[i].err); ok {
-					results[i] = toolCallResult{output: out}
+					results[i] = toolCallResult{output: out, code: agentErrors.GetCode(results[i].err)}
 				}
 			}
 			if err := parallelFailure(results); err != nil {
@@ -332,8 +347,10 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		for i, call := range calls {
 			var output *interfaces.ToolOutput
 			var err error
+			// fed 是被 ToolErrorFeedback 转为结果的原始错误码。
+			var fed agentErrors.ErrorCode
 			if parallel {
-				output, err = results[i].output, results[i].err
+				output, err, fed = results[i].output, results[i].err, results[i].code
 			} else {
 				if err := ctx.Err(); err != nil {
 					return nil, err
@@ -345,7 +362,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 					output = rejectedOutput(message)
 				} else if output, err = invoke(ctx, call); err != nil {
 					if out, ok := a.errorFeedback(ctx, err); ok {
-						output, err = out, nil
+						output, err, fed = out, nil, agentErrors.GetCode(err)
 					}
 				}
 			}
@@ -370,6 +387,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 					return nil, err
 				}
 			}
+			attempts = append(attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
 			lastFailure = ""
 			if !output.Success {
 				lastFailure = text
@@ -380,9 +398,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 						lastFailure = message
 					}
 				}
-				if r := []rune(lastFailure); len(r) > maxFailureRunes {
-					lastFailure = string(r[:maxFailureRunes]) + "…"
-				}
+				lastFailure = truncateRunes(lastFailure, maxFailureRunes)
 			}
 			// 字符串已是工具正文，不再包一层 JSON 引号或转义。
 			messages = append(messages, llm.Message{Role: "tool", Content: text, ToolCallID: turn.ToolCalls[i].ID})
@@ -393,7 +409,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			}
 			if direct && !output.Success {
 				if a.config.reachedIterations(round + 1) {
-					return nil, exhausted()
+					return nil, exhausted(round + 1)
 				}
 				break
 			}
@@ -416,12 +432,14 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			messages = append(messages, llm.Message{Role: constants.RoleUser, Content: additionalContextMessage(additional)})
 		}
 	}
-	return nil, exhausted()
+	return nil, exhausted(round)
 }
 
 type toolCallResult struct {
 	output *interfaces.ToolOutput
 	err    error
+	// code 是被 ToolErrorFeedback 转为 output 的原始错误码。
+	code agentErrors.ErrorCode
 }
 
 // concurrentCalls 判断本轮调用能否并发：显式开启并发、多个调用且每个工具都声明支持并发调用。

@@ -604,10 +604,23 @@ type ProceduralAsset struct {
     2. **`Any`/`Quorum` 的提前取消**：(A，推荐) 两种策略都在结果已定时取消剩余分支：达标后取消其余（对冲语义）；`FailFast` 下失败数使达标不可能时取消其余。被取消分支 `Err` 为取消原因、`Failure.Code=canceled`。(B) 达标后仍等全部分支跑完——省不了时间，只多拿结果。
     3. **durable 下失败分支是否重跑**：(A，推荐) 失败写入 `Failures`，同一次尝试内崩溃恢复不重跑；节点整体失败后再次调用视为新尝试，清空 `Failures` 重跑失败与被取消分支，`Attempt` 加一。(B) 失败不落盘，恢复一律重跑——失败分支若有副作用会重复执行。
     4. **Supervisor 成员失败**：(A，推荐) 成员失败作为工具成功结果回给模型，编码为 `{"output":…,"failure":{…}}`，模型可换成员或改写任务；中断、等待与取消照旧上抛。(B) 仍作为工具错误上抛，只在错误里附 `FailureArtifact`——未开 `WithToolErrorFeedback` 时一个成员失败仍中止整次运行。
-- [ ] **T2.10**：按 3.4.4 实现 `HookSpec` 停止信号与 `LoopExhaustedError`（依赖 T2.2）。
+- [x] **T2.10**：按 3.4.4 实现 `HookSpec` 停止信号与 `LoopExhaustedError`（依赖 T2.2）。
   - 失败场景：模型对同一参数反复调用失败的工具直到轮次耗尽，宿主只拿到一段字符串，不知道试过什么。
   - 验收：耗尽时 `errors.As` 取到 `Attempts` 且数量与实际调用一致的测试；Hook 发出停止信号后本轮不再调用模型的测试；未启用时行为不变。
   - 下游跟进（harness，不阻塞）：`loop-detect` 改用停止信号并以 `LoopExhaustedError` 结束。
+  - 现状（2026-12-04 核对）：`builder/tool_events.go` 的 `exhausted()` 返回 `CodeExecutionLimit` 的 `*AgentError`，只带最近一次工具失败的文本；停止只有两条路：PreStep `Halt`（以给定答复**成功**结束，harness `loop-detect` 的 `HaltRepeats` 用它）与 `tools` 的 `PreStop`（单次工具调用粒度，返回 `*StopError`）。
+  - 实现计划（owner 2026-12-04 选定全部推荐项 1A/2A/3A/4A）：
+    1. `builder/loop_exhausted.go` 新增 `LoopExhaustedError{Code, Rounds, Hook, Reason, LastFailure, Attempts []ToolAttempt}` 与 `ToolAttempt{Round, Tool, Args, Code}`，实现 `ErrorCode()`，`GetCode` 照常可用；`Error()` 不含参数。→ 验证：`errors.As` 与 `GetCode` 的测试。
+    2. `runToolEvents` 按模型请求顺序记录每个工具调用：成功为空码；`Rejected` 为新增 `CodeToolRejected`；参数错误 `CodeToolValidation`；其余失败 `CodeToolExecution`；经 `ToolErrorFeedback` 转换的错误取原错误码；未提供的工具 `CodeToolNotFound`、非对象参数 `CodeToolValidation`（未执行也记录）。持久恢复时工具结果回放，记录随循环重建，无需另行落盘。→ 验证：耗尽时 `Attempts` 数量与顺序与实际调用一致（含并发批次）。
+    3. 全部 `exhausted()` 出口改返回 `*LoopExhaustedError`（`Code=CodeExecutionLimit`）；最终回答回合仍返回工具调用的包装保留。
+    4. 停止信号：见取舍点 1。停止后本步不请求模型，返回 `Code=CodeLoopStopped` 的 `*LoopExhaustedError`，`Hook` 为发出者的 `Spec.Name`；持久运行中随该步 PreStep 记录回放。→ 验证：Hook 停止后模型请求数不变；恢复后同样停止；未注册停止时行为不变。
+    5. 同步 CHANGELOG 破坏性变更、`docs/guides` 中英文档与 harness 跟进说明。
+  - 取舍点：
+    1. **停止信号的载体**：(A，推荐) `PreStepResult` 增加 `Stop string`（原因），与 `Halt` 互斥；PreStep 已按 `HookSpec` 注册、已入日志，`loop-detect` 已挂在这里。(B) 新增 `WithLoopGuard(spec, hook)` 阶段，钩子收到结构化 `Attempts`——多一个阶段与日志键。(C) 复用 `tools.PreStop` 并把 `*StopError` 转成 `LoopExhaustedError`——只能在工具调用时停，且混同治理停止与循环停止。
+    2. **`Attempts` 的范围**：(A，推荐) 本次运行中模型请求的全部工具调用，含未执行的无效调用。(B) 只记实际执行的调用。
+    3. **参数摘要**：(A，推荐) 规范化 JSON 截断到 200 字符，只在字段里，`Error()` 不输出。(B) 只存 SHA-256 摘要——不泄漏但宿主与上级 Agent 读不懂。(C) 两者都存。
+    4. **钩子是否拿到 `Attempts`**：(A，推荐) 不给，`Step` 不变，钩子照旧读消息历史——不加未被要求的接口。(B) `Step` 增加只读 `Attempts`。
+  - 进度：按上述方案实现。`builder/loop_exhausted.go` 定义类型与分类函数 `attemptCode`；`runToolEvents` 的五个耗尽出口都返回 `*LoopExhaustedError`。实现中补充一点：模型请求了但不会执行的调用同样记入 `Attempts`——额度不足以读取结果时记 `CodeExecutionLimit`，最终回答回合（不提供工具）仍返回工具调用时记 `CodeToolNotFound`。PreStep 日志记录新增 `hook` 字段（`omitempty`，旧记录可读）。测试：`builder/loop_exhausted_test.go`（顺序/并发/额度不足三种 `Attempts` 记录、`Stop` 各分支、持久回放不再调用钩子、工具与模型）。
 - [ ] **T2.11**：按 3.7 第 3 点为 `core/budget` 增加 `Parent` 聚合池与冻结开关。
   - 失败场景：同一租户并发启动多次运行，每次都在单次预算内，合计远超租户额度。
   - 验收：两次运行共享 `Parent` 时合计超额被拒的并发测试（`-race`）；durable 重放不重复扣减的测试；冻结后新预留全部拒绝、已在跑的运行在下一次预留时停止的测试。

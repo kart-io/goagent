@@ -20,7 +20,7 @@ State is kept in process only; Build neither loads nor saves state. For session 
 |---|---|---|
 | `WithSystemPrompt(string)` | empty | System prompt |
 | `WithTools(...interfaces.Tool)` | none | Appends tools |
-| `WithMaxIterations(int)` | 10 | Upper bound on model requests, including the final answer; non-positive values are ignored |
+| `WithMaxIterations(int)` | 10 | Upper bound on model requests, including the final answer; non-positive values are ignored. Running out returns `*builder.LoopExhaustedError` (code `EXECUTION_LIMIT`) |
 | `WithTimeout(time.Duration)` | 5 minutes | Timeout per execution; time spent waiting for the session serialization lock also counts |
 | `WithMaxTokens(int)` | unset, uses client config | Maximum model output tokens |
 | `WithTemperature(float64)` | unset, uses client config | Sampling temperature; an explicit `0` is supported; the Builder value takes precedence over the client config |
@@ -39,7 +39,7 @@ The following options apply only to native tool streaming: the client implements
 | `WithReturnDirectTools(names ...string)` | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
 | `WithEmptyAnswerRetries(n int)` | Number of re-asks when the model returns an empty answer; default 0, and each re-ask consumes one iteration |
 | `WithOffload(*contextpolicy.Offload)` | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |
-| `WithPreStep(spec, PreStepHook)` | Rewrites `Step.Messages` before each model request, or ends directly with `PreStepResult{Halt: true}`; after any PreStep's `Name@Version` changes, resuming an old durable run fails with `intent changed` |
+| `WithPreStep(spec, PreStepHook)` | Rewrites `Step.Messages` before each model request, ends the run successfully with `PreStepResult{Halt: true}`, or fails it with `PreStepResult{Stop: reason}` (`*builder.LoopExhaustedError`, code `LOOP_STOPPED`); after any PreStep's `Name@Version` changes, resuming an old durable run fails with `intent changed` |
 | `WithToolFilter(spec, ToolFilterHook)` | Narrows the tools offered to the model before each request; durable runs replay the journaled selection |
 | `WithRequestHook(spec, RequestHook)` | Replaces `ModelRequest.Client` or modifies `Request` parameters before sending |
 | `WithRequestError(spec, RequestErrorHook)` | Decides on a model request failure whether to retry, replace messages, or replace the client |
@@ -88,6 +88,19 @@ return builder.NewSimpleBuilder(client).
         return "", nil
     }).
     Build()
+```
+
+When the loop ends without an answer, the error is a `*builder.LoopExhaustedError`. `Attempts` lists every tool call the model requested, in order, with its round, tool name, arguments (JSON with sorted keys, cut to 200 characters) and an error code (empty on success); hand it to a person or another agent instead of reading the run journal. `Error()` never contains arguments, which may hold user data.
+
+```go
+_, err := agent.AsRunnable().Invoke(ctx, input)
+var ex *builder.LoopExhaustedError
+if errors.As(err, &ex) {
+    // ex.Code is EXECUTION_LIMIT, or LOOP_STOPPED when a PreStep hook (ex.Hook) returned Stop.
+    for _, a := range ex.Attempts {
+        log.Printf("round %d %s %s -> %q", a.Round, a.Tool, a.Args, a.Code)
+    }
+}
 ```
 
 ## Retrieval, Memory, and State

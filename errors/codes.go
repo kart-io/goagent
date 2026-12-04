@@ -16,6 +16,9 @@ const (
 	CodeToolValidation     ErrorCode = "TOOL_VALIDATION"
 	CodeToolTimeout        ErrorCode = "TOOL_TIMEOUT"
 	CodeToolRetryExhausted ErrorCode = "TOOL_RETRY_EXHAUSTED"
+	// CodeToolRejected marks a tool call the tool itself refused on business
+	// grounds (tools.Rejected), as distinct from a failed execution.
+	CodeToolRejected ErrorCode = "TOOL_REJECTED"
 
 	// Middleware errors.
 	CodeMiddlewareExecution  ErrorCode = "MIDDLEWARE_EXECUTION"
@@ -99,6 +102,9 @@ const (
 	CodeCircuitOpen       ErrorCode = "CIRCUIT_OPEN"
 	CodeConflict          ErrorCode = "CONFLICT"
 	CodeExecutionLimit    ErrorCode = "EXECUTION_LIMIT"
-	CodeOverloaded        ErrorCode = "OVERLOADED"
-	CodeAccessDenied      ErrorCode = "ACCESS_DENIED"
+	// CodeLoopStopped marks an agent loop ended by a hook's stop signal
+	// before an answer was produced.
+	CodeLoopStopped  ErrorCode = "LOOP_STOPPED"
+	CodeOverloaded   ErrorCode = "OVERLOADED"
+	CodeAccessDenied ErrorCode = "ACCESS_DENIED"
 )

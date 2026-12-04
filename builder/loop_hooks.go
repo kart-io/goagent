@@ -42,10 +42,15 @@ type Step struct {
 }
 
 // PreStepResult is the result of a PreStep. When Halt is true, the model is not
-// requested and the turn ends with Answer as its final reply.
+// requested and the turn ends with Answer as its final reply. When Stop is
+// non-empty, the model is not requested and the run fails with a
+// *LoopExhaustedError whose Code is errors.CodeLoopStopped and whose Reason is
+// Stop. Either ends the step without running later PreStep hooks; setting both
+// is an error.
 type PreStepResult struct {
 	Halt   bool   `json:"halt,omitzero"`
 	Answer string `json:"answer,omitempty"`
+	Stop   string `json:"stop,omitempty"`
 }
 
 // PreStepHook runs after inbox input is claimed and before the request is
@@ -346,38 +351,43 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	return append([]llm.Message{llm.SystemMessage(text)}, messages...)
 }
 
-func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) ([]llm.Message, PreStepResult, error) {
+// preStepOutcome 是一步 PreStep 的日志记录；Hook 是发出 Halt 或 Stop 的钩子。
+type preStepOutcome struct {
+	Messages []llm.Message `json:"messages"`
+	Result   PreStepResult `json:"result"`
+	Hook     string        `json:"hook,omitempty"`
+}
+
+func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) (preStepOutcome, error) {
 	if len(a.config.PreStep) == 0 {
-		return messages, PreStepResult{}, nil
-	}
-	type outcome struct {
-		Messages []llm.Message `json:"messages"`
-		Result   PreStepResult `json:"result"`
+		return preStepOutcome{Messages: messages}, nil
 	}
 	intent, err := hookIntent(a.config.PreStep, false)
 	if err != nil {
-		return nil, PreStepResult{}, err
+		return preStepOutcome{}, err
 	}
-	o, err := journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (outcome, error) {
+	return journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (preStepOutcome, error) {
 		step := &Step{Index: round, Messages: messages, Inputs: inputs, Final: final}
 		for _, p := range a.config.PreStep {
 			before := step.Messages
 			var r PreStepResult
 			ok, err := runRule(ctx, "PreStep", p.Spec, func() (e error) { r, e = p.Hook(ctx, step); return })
 			if err != nil {
-				return outcome{}, err
+				return preStepOutcome{}, err
 			}
 			if !ok {
 				step.Messages = before
 				continue
 			}
-			if r.Halt {
-				return outcome{Messages: step.Messages, Result: r}, nil
+			if r.Halt && r.Stop != "" {
+				return preStepOutcome{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "PreStep 钩子 %q 不能同时返回 Halt 与 Stop", p.Spec.Name).WithComponent("builder").WithOperation("pre_step")
+			}
+			if r.Halt || r.Stop != "" {
+				return preStepOutcome{Messages: step.Messages, Result: r, Hook: p.Spec.Name}, nil
 			}
 		}
-		return outcome{Messages: step.Messages}, nil
+		return preStepOutcome{Messages: step.Messages}, nil
 	})
-	return o.Messages, o.Result, err
 }
 
 func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {

@@ -67,7 +67,7 @@ flowchart TB
     ADD --> S
 ```
 
-额度用尽时返回“模型调用达到 MaxIterations 上限”的错误，最近一次工具失败时附上其信息。
+额度用尽时返回 `*LoopExhaustedError`（`CodeExecutionLimit`），带最近一次工具失败与本次运行的全部工具调用；PreStep 返回 `Stop` 时以同一类型（`CodeLoopStopped`）结束。
 
 ## 3. Dispatcher 工具调用
 

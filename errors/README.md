@@ -84,12 +84,12 @@ graph LR
 
 ## Error Codes
 
-There are 65 `ErrorCode` constants, listed by category (constant names are `Code` plus the CamelCase form, e.g. `CodeLLMRateLimit`):
+There are 67 `ErrorCode` constants, listed by category (constant names are `Code` plus the CamelCase form, e.g. `CodeLLMRateLimit`):
 
 | Category | Error codes |
 |------|---------|
 | Agent | `AGENT_EXECUTION`, `AGENT_VALIDATION`, `AGENT_NOT_FOUND`, `AGENT_INITIALIZATION` |
-| Tool | `TOOL_EXECUTION`, `TOOL_NOT_FOUND`, `TOOL_VALIDATION`, `TOOL_TIMEOUT`, `TOOL_RETRY_EXHAUSTED` |
+| Tool | `TOOL_EXECUTION`, `TOOL_NOT_FOUND`, `TOOL_VALIDATION`, `TOOL_TIMEOUT`, `TOOL_RETRY_EXHAUSTED`, `TOOL_REJECTED` |
 | Middleware | `MIDDLEWARE_EXECUTION`, `MIDDLEWARE_CHAIN`, `MIDDLEWARE_VALIDATION` |
 | State | `STATE_LOAD`, `STATE_SAVE`, `STATE_VALIDATION` |
 | Stream | `STREAM_READ`, `STREAM_WRITE`, `STREAM_TIMEOUT`, `STREAM_CLOSED` |
@@ -102,7 +102,7 @@ There are 65 `ErrorCode` constants, listed by category (constant names are `Code
 | Store | `STORE_CONNECTION`, `STORE_SERIALIZATION`, `STORE_NOT_FOUND` |
 | Router | `ROUTER_NO_MATCH`, `ROUTER_FAILED`, `ROUTER_OVERLOAD` |
 | Plugin/type | `TYPE_MISMATCH`, `ALREADY_EXISTS`, `NOT_FOUND`, `INVALID_OUTPUT` |
-| Control signals | `WAITING`, `BUDGET_EXCEEDED`, `REPLAY_ONLY`, `ATTENTION_REQUIRED`, `APPROVAL_REQUIRED`, `LOCK_UNAVAILABLE`, `LEASE_LOST`, `SCOPE_REMOVED`, `CIRCUIT_OPEN`, `CONFLICT`, `EXECUTION_LIMIT`, `OVERLOADED`, `ACCESS_DENIED` |
+| Control signals | `WAITING`, `BUDGET_EXCEEDED`, `REPLAY_ONLY`, `ATTENTION_REQUIRED`, `APPROVAL_REQUIRED`, `LOCK_UNAVAILABLE`, `LEASE_LOST`, `SCOPE_REMOVED`, `CIRCUIT_OPEN`, `CONFLICT`, `EXECUTION_LIMIT`, `OVERLOADED`, `ACCESS_DENIED`, `LOOP_STOPPED` |
 
 ## Core Types
 
