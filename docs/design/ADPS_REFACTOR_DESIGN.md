@@ -542,9 +542,17 @@ type ProceduralAsset struct {
        - 进度（2026-12-04）：已在工作区完成，待提交。复核在执行槽位取得之后、`durable.Do` 之前，失效时以 `CodeConflict` 中止且不留日志记录，恢复后重新绑定与审批；“版本未变”按注入时的 `Version` 与 `CallID` 比较；`ReplaceWith` 替换后按目标工具的声明与注入值复核；日志中已完成的调用直接回放，不复核。
     6. 迁移全部 `Authorize` 调用方（`execution/governed.go` 改为要求 `Authorization`、`scripts/stabilitysoak`、`examples/llm/minimax-verify`、`examples/execution-governed`、`evaluation/agentbench`、相关测试）；`Governance().AuthorizationConfigured` 读 `Authorization`。CHANGELOG 写“破坏性变更：工具授权改为 `AuthorizationProvider`”迁移表，PR 加 breaking-change 标签。→ 验证：`Authorize` 字段零引用；通用验收全套。
        - 进度（2026-12-04）：已在工作区完成，待提交。调用方迁移随第 1 步完成，本步核对 `Authorize` 字段零引用，补 CHANGELOG 迁移表（含第 2 步的 `Remote` 与 `MetadataOverrides` 行为变化）；通用验收全套通过。T2.3 六步全部完成，已提交 `b9a4b91c`（连同 T1.1–T1.5）。
-- [ ] **T2.4**：将 `tools/pipeline.go` 的 `PreAsk` 审批等待与 `SessionGrant` 接入 `durable.Store`，按 3.4.1 的写入顺序与条件写落实单次消费。
+- [x] **T2.4**：将 `tools/pipeline.go` 的 `PreAsk` 审批等待与 `SessionGrant` 接入 `durable.Store`，按 3.4.1 的写入顺序与条件写落实单次消费。
   - 失败场景：① 进程在审批通过后、工具执行前崩溃，恢复后重复询问人工；② 重放已批准调用再次消费 `MaxUses: 1`，导致第二次正当调用被拒。
   - 验收：在“审批已写、intent 未写”与“intent 已写、结果未写”两个点注入崩溃的恢复测试；并发重放同一审批只消费一次的测试（`-race`）；持久化的会话授权按 `HookSpec.Name` 记录，调整钩子顺序后恢复的授权仍只匹配原钩子的测试（见 6.2）。
+  - 实施方案（2026-12-04 调研，owner 选定 1a 2a 3a 4a）：
+    - 现状：审批在 `Dispatcher.admit → Pipeline.gate → ask → approve` 中进行，位于 `tool/<CallID>` 日志之外；会话授权按 `preRules` 下标存在 `Pipeline.grants`（内存）；`durable.Store` 只有 `Lock/Load/Save/SaveAll`，没有条件写、List 与 Delete。
+    - D1 审批记录：按调用写一条 durable 操作 `approval/<CallID>/<IntentHash 前缀>`，与 `tool/<CallID>` 同级。IntentHash 由工具名、`IntentVersion`、注入后的完整参数、绑定单元的 key 与版本、提出 Ask 的钩子名集合、`Principal.Subject` 与 `TenantID` 算出，与工具 intent 共用编码函数。先 `InspectOperation` 查已完成记录，有则直接采用；否则询问后写入，先写者胜。只有人的明确答复（允许一次、允许本会话、拒绝）记为完成，`ApprovalUnavailable` 与取消返回错误不落盘。`MaxUses: 1` 由“审批只绑定这一个 CallID”保证，不设计数器；状态、钩子集合或主体变化使哈希变化，换 id 重审。与 3.4.1 字面的偏差：不做跨存储 ID 的条件写，因为 `Store` 没有这个能力，硬做要改 `durable.Do` 或跨两个 ID 加锁。
+    - D2 异步审批：Approver 在 `Resumable` 的审批操作内调用，可以直接调 `durable.AwaitInput` 让宿主暂停、恢复时取答复；`Approver` 接口不变。中断 Info 只放工具名、IntentHash、`Grant.Describe()` 与过期时间，不放参数明文。异步时 `ApprovalTimeout` 不起作用，过期由宿主以拒绝答复结束等待。并发合并遇到等待错误时，跟随者自己重新询问，不共享别人的续跑路径。
+    - D3 会话授权：持久化（`HookSpec.Name`, Grant 的规范 JSON 摘要, `Describe()`, 过期时间, 主体）。恢复后只在“钩子本次提出的 Grant 与存档摘要相等”时放行，不调用 `Matches`：比内存语义窄，只会多问，不会放宽。按 SessionID 存一条快照，条目内带 Subject 与 TenantID；吊销写空快照；读时过滤过期，写时顺带清理；按（钩子名, 摘要）幂等。Principal 缺失或 Grant 无法序列化时只留内存。钩子改名使旧授权失效，写入迁移说明。
+    - D4 授权存储：`Pipeline` 新增显式字段 `GrantStore durable.Store`，为 nil 时授权只在内存。不复用运行日志的 Store：会话跨运行，而日志 Store 常按运行划分。
+    - 其余约束：PreHook 每次恢复都会重跑（准入在日志外），有副作用的钩子须幂等，写入 `Pipeline` 文档；替代调用的第二次 gate 用目标工具的 entry 与绑定单元算哈希。
+  - 进度（2026-12-04）：已在工作区完成，待提交。与方案的差异：审批操作走 `durable.Do`（`Resumable`、`RetryFailed`、上限 1000 次），并发重放靠操作锁只问一次，未另做 `InspectOperation`；无人可答以失败记录落盘而非不落盘，效果相同（恢复后重问）。Grant 摘要为 `%T`、JSON 编码与 `Describe()` 的 sha256，编码失败或为 `{}`/`null` 时只留内存。`Grants`/`RevokeGrants` 改为带 ctx 并返回错误。超时与无人可答一样记为失败；回放的"允许本会话"只放行本次调用、不登记授权（吊销后不复活）；`RevokeGrants` 直接覆盖记录，损坏的记录也能清除，其余存储错误一律失败即关闭。验收测试在 `tools/approval_durable_test.go`：两个崩溃点、并发重放、无人可答与超时不入日志、意图变化（主体、租户、钩子集合、绑定单元版本）重新询问、`AwaitInput` 异步审批与并发等待、按钩子名匹配、持久授权匹配表、回放不复活授权、损坏记录可吊销、存储失败即关闭、登记幂等与过期清理。
 - [x] **T2.5**：修复 `builder/contextpolicy/offload.go` final 轮还原，升级 `Compaction` 保护 `GoalAnchor` 与关键错误摘要。
   - 失败场景：长任务累计卸载内容超过上下文窗口，final 轮全量还原后请求被模型拒绝。
   - 验收：卸载总量超过 `MaxFinalRestoreTokens` 时输出不超预算、超出条目为首尾截断原文的测试；同输入两次 `Reduce` 字节一致；`Compaction` 后 `GoalAnchor` 原文仍在。

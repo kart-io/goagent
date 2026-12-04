@@ -113,7 +113,7 @@ func TestDispatcherAuthorizationAskMergesWithoutSessionGrant(t *testing.T) {
 	require.EqualValues(t, 2, asked.Load(), "无会话授权可复用，每次都询问")
 	require.Nil(t, seen.Grant)
 	require.Equal(t, "授权要求确认; 钩子要求确认", seen.Reason)
-	require.Empty(t, p.Grants("s1"))
+	require.Empty(t, listGrants(t, p, "s1"))
 }
 
 // 替代目标的授权 Ask 在目标的准入中询问；目标被拒绝时中止。

@@ -246,13 +246,14 @@ Pipeline 是工具调用扩展点，不是 Agent 外围中间件：
 Schema/自定义验证与宿主检查 → PreHook → 审批 → Guard → Around → 工具 → PostHook
 ```
 
-- Pre：[]PreHook，返回 PreDecision；优先级 Stop > Deny > Substitute > Ask > Allow。
+- Pre：[]PreRule（`{Spec, Hook}`），钩子返回 PreDecision；优先级 Stop > Deny > Substitute > Ask > Allow。
 - Approver：Approve(ctx, ApprovalRequest) (ApprovalResult,error)；ApprovalTimeout 默认10分钟。
 - Guards：[]Guard，非空原因即拒绝；人的批准不能覆盖 Guard。
-- Around：[]Around，包装执行；Post：[]PostHook，处理成功及 Rejected，可替换输出、追加上下文。
-- GrantTTL：会话批准有效期，非正值不设过期；Grants、RevokeGrants、PruneGrants 查询和回收范围。
+- Around：[]Around，包装执行；Post：[]PostRule，处理成功及 Rejected，可替换输出、追加上下文。
+- GrantTTL：会话批准有效期，非正值不设过期；Grants(ctx, sid)、RevokeGrants(ctx, sid)、PruneGrants 查询和回收范围。
+- GrantStore：durable.Store，非 nil 时会话授权按 HookSpec.Name、Grant 摘要与主体持久化；读写失败时调用失败；nil 时只在内存。
 
-参数非法不进入 Pipeline。Pre/审批/Guard 在操作日志之外；准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Pipeline 审批不等价于可恢复工作流暂停。
+参数非法不进入 Pipeline。Pre/Guard 在操作日志之外，恢复时重跑；审批答复按调用记为 `approval/<CallID>/<意图哈希前缀>`，同一意图恢复后回放。准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Approver 可调用 durable.AwaitInput 暂停运行。
 
 ## Runnable、Workflow 与子 Agent
 

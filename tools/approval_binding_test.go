@@ -12,7 +12,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 )
 
-// 审批不持久化：恢复时未完成的调用重新询问，已完成的调用回放不再询问；同一 CallID 换参数不能借旧记录执行。
+// 审批答复随调用入日志：工具失败后重试回放答复不再询问，已完成的调用回放不再询问；同一 CallID 换参数不能借旧记录执行。
 func TestApprovalIsNotReusedAcrossResume(t *testing.T) {
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
@@ -43,10 +43,10 @@ func TestApprovalIsNotReusedAcrossResume(t *testing.T) {
 
 	require.Error(t, invoke("ls"))
 	require.NoError(t, invoke("ls"))
-	require.EqualValues(t, 2, asked.Load())
+	require.EqualValues(t, 1, asked.Load())
 
 	require.NoError(t, invoke("ls"))
-	require.EqualValues(t, 2, asked.Load())
+	require.EqualValues(t, 1, asked.Load())
 
 	require.Error(t, invoke("rm -rf /"))
 	require.Equal(t, []string{"ls", "ls"}, ran)

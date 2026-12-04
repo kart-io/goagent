@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：审批写入运行日志，会话授权可持久化
+
+此前审批在工具日志之外进行：进程在批准后、工具执行前崩溃，恢复后会再问一次人；会话授权按 `Pre` 下标存在内存，重启即丢，调整钩子顺序会让授权挂到别的钩子上。现在每次调用的审批答复写成 `approval/<CallID>/<意图哈希前缀>` 持久操作，会话授权按 `HookSpec.Name` 记录，并可存进 `Pipeline.GrantStore`。
+
+| 旧 | 新 |
+|---|---|
+| `Pipeline.Grants(sessionID) []string` | `Grants(ctx, sessionID) ([]string, error)`，同时列出 `GrantStore` 中未过期的授权 |
+| `Pipeline.RevokeGrants(sessionID)` | `RevokeGrants(ctx, sessionID) error`，同时清空 `GrantStore` 中该会话的记录（直接覆盖，记录已损坏也能清除） |
+
+新增与行为变化：
+
+- 审批意图由工具名、`IntentVersion`、注入后的完整参数、绑定单元（Scope、Key、CallID、版本）、提出 Ask 的钩子名、`Principal` 的 Subject 与 TenantID 算出。运行带日志且调用有 `CallID` 时，同一意图恢复后回放答复，不再询问；任一项变化换新操作重新询问。并发重放同一审批只问一次。
+- 只有人的明确答复（允许一次、允许本会话、拒绝）记为完成；无人可答与 `ApprovalTimeout` 超时记为失败，恢复后重新询问；这条失败记录写入出错时调用按存储错误失败。审批操作最多尝试 1000 次，用尽后调用返回 `durable.OperationError`，由宿主处理。
+- 回放的"允许本会话"答复只放行本次调用，不再登记授权：吊销后恢复的调用不会复活授权或重置有效期。
+- `Approver` 在可恢复操作内运行，可直接调用 `durable.AwaitInput` 暂停运行、恢复时取答复；`Approver` 接口不变。异步等待不受 `ApprovalTimeout` 约束。中断 Info 会持久化，不要放入参数明文或密钥。
+- `Pipeline.GrantStore durable.Store`：非 nil 时会话授权按会话存一条快照，条目记录钩子名、Grant 摘要（`%T`、JSON 编码与 `Describe()`）、主体与过期时间。从存储恢复的授权只在钩子本次给出的 Grant 摘要相同、主体与租户一致时放行，不调用 `Matches`；没有 Principal、Grant 无法编码或编码为 `{}`/`null` 时只留内存。nil 时行为同前，只在内存。`GrantStore` 读写出错时调用失败，不放行；授权记录版本不符或无法解析时同样失败，用 `RevokeGrants` 清除。
+- `SessionGrant` 持久化后只按摘要识别：授权范围必须全部编码在导出字段里，钩子只应提出与本次调用匹配的 Grant。
+- 授权按钩子名匹配：**钩子改名会使其已有授权失效**，调整顺序不再影响授权归属。同一钩子同一 Grant 重复批准只记一条。
+- PreHook 与 Guard 每次恢复都会重跑（准入在日志之外），有副作用的钩子须幂等。
+
+迁移：
+
+1. `p.Grants(sid)` 改为 `p.Grants(ctx, sid)` 并处理错误；`p.RevokeGrants(sid)` 改为 `p.RevokeGrants(ctx, sid)` 并处理错误。
+2. 需要会话授权跨进程保留时，给 `Pipeline.GrantStore` 设一个按会话共享的 `durable.Store`（不要用按运行划分的日志 Store），并确保请求 ctx 带 `interfaces.WithPrincipal`。
+3. 改名的钩子需要用户重新批准；改名前如需保留，先记下 `Grants` 列表告知用户。
+4. 无需排空在途运行：工具日志的意图编码不变；旧版本没有审批记录，恢复时照旧重新询问一次。
+
 ### 破坏性变更：钩子统一由 `HookSpec` 声明
 
 循环钩子与工具管道钩子此前各自注册：有的带身份、有的不带，名字、优先级、失败处理都没有统一约定，冲突只能在运行时暴露。现在每个钩子都以 `(tools.HookSpec, hook)` 注册，`HookSpec` 声明 `Name`、`Version`、`Stage`、`Mode`、`FailurePolicy`、`Priority`、`Writes`；`Build` 与 `NewDispatcher` 用 `tools.BuildHookGraph` 校验整张图。旧入口直接替换，不保留兼容层。

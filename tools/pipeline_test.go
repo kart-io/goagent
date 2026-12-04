@@ -44,6 +44,13 @@ func (f *pipelineFixture) call(ctx context.Context, cmd string) (*interfaces.Too
 	return modelCall(ctx, f.d, "run", &interfaces.ToolInput{Args: map[string]any{"cmd": cmd}})
 }
 
+func listGrants(t *testing.T, p *Pipeline, sessionID string) []string {
+	t.Helper()
+	grants, err := p.Grants(context.Background(), sessionID)
+	require.NoError(t, err)
+	return grants
+}
+
 func requireRejected(t *testing.T, out *interfaces.ToolOutput, err error, contains string) {
 	t.Helper()
 	require.NoError(t, err)
@@ -145,7 +152,7 @@ func TestPipelineApproval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ran go test", out.Result)
 	require.EqualValues(t, 1, asked.Load())
-	require.Equal(t, []string{"run commands starting with go "}, p.Grants("s1"))
+	require.Equal(t, []string{"run commands starting with go "}, listGrants(t, p, "s1"))
 
 	// 会话级批准放行同会话中匹配的调用，不再询问；其他会话或不匹配的调用仍询问。
 	_, err = f.call(ctx, "go vet")
@@ -161,7 +168,7 @@ func TestPipelineApproval(t *testing.T) {
 	out, err = f.call(ctx, "make")
 	requireRejected(t, out, err, "the user denied run: not now")
 
-	p.RevokeGrants("s1")
+	require.NoError(t, p.RevokeGrants(context.Background(), "s1"))
 	out, err = f.call(ctx, "go vet")
 	requireRejected(t, out, err, "the user denied run")
 
@@ -472,7 +479,7 @@ func TestPipelineWithoutSessionID(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.EqualValues(t, 2, asked.Load())
-	require.Empty(t, p.Grants(""))
+	require.Empty(t, listGrants(t, p, ""))
 }
 
 // 替代调用按目标工具执行授权与自定义校验。
@@ -616,7 +623,7 @@ func TestPipelineCombinesAsks(t *testing.T) {
 	call("go build")
 	call("go vet")
 	require.Len(t, requests, 2, "both hooks' grants now cover these calls")
-	require.Equal(t, []string{"run commands starting with go ", "run commands starting with go ", "all run calls"}, p.Grants("s"))
+	require.Equal(t, []string{"run commands starting with go ", "all run calls"}, listGrants(t, p, "s"), "同一钩子的同一授权只登记一次")
 }
 
 // 任一钩子的 Ask 没有给出 Grant 时不提供会话级批准。
@@ -637,5 +644,5 @@ func TestPipelineCombinedAskWithoutGrant(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.EqualValues(t, 2, asked.Load())
-	require.Empty(t, p.Grants("s"))
+	require.Empty(t, listGrants(t, p, "s"))
 }

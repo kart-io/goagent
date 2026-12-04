@@ -52,7 +52,9 @@ agent, err := builder.NewSimpleBuilder(client).
 
 宿主须调用 `Close(ctx)`：正常关闭先停止接收再排空；ctx取消时取消sink context并返回，之后可再次Close等待。忽略context的sink仍占原worker，框架不额外创建替代goroutine，也不能强杀它。异步事件保留上下文值并脱离原调用取消，不作为持久审计或计量证据。
 
-`Pipeline.GrantTTL` 设置新会话授权自批准起的有效期，<=0保持不过期。过期授权即使尚未清理也不再生效；`Grants`过滤过期项；宿主定期调用 `PruneGrants()` 回收过期授权和空会话，返回删除的授权条数。`RevokeGrants(sessionID)`显式撤销；清理不修改在途审批。
+`Pipeline.GrantTTL` 设置新会话授权自批准起的有效期，<=0保持不过期。过期授权即使尚未清理也不再生效；`Grants`过滤过期项；宿主定期调用 `PruneGrants()` 回收过期授权和空会话，返回删除的授权条数。`RevokeGrants(ctx, sessionID)`显式撤销；清理不修改在途审批。
+
+授权按 `HookSpec.Name` 记录，钩子改名会使其授权失效。设置 `Pipeline.GrantStore` 后，会话授权还会按会话存入其中，连同主体、Grant 摘要与过期时间；重启后只在钩子给出摘要相同的 Grant 且主体与租户一致时放行，不调用 `Matches`。没有主体或 Grant 无法编码为非空 JSON 的授权只留在内存；`PruneGrants()` 只回收内存。运行带持久日志时，每次调用的审批答复记为 `approval/<CallID>/<意图哈希前缀>`：恢复时回放答复，不再询问；参数、绑定单元、提出 Ask 的钩子或主体任一变化都会重新询问。Approver 可调用 `durable.AwaitInput` 暂停运行，此时 `ApprovalTimeout` 不起作用。无人可答与审批超时不入日志，恢复后重新询问；回放的"允许本会话"只放行本次调用，不登记授权。`GrantStore` 读写失败或记录无法解析时调用失败；`RevokeGrants` 直接覆盖记录，可清除损坏的记录。PreHook 与 Guard 在恢复时会重跑，须保持幂等。
 
 ## 持久运行的只读报告
 

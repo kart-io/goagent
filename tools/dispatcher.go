@@ -480,7 +480,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	// 准入阶段在日志之外：终止、取消与审批出错不留记录；日志中已完成的调用直接回放，不再询问。
+	// 准入在工具日志之外，终止与取消不留工具记录；审批答复另记为 approval 操作。工具已完成的调用直接回放，不再准入。
 	var admitted *admission
 	if argResult == nil {
 		completed, checkErr := journalCompleted(vctx, input.CallID)
@@ -491,11 +491,8 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			// 不可变单元已存在时执行前拒绝，交还模型；不必再走审批。
 			admitted = &admission{call: newCall(ctx, entry, input), entry: entry, input: input, rejected: Rejected(conflict, nil)}
 		} else if !completed {
-			if admitted, err = d.admit(ctx, entry, input, authAsk, &deadline); err != nil {
+			if admitted, err = d.admit(ctx, entry, input, pinned, authAsk, &deadline); err != nil {
 				return nil, err
-			}
-			if admitted.substitutedFor == "" {
-				admitted.pinned = pinned
 			}
 		}
 	}
@@ -537,21 +534,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if input.CallID == "" {
 		out, err = invoke(ectx)
 	} else {
-		intent, e := json.Marshal(struct {
-			Name, Schema, Caller string
-			Args                 map[string]any
-		}{entry.name, entry.schema, input.CallerID, intentArgs(entry, input.Args)})
+		intent, e := toolIntent(entry, input.CallerID, intentArgs(entry, input.Args))
 		if e != nil {
 			return nil, e
-		}
-		if entry.version != "" {
-			intent, e = json.Marshal(struct {
-				Original json.RawMessage
-				Version  string
-			}{intent, entry.version})
-			if e != nil {
-				return nil, e
-			}
 		}
 		// 与 durable 日志的 InputHash 同值，事件可直接关联到日志条目。
 		sum := sha256.Sum256(intent)
@@ -713,12 +698,52 @@ func newCall(ctx context.Context, entry dispatchEntry, input interfaces.ToolInpu
 	return &Call{Tool: entry.name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, CallerID: input.CallerID, SessionID: SessionIDFrom(ctx), Args: input.Args}
 }
 
+// toolIntent 是工具调用写入运行日志的意图；编码改变会让已有日志记录拒绝回放。
+func toolIntent(entry dispatchEntry, caller string, args map[string]any) (json.RawMessage, error) {
+	intent, err := json.Marshal(struct {
+		Name, Schema, Caller string
+		Args                 map[string]any
+	}{entry.name, entry.schema, caller, args})
+	if err != nil || entry.version == "" {
+		return intent, err
+	}
+	return json.Marshal(struct {
+		Original json.RawMessage
+		Version  string
+	}{intent, entry.version})
+}
+
+// approvalIntent 是审批答复在运行日志中绑定的意图：注入后的完整参数、绑定单元的版本与主体。没有 CallID 时不记录审批。
+func approvalIntent(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell) (json.RawMessage, error) {
+	if input.CallID == "" {
+		return nil, nil
+	}
+	tool, err := toolIntent(entry, input.CallerID, input.Args)
+	if err != nil {
+		return nil, err
+	}
+	type pin struct {
+		Scope, Key, CallID string
+		Version            int64
+	}
+	pins := make([]pin, len(pinned))
+	for i, c := range pinned {
+		pins[i] = pin{Scope: string(c.Scope), Key: c.Key, CallID: c.Provenance.CallID, Version: c.Provenance.Version}
+	}
+	principal, _ := interfaces.PrincipalFrom(ctx)
+	return json.Marshal(struct {
+		Tool            json.RawMessage
+		Pinned          []pin
+		Subject, Tenant string
+	}{tool, pins, principal.Subject, principal.TenantID})
+}
+
 // admit 执行管线的调用前钩子、审批与守卫；替代调用按目标工具重新校验、授权并经过准入，但不能再被替代。
-// authAsk 非 nil 表示授权要求审批，与钩子的 Ask 合并为一次询问。
-func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, authAsk *hookAsk, deadline *time.Time) (*admission, error) {
+// authAsk 非 nil 表示授权要求审批，与钩子的 Ask 合并为一次询问。pinned 是绑定注入的单元。
+func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell, authAsk *hookAsk, deadline *time.Time) (*admission, error) {
 	p := d.config.Pipeline
 	if p == nil {
-		a := &admission{call: newCall(ctx, entry, input), entry: entry, input: input}
+		a := &admission{call: newCall(ctx, entry, input), entry: entry, input: input, pinned: pinned}
 		if authAsk != nil {
 			a.rejected = Rejected(entry.name+" requires approval but no approver is available", nil)
 		}
@@ -728,17 +753,22 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	if err != nil {
 		return nil, err
 	}
+	a.pinned = pinned
 	// 仅管线准入暂停原超时计时；替代目标的校验、授权仍消耗原调用的剩余额度。
-	gate := func(call *Call, allowSubstitution bool, authAsk *hookAsk) (*interfaces.ToolOutput, *Substitution, error) {
+	gate := func(a *admission, allowSubstitution bool, authAsk *hookAsk) (*interfaces.ToolOutput, *Substitution, error) {
+		approval, err := approvalIntent(ctx, a.entry, a.input, a.pinned)
+		if err != nil {
+			return nil, nil, err
+		}
 		resume, err := pauseClock(deadline)
 		if err != nil {
 			return nil, nil, err
 		}
-		rejected, sub, err := p.gate(ctx, call, allowSubstitution, authAsk)
+		rejected, sub, err := p.gate(ctx, a.call, allowSubstitution, authAsk, approval)
 		resume()
 		return rejected, sub, err
 	}
-	rejected, sub, err := gate(a.call, true, authAsk)
+	rejected, sub, err := gate(a, true, authAsk)
 	if err != nil {
 		return nil, err
 	}
@@ -760,15 +790,15 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	input.Args = sub.Args
 	vctx, cancel := withCallDeadline(ctx, *deadline)
 	defer cancel()
-	targetAsk, pinned, err := d.checkSubstitute(vctx, target, &input)
+	targetAsk, targetPinned, err := d.checkSubstitute(vctx, target, &input)
 	if err != nil {
 		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, err)
 	}
 	if a, err = newAdmission(ctx, target, input, entry.name); err != nil {
 		return nil, err
 	}
-	a.pinned = pinned
-	if a.rejected, _, err = gate(a.call, false, targetAsk); err != nil {
+	a.pinned = targetPinned
+	if a.rejected, _, err = gate(a, false, targetAsk); err != nil {
 		return nil, err
 	}
 	return a, a.checkArgs("admit")

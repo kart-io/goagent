@@ -3,14 +3,18 @@ package tools
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -75,6 +79,11 @@ type Substitution struct {
 // should be narrowed to the argument level where possible (such as a command
 // prefix or path prefix) rather than the whole tool. Describe presents it to
 // the approver in human-readable form.
+//
+// When Pipeline.GrantStore persists a grant, it is identified only by a digest
+// of its type, the JSON encoding of its exported fields and Describe, so the
+// whole scope must be encoded in exported fields. After a restart Matches is
+// not called: a hook should propose only grants that match the current call.
 type SessionGrant interface {
 	Describe() string
 	Matches(call *Call) bool
@@ -176,7 +185,10 @@ func (f ApproverFunc) Approve(ctx context.Context, req ApprovalRequest) (Approva
 // (PreHook, approval, Guard) run outside the operation journal: termination,
 // cancellation and errors leave no record and consume no attempts; rejection
 // results are journaled like execution results, and replayed completed calls
-// do not pass through admission again. Admission uses separately configurable
+// do not pass through admission again. Approval answers are journaled per
+// call: with a journal and a CallID, a recovered call replays the answer
+// instead of asking again, while PreHooks and Guards rerun on every recovery
+// and must be idempotent. Admission uses separately configurable
 // admission slots, occupies no tool execution slot, and does not count toward
 // DispatchConfig.Timeout; Around, the tool and PostHook run within the
 // timeout. Hooks and the Approver must not modify Call.Args: the Dispatcher
@@ -186,19 +198,38 @@ func (f ApproverFunc) Approve(ctx context.Context, req ApprovalRequest) (Approva
 // slice order). NewDispatcher validates them with BuildHookGraph and fixes the
 // order; changing Pre or Post afterwards has no effect.
 type Pipeline struct {
-	Pre      []PreRule
+	Pre []PreRule
+	// Approver answers Ask verdicts. With a journal and a CallID it runs inside
+	// a resumable durable operation, so it may call durable.AwaitInput to wait
+	// for the answer asynchronously; the wait Info is persisted and must not
+	// contain secrets or tool arguments.
 	Approver Approver
-	// ApprovalTimeout bounds a single wait for approval; after it expires, a
-	// late approval is still treated as denied. 0 means no timeout, so the wait
-	// ends only with the call's context (it previously meant 10 minutes);
-	// NewDispatcher rejects negative values.
+	// ApprovalTimeout bounds a single synchronous wait for approval; after it
+	// expires, a late approval is still treated as denied. It does not bound an
+	// asynchronous wait through durable.AwaitInput. 0 means no timeout, so the
+	// wait ends only with the call's context; NewDispatcher rejects negative
+	// values.
 	ApprovalTimeout time.Duration
 	// GrantTTL bounds the validity of new session grants from the time of
 	// approval; zero or less means they never expire.
 	GrantTTL time.Duration
-	Guards   []Guard
-	Around   []Around
-	Post     []PostRule
+	// GrantStore, when set, persists session grants of calls whose context
+	// carries an interfaces.Principal with a Subject, keyed by session ID. A
+	// persisted grant is recorded per HookSpec.Name with a digest of the
+	// grant's type, JSON encoding and description; after a restart it allows a
+	// call only when the same hook proposes a grant with the same digest for
+	// the same principal, without calling Matches. Grants that cannot be
+	// encoded to non-empty JSON stay in memory. Renaming a hook invalidates its
+	// grants. Store errors fail the call (fail closed), including a failure to
+	// record a grant after the approver allowed it; with a journal the retried
+	// call replays the answer without recording the grant, so later calls ask
+	// again.
+	// RevokeGrants overwrites a record that cannot be decoded. When nil, grants
+	// live in memory only.
+	GrantStore durable.Store
+	Guards     []Guard
+	Around     []Around
+	Post       []PostRule
 
 	prepared  sync.Once
 	preRules  []PreRule
@@ -221,31 +252,131 @@ func (e *StopError) Error() string {
 	return fmt.Sprintf("tool %q stopped the run: %s", e.Tool, e.Reason)
 }
 
-// grantSet 按提出 Ask 的 PreHook 分别记录授权，一个钩子的授权不会满足另一个钩子的 Ask。
+// grantSet 按提出 Ask 的钩子名分别记录授权，一个钩子的授权不会满足另一个钩子的 Ask。
 type grantSet struct {
 	mu     sync.Mutex
 	grants []hookGrant
 }
 
 type hookGrant struct {
-	hook      int
+	hook      string
 	grant     SessionGrant
+	digest    string // 空表示 Grant 无法持久化
 	expiresAt time.Time
 }
 
-// granted 报告每个提出 Ask 的钩子是否都已有本会话内匹配的授权。
-func (p *Pipeline) granted(call *Call, asks []hookAsk) bool {
+// storedGrant 是持久化的会话授权。恢复后不调用 Matches：只有钩子新提出的 Grant 摘要相同才放行。
+type storedGrant struct {
+	Hook      string    `json:"hook"`
+	Digest    string    `json:"digest"`
+	Describe  string    `json:"describe"`
+	Subject   string    `json:"subject"`
+	Tenant    string    `json:"tenant,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+}
+
+const grantStoreVersion = "goagent-grants-v1"
+
+func grantStorageID(sessionID string) string { return "goagent/grants/" + sessionID }
+
+// grantDigest 对 Grant 的类型、JSON 与描述取摘要；无法序列化或序列化后不含内容的 Grant 返回空串，只留在内存。
+func grantDigest(g SessionGrant) string {
+	data, err := json.Marshal(g)
+	if err != nil || string(data) == "{}" || string(data) == "null" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%T\x00%s\x00%s", g, data, g.Describe())))
+	return hex.EncodeToString(sum[:])
+}
+
+func (g hookGrant) expired(now time.Time) bool {
+	return !g.expiresAt.IsZero() && !now.Before(g.expiresAt)
+}
+
+func (g storedGrant) expired(now time.Time) bool {
+	return !g.ExpiresAt.IsZero() && !now.Before(g.ExpiresAt)
+}
+
+// granted 报告每个提出 Ask 的钩子是否都已有本会话内匹配的授权：先查内存，再查 GrantStore 中同主体、同摘要的授权。
+func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (bool, error) {
 	if call.SessionID == "" {
-		return false
+		return false, nil
 	}
 	grants := p.grantSnapshot(call.SessionID)
 	now := time.Now()
+	var stored []storedGrant
+	loaded := false
 	for _, a := range asks {
-		if !slices.ContainsFunc(grants, func(g hookGrant) bool { return !g.expired(now) && g.hook == a.hook && g.grant.Matches(call) }) {
-			return false
+		if slices.ContainsFunc(grants, func(g hookGrant) bool { return !g.expired(now) && g.hook == a.hook && g.grant.Matches(call) }) {
+			continue
+		}
+		principal, ok := grantPrincipal(ctx)
+		digest := ""
+		if a.decision.Grant != nil {
+			digest = grantDigest(a.decision.Grant)
+		}
+		if !ok || digest == "" || p.GrantStore == nil {
+			return false, nil
+		}
+		if !loaded {
+			var err error
+			if stored, err = p.loadGrants(ctx, call.SessionID); err != nil {
+				return false, err
+			}
+			loaded = true
+		}
+		if !slices.ContainsFunc(stored, func(g storedGrant) bool {
+			return !g.expired(now) && g.Hook == a.hook && g.Digest == digest && g.Subject == principal.Subject && g.Tenant == principal.TenantID
+		}) {
+			return false, nil
 		}
 	}
-	return len(grants) > 0
+	return len(asks) > 0, nil
+}
+
+// grantPrincipal 返回可以持有持久授权的主体；没有主体时授权只留在内存。
+func grantPrincipal(ctx context.Context) (interfaces.Principal, bool) {
+	principal, ok := interfaces.PrincipalFrom(ctx)
+	return principal, ok && principal.Subject != ""
+}
+
+func (p *Pipeline) loadGrants(ctx context.Context, sessionID string) ([]storedGrant, error) {
+	snap, err := p.GrantStore.Load(ctx, grantStorageID(sessionID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snap.Version != grantStoreVersion {
+		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "unsupported grant record version %q", snap.Version).
+			WithComponent("tool_pipeline").
+			WithOperation("grants")
+	}
+	var grants []storedGrant
+	if err := json.Unmarshal(snap.Data, &grants); err != nil {
+		return nil, err
+	}
+	return grants, nil
+}
+
+// updateGrants 在存储锁内读取、改写并保存会话的持久授权。
+func (p *Pipeline) updateGrants(ctx context.Context, sessionID string, update func([]storedGrant) []storedGrant) (err error) {
+	id := grantStorageID(sessionID)
+	unlock, err := p.GrantStore.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	grants, err := p.loadGrants(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(update(grants))
+	if err != nil {
+		return err
+	}
+	return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: data})
 }
 
 // 调用宿主 Matches/Describe 前取得快照，避免持锁执行宿主回调。
@@ -262,52 +393,114 @@ func (p *Pipeline) grantSnapshot(sessionID string) []hookGrant {
 	return slices.Clone(set.grants)
 }
 
-func (p *Pipeline) addGrants(sessionID string, asks []hookAsk) {
-	p.grantsMu.Lock()
-	defer p.grantsMu.Unlock()
+// addGrants 登记会话授权。按（钩子名, 摘要）幂等，先登记者为准、不延长有效期，回放的审批可以重复登记。
+func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookAsk) error {
 	var expiresAt time.Time
 	if p.GrantTTL > 0 {
 		expiresAt = time.Now().Add(p.GrantTTL)
 	}
+	added := make([]hookGrant, len(asks))
+	for i, a := range asks {
+		added[i] = hookGrant{hook: a.hook, grant: a.decision.Grant, digest: grantDigest(a.decision.Grant), expiresAt: expiresAt}
+	}
+	p.addMemoryGrants(sessionID, added)
+	principal, ok := grantPrincipal(ctx)
+	if !ok || p.GrantStore == nil {
+		return nil
+	}
+	now := time.Now()
+	return p.updateGrants(ctx, sessionID, func(grants []storedGrant) []storedGrant {
+		grants = slices.DeleteFunc(grants, func(g storedGrant) bool { return g.expired(now) })
+		for _, g := range added {
+			if g.digest == "" || slices.ContainsFunc(grants, func(s storedGrant) bool {
+				return s.Hook == g.hook && s.Digest == g.digest && s.Subject == principal.Subject && s.Tenant == principal.TenantID
+			}) {
+				continue
+			}
+			grants = append(grants, storedGrant{Hook: g.hook, Digest: g.digest, Describe: g.grant.Describe(), Subject: principal.Subject, Tenant: principal.TenantID, ExpiresAt: g.expiresAt})
+		}
+		return grants
+	})
+}
+
+func (p *Pipeline) addMemoryGrants(sessionID string, added []hookGrant) {
+	p.grantsMu.Lock()
+	defer p.grantsMu.Unlock()
 	v, _ := p.grants.LoadOrStore(sessionID, &grantSet{})
 	set := v.(*grantSet)
 	set.mu.Lock()
 	defer set.mu.Unlock()
-	for _, a := range asks {
-		set.grants = append(set.grants, hookGrant{hook: a.hook, grant: a.decision.Grant, expiresAt: expiresAt})
+	now := time.Now()
+	for _, g := range added {
+		if g.digest != "" && slices.ContainsFunc(set.grants, func(old hookGrant) bool {
+			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest
+		}) {
+			continue
+		}
+		set.grants = append(set.grants, g)
 	}
 }
 
-// Grants returns descriptions of the session-level grants approved in the
-// session, for the host to display or check before revoking.
-func (p *Pipeline) Grants(sessionID string) []string {
-	grants := p.grantSnapshot(sessionID)
-	if grants == nil {
-		return nil
-	}
-	out := make([]string, 0, len(grants))
+// Grants returns descriptions of the unexpired session-level grants of the
+// session, from memory and from GrantStore, for the host to display or check
+// before revoking.
+func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, error) {
 	now := time.Now()
-	for _, g := range grants {
-		if !g.expired(now) {
-			out = append(out, g.grant.Describe())
+	var out []string
+	seen := map[[2]string]bool{}
+	for _, g := range p.grantSnapshot(sessionID) {
+		if g.expired(now) {
+			continue
+		}
+		if g.digest != "" {
+			seen[[2]string{g.hook, g.digest}] = true
+		}
+		out = append(out, g.grant.Describe())
+	}
+	if p.GrantStore == nil {
+		return out, nil
+	}
+	stored, err := p.loadGrants(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range stored {
+		key := [2]string{g.Hook, g.Digest}
+		if !g.expired(now) && !seen[key] {
+			seen[key] = true
+			out = append(out, g.Describe)
 		}
 	}
-	return out
+	return out, nil
 }
 
-// RevokeGrants clears all session-level grants of the session.
-func (p *Pipeline) RevokeGrants(sessionID string) {
+// RevokeGrants clears all session-level grants of the session, in memory and
+// in GrantStore. It overwrites the stored record without reading it, so it
+// also clears a record that can no longer be decoded. A grant recorded
+// concurrently with the revocation counts as recorded after it and survives.
+func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err error) {
 	p.grantsMu.Lock()
-	defer p.grantsMu.Unlock()
 	p.grants.Delete(sessionID)
+	p.grantsMu.Unlock()
+	if p.GrantStore == nil {
+		return nil
+	}
+	id := grantStorageID(sessionID)
+	if _, err := p.GrantStore.Load(ctx, id); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// 不解析旧记录：版本不符或已损坏的记录也能被清除，否则该会话会一直报错。
+	unlock, err := p.GrantStore.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: []byte("[]")})
 }
 
-func (g hookGrant) expired(now time.Time) bool {
-	return !g.expiresAt.IsZero() && !now.Before(g.expiresAt)
-}
-
-// PruneGrants removes expired grants and empty session entries and returns the
-// number of grant entries removed. It does not modify or cancel in-flight
+// PruneGrants removes expired in-memory grants and empty session entries and
+// returns the number of grant entries removed; GrantStore drops expired
+// entries whenever it is written. It does not modify or cancel in-flight
 // approvals; expired grants cannot allow calls even before they are pruned.
 func (p *Pipeline) PruneGrants() int {
 	p.grantsMu.Lock()
@@ -358,8 +551,9 @@ func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest) (ApprovalRe
 		other := v.(*pendingApproval)
 		select {
 		case <-other.done:
-			// 发起询问的调用自身 ctx 结束时，结果不是审批人的答复，仍在等待的调用重新发起询问。
-			if isContextError(other.err) && ctx.Err() == nil {
+			// 发起询问的调用自身 ctx 结束时，结果不是审批人的答复，仍在等待的调用重新发起询问；
+			// 异步等待的续跑路径属于发起者的审批操作，跟随者也要自己发起等待。
+			if (isContextError(other.err) || durable.Waits(other.err) != nil) && ctx.Err() == nil {
 				continue
 			}
 			return other.result, other.err
@@ -404,7 +598,7 @@ func (p *Pipeline) askApprover(ctx context.Context, req ApprovalRequest) (Approv
 	if err := ctx.Err(); err != nil {
 		return ApprovalResult{}, err
 	}
-	return ApprovalResult{Outcome: ApprovalRejected, Feedback: "not approved in time"}, nil
+	return ApprovalResult{}, errApprovalTimeout
 }
 
 func isContextError(err error) bool {
@@ -420,18 +614,18 @@ func callApprover(ctx context.Context, a Approver, req ApprovalRequest) (res App
 	return a.Approve(ctx, req)
 }
 
-// authorizationAsk 是授权提供方给出的 Ask 所用的钩子序号，不与任何 PreHook 重合。
-const authorizationAsk = -1
+// authorizationAsk 是授权提供方给出的 Ask 所用的钩子名；HookSpec.Name 不能为空，不会与钩子重合。
+const authorizationAsk = ""
 
-// hookAsk 是第 hook 个 PreHook 给出的 Ask。
+// hookAsk 是名为 hook 的 PreHook 给出的 Ask。
 type hookAsk struct {
-	hook     int
+	hook     string
 	decision PreDecision
 }
 
 // gate 执行全部 PreHook 并聚合裁决，再执行 Guard。返回非 nil 的 out 表示调用不执行（拒绝），返回 sub 表示改为执行替代调用。
-// authAsk 是授权提供方的 Ask，与钩子的 Ask 合并询问。
-func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, authAsk *hookAsk) (out *interfaces.ToolOutput, sub *Substitution, err error) {
+// authAsk 是授权提供方的 Ask，与钩子的 Ask 合并询问。approval 是审批意图，非空时审批答复写入运行日志。
+func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, authAsk *hookAsk, approval json.RawMessage) (out *interfaces.ToolOutput, sub *Substitution, err error) {
 	var (
 		stop   *StopError
 		denied []string
@@ -441,7 +635,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, a
 	if authAsk != nil {
 		asks = append(asks, *authAsk)
 	}
-	for i, rule := range p.preRules {
+	for _, rule := range p.preRules {
 		d, err := callPre(ctx, rule.Hook, call)
 		if err != nil {
 			if d, err = preFailure(ctx, rule.Spec, call, err); err != nil {
@@ -462,7 +656,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, a
 		case PreSubstitute:
 			subs = append(subs, d.Substitute)
 		case PreAsk:
-			asks = append(asks, hookAsk{hook: i, decision: d})
+			asks = append(asks, hookAsk{hook: rule.Spec.Name, decision: d})
 		default:
 			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q: unknown pre decision %d", call.Tool, d.Kind).
 				WithComponent("tool_pipeline").
@@ -484,7 +678,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, a
 		}
 		return nil, subs[0], nil
 	case len(asks) > 0:
-		if out, err = p.ask(ctx, call, asks); out != nil || err != nil {
+		if out, err = p.ask(ctx, call, asks, approval); out != nil || err != nil {
 			return out, nil, err
 		}
 	}
@@ -502,9 +696,9 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, a
 
 // ask 把全部 Ask 合并为一次审批：每个钩子都已有匹配的会话授权时直接放行，否则询问审批人。
 // 只有每个钩子都给出 Grant 时才提供"本会话允许"。返回 nil, nil 表示放行。
-func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk) (*interfaces.ToolOutput, error) {
-	if p.granted(call, asks) {
-		return nil, nil
+func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage) (*interfaces.ToolOutput, error) {
+	if ok, err := p.granted(ctx, call, asks); ok || err != nil {
+		return nil, err
 	}
 	var reasons []string
 	grants := make(combinedGrant, 0, len(asks))
@@ -524,14 +718,15 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk) (*interf
 	default:
 		grant = grants
 	}
-	res, err := p.approve(ctx, ApprovalRequest{Call: call, Reason: strings.Join(reasons, "; "), Grant: grant})
+	res, replayed, err := p.journaledApprove(ctx, call, asks, approval, ApprovalRequest{Call: call, Reason: strings.Join(reasons, "; "), Grant: grant})
 	if err != nil {
 		return nil, err
 	}
 	switch res.Outcome {
 	case ApprovalAllowedSession:
-		if grant != nil && call.SessionID != "" {
-			p.addGrants(call.SessionID, asks)
+		// 回放的答复不再登记，否则吊销后的恢复会复活授权并重置有效期；登记前崩溃只会让下次调用重新询问。
+		if grant != nil && call.SessionID != "" && !replayed {
+			return nil, p.addGrants(ctx, call.SessionID, asks)
 		}
 		return nil, nil
 	case ApprovalAllowedOnce:
@@ -544,6 +739,91 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk) (*interf
 		msg += ": " + res.Feedback
 	}
 	return Rejected(msg, nil), nil
+}
+
+// approvalAttempts 是一次调用的审批操作的尝试上限；无人可答、超时、审批出错与取消各计一次。
+// 用尽后审批返回 durable.OperationError，由宿主处理。属于操作身份，不可更改。
+const approvalAttempts = 1000
+
+// approvalSignal 是审批阶段内部的失败信号，不离开 Pipeline。不用 AgentError：它按 Code 匹配，
+// 审批人返回同 Code 的错误会被误认为信号。
+type approvalSignal string
+
+func (s approvalSignal) Error() string { return string(s) }
+
+// 无人可答与超时记为失败而非完成，恢复后重新询问；返回调用方前由 settleApproval 还原为结果。
+const (
+	errApprovalUnavailable approvalSignal = "no approver is available"
+	errApprovalTimeout     approvalSignal = "not approved in time"
+)
+
+func settleApproval(res ApprovalResult, err error) (ApprovalResult, error) {
+	switch signalOf(err) {
+	case errApprovalUnavailable:
+		return ApprovalResult{Outcome: ApprovalUnavailable}, nil
+	case errApprovalTimeout:
+		return ApprovalResult{Outcome: ApprovalRejected, Feedback: "not approved in time"}, nil
+	}
+	return res, err
+}
+
+// signalOf 在 err 只由一个审批信号构成时返回该信号；夹带其他错误（如日志写入失败）时返回空，让调用按错误失败。
+func signalOf(err error) approvalSignal {
+	for {
+		switch e := err.(type) {
+		case approvalSignal:
+			return e
+		case interface{ Unwrap() []error }:
+			if errs := e.Unwrap(); len(errs) == 1 {
+				err = errs[0]
+				continue
+			}
+		}
+		return ""
+	}
+}
+
+// journaledApprove 在运行日志中记录审批答复：操作键绑定 CallID 与审批意图，同一调用恢复后回放答复，不再询问；
+// 意图（参数、绑定单元、提出 Ask 的钩子、主体）变化时得到新的操作键，重新询问。审批人可在其中调用 durable.AwaitInput 异步等待。
+// replayed 报告答复来自日志回放。
+func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage, req ApprovalRequest) (res ApprovalResult, replayed bool, err error) {
+	if p.Approver == nil || call.CallID == "" || len(approval) == 0 || !durable.HasJournal(ctx) {
+		res, err = settleApproval(p.approve(ctx, req))
+		return res, false, err
+	}
+	hooks := make([]string, len(asks))
+	for i, a := range asks {
+		hooks[i] = a.hook
+	}
+	slices.Sort(hooks)
+	intent, err := json.Marshal(struct {
+		Call  json.RawMessage
+		Hooks []string
+	}{approval, hooks})
+	if err != nil {
+		return ApprovalResult{}, false, err
+	}
+	sum := sha256.Sum256(intent)
+	id := "approval/" + call.CallID + "/" + hex.EncodeToString(sum[:8])
+	policy := durable.OperationPolicy{MaxAttempts: approvalAttempts, Resumable: true, RetryFailed: true, RetryInterrupted: true}
+	rec, err := durable.Do(ctx, id, intent, policy, func(ctx context.Context) (json.RawMessage, error) {
+		res, err := p.approve(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if res.Outcome == ApprovalUnavailable {
+			return nil, errApprovalUnavailable
+		}
+		return json.Marshal(res)
+	})
+	if err != nil {
+		res, err = settleApproval(ApprovalResult{}, err)
+		return res, false, err
+	}
+	if err := json.Unmarshal(rec.Value, &res); err != nil {
+		return ApprovalResult{}, false, err
+	}
+	return res, rec.Replayed, nil
 }
 
 // combinedGrant 是多个钩子的 Grant 的组合，全部匹配才算匹配。
