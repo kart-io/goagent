@@ -95,7 +95,7 @@ func cloneTurnIntent(in TurnIntent) TurnIntent {
 	return out
 }
 
-func computeTurnFingerprint(ti TurnIntent, meteredExtra any) (*turnFingerprint, error) {
+func computeTurnFingerprint(ti TurnIntent, meteredCore, meteredThreshold any) (*turnFingerprint, error) {
 	type toolCore struct {
 		Name   string
 		Schema string
@@ -131,7 +131,10 @@ func computeTurnFingerprint(ti TurnIntent, meteredExtra any) (*turnFingerprint, 
 			MaxTokens   int
 			Stop        []string
 			TopP        float64
-		}{ti.Request.Temperature, ti.Request.MaxTokens, ti.Request.Stop, ti.Request.TopP}
+			Budget      any
+		}{ti.Request.Temperature, ti.Request.MaxTokens, ti.Request.Stop, ti.Request.TopP, meteredThreshold}
+	} else if meteredThreshold != nil {
+		threshold = meteredThreshold
 	}
 	hashOf := func(v any) (string, error) {
 		raw, err := json.Marshal(v)
@@ -148,7 +151,7 @@ func computeTurnFingerprint(ti TurnIntent, meteredExtra any) (*turnFingerprint, 
 		Roles     []string
 		Messages  []llm.Message
 		Metered   any
-	}{ti.Provider, model, reasoning, toolCores, roles, nonSystem, meteredExtra})
+	}{ti.Provider, model, reasoning, toolCores, roles, nonSystem, meteredCore})
 	if err != nil {
 		return nil, err
 	}

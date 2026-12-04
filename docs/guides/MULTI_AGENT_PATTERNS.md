@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, a tool-based Supervisor (`SupervisorTools`), and a text relay layer (`Conversation`, `TextStep`, `TextNext`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
+The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, structured handoff and subagent isolation (`HandoffPacket`, `RouteHandoff`, `IsolateMember`, `HandoffTools`), and independent adversarial review (`NewAdversarialReview`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
 
 Graph start/end and the route-finish marker are all imported from `github.com/kart-io/goagent/constants`, as `WorkflowStart`, `WorkflowEnd`, and `MultiagentFinish`; the old `workflow.START/END` and `multiagent.Finish` entry points have been removed.
 
@@ -12,23 +12,23 @@ This package has the same name as the old `multiagent` removed in v0.17, but its
 
 | Scenario | Pattern | Key points |
 |---|---|---|
-| S1 Ticket triage | `RouterSupervisor` + `TextNext` | The first line of the triage Agent's output is a member name or `FINISH`; `MaxRounds` limits how many times members run |
-| S2 Reply writing and review | `Loop` | `Until` reads the review verdict; `MaxIterations` is a hard cap |
-| S3 Parallel multi-source lookup | `ParallelStep` inside `Sequential` | `Clone` uses `CloneConversation`, `Merge` uses `MergeTurns` |
+| S1 Ticket triage | `RouterSupervisor` + typed `Next` | Host routing reads the structured route written by the triage Step; `MaxRounds` limits how many times members run |
+| S2 Reply writing and review | `Loop` or `NewAdversarialReview` | `Until` reads the review verdict; `MaxIterations` is a hard cap; C3 enforces declared Critic independence |
+| S3 Parallel multi-source lookup | `ParallelStep` inside `Sequential` | `Clone` deep-copies T, `Merge` receives all `[]workflow.BranchResult[T]` including failures |
 | S4 Fixed pipeline | `Sequential` + `AgentStep` | Typed state; an error returned by `out` fails the node |
 | S5 Approval of high-risk operations | `RouterSupervisor`, with the refund member as a custom `Step.Run` | Split into register → review → execute, each segment pinned by a durable operation |
 | S6 Follow-up questions to the customer | `durable.AwaitInput` inside a custom `Step.Run` | Put format validation in validate |
-| S7 Complex consultation delegated by the model | `SupervisorTools` | The main Agent decides which experts to call |
+| S7 Complex consultation delegated by the model | `HandoffTools` | The main Agent passes a typed `HandoffPacket` to isolated expert members |
 | S8 Hand off to a human when over the limit | `MaxRounds` / `MaxIterations` | Returns `agentErrors.ErrWorkflowMaxSteps`; switch to a new run ID and a new root budget |
 | S9 Hand off to a human on an invalid decision | `RouterConfig.Fallback`, `LoopConfig.Fallback` | When routing is invalid, run the fallback Step and then end |
 
-Trade-offs between the two Supervisors: every step of `RouterSupervisor` is a graph node, with node checkpoints, can be listed in `ApprovalNodes`, has a hard step cap, and routing is decided by host code. `SupervisorTools` turns members into model tools, and the model decides within one turn which members to call and how many times. It is flexible, but is bounded only by the Agent's `MaxIterations` and the root budget; member calls are not graph nodes and cannot be approved individually.
+Trade-offs between the two Supervisors: every step of `RouterSupervisor` is a graph node, with node checkpoints, can be listed in `ApprovalNodes`, has a hard step cap, and routing is decided by host code. `HandoffTools` turns members into isolated model tools accepting a structured `HandoffPacket`, and the model decides within one turn which members to call and how many times. It is flexible, narrows authority per call (`ParentScope ∩ RoleScope ∩ DelegatedScope`), and is bounded by the Agent's `MaxIterations`, `MaxHops`, and the root budget; member calls are not graph nodes and cannot be approved via `ApprovalNodes`.
 
 ## State Design
 
 A graph has exactly one state type T. A durable graph round-trips the state through JSON even on its first run, and the output of parallel branches also round-trips through JSON before `Merge`. So T uses only exported fields, and must not hold concrete types inside `any`, data that depends on pointer identity, or values whose numeric type would be changed.
 
-The text relay layer uses `Conversation{Input, Turns}`; when you need typed fields such as an order ID, use `AgentStep` with a custom T for all steps. `AgentStep`'s `in` and `out`, as well as `Until`, `Next`, and `Merge`, must all be pure functions: they are re-executed after recovery, and the result of `in` also goes into the model request intent. Logic that needs a model's judgment belongs in a Step, and routing reads the result the Step writes back to the state.
+Use a host-defined typed struct T (or `HandoffPacket`) with `AgentStep` for all steps. `AgentStep`'s `in` and `out`, as well as `Until`, `Next`, and `Merge`, must all be pure functions: they are re-executed after recovery, and the result of `in` also goes into the model request intent. Logic that needs a model's judgment belongs in a Step, and routing reads the result the Step writes back to the state.
 
 ## Step and Round Limits
 
@@ -62,20 +62,16 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 After a durable graph commits a node's output, recovery re-runs routing with the same committed state. `Next` and `Until` are pure functions, so invalid input yields the same error on every recovery; fallback is therefore done by wrapping the route, not by retrying:
 
-- `TextNext` takes the first line of the last turn's output, trims leading and trailing whitespace, and requires it to equal exactly a member name or `FINISH`. When there are no turns, the first line is empty, or it does not match, it returns an error wrapping `ErrInvalidRoute`; it does no fuzzy matching. Member names used for text routing must be single-line.
-- A custom `Next` or `Until` should also wrap `agentErrors.ErrInvalidRoute` when it judges the input invalid.
+- A custom `Next` or `Until` should wrap `agentErrors.ErrInvalidRoute` when it judges the input invalid.
 - `GuardRoute`, in order: when `Next` returns an error wrapping `ErrInvalidRoute` and a fallback is configured, it goes to the fallback, and other errors are returned as is; `FINISH` maps to `END`; names not in the member set (the Supervisor name, the fallback name, `"__end__"`) are treated as invalid; otherwise it returns the member name.
 - The fallback Step ends the run after it executes. The state it receives includes the invalid output, which it can use to hand off to a human. Without a fallback, `ErrInvalidRoute` is terminal for that run ID; reprocess with a new run ID and a new root budget.
 - This package does not "ask once more": when needed, write that into the Supervisor Step itself.
 
-## Text Relay Layer
+## Structured Handoff (C4), Isolation (C5), and Adversarial Review (C3)
 
-The default input of `TextStep` is Input plus `[Agent]: Output` for each turn, joined line by line with no truncation, so the Router's Supervisor can see the original task and the Loop's writer can see the previous draft and the review comments. The output is taken from `AgentOutput.Result`: strings are used as is, other types are JSON-encoded, and the result is appended as one turn; empty answers are recorded too.
-
-- **Growth**: a single request grows linearly with the number of turns, cumulative input grows quadratically with the number of turns, and checkpoints repeatedly serialize the full state. With many turns, use `WithLastTurns(k)` or `WithRender`; when you need a summary, make the summary a separate Step. `WithRender` and `WithLastTurns` are mutually exclusive.
-- **Determinism of render**: render must be a pure function of `Conversation`. The model request intent includes the full request, so if render produces different output when the same node visit is recovered, it reports `operation intent or attempt policy changed`. Changing render or the window size is equivalent to changing the Agent's behavior; handle it as described in "Versioning and Migration".
-- **Content isolation**: the default format concatenates customer input and member output directly, so external text can forge turns or steer triage. High-risk actions must have their concrete parameters confirmed by a human before execution (S5) and cannot rely on triage decisions alone; for flows sensitive to external input, use a structured render (for example, JSON-encoding each turn).
-- **Parallelism**: `ParallelConfig.Clone` must use `CloneConversation`; `MergeTurns` appends the turns newly added by each branch in branch registration order, and errors when a branch's turns are not prefixed by the turns from before the merge. A failed or canceled branch (possible with `ParallelConfig.Completion` set to Any or Quorum) becomes one turn whose `Agent` is the branch name and whose `Output` states the failure code and message.
+- **`HandoffPacket` & `RouteHandoff`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `RouteHandoff` enforces `RolePolicy.CanHandoffTo` (returning `ErrHandoffDenied`) and escalates cycles (`ToRole` in `Visited`) or `MaxHops` exhaustion with `Status=HandoffEscalated` and `ErrHandoffEscalated`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
+- **`IsolateMember`**: narrows authority to `ParentScope ∩ Member.RoleScope ∩ DelegatedScope`, appends `Member.Name` to `Principal.DelegationChain`, runs optional `IsolateEnv`, and revokes temporary grants (`RevokeGrants`) on exit or failure.
+- **`NewAdversarialReview`**: enforces declared independence between Generator and Critic (distinct `GeneratorClientID`/`CriticClientID`, or `IndependentDataSource` / `IndependentRuleSet`). Non-trivial outputs receiving zero issues are flagged `VerdictSuspicious`; blocking issues feed back into `RejectedPaths` for subsequent rounds (`MaxRounds > 1`); every round emits an `observe` event (`adversarial_review`, `issues_per_turn=<n>`).
 
 ## Durable Integration Contract
 
@@ -100,7 +96,7 @@ The default input of `TextStep` is Input plus `[Agent]: Output` for each turn, j
 
 **Budget**:
 
-- `SupervisorTools` members are model tools, and the ctx must carry a root budget when they are called; durable runs must use a durable budget created by `budget.NewDurable`.
+- `HandoffTools` members are model tools, and the ctx must carry a root budget when they are called; durable runs must use a durable budget created by `budget.NewDurable`.
 - The intent of a durable model request includes the budget configuration. On recovery you must reuse the original budget store and exactly the same configuration: reusing the store with a changed configuration makes `budget.NewDurable` report `budget configuration or record changed`; switching to a new store with a changed configuration makes completed requests report an intent mismatch; switching to a new store with the same configuration makes replay report `usage has no reservation`; and if the continued run has no requests to replay, nothing catches it at all and usage counts from zero. The budget store must be persisted together with the graph store and always reused on recovery.
 - Member Agents must not use the Dispatcher of the Supervisor or of any ancestor call, otherwise `agentErrors.ErrDispatcherReentry` is triggered; members that do not nest within each other can share one.
 
@@ -160,9 +156,9 @@ Every model request reservation checks the root budget's `DeadlineUnixMilli`, an
 
 Other interrupt rules: an interrupt inside an Agent tool requires the tool to be declared interruptible (`ToolMetadata.Interruptible`), or to be a Runnable tool declared `Resumable`; if a subgraph called by an Agent is a pure approval wait, it is treated as a node failure in the outer durable graph. For the general semantics of approvals and interrupts see [Human in the Loop](HUMAN_IN_THE_LOOP.md).
 
-## SupervisorTools
+## HandoffTools
 
-Each member is wrapped as `tools.NewRunnableToolFactory`: the argument Schema is fixed to `{"task": string}`; the result is `{"output": <AgentOutput.Result>}` (strings as is, other types JSON-encoded inside); when the member fails, the tool still succeeds with `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`, so the model can see the failure and decide what to do. Waits, approval/attention requests, lease loss, an unavailable run lock, a removed scope, cancellation, panics, budget exhaustion and session-factory errors are not converted and still fail the Supervisor's turn; `Version` is required and is bumped whenever the member's behavior, prompt, or tool set changes; `Timeout` takes effect only when called through a Dispatcher, and 0 inherits the Dispatcher default; the preconditions for `Resumable` are the same as for `RunnableToolConfig.Resumable`: all effects within the member are recorded under derived keys, and it can only be used in calls with a durable journal.
+Each member is wrapped as `tools.NewRunnableToolFactory` accepting a structured `HandoffPacket` (requiring `goal.objective`); each invocation runs inside `IsolateMember` (narrowing authority, appending `DelegationChain`, revoking temporary grants on exit/failure) and enforces `Visited` cycle and `MaxHops` escalation (`ErrHandoffEscalated`). The result is `{"output": <AgentOutput.Result>}` (strings as is, other types JSON-encoded inside); when the member fails, the tool still succeeds with `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`, so the model can see the failure and decide what to do. Waits, approval/attention requests, lease loss, an unavailable run lock, a removed scope, cancellation, panics, budget exhaustion and session-factory errors are not converted and still fail the Supervisor's turn; `Version` is required and is bumped whenever the member's behavior, prompt, or tool set changes; `Timeout` takes effect only when called through a Dispatcher, and 0 inherits the Dispatcher default; the preconditions for `Resumable` are the same as for `RunnableToolConfig.Resumable`: all effects within the member are recorded under derived keys, and it can only be used in calls with a durable journal.
 
 The host registers the returned tools with the Supervisor Agent's Dispatcher, then hands them to the Agent via `Dispatcher.Tools()`. With invalid arguments, a durable run by default rejects the whole model turn; to hand argument errors back to the model for correction, enable `ReturnArgumentErrors` on the Supervisor's Dispatcher. For usage attribution and member identity see [Multi-Agent Usage](MULTI_AGENT_USAGE.md).
 
@@ -186,7 +182,7 @@ For combinations such as "extract → write⇄review loop → compliance", write
 ```go
 const reviewRounds = 3 // MaxSteps = 1 + 2*reviewRounds + 1
 
-reviewExit := func(ctx context.Context, c multiagent.Conversation) (string, error) {
+reviewExit := func(ctx context.Context, c CaseState) (string, error) {
     passed, err := parseVerdict(c) // Returns an error wrapping agentErrors.ErrInvalidRoute when it cannot parse
     if err != nil {
         return "", err
@@ -205,7 +201,7 @@ reviewExit := func(ctx context.Context, c multiagent.Conversation) (string, erro
     }
     return "write", nil
 }
-g := workflow.NewGraph[multiagent.Conversation](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
+g := workflow.NewGraph[CaseState](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
 // After adding extract, write, review, compliance, and the fallback human with AddStep and wiring the edges:
 route, targets, err := multiagent.GuardRoute(reviewExit, []string{"write", "compliance"}, "human")
 if err != nil {

@@ -108,6 +108,16 @@ func TestDurableGraphMigrationCompatibleMidNodeApprovalAndInterrupt(t *testing.T
 	require.Empty(t, diag.Blockers)
 	require.Contains(t, diag.Actions, "resume_to_migrate_checkpoint")
 
+	// Snapshot previews the migratable checkpoint without mutating the store.
+	preview, err := dV2.Snapshot(ctx, "run-1")
+	require.NoError(t, err)
+	require.True(t, preview.Waiting)
+	require.Len(t, preview.Interrupts, 1)
+	require.Equal(t, waitInterrupt.Interrupts[0].Key, preview.Interrupts[0].Key)
+	rawBeforeRun, err := store.Load(ctx, "run-1")
+	require.NoError(t, err)
+	require.Equal(t, "v1", rawBeforeRun.Version)
+
 	// Resume under v2: migrates in-place, preserves cp.Key, replays child op without re-running it.
 	done, err := dV2.Resume(ctx, "run-1", workflow.ResumeRequest{Key: waitInterrupt.Interrupts[0].Key, Input: json.RawMessage(`3`)})
 	require.NoError(t, err)

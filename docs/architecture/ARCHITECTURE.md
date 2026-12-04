@@ -116,7 +116,7 @@ graph TD
 | `tools/policy`、`tools/spill` | 按工具名/命令前缀的权限规则；超长结果落盘与 `read_spill` |
 | `llm`、`llm/providers`、`llm/common` | 模型客户端接口与能力接口（`Client`、`ToolStreamClient` 等）、各提供方实现 |
 | `workflow` | 类型化有界控制流图 `Graph[T]`，`Compile` / `CompileDurable` |
-| `multiagent` | 多 Agent 预置模式：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，`SupervisorTools` 与文本接力层（`Conversation`、`TextStep`、`TextNext`） |
+| `multiagent` | 多 Agent 预置模式与隔离契约：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，结构化交接（`HandoffPacket` / `RouteHandoff`）、子代理隔离与 `HandoffTools`，以及独立对抗评审 `AdversarialReview` |
 | `workflow/refund` | 绑定事务的退款防护示范实现 |
 | `execution` | 宿主装配：`Scope` 组合 RunID、会话、日志、预算、期限与观察者 |
 | `management`（含 `httpapi`、`mcpserver`、`a2a`、`protocol`） | 可嵌入宿主的管理服务：Agent 注册与配置发布、Session/Fork、Task、审批与运行观测，及 HTTP/MCP/A2A 接入 |

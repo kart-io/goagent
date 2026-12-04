@@ -157,3 +157,45 @@ func TestTopologyMetadataPreservation(t *testing.T) {
 	// Verify builder.AgentOutput type import stays aligned.
 	var _ *builder.AgentOutput
 }
+
+func TestAdversarialReviewFeedbackLoopRevisesOnBlock(t *testing.T) {
+	var s sessions
+	genRound := 0
+	var seenRejected [][]string
+	gen := s.fake(func(_ context.Context, in any) (any, error) {
+		genRound++
+		pkt := in.(HandoffPacket)
+		seenRejected = append(seenRejected, append([]string(nil), pkt.RejectedPaths...))
+		if genRound == 1 {
+			return "draft v1", nil
+		}
+		return "draft v2 fixed", nil
+	})
+	criticRound := 0
+	critic := s.fake(func(_ context.Context, in any) (any, error) {
+		criticRound++
+		m := in.(map[string]any)
+		if criticRound == 1 {
+			require.Equal(t, "draft v1", m["candidate_output"])
+			return `{"issues":[{"severity":"high","description":"missing limit check","blocking":true}]}`, nil
+		}
+		require.Equal(t, "draft v2 fixed", m["candidate_output"])
+		return `{"issues":[{"severity":"low","description":"nit","blocking":false}]}`, nil
+	})
+	rev, err := NewAdversarialReview(AdversarialReviewConfig{
+		Generator:         gen,
+		Critic:            critic,
+		GeneratorClientID: "gen",
+		CriticClientID:    "critic",
+		MaxRounds:         2,
+	})
+	require.NoError(t, err)
+	res, err := rev.Run(context.Background(), HandoffPacket{Goal: state.GoalAnchor{Objective: "write policy"}})
+	require.NoError(t, err)
+	require.Equal(t, VerdictApproved, res.Verdict)
+	require.Equal(t, 2, res.Rounds)
+	require.Equal(t, "draft v2 fixed", res.Output.Result)
+	require.Empty(t, seenRejected[0])
+	require.Len(t, seenRejected[1], 1)
+	require.Contains(t, seenRejected[1][0], "missing limit check")
+}

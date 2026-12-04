@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、工具型 Supervisor（`SupervisorTools`）与文本接力层（`Conversation`、`TextStep`、`TextNext`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
+`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、结构化交接与子代理隔离（`HandoffPacket`、`RouteHandoff`、`IsolateMember`、`HandoffTools`）以及独立对抗评审（`NewAdversarialReview`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
 
 图起止和路由完成标识统一导入 `github.com/kart-io/goagent/constants`，使用 `WorkflowStart`、`WorkflowEnd` 和 `MultiagentFinish`；原 `workflow.START/END` 与 `multiagent.Finish` 入口已删除。
 
@@ -12,23 +12,23 @@
 
 | 场景 | 模式 | 要点 |
 |---|---|---|
-| S1 工单分流 | `RouterSupervisor` + `TextNext` | 分流 Agent 输出首行为成员名或 `FINISH`；`MaxRounds` 限制成员执行次数 |
-| S2 回复写作与评审 | `Loop` | `Until` 读取评审结论；`MaxIterations` 是硬上限 |
-| S3 多源并行查询 | `Sequential` 中放 `ParallelStep` | `Clone` 用 `CloneConversation`，`Merge` 用 `MergeTurns` |
+| S1 工单分流 | `RouterSupervisor` + 类型化 `Next` | 宿主路由读取分流 Step 写回的结构化路由结论；`MaxRounds` 限制成员执行次数 |
+| S2 回复写作与评审 | `Loop` 或 `NewAdversarialReview` | `Until` 读取评审结论；`MaxIterations` 是硬上限；C3 强校验独立性声明 |
+| S3 多源并行查询 | `Sequential` 中放 `ParallelStep` | `Clone` 深拷贝 T，`Merge` 接收含失败分支在内的全部 `[]workflow.BranchResult[T]` |
 | S4 固定流水线 | `Sequential` + `AgentStep` | 类型化状态；`out` 返回错误即节点失败 |
 | S5 高风险操作审批 | `RouterSupervisor`，退款成员为自定义 `Step.Run` | 登记 → 审核 → 执行分段，每段由持久操作固定 |
 | S6 向客户追问 | 自定义 `Step.Run` 内 `durable.AwaitInput` | 格式校验放进 validate |
-| S7 复杂咨询由模型委派 | `SupervisorTools` | 主 Agent 自行决定调用哪些专家 |
+| S7 复杂咨询由模型委派 | `HandoffTools` | 主 Agent 传结构化 `HandoffPacket` 给隔离的专家成员 |
 | S8 超限转人工 | `MaxRounds` / `MaxIterations` | 返回 `agentErrors.ErrWorkflowMaxSteps`，换运行 ID 与新根预算 |
 | S9 判断无效转人工 | `RouterConfig.Fallback`、`LoopConfig.Fallback` | 路由无效时执行兜底 Step 后结束 |
 
-两种 Supervisor 的取舍：`RouterSupervisor` 的每一步都是图节点，有节点检查点、可列入 `ApprovalNodes`、步数有硬上限，路由由宿主代码决定；`SupervisorTools` 把成员做成模型工具，由模型在一个回合内决定调用哪些成员、调用几次，灵活但只有 Agent 的 `MaxIterations` 与根预算约束，成员调用不是图节点，不能单独审批。
+两种 Supervisor 的取舍：`RouterSupervisor` 的每一步都是图节点，有节点检查点、可列入 `ApprovalNodes`、步数有硬上限，路由由宿主代码决定；`HandoffTools` 把成员做成接收结构化 `HandoffPacket` 的隔离模型工具，自动按 `ParentScope ∩ RoleScope ∩ DelegatedScope` 收窄权限，灵活但受 Agent 的 `MaxIterations`、`MaxHops` 与根预算约束，成员调用不是图节点，不能经 `ApprovalNodes` 单独审批。
 
 ## 状态设计
 
 一张图只有一个状态类型 T。持久图首次执行也会对状态做 JSON 往返，并行分支的输出在 `Merge` 前同样经过 JSON 往返，因此 T 只用导出字段，不放 `any` 内的具体类型、依赖指针身份的数据，或数字类型会被改变的值。
 
-文本接力层用 `Conversation{Input, Turns}`；需要订单号这类类型化字段时，全部步骤用 `AgentStep` 加自定义 T。`AgentStep` 的 `in`、`out`，以及 `Until`、`Next`、`Merge` 都必须是纯函数：它们会在恢复后重复执行，`in` 的结果还进入模型请求意图。需要模型判断的逻辑放进 Step，由路由读取 Step 写回状态的结果。
+所有步骤统一使用宿主自定义的类型化状态 T（或 `HandoffPacket`）搭配 `AgentStep`。`AgentStep` 的 `in`、`out`，以及 `Until`、`Next`、`Merge` 都必须是纯函数：它们会在恢复后重复执行，`in` 的结果还进入模型请求意图。需要模型判断的逻辑放进 Step，由路由读取 Step 写回状态的结果。
 
 ## 步数与轮数上限
 
@@ -62,20 +62,16 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 持久图提交节点输出后，恢复时用同一份已提交状态重新执行路由。`Next`、`Until` 是纯函数，无效输入每次恢复都得到同样的错误，所以兜底由包装路由完成，而不是靠重试：
 
-- `TextNext` 取最后一轮输出的第一行、去掉首尾空白，必须恰好等于某个成员名或 `FINISH`；记录为空、首行为空或不匹配时返回包装 `ErrInvalidRoute` 的错误，不做模糊匹配。用于文本路由的成员名必须是单行。
-- 自定义 `Next`、`Until` 判定输入无效时也应包装 `agentErrors.ErrInvalidRoute`。
+- 自定义 `Next`、`Until` 判定输入无效时应包装 `agentErrors.ErrInvalidRoute`。
 - `GuardRoute` 依次：`Next` 返回包装 `ErrInvalidRoute` 的错误且配置了兜底时转兜底，其他错误原样返回；`FINISH` 映射为 `END`；不在成员集合中的名字（Supervisor 名、兜底名、`"__end__"`）按无效处理；否则返回成员名。
 - 兜底 Step 执行后结束，它收到的状态里有无效的那次输出，可据此转人工。没有配置兜底时，`ErrInvalidRoute` 对该运行 ID 是终态，换运行 ID 与新根预算重新处理。
 - 本包不做“重问一次”：需要时写进 Supervisor Step 自身。
 
-## 文本接力层
+## 结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
 
-`TextStep` 的默认输入是 Input 加每一轮的 `[Agent]: Output`，逐行拼接、不截断，Router 的 Supervisor 因此能看到原始任务，Loop 的写作者能看到上一稿与评审意见。输出取 `AgentOutput.Result`，字符串原样使用，其他类型按 JSON 编码，追加为一轮，空回答也记录。
-
-- **增长**：单次请求随轮数线性增长，累计输入随轮数平方增长，检查点也反复序列化完整状态。轮数较多时用 `WithLastTurns(k)` 或 `WithRender`；需要摘要时把摘要做成单独的 Step。`WithRender` 与 `WithLastTurns` 互斥。
-- **render 的确定性**：render 必须是 `Conversation` 的纯函数。模型请求意图包含完整请求，同一次节点访问恢复时 render 输出不同会报 `operation intent or attempt policy changed`。修改 render 或窗口大小等同于修改 Agent 行为，按“版本与迁移”处理。
-- **内容隔离**：默认格式把客户输入与成员输出直接拼接，外部文本可以伪造轮次或诱导分流。高风险动作必须在执行前由人确认具体参数（S5），不能只靠分流判断；对外部输入敏感的流程用结构化 render（如 JSON 编码各轮）。
-- **并行**：`ParallelConfig.Clone` 必须用 `CloneConversation`；`MergeTurns` 按分支登记顺序追加各分支新增的轮次，分支记录不以合并前的记录为前缀时报错。失败或被取消的分支（`ParallelConfig.Completion` 设为 Any 或 Quorum 时才会出现）记为一轮，`Agent` 为分支名，`Output` 写明失败码与消息。
+- **`HandoffPacket` 与 `RouteHandoff`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`RouteHandoff` 校验 `RolePolicy.CanHandoffTo` 白名单（不通过返 `ErrHandoffDenied`），遇回环或超出 `MaxHops` 标为 `HandoffEscalated` 并返回 `ErrHandoffEscalated`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
+- **`IsolateMember`**：权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
+- **`NewAdversarialReview`**：构造时强校验独立性来源（不同 `GeneratorClientID`/`CriticClientID`，或声明 `IndependentDataSource`/`IndependentRuleSet`）。非平凡产出零问题标为 `VerdictSuspicious`；阻断问题写入 `RejectedPaths` 交 Generator 修订后复审；每轮向 `observe` 写 `adversarial_review` 事件（`issues_per_turn=<n>`）。
 
 ## 持久接入契约
 
@@ -100,7 +96,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 **预算**：
 
-- `SupervisorTools` 的成员是模型工具，调用时 ctx 必须带根预算；持久运行必须是 `budget.NewDurable` 创建的持久预算。
+- `HandoffTools` 的成员是模型工具，调用时 ctx 必须带根预算；持久运行必须是 `budget.NewDurable` 创建的持久预算。
 - 持久模型请求的意图包含预算配置。恢复时必须复用原来的预算存储与完全相同的配置：复用存储但配置变化时 `budget.NewDurable` 报 `budget configuration or record changed`；换用新存储且配置也变时已完成的请求报意图不一致；换用新存储、配置相同时回放报 `usage has no reservation`；如果续跑时没有需要回放的请求，则完全拦不住，用量从零计数。预算存储必须与图存储一起持久化，恢复时总是复用。
 - 成员 Agent 不得使用 Supervisor 或任何祖先调用的 Dispatcher，否则触发 `agentErrors.ErrDispatcherReentry`；成员之间互不嵌套时可以共用一个。
 
@@ -160,9 +156,9 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 其他中断规则：Agent 工具内的中断需要工具声明可中断（`ToolMetadata.Interruptible`），或是声明 `Resumable` 的 Runnable 工具；Agent 调用的子图如果是纯审批等待，在外层持久图里按节点失败处理。审批与中断的通用语义见[人工介入](HUMAN_IN_THE_LOOP_CN.md)。
 
-## SupervisorTools
+## HandoffTools
 
-每个成员包装为 `tools.NewRunnableToolFactory`：参数 Schema 固定为 `{"task": string}`；结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，同时校验 `Visited` 回环与 `MaxHops` 上限（超限返 `ErrHandoffEscalated`）。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
 
 宿主把返回的工具注册到 Supervisor Agent 的 Dispatcher，再经 `Dispatcher.Tools()` 交给 Agent。参数不合法时持久运行默认拒绝整个模型回合；要把参数错误交还模型改正，在 Supervisor 的 Dispatcher 上开启 `ReturnArgumentErrors`。用量归属与成员身份见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。
 
@@ -186,7 +182,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 ```go
 const reviewRounds = 3 // MaxSteps = 1 + 2*reviewRounds + 1
 
-reviewExit := func(ctx context.Context, c multiagent.Conversation) (string, error) {
+reviewExit := func(ctx context.Context, c CaseState) (string, error) {
     passed, err := parseVerdict(c) // 无法解析时返回包装 agentErrors.ErrInvalidRoute 的错误
     if err != nil {
         return "", err
@@ -205,7 +201,7 @@ reviewExit := func(ctx context.Context, c multiagent.Conversation) (string, erro
     }
     return "write", nil
 }
-g := workflow.NewGraph[multiagent.Conversation](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
+g := workflow.NewGraph[CaseState](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
 // AddStep 加入 extract、write、review、compliance 与兜底 human，连边后：
 route, targets, err := multiagent.GuardRoute(reviewExit, []string{"write", "compliance"}, "human")
 if err != nil {

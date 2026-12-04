@@ -4,11 +4,11 @@
 
 | 场景 | 模式 |
 | --- | --- |
-| S1 工单分流 | `RouterSupervisor` + `TextNext` |
+| S1 工单分流 | `RouterSupervisor` + 自定义路由 |
 | S2 回复写作与评审 | `Loop` + `Until` |
 | S3 多源并行查询 | `Sequential` + `ParallelStep` |
 | S5 高风险操作审批 | 持久 `RouterSupervisor`，退款成员内 `durable.Do` 与 `durable.AwaitInput` |
-| S7 复杂咨询由模型委派 | `SupervisorTools` |
+| S7 复杂咨询由模型委派 | `HandoffTools`（结构化 `HandoffPacket` + 子代理权限隔离） |
 | S9 判断无效转人工 | `RouterConfig.Fallback` |
 | 组合流程 | 手写图 + `AddStep` + `GuardRoute` |
 

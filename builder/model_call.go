@@ -245,31 +245,41 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		}
 		return turn, err
 	}
-	type meteredEnvelope struct {
-		Budget budget.Config
+	type meteredCore struct {
 		Owners []usage.Owner
 		Model  modelMetadata
 	}
-	var meteredExtra any
+	var (
+		meteredEnv       *struct {
+			Budget budget.Config
+			Owners []usage.Owner
+			Model  modelMetadata
+		}
+		meteredCoreVal   any
+		meteredBudgetVal any
+	)
 	wrapIntent := func(raw json.RawMessage) (json.RawMessage, error) {
-		if !metered {
+		if meteredEnv == nil {
 			return raw, nil
 		}
-		env := meteredExtra.(meteredEnvelope)
 		return json.Marshal(struct {
 			Original json.RawMessage
 			Budget   budget.Config
 			Owners   []usage.Owner
 			Model    modelMetadata
-		}{raw, env.Budget, env.Owners, env.Model})
+		}{raw, meteredEnv.Budget, meteredEnv.Owners, meteredEnv.Model})
 	}
 	if metered {
 		meta, _ := ctx.Value(modelMetadataKey{}).(modelMetadata)
-		meteredExtra = meteredEnvelope{
-			Budget: c.Configuration(),
-			Owners: usage.Lineage(ctx),
-			Model:  meta,
-		}
+		cfg := c.Configuration()
+		owners := usage.Lineage(ctx)
+		meteredEnv = &struct {
+			Budget budget.Config
+			Owners []usage.Owner
+			Model  modelMetadata
+		}{Budget: cfg, Owners: owners, Model: meta}
+		meteredCoreVal = meteredCore{Owners: owners, Model: meta}
+		meteredBudgetVal = cfg
 		var err error
 		intent, err = wrapIntent(intent)
 		if err != nil {
@@ -279,7 +289,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 	var currentFP *turnFingerprint
 	if migSpec != nil {
 		var err error
-		currentFP, err = computeTurnFingerprint(migSpec.current, meteredExtra)
+		currentFP, err = computeTurnFingerprint(migSpec.current, meteredCoreVal, meteredBudgetVal)
 		if err != nil {
 			return nil, err
 		}

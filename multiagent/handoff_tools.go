@@ -38,7 +38,7 @@ type Member struct {
 	ConcurrentCalls bool          // 见 tools.RunnableToolConfig.ConcurrentCalls：成员无副作用时才声明，默认同轮串行
 }
 
-const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}}},"required":["objective"]},"from_role":{"type":"string"},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object"},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}},"visited":{"type":"array","items":{"type":"string"}},"max_hops":{"type":"integer"}},"required":["goal"],"additionalProperties":false}`
+const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}},"required_writes":{"type":"array","items":{"type":"object"}},"created_at":{"type":"string"}},"required":["objective"]},"from_role":{"type":"string"},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object"},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}},"visited":{"type":"array","items":{"type":"string"}},"max_hops":{"type":"integer"}},"required":["goal"],"additionalProperties":false}`
 
 // HandoffTools wraps each member as a model-callable tool accepting a
 // structured HandoffPacket (C4). Each invocation opens a fresh isolated member
@@ -143,6 +143,12 @@ func handoffOutcomeFactory(member Member) func(context.Context) (tools.OwnedRunn
 	return func(ctx context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
 		return tools.OwnedRunnable[HandoffPacket, memberOutcome]{
 			Runnable: core.NewRunnableFunc(func(callCtx context.Context, pkt HandoffPacket) (out memberOutcome, err error) {
+				if slices.Contains(pkt.Visited, member.Name) {
+					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
+				}
+				if pkt.MaxHops > 0 && len(pkt.Visited) >= pkt.MaxHops {
+					return memberOutcome{}, fmt.Errorf("%w: max hops %d reached", ErrHandoffEscalated, pkt.MaxHops)
+				}
 				childCtx, cleanup, isoErr := IsolateMember(callCtx, member, pkt)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr

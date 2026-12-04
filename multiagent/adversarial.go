@@ -98,26 +98,34 @@ func NewAdversarialReview(cfg AdversarialReviewConfig) (*AdversarialReviewer, er
 
 // Run executes Generator on pkt, then invokes Critic in an isolated context
 // receiving only the HandoffPacket and the generated output (never generator
-// internal history). Each round records issues_per_turn via observe.Emit.
+// internal history). When VerdictBlocked is returned and MaxRounds > 1,
+// blocking issues are appended to pkt.RejectedPaths and fed back to Generator
+// for revision before the next Critic pass. Each round records issues_per_turn
+// via observe.Emit.
 func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*ReviewResult, error) {
 	if r == nil {
 		return nil, agentErrors.NewInvalidConfigError("multiagent", "adversarial_review", "AdversarialReviewer 不能为空")
 	}
-	genOut, err := runIsolatedFactory(ctx, r.cfg.Generator, pkt)
-	if err != nil {
-		return nil, err
-	}
-	criticPkt := pkt.Clone()
-	criticPkt.FromRole = "generator"
-	criticPkt.ToRole = "critic"
-	criticPkt.DelegatedScope = r.cfg.CriticScope.Clone()
-
+	genPkt := pkt.Clone()
 	criticMember := Member{Name: "critic", RoleScope: r.cfg.CriticScope}
-	var lastIssues []ReviewIssue
-	var verdict ReviewVerdict
-	rounds := 0
+	var (
+		genOut     *builder.AgentOutput
+		lastIssues []ReviewIssue
+		verdict    ReviewVerdict
+		rounds     int
+	)
 	for round := 1; round <= r.cfg.MaxRounds; round++ {
 		rounds = round
+		var err error
+		genOut, err = runIsolatedFactory(ctx, r.cfg.Generator, genPkt)
+		if err != nil {
+			return nil, err
+		}
+		criticPkt := genPkt.Clone()
+		criticPkt.FromRole = "generator"
+		criticPkt.ToRole = "critic"
+		criticPkt.DelegatedScope = r.cfg.CriticScope.Clone()
+
 		criticCtx, cleanup, isoErr := IsolateMember(ctx, criticMember, criticPkt)
 		if isoErr != nil {
 			return nil, isoErr
@@ -147,6 +155,11 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		})
 		if verdict != VerdictBlocked {
 			break
+		}
+		for _, issue := range issues {
+			if issue.Blocking {
+				genPkt.RejectedPaths = append(genPkt.RejectedPaths, fmt.Sprintf("round %d critic: %s", round, issue.Description))
+			}
 		}
 	}
 	return &ReviewResult{

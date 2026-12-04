@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -228,5 +229,38 @@ func TestWithTurnMigrationBuilderOptionEndToEnd(t *testing.T) {
 	out2, err := agentV2.AsRunnable().Invoke(ctx, "hello")
 	require.NoError(t, err)
 	require.Equal(t, "final", out2.Result)
+	require.Len(t, model.requests, 1)
+}
+
+func TestTurnMigrationBudgetThresholdRelaxation(t *testing.T) {
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	baseCtx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store)
+	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "budget-ok"}})
+	emit := func(AgentEvent) error { return nil }
+	req := &llm.CompletionRequest{Model: "m1", Messages: []llm.Message{{Role: "user", Content: "hi"}}}
+
+	b1, err := budget.NewDurable(budget.Config{RootKey: "r1", Version: "v1", MaxModelRequests: 5}, store)
+	require.NoError(t, err)
+	turn1, err := readJournaledTurn(budget.WithController(baseCtx, b1), 0, model, req, nil, false, false, recallSlot{}, emit)
+	require.NoError(t, err)
+	require.Equal(t, "budget-ok", turn1.Content)
+
+	// Relaxing MaxModelRequests from 5 to 10 in a new deployment (with matching prior reservation).
+	store2, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	b2, err := budget.NewDurable(budget.Config{RootKey: "r1", Version: "v1", MaxModelRequests: 10}, store2)
+	require.NoError(t, err)
+	require.NoError(t, b2.Reserve(context.Background(), durable.ChildKey("node", "model/turn/0")))
+	ctx2 := budget.WithController(baseCtx, b2)
+
+	// Without AllowThresholdRelaxation, refused.
+	_, err = readJournaledTurn(ctx2, 0, model, req, nil, false, false, recallSlot{}, emit)
+	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+
+	// With AllowThresholdRelaxation, replays without calling model.
+	turn2, err := readJournaledTurn(withTurnMigration(ctx2, &TurnMigrationPolicy{AllowThresholdRelaxation: true}), 0, model, req, nil, false, false, recallSlot{}, emit)
+	require.NoError(t, err)
+	require.Equal(t, "budget-ok", turn2.Content)
 	require.Len(t, model.requests, 1)
 }

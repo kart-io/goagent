@@ -10,13 +10,17 @@ import (
 // retiredAPIEntries 记录已退役入口，禁止通过类型、函数或变量重新建立旧API。
 var retiredAPIEntries = func() map[string]bool {
 	entries := map[string][]string{
-		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool"},
+		"interfaces":       {"ConcurrentCallTool", "ObservedCallTool", "DurableCallTool", "ArgumentErrorTool"},
+		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool", "InterruptibleTool", "DispatchTimeoutProvider", "DurableIntentVersioner"},
 		"cache":            {"CacheEntry", "InMemoryCache", "NewInMemoryCache", "LRUCache", "NewLRUCache", "MultiTierCache", "NewMultiTierCache"},
 		"tools/middleware": {"ToolMiddleware", "BaseToolMiddleware", "NewBaseToolMiddleware", "Chain", "createMiddlewareInvoker"},
-		"core":             {"RetryPolicy", "BackoffPolicy"},
-		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards"},
+		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState"},
+		"core/state":       {"State", "AgentState", "NewAgentState", "TypedState", "NewTypedState", "StateSchema"},
+		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware"},
 		"core/execution":   {"RuntimeConfig", "DefaultRuntimeConfig", "RuntimeMetrics", "NewRuntimeMetrics"},
 		"core/durable":     {"operationVersionV1"},
+		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent"},
+		"multiagent":       {"TextStep", "TextNext", "Conversation", "Turn", "CloneConversation", "MergeTurns", "SupervisorTools", "TextOption", "WithRender", "WithLastTurns"},
 		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards"},
 	}
 	streams := []string{"StreamingAgent", "StreamOutput", "LegacyStreamChunk", "ChunkType", "ChunkMetadata", "StreamOptions", "ChunkTransformFunc", "DefaultStreamOptions", "StreamStatus", "StreamState", "StreamWriter", "StreamController", "StreamConsumer", "StreamMultiplexer", "NewStreamChunk", "NewTextChunk", "NewProgressChunk", "NewErrorChunk"}

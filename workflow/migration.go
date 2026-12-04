@@ -175,7 +175,7 @@ func (d *DurableGraph[T]) canMigrateMetadata(id string, cp *durable.Snapshot) bo
 	return err == nil
 }
 
-func (d *DurableGraph[T]) migrateCheckpoint(ctx context.Context, store durable.Store, id string, cp *durable.Snapshot) (*durable.Snapshot, error) {
+func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string, cp *durable.Snapshot) (*durable.Snapshot, error) {
 	rule := d.matchMigrationRule(cp)
 	if rule == nil {
 		return nil, nil
@@ -218,10 +218,18 @@ func (d *DurableGraph[T]) migrateCheckpoint(ctx context.Context, store durable.S
 	if _, err := d.decodeCheckpoint(id, &upgraded); err != nil {
 		return nil, err
 	}
-	if err := store.Save(ctx, id, &upgraded); err != nil {
+	return &upgraded, nil
+}
+
+func (d *DurableGraph[T]) migrateCheckpoint(ctx context.Context, store durable.Store, id string, cp *durable.Snapshot) (*durable.Snapshot, error) {
+	upgraded, err := d.buildMigratedCheckpoint(ctx, id, cp)
+	if err != nil || upgraded == nil {
 		return nil, err
 	}
-	return &upgraded, nil
+	if err := store.Save(ctx, id, upgraded); err != nil {
+		return nil, err
+	}
+	return upgraded, nil
 }
 
 func invokeTransformState[T any](ctx context.Context, fn func(context.Context, json.RawMessage) (T, error), raw json.RawMessage) (out T, err error) {

@@ -209,4 +209,30 @@ func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
 	require.NotNil(t, resMap["failure"])
 	require.Equal(t, int32(2), revoked.Load())
 	require.Equal(t, int32(2), envCleaned.Load())
+
+	// HandoffTools accepts GoalAnchor.required_writes and enforces Visited cycle / MaxHops escalation.
+	cycleArgs := map[string]any{
+		"goal": map[string]any{
+			"objective":       "loop check",
+			"required_writes": []any{map[string]any{"scope": "orders", "key": "o1"}},
+		},
+		"visited":  []any{"worker"},
+		"max_hops": 3,
+	}
+	_, err = disp.Invoke(parentCtx, tools.ToolRequest{
+		Name:  "worker",
+		Input: &interfaces.ToolInput{CallID: "c3", Args: cycleArgs},
+	})
+	require.ErrorIs(t, err, ErrHandoffEscalated)
+
+	hopArgs := map[string]any{
+		"goal":     map[string]any{"objective": "hop check"},
+		"visited":  []any{"triage", "billing"},
+		"max_hops": 2,
+	}
+	_, err = disp.Invoke(parentCtx, tools.ToolRequest{
+		Name:  "worker",
+		Input: &interfaces.ToolInput{CallID: "c4", Args: hopArgs},
+	})
+	require.ErrorIs(t, err, ErrHandoffEscalated)
 }
