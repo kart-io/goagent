@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：读过不可信内容后，非只读工具调用需要审批
+
+此前工具结果的 `Labels` 没有读取方，`UnifiedState` 的污点集合也没有调用方：Agent 读了网页或邮件后，其中夹带的指令可以直接驱动写操作，授权提供方也不知道这次运行读过什么。现在 Dispatcher 记录不可信来源，并在污点存在时为每次非只读工具调用单独发起审批。
+
+| 旧 | 新 |
+|---|---|
+| 工具结果 `Labels` 只是保留字段 | `trust=untrusted` 使本次运行带上污点；Dispatcher 在不可信工具的结果上设置 `trust`、`tool` 标签（作用于副本） |
+| 没有声明输出不可信的方式 | `ToolMetadata.UntrustedOutput`（工具自报，只能标为不可信）；`MetadataOverride.UntrustedOutput` 与其他字段一起整体替换自报值；未登记的 `Remote` 工具按不可信处理；内置搜索工具（只读）与 HTTP API 工具声明为不可信 |
+| 调用非只读工具只看授权与 Pipeline 钩子 | 污点非空时另加一次不带 Grant 的审批：授权 Allow 不能取消，已有的“本会话允许”不覆盖；没有 Approver 时返回 `requires approval but no approver is available` 退回模型 |
+| `AuthRequest` 不含来源信息 | 新增 `AuthRequest.TaintedBy`，Layer 1 与 Layer 2 都会填写 |
+| 审批合并键为“会话 + 工具 + 参数” | 加入发起 Ask 的钩子集合，污点前后的同参调用不再共用一次答复 |
+| Builder 只绑定机械平面 | 每次执行经 `state.WithUnifiedState` 绑定整份状态（新增 `WithUnifiedState`/`UnifiedStateFrom`）；嵌套 Agent 继承外层污点，返回时（含失败）交回 |
+
+迁移：
+
+1. 自定义工具从系统外取回内容时，`WithMetadata(interfaces.ToolMetadata{UntrustedOutput: true})`，或在结果里设置 `Labels{"trust": "untrusted", "source": "<来源>"}`。
+2. 确认可信的远程工具或内置工具，在 `DispatchConfig.MetadataOverrides` 里登记，不设 `UntrustedOutput`。
+3. 读取外部内容后还要调用写工具的 Agent 需要配置 `Pipeline.Approver`；不希望经审批的工具要声明 `ReadOnly`（且确实只读）。
+4. 授权提供方要更严时按 `AuthRequest.TaintedBy` 直接返回 Deny。
+5. 污点不随运行结束清空；需要重新开始的会话换一份新的 `UnifiedState`。
+6. 污点记在状态上：同一个 Agent 服务多个会话时，任一会话读到的不可信内容会让所有会话的非只读调用都要审批，每个会话应使用各自的 Agent（各自的 `UnifiedState`）。
+7. 升级前已写入持久日志的不可信结果不带 `trust` 标签，回放时不产生污点；升级前未完成的持久运行不要在新版本上恢复，或接受这段窗口内不跟踪污点。
+
 ### 破坏性变更：Agent 状态统一为 `UnifiedState`
 
 此前 Agent 状态是 `map` 式的 `AgentState`（或泛型 `TypedState`），机械参数、叙事与计划混在一起，压缩会话时机械参数可能被模型复述后的值替换。现在状态固定为 `*state.UnifiedState`：叙事平面（目标锚点）、机械平面（带来源与版本的权威参数）、工作区平面（计划 DAG）。每次执行把机械平面绑定到 ctx，工具用 `state.MechanicalStateFrom(ctx)` 读写；压缩只改对话历史，不改机械平面。
@@ -26,14 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `GetMetrics()["state_size"]` | `GetMetrics()["mechanical_cells"]`（机械单元数） |
 | `ChatAgent`、`AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent` 把参数写入状态 | 写入元数据：`user_name`、`data_source`（另有 `data_source_type`）、`workflows`、`check_interval`、`sources`（另有 `sources_count`）；预设写入的状态键全部删除 |
 | `WithSessionState` 按状态类型的 `MarshalJSON`/`UnmarshalJSON` 编码 | 编码为 `UnifiedState` JSON 并原地恢复，`GetState` 与工具看到的始终是同一对象；恢复出的单元值是通用 JSON 类型 |
-| ctx 已经通过 `state.WithMechanicalState` 绑定机械状态时，执行照常进行 | 宿主绑定的返回 `CodeInvalidConfig`，不静默替换；外层 Agent 绑定的由嵌套 Agent 用自己的状态遮蔽 |
+| ctx 已经通过 `state.WithMechanicalState` 绑定机械状态时，执行照常进行 | 宿主经 `WithMechanicalState` 或 `WithUnifiedState` 绑定的返回 `CodeInvalidConfig`，不静默替换；外层 Agent 绑定的由嵌套 Agent 用自己的状态遮蔽 |
 
 迁移：
 
 1. 把 `NewAgentBuilder[...]` 换成 `NewSimpleBuilder`，删除类型参数。
 2. 删除 `WithState(core.NewAgentState())`；需要目标时用 `WithState(state.NewUnifiedState(anchor))`。
 3. 原来放进状态的业务字段改用 `WithMetadata`，中间件从 `req.Metadata` 读取；工具依赖的权威参数写成机械单元。
-4. 宿主不要再在执行 ctx 上调用 `state.WithMechanicalState`，改为 `WithState` 传入状态。
+4. 宿主不要再在执行 ctx 上调用 `state.WithMechanicalState` 或 `state.WithUnifiedState`，改为 `WithState` 传入状态。
 
 ### 破坏性变更：执行范围绑定主体与权限
 

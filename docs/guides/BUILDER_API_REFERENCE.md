@@ -213,7 +213,7 @@ if err != nil {
 fmt.Println(agent.GetState().Anchor().Objective)
 ```
 
-The context of an execution must not already carry a mechanical state the host bound with `state.WithMechanicalState`; the agent binds its own and rejects the run otherwise. A state bound by an outer agent is allowed: a nested agent shadows it with its own.
+The context of an execution must not already carry a state the host bound with `state.WithMechanicalState` or `state.WithUnifiedState`; the agent binds its own with `state.WithUnifiedState` and rejects the run otherwise. A state bound by an outer agent is allowed: a nested agent shadows it with its own, starts with the outer taint and adds its own taint back when it returns, including on failure (see [Untrusted Output and Taint](EXECUTION_GOVERNANCE.md#untrusted-output-and-taint)).
 
 ## Agent Identity and Usage
 

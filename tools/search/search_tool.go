@@ -65,6 +65,8 @@ func NewSearchTool(engine SearchEngine) *SearchTool {
 		}`,
 		tool.run,
 	)
+	// 搜索结果来自外部站点，标为不可信，之后的非只读调用需要审批；搜索本身只读，连续检索不受污点影响。
+	tool.WithMetadata(interfaces.ToolMetadata{ReadOnly: true, UntrustedOutput: true})
 	return tool
 }
 

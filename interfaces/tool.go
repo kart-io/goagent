@@ -61,12 +61,18 @@ type ToolMetadata struct {
 	// Remote marks a tool executed by another process or service, such as
 	// an MCP or A2A remote. Its self-reported Danger, ReadOnly and
 	// PermissionScope are untrusted: a Dispatcher treats it as DangerHigh,
-	// not read-only and without a permission scope unless
-	// DispatchConfig.MetadataOverrides registers it.
+	// not read-only, without a permission scope and with UntrustedOutput
+	// unless DispatchConfig.MetadataOverrides registers it.
 	Remote           bool        `json:"remote,omitzero"`
 	Danger           DangerLevel `json:"danger_level,omitempty"`
 	PermissionScope  string      `json:"permission_scope,omitempty"`
 	RollbackStrategy string      `json:"rollback_strategy,omitempty"`
+	// UntrustedOutput marks results that come from sources outside the
+	// host's control, such as web pages, search results or mail. After such a
+	// result enters the context, the Dispatcher asks for approval before any
+	// tool that is not ReadOnly runs. A tool can only mark itself untrusted;
+	// DispatchConfig.MetadataOverrides is the only way to clear it.
+	UntrustedOutput bool `json:"untrusted_output,omitzero"`
 	// Timeout replaces DispatchConfig.Timeout for calls through the
 	// Dispatcher when positive; 0 keeps the Dispatcher default.
 	Timeout time.Duration `json:"timeout,omitzero"`
@@ -228,8 +234,10 @@ type ToolOutput struct {
 	// model context as a user message after this batch of tool results.
 	AdditionalContext []string `json:"additional_context,omitempty"`
 
-	// Labels is reserved for data source and trust labels (such as source=web,
-	// trust=untrusted) that policies can act on; it is not propagated yet.
+	// Labels carries data source and trust labels. A result labeled
+	// trust=untrusted taints the run like a tool with UntrustedOutput, and
+	// source names where it came from; the Dispatcher sets both on results of
+	// untrusted tools. A label cannot mark a result trusted.
 	Labels map[string]string `json:"labels,omitempty"`
 }
 

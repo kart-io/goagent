@@ -222,14 +222,71 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 	require.Equal(t, 99, count(t, run()), "新进程重放已完成的轮次")
 }
 
-// 宿主已在 ctx 绑定机械状态时拒绝执行，不静默替换成 Agent 自己的状态。
-func TestExecuteRejectsHostBoundMechanicalState(t *testing.T) {
+// 宿主已在 ctx 绑定状态时拒绝执行，不静默替换成 Agent 自己的状态，绑定的就是 Agent 自己的状态也一样。
+func TestExecuteRejectsHostBoundState(t *testing.T) {
 	agent, err := NewSimpleBuilder(replies("不会到达")).Build()
 	require.NoError(t, err)
-	ctx := state.WithMechanicalState(context.Background(), state.NewMechanicalState())
-	_, err = agent.AsRunnable().Invoke(ctx, "hi")
-	require.Error(t, err)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+	for _, tc := range []struct {
+		name string
+		bind func(context.Context) context.Context
+	}{
+		{"机械状态", func(ctx context.Context) context.Context {
+			return state.WithMechanicalState(ctx, state.NewMechanicalState())
+		}},
+		{"整份状态", func(ctx context.Context) context.Context {
+			return state.WithUnifiedState(ctx, state.NewUnifiedState(state.GoalAnchor{}))
+		}},
+		{"Agent 自己的状态", func(ctx context.Context) context.Context { return state.WithUnifiedState(ctx, agent.GetState()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := agent.AsRunnable().Invoke(tc.bind(context.Background()), "hi")
+			require.Error(t, err)
+			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+		})
+	}
+}
+
+// 嵌套 Agent 开始时继承外层污点（fetch 只读，不受污点审批影响），读到的不可信内容在返回时（含失败）交回外层。
+func TestNestedAgentPropagatesTaint(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies []mocks.ScriptedRule
+		failed  bool
+	}{
+		{name: "成功", replies: []mocks.ScriptedRule{
+			mocks.ToolCallReply("i1", mocks.ToolCall("c1", "fetch", `{}`)),
+			mocks.TextReply("i2", "内层完成"),
+		}},
+		{name: "失败", replies: []mocks.ScriptedRule{mocks.ToolCallReply("i1", mocks.ToolCall("c1", "fetch", `{}`))}, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := tools.NewRegistry()
+			require.NoError(t, reg.Register(tools.NewBaseTool("fetch", "fetch", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true, Result: "page", Labels: map[string]string{"source": "web"}}, nil
+			}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true, UntrustedOutput: true})))
+			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+			require.NoError(t, err)
+			inner, err := NewSimpleBuilder(mocks.NewScriptedClient(tc.replies...)).WithDispatcher(d).Build()
+			require.NoError(t, err)
+
+			outer, err := NewSimpleBuilder(mocks.NewScriptedClient(
+				mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
+				mocks.TextReply("o2", "外层完成"),
+			)).WithTools(&delegateTool{name: "delegate", inner: inner}).Build()
+			require.NoError(t, err)
+			outer.GetState().AddTaint("source:mail")
+
+			_, err = outer.AsRunnable().Invoke(context.Background(), "hi")
+			if tc.failed {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			want := []string{"source:mail", "source:web", "tool:fetch"}
+			require.Equal(t, want, inner.GetState().TaintedBy())
+			require.Equal(t, want, outer.GetState().TaintedBy())
+		})
+	}
 }
 
 // 嵌套 Agent 的工具读写嵌套 Agent 自己的机械状态，返回外层后外层工具仍看到外层状态。

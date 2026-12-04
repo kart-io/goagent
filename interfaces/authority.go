@@ -213,12 +213,17 @@ const (
 // AuthRequest carries the trusted identity, authority envelope, tool metadata,
 // and optional arguments for authorization evaluation. Args is nil during Layer 1
 // assembly/step filtering and non-nil during Layer 2 invocation checks.
+// TaintedBy lists the untrusted sources already read in this run; when it is
+// non-empty the Dispatcher asks for approval before a tool that is not
+// ReadOnly runs, whatever the provider decides, so a provider only needs it to
+// deny outright.
 type AuthRequest struct {
 	Principal Principal
 	Scope     AuthorityScope
 	Tool      string
 	Meta      ToolMetadata
 	Args      map[string]any
+	TaintedBy []string
 }
 
 // AuthResult reports the verdict and policy provenance of an authorization check.

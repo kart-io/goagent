@@ -58,12 +58,13 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 | `NewUnifiedState(anchor)` | State with the given goal anchor and empty mechanical and workspace planes |
 | `UnifiedState.Mechanical` / `Workspace` | The mechanical and workspace planes |
 | `UnifiedState.Anchor`, `Narrative`, `AdvanceLedger` | Read the narrative plane; move the ledger cursor forward (`UnmarshalJSON` replaces the whole state, so restoring an earlier session turn can move it back) |
-| `UnifiedState.AddTaint`, `TaintedBy` | Run-level set of untrusted source labels; it only grows |
+| `UnifiedState.AddTaint`, `TaintedBy` | Run-level set of untrusted source labels; it only grows. The tool Dispatcher adds to it and asks for approval before non-read-only tools while it is non-empty |
 | `UnifiedState.Clone`, `MarshalJSON`, `UnmarshalJSON` | Deep copy and JSON round trip of all planes |
 | `GoalAnchor.Validate` | Requires a non-empty `GoalID` and `Objective` |
 | `MechanicalState.SetCell`, `GetCell`, `RequireFresh`, `Snapshot`, `Clone` | Write, read, check freshness and copy cells |
 | `CellRef` / `StateCell` / `Provenance` | Cell coordinate (`Scope`, `Key`), value with provenance, and the producing call |
 | `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | Bind and read the mechanical plane in a context |
+| `WithUnifiedState(ctx, u)` / `UnifiedStateFrom(ctx)` | Bind the whole state (its mechanical plane included) and read it back; the tool Dispatcher records and checks taint through it |
 | `NewPlanWorkspace()` | Plan DAG; `SetSteps`, `ReadySteps`, `MarkStatus`, `Review`, `Steps` |
 | `PlanStep` / `StepStatus` / `ReviewRecord` | Plan step, the `Step*` status constants, and the record that leaves `StepNeedsReview` |
 
@@ -73,7 +74,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 - `SetCell` requires `Scope`, `Key`, `ProducerTool` and `CallID`, fills a zero `CapturedAt`, refuses to overwrite an `Immutable` cell, and refuses a positive version lower than the stored one.
 - `RequireFresh` fails when the cell is missing, its version is below `minVersion`, or `ValidUntil` has passed.
 - `UnifiedState.UnmarshalJSON` validates the whole input first and leaves the state unchanged on error. It restores the mechanical and workspace planes in place, so pointers taken earlier (including one bound with `WithMechanicalState`) see the restored cells. Restored values are generic JSON types (numbers as `float64`, objects as maps).
-- The Builder rejects an execution whose context already carries a mechanical state bound by the host, rather than silently replacing it. A nested agent (run from inside another agent's tool) shadows the outer agent's state with its own; the outer state is visible again after the nested run returns.
+- The Builder rejects an execution whose context already carries a mechanical or unified state bound by the host, rather than silently replacing it. A nested agent (run from inside another agent's tool) shadows the outer agent's state with its own; the outer state is visible again after the nested run returns. The nested agent starts with the outer taint and adds its own taint back to the outer state when it returns.
 - `PlanWorkspace.SetSteps` rejects cycles, unknown dependencies and duplicate IDs. A step in `StepNeedsReview` leaves only through `Review`, which needs a reviewer, a conclusion and at least one evidence reference.
 
 ## See Also

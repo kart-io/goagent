@@ -642,6 +642,21 @@ func (u *UnifiedState) AdvanceLedger(seq int64) error {
 	return nil
 }
 
+type unifiedStateKey struct{}
+
+// WithUnifiedState binds u to ctx together with its MechanicalState, so
+// MechanicalStateFrom returns u.Mechanical. The tool Dispatcher reads the
+// taint set from it and adds the labels of untrusted results to it.
+func WithUnifiedState(ctx context.Context, u *UnifiedState) context.Context {
+	return context.WithValue(WithMechanicalState(ctx, u.Mechanical), unifiedStateKey{}, u)
+}
+
+// UnifiedStateFrom returns the UnifiedState bound by WithUnifiedState.
+func UnifiedStateFrom(ctx context.Context) (*UnifiedState, bool) {
+	u, _ := ctx.Value(unifiedStateKey{}).(*UnifiedState)
+	return u, u != nil
+}
+
 // AddTaint adds untrusted source labels to the run-level taint set. Labels
 // are never removed within a run.
 func (u *UnifiedState) AddTaint(labels ...string) {

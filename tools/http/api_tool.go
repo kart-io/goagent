@@ -164,6 +164,8 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 		}`,
 		tool.run,
 	)
+	// 响应内容来自外部站点，标为不可信，之后的非只读调用需要审批。
+	tool.WithMetadata(interfaces.ToolMetadata{UntrustedOutput: true})
 
 	return tool
 }

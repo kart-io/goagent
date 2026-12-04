@@ -71,8 +71,8 @@ func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 	return nil
 }
 
-// agentMechanicalKey 记录 Agent 自己绑定的机械状态，用来区分外层 Agent 与宿主的绑定。
-type agentMechanicalKey struct{}
+// agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。
+type agentStateKey struct{}
 
 func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
 	// 如果配置了超时则应用
@@ -82,12 +82,20 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		defer cancel()
 	}
 
-	// 工具参数绑定读写本 Agent 的机械状态。外层 Agent 绑定的状态由嵌套 Agent 遮蔽；
+	// 工具参数绑定与污点检查读写本 Agent 的状态。外层 Agent 绑定的状态由嵌套 Agent 遮蔽；
 	// 宿主自行绑定的状态不能被静默替换。
-	if bound, ok := state.MechanicalStateFrom(ctx); ok && ctx.Value(agentMechanicalKey{}) != bound {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "context 已绑定机械状态，Agent 使用 WithState 提供的状态").WithComponent("builder").WithOperation("execute")
+	outer, _ := ctx.Value(agentStateKey{}).(*state.UnifiedState)
+	mechanical, mechanicalBound := state.MechanicalStateFrom(ctx)
+	unified, unifiedBound := state.UnifiedStateFrom(ctx)
+	if (mechanicalBound && (outer == nil || mechanical != outer.Mechanical)) || (unifiedBound && unified != outer) {
+		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "context 已绑定状态，Agent 使用 WithState 提供的状态").WithComponent("builder").WithOperation("execute")
 	}
-	ctx = context.WithValue(state.WithMechanicalState(ctx, a.state.Mechanical), agentMechanicalKey{}, a.state.Mechanical)
+	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
+	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回。
+	if outer != nil && outer != a.state {
+		a.state.AddTaint(outer.TaintedBy()...)
+		defer func() { outer.AddTaint(a.state.TaintedBy()...) }()
+	}
 
 	// 创建请求
 	request := &middleware.MiddlewareRequest{

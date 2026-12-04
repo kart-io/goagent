@@ -26,6 +26,11 @@ func TestNewSearchTool(t *testing.T) {
 	if tool.ArgsSchema() == "" {
 		t.Error("Expected non-empty args schema")
 	}
+
+	// 输出不可信，但搜索本身只读：读过网页后仍能继续检索，不触发污点审批。
+	if meta := interfaces.DescribeTool(tool); !meta.ReadOnly || !meta.UntrustedOutput {
+		t.Errorf("Expected read-only tool with untrusted output, got: %+v", meta)
+	}
 }
 
 // TestSearchTool_Run_Success 测试成功执行搜索

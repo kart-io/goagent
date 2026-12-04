@@ -49,6 +49,17 @@ agent, err := builder.NewSimpleBuilder(client).
 
 `execution.Config.Principal` 与 `Config.Authority` 把本次运行的身份交给 Scope；`Scope.Bind` 调用 `BindAuthority`，超出宿主中间件已绑定的范围时返回 `CodeAccessDenied`。`NewGovernedBuilder` 要求 `Principal` 有效。它的模型请求和工具授权只接受来自该 Scope `Bind` 的 ctx，因此持有 Dispatcher 的代码无法在 `context.Background()` 上另建根绑定来更换身份；入口处不再单独复核身份，因为 Scope 标记是未导出类型，且 `Bind` 只在绑定成功后才写入它。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了新建的根绑定：宿主须在自己的请求入口完成绑定，不要把未绑定的 ctx 交给调用方。
 
+## 不可信输出与污点
+
+工具从系统外取回的内容（网页、搜索结果、HTTP 响应、邮件）可能夹带写给模型的指令。Dispatcher 按运行记录这类来源，并在据此行动前先要求审批：
+
+- 以下工具的输出视为不可信：`ToolMetadata.UntrustedOutput` 为真；`DispatchConfig.MetadataOverrides` 为它设置了 `UntrustedOutput`；没有覆盖项的 `Remote` 工具；结果带 `Labels["trust"] == "untrusted"`。覆盖项整体替换工具自报的元数据，是把不可信工具改回可信的唯一途径；标签只能增加污点。内置的搜索工具与 HTTP API 工具声明了 `UntrustedOutput`；搜索工具同时是 `ReadOnly`，连续检索不会被自己带来的污点拦住。
+- Dispatcher 在这类结果的副本上设置 `trust=untrusted` 与 `tool=<名称>`（不改工具返回的对象），并把 `tool:<名称>` 写入 ctx 中绑定的 `*state.UnifiedState` 的污点集合；结果带 `source` 标签时另加 `source:<值>`。标签随结果写入操作日志，崩溃后回放已完成的调用即恢复污点，工具不再执行。
+- 污点集合非空时，调用非 `ReadOnly` 工具都会单独发起一次审批，与 `Authorization` 的裁决无关：Allow 不能取消它，Deny 照常中止。这次审批不带 Grant，此前的“本会话允许”覆盖不到它；污点前后的调用也不会合并为同一次审批。没有 Approver 时调用被拒绝并退回模型。替代调用的目标同样检查。
+- `AuthRequest.TaintedBy` 在 Layer 1 与 Layer 2 都把污点集合交给授权提供方，宿主要更严的规则（例如直接拒绝）在那里判断。
+- 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里），并随 `WithSessionState` 持久化。宿主需要清除时换一份新状态。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
+- Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。单独使用 Dispatcher 而 ctx 未绑定 `UnifiedState` 时不跟踪污点；`WithTools` 给的工具完全不经 Dispatcher，需要污点治理时用 `WithDispatcher`。
+
 ## Dispatcher 的两阶段准入
 
 - `MaxConcurrency`（默认4）只约束实际执行，不再被审批等待占用。

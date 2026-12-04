@@ -29,8 +29,8 @@ func ExposureAuthorized(ts []interfaces.Tool) bool {
 
 // AuthorizeExposure is Layer 1 authorization: before a model request, it asks
 // each Dispatcher tool's Authorization provider (the same one that authorizes
-// calls) with nil Args, the Principal and AuthorityScope bound to ctx and the
-// merged metadata. Tools denied are removed and reported in order; Ask keeps
+// calls) with nil Args, the Principal and AuthorityScope bound to ctx, the
+// merged metadata and the taint of the UnifiedState bound to ctx. Tools denied are removed and reported in order; Ask keeps
 // the tool, to be approved when called. An error, a panic or an unknown
 // decision fails with ACCESS_DENIED.
 //
@@ -46,7 +46,7 @@ func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool) ([]interfaces.
 			kept = append(kept, t)
 			continue
 		}
-		res, err := dt.d.decide(ctx, dt.entry, nil)
+		res, err := dt.d.decide(ctx, dt.entry, nil, runTaint(ctx))
 		if err != nil {
 			return nil, nil, err
 		}

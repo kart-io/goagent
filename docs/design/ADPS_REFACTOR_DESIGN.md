@@ -573,9 +573,19 @@ type ProceduralAsset struct {
     - `MiddlewareRequest.State`/`MiddlewareResponse.State` 类型改为 `*state.UnifiedState`；builder 不再写 `last_response`/`last_timestamp`（叙事进会话日志，不进状态）；`DynamicPromptMiddleware`、`RateLimiterMiddleware` 的业务键改从 `Metadata` 读。
     - 预设构造函数（`ChatAgent` 等）删除只写不读的状态键；`GetMetrics` 的 `state_size` 改为 `mechanical_cells`。
     - `WithSessionState` 序列化 `UnifiedState`（三平面与污点集合），不再要求状态类型实现编解码接口。
-- [ ] **T2.8**：按 3.1.1 实现污点传播，依赖 T2.3 的覆盖表与 T1.5 的污点集合字段。
+- [x] **T2.8**：按 3.1.1 实现污点传播，依赖 T2.3 的覆盖表与 T1.5 的污点集合字段。
   - 失败场景：模型读取一封含注入指令的邮件后调用写工具转账，授权层只看到正常参数，放行。
   - 验收：读取不可信来源后调用非只读工具得到 `AuthAsk` 的测试；只读工具不受影响的测试；未读不可信内容时行为不变的测试；崩溃恢复后污点仍在的测试；`ToolOutput.Labels` 有非测试读取方；本会话已有“本会话允许”授权时，污点出现后同一调用仍须审批的测试；污点出现前后的两个同参并发调用不共用一次审批的测试（`-race`）。
+  - 现状（2026-12-04 核实）：`UnifiedState.AddTaint`/`TaintedBy` 已有且随 `WithSessionState` 持久化，但没有调用方；`AuthRequest` 无 `TaintedBy`；builder 只把 `Mechanical` 绑到 ctx，Dispatcher 拿不到污点集合；`ToolOutput.Labels` 无读取方；审批合并键为“会话 + 工具 + 参数”（`tools/pipeline.go` `approve`）；`authorizationAsk` 不带 `Grant`，会话授权覆盖不到它。
+  - 方案（2026-12-04 owner 确认，四个取舍点均按推荐）：
+    1. **信任来源**：`ToolMetadata` 增加 `UntrustedOutput`（工具自报，只能把自己标为不可信）；`MetadataOverride` 增加同名字段，与 `Danger` 等一起整体替换自报值，是宿主把工具改回可信的唯一途径；未登记的 `Remote` 工具按不可信处理。工具结果 `Labels["trust"] == "untrusted"` 时追加污点，可信工具也适用（只能加不能减）。污点标签为 `tool:<名称>`，结果带 `Labels["source"]` 时另加 `source:<值>`。
+    2. **ctx 绑定**：`core/state` 增加 `WithUnifiedState`/`UnifiedStateFrom`，builder 在绑定机械状态的同一处绑定整份状态，宿主绑定与嵌套遮蔽规则与机械状态相同。未绑定状态时（单独使用 Dispatcher）不跟踪污点，写入指南。
+    3. **传播与持久化**：Dispatcher 在 `durable.Do` 的执行体内把计算出的污点标签写入结果 `Labels`，随结果进入同一条日志记录；交付结果（首次执行与回放共用路径）时读取 `Labels` 调用 `AddTaint`。崩溃恢复靠回放日志重建，跨进程会话靠 `WithSessionState`。
+    4. **裁决**：`AuthRequest` 增加 `TaintedBy`。Dispatcher 内置默认：污点非空且工具非只读时，追加一个独立的 `taintAsk`（不带 `Grant`），与 provider 的裁决合并——provider 返回 Deny 仍中止，返回 Allow 也不能撤销 `taintAsk`；不配 provider 时同样生效。没有审批人时按现有规则拒绝回模型。宿主要更严（直接 Deny）在 provider 里按 `TaintedBy` 判。6.2 提到的“独立 PreTool 钩子”不再采用：Dispatcher 已持有合并后的元数据，放在钩子里要求宿主手动挂载，漏挂即失效。
+    5. **会话授权与合并键**：`taintAsk` 不带 `Grant`，`granted` 对它恒不命中，已有“本会话允许”也须再审批；审批合并键加入本次 Ask 的钩子集合，污点前后的同参调用不再共用一次审批。
+    6. **生命周期**：污点随 `UnifiedState` 存在，不在每次运行开始时清空——之前读入的不可信内容仍在会话历史里；宿主换新状态即清除。
+    7. 同一提交删除 `Labels` 注释里的“尚未传播”，CHANGELOG 记破坏性变更（读过不可信结果后，非只读工具调用需要审批）。
+  - 进度：按上述方案实现。`tools/search`、`tools/http` 的工具声明 `UntrustedOutput`；Dispatcher 只在成功且未被拒绝的结果上打标签，作用于副本；Reconcile 找回的结果同样打标签；替代调用按目标工具检查。污点 Ask 的钩子名为 `" taint"`（前导空格，`HookSpec.Name` 不允许，不会与宿主钩子冲突）。builder 的宿主绑定检查同时覆盖 `WithMechanicalState` 与 `WithUnifiedState`。限制：`WithTools` 直接调用工具、不经 Dispatcher，不记录也不检查污点，需要污点治理的宿主用 `WithDispatcher`（已写入执行治理指南）。测试：`tools/taint_test.go`、`builder/session_state_test.go`（`TestExecuteRejectsHostBoundState`、`TestNestedAgentPropagatesTaint`）。
 - [ ] **T2.9**：按 3.4.3 改造 `workflow/parallel.go`、`workflow/durable_parallel.go` 与 `multiagent` 并行/Supervisor 的分支结果语义（`breaking-change`）。
   - 失败场景：五路检索中一路超时，其余四路已成功的结果全部丢弃，整次运行失败；或恢复后已完成分支被重跑，副作用重复。
   - 验收：`All`/`Any`/`Quorum` × `FailFast`/`Isolate` 的表驱动测试；被取消分支 `Err` 非空；部分失败时返回值带失败分支列表；在一个分支完成后注入崩溃，恢复时该分支不再执行的测试；旧 `Merge` 签名零引用。
@@ -641,7 +651,7 @@ type ProceduralAsset struct {
 - **`a2a/remote`、`mcp/remote` 内部**：委托链透传与元数据来源的现状未逐行核实，T3.4 前补读。
 - ~~`builder/loop_hooks.go` 的 G1 细节与 `tools/policy` 规则表达力~~（已核实，关闭）：
   - G1 不在 `builder`：审批全部在 `tools.Pipeline.gate`（`tools/pipeline.go:400`），裁决合并为 Stop > Deny > Substitute > Ask，多个 Ask 合并成一次审批；`builder` 只接收宿主配好的 Dispatcher。
-  - `policy.Rule` 只按工具名与命令前缀匹配，输入只有 `tools.Call`，看不到运行状态与工具元数据，**承载不了污点裁决**。污点做成独立的 `PreTool` 钩子：构造时传入 T2.3 的宿主覆盖表判断只读，运行时从 ctx 读 T2.6 绑定的污点集合，返回不带 `Grant` 的 `PreAsk`；`policy.Rule` 不扩展。
+  - `policy.Rule` 只按工具名与命令前缀匹配，输入只有 `tools.Call`，看不到运行状态与工具元数据，**承载不了污点裁决**。污点做成独立的 `PreTool` 钩子：构造时传入 T2.3 的宿主覆盖表判断只读，运行时从 ctx 读 T2.6 绑定的污点集合，返回不带 `Grant` 的 `PreAsk`；`policy.Rule` 不扩展。（T2.8 改为 Dispatcher 内置，见 T2.8 方案第 4 点。）
   - `soft`/`monitor` 不需要改 `policy`：由 `HookSpec` 对钩子的 `PreDecision` 做一层变换（`soft` 把 Deny 改为不带 `Grant` 的 Ask；`monitor` 一律放行并写 `observe`，Stop、Substitute 也只记录）。
-  - 两处须随任务修正：① 会话授权按钩子在 `Pre` 中的下标匹配（`hookGrant.hook`）。目前授权只存在 Pipeline 内存里，不构成绕过；T2.4 把授权写入 `durable.Store` 后，新版本调整钩子顺序会让旧授权落到别的钩子上，须改为按 `HookSpec.Name` 记录（T2.4）。② 并发审批合并键只有会话、工具与参数（`tools/pipeline.go:320`），污点出现前后的同参调用会共用一次未提示污点的审批，合并键须包含提出 Ask 的钩子集合（T2.8）。
+  - 两处须随任务修正：① 会话授权按钩子在 `Pre` 中的下标匹配（`hookGrant.hook`）。目前授权只存在 Pipeline 内存里，不构成绕过；T2.4 把授权写入 `durable.Store` 后，新版本调整钩子顺序会让旧授权落到别的钩子上，须改为按 `HookSpec.Name` 记录（T2.4）。② 并发审批合并键只有会话、工具与参数（`tools/pipeline.go:320`），污点出现前后的同参调用会共用一次未提示污点的审批，合并键须包含提出 Ask 的钩子集合（T2.8，已完成）。
 - **M5 两级固化、X3 短时窄权凭证**：当前没有凭证签发与吊销能力，是否立项待 G3 方案确定后再议。

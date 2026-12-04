@@ -119,10 +119,13 @@ type DispatchConfig struct {
 }
 
 // MetadataOverride is the host's registered governance metadata for one tool.
+// It replaces the tool's self-reported values as a whole, so it is also the
+// only way to clear a self-reported UntrustedOutput.
 type MetadataOverride struct {
 	Danger          interfaces.DangerLevel `json:"danger_level"`
 	ReadOnly        bool                   `json:"read_only,omitzero"`
 	PermissionScope string                 `json:"permission_scope,omitempty"`
+	UntrustedOutput bool                   `json:"untrusted_output,omitzero"`
 }
 
 // DispatchResult is the result of one call passed to OnResult. Args and Output
@@ -290,9 +293,9 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 // governedMetadata 用宿主登记值替换自报的治理元数据；远程工具的自报值不可信，未登记时按最严处理。
 func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
 	if o, ok := overrides[name]; ok {
-		meta.Danger, meta.ReadOnly, meta.PermissionScope = o.Danger, o.ReadOnly, o.PermissionScope
+		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = o.Danger, o.ReadOnly, o.PermissionScope, o.UntrustedOutput
 	} else if meta.Remote {
-		meta.Danger, meta.ReadOnly, meta.PermissionScope = interfaces.DangerHigh, false, ""
+		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = interfaces.DangerHigh, false, "", true
 	}
 	return meta
 }
@@ -467,7 +470,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		}
 		err = nil
 	}
-	authAsk, err := d.authorize(vctx, entry, &input)
+	asks, err := d.authorize(vctx, entry, &input)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +494,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			// 不可变单元已存在时执行前拒绝，交还模型；不必再走审批。
 			admitted = &admission{call: newCall(ctx, entry, input), entry: entry, input: input, rejected: Rejected(conflict, nil)}
 		} else if !completed {
-			if admitted, err = d.admit(ctx, entry, input, pinned, authAsk, &deadline); err != nil {
+			if admitted, err = d.admit(ctx, entry, input, pinned, asks, &deadline); err != nil {
 				return nil, err
 			}
 		}
@@ -529,7 +532,11 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				WithOperation("invoke").
 				WithContext("tool_name", req.Name)
 		}
-		return d.execute(callCtx, admitted, settled, recoverArgs)
+		result, e := d.execute(callCtx, admitted, settled, recoverArgs)
+		if admitted.rejected == nil {
+			result = labelUntrusted(admitted.entry, result)
+		}
+		return result, e
 	}
 	if input.CallID == "" {
 		out, err = invoke(ectx)
@@ -564,6 +571,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 				if e != nil || !found {
 					return nil, false, e
 				}
+				result = labelUntrusted(entry, result)
 				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
 					return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", req.Name).
 						WithComponent("dispatcher").
@@ -637,6 +645,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err != nil {
 		return nil, err
 	}
+	absorbTaint(ctx, out)
 	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed}
 	if deferred != nil {
 		if err = deferred.add(deferredCall{
@@ -739,12 +748,12 @@ func approvalIntent(ctx context.Context, entry dispatchEntry, input interfaces.T
 }
 
 // admit 执行管线的调用前钩子、审批与守卫；替代调用按目标工具重新校验、授权并经过准入，但不能再被替代。
-// authAsk 非 nil 表示授权要求审批，与钩子的 Ask 合并为一次询问。pinned 是绑定注入的单元。
-func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell, authAsk *hookAsk, deadline *time.Time) (*admission, error) {
+// asks 是授权与污点检查要求的审批，与钩子的 Ask 合并为一次询问。pinned 是绑定注入的单元。
+func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell, asks []hookAsk, deadline *time.Time) (*admission, error) {
 	p := d.config.Pipeline
 	if p == nil {
 		a := &admission{call: newCall(ctx, entry, input), entry: entry, input: input, pinned: pinned}
-		if authAsk != nil {
+		if len(asks) > 0 {
 			a.rejected = Rejected(entry.name+" requires approval but no approver is available", nil)
 		}
 		return a, nil
@@ -755,7 +764,7 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	}
 	a.pinned = pinned
 	// 仅管线准入暂停原超时计时；替代目标的校验、授权仍消耗原调用的剩余额度。
-	gate := func(a *admission, allowSubstitution bool, authAsk *hookAsk) (*interfaces.ToolOutput, *Substitution, error) {
+	gate := func(a *admission, allowSubstitution bool, asks []hookAsk) (*interfaces.ToolOutput, *Substitution, error) {
 		approval, err := approvalIntent(ctx, a.entry, a.input, a.pinned)
 		if err != nil {
 			return nil, nil, err
@@ -764,11 +773,11 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 		if err != nil {
 			return nil, nil, err
 		}
-		rejected, sub, err := p.gate(ctx, a.call, allowSubstitution, authAsk, approval)
+		rejected, sub, err := p.gate(ctx, a.call, allowSubstitution, asks, approval)
 		resume()
 		return rejected, sub, err
 	}
-	rejected, sub, err := gate(a, true, authAsk)
+	rejected, sub, err := gate(a, true, asks)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +799,7 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	input.Args = sub.Args
 	vctx, cancel := withCallDeadline(ctx, *deadline)
 	defer cancel()
-	targetAsk, targetPinned, err := d.checkSubstitute(vctx, target, &input)
+	targetAsks, targetPinned, err := d.checkSubstitute(vctx, target, &input)
 	if err != nil {
 		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, err)
 	}
@@ -798,14 +807,14 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 		return nil, err
 	}
 	a.pinned = targetPinned
-	if a.rejected, _, err = gate(a, false, targetAsk); err != nil {
+	if a.rejected, _, err = gate(a, false, targetAsks); err != nil {
 		return nil, err
 	}
 	return a, a.checkArgs("admit")
 }
 
 // checkSubstitute 对替代调用执行与模型调用相同的校验与授权。替代参数来自宿主钩子，不合法即中止。
-func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) (*hookAsk, []state.StateCell, error) {
+func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) ([]hookAsk, []state.StateCell, error) {
 	vctx, cancel := context.WithTimeout(ctx, target.timeout)
 	defer cancel()
 	ms, err := boundState(vctx, target, input.CallID)
@@ -827,23 +836,28 @@ func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, 
 			return nil, nil, err
 		}
 	}
-	ask, err := d.authorize(vctx, target, input)
-	return ask, pinned, err
+	asks, err := d.authorize(vctx, target, input)
+	return asks, pinned, err
 }
 
-// authorize 是 Layer 2：按调用参数裁决，拒绝中止调用。
-// 返回非 nil 的 hookAsk 表示需要审批；它不带 Grant，审批人不会看到"本会话允许"。
-func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *interfaces.ToolInput) (*hookAsk, error) {
-	if d.config.Authorization == nil {
-		return nil, nil
+// authorize 是 Layer 2：按调用参数裁决，拒绝中止调用。返回的 Ask 都不带 Grant，审批人不会看到"本会话允许"。
+// 读过不可信来源后，非只读工具另有一个污点 Ask，授权提供方放行也不能取消它。
+func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *interfaces.ToolInput) ([]hookAsk, error) {
+	var asks []hookAsk
+	taint := runTaint(ctx)
+	if len(taint) > 0 && !entry.metadata.ReadOnly {
+		asks = append(asks, hookAsk{hook: taintAsk, decision: PreDecision{Kind: PreAsk, Feedback: fmt.Sprintf("读取过不可信来源（%s）后调用非只读工具 %s", strings.Join(taint, "、"), entry.name)}})
 	}
-	res, err := d.decide(ctx, entry, input.Args)
+	if d.config.Authorization == nil {
+		return asks, nil
+	}
+	res, err := d.decide(ctx, entry, input.Args, taint)
 	if err != nil {
 		return nil, err
 	}
 	switch res.Decision {
 	case interfaces.AuthAsk:
-		return &hookAsk{hook: authorizationAsk, decision: PreDecision{Kind: PreAsk, Feedback: res.Reason}}, nil
+		return append(asks, hookAsk{hook: authorizationAsk, decision: PreDecision{Kind: PreAsk, Feedback: res.Reason}}), nil
 	case interfaces.AuthDeny:
 		e := authDenied(entry.name, "工具 %q 被授权策略拒绝：%s", entry.name, nonEmpty(res.Reason, "未给出原因"))
 		if res.PolicyID != "" {
@@ -851,12 +865,58 @@ func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *
 		}
 		return nil, e
 	}
-	return nil, nil
+	return asks, nil
 }
+
+// labelUntrusted 给不可信工具的成功结果标上 trust=untrusted 与执行的工具名；结果自带 trust=untrusted 时同样补上工具名。
+// 结果是工具所有，改在副本上。
+func labelUntrusted(entry dispatchEntry, out *interfaces.ToolOutput) *interfaces.ToolOutput {
+	if out == nil || !out.Success || out.Error != "" {
+		return out
+	}
+	if _, rejected := RejectedResult(out); rejected || (!entry.metadata.UntrustedOutput && out.Labels[labelTrust] != trustUntrusted) {
+		return out
+	}
+	copied := *out
+	copied.Labels = maps.Clone(out.Labels)
+	if copied.Labels == nil {
+		copied.Labels = make(map[string]string, 2)
+	}
+	copied.Labels[labelTrust] = trustUntrusted
+	copied.Labels[labelTool] = entry.name
+	return &copied
+}
+
+// runTaint 返回 ctx 绑定的 UnifiedState 的污点；未绑定时不跟踪污点。
+func runTaint(ctx context.Context) []string {
+	if u, ok := state.UnifiedStateFrom(ctx); ok {
+		return u.TaintedBy()
+	}
+	return nil
+}
+
+// absorbTaint 把不可信结果的来源记入绑定的 UnifiedState。首次执行与日志回放都经过这里，恢复后污点不丢。
+func absorbTaint(ctx context.Context, out *interfaces.ToolOutput) {
+	u, ok := state.UnifiedStateFrom(ctx)
+	if !ok || out == nil || out.Labels[labelTrust] != trustUntrusted {
+		return
+	}
+	u.AddTaint("tool:" + out.Labels[labelTool])
+	if source := strings.TrimSpace(out.Labels[labelSource]); source != "" {
+		u.AddTaint("source:" + source)
+	}
+}
+
+const (
+	labelTrust     = "trust"
+	labelTool      = "tool"
+	labelSource    = "source"
+	trustUntrusted = "untrusted"
+)
 
 // decide 向 DispatchConfig.Authorization 请求裁决，失败一律关闭：出错与未知裁决返回 ACCESS_DENIED，panic 返回 PanicError，
 // 成功时裁决必为 Allow、Ask 或 Deny 之一。Layer 1 与 Layer 2 共用它，保证同一提供方、同一请求形状。
-func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[string]any) (res interfaces.AuthResult, err error) {
+func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[string]any, taint []string) (res interfaces.AuthResult, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			res, err = interfaces.AuthResult{}, agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的授权回调", entry.name), v)
@@ -864,7 +924,7 @@ func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[s
 	}()
 	principal, _ := interfaces.PrincipalFrom(ctx)
 	scope, _ := interfaces.AuthorityScopeFrom(ctx)
-	res, err = d.config.Authorization.AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args})
+	res, err = d.config.Authorization.AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args, TaintedBy: taint})
 	if err != nil {
 		return interfaces.AuthResult{}, agentErrors.Wrapf(err, agentErrors.CodeAccessDenied, "工具 %q 授权失败", entry.name).
 			WithComponent("dispatcher").

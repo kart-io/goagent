@@ -528,8 +528,9 @@ type pendingApproval struct {
 	err    error
 }
 
-// approve 向审批人请求确认。同一会话中工具与参数完全相同的并发请求只询问一次；没有会话 ID 时无法区分运行，不合并。
-func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest) (ApprovalResult, error) {
+// approve 向审批人请求确认。同一会话中工具、参数与提出 Ask 的钩子（hooks）都相同的并发请求只询问一次；
+// 没有会话 ID 时无法区分运行，不合并。
+func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks string) (ApprovalResult, error) {
 	if p.Approver == nil {
 		return ApprovalResult{Outcome: ApprovalUnavailable}, nil
 	}
@@ -541,7 +542,7 @@ func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest) (ApprovalRe
 	if err != nil {
 		return ApprovalResult{}, err
 	}
-	key := req.Call.SessionID + "\x00" + req.Call.Tool + "\x00" + string(args)
+	key := req.Call.SessionID + "\x00" + req.Call.Tool + "\x00" + hooks + "\x00" + string(args)
 	for {
 		pending := &pendingApproval{done: make(chan struct{})}
 		v, loaded := p.inflight.LoadOrStore(key, pending)
@@ -617,6 +618,9 @@ func callApprover(ctx context.Context, a Approver, req ApprovalRequest) (res App
 // authorizationAsk 是授权提供方给出的 Ask 所用的钩子名；HookSpec.Name 不能为空，不会与钩子重合。
 const authorizationAsk = ""
 
+// taintAsk 是污点检查给出的 Ask 所用的钩子名；HookSpec.Name 不能有首尾空白，不会与钩子重合。
+const taintAsk = " taint"
+
 // hookAsk 是名为 hook 的 PreHook 给出的 Ask。
 type hookAsk struct {
 	hook     string
@@ -624,17 +628,14 @@ type hookAsk struct {
 }
 
 // gate 执行全部 PreHook 并聚合裁决，再执行 Guard。返回非 nil 的 out 表示调用不执行（拒绝），返回 sub 表示改为执行替代调用。
-// authAsk 是授权提供方的 Ask，与钩子的 Ask 合并询问。approval 是审批意图，非空时审批答复写入运行日志。
-func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, authAsk *hookAsk, approval json.RawMessage) (out *interfaces.ToolOutput, sub *Substitution, err error) {
+// extra 是授权提供方与污点检查的 Ask，与钩子的 Ask 合并询问。approval 是审批意图，非空时审批答复写入运行日志。
+func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, extra []hookAsk, approval json.RawMessage) (out *interfaces.ToolOutput, sub *Substitution, err error) {
 	var (
 		stop   *StopError
 		denied []string
 		subs   []*Substitution
-		asks   []hookAsk
 	)
-	if authAsk != nil {
-		asks = append(asks, *authAsk)
-	}
+	asks := slices.Clone(extra)
 	for _, rule := range p.preRules {
 		d, err := callPre(ctx, rule.Hook, call)
 		if err != nil {
@@ -787,15 +788,16 @@ func signalOf(err error) approvalSignal {
 // 意图（参数、绑定单元、提出 Ask 的钩子、主体）变化时得到新的操作键，重新询问。审批人可在其中调用 durable.AwaitInput 异步等待。
 // replayed 报告答复来自日志回放。
 func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage, req ApprovalRequest) (res ApprovalResult, replayed bool, err error) {
-	if p.Approver == nil || call.CallID == "" || len(approval) == 0 || !durable.HasJournal(ctx) {
-		res, err = settleApproval(p.approve(ctx, req))
-		return res, false, err
-	}
 	hooks := make([]string, len(asks))
 	for i, a := range asks {
 		hooks[i] = a.hook
 	}
 	slices.Sort(hooks)
+	mergeKey := strings.Join(hooks, "\x00")
+	if p.Approver == nil || call.CallID == "" || len(approval) == 0 || !durable.HasJournal(ctx) {
+		res, err = settleApproval(p.approve(ctx, req, mergeKey))
+		return res, false, err
+	}
 	intent, err := json.Marshal(struct {
 		Call  json.RawMessage
 		Hooks []string
@@ -807,7 +809,7 @@ func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hook
 	id := "approval/" + call.CallID + "/" + hex.EncodeToString(sum[:8])
 	policy := durable.OperationPolicy{MaxAttempts: approvalAttempts, Resumable: true, RetryFailed: true, RetryInterrupted: true}
 	rec, err := durable.Do(ctx, id, intent, policy, func(ctx context.Context) (json.RawMessage, error) {
-		res, err := p.approve(ctx, req)
+		res, err := p.approve(ctx, req, mergeKey)
 		if err != nil {
 			return nil, err
 		}

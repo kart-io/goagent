@@ -213,7 +213,7 @@ if err != nil {
 fmt.Println(agent.GetState().Anchor().Objective)
 ```
 
-执行所用的 context 不得已经由宿主通过 `state.WithMechanicalState` 绑定机械状态；Agent 绑定自己的状态，遇到宿主绑定的会拒绝执行。外层 Agent 绑定的状态不受此限，嵌套 Agent 用自己的状态遮蔽它。
+执行所用的 context 不得已经由宿主通过 `state.WithMechanicalState` 或 `state.WithUnifiedState` 绑定状态；Agent 用 `state.WithUnifiedState` 绑定自己的状态，遇到宿主绑定的会拒绝执行。外层 Agent 绑定的状态不受此限：嵌套 Agent 用自己的状态遮蔽它，开始时继承外层污点，返回时（含失败）把自己的污点交回（见[不可信输出与污点](EXECUTION_GOVERNANCE_CN.md#不可信输出与污点)）。
 
 ## Agent 身份与用量
 
