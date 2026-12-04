@@ -52,6 +52,8 @@ __pycache__/
 /examples/advanced/supervisor_agent/supervisor_agent
 /examples/basic/05-provider-consistency/05-provider-consistency
 /examples/basic/06-all-providers/06-all-providers
+/examples/llm/minimax-verify/minimax-verify
+/examples/minimax-verify
 /tools/plugingen/cmd/plugingen/plugingen
 /tools/plugingen/plugingen
 
