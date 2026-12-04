@@ -696,6 +696,46 @@ type ProceduralAsset struct {
 - [ ] **T3.1**：在 `workflow/` 与 `builder/` 实现 `PlanStep` DAG 调度、运行期局部 Replan 与 `StructuralWritebackGate`（`APPLIED / BLOCKED / NOOP`）。
   - 失败场景：中间步骤失败后整份计划重来，已完成步骤的副作用被重复执行。
   - 验收：Replan 只替换失败节点及其下游、已完成节点不重跑的测试；`needs_review` 步骤的下游保持 `blocked` 的测试；写回门禁七项检查各至少一条阻断用例，`APPLIED`/`BLOCKED`/`NOOP` 各一条测试，`APPLIED` 结果带回执与撤销句柄。
+  - 现状（2026-12-04 调研）：
+    - 台账已有：`core/state/planes.go` 的 `PlanWorkspace` 校验环、未知依赖、`completed` 不可替换、`needs_review` 只能经 `Review` 离开；`ReadySteps` 只按依赖过滤，不会把下游标为 `blocked`。
+    - 绑定与回执 Cell 已有：`tools.ToolBinding`（`tools/binding.go`，T2.3）把输出写成 Cell，与工具结果同一条 durable 记录。
+    - 验证可复用 `interfaces.ExternalAcceptanceProbe`（`interfaces/probe.go`），`AcceptanceFailed` 即进入 `needs_review`。
+    - 并行与隔离可复用 T2.9 的 `workflow.Completion`、`BranchResult`、`core.FailureArtifact`；`AddParallel` 的分支在构图时固定，不能直接承载运行期变化的 DAG。
+    - 门禁缺的前置：输出 schema（只有 `ArgsSchema`）、参数到 `ResourceScopes` 的映射、写入内容中引用 ID 的声明、`GoalAnchor` 中必含对象、“已验收结果”集合、待写入与当前值的比较器、`UndoRef` 与幂等键声明。
+    - harness `effects`（`goagent-harness/effects/effects.go`）是“决定与待办同提交、提交后异步执行”的外发队列，`Reconcile` 只返回 `applied bool`，不产生回执；内核 durable 意图日志是同步工具调用的记录。两者不重复，回执类型由内核定义，`effects` 映射过来（定位文档 4.4）。
+  - 方案：拆为两个子任务，各自验收、各自提交。
+    - **T3.1a DAG 调度与局部 Replan**：
+      1. `PlanWorkspace.Replan(failedID, replacement)`：算出失败步骤及其全部后代，替换范围外的步骤须逐字不变，再走 `SetSteps` 已有的保护。
+      2. `workflow` 新增计划执行器：每批取就绪步骤并行执行（复用 `Completion` 与并发上限），失败步骤记 `failed` 并交给宿主的 `Replanner`；验证失败记 `needs_review`，其下游标 `blocked`；`MaxReplans` 与预算哨兵限制重规划。
+      3. `builder` 提供步骤执行适配器：每个步骤跑一次 Agent 循环，模型可见工具按 `AllowedTools` 收窄，预算共用同一个 `core/budget.Controller`。
+      4. 持久：步骤结果按 `plan/step/<id>/<attempt>`、Replan 结果按 `plan/replan/<n>` 写 durable 记录，恢复时已完成步骤取回结果、不重跑。
+      - 测试：Replan 只替换失败步骤及后代且已完成步骤只执行一次；替换范围外的步骤被拒；`needs_review` 下游为 `blocked` 且 Replan 不能重置；崩溃恢复不重跑已完成步骤；`MaxReplans` 用尽与预算耗尽时停止。
+    - **T3.1b 结构写回门禁**：宿主在 `Dispatcher` 按工具声明 `WritebackSpec`（输出 schema、作用域映射、引用字段、幂等键），对非只读工具裁决七项检查；回执与撤销句柄写成 Cell 并随结果返回。T3.1a 合入后再细化方案与取舍点。
+      - 测试：七项各一条阻断用例；`APPLIED`/`BLOCKED`/`NOOP` 各一条；`APPLIED` 带回执与撤销句柄；重放同一调用不重复写回。
+  - 取舍点（T3.1a，owner 2026-12-04 全选推荐 A）：
+    1. **计划执行器放哪层**：
+       - (A，推荐) `workflow` 放通用执行器，按 `StepExecutor` 接口调步骤；`builder` 提供基于 Agent 循环的执行器。复用 T2.9 的并行与失败产物；`workflow` 增加一块导出面（增量）。
+       - (B) 只在 `builder` 做“计划驱动循环模式”。改动集中，但并行、隔离与检查点要在 `builder` 再写一遍。
+    2. **谁出新计划**：
+       - (A，推荐) 宿主注入 `Replanner(ctx, failure, steps) ([]PlanStep, error)`，可由探索 Agent 实现；内核只校验与执行。
+       - (B) 内核内置“让模型重规划”的提示词与调用。提示词进内核，违背 where-prompt-engineering-fits 的采纳结论。
+    3. **验证由谁判定**：
+       - (A，推荐) 复用 `ExternalAcceptanceProbe`：执行器在步骤成功后调用，`Failed` 记 `needs_review`，`Inconclusive` 记 `needs_review` 并带原因，探针缺省时步骤自报成功即 `completed`。
+       - (B) `StepExecutor` 返回值自带验证结论。少一个依赖，但把验证交给执行方自评，与“外部回执优先”冲突。
+    4. **Replan 次数上限**：
+       - (A，推荐) 执行器配置 `MaxReplans`（默认 0 即不重规划，须显式开启），并计入持久意图；重规划的模型调用另走预算控制器。
+       - (B) 只靠预算控制器限制。重规划不调模型（如宿主规则生成）时没有上限。
+    5. **同批就绪步骤是否并行**：
+       - (A，推荐) 默认串行（`MaxConcurrency` 1），宿主显式调大才并行；有依赖的步骤本就不会同批，台账已拒绝两者同时 `running`。
+       - (B) 默认全部并行。吞吐高，但多数宿主的步骤共享工作目录或外部系统，默认并行易冲突。
+  - 进度（2026-12-04）：T3.1a 已实现，待复审与提交；T3.1b 未开始。实现与方案的差异：
+    - durable 键：步骤为 `plan/step/<代次>/<id>/<attempt>`，代次是该步骤由第几次 Replan 产生（初始计划为 0）。Replan 可能产出与旧步骤同 ID 的新步骤，不带代次会命中旧记录。重规划为 `plan/replan/<n>/<try>`，`try` 是该次重规划因预算停止的次数，解冻后以新键重新调用 Replanner，而不是回放失败记录；探针 `OutcomeKey` 用步骤的操作名；计划状态另写检查点 `goagent/plan/<执行键>`，初始计划的摘要与 `MaxReplans` 是恢复时的意图。
+    - 同批步骤固定按 `CompleteAll` + `BranchIsolate` 汇总：一个步骤失败不取消同批其他步骤，失败交给 Replan，不由完成策略决定。
+    - `AllowedTools` 不经 `AuthorityScope.AllowedTools` 实现（它只对配置了 Authorization 的 Dispatcher 工具生效，且为空表示不限），改由 `builder.NewPlanStepExecutor` 在 ctx 上为该 Agent 实例放白名单，`filterTools` 按白名单 → Layer 1 授权 → 过滤钩子的顺序收窄，授权只审白名单内的工具，过滤钩子选白名单外的工具时报 `CodeInvalidOutput`；白名单计入工具选择的日志意图，只有计划步骤收窄时才改变意图格式，既有日志不受影响。
+    - 预算无需额外接线：步骤 ctx 继承执行器 ctx，Agent 循环从 ctx 取同一个 `budget.Controller`。
+    - 中断：有日志时步骤或重规划自身的取消、超时与 durable 回放一致地算中断，步骤保持待执行；无日志时副作用无从核对，步骤记为失败交给 Replan（避免单步超时反复重跑而永不重规划），重规划则以 `replan_failed` 停止。有日志时是否重跑由 `PlanConfig.Policy` 决定，执行器不另设默认值（零值 Policy 下返回 `ErrOperationAttention`，需 `RetryInterrupted` 且 `MaxAttempts` 有余量，或 `Policy.Reconcile` 确认副作用未发生）。
+    - 复核：`needs_review` 步骤的输出保留在 `PlanResult.Outputs` 中，复核结论不是完成时删除。
+    - 已知限制：预算停止时该步骤记为失败，解冻后只能经 Replan 继续；`MaxReplans` 为 0 时计划保持停止。持久运行中预算停止后崩溃或检查点存盘失败（`ReplanTry` 未落盘），回放得到的是 execution 失败，下一次 `Run` 以 `step_failed` 或 `replan_failed` 报告；存盘失败本身仍以 `PlanBudget` 返回，错误中带存盘错误。
 - [ ] **T3.2**：在 `workflow/durable.go` 与 `builder/durable_turn.go` 引入声明式断点兼容迁移策略。
   - 失败场景：部署新版本后，旧版本挂起的运行因步骤结构变化无法恢复，只能人工丢弃。
   - 验收：用旧版本日志在新版本上按迁移规则恢复成功、无规则时明确拒绝的测试。

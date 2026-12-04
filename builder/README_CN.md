@@ -77,6 +77,10 @@ pending := h.PendingInputs()   // 独立快照：仍在队列、尚未被执行�
 
 持久运行中，PreStep、TurnStopping、提示词段落与上下文、按步领取的 Steer/Inject 和唤醒决定记入日志，恢复时回放而不重新计算；以 `Start` 开始的持久运行须同样以 `Start` 恢复。持久运行中，`Steer`、`Inject`、`Redirect`、`Followup` 写入持久收件箱后才返回成功，写入失败时返回错误；`SteerOnce` 还按键去重，投递方崩溃后重投不产生第二条；用同一执行键再次 `Start` 会恢复未领取的输入，并按记录的批次继续 Followup 轮次，宿主不需要重建，也不应重复提交。Request 钩子须是确定性的；RequestError 的原样重试在同一条回合记录内进行，持久运行中替换消息或客户端的决定以错误结束；Redirect 只在非持久运行中生效（持久运行中降级为 Steer）。被进程停止或崩溃打断的模型请求默认不重发（可能已计费），恢复时报 `errors.ErrOperationAttention`；`WithInterruptedModelResends(n)` 允许最多重发 n 次（n=2 即同一回合最多发出 3 次），每次各占一份预算，n 须在运行的整个生命周期内保持一致。子流程等待宿主续跑时，执行以 `errors.ErrAgentWaiting`（`*WaitingError`）暂停，见[可组合编排](../docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)。
 
+## 计划步骤
+
+`NewPlanStepExecutor(agent, input)` 把 Agent 包成 `workflow.StepExecutor` 供 `workflow.NewPlanExecutor` 使用：每个步骤以 `input(step)` 跑一次 Agent，返回 JSON 编码后的 `AgentOutput.Result`。模型只看到 `step.AllowedTools` 中的工具（为空时不提供工具，顺序同 Agent 自身）；步骤列出 Agent 没有的工具时，在调用模型前以 `CodeInvalidInput` 失败。收窄只作用于这个 Agent，其工具里调用的子 Agent 仍用自己的工具。白名单最先收窄：Layer 1 授权（`tools.AuthorizeExposure`）只审白名单内的工具，`WithToolFilter` 钩子再从剩下的工具中选择，选了白名单外的工具时步骤以 `CodeInvalidOutput` 失败。持久运行中白名单计入工具选择的日志意图，改动后拒绝回放。步骤共用 ctx 上绑定的预算 `Controller`。见[计划执行](../workflow/README_CN.md#计划执行与局部重规划)。
+
 ## 会话日志
 
 `WithSessionLog(store)` 把会话记入 [`core/session`](../core/session/README_CN.md) 的事件日志：模型历史从日志推导（不再读取记忆），每次模型请求前记录与日志不同的对话，PreStep 等对历史的改写记为 `history/rewrite`，因此每次请求都能由日志重建。持久运行可用 `session.DurableStore(store, id)` 作为 durable 日志，操作快照与对话位于同一份日志；`session.BuildTrajectory` 把日志导出为训练轨迹。支持普通流式聊天与原生工具循环；纯聊天无需配置占位工具。

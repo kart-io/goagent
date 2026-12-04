@@ -331,3 +331,109 @@ func TestStateCellValueIsDeepCopied(t *testing.T) {
 	again, _ := m.GetCell(CellRef{Scope: "s", Key: "cart"})
 	require.Equal(t, "v", again.Value.(map[string]any)["meta"].(map[string]any)["k"])
 }
+
+func TestPlanWorkspaceReplan(t *testing.T) {
+	// a → b → c，x 独立，d 依赖 a 与 x。
+	plan := []PlanStep{
+		{ID: "a"}, {ID: "b", DependsOn: []string{"a"}}, {ID: "c", DependsOn: []string{"b"}},
+		{ID: "x"}, {ID: "d", DependsOn: []string{"a", "x"}},
+	}
+	setup := func(t *testing.T) *PlanWorkspace {
+		ws := NewPlanWorkspace()
+		require.NoError(t, ws.SetSteps(plan))
+		require.NoError(t, ws.MarkStatus("a", StepCompleted, []string{"art-a"}, ""))
+		require.NoError(t, ws.MarkStatus("x", StepCompleted, nil, ""))
+		require.NoError(t, ws.MarkStatus("b", StepRunning, nil, ""))
+		require.NoError(t, ws.MarkStatus("b", StepFailed, nil, "超时"))
+		return ws
+	}
+	ids := func(steps []PlanStep) []string {
+		out := make([]string, len(steps))
+		for i, s := range steps {
+			out[i] = s.ID
+		}
+		return out
+	}
+	tests := []struct {
+		name     string
+		failed   string
+		repl     []PlanStep
+		wantIDs  []string
+		wantCode agentErrors.ErrorCode
+	}{
+		{"替换失败步骤及后代并占原位置", "b", []PlanStep{{ID: "b2", DependsOn: []string{"a"}}, {ID: "c2", DependsOn: []string{"b2"}}}, []string{"a", "b2", "c2", "x", "d"}, ""},
+		{"可复用被替换的 ID", "b", []PlanStep{{ID: "b", DependsOn: []string{"a"}, Status: StepReady}}, []string{"a", "b", "x", "d"}, ""},
+		{"空替换即放弃该分支", "b", nil, []string{"a", "x", "d"}, ""},
+		{"替换 ID 与范围外步骤冲突被拒", "b", []PlanStep{{ID: "x"}}, nil, agentErrors.CodeStateValidation},
+		{"替换依赖不存在的步骤被拒", "b", []PlanStep{{ID: "b2", DependsOn: []string{"c"}}}, nil, agentErrors.CodeStateValidation},
+		{"替换步骤不能自带终态", "b", []PlanStep{{ID: "b2", Status: StepCompleted}}, nil, agentErrors.CodeStateValidation},
+		{"非 failed 步骤不能重规划", "a", nil, nil, agentErrors.CodeConflict},
+		{"未知步骤", "nope", nil, nil, agentErrors.CodeNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws := setup(t)
+			before := ws.Steps()
+			err := ws.Replan(tt.failed, tt.repl)
+			if tt.wantCode != "" {
+				require.True(t, agentErrors.IsCode(err, tt.wantCode), "%v", err)
+				require.Equal(t, before, ws.Steps(), "失败时工作区不变")
+				return
+			}
+			require.NoError(t, err)
+			after := ws.Steps()
+			require.Equal(t, tt.wantIDs, ids(after))
+			for _, s := range after {
+				if s.ID == "a" {
+					require.Equal(t, before[0], s, "范围外的已完成步骤逐字不变")
+				}
+				if s.ID == "b" {
+					require.Equal(t, StepReady, s.Status)
+					require.Zero(t, s.Attempt, "替换步骤从头开始")
+					require.Empty(t, s.Error)
+				}
+			}
+		})
+	}
+
+	t.Run("替换步骤的运行痕迹被清空", func(t *testing.T) {
+		ws := setup(t)
+		require.NoError(t, ws.Replan("b", []PlanStep{{ID: "b", Attempt: 3, Error: "旧", ArtifactRefs: []string{"x"}, Reviews: []ReviewRecord{{Reviewer: "forged"}}}}))
+		s := ws.Steps()[1]
+		require.Equal(t, PlanStep{ID: "b", Status: StepPending}, s)
+	})
+	t.Run("ReplanScope 按计划顺序列出范围", func(t *testing.T) {
+		ws := setup(t)
+		scope, err := ws.ReplanScope("b")
+		require.NoError(t, err)
+		require.Equal(t, []string{"b", "c"}, scope)
+	})
+}
+
+func TestPlanWorkspaceReplanBlockedByReview(t *testing.T) {
+	// a 失败，r 待复核，c 同时依赖二者。
+	ws := NewPlanWorkspace()
+	require.NoError(t, ws.SetSteps([]PlanStep{{ID: "a"}, {ID: "r"}, {ID: "c", DependsOn: []string{"a", "r"}}, {ID: "z", DependsOn: []string{"c"}}}))
+	require.NoError(t, ws.MarkStatus("a", StepFailed, nil, "坏了"))
+	require.NoError(t, ws.MarkStatus("r", StepNeedsReview, nil, "验收未通过"))
+	ws.SyncBlocked()
+	status := func() map[string]StepStatus {
+		m := map[string]StepStatus{}
+		for _, s := range ws.Steps() {
+			m[s.ID] = s.Status
+		}
+		return m
+	}
+	require.Equal(t, map[string]StepStatus{"a": StepFailed, "r": StepNeedsReview, "c": StepBlocked, "z": StepBlocked}, status())
+
+	_, err := ws.ReplanScope("a")
+	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+	require.True(t, agentErrors.IsCode(ws.Replan("a", []PlanStep{{ID: "a2"}}), agentErrors.CodeConflict), "复核前不能重置 needs_review 下游")
+	require.Equal(t, StepBlocked, status()["c"])
+
+	require.NoError(t, ws.Review("r", ReviewRecord{Reviewer: "ops", Conclusion: "人工确认", EvidenceRefs: []string{"e/1"}, Next: StepCompleted}))
+	ws.SyncBlocked()
+	require.Equal(t, map[string]StepStatus{"a": StepFailed, "r": StepCompleted, "c": StepPending, "z": StepPending}, status(), "复核后解除阻塞")
+	require.NoError(t, ws.Replan("a", []PlanStep{{ID: "a2"}, {ID: "c", DependsOn: []string{"a2", "r"}}}))
+	require.Equal(t, map[string]StepStatus{"a2": StepPending, "r": StepCompleted, "c": StepPending}, status())
+}

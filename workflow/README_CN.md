@@ -83,6 +83,27 @@ node, err := workflow.Adapt(agent.AsRunnable(),
 
 输入/输出转换错误直接传播。Adapt 等待合法的节点终态和流结束后再转换输出，不丢弃最终结果。中间文本、来源、用量等事件透传；不同类型的中间 Data 不做隐式转换。并行分支需要调用 Agent 时，可在 Branch.Run 中调用已适配节点的 Invoke；这时并行层提供分支起止事件，不透传分支内部 Token 事件。
 
+## 计划执行与局部重规划
+
+`NewPlanExecutor` 运行由 `state.PlanWorkspace` 表示的 DAG，步骤在运行期决定，构图时固定的图表达不了这种情形：
+
+```go
+exec, err := builder.NewPlanStepExecutor(agent, func(s state.PlanStep) any { return s.Title })
+plan, err := workflow.NewPlanExecutor(workflow.PlanConfig{
+    Executor:   exec,          // 任意 workflow.StepExecutor
+    Replanner:  replanner,     // 宿主提供：给出替换失败步骤及其后代的新步骤
+    Probe:      probe,         // 可选的 interfaces.ExternalAcceptanceProbe
+    MaxReplans: 2,             // 0（默认）不重规划
+}, steps)
+res, err := plan.Run(ctx)     // 仍有步骤未完成时返回 *workflow.PlanStoppedError
+```
+
+- 每轮执行就绪步骤，同时最多 `MaxConcurrency`（默认 1）个；一个步骤失败不取消同批其他步骤。步骤或 Replanner 中的 panic 转为 `CodeInternal` 失败。
+- 步骤成功后由探针判定：`Passed` 记为完成，`Failed` 与 `Inconclusive` 记为 `needs_review`，其下游记为 `blocked`。探针的 `OutcomeKey` 是该步骤的操作名（见下）。待复核步骤的输出放在 `PlanResult.Outputs` 中，复核结论不是完成时删除。`PlanExecutor.Review` 记录复核后，下一次 `Run` 继续。
+- 失败步骤连同 `core.FailureArtifact` 与 `Scope`（失败步骤及其全部后代）交给 `Replanner`。新步骤经 `PlanWorkspace.Replan` 替换，范围外已完成的步骤不会再执行。重规划次数用完时 `Run` 以 `step_failed` 停止；Replanner 出错或替换越出范围时以 `replan_failed` 停止。
+- 步骤或 Replanner 遇到预算停止（`errors.IsBudgetStop`）时以 `budget` 停止。该步骤保持失败：宿主解冻或调高预算后，下一次 `Run` 只能经重规划继续，`MaxReplans` 为 0 时计划保持停止。因预算停止的 Replanner 在下一次 `Run` 会被再次调用。持久运行中，若预算停止后进程崩溃或检查点存盘失败，下一次 `Run` 回放失败记录：步骤以 `step_failed`、重规划以 `replan_failed` 报告，而不是 `budget`。
+- ctx 带 durable 日志时，计划状态按执行键写检查点，步骤以操作 `plan/step/<代次>/<id>/<attempt>`、重规划以 `plan/replan/<n>/<try>` 执行（`try` 为该次重规划因预算停止的次数），均使用 `PlanConfig.Policy`。恢复后的 `Run` 不重跑已完成步骤；初始计划或 `MaxReplans` 变化时以 `ErrOperationIntentChanged` 拒绝。持久等待、需要宿主处理的操作、ctx 取消或超时与探针错误原样返回，被中断的步骤保持待执行；有日志时步骤或重规划自身取消、超时也算中断，因为副作用可能已发生（无日志时步骤记为失败交给 Replanner，重规划则以 `replan_failed` 停止）。无日志时下一次 `Run` 重跑被中断的步骤；有日志时 durable 回放被中断的操作：`Policy` 设了 `RetryInterrupted` 且 `MaxAttempts` 大于已尝试次数，或 `Policy.Reconcile` 确认副作用未发生，才会重跑；零值 `Policy` 下一次 `Run` 仍返回 `ErrOperationAttention`。工具幂等或已记日志的 Agent 步骤可从 `durable.OperationPolicy{MaxAttempts: 3, RetryInterrupted: true, Resumable: true}` 起步。Agent 步骤的模型轮次与工具调用记在步骤操作之下，声明 `Policy.Resumable` 才会回放它们而不是从头执行。
+
 ## 执行与事件
 
 编译结果支持 Invoke、Stream、Batch、Pipe、WithConfig、WithCallbacks。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。

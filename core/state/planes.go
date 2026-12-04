@@ -325,37 +325,16 @@ func planError(code agentErrors.ErrorCode, op, format string, args ...any) error
 // and any change that resets or removes a completed or needs_review step.
 // Review records of existing steps are kept; the input cannot replace them.
 func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
-	cloned := make([]PlanStep, len(steps))
-	byID := make(map[string]int, len(steps))
-	for i, s := range steps {
-		if strings.TrimSpace(s.ID) == "" {
-			return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤需要非空 ID")
-		}
-		if _, dup := byID[s.ID]; dup {
-			return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤 ID %q 重复", s.ID)
-		}
-		c := s.Clone()
-		if c.Status == "" {
-			c.Status = StepPending
-		}
-		byID[c.ID] = i
-		cloned[i] = c
-	}
-	for _, s := range cloned {
-		for _, dep := range s.DependsOn {
-			if _, ok := byID[dep]; !ok {
-				return planError(agentErrors.CodeStateValidation, "set_steps", "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
-			}
-		}
-	}
-	if err := detectPlanCycle(cloned, byID); err != nil {
-		return err
-	}
-	if err := checkRunningPairs(cloned); err != nil {
+	cloned, err := normalizeSteps(steps, "set_steps")
+	if err != nil {
 		return err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	byID := make(map[string]int, len(cloned))
+	for i, s := range cloned {
+		byID[s.ID] = i
+	}
 	for _, old := range w.steps {
 		if old.Status != StepCompleted && old.Status != StepNeedsReview {
 			continue
@@ -377,6 +356,153 @@ func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
 	}
 	w.steps = cloned
 	return nil
+}
+
+// ReplanScope returns, in plan order, the IDs that Replan(failedID, ...)
+// would replace: the failed step and all of its descendants. It fails with
+// CodeNotFound for an unknown step and with CodeConflict when the step is not
+// failed or when any step in the scope is downstream of a needs_review step,
+// because a replan cannot reset what a pending review blocks.
+func (w *PlanWorkspace) ReplanScope(failedID string) ([]string, error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	scope, err := replanScope(w.steps, failedID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, s := range w.steps {
+		if scope[s.ID] {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids, nil
+}
+
+// Replan replaces the failed step failedID and all of its descendants with
+// replacement and keeps every other step unchanged; the replacement takes the
+// failed step's position. Replacement steps start fresh: their status must be
+// empty, pending or ready, and their attempt, artifacts, error and reviews are
+// cleared. A replacement ID equal to a kept step's ID is rejected as a
+// duplicate, so steps outside the scope cannot be changed. The scope rules are
+// those of ReplanScope, and the result must pass the checks of SetSteps.
+func (w *PlanWorkspace) Replan(failedID string, replacement []PlanStep) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	scope, err := replanScope(w.steps, failedID)
+	if err != nil {
+		return err
+	}
+	fresh := make([]PlanStep, len(replacement))
+	for i, s := range replacement {
+		if s.Status != "" && s.Status != StepPending && s.Status != StepReady {
+			return planError(agentErrors.CodeStateValidation, "replan", "替换步骤 %q 的状态须为空、pending 或 ready，实际为 %q", s.ID, s.Status)
+		}
+		s = s.Clone()
+		s.Attempt, s.ArtifactRefs, s.Error, s.Reviews = 0, nil, "", nil
+		fresh[i] = s
+	}
+	next := make([]PlanStep, 0, len(w.steps)-len(scope)+len(fresh))
+	for _, s := range w.steps {
+		switch {
+		case s.ID == failedID:
+			next = append(next, fresh...)
+		case !scope[s.ID]:
+			next = append(next, s)
+		}
+	}
+	cloned, err := normalizeSteps(next, "replan")
+	if err != nil {
+		return err
+	}
+	w.steps = cloned
+	return nil
+}
+
+// SyncBlocked marks pending and ready steps that are downstream of a
+// needs_review step as blocked, and returns blocked steps that no longer are
+// to pending. Call it after a step enters or leaves needs_review.
+func (w *PlanWorkspace) SyncBlocked() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, s := range w.steps {
+		held := underReview(w.steps, s.ID)
+		switch {
+		case held && (s.Status == StepPending || s.Status == StepReady):
+			w.steps[i].Status = StepBlocked
+		case !held && s.Status == StepBlocked:
+			w.steps[i].Status = StepPending
+		}
+	}
+}
+
+// normalizeSteps 克隆并校验整份计划：ID 非空且唯一、依赖存在、无环、有依赖关系的步骤不同时运行；空状态补为 pending。
+func normalizeSteps(steps []PlanStep, op string) ([]PlanStep, error) {
+	cloned := make([]PlanStep, len(steps))
+	byID := make(map[string]int, len(steps))
+	for i, s := range steps {
+		if strings.TrimSpace(s.ID) == "" {
+			return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤需要非空 ID")
+		}
+		if _, dup := byID[s.ID]; dup {
+			return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤 ID %q 重复", s.ID)
+		}
+		c := s.Clone()
+		if c.Status == "" {
+			c.Status = StepPending
+		}
+		byID[c.ID] = i
+		cloned[i] = c
+	}
+	for _, s := range cloned {
+		for _, dep := range s.DependsOn {
+			if _, ok := byID[dep]; !ok {
+				return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
+			}
+		}
+	}
+	if err := detectPlanCycle(cloned, byID); err != nil {
+		return nil, err
+	}
+	if err := checkRunningPairs(cloned); err != nil {
+		return nil, err
+	}
+	return cloned, nil
+}
+
+// replanScope 返回失败步骤及其全部后代；范围内有步骤处于 needs_review 下游、或已 completed/needs_review 时拒绝。
+func replanScope(steps []PlanStep, failedID string) (map[string]bool, error) {
+	i := slices.IndexFunc(steps, func(s PlanStep) bool { return s.ID == failedID })
+	if i < 0 {
+		return nil, planError(agentErrors.CodeNotFound, "replan", "计划步骤 %q 不存在", failedID)
+	}
+	if steps[i].Status != StepFailed {
+		return nil, planError(agentErrors.CodeConflict, "replan", "只能重规划 failed 步骤，%q 当前为 %q", failedID, steps[i].Status)
+	}
+	scope := descendants(steps, failedID)
+	scope[failedID] = true
+	for _, s := range steps {
+		if !scope[s.ID] {
+			continue
+		}
+		if s.Status == StepCompleted || s.Status == StepNeedsReview {
+			return nil, planError(agentErrors.CodeConflict, "replan", "%s 状态的步骤 %q 不能在重规划中被替换", s.Status, s.ID)
+		}
+		if underReview(steps, s.ID) {
+			return nil, planError(agentErrors.CodeConflict, "replan", "步骤 %q 处于 needs_review 步骤下游，复核前不能重规划", s.ID)
+		}
+	}
+	return scope, nil
+}
+
+// underReview 报告 id 是否有处于 needs_review 的传递前置步骤。
+func underReview(steps []PlanStep, id string) bool {
+	for dep := range ancestors(steps, id) {
+		if i := slices.IndexFunc(steps, func(p PlanStep) bool { return p.ID == dep }); steps[i].Status == StepNeedsReview {
+			return true
+		}
+	}
+	return false
 }
 
 func detectPlanCycle(steps []PlanStep, byID map[string]int) error {
@@ -423,6 +549,23 @@ func ancestors(steps []PlanStep, id string) map[string]bool {
 		if !seen[d] {
 			seen[d] = true
 			stack = append(stack, deps[d]...)
+		}
+	}
+	return seen
+}
+
+// descendants 返回依赖 id 的全部传递后续步骤。
+func descendants(steps []PlanStep, id string) map[string]bool {
+	seen := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, s := range steps {
+			if seen[s.ID] {
+				continue
+			}
+			if slices.ContainsFunc(s.DependsOn, func(d string) bool { return d == id || seen[d] }) {
+				seen[s.ID], changed = true, true
+			}
 		}
 	}
 	return seen

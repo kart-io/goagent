@@ -182,16 +182,31 @@ type toolSelection struct {
 // 持久运行中两者的结果写在同一条记录里：模型轮意图包含工具定义，策略在恢复时变化不能改变已完成轮次的工具集。
 func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
 	authorize := tools.ExposureAuthorized(a.tools)
-	if len(a.config.ToolFilters) == 0 && !authorize {
+	allowed, scoped := stepToolsFrom(ctx, a)
+	if len(a.config.ToolFilters) == 0 && !authorize && !scoped {
 		return a.tools, nil
 	}
 	intent, err := hookIntent(a.config.ToolFilters, authorize)
+	if err == nil && scoped {
+		// 只有计划步骤收窄时才改变意图格式，既有日志不受影响。
+		intent, err = json.Marshal(struct {
+			Hooks        json.RawMessage `json:"hooks"`
+			AllowedTools []string        `json:"allowed_tools"`
+		}{intent, allowed})
+	}
 	if err != nil {
 		return nil, err
 	}
 	record, err := journaledIntent(ctx, fmt.Sprintf("loop/tools/%d", round), intent, func(ctx context.Context) (toolSelection, error) {
 		offered := a.tools
 		narrowed := false
+		if scoped {
+			kept, err := keepTools("plan_step", offered, allowed)
+			if err != nil {
+				return toolSelection{}, err
+			}
+			offered, narrowed = kept, true
+		}
 		var denied []tools.ExposureDenial
 		if authorize {
 			var err error
@@ -201,7 +216,7 @@ func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bo
 			for _, d := range denied {
 				observe.Emit(ctx, observe.Event{Type: "tool_filtered", Path: "authorization/" + d.Tool, ErrorKind: "tool_filtered"})
 			}
-			narrowed = len(denied) > 0
+			narrowed = narrowed || len(denied) > 0
 		}
 		var outcomes []toolFilterOutcome
 		for _, rule := range a.config.ToolFilters {

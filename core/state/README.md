@@ -65,7 +65,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 | `CellRef` / `StateCell` / `Provenance` | Cell coordinate (`Scope`, `Key`), value with provenance, and the producing call |
 | `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | Bind and read the mechanical plane in a context |
 | `WithUnifiedState(ctx, u)` / `UnifiedStateFrom(ctx)` | Bind the whole state (its mechanical plane included) and read it back; the tool Dispatcher records and checks taint through it |
-| `NewPlanWorkspace()` | Plan DAG; `SetSteps`, `ReadySteps`, `MarkStatus`, `Review`, `Steps` |
+| `NewPlanWorkspace()` | Plan DAG; `SetSteps`, `ReadySteps`, `MarkStatus`, `Review`, `Replan`, `ReplanScope`, `SyncBlocked`, `Steps` |
 | `PlanStep` / `StepStatus` / `ReviewRecord` | Plan step, the `Step*` status constants, and the record that leaves `StepNeedsReview` |
 
 ## Behavior Notes
@@ -76,6 +76,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 - `UnifiedState.UnmarshalJSON` validates the whole input first and leaves the state unchanged on error. It restores the mechanical and workspace planes in place, so pointers taken earlier (including one bound with `WithMechanicalState`) see the restored cells. Restored values are generic JSON types (numbers as `float64`, objects as maps).
 - The Builder rejects an execution whose context already carries a mechanical or unified state bound by the host, rather than silently replacing it. A nested agent (run from inside another agent's tool) shadows the outer agent's state with its own; the outer state is visible again after the nested run returns. The nested agent starts with the outer taint and adds its own taint back to the outer state when it returns.
 - `PlanWorkspace.SetSteps` rejects cycles, unknown dependencies and duplicate IDs. A step in `StepNeedsReview` leaves only through `Review`, which needs a reviewer, a conclusion and at least one evidence reference.
+- `Replan(failedID, replacement)` replaces only the failed step and its descendants (`ReplanScope` lists them); steps outside that scope cannot change, and a scope that reaches below a `StepNeedsReview` step is refused with `CodeConflict`. `SyncBlocked` marks pending and ready steps downstream of a `StepNeedsReview` step as `StepBlocked` and returns them to pending once the review is gone. `workflow.PlanExecutor` drives these calls.
 
 ## See Also
 

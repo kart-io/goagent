@@ -83,6 +83,27 @@ node, err := workflow.Adapt(agent.AsRunnable(),
 
 Input/output conversion errors propagate directly. Adapt waits for a valid node final state and the end of the stream before converting the output, without dropping the final result. Intermediate events such as text, sources, and usage pass through; intermediate Data of different types is not implicitly converted. When parallel branches need to call an Agent, call Invoke on the adapted node inside Branch.Run; in that case the parallel layer provides branch start/end events and does not pass through the branch's internal token events.
 
+## Plan Execution and Partial Replanning
+
+`NewPlanExecutor` runs a `state.PlanWorkspace` DAG whose steps are decided at run time, which a graph fixed at build time cannot express:
+
+```go
+exec, err := builder.NewPlanStepExecutor(agent, func(s state.PlanStep) any { return s.Title })
+plan, err := workflow.NewPlanExecutor(workflow.PlanConfig{
+    Executor:   exec,          // any workflow.StepExecutor
+    Replanner:  replanner,     // host-provided; proposes steps replacing a failed step and its descendants
+    Probe:      probe,         // optional interfaces.ExternalAcceptanceProbe
+    MaxReplans: 2,             // 0 (default) disables replanning
+}, steps)
+res, err := plan.Run(ctx)     // *workflow.PlanStoppedError when steps remain unfinished
+```
+
+- Each round runs the ready steps, at most `MaxConcurrency` (default 1) at once; a failed step does not cancel the others in its batch. A panic in a step or in the Replanner becomes a failure with `CodeInternal`.
+- After a step succeeds, the probe decides: `Passed` completes it, `Failed` and `Inconclusive` move it to `needs_review` and its downstream steps to `blocked`. The probe's `OutcomeKey` is the step's operation name (below). `PlanResult.Outputs` holds the output of a step awaiting review; a review that does not complete the step drops it. `PlanExecutor.Review` records the review; the next `Run` continues.
+- A failed step goes to the `Replanner` with its `core.FailureArtifact` and `Scope`, the failed step plus all descendants. The replacement passes through `PlanWorkspace.Replan`, so completed steps outside the scope never run again. Without replans left, `Run` stops with `step_failed`; a Replanner error or an out-of-scope replacement stops it with `replan_failed`.
+- A budget stop (`errors.IsBudgetStop`) in a step or in the Replanner stops the run with `budget`. The step stays failed: after the host unfreezes or raises the budget, the next `Run` continues only through a replan, so with `MaxReplans` 0 the plan stays stopped. A Replanner stopped by the budget is called again on the next `Run`. In durable runs, a crash or a failed checkpoint save right after a budget stop makes the next `Run` replay the failure: a step is reported as `step_failed` and a replan as `replan_failed` instead of `budget`.
+- With a durable journal on ctx the plan state is checkpointed under the execution key, each step runs as operation `plan/step/<generation>/<id>/<attempt>` and each replan as `plan/replan/<n>/<try>` (`try` counts budget stops of that replan), both with `PlanConfig.Policy`. A resumed `Run` does not rerun completed steps; a different initial plan or `MaxReplans` is refused with `ErrOperationIntentChanged`. A durable wait, an operation needing host attention, cancellation or timeout of ctx, or a probe error is returned as is and leaves the interrupted steps pending; with a journal, a step or replan that is itself canceled or times out is interrupted too, since its effect may have happened (without one a step counts as failed and goes to the Replanner, and a replan stops the run with `replan_failed`). Without a journal the next `Run` reruns interrupted steps. With one, durable replays the interrupted operation: it reruns only when `Policy` has `RetryInterrupted` and `MaxAttempts` above the attempts made, or after `Policy.Reconcile` confirms the effect is absent; under the zero `Policy` the next `Run` returns `ErrOperationAttention` again. For agent steps whose tools are idempotent or journaled, `durable.OperationPolicy{MaxAttempts: 3, RetryInterrupted: true, Resumable: true}` is a reasonable start. Agent steps journal their model turns and tool calls under the step operation, so declare `Policy.Resumable` to replay them instead of starting over.
+
 ## Execution and Events
 
 Compiled results support Invoke, Stream, Batch, Pipe, WithConfig, and WithCallbacks. Synchronous and streaming execution use the same source. `StreamMode()` is steps; existing text events from nodes pass through, but the state on an edge is always delivered downstream only after the node completes successfully.

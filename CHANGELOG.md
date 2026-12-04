@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增：计划执行器按 DAG 调度步骤，失败时只重规划失败步骤及其下游
+
+此前中间步骤失败只能整份计划重来，已完成步骤的副作用会被再执行一次；`needs_review` 步骤的下游也不会被拦住。
+
+- `state.PlanWorkspace.Replan(failedID, replacement)`、`ReplanScope(failedID)`：只替换失败步骤及其全部后代，范围外的步骤不能改动；范围内有步骤在 `needs_review` 下游时报 `CodeConflict`。`SyncBlocked()` 把 `needs_review` 步骤下游的待执行步骤标为 `blocked`，复核离开后恢复为 `pending`。
+- `workflow.NewPlanExecutor(PlanConfig, steps)`：每批取就绪步骤经 `StepExecutor` 执行（`MaxConcurrency` 默认 1）；成功后若配置了 `ExternalAcceptanceProbe`，`Failed`/`Inconclusive` 记为 `needs_review`；失败步骤交给宿主注入的 `Replanner`，次数受 `MaxReplans` 限制（默认 0，不重规划）。停在未完成状态时返回 `*PlanStoppedError`（`needs_review`、`step_failed`、`replan_failed`、`budget`）；`PlanExecutor.Review` 记录复核后下一次 `Run` 继续。
+- 持久：ctx 带 durable 日志时，计划状态写检查点，步骤按 `plan/step/<代次>/<id>/<attempt>`、重规划按 `plan/replan/<n>/<try>` 写 durable 记录；恢复时已完成步骤不重跑，初始计划或 `MaxReplans` 变化时拒绝续跑（`ErrOperationIntentChanged`）。有日志时步骤或重规划自身取消、超时算中断，是否重跑由 `PlanConfig.Policy` 决定（需 `RetryInterrupted` 且 `MaxAttempts` 有余量），零值 Policy 下返回 `ErrOperationAttention`；无日志时步骤记为失败交给 Replanner，重规划以 `replan_failed` 停止。待复核步骤的输出保留在 `PlanResult.Outputs`，探针 `OutcomeKey` 为步骤操作名。
+- `builder.NewPlanStepExecutor(agent, input)`：每个步骤跑一次 Agent，模型只看到该步骤 `AllowedTools` 中的工具（空表示不提供工具，Agent 没有的工具报 `CodeInvalidInput`），白名单先于 Layer 1 授权与工具过滤器收窄；白名单只作用于这个 Agent，工具里嵌套调用的子 Agent 不受影响；预算沿用 ctx 上的 `budget.Controller`。
+
 ### 破坏性变更：共享预算池与冻结开关
 
 此前预算只到单次运行：同一租户的多次运行各算各的，宿主无法限制合计用量，也没有办法让已在跑的运行立即停止消耗。

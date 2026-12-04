@@ -65,7 +65,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 | `CellRef` / `StateCell` / `Provenance` | 单元坐标（`Scope`、`Key`）、带来源的值、产出它的调用 |
 | `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | 在 context 中绑定与读取机械平面 |
 | `WithUnifiedState(ctx, u)` / `UnifiedStateFrom(ctx)` | 绑定整份状态（同时绑定其机械平面）与读取；工具 Dispatcher 经它记录和检查污点 |
-| `NewPlanWorkspace()` | 计划 DAG；`SetSteps`、`ReadySteps`、`MarkStatus`、`Review`、`Steps` |
+| `NewPlanWorkspace()` | 计划 DAG；`SetSteps`、`ReadySteps`、`MarkStatus`、`Review`、`Replan`、`ReplanScope`、`SyncBlocked`、`Steps` |
 | `PlanStep` / `StepStatus` / `ReviewRecord` | 计划步骤、`Step*` 状态常量、离开 `StepNeedsReview` 所需的复核记录 |
 
 ## 行为说明
@@ -76,6 +76,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 - `UnifiedState.UnmarshalJSON` 先校验全部输入，出错时状态保持不变。机械平面与工作区原地恢复，此前取得的指针（包括通过 `WithMechanicalState` 绑定的）都能看到恢复后的单元。恢复出的值是通用 JSON 类型（数字为 `float64`，对象为 map）。
 - 宿主已在 context 中绑定机械状态或整份状态时，Builder 拒绝执行，不会静默替换。嵌套 Agent（在另一个 Agent 的工具里运行）用自己的状态遮蔽外层 Agent 的状态，返回外层后外层状态照常可见；它开始时继承外层污点，返回时把自己的污点交回外层。
 - `PlanWorkspace.SetSteps` 拒绝环、不存在的依赖与重复 ID。处于 `StepNeedsReview` 的步骤只能经 `Review` 离开，复核需要复核人、结论与至少一条证据引用。
+- `Replan(failedID, replacement)` 只替换失败步骤及其后代（`ReplanScope` 列出它们），范围外的步骤不能改动；范围伸到 `StepNeedsReview` 步骤下游时报 `CodeConflict`。`SyncBlocked` 把 `StepNeedsReview` 步骤下游的待执行与就绪步骤标为 `StepBlocked`，复核离开后恢复为待执行。`workflow.PlanExecutor` 负责调用它们。
 
 ## 另见
 
