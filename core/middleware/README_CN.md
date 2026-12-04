@@ -37,7 +37,7 @@ chain := middleware.NewMiddlewareChain(handler).
 
 resp, err := chain.Execute(ctx, &middleware.MiddlewareRequest{
     Input:    "hello",
-    State:    state.NewAgentState(),
+    State:    state.NewUnifiedState(state.GoalAnchor{}),
     Metadata: map[string]interface{}{"user_id": "u1"},
 })
 if err != nil {

@@ -52,7 +52,7 @@ func (s *sessions) fake(answer func(context.Context, any) (any, error)) AgentFac
 }
 
 // scripted 返回真实 Builder 驱动的会话工厂；同一角色的 ScriptedClient 在各次会话之间共享以保留脚本进度。
-func (s *sessions) scripted(client llm.Client, scope string, configure func(*builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder) AgentFactory {
+func (s *sessions) scripted(client llm.Client, scope string, configure func(*builder.AgentBuilder) *builder.AgentBuilder) AgentFactory {
 	return func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		b := builder.NewSimpleBuilder(client)
 		if scope != "" {
@@ -74,7 +74,7 @@ func (s *sessions) scripted(client llm.Client, scope string, configure func(*bui
 }
 
 // withTools 把工具经独立 Dispatcher 包装后交给 Agent，满足持久接入契约。
-func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) func(*builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder {
+func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) func(*builder.AgentBuilder) *builder.AgentBuilder {
 	t.Helper()
 	reg := tools.NewRegistry()
 	for _, tool := range list {
@@ -82,7 +82,7 @@ func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) 
 	}
 	d, err := tools.NewDispatcher(reg, cfg)
 	require.NoError(t, err)
-	return func(b *builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder {
+	return func(b *builder.AgentBuilder) *builder.AgentBuilder {
 		return b.WithTools(d.Tools()...).WithMaxIterations(4)
 	}
 }

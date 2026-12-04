@@ -31,15 +31,12 @@ func (m *DynamicPromptMiddleware) OnBefore(ctx context.Context, request *Middlew
 	if m.promptModifier != nil {
 		// Get the current prompt from input
 		if prompt, ok := request.Input.(string); ok {
-			// Add context from state if available
 			contextInfo := ""
-			if request.State != nil {
-				if userName, ok := request.State.Get("user_name"); ok {
-					contextInfo = fmt.Sprintf("\n[Context: User=%v]", userName)
-				}
-				if history, ok := request.State.Get("conversation_history"); ok {
-					contextInfo += fmt.Sprintf("\n[Previous context: %v]", history)
-				}
+			if userName, ok := request.Metadata["user_name"]; ok {
+				contextInfo = fmt.Sprintf("\n[Context: User=%v]", userName)
+			}
+			if history, ok := request.Metadata["conversation_history"]; ok {
+				contextInfo += fmt.Sprintf("\n[Previous context: %v]", history)
 			}
 
 			// Modify the prompt
@@ -128,18 +125,8 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 
 // getUserID extracts user ID from request
 func (m *RateLimiterMiddleware) getUserID(request *MiddlewareRequest) string {
-	// Try to get from state
-	if request.State != nil {
-		if userID, ok := request.State.Get("user_id"); ok {
-			return fmt.Sprintf("%v", userID)
-		}
-	}
-
-	// Try to get from metadata
-	if request.Metadata != nil {
-		if userID, ok := request.Metadata["user_id"]; ok {
-			return fmt.Sprintf("%v", userID)
-		}
+	if userID, ok := request.Metadata["user_id"]; ok {
+		return fmt.Sprintf("%v", userID)
 	}
 
 	// Default to a generic ID

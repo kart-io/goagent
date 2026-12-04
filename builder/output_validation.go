@@ -16,12 +16,12 @@ type OutputValidator func(context.Context, *AgentOutput) error
 // before final delivery. Validation does not add model requests or roll back
 // effects already made by tools, sessions, state, or callbacks; its errors
 // cannot be cleared by the error handler.
-func (b *AgentBuilder[S]) WithOutputValidator(validators ...OutputValidator) *AgentBuilder[S] {
+func (b *AgentBuilder) WithOutputValidator(validators ...OutputValidator) *AgentBuilder {
 	b.config.OutputValidators = append(b.config.OutputValidators, validators...)
 	return b
 }
 
-func (a *ConfigurableAgent[S]) validateOutput(ctx context.Context, out *AgentOutput) (err error) {
+func (a *ConfigurableAgent) validateOutput(ctx context.Context, out *AgentOutput) (err error) {
 	defer recoverPanic("最终输出验收", &err)
 	if err = ctx.Err(); err != nil {
 		return err
@@ -40,7 +40,7 @@ func (a *ConfigurableAgent[S]) validateOutput(ctx context.Context, out *AgentOut
 	return nil
 }
 
-func (a *ConfigurableAgent[S]) outputValidationError(ctx context.Context, err error) error {
+func (a *ConfigurableAgent) outputValidationError(ctx context.Context, err error) error {
 	handled := a.handleError(ctx, err)
 	if errors.Is(handled, err) {
 		return handled

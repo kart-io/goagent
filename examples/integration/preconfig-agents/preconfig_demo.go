@@ -177,11 +177,6 @@ func demoWorkflowAgent(ctx context.Context, llmClient llm.Client) {
 
 	fmt.Printf("   Input: Execute deployment workflow for v2.3.0\n")
 	fmt.Printf("   Output: %s\n", output.Result)
-
-	// Check workflow status in state
-	state := agent.GetState()
-	status, _ := state.Get("workflow_status")
-	fmt.Printf("   Status: %v\n", status)
 }
 
 func demoMonitoringAgent(ctx context.Context, llmClient llm.Client) {
@@ -218,12 +213,6 @@ func demoMonitoringAgent(ctx context.Context, llmClient llm.Client) {
 	fmt.Printf("   Metrics: CPU=%.1f%%, Memory=%.1f%%, ErrorRate=%.2f%%\n",
 		metrics["cpu_usage"], metrics["memory_usage"], metrics["error_rate"].(float64)*100)
 	fmt.Printf("   Output: %s\n", output.Result)
-
-	// Display monitoring status
-	state := agent.GetState()
-	status, _ := state.Get("monitoring_status")
-	interval, _ := state.Get("check_interval")
-	fmt.Printf("   Status: %v, Interval: %v\n", status, interval)
 }
 
 func demoResearchAgent(ctx context.Context, llmClient llm.Client) {
@@ -253,12 +242,6 @@ func demoResearchAgent(ctx context.Context, llmClient llm.Client) {
 	fmt.Printf("   Input: %s\n", query)
 	fmt.Printf("   Sources: %d configured\n", len(sources))
 	fmt.Printf("   Output: %s\n", output.Result)
-
-	// Check research status
-	state := agent.GetState()
-	researchStatus, _ := state.Get("research_status")
-	sourcesCount, _ := state.Get("sources_count")
-	fmt.Printf("   Status: %v, Sources Count: %v\n", researchStatus, sourcesCount)
 }
 
 func demoExistingAgents(ctx context.Context, llmClient llm.Client) {
@@ -280,9 +263,8 @@ func demoExistingAgents(ctx context.Context, llmClient llm.Client) {
 	// ChatAgent
 	fmt.Println("\n   c) ChatAgent - Conversational chatbot")
 	chatAgent, _ := builder.ChatAgent(llmClient, "Alice")
-	state := chatAgent.GetState()
-	userName, _ := state.Get("user_name")
-	fmt.Printf("      User: %v\n", userName)
+	_ = chatAgent // Use the variable
+	fmt.Printf("      User: %s\n", "Alice")
 	fmt.Printf("      Streaming Enabled: true\n")
 
 	fmt.Println("\n   All agents demonstrate different optimization patterns!")

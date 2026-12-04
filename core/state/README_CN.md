@@ -2,84 +2,81 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-本包定义 Agent 状态接口 `State` 及两种实现。`AgentState` 是带读写锁的键值表，是 Builder 的默认状态类型（`core.State`、`core.AgentState`、`core.NewAgentState` 都是本包的别名），也是 `core/middleware` 请求携带的 `State`。`TypedState` 在此之上加入 `StateSchema`：字段类型、必填字段、默认值、自定义校验与严格模式，并提供带版本的 JSON 信封。状态只保存在进程内，本包不做任何持久化。
+本包定义 Agent 的运行时状态 `UnifiedState`。它把状态拆成三个平面，外加一个运行级污染集合：
+
+- **叙事平面**：不可变的 `GoalAnchor`（目标、非目标、硬约束、验收标准）与只能前进的 ledger 游标。
+- **机械平面**：`MechanicalState`，保存订单号、金额这类权威参数。每个值是一个 `StateCell`，带来源（产出工具、调用 ID、回执）、版本与有效期。模型无法通过自由文本改写它们，上下文压缩也不会动它们。
+- **工作区平面**：`PlanWorkspace`，由 `PlanStep` 组成的类型化计划 DAG，含状态流转与复核记录。
+
+Builder 为每个 Agent 持有一个 `UnifiedState`（`WithState`，默认 `NewUnifiedState(GoalAnchor{})`），每次执行都把其中的机械平面绑定到 context，工具与工具派发器通过 `MechanicalStateFrom` 读取。状态保存在进程内；跨进程持久化走 Builder 的 `WithSessionState`，它把状态的 JSON 记入会话日志。
 
 ## 用法
 
 ```go
 import (
-    "fmt"
+    "time"
 
-    "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/core/state"
 )
 
-s := state.NewAgentState()
-s.Set("user_id", "u1")
-s.Update(map[string]interface{}{"turn": 1, "tags": []string{"a"}})
+us := state.NewUnifiedState(state.GoalAnchor{
+    GoalID:    "refund-42",
+    Objective: "为订单 A-42 退款",
+})
 
-if name, ok := s.GetString("user_id"); ok {
-    fmt.Println(name)
+order := state.CellRef{Scope: "tenant-1", Key: "order_id"}
+err := us.Mechanical.SetCell(state.StateCell{
+    Scope: order.Scope, Key: order.Key, Value: "A-42",
+    Provenance: state.Provenance{ProducerTool: "lookup_order", CallID: "call-1", Version: 1},
+})
+if err != nil {
+    return err
 }
-snap := s.Snapshot() // map 的副本，可随意修改
-clone := s.Clone()   // 深拷贝
-fmt.Println(len(snap), clone.Size())
+
+// 执行副作用前，要求该单元存在、版本不低于 1 且未过期。
+cell, err := us.Mechanical.RequireFresh(order, 1, time.Now())
+if err != nil {
+    return err
+}
+_ = cell.Value
 ```
 
-带 schema 校验的状态：
+在工具内读取 Agent 绑定到 context 的机械平面：
 
 ```go
-schema := state.NewStateSchema("order", "v1").
-    AddField(&state.FieldSchema{Name: "id", Type: state.FieldTypeString, Required: true}).
-    AddField(&state.FieldSchema{Name: "qty", Type: state.FieldTypeInt, Default: 1}).
-    WithStrictMode()
-
-ts := state.NewTypedState(schema) // qty 初始为默认值
-if err := ts.Set("id", "o-1"); err != nil {
-    return err
+m, ok := state.MechanicalStateFrom(ctx)
+if !ok {
+    return nil, errors.New("未绑定机械状态")
 }
-if err := ts.Set("unknown", true); err != nil {
-    fmt.Println("rejected:", err) // 严格模式拒绝未定义字段
-}
-qty, err := ts.GetInt("qty") // int64
-if err != nil {
-    return err
-}
-fmt.Println(qty)
-
-data, err := json.Marshal(ts) // {"schema_name":"order","schema_version":"v1","data":{...}}
-if err != nil {
-    return err
-}
-restored := state.NewTypedState(schema)
-return json.Unmarshal(data, restored)
+cell, err := m.RequireFresh(order, 1, time.Now())
 ```
 
 ## 主要 API
 
 | 标识符 | 说明 |
 |---|---|
-| `State` | 接口：`Get`、`Set`、`Update`、`Snapshot`、`Clone`、`Delete`、`Clear`、`Keys`、`Size` |
-| `NewAgentState()` / `NewAgentStateWithData(m)` | 并发安全的 `State` 实现 |
-| `AgentState.GetString`、`GetInt`、`GetFloat64`、`GetBool`、`GetMap`、`GetSlice` | 类型化读取；键不存在或类型不符时返回 false |
-| `NewStateSchema(name, version)` | schema；`AddField`、`WithStrictMode`、`Validate(map)` |
-| `FieldSchema` / `FieldType` | 字段定义（`Type`、`Required`、`Default`、`ItemType`、`ObjectSchema`、`Validator`）与 `FieldType*` 常量 |
-| `NewTypedState(schema)` | 带 schema 校验的状态；`Set`、`SetBatch`、`FromMap`、`ToMap`、`GetString`/`GetInt`/`GetFloat`/`GetBool` |
-| `TypedState.IsDirty` / `MarkClean` | 未保存修改标记，供调用方自己的持久化使用 |
-| `NewSchemaRegistry()` / `GlobalSchemaRegistry()` | 按名称与版本登记 schema；`Register`、`Get`、`CreateState` |
-| `StateEnvelope` | `TypedState.MarshalJSON` 写出的 JSON 结构 |
+| `NewUnifiedState(anchor)` | 以给定目标锚点创建状态，机械平面与工作区为空 |
+| `UnifiedState.Mechanical` / `Workspace` | 机械平面与工作区平面 |
+| `UnifiedState.Anchor`、`Narrative`、`AdvanceLedger` | 读取叙事平面；向前移动 ledger 游标（`UnmarshalJSON` 整体替换状态，恢复较早的会话轮次时游标可能后退） |
+| `UnifiedState.AddTaint`、`TaintedBy` | 运行级不可信来源标签集合，只增不减 |
+| `UnifiedState.Clone`、`MarshalJSON`、`UnmarshalJSON` | 全部平面的深拷贝与 JSON 往返 |
+| `GoalAnchor.Validate` | 要求 `GoalID` 与 `Objective` 非空 |
+| `MechanicalState.SetCell`、`GetCell`、`RequireFresh`、`Snapshot`、`Clone` | 写入、读取、校验新鲜度与复制单元 |
+| `CellRef` / `StateCell` / `Provenance` | 单元坐标（`Scope`、`Key`）、带来源的值、产出它的调用 |
+| `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | 在 context 中绑定与读取机械平面 |
+| `NewPlanWorkspace()` | 计划 DAG；`SetSteps`、`ReadySteps`、`MarkStatus`、`Review`、`Steps` |
+| `PlanStep` / `StepStatus` / `ReviewRecord` | 计划步骤、`Step*` 状态常量、离开 `StepNeedsReview` 所需的复核记录 |
 
 ## 行为说明
 
-- `AgentState` 与 `TypedState` 由 `sync.RWMutex` 保护，可并发使用。
-- `AgentState.Clone` 深拷贝 map 与切片；其他复杂值经 JSON 往返复制回原类型，往返失败时保留原值。
-- `AgentState.UnmarshalJSON` 替换全部值，恢复为通用 JSON 类型（数字为 `float64`，对象为 map）。需要恢复原类型时，定义自己的 `State` 并实现这两个 JSON 方法。
-- `TypedState.Set` 校验已定义字段；未定义字段只在严格模式下被拒绝。`SetBatch` 与 `FromMap` 先校验整个 map（含必填字段）；`FromMap` 替换全部数据并清除 dirty 标记。
-- `TypedState.Delete` 拒绝删除必填字段。`TypedState.Clone` 复制 map，但不复制其中的值。
-- `TypedState.UnmarshalJSON` 在 schema 版本不一致时失败，把 `int`、`bytes`、`time` 字段恢复为声明的类型，并且只有全部字段解码和校验通过后才替换状态。
-- `SchemaRegistry.Register` 在同名同版本已登记时返回错误。
+- 各平面由 `sync.RWMutex` 保护，可并发使用；读取方法返回深拷贝。
+- `SetCell` 要求 `Scope`、`Key`、`ProducerTool`、`CallID` 非空，`CapturedAt` 为零时自动填充；拒绝覆盖 `Immutable` 单元，也拒绝低于已存版本的正版本号。
+- `RequireFresh` 在单元缺失、版本低于 `minVersion` 或已过 `ValidUntil` 时返回错误。
+- `UnifiedState.UnmarshalJSON` 先校验全部输入，出错时状态保持不变。机械平面与工作区原地恢复，此前取得的指针（包括通过 `WithMechanicalState` 绑定的）都能看到恢复后的单元。恢复出的值是通用 JSON 类型（数字为 `float64`，对象为 map）。
+- 宿主已在 context 中绑定机械状态时，Builder 拒绝执行，不会静默替换。嵌套 Agent（在另一个 Agent 的工具里运行）用自己的状态遮蔽外层 Agent 的状态，返回外层后外层状态照常可见。
+- `PlanWorkspace.SetSteps` 拒绝环、不存在的依赖与重复 ID。处于 `StepNeedsReview` 的步骤只能经 `Review` 离开，复核需要复核人、结论与至少一条证据引用。
 
 ## 另见
 
-- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)：`NewAgentBuilder[S core.State]`、`WithState`、自定义状态类型
+- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)：`WithState`、`GetState`、`WithSessionState`
 - [middleware](../middleware/README_CN.md)：`MiddlewareRequest.State`

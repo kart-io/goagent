@@ -16,7 +16,7 @@ import (
 
 // WithAgentID names a logical role independently of its durable namespace.
 // Concurrent calls have separate call keys; role labels must not contain secrets.
-func (b *AgentBuilder[S]) WithAgentID(id string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithAgentID(id string) *AgentBuilder {
 	b.config.AgentID = id
 	return b
 }
@@ -24,12 +24,12 @@ func (b *AgentBuilder[S]) WithAgentID(id string) *AgentBuilder[S] {
 // WithUsageHook binds a read-only token hook for this Agent and descendants.
 // A child's nonnil hook replaces the inherited hook; nil retains inheritance.
 // All evidence and totals come from the same accounting path as Observer.
-func (b *AgentBuilder[S]) WithUsageHook(hook budget.UsageHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithUsageHook(hook budget.UsageHook) *AgentBuilder {
 	b.config.UsageHook = hook
 	return b
 }
 
-func (a *ConfigurableAgent[S]) prepareAgentUsage(ctx context.Context) (context.Context, error) {
+func (a *ConfigurableAgent) prepareAgentUsage(ctx context.Context) (context.Context, error) {
 	c, metered := budget.FromContext(ctx)
 	if a.config.AgentID == "" && !metered && !observe.Enabled(ctx) && !budget.HasUsageHook(ctx) {
 		return ctx, nil
@@ -167,7 +167,7 @@ func publishModelUsage(ctx context.Context, operation, key string, attempt int, 
 
 // WithReasoning overrides the client's reasoning settings for this Agent's
 // requests. It does not change children using their own Builder/client settings.
-func (b *AgentBuilder[S]) WithReasoning(config usage.ReasoningConfig) *AgentBuilder[S] {
+func (b *AgentBuilder) WithReasoning(config usage.ReasoningConfig) *AgentBuilder {
 	copy := config
 	b.config.Reasoning = &copy
 	return b

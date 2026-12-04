@@ -49,9 +49,6 @@ func TestDirectToolSavesFinalRequestAndConversation(t *testing.T) {
 			history := sessionMessages(t, log, "direct")
 			require.Equal(t, "订单状态", history[0].Content)
 			require.Equal(t, "已发货", history[len(history)-1].Content)
-			last, ok := agent.GetState().Get("last_response")
-			require.True(t, ok)
-			require.Equal(t, "已发货", last)
 		})
 	}
 }

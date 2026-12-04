@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
@@ -55,7 +54,7 @@ func TestMultiAgentUsageRootIsNotSumOfNestedOutputs(t *testing.T) {
 					nativeCall("a", "child_0", "{}"), nativeCall("b", "child_1", "{}"),
 				}}}, answerTurn("summary", 6),
 			)
-			build := func() *ConfigurableAgent[*core.AgentState] {
+			build := func() *ConfigurableAgent {
 				agent, err := NewSimpleBuilder(parent).WithAgentID("parent").WithDurableScope("parent").WithParallelToolCalls(2).
 					WithTools(dispatcherFor(t, childTools...).Tools()...).WithMaxIterations(2).Build()
 				require.NoError(t, err)

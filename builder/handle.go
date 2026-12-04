@@ -240,7 +240,7 @@ type Handle struct {
 // fails, the input method returns an error. Calling Start again with the same
 // execution key restores unclaimed input and continues Followup rounds by the
 // recorded batches; the host need not rebuild it and should not resubmit.
-func (a *ConfigurableAgent[S]) Start(ctx context.Context, input string) *Handle {
+func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
 	ctx, cancel := context.WithCancelCause(ctx)
 	h := &Handle{inbox: &inbox{writeTimeout: a.config.persistTimeout()}, cancel: cancel, done: make(chan struct{})}
 	fail := func(err error) *Handle {
@@ -267,7 +267,7 @@ func (a *ConfigurableAgent[S]) Start(ctx context.Context, input string) *Handle 
 // waits for its producer to close even on cancellation. Handle owns this turn:
 // reporting completion while its tools/cleanup still use the inbox or execution
 // scope would make Wait and a terminal PendingInputs snapshot premature.
-func (a *ConfigurableAgent[S]) invokeHandleTurn(ctx context.Context, input string) (*AgentOutput, error) {
+func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string) (*AgentOutput, error) {
 	var result streamResult
 	events, err := a.executeStream(ctx, input, &result)
 	if err != nil {

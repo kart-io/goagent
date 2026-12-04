@@ -694,7 +694,9 @@ func (u *UnifiedState) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON restores all planes and the taint set from JSON.
+// UnmarshalJSON restores all planes and the taint set from JSON. Existing
+// Mechanical and Workspace planes are restored in place, so a context bound with
+// WithMechanicalState keeps seeing the restored cells.
 func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 	var wire unifiedStateWire
 	if err := json.Unmarshal(data, &wire); err != nil {
@@ -711,8 +713,20 @@ func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.narrative = wire.Narrative
-	u.Mechanical = &MechanicalState{cells: cells}
-	u.Workspace = ws
+	if u.Mechanical == nil {
+		u.Mechanical = &MechanicalState{cells: cells}
+	} else {
+		u.Mechanical.mu.Lock()
+		u.Mechanical.cells = cells
+		u.Mechanical.mu.Unlock()
+	}
+	if u.Workspace == nil {
+		u.Workspace = ws
+	} else {
+		u.Workspace.mu.Lock()
+		u.Workspace.steps = ws.steps
+		u.Workspace.mu.Unlock()
+	}
 	taint := slices.Clone(wire.TaintedBy)
 	slices.Sort(taint)
 	u.taintedBy = slices.Compact(taint)

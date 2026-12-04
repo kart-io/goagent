@@ -25,7 +25,7 @@ Makefile 默认逐包执行，每包超时 10 分钟；包内的 goroutine、性
 | 位置 | 内容 |
 |------|------|
 | `llm.NewMockStreamClient()` | 实现 `llm.Client` 的离线客户端，适合不带工具的 Agent |
-| `testing/mocks` | `MockLLMClient`（`SetResponses`、`SetError`、`GetRequestHistory`）、`MockStreamingLLMClient`、`MockState`、`MockStore`、`MockTool` 等 |
+| `testing/mocks` | `MockLLMClient`（`SetResponses`、`SetError`、`GetRequestHistory`）、`MockStreamingLLMClient`、`MockStore`、`MockTool` 等 |
 | `testing/replay` | 把会话日志中的持久运行转为回归测试，按边界选择回放或实跑 |
 | `testing/panictest` | 在子进程中运行可能让进程退出的测试 |
 | `core/durable/storetest`、`core/session/sessiontest` | `durable.Store` / `session.Store` 实现的一致性测试，自定义存储后端须通过 |
@@ -73,7 +73,7 @@ func answerTurn(text string) []*llm.StreamChunk {
 	return []*llm.StreamChunk{{Delta: text, Content: text}, {Done: true, FinishReason: "stop", Content: text}}
 }
 
-func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.SimpleAgent {
+func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.ConfigurableAgent {
 	t.Helper()
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tools.NewFunctionTool("lookup", "查询",

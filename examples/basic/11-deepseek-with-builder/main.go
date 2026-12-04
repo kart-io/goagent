@@ -18,7 +18,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core"
-	agentstate "github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -96,9 +95,8 @@ func runBasicAgentBuilder(apiKey string) error {
 
 	// 步骤 2: 使用 AgentBuilder 创建 Agent
 	fmt.Println("🔨 使用 AgentBuilder 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。").
-		WithState(agentstate.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -146,10 +144,9 @@ func runAgentBuilderWithTools(apiKey string) error {
 
 	// 使用 AgentBuilder 创建带工具的 Agent
 	fmt.Println("🔨 构建带工具的 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).
+	agent, err := builder.NewSimpleBuilder(llmClient).
 		WithSystemPrompt("你是一个智能助手，可以使用工具来帮助用户完成任务。").
 		WithTools(calculatorTool, weatherTool, timeTool).
-		WithState(agentstate.NewAgentState()).
 		WithMaxIterations(10).
 		WithTimeout(30 * time.Second).
 		WithVerbose(true).
@@ -199,9 +196,8 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 
 	// 使用 AgentBuilder 创建带中间件和回调的 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是一个专业的 AI 助手。").
-		WithState(agentstate.NewAgentState()).
 		WithCallbacks(costTracker).
 		WithVerbose(true). // 自动添加日志和计时中间件
 		Build()
@@ -258,9 +254,8 @@ func runAgentBuilderWithConfig(apiKey string) error {
 
 	// 使用 AgentBuilder 创建 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).
+	agent, err := builder.NewSimpleBuilder(llmClient).
 		WithSystemPrompt("你是一个专业的技术文档写作助手，专注于准确性和清晰度。").
-		WithState(agentstate.NewAgentState()).
 		WithMaxIterations(customConfig.MaxIterations).
 		WithTimeout(customConfig.Timeout).
 		WithMaxTokens(customConfig.MaxTokens).
@@ -306,9 +301,8 @@ func runChatbotAgent(apiKey string) error {
 
 	// 使用聊天机器人预设配置
 	fmt.Println("🤖 创建聊天机器人 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是一个友好、幽默的聊天机器人，喜欢用轻松的语气与用户交流。").
-		WithState(agentstate.NewAgentState()).
 		ConfigureForChatbot(). // 使用聊天机器人预设配置
 		Build()
 	if err != nil {
@@ -494,7 +488,7 @@ func runMockExample() {
 	fmt.Println()
 	fmt.Println("1️⃣  基础用法:")
 	fmt.Println("   - 创建 DeepSeek LLM 客户端")
-	fmt.Println("   - 使用 NewAgentBuilder 构建 Agent")
+	fmt.Println("   - 使用 NewSimpleBuilder 构建 Agent")
 	fmt.Println("   - 设置系统提示词")
 	fmt.Println("   - 运行 Agent 并获取结果")
 	fmt.Println()
@@ -532,10 +526,9 @@ llmClient, err := providers.NewDeepSeekWithOptions(
 )
 
 // 使用 AgentBuilder 构建 Agent（agentstate = "github.com/kart-io/goagent/core/state"）
-agent, err := builder.NewAgentBuilder[core.State](llmClient).
+agent, err := builder.NewSimpleBuilder(llmClient).
     WithSystemPrompt("你是一个友好的 AI 助手").
     WithTools(calculatorTool, weatherTool).
-    WithState(agentstate.NewAgentState()).
     WithMaxIterations(10).
     WithTimeout(30 * time.Second).
     WithVerbose(true).

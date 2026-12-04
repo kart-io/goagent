@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
-	agentstate "github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -120,12 +118,11 @@ func example3Chatbot(apiKey string) {
 // ========== 辅助函数：简化 API ==========
 
 // quickAgent 快速创建 Agent（最简化）
-func quickAgent(apiKey, prompt string) *builder.ConfigurableAgent[core.State] {
+func quickAgent(apiKey, prompt string) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewAgentBuilder[core.State](llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt(prompt).
-		WithState(agentstate.NewAgentState()).
 		Build()
 	if err != nil {
 		panic(fmt.Sprintf("创建 Agent 失败: %v", err))
@@ -135,13 +132,12 @@ func quickAgent(apiKey, prompt string) *builder.ConfigurableAgent[core.State] {
 }
 
 // quickAgentWithTools 快速创建带工具的 Agent
-func quickAgentWithTools(apiKey, prompt string, tools ...interfaces.Tool) *builder.ConfigurableAgent[core.State] {
+func quickAgentWithTools(apiKey, prompt string, tools ...interfaces.Tool) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewAgentBuilder[core.State](llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt(prompt).
 		WithTools(tools...).
-		WithState(agentstate.NewAgentState()).
 		WithVerbose(true).
 		Build()
 	if err != nil {
@@ -152,12 +148,11 @@ func quickAgentWithTools(apiKey, prompt string, tools ...interfaces.Tool) *build
 }
 
 // chatbot 创建聊天机器人
-func chatbot(apiKey string) *builder.ConfigurableAgent[core.State] {
+func chatbot(apiKey string) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewAgentBuilder[core.State](llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是友好的聊天机器人").
-		WithState(agentstate.NewAgentState()).
 		ConfigureForChatbot().
 		Build()
 	if err != nil {
@@ -168,7 +163,7 @@ func chatbot(apiKey string) *builder.ConfigurableAgent[core.State] {
 }
 
 // run 运行 Agent（简化）
-func run(agent *builder.ConfigurableAgent[core.State], input string) interface{} {
+func run(agent *builder.ConfigurableAgent, input string) interface{} {
 	ctx := context.Background()
 	output, err := agent.AsRunnable().Invoke(ctx, input)
 	if err != nil {
@@ -178,7 +173,7 @@ func run(agent *builder.ConfigurableAgent[core.State], input string) interface{}
 }
 
 // runWithTools 运行带工具的 Agent（简化）
-func runWithTools(agent *builder.ConfigurableAgent[core.State], input string) interface{} {
+func runWithTools(agent *builder.ConfigurableAgent, input string) interface{} {
 	ctx := context.Background()
 	output, err := agent.AsRunnable().Invoke(ctx, input)
 	if err != nil {

@@ -102,7 +102,7 @@ func TestNestedPlainAgentAllowsParentDurableResume(t *testing.T) {
 	require.NoError(t, err)
 	stopped := false
 	model := newScriptModel(callTool("c1", "delegate"), answer("父答案"))
-	build := func() *SimpleAgent {
+	build := func() *ConfigurableAgent {
 		t.Helper()
 		a, err := NewSimpleBuilder(model).WithTools(dispatched...).WithSessionID("parent").WithSessionLog(store).WithDurableScope("parent").
 			WithRequestHook(testSpec("request", ""), func(_ context.Context, req *ModelRequest) error {

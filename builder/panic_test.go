@@ -90,7 +90,7 @@ func dispatcherTools(cfg tools.DispatchConfig, tool interfaces.Tool) ([]interfac
 func runPanicCase(name string) error {
 	ctx := observe.WithObserver(context.Background(), printObserver{})
 	lookup := NewMockTool("lookup", "x")
-	var b *SimpleAgentBuilder
+	var b *AgentBuilder
 	switch name {
 	case "pre_step":
 		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithPreStep(testSpec("pre", ""), func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") })
@@ -242,19 +242,19 @@ func (c *countingErrorCallback) OnError(_ context.Context, err error) error {
 func TestExecutePanicReachesErrorHandlerAndOnError(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantValue string
-		build           func() *SimpleAgentBuilder
+		build           func() *AgentBuilder
 		stream          bool
 	}{
-		{name: "sync_middleware", wantValue: "middleware boom", build: func() *SimpleAgentBuilder {
+		{name: "sync_middleware", wantValue: "middleware boom", build: func() *AgentBuilder {
 			return NewSimpleBuilder(NewMockLLMClient("ok")).WithMiddleware(panicMiddleware{})
 		}},
-		{name: "sync_model", wantValue: "complete boom", build: func() *SimpleAgentBuilder {
+		{name: "sync_model", wantValue: "complete boom", build: func() *AgentBuilder {
 			return NewSimpleBuilder(panicCompleteModel{NewMockLLMClient()})
 		}},
-		{name: "stream_tool", wantValue: "boom boom", stream: true, build: func() *SimpleAgentBuilder {
+		{name: "stream_tool", wantValue: "boom boom", stream: true, build: func() *AgentBuilder {
 			return NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3)
 		}},
-		{name: "stream_middleware", wantValue: "middleware boom", stream: true, build: func() *SimpleAgentBuilder {
+		{name: "stream_middleware", wantValue: "middleware boom", stream: true, build: func() *AgentBuilder {
 			return NewSimpleBuilder(answerModel()).WithTools(NewMockTool("lookup", "x")).WithMiddleware(panicMiddleware{})
 		}},
 	} {
@@ -331,7 +331,7 @@ func (durablePanicTool) Descriptor() interfaces.ToolMetadata { panic("durable ch
 // 同步入口中宿主代码的 panic 发生在调用方 goroutine，回归时调用方能接住，因此直接在本进程测试。
 // frame 断言调用栈指向 panic 发生的函数，而不只是测试函数本身。
 func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
-	type agentT = ConfigurableAgent[*core.AgentState]
+	type agentT = ConfigurableAgent
 	execute := func(ctx context.Context, agent *agentT, _ *panicCallback) error {
 		_, err := agent.AsRunnable().Invoke(ctx, "hi")
 		return err
@@ -339,35 +339,35 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 	for _, tc := range []struct {
 		// where 在 Build 之后才生效，Build 内部的 Initialize 不受影响。
 		name, where, wantValue, frame string
-		build                         func(cb *panicCallback) *SimpleAgentBuilder
+		build                         func(cb *panicCallback) *AgentBuilder
 		run                           func(ctx context.Context, agent *agentT, cb *panicCallback) error
 		// wantCalls 断言回调 panic 后不再调用回调：发生 panic 的回调只调用一次，其他回调不被调用。
 		wantCalls map[string]int
 	}{
 		{
 			name: "execute_error_handler", wantValue: "error_handler boom", frame: "builder.panicErrorHandler",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(failingCompleteModel{NewMockLLMClient()}).WithErrorHandler(panicErrorHandler).WithCallbacks(cb)
 			},
 			run: execute, wantCalls: map[string]int{},
 		},
 		{
 			name: "execute_on_error", where: "OnError", wantValue: "OnError boom", frame: "(*panicCallback).OnError",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(failingCompleteModel{NewMockLLMClient()}).WithCallbacks(cb, cb)
 			},
 			run: execute, wantCalls: map[string]int{"OnError": 1},
 		},
 		{
 			name: "execute_on_end", where: "OnEnd", wantValue: "OnEnd boom", frame: "(*panicCallback).OnEnd",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
 			},
 			run: execute, wantCalls: map[string]int{"OnEnd": 1},
 		},
 		{
 			name: "build_on_start", where: "OnStart", wantValue: "OnStart boom", frame: "(*panicCallback).OnStart",
-			build: func(cb *panicCallback) *SimpleAgentBuilder { return NewSimpleBuilder(NewMockLLMClient("ok")) },
+			build: func(cb *panicCallback) *AgentBuilder { return NewSimpleBuilder(NewMockLLMClient("ok")) },
 			run: func(_ context.Context, _ *agentT, cb *panicCallback) error {
 				_, err := NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb).Build()
 				return err
@@ -376,7 +376,7 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 		},
 		{
 			name: "initialize_on_start", where: "OnStart", wantValue: "OnStart boom", frame: "(*panicCallback).OnStart",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
 			},
 			run:       func(ctx context.Context, agent *agentT, _ *panicCallback) error { return agent.Initialize(ctx) },
@@ -384,7 +384,7 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 		},
 		{
 			name: "shutdown_on_shutdown", where: "OnShutdown", wantValue: "OnShutdown boom", frame: "(*panicCallback).OnShutdown",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
 			},
 			run:       func(ctx context.Context, agent *agentT, _ *panicCallback) error { return agent.Shutdown(ctx) },
@@ -392,7 +392,7 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 		},
 		{
 			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.Descriptor",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
+			build: func(cb *panicCallback) *AgentBuilder {
 				return NewSimpleBuilder(answerModel()).WithTools(durablePanicTool{NewMockTool("boom", "x")}).
 					WithDurableScope("panic").WithCallbacks(cb)
 			},

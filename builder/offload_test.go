@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -105,7 +104,7 @@ func durableOffloadContext(t *testing.T, key string) (context.Context, contextpo
 // 持久运行在换出引用之后中断：恢复时 PreStep 的结果被回放、Reduce 不再执行，新实例仍能按回放的对话读取证据。
 func TestOffloadReadsAfterResume(t *testing.T) {
 	ctx, results := durableOffloadContext(t, "resume")
-	build := func(model llm.ToolStreamClient, hooks ...RequestHook) *ConfigurableAgent[*core.AgentState] {
+	build := func(model llm.ToolStreamClient, hooks ...RequestHook) *ConfigurableAgent {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
 		b := NewSimpleBuilder(model).WithDurableScope("offload").WithSystemPrompt("system").
 			WithTools(dispatched(t, NewMockTool("lookup", "long evidence"), offload)...).WithMaxIterations(4).WithOffload(offload)
@@ -169,7 +168,7 @@ func TestOffloadSavesEvidenceBeforeRequest(t *testing.T) {
 	require.NoError(t, err)
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "save-order"), file)
 	m := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("answer"))
-	build := func() *ConfigurableAgent[*core.AgentState] {
+	build := func() *ConfigurableAgent {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
 		a, err := NewSimpleBuilder(m).WithDurableScope("offload").WithTools(dispatched(t, NewMockTool("lookup", "long evidence"), offload)...).
 			WithMaxIterations(3).WithOffload(offload).Build()
@@ -286,22 +285,22 @@ func TestOffloadConfiguration(t *testing.T) {
 // 带身份的 PreStep：身份进入记录的意图，改变后恢复失败；不带身份的钩子沿用原有意图，改了实现也照常回放。
 func TestIdentifiedPreStepIntent(t *testing.T) {
 	ctx, _ := durableOffloadContext(t, "identity")
-	run := func(build func(*SimpleAgentBuilder) *SimpleAgentBuilder) error {
+	run := func(build func(*AgentBuilder) *AgentBuilder) error {
 		agent, err := build(NewSimpleBuilder(nativeModel(finalAnswer("answer"))).WithDurableScope("pre").WithTools(dispatched(t, NewMockTool("lookup", "x"))...)).Build()
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "question")
 		return err
 	}
 	noop := func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil }
-	require.NoError(t, run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+	require.NoError(t, run(func(b *AgentBuilder) *AgentBuilder {
 		return b.WithPreStep(testSpec("glossary", "v1"), noop).WithPreStep(testSpec("noop", ""), noop)
 	}))
-	require.NoError(t, run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+	require.NoError(t, run(func(b *AgentBuilder) *AgentBuilder {
 		return b.WithPreStep(testSpec("glossary", "v1"), noop).WithPreStep(testSpec("noop", ""), func(context.Context, *Step) (PreStepResult, error) {
 			return PreStepResult{}, errors.New("回放时不应执行")
 		})
 	}), "身份不变时回放记录")
-	err := run(func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+	err := run(func(b *AgentBuilder) *AgentBuilder {
 		return b.WithPreStep(testSpec("glossary", "v2"), noop).WithPreStep(testSpec("noop", ""), noop)
 	})
 	require.ErrorContains(t, err, "intent")

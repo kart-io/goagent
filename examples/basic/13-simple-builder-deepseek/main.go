@@ -3,7 +3,7 @@
 // 本示例展示：
 // - 使用 NewSimpleBuilder 简化 API（无需泛型参数）
 // - 使用 QuickAgent 等快速构建函数
-// - SimpleAgent 和 SimpleAgentBuilder 类型别名
+// - ConfigurableAgent 和 AgentBuilder 类型别名
 // - 工具集成和中间件配置
 package main
 
@@ -16,7 +16,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -96,7 +95,6 @@ func runSimpleBuilderBasic(apiKey string) error {
 	fmt.Println("使用 NewSimpleBuilder 构建 Agent...")
 	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。").
-		WithState(core.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -193,7 +191,6 @@ func runSimpleBuilderWithTools(apiKey string) error {
 	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		WithSystemPrompt("你是一个智能助手，可以使用工具来帮助用户完成任务。").
 		WithTools(calculatorTool, timeTool).
-		WithState(core.NewAgentState()).
 		WithMaxIterations(10).
 		WithTimeout(30 * time.Second).
 		Build()
@@ -424,7 +421,6 @@ func runMockExample() {
    // 无需泛型参数，使用更简洁
    agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
        WithSystemPrompt("你是一个友好的 AI 助手").
-       WithState(core.NewAgentState()).
        Build()
 `)
 	fmt.Println("2. QuickAgent - 一行创建:")
@@ -451,17 +447,17 @@ func runMockExample() {
 `)
 	fmt.Println("4. 类型别名说明:")
 	fmt.Print(`
-   // SimpleAgentBuilder 等价于 AgentBuilder[*core.AgentState]
-   // SimpleAgent 等价于 ConfigurableAgent[*core.AgentState]
+   // AgentBuilder 等价于 AgentBuilder
+   // ConfigurableAgent 等价于 ConfigurableAgent
 
    // 这意味着你可以：
-   var builder *builder.SimpleAgentBuilder = builder.NewSimpleBuilder(client).WithMaxIterations(10).WithTimeout(5 * time.Minute)
-   var agent *builder.SimpleAgent = agent
+   var builder *builder.AgentBuilder = builder.NewSimpleBuilder(client).WithMaxIterations(10).WithTimeout(5 * time.Minute)
+   var agent *builder.ConfigurableAgent = agent
 `)
 	fmt.Println("5. 对比旧 API:")
 	fmt.Print(`
    // 旧 API（需要泛型参数）
-   agent, err := builder.NewAgentBuilder[*core.AgentState](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+   agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
        WithSystemPrompt("...").
        Build()
 
@@ -503,7 +499,6 @@ func runJSONFormatExample(apiKey string) error {
   "result": "结果",
   "confidence": 0.0-1.0之间的数字
 }`).
-		WithState(core.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)

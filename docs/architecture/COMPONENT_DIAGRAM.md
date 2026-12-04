@@ -61,7 +61,7 @@ classDiagram
     Scope ..> AgentBuilder : ConfigureBuilder(b, scope, agentID)
 ```
 
-`SimpleAgentBuilder` 与 `SimpleAgent` 是 `S=*core.AgentState` 的别名，`NewSimpleBuilder` 创建前者。
+`NewSimpleBuilder` 创建非泛型 `AgentBuilder`，`Build` 得到 `ConfigurableAgent`，状态类型固定为 `*state.UnifiedState`。
 
 ## Runnable 组合
 

@@ -77,12 +77,12 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 }
 
 func TestBuilderRejectsNegativeLimits(t *testing.T) {
-	for name, set := range map[string]func(*SimpleAgentBuilder){
-		"MaxIterations":   func(b *SimpleAgentBuilder) { b.WithMaxIterations(-1) },
-		"Timeout":         func(b *SimpleAgentBuilder) { b.WithTimeout(-time.Second) },
-		"PersistTimeout":  func(b *SimpleAgentBuilder) { b.WithPersistTimeout(-time.Second) },
-		"ModelResends":    func(b *SimpleAgentBuilder) { b.WithInterruptedModelResends(-1) },
-		"RequestRecovery": func(b *SimpleAgentBuilder) { b.WithMaxRequestRecoveries(-1) },
+	for name, set := range map[string]func(*AgentBuilder){
+		"MaxIterations":   func(b *AgentBuilder) { b.WithMaxIterations(-1) },
+		"Timeout":         func(b *AgentBuilder) { b.WithTimeout(-time.Second) },
+		"PersistTimeout":  func(b *AgentBuilder) { b.WithPersistTimeout(-time.Second) },
+		"ModelResends":    func(b *AgentBuilder) { b.WithInterruptedModelResends(-1) },
+		"RequestRecovery": func(b *AgentBuilder) { b.WithMaxRequestRecoveries(-1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := NewSimpleBuilder(NewMockLLMClient())
@@ -144,8 +144,8 @@ func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {
 }
 
 func TestInterruptedResendTwiceMeansThreeSends(t *testing.T) {
-	for name, enable := range map[string]func(*SimpleAgentBuilder){
-		"重发 2 次": func(b *SimpleAgentBuilder) { b.WithInterruptedModelResends(2) },
+	for name, enable := range map[string]func(*AgentBuilder){
+		"重发 2 次": func(b *AgentBuilder) { b.WithInterruptedModelResends(2) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newResendFixture(t, 5)

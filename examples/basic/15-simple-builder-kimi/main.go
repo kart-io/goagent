@@ -3,7 +3,7 @@
 // 本示例展示：
 // - 使用 NewSimpleBuilder 简化 API（无需泛型参数）
 // - 使用 QuickAgent 等快速构建函数
-// - SimpleAgent 和 SimpleAgentBuilder 类型别名
+// - ConfigurableAgent 和 AgentBuilder 类型别名
 // - 工具集成和中间件配置
 // - Kimi (Moonshot AI) 的超长上下文能力
 package main
@@ -17,7 +17,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -108,7 +107,6 @@ func runSimpleBuilderBasic(apiKey string) error {
 	fmt.Println("使用 NewSimpleBuilder 构建 Agent...")
 	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是 Kimi，由月之暗面科技开发的智能助手。你擅长用简洁明了的语言回答问题。").
-		WithState(core.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -205,7 +203,6 @@ func runSimpleBuilderWithTools(apiKey string) error {
 	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		WithSystemPrompt("你是一个智能助手，可以使用工具来帮助用户完成任务。").
 		WithTools(calculatorTool, timeTool).
-		WithState(core.NewAgentState()).
 		WithMaxIterations(10).
 		WithTimeout(30 * time.Second).
 		Build()
@@ -344,7 +341,6 @@ func runJSONFormatExample(apiKey string) error {
   "result": "结果",
   "confidence": 0.0-1.0之间的数字
 }`).
-		WithState(core.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -406,7 +402,6 @@ func runLongContextExample(apiKey string) error {
 	fmt.Println("构建支持超长上下文的 Agent...")
 	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt("你是 Kimi，一个擅长处理长文本的智能助手。你可以分析和总结大量文本内容。").
-		WithState(core.NewAgentState()).
 		Build()
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -593,7 +588,6 @@ func runMockExample() {
    )
    agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
        WithSystemPrompt("你是 Kimi，一个友好的 AI 助手").
-       WithState(core.NewAgentState()).
        Build()
 `)
 	fmt.Println("2. QuickAgent - 一行创建:")

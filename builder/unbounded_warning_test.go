@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -48,7 +47,7 @@ func TestUnboundedTurnWarning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			var b *AgentBuilder[*core.AgentState]
+			var b *AgentBuilder
 			if tc.tools {
 				b = NewSimpleBuilder(newScriptModel(answer("完成"), answer("完成"))).WithTools(plainTool())
 			} else {

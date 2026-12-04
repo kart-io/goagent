@@ -8,41 +8,37 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
 )
 
-// counterState 是宿主自定义的状态：编码格式由它自己决定，恢复后 count 仍是 int。
-type counterState struct{ *core.AgentState }
+var countRef = state.CellRef{Scope: "test", Key: "count"}
 
-func newCounterState() *counterState { return &counterState{core.NewAgentState()} }
-
-func (s *counterState) MarshalJSON() ([]byte, error) {
-	n, _ := s.GetInt("count")
-	return json.Marshal(struct {
-		Count int `json:"count"`
-	}{n})
+func setCount(t *testing.T, m *state.MechanicalState, n int) {
+	t.Helper()
+	require.NoError(t, m.SetCell(state.StateCell{Scope: countRef.Scope, Key: countRef.Key, Value: n,
+		Provenance: state.Provenance{ProducerTool: "test", CallID: "set"}}))
 }
 
-func (s *counterState) UnmarshalJSON(data []byte) error {
-	var v struct {
-		Count int `json:"count"`
+// readCount 统一读出 count：内存中是 int，从会话日志恢复后是 JSON 数字。
+func readCount(t *testing.T, m *state.MechanicalState) int {
+	t.Helper()
+	cell, ok := m.GetCell(countRef)
+	if !ok {
+		return 0
 	}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	s.AgentState = core.NewAgentState()
-	s.Set("count", v.Count)
-	return nil
+	raw, err := json.Marshal(cell.Value)
+	require.NoError(t, err)
+	var n int
+	require.NoError(t, json.Unmarshal(raw, &n))
+	return n
 }
-
-// plainState 实现 core.State 但没有 JSON 编解码。
-type plainState struct{ core.State }
 
 func replies(answers ...string) *mocks.ScriptedClient {
 	rules := make([]mocks.ScriptedRule, len(answers))
@@ -52,50 +48,50 @@ func replies(answers ...string) *mocks.ScriptedClient {
 	return mocks.NewScriptedClient(rules...)
 }
 
-func newCounterAgent(t *testing.T, store session.Store, answers ...string) *ConfigurableAgent[*counterState] {
+func newCounterAgent(t *testing.T, store session.Store, answers ...string) *ConfigurableAgent {
 	t.Helper()
-	agent, err := NewAgentBuilder[*counterState](replies(answers...)).WithState(newCounterState()).
+	agent, err := NewSimpleBuilder(replies(answers...)).
 		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
 	require.NoError(t, err)
 	return agent
 }
 
-func runTurn(t *testing.T, agent *ConfigurableAgent[*counterState], session string) {
+func runTurn(t *testing.T, agent *ConfigurableAgent, session string) {
 	t.Helper()
 	_, err := agent.AsRunnable().Invoke(tools.WithSessionID(context.Background(), session), "hi")
 	require.NoError(t, err)
 }
 
-func count(agent *ConfigurableAgent[*counterState]) int {
-	n, _ := agent.GetState().GetInt("count")
-	return n
+func count(t *testing.T, agent *ConfigurableAgent) int {
+	t.Helper()
+	return readCount(t, agent.GetState().Mechanical)
 }
 
-// 新进程中的 Agent 从会话日志恢复自定义状态，值保持宿主定义的类型。
+// 新进程中的 Agent 从会话日志恢复统一状态。
 func TestSessionStateRestoresAcrossProcesses(t *testing.T) {
 	store := session.NewMemoryStore()
 	first := newCounterAgent(t, store, "一")
-	first.GetState().Set("count", 3)
+	setCount(t, first.GetState().Mechanical, 3)
 	runTurn(t, first, "a")
 
 	second := newCounterAgent(t, store, "二")
 	runTurn(t, second, "a")
-	require.Equal(t, 3, count(second))
+	require.Equal(t, 3, count(t, second))
 }
 
 // 同一 Agent 服务多个会话时状态按会话隔离，没有记录的会话从构建时的状态开始。
 func TestSessionStateFollowsSession(t *testing.T) {
 	store := session.NewMemoryStore()
 	agent := newCounterAgent(t, store, "1", "2", "3")
-	agent.GetState().Set("count", 5)
+	setCount(t, agent.GetState().Mechanical, 5)
 	runTurn(t, agent, "a")
 
 	runTurn(t, agent, "b")
-	require.Equal(t, 0, count(agent), "会话 b 不应继承会话 a 的状态")
-	agent.GetState().Set("count", 7)
+	require.Equal(t, 0, count(t, agent), "会话 b 不应继承会话 a 的状态")
+	setCount(t, agent.GetState().Mechanical, 7)
 
 	runTurn(t, agent, "a")
-	require.Equal(t, 5, count(agent))
+	require.Equal(t, 5, count(t, agent))
 }
 
 // 退回会话后状态随之退回到被保留的最后一轮。
@@ -103,78 +99,82 @@ func TestSessionStateFollowsRewind(t *testing.T) {
 	ctx := context.Background()
 	store := session.NewMemoryStore()
 	agent := newCounterAgent(t, store, "1", "2", "3")
-	agent.GetState().Set("count", 1)
+	setCount(t, agent.GetState().Mechanical, 1)
 	runTurn(t, agent, "a")
 	kept := session.LastSeq(sessionEvents(t, store, "a"))
-	agent.GetState().Set("count", 2)
+	setCount(t, agent.GetState().Mechanical, 2)
 	runTurn(t, agent, "a")
 
 	_, err := session.Rewind(ctx, store, "a", kept, session.LastSeq(sessionEvents(t, store, "a")))
 	require.NoError(t, err)
 	runTurn(t, agent, "a")
-	require.Equal(t, 1, count(agent))
+	require.Equal(t, 1, count(t, agent))
 }
 
-func TestSessionStateRequiresLogAndCodec(t *testing.T) {
-	model := replies()
-	tests := []struct {
-		name  string
-		build func() error
-	}{
-		{"缺少会话日志", func() error {
-			_, err := NewSimpleBuilder(model).WithSessionState().Build()
-			return err
-		}},
-		{"状态没有 JSON 编解码", func() error {
-			_, err := NewAgentBuilder[plainState](model).WithState(plainState{core.NewAgentState()}).
-				WithSessionLog(session.NewMemoryStore()).WithSessionState().Build()
-			return err
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.ErrorContains(t, tt.build(), "WithSessionState")
-		})
-	}
+func TestSessionStateRequiresLog(t *testing.T) {
+	_, err := NewSimpleBuilder(replies()).WithSessionState().Build()
+	require.ErrorContains(t, err, "WithSessionState")
 }
 
-// 默认的 *core.AgentState 也能恢复，值为 JSON 通用类型。
-func TestSessionStateAgentStateDefault(t *testing.T) {
+// 恢复写回构建时的同一个状态对象：GetState 与工具在 ctx 中看到的机械状态始终一致。
+func TestSessionStateRestoresInPlace(t *testing.T) {
 	store := session.NewMemoryStore()
-	build := func(text string) *SimpleAgent {
-		agent, err := NewSimpleBuilder(replies(text)).WithSessionID("s").
-			WithSessionLog(store).WithSessionState().Build()
-		require.NoError(t, err)
-		return agent
-	}
-	first := build("答一")
-	first.GetState().Set("user", map[string]any{"lang": "zh"})
-	_, err := first.AsRunnable().Invoke(context.Background(), "hi")
-	require.NoError(t, err)
+	first := newCounterAgent(t, store, "一")
+	setCount(t, first.GetState().Mechanical, 4)
+	runTurn(t, first, "a")
 
-	second := build("答二")
-	_, err = second.AsRunnable().Invoke(context.Background(), "hi")
+	var seen *state.MechanicalState
+	probe := &mechanicalTool{name: "probe", run: func(m *state.MechanicalState) (string, error) {
+		seen = m
+		return "ok", nil
+	}}
+	client := mocks.NewScriptedClient(
+		mocks.ToolCallReply("t1", mocks.ToolCall("c1", "probe", `{}`)),
+		mocks.TextReply("t2", "完成"),
+	)
+	second, err := NewSimpleBuilder(client).WithTools(probe).
+		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
 	require.NoError(t, err)
-	user, ok := second.GetState().GetMap("user")
-	require.True(t, ok)
-	require.Equal(t, "zh", user["lang"])
+	mechanical := second.GetState().Mechanical
+	runTurn(t, second, "a")
+
+	require.Same(t, mechanical, second.GetState().Mechanical)
+	require.Same(t, mechanical, seen)
+	require.Equal(t, 4, readCount(t, seen))
 }
 
-// bumpTool 在工具调用中改写状态，用来观察失败轮次的修改是否被撤回。
-type bumpTool struct{ state *counterState }
+// mechanicalTool 在执行时读写 ctx 绑定的机械状态，供测试观察 Agent 的绑定行为。
+type mechanicalTool struct {
+	name string
+	run  func(*state.MechanicalState) (string, error)
+}
 
-func (t *bumpTool) Name() string        { return "bump" }
-func (t *bumpTool) Description() string { return "bump" }
-func (t *bumpTool) ArgsSchema() string  { return `{"type":"object"}` }
-func (t *bumpTool) Invoke(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	t.state.Set("count", 99)
-	return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
+func (t *mechanicalTool) Name() string        { return t.name }
+func (t *mechanicalTool) Description() string { return t.name }
+func (t *mechanicalTool) ArgsSchema() string  { return `{"type":"object"}` }
+func (t *mechanicalTool) Invoke(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	m, ok := state.MechanicalStateFrom(ctx)
+	if !ok {
+		return nil, errors.New("ctx 未绑定机械状态")
+	}
+	out, err := t.run(m)
+	if err != nil {
+		return nil, err
+	}
+	return &interfaces.ToolOutput{Success: true, Result: out}, nil
+}
+
+// newBumpTool 把 count 改写为 99，用来观察失败轮次的修改是否被撤回。
+func newBumpTool() *mechanicalTool {
+	return &mechanicalTool{name: "bump", run: func(m *state.MechanicalState) (string, error) {
+		return "ok", m.SetCell(state.StateCell{Scope: countRef.Scope, Key: countRef.Key, Value: 99,
+			Provenance: state.Provenance{ProducerTool: "bump", CallID: "c1"}})
+	}}
 }
 
 // 失败的轮次被撤销，它对状态的修改也随之撤回：下一轮从最后一次成功记录的状态开始。
 func TestSessionStateDiscardsAbortedTurn(t *testing.T) {
 	store := session.NewMemoryStore()
-	state := newCounterState()
 	client := mocks.NewScriptedClient(
 		mocks.TextReply("t1", "一"),
 		mocks.ToolCallReply("t2", mocks.ToolCall("c1", "bump", `{}`)),
@@ -183,33 +183,34 @@ func TestSessionStateDiscardsAbortedTurn(t *testing.T) {
 		}},
 		mocks.TextReply("t3", "三"),
 	)
-	agent, err := NewAgentBuilder[*counterState](client).WithState(state).WithTools(&bumpTool{state}).
+	agent, err := NewSimpleBuilder(client).WithTools(newBumpTool()).
 		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
 	require.NoError(t, err)
-	state.Set("count", 1)
+	setCount(t, agent.GetState().Mechanical, 1)
 	runTurn(t, agent, "a")
 	_, err = agent.AsRunnable().Invoke(tools.WithSessionID(context.Background(), "a"), "改")
 	require.Error(t, err)
 
 	runTurn(t, agent, "a")
-	require.Equal(t, 1, count(agent))
+	require.Equal(t, 1, count(t, agent))
 	recorded, _, err := session.LastState(sessionEvents(t, store, "a"))
 	require.NoError(t, err)
-	require.JSONEq(t, `{"count":1}`, string(recorded))
+	restored := state.NewUnifiedState(state.GoalAnchor{})
+	require.NoError(t, json.Unmarshal(recorded, restored))
+	require.Equal(t, 1, readCount(t, restored.Mechanical))
 }
 
 // 重放已完成的持久轮次后，状态是该轮结束时记录的状态，而不是轮次开始前的状态。
 func TestSessionStateAfterCompletedReplay(t *testing.T) {
 	store := session.NewMemoryStore()
-	run := func() *ConfigurableAgent[*counterState] {
-		state := newCounterState()
+	run := func() *ConfigurableAgent {
 		client := mocks.NewScriptedClient(
 			mocks.ToolCallReply("t1", mocks.ToolCall("c1", "bump", `{}`)),
 			mocks.TextReply("t2", "完成"),
 		)
-		dispatched, err := dispatcherTools(tools.DispatchConfig{}, &bumpTool{state})
+		dispatched, err := dispatcherTools(tools.DispatchConfig{}, newBumpTool())
 		require.NoError(t, err)
-		agent, err := NewAgentBuilder[*counterState](client).WithState(state).WithTools(dispatched...).
+		agent, err := NewSimpleBuilder(client).WithTools(dispatched...).
 			WithSessionID("a").WithSessionLog(store).WithSessionState().WithDurableScope("replay").Build()
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), session.DurableStore(store, "a"))
@@ -217,6 +218,70 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 		require.NoError(t, err)
 		return agent
 	}
-	require.Equal(t, 99, count(run()))
-	require.Equal(t, 99, count(run()), "新进程重放已完成的轮次")
+	require.Equal(t, 99, count(t, run()))
+	require.Equal(t, 99, count(t, run()), "新进程重放已完成的轮次")
+}
+
+// 宿主已在 ctx 绑定机械状态时拒绝执行，不静默替换成 Agent 自己的状态。
+func TestExecuteRejectsHostBoundMechanicalState(t *testing.T) {
+	agent, err := NewSimpleBuilder(replies("不会到达")).Build()
+	require.NoError(t, err)
+	ctx := state.WithMechanicalState(context.Background(), state.NewMechanicalState())
+	_, err = agent.AsRunnable().Invoke(ctx, "hi")
+	require.Error(t, err)
+	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+}
+
+// 嵌套 Agent 的工具读写嵌套 Agent 自己的机械状态，返回外层后外层工具仍看到外层状态。
+func TestNestedAgentShadowsOuterMechanicalState(t *testing.T) {
+	var innerSeen, outerSeen *state.MechanicalState
+	inner, err := NewSimpleBuilder(mocks.NewScriptedClient(
+		mocks.ToolCallReply("i1", mocks.ToolCall("c1", "inner_probe", `{}`)),
+		mocks.TextReply("i2", "内层完成"),
+	)).WithTools(&mechanicalTool{name: "inner_probe", run: func(m *state.MechanicalState) (string, error) {
+		innerSeen = m
+		return "ok", nil
+	}}).Build()
+	require.NoError(t, err)
+
+	delegate := &delegateTool{name: "delegate", inner: inner}
+	outerProbe := &mechanicalTool{name: "outer_probe", run: func(m *state.MechanicalState) (string, error) {
+		outerSeen = m
+		return "ok", nil
+	}}
+	outer, err := NewSimpleBuilder(mocks.NewScriptedClient(
+		mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
+		mocks.ToolCallReply("o2", mocks.ToolCall("c2", "outer_probe", `{}`)),
+		mocks.TextReply("o3", "外层完成"),
+	)).WithTools(delegate, outerProbe).Build()
+	require.NoError(t, err)
+
+	_, err = outer.AsRunnable().Invoke(context.Background(), "hi")
+	require.NoError(t, err)
+	require.Same(t, inner.GetState().Mechanical, innerSeen)
+	require.Same(t, outer.GetState().Mechanical, outerSeen)
+	require.NotSame(t, innerSeen, outerSeen)
+}
+
+// delegateTool 在工具调用的 ctx 中运行另一个 Agent。
+type delegateTool struct {
+	name  string
+	inner *ConfigurableAgent
+}
+
+func (t *delegateTool) Name() string        { return t.name }
+func (t *delegateTool) Description() string { return t.name }
+func (t *delegateTool) ArgsSchema() string  { return `{"type":"object"}` }
+func (t *delegateTool) Invoke(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	if _, err := t.inner.AsRunnable().Invoke(ctx, "子任务"); err != nil {
+		return nil, err
+	}
+	return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
+}
+
+// 零值 UnifiedState 缺少机械平面与工作区，构建时拒绝而不是在执行时空指针。
+func TestBuildRejectsZeroValueState(t *testing.T) {
+	_, err := NewSimpleBuilder(replies()).WithState(&state.UnifiedState{}).Build()
+	require.Error(t, err)
+	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
 }

@@ -61,7 +61,7 @@ type ToolFilterHook func(ctx context.Context, selection *ToolSelection) (ToolFil
 // monitor mode (tools.HookMonitor) the result is recorded as hook_monitor
 // events and nothing is narrowed. In durable runs the result and Reason are
 // journaled per step and replayed on resume.
-func (b *AgentBuilder[S]) WithToolFilter(spec tools.HookSpec, hook ToolFilterHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithToolFilter(spec tools.HookSpec, hook ToolFilterHook) *AgentBuilder {
 	b.config.ToolFilters = append(b.config.ToolFilters, HookRule[ToolFilterHook]{Spec: spec, Hook: hook})
 	return b
 }
@@ -85,7 +85,7 @@ func hookSpecsOf[H any](stage tools.HookStage, rules []HookRule[H]) ([]tools.Hoo
 }
 
 // validateHooks 把循环钩子与 Dispatcher 管道钩子的声明合成一张图：名字唯一、同阶段写入不冲突、模式与失败策略受阶段支持。
-func (b *AgentBuilder[S]) validateHooks() error {
+func (b *AgentBuilder) validateHooks() error {
 	var specs []tools.HookSpec
 	var errs []error
 	collect := func(s []tools.HookSpec, err error) {
@@ -180,7 +180,7 @@ type toolSelection struct {
 
 // filterTools 先按 Layer 1 授权去掉被拒绝的工具，再依次执行工具过滤器，返回本步提供给模型的工具。
 // 持久运行中两者的结果写在同一条记录里：模型轮意图包含工具定义，策略在恢复时变化不能改变已完成轮次的工具集。
-func (a *ConfigurableAgent[S]) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
+func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
 	authorize := tools.ExposureAuthorized(a.tools)
 	if len(a.config.ToolFilters) == 0 && !authorize {
 		return a.tools, nil

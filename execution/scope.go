@@ -11,7 +11,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
@@ -176,7 +175,7 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 // ConfigureBuilder sets stable session and agent identities; it neither builds
 // nor closes the agent. Callers should keep both settings afterwards and use
 // the same agentID when rebuilding.
-func ConfigureBuilder[S core.State](b *builder.AgentBuilder[S], s *Scope, agentID string) (*builder.AgentBuilder[S], error) {
+func ConfigureBuilder(b *builder.AgentBuilder, s *Scope, agentID string) (*builder.AgentBuilder, error) {
 	if b == nil {
 		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: builder 不能为空").WithComponent("execution").WithOperation("configure_builder")
 	}

@@ -27,7 +27,7 @@ type Handler func(ctx context.Context, request *MiddlewareRequest) (*MiddlewareR
 
 type MiddlewareRequest struct {
     Input     interface{}
-    State     state.State
+    State     *state.UnifiedState
     Metadata  map[string]interface{}
     Headers   map[string]string
     Timestamp time.Time
@@ -35,7 +35,7 @@ type MiddlewareRequest struct {
 
 type MiddlewareResponse struct {
     Output     interface{}
-    State      state.State
+    State      *state.UnifiedState
     Metadata   map[string]interface{}
     Headers    map[string]string
     Duration   time.Duration

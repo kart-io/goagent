@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
@@ -538,7 +537,7 @@ func TestModelCacheRunNonBytesValue(t *testing.T) {
 }
 
 // memoryAgent 构造带长期记忆与模型缓存的 Agent；log 为空时用新的会话日志，使历史与之前的执行相同。
-func memoryAgent(t *testing.T, m *memory.Memory, mc ModelCache, model *cacheModel, ts ...interfaces.Tool) *ConfigurableAgent[*core.AgentState] {
+func memoryAgent(t *testing.T, m *memory.Memory, mc ModelCache, model *cacheModel, ts ...interfaces.Tool) *ConfigurableAgent {
 	t.Helper()
 	agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(session.NewMemoryStore()).WithLongTermMemory(m).
 		WithTools(append([]interfaces.Tool{plainTool()}, ts...)...).WithModelCache(mc).Build()
@@ -839,7 +838,7 @@ func TestModelCacheBackendErrors(t *testing.T) {
 // 命中、未命中、写入失败、写入放弃各发出一条可区分的观测事件，model 事件带 Cached 标记。
 func TestModelCacheObserve(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
-	newAgent := func(t *testing.T, c *countingCache, model *cacheModel) *ConfigurableAgent[*core.AgentState] {
+	newAgent := func(t *testing.T, c *countingCache, model *cacheModel) *ConfigurableAgent {
 		agent, err := NewSimpleBuilder(model).WithSessionID("s").WithTools(plainTool()).
 			WithModelCache(ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}).Build()
 		require.NoError(t, err)
@@ -1016,7 +1015,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 			return RequestErrorDecision{Action: RequestRetry, Client: backup}, nil
 		}
 	}
-	build := func(t *testing.T, model, backup *cacheModel, mc *ModelCache) *ConfigurableAgent[*core.AgentState] {
+	build := func(t *testing.T, model, backup *cacheModel, mc *ModelCache) *ConfigurableAgent {
 		b := NewSimpleBuilder(model).WithSessionID("s").WithTools(schemaTool(`{"type":"object"}`))
 		if backup != nil {
 			b = b.WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), failover(backup))
@@ -1036,7 +1035,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// run 按需先写入缓存，再返回被测 Agent。
-		run           func(t *testing.T, mc *ModelCache) *ConfigurableAgent[*core.AgentState]
+		run           func(t *testing.T, mc *ModelCache) *ConfigurableAgent
 		cached        bool
 		calls, hits   int
 		usageComplete bool
@@ -1044,7 +1043,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 	}{
 		{
 			name: "最终回答命中", cached: true, calls: 0, hits: 1, usageComplete: true, answerUsage: true,
-			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent[*core.AgentState] {
+			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent {
 				_, err := build(t, newCacheModel("dep", textTurn("完成")), nil, mc).AsRunnable().Invoke(context.Background(), "问题")
 				require.NoError(t, err)
 				return build(t, newCacheModel("dep"), nil, mc)
@@ -1052,7 +1051,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 		},
 		{
 			name: "前一轮命中、最后一轮真实调用未报用量", cached: true, calls: 1, hits: 1, usageComplete: false, answerUsage: false,
-			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent[*core.AgentState] {
+			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent {
 				first := newCacheModel("dep", toolTurn("c1", "lookup", "{}"))
 				_, err := build(t, first, nil, mc).AsRunnable().Invoke(context.Background(), "问题")
 				require.Error(t, err, "第二步没有回合，执行失败，第一步已写入缓存")
@@ -1061,7 +1060,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 		},
 		{
 			name: "主模型失败后换备用模型命中", cached: true, calls: 1, hits: 1, usageComplete: false, answerUsage: false,
-			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent[*core.AgentState] {
+			run: func(t *testing.T, mc *ModelCache) *ConfigurableAgent {
 				_, err := build(t, newCacheModel("backup", textTurn("完成")), nil, mc).AsRunnable().Invoke(context.Background(), "问题")
 				require.NoError(t, err)
 				return build(t, primaryDown(), newCacheModel("backup"), mc)
@@ -1069,7 +1068,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 		},
 		{
 			name: "主模型失败后换备用模型真实调用，无缓存", calls: 1, hits: -1, usageComplete: true, answerUsage: true,
-			run: func(t *testing.T, _ *ModelCache) *ConfigurableAgent[*core.AgentState] {
+			run: func(t *testing.T, _ *ModelCache) *ConfigurableAgent {
 				return build(t, primaryDown(), newCacheModel("backup", textTurn("完成")), nil)
 			},
 		},
@@ -1095,7 +1094,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 // 持久工具流回放遇到缓存回合：回放结果的计数元数据与首次运行一致。
 func TestModelCacheRunDurableToolReplay(t *testing.T) {
 	noUsage := []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}}
-	build := func(t *testing.T, model *cacheModel, mc ModelCache) *ConfigurableAgent[*core.AgentState] {
+	build := func(t *testing.T, model *cacheModel, mc ModelCache) *ConfigurableAgent {
 		agent, err := NewSimpleBuilder(model).WithDurableScope("cache").WithSessionID("s").
 			WithTools(dispatcherFor(t, schemaTool(`{"type":"object"}`)).Tools()...).WithModelCache(mc).Build()
 		require.NoError(t, err)

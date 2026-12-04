@@ -18,7 +18,7 @@ type TokenEstimator func(context.Context, *llm.CompletionRequest, []interfaces.T
 
 // WithTokenEstimator configures the host's estimate for native stream requests;
 // it is called only when the root budget enables a token limit.
-func (b *AgentBuilder[S]) WithTokenEstimator(estimate TokenEstimator) *AgentBuilder[S] {
+func (b *AgentBuilder) WithTokenEstimator(estimate TokenEstimator) *AgentBuilder {
 	b.config.TokenEstimator = estimate
 	return b
 }

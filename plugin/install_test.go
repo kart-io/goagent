@@ -28,7 +28,7 @@ func TestInstallRequiresStartedHost(t *testing.T) {
 	require.NoError(t, h.Start(context.Background()))
 	require.NoError(t, h.Stop(context.Background()))
 	require.ErrorContains(t, Install(context.Background(), b, h), "未启动")
-	var nilBuilder *builder.SimpleAgentBuilder
+	var nilBuilder *builder.AgentBuilder
 	require.ErrorContains(t, Install(context.Background(), nilBuilder, h), "非 nil")
 }
 

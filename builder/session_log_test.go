@@ -14,7 +14,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
@@ -132,7 +131,7 @@ func TestSessionLogDurableResume(t *testing.T) {
 		}
 		return &interfaces.ToolOutput{Success: true, Result: "found"}, nil
 	})
-	build := func(model *scriptModel, st session.Store) *ConfigurableAgent[*core.AgentState] {
+	build := func(model *scriptModel, st session.Store) *ConfigurableAgent {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, tool)
 		require.NoError(t, err)
 		agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(st).WithDurableScope("resume").

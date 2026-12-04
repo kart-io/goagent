@@ -13,11 +13,10 @@ go doc -all github.com/kart-io/goagent/core
 ## Builder
 
 ```go
-func NewSimpleBuilder(llmClient llm.Client) *SimpleAgentBuilder          // = AgentBuilder[*core.AgentState]
-func NewAgentBuilder[S core.State](llmClient llm.Client) *AgentBuilder[S]
+func NewSimpleBuilder(llmClient llm.Client) *AgentBuilder
 
-func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[S], error) // 宿主推荐
-func (b *AgentBuilder[S]) Build() (*ConfigurableAgent[S], error)                          // 使用 Background
+func (b *AgentBuilder) BuildContext(ctx context.Context) (*ConfigurableAgent, error) // 宿主推荐
+func (b *AgentBuilder) Build() (*ConfigurableAgent, error)                          // 使用 Background
 ```
 
 Builder 是可变对象，不要并发配置。所有 `With*` 方法返回同一个 Builder，可链式调用。
@@ -41,7 +40,7 @@ Builder 是可变对象，不要并发配置。所有 `With*` 方法返回同一
 
 `AgentConfig` 保存上述配置，`DefaultAgentConfig()` 返回默认值；字段说明见 `go doc ./builder AgentConfig`。
 
-快捷构造函数返回 `*SimpleAgent`：`QuickAgent(client, systemPrompt)`、`ChatAgent`、`RAGAgent`、`AnalysisAgent`、`ResearchAgent`、`MonitoringAgent`、`WorkflowAgent`。
+快捷构造函数返回 `*ConfigurableAgent`：`QuickAgent(client, systemPrompt)`、`ChatAgent`、`RAGAgent`、`AnalysisAgent`、`ResearchAgent`、`MonitoringAgent`、`WorkflowAgent`。
 
 ### 模型请求恢复
 
@@ -144,23 +143,15 @@ type StreamChunk[T any] struct {
 
 ## State
 
-`core.State` 是 `core/state.State` 的别名：
+Agent 状态是 `*state.UnifiedState`（`core/state`），由叙事（目标锚点）、机械（带来源的权威参数）、工作区（计划 DAG）三个平面组成：
 
 ```go
-type State interface {
-    Get(key string) (interface{}, bool)
-    Set(key string, value interface{})
-    Update(updates map[string]interface{})
-    Snapshot() map[string]interface{}
-    Clone() State
-    Delete(key string)
-    Clear()
-    Keys() []string
-    Size() int
-}
+us := state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "..."})
+err := us.Mechanical.SetCell(state.StateCell{Scope: "tenant-1", Key: "order_id", Value: "A-42",
+    Provenance: state.Provenance{ProducerTool: "lookup_order", CallID: "call-1"}})
 ```
 
-`core.NewAgentState()` 返回线程安全的 `*AgentState`，另有 `GetString`、`GetInt`、`GetBool`、`GetFloat64`、`GetMap`、`GetSlice` 等类型化读取方法。
+Builder 用 `WithState` 接收它，每次执行把机械平面绑定到 context，工具用 `state.MechanicalStateFrom(ctx)` 读取。完整说明见 [core/state](../../core/state/README_CN.md)。
 
 ## 持久化
 

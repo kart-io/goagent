@@ -12,21 +12,21 @@ import (
 func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 	cases := []struct {
 		name      string
-		configure func(*SimpleAgentBuilder)
+		configure func(*AgentBuilder)
 	}{
-		{"PreStep", func(b *SimpleAgentBuilder) {
+		{"PreStep", func(b *AgentBuilder) {
 			b.WithPreStep(testSpec("pre", ""), func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil })
 		}},
-		{"RequestHook", func(b *SimpleAgentBuilder) {
+		{"RequestHook", func(b *AgentBuilder) {
 			b.WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error { return nil })
 		}},
-		{"TurnStopping", func(b *SimpleAgentBuilder) {
+		{"TurnStopping", func(b *AgentBuilder) {
 			b.WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) { return "", nil })
 		}},
-		{"PromptSections", func(b *SimpleAgentBuilder) {
+		{"PromptSections", func(b *AgentBuilder) {
 			b.WithPromptSections(PromptSection{Text: func(PromptScope) string { return "说明" }})
 		}},
-		{"PromptContexts", func(b *SimpleAgentBuilder) {
+		{"PromptContexts", func(b *AgentBuilder) {
 			b.WithPromptContexts(PromptContext{Text: func(PromptScope) string { return "说明" }})
 		}},
 	}

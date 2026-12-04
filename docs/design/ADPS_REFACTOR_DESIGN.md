@@ -561,9 +561,18 @@ type ProceduralAsset struct {
   - 失败场景：工具实现内部用新 context 覆盖 `Principal`，以更高权限调用下游工具。
   - 验收：再次 `Bind` 扩大权限返回错误的测试；绕过 `Bind` 直接改 context 后 Dispatcher 入口拒绝的测试。
   - 进度：身份与权限已实现，三平面状态推迟到 T2.7/T3.1（依赖 `UnifiedState`）。`WithPrincipal`/`WithAuthorityScope` 删除，改为 `interfaces.BindAuthority`：私有键，首次绑定为根，之后只能收窄，放宽报 `AuthorityBindingError`，不自动取交集。顺带修复 `Narrow` 的三处放宽（改写父级资源范围、空交集变不限、未知风险等级降为 low）。与 3.1.2 的偏差：`Config` 只加 `Principal`、`Authority`，不加 `Authorizer`——授权提供方已在 `DispatchConfig.Authorization`，再放一份就有两个来源；`NewScope` 不要求 `Principal`，只有 `NewGovernedBuilder` 要求。"绕过 `Bind`"的拦截沿用治理装配已有的 Scope 标记检查：标记是未导出类型，`Bind` 只在绑定成功后写入，在 `context.Background()` 上自建根绑定没有标记，模型请求与授权都被拒，因此入口不另做身份复核。单独使用的 `tools.Dispatcher` 识别不了新建的根绑定，由宿主在入口绑定，已写入指南。
-- [ ] **T2.7**：13 个非测试文件从 `AgentState` / `TypedState` 迁移到 `UnifiedState`，同一提交删除这两个类型。
+- [x] **T2.7**：13 个非测试文件从 `AgentState` / `TypedState` 迁移到 `UnifiedState`，同一提交删除这两个类型。
   - 失败场景：机械参数、叙事与计划混在同一个 `map` 里，Compaction 摘要会连带压掉机械参数，工具读到的是模型复述后的值。
   - 验收：两个类型在仓库中零引用；`Compaction` 后机械参数原值不变的测试。
+  - 进度：`AgentState`、`TypedState`、`state.State`、`core.State` 与 `MockState` 删除，Builder 去掉类型参数，`NewSimpleBuilder` 为唯一构造函数，`NewAgentBuilder` 与 `SimpleAgentBuilder`/`SimpleAgent` 别名删除。`WithState` 接收 `*state.UnifiedState`，执行时把机械平面绑定到 ctx，宿主已绑定则返回 `CodeInvalidConfig`，外层 Agent 绑定的由嵌套 Agent 遮蔽；`WithSessionState` 原地恢复。中间件业务上下文改走 `MiddlewareRequest.Metadata`，`last_response`/`last_timestamp` 删除，指标 `state_size` 改为 `mechanical_cells`。与原方案的偏差：不新增 `WithGoal`，目标直接来自 `WithState` 的 `GoalAnchor`，避免目标有两个来源；快速构造函数（`ChatAgent` 等）的参数改写入元数据，不再写状态。验收测试：`builder/compaction_test.go` 的 `TestCompactionKeepsMechanicalState`。
+  - 方案（2026-12-04 确认）：builder 去掉状态泛型，直接持有 `*state.UnifiedState`，不另设业务 KV。
+    - 删除 `state.State` 接口、`AgentState`、`TypedState`/`StateSchema`、`core.State`/`core.AgentState` 别名、`mocks.MockState`。
+    - `AgentBuilder[S]`/`ConfigurableAgent[S]` 改为非泛型 `AgentBuilder`/`ConfigurableAgent`；删除 `NewAgentBuilder[S]` 与 `SimpleAgentBuilder`/`SimpleAgent` 别名，唯一构造函数为 `NewSimpleBuilder`。`execution.ConfigureBuilder`、`plugin.Install` 随之去掉类型参数。
+    - `WithState(*state.UnifiedState)`；未设置时为 `state.NewUnifiedState(state.GoalAnchor{})`。目标锚点由宿主经 `NewUnifiedState(anchor)` 给出，注入 Prompt 仍归 T3.1。
+    - 每次执行把 `UnifiedState.Mechanical` 经 `state.WithMechanicalState` 绑到 ctx，Dispatcher 的参数绑定不再需要宿主手工接线；ctx 中已有宿主绑定的机械状态时报配置错误，避免两个来源；外层 Agent 绑定的（以私有键记录）由嵌套 Agent 遮蔽，供 Supervisor 成员与 Agent 作工具时使用。
+    - `MiddlewareRequest.State`/`MiddlewareResponse.State` 类型改为 `*state.UnifiedState`；builder 不再写 `last_response`/`last_timestamp`（叙事进会话日志，不进状态）；`DynamicPromptMiddleware`、`RateLimiterMiddleware` 的业务键改从 `Metadata` 读。
+    - 预设构造函数（`ChatAgent` 等）删除只写不读的状态键；`GetMetrics` 的 `state_size` 改为 `mechanical_cells`。
+    - `WithSessionState` 序列化 `UnifiedState`（三平面与污点集合），不再要求状态类型实现编解码接口。
 - [ ] **T2.8**：按 3.1.1 实现污点传播，依赖 T2.3 的覆盖表与 T1.5 的污点集合字段。
   - 失败场景：模型读取一封含注入指令的邮件后调用写工具转账，授权层只看到正常参数，放行。
   - 验收：读取不可信来源后调用非只读工具得到 `AuthAsk` 的测试；只读工具不受影响的测试；未读不可信内容时行为不变的测试；崩溃恢复后污点仍在的测试；`ToolOutput.Labels` 有非测试读取方；本会话已有“本会话允许”授权时，污点出现后同一调用仍须审批的测试；污点出现前后的两个同参并发调用不共用一次审批的测试（`-race`）。

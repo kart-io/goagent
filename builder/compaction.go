@@ -18,7 +18,7 @@ import (
 // native tool stream. To let
 // the model retrieve compacted originals, register contextpolicy.NewRecallTool
 // separately.
-func (b *AgentBuilder[S]) WithCompaction(c *contextpolicy.Compaction) *AgentBuilder[S] {
+func (b *AgentBuilder) WithCompaction(c *contextpolicy.Compaction) *AgentBuilder {
 	if c == nil {
 		return b
 	}

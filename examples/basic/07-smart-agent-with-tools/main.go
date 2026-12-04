@@ -371,7 +371,7 @@ fmt.Printf("Agent 回复: %v\n", output.Result)
 //    llmClient := providers.NewOpenAIClient(os.Getenv("OPENAI_API_KEY"), "gpt-4")
 //
 // 3. 创建 Agent
-//    agent, err := builder.NewAgentBuilder(llmClient).
+//    agent, err := builder.NewSimpleBuilder(llmClient).
 //        WithName("SmartAssistant").
 //        WithDescription("智能助手，可以获取时间信息和调用各种 API").
 //        WithTools(timeTool, weatherTool, apiTool).

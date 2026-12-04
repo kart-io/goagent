@@ -141,7 +141,7 @@ func TestConfigureBuilderValidation(t *testing.T) {
 	require.Error(t, err)
 	_, err = execution.ConfigureBuilder(b, &execution.Scope{}, "agent")
 	require.Error(t, err)
-	var empty *builder.SimpleAgentBuilder
+	var empty *builder.AgentBuilder
 	_, err = execution.ConfigureBuilder(empty, scope, "agent")
 	require.Error(t, err)
 }

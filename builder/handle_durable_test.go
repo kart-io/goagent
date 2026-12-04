@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
@@ -247,7 +246,7 @@ func TestHandleInputPersistFailureIsReported(t *testing.T) {
 // Followup 批次被领取后崩溃：恢复时用记录的批次继续同一轮，不需要宿主重建，也不重复。
 func TestHandleClaimedFollowupBatchResumesAfterRestart(t *testing.T) {
 	const env = "GOAGENT_HANDLE_FOLLOWUP_CRASH_DIR"
-	build := func(model *scriptModel, hook func(context.Context, *ModelRequest) error) *ConfigurableAgent[*core.AgentState] {
+	build := func(model *scriptModel, hook func(context.Context, *ModelRequest) error) *ConfigurableAgent {
 		agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(2).
 			WithTools(dispatcherFor(t, plainTool()).Tools()...).WithRequestHook(testSpec("request", ""), hook).Build()
 		require.NoError(t, err)

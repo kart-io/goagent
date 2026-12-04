@@ -12,7 +12,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
@@ -77,7 +76,7 @@ func lookup(result string, runs *atomic.Int32) interfaces.Tool {
 		})
 }
 
-func agent(t *testing.T, m *model, tool interfaces.Tool, log session.Store) *builder.ConfigurableAgent[*core.AgentState] {
+func agent(t *testing.T, m *model, tool interfaces.Tool, log session.Store) *builder.ConfigurableAgent {
 	t.Helper()
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tool))

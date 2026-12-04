@@ -2,7 +2,7 @@
 // 展示 Builder API 的 Advanced 层级（30+ 个方法，覆盖 100% 使用场景）
 //
 // 本示例演示：
-// 1. 带自定义状态的 Agent（泛型）
+// 1. 带目标锚点状态的 Agent（UnifiedState）
 // 2. 带中间件与模型调用缓存的 Agent（限流、日志、缓存）
 // 3. 带对话记忆的会话管理 Agent（多轮对话 + SessionID）
 // 4. 带元数据和遥测的 Agent（企业级监控）
@@ -23,6 +23,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -65,8 +66,8 @@ func main() {
 
 	fmt.Printf("使用 LLM 提供商: %s\n\n", providerName)
 
-	// 示例 1: 带自定义状态的 Agent
-	example1AgentWithCustomState(apiKey, providerName)
+	// 示例 1: 带目标锚点状态的 Agent
+	example1AgentWithGoalState(apiKey, providerName)
 
 	// 示例 2: 带中间件的 Agent
 	example2AgentWithMiddleware(apiKey, providerName)
@@ -104,22 +105,13 @@ func createLLMClient(apiKey, providerName string) (llm.Client, error) {
 	)
 }
 
-// CustomState 自定义状态类型
-// 在标准 AgentState 基础上扩展业务字段
-type CustomState struct {
-	*core.AgentState
-	UserProfile     map[string]interface{} // 用户画像
-	BusinessContext map[string]string      // 业务上下文
-	RequestCount    int                    // 请求计数
-}
-
-// 示例 1: 带自定义状态的 Agent
+// 示例 1: 带目标锚点状态的 Agent
 //
 // 使用的方法：
 // - Simple API: WithSystemPrompt, WithTools
-// - Advanced API: WithState (泛型)
-func example1AgentWithCustomState(apiKey, providerName string) {
-	fmt.Println("--- 示例 1: 带自定义状态的 Agent ---")
+// - Advanced API: WithState（UnifiedState 承载目标锚点与机械状态），WithMetadata（业务上下文）
+func example1AgentWithGoalState(apiKey, providerName string) {
+	fmt.Println("--- 示例 1: 带目标锚点状态的 Agent ---")
 
 	// 创建 LLM 客户端
 	llmClient, err := createLLMClient(apiKey, providerName)
@@ -127,32 +119,25 @@ func example1AgentWithCustomState(apiKey, providerName string) {
 		log.Fatalf("创建 %s 客户端失败: %v", providerName, err)
 	}
 
-	// 创建自定义状态实例
-	customState := &CustomState{
-		AgentState: core.NewAgentState(),
-		UserProfile: map[string]interface{}{
-			"user_id":   "user-123",
-			"user_name": "张三",
-			"vip_level": 3,
-		},
-		BusinessContext: map[string]string{
-			"tenant_id": "tenant-001",
-			"region":    "cn-beijing",
-		},
-		RequestCount: 0,
-	}
+	// 目标锚点由宿主提供；工具结果写入的机械状态单元随状态保存
+	goalState := state.NewUnifiedState(state.GoalAnchor{
+		GoalID:          "vip-request-001",
+		Objective:       "处理 VIP 用户的计算请求",
+		HardConstraints: []string{"只使用 calculator 工具计算"},
+	})
 
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	// 使用泛型 AgentBuilder 配置自定义状态
-	agent, err := builder.NewAgentBuilder[*CustomState](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		// Simple API
 		WithSystemPrompt("你是一个企业级助手").
 		WithTools(calculator).
 
-		// Advanced API - 自定义状态
-		WithState(customState).
+		// Advanced API - 统一状态与业务上下文
+		WithState(goalState).
+		WithMetadata("user_id", "user-123").
+		WithMetadata("tenant_id", "tenant-001").
 		Build()
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
@@ -164,8 +149,8 @@ func example1AgentWithCustomState(apiKey, providerName string) {
 		log.Printf("执行失败: %v", err)
 	} else {
 		fmt.Printf("结果: %v\n", result.Result)
-		fmt.Printf("用户信息: %v\n", customState.UserProfile)
-		fmt.Printf("请求次数: %d\n", customState.RequestCount+1)
+		fmt.Printf("目标: %s\n", goalState.Anchor().Objective)
+		fmt.Printf("机械状态单元数: %d\n", len(goalState.Mechanical.Snapshot()))
 	}
 
 	fmt.Println()
@@ -332,19 +317,6 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 		log.Fatalf("创建 %s 客户端失败: %v", providerName, err)
 	}
 
-	// 创建自定义状态
-	customState := &CustomState{
-		AgentState: core.NewAgentState(),
-		UserProfile: map[string]interface{}{
-			"org_id":    "org-001",
-			"user_role": "admin",
-		},
-		BusinessContext: map[string]string{
-			"environment": "production",
-			"data_center": "us-west-2",
-		},
-	}
-
 	// 创建工具
 	calculator := createCalculatorTool()
 
@@ -354,7 +326,7 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 	}
 
 	// 完整的企业级配置
-	agent, err := builder.NewAgentBuilder[*CustomState](llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		// ========== Simple API ==========
 		WithSystemPrompt("你是一个企业级智能助手，为组织提供专业服务").
 		WithTools(calculator).
@@ -368,11 +340,11 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 		WithVerbose(false).             // 生产环境关闭详细日志
 
 		// ========== Advanced API ==========
-		WithState(customState).                    // 自定义状态
 		WithSessionID("enterprise-session-001").   // 会话管理
 		WithMetadata("tenant_id", "tenant-001").   // 租户信息
 		WithMetadata("region", "us-west-2").       // 区域信息
 		WithMetadata("environment", "production"). // 环境标识
+		WithMetadata("org_id", "org-001").         // 组织信息
 
 		Build()
 	if err != nil {
@@ -395,7 +367,7 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 	fmt.Printf("- 总请求数: %d\n", metricsCallback.requestCount)
 	fmt.Printf("- 平均延迟: %v\n", metricsCallback.avgLatency)
 	fmt.Printf("- 错误率: %.2f%%\n", metricsCallback.errorRate*100)
-	fmt.Printf("- 组织 ID: %v\n", customState.UserProfile["org_id"])
+	fmt.Printf("- 组织 ID: %v\n", "org-001")
 
 	fmt.Println()
 }
@@ -498,7 +470,7 @@ func (e *enterpriseCallbackImpl) OnError(ctx context.Context, err error) error {
 // 使用的方法：
 // - Simple API: WithSystemPrompt, WithOutputFormat, WithCustomOutputFormat
 // - Core API: WithTimeout, WithMaxTokens, WithCallbacks
-// - Advanced API: WithState (泛型), WithMetadata, WithSessionID
+// - Advanced API: WithMetadata, WithSessionID
 //
 // 本示例展示如何将输出格式控制与 Advanced 层级的企业级功能结合使用
 func example5OutputFormatEnterprise(apiKey, providerName string) {
@@ -512,26 +484,14 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 
 	ctx := context.Background()
 
-	// 5.1 JSON 格式 + 自定义状态（适合数据处理管道）
-	fmt.Println("\n5.1 JSON 格式 + 自定义状态:")
+	// 5.1 JSON 格式 + 元数据（适合数据处理管道）
+	fmt.Println("\n5.1 JSON 格式 + 元数据:")
 
-	// 创建自定义状态用于跟踪处理信息
-	customState := &CustomState{
-		AgentState: core.NewAgentState(),
-		UserProfile: map[string]interface{}{
-			"data_type": "order",
-			"version":   "v1",
-		},
-		BusinessContext: map[string]string{
-			"pipeline": "data-extraction",
-		},
-	}
-
-	agent1, err := builder.NewAgentBuilder[*CustomState](llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
+	agent1, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		WithSystemPrompt("你是一个数据提取助手，专门从文本中提取结构化数据").
 		WithOutputFormat(builder.OutputFormatJSON).
 		// Advanced API
-		WithState(customState).
+		WithMetadata("pipeline", "data-extraction").
 		WithMetadata("output_schema", "order").
 		WithSessionID("data-pipeline-001").
 		Build()
@@ -540,7 +500,6 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	} else {
 		result, _ := agent1.AsRunnable().Invoke(ctx, "从以下文本提取订单信息：客户张三在2024年1月15日下单购买了iPhone 15，数量2台，总价15999元")
 		fmt.Printf("输出: %v\n", result.Result)
-		fmt.Printf("状态元数据: %v\n", customState.BusinessContext)
 	}
 
 	// 5.2 自定义格式 + 监控回调（适合生产环境）

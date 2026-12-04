@@ -24,9 +24,8 @@ pricing := map[string]float64{
 }
 tokenTracker := core.NewCostTrackingCallback(pricing)
 
-agent, err := builder.NewAgentBuilder[core.State](llmClient).
+agent, err := builder.NewSimpleBuilder(llmClient).
     WithSystemPrompt(systemPrompt).
-    WithState(state.NewAgentState()).
     WithCallbacks(tokenTracker).
     Build()
 ```

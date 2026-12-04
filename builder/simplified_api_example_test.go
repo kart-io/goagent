@@ -29,13 +29,13 @@ func TestSimplifiedAPI(t *testing.T) {
 	t.Run("类型别名正常工作", func(t *testing.T) {
 		client := NewMockLLMClient("test response")
 
-		// SimpleAgentBuilder 应该等价于 AgentBuilder[*core.AgentState]
-		var simpleBuilder *SimpleAgentBuilder
+		// AgentBuilder 应该等价于 AgentBuilder
+		var simpleBuilder *AgentBuilder
 		simpleBuilder = NewSimpleBuilder(client)
 
 		require.NotNil(t, simpleBuilder)
 
-		// 返回的 agent 应该是 SimpleAgent 类型
+		// 返回的 agent 应该是 ConfigurableAgent 类型
 		agent, err := simpleBuilder.
 			WithSystemPrompt("测试").
 			Build()
@@ -43,14 +43,14 @@ func TestSimplifiedAPI(t *testing.T) {
 		require.NoError(t, err)
 
 		// 类型断言应该成功
-		var _ *SimpleAgent = agent
+		var _ *ConfigurableAgent = agent
 	})
 
 	t.Run("Quick builders 使用简化类型", func(t *testing.T) {
 		client := NewMockLLMClient("test response")
 
-		// 所有 quick builders 现在应该返回 SimpleAgent
-		agents := make([]*SimpleAgent, 0)
+		// 所有 quick builders 现在应该返回 ConfigurableAgent
+		agents := make([]*ConfigurableAgent, 0)
 
 		agent1, err := QuickAgent(client, "quick prompt")
 		require.NoError(t, err)

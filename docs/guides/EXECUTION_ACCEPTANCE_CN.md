@@ -24,7 +24,7 @@ b.WithOutputValidator(func(ctx context.Context, out *builder.AgentOutput) error 
 
 ## 标准治理装配
 
-`execution.NewGovernedBuilder(client, scope, agentID, registry, dispatchConfig)` 返回普通 `SimpleAgentBuilder`、`GovernanceReport` 和错误，复用 Scope、Dispatcher 与 Builder。
+`execution.NewGovernedBuilder(client, scope, agentID, registry, dispatchConfig)` 返回普通 `*builder.AgentBuilder`、`GovernanceReport` 和错误，复用 Scope、Dispatcher 与 Builder。
 
 创建条件：Scope 配置了有效 `Principal`，并有显式根请求预算和正工具额度；配置 Scope 超时或根预算绝对期限；显式提供 `Authorization`、正 `MaxAdmissionConcurrency` 与 `MaxQueued`；注册至少一个工具，客户端实现 `ToolStreamClient`。其他 Dispatcher 参数沿用原有默认值，宿主仍拥有并关闭资源。
 

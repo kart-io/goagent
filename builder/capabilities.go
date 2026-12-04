@@ -18,7 +18,7 @@ func nativeToolLoop(client llm.Client, tools int) llm.ToolStreamClient {
 }
 
 // validateLoopCapabilities 在初始化或访问宿主资源前拒绝会被执行模式忽略的配置。
-func (b *AgentBuilder[S]) validateLoopCapabilities(toolset []interfaces.Tool) error {
+func (b *AgentBuilder) validateLoopCapabilities(toolset []interfaces.Tool) error {
 	if nativeToolLoop(b.llmClient, len(toolset)) != nil {
 		return nil
 	}

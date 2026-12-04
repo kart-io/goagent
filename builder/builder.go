@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -40,7 +40,7 @@ func (s *DefaultInputSerializer) Serialize(input interface{}) (string, error) {
 //   - System prompt
 //   - Conversation memory management
 //   - Input serialization
-type AgentBuilder[S core.State] struct {
+type AgentBuilder struct {
 	// 核心组件
 	llmClient     llm.Client
 	dispatcher    *tools.Dispatcher
@@ -48,7 +48,7 @@ type AgentBuilder[S core.State] struct {
 	tools         []interfaces.Tool
 	systemPrompt  string
 
-	state S
+	state *state.UnifiedState
 
 	// Phase 2 组件
 	middlewares []middleware.Middleware
@@ -73,9 +73,16 @@ type AgentBuilder[S core.State] struct {
 	metadata map[string]interface{}
 }
 
-// NewAgentBuilder creates a new agent builder.
-func NewAgentBuilder[S core.State](llmClient llm.Client) *AgentBuilder[S] {
-	return &AgentBuilder[S]{
+// NewSimpleBuilder creates an agent builder for llmClient.
+//
+// Example:
+//
+//	agent, err := builder.NewSimpleBuilder(client).
+//	    WithSystemPrompt("You are an assistant").
+//	    WithTools(calculatorTool, searchTool).
+//	    Build()
+func NewSimpleBuilder(llmClient llm.Client) *AgentBuilder {
+	return &AgentBuilder{
 		llmClient:       llmClient,
 		tools:           []interfaces.Tool{},
 		middlewares:     []middleware.Middleware{},
@@ -87,14 +94,14 @@ func NewAgentBuilder[S core.State](llmClient llm.Client) *AgentBuilder[S] {
 }
 
 // Build builds the final agent.
-func (b *AgentBuilder[S]) Build() (*ConfigurableAgent[S], error) {
+func (b *AgentBuilder) Build() (*ConfigurableAgent, error) {
 	return b.BuildContext(context.Background())
 }
 
 // BuildContext builds and initializes the agent using the host context.
 // Cancellation prevents subsequent initialization steps; host calls that ignore
 // the context must still return on their own.
-func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[S], error) {
+func (b *AgentBuilder) BuildContext(ctx context.Context) (*ConfigurableAgent, error) {
 	if ctx == nil {
 		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "构建 Agent 的 context 不能为空").WithComponent("builder").WithOperation("build_context")
 	}
@@ -181,15 +188,11 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 		return nil, err
 	}
 
-	// 如果未提供则设置默认值
-	var zero S
-	if reflect.DeepEqual(b.state, zero) {
-		// 尝试创建默认状态,如果 S 是 *core.AgentState
-		if _, ok := any(zero).(*core.AgentState); ok {
-			b.state = any(core.NewAgentState()).(S)
-		} else {
-			return nil, agentErrors.NewInvalidConfigError("builder", "state", "state is required")
-		}
+	if b.state == nil {
+		b.state = state.NewUnifiedState(state.GoalAnchor{})
+	}
+	if b.state.Mechanical == nil || b.state.Workspace == nil {
+		return nil, agentErrors.NewInvalidConfigError("builder", "state", "state must be created with state.NewUnifiedState")
 	}
 
 	var initialState json.RawMessage
@@ -213,7 +216,7 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 	chain.Use(b.middlewares...)
 
 	// 创建 Agent
-	agent := &ConfigurableAgent[S]{
+	agent := &ConfigurableAgent{
 		executionGate:   make(chan struct{}, 1),
 		initialState:    initialState,
 		llmClient:       b.llmClient,
@@ -242,58 +245,7 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 }
 
 // WithInputSerializer sets the input serializer.
-func (b *AgentBuilder[S]) WithInputSerializer(serializer InputSerializer) *AgentBuilder[S] {
+func (b *AgentBuilder) WithInputSerializer(serializer InputSerializer) *AgentBuilder {
 	b.inputSerializer = serializer
 	return b
-}
-
-// ==============================
-// 简化 API（推荐使用）
-// ==============================
-
-// SimpleAgentBuilder is a simplified type alias for AgentBuilder.
-//
-// It uses the most common combination of type parameters:
-//   - Context: any (generic context)
-//   - State: *core.AgentState (standard state implementation)
-//
-// This alias removes generic complexity in more than 95% of use cases. To
-// customize Context or State, use the original NewAgentBuilder[S] function.
-//
-// Example:
-//
-//	builder := builder.NewSimpleBuilder(llmClient)
-//	agent, err := builder.
-//	WithSystemPrompt("You are an assistant").
-//	Build()
-type SimpleAgentBuilder = AgentBuilder[*core.AgentState]
-
-// SimpleAgent is a simplified type alias for ConfigurableAgent.
-//
-// It uses the most common combination of type parameters and matches
-// SimpleAgentBuilder.
-type SimpleAgent = ConfigurableAgent[*core.AgentState]
-
-// NewSimpleBuilder creates a simplified agent builder.
-//
-// This is the recommended way to create a builder and suits most use cases.
-// Compared with NewAgentBuilder[*core.AgentState](client), it does not require
-// explicit type parameters and is more concise.
-//
-// Parameters:
-//   - llmClient: the LLM client instance
-//
-// Returns:
-//   - *SimpleAgentBuilder: the simplified builder instance
-//
-// Example:
-//
-//	client := providers.NewOpenAIClient(apiKey)
-//	builder := builder.NewSimpleBuilder(client)
-//	agent, err := builder.
-//	WithSystemPrompt("You are an assistant").
-//	WithTools(calculatorTool, searchTool).
-//	Build()
-func NewSimpleBuilder(llmClient llm.Client) *SimpleAgentBuilder {
-	return NewAgentBuilder[*core.AgentState](llmClient)
 }

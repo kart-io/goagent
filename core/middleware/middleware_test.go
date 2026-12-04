@@ -15,9 +15,6 @@ import (
 	"github.com/kart-io/goagent/core/state"
 )
 
-// Alias for convenience in tests
-var NewAgentState = state.NewAgentState
-
 func TestNewMiddlewareChain(t *testing.T) {
 	handler := func(ctx context.Context, req *MiddlewareRequest) (*MiddlewareResponse, error) {
 		return &MiddlewareResponse{Output: "result"}, nil
@@ -320,34 +317,30 @@ func TestMiddlewareChain_ConcurrentExecution(t *testing.T) {
 }
 
 func TestMiddlewareRequest(t *testing.T) {
-	state := NewAgentState()
-	state.Set("key", "value")
+	st := state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "test"})
 
 	req := &MiddlewareRequest{
 		Input:     "test input",
-		State:     state,
+		State:     st,
 		Metadata:  map[string]interface{}{"meta": "data"},
 		Headers:   map[string]string{"header": "value"},
 		Timestamp: time.Now(),
 	}
 
 	assert.Equal(t, "test input", req.Input)
-	assert.NotNil(t, req.State)
-	val, ok := req.State.Get("key")
-	assert.True(t, ok)
-	assert.Equal(t, "value", val)
+	assert.Same(t, st, req.State)
 	assert.Equal(t, "data", req.Metadata["meta"])
 	assert.Equal(t, "value", req.Headers["header"])
 	assert.NotZero(t, req.Timestamp)
 }
 
 func TestMiddlewareResponse(t *testing.T) {
-	state := NewAgentState()
+	st := state.NewUnifiedState(state.GoalAnchor{})
 	testErr := errors.New("test error")
 
 	resp := &MiddlewareResponse{
 		Output:   "test output",
-		State:    state,
+		State:    st,
 		Metadata: map[string]interface{}{"meta": "data"},
 		Headers:  map[string]string{"header": "value"},
 		Duration: 100 * time.Millisecond,
@@ -355,7 +348,7 @@ func TestMiddlewareResponse(t *testing.T) {
 	}
 
 	assert.Equal(t, "test output", resp.Output)
-	assert.NotNil(t, resp.State)
+	assert.Same(t, st, resp.State)
 	assert.Equal(t, "data", resp.Metadata["meta"])
 	assert.Equal(t, "value", resp.Headers["header"])
 	assert.Equal(t, 100*time.Millisecond, resp.Duration)

@@ -44,7 +44,7 @@ func adapterResources(t *testing.T) (context.Context, mg.Resources) {
 func TestNativeFactoryPlainChatRebuildsWithoutRequests(t *testing.T) {
 	ctx, r := adapterResources(t)
 	model := mocks.NewScriptedClient(mocks.TextReply("回答", "已完成"))
-	f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+	f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 		return builder.NewSimpleBuilder(model), nil, nil
 	}}
 	v := mg.Version{AgentID: "agent", Version: "v1", ConfigHash: "config"}
@@ -86,7 +86,7 @@ func TestNativeFactoryApprovalBoundToStoredDecision(t *testing.T) {
 			r.ApprovalReader = func(context.Context, string) (mg.Approval, error) { return approved, nil }
 			model := mocks.NewScriptedClient(mocks.ToolCallReply("申请操作", mocks.ToolCall("effect-1", "effect", `{}`)), mocks.TextReply("最终回复", "操作已处理"))
 			effects := 0
-			f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, ap tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+			f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, ap tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 				reg := tools.NewRegistry()
 				err := reg.Register(tools.NewBaseTool("effect", "受控操作", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 					effects++
@@ -147,7 +147,7 @@ func TestFactoryValidationAndCleanupOnBuildFailure(t *testing.T) {
 	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
 	want := errors.New("宿主构建失败")
 	cleaned := false
-	f := NativeFactory{BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+	f := NativeFactory{BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 		return nil, func(context.Context) error { cleaned = true; return nil }, want
 	}}
 	binding, err := f.Build(ctx, mg.Version{}, mg.Resources{})
@@ -155,7 +155,7 @@ func TestFactoryValidationAndCleanupOnBuildFailure(t *testing.T) {
 	require.NotNil(t, binding.Cleanup)
 	require.NoError(t, binding.Cleanup(ctx))
 	require.True(t, cleaned)
-	f.BuildAgent = func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+	f.BuildAgent = func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 		return nil, nil, nil
 	}
 	_, err = f.Build(ctx, mg.Version{}, mg.Resources{})

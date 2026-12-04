@@ -46,20 +46,18 @@ func TestDynamicPromptMiddleware_OnBefore_WithStringInput(t *testing.T) {
 	assert.Equal(t, "original prompt", modifiedReq.Metadata["original_prompt"])
 }
 
-func TestDynamicPromptMiddleware_OnBefore_WithState(t *testing.T) {
+func TestDynamicPromptMiddleware_OnBefore_WithMetadataContext(t *testing.T) {
 	modifier := func(req *MiddlewareRequest) string {
 		return "Modified: "
 	}
 	mw := NewDynamicPromptMiddleware(modifier)
 
-	state := NewAgentState()
-	state.Set("user_name", "Alice")
-	state.Set("conversation_history", "Previous discussion")
-
 	req := &MiddlewareRequest{
-		Input:    "original prompt",
-		State:    state,
-		Metadata: make(map[string]interface{}),
+		Input: "original prompt",
+		Metadata: map[string]interface{}{
+			"user_name":            "Alice",
+			"conversation_history": "Previous discussion",
+		},
 	}
 
 	modifiedReq, err := mw.OnBefore(context.Background(), req)
@@ -161,25 +159,6 @@ func TestRateLimiterMiddleware_OnBefore_ExceedsLimit(t *testing.T) {
 	_, err := mw.OnBefore(context.Background(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "rate limit exceeded")
-}
-
-func TestRateLimiterMiddleware_OnBefore_WithUserInState(t *testing.T) {
-	mw := NewRateLimiterMiddleware(2, 1*time.Second)
-
-	state := NewAgentState()
-	state.Set("user_id", "user123")
-
-	req := &MiddlewareRequest{
-		Input:    "request",
-		State:    state,
-		Metadata: make(map[string]interface{}),
-	}
-
-	mw.OnBefore(context.Background(), req)
-	mw.OnBefore(context.Background(), req)
-
-	_, err := mw.OnBefore(context.Background(), req)
-	assert.Error(t, err)
 }
 
 func TestRateLimiterMiddleware_OnBefore_WithUserInMetadata(t *testing.T) {

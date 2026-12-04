@@ -120,7 +120,7 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 	h := &nativeHarness{t: t, ctx: context.Background(), actor: mg.Actor{TenantID: "tenant", Subject: "operator"}, sessions: session.NewMemoryStore(), reader: &fixedReconciliations{}}
 	factory := NativeFactory{
 		Check: func(context.Context, mg.Version) error { return nil },
-		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 			reg := tools.NewRegistry()
 			for _, tool := range toolset {
 				if err := reg.Register(tool); err != nil {
@@ -323,7 +323,7 @@ func TestInterruptedRecordsExposeOperations(t *testing.T) {
 
 // 核对接口只校验并返回 absent；worker 据此带着核对结论调用 Run，由 Dispatcher 定案。
 func TestNativeReconcileReturnsAbsent(t *testing.T) {
-	caps, err := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+	caps, err := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
 		return nil, nil, nil
 	}}.Validate(context.Background(), mg.Version{})
 	require.NoError(t, err)

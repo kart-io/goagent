@@ -288,3 +288,46 @@ func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 	cell, _ := u.Mechanical.GetCell(CellRef{Scope: "agent/a", Key: "employee_id"})
 	require.Equal(t, "E-agent/a", cell.Value)
 }
+
+// 反序列化写回已有的机械状态与工作区对象：ctx 中绑定的指针恢复后仍指向同一份数据。
+func TestUnifiedStateUnmarshalRestoresInPlace(t *testing.T) {
+	src := NewUnifiedState(GoalAnchor{GoalID: "g1"})
+	require.NoError(t, src.Mechanical.SetCell(cellAt("s", "order_id", "A-1", "c1")))
+	require.NoError(t, src.Workspace.SetSteps([]PlanStep{{ID: "s1", Title: "查询"}}))
+	raw, err := json.Marshal(src)
+	require.NoError(t, err)
+
+	dst := NewUnifiedState(GoalAnchor{})
+	require.NoError(t, dst.Mechanical.SetCell(cellAt("s", "stale", "x", "c0")))
+	mechanical, workspace := dst.Mechanical, dst.Workspace
+	require.NoError(t, json.Unmarshal(raw, dst))
+
+	require.Same(t, mechanical, dst.Mechanical)
+	require.Same(t, workspace, dst.Workspace)
+	require.Equal(t, src.Mechanical.Snapshot(), mechanical.Snapshot(), "旧单元应被整体替换")
+	require.Equal(t, src.Workspace.Steps(), workspace.Steps())
+	require.Equal(t, "g1", dst.Anchor().GoalID)
+
+	require.Error(t, json.Unmarshal([]byte(`{"mechanical":[{"scope":"s","key":"k"}]}`), dst))
+	require.Equal(t, src.Mechanical.Snapshot(), mechanical.Snapshot(), "非法输入不应改动已有状态")
+}
+
+// 单元的复合值按深拷贝读写：修改写入方或读出方的值都不影响已存的单元。
+func TestStateCellValueIsDeepCopied(t *testing.T) {
+	m := NewMechanicalState()
+	value := map[string]any{"items": []any{"a"}, "meta": map[string]any{"k": "v"}}
+	require.NoError(t, m.SetCell(StateCell{Scope: "s", Key: "cart", Value: value,
+		Provenance: Provenance{ProducerTool: "cart", CallID: "c1"}}))
+	value["items"].([]any)[0] = "changed"
+	value["meta"].(map[string]any)["k"] = "changed"
+
+	cell, ok := m.GetCell(CellRef{Scope: "s", Key: "cart"})
+	require.True(t, ok)
+	got := cell.Value.(map[string]any)
+	require.Equal(t, "a", got["items"].([]any)[0])
+	require.Equal(t, "v", got["meta"].(map[string]any)["k"])
+
+	got["meta"].(map[string]any)["k"] = "mutated"
+	again, _ := m.GetCell(CellRef{Scope: "s", Key: "cart"})
+	require.Equal(t, "v", again.Value.(map[string]any)["meta"].(map[string]any)["k"])
+}

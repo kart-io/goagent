@@ -6,8 +6,8 @@
 
 ## Core Types
 
-- `AgentBuilder[S core.State]`: generic builder; `S` is the state type. `NewSimpleBuilder(client)` returns a `SimpleAgentBuilder` (`AgentBuilder[*core.AgentState]`).
-- `ConfigurableAgent[S]`: the result of `Build` / `BuildContext`. `Build` validates the configuration, assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `WithSessionLog` and `WithDurableScope`; long-term memory uses `WithLongTermMemory`.
+- `AgentBuilder`: created by `NewSimpleBuilder(client)`. Agent state is `*state.UnifiedState` (`WithState`); see [core/state](../core/state/README.md).
+- `ConfigurableAgent`: the result of `Build` / `BuildContext`. `Build` validates the configuration, assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `WithSessionLog` and `WithDurableScope`; long-term memory uses `WithLongTermMemory`.
 - `AgentConfig`: configuration; `DefaultAgentConfig()` sets no limits: MaxIterations 0 and Timeout 0 mean unlimited, and MaxTokens and Temperature are not sent unless set explicitly, so the LLM client configuration decides. Limits are caller policy; pass `WithMaxIterations(10).WithTimeout(5*time.Minute)` to keep the values used before v0.60. The quick constructors (`NewRAGAgent`, `NewChatAgent`, ...) still apply those values.
 
 ## Usage
@@ -81,7 +81,7 @@ In durable runs, PreStep, TurnStopping, prompt sections and contexts, per-step c
 
 `WithSessionLog(store)` records the session in the event log of [`core/session`](../core/session/README.md): model history is derived from the log (memory is no longer read), the conversation is recorded before each model request wherever it differs from the log, and rewrites of history by PreStep and others are recorded as `history/rewrite`, so every request can be rebuilt from the log. Durable runs can use `session.DurableStore(store, id)` as the durable journal, so operation snapshots and the conversation live in the same log; `session.BuildTrajectory` exports the log as a training trajectory. Both plain streaming chat and the native tool loop are supported; plain chat needs no placeholder tools.
 
-Adding `WithSessionState()` restores state across processes along with the session log: at the end of each turn the state is encoded into `turn/end`, and at the start of the next turn, if the state in the log is not the record corresponding to the current state (new process, switched session, or rewound), it replaces the current state; sessions with no record start from the state given at build time. Encoding is determined by the state type's `MarshalJSON`/`UnmarshalJSON`; `*core.AgentState` encodes as a JSON object and numbers become float64 after restoring; to preserve field types, define a custom state type that implements these two methods.
+Adding `WithSessionState()` restores state across processes along with the session log: at the end of each turn the state is encoded into `turn/end`, and at the start of the next turn, if the state in the log is not the record corresponding to the current state (new process, switched session, or rewound), it replaces the current state; sessions with no record start from the state given at build time. The state is restored in place, so the `*state.UnifiedState` returned by `GetState` and the mechanical state tools see in the context stay the same object; restored cell values are generic JSON types (numbers become float64).
 
 Each Agent writes only to the log it was explicitly configured with; sub-Agents and Handles called from tools do not inherit write access to the parent turn's log. When a sub-Agent needs its own log while sharing the same Store, the host should bind a separate session identity for the child call with `tools.WithSessionID(ctx, childID)`.
 

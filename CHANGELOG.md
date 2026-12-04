@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：Agent 状态统一为 `UnifiedState`
+
+此前 Agent 状态是 `map` 式的 `AgentState`（或泛型 `TypedState`），机械参数、叙事与计划混在一起，压缩会话时机械参数可能被模型复述后的值替换。现在状态固定为 `*state.UnifiedState`：叙事平面（目标锚点）、机械平面（带来源与版本的权威参数）、工作区平面（计划 DAG）。每次执行把机械平面绑定到 ctx，工具用 `state.MechanicalStateFrom(ctx)` 读写；压缩只改对话历史，不改机械平面。
+
+| 旧 | 新 |
+|---|---|
+| `builder.NewAgentBuilder[S](client)`、`AgentBuilder[S]`、`ConfigurableAgent[S]` | `builder.NewSimpleBuilder(client)`，返回非泛型 `*AgentBuilder`，`Build` 得到 `*ConfigurableAgent` |
+| `SimpleAgentBuilder`、`SimpleAgent` 别名 | `*AgentBuilder`、`*ConfigurableAgent` |
+| `execution.ConfigureBuilder[S](b, scope, id)` | `execution.ConfigureBuilder(b, scope, id)`，接收与返回 `*builder.AgentBuilder` |
+| `AgentOutput.State`、`GetState()` 返回状态类型 `S` | 返回 `*state.UnifiedState` |
+| `WithState(core.NewAgentState())`、`WithState(customState)` | `WithState(state.NewUnifiedState(state.GoalAnchor{...}))`；不调用时默认空锚点 |
+| `state.State`、`state.AgentState`、`NewAgentState`/`NewAgentStateWithData`、`state.TypedState`、`StateSchema`、`FieldSchema`、`FieldType*`、`SchemaRegistry`/`GlobalSchemaRegistry`、`StateEnvelope`、`core.State`、`core.AgentState`、`core.NewAgentState` | 删除；权威参数用 `Mechanical.SetCell`/`RequireFresh`，业务上下文用 `WithMetadata` |
+| 自定义状态类型（嵌入 `*core.AgentState`） | 目标写入 `GoalAnchor`，租户、用户等写入 `WithMetadata` |
+| `mocks.MockState`、`testing/mocks/mock_state.go` | 删除；`MockStore` 移到 `mock_store.go` |
+| `MiddlewareRequest.State`/`MiddlewareResponse.State` 为 `state.State` | 为 `*state.UnifiedState`；中间件读取的业务上下文改从 `MiddlewareRequest.Metadata` 取 |
+| 中间件写入状态的 `last_response`、`last_timestamp` | 删除 |
+| `GetMetrics()["state_size"]` | `GetMetrics()["mechanical_cells"]`（机械单元数） |
+| `ChatAgent`、`AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent` 把参数写入状态 | 写入元数据：`user_name`、`data_source`（另有 `data_source_type`）、`workflows`、`check_interval`、`sources`（另有 `sources_count`）；预设写入的状态键全部删除 |
+| `WithSessionState` 按状态类型的 `MarshalJSON`/`UnmarshalJSON` 编码 | 编码为 `UnifiedState` JSON 并原地恢复，`GetState` 与工具看到的始终是同一对象；恢复出的单元值是通用 JSON 类型 |
+| ctx 已经通过 `state.WithMechanicalState` 绑定机械状态时，执行照常进行 | 宿主绑定的返回 `CodeInvalidConfig`，不静默替换；外层 Agent 绑定的由嵌套 Agent 用自己的状态遮蔽 |
+
+迁移：
+
+1. 把 `NewAgentBuilder[...]` 换成 `NewSimpleBuilder`，删除类型参数。
+2. 删除 `WithState(core.NewAgentState())`；需要目标时用 `WithState(state.NewUnifiedState(anchor))`。
+3. 原来放进状态的业务字段改用 `WithMetadata`，中间件从 `req.Metadata` 读取；工具依赖的权威参数写成机械单元。
+4. 宿主不要再在执行 ctx 上调用 `state.WithMechanicalState`，改为 `WithState` 传入状态。
+
 ### 破坏性变更：执行范围绑定主体与权限
 
 此前主体与权限范围用 `WithPrincipal`、`WithAuthorityScope` 写入 ctx，任何拿到 ctx 的代码都能换成别的身份或更宽的权限；治理装配也不知道这次运行替谁执行。现在只能经 `interfaces.BindAuthority` 写入：第一次绑定为根，之后只能收窄，放宽直接报错；`execution.Scope` 从配置写入身份，治理装配要求必须有身份。

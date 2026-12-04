@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/cache"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -81,13 +81,9 @@ func basicMiddlewareDemo() {
 	chain.Use(middleware.NewTimingMiddleware())
 
 	// Execute request
-	state := core.NewAgentState()
-	state.Set("user", "Alice")
-
 	request := &middleware.MiddlewareRequest{
 		Input:     "What is Kubernetes?",
-		State:     state,
-		Metadata:  make(map[string]interface{}),
+		Metadata:  map[string]interface{}{"user": "Alice"},
 		Timestamp: time.Now(),
 	}
 
@@ -127,11 +123,9 @@ func exampleModelCache() builder.ModelCache {
 func dynamicPromptDemo() {
 	// Create prompt modifier function
 	promptModifier := func(req *middleware.MiddlewareRequest) string {
-		if req.State != nil {
-			if role, ok := req.State.Get("role"); ok {
-				original := fmt.Sprintf("%v", req.Input)
-				return fmt.Sprintf("You are a %s assistant. %s", role, original)
-			}
+		if role, ok := req.Metadata["role"]; ok {
+			original := fmt.Sprintf("%v", req.Input)
+			return fmt.Sprintf("You are a %s assistant. %s", role, original)
 		}
 		return fmt.Sprintf("%v", req.Input)
 	}
@@ -151,13 +145,9 @@ func dynamicPromptDemo() {
 
 	// Test with different roles
 	for _, role := range []string{"technical", "creative", "analytical"} {
-		state := core.NewAgentState()
-		state.Set("role", role)
-		state.Set("user_name", "Bob")
-
 		request := &middleware.MiddlewareRequest{
-			Input: "Explain cloud computing",
-			State: state,
+			Input:    "Explain cloud computing",
+			Metadata: map[string]interface{}{"role": role, "user_name": "Bob"},
 		}
 
 		resp, _ := chain.Execute(context.Background(), request)
@@ -246,14 +236,10 @@ func rateLimiterDemo() {
 	chain.Use(rateLimiter)
 
 	// Simulate multiple requests
-	state := core.NewAgentState()
-	state.Set("user_id", "user123")
-
 	for i := 1; i <= 5; i++ {
 		request := &middleware.MiddlewareRequest{
 			Input:    fmt.Sprintf("Request %d", i),
-			State:    state,
-			Metadata: make(map[string]interface{}),
+			Metadata: map[string]interface{}{"user_id": "user123"},
 		}
 
 		resp, err := chain.Execute(context.Background(), request)
@@ -274,22 +260,17 @@ func completeAgentDemo() {
 	store := memory.New()
 	ctx := context.Background()
 
-	// Create agent state
-	state := core.NewAgentState()
-	state.Set("session_id", "agent-session-001")
-	state.Set("user_name", "Charlie")
-	state.Set("user_role", "developer")
-	state.Set("conversation_count", 0)
+	// Session context carried in request metadata
+	session := map[string]interface{}{
+		"session_id": "agent-session-001",
+		"user_name":  "Charlie",
+		"user_role":  "developer",
+	}
+	conversationCount := 0
 
 	// Main agent handler (simulates LLM with context)
 	agentHandler := func(ctx context.Context, req *middleware.MiddlewareRequest) (*middleware.MiddlewareResponse, error) {
-		// Increment conversation count
-		if req.State != nil {
-			count, _ := req.State.Get("conversation_count")
-			if c, ok := count.(int); ok {
-				req.State.Set("conversation_count", c+1)
-			}
-		}
+		conversationCount++
 
 		output := fmt.Sprintf("Processing '%v'", req.Input)
 
@@ -306,7 +287,6 @@ func completeAgentDemo() {
 		}
 		return &middleware.MiddlewareResponse{
 			Output:   output,
-			State:    req.State,
 			Metadata: req.Metadata,
 		}, nil
 	}
@@ -317,10 +297,8 @@ func completeAgentDemo() {
 	// 1. Authentication middleware
 	authMiddleware := middleware.NewAuthenticationMiddleware(func(ctx context.Context, req *middleware.MiddlewareRequest) (bool, error) {
 		// Check if user is authenticated
-		if req.State != nil {
-			if userName, ok := req.State.Get("user_name"); ok && userName != "" {
-				return true, nil
-			}
+		if userName, ok := req.Metadata["user_name"]; ok && userName != "" {
+			return true, nil
 		}
 		return false, nil
 	})
@@ -345,10 +323,8 @@ func completeAgentDemo() {
 
 	// 3. Dynamic prompt middleware
 	dynamicPrompt := middleware.NewDynamicPromptMiddleware(func(req *middleware.MiddlewareRequest) string {
-		if req.State != nil {
-			if role, ok := req.State.Get("user_role"); ok {
-				return fmt.Sprintf("[Role: %v] %v", role, req.Input)
-			}
+		if role, ok := req.Metadata["user_role"]; ok {
+			return fmt.Sprintf("[Role: %v] %v", role, req.Input)
 		}
 		return fmt.Sprintf("%v", req.Input)
 	})
@@ -406,8 +382,7 @@ func completeAgentDemo() {
 
 		request := &middleware.MiddlewareRequest{
 			Input:     input,
-			State:     state,
-			Metadata:  make(map[string]interface{}),
+			Metadata:  maps.Clone(session),
 			Timestamp: time.Now(),
 		}
 
@@ -426,8 +401,7 @@ func completeAgentDemo() {
 
 	// Show final statistics
 	fmt.Println("  Final Statistics:")
-	count, _ := state.Get("conversation_count")
-	fmt.Printf("    - Conversation turns: %v\n", count)
+	fmt.Printf("    - Conversation turns: %d\n", conversationCount)
 
 	// Get average latency from timing middleware
 	avgLatency := timing.GetAverageLatency()

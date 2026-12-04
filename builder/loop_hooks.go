@@ -210,13 +210,13 @@ type PromptContext struct {
 // or given a new Version, resuming an old run fails with intent changed
 // instead of replaying results computed under the old configuration. Put a
 // configuration digest in Spec.Version when the hook's behavior depends on it.
-func (b *AgentBuilder[S]) WithPreStep(spec toolspkg.HookSpec, hook PreStepHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithPreStep(spec toolspkg.HookSpec, hook PreStepHook) *AgentBuilder {
 	b.config.PreStep = append(b.config.PreStep, HookRule[PreStepHook]{Spec: spec, Hook: hook})
 	return b
 }
 
 // WithRequestHook appends a Request hook (stage toolspkg.StagePreModel).
-func (b *AgentBuilder[S]) WithRequestHook(spec toolspkg.HookSpec, hook RequestHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithRequestHook(spec toolspkg.HookSpec, hook RequestHook) *AgentBuilder {
 	b.config.RequestHooks = append(b.config.RequestHooks, HookRule[RequestHook]{Spec: spec, Hook: hook})
 	return b
 }
@@ -224,7 +224,7 @@ func (b *AgentBuilder[S]) WithRequestHook(spec toolspkg.HookSpec, hook RequestHo
 // WithRequestError appends a RequestError hook (stage toolspkg.StageModelError).
 // Hooks are consulted only while the step has recoveries left; see
 // WithMaxRequestRecoveries.
-func (b *AgentBuilder[S]) WithRequestError(spec toolspkg.HookSpec, hook RequestErrorHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithRequestError(spec toolspkg.HookSpec, hook RequestErrorHook) *AgentBuilder {
 	b.config.RequestErrorHooks = append(b.config.RequestErrorHooks, HookRule[RequestErrorHook]{Spec: spec, Hook: hook})
 	return b
 }
@@ -232,26 +232,26 @@ func (b *AgentBuilder[S]) WithRequestError(spec toolspkg.HookSpec, hook RequestE
 // WithMaxRequestRecoveries sets the per-step number of retries RequestError
 // hooks may decide, not counting the first request. 0 (the default) means no
 // recovery: hooks are not consulted. Negative values are rejected by Build.
-func (b *AgentBuilder[S]) WithMaxRequestRecoveries(n int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithMaxRequestRecoveries(n int) *AgentBuilder {
 	b.config.MaxRequestRecoveries = n
 	return b
 }
 
 // WithTurnStopping appends a TurnStopping hook (stage
 // toolspkg.StageTurnStopping).
-func (b *AgentBuilder[S]) WithTurnStopping(spec toolspkg.HookSpec, hook TurnStoppingHook) *AgentBuilder[S] {
+func (b *AgentBuilder) WithTurnStopping(spec toolspkg.HookSpec, hook TurnStoppingHook) *AgentBuilder {
 	b.config.TurnStopping = append(b.config.TurnStopping, HookRule[TurnStoppingHook]{Spec: spec, Hook: hook})
 	return b
 }
 
 // WithPromptSections appends prompt sections to the system message.
-func (b *AgentBuilder[S]) WithPromptSections(sections ...PromptSection) *AgentBuilder[S] {
+func (b *AgentBuilder) WithPromptSections(sections ...PromptSection) *AgentBuilder {
 	b.config.PromptSections = append(b.config.PromptSections, sections...)
 	return b
 }
 
 // WithPromptContexts appends prompt contexts recomputed every step.
-func (b *AgentBuilder[S]) WithPromptContexts(contexts ...PromptContext) *AgentBuilder[S] {
+func (b *AgentBuilder) WithPromptContexts(contexts ...PromptContext) *AgentBuilder {
 	b.config.PromptContexts = append(b.config.PromptContexts, contexts...)
 	return b
 }
@@ -312,7 +312,7 @@ func renderPrompt(items []promptText, scope PromptScope) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (a *ConfigurableAgent[S]) sectionText(scope PromptScope) string {
+func (a *ConfigurableAgent) sectionText(scope PromptScope) string {
 	items := make([]promptText, len(a.config.PromptSections))
 	for i, s := range a.config.PromptSections {
 		items[i] = promptText{s.Name, s.Order, s.Text}
@@ -320,7 +320,7 @@ func (a *ConfigurableAgent[S]) sectionText(scope PromptScope) string {
 	return renderPrompt(items, scope)
 }
 
-func (a *ConfigurableAgent[S]) contextText(scope PromptScope) string {
+func (a *ConfigurableAgent) contextText(scope PromptScope) string {
 	items := make([]promptText, len(a.config.PromptContexts))
 	for i, c := range a.config.PromptContexts {
 		items[i] = promptText{c.Name, c.Order, c.Text}
@@ -346,7 +346,7 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	return append([]llm.Message{llm.SystemMessage(text)}, messages...)
 }
 
-func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) ([]llm.Message, PreStepResult, error) {
+func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) ([]llm.Message, PreStepResult, error) {
 	if len(a.config.PreStep) == 0 {
 		return messages, PreStepResult{}, nil
 	}
@@ -380,7 +380,7 @@ func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int
 	return o.Messages, o.Result, err
 }
 
-func (a *ConfigurableAgent[S]) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
+func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
 	return journaled(ctx, fmt.Sprintf("loop/stopping/%d", stopping.Step), func(ctx context.Context) (string, error) {
 		for _, rule := range a.config.TurnStopping {
 			var next string
@@ -400,7 +400,7 @@ func (a *ConfigurableAgent[S]) runTurnStopping(ctx context.Context, stopping *St
 
 // requestRecovery 返回本步模型请求失败时依次询问 RequestError 钩子的函数，取第一个重试决定；*attempt 累计本步的恢复次数，
 // 达到 MaxRequestRecoveries 后不再询问。messages 是钩子看到的本步对话。
-func (a *ConfigurableAgent[S]) requestRecovery(step int, messages *[]llm.Message, attempt *int) requestRecovery {
+func (a *ConfigurableAgent) requestRecovery(step int, messages *[]llm.Message, attempt *int) requestRecovery {
 	if len(a.config.RequestErrorHooks) == 0 {
 		return nil
 	}
@@ -437,7 +437,7 @@ type redirection struct {
 
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
-func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, round int, client llm.ToolStreamClient, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall *memory.Snapshot, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
+func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.ToolStreamClient, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall *memory.Snapshot, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
 	slot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err

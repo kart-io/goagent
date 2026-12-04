@@ -15,7 +15,7 @@ import (
 // memory of one Builder belong to one session, so the adapter executes
 // serially, and waiting can be canceled. Completion joins the event producer,
 // including cancellation evidence and cleanup, before releasing its resources.
-func (a *ConfigurableAgent[S]) AsRunnable() *core.StreamRunnable[any, *AgentOutput] {
+func (a *ConfigurableAgent) AsRunnable() *core.StreamRunnable[any, *AgentOutput] {
 	mode := core.StreamModeTokens
 	if capability, ok := a.llmClient.(core.StreamCapability); ok {
 		mode = capability.StreamMode()

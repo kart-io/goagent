@@ -12,7 +12,7 @@ import (
 // 本文件包含 AgentBuilder 的常用场景预设配置方法
 
 // ConfigureForRAG adds common RAG (retrieval-augmented generation) components.
-func (b *AgentBuilder[S]) ConfigureForRAG() *AgentBuilder[S] {
+func (b *AgentBuilder) ConfigureForRAG() *AgentBuilder {
 	// Retrieve fresh evidence for each request; answer caching must be explicit
 	// because documents and conversation history can change for the same query.
 	b.WithMiddleware(middleware.NewTimingMiddleware())
@@ -25,7 +25,7 @@ func (b *AgentBuilder[S]) ConfigureForRAG() *AgentBuilder[S] {
 }
 
 // ConfigureForChatbot adds common chatbot components.
-func (b *AgentBuilder[S]) ConfigureForChatbot() *AgentBuilder[S] {
+func (b *AgentBuilder) ConfigureForChatbot() *AgentBuilder {
 	// 添加聊天机器人中间件
 	b.WithMiddleware(
 		middleware.NewRateLimiterMiddleware(20, time.Minute),
@@ -47,7 +47,7 @@ func (b *AgentBuilder[S]) ConfigureForChatbot() *AgentBuilder[S] {
 }
 
 // ConfigureForAnalysis adds components for data analysis tasks.
-func (b *AgentBuilder[S]) ConfigureForAnalysis() *AgentBuilder[S] {
+func (b *AgentBuilder) ConfigureForAnalysis() *AgentBuilder {
 	// 添加分析中间件
 	b.WithMiddleware(
 		middleware.NewTimingMiddleware(),

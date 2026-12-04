@@ -59,7 +59,7 @@ const minTagKeyLen = 32
 const writeErrorDeleteTimeout = time.Second
 
 // WithModelCache enables caching for model calls.
-func (b *AgentBuilder[S]) WithModelCache(mc ModelCache) *AgentBuilder[S] {
+func (b *AgentBuilder) WithModelCache(mc ModelCache) *AgentBuilder {
 	b.config.ModelCache = &mc
 	return b
 }
@@ -145,7 +145,7 @@ func firstConfigError(rules []configRule) error {
 	return nil
 }
 
-func (b *AgentBuilder[S]) validateModelCache() error {
+func (b *AgentBuilder) validateModelCache() error {
 	mc := b.config.ModelCache
 	if mc == nil {
 		return nil
@@ -190,7 +190,7 @@ func withModelCacheScope(ctx context.Context, s *modelCacheScope) context.Contex
 }
 
 // modelCacheScope 按配置、会话 ID 与本轮记忆绑定构造缓存范围；身份不可得时不缓存。
-func (a *ConfigurableAgent[S]) modelCacheScope(ctx context.Context) *modelCacheScope {
+func (a *ConfigurableAgent) modelCacheScope(ctx context.Context) *modelCacheScope {
 	mc := a.config.ModelCache
 	if mc == nil {
 		return nil

@@ -24,7 +24,7 @@ A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Contex
 
 ## Standard Governance Assembly
 
-`execution.NewGovernedBuilder(client, scope, agentID, registry, dispatchConfig)` returns an ordinary `SimpleAgentBuilder`, a `GovernanceReport`, and an error, reusing Scope, Dispatcher, and Builder.
+`execution.NewGovernedBuilder(client, scope, agentID, registry, dispatchConfig)` returns an ordinary `*builder.AgentBuilder`, a `GovernanceReport`, and an error, reusing Scope, Dispatcher, and Builder.
 
 Creation requirements: the Scope has a valid `Principal`, an explicit root request budget and a positive tool quota; a Scope timeout or an absolute root budget deadline is configured; `Authorization`, a positive `MaxAdmissionConcurrency`, and `MaxQueued` are provided explicitly; at least one tool is registered, and the client implements `ToolStreamClient`. Other Dispatcher parameters keep their existing defaults, and the host still owns and closes the resources.
 

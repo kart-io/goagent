@@ -113,8 +113,8 @@ type MiddlewareRequest struct {
 	// Input is the original input to the agent/tool
 	Input interface{} `json:"input"`
 
-	// State is the current agent state
-	State state.State `json:"-"`
+	// State is the agent's unified state for this execution.
+	State *state.UnifiedState `json:"-"`
 
 	// Metadata holds additional request information
 	Metadata map[string]interface{} `json:"metadata"`
@@ -131,8 +131,8 @@ type MiddlewareResponse struct {
 	// Output is the result from the agent/tool
 	Output interface{} `json:"output"`
 
-	// State is the updated agent state
-	State state.State `json:"-"`
+	// State is the agent's unified state after this execution.
+	State *state.UnifiedState `json:"-"`
 
 	// Metadata holds additional response information
 	Metadata map[string]interface{} `json:"metadata"`

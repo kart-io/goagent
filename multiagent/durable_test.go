@@ -147,7 +147,7 @@ func interruptedModel(t *testing.T, e *env, client *mocks.ScriptedClient, resend
 	var lookups atomic.Int32
 	var s sessions
 	tool := withTools(t, tools.DispatchConfig{}, countingTool(t, "lookup", "x", &lookups))
-	factory := s.scripted(client, "answer", func(b *builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder {
+	factory := s.scripted(client, "answer", func(b *builder.AgentBuilder) *builder.AgentBuilder {
 		b = tool(b)
 		if resend {
 			b = b.WithInterruptedModelResends(2)
@@ -440,7 +440,7 @@ func TestDurableContractPreconditions(t *testing.T) {
 	e = newEnv(t, "contract-tool")
 	var calls atomic.Int32
 	raw := countingTool(t, "lookup", "x", &calls)
-	_, err = compile(t, e, agentGraph(t, s.scripted(client, "answer", func(b *builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder {
+	_, err = compile(t, e, agentGraph(t, s.scripted(client, "answer", func(b *builder.AgentBuilder) *builder.AgentBuilder {
 		return b.WithTools(raw)
 	})), "v1").Run(e.ctx(), e.id, ticket{Text: "q"}, "")
 	require.ErrorContains(t, err, "Dispatcher.Tools")

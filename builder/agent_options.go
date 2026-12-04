@@ -1,6 +1,9 @@
 package builder
 
-import "github.com/kart-io/goagent/core"
+import (
+	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/state"
+)
 
 // Agent 核心配置方法
 // 本文件包含 AgentBuilder 的核心 Agent 配置方法
@@ -20,17 +23,20 @@ import "github.com/kart-io/goagent/core"
 //	agent, _ := builder.NewSimpleBuilder(llm).
 //	    WithSystemPrompt("You are a friendly assistant").
 //	    Build()
-func (b *AgentBuilder[S]) WithSystemPrompt(prompt string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithSystemPrompt(prompt string) *AgentBuilder {
 	b.systemPrompt = prompt
 	return b
 }
 
-// WithState sets the agent state.
+// WithState sets the agent's unified state.
 //
-// [Advanced] Used for custom state types (requires familiarity with generics).
-// In most cases the default *core.AgentState is sufficient.
-func (b *AgentBuilder[S]) WithState(state S) *AgentBuilder[S] {
-	b.state = state
+// [Advanced] The default is state.NewUnifiedState with an empty goal anchor;
+// pass a state built with state.NewUnifiedState(anchor) to carry the host's
+// goal; Build rejects a zero-value UnifiedState. Each execution binds
+// st.Mechanical to the context for tool parameter binding. A mechanical state
+// bound by the host is rejected; one bound by an outer agent is shadowed.
+func (b *AgentBuilder) WithState(st *state.UnifiedState) *AgentBuilder {
+	b.state = st
 	return b
 }
 
@@ -45,7 +51,7 @@ func (b *AgentBuilder[S]) WithState(state S) *AgentBuilder[S] {
 //	    WithSystemPrompt("...").
 //	    WithCallbacks(core.NewStdoutCallback(true)).
 //	    Build()
-func (b *AgentBuilder[S]) WithCallbacks(callbacks ...core.Callback) *AgentBuilder[S] {
+func (b *AgentBuilder) WithCallbacks(callbacks ...core.Callback) *AgentBuilder {
 	b.callbacks = append(b.callbacks, callbacks...)
 	return b
 }
@@ -54,7 +60,7 @@ func (b *AgentBuilder[S]) WithCallbacks(callbacks ...core.Callback) *AgentBuilde
 //
 // [Core] Standard option for custom error handling logic (for example, retry or
 // fallback).
-func (b *AgentBuilder[S]) WithErrorHandler(handler func(error) error) *AgentBuilder[S] {
+func (b *AgentBuilder) WithErrorHandler(handler func(error) error) *AgentBuilder {
 	b.errorHandler = handler
 	return b
 }
@@ -62,7 +68,7 @@ func (b *AgentBuilder[S]) WithErrorHandler(handler func(error) error) *AgentBuil
 // WithMetadata adds metadata to the agent.
 //
 // [Advanced] Used to store custom key-value data.
-func (b *AgentBuilder[S]) WithMetadata(key string, value interface{}) *AgentBuilder[S] {
+func (b *AgentBuilder) WithMetadata(key string, value interface{}) *AgentBuilder {
 	b.metadata[key] = value
 	return b
 }

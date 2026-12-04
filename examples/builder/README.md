@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [simple/](simple/main.go) | 最简 Agent、带工具、常用配置、`QuickAgent`/`ChatAgent`、输出格式 | `NewSimpleBuilder`、`WithSystemPrompt`、`WithTools`、`WithMaxIterations`、`WithTemperature`、`WithOutputFormat`、`WithCustomOutputFormat` |
 | [core/](core/main.go) | 回调监控、超时与 token 控制、对话记忆多轮对话、错误处理、输出格式 | 上表加 `WithCallbacks`、`WithVerbose`、`WithTimeout`、`WithMaxTokens`、`WithSessionLog`、`WithSessionID`、`WithErrorHandler` |
-| [advanced/](advanced/main.go) | 泛型自定义状态、带中间件（日志、限流、缓存）的 Agent、会话管理、企业级配置（回调 + 元数据）、输出格式 | 上表加 `NewAgentBuilder[S]`、`WithState`、`WithMiddleware`、`WithMetadata` |
+| [advanced/](advanced/main.go) | 统一状态（目标锚点）、带中间件（日志、限流、缓存）的 Agent、会话管理、企业级配置（回调 + 元数据）、输出格式 | 上表加 `WithState`、`WithMiddleware`、`WithMetadata` |
 | [serialization/](serialization/) | 用 `WithInputSerializer` 在输入发给模型前脱敏 | `WithInputSerializer` |
 
 ## 运行
@@ -35,9 +35,9 @@ agent, err := builder.NewSimpleBuilder(llmClient).
     WithSessionID(sessionID).
     Build()
 
-// advanced：自定义状态类型
-agent, err := builder.NewAgentBuilder[*CustomState](llmClient).
-    WithState(customState).
+// advanced：统一状态承载目标锚点，业务上下文走元数据
+agent, err := builder.NewSimpleBuilder(llmClient).
+    WithState(state.NewUnifiedState(state.GoalAnchor{GoalID: "vip-request-001", Objective: "处理 VIP 用户的计算请求"})).
     WithMetadata("tenant_id", "tenant-001").
     Build()
 ```

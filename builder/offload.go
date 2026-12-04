@@ -27,7 +27,7 @@ import (
 // the host reclaims it; otherwise durable executions use the execution key (the
 // host calls o.Release once the run will no longer resume), and non-durable
 // executions use a temporary scope that is released when execution ends.
-func (b *AgentBuilder[S]) WithOffload(o *contextpolicy.Offload) *AgentBuilder[S] {
+func (b *AgentBuilder) WithOffload(o *contextpolicy.Offload) *AgentBuilder {
 	b.config.Offloads = append(b.config.Offloads, o)
 	if o == nil {
 		return b
@@ -43,7 +43,7 @@ func (b *AgentBuilder[S]) WithOffload(o *contextpolicy.Offload) *AgentBuilder[S]
 }
 
 // validateOffloads 要求每个结果卸载的读取工具恰好注册一次。
-func (b *AgentBuilder[S]) validateOffloads(toolset []interfaces.Tool) error {
+func (b *AgentBuilder) validateOffloads(toolset []interfaces.Tool) error {
 	if len(b.config.Offloads) == 0 {
 		return nil
 	}
@@ -66,7 +66,7 @@ func (b *AgentBuilder[S]) validateOffloads(toolset []interfaces.Tool) error {
 }
 
 // offloadScope 补齐结果作用域，返回的 release 在执行结束时释放本次生成的临时作用域；无需释放时为 nil。
-func (a *ConfigurableAgent[S]) offloadScope(ctx context.Context) (context.Context, func(context.Context) error) {
+func (a *ConfigurableAgent) offloadScope(ctx context.Context) (context.Context, func(context.Context) error) {
 	if len(a.config.Offloads) == 0 || contextpolicy.ResultScope(ctx) != "" {
 		return ctx, nil
 	}
@@ -87,7 +87,7 @@ func (a *ConfigurableAgent[S]) offloadScope(ctx context.Context) (context.Contex
 }
 
 // trackOffloads 用本步的对话重建引用表：持久运行恢复时 PreStep 的结果被回放，Reduce 没有执行。
-func (a *ConfigurableAgent[S]) trackOffloads(ctx context.Context, messages []llm.Message) {
+func (a *ConfigurableAgent) trackOffloads(ctx context.Context, messages []llm.Message) {
 	for _, o := range a.config.Offloads {
 		o.Track(ctx, messages)
 	}

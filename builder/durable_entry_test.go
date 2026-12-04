@@ -11,7 +11,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -73,7 +72,7 @@ func TestDurableScopesIsolateAgentResultsToolsAndRecovery(t *testing.T) {
 		ctx = budget.WithController(ctx, controller)
 		calls := 0
 		models := []*nativeEventModel{}
-		agents := []*ConfigurableAgent[*core.AgentState]{}
+		agents := []*ConfigurableAgent{}
 		for _, label := range []string{"A", "B"} {
 			reg := tools.NewRegistry()
 			require.NoError(t, reg.Register(tools.NewBaseTool("write", "write", `{"type":"object"}`, func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {

@@ -37,12 +37,12 @@ import (
 //
 // To let the model search or save memories itself, register m.Tools()
 // separately.
-func (b *AgentBuilder[S]) WithLongTermMemory(m *memory.Memory) *AgentBuilder[S] {
+func (b *AgentBuilder) WithLongTermMemory(m *memory.Memory) *AgentBuilder {
 	b.config.LongTermMemory = m
 	return b
 }
 
-func (b *AgentBuilder[S]) validateLongTermMemory() error {
+func (b *AgentBuilder) validateLongTermMemory() error {
 	if b.config.LongTermMemory == nil {
 		return nil
 	}
@@ -54,7 +54,7 @@ func (b *AgentBuilder[S]) validateLongTermMemory() error {
 
 // turnMemory 返回本轮的记忆绑定：stored 非空时是已记录的绑定（恢复的轮次），核对宿主的命名空间未变；
 // 否则按宿主当前的绑定生成。未配置长期记忆时为 nil。
-func (a *ConfigurableAgent[S]) turnMemory(ctx context.Context, stored json.RawMessage) (*memory.TurnMemory, error) {
+func (a *ConfigurableAgent) turnMemory(ctx context.Context, stored json.RawMessage) (*memory.TurnMemory, error) {
 	m := a.config.LongTermMemory
 	if m == nil {
 		return nil, nil
@@ -91,7 +91,7 @@ func (t *sessionTurn) deriveHistory(events []session.Event) ([]llm.Message, erro
 }
 
 // memoryJob 返回在轮次结束后按绑定 t 登记抽取任务的回调；未配置长期记忆或没有绑定时为 nil。
-func (a *ConfigurableAgent[S]) memoryJob(session string, start int64, aborted bool, t *memory.TurnMemory) func(context.Context, int64) error {
+func (a *ConfigurableAgent) memoryJob(session string, start int64, aborted bool, t *memory.TurnMemory) func(context.Context, int64) error {
 	m := a.config.LongTermMemory
 	if m == nil || t == nil {
 		return nil

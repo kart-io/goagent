@@ -300,36 +300,36 @@ func TestBuildRejectsConflictingHookSpecs(t *testing.T) {
 	allow := func(context.Context, *tools.Call) (tools.PreDecision, error) { return tools.PreDecision{}, nil }
 	tests := []struct {
 		name    string
-		build   func(*SimpleAgentBuilder) *SimpleAgentBuilder
+		build   func(*AgentBuilder) *AgentBuilder
 		wantErr string
 	}{
-		{"不同阶段重名", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"不同阶段重名", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithPreStep(testSpec("guard", ""), pre).WithToolFilter(testSpec("guard", ""), keepFilter())
 		}, "more than once"},
-		{"与 Dispatcher 管道钩子重名", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"与 Dispatcher 管道钩子重名", func(b *AgentBuilder) *AgentBuilder {
 			reg := tools.NewRegistry()
 			require.NoError(t, reg.Register(NewMockTool("search", "")))
 			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Pre: []tools.PreRule{{Spec: testSpec("guard", ""), Hook: allow}}}})
 			require.NoError(t, err)
 			return b.WithDispatcher(d).WithToolFilter(testSpec("guard", ""), keepFilter())
 		}, "more than once"},
-		{"同阶段写同一处", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"同阶段写同一处", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithToolFilter(tools.HookSpec{Name: "a", Writes: []string{"tools"}}, keepFilter()).
 				WithToolFilter(tools.HookSpec{Name: "b", Writes: []string{"tools"}}, keepFilter())
 		}, `both write "tools"`},
-		{"ToolSelect 不支持 soft", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"ToolSelect 不支持 soft", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithToolFilter(tools.HookSpec{Name: "a", Mode: tools.HookSoft}, keepFilter())
 		}, `mode "soft"`},
-		{"PreStep 不支持 FailClosed", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"PreStep 不支持 FailClosed", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithPreStep(tools.HookSpec{Name: "a", FailurePolicy: tools.FailClosed}, pre)
 		}, "fail_closed"},
-		{"阶段与注册点不符", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"阶段与注册点不符", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithPreStep(tools.HookSpec{Name: "a", Stage: tools.StageToolSelect}, pre)
 		}, "registered at"},
-		{"名字为空", func(b *SimpleAgentBuilder) *SimpleAgentBuilder {
+		{"名字为空", func(b *AgentBuilder) *AgentBuilder {
 			return b.WithToolFilter(tools.HookSpec{}, keepFilter())
 		}, "must be non-empty"},
-		{"钩子为空", func(b *SimpleAgentBuilder) *SimpleAgentBuilder { return b.WithToolFilter(testSpec("a", ""), nil) }, "为 nil"},
+		{"钩子为空", func(b *AgentBuilder) *AgentBuilder { return b.WithToolFilter(testSpec("a", ""), nil) }, "为 nil"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

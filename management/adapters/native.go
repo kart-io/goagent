@@ -21,7 +21,7 @@ import (
 // NativeFactory 由宿主提供固定实现版本的 Builder；适配器强制绑定管理身份与日志。
 type NativeFactory struct {
 	Check      func(context.Context, mg.Version) error
-	BuildAgent func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error)
+	BuildAgent func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error)
 	// Observe 可选：Run 对每个收到的事件先调用它再折叠结果；Inspect 的只读重放不调用。
 	// 钩子不影响任务结果，panic 会被忽略。
 	Observe func(ctx context.Context, task mg.Task, ev builder.AgentEvent)

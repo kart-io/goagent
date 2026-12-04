@@ -12,17 +12,18 @@ import (
 	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
 // ConfigurableAgent is a built agent with its full configuration.
-type ConfigurableAgent[S core.State] struct {
+type ConfigurableAgent struct {
 	llmClient       llm.Client
 	tools           []interfaces.Tool
 	systemPrompt    string
-	state           S
+	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
 	config          *AgentConfig
 	callbacks       []core.Callback
@@ -45,7 +46,7 @@ type ConfigurableAgent[S core.State] struct {
 }
 
 // Initialize prepares the agent for execution.
-func (a *ConfigurableAgent[S]) Initialize(ctx context.Context) (err error) {
+func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 初始化", &err)
 	if ctx == nil {
 		return agentErrors.Newf(agentErrors.CodeInvalidInput, "初始化 Agent 的 context 不能为空").WithComponent("builder").WithOperation("initialize")
@@ -70,13 +71,23 @@ func (a *ConfigurableAgent[S]) Initialize(ctx context.Context) (err error) {
 	return nil
 }
 
-func (a *ConfigurableAgent[S]) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
+// agentMechanicalKey 记录 Agent 自己绑定的机械状态，用来区分外层 Agent 与宿主的绑定。
+type agentMechanicalKey struct{}
+
+func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
 	// 如果配置了超时则应用
 	if a.config.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.config.Timeout)
 		defer cancel()
 	}
+
+	// 工具参数绑定读写本 Agent 的机械状态。外层 Agent 绑定的状态由嵌套 Agent 遮蔽；
+	// 宿主自行绑定的状态不能被静默替换。
+	if bound, ok := state.MechanicalStateFrom(ctx); ok && ctx.Value(agentMechanicalKey{}) != bound {
+		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "context 已绑定机械状态，Agent 使用 WithState 提供的状态").WithComponent("builder").WithOperation("execute")
+	}
+	ctx = context.WithValue(state.WithMechanicalState(ctx, a.state.Mechanical), agentMechanicalKey{}, a.state.Mechanical)
 
 	// 创建请求
 	request := &middleware.MiddlewareRequest{
@@ -127,7 +138,7 @@ func (a *ConfigurableAgent[S]) execute(ctx context.Context, input interface{}, c
 // handleError 让错误依次经过 errorHandler 与各回调的 OnError。
 // errorHandler 或 OnError 自身 panic 时直接返回 *PanicError，不再调用剩余回调，
 // 也不把这个 panic 再交给 errorHandler 或 OnError，避免回调处理自身 panic 形成递归。
-func (a *ConfigurableAgent[S]) handleError(ctx context.Context, err error) (handled error) {
+func (a *ConfigurableAgent) handleError(ctx context.Context, err error) (handled error) {
 	defer recoverPanic("Agent 错误处理回调", &handled)
 	if a.errorHandler != nil {
 		err = a.errorHandler(err)
@@ -143,7 +154,7 @@ func (a *ConfigurableAgent[S]) handleError(ctx context.Context, err error) (hand
 
 // notifyEnd 通知各回调的 OnEnd。OnEnd 自身 panic 时直接返回 *PanicError，
 // 不再调用剩余回调，也不交给 errorHandler 或 OnError（同 handleError，避免回调递归）。
-func (a *ConfigurableAgent[S]) notifyEnd(ctx context.Context, output *AgentOutput) (err error) {
+func (a *ConfigurableAgent) notifyEnd(ctx context.Context, output *AgentOutput) (err error) {
 	defer recoverPanic("Agent 完成回调", &err)
 	for _, cb := range a.callbacks {
 		if err := cb.OnEnd(ctx, output); err != nil {
@@ -154,7 +165,7 @@ func (a *ConfigurableAgent[S]) notifyEnd(ctx context.Context, output *AgentOutpu
 }
 
 // buildSystemPromptContent 构建完整的系统提示内容（包含输出格式指示）
-func (a *ConfigurableAgent[S]) buildSystemPromptContent() string {
+func (a *ConfigurableAgent) buildSystemPromptContent() string {
 	if a.systemPrompt == "" && a.config.OutputFormat == OutputFormatDefault {
 		return ""
 	}
@@ -183,7 +194,7 @@ func (a *ConfigurableAgent[S]) buildSystemPromptContent() string {
 }
 
 // invokeToolCall 为未声明 ToolMetadata.EmitsEvents 的工具发出 tool 生命周期事件；Dispatcher 派发的工具自己发出，不重复。
-func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall) (out *interfaces.ToolOutput, err error) {
+func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (out *interfaces.ToolOutput, err error) {
 	if a.emitsToolEvents(call.Name) {
 		return a.callTool(ctx, call)
 	}
@@ -201,7 +212,7 @@ func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall
 	return out, err
 }
 
-func (a *ConfigurableAgent[S]) emitsToolEvents(name string) bool {
+func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	for _, tool := range a.tools {
 		if tool.Name() == name {
 			return interfaces.DescribeTool(tool).EmitsEvents
@@ -211,7 +222,7 @@ func (a *ConfigurableAgent[S]) emitsToolEvents(name string) bool {
 }
 
 // callTool 保留工具状态，供直接返回路径校验成功标志。
-func (a *ConfigurableAgent[S]) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
+func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
@@ -239,30 +250,27 @@ func (a *ConfigurableAgent[S]) callTool(ctx context.Context, call ToolCall) (*in
 }
 
 // GetState returns the current state.
-func (a *ConfigurableAgent[S]) GetState() S {
+func (a *ConfigurableAgent) GetState() *state.UnifiedState {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.state
 }
 
 // GetMetrics returns agent metrics.
-func (a *ConfigurableAgent[S]) GetMetrics() map[string]interface{} {
+func (a *ConfigurableAgent) GetMetrics() map[string]interface{} {
 	metrics := make(map[string]interface{})
 
 	// 添加基本指标
 	metrics["session_id"] = a.config.SessionID
 	metrics["tools_count"] = len(a.tools)
 
-	// 如果可用则添加状态大小
-	if state, ok := any(a.state).(*core.AgentState); ok {
-		metrics["state_size"] = state.Size()
-	}
+	metrics["mechanical_cells"] = len(a.state.Mechanical.Snapshot())
 
 	return metrics
 }
 
 // Shutdown gracefully shuts down the agent.
-func (a *ConfigurableAgent[S]) Shutdown(ctx context.Context) (err error) {
+func (a *ConfigurableAgent) Shutdown(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 关闭", &err)
 	// 通知回调
 	for _, cb := range a.callbacks {
@@ -286,7 +294,7 @@ type ToolCall struct {
 // AgentOutput represents the result of an agent execution.
 type AgentOutput struct {
 	Result     interface{}
-	State      core.State
+	State      *state.UnifiedState
 	Metadata   map[string]interface{}
 	Duration   time.Duration
 	Timestamp  time.Time

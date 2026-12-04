@@ -160,7 +160,7 @@ type AgentConfig struct {
 // WithDurableScope sets a host-owned stable invocation name. Durable execution
 // requires it; different agents/calls in the same node must use different scopes.
 // Reusing the same scope means replaying the same logical invocation.
-func (b *AgentBuilder[S]) WithDurableScope(scope string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithDurableScope(scope string) *AgentBuilder {
 	b.config.DurableScope = scope
 	return b
 }
@@ -174,7 +174,7 @@ func (b *AgentBuilder[S]) WithDurableScope(scope string) *AgentBuilder[S] {
 // quota is insufficient. Committed turns, requests the model explicitly failed,
 // and tool calls are unaffected. n must stay the same for the entire lifetime
 // of a run; otherwise resuming reports a policy change.
-func (b *AgentBuilder[S]) WithInterruptedModelResends(n int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithInterruptedModelResends(n int) *AgentBuilder {
 	b.config.InterruptedModelResends = n
 	return b
 }
@@ -184,7 +184,7 @@ func (b *AgentBuilder[S]) WithInterruptedModelResends(n int) *AgentBuilder[S] {
 // records. 0 selects shared.DefaultInboxWriteTimeout (5s) and negative values
 // are rejected by Build. It cannot mean unlimited: these writes outlive the
 // caller's context, so a hung store would hold the goroutine forever.
-func (b *AgentBuilder[S]) WithPersistTimeout(d time.Duration) *AgentBuilder[S] {
+func (b *AgentBuilder) WithPersistTimeout(d time.Duration) *AgentBuilder {
 	b.config.PersistTimeout = d
 	return b
 }
@@ -229,7 +229,7 @@ func (c *AgentConfig) validateLimits() error {
 // Whoever enables it is responsible for the format, completeness, and
 // suitability of the tool results; model output format instructions are no
 // longer applied.
-func (b *AgentBuilder[S]) WithReturnDirectTools(names ...string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithReturnDirectTools(names ...string) *AgentBuilder {
 	b.config.ReturnDirectTools = append([]string(nil), names...)
 	return b
 }
@@ -244,7 +244,7 @@ func (b *AgentBuilder[S]) WithReturnDirectTools(names ...string) *AgentBuilder[S
 // n re-asks, or on the last round, it errors as before. In durable mode an
 // empty turn is recorded as completed and replayed on resume. Negative values
 // are treated as 0.
-func (b *AgentBuilder[S]) WithEmptyAnswerRetries(n int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithEmptyAnswerRetries(n int) *AgentBuilder {
 	b.config.EmptyAnswerRetries = max(n, 0)
 	return b
 }
@@ -270,7 +270,7 @@ func (b *AgentBuilder[S]) WithEmptyAnswerRetries(n int) *AgentBuilder[S] {
 // both in that order, and the Dispatcher's OnResult also fires in that order
 // after all calls finish. A failed call does not cancel the others; after all
 // finish, the earliest error in order is returned.
-func (b *AgentBuilder[S]) WithParallelToolCalls(n int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithParallelToolCalls(n int) *AgentBuilder {
 	b.config.ParallelToolCalls = max(n, 0)
 	return b
 }
@@ -289,7 +289,7 @@ func (b *AgentBuilder[S]) WithParallelToolCalls(n int) *AgentBuilder[S] {
 //
 // A finished run ctx, budget exhaustion, panics, and durable waits always abort
 // the run.
-func (b *AgentBuilder[S]) WithToolErrorFeedback() *AgentBuilder[S] {
+func (b *AgentBuilder) WithToolErrorFeedback() *AgentBuilder {
 	b.config.ToolErrorFeedback = true
 	return b
 }
@@ -303,7 +303,7 @@ func (b *AgentBuilder[S]) WithToolErrorFeedback() *AgentBuilder[S] {
 // stalls, and under the default rule such a failure is not retried. For callers
 // that display output incrementally through ExecuteStream or Stream, enabling
 // it makes retries show already-displayed fragments a second time.
-func (b *AgentBuilder[S]) WithReplayablePartialOutput() *AgentBuilder[S] {
+func (b *AgentBuilder) WithReplayablePartialOutput() *AgentBuilder {
 	b.config.ReplayablePartialOutput = true
 	return b
 }
@@ -323,7 +323,7 @@ func DefaultAgentConfig() *AgentConfig {
 // Build. The last round is sent without tools only when a limit is set, so the
 // model still answers instead of hitting the limit mid tool call. The previous
 // default was shared.DefaultAgentMaxIterations (10).
-func (b *AgentBuilder[S]) WithMaxIterations(max int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithMaxIterations(max int) *AgentBuilder {
 	b.config.MaxIterations = max
 	return b
 }
@@ -333,7 +333,7 @@ func (b *AgentBuilder[S]) WithMaxIterations(max int) *AgentBuilder[S] {
 // [Core] 0, the default, means no turn timeout (the caller's context still
 // applies); negative values are rejected by Build. The previous default was
 // shared.DefaultAgentExecutionTimeout (5 minutes).
-func (b *AgentBuilder[S]) WithTimeout(timeout time.Duration) *AgentBuilder[S] {
+func (b *AgentBuilder) WithTimeout(timeout time.Duration) *AgentBuilder {
 	b.config.Timeout = timeout
 	return b
 }
@@ -343,7 +343,7 @@ func (b *AgentBuilder[S]) WithTimeout(timeout time.Duration) *AgentBuilder[S] {
 // [Core] Standard option that limits the maximum number of tokens in the LLM
 // response (unset by default, deferring to the LLM client configuration). Use
 // it to control cost and response length.
-func (b *AgentBuilder[S]) WithMaxTokens(max int) *AgentBuilder[S] {
+func (b *AgentBuilder) WithMaxTokens(max int) *AgentBuilder {
 	if max > 0 {
 		b.config.MaxTokens = max
 	}
@@ -357,7 +357,7 @@ func (b *AgentBuilder[S]) WithMaxTokens(max int) *AgentBuilder[S] {
 // - 0.0-0.3: precise, deterministic (fact lookup, code generation)
 // - 0.4-0.7: balanced (general conversation)
 // - 0.8-1.0: creative (writing, brainstorming)
-func (b *AgentBuilder[S]) WithTemperature(temp float64) *AgentBuilder[S] {
+func (b *AgentBuilder) WithTemperature(temp float64) *AgentBuilder {
 	if temp >= 0 && temp <= 2.0 {
 		b.config.Temperature, b.config.TemperatureSet = temp, true
 	}
@@ -368,7 +368,7 @@ func (b *AgentBuilder[S]) WithTemperature(temp float64) *AgentBuilder[S] {
 //
 // [Advanced] Used for checkpointing and session recovery (auto-generated by
 // default).
-func (b *AgentBuilder[S]) WithSessionID(sessionID string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithSessionID(sessionID string) *AgentBuilder {
 	if sessionID != "" {
 		b.config.SessionID = sessionID
 	}
@@ -378,7 +378,7 @@ func (b *AgentBuilder[S]) WithSessionID(sessionID string) *AgentBuilder[S] {
 // WithVerbose sets whether verbose logging is enabled.
 //
 // [Core] Standard option for debugging and development (default false).
-func (b *AgentBuilder[S]) WithVerbose(verbose bool) *AgentBuilder[S] {
+func (b *AgentBuilder) WithVerbose(verbose bool) *AgentBuilder {
 	b.config.Verbose = verbose
 	return b
 }
@@ -399,7 +399,7 @@ func (b *AgentBuilder[S]) WithVerbose(verbose bool) *AgentBuilder[S] {
 //	    WithSystemPrompt("You are an assistant").
 //	    WithOutputFormat(builder.OutputFormatPlainText).
 //	    Build()
-func (b *AgentBuilder[S]) WithOutputFormat(format OutputFormat) *AgentBuilder[S] {
+func (b *AgentBuilder) WithOutputFormat(format OutputFormat) *AgentBuilder {
 	b.config.OutputFormat = format
 	return b
 }
@@ -415,7 +415,7 @@ func (b *AgentBuilder[S]) WithOutputFormat(format OutputFormat) *AgentBuilder[S]
 //	    WithSystemPrompt("You are an assistant").
 //	    WithCustomOutputFormat("Reply in a table, one item per row").
 //	    Build()
-func (b *AgentBuilder[S]) WithCustomOutputFormat(prompt string) *AgentBuilder[S] {
+func (b *AgentBuilder) WithCustomOutputFormat(prompt string) *AgentBuilder {
 	if prompt != "" {
 		b.config.OutputFormat = OutputFormatCustom
 		b.config.CustomOutputPrompt = prompt

@@ -20,7 +20,6 @@ graph TB
     subgraph "Mock 层"
         MockTool[MockTool<br/>工具 Mock]
         MockLLM[MockLLMClient<br/>LLM Mock]
-        MockState[MockState<br/>状态 Mock]
         MockStore[MockStore<br/>存储 Mock]
     end
 
@@ -32,7 +31,6 @@ graph TB
 
     MockTool --> Agent
     MockLLM --> Agent
-    MockState --> Agent
     MockStore --> Memory
     style MockLLM fill:#e8f5e9
 ```
@@ -98,22 +96,7 @@ sequenceDiagram
 | `SetStreamChunks(chunks...)` | 设置流式分块 |
 | `CompleteStream(ctx, req)` | 依次返回各分块增量，最后是终止块 |
 
-### 4. MockState 状态 Mock
-
-**实现接口**：`state.State`
-
-**核心功能**：
-
-| 方法 | 说明 |
-|------|------|
-| `Get/Set/Delete/Clear` | 基础 CRUD |
-| `Snapshot/Restore/Clone` | 快照管理 |
-| `Update/Keys/Size` | 批量更新与查询（`SetUpdateFunc` 的回调只在 `Update` 中触发） |
-| `GetString/Int/Bool/Float64/Time` | 类型化获取 |
-| `SetUpdateFunc(fn)` | 设置更新回调 |
-| `GetStats()` | 获取统计 (get/set 次数) |
-
-### 5. MockStore 存储 Mock
+### 4. MockStore 存储 Mock
 
 **实现接口**：`store.Store`
 
@@ -129,7 +112,7 @@ sequenceDiagram
 | `SetError(should, msg)` | 配置错误 |
 | `GetStats()` | 获取统计 |
 
-### 6. MockToolRegistry 工具注册表 Mock
+### 5. MockToolRegistry 工具注册表 Mock
 
 **核心功能**：
 
@@ -140,7 +123,7 @@ sequenceDiagram
 | `List()` | 列出所有工具 |
 | `Clear()` | 清空注册表 |
 
-### 7. MockToolExecutor 工具执行器 Mock
+### 6. MockToolExecutor 工具执行器 Mock
 
 **核心功能**：
 
@@ -257,40 +240,6 @@ func TestStreamingResponse(t *testing.T) {
 }
 ```
 
-### Mock 状态测试
-
-```go
-func TestStateManagement(t *testing.T) {
-    state := mocks.NewMockState()
-
-    // 设置更新回调
-    var updates []string
-    state.SetUpdateFunc(func(key string, value interface{}) error {
-        updates = append(updates, key)
-        return nil
-    })
-
-    // 执行操作
-    state.Set("key1", "value1")
-    state.Update(map[string]interface{}{
-        "key2": "value2",
-        "key3": "value3",
-    })
-
-    // 验证
-    require.Equal(t, 2, len(updates))
-
-    // 快照和恢复
-    snapshot := state.Snapshot()
-    state.Clear()
-    state.Restore(snapshot)
-
-    val, ok := state.GetString("key1")
-    require.True(t, ok)
-    require.Equal(t, "value1", val)
-}
-```
-
 ### Mock 存储测试
 
 ```go
@@ -392,9 +341,6 @@ ToolCallReply(name string, calls ...llm.ToolCall) ScriptedRule
 ToolCall(id, tool, arguments string) llm.ToolCall
 RequestContains(parts ...string) func(*llm.CompletionRequest) bool
 
-// 状态 Mock
-NewMockState() *MockState
-
 // 存储 Mock
 NewMockStore() *MockStore
 ```
@@ -413,8 +359,7 @@ testing/
 │   │   └── MockStreamingLLMClient
 │   ├── scripted_client.go # 按规则逐条回复的模型 Mock，可发起工具调用
 │   │   └── ScriptedClient
-│   └── mock_state.go      # 状态和存储 Mock
-│       ├── MockState
+│   └── mock_store.go      # 存储 Mock
 │       └── MockStore
 ├── panictest/             # 在子进程中运行可能使进程退出的测试
 └── replay/                # 会话日志回放

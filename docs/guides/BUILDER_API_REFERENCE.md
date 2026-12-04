@@ -8,12 +8,11 @@ Quick reference for the `builder` package's methods, grouped by purpose. `go doc
 
 | Function | Description |
 |---|---|
-| `NewSimpleBuilder(client llm.Client) *SimpleAgentBuilder` | Common entry point, equivalent to `NewAgentBuilder[*core.AgentState]` |
-| `NewAgentBuilder[S core.State](client)` | Custom state type `S`; `WithState` is required when `S` is not `*core.AgentState` |
-| `Build() (*ConfigurableAgent[S], error)` | Equivalent to `BuildContext(context.Background())` |
-| `BuildContext(ctx) (*ConfigurableAgent[S], error)` | Passes the host context to initialization callbacks and rejects nil or canceled contexts; see [Host Integration](HOST_INTEGRATION.md) |
+| `NewSimpleBuilder(client llm.Client) *AgentBuilder` | The only constructor |
+| `Build() (*ConfigurableAgent, error)` | Equivalent to `BuildContext(context.Background())` |
+| `BuildContext(ctx) (*ConfigurableAgent, error)` | Passes the host context to initialization callbacks and rejects nil or canceled contexts; see [Host Integration](HOST_INTEGRATION.md) |
 
-State is kept in process only; Build neither loads nor saves state. For session persistence use `WithSessionLog` and `WithDurableScope`.
+State is kept in process only; Build neither loads nor saves state. For session persistence use `WithSessionLog` and `WithDurableScope`; `WithSessionState` additionally restores the state from the session log.
 
 ## Basic Configuration
 
@@ -101,7 +100,7 @@ return builder.NewSimpleBuilder(client).
 | `WithLongTermMemory(*memory.Memory)` | none | Cross-session long-term memory: recalls each turn and registers an extraction task at turn end; requires `WithSessionLog` and `memory.WithNamespace` in the request context; recall applies only to native tool streaming; Request hooks must not rewrite or move the recall message |
 | `WithModelCache(builder.ModelCache)` | none | Model call cache keyed by the full request; `Scope` declares a trusted isolation identity (defaults to the long-term memory namespace when long-term memory is configured); `Erase` is `EraseOff` / `EraseAuto` (default) / `EraseRequired`; with tag-based deletion `TagKey` must be at least 32 bytes; `Build` validates the config, see the [Caching Guide](CACHING_GUIDE.md#model-call-caching) |
 | `WithSessionID(string)` | `session-<nanosecond timestamp>` | Default session ID for the session log; `tools.WithSessionID` in the request context takes precedence |
-| `WithState(S)` | `core.NewAgentState()` | Initial state |
+| `WithState(*state.UnifiedState)` | `state.NewUnifiedState(state.GoalAnchor{})` | Initial state; its mechanical plane is bound to the context of every execution, see [core/state](../../core/state/README.md) |
 
 Multi-step tasks that must resume after a process restart use `core/durable` and `workflow`; see [Native Orchestration](NATIVE_ORCHESTRATION.md).
 
@@ -175,12 +174,12 @@ Provider support:
 | `QuickAgent(client, systemPrompt)` | System prompt only |
 | `ChatAgent(client, userName)` | Chat prompt + `ConfigureForChatbot` |
 | `RAGAgent(client, retriever)` | `ConfigureForRAG` + retrieval; `retriever` may be a `DocumentRetriever`, an object with a `Retrieve` method, or a `VectorStore` (top 4); with nil only the prompt is set |
-| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`, data source written to state |
+| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`, data source written to metadata `data_source` |
 | `WorkflowAgent(client, workflows)` | Logging, circuit breaker, and validation middleware, MaxIterations 15 |
 | `MonitoringAgent(client, checkInterval)` | Rate limiting and timing middleware, MaxIterations 100, Temperature 0.3 |
 | `ResearchAgent(client, sources)` | Timing middleware, MaxTokens 4000, Temperature 0.5, MaxIterations 15 |
 
-Quick functions return `*SimpleAgent` (`ConfigurableAgent[*core.AgentState]`).
+Quick functions return `*ConfigurableAgent` and put their parameters in metadata (`user_name`, `data_source`, `workflows`, `check_interval`, `sources`).
 
 ## ConfigurableAgent
 
@@ -190,7 +189,7 @@ Quick functions return `*SimpleAgent` (`ConfigurableAgent[*core.AgentState]`).
 | `ExecuteStream(ctx, input) (<-chan AgentEvent, error)` | Channel form of the same event source |
 | `Start(ctx, input) *Handle` | In-process background run; `Handle` provides `Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`. Supports native tool streaming only; it is not a durable background scheduling service |
 | `Initialize(ctx)`, `Shutdown(ctx)` | Lifecycle; Build has already called Initialize |
-| `GetState()`, `GetMetrics()` | Current state and metrics |
+| `GetState()`, `GetMetrics()` | Current `*state.UnifiedState` and metrics (`mechanical_cells` is the mechanical cell count) |
 
 All execution entry points of the same agent are serialized per session; for cross-session concurrency create separate agents. For an entry point behavior comparison see the [Execution Contract](EXECUTION_CONTRACT.md).
 
@@ -198,23 +197,23 @@ All execution entry points of the same agent are serialized per session; for cro
 
 `Interrupt` requests cooperative cancellation; `Wait` still waits for the current turn's execution source to exit and for synchronous tool cleanup, and a timeout on the wait context only ends the wait. Durable Followup chains must be rebuilt by the host in their original batches; Start/WithResume does not automatically resume their scheduling.
 
-## Custom State
+## State and Metadata
+
+Authoritative parameters go in the mechanical plane of the state; business context such as tenant or user goes in metadata, which middleware reads from `MiddlewareRequest.Metadata`.
 
 ```go
-type CustomState struct {
-    *core.AgentState
-    Tenant string
-}
-
-agent, err := builder.NewAgentBuilder[*CustomState](client).
-    WithState(&CustomState{AgentState: core.NewAgentState(), Tenant: "t1"}).
+agent, err := builder.NewSimpleBuilder(client).
+    WithState(state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "Handle tenant requests"})).
+    WithMetadata("tenant_id", "t1").
     WithSystemPrompt("You are an enterprise assistant").
     Build()
 if err != nil {
     return err
 }
-fmt.Println(agent.GetState().Tenant)
+fmt.Println(agent.GetState().Anchor().Objective)
 ```
+
+The context of an execution must not already carry a mechanical state the host bound with `state.WithMechanicalState`; the agent binds its own and rejects the run otherwise. A state bound by an outer agent is allowed: a nested agent shadows it with its own.
 
 ## Agent Identity and Usage
 

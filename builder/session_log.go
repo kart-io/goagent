@@ -7,9 +7,9 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -29,39 +29,28 @@ import (
 // turn; otherwise the turn is recorded as aborted and its messages do not enter
 // history. Durable runs can use session.DurableStore(store, id) as the durable
 // journal, so operation snapshots and the conversation live in the same log.
-func (b *AgentBuilder[S]) WithSessionLog(store session.Store) *AgentBuilder[S] {
+func (b *AgentBuilder) WithSessionLog(store session.Store) *AgentBuilder {
 	b.config.SessionLog = store
 	return b
 }
 
-// WithSessionState makes state recoverable across processes along with the
-// session log; it requires WithSessionLog. At the end of each turn the state is
-// recorded as JSON in that turn's turn/end; when a turn starts, if the state in
-// the log is not the entry corresponding to the current state, it replaces the
-// current state first; sessions with no record start from the state at build
-// time. Rewinding the session rewinds the state with it. The state type must
-// implement MarshalJSON and UnmarshalJSON, and the encoding is up to the state
-// type; *core.AgentState encodes as a JSON object, and restored values are
-// generic JSON types.
-func (b *AgentBuilder[S]) WithSessionState() *AgentBuilder[S] {
+// WithSessionState makes the unified state recoverable across processes along
+// with the session log; it requires WithSessionLog. At the end of each turn the
+// state is recorded as JSON in that turn's turn/end; when a turn starts, if the
+// state in the log is not the entry corresponding to the current state, it
+// replaces the current state first; sessions with no record start from the state
+// at build time. Rewinding the session rewinds the state with it.
+func (b *AgentBuilder) WithSessionState() *AgentBuilder {
 	b.config.SessionState = true
 	return b
 }
 
-type stateCodec interface {
-	MarshalJSON() ([]byte, error)
-	UnmarshalJSON([]byte) error
-}
-
 // encodeSessionState 校验 WithSessionState 的前提并编码构建时的状态。
-func encodeSessionState(log session.Store, state core.State) (json.RawMessage, error) {
+func encodeSessionState(log session.Store, st *state.UnifiedState) (json.RawMessage, error) {
 	if log == nil {
 		return nil, agentErrors.NewInvalidConfigError("builder", "session_state", "WithSessionState 需要 WithSessionLog")
 	}
-	if _, ok := state.(stateCodec); !ok {
-		return nil, agentErrors.NewInvalidConfigError("builder", "session_state", fmt.Sprintf("WithSessionState 要求状态类型 %T 实现 MarshalJSON 与 UnmarshalJSON", state))
-	}
-	data, err := json.Marshal(state)
+	data, err := json.Marshal(st)
 	if err != nil {
 		return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidConfig, "编码初始状态失败")
 	}
@@ -69,7 +58,7 @@ func encodeSessionState(log session.Store, state core.State) (json.RawMessage, e
 }
 
 // restoreSessionState 让当前状态与会话 id 在 events 中的最后状态一致。
-func (a *ConfigurableAgent[S]) restoreSessionState(id string, events []session.Event) error {
+func (a *ConfigurableAgent) restoreSessionState(id string, events []session.Event) error {
 	if !a.config.SessionState {
 		return nil
 	}
@@ -100,7 +89,7 @@ func (a *ConfigurableAgent[S]) restoreSessionState(id string, events []session.E
 }
 
 // bindSessionTurn 记录轮次结束时编码状态，写入后把当前状态绑定到该条 turn/end。
-func (a *ConfigurableAgent[S]) bindSessionTurn(turn *sessionTurn, id string) {
+func (a *ConfigurableAgent) bindSessionTurn(turn *sessionTurn, id string) {
 	if !a.config.SessionState {
 		return
 	}
@@ -140,7 +129,7 @@ const (
 	plainNoneMode   = "plain-none/1"
 )
 
-func (a *ConfigurableAgent[S]) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) error {
+func (a *ConfigurableAgent) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) error {
 	turn.recallMode = start.RecallMode
 	native := nativeToolLoop(a.llmClient, len(a.tools)) != nil
 	if start.RecallMode != "" && native {
@@ -170,7 +159,7 @@ func sessionTurnFrom(ctx context.Context) *sessionTurn {
 	return t
 }
 
-func (a *ConfigurableAgent[S]) sessionLogID(ctx context.Context) string {
+func (a *ConfigurableAgent) sessionLogID(ctx context.Context) string {
 	if id := tools.SessionIDFrom(ctx); id != "" {
 		return id
 	}
@@ -178,7 +167,7 @@ func (a *ConfigurableAgent[S]) sessionLogID(ctx context.Context) string {
 }
 
 // openSessionTurn 读取日志、处理未结束的轮次并开始本轮，返回日志推导的历史。
-func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (*sessionTurn, []llm.Message, error) {
+func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (*sessionTurn, []llm.Message, error) {
 	id := a.sessionLogID(ctx)
 	if id == "" {
 		return nil, nil, agentErrors.NewInvalidConfigError("builder", "session_id", "会话日志需要会话 ID")

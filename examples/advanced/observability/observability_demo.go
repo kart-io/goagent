@@ -8,7 +8,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/observability"
@@ -88,9 +87,8 @@ func main() {
 
 	// 创建 Agent
 	llmClient := &MockLLMClient{}
-	agent, err := builder.NewAgentBuilder[*core.AgentState](llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
+	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
 		WithSystemPrompt("You are a helpful AI assistant with full observability.").
-		WithState(core.NewAgentState()).
 		WithMetadata("agent.name", "observability-agent").
 		WithMetadata("agent.type", "demo").
 		Build()

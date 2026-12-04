@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -72,7 +71,7 @@ func lastUser(t *testing.T, req llm.CompletionRequest) llm.Message {
 	return llm.Message{}
 }
 
-func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState]) *ConfigurableAgent[*core.AgentState] {
+func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*AgentBuilder) *AgentBuilder) *ConfigurableAgent {
 	t.Helper()
 	b := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("img")
 	if r != nil {
@@ -95,7 +94,7 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.ToolCallReply("查", mocks.ToolCall("c1", "lookup", "{}")), mocks.TextReply("好", "好"))
 	r := resolveTo(dataURL)
 	var stepImages, hookImages [][]llm.ImagePart
-	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
+	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(b *AgentBuilder) *AgentBuilder {
 		return b.WithTools(plainTool()).
 			WithPreStep(testSpec("pre", ""), func(_ context.Context, s *Step) (PreStepResult, error) {
 				for _, m := range s.Messages {
@@ -151,7 +150,7 @@ func TestResolverURLChangeKeepsIntent(t *testing.T) {
 		return fmt.Sprintf("https://cdn.example/%s?sig=%d", req.Part.Ref, n), nil
 	}}
 	input := UserInput{Text: "看图", Images: []llm.ImagePart{imageRef(1)}}
-	resend := func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
+	resend := func(b *AgentBuilder) *AgentBuilder {
 		return b.WithInterruptedModelResends(1)
 	}
 
@@ -284,7 +283,7 @@ func TestTurnAgeCountsSessionTurnsNotInTurnMessages(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.TextReply("1", "答1"), mocks.TextReply("2a", "答2a"), mocks.TextReply("2b", "答2b"), mocks.TextReply("3", "答3"))
 	r := resolveTo(dataURL)
 	continued := 0
-	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
+	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(b *AgentBuilder) *AgentBuilder {
 		return b.WithTools(plainTool()).WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
 			// 只在第 2 轮续跑一次：轮次内追加的用户消息不开始新轮次。
 			if len(model.Requests()) == 2 && continued == 0 {
@@ -337,7 +336,7 @@ func TestImageRefWithoutResolverFails(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			store := session.NewMemoryStore()
 			model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
-			agent := imageAgent(t, model, store, nil, ImagePolicy{}, func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
+			agent := imageAgent(t, model, store, nil, ImagePolicy{}, func(b *AgentBuilder) *AgentBuilder {
 				if test.tools {
 					return b.WithTools(plainTool())
 				}
@@ -391,7 +390,7 @@ func TestTransientResolverErrorFailsRequest(t *testing.T) {
 			return dataURL(req), nil
 		}}
 		var seen []error
-		retry := func(b *AgentBuilder[*core.AgentState]) *AgentBuilder[*core.AgentState] {
+		retry := func(b *AgentBuilder) *AgentBuilder {
 			return b.WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 				seen = append(seen, f.Err)
 				return RequestErrorDecision{Action: RequestRetry}, nil

@@ -76,7 +76,7 @@ type ImagePolicy struct {
 // Without a resolver, any image without a URL fails the run with
 // CodeInvalidInput before the model is called. Each call replaces the previous
 // resolver and policy.
-func (b *AgentBuilder[S]) WithImageResolver(r ImageResolver, p ImagePolicy) *AgentBuilder[S] {
+func (b *AgentBuilder) WithImageResolver(r ImageResolver, p ImagePolicy) *AgentBuilder {
 	b.config.images = &imageConfig{resolve: r, policy: p}
 	return b
 }
@@ -87,7 +87,7 @@ type imageConfig struct {
 	policy  ImagePolicy
 }
 
-func (b *AgentBuilder[S]) validateImages() error {
+func (b *AgentBuilder) validateImages() error {
 	c := b.config.images
 	if c == nil {
 		return nil
@@ -175,7 +175,7 @@ func unresolvedImage(p llm.ImagePart) error {
 
 // checkImageInput 在开始轮次之前拒绝无法解析的输入图片，不写日志、不请求模型：
 // 写入日志的空部件会让之后每次请求都失败。
-func (a *ConfigurableAgent[S]) checkImageInput(images []llm.ImagePart) error {
+func (a *ConfigurableAgent) checkImageInput(images []llm.ImagePart) error {
 	for _, p := range images {
 		if p.URL == "" && (p.Ref == "" || a.config.images == nil) {
 			return unresolvedImage(p)

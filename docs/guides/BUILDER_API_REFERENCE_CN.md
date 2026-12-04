@@ -8,12 +8,11 @@
 
 | 函数 | 说明 |
 |---|---|
-| `NewSimpleBuilder(client llm.Client) *SimpleAgentBuilder` | 常用入口，等价于 `NewAgentBuilder[*core.AgentState]` |
-| `NewAgentBuilder[S core.State](client)` | 自定义状态类型 `S`；`S` 不是 `*core.AgentState` 时必须 `WithState` |
-| `Build() (*ConfigurableAgent[S], error)` | 等价于 `BuildContext(context.Background())` |
-| `BuildContext(ctx) (*ConfigurableAgent[S], error)` | 把宿主上下文传给初始化回调，拒绝 nil 或已取消的上下文，见[宿主接入](HOST_INTEGRATION_CN.md) |
+| `NewSimpleBuilder(client llm.Client) *AgentBuilder` | 唯一构造函数 |
+| `Build() (*ConfigurableAgent, error)` | 等价于 `BuildContext(context.Background())` |
+| `BuildContext(ctx) (*ConfigurableAgent, error)` | 把宿主上下文传给初始化回调，拒绝 nil 或已取消的上下文，见[宿主接入](HOST_INTEGRATION_CN.md) |
 
-状态只在进程内保留，Build 不加载也不保存状态；会话持久化使用 `WithSessionLog` 与 `WithDurableScope`。
+状态只在进程内保留，Build 不加载也不保存状态；会话持久化使用 `WithSessionLog` 与 `WithDurableScope`，`WithSessionState` 另外从会话日志恢复状态。
 
 ## 基础配置
 
@@ -101,7 +100,7 @@ return builder.NewSimpleBuilder(client).
 | `WithLongTermMemory(*memory.Memory)` | 无 | 跨会话长期记忆：每轮召回、轮末登记抽取任务；需要 `WithSessionLog` 与请求上下文中的 `memory.WithNamespace`；召回仅作用于原生工具流；Request 钩子不得改写或移动召回消息 |
 | `WithModelCache(builder.ModelCache)` | 无 | 模型调用缓存：以完整请求为键，`Scope` 声明可信的隔离身份（配置了长期记忆时默认取其命名空间）；`Erase` 为 `EraseOff` / `EraseAuto`（默认）/ `EraseRequired`；使用标签删除时 `TagKey` 至少 32 字节；`Build` 校验配置，见[缓存指南](CACHING_GUIDE_CN.md#模型调用缓存) |
 | `WithSessionID(string)` | `session-<纳秒时间戳>` | 会话日志的缺省会话 ID；请求上下文中的 `tools.WithSessionID` 优先 |
-| `WithState(S)` | `core.NewAgentState()` | 初始状态 |
+| `WithState(*state.UnifiedState)` | `state.NewUnifiedState(state.GoalAnchor{})` | 初始状态；其机械平面在每次执行时绑定到 context，见 [core/state](../../core/state/README_CN.md) |
 
 需要进程重启后续跑的多步任务使用 `core/durable` 与 `workflow`，见[原生编排](NATIVE_ORCHESTRATION_CN.md)。
 
@@ -175,12 +174,12 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 | `QuickAgent(client, systemPrompt)` | 仅系统提示词 |
 | `ChatAgent(client, userName)` | 聊天提示词 + `ConfigureForChatbot` |
 | `RAGAgent(client, retriever)` | `ConfigureForRAG` + 检索；`retriever` 可为 `DocumentRetriever`、带 `Retrieve` 方法的对象或 `VectorStore`（取前 4 条），nil 时只有提示词 |
-| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`，数据源写入状态 |
+| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`，数据源写入元数据 `data_source` |
 | `WorkflowAgent(client, workflows)` | 日志、熔断与校验中间件，MaxIterations 15 |
 | `MonitoringAgent(client, checkInterval)` | 限流与计时中间件，MaxIterations 100，Temperature 0.3 |
 | `ResearchAgent(client, sources)` | 计时中间件，MaxTokens 4000，Temperature 0.5，MaxIterations 15 |
 
-快速函数返回 `*SimpleAgent`（`ConfigurableAgent[*core.AgentState]`）。
+快速函数返回 `*ConfigurableAgent`，参数写入元数据（`user_name`、`data_source`、`workflows`、`check_interval`、`sources`）。
 
 ## ConfigurableAgent
 
@@ -190,7 +189,7 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 | `ExecuteStream(ctx, input) (<-chan AgentEvent, error)` | 同一事件源的通道形式 |
 | `Start(ctx, input) *Handle` | 进程内后台运行；`Handle` 提供 `Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`、`PendingInputs`。只支持原生工具流，不是持久后台调度服务 |
 | `Initialize(ctx)`、`Shutdown(ctx)` | 生命周期；Build 已调用 Initialize |
-| `GetState()`、`GetMetrics()` | 当前状态与指标 |
+| `GetState()`、`GetMetrics()` | 当前 `*state.UnifiedState` 与指标（`mechanical_cells` 为机械单元数） |
 
 同一 Agent 的所有执行入口按会话串行；跨会话并发应创建独立 Agent。入口行为对照见[执行契约](EXECUTION_CONTRACT_CN.md)。
 
@@ -198,23 +197,23 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 
 `Interrupt` 请求合作式取消；`Wait` 仍等待本轮执行源退出及同步工具清理，等待 context 超时只结束等待。持久 Followup 链必须由宿主按原批次重建，Start/WithResume 不自动恢复其调度。
 
-## 自定义状态
+## 状态与元数据
+
+权威参数放进状态的机械平面；租户、用户这类业务上下文放进元数据，中间件从 `MiddlewareRequest.Metadata` 读取。
 
 ```go
-type CustomState struct {
-    *core.AgentState
-    Tenant string
-}
-
-agent, err := builder.NewAgentBuilder[*CustomState](client).
-    WithState(&CustomState{AgentState: core.NewAgentState(), Tenant: "t1"}).
+agent, err := builder.NewSimpleBuilder(client).
+    WithState(state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "处理租户请求"})).
+    WithMetadata("tenant_id", "t1").
     WithSystemPrompt("你是一个企业助手").
     Build()
 if err != nil {
     return err
 }
-fmt.Println(agent.GetState().Tenant)
+fmt.Println(agent.GetState().Anchor().Objective)
 ```
+
+执行所用的 context 不得已经由宿主通过 `state.WithMechanicalState` 绑定机械状态；Agent 绑定自己的状态，遇到宿主绑定的会拒绝执行。外层 Agent 绑定的状态不受此限，嵌套 Agent 用自己的状态遮蔽它。
 
 ## Agent 身份与用量
 

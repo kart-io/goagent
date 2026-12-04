@@ -14,7 +14,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/llm"
@@ -97,7 +96,7 @@ func newEnv(root, name string, cfg memory.Config) (*env, error) {
 }
 
 // agent 按长期记忆的标准装配构建主 Agent；extra 用于追加模型缓存等选项。
-func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder) (*builder.ConfigurableAgent[*core.AgentState], error) {
+func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.AgentBuilder) *builder.AgentBuilder) (*builder.ConfigurableAgent, error) {
 	b := builder.NewSimpleBuilder(cachedClient{chat}).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSessionLog(e.sessions).
 		WithLongTermMemory(e.mem).
@@ -109,7 +108,7 @@ func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.SimpleAgentB
 }
 
 // turn 以 ns 与会话 sid 跑一轮，返回本轮登记的抽取任务 Key（"会话 ID/轮次起始序号"）。
-func (e *env) turn(ctx context.Context, a *builder.ConfigurableAgent[*core.AgentState], ns []string, sid, input string) (string, *builder.AgentOutput, error) {
+func (e *env) turn(ctx context.Context, a *builder.ConfigurableAgent, ns []string, sid, input string) (string, *builder.AgentOutput, error) {
 	ctx = tools.WithSessionID(memory.WithNamespace(ctx, ns...), sid)
 	out, err := a.AsRunnable().Invoke(ctx, input)
 	if err != nil {

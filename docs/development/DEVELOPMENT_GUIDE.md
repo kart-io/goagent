@@ -167,7 +167,7 @@ func (m *TenantMiddleware) OnBefore(ctx context.Context, req *middleware.Middlew
 	return req, nil
 }
 
-func useMiddleware(client llm.Client) (*builder.SimpleAgent, error) {
+func useMiddleware(client llm.Client) (*builder.ConfigurableAgent, error) {
 	return builder.NewSimpleBuilder(client).WithMiddleware(NewTenantMiddleware("acme")).Build()
 }
 ```

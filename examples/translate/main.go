@@ -10,7 +10,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core"
-	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 )
@@ -105,8 +104,8 @@ func initializeDeepSeekClient() (llm.Client, error) {
 // MultiAgentTranslator 多代理翻译器
 type MultiAgentTranslator struct {
 	llmClient        llm.Client
-	detectionAgent   *builder.ConfigurableAgent[core.State]
-	translationAgent *builder.ConfigurableAgent[core.State]
+	detectionAgent   *builder.ConfigurableAgent
+	translationAgent *builder.ConfigurableAgent
 	tokenTracker     *core.CostTrackingCallback // Token 追踪器
 }
 
@@ -133,7 +132,7 @@ func NewMultiAgentTranslator(llmClient llm.Client) *MultiAgentTranslator {
 }
 
 // createLanguageDetectionAgent 创建语言检测代理
-func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.ConfigurableAgent[core.State] {
+func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.ConfigurableAgent {
 	systemPrompt := `你是一个专业的语言检测专家。你的任务是：
 
 1. 分析输入的文本
@@ -163,9 +162,8 @@ func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.Configura
 输入: "こんにちは"
 输出: 日语`
 
-	agent, err := builder.NewAgentBuilder[core.State](t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt(systemPrompt).
-		WithState(state.NewAgentState()).
 		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
 		Build()
 	if err != nil {
@@ -176,7 +174,7 @@ func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.Configura
 }
 
 // createTranslationAgent 创建翻译代理
-func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAgent[core.State] {
+func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAgent {
 	systemPrompt := `你是一个专业的翻译专家。你的任务是：
 
 1. 将输入的文本翻译成简体中文
@@ -202,9 +200,8 @@ func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAge
 输入: "Thank you very much!"
 输出: 非常感谢！`
 
-	agent, err := builder.NewAgentBuilder[core.State](t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
+	agent, err := builder.NewSimpleBuilder(t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
 		WithSystemPrompt(systemPrompt).
-		WithState(state.NewAgentState()).
 		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
 		Build()
 	if err != nil {

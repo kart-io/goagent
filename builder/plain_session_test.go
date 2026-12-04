@@ -30,13 +30,13 @@ func TestPlainSessionHistoryReplayAndFork(t *testing.T) {
 			if !native {
 				client = plainSessionClient{model}
 			}
-			build := func(id string, log session.Store) *SimpleAgent {
+			build := func(id string, log session.Store) *ConfigurableAgent {
 				t.Helper()
 				a, e := NewSimpleBuilder(client).WithSessionID(id).WithSessionLog(log).WithDurableScope("聊天/v1").Build()
 				require.NoError(t, e)
 				return a
 			}
-			run := func(a *SimpleAgent, log session.Store, id, key, input string) *AgentOutput {
+			run := func(a *ConfigurableAgent, log session.Store, id, key, input string) *AgentOutput {
 				t.Helper()
 				bound := durable.WithJournal(durable.WithExecutionKey(ctx, key), session.DurableStore(log, id))
 				out, e := a.AsRunnable().Invoke(bound, input)
