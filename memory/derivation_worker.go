@@ -152,7 +152,7 @@ func (m *Memory) runDerivationKinds(ctx context.Context, e queueEntry, kinds []s
 			t.Derivations.Put(kind, cur)
 			return nil
 		}, shrinking()) // 只豁免控制状态结算；派生正文仍经普通容量检查。
-		if !errors.Is(result, errPassLimit) && !errors.Is(result, errBackgroundBudget) {
+		if !errors.Is(result, errPassLimit) && !errors.Is(result, errBackgroundBudget) && !errors.Is(result, errBackgroundFrozen) {
 			errs = append(errs, result)
 		}
 		errs = append(errs, err)
@@ -173,6 +173,8 @@ func (cur *DerivationWork) finish(result error, root string, now time.Time) {
 		cur.LastErrorCode = "budget_exhausted"
 	case errors.Is(result, errPassLimit):
 		cur.LastErrorCode = "deferred_pass_limit"
+	case errors.Is(result, errBackgroundFrozen):
+		cur.LastErrorCode = "budget_frozen"
 	case errors.Is(result, errInputOversized):
 		cur.LastErrorCode = "input_oversized"
 		cur.Paused = true

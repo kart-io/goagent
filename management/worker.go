@@ -862,7 +862,10 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			result.ErrorKind = "unknown_effect"
 		} else if errors.Is(runErr, context.Canceled) {
 			result.Outcome = "interrupted"
-		} else if errors.Is(runErr, agentErrors.ErrModelBudgetExceeded) {
+		} else if errors.Is(runErr, agentErrors.ErrBudgetFrozen) {
+			result.Outcome = "failed"
+			result.ErrorKind = "budget_frozen"
+		} else if agentErrors.IsBudgetStop(runErr) {
 			result.Outcome = "failed"
 			result.ErrorKind = "budget_exhausted"
 		} else {

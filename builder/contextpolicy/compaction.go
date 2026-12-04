@@ -218,7 +218,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	}
 	summary, err := c.summarize(ctx, span)
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, agentErrors.ErrModelBudgetExceeded) {
+		if ctx.Err() != nil || agentErrors.IsBudgetStop(err) {
 			return nil, false, err
 		}
 		summary = omitted(span, err)

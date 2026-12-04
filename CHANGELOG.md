@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：共享预算池与冻结开关
+
+此前预算只到单次运行：同一租户的多次运行各算各的，宿主无法限制合计用量，也没有办法让已在跑的运行立即停止消耗。
+
+| 旧 | 新 |
+|---|---|
+| `budget.New(Config)` / `budget.NewDurable(Config, durable.Store)` | `New(Config, ...Option)` / `NewDurable(Config, durable.Store, ...Option)`；`WithParent(*Pool)` 挂接共享预算池 |
+| — | `budget.PoolConfig`、`NewPool`、`NewDurablePool`、`Pool.Freeze`/`Unfreeze`/`Snapshot`、`PoolSnapshot`：池限额为累计额度，覆盖请求、预留 Token、工具调用与 Agent 调用；限额不持久化，宿主按时间窗口轮换 `Key` |
+| — | 新增 `errors.ErrPoolBudgetExceeded`（`BUDGET_EXCEEDED`）、`errors.ErrBudgetFrozen` 与错误码 `errors.CodeBudgetFrozen`（`BUDGET_FROZEN`）、`errors.IsBudgetStop` |
+| 只有 `ErrModelBudgetExceeded` 被当作预算停止 | 工具错误反馈、上下文压缩、`SupervisorTools` 成员失败按 `IsBudgetStop` 判断，池额度用完与池冻结同样上抛，不反馈给模型 |
+| management 预算停止只有 `ErrorKind` `budget_exhausted` | 池冻结记为 `budget_frozen`；池额度用完仍为 `budget_exhausted` |
+| `memory` 后台维护只认 `ErrModelBudgetExceeded` 为窗口耗尽 | 池额度用完同样按耗尽阻塞到换窗；池冻结记 `LastErrorCode` `budget_frozen`，不计失败次数，下一轮重试 |
+| 持久账本只记 `Config` | 挂池的持久账本另记池键：恢复时换池、去掉池或池键轮换后续跑都报错；同一内存池上的 `RootKey` 不得重复 |
+
+迁移：
+
+1. 以 `budget.New`/`NewDurable` 作函数值使用（如赋给 `func(Config) (*Controller, error)` 类型）的代码改用新签名或包一层闭包；直接调用无需改动。
+2. 以 `errors.Is(err, errors.ErrModelBudgetExceeded)` 判断“预算停止、不再重试”的代码改用 `errors.IsBudgetStop(err)`，否则池额度用完或冻结会被当作普通失败。
+3. 按 `ErrorKind` 分类任务失败的宿主增加 `budget_frozen`。
+
 ### 破坏性变更：循环耗尽返回带调用记录的 LoopExhaustedError，PreStep 可停止循环
 
 此前模型反复调用失败的工具直到 `MaxIterations` 耗尽时，宿主只拿到一段带最近一次失败文本的字符串，不知道试过哪些调用；钩子发现循环无进展时只能用 `Halt` 以一段答复“成功”结束。

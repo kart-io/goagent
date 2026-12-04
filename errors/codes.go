@@ -91,8 +91,11 @@ const (
 // Runtime categories for control signals; specific identities are distinguished
 // by fixed sentinels.
 const (
-	CodeWaiting           ErrorCode = "WAITING"
-	CodeBudgetExceeded    ErrorCode = "BUDGET_EXCEEDED"
+	CodeWaiting        ErrorCode = "WAITING"
+	CodeBudgetExceeded ErrorCode = "BUDGET_EXCEEDED"
+	// CodeBudgetFrozen marks admission refused because a shared budget pool
+	// was frozen by its owner (the kill switch).
+	CodeBudgetFrozen      ErrorCode = "BUDGET_FROZEN"
 	CodeReplayOnly        ErrorCode = "REPLAY_ONLY"
 	CodeAttentionRequired ErrorCode = "ATTENTION_REQUIRED"
 	CodeApprovalRequired  ErrorCode = "APPROVAL_REQUIRED"

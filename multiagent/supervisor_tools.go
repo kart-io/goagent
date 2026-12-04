@@ -98,7 +98,7 @@ var propagatedCodes = []agentErrors.ErrorCode{
 func propagates(ctx context.Context, err error) bool {
 	var panicErr *agentErrors.PanicError
 	return ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) ||
-		errors.Is(err, agentErrors.ErrModelBudgetExceeded) || hasPropagatedCode(err)
+		agentErrors.IsBudgetStop(err) || hasPropagatedCode(err)
 }
 
 // hasPropagatedCode 检查错误树上每一层的错误码：成员常把租约丢失等信号包进自己的业务错误，只看最外层会漏掉。

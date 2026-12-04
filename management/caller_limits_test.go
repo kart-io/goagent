@@ -54,6 +54,30 @@ func TestSubmitTaskBudgetCapsToolCalls(t *testing.T) {
 	require.Equal(t, "budget_exhausted", got.ErrorKind)
 }
 
+func TestBudgetStopErrorKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kind string
+	}{
+		{"池额度用完", agentErrors.ErrPoolBudgetExceeded, "budget_exhausted"},
+		{"池已冻结", agentErrors.ErrBudgetFrozen, "budget_frozen"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := mt.NewFixture(t)
+			se := f.ReadySession(t)
+			f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+				return mg.RunResult{}, fmt.Errorf("模型调用: %w", tc.err)
+			}
+			task, err := submit(t, f, se, "stop", nil)
+			require.NoError(t, err)
+			f.StartWorker(t)
+			got := offlineExecutionWaitTask(t, f, task.ID, mg.Failed)
+			require.Equal(t, tc.kind, got.ErrorKind)
+		})
+	}
+}
+
 func TestSubmitTaskZeroBudgetPersistsUnlimited(t *testing.T) {
 	f := mt.NewFixture(t)
 	se := f.ReadySession(t)

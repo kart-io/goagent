@@ -25,7 +25,13 @@ var (
 	ErrCacheMiss     = newSentinel(CodeNotFound, "cache miss")
 	ErrCacheDisabled = newSentinel(CodeInvalidConfig, "cache is disabled")
 	// core/budget。
-	ErrModelBudgetExceeded   = newSentinel(CodeBudgetExceeded, "root model request budget exceeded")
+	ErrModelBudgetExceeded = newSentinel(CodeBudgetExceeded, "root model request budget exceeded")
+	// ErrPoolBudgetExceeded reports that a reservation would exceed the shared
+	// budget pool (budget.Pool) the run is attached to.
+	ErrPoolBudgetExceeded = newSentinel(CodeBudgetExceeded, "共享预算池额度已用完")
+	// ErrBudgetFrozen reports that the shared budget pool is frozen and admits
+	// no new reservation.
+	ErrBudgetFrozen          = newSentinel(CodeBudgetFrozen, "共享预算池已冻结")
 	ErrReservationExists     = newSentinel(CodeAlreadyExists, "model request reservation already exists")
 	ErrTokenEstimateRequired = newSentinel(CodeInvalidInput, "token limit requires a host estimate")
 	// core/durable。

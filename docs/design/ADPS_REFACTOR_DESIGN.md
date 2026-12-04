@@ -621,9 +621,75 @@ type ProceduralAsset struct {
     3. **参数摘要**：(A，推荐) 规范化 JSON 截断到 200 字符，只在字段里，`Error()` 不输出。(B) 只存 SHA-256 摘要——不泄漏但宿主与上级 Agent 读不懂。(C) 两者都存。
     4. **钩子是否拿到 `Attempts`**：(A，推荐) 不给，`Step` 不变，钩子照旧读消息历史——不加未被要求的接口。(B) `Step` 增加只读 `Attempts`。
   - 进度：按上述方案实现。`builder/loop_exhausted.go` 定义类型与分类函数 `attemptCode`；`runToolEvents` 的五个耗尽出口都返回 `*LoopExhaustedError`。实现中补充一点：模型请求了但不会执行的调用同样记入 `Attempts`——额度不足以读取结果时记 `CodeExecutionLimit`，最终回答回合（不提供工具）仍返回工具调用时记 `CodeToolNotFound`。PreStep 日志记录新增 `hook` 字段（`omitempty`，旧记录可读）。测试：`builder/loop_exhausted_test.go`（顺序/并发/额度不足三种 `Attempts` 记录、`Stop` 各分支、持久回放不再调用钩子、工具与模型）。
-- [ ] **T2.11**：按 3.7 第 3 点为 `core/budget` 增加 `Parent` 聚合池与冻结开关。
+- [x] **T2.11**：按 3.7 第 3 点为 `core/budget` 增加 `Parent` 聚合池与冻结开关。
   - 失败场景：同一租户并发启动多次运行，每次都在单次预算内，合计远超租户额度。
   - 验收：两次运行共享 `Parent` 时合计超额被拒的并发测试（`-race`）；durable 重放不重复扣减的测试；冻结后新预留全部拒绝、已在跑的运行在下一次预留时停止的测试。
+  - 现状（2026-12-04 核对）：
+    - `core/budget` 只有单次运行层。`Controller` 在一次 `transaction` 里锁运行记录（durable 时用 `Store.Lock`），校验持久的 `Config` 与内存一致，然后改账本。
+    - 账本有四个维度：模型请求 `Entries`、预估 Token（`Estimate` 之和）、工具执行 `Tools`、Agent 调用 `AgentCalls`。
+    - 预留从不退还：`RecordEvidence` 只记实际用量，不减预估。所以 3.7 说的“结算时同时扣减”在现有语义下就是两层同步记账，没有退款路径。
+    - 重放判重靠预留键：同一键再次预留返回 `ErrReservationExists`，回放已完成的步骤不会再调用预留。
+    - `New`/`NewDurable` 在包外有 9 处调用：management 3 处，evaluation、scripts、examples 共 6 处。
+    - 有 5 处按 `ErrModelBudgetExceeded` 判定“预算耗尽、停止且不回给模型”：`builder/tool_events.go:507`、`builder/contextpolicy/compaction.go:221`、`multiagent/supervisor_tools.go:101`、`memory/background_budget.go:95`、`management/worker.go:865`。
+  - 实现计划（owner 2026-12-04 选定全部推荐项 1A/2A/3A/4A/5A）：
+    1. 新增 `core/budget/pool.go`，提供 `Pool` 与以下接口：
+       - 构造：`PoolConfig{Key, MaxModelRequests, MaxReservedTokens, MaxToolCalls, MaxAgentCalls, TokenPolicyVersion}`，`NewPool(cfg)` 建内存池，`NewDurablePool(cfg, store)` 建持久池。
+       - 冻结：`Freeze(ctx, reason)` 与 `Unfreeze(ctx)`，冻结状态持久化在池记录里。
+       - 查询：`Snapshot(ctx)` 返回四维合计、运行数、冻结状态与原因。
+       - 池记录的存储 ID 是 `sha256([Key, "budget-pool"])`。
+       → 验证：构造参数校验与冻结往返的表驱动测试。
+    2. 运行挂接池：见取舍点 1。约束如下：
+       - 运行与池必须同为内存或同为持久，否则构造失败。
+       - 池限 Token 时，运行的 `TokenPolicyVersion` 必须与池相同。
+       - 运行账本持久化所挂的池键。恢复时换池或去掉池，按“预算配置或记录已变”拒绝。
+    3. 带池运行的写事务：
+       - 锁顺序：先锁运行，后锁池。池不反向取运行锁，所以不会死锁。
+       - 运行层照旧校验并改账本，然后在池记录里把本运行的用量快照覆盖为改后的四维合计，再按池限额与冻结状态判定。
+       - 写入顺序：先写池，后写运行。
+       - 只读事务（`Remaining`、`Snapshot`）不写池。`Remaining` 返回两层余量的较小值，池冻结时返回 0。
+       → 验证：两次运行共享池、`-race` 并发预留，合计超额被拒且池合计等于各运行账本之和。
+    4. 判重与崩溃，见取舍点 3：
+       - 池内用量是各运行快照之和，快照每次都由运行账本重新计算后覆盖写入。
+       - 重放时运行层按键判重，没有新预留，池里也就没有新增。
+       - 如果在“写池”和“写运行”之间崩溃，池会多算一次。该运行下一次事务会覆盖纠正；运行不再恢复时就保持多算，与运行层“崩溃不退还”的保守语义一致，不会少算。
+       → 验证两个场景：
+         - durable 重放同一组预留后，池合计不变。
+         - 用会在第二次 `Save` 失败的 Store 模拟崩溃，恢复后池合计等于运行账本。
+    5. 冻结与超额的错误：见取舍点 4。已在跑的运行在下一次预留（模型、工具或 Agent 注册）时收到错误；builder 不把它回给模型，以错误结束本次运行。
+       → 验证：冻结后新运行和在跑运行的下一次预留都被拒，模型请求数不再增加；`Unfreeze` 后恢复预留。
+    6. 同步文档：
+       - `core/budget/README(_CN).md`；
+       - `errors` 码表（中英）；
+       - CHANGELOG 破坏性变更段：`New`/`NewDurable` 签名变更，用 breaking-change 标签。
+  - 取舍点：
+    1. **运行挂接池的方式**：
+       - (A，推荐) `New(config, opts ...Option)`、`NewDurable(config, store, opts ...Option)`，新增 `WithParent(*Pool)`。
+         - `Config` 不变，模型意图标识不受影响。
+         - 现有 9 处调用源码不用改；签名变了，API 检查会报，按破坏性变更处理。
+       - (B) `Config` 增加 `Parent string` 存池键，池句柄另经构造参数传入。池键会进入 `Config` 与意图标识，且两处要保持一致。
+       - (C) `Config.Parent *Pool`，标 `json:"-"`。这破坏 `Config` 的可比较持久校验和意图标识。
+    2. **池额度的语义**：
+       - (A，推荐) 累计额度：池只增不减。按时间窗（如租户 + 日期）由宿主轮换池键，内核不含时间逻辑。
+       - (B) 在途并发上限：运行结束要释放额度，而单次运行层从不释放，两层语义对不齐。
+    3. **池的判重与存储**：
+       - (A，推荐) 池记录按运行存四维用量快照，每次覆盖写入。
+         - 判重完全复用运行层。
+         - 记录大小随运行数增长，不随请求数增长。
+       - (B) 池记录存全部 `(RootKey, 预留键)` 集合。四个维度的判重都要在池里再写一遍，记录随请求数增长。
+    4. **冻结与池超额的错误形态**：
+       - (A，推荐) 新增两个哨兵：`ErrPoolBudgetExceeded`（`CodeBudgetExceeded`）与 `ErrBudgetFrozen`（新码 `CodeBudgetFrozen`）。
+         - 上述 5 处改用一个辅助函数 `agentErrors.IsBudgetStop(err)`，按身份匹配三个预算哨兵。
+         - 宿主能分清是单次预算用完、租户额度用完，还是被冻结。
+       - (B) 让新哨兵 `Is` 到 `ErrModelBudgetExceeded`，现有 5 处不用改。但这违反 `SentinelError` 的约定（不做类别 `Is`，各哨兵身份独立）。
+       - (C) 全部复用 `ErrModelBudgetExceeded`。改动最少，但宿主分不清 Kill Switch 和额度耗尽。
+    5. **池限额是否作为持久身份**：
+       - (A，推荐) 不作为。池记录只存用量与冻结状态，每次判定用当前 `PoolConfig` 的限额，宿主可随时调整额度。调低后，已超出的部分不回滚，只拒绝新增。
+       - (B) 像 `Config` 一样持久并比对。调额度只能换池键，等于把用量清零。
+  - 进度：按上述方案实现，`core/budget/pool.go` 定义池，`Controller.transaction` 在写事务里结算到池。实现中定下三点：
+    - “新的消耗”按运行账本在本次事务前后的四维用量判定，不按池里可能多算的快照判定。所以冻结拒绝一切有增长的写事务，包括登记新的 Agent 调用；只回填已有预留的用量照常成功。
+    - memory 后台维护把 `ErrPoolBudgetExceeded` 当作窗口内额度耗尽；冻结不当作耗尽：派生记 `budget_frozen`、抽取任务保持待处理，均不计失败次数，下一轮重试。冻结是临时开关，不应把窗口阻塞到池键轮换，也不应把派生暂停或把任务置为失败。
+    - management 任务记录：池冻结记 `ErrorKind` `budget_frozen`，其余预算停止仍为 `budget_exhausted`。
+    - 内存池按 `RootKey` 区分运行，同一内存池上重复的 `RootKey` 构造时拒绝（内存账本各自独立，否则会互相覆盖池里的用量）；持久运行同 `RootKey` 共用账本，不受影响。持久运行恢复时池键必须一致，池键轮换后不能续跑，报错写明两个池键。
 
 ### Phase 3：编排升级、写回门禁与 `multiagent` 重构
 

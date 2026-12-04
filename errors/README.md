@@ -84,7 +84,7 @@ graph LR
 
 ## Error Codes
 
-There are 67 `ErrorCode` constants, listed by category (constant names are `Code` plus the CamelCase form, e.g. `CodeLLMRateLimit`):
+There are 68 `ErrorCode` constants, listed by category (constant names are `Code` plus the CamelCase form, e.g. `CodeLLMRateLimit`):
 
 | Category | Error codes |
 |------|---------|
@@ -102,7 +102,7 @@ There are 67 `ErrorCode` constants, listed by category (constant names are `Code
 | Store | `STORE_CONNECTION`, `STORE_SERIALIZATION`, `STORE_NOT_FOUND` |
 | Router | `ROUTER_NO_MATCH`, `ROUTER_FAILED`, `ROUTER_OVERLOAD` |
 | Plugin/type | `TYPE_MISMATCH`, `ALREADY_EXISTS`, `NOT_FOUND`, `INVALID_OUTPUT` |
-| Control signals | `WAITING`, `BUDGET_EXCEEDED`, `REPLAY_ONLY`, `ATTENTION_REQUIRED`, `APPROVAL_REQUIRED`, `LOCK_UNAVAILABLE`, `LEASE_LOST`, `SCOPE_REMOVED`, `CIRCUIT_OPEN`, `CONFLICT`, `EXECUTION_LIMIT`, `OVERLOADED`, `ACCESS_DENIED`, `LOOP_STOPPED` |
+| Control signals | `WAITING`, `BUDGET_EXCEEDED`, `BUDGET_FROZEN`, `REPLAY_ONLY`, `ATTENTION_REQUIRED`, `APPROVAL_REQUIRED`, `LOCK_UNAVAILABLE`, `LEASE_LOST`, `SCOPE_REMOVED`, `CIRCUIT_OPEN`, `CONFLICT`, `EXECUTION_LIMIT`, `OVERLOADED`, `ACCESS_DENIED`, `LOOP_STOPPED` |
 
 ## Core Types
 

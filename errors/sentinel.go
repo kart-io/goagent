@@ -1,5 +1,7 @@
 package errors
 
+import "errors"
+
 // CodedError lets domain errors provide their category explicitly, avoiding
 // mixing control signals into Unwrap.
 type CodedError interface {
@@ -42,4 +44,11 @@ func (e *AgentError) ErrorCode() ErrorCode {
 		return CodeInternal
 	}
 	return e.Code
+}
+
+// IsBudgetStop reports whether err carries a budget signal that must end the
+// run instead of being shown to the model: ErrModelBudgetExceeded,
+// ErrPoolBudgetExceeded or ErrBudgetFrozen.
+func IsBudgetStop(err error) bool {
+	return errors.Is(err, ErrModelBudgetExceeded) || errors.Is(err, ErrPoolBudgetExceeded) || errors.Is(err, ErrBudgetFrozen)
 }

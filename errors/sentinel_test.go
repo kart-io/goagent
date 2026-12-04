@@ -84,3 +84,30 @@ func TestDelegatedAsKeepsFirstErrorClassification(t *testing.T) {
 	inner := errors.Join(agentErrors.ErrSubstituteUnknown, agentErrors.New(agentErrors.CodeInvalidInput, "输入错误"))
 	require.Equal(t, agentErrors.CodeToolNotFound, agentErrors.GetCode(delegatedClassification{inner}))
 }
+
+func TestIsBudgetStop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code agentErrors.ErrorCode
+		stop bool
+	}{
+		{"根预算耗尽", agentErrors.ErrModelBudgetExceeded, agentErrors.CodeBudgetExceeded, true},
+		{"池额度用完", agentErrors.ErrPoolBudgetExceeded, agentErrors.CodeBudgetExceeded, true},
+		{"池已冻结", agentErrors.ErrBudgetFrozen, agentErrors.CodeBudgetFrozen, true},
+		{"同码的其他错误", agentErrors.New(agentErrors.CodeBudgetExceeded, "其他"), agentErrors.CodeBudgetExceeded, false},
+		{"无关错误", errors.New("x"), agentErrors.CodeInternal, false},
+		{"nil", nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.err
+			if err != nil {
+				err = fmt.Errorf("预留: %w", err)
+			}
+			require.Equal(t, tc.stop, agentErrors.IsBudgetStop(err))
+			if err != nil {
+				require.Equal(t, tc.code, agentErrors.GetCode(err))
+			}
+		})
+	}
+}

@@ -65,6 +65,9 @@ func (m *Memory) maintenanceContext(ctx context.Context, ns []string, scope stri
 const errBackgroundBudget = sentinel("后台维护窗口额度已耗尽")
 const errInputOversized = sentinel("后台维护输入超长")
 
+// errBackgroundFrozen 表示预算池冻结：不计失败次数、不按窗口阻塞，下一轮照常重试。
+const errBackgroundFrozen = sentinel("后台维护预算池已冻结")
+
 func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate int) (string, error) {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
@@ -92,7 +95,10 @@ func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate i
 	err = m.cfg.Background.Budget.ReserveAttributed(ctx, key, estimate, nil)
 	deadline := m.cfg.Background.Budget.Configuration().DeadlineUnixMilli
 	windowExpired := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && deadline > 0 && time.Now().UnixMilli() >= deadline
-	if errors.Is(err, agentErrors.ErrModelBudgetExceeded) || windowExpired {
+	if errors.Is(err, agentErrors.ErrBudgetFrozen) {
+		return "", errors.Join(errBackgroundFrozen, err)
+	}
+	if errors.Is(err, agentErrors.ErrModelBudgetExceeded) || errors.Is(err, agentErrors.ErrPoolBudgetExceeded) || windowExpired {
 		return "", errors.Join(errBackgroundBudget, err)
 	}
 	return key, err

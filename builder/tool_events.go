@@ -504,7 +504,7 @@ func (a *ConfigurableAgent) errorFeedback(ctx context.Context, err error) (*inte
 		return nil, false
 	}
 	var panicErr *agentErrors.PanicError
-	if durable.Waits(err) != nil || errors.Is(err, agentErrors.ErrModelBudgetExceeded) || errors.As(err, &panicErr) {
+	if durable.Waits(err) != nil || agentErrors.IsBudgetStop(err) || errors.As(err, &panicErr) {
 		return nil, false
 	}
 	return tools.Rejected("工具执行失败："+err.Error(), nil), true

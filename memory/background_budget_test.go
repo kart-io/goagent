@@ -505,3 +505,45 @@ func TestForegroundWritesWithoutDerivationTracking(t *testing.T) {
 	require.Empty(t, s.Derivations)
 	require.Zero(t, s.RequestSeq)
 }
+
+func TestFrozenPoolDefersMaintenanceWithoutCountingAttempts(t *testing.T) {
+	st := newHookStore(t)
+	pool, err := budget.NewDurablePool(budget.PoolConfig{Key: "tenant"}, st)
+	require.NoError(t, err)
+	b := maintenanceConfig(t, st, "unpooled", 1)
+	b.Budget, err = budget.NewDurable(budget.Config{RootKey: "frozen", Version: "1", MaxModelRequests: 20, MaxReservedTokens: 100000, TokenPolicyVersion: "1"}, st, budget.WithParent(pool))
+	require.NoError(t, err)
+	model := &scriptedModel{reply: func(string, string) (string, error) { return "{}", nil }}
+	m := workerMemory(t, Config{Durable: st, Background: b, Model: model, ReflectionThreshold: .5})
+	ctx := WithNamespace(context.Background(), testNS...)
+	_, err = m.Remember(ctx, Record{ID: "e", Kind: KindEpisode, Content: "一次经历", Importance: 1})
+	require.NoError(t, err)
+	from, to := appendTurn(t, m.cfg.Sessions, "s", false, llm.UserMessage("一个事实"))
+	require.NoError(t, m.Enqueue(ctx, Job{Key: "k", Namespace: testNS, Scope: initialScope, Session: "s", From: from, To: to}))
+	require.NoError(t, pool.Freeze(ctx, "租户欠费"))
+	for i := 0; i < 2; i++ {
+		_, err = m.ProcessPending(ctx)
+		require.NoError(t, err)
+		require.Empty(t, model.calls)
+		j, ok, err := m.Job(ctx, "k")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, JobPending, j.Status)
+		require.Zero(t, j.Attempts)
+		_, s, err := m.read(ctx, testNS)
+		require.NoError(t, err)
+		w := s.Derivations["reflection"]
+		require.Greater(t, w.DirtySeq, w.DoneSeq)
+		require.Equal(t, "budget_frozen", w.LastErrorCode)
+		require.Zero(t, w.Attempts)
+		require.False(t, w.Paused)
+		require.True(t, w.RetryAt.IsZero())
+		require.Empty(t, w.BlockedBudgetRootKey)
+	}
+	require.NoError(t, pool.Unfreeze(ctx))
+	_, _ = m.ProcessPending(ctx)
+	require.NotEmpty(t, model.calls)
+	j, _, err := m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobDone, j.Status)
+}

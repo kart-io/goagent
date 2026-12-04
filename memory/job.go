@@ -184,7 +184,7 @@ func hasPending(t *tx) bool {
 	return false
 }
 
-// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；失败的计入尝试次数，达到 JobAttempts 时为 failed；
+// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数，达到 JobAttempts 时为 failed；
 // 丢弃的为 dropped 并计入 DroppedJobs。任务已不是待处理（或作用域已切换）时不修改。标记任务结束不受 MaxStateBytes 限制。
 func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 	now := m.now()
@@ -207,6 +207,7 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 			return nil
 		case stale:
 			cur.Status, dropped = JobDropped, true
+		case errors.Is(result, errBackgroundFrozen):
 		default:
 			cur.Attempts++
 			if cur.Attempts >= m.cfg.JobAttempts {
