@@ -75,7 +75,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 - **增长**：单次请求随轮数线性增长，累计输入随轮数平方增长，检查点也反复序列化完整状态。轮数较多时用 `WithLastTurns(k)` 或 `WithRender`；需要摘要时把摘要做成单独的 Step。`WithRender` 与 `WithLastTurns` 互斥。
 - **render 的确定性**：render 必须是 `Conversation` 的纯函数。模型请求意图包含完整请求，同一次节点访问恢复时 render 输出不同会报 `operation intent or attempt policy changed`。修改 render 或窗口大小等同于修改 Agent 行为，按“版本与迁移”处理。
 - **内容隔离**：默认格式把客户输入与成员输出直接拼接，外部文本可以伪造轮次或诱导分流。高风险动作必须在执行前由人确认具体参数（S5），不能只靠分流判断；对外部输入敏感的流程用结构化 render（如 JSON 编码各轮）。
-- **并行**：`ParallelConfig.Clone` 必须用 `CloneConversation`；`MergeTurns` 按分支登记顺序追加各分支新增的轮次，分支记录不以合并前的记录为前缀时报错。
+- **并行**：`ParallelConfig.Clone` 必须用 `CloneConversation`；`MergeTurns` 按分支登记顺序追加各分支新增的轮次，分支记录不以合并前的记录为前缀时报错。失败或被取消的分支（`ParallelConfig.Completion` 设为 Any 或 Quorum 时才会出现）记为一轮，`Agent` 为分支名，`Output` 写明失败码与消息。
 
 ## 持久接入契约
 
@@ -162,13 +162,13 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 ## SupervisorTools
 
-每个成员包装为 `tools.NewRunnableToolFactory`：参数 Schema 固定为 `{"task": string}`；结果为 `AgentOutput.Result`（字符串原样，其他类型按 JSON 编码）；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+每个成员包装为 `tools.NewRunnableToolFactory`：参数 Schema 固定为 `{"task": string}`；结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
 
 宿主把返回的工具注册到 Supervisor Agent 的 Dispatcher，再经 `Dispatcher.Tools()` 交给 Agent。参数不合法时持久运行默认拒绝整个模型回合；要把参数错误交还模型改正，在 Supervisor 的 Dispatcher 上开启 `ReturnArgumentErrors`。用量归属与成员身份见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。
 
 ## 并行分支的事件
 
-两种编译方式都不转发并行分支内 Agent 的中间事件：普通 `Compile` 经分支函数直接执行，持久模式只发出 `branch_start`、`branch_end`，只有合并后的结果。分支名只需在本并行节点内唯一，不是图节点：`ApprovalNodes` 只能填 `ParallelStep` 的外层名，填分支名会被 `CompileDurable` 拒绝。
+两种编译方式都不转发并行分支内 Agent 的中间事件：普通 `Compile` 经分支函数直接执行，持久模式只发出 `branch_start`、`branch_end`（失败或被取消的分支带 `Failure`），只有合并后的结果。分支名只需在本并行节点内唯一，不是图节点：`ApprovalNodes` 只能填 `ParallelStep` 的外层名，填分支名会被 `CompileDurable` 拒绝。
 
 ## 支持的组合
 

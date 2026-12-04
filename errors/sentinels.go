@@ -65,6 +65,9 @@ var (
 	// multiagent。
 	ErrParallelRegistration = newSentinel(CodeInvalidConfig, "ParallelStep 只能经 AddStep 或 multiagent 构造器注册，不能直接执行")
 	ErrInvalidRoute         = newSentinel(CodeRouterNoMatch, "路由决策无效")
+	// workflow: the branch was canceled or never started because the parallel
+	// node's outcome was already decided.
+	ErrBranchCanceled = newSentinel(CodeContextCanceled, "并行结果已定，分支被取消")
 	// parsers。
 	ErrParseFailed    = newSentinel(CodeParserFailed, "failed to parse output")
 	ErrInvalidFormat  = newSentinel(CodeParserFailed, "invalid output format")

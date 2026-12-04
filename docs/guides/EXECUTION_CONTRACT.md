@@ -148,7 +148,7 @@ The framework does not provide cross-instance scheduling, task distribution or a
 
 `workflow.NewGraph[T]().Compile(ctx)` produces a standard StreamRunnable; single calls, step streams, batching, composition and callbacks share the same execution source. AddRunnable plugs in nodes of the same type, and Adapt explicitly converts the input and output of heterogeneous Agents. Default MaxSteps=100; each node entry counts as one step; exceeding it can be checked with errors.Is(err, agentErrors.ErrWorkflowMaxSteps).
 
-Conditional routing can only return predeclared targets and selects one successor at a time; ordinary multiple in-edges do not wait for unselected paths. Parallel nodes must provide Clone and Merge and join in registration order; MaxConcurrency defaults to 4 and bounds the workers of each parallel node. A parallel failure cancels sibling branches in the same group and waits for them to exit; functions must respond to context.
+Conditional routing can only return predeclared targets and selects one successor at a time; ordinary multiple in-edges do not wait for unselected paths. Parallel nodes must provide Clone and Merge and join in registration order; MaxConcurrency defaults to 4 and bounds the workers of each parallel node. `Completion` decides when a parallel node succeeds and whether a failure cancels siblings; once the outcome is decided the remaining branches are canceled with `ErrBranchCanceled`, and started branches are awaited. Merge receives every branch's `BranchResult`; functions must respond to context.
 
 Node events are passed through with a Step scope; a node's Done is not the graph's Done. The graph mode is declared as steps and does not mean token-by-token execution along edges. Missing/duplicate terminal chunks and late errors from custom Runnables block downstream nodes. Pointers/maps/slices in the original data are not deep-copied automatically; `Compile` has no implicit retry, transactional rollback, automatic persistence or cross-host takeover; JSON state and recovery limits of the persistent entry `CompileDurable` are described above.
 
@@ -158,7 +158,7 @@ See the [full API and state boundaries](../../workflow/README.md) and the [offli
 
 `tools.Dispatcher` provides a single dispatch entry for graph nodes and Builder tools; see [Native Orchestration and Tooling](NATIVE_ORCHESTRATION.md). No retries by default, failed results cannot become success, and the tool execution key is injected from the host context.
 
-The Stream Done of `DurableGraph.AsRunnable` means this call has ended; check `Data.Done` for business completion. An approval wait returns `Data.Waiting=true`, `Data.Done=false`, and the compatibility `Run` keeps `agentErrors.ErrApprovalRequired`. Saved parallel branches are skipped on recovery; Merge stays side-effect free and may be redone; the model loop inside a node still runs as a whole.
+The Stream Done of `DurableGraph.AsRunnable` means this call has ended; check `Data.Done` for business completion. An approval wait returns `Data.Waiting=true`, `Data.Done=false`, and the compatibility `Run` keeps `agentErrors.ErrApprovalRequired`. Saved parallel branch results and failures are skipped on recovery within the same attempt, and a failed node reruns its failed branches on the next invocation; Merge stays side-effect free and may be redone; the model loop inside a node still runs as a whole.
 
 ## Composable Orchestration R2
 

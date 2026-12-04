@@ -53,18 +53,20 @@ err := graph.AddParallel("lookup", workflow.ParallelConfig[State]{
         {Name: "orders", Run: lookupOrders},
     },
     Clone: cloneState,
-    Merge: func(ctx context.Context, original State, results []State) (State, error) {
+    Merge: func(ctx context.Context, original State, results []workflow.BranchResult[State]) (State, error) {
         // results[0] 始终是 documents，results[1] 始终是 orders。
         return combine(original, results), nil
     },
+    // 任一分支成功即成功；失败不取消其余分支。
+    Completion: workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate},
 })
 ```
 
-Clone 和 Merge 均为必填。框架在启动 worker 前串行调用 Clone 为每个分支准备输入。T 包含 map、slice、pointer 时，调用方需深复制分支可能修改的内容；标量或不可变状态可原样返回。Merge 获得原始输入和按注册顺序排列的成功结果；分支完成顺序不改变结果顺序。
+Clone 和 Merge 均为必填。框架在启动 worker 前串行调用 Clone 为每个分支准备输入。T 包含 map、slice、pointer 时，调用方需深复制分支可能修改的内容；标量或不可变状态可原样返回。Merge 获得原始输入和每个分支一个 `BranchResult`，按注册顺序排列；分支完成顺序不改变结果顺序。结果要么有 `Value`（成功），要么有 `Err` 和 `Failure`（`core.FailureArtifact`，含分支名、错误码、消息和尝试次数）。Merge 只在节点成功时执行，`CompleteAny` 或 `CompleteQuorum` 下仍可能收到失败或被取消的分支，必须把部分失败写进输出，否则下游无从得知。
 
 MaxConcurrency 默认 4，限制每个并行节点的 worker 数量。Batch 并发与此限制相互独立；多个图执行或嵌套并行不会共享全局并发额度。
 
-任意分支出错或 panic，取消同组其他任务，停止调度并等待已启动 worker 退出，Merge 不执行。业务函数必须遵守 context；不响应取消的函数会阻止该并行节点结束。Clone/路由/Merge 的 panic 也会转为整个图的错误。这里没有事务或副作用补偿。
+`Completion` 决定节点何时成功：`CompleteAll`（零值）要求全部分支成功，`CompleteAny` 要求一个，`CompleteQuorum` 要求至少 `N` 个。`OnBranchError` 决定失败的影响：`BranchFailFast`（零值）在已不可能成功时取消其余分支，`BranchIsolate` 让其余分支继续跑。任何策略下，成功数一旦足够就取消其余分支，其结果 `Err` 匹配 `errors.ErrBranchCanceled`，错误码 `CONTEXT_CANCELED`。从未派发的分支同样得到该结果，但不发 `branch_start`/`branch_end`。在持久等待上暂停的分支也不发 `branch_end`，暂停不是结束。失败或被取消分支的 `branch_end` 带 `Event.Failure`。节点失败时 Merge 不执行，错误汇总真实失败的分支（不含被取消的）。返回前始终等待已启动的 worker 退出。业务函数必须遵守 context；不响应取消的函数会阻止该并行节点结束。Clone/路由/Merge 的 panic 也会转为整个图的错误。这里没有事务或副作用补偿。
 
 ## 接入 Builder Agent
 
@@ -121,7 +123,7 @@ flowchart LR
 
 ## 节点边界的持久化恢复
 
-`CompileDurable` 使用相同图定义和 `core/durable.Store`。支持串行节点、条件分支、有界循环、节点前审批和单机重启恢复。`AddParallel` 会保存各分支输入与成功结果，恢复时跳过已保存的分支，按注册顺序汇合。原 `Compile` 的内存执行和流式语义保持不变。
+`CompileDurable` 使用相同图定义和 `core/durable.Store`。支持串行节点、条件分支、有界循环、节点前审批和单机重启恢复。`AddParallel` 会保存各分支输入、成功结果与失败，同一次尝试内恢复时跳过它们，按注册顺序汇合。节点失败后再次调用开始新的尝试：保留已保存的成功结果，失败与被取消的分支重跑，`Failure.Attempt` 加一。恢复后读到的失败分支 `Err` 只保留错误码与消息，原始错误链已不在，需要细节时读 `Failure`。原 `Compile` 的内存执行和流式语义保持不变。
 
 ```go
 store, err := durable.NewFileStore("./checkpoints")

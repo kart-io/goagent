@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：并行分支结果显式化，完成策略可配置
+
+此前并行节点任一分支失败就整体失败，Merge 只拿到成功结果；“部分成功也能继续”只能在分支里吞错误，失败原因既不进 Merge 也不进事件。Supervisor 的成员失败直接让整轮模型调用失败，模型没有机会换一个成员。
+
+| 旧 | 新 |
+|---|---|
+| `ParallelConfig.Merge func(ctx, T, []T)` 只收成功结果 | `Merge func(ctx, T, []workflow.BranchResult[T])`：每个分支一项，按登记顺序；失败或被取消的分支带 `Err` 与 `Failure`（新增 `core.FailureArtifact`） |
+| 任一分支失败即取消其余分支 | 新增 `ParallelConfig.Completion`：`CompleteAll`/`CompleteAny`/`CompleteQuorum`（`N`）× `BranchFailFast`/`BranchIsolate`，零值等同旧行为；任何策略下结果已定即取消其余分支 |
+| 被取消分支的错误是 `context.Canceled` | `errors.ErrBranchCanceled`，错误码 `CONTEXT_CANCELED`；节点失败的错误只汇总真实失败的分支 |
+| `branch_end` 不说明分支结局 | 失败或被取消的分支 `branch_end` 带 `StreamEvent.Failure`；从未派发的分支不发 `branch_start`/`branch_end` |
+| 持久并行只保存成功分支，失败后恢复全部重跑未保存分支 | 检查点新增 `failures`、`attempt`、`failed`：同一次尝试内崩溃恢复不重跑已失败分支；节点失败后再次调用开始新尝试，保留成功结果，重跑失败与被取消分支，`Attempt` 加一 |
+| `multiagent.ParallelConfig.Merge` 同为 `[]T` | 与 workflow 一致，并新增 `Completion` |
+| `multiagent.MergeTurns(ctx, base, []Conversation)` | `MergeTurns(ctx, base, []workflow.BranchResult[Conversation])`；失败分支记为一轮，`Agent` 为分支名，`Output` 写明失败码与消息 |
+| `SupervisorTools` 成员结果为 `AgentOutput.Result` 原文；成员失败使工具调用失败 | 结果为 `{"output": …}`；成员失败时返回 `{"output": null, "failure": {"branch","code","message","attempt"}}`，工具调用成功。等待、审批/关注、租约丢失、运行锁不可用、执行范围撤销、取消、panic、预算耗尽与会话工厂错误仍上抛；成员成功却返回 nil 输出报 `CodeInvalidOutput` |
+
+迁移：
+
+1. 自定义 Merge 改签名，用 `r.Value` 取值；保持零值 `Completion` 时所有结果都成功，可直接忽略 `r.Err`。
+2. 设了 Any 或 Quorum 的 Merge 必须检查 `r.Err`，并把部分失败写进输出状态。
+3. 判断“被取消”的代码改用 `errors.Is(err, agentErrors.ErrBranchCanceled)`，不要匹配 `context.Canceled`。
+4. 按 `branch_start` 数分支的消费者改为不假设每个分支都有事件。
+5. Supervisor 的提示词与解析逻辑改读 `output` 字段，并说明 `failure` 出现时如何处理。
+6. 升级前未完成的持久并行检查点缺少 `attempt`，恢复时报 `corrupt parallel checkpoint`；这类运行在旧版本上跑完，或丢弃后重新开始。持久日志里已记录的 Supervisor 成员结果是旧格式，同样不要跨版本恢复。
+
 ### 破坏性变更：读过不可信内容后，非只读工具调用需要审批
 
 此前工具结果的 `Labels` 没有读取方，`UnifiedState` 的污点集合也没有调用方：Agent 读了网页或邮件后，其中夹带的指令可以直接驱动写操作，授权提供方也不知道这次运行读过什么。现在 Dispatcher 记录不可信来源，并在污点存在时为每次非只读工具调用单独发起审批。

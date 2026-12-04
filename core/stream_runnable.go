@@ -29,6 +29,8 @@ type StreamEvent struct {
 	Tool    string                       `json:"tool,omitempty"`
 	Sources []interfaces.RetrievalSource `json:"sources,omitempty"`
 	Usage   *interfaces.TokenUsage       `json:"usage,omitzero"`
+	// Failure describes a failed or canceled parallel branch on branch_end.
+	Failure *FailureArtifact `json:"failure,omitzero"`
 }
 
 // StreamCapability lets callers explicitly distinguish final chunks, step

@@ -61,9 +61,10 @@ func build() *core.StreamRunnable[state, state] {
 	must(graph.AddParallel("retrieve", workflow.ParallelConfig[state]{
 		Branches: []workflow.Branch[state]{source("handbook", "退款期限为 30 天"), source("faq", "退款需提供订单号")},
 		Clone:    func(s state) state { s.Sources = append([]string(nil), s.Sources...); return s },
-		Merge: func(_ context.Context, s state, branches []state) (state, error) {
-			for _, branch := range branches {
-				s.Sources = append(s.Sources, branch.Sources...)
+		// 零值 Completion 要求全部分支成功，因此 Merge 收到的结果都没有 Err。
+		Merge: func(_ context.Context, s state, results []workflow.BranchResult[state]) (state, error) {
+			for _, r := range results {
+				s.Sources = append(s.Sources, r.Value.Sources...)
 			}
 			return s, nil
 		},

@@ -2,6 +2,7 @@ package multiagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 )
@@ -100,18 +102,31 @@ func TestCloneConversationIsolatesSharedCapacity(t *testing.T) {
 }
 
 func TestMergeTurns(t *testing.T) {
+	ok := func(c Conversation) workflow.BranchResult[Conversation] {
+		return workflow.BranchResult[Conversation]{Value: c}
+	}
 	base := Conversation{Input: "q", Turns: []Turn{{"triage", "lookup"}}}
 	kb := CloneConversation(base)
 	kb.Turns = append(kb.Turns, Turn{"kb", "知识"})
 	order := CloneConversation(base)
 	order.Turns = append(order.Turns, Turn{"order", "订单"}, Turn{"order", "补充"})
-	out, err := MergeTurns(context.Background(), base, []Conversation{kb, order})
+	out, err := MergeTurns(context.Background(), base, []workflow.BranchResult[Conversation]{ok(kb), ok(order)})
 	require.NoError(t, err)
 	require.Equal(t, []Turn{{"triage", "lookup"}, {"kb", "知识"}, {"order", "订单"}, {"order", "补充"}}, out.Turns)
 
-	_, err = MergeTurns(context.Background(), base, []Conversation{{Input: "q"}})
+	failure := core.FailureArtifact{Branch: "ship", Code: "TOOL_EXECUTION", Message: "物流服务不可用", Attempt: 1}
+	partial := []workflow.BranchResult[Conversation]{
+		ok(kb),
+		{Index: 1, Err: errors.New("物流服务不可用"), Failure: &failure},
+		{Index: 2, Err: errors.New("无记录")},
+	}
+	out, err = MergeTurns(context.Background(), base, partial)
+	require.NoError(t, err)
+	require.Equal(t, []Turn{{"triage", "lookup"}, {"kb", "知识"}, {"ship", "分支失败 [TOOL_EXECUTION]：物流服务不可用"}, {"第 3 个分支", "分支失败：无记录"}}, out.Turns, "失败分支记一轮，供后续步骤看到")
+
+	_, err = MergeTurns(context.Background(), base, []workflow.BranchResult[Conversation]{ok(Conversation{Input: "q"})})
 	require.Error(t, err, "分支短于 base")
-	_, err = MergeTurns(context.Background(), base, []Conversation{{Input: "q", Turns: []Turn{{"x", "y"}}}})
+	_, err = MergeTurns(context.Background(), base, []workflow.BranchResult[Conversation]{ok(Conversation{Input: "q", Turns: []Turn{{"x", "y"}}})})
 	require.Error(t, err, "前缀不同")
 }
 

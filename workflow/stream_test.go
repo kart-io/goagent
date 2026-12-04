@@ -159,7 +159,9 @@ func TestGraphStreamCancellationStopsNodeProducer(t *testing.T) {
 
 func TestParallelEventsAreScopedAndGraphFinishesOnce(t *testing.T) {
 	g := NewGraph[int]()
-	require.NoError(t, g.AddParallel("fork", ParallelConfig[int]{Branches: []Branch[int]{{Name: "a", Run: increment}, {Name: "b", Run: increment}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, _ int, out []int) (int, error) { return out[0] + out[1], nil }}))
+	require.NoError(t, g.AddParallel("fork", ParallelConfig[int]{Branches: []Branch[int]{{Name: "a", Run: increment}, {Name: "b", Run: increment}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, _ int, out []BranchResult[int]) (int, error) {
+		return out[0].Value + out[1].Value, nil
+	}}))
 	require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
 	require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
 	r, err := g.Compile(context.Background())

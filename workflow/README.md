@@ -53,18 +53,20 @@ err := graph.AddParallel("lookup", workflow.ParallelConfig[State]{
         {Name: "orders", Run: lookupOrders},
     },
     Clone: cloneState,
-    Merge: func(ctx context.Context, original State, results []State) (State, error) {
+    Merge: func(ctx context.Context, original State, results []workflow.BranchResult[State]) (State, error) {
         // results[0] is always documents, results[1] is always orders.
         return combine(original, results), nil
     },
+    // Succeed once any branch succeeds; failures do not cancel the other branches.
+    Completion: workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate},
 })
 ```
 
-Clone and Merge are both required. Before starting workers, the framework calls Clone serially to prepare each branch's input. When T contains maps, slices, or pointers, the caller must deep-copy whatever a branch might modify; scalar or immutable state can be returned as is. Merge receives the original input and the successful results ordered by registration; the order in which branches finish does not change the result order.
+Clone and Merge are both required. Before starting workers, the framework calls Clone serially to prepare each branch's input. When T contains maps, slices, or pointers, the caller must deep-copy whatever a branch might modify; scalar or immutable state can be returned as is. Merge receives the original input and one `BranchResult` per branch, ordered by registration; the order in which branches finish does not change the result order. A result has either `Value` (success) or `Err` plus `Failure` (a `core.FailureArtifact` with branch, code, message and attempt). Merge runs only when the node succeeds, and with `CompleteAny` or `CompleteQuorum` it can still receive failed or canceled branches: it must write the partial failure into its output, otherwise downstream nodes cannot tell.
 
 MaxConcurrency defaults to 4 and limits the number of workers per parallel node. Batch concurrency is independent of this limit; multiple graph executions or nested parallel nodes do not share a global concurrency quota.
 
-If any branch errors or panics, the other tasks in the group are canceled, scheduling stops, already-started workers are awaited, and Merge does not run. Business functions must honor context; a function that does not respond to cancellation prevents the parallel node from finishing. Panics in Clone/routing/Merge are also turned into an error of the whole graph. There are no transactions or side-effect compensation here.
+`Completion` decides when the node succeeds: `CompleteAll` (the zero value) needs every branch, `CompleteAny` one, `CompleteQuorum` at least `N`. `OnBranchError` decides what a failure does: `BranchFailFast` (the zero value) cancels the rest as soon as success becomes unreachable, `BranchIsolate` lets them run on. Under every policy, once enough branches have succeeded the rest are canceled; their result `Err` matches `errors.ErrBranchCanceled` with code `CONTEXT_CANCELED`. Branches that were never dispatched also get that result, but emit no `branch_start`/`branch_end`. A branch paused on a durable wait emits no `branch_end` either, since a pause is not an end. `branch_end` of a failed or canceled branch carries `Event.Failure`. When the node fails, Merge does not run and the error joins the real branch failures (canceled branches excluded). Already-started workers are always awaited before the node returns. Business functions must honor context; a function that does not respond to cancellation prevents the parallel node from finishing. Panics in Clone/routing/Merge are also turned into an error of the whole graph. There are no transactions or side-effect compensation here.
 
 ## Plugging in a Builder Agent
 
@@ -121,7 +123,7 @@ Not currently provided: automatic type inference for heterogeneous nodes, a fiel
 
 ## Durable Recovery at Node Boundaries
 
-`CompileDurable` uses the same graph definition and a `core/durable.Store`. It supports sequential nodes, conditional branches, bounded loops, pre-node approval, and single-machine restart recovery. `AddParallel` saves each branch's input and successful result; on recovery, saved branches are skipped and the join happens in registration order. The in-memory execution and streaming semantics of the original `Compile` are unchanged.
+`CompileDurable` uses the same graph definition and a `core/durable.Store`. It supports sequential nodes, conditional branches, bounded loops, pre-node approval, and single-machine restart recovery. `AddParallel` saves each branch's input, successful result and failure; recovery within the same attempt skips them and joins in registration order. If the node failed, invoking it again starts a new attempt: saved successes are kept, failed and canceled branches rerun, and `Failure.Attempt` increases by one. After recovery a failed branch's `Err` keeps only the code and message, not the original error chain; read `Failure` for details. The in-memory execution and streaming semantics of the original `Compile` are unchanged.
 
 ```go
 store, err := durable.NewFileStore("./checkpoints")

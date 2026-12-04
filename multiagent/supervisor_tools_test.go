@@ -3,6 +3,7 @@ package multiagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestSupervisorToolsDirectInvoke(t *testing.T) {
 	})
 	out, err := tool.Invoke(memoryBudget(t), &interfaces.ToolInput{Args: map[string]any{"task": "查账单"}})
 	require.NoError(t, err)
-	require.Equal(t, `{"task":"查账单"}`, out.Result, "非字符串结果按 JSON 编码")
+	require.Equal(t, map[string]any{"output": `{"task":"查账单"}`}, out.Result, "非字符串结果按 JSON 编码")
 	require.EqualValues(t, 1, s.closed.Load())
 
 	_, err = tool.Invoke(memoryBudget(t), &interfaces.ToolInput{Args: map[string]any{}})
@@ -129,7 +130,7 @@ func TestSupervisorToolsTimeout(t *testing.T) {
 	slow := memberTool(t, Member{Name: "billing", Description: "账单专家", Version: "v1", Factory: blocking(&direct, 150*time.Millisecond), Timeout: 50 * time.Millisecond})
 	out, err := slow.Invoke(memoryBudget(t), call.Input)
 	require.NoError(t, err, "直接 Invoke 不受 Timeout 约束")
-	require.Equal(t, "完成", out.Result)
+	require.Equal(t, map[string]any{"output": "完成"}, out.Result)
 }
 
 // supervisorAgent 构造带成员工具的 Supervisor 会话工厂；Supervisor 使用独立 Dispatcher。
@@ -281,3 +282,87 @@ func TestSupervisorToolsConcurrencyFollowsMember(t *testing.T) {
 		require.Equal(t, concurrent, interfaces.DescribeTool(tool).ConcurrentSafe)
 	}
 }
+
+// 成员普通失败作为成功的工具结果交给模型；宿主与持久基础设施的错误仍上抛。
+func TestSupervisorToolsMemberFailure(t *testing.T) {
+	failed := agentErrors.New(agentErrors.CodeToolExecution, "账单系统不可用")
+	cases := []struct {
+		name      string
+		err       error
+		propagate bool
+	}{
+		{"普通失败", failed, false},
+		{"根预算耗尽", fmt.Errorf("成员: %w", agentErrors.ErrModelBudgetExceeded), true},
+		{"等待审批", fmt.Errorf("成员: %w", agentErrors.ErrApprovalRequired), true},
+		{"租约丢失", agentErrors.New(agentErrors.CodeLeaseLost, "租约丢失"), true},
+		{"包装后的租约丢失", agentErrors.Wrap(agentErrors.ErrLeaseLost, agentErrors.CodeAgentExecution, "成员执行失败"), true},
+		{"多错误中的作用域撤销", errors.Join(failed, agentErrors.ErrScopeRemoved), true},
+		{"经 As 投影的租约丢失", projectedError{agentErrors.ErrLeaseLost}, true},
+		{"取消", context.Canceled, true},
+		{"panic", &agentErrors.PanicError{Value: "崩溃"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var s sessions
+			tool := memberTool(t, Member{Name: "billing", Description: "账单专家", Version: "v1",
+				Factory: s.fake(func(context.Context, any) (any, error) { return nil, tc.err })})
+			ctx := memoryBudget(t)
+			if errors.Is(tc.err, context.Canceled) {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				tool = memberTool(t, Member{Name: "billing", Description: "账单专家", Version: "v1",
+					Factory: s.fake(func(context.Context, any) (any, error) { cancel(); return nil, tc.err })})
+			}
+			out, err := tool.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"task": "x"}})
+			require.EqualValues(t, 1, s.closed.Load(), "失败后仍关闭会话")
+			if tc.propagate {
+				require.ErrorIs(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"output": nil, "failure": map[string]any{
+				"branch": "billing", "code": string(agentErrors.CodeToolExecution), "message": failed.Error(), "attempt": 1,
+			}}, out.Result)
+		})
+	}
+}
+
+// 持久运行中成员失败被记入日志；节点重跑时从日志回放，模型看到的文本与首次一致，否则模型回合的意图校验会拒绝回放。
+func TestSupervisorToolsMemberFailureReplay(t *testing.T) {
+	e := newEnv(t, "member-failure-replay")
+	memberErr := agentErrors.New(agentErrors.CodeToolExecution, "账单系统不可用")
+	failure, err := json.Marshal(map[string]any{"output": nil, "failure": map[string]any{
+		"branch": "billing", "code": string(agentErrors.CodeToolExecution), "message": memberErr.Error(), "attempt": 1,
+	}})
+	require.NoError(t, err)
+	supervisor := mocks.NewScriptedClient(
+		mocks.ToolCallReply("委派", mocks.ToolCall("c1", "billing", `{"task":"核对扣款"}`)),
+		mocks.ScriptedRule{Name: "改派", Match: mocks.RequestContains(string(failure)), Reply: mocks.ScriptedReply{Text: "账单系统暂不可用，稍后处理"}},
+	)
+	var members, sup sessions
+	build := func() *workflow.DurableGraph[ticket] {
+		step, err := AgentStep("supervisor", supervisorAgent(t, &sup, supervisor, tools.DispatchConfig{},
+			Member{Name: "billing", Description: "账单专家", Version: "v1", Factory: members.fake(func(context.Context, any) (any, error) { return nil, memberErr })}), askText, keepAnswer)
+		require.NoError(t, err)
+		g, err := Sequential(workflow.Config{}, step)
+		require.NoError(t, err)
+		return compile(t, e, g, "v1")
+	}
+	crashBeforeNodeCommit(e)
+	_, err = build().Run(e.ctx(), e.id, ticket{Text: "核对扣款"}, "")
+	require.ErrorIs(t, err, errInjected)
+
+	e.restart()
+	snap, err := build().Run(e.ctx(), e.id, ticket{Text: "核对扣款"}, "")
+	require.NoError(t, err)
+	require.Equal(t, "账单系统暂不可用，稍后处理", snap.State.Answer)
+	require.EqualValues(t, 1, members.opened.Load(), "失败的成员调用从日志回放，不重跑")
+	require.Equal(t, 2, supervisor.Calls(), "模型回合从日志回放")
+}
+
+// projectedError 不暴露 Unwrap，只通过 As 投影出内部错误，模拟自定义包装。
+type projectedError struct{ inner error }
+
+func (e projectedError) Error() string { return "成员执行失败" }
+
+func (e projectedError) As(target any) bool { return errors.As(e.inner, target) }

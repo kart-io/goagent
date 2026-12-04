@@ -148,7 +148,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 `workflow.NewGraph[T]().Compile(ctx)` 生成标准 StreamRunnable，单次调用、步骤流、批处理、组合和回调共用同一执行源。AddRunnable 接入同类型节点，Adapt 显式转换异构 Agent 输入与输出。默认 MaxSteps=100，每次进入节点计一步；超限通过 errors.Is(err, agentErrors.ErrWorkflowMaxSteps) 检查。
 
-条件路由只能返回预先声明的目标，每次选择一个后继；普通多入边不等待未选中路径。并行节点必须提供 Clone 和 Merge，按注册顺序汇合；MaxConcurrency 默认 4，约束每个并行节点的 worker。并行失败取消同组分支并等待退出，函数必须响应 context。
+条件路由只能返回预先声明的目标，每次选择一个后继；普通多入边不等待未选中路径。并行节点必须提供 Clone 和 Merge，按注册顺序汇合；MaxConcurrency 默认 4，约束每个并行节点的 worker。`Completion` 决定并行节点何时成功、失败是否取消同组分支；结果已定时其余分支以 `ErrBranchCanceled` 取消，已启动分支会等其退出。Merge 收到每个分支的 `BranchResult`；函数必须响应 context。
 
 节点事件透传并附带 Step 作用域；节点 Done 不作为图 Done。图模式声明为 steps，不代表边上逐 Token 执行。自定义 Runnable 的缺失/重复终态和迟到错误会阻止下游。原始数据中的指针/map/slice 不自动深复制；`Compile` 没有隐式重试、事务回滚、自动持久化或跨主机接管；持久化入口 `CompileDurable` 的 JSON 状态与恢复限制见上文。
 
@@ -158,7 +158,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 `tools.Dispatcher` 为图节点和 Builder 工具提供同一调度入口，详见[原生编排与工具体系](NATIVE_ORCHESTRATION_CN.md)。默认不重试，失败结果不能转为成功，工具执行键由宿主 context 注入。
 
-`DurableGraph.AsRunnable` 的 Stream Done 表示本次调用结束；业务完成检查 `Data.Done`。审批等待返回 `Data.Waiting=true`、`Data.Done=false`，兼容 `Run` 保留 `agentErrors.ErrApprovalRequired`。已保存并行分支在恢复时跳过，Merge 保持无副作用并可能重做；节点内部模型循环仍作为整体执行。
+`DurableGraph.AsRunnable` 的 Stream Done 表示本次调用结束；业务完成检查 `Data.Done`。审批等待返回 `Data.Waiting=true`、`Data.Done=false`，兼容 `Run` 保留 `agentErrors.ErrApprovalRequired`。已保存的并行分支结果与失败在同一次尝试内恢复时跳过，节点失败后再次调用会重跑失败分支，Merge 保持无副作用并可能重做；节点内部模型循环仍作为整体执行。
 
 ## 可组合编排 R2
 

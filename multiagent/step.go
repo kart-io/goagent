@@ -23,9 +23,10 @@ type Step[T any] struct {
 
 // parallelSpec 是 ParallelStep 复制保存的分支配置，由 AddStep 注册为并行节点。
 type parallelSpec[T any] struct {
-	steps []Step[T]
-	clone func(T) T
-	merge func(context.Context, T, []T) (T, error)
+	steps      []Step[T]
+	clone      func(T) T
+	merge      func(context.Context, T, []workflow.BranchResult[T]) (T, error)
+	completion workflow.Completion
 }
 
 // AgentFactory 为每次节点执行新建一个 Agent 会话，避免循环与重复调用共享可变记忆。

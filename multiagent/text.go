@@ -10,6 +10,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/workflow"
 )
 
 // Turn 是文本接力中的一轮：执行该轮的 Step 名与其输出。
@@ -115,17 +116,34 @@ func CloneConversation(c Conversation) Conversation {
 	return Conversation{Input: c.Input, Turns: slices.Clone(c.Turns)}
 }
 
-// MergeTurns 按分支登记顺序，追加各分支在 base 之后新增的 Turns。分支的 Turns 短于 base 或前缀不同时返回错误。
-func MergeTurns(_ context.Context, base Conversation, branches []Conversation) (Conversation, error) {
+// MergeTurns appends, in registration order, the turns each successful branch
+// added after base. For a failed or canceled branch it appends one turn whose
+// Agent is the branch name and whose Output describes the failure, so later
+// steps see the partial failure. It returns an error when a successful branch's
+// turns do not start with base's turns.
+func MergeTurns(_ context.Context, base Conversation, results []workflow.BranchResult[Conversation]) (Conversation, error) {
 	out := CloneConversation(base)
 	n := len(base.Turns)
-	for i, b := range branches {
+	for i, r := range results {
+		if r.Err != nil {
+			out.Turns = append(out.Turns, failureTurn(i, r))
+			continue
+		}
+		b := r.Value
 		if len(b.Turns) < n || !slices.Equal(b.Turns[:n], base.Turns) {
 			return Conversation{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "第 %d 个分支的记录不以合并前的记录为前缀", i+1).WithComponent("multiagent").WithOperation("merge_turns")
 		}
 		out.Turns = append(out.Turns, b.Turns[n:]...)
 	}
 	return out, nil
+}
+
+// failureTurn 用一轮记录描述失败分支；Failure 由 workflow 填写，缺失时退回错误文本。
+func failureTurn(i int, r workflow.BranchResult[Conversation]) Turn {
+	if f := r.Failure; f != nil {
+		return Turn{Agent: f.Branch, Output: fmt.Sprintf("分支失败 [%s]：%s", f.Code, f.Message)}
+	}
+	return Turn{Agent: fmt.Sprintf("第 %d 个分支", i+1), Output: "分支失败：" + r.Err.Error()}
 }
 
 // TextNext 从成员 Step 推导名称，返回供 RouterConfig.Next 使用的路由：取最后一轮输出的第一行并去掉首尾空白，

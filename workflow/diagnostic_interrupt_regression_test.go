@@ -105,7 +105,7 @@ func TestDiagnosticParallelInterruptDoesNotDecodeBusinessState(t *testing.T) {
 	require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[manifestPanicState]{
 		Branches: branches,
 		Clone:    func(manifestPanicState) manifestPanicState { panic("不得复制业务状态") },
-		Merge: func(context.Context, manifestPanicState, []manifestPanicState) (manifestPanicState, error) {
+		Merge: func(context.Context, manifestPanicState, []workflow.BranchResult[manifestPanicState]) (manifestPanicState, error) {
 			panic("不得合并")
 		},
 	}))

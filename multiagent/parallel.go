@@ -10,12 +10,17 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
-// ParallelConfig 描述一组并行分支。Clone 必须深拷贝分支会修改的切片、映射与指针字段；
-// Merge 按分支登记顺序收到各分支输出，必须是纯函数（恢复后可能重复执行）。
+// ParallelConfig describes a group of parallel branches. Clone must deep copy
+// the slices, maps and pointer fields that branches modify. Completion and
+// Merge follow workflow.ParallelConfig: Merge runs only when Completion is met
+// and receives one result per branch in registration order, including failed
+// and canceled ones. Merge must be pure, because it may run again after
+// recovery.
 type ParallelConfig[T any] struct {
-	Steps []Step[T]
-	Clone func(T) T
-	Merge func(context.Context, T, []T) (T, error)
+	Steps      []Step[T]
+	Clone      func(T) T
+	Merge      func(context.Context, T, []workflow.BranchResult[T]) (T, error)
+	Completion workflow.Completion
 }
 
 // ParallelStep 把一组并行分支包装成名为 name 的一步；整组计 1 步。分支名只需在本节点内唯一，
@@ -41,7 +46,7 @@ func ParallelStep[T any](name string, p ParallelConfig[T]) (Step[T], error) {
 		seen[s.Name] = true
 	}
 	run := core.NewRunnableFunc(func(_ context.Context, in T) (T, error) { return in, agentErrors.ErrParallelRegistration })
-	return Step[T]{Name: name, Run: run, parallel: &parallelSpec[T]{steps: slices.Clone(p.Steps), clone: p.Clone, merge: p.Merge}}, nil
+	return Step[T]{Name: name, Run: run, parallel: &parallelSpec[T]{steps: slices.Clone(p.Steps), clone: p.Clone, merge: p.Merge, completion: p.Completion}}, nil
 }
 
 // AddStep 把 Step 加入宿主手写的图：ParallelStep 以 AddParallel 注册，其余以 AddRunnable 注册。
@@ -61,5 +66,5 @@ func AddStep[T any](g *workflow.Graph[T], s Step[T]) error {
 		run := b.Run
 		branches[i] = workflow.Branch[T]{Name: b.Name, Run: func(ctx context.Context, in T) (T, error) { return run.Invoke(ctx, in) }}
 	}
-	return g.AddParallel(s.Name, workflow.ParallelConfig[T]{Branches: branches, Clone: s.parallel.clone, Merge: s.parallel.merge})
+	return g.AddParallel(s.Name, workflow.ParallelConfig[T]{Branches: branches, Clone: s.parallel.clone, Merge: s.parallel.merge, Completion: s.parallel.completion})
 }

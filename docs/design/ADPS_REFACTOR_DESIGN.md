@@ -586,9 +586,24 @@ type ProceduralAsset struct {
     6. **生命周期**：污点随 `UnifiedState` 存在，不在每次运行开始时清空——之前读入的不可信内容仍在会话历史里；宿主换新状态即清除。
     7. 同一提交删除 `Labels` 注释里的“尚未传播”，CHANGELOG 记破坏性变更（读过不可信结果后，非只读工具调用需要审批）。
   - 进度：按上述方案实现。`tools/search`、`tools/http` 的工具声明 `UntrustedOutput`；Dispatcher 只在成功且未被拒绝的结果上打标签，作用于副本；Reconcile 找回的结果同样打标签；替代调用按目标工具检查。污点 Ask 的钩子名为 `" taint"`（前导空格，`HookSpec.Name` 不允许，不会与宿主钩子冲突）。builder 的宿主绑定检查同时覆盖 `WithMechanicalState` 与 `WithUnifiedState`。限制：`WithTools` 直接调用工具、不经 Dispatcher，不记录也不检查污点，需要污点治理的宿主用 `WithDispatcher`（已写入执行治理指南）。测试：`tools/taint_test.go`、`builder/session_state_test.go`（`TestExecuteRejectsHostBoundState`、`TestNestedAgentPropagatesTaint`）。
-- [ ] **T2.9**：按 3.4.3 改造 `workflow/parallel.go`、`workflow/durable_parallel.go` 与 `multiagent` 并行/Supervisor 的分支结果语义（`breaking-change`）。
+- [x] **T2.9**：按 3.4.3 改造 `workflow/parallel.go`、`workflow/durable_parallel.go` 与 `multiagent` 并行/Supervisor 的分支结果语义（`breaking-change`）。
   - 失败场景：五路检索中一路超时，其余四路已成功的结果全部丢弃，整次运行失败；或恢复后已完成分支被重跑，副作用重复。
   - 验收：`All`/`Any`/`Quorum` × `FailFast`/`Isolate` 的表驱动测试；被取消分支 `Err` 非空；部分失败时返回值带失败分支列表；在一个分支完成后注入崩溃，恢复时该分支不再执行的测试；旧 `Merge` 签名零引用。
+  - 现状（2026-12-04 核实）：`runParallel` 首错取消全部分支，全部成功才调 `Merge(ctx, base, []T)`；`runDurableParallel` 已按分支名把成功结果写入 `parallelCheckpoint.Outputs`，恢复只派发缺失分支，失败分支不记录、下次重跑；`durable.Waits` 汇总后上抛、不算失败。`multiagent.ParallelConfig` 复制一份 `Clone`/`Merge`，`MergeTurns` 是内置合并；`SupervisorTools` 把成员错误作为工具错误上抛，未开 `WithToolErrorFeedback` 时整次运行中止。`core.StreamEvent` 与 `observe.Event` 都没有失败分支字段。
+  - 方案（2026-12-04 owner 确认，四个取舍点均按推荐 A）：
+    1. **类型**：`FailureArtifact{Branch string; Code string; Message string; Attempt int}` 放在 `core`（`StreamEvent` 要带它，`core` 不能依赖 `workflow`）；`BranchResult[T]`、`Completion`、`CompletionMode`、`BranchErrorPolicy` 放在 `workflow`，`multiagent.ParallelConfig` 直接用这些类型。`Code` 取 `agentErrors` 错误码；被取消分支的错误为 `ErrBranchCanceled`（错误码 `CONTEXT_CANCELED`）。
+    2. **签名**：`workflow.ParallelConfig[T]` 与 `multiagent.ParallelConfig[T]` 的 `Merge` 改为 `func(ctx, base T, results []BranchResult[T]) (T, error)`，增加 `Completion` 字段；结果按注册顺序、每个分支一项（含失败与被取消）。`MergeTurns` 改为新签名：成功分支照旧追加，失败分支追加一条注明分支名与失败原因的轮次。同一提交删除旧签名与全部调用。
+    3. **完成策略**：零值为 `All + FailFast`，等同现语义。`N` 只对 `Quorum` 生效，须满足 `1 ≤ N ≤ 分支数`，构图时校验。整体成功条件：`All` 全部成功、`Any` 至少一个、`Quorum` 至少 `N` 个；不满足时返回汇总全部失败分支的错误，`Merge` 不调用。
+    4. **披露**：分支失败发 `branch_end` 流事件并带 `Failure`；`observe` 的 branch 事件按错误类别结束；整体成功时失败列表由 `Merge` 写进返回值（见取舍点 1），节点事件不另加计数——逐分支的 `branch_end` 已足够，调用方按需累计。从未派发的分支不发事件。
+    5. **durable**：`parallelCheckpoint` 增加 `Failures map[string]FailureArtifact`；旧检查点不兼容（实验期数据，CHANGELOG 说明）。`durable.Waits` 仍不算失败。
+    6. **Supervisor**：见取舍点 4。工具结果统一编码为 `{"output": …}`，失败时为 `{"output": null, "failure": {…}}`，首次执行与日志回放文本一致。上抛的错误：`ctx` 已取消、`durable.Waits`、`PanicError`、预算耗尽、等待/审批/关注/租约丢失/锁不可用/范围撤销错误码，以及会话工厂错误。
+    7. 同步 README（中英）、`workflow/README(_CN)`、多智能体指南（中英）、架构文档、示例与 CHANGELOG 破坏性变更段。
+  - 进度：按上述方案实现。协调逻辑集中在 `workflow/branch.go` 的 `tally`/`coordinate`，内存与持久两条路径共用；持久检查点新增 `failures`、`attempt`（≥1）、`failed`，缺 `attempt` 的旧检查点按损坏拒绝。成员输出为 nil 报 `CodeInvalidOutput`。测试：`workflow/branch_test.go`（完成策略矩阵、配置校验）、`workflow/durable_parallel_test.go`（同一尝试内恢复不重跑、新尝试重跑失败分支）、`multiagent/supervisor_tools_test.go`（`TestSupervisorToolsMemberFailure`、`TestSupervisorToolsMemberFailureReplay`）、`multiagent/parallel_test.go`、`multiagent/text_test.go`。
+  - 取舍点：
+    1. **部分失败进入返回值的方式**：(A，推荐) 由 `Merge` 负责——它拿到全部 `BranchResult`，签名迫使调用方处理失败，`MergeTurns` 示范写法；框架另在流事件与 observe 事件披露。(B) 整体成功时框架额外返回一个携带失败列表的错误——调用方要区分“成功但带错误”，与现有 `(T, error)` 约定冲突。
+    2. **`Any`/`Quorum` 的提前取消**：(A，推荐) 两种策略都在结果已定时取消剩余分支：达标后取消其余（对冲语义）；`FailFast` 下失败数使达标不可能时取消其余。被取消分支 `Err` 为取消原因、`Failure.Code=canceled`。(B) 达标后仍等全部分支跑完——省不了时间，只多拿结果。
+    3. **durable 下失败分支是否重跑**：(A，推荐) 失败写入 `Failures`，同一次尝试内崩溃恢复不重跑；节点整体失败后再次调用视为新尝试，清空 `Failures` 重跑失败与被取消分支，`Attempt` 加一。(B) 失败不落盘，恢复一律重跑——失败分支若有副作用会重复执行。
+    4. **Supervisor 成员失败**：(A，推荐) 成员失败作为工具成功结果回给模型，编码为 `{"output":…,"failure":{…}}`，模型可换成员或改写任务；中断、等待与取消照旧上抛。(B) 仍作为工具错误上抛，只在错误里附 `FailureArtifact`——未开 `WithToolErrorFeedback` 时一个成员失败仍中止整次运行。
 - [ ] **T2.10**：按 3.4.4 实现 `HookSpec` 停止信号与 `LoopExhaustedError`（依赖 T2.2）。
   - 失败场景：模型对同一参数反复调用失败的工具直到轮次耗尽，宿主只拿到一段字符串，不知道试过什么。
   - 验收：耗尽时 `errors.As` 取到 `Attempts` 且数量与实际调用一致的测试；Hook 发出停止信号后本轮不再调用模型的测试；未启用时行为不变。
