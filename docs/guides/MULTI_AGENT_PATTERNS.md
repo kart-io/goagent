@@ -17,9 +17,9 @@ This package has the same name as the old `multiagent` removed in v0.17, but its
 | S3 Parallel multi-source lookup | `ParallelStep` inside `Sequential` | `Clone` deep-copies T, `Merge` receives all `[]workflow.BranchResult[T]` including failures |
 | S4 Fixed pipeline | `Sequential` + `AgentStep` | Typed state; an error returned by `out` fails the node |
 | S5 Approval of high-risk operations | `RouterSupervisor`, with the refund member as a custom `Step.Run` | Split into register → review → execute, each segment pinned by a durable operation |
-| S6 Follow-up questions to the customer | `durable.AwaitInput` inside a custom `Step.Run` | Put format validation in validate |
+| S6 Follow-up questions to the customer | `durable.Await[T]` inside a custom `Step.Run` | Put format validation in validate |
 | S7 Complex consultation delegated by the model | `HandoffTools` | The main Agent passes a typed `HandoffPacket` to isolated expert members |
-| S8 Hand off to a human when over the limit | `MaxRounds` / `MaxIterations` | Returns `agentErrors.ErrWorkflowMaxSteps`; switch to a new run ID and a new root budget |
+| S8 Hand off to a human when over the limit | `MaxRounds` / `MaxIterations` | Returns `workflow.ErrWorkflowMaxSteps`; switch to a new run ID and a new root budget |
 | S9 Hand off to a human on an invalid decision | `RouterConfig.Fallback`, `LoopConfig.Fallback` | When routing is invalid, run the fallback Step and then end |
 
 Trade-offs between the two Supervisors: every step of `RouterSupervisor` is a graph node, with node checkpoints, can be listed in `ApprovalNodes`, has a hard step cap, and routing is decided by host code. `HandoffTools` turns members into isolated model tools accepting a structured `HandoffPacket`, and the model decides within one turn which members to call and how many times. It is flexible, narrows authority per call (`ParentScope ∩ RoleScope ∩ DelegatedScope`), and is bounded by the Agent's `MaxIterations`, `MaxHops`, and the root budget; member calls are not graph nodes and cannot be approved via `ApprovalNodes`.
@@ -42,12 +42,12 @@ Each `ParallelStep` counts as 1 step. `MaxSteps` is computed by the constructor,
 
 The executor counts steps only for nodes, not for routing. After the last allowed node runs, routing still happens, and routing to `END` is success:
 
-- When the `MaxIterations`-th Loop iteration ends with `Until` true, the run ends normally; if false, it returns `agentErrors.ErrWorkflowMaxSteps`.
-- After the `MaxRounds`-th member run in a Router, the Supervisor still runs once more (sending one more model request): returning `FINISH` ends normally, and choosing a member returns `agentErrors.ErrWorkflowMaxSteps`.
-- Fallback does not add steps: the Router's Fallback takes one member round, and the Loop's Fallback takes the position of the first step of the next iteration. When the last decision is invalid, it returns `agentErrors.ErrWorkflowMaxSteps` if a Fallback is configured (handed off to a human the same way as an over-limit run), and `ErrInvalidRoute` if not.
+- When the `MaxIterations`-th Loop iteration ends with `Until` true, the run ends normally; if false, it returns `workflow.ErrWorkflowMaxSteps`.
+- After the `MaxRounds`-th member run in a Router, the Supervisor still runs once more (sending one more model request): returning `FINISH` ends normally, and choosing a member returns `workflow.ErrWorkflowMaxSteps`.
+- Fallback does not add steps: the Router's Fallback takes one member round, and the Loop's Fallback takes the position of the first step of the next iteration. When the last decision is invalid, it returns `workflow.ErrWorkflowMaxSteps` if a Fallback is configured (handed off to a human the same way as an over-limit run), and `multiagent.ErrInvalidRoute` if not.
 - When you need "run exactly N rounds and then end normally", record the round count in T and let `Until` decide.
 
-Hand off to a human when over the limit (S8): after a durable run returns `agentErrors.ErrWorkflowMaxSteps`, the checkpoint stays at `Next == MaxSteps`, and calling `Run` again with the same run ID still errors. When handing off to a human or reprocessing, use a new run ID and create a new root budget for it: the Builder requires the root budget's `RootKey` to match the durable graph's run ID (otherwise it reports `agent budget root conflict`), and the original root budget's usage is not reset by switching run IDs.
+Hand off to a human when over the limit (S8): after a durable run returns `workflow.ErrWorkflowMaxSteps`, the checkpoint stays at `Next == MaxSteps`, and calling `Run` again with the same run ID still errors. When handing off to a human or reprocessing, use a new run ID and create a new root budget for it: `builder.Build` requires the root budget's `RootKey` to match the durable graph's run ID (otherwise it reports `agent budget root conflict`), and the original root budget's usage is not reset by switching run IDs.
 
 ```go
 runID := ticketID + "/human-1"
@@ -62,7 +62,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 After a durable graph commits a node's output, recovery re-runs routing with the same committed state. `Next` and `Until` are pure functions, so invalid input yields the same error on every recovery; fallback is therefore done by wrapping the route, not by retrying:
 
-- A custom `Next` or `Until` should wrap `agentErrors.ErrInvalidRoute` when it judges the input invalid.
+- A custom `Next` or `Until` should wrap `multiagent.ErrInvalidRoute` when it judges the input invalid.
 - `GuardRoute`, in order: when `Next` returns an error wrapping `ErrInvalidRoute` and a fallback is configured, it goes to the fallback, and other errors are returned as is; `FINISH` maps to `END`; names not in the member set (the Supervisor name, the fallback name, `"__end__"`) are treated as invalid; otherwise it returns the member name.
 - The fallback Step ends the run after it executes. The state it receives includes the invalid output, which it can use to hand off to a human. Without a fallback, `ErrInvalidRoute` is terminal for that run ID; reprocess with a new run ID and a new root budget.
 - This package does not "ask once more": when needed, write that into the Supervisor Step itself.
@@ -79,26 +79,26 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 
 **Agent side**:
 
-- Each Agent sets a stable, non-empty scope with `WithDurableScope`; the journal key is "node execution key → `agent/<scope>` → model or tool operation key". Each Step is an independent node, and within a loop the execution key of each visit includes the step number, so they do not conflict. A second Agent call within the same node must use a different scope. For scope rules see [Native Orchestration: Multi-Agent Scopes and Entry Constraints](NATIVE_ORCHESTRATION.md#multi-agent-scopes-and-entry-constraints).
+- Each Agent sets a stable, non-empty scope via `AgentConfig.DurableScope`; the journal key is "node execution key → `agent/<scope>` → model or tool operation key". Each Step is an independent node, and within a loop the execution key of each visit includes the step number, so they do not conflict. A second Agent call within the same node must use a different scope. For scope rules see [Native Orchestration: Multi-Agent Scopes and Entry Constraints](NATIVE_ORCHESTRATION.md#multi-agent-scopes-and-entry-constraints).
 - With tools, the model client must implement `llm.ToolStreamClient`, and tools must be wrapped by `Dispatcher.Tools()`; otherwise it fails before the model call.
 - The session is created anew by `AgentFactory` each time. If any nondeterministic content (memory, retrieval results, the current time, random examples, render, and so on) changes on recovery, the intent of completed requests becomes inconsistent and an error is reported; it is never silently replayed.
 
 **Model request interruption**: by default a model request is allowed only one attempt. On recovery it is handled according to the journal record:
 
-| What happened | Record | Default | `WithInterruptedModelResends(2)` |
+| What happened | Record | Default | `AgentConfig.InterruptedModelResends: 2` |
 |---|---|---|---|
 | Crash after the request was sent and before the terminal state was persisted (or saving the terminal state failed) | pending (`ambiguous`) | Rejected | Resent while attempts < 3 |
 | The run ctx was canceled | failed (`canceled`) | Rejected | Resent while attempts < 3 |
 | The error chain contains `context.DeadlineExceeded` (run timeout or root budget deadline) | failed (`deadline`) | Rejected | Resent while attempts < 3 |
 | The model returned another error | failed (`execution`) | Rejected | Rejected |
 
-"Rejected" means the node fails with `*durable.OperationError` (`errors.Is(err, agentErrors.ErrOperationAttention)`) and the same run ID cannot continue. The 3 counts durable attempts, not requests: within each attempt, `WithRequestError` may still retry as is, so one turn sends at most `3 × (1 + maxRecoveries)` requests (`TestModelResendWithRequestRetries` in `builder/model_resend_test.go`). When the model client wraps a timeout as a cancellation, the timeout is also recorded as canceled and may be resent. Resending may cause duplicate charges; the switch must stay the same for the entire lifetime of a run, otherwise recovery reports a policy change. For the deadline and execution classification see `core/durable/operation_test.go`.
+"Rejected" means the node fails with `*durable.OperationError` (`errors.Is(err, durable.ErrOperationAttention)`) and the same run ID cannot continue. The 3 counts durable attempts, not requests: within each attempt, `AgentConfig.RequestErrorHooks` may still retry as is, so one turn sends at most `3 × (1 + maxRecoveries)` requests (`TestModelResendWithRequestRetries` in `builder/model_resend_test.go`). When the model client wraps a timeout as a cancellation, the timeout is also recorded as canceled and may be resent. Resending may cause duplicate charges; the switch must stay the same for the entire lifetime of a run, otherwise recovery reports a policy change. For the deadline and execution classification see `core/durable/operation_test.go`.
 
 **Budget**:
 
 - `HandoffTools` members are model tools, and the ctx must carry a root budget when they are called; durable runs must use a durable budget created by `budget.NewDurable`.
 - The intent of a durable model request includes the budget configuration. On recovery you must reuse the original budget store and exactly the same configuration: reusing the store with a changed configuration makes `budget.NewDurable` report `budget configuration or record changed`; switching to a new store with a changed configuration makes completed requests report an intent mismatch; switching to a new store with the same configuration makes replay report `usage has no reservation`; and if the continued run has no requests to replay, nothing catches it at all and usage counts from zero. The budget store must be persisted together with the graph store and always reused on recovery.
-- Member Agents must not use the Dispatcher of the Supervisor or of any ancestor call, otherwise `agentErrors.ErrDispatcherReentry` is triggered; members that do not nest within each other can share one.
+- Member Agents must not use the Dispatcher of the Supervisor or of any ancestor call, otherwise `tools.ErrDispatcherReentry` is triggered; members that do not nest within each other can share one.
 
 ## Human Waits
 
@@ -107,23 +107,25 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 `AgentStep`'s `in` and `out` do not receive a ctx and cannot pause. When you need input from a human after the Agent's output, write a custom `Step.Run`:
 
 ```go
+orderIDToken := durable.WaitToken[string]("order-id")
 step := multiagent.Step[Case]{Name: "extract", Run: core.NewRunnableFunc(func(ctx context.Context, c Case) (Case, error) {
-    fields, err := extractOnce(ctx, c) // The Agent uses WithDurableScope("extract") and is replayed from the journal on recovery
+    fields, err := extractOnce(ctx, c) // The Agent sets AgentConfig.DurableScope = "extract" and is replayed from the journal on recovery
     if err != nil || fields.OrderID != "" {
         c.OrderID = fields.OrderID
         return c, err
     }
-    raw, err := durable.AwaitInput(ctx, "order-id", json.RawMessage(`{"question":"请提供订单号"}`), validateOrderID)
+    orderID, err := durable.Await(ctx, orderIDToken, json.RawMessage(`{"question":"请提供订单号"}`), validateOrderID)
     if err != nil {
         return c, err // Waiting pauses the graph; Snapshot.Interrupts gives the interrupt key
     }
-    return c, json.Unmarshal(raw, &c.OrderID)
+    c.OrderID = orderID
+    return c, nil
 })}
 ```
 
-- Format validation of the order ID must go into validate. When validate rejects, the interrupt keeps waiting and `Resume` returns `*workflow.ResumeRejectedError`; the host submits a corrected value with the same interrupt key. Input accepted by validate is fixed from then on, and submitting a different value afterwards reports `agentErrors.ErrInterruptAnswered`.
+- Format validation of the order ID must go into validate. When validate rejects, the interrupt keeps waiting and `Resume` returns `*workflow.ResumeRejectedError`; the host submits a corrected value with the same interrupt key. Input accepted by validate is fixed from then on, and submitting a different value afterwards reports `workflow.ErrInterruptAnswered`.
 - validate must be a pure function of the input. Its error text is persisted and exposed externally, and must not contain sensitive information.
-- Checks that depend on external data (such as whether the order exists) must not be in the same node as `AwaitInput`, otherwise on re-entry a change in external data would take a different branch. Make the check the next node, write the result into the state, and route back to the question node when it fails; each visit to the question node is a new node execution, so interrupts do not conflict:
+- Checks that depend on external data (such as whether the order exists) must not be in the same node as `durable.Await`, otherwise on re-entry a change in external data would take a different branch. Make the check the next node, write the result into the state, and route back to the question node when it fails; each visit to the question node is a new node execution, so interrupts do not conflict:
 
 ```go
 g := workflow.NewGraph[Case](workflow.Config{MaxSteps: 1 + 2*maxAsks})
@@ -145,7 +147,7 @@ Approval via `ApprovalNodes` happens before the node executes, and only suits co
 
 1. Call the refund Agent to get a structured proposal; the Agent's tools are read-only. The request ID should come from the ticket: the example uses `"refund-"+orderID` only for demonstration, and a second legitimate refund for the same order would be rejected by `Register` because the request ID is the same.
 2. `durable.Do(ctx, "refund/register", intent, policy, run)` registers the request and computes the dispute decision. The intent contains only the request ID and the proposal, not rule thresholds or time; registration and decision are written in the same transaction (via the `refund.Service.OnRegister` hook: called only when a new request is inserted, within the same transaction, and any error rolls everything back). `Reconcile` records completion only when both the request and the decision exist, to avoid recording a zero-value "no dispute" and bypassing review. The decision is made by business rules; the Agent can only upgrade "no dispute" to "disputed". The decision is pinned with the operation record, so it does not flip even if rule thresholds or order facts change while waiting. Registration is idempotent by request ID (`refund.Service.Register` returns the existing request for the same intent and does not call the hook again), and the policy is set to `MaxAttempts: 3, RetryInterrupted: true`: it allows re-running when the record is stuck at pending and was not reconciled, or failed due to cancellation or timeout; if the re-run cannot read the decision, it errors instead of letting the zero value through.
-3. When disputed, `durable.AwaitInput(ctx, "refund-review", info, validate)`. info contains the order ID, amount, decision reason, and the submitter needed to resolve the reviewer; the input is `{"approved": bool, "note": string, "approver": string, "reason": string}`, where `approver` is filled in by the host after authentication and must be non-empty on approval; `reason` is optional, and the timeout input is `{"approved": false, "reason": "timeout"}`. validate decodes strictly and rejects unknown fields. On rejection the refund is not executed, and "rejected by a human" is written back to the state.
+3. When disputed, `durable.Await(ctx, durable.WaitToken[ReviewDecision]("refund-review"), info, validate)`. info contains the order ID, amount, decision reason, and the submitter needed to resolve the reviewer; the input is `{"approved": bool, "note": string, "approver": string, "reason": string}`, where `approver` is filled in by the host after authentication and must be non-empty on approval; `reason` is optional, and the timeout input is `{"approved": false, "reason": "timeout"}`. validate decodes strictly and rejects unknown fields. On rejection the refund is not executed, and "rejected by a human" is written back to the state.
 4. The policy of `durable.Do(ctx, "refund/execute", ...)` is set to `MaxAttempts: 3, RetryFailed: true`, and a receipt-based `Reconcile` is provided. When the record was interrupted (stuck at pending, or failed due to cancellation or timeout), `Reconcile` checks first; if a receipt is found it records completion and does not run run again. When the refund was submitted but the call returned some other error, the record is failed; under the default policy failed is terminal and a continued run only gets an operation error, while `RetryFailed` lets the continued run re-run run within the attempt limit. run first looks up the receipt by request ID and returns directly if one exists; otherwise it approves and refunds. `refund.Service.Approve` checks the validity period and order facts; if a re-run first compares the order or calls `Approve`, an order change or approval expiry after the refund would misreport a completed refund as failed. `refund.Service.Refund` itself also returns an already-submitted receipt first, and then checks the cumulative limit in the same transaction, as a second line of defense. When order facts change during review, write "order changed, a new request is required" back to the state as a business result, not as a node error. The execute operation also provides a receipt-based `Reconcile`.
 
 Do not put refunds in an interruptible tool: an interruptible tool allows only one attempt and has no reconciliation hook, so a crash where "the refund took effect but the record was not persisted" leaves pending and recovery is rejected; a continued run would also re-run the whole tool, and a request the reviewer already rejected might be re-judged as undisputed and refunded directly. The business implementation reuses `workflow/refund.Service`; reviewer resolution and the human handoff are defined by the [customer service orchestration case](https://github.com/kart-io/goagent-examples/blob/main/docs/superpowers/specs/2026-11-05-customer-service-design.md).
@@ -183,7 +185,7 @@ For combinations such as "extract → write⇄review loop → compliance", write
 const reviewRounds = 3 // MaxSteps = 1 + 2*reviewRounds + 1
 
 reviewExit := func(ctx context.Context, c CaseState) (string, error) {
-    passed, err := parseVerdict(c) // Returns an error wrapping agentErrors.ErrInvalidRoute when it cannot parse
+    passed, err := parseVerdict(c) // Returns an error wrapping multiagent.ErrInvalidRoute when it cannot parse
     if err != nil {
         return "", err
     }
@@ -197,7 +199,7 @@ reviewExit := func(ctx context.Context, c CaseState) (string, error) {
         }
     }
     if rounds >= reviewRounds {
-        return "", fmt.Errorf("%w: review loop limit %d", agentErrors.ErrWorkflowMaxSteps, reviewRounds)
+        return "", fmt.Errorf("%w: review loop limit %d", workflow.ErrWorkflowMaxSteps, reviewRounds)
     }
     return "write", nil
 }
@@ -210,7 +212,7 @@ if err != nil {
 err = g.AddBranch("review", route, targets...)
 ```
 
-`ErrInvalidRoute` goes to the fallback, and `agentErrors.ErrWorkflowMaxSteps` is returned as is; the durable run stops at the routing position of the review node (`Routing` is true), and calling `Run` again with the same run ID still errors. Because one step is left for the compliance node, the fallback can run when the N-th decision is invalid, which differs from the Loop constructor's "an invalid last round returns `agentErrors.ErrWorkflowMaxSteps`". The N inside the route closure does not go into the plan digest; only the `MaxSteps` computed from N does, so compute both from the same constant.
+`multiagent.ErrInvalidRoute` goes to the fallback, and `workflow.ErrWorkflowMaxSteps` is returned as is; the durable run stops at the routing position of the review node (`Routing` is true), and calling `Run` again with the same run ID still errors. Because one step is left for the compliance node, the fallback can run when the N-th decision is invalid, which differs from the Loop constructor's "an invalid last round returns `workflow.ErrWorkflowMaxSteps`". The N inside the route closure does not go into the plan digest; only the `MaxSteps` computed from N does, so compute both from the same constant.
 
 ## Versioning and Migration
 
@@ -237,4 +239,4 @@ return graph.Run(ctx, runID, initial, approvalKey)
 
 ## Operational Monitoring
 
-Collect from node events: the execution rate of Fallback nodes (such as `human`), and the occurrence rates of `agentErrors.ErrWorkflowMaxSteps` and `agentErrors.ErrInvalidRoute`. For alerts when usage exceeds a threshold use `budget.WithUsageHook`, whose events include cumulative statistics; `MaxModelRequests` must be ≥ 1 and should be set as a loose runaway guard, and when it is hit, hand off to a human just as with exceeding the round limit.
+Collect from node events: the execution rate of Fallback nodes (such as `human`), and the occurrence rates of `workflow.ErrWorkflowMaxSteps` and `multiagent.ErrInvalidRoute`. For alerts when usage exceeds a threshold use `budget.WithUsageHook`, whose events include cumulative statistics; `MaxModelRequests` must be ≥ 1 and should be set as a loose runaway guard, and when it is hit, hand off to a human just as with exceeding the round limit.

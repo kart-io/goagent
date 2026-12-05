@@ -1,6 +1,6 @@
 # DeepSeek Agent 简化示例
 
-在示例内部定义几个辅助函数，把 `builder.NewSimpleBuilder` 的常用组合封装成一行调用。辅助函数只存在于本示例的 `main.go`，不是框架 API。
+在示例内部定义几个辅助函数，把 `builder.Build` + `builder.Spec` 的常用组合封装成一行调用。辅助函数只存在于本示例的 `main.go`，不是框架 API。
 
 ## 运行
 
@@ -17,8 +17,8 @@ go run ./examples/basic/12-deepseek-simple
 | --- | --- |
 | `mustCreateLLM` | `providers.NewDeepSeekWithOptions`，温度 0.7、最大 2000 tokens、超时 30 秒 |
 | `quickAgent` | 只设系统提示 |
-| `quickAgentWithTools` | 在 `quickAgent` 基础上加 `WithTools` 与 `WithVerbose(true)` |
-| `chatbot` | 使用 `ConfigureForChatbot()` 预设 |
+| `quickAgentWithTools` | 在 `quickAgent` 基础上配置 `Spec.Tools` 与 `AgentConfig.Verbose: true` |
+| `chatbot` | 使用 `builder.ConfigureForChatbot(spec)` 预设 |
 | `run` / `runWithTools` | 都调用 `AsRunnable().Invoke`，返回 `output.Result`，出错时 panic |
 | `simpleTool` | 用 `tools.NewFunctionToolBuilder` 创建只有一个 `input` 字符串参数的工具 |
 

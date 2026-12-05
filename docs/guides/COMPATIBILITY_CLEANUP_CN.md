@@ -37,25 +37,29 @@ logging := middleware.NewLoggingMiddleware()
 wrapped := middleware.Wrap(tool, logging.Wrap)
 ```
 
-不能再把任意对象直接传给 `middleware.Wrap`，也不能靠运行时类型判断接回旧钩子。中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.CodeInvalidConfig` 错误 panic。日志计时属于每次调用，不写入调用方 `ToolInput.Args`；底层返回的部分结果和错误一起保留。工具包装不因此自动获得底层可选持久能力，具体边界见[工具中间件指南](TOOL_MIDDLEWARE_CN.md)。
+不能再把任意对象直接传给 `middleware.Wrap`，也不能靠运行时类型判断接回旧钩子。中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.KindInvalidConfig` 错误 panic。日志计时属于每次调用，不写入调用方 `ToolInput.Args`；底层返回的部分结果和错误一起保留。工具包装不因此自动获得底层可选持久能力，具体边界见[工具中间件指南](TOOL_MIDDLEWARE_CN.md)。
 
 ## Runtime 与重试
 
 删除 `execution.RuntimeConfig`、`DefaultRuntimeConfig`、`RuntimeMetrics`、`NewRuntimeMetrics` 及 `RuntimeManager.Metrics()`。此前的自动保存、保存间隔、大小限制和指标开关没有执行路径，不能迁为同名隐藏默认行为。保存须由宿主明确执行；观测使用实际的 `execution.Scope`、Observer/Tracer 和模型 UsageHook。`core/execution` 包随后整体删除，见[持久化、人工介入与 Runtime](#持久化人工介入与-runtime)。
 
-`core.RunnableConfig.RetryPolicy`、`core.RetryPolicy`、`core.BackoffPolicy` 已删除。模型暂时错误使用 `AgentBuilder.WithRequestError` 与 `builder.RetryTransient`，每次请求独立预留预算，已输出的响应不自动重发；参见[Builder 参考](BUILDER_API_REFERENCE_CN.md)。工具调用不做隐式重试，恢复次数由 `tools.DispatchConfig.MaxAttempts` 与持久操作策略控制。
+`core.RunnableConfig.RetryPolicy`、`core.RetryPolicy`、`core.BackoffPolicy` 已删除。模型暂时错误使用 `AgentConfig.RequestErrorHooks` 与 `builder.RetryTransient`，每次请求独立预留预算，已输出的响应不自动重发；参见[Builder 参考](BUILDER_API_REFERENCE_CN.md)。工具调用不做隐式重试，恢复次数由 `tools.DispatchConfig.MaxAttempts` 与持久操作策略控制。
 
 ## 对话记忆
 
-`AgentBuilder.WithMemory`、`WithMaxConversationHistory`、`WithMemoryFailurePolicy` 及 `MemoryFailurePolicy`、`AgentConfig.MaxConversationHistory`/`MemoryFailurePolicy` 已删除。多轮历史只来自会话日志：
+旧的 `WithMemory`、`WithMaxConversationHistory`、`WithMemoryFailurePolicy` 及 `MemoryFailurePolicy`、`AgentConfig.MaxConversationHistory`/`MemoryFailurePolicy` 已删除。多轮历史只来自会话日志：
 
 ```go
-// 旧
-b.WithMemory(memory.NewInMemoryManager(memory.DefaultConfig())).WithSessionID(id).WithMaxConversationHistory(20)
-// 新
 sessions := session.NewMemoryStore() // 或 session.NewFileStore(dir)
 compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 100000, Model: summaryClient})
-b.WithSessionLog(sessions).WithSessionID(id).WithCompaction(compaction)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        SessionLog: sessions,
+        SessionID:  id,
+    },
+})
 ```
 
 不再按轮数截断：历史长度由 Compaction 按估算 token 控制，旧内容压缩成摘要，原文可经 `contextpolicy.NewRecallTool(sessions)` 取回。会话日志写入失败即本轮失败，没有"尽力而为"模式。旧 `MemoryManager` 中已保存的对话不会自动迁入会话日志；需要保留时由宿主读出后以 `session.Recorder.Sync` 写入。goagent-harness 的 `compaction` 组件是其自带实现，配置不变。
@@ -89,7 +93,7 @@ found, err := mem.Recall(ctx, memory.Query{Text: query, K: 5})
 
 子图审批统一使用 `workflow.WithResume(ctx, operationKey, workflow.ResumeRequest{Key: approvalKey, Input: input})`，不再把裸审批字符串识别为有效请求。`operationKey` 与请求内的 `Key` 标识不同边界，不能互换。没有载荷的审批仍可使用 nil `Input`；显式 JSON `null` 仍是一个提供过的载荷。实际宿主授权和审批校验保持必需。
 
-`durable.WithResume` 继续用于普通持久操作及叶子中断的原始输入；这个能力不等同于子图审批的旧裸键协议，不能一并删除。
+`durable.WithResumeValue[T]`（配合 `durable.Await[T]` 与 `durable.WaitToken[T]`）提供类型安全的持久等待恢复；这个能力不等同于子图审批的旧裸键协议，不能一并删除。
 
 在线持久操作只读取现行 operation-v2。旧 operation-v1 记录须经独立的 `core/durable/migrate` 组件显式转换；在线执行不再自动兼容旧版本，也不会因为拒绝旧版本而重新执行业务。
 
@@ -103,17 +107,18 @@ found, err := mem.Recall(ctx, memory.Query{Text: query, K: 5})
 
 | 已删除 | 迁移方式 |
 |---|---|
-| `core/checkpoint` 整包（`Checkpointer`、`NewInMemorySaver`、`DistributedCheckpointer` 等）；Builder 的 `WithCheckpointer`、`WithAutoSaveEnabled`、`AgentConfig.EnableAutoSave`；`errors.NewStateCheckpointError` | `Shutdown` 不再保存状态。状态跨进程恢复用 `WithSessionLog(store).WithSessionState()`，状态类型须实现 `MarshalJSON`/`UnmarshalJSON`；会话历史用 `WithSessionLog(session.Store)`，崩溃恢复用 `core/durable` 与 `WithDurableScope`，图级暂停与恢复用 `workflow.CompileDurable` |
+| 链式 Builder（`NewSimpleBuilder`、`AgentBuilder`、全部 `With*` 构建方法）；`execution.ConfigureBuilder`、`execution.NewGovernedBuilder`；`errors.AgentError`、`errors.Code*` 与集中式 `errors.Err*` | 声明式 `builder.Build(ctx, builder.Spec{...})` 及预设（`builder.ConfigureForRAG`/`ConfigureForChatbot`/`ConfigureForAnalysis`）；`execution.ConfigureSpec` 与 `execution.NewGovernedSpec`；`plugin.Compose(ctx, host, hostSpec, opts...)`；4 文件零依赖错误内核（`errors.Kind*`、`*errors.Error`），领域哨兵归属各自所属包 |
+| `core/checkpoint` 整包（`Checkpointer`、`NewInMemorySaver`、`DistributedCheckpointer` 等）；`WithCheckpointer`、`WithAutoSaveEnabled`、`AgentConfig.EnableAutoSave`；`errors.NewStateCheckpointError` | `Shutdown` 不再保存状态。状态跨进程恢复设置 `Config.SessionLog` + `Config.SessionState: true`，状态类型须实现 `MarshalJSON`/`UnmarshalJSON`；会话历史设置 `Config.SessionLog`，崩溃恢复用 `core/durable`（`durable.NewRun`）与 `Config.DurableScope`，图级暂停与恢复用 `workflow.CompileDurable` |
 | `core/execution` 整包（`Runtime`、`NewRuntime`、`RuntimeManager`、`ToolWithRuntime` 等）；`core/middleware.MiddlewareRequest.Runtime` | 中间件读取 `State` 与 `Metadata`；宿主装配用顶层 `execution.Scope`，见[宿主接入](HOST_INTEGRATION_CN.md) |
-| `core.InterruptManager`、`InterruptableExecutor`、`InterruptConfig` 等 | 持久图的 `ApprovalNodes` 或 `durable.AwaitInput`，见[人工介入](HUMAN_IN_THE_LOOP_CN.md)及 `examples/human-in-the-loop`、`examples/human-in-the-loop-interrupt` |
-| Builder 的 `WithStore` | 对话历史用 `WithSessionLog`，长期记忆用 `WithLongTermMemory`；其他键值数据由宿主直接持有 `store.Store` |
-| 泛型参数 `C` 与 `WithContext(C)`：`AgentBuilder[C, S]`、`ConfigurableAgent[C, S]` | 改为由 `NewSimpleBuilder` 创建的非泛型 `AgentBuilder`、`ConfigurableAgent`；应用数据经 `context.Context` 或 `WithMetadata` 传递 |
+| `core.InterruptManager`、`InterruptableExecutor`、`InterruptConfig` 等 | 持久图的 `ApprovalNodes` 或 `durable.Await[T]`，见[人工介入](HUMAN_IN_THE_LOOP_CN.md)及 `examples/human-in-the-loop`、`examples/human-in-the-loop-interrupt` |
+| 旧的 `WithStore` | 对话历史用 `Config.SessionLog`，长期记忆用 `Config.LongTermMemory`；其他键值数据由宿主直接持有 `store.Store` |
+| 泛型参数 `C` 与 `WithContext(C)`：`ConfigurableAgent[C, S]` | 由 `builder.Build(ctx, builder.Spec{...})` 创建的非泛型 `ConfigurableAgent`；应用数据经 `context.Context` 或 `Spec.Metadata` 传递 |
 | `interfaces` 的 `Lifecycle`、`LifecycleManager`、`HealthStatus` 等生命周期与健康状态定义 | 插件用 `plugin.Starter`、`plugin.Dependent`；其他组件由宿主自行管理生命周期 |
 | `tools.WithMiddleware`、`tools.MiddlewareTool` | `tools/middleware.Wrap(tool, middlewares...)`、`*middleware.WrappedTool` |
 | `tools.ToolExecutor`、`ToolCallRequest`、`ToolResult`、`RetryPolicy`、`ToolGraph` | `tools.NewDispatcher` 与 `DispatchConfig`（并发、超时、持久回放、重试策略） |
 | `tools.ToolCache`、`SimpleToolCache`、`MemoryToolCache`、`ShardedToolCache`、`NewCachedTool`、`NewHighPerformanceCache`、`NewLowMemoryCache` | `tools/middleware.Caching`，底层任意 `cache.Cache`（可用 `cache.WithMaxEntries` 限制条目） |
-| `core.Agent`、`BaseAgent`、`AgentExecutor`、`AgentInput`/`AgentOutput`、`FastInvoker`；`observability.InstrumentedAgent`/`WrapAgent` | 用 `builder` 构建 Agent，经 `AsRunnable()` 接入 `core.Runnable` |
-| `interfaces.Store`、`ConversationMemory`、`ToolExecutor`、`ToolResult`；`memory.ConversationStore` | 键值存储 `store.Store`；对话历史 `WithSessionLog(session.Store)` |
+| `core.Agent`、`BaseAgent`、`AgentExecutor`、`AgentInput`/`AgentOutput`、`FastInvoker`；`observability.InstrumentedAgent`/`WrapAgent` | 用 `builder.Build` 构建 Agent，经 `AsRunnable()` 接入 `core.Runnable` |
+| `interfaces.Store`、`ConversationMemory`、`ToolExecutor`、`ToolResult`；`memory.ConversationStore` | 键值存储 `store.Store`；对话历史 `Config.SessionLog`（`session.Store`） |
 | `llm/cache`（语义缓存） | 无替代；需要时由宿主按租户/会话作用域实现 |
 | `interfaces.ToolInput.Context` | 删除赋值，工具使用 `Invoke(ctx, input)` 的 ctx |
 | `builder.Handle` 的 `Steer(msg)`、`SteerOnce(key, msg)`、`Inject(msg)`、`Followup(msg)`、`Redirect(msg)` | 首参加 `ctx`：`Steer(ctx, msg)` 等 |

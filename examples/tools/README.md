@@ -9,7 +9,7 @@
 | [03-shell](03-shell/) | `ShellTool` 命令白名单、工作目录、超时、`CommonShellTools` | `tools/shell` |
 | [04-search](04-search/) | `SearchTool` 搭配模拟引擎、Google/DuckDuckGo 引擎、聚合引擎 | `tools/search` |
 | [07-function-tool](07-function-tool/) | `NewFunctionTool`、`FunctionToolBuilder`、`NewBaseTool` 创建自定义工具 | `tools` |
-| [08-tool-with-agent](08-tool-with-agent/) | 把工具交给 `builder.NewSimpleBuilder` 构建的 Agent 自动调用 | `builder`、`tools` |
+| [08-tool-with-agent](08-tool-with-agent/) | 把工具交给 `builder.Build`（`builder.Spec`）构建的 Agent 自动调用 | `builder`、`tools` |
 
 从仓库根目录运行：
 

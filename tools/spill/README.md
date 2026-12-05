@@ -54,7 +54,7 @@ store, err := spill.NewWithConfig(spillDir, spill.Config{
 
 ## Behavior Notes
 
-- `New` and `NewWithConfig` create the directory if missing (mode `0700`). `MaxBytes` must be positive and the other limits must not be negative; otherwise an `errors.CodeInvalidConfig` error is returned.
+- `New` and `NewWithConfig` create the directory if missing (mode `0700`). `MaxBytes` must be positive and the other limits must not be negative; otherwise an `errors.KindInvalidConfig` error is returned.
 - `New` uses `constants.SpillPreviewRunes`, `constants.SpillMaxLineRunes` and `constants.DefaultSpillReadLimitLines`. In `Config`, 0 for `PreviewRunes`, `MaxLineRunes` or `ReadLimitLines` means no truncation (read to the end).
 - Only results with `Success == true` are considered. A result spills when its text form exceeds `MaxBytes`: strings as is, maps as one `== key ==` section per key, other values as indented JSON.
 - The replaced result has `truncated`, `bytes`, `preview`, `note`, and `spill_path` when the write succeeded. If writing fails, the hook still returns the preview with the reason and no error, so a tool whose side effects already happened is not rerun.

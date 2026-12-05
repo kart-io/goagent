@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-`contextpolicy` 让较长的 Agent 对话保持在模型上下文之内。`Offload` 把超长工具结果替换为引用，由模型分页读回；`Compaction` 把较早的对话历史替换为摘要；`RecallTool` 让模型取回被改写掉的原始消息。`ResultStore` 保存被卸载结果背后的不可变证据。Builder 通过 `WithOffload` 和 `WithCompaction` 把 `Offload` 与 `Compaction` 作为带身份的 PreStep 安装。
+`contextpolicy` 让较长的 Agent 对话保持在模型上下文之内。`Offload` 把超长工具结果替换为引用，由模型分页读回；`Compaction` 把较早的对话历史替换为摘要；`RecallTool` 让模型取回被改写掉的原始消息。`ResultStore` 保存被卸载结果背后的不可变证据。`builder.Build` 通过 `Config.Offloads` 和 `Spec.Compaction` 把 `Offload` 与 `Compaction` 作为带身份的 PreStep 安装。
 
 ## 用法
 
@@ -29,12 +29,15 @@ recall, err := contextpolicy.NewRecallTool(sessions)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, offload, recall). // offload 本身也是 read_context_result 工具
-    WithOffload(offload).
-    WithSessionLog(sessions).
-    WithCompaction(compaction).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload 本身也是 read_context_result 工具
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        Offloads:   []*contextpolicy.Offload{offload},
+        SessionLog: sessions,
+    },
+})
 ```
 
 宿主掌握运行身份时，由宿主提供结果作用域并负责释放：
@@ -54,7 +57,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | 删除当前结果作用域的全部证据和引用表 |
 | `Offload.Stats()` | 该实例累计替换为引用的结果数 |
 | `NewCompaction(CompactionConfig)` | 校验配置、填充默认值并返回 `Compaction` |
-| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | 读取会话日志的 `recall_history` 工具；必须与 `WithSessionLog` 使用同一个 store |
+| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | 读取会话日志的 `recall_history` 工具；必须与 `Config.SessionLog` 使用同一个 store |
 | `ResultStore` | 证据存储接口：`PutIfAbsent`、`Get`、`Release`、`PruneReleased` |
 | `NewMemoryStore()` | 并发安全的内存 `ResultStore` |
 | `NewDurableResultStore(durable.Store)` | 基于持久存储的 `ResultStore` |
@@ -72,7 +75,7 @@ return offload.Release(ctx)
 - 目标锚点消息不进入压缩区间：不受 `KeepTokens` 限制原样保留，也不交给摘要模型。没有摘要模型时，省略说明逐条列出不同的工具错误（`{"error":...,"message":...}` 形式的结果）：工具名、参数键、错误码与错误信息前 200 字。
 - 两个组件的 `Identity()` 都涵盖 ID、版本和各项限额，并写入持久 journal；配置变更后恢复旧运行会被拒绝。`Keep` 或 `Annotate` 的行为变化时须修改 `CompactionConfig.Version`。
 - 一个 `Offload` 由多个执行并发共享，引用表按结果作用域隔离。非持久执行的临时作用域在执行结束时释放；通过 `WithResultScope` 提供的作用域（包括持久运行）由宿主释放，释放后不得复用该运行键。
-- `ResultStore` 从不以不同证据覆盖同一逻辑键。`Release` 之后，该运行键迟到的读写返回 `errors.ErrResultScopeReleased`，直到 `PruneReleased` 回收墓碑；其 `olderThan` 应大于最长的重试或恢复窗口，并定期调用。
+- `ResultStore` 从不以不同证据覆盖同一逻辑键。`Release` 之后，该运行键迟到的读写返回 `contextpolicy.ErrResultScopeReleased`，直到 `PruneReleased` 回收墓碑；其 `olderThan` 应大于最长的重试或恢复窗口，并定期调用。
 - 只有底层存储实现了 `durable.Scoped`（如 `durable.FileStore`）时，`NewDurableResultStore` 才能按运行整体释放；否则 `Release` 与 `PruneReleased` 返回错误。
 - `RecallTool` 从请求上下文取得会话 ID（`tools.WithSessionID`，Builder 默认填充），因此只能读取当前会话。
 

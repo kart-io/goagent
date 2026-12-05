@@ -37,25 +37,29 @@ logging := middleware.NewLoggingMiddleware()
 wrapped := middleware.Wrap(tool, logging.Wrap)
 ```
 
-You can no longer pass arbitrary objects directly to `middleware.Wrap`, nor reconnect the old hooks through runtime type checks. If a middleware function is nil or returns a nil invoker, `Wrap` panics with an `errors.CodeInvalidConfig` error. Logging timing belongs to each call and is not written into the caller's `ToolInput.Args`; partial results returned by the underlying tool are kept together with the error. Tool wrapping does not thereby automatically gain the underlying optional durable capabilities; for the exact boundaries see the [Tool Middleware guide](TOOL_MIDDLEWARE.md).
+You can no longer pass arbitrary objects directly to `middleware.Wrap`, nor reconnect the old hooks through runtime type checks. If a middleware function is nil or returns a nil invoker, `Wrap` panics with an `errors.KindInvalidConfig` error. Logging timing belongs to each call and is not written into the caller's `ToolInput.Args`; partial results returned by the underlying tool are kept together with the error. Tool wrapping does not thereby automatically gain the underlying optional durable capabilities; for the exact boundaries see the [Tool Middleware guide](TOOL_MIDDLEWARE.md).
 
 ## Runtime and Retries
 
 `execution.RuntimeConfig`, `DefaultRuntimeConfig`, `RuntimeMetrics`, `NewRuntimeMetrics`, and `RuntimeManager.Metrics()` have been removed. The former auto-save, save interval, size limit, and metrics switches had no execution path and must not be migrated into hidden default behavior under the same names. Saving must be performed explicitly by the host; observation uses the actual `execution.Scope`, Observer/Tracer, and the model UsageHook. The `core/execution` package was subsequently removed entirely; see [Persistence, Human-in-the-Loop, and Runtime](#persistence-human-in-the-loop-and-runtime).
 
-`core.RunnableConfig.RetryPolicy`, `core.RetryPolicy`, and `core.BackoffPolicy` have been removed. Transient model errors use `AgentBuilder.WithRequestError` with `builder.RetryTransient`; each request reserves budget independently, and responses already emitted are not automatically resent; see the [Builder Reference](BUILDER_API_REFERENCE.md). Tool calls are not implicitly retried; the number of recoveries is controlled by `tools.DispatchConfig.MaxAttempts` and the durable operation policy.
+`core.RunnableConfig.RetryPolicy`, `core.RetryPolicy`, and `core.BackoffPolicy` have been removed. Transient model errors use `AgentConfig.RequestErrorHooks` with `builder.RetryTransient`; each request reserves budget independently, and responses already emitted are not automatically resent; see the [Builder Reference](BUILDER_API_REFERENCE.md). Tool calls are not implicitly retried; the number of recoveries is controlled by `tools.DispatchConfig.MaxAttempts` and the durable operation policy.
 
 ## Conversation Memory
 
-`AgentBuilder.WithMemory`, `WithMaxConversationHistory`, `WithMemoryFailurePolicy`, `MemoryFailurePolicy`, and `AgentConfig.MaxConversationHistory`/`MemoryFailurePolicy` have been removed. Multi-turn history comes only from the session log:
+Legacy `WithMemory`, `WithMaxConversationHistory`, `WithMemoryFailurePolicy`, `MemoryFailurePolicy`, and `AgentConfig.MaxConversationHistory`/`MemoryFailurePolicy` have been removed. Multi-turn history comes only from the session log:
 
 ```go
-// Old
-b.WithMemory(memory.NewInMemoryManager(memory.DefaultConfig())).WithSessionID(id).WithMaxConversationHistory(20)
-// New
 sessions := session.NewMemoryStore() // or session.NewFileStore(dir)
 compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 100000, Model: summaryClient})
-b.WithSessionLog(sessions).WithSessionID(id).WithCompaction(compaction)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        SessionLog: sessions,
+        SessionID:  id,
+    },
+})
 ```
 
 History is no longer truncated by number of turns: its length is controlled by Compaction based on estimated tokens, old content is compressed into a summary, and the original text can be retrieved through `contextpolicy.NewRecallTool(sessions)`. A failed session log write fails the turn; there is no "best effort" mode. Conversations already saved in the old `MemoryManager` are not automatically migrated into the session log; if they need to be kept, the host reads them out and writes them with `session.Recorder.Sync`. The `compaction` component of goagent-harness is its own built-in implementation, and its configuration is unchanged.
@@ -89,7 +93,7 @@ Without a namespace, all reads and writes return an error; a space shared by all
 
 Subgraph approvals uniformly use `workflow.WithResume(ctx, operationKey, workflow.ResumeRequest{Key: approvalKey, Input: input})`; a bare approval string is no longer recognized as a valid request. `operationKey` and the `Key` inside the request identify different boundaries and are not interchangeable. Approvals without a payload can still use a nil `Input`; an explicit JSON `null` is still a provided payload. Actual host authorization and approval validation remain required.
 
-`durable.WithResume` continues to be used for ordinary durable operations and for the raw input of leaf interrupts; this capability is not the same as the old bare-key protocol for subgraph approvals and must not be removed along with it.
+`durable.WithResumeValue[T]` (paired with `durable.Await[T]` and `durable.WaitToken[T]`) provides type-safe resumption for durable waits; this capability is not the same as the old bare-key protocol for subgraph approvals and must not be removed along with it.
 
 Online durable operations only read the current operation-v2. Old operation-v1 records must be converted explicitly through the standalone `core/durable/migrate` component; online execution no longer automatically supports the old version, and rejecting the old version does not cause business logic to re-execute.
 
@@ -103,17 +107,18 @@ The following packages and interfaces have been removed; state persistence, huma
 
 | Removed | Migration |
 |---|---|
-| The entire `core/checkpoint` package (`Checkpointer`, `NewInMemorySaver`, `DistributedCheckpointer`, etc.); the Builder's `WithCheckpointer`, `WithAutoSaveEnabled`, `AgentConfig.EnableAutoSave`; `errors.NewStateCheckpointError` | `Shutdown` no longer saves state. For cross-process state recovery use `WithSessionLog(store).WithSessionState()`; the state type must implement `MarshalJSON`/`UnmarshalJSON`; for session history use `WithSessionLog(session.Store)`, for crash recovery use `core/durable` and `WithDurableScope`, and for graph-level pause and resume use `workflow.CompileDurable` |
+| Fluent builder (`NewSimpleBuilder`, `AgentBuilder`, all `With*` builder methods); `execution.ConfigureBuilder`, `execution.NewGovernedBuilder`; `errors.AgentError`, `errors.Code*`, centralized `errors.Err*` | Declarative `builder.Build(ctx, builder.Spec{...})` and presets (`builder.ConfigureForRAG`/`ConfigureForChatbot`/`ConfigureForAnalysis`); `execution.ConfigureSpec` and `execution.NewGovernedSpec`; `plugin.Compose(ctx, host, hostSpec, opts...)`; 4-file stdlib-only Error Kernel (`errors.Kind*`, `*errors.Error`) with domain sentinels in their owning packages |
+| The entire `core/checkpoint` package (`Checkpointer`, `NewInMemorySaver`, `DistributedCheckpointer`, etc.); `WithCheckpointer`, `WithAutoSaveEnabled`, `AgentConfig.EnableAutoSave`; `errors.NewStateCheckpointError` | `Shutdown` no longer saves state. For cross-process state recovery set `Config.SessionLog` + `Config.SessionState: true`; the state type must implement `MarshalJSON`/`UnmarshalJSON`; for session history set `Config.SessionLog`, for crash recovery use `core/durable` (`durable.NewRun`) and `Config.DurableScope`, and for graph-level pause and resume use `workflow.CompileDurable` |
 | The entire `core/execution` package (`Runtime`, `NewRuntime`, `RuntimeManager`, `ToolWithRuntime`, etc.); `core/middleware.MiddlewareRequest.Runtime` | Middleware reads `State` and `Metadata`; host assembly uses the top-level `execution.Scope`; see [Host Integration](HOST_INTEGRATION.md) |
-| `core.InterruptManager`, `InterruptableExecutor`, `InterruptConfig`, etc. | `ApprovalNodes` of a durable graph or `durable.AwaitInput`; see [Human-in-the-Loop](HUMAN_IN_THE_LOOP.md) and `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt` |
-| The Builder's `WithStore` | Use `WithSessionLog` for conversation history and `WithLongTermMemory` for long-term memory; other key-value data is held directly by the host in `store.Store` |
-| Generic parameter `C` and `WithContext(C)`: `AgentBuilder[C, S]`, `ConfigurableAgent[C, S]` | Change to the non-generic `AgentBuilder` and `ConfigurableAgent` created by `NewSimpleBuilder`; pass application data via `context.Context` or `WithMetadata` |
+| `core.InterruptManager`, `InterruptableExecutor`, `InterruptConfig`, etc. | `ApprovalNodes` of a durable graph or `durable.Await[T]`; see [Human-in-the-Loop](HUMAN_IN_THE_LOOP.md) and `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt` |
+| Legacy `WithStore` | Use `Config.SessionLog` for conversation history and `Config.LongTermMemory` for long-term memory; other key-value data is held directly by the host in `store.Store` |
+| Generic parameter `C` and `WithContext(C)`: `ConfigurableAgent[C, S]` | Non-generic `ConfigurableAgent` built by `builder.Build(ctx, builder.Spec{...})`; pass application data via `context.Context` or `Spec.Metadata` |
 | Lifecycle and health status definitions in `interfaces` such as `Lifecycle`, `LifecycleManager`, `HealthStatus` | Plugins use `plugin.Starter`, `plugin.Dependent`; other components manage their lifecycle in the host |
 | `tools.WithMiddleware`, `tools.MiddlewareTool` | `tools/middleware.Wrap(tool, middlewares...)`, `*middleware.WrappedTool` |
 | `tools.ToolExecutor`, `ToolCallRequest`, `ToolResult`, `RetryPolicy`, `ToolGraph` | `tools.NewDispatcher` and `DispatchConfig` (concurrency, timeouts, durable replay, retry policy) |
 | `tools.ToolCache`, `SimpleToolCache`, `MemoryToolCache`, `ShardedToolCache`, `NewCachedTool`, `NewHighPerformanceCache`, `NewLowMemoryCache` | `tools/middleware.Caching`, backed by any `cache.Cache` (entries can be limited with `cache.WithMaxEntries`) |
-| `core.Agent`, `BaseAgent`, `AgentExecutor`, `AgentInput`/`AgentOutput`, `FastInvoker`; `observability.InstrumentedAgent`/`WrapAgent` | Build Agents with `builder` and connect to `core.Runnable` via `AsRunnable()` |
-| `interfaces.Store`, `ConversationMemory`, `ToolExecutor`, `ToolResult`; `memory.ConversationStore` | Key-value storage `store.Store`; conversation history `WithSessionLog(session.Store)` |
+| `core.Agent`, `BaseAgent`, `AgentExecutor`, `AgentInput`/`AgentOutput`, `FastInvoker`; `observability.InstrumentedAgent`/`WrapAgent` | Build Agents with `builder.Build` and connect to `core.Runnable` via `AsRunnable()` |
+| `interfaces.Store`, `ConversationMemory`, `ToolExecutor`, `ToolResult`; `memory.ConversationStore` | Key-value storage `store.Store`; conversation history `Config.SessionLog` (`session.Store`) |
 | `llm/cache` (semantic cache) | No replacement; when needed, the host implements it scoped by tenant/session |
 | `interfaces.ToolInput.Context` | Remove the assignment; tools use the ctx of `Invoke(ctx, input)` |
 | `Steer(msg)`, `SteerOnce(key, msg)`, `Inject(msg)`, `Followup(msg)`, `Redirect(msg)` of `builder.Handle` | Add `ctx` as the first parameter: `Steer(ctx, msg)`, etc. |

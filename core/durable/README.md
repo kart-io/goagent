@@ -13,7 +13,6 @@ import (
 
     "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/core/durable"
-    agentErrors "github.com/kart-io/goagent/errors"
 )
 
 store, err := durable.NewFileStore("/var/lib/myapp/durable")
@@ -35,7 +34,7 @@ runner := &durable.Runner{
 }
 
 snap, err := runner.Run(ctx, "refund-42", json.RawMessage(`{"order":"o-1"}`), "")
-if errors.Is(err, agentErrors.ErrApprovalRequired) {
+if errors.Is(err, durable.ErrApprovalRequired) {
     // Store snap.Key; after the host has authorized the approval, resume with it.
     snap, err = runner.Run(ctx, "refund-42", nil, snap.Key)
 }
@@ -69,8 +68,9 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 | `Scoped` | Optional Store partitioning: `Scope`, `RemoveScope`, `PruneRemoved` |
 | `NewFileStore(dir)` | Local filesystem `Store` (also implements `Scoped`) |
 | `Do(ctx, id, input, policy, run)` | Journals a named child operation; `OperationPolicy` sets `MaxAttempts`, `RetryFailed`, `RetryInterrupted`, `Resumable`, `Reconcile` |
+| `NewRun(ctx)` / `Run.Do` / `Call[T]` | Code-first typed durable step wrapper over `Do` |
 | `InspectOperation` / `DiagnoseOperations` | Read a child record; read-only diagnosis of explicit `OperationRef`s |
-| `AwaitInput` / `WaitError` / `WithResume` / `InterruptAnswer` | Pause an operation for host input and resume it |
+| `Await[T]` / `WaitToken[T]` / `WithResumeValue[T]` / `WaitError` / `WithResume` / `InterruptAnswer` | Pause an operation for typed host input and resume it |
 | `OpenInbox` / `Inbox` | Persisted inputs received during a run, kept until `Ack` |
 | `WithJournal`, `WithExecutionKey`, `ExecutionKey`, `ChildKey` | Bind a store and execution key to a ctx; derive child keys |
 | `WithReplayOnly` | `Do` only replays completed records, never calls `run` or `Reconcile` |
@@ -82,7 +82,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 - `initial` is used only for a new run and must be valid JSON (empty means `null`); step outputs must be valid JSON.
 - A step with `RequireApproval` saves `Waiting` and returns `ErrApprovalRequired`. Resuming requires the exact `Snapshot.Key`; it binds the approval to that run, plan and step and is an idempotency key, not an authentication secret. Authorization is the host's job.
 - `Do` with no journal store or execution key in ctx just calls `run`. With a journal, completed records replay; `MaxAttempts` defaults to 1, and `Do` never retries within one call: `RetryFailed` only permits another attempt on a later invocation. Interrupted records rerun only after `Reconcile` confirms the effect did not happen or `RetryInterrupted` is set.
-- Stored operation errors contain categories only, not third-party error text. Error text returned by an `AwaitInput` validator is persisted, so it must not contain secrets.
+- Stored operation errors contain categories only, not third-party error text. Error text returned by an `Await[T]` validator is persisted, so it must not contain secrets.
 - `FileStore` uses OS file locks, fsync and same-directory atomic rename. It targets a single host's local filesystem and is not a distributed lease service; for runs shared by several instances, the Execution Contract points to goagent-contrib's `durable/pgstore`.
 - `Store.Lock` waits until acquired or ctx ends, is not reentrant, and has no deadlock detection.
 

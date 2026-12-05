@@ -106,9 +106,10 @@ if err != nil {
     return err
 }
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(append(d.Tools(), spillStore.ReadTool())...).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  append(d.Tools(), spillStore.ReadTool()),
+})
 
 // 宿主直接调用
 out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfaces.ToolInput{
@@ -116,8 +117,8 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 }})
 ```
 
-- `Tools()` 返回供 `WithTools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
-- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `errors.ErrDispatcherBusy`）、`Authorization`（Layer 1 宿主授权，拒绝即中止）、`MetadataOverrides`、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
+- `Tools()` 返回供 `builder.Spec.Tools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
+- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `tools.ErrDispatcherBusy`）、`Authorization`（Layer 1 宿主授权，拒绝即中止）、`MetadataOverrides`、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
 - `Pipeline` 依次执行 `Pre`（`PreHook` 裁决 `PreAllow`、`PreDeny`、`PreAsk`、`PreStop` 或 `PreSubstitute`）→ `Approver` 审批 → `Guards` → `Around`（计入超时）→ 工具 → `Post`（替换结果或追加上下文）。准入阶段（Pre、审批、Guard）在操作日志之外，不计入 `Timeout`。会话级批准用 `tools.WithSessionID(ctx, id)` 区分会话，`Grants`/`RevokeGrants`/`PruneGrants` 管理已授予的批准。
 - 工具在 `interfaces.ToolMetadata` 中声明 `Timeout`、`IntentVersion`、`ConcurrentSafe`、`Interruptible` 等能力（经 `BaseTool.WithMetadata` 或 `Descriptor()`），并可实现 `DurablePolicyProvider`（持久运行中的操作策略）等行为接口。
 

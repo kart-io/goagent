@@ -20,12 +20,12 @@ The complete offline program is the [human-in-the-loop example](../../examples/h
 
 1. Build a durable graph with a stable business RunID, add the human node to `ApprovalNodes`, and use `durable.FileStore` to save local checkpoints.
 2. Configure `WithResumeHandler` to turn validated human input into business state. The host is responsible for authenticating identity and restricting which fields may be changed.
-3. Call `Run`. On `agentErrors.ErrApprovalRequired`, return `Snapshot.State`, `Node` and `Key` to the UI and wait for the human decision.
+3. Call `Run`. On `durable.ErrApprovalRequired`, return `Snapshot.State`, `Node` and `Key` to the UI and wait for the human decision.
 4. Call `Resume` with the same store, graph definition and version. The paused node runs only after the updated state and the release marker are atomically persisted.
 
 ```go
 waiting, err := graph.Run(ctx, runID, initial, "")
-if err != agentErrors.ErrApprovalRequired {
+if !errors.Is(err, durable.ErrApprovalRequired) {
     return err // a real application must also handle a normally completed result
 }
 
@@ -76,36 +76,37 @@ For real-model validation see the Gemini / DeepSeek HITL report and the [reprodu
 
 ## Pausing Mid-Node or Mid-Tool
 
-`durable.AwaitInput(ctx, id, info, validate)` pauses inside a workflow node, a parallel branch or a tool declared interruptible, waiting for a person to provide input:
+`durable.Await[T](ctx, durable.WaitToken[T](id), info, validate)` pauses inside a workflow node, a parallel branch or a tool declared interruptible, waiting for a person to provide typed input:
 
 ```go
-raw, err := durable.AwaitInput(ctx, "amount", json.RawMessage(`{"question":"refund amount"}`), validateAmount)
+amountToken := durable.WaitToken[float64]("amount")
+amount, err := durable.Await(ctx, amountToken, json.RawMessage(`{"question":"refund amount"}`), validateAmount)
 if err != nil {
     return state, err // return the wait unchanged; the framework records it as a pause
 }
 ```
 
-- When the graph pauses, `Run` returns `agentErrors.ErrApprovalRequired`, and `Snapshot.Interrupts` lists `Key`, `ID` and `Info`. Respond with `graph.Resume(ctx, runID, workflow.ResumeRequest{Key: point.Key, Input: ...})`; alternatively use `durable.WithResume(ctx, point.Key, input)` plus a keyless `Run`.
+- When the graph pauses, `Run` returns `durable.ErrApprovalRequired`, and `Snapshot.Interrupts` lists `Key`, `ID` and `Info`. Respond with `graph.Resume(ctx, runID, workflow.ResumeRequest{Key: point.Key, Input: ...})`; alternatively use `durable.WithResumeValue(ctx, parentKey, amountToken, value)` or `durable.WithResume(ctx, point.Key, input)` plus a keyless `Run`.
 - During an interrupt wait, `Snapshot.Key` and `ChildContinuation.ApprovalKey` are not response keys (the former is the node intent key, the latter is empty); respond with `Interrupts[i].Key`. If the intent key is passed to a subgraph together with input via `workflow.WithResume`, the input is not accepted and a wait with `Rejected=true, Reason=approval_mismatch` is returned.
 - Recovery via a keyless `Run` gives no conflict or rejection signal: submitting different input to an already answered interrupt is ignored (the fixed input is replayed), and a `validate` rejection only shows up in `Snapshot.Interrupts[i].Rejected`. Use a keyed `Resume` when you need `ResumeRejectedError`.
-- Recovery re-runs the node or tool from the beginning. External writes before `AwaitInput` must be recorded through `durable.Do` or made idempotent by `workflow.DurableKey(ctx)`; otherwise they run again.
-- The first successfully persisted input is fixed, and every later replay returns it. Submitting different input under the same key returns `ResumeRejectedError` (`agentErrors.ErrInterruptAnswered`) and the node does not run; whether inputs are the same is decided by comparing bytes after `json.Compact`.
+- Recovery re-runs the node or tool from the beginning. External writes before `durable.Await` must be recorded through `durable.Do` or made idempotent by `workflow.DurableKey(ctx)`; otherwise they run again.
+- The first successfully persisted input is fixed, and every later replay returns it. Submitting different input under the same key returns `ResumeRejectedError` (`workflow.ErrInterruptAnswered`) and the node does not run; whether inputs are the same is decided by comparing bytes after `json.Compact`.
 - If the input is not valid JSON or `validate` fails, the wait remains; `Interrupts[i].Rejected` and `Reason` explain why, and it can be resubmitted after correction. `null` is a valid explicit input. If `validate` panics the reason is `validate_panic`; the panic value and stack are not persisted and appear only in the error returned this time: extract `*errors.PanicError` with `errors.As` from `Resume`'s `ResumeRejectedError` or from `WaitError.Cause`; if the error text is empty the reason is `rejected`. The error text of `validate` is persisted and exposed through `Snapshot` and `ResumeRejectedError`, so it must not contain credentials or other sensitive information.
 - `id` must be unique within the same node or tool; inside loops include a sequence number, or the previous answer will be replayed. `info` must be deterministic JSON and must not contain credentials.
 - When one branch of a parallel node pauses, sibling branches complete normally and interrupts are answered one by one. For nested subgraphs, `ChildContinuation.Interrupts` gives the innermost interrupt keys.
-- Only interrupt waits (from `AwaitInput`, possibly reported up through subgraphs layer by layer) pause a node; other waits inside a node, such as a subgraph's approval wait, are still treated as node failures.
+- Only interrupt waits (from `durable.Await`, possibly reported up through subgraphs layer by layer) pause a node; other waits inside a node, such as a subgraph's approval wait, are still treated as node failures.
 - Tools must opt in explicitly by declaring `interfaces.ToolMetadata{Interruptible: true, IntentVersion: version}`: function tools via `tools.NewFunctionToolBuilder(...).WithMetadata(...)`, custom tools via `Descriptor()`. Bump the version when enabling it or changing its semantics. Switch only after in-flight runs using the tool have finished; for tools that implement `DurablePolicyProvider` themselves, changing only `Resumable` is not detected by the framework.
 - Responses to dynamic interrupts do not go through `WithResumeHandler` or `WithBeforeApprove`. An interrupt key is not an authorization credential: the host must first authenticate the responder and confirm they are allowed to answer that interrupt.
 
 | Mechanism | Use for |
 |---|---|
 | `ApprovalNodes` + `WithResumeHandler` | Approval before a node runs; humans edit business state |
-| `durable.AwaitInput` | A node or tool needs one input mid-execution |
+| `durable.Await[T]` | A node or tool needs one typed input mid-execution |
 | `Handle.Interrupt` | Cancel a running Agent; not a pause |
 
 ## Nesting Inside an Agent Tool
 
-Wrap the durable graph's `AsChildRunnable()` with `tools.NewRunnableToolFactory` and set `RunnableToolConfig.Resumable=true`. When the host receives `agentErrors.ErrAgentWaiting`, it parses `durable.Waits(err)` and the `workflow.ChildContinuation` inside.
+Wrap the durable graph's `AsChildRunnable()` with `tools.NewRunnableToolFactory` and set `RunnableToolConfig.Resumable=true`. When the host receives `builder.ErrAgentWaiting`, it parses `durable.Waits(err)` and the `workflow.ChildContinuation` inside.
 
 ```go
 resumeCtx, err := workflow.WithResume(ctx,
@@ -123,6 +124,6 @@ These two Keys differ and are not interchangeable. The subgraph and the parent o
 
 ## Boundaries of Cancellation and Recovery
 
-`Handle.Interrupt` cancels the current run, and `Wait` waits for tools and cleanup to exit. To recover a cancelled run, a durable journal must have been configured beforehand and the execution identity kept; resending an interrupted model request is also governed by the `WithInterruptedModelResends` policy.
+`Handle.Interrupt` cancels the current run, and `Wait` waits for tools and cleanup to exit. To recover a cancelled run, a durable journal must have been configured beforehand and the execution identity kept; resending an interrupted model request is also governed by the `AgentConfig.InterruptedModelResends` policy.
 
-The old `core.InterruptManager`, `InterruptableExecutor` and `core/checkpoint` have been removed; human waits always use the durable graph, `durable.AwaitInput` and `durable.Store` above. A complete `durable.AwaitInput` example is in [human-in-the-loop-interrupt](../../examples/human-in-the-loop-interrupt/README.md).
+The old `core.InterruptManager`, `InterruptableExecutor` and `core/checkpoint` have been removed; human waits always use the durable graph, `durable.Await[T]` and `durable.Store` above. A complete `durable.Await` example is in [human-in-the-loop-interrupt](../../examples/human-in-the-loop-interrupt/README.md).

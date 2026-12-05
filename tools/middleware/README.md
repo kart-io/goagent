@@ -62,11 +62,11 @@ func Audit(log func(string, ...any)) middleware.ToolMiddlewareFunc {
 
 ## Behavior Notes
 
-- `Wrap` with no middleware returns the original tool. A nil middleware, or one that returns a nil invoker, panics with an `errors.CodeInvalidConfig` error at assembly time.
+- `Wrap` with no middleware returns the original tool. A nil middleware, or one that returns a nil invoker, panics with an `errors.KindInvalidConfig` error at assembly time.
 - `WrappedTool` forwards the original tool's `Descriptor()` (`interfaces.ToolMetadata`) unchanged. Behavioral interfaces such as `DurablePolicyProvider` and `ValidatableTool` are not forwarded.
 - Logging: without `WithContextLogger`, records go to `logging.Default()` (`slog.Default()`); passing nil disables logging. Arguments and results are not logged unless enabled; serialized arguments are truncated at 1024 bytes by default. Errors and outputs pass through unchanged, except that a non-nil output gets `Metadata["execution_time"]` (milliseconds).
 - Caching: only results with `err == nil` and `Success == true` are stored. Without a store, a built-in in-memory cache is used; `TTL` 0 means no expiry and `MaxEntries` 0 means no cap, so set a cap when keys come from model input. Keys are scoped by the session ID from `tools.WithSessionID` and by `ToolInput.CallerID`; the default key ignores arguments starting with `__`. A hit returns a copy with `Metadata["cache_hit"]` and `Metadata["cached"]` set to true, without calling inner layers. `ResultCache` values are `*interfaces.ToolOutput` copies, so the store must be in-process.
-- RateLimit: defaults are 10 QPS, burst 20, one global limiter, and no waiting. Rejections return an error with code `errors.CodeMiddlewareExecution`. `WithWaitTimeout(d)` with `d > 0` waits up to `d` for a token.
+- RateLimit: defaults are 10 QPS, burst 20, one global limiter, and no waiting. Rejections return an error with kind `errors.KindInternal`. `WithWaitTimeout(d)` with `d > 0` waits up to `d` for a token.
 - Put caching outside rate limiting so cache hits do not consume quota.
 
 ## See Also

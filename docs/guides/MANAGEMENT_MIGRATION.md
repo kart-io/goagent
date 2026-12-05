@@ -18,7 +18,7 @@ The unit tests and OpenAPI of the original general-purpose packages moved into c
 
 ## Errors and JSON Entry Points
 
-The old `management.ErrX` is replaced directly by `errors.ErrManagementX`, where X is NotFound, Conflict, Invalid, Unauthenticated, Forbidden, Unsupported, Unavailable, ApprovalRequired, Busy, or Owner. The old error entry points are not kept. Use the standard library errors.Is to check fixed sentinel identity; structured classification is provided uniformly by the core errors package.
+Management domain sentinels live in the `management` package as `management.ErrManagementX` (where `X` is `NotFound`, `Conflict`, `Invalid`, `Unauthenticated`, `Forbidden`, `Unsupported`, `Unavailable`, `ApprovalRequired`, `Busy`, `ActorBusy`, `Owner`, `AgentDisabled`, or `UsageMissing`), each constructed with the core `errors` kernel's `errors.Kind*` classification. Use standard library `errors.Is` to check sentinel identity and `errors.KindOf` / `errors.IsKind` for structured classification.
 
 RawMessage in management entities uses `codec/json.RawMessage`. Encoding and decoding use `codec/json` and no longer depend directly on encoding/json; idempotency comparison keeps exact numbers and rejection of duplicate keys. HTTP requests use the core Strict decoding rules: field names must match the protocol, and unknown fields and invalid UTF-8 are rejected. The business input/result/config fields of responses are still kept in full.
 

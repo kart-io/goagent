@@ -34,7 +34,7 @@ wrapped := middleware.Wrap(calculator,
 output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a": 1, "b": 2}})
 ```
 
-`middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` wraps in an onion model; the first function is the outermost. `Logging`, `Caching`, and `RateLimit` return the same strongly typed function; when you need to keep the object to read statistics, pass `NewCachingMiddleware(...).Wrap` or `NewRateLimitMiddleware(...).Wrap` explicitly. Objects or any other types do not compile as arguments; if a middleware function is nil, or returns a nil invoker, `Wrap` panics with an `errors.CodeInvalidConfig` error.
+`middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` wraps in an onion model; the first function is the outermost. `Logging`, `Caching`, and `RateLimit` return the same strongly typed function; when you need to keep the object to read statistics, pass `NewCachingMiddleware(...).Wrap` or `NewRateLimitMiddleware(...).Wrap` explicitly. Objects or any other types do not compile as arguments; if a middleware function is nil, or returns a nil invoker, `Wrap` panics with an `errors.KindInvalidConfig` error.
 With no middleware, the original tool is returned. The wrapped result is a `*middleware.WrappedTool`, which implements `interfaces.Tool`, `Unwrap()`, and `interfaces.DescribedTool` (`Descriptor()` forwards the original tool's `ToolMetadata` unchanged, including `Timeout`, `ConcurrentSafe`, `ReturnArgErrors`, `Interruptible` and `IntentVersion`), and **does not forward** behavioral interfaces of the original tool (such as `DurablePolicyProvider`, `interfaces.ValidatableTool`, `tools.ReconcilableTool`); the Dispatcher does not call `Unwrap` either. Tools that depend on these behaviors should not be wrapped before registration.
 
 ### Built-in Middleware
@@ -47,7 +47,7 @@ With no middleware, the original tool is returned. The wrapped result is a `*mid
 - The default key is `tool:<name>:<full hex digest of sha256(args JSON)>`, ignoring arguments that start with `__`; the key is prefixed with a hash of the session and CallerID, and is shared unscoped only when both are empty.
 - Only results with `err == nil` and `Success=true` are cached (excluding metadata starting with `__`). On a hit, the inner layer is not called; a copy is returned with `Metadata["cache_hit"]=true` and `Metadata["cached"]=true`. On a miss followed by a write, `cache_hit=false` and `cache_stored=true` are set.
 
-**RateLimit**: `RateLimit(opts...)`, a token bucket based on `golang.org/x/time/rate`. Defaults: 10 QPS, burst 20, globally shared, no waiting. Options: `WithQPS`, `WithBurst`, `WithPerToolRateLimit()` (independent limits per tool name), `WithWaitTimeout` (when greater than 0, wait up to that long for a token), `WithRateLimitContextLogger`. Rejections return error code `errors.CodeMiddlewareExecution`, which can be checked with `errors.IsCode(err, errors.CodeMiddlewareExecution)`.
+**RateLimit**: `RateLimit(opts...)`, a token bucket based on `golang.org/x/time/rate`. Defaults: 10 QPS, burst 20, globally shared, no waiting. Options: `WithQPS`, `WithBurst`, `WithPerToolRateLimit()` (independent limits per tool name), `WithWaitTimeout` (when greater than 0, wait up to that long for a token), `WithRateLimitContextLogger`. Rejections return an error with kind `errors.KindInternal`, which can be checked with `errors.IsKind(err, errors.KindInternal)`.
 
 When the cache sits outside the rate limiter, cache hits do not consume rate-limit quota.
 
@@ -104,4 +104,4 @@ dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 - Source: `tools/middleware/` (`Wrap` is in `wrap.go`), `tools/pipeline.go`, `tools/dispatcher.go`
 - [Caching Guide](CACHING_GUIDE.md)
 
-Middleware objects with a `Wrap(interfaces.Tool, ToolInvoker) ToolInvoker` method must pass their `Wrap` explicitly, e.g. `middleware.Wrap(tool, logging.Wrap)`. The assembly entry point accepts only `ToolMiddlewareFunc`; other types are rejected by the compiler. A nil function, or one that returns a nil invoker, makes `Wrap` panic with an `errors.CodeInvalidConfig` error. Optional capabilities of the original tool must still be assembled explicitly as described above.
+Middleware objects with a `Wrap(interfaces.Tool, ToolInvoker) ToolInvoker` method must pass their `Wrap` explicitly, e.g. `middleware.Wrap(tool, logging.Wrap)`. The assembly entry point accepts only `ToolMiddlewareFunc`; other types are rejected by the compiler. A nil function, or one that returns a nil invoker, makes `Wrap` panic with an `errors.KindInvalidConfig` error. Optional capabilities of the original tool must still be assembled explicitly as described above.

@@ -6,7 +6,7 @@
 
 ## Retriever 执行契约
 
-检索器位于独立模块 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)（导入路径 `github.com/kart-io/goagent-contrib/retrieval`），本节与下一节的 API 均在该模块中，满足 `interfaces.DocumentRetriever`，可直接传给 `builder.WithRetriever`。
+检索器位于独立模块 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)（导入路径 `github.com/kart-io/goagent-contrib/retrieval`），本节与下一节的 API 均在该模块中，满足 `interfaces.DocumentRetriever`，可直接传给 `builder.Spec.Retriever`。
 
 内置检索器构造函数显式绑定检索实现，`Invoke/Stream/Batch/Pipe`、`WithConfig/WithCallbacks` 调用的都是该实现。自定义检索器使用：
 
@@ -67,10 +67,10 @@ session, err := remote.Connect(ctx, &mcp.StreamableClientTransport{
 if err != nil { return err }
 defer session.Close()
 tools, err := remote.Tools(ctx, session)
-// builder.NewSimpleBuilder(client).WithTools(tools...)
+// builder.Build(ctx, builder.Spec{Client: client, Tools: tools})
 ```
 
-`remote` 为 `github.com/kart-io/goagent/mcp/remote`；`mcp` 为 `github.com/modelcontextprotocol/go-sdk/mcp`。官方 SDK v1.8.0 负责协议协商、传输、分页与取消；也可传入 `CommandTransport` 使用 stdio。HTTP 与真实子进程 stdio 均有互操作测试。工具保留完整 CallToolResult（含结构化内容与其他内容块），IsError 转为 Go error（`remote.WithToolErrorsAsRejected()` 改为交还模型的拒绝结果）。`remote.WithToolName` 重命名或过滤工具，`remote.WithDurablePolicy` 设置经 Dispatcher 持久调用时的操作策略。认证、请求大小限制与 HTTPClient 由 SDK transport 配置。需交互输入时，默认返回 `*remote.InputRequiredError`，可用其 `Continue` 在 SDK session 上续接；`remote.WithInputHandler` 由宿主收集输入，`remote.WithDurableInput` 在持久运行中以 `durable.AwaitInput` 暂停（见 [MCP README](../../mcp/README.md)）。适配层不自动批准输入请求。工具列表是本次发现的快照，变化后重新读取。
+`remote` 为 `github.com/kart-io/goagent/mcp/remote`；`mcp` 为 `github.com/modelcontextprotocol/go-sdk/mcp`。官方 SDK v1.8.0 负责协议协商、传输、分页与取消；也可传入 `CommandTransport` 使用 stdio。HTTP 与真实子进程 stdio 均有互操作测试。工具保留完整 CallToolResult（含结构化内容与其他内容块），IsError 转为 Go error（`remote.WithToolErrorsAsRejected()` 改为交还模型的拒绝结果）。`remote.WithToolName` 重命名或过滤工具，`remote.WithDurablePolicy` 设置经 Dispatcher 持久调用时的操作策略。认证、请求大小限制与 HTTPClient 由 SDK transport 配置。需交互输入时，默认返回 `*remote.InputRequiredError`，可用其 `Continue` 在 SDK session 上续接；`remote.WithInputHandler` 由宿主收集输入，`remote.WithDurableInput` 在持久运行中以 `durable.Await` 暂停（见 [MCP README](../../mcp/README.md)）。适配层不自动批准输入请求。工具列表是本次发现的快照，变化后重新读取。
 
 参考：[官方 SDK](https://github.com/modelcontextprotocol/go-sdk/tree/v1.8.0)、[传输说明](https://github.com/modelcontextprotocol/go-sdk/blob/v1.8.0/docs/protocol.md)。
 
@@ -87,7 +87,7 @@ runner := &durable.Runner{Store: store, Version: "refund-v1", Steps: []durable.S
      }},
 }}
 snapshot, err := runner.Run(ctx, "request-123", json.RawMessage(`{"order":"123"}`), "")
-// errors.Is(err, agentErrors.ErrApprovalRequired): 保存/展示 snapshot，等待应用授权。
+// errors.Is(err, durable.ErrApprovalRequired): 保存/展示 snapshot，等待应用授权。
 // 重启后重新注册同一版本的步骤，再传入经批准的 snapshot.Key：
 snapshot, err = runner.Run(ctx, "request-123", nil, snapshot.Key)
 ```

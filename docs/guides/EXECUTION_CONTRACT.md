@@ -9,10 +9,11 @@ New orchestration uses `core.Runnable[I, O]` throughout. The old `core.Agent`/`B
 The Builder joins the same contract through `AsRunnable()`:
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithRetriever(retriever).
-    WithTools(lookupTool).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Retriever: retriever,
+    Tools:     []interfaces.Tool{lookupTool},
+})
 if err != nil { return err }
 runnable := agent.AsRunnable()
 output, err := runnable.Invoke(ctx, "What is the refund policy?")
@@ -25,10 +26,10 @@ The table below helps choose an entry point; old API examples do not mean new ca
 
 | Builder entry | Tool and context governance | Concurrency protection for the same Builder | Use |
 |---|---|---|---|
-| `AsRunnable().Invoke/Stream` | Runs configured tools automatically; the native `ToolStreamClient` path supports `WithOffload` and ReturnDirect | All entries share one serial execution gate | Recommended entry for new code and Runnable orchestration |
+| `AsRunnable().Invoke/Stream` | Runs configured tools automatically; the native `ToolStreamClient` path supports `Config.Offloads` and ReturnDirect | All entries share one serial execution gate | Recommended entry for new code and Runnable orchestration |
 | `ExecuteStream` | Shares the execution source and capabilities with AsRunnable | Acquires the same serial execution gate | Consume Builder events directly |
 
-Implementing only `llm.Client` does not mean native tool streaming is supported. Configuring `WithOffload` or ReturnDirect also requires passing build checks such as `ToolStreamClient`; a provider's capabilities cannot be inferred from method names.
+Implementing only `llm.Client` does not mean native tool streaming is supported. Configuring `Config.Offloads` or `Config.ReturnDirectTools` also requires passing build checks such as `ToolStreamClient`; a provider's capabilities cannot be inferred from method names.
 
 ```go
 ctx, cancel := context.WithCancel(ctx)
@@ -70,7 +71,7 @@ Orchestration and recovery by entry point:
 
 ## Optional Context Governance
 
-`WithOffload` adds large-result offloading and paged reading to the native tool stream (a PreStep component); history compaction uses `WithCompaction(contextpolicy.NewCompaction(...))`. Off by default; the last request restores offloaded originals so the model is not left with references it can no longer read. See [Tool Context](CONTEXT_POLICY.md).
+`Config.Offloads` adds large-result offloading and paged reading to the native tool stream (a PreStep component); history compaction uses `Spec.Compaction` (`contextpolicy.NewCompaction(...)`). Off by default; the last request restores offloaded originals so the model is not left with references it can no longer read. See [Tool Context](CONTEXT_POLICY.md).
 
 Starter code is in [Quickstart and Migration](QUICKSTART.md). For complex flows in the main module use [workflow.Graph[T]](../../workflow/README.md).
 
@@ -84,7 +85,7 @@ The new path puts system instructions only in the system message, keeps history 
 
 When tool results already exist and only one model request is left, the Builder stops offering ordinary tools and spends the remaining budget answering from the existing results; if no direct-return tool is configured it marks `final_answer_only=true`. Explicitly configured direct-return tools remain selectable because they need no extra request to finish. A first-turn single-request direct return is not affected; with more budget, consecutive queries are still possible. If the last turn returns a tool call that cannot finish within that turn, it fails explicitly and does not execute it. This strategy does not guarantee the existing evidence is sufficient; business prompts must still require the model to say so honestly when evidence is missing.
 
-Application system prompts should distinguish "return the tool result as is" from "reason from evidence": in the former, a legitimate status value must not be turned into a refusal just because it looks empty; in the latter, a successful tool return does not mean the evidence is sufficient. The framework does not override the caller's `WithSystemPrompt`.
+Application system prompts should distinguish "return the tool result as is" from "reason from evidence": in the former, a legitimate status value must not be turned into a refusal just because it looks empty; in the latter, a successful tool return does not mean the evidence is sufficient. The framework does not override the caller's `Spec.SystemPrompt`.
 
 The `model_start` step of the native stream marks a new model turn. The model may output explanatory text before a tool call, so all text deltas are transient; the final answer must be read from done.Output.Result. To display turn by turn, reset the current text panel on model_start. Interruptions, output truncation, corrupted arguments or duplicate call IDs never execute an incomplete tool call.
 
@@ -124,14 +125,17 @@ OpenAI-compatible providers now send `tools` and parse `tool_calls`, while still
 
 ## Comparison and Next Steps
 
-A terminal tool can use `WithReturnDirectTools("order_status")` to save one model request:
+A terminal tool can use `Config.ReturnDirectTools` to save one model request:
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(orderStatusTool).
-    WithReturnDirectTools("order_status").
-    WithMaxIterations(1).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  []interfaces.Tool{orderStatusTool},
+    Config: builder.AgentConfig{
+        ReturnDirectTools: []string{"order_status"},
+        MaxIterations:     1,
+    },
+})
 // After checking err, run it with agent.AsRunnable().Invoke(ctx, question).
 ```
 
@@ -146,7 +150,7 @@ The framework does not provide cross-instance scheduling, task distribution or a
 
 ## General Graph Execution
 
-`workflow.NewGraph[T]().Compile(ctx)` produces a standard StreamRunnable; single calls, step streams, batching, composition and callbacks share the same execution source. AddRunnable plugs in nodes of the same type, and Adapt explicitly converts the input and output of heterogeneous Agents. Default MaxSteps=100; each node entry counts as one step; exceeding it can be checked with errors.Is(err, agentErrors.ErrWorkflowMaxSteps).
+`workflow.NewGraph[T]().Compile(ctx)` produces a standard StreamRunnable; single calls, step streams, batching, composition and callbacks share the same execution source. AddRunnable plugs in nodes of the same type, and Adapt explicitly converts the input and output of heterogeneous Agents. Default MaxSteps=100; each node entry counts as one step; exceeding it can be checked with `errors.Is(err, workflow.ErrWorkflowMaxSteps)`.
 
 Conditional routing can only return predeclared targets and selects one successor at a time; ordinary multiple in-edges do not wait for unselected paths. Parallel nodes must provide Clone and Merge and join in registration order; MaxConcurrency defaults to 4 and bounds the workers of each parallel node. `Completion` decides when a parallel node succeeds and whether a failure cancels siblings; once the outcome is decided the remaining branches are canceled with `ErrBranchCanceled`, and started branches are awaited. Merge receives every branch's `BranchResult`; functions must respond to context.
 
@@ -158,11 +162,11 @@ See the [full API and state boundaries](../../workflow/README.md) and the [offli
 
 `tools.Dispatcher` provides a single dispatch entry for graph nodes and Builder tools; see [Native Orchestration and Tooling](NATIVE_ORCHESTRATION.md). No retries by default, failed results cannot become success, and the tool execution key is injected from the host context.
 
-The Stream Done of `DurableGraph.AsRunnable` means this call has ended; check `Data.Done` for business completion. An approval wait returns `Data.Waiting=true`, `Data.Done=false`, and the compatibility `Run` keeps `agentErrors.ErrApprovalRequired`. Saved parallel branch results and failures are skipped on recovery within the same attempt, and a failed node reruns its failed branches on the next invocation; Merge stays side-effect free and may be redone; the model loop inside a node still runs as a whole.
+The Stream Done of `DurableGraph.AsRunnable` means this call has ended; check `Data.Done` for business completion. An approval wait returns `Data.Waiting=true`, `Data.Done=false`, and the compatibility `Run` keeps `durable.ErrApprovalRequired`. Saved parallel branch results and failures are skipped on recovery within the same attempt, and a failed node reruns its failed branches on the next invocation; Merge stays side-effect free and may be redone; the model loop inside a node still runs as a whole.
 
 ## Composable Orchestration R2
 
-Adds root budgets, controlled Runnable tools, OTel observation and immutable context result references; see the [Composable Orchestration guide](COMPOSABLE_ORCHESTRATION.md). Context result offloading uses `WithOffload`; in durable runs the read tool goes through the host Dispatcher together with business tools. Stream previews still do not represent business terminal state; core/flow is only an experimental prototype.
+Adds root budgets, controlled Runnable tools, OTel observation and immutable context result references; see the [Composable Orchestration guide](COMPOSABLE_ORCHESTRATION.md). Context result offloading uses `Config.Offloads`; in durable runs the read tool goes through the host Dispatcher together with business tools. Stream previews still do not represent business terminal state; core/flow is only an experimental prototype.
 
 The root budget applies to all execution entries of the Builder.
 
@@ -174,4 +178,4 @@ For interfaces and migration details see the [Extension Contract](EXTENSION_CONT
 
 ## Final Result Acceptance
 
-`WithOutputValidator` checks the final output at the middleware and completion-callback boundary, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Callbacks can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).
+`Config.OutputValidators` checks the final output at the middleware and completion-callback boundary, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Callbacks can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).

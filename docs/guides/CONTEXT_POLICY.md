@@ -14,11 +14,14 @@ offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{
     ReadPageRunes:        1024,
     ExcludeTools:         []string{"payment_receipt"},
 })
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, offload). // the read tool is offload itself; in durable runs it goes through the Dispatcher with the other tools
-    WithMaxIterations(12).
-    WithOffload(offload).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  []interfaces.Tool{searchTool, offload}, // the read tool is offload itself; in durable runs it goes through the Dispatcher with the other tools
+    Config: builder.AgentConfig{
+        MaxIterations: 12,
+        Offloads:      []*contextpolicy.Offload{offload},
+    },
+})
 ```
 
 Before each model request, the most recent `KeepRecentToolRounds` complete tool rounds are kept (multiple tools in one round count as the same round); older tool bodies exceeding `MaxToolResultRunes` are written to `Store` and replaced in the conversation with a reference:
@@ -29,7 +32,7 @@ Before each model request, the most recent `KeepRecentToolRounds` complete tool 
 
 The assistant's tool calls, reasoning_content, result roles, and tool_call_id are unchanged. The model reads the original text page by page with `read_context_result`, passing `key` (the value of `context_result`) and an optional `offset`; offset counts Unicode characters, each page holds at most `ReadPageRunes` characters, and when `ReadPageRunes` is 0 one read returns everything from `offset` to the end. It returns `text`, `next_offset`, and `done`. Aliases are numbered by the count of references already in the conversation (`r1`, `r2`, …) so the model does not mistype long hashes. An unknown key returns `{"error":"unknown context_result key","valid_keys":[...]}`, and an invalid `offset` returns `{"error":"invalid offset","min_offset":0,"max_offset":<original character count>}`; neither aborts execution. The read tool itself and tools on the exclusion list are not offloaded.
 
-The last model request (`Step.Final`) no longer provides tools, so the model cannot read references; all references are therefore restored to the original text. The final request's context is not guaranteed to be smaller; if needed, extract business fields with tools before that point or increase the budget. `WithReturnDirectTools` returns the full original tool text.
+The last model request (`Step.Final`) no longer provides tools, so the model cannot read references; all references are therefore restored to the original text. The final request's context is not guaranteed to be smaller; if needed, extract business fields with tools before that point or increase the budget. `AgentConfig.ReturnDirectTools` returns the full original tool text.
 
 ### Instances, Scopes, and Recovery
 
@@ -52,11 +55,14 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
     Model:      summaryClient, // when nil, no model is called; old messages are omitted with a note on what was omitted
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, recall).
-    WithSessionLog(sessions).
-    WithCompaction(compaction).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Tools:      []interfaces.Tool{searchTool, recall},
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        SessionLog: sessions,
+    },
+})
 ```
 
 - When the conversation's estimated length exceeds `MaxTokens`, the messages after the system message and before roughly the last `KeepTokens` are replaced by a single user message starting with `[此前对话的摘要]`. The kept region starts at a non-tool message and never splits a tool call from its result; input newly received in this step is always kept; the first and most recent user utterances in the compacted range are kept verbatim within `KeepTokens/2` (`Keep` can replace this).
@@ -73,10 +79,19 @@ The session log records the compacted conversation as a `history/rewrite` with a
 Write other rewrites directly as a PreStep:
 
 ```go
-b := builder.NewSimpleBuilder(client)
-b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
-    step.Messages = withGlossary(step.Messages) // the rewritten messages become the history from then on; must be idempotent
-    return builder.PreStepResult{}, nil
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        PreStep: []builder.HookRule[builder.PreStepHook]{
+            {
+                Spec: tools.HookSpec{Name: "glossary", Version: version + "/" + hash},
+                Hook: func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
+                    step.Messages = withGlossary(step.Messages) // the rewritten messages become the history from then on; must be idempotent
+                    return builder.PreStepResult{}, nil
+                },
+            },
+        },
+    },
 })
 ```
 
@@ -86,9 +101,9 @@ b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, f
 
 | Old | New |
 |---|---|
-| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `WithOffload(offload)`, and register `offload` as a tool; fields such as `ExcludeTools` move to `OffloadConfig` |
-| `ContextPolicy.HistorySummary` | `WithCompaction(contextpolicy.NewCompaction(...))` |
-| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload: `WithOffload`, with the read tool going through the Dispatcher together with business tools; custom policies: `WithPreStep(spec, hook)` |
+| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `AgentConfig.Offloads` (`[]*contextpolicy.Offload{offload}`), and register `offload` as a tool; fields such as `ExcludeTools` move to `OffloadConfig` |
+| `ContextPolicy.HistorySummary` | `Spec.Compaction` (`contextpolicy.NewCompaction(...)`) |
+| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload: `AgentConfig.Offloads`, with the read tool going through the Dispatcher together with business tools; custom policies: `AgentConfig.PreStep` |
 | `contextpolicy.Policy`, `Descriptor`, `Turn`, `Factory` | Removed; the role of `Descriptor.ConfigHash` is taken over by the PreStep identity |
 | Metadata `context_offloaded_results`, `policy.<id>.*`, `summary_calls` | Removed; use `offload.Stats()` |
 

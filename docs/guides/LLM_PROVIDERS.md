@@ -103,7 +103,7 @@ client, err := createClient(os.Getenv("LLM_PROVIDER"))
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{Client: client})
 ```
 
 In the example above, API keys are read from each provider's environment variable. The native tool loop requires the client to implement `ToolStreamClient`; check the [capability matrix](PROVIDER_CAPABILITIES.md) before choosing a provider.
@@ -126,7 +126,7 @@ if err != nil {
 }
 ```
 
-Classification relies on `*llm.ProviderError`, which every Provider constructs for both streaming and non-streaming request failures. To retry model requests in the Builder, use `WithMaxRequestRecoveries(n).WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(n, nil))`; see [Core API](../api/CORE_API.md#模型请求恢复).
+Classification relies on `*llm.ProviderError`, which every Provider constructs for both streaming and non-streaming request failures. To retry model requests in `builder.Spec`, set `AgentConfig.MaxRequestRecoveries` and `AgentConfig.RequestErrorHooks` (with `tools.HookSpec{Name: "retry-transient"}` and `builder.RetryTransient(n, nil)`); see [Core API](../api/CORE_API.md#模型请求恢复).
 
 ## Timeouts
 

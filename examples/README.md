@@ -25,10 +25,10 @@ Examples that call a real LLM read the provider's API key from the environment (
 | [multi-agent-patterns/](multi-agent-patterns/) | `multiagent` presets (router, loop, parallel lookup, refund review, supervisor tools, fallback, composed graph) driven by `mocks.ScriptedClient`, offline |
 | [memory/](memory/) | 长期记忆的边界：命名空间隔离与删除、抽取管线、模型调用缓存一致性、召回预算与保留，用 `mocks.ScriptedClient` 与假 Embedder 离线断言 |
 | [human-in-the-loop-interrupt/](human-in-the-loop-interrupt/) | Node pauses mid-execution for human input and resumes across processes, offline |
-| [execution-scope/](execution-scope/) | `execution.NewScope` + `execution.ConfigureBuilder`: shared run/session ID, request budget and timeout, with a built-in mock model, offline |
-| [execution-governed/](execution-governed/) | `execution.NewGovernedBuilder` standard governance assembly, final acceptance and zero-request replay after rebuild, offline |
-| [logging/slogx/](logging/slogx/) | `slogx.Init` + `Builder.WithLogger`: run events as JSON logs with run_id, levels and token usage; separate module (`cd examples/logging/slogx && go run .`), offline unless `DEEPSEEK_API_KEY` is set |
-| [error_handling/](error_handling/) | `errors` package: codes, context, wrapping, retry and fallback patterns |
+| [execution-scope/](execution-scope/) | `execution.NewScope` + `execution.ConfigureSpec`: shared run/session ID, request budget and timeout, with a built-in mock model, offline |
+| [execution-governed/](execution-governed/) | `execution.NewGovernedSpec` standard governance assembly, final acceptance and zero-request replay after rebuild, offline |
+| [logging/slogx/](logging/slogx/) | `slogx.Init` + `builder.AgentConfig.Logger`: run events as JSON logs with run_id, levels and token usage; separate module (`cd examples/logging/slogx && go run .`), offline unless `DEEPSEEK_API_KEY` is set |
+| [error_handling/](error_handling/) | `errors` package: error kinds, behavioral interfaces (`ErrorKind`, `IsFault`, `PublicMessage`), and fault classification |
 | [translate/](translate/) | DeepSeek translation agent, batch and interactive |
 | `testhelpers/` | Assertions and environment helpers shared by example tests |
 

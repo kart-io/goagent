@@ -89,10 +89,11 @@ Operations that take a context check for cancellation between scan steps and bef
 
 ```go
 tool := skilltool.New(catalog)
-agent, err := builder.NewSimpleBuilder(model).
-    WithSystemPrompt(promptSelectedByHost).
-    WithTools(tool).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       model,
+    SystemPrompt: promptSelectedByHost,
+    Tools:        []interfaces.Tool{tool},
+})
 ```
 
 `load_skill` accepts `name` and an optional `file`. When file is omitted it returns `name/instructions/files`; when file is given it returns
@@ -105,7 +106,7 @@ Recognized resource enumeration entry-count or depth limit violations while load
 Unclassified I/O failures return a non-nil execution error that keeps its `errors.Is` identity, so that transient failures are not recorded as completed rejections.
 Go's `os.Root` does not expose identifiers for some boundary errors; these errors also go into the execution error chain unchanged, the read is still blocked, and classification is not guessed from the error text.
 
-The direct `WithTools(tool)` example above is for ordinary calls. A durable Builder should use tools assembled through the Dispatcher and a stable DurableScope;
+The direct `Tools: []interfaces.Tool{tool}` example above is for ordinary calls. A durable Agent should use tools assembled through the Dispatcher and a stable `AgentConfig.DurableScope`;
 when using the Harness, the host also needs to pin the Manifest explicitly and manage the Assembly lifecycle. Completed successes or rejections are replayed under the original call identity
 and are not re-read because the files changed later; to read the latest resources, issue a new call.
 

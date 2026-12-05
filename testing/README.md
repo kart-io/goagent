@@ -349,6 +349,9 @@ NewMockStore() *MockStore
 
 ```text
 testing/
+├── agenttest/             # 一等测试 Harness（execution.Scope、可控时钟、事件与错误报告断言）
+│   ├── clock.go
+│   └── harness.go
 ├── mocks/
 │   ├── mock_tools.go      # 工具相关 Mock
 │   │   ├── MockTool
@@ -397,6 +400,31 @@ t.Cleanup(func() {
 })
 ```
 
+## 一等 Agent 测试 Harness（testing/agenttest）
+
+`testing/agenttest` 为 Agent 与工作流测试提供与生产等价的隔离执行环境：内置 `execution.Scope` 装配、可控时钟（`Clock` / `Travel` / `Freeze`）、内存会话存储、可选 `t.TempDir()` 持久日志、观测事件录制与错误报告捕获，并通过 `t.Cleanup` 自动清理。
+
+```go
+h := agenttest.New(t,
+    agenttest.WithSessionID("s"),
+    agenttest.WithDurable(),
+    agenttest.WithBudget(budget.Config{MaxModelRequests: 4}),
+)
+spec := execution.ConfigureSpec(builder.Spec{
+    Client: model,
+    Tools:  tools,
+}, h.Scope())
+agent, err := builder.Build(h.Context(), spec)
+require.NoError(t, err)
+
+_, err = agent.AsRunnable().Invoke(h.Context(), "hello")
+require.NoError(t, err)
+h.AssertNothingReported()
+h.AssertEventType("run_end")
+```
+
+常用选项与断言方法：`WithRunID`、`WithSessionID`、`WithTimeout`、`WithBudget`、`WithDurable`、`WithPrincipal`；`Context()`、`Scope()`、`Clock()`、`Budget()`、`SessionStore()`、`Journal()`；`Events()`、`AssertEvent`、`AssertEventType`、`AssertNoEventType`；`Reported()`、`AssertNothingReported`、`AssertReported`。
+
 ## 回放会话日志（testing/replay）
 
 把 [`core/session`](../core/session/README.md) 中记录的持久运行转为回归测试（cut-point replay）。重放一轮时，模型回合、工具调用、循环扩展点等持久操作按边界逐个决定：返回记录的结果，或用当前代码实跑。实跑结果与记录不同（分歧）之后的边界一律实跑，因为它们的输入已经改变。重放只读原日志，写入留在内存中。
@@ -405,8 +433,15 @@ t.Cleanup(func() {
 rp := &replay.Replayer{Source: store, SessionID: "s", Live: replay.Kind("tool")} // 工具用新代码实跑，其余回放
 turns, _ := rp.Turns(ctx)                                                         // 日志中已结束的持久运行
 ctx, log, report, _ := rp.Prepare(ctx, turns[0])
-agent, _ := builder.NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).
-    WithDurableScope(scope).WithTools(tools...).Build() // 与记录时相同的会话 ID 与 DurableScope
+agent, _ := builder.Build(ctx, builder.Spec{
+    Client: model,
+    Tools:  tools,
+    Config: builder.AgentConfig{
+        SessionID:    "s",
+        SessionLog:   log,
+        DurableScope: scope,
+    },
+}) // 与记录时相同的会话 ID 与 DurableScope
 out, _ := agent.AsRunnable().Invoke(ctx, turns[0].Input)
 if res, ok := report.Diverged(); ok {
     t.Errorf("%s 的结果变了：记录 %s，现在 %s", res.ID, res.Recorded, res.Value)

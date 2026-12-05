@@ -23,7 +23,10 @@ mcpTools, err := remote.Tools(ctx, session,
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).WithTools(mcpTools...).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  mcpTools,
+})
 ```
 
 When a remote tool asks for input and no handler is configured, the call fails with a saveable checkpoint:
@@ -47,7 +50,7 @@ if errors.As(err, &pending) {
 | `WithToolErrorsAsRejected()` | Returns remote `IsError` results to the model as `tools.Rejected` instead of aborting |
 | `WithDurablePolicy(durable.OperationPolicy)` | Declares the journal policy for durable runs (`tools.DurablePolicyProvider`) |
 | `WithInputHandler(handler, maxRounds)` | Host callback that collects input within the same tool call, up to `maxRounds` (1-64) |
-| `WithDurableInput(version)` | In durable runs, pauses on input requests with `durable.AwaitInput` (declares `ToolMetadata.Interruptible`) |
+| `WithDurableInput(version)` | In durable runs, pauses on input requests with `durable.Await` and `durable.WaitToken[json.RawMessage]` (declares `ToolMetadata.Interruptible`) |
 | `InputRequiredError` | JSON-serializable checkpoint: tool name, arguments, request state, and input requests |
 | `InputRequiredError.Continue(ctx, session, responses)` | Sends the continuation; returns a new `*InputRequiredError` if more input is needed |
 
@@ -61,7 +64,7 @@ if errors.As(err, &pending) {
 - `Continue` requires one response per pending request, with a matching type; an elicitation response must have action `accept`, `decline`, or `cancel`. Whether a reconnected session may continue is up to the server.
 - With `WithInputHandler`, exhausting `maxRounds`, a handler error, or cancellation returns an error that still contains the `*InputRequiredError`.
 - `WithDurableInput` journals each remote call with `MaxAttempts: 1`, replays completed calls on resume, and accepts the JSON of an `mcp.InputResponseMap` as the resume value. It requires a non-empty version, cannot be combined with `WithDurablePolicy`; when the context cannot wait durably (`durable.CanWait` is false), input requests are handled as described above.
-- Invalid option combinations are returned by `Tools` as `CodeInvalidConfig` errors.
+- Invalid option combinations are returned by `Tools` as `errors.KindInvalidConfig` errors.
 
 ## See also
 

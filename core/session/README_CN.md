@@ -7,11 +7,14 @@
 ```go
 store, _ := session.NewFileStore(dir) // 或 session.NewMemoryStore()
 
-agent, _ := builder.NewSimpleBuilder(client).
-    WithSessionID(sessionID).
-    WithSessionLog(store). // 历史从日志推导，不再读取记忆
-    WithTools(tools...).
-    Build()
+agent, _ := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  tools,
+    Config: builder.AgentConfig{
+        SessionID:  sessionID,
+        SessionLog: store, // 历史从日志推导，不再读取记忆
+    },
+})
 
 // 持久运行：durable 的操作快照写入同一份日志
 ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.DurableStore(store, sessionID))
@@ -23,7 +26,7 @@ ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.Durable
 
 | 类型 | 内容 |
 |---|---|
-| `turn/start`、`turn/end` | 一轮的输入、答复与用量，开启 Builder 的 `WithSessionState` 时 `turn/end` 另带状态（`session.LastState` 取未撤销的最后一条）；中断的轮次在下一轮开始时记为 `aborted` |
+| `turn/start`、`turn/end` | 一轮的输入、答复与用量，开启 Builder 的 `Config.SessionState` 时 `turn/end` 另带状态（`session.LastState` 取未撤销的最后一条）；中断的轮次在下一轮开始时记为 `aborted` |
 | `system/message`、`tool/definitions` | 与上次不同的 system 提示词与工具定义，不进入对话，供导出 |
 | `user/message`、`assistant/message`、`tool/result` | 一条对话消息；`tool/result` 带工具名与是否成功 |
 | `history/rewrite` | 对已有历史的改写（压缩、钩子补充的上下文等），`Surface` 指出被替换的区间 |
@@ -37,7 +40,7 @@ ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.Durable
 Builder 在每次模型请求前把实际发送的对话（不含 system 与运行上下文）与日志推导的结果比较：新增的消息逐条记录，被 PreStep、压缩等改写的历史记为一条 `history/rewrite`。因此每次请求都能由 `system + DeriveMessages + 运行上下文` 重建，记录与具体的改写方式无关。
 
 - 上一轮未结束时：持久运行以同一执行键恢复则续写该轮（回放的消息与已记录的一致，不会重复），否则该轮记为中止，其消息不进入历史。
-- 同一会话同时只应有一个 Agent 写入消息；其他写入者追加的对话使写入返回 `errors.ErrSessionConflict`。持久操作的快照可与之交错写入。
+- 同一会话同时只应有一个 Agent 写入消息；其他写入者追加的对话使写入返回 `session.ErrSessionConflict`。持久操作的快照可与之交错写入。
 - 支持普通流式聊天（`llm.Client`）与原生工具循环；无工具聊天同样支持历史、持久回放与 Fork。
 
 持久运行以相同执行键、原始输入重放最后一个已完成轮次时，Builder 使用该轮之前的历史，不追加新轮次或重复消息，并重新执行最终输出验收。完成重放启用 `durable.WithReplayOnly`：`Do` 只接受已完成且意图、策略匹配的记录，不创建新操作，也不执行 `run` 或 `Reconcile`；更换 Agent scope、丢失记录或遇到未完成记录时拒绝重放。授权及其他宿主回调仍须自行保证只读和幂等。
@@ -58,13 +61,13 @@ Builder 在每次模型请求前把实际发送的对话（不含 system 与运�
 
 首次创建文件时，在完整文件头换行写完之前退出会留下空文件或半截首行；下次非空追加会重建完整文件头、同步文件及目录，再返回成功。完整但非法的文件头仍拒绝读取与追加，不会把损坏数据当空会话覆盖。
 
-`Rewind(ctx, store, id, to, expected)` 以调用方看到的最后序号做比较并交换，其间有新写入时返回 `errors.ErrSessionConflict`。被撤销的事件仍保留在日志中；持久操作的快照不受影响。`Fork` 把会话的前缀复制为新会话。
+`Rewind(ctx, store, id, to, expected)` 以调用方看到的最后序号做比较并交换，其间有新写入时返回 `session.ErrSessionConflict`。被撤销的事件仍保留在日志中；持久操作的快照不受影响。`Fork` 把会话的前缀复制为新会话。
 
 `Deleter` 是可选能力：`Delete(ctx, id)` 删除会话及其全部事件，会话不存在时同样成功，由它分叉出的会话是独立副本、不受影响。`MemoryStore` 与 `FileStore` 都实现了它（`FileStore` 保留锁文件）；调用方须确保没有写入方仍在追加。实现了 `Deleter` 的自定义 Store 由 `sessiontest.Run` 一并验证。
 
-`Validate(events)` 校验一份完整日志（即 `Read(ctx, id, 0)` 的结果），返回包装 `errors.ErrSessionInvalidLog` 的第一处违例：序号从 1 起连续；已知事件类型能解码，消息角色与事件类型相符；`turn/start` 与 `turn/end` 交替，中止的 `turn/end` 恰好撤销本轮；`Surface` 只出现在 `history/rewrite`、`session/rewind` 与中止的 `turn/end` 上，且只覆盖之前的事件；中止的 `turn/end` 须覆盖本轮其后的全部消息，退回区间止于本事件之前。未知事件类型放行但不能带 `Surface`；止于轮次中途的前缀合法。Builder 不在每轮调用它：Builder 自己写出的日志由测试保证，而对存量日志校验失败会让会话无法使用且无修复手段。手写或导入事件的宿主应在该入口调用，如 `management.ForkSession` 在复制前缀前所做；`sessiontest.Run` 对自定义 Store 读回的每份完整日志执行校验。
+`Validate(events)` 校验一份完整日志（即 `Read(ctx, id, 0)` 的结果），返回包装 `session.ErrSessionInvalidLog` 的第一处违例：序号从 1 起连续；已知事件类型能解码，消息角色与事件类型相符；`turn/start` 与 `turn/end` 交替，中止的 `turn/end` 恰好撤销本轮；`Surface` 只出现在 `history/rewrite`、`session/rewind` 与中止的 `turn/end` 上，且只覆盖之前的事件；中止的 `turn/end` 须覆盖本轮其后的全部消息，退回区间止于本事件之前。未知事件类型放行但不能带 `Surface`；止于轮次中途的前缀合法。Builder 不在每轮调用它：Builder 自己写出的日志由测试保证，而对存量日志校验失败会让会话无法使用且无修复手段。手写或导入事件的宿主应在该入口调用，如 `management.ForkSession` 在复制前缀前所做；`sessiontest.Run` 对自定义 Store 读回的每份完整日志执行校验。
 
-从持久运行的某一点分叉并继续：`store.Fork(ctx, src, dst, seq)` 之后，对 `dst` 以同一执行键恢复（`WithSessionID(dst)`、`session.DurableStore(store, dst)`）。分叉点之前完成的操作回放，之后的实跑，原会话不变。分叉点应选在消息事件上（如某条 `tool/result` 的序号）；落在某个操作的开始与完成之间时，恢复该操作返回需宿主处理的错误，与进程在该处崩溃相同。
+从持久运行的某一点分叉并继续：`store.Fork(ctx, src, dst, seq)` 之后，对 `dst` 以同一执行键恢复（`Config.SessionID: dst`、`session.DurableStore(store, dst)`）。分叉点之前完成的操作回放，之后的实跑，原会话不变。分叉点应选在消息事件上（如某条 `tool/result` 的序号）；落在某个操作的开始与完成之间时，恢复该操作返回需宿主处理的错误，与进程在该处崩溃相同。
 
 ## 轨迹导出
 

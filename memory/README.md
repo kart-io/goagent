@@ -17,7 +17,7 @@
 
 ## 命名空间
 
-所有读写都在 `memory.WithNamespace(ctx, ...)` 绑定的命名空间内进行，没有绑定时返回 `errors.CodeInvalidInput`。命名空间须由宿主依据可信身份（如租户与用户）给出，不能取自模型或用户输入。
+所有读写都在 `memory.WithNamespace(ctx, ...)` 绑定的命名空间内进行，没有绑定时返回 `errors.KindInvalidInput` 错误。命名空间须由宿主依据可信身份（如租户与用户）给出，不能取自模型或用户输入。
 
 ## 使用
 
@@ -29,15 +29,18 @@ mem, err := memory.New(memory.Config{
     Embedder: embedClient,             // llm.EmbeddingClient
     EmbedModel: "text-embedding-3-small",
     Model:    extractClient,           // 抽取、整理、教训与反思
-    Sessions: sessions,                // 与 WithSessionLog 相同的会话日志
+    Sessions: sessions,                // 与 AgentConfig.SessionLog 相同的会话日志
 })
 go mem.Run(ctx, func(err error) { log.Println(err) }) // 不运行 Worker 时改用 go mem.RunMaintenance(ctx, time.Minute, onError)
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionLog(sessions).
-    WithLongTermMemory(mem).
-    WithTools(mem.Tools()...).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  mem.Tools(),
+    Config: builder.AgentConfig{
+        SessionLog:     sessions,
+        LongTermMemory: mem,
+    },
+})
 ```
 
 | 方法 | 说明 |
@@ -45,7 +48,7 @@ agent, err := builder.NewSimpleBuilder(client).
 | `Remember(ctx, Record)` | 写入或覆盖一条记录；先写索引再写正文 |
 | `Recall(ctx, Query)` | 混合召回：向量相似度与字符对重合取较大者为相关性，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权；查询含字符对时不返回相关性为 0 的记录；`TrackAccess` 开启时异步记录访问时间（默认关闭） |
 | `RecallBlock(ctx, query)` / `Retrieve(ctx, query)` | 核心记忆在前、召回结果在后的注入文本，不超过 `RecallRunes`；`Retrieve` 另返回写入块中的记录、关系与社区，`Sessions()` 给出它们依据的会话 |
-| `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `errors.ErrMemoryNamespaceChanged` |
+| `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
 | `Forget(ctx, id)` / `Purge(ctx)` | 使一条记录失效 / 删除整个命名空间。记录向量在 `Index` 的 `append(ns, "#"+scope)` 下（实体在其下的 `#entity`），键形如 `ID#实例号.ContentRev#模型摘要`，`scope` 可从 `CacheVersion` 取得，据此核对遗忘后的清理 |
 | `Rewound(ctx, session, to)` | 宿主在 `session.Rewind` 后调用：有消息被遮蔽的轮次整轮失效，来自这些轮次的关系派生与实体名称删除，只被它们取代的旧记录与旧关系恢复；回退点切开一轮时为可见部分补登抽取任务；回退时仍在进行的轮次之后登记会被截断或丢弃 |

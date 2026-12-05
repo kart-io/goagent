@@ -8,7 +8,7 @@ GoAgent does not cache any model answer or tool result by default (`ConfigureFor
 |---|---|---|
 | Generic key-value | `cache.Cache`; recommended `cache.NewSimpleCache(ttl)`; use `cache.WithoutBackgroundCleanup()` when there is no background lifecycle entry point | `sync.Map` + TTL with background cleanup; `NoOpCache` is the empty implementation. See [cache/README.md](../../cache/README.md) for the package |
 | Results of a single tool | `tools/middleware.Caching` (via `middleware.Wrap`) | Backed by any `cache.Cache`; see [Tool Middleware](TOOL_MIDDLEWARE.md#built-in-middleware) |
-| A single model call → answer | `builder.WithModelCache(builder.ModelCache{...})` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
+| A single model call → answer | `builder.AgentConfig{ModelCache: &builder.ModelCache{...}}` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
 
 ## Generic Key-Value Cache
 
@@ -18,7 +18,7 @@ defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // uses the TTL given at construction when ttl <= 0
 value, err := c.Get(ctx, "key")
-if errors.Is(err, agentErrors.ErrCacheMiss) {
+if errors.Is(err, cache.ErrCacheMiss) {
     // miss or expired
 }
 stats := c.GetStats() // Hits, Misses, Size, HitRate
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits, Misses, Size, HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | When only TTL is needed, use `cache.NewSimpleCache(ttl)`; when you need capacity and LRU semantics, inject a `cache.Cache` that explicitly implements those contracts |
 | `cache.NewMultiTierCache(tiers...)` | When only a single TTL tier is needed, use `cache.NewSimpleCache(ttl)`; when you need multi-tier semantics, compose them explicitly and implement `cache.Cache` |
 
-`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns the central `errors.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
+`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
 
 ## Tool Result Caching
 
@@ -59,7 +59,12 @@ mc := builder.ModelCache{
     Erase:  builder.EraseAuto, // EraseOff / EraseAuto (default) / EraseRequired
     TagKey: tagKey,           // HMAC key for tag digests; at least 32 bytes when tags are used
 }
-agent, err := builder.NewSimpleBuilder(client).WithModelCache(mc).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        ModelCache: &mc,
+    },
+})
 ```
 
 `Scope` returns a trusted isolation identity (tenant, user); when it returns `false` or an empty string, this call neither reads nor writes the cache. The session ID cannot serve as the basis for isolation: the caller sets it arbitrarily, and when it is omitted, all users sharing the same Agent get the same value. When long-term memory is configured, `Scope` can be omitted and defaults to the namespace bound by `memory.WithNamespace`; otherwise it is required.

@@ -2,7 +2,7 @@
 
 [English](OPTION_PATTERN_BEST_PRACTICES.md) | [中文](OPTION_PATTERN_BEST_PRACTICES_CN.md)
 
-`goagent` 中可选配置较多的组件用函数式选项配置。Agent 例外：`builder.AgentBuilder` 使用链式 `With*` 方法（见 [Builder API 参考](BUILDER_API_REFERENCE_CN.md)）。
+`goagent` 中可选配置较多的组件用函数式选项配置。Agent 例外：Agent 通过声明式 `builder.Build(ctx, builder.Spec{...})` 构建（见 [Builder API 参考](BUILDER_API_REFERENCE_CN.md)）。
 
 ## 现有选项
 

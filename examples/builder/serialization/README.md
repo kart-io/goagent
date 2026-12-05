@@ -1,6 +1,6 @@
 # Input Serialization 输入序列化示例
 
-演示 `AgentBuilder.WithInputSerializer`：在用户输入发送给模型之前自定义序列化（如脱敏）。
+演示 `builder.Spec.InputSerializer`：在用户输入发送给模型之前自定义序列化（如脱敏）。
 
 ## InputSerializer 接口
 
@@ -13,10 +13,11 @@ type InputSerializer interface {
 示例实现了 `MaskingSerializer`：输入包含 `@` 时整体替换为 `MASKED_EMAIL`，否则原样返回。
 
 ```go
-agent, _ := builder.NewSimpleBuilder(client).
-    WithInputSerializer(&MaskingSerializer{}).
-    WithSystemPrompt("你是一个有用的助手。请始终使用中文回答用户的请求。如果收到 'MASKED_EMAIL'，请解释什么是脱敏数据以及为什么保护隐私很重要。").
-    Build()
+agent, _ := builder.Build(ctx, builder.Spec{
+    Client:          client,
+    InputSerializer: &MaskingSerializer{},
+    SystemPrompt:    "你是一个有用的助手。请始终使用中文回答用户的请求。如果收到 'MASKED_EMAIL'，请解释什么是脱敏数据以及为什么保护隐私很重要。",
+})
 ```
 
 ## 运行

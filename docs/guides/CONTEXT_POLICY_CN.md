@@ -14,11 +14,14 @@ offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{
     ReadPageRunes:        1024,
     ExcludeTools:         []string{"payment_receipt"},
 })
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, offload). // 读取工具即 offload 本身；持久运行与其他工具一起经 Dispatcher
-    WithMaxIterations(12).
-    WithOffload(offload).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  []interfaces.Tool{searchTool, offload}, // 读取工具即 offload 本身；持久运行与其他工具一起经 Dispatcher
+    Config: builder.AgentConfig{
+        MaxIterations: 12,
+        Offloads:      []*contextpolicy.Offload{offload},
+    },
+})
 ```
 
 每次模型请求前，保留最近 `KeepRecentToolRounds` 个完整工具回合（一轮多个工具视为同一回合），更早且超过 `MaxToolResultRunes` 的工具正文写入 `Store`，在对话中换成引用：
@@ -29,7 +32,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 assistant 的工具调用、reasoning_content、结果角色和 tool_call_id 保持不变。模型以 `read_context_result` 的 `key`（`context_result` 的值）和可选 `offset` 分页读取原文；offset 按 Unicode 字符计数，每页至多 `ReadPageRunes` 个字符，`ReadPageRunes` 为 0 时一次返回从 `offset` 到末尾的全部内容。返回 `text`、`next_offset` 和 `done`。别名按对话中已有的引用数编号（`r1`、`r2`…），避免模型抄写长哈希出错；键不存在时返回 `{"error":"unknown context_result key","valid_keys":[...]}`，`offset` 非法时返回 `{"error":"invalid offset","min_offset":0,"max_offset":<原文字符数>}`，都不中止执行。读取工具本身与排除名单中的工具不卸载。
 
-最后一次模型请求（`Step.Final`）不再提供工具，模型无法读取，因此把引用全部还原为原文；不承诺最终请求的上下文变小，需要时在此前用工具提取业务字段或增加预算。`WithReturnDirectTools` 返回完整工具原文。
+最后一次模型请求（`Step.Final`）不再提供工具，模型无法读取，因此把引用全部还原为原文；不承诺最终请求的上下文变小，需要时在此前用工具提取业务字段或增加预算。`AgentConfig.ReturnDirectTools` 返回完整工具原文。
 
 ### 实例、作用域与恢复
 
@@ -52,11 +55,14 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
     Model:      summaryClient, // nil 时不请求模型，只省略旧消息并说明省略了什么
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, recall).
-    WithSessionLog(sessions).
-    WithCompaction(compaction).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Tools:      []interfaces.Tool{searchTool, recall},
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        SessionLog: sessions,
+    },
+})
 ```
 
 - 对话估算长度超过 `MaxTokens` 时，system 之后、最近约 `KeepTokens` 之前的消息换成一条以 `[此前对话的摘要]` 开头的用户消息。保留区从非 tool 消息开始，不拆开工具调用与结果；本步新收到的输入总是保留；被压缩区间中第一条与最近的用户原话在 `KeepTokens/2` 内原样保留（`Keep` 可替换）。
@@ -73,10 +79,19 @@ agent, err := builder.NewSimpleBuilder(client).
 其他改写直接写成 PreStep：
 
 ```go
-b := builder.NewSimpleBuilder(client)
-b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
-    step.Messages = withGlossary(step.Messages) // 改写后的消息成为之后的历史；须幂等
-    return builder.PreStepResult{}, nil
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        PreStep: []builder.HookRule[builder.PreStepHook]{
+            {
+                Spec: tools.HookSpec{Name: "glossary", Version: version + "/" + hash},
+                Hook: func(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
+                    step.Messages = withGlossary(step.Messages) // 改写后的消息成为之后的历史；须幂等
+                    return builder.PreStepResult{}, nil
+                },
+            },
+        },
+    },
 })
 ```
 
@@ -86,9 +101,9 @@ b.WithPreStep(tools.HookSpec{Name: "glossary", Version: version + "/" + hash}, f
 
 | 旧 | 新 |
 |---|---|
-| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `WithOffload(offload)`，并把 `offload` 注册为工具；`ExcludeTools` 等字段移到 `OffloadConfig` |
-| `ContextPolicy.HistorySummary` | `WithCompaction(contextpolicy.NewCompaction(...))` |
-| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`WithOffload`，读取工具与业务工具一起经 Dispatcher；自定义策略：`WithPreStep(spec, hook)` |
+| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `AgentConfig.Offloads`（`[]*contextpolicy.Offload{offload}`），并把 `offload` 注册为工具；`ExcludeTools` 等字段移到 `OffloadConfig` |
+| `ContextPolicy.HistorySummary` | `Spec.Compaction`（`contextpolicy.NewCompaction(...)`） |
+| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`AgentConfig.Offloads`，读取工具与业务工具一起经 Dispatcher；自定义策略：`AgentConfig.PreStep` |
 | `contextpolicy.Policy`、`Descriptor`、`Turn`、`Factory` | 删除；`Descriptor.ConfigHash` 的作用由 PreStep 的 `Version` 承担 |
 | 元数据 `context_offloaded_results`、`policy.<id>.*`、`summary_calls` | 删除；用 `offload.Stats()` |
 

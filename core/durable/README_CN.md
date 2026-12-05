@@ -13,7 +13,6 @@ import (
 
     "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/core/durable"
-    agentErrors "github.com/kart-io/goagent/errors"
 )
 
 store, err := durable.NewFileStore("/var/lib/myapp/durable")
@@ -35,7 +34,7 @@ runner := &durable.Runner{
 }
 
 snap, err := runner.Run(ctx, "refund-42", json.RawMessage(`{"order":"o-1"}`), "")
-if errors.Is(err, agentErrors.ErrApprovalRequired) {
+if errors.Is(err, durable.ErrApprovalRequired) {
     // 保存 snap.Key；宿主完成授权后用它续跑。
     snap, err = runner.Run(ctx, "refund-42", nil, snap.Key)
 }
@@ -69,8 +68,9 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 | `Scoped` | 可选的 Store 分区能力：`Scope`、`RemoveScope`、`PruneRemoved` |
 | `NewFileStore(dir)` | 本地文件系统 `Store`（同时实现 `Scoped`） |
 | `Do(ctx, id, input, policy, run)` | 为具名子操作记账；`OperationPolicy` 设置 `MaxAttempts`、`RetryFailed`、`RetryInterrupted`、`Resumable`、`Reconcile` |
+| `NewRun(ctx)` / `Run.Do` / `Call[T]` | 基于 `Do` 的代码优先类型安全持久步骤封装 |
 | `InspectOperation` / `DiagnoseOperations` | 读取子操作记录；对显式指定的 `OperationRef` 做只读诊断 |
-| `AwaitInput` / `WaitError` / `WithResume` / `InterruptAnswer` | 暂停操作等待宿主输入并续跑 |
+| `Await[T]` / `WaitToken[T]` / `WithResumeValue[T]` / `WaitError` / `WithResume` / `InterruptAnswer` | 暂停操作等待类型化宿主输入并续跑 |
 | `OpenInbox` / `Inbox` | 运行期间收到的输入，持久保存直到 `Ack` |
 | `WithJournal`、`WithExecutionKey`、`ExecutionKey`、`ChildKey` | 把 store 与执行键绑定到 ctx；派生子键 |
 | `WithReplayOnly` | `Do` 只回放已完成记录，不调用 `run` 或 `Reconcile` |
@@ -82,7 +82,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 - `initial` 只用于新运行，必须是合法 JSON（为空即 `null`）；步骤输出也必须是合法 JSON。
 - `RequireApproval` 的步骤保存 `Waiting` 并返回 `ErrApprovalRequired`。续跑需要精确的 `Snapshot.Key`，它把审批绑定到该运行、计划和步骤，是幂等键而非认证凭据；授权由宿主负责。
 - ctx 中没有记账 store 或执行键时，`Do` 直接调用 `run`。有记账时已完成记录直接回放；`MaxAttempts` 默认为 1，`Do` 在单次调用内从不重试：`RetryFailed` 只允许之后的调用再试一次。中断的记录只有在 `Reconcile` 确认效果未发生，或设置了 `RetryInterrupted` 时才重跑。
-- 持久化的操作错误只含类别，不含第三方错误文本。`AwaitInput` 校验函数返回的错误文本会被持久化，不得包含敏感信息。
+- 持久化的操作错误只含类别，不含第三方错误文本。`Await[T]` 校验函数返回的错误文本会被持久化，不得包含敏感信息。
 - `FileStore` 使用操作系统文件锁、fsync 与同目录原子重命名，面向单机本地文件系统，不是分布式租约服务；多实例共享的运行，执行契约指向 goagent-contrib 的 `durable/pgstore`。
 - `Store.Lock` 一直等到取得锁或 ctx 结束，不可重入，也没有死锁检测。
 

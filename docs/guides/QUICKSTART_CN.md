@@ -29,11 +29,14 @@ import (
 func main() {
     client, err := providers.NewOpenAIWithOptions()
     if err != nil { log.Fatal(err) }
-    agent, err := builder.NewSimpleBuilder(client).
-        WithSystemPrompt("你是一个有帮助的助手。").
-        WithMaxIterations(6).
-        WithTimeout(30 * time.Second).
-        Build()
+    agent, err := builder.Build(context.Background(), builder.Spec{
+        Client:       client,
+        SystemPrompt: "你是一个有帮助的助手。",
+        Config: builder.AgentConfig{
+            MaxIterations: 6,
+            Timeout:       30 * time.Second,
+        },
+    })
     if err != nil { log.Fatal(err) }
     output, err := agent.AsRunnable().Invoke(context.Background(), "你好，请介绍一下自己。")
     if err != nil { log.Fatal(err) }
@@ -46,19 +49,21 @@ func main() {
 ## 工具、RAG 与记忆
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(lookupTool).
-    WithRetriever(retriever, builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000}).
-    WithMaxIterations(8).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Tools:     []interfaces.Tool{lookupTool},
+    Retriever: retriever,
+    Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+    Config:    builder.AgentConfig{MaxIterations: 8},
+})
 // 检查 err 后，通过 agent.AsRunnable().Invoke(ctx, question) 调用。
 ```
 
 工具实现 `interfaces.Tool`，提供 Name、Description、ArgsSchema 和 Invoke，函数可用 `tools.NewFunctionTool` 包装。检索器实现 `interfaces.DocumentRetriever`；BM25、向量、混合检索及重排序实现位于 goagent-contrib。
 
-- 结果已完整可展示的单个终态工具，可显式配置 `WithReturnDirectTools("lookup")`；不会再调用模型总结或补充引用。
-- `WithSessionLog(store).WithSessionID(sessionID)` 启用多轮对话；`WithCompaction` 在对话过长时把较早的消息压缩成摘要。
-- 长任务可用 `WithOffload` 把超长工具结果换成引用、经读取工具分页读回，见[上下文治理](CONTEXT_POLICY_CN.md)；默认关闭。
+- 结果已完整可展示的单个终态工具，可显式配置 `Config.ReturnDirectTools: []string{"lookup"}`；不会再调用模型总结或补充引用。
+- `Config.SessionLog` 与 `Config.SessionID` 启用多轮对话；`Spec.Compaction` 在对话过长时把较早的消息压缩成摘要。
+- 长任务可用 `Config.Offloads` 把超长工具结果换成引用、经读取工具分页读回，见[上下文治理](CONTEXT_POLICY_CN.md)；默认关闭。
 - 检索器实现见 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)；[MCP 与可恢复步骤](PRIORITY_CAPABILITIES_CN.md)展示外部工具及审批恢复。
 
 ## 流式调用

@@ -49,7 +49,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 ## 行为说明
 
 - `Parse` 只接受对象（`null` 不算）。超出 `float64` 范围的数字（如 `1e400`）使其返回 `false`。
-- `Validate` 对 `json.Number` 精确检查 `integer`、`minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum` 与 `multipleOf`。该值路径上的 schema 用了其他关键字（`anyOf`、`patternProperties`、元组 items、非本地 `$ref` 等）时直接返回错误。由于结构校验先看舍入后的值，部分合法值会被保守拒绝；错误码为 `errors.CodeToolValidation`，供交还模型修正。
+- `Validate` 对 `json.Number` 精确检查 `integer`、`minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum` 与 `multipleOf`。该值路径上的 schema 用了其他关键字（`anyOf`、`patternProperties`、元组 items、非本地 `$ref` 等）时直接返回错误。由于结构校验先看舍入后的值，部分合法值会被保守拒绝；错误类型为 `errors.KindInvalidInput`，供交还模型修正。
 - `Float64` 把 `json.Number` 舍入到最接近的 `float64`。
 
 ## 另见

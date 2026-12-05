@@ -17,9 +17,9 @@
 | S3 多源并行查询 | `Sequential` 中放 `ParallelStep` | `Clone` 深拷贝 T，`Merge` 接收含失败分支在内的全部 `[]workflow.BranchResult[T]` |
 | S4 固定流水线 | `Sequential` + `AgentStep` | 类型化状态；`out` 返回错误即节点失败 |
 | S5 高风险操作审批 | `RouterSupervisor`，退款成员为自定义 `Step.Run` | 登记 → 审核 → 执行分段，每段由持久操作固定 |
-| S6 向客户追问 | 自定义 `Step.Run` 内 `durable.AwaitInput` | 格式校验放进 validate |
+| S6 向客户追问 | 自定义 `Step.Run` 内 `durable.Await[T]` | 格式校验放进 validate |
 | S7 复杂咨询由模型委派 | `HandoffTools` | 主 Agent 传结构化 `HandoffPacket` 给隔离的专家成员 |
-| S8 超限转人工 | `MaxRounds` / `MaxIterations` | 返回 `agentErrors.ErrWorkflowMaxSteps`，换运行 ID 与新根预算 |
+| S8 超限转人工 | `MaxRounds` / `MaxIterations` | 返回 `workflow.ErrWorkflowMaxSteps`，换运行 ID 与新根预算 |
 | S9 判断无效转人工 | `RouterConfig.Fallback`、`LoopConfig.Fallback` | 路由无效时执行兜底 Step 后结束 |
 
 两种 Supervisor 的取舍：`RouterSupervisor` 的每一步都是图节点，有节点检查点、可列入 `ApprovalNodes`、步数有硬上限，路由由宿主代码决定；`HandoffTools` 把成员做成接收结构化 `HandoffPacket` 的隔离模型工具，自动按 `ParentScope ∩ RoleScope ∩ DelegatedScope` 收窄权限，灵活但受 Agent 的 `MaxIterations`、`MaxHops` 与根预算约束，成员调用不是图节点，不能经 `ApprovalNodes` 单独审批。
@@ -42,12 +42,12 @@
 
 执行器只为节点计步，路由不计步，最后一个允许的节点执行后仍会路由，路由到 `END` 即成功：
 
-- Loop 第 `MaxIterations` 轮结束时 `Until` 为真，正常结束；为假时返回 `agentErrors.ErrWorkflowMaxSteps`。
-- Router 第 `MaxRounds` 次成员执行后 Supervisor 还会再执行一次（再发一次模型请求）：返回 `FINISH` 正常结束，选择成员返回 `agentErrors.ErrWorkflowMaxSteps`。
-- Fallback 不增加步数：Router 的 Fallback 占用一次成员轮数，Loop 的 Fallback 占用下一轮第一步的位置。最后一次判断无效时，配置了 Fallback 返回 `agentErrors.ErrWorkflowMaxSteps`（与超限同样转人工），没有配置返回 `ErrInvalidRoute`。
+- Loop 第 `MaxIterations` 轮结束时 `Until` 为真，正常结束；为假时返回 `workflow.ErrWorkflowMaxSteps`。
+- Router 第 `MaxRounds` 次成员执行后 Supervisor 还会再执行一次（再发一次模型请求）：返回 `FINISH` 正常结束，选择成员返回 `workflow.ErrWorkflowMaxSteps`。
+- Fallback 不增加步数：Router 的 Fallback 占用一次成员轮数，Loop 的 Fallback 占用下一轮第一步的位置。最后一次判断无效时，配置了 Fallback 返回 `workflow.ErrWorkflowMaxSteps`（与超限同样转人工），没有配置返回 `multiagent.ErrInvalidRoute`。
 - 需要“固定跑 N 轮后正常结束”时，在 T 中记录轮数，由 `Until` 判断。
 
-超限转人工（S8）：持久运行返回 `agentErrors.ErrWorkflowMaxSteps` 后，检查点停在 `Next == MaxSteps`，同一运行 ID 再 `Run` 仍报错。转人工或重新处理时使用新运行 ID，并为它创建新的根预算：Builder 要求根预算的 `RootKey` 与持久图的运行 ID 一致（否则报 `agent budget root conflict`），而且原根预算的用量不会因换运行 ID 而重置。
+超限转人工（S8）：持久运行返回 `workflow.ErrWorkflowMaxSteps` 后，检查点停在 `Next == MaxSteps`，同一运行 ID 再 `Run` 仍报错。转人工或重新处理时使用新运行 ID，并为它创建新的根预算：`builder.Build` 要求根预算的 `RootKey` 与持久图的运行 ID 一致（否则报 `agent budget root conflict`），而且原根预算的用量不会因换运行 ID 而重置。
 
 ```go
 runID := ticketID + "/human-1"
@@ -62,7 +62,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 持久图提交节点输出后，恢复时用同一份已提交状态重新执行路由。`Next`、`Until` 是纯函数，无效输入每次恢复都得到同样的错误，所以兜底由包装路由完成，而不是靠重试：
 
-- 自定义 `Next`、`Until` 判定输入无效时应包装 `agentErrors.ErrInvalidRoute`。
+- 自定义 `Next`、`Until` 判定输入无效时应包装 `multiagent.ErrInvalidRoute`。
 - `GuardRoute` 依次：`Next` 返回包装 `ErrInvalidRoute` 的错误且配置了兜底时转兜底，其他错误原样返回；`FINISH` 映射为 `END`；不在成员集合中的名字（Supervisor 名、兜底名、`"__end__"`）按无效处理；否则返回成员名。
 - 兜底 Step 执行后结束，它收到的状态里有无效的那次输出，可据此转人工。没有配置兜底时，`ErrInvalidRoute` 对该运行 ID 是终态，换运行 ID 与新根预算重新处理。
 - 本包不做“重问一次”：需要时写进 Supervisor Step 自身。
@@ -79,26 +79,26 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 **Agent 侧**：
 
-- 每个 Agent 用 `WithDurableScope` 设置稳定的非空 scope，日志键为“节点执行键 → `agent/<scope>` → 模型或工具操作键”。每个 Step 是独立节点，循环中每次访问的执行键包含步数，互不冲突。同一节点内第二次调用 Agent 必须换 scope。作用域规则见[原生编排：多 Agent 作用域与入口约束](NATIVE_ORCHESTRATION_CN.md#多-agent-作用域与入口约束)。
+- 每个 Agent 通过 `AgentConfig.DurableScope` 设置稳定的非空 scope，日志键为“节点执行键 → `agent/<scope>` → 模型或工具操作键”。每个 Step 是独立节点，循环中每次访问的执行键包含步数，互不冲突。同一节点内第二次调用 Agent 必须换 scope。作用域规则见[原生编排：多 Agent 作用域与入口约束](NATIVE_ORCHESTRATION_CN.md#多-agent-作用域与入口约束)。
 - 带工具时，模型客户端必须实现 `llm.ToolStreamClient`，工具必须经 `Dispatcher.Tools()` 包装；否则在模型调用前失败。
 - 会话由 `AgentFactory` 每次新建。记忆、检索结果、当前时间、随机示例、render 等任何非确定性内容在恢复时变化，都会使已完成请求的意图不一致而报错，不会静默回放。
 
 **模型请求中断**：模型请求默认只允许一次尝试。恢复时按日志记录处理：
 
-| 发生了什么 | 记录 | 默认 | `WithInterruptedModelResends(2)` |
+| 发生了什么 | 记录 | 默认 | `AgentConfig.InterruptedModelResends: 2` |
 |---|---|---|---|
 | 请求发出后、终态落盘前崩溃（或终态保存失败） | pending（`ambiguous`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 运行 ctx 被取消 | failed（`canceled`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 错误链含 `context.DeadlineExceeded`（运行超时或根预算截止） | failed（`deadline`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 模型返回其他错误 | failed（`execution`） | 拒绝 | 拒绝 |
 
-“拒绝”指节点以 `*durable.OperationError` 失败（`errors.Is(err, agentErrors.ErrOperationAttention)`），同一运行 ID 无法继续。3 次是持久尝试次数，不是请求次数：每次尝试内 `WithRequestError` 还可原样重试，同一回合最多发出 `3 × (1 + maxRecoveries)` 个请求（`builder/model_resend_test.go` 的 `TestModelResendWithRequestRetries`）。模型客户端把超时包装成取消时，超时也会记为 canceled 并可能被重发。重发可能重复计费；开关在运行的整个生命周期内必须一致，否则恢复时报策略变更。deadline 与 execution 的分类见 `core/durable/operation_test.go`。
+“拒绝”指节点以 `*durable.OperationError` 失败（`errors.Is(err, durable.ErrOperationAttention)`），同一运行 ID 无法继续。3 次是持久尝试次数，不是请求次数：每次尝试内 `AgentConfig.RequestErrorHooks` 还可原样重试，同一回合最多发出 `3 × (1 + maxRecoveries)` 个请求（`builder/model_resend_test.go` 的 `TestModelResendWithRequestRetries`）。模型客户端把超时包装成取消时，超时也会记为 canceled 并可能被重发。重发可能重复计费；开关在运行的整个生命周期内必须一致，否则恢复时报策略变更。deadline 与 execution 的分类见 `core/durable/operation_test.go`。
 
 **预算**：
 
 - `HandoffTools` 的成员是模型工具，调用时 ctx 必须带根预算；持久运行必须是 `budget.NewDurable` 创建的持久预算。
 - 持久模型请求的意图包含预算配置。恢复时必须复用原来的预算存储与完全相同的配置：复用存储但配置变化时 `budget.NewDurable` 报 `budget configuration or record changed`；换用新存储且配置也变时已完成的请求报意图不一致；换用新存储、配置相同时回放报 `usage has no reservation`；如果续跑时没有需要回放的请求，则完全拦不住，用量从零计数。预算存储必须与图存储一起持久化，恢复时总是复用。
-- 成员 Agent 不得使用 Supervisor 或任何祖先调用的 Dispatcher，否则触发 `agentErrors.ErrDispatcherReentry`；成员之间互不嵌套时可以共用一个。
+- 成员 Agent 不得使用 Supervisor 或任何祖先调用的 Dispatcher，否则触发 `tools.ErrDispatcherReentry`；成员之间互不嵌套时可以共用一个。
 
 ## 人工等待
 
@@ -107,23 +107,25 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 `AgentStep` 的 `in`、`out` 不接收 ctx，不能暂停。需要在 Agent 输出后向人要输入时写自定义 `Step.Run`：
 
 ```go
+orderIDToken := durable.WaitToken[string]("order-id")
 step := multiagent.Step[Case]{Name: "extract", Run: core.NewRunnableFunc(func(ctx context.Context, c Case) (Case, error) {
-    fields, err := extractOnce(ctx, c) // Agent 使用 WithDurableScope("extract")，恢复时从日志回放
+    fields, err := extractOnce(ctx, c) // Agent 配置 AgentConfig.DurableScope = "extract"，恢复时从日志回放
     if err != nil || fields.OrderID != "" {
         c.OrderID = fields.OrderID
         return c, err
     }
-    raw, err := durable.AwaitInput(ctx, "order-id", json.RawMessage(`{"question":"请提供订单号"}`), validateOrderID)
+    orderID, err := durable.Await(ctx, orderIDToken, json.RawMessage(`{"question":"请提供订单号"}`), validateOrderID)
     if err != nil {
         return c, err // 等待会让图暂停，Snapshot.Interrupts 给出中断键
     }
-    return c, json.Unmarshal(raw, &c.OrderID)
+    c.OrderID = orderID
+    return c, nil
 })}
 ```
 
-- 订单号的格式校验必须放进 validate。validate 拒绝时中断保持等待，`Resume` 返回 `*workflow.ResumeRejectedError`，宿主用同一中断键提交修正值；validate 接受的输入就此固定，之后提交不同的值报 `agentErrors.ErrInterruptAnswered`。
+- 订单号的格式校验必须放进 validate。validate 拒绝时中断保持等待，`Resume` 返回 `*workflow.ResumeRejectedError`，宿主用同一中断键提交修正值；validate 接受的输入就此固定，之后提交不同的值报 `workflow.ErrInterruptAnswered`。
 - validate 必须是输入的纯函数，它的错误文本会持久化并对外暴露，不得包含敏感信息。
-- 依赖外部数据的核对（如订单是否存在）不能与 `AwaitInput` 放在同一节点，否则重入时外部数据变化会走另一条分支。核对做成下一个节点，结果写进状态，不通过时路由回追问节点；每次访问追问节点都是新的节点执行，中断互不冲突：
+- 依赖外部数据的核对（如订单是否存在）不能与 `durable.Await` 放在同一节点，否则重入时外部数据变化会走另一条分支。核对做成下一个节点，结果写进状态，不通过时路由回追问节点；每次访问追问节点都是新的节点执行，中断互不冲突：
 
 ```go
 g := workflow.NewGraph[Case](workflow.Config{MaxSteps: 1 + 2*maxAsks})
@@ -145,7 +147,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 1. 调用退款 Agent 得到结构化提议，Agent 的工具只读。申请 ID 应取自工单：示例用 `"refund-"+订单号` 只为演示，同一订单的第二笔合法退款会因申请 ID 相同而被 `Register` 拒绝。
 2. `durable.Do(ctx, "refund/register", intent, policy, run)` 登记申请并计算争议判定。意图只含申请 ID 与提议，不含规则阈值或时间；登记与判定在同一事务内写入（经 `refund.Service.OnRegister` 钩子：仅在新插入申请时、同一事务内调用，出错整体回滚）；`Reconcile` 只有在申请与判定都存在时才补记完成，避免以零值“无争议”补记而绕过审核。判定由业务规则决定，Agent 只能把“无争议”升级为“有争议”。判定随操作记录固定，等待期间规则阈值或订单事实变化也不会翻转。登记按申请 ID 幂等（`refund.Service.Register` 遇到同一意图返回已有申请、不再调用钩子），策略设 `MaxAttempts: 3, RetryInterrupted: true`：记录停在 pending 且未核对到、或因取消或超时而失败时允许重跑；重跑读不到判定时报错，不以零值放行。
-3. 有争议时 `durable.AwaitInput(ctx, "refund-review", info, validate)`。info 含订单号、金额、判定理由与解析审核人所需的提交人；输入为 `{"approved": bool, "note": string, "approver": string, "reason": string}`，`approver` 由宿主认证后填入，批准时必须非空；`reason` 可选，超时输入为 `{"approved": false, "reason": "timeout"}`，validate 严格解码、拒绝未知字段。拒绝时不执行退款，把“人工拒绝”写回状态。
+3. 有争议时 `durable.Await(ctx, durable.WaitToken[ReviewDecision]("refund-review"), info, validate)`。info 含订单号、金额、判定理由与解析审核人所需的提交人；输入为 `{"approved": bool, "note": string, "approver": string, "reason": string}`，`approver` 由宿主认证后填入，批准时必须非空；`reason` 可选，超时输入为 `{"approved": false, "reason": "timeout"}`，validate 严格解码、拒绝未知字段。拒绝时不执行退款，把“人工拒绝”写回状态。
 4. `durable.Do(ctx, "refund/execute", ...)` 的策略设 `MaxAttempts: 3, RetryFailed: true`，并提供按回执核对的 `Reconcile`。`Reconcile` 在记录被中断（停在 pending 或因取消、超时而失败）时先行核对，查到回执即补记完成、不再执行 run；退款已提交而调用返回其他错误时记录为 failed，默认策略下 failed 是终态，续跑只会得到操作错误，`RetryFailed` 才让续跑在尝试次数内重跑 run。run 先按申请 ID 查回执，已有回执直接返回；否则批准并退款。`refund.Service.Approve` 校验有效期与订单事实，重跑时若先比对订单或 `Approve`，退款后订单变化或审批过期会把已完成的退款误报为失败。`refund.Service.Refund` 自身也先返回已提交回执，再在同一事务内检查累计额度，是第二道防线。审核期间订单事实变化时，把“订单已变化，需重新申请”作为业务结果写回状态，而不是节点错误。执行操作也提供按回执核对的 `Reconcile`。
 
 不要把退款放进可中断工具：可中断工具只允许一次尝试且没有对账钩子，“退款已生效、记录未落盘”时崩溃会留下 pending，恢复被拒；续跑还会整体重跑工具，审核人已拒绝的申请可能被重新判为无争议直接退款。业务实现复用 `workflow/refund.Service`，审核人解析与转人工交接由[客服编排案例](https://github.com/kart-io/goagent-examples/blob/main/docs/superpowers/specs/2026-11-05-customer-service-design.md)定义。
@@ -183,7 +185,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 const reviewRounds = 3 // MaxSteps = 1 + 2*reviewRounds + 1
 
 reviewExit := func(ctx context.Context, c CaseState) (string, error) {
-    passed, err := parseVerdict(c) // 无法解析时返回包装 agentErrors.ErrInvalidRoute 的错误
+    passed, err := parseVerdict(c) // 无法解析时返回包装 multiagent.ErrInvalidRoute 的错误
     if err != nil {
         return "", err
     }
@@ -197,7 +199,7 @@ reviewExit := func(ctx context.Context, c CaseState) (string, error) {
         }
     }
     if rounds >= reviewRounds {
-        return "", fmt.Errorf("%w: review loop limit %d", agentErrors.ErrWorkflowMaxSteps, reviewRounds)
+        return "", fmt.Errorf("%w: review loop limit %d", workflow.ErrWorkflowMaxSteps, reviewRounds)
     }
     return "write", nil
 }
@@ -210,7 +212,7 @@ if err != nil {
 err = g.AddBranch("review", route, targets...)
 ```
 
-`ErrInvalidRoute` 转兜底，`agentErrors.ErrWorkflowMaxSteps` 原样返回；持久运行停在评审节点的路由位置（`Routing` 为真），同一运行 ID 再 `Run` 仍报错。因为合规节点留有一步，第 N 轮判断无效时兜底能执行，这与 Loop 构造器“末轮无效返回 `agentErrors.ErrWorkflowMaxSteps`”不同。路由闭包里的 N 不进计划摘要，只有由 N 算出的 `MaxSteps` 进入，所以用同一个常量计算两者。
+`multiagent.ErrInvalidRoute` 转兜底，`workflow.ErrWorkflowMaxSteps` 原样返回；持久运行停在评审节点的路由位置（`Routing` 为真），同一运行 ID 再 `Run` 仍报错。因为合规节点留有一步，第 N 轮判断无效时兜底能执行，这与 Loop 构造器“末轮无效返回 `workflow.ErrWorkflowMaxSteps`”不同。路由闭包里的 N 不进计划摘要，只有由 N 算出的 `MaxSteps` 进入，所以用同一个常量计算两者。
 
 ## 版本与迁移
 
@@ -237,4 +239,4 @@ return graph.Run(ctx, runID, initial, approvalKey)
 
 ## 运营监控
 
-从节点事件统计：Fallback 节点（如 `human`）的执行率、`agentErrors.ErrWorkflowMaxSteps` 与 `agentErrors.ErrInvalidRoute` 的发生率。用量超过阈值的提示用 `budget.WithUsageHook`，事件含累计统计；`MaxModelRequests` 必须 ≥ 1，设为宽松的防失控上限，触达时与轮数超限一样转人工。
+从节点事件统计：Fallback 节点（如 `human`）的执行率、`workflow.ErrWorkflowMaxSteps` 与 `multiagent.ErrInvalidRoute` 的发生率。用量超过阈值的提示用 `budget.WithUsageHook`，事件含累计统计；`MaxModelRequests` 必须 ≥ 1，设为宽松的防失控上限，触达时与轮数超限一样转人工。

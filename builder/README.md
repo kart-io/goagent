@@ -2,35 +2,39 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-`builder` builds a `ConfigurableAgent` through a fluent API and implements the native tool loop, loop extension points, and run handles. For a quick reference of methods and defaults see the [Builder API Reference](../docs/guides/BUILDER_API_REFERENCE.md); to get started see the [Quick Start](../docs/guides/QUICKSTART.md); for a comparison of what each execution entry point supports see the [Execution Contract](../docs/guides/EXECUTION_CONTRACT.md).
+`builder` constructs a `ConfigurableAgent` from a declarative `Spec` and implements the native tool loop, loop extension points, and run handles. For a quick reference of fields and defaults see the [Builder API Reference](../docs/guides/BUILDER_API_REFERENCE.md); to get started see the [Quick Start](../docs/guides/QUICKSTART.md); for a comparison of what each execution entry point supports see the [Execution Contract](../docs/guides/EXECUTION_CONTRACT.md).
 
 ## Core Types
 
-- `AgentBuilder`: created by `NewSimpleBuilder(client)`. Agent state is `*state.UnifiedState` (`WithState`); see [core/state](../core/state/README.md).
-- `ConfigurableAgent`: the result of `Build` / `BuildContext`. `Build` validates the configuration, assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `WithSessionLog` and `WithDurableScope`; long-term memory uses `WithLongTermMemory`.
-- `AgentConfig`: configuration; `DefaultAgentConfig()` sets no limits: MaxIterations 0 and Timeout 0 mean unlimited, and MaxTokens and Temperature are not sent unless set explicitly, so the LLM client configuration decides. Limits are caller policy; pass `WithMaxIterations(10).WithTimeout(5*time.Minute)` to keep the values used before v0.60. The quick constructors (`NewRAGAgent`, `NewChatAgent`, ...) still apply those values.
+- `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Callbacks`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, `Config`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
+- `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `Config.SessionLog` and `Config.DurableScope`; long-term memory uses `Config.LongTermMemory`.
+- `AgentConfig`: configuration; `DefaultAgentConfig()` sets no limits: `MaxIterations` 0 and `Timeout` 0 mean unlimited, and `MaxTokens` and `Temperature` are not sent unless set explicitly (`TemperatureSet: true`), so the LLM client configuration decides. Limits are caller policy; set `AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60. The quick constructors (`RAGAgent`, `ChatAgent`, ...) still apply those values.
 
 ## Usage
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("You are a professional data analyst").
-    WithTools(calculatorTool, searchTool).
-    WithMaxIterations(5).
-    WithTimeout(2 * time.Minute).
-    WithTemperature(0.5).
-    WithOutputFormat(builder.OutputFormatJSON).
-    WithSessionLog(session.NewMemoryStore()).
-    WithSessionID("session-001").
-    WithMiddleware(middleware.NewTimingMiddleware()).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "You are a professional data analyst",
+    Tools:        []interfaces.Tool{calculatorTool, searchTool},
+    Middleware:   []middleware.Middleware{middleware.NewTimingMiddleware()},
+    Config: builder.AgentConfig{
+        MaxIterations:  5,
+        Timeout:        2 * time.Minute,
+        Temperature:    0.5,
+        TemperatureSet: true,
+        OutputFormat:   builder.OutputFormatJSON,
+        SessionLog:     session.NewMemoryStore(),
+        SessionID:      "session-001",
+    },
+})
 if err != nil {
     return err
 }
 output, err := agent.AsRunnable().Invoke(ctx, "Analyze this data...")
 ```
 
-Output formats: `OutputFormatPlainText`, `OutputFormatMarkdown`, and `OutputFormatJSON` append the corresponding instruction after the system prompt; `WithCustomOutputFormat("Output the result in YAML format")` uses a custom instruction.
+Output formats: `OutputFormatPlainText`, `OutputFormatMarkdown`, and `OutputFormatJSON` append the corresponding instruction after the system prompt; setting `Config.OutputFormat: builder.OutputFormatCustom` with `Config.CustomOutputPrompt: "Output the result in YAML format"` uses a custom instruction.
 
 For the exact configuration of the scenario presets `ConfigureForRAG`, `ConfigureForChatbot`, `ConfigureForAnalysis` and the quick functions `QuickAgent`, `ChatAgent`, `RAGAgent`, `AnalysisAgent`, `WorkflowAgent`, `MonitoringAgent`, `ResearchAgent`, see the [API Reference](../docs/guides/BUILDER_API_REFERENCE.md#scenario-presets-and-quick-functions).
 
@@ -44,7 +48,7 @@ For the exact configuration of the scenario presets `ConfigureForRAG`, `Configur
 
 All entry points execute serially per session, and time spent waiting in the queue counts toward Timeout; for concurrency across sessions, create separate Agents.
 
-`Build` / `BuildContext` save a configuration snapshot for the generated Agent; later changes to the Builder's options, tool list, callback list, and top-level metadata do not retroactively modify existing Agents. The client, state, store, memory, callback objects, and business objects inside metadata are still shared by reference; across sessions, create separate Builders and provide separate state as needed.
+`Build(ctx, spec)` saves a configuration snapshot for the generated Agent; later changes to the `Spec`'s fields, tool list, callback list, and top-level metadata do not retroactively modify existing Agents. The client, state, store, memory, callback objects, and business objects inside metadata are still shared by reference; across sessions, build separate Agents and provide separate state as needed.
 
 ## In-Run Interaction and Loop Extension Points
 
@@ -64,28 +68,28 @@ A successful enqueue does not mean the input has been processed. Inputs can be l
 
 After `Interrupt`, the Handle waits for the current ExecuteStream to exit (including the tools and cleanup it runs synchronously) before completing Wait. Host tools and hooks must cooperate and return; to bound the waiting time, give Wait its own context. The cancellation cause and any execution errors already received are kept in the error chain; cancellation is not interpreted as the business effects having been undone.
 
-| Option | When | Capability |
+| Field | When | Capability |
 |---|---|---|
-| `WithPreStep` | After claiming inbox inputs, before sending the request | Rewrite messages (e.g. compression), or `Halt` to finish without calling the model; the hooks' `Name@Version` form the durable intent, so changing them refuses to resume old durable runs |
-| `WithToolFilter` | Before every model request | Narrow the tools offered to the model for this step; authorization stays with the Dispatcher, and durable runs replay the journaled selection |
-| `WithOffload` | Same as PreStep | Replace oversized tool results with references; see [Context Policy](../docs/guides/CONTEXT_POLICY.md) |
-| `WithRequestHook` | Before sending the model request | Replace the client (routing, switching models), adjust parameters |
-| `WithRequestError` | Model request failed | Decide to retry, compress (replace messages), or fall back (replace the client) based on the classification from `llm.ClassifyError`; `RetryTransient` is the component that retries transient failures unchanged; `WithMaxRequestRecoveries` sets the per-step limit (default 3) |
-| `WithTurnStopping` | Model gave a final answer and no Steer is pending | Return a user message to continue (goal-driven, Stop hook) |
-| `WithPromptSections` | Computed once at the start of each turn | Appended to the system prompt; bytes stay unchanged within a turn to keep the prompt-cache prefix |
-| `WithPromptContexts` | Recomputed every step | Attached as a user message at the end of this request; does not enter later history |
+| `Config.PreStep` | After claiming inbox inputs, before sending the request | Rewrite messages (e.g. compression), or `Halt` to finish without calling the model; the hooks' `Name@Version` form the durable intent, so changing them refuses to resume old durable runs |
+| `Config.ToolFilters` | Before every model request | Narrow the tools offered to the model for this step; authorization stays with the Dispatcher, and durable runs replay the journaled selection |
+| `Config.Offloads` | Same as PreStep | Replace oversized tool results with references; see [Context Policy](../docs/guides/CONTEXT_POLICY.md) |
+| `Config.RequestHooks` | Before sending the model request | Replace the client (routing, switching models), adjust parameters |
+| `Config.RequestErrorHooks` | Model request failed | Decide to retry, compress (replace messages), or fall back (replace the client) based on the classification from `llm.ClassifyError`; `RetryTransient` is the component that retries transient failures unchanged; `Config.MaxRequestRecoveries` sets the per-step limit (default 3) |
+| `Config.TurnStopping` | Model gave a final answer and no Steer is pending | Return a user message to continue (goal-driven, Stop hook) |
+| `Config.PromptSections` | Computed once at the start of each turn | Appended to the system prompt; bytes stay unchanged within a turn to keep the prompt-cache prefix |
+| `Config.PromptContexts` | Recomputed every step | Attached as a user message at the end of this request; does not enter later history |
 
-In durable runs, PreStep, TurnStopping, prompt sections and contexts, per-step claimed Steer/Inject, and wake decisions are recorded in the journal and replayed on recovery instead of being recomputed; a durable run started with `Start` must also be resumed with `Start`. In durable runs, `Steer`, `Inject`, `Redirect`, and `Followup` return success only after writing to the durable inbox, and return an error if the write fails; `SteerOnce` additionally deduplicates by key, so redelivery after the sender crashes does not produce a second message; calling `Start` again with the same execution key restores unclaimed inputs and continues Followup turns by the recorded batches, so the host does not need to rebuild them and should not resubmit. Request hooks must be deterministic; RequestError's unchanged retries happen within the same turn record, and in durable runs a decision to replace messages or the client ends with an error; Redirect only takes effect in non-durable runs (in durable runs it degrades to Steer). A model request interrupted by process stop or crash is not resent by default (it may already have been billed), and recovery reports `errors.ErrOperationAttention`; `WithInterruptedModelResends(n)` allows up to n resends (n=2 means at most 3 sends per turn), each consuming its own share of the budget, and n must stay the same for the whole lifetime of the run. When a subflow waits for the host to continue, execution pauses with `errors.ErrAgentWaiting` (`*WaitingError`); see [Composable Orchestration](../docs/guides/COMPOSABLE_ORCHESTRATION.md).
+In durable runs, PreStep, TurnStopping, prompt sections and contexts, per-step claimed Steer/Inject, and wake decisions are recorded in the journal and replayed on recovery instead of being recomputed; a durable run started with `Start` must also be resumed with `Start`. In durable runs, `Steer`, `Inject`, `Redirect`, and `Followup` return success only after writing to the durable inbox, and return an error if the write fails; `SteerOnce` additionally deduplicates by key, so redelivery after the sender crashes does not produce a second message; calling `Start` again with the same execution key restores unclaimed inputs and continues Followup turns by the recorded batches, so the host does not need to rebuild them and should not resubmit. Request hooks must be deterministic; RequestError's unchanged retries happen within the same turn record, and in durable runs a decision to replace messages or the client ends with an error; Redirect only takes effect in non-durable runs (in durable runs it degrades to Steer). A model request interrupted by process stop or crash is not resent by default (it may already have been billed), and recovery reports `durable.ErrOperationAttention`; `Config.InterruptedModelResends` allows up to n resends (n=2 means at most 3 sends per turn), each consuming its own share of the budget, and n must stay the same for the whole lifetime of the run. When a subflow waits for the host to continue, execution pauses with `builder.ErrAgentWaiting` (`*WaitingError`); see [Composable Orchestration](../docs/guides/COMPOSABLE_ORCHESTRATION.md).
 
 ## Plan Steps
 
-`NewPlanStepExecutor(agent, input)` turns an agent into a `workflow.StepExecutor` for `workflow.NewPlanExecutor`: each step runs one agent turn with `input(step)` and returns the JSON-encoded `AgentOutput.Result`. The model sees only the tools in `step.AllowedTools` (none when it is empty, in the agent's own order); a step naming a tool the agent does not have fails with `CodeInvalidInput` before the model is called. The narrowing applies to this agent only: a sub-agent called from one of its tools keeps its own tools. The allow-list narrows first: Layer 1 authorization (`tools.AuthorizeExposure`) then reviews only the allowed tools, and `WithToolFilter` hooks choose among what remains, so a filter keeping a tool outside the allow-list fails the step with `CodeInvalidOutput`. In durable runs the allow-list is part of the journaled tool selection, so changing it refuses to replay. The step shares the budget `Controller` bound to ctx. See [Plan Execution](../workflow/README.md#plan-execution-and-partial-replanning).
+`NewPlanStepExecutor(agent, input)` turns an agent into a `workflow.StepExecutor` for `workflow.NewPlanExecutor`: each step runs one agent turn with `input(step)` and returns the JSON-encoded `AgentOutput.Result`. The model sees only the tools in `step.AllowedTools` (none when it is empty, in the agent's own order); a step naming a tool the agent does not have fails with `errors.KindInvalidInput` before the model is called. The narrowing applies to this agent only: a sub-agent called from one of its tools keeps its own tools. The allow-list narrows first: Layer 1 authorization (`tools.AuthorizeExposure`) then reviews only the allowed tools, and `Config.ToolFilters` hooks choose among what remains, so a filter keeping a tool outside the allow-list fails the step with `errors.KindInternal`. In durable runs the allow-list is part of the journaled tool selection, so changing it refuses to replay. The step shares the budget `Controller` bound to ctx. See [Plan Execution](../workflow/README.md#plan-execution-and-partial-replanning).
 
 ## Session Log
 
-`WithSessionLog(store)` records the session in the event log of [`core/session`](../core/session/README.md): model history is derived from the log (memory is no longer read), the conversation is recorded before each model request wherever it differs from the log, and rewrites of history by PreStep and others are recorded as `history/rewrite`, so every request can be rebuilt from the log. Durable runs can use `session.DurableStore(store, id)` as the durable journal, so operation snapshots and the conversation live in the same log; `session.BuildTrajectory` exports the log as a training trajectory. Both plain streaming chat and the native tool loop are supported; plain chat needs no placeholder tools.
+Setting `Config.SessionLog` records the session in the event log of [`core/session`](../core/session/README.md): model history is derived from the log (memory is no longer read), the conversation is recorded before each model request wherever it differs from the log, and rewrites of history by PreStep and others are recorded as `history/rewrite`, so every request can be rebuilt from the log. Durable runs can use `session.DurableStore(store, id)` as the durable journal, so operation snapshots and the conversation live in the same log; `session.BuildTrajectory` exports the log as a training trajectory. Both plain streaming chat and the native tool loop are supported; plain chat needs no placeholder tools.
 
-Adding `WithSessionState()` restores state across processes along with the session log: at the end of each turn the state is encoded into `turn/end`, and at the start of the next turn, if the state in the log is not the record corresponding to the current state (new process, switched session, or rewound), it replaces the current state; sessions with no record start from the state given at build time. The state is restored in place, so the `*state.UnifiedState` returned by `GetState` and the mechanical state tools see in the context stay the same object; restored cell values are generic JSON types (numbers become float64).
+Setting `Config.SessionState: true` restores state across processes along with the session log: at the end of each turn the state is encoded into `turn/end`, and at the start of the next turn, if the state in the log is not the record corresponding to the current state (new process, switched session, or rewound), it replaces the current state; sessions with no record start from the state given at build time. The state is restored in place, so the `*state.UnifiedState` returned by `GetState` and the mechanical state tools see in the context stay the same object; restored cell values are generic JSON types (numbers become float64).
 
 Each Agent writes only to the log it was explicitly configured with; sub-Agents and Handles called from tools do not inherit write access to the parent turn's log. When a sub-Agent needs its own log while sharing the same Store, the host should bind a separate session identity for the child call with `tools.WithSessionID(ctx, childID)`.
 
@@ -93,26 +97,26 @@ Each Agent writes only to the log it was explicitly configured with; sub-Agents 
 
 ```text
 builder/
-├── builder.go              # AgentBuilder, Build/BuildContext
-├── agent_options.go        # prompts, state, context, callbacks, metadata
-├── config_options.go       # AgentConfig and run configuration
-├── runtime_options.go      # WithMiddleware
-├── tool_options.go         # WithTools
+├── spec.go                 # Spec and Build
+├── builder.go              # internal specBuilder validation and construction
+├── config_options.go       # AgentConfig, DefaultAgentConfig, OutputFormat
 ├── configurable_agent.go   # middleware chain execution and lifecycle
 ├── runnable.go             # AsRunnable
 ├── events.go               # ExecuteStream and events
 ├── tool_events.go          # native tool loop
+├── hooks.go                # HookRule, ToolFilterHook, hook graph validation
 ├── loop_hooks.go           # PreStep, Request, RequestError, TurnStopping, prompt sections and contexts
 ├── handle.go               # Start and Handle
-├── offload.go              # WithOffload
-├── compaction.go           # WithCompaction
-├── long_term_memory.go     # WithLongTermMemory
-├── retrieval.go            # WithRetriever
-├── session_log.go          # WithSessionLog, WithSessionState
+├── offload.go              # result offloading wiring
+├── long_term_memory.go     # long-term memory integration
+├── retrieval.go            # Retriever and RetrievalConfig
+├── session_log.go          # SessionLog and SessionState
 ├── durable_turn.go         # durable model turns
 ├── model_call.go           # model call counting and usage recording
-├── model_budget.go         # WithTokenEstimator
+├── model_budget.go         # TokenEstimator and model budget reservation
+├── image_resolver.go       # Spec.Images (ImageConfig)
 ├── waiting.go              # WaitingError
+├── errors.go               # domain sentinels (ErrAgentHandleDone, ErrModelRedirected, ErrAgentWaiting, ErrImageUnavailable)
 ├── presets.go              # ConfigureFor* scenario presets
 ├── quick_builders.go       # quick creation functions
 └── contextpolicy/          # Offload, Compaction, recall_history, and the result store
@@ -120,8 +124,8 @@ builder/
 
 ## Multi-Agent Usage Hook
 
-`WithUsageHook(func(ctx context.Context, e budget.UsageEvent))` directly receives per-attempt tokens and the available cumulative statistics; parent hooks are inherited by sub-Agents. There is no need to filter Observer events yourself; query errors and callback panics do not change the business result. Per-call usage is still provided when no budget is bound; see the guide below.
+`Config.UsageHook` (`func(ctx context.Context, e budget.UsageEvent)`) directly receives per-attempt tokens and the available cumulative statistics; parent hooks are inherited by sub-Agents. There is no need to filter Observer events yourself; query errors and callback panics do not change the business result. Per-call usage is still provided when no budget is bound; see the guide below.
 
-`WithAgentID` identifies the role; sub-Agents share the budget and Observer through the parent context. model_attempt_start/model_usage provide the attempt key, parent/child identity, and field evidence; reliable totals come from the Attribution query on the unified budget. Self, Inclusive, and Root must not be added together; see the [guide](../docs/guides/MULTI_AGENT_USAGE.md) and the [offline example](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
+`Config.AgentID` identifies the role; sub-Agents share the budget and Observer through the parent context. model_attempt_start/model_usage provide the attempt key, parent/child identity, and field evidence; reliable totals come from the Attribution query on the unified budget. Self, Inclusive, and Root must not be added together; see the [guide](../docs/guides/MULTI_AGENT_USAGE.md) and the [offline example](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
 
-Token usage hooks can also read the provider-reported `ReasoningTokens`, `ToolUsePromptTokens`, and `ResponseModel`; check the corresponding `KnownFields` first. Use `WithReasoning(usage.ReasoningConfig{Effort: "low"})` to set explicit reasoning control for this Agent; Gemini thinking budgets use `BudgetSet: true` and `BudgetTokens`. Unsupported clients return an explicit error. See the [usage guide](../docs/guides/MULTI_AGENT_USAGE.md).
+Token usage hooks can also read the provider-reported `ReasoningTokens`, `ToolUsePromptTokens`, and `ResponseModel`; check the corresponding `KnownFields` first. Set `Config.Reasoning: &usage.ReasoningConfig{Effort: "low"}` for explicit reasoning control on this Agent; Gemini thinking budgets use `BudgetSet: true` and `BudgetTokens`. Unsupported clients return an explicit error. See the [usage guide](../docs/guides/MULTI_AGENT_USAGE.md).

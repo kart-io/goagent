@@ -8,7 +8,7 @@
 
 | 需求 | 入口 |
 | --- | --- |
-| 模型回答、检索、原生工具循环 | `builder.NewSimpleBuilder(client)` → `BuildContext(ctx)` → `AsRunnable().Invoke/Stream` |
+| 模型回答、检索、原生工具循环 | `builder.Build(ctx, builder.Spec{Client: client, ...})` → `AsRunnable().Invoke/Stream` |
 | 固定步骤、分支、循环与并行 | `workflow.Graph[T]` → Compile |
 | 节点/分支级恢复、审批 | CompileDurable 与持久模型/工具记录 |
 | 子 Agent 或子图作为能力 | NewRunnableTool / NewRunnableToolFactory，经 Dispatcher 调用 |
@@ -32,7 +32,7 @@ go run ./examples/workflow
 
 ## 会话与恢复
 
-WithSessionID 设置会话 ID；WithSessionLog 使用会话日志推导模型历史；WithLongTermMemory 接入跨会话的长期记忆（需要 WithSessionLog）。它们不能替代宿主的待澄清任务管理。
+`Config.SessionID` 设置会话 ID；`Config.SessionLog` 使用会话日志推导模型历史；`Config.LongTermMemory` 接入跨会话的长期记忆（需要 `Config.SessionLog`）。它们不能替代宿主的待澄清任务管理。
 
 会话历史、Agent 会话状态检查点和工作流 durable.Store 职责不同。RunID/CallID/Agent作用域来自宿主并跨恢复稳定；新任务不能误用已完成运行身份。统一装配见 [宿主接入](HOST_INTEGRATION_CN.md)。
 
@@ -49,7 +49,7 @@ if err != nil {
 }
 
 // 2. 构建 Agent
-agent, err := builder.NewSimpleBuilder(client).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: client})
 if err != nil {
     return err
 }
@@ -66,10 +66,10 @@ fmt.Println(output.Result)
 
 ## 上下文、重试与观察
 
-- 长工具结果通过 WithOffload 和已注册的读取工具处理；旧 ContextPolicy/WithContextPolicies 已删除，迁移见 [上下文指南](CONTEXT_POLICY_CN.md)。
-- 自定义请求前改写用 WithPreStep，持久运行把配置写进 HookSpec.Version；角色和业务分派不放进通用上下文钩子。
-- 模型暂时错误使用 WithRequestError 与 RetryTransient；WithModelRetry 已删除。每次尝试分别占预算，子 Agent 不自动继承父层重试钩子。
-- WithMiddleware 接收 core/middleware 的处理链协议；工具准入与 Around/Post 由 tools.Pipeline 处理，详见 [中间件 API](../api/MIDDLEWARE_API.md)。
+- 长工具结果通过 `Config.Offloads` 和已注册的读取工具处理；旧 ContextPolicy/WithContextPolicies 已删除，迁移见 [上下文指南](CONTEXT_POLICY_CN.md)。
+- 自定义请求前改写用 `Config.PreStep`，持久运行把配置写进 HookSpec.Version；角色和业务分派不放进通用上下文钩子。
+- 模型暂时错误使用 `Config.RequestErrorHooks` 与 `builder.RetryTransient`；WithModelRetry 已删除。每次尝试分别占预算，子 Agent 不自动继承父层重试钩子。
+- `Spec.Middleware` 接收 core/middleware 的处理链协议；工具准入与 Around/Post 由 tools.Pipeline 处理，详见 [中间件 API](../api/MIDDLEWARE_API.md)。
 - Observer 只读，不是业务状态或检查点；宿主负责关闭借用资源。
 
 ---
@@ -125,10 +125,11 @@ apiTool := http.NewAPITool("https://api.example.com", 30*time.Second, nil)
 ### 让 Agent 调用工具
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("你可以查询天气和做计算").
-    WithTools(weatherTool, calculator).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "你可以查询天气和做计算",
+    Tools:        []interfaces.Tool{weatherTool, calculator},
+})
 if err != nil {
     return err
 }
@@ -149,12 +150,15 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{Ma
 recall, err := contextpolicy.NewRecallTool(sessions)
 // 检查 err
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionLog(sessions).
-    WithSessionID("session-001").
-    WithCompaction(compaction).
-    WithTools(recall).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Compaction: compaction,
+    Tools:      []interfaces.Tool{recall},
+    Config: builder.AgentConfig{
+        SessionLog: sessions,
+        SessionID:  "session-001",
+    },
+})
 ```
 
 多轮历史由 [core/session](../../core/session/README_CN.md) 的会话日志推导；请求上下文经 `tools.WithSessionID(ctx, id)` 给出会话 ID 时以请求为准。对话超过阈值时较早的消息被压缩成摘要，原文仍在日志中，模型可用 `recall_history` 取回，见[上下文治理](CONTEXT_POLICY_CN.md#历史压缩)。
@@ -169,15 +173,18 @@ mem, err := memory.New(memory.Config{
     Index:    memory.NewMemoryIndex(), // 可选；与 Embedder 同时提供时启用向量召回
     Embedder: embedClient,             // llm.EmbeddingClient
     Model:    extractClient,           // Worker 抽取、整理与反思用的模型
-    Sessions: sessions,                // 与 WithSessionLog 相同
+    Sessions: sessions,                // 与 Config.SessionLog 相同
 })
 go mem.Run(ctx, nil) // 异步处理每轮结束登记的抽取任务；不运行 Worker 时须运行 mem.RunMaintenance
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionLog(sessions).
-    WithLongTermMemory(mem).
-    WithTools(mem.Tools()...). // 可选：memory_search、memory_save、memory_replace、memory_forget
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  mem.Tools(), // 可选：memory_search、memory_save、memory_replace、memory_forget
+    Config: builder.AgentConfig{
+        SessionLog:     sessions,
+        LongTermMemory: mem,
+    },
+})
 
 ctx = memory.WithNamespace(ctx, tenantID, userID) // 必须来自可信身份
 out, err := agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")
@@ -194,10 +201,13 @@ store, err := session.NewFileStore(dir) // 或 session.NewMemoryStore()
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionID("session-001").
-    WithSessionLog(store).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        SessionID:  "session-001",
+        SessionLog: store,
+    },
+})
 ```
 
 会话历史从日志推导，进程重启后以同一 SessionID 继续，详见 [core/session](../../core/session/README_CN.md)。
@@ -213,16 +223,17 @@ agent, err := builder.NewSimpleBuilder(client).
 ```go
 import "github.com/kart-io/goagent/core/middleware"
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithMiddleware(
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
         middleware.NewTimingMiddleware(),
         middleware.NewRateLimiterMiddleware(10, time.Second),
-    ).
-    Build()
+    },
+})
 ```
 
-缓存模型答案用 `WithModelCache`（`Scope` 返回宿主可信的隔离身份；缺省的 `EraseAuto` 在缓存支持标签时要求 `TagKey`）：
+缓存模型答案用 `Config.ModelCache`（`Scope` 返回宿主可信的隔离身份；缺省的 `EraseAuto` 在缓存支持标签时要求 `TagKey`）：
 
 ```go
 import (
@@ -236,14 +247,17 @@ import (
 // client 是 llm.Client，创建方式见 QUICKSTART.md 与 docs/api/LLM_API.md；
 // tenantUser 是宿主自己的函数，从已认证的请求上下文取出"租户/用户"身份，取不到时返回 false；
 // tagKey 是至少 32 字节的 []byte，生产环境从密钥管理读取，不写进代码。
-agent, err := builder.NewSimpleBuilder(client).
-    WithModelCache(builder.ModelCache{
-        Cache:  cache.NewSimpleCache(5 * time.Minute),
-        TTL:    5 * time.Minute,
-        Scope:  func(ctx context.Context) (string, bool) { return tenantUser(ctx) },
-        TagKey: tagKey,
-    }).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        ModelCache: &builder.ModelCache{
+            Cache:  cache.NewSimpleCache(5 * time.Minute),
+            TTL:    5 * time.Minute,
+            Scope:  func(ctx context.Context) (string, bool) { return tenantUser(ctx) },
+            TagKey: tagKey,
+        },
+    },
+})
 ```
 
 信任边界、命中场景与删除承诺见[缓存指南](CACHING_GUIDE_CN.md#模型调用缓存)。
@@ -302,23 +316,20 @@ for event := range events {
 
 ## 错误处理
 
-### 按错误码判断
+### 按错误类别判断
 
 ```go
 import agentErrors "github.com/kart-io/goagent/errors"
 
 output, err := agent.AsRunnable().Invoke(ctx, "你好")
 if err != nil {
-    switch {
-    case agentErrors.IsCode(err, agentErrors.CodeInvalidInput):
+    switch agentErrors.KindOf(err) {
+    case agentErrors.KindInvalidInput:
         log.Printf("输入错误: %v", err)
-    case agentErrors.IsCode(err, agentErrors.CodeLLMRequest),
-        agentErrors.IsCode(err, agentErrors.CodeLLMTimeout):
-        log.Printf("LLM 错误: %v", err)
-    case agentErrors.IsCode(err, agentErrors.CodeToolExecution):
-        log.Printf("工具错误: %v", err)
+    case agentErrors.KindTimeout, agentErrors.KindUnavailable, agentErrors.KindRateLimited:
+        log.Printf("暂时性错误 (retryable=%v): %v", agentErrors.IsRetryable(err), err)
     default:
-        log.Printf("其他错误: %v", err)
+        log.Printf("其他错误 (fault=%v): %v", agentErrors.IsFault(err), err)
     }
 }
 ```
@@ -326,23 +337,30 @@ if err != nil {
 ### 自定义错误处理
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithErrorHandler(func(err error) error {
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    ErrorHandler: func(err error) error {
         log.Printf("Agent 错误: %v", err)
         return fmt.Errorf("wrapped: %w", err)
-    }).
-    Build()
+    },
+})
 ```
 
 ### 模型调用重试
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithMaxRequestRecoveries(3).
-    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, func(retry int) time.Duration {
-        return time.Duration(retry) * 100 * time.Millisecond
-    })).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        MaxRequestRecoveries: 3,
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
+            Spec: tools.HookSpec{Name: "retry-transient"},
+            Hook: builder.RetryTransient(3, func(retry int) time.Duration {
+                return time.Duration(retry) * 100 * time.Millisecond
+            }),
+        }},
+    },
+})
 ```
 
 `RetryTransient` 只原样重试 429、5xx 与连接错误，已输出文本后不重试；持久运行中重试发生在同一条回合记录内。
@@ -376,6 +394,6 @@ import "github.com/kart-io/goagent/testing/mocks"
 mockClient := mocks.NewMockLLMClient()
 mockClient.SetResponses(llm.CompletionResponse{Content: "预设回答"})
 
-agent, err := builder.NewSimpleBuilder(mockClient).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: mockClient})
 // MockLLMClient 实现 llm.ToolStreamClient，可直接经 AsRunnable 调用。
 ```

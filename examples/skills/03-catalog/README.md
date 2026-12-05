@@ -10,6 +10,6 @@ env -u GOROOT go run ./examples/skills/03-catalog
 它使用合成的 FAQ 技能，不调用模型、不依赖 Harness。`-dir` 可指定自己的技能目录；
 演示读取的技能名固定为 `faq`。
 
-实际应用可以把 `skilltool.New(catalog)` 交给 `Builder.WithTools`，自行选择要展示的
+实际应用可以把 `skilltool.New(catalog)` 交给 `builder.Spec.Tools`，自行选择要展示的
 元数据并组装提示词。停止使用工具后关闭 Catalog。完整边界见
 [Skills 加载指南](../../../docs/guides/SKILLS_CN.md)。

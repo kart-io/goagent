@@ -8,7 +8,7 @@ GoAgent 不默认缓存任何模型答案或工具结果（`ConfigureForRAG` 也
 |---|---|---|
 | 通用键值 | `cache.Cache`；推荐 `cache.NewSimpleCache(ttl)`；无后台生命周期入口时用 `cache.WithoutBackgroundCleanup()` | `sync.Map` + TTL，后台清理；`NoOpCache` 为空实现。包说明见 [cache/README.md](../../cache/README.md) |
 | 单个工具的结果 | `tools/middleware.Caching`（经 `middleware.Wrap`） | 底层是任意 `cache.Cache`，见[工具中间件](TOOL_MIDDLEWARE_CN.md#内置中间件) |
-| 单次模型调用 → 回答 | `builder.WithModelCache(builder.ModelCache{...})` | 以完整请求为键，按宿主声明的隔离身份隔离；命中只省掉一次模型调用，会话日志照常写入。见[模型调用缓存](#模型调用缓存) |
+| 单次模型调用 → 回答 | `builder.AgentConfig{ModelCache: &builder.ModelCache{...}}` | 以完整请求为键，按宿主声明的隔离身份隔离；命中只省掉一次模型调用，会话日志照常写入。见[模型调用缓存](#模型调用缓存) |
 
 ## 通用键值缓存
 
@@ -18,7 +18,7 @@ defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // ttl <= 0 时使用构造时的 TTL
 value, err := c.Get(ctx, "key")
-if errors.Is(err, agentErrors.ErrCacheMiss) {
+if errors.Is(err, cache.ErrCacheMiss) {
     // 未命中或已过期
 }
 stats := c.GetStats() // Hits、Misses、Size、HitRate
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits、Misses、Size、HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | 仅需 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要容量和 LRU 语义时注入明确实现这些契约的 `cache.Cache` |
 | `cache.NewMultiTierCache(tiers...)` | 仅需单层 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要多层语义时显式组合并实现 `cache.Cache` |
 
-`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回中央 `errors.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
+`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
 
 ## 工具结果缓存
 
@@ -59,7 +59,12 @@ mc := builder.ModelCache{
     Erase:  builder.EraseAuto, // EraseOff / EraseAuto（默认）/ EraseRequired
     TagKey: tagKey,           // 标签摘要的 HMAC 密钥；使用标签时至少 32 字节
 }
-agent, err := builder.NewSimpleBuilder(client).WithModelCache(mc).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{
+        ModelCache: &mc,
+    },
+})
 ```
 
 `Scope` 返回可信的隔离身份（租户、用户），返回 `false` 或空串时本次不查也不写。会话 ID 不能当隔离依据：它由调用方任意设置，缺省时共享同一个 Agent 的所有用户取到同一个值。配置了长期记忆时 `Scope` 可以省略，默认取 `memory.WithNamespace` 绑定的命名空间；否则必填。

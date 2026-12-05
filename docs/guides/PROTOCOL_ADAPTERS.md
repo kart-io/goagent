@@ -55,12 +55,12 @@ client, err := remote.Connect(ctx, "https://agent.example", authenticatedHTTPCli
 if err != nil { return err }
 defer client.Destroy()
 tool, err := remote.Tool(client, "remote_agent", "调用远端 Agent")
-// Pass tool to builder.WithTools; you can also use the client's streaming, query, and cancel APIs directly.
+// Pass tool via builder.Spec{Tools: []interfaces.Tool{tool}}; you can also use the client's streaming, query, and cancel APIs directly.
 ```
 
 Here remote is `github.com/kart-io/goagent/a2a/remote`. The tool actions are send/get/cancel; send requires message_id and input and may carry context_id/task_id. A successful tool call only means the protocol request succeeded; the host/model must still check the business state of the returned Task. The default durable policy is MaxAttempts=1, which prevents unknown external effects from being repeated automatically.
 
-In a durable run, pass `remote.WithDurableInput("v1")`; when send hits input-required, it pauses with `durable.AwaitInput`, and `Info` is the task's JSON. The host resumes with any JSON, and that value is sent as the next message to the same task (message ID `<message_id>/input/<n>`); sends that already completed are replayed from the journal and not resent. In this mode the tool declares `ToolMetadata.Interruptible` and no longer provides the durable policy above; outside a durable run, behavior is unchanged. Authentication, HTTP timeouts, and allowed remote addresses are managed by the host.
+In a durable run, pass `remote.WithDurableInput("v1")`; when send hits input-required, it pauses with `durable.Await`, and `Info` is the task's JSON. The host resumes with any JSON, and that value is sent as the next message to the same task (message ID `<message_id>/input/<n>`); sends that already completed are replayed from the journal and not resent. In this mode the tool declares `ToolMetadata.Interruptible` and no longer provides the durable policy above; outside a durable run, behavior is unchanged. Authentication, HTTP timeouts, and allowed remote addresses are managed by the host.
 
 **Numeric boundary:** The GoAgent A2A HTTP entry point keeps the raw Data before SDK decoding, so durable input and idempotency comparison do not round `9007199254740993` to `9007199254740992`. The official client decodes returned `any` values such as Metadata/Data as float64; `a2a/remote.Tool` inherits this result-decoding boundary. Large integer identifiers or high-precision decimals that need an exact cross-platform representation should use JSON strings; do not rely on the SDK's `any` numbers for accounting or identity comparison. JSON number text emitted by the server keeps its precision.
 

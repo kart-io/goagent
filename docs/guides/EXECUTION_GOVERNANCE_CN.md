@@ -22,8 +22,11 @@ controller, err := budget.NewDurable(budget.Config{
 if err != nil { return err }
 runCtx, cancel := budget.Bind(ctx, controller)
 defer cancel()
-agent, err := builder.NewSimpleBuilder(client).
-    WithTokenEstimator(hostEstimate).WithTools(dispatcher.Tools()...).Build()
+agent, err := builder.Build(runCtx, builder.Spec{
+    Client:     client,
+    Dispatcher: dispatcher,
+    Config:     builder.AgentConfig{TokenEstimator: hostEstimate},
+})
 ```
 
 `hostEstimate` 的类型为 `builder.TokenEstimator`，参数是只读模型请求及工具列表；必须包含输入、工具定义和最大输出的保守估计。没有默认近似算法；开启Token限额却缺少估计函数、返回零/负数或估计失败时，网络调用前拒绝。每次重试独立预留；已完成操作回放不重新估计。
@@ -32,7 +35,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 根预算在子调用间共享；独立子任务配额和金额定价由宿主基于业务分配，本版不引入价格表或假定模型费率。工具计数以实际经过Dispatcher调用边界为准，嵌套工具边界各自计数，绕过Dispatcher的函数不自动计数。
 
-跨运行的额度（如租户额度）用 `budget.Pool`：以 `NewPool` 或 `NewDurablePool` 创建，在每次运行的 `New`/`NewDurable` 中传 `budget.WithParent(pool)`。运行与池都有余量才准入，超出池限额报 `errors.ErrPoolBudgetExceeded`。`Pool.Freeze(ctx, reason)` 是冻结开关：之后凡有消耗的预留都报 `errors.ErrBudgetFrozen`，已在跑的运行在下一次模型请求或工具调用时停止；`Unfreeze` 恢复准入。池限额是累计额度，从不退还；按日或按月计额时按时间窗口轮换 `PoolConfig.Key`。`errors.IsBudgetStop` 覆盖这三种预算停止；management 任务记录的 `ErrorKind` 为 `budget_exhausted` 或 `budget_frozen`。
+跨运行的额度（如租户额度）用 `budget.Pool`：以 `NewPool` 或 `NewDurablePool` 创建，在每次运行的 `New`/`NewDurable` 中传 `budget.WithParent(pool)`。运行与池都有余量才准入，超出池限额报 `budget.ErrPoolBudgetExceeded`。`Pool.Freeze(ctx, reason)` 是冻结开关：之后凡有消耗的预留都报 `budget.ErrBudgetFrozen`，已在跑的运行在下一次模型请求或工具调用时停止；`Unfreeze` 恢复准入。池限额是累计额度，从不退还；按日或按月计额时按时间窗口轮换 `PoolConfig.Key`。`budget.IsBudgetStop` 覆盖这三种预算停止；management 任务记录的 `ErrorKind` 为 `budget_exhausted` 或 `budget_frozen`。
 
 `Bind` 把根期限传播给整个图、回调和子任务。只用 `WithController` 时Builder和Dispatcher仍会为自身执行绑定期限，但任意宿主图节点与外部回调要获得同一期限，应使用Bind。第三方仍须响应context。
 
@@ -49,7 +52,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 放宽的绑定直接报错，不自动取交集，让配置错误暴露出来，而不是悄悄缩小权限。`AuthorityScope.Narrow` 计算出的更窄范围总能通过这项检查。
 
-`execution.Config.Principal` 与 `Config.Authority` 把本次运行的身份交给 Scope；`Scope.Bind` 调用 `BindAuthority`，超出宿主中间件已绑定的范围时返回 `CodeAccessDenied`。`NewGovernedBuilder` 要求 `Principal` 有效。它的模型请求和工具授权只接受来自该 Scope `Bind` 的 ctx，因此持有 Dispatcher 的代码无法在 `context.Background()` 上另建根绑定来更换身份；入口处不再单独复核身份，因为 Scope 标记是未导出类型，且 `Bind` 只在绑定成功后才写入它。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了新建的根绑定：宿主须在自己的请求入口完成绑定，不要把未绑定的 ctx 交给调用方。
+`execution.Config.Principal` 与 `Config.Authority` 把本次运行的身份交给 Scope；`Scope.Bind` 调用 `BindAuthority`，超出宿主中间件已绑定的范围时返回 `errors.KindPermissionDenied`。`execution.NewGovernedSpec` 要求 `Principal` 有效。它的模型请求和工具授权只接受来自该 Scope `Bind` 的 ctx，因此持有 Dispatcher 的代码无法在 `context.Background()` 上另建根绑定来更换身份；入口处不再单独复核身份，因为 Scope 标记是未导出类型，且 `Bind` 只在绑定成功后才写入它。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了新建的根绑定：宿主须在自己的请求入口完成绑定，不要把未绑定的 ctx 交给调用方。
 
 ## 不可信输出与污点
 
@@ -59,8 +62,8 @@ agent, err := builder.NewSimpleBuilder(client).
 - Dispatcher 在这类结果的副本上设置 `trust=untrusted` 与 `tool=<名称>`（不改工具返回的对象），并把 `tool:<名称>` 写入 ctx 中绑定的 `*state.UnifiedState` 的污点集合；结果带 `source` 标签时另加 `source:<值>`。标签随结果写入操作日志，崩溃后回放已完成的调用即恢复污点，工具不再执行。
 - 污点集合非空时，调用非 `ReadOnly` 工具都会单独发起一次审批，与 `Authorization` 的裁决无关：Allow 不能取消它，Deny 照常中止。这次审批不带 Grant，此前的“本会话允许”覆盖不到它；污点前后的调用也不会合并为同一次审批。没有 Approver 时调用被拒绝并退回模型。替代调用的目标同样检查。
 - `AuthRequest.TaintedBy` 在 Layer 1 与 Layer 2 都把污点集合交给授权提供方，宿主要更严的规则（例如直接拒绝）在那里判断。
-- 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里），并随 `WithSessionState` 持久化。宿主需要清除时换一份新状态。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
-- Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。单独使用 Dispatcher 而 ctx 未绑定 `UnifiedState` 时不跟踪污点；`WithTools` 给的工具完全不经 Dispatcher，需要污点治理时用 `WithDispatcher`。
+- 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里），并随 `Config.SessionState` 持久化。宿主需要清除时换一份新状态。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
+- Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。单独使用 Dispatcher 而 ctx 未绑定 `UnifiedState` 时不跟踪污点；`Spec.Tools` 给的工具完全不经 Dispatcher，需要污点治理时用 `Spec.Dispatcher`。
 
 ## 结构写回门禁
 
@@ -77,7 +80,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 - `MaxConcurrency`（默认4）只约束实际执行，不再被审批等待占用。
 - `MaxAdmissionConcurrency`（默认0，不限）独立约束校验及Pipeline准入；需控制大量待审批请求的宿主应显式配置。
-- `MaxQueued`（默认0，不限）限制两阶段共用的阻塞等待人数；立即取得空槽不占排队名额。超限返回可errors.Is匹配的 `agentErrors.ErrDispatcherBusy`。
+- `MaxQueued`（默认0，不限）限制两阶段共用的阻塞等待人数；立即取得空槽不占排队名额。超限返回可 `errors.Is` 匹配的 `tools.ErrDispatcherBusy`。
 - 两段排队仅受宿主/根预算ctx约束。校验、授权、日志和执行累计消耗单次Timeout；Pipeline准入与等待执行槽暂停计时。取得槽位后再次检查取消，避免迟到执行。
 - 回放、准入拒绝不需要执行槽；取消或排队失败不新建pending操作。第三方不响应context不能靠超时强行停止。
 
@@ -91,7 +94,7 @@ agent, err := builder.NewSimpleBuilder(client).
 
 `Pipeline.GrantTTL` 设置新会话授权自批准起的有效期，<=0保持不过期。过期授权即使尚未清理也不再生效；`Grants`过滤过期项；宿主定期调用 `PruneGrants()` 回收过期授权和空会话，返回删除的授权条数。`RevokeGrants(ctx, sessionID)`显式撤销；清理不修改在途审批。
 
-授权按 `HookSpec.Name` 记录，钩子改名会使其授权失效。设置 `Pipeline.GrantStore` 后，会话授权还会按会话存入其中，连同主体、Grant 摘要与过期时间；重启后只在钩子给出摘要相同的 Grant 且主体与租户一致时放行，不调用 `Matches`。没有主体或 Grant 无法编码为非空 JSON 的授权只留在内存；`PruneGrants()` 只回收内存。运行带持久日志时，每次调用的审批答复记为 `approval/<CallID>/<意图哈希前缀>`：恢复时回放答复，不再询问；参数、绑定单元、提出 Ask 的钩子或主体任一变化都会重新询问。Approver 可调用 `durable.AwaitInput` 暂停运行，此时 `ApprovalTimeout` 不起作用。无人可答与审批超时不入日志，恢复后重新询问；回放的"允许本会话"只放行本次调用，不登记授权。`GrantStore` 读写失败或记录无法解析时调用失败；`RevokeGrants` 直接覆盖记录，可清除损坏的记录。PreHook 与 Guard 在恢复时会重跑，须保持幂等。
+授权按 `HookSpec.Name` 记录，钩子改名会使其授权失效。设置 `Pipeline.GrantStore` 后，会话授权还会按会话存入其中，连同主体、Grant 摘要与过期时间；重启后只在钩子给出摘要相同的 Grant 且主体与租户一致时放行，不调用 `Matches`。没有主体或 Grant 无法编码为非空 JSON 的授权只留在内存；`PruneGrants()` 只回收内存。运行带持久日志时，每次调用的审批答复记为 `approval/<CallID>/<意图哈希前缀>`：恢复时回放答复，不再询问；参数、绑定单元、提出 Ask 的钩子或主体任一变化都会重新询问。Approver 可调用 `durable.Await[T]` 暂停运行，此时 `ApprovalTimeout` 不起作用。无人可答与审批超时不入日志，恢复后重新询问；回放的"允许本会话"只放行本次调用，不登记授权。`GrantStore` 读写失败或记录无法解析时调用失败；`RevokeGrants` 直接覆盖记录，可清除损坏的记录。PreHook 与 Guard 在恢复时会重跑，须保持幂等。
 
 ## 持久运行的只读报告
 

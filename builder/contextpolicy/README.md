@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. The Builder installs `Offload` and `Compaction` as PreSteps with an identity via `WithOffload` and `WithCompaction`.
+`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. `builder.Build` installs `Offload` and `Compaction` as PreSteps with an identity via `Config.Offloads` and `Spec.Compaction`.
 
 ## Usage
 
@@ -29,12 +29,15 @@ recall, err := contextpolicy.NewRecallTool(sessions)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, offload, recall). // offload is also the read_context_result tool
-    WithOffload(offload).
-    WithSessionLog(sessions).
-    WithCompaction(compaction).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload is also the read_context_result tool
+    Compaction: compaction,
+    Config: builder.AgentConfig{
+        Offloads:   []*contextpolicy.Offload{offload},
+        SessionLog: sessions,
+    },
+})
 ```
 
 When the host owns the run identity, it supplies the result scope and releases it:
@@ -54,7 +57,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | Deletes all evidence and the reference table of the current result scope |
 | `Offload.Stats()` | Cumulative number of results this instance replaced with references |
 | `NewCompaction(CompactionConfig)` | Validates the configuration, fills in defaults, and returns a `Compaction` |
-| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `WithSessionLog` |
+| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `Config.SessionLog` |
 | `ResultStore` | Evidence store interface: `PutIfAbsent`, `Get`, `Release`, `PruneReleased` |
 | `NewMemoryStore()` | Concurrency-safe in-memory `ResultStore` |
 | `NewDurableResultStore(durable.Store)` | `ResultStore` backed by a durable store |
@@ -72,7 +75,7 @@ return offload.Release(ctx)
 - Goal anchor messages never enter the compacted span: they are kept verbatim regardless of `KeepTokens` and are not sent to the summary model. Without a summary model, the omission note lists each distinct tool error (`{"error":...,"message":...}` results) with tool name, argument keys, error code, and the first 200 characters of the message.
 - `Identity()` of both components covers the ID, version, and limits and enters the durable journal; resuming an old run after a configuration change is rejected. Change `CompactionConfig.Version` when the behavior of `Keep` or `Annotate` changes.
 - One `Offload` is shared concurrently by multiple executions, with reference tables separated by result scope. Temporary scopes of non-durable executions are released when execution ends; scopes supplied via `WithResultScope` (including durable runs) are released by the host, and the run key must not be reused afterward.
-- `ResultStore` never overwrites a logical key with different evidence. After `Release`, late reads and writes for that run key return `errors.ErrResultScopeReleased` until `PruneReleased` reclaims the tombstone; set its `olderThan` above the longest retry or recovery window and call it periodically.
+- `ResultStore` never overwrites a logical key with different evidence. After `Release`, late reads and writes for that run key return `contextpolicy.ErrResultScopeReleased` until `PruneReleased` reclaims the tombstone; set its `olderThan` above the longest retry or recovery window and call it periodically.
 - `NewDurableResultStore` gives per-run release only when the underlying store implements `durable.Scoped` (such as `durable.FileStore`); otherwise `Release` and `PruneReleased` return errors.
 - `RecallTool` takes the session ID from the request context (`tools.WithSessionID`, filled in by the Builder by default), so only the current session can be read.
 

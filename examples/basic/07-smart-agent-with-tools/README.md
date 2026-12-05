@@ -23,10 +23,11 @@ go run ./examples/basic/07-smart-agent-with-tools
 3. **工具组合**：打印三个工具的名称与描述，依次调用时间工具与天气工具；最后打印一段把这些工具接入 Agent 的示例代码（只打印，不执行）：
 
 ```go
-agent, err := builder.NewSimpleBuilder(llmClient).
-    WithSystemPrompt("你是智能助手，可以获取时间和查询天气").
-    WithTools(createTimeTool(), createWeatherAPITool(), createAPITool()).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: "你是智能助手，可以获取时间和查询天气",
+    Tools:        []interfaces.Tool{createTimeTool(), createWeatherAPITool(), createAPITool()},
+})
 output, err := agent.AsRunnable().Invoke(ctx, "现在几点了？北京的天气怎么样？")
 ```
 

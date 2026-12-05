@@ -2,12 +2,12 @@
 
 按配置复杂度分层的 `builder` 包示例。`simple`、`core`、`advanced` 各包含 5 个示例，均需真实模型。
 
-| 目录 | 内容 | 用到的方法 |
+| 目录 | 内容 | 用到的字段 / 函数 |
 | --- | --- | --- |
-| [simple/](simple/main.go) | 最简 Agent、带工具、常用配置、`QuickAgent`/`ChatAgent`、输出格式 | `NewSimpleBuilder`、`WithSystemPrompt`、`WithTools`、`WithMaxIterations`、`WithTemperature`、`WithOutputFormat`、`WithCustomOutputFormat` |
-| [core/](core/main.go) | 回调监控、超时与 token 控制、对话记忆多轮对话、错误处理、输出格式 | 上表加 `WithCallbacks`、`WithVerbose`、`WithTimeout`、`WithMaxTokens`、`WithSessionLog`、`WithSessionID`、`WithErrorHandler` |
-| [advanced/](advanced/main.go) | 统一状态（目标锚点）、带中间件（日志、限流、缓存）的 Agent、会话管理、企业级配置（回调 + 元数据）、输出格式 | 上表加 `WithState`、`WithMiddleware`、`WithMetadata` |
-| [serialization/](serialization/) | 用 `WithInputSerializer` 在输入发给模型前脱敏 | `WithInputSerializer` |
+| [simple/](simple/main.go) | 最简 Agent、带工具、常用配置、`QuickAgent`/`ChatAgent`、输出格式 | `builder.Build`、`Spec{Client, SystemPrompt, Tools, Config}`、`AgentConfig{MaxIterations, Temperature, OutputFormat, CustomOutputFormat}` |
+| [core/](core/main.go) | 回调监控、超时与 token 控制、对话记忆多轮对话、错误处理、输出格式 | 上表加 `Spec{Callbacks, ErrorHandler}`、`AgentConfig{Verbose, Timeout, MaxTokens, SessionLog, SessionID}` |
+| [advanced/](advanced/main.go) | 统一状态（目标锚点）、带中间件（日志、限流、缓存）的 Agent、会话管理、企业级配置（回调 + 元数据）、输出格式 | 上表加 `Spec{State, Middleware, Metadata}` |
+| [serialization/](serialization/) | 用 `Spec.InputSerializer` 在输入发给模型前脱敏 | `Spec.InputSerializer` |
 
 ## 运行
 
@@ -24,22 +24,27 @@ go run ./examples/builder/advanced
 
 ```go
 // simple：最简 Agent
-agent, err := builder.NewSimpleBuilder(llmClient).
-    WithSystemPrompt("你是一个翻译助手，专门将中文翻译成英文。").
-    WithOutputFormat(builder.OutputFormatPlainText).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: "你是一个翻译助手，专门将中文翻译成英文。",
+    Config:       builder.AgentConfig{OutputFormat: builder.OutputFormatPlainText},
+})
 
 // core：对话记忆
-agent, err := builder.NewSimpleBuilder(llmClient).
-    WithSessionLog(session.NewMemoryStore()).
-    WithSessionID(sessionID).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: llmClient,
+    Config: builder.AgentConfig{
+        SessionLog: session.NewMemoryStore(),
+        SessionID:  sessionID,
+    },
+})
 
 // advanced：统一状态承载目标锚点，业务上下文走元数据
-agent, err := builder.NewSimpleBuilder(llmClient).
-    WithState(state.NewUnifiedState(state.GoalAnchor{GoalID: "vip-request-001", Objective: "处理 VIP 用户的计算请求"})).
-    WithMetadata("tenant_id", "tenant-001").
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:   llmClient,
+    State:    state.NewUnifiedState(state.GoalAnchor{GoalID: "vip-request-001", Objective: "处理 VIP 用户的计算请求"}),
+    Metadata: map[string]any{"tenant_id": "tenant-001"},
+})
 ```
 
 完整方法列表见 [Builder API 速查表](../../docs/guides/BUILDER_API_REFERENCE.md)。

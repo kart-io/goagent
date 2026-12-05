@@ -29,11 +29,14 @@ import (
 func main() {
     client, err := providers.NewOpenAIWithOptions()
     if err != nil { log.Fatal(err) }
-    agent, err := builder.NewSimpleBuilder(client).
-        WithSystemPrompt("You are a helpful assistant.").
-        WithMaxIterations(6).
-        WithTimeout(30 * time.Second).
-        Build()
+    agent, err := builder.Build(context.Background(), builder.Spec{
+        Client:       client,
+        SystemPrompt: "You are a helpful assistant.",
+        Config: builder.AgentConfig{
+            MaxIterations: 6,
+            Timeout:       30 * time.Second,
+        },
+    })
     if err != nil { log.Fatal(err) }
     output, err := agent.AsRunnable().Invoke(context.Background(), "Hello, please introduce yourself.")
     if err != nil { log.Fatal(err) }
@@ -46,19 +49,21 @@ func main() {
 ## Tools, RAG, and Memory
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(lookupTool).
-    WithRetriever(retriever, builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000}).
-    WithMaxIterations(8).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Tools:     []interfaces.Tool{lookupTool},
+    Retriever: retriever,
+    Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+    Config:    builder.AgentConfig{MaxIterations: 8},
+})
 // After checking err, call it via agent.AsRunnable().Invoke(ctx, question).
 ```
 
 Tools implement `interfaces.Tool`, providing Name, Description, ArgsSchema, and Invoke; a function can be wrapped with `tools.NewFunctionTool`. Retrievers implement `interfaces.DocumentRetriever`; BM25, vector, hybrid retrieval, and reranking implementations live in goagent-contrib.
 
-- For a single terminal tool whose result is already complete and presentable, configure `WithReturnDirectTools("lookup")` explicitly; the model is then not called again to summarize or add citations.
-- `WithSessionLog(store).WithSessionID(sessionID)` enables multi-turn conversations; `WithCompaction` compresses earlier messages into a summary when the conversation gets too long.
-- Long-running tasks can use `WithOffload` to replace oversized tool results with references that are read back page by page through a read tool; see [Context Governance](CONTEXT_POLICY.md). Disabled by default.
+- For a single terminal tool whose result is already complete and presentable, configure `Config.ReturnDirectTools: []string{"lookup"}` explicitly; the model is then not called again to summarize or add citations.
+- `Config.SessionLog` and `Config.SessionID` enable multi-turn conversations; `Spec.Compaction` compresses earlier messages into a summary when the conversation gets too long.
+- Long-running tasks can use `Config.Offloads` to replace oversized tool results with references that are read back page by page through a read tool; see [Context Governance](CONTEXT_POLICY.md). Disabled by default.
 - For retriever implementations see [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); [MCP and Resumable Steps](PRIORITY_CAPABILITIES.md) shows external tools and approval resumption.
 
 ## Streaming

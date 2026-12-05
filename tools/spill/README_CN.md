@@ -54,7 +54,7 @@ store, err := spill.NewWithConfig(spillDir, spill.Config{
 
 ## 行为说明
 
-- `New` 与 `NewWithConfig` 在目录不存在时创建它（权限 `0700`）。`MaxBytes` 必须为正，其余上限不得为负，否则返回 `errors.CodeInvalidConfig` 错误。
+- `New` 与 `NewWithConfig` 在目录不存在时创建它（权限 `0700`）。`MaxBytes` 必须为正，其余上限不得为负，否则返回 `errors.KindInvalidConfig` 错误。
 - `New` 使用 `constants.SpillPreviewRunes`、`constants.SpillMaxLineRunes` 与 `constants.DefaultSpillReadLimitLines`。`Config` 中 `PreviewRunes`、`MaxLineRunes`、`ReadLimitLines` 为 0 表示不截断（读到末尾）。
 - 只处理 `Success == true` 的结果。结果的文本形式超过 `MaxBytes` 时落盘：字符串原样写出，map 按键分成 `== key ==` 小节，其他值写成缩进 JSON。
 - 替换后的结果含 `truncated`、`bytes`、`preview`、`note`，写入成功时还有 `spill_path`。写入失败时钩子仍返回带原因的预览且不返回错误，避免已产生副作用的工具因落盘失败而重跑。

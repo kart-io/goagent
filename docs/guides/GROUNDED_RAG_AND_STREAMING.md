@@ -7,14 +7,16 @@ goagent can plug retrieval components (the keyword, vector, hybrid, and rerankin
 ## Retrieval-Augmented Generation
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("根据参考文档回答问题。").
-    ConfigureForRAG().
-    WithRetriever(retriever, builder.RetrievalConfig{
+spec := builder.ConfigureForRAG(builder.Spec{
+    Client:       client,
+    SystemPrompt: "根据参考文档回答问题。",
+    Retriever:    retriever,
+    Retrieval: builder.RetrievalConfig{
         MaxDocuments:    4,
         MaxContextRunes: 12000,
-    }).
-    Build()
+    },
+})
+agent, err := builder.Build(ctx, spec)
 if err != nil {
     return err
 }
@@ -33,22 +35,26 @@ Behavior:
 - `MaxContextRunes` limits the number of Unicode characters in the document bodies, excluding the fixed prompt and citation numbers; it is not a token count. Truncation past the limit does not break Chinese UTF-8; the original documents stay unchanged.
 - Retrieved content and the original question are passed to the model separately; conversation memory stores the original question, not the augmented reference material.
 - All execution entry points (`AsRunnable`, `ExecuteStream`, `Start`) retrieve first.
-- `ConfigureForRAG()` only sets the timing middleware, `MaxTokens=3000`, and `Temperature=0.3`; it does not cache answers, so that identical questions do not hit stale evidence. When caching is needed, explicitly configure a cache policy that distinguishes users, sessions, and knowledge versions.
+- `builder.ConfigureForRAG(spec)` only adds the timing middleware, `MaxTokens=3000`, and `Temperature=0.3`; it does not cache answers, so that identical questions do not hit stale evidence. When caching is needed, explicitly configure a cache policy that distinguishes users, sessions, and knowledge versions.
 
 ### Filtering by Tenant or Permission
 
 `RetrievalConfig.Filter` produces a metadata filter for each request, and the retriever executes it via `interfaces.RetrievalRequest`:
 
 ```go
-WithRetriever(retriever, builder.RetrievalConfig{
-    Filter: func(ctx context.Context, query string) (map[string]any, error) {
-        tenant, ok := tenantFrom(ctx)
-        if !ok {
-            return nil, errors.New("missing tenant")
-        }
-        return map[string]any{"tenant_id": tenant}, nil
+spec := builder.Spec{
+    Client:    client,
+    Retriever: retriever,
+    Retrieval: builder.RetrievalConfig{
+        Filter: func(ctx context.Context, query string) (map[string]any, error) {
+            tenant, ok := tenantFrom(ctx)
+            if !ok {
+                return nil, errors.New("missing tenant")
+            }
+            return map[string]any{"tenant_id": tenant}, nil
+        },
     },
-})
+}
 ```
 
 - Each key in the filter must equal the document metadata field of the same name; multiple keys must all match.
@@ -65,7 +71,7 @@ Output metadata:
 | `retrieval_context_runes` | Number of body characters actually used |
 | `retrieval_truncated` | Whether evidence was omitted because of the document count or character budget |
 
-Retriever implementations (BM25, hybrid retrieval, reranking, Qdrant, etc.) live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); all satisfy `interfaces.DocumentRetriever` and can be passed directly to `RAGAgent` or `WithRetriever`.
+Retriever implementations (BM25, hybrid retrieval, reranking, Qdrant, etc.) live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); all satisfy `interfaces.DocumentRetriever` and can be passed directly to `RAGAgent` or `builder.Spec.Retriever`.
 
 ## Real Model Token Streaming
 

@@ -24,10 +24,11 @@ pricing := map[string]float64{
 }
 tokenTracker := core.NewCostTrackingCallback(pricing)
 
-agent, err := builder.NewSimpleBuilder(llmClient).
-    WithSystemPrompt(systemPrompt).
-    WithCallbacks(tokenTracker).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: systemPrompt,
+    Callbacks:    []core.Callback{tokenTracker},
+})
 ```
 
 每一步的 token 用量通过前后两次 `tokenTracker.GetTotalTokens()` 的差值计算，结果写入 `TranslationResult` 的 `DetectionTokens`、`TranslationTokens`、`TokensUsed`；成本由 `GetTotalCost()` 给出。

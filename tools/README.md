@@ -106,9 +106,10 @@ if err != nil {
     return err
 }
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(append(d.Tools(), spillStore.ReadTool())...).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  append(d.Tools(), spillStore.ReadTool()),
+})
 
 // Direct call by the host
 out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfaces.ToolInput{
@@ -116,8 +117,8 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 }})
 ```
 
-- `Tools()` returns wrapped tools for use with `WithTools`; `AsRunnable()` returns `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`; a single `Invoke` does not retry.
-- `DispatchConfig` also has `MaxAttempts` (the cap on recovery attempts for the same CallID in the durable journal, default 3), `MaxAdmissionConcurrency`, `MaxQueued` (returns `errors.ErrDispatcherBusy` when exceeded), `Authorization` (Layer 1 host authorization; denial aborts), `MetadataOverrides`, `Bindings` (fill arguments from and record results as state cells), `Writeback` (below), and `OnResult` (synchronous callback after each result, also triggered on replay).
+- `Tools()` returns wrapped tools for use with `builder.Spec.Tools`; `AsRunnable()` returns `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`; a single `Invoke` does not retry.
+- `DispatchConfig` also has `MaxAttempts` (the cap on recovery attempts for the same CallID in the durable journal, default 3), `MaxAdmissionConcurrency`, `MaxQueued` (returns `tools.ErrDispatcherBusy` when exceeded), `Authorization` (Layer 1 host authorization; denial aborts), `MetadataOverrides`, `Bindings` (fill arguments from and record results as state cells), `Writeback` (below), and `OnResult` (synchronous callback after each result, also triggered on replay).
 - `Pipeline` runs in order `Pre` (`PreHook` decides `PreAllow`, `PreDeny`, `PreAsk`, `PreStop`, or `PreSubstitute`) → `Approver` approval → `Guards` → `Around` (counts toward the timeout) → the tool → `Post` (replace the result or append context). The admission stage (Pre, approval, Guard) is outside the operation journal and does not count toward `Timeout`. Session-level approvals distinguish sessions with `tools.WithSessionID(ctx, id)`, and `Grants`/`RevokeGrants`/`PruneGrants` manage granted approvals.
 - Tools declare capabilities such as `Timeout`, `IntentVersion`, `ConcurrentSafe` and `Interruptible` in `interfaces.ToolMetadata` (via `BaseTool.WithMetadata` or `Descriptor()`), and can implement behavioral interfaces such as `DurablePolicyProvider` (operation policy in durable runs).
 
