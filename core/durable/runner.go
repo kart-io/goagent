@@ -45,7 +45,7 @@ type Snapshot struct {
 // Store locks a run for the whole execution and saves snapshots atomically.
 // Implementations must satisfy the following contract:
 //   - Lock waits until it acquires the lock; if it has not acquired it when ctx
-//     ends, it returns an error that wraps both errors.ErrLockUnavailable and
+//     ends, it returns an error that wraps both ErrLockUnavailable and
 //     the ctx error. The same ID is not reentrant, and a second Lock in the same
 //     process also waits; locks have no deadlock detection, so a nested cycle
 //     waits until ctx ends.
@@ -56,7 +56,7 @@ type Snapshot struct {
 //     also be called with a WithoutCancel ctx after the Lock ctx is canceled.
 //     Save is atomic and durable and stores every Snapshot field verbatim. When
 //     the holder has lost the lock, the implementation may refuse the write and
-//     return errors.ErrLeaseLost.
+//     return ErrLeaseLost.
 //   - Load needs no lock and reads the complete snapshot of the most recent
 //     successful Save (not from a lagging replica); on success the snapshot is
 //     non-nil. When the record does not exist it returns an error recognized by
@@ -71,7 +71,7 @@ type Snapshot struct {
 //
 // core/durable/storetest verifies the parts of this contract that can be
 // checked in a generic environment; it does not cover long-held locks, release
-// after process exit, or errors.ErrLeaseLost.
+// after process exit, or ErrLeaseLost.
 type Store interface {
 	Lock(context.Context, string) (func() error, error)
 	Load(context.Context, string) (*Snapshot, error)
@@ -91,10 +91,10 @@ func ValidateWrites(writes []Write) error {
 	seen := make(map[string]bool, len(writes))
 	for _, write := range writes {
 		if write.ID == "" || write.Snapshot == nil {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "批量写入需要 ID 和快照").WithComponent("durable_runner").WithOperation("validate_writes")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入需要 ID 和快照")
 		}
 		if seen[write.ID] {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "批量写入的 ID 重复：%q", write.ID).WithComponent("durable_runner").WithOperation("validate_writes")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入的 ID 重复：%q", write.ID)
 		}
 		seen[write.ID] = true
 	}
@@ -104,7 +104,7 @@ func ValidateWrites(writes []Write) error {
 // Scoped is an optional partitioning capability of a Store: Scope returns an
 // independent namespace (created on demand; reads create no files), and
 // RemoveScope deletes the whole namespace and leaves a tombstone so that it
-// rejects reads and writes (Lock/Save/Load return errors.ErrScopeRemoved),
+// rejects reads and writes (Lock/Save/Load return ErrScopeRemoved),
 // which also takes effect when the scope does not exist. If removal crashes midway the
 // tombstone is already in effect, and leftover data stays unreadable until
 // RemoveScope is called again. A name cannot be reused after removal. When
@@ -145,7 +145,7 @@ type Runner struct {
 // is an idempotency key, NOT an authentication secret.
 func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, approvalKey string) (snapshot *Snapshot, err error) {
 	if id == "" || r.Version == "" || r.Store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "run ID, version and store are required").WithComponent("durable_runner").WithOperation("run")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "run ID, version and store are required")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -154,7 +154,7 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 	descriptor := r.Version
 	for _, step := range r.Steps {
 		if step.Name == "" || names[step.Name] || step.Run == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "steps require unique names and functions").WithComponent("durable_runner").WithOperation("run")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "steps require unique names and functions")
 		}
 		names[step.Name] = true
 		descriptor += fmt.Sprintf("\x00%s:%t", step.Name, step.RequireApproval)
@@ -172,13 +172,13 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 	snapshot, err = r.Store.Load(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		if approvalKey != "" {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "cannot approve a run that does not exist").WithComponent("durable_runner").WithOperation("run")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "cannot approve a run that does not exist")
 		}
 		if len(initial) == 0 {
 			initial = json.RawMessage(`null`)
 		}
 		if !json.Valid(initial) {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "initial data must be valid JSON").WithComponent("durable_runner").WithOperation("run")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "initial data must be valid JSON")
 		}
 		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: append(json.RawMessage(nil), initial...)}
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
@@ -188,10 +188,10 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		return nil, err
 	}
 	if snapshot.Plan != plan || snapshot.Version != r.Version || snapshot.RunID != id || snapshot.Next < 0 || snapshot.Next > len(r.Steps) || !json.Valid(snapshot.Data) {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "checkpoint does not match this versioned plan or is corrupt").WithComponent("durable_runner").WithOperation("run")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match this versioned plan or is corrupt")
 	}
 	if approvalKey != "" && (!snapshot.Waiting || snapshot.Key != approvalKey) {
-		return snapshot, agentErrors.Newf(agentErrors.CodeInvalidInput, "approval does not match waiting step").WithComponent("durable_runner").WithOperation("run")
+		return snapshot, agentErrors.Newf(agentErrors.KindInvalidInput, "approval does not match waiting step")
 	}
 	if approvalKey != "" && r.BeforeApprove != nil {
 		if err = r.checkBeforeApprove(ctx, id, snapshot); err != nil {
@@ -214,7 +214,7 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 				if err = r.Store.Save(ctx, id, snapshot); err != nil {
 					return snapshot, err
 				}
-				return snapshot, agentErrors.ErrApprovalRequired
+				return snapshot, ErrApprovalRequired
 			}
 		}
 		// Persist intent before execution. On a failed/ambiguous effect this exact
@@ -227,7 +227,7 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 			return snapshot, e
 		}
 		if !json.Valid(output) {
-			return snapshot, agentErrors.Newf(agentErrors.CodeInvalidOutput, "step %s returned invalid JSON", step.Name).WithComponent("durable_runner").WithOperation("run")
+			return snapshot, agentErrors.Newf(agentErrors.KindInternal, "step %s returned invalid JSON", step.Name)
 		}
 		next := *snapshot
 		next.Data = append(json.RawMessage(nil), output...)

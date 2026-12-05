@@ -27,17 +27,6 @@ type RetrievalConfig struct {
 // RetrievalSource identifies a numbered reference included in the model input.
 type RetrievalSource = interfaces.RetrievalSource
 
-// WithRetriever adds retrieval to every execution entry.
-// It accepts hybrid, reranking, vector, or custom document retrievers.
-// It does not cache answers; applications may add their own cache policy.
-func (b *AgentBuilder) WithRetriever(retriever interfaces.DocumentRetriever, config ...RetrievalConfig) *AgentBuilder {
-	b.retriever = retriever
-	if len(config) > 0 {
-		b.retrievalConfig = config[0]
-	}
-	return b
-}
-
 type documentRetrieverFunc func(context.Context, string) ([]*interfaces.Document, error)
 
 func (f documentRetrieverFunc) GetRelevantDocuments(ctx context.Context, query string) ([]*interfaces.Document, error) {
@@ -63,7 +52,7 @@ func retrieveContext(ctx context.Context, retriever interfaces.DocumentRetriever
 	}
 	docs, err := fetchDocuments(ctx, retriever, config, query)
 	if err != nil {
-		return "", nil, agentErrors.Wrap(err, agentErrors.CodeRetrievalSearch, "failed to retrieve agent context")
+		return "", nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to retrieve agent context")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
@@ -114,7 +103,7 @@ func fetchDocuments(ctx context.Context, retriever interfaces.DocumentRetriever,
 		return nil, err
 	}
 	if len(filter) == 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "retrieval filter returned no conditions")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "retrieval filter returned no conditions")
 	}
 	return retriever.(interfaces.RequestRetriever).Retrieve(ctx, interfaces.RetrievalRequest{Query: query, Filter: filter})
 }

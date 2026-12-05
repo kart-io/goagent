@@ -60,7 +60,7 @@ func TestParallelStepValidation(t *testing.T) {
 
 func TestParallelStepRunCannotBeInvokedDirectly(t *testing.T) {
 	_, err := lookups(t).Run.Invoke(context.Background(), record{})
-	require.ErrorIs(t, err, agentErrors.ErrParallelRegistration)
+	require.ErrorIs(t, err, ErrParallelRegistration)
 }
 
 // single 用 AddStep 构造 START → s → END。

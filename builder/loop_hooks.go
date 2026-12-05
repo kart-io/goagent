@@ -209,58 +209,6 @@ type PromptContext struct {
 	Text  func(PromptScope) string
 }
 
-// WithPreStep appends a PreStep hook (stage toolspkg.StagePreStep). In durable
-// runs the Name@Version of every PreStep hook, in execution order, becomes the
-// intent of the step's PreStep record: after hooks are added, removed, renamed
-// or given a new Version, resuming an old run fails with intent changed
-// instead of replaying results computed under the old configuration. Put a
-// configuration digest in Spec.Version when the hook's behavior depends on it.
-func (b *AgentBuilder) WithPreStep(spec toolspkg.HookSpec, hook PreStepHook) *AgentBuilder {
-	b.config.PreStep = append(b.config.PreStep, HookRule[PreStepHook]{Spec: spec, Hook: hook})
-	return b
-}
-
-// WithRequestHook appends a Request hook (stage toolspkg.StagePreModel).
-func (b *AgentBuilder) WithRequestHook(spec toolspkg.HookSpec, hook RequestHook) *AgentBuilder {
-	b.config.RequestHooks = append(b.config.RequestHooks, HookRule[RequestHook]{Spec: spec, Hook: hook})
-	return b
-}
-
-// WithRequestError appends a RequestError hook (stage toolspkg.StageModelError).
-// Hooks are consulted only while the step has recoveries left; see
-// WithMaxRequestRecoveries.
-func (b *AgentBuilder) WithRequestError(spec toolspkg.HookSpec, hook RequestErrorHook) *AgentBuilder {
-	b.config.RequestErrorHooks = append(b.config.RequestErrorHooks, HookRule[RequestErrorHook]{Spec: spec, Hook: hook})
-	return b
-}
-
-// WithMaxRequestRecoveries sets the per-step number of retries RequestError
-// hooks may decide, not counting the first request. 0 (the default) means no
-// recovery: hooks are not consulted. Negative values are rejected by Build.
-func (b *AgentBuilder) WithMaxRequestRecoveries(n int) *AgentBuilder {
-	b.config.MaxRequestRecoveries = n
-	return b
-}
-
-// WithTurnStopping appends a TurnStopping hook (stage
-// toolspkg.StageTurnStopping).
-func (b *AgentBuilder) WithTurnStopping(spec toolspkg.HookSpec, hook TurnStoppingHook) *AgentBuilder {
-	b.config.TurnStopping = append(b.config.TurnStopping, HookRule[TurnStoppingHook]{Spec: spec, Hook: hook})
-	return b
-}
-
-// WithPromptSections appends prompt sections to the system message.
-func (b *AgentBuilder) WithPromptSections(sections ...PromptSection) *AgentBuilder {
-	b.config.PromptSections = append(b.config.PromptSections, sections...)
-	return b
-}
-
-// WithPromptContexts appends prompt contexts recomputed every step.
-func (b *AgentBuilder) WithPromptContexts(contexts ...PromptContext) *AgentBuilder {
-	b.config.PromptContexts = append(b.config.PromptContexts, contexts...)
-	return b
-}
-
 // loopIntent 是循环扩展点记录的意图。
 var loopIntent = json.RawMessage(`"goagent-loop-v1"`)
 
@@ -380,7 +328,7 @@ func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, f
 				continue
 			}
 			if r.Halt && r.Stop != "" {
-				return preStepOutcome{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "PreStep 钩子 %q 不能同时返回 Halt 与 Stop", p.Spec.Name).WithComponent("builder").WithOperation("pre_step")
+				return preStepOutcome{}, agentErrors.Newf(agentErrors.KindInternal, "PreStep 钩子 %q 不能同时返回 Halt 与 Stop", p.Spec.Name)
 			}
 			if r.Halt || r.Stop != "" {
 				return preStepOutcome{Messages: step.Messages, Result: r, Hook: p.Spec.Name}, nil
@@ -494,7 +442,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 	}
 	if req.Client == nil || req.Request == nil {
-		return nil, nil, messages, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型客户端或请求被 Request 钩子清空").WithComponent("builder").WithOperation("request_turn")
+		return nil, nil, messages, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
 	}
 	redirectable := box != nil && !durable.HasJournal(ctx)
 	attempt := 0
@@ -518,7 +466,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		cause := context.Cause(turnCtx)
 		cancel(nil)
 		if len(redirects) > 0 {
-			if err != nil && errors.Is(cause, agentErrors.ErrModelRedirected) && ctx.Err() == nil {
+			if err != nil && errors.Is(cause, ErrModelRedirected) && ctx.Err() == nil {
 				return nil, &redirection{partial: partial.String(), messages: redirects}, messages, nil
 			}
 			// 请求在取消前已经完成：纠正按 Steer 在下一步领取。

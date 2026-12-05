@@ -5,92 +5,95 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
 )
 
-// InstallOption 调整 Install 的行为。
-type InstallOption func(*installConfig)
+// ComposeOption adjusts Compose behavior.
+type ComposeOption func(*composeConfig)
 
-type installConfig struct {
+type composeConfig struct {
 	only     []string
 	onlySet  bool
 	dispatch *tools.DispatchConfig
 }
 
-// Only 只安装列出的插件；顺序仍按 Host 的依赖顺序。
-func Only(names ...string) InstallOption {
-	return func(c *installConfig) {
+// Only restricts Compose to the named plugins; execution still follows Host's
+// dependency order.
+func Only(names ...string) ComposeOption {
+	return func(c *composeConfig) {
 		c.only = append(c.only, names...)
 		c.onlySet = true
 	}
 }
 
-// Dispatch 把所选插件的全部工具注册进一个 Dispatcher 再交给 Builder；持久运行要求工具经 Dispatcher 记入日志。
-// 宿主自己的工具仍由宿主自行包装。
-func Dispatch(cfg tools.DispatchConfig) InstallOption {
-	return func(c *installConfig) { c.dispatch = &cfg }
+// Dispatch wraps all selected plugin tools in a Dispatcher before composing
+// into the returned builder.Spec; durable runs require journaled tools.
+func Dispatch(cfg tools.DispatchConfig) ComposeOption {
+	return func(c *composeConfig) { c.dispatch = &cfg }
 }
 
-// Install 把 Host 中插件的贡献装进 b。先调用所选插件的 Contribute 并完成全部校验，
-// 全部通过后才写入 b，任一失败时 b 不变。同一个 Builder 只应 Install 一次：重复安装时
-// 重名工具会在 Build 时报错，钩子则会重复执行。
-// Install 会覆盖此前 WithRequestError 设置的恢复次数上限（所选插件全为 0 时为 Builder 默认值 3）；
-// 宿主要自定义上限，须在 Install 之后调用 WithRequestError。
-// 多个 goroutine 可同时 Install 同一 Host，插件的 Contribute 须并发安全；Install 不得与 Host.Stop 并发。
-func Install(ctx context.Context, b *builder.AgentBuilder, h *Host, opts ...InstallOption) error {
-	if b == nil || h == nil {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "plugin.Install 需要非 nil 的 Builder 与 Host").WithComponent("plugin").WithOperation("install")
+// Compose merges selected plugin contributions from h with hostSpec into a new
+// declarative builder.Spec without mutating hostSpec. Precedence is strictly
+// deterministic: plugin contributions apply in Host dependency order, followed
+// by hostSpec so explicit host settings always take precedence.
+func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...ComposeOption) (builder.Spec, error) {
+	if h == nil {
+		return builder.Spec{}, agentErrors.New(agentErrors.KindInvalidInput, "plugin.Compose 需要非 nil 的 Host")
 	}
-	var cfg installConfig
+	var cfg composeConfig
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	selected, err := h.selectStarted(cfg)
 	if err != nil {
-		return err
+		return builder.Spec{}, err
 	}
 	contributions := make([]Contribution, len(selected))
 	for i, p := range selected {
 		c, err := p.Contribute(ctx, h.envs[p.Name()])
 		if err != nil {
-			return fmt.Errorf("插件 %q 贡献失败：%w", p.Name(), err)
+			return builder.Spec{}, fmt.Errorf("插件 %q 贡献失败：%w", p.Name(), err)
 		}
 		contributions[i] = c
 	}
 	if err := validate(selected, contributions); err != nil {
-		return err
+		return builder.Spec{}, err
 	}
 	toolset, err := collectTools(contributions, cfg.dispatch)
 	if err != nil {
-		return err
+		return builder.Spec{}, err
 	}
-	apply(b, selected, contributions, toolset)
-	return nil
+	return mergeSpec(hostSpec, selected, contributions, toolset), nil
 }
 
-func (h *Host) selectStarted(cfg installConfig) ([]Plugin, error) {
+func (h *Host) selectStarted(cfg composeConfig) ([]Plugin, error) {
 	h.mu.Lock()
 	state := h.state
 	h.mu.Unlock()
 	if state != hostStarted {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "Host 未启动或已停止，Install 前须先调用 Start").WithComponent("plugin").WithOperation("install")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "Host 未启动或已停止，Compose 前须先调用 Start")
 	}
 	if !cfg.onlySet {
 		return append([]Plugin(nil), h.order...), nil
 	}
 	if len(cfg.only) == 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "Only 至少需要一个插件名").WithComponent("plugin").WithOperation("select")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "Only 至少需要一个插件名")
 	}
 	wanted := map[string]bool{}
 	var unknown []error
 	for _, name := range cfg.only {
 		if _, ok := h.envs[name]; !ok {
-			unknown = append(unknown, agentErrors.Newf(agentErrors.CodeNotFound, "插件 %q 未注册", name).WithComponent("plugin").WithOperation("select_started"))
+			unknown = append(unknown, agentErrors.Newf(agentErrors.KindNotFound, "插件 %q 未注册", name))
 		}
 		wanted[name] = true
 	}
@@ -112,7 +115,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 	claim := func(kind, key, plugin string) {
 		k := kind + "\x00" + key
 		if prev, ok := owners[k]; ok {
-			errs = append(errs, agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件 %q 与 %q 提供了同名%s %q", prev, plugin, kind, key).WithComponent("plugin").WithOperation("validate"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 与 %q 提供了同名%s %q", prev, plugin, kind, key))
 			return
 		}
 		owners[k] = plugin
@@ -120,7 +123,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 	for i, p := range selected {
 		name, c := p.Name(), cs[i]
 		bad := func(format string, args ...any) {
-			errs = append(errs, agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)).WithComponent("plugin").WithOperation("validate"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)))
 		}
 		for j, t := range c.Tools {
 			if t == nil {
@@ -229,35 +232,53 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfac
 	return d.Tools(), nil
 }
 
-func apply(b *builder.AgentBuilder, selected []Plugin, cs []Contribution, toolset []interfaces.Tool) {
-	b.WithTools(toolset...)
-	recoveries := false
-	maxRecoveries := 0
+func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool) builder.Spec {
+	out := host
+	out.Tools = slices.Concat(toolset, host.Tools)
+
+	var (
+		sections      []builder.PromptSection
+		contexts      []builder.PromptContext
+		preSteps      []builder.HookRule[builder.PreStepHook]
+		toolFilters   []builder.HookRule[builder.ToolFilterHook]
+		requestHooks  []builder.HookRule[builder.RequestHook]
+		requestErrors []builder.HookRule[builder.RequestErrorHook]
+		turnStopping  []builder.HookRule[builder.TurnStoppingHook]
+		mws           = make([]middleware.Middleware, 0)
+		cbs           = make([]core.Callback, 0)
+		hasRecoveries bool
+		maxRecoveries int
+	)
 	for i, p := range selected {
 		c := cs[i]
-		b.WithPromptSections(c.PromptSections...)
-		b.WithPromptContexts(c.PromptContexts...)
-		for _, r := range pluginRules(p, c.PreSteps) {
-			b.WithPreStep(r.Spec, r.Hook)
+		sections = append(sections, c.PromptSections...)
+		contexts = append(contexts, c.PromptContexts...)
+		preSteps = append(preSteps, pluginRules(p, c.PreSteps)...)
+		toolFilters = append(toolFilters, pluginRules(p, c.ToolFilters)...)
+		requestHooks = append(requestHooks, pluginRules(p, c.RequestHooks)...)
+		if len(c.RequestErrors) > 0 {
+			requestErrors = append(requestErrors, pluginRules(p, c.RequestErrors)...)
+			hasRecoveries = true
 		}
-		for _, r := range pluginRules(p, c.ToolFilters) {
-			b.WithToolFilter(r.Spec, r.Hook)
-		}
-		for _, r := range pluginRules(p, c.RequestHooks) {
-			b.WithRequestHook(r.Spec, r.Hook)
-		}
-		for _, r := range pluginRules(p, c.TurnStopping) {
-			b.WithTurnStopping(r.Spec, r.Hook)
-		}
-		for _, r := range pluginRules(p, c.RequestErrors) {
-			b.WithRequestError(r.Spec, r.Hook)
-			recoveries = true
-		}
-		b.WithMiddleware(c.Middleware...)
-		b.WithCallbacks(c.Callbacks...)
+		turnStopping = append(turnStopping, pluginRules(p, c.TurnStopping)...)
+		mws = append(mws, c.Middleware...)
+		cbs = append(cbs, c.Callbacks...)
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
-	if recoveries {
-		b.WithMaxRequestRecoveries(maxRecoveries)
+
+	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
+	out.Middleware = slices.Concat(mws, host.Middleware)
+	out.Callbacks = slices.Concat(cbs, host.Callbacks)
+	out.Config.PromptSections = slices.Concat(sections, host.Config.PromptSections)
+	out.Config.PromptContexts = slices.Concat(contexts, host.Config.PromptContexts)
+	out.Config.PreStep = slices.Concat(preSteps, host.Config.PreStep)
+	out.Config.ToolFilters = slices.Concat(toolFilters, host.Config.ToolFilters)
+	out.Config.RequestHooks = slices.Concat(requestHooks, host.Config.RequestHooks)
+	out.Config.RequestErrorHooks = slices.Concat(requestErrors, host.Config.RequestErrorHooks)
+	out.Config.TurnStopping = slices.Concat(turnStopping, host.Config.TurnStopping)
+
+	if host.Config.MaxRequestRecoveries == 0 && hasRecoveries {
+		out.Config.MaxRequestRecoveries = maxRecoveries
 	}
+	return out
 }

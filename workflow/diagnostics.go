@@ -20,7 +20,7 @@ import (
 // coordinate active executors and reconcile external effects.
 func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durable.OperationRef) (*durable.DiagnosticReport, error) {
 	if d == nil || d.store == nil || d.graph == nil || id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "诊断需要已编译的持久图和运行 ID").WithComponent("workflow").WithOperation("diagnose")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "诊断需要已编译的持久图和运行 ID")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, &durable.DiagnosticError{Cause: err}
@@ -82,10 +82,10 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 func (d *DurableGraph[T]) decodeDiagnosticCheckpoint(id string, cp *durable.Snapshot) (graphState[json.RawMessage], error) {
 	var meta graphState[json.RawMessage]
 	if cp.RunID != id || cp.Next < 0 || cp.Next > d.graph.config.MaxSteps || json.Unmarshal(cp.Data, &meta) != nil {
-		return meta, agentErrors.Newf(agentErrors.CodeStateValidation, "检查点无效").WithComponent("workflow").WithOperation("decode_diagnostic_checkpoint")
+		return meta, agentErrors.Newf(agentErrors.KindInvalidInput, "检查点无效")
 	}
 	if meta.Node != constants.WorkflowEnd && d.graph.nodes[meta.Node] == nil {
-		return meta, agentErrors.Newf(agentErrors.CodeStateValidation, "未知节点").WithComponent("workflow").WithOperation("decode_diagnostic_checkpoint")
+		return meta, agentErrors.Newf(agentErrors.KindInvalidInput, "未知节点")
 	}
 	if err := d.validateContinuationMetadata(id, cp, meta); err != nil {
 		return meta, err

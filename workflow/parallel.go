@@ -35,10 +35,10 @@ type ParallelConfig[T any] struct {
 // before returning, including on failure.
 func (g *Graph[T]) AddParallel(name string, config ParallelConfig[T]) error {
 	if g == nil || g.nodes == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "use workflow.NewGraph to initialize the builder").WithComponent("workflow").WithOperation("add_parallel")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "use workflow.NewGraph to initialize the builder")
 	}
 	if len(config.Branches) == 0 || config.Clone == nil || config.Merge == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "parallel node %q requires branches, Clone and Merge", name).WithComponent("workflow").WithOperation("add_parallel")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "parallel node %q requires branches, Clone and Merge", name)
 	}
 	if err := config.Completion.validate(len(config.Branches)); err != nil {
 		return err
@@ -46,7 +46,7 @@ func (g *Graph[T]) AddParallel(name string, config ParallelConfig[T]) error {
 	names := map[string]bool{}
 	for _, branch := range config.Branches {
 		if !validName(branch.Name) || names[branch.Name] || branch.Run == nil {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "invalid or duplicate parallel branch %q", branch.Name).WithComponent("workflow").WithOperation("add_parallel")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid or duplicate parallel branch %q", branch.Name)
 		}
 		names[branch.Name] = true
 	}

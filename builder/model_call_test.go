@@ -11,7 +11,6 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -43,7 +42,7 @@ func TestBudgetCoversParentChildAndSummary(t *testing.T) {
 		if e == nil {
 			success++
 		} else {
-			require.ErrorIs(t, e, agentErrors.ErrModelBudgetExceeded)
+			require.ErrorIs(t, e, budget.ErrModelBudgetExceeded)
 		}
 	}
 	require.Equal(t, 1, success)
@@ -163,7 +162,7 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 			if !replay {
 				model.chunks = []*llm.StreamChunk{{Delta: answer}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 7}}}
 			}
-			agent, err := NewSimpleBuilder(model).WithDurableScope(answer).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: answer}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(ctx, "same question")
 			require.NoError(t, err)
@@ -174,10 +173,10 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 		}
 		if !replay {
 			model := &eventModel{MockLLMClient: NewMockLLMClient()}
-			agent, err := NewSimpleBuilder(model).WithDurableScope("over-budget").Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "over-budget"}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "same question")
-			require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
+			require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
 			require.Nil(t, model.request)
 		}
 		ledger, err := controller.Snapshot(ctx)

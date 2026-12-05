@@ -50,25 +50,25 @@ func validOwner(o usage.Owner) bool {
 
 func (c *Controller) register(l *ledger, chain []usage.Owner) error {
 	if len(chain) == 0 || exceeds(len(chain), c.config.MaxAgentCalls) {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid attribution lineage").WithComponent("budget").WithOperation("register")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid attribution lineage")
 	}
 	seen := map[string]bool{}
 	added := 0
 	for i, o := range chain {
 		if !validOwner(o) || o.RunID != c.config.RootKey || seen[o.AgentCallKey] || (i == 0 && o.ParentAgentCallKey != "") || (i > 0 && o.ParentAgentCallKey != chain[i-1].AgentCallKey) {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid attribution owner or lineage").WithComponent("budget").WithOperation("register")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid attribution owner or lineage")
 		}
 		seen[o.AgentCallKey] = true
 		if old, ok := l.AgentCalls[o.AgentCallKey]; ok {
 			if old != o {
-				return agentErrors.Newf(agentErrors.CodeConflict, "agent owner changed").WithComponent("budget").WithOperation("register")
+				return agentErrors.Newf(agentErrors.KindConflict, "agent owner changed")
 			}
 		} else {
 			added++
 		}
 	}
 	if exceeds(len(l.AgentCalls)+added, c.config.MaxAgentCalls) {
-		return agentErrors.Newf(agentErrors.CodeExecutionLimit, "agent call limit exceeded").WithComponent("budget").WithOperation("register")
+		return agentErrors.Newf(agentErrors.KindRateLimited, "agent call limit exceeded")
 	}
 	if l.AgentCalls == nil {
 		l.AgentCalls = map[string]usage.Owner{}
@@ -90,10 +90,10 @@ func (c *Controller) RegisterAgent(ctx context.Context, lineage []usage.Owner) e
 // lineage first. An empty lineage leaves the reservation unattributed.
 func (c *Controller) ReserveAttributed(ctx context.Context, key string, tokens int, lineage []usage.Owner) error {
 	if key == "" || tokens < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid reservation").WithComponent("budget").WithOperation("reserve_attributed")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid reservation")
 	}
 	if c.config.MaxReservedTokens > 0 && tokens == 0 {
-		return agentErrors.ErrTokenEstimateRequired
+		return ErrTokenEstimateRequired
 	}
 	return c.transaction(ctx, true, func(l *ledger) error {
 		if err := c.checkDeadline(ctx); err != nil {
@@ -105,17 +105,17 @@ func (c *Controller) ReserveAttributed(ctx context.Context, key string, tokens i
 			}
 		}
 		if _, ok := l.Entries[key]; ok {
-			return agentErrors.ErrReservationExists
+			return ErrReservationExists
 		}
 		if exceeds(len(l.Entries)+1, c.config.MaxModelRequests) {
-			return agentErrors.ErrModelBudgetExceeded
+			return ErrModelBudgetExceeded
 		}
 		n, e := reservedTokens(l)
 		if e != nil {
 			return e
 		}
 		if tokens > math.MaxInt-n || (c.config.MaxReservedTokens > 0 && tokens > c.config.MaxReservedTokens-n) {
-			return agentErrors.ErrModelBudgetExceeded
+			return ErrModelBudgetExceeded
 		}
 		item := entry{Estimate: tokens}
 		if len(lineage) > 0 {
@@ -141,14 +141,14 @@ func (c *Controller) RecordEvidence(ctx context.Context, key string, lineage []u
 		}
 		item, ok := l.Entries[key]
 		if !ok {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "usage has no reservation").WithComponent("budget").WithOperation("record_evidence")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "usage has no reservation")
 		}
 		owner := ""
 		if len(lineage) > 0 {
 			owner = lineage[len(lineage)-1].AgentCallKey
 		}
 		if owner != item.AgentCallKey {
-			return agentErrors.Newf(agentErrors.CodeConflict, "attempt owner changed").WithComponent("budget").WithOperation("record_evidence")
+			return agentErrors.Newf(agentErrors.KindConflict, "attempt owner changed")
 		}
 		var err error
 		out, err = usage.Merge(item.Evidence, e)
@@ -164,29 +164,29 @@ func (c *Controller) RecordEvidence(ctx context.Context, key string, lineage []u
 
 func (c *Controller) validateAttribution(l *ledger) error {
 	if exceeds(len(l.AgentCalls), c.config.MaxAgentCalls) {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "agent call limit exceeded").WithComponent("budget").WithOperation("validate_attribution")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "agent call limit exceeded")
 	}
 	for key, o := range l.AgentCalls {
 		if key != o.AgentCallKey || !validOwner(o) || o.RunID != c.config.RootKey {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid saved owner").WithComponent("budget").WithOperation("validate_attribution")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid saved owner")
 		}
 		seen := map[string]bool{}
 		for o.ParentAgentCallKey != "" {
 			if seen[o.AgentCallKey] {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "attribution cycle").WithComponent("budget").WithOperation("validate_attribution")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "attribution cycle")
 			}
 			seen[o.AgentCallKey] = true
 			var ok bool
 			o, ok = l.AgentCalls[o.ParentAgentCallKey]
 			if !ok {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "missing ancestor").WithComponent("budget").WithOperation("validate_attribution")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "missing ancestor")
 			}
 		}
 	}
 	for _, item := range l.Entries {
 		if item.AgentCallKey != "" {
 			if _, ok := l.AgentCalls[item.AgentCallKey]; !ok {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "unknown attempt owner").WithComponent("budget").WithOperation("validate_attribution")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "unknown attempt owner")
 			}
 		}
 	}
@@ -214,7 +214,7 @@ func rootSnapshot(l *ledger) (out Snapshot, err error) {
 		if e.KnownFields&usage.Total != 0 {
 			delta := e.Tokens.TotalTokens - item.Estimate
 			if (delta > 0 && out.KnownTokenDelta > math.MaxInt-delta) || (delta < 0 && out.KnownTokenDelta < math.MinInt-delta) {
-				err = agentErrors.Newf(agentErrors.CodeStateValidation, "token delta overflow").WithComponent("budget").WithOperation("root_snapshot")
+				err = agentErrors.Newf(agentErrors.KindInvalidInput, "token delta overflow")
 				return
 			}
 			out.KnownTokenDelta += delta
@@ -228,7 +228,7 @@ func addTokens(dst *interfaces.TokenUsage, src interfaces.TokenUsage) error {
 	s := []int{src.PromptTokens, src.CompletionTokens, src.TotalTokens, src.CachedTokens, src.ReasoningTokens, src.ToolUsePromptTokens}
 	for i, p := range d {
 		if s[i] < 0 || *p > math.MaxInt-s[i] {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "token sum overflow").WithComponent("budget").WithOperation("add_tokens")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "token sum overflow")
 		}
 	}
 	for i, p := range d {

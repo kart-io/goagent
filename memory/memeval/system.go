@@ -140,7 +140,7 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
 			}
 		}
 		if j.Status != memory.JobDone {
-			return nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "会话 %s 抽取失败：%s", s.ID, j.Error).WithComponent("memeval").WithOperation("ingest")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "会话 %s 抽取失败：%s", s.ID, j.Error)
 		}
 	}
 	return memoryCase{mem: mem, ns: ns}, nil

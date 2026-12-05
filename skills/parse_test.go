@@ -68,7 +68,7 @@ func TestParseRejectsMalformedOrInvalidSkills(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := skills.Parse([]byte(raw))
 			require.Error(t, err)
-			require.Equal(t, agenterrors.CodeInvalidInput, agenterrors.GetCode(err))
+			require.Equal(t, agenterrors.KindInvalidInput, agenterrors.KindOf(err))
 		})
 	}
 }

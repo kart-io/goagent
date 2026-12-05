@@ -9,7 +9,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func getAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, action, id string) (v T, err error) {
@@ -25,8 +24,8 @@ func getAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, action
 		return v, err
 	}
 	if err = s.cfg.Authorizer.Authorize(ctx, a, action, ref); err != nil {
-		if errors.Is(err, agentErrors.ErrManagementForbidden) {
-			return v, agentErrors.ErrManagementNotFound
+		if errors.Is(err, ErrManagementForbidden) {
+			return v, ErrManagementNotFound
 		}
 		return v, err
 	}
@@ -93,7 +92,7 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 		q.Limit = s.cfg.Limits.PageSize
 	}
 	if q.Limit < 1 || over(q.Limit, s.cfg.Limits.MaxPageSize) {
-		return out, agentErrors.ErrManagementInvalid
+		return out, ErrManagementInvalid
 	}
 	cursor := q.Cursor
 	q.Cursor = ""
@@ -107,11 +106,11 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 	if cursor != "" {
 		decoded, e := base64.RawURLEncoding.DecodeString(cursor)
 		if e != nil {
-			return out, agentErrors.ErrManagementInvalid
+			return out, ErrManagementInvalid
 		}
 		parts := strings.SplitN(string(decoded), "#", 2)
 		if len(parts) != 2 || parts[0] != hash {
-			return out, agentErrors.ErrManagementInvalid
+			return out, ErrManagementInvalid
 		}
 		q.Cursor = parts[1]
 	}
@@ -136,7 +135,7 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 			return out, e
 		}
 		if err = s.cfg.Authorizer.Authorize(ctx, a, action, ref); err != nil {
-			return out, agentErrors.ErrManagementForbidden
+			return out, ErrManagementForbidden
 		}
 		out.Items = append(out.Items, value)
 	}
@@ -186,11 +185,11 @@ func (s *Service) History(ctx context.Context, a Actor, r HistoryRequest) (Histo
 		r.Limit = s.cfg.Limits.PageSize
 	}
 	if r.AfterSeq < 0 || r.Limit < 1 || over(r.Limit, s.cfg.Limits.MaxPageSize) {
-		return HistoryPage{}, agentErrors.ErrManagementInvalid
+		return HistoryPage{}, ErrManagementInvalid
 	}
 	for _, typ := range r.Types {
 		if !HistoryVisible(typ) {
-			return HistoryPage{}, agentErrors.ErrManagementForbidden
+			return HistoryPage{}, ErrManagementForbidden
 		}
 	}
 	return s.cfg.HistoryReader.History(ctx, v.LogID, r.AfterSeq, r.Limit, r.Types)

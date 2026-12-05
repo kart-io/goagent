@@ -8,7 +8,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // HistoryHiddenPrefix is the type prefix of the events management writes for
@@ -26,11 +25,11 @@ func HistoryVisible(typ string) bool {
 // means every visible type), stops at limit (0 means no limit) and sets
 // NextSeq to the Seq of the last returned event, or after when none is
 // returned. Items is never nil. A negative limit returns
-// errors.ErrManagementInvalid.
+// ErrManagementInvalid.
 func FilterHistory(events []session.Event, after int64, limit int, types []string) (HistoryPage, error) {
 	page := HistoryPage{Items: []session.Event{}, NextSeq: after}
 	if limit < 0 {
-		return page, agentErrors.ErrManagementInvalid
+		return page, ErrManagementInvalid
 	}
 	for _, ev := range events {
 		if ev.Seq <= after || !HistoryVisible(ev.Type) || len(types) > 0 && !slices.Contains(types, ev.Type) {
@@ -54,10 +53,10 @@ type SessionHistory struct{ Sessions session.Store }
 // History returns an empty page for a session that has no log yet.
 func (h SessionHistory) History(ctx context.Context, id string, after int64, limit int, types []string) (HistoryPage, error) {
 	if limit < 0 {
-		return HistoryPage{Items: []session.Event{}, NextSeq: after}, agentErrors.ErrManagementInvalid
+		return HistoryPage{Items: []session.Event{}, NextSeq: after}, ErrManagementInvalid
 	}
 	events, err := h.Sessions.Read(ctx, id, after)
-	if err != nil && !errors.Is(err, agentErrors.ErrSessionNotFound) {
+	if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
 		return HistoryPage{}, err
 	}
 	return FilterHistory(events, after, limit, types)

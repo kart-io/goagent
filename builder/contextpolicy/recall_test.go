@@ -100,14 +100,14 @@ func TestRecallToolRequiresSessionID(t *testing.T) {
 	r, err := NewRecallTool(session.NewMemoryStore())
 	require.NoError(t, err)
 	_, err = r.Invoke(context.Background(), &interfaces.ToolInput{})
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 
 	require.Equal(t, constants.ToolRecallHistory, r.Name())
 	require.True(t, r.Descriptor().ConcurrentSafe)
 	require.NotEmpty(t, r.Description())
 
 	_, err = NewRecallTool(nil)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestIntArg(t *testing.T) {

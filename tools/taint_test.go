@@ -97,7 +97,7 @@ func TestTaintAsksBeforeNonReadOnlyTool(t *testing.T) {
 			out, err := f.call(ctx, tt.tool)
 			switch {
 			case tt.denied:
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)
 			case tt.rejected != "":
 				requireRejected(t, out, err, tt.rejected)
 			default:

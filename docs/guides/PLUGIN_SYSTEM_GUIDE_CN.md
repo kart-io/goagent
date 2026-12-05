@@ -6,7 +6,7 @@ Agent 能力包见第一节；接入 MCP 服务器见最后一节。
 
 ## Agent 能力包
 
-插件把工具、提示词片段、循环钩子、中间件、回调与进程级资源打包，经 `plugin.Install` 装进 Agent。`builder` 不依赖 `plugin`；goagent-harness 的 preset 组件可以直接包装插件。
+插件把工具、提示词片段、循环钩子、中间件、回调与进程级资源打包，经 `plugin.Compose` 按“插件默认 → 宿主 Spec 确定性覆盖”的顺序合成 `builder.Spec`。`builder` 不依赖 `plugin`；goagent-harness 的 preset 组件可以直接包装插件。
 
 ```go
 type Orders struct{ cfg OrdersConfig }
@@ -28,9 +28,13 @@ if err != nil { return err }
 if err := host.Start(ctx); err != nil { return err }
 defer host.Stop(context.Background())
 
-b := builder.NewSimpleBuilder(client).WithDurableScope("support")
-if err := plugin.Install(ctx, b, host, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4})); err != nil { return err }
-agent, err := b.Build()
+hostSpec := builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{DurableScope: "support"},
+}
+spec, err := plugin.Compose(ctx, host, hostSpec, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4}))
+if err != nil { return err }
+agent, err := builder.Build(ctx, spec)
 ```
 
 规则（以代码为准）：
@@ -66,7 +70,7 @@ mcpTools, err := remote.Tools(ctx, session)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).WithTools(mcpTools...).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: mcpTools})
 ```
 
 HTTP 传输与行为说明见[官方 MCP 客户端适配](PRIORITY_CAPABILITIES_CN.md#官方-mcp-客户端适配)。

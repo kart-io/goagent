@@ -137,16 +137,16 @@ func TestDesignSnapshotErrorClassification(t *testing.T) {
 		func() error { return cached.PutWithTTL(ctx, nil, "k", rejectedSnapshot{cause: cause}, time.Hour) },
 	} {
 		err := write()
-		require.Equal(t, agentErrors.CodeStoreSerialization, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 		require.ErrorIs(t, err, cause)
 	}
 	err := s.Update(ctx, nil, "k", func(*StoreValue) (*StoreValue, error) { return nil, nil })
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	err = cached.Update(ctx, nil, "k", func(*StoreValue) (*StoreValue, error) { return nil, nil })
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	require.NoError(t, cached.cache.Close())
 	err = cached.populate(nil, "k", &StoreValue{Value: 1}, cached.writes)
-	require.Equal(t, agentErrors.CodeStoreConnection, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindUnavailable, agentErrors.KindOf(err))
 }
 
 func TestDesignUpdateFailureIsolation(t *testing.T) {

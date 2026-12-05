@@ -233,8 +233,7 @@ func (p *OpenAIProvider) Embed(ctx context.Context, text string) ([]float32, err
 // It uses the model set by llm.WithEmbeddingModel, defaulting to text-embedding-ada-002.
 func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "%s: embedding input is required", p.ProviderName()).
-			WithComponent(p.ProviderName()).WithOperation("generate_embedding")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: embedding input is required", p.ProviderName())
 	}
 	textPreview := texts[0]
 	if len(textPreview) > 100 {
@@ -252,19 +251,16 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		Dimensions: p.Config.EmbeddingDimensions,
 	})
 	if err != nil {
-		return nil, wrapProviderError(p.ProviderName(), string(model), openAIProviderError(err, *retryAfter)).
-			WithContext("text_preview", textPreview).WithOperation("generate_embedding")
+		return nil, wrapProviderError(p.ProviderName(), string(model), openAIProviderError(err, *retryAfter))
 	}
 
 	if len(resp.Data) != len(texts) {
-		return nil, agentErrors.NewLLMResponseError(p.ProviderName(), string(model),
-			fmt.Sprintf("expected %d embeddings, got %d", len(texts), len(resp.Data)))
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), string(model), fmt.Sprintf("expected %d embeddings, got %d", len(texts), len(resp.Data)))
 	}
 	out := make([][]float32, len(texts))
 	for _, d := range resp.Data {
 		if d.Index < 0 || d.Index >= len(texts) || out[d.Index] != nil {
-			return nil, agentErrors.NewLLMResponseError(p.ProviderName(), string(model),
-				fmt.Sprintf("invalid or duplicate embedding index %d", d.Index))
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), string(model), fmt.Sprintf("invalid or duplicate embedding index %d", d.Index))
 		}
 		out[d.Index] = d.Embedding
 	}
@@ -273,7 +269,7 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 
 func validateEmbeddingDimensions(provider shared.Provider, n int) error {
 	if n < 0 {
-		return agentErrors.NewInvalidConfigError(string(provider), "embedding_dimensions", "must not be negative")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", string(provider), "embedding_dimensions", "must not be negative")
 	}
 	return nil
 }

@@ -57,7 +57,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: "v1beta", Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
 	})
 	if err != nil {
-		return nil, agentErrors.NewAgentInitializationError("gemini_provider", err)
+		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "gemini_provider")
 	}
 	if base.Config.EmbeddingModel == "" {
 		base.Config.EmbeddingModel = os.Getenv(shared.EnvGeminiEmbeddingModel)
@@ -72,9 +72,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 // never mutate a shared model. System messages stay outside conversation history.
 func (p *GeminiProvider) request(req *agentllm.CompletionRequest, tools []interfaces.Tool) ([]*genai.Content, *genai.GenerateContentConfig, error) {
 	if req == nil || len(req.Messages) == 0 {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: messages are required").
-			WithComponent("gemini").
-			WithOperation("build_request")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: messages are required")
 	}
 	contents, system, err := geminiMessages(req.Messages, p.Config.SystemPrompt)
 	if err != nil {
@@ -118,9 +116,7 @@ func geminiResponseMIMEType(format *agentllm.ResponseFormat) (string, error) {
 	case agentllm.ResponseFormatJSON.Type:
 		return "application/json", nil
 	}
-	return "", agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: unsupported response format %q", format.Type).
-		WithComponent("gemini").
-		WithOperation("build_request")
+	return "", agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: unsupported response format %q", format.Type)
 }
 
 func geminiUsage(usage *agentllm.Usage) *interfaces.TokenUsage {
@@ -159,26 +155,18 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		chunk.Usage = sdkUsageDetails(sdkUsage(int(u.PromptTokenCount), int(u.CandidatesTokenCount), int(u.TotalTokenCount), int(u.CachedContentTokenCount)), int(u.ThoughtsTokenCount), int(u.ToolUsePromptTokenCount))
 	}
 	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason).
-			WithComponent("gemini").
-			WithOperation("parse_response").
-			WithContext("block_reason", resp.PromptFeedback.BlockReason)
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason)
 	}
 	if len(resp.Candidates) == 0 {
 		return chunk, nil
 	} // A stream may have a usage-only frame.
 	candidate := resp.Candidates[0]
 	if candidate == nil {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: nil candidate").
-			WithComponent("gemini").
-			WithOperation("parse_response")
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: nil candidate")
 	}
 	chunk.FinishReason = string(candidate.FinishReason)
 	if chunk.FinishReason != "" && chunk.FinishReason != "STOP" {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: incomplete or blocked response (finish=%q)", chunk.FinishReason).
-			WithComponent("gemini").
-			WithOperation("parse_response").
-			WithContext("finish_reason", chunk.FinishReason)
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete or blocked response (finish=%q)", chunk.FinishReason)
 	}
 	if chunk.FinishReason == "STOP" {
 		chunk.FinishReason = "stop"
@@ -201,14 +189,10 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		chunk.Content += part.Text
 		if f := part.FunctionCall; f != nil {
 			if len(f.PartialArgs) > 0 || (f.WillContinue != nil && *f.WillContinue) {
-				return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: incomplete function arguments").
-					WithComponent("gemini").
-					WithOperation("parse_response")
+				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete function arguments")
 			}
 			if f.Name == "" {
-				return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: function call without a name").
-					WithComponent("gemini").
-					WithOperation("parse_response")
+				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: function call without a name")
 			}
 			args := f.Args
 			if args == nil {
@@ -352,9 +336,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 func geminiSDKNext(next func() (*genai.GenerateContentResponse, error, bool)) (response *genai.GenerateContentResponse, err error, ok bool) {
 	defer func() {
 		if recover() != nil {
-			response, err, ok = nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: SDK failed to decode stream response").
-				WithComponent("gemini").
-				WithOperation("parse_response"), false
+			response, err, ok = nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: SDK failed to decode stream response"), false
 		}
 	}()
 	return next()
@@ -364,9 +346,7 @@ func (p *GeminiProvider) convertToolsToFunctions(tools []interfaces.Tool) ([]*ge
 	functions := make([]*genai.FunctionDeclaration, 0, len(tools))
 	for _, tool := range tools {
 		if tool == nil || tool.Name() == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "gemini: tool name is required").
-				WithComponent("gemini").
-				WithOperation("convert_tool_schema")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: tool name is required")
 		}
 		schema, err := p.toolSchemaToGeminiSchema(tool.ArgsSchema())
 		if err != nil {
@@ -405,9 +385,7 @@ func (p *GeminiProvider) toolSchemaToGeminiSchema(schema any) (map[string]any, e
 		return nil, err
 	}
 	if result == nil || result["type"] != "object" {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "parameters must be an object schema").
-			WithComponent("gemini").
-			WithOperation("convert_tool_schema")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "parameters must be an object schema")
 	}
 	return result, nil
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/protocol"
 )
@@ -51,7 +50,7 @@ type (
 func New(s *mg.Service, c Config) (*Handler, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || c.AgentID == "" || c.ActorFromRequest == nil {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	if c.MaxInputBytes, err = mg.RequestBytes(c.MaxInputBytes); err != nil {
 		return nil, err
@@ -145,15 +144,15 @@ func translate(err error) error {
 		return nil
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
-	case errors.Is(err, agentErrors.ErrManagementUnauthenticated):
+	case errors.Is(err, mg.ErrManagementUnauthenticated):
 		return api.ErrUnauthenticated
-	case errors.Is(err, agentErrors.ErrManagementForbidden):
+	case errors.Is(err, mg.ErrManagementForbidden):
 		return api.ErrUnauthorized
-	case errors.Is(err, agentErrors.ErrManagementNotFound):
+	case errors.Is(err, mg.ErrManagementNotFound):
 		return api.ErrTaskNotFound
-	case errors.Is(err, agentErrors.ErrManagementInvalid):
+	case errors.Is(err, mg.ErrManagementInvalid):
 		return api.ErrInvalidParams
-	case errors.Is(err, agentErrors.ErrManagementConflict), errors.Is(err, agentErrors.ErrManagementApprovalRequired), errors.Is(err, agentErrors.ErrManagementUnsupported):
+	case errors.Is(err, mg.ErrManagementConflict), errors.Is(err, mg.ErrManagementApprovalRequired), errors.Is(err, mg.ErrManagementUnsupported):
 		return api.ErrUnsupportedOperation
 	default:
 		return api.ErrInternalError

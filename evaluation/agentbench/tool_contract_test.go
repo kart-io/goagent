@@ -89,7 +89,7 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 		ctrl, err := budget.NewDurable(budget.Config{RootKey: "receipt", Version: "v2", MaxModelRequests: 3, MaxToolCalls: 1}, store)
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(budget.WithController(context.Background(), ctrl), "receipt"), store)
-		a, err := builder.NewSimpleBuilder(model).WithDurableScope("strict-v2").WithTools(d.Tools()...).WithMaxIterations(5).WithTurnStopping(tools.HookSpec{Name: "tool-contract"}, contract.Stop).Build()
+		a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Config: builder.AgentConfig{DurableScope: "strict-v2", MaxIterations: 5, TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 		require.NoError(t, err)
 		out, err := a.AsRunnable().Invoke(ctx, "核验后只输出回执")
 		require.NoError(t, err)
@@ -105,10 +105,10 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 func TestToolContractFailsAfterOneCorrection(t *testing.T) {
 	contract := receiptContract(true)
 	model := mocks.NewScriptedClient(mocks.TextReply("错误答案", `{"receipt":"receipt-test-91"}`), mocks.TextReply("仍是错误格式", `{"receipt":"receipt-test-91"}`))
-	a, err := builder.NewSimpleBuilder(model).WithTools(tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		t.Fatal("不应执行工具")
 		return nil, nil
-	})).WithMaxIterations(5).WithTurnStopping(tools.HookSpec{Name: "tool-contract"}, contract.Stop).Build()
+	})}, Config: builder.AgentConfig{MaxIterations: 5, TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "只输出回执")
 	require.Error(t, err)

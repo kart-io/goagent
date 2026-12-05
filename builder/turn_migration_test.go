@@ -9,7 +9,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -119,7 +118,7 @@ func TestTurnMigrationDeclarativeCompatibleVsBreaking(t *testing.T) {
 				require.Equal(t, "v1-answer", turn2.Content)
 				require.Len(t, model.requests, 1, "replayed turn must not call model again")
 			} else {
-				require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+				require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 				require.Len(t, model.requests, 1)
 			}
 		})
@@ -160,7 +159,7 @@ func TestTurnMigrationPriorIntentsMatchesLegacyRecordWithoutFingerprint(t *testi
 	}
 	// Declarative AllowPromptWording alone cannot verify a legacy record without fingerprint -> fails closed.
 	_, err = readPlainModelTurn(withTurnMigration(ctx, &TurnMigrationPolicy{AllowPromptWording: true}), "model/answer/0", model, newReq, emit)
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// PriorIntents maps new prompt back to old prompt -> matches stored InputHash and replays.
 	migCtx := withTurnMigration(ctx, &TurnMigrationPolicy{
@@ -194,12 +193,7 @@ func TestWithTurnMigrationBuilderOptionEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "final"}})
 
-	agentV1, err := NewSimpleBuilder(model).
-		WithDurableScope("scope-1").
-		WithSystemPrompt("be concise").
-		WithTools(dispatcher.Tools()...).
-		WithMaxIterations(2).
-		Build()
+	agentV1, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2}})
 	require.NoError(t, err)
 	out1, err := agentV1.AsRunnable().Invoke(ctx, "hello")
 	require.NoError(t, err)
@@ -207,24 +201,13 @@ func TestWithTurnMigrationBuilderOptionEndToEnd(t *testing.T) {
 	require.Len(t, model.requests, 1)
 
 	// Without WithTurnMigration, changed system prompt refuses replay.
-	agentV2NoMig, err := NewSimpleBuilder(model).
-		WithDurableScope("scope-1").
-		WithSystemPrompt("be concise and polite").
-		WithTools(dispatcher.Tools()...).
-		WithMaxIterations(2).
-		Build()
+	agentV2NoMig, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2}})
 	require.NoError(t, err)
 	_, err = agentV2NoMig.AsRunnable().Invoke(ctx, "hello")
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// With WithTurnMigration(AllowPromptWording: true), replays seamlessly without calling model.
-	agentV2, err := NewSimpleBuilder(model).
-		WithDurableScope("scope-1").
-		WithSystemPrompt("be concise and polite").
-		WithTools(dispatcher.Tools()...).
-		WithMaxIterations(2).
-		WithTurnMigration(TurnMigrationPolicy{AllowPromptWording: true}).
-		Build()
+	agentV2, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2, TurnMigration: &TurnMigrationPolicy{AllowPromptWording: true}}})
 	require.NoError(t, err)
 	out2, err := agentV2.AsRunnable().Invoke(ctx, "hello")
 	require.NoError(t, err)
@@ -256,7 +239,7 @@ func TestTurnMigrationBudgetThresholdRelaxation(t *testing.T) {
 
 	// Without AllowThresholdRelaxation, refused.
 	_, err = readJournaledTurn(ctx2, 0, model, req, nil, false, false, recallSlot{}, emit)
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// With AllowThresholdRelaxation, replays without calling model.
 	turn2, err := readJournaledTurn(withTurnMigration(ctx2, &TurnMigrationPolicy{AllowThresholdRelaxation: true}), 0, model, req, nil, false, false, recallSlot{}, emit)

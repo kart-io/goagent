@@ -16,12 +16,8 @@ import (
 )
 
 // wrapProviderError 保留 SDK 原因与恢复提示，并为提供方请求补充统一的业务上下文。
-func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.AgentError {
-	return agentErrors.Wrap(cause, cause.ErrorCode(), "模型请求失败").
-		WithComponent("llm").
-		WithOperation("request").
-		WithContext("provider", provider).
-		WithContext("model", model)
+func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.Error {
+	return agentErrors.Wrap(cause, cause.ErrorKind(), "模型请求失败")
 }
 
 type retryAfterKey struct{}

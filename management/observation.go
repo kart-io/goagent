@@ -6,7 +6,6 @@ import (
 	"sort"
 	"time"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -113,7 +112,7 @@ func addTokens(target **interfaces.TokenUsage, value interfaces.TokenUsage) erro
 	src := []int{value.PromptTokens, value.CompletionTokens, value.TotalTokens, value.CachedTokens, value.ReasoningTokens, value.ToolUsePromptTokens}
 	for i, v := range src {
 		if v < 0 || *dst[i] > math.MaxInt-v {
-			return agentErrors.ErrManagementInvalid
+			return ErrManagementInvalid
 		}
 	}
 	for i, v := range src {
@@ -157,7 +156,7 @@ func addRunTotals(dst *RunTotals, run Run, known *interfaces.TokenUsage) error {
 func (s *Service) SummarizeRuns(ctx context.Context, a Actor, q Query) (RunSummary, error) {
 	out := RunSummary{Agents: []RunGroup{}, Sessions: []RunGroup{}, UnattributedComplete: true, Totals: RunTotals{States: map[TaskState]int{}, Complete: true, DurationComplete: true}}
 	if q.Cursor != "" {
-		return out, agentErrors.ErrManagementInvalid
+		return out, ErrManagementInvalid
 	}
 	if q.CreatedTo.IsZero() {
 		q.CreatedTo = s.cfg.Now().UTC()

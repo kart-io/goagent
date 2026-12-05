@@ -119,8 +119,7 @@ func TestParallelToolCallsPeakAndOrder(t *testing.T) {
 				[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("0", "1", "2", "3", "4")}},
 				[]*llm.StreamChunk{{Delta: "汇总"}, {Done: true, FinishReason: "stop"}},
 			)
-			agent, err := NewSimpleBuilder(model).WithTools(probeTools(t, probe, tc.maxConcurrency)...).
-				WithParallelToolCalls(tc.limit).WithMaxIterations(3).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: probeTools(t, probe, tc.maxConcurrency), Config: AgentConfig{ParallelToolCalls: tc.limit, MaxIterations: 3}})
 			require.NoError(t, err)
 			events, err := agent.ExecuteStream(context.Background(), "并发")
 			require.NoError(t, err)
@@ -153,7 +152,7 @@ func TestParallelToolCallFailureDoesNotCancelSiblings(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store)
 	probe := &concurrencyProbe{}
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("1", "bad", "2")}})
-	agent, err := NewSimpleBuilder(model).WithDurableScope("parallel").WithTools(probeTools(t, probe, 4)...).WithParallelToolCalls(4).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: probeTools(t, probe, 4), Config: AgentConfig{DurableScope: "parallel", ParallelToolCalls: 4, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "并发")
 	require.ErrorContains(t, err, "执行失败")
@@ -188,7 +187,7 @@ func TestParallelToolCallsReplay(t *testing.T) {
 		[]*llm.StreamChunk{{Delta: "汇总"}, {Done: true, FinishReason: "stop"}},
 	)
 	for range 2 {
-		agent, err := NewSimpleBuilder(model).WithDurableScope("parallel").WithTools(business...).WithParallelToolCalls(4).WithMaxIterations(3).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: business, Config: AgentConfig{DurableScope: "parallel", ParallelToolCalls: 4, MaxIterations: 3}})
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(ctx, "并发")
 		require.NoError(t, err)
@@ -219,7 +218,7 @@ func TestParallelToolCallsFallBackToSequential(t *testing.T) {
 			[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: calls}},
 			[]*llm.StreamChunk{{Delta: "汇总"}, {Done: true, FinishReason: "stop"}},
 		)
-		agent, err := NewSimpleBuilder(model).WithTools(append(probeTools(t, probe, 4), NewMockTool("plain", "结果"))...).WithParallelToolCalls(4).WithMaxIterations(3).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: append(probeTools(t, probe, 4), NewMockTool("plain", "结果")), Config: AgentConfig{ParallelToolCalls: 4, MaxIterations: 3}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "并发")
 		require.NoError(t, err)

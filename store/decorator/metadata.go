@@ -20,7 +20,7 @@ func NewWithMetadata(s store.Store, metadata map[string]interface{}) *WithMetada
 	d := &WithMetadata{store: s}
 	copy, err := snapshot.Clone(metadata)
 	if err != nil {
-		d.initErr = agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储元数据快照失败").WithComponent("store_metadata").WithOperation("configure")
+		d.initErr = agentErrors.Wrap(err, agentErrors.KindInternal, "存储元数据快照失败")
 		return d
 	}
 	d.metadata = copy.(map[string]interface{})
@@ -39,7 +39,7 @@ func (d *WithMetadata) PutWithMetadata(ctx context.Context, namespace []string, 
 	}
 	writer, ok := d.store.(store.MetadataWriter)
 	if !ok {
-		return agentErrors.New(agentErrors.CodeInvalidConfig, "存储后端不支持原子元数据写入：需要实现 store.MetadataWriter").WithComponent("store_metadata").WithOperation("put")
+		return agentErrors.New(agentErrors.KindInvalidConfig, "存储后端不支持原子元数据写入：需要实现 store.MetadataWriter")
 	}
 	merged := make(map[string]interface{}, len(d.metadata)+len(metadata))
 	for k, v := range d.metadata {

@@ -4,6 +4,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ type Config struct {
 	Tracer    trace.Tracer
 	Principal interfaces.Principal
 	Authority interfaces.AuthorityScope
+	Clock     interfaces.Clock
+	Errors    ErrorPolicy
 }
 
 // Scope holds the immutable wiring of one logical execution. Each call binds
@@ -55,35 +58,62 @@ func typedNil(v any) bool {
 }
 func validID(id string) bool { return id != "" && strings.TrimSpace(id) == id }
 
+func joinValidationErrors(errs []error) error {
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return errs[0]
+	default:
+		return errors.Join(errs...)
+	}
+}
+
 // NewScope validates identities, budget and optional components before
-// execution. It does not access the store.
+// execution, reporting all configuration problems at once. It does not access
+// the store.
 func NewScope(config Config) (*Scope, error) {
+	var errs []error
 	if !validID(config.RunID) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: RunID 必须非空且无首尾空白").WithComponent("execution").WithOperation("new_scope")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: RunID 必须非空且无首尾空白（请在 execution.Config.RunID 中设置唯一运行标识）"))
 	}
 	if config.Timeout < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: Timeout 不能为负数").WithComponent("execution").WithOperation("new_scope")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Timeout 不能为负数"))
 	}
-	if typedNil(config.Journal) || typedNil(config.Observer) || typedNil(config.Tracer) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: Journal、Observer 或 Tracer 不能为带类型的 nil").WithComponent("execution").WithOperation("new_scope")
+	if typedNil(config.Journal) || typedNil(config.Observer) || typedNil(config.Tracer) || typedNil(config.Clock) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Journal、Observer、Tracer 或 Clock 不能为带类型的 nil"))
 	}
 	if !config.Principal.Valid() && (!reflect.ValueOf(config.Principal).IsZero() || !reflect.ValueOf(config.Authority).IsZero()) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: 设置身份或权限时 Principal.Subject 不能为空").WithComponent("execution").WithOperation("new_scope")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 设置身份或权限时 Principal.Subject 不能为空"))
+	}
+	if config.Budget != nil && validID(config.RunID) {
+		if config.Budget.Configuration().RootKey != config.RunID {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID"))
+		}
+		if config.Journal != nil && !typedNil(config.Journal) && !config.Budget.IsDurable() {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 绑定日志时必须使用持久预算（请改用 budget.NewDurable）"))
+		}
+	}
+	if err := joinValidationErrors(errs); err != nil {
+		return nil, err
 	}
 	config.Principal = config.Principal.Clone()
 	config.Authority = config.Authority.Clone()
 	if config.SessionID == "" {
 		config.SessionID = config.RunID
 	}
-	if config.Budget != nil {
-		if config.Budget.Configuration().RootKey != config.RunID {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: 预算 RootKey 必须等于 RunID").WithComponent("execution").WithOperation("new_scope")
-		}
-		if config.Journal != nil && !config.Budget.IsDurable() {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: 绑定日志时必须使用持久预算").WithComponent("execution").WithOperation("new_scope")
-		}
+	if config.Clock == nil {
+		config.Clock = interfaces.SystemClock()
 	}
 	return &Scope{config: config, valid: true}, nil
+}
+
+// Now returns the current time from the scope's instance-level clock.
+func (s *Scope) Now() time.Time {
+	if s == nil || s.config.Clock == nil {
+		return time.Now()
+	}
+	return s.config.Clock.Now()
 }
 
 // RunID returns the root run identity the host passes to a graph RunRequest.
@@ -102,42 +132,64 @@ func (s *Scope) SessionID() string {
 	return s.config.SessionID
 }
 
+// FromContext returns the execution Scope bound to ctx by Scope.Bind.
+func FromContext(ctx context.Context) (*Scope, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	s, ok := ctx.Value(scopeKey{}).(*Scope)
+	return s, ok && s != nil && s.valid
+}
+
+// MustFromContext returns the Scope bound to ctx or panics with an actionable
+// diagnostic explaining how to bind one.
+func MustFromContext(ctx context.Context) *Scope {
+	if s, ok := FromContext(ctx); ok {
+		return s
+	}
+	panic("execution.MustFromContext 需要已绑定 Scope 的上下文：请传入 scope.Bind(ctx) 返回的 ctx，而不是 context.Background()")
+}
+
 // Bind binds the root execution key; graphs and agents still derive their own
 // durable keys. With a valid Principal it also binds the identity and authority;
 // if ctx already carries a binding, the Scope's must be within it. The returned cancel only cancels the derived context and does
 // not close the host's journal or observation resources.
 func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if s == nil || !s.valid {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: Scope 尚未初始化").WithComponent("execution").WithOperation("bind")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Scope 尚未初始化（请通过 execution.NewScope 创建）")
 	}
 	if ctx == nil {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: context 不能为空").WithComponent("execution").WithOperation("bind")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: context 不能为空")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	var errs []error
 	if ctx.Value(scopeKey{}) != nil {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: context 已绑定 Scope").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: context 已绑定 Scope"))
 	}
 	if durable.JournalStore(ctx) != nil {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: context 已绑定日志").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: context 已绑定日志"))
 	}
 	if key := durable.ExecutionKey(ctx); key != "" && key != s.config.RunID {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: 执行键冲突").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 执行键冲突"))
 	}
 	if id := tools.SessionIDFrom(ctx); id != "" && id != s.config.SessionID {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: 会话身份冲突").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 会话身份冲突"))
 	}
 	if id := observe.RunIDFromContext(ctx); id != "" && id != s.config.RunID {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: 观测 RunID 冲突").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 观测 RunID 冲突"))
 	}
 	if c, ok := budget.FromContext(ctx); ok && c != s.config.Budget {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: 预算控制器冲突").WithComponent("execution").WithOperation("bind")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 预算控制器冲突"))
+	}
+	if err := joinValidationErrors(errs); err != nil {
+		return nil, nil, err
 	}
 	if s.config.Principal.Valid() {
 		bound, err := interfaces.BindAuthority(ctx, s.config.Principal, s.config.Authority)
 		if err != nil {
-			return nil, nil, agentErrors.Wrap(err, agentErrors.CodeAccessDenied, "execution: 身份或权限超出宿主 context 已绑定的范围").WithComponent("execution").WithOperation("bind")
+			return nil, nil, agentErrors.Wrap(err, agentErrors.KindPermissionDenied, "execution: 身份或权限超出宿主 context 已绑定的范围")
 		}
 		ctx = bound
 	}
@@ -172,18 +224,18 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	return ctx, cancel, nil
 }
 
-// ConfigureBuilder sets stable session and agent identities; it neither builds
-// nor closes the agent. Callers should keep both settings afterwards and use
-// the same agentID when rebuilding.
-func ConfigureBuilder(b *builder.AgentBuilder, s *Scope, agentID string) (*builder.AgentBuilder, error) {
-	if b == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: builder 不能为空").WithComponent("execution").WithOperation("configure_builder")
-	}
+// ConfigureSpec sets stable session and agent identities on spec; it neither
+// builds nor closes the agent. Callers should keep both settings afterwards
+// and use the same agentID when rebuilding.
+func ConfigureSpec(spec builder.Spec, s *Scope, agentID string) (builder.Spec, error) {
 	if s == nil || !s.valid {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "execution: Scope 尚未初始化").WithComponent("execution").WithOperation("configure_builder")
+		return builder.Spec{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Scope 尚未初始化")
 	}
 	if !validID(agentID) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "execution: agentID 必须非空且无首尾空白").WithComponent("execution").WithOperation("configure_builder")
+		return builder.Spec{}, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: agentID 必须非空且无首尾空白")
 	}
-	return b.WithSessionID(s.config.SessionID).WithDurableScope(agentID).WithAgentID(agentID), nil
+	spec.Config.SessionID = s.config.SessionID
+	spec.Config.DurableScope = agentID
+	spec.Config.AgentID = agentID
+	return spec, nil
 }

@@ -68,9 +68,16 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 		})))
 		dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 		require.NoError(t, err)
-		configured, err := execution.ConfigureBuilder(builder.NewSimpleBuilder(model).WithTools(dispatcher.Tools()...).WithReturnDirectTools("write").WithMaxIterations(1), scope, "support-agent")
+		configured, err := execution.ConfigureSpec(builder.Spec{
+			Client: model,
+			Tools:  dispatcher.Tools(),
+			Config: builder.AgentConfig{
+				ReturnDirectTools: []string{"write"},
+				MaxIterations:     1,
+			},
+		}, scope, "support-agent")
 		require.NoError(t, err)
-		agent, err := configured.BuildContext(ctx)
+		agent, err := builder.Build(ctx, configured)
 		require.NoError(t, err)
 		g := workflow.NewGraph[string]()
 		require.NoError(t, g.AddNode("effect", func(ctx context.Context, input string) (string, error) {
@@ -129,19 +136,16 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 	}
 }
 
-func TestConfigureBuilderValidation(t *testing.T) {
+func TestConfigureSpecValidation(t *testing.T) {
 	scope, err := execution.NewScope(execution.Config{RunID: "run"})
 	require.NoError(t, err)
-	b := builder.NewSimpleBuilder(&scopeModel{})
+	spec := builder.Spec{Client: &scopeModel{}}
 	for _, id := range []string{"", " agent", "agent "} {
-		_, err := execution.ConfigureBuilder(b, scope, id)
+		_, err := execution.ConfigureSpec(spec, scope, id)
 		require.Error(t, err)
 	}
-	_, err = execution.ConfigureBuilder(b, (*execution.Scope)(nil), "agent")
+	_, err = execution.ConfigureSpec(spec, (*execution.Scope)(nil), "agent")
 	require.Error(t, err)
-	_, err = execution.ConfigureBuilder(b, &execution.Scope{}, "agent")
-	require.Error(t, err)
-	var empty *builder.AgentBuilder
-	_, err = execution.ConfigureBuilder(empty, scope, "agent")
+	_, err = execution.ConfigureSpec(spec, &execution.Scope{}, "agent")
 	require.Error(t, err)
 }

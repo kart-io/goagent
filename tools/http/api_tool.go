@@ -43,8 +43,7 @@ func (l apiLimits) resolve() (apiLimits, error) {
 		case v == Unlimited:
 			return 0, nil
 		case v < 0:
-			return 0, agentErrors.New(agentErrors.CodeInvalidConfig, "api tool response size and redirect caps must be positive, 0 or Unlimited").
-				WithComponent("api_tool").WithOperation("build")
+			return 0, agentErrors.New(agentErrors.KindInvalidConfig, "api tool response size and redirect caps must be positive, 0 or Unlimited")
 		}
 		return v, nil
 	}
@@ -114,10 +113,10 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 	tool.base = base
 	client.Resty().SetRedirectPolicy(resty.RedirectPolicyFunc(func(req *http.Request, via []*http.Request) error {
 		if limits.redirects > 0 && len(via) >= limits.redirects {
-			return agentErrors.Newf(agentErrors.CodeToolValidation, "stopped after %d redirects", limits.redirects)
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "stopped after %d redirects", limits.redirects)
 		}
 		if base != nil && !sameOrigin(req.URL, base) {
-			return agentErrors.Newf(agentErrors.CodeToolValidation, "redirect to a host other than base URL is not allowed")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "redirect to a host other than base URL is not allowed")
 		}
 		return nil
 	}))
@@ -185,7 +184,7 @@ func (a *APITool) DurableCallPolicy(args map[string]any) (durable.OperationPolic
 
 // run 执行 HTTP 请求
 func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(a.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(a.Name())
 	if a.invalid != nil {
 		return nil, a.invalid
 	}
@@ -294,9 +293,7 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	if !success {
 		// HTTP 请求失败但有响应，返回部分结果
 		return resp.ExecutionError(fmt.Sprintf("HTTP request failed with status %d", httpResp.StatusCode()), result,
-			agentErrors.New(agentErrors.CodeToolExecution, "HTTP request failed with non-2xx status").
-				WithContext(shared.FieldStatusCode, httpResp.StatusCode()).
-				WithContext(shared.FieldURL, agentErrors.RedactURL(urlStr)))
+			agentErrors.New(agentErrors.KindInternal, "HTTP request failed with non-2xx status"))
 	}
 
 	return resp.Success(result, map[string]interface{}{
@@ -345,7 +342,7 @@ func rejectNonPublic(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	if addr, err := netip.ParseAddr(host); err != nil || !publicAddress(addr) {
-		return agentErrors.Newf(agentErrors.CodeToolValidation, "connection to non-public address %s is not allowed", host)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "connection to non-public address %s is not allowed", host)
 	}
 	return nil
 }

@@ -51,7 +51,7 @@ func NewCalculatorTool() *CalculatorTool {
 
 // run 执行计算
 func (c *CalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(c.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(c.Name())
 
 	expression, ok := input.Args["expression"].(string)
 	if !ok {
@@ -97,10 +97,7 @@ type exprParser struct {
 }
 
 func calcError(msg, expr string) error {
-	return agentErrors.New(agentErrors.CodeToolExecution, msg).
-		WithComponent("calculator_tool").
-		WithOperation("evaluate_expression").
-		WithContext("expression", expr)
+	return agentErrors.New(agentErrors.KindInternal, msg)
 }
 
 func (p *exprParser) accept(c byte) bool {
@@ -206,10 +203,7 @@ func (p *exprParser) primary() (float64, error) {
 	}
 	num, err := strconv.ParseFloat(p.src[start:p.pos], 64)
 	if err != nil {
-		return 0, agentErrors.Wrap(err, agentErrors.CodeToolExecution, "invalid number").
-			WithComponent("calculator_tool").
-			WithOperation("evaluate_expression").
-			WithContext("expression", p.src[start:])
+		return 0, agentErrors.Wrap(err, agentErrors.KindInternal, "invalid number")
 	}
 	return num, nil
 }
@@ -282,7 +276,7 @@ func NewAdvancedCalculatorTool(operations CalculatorOperations) *AdvancedCalcula
 //
 //nolint:gocyclo // High complexity is inherent due to multiple math operations
 func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(a.Name()).WithOperation("advanced_run")
+	resp := tools.NewToolErrorResponse(a.Name())
 
 	operation, ok := input.Args["operation"].(string)
 	if !ok {

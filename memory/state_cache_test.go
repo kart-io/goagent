@@ -76,7 +76,7 @@ func TestStateCodecRejectsCorruption(t *testing.T) {
 	} {
 		_, err := decodeBlob(framing)
 		require.Error(t, err, name)
-		require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateLoad), name)
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal), name)
 	}
 	blob, err := decodeBlob(data)
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestStateCodecRejectsCorruption(t *testing.T) {
 			bad.Chunks[0] = mangle(blob.Chunks[0])
 			_, err := decodeState(bad, testNS)
 			require.Error(t, err)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateLoad))
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal))
 		})
 	}
 }
@@ -218,7 +218,7 @@ func TestStateCacheUnaffectedByFailedMutate(t *testing.T) {
 		return nil
 	}
 	_, err = m.mutate(ctx, testNS, "", addRecord("lost"))
-	require.ErrorIs(t, err, agentErrors.ErrMemoryCommitUnknown)
+	require.ErrorIs(t, err, ErrMemoryCommitUnknown)
 
 	_, s, err := m.read(ctx, testNS)
 	require.NoError(t, err)
@@ -332,7 +332,7 @@ func TestMutateRejectsForeignNamespace(t *testing.T) {
 		t.Records.Put("x", Record{ID: "x", Namespace: []string{"t1", "bob"}})
 		return nil
 	})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput), "对象属于其他命名空间时拒绝提交：%v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "对象属于其他命名空间时拒绝提交：%v", err)
 }
 
 // 调用方事后修改传入的 ns，不影响缓存中的对象。
@@ -369,7 +369,7 @@ func TestStateCodecHeaderIntegrity(t *testing.T) {
 				_, err = decodeState(blob, testNS)
 			}
 			require.Error(t, err)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateLoad))
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal))
 		})
 	}
 	t.Run("容忍 JSON 空白", func(t *testing.T) {
@@ -438,7 +438,7 @@ func TestMutateCommitDeadline(t *testing.T) {
 	}
 	start := time.Now()
 	_, err := m.mutate(ctx, testNS, "", addRecord("a"))
-	require.ErrorIs(t, err, agentErrors.ErrMemoryCommitUnknown)
+	require.ErrorIs(t, err, ErrMemoryCommitUnknown)
 	require.Less(t, time.Since(start), 2*time.Second)
 }
 

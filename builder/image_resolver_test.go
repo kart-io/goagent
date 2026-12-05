@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
 )
@@ -71,16 +72,23 @@ func lastUser(t *testing.T, req llm.CompletionRequest) llm.Message {
 	return llm.Message{}
 }
 
-func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*AgentBuilder) *AgentBuilder) *ConfigurableAgent {
+func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*Spec)) *ConfigurableAgent {
 	t.Helper()
-	b := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("img")
+	spec := Spec{
+		Client: model,
+		Config: AgentConfig{
+			SessionID:    "s",
+			SessionLog:   store,
+			DurableScope: "img",
+		},
+	}
 	if r != nil {
-		b = b.WithImageResolver(r.resolve, p)
+		spec.Images = &ImageConfig{Resolve: r.resolve, Policy: p}
 	}
 	for _, c := range configure {
-		b = c(b)
+		c(&spec)
 	}
-	agent, err := b.Build()
+	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	return agent
 }
@@ -94,20 +102,26 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.ToolCallReply("查", mocks.ToolCall("c1", "lookup", "{}")), mocks.TextReply("好", "好"))
 	r := resolveTo(dataURL)
 	var stepImages, hookImages [][]llm.ImagePart
-	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(b *AgentBuilder) *AgentBuilder {
-		return b.WithTools(plainTool()).
-			WithPreStep(testSpec("pre", ""), func(_ context.Context, s *Step) (PreStepResult, error) {
+	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(spec *Spec) {
+		spec.Tools = []interfaces.Tool{plainTool()}
+		spec.Config.PreStep = append(spec.Config.PreStep, HookRule[PreStepHook]{
+			Spec: testSpec("pre", ""),
+			Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 				for _, m := range s.Messages {
 					if m.Role == constants.RoleUser {
 						stepImages = append(stepImages, m.Images)
 					}
 				}
 				return PreStepResult{}, nil
-			}).
-			WithRequestHook(testSpec("request", ""), func(_ context.Context, req *ModelRequest) error {
+			},
+		})
+		spec.Config.RequestHooks = append(spec.Config.RequestHooks, HookRule[RequestHook]{
+			Spec: testSpec("request", ""),
+			Hook: func(_ context.Context, req *ModelRequest) error {
 				hookImages = append(hookImages, lastUser(t, *req.Request).Images)
 				return nil
-			})
+			},
+		})
 	})
 	_, err := agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{imageRef(1)}})
 	require.NoError(t, err)
@@ -150,8 +164,8 @@ func TestResolverURLChangeKeepsIntent(t *testing.T) {
 		return fmt.Sprintf("https://cdn.example/%s?sig=%d", req.Part.Ref, n), nil
 	}}
 	input := UserInput{Text: "看图", Images: []llm.ImagePart{imageRef(1)}}
-	resend := func(b *AgentBuilder) *AgentBuilder {
-		return b.WithInterruptedModelResends(1)
+	resend := func(spec *Spec) {
+		spec.Config.InterruptedModelResends = 1
 	}
 
 	// 第一次请求挂起到进程停止，回合未落盘。
@@ -283,14 +297,18 @@ func TestTurnAgeCountsSessionTurnsNotInTurnMessages(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.TextReply("1", "答1"), mocks.TextReply("2a", "答2a"), mocks.TextReply("2b", "答2b"), mocks.TextReply("3", "答3"))
 	r := resolveTo(dataURL)
 	continued := 0
-	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(b *AgentBuilder) *AgentBuilder {
-		return b.WithTools(plainTool()).WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
-			// 只在第 2 轮续跑一次：轮次内追加的用户消息不开始新轮次。
-			if len(model.Requests()) == 2 && continued == 0 {
-				continued++
-				return "再看看", nil
-			}
-			return "", nil
+	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(spec *Spec) {
+		spec.Tools = []interfaces.Tool{plainTool()}
+		spec.Config.TurnStopping = append(spec.Config.TurnStopping, HookRule[TurnStoppingHook]{
+			Spec: testSpec("stopping", ""),
+			Hook: func(context.Context, *Stopping) (string, error) {
+				// 只在第 2 轮续跑一次：轮次内追加的用户消息不开始新轮次。
+				if len(model.Requests()) == 2 && continued == 0 {
+					continued++
+					return "再看看", nil
+				}
+				return "", nil
+			},
 		})
 	})
 	var calls [][]ImageRequest
@@ -313,10 +331,10 @@ func TestEmptyImagePartRejectedBeforeSessionLog(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
 	agent := imageAgent(t, model, store, resolveTo(dataURL), ImagePolicy{})
 	_, err := agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{{}}})
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "%v", err)
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%v", err)
 	require.Zero(t, model.Calls())
 	_, err = store.Read(context.Background(), "s", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound, "未写入会话日志")
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "未写入会话日志")
 }
 
 func TestMaxImagesPerRequestKeepsNewest(t *testing.T) {
@@ -336,17 +354,16 @@ func TestImageRefWithoutResolverFails(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			store := session.NewMemoryStore()
 			model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
-			agent := imageAgent(t, model, store, nil, ImagePolicy{}, func(b *AgentBuilder) *AgentBuilder {
+			agent := imageAgent(t, model, store, nil, ImagePolicy{}, func(spec *Spec) {
 				if test.tools {
-					return b.WithTools(plainTool())
+					spec.Tools = []interfaces.Tool{plainTool()}
 				}
-				return b
 			})
 			_, err := agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{imageRef(1)}})
-			require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "%v", err)
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%v", err)
 			require.Zero(t, model.Calls())
 			_, err = store.Read(context.Background(), "s", 0)
-			require.ErrorIs(t, err, agentErrors.ErrSessionNotFound, "未开始轮次")
+			require.ErrorIs(t, err, session.ErrSessionNotFound, "未开始轮次")
 		})
 	}
 }
@@ -354,7 +371,7 @@ func TestImageRefWithoutResolverFails(t *testing.T) {
 func TestHistoryRefWithoutResolverFailsBeforeModel(t *testing.T) {
 	req := &llm.CompletionRequest{Messages: []llm.Message{{Role: constants.RoleUser, Content: "看图", Images: []llm.ImagePart{imageRef(1)}}}}
 	_, err := resolveImages(withImageConfig(context.Background(), nil, nil), req)
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 
 	// 已有 URL 的图片不需要解析器。
 	withURL := &llm.CompletionRequest{Messages: []llm.Message{{Role: constants.RoleUser, Images: []llm.ImagePart{{URL: "https://example.com/a.png"}}}}}
@@ -390,10 +407,14 @@ func TestTransientResolverErrorFailsRequest(t *testing.T) {
 			return dataURL(req), nil
 		}}
 		var seen []error
-		retry := func(b *AgentBuilder) *AgentBuilder {
-			return b.WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
-				seen = append(seen, f.Err)
-				return RequestErrorDecision{Action: RequestRetry}, nil
+		retry := func(spec *Spec) {
+			spec.Config.MaxRequestRecoveries = 1
+			spec.Config.RequestErrorHooks = append(spec.Config.RequestErrorHooks, HookRule[RequestErrorHook]{
+				Spec: testSpec("recover", ""),
+				Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+					seen = append(seen, f.Err)
+					return RequestErrorDecision{Action: RequestRetry}, nil
+				},
 			})
 		}
 		_, err := imageAgent(t, model, session.NewMemoryStore(), r, ImagePolicy{}, retry).AsRunnable().
@@ -417,8 +438,8 @@ func TestWithImageResolverValidatesPolicy(t *testing.T) {
 		{"张数为负", r, ImagePolicy{MaxImagesPerRequest: -1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := NewSimpleBuilder(mocks.NewScriptedClient()).WithImageResolver(test.resolver, test.policy).Build()
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+			_, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(), Images: &ImageConfig{Resolve: test.resolver, Policy: test.policy}})
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err), "%v", err)
 		})
 	}
 }

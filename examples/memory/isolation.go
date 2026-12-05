@@ -76,7 +76,7 @@ func unboundRejected(ctx context.Context, root string) error {
 	var checks []check
 	for _, op := range ops {
 		err := op.do(ctx)
-		checks = append(checks, check{fmt.Sprintf("未绑定时 %s 的错误码（错误：%v）", op.name, err), agentErrors.GetCode(err), agentErrors.CodeInvalidInput})
+		checks = append(checks, check{fmt.Sprintf("未绑定时 %s 的错误码（错误：%v）", op.name, err), agentErrors.KindOf(err), agentErrors.KindInvalidInput})
 	}
 	// 正向对照：同样的 Remember 绑定命名空间后成功，且只看得到这一条，说明未绑定的写入没有落到任何命名空间。
 	actx := memory.WithNamespace(ctx, alice...)
@@ -310,8 +310,8 @@ func snapshotHydrate(ctx context.Context, root string) error {
 	}
 	return verify(
 		check{"快照引用数", len(snap.Refs), 2},
-		check{"换命名空间：errors.Is(ErrMemoryNamespaceChanged)", errors.Is(crossErr, agentErrors.ErrMemoryNamespaceChanged), true},
-		check{"换命名空间：错误码", agentErrors.GetCode(crossErr), agentErrors.CodeConflict},
+		check{"换命名空间：errors.Is(ErrMemoryNamespaceChanged)", errors.Is(crossErr, memory.ErrMemoryNamespaceChanged), true},
+		check{"换命名空间：错误码", agentErrors.KindOf(crossErr), agentErrors.KindConflict},
 		check{"换命名空间：召回正文", crossed.Text, ""},
 		check{"换命名空间：采用的引用", len(used), 0},
 		check{"遗忘后还原：只采用未遗忘的引用", refIDs(kept), []string{keep.ID}},

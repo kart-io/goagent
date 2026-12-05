@@ -164,13 +164,11 @@ func TestDefaultPanicHandler(t *testing.T) {
 		err := handler.HandlePanic(ctx, "test_component", "test_op", "test panic", "stack trace here")
 
 		require.Error(t, err)
-		agentErr, ok := err.(*agentErrors.AgentError)
+		agentErr, ok := err.(*agentErrors.Error)
 		require.True(t, ok, "Should return AgentError")
 
-		assert.Equal(t, agentErrors.CodeInternal, agentErr.Code)
-		assert.Equal(t, "test_component", agentErr.Component)
-		assert.Equal(t, "test_op", agentErr.Operation)
-		assert.Empty(t, agentErr.Context, "panic 值与调用栈不进入 Context")
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
+		assert.Empty(t, agentErr.Attrs, "panic 值与调用栈不进入 Attrs")
 		assert.Equal(t, "panic 已恢复", agentErr.Message)
 		assert.Contains(t, err.Error(), "test_component.test_op 发生 panic")
 		assert.NotContains(t, err.Error(), "test panic")
@@ -635,10 +633,10 @@ func TestPanicErrorTextRedactsValueAndStack(t *testing.T) {
 		err := NewPanicHandlerRegistry().HandlePanic(ctx, "comp", "op", secret)
 		assertRedacted(t, err)
 		assert.Contains(t, err.Error(), "comp.op 发生 panic")
-		var agentErr *agentErrors.AgentError
+		var agentErr *agentErrors.Error
 		require.ErrorAs(t, err, &agentErr)
-		assert.Equal(t, agentErrors.CodeInternal, agentErr.Code)
-		assert.NotContains(t, fmt.Sprint(agentErr.Context), secret)
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
+		assert.NotContains(t, fmt.Sprint(agentErr.Attrs), secret)
 	})
 
 	t.Run("直接调用默认 handler", func(t *testing.T) {
@@ -649,7 +647,7 @@ func TestPanicErrorTextRedactsValueAndStack(t *testing.T) {
 	t.Run("自定义 handler", func(t *testing.T) {
 		r := NewPanicHandlerRegistry()
 		h := NewMockPanicHandler()
-		h.errorToReturn = agentErrors.New(agentErrors.CodeAgentExecution, "自定义处理")
+		h.errorToReturn = agentErrors.New(agentErrors.KindInternal, "自定义处理")
 		r.SetHandler(h)
 		err := r.HandlePanic(ctx, "comp", "op", secret)
 		assertRedacted(t, err)

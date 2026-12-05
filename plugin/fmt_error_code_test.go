@@ -10,7 +10,6 @@ import (
 
 func TestFormattedPluginConfigurationErrorCode(t *testing.T) {
 	err := validateName("bad.name")
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
-	require.Equal(t, "plugin", agentErrors.GetComponent(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 	require.Contains(t, err.Error(), `插件名 "bad.name" 不能包含点号`)
 }

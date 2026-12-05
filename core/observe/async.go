@@ -40,7 +40,7 @@ type AsyncObserver struct {
 // number of workers must be positive.
 func NewAsyncObserver(sink Observer, capacity, workers int) (*AsyncObserver, error) {
 	if sink == nil || capacity <= 0 || workers <= 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "async observer requires a sink and positive capacity/workers").WithComponent("async_observer").WithOperation("new_async_observer")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "async observer requires a sink and positive capacity/workers")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &AsyncObserver{sink: sink, queue: make(chan queuedEvent, capacity), ctx: ctx, cancel: cancel, done: make(chan struct{})}

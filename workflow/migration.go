@@ -71,28 +71,28 @@ func (d *DurableGraph[T]) validateMigrationPolicy() error {
 	seen := make(map[ruleKey]bool, len(d.migration.Rules))
 	for _, r := range d.migration.Rules {
 		if r.FromVersion == "" || strings.TrimSpace(r.FromVersion) != r.FromVersion {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "迁移规则需要非空且无首尾空白的 FromVersion").WithComponent("workflow").WithOperation("compile_durable")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "迁移规则需要非空且无首尾空白的 FromVersion")
 		}
 		if strings.TrimSpace(r.FromPlan) != r.FromPlan {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "迁移规则的 FromPlan 不能含首尾空白").WithComponent("workflow").WithOperation("compile_durable")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "迁移规则的 FromPlan 不能含首尾空白")
 		}
 		if r.Kind != MigrationCompatible && r.Kind != MigrationBreaking {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "迁移规则需要有效的 Kind（compatible 或 breaking）").WithComponent("workflow").WithOperation("compile_durable")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "迁移规则需要有效的 Kind（compatible 或 breaking）")
 		}
 		key := ruleKey{version: r.FromVersion, plan: r.FromPlan}
 		if seen[key] {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "迁移规则重复（FromVersion=%q, FromPlan=%q）", r.FromVersion, r.FromPlan).WithComponent("workflow").WithOperation("compile_durable")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "迁移规则重复（FromVersion=%q, FromPlan=%q）", r.FromVersion, r.FromPlan)
 		}
 		seen[key] = true
 		if r.Kind == MigrationCompatible && len(r.NodeMap) > 0 {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "兼容微调迁移不允许配置 NodeMap").WithComponent("workflow").WithOperation("compile_durable")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "兼容微调迁移不允许配置 NodeMap")
 		}
 		for from, to := range r.NodeMap {
 			if from == "" || to == "" {
-				return agentErrors.Newf(agentErrors.CodeInvalidConfig, "NodeMap 中的节点名不能为空").WithComponent("workflow").WithOperation("compile_durable")
+				return agentErrors.Newf(agentErrors.KindInvalidConfig, "NodeMap 中的节点名不能为空")
 			}
 			if to != constants.WorkflowEnd && d.graph.nodes[to] == nil {
-				return agentErrors.Newf(agentErrors.CodeInvalidConfig, "NodeMap 目标节点 %q 不在当前图中", to).WithComponent("workflow").WithOperation("compile_durable")
+				return agentErrors.Newf(agentErrors.KindInvalidConfig, "NodeMap 目标节点 %q 不在当前图中", to)
 			}
 		}
 	}
@@ -126,10 +126,10 @@ func (d *DurableGraph[T]) matchMigrationRule(cp *durable.Snapshot) *MigrationRul
 func (d *DurableGraph[T]) checkMigrationMetadata(id string, cp *durable.Snapshot, rule *MigrationRule[T]) (graphState[json.RawMessage], string, error) {
 	var meta graphState[json.RawMessage]
 	if cp == nil || rule == nil || cp.RunID != id || cp.Next < 0 || cp.Next > d.graph.config.MaxSteps || json.Unmarshal(cp.Data, &meta) != nil {
-		return meta, "", agentErrors.Newf(agentErrors.CodeStateValidation, "checkpoint does not match versioned graph or is corrupt").WithComponent("workflow").WithOperation("migrate_checkpoint")
+		return meta, "", agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match versioned graph or is corrupt")
 	}
 	if cp.Key == "" && meta.KeyPlan != "" {
-		return meta, "", agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph execution key plan").WithComponent("workflow").WithOperation("migrate_checkpoint")
+		return meta, "", agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph execution key plan")
 	}
 	oldKeyPlan := cp.Plan
 	if meta.KeyPlan != "" {
@@ -138,20 +138,20 @@ func (d *DurableGraph[T]) checkMigrationMetadata(id string, cp *durable.Snapshot
 	if cp.Key != "" {
 		expectedOld := graphDigest([]any{id, oldKeyPlan, meta.Node, cp.Next})
 		if cp.Key != expectedOld {
-			return meta, "", agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph execution key").WithComponent("workflow").WithOperation("migrate_checkpoint")
+			return meta, "", agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph execution key")
 		}
 	}
 	targetNode := meta.Node
 	if rule.Kind == MigrationBreaking {
 		if cp.Key != "" || cp.Waiting || cp.Approved || len(meta.Interrupts) > 0 || meta.Parallel != nil {
-			return meta, "", agentErrors.Newf(agentErrors.CodeStateValidation, "破坏性迁移只能在节点边界执行，不能迁移节点内挂起的检查点").WithComponent("workflow").WithOperation("migrate_checkpoint")
+			return meta, "", agentErrors.Newf(agentErrors.KindInvalidInput, "破坏性迁移只能在节点边界执行，不能迁移节点内挂起的检查点")
 		}
 		if mapped, ok := rule.NodeMap[meta.Node]; ok {
 			targetNode = mapped
 		}
 	}
 	if targetNode != constants.WorkflowEnd && d.graph.nodes[targetNode] == nil {
-		return meta, "", agentErrors.Newf(agentErrors.CodeStateValidation, "迁移后的节点 %q 不在当前图中", targetNode).WithComponent("workflow").WithOperation("migrate_checkpoint")
+		return meta, "", agentErrors.Newf(agentErrors.KindInvalidInput, "迁移后的节点 %q 不在当前图中", targetNode)
 	}
 	candidate := meta
 	candidate.Node = targetNode
@@ -191,7 +191,7 @@ func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string
 			return nil, err
 		}
 	} else if err := json.Unmarshal(meta.State, &upgradedVal); err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStateValidation, "迁移检查点时业务状态解码失败").WithComponent("workflow").WithOperation("migrate_checkpoint")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "迁移检查点时业务状态解码失败")
 	}
 	nextParallel := meta.Parallel
 	if meta.Parallel != nil && rule.TransformState != nil {

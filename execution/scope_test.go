@@ -255,7 +255,7 @@ func TestScopeBindAuthority(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			bound, done, err := s.Bind(tt.ctx)
 			if !tt.ok {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)
 				var be *interfaces.AuthorityBindingError
 				require.ErrorAs(t, err, &be)
 				require.Nil(t, bound)

@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -147,12 +146,11 @@ func interruptedModel(t *testing.T, e *env, client *mocks.ScriptedClient, resend
 	var lookups atomic.Int32
 	var s sessions
 	tool := withTools(t, tools.DispatchConfig{}, countingTool(t, "lookup", "x", &lookups))
-	factory := s.scripted(client, "answer", func(b *builder.AgentBuilder) *builder.AgentBuilder {
-		b = tool(b)
+	factory := s.scripted(client, "answer", func(spec *builder.Spec) {
+		tool(spec)
 		if resend {
-			b = b.WithInterruptedModelResends(2)
+			spec.Config.InterruptedModelResends = 2
 		}
-		return b
 	})
 	return compile(t, e, agentGraph(t, keyed(factory, key)), "v1")
 }
@@ -336,9 +334,9 @@ func TestDurableFallback(t *testing.T) {
 	triage = mocks.NewScriptedClient(mocks.TextReply("无效分流", "退款（原因：重复扣款）"))
 	d := compile(t, e, triageGraph(t, triage, mocks.NewScriptedClient(), false, nil), "v1")
 	_, err = d.Run(e.ctx(), e.id, testConversation{Input: "重复扣款"}, "")
-	require.ErrorIs(t, err, agentErrors.ErrInvalidRoute)
+	require.ErrorIs(t, err, ErrInvalidRoute)
 	_, err = d.Run(e.ctx(), e.id, testConversation{Input: "重复扣款"}, "")
-	require.ErrorIs(t, err, agentErrors.ErrInvalidRoute, "无兜底时对该运行 ID 是终态")
+	require.ErrorIs(t, err, ErrInvalidRoute, "无兜底时对该运行 ID 是终态")
 	require.Equal(t, 1, triage.Calls())
 }
 
@@ -382,7 +380,7 @@ func TestDurableFallbackRerouteWindow(t *testing.T) {
 			})}
 			g, err := Loop(workflow.Config{}, LoopConfig[record]{
 				Steps: []Step[record]{mark("review")}, MaxIterations: 2, Fallback: &fb,
-				Until: func(context.Context, record) (bool, error) { return false, agentErrors.ErrInvalidRoute },
+				Until: func(context.Context, record) (bool, error) { return false, ErrInvalidRoute },
 			})
 			require.NoError(t, err)
 			return compile(t, e, g, "v1")
@@ -435,13 +433,13 @@ func TestDurableContractPreconditions(t *testing.T) {
 	client := mocks.NewScriptedClient(mocks.TextReply("不应发出", "x"))
 	var s sessions
 	_, err := compile(t, e, agentGraph(t, s.scripted(client, "", nil)), "v1").Run(e.ctx(), e.id, ticket{Text: "q"}, "")
-	require.ErrorContains(t, err, "WithDurableScope")
+	require.ErrorContains(t, err, "DurableScope")
 
 	e = newEnv(t, "contract-tool")
 	var calls atomic.Int32
 	raw := countingTool(t, "lookup", "x", &calls)
-	_, err = compile(t, e, agentGraph(t, s.scripted(client, "answer", func(b *builder.AgentBuilder) *builder.AgentBuilder {
-		return b.WithTools(raw)
+	_, err = compile(t, e, agentGraph(t, s.scripted(client, "answer", func(spec *builder.Spec) {
+		spec.Tools = append(spec.Tools, raw)
 	})), "v1").Run(e.ctx(), e.id, ticket{Text: "q"}, "")
 	require.ErrorContains(t, err, "Dispatcher.Tools")
 	require.Zero(t, client.Calls(), "在模型调用前失败")
@@ -456,7 +454,7 @@ func TestDurableVersionMigration(t *testing.T) {
 	}
 	old := compile(t, e, loop(2), "v1", "review")
 	snap, err := old.Run(context.Background(), e.id, record{}, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 
 	_, err = compile(t, e, loop(3), "v1", "review").Run(context.Background(), e.id, record{}, snap.Key)
 	require.ErrorContains(t, err, "checkpoint does not match versioned graph")
@@ -467,7 +465,7 @@ func TestDurableVersionMigration(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "v1", stored.Version, "检查点自带版本，宿主据此选择旧图")
 	snap, err = compile(t, e, loop(2), "v1", "review").Run(context.Background(), e.id, record{}, snap.Key)
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired, "第二轮评审仍需审批")
+	require.ErrorIs(t, err, durable.ErrApprovalRequired, "第二轮评审仍需审批")
 	snap, err = compile(t, e, loop(2), "v1", "review").Run(context.Background(), e.id, record{}, snap.Key)
 	require.NoError(t, err)
 	require.Equal(t, []string{"write", "review", "write", "review"}, snap.State.Log)

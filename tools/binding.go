@@ -59,10 +59,7 @@ type OutputBinding struct {
 }
 
 func bindingError(tool, format string, args ...any) error {
-	return agentErrors.Newf(agentErrors.CodeInvalidConfig, format, args...).
-		WithComponent("dispatcher").
-		WithOperation("initialize").
-		WithContext("tool_name", tool)
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, format, args...)
 }
 
 func validRef(r state.CellRef) bool {
@@ -151,22 +148,13 @@ func boundState(ctx context.Context, entry dispatchEntry, callID string) (*state
 	}
 	ms, ok := state.MechanicalStateFrom(ctx)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了参数绑定或写回门禁，但 ctx 未绑定 MechanicalState", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 声明了参数绑定或写回门禁，但 ctx 未绑定 MechanicalState", entry.name)
 	}
 	if entry.writeback != nil && callID == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了写回门禁，调用需要 CallID 作为回执来源", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 声明了写回门禁，调用需要 CallID 作为回执来源", entry.name)
 	}
 	if len(entry.binding.Outputs) > 0 && callID == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 声明了输出绑定，调用需要 CallID 作为来源", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 声明了输出绑定，调用需要 CallID 作为来源", entry.name)
 	}
 	return ms, nil
 }
@@ -217,13 +205,10 @@ func recheckFresh(ctx context.Context, a *admission) error {
 	for _, pin := range a.pinned {
 		cell, err := ms.RequireFresh(pin.Ref(), 0, now)
 		if err == nil && (cell.Provenance.Version != pin.Provenance.Version || cell.Provenance.CallID != pin.Provenance.CallID) {
-			err = agentErrors.Newf(agentErrors.CodeConflict, "机械状态单元 %s 已被改写（注入时版本 %d，当前版本 %d）", pin.Ref(), pin.Provenance.Version, cell.Provenance.Version)
+			err = agentErrors.Newf(agentErrors.KindConflict, "机械状态单元 %s 已被改写（注入时版本 %d，当前版本 %d）", pin.Ref(), pin.Provenance.Version, cell.Provenance.Version)
 		}
 		if err != nil {
-			return agentErrors.Wrapf(err, agentErrors.CodeConflict, "工具 %q 注入的状态在执行前已失效", a.entry.name).
-				WithComponent("dispatcher").
-				WithOperation("execute").
-				WithContext("tool_name", a.entry.name)
+			return agentErrors.Wrapf(err, agentErrors.KindConflict, "工具 %q 注入的状态在执行前已失效", a.entry.name)
 		}
 	}
 	return nil

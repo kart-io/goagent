@@ -32,7 +32,7 @@ func New(catalog *skills.Catalog) interfaces.Tool {
 			"additionalProperties": false
 		}`,
 		func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-			resp := tools.NewToolErrorResponse(constants.ToolLoadSkill).WithOperation("invoke")
+			resp := tools.NewToolErrorResponse(constants.ToolLoadSkill)
 			if err := ctx.Err(); err != nil {
 				return resp.ExecutionError("skill loading canceled", nil, err)
 			}
@@ -106,11 +106,11 @@ func loadError(ctx context.Context, catalog *skills.Catalog, resp *tools.ToolErr
 	}
 	// 正文加载也会枚举资源；已知目录限制应反馈给模型，而不是消耗持久重试。
 	// 上面的完整错误树检查确保限制错误不会掩盖同时发生的 I/O 故障。
-	if file == "" && agenterrors.IsCode(err, agenterrors.CodeInvalidInput) {
+	if file == "" && agenterrors.IsKind(err, agenterrors.KindInvalidInput) {
 		return tools.Rejected(fmt.Sprintf("无法加载技能 %s：%v", name, err), nil), nil
 	}
 	if file != "" && (errors.Is(err, fs.ErrInvalid) || errors.Is(err, fs.ErrPermission) ||
-		agenterrors.IsCode(err, agenterrors.CodeInvalidInput) || agenterrors.IsCode(err, agenterrors.CodeAccessDenied)) {
+		agenterrors.IsKind(err, agenterrors.KindInvalidInput) || agenterrors.IsKind(err, agenterrors.KindPermissionDenied)) {
 		return tools.Rejected(fmt.Sprintf("cannot read skill %s file %s: %v", name, file, err), nil), nil
 	}
 	// Unknown I/O failures are not completed business rejections. Preserve their
@@ -142,5 +142,5 @@ func expectedReferenceError(err error) bool {
 		}
 	}
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) || errors.Is(err, fs.ErrPermission) ||
-		agenterrors.IsCode(err, agenterrors.CodeInvalidInput) || agenterrors.IsCode(err, agenterrors.CodeAccessDenied)
+		agenterrors.IsKind(err, agenterrors.KindInvalidInput) || agenterrors.IsKind(err, agenterrors.KindPermissionDenied)
 }

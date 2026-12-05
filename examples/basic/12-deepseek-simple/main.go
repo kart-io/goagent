@@ -121,9 +121,7 @@ func example3Chatbot(apiKey string) {
 func quickAgent(apiKey, prompt string) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(prompt).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llm, SystemPrompt: prompt, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		panic(fmt.Sprintf("创建 Agent 失败: %v", err))
 	}
@@ -135,11 +133,7 @@ func quickAgent(apiKey, prompt string) *builder.ConfigurableAgent {
 func quickAgentWithTools(apiKey, prompt string, tools ...interfaces.Tool) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(prompt).
-		WithTools(tools...).
-		WithVerbose(true).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llm, SystemPrompt: prompt, Tools: tools, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, Verbose: true}})
 	if err != nil {
 		panic(fmt.Sprintf("创建 Agent 失败: %v", err))
 	}
@@ -151,10 +145,14 @@ func quickAgentWithTools(apiKey, prompt string, tools ...interfaces.Tool) *build
 func chatbot(apiKey string) *builder.ConfigurableAgent {
 	llm := mustCreateLLM(apiKey)
 
-	agent, err := builder.NewSimpleBuilder(llm).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是友好的聊天机器人").
-		ConfigureForChatbot().
-		Build()
+	agent, err := builder.Build(context.Background(), builder.ConfigureForChatbot(builder.Spec{
+		Client:       llm,
+		SystemPrompt: "你是友好的聊天机器人",
+		Config: builder.AgentConfig{
+			MaxIterations: 10,
+			Timeout:       5 * time.Minute,
+		},
+	}))
 	if err != nil {
 		panic(fmt.Sprintf("创建 Agent 失败: %v", err))
 	}

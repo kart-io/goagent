@@ -7,24 +7,6 @@ import (
 	"github.com/kart-io/goagent/core/observe"
 )
 
-// WithLogger writes the Agent's run lifecycle to l: every observe event of a
-// run (agent, model call, model retry, tool call, cache, usage) becomes one
-// structured record, see observe.NewLogObserver; an observer already bound to
-// the context still receives every event. The Builder's own warnings and
-// callback failures also go to l. Records carry metadata only, never inputs,
-// outputs or provider error text.
-//
-// l is typically a *slog.Logger or a *slogx.Logger. Without WithLogger, run
-// lifecycle is not logged and warnings go to slog.Default(). In a nested
-// Agent the outermost Agent with a Logger records the whole run, so nested
-// runs are not logged twice.
-//
-// [Core] Observability option.
-func (b *AgentBuilder) WithLogger(l logging.Logger) *AgentBuilder {
-	b.config.Logger = l
-	return b
-}
-
 type loggerBoundKey struct{}
 
 // bindLogger 在本次执行的 ctx 上追加日志观察者；外层已绑定时不重复，避免嵌套 Agent 的事件记两遍。

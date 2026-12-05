@@ -47,14 +47,20 @@ func TestUnboundedTurnWarning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			var b *AgentBuilder
-			if tc.tools {
-				b = NewSimpleBuilder(newScriptModel(answer("完成"), answer("完成"))).WithTools(plainTool())
-			} else {
-				b = NewSimpleBuilder(&eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}}})
+			spec := Spec{
+				Config: AgentConfig{
+					Logger:        debugLogger(&buf),
+					MaxIterations: tc.maxIter,
+					Timeout:       tc.timeout,
+				},
 			}
-			b = b.WithLogger(debugLogger(&buf)).WithMaxIterations(tc.maxIter).WithTimeout(tc.timeout)
-			agent, err := b.Build()
+			if tc.tools {
+				spec.Client = newScriptModel(answer("完成"), answer("完成"))
+				spec.Tools = []interfaces.Tool{plainTool()}
+			} else {
+				spec.Client = &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}}}
+			}
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			ctx := context.Background()
 			if tc.ctx != nil {
@@ -84,7 +90,7 @@ func TestUnboundedTurnWarningOnceUnderConcurrency(t *testing.T) {
 		steps[i] = answer("完成")
 	}
 	var buf syncBuffer
-	agent, err := NewSimpleBuilder(newScriptModel(steps...)).WithTools(plainTool()).WithLogger(slog.New(slog.NewTextHandler(&buf, nil))).Build()
+	agent, err := Build(context.Background(), Spec{Client: newScriptModel(steps...), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: slog.New(slog.NewTextHandler(&buf, nil))}})
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	errs := make(chan error, callers)
@@ -104,7 +110,7 @@ func TestUnboundedTurnWarningOnceUnderConcurrency(t *testing.T) {
 
 func TestUnboundedTurnWarningOnStreamPath(t *testing.T) {
 	var buf bytes.Buffer
-	agent, err := NewSimpleBuilder(newScriptModel(answer("完成"))).WithTools(plainTool()).WithLogger(debugLogger(&buf)).Build()
+	agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("完成")), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: debugLogger(&buf)}})
 	require.NoError(t, err)
 	runToEnd(t, agent, context.Background())
 	require.Equal(t, 1, strings.Count(buf.String(), unboundedWarning))
@@ -123,7 +129,7 @@ func TestUnboundedTurnWarningNestedAgent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var outerLog, innerLog bytes.Buffer
-			inner, err := NewSimpleBuilder(newScriptModel(answer("内层"))).WithTools(plainTool()).WithLogger(debugLogger(&innerLog)).Build()
+			inner, err := Build(context.Background(), Spec{Client: newScriptModel(answer("内层")), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: debugLogger(&innerLog)}})
 			require.NoError(t, err)
 			delegate := tools.NewBaseTool("delegate", "test", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				out, err := inner.AsRunnable().Invoke(ctx, "子问题")
@@ -132,8 +138,7 @@ func TestUnboundedTurnWarningNestedAgent(t *testing.T) {
 				}
 				return &interfaces.ToolOutput{Success: true, Result: out.Result}, nil
 			})
-			outer, err := NewSimpleBuilder(newScriptModel(callTool("c1", "delegate"), answer("完成"))).
-				WithTools(delegate).WithTimeout(tc.outerTimeout).WithLogger(debugLogger(&outerLog)).Build()
+			outer, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("c1", "delegate"), answer("完成")), Tools: []interfaces.Tool{delegate}, Config: AgentConfig{Timeout: tc.outerTimeout, Logger: debugLogger(&outerLog)}})
 			require.NoError(t, err)
 			out, err := outer.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)

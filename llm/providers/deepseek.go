@@ -29,7 +29,7 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 	// 创建 common.BaseProvider，统一处理 Options
 	base := common.NewBaseProvider(opts...)
 	if base.Config.EmbeddingRetries < 0 {
-		return nil, agentErrors.NewInvalidConfigError(string(shared.ProviderDeepSeek), "embedding_retries", "deepseek embedding retries must not be negative")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", string(shared.ProviderDeepSeek), "embedding_retries", "deepseek embedding retries must not be negative")
 	}
 
 	// 应用 Provider 特定的默认值
@@ -105,18 +105,16 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 
 	resp, err := p.callAPI(ctx, "/embeddings", req)
 	if err != nil {
-		return nil, agentErrors.NewRetrievalEmbeddingError(text, err).
-			WithContext("provider", p.ProviderName())
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "retrieval embedding failed")
 	}
 
 	var embedResp EmbedResponse
 	if err := json.Decode(strings.NewReader(resp.String()), &embedResp); err != nil {
-		return nil, agentErrors.NewParserInvalidJSONError("embeddings response", err).
-			WithContext("provider", p.ProviderName())
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "invalid JSON")
 	}
 
 	if len(embedResp.Data) == 0 {
-		return nil, agentErrors.NewLLMResponseError(p.ProviderName(), "deepseek-embedding", "no embeddings in response")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), "deepseek-embedding", "no embeddings in response")
 	}
 
 	return embedResp.Data[0].Embedding, nil
@@ -152,8 +150,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint string, payload
 			SetBody(payload).
 			Post(url)
 		if err != nil {
-			return nil, agentErrors.NewLLMRequestError(p.ProviderName(), model, &agentllm.ProviderError{Err: err}).
-				WithContext("endpoint", endpoint)
+			return nil, agentErrors.Wrapf(&agentllm.ProviderError{Err: err}, agentErrors.KindInternal, "LLM request failed (%s/%s)", p.ProviderName(), model)
 		}
 
 		if !resp.IsSuccess() {

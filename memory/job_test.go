@@ -233,12 +233,12 @@ func TestWorkerLeaseLostEndsRound(t *testing.T) {
 	}
 	st.h.before = func(op, scope, id string) error {
 		if op == "save" && scope == "" && id == workerID {
-			return agentErrors.ErrLeaseLost
+			return durable.ErrLeaseLost
 		}
 		return nil
 	}
 	n, err := m.ProcessPending(ctx)
-	require.ErrorIs(t, err, agentErrors.ErrLeaseLost)
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
 	require.Equal(t, 1, n, "心跳失败后不再处理下一个任务")
 	_, s, err := m.read(ctx, ns)
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestRunMaintenanceCompletesPurge(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 	_, err = loadHead(ctx, m.scoped(testNS, initialScope))
-	require.ErrorIs(t, err, agentErrors.ErrScopeRemoved)
+	require.ErrorIs(t, err, durable.ErrScopeRemoved)
 	require.Empty(t, indexKeys(x, testNS))
 }
 
@@ -448,7 +448,7 @@ func TestFinishJobClassifiesSentinelsByIdentity(t *testing.T) {
 		attempts int
 		dropped  int64
 	}{
-		{"读取反复冲突的普通错误", agentErrors.Newf(agentErrors.CodeConflict, "长期记忆的作用域或基础快照在读取期间反复改变").WithComponent("memory"), JobPending, 1, 0},
+		{"读取反复冲突的普通错误", agentErrors.Newf(agentErrors.KindConflict, "长期记忆的作用域或基础快照在读取期间反复改变"), JobPending, 1, 0},
 		{"记录冲突", conflict("长期记忆记录 %q 已存在：修改用 Update", "r"), JobPending, 1, 0},
 		{"任务过期", errJobStale, JobDropped, 0, 1},
 		{"包装的任务过期", fmt.Errorf("处理：%w", errJobStale), JobDropped, 0, 1},

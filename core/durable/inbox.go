@@ -62,7 +62,7 @@ func (b *Inbox) load(ctx context.Context) (*inboxState, error) {
 	}
 	var state inboxState
 	if snapshot == nil || snapshot.Version != inboxVersion || snapshot.RunID != b.id || json.Unmarshal(snapshot.Data, &state) != nil {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid durable inbox record").WithComponent("durable_inbox").WithOperation("load")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid durable inbox record")
 	}
 	return &state, nil
 }

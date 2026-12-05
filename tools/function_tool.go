@@ -40,7 +40,7 @@ func NewFunctionTool(
 
 // run 执行函数
 func (f *FunctionTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := NewToolErrorResponse(f.Name()).WithOperation("run")
+	resp := NewToolErrorResponse(f.Name())
 
 	result, err := f.fn(ctx, input.Args)
 	if err != nil {
@@ -107,9 +107,7 @@ func (b *FunctionToolBuilder) WithMetadata(meta interfaces.ToolMetadata) *Functi
 // This replaces the previous panic behavior with proper error handling.
 func (b *FunctionToolBuilder) Build() (*FunctionTool, error) {
 	if b.fn == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "function is required").
-			WithComponent("function_tool_builder").
-			WithOperation("build")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "function is required")
 	}
 	if b.argsSchema == "" {
 		b.argsSchema = "{}"
@@ -306,14 +304,10 @@ func NewTypedFunctionTool[I, O any](
 			var input I
 			data, err := json.Marshal(args)
 			if err != nil {
-				return nil, agentErrors.Wrap(err, agentErrors.CodeToolExecution, "failed to marshal args").
-					WithComponent("function_tool").
-					WithOperation("typed_function_run")
+				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to marshal args")
 			}
 			if err := json.Unmarshal(data, &input); err != nil {
-				return nil, agentErrors.Wrap(err, agentErrors.CodeToolExecution, "failed to unmarshal args").
-					WithComponent("function_tool").
-					WithOperation("typed_function_run")
+				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal args")
 			}
 
 			// 执行类型化函数

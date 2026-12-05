@@ -11,6 +11,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/usage"
@@ -92,11 +93,11 @@ func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Mes
 }
 
 func (s *toolLoopState) exhausted(rounds int) error {
-	return &LoopExhaustedError{Code: agentErrors.CodeExecutionLimit, Rounds: rounds, LastFailure: s.lastFailure, Attempts: slices.Clone(s.attempts)}
+	return &LoopExhaustedError{Code: agentErrors.KindRateLimited, Rounds: rounds, LastFailure: s.lastFailure, Attempts: slices.Clone(s.attempts)}
 }
 
 // recordUnrun 记下本轮模型请求但不会执行的调用。
-func (s *toolLoopState) recordUnrun(round int, calls []llm.ToolCall, code agentErrors.ErrorCode) {
+func (s *toolLoopState) recordUnrun(round int, calls []llm.ToolCall, code agentErrors.Kind) {
 	for _, tc := range calls {
 		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: tc.Function.Name, Args: attemptArgs(tc.Function.Arguments), Code: code})
 	}
@@ -146,7 +147,7 @@ func (s *toolLoopState) selectTools(ctx context.Context, round int, final bool) 
 
 func (s *toolLoopState) handleFinalAnswer(ctx context.Context, round int, turn *llm.StreamChunk, turnCached bool) (*middleware.MiddlewareResponse, bool, error) {
 	if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
-		return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型未返回最终答案或完整工具调用").WithComponent("builder").WithOperation("run_tool_events")
+		return nil, false, agentErrors.Newf(agentErrors.KindInternal, "模型未返回最终答案或完整工具调用")
 	}
 	s.metadata["answer_usage_reported"] = answerUsageReported(turn, turnCached)
 	final := llm.Message{Role: "assistant", Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
@@ -183,24 +184,24 @@ func (s *toolLoopState) handleFinalAnswer(ctx context.Context, round int, turn *
 	return resp, true, err
 }
 
-func (s *toolLoopState) prepareToolCalls(ctx context.Context, round int, turn *llm.StreamChunk, offered []interfaces.Tool) ([]ToolCall, map[int]string, map[int]agentErrors.ErrorCode, error) {
+func (s *toolLoopState) prepareToolCalls(ctx context.Context, round int, turn *llm.StreamChunk, offered []interfaces.Tool) ([]ToolCall, map[int]string, map[int]agentErrors.Kind, error) {
 	calls := make([]ToolCall, len(turn.ToolCalls))
 	ids := map[string]bool{}
 	// invalid 记录交还模型的无效调用，这些调用不执行；invalidCode 是它们在 Attempts 中的错误码。
 	invalid := map[int]string{}
-	invalidCode := map[int]agentErrors.ErrorCode{}
+	invalidCode := map[int]agentErrors.Kind{}
 	for i, tc := range turn.ToolCalls {
 		if tc.ID == "" || ids[tc.ID] || tc.Function.Name == "" {
-			return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具调用 ID 或名称无效").WithComponent("builder").WithOperation("run_tool_events")
+			return nil, nil, nil, agentErrors.Newf(agentErrors.KindInternal, "工具调用 ID 或名称无效")
 		}
 		ids[tc.ID] = true
 		calls[i] = ToolCall{Name: tc.Function.Name}
 		if !slices.ContainsFunc(offered, func(t interfaces.Tool) bool { return t.Name() == tc.Function.Name }) {
 			if !s.agent.config.ToolErrorFeedback {
-				return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model requested unoffered tool %q", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
+				return nil, nil, nil, agentErrors.Newf(agentErrors.KindInternal, "model requested unoffered tool %q", tc.Function.Name)
 			}
 			invalid[i] = unofferedToolMessage(tc.Function.Name, offered)
-			invalidCode[i] = agentErrors.CodeToolNotFound
+			invalidCode[i] = agentErrors.KindNotFound
 			continue
 		}
 		if durable.HasJournal(ctx) {
@@ -211,10 +212,10 @@ func (s *toolLoopState) prepareToolCalls(ctx context.Context, round int, turn *l
 		calls[i].Input = args
 		if !ok {
 			if !s.agent.config.ToolErrorFeedback {
-				return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具 %s 的参数必须为 JSON 对象", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
+				return nil, nil, nil, agentErrors.Newf(agentErrors.KindInternal, "工具 %s 的参数必须为 JSON 对象", tc.Function.Name)
 			}
 			invalid[i] = fmt.Sprintf("工具 %s 的参数必须为 JSON 对象，请修正后重新调用", tc.Function.Name)
-			invalidCode[i] = agentErrors.CodeToolValidation
+			invalidCode[i] = agentErrors.KindInvalidInput
 		}
 	}
 	return calls, invalid, invalidCode, nil
@@ -240,7 +241,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 	direct := len(turn.ToolCalls) == 1 && slices.Contains(s.agent.config.ReturnDirectTools, turn.ToolCalls[0].Function.Name)
 	// 直接返回无需下一次模型请求；其余路径预留最终答案额度。
 	if !direct && s.agent.config.reachedIterations(round+1) {
-		s.recordUnrun(round, turn.ToolCalls, agentErrors.CodeExecutionLimit)
+		s.recordUnrun(round, turn.ToolCalls, agentErrors.KindRateLimited)
 		return nil, false, s.exhausted(round + 1)
 	}
 	calls, invalid, invalidCode, err := s.prepareToolCalls(ctx, round, turn, offered)
@@ -267,7 +268,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		results = invokeConcurrently(ctx, calls, s.agent.config.ParallelToolCalls, invoke)
 		for i := range results {
 			if out, ok := s.agent.errorFeedback(ctx, results[i].err); ok {
-				results[i] = toolCallResult{output: out, code: agentErrors.GetCode(results[i].err)}
+				results[i] = toolCallResult{output: out, code: agentErrors.KindOf(results[i].err)}
 			}
 		}
 		if err := parallelFailure(results); err != nil {
@@ -279,7 +280,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		var output *interfaces.ToolOutput
 		var callErr error
 		// fed 是被 ToolErrorFeedback 转为结果的原始错误码。
-		var fed agentErrors.ErrorCode
+		var fed agentErrors.Kind
 		if parallel {
 			output, callErr, fed = results[i].output, results[i].err, results[i].code
 		} else {
@@ -293,7 +294,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 				output = rejectedOutput(message)
 			} else if output, callErr = invoke(ctx, call); callErr != nil {
 				if out, ok := s.agent.errorFeedback(ctx, callErr); ok {
-					output, callErr, fed = out, nil, agentErrors.GetCode(callErr)
+					output, callErr, fed = out, nil, agentErrors.KindOf(callErr)
 				}
 			}
 		}
@@ -304,12 +305,12 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			return nil, false, callErr
 		}
 		if output == nil {
-			return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool returned nil output").WithComponent("builder").WithOperation("run_tool_events")
+			return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool returned nil output")
 		}
 		// 参数错误与业务拒绝按普通工具结果交给模型，其他失败不能成为答案。
 		if direct && !output.Success {
 			if !isArgumentErrorResult(output) && !isRejectedResult(output) {
-				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 未成功完成", call.Name).WithComponent("builder").WithOperation("run_tool_events")
+				return nil, false, agentErrors.Newf(agentErrors.KindInternal, "直接返回工具 %s 未成功完成", call.Name)
 			}
 		}
 		text, isText := output.Result.(string)
@@ -336,7 +337,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		if direct {
 			answer := text
 			if output.Result == nil || (!isText && text == "null") || strings.TrimSpace(answer) == "" {
-				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 返回空答案", call.Name).WithComponent("builder").WithOperation("run_tool_events")
+				return nil, false, agentErrors.Newf(agentErrors.KindInternal, "直接返回工具 %s 返回空答案", call.Name)
 			}
 			s.metadata["answer_source"] = "tool"
 			s.metadata["return_direct_tool"] = call.Name
@@ -431,7 +432,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			return loop.finish(ctx, pre.Result.Answer, llm.Message{Role: "assistant", Content: pre.Result.Answer})
 		}
 		if pre.Result.Stop != "" {
-			return nil, &LoopExhaustedError{Code: agentErrors.CodeLoopStopped, Rounds: round + 1, Hook: pre.Hook, Reason: pre.Result.Stop, LastFailure: loop.lastFailure, Attempts: slices.Clone(loop.attempts)}
+			return nil, &LoopExhaustedError{Code: agentErrors.KindRejected, Rounds: round + 1, Hook: pre.Hook, Reason: pre.Result.Stop, LastFailure: loop.lastFailure, Attempts: slices.Clone(loop.attempts)}
 		}
 		if err := loop.slog.sync(ctx, loop.messages); err != nil {
 			return nil, fmt.Errorf("会话日志: %w", err)
@@ -478,10 +479,10 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		metadata["usage_complete"] = loop.reports == modelCalls
 		if len(selectedTools) == 0 && len(turn.ToolCalls) > 0 && (final || !a.config.ToolErrorFeedback) {
 			if loop.lastFailure != "" {
-				loop.recordUnrun(round, turn.ToolCalls, agentErrors.CodeToolNotFound)
+				loop.recordUnrun(round, turn.ToolCalls, agentErrors.KindNotFound)
 				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", loop.exhausted(round+1))
 			}
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终回答回合未提供工具，模型仍返回工具调用").WithComponent("builder").WithOperation("run_tool_events")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "最终回答回合未提供工具，模型仍返回工具调用")
 		}
 		if allowEmpty && isEmptyAnswer(turn) {
 			// 不追加空 assistant 消息：部分提供方拒绝空内容。
@@ -509,7 +510,7 @@ type toolCallResult struct {
 	output *interfaces.ToolOutput
 	err    error
 	// code 是被 ToolErrorFeedback 转为 output 的原始错误码。
-	code agentErrors.ErrorCode
+	code agentErrors.Kind
 }
 
 // concurrentCalls 判断本轮调用能否并发：显式开启并发、多个调用且每个工具都声明支持并发调用。
@@ -574,7 +575,7 @@ func (a *ConfigurableAgent) errorFeedback(ctx context.Context, err error) (*inte
 		return nil, false
 	}
 	var panicErr *agentErrors.PanicError
-	if durable.Waits(err) != nil || agentErrors.IsBudgetStop(err) || errors.As(err, &panicErr) {
+	if durable.Waits(err) != nil || budget.IsBudgetStop(err) || errors.As(err, &panicErr) {
 		return nil, false
 	}
 	return tools.Rejected("工具执行失败："+err.Error(), nil), true
@@ -616,7 +617,7 @@ func toolResultText(result any) (string, error) {
 
 func readToolTurn(ctx context.Context, stream <-chan *llm.StreamChunk, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
 	if stream == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型返回空流").WithComponent("builder").WithOperation("read_tool_turn")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "模型返回空流")
 	}
 	var content strings.Builder
 	var result llm.StreamChunk
@@ -663,7 +664,7 @@ func readToolTurn(ctx context.Context, stream <-chan *llm.StreamChunk, emit func
 			}
 			if chunk.Done {
 				if chunk.FinishReason == "length" || chunk.FinishReason == "content_filter" {
-					return partial(), agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型输出未完整结束：%s", chunk.FinishReason).WithComponent("builder").WithOperation("read_tool_turn")
+					return partial(), agentErrors.Newf(agentErrors.KindInternal, "模型输出未完整结束：%s", chunk.FinishReason)
 				}
 				return partial(), nil
 			}

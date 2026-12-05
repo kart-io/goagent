@@ -22,16 +22,16 @@ func TestMemoryReplace(t *testing.T) {
 		forgetOld  bool
 		replaces   string
 		pinned     any // nil 表示不传
-		wantCode   agentErrors.ErrorCode
+		wantCode   agentErrors.Kind
 		wantPinned bool
 	}{
 		{"继承钉住", true, false, "old", nil, "", true},
 		{"显式不钉住仍继承", true, false, "old", false, "", true},
 		{"旧记录未钉住", false, false, "old", nil, "", false},
 		{"新记录自行钉住", false, false, "old", true, "", true},
-		{"旧记录不存在", true, false, "missing", nil, agentErrors.CodeStoreNotFound, false},
-		{"旧记录已遗忘", true, true, "old", nil, agentErrors.CodeConflict, false},
-		{"id 为空", true, false, "", nil, agentErrors.CodeInvalidInput, false},
+		{"旧记录不存在", true, false, "missing", nil, agentErrors.KindNotFound, false},
+		{"旧记录已遗忘", true, true, "old", nil, agentErrors.KindConflict, false},
+		{"id 为空", true, false, "", nil, agentErrors.KindInvalidInput, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestMemoryReplace(t *testing.T) {
 			_, s, rerr := m.read(ctx, testNS)
 			require.NoError(t, rerr)
 			if tc.wantCode != "" {
-				require.True(t, agentErrors.IsCode(err, tc.wantCode), "错误码：%v", err)
+				require.True(t, agentErrors.IsKind(err, tc.wantCode), "错误码：%v", err)
 				require.Len(t, s.Records, 1, "失败时不写入新记录")
 				return
 			}

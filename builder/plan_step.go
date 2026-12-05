@@ -39,12 +39,12 @@ func stepToolsFrom(ctx context.Context, a *ConfigurableAgent) ([]string, bool) {
 // resumed step replays them instead of starting over.
 func NewPlanStepExecutor(agent *ConfigurableAgent, input func(state.PlanStep) any) (workflow.StepExecutor, error) {
 	if agent == nil || input == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "计划步骤执行器需要 Agent 与输入函数").WithComponent("builder").WithOperation("plan_step")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "计划步骤执行器需要 Agent 与输入函数")
 	}
 	return workflow.StepExecutorFunc(func(ctx context.Context, step state.PlanStep) (workflow.StepOutput, error) {
 		for _, name := range step.AllowedTools {
 			if !slices.ContainsFunc(agent.tools, func(t interfaces.Tool) bool { return t.Name() == name }) {
-				return workflow.StepOutput{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "计划步骤 %q 允许的工具 %q 不存在", step.ID, name).WithComponent("builder").WithOperation("plan_step")
+				return workflow.StepOutput{}, agentErrors.Newf(agentErrors.KindInvalidInput, "计划步骤 %q 允许的工具 %q 不存在", step.ID, name)
 			}
 		}
 		ctx = context.WithValue(ctx, stepToolsKey{}, stepTools{agent: agent, tools: append([]string{}, step.AllowedTools...)})

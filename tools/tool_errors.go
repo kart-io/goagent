@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"log/slog"
+
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
@@ -9,7 +11,7 @@ import (
 工具错误处理规范：
 
 1. 验证错误（输入无效）：
-   - 返回: &ToolOutput{Success: false, Error: message}, error（*AgentError，已标记 MarkModelArgument）
+   - 返回: &ToolOutput{Success: false, Error: message}, error（*errors.Error，已标记 MarkModelArgument）
    - 示例: return resp.ValidationError("url is required")
    - 使用场景：参数缺失、类型错误、格式错误
    - Dispatcher.Tools() 开启 ReturnArgumentErrors 时会交还模型改正
@@ -66,7 +68,7 @@ func (r *ToolErrorResponse) WithOperation(op string) *ToolErrorResponse {
 // ValidationError returns a validation error (invalid input).
 //
 // Contract: returns &ToolOutput{Success: false, Error: message} plus an
-// *AgentError (CodeInvalidInput). The error is marked with MarkModelArgument:
+// *errors.Error (KindInvalidInput). The error is marked with MarkModelArgument:
 // when Dispatcher.Tools() has ReturnArgumentErrors enabled, only message is
 // returned to the model; component, operation and details are not shown to
 // the model.
@@ -85,15 +87,12 @@ func (r *ToolErrorResponse) WithOperation(op string) *ToolErrorResponse {
 //
 //	return resp.ValidationError("url is required", "field", "url")
 func (r *ToolErrorResponse) ValidationError(message string, details ...interface{}) (*interfaces.ToolOutput, error) {
-	err := agentErrors.New(agentErrors.CodeInvalidInput, message).
-		WithComponent(r.toolName).
-		WithOperation(r.operation).
+	err := agentErrors.New(agentErrors.KindInvalidInput, message).
 		MarkModelArgument()
 
-	// 添加上下文详情
 	for i := 0; i < len(details)-1; i += 2 {
 		if key, ok := details[i].(string); ok {
-			err = err.WithContext(key, details[i+1])
+			err.Attrs = append(err.Attrs, slog.Any(key, details[i+1]))
 		}
 	}
 
@@ -134,13 +133,9 @@ func (r *ToolErrorResponse) ValidationError(message string, details ...interface
 func (r *ToolErrorResponse) ExecutionError(message string, partialResult interface{}, cause error) (*interfaces.ToolOutput, error) {
 	var err error
 	if cause != nil {
-		err = agentErrors.Wrap(cause, agentErrors.CodeToolExecution, message).
-			WithComponent(r.toolName).
-			WithOperation(r.operation)
+		err = agentErrors.Wrap(cause, agentErrors.KindInternal, message)
 	} else {
-		err = agentErrors.New(agentErrors.CodeToolExecution, message).
-			WithComponent(r.toolName).
-			WithOperation(r.operation)
+		err = agentErrors.New(agentErrors.KindInternal, message)
 	}
 
 	// 组合错误消息：包含 message 和 cause（如果存在）

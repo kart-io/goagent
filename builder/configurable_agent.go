@@ -49,7 +49,7 @@ type ConfigurableAgent struct {
 func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 初始化", &err)
 	if ctx == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "初始化 Agent 的 context 不能为空").WithComponent("builder").WithOperation("initialize")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "初始化 Agent 的 context 不能为空")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -91,7 +91,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 	mechanical, mechanicalBound := state.MechanicalStateFrom(ctx)
 	unified, unifiedBound := state.UnifiedStateFrom(ctx)
 	if (mechanicalBound && (outer == nil || mechanical != outer.Mechanical)) || (unifiedBound && unified != outer) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "context 已绑定状态，Agent 使用 WithState 提供的状态").WithComponent("builder").WithOperation("execute")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "context 已绑定状态，Agent 使用 Spec.State 提供的状态")
 	}
 	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
 	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回。
@@ -250,15 +250,15 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 				return nil, err
 			}
 			if output == nil {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %s returned nil output", call.Name).WithComponent("builder").WithOperation("invoke_tool_call")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %s returned nil output", call.Name)
 			}
 			if output.Error != "" {
-				return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %s: %s", call.Name, output.Error).WithComponent("builder").WithOperation("invoke_tool_call")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %s: %s", call.Name, output.Error)
 			}
 			return output, nil
 		}
 	}
-	return nil, agentErrors.NewToolNotFoundError(call.Name)
+	return nil, agentErrors.Newf(agentErrors.KindNotFound, "tool not found: %s", call.Name)
 }
 
 // GetState returns the current state.

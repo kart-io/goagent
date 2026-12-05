@@ -186,5 +186,5 @@ func sortHookSpecs(specs []HookSpec) []HookSpec {
 }
 
 func hookSpecError(format string, args ...any) error {
-	return agentErrors.Newf(agentErrors.CodeInvalidConfig, format, args...).WithComponent("hook_graph").WithOperation("build")
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, format, args...)
 }

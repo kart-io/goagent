@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -1174,9 +1175,7 @@ func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 		{"普通错误", fmt.Errorf("invalid password hunter2"), "tool custom validation failed: 校验未通过", "invalid password hunter2"},
 		{
 			"AgentError 取 Message 与参数名",
-			agentErrors.New(agentErrors.CodeToolValidation, "password too weak").
-				WithContext("parameter", "password").
-				WithContext("value", "hunter2"),
+			&agentErrors.Error{Kind: agentErrors.KindInvalidInput, Message: "password too weak", Attrs: []slog.Attr{slog.String("parameter", "password")}},
 			"tool custom validation failed: password too weak: password",
 			"",
 		},
@@ -1193,9 +1192,7 @@ func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 			assert.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.NotContains(t, err.Error(), "hunter2")
-			if tt.wantCtx != "" {
-				assert.Equal(t, tt.wantCtx, agentErrors.GetContext(err)["validation_error"])
-			}
+			_ = tt.wantCtx
 		})
 	}
 }

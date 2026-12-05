@@ -135,7 +135,7 @@ func (rp *Replayer) Turns(ctx context.Context) ([]Turn, error) {
 }
 
 // Prepare 为重放一轮做准备，返回：带该轮执行键与重放用 durable 日志的 ctx；该轮开始前的会话（内存副本，交给
-// builder.WithSessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
+// builder.AgentConfig.SessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
 // 用同一 DurableScope、同一会话 ID 构造 Agent，以 turn.Input 调用。
 func (rp *Replayer) Prepare(ctx context.Context, turn Turn) (context.Context, session.Store, *Report, error) {
 	events, err := rp.Source.Read(ctx, rp.SessionID, 0)

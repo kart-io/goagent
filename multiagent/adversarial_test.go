@@ -36,14 +36,14 @@ func TestAdversarialReviewIndependenceEnforcement(t *testing.T) {
 		GeneratorClientID: "gpt-5",
 		CriticClientID:    "gpt-5",
 	})
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 
 	// Both client IDs empty and no independent source must fail.
 	_, err = NewAdversarialReview(AdversarialReviewConfig{
 		Generator: dummy,
 		Critic:    dummy,
 	})
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 
 	// Distinct model clients succeed.
 	_, err = NewAdversarialReview(AdversarialReviewConfig{

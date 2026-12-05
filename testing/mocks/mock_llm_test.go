@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
 )
@@ -16,7 +17,7 @@ import (
 func TestMockLLMClientWorksWithBuilder(t *testing.T) {
 	client := mocks.NewMockLLMClient()
 	client.SetResponses(llm.CompletionResponse{Content: "预设回答", TokensUsed: 3})
-	agent, err := builder.NewSimpleBuilder(client).WithTools(mocks.NewMockTool("lookup", "查询")).Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: []interfaces.Tool{mocks.NewMockTool("lookup", "查询")}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)

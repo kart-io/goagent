@@ -13,11 +13,9 @@ import (
 func TestBuilderConfigurationErrorsExposeCodeAndContext(t *testing.T) {
 	a := &ConfigurableAgent{config: &AgentConfig{}}
 	_, err := a.Start(context.Background(), "run").Wait(context.Background())
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
-	require.Equal(t, "builder", agentErrors.GetComponent(err))
-	require.Equal(t, "native_tool_stream", agentErrors.GetContext(err)["config_key"])
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+	require.Contains(t, err.Error(), "native_tool_stream")
 	_, _, err = a.openSessionTurn(context.Background(), "run", nil)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
-	require.Equal(t, "builder", agentErrors.GetComponent(err))
-	require.Equal(t, "session_id", agentErrors.GetContext(err)["config_key"])
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+	require.Contains(t, err.Error(), "session_id")
 }

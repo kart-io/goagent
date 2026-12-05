@@ -56,7 +56,7 @@ func (tb *table[T]) Keys() []string {
 func (tb *table[T]) Put(key string, v T) {
 	v = tb.k.clone(v)
 	if !tb.k.normalize(&v, tb.t.ns) && tb.t.err == nil {
-		tb.t.err = agentErrors.Newf(agentErrors.CodeInvalidInput, "长期记忆对象 %q 不属于命名空间 %v", key, tb.t.ns).WithComponent("memory").WithOperation("mutate")
+		tb.t.err = agentErrors.Newf(agentErrors.KindInvalidInput, "长期记忆对象 %q 不属于命名空间 %v", key, tb.t.ns)
 	}
 	if old, ok := tb.m[key]; ok {
 		tb.t.logical -= tb.k.size(key, old)

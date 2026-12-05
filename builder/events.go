@@ -75,7 +75,7 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 	}
 	client := a.llmClient
 	if _, native := a.llmClient.(llm.ToolStreamClient); len(a.tools) > 0 && !native {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "configured tools require llm.ToolStreamClient").WithComponent("builder").WithOperation("execute_stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "configured tools require llm.ToolStreamClient")
 	}
 	// 终态事件按调用方的 ctx 投递：执行 ctx 可能因 WithTimeout 已结束，与仍在接收的调用方同时就绪时 select 会随机丢掉终态，
 	// 调用方只看到流被关闭。
@@ -177,7 +177,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	if !ok {
 		var err error
 		if input, err = a.inputSerializer.Serialize(request.Input); err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidInput, "failed to serialize input")
+			return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "failed to serialize input")
 		}
 	}
 	if err := a.checkImageInput(images); err != nil {

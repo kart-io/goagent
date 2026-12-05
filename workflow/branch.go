@@ -15,7 +15,7 @@ import (
 // registration position. Exactly one of Value or Err is meaningful: Err is nil
 // for a successful branch, and Failure then is nil too. A branch that was
 // canceled or never started because the outcome was already decided has an Err
-// matching errors.ErrBranchCanceled.
+// matching ErrBranchCanceled.
 type BranchResult[T any] struct {
 	Index   int
 	Value   T
@@ -67,7 +67,7 @@ func (c Completion) validate(branches int) error {
 		valid = false
 	}
 	if !valid {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "并行完成策略无效：Mode=%d N=%d OnBranchError=%d（Quorum 要求 1 ≤ N ≤ 分支数，其余模式 N 必须为 0）", c.Mode, c.N, c.OnBranchError).WithComponent("workflow").WithOperation("add_parallel")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "并行完成策略无效：Mode=%d N=%d OnBranchError=%d（Quorum 要求 1 ≤ N ≤ 分支数，其余模式 N 必须为 0）", c.Mode, c.N, c.OnBranchError)
 	}
 	return nil
 }
@@ -149,7 +149,7 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 		}
 	}
 	if t.decided() {
-		cancel(agentErrors.ErrBranchCanceled)
+		cancel(ErrBranchCanceled)
 	}
 	canceled := workCtx.Done()
 	sent, received := 0, 0
@@ -181,7 +181,7 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 				fail(err)
 			}
 			if workCtx.Err() == nil && t.decided() {
-				cancel(agentErrors.ErrBranchCanceled)
+				cancel(ErrBranchCanceled)
 			}
 		case <-canceled:
 			// 只用于唤醒循环停止派发；之后不再选择，避免空转。
@@ -199,7 +199,7 @@ func classify(err error, workCtx context.Context) branchKind {
 		return branchWaiting
 	// 只有由取消引起的错误才算中止；结果已定后才返回的真实错误仍计为失败。
 	case context.Cause(workCtx) != nil && (errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentErrors.ErrBranchCanceled)):
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBranchCanceled)):
 		return branchAborted
 	default:
 		return branchFailed
@@ -212,8 +212,8 @@ func branchError(name string, err error) error {
 
 // canceledResult 描述被取消或未启动的分支。
 func canceledResult[T any](index int, name string, attempt int) BranchResult[T] {
-	err := branchError(name, agentErrors.ErrBranchCanceled)
-	failure := core.NewFailureArtifact(name, agentErrors.ErrBranchCanceled, attempt)
+	err := branchError(name, ErrBranchCanceled)
+	failure := core.NewFailureArtifact(name, ErrBranchCanceled, attempt)
 	return BranchResult[T]{Index: index, Err: err, Failure: &failure}
 }
 
@@ -226,12 +226,12 @@ func failedResult[T any](index int, name string, err error, attempt int) BranchR
 func failureError[T any](results []BranchResult[T]) error {
 	var errs []error
 	for _, r := range results {
-		if r.Failure != nil && !errors.Is(r.Err, agentErrors.ErrBranchCanceled) {
+		if r.Failure != nil && !errors.Is(r.Err, ErrBranchCanceled) {
 			errs = append(errs, r.Err)
 		}
 	}
 	if len(errs) == 0 {
-		return agentErrors.Newf(agentErrors.CodeInternal, "并行节点未达成完成条件").WithComponent("workflow").WithOperation("parallel")
+		return agentErrors.Newf(agentErrors.KindInternal, "并行节点未达成完成条件")
 	}
 	return errors.Join(errs...)
 }

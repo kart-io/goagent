@@ -9,7 +9,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -145,7 +144,7 @@ func TestValidateRejectsCorruptLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Validate(tc.mutate(cloneEvents(base)))
-			require.ErrorIs(t, err, agentErrors.ErrSessionInvalidLog)
+			require.ErrorIs(t, err, ErrSessionInvalidLog)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

@@ -180,7 +180,7 @@ func (t *Trajectory) WriteShareGPT(w io.Writer) error {
 	}
 	flush()
 	if len(turns) == 0 || turns[0].From != "human" {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "轨迹须以用户消息开始").WithComponent("session").WithOperation("export_sharegpt")
+		return agentErrors.New(agentErrors.KindInvalidInput, "轨迹须以用户消息开始")
 	}
 	line := struct {
 		Conversations []shareGPTTurn `json:"conversations"`

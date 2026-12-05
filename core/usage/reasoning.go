@@ -15,18 +15,18 @@ type ReasoningConfig struct {
 // budget without BudgetSet, and an effort combined with a budget.
 func (c ReasoningConfig) Validate() error {
 	if c.BudgetSet && (c.BudgetTokens < -1 || int64(c.BudgetTokens) > 2147483647) {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "invalid thinking budget").WithComponent("reasoning").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid thinking budget")
 	}
 	if !c.BudgetSet && c.BudgetTokens != 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "thinking budget requires BudgetSet").WithComponent("reasoning").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "thinking budget requires BudgetSet")
 	}
 	if c.BudgetSet && c.Effort != "" {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "reasoning effort and thinking budget are mutually exclusive").WithComponent("reasoning").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "reasoning effort and thinking budget are mutually exclusive")
 	}
 	switch c.Effort {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
 	default:
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "invalid reasoning effort").WithComponent("reasoning").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid reasoning effort")
 	}
 	return nil
 }

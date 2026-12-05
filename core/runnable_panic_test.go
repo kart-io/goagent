@@ -31,9 +31,9 @@ func TestRunnableFunc_PanicRecovery(t *testing.T) {
 		assert.Empty(t, output)
 
 		// 验证错误类型
-		agentErr, ok := err.(*agentErrors.AgentError)
+		agentErr, ok := err.(*agentErrors.Error)
 		require.True(t, ok, "error should be AgentError")
-		assert.Equal(t, agentErrors.CodeInternal, agentErr.Code)
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
 		// 错误文本只含位置，panic 信息经 errors.As 读取
 		requireRedactedPanic(t, err, "runtime error: invalid memory address or nil pointer dereference")
@@ -188,9 +188,9 @@ func TestRunnableSequence_PanicRecovery(t *testing.T) {
 		requireRedactedPanic(t, err, "middle panic")
 
 		// 验证错误上下文包含索引信息
-		agentErr, ok := err.(*agentErrors.AgentError)
+		agentErr, ok := err.(*agentErrors.Error)
 		require.True(t, ok)
-		assert.Equal(t, 1, agentErr.Context["index"]) // r2 的索引是 1
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 	})
 
 	t.Run("Last runnable panics", func(t *testing.T) {
@@ -244,17 +244,16 @@ func TestPanicToError(t *testing.T) {
 		requireRedactedPanic(t, err, "test panic")
 		assert.Contains(t, err.Error(), "test_component.test_operation 发生 panic")
 
-		agentErr, ok := err.(*agentErrors.AgentError)
+		agentErr, ok := err.(*agentErrors.Error)
 		require.True(t, ok)
-		assert.Equal(t, agentErrors.CodeInternal, agentErr.Code)
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
-		// panic 值与调用栈不进入 Context，避免随 Error() 输出
-		assert.NotContains(t, agentErr.Context, "panic_value")
-		assert.NotContains(t, agentErr.Context, "stack_trace")
+		// panic 值与调用栈不进入 Attrs，避免随 Error() 输出
+		assert.Empty(t, agentErr.Attrs)
 	})
 
 	t.Run("Error panic value", func(t *testing.T) {
-		originalErr := agentErrors.New(agentErrors.CodeAgentValidation, "original error")
+		originalErr := agentErrors.New(agentErrors.KindInvalidInput, "original error")
 		err := panicToError(ctx, "comp", "op", originalErr)
 
 		require.Error(t, err)
@@ -300,7 +299,7 @@ func TestSafeInvoke(t *testing.T) {
 
 	t.Run("Function returns error", func(t *testing.T) {
 		fn := func(ctx context.Context, input string) (string, error) {
-			return "", agentErrors.New(agentErrors.CodeAgentValidation, "validation failed")
+			return "", agentErrors.New(agentErrors.KindInvalidInput, "validation failed")
 		}
 
 		output, err := safeInvoke(fn, context.Background(), "test")
@@ -342,9 +341,9 @@ func TestPanicRecovery_RealWorldScenario(t *testing.T) {
 		require.Error(t, err)
 		assert.Nil(t, result)
 
-		agentErr, ok := err.(*agentErrors.AgentError)
+		agentErr, ok := err.(*agentErrors.Error)
 		require.True(t, ok)
-		assert.Equal(t, agentErrors.CodeInternal, agentErr.Code)
+		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
 		// 系统可以继续运行
 		t.Log("Agent system continues to run after third-party tool panic")
@@ -393,14 +392,9 @@ func TestPanicRecovery_ErrorDetails(t *testing.T) {
 
 	require.Error(t, err)
 
-	agentErr, ok := err.(*agentErrors.AgentError)
+	agentErr, ok := err.(*agentErrors.Error)
 	require.True(t, ok)
-
-	// 验证组件信息（使用接口化后的新值）
-	assert.Equal(t, "runnable", agentErr.Component)
-
-	// 验证操作信息（使用接口化后的新值）
-	assert.Equal(t, "invoke", agentErr.Operation)
+	assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
 	// 详细信息经 errors.As 取 *PanicError 读取
 	p := requireRedactedPanic(t, err, "detailed panic test")

@@ -18,7 +18,7 @@ const maxAttemptArgRunes = 200
 // that hook. Attempts lets a caller hand the task to a person or another agent
 // without reading the run journal.
 type LoopExhaustedError struct {
-	Code agentErrors.ErrorCode
+	Code agentErrors.Kind
 	// Rounds is the number of loop steps started, including the one that
 	// ended the loop.
 	Rounds int
@@ -44,20 +44,19 @@ type ToolAttempt struct {
 	Args string
 	// Code is empty when the call succeeded. Otherwise it is
 	// errors.CodeToolRejected for a business rejection, CodeToolValidation
-	// for invalid arguments, CodeToolNotFound for a tool that was not offered,
-	// the original error's code for an error fed back to the model (an error
-	// with no code or with CodeInternal counts as CodeToolExecution),
-	// CodeExecutionLimit for a call left unrun because no model request
-	// remained to read its result, and CodeToolExecution for any other failed
+	// for invalid arguments, KindNotFound for a tool that was not offered,
+	// the original error's kind for an error fed back to the model,
+	// KindRateLimited for a call left unrun because no model request
+	// remained to read its result, and KindInternal for any other failed
 	// result. Calls returned in a final round that offered no tools are
-	// recorded as CodeToolNotFound.
-	Code agentErrors.ErrorCode
+	// recorded as KindNotFound.
+	Code agentErrors.Kind
 }
 
 // Error describes why the loop ended and the latest tool failure.
 func (e *LoopExhaustedError) Error() string {
 	msg := "模型调用达到 MaxIterations 上限，尚未生成答案"
-	if e.Code == agentErrors.CodeLoopStopped {
+	if e.Code == agentErrors.KindRejected {
 		msg = fmt.Sprintf("钩子 %q 停止了循环，尚未生成答案：%s", e.Hook, e.Reason)
 	}
 	if e.LastFailure != "" {
@@ -66,8 +65,8 @@ func (e *LoopExhaustedError) Error() string {
 	return msg
 }
 
-// ErrorCode returns Code, so errors.GetCode classifies the error.
-func (e *LoopExhaustedError) ErrorCode() agentErrors.ErrorCode { return e.Code }
+// ErrorKind returns Code, so errors.KindOf classifies the error.
+func (e *LoopExhaustedError) ErrorKind() agentErrors.Kind { return e.Code }
 
 // attemptArgs 返回键按序排列的 JSON；参数不是对象时保留原文，同样截断。
 func attemptArgs(raw string) string {
@@ -87,22 +86,22 @@ func truncateRunes(s string, n int) string {
 }
 
 // attemptCode 按 ToolAttempt.Code 的约定分类一次调用的结果。
-func attemptCode(out *interfaces.ToolOutput, invalid, fed agentErrors.ErrorCode) agentErrors.ErrorCode {
+func attemptCode(out *interfaces.ToolOutput, invalid, fed agentErrors.Kind) agentErrors.Kind {
 	switch {
 	case invalid != "":
 		return invalid
-	case fed == agentErrors.CodeInternal:
+	case fed == agentErrors.KindInternal:
 		// 反馈给模型的结果形同业务拒绝，未带错误码的原始错误须按执行失败记。
-		return agentErrors.CodeToolExecution
+		return agentErrors.KindInternal
 	case fed != "":
 		return fed
 	case out.Success:
 		return ""
 	case isRejectedResult(out):
-		return agentErrors.CodeToolRejected
+		return agentErrors.KindRejected
 	case isArgumentErrorResult(out):
-		return agentErrors.CodeToolValidation
+		return agentErrors.KindInvalidInput
 	default:
-		return agentErrors.CodeToolExecution
+		return agentErrors.KindInternal
 	}
 }

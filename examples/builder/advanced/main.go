@@ -129,16 +129,7 @@ func example1AgentWithGoalState(apiKey, providerName string) {
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个企业级助手").
-		WithTools(calculator).
-
-		// Advanced API - 统一状态与业务上下文
-		WithState(goalState).
-		WithMetadata("user_id", "user-123").
-		WithMetadata("tenant_id", "tenant-001").
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级助手", State: goalState, Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"user_id": "user-123", "tenant_id": "tenant-001"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -177,29 +168,17 @@ func example2AgentWithMiddleware(apiKey, providerName string) {
 	fmt.Println("注册中间件: 日志、限流（每分钟 10 次）；模型调用缓存（TTL 5 分钟）")
 
 	// 配置 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个高性能助手").
-		WithTools(calculator).
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高性能助手", Tools: []interfaces.Tool{calculator}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(func(msg string) { fmt.Println("  " + msg) }), middleware.NewRateLimiterMiddleware(10, time.Minute)}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, ModelCache: &builder.ModelCache{
+		Cache: cache.NewSimpleCache(5 * time.Minute),
+		TTL:   5 * time.Minute,
 
-		// Advanced API - 中间件
-		WithMiddleware(
-			middleware.NewLoggingMiddleware(func(msg string) { fmt.Println("  " + msg) }),
-			middleware.NewRateLimiterMiddleware(10, time.Minute),
-		).
-		WithModelCache(builder.ModelCache{
-			// 条目有效期取下面的 TTL；NewSimpleCache 的参数只是未指定 TTL 时的默认值，并决定后台清理周期（其一半）
-			Cache: cache.NewSimpleCache(5 * time.Minute),
-			TTL:   5 * time.Minute,
-			// 取不到用户 ID 时不缓存，避免不同用户互相命中
-			Scope: func(ctx context.Context) (string, bool) {
-				id, ok := ctx.Value(exampleUserKey{}).(string)
-				return id, ok && id != ""
-			},
-			// 示例密钥；生产环境应从密钥管理系统读取，不得写进代码
-			TagKey: []byte("example-tag-key-32-bytes-long!!!"),
-		}).
-		Build()
+		Scope: func(ctx context.Context) (string, bool) {
+			id, ok := ctx.Value(exampleUserKey{}).(string)
+			return id, ok && id != ""
+		},
+
+		TagKey: []byte("example-tag-key-32-bytes-long!!!"),
+	}}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -249,20 +228,7 @@ func example3AgentWithSessionManagement(apiKey, providerName string) {
 	sessionID := fmt.Sprintf("session-%d", time.Now().Unix())
 
 	// 配置带对话记忆和会话管理的 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个有记忆的助手，请记住用户告诉你的所有信息。").
-		WithTools(calculator).
-
-		// Core API - 对话记忆
-		WithSessionLog(sessions).    // 历史来自会话日志
-		WithCompaction(compaction).  // 超长时压缩较早的消息
-		WithMaxRequestRecoveries(3). // 请求超出上下文时允许压缩后重试
-
-		// Advanced API - 会话管理
-		WithSessionID(sessionID). // 设置会话 ID
-
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个有记忆的助手，请记住用户告诉你的所有信息。", Compaction: compaction, Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, SessionLog: sessions, MaxRequestRecoveries: 3, SessionID: sessionID}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -326,27 +292,7 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 	}
 
 	// 完整的企业级配置
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		// ========== Simple API ==========
-		WithSystemPrompt("你是一个企业级智能助手，为组织提供专业服务").
-		WithTools(calculator).
-		WithMaxIterations(30). // 允许更多推理步骤
-		WithTemperature(0.5).  // 平衡创造性和精确性
-
-		// ========== Core API ==========
-		WithTimeout(10*time.Minute).    // 更长的超时时间
-		WithMaxTokens(5000).            // 更多 token 预算
-		WithCallbacks(metricsCallback). // 监控指标
-		WithVerbose(false).             // 生产环境关闭详细日志
-
-		// ========== Advanced API ==========
-		WithSessionID("enterprise-session-001").   // 会话管理
-		WithMetadata("tenant_id", "tenant-001").   // 租户信息
-		WithMetadata("region", "us-west-2").       // 区域信息
-		WithMetadata("environment", "production"). // 环境标识
-		WithMetadata("org_id", "org-001").         // 组织信息
-
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级智能助手，为组织提供专业服务", Tools: []interfaces.Tool{calculator}, Callbacks: []core.Callback{metricsCallback}, Metadata: map[string]any{"tenant_id": "tenant-001", "region": "us-west-2", "environment": "production", "org_id": "org-001"}, Config: builder.AgentConfig{MaxIterations: 30, Temperature: 0.5, TemperatureSet: true, Timeout: 10 * time.Minute, MaxTokens: 5000, Verbose: false, SessionID: "enterprise-session-001"}})
 	if err != nil {
 		log.Fatalf("创建企业级 Agent 失败: %v", err)
 	}
@@ -487,14 +433,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	// 5.1 JSON 格式 + 元数据（适合数据处理管道）
 	fmt.Println("\n5.1 JSON 格式 + 元数据:")
 
-	agent1, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("你是一个数据提取助手，专门从文本中提取结构化数据").
-		WithOutputFormat(builder.OutputFormatJSON).
-		// Advanced API
-		WithMetadata("pipeline", "data-extraction").
-		WithMetadata("output_schema", "order").
-		WithSessionID("data-pipeline-001").
-		Build()
+	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数据提取助手，专门从文本中提取结构化数据", Metadata: map[string]any{"pipeline": "data-extraction", "output_schema": "order"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatJSON, SessionID: "data-pipeline-001"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -510,17 +449,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 		BaseCallback: core.NewBaseCallback(),
 	}
 
-	agent2, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("你是一个报告生成助手").
-		WithCustomOutputFormat("请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】").
-		// Core API
-		WithCallbacks(monitorCallback).
-		WithTimeout(2*time.Minute).
-		WithMaxTokens(3000).
-		// Advanced API
-		WithMetadata("report_type", "analysis").
-		WithMetadata("department", "engineering").
-		Build()
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个报告生成助手", Callbacks: []core.Callback{monitorCallback}, Metadata: map[string]any{"report_type": "analysis", "department": "engineering"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】", Timeout: 2 * time.Minute, MaxTokens: 3000}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -532,17 +461,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	// 5.3 多格式支持 + 完整企业配置
 	fmt.Println("\n5.3 多格式支持演示（Markdown 格式 + 企业配置）:")
 
-	agent3, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("你是一个技术文档助手").
-		WithOutputFormat(builder.OutputFormatMarkdown).
-		// Core API
-		WithTimeout(90*time.Second).
-		WithMaxTokens(2000).
-		// Advanced API
-		WithSessionID("doc-gen-001").
-		WithMetadata("doc_type", "technical").
-		WithMetadata("format", "markdown").
-		Build()
+	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个技术文档助手", Metadata: map[string]any{"doc_type": "technical", "format": "markdown"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatMarkdown, Timeout: 90 * time.Second, MaxTokens: 2000, SessionID: "doc-gen-001"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {

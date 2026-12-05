@@ -8,7 +8,6 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -42,7 +41,7 @@ func TestEmptyAnswerRetrySucceeds(t *testing.T) {
 				runs = 2
 			}
 			for range runs {
-				agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{}, map[string]int{})...).WithDurableScope("empty").WithEmptyAnswerRetries(1).WithMaxIterations(3).Build()
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Config: AgentConfig{DurableScope: "empty", EmptyAnswerRetries: 1, MaxIterations: 3}})
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(ctx, "问题")
 				require.NoError(t, err)
@@ -82,13 +81,13 @@ func TestEmptyAnswerRetryLimits(t *testing.T) {
 				ctx, _ := emptyAnswerContext(t, persistent)
 				empty := []*llm.StreamChunk{{Done: true, FinishReason: "stop"}}
 				model := nativeModel(empty, empty, empty)
-				agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{}, map[string]int{})...).WithDurableScope("empty").WithEmptyAnswerRetries(tc.retries).WithMaxIterations(tc.maxRounds).Build()
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Config: AgentConfig{DurableScope: "empty", EmptyAnswerRetries: tc.retries, MaxIterations: tc.maxRounds}})
 				require.NoError(t, err)
 				_, err = agent.AsRunnable().Invoke(ctx, "问题")
 				if persistent {
 					require.ErrorContains(t, err, "model returned no final answer or tool calls")
 					_, err = agent.AsRunnable().Invoke(ctx, "问题")
-					require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+					require.ErrorIs(t, err, durable.ErrOperationAttention)
 				} else {
 					require.ErrorContains(t, err, "模型未返回最终答案或完整工具调用")
 				}

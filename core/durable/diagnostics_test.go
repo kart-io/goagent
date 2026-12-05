@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // 诊断不能把未完成检查点当成失败证据，也不能执行步骤、审批钩子、加锁或写入。
@@ -24,7 +23,7 @@ func TestRunnerDiagnoseEvidenceAndReadOnly(t *testing.T) {
 		return nil, errors.New("SECRET failure")
 	}}}}
 	cp, err := r.Run(ctx, "run", json.RawMessage(`"SECRET input"`), "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, ErrApprovalRequired)
 	r.Store = diagnosticReadOnlyStore{Store: store}
 	r.BeforeApprove = func(context.Context, string, *Snapshot) error { t.Fatal("approval hook executed"); return nil }
 	report, err := r.Diagnose(ctx, "run")

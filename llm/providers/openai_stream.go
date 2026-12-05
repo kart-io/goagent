@@ -32,7 +32,7 @@ func (p *OpenAIProvider) CompleteToolsStream(ctx context.Context, req *agentllm.
 
 func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.CompletionRequest, tools []interfaces.Tool) (<-chan *agentllm.StreamChunk, error) {
 	if req == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "completion request is required")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "completion request is required")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -59,9 +59,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		for _, image := range msg.Images {
 			// 未解析的宿主引用与空图片部件绝不能出站
 			if image.URL == "" {
-				return nil, agentErrors.New(agentErrors.CodeInvalidInput, "openai: unresolved image reference").
-					WithComponent("openai").
-					WithOperation("build_request")
+				return nil, agentErrors.New(agentErrors.KindInvalidInput, "openai: unresolved image reference")
 			}
 		}
 		if len(msg.Images) > 0 {
@@ -111,7 +109,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			err = stall
 		}
 		watch.stop()
-		return nil, wrapProviderError(p.ProviderName(), model, openAIProviderError(err, *retryAfter)).WithContext("stream", true)
+		return nil, wrapProviderError(p.ProviderName(), model, openAIProviderError(err, *retryAfter))
 	}
 	out := make(chan *agentllm.StreamChunk)
 	go func() {
@@ -162,9 +160,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 					for _, index := range order {
 						call := calls[index]
 						if call.ID == "" || call.Function.Name == "" {
-							terminal.Error = agentErrors.Newf(agentErrors.CodeLLMResponse, "工具调用缺少 ID 或名称").
-								WithComponent("openai").
-								WithOperation("parse_response")
+							terminal.Error = agentErrors.Newf(agentErrors.KindInternal, "工具调用缺少 ID 或名称")
 							terminal.ToolCalls = nil
 							break
 						}
@@ -188,14 +184,12 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			choice := response.Choices[0]
 			reasoning.WriteString(choice.Delta.ReasoningContent)
 			if choice.Delta.FunctionCall != nil {
-				fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议").
-					WithComponent("openai").
-					WithOperation("parse_response"))
+				fail(agentErrors.Newf(agentErrors.KindInternal, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议"))
 				return
 			}
 			if len(choice.Delta.ToolCalls) > 0 {
 				if completeBatchSeen {
-					fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "完整工具调用结束帧后仍收到工具分片").WithComponent("openai").WithOperation("parse_response"))
+					fail(agentErrors.Newf(agentErrors.KindInternal, "完整工具调用结束帧后仍收到工具分片"))
 					return
 				}
 				completeBatch, err := indexCompleteToolBatch(choice.Delta.ToolCalls, string(choice.FinishReason), len(calls) > 0)
@@ -207,7 +201,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			}
 			for _, delta := range choice.Delta.ToolCalls {
 				if delta.Index == nil || *delta.Index < 0 {
-					fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "工具分片缺少有效索引").WithComponent("openai").WithOperation("parse_response"))
+					fail(agentErrors.Newf(agentErrors.KindInternal, "工具分片缺少有效索引"))
 					return
 				}
 				i := *delta.Index
@@ -249,9 +243,7 @@ func indexCompleteToolBatch(calls []openai.ToolCall, finish string, hasPrevious 
 		return false, nil
 	}
 	invalid := func() (bool, error) {
-		return false, agentErrors.Newf(agentErrors.CodeLLMResponse, "缺少索引的工具调用必须为独立、完整的结束帧").
-			WithComponent("openai").
-			WithOperation("parse_response")
+		return false, agentErrors.Newf(agentErrors.KindInternal, "缺少索引的工具调用必须为独立、完整的结束帧")
 	}
 	if hasPrevious || finish != "tool_calls" {
 		return invalid()

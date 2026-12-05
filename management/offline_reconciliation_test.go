@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -65,7 +64,7 @@ func TestOfflineReconciliationRejectsMismatchedEvidence(t *testing.T) {
 			require.NoError(t, e)
 			before := offlineCount(t, f, "commands")
 			_, e = s.ResumeTask(ctx, f.Actor, r)
-			require.ErrorIs(t, e, agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, e, mg.ErrManagementConflict)
 			require.Equal(t, before, offlineCount(t, f, "commands"))
 			cur, e := s.GetTask(ctx, f.Actor, task.ID)
 			require.NoError(t, e)
@@ -73,7 +72,7 @@ func TestOfflineReconciliationRejectsMismatchedEvidence(t *testing.T) {
 		})
 	}
 	_, err = f.Service.ResumeTask(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementUnsupported)
+	require.ErrorIs(t, err, mg.ErrManagementUnsupported)
 	cfg := f.Config()
 	unavailable := errors.New("核验源不可用")
 	cfg.Reconciliations = offlineReconciliationReader{err: unavailable}
@@ -89,7 +88,7 @@ func TestOfflineReconciliationRejectsMismatchedEvidence(t *testing.T) {
 		{IdempotencyKey: "mixed-input", TaskID: task.ID, ExpectedRevision: task.Revision, ReconciliationRef: "proof", Input: []byte(`1`)},
 	} {
 		_, err = s.ResumeTask(ctx, f.Actor, bad)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	cmd, err := s.ResumeTask(ctx, f.Actor, r)
 	require.NoError(t, err)
@@ -119,9 +118,9 @@ func TestOfflineRecoverOwnerRequiresConfirmedIdentityAndAtomicAudit(t *testing.T
 				}
 				return s.RecoverWorkerSlot(ctx, f.Actor, id, gen, reason)
 			}
-			require.ErrorIs(t, call(f.Service, owner.OwnerID, 7, "核验"), agentErrors.ErrManagementUnsupported)
-			require.ErrorIs(t, call(f.Service, owner.OwnerID, 7, ""), agentErrors.ErrManagementInvalid)
-			require.ErrorIs(t, call(f.Service, "", 7, "核验"), agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, call(f.Service, owner.OwnerID, 7, "核验"), mg.ErrManagementUnsupported)
+			require.ErrorIs(t, call(f.Service, owner.OwnerID, 7, ""), mg.ErrManagementInvalid)
+			require.ErrorIs(t, call(f.Service, "", 7, "核验"), mg.ErrManagementInvalid)
 			cfg := f.Config()
 			sentinel := errors.New("进程未确认退出")
 			cfg.ConfirmWorkerStopped = func(context.Context, string, int64) error { return sentinel }
@@ -137,8 +136,8 @@ func TestOfflineRecoverOwnerRequiresConfirmedIdentityAndAtomicAudit(t *testing.T
 			}
 			s, err = mg.New(cfg)
 			require.NoError(t, err)
-			require.ErrorIs(t, call(s, owner.OwnerID, 6, "旧代次"), agentErrors.ErrManagementConflict)
-			require.ErrorIs(t, call(s, "different-worker", 7, "错误进程"), agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, call(s, owner.OwnerID, 6, "旧代次"), mg.ErrManagementConflict)
+			require.ErrorIs(t, call(s, "different-worker", 7, "错误进程"), mg.ErrManagementConflict)
 			f.Store.FailNext("insert", "audit", sentinel)
 			require.ErrorIs(t, call(s, owner.OwnerID, 7, "确认退出"), sentinel)
 			doc, err := f.Store.Get(ctx, "workers", "__system", slot)
@@ -150,7 +149,7 @@ func TestOfflineRecoverOwnerRequiresConfirmedIdentityAndAtomicAudit(t *testing.T
 			require.Equal(t, int64(2), doc.Revision)
 			require.Equal(t, 1, offlineCount(t, f, "audit"))
 			require.Equal(t, 4, calls)
-			require.ErrorIs(t, call(s, owner.OwnerID, 7, "重复回收"), agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, call(s, owner.OwnerID, 7, "重复回收"), mg.ErrManagementConflict)
 		})
 	}
 }

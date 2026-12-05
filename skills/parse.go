@@ -56,16 +56,16 @@ const maxDescriptionChars = 1024
 
 func parse(data []byte, maxBytes int64, maxDescription int) (Skill, error) {
 	if int64(len(data)) > maxBytes {
-		return Skill{}, agenterrors.New(agenterrors.CodeInvalidInput, "SKILL.md exceeds document byte limit")
+		return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "SKILL.md exceeds document byte limit")
 	}
 	if !utf8.Valid(data) {
-		return Skill{}, agenterrors.New(agenterrors.CodeInvalidInput, "SKILL.md must be UTF-8")
+		return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "SKILL.md must be UTF-8")
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	first, rest, ok := bytes.Cut(data, []byte("\n"))
 	if !ok || !delimiter(first) {
-		return Skill{}, agenterrors.New(agenterrors.CodeInvalidInput, "缺少 YAML frontmatter")
+		return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "缺少 YAML frontmatter")
 	}
 	end, body := -1, []byte(nil)
 	for offset := 0; offset < len(rest); {
@@ -80,27 +80,27 @@ func parse(data []byte, maxBytes int64, maxDescription int) (Skill, error) {
 		offset += len(line) + 1
 	}
 	if end < 0 {
-		return Skill{}, agenterrors.New(agenterrors.CodeInvalidInput, "frontmatter 未结束")
+		return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "frontmatter 未结束")
 	}
 	fields, err := yaml.DecodeMapping(rest[:end], int(min(maxBytes, math.MaxInt32)))
 	if err != nil {
-		return Skill{}, agenterrors.Wrap(err, agenterrors.CodeInvalidInput, "invalid skill frontmatter")
+		return Skill{}, agenterrors.Wrap(err, agenterrors.KindInvalidInput, "invalid skill frontmatter")
 	}
 	front, err := parseMetadata(fields)
 	if err != nil {
 		return Skill{}, err
 	}
 	if len(front.Name) > 64 || !namePattern.MatchString(front.Name) {
-		return Skill{}, agenterrors.Newf(agenterrors.CodeInvalidInput, "name %q 须为 1–64 个小写字母、数字与单连字符", front.Name)
+		return Skill{}, agenterrors.Newf(agenterrors.KindInvalidInput, "name %q 须为 1–64 个小写字母、数字与单连字符", front.Name)
 	}
 	description := strings.TrimSpace(front.Description)
 	if n := utf8.RuneCountInString(description); n == 0 || n > maxDescription {
-		return Skill{}, agenterrors.Newf(agenterrors.CodeInvalidInput, "description 须为 1–%d 个字符", maxDescription)
+		return Skill{}, agenterrors.Newf(agenterrors.KindInvalidInput, "description 须为 1–%d 个字符", maxDescription)
 	}
 	if _, exists := fields["compatibility"]; exists {
 		front.Compatibility = strings.TrimSpace(front.Compatibility)
 		if n := utf8.RuneCountInString(front.Compatibility); n == 0 || n > 500 {
-			return Skill{}, agenterrors.New(agenterrors.CodeInvalidInput, "compatibility 须为 1–500 个字符")
+			return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "compatibility 须为 1–500 个字符")
 		}
 	}
 	front.Description, front.Digest = description, digest
@@ -124,7 +124,7 @@ func parseMetadata(fields map[string]any) (Metadata, error) {
 		if value, exists := fields[field.name]; exists {
 			text, ok := value.(string)
 			if !ok {
-				return Metadata{}, agenterrors.Newf(agenterrors.CodeInvalidInput, "%s must be a string", field.name)
+				return Metadata{}, agenterrors.Newf(agenterrors.KindInvalidInput, "%s must be a string", field.name)
 			}
 			*field.dest = text
 		}
@@ -132,20 +132,20 @@ func parseMetadata(fields map[string]any) (Metadata, error) {
 	if value, exists := fields["disable-model-invocation"]; exists {
 		flag, ok := value.(bool)
 		if !ok {
-			return Metadata{}, agenterrors.New(agenterrors.CodeInvalidInput, "disable-model-invocation must be a boolean")
+			return Metadata{}, agenterrors.New(agenterrors.KindInvalidInput, "disable-model-invocation must be a boolean")
 		}
 		m.DisableModelInvocation = flag
 	}
 	if value, exists := fields["metadata"]; exists {
 		attributes, ok := value.(map[string]any)
 		if !ok {
-			return Metadata{}, agenterrors.New(agenterrors.CodeInvalidInput, "metadata must be a string-to-string mapping")
+			return Metadata{}, agenterrors.New(agenterrors.KindInvalidInput, "metadata must be a string-to-string mapping")
 		}
 		m.Attributes = make(map[string]string, len(attributes))
 		for key, value := range attributes {
 			text, ok := value.(string)
 			if !ok {
-				return Metadata{}, agenterrors.Newf(agenterrors.CodeInvalidInput, "metadata.%s must be a string", key)
+				return Metadata{}, agenterrors.Newf(agenterrors.KindInvalidInput, "metadata.%s must be a string", key)
 			}
 			m.Attributes[key] = text
 		}

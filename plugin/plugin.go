@@ -1,5 +1,5 @@
 // Package plugin 提供 Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子、中间件、回调与进程级资源，
-// 由 Host 管理启停，经 Install 装进 builder.AgentBuilder。
+// 由 Host 管理启停，经 Compose 按“插件贡献 → 宿主 Spec”的确定性优先级合成为 builder.Spec。
 package plugin
 
 import (
@@ -19,7 +19,7 @@ type Plugin interface {
 	Name() string
 	// Version 进入插件循环钩子的 HookSpec.Version，持久运行的意图随之变化：非空、无首尾空白、不含 "/"。
 	Version() string
-	// Contribute 在每次 Install 时调用，返回要装进本次构建的 Agent 的能力。
+	// Contribute 在每次 Compose 时调用，返回要装进本次构建的 Agent 的能力。
 	Contribute(ctx context.Context, env *Env) (Contribution, error)
 }
 
@@ -50,7 +50,7 @@ type Contribution struct {
 	RequestHooks   []builder.HookRule[builder.RequestHook]
 	RequestErrors  []builder.HookRule[builder.RequestErrorHook]
 	// MaxRecoveries 只对 RequestErrors 生效，是首次请求之后的重试次数；所选插件取最大值，全为 0 时不恢复。
-	// Install 会覆盖此前 WithMaxRequestRecoveries 设置的上限；宿主要自定义上限，须在 Install 之后调用。
+	// 若宿主 Spec 已显式设置 MaxRequestRecoveries（>0），宿主值始终优先。
 	MaxRecoveries int
 	TurnStopping  []builder.HookRule[builder.TurnStoppingHook]
 	Middleware    []middleware.Middleware
@@ -62,10 +62,10 @@ func validateName(name string) error {
 		return err
 	}
 	if strings.Contains(name, "@") {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件名 %q 不能包含 @", name).WithComponent("plugin").WithOperation("validate_name")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "插件名 %q 不能包含 @", name)
 	}
 	if strings.Contains(name, ".") {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件名 %q 不能包含点号", name).WithComponent("plugin").WithOperation("validate_name")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "插件名 %q 不能包含点号", name)
 	}
 	return nil
 }
@@ -75,11 +75,11 @@ func validateVersion(version string) error { return validateIdent("插件版本"
 func validateIdent(kind, v string) error {
 	switch {
 	case v == "":
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "%s为空", kind).WithComponent("plugin").WithOperation("validate_ident")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s为空", kind)
 	case strings.TrimSpace(v) != v:
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "%s %q 含首尾空白", kind, v).WithComponent("plugin").WithOperation("validate_ident")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s %q 含首尾空白", kind, v)
 	case strings.Contains(v, "/"):
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "%s %q 不能包含 /", kind, v).WithComponent("plugin").WithOperation("validate_ident")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s %q 不能包含 /", kind, v)
 	}
 	return nil
 }

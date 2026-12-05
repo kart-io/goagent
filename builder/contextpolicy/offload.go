@@ -87,7 +87,7 @@ type reference struct {
 // NewOffload validates immutable configuration.
 func NewOffload(cfg OffloadConfig) (*Offload, error) {
 	if cfg.MaxToolResultRunes < 1 || cfg.KeepRecentToolRounds < 0 || cfg.ReadPageRunes < 0 || cfg.MaxFinalRestoreTokens < 0 || cfg.Store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "offload requires store and positive limits").WithComponent("builder/contextpolicy").WithOperation("new_offload")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "offload requires store and positive limits")
 	}
 	if cfg.ID == "" {
 		cfg.ID = "offload"
@@ -193,10 +193,10 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	}
 	run := ResultScope(ctx)
 	if run == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "offload result scope required").WithComponent("builder/contextpolicy").WithOperation("reduce")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "offload result scope required")
 	}
 	if durable.HasJournal(ctx) && (!p.persistent || durable.ExecutionKey(ctx) == "") {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable offload requires a durable result store and stable execution key").WithComponent("builder/contextpolicy").WithOperation("reduce")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable offload requires a durable result store and stable execution key")
 	}
 	out := slices.Clone(messages)
 	table := p.track(run, out)
@@ -348,7 +348,7 @@ func (p *Offload) ArgsSchema() string {
 // result describing the error so the model can correct its arguments.
 func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if input == nil || input.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "evidence reader arguments required").WithComponent("builder/contextpolicy").WithOperation("invoke")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "evidence reader arguments required")
 	}
 	key, _ := input.Args["key"].(string)
 	p.mu.Lock()
@@ -378,7 +378,7 @@ func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*int
 		case json.Number:
 			n, err = v.Float64()
 		default:
-			err = agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid offset type").WithComponent("builder/contextpolicy").WithOperation("invoke")
+			err = agentErrors.Newf(agentErrors.KindInvalidInput, "invalid offset type")
 		}
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > float64(len(runes)) || math.Trunc(n) != n {
 			// 与未知键一致，以成功结果交还模型改正。

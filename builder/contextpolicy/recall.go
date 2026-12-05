@@ -45,10 +45,10 @@ func NewRecallTool(store session.Store) (*RecallTool, error) {
 // NewRecallToolConfig is NewRecallTool with caller-owned limits.
 func NewRecallToolConfig(store session.Store, cfg RecallConfig) (*RecallTool, error) {
 	if store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "recall_history 需要会话日志存储").WithComponent("builder/contextpolicy").WithOperation("new_recall_tool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recall_history 需要会话日志存储")
 	}
 	if cfg.MaxLimit < 0 || cfg.MaxRunes < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "recall_history 的上限不能为负").WithComponent("builder/contextpolicy").WithOperation("new_recall_tool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recall_history 的上限不能为负")
 	}
 	return &RecallTool{store: store, config: cfg}, nil
 }
@@ -90,7 +90,7 @@ type recalled struct {
 func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	id := tools.SessionIDFrom(ctx)
 	if id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "recall_history 需要会话 ID").WithComponent("builder/contextpolicy").WithOperation("recall")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "recall_history 需要会话 ID")
 	}
 	var args map[string]any
 	if input != nil {

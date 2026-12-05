@@ -14,13 +14,6 @@ import (
 	"github.com/kart-io/goagent/llm"
 )
 
-// ErrImageUnavailable reports that an image reference can never be resolved,
-// for example because the image was deleted, is not visible to the session
-// owner, or no longer matches its digest. A resolver returns it, possibly
-// wrapped; the image is then replaced with a placeholder instead of failing
-// the request.
-var ErrImageUnavailable error = agentErrors.ErrImageUnavailable
-
 // 降级原因，作为 ImagePolicy.Placeholder 的 reason 传入。
 const (
 	imageReasonUnavailable  = "不可用"
@@ -69,16 +62,10 @@ type ImagePolicy struct {
 	Placeholder func(p llm.ImagePart, reason string) string
 }
 
-// WithImageResolver resolves image references into sendable URLs in the
-// outgoing model request only. The history, the session log, the durable
-// intent and the messages seen by PreStep and Request hooks keep the
-// references with an empty URL; a recorded turn replays without calling r.
-// Without a resolver, any image without a URL fails the run with
-// CodeInvalidInput before the model is called. Each call replaces the previous
-// resolver and policy.
-func (b *AgentBuilder) WithImageResolver(r ImageResolver, p ImagePolicy) *AgentBuilder {
-	b.config.images = &imageConfig{resolve: r, policy: p}
-	return b
+// ImageConfig pairs an ImageResolver with its ImagePolicy for declarative Spec configuration.
+type ImageConfig struct {
+	Resolve ImageResolver
+	Policy  ImagePolicy
 }
 
 // imageConfig 是构建时固定的解析器与策略，构建后只读。
@@ -87,17 +74,17 @@ type imageConfig struct {
 	policy  ImagePolicy
 }
 
-func (b *AgentBuilder) validateImages() error {
+func (b *specBuilder) validateImages() error {
 	c := b.config.images
 	if c == nil {
 		return nil
 	}
 	if c.resolve == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithImageResolver 需要非空解析器").WithComponent("builder").WithOperation("validate_images")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Images 需要非空 Resolve 解析器")
 	}
 	p := c.policy
 	if p.KeepRecentTurns < 0 || p.MaxImagesPerRequest < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "图片策略的 KeepRecentTurns、MaxImagesPerRequest 不能为负").WithComponent("builder").WithOperation("validate_images")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "图片策略的 KeepRecentTurns、MaxImagesPerRequest 不能为负")
 	}
 	return nil
 }
@@ -170,7 +157,7 @@ func imageCacheIdentity(ctx context.Context) string {
 
 // unresolvedImage 是无法发送的图片：没有解析器，或部件既无 URL 也无引用。
 func unresolvedImage(p llm.ImagePart) error {
-	return agentErrors.Newf(agentErrors.CodeInvalidInput, "图片 %q 没有可发送的 URL：引用须经 WithImageResolver 解析", p.Ref).WithComponent("builder").WithOperation("resolve_images")
+	return agentErrors.Newf(agentErrors.KindInvalidInput, "图片 %q 没有可发送的 URL：引用须经 Spec.Images 解析", p.Ref)
 }
 
 // checkImageInput 在开始轮次之前拒绝无法解析的输入图片，不写日志、不请求模型：
@@ -252,7 +239,7 @@ func resolveImages(ctx context.Context, req *llm.CompletionRequest) (*llm.Comple
 			case err != nil:
 				return nil, fmt.Errorf("解析图片 %s：%w", p.Ref, err)
 			case url == "":
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "图片解析器为 %q 返回了空 URL", p.Ref).WithComponent("builder").WithOperation("resolve_images")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "图片解析器为 %q 返回了空 URL", p.Ref)
 			}
 			// 引用只在宿主内有意义，发送的部件只带 URL 与描述字段。
 			p.URL, p.Ref = url, ""

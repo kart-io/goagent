@@ -17,7 +17,7 @@ type RetrievalMetrics struct {
 
 func ScoreRetrieval(retrieved, relevant []string, k int) (RetrievalMetrics, error) {
 	if k <= 0 || len(relevant) == 0 {
-		return RetrievalMetrics{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "positive k and relevance labels required").WithComponent("evaluation").WithOperation("score_retrieval")
+		return RetrievalMetrics{}, agentErrors.Newf(agentErrors.KindInvalidInput, "positive k and relevance labels required")
 	}
 	labels := map[string]bool{}
 	for _, id := range relevant {
@@ -55,7 +55,7 @@ var citationPattern = regexp.MustCompile(`\[(\d+)\]`)
 
 func ScoreCitations(answer string, sources, relevant []string) (CitationMetrics, error) {
 	if len(relevant) == 0 {
-		return CitationMetrics{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "citation relevance labels required").WithComponent("evaluation").WithOperation("score_citations")
+		return CitationMetrics{}, agentErrors.Newf(agentErrors.KindInvalidInput, "citation relevance labels required")
 	}
 	labels := map[string]bool{}
 	for _, id := range relevant {

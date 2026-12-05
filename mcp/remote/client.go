@@ -107,7 +107,7 @@ func WithDelegationRole(role string) Option {
 
 // WithDurableInput makes remote tools handle input requests in durable runs by
 // durable waiting: each remote call is journaled, and when the remote side
-// requests input the tool pauses with durable.AwaitInput, whose Continuation
+// requests input the tool pauses with durable.Await, whose Continuation
 // Info is the JSON of an InputRequiredError. After the host resumes with the
 // JSON of an mcp.InputResponseMap, the continuation is sent, and completed
 // remote calls are replayed rather than resent. version is the durable intent
@@ -153,19 +153,17 @@ func WithDurablePolicy(p durable.OperationPolicy) Option {
 // unless WithToolErrorsAsRejected is given.
 func Tools(ctx context.Context, session *mcp.ClientSession, opts ...Option) ([]interfaces.Tool, error) {
 	if session == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "MCP session is required").
-			WithComponent("mcp_remote").
-			WithOperation("list_tools")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "MCP session is required")
 	}
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
 	if o.inputHandler != nil && (o.maxInputRounds < 1 || o.maxInputRounds > maxInputRounds) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "MCP 输入轮数必须在1到64之间")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "MCP 输入轮数必须在1到64之间")
 	}
 	if o.durableInput != nil && (*o.durableInput == "" || o.policy != nil) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "MCP 持久输入需要版本，且不能与持久策略同用")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "MCP 持久输入需要版本，且不能与持久策略同用")
 	}
 	var result []interfaces.Tool
 	for tool, err := range session.Tools(ctx, nil) {
@@ -232,10 +230,7 @@ func (t *remoteTool) Description() string { return t.description }
 func (t *remoteTool) ArgsSchema() string  { return t.schema }
 func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if input == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "MCP tool input is required").
-			WithComponent("mcp_remote").
-			WithOperation("invoke").
-			WithContext("tool_name", t.name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP tool input is required")
 	}
 	request := &mcp.CallToolParams{Name: t.remoteName, Arguments: input.Args}
 	attachPrincipalMeta(ctx, request, t.delegationRole)
@@ -287,15 +282,12 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 		return nil, fmt.Errorf("MCP tool %s: %w", t.name, err)
 	}
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "MCP tool %s returned nil result", t.name).
-			WithComponent("mcp_remote").
-			WithOperation("invoke").
-			WithContext("tool_name", t.name)
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name)
 	}
 	return result, nil
 }
 
-// invokeDurable 把每次远端调用记为子操作，输入请求以 durable.AwaitInput 等待；恢复时重新进入，
+// invokeDurable 把每次远端调用记为子操作，输入请求以 durable.Await 等待；恢复时重新进入，
 // 已完成的调用与已收到的输入从日志回放。远端调用结果未知时（MaxAttempts 1）交由宿主处理，不盲目重发。
 func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 	call := func(step int, request *mcp.CallToolParams) (*mcp.CallToolResult, error) {
@@ -322,13 +314,9 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 	result, err := call(0, request)
 	for step := 0; err == nil && result.NeedsInput(); step++ {
 		if step >= maxInputRounds {
-			return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "MCP tool %s 输入轮数超过 %d", t.name, maxInputRounds)
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s 输入轮数超过 %d", t.name, maxInputRounds)
 		}
 		pending, e := pendingCall(request, result, t.delegationRole)
-		if e != nil {
-			return nil, e
-		}
-		info, e := json.Marshal(pending)
 		if e != nil {
 			return nil, e
 		}
@@ -339,7 +327,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			}
 			return pending.params(responses)
 		}
-		raw, e := durable.AwaitInput(ctx, fmt.Sprintf("mcp/input/%d", step), info, func(raw json.RawMessage) error {
+		raw, e := durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("mcp/input/%d", step)), pending, func(raw json.RawMessage) error {
 			_, err := decode(raw)
 			return err
 		})
@@ -360,10 +348,7 @@ func (t *remoteTool) output(result *mcp.CallToolResult) (*interfaces.ToolOutput,
 		if t.rejectToolErrs {
 			return tools.Rejected(fmt.Sprintf("MCP tool %s returned an error: %s", t.name, errorText(result)), nil), nil
 		}
-		return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "MCP tool %s: %s", t.name, errorText(result)).
-			WithComponent("mcp_remote").
-			WithOperation("invoke").
-			WithContext("tool_name", t.name)
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s: %s", t.name, errorText(result))
 	}
 	// Keep the complete MCP result, including text, images and structured content.
 	return &interfaces.ToolOutput{Result: result, Success: true}, nil

@@ -13,10 +13,10 @@ import (
 func requireRealAgentError(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
-	var agentErr *agentErrors.AgentError
+	var agentErr *agentErrors.Error
 	require.ErrorAs(t, err, &agentErr)
 	require.NotNil(t, agentErr, "错误不能是值为 nil 的 *AgentError")
-	require.Equal(t, agentErrors.CodeParserFailed, agentErr.Code)
+	require.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 }
 
 func TestChainOutputParserWithoutParsers(t *testing.T) {

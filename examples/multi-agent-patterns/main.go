@@ -19,7 +19,6 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/multiagent"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -80,12 +79,20 @@ func (k *kit) agent(client *mocks.ScriptedClient, scope string, list ...interfac
 		}
 		wrapped = d.Tools()
 	}
-	return func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-		b := builder.NewSimpleBuilder(client).WithMaxIterations(10).WithTimeout(5 * time.Minute).WithDurableScope(scope)
-		if len(wrapped) > 0 {
-			b = b.WithTools(wrapped...).WithMaxIterations(4)
+	return func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+		spec := builder.Spec{
+			Client: client,
+			Config: builder.AgentConfig{
+				MaxIterations: 10,
+				Timeout:       5 * time.Minute,
+				DurableScope:  scope,
+			},
 		}
-		a, err := b.Build()
+		if len(wrapped) > 0 {
+			spec.Tools = wrapped
+			spec.Config.MaxIterations = 4
+		}
+		a, err := builder.Build(ctx, spec)
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 		}
@@ -128,12 +135,12 @@ func routeByFirstLine(members ...multiagent.Step[conversation]) (func(context.Co
 	}
 	return func(_ context.Context, c conversation) (string, error) {
 		if len(c.Turns) == 0 {
-			return "", fmt.Errorf("%w：记录为空", agentErrors.ErrInvalidRoute)
+			return "", fmt.Errorf("%w：记录为空", multiagent.ErrInvalidRoute)
 		}
 		line, _, _ := strings.Cut(c.Turns[len(c.Turns)-1].Output, "\n")
 		line = strings.TrimSpace(line)
 		if line != constants.MultiagentFinish && !names[line] {
-			return "", fmt.Errorf("%w：%q", agentErrors.ErrInvalidRoute, line)
+			return "", fmt.Errorf("%w：%q", multiagent.ErrInvalidRoute, line)
 		}
 		return line, nil
 	}, nil
@@ -251,9 +258,9 @@ func parseVerdict(c conversation) (bool, error) {
 		case strings.HasPrefix(line, "REJECT"):
 			return false, nil
 		}
-		return false, fmt.Errorf("%w：评审结论 %q 无法解析", agentErrors.ErrInvalidRoute, line)
+		return false, fmt.Errorf("%w：评审结论 %q 无法解析", multiagent.ErrInvalidRoute, line)
 	}
-	return false, fmt.Errorf("%w：没有评审结论", agentErrors.ErrInvalidRoute)
+	return false, fmt.Errorf("%w：没有评审结论", multiagent.ErrInvalidRoute)
 }
 
 // S2 回复写作与评审：第一轮不通过，带意见重写后通过。
@@ -365,8 +372,8 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 		}
 		approver := "rule:auto"
 		if string(reg.Value) == "true" {
-			info, _ := json.Marshal(map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"})
-			raw, err := durable.AwaitInput(ctx, "refund-review", info, func(raw json.RawMessage) error {
+			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"}
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, func(raw json.RawMessage) error {
 				var in reviewInput
 				if json.Unmarshal(raw, &in) != nil || (in.Approved && in.Approver == "") {
 					return errors.New("审核输入需要 approved，批准时需要 approver")
@@ -466,7 +473,7 @@ func refundApproval(ctx context.Context, w io.Writer, k *kit) error {
 		return err
 	}
 	snap, err := d.Run(runCtx, runID, conversation{Input: "订单 A1 申请退款 800 元"}, "")
-	if !errors.Is(err, agentErrors.ErrApprovalRequired) || len(snap.Interrupts) != 1 {
+	if !errors.Is(err, durable.ErrApprovalRequired) || len(snap.Interrupts) != 1 {
 		return fmt.Errorf("应等待审核，得到 %v", err)
 	}
 	_, _ = fmt.Fprintf(w, "  等待审核：%s\n", snap.Interrupts[0].Info)
@@ -586,7 +593,7 @@ func composedPipeline(ctx context.Context, w io.Writer, k *kit) error {
 			}
 		}
 		if rounds >= reviewRounds {
-			return "", fmt.Errorf("%w: review loop limit %d", agentErrors.ErrWorkflowMaxSteps, reviewRounds)
+			return "", fmt.Errorf("%w: review loop limit %d", workflow.ErrWorkflowMaxSteps, reviewRounds)
 		}
 		return "write", nil
 	}

@@ -154,7 +154,7 @@ func communityBasis(facts []Edge, names map[string]string) []string {
 // 启用 Config.Communities 时 Worker 在每个任务后调用。
 func (m *Memory) RefreshCommunities(ctx context.Context) error {
 	if !m.cfg.Graph || m.cfg.Model == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "社区摘要需要 Graph 与 Model").WithComponent("memory").WithOperation("refresh_communities")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "社区摘要需要 Graph 与 Model")
 	}
 	ns, err := requireNamespace(ctx)
 	if err != nil {

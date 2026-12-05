@@ -21,7 +21,7 @@ func NewOutboxDispatcher(s *Service) *OutboxDispatcher {
 
 func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 	if d.s.cfg.Delivery == nil {
-		return agentErrors.ErrManagementUnsupported
+		return ErrManagementUnsupported
 	}
 	if err = d.owner.owner(ctx, false); err != nil {
 		return err
@@ -55,7 +55,7 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 					return e
 				}
 				if cur.State == "done" {
-					return agentErrors.ErrManagementConflict
+					return ErrManagementConflict
 				}
 				old := cur.Revision
 				cur.Revision++

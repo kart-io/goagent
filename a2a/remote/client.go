@@ -113,7 +113,7 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2aclient.Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "A2A 发现地址必须是 HTTP(S) URL")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 发现地址必须是 HTTP(S) URL")
 	}
 	var httpClient http.Client
 	if client != nil {
@@ -129,7 +129,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		return err != nil || target.Scheme != u.Scheme || !strings.EqualFold(target.Host, u.Host)
 	})
 	if len(card.SupportedInterfaces) == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "A2A Agent Card 没有与发现地址同源的接口")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A Agent Card 没有与发现地址同源的接口")
 	}
 	return a2aclient.NewFromCard(ctx, card, a2aclient.WithDefaultsDisabled(), a2aclient.WithJSONRPCTransport(&httpClient), a2aclient.WithRESTTransport(&httpClient))
 }
@@ -168,7 +168,7 @@ func WithDelegationRole(role string) Option {
 }
 
 // WithDurableInput 让 send 在持久运行中以 durable 等待处理远端的 input-required：每次发送记入日志，
-// 任务等待输入时以 durable.AwaitInput 暂停，Continuation 的 Info 是该任务的 JSON；宿主以任意 JSON 恢复后，
+// 任务等待输入时以 durable.Await 暂停，Continuation 的 Info 是该任务的 JSON；宿主以任意 JSON 恢复后，
 // 该输入作为下一条消息发往同一任务，消息 ID 由原 message_id 派生，已完成的发送回放而不重发。
 // version 是持久 intent 版本（ToolMetadata.IntentVersion），不能为空；此时工具不再声明持久策略。
 // 不在持久运行中时 send 照旧返回等待输入的任务。
@@ -180,19 +180,19 @@ func WithDurableInput(version string) Option {
 // send 等到完成或等待输入后返回完整任务；不会自动替用户作审批决定。
 func Tool(client *a2aclient.Client, name, description string, opts ...Option) (interfaces.Tool, error) {
 	if client == nil || name == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "A2A 客户端和工具名不能为空")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 客户端和工具名不能为空")
 	}
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
 	if o.durableInput != nil && *o.durableInput == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "A2A 持久输入需要版本")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 持久输入需要版本")
 	}
 	schema := `{"type":"object","properties":{"action":{"type":"string","enum":["send","get","cancel"]},"message_id":{"type":"string"},"context_id":{"type":"string"},"task_id":{"type":"string"},"input":{}},"required":["action"],"additionalProperties":false}`
 	t := tools.NewBaseTool(name, description, schema, func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		if in == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "A2A 工具输入不能为空")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 工具输入不能为空")
 		}
 		raw, err := json.Marshal(in.Args)
 		if err != nil {
@@ -221,7 +221,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		switch args.Action {
 		case "get":
 			if args.TaskID == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "A2A 查询和取消需要 task_id")
+				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
 			}
 			req := &a2a.GetTaskRequest{ID: a2a.TaskID(args.TaskID)}
 			if hasPrincipal {
@@ -230,7 +230,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			result, err = client.GetTask(ctx, req)
 		case "cancel":
 			if args.TaskID == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "A2A 查询和取消需要 task_id")
+				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
 			}
 			req := &a2a.CancelTaskRequest{ID: a2a.TaskID(args.TaskID)}
 			if hasPrincipal {
@@ -240,7 +240,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			result, err = client.CancelTask(ctx, req)
 		case "send":
 			if args.MessageID == "" || len(args.Input) == 0 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "A2A 发送需要稳定 message_id 和 input")
+				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要稳定 message_id 和 input")
 			}
 			send := func(ctx context.Context, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (a2a.SendMessageResult, error) {
 				var value any
@@ -266,7 +266,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			}
 			result, err = send(ctx, args.MessageID, args.ContextID, a2a.TaskID(args.TaskID), args.Input)
 		default:
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "未知 A2A 操作")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "未知 A2A 操作")
 		}
 		if err != nil {
 			return nil, err
@@ -282,7 +282,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 
 type sendFunc func(ctx context.Context, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (a2a.SendMessageResult, error)
 
-// sendDurable 把每次发送记为子操作，任务等待输入时以 durable.AwaitInput 暂停；恢复时重新进入，
+// sendDurable 把每次发送记为子操作，任务等待输入时以 durable.Await 暂停；恢复时重新进入，
 // 已完成的发送与已收到的输入从日志回放。发送结果未知时（MaxAttempts 1）交由宿主处理，不盲目重发。
 // 返回最后一次发送结果的 JSON。
 func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (json.RawMessage, error) {
@@ -315,9 +315,9 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
 			return record.Value, nil
 		}
 		if step >= maxInputRounds {
-			return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "A2A 输入轮数超过 %d", maxInputRounds)
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "A2A 输入轮数超过 %d", maxInputRounds)
 		}
-		if input, err = durable.AwaitInput(ctx, fmt.Sprintf("a2a/input/%d", step), record.Value, nil); err != nil {
+		if input, err = durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("a2a/input/%d", step)), record.Value, nil); err != nil {
 			return nil, err
 		}
 		messageID, contextID, taskID = fmt.Sprintf("%s/input/%d", base, step), task.ContextID, task.ID

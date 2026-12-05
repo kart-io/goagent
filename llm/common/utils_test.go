@@ -70,17 +70,17 @@ func TestGenerateCallID_Format(t *testing.T) {
 }
 
 func TestIsRetryable_RateLimitError(t *testing.T) {
-	err := agentErrors.NewLLMRateLimitError("test", "model", 60)
+	err := agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "model", 60)
 	assert.True(t, common.IsRetryable(err))
 }
 
 func TestIsRetryable_TimeoutError(t *testing.T) {
-	err := agentErrors.NewLLMTimeoutError("test", "model", 30)
+	err := agentErrors.Newf(agentErrors.KindTimeout, "LLM request timed out after %ds (%s/%s)", 30, "test", "model")
 	assert.True(t, common.IsRetryable(err))
 }
 
 func TestIsRetryable_RequestError(t *testing.T) {
-	err := agentErrors.NewLLMRequestError("test", "model", assert.AnError)
+	err := agentErrors.Wrapf(assert.AnError, agentErrors.KindUnavailable, "LLM request failed (%s/%s)", "test", "model")
 	assert.True(t, common.IsRetryable(err))
 }
 
@@ -91,15 +91,15 @@ func TestIsRetryable_NonRetryableError(t *testing.T) {
 	}{
 		{
 			name: "InvalidInput",
-			err:  agentErrors.NewInvalidInputError("test", "input", "invalid"),
+			err:  agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "test", "input", "invalid"),
 		},
 		{
 			name: "InvalidConfig",
-			err:  agentErrors.NewInvalidConfigError("test", "config", "invalid"),
+			err:  agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "test", "config", "invalid"),
 		},
 		{
 			name: "LLMResponse",
-			err:  agentErrors.NewLLMResponseError("test", "model", "error"),
+			err:  agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", "test", "model", "error"),
 		},
 	}
 

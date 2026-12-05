@@ -8,7 +8,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 type reviewStore map[string]Document
@@ -17,7 +16,7 @@ func keyR(k, t, id string) string { return k + "/" + t + "/" + id }
 func (s reviewStore) Get(_ context.Context, k, t, id string) (Document, error) {
 	d, ok := s[keyR(k, t, id)]
 	if !ok {
-		return d, agentErrors.ErrManagementNotFound
+		return d, ErrManagementNotFound
 	}
 	return d, nil
 }
@@ -39,7 +38,7 @@ func (f *proofRuntime) Build(context.Context, Version, Resources) (Binding, erro
 
 func (f *proofRuntime) Reconcile(_ context.Context, spec RunSpec, rec Reconciliation) (RunEvidence, error) {
 	if spec.Reconciliation == nil {
-		return RunEvidence{}, agentErrors.ErrManagementInvalid
+		return RunEvidence{}, ErrManagementInvalid
 	}
 	f.seen = &rec
 	return RunEvidence{State: "completed", Result: RunResult{Outcome: "completed", Output: []byte(`1`)}}, nil
@@ -102,7 +101,7 @@ func (s reviewStore) CAS(c context.Context, d Document, e int64) error {
 		return x
 	}
 	if o.Revision != e {
-		return agentErrors.ErrManagementConflict
+		return ErrManagementConflict
 	}
 	return s.Insert(c, d)
 }
@@ -267,7 +266,7 @@ func TestReconciliationCannotBeAcceptedWithoutProtocol(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, e := s.ResumeTask(context.Background(), Actor{TenantID: "tenant", Subject: "admin"}, ResumeTaskRequest{IdempotencyKey: "reconcile", TaskID: "task", ExpectedRevision: 2, ReconciliationRef: "record"})
-	if e != agentErrors.ErrManagementUnsupported {
+	if e != ErrManagementUnsupported {
 		t.Fatalf("没有适配核对协议时不可接纳attention恢复：%v", e)
 	}
 }

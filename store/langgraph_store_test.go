@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // TestInMemoryLangGraphStore tests
@@ -88,12 +90,12 @@ func TestInMemoryLangGraphStore_Get(t *testing.T) {
 	// Test non-existent namespace
 	_, err = store.Get(ctx, []string{"nonexistent"}, "key")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
 	// Test non-existent key
 	_, err = store.Get(ctx, []string{"users"}, "999")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 }
 
 func TestInMemoryLangGraphStore_Search(t *testing.T) {
@@ -135,17 +137,17 @@ func TestInMemoryLangGraphStore_Delete(t *testing.T) {
 	// Verify deletion
 	_, err = store.Get(ctx, []string{"users"}, "123")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
 	// Delete non-existent key
 	err = store.Delete(ctx, []string{"users"}, "999")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
 	// Delete from non-existent namespace
 	err = store.Delete(ctx, []string{"nonexistent"}, "key")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 }
 
 func TestInMemoryLangGraphStore_List(t *testing.T) {

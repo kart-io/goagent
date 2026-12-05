@@ -121,7 +121,7 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 		cfg.KeepTokens = cfg.MaxTokens / 4
 	}
 	if cfg.MaxTokens < 0 || cfg.KeepTokens < 0 || (cfg.MaxTokens == 0 && cfg.KeepTokens == 0) || (cfg.MaxTokens > 0 && cfg.KeepTokens >= cfg.MaxTokens) || cfg.MaxRenderedRunes < 0 || cfg.ImageTokens < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compaction 需要 0 < keep_tokens，设置 max_tokens 时 keep_tokens < max_tokens，且上限与 image_tokens 不能为负").WithComponent("builder/contextpolicy").WithOperation("new_compaction")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compaction 需要 0 < keep_tokens，设置 max_tokens 时 keep_tokens < max_tokens，且上限与 image_tokens 不能为负")
 	}
 	// 指纹只含调用方显式设置的值，未设置时旧配置的身份保持不变。
 	explicitImageTokens := cfg.ImageTokens
@@ -218,7 +218,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	}
 	summary, err := c.summarize(ctx, span)
 	if err != nil {
-		if ctx.Err() != nil || agentErrors.IsBudgetStop(err) {
+		if ctx.Err() != nil || budget.IsBudgetStop(err) {
 			return nil, false, err
 		}
 		summary = omitted(span, err)
@@ -270,7 +270,7 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 	}
 	summary := strings.TrimSpace(resp.Content)
 	if summary == "" {
-		return "", agentErrors.Newf(agentErrors.CodeLLMResponse, "摘要模型返回了空内容").WithComponent("builder/contextpolicy").WithOperation("summarize")
+		return "", agentErrors.Newf(agentErrors.KindInternal, "摘要模型返回了空内容")
 	}
 	return summary, nil
 }

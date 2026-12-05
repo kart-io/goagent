@@ -12,7 +12,6 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	mg "github.com/kart-io/goagent/management"
@@ -44,8 +43,8 @@ func adapterResources(t *testing.T) (context.Context, mg.Resources) {
 func TestNativeFactoryPlainChatRebuildsWithoutRequests(t *testing.T) {
 	ctx, r := adapterResources(t)
 	model := mocks.NewScriptedClient(mocks.TextReply("回答", "已完成"))
-	f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
-		return builder.NewSimpleBuilder(model), nil, nil
+	f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
+		return builder.Spec{Client: model}, nil, nil
 	}}
 	v := mg.Version{AgentID: "agent", Version: "v1", ConfigHash: "config"}
 	caps, err := f.Validate(ctx, v)
@@ -86,22 +85,22 @@ func TestNativeFactoryApprovalBoundToStoredDecision(t *testing.T) {
 			r.ApprovalReader = func(context.Context, string) (mg.Approval, error) { return approved, nil }
 			model := mocks.NewScriptedClient(mocks.ToolCallReply("申请操作", mocks.ToolCall("effect-1", "effect", `{}`)), mocks.TextReply("最终回复", "操作已处理"))
 			effects := 0
-			f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, ap tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
+			f := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, ap tools.Approver) (builder.Spec, func(context.Context) error, error) {
 				reg := tools.NewRegistry()
 				err := reg.Register(tools.NewBaseTool("effect", "受控操作", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 					effects++
 					return &interfaces.ToolOutput{Success: true, Result: "回执"}, nil
 				}))
 				if err != nil {
-					return nil, nil, err
+					return builder.Spec{}, nil, err
 				}
 				d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Approver: ap, Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 					return tools.PreDecision{Kind: tools.PreAsk}, nil
 				}}}}})
 				if err != nil {
-					return nil, nil, err
+					return builder.Spec{}, nil, err
 				}
-				return builder.NewSimpleBuilder(model).WithTools(d.Tools()...).WithMaxIterations(4), nil, nil
+				return builder.Spec{Client: model, Tools: d.Tools(), Config: builder.AgentConfig{MaxIterations: 4}}, nil, nil
 			}}
 			v := mg.Version{AgentID: "agent", Version: "v1", ConfigHash: "hash"}
 			binding, err := f.Build(ctx, v, r)
@@ -142,24 +141,24 @@ func TestNativeFactoryApprovalBoundToStoredDecision(t *testing.T) {
 func TestFactoryValidationAndCleanupOnBuildFailure(t *testing.T) {
 	ctx := context.Background()
 	_, err := (NativeFactory{}).Validate(ctx, mg.Version{})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	_, err = (GraphFactory[int]{}).Validate(ctx, mg.Version{})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	want := errors.New("宿主构建失败")
 	cleaned := false
-	f := NativeFactory{BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
-		return nil, func(context.Context) error { cleaned = true; return nil }, want
+	f := NativeFactory{BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
+		return builder.Spec{}, func(context.Context) error { cleaned = true; return nil }, want
 	}}
 	binding, err := f.Build(ctx, mg.Version{}, mg.Resources{})
 	require.ErrorIs(t, err, want)
 	require.NotNil(t, binding.Cleanup)
 	require.NoError(t, binding.Cleanup(ctx))
 	require.True(t, cleaned)
-	f.BuildAgent = func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
-		return nil, nil, nil
+	f.BuildAgent = func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
+		return builder.Spec{}, nil, nil
 	}
 	_, err = f.Build(ctx, mg.Version{}, mg.Resources{})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 }
 
 func TestGraphFactoryApprovalAndCompletedInspection(t *testing.T) {

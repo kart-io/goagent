@@ -195,23 +195,26 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			err = agentErrors.NewPanicError("工具元数据", v)
 		}
 	}()
+	var errs []error
 	if registry == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool registry is required").
-			WithComponent("dispatcher").
-			WithOperation("initialize")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool registry is required"))
 	}
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = shared.DefaultDispatcherAttempts
 	}
 	if cfg.MaxConcurrency < 0 || cfg.Timeout < 0 || cfg.MaxAttempts < 1 || cfg.MaxAdmissionConcurrency < 0 || cfg.MaxQueued < 0 || (cfg.Pipeline != nil && cfg.Pipeline.ApprovalTimeout < 0) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool concurrency, timeout and queue limits must not be negative").
-			WithComponent("dispatcher").
-			WithOperation("initialize")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool concurrency, timeout and queue limits must not be negative"))
 	}
 	if cfg.Pipeline != nil {
-		if err := cfg.Pipeline.prepare(); err != nil {
-			return nil, err
+		if perr := cfg.Pipeline.prepare(); perr != nil {
+			errs = append(errs, perr)
 		}
+	}
+	if len(errs) > 0 {
+		if len(errs) == 1 {
+			return nil, errs[0]
+		}
+		return nil, errors.Join(errs...)
 	}
 	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg}
 	if cfg.MaxConcurrency > 0 {
@@ -222,20 +225,14 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 	}
 	for _, tool := range registry.List() {
 		if nilTool(tool) {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "nil tool").WithComponent("dispatcher").WithOperation("initialize")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "nil tool")
 		}
 		name := tool.Name()
 		if strings.TrimSpace(name) != name || name == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "invalid tool name").
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid tool name")
 		}
 		if _, ok := d.entries[name]; ok {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "duplicate tool %q", name).
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "duplicate tool %q", name)
 		}
 		raw := tool.ArgsSchema()
 		var schema jsonschema.Schema
@@ -243,10 +240,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
 		}
 		if schema.Type != "object" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q schema must have type object", name).
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q schema must have type object", name)
 		}
 		resolved, e := schema.Resolve(nil) // external references have no loader and fail closed
 		if e != nil {
@@ -257,34 +251,22 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		if meta.Timeout > 0 {
 			entry.timeout = meta.Timeout
 		} else if meta.Timeout < 0 {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q timeout must not be negative", name).
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q timeout must not be negative", name)
 		}
 		entry.version = meta.IntentVersion
 		if v, ok := tool.(DurablePolicyProvider); ok {
 			policy := v.DurableOperationPolicy()
 			if policy.MaxAttempts < 1 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
 			}
 			entry.policy = &policy
 		}
 		if meta.Interruptible {
 			if entry.policy != nil {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name).
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name)
 			}
 			if entry.version == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "可中断工具 %q 必须声明版本", name).
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "可中断工具 %q 必须声明版本", name)
 			}
 			// MaxAttempts 为 1：只允许从等待中重入，崩溃留下的 pending 仍交给宿主处理。
 			policy := durable.OperationPolicy{Resumable: true, MaxAttempts: 1}
@@ -294,14 +276,21 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		d.names = append(d.names, name)
 	}
 	slices.Sort(d.names)
-	if err := d.checkOverrides(); err != nil {
-		return nil, err
+	var postErrs []error
+	if oerr := d.checkOverrides(); oerr != nil {
+		postErrs = append(postErrs, oerr)
 	}
-	if err := d.checkBindings(); err != nil {
-		return nil, err
+	if berr := d.checkBindings(); berr != nil {
+		postErrs = append(postErrs, berr)
 	}
-	if err := d.checkWriteback(); err != nil {
-		return nil, err
+	if werr := d.checkWriteback(); werr != nil {
+		postErrs = append(postErrs, werr)
+	}
+	if len(postErrs) == 1 {
+		return nil, postErrs[0]
+	}
+	if len(postErrs) > 1 {
+		return nil, errors.Join(postErrs...)
 	}
 	return d, nil
 }
@@ -320,16 +309,16 @@ var dangerLevels = []interfaces.DangerLevel{interfaces.DangerLow, interfaces.Dan
 
 func (d *Dispatcher) checkOverrides() error {
 	for _, name := range slices.Sorted(maps.Keys(d.config.MetadataOverrides)) {
-		var err *agentErrors.AgentError
+		var err *agentErrors.Error
 		switch o := d.config.MetadataOverrides[name]; {
 		case d.entries[name].tool == nil:
-			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
+			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
 		case !slices.Contains(dangerLevels, o.Danger):
-			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
+			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
 		default:
 			continue
 		}
-		return err.WithComponent("dispatcher").WithOperation("initialize").WithContext("tool_name", name)
+		return err
 	}
 	return nil
 }
@@ -376,10 +365,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		}
 	}()
 	if d == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "dispatcher is required").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "dispatcher is required")
 	}
 	if err = checkDurableBudget(ctx, req.Name); err != nil {
 		return nil, err
@@ -478,10 +464,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			return argResult, nil
 		}
 		if admitted == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "tool %q: journaled call is no longer completed", req.Name).
-				WithComponent("dispatcher").
-				WithOperation("invoke").
-				WithContext("tool_name", req.Name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: journaled call is no longer completed", req.Name)
 		}
 		result, e := d.execute(callCtx, admitted, settled, recoverArgs)
 		if admitted.rejected == nil {
@@ -507,10 +490,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 
 func checkDurableBudget(ctx context.Context, toolName string) error {
 	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", toolName)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "持久工具执行需要持久根预算")
 	}
 	return nil
 }
@@ -518,16 +498,10 @@ func checkDurableBudget(ctx context.Context, toolName string) error {
 func (d *Dispatcher) prepareCallInput(ctx context.Context, req ToolRequest) (context.Context, dispatchEntry, interfaces.ToolInput, error) {
 	entry, ok := d.entries[req.Name]
 	if !ok {
-		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.CodeToolNotFound, "unknown tool %q", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.KindNotFound, "unknown tool %q", req.Name)
 	}
 	if req.Input == nil || req.Input.Args == nil {
-		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q requires object arguments", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q requires object arguments", req.Name)
 	}
 	// Context and execution key are host-controlled, never accepted from Args.
 	input := *req.Input
@@ -553,7 +527,7 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 	if err == nil {
 		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
 			message := err.Error()
-			if detail, ok := err.(*agentErrors.AgentError); ok {
+			if detail, ok := err.(*agentErrors.Error); ok {
 				message = detail.Message
 			}
 			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", entry.name, message), Err: err}
@@ -631,10 +605,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 	if p, ok := entry.tool.(DurableCallPolicyProvider); ok && argResult == nil {
 		if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
 			if callPolicy.MaxAttempts < 1 {
-				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
-					WithComponent("dispatcher").
-					WithOperation("invoke").
-					WithContext("tool_name", entry.name)
+				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
 			}
 			policy = callPolicy
 		}
@@ -658,10 +629,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			}
 			result = labelUntrusted(reconcileEntry, result)
 			if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", reconcileEntry.name).
-					WithComponent("dispatcher").
-					WithOperation("invoke").
-					WithContext("tool_name", reconcileEntry.name)
+				return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool %q reconciled an unsuccessful result", reconcileEntry.name)
 			}
 			return result, true, nil
 		}
@@ -778,10 +746,7 @@ func (d *Dispatcher) invokeDurable(
 		// 替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
 		cms, bound := state.MechanicalStateFrom(ctx)
 		if !bound {
-			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", entry.name).
-				WithComponent("dispatcher").
-				WithOperation("invoke").
-				WithContext("tool_name", entry.name)
+			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", entry.name)
 		} else {
 			err = applyCells(cms, cells)
 		}
@@ -791,10 +756,7 @@ func (d *Dispatcher) invokeDurable(
 		observe.Emit(ctx, observe.Event{Type: "writeback_" + string(writeback.Verdict)})
 	}
 	if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
-		err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", entry.name)
+		err = agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", entry.name)
 	}
 	if record.Replayed && err == nil {
 		err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: entry.name})
@@ -840,10 +802,7 @@ func (a *admission) checkArgs(operation string) error {
 		return err
 	}
 	if string(now) != string(a.args) {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q: pipeline hook modified call arguments; use PreSubstitute to change them", a.entry.name).
-			WithComponent("tool_pipeline").
-			WithOperation(operation).
-			WithContext("tool_name", a.entry.name)
+		return agentErrors.Newf(agentErrors.KindInternal, "tool %q: pipeline hook modified call arguments; use PreSubstitute to change them", a.entry.name)
 	}
 	return nil
 }
@@ -940,14 +899,10 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 	}
 	target, ok := d.entries[sub.Tool]
 	if !ok {
-		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, agentErrors.ErrSubstituteUnknown)
+		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, ErrSubstituteUnknown)
 	}
 	if sub.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q substitution %q requires object arguments", entry.name, sub.Tool).
-			WithComponent("dispatcher").
-			WithOperation("admit").
-			WithContext("tool_name", entry.name).
-			WithContext("substitute", sub.Tool)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q substitution %q requires object arguments", entry.name, sub.Tool)
 	}
 	input.Args = sub.Args
 	vctx, cancel := withCallDeadline(ctx, *deadline)
@@ -1017,9 +972,6 @@ func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *
 		return append(asks, hookAsk{hook: authorizationAsk, decision: PreDecision{Kind: PreAsk, Feedback: res.Reason}}), nil
 	case interfaces.AuthDeny:
 		e := authDenied(entry.name, "工具 %q 被授权策略拒绝：%s", entry.name, nonEmpty(res.Reason, "未给出原因"))
-		if res.PolicyID != "" {
-			e = e.WithContext("policy_id", res.PolicyID).WithContext("policy_version", res.PolicyVersion)
-		}
 		return nil, e
 	}
 	return asks, nil
@@ -1083,10 +1035,7 @@ func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[s
 	scope, _ := interfaces.AuthorityScopeFrom(ctx)
 	res, err = d.config.Authorization.AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args, TaintedBy: taint})
 	if err != nil {
-		return interfaces.AuthResult{}, agentErrors.Wrapf(err, agentErrors.CodeAccessDenied, "工具 %q 授权失败", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("authorize").
-			WithContext("tool_name", entry.name)
+		return interfaces.AuthResult{}, agentErrors.Wrapf(err, agentErrors.KindPermissionDenied, "工具 %q 授权失败", entry.name)
 	}
 	switch res.Decision {
 	case interfaces.AuthAllow, interfaces.AuthAsk, interfaces.AuthDeny:
@@ -1095,11 +1044,8 @@ func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[s
 	return interfaces.AuthResult{}, authDenied(entry.name, "工具 %q 的授权裁决无效：%q", entry.name, res.Decision)
 }
 
-func authDenied(tool, format string, args ...any) *agentErrors.AgentError {
-	return agentErrors.Newf(agentErrors.CodeAccessDenied, format, args...).
-		WithComponent("dispatcher").
-		WithOperation("authorize").
-		WithContext("tool_name", tool)
+func authDenied(tool, format string, args ...any) *agentErrors.Error {
+	return agentErrors.Newf(agentErrors.KindPermissionDenied, format, args...)
 }
 
 // journalCompleted 报告 CallID 在日志中是否已有完成记录。
@@ -1139,10 +1085,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 			return nil, err
 		}
 		if out == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q returned nil output", a.entry.name).
-				WithComponent("dispatcher").
-				WithOperation("execute").
-				WithContext("tool_name", a.entry.name)
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q returned nil output", a.entry.name)
 		}
 	}
 	// 交还模型的参数错误结果不经过调用后钩子，保持其形状供上层识别。
@@ -1155,10 +1098,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	}
 	// Around 与 PostHook 给出的结果同样只能是成功或拒绝。
 	if _, rejected := RejectedResult(out); !rejected && (!out.Success || out.Error != "") {
-		return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline")).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", a.entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline"))
 	}
 	if a.substitutedFor == "" {
 		return out, nil
@@ -1189,10 +1129,7 @@ func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input
 	}
 	late := callCtx.Err()
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q returned nil output", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q returned nil output", entry.name)
 	}
 	if late != nil {
 		if _, rejected := RejectedResult(result); rejected || !result.Success || result.Error != "" {
@@ -1213,10 +1150,7 @@ func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input
 		if result.Error != "" {
 			message = result.Error
 		}
-		return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %q failed: %s", entry.name, message).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", entry.name)
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", entry.name, message)
 	}
 	return result, nil
 }
@@ -1376,7 +1310,7 @@ func (d *Dispatcher) HookSpecs() []HookSpec {
 	return d.config.Pipeline.HookSpecs()
 }
 
-// Tools returns wrappers suitable for Builder.WithTools. They use the same
+// Tools returns wrappers suitable for builder.Spec.Tools. They use the same
 // dispatcher limits, validation and authorization as AsRunnable, without retry.
 // A wrapper supports concurrent calls (Builder.WithParallelToolCalls) only when
 // the registered tool declares ToolMetadata.ConcurrentSafe; one undeclared
@@ -1477,7 +1411,7 @@ func (d *Dispatcher) acquireSlot(ctx context.Context, slots chan struct{}) (func
 	}
 	if d.config.MaxQueued > 0 && d.queued >= d.config.MaxQueued {
 		d.queueMu.Unlock()
-		return nil, agentErrors.ErrDispatcherBusy
+		return nil, ErrDispatcherBusy
 	}
 	d.queued++
 	d.queueMu.Unlock()

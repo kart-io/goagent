@@ -72,7 +72,7 @@ func NewSearchTool(engine SearchEngine) *SearchTool {
 
 // run 执行搜索
 func (s *SearchTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	query, ok := input.Args["query"].(string)
 	if !ok || query == "" {
@@ -232,9 +232,7 @@ func NewAggregatedSearchEngineWithTimeout(timeout time.Duration, engines ...Sear
 // Search 执行聚合搜索
 func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
 	if len(a.engines) == 0 {
-		return nil, agentErrors.New(agentErrors.CodeToolValidation, "no search engines configured").
-			WithComponent("search_tool").
-			WithOperation("aggregated_search")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "no search engines configured")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -286,11 +284,7 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 
 	// 如果所有引擎都失败，返回错误
 	if len(allResults) == 0 && len(errors) > 0 {
-		return nil, agentErrors.New(agentErrors.CodeToolExecution, "all search engines failed").
-			WithComponent("search_tool").
-			WithOperation("aggregated_search").
-			WithContext("error_count", len(errors)).
-			WithContext("errors", errors)
+		return nil, agentErrors.New(agentErrors.KindInternal, "all search engines failed")
 	}
 
 	// 去重和排序

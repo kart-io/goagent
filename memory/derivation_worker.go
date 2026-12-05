@@ -6,14 +6,18 @@ import (
 	"time"
 )
 
-type derivationKey struct{}
-type derivationUnit struct {
-	kind string
-	seq  int64
-}
+type (
+	derivationKey  struct{}
+	derivationUnit struct {
+		kind string
+		seq  int64
+	}
+)
 
-const errDerivationChanged = sentinel("派生输入已变更")
-const errPassLimit = sentinel("本轮派生单元已达上限")
+const (
+	errDerivationChanged = sentinel("派生输入已变更")
+	errPassLimit         = sentinel("本轮派生单元已达上限")
+)
 
 func currentDerivation(ctx context.Context, t *tx) error {
 	if u, ok := ctx.Value(derivationKey{}).(derivationUnit); ok && t.Derivations.m[u.kind].DirtySeq != u.seq {
@@ -92,6 +96,7 @@ func (m *Memory) dirtyInputs(ctx context.Context, old state, t *tx) error {
 func (m *Memory) runDerivations(ctx context.Context, e queueEntry) error {
 	return m.runDerivationKinds(ctx, e, []string{"community", "reflection"})
 }
+
 func (m *Memory) runDerivationKinds(ctx context.Context, e queueEntry, kinds []string) error {
 	ctx = m.maintenanceContext(ctx, e.Namespace, e.Scope)
 	var errs []error
@@ -184,5 +189,4 @@ func (cur *DerivationWork) finish(result error, root string, now time.Time) {
 		cur.Paused = cur.Attempts >= 5
 		cur.RetryAt = now.Add(min(5*time.Minute, time.Second<<min(cur.Attempts-1, 9)))
 	}
-
 }

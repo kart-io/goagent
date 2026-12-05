@@ -33,15 +33,11 @@ type GoalAnchor struct {
 // Validate checks that the anchor carries a valid goal ID and objective.
 func (g GoalAnchor) Validate() error {
 	if strings.TrimSpace(g.GoalID) == "" || strings.TrimSpace(g.Objective) == "" {
-		return agentErrors.New(agentErrors.CodeStateValidation, "目标锚点需要非空的 GoalID 与 Objective").
-			WithComponent("state").
-			WithOperation("validate_goal_anchor")
+		return agentErrors.New(agentErrors.KindInvalidInput, "目标锚点需要非空的 GoalID 与 Objective")
 	}
 	for _, ref := range g.RequiredWrites {
 		if !ref.valid() {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "目标锚点的 RequiredWrites 含空的 Scope 或 Key：%q", ref.String()).
-				WithComponent("state").
-				WithOperation("validate_goal_anchor")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "目标锚点的 RequiredWrites 含空的 Scope 或 Key：%q", ref.String())
 		}
 	}
 	return nil
@@ -162,15 +158,15 @@ func MechanicalStateFrom(ctx context.Context) (*MechanicalState, bool) {
 	return m, m != nil
 }
 
-func mechanicalError(code agentErrors.ErrorCode, op, format string, args ...any) error {
-	return agentErrors.Newf(code, format, args...).WithComponent("mechanical_state").WithOperation(op)
+func mechanicalError(code agentErrors.Kind, op, format string, args ...any) error {
+	return agentErrors.Newf(code, format, args...)
 }
 
 // SetCell writes or updates a state cell after verifying its coordinate,
 // provenance, immutability, and monotonic version constraints.
 func (m *MechanicalState) SetCell(cell StateCell) error {
 	if !cell.Ref().valid() || strings.TrimSpace(cell.Provenance.ProducerTool) == "" || strings.TrimSpace(cell.Provenance.CallID) == "" {
-		return mechanicalError(agentErrors.CodeStateValidation, "set_cell", "机械状态单元需要 Scope、Key、ProducerTool 与 CallID")
+		return mechanicalError(agentErrors.KindInvalidInput, "set_cell", "机械状态单元需要 Scope、Key、ProducerTool 与 CallID")
 	}
 	if cell.Provenance.CapturedAt.IsZero() {
 		cell.Provenance.CapturedAt = time.Now().UTC()
@@ -182,10 +178,10 @@ func (m *MechanicalState) SetCell(cell StateCell) error {
 	}
 	if existing, ok := m.cells[cell.Ref()]; ok {
 		if existing.Immutable {
-			return mechanicalError(agentErrors.CodeConflict, "set_cell", "不可变机械状态单元 %s 不能被覆盖", cell.Ref())
+			return mechanicalError(agentErrors.KindConflict, "set_cell", "不可变机械状态单元 %s 不能被覆盖", cell.Ref())
 		}
 		if cell.Provenance.Version > 0 && existing.Provenance.Version > cell.Provenance.Version {
-			return mechanicalError(agentErrors.CodeConflict, "set_cell", "机械状态单元 %s 版本回退（当前 %d，传入 %d）", cell.Ref(), existing.Provenance.Version, cell.Provenance.Version)
+			return mechanicalError(agentErrors.KindConflict, "set_cell", "机械状态单元 %s 版本回退（当前 %d，传入 %d）", cell.Ref(), existing.Provenance.Version, cell.Provenance.Version)
 		}
 	}
 	m.cells[cell.Ref()] = cell.Clone()
@@ -208,13 +204,13 @@ func (m *MechanicalState) GetCell(ref CellRef) (StateCell, bool) {
 func (m *MechanicalState) RequireFresh(ref CellRef, minVersion int64, now time.Time) (StateCell, error) {
 	cell, ok := m.GetCell(ref)
 	if !ok {
-		return StateCell{}, mechanicalError(agentErrors.CodeStateValidation, "require_fresh", "缺少必需的机械状态单元 %s", ref)
+		return StateCell{}, mechanicalError(agentErrors.KindInvalidInput, "require_fresh", "缺少必需的机械状态单元 %s", ref)
 	}
 	if minVersion > 0 && cell.Provenance.Version < minVersion {
-		return StateCell{}, mechanicalError(agentErrors.CodeConflict, "require_fresh", "机械状态单元 %s 版本过期（当前 %d，需要 >= %d）", ref, cell.Provenance.Version, minVersion)
+		return StateCell{}, mechanicalError(agentErrors.KindConflict, "require_fresh", "机械状态单元 %s 版本过期（当前 %d，需要 >= %d）", ref, cell.Provenance.Version, minVersion)
 	}
 	if !cell.IsFresh(now) {
-		return StateCell{}, mechanicalError(agentErrors.CodeConflict, "require_fresh", "机械状态单元 %s 已超过有效期", ref)
+		return StateCell{}, mechanicalError(agentErrors.KindConflict, "require_fresh", "机械状态单元 %s 已超过有效期", ref)
 	}
 	return cell, nil
 }
@@ -271,10 +267,10 @@ func indexCells(list []StateCell) (map[CellRef]StateCell, error) {
 	cells := make(map[CellRef]StateCell, len(list))
 	for _, c := range list {
 		if !c.Ref().valid() || strings.TrimSpace(c.Provenance.ProducerTool) == "" || strings.TrimSpace(c.Provenance.CallID) == "" {
-			return nil, mechanicalError(agentErrors.CodeStateValidation, "decode", "机械状态单元 %s 缺少坐标或来源", c.Ref())
+			return nil, mechanicalError(agentErrors.KindInvalidInput, "decode", "机械状态单元 %s 缺少坐标或来源", c.Ref())
 		}
 		if _, dup := cells[c.Ref()]; dup {
-			return nil, mechanicalError(agentErrors.CodeStateValidation, "decode", "机械状态单元 %s 重复", c.Ref())
+			return nil, mechanicalError(agentErrors.KindInvalidInput, "decode", "机械状态单元 %s 重复", c.Ref())
 		}
 		cells[c.Ref()] = c
 	}
@@ -350,8 +346,8 @@ func NewPlanWorkspace() *PlanWorkspace {
 	return &PlanWorkspace{}
 }
 
-func planError(code agentErrors.ErrorCode, op, format string, args ...any) error {
-	return agentErrors.Newf(code, format, args...).WithComponent("plan_workspace").WithOperation(op)
+func planError(code agentErrors.Kind, op, format string, args ...any) error {
+	return agentErrors.Newf(code, format, args...)
 }
 
 // SetSteps validates and installs a plan DAG (initial plan or replan). It
@@ -375,10 +371,10 @@ func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
 		}
 		i, ok := byID[old.ID]
 		if !ok {
-			return planError(agentErrors.CodeConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被移除", old.Status, old.ID)
+			return planError(agentErrors.KindConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被移除", old.Status, old.ID)
 		}
 		if cloned[i].Status != old.Status {
-			return planError(agentErrors.CodeConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被改为 %q", old.Status, old.ID, cloned[i].Status)
+			return planError(agentErrors.KindConflict, "set_steps", "%s 状态的步骤 %q 不能在重规划中被改为 %q", old.Status, old.ID, cloned[i].Status)
 		}
 	}
 	prev := make(map[string]PlanStep, len(w.steps))
@@ -430,7 +426,7 @@ func (w *PlanWorkspace) Replan(failedID string, replacement []PlanStep) error {
 	fresh := make([]PlanStep, len(replacement))
 	for i, s := range replacement {
 		if s.Status != "" && s.Status != StepPending && s.Status != StepReady {
-			return planError(agentErrors.CodeStateValidation, "replan", "替换步骤 %q 的状态须为空、pending 或 ready，实际为 %q", s.ID, s.Status)
+			return planError(agentErrors.KindInvalidInput, "replan", "替换步骤 %q 的状态须为空、pending 或 ready，实际为 %q", s.ID, s.Status)
 		}
 		s = s.Clone()
 		s.Attempt, s.ArtifactRefs, s.Error, s.Reviews = 0, nil, "", nil
@@ -476,10 +472,10 @@ func normalizeSteps(steps []PlanStep, op string) ([]PlanStep, error) {
 	byID := make(map[string]int, len(steps))
 	for i, s := range steps {
 		if strings.TrimSpace(s.ID) == "" {
-			return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤需要非空 ID")
+			return nil, planError(agentErrors.KindInvalidInput, op, "计划步骤需要非空 ID")
 		}
 		if _, dup := byID[s.ID]; dup {
-			return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤 ID %q 重复", s.ID)
+			return nil, planError(agentErrors.KindInvalidInput, op, "计划步骤 ID %q 重复", s.ID)
 		}
 		c := s.Clone()
 		if c.Status == "" {
@@ -491,7 +487,7 @@ func normalizeSteps(steps []PlanStep, op string) ([]PlanStep, error) {
 	for _, s := range cloned {
 		for _, dep := range s.DependsOn {
 			if _, ok := byID[dep]; !ok {
-				return nil, planError(agentErrors.CodeStateValidation, op, "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
+				return nil, planError(agentErrors.KindInvalidInput, op, "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
 			}
 		}
 	}
@@ -508,10 +504,10 @@ func normalizeSteps(steps []PlanStep, op string) ([]PlanStep, error) {
 func replanScope(steps []PlanStep, failedID string) (map[string]bool, error) {
 	i := slices.IndexFunc(steps, func(s PlanStep) bool { return s.ID == failedID })
 	if i < 0 {
-		return nil, planError(agentErrors.CodeNotFound, "replan", "计划步骤 %q 不存在", failedID)
+		return nil, planError(agentErrors.KindNotFound, "replan", "计划步骤 %q 不存在", failedID)
 	}
 	if steps[i].Status != StepFailed {
-		return nil, planError(agentErrors.CodeConflict, "replan", "只能重规划 failed 步骤，%q 当前为 %q", failedID, steps[i].Status)
+		return nil, planError(agentErrors.KindConflict, "replan", "只能重规划 failed 步骤，%q 当前为 %q", failedID, steps[i].Status)
 	}
 	scope := descendants(steps, failedID)
 	scope[failedID] = true
@@ -520,10 +516,10 @@ func replanScope(steps []PlanStep, failedID string) (map[string]bool, error) {
 			continue
 		}
 		if s.Status == StepCompleted || s.Status == StepNeedsReview {
-			return nil, planError(agentErrors.CodeConflict, "replan", "%s 状态的步骤 %q 不能在重规划中被替换", s.Status, s.ID)
+			return nil, planError(agentErrors.KindConflict, "replan", "%s 状态的步骤 %q 不能在重规划中被替换", s.Status, s.ID)
 		}
 		if underReview(steps, s.ID) {
-			return nil, planError(agentErrors.CodeConflict, "replan", "步骤 %q 处于 needs_review 步骤下游，复核前不能重规划", s.ID)
+			return nil, planError(agentErrors.KindConflict, "replan", "步骤 %q 处于 needs_review 步骤下游，复核前不能重规划", s.ID)
 		}
 	}
 	return scope, nil
@@ -546,7 +542,7 @@ func detectPlanCycle(steps []PlanStep, byID map[string]int) error {
 	visit = func(idx int) error {
 		switch mark[idx] {
 		case 1:
-			return planError(agentErrors.CodeStateValidation, "validate_dag", "计划 DAG 存在循环依赖（涉及步骤 %q）", steps[idx].ID)
+			return planError(agentErrors.KindInvalidInput, "validate_dag", "计划 DAG 存在循环依赖（涉及步骤 %q）", steps[idx].ID)
 		case 2:
 			return nil
 		}
@@ -613,7 +609,7 @@ func checkRunningPairs(steps []PlanStep) error {
 		}
 		for dep := range ancestors(steps, s.ID) {
 			if i := slices.IndexFunc(steps, func(p PlanStep) bool { return p.ID == dep }); steps[i].Status == StepRunning {
-				return planError(agentErrors.CodeConflict, "check_running", "步骤 %q 依赖 %q，二者不能同时运行", s.ID, dep)
+				return planError(agentErrors.KindConflict, "check_running", "步骤 %q 依赖 %q，二者不能同时运行", s.ID, dep)
 			}
 		}
 	}
@@ -657,13 +653,13 @@ func (w *PlanWorkspace) MarkStatus(id string, status StepStatus, artifacts []str
 	defer w.mu.Unlock()
 	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
 	if i < 0 {
-		return planError(agentErrors.CodeNotFound, "mark_status", "计划步骤 %q 不存在", id)
+		return planError(agentErrors.KindNotFound, "mark_status", "计划步骤 %q 不存在", id)
 	}
 	switch cur := w.steps[i].Status; {
 	case cur == StepCompleted && status != StepCompleted:
-		return planError(agentErrors.CodeConflict, "mark_status", "已完成步骤 %q 状态不可变", id)
+		return planError(agentErrors.KindConflict, "mark_status", "已完成步骤 %q 状态不可变", id)
 	case cur == StepNeedsReview && status != StepNeedsReview:
-		return planError(agentErrors.CodeConflict, "mark_status", "待复核步骤 %q 只能经复核记录离开", id)
+		return planError(agentErrors.KindConflict, "mark_status", "待复核步骤 %q 只能经复核记录离开", id)
 	}
 	next := slices.Clone(w.steps)
 	next[i].Status = status
@@ -689,10 +685,10 @@ func (w *PlanWorkspace) MarkStatus(id string, status StepStatus, artifacts []str
 // and a Next status other than needs_review.
 func (w *PlanWorkspace) Review(id string, rec ReviewRecord) error {
 	if strings.TrimSpace(rec.Reviewer) == "" || strings.TrimSpace(rec.Conclusion) == "" || len(rec.EvidenceRefs) == 0 {
-		return planError(agentErrors.CodeStateValidation, "review", "复核记录需要复核者、结论与证据引用")
+		return planError(agentErrors.KindInvalidInput, "review", "复核记录需要复核者、结论与证据引用")
 	}
 	if rec.Next == "" || rec.Next == StepNeedsReview {
-		return planError(agentErrors.CodeStateValidation, "review", "复核记录需要指明离开 needs_review 后的状态")
+		return planError(agentErrors.KindInvalidInput, "review", "复核记录需要指明离开 needs_review 后的状态")
 	}
 	if rec.ReviewedAt.IsZero() {
 		rec.ReviewedAt = time.Now().UTC()
@@ -702,10 +698,10 @@ func (w *PlanWorkspace) Review(id string, rec ReviewRecord) error {
 	defer w.mu.Unlock()
 	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
 	if i < 0 {
-		return planError(agentErrors.CodeNotFound, "review", "计划步骤 %q 不存在", id)
+		return planError(agentErrors.KindNotFound, "review", "计划步骤 %q 不存在", id)
 	}
 	if w.steps[i].Status != StepNeedsReview {
-		return planError(agentErrors.CodeConflict, "review", "步骤 %q 不处于 needs_review", id)
+		return planError(agentErrors.KindConflict, "review", "步骤 %q 不处于 needs_review", id)
 	}
 	next := slices.Clone(w.steps)
 	next[i].Status = rec.Next
@@ -811,9 +807,7 @@ func (u *UnifiedState) AdvanceLedger(seq int64) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if seq < u.narrative.LedgerSeq {
-		return agentErrors.Newf(agentErrors.CodeConflict, "Ledger 游标不能回退（当前 %d，传入 %d）", u.narrative.LedgerSeq, seq).
-			WithComponent("state").
-			WithOperation("advance_ledger")
+		return agentErrors.Newf(agentErrors.KindConflict, "Ledger 游标不能回退（当前 %d，传入 %d）", u.narrative.LedgerSeq, seq)
 	}
 	u.narrative.LedgerSeq = seq
 	return nil

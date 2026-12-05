@@ -47,7 +47,7 @@ func TestInputValue(t *testing.T) {
 			got, err := inputValue(json.RawMessage(tt.raw))
 			if tt.invalid {
 				require.Error(t, err)
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput), "%v", err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 				return
 			}
 			require.NoError(t, err)

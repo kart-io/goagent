@@ -66,10 +66,10 @@ func New(dir string, maxBytes int) (*Store, error) {
 // NewWithConfig uses dir as the spill directory (creating it if missing).
 func NewWithConfig(dir string, cfg Config) (*Store, error) {
 	if cfg.MaxBytes <= 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "spill max bytes must be positive").WithComponent("spill").WithOperation("new_store")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "spill max bytes must be positive")
 	}
 	if cfg.PreviewRunes < 0 || cfg.MaxLineRunes < 0 || cfg.ReadLimitLines < 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "spill preview, line and read limits must not be negative").WithComponent("spill").WithOperation("new_store")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "spill preview, line and read limits must not be negative")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

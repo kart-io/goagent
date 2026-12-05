@@ -62,7 +62,7 @@ func TestRetrievalLimitsAndSourceAlignment(t *testing.T) {
 	retriever := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{nil, {PageContent: "  "}, doc, {ID: "excluded", PageContent: "secret"}}, nil
 	})
-	agent, err := NewSimpleBuilder(client).WithRetriever(retriever, RetrievalConfig{MaxDocuments: 1, MaxContextRunes: 3}).Build()
+	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{MaxDocuments: 1, MaxContextRunes: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -106,13 +106,16 @@ func TestRetrievalFailureAndCancellationDoNotCallModel(t *testing.T) {
 func TestRetrievalEmptyEvidenceAndTools(t *testing.T) {
 	for _, withTools := range []bool{false, true} {
 		client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-		b := NewSimpleBuilder(client).WithRetriever(documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
-			return nil, nil
-		}))
-		if withTools {
-			b.WithTools(NewMockTool("lookup", "result"))
+		spec := Spec{
+			Client: client,
+			Retriever: documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
+				return nil, nil
+			}),
 		}
-		agent, err := b.Build()
+		if withTools {
+			spec.Tools = []interfaces.Tool{NewMockTool("lookup", "result")}
+		}
+		agent, err := Build(context.Background(), spec)
 		require.NoError(t, err)
 		var out *AgentOutput
 		var prompt string
@@ -158,9 +161,9 @@ func TestRAGAgentAdaptersAndValidation(t *testing.T) {
 		_, err := RAGAgent(NewMockLLMClient(), invalid)
 		require.Error(t, err)
 	}
-	_, err := NewSimpleBuilder(NewMockLLMClient()).WithRetriever(documentRetrieverFunc(nil)).Build()
+	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: documentRetrieverFunc(nil)})
 	require.Error(t, err)
-	_, err = NewSimpleBuilder(NewMockLLMClient()).WithRetriever(nil, RetrievalConfig{MaxContextRunes: -1}).Build()
+	_, err = Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: nil, Retrieval: RetrievalConfig{MaxContextRunes: -1}})
 	require.Error(t, err)
 }
 

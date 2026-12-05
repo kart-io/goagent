@@ -91,9 +91,7 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 	// 创建资源
 	res, err := provider.createResource()
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create resource").
-			WithComponent("telemetry").
-			WithOperation("NewTelemetryProvider")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create resource")
 	}
 	provider.resource = res
 
@@ -101,9 +99,7 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 	if config.TraceEnabled {
 		tracerProvider, err := provider.initTracer(res)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to initialize tracer").
-				WithComponent("telemetry").
-				WithOperation("NewTelemetryProvider")
+			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to initialize tracer")
 		}
 		provider.tracerProvider = tracerProvider
 		otel.SetTracerProvider(tracerProvider)
@@ -145,9 +141,7 @@ func (p *TelemetryProvider) createResource() (*resource.Resource, error) {
 		attrs...,
 	)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create resource").
-			WithComponent("telemetry").
-			WithOperation("createResource")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create resource")
 	}
 
 	return res, nil
@@ -162,10 +156,7 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 	case "otlp":
 		exporter, err = p.createOTLPExporter()
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create OTLP exporter").
-				WithComponent("telemetry").
-				WithOperation("initTracer").
-				WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP exporter")
 		}
 	case "stdout":
 		// stdout exporter 不再支持，使用 noop 替代
@@ -173,10 +164,7 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 	case "noop":
 		exporter = &noopExporter{}
 	default:
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "unsupported trace exporter").
-			WithComponent("telemetry").
-			WithOperation("initTracer").
-			WithContext("exporter", p.config.TraceExporter)
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "unsupported trace exporter")
 	}
 
 	// 创建采样器
@@ -206,10 +194,7 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreConnection, "failed to create gRPC connection").
-			WithComponent("telemetry").
-			WithOperation("createOTLPExporter").
-			WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+		return nil, agentErrors.Wrap(err, agentErrors.KindUnavailable, "failed to create gRPC connection")
 	}
 
 	// 创建 OTLP trace 导出器
@@ -220,10 +205,7 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 		),
 	)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create OTLP trace exporter").
-			WithComponent("telemetry").
-			WithOperation("createOTLPExporter").
-			WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP trace exporter")
 	}
 
 	return exporter, nil
@@ -266,9 +248,7 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 
 	if p.tracerProvider != nil {
 		if shutdownErr := p.tracerProvider.Shutdown(ctx); shutdownErr != nil {
-			err = agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown tracer provider").
-				WithComponent("telemetry").
-				WithOperation("Shutdown")
+			err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown tracer provider")
 		}
 	}
 
@@ -276,16 +256,10 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 		if shutdownErr := p.meterProvider.Shutdown(ctx); shutdownErr != nil {
 			if err != nil {
 				// Combine errors - append the meter provider shutdown error
-				meterErr := agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown meter provider").
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
-				err = agentErrors.Wrap(err, agentErrors.CodeInternal, meterErr.Error()).
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
+				meterErr := agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown meter provider")
+				err = agentErrors.Wrap(err, agentErrors.KindInternal, meterErr.Error())
 			} else {
-				err = agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown meter provider").
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
+				err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown meter provider")
 			}
 		}
 	}
@@ -299,9 +273,7 @@ func (p *TelemetryProvider) ForceFlush(ctx context.Context) error {
 
 	if p.tracerProvider != nil {
 		if flushErr := p.tracerProvider.ForceFlush(ctx); flushErr != nil {
-			err = agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush tracer provider").
-				WithComponent("telemetry").
-				WithOperation("ForceFlush")
+			err = agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush tracer provider")
 		}
 	}
 
@@ -309,16 +281,10 @@ func (p *TelemetryProvider) ForceFlush(ctx context.Context) error {
 		if flushErr := p.meterProvider.ForceFlush(ctx); flushErr != nil {
 			if err != nil {
 				// Combine errors - append the meter provider flush error
-				meterErr := agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush meter provider").
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
-				err = agentErrors.Wrap(err, agentErrors.CodeInternal, meterErr.Error()).
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
+				meterErr := agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush meter provider")
+				err = agentErrors.Wrap(err, agentErrors.KindInternal, meterErr.Error())
 			} else {
-				err = agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush meter provider").
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
+				err = agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush meter provider")
 			}
 		}
 	}

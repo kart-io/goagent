@@ -63,7 +63,7 @@ func (m endingMiddleware) OnAfter(ctx context.Context, r *middleware.MiddlewareR
 func TestUnifiedEventsFailureAndCancellation(t *testing.T) {
 	for _, chunks := range [][]*llm.StreamChunk{{{Delta: "partial"}}, {{Error: io.ErrUnexpectedEOF}}} {
 		model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: chunks}
-		a, err := NewSimpleBuilder(model).Build()
+		a, err := Build(context.Background(), Spec{Client: model})
 		require.NoError(t, err)
 		stream, err := a.ExecuteStream(context.Background(), "q")
 		require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestUnifiedEventsFailureAndCancellation(t *testing.T) {
 		require.True(t, failed)
 	}
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), stall: true, started: make(chan struct{})}
-	a, err := NewSimpleBuilder(model).Build()
+	a, err := Build(context.Background(), Spec{Client: model})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	stream, err := a.ExecuteStream(ctx, "q")

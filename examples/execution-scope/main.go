@@ -36,11 +36,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer cancel()
-	configured, err := execution.ConfigureBuilder(builder.NewSimpleBuilder(llm.NewMockStreamClient()).WithMaxIterations(10).WithTimeout(5*time.Minute), scope, "assistant")
+	configured, err := execution.ConfigureSpec(builder.Spec{
+		Client: llm.NewMockStreamClient(),
+		Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+	}, scope, "assistant")
 	if err != nil {
 		return err
 	}
-	agent, err := configured.BuildContext(runCtx)
+	agent, err := builder.Build(runCtx, configured)
 	if err != nil {
 		return err
 	}

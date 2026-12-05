@@ -15,7 +15,7 @@ func countAttempts(t *testing.T, cfg common.RetryConfig) (int, error) {
 	calls := 0
 	_, err := common.ExecuteWithRetry(context.Background(), cfg, "test", func(context.Context) (string, error) {
 		calls++
-		return "", agentErrors.NewLLMRateLimitError("test", "m", 1)
+		return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "m", 1)
 	})
 	return calls, err
 }
@@ -42,7 +42,7 @@ func TestRetriesAttempts(t *testing.T) {
 			require.Error(t, err)
 			require.Equal(t, tc.calls, calls)
 			if tc.invalid {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), err)
 			}
 		})
 	}

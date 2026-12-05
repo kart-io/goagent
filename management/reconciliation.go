@@ -13,11 +13,11 @@ import (
 //
 // RecordReconciliation is idempotent by (TenantID, ID): recording a record
 // that is SameReconciliation as the stored one is a no-op, and one that
-// differs returns errors.ErrManagementConflict and leaves the stored record
-// untouched. An empty ID or TenantID returns errors.ErrManagementInvalid.
+// differs returns ErrManagementConflict and leaves the stored record
+// untouched. An empty ID or TenantID returns ErrManagementInvalid.
 // Lookup returns the record as NormalizeReconciliation leaves it and only
 // sees records of the actor's tenant; anything else is
-// errors.ErrManagementNotFound. management/storetest checks this contract.
+// ErrManagementNotFound. management/storetest checks this contract.
 type ReconciliationStore interface {
 	ReconciliationReader
 	RecordReconciliation(context.Context, Reconciliation) error

@@ -523,7 +523,7 @@ func TestFunctionToolWithArgsSchemaFromStruct(t *testing.T) {
 			case "subtract":
 				return a - b, nil
 			default:
-				return nil, agentErrors.New(agentErrors.CodeInvalidInput, "unknown operation")
+				return nil, agentErrors.New(agentErrors.KindInvalidInput, "unknown operation")
 			}
 		}).
 		MustBuild()

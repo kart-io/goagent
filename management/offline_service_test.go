@@ -13,7 +13,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -52,21 +51,21 @@ func TestOfflineRegistrationTransactionsAndIdempotency(t *testing.T) {
 	}
 	r.Name = "不同内容"
 	_, err = f.Service.RegisterAgent(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	other := f.Actor
 	other.TenantID = "tenant-b"
 	b, err := f.Service.RegisterAgent(ctx, other, r)
 	require.NoError(t, err)
 	require.NotEqual(t, a.ID, b.ID, "幂等键必须按租户隔离")
 	_, err = f.Service.GetAgent(ctx, other, a.ID)
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	for _, name := range []string{"", " 前空格", strings.Repeat("字", 257)} {
 		_, err = f.Service.RegisterAgent(ctx, f.Actor, mg.RegisterAgentRequest{IdempotencyKey: "invalid", Name: name})
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	for _, key := range []string{"", strings.Repeat("x", 257)} {
 		_, err = f.Service.RegisterAgent(ctx, f.Actor, mg.RegisterAgentRequest{IdempotencyKey: key, Name: "有效名称"})
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 }
 
@@ -111,12 +110,12 @@ func TestOfflineVersionsPublicationAndSessionBinding(t *testing.T) {
 	require.Equal(t, v2.ID, again.ID)
 	r.IdempotencyKey = "duplicate-version"
 	_, err = f.Service.SaveVersion(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	before, err := f.Service.CreateSession(ctx, f.Actor, mg.CreateSessionRequest{IdempotencyKey: "before-publish", AgentID: a.ID})
 	require.NoError(t, err)
 	require.Equal(t, "v1", before.Version)
 	_, err = f.Service.PublishVersion(ctx, f.Actor, mg.PublishRequest{IdempotencyKey: "stale", AgentID: a.ID, Version: "v2", ExpectedRevision: 1})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	publish := mg.PublishRequest{IdempotencyKey: "publish-v2", AgentID: a.ID, Version: "v2", ExpectedRevision: a.Revision}
 	failure := errors.New("审计失败")
 	f.Store.FailNext("insert", "audit", failure)
@@ -137,9 +136,9 @@ func TestOfflineVersionsPublicationAndSessionBinding(t *testing.T) {
 	require.NoError(t, err)
 	create := mg.CreateSessionRequest{IdempotencyKey: "retry-create", AgentID: a.ID}
 	_, err = f.Service.CreateSession(ctx, f.Actor, create)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	_, err = f.Service.SetAgentEnabled(ctx, f.Actor, mg.SetEnabledRequest{IdempotencyKey: "stale-enable", AgentID: a.ID, ExpectedRevision: a.Revision - 1, Enabled: true})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	_, err = f.Service.SetAgentEnabled(ctx, f.Actor, mg.SetEnabledRequest{IdempotencyKey: "enable", AgentID: a.ID, ExpectedRevision: a.Revision, Enabled: true})
 	require.NoError(t, err)
 	_, err = f.Service.CreateSession(ctx, f.Actor, create)
@@ -155,7 +154,7 @@ func TestOfflineSessionPreparationAndForkPrefix(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Equal(t, "management/session", events[0].Type)
 	_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "no-boundary", SessionID: se.ID, ExpectedRevision: se.Revision})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "一"})
 	require.NoError(t, err)
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})
@@ -166,7 +165,7 @@ func TestOfflineSessionPreparationAndForkPrefix(t *testing.T) {
 	_, err = f.Sessions.Append(ctx, se.LogID, 1, start, end, start, aborted)
 	require.NoError(t, err)
 	_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "aborted", SessionID: se.ID, UpTo: 5, ExpectedRevision: se.Revision})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	r := mg.ForkSessionRequest{IdempotencyKey: "fork", SessionID: se.ID, ExpectedRevision: se.Revision}
 	child, err := f.Service.ForkSession(ctx, f.Actor, r)
 	require.NoError(t, err)
@@ -222,7 +221,7 @@ func TestOfflineAdmissionFailureRollsBackTaskAndCommand(t *testing.T) {
 	require.Equal(t, task.ID, again.ID)
 	r.Input = []byte(`{"x":2}`)
 	_, err = f.Service.SubmitTask(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	cfg := f.Config()
 	cfg.Limits = mg.DefaultLimits()
 	cfg.Limits.MaxPending = 1
@@ -230,7 +229,7 @@ func TestOfflineAdmissionFailureRollsBackTaskAndCommand(t *testing.T) {
 	require.NoError(t, err)
 	r.IdempotencyKey = "capacity"
 	_, err = s.SubmitTask(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementBusy)
+	require.ErrorIs(t, err, mg.ErrManagementBusy)
 	_, err = s.CancelTask(ctx, f.Actor, mg.CancelTaskRequest{IdempotencyKey: "cancel", TaskID: task.ID, ExpectedRevision: task.Revision})
 	require.NoError(t, err)
 	_, err = s.SubmitTask(ctx, f.Actor, r)
@@ -266,7 +265,7 @@ func TestOfflineConfigurationRejectsUnsafeLimitsAndCopiesFactories(t *testing.T)
 			cfg.Limits = mg.DefaultLimits()
 			tc.change(&cfg)
 			s, err := mg.New(cfg)
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, err, mg.ErrManagementInvalid)
 			require.Nil(t, s)
 		})
 	}
@@ -285,9 +284,9 @@ func TestOfflineVersionValidationAndMissingPublication(t *testing.T) {
 	a, err := f.Service.RegisterAgent(ctx, f.Actor, mg.RegisterAgentRequest{IdempotencyKey: "agent", Name: "校验"})
 	require.NoError(t, err)
 	_, err = f.Service.CreateSession(ctx, f.Actor, mg.CreateSessionRequest{IdempotencyKey: "unpublished", AgentID: a.ID})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	_, err = f.Service.PublishVersion(ctx, f.Actor, mg.PublishRequest{IdempotencyKey: "missing", AgentID: a.ID, Version: "missing", ExpectedRevision: a.Revision})
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	r := mg.SaveVersionRequest{IdempotencyKey: "version", AgentID: a.ID, RunnerKind: "offline", Version: "v1", ImplementationVersion: "impl", Config: []byte(`{}`)}
 	for _, change := range []func(*mg.SaveVersionRequest){
 		func(v *mg.SaveVersionRequest) { v.RunnerKind = "missing" },
@@ -298,11 +297,11 @@ func TestOfflineVersionValidationAndMissingPublication(t *testing.T) {
 		bad := r
 		change(&bad)
 		_, err = f.Service.SaveVersion(ctx, f.Actor, bad)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	f.Factory.ValidateErr = errors.New("不可执行配置")
 	_, err = f.Service.SaveVersion(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	require.Zero(t, offlineCount(t, f, "versions"))
 	f.Factory.ValidateErr = nil
 	v, err := f.Service.SaveVersion(ctx, f.Actor, r)
@@ -310,7 +309,7 @@ func TestOfflineVersionValidationAndMissingPublication(t *testing.T) {
 	f.Factory.ValidateErr = errors.New("实现已不可用")
 	pub := mg.PublishRequest{IdempotencyKey: "publish", AgentID: a.ID, Version: v.Version, ExpectedRevision: a.Revision}
 	_, err = f.Service.PublishVersion(ctx, f.Actor, pub)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	cur, err := f.Service.GetAgent(ctx, f.Actor, a.ID)
 	require.NoError(t, err)
 	require.Equal(t, a, cur)
@@ -320,7 +319,7 @@ func TestOfflineVersionValidationAndMissingPublication(t *testing.T) {
 	s, err := mg.New(cfg)
 	require.NoError(t, err)
 	_, err = s.PublishVersion(ctx, f.Actor, pub)
-	require.ErrorIs(t, err, agentErrors.ErrManagementUnsupported)
+	require.ErrorIs(t, err, mg.ErrManagementUnsupported)
 	_, err = f.Service.PublishVersion(ctx, f.Actor, pub)
 	require.NoError(t, err)
 }
@@ -342,7 +341,7 @@ func TestOfflineForkRejectsUnsafeSource(t *testing.T) {
 			_, err = f.Sessions.Append(ctx, se.LogID, 1, turn...)
 			require.NoError(t, err)
 			r := mg.ForkSessionRequest{IdempotencyKey: "fork", SessionID: se.ID, ExpectedRevision: se.Revision}
-			want := agentErrors.ErrManagementConflict
+			want := mg.ErrManagementConflict
 			switch mode {
 			case "修订冲突":
 				r.ExpectedRevision--
@@ -366,9 +365,9 @@ func TestOfflineForkRejectsUnsafeSource(t *testing.T) {
 				v := page.Items[0]
 				v.Capabilities.Fork = false
 				require.NoError(t, f.Store.Put(ctx, "versions", v))
-				want = agentErrors.ErrManagementUnsupported
+				want = mg.ErrManagementUnsupported
 			case "日志结构无效":
-				want = agentErrors.ErrManagementInvalid
+				want = mg.ErrManagementInvalid
 			case "队列未排空":
 				_, e := f.Service.SubmitTask(ctx, f.Actor, mg.SubmitTaskRequest{IdempotencyKey: "pending", SessionID: se.ID, Input: []byte(`1`)})
 				require.NoError(t, e)
@@ -401,7 +400,7 @@ func TestOfflineSessionPreparationDetectsForeignLog(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Equal(t, ev.Data, events[0].Data, "会话冲突不得覆盖原日志")
 	_, err = f.Service.SubmitTask(ctx, f.Actor, mg.SubmitTaskRequest{IdempotencyKey: "unsafe", SessionID: se.ID, Input: []byte(`1`)})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 }
 
 // publishPolicy 只允许 publisher 执行 agent.publish。
@@ -409,7 +408,7 @@ type publishPolicy struct{ mg.TenantAuthorizer }
 
 func (p publishPolicy) Authorize(ctx context.Context, actor mg.Actor, action string, ref mg.ResourceRef) error {
 	if action == "agent.publish" && actor.Subject != "publisher" {
-		return agentErrors.ErrManagementForbidden
+		return mg.ErrManagementForbidden
 	}
 	return p.TenantAuthorizer.Authorize(ctx, actor, action, ref)
 }
@@ -442,7 +441,7 @@ func TestCreateSessionWithUnpublishedVersionRequiresPublish(t *testing.T) {
 	}{
 		{"默认使用发布版本", f.Actor, "", nil},
 		{"显式指定发布版本", f.Actor, "v1", nil},
-		{"未发布版本需要发布权限", f.Actor, "v2", agentErrors.ErrManagementForbidden},
+		{"未发布版本需要发布权限", f.Actor, "v2", mg.ErrManagementForbidden},
 		{"有发布权限可使用未发布版本", publisher, "v2", nil},
 	}
 	for _, tt := range tests {

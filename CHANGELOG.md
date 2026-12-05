@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：公共错误内核重塑、声明式 Builder Spec、确定性插件合成与类型安全持久等待
+
+采用 Clean-Break（零兼容层）方案完成 6 个架构优化阶段及 `errors` 公共错误包重塑：
+
+| 旧 | 新 |
+|---|---|
+| `errors` 上帝包（68 个 `Code*`、`*AgentError`、`zapcore`、`sentinels.go`、`llm.go`、`management.go`、47 个 `New*Error`） | 4 文件纯标准库内核（`kind.go` 12 个正交 `Kind`、`error.go` 5 个行为接口 + 极薄 `*Error`、`panic.go`、`redact.go`）；全部领域哨兵下沉到各自所属包（`core/budget`、`core/durable`、`core/session`、`cache`、`tools`、`workflow`、`memory`、`builder`、`management` 等） |
+| 领域错误 `ErrorCode()` 方法 | 统一为 `ErrorKind() errors.Kind`（实现 `errors.Kinded`） |
+| `builder.NewSimpleBuilder(client).With*(...).Build()` 链式 `AgentBuilder` | 纯声明式 `builder.Build(ctx, builder.Spec{...})` + Problem-Collector 全量聚合校验（`errors.Join`）；预设函数改为 `ConfigureForRAG(spec)` / `ConfigureForChatbot(spec)` / `ConfigureForAnalysis(spec)` |
+| `execution.ConfigureBuilder`、`execution.NewGovernedBuilder` | `execution.ConfigureSpec`、`execution.NewGovernedSpec`；新增 `execution.FromContext`、`execution.MustFromContext` 与 `execution.Report` / `ErrorPolicy` 统一故障上报管道 |
+| `plugin.Install(ctx, b, h, ...)` 原地修改可变 Builder | `plugin.Compose(ctx, host, hostSpec, opts...) (builder.Spec, error)`，严格保证 `Plugins（依赖顺序）→ Host Spec` 确定性覆盖 |
+| `core/durable.AwaitInput` 无类型等待入口 | 泛型 `durable.WaitToken[T]`、`durable.Await[T]`、`durable.WithResumeValue[T]` 及 `durable.Run`（`Do` / `Call[T]`） |
+| — | 实例级可控时钟 `interfaces.Clock`（注入 `core/budget`、`core/durable`、`execution.Scope`）与一等测试 Harness `testing/agenttest`、`core/session/sessiontest` |
+
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
 
 此前 `multiagent/text.go` 通过 `"[Agent]: Output"` 字符串拼接与首行文本做路由，混杂控制平面与叙事平面；`SupervisorTools` 参数写死 `{"task": string}`，子代理缺乏权限交集收窄、临时授权回收与独立评审红旗。

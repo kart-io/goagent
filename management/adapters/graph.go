@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/core/durable"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/workflow"
 )
@@ -20,7 +20,7 @@ type GraphFactory[T any] struct {
 
 func (f GraphFactory[T]) Validate(ctx context.Context, v mg.Version) (mg.Capabilities, error) {
 	if f.Check == nil || f.BuildGraph == nil || f.Initial == nil {
-		return mg.Capabilities{}, agentErrors.ErrManagementInvalid
+		return mg.Capabilities{}, mg.ErrManagementInvalid
 	}
 	return mg.Capabilities{Approval: true, Input: true}, f.Check(ctx, v)
 }
@@ -83,14 +83,14 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 			if len(saved.Interrupts) == 0 {
 				var answer mg.ApprovalAnswer
 				if json.Unmarshal([]byte(input), &answer) != nil {
-					return mg.RunResult{}, agentErrors.ErrManagementInvalid
+					return mg.RunResult{}, mg.ErrManagementInvalid
 				}
 				ap, e := g.r.ApprovalReader(ctx, answer.ApprovalID)
 				if e != nil {
 					return mg.RunResult{}, e
 				}
 				if ap.TaskID != spec.Task.ID || ap.Decision != answer.Decision || ap.Wait.Key != key || (ap.State != "approved" && ap.State != "rejected") {
-					return mg.RunResult{}, agentErrors.ErrManagementForbidden
+					return mg.RunResult{}, mg.ErrManagementForbidden
 				}
 			}
 			snap, err = g.g.Resume(ctx, spec.Task.RunID, workflow.ResumeRequest{Key: key, Input: json.RawMessage(input)})
@@ -115,11 +115,11 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 		}
 		return result, e
 	}
-	if err != nil && !errors.Is(err, agentErrors.ErrApprovalRequired) {
+	if err != nil && !errors.Is(err, durable.ErrApprovalRequired) {
 		return mg.RunResult{}, err
 	}
 	if snap == nil {
-		return mg.RunResult{}, agentErrors.ErrManagementInvalid
+		return mg.RunResult{}, mg.ErrManagementInvalid
 	}
 	return g.result(snap)
 }

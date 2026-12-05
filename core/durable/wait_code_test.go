@@ -14,5 +14,5 @@ func TestDurableWaitingCodeKeepsDiagnosticCausePrivate(t *testing.T) {
 	wait := &WaitError{Path: []WaitStep{{ID: "approval", Key: "child"}}, Cause: cause}
 	require.Len(t, Waits(wait), 1)
 	require.False(t, errors.Is(wait, cause))
-	require.Equal(t, agentErrors.CodeWaiting, agentErrors.GetCode(wait))
+	require.Equal(t, agentErrors.KindRejected, agentErrors.KindOf(wait))
 }

@@ -37,7 +37,7 @@ func modelInvocations(ctx context.Context) int64 {
 
 func validateModelBudget(ctx context.Context) error {
 	if c, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !c.IsDurable() {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable model calls require a durable root budget").WithComponent("builder").WithOperation("validate_model_budget")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "durable model calls require a durable root budget")
 	}
 	return nil
 }
@@ -209,7 +209,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 				return turn, n - 1, err
 			case decision.Messages != nil || decision.Client != nil:
 				if durable.HasJournal(ctx) {
-					return turn, n - 1, errors.Join(err, agentErrors.NewInvalidConfigError("builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
+					return turn, n - 1, errors.Join(err, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
 				}
 				return turn, n - 1, &replanRequest{decision: decision, err: err}
 			}
@@ -250,7 +250,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		Model  modelMetadata
 	}
 	var (
-		meteredEnv       *struct {
+		meteredEnv *struct {
 			Budget budget.Config
 			Owners []usage.Owner
 			Model  modelMetadata
@@ -430,7 +430,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		return turn, opErr
 	}
 	if turn == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model operation has no result").WithComponent("builder").WithOperation("model_operation")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "model operation has no result")
 	}
 	if record.Replayed {
 		if err := emit(AgentEvent{Type: "step", Step: "model_replayed"}); err != nil {

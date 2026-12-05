@@ -87,7 +87,7 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 			return tools.PreDecision{Kind: tools.PreAsk}, nil
 		}}},
 		Approver: tools.ApproverFunc(func(ctx context.Context, r tools.ApprovalRequest) (tools.ApprovalResult, error) {
-			raw, err := durable.AwaitInput(durable.AllowInterrupt(ctx), "approval/"+r.Call.CallID, json.RawMessage(`{"kind":"approval"}`), nil)
+			raw, err := durable.Await(durable.AllowInterrupt(ctx), durable.WaitToken[json.RawMessage]("approval/"+r.Call.CallID), json.RawMessage(`{"kind":"approval"}`), nil)
 			if err != nil {
 				return tools.ApprovalResult{}, err
 			}
@@ -104,7 +104,7 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 	if err != nil {
 		return nil, err
 	}
-	a, err := builder.NewSimpleBuilder(p).WithTools(d.Tools()...).WithSessionLog(p.store).WithSessionID("probe-session").WithDurableScope("probe-agent").WithParallelToolCalls(2).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: d.Tools(), Config: builder.AgentConfig{SessionLog: p.store, SessionID: "probe-session", DurableScope: "probe-agent", ParallelToolCalls: 2, MaxIterations: 4}})
 	if err != nil {
 		return nil, err
 	}

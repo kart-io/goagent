@@ -74,16 +74,12 @@ func decodeJournaledOutput(data json.RawMessage) (*interfaces.ToolOutput, []stat
 		return j.ToolOutput, j.Cells, j.Writeback, nil
 	}
 	if j.ToolOutput == nil || j.Success || j.Error != "" {
-		return nil, nil, nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
-			WithComponent("dispatcher").
-			WithOperation("decode_journaled_output")
+		return nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
 	}
 	m, _ := j.Result.(map[string]any)
 	message, ok := m["message"].(string)
 	if !ok {
-		return nil, nil, nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid journaled rejected tool result").
-			WithComponent("dispatcher").
-			WithOperation("decode_journaled_output")
+		return nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
 	}
 	j.Result = rejection{message: message, data: m["data"]}
 	return j.ToolOutput, nil, j.Writeback, nil

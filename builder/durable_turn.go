@@ -231,14 +231,14 @@ func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *l
 // feedback 为真时未提供的工具与非 JSON 参数照常提交，由工具循环交还模型。
 func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEmpty, feedback bool) error {
 	if turn.FinishReason != "stop" && turn.FinishReason != "tool_calls" {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "incomplete model turn").WithComponent("builder").WithOperation("validate_durable_turn")
+		return agentErrors.Newf(agentErrors.KindInternal, "incomplete model turn")
 	}
 	if allowEmpty && isEmptyAnswer(turn) {
 		return nil
 	}
 	if len(turn.ToolCalls) == 0 {
 		if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
-			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "model returned no final answer or tool calls").WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInternal, "model returned no final answer or tool calls")
 		}
 		return nil
 	}
@@ -247,7 +247,7 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 		byName[t.Name()] = t
 		var schema jsonschema.Schema
 		if err := json.Unmarshal([]byte(t.ArgsSchema()), &schema); err != nil {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "invalid tool schema %q", t.Name()).WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid tool schema %q", t.Name())
 		}
 		resolved, err := schema.Resolve(nil)
 		if err != nil {
@@ -260,15 +260,15 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 		name := call.Function.Name
 		switch {
 		case call.ID == "":
-			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型返回的工具 %q 调用缺少 ID", name).WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInternal, "模型返回的工具 %q 调用缺少 ID", name)
 		case ids[call.ID]:
-			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型返回的工具 %q 调用 ID 重复", name).WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInternal, "模型返回的工具 %q 调用 ID 重复", name)
 		case known[name] == nil:
 			if feedback {
 				ids[call.ID] = true
 				continue
 			}
-			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型请求了未提供的工具 %q", name).WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInternal, "模型请求了未提供的工具 %q", name)
 		}
 		args, ok := toolargs.Parse(call.Function.Arguments)
 		if !ok {
@@ -276,7 +276,7 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 				ids[call.ID] = true
 				continue
 			}
-			return agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型返回的工具 %q 参数不是 JSON 对象", name).WithComponent("builder").WithOperation("validate_durable_turn")
+			return agentErrors.Newf(agentErrors.KindInternal, "模型返回的工具 %q 参数不是 JSON 对象", name)
 		}
 		// 工具会把参数错误作为结果交还模型时，回合照常提交。
 		if !interfaces.DescribeTool(byName[call.Function.Name]).ReturnArgErrors {
@@ -297,23 +297,23 @@ func (a *ConfigurableAgent) scopeDurableExecution(ctx context.Context) (context.
 	}
 	if len(a.tools) > 0 {
 		if _, ok := a.llmClient.(llm.ToolStreamClient); !ok {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable tools require llm.ToolStreamClient; legacy tool selection is not journaled").WithComponent("builder").WithOperation("scope_durable_execution")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable tools require llm.ToolStreamClient; legacy tool selection is not journaled")
 		}
 		for _, tool := range a.tools {
 			if !interfaces.DescribeTool(tool).DurableCalls {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable tool %q requires a journaled adapter such as Dispatcher.Tools", tool.Name()).WithComponent("builder").WithOperation("scope_durable_execution")
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable tool %q requires a journaled adapter such as Dispatcher.Tools", tool.Name())
 			}
 		}
 	}
 	scope := a.config.DurableScope
 	if strings.TrimSpace(scope) == "" || strings.TrimSpace(scope) != scope {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable Agent requires a nonempty stable DurableScope; use WithDurableScope").WithComponent("builder").WithOperation("scope_durable_execution")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable Agent requires a nonempty stable DurableScope; set AgentConfig.DurableScope")
 	}
 	// Do not silently move an old unscoped run to new keys: that would rerun
 	// completed tools under different idempotency keys.
 	for _, id := range []string{"model/turn/0", "model/answer/0"} {
 		if _, err := durable.InspectOperation(ctx, id); err == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "unscoped checkpoint exists; reconcile its effects and migrate the workflow version before using DurableScope").WithComponent("builder").WithOperation("scope_durable_execution")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "unscoped checkpoint exists; reconcile its effects and migrate the workflow version before using DurableScope")
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}

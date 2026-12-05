@@ -86,19 +86,13 @@ func main() {
 	fmt.Println("【步骤 3】创建带工具的 Agent")
 	fmt.Println("────────────────────────────────────────")
 
-	agent, err := builder.NewSimpleBuilder(client).
-		WithSystemPrompt(`你是一个智能助手，可以使用以下工具来帮助用户：
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: `你是一个智能助手，可以使用以下工具来帮助用户：
 - calculator: 数学计算
 - weather: 查询天气
 - current_time: 获取当前时间
 - translate: 翻译文本
 
-根据用户的问题，选择合适的工具来回答。如果不需要使用工具，直接回答即可。`).
-		WithTools(toolList...).
-		WithMaxIterations(5).
-		WithTimeout(60 * time.Second).
-		WithVerbose(true).
-		Build()
+根据用户的问题，选择合适的工具来回答。如果不需要使用工具，直接回答即可。`, Tools: toolList, Config: builder.AgentConfig{MaxIterations: 5, Timeout: 60 * time.Second, Verbose: true}})
 	if err != nil {
 		fmt.Printf("✗ 创建 Agent 失败: %v\n", err)
 		return

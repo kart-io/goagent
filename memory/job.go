@@ -65,7 +65,7 @@ type JobStats struct {
 func (j Job) source() Source { return Source{Session: j.Session, From: j.From, To: j.To, Job: j.Key} }
 
 // errJobStale 表示轮次之后作用域内发生了遗忘，或回退遮蔽了这一轮的消息，任务被丢弃。
-var errJobStale = agentErrors.New(agentErrors.CodeConflict, "抽取任务所在轮次之后发生了遗忘或回退，任务被丢弃").WithComponent("memory")
+var errJobStale = agentErrors.New(agentErrors.KindConflict, "抽取任务所在轮次之后发生了遗忘或回退，任务被丢弃")
 
 // Enqueue 登记一轮的抽取任务；同一 Key 已登记时不做任何事。Builder 在轮次结束（含中止）时调用。
 // 没有作用域（G0 的绑定）、作用域已不是当前的（跨越了 Purge）或 state 已达 MaxStateBytes 时丢弃任务、计入 DroppedJobs
@@ -73,7 +73,7 @@ var errJobStale = agentErrors.New(agentErrors.CodeConflict, "抽取任务所在�
 // 轮次进行中发生过回退时按回退标记处理（G2 设计第 5 节）：整轮被遮蔽的登记为 dropped，被切开的截到可见部分登记。
 func (m *Memory) Enqueue(ctx context.Context, j Job) error {
 	if j.Key == "" || j.Session == "" || j.From <= 0 || j.To < j.From {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "抽取任务需要 Key、会话与合法的序号区间").WithComponent("memory").WithOperation("enqueue")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "抽取任务需要 Key、会话与合法的序号区间")
 	}
 	if err := ValidateNamespace(j.Namespace); err != nil {
 		return err

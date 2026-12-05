@@ -53,10 +53,10 @@ type ToolMetadata struct {
 	// arguments to the model as a result for correction, so the host does not
 	// validate them beforehand.
 	ReturnArgErrors bool `json:"return_arg_errors,omitzero"`
-	// Interruptible declares that Invoke may call durable.AwaitInput
+	// Interruptible declares that Invoke may call durable.Await
 	// mid-execution. It requires IntentVersion and excludes an explicit
 	// durable policy. Resuming reruns the whole tool, so side effects before
-	// AwaitInput that were not recorded via durable.Do are repeated.
+	// Await that were not recorded via durable.Do are repeated.
 	Interruptible bool `json:"interruptible,omitzero"`
 	// Remote marks a tool executed by another process or service, such as
 	// an MCP or A2A remote. Its self-reported Danger, ReadOnly and

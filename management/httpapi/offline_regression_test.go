@@ -16,7 +16,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/httpapi"
 	"github.com/kart-io/goagent/management/internal/managementtest"
@@ -325,11 +324,11 @@ func TestOfflineInvalidRequestsAndConstructor(t *testing.T) {
 	for _, cfg := range []httpapi.Config{{}, {ActorFromRequest: actor, MaxInputBytes: -2}} {
 		h, err := httpapi.New(f.Service, cfg)
 		require.Nil(t, h)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	h, err := httpapi.New(nil, httpapi.Config{ActorFromRequest: actor})
 	require.Nil(t, h)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	cfg := f.Config()
 	cfg.Limits = mg.DefaultLimits()
 	capped, err := mg.New(cfg)
@@ -370,7 +369,7 @@ func TestOfflineInvalidRequestsAndConstructor(t *testing.T) {
 type offlineDeniedAuthorizer struct{ mg.TenantAuthorizer }
 
 func (offlineDeniedAuthorizer) Authorize(context.Context, mg.Actor, string, mg.ResourceRef) error {
-	return agentErrors.ErrManagementForbidden
+	return mg.ErrManagementForbidden
 }
 
 func TestOfflineAuthorizationDependencyErrorsAndUnsupported(t *testing.T) {

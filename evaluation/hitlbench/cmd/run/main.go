@@ -17,7 +17,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -116,9 +115,7 @@ func build(ctx context.Context, client *countedClient, store durable.Store, prov
 	g := workflow.NewGraph[state]()
 	modelNode := func(stage, prompt string) workflow.Node[state] {
 		return func(ctx context.Context, s state) (state, error) {
-			a, err := builder.NewSimpleBuilder(client).WithDurableScope(stage).
-				WithSystemPrompt(prompt).WithMaxIterations(1).WithMaxTokens(maxOutput).
-				WithTemperature(0).WithTimeout(callTimeout).Build()
+			a, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: prompt, Config: builder.AgentConfig{DurableScope: stage, MaxIterations: 1, MaxTokens: maxOutput, Temperature: 0, TemperatureSet: true, Timeout: callTimeout}})
 			if err != nil {
 				return s, err
 			}
@@ -266,7 +263,7 @@ func run() int {
 		default:
 			return errors.New("unknown phase")
 		}
-		if e == agentErrors.ErrApprovalRequired && out.Snapshot != nil && out.Snapshot.Waiting {
+		if e == durable.ErrApprovalRequired && out.Snapshot != nil && out.Snapshot.Waiting {
 			return nil
 		}
 		return e

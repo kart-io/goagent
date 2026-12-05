@@ -11,7 +11,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -64,8 +63,8 @@ func TestHydrateBindings(t *testing.T) {
 		err     error
 		adopted int
 	}{
-		{"命名空间改变", WithNamespace(context.Background(), "t1", "bob"), func(s Snapshot) Snapshot { return s }, agentErrors.ErrMemoryNamespaceChanged, 0},
-		{"空快照同样核对命名空间", WithNamespace(context.Background(), "t1", "bob"), func(s Snapshot) Snapshot { s.Refs = nil; return s }, agentErrors.ErrMemoryNamespaceChanged, 0},
+		{"命名空间改变", WithNamespace(context.Background(), "t1", "bob"), func(s Snapshot) Snapshot { return s }, ErrMemoryNamespaceChanged, 0},
+		{"空快照同样核对命名空间", WithNamespace(context.Background(), "t1", "bob"), func(s Snapshot) Snapshot { s.Refs = nil; return s }, ErrMemoryNamespaceChanged, 0},
 		{"协议改变时召回为空", alice, func(s Snapshot) Snapshot { s.Protocol = "old"; return s }, nil, 0},
 		{"召回配置改变时召回为空", alice, func(s Snapshot) Snapshot { s.Identity = "other"; return s }, nil, 0},
 		{"不在读绑定内的引用被丢弃", alice, func(s Snapshot) Snapshot { s.Turn.Read = nil; return s }, nil, 0},
@@ -116,7 +115,7 @@ func TestTurnBindingScopesWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.NoError(t, CheckTurn(alice, turn))
-	require.ErrorIs(t, CheckTurn(WithNamespace(context.Background(), "t1", "bob"), turn), agentErrors.ErrMemoryNamespaceChanged)
+	require.ErrorIs(t, CheckTurn(WithNamespace(context.Background(), "t1", "bob"), turn), ErrMemoryNamespaceChanged)
 }
 
 func TestRenderTurnSkipsMemoryTools(t *testing.T) {

@@ -71,7 +71,7 @@ func TestToolCallsEmitLifecycleEventsOnce(t *testing.T) {
 				[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "lookup", `{}`)}}},
 				[]*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}},
 			)
-			agent, err := NewSimpleBuilder(model).WithTools(tc.tools(t)...).WithMaxIterations(2).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: tc.tools(t), Config: AgentConfig{MaxIterations: 2}})
 			require.NoError(t, err)
 			sink := &toolEventSink{}
 			func() {

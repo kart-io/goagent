@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestNativeApprovalAfterRestart(t *testing.T) {
@@ -43,7 +42,7 @@ func TestNativeResumeAfterToolDefinitionChange(t *testing.T) {
 	q.description = "改过的说明"
 	key := waits[0].Path[len(waits[0].Path)-1].Key
 	_, err = q.run(context.Background(), map[string]string{key: `"approve"`})
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 	require.Zero(t, q.effects)
 }
 

@@ -63,7 +63,7 @@ func (m *Memory) Tools() []interfaces.Tool {
 			run: func(ctx context.Context, args map[string]any) (any, error) {
 				id, _ := args["id"].(string)
 				if id == "" {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "%s 需要 id", constants.ToolMemoryReplace).WithComponent("memory").WithOperation("tool")
+					return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s 需要 id", constants.ToolMemoryReplace)
 				}
 				r, err := m.saveFromArgs(ctx, args, id)
 				if err != nil {
@@ -124,7 +124,7 @@ func (t *memoryTool) Description() string { return t.desc }
 func (t *memoryTool) ArgsSchema() string  { return t.schema }
 func (t *memoryTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if in == nil || in.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "%s 需要参数", t.name).WithComponent("memory").WithOperation("tool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s 需要参数", t.name)
 	}
 	result, err := t.run(ctx, in.Args)
 	if err != nil {

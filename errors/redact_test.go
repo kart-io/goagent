@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"go.uber.org/zap/zapcore"
 )
 
 func TestRedactURL_Bypass(t *testing.T) {
@@ -117,73 +115,22 @@ func TestRedactURLError(t *testing.T) {
 		}
 	})
 
-	t.Run("AgentError 包装后 Code 判断保持", func(t *testing.T) {
+	t.Run("Error 包装后 Kind 判断保持", func(t *testing.T) {
 		orig, _ := newURLErr()
-		got := RedactURLError(Wrap(orig, CodeToolExecution, "failed"))
+		got := RedactURLError(Wrap(orig, KindInternal, "failed"))
 		if strings.Contains(got.Error(), "APIKEYSECRET") {
 			t.Fatalf("未脱敏: %s", got)
 		}
-		var ae *AgentError
-		if !errors.As(got, &ae) || ae.Code != CodeToolExecution || ae.Message != "failed" {
-			t.Errorf("应仍为 *AgentError 且保留 Code: %#v", got)
+		var ae *Error
+		if !errors.As(got, &ae) || ae.Kind != KindInternal || ae.Message != "failed" {
+			t.Errorf("应仍为 *Error 且保留 Kind: %#v", got)
 		}
 		var gotURL *url.Error
 		if !errors.As(got, &gotURL) || strings.Contains(gotURL.URL, "APIKEYSECRET") {
-			t.Error("Cause 中的 *url.Error 应已脱敏")
+			t.Error("Err 中的 *url.Error 应已脱敏")
 		}
 		if !strings.Contains(orig.URL, "APIKEYSECRET") {
 			t.Error("原错误被修改")
 		}
 	})
-}
-
-func TestAgentError_MarshalLogObject(t *testing.T) {
-	err := Wrap(fmt.Errorf("底层错误"), CodeToolExecution, "tool failed").
-		WithComponent("tool").
-		WithOperation("run").
-		WithContext("tool_name", "search").
-		WithContext("attempt", 2)
-
-	enc := zapcore.NewMapObjectEncoder()
-	if merr := err.MarshalLogObject(enc); merr != nil {
-		t.Fatal(merr)
-	}
-	want := map[string]any{
-		"code":      "TOOL_EXECUTION",
-		"component": "tool",
-		"operation": "run",
-		"message":   "tool failed",
-		"context":   map[string]any{"tool_name": "search", "attempt": 2},
-		"cause":     "底层错误",
-	}
-	if got, w := fmt.Sprint(enc.Fields), fmt.Sprint(want); got != w {
-		t.Errorf("MarshalLogObject = %s, want %s", got, w)
-	}
-
-	min := zapcore.NewMapObjectEncoder()
-	_ = New(CodeInternal, "boom").MarshalLogObject(min)
-	if len(min.Fields) != 2 || min.Fields["code"] != "INTERNAL_ERROR" || min.Fields["message"] != "boom" {
-		t.Errorf("最小字段 = %v", min.Fields)
-	}
-}
-
-func TestAgentError_Format(t *testing.T) {
-	err := Wrap(errors.New("cause"), CodeToolExecution, "failed").
-		WithContext("b", 2).
-		WithContext("a", "x")
-	if got := fmt.Sprintf("%v", err); got != err.Error() {
-		t.Errorf("%%v = %q", got)
-	}
-	if got := fmt.Sprintf("%s", err); got != err.Error() {
-		t.Errorf("%%s = %q", got)
-	}
-	if got, want := fmt.Sprintf("%q", err), fmt.Sprintf("%q", err.Error()); got != want {
-		t.Errorf("%%q = %s, want %s", got, want)
-	}
-	if got, want := fmt.Sprintf("%+v", err), err.Error()+" context: a=x, b=2"; got != want {
-		t.Errorf("%%+v = %q, want %q", got, want)
-	}
-	if got := fmt.Sprintf("%+v", New(CodeInternal, "boom")); got != "[INTERNAL_ERROR]: boom" {
-		t.Errorf("无 Context 的 %%+v = %q", got)
-	}
 }

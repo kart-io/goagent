@@ -70,8 +70,5 @@ func IsRetryable(err error) bool {
 		return agentllm.ClassifyError(err).Retryable
 	}
 
-	code := agentErrors.GetCode(err)
-	return code == agentErrors.CodeLLMRateLimit ||
-		code == agentErrors.CodeLLMTimeout ||
-		code == agentErrors.CodeLLMRequest
+	return agentErrors.IsRetryable(err)
 }

@@ -10,6 +10,5 @@ import (
 
 func TestInvalidSessionBatchIsClassified(t *testing.T) {
 	err := ValidateBatches([]AppendBatch{{ID: ""}})
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
-	require.Equal(t, "session", agentErrors.GetComponent(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 }

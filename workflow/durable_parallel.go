@@ -40,13 +40,13 @@ func validateParallel[T any](cfg ParallelConfig[T], cp *parallelCheckpoint) erro
 	for name, data := range cp.Inputs {
 		var input T
 		if err := json.Unmarshal(data, &input); err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeStateValidation, "并行输入与业务类型不匹配").WithComponent("workflow").WithOperation("validate_parallel").WithContext("branch", name)
+			return agentErrors.Wrapf(err, agentErrors.KindInvalidInput, "并行输入 %q 与业务类型不匹配", name)
 		}
 	}
 	for name, data := range cp.Outputs {
 		var output T
 		if err := json.Unmarshal(data, &output); err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeStateValidation, "并行输出与业务类型不匹配").WithComponent("workflow").WithOperation("validate_parallel").WithContext("branch", name)
+			return agentErrors.Wrapf(err, agentErrors.KindInvalidInput, "并行输出 %q 与业务类型不匹配", name)
 		}
 	}
 	return nil
@@ -55,24 +55,24 @@ func validateParallel[T any](cfg ParallelConfig[T], cp *parallelCheckpoint) erro
 // validateParallelStructure 仅验证原始 JSON，不调用宿主业务反序列化。
 func validateParallelStructure[T any](cfg ParallelConfig[T], cp *parallelCheckpoint) error {
 	if len(cp.Inputs) != len(cfg.Branches) || cp.Outputs == nil || cp.Attempt < 1 {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt parallel checkpoint").WithComponent("workflow").WithOperation("validate_parallel")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt parallel checkpoint")
 	}
 	allowed := map[string]bool{}
 	for _, branch := range cfg.Branches {
 		allowed[branch.Name] = true
 		if !json.Valid(cp.Inputs[branch.Name]) {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid checkpoint input for branch %q", branch.Name).WithComponent("workflow").WithOperation("validate_parallel")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid checkpoint input for branch %q", branch.Name)
 		}
 	}
 	for name, data := range cp.Outputs {
 		if !allowed[name] || !json.Valid(data) {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid checkpoint output for branch %q", name).WithComponent("workflow").WithOperation("validate_parallel")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid checkpoint output for branch %q", name)
 		}
 	}
 	for name, failure := range cp.Failures {
 		_, done := cp.Outputs[name]
 		if !allowed[name] || done || failure.Branch != name || failure.Code == "" || failure.Attempt < 1 || failure.Attempt > cp.Attempt {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid checkpoint failure for branch %q", name).WithComponent("workflow").WithOperation("validate_parallel")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid checkpoint failure for branch %q", name)
 		}
 	}
 	return nil

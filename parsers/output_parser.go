@@ -57,9 +57,7 @@ func (p *BaseOutputParser[T]) GetType() string {
 // Parse 需要由子类实现
 func (p *BaseOutputParser[T]) Parse(ctx context.Context, text string) (T, error) {
 	var zero T
-	return zero, agentErrors.New(agentErrors.CodeNotImplemented, "Parse method must be implemented").
-		WithComponent("base_output_parser").
-		WithOperation("parse")
+	return zero, agentErrors.New(agentErrors.KindInternal, "Parse method must be implemented")
 }
 
 // GetFormatInstructions 需要由子类实现
@@ -90,18 +88,12 @@ func (p *JSONOutputParser[T]) Parse(ctx context.Context, text string) (T, error)
 	// 提取 JSON（支持 markdown 代码块）
 	jsonStr := p.extractJSON(text)
 	if jsonStr == "" {
-		return result, agentErrors.Wrap(agentErrors.ErrParseFailed, agentErrors.CodeParserInvalidJSON, "no JSON found in output").
-			WithComponent("json_parser").
-			WithOperation("parse").
-			WithContext("text_length", len(text))
+		return result, agentErrors.Wrap(ErrParseFailed, agentErrors.KindInternal, "no JSON found in output")
 	}
 
 	// 解析 JSON
 	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserInvalidJSON, "failed to unmarshal JSON").
-			WithComponent("json_parser").
-			WithOperation("parse").
-			WithContext("json_snippet", jsonStr[:min(100, len(jsonStr))])
+		return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal JSON")
 	}
 
 	return result, nil
@@ -285,11 +277,7 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	// 检查必需字段
 	for fieldName, schema := range p.schema {
 		if schema.Required && fields[fieldName] == "" {
-			return result, agentErrors.Wrap(agentErrors.ErrMissingField, agentErrors.CodeParserMissingField, "required field not found").
-				WithComponent("structured_parser").
-				WithOperation("parse").
-				WithContext("field", fieldName).
-				WithContext("field_type", schema.Type)
+			return result, agentErrors.Wrap(ErrMissingField, agentErrors.KindInvalidInput, "required field not found")
 		}
 	}
 
@@ -297,11 +285,7 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	for fieldName, value := range fields {
 		converted, err := convertFieldValue(value, p.schema[fieldName].Type)
 		if err != nil {
-			return result, agentErrors.Wrap(agentErrors.ErrTypeConversion, agentErrors.CodeParserFailed, "field value does not match schema type").
-				WithComponent("structured_parser").
-				WithOperation("parse").
-				WithContext("field", fieldName).
-				WithContext("field_type", p.schema[fieldName].Type)
+			return result, agentErrors.Wrap(ErrTypeConversion, agentErrors.KindInternal, "field value does not match schema type")
 		}
 		typed[fieldName] = converted
 	}
@@ -309,17 +293,11 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	// 构造 JSON 并解析
 	jsonData, err := json.Marshal(typed)
 	if err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserFailed, "failed to marshal fields to JSON").
-			WithComponent("structured_parser").
-			WithOperation("parse").
-			WithContext("fields_count", len(fields))
+		return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to marshal fields to JSON")
 	}
 
 	if err := json.Unmarshal(jsonData, &result); err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserFailed, "failed to unmarshal to result type").
-			WithComponent("structured_parser").
-			WithOperation("parse").
-			WithContext("fields_count", len(fields))
+		return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal to result type")
 	}
 
 	return result, nil
@@ -498,11 +476,7 @@ func (p *EnumOutputParser) Parse(ctx context.Context, text string) (string, erro
 		}
 	}
 
-	return "", agentErrors.Wrap(agentErrors.ErrInvalidFormat, agentErrors.CodeParserFailed, "value is not in allowed enum values").
-		WithComponent("enum_parser").
-		WithOperation("parse").
-		WithContext("value", text).
-		WithContext("allowed_values", p.allowedValues)
+	return "", agentErrors.Wrap(ErrInvalidFormat, agentErrors.KindInternal, "value is not in allowed enum values")
 }
 
 // GetFormatInstructions 获取格式化指令
@@ -542,12 +516,7 @@ func (p *BooleanOutputParser) Parse(ctx context.Context, text string) (bool, err
 		}
 	}
 
-	return false, agentErrors.Wrap(agentErrors.ErrParseFailed, agentErrors.CodeParserFailed, "cannot determine boolean value from text").
-		WithComponent("boolean_parser").
-		WithOperation("parse").
-		WithContext("text", text).
-		WithContext("true_values", p.trueValues).
-		WithContext("false_values", p.falseValues)
+	return false, agentErrors.Wrap(ErrParseFailed, agentErrors.KindInternal, "cannot determine boolean value from text")
 }
 
 // chineseBooleanPhrases 按顺序匹配：中文没有词边界，否定和固定搭配须先于单字判断。
@@ -613,9 +582,7 @@ func (p *RegexOutputParser) Parse(ctx context.Context, text string) (map[string]
 	for fieldName, pattern := range p.patterns {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidInput, "invalid regex pattern").
-				WithContext("field", fieldName).
-				WithContext("pattern", pattern)
+			return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "invalid regex pattern")
 		}
 
 		matches := re.FindStringSubmatch(text)
@@ -663,13 +630,10 @@ func (p *ChainOutputParser[T]) Parse(ctx context.Context, text string) (T, error
 	}
 
 	if lastErr == nil {
-		lastErr = agentErrors.ErrNoParsers
+		lastErr = ErrNoParsers
 	}
 	var zero T
-	return zero, agentErrors.Wrap(lastErr, agentErrors.CodeParserFailed, "all parsers in chain failed").
-		WithComponent("chain_parser").
-		WithOperation("parse").
-		WithContext("parsers_count", len(p.parsers))
+	return zero, agentErrors.Wrap(lastErr, agentErrors.KindInternal, "all parsers in chain failed")
 }
 
 // GetFormatInstructions 获取格式化指令

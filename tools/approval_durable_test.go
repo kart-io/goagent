@@ -16,7 +16,6 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -193,11 +192,11 @@ func TestApprovalSignalKeepsStoreError(t *testing.T) {
 // 审批人返回与内部信号同 Code 的错误时按错误处理，不被当成“无人可答”。
 func TestApproverErrorIsNotMistakenForSignal(t *testing.T) {
 	approver := ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
-		return ApprovalResult{}, agentErrors.ErrApprovalRequired
+		return ApprovalResult{}, durable.ErrApprovalRequired
 	})
 	f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "ask"}, Hook: decide(PreAsk, "")}}, Approver: approver}, DispatchConfig{})
 	_, err := f.d.Invoke(approvalJournalCtx(t, nil), runCall("c1", "ls"))
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Zero(t, f.calls.Load())
 }
 
@@ -269,13 +268,13 @@ func TestApprovalPinnedCellChangeAsksAgain(t *testing.T) {
 	}
 }
 
-// 审批人可以调 durable.AwaitInput 异步等待答复：首次调用返回等待错误，宿主带答复续跑后执行工具，之后回放不再询问。
+// 审批人可以调 durable.Await 异步等待答复：首次调用返回等待错误，宿主带答复续跑后执行工具，之后回放不再询问。
 func TestApproverAwaitsInput(t *testing.T) {
 	ctx := approvalJournalCtx(t, nil)
 	var asked atomic.Int32
 	approver := ApproverFunc(func(ctx context.Context, req ApprovalRequest) (ApprovalResult, error) {
 		asked.Add(1)
-		raw, err := durable.AwaitInput(ctx, "approval", json.RawMessage(`{"tool":"run"}`), nil)
+		raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("approval"), json.RawMessage(`{"tool":"run"}`), nil)
 		if err != nil {
 			return ApprovalResult{}, err
 		}
@@ -320,7 +319,7 @@ func TestConcurrentAsyncApprovalsWaitSeparately(t *testing.T) {
 				close(started)
 				time.Sleep(time.Second)
 			}
-			_, err := durable.AwaitInput(ctx, "approval", json.RawMessage(`{}`), nil)
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("approval"), json.RawMessage(`{}`), nil)
 			return ApprovalResult{}, err
 		})
 		f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "ask"}, Hook: decide(PreAsk, "")}}, Approver: approver}, DispatchConfig{})

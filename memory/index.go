@@ -123,13 +123,13 @@ func NormalizeVector(v []float32) ([]float64, error) {
 	for i, f := range v {
 		x := float64(f)
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "向量含非有限值").WithComponent("memory").WithOperation("normalize")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "向量含非有限值")
 		}
 		out[i] = x
 		scale = max(scale, math.Abs(x))
 	}
 	if scale == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "向量为空或全为零").WithComponent("memory").WithOperation("normalize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "向量为空或全为零")
 	}
 	norm := 0.0
 	for i := range out {

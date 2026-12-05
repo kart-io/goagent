@@ -228,12 +228,12 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 			}
 		}
 		if next == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeMiddlewareExecution, "中间件 %s 返回空请求", mw.Name()).WithComponent("middleware_chain").WithOperation("execute")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空请求", mw.Name())
 		}
 		request = next
 	}
 	if request == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "中间件请求不能为空").WithComponent("middleware_chain").WithOperation("execute")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
 	}
 	ctx = context.WithValue(ctx, requestContextKey{}, request)
 	start := time.Now()
@@ -268,7 +268,7 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 				}
 			}
 			if next == nil {
-				return nil, agentErrors.Newf(agentErrors.CodeMiddlewareExecution, "中间件 %s 返回空响应", middlewares[i].Name()).WithComponent("middleware_chain").WithOperation("execute")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空响应", middlewares[i].Name())
 			}
 			response = next
 		}

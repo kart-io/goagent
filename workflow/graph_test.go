@@ -10,7 +10,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func increment(_ context.Context, in int) (int, error) { return in + 1, nil }
@@ -70,7 +69,7 @@ func TestGraphLoopUsesUpdatedStateAndEnforcesBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, out)
 	_, err = r.Invoke(context.Background(), -1)
-	require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
+	require.ErrorIs(t, err, ErrWorkflowMaxSteps)
 }
 
 func TestGraphRejectsInvalidDefinitions(t *testing.T) {

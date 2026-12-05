@@ -12,7 +12,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/kart-io/goagent/workflow/refund"
 )
@@ -133,7 +132,7 @@ func (t *ledgerTx) Order(context.Context, string) (refund.Order, error) { return
 func (t *ledgerTx) Request(_ context.Context, id string) (refund.Request, string, error) {
 	r, ok := t.s.requests[id]
 	if !ok {
-		return refund.Request{}, "", agentErrors.ErrRefundNotFound
+		return refund.Request{}, "", refund.ErrRefundNotFound
 	}
 	return r, t.s.actors[id], nil
 }
@@ -141,7 +140,7 @@ func (t *ledgerTx) Request(_ context.Context, id string) (refund.Request, string
 func (t *ledgerTx) Receipt(_ context.Context, id string) (string, error) {
 	r, ok := t.s.receipts[id]
 	if !ok {
-		return "", agentErrors.ErrRefundNotFound
+		return "", refund.ErrRefundNotFound
 	}
 	return r, nil
 }
@@ -332,11 +331,8 @@ func refundMember(desk *refundDesk, agent AgentFactory) Step[testConversation] {
 		}
 		approver := "rule:auto"
 		if reg.Verdict.Disputed {
-			info, err := json.Marshal(map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": reg.Verdict.Reason, "submitter": "agent:refund"})
-			if err != nil {
-				return c, err
-			}
-			raw, err := durable.AwaitInput(ctx, "refund-review", info, validateReview)
+			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": reg.Verdict.Reason, "submitter": "agent:refund"}
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, validateReview)
 			if err != nil {
 				return c, err
 			}

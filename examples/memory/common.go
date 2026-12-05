@@ -96,15 +96,21 @@ func newEnv(root, name string, cfg memory.Config) (*env, error) {
 }
 
 // agent 按长期记忆的标准装配构建主 Agent；extra 用于追加模型缓存等选项。
-func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.AgentBuilder) *builder.AgentBuilder) (*builder.ConfigurableAgent, error) {
-	b := builder.NewSimpleBuilder(cachedClient{chat}).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSessionLog(e.sessions).
-		WithLongTermMemory(e.mem).
-		WithTools(e.mem.Tools()...)
-	if extra != nil {
-		b = extra(b)
+func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.Spec)) (*builder.ConfigurableAgent, error) {
+	spec := builder.Spec{
+		Client: cachedClient{chat},
+		Tools:  e.mem.Tools(),
+		Config: builder.AgentConfig{
+			MaxIterations:  10,
+			Timeout:        5 * time.Minute,
+			SessionLog:     e.sessions,
+			LongTermMemory: e.mem,
+		},
 	}
-	return b.Build()
+	if extra != nil {
+		extra(&spec)
+	}
+	return builder.Build(context.Background(), spec)
 }
 
 // turn 以 ns 与会话 sid 跑一轮，返回本轮登记的抽取任务 Key（"会话 ID/轮次起始序号"）。

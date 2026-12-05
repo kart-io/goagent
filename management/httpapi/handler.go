@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -33,7 +32,7 @@ var Routes = []string{"POST /v1/agents", "GET /v1/agents", "GET /v1/agents/{id}"
 
 func New(s *mg.Service, c Config) (*Handler, error) {
 	if s == nil || c.ActorFromRequest == nil {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	if err := s.ValidateRemoteTaskBudget(); err != nil {
 		return nil, err
@@ -67,7 +66,7 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, dst any) error 
 		return err
 	}
 	if err = json.Unmarshal(canonical, dst, json.Strict, json.UseNumber); err != nil {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	return nil
 }
@@ -107,12 +106,12 @@ func public(v any) (any, error) {
 func (h *Handler) write(w http.ResponseWriter, status int, v any) {
 	value, err := public(v)
 	if err != nil {
-		h.problem(w, agentErrors.ErrManagementUnavailable)
+		h.problem(w, mg.ErrManagementUnavailable)
 		return
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		h.problem(w, agentErrors.ErrManagementUnavailable)
+		h.problem(w, mg.ErrManagementUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -130,39 +129,39 @@ func (h *Handler) problem(w http.ResponseWriter, err error) {
 		status = 413
 		code = "input_too_large"
 		message = "请求体超出限制"
-	case errors.Is(err, agentErrors.ErrManagementUnauthenticated):
+	case errors.Is(err, mg.ErrManagementUnauthenticated):
 		status = 401
 		code = "unauthenticated"
 		message = "需要认证"
-	case errors.Is(err, agentErrors.ErrManagementForbidden):
+	case errors.Is(err, mg.ErrManagementForbidden):
 		status = 403
 		code = "forbidden"
 		message = "没有操作权限"
-	case errors.Is(err, agentErrors.ErrManagementNotFound):
+	case errors.Is(err, mg.ErrManagementNotFound):
 		status = 404
 		code = "not_found"
 		message = "资源不存在"
-	case errors.Is(err, agentErrors.ErrManagementApprovalRequired):
+	case errors.Is(err, mg.ErrManagementApprovalRequired):
 		status = 409
 		code = "approval_decision_required"
 		message = "审批等待必须通过审批决定处理"
-	case errors.Is(err, agentErrors.ErrManagementConflict):
+	case errors.Is(err, mg.ErrManagementConflict):
 		status = 409
 		code = "conflict"
 		message = "修订号、状态或幂等内容冲突"
-	case errors.Is(err, agentErrors.ErrManagementUnsupported):
+	case errors.Is(err, mg.ErrManagementUnsupported):
 		status = 422
 		code = "unsupported_capability"
 		message = "不支持所需能力"
-	case errors.Is(err, agentErrors.ErrManagementActorBusy):
+	case errors.Is(err, mg.ErrManagementActorBusy):
 		status = 429
 		code = "actor_busy"
 		message = "该调用者的未完成任务已达上限"
-	case errors.Is(err, agentErrors.ErrManagementBusy):
+	case errors.Is(err, mg.ErrManagementBusy):
 		status = 429
 		code = "busy"
 		message = "接纳容量已满"
-	case errors.Is(err, agentErrors.ErrManagementInvalid):
+	case errors.Is(err, mg.ErrManagementInvalid):
 		status = 400
 		code = "invalid_request"
 		message = "请求参数无效"
@@ -179,11 +178,11 @@ func post[T any](h *Handler, pattern string, status int, call func(context.Conte
 			err = mg.ValidateActor(a)
 		}
 		if err != nil {
-			h.problem(w, agentErrors.ErrManagementUnauthenticated)
+			h.problem(w, mg.ErrManagementUnauthenticated)
 			return
 		}
 		if strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
-			h.problem(w, agentErrors.ErrManagementInvalid)
+			h.problem(w, mg.ErrManagementInvalid)
 			return
 		}
 		var input T
@@ -227,19 +226,19 @@ func query(r *http.Request) (mg.Query, error) {
 	if values.Get("limit") != "" {
 		q.Limit, err = strconv.Atoi(values.Get("limit"))
 		if err != nil {
-			return q, agentErrors.ErrManagementInvalid
+			return q, mg.ErrManagementInvalid
 		}
 	}
 	if values.Get("created_from") != "" {
 		q.CreatedFrom, err = time.Parse(time.RFC3339Nano, values.Get("created_from"))
 		if err != nil {
-			return q, agentErrors.ErrManagementInvalid
+			return q, mg.ErrManagementInvalid
 		}
 	}
 	if values.Get("created_to") != "" {
 		q.CreatedTo, err = time.Parse(time.RFC3339Nano, values.Get("created_to"))
 		if err != nil {
-			return q, agentErrors.ErrManagementInvalid
+			return q, mg.ErrManagementInvalid
 		}
 	}
 	return q, nil
@@ -252,7 +251,7 @@ func (h *Handler) get(pattern string, fn func(context.Context, mg.Actor, *http.R
 			err = mg.ValidateActor(a)
 		}
 		if err != nil {
-			h.problem(w, agentErrors.ErrManagementUnauthenticated)
+			h.problem(w, mg.ErrManagementUnauthenticated)
 			return
 		}
 		q, err := query(r)
@@ -318,7 +317,7 @@ func (h *Handler) register() {
 		if r.URL.Query().Get("after_seq") != "" {
 			after, err = strconv.ParseInt(r.URL.Query().Get("after_seq"), 10, 64)
 			if err != nil {
-				return nil, agentErrors.ErrManagementInvalid
+				return nil, mg.ErrManagementInvalid
 			}
 		}
 		return h.s.History(c, a, mg.HistoryRequest{SessionID: r.PathValue("id"), AfterSeq: after, Limit: q.Limit, Types: r.URL.Query()["type"]})

@@ -184,7 +184,7 @@ func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		}
 
 		if output == nil {
-			return nil, agentErrors.New(agentErrors.CodeInvalidOutput, "工具返回空结果").WithComponent("tool_cache").WithOperation("invoke")
+			return nil, agentErrors.New(agentErrors.KindInternal, "工具返回空结果")
 		}
 		// 如果执行成功，缓存结果
 		if output.Success {

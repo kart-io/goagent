@@ -29,7 +29,7 @@ func Complete(ctx context.Context, client Client, req *CompletionRequest) (*Comp
 		return nil, err
 	}
 	if stream == nil {
-		return nil, agentErrors.New(agentErrors.CodeLLMResponse, "模型返回空流").WithComponent("llm").WithOperation("complete")
+		return nil, agentErrors.New(agentErrors.KindInternal, "模型返回空流")
 	}
 	var deltas strings.Builder
 	for {

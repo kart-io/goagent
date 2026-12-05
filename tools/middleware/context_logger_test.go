@@ -79,5 +79,4 @@ func TestContextLoggerDefaults(t *testing.T) {
 	def.Reset()
 	callTwice(t, NewLoggingMiddleware(WithContextLogger(nil)).Wrap(newMockTool(), succeed))
 	require.Empty(t, def.String())
-
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	a2aserver "github.com/kart-io/goagent/management/a2a"
 	"github.com/kart-io/goagent/management/httpapi"
@@ -63,7 +62,7 @@ func TestRemoteEntryPointsRequireTaskBudget(t *testing.T) {
 					require.NoError(t, err)
 					return
 				}
-				require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+				require.ErrorIs(t, err, mg.ErrManagementInvalid)
 				require.ErrorContains(t, err, "DefaultTaskBudget")
 			})
 		}
@@ -72,5 +71,5 @@ func TestRemoteEntryPointsRequireTaskBudget(t *testing.T) {
 
 func TestValidateRemoteTaskBudgetNilService(t *testing.T) {
 	var s *mg.Service
-	require.ErrorIs(t, s.ValidateRemoteTaskBudget(), agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, s.ValidateRemoteTaskBudget(), mg.ErrManagementInvalid)
 }

@@ -11,8 +11,7 @@ import (
 //
 // Implementations: cache.SimpleCache and cache/redis in goagent-contrib.
 type ByteCache interface {
-	// GetBytes returns errors.ErrCacheMiss from the goagent errors package when
-	// the key is absent.
+	// GetBytes returns cache.ErrCacheMiss when the key is absent.
 	GetBytes(ctx context.Context, key string) ([]byte, error)
 	SetBytes(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Delete(ctx context.Context, key string) error

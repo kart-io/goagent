@@ -15,7 +15,6 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	mg "github.com/kart-io/goagent/management"
@@ -35,7 +34,7 @@ func (r *fixedReconciliations) Lookup(_ context.Context, _ mg.Actor, id string) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.record.ID != id {
-		return mg.Reconciliation{}, agentErrors.ErrManagementNotFound
+		return mg.Reconciliation{}, mg.ErrManagementNotFound
 	}
 	return r.record, nil
 }
@@ -97,7 +96,7 @@ func blockUntilCrash(started chan<- struct{}) func(ctx context.Context, n int) (
 
 func effectUnknownOnce(ctx context.Context, n int) (*interfaces.ToolOutput, error) {
 	if n == 1 {
-		return nil, agentErrors.ErrEffectUnknown
+		return nil, durable.ErrEffectUnknown
 	}
 	return &interfaces.ToolOutput{Success: true, Result: "done"}, nil
 }
@@ -120,11 +119,11 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 	h := &nativeHarness{t: t, ctx: context.Background(), actor: mg.Actor{TenantID: "tenant", Subject: "operator"}, sessions: session.NewMemoryStore(), reader: &fixedReconciliations{}}
 	factory := NativeFactory{
 		Check: func(context.Context, mg.Version) error { return nil },
-		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
+		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (builder.Spec, func(context.Context) error, error) {
 			reg := tools.NewRegistry()
 			for _, tool := range toolset {
 				if err := reg.Register(tool); err != nil {
-					return nil, nil, err
+					return builder.Spec{}, nil, err
 				}
 			}
 			cfg := tools.DispatchConfig{}
@@ -138,13 +137,17 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 			}
 			d, err := tools.NewDispatcher(reg, cfg)
 			if err != nil {
-				return nil, nil, err
+				return builder.Spec{}, nil, err
 			}
-			b := builder.NewSimpleBuilder(model).WithTools(d.Tools()...).WithMaxIterations(4)
+			spec := builder.Spec{
+				Client: model,
+				Tools:  d.Tools(),
+				Config: builder.AgentConfig{MaxIterations: 4},
+			}
 			if parallel > 1 {
-				b = b.WithParallelToolCalls(parallel)
+				spec.Config.ParallelToolCalls = parallel
 			}
-			return b, nil, nil
+			return spec, nil, nil
 		},
 	}
 	h.store = memstore.New()
@@ -323,8 +326,8 @@ func TestInterruptedRecordsExposeOperations(t *testing.T) {
 
 // 核对接口只校验并返回 absent；worker 据此带着核对结论调用 Run，由 Dispatcher 定案。
 func TestNativeReconcileReturnsAbsent(t *testing.T) {
-	caps, err := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.AgentBuilder, func(context.Context) error, error) {
-		return nil, nil, nil
+	caps, err := NativeFactory{Check: func(context.Context, mg.Version) error { return nil }, BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
+		return builder.Spec{}, nil, nil
 	}}.Validate(context.Background(), mg.Version{})
 	require.NoError(t, err)
 	require.True(t, caps.Reconcile)
@@ -476,7 +479,7 @@ func TestNativeReconcileRejectsPartialOperations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := n.Reconcile(h.ctx, spec, mg.Reconciliation{Resolution: "applied", OperationRefs: tc.refs})
-			require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, err, mg.ErrManagementConflict)
 		})
 	}
 	evidence, err := n.Reconcile(h.ctx, spec, mg.Reconciliation{Resolution: "applied", OperationRefs: []durable.OperationRef{task.Operations[1], task.Operations[0]}})
@@ -502,7 +505,7 @@ func TestFollowupTurnIgnoresPreviousTurnRecords(t *testing.T) {
 	appendEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "第一轮", ExecutionKey: "first"})
 	jctx := durable.WithJournal(durable.WithExecutionKey(ctx, "first-parent"), session.DurableStore(store, logID))
 	_, err := durable.Do(jctx, "tool/call-1", json.RawMessage(`{}`), durable.OperationPolicy{MaxAttempts: 1}, func(context.Context) (json.RawMessage, error) {
-		return nil, agentErrors.ErrEffectUnknown
+		return nil, durable.ErrEffectUnknown
 	})
 	var opErr *durable.OperationError
 	require.ErrorAs(t, err, &opErr)
@@ -518,7 +521,7 @@ func TestFollowupTurnIgnoresPreviousTurnRecords(t *testing.T) {
 	require.NoError(t, err, "上一轮的未决记录不能要求本任务核对")
 	require.Equal(t, "absent", evidence.State)
 	_, err = n.Reconcile(ctx, spec, mg.Reconciliation{Resolution: "applied", OperationRefs: []durable.OperationRef{{ParentKey: opErr.ParentKey, ID: opErr.ID}}})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 }
 
 func TestApprovalInfoCarriesArguments(t *testing.T) {
@@ -596,7 +599,7 @@ func TestNestedMemberReconcileReachesInnerWrite(t *testing.T) {
 				if err != nil {
 					return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 				}
-				agent, err := builder.NewSimpleBuilder(child).WithDurableScope("billing").WithTools(d.Tools()...).WithMaxIterations(4).Build()
+				agent, err := builder.Build(context.Background(), builder.Spec{Client: child, Tools: d.Tools(), Config: builder.AgentConfig{DurableScope: "billing", MaxIterations: 4}})
 				if err != nil {
 					return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 				}

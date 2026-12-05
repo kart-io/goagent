@@ -238,7 +238,7 @@ func TestCustomImageTokens(t *testing.T) {
 
 func TestNegativeImageTokensRejected(t *testing.T) {
 	_, err := NewCompaction(CompactionConfig{MaxTokens: 100, ImageTokens: -1})
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestImageTokensChangeIdentity(t *testing.T) {
@@ -327,10 +327,14 @@ func TestOmittedKeepsErrorSignatures(t *testing.T) {
 	bad := `{"error":"invalid_arguments","message":"config.go:42: replicas 3 超过上限 2"}`
 	span := []llm.Message{
 		llm.UserMessage("部署"),
-		call("c1"), {Role: "tool", ToolCallID: "c1", Content: bad},
-		call("c2"), {Role: "tool", ToolCallID: "c2", Content: bad},
-		toolRound("c3", "refund"), {Role: "tool", ToolCallID: "c3", Content: `{"error":"rejected","message":"金额 900 超过审批额度"}`},
-		toolRound("c4", "lookup"), {Role: "tool", ToolCallID: "c4", Content: `{"ok":true}`},
+		call("c1"),
+		{Role: "tool", ToolCallID: "c1", Content: bad},
+		call("c2"),
+		{Role: "tool", ToolCallID: "c2", Content: bad},
+		toolRound("c3", "refund"),
+		{Role: "tool", ToolCallID: "c3", Content: `{"error":"rejected","message":"金额 900 超过审批额度"}`},
+		toolRound("c4", "lookup"),
+		{Role: "tool", ToolCallID: "c4", Content: `{"ok":true}`},
 	}
 	text := omitted(span, nil)
 	for _, want := range []string{"deploy", "invalid_arguments", "path、replicas", "config.go:42: replicas 3 超过上限 2", "2 次", "refund", "rejected", "金额 900 超过审批额度"} {

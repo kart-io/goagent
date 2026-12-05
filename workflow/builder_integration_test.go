@@ -20,7 +20,7 @@ type answerState struct {
 }
 
 func TestBuilderAgentRunsInsideTypedWorkflow(t *testing.T) {
-	agent, err := builder.NewSimpleBuilder(llm.NewMockStreamClient()).Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llm.NewMockStreamClient()})
 	require.NoError(t, err)
 	node, err := workflow.Adapt(agent.AsRunnable(), func(state answerState) (any, error) { return state.Question, nil }, func(state answerState, out *builder.AgentOutput) (answerState, error) {
 		state.Answer = out.Result.(string)

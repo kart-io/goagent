@@ -42,7 +42,7 @@ func TestInputRequiredParams(t *testing.T) {
 			}
 			p, err := c.e.params(responses)
 			if !c.ok {
-				require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+				require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 				return
 			}
 			require.NoError(t, err)
@@ -65,8 +65,8 @@ func TestInputRequiredParams(t *testing.T) {
 func TestInputRequiredErrorChain(t *testing.T) {
 	e := &InputRequiredError{Name: "review"}
 	require.Contains(t, e.Error(), "review")
-	require.Equal(t, agentErrors.CodeToolExecution, agentErrors.GetCode(e.Unwrap()))
+	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(e.Unwrap()))
 
 	_, err := e.Continue(context.Background(), nil, nil)
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "会话为 nil 时拒绝续接")
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "会话为 nil 时拒绝续接")
 }

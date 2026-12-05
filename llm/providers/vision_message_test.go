@@ -118,7 +118,7 @@ func TestAnthropicRejectsUnresolvedOrInvalidImages(t *testing.T) {
 		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
 	} {
 		_, err := p.CompleteStream(context.Background(), &agentllm.CompletionRequest{Messages: []agentllm.Message{msg}})
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	}
 	require.Zero(t, hits.Load())
 }
@@ -170,6 +170,6 @@ func TestGeminiRejectsUnresolvedOrInvalidImages(t *testing.T) {
 		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
 	} {
 		_, _, err := geminiMessages([]agentllm.Message{msg}, "")
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	}
 }

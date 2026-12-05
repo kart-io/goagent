@@ -59,11 +59,11 @@ func TestProviderCapabilityContractMatrix(t *testing.T) {
 			require.Equal(t, tc.embed, llm.HasEmbedding(client))
 			require.Equal(t, tc.embed, llm.AsEmbedder(client) != nil)
 			if !tc.structured {
-				_, err := builder.NewSimpleBuilder(client).Build()
+				_, err := builder.Build(context.Background(), builder.Spec{Client: client})
 				require.ErrorContains(t, err, "StreamClient")
 			}
 			if !tc.native {
-				_, err = builder.NewSimpleBuilder(client).WithReturnDirectTools("lookup").Build()
+				_, err = builder.Build(context.Background(), builder.Spec{Client: client, Config: builder.AgentConfig{ReturnDirectTools: []string{"lookup"}}})
 				require.ErrorContains(t, err, "ToolStreamClient")
 			}
 			require.Zero(t, calls.Load(), "capability rejection must happen before HTTP")

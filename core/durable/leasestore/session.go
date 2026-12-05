@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
@@ -20,7 +20,7 @@ import (
 // Lock is a lease in the session's namespace with the semantics of Store.Lock.
 // Appending a boundary snapshot event verifies, in the same backend
 // transaction, that this process holds session.DurableLockName(snapshot ID);
-// a holder that was taken over gets errors.ErrLeaseLost, so a snapshot can
+// a holder that was taken over gets durable.ErrLeaseLost, so a snapshot can
 // only be appended while holding the lock.
 type SessionStore struct {
 	root    *Store
@@ -35,14 +35,14 @@ var (
 // NewSessionStore returns a session store on backend that locks through root.
 func NewSessionStore(root *Store, backend SessionBackend) (*SessionStore, error) {
 	if root == nil || backend == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "leasestore.NewSessionStore 需要 Store 与 SessionBackend")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore.NewSessionStore 需要 Store 与 SessionBackend")
 	}
 	return &SessionStore{root: root, backend: backend}, nil
 }
 
 func validSessionID(id string) error {
 	if id == "" {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "会话 ID 不能为空")
+		return agentErrors.New(agentErrors.KindInvalidInput, "会话 ID 不能为空")
 	}
 	return nil
 }
@@ -69,7 +69,7 @@ func (s *SessionStore) fences(id string, events []session.Event) ([]Lease, error
 		name := session.DurableLockName(d.ID)
 		l, ok := s.root.held(SessionNS(id), name)
 		if !ok {
-			return nil, fmt.Errorf("%w：本进程未持有会话 %q 中 %q 的锁", agentErrors.ErrLeaseLost, id, name)
+			return nil, fmt.Errorf("%w：本进程未持有会话 %q 中 %q 的锁", durable.ErrLeaseLost, id, name)
 		}
 		leases = append(leases, l)
 	}
@@ -83,10 +83,12 @@ func (s *SessionStore) plan(batch session.AppendBatch) (EventBatch, error) {
 	if err != nil {
 		return EventBatch{}, err
 	}
-	now := time.Now().UTC()
+	now := s.root.now().UTC()
 	n := len(batch.Events)
-	plan := EventBatch{SessionID: batch.ID, Expected: batch.Expected, Fences: fences,
-		Seqs: make([]int64, n), Types: make([]string, n), Data: make([][]byte, n)}
+	plan := EventBatch{
+		SessionID: batch.ID, Expected: batch.Expected, Fences: fences,
+		Seqs: make([]int64, n), Types: make([]string, n), Data: make([][]byte, n),
+	}
 	for i, ev := range batch.Events {
 		ev.Seq = batch.Expected + int64(i) + 1
 		if ev.Time.IsZero() {

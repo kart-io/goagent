@@ -125,14 +125,14 @@ func (c *SimpleCache) Get(ctx context.Context, key string) (interface{}, error) 
 	v, ok := c.data.Load(key)
 	if !ok {
 		c.misses.Add(1)
-		return nil, agentErrors.ErrCacheMiss
+		return nil, ErrCacheMiss
 	}
 
 	entry := v.(*cacheEntry)
 	if entry.expired(time.Now()) {
 		c.remove(key, v)
 		c.misses.Add(1)
-		return nil, agentErrors.ErrCacheMiss
+		return nil, ErrCacheMiss
 	}
 
 	c.hits.Add(1)
@@ -147,7 +147,7 @@ func (c *SimpleCache) GetBytes(ctx context.Context, key string) ([]byte, error) 
 	}
 	b, ok := v.([]byte)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "缓存值类型为 %T，不是 []byte", v).WithComponent("cache").WithOperation("GetBytes")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "缓存值类型为 %T，不是 []byte", v)
 	}
 	return b, nil
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // Cache 定义缓存接口
@@ -127,23 +126,23 @@ func NewNoOpCache() *NoOpCache {
 }
 
 func (c *NoOpCache) Get(ctx context.Context, key string) (interface{}, error) {
-	return nil, agentErrors.ErrCacheDisabled
+	return nil, ErrCacheDisabled
 }
 
 func (c *NoOpCache) Set(ctx context.Context, key string, value interface{}, ttl time.Duration) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Delete(ctx context.Context, key string) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Clear(ctx context.Context) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Has(ctx context.Context, key string) (bool, error) {
-	return false, agentErrors.ErrCacheDisabled
+	return false, ErrCacheDisabled
 }
 
 func (c *NoOpCache) GetStats() CacheStats {

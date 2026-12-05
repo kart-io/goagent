@@ -49,16 +49,10 @@ func NewRecorder(cfg RecorderConfig) (*Recorder, error) {
 		cfg.MaxEvents = 10000
 	}
 	if cfg.QueueCapacity < 1 || cfg.MaxEvents < 1 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "positive recorder limits required").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize").
-			WithContext("queue_capacity", cfg.QueueCapacity).
-			WithContext("max_events", cfg.MaxEvents)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "positive recorder limits required")
 	}
 	if cfg.Writer != nil && cfg.Path != "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "choose writer or path").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "choose writer or path")
 	}
 	r := &Recorder{queue: make(chan observe.Event, cfg.QueueCapacity), done: make(chan struct{}), max: cfg.MaxEvents, writer: cfg.Writer}
 	if cfg.Path != "" {
@@ -73,9 +67,7 @@ func NewRecorder(cfg RecorderConfig) (*Recorder, error) {
 		r.owned = f
 	}
 	if r.writer == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "recorder writer or new path required").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recorder writer or new path required")
 	}
 	go r.write()
 	return r, nil

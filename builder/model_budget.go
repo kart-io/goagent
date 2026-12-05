@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/kart-io/goagent/core/budget"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -15,13 +14,6 @@ import (
 // read-only. The estimation policy version is identified by the root budget's
 // TokenPolicyVersion; the function is not written to the durable configuration.
 type TokenEstimator func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error)
-
-// WithTokenEstimator configures the host's estimate for native stream requests;
-// it is called only when the root budget enables a token limit.
-func (b *AgentBuilder) WithTokenEstimator(estimate TokenEstimator) *AgentBuilder {
-	b.config.TokenEstimator = estimate
-	return b
-}
 
 type (
 	tokenEstimatorKey struct{}
@@ -47,7 +39,7 @@ func reserveModelBudget(ctx context.Context, controller *budget.Controller, key 
 	estimator, _ := ctx.Value(tokenEstimatorKey{}).(TokenEstimator)
 	req, _ := ctx.Value(tokenRequestKey{}).(tokenRequest)
 	if estimator == nil || req.request == nil {
-		return agentErrors.ErrTokenEstimateRequired
+		return budget.ErrTokenEstimateRequired
 	}
 	estimate, err := estimator(ctx, req.request, req.tools)
 	if err != nil {

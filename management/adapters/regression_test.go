@@ -59,7 +59,7 @@ func TestReviewGraphInputValidation(t *testing.T) {
 	}
 	g := workflow.NewGraph[int]()
 	g.AddNode("ask", func(ctx context.Context, s int) (int, error) {
-		_, e := durable.AwaitInput(ctx, "amount", json.RawMessage(`{}`), func(raw json.RawMessage) error { return fmt.Errorf("invalid amount") })
+		_, e := durable.Await(ctx, durable.WaitToken[json.RawMessage]("amount"), json.RawMessage(`{}`), func(raw json.RawMessage) error { return fmt.Errorf("invalid amount") })
 		return s, e
 	})
 	g.AddEdge(constants.WorkflowStart, "ask")

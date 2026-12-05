@@ -59,16 +59,16 @@ func (s *sessions) fake(answer func(context.Context, any) (any, error)) AgentFac
 }
 
 // scripted 返回真实 Builder 驱动的会话工厂；同一角色的 ScriptedClient 在各次会话之间共享以保留脚本进度。
-func (s *sessions) scripted(client llm.Client, scope string, configure func(*builder.AgentBuilder) *builder.AgentBuilder) AgentFactory {
-	return func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-		b := builder.NewSimpleBuilder(client)
+func (s *sessions) scripted(client llm.Client, scope string, configure func(*builder.Spec)) AgentFactory {
+	return func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+		spec := builder.Spec{Client: client}
 		if scope != "" {
-			b = b.WithDurableScope(scope)
+			spec.Config.DurableScope = scope
 		}
 		if configure != nil {
-			b = configure(b)
+			configure(&spec)
 		}
-		agent, err := b.Build()
+		agent, err := builder.Build(ctx, spec)
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 		}
@@ -81,7 +81,7 @@ func (s *sessions) scripted(client llm.Client, scope string, configure func(*bui
 }
 
 // withTools 把工具经独立 Dispatcher 包装后交给 Agent，满足持久接入契约。
-func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) func(*builder.AgentBuilder) *builder.AgentBuilder {
+func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) func(*builder.Spec) {
 	t.Helper()
 	reg := tools.NewRegistry()
 	for _, tool := range list {
@@ -89,8 +89,9 @@ func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) 
 	}
 	d, err := tools.NewDispatcher(reg, cfg)
 	require.NoError(t, err)
-	return func(b *builder.AgentBuilder) *builder.AgentBuilder {
-		return b.WithTools(d.Tools()...).WithMaxIterations(4)
+	return func(spec *builder.Spec) {
+		spec.Tools = append(spec.Tools, d.Tools()...)
+		spec.Config.MaxIterations = 4
 	}
 }
 
@@ -177,7 +178,7 @@ func testMergeTurns(_ context.Context, base testConversation, results []workflow
 		}
 		b := r.Value
 		if len(b.Turns) < n || !slices.Equal(b.Turns[:n], base.Turns) {
-			return testConversation{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "第 %d 个分支的记录不以合并前的记录为前缀", i+1)
+			return testConversation{}, agentErrors.Newf(agentErrors.KindInternal, "第 %d 个分支的记录不以合并前的记录为前缀", i+1)
 		}
 		out.Turns = append(out.Turns, b.Turns[n:]...)
 	}
@@ -191,12 +192,12 @@ func testNext(members ...Step[testConversation]) (func(context.Context, testConv
 	}
 	return func(_ context.Context, c testConversation) (string, error) {
 		if len(c.Turns) == 0 {
-			return "", fmt.Errorf("%w：记录为空", agentErrors.ErrInvalidRoute)
+			return "", fmt.Errorf("%w：记录为空", ErrInvalidRoute)
 		}
 		line, _, _ := strings.Cut(c.Turns[len(c.Turns)-1].Output, "\n")
 		line = strings.TrimSpace(line)
 		if line == "" || (line != constants.MultiagentFinish && !names[line]) {
-			return "", fmt.Errorf("%w：%q 无效", agentErrors.ErrInvalidRoute, line)
+			return "", fmt.Errorf("%w：%q 无效", ErrInvalidRoute, line)
 		}
 		return line, nil
 	}, nil

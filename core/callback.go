@@ -436,7 +436,7 @@ func (c *CostTrackingCallback) OnLLMStart(ctx context.Context, prompts []string,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.models[ctx]; exists {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "成本回调的并发模型调用必须使用独立 context").WithComponent("cost_tracking_callback").WithOperation("on_llm_start")
+		return agentErrors.New(agentErrors.KindInvalidInput, "成本回调的并发模型调用必须使用独立 context")
 	}
 	c.models[ctx] = model
 	return nil

@@ -7,7 +7,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func (s *Service) CreateSession(ctx context.Context, a Actor, r CreateSessionRequest) (Session, error) {
@@ -20,14 +19,14 @@ func (s *Service) CreateSession(ctx context.Context, a Actor, r CreateSessionReq
 			return Session{}, err
 		}
 		if !ag.Enabled {
-			return Session{}, agentErrors.ErrManagementConflict
+			return Session{}, ErrManagementConflict
 		}
 		version := r.Version
 		if version == "" {
 			version = ag.PublishedVersion
 		}
 		if version == "" {
-			return Session{}, agentErrors.ErrManagementInvalid
+			return Session{}, ErrManagementInvalid
 		}
 		// 用未发布的版本开会话等同于让它上线，须具备发布权限。
 		if version != ag.PublishedVersion {
@@ -61,14 +60,14 @@ func (s *Service) ForkSession(ctx context.Context, a Actor, r ForkSessionRequest
 			return Session{}, err
 		}
 		if source.Revision != r.ExpectedRevision || source.Status != "ready" || source.ActiveTaskID != "" || r.UpTo < 0 {
-			return Session{}, agentErrors.ErrManagementConflict
+			return Session{}, ErrManagementConflict
 		}
 		agent, err := read[Agent](ctx, tx, "agents", a.TenantID, source.AgentID)
 		if err != nil {
 			return Session{}, err
 		}
 		if !agent.Enabled {
-			return Session{}, agentErrors.ErrManagementConflict
+			return Session{}, ErrManagementConflict
 		}
 		busy := false
 		if err = each(ctx, tx, "tasks", a.TenantID, Query{SessionID: source.ID}, func(t Task) (bool, error) {
@@ -78,14 +77,14 @@ func (s *Service) ForkSession(ctx context.Context, a Actor, r ForkSessionRequest
 			return Session{}, err
 		}
 		if busy {
-			return Session{}, agentErrors.ErrManagementConflict
+			return Session{}, ErrManagementConflict
 		}
 		v, err := read[Version](ctx, tx, "versions", a.TenantID, versionID(source.AgentID, source.Version))
 		if err != nil {
 			return Session{}, err
 		}
 		if !v.Capabilities.Fork {
-			return Session{}, agentErrors.ErrManagementUnsupported
+			return Session{}, ErrManagementUnsupported
 		}
 		events, err := s.cfg.Sessions.Read(ctx, source.LogID, 0)
 		if err != nil {
@@ -103,18 +102,18 @@ func (s *Service) ForkSession(ctx context.Context, a Actor, r ForkSessionRequest
 			}
 		}
 		if !valid {
-			return Session{}, agentErrors.ErrManagementInvalid
+			return Session{}, ErrManagementInvalid
 		}
 		prefix := prefixEvents(events, seq)
 		if session.Validate(prefix) != nil {
-			return Session{}, agentErrors.ErrManagementInvalid
+			return Session{}, ErrManagementInvalid
 		}
 		raw, err := encode(prefix)
 		if err != nil {
 			return Session{}, err
 		}
 		if source.RevisionID != v.RevisionID {
-			return Session{}, agentErrors.ErrManagementConflict
+			return Session{}, ErrManagementConflict
 		}
 		se := Session{Meta: s.meta(a), AgentID: source.AgentID, Version: source.Version, RevisionID: source.RevisionID, Status: "preparing", ParentID: source.ID, ForkSeq: seq, SourceHash: digest(raw)}
 		se.LogID = "management/session/" + se.ID
@@ -142,7 +141,7 @@ func (s *Service) DeleteSession(ctx context.Context, a Actor, id string) error {
 	}
 	logs, ok := s.cfg.Sessions.(session.Deleter)
 	if !ok {
-		return agentErrors.ErrManagementUnsupported
+		return ErrManagementUnsupported
 	}
 	var se Session
 	err := s.cfg.Store.WithinTx(ctx, func(tx Tx) (err error) {
@@ -172,7 +171,7 @@ func (s *Service) DeleteSession(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if busy {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		old := se.Revision
 		se.Status = "deleting"
@@ -224,10 +223,10 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		events, e := s.cfg.Sessions.Read(ctx, se.LogID, 0)
 		if e == nil {
 			if len(events) == 0 || events[0].Type != "management/session" || string(events[0].Data) != `"`+se.ID+`"` {
-				return agentErrors.ErrManagementConflict
+				return ErrManagementConflict
 			}
 		} else {
-			if !errors.Is(e, agentErrors.ErrSessionNotFound) {
+			if !errors.Is(e, session.ErrSessionNotFound) {
 				return e
 			}
 			ev, e := session.NewEvent("management/session", se.ID)
@@ -253,7 +252,7 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 			return e
 		}
 		if source.ActiveTaskID != "" {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		events, e := s.cfg.Sessions.Read(ctx, source.LogID, 0)
 		if e != nil {
@@ -261,7 +260,7 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		}
 		raw, _ := encode(prefixEvents(events, se.ForkSeq))
 		if digest(raw) != se.SourceHash {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		target, e := s.cfg.Sessions.Read(ctx, se.LogID, 0)
 		if e != nil {
@@ -271,7 +270,7 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		} else {
 			raw, _ = encode(target)
 			if digest(raw) != se.SourceHash {
-				return agentErrors.ErrManagementConflict
+				return ErrManagementConflict
 			}
 		}
 	}

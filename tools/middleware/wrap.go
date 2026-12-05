@@ -41,11 +41,11 @@ func Wrap(tool interfaces.Tool, middlewares ...ToolMiddlewareFunc) interfaces.To
 	for i := len(middlewares) - 1; i >= 0; i-- {
 		mw := middlewares[i]
 		if mw == nil {
-			panic(agentErrors.New(agentErrors.CodeInvalidConfig, "工具中间件不能为空").WithComponent("tool_middleware").WithOperation("assemble"))
+			panic(agentErrors.New(agentErrors.KindInvalidConfig, "工具中间件不能为空"))
 		}
 		invoker = mw(tool, invoker)
 		if invoker == nil {
-			panic(agentErrors.New(agentErrors.CodeInvalidConfig, "工具中间件必须返回调用器").WithComponent("tool_middleware").WithOperation("assemble"))
+			panic(agentErrors.New(agentErrors.KindInvalidConfig, "工具中间件必须返回调用器"))
 		}
 	}
 

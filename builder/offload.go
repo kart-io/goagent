@@ -12,46 +12,18 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/tools"
 )
 
-// WithOffload installs o as the PreStep hook "offload" with Version
-// o.Identity():
-// oversized tool results are written to the result store and replaced with
-// references, and the originals are restored before the last request. The read
-// tool is o itself and must be registered by the host along with the other
-// tools (WithTools); in durable runs it must go through the Dispatcher and be
-// recorded in the journal like any other tool.
-//
-// Result scope: when the host provides one via contextpolicy.WithResultScope,
-// the host reclaims it; otherwise durable executions use the execution key (the
-// host calls o.Release once the run will no longer resume), and non-durable
-// executions use a temporary scope that is released when execution ends.
-func (b *AgentBuilder) WithOffload(o *contextpolicy.Offload) *AgentBuilder {
-	b.config.Offloads = append(b.config.Offloads, o)
-	if o == nil {
-		return b
-	}
-	return b.WithPreStep(tools.HookSpec{Name: "offload", Version: o.Identity(), Owner: "goagent"}, func(ctx context.Context, step *Step) (PreStepResult, error) {
-		messages, err := o.Reduce(ctx, step.Messages, step.Final)
-		if err != nil {
-			return PreStepResult{}, err
-		}
-		step.Messages = messages
-		return PreStepResult{}, nil
-	})
-}
-
 // validateOffloads 要求每个结果卸载的读取工具恰好注册一次。
-func (b *AgentBuilder) validateOffloads(toolset []interfaces.Tool) error {
+func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 	if len(b.config.Offloads) == 0 {
 		return nil
 	}
 	if len(b.config.Offloads) > 1 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "同一 Agent 只能装一个 Offload：读取工具名 %q 唯一", constants.ToolReadContextResult).WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "同一 Agent 只能装一个 Offload：读取工具名 %q 唯一", constants.ToolReadContextResult)
 	}
 	if b.config.Offloads[0] == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithOffload 需要 Offload").WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentConfig.Offloads 不能包含 nil")
 	}
 	readers := 0
 	for _, tool := range toolset {
@@ -60,7 +32,7 @@ func (b *AgentBuilder) validateOffloads(toolset []interfaces.Tool) error {
 		}
 	}
 	if readers != 1 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithOffload 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult).WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentConfig.Offloads 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult)
 	}
 	return nil
 }

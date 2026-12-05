@@ -1,0 +1,26 @@
+package budget
+
+import (
+	"errors"
+
+	agentErrors "github.com/kart-io/goagent/errors"
+)
+
+var (
+	// ErrModelBudgetExceeded reports that the root model/tool request budget is exhausted.
+	ErrModelBudgetExceeded = agentErrors.New(agentErrors.KindRateLimited, "root model request budget exceeded")
+	// ErrPoolBudgetExceeded reports that a reservation would exceed the shared budget pool.
+	ErrPoolBudgetExceeded = agentErrors.New(agentErrors.KindRateLimited, "共享预算池额度已用完")
+	// ErrBudgetFrozen reports that the shared budget pool is frozen and admits no new reservation.
+	ErrBudgetFrozen = agentErrors.New(agentErrors.KindRateLimited, "共享预算池已冻结")
+	// ErrReservationExists reports that a reservation key has already been recorded.
+	ErrReservationExists = agentErrors.New(agentErrors.KindAlreadyExists, "model request reservation already exists")
+	// ErrTokenEstimateRequired reports that a token limit requires a host estimator.
+	ErrTokenEstimateRequired = agentErrors.New(agentErrors.KindInvalidInput, "token limit requires a host estimate")
+)
+
+// IsBudgetStop reports whether err carries a budget stop signal that must end
+// the run instead of being handed back to the model.
+func IsBudgetStop(err error) bool {
+	return errors.Is(err, ErrModelBudgetExceeded) || errors.Is(err, ErrPoolBudgetExceeded) || errors.Is(err, ErrBudgetFrozen)
+}

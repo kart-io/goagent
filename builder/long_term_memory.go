@@ -15,39 +15,12 @@ import (
 	"github.com/kart-io/goagent/memory"
 )
 
-// WithLongTermMemory attaches cross-session long-term memory. It requires
-// WithSessionLog; the host binds the namespace in the request context via
-// memory.WithNamespace.
-//   - Binding: at the start of each turn the memory binding (memory.TurnMemory)
-//     is determined and recorded in turn/start; resuming the turn reuses it,
-//     and if the host rebinds the namespace it returns
-//     ErrMemoryNamespaceChanged.
-//   - Recall: before the first model request of each turn, memories are
-//     recalled using the turn's input; the durable journal records only
-//     references (memory/recall, memory/use/<step>). When each step's request
-//     is assembled, the recall block is inserted as one low-trust user message
-//     before the run context; it does not enter the session history or the
-//     durable journal. Both plain chat and native tool streams support recall. Request hooks
-//     must not rewrite or move the recall message; otherwise the intent will
-//     not match when a durable run resumes.
-//   - Formation: at the end of each turn (including aborted turns), an
-//     extraction task is registered in m under the turn's binding and processed
-//     asynchronously by the host-run m.Run; tasks are idempotent per
-//     session/turn.
-//
-// To let the model search or save memories itself, register m.Tools()
-// separately.
-func (b *AgentBuilder) WithLongTermMemory(m *memory.Memory) *AgentBuilder {
-	b.config.LongTermMemory = m
-	return b
-}
-
-func (b *AgentBuilder) validateLongTermMemory() error {
+func (b *specBuilder) validateLongTermMemory() error {
 	if b.config.LongTermMemory == nil {
 		return nil
 	}
 	if b.config.SessionLog == nil {
-		return agentErrors.NewInvalidConfigError("builder", "long_term_memory", "长期记忆需要 WithSessionLog：抽取任务从会话日志读取轮次")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "long_term_memory", "长期记忆需要配置 AgentConfig.SessionLog：抽取任务从会话日志读取轮次")
 	}
 	return nil
 }

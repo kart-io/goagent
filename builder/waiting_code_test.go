@@ -12,9 +12,9 @@ import (
 
 func TestAgentWaitingCodeDoesNotChangeWaitLeaves(t *testing.T) {
 	wait := &WaitingError{Waits: []*durable.WaitError{{Path: []durable.WaitStep{{ID: "approval", Key: "child"}}}}}
-	require.ErrorIs(t, wait, agentErrors.ErrAgentWaiting)
+	require.ErrorIs(t, wait, ErrAgentWaiting)
 	require.Len(t, durable.Waits(wait), 1)
 	require.Nil(t, durable.Waits(errors.Join(wait, errors.New("执行失败"))))
-	require.Equal(t, agentErrors.CodeWaiting, agentErrors.GetCode(wait))
-	require.Equal(t, agentErrors.CodeWaiting, agentErrors.GetCode(agentErrors.ErrorWithRetry(wait, 1, 2)))
+	require.Equal(t, agentErrors.KindRejected, agentErrors.KindOf(wait))
+	require.Equal(t, agentErrors.KindRejected, agentErrors.KindOf(agentErrors.Wrapf(wait, agentErrors.KindOf(wait), "attempt %d/%d failed", 1, 2)))
 }

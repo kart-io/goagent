@@ -85,12 +85,12 @@ func TestResponseFormatReachesWire(t *testing.T) {
 
 func TestResponseFormatUnsupported(t *testing.T) {
 	_, err := NewAnthropicWithOptions(agentllm.WithAPIKey("k"), agentllm.WithJSONResponse())
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput), "%v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 	_, err = NewAnthropicWithOptions(agentllm.WithAPIKey("k"), agentllm.WithResponseFormat(agentllm.ResponseFormatText))
 	require.NoError(t, err)
 
 	gemini, err := NewGeminiWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL("http://127.0.0.1:1"), agentllm.WithResponseFormat(&agentllm.ResponseFormat{Type: "yaml"}))
 	require.NoError(t, err)
 	_, err = gemini.CompleteStream(context.Background(), &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("q")}})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput), "%v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 }

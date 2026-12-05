@@ -5,9 +5,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	"github.com/stretchr/testify/require"
 )
 
 // Gating the real journal write distinguishes cancellation notification from
@@ -36,7 +37,7 @@ func TestBuilderRunnableCancellationJoinsJournalCompletion(t *testing.T) {
 				store := &runnableCompletionGate{Store: inner, entered: make(chan struct{}), release: make(chan struct{})}
 				base := durable.WithJournal(durable.WithExecutionKey(t.Context(), "root"), store)
 				model := &eventModel{MockLLMClient: NewMockLLMClient(), stall: true, started: make(chan struct{})}
-				agent, err := NewSimpleBuilder(model).WithDurableScope("member").Build()
+				agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "member"}})
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(base)
 				defer cancel()

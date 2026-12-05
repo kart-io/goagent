@@ -34,7 +34,7 @@ func TestBuildContextRejectsInvalidContextBeforeInitialization(t *testing.T) {
 				t.Error("无效上下文不应开始初始化")
 				return nil
 			}}
-			agent, err := NewSimpleBuilder(NewMockLLMClient()).WithCallbacks(&cb).BuildContext(tc.ctx)
+			agent, err := Build(tc.ctx, Spec{Client: NewMockLLMClient(), Callbacks: []core.Callback{&cb}})
 			if agent != nil || err == nil {
 				t.Fatalf("应拒绝上下文，agent=%v err=%v", agent, err)
 			}
@@ -66,7 +66,7 @@ func TestBuildContextPropagatesContextAndStopsAfterCallbackCancellation(t *testi
 				return nil
 			}}
 			second := buildContextCallback{start: func(context.Context) error { calls++; return nil }}
-			agent, err := NewSimpleBuilder(NewMockLLMClient()).WithCallbacks(&first, &second).BuildContext(ctx)
+			agent, err := Build(ctx, Spec{Client: NewMockLLMClient(), Callbacks: []core.Callback{&first, &second}})
 			if cancelDuringStart {
 				if agent != nil || !errors.Is(err, context.Canceled) || calls != 1 {
 					t.Fatalf("取消后应停止后续回调：agent=%v err=%v calls=%d", agent, err, calls)
@@ -81,7 +81,7 @@ func TestBuildContextPropagatesContextAndStopsAfterCallbackCancellation(t *testi
 func TestBuildContextPreservesInitializationFailures(t *testing.T) {
 	sentinel := errors.New("宿主初始化失败")
 	cb := buildContextCallback{start: func(context.Context) error { return sentinel }}
-	agent, err := NewSimpleBuilder(NewMockLLMClient()).WithCallbacks(&cb).BuildContext(context.Background())
+	agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Callbacks: []core.Callback{&cb}})
 	if agent != nil || err == nil {
 		t.Fatalf("初始化失败返回了 Agent：%v %v", agent, err)
 	}
@@ -97,7 +97,7 @@ func TestBuildKeepsBackgroundInitialization(t *testing.T) {
 		}
 		return nil
 	}}
-	agent, err := NewSimpleBuilder(NewMockLLMClient()).WithCallbacks(&cb).Build()
+	agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Callbacks: []core.Callback{&cb}})
 	if agent == nil || err != nil {
 		t.Fatalf("旧 Build 不兼容：%v %v", agent, err)
 	}

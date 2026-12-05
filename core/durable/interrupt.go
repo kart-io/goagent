@@ -15,7 +15,7 @@ const (
 	interruptPrefix = "interrupt/"
 )
 
-// InterruptContinuation is what AwaitInput places in WaitError.Continuation
+// InterruptContinuation is what Await places in WaitError.Continuation
 // while waiting. Info is exposed to the host through snapshots and must not
 // contain credentials.
 type InterruptContinuation struct {
@@ -28,7 +28,7 @@ type InterruptContinuation struct {
 
 type interruptHostContext struct{}
 
-// AllowInterrupt marks ctx as able to host an AwaitInput wait directly, such as
+// AllowInterrupt marks ctx as able to host an Await wait directly, such as
 // a workflow node. The host must treat a received wait as a pause and re-enter
 // on resume; Do clears this mark for child operations.
 func AllowInterrupt(ctx context.Context) context.Context {
@@ -40,27 +40,16 @@ func interruptHost(ctx context.Context) bool {
 	return ok
 }
 
-// AwaitInput pauses the current durable operation and waits for the host to
-// respond. The first successfully persisted input is fixed, and every later
-// replay returns it; this does not guarantee that business side effects before
-// the call run only once. id must be unique under the same parent execution
-// key; include a sequence number in loops. If the input is not valid JSON or
-// validate fails, it keeps waiting and marks Rejected in the Continuation. JSON
-// null is a valid explicit input; use validate to reject it when a non-null
-// input is required. A panic in validate is treated as a rejection (reason
-// validate_panic), with the panic value and stack trace in WaitError.Cause. The
-// error text from validate is persisted and exposed through Snapshot and
-// ResumeRejectedError, so it must not contain credentials or other sensitive
-// information.
-func AwaitInput(ctx context.Context, id string, info json.RawMessage, validate func(json.RawMessage) error) (json.RawMessage, error) {
+// awaitInput 是泛型 Await 的底层实现：暂停当前持久操作并等待宿主以 JSON 格式恢复。
+func awaitInput(ctx context.Context, id string, info json.RawMessage, validate func(json.RawMessage) error) (json.RawMessage, error) {
 	if id == "" || !json.Valid(info) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "中断需要 ID 与 JSON 格式的 info").WithComponent("durable_interrupt").WithOperation("await_input")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "中断需要 ID 与 JSON 格式的 info")
 	}
 	if !HasJournal(ctx) {
-		return nil, agentErrors.ErrInterruptNotDurable
+		return nil, ErrInterruptNotDurable
 	}
 	if !CanWait(ctx) && !interruptHost(ctx) {
-		return nil, fmt.Errorf("%w：中断 %q 须在可续跑的操作或工作流节点内调用", agentErrors.ErrWaitNotResumable, id)
+		return nil, fmt.Errorf("%w：中断 %q 须在可续跑的操作或工作流节点内调用", ErrWaitNotResumable, id)
 	}
 	policy := OperationPolicy{Resumable: true, MaxAttempts: constants.DefaultInterruptAttempts}
 	record, err := Do(ctx, interruptPrefix+id, info, policy, func(ctx context.Context) (json.RawMessage, error) {
@@ -120,10 +109,10 @@ func rejectReason(err error) string {
 
 // InterruptAnswer checks, read-only, whether the interrupt at key has been
 // answered and returns the fixed input if so. key is the Key of the last
-// element of WaitError.Path, and id is the AwaitInput id.
+// element of WaitError.Path, and id is the WaitToken id.
 func InterruptAnswer(ctx context.Context, store Store, key, id string) (answer json.RawMessage, ok bool, err error) {
 	if store == nil || key == "" || id == "" {
-		return nil, false, agentErrors.Newf(agentErrors.CodeInvalidInput, "查询中断需要 Store、键和 ID").WithComponent("durable_interrupt").WithOperation("interrupt_answer")
+		return nil, false, agentErrors.Newf(agentErrors.KindInvalidInput, "查询中断需要 Store、键和 ID")
 	}
 	storageID := OperationStorageID(key)
 	unlock, err := store.Lock(ctx, storageID)

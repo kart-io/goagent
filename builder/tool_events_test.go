@@ -73,7 +73,7 @@ func TestNativeToolLoopUsesTwoRequests(t *testing.T) {
 	r := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{{ID: "policy", PageContent: "参考原文"}}, nil
 	})
-	agent, err := NewSimpleBuilder(model).WithTools(lookup).WithSystemPrompt("唯一指令").WithRetriever(r).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "唯一指令", Retriever: r, Tools: []interfaces.Tool{lookup}, Config: AgentConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	output, err := agent.AsRunnable().Invoke(context.Background(), "期限？")
 	require.NoError(t, err)
@@ -109,7 +109,7 @@ func TestNativeToolLoopUsesTwoRequests(t *testing.T) {
 func TestNativeToolLoopAnswersWithoutToolInOneRequest(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Delta: "直接答案"}, {Done: true, FinishReason: "stop"}})
 	tool := &countingEventTool{MockTool: NewMockTool("lookup", "资料")}
-	agent, err := NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(1).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: 1}})
 	require.NoError(t, err)
 	output, err := agent.AsRunnable().Invoke(context.Background(), "不需要查询")
 	require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestNativeToolLoopRejectsIncompleteCalls(t *testing.T) {
 			}
 			model := nativeModel(chunks)
 			tool := &countingEventTool{MockTool: NewMockTool("lookup", "资料")}
-			agent, err := NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(maxCalls).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: maxCalls}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "执行")
 			require.Error(t, err)
@@ -156,7 +156,7 @@ func TestNativeToolLoopRejectsIncompleteCalls(t *testing.T) {
 
 func TestPlainStreamDoesNotDuplicateSystemPrompt(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "答案"}, {Done: true}}}
-	agent, err := NewSimpleBuilder(model).WithSystemPrompt("唯一指令").Build()
+	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "唯一指令"})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestNativeLoopReservesOnlyLastRoundForAnswer(t *testing.T) {
 		[]*llm.StreamChunk{{Delta: "完整答案"}, {Done: true}},
 	)
 	tool := &countingEventTool{MockTool: NewMockTool("lookup", "资料")}
-	agent, err := NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "需要两步查询")
 	require.NoError(t, err)
@@ -190,7 +190,7 @@ func TestNativeFinalRoundRejectsUnexpectedTools(t *testing.T) {
 	)
 	lookup := &countingEventTool{MockTool: NewMockTool("lookup", "资料")}
 	final := &countingEventTool{MockTool: NewMockTool("final", "结果")}
-	agent, err := NewSimpleBuilder(model).WithTools(lookup, final).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup, final}, Config: AgentConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "查询")
 	require.ErrorContains(t, err, "未提供工具")
@@ -207,7 +207,7 @@ func TestNativeLastRoundAllowsConfiguredTerminalTool(t *testing.T) {
 	)
 	lookup := &countingEventTool{MockTool: NewMockTool("lookup", "资料")}
 	final := &countingEventTool{MockTool: NewMockTool("final", "已完成")}
-	agent, err := NewSimpleBuilder(model).WithTools(lookup, final).WithReturnDirectTools("final").WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup, final}, Config: AgentConfig{MaxIterations: 2, ReturnDirectTools: []string{"final"}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "先查询再输出终态结果")
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestCompactStreamPreservesHistoryAndOriginalQuestion(t *testing.T) {
 	ctx := context.Background()
 	log := session.NewMemoryStore()
 	old := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "旧答案"}, {Done: true}}}
-	first, err := NewSimpleBuilder(old).WithSessionLog(log).WithSessionID("history").Build()
+	first, err := Build(context.Background(), Spec{Client: old, Config: AgentConfig{SessionLog: log, SessionID: "history"}})
 	require.NoError(t, err)
 	_, err = first.AsRunnable().Invoke(ctx, "旧问题")
 	require.NoError(t, err)
@@ -232,7 +232,7 @@ func TestCompactStreamPreservesHistoryAndOriginalQuestion(t *testing.T) {
 	r := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{{ID: "ref", PageContent: "检索证据"}}, nil
 	})
-	agent, err := NewSimpleBuilder(model).WithSystemPrompt("规则").WithSessionLog(log).WithSessionID("history").WithRetriever(r).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "规则", Retriever: r, Config: AgentConfig{SessionLog: log, SessionID: "history"}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
 	require.NoError(t, err)
@@ -258,7 +258,7 @@ func TestToolResultTextKeepsHTMLCharacters(t *testing.T) {
 			[]*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}},
 		)
 		tool := &directResultTool{MockTool: NewMockTool("calc", ""), output: &interfaces.ToolOutput{Success: true, Result: result}}
-		agent, err := NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(2).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: 2}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "计算")
 		require.NoError(t, err)
@@ -268,7 +268,7 @@ func TestToolResultTextKeepsHTMLCharacters(t *testing.T) {
 	t.Run("直接答案", func(t *testing.T) {
 		model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "calc", "{}")}}})
 		tool := &directResultTool{MockTool: NewMockTool("calc", ""), output: &interfaces.ToolOutput{Success: true, Result: result}}
-		agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("calc").WithMaxIterations(1).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: 1, ReturnDirectTools: []string{"calc"}}})
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(context.Background(), "计算")
 		require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestNativeToolLoopPassesRawArguments(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id-1", "lookup", raw)}}}, []*llm.StreamChunk{{Delta: "ok"}, {Done: true, FinishReason: "stop"}})
 	var got map[string]any
 	lookup := &argsEventTool{MockTool: NewMockTool("lookup", "done"), seen: &got}
-	agent, err := NewSimpleBuilder(model).WithTools(lookup).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup}, Config: AgentConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 	require.NoError(t, err)

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/panictest"
 )
@@ -56,12 +55,10 @@ func TestHandleAcceptedInputsSurviveProcessExit(t *testing.T) {
 	const env = "GOAGENT_HANDLE_CRASH_DIR"
 	if dir := os.Getenv(env); dir != "" {
 		started := make(chan struct{})
-		agent, err := NewSimpleBuilder(newScriptModel(answer("draft"))).WithDurableScope("handle").WithMaxIterations(5).
-			WithTools(dispatcherFor(t, plainTool()).Tools()...).
-			WithTurnStopping(testSpec("stopping", ""), func(context.Context, *Stopping) (string, error) {
-				close(started)
-				select {}
-			}).Build()
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("draft")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+			close(started)
+			select {}
+		}}}}})
 		require.NoError(t, err)
 		h := agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 		<-started
@@ -76,7 +73,7 @@ func TestHandleAcceptedInputsSurviveProcessExit(t *testing.T) {
 	runHandleChild(t, "TestHandleAcceptedInputsSurviveProcessExit", env, dir)
 
 	model := newScriptModel(answer("after followup"))
-	agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(5).WithTools(dispatcherFor(t, plainTool()).Tools()...).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5}})
 	require.NoError(t, err)
 	h := agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 	require.Equal(t, "after followup", waitAnswer(t, h).Result)
@@ -110,15 +107,13 @@ func TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck(t *testing.T) {
 	if dir := os.Getenv(env); dir != "" {
 		started, release := make(chan struct{}), make(chan struct{})
 		turns := 0
-		agent, err := NewSimpleBuilder(newScriptModel(callTool("call-1", "lookup"), answer("unreachable"))).
-			WithDurableScope("handle").WithMaxIterations(5).WithTools(dispatcherFor(t, plainTool()).Tools()...).
-			WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-				if turns++; turns == 1 {
-					close(started)
-					<-release
-				}
-				return nil
-			}).Build()
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("call-1", "lookup"), answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+			if turns++; turns == 1 {
+				close(started)
+				<-release
+			}
+			return nil
+		}}}}})
 		require.NoError(t, err)
 		h := agent.Start(durableHandleContext(t, &exitOnInboxAck{Store: newHandleStore(t, dir)}), "task")
 		<-started
@@ -132,8 +127,7 @@ func TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck(t *testing.T) {
 	runHandleChild(t, "TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck", env, dir)
 
 	model := newScriptModel(answer("done"))
-	agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(5).
-		WithTools(dispatcherFor(t, plainTool()).Tools()...).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5}})
 	require.NoError(t, err)
 	h := agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 	require.Equal(t, "done", waitAnswer(t, h).Result)
@@ -147,12 +141,10 @@ func TestHandleSteerOnceDeduplicatesAfterRestartAndClaim(t *testing.T) {
 	const env = "GOAGENT_HANDLE_STEER_ONCE_DIR"
 	if child := os.Getenv(env); child != "" {
 		started := make(chan struct{})
-		agent, err := NewSimpleBuilder(newScriptModel(answer("unreachable"))).WithDurableScope("handle").WithMaxIterations(5).
-			WithTools(dispatcherFor(t, plainTool()).Tools()...).
-			WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-				close(started)
-				select {}
-			}).Build()
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+			close(started)
+			select {}
+		}}}}})
 		require.NoError(t, err)
 		h := agent.Start(durableHandleContext(t, newHandleStore(t, child)), "task")
 		<-started
@@ -165,16 +157,14 @@ func TestHandleSteerOnceDeduplicatesAfterRestartAndClaim(t *testing.T) {
 	var h *Handle
 	started := make(chan struct{})
 	turns := 0
-	agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(5).
-		WithTools(dispatcherFor(t, plainTool()).Tools()...).
-		WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-			<-started
-			if turns++; turns == 2 {
-				require.Empty(t, h.PendingInputs(), "第二次请求之前输入已被领取")
-				require.NoError(t, h.SteerOnce(context.Background(), "notice-1", "only-once"))
-			}
-			return nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		<-started
+		if turns++; turns == 2 {
+			require.Empty(t, h.PendingInputs(), "第二次请求之前输入已被领取")
+			require.NoError(t, h.SteerOnce(context.Background(), "notice-1", "only-once"))
+		}
+		return nil
+	}}}}})
 	require.NoError(t, err)
 	h = agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 	close(started)
@@ -187,14 +177,13 @@ func TestHandleSteerOnceWithoutJournal(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(answer("draft"), answer("done"))
 	turns := 0
-	agent, err := NewSimpleBuilder(model).WithMaxIterations(5).WithTools(dispatcherFor(t, plainTool()).Tools()...).
-		WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-			if turns++; turns == 1 {
-				close(started)
-				<-release
-			}
-			return nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		if turns++; turns == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	}}}}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "task")
 	<-started
@@ -203,7 +192,7 @@ func TestHandleSteerOnceWithoutJournal(t *testing.T) {
 	require.Len(t, h.PendingInputs(), 1)
 	close(release)
 	require.Equal(t, "done", waitAnswer(t, h).Result)
-	require.ErrorIs(t, h.SteerOnce(context.Background(), "k2", "late"), agentErrors.ErrAgentHandleDone)
+	require.ErrorIs(t, h.SteerOnce(context.Background(), "k2", "late"), ErrAgentHandleDone)
 }
 
 // failInboxSave 使收件箱的写入失败。
@@ -224,12 +213,11 @@ func TestHandleInputPersistFailureIsReported(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	boom := errors.New("disk full")
 	model := newScriptModel(answer("done"))
-	agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(2).WithTools(dispatcherFor(t, plainTool()).Tools()...).
-		WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-			close(started)
-			<-release
-			return nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		close(started)
+		<-release
+		return nil
+	}}}}})
 	require.NoError(t, err)
 	h := agent.Start(durableHandleContext(t, failInboxSave{Store: newHandleStore(t, t.TempDir()), err: boom}), "task")
 	<-started
@@ -247,8 +235,7 @@ func TestHandleInputPersistFailureIsReported(t *testing.T) {
 func TestHandleClaimedFollowupBatchResumesAfterRestart(t *testing.T) {
 	const env = "GOAGENT_HANDLE_FOLLOWUP_CRASH_DIR"
 	build := func(model *scriptModel, hook func(context.Context, *ModelRequest) error) *ConfigurableAgent {
-		agent, err := NewSimpleBuilder(model).WithDurableScope("handle").WithMaxIterations(2).
-			WithTools(dispatcherFor(t, plainTool()).Tools()...).WithRequestHook(testSpec("request", ""), hook).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: hook}}}})
 		require.NoError(t, err)
 		return agent
 	}

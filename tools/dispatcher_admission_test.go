@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -174,7 +173,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 	gated := admissionStart(ctx, d, "gate")
 	admissionWait(t, ctx, gateEntered)
 	_, err := d.Invoke(ctx, admissionRequest("quick"))
-	require.ErrorIs(t, err, agentErrors.ErrDispatcherBusy)
+	require.ErrorIs(t, err, ErrDispatcherBusy)
 	stopWait()
 	require.ErrorIs(t, <-waiting, context.Canceled)
 	admissionQueued(t, d, 0)
@@ -182,7 +181,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 	waiting2 := admissionStart(waitCtx2, d, "quick")
 	admissionQueued(t, d, 1)
 	_, err = d.Invoke(ctx, admissionRequest("quick"))
-	require.ErrorIs(t, err, agentErrors.ErrDispatcherBusy)
+	require.ErrorIs(t, err, ErrDispatcherBusy)
 	stopWait2()
 	require.ErrorIs(t, <-waiting2, context.Canceled)
 	close(releaseGate)

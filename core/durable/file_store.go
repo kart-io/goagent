@@ -14,15 +14,31 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
+
+// FileStoreOption configures a FileStore when created by NewFileStore.
+type FileStoreOption func(*FileStore)
+
+// WithFileStoreClock supplies an instance-level clock for scope pruning.
+func WithFileStoreClock(clock interfaces.Clock) FileStoreOption {
+	return func(s *FileStore) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
 
 // FileStore uses OS-backed per-run locks, fsync and same-directory atomic rename.
 // Use a local filesystem with reliable file locks/rename semantics. It is not a
 // distributed lease service; network filesystem guarantees must be verified.
-type FileStore struct{ dir string }
+type FileStore struct {
+	dir   string
+	clock interfaces.Clock
+}
 
 // NewFileStore returns a FileStore rooted at dir, creating it with mode 0700.
-func NewFileStore(dir string) (*FileStore, error) {
+func NewFileStore(dir string, opts ...FileStoreOption) (*FileStore, error) {
 	path, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -30,7 +46,20 @@ func NewFileStore(dir string) (*FileStore, error) {
 	if err = os.MkdirAll(path, 0o700); err != nil {
 		return nil, err
 	}
-	return &FileStore{dir: path}, nil
+	s := &FileStore{dir: path, clock: interfaces.SystemClock()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+func (s *FileStore) now() time.Time {
+	if s == nil || s.clock == nil {
+		return time.Now()
+	}
+	return s.clock.Now()
 }
 func (s *FileStore) path(id string) string { return filepath.Join(s.dir, digest(id)+".json") }
 
@@ -43,7 +72,7 @@ func (s *FileStore) Lock(ctx context.Context, id string) (func() error, error) {
 		return nil, lockError(ctx, err)
 	}
 	if !ok {
-		return nil, agentErrors.ErrLockUnavailable
+		return nil, ErrLockUnavailable
 	}
 	return lock.Close, nil
 }
@@ -195,7 +224,7 @@ func (s *FileStore) scope(name string) *fileScope {
 
 // Scope implements Scoped. The directory is created on first write, and loading
 // a nonexistent record creates no files; Load on a removed scope returns
-// errors.ErrScopeRemoved.
+// ErrScopeRemoved.
 func (s *FileStore) Scope(name string) Store { return s.scope(name) }
 
 // RemoveScope implements Scoped: it waits for in-flight writes to finish,
@@ -232,7 +261,7 @@ func (s *FileStore) RemoveScope(ctx context.Context, name string) (err error) {
 // must exceed the longest retry or recovery window.
 func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) error {
 	if olderThan < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "墓碑保留时长不能为负：%v", olderThan).WithComponent("durable_store").WithOperation("prune_removed")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
 	}
 	root := filepath.Join(s.dir, scopesDir)
 	entries, err := os.ReadDir(root)
@@ -242,7 +271,7 @@ func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) e
 	if err != nil {
 		return err
 	}
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := s.now().Add(-olderThan)
 	var errs []error
 	for _, entry := range entries {
 		if err = ctx.Err(); err != nil {
@@ -302,7 +331,7 @@ func lockGate(ctx context.Context, path string, shared, create bool) (*flock.Flo
 		}
 		ok, err := try(ctx, 20*time.Millisecond)
 		if err == nil && !ok {
-			err = agentErrors.ErrLockUnavailable
+			err = ErrLockUnavailable
 		}
 		if err != nil {
 			return nil, lockError(ctx, err)
@@ -327,7 +356,7 @@ func lockGate(ctx context.Context, path string, shared, create bool) (*flock.Flo
 // lockError 把 ctx 结束导致的等锁失败标记为 ErrLockUnavailable，同时保留 ctx 错误；其他错误（如 I/O）原样返回。
 func lockError(ctx context.Context, err error) error {
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return fmt.Errorf("%w: %w", agentErrors.ErrLockUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrLockUnavailable, err)
 	}
 	return err
 }
@@ -379,7 +408,7 @@ func (s *fileScope) enter(ctx context.Context) (func() error, error) {
 	}
 	removed, err := scopeRemoved(gate)
 	if err == nil && removed {
-		err = agentErrors.ErrScopeRemoved
+		err = ErrScopeRemoved
 	}
 	if err == nil {
 		err = os.MkdirAll(s.files.dir, 0o700)
@@ -429,7 +458,7 @@ func (s *fileScope) checkRemoved() error {
 	case err != nil:
 		return err
 	case info.Size() > 0:
-		return agentErrors.ErrScopeRemoved
+		return ErrScopeRemoved
 	}
 	return nil
 }

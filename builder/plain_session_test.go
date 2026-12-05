@@ -32,7 +32,7 @@ func TestPlainSessionHistoryReplayAndFork(t *testing.T) {
 			}
 			build := func(id string, log session.Store) *ConfigurableAgent {
 				t.Helper()
-				a, e := NewSimpleBuilder(client).WithSessionID(id).WithSessionLog(log).WithDurableScope("聊天/v1").Build()
+				a, e := Build(context.Background(), Spec{Client: client, Config: AgentConfig{SessionID: id, SessionLog: log, DurableScope: "聊天/v1"}})
 				require.NoError(t, e)
 				return a
 			}
@@ -70,7 +70,7 @@ func TestPlainSessionFailureDoesNotCompleteTurn(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "失败", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
 		return mocks.ScriptedReply{}, errors.New("模型暂时失败")
 	}}, mocks.TextReply("恢复", "正常回答"))
-	a, err := NewSimpleBuilder(plainSessionClient{model}).WithSessionID("聊天").WithSessionLog(store).Build()
+	a, err := Build(context.Background(), Spec{Client: plainSessionClient{model}, Config: AgentConfig{SessionID: "聊天", SessionLog: store}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, "失败的输入")
 	require.ErrorContains(t, err, "模型暂时失败")
@@ -107,7 +107,7 @@ func TestPlainSessionRecoversLogFailureWithoutRepeatingModel(t *testing.T) {
 		t.Run(typ, func(t *testing.T) {
 			store := &failPlainSessionAppend{Store: session.NewMemoryStore(), typ: typ}
 			model := mocks.NewScriptedClient(mocks.TextReply("唯一请求", "已回答"))
-			a, err := NewSimpleBuilder(plainSessionClient{model}).WithSessionID("会话").WithSessionLog(store).WithDurableScope("v1").Build()
+			a, err := Build(context.Background(), Spec{Client: plainSessionClient{model}, Config: AgentConfig{SessionID: "会话", SessionLog: store, DurableScope: "v1"}})
 			require.NoError(t, err)
 			ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "执行"), session.DurableStore(store, "会话"))
 			_, err = a.AsRunnable().Invoke(ctx, "问题")

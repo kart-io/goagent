@@ -62,7 +62,7 @@ func TestPoolConstructionValidation(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.True(t, agentErrors.IsCode(tc.make(), agentErrors.CodeInvalidConfig))
+			require.True(t, agentErrors.IsKind(tc.make(), agentErrors.KindInvalidConfig))
 		})
 	}
 
@@ -111,7 +111,7 @@ func TestPoolConcurrentRunsShareLimit(t *testing.T) {
 					switch {
 					case e == nil:
 						admitted++
-					case errors.Is(e, agentErrors.ErrPoolBudgetExceeded):
+					case errors.Is(e, ErrPoolBudgetExceeded):
 						poolRefused++
 					default:
 						t.Errorf("意外错误：%v", e)
@@ -161,14 +161,30 @@ func TestPoolLimitsEachDimension(t *testing.T) {
 		run   Config
 		spend func(c *Controller, run string, i int) error
 	}{
-		{"模型请求", PoolConfig{MaxModelRequests: 3}, Config{MaxModelRequests: 3},
-			func(c *Controller, _ string, i int) error { return c.Reserve(ctx, fmt.Sprint(i)) }},
-		{"预留 Token", PoolConfig{MaxReservedTokens: 10, TokenPolicyVersion: "t1"}, Config{MaxReservedTokens: 10, TokenPolicyVersion: "t1"},
-			func(c *Controller, _ string, i int) error { return c.ReserveEstimated(ctx, fmt.Sprint(i), 4) }},
-		{"工具调用", PoolConfig{MaxToolCalls: 3}, Config{MaxToolCalls: 3},
-			func(c *Controller, _ string, i int) error { return c.ReserveTool(ctx, fmt.Sprint(i)) }},
-		{"智能体调用", PoolConfig{MaxAgentCalls: 3}, Config{MaxAgentCalls: 3},
-			func(c *Controller, run string, i int) error { return c.RegisterAgent(ctx, owner(run, fmt.Sprint(i))) }},
+		{
+			"模型请求",
+			PoolConfig{MaxModelRequests: 3},
+			Config{MaxModelRequests: 3},
+			func(c *Controller, _ string, i int) error { return c.Reserve(ctx, fmt.Sprint(i)) },
+		},
+		{
+			"预留 Token",
+			PoolConfig{MaxReservedTokens: 10, TokenPolicyVersion: "t1"},
+			Config{MaxReservedTokens: 10, TokenPolicyVersion: "t1"},
+			func(c *Controller, _ string, i int) error { return c.ReserveEstimated(ctx, fmt.Sprint(i), 4) },
+		},
+		{
+			"工具调用",
+			PoolConfig{MaxToolCalls: 3},
+			Config{MaxToolCalls: 3},
+			func(c *Controller, _ string, i int) error { return c.ReserveTool(ctx, fmt.Sprint(i)) },
+		},
+		{
+			"智能体调用",
+			PoolConfig{MaxAgentCalls: 3},
+			Config{MaxAgentCalls: 3},
+			func(c *Controller, run string, i int) error { return c.RegisterAgent(ctx, owner(run, fmt.Sprint(i))) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.pool.Key = "tenant"
@@ -186,11 +202,11 @@ func TestPoolLimitsEachDimension(t *testing.T) {
 			require.NoError(t, tc.spend(runs[1], "run-1", 1))
 			third := tc.spend(runs[0], "run-0", 2)
 			if tc.name == "预留 Token" {
-				require.ErrorIs(t, third, agentErrors.ErrPoolBudgetExceeded)
+				require.ErrorIs(t, third, ErrPoolBudgetExceeded)
 				return
 			}
 			require.NoError(t, third)
-			require.ErrorIs(t, tc.spend(runs[1], "run-1", 3), agentErrors.ErrPoolBudgetExceeded)
+			require.ErrorIs(t, tc.spend(runs[1], "run-1", 3), ErrPoolBudgetExceeded)
 			ps, err := pool.Snapshot(ctx)
 			require.NoError(t, err)
 			require.Equal(t, 3, ps.ModelRequests+ps.ToolCalls+ps.AgentCalls)
@@ -215,8 +231,8 @@ func TestDurablePoolReplayDoesNotDoubleCount(t *testing.T) {
 	require.NoError(t, err)
 	c2, err := NewDurable(rc, store, WithParent(pool2))
 	require.NoError(t, err)
-	require.ErrorIs(t, c2.Reserve(ctx, "m1"), agentErrors.ErrReservationExists)
-	require.ErrorIs(t, c2.ReserveTool(ctx, "t1"), agentErrors.ErrReservationExists)
+	require.ErrorIs(t, c2.Reserve(ctx, "m1"), ErrReservationExists)
+	require.ErrorIs(t, c2.ReserveTool(ctx, "t1"), ErrReservationExists)
 	ps, err := pool2.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, PoolSnapshot{ModelRequests: 1, ToolCalls: 1, Runs: 1}, ps)
@@ -311,8 +327,8 @@ func TestPoolFreezeStopsRuns(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					e := tc.do()
-					require.ErrorIs(t, e, agentErrors.ErrBudgetFrozen)
-					require.True(t, agentErrors.IsBudgetStop(e))
+					require.ErrorIs(t, e, ErrBudgetFrozen)
+					require.True(t, IsBudgetStop(e))
 				})
 			}
 			// 已有预留的用量回填不算新消耗，冻结后照常记账。
@@ -358,7 +374,7 @@ func TestDurableRunMustReopenWithSamePool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewDurable(tc.rc, store, tc.opts...)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 		})
 	}
 	_, err = NewDurable(rc, store, WithParent(poolA))
@@ -382,7 +398,7 @@ func TestLoweredPoolLimitOnlyBlocksGrowth(t *testing.T) {
 	c2, err := NewDurable(rc, store, WithParent(lowered))
 	require.NoError(t, err)
 	require.NoError(t, c2.RecordUsage(ctx, "a", &interfaces.TokenUsage{TotalTokens: 2}))
-	require.ErrorIs(t, c2.Reserve(ctx, "c"), agentErrors.ErrPoolBudgetExceeded)
+	require.ErrorIs(t, c2.Reserve(ctx, "c"), ErrPoolBudgetExceeded)
 	n, err := c2.Remaining(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n)

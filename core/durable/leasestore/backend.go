@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/core/session"
 )
 
 // Lease identifies one holding. NS is the namespace (empty for the root; scopes
@@ -49,8 +49,8 @@ type EventBatch struct {
 // not instants), and every instance of one backend must share that clock,
 // normally the database server's.
 //
-// Errors: a removed scope returns errors.ErrScopeRemoved, a token that no
-// longer matches returns errors.ErrLeaseLost, anything else is returned as is.
+// Errors: a removed scope returns durable.ErrScopeRemoved, a token that no
+// longer matches returns durable.ErrLeaseLost, anything else is returned as is.
 type Backend interface {
 	// AcquireLease writes l and returns true when (NS, ID) has no lease or an
 	// expired one, and returns false while another holder has it. It returns
@@ -100,8 +100,8 @@ type Backend interface {
 // of Backend.
 //
 // Errors: a sequence mismatch returns Conflict(id, expected, current), a
-// missing session errors.ErrSessionNotFound, an existing target
-// errors.ErrSessionExists and a Fences mismatch errors.ErrLeaseLost.
+// missing session session.ErrSessionNotFound, an existing target
+// session.ErrSessionExists and a Fences mismatch durable.ErrLeaseLost.
 type SessionBackend interface {
 	// LastSeq returns the last sequence of a session, 0 when it does not exist.
 	LastSeq(ctx context.Context, id string) (int64, error)
@@ -136,9 +136,9 @@ type SessionBackend interface {
 }
 
 // Conflict is the error a SessionBackend returns when a session's current
-// sequence differs from the expected one; it wraps errors.ErrSessionConflict.
+// sequence differs from the expected one; it wraps session.ErrSessionConflict.
 func Conflict(id string, expected, current int64) error {
-	return fmt.Errorf("%w：会话 %q 期望序号 %d，当前 %d", agentErrors.ErrSessionConflict, id, expected, current)
+	return fmt.Errorf("%w：会话 %q 期望序号 %d，当前 %d", session.ErrSessionConflict, id, expected, current)
 }
 
 // uncertain 标记"已尝试写入、结果不确定"的错误。

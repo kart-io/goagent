@@ -1,9 +1,9 @@
 // Package main 演示使用简化的 Builder API 构建 Kimi Agent
 //
 // 本示例展示：
-// - 使用 NewSimpleBuilder 简化 API（无需泛型参数）
+// - 使用 builder.Spec + builder.Build 声明式构建（无需泛型参数）
 // - 使用 QuickAgent 等快速构建函数
-// - ConfigurableAgent 和 AgentBuilder 类型别名
+// - ConfigurableAgent 与声明式 builder.Spec
 // - 工具集成和中间件配置
 // - Kimi (Moonshot AI) 的超长上下文能力
 package main
@@ -43,8 +43,8 @@ func main() {
 		return
 	}
 
-	// 示例 1: NewSimpleBuilder 基础用法
-	fmt.Println("示例 1: NewSimpleBuilder 基础用法")
+	// 示例 1: builder.Spec 基础用法
+	fmt.Println("示例 1: builder.Spec 基础用法")
 	fmt.Println("-----------------------------------")
 	if err := runSimpleBuilderBasic(apiKey); err != nil {
 		fmt.Printf("示例 1 失败: %v\n", err)
@@ -88,7 +88,7 @@ func main() {
 	fmt.Println("\n所有示例完成!")
 }
 
-// runSimpleBuilderBasic 演示 NewSimpleBuilder 基础用法
+// runSimpleBuilderBasic 演示 builder.Spec 基础用法
 func runSimpleBuilderBasic(apiKey string) error {
 	// 创建 Kimi LLM 客户端
 	fmt.Println("创建 Kimi LLM 客户端...")
@@ -103,11 +103,9 @@ func runSimpleBuilderBasic(apiKey string) error {
 		return fmt.Errorf("创建 Kimi 客户端失败: %w", err)
 	}
 
-	// 使用 NewSimpleBuilder - 无需泛型参数
-	fmt.Println("使用 NewSimpleBuilder 构建 Agent...")
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是 Kimi，由月之暗面科技开发的智能助手。你擅长用简洁明了的语言回答问题。").
-		Build()
+	// 使用 builder.Spec - 无需泛型参数
+	fmt.Println("使用 builder.Spec 构建 Agent...")
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，由月之暗面科技开发的智能助手。你擅长用简洁明了的语言回答问题。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -198,14 +196,9 @@ func runSimpleBuilderWithTools(apiKey string) error {
 	calculatorTool := createCalculatorTool()
 	timeTool := createTimeTool()
 
-	// 使用 NewSimpleBuilder 构建带工具的 Agent
+	// 使用 builder.Spec 构建带工具的 Agent
 	fmt.Println("构建带工具的 Agent...")
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("你是一个智能助手，可以使用工具来帮助用户完成任务。").
-		WithTools(calculatorTool, timeTool).
-		WithMaxIterations(10).
-		WithTimeout(30 * time.Second).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, timeTool}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 30 * time.Second}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -331,17 +324,15 @@ func runJSONFormatExample(apiKey string) error {
 		return fmt.Errorf("创建 Kimi 客户端失败: %w", err)
 	}
 
-	// 使用 NewSimpleBuilder 构建 Agent
+	// 使用 builder.Spec 构建 Agent
 	fmt.Println("构建支持 JSON 输出的 Agent...")
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(`你是一个数据分析助手，必须以 JSON 格式回复。
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: `你是一个数据分析助手，必须以 JSON 格式回复。
 请严格按照以下格式输出：
 {
   "analysis": "分析内容",
   "result": "结果",
   "confidence": 0.0-1.0之间的数字
-}`).
-		Build()
+}`, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -400,9 +391,7 @@ func runLongContextExample(apiKey string) error {
 
 	// 构建 Agent
 	fmt.Println("构建支持超长上下文的 Agent...")
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是 Kimi，一个擅长处理长文本的智能助手。你可以分析和总结大量文本内容。").
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，一个擅长处理长文本的智能助手。你可以分析和总结大量文本内容。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -577,18 +566,23 @@ func runMockExample() {
 	fmt.Println("-----------------------------------")
 	fmt.Println("\n简化 Builder API 使用方法（Kimi 版）：")
 	fmt.Println()
-	fmt.Println("1. NewSimpleBuilder - 基础用法（推荐）:")
+	fmt.Println("1. builder.Build + builder.Spec - 基础用法（推荐）:")
 	fmt.Print(`
-   // 无需泛型参数，使用更简洁
+   // 声明式配置，使用更简洁
    llmClient, _ := providers.NewKimiWithOptions(
        llm.WithAPIKey(apiKey),
        llm.WithModel("moonshot-v1-8k"),
        llm.WithTimeout(60*time.Second),
        llm.WithMaxTokens(2000),
    )
-   agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-       WithSystemPrompt("你是 Kimi，一个友好的 AI 助手").
-       Build()
+   agent, err := builder.Build(context.Background(), builder.Spec{
+       Client:       llmClient,
+       SystemPrompt: "你是 Kimi，一个友好的 AI 助手",
+       Config: builder.AgentConfig{
+           MaxIterations: 10,
+           Timeout:       5 * time.Minute,
+       },
+   })
 `)
 	fmt.Println("2. QuickAgent - 一行创建:")
 	fmt.Print(`

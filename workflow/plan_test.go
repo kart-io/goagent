@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -123,21 +124,21 @@ func TestNewPlanExecutorValidatesConfig(t *testing.T) {
 		name  string
 		cfg   PlanConfig
 		steps []state.PlanStep
-		code  agentErrors.ErrorCode
+		code  agentErrors.Kind
 	}{
-		{"缺少 Executor", PlanConfig{}, chainPlan(), agentErrors.CodeInvalidConfig},
-		{"MaxReplans 为负", PlanConfig{Executor: exec, MaxReplans: -1}, chainPlan(), agentErrors.CodeInvalidConfig},
-		{"MaxConcurrency 为负", PlanConfig{Executor: exec, MaxConcurrency: -1}, chainPlan(), agentErrors.CodeInvalidConfig},
-		{"重规划缺少 Replanner", PlanConfig{Executor: exec, MaxReplans: 1}, chainPlan(), agentErrors.CodeInvalidConfig},
-		{"初始步骤已失败", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepFailed}}, agentErrors.CodeInvalidConfig},
-		{"初始步骤运行中", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepRunning}}, agentErrors.CodeInvalidConfig},
-		{"依赖不存在", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", DependsOn: []string{"zz"}}}, agentErrors.CodeStateValidation},
-		{"必需写入缺 Key", PlanConfig{Executor: exec, State: state.NewUnifiedState(state.GoalAnchor{RequiredWrites: []state.CellRef{{Scope: "ticket"}}})}, chainPlan(), agentErrors.CodeInvalidConfig},
+		{"缺少 Executor", PlanConfig{}, chainPlan(), agentErrors.KindInvalidConfig},
+		{"MaxReplans 为负", PlanConfig{Executor: exec, MaxReplans: -1}, chainPlan(), agentErrors.KindInvalidConfig},
+		{"MaxConcurrency 为负", PlanConfig{Executor: exec, MaxConcurrency: -1}, chainPlan(), agentErrors.KindInvalidConfig},
+		{"重规划缺少 Replanner", PlanConfig{Executor: exec, MaxReplans: 1}, chainPlan(), agentErrors.KindInvalidConfig},
+		{"初始步骤已失败", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepFailed}}, agentErrors.KindInvalidConfig},
+		{"初始步骤运行中", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", Status: state.StepRunning}}, agentErrors.KindInvalidConfig},
+		{"依赖不存在", PlanConfig{Executor: exec}, []state.PlanStep{{ID: "a", DependsOn: []string{"zz"}}}, agentErrors.KindInvalidInput},
+		{"必需写入缺 Key", PlanConfig{Executor: exec, State: state.NewUnifiedState(state.GoalAnchor{RequiredWrites: []state.CellRef{{Scope: "ticket"}}})}, chainPlan(), agentErrors.KindInvalidConfig},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewPlanExecutor(tc.cfg, tc.steps)
-			require.True(t, agentErrors.IsCode(err, tc.code), "%v", err)
+			require.True(t, agentErrors.IsKind(err, tc.code), "%v", err)
 		})
 	}
 	_, err := NewPlanExecutor(PlanConfig{Executor: exec}, chainPlan())
@@ -182,10 +183,10 @@ func TestPlanExecutorRun(t *testing.T) {
 		},
 		{
 			name:  "未开启重规划时失败即停止",
-			setup: func(s *scriptedSteps) { s.fail["b"] = agentErrors.Newf(agentErrors.CodeToolExecution, "接口超时") },
+			setup: func(s *scriptedSteps) { s.fail["b"] = agentErrors.Newf(agentErrors.KindInternal, "接口超时") },
 			check: func(t *testing.T, s *scriptedSteps, res *PlanResult, err error, replans int) {
 				stop := requireStopped(t, err, PlanStepFailed, "b")
-				require.True(t, agentErrors.IsCode(stop.Err, agentErrors.CodeToolExecution), "%v", stop.Err)
+				require.True(t, agentErrors.IsKind(stop.Err, agentErrors.KindInternal), "%v", stop.Err)
 				require.Zero(t, replans)
 				require.Equal(t, state.StepFailed, statuses(res.Steps)["b"])
 				require.Equal(t, state.StepPending, statuses(res.Steps)["c"])
@@ -210,18 +211,18 @@ func TestPlanExecutorRun(t *testing.T) {
 			setup: func(s *scriptedSteps) { s.panic["x"] = true },
 			check: func(t *testing.T, s *scriptedSteps, res *PlanResult, err error, _ int) {
 				stop := requireStopped(t, err, PlanStepFailed, "x")
-				require.True(t, agentErrors.IsCode(stop.Err, agentErrors.CodeInternal), "%v", stop.Err)
+				require.True(t, agentErrors.IsKind(stop.Err, agentErrors.KindInternal), "%v", stop.Err)
 				require.Contains(t, stop.Err.Error(), "plan step x")
 				require.Equal(t, state.StepCompleted, statuses(res.Steps)["c"])
 			},
 		},
 		{
 			name:       "预算耗尽立即停止",
-			setup:      func(s *scriptedSteps) { s.fail["a"] = agentErrors.ErrBudgetFrozen },
+			setup:      func(s *scriptedSteps) { s.fail["a"] = budget.ErrBudgetFrozen },
 			maxReplans: 3,
 			check: func(t *testing.T, s *scriptedSteps, res *PlanResult, err error, replans int) {
 				requireStopped(t, err, PlanBudget, "a")
-				require.ErrorIs(t, err, agentErrors.ErrBudgetFrozen)
+				require.ErrorIs(t, err, budget.ErrBudgetFrozen)
 				require.Zero(t, replans)
 				require.Zero(t, s.count("b"))
 			},
@@ -307,7 +308,7 @@ func TestPlanExecutorReplannerSeesFailureAndScope(t *testing.T) {
 		first := step.ID == "b" && s.count("b") == 0
 		out, err := s.ExecuteStep(ctx, step)
 		if first {
-			return StepOutput{}, agentErrors.Newf(agentErrors.CodeToolExecution, "接口超时")
+			return StepOutput{}, agentErrors.Newf(agentErrors.KindInternal, "接口超时")
 		}
 		return out, err
 	})
@@ -322,7 +323,7 @@ func TestPlanExecutorReplannerSeesFailureAndScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"b", "c"}, got.Scope)
 	require.Equal(t, "b", got.Failure.Branch)
-	require.Equal(t, string(agentErrors.CodeToolExecution), got.Failure.Code)
+	require.Equal(t, string(agentErrors.KindInternal), got.Failure.Code)
 	require.Equal(t, 1, got.Failure.Attempt)
 	require.Equal(t, state.StepFailed, got.Step.Status)
 	require.Len(t, plan, 4)
@@ -383,7 +384,7 @@ func TestPlanExecutorReviewUnblocksDownstream(t *testing.T) {
 			requireStopped(t, err, PlanNeedsReview, "a")
 			require.JSONEq(t, `{"id":"a","attempt":1}`, string(res.Outputs["a"].Output), "待复核步骤的输出供复核人查看")
 
-			require.True(t, agentErrors.IsCode(e.Review(context.Background(), "a", rec(state.StepRunning)), agentErrors.CodeStateValidation))
+			require.True(t, agentErrors.IsKind(e.Review(context.Background(), "a", rec(state.StepRunning)), agentErrors.KindInvalidInput))
 			require.NoError(t, e.Review(context.Background(), "a", rec(tc.next)))
 			res, err = e.Run(context.Background())
 			tc.check(t, s, res, err)
@@ -524,7 +525,7 @@ func TestPlanExecutorDurableResume(t *testing.T) {
 
 	// 意图变化（MaxReplans 不同）拒绝续跑。
 	_, err = newExec(newScripted(), 2).Run(ctx)
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 }
 
 // failingPlanSave 让计划检查点的第一次写入失败，模拟步骤完成后、检查点落盘前崩溃。
@@ -574,23 +575,29 @@ func TestPlanExecutorStepOwnTimeout(t *testing.T) {
 		err     error
 		second  func(t *testing.T, res *PlanResult, err error, calls int)
 	}{
-		{name: "零 Policy 下取消的步骤需宿主处理", journal: true, err: context.Canceled,
+		{
+			name: "零 Policy 下取消的步骤需宿主处理", journal: true, err: context.Canceled,
 			second: func(t *testing.T, res *PlanResult, err error, calls int) {
-				require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+				require.ErrorIs(t, err, durable.ErrOperationAttention)
 				require.Equal(t, 1, calls, "不重跑可能已生效的步骤")
 				require.Equal(t, state.StepPending, res.Steps[0].Status)
-			}},
-		{name: "零 Policy 下超时的步骤需宿主处理", journal: true, err: context.DeadlineExceeded,
+			},
+		},
+		{
+			name: "零 Policy 下超时的步骤需宿主处理", journal: true, err: context.DeadlineExceeded,
 			second: func(t *testing.T, res *PlanResult, err error, calls int) {
-				require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+				require.ErrorIs(t, err, durable.ErrOperationAttention)
 				require.Equal(t, 1, calls)
-			}},
-		{name: "RetryInterrupted 时下次 Run 重跑", journal: true, err: context.DeadlineExceeded, policy: durable.OperationPolicy{MaxAttempts: 2, RetryInterrupted: true},
+			},
+		},
+		{
+			name: "RetryInterrupted 时下次 Run 重跑", journal: true, err: context.DeadlineExceeded, policy: durable.OperationPolicy{MaxAttempts: 2, RetryInterrupted: true},
 			second: func(t *testing.T, res *PlanResult, err error, calls int) {
 				require.NoError(t, err)
 				require.Equal(t, 2, calls)
 				require.Equal(t, 1, res.Steps[0].Attempt)
-			}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -667,7 +674,7 @@ func TestPlanExecutorReplannerOwnTimeout(t *testing.T) {
 			var stopped *PlanStoppedError
 			require.NotErrorAs(t, err, &stopped, "中断不是停止")
 			res, err := newExec().Run(ctx)
-			require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+			require.ErrorIs(t, err, durable.ErrOperationAttention)
 			require.Equal(t, 1, calls, "不重跑可能已生效的重规划")
 			require.Zero(t, res.Replans)
 		})
@@ -700,7 +707,7 @@ func TestPlanExecutorReplanBudgetRetriesAfterUnfreeze(t *testing.T) {
 				if calls < tt.freezes {
 					calls++
 					store.fail = tt.saveFail
-					return nil, agentErrors.ErrBudgetFrozen
+					return nil, budget.ErrBudgetFrozen
 				}
 				return replace(ctx, f, steps)
 			}
@@ -712,7 +719,7 @@ func TestPlanExecutorReplanBudgetRetriesAfterUnfreeze(t *testing.T) {
 			for i := 0; i < tt.freezes; i++ {
 				_, err := newExec().Run(ctx)
 				requireStopped(t, err, PlanBudget, "b")
-				require.ErrorIs(t, err, agentErrors.ErrBudgetFrozen)
+				require.ErrorIs(t, err, budget.ErrBudgetFrozen)
 				if tt.saveFail {
 					require.ErrorContains(t, err, "磁盘写满")
 				}
@@ -803,7 +810,7 @@ func TestPlanExecutorRequiredWrites(t *testing.T) {
 				return
 			}
 			stop := requireStopped(t, err, PlanWritebackIncomplete, "")
-			require.True(t, agentErrors.IsCode(stop.Err, agentErrors.CodeStateValidation), "%v", stop.Err)
+			require.True(t, agentErrors.IsKind(stop.Err, agentErrors.KindInvalidInput), "%v", stop.Err)
 			require.Contains(t, err.Error(), "计划停止（writeback_incomplete）")
 			require.Contains(t, err.Error(), "ticket/t-1")
 		})

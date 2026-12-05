@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -100,7 +101,7 @@ func TestPurgeFaults(t *testing.T) {
 			require.NoError(t, err, "下一轮 Worker 补完清理")
 			requireNoRetiring(t, m)
 			_, err = loadHead(ctx, m.scoped(testNS, initialScope))
-			require.ErrorIs(t, err, agentErrors.ErrScopeRemoved)
+			require.ErrorIs(t, err, durable.ErrScopeRemoved)
 			require.Empty(t, indexKeys(x, testNS))
 			checkIndex(t, m, x, testNS)
 		})
@@ -183,7 +184,7 @@ func TestMemorySaveScope(t *testing.T) {
 			_, s, rerr := m.read(ctx, testNS)
 			require.NoError(t, rerr)
 			if tc.wantErr {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "作用域改变转为工具错误：%v", err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "作用域改变转为工具错误：%v", err)
 				require.Empty(t, s.Records, "不写入新作用域")
 				return
 			}
@@ -347,7 +348,7 @@ func TestPurgeConcurrentWithWrites(t *testing.T) {
 		meta, err := m.loadMeta(ctx, testNS)
 		require.NoError(t, err)
 		_, err = loadHead(ctx, m.scoped(testNS, initialScope))
-		require.ErrorIs(t, err, agentErrors.ErrScopeRemoved)
+		require.ErrorIs(t, err, durable.ErrScopeRemoved)
 		require.NotEqual(t, initialScope, meta.Current)
 	}
 	wg.Wait()

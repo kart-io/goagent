@@ -327,7 +327,7 @@ func TestCompactionFaults(t *testing.T) {
 		require.NoError(t, err)
 		before := headOf(t, m)
 		fail(st, "save", headID, errors.New("连接中断"))
-		require.ErrorIs(t, m.compact(ctx, testNS, true, true), agentErrors.ErrMemoryCommitUnknown)
+		require.ErrorIs(t, m.compact(ctx, testNS, true, true), ErrMemoryCommitUnknown)
 		require.Equal(t, before.CommitID, headOf(t, m).CommitID)
 		verify(t, m, 6)
 	})
@@ -558,6 +558,6 @@ func TestOverlayIntegrity(t *testing.T) {
 		mangle(&bad)
 		_, err := decodeOverlay(bad, testNS)
 		require.Error(t, err, name)
-		require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateLoad), name)
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal), name)
 	}
 }

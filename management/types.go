@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/revision"
 )
@@ -60,7 +59,7 @@ type Actor struct {
 
 func ValidateActor(a Actor) error {
 	if a.TenantID == "" || a.Subject == "" {
-		return agentErrors.ErrManagementUnauthenticated
+		return ErrManagementUnauthenticated
 	}
 	return nil
 }
@@ -316,7 +315,7 @@ func (TenantAuthorizer) Authorize(_ context.Context, a Actor, _ string, r Resour
 		return err
 	}
 	if r.TenantID != a.TenantID {
-		return agentErrors.ErrManagementNotFound
+		return ErrManagementNotFound
 	}
 	return nil
 }
@@ -397,22 +396,22 @@ func DefaultLimits() Limits {
 func (l Limits) normalize() (Limits, error) {
 	for _, n := range []int{l.PageSize, l.MaxPageSize, l.MaxInputBytes, l.MaxOutputBytes, l.Workers, l.MaxPending, l.ActorPending, l.ActorWorkers} {
 		if n < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	for kind, n := range l.KindWorkers {
 		if kind == "" || n < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	l.KindWorkers = maps.Clone(l.KindWorkers)
 	for _, d := range []time.Duration{l.IdempotencyRetention, l.TaskRetention, l.AuditRetention, l.PollInterval, l.OutboxPollInterval, l.PersistTimeout, l.DeliveryTimeout, l.DeliveryBackoffMax, l.BuildRetryDelay} {
 		if d < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	if l.MaxPageSize > 0 && l.PageSize > l.MaxPageSize {
-		return l, agentErrors.ErrManagementInvalid
+		return l, ErrManagementInvalid
 	}
 	if l.PageSize == 0 {
 		l.PageSize = constants.DefaultManagementPageSize
@@ -446,7 +445,7 @@ func RequestBytes(n int64) (int64, error) {
 	case n == UnlimitedRequestBytes || n > 0:
 		return n, nil
 	}
-	return 0, agentErrors.ErrManagementInvalid
+	return 0, ErrManagementInvalid
 }
 
 // over reports whether n exceeds limit, where limit 0 means no limit.
@@ -464,7 +463,7 @@ type TaskBudget struct {
 
 func (b TaskBudget) validate() error {
 	if b.MaxModelRequests < 0 || b.MaxToolCalls < 0 || b.MaxAgentCalls < 0 || b.Timeout < 0 {
-		return agentErrors.ErrManagementInvalid
+		return ErrManagementInvalid
 	}
 	return nil
 }

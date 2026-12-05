@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -35,7 +36,7 @@ func TestCompactionAcrossSessionTurnsAndRecall(t *testing.T) {
 		callToolWith("r1", "recall_history", `{"query":"秘密编号"}`), answer("编号是 42"),
 		callToolWith("r2", "recall_history", `{"query":"秘密编号"}`), answer("没有记录"),
 	)
-	agent, err := NewSimpleBuilder(model).WithTools(recall).WithSessionLog(log).WithSessionID("s").WithCompaction(c).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{recall}, Config: AgentConfig{SessionLog: log, SessionID: "s", MaxIterations: 3}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "秘密编号是 42，"+strings.Repeat("补", 30))
@@ -74,8 +75,10 @@ func TestCompactionKeepsMechanicalState(t *testing.T) {
 	require.NoError(t, err)
 	orderRef := state.CellRef{Scope: "tenant-1", Key: "order_id"}
 	lookup := &mechanicalTool{name: "lookup", run: func(m *state.MechanicalState) (string, error) {
-		return "订单号 A-42", m.SetCell(state.StateCell{Scope: orderRef.Scope, Key: orderRef.Key, Value: "A-42",
-			Provenance: state.Provenance{ProducerTool: "lookup", CallID: "l1", Version: 1}})
+		return "订单号 A-42", m.SetCell(state.StateCell{
+			Scope: orderRef.Scope, Key: orderRef.Key, Value: "A-42",
+			Provenance: state.Provenance{ProducerTool: "lookup", CallID: "l1", Version: 1},
+		})
 	}}
 	var seen string
 	refund := &mechanicalTool{name: "refund", run: func(m *state.MechanicalState) (string, error) {
@@ -90,8 +93,7 @@ func TestCompactionKeepsMechanicalState(t *testing.T) {
 		callToolWith("l1", "lookup", `{}`), answer(strings.Repeat("查", 70)),
 		callToolWith("r1", "refund", `{}`), answer("退款完成"),
 	)
-	agent, err := NewSimpleBuilder(model).WithTools(lookup, refund).WithSessionLog(session.NewMemoryStore()).
-		WithSessionID("s").WithCompaction(c).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{lookup, refund}, Config: AgentConfig{SessionLog: session.NewMemoryStore(), SessionID: "s", MaxIterations: 3}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "查一下订单")

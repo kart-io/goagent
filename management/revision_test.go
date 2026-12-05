@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/adapters"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
@@ -23,15 +22,15 @@ import (
 
 func revisionDefinition(version string) (revision.Definition, map[string][]byte) {
 	return revision.Definition{
-		Config: []byte(fmt.Sprintf(`{"precision":9007199254740993,"mode":%q}`, version)), Prompts: map[string]string{"system": "prompt-" + version},
-		Tools:  []byte(fmt.Sprintf(`[{"name":%q,"schema":{"type":"object"}}]`, "tool-"+version)),
-		Models: map[string]revision.Reference{"chat": {ID: "model-" + version, Version: version}},
-		Policy: revision.Reference{ID: "policy-" + version, Version: version}, Skills: map[string]string{"demo": "skills/demo"},
-		Runtime: revision.Runtime{Kind: "native", Version: version, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("program-"+version)))},
-	}, map[string][]byte{
-		"skills/demo/SKILL.md": []byte("---\nname: demo\ndescription: archived skill\n---\ninstructions-" + version),
-		"skills/demo/ref.txt":  []byte("reference-" + version), "template.txt": []byte("template-" + version),
-	}
+			Config: []byte(fmt.Sprintf(`{"precision":9007199254740993,"mode":%q}`, version)), Prompts: map[string]string{"system": "prompt-" + version},
+			Tools:  []byte(fmt.Sprintf(`[{"name":%q,"schema":{"type":"object"}}]`, "tool-"+version)),
+			Models: map[string]revision.Reference{"chat": {ID: "model-" + version, Version: version}},
+			Policy: revision.Reference{ID: "policy-" + version, Version: version}, Skills: map[string]string{"demo": "skills/demo"},
+			Runtime: revision.Runtime{Kind: "native", Version: version, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("program-"+version)))},
+		}, map[string][]byte{
+			"skills/demo/SKILL.md": []byte("---\nname: demo\ndescription: archived skill\n---\ninstructions-" + version),
+			"skills/demo/ref.txt":  []byte("reference-" + version), "template.txt": []byte("template-" + version),
+		}
 }
 
 type revisionRuntime struct {
@@ -279,7 +278,7 @@ func TestAgentRevisionSurvivesDeploymentAndBindsSessions(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, r1.ID, run.Task.RevisionID)
 			_, err = f.Service.GetSession(ctx, mg.Actor{TenantID: "other", Subject: f.Actor.Subject}, old.ID)
-			require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+			require.ErrorIs(t, err, mg.ErrManagementNotFound)
 		})
 	}
 }
@@ -360,7 +359,7 @@ func TestAgentRevisionSaveAndPublishGates(t *testing.T) {
 	require.Equal(t, v1, retry)
 	r.RevisionID = two.ID
 	_, err = f.Service.SaveVersion(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	r.Version, r.IdempotencyKey = "v2", "save-v2"
 	v2, err := f.Service.SaveVersion(ctx, f.Actor, r)
 	require.NoError(t, err)

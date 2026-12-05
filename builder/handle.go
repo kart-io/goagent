@@ -96,7 +96,7 @@ func (b *inbox) push(ctx context.Context, kind inboxKind, text string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.done {
-		return agentErrors.ErrAgentHandleDone
+		return ErrAgentHandleDone
 	}
 	name := inboxKindInject
 	if kind == inboxSteer {
@@ -251,7 +251,7 @@ func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
 		return h
 	}
 	if _, ok := a.llmClient.(llm.ToolStreamClient); !ok || len(a.tools) == 0 {
-		return fail(agentErrors.NewInvalidConfigError("builder", "native_tool_stream", "Handle 需要原生工具流：llm.ToolStreamClient 且配置了工具"))
+		return fail(agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "native_tool_stream", "Handle 需要原生工具流：llm.ToolStreamClient 且配置了工具"))
 	}
 	box, entries, err := durable.OpenInbox(ctx)
 	if err != nil {
@@ -395,7 +395,7 @@ func (h *Handle) SteerOnce(ctx context.Context, key, msg string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.done {
-		return agentErrors.ErrAgentHandleDone
+		return ErrAgentHandleDone
 	}
 	var seq uint64
 	if b.durable != nil {
@@ -431,7 +431,7 @@ func (h *Handle) Followup(ctx context.Context, msg string) error {
 	h.inbox.mu.Lock()
 	defer h.inbox.mu.Unlock()
 	if h.inbox.done {
-		return agentErrors.ErrAgentHandleDone
+		return ErrAgentHandleDone
 	}
 	seq, err := h.inbox.persist(ctx, inboxKindFollowup, msg)
 	if err != nil {
@@ -449,12 +449,12 @@ func (h *Handle) Redirect(ctx context.Context, msg string) error {
 	h.inbox.mu.Lock()
 	if h.inbox.done {
 		h.inbox.mu.Unlock()
-		return agentErrors.ErrAgentHandleDone
+		return ErrAgentHandleDone
 	}
 	if cancel := h.inbox.cancelModel; cancel != nil {
 		h.inbox.redirects = append(h.inbox.redirects, msg)
 		h.inbox.mu.Unlock()
-		cancel(agentErrors.ErrModelRedirected)
+		cancel(ErrModelRedirected)
 		return nil
 	}
 	seq, err := h.inbox.persist(ctx, inboxKindSteer, msg)

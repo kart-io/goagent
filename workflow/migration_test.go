@@ -34,7 +34,7 @@ func TestDurableGraphMigrationCompatibleMidNodeApprovalAndInterrupt(t *testing.T
 			if err := json.Unmarshal(rec.Value, &v); err != nil {
 				return 0, err
 			}
-			ans, err := durable.AwaitInput(ctx, "confirm", json.RawMessage(`{"q":"ok?"}`), nil)
+			ans, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("confirm"), json.RawMessage(`{"q":"ok?"}`), nil)
 			if err != nil {
 				return 0, err
 			}
@@ -58,12 +58,12 @@ func TestDurableGraphMigrationCompatibleMidNodeApprovalAndInterrupt(t *testing.T
 
 	// Pause at approval wait under v1.
 	waitApproval, err := dV1.Run(ctx, "run-1", 5, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.True(t, waitApproval.Waiting)
 
-	// Approve under v1, then pause at mid-node AwaitInput after child op completes.
+	// Approve under v1, then pause at mid-node Await after child op completes.
 	waitInterrupt, err := dV1.Run(ctx, "run-1", 0, waitApproval.Key)
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, waitInterrupt.Interrupts, 1)
 	require.Equal(t, 1, childCalls)
 
@@ -76,7 +76,7 @@ func TestDurableGraphMigrationCompatibleMidNodeApprovalAndInterrupt(t *testing.T
 	})
 	require.NoError(t, err)
 	_, err = dV2NoMig.Resume(ctx, "run-1", workflow.ResumeRequest{Key: waitInterrupt.Interrupts[0].Key, Input: json.RawMessage(`3`)})
-	require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 
 	// Diagnose without policy reports blocked; with policy reports migratable (read-only).
 	dV2, err := makeGraph(2).CompileDurable(ctx, workflow.DurableConfig{
@@ -161,7 +161,7 @@ func TestDurableGraphMigrationBreakingBoundaryVsMidNode(t *testing.T) {
 
 	// Run 1 pauses mid-node at step2 approval (cp.Key != "").
 	_, err = dV1.Run(ctx, "mid-node", stateV1{Value: 1}, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 
 	// Run 2 simulates a clean node-boundary checkpoint (routing=true after step1, cp.Key == "").
 	cpBoundary, err := store.Load(ctx, "mid-node")
@@ -217,7 +217,7 @@ func TestDurableGraphMigrationBreakingBoundaryVsMidNode(t *testing.T) {
 
 	// Mid-node paused checkpoint must be refused by breaking migration.
 	_, err = dV2.Run(ctx, "mid-node", stateV2{}, "")
-	require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 
 	// Boundary checkpoint migrates cleanly, routes stage1->stage2, and finishes without re-running stage1.
 	done, err := dV2.Run(ctx, "boundary", stateV2{}, "")
@@ -250,7 +250,7 @@ func TestDurableGraphMigrationPolicyValidationAndTransformFailure(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v2"}, workflow.WithMigrationPolicy(tc.policy))
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		})
 	}
 
@@ -258,7 +258,7 @@ func TestDurableGraphMigrationPolicyValidationAndTransformFailure(t *testing.T) 
 	dV1, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1", ApprovalNodes: []string{"effect"}})
 	require.NoError(t, err)
 	_, err = dV1.Run(ctx, "err-run", 1, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 
 	sentinel := errors.New("transform failed")
 	dV2, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v2", ApprovalNodes: []string{"effect"}},

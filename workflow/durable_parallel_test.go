@@ -70,7 +70,7 @@ func TestDurableParallelResumeAndMergeFailure(t *testing.T) {
 	run, err := g.CompileDurable(ctx, cfg)
 	require.NoError(t, err)
 	wait, err := run.Run(ctx, "parallel", 10, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	failed, err := run.Run(ctx, "parallel", 999, wait.Key)
 	require.ErrorContains(t, err, "branch unavailable")
 	require.Equal(t, 10, failed.State)
@@ -481,10 +481,10 @@ func TestDurableParallelRejectsCorruptCheckpoint(t *testing.T) {
 
 			_, err = run.Run(ctx, "edited", 1, "")
 			if tc.corrupt {
-				require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
+				require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 				return
 			}
-			require.ErrorContains(t, err, `parallel branch "a": [AGENT_EXECUTION]: m`)
+			require.ErrorContains(t, err, `parallel branch "a": m`)
 		})
 	}
 }

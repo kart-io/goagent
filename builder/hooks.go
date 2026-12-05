@@ -52,20 +52,6 @@ type ToolFilterResult struct {
 // only changes what the model sees; authorization stays with the Dispatcher.
 type ToolFilterHook func(ctx context.Context, selection *ToolSelection) (ToolFilterResult, error)
 
-// WithToolFilter appends a ToolFilter hook (stage tools.StageToolSelect). It
-// runs before every model request, after tools.AuthorizeExposure has removed
-// the Dispatcher tools its Authorization denies (each emitting a
-// tool_filtered event with path authorization/<tool>), and before the final
-// request is narrowed to ReturnDirectTools, so it only chooses among
-// authorized tools. Each removed tool emits a tool_filtered event; in
-// monitor mode (tools.HookMonitor) the result is recorded as hook_monitor
-// events and nothing is narrowed. In durable runs the result and Reason are
-// journaled per step and replayed on resume.
-func (b *AgentBuilder) WithToolFilter(spec tools.HookSpec, hook ToolFilterHook) *AgentBuilder {
-	b.config.ToolFilters = append(b.config.ToolFilters, HookRule[ToolFilterHook]{Spec: spec, Hook: hook})
-	return b
-}
-
 // hookSpecsOf 补齐阶段并检查钩子非空，返回按注册顺序的声明。
 func hookSpecsOf[H any](stage tools.HookStage, rules []HookRule[H]) ([]tools.HookSpec, error) {
 	specs := make([]tools.HookSpec, 0, len(rules))
@@ -77,7 +63,7 @@ func hookSpecsOf[H any](stage tools.HookStage, rules []HookRule[H]) ([]tools.Hoo
 			continue
 		}
 		if v := reflect.ValueOf(r.Hook); !v.IsValid() || v.Kind() == reflect.Func && v.IsNil() {
-			errs = append(errs, agentErrors.Newf(agentErrors.CodeInvalidConfig, "%s 阶段的钩子 %q 为 nil", stage, spec.Name).WithComponent("builder").WithOperation("validate_hooks"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s 阶段的钩子 %q 为 nil", stage, spec.Name))
 		}
 		specs = append(specs, spec)
 	}
@@ -85,7 +71,7 @@ func hookSpecsOf[H any](stage tools.HookStage, rules []HookRule[H]) ([]tools.Hoo
 }
 
 // validateHooks 把循环钩子与 Dispatcher 管道钩子的声明合成一张图：名字唯一、同阶段写入不冲突、模式与失败策略受阶段支持。
-func (b *AgentBuilder) validateHooks() error {
+func (b *specBuilder) validateHooks() error {
 	var specs []tools.HookSpec
 	var errs []error
 	collect := func(s []tools.HookSpec, err error) {
@@ -100,7 +86,7 @@ func (b *AgentBuilder) validateHooks() error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	if b.dispatcherSet && b.dispatcher != nil {
+	if b.dispatcher != nil {
 		specs = append(specs, b.dispatcher.HookSpecs()...)
 	}
 	_, err := tools.BuildHookGraph(specs)
@@ -151,7 +137,7 @@ func keepTools(name string, offered []interfaces.Tool, keep []string) ([]interfa
 		}
 	}
 	if len(unknown) > 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具过滤器 %q 只能从给定的工具中选择，未提供：%v", name, unknown).WithComponent("builder").WithOperation("filter_tools")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "工具过滤器 %q 只能从给定的工具中选择，未提供：%v", name, unknown)
 	}
 	var out []interfaces.Tool
 	for _, t := range offered {

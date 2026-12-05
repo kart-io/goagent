@@ -49,10 +49,10 @@ func WithResumeHandler[T any](fn func(context.Context, string, *GraphSnapshot[T]
 // business idempotency. Resume cannot create a new run or edit an executing node.
 func (d *DurableGraph[T]) Resume(ctx context.Context, id string, req ResumeRequest) (*GraphSnapshot[T], error) {
 	if d == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compiled durable graph is required").WithComponent("workflow").WithOperation("resume")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph is required")
 	}
 	if req.Key == "" {
-		return nil, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.CodeInvalidInput, "waiting checkpoint key is required").WithComponent("workflow").WithOperation("resume")}
+		return nil, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "waiting checkpoint key is required")}
 	}
 	var initial T
 	return d.run(ctx, d.store, id, initial, req.Key, req.Input, func(core.StreamChunk[*GraphSnapshot[T]]) error { return nil })
@@ -66,7 +66,7 @@ func (d *DurableGraph[T]) Resume(ctx context.Context, id string, req ResumeReque
 // leaf interrupts may still pass raw input via durable.WithResume.
 func WithResume(ctx context.Context, operationKey string, req ResumeRequest) (context.Context, error) {
 	if operationKey == "" || req.Key == "" {
-		return nil, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.CodeInvalidInput, "operation and checkpoint keys are required").WithComponent("workflow").WithOperation("with_resume")}
+		return nil, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "operation and checkpoint keys are required")}
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
@@ -82,7 +82,7 @@ func (d *DurableGraph[T]) applyResume(ctx context.Context, id string, cp *durabl
 		}
 	}()
 	if d.resumeHandler == nil {
-		return next, state, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.CodeInvalidInput, "human input requires WithResumeHandler").WithComponent("workflow").WithOperation("apply_resume")}
+		return next, state, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "human input requires WithResumeHandler")}
 	}
 	state, err = d.decodeCheckpoint(id, cp)
 	if err != nil {

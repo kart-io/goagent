@@ -62,7 +62,7 @@ func (p *ReActOutputParser) Parse(ctx context.Context, text string) (*ReActOutpu
 		if result.FinalAnswer != "" {
 			return result, nil
 		}
-		return nil, agentErrors.New(agentErrors.CodeParserMissingField, "final answer is empty")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "final answer is empty")
 	}
 
 	// 解析思考
@@ -74,10 +74,7 @@ func (p *ReActOutputParser) Parse(ctx context.Context, text string) (*ReActOutpu
 	if matches := p.actionPattern.FindStringSubmatch(text); len(matches) > 1 {
 		result.Action = strings.TrimSpace(matches[1])
 	} else {
-		return nil, agentErrors.New(agentErrors.CodeParserMissingField, "no action found in output").
-			WithComponent("react_parser").
-			WithOperation("parse").
-			WithContext("text_length", len(text))
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "no action found in output")
 	}
 
 	// 解析行动输入
@@ -123,23 +120,15 @@ func (p *ReActOutputParser) ParseWithRetry(ctx context.Context, text string, max
 		lastErr = err
 	}
 	if lastErr == nil {
-		lastErr = agentErrors.Newf(agentErrors.CodeInvalidConfig, "no parse attempted: maxRetries=%d", maxRetries).
-			WithComponent("react_parser").
-			WithOperation("parse_with_retry").
-			WithContext("max_retries", maxRetries)
+		lastErr = agentErrors.Newf(agentErrors.KindInvalidConfig, "no parse attempted: maxRetries=%d", maxRetries)
 	}
-	return nil, agentErrors.Wrap(lastErr, agentErrors.CodeParserFailed, "failed to parse after retries").
-		WithComponent("react_parser").
-		WithOperation("parse_with_retry").
-		WithContext("max_retries", maxRetries)
+	return nil, agentErrors.Wrap(lastErr, agentErrors.KindInternal, "failed to parse after retries")
 }
 
 // Validate 验证解析结果
 func (p *ReActOutputParser) Validate(parsed *ReActOutput) error {
 	if parsed == nil {
-		return agentErrors.New(agentErrors.CodeParserFailed, "parsed output is nil").
-			WithComponent("react_parser").
-			WithOperation("validate")
+		return agentErrors.New(agentErrors.KindInternal, "parsed output is nil")
 	}
 
 	// 检查是否有最终答案或行动
@@ -148,17 +137,11 @@ func (p *ReActOutputParser) Validate(parsed *ReActOutput) error {
 	}
 
 	if parsed.Action == "" {
-		return agentErrors.New(agentErrors.CodeParserMissingField, "missing action in parsed output").
-			WithComponent("react_parser").
-			WithOperation("validate").
-			WithContext("field", "action")
+		return agentErrors.New(agentErrors.KindInvalidInput, "missing action in parsed output")
 	}
 
 	if parsed.ActionInput == nil {
-		return agentErrors.New(agentErrors.CodeParserMissingField, "missing action_input in parsed output").
-			WithComponent("react_parser").
-			WithOperation("validate").
-			WithContext("field", "action_input")
+		return agentErrors.New(agentErrors.KindInvalidInput, "missing action_input in parsed output")
 	}
 
 	return nil

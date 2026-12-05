@@ -12,26 +12,9 @@
 
 检查器还约束 `constants/` 内的错误常量归属：`Err*`、`ErrorField*`、`Code*` 及已知 LLM 失败提示须移入 `errors/`；HTTP 状态码、错误字段和错误事件等协议约定可保留。
 
-## 错误构造与独立边界
+## 错误模型与行为接口
 
-框架生产代码的业务错误使用 `github.com/kart-io/goagent/errors` 的 `AgentError` 构造函数，提供错误码及组件、操作或参数信息。稳定控制信号由该包集中定义为不可变的 `SentinelError`，调用方直接引用中央哨兵并使用标准库 `errors.Is/As`；同码的不同哨兵仍保持独立身份。原错误入口迁移后删除，不保留兼容变量。
-
-检查器按实际导入路径识别标准库 `errors`，拒绝框架代码中的 `errors.New` 引用，包含显式导入别名及把构造函数赋给变量的写法；同时拒绝标准库 `errors` 的点导入。局部同名变量、框架包自己的 `errors.New`、标准库 `errors.Is/As/Join` 不受影响。
-
-无真实 `%w` 动词的业务 `fmt.Errorf` 使用框架 `Newf` 或专用构造器，补齐分类和组件/操作信息。标准 `fmt.Errorf` 只保留明确的错误链包装（包括给构造函数加括号的直接调用），支持索引参数和多个 `%w`；`%%w` 是文本转义，不算包装；超长宽度/精度按标准 fmt 的数字解析终止规则处理，不能把无实际包装的格式放行。检查器按实际 `fmt` 导入路径识别别名，拒绝点导入、构造函数间接引用和不能静态确认包装格式的写法。已有 `%w` 不额外改成新业务类别，保留错误链顺序、哨兵身份与等待叶子。
-
-以下目录保留独立错误模型，允许标准库错误构造：
-
-| 范围 | 原因 |
-|---|---|
-| `errors/` | 中央错误模型的实现位置 |
-| `codec/` | 独立格式转换入口，不反向依赖框架错误实现 |
-| `harness/env/` | 无框架内部依赖的通用环境接口 |
-| `examples/`、`scripts/`、顶层 `cmd/` | 示例和命令行的本地参数、运行错误 |
-| `evaluation/` 内含 `cmd/` 目录段的命令行 | 基准运行器的命令行错误；`evaluation/budget.go` 等框架源码仍检查 |
-| `testing/`、`core/durable/storetest/`、`*_test.go` | 独立测试工具和故障注入；测试文件继续执行格式库导入检查 |
-
-允许范围按目录段判断：`harness/env_extra/` 和 `core/cmd/` 不因名称相近而豁免。此规则不改变标准库 context、fs、io 错误的身份或错误链语义。
+框架业务错误通过 `github.com/kart-io/goagent/errors` 的行为接口（`CodedError`、`RetryableError`、`ModelVisibleError`）统一提取错误码、可重试性与模型可见消息，并保留 `*AgentError` 与不可变 `SentinelError` 供边界层和稳定控制信号使用。子包可自由使用标准库 `errors.New`、`fmt.Errorf` 与轻量领域错误类型，仅在需要统一分类或结构化元数据时实现行为接口或构造 `AgentError`。`errors` 包只依赖标准库（含 `log/slog`）与 `constants`，不耦合第三方日志库。
 
 ## 分层
 

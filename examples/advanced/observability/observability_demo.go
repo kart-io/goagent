@@ -87,11 +87,7 @@ func main() {
 
 	// 创建 Agent
 	llmClient := &MockLLMClient{}
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("You are a helpful AI assistant with full observability.").
-		WithMetadata("agent.name", "observability-agent").
-		WithMetadata("agent.type", "demo").
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "You are a helpful AI assistant with full observability.", Metadata: map[string]any{"agent.name": "observability-agent", "agent.type": "demo"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("Failed to create agent: %v", err)
 	}

@@ -195,11 +195,8 @@ func (m *RateLimitMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolI
 			}
 
 			return nil, errors.Wrap(
-				errors.Newf(errors.CodeMiddlewareExecution, "rate limit exceeded for tool: %s", tool.Name()).
-					WithComponent("rate_limit").
-					WithOperation("execute").
-					WithContext("tool_name", tool.Name()),
-				errors.CodeMiddlewareExecution,
+				errors.Newf(errors.KindInternal, "rate limit exceeded for tool: %s", tool.Name()),
+				errors.KindInternal,
 				"rate limit exceeded",
 			)
 		}

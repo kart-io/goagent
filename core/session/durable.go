@@ -10,7 +10,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // DurableStore exposes the journal of session id as a durable.Store: each Save
@@ -45,7 +44,7 @@ func (s *durableStore) Lock(ctx context.Context, name string) (func() error, err
 // refresh 读入上次之后的快照事件；调用方持有 s.mu。
 func (s *durableStore) refresh(ctx context.Context) error {
 	events, err := s.store.Read(ctx, s.id, s.seq)
-	if errors.Is(err, agentErrors.ErrSessionNotFound) {
+	if errors.Is(err, ErrSessionNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -128,7 +127,7 @@ func (s *durableStore) SaveAll(ctx context.Context, writes ...durable.Write) err
 			}
 			return nil
 		}
-		if !errors.Is(err, agentErrors.ErrSessionConflict) {
+		if !errors.Is(err, ErrSessionConflict) {
 			return err
 		}
 		before := s.seq

@@ -106,7 +106,7 @@ func (a *ConfigurableAgent) plainRecallSlot(ctx context.Context, messages []llm.
 		if _, err := durable.InspectOperation(ctx, "memory/recall"); errors.Is(err, os.ErrNotExist) {
 			for _, id := range []string{"memory/use/0", "model/answer/0"} {
 				if _, err := durable.InspectOperation(ctx, id); err == nil {
-					return recallSlot{}, agentErrors.Newf(agentErrors.CodeStateValidation, "纯聊天轮次已记录 %s，却缺少 memory/recall", id)
+					return recallSlot{}, agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次已记录 %s，却缺少 memory/recall", id)
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return recallSlot{}, err
 				}

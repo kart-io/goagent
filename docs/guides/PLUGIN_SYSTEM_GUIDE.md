@@ -6,7 +6,7 @@ Agent capability packs are covered in the first section; connecting MCP servers 
 
 ## Agent Capability Packs
 
-A plugin bundles tools, prompt sections, loop hooks, middleware, callbacks, and process-level resources, and is installed into an Agent via `plugin.Install`. `builder` does not depend on `plugin`; goagent-harness preset components can wrap plugins directly.
+A plugin bundles tools, prompt sections, loop hooks, middleware, callbacks, and process-level resources, and is composed into a `builder.Spec` via `plugin.Compose`. `builder` does not depend on `plugin`; goagent-harness preset components can wrap plugins directly.
 
 ```go
 type Orders struct{ cfg OrdersConfig }
@@ -28,9 +28,13 @@ if err != nil { return err }
 if err := host.Start(ctx); err != nil { return err }
 defer host.Stop(context.Background())
 
-b := builder.NewSimpleBuilder(client).WithDurableScope("support")
-if err := plugin.Install(ctx, b, host, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4})); err != nil { return err }
-agent, err := b.Build()
+hostSpec := builder.Spec{
+    Client: client,
+    Config: builder.AgentConfig{DurableScope: "support"},
+}
+spec, err := plugin.Compose(ctx, host, hostSpec, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4}))
+if err != nil { return err }
+agent, err := builder.Build(ctx, spec)
 ```
 
 Rules (the code is authoritative):
@@ -66,7 +70,7 @@ mcpTools, err := remote.Tools(ctx, session)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).WithTools(mcpTools...).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: mcpTools})
 ```
 
 For the HTTP transport and behavior notes, see [Official MCP client adapter](PRIORITY_CAPABILITIES.md#official-mcp-client-adapter).

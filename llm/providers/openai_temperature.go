@@ -39,7 +39,7 @@ func (d zeroTemperatureDoer) Do(request *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("解析零温请求：%w", err)
 	}
 	if payload == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeLLMRequest, "零温请求必须为 JSON 对象").WithComponent("openai").WithOperation("serialize_request")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "零温请求必须为 JSON 对象")
 	}
 	payload["temperature"] = json.RawMessage("0")
 	data, err = json.Marshal(payload)

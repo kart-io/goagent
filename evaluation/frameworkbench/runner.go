@@ -49,14 +49,14 @@ type counts struct{ model, tool atomic.Int64 }
 func (c *counts) reset() { c.model.Store(0); c.tool.Store(0) }
 func validateArgs(args map[string]any) error {
 	if len(args) != 1 || args["order_id"] != "DEMO-1001" {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "wrong tool arguments: %v", args).WithComponent("evaluation/frameworkbench").WithOperation("validate_args")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "wrong tool arguments: %v", args)
 	}
 	return nil
 }
 
 func NewRunner(framework, scenario string) (*Runner, error) {
 	if scenario != "graph_8" && scenario != "branch_loop_8" && scenario != "agent_tool" && scenario != "stream_64" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "unknown scenario %q", scenario).WithComponent("evaluation/frameworkbench").WithOperation("new_runner")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "unknown scenario %q", scenario)
 	}
 	switch framework {
 	case "goagent":
@@ -64,7 +64,7 @@ func NewRunner(framework, scenario string) (*Runner, error) {
 	case "eino":
 		return newEino(scenario)
 	}
-	return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "unknown framework %q", framework).WithComponent("evaluation/frameworkbench").WithOperation("new_runner")
+	return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "unknown framework %q", framework)
 }
 
 func newGoAgent(scenario string) (*Runner, error) {
@@ -111,17 +111,23 @@ func newGoAgent(scenario string) (*Runner, error) {
 	}
 	c := &counts{}
 	m := &goModel{counts: c, scenario: scenario}
-	b := builder.NewSimpleBuilder(m).WithTimeout(5 * time.Minute).WithMaxIterations(2)
+	spec := builder.Spec{
+		Client: m,
+		Config: builder.AgentConfig{
+			Timeout:       5 * time.Minute,
+			MaxIterations: 2,
+		},
+	}
 	if scenario == "agent_tool" {
-		b = b.WithTools(tools.NewFunctionTool("lookup", "Look up refund_days for an order", ToolSchema, func(_ context.Context, args map[string]any) (any, error) {
+		spec.Tools = []interfaces.Tool{tools.NewFunctionTool("lookup", "Look up refund_days for an order", ToolSchema, func(_ context.Context, args map[string]any) (any, error) {
 			if err := validateArgs(args); err != nil {
 				return nil, err
 			}
 			c.tool.Add(1)
 			return "30", nil
-		}))
+		})}
 	}
-	agent, err := b.Build()
+	agent, err := builder.Build(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +176,11 @@ type goModel struct {
 func (m *goModel) Provider() shared.Provider { return shared.ProviderOpenAI }
 func (m *goModel) IsAvailable() bool         { return true }
 func (m *goModel) Complete(context.Context, *llm.CompletionRequest) (*llm.CompletionResponse, error) {
-	return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "unexpected nonstream model path").WithComponent("evaluation/frameworkbench").WithOperation("complete")
+	return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unexpected nonstream model path")
 }
 
 func (m *goModel) Chat(context.Context, []llm.Message) (*llm.CompletionResponse, error) {
-	return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "unexpected chat path").WithComponent("evaluation/frameworkbench").WithOperation("chat")
+	return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unexpected chat path")
 }
 
 func (m *goModel) CompleteStream(ctx context.Context, r *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
@@ -200,7 +206,7 @@ func (m *goModel) CompleteToolsStream(_ context.Context, r *llm.CompletionReques
 	if len(r.Messages) > 0 && r.Messages[len(r.Messages)-1].Role == "tool" {
 		last := r.Messages[len(r.Messages)-1]
 		if last.Content != "30" || last.ToolCallID != "call-1" {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool result not preserved: %+v", last).WithComponent("evaluation/frameworkbench").WithOperation("complete_tools_stream")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "tool result not preserved: %+v", last)
 		}
 		ch <- &llm.StreamChunk{Delta: last.Content}
 		ch <- &llm.StreamChunk{Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 2}}
@@ -332,7 +338,7 @@ func (m *einoModel) Generate(_ context.Context, msg []*schema.Message, _ ...mode
 	if len(msg) > 0 && msg[len(msg)-1].Role == schema.Tool {
 		last := msg[len(msg)-1]
 		if last.Content != "30" || last.ToolCallID != "call-1" {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool result not preserved: %+v", last).WithComponent("evaluation/frameworkbench").WithOperation("generate")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "tool result not preserved: %+v", last)
 		}
 		return &schema.Message{Role: schema.Assistant, Content: last.Content, ResponseMeta: &schema.ResponseMeta{FinishReason: "stop", Usage: &schema.TokenUsage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2}}}, nil
 	}
@@ -342,7 +348,7 @@ func (m *einoModel) Generate(_ context.Context, msg []*schema.Message, _ ...mode
 func (m *einoModel) Stream(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
 	m.counts.model.Add(1)
 	if m.scenario != "stream_64" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "unexpected stream").WithComponent("evaluation/frameworkbench").WithOperation("stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unexpected stream")
 	}
 	parts := make([]*schema.Message, 64)
 	for i := range parts {
@@ -380,7 +386,7 @@ func Validate(scenario string, result Outcome) error {
 		want = Outcome{Answer: strings.Repeat("x", 64), ModelCalls: 1, Chunks: 64}
 	}
 	if result.Answer != want.Answer || result.ModelCalls != want.ModelCalls || result.ToolCalls != want.ToolCalls || result.Chunks != want.Chunks {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "contract failure %s: got %+v want %+v", scenario, result, want).WithComponent("evaluation/frameworkbench").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInternal, "contract failure %s: got %+v want %+v", scenario, result, want)
 	}
 	return nil
 }

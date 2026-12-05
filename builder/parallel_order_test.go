@@ -47,11 +47,15 @@ func runOrder(t *testing.T, parallel *int, viaDispatcher bool) ([]string, []stri
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("0", "1", "2", "3", "4")}},
 		[]*llm.StreamChunk{{Delta: "汇总"}, {Done: true, FinishReason: "stop"}},
 	)
-	b := NewSimpleBuilder(model).WithTools(ts...).WithMaxIterations(3)
-	if parallel != nil {
-		b = b.WithParallelToolCalls(*parallel)
+	spec := Spec{
+		Client: model,
+		Tools:  ts,
+		Config: AgentConfig{MaxIterations: 3},
 	}
-	agent, err := b.Build()
+	if parallel != nil {
+		spec.Config.ParallelToolCalls = *parallel
+	}
+	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "顺序")
 	require.NoError(t, err)

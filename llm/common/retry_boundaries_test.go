@@ -23,12 +23,12 @@ func TestExecuteWithRetry真实延迟边界(t *testing.T) {
 				value, err := common.ExecuteWithRetry(context.Background(), common.RetryConfig{Retries: 1, BaseDelay: delay}, "test", func(context.Context) (int, error) {
 					calls++
 					if calls == 1 {
-						return 0, agentErrors.NewLLMRateLimitError("test", "m", 0)
+						return 0, agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "m", 0)
 					}
 					return 42, nil
 				})
 				if delay < 0 {
-					require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+					require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 					require.Zero(t, calls)
 				} else {
 					require.NoError(t, err)
@@ -50,7 +50,7 @@ func TestExecuteWithRetry取消后不再调用(t *testing.T) {
 		_, err := common.ExecuteWithRetry(ctx, common.RetryConfig{Retries: 2}, "test", func(context.Context) (int, error) {
 			calls++
 			cancel()
-			return 0, agentErrors.NewLLMRateLimitError("test", "m", 0)
+			return 0, agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "m", 0)
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		if canceledBefore {
@@ -63,7 +63,7 @@ func TestExecuteWithRetry取消后不再调用(t *testing.T) {
 
 func TestIsRetryable尊重提供方与标准取消(t *testing.T) {
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, &llm.ProviderError{Err: errors.New("证书验证失败")}} {
-		err := agentErrors.NewLLMRequestError("test", "m", cause)
+		err := agentErrors.Wrapf(cause, agentErrors.KindInternal, "LLM request failed (%s/%s)", "test", "m")
 		require.False(t, common.IsRetryable(err), "%v", err)
 	}
 	require.True(t, common.IsRetryable(&llm.ProviderError{StatusCode: 503, Err: errors.New("服务暂不可用")}))
@@ -78,7 +78,7 @@ func TestExecuteWithRetry超时与退避饱和(t *testing.T) {
 		return 0, &llm.ProviderError{StatusCode: 503, Err: errors.New("服务暂不可用")}
 	})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Equal(t, agentErrors.CodeContextTimeout, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindTimeout, agentErrors.KindOf(err))
 	require.Equal(t, 1, calls)
 }
 
@@ -103,6 +103,6 @@ func TestExecuteWithRetry真实HTTP保留重试信息(t *testing.T) {
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, 503, pe.StatusCode)
 	require.Equal(t, 2*time.Second, pe.RetryAfter)
-	require.Equal(t, 2, agentErrors.GetContext(err)["retry_attempt"])
+	require.Contains(t, err.Error(), "attempt 2/")
 	require.True(t, common.IsRetryable(err))
 }

@@ -35,9 +35,7 @@ func rejectImages(request *agentllm.CompletionRequest) error {
 	}
 	for _, msg := range request.Messages {
 		if len(msg.Images) > 0 {
-			return agentErrors.New(agentErrors.CodeInvalidInput, "deepseek: images not supported").
-				WithComponent("deepseek").
-				WithOperation("build_request")
+			return agentErrors.New(agentErrors.KindInvalidInput, "deepseek: images not supported")
 		}
 	}
 	return nil

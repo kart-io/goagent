@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/tools"
@@ -49,11 +50,11 @@ func TestLongTermMemoryRecallsAndEnqueues(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
 	m, _ := newTestMemory(t, ctx, "用户喜欢喝美式咖啡")
 
-	_, err := NewSimpleBuilder(newScriptModel()).WithTools(plainTool()).WithLongTermMemory(m).Build()
+	_, err := Build(context.Background(), Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{LongTermMemory: m}})
 	require.Error(t, err, "长期记忆需要会话日志")
 
 	model := newScriptModel(callTool("c1", "lookup"), answer("推荐美式"), failing(errors.New("模型不可用")), answer("好的"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithSessionLog(log).WithSessionID("s").WithLongTermMemory(m).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m, MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")
@@ -125,7 +126,7 @@ func TestLongTermMemoryAbortedTurnUsesStartBinding(t *testing.T) {
 	bob := memory.WithNamespace(context.Background(), "t1", "bob")
 	m, _ := newTestMemory(t, alice)
 	model := newScriptModel(failing(errors.New("模型不可用")), answer("好的"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithSessionLog(log).WithSessionID("s").WithLongTermMemory(m).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(alice, "第一轮")
 	require.Error(t, err)
@@ -163,7 +164,7 @@ func TestLongTermMemoryFiltersLegacyRecallBlocks(t *testing.T) {
 	require.NoError(t, err)
 
 	model := newScriptModel(answer("好的"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithSessionLog(log).WithSessionID("s").WithLongTermMemory(m).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
 	require.NoError(t, err)
@@ -177,7 +178,7 @@ func TestLongTermMemoryToolsUseTurnBinding(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
 	m, _ := newTestMemory(t, ctx)
 	model := newScriptModel(callToolWith("c1", constants.ToolMemorySave, `{"content":"用户住在杭州"}`), answer("记住了"))
-	agent, err := NewSimpleBuilder(model).WithTools(m.Tools()...).WithSessionLog(session.NewMemoryStore()).WithSessionID("s").WithLongTermMemory(m).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: m.Tools(), Config: AgentConfig{SessionLog: session.NewMemoryStore(), SessionID: "s", LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "记住我住在杭州")
 	require.NoError(t, err)
@@ -212,8 +213,7 @@ func TestLongTermMemoryDurableResumeDropsForgotten(t *testing.T) {
 	run := func(ctx context.Context, model *scriptModel) (*AgentOutput, error) {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 		require.NoError(t, err)
-		agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("memory").
-			WithTools(dispatched...).WithLongTermMemory(m).WithMaxIterations(4).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4}})
 		require.NoError(t, err)
 		crash.Store = session.DurableStore(store, "s")
 		return agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "run-1"), crash), "推荐一杯咖啡")
@@ -225,7 +225,7 @@ func TestLongTermMemoryDurableResumeDropsForgotten(t *testing.T) {
 	require.True(t, found, "首次执行的请求带召回块")
 
 	_, err = run(memory.WithNamespace(context.Background(), "t1", "bob"), newScriptModel(answer("x")))
-	require.ErrorIs(t, err, agentErrors.ErrMemoryNamespaceChanged, "恢复时换了命名空间")
+	require.ErrorIs(t, err, memory.ErrMemoryNamespaceChanged, "恢复时换了命名空间")
 
 	require.NoError(t, m.Forget(ns, ids[0]))
 	resumed := newScriptModel(answer("推荐美式"))
@@ -280,8 +280,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			run := func(model *scriptModel) error {
 				dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 				require.NoError(t, err)
-				agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("memory").
-					WithTools(dispatched...).WithLongTermMemory(m).WithRequestHook(testSpec("request", ""), c.hook).WithMaxIterations(4).Build()
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: c.hook}}}})
 				require.NoError(t, err)
 				crash.Store = session.DurableStore(store, "s")
 				_, err = agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), crash), "推荐一杯咖啡")
@@ -295,7 +294,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			require.NoError(t, m.Forget(ns, ids[0]))
 			resumed := newScriptModel(answer("推荐美式"))
 			err := run(resumed)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "意图冲突：%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "意图冲突：%v", err)
 			require.ErrorContains(t, err, "intent")
 			require.Zero(t, resumed.count(), "意图不一致时不重发已完成的步骤")
 		})
@@ -319,8 +318,7 @@ func TestLongTermMemoryResumesG0Journal(t *testing.T) {
 	dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
 	resumed := newScriptModel(answer("推荐美式"))
-	agent, err := NewSimpleBuilder(resumed).WithSessionID("s").WithSessionLog(store).WithDurableScope("memory").
-		WithTools(dispatched...).WithLongTermMemory(m).WithMaxIterations(4).Build()
+	agent, err := Build(context.Background(), Spec{Client: resumed, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4}})
 	require.NoError(t, err)
 	journal := session.DurableStore(store, "s")
 	out, err := agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), journal), "推荐一杯咖啡")

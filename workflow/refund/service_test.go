@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow/refund"
 )
 
@@ -39,14 +38,14 @@ func (s *memoryStore) Transaction(_ context.Context, f func(refund.Transaction) 
 func (t *memoryTx) Order(context.Context, string) (refund.Order, error) { return t.order, nil }
 func (t *memoryTx) Request(_ context.Context, id string) (refund.Request, string, error) {
 	if t.req.RequestID != id {
-		return refund.Request{}, "", agentErrors.ErrRefundNotFound
+		return refund.Request{}, "", refund.ErrRefundNotFound
 	}
 	return t.req, t.actor, nil
 }
 
 func (t *memoryTx) Receipt(context.Context, string) (string, error) {
 	if t.receipt == "" {
-		return "", agentErrors.ErrRefundNotFound
+		return "", refund.ErrRefundNotFound
 	}
 	return t.receipt, nil
 }

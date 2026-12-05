@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/core/durable"
 )
 
 // NamespaceVersion 是一个读命名空间的版本：遗忘、回退与 Purge 都会改变它，模型缓存把它放进键里使旧条目失效。
@@ -39,7 +39,7 @@ func (m *Memory) namespaceVersion(ctx context.Context, ns []string) (NamespaceVe
 			return NamespaceVersion{}, err
 		}
 		h, err := loadHead(ctx, m.scoped(ns, meta.Current))
-		if err != nil && !errors.Is(err, agentErrors.ErrScopeRemoved) {
+		if err != nil && !errors.Is(err, durable.ErrScopeRemoved) {
 			return NamespaceVersion{}, err
 		}
 		after, err := m.loadMeta(ctx, ns)

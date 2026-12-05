@@ -34,7 +34,7 @@ func TestDoMigrateIntentAcceptsAndUpgradesCompletedRecord(t *testing.T) {
 		calls++
 		return json.RawMessage(`{"answer":"new"}`), nil
 	})
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 	require.Equal(t, 1, calls)
 
 	// With MigrateIntent rejecting, still refused.
@@ -48,7 +48,7 @@ func TestDoMigrateIntentAcceptsAndUpgradesCompletedRecord(t *testing.T) {
 		calls++
 		return json.RawMessage(`{"answer":"new"}`), nil
 	})
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// Under ReplayOnly, accepting replays without mutating the store.
 	roRec, err := durable.Do(durable.WithReplayOnly(jctx), "op", newIntent, durable.OperationPolicy{
@@ -108,7 +108,7 @@ func TestDoMigrateIntentRejectsNonCompletedAndHandlesErrorsAndPanic(t *testing.T
 			return true, nil
 		},
 	}, func(context.Context) (json.RawMessage, error) { return nil, nil })
-	require.ErrorIs(t, err, agentErrors.ErrOperationIntentChanged)
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 	require.False(t, called)
 
 	// Completed record: error and panic are surfaced cleanly.

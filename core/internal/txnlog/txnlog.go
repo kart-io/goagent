@@ -42,7 +42,7 @@ func (l *Log) lock(ctx context.Context) (func() error, error) {
 		return nil, err
 	}
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeLockUnavailable, "提交日志锁不可用").WithComponent("txnlog").WithOperation("lock")
+		return nil, agentErrors.Newf(agentErrors.KindUnavailable, "提交日志锁不可用")
 	}
 	return lock.Close, nil
 }

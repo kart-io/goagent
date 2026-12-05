@@ -53,7 +53,7 @@ func run(ctx context.Context) (err error) {
 		})); e != nil {
 			return e
 		}
-		b, report, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
+		spec, report, e := execution.NewGovernedSpec(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 2, MaxQueued: 8,
 			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
@@ -66,7 +66,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		b.WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if out.Result != "回执" {
 				return fmt.Errorf("最终回执不匹配")
 			}
@@ -76,7 +76,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		a, e := b.BuildContext(bound)
+		a, e := builder.Build(bound, spec)
 		if e != nil {
 			cancel()
 			return e

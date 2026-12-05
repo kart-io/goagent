@@ -82,8 +82,7 @@ func agent(t *testing.T, m *model, tool interfaces.Tool, log session.Store) *bui
 	require.NoError(t, reg.Register(tool))
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
-	a, err := builder.NewSimpleBuilder(m).WithSystemPrompt("你是助手").WithSessionID("s").WithSessionLog(log).
-		WithDurableScope("replay-test").WithTools(d.Tools()...).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: m, SystemPrompt: "你是助手", Tools: d.Tools(), Config: builder.AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "replay-test", MaxIterations: 4}})
 	require.NoError(t, err)
 	return a
 }
@@ -200,8 +199,7 @@ func TestChangedInputWithoutCut(t *testing.T) {
 	require.NoError(t, reg.Register(lookup("42", &runs)))
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
-	a, err := builder.NewSimpleBuilder(&model{}).WithSystemPrompt("你是另一个助手").WithSessionID("s").WithSessionLog(log).
-		WithDurableScope("replay-test").WithTools(d.Tools()...).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: &model{}, SystemPrompt: "你是另一个助手", Tools: d.Tools(), Config: builder.AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "replay-test", MaxIterations: 4}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, turns[0].Input)
 	require.ErrorContains(t, err, "operation intent or attempt policy changed")

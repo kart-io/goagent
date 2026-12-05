@@ -11,7 +11,6 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -86,9 +85,9 @@ func TestGovernedBuilderRejectsMissingControls(t *testing.T) {
 			if which == "无工具" {
 				reg = tools.NewRegistry()
 			}
-			b, _, err := execution.NewGovernedBuilder(mocks.NewScriptedClient(), scope, "agent", reg, cfg)
+			spec, _, err := execution.NewGovernedSpec(mocks.NewScriptedClient(), scope, "agent", reg, cfg)
 			require.Error(t, err)
-			require.Nil(t, b)
+			require.Nil(t, spec.Client)
 		})
 	}
 }
@@ -110,7 +109,7 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 		}
 		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
 	})
-	b, report, err := execution.NewGovernedBuilder(model, scope, "agent", registry, cfg)
+	spec, report, err := execution.NewGovernedSpec(model, scope, "agent", registry, cfg)
 	require.NoError(t, err)
 	require.Equal(t, "run", report.RunID)
 	require.Equal(t, "agent", report.AgentID)
@@ -119,7 +118,7 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	require.True(t, report.Dispatch.AuthorizationConfigured)
 	require.Zero(t, report.Dispatch.MaxConcurrency, "并发与超时由调用方传入，未传即不限")
 	require.Zero(t, report.Dispatch.Timeout)
-	a, err := b.BuildContext(context.Background())
+	a, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "没有绑定")
 	require.Error(t, err)
@@ -139,7 +138,7 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	require.Equal(t, 1, authorized)
 	require.Equal(t, 2, exposed, "每轮模型请求前做一次 Layer 1 暴露裁决")
 	_, err = a.AsRunnable().Invoke(ctx, "额度耗尽")
-	require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
+	require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
 	require.Len(t, model.Requests(), 2)
 	require.Equal(t, 1, effects)
 }
@@ -153,23 +152,17 @@ func TestGovernedBuilderCannotMixBareTools(t *testing.T) {
 		t.Fatal("不应执行")
 		return nil, nil
 	})
-	for _, reverse := range []bool{false, true} {
-		b := builder.NewSimpleBuilder(mocks.NewScriptedClient())
-		if reverse {
-			b.WithTools(bare).WithDispatcher(d)
-		} else {
-			b.WithDispatcher(d).WithTools(bare)
-		}
-		_, err = b.Build()
-		require.Error(t, err)
-	}
-	_, err = builder.NewSimpleBuilder(mocks.NewScriptedClient()).WithDispatcher(nil).Build()
+	_, err = builder.Build(context.Background(), builder.Spec{
+		Client:     mocks.NewScriptedClient(),
+		Tools:      []interfaces.Tool{bare},
+		Dispatcher: d,
+	})
 	require.Error(t, err)
-	b := builder.NewSimpleBuilder(mocks.NewScriptedClient()).WithDispatcher(d)
-	_, err = b.Build()
+	spec := builder.Spec{Client: mocks.NewScriptedClient(), Dispatcher: d}
+	_, err = builder.Build(context.Background(), spec)
 	require.NoError(t, err)
-	_, err = b.Build()
-	require.NoError(t, err, "重复构建不应把派发工具回写到可变Builder")
+	_, err = builder.Build(context.Background(), spec)
+	require.NoError(t, err, "重复构建同一 Spec 不应互相污染")
 }
 
 func TestGovernedBuilderDurableReplay(t *testing.T) {
@@ -182,11 +175,11 @@ func TestGovernedBuilderDurableReplay(t *testing.T) {
 		require.NoError(t, e)
 		scope, e := execution.NewScope(execution.Config{RunID: "run", Journal: store, Budget: controller, Timeout: time.Second, Principal: governedPrincipal})
 		require.NoError(t, e)
-		b, report, e := execution.NewGovernedBuilder(model, scope, "agent", governedRegistry(t, &effects), *governedConfig())
+		spec, report, e := execution.NewGovernedSpec(model, scope, "agent", governedRegistry(t, &effects), *governedConfig())
 		require.NoError(t, e)
 		require.True(t, report.Journaled)
 		require.True(t, report.DurableBudget)
-		a, e := b.BuildContext(context.Background())
+		a, e := builder.Build(context.Background(), spec)
 		require.NoError(t, e)
 		ctx, cancel, e := scope.Bind(context.Background())
 		require.NoError(t, e)

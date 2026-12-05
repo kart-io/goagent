@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -73,7 +74,7 @@ func ValidateBatches(batches []AppendBatch) error {
 			return err
 		}
 		if seen[batch.ID] {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "批量追加的会话重复：%q", batch.ID).WithComponent("session_store").WithOperation("validate_batches")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量追加的会话重复：%q", batch.ID)
 		}
 		seen[batch.ID] = true
 	}
@@ -82,7 +83,7 @@ func ValidateBatches(batches []AppendBatch) error {
 
 func validID(id string) error {
 	if id == "" {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "会话 ID 不能为空").WithComponent("session").WithOperation("validate_id")
+		return agentErrors.New(agentErrors.KindInvalidInput, "会话 ID 不能为空")
 	}
 	return nil
 }
@@ -145,7 +146,7 @@ func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, eve
 	defer s.mu.Unlock()
 	cur := s.sessions[id]
 	if LastSeq(cur) != expected {
-		return 0, fmt.Errorf("%w：期望序号 %d，当前 %d", agentErrors.ErrSessionConflict, expected, LastSeq(cur))
+		return 0, fmt.Errorf("%w：期望序号 %d，当前 %d", ErrSessionConflict, expected, LastSeq(cur))
 	}
 	s.sessions[id] = append(cur, assign(events, expected)...)
 	return expected + int64(len(events)), nil
@@ -163,7 +164,7 @@ func (s *MemoryStore) AppendAll(ctx context.Context, batches ...AppendBatch) ([]
 	defer s.mu.Unlock()
 	for _, batch := range batches {
 		if cur := LastSeq(s.sessions[batch.ID]); cur != batch.Expected {
-			return nil, fmt.Errorf("%w：会话 %q 期望序号 %d，当前 %d", agentErrors.ErrSessionConflict, batch.ID, batch.Expected, cur)
+			return nil, fmt.Errorf("%w：会话 %q 期望序号 %d，当前 %d", ErrSessionConflict, batch.ID, batch.Expected, cur)
 		}
 	}
 	lasts := make([]int64, len(batches))
@@ -184,7 +185,7 @@ func (s *MemoryStore) Read(ctx context.Context, id string, after int64) ([]Event
 	defer s.mu.Unlock()
 	events, ok := s.sessions[id]
 	if !ok {
-		return nil, agentErrors.ErrSessionNotFound
+		return nil, ErrSessionNotFound
 	}
 	n := sort.Search(len(events), func(i int) bool { return events[i].Seq > after })
 	return cloneEvents(events[n:]), nil
@@ -226,10 +227,10 @@ func (s *MemoryStore) Fork(ctx context.Context, src, dst string, upTo int64) err
 	defer s.mu.Unlock()
 	events, ok := s.sessions[src]
 	if !ok {
-		return agentErrors.ErrSessionNotFound
+		return ErrSessionNotFound
 	}
 	if _, ok := s.sessions[dst]; ok {
-		return agentErrors.ErrSessionExists
+		return ErrSessionExists
 	}
 	s.sessions[dst] = cloneEvents(forkRange(events, upTo))
 	return nil
@@ -259,7 +260,7 @@ func (s *MemoryStore) Lock(ctx context.Context, id, name string) (func() error, 
 		select {
 		case <-held:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: %w", agentErrors.ErrLockUnavailable, ctx.Err())
+			return nil, fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
 		}
 	}
 }

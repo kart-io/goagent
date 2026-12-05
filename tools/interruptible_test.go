@@ -8,7 +8,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -17,7 +16,7 @@ func confirmTool(t *testing.T, meta interfaces.ToolMetadata, calls *int) *Functi
 	b := NewFunctionToolBuilder("confirm").WithDescription("向用户确认").WithArgsSchema(`{"type":"object","properties":{}}`).
 		WithFunction(func(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
 			*calls++
-			raw, err := durable.AwaitInput(ctx, "confirm", json.RawMessage(`{"question":"确认？"}`), nil)
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("confirm"), json.RawMessage(`{"question":"确认？"}`), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -71,7 +70,7 @@ func TestToolWithoutInterruptibleCannotPause(t *testing.T) {
 	calls := 0
 	d := dispatcherWith(t, DispatchConfig{}, confirmTool(t, interfaces.ToolMetadata{}, &calls))
 	_, err := d.Invoke(ctx, confirmRequest())
-	require.ErrorIs(t, err, agentErrors.ErrWaitNotResumable)
+	require.ErrorIs(t, err, durable.ErrWaitNotResumable)
 	require.Nil(t, durable.Waits(err))
 }
 

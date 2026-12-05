@@ -149,10 +149,10 @@ func New(cfg Config) (*Memory, error) {
 		cfg.Background = &b
 	}
 	if cfg.Durable == nil || (cfg.Index == nil) != (cfg.Embedder == nil) || (cfg.Communities && !cfg.Graph) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "长期记忆需要 Durable；Index 与 Embedder 须同时提供；Communities 需要 Graph").WithComponent("memory").WithOperation("new")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "长期记忆需要 Durable；Index 与 Embedder 须同时提供；Communities 需要 Graph")
 	}
 	if _, ok := cfg.Durable.(durable.Scoped); !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "长期记忆的 Durable 须实现 durable.Scoped").WithComponent("memory").WithOperation("new")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "长期记忆的 Durable 须实现 durable.Scoped")
 	}
 	defaults := []struct {
 		zero bool
@@ -183,13 +183,13 @@ func New(cfg Config) (*Memory, error) {
 	if cfg.ContextLayout != nil {
 		layout := *cfg.ContextLayout
 		if layout.CoreRunes < 0 || layout.CoreRunes > cfg.RecallRunes-recallHeaderRunes {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "核心记忆额度 %d 超出召回块可用范围", layout.CoreRunes).WithComponent("memory").WithOperation("new")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "核心记忆额度 %d 超出召回块可用范围", layout.CoreRunes)
 		}
 		cfg.ContextLayout = &layout
 	}
 	// Purge 之后旧作用域只在 RetireGrace 内重复擦除，短于 EraseWithin 时擦除窗口会提前结束。
 	if cfg.OnErase != nil && cfg.RetireGrace < cfg.EraseWithin {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "配置 OnErase 时 RetireGrace（%s）不得小于 EraseWithin（%s）", cfg.RetireGrace, cfg.EraseWithin).WithComponent("memory").WithOperation("new")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "配置 OnErase 时 RetireGrace（%s）不得小于 EraseWithin（%s）", cfg.RetireGrace, cfg.EraseWithin)
 	}
 	cfg.RecallK = min(cfg.RecallK, constants.MaxMemoryRecallK)
 	now := cfg.Now
@@ -255,11 +255,11 @@ const errNoChange = sentinel("长期记忆没有需要提交的修改")
 
 // conflict 返回 CodeConflict 错误。
 func conflict(format string, args ...any) error {
-	return agentErrors.Newf(agentErrors.CodeConflict, format, args...).WithComponent("memory")
+	return agentErrors.Newf(agentErrors.KindConflict, format, args...)
 }
 
 func notFound(id string) error {
-	return agentErrors.Newf(agentErrors.CodeStoreNotFound, "长期记忆记录 %q 不存在", id).WithComponent("memory")
+	return agentErrors.Newf(agentErrors.KindNotFound, "长期记忆记录 %q 不存在", id)
 }
 
 // prepare 补齐记录的默认值并校验：ID 为空时生成，命名空间取 ns，生效时间默认为创建时间。

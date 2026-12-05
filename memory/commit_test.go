@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -131,7 +131,7 @@ func TestCommitJobLeaseLostRedo(t *testing.T) {
 		var saves atomic.Int32
 		f.st.h.before = func(op, scope, id string) error {
 			if op == "save" && scope != "" && id == headID && saves.Add(1) == 1 && lose {
-				return agentErrors.ErrLeaseLost
+				return durable.ErrLeaseLost
 			}
 			return nil
 		}

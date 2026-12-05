@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -94,7 +93,7 @@ func RunReconciliationConformance(t *testing.T, newStore func(t *testing.T) mg.R
 			require.NoError(t, st.RecordReconciliation(ctx, r))
 			other := r
 			c.change(&other)
-			require.ErrorIs(t, st.RecordReconciliation(ctx, other), agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, st.RecordReconciliation(ctx, other), mg.ErrManagementConflict)
 			got, err := lookup(t, st, r.TenantID, r.ID)
 			require.NoError(t, err)
 			require.Equal(t, mg.NormalizeReconciliation(r), got)
@@ -111,15 +110,15 @@ func RunReconciliationConformance(t *testing.T, newStore func(t *testing.T) mg.R
 		require.NoError(t, err)
 		require.Equal(t, "not_applied", got.Resolution)
 		_, err = lookup(t, st, tenant(), a.ID)
-		require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+		require.ErrorIs(t, err, mg.ErrManagementNotFound)
 		_, err = lookup(t, st, "", a.ID)
-		require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+		require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	})
 	t.Run("unknown ID is not found", func(t *testing.T) {
 		st, r := newStore(t), record(tenant())
 		require.NoError(t, st.RecordReconciliation(ctx, r))
 		_, err := lookup(t, st, r.TenantID, "rec-unknown")
-		require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+		require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	})
 	for _, c := range []struct {
 		name   string
@@ -131,7 +130,7 @@ func RunReconciliationConformance(t *testing.T, newStore func(t *testing.T) mg.R
 		t.Run(c.name+" is invalid", func(t *testing.T) {
 			r := record(tenant())
 			c.change(&r)
-			require.ErrorIs(t, newStore(t).RecordReconciliation(ctx, r), agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, newStore(t).RecordReconciliation(ctx, r), mg.ErrManagementInvalid)
 		})
 	}
 }

@@ -106,7 +106,7 @@ func (b *BaseProvider) EnsureAPIKey(envVar string, providerName shared2.Provider
 		b.Config.APIKey = os.Getenv(envVar)
 	}
 	if b.Config.APIKey == "" {
-		return agentErrors.NewInvalidConfigError(string(providerName), agentErrors.ErrorFieldAPIKey, fmt.Sprintf(agentErrors.MessageAPIKeyMissing, string(providerName)))
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", string(providerName), agentllm.ErrorFieldAPIKey, fmt.Sprintf(agentllm.MessageAPIKeyMissing, string(providerName)))
 	}
 	return nil
 }
@@ -280,7 +280,7 @@ func DefaultRetryConfig() RetryConfig {
 // attempts 返回总尝试次数：首次尝试加 Retries 次重试。
 func (cfg RetryConfig) attempts(providerName string) (int, error) {
 	if cfg.Retries < 0 {
-		return 0, agentErrors.NewInvalidConfigError(providerName, "retries", "重试次数不能为负数")
+		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, "retries", "重试次数不能为负数")
 	}
 	return cfg.Retries + 1, nil
 }
@@ -294,7 +294,7 @@ type ExecuteFunc[T any] func(ctx context.Context) (T, error)
 func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName string, execute ExecuteFunc[T]) (T, error) {
 	var zero T
 	if cfg.BaseDelay < 0 || cfg.MaxDelay < 0 {
-		return zero, agentErrors.NewInvalidConfigError(providerName, "retry_delay", "重试延迟不能为负数")
+		return zero, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, "retry_delay", "重试延迟不能为负数")
 	}
 
 	maxAttempts, err := cfg.attempts(providerName)
@@ -323,7 +323,7 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 
 		// Last attempt failed
 		if attempt == maxAttempts {
-			return zero, agentErrors.ErrorWithRetry(err, attempt, maxAttempts)
+			return zero, agentErrors.Wrapf(err, agentErrors.KindOf(err), "attempt %d/%d failed", attempt, maxAttempts)
 		}
 
 		// 纳秒级或零延迟不需要随机抖动；饱和运算避免大退避值溢出。
@@ -347,18 +347,15 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 		delay += min(delay, time.Duration(math.MaxInt64)-delay)
 	}
 
-	return zero, agentErrors.NewInternalError(providerName, "execute_with_retry", agentErrors.Newf(agentErrors.CodeInternal, "%s", agentErrors.MessageMaxRetriesExceeded).
-		WithComponent("llm").
-		WithOperation("execute_with_retry").
-		WithContext("provider", providerName))
+	return zero, agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "%s", agentllm.MessageMaxRetriesExceeded), agentErrors.KindInternal, "%s %s failed", providerName, "execute_with_retry")
 }
 
 // retryContextError 保留原始上下文原因，调用方可继续使用 errors.Is。
 func retryContextError(err error) error {
 	if err == context.DeadlineExceeded {
-		return agentErrors.NewContextTimeoutError("llm_request", 0)
+		return agentErrors.Wrapf(context.DeadlineExceeded, agentErrors.KindTimeout, "%s timed out after %ds", "llm_request", 0)
 	}
-	return agentErrors.NewContextCanceledError("llm_request")
+	return agentErrors.Wrap(context.Canceled, agentErrors.KindCanceled, "llm_request"+" canceled")
 }
 
 // HTTPError represents an HTTP error with status code and response body.
@@ -411,13 +408,13 @@ func (p *ProviderCapabilities) AddCapability(cap agentllm.Capability) {
 	p.caps[cap] = true
 }
 
-// MapHTTPError maps an HTTP error to an appropriate AgentError based on status code.
+// MapHTTPError maps an HTTP error to a classified error based on status code.
 // This provides consistent error handling across all providers.
 func MapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) error {
 	return WithHTTPStatus(mapHTTPError(err, providerName, model, parseError), err)
 }
 
-func mapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) *agentErrors.AgentError {
+func mapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) *agentErrors.Error {
 	// Try to get error message from response body
 	errorMsg := ""
 	if parseError != nil {
@@ -427,46 +424,34 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 	switch err.StatusCode {
 	case 400:
 		if errorMsg != "" {
-			return agentErrors.NewInvalidInputError(providerName, "request", errorMsg)
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", providerName, "request", errorMsg)
 		}
-		return agentErrors.NewInvalidInputError(providerName, "request", agentErrors.MessageBadRequest)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", providerName, "request", agentllm.MessageBadRequest)
 	case 401:
 		if errorMsg != "" {
-			return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, errorMsg)
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, agentllm.ErrorFieldAPIKey, errorMsg)
 		}
-		return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, agentErrors.MessageInvalidAPIKey)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, agentllm.ErrorFieldAPIKey, agentllm.MessageInvalidAPIKey)
 	case 403:
 		if errorMsg != "" {
-			return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, errorMsg)
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, agentllm.ErrorFieldAPIKey, errorMsg)
 		}
-		return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, agentErrors.MessageAPIKeyLacksPermissions)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, agentllm.ErrorFieldAPIKey, agentllm.MessageAPIKeyLacksPermissions)
 	case 404:
 		if errorMsg != "" {
-			return agentErrors.NewLLMResponseError(providerName, model, errorMsg)
+			return agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", providerName, model, errorMsg)
 		}
-		return agentErrors.NewLLMResponseError(providerName, model, agentErrors.MessageModelNotFound)
+		return agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", providerName, model, agentllm.MessageModelNotFound)
 	case 429:
 		retryAfter := ParseRetryAfter(err.Headers["Retry-After"])
-		return agentErrors.NewLLMRateLimitError(providerName, model, retryAfter)
+		return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", providerName, model, retryAfter)
 	case 500, 502, 503, 504:
 		if errorMsg != "" {
-			return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "server error: %s", errorMsg).
-				WithComponent("llm").
-				WithOperation("request").
-				WithContext("provider", providerName).
-				WithContext("model", model))
+			return agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "server error: %s", errorMsg), agentErrors.KindInternal, "LLM request failed (%s/%s)", providerName, model)
 		}
-		return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "server error: %d", err.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("provider", providerName).
-			WithContext("model", model))
+		return agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "server error: %d", err.StatusCode), agentErrors.KindInternal, "LLM request failed (%s/%s)", providerName, model)
 	default:
-		return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "unexpected status: %d", err.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("provider", providerName).
-			WithContext("model", model))
+		return agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "unexpected status: %d", err.StatusCode), agentErrors.KindInternal, "LLM request failed (%s/%s)", providerName, model)
 	}
 }
 
@@ -474,15 +459,12 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 // to e's cause as a *llm.ProviderError so that llm.ClassifyError can classify
 // it; the error code is unchanged. e must be a freshly constructed error that
 // has not been shared.
-func WithHTTPStatus(e *agentErrors.AgentError, resp HTTPError) *agentErrors.AgentError {
-	cause := e.Cause
+func WithHTTPStatus(e *agentErrors.Error, resp HTTPError) *agentErrors.Error {
+	cause := e.Err
 	if cause == nil {
-		cause = agentErrors.Newf(agentErrors.CodeLLMRequest, "HTTP %d", resp.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("status_code", resp.StatusCode)
+		cause = agentErrors.Newf(agentErrors.KindInternal, "HTTP %d", resp.StatusCode)
 	}
-	e.Cause = &agentllm.ProviderError{
+	e.Err = &agentllm.ProviderError{
 		StatusCode: resp.StatusCode,
 		RetryAfter: RetryAfterDuration(resp.Headers["Retry-After"], time.Now()),
 		Err:        cause,

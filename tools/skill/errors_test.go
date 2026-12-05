@@ -28,8 +28,8 @@ func TestUnclassifiedReadErrorsPreserveCause(t *testing.T) {
 }
 
 func TestJoinedRequestAndIOErrorsRemainExecutionFailures(t *testing.T) {
-	for _, requestErr := range []error{fs.ErrNotExist, fs.ErrPermission, fs.ErrInvalid, agenterrors.New(agenterrors.CodeInvalidInput, "file byte limit exceeded")} {
-		for _, err := range []error{errors.Join(requestErr, syscall.EIO), errors.Join(syscall.EIO, requestErr), agenterrors.Wrap(syscall.EIO, agenterrors.CodeInvalidInput, "validation and I/O failure")} {
+	for _, requestErr := range []error{fs.ErrNotExist, fs.ErrPermission, fs.ErrInvalid, agenterrors.New(agenterrors.KindInvalidInput, "file byte limit exceeded")} {
+		for _, err := range []error{errors.Join(requestErr, syscall.EIO), errors.Join(syscall.EIO, requestErr), agenterrors.Wrap(syscall.EIO, agenterrors.KindInvalidInput, "validation and I/O failure")} {
 			for _, file := range []string{"", "ref.txt"} {
 				out, got := loadError(context.Background(), &skills.Catalog{}, tools.NewToolErrorResponse(constants.ToolLoadSkill), "missing", file, err)
 				require.ErrorIs(t, got, syscall.EIO)
@@ -42,7 +42,7 @@ func TestJoinedRequestAndIOErrorsRemainExecutionFailures(t *testing.T) {
 
 func TestInstructionLimitsAreCompletedRejections(t *testing.T) {
 	for _, reason := range []string{"skill resource depth limit exceeded", "skill directory entry limit exceeded"} {
-		err := agenterrors.New(agenterrors.CodeInvalidInput, reason)
+		err := agenterrors.New(agenterrors.KindInvalidInput, reason)
 		out, got := loadError(context.Background(), &skills.Catalog{}, tools.NewToolErrorResponse(constants.ToolLoadSkill), "demo", "", err)
 		require.NoError(t, got)
 		message, rejected := tools.RejectedResult(out)

@@ -1,6 +1,4 @@
-// Model configuration error fields and provider error hints.
-
-package errors
+package llm
 
 const (
 	ErrorFieldAPIKey              = "api_key"

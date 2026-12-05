@@ -21,13 +21,13 @@ type OrderLookupRecord struct {
 
 func (b *OrderLookupBackend) validate() error {
 	if b.TenantID == "" || len(b.Records) == 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "orders backend needs a trusted tenant and records").WithComponent("evaluation/agentbench").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "orders backend needs a trusted tenant and records")
 	}
 	seen := map[[2]string]bool{}
 	for _, record := range b.Records {
 		key := [2]string{record.TenantID, record.OrderID}
 		if record.TenantID == "" || record.OrderID == "" || record.Text == "" || seen[key] {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "orders backend has an incomplete or duplicate record").WithComponent("evaluation/agentbench").WithOperation("validate")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "orders backend has an incomplete or duplicate record")
 		}
 		seen[key] = true
 	}
@@ -40,7 +40,7 @@ func (b *OrderLookupBackend) query(ctx context.Context, args map[string]any) (st
 	}
 	id, ok := args["order_id"].(string)
 	if len(args) != 1 || !ok || id == "" {
-		return "", false, agentErrors.Newf(agentErrors.CodeInvalidInput, "lookup requires only a nonempty string order_id").WithComponent("evaluation/agentbench").WithOperation("query")
+		return "", false, agentErrors.Newf(agentErrors.KindInvalidInput, "lookup requires only a nonempty string order_id")
 	}
 	for _, record := range b.Records {
 		if record.TenantID == b.TenantID && record.OrderID == id {

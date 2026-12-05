@@ -144,7 +144,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 // run 执行 shell 命令
 func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(s.Name())
 	if s.invalid != nil {
 		return nil, s.invalid
 	}
@@ -284,7 +284,7 @@ func (s *ShellTool) resolveWorkDir(workDir string) (string, error) {
 		return "", fmt.Errorf("resolve work_dir: %w", err)
 	}
 	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) && rel != "." {
-		return "", agentErrors.Newf(agentErrors.CodeToolValidation, "work_dir must stay inside the root dir")
+		return "", agentErrors.Newf(agentErrors.KindInvalidInput, "work_dir must stay inside the root dir")
 	}
 	return resolved, nil
 }
@@ -306,7 +306,7 @@ func (s *ShellTool) IsCommandAllowed(command string) bool {
 // ExecuteScript 执行脚本的便捷方法
 // 注意：此方法要求 "bash" 命令必须在白名单中
 func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args []string) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("ExecuteScript")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	// 安全检查：验证 bash 命令是否在白名单中
 	if !s.allowedCommands["bash"] && !s.allowedCommands["sh"] {
@@ -330,7 +330,7 @@ func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args [
 // ExecutePipeline 执行管道命令的便捷方法
 // 注意：此方法会验证管道中的每个命令是否在白名单中
 func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("ExecutePipeline")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	// 安全检查：验证每个命令都在白名单中
 	for _, cmd := range commands {
@@ -432,8 +432,7 @@ func (b *ShellToolBuilder) Build() *ShellTool {
 	case b.maxOutput > 0:
 		tool.maxOutput = b.maxOutput
 	case b.maxOutput < 0:
-		tool.invalid = agentErrors.New(agentErrors.CodeInvalidConfig, "shell tool output cap must be positive, 0 or UnlimitedOutput").
-			WithComponent("shell_tool").WithOperation("build")
+		tool.invalid = agentErrors.New(agentErrors.KindInvalidConfig, "shell tool output cap must be positive, 0 or UnlimitedOutput")
 	}
 	tool.rootDir = b.rootDir
 	tool.env = slices.Clone(b.env)

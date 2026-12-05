@@ -16,14 +16,13 @@ func TestNestedAgentDoesNotClaimParentHandleInputs(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	childModel := newScriptModel(answer("child answer"), answer("stolen wake"))
-	child, err := NewSimpleBuilder(childModel).WithTools(plainTool()).WithMaxIterations(2).
-		WithRequestHook(testSpec("request", ""), func(context.Context, *ModelRequest) error {
-			once.Do(func() {
-				close(entered)
-				<-release
-			})
-			return nil
-		}).Build()
+	child, err := Build(context.Background(), Spec{Client: childModel, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+		return nil
+	}}}}})
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "test", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := child.AsRunnable().Invoke(ctx, "child task")
@@ -33,7 +32,7 @@ func TestNestedAgentDoesNotClaimParentHandleInputs(t *testing.T) {
 		return &interfaces.ToolOutput{Success: true, Result: out.Result}, nil
 	})
 	parentModel := newScriptModel(callTool("call-1", "delegate"), answer("parent answer"))
-	parent, err := NewSimpleBuilder(parentModel).WithTools(delegate).WithMaxIterations(4).Build()
+	parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: []interfaces.Tool{delegate}, Config: AgentConfig{MaxIterations: 4}})
 	require.NoError(t, err)
 	h := parent.Start(context.Background(), "parent task")
 	<-entered
@@ -48,7 +47,7 @@ func TestNestedAgentDoesNotClaimParentHandleInputs(t *testing.T) {
 // 第二轮的工具里运行的子 Agent 不能继承父 Agent 上一轮的对话。
 func TestNestedAgentDoesNotInheritParentFollowupHistory(t *testing.T) {
 	childModel := newScriptModel(answer("child answer"))
-	child, err := NewSimpleBuilder(childModel).WithTools(plainTool()).WithMaxIterations(2).Build()
+	child, err := Build(context.Background(), Spec{Client: childModel, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "test", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := child.AsRunnable().Invoke(ctx, "child task")
@@ -59,17 +58,16 @@ func TestNestedAgentDoesNotInheritParentFollowupHistory(t *testing.T) {
 	})
 	parentModel := newScriptModel(answer("secret from first turn"), callTool("call-1", "delegate"), answer("second turn done"))
 	started, release := make(chan struct{}), make(chan struct{})
-	parent, err := NewSimpleBuilder(parentModel).WithTools(delegate).WithMaxIterations(4).
-		WithTurnStopping(testSpec("stopping", ""), func() func(context.Context, *Stopping) (string, error) {
-			var once sync.Once
-			return func(context.Context, *Stopping) (string, error) {
-				once.Do(func() {
-					close(started)
-					<-release
-				})
-				return "", nil
-			}
-		}()).Build()
+	parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: []interfaces.Tool{delegate}, Config: AgentConfig{MaxIterations: 4, TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func() func(context.Context, *Stopping) (string, error) {
+		var once sync.Once
+		return func(context.Context, *Stopping) (string, error) {
+			once.Do(func() {
+				close(started)
+				<-release
+			})
+			return "", nil
+		}
+	}()}}}})
 	require.NoError(t, err)
 	h := parent.Start(context.Background(), "first")
 	<-started

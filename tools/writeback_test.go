@@ -141,32 +141,42 @@ func TestWritebackGateVerdicts(t *testing.T) {
 		{name: "放行并生成回执", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 1, version: 1},
 		{name: "授权未限定租户时不查作用域", args: ticketArgs(func(a map[string]any) { a["tenant"] = "other" }), undo: "undo-1", verdict: WritebackApplied, calls: 1, version: 1},
 		{name: "缺撤销句柄判为带警告", tenant: "acme", args: ticketArgs(nil), verdict: WritebackAppliedWithWarnings, calls: 1, version: 1},
-		{name: "覆盖非门禁写入的单元递增版本", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 1, version: 4,
+		{
+			name: "覆盖非门禁写入的单元递增版本", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 1, version: 4,
 			seed: func(t *testing.T, _ context.Context, _ *ticketFixture, ms *state.MechanicalState) {
 				require.NoError(t, ms.SetCell(plainCell(ticketRef("t-1"), map[string]any{"status": "open"}, 3, false)))
-			}},
-		{name: "同值但非门禁写入仍执行", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 1, version: 2,
+			},
+		},
+		{
+			name: "同值但非门禁写入仍执行", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 1, version: 2,
 			seed: func(t *testing.T, _ context.Context, _ *ticketFixture, ms *state.MechanicalState) {
 				require.NoError(t, ms.SetCell(plainCell(ticketRef("t-1"), map[string]any{"status": "closed", "related": []any{"t-0"}}, 1, false)))
-			}},
+			},
+		},
 		{name: "引用自身目标", tenant: "acme", undo: "undo-1", args: ticketArgs(func(a map[string]any) {
 			a["patch"] = map[string]any{"status": "closed", "related": []any{"t-1"}}
 		}), verdict: WritebackApplied, calls: 1, version: 1},
-		{name: "同一幂等键换 CallID 判为 NOOP", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackNoop, calls: 1, version: 1,
+		{
+			name: "同一幂等键换 CallID 判为 NOOP", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackNoop, calls: 1, version: 1,
 			seed: func(t *testing.T, ctx context.Context, f *ticketFixture, _ *state.MechanicalState) {
 				f.call(t, ctx, "c0", ticketArgs(nil))
-			}},
-		{name: "门禁已写成同值判为 NOOP", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackNoop, calls: 1, version: 1,
+			},
+		},
+		{
+			name: "门禁已写成同值判为 NOOP", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackNoop, calls: 1, version: 1,
 			seed: func(t *testing.T, ctx context.Context, f *ticketFixture, _ *state.MechanicalState) {
 				f.call(t, ctx, "c0", ticketArgs(func(a map[string]any) { a["request_id"] = "r-0" }))
-			}},
-		{name: "门禁写过不同值再次执行", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 2, version: 2,
+			},
+		},
+		{
+			name: "门禁写过不同值再次执行", tenant: "acme", undo: "undo-1", args: ticketArgs(nil), verdict: WritebackApplied, calls: 2, version: 2,
 			seed: func(t *testing.T, ctx context.Context, f *ticketFixture, _ *state.MechanicalState) {
 				f.call(t, ctx, "c0", ticketArgs(func(a map[string]any) {
 					a["request_id"] = "r-0"
 					a["patch"] = map[string]any{"status": "open"}
 				}))
-			}},
+			},
+		},
 		{name: "越出授权租户", tenant: "acme", args: ticketArgs(func(a map[string]any) { a["tenant"] = "other" }), verdict: WritebackBlocked, check: "scope"},
 		{name: "缺少 Payload", tenant: "acme", args: ticketArgs(func(a map[string]any) { delete(a, "patch") }), verdict: WritebackBlocked, check: "payload_schema"},
 		{name: "Payload 不符 schema", tenant: "acme", args: ticketArgs(func(a map[string]any) {
@@ -177,10 +187,12 @@ func TestWritebackGateVerdicts(t *testing.T) {
 		}), verdict: WritebackBlocked, check: "references"},
 		{name: "缺少幂等键", tenant: "acme", args: ticketArgs(func(a map[string]any) { delete(a, "request_id") }), verdict: WritebackBlocked, check: "idempotency_key"},
 		{name: "目标键为空", tenant: "acme", args: ticketArgs(func(a map[string]any) { a["ticket_id"] = "" }), verdict: WritebackBlocked, check: "target"},
-		{name: "目标不可变", tenant: "acme", args: ticketArgs(nil), verdict: WritebackBlocked, check: "target",
+		{
+			name: "目标不可变", tenant: "acme", args: ticketArgs(nil), verdict: WritebackBlocked, check: "target",
 			seed: func(t *testing.T, _ context.Context, _ *ticketFixture, ms *state.MechanicalState) {
 				require.NoError(t, ms.SetCell(plainCell(ticketRef("t-1"), map[string]any{"status": "archived"}, 1, true)))
-			}},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -512,7 +524,7 @@ func TestWritebackGateNeedsCallIDAndState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTicketFixture(t, nil)
 			_, err := f.d.Invoke(tc.ctx, ToolRequest{Name: "update_ticket", Input: &interfaces.ToolInput{CallID: tc.callID, Args: ticketArgs(nil)}})
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
 			require.Equal(t, int32(0), f.calls.Load())
 		})
 	}
@@ -561,7 +573,7 @@ func TestWritebackConfigValidation(t *testing.T) {
 			cfg := DispatchConfig{Writeback: map[string]WritebackSpec{"update_ticket": ticketSpec()}}
 			tc.mutate(&cfg)
 			_, err := NewDispatcher(reg, cfg)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
 		})
 	}
 }

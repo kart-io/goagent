@@ -3,8 +3,6 @@ package management
 import (
 	"context"
 	"time"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // RetryableBuildError 由 Factory 显式声明：本次 Build 未执行任务、未产生业务副作用，
@@ -67,7 +65,7 @@ func (w *Worker) blockBuild(ctx context.Context, c Command, original Task, attem
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		owner, err := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
 		if err != nil || owner.OwnerID != w.id {
-			return agentErrors.ErrManagementOwner
+			return ErrManagementOwner
 		}
 		t, err := read[Task](ctx, tx, "tasks", original.TenantID, original.ID)
 		if err != nil {
@@ -81,7 +79,7 @@ func (w *Worker) blockBuild(ctx context.Context, c Command, original Task, attem
 			return nil
 		}
 		if (t.State != Running && t.State != Canceling) || cmd.State != "applying" {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		old := t.Revision
 		t.State = claim.state

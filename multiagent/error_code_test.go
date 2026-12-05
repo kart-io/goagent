@@ -27,9 +27,8 @@ func TestMultiagentErrorsExposeConfigurationAndOutputCodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.run()
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
-			require.Equal(t, "multiagent", agentErrors.GetComponent(err))
-			require.Equal(t, tc.key, agentErrors.GetContext(err)["config_key"])
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+			require.Contains(t, err.Error(), tc.key)
 		})
 	}
 	nilOutput := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
@@ -38,7 +37,5 @@ func TestMultiagentErrorsExposeConfigurationAndOutputCodes(t *testing.T) {
 	owned, err := handoffOutcomeFactory(Member{Name: "billing", Factory: nilOutput}, nil)(context.Background())
 	require.NoError(t, err)
 	_, err = owned.Runnable.Invoke(context.Background(), HandoffPacket{ToRole: "billing"})
-	require.Equal(t, agentErrors.CodeInvalidOutput, agentErrors.GetCode(err))
-	require.Equal(t, "multiagent", agentErrors.GetComponent(err))
-	require.Equal(t, "member_outcome", agentErrors.GetOperation(err))
+	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 }

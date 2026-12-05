@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/store"
 )
 
@@ -24,7 +23,7 @@ type accessEntry struct {
 func (m *Memory) loadAccess(ctx context.Context, ns []string, scope string) (map[string]accessEntry, error) {
 	a := map[string]accessEntry{}
 	_, _, err := loadJSON(ctx, m.scoped(ns, scope), accessID, &a)
-	if errors.Is(err, agentErrors.ErrScopeRemoved) {
+	if errors.Is(err, durable.ErrScopeRemoved) {
 		return map[string]accessEntry{}, nil
 	}
 	return a, err
@@ -39,7 +38,7 @@ func (m *Memory) editAccess(ctx context.Context, ns []string, scope string, fn f
 		fn(*a)
 		return true
 	})
-	if errors.Is(err, agentErrors.ErrScopeRemoved) {
+	if errors.Is(err, durable.ErrScopeRemoved) {
 		return nil
 	}
 	return err

@@ -62,9 +62,12 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 	})
 	h := startedHost(t, p)
 	model := newModel(calls("lookup_order"), answer("已退款"), answer("订单 A1 已退款"))
-	b := builder.NewSimpleBuilder(model).WithMaxIterations(6)
-	require.NoError(t, Install(context.Background(), b, h))
-	agent, err := b.Build()
+	spec, err := Compose(context.Background(), h, builder.Spec{
+		Client: model,
+		Config: builder.AgentConfig{MaxIterations: 6},
+	})
+	require.NoError(t, err)
+	agent, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "退款")
 	require.NoError(t, err)
@@ -97,11 +100,14 @@ func TestPluginVersionEntersDurableIdentity(t *testing.T) {
 			}, nil
 		}}
 		h := startedHost(t, p)
-		b := builder.NewSimpleBuilder(model).WithDurableScope("support").WithMaxIterations(4)
-		if err := Install(ctx, b, h, Dispatch(tools.DispatchConfig{MaxConcurrency: 1})); err != nil {
+		spec, err := Compose(ctx, h, builder.Spec{
+			Client: model,
+			Config: builder.AgentConfig{DurableScope: "support", MaxIterations: 4},
+		}, Dispatch(tools.DispatchConfig{MaxConcurrency: 1}))
+		if err != nil {
 			return nil, err
 		}
-		agent, err := b.Build()
+		agent, err := builder.Build(ctx, spec)
 		if err != nil {
 			return nil, err
 		}

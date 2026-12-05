@@ -17,7 +17,7 @@ func TestRuntimeErrorGateMiddlewareClassification(t *testing.T) {
 		return &MiddlewareResponse{}, nil
 	}
 	_, err := NewMiddlewareChain(handler).Execute(context.Background(), nil)
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput))
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput))
 	for _, before := range []bool{true, false} {
 		mw := NewMiddlewareFunc("空对象", func(_ context.Context, r *MiddlewareRequest) (*MiddlewareRequest, error) {
 			if before {
@@ -26,7 +26,7 @@ func TestRuntimeErrorGateMiddlewareClassification(t *testing.T) {
 			return r, nil
 		}, func(context.Context, *MiddlewareResponse) (*MiddlewareResponse, error) { return nil, nil }, nil)
 		_, err := NewMiddlewareChain(handler).Use(mw).Execute(context.Background(), &MiddlewareRequest{})
-		require.True(t, agentErrors.IsCode(err, agentErrors.CodeMiddlewareExecution))
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal))
 	}
 }
 

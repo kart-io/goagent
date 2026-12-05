@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -103,7 +102,7 @@ func RunListConformance(t *testing.T, newStore func(t *testing.T) mg.Store) {
 		st := seed(t)
 		for _, c := range []string{"no-separator", "not-a-time|row-0001"} {
 			_, err := list(t, st, mg.Query{Cursor: c})
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, c)
+			require.ErrorIs(t, err, mg.ErrManagementInvalid, c)
 		}
 	})
 	t.Run("filters combine with paging", func(t *testing.T) {

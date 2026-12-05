@@ -8,6 +8,7 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 func TestSessionLogClearsRemovedSystemPrompt(t *testing.T) {
@@ -15,8 +16,7 @@ func TestSessionLogClearsRemovedSystemPrompt(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := newScriptModel(answer("第一次回答"), answer("第二次回答"))
 	for _, system := range []string{"旧系统提示词", ""} {
-		agent, err := NewSimpleBuilder(model).WithSystemPrompt(system).WithSessionID("s").
-			WithSessionLog(store).WithTools(plainTool()).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: system, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionID: "s", SessionLog: store}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "任务")
 		require.NoError(t, err)

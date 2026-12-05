@@ -45,9 +45,9 @@ func TestSafeInvokePanicIsPanicError(t *testing.T) {
 	}, context.Background(), 1)
 	requirePanicError(t, err, "源 panic", "core.sourcePanicSite")
 	// 默认 handler 仍返回 AgentError，PanicError 作为其 cause
-	var agentErr *agentErrors.AgentError
+	var agentErr *agentErrors.Error
 	require.ErrorAs(t, err, &agentErr)
-	require.Equal(t, agentErrors.CodeInternal, agentErr.Code)
+	require.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 }
 
 func TestStreamRunnableSourcePanicIsPanicError(t *testing.T) {

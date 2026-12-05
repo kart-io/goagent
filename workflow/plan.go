@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	corebudget "github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
@@ -183,7 +184,7 @@ type planState struct {
 }
 
 func planConfigError(format string, args ...any) error {
-	return agentErrors.Newf(agentErrors.CodeInvalidConfig, format, args...).WithComponent("workflow").WithOperation("plan")
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, format, args...)
 }
 
 // NewPlanExecutor validates cfg and the initial plan. Initial steps may not be
@@ -231,8 +232,10 @@ func (e *PlanExecutor) fresh() *planState {
 	ws := state.NewPlanWorkspace()
 	_ = ws.SetSteps(e.initial) // 构造时已校验
 	ws.SyncBlocked()
-	return &planState{MaxReplans: e.cfg.MaxReplans, Plan: e.planID, Workspace: ws,
-		Outputs: map[string]StepOutput{}, Failures: map[string]core.FailureArtifact{}, Born: map[string]int{}}
+	return &planState{
+		MaxReplans: e.cfg.MaxReplans, Plan: e.planID, Workspace: ws,
+		Outputs: map[string]StepOutput{}, Failures: map[string]core.FailureArtifact{}, Born: map[string]int{},
+	}
 }
 
 // Run runs the plan until every step completes or no step is ready. It
@@ -264,7 +267,7 @@ func (e *PlanExecutor) Review(ctx context.Context, stepID string, rec state.Revi
 	switch rec.Next {
 	case state.StepCompleted, state.StepPending, state.StepReady, state.StepFailed:
 	default:
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "计划复核只能把步骤改为 completed、pending、ready 或 failed").WithComponent("workflow").WithOperation("plan_review")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "计划复核只能把步骤改为 completed、pending、ready 或 failed")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -277,7 +280,7 @@ func (e *PlanExecutor) Review(ctx context.Context, stepID string, rec state.Revi
 			delete(st.Outputs, stepID)
 		}
 		if ok && rec.Next == state.StepFailed {
-			st.Failures[stepID] = core.FailureArtifact{Branch: stepID, Code: string(agentErrors.CodeInvalidOutput), Message: "复核未通过：" + rec.Conclusion, Attempt: step.Attempt}
+			st.Failures[stepID] = core.FailureArtifact{Branch: stepID, Code: string(agentErrors.KindInternal), Message: "复核未通过：" + rec.Conclusion, Attempt: step.Attempt}
 		}
 		st.Workspace.SyncBlocked()
 		return e.save(ctx, st)
@@ -308,9 +311,9 @@ func (e *PlanExecutor) transaction(ctx context.Context, fn func(*planState) erro
 	case err != nil:
 		return err
 	case s == nil || s.RunID != id || s.Version != planFormat || json.Unmarshal(s.Data, st) != nil || st.Workspace == nil:
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的计划检查点").WithComponent("workflow").WithOperation("plan")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的计划检查点")
 	case st.MaxReplans != e.cfg.MaxReplans || st.Plan != e.planID:
-		return agentErrors.Wrap(agentErrors.ErrOperationIntentChanged, agentErrors.CodeConflict, "计划或 MaxReplans 与检查点不一致").WithComponent("workflow").WithOperation("plan")
+		return agentErrors.Wrap(durable.ErrOperationIntentChanged, agentErrors.KindConflict, "计划或 MaxReplans 与检查点不一致")
 	}
 	st.fill()
 	return fn(st)
@@ -421,7 +424,7 @@ func (e *PlanExecutor) run(ctx context.Context, st *planState, save func() error
 			if err := st.apply(s, o); err != nil {
 				return err
 			}
-			if budget == nil && o.status == state.StepFailed && agentErrors.IsBudgetStop(o.err) {
+			if budget == nil && o.status == state.StepFailed && corebudget.IsBudgetStop(o.err) {
 				budget = &PlanStoppedError{Reason: PlanBudget, StepID: s.ID, Err: o.err}
 			}
 		}
@@ -526,7 +529,7 @@ func (e *PlanExecutor) execute(ctx context.Context, st *planState, step state.Pl
 	case res.Status == interfaces.AcceptanceInconclusive:
 		return stepOutcome{output: o, status: state.StepNeedsReview, reason: "验收无结论：" + res.Reason, receipt: res.ReceiptRef}
 	default:
-		return stepOutcome{interrupt: true, err: agentErrors.Newf(agentErrors.CodeInvalidOutput, "验收探针返回未知状态 %q", res.Status).WithComponent("workflow").WithOperation("plan_probe")}
+		return stepOutcome{interrupt: true, err: agentErrors.Newf(agentErrors.KindInternal, "验收探针返回未知状态 %q", res.Status)}
 	}
 }
 
@@ -544,7 +547,7 @@ func interrupted(ctx context.Context, err error, opID string) bool {
 	if errors.As(err, &opErr) && opErr.ID == opID && opErr.Kind == "execution" {
 		return false
 	}
-	return errors.Is(err, agentErrors.ErrOperationAttention)
+	return errors.Is(err, durable.ErrOperationAttention)
 }
 
 // replan 依次为可重规划的失败步骤请求新计划。
@@ -554,7 +557,7 @@ func (e *PlanExecutor) replan(ctx context.Context, st *planState, save func() er
 			continue
 		}
 		scope, err := st.Workspace.ReplanScope(s.ID)
-		if agentErrors.IsCode(err, agentErrors.CodeConflict) {
+		if agentErrors.IsKind(err, agentErrors.KindConflict) {
 			continue // 处于 needs_review 下游，等复核
 		}
 		if err != nil {
@@ -601,7 +604,7 @@ func (e *PlanExecutor) replan(ctx context.Context, st *planState, save func() er
 		}
 		switch {
 		case err == nil:
-		case agentErrors.IsBudgetStop(err):
+		case corebudget.IsBudgetStop(err):
 			// 失败记录回放时已丢失预算分类，换键后解冻再跑才会重新调用 Replanner。
 			st.ReplanTry++
 			if e := save(); e != nil {
@@ -646,7 +649,7 @@ func stopReason(st *planState) error {
 	}
 	for _, s := range st.Workspace.Steps() {
 		if s.Status != state.StepCompleted {
-			return agentErrors.Newf(agentErrors.CodeInternal, "计划步骤 %q 处于 %s，无法继续", s.ID, s.Status).WithComponent("workflow").WithOperation("plan")
+			return agentErrors.Newf(agentErrors.KindInternal, "计划步骤 %q 处于 %s，无法继续", s.ID, s.Status)
 		}
 	}
 	return nil
@@ -666,9 +669,7 @@ func (e *PlanExecutor) checkRequiredWrites() error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return &PlanStoppedError{Reason: PlanWritebackIncomplete, Err: agentErrors.Newf(agentErrors.CodeStateValidation, "必需写入 %s 未经写回门禁完成", strings.Join(missing, "、")).
-		WithComponent("workflow").
-		WithOperation("plan")}
+	return &PlanStoppedError{Reason: PlanWritebackIncomplete, Err: agentErrors.Newf(agentErrors.KindInvalidInput, "必需写入 %s 未经写回门禁完成", strings.Join(missing, "、"))}
 }
 
 // gateWritten 要求 ReceiptRef 指向真实存在、以 ref 为目标且与 Cell 同一次调用产生的回执；
@@ -698,5 +699,5 @@ func (st *planState) failure(s state.PlanStep) core.FailureArtifact {
 	if f, ok := st.Failures[s.ID]; ok {
 		return f
 	}
-	return core.FailureArtifact{Branch: s.ID, Code: string(agentErrors.CodeInternal), Message: s.Error, Attempt: s.Attempt}
+	return core.FailureArtifact{Branch: s.ID, Code: string(agentErrors.KindInternal), Message: s.Error, Attempt: s.Attempt}
 }

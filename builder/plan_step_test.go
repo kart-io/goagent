@@ -18,7 +18,7 @@ import (
 func stepInput(s state.PlanStep) any { return s.Title }
 
 func TestNewPlanStepExecutorValidatesConfig(t *testing.T) {
-	agent, err := NewSimpleBuilder(nativeModel()).Build()
+	agent, err := Build(context.Background(), Spec{Client: nativeModel()})
 	require.NoError(t, err)
 	for name, build := range map[string]func() (workflow.StepExecutor, error){
 		"缺 Agent": func() (workflow.StepExecutor, error) { return NewPlanStepExecutor(nil, stepInput) },
@@ -26,7 +26,7 @@ func TestNewPlanStepExecutorValidatesConfig(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := build()
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		})
 	}
 }
@@ -37,23 +37,23 @@ func TestPlanStepExecutorNarrowsTools(t *testing.T) {
 		name    string
 		allowed []string
 		offered []string
-		code    agentErrors.ErrorCode
+		code    agentErrors.Kind
 	}{
 		{name: "收窄到白名单", allowed: []string{"calculator"}, offered: []string{"calculator"}},
 		{name: "保持 Agent 的工具顺序", allowed: []string{"calculator", "search"}, offered: []string{"search", "calculator"}},
 		{name: "空白名单不提供工具", allowed: nil, offered: []string{}},
-		{name: "未知工具", allowed: []string{"search", "shell"}, code: agentErrors.CodeInvalidInput},
+		{name: "未知工具", allowed: []string{"search", "shell"}, code: agentErrors.KindInvalidInput},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(finalAnswer("答案"))
-			agent, err := NewSimpleBuilder(model).WithTools(NewMockTool("search", ""), NewMockTool("calculator", "")).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}})
 			require.NoError(t, err)
 			exec, err := NewPlanStepExecutor(agent, stepInput)
 			require.NoError(t, err)
 			out, err := exec.ExecuteStep(context.Background(), state.PlanStep{ID: "s", Title: "算", AllowedTools: tt.allowed})
 			if tt.code != "" {
-				require.Equal(t, tt.code, agentErrors.GetCode(err))
+				require.Equal(t, tt.code, agentErrors.KindOf(err))
 				require.ErrorContains(t, err, "shell")
 				require.Empty(t, model.toolSets, "未知工具不应调用模型")
 				return
@@ -80,7 +80,7 @@ func TestPlanStepExecutorNarrowsBeforeAuthorization(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var layer1 int
 			model := nativeModel(finalAnswer("答案"))
-			agent, err := NewSimpleBuilder(model).WithDispatcher(authDispatcher(t, tt.decisions, &layer1, NewMockTool("search", ""), NewMockTool("calculator", ""), NewMockTool("delete", ""))).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: authDispatcher(t, tt.decisions, &layer1, NewMockTool("search", ""), NewMockTool("calculator", ""), NewMockTool("delete", ""))})
 			require.NoError(t, err)
 			exec, err := NewPlanStepExecutor(agent, stepInput)
 			require.NoError(t, err)
@@ -96,16 +96,15 @@ func TestPlanStepExecutorNarrowsBeforeAuthorization(t *testing.T) {
 func TestPlanStepExecutorFilterSeesAllowedToolsOnly(t *testing.T) {
 	var seen []string
 	model := nativeModel(finalAnswer("答案"))
-	agent, err := NewSimpleBuilder(model).WithTools(NewMockTool("search", ""), NewMockTool("calculator", "")).
-		WithToolFilter(tools.HookSpec{Name: "pick"}, func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
-			seen = toolNames(s.Tools)
-			return ToolFilterResult{Keep: []string{"search"}}, nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}, Config: AgentConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tools.HookSpec{Name: "pick"}, Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+		seen = toolNames(s.Tools)
+		return ToolFilterResult{Keep: []string{"search"}}, nil
+	}}}}})
 	require.NoError(t, err)
 	exec, err := NewPlanStepExecutor(agent, stepInput)
 	require.NoError(t, err)
 	_, err = exec.ExecuteStep(context.Background(), state.PlanStep{ID: "s", Title: "算", AllowedTools: []string{"calculator"}})
-	require.Equal(t, agentErrors.CodeInvalidOutput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 	require.ErrorContains(t, err, "search")
 	require.Equal(t, []string{"calculator"}, seen)
 	require.Empty(t, model.toolSets)
@@ -114,7 +113,7 @@ func TestPlanStepExecutorFilterSeesAllowedToolsOnly(t *testing.T) {
 // 白名单只作用于步骤绑定的 Agent：其工具里嵌套调用的子 Agent 仍看到自己的全部工具。
 func TestPlanStepExecutorDoesNotNarrowNestedAgent(t *testing.T) {
 	childModel := nativeModel(finalAnswer("子答案"))
-	child, err := NewSimpleBuilder(childModel).WithTools(NewMockTool("search", ""), NewMockTool("calculator", "")).Build()
+	child, err := Build(context.Background(), Spec{Client: childModel, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}})
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "委派", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := child.AsRunnable().Invoke(ctx, "子任务")
@@ -124,7 +123,7 @@ func TestPlanStepExecutorDoesNotNarrowNestedAgent(t *testing.T) {
 		return &interfaces.ToolOutput{Success: true, Result: out.Result}, nil
 	})
 	parentModel := nativeModel(toolCalls(nativeCall("1", "delegate", "{}")), finalAnswer("答案"))
-	parent, err := NewSimpleBuilder(parentModel).WithTools(delegate, NewMockTool("search", "")).WithMaxIterations(3).Build()
+	parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: []interfaces.Tool{delegate, NewMockTool("search", "")}, Config: AgentConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	exec, err := NewPlanStepExecutor(parent, stepInput)
 	require.NoError(t, err)
@@ -141,7 +140,7 @@ func TestPlanStepExecutorReplaysToolSelection(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "plan-step"), store)
 	run := func(allowed ...string) (*nativeEventModel, error) {
 		model := nativeModel(finalAnswer("答案"))
-		agent, err := NewSimpleBuilder(model).WithDurableScope("plan-step").WithTools(dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", ""))...).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", "")), Config: AgentConfig{DurableScope: "plan-step"}})
 		require.NoError(t, err)
 		exec, err := NewPlanStepExecutor(agent, stepInput)
 		require.NoError(t, err)
@@ -161,7 +160,7 @@ func TestPlanStepExecutorReplaysToolSelection(t *testing.T) {
 // PlanExecutor 经适配器逐步运行 Agent：每步看到自己的工具集，输出按步骤记录。
 func TestPlanStepExecutorRunsPlan(t *testing.T) {
 	model := nativeModel(toolCalls(nativeCall("1", "search", "{}")), finalAnswer("找到了"), finalAnswer("写好了"))
-	agent, err := NewSimpleBuilder(model).WithTools(NewMockTool("search", "结果"), NewMockTool("calculator", "")).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", "结果"), NewMockTool("calculator", "")}, Config: AgentConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	exec, err := NewPlanStepExecutor(agent, stepInput)
 	require.NoError(t, err)

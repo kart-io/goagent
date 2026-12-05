@@ -247,7 +247,7 @@ func retention(ctx context.Context, w io.Writer, root string) error {
 		for _, r := range recs {
 			got, err := e.mem.Get(actx, r.ID)
 			switch {
-			case agentErrors.IsCode(err, agentErrors.CodeStoreNotFound):
+			case agentErrors.IsKind(err, agentErrors.KindNotFound):
 				out[r.ID] = state{}
 			case err != nil:
 				return nil, err

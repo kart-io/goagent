@@ -18,7 +18,7 @@ import (
 // attemptTools 注册覆盖每种结果分类的工具；concurrent 为真时声明可并发。
 func attemptTools(t *testing.T, concurrent bool) []interfaces.Tool {
 	t.Helper()
-	timeout := agentErrors.Newf(agentErrors.CodeToolTimeout, "上游超时")
+	timeout := agentErrors.Newf(agentErrors.KindTimeout, "上游超时")
 	fns := map[string]func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error){
 		"ok": func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			return &interfaces.ToolOutput{Success: true, Result: "fine"}, nil
@@ -79,14 +79,14 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 			last:   "连接被重置",
 			want: []ToolAttempt{
 				{Round: 0, Tool: "ok", Args: `{"a":"<x>","b":2}`},
-				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-				{Round: 0, Tool: "fail", Args: `{}`, Code: agentErrors.CodeToolExecution},
-				{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.CodeToolValidation},
-				{Round: 0, Tool: "ghost", Args: `{}`, Code: agentErrors.CodeToolNotFound},
-				{Round: 0, Tool: "flaky", Args: `{}`, Code: agentErrors.CodeToolTimeout},
-				{Round: 0, Tool: "ok", Args: `[1]`, Code: agentErrors.CodeToolValidation},
-				{Round: 0, Tool: "plain", Args: `{}`, Code: agentErrors.CodeToolExecution},
-				{Round: 1, Tool: "ok", Args: `{}`, Code: agentErrors.CodeToolNotFound},
+				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+				{Round: 0, Tool: "fail", Args: `{}`, Code: agentErrors.KindInternal},
+				{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.KindInvalidInput},
+				{Round: 0, Tool: "ghost", Args: `{}`, Code: agentErrors.KindNotFound},
+				{Round: 0, Tool: "flaky", Args: `{}`, Code: agentErrors.KindTimeout},
+				{Round: 0, Tool: "ok", Args: `[1]`, Code: agentErrors.KindInvalidInput},
+				{Round: 0, Tool: "plain", Args: `{}`, Code: agentErrors.KindInternal},
+				{Round: 1, Tool: "ok", Args: `{}`, Code: agentErrors.KindNotFound},
 			},
 		},
 		{
@@ -95,8 +95,8 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 			turns:  [][]*llm.StreamChunk{callsTurn(nativeCall("1", "ok", `{}`), nativeCall("2", "refuse", `{}`))},
 			rounds: 1,
 			want: []ToolAttempt{
-				{Round: 0, Tool: "ok", Args: `{}`, Code: agentErrors.CodeExecutionLimit},
-				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeExecutionLimit},
+				{Round: 0, Tool: "ok", Args: `{}`, Code: agentErrors.KindRateLimited},
+				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRateLimited},
 			},
 		},
 		{
@@ -110,26 +110,33 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 			rounds: 2,
 			last:   "上游超时",
 			want: []ToolAttempt{
-				{Round: 0, Tool: "slow", Args: `{}`, Code: agentErrors.CodeToolRejected},
+				{Round: 0, Tool: "slow", Args: `{}`, Code: agentErrors.KindRejected},
 				{Round: 0, Tool: "ok", Args: `{}`},
-				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-				{Round: 0, Tool: "flaky", Args: `{}`, Code: agentErrors.CodeToolTimeout},
-				{Round: 1, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolNotFound},
+				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+				{Round: 0, Tool: "flaky", Args: `{}`, Code: agentErrors.KindTimeout},
+				{Round: 1, Tool: "refuse", Args: `{}`, Code: agentErrors.KindNotFound},
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := NewSimpleBuilder(nativeModel(tt.turns...)).WithTools(attemptTools(t, tt.concurrent)...).WithToolErrorFeedback().WithMaxIterations(tt.max)
-			if tt.concurrent {
-				b = b.WithParallelToolCalls(4)
+			spec := Spec{
+				Client: nativeModel(tt.turns...),
+				Tools:  attemptTools(t, tt.concurrent),
+				Config: AgentConfig{
+					ToolErrorFeedback: true,
+					MaxIterations:     tt.max,
+				},
 			}
-			agent, err := b.Build()
+			if tt.concurrent {
+				spec.Config.ParallelToolCalls = 4
+			}
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 			var exhausted *LoopExhaustedError
 			require.ErrorAs(t, err, &exhausted)
-			require.Equal(t, agentErrors.CodeExecutionLimit, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
 			require.Equal(t, tt.rounds, exhausted.Rounds)
 			require.Contains(t, exhausted.LastFailure, tt.last)
 			require.Equal(t, tt.want, exhausted.Attempts)
@@ -142,7 +149,7 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 func TestPreStepStop(t *testing.T) {
 	type result struct {
 		answer   string
-		code     agentErrors.ErrorCode
+		code     agentErrors.Kind
 		requests int
 		attempts int
 	}
@@ -159,17 +166,17 @@ func TestPreStepStop(t *testing.T) {
 				}
 				return PreStepResult{}
 			},
-			want: result{code: agentErrors.CodeLoopStopped, requests: 1, attempts: 1},
+			want: result{code: agentErrors.KindRejected, requests: 1, attempts: 1},
 		},
 		{
 			name: "首步停止",
 			hook: func(*Step) PreStepResult { return PreStepResult{Stop: "输入越权"} },
-			want: result{code: agentErrors.CodeLoopStopped},
+			want: result{code: agentErrors.KindRejected},
 		},
 		{
 			name: "同时返回 Halt 与 Stop 是钩子错误",
 			hook: func(*Step) PreStepResult { return PreStepResult{Halt: true, Answer: "x", Stop: "y"} },
-			want: result{code: agentErrors.CodeInvalidOutput},
+			want: result{code: agentErrors.KindInternal},
 		},
 		{
 			name: "不返回 Stop 时行为不变",
@@ -180,14 +187,13 @@ func TestPreStepStop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(callsTurn(nativeCall("1", "lookup", `{}`)), []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}})
-			agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(4).
-				WithPreStep(testSpec("guard", ""), func(_ context.Context, s *Step) (PreStepResult, error) { return tt.hook(s), nil }).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 4, PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) { return tt.hook(s), nil }}}}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "go")
 			got := result{requests: len(model.requests)}
 			var exhausted *LoopExhaustedError
 			if err != nil {
-				got.code = agentErrors.GetCode(err)
+				got.code = agentErrors.KindOf(err)
 				if errors.As(err, &exhausted) {
 					got.attempts = len(exhausted.Attempts)
 					require.Equal(t, "guard", exhausted.Hook)
@@ -210,14 +216,13 @@ func TestPreStepStopReplays(t *testing.T) {
 		toolCalls++
 		return &interfaces.ToolOutput{Success: true, Result: "found"}, nil
 	})
-	agent, err := NewSimpleBuilder(model).WithDurableScope("stop").WithTools(dispatched(t, lookup)...).WithMaxIterations(4).
-		WithPreStep(testSpec("guard", "v1"), func(_ context.Context, s *Step) (PreStepResult, error) {
-			hooks++
-			if s.Index == 1 {
-				return PreStepResult{Stop: "重复调用"}, nil
-			}
-			return PreStepResult{}, nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, lookup), Config: AgentConfig{DurableScope: "stop", MaxIterations: 4, PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", "v1"), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+		hooks++
+		if s.Index == 1 {
+			return PreStepResult{Stop: "重复调用"}, nil
+		}
+		return PreStepResult{}, nil
+	}}}}})
 	require.NoError(t, err)
 	_, first := agent.AsRunnable().Invoke(ctx, "go")
 	var want *LoopExhaustedError
@@ -241,30 +246,33 @@ func TestLoopExhaustedErrorPaths(t *testing.T) {
 	tests := []struct {
 		name   string
 		turns  [][]*llm.StreamChunk
-		build  func(*testing.T, *AgentBuilder) *AgentBuilder
+		build  func(*testing.T, *Spec)
 		rounds int
 		want   []ToolAttempt
 	}{
 		{
 			name:  "直接返回工具在最后一轮参数错误",
 			turns: [][]*llm.StreamChunk{callsTurn(nativeCall("1", "lookup", `{"id":""}`))},
-			build: func(t *testing.T, b *AgentBuilder) *AgentBuilder {
-				return b.WithTools(argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, map[string]int{})...).
-					WithReturnDirectTools("lookup").WithMaxIterations(1)
+			build: func(t *testing.T, s *Spec) {
+				s.Tools = argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, map[string]int{})
+				s.Config.ReturnDirectTools = []string{"lookup"}
+				s.Config.MaxIterations = 1
 			},
 			rounds: 1,
-			want:   []ToolAttempt{{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.CodeToolValidation}},
+			want:   []ToolAttempt{{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.KindInvalidInput}},
 		},
 		{
 			name:  "空回答重问不产生记录",
 			turns: [][]*llm.StreamChunk{callsTurn(nativeCall("1", "refuse", `{}`)), emptyTurn, callsTurn(nativeCall("2", "ok", `{}`))},
-			build: func(t *testing.T, b *AgentBuilder) *AgentBuilder {
-				return b.WithTools(attemptTools(t, false)...).WithEmptyAnswerRetries(1).WithMaxIterations(3)
+			build: func(t *testing.T, s *Spec) {
+				s.Tools = attemptTools(t, false)
+				s.Config.EmptyAnswerRetries = 1
+				s.Config.MaxIterations = 3
 			},
 			rounds: 3,
 			want: []ToolAttempt{
-				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-				{Round: 2, Tool: "ok", Args: `{}`, Code: agentErrors.CodeToolNotFound},
+				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+				{Round: 2, Tool: "ok", Args: `{}`, Code: agentErrors.KindNotFound},
 			},
 		},
 		{
@@ -273,26 +281,35 @@ func TestLoopExhaustedErrorPaths(t *testing.T) {
 				callsTurn(nativeCall("1", "refuse", `{}`)), answerTurn,
 				callsTurn(nativeCall("2", "refuse", `{}`)), callsTurn(nativeCall("3", "ok", `{}`)),
 			},
-			build: func(t *testing.T, b *AgentBuilder) *AgentBuilder {
-				return b.WithTools(attemptTools(t, false)...).WithMaxIterations(4).
-					WithTurnStopping(testSpec("verify", ""), func(context.Context, *Stopping) (string, error) { return "再查一次", nil })
+			build: func(t *testing.T, s *Spec) {
+				s.Tools = attemptTools(t, false)
+				s.Config.MaxIterations = 4
+				s.Config.TurnStopping = append(s.Config.TurnStopping, HookRule[TurnStoppingHook]{
+					Spec: testSpec("verify", ""),
+					Hook: func(context.Context, *Stopping) (string, error) { return "再查一次", nil },
+				})
 			},
 			rounds: 4,
 			want: []ToolAttempt{
-				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-				{Round: 2, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-				{Round: 3, Tool: "ok", Args: `{}`, Code: agentErrors.CodeToolNotFound},
+				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+				{Round: 2, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+				{Round: 3, Tool: "ok", Args: `{}`, Code: agentErrors.KindNotFound},
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			agent, err := tt.build(t, NewSimpleBuilder(nativeModel(tt.turns...)).WithToolErrorFeedback()).Build()
+			spec := Spec{
+				Client: nativeModel(tt.turns...),
+				Config: AgentConfig{ToolErrorFeedback: true},
+			}
+			tt.build(t, &spec)
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 			var exhausted *LoopExhaustedError
 			require.ErrorAs(t, err, &exhausted)
-			require.Equal(t, agentErrors.CodeExecutionLimit, exhausted.Code)
+			require.Equal(t, agentErrors.KindRateLimited, exhausted.Code)
 			require.Equal(t, tt.rounds, exhausted.Rounds)
 			require.Equal(t, tt.want, exhausted.Attempts)
 		})
@@ -378,15 +395,22 @@ func TestPreStepStopHooks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(callsTurn(nativeCall("1", "refuse", `{}`)), []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}})
-			b := NewSimpleBuilder(model).WithTools(attemptTools(t, false)...).WithMaxIterations(4)
+			spec := Spec{
+				Client: model,
+				Tools:  attemptTools(t, false),
+				Config: AgentConfig{MaxIterations: 4},
+			}
 			runs := map[string]int{}
 			for _, h := range tt.hooks {
-				b = b.WithPreStep(h.spec, func(_ context.Context, s *Step) (PreStepResult, error) {
-					runs[h.spec.Name]++
-					return h.fn(s)
+				spec.Config.PreStep = append(spec.Config.PreStep, HookRule[PreStepHook]{
+					Spec: h.spec,
+					Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+						runs[h.spec.Name]++
+						return h.fn(s)
+					},
 				})
 			}
-			agent, err := b.Build()
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "go")
 			require.Equal(t, tt.runs, runs)
@@ -398,10 +422,10 @@ func TestPreStepStopHooks(t *testing.T) {
 			}
 			var exhausted *LoopExhaustedError
 			require.ErrorAs(t, err, &exhausted)
-			require.Equal(t, agentErrors.CodeLoopStopped, exhausted.Code)
+			require.Equal(t, agentErrors.KindRejected, exhausted.Code)
 			require.Equal(t, tt.stop, exhausted.Hook)
 			require.Equal(t, "订单不存在", exhausted.LastFailure, "停止时带上最近一次工具失败")
-			require.Equal(t, []ToolAttempt{{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected}}, exhausted.Attempts)
+			require.Equal(t, []ToolAttempt{{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected}}, exhausted.Attempts)
 		})
 	}
 }
@@ -413,17 +437,16 @@ func TestLoopExhaustedErrorReplaysAttempts(t *testing.T) {
 		callsTurn(nativeCall("1", "refuse", `{}`), nativeCall("2", "lookup", `{"id":""}`), nativeCall("3", "ghost", `{}`)),
 		callsTurn(nativeCall("4", "ok", `{}`)),
 	)
-	agent, err := NewSimpleBuilder(model).WithDurableScope("exhaust").WithTools(attemptTools(t, false)...).
-		WithToolErrorFeedback().WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: attemptTools(t, false), Config: AgentConfig{DurableScope: "exhaust", ToolErrorFeedback: true, MaxIterations: 2}})
 	require.NoError(t, err)
 	_, first := agent.AsRunnable().Invoke(ctx, "go")
 	var want *LoopExhaustedError
 	require.ErrorAs(t, first, &want)
 	require.Equal(t, []ToolAttempt{
-		{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.CodeToolRejected},
-		{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.CodeToolValidation},
-		{Round: 0, Tool: "ghost", Args: `{}`, Code: agentErrors.CodeToolNotFound},
-		{Round: 1, Tool: "ok", Args: `{}`, Code: agentErrors.CodeToolNotFound},
+		{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
+		{Round: 0, Tool: "lookup", Args: `{"id":""}`, Code: agentErrors.KindInvalidInput},
+		{Round: 0, Tool: "ghost", Args: `{}`, Code: agentErrors.KindNotFound},
+		{Round: 1, Tool: "ok", Args: `{}`, Code: agentErrors.KindNotFound},
 	}, want.Attempts)
 
 	model.requests, model.turns = nil, nil

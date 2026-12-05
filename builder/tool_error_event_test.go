@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -32,7 +33,7 @@ func TestStreamToolFailureEventCarriesTool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &concurrencyProbe{}
 			model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("1", "bad", "2")}})
-			a, err := NewSimpleBuilder(model).WithTools(probeTools(t, probe, 4)...).WithParallelToolCalls(tc.limit).WithMaxIterations(3).Build()
+			a, err := Build(context.Background(), Spec{Client: model, Tools: probeTools(t, probe, 4), Config: AgentConfig{ParallelToolCalls: tc.limit, MaxIterations: 3}})
 			require.NoError(t, err)
 			events, err := a.ExecuteStream(context.Background(), "q")
 			require.NoError(t, err)
@@ -43,7 +44,7 @@ func TestStreamToolFailureEventCarriesTool(t *testing.T) {
 	}
 	t.Run("非工具失败不带工具名", func(t *testing.T) {
 		model := nativeModel([]*llm.StreamChunk{{Delta: "partial"}})
-		a, err := NewSimpleBuilder(model).WithTools(NewMockTool("lookup", "ok")).Build()
+		a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "ok")}})
 		require.NoError(t, err)
 		events, err := a.ExecuteStream(context.Background(), "q")
 		require.NoError(t, err)

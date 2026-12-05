@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
@@ -15,14 +17,13 @@ import (
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
-	"github.com/stretchr/testify/require"
 )
 
 const plainQuery = "推荐一杯咖啡"
 
 func runPlainRecall(t *testing.T, ns context.Context, key string, log session.Store, journal durable.Store, client llm.Client, m *memory.Memory) error {
 	t.Helper()
-	a, e := NewSimpleBuilder(client).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithInterruptedModelResends(1).WithLongTermMemory(m).Build()
+	a, e := Build(context.Background(), Spec{Client: client, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain", InterruptedModelResends: 1, LongTermMemory: m}})
 	require.NoError(t, e)
 	_, e = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, key), journal), plainQuery)
 	return e
@@ -96,6 +97,7 @@ func (s missingPlainOp) Load(ctx context.Context, id string) (*durable.Snapshot,
 	}
 	return s.Store.Load(ctx, id)
 }
+
 func plainOp(id string) string {
 	return durable.OperationStorageID(durable.ChildKey(durable.ChildKey("one", "agent/plain"), id))
 }
@@ -110,7 +112,7 @@ func TestNewPlainRecallProtocolMissingRecordCannotFallback(t *testing.T) {
 	for _, other := range []string{"model/answer/0", "memory/use/0"} {
 		broken := missingPlainOp{journal, map[string]error{plainOp("memory/recall"): os.ErrNotExist, plainOp(other): os.ErrNotExist}}
 		err := runPlainRecall(t, ns, "one", log, broken, model, m)
-		require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 	}
 	cause := errors.New("读取失败")
 	require.ErrorIs(t, runPlainRecall(t, ns, "one", log, missingPlainOp{journal, map[string]error{plainOp("memory/recall"): cause}}, model, m), cause)
@@ -140,9 +142,11 @@ func legacyPlainReplay(t *testing.T, filename string, requests int) {
 		require.ErrorIs(t, err, os.ErrNotExist)
 	}
 }
+
 func TestLegacyPlainCompletedTurnReplaysWithoutMemoryOps(t *testing.T) {
 	legacyPlainReplay(t, "legacy_plain_completed", 0)
 }
+
 func TestLegacyPlainInterruptedTurnKeepsOriginalIntent(t *testing.T) {
 	legacyPlainReplay(t, "legacy_plain_interrupted", 1)
 }
@@ -172,7 +176,7 @@ func TestPlainNoneRecoveryPreservesUserHistory(t *testing.T) {
 	log := session.NewMemoryStore()
 	journal := session.DurableStore(log, "s")
 	model := mocks.NewScriptedClient(mocks.TextReply("首次", "好"), mocks.TextReply("第二轮", "好"))
-	a, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").Build()
+	a, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain"}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "prior"), journal), memory.RecallPrefix+"用户自己的文字")
 	require.NoError(t, err)
@@ -190,7 +194,7 @@ func TestPlainRecallModeCannotSwitchToNativeOnResume(t *testing.T) {
 	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, client, nil))
 	offered, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
-	a, err := NewSimpleBuilder(client).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithTools(offered...).Build()
+	a, err := Build(context.Background(), Spec{Client: client, Tools: offered, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain"}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "one"), journal), plainQuery)
 	require.ErrorContains(t, err, "纯聊天轮次")
@@ -206,13 +210,13 @@ func TestPlainRecallRetryHydratesAfterForget(t *testing.T) {
 			model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "暂时失败", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
 				return mocks.ScriptedReply{}, errors.New("暂时失败")
 			}}, mocks.TextReply("再次发送", "好"))
-			a, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithLongTermMemory(m).WithMaxRequestRecoveries(1).WithRequestError(testSpec("recover", ""), func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
+			a, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain", LongTermMemory: m, MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
 				if err := m.Forget(ctx, ids[0]); err != nil {
 					return RequestErrorDecision{}, err
 				}
 				_, err := m.Remember(ctx, memory.Record{Content: "用户喜欢喝拿铁咖啡", Importance: 0.9})
 				return RequestErrorDecision{Action: RequestRetry}, err
-			}).Build()
+			}}}}})
 			require.NoError(t, err)
 			if journaled {
 				ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "one"), session.DurableStore(log, "s"))

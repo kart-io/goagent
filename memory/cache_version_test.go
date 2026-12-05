@@ -178,7 +178,7 @@ func TestCacheVersionRetriesAcrossPurge(t *testing.T) {
 			}
 			got, err := m.CacheVersion(ctx, [][]string{testNS})
 			if tt.wantErr {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "%v", err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
 				require.Equal(t, readAttempts, n, "每次尝试都读到了切换")
 				return
 			}

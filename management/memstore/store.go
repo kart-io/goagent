@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -40,7 +39,7 @@ func key(d mg.Document) docKey        { return docKey{d.Kind, d.TenantID, d.ID} 
 
 func validKind(kind string) error {
 	if !slices.Contains(mg.Kinds, kind) {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	return nil
 }
@@ -51,7 +50,7 @@ func validDocument(d mg.Document) error {
 	}
 	var m mg.Meta
 	if json.Unmarshal(d.Data, &m) != nil || d.Revision < 1 || m.ID != d.ID || m.TenantID != d.TenantID || m.Revision != d.Revision {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	return nil
 }
@@ -115,7 +114,7 @@ func (tx *transaction) Get(ctx context.Context, kind, tenant, id string) (mg.Doc
 	}
 	d, ok := tx.docs[docKey{kind, tenant, id}]
 	if !ok {
-		return mg.Document{}, agentErrors.ErrManagementNotFound
+		return mg.Document{}, mg.ErrManagementNotFound
 	}
 	return clone(d), nil
 }
@@ -131,7 +130,7 @@ func (tx *transaction) Insert(ctx context.Context, d mg.Document) error {
 		return err
 	}
 	if _, ok := tx.docs[key(d)]; ok {
-		return agentErrors.ErrManagementConflict
+		return mg.ErrManagementConflict
 	}
 	tx.docs[key(d)] = clone(d)
 	return nil
@@ -149,7 +148,7 @@ func (tx *transaction) CAS(ctx context.Context, d mg.Document, expected int64) e
 	}
 	old, ok := tx.docs[key(d)]
 	if !ok || old.Revision != expected {
-		return agentErrors.ErrManagementConflict
+		return mg.ErrManagementConflict
 	}
 	d.CreatedAt = old.CreatedAt
 	tx.docs[key(d)] = clone(d)
@@ -169,7 +168,7 @@ func (tx *transaction) Delete(ctx context.Context, kind, tenant, id string, expe
 	k := docKey{kind, tenant, id}
 	old, ok := tx.docs[k]
 	if !ok || old.Revision != expected {
-		return agentErrors.ErrManagementConflict
+		return mg.ErrManagementConflict
 	}
 	delete(tx.docs, k)
 	return nil
@@ -180,7 +179,7 @@ func (tx *transaction) List(ctx context.Context, kind string, selection mg.Selec
 		return nil, err
 	}
 	if selection.TenantID == "" && !selection.Visibility.All {
-		return nil, agentErrors.ErrManagementForbidden
+		return nil, mg.ErrManagementForbidden
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -190,7 +189,7 @@ func (tx *transaction) List(ctx context.Context, kind string, selection mg.Selec
 	}
 	q, v := selection.Query, selection.Visibility
 	if q.Limit < 0 {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	var cursorTime time.Time
 	var cursorID string
@@ -268,7 +267,7 @@ func (s *Store) Put(ctx context.Context, kind string, value any) error {
 	d := mg.Document{Kind: kind, TenantID: meta.TenantID, ID: meta.ID, Revision: meta.Revision, CreatedAt: meta.CreatedAt, Data: raw}
 	return s.WithinTx(ctx, func(tx mg.Tx) error {
 		old, err := tx.Get(ctx, kind, meta.TenantID, meta.ID)
-		if err == agentErrors.ErrManagementNotFound {
+		if err == mg.ErrManagementNotFound {
 			return tx.Insert(ctx, d)
 		}
 		if err != nil {

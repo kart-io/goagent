@@ -12,13 +12,14 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
 )
 
 func runUserInput(t *testing.T, store session.Store, model *mocks.ScriptedClient, ctx context.Context, input any) (*AgentOutput, error) {
 	t.Helper()
-	agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithDurableScope("ui").WithImageResolver(resolveTo(dataURL).resolve, ImagePolicy{}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "ui"}})
 	require.NoError(t, err)
 	return agent.AsRunnable().Invoke(ctx, input)
 }
@@ -67,7 +68,7 @@ func TestUserInputRecordsImageRefsInSessionLog(t *testing.T) {
 func TestUserInputReachesNativeToolLoop(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
-	agent, err := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(store).WithTools(plainTool()).WithImageResolver(resolveTo(dataURL).resolve, ImagePolicy{}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionID: "s", SessionLog: store}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{testImage}})
 	require.NoError(t, err)
@@ -134,7 +135,7 @@ func TestOpenTurnResumeWithDifferentImagesConflicts(t *testing.T) {
 
 	// 改 Text 的冲突作为基准：恢复未结束轮次时改 Images 必须得到同一错误。
 	_, textErr := runUserInput(t, store, mocks.NewScriptedClient(), ctx, UserInput{Text: "别的", Images: []llm.ImagePart{testImage}})
-	require.Equal(t, agentErrors.CodeConflict, agentErrors.GetCode(textErr), "%v", textErr)
+	require.Equal(t, agentErrors.KindConflict, agentErrors.KindOf(textErr), "%v", textErr)
 	other := testImage
 	other.Ref = "image:2"
 	_, imgErr := runUserInput(t, store, mocks.NewScriptedClient(), ctx, UserInput{Text: "看图", Images: []llm.ImagePart{other}})

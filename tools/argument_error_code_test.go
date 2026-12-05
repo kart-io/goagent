@@ -28,8 +28,8 @@ func TestDispatcherArgumentErrorCodeAndIdentity(t *testing.T) {
 			out, err := d.Invoke(context.Background(), ToolRequest{Name: "lookup", Input: input()})
 			require.Nil(t, out)
 			require.Same(t, argument, err, "宿主调用保持原始错误身份")
-			require.Equal(t, agentErrors.CodeToolValidation, agentErrors.GetCode(err))
-			require.Equal(t, agentErrors.CodeToolValidation, agentErrors.GetCode(fmt.Errorf("包装: %w", err)))
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(fmt.Errorf("包装: %w", err)))
 			var extracted *ArgumentError
 			require.ErrorAs(t, err, &extracted)
 			require.Same(t, argument, extracted)
@@ -51,7 +51,7 @@ func TestDispatcherArgumentErrorCodeAndIdentity(t *testing.T) {
 }
 
 func TestArgumentErrorCodeDoesNotGrantModelRecovery(t *testing.T) {
-	business := agentErrors.New(agentErrors.CodeToolValidation, "业务校验失败")
+	business := agentErrors.New(agentErrors.KindInvalidInput, "业务校验失败")
 	_, marked := business.ModelArgumentMessage()
 	require.False(t, marked)
 	tool := NewBaseTool("op", "执行", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -65,7 +65,7 @@ func TestArgumentErrorCodeDoesNotGrantModelRecovery(t *testing.T) {
 
 func TestArgumentErrorNilReceiverCode(t *testing.T) {
 	var argument *ArgumentError
-	coded, ok := any(argument).(agentErrors.CodedError)
+	coded, ok := any(argument).(agentErrors.Kinded)
 	require.True(t, ok, "参数错误必须参与已有分类协议")
-	require.Equal(t, agentErrors.CodeInternal, coded.ErrorCode())
+	require.Equal(t, agentErrors.KindInternal, coded.ErrorKind())
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/revision"
 )
@@ -171,7 +170,7 @@ func TestArchivedRetryHostBuildBoundary(t *testing.T) {
 			}
 			switch scenario {
 			case "nil", "typed-nil":
-				require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "空运行时应保留无效错误")
+				require.ErrorIs(t, err, mg.ErrManagementInvalid, "空运行时应保留无效错误")
 			case "canceled":
 				require.ErrorIs(t, err, context.Canceled, "应保留宿主构建后的取消错误")
 			default:

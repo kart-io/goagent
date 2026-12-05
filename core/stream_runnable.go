@@ -65,7 +65,7 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		return result, err
 	}
 	if r.source == nil {
-		return result, agentErrors.Newf(agentErrors.CodeInvalidConfig, "流式执行源未配置").WithComponent("stream_runnable").WithOperation("run")
+		return result, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
 	}
 	callbacks := r.GetConfig().Callbacks
 	callbackPanicked := false
@@ -105,7 +105,7 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		case chunk.Error != nil:
 			emitErr = chunk.Error
 		case finished:
-			emitErr = agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终块之后不能继续发送事件").WithComponent("stream_runnable").WithOperation("run")
+			emitErr = agentErrors.Newf(agentErrors.KindInternal, "最终块之后不能继续发送事件")
 		case chunk.Done:
 			final, finished = chunk, true
 		default:
@@ -138,7 +138,7 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 	for _, validate := range r.finalValidators {
 		if validate == nil {
 			var zero O
-			return zero, agentErrors.Newf(agentErrors.CodeInvalidConfig, "最终验收器不能为空").WithComponent("stream_runnable").WithOperation("run")
+			return zero, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终验收器不能为空")
 		}
 		if err = validate(ctx, result); err != nil {
 			var zero O
@@ -186,7 +186,7 @@ func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan Stre
 		return nil, err
 	}
 	if r.source == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "流式执行源未配置").WithComponent("stream_runnable").WithOperation("stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
 	}
 	output := make(chan StreamChunk[O], 1)
 	go func() {

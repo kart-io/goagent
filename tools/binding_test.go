@@ -213,7 +213,7 @@ func TestBindingRequiresStateAndCallID(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := d.Invoke(tc.ctx, tc.req)
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		})
 	}
 	require.Zero(t, created)
@@ -246,7 +246,7 @@ func TestBindingConfigValidation(t *testing.T) {
 			require.NoError(t, reg.Register(NewBaseTool("create_order", "create", `{"type":"object","properties":{}}`, noop)))
 			require.NoError(t, reg.Register(NewBaseTool("pay_order", "pay", payOrderSchema, noop).WithMetadata(interfaces.ToolMetadata{RequiresFreshState: tc.fresh})))
 			_, err := NewDispatcher(reg, DispatchConfig{Bindings: tc.bindings})
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		})
 	}
 }
@@ -257,7 +257,7 @@ func TestRequiresFreshStateRecheck(t *testing.T) {
 		name   string
 		fresh  bool
 		mutate func(*state.MechanicalState) error
-		code   agentErrors.ErrorCode
+		code   agentErrors.Kind
 		paid   []string
 	}{
 		{name: "未改动", fresh: true, paid: []string{"ord-remembered"}},
@@ -265,10 +265,10 @@ func TestRequiresFreshStateRecheck(t *testing.T) {
 			cell := orderCellAt("create_order", time.Time{})
 			cell.Value, cell.Provenance.CallID, cell.Provenance.Version = "ord-other", "c9", 2
 			return ms.SetCell(cell)
-		}, code: agentErrors.CodeConflict},
+		}, code: agentErrors.KindConflict},
 		{name: "已过期", fresh: true, mutate: func(ms *state.MechanicalState) error {
 			return ms.SetCell(orderCellAt("create_order", time.Now().Add(-time.Second)))
-		}, code: agentErrors.CodeConflict},
+		}, code: agentErrors.KindConflict},
 		{name: "未声明不复核", mutate: func(ms *state.MechanicalState) error {
 			cell := orderCellAt("create_order", time.Time{})
 			cell.Value, cell.Provenance.CallID, cell.Provenance.Version = "ord-other", "c9", 2
@@ -296,7 +296,7 @@ func TestRequiresFreshStateRecheck(t *testing.T) {
 			out, err := d.Invoke(state.WithMechanicalState(context.Background(), ms), ToolRequest{Name: "pay_order", Input: &interfaces.ToolInput{CallID: "p1", Args: map[string]any{"amount": 5}}})
 			require.Equal(t, tc.paid, paid)
 			if tc.code != "" {
-				require.Equal(t, tc.code, agentErrors.GetCode(err))
+				require.Equal(t, tc.code, agentErrors.KindOf(err))
 				return
 			}
 			require.NoError(t, err)

@@ -16,11 +16,9 @@ import (
 func TestCloneErrorClassification(t *testing.T) {
 	for _, value := range []interface{}{sync.Mutex{}, invalidCloner{}, opaqueValue{data: []byte{1}}, make(chan int)} {
 		_, err := Clone(value)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "%T 必须使用明确的输入错误分类", value)
-		var classified *agentErrors.AgentError
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%T 必须使用明确的输入错误分类", value)
+		var classified *agentErrors.Error
 		require.ErrorAs(t, err, &classified)
-		require.Equal(t, "snapshot", classified.Component)
-		require.Equal(t, "clone", classified.Operation)
 	}
 }
 
@@ -33,6 +31,7 @@ type (
 		Shared *cycleNode
 	}
 )
+
 type (
 	opaqueValue  struct{ data []byte }
 	namedMutex   sync.Mutex

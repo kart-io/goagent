@@ -33,42 +33,42 @@ type ProviderError struct {
 func (e *ProviderError) Error() string { return e.Err.Error() }
 func (e *ProviderError) Unwrap() error { return e.Err }
 
-// ErrorCode maps failures known at the provider boundary to the framework's
-// existing categories without changing the original cause chain.
-func (e *ProviderError) ErrorCode() agentErrors.ErrorCode {
+// ErrorKind maps failures known at the provider boundary to the framework's
+// orthogonal error kinds without changing the original cause chain.
+func (e *ProviderError) ErrorKind() agentErrors.Kind {
 	if e == nil {
-		return agentErrors.CodeInternal
+		return agentErrors.KindInternal
 	}
 	switch {
 	case e.StatusCode == 429:
-		return agentErrors.CodeLLMRateLimit
+		return agentErrors.KindRateLimited
 	case e.StatusCode == 401:
-		return agentErrors.CodeInvalidConfig
+		return agentErrors.KindInvalidConfig
 	case e.StatusCode == 403:
-		return agentErrors.CodeAccessDenied
+		return agentErrors.KindPermissionDenied
 	case e.StatusCode == 400 || e.StatusCode == 413 || e.StatusCode == 422:
-		return agentErrors.CodeInvalidInput
+		return agentErrors.KindInvalidInput
 	case e.StatusCode != 0:
-		return agentErrors.CodeLLMResponse
+		return agentErrors.KindInternal
 	case errors.Is(e.Err, context.Canceled):
-		return agentErrors.CodeContextCanceled
+		return agentErrors.KindCanceled
 	case errors.Is(e.Err, context.DeadlineExceeded):
-		return agentErrors.CodeLLMTimeout
+		return agentErrors.KindTimeout
 	}
-	var coded agentErrors.CodedError
+	var coded agentErrors.Kinded
 	if errors.As(e.Err, &coded) {
-		return coded.ErrorCode()
+		return coded.ErrorKind()
 	}
 	var netErr net.Error
 	if errors.As(e.Err, &netErr) && netErr.Timeout() {
-		return agentErrors.CodeLLMTimeout
+		return agentErrors.KindTimeout
 	}
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(e.Err, &syntaxErr) || errors.As(e.Err, &typeErr) {
-		return agentErrors.CodeLLMResponse
+		return agentErrors.KindInternal
 	}
-	return agentErrors.CodeLLMRequest
+	return agentErrors.KindInternal
 }
 
 // Retryable reports whether the failure may go away on retry: 429, 5xx, and

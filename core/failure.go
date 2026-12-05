@@ -20,12 +20,12 @@ type FailureArtifact struct {
 // NewFailureArtifact describes err for branch. Context cancellation and
 // deadline errors map to CONTEXT_CANCELED and CONTEXT_TIMEOUT.
 func NewFailureArtifact(branch string, err error, attempt int) FailureArtifact {
-	code := agentErrors.GetCode(err)
+	code := agentErrors.KindOf(err)
 	switch {
 	case errors.Is(err, context.Canceled):
-		code = agentErrors.CodeContextCanceled
+		code = agentErrors.KindCanceled
 	case errors.Is(err, context.DeadlineExceeded):
-		code = agentErrors.CodeContextTimeout
+		code = agentErrors.KindTimeout
 	}
 	return FailureArtifact{Branch: branch, Code: string(code), Message: err.Error(), Attempt: attempt}
 }
@@ -33,5 +33,5 @@ func NewFailureArtifact(branch string, err error, attempt int) FailureArtifact {
 // Err rebuilds an error carrying the artifact's code and message, for failures
 // restored from a checkpoint.
 func (f FailureArtifact) Err() error {
-	return agentErrors.New(agentErrors.ErrorCode(f.Code), f.Message)
+	return agentErrors.New(agentErrors.Kind(f.Code), f.Message)
 }

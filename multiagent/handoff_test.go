@@ -91,14 +91,14 @@ func TestRouteHandoffWhitelistCycleAndMaxHops(t *testing.T) {
 func TestHandoffPacketFromLoopExhausted(t *testing.T) {
 	goal := state.GoalAnchor{GoalID: "g1", Objective: "resolve ticket"}
 	loopErr := &builder.LoopExhaustedError{
-		Code:        agentErrors.CodeLoopStopped,
+		Code:        agentErrors.KindRejected,
 		Rounds:      3,
 		Hook:        "loop-detect",
 		Reason:      "repeated identical failure",
 		LastFailure: "permission denied",
 		Attempts: []builder.ToolAttempt{
-			{Round: 1, Tool: "write", Args: `{"id":1}`, Code: agentErrors.CodeToolRejected},
-			{Round: 2, Tool: "write", Args: `{"id":1}`, Code: agentErrors.CodeToolRejected},
+			{Round: 1, Tool: "write", Args: `{"id":1}`, Code: agentErrors.KindRejected},
+			{Round: 2, Tool: "write", Args: `{"id":1}`, Code: agentErrors.KindRejected},
 		},
 	}
 	scope := interfaces.AuthorityScope{AllowedTools: []string{"escalate"}}

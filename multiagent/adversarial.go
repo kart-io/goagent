@@ -82,12 +82,12 @@ type AdversarialReviewer struct {
 // AdversarialReviewer.
 func NewAdversarialReview(cfg AdversarialReviewConfig) (*AdversarialReviewer, error) {
 	if cfg.Generator == nil || cfg.Critic == nil {
-		return nil, agentErrors.NewInvalidConfigError("multiagent", "adversarial_review", "AdversarialReview 需要 Generator 与 Critic")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "adversarial_review", "AdversarialReview 需要 Generator 与 Critic")
 	}
 	distinctModels := cfg.GeneratorClientID != "" && cfg.CriticClientID != "" && cfg.GeneratorClientID != cfg.CriticClientID
 	independentSource := strings.TrimSpace(cfg.IndependentDataSource) != "" || strings.TrimSpace(cfg.IndependentRuleSet) != ""
 	if !distinctModels && !independentSource {
-		return nil, agentErrors.NewInvalidConfigError("multiagent", "adversarial_review", "Critic 与 Generator 必须声明独立性来源（不同模型客户端，或独立数据源/规则集）")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "adversarial_review", "Critic 与 Generator 必须声明独立性来源（不同模型客户端，或独立数据源/规则集）")
 	}
 	if cfg.MaxRounds <= 0 {
 		cfg.MaxRounds = 1
@@ -104,7 +104,7 @@ func NewAdversarialReview(cfg AdversarialReviewConfig) (*AdversarialReviewer, er
 // via observe.Emit.
 func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*ReviewResult, error) {
 	if r == nil {
-		return nil, agentErrors.NewInvalidConfigError("multiagent", "adversarial_review", "AdversarialReviewer 不能为空")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "adversarial_review", "AdversarialReviewer 不能为空")
 	}
 	genPkt := pkt.Clone()
 	criticMember := Member{Name: "critic", RoleScope: r.cfg.CriticScope}
@@ -191,7 +191,7 @@ func (r *AdversarialReviewer) parseIssues(out *builder.AgentOutput) ([]ReviewIss
 		Issues []ReviewIssue `json:"issues"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidOutput, "无法解析 Critic 输出的 issues 列表").WithComponent("multiagent").WithOperation("adversarial_review")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "无法解析 Critic 输出的 issues 列表")
 	}
 	return payload.Issues, nil
 }
@@ -234,14 +234,14 @@ func runIsolatedFactory(ctx context.Context, factory AgentFactory, input any) (o
 		return nil, err
 	}
 	if isNil(owned.Runnable) {
-		return nil, agentErrors.NewInvalidConfigError("multiagent", "adversarial_review", "会话需要 Runnable")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "adversarial_review", "会话需要 Runnable")
 	}
 	out, err = owned.Runnable.Invoke(ctx, input)
 	if err != nil {
 		return nil, err
 	}
 	if out == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidOutput, "会话没有返回输出").WithComponent("multiagent").WithOperation("adversarial_review")
+		return nil, agentErrors.New(agentErrors.KindInternal, "会话没有返回输出")
 	}
 	return out, nil
 }

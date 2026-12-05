@@ -79,7 +79,7 @@ func testDuplicateID(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	_, err := a.Remember(ctx, record("r1", "第一条"))
 	require.NoError(t, err)
 	_, err = b.Remember(ctx, record("r1", "另一实例的同 ID 记录"))
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "得到 %v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "得到 %v", err)
 	got, err := a.Get(ctx, "r1")
 	require.NoError(t, err)
 	require.Equal(t, "第一条", got.Content)
@@ -100,7 +100,7 @@ func testRevisionConflict(t *testing.T, ctx context.Context, a, b *memory.Memory
 	conflicts := 0
 	for _, err := range errs {
 		if err != nil {
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "得到 %v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "得到 %v", err)
 			conflicts++
 		}
 	}
@@ -164,7 +164,7 @@ func testForget(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	require.NoError(t, err)
 	require.Empty(t, hits)
 	_, err = a.Update(ctx, "r1", r.Revision, memory.Patch{Content: &r.Content})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "遗忘是终态，得到 %v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "遗忘是终态，得到 %v", err)
 
 	log, err := a.Deletions(ctx)
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func testPurge(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	require.NoError(t, a.Purge(ctx))
 
 	_, err = b.Get(ctx, "r0")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStoreNotFound), "得到 %v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "得到 %v", err)
 	hits, err := b.Recall(ctx, memory.Query{Text: "青鸟"})
 	require.NoError(t, err)
 	require.Empty(t, hits)
@@ -207,7 +207,7 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 			started := purges.Load()
 			r, err := b.Remember(ctx, record(fmt.Sprintf("w%d", i), "进行中的写入"))
 			switch {
-			case err != nil && !agentErrors.IsCode(err, agentErrors.CodeConflict):
+			case err != nil && !agentErrors.IsKind(err, agentErrors.KindConflict):
 				errs <- err
 				return
 			case err == nil && started == 2:

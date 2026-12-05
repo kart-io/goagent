@@ -9,7 +9,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -38,11 +37,11 @@ func TestDeleteSessionRemovesRowLogAndCommands(t *testing.T) {
 	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, se.ID))
 
 	_, err := f.Service.GetSession(ctx, f.Actor, se.ID)
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	_, err = f.Sessions.Read(ctx, se.LogID, 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, err, session.ErrSessionNotFound)
 	require.Empty(t, offlineExecutionDocuments(t, f, "commands", mg.Query{SessionID: se.ID}), "会话的准备命令随会话删除")
-	require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementNotFound)
 }
 
 func TestDeleteSessionRefusals(t *testing.T) {
@@ -54,7 +53,7 @@ func TestDeleteSessionRefusals(t *testing.T) {
 		require.NoError(t, err)
 		f.StartWorker(t)
 		offlineExecutionWaitTask(t, f, task.ID, mg.Succeeded)
-		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), agentErrors.ErrManagementConflict, "任务记录须先由 Prune 回收")
+		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementConflict, "任务记录须先由 Prune 回收")
 		got, err := f.Service.GetSession(ctx, f.Actor, se.ID)
 		require.NoError(t, err)
 		require.Equal(t, "ready", got.Status)
@@ -70,13 +69,13 @@ func TestDeleteSessionRefusals(t *testing.T) {
 		require.NoError(t, err)
 		_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "fork", SessionID: se.ID, ExpectedRevision: se.Revision})
 		require.NoError(t, err)
-		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), agentErrors.ErrManagementConflict, "分叉完成前仍要读来源日志")
+		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementConflict, "分叉完成前仍要读来源日志")
 	})
 	t.Run("日志后端不支持删除", func(t *testing.T) {
 		f := mt.NewFixture(t)
 		se := f.ReadySession(t)
 		withConfig(t, f, func(c *mg.Config) { c.Sessions = appendOnly{f.Sessions} })
-		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), agentErrors.ErrManagementUnsupported)
+		require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementUnsupported)
 		got, err := f.Service.GetSession(ctx, f.Actor, se.ID)
 		require.NoError(t, err)
 		require.Equal(t, "ready", got.Status)
@@ -94,9 +93,9 @@ func TestDeleteSessionResumesAfterLogFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "deleting", got.Status)
 	_, err = submit(t, f, got, "late", nil)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict, "删除中的会话不再接收任务")
+	require.ErrorIs(t, err, mg.ErrManagementConflict, "删除中的会话不再接收任务")
 
 	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, se.ID))
 	_, err = f.Service.GetSession(ctx, f.Actor, se.ID)
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 }

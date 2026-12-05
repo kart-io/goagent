@@ -30,7 +30,7 @@ func writeBudgetFiles(t *testing.T, dir string, count int) []string {
 func requireBudgetError(t *testing.T, err error, message string) {
 	t.Helper()
 	require.ErrorContains(t, err, message)
-	require.Equal(t, agenterrors.CodeInvalidInput, agenterrors.GetCode(err))
+	require.Equal(t, agenterrors.KindInvalidInput, agenterrors.KindOf(err))
 }
 
 func TestCatalogBudgetDiscoverEntriesAcrossSources(t *testing.T) {

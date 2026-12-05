@@ -122,9 +122,7 @@ func (s *InMemoryLangGraphStore) PutWithTTL(ctx context.Context, namespace []str
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("put_with_ttl")
+		return agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -171,31 +169,22 @@ func (s *InMemoryLangGraphStore) readValue(namespace []string, key string) (*Sto
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("get")
+		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
 	if s.data[ns] == nil {
-		return nil, agentErrors.New(agentErrors.CodeStoreNotFound, "namespace not found").
-			WithComponent("langgraph_store").
-			WithOperation("get").
-			WithContext("namespace", namespace)
+		return nil, agentErrors.New(agentErrors.KindNotFound, "namespace not found")
 	}
 
 	value, exists := s.data[ns][key]
 	if !exists {
-		return nil, agentErrors.NewStoreNotFoundError(namespace, key)
+		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 
 	// Check expiration
 	if value.IsExpired() {
-		return nil, agentErrors.New(agentErrors.CodeStoreNotFound, "value has expired").
-			WithComponent("langgraph_store").
-			WithOperation("get").
-			WithContext("namespace", namespace).
-			WithContext("key", key)
+		return nil, agentErrors.New(agentErrors.KindNotFound, "value has expired")
 	}
 
 	// 已发布记录保持不可变，由公共读取入口在锁外复制。
@@ -223,9 +212,7 @@ func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, 
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("search")
+		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -275,21 +262,16 @@ func (s *InMemoryLangGraphStore) Delete(ctx context.Context, namespace []string,
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("delete")
+		return agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
 	if s.data[ns] == nil {
-		return agentErrors.New(agentErrors.CodeStoreNotFound, "namespace not found").
-			WithComponent("langgraph_store").
-			WithOperation("delete").
-			WithContext("namespace", namespace)
+		return agentErrors.New(agentErrors.KindNotFound, "namespace not found")
 	}
 
 	if _, exists := s.data[ns][key]; !exists {
-		return agentErrors.NewStoreNotFoundError(namespace, key)
+		return agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 
 	// Note: We intentionally keep empty namespaces to distinguish
@@ -315,9 +297,7 @@ func (s *InMemoryLangGraphStore) List(ctx context.Context, namespace []string) (
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("list")
+		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -342,9 +322,7 @@ func (s *InMemoryLangGraphStore) ListWithPrefix(ctx context.Context, namespace [
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("list_with_prefix")
+		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -368,9 +346,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("update")
+		return agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -395,7 +371,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 		return err
 	}
 	if updated == nil {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "存储更新回调不能返回空记录").WithComponent("langgraph_store").WithOperation("update")
+		return agentErrors.New(agentErrors.KindInvalidInput, "存储更新回调不能返回空记录")
 	}
 	updated, err = s.copyStoreValue(updated)
 	if err != nil {
@@ -430,9 +406,7 @@ func (s *InMemoryLangGraphStore) Watch(ctx context.Context, namespace []string) 
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.CodeInternal, "store is closed").
-			WithComponent("langgraph_store").
-			WithOperation("watch")
+		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
@@ -491,7 +465,7 @@ func (s *InMemoryLangGraphStore) notifyWatchers(namespace []string, event StoreE
 		for i := range watchers {
 			copy, err := snapshot.Clone(event)
 			if err != nil {
-				return agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储事件快照失败").WithComponent("langgraph_store").WithOperation("notify")
+				return agentErrors.Wrap(err, agentErrors.KindInternal, "存储事件快照失败")
 			}
 			events[i] = copy.(StoreEvent)
 		}
@@ -513,7 +487,7 @@ func (s *InMemoryLangGraphStore) copyStoreValue(value *StoreValue) (*StoreValue,
 	}
 	copy, err := snapshot.Clone(value)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储记录快照失败").WithComponent("langgraph_store").WithOperation("snapshot")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "存储记录快照失败")
 	}
 	return copy.(*StoreValue), nil
 }
@@ -568,7 +542,7 @@ func (s *StoreWithCache) Get(ctx context.Context, namespace []string, key string
 	}
 
 	if value == nil || value.IsExpired() {
-		return nil, agentErrors.NewStoreNotFoundError(namespace, key)
+		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 	if err := s.populate(namespace, key, value, writes); err != nil {
 		return nil, err
@@ -595,7 +569,7 @@ func (s *StoreWithCache) populate(namespace []string, key string, value *StoreVa
 	s.cache.mu.Lock()
 	defer s.cache.mu.Unlock()
 	if s.cache.closed {
-		return agentErrors.New(agentErrors.CodeStoreConnection, "缓存已关闭").WithComponent("store_cache").WithOperation("populate")
+		return agentErrors.New(agentErrors.KindUnavailable, "缓存已关闭")
 	}
 	if s.cache.data[ns] == nil {
 		s.cache.data[ns] = make(map[string]*StoreValue)
@@ -632,7 +606,7 @@ func (s *StoreWithCache) committed(ctx context.Context, namespace []string, key 
 func (s *StoreWithCache) Put(ctx context.Context, namespace []string, key string, value interface{}) error {
 	owned, err := snapshot.Clone(value)
 	if err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储写入快照失败").WithComponent("store_cache").WithOperation("put")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
 	}
 	if err := s.backend.Put(ctx, namespace, key, owned); err != nil {
 		return err
@@ -645,7 +619,7 @@ func (s *StoreWithCache) Put(ctx context.Context, namespace []string, key string
 func (s *StoreWithCache) PutWithTTL(ctx context.Context, namespace []string, key string, value interface{}, ttl time.Duration) error {
 	owned, err := snapshot.Clone(value)
 	if err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储写入快照失败").WithComponent("store_cache").WithOperation("put_with_ttl")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
 	}
 	if err := s.backend.PutWithTTL(ctx, namespace, key, owned, ttl); err != nil {
 		return err
@@ -662,7 +636,7 @@ func (s *StoreWithCache) Search(ctx context.Context, namespace []string, query s
 	}
 	owned, err := snapshot.Clone(values)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储查询快照失败").WithComponent("store_cache").WithOperation("search")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "存储查询快照失败")
 	}
 	return owned.([]*StoreValue), nil
 }
@@ -698,7 +672,7 @@ func (s *StoreWithCache) Update(ctx context.Context, namespace []string, key str
 			return nil, err
 		}
 		if updated == nil {
-			return nil, agentErrors.New(agentErrors.CodeInvalidInput, "存储更新回调不能返回空记录").WithComponent("store_cache").WithOperation("update")
+			return nil, agentErrors.New(agentErrors.KindInvalidInput, "存储更新回调不能返回空记录")
 		}
 		return s.cache.copyStoreValue(updated)
 	}); err != nil {

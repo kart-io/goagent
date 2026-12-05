@@ -27,7 +27,7 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 		case constants.SessionEventTurnStart:
 			var turn session.TurnStart
 			if json.Unmarshal(ev.Data, &turn) != nil {
-				return nil, nil, false, agentErrors.ErrManagementInvalid
+				return nil, nil, false, mg.ErrManagementInvalid
 			}
 			active = turn.ExecutionKey == spec.Task.ExecutionKey
 			completed = false
@@ -41,7 +41,7 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 			var boundary session.BoundaryData
 			var snapshot durable.Snapshot
 			if json.Unmarshal(ev.Data, &boundary) != nil || json.Unmarshal(boundary.Snapshot, &snapshot) != nil {
-				return nil, nil, false, agentErrors.ErrManagementInvalid
+				return nil, nil, false, mg.ErrManagementInvalid
 			}
 			var identity struct {
 				ID  string `json:"id"`
@@ -58,7 +58,7 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 		case constants.SessionEventTurnEnd:
 			var end session.TurnEnd
 			if json.Unmarshal(ev.Data, &end) != nil {
-				return nil, nil, false, agentErrors.ErrManagementInvalid
+				return nil, nil, false, mg.ErrManagementInvalid
 			}
 			if active && !end.Aborted {
 				completed = true
@@ -113,14 +113,14 @@ func toolOperations(err error) []durable.OperationRef {
 // host's conclusion. It never reports completed: the turn still has to finish.
 func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconciliation) (mg.RunEvidence, error) {
 	if rec.Resolution != "applied" && rec.Resolution != "not_applied" {
-		return mg.RunEvidence{}, agentErrors.ErrManagementConflict
+		return mg.RunEvidence{}, mg.ErrManagementConflict
 	}
 	_, records, completed, err := n.currentTurn(ctx, spec)
 	if err != nil {
 		return mg.RunEvidence{}, err
 	}
 	if completed {
-		return mg.RunEvidence{}, agentErrors.ErrManagementConflict
+		return mg.RunEvidence{}, mg.ErrManagementConflict
 	}
 	listed := map[string]bool{}
 	for _, ref := range rec.OperationRefs {
@@ -141,5 +141,5 @@ func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconcil
 }
 
 func conflict(msg string) error {
-	return errors.Join(agentErrors.ErrManagementConflict, agentErrors.New(agentErrors.CodeConflict, msg))
+	return errors.Join(mg.ErrManagementConflict, agentErrors.New(agentErrors.KindConflict, msg))
 }

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core/budget"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -23,33 +22,43 @@ type GovernanceReport struct {
 	Dispatch                       tools.DispatchGovernance
 }
 
-// NewGovernedBuilder assembles a standard Builder with an explicit principal,
+// NewGovernedSpec assembles a standard Spec with an explicit principal,
 // budget, deadline, authorization and bounded admission. The host must use the same
 // Scope.Bind for the run.
-func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *tools.Registry, cfg tools.DispatchConfig) (*builder.AgentBuilder, GovernanceReport, error) {
+func NewGovernedSpec(client llm.Client, s *Scope, agentID string, registry *tools.Registry, cfg tools.DispatchConfig) (builder.Spec, GovernanceReport, error) {
+	var errs []error
 	if s == nil || !s.valid || client == nil || typedNil(client) || !validID(agentID) {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要有效Scope、客户端和Agent身份").WithComponent("execution").WithOperation("new_governed_builder")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理装配需要有效Scope、客户端和Agent身份"))
 	}
-	if !s.config.Principal.Valid() {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要Scope提供有效Principal").WithComponent("execution").WithOperation("new_governed_builder")
-	}
-	if s.config.Budget == nil {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要显式根预算").WithComponent("execution").WithOperation("new_governed_builder")
-	}
-	limits := s.config.Budget.Configuration()
-	if limits.MaxToolCalls < 1 || (s.config.Timeout <= 0 && limits.DeadlineUnixMilli <= 0) {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要工具额度和根期限").WithComponent("execution").WithOperation("new_governed_builder")
+	if s != nil && s.valid {
+		if !s.config.Principal.Valid() {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理装配需要Scope提供有效Principal"))
+		}
+		if s.config.Budget == nil {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理装配需要显式根预算"))
+		} else {
+			limits := s.config.Budget.Configuration()
+			if limits.MaxToolCalls < 1 || (s.config.Timeout <= 0 && limits.DeadlineUnixMilli <= 0) {
+				errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理装配需要工具额度和根期限"))
+			}
+		}
 	}
 	if cfg.Authorization == nil || cfg.MaxAdmissionConcurrency < 1 || cfg.MaxQueued < 1 {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理装配需要授权提供方和有限准入、排队额度").WithComponent("execution").WithOperation("new_governed_builder")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理装配需要授权提供方和有限准入、排队额度"))
 	}
-	if _, ok := client.(llm.ToolStreamClient); !ok {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理工具循环需要ToolStreamClient").WithComponent("execution").WithOperation("new_governed_builder")
+	if client != nil && !typedNil(client) {
+		if _, ok := client.(llm.ToolStreamClient); !ok {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理工具循环需要ToolStreamClient"))
+		}
 	}
+	if err := joinValidationErrors(errs); err != nil {
+		return builder.Spec{}, GovernanceReport{}, err
+	}
+	limits := s.config.Budget.Configuration()
 	check := func(ctx context.Context) error {
-		c, ok := budget.FromContext(ctx)
-		if ctx.Value(scopeKey{}) != s || !ok || c != s.config.Budget || tools.SessionIDFrom(ctx) != s.SessionID() {
-			return agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理执行必须使用创建时的Scope.Bind上下文").WithComponent("execution").WithOperation("new_governed_builder")
+		bound, ok := FromContext(ctx)
+		if !ok || bound != s {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "治理执行必须使用创建时的Scope.Bind上下文")
 		}
 		return ctx.Err()
 	}
@@ -62,16 +71,19 @@ func NewGovernedBuilder(client llm.Client, s *Scope, agentID string, registry *t
 	})
 	d, err := tools.NewDispatcher(registry, cfg)
 	if err != nil {
-		return nil, GovernanceReport{}, err
+		return builder.Spec{}, GovernanceReport{}, err
 	}
 	report := GovernanceReport{RunID: s.RunID(), SessionID: s.SessionID(), AgentID: agentID, Journaled: s.config.Journal != nil, DurableBudget: s.config.Budget.IsDurable(), MaxModelRequests: limits.MaxModelRequests, MaxToolCalls: limits.MaxToolCalls, RootTimeout: s.config.Timeout, RootDeadlineUnixMilli: limits.DeadlineUnixMilli, Dispatch: d.Governance()}
 	if len(report.Dispatch.ToolNames) == 0 {
-		return nil, GovernanceReport{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "治理工具循环至少需要一个已注册工具").WithComponent("execution").WithOperation("new_governed_builder")
+		return builder.Spec{}, GovernanceReport{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "治理工具循环至少需要一个已注册工具")
 	}
-	b, err := ConfigureBuilder(builder.NewSimpleBuilder(client).WithDispatcher(d), s, agentID)
+	spec, err := ConfigureSpec(builder.Spec{Client: client, Dispatcher: d}, s, agentID)
 	if err != nil {
-		return nil, GovernanceReport{}, err
+		return builder.Spec{}, GovernanceReport{}, err
 	}
-	b.WithRequestHook(tools.HookSpec{Name: "execution/governance", Owner: "goagent"}, func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) })
-	return b, report, nil
+	spec.Config.RequestHooks = append(spec.Config.RequestHooks, builder.HookRule[builder.RequestHook]{
+		Spec: tools.HookSpec{Name: "execution/governance", Owner: "goagent"},
+		Hook: func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) },
+	})
+	return spec, report, nil
 }

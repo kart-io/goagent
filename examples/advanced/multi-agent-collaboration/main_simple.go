@@ -179,10 +179,7 @@ When given a task:
 Always call the appropriate tools and return their results.`
 
 	// Build the agent using the builder pattern
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithTools(registry.List()...).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Tools: registry.List(), Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analysis agent: %w", err)
 	}
@@ -211,10 +208,7 @@ When creating a strategy:
 
 Always call the appropriate tools and return their results.`
 
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithTools(registry.List()...).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Tools: registry.List(), Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build strategy agent: %w", err)
 	}
@@ -245,10 +239,7 @@ When executing a strategy:
 
 Always call the appropriate tools and return their results.`
 
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithTools(registry.List()...).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Tools: registry.List(), Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build execution agent: %w", err)
 	}

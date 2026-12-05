@@ -18,13 +18,10 @@ var reportHTML string
 // It cannot resume a workflow or infer business state from missing events.
 func WriteReport(w io.Writer, graph workflow.GraphDescription, events []observe.Event) error {
 	if w == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "report writer required").WithComponent("devtools_report").WithOperation("write")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "report writer required")
 	}
 	if graph.FormatVersion != "goagent-graph-v1" {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "unsupported graph description format").
-			WithComponent("devtools_report").
-			WithOperation("write").
-			WithContext("format_version", graph.FormatVersion)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "unsupported graph description format")
 	}
 	var dropped uint64
 	for _, e := range events {

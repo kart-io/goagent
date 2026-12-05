@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -47,7 +46,7 @@ func newResendFixtureWithStore(t *testing.T, maxRequests int, inner durable.Stor
 
 func resendAgent(t *testing.T, model llm.Client) *core.StreamRunnable[any, *AgentOutput] {
 	t.Helper()
-	agent, err := NewSimpleBuilder(model).WithDurableScope("resend").WithInterruptedModelResends(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend", InterruptedModelResends: 2}})
 	require.NoError(t, err)
 	return agent.AsRunnable()
 }
@@ -173,7 +172,7 @@ func TestModelResendStopsAtAttemptLimit(t *testing.T) {
 	}
 	*f.crash = false
 	_, err := agent.Invoke(f.ctx, "q")
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, constants.DefaultModelResendAttempts, model.calls)
 }
 
@@ -188,7 +187,7 @@ func TestModelResendRejectedByBudgetBeforeSend(t *testing.T) {
 	*f.crash = false
 
 	_, err = agent.Invoke(f.ctx, "q")
-	require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
+	require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
 	require.Equal(t, 1, model.calls, "额度不足时不发请求")
 }
 
@@ -200,7 +199,7 @@ func TestModelResendSkipsOrdinaryFailure(t *testing.T) {
 	_, err := agent.Invoke(f.ctx, "q")
 	require.Error(t, err)
 	_, err = agent.Invoke(f.ctx, "q")
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, 1, model.calls, "模型明确拒绝的请求不是中断")
 }
 
@@ -208,7 +207,7 @@ func TestModelResendSkipsOrdinaryFailure(t *testing.T) {
 func TestModelResendWithRequestRetries(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("好的", 7)), steps: []error{unavailable(503, 0), nil, unavailable(503, 0)}}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("resend").WithInterruptedModelResends(2).WithMaxRequestRecoveries(2).WithRequestError(testSpec("recover", ""), RetryTransient(2, noWait)).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend", InterruptedModelResends: 2, MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 
 	*f.crash = true
@@ -232,7 +231,7 @@ func TestModelResendWithRequestRetries(t *testing.T) {
 func TestModelResendIsNotInheritedByChildAgent(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("不应发出", 7))}
-	child, err := NewSimpleBuilder(model).WithDurableScope("resend").Build()
+	child, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend"}})
 	require.NoError(t, err)
 	ctx := withInterruptedModelResend(f.ctx, 2)
 
@@ -241,7 +240,7 @@ func TestModelResendIsNotInheritedByChildAgent(t *testing.T) {
 	require.ErrorContains(t, err, "crash")
 	*f.crash = false
 	_, err = child.AsRunnable().Invoke(ctx, "q")
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, 1, model.calls)
 }
 
@@ -261,11 +260,11 @@ func TestModelResendInDurableToolLoop(t *testing.T) {
 		})))
 		dispatch, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, err)
-		b := NewSimpleBuilder(model).WithDurableScope("resend").WithTools(dispatch.Tools()...)
+		spec := Spec{Client: model, Tools: dispatch.Tools(), Config: AgentConfig{DurableScope: "resend"}}
 		if resend {
-			b = b.WithInterruptedModelResends(2)
+			spec.Config.InterruptedModelResends = 2
 		}
-		agent, err := b.Build()
+		agent, err := Build(context.Background(), spec)
 		require.NoError(t, err)
 
 		stopping, stop := context.WithCancel(f.ctx)
@@ -284,7 +283,7 @@ func TestModelResendInDurableToolLoop(t *testing.T) {
 			require.Equal(t, "好的", out.Result)
 			require.Equal(t, 3, model.calls)
 		} else {
-			require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+			require.ErrorIs(t, err, durable.ErrOperationAttention)
 			require.Equal(t, 2, model.calls)
 		}
 		require.Equal(t, 1, calls, "已完成的工具不重跑")

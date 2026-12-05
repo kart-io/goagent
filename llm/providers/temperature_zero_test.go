@@ -88,13 +88,19 @@ func TestBuilderExplicitZeroOverridesProvider(t *testing.T) {
 			server, received := temperatureServer(t)
 			p, err := providers.NewOpenAIWithOptions(llm.WithAPIKey("test"), llm.WithBaseURL(server.URL), llm.WithTemperature(0.8))
 			require.NoError(t, err)
-			b := builder.NewSimpleBuilder(p).WithTemperature(0)
-			if mode == "原生工具流" {
-				b.WithTools(tools.NewBaseTool("noop", "测试工具", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-					return &interfaces.ToolOutput{Success: true}, nil
-				}))
+			spec := builder.Spec{
+				Client: p,
+				Config: builder.AgentConfig{
+					Temperature:    0,
+					TemperatureSet: true,
+				},
 			}
-			agent, err := b.Build()
+			if mode == "原生工具流" {
+				spec.Tools = []interfaces.Tool{tools.NewBaseTool("noop", "测试工具", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+					return &interfaces.ToolOutput{Success: true}, nil
+				})}
+			}
+			agent, err := builder.Build(context.Background(), spec)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

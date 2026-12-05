@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -60,8 +59,8 @@ func TestBudgetStopErrorKind(t *testing.T) {
 		err  error
 		kind string
 	}{
-		{"池额度用完", agentErrors.ErrPoolBudgetExceeded, "budget_exhausted"},
-		{"池已冻结", agentErrors.ErrBudgetFrozen, "budget_frozen"},
+		{"池额度用完", budget.ErrPoolBudgetExceeded, "budget_exhausted"},
+		{"池已冻结", budget.ErrBudgetFrozen, "budget_frozen"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := mt.NewFixture(t)
@@ -110,11 +109,11 @@ func TestSubmitTaskBudgetIsPartOfIdempotency(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.ID, again.ID)
 	_, err = submit(t, f, se, "same", &mg.TaskBudget{MaxModelRequests: 4})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	_, err = submit(t, f, se, "same", nil)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	_, err = submit(t, f, se, "negative", &mg.TaskBudget{MaxToolCalls: -1})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 }
 
 func TestDefaultTaskBudgetAppliesWhenRequestOmits(t *testing.T) {
@@ -135,7 +134,7 @@ func TestDefaultTaskBudgetAppliesWhenRequestOmits(t *testing.T) {
 	cfg := f.Config()
 	cfg.DefaultTaskBudget = mg.TaskBudget{Timeout: -time.Second}
 	_, err = mg.New(cfg)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 }
 
 // legacyTask rewrites a queued task into the shape management/v1 persisted:
@@ -210,7 +209,7 @@ func TestIdempotencyRetentionZeroNeverExpires(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, a.ID, again.ID)
 	_, err = f.Service.RegisterAgent(ctx, f.Actor, mg.RegisterAgentRequest{IdempotencyKey: "forever", Name: "不同"})
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	counts, err := f.Service.Prune(ctx, f.Actor)
 	require.NoError(t, err)
 	require.Zero(t, counts["idempotency"])
@@ -244,11 +243,11 @@ func TestMaxPendingCountsByPages(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err := submit(t, f, se, "p3", nil)
-	require.ErrorIs(t, err, agentErrors.ErrManagementBusy)
+	require.ErrorIs(t, err, mg.ErrManagementBusy)
 	other := f.Actor
 	other.TenantID = "tenant-other"
 	_, err = f.Service.SubmitTask(context.Background(), other, mg.SubmitTaskRequest{IdempotencyKey: "p3", SessionID: se.ID, Input: []byte(`{}`)})
-	require.NotErrorIs(t, err, agentErrors.ErrManagementBusy, "MaxPending is counted per tenant")
+	require.NotErrorIs(t, err, mg.ErrManagementBusy, "MaxPending is counted per tenant")
 }
 
 func TestActorPendingCapsOneActorsUnfinishedTasks(t *testing.T) {
@@ -260,8 +259,8 @@ func TestActorPendingCapsOneActorsUnfinishedTasks(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err := submit(t, f, se, "p2", nil)
-	require.ErrorIs(t, err, agentErrors.ErrManagementActorBusy)
-	require.NotErrorIs(t, err, agentErrors.ErrManagementBusy, "租户容量未满时不报租户级信号")
+	require.ErrorIs(t, err, mg.ErrManagementActorBusy)
+	require.NotErrorIs(t, err, mg.ErrManagementBusy, "租户容量未满时不报租户级信号")
 	other := f.Actor
 	other.Subject = "someone-else"
 	_, err = f.Service.SubmitTask(context.Background(), other, mg.SubmitTaskRequest{IdempotencyKey: "o0", SessionID: se.ID, Input: []byte(`{}`)})

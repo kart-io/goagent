@@ -11,6 +11,7 @@ import (
 
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/memory"
 )
 
@@ -77,13 +78,22 @@ func BenchmarkModelCacheVersion(b *testing.B) {
 
 			hit := func(b *testing.B, withMemory bool) {
 				build := func(model *cacheModel) *ConfigurableAgent {
-					bld := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(session.NewMemoryStore()).WithTools(plainTool())
-					if withMemory {
-						bld = bld.WithLongTermMemory(m).WithModelCache(mc)
-					} else {
-						bld = bld.WithModelCache(ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey})
+					spec := Spec{
+						Client: model,
+						Tools:  []interfaces.Tool{plainTool()},
+						Config: AgentConfig{
+							SessionID:  "s",
+							SessionLog: session.NewMemoryStore(),
+						},
 					}
-					agent, err := bld.Build()
+					if withMemory {
+						mcCopy := mc
+						spec.Config.LongTermMemory = m
+						spec.Config.ModelCache = &mcCopy
+					} else {
+						spec.Config.ModelCache = &ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey}
+					}
+					agent, err := Build(context.Background(), spec)
 					require.NoError(b, err)
 					return agent
 				}

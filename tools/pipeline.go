@@ -200,13 +200,13 @@ func (f ApproverFunc) Approve(ctx context.Context, req ApprovalRequest) (Approva
 type Pipeline struct {
 	Pre []PreRule
 	// Approver answers Ask verdicts. With a journal and a CallID it runs inside
-	// a resumable durable operation, so it may call durable.AwaitInput to wait
+	// a resumable durable operation, so it may call durable.Await to wait
 	// for the answer asynchronously; the wait Info is persisted and must not
 	// contain secrets or tool arguments.
 	Approver Approver
 	// ApprovalTimeout bounds a single synchronous wait for approval; after it
 	// expires, a late approval is still treated as denied. It does not bound an
-	// asynchronous wait through durable.AwaitInput. 0 means no timeout, so the
+	// asynchronous wait through durable.Await. 0 means no timeout, so the
 	// wait ends only with the call's context; NewDispatcher rejects negative
 	// values.
 	ApprovalTimeout time.Duration
@@ -353,9 +353,7 @@ func (p *Pipeline) loadGrants(ctx context.Context, sessionID string) ([]storedGr
 		return nil, err
 	}
 	if snap.Version != grantStoreVersion {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "unsupported grant record version %q", snap.Version).
-			WithComponent("tool_pipeline").
-			WithOperation("grants")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "unsupported grant record version %q", snap.Version)
 	}
 	var grants []storedGrant
 	if err := json.Unmarshal(snap.Data, &grants); err != nil {
@@ -675,10 +673,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, e
 		case PreAsk:
 			asks = append(asks, hookAsk{hook: rule.Spec.Name, decision: d})
 		default:
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q: unknown pre decision %d", call.Tool, d.Kind).
-				WithComponent("tool_pipeline").
-				WithOperation("pre").
-				WithContext("tool_name", call.Tool)
+			return nil, nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q: unknown pre decision %d", call.Tool, d.Kind)
 		}
 	}
 	switch {
@@ -688,10 +683,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, e
 		return Rejected(strings.Join(denied, "; "), nil), nil, nil
 	case len(subs) > 0:
 		if !allowSubstitute || len(subs) > 1 || subs[0] == nil {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q: invalid substitution", call.Tool).
-				WithComponent("tool_pipeline").
-				WithOperation("pre").
-				WithContext("tool_name", call.Tool)
+			return nil, nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q: invalid substitution", call.Tool)
 		}
 		return nil, subs[0], nil
 	case len(asks) > 0:
@@ -801,7 +793,7 @@ func signalOf(err error) approvalSignal {
 }
 
 // journaledApprove 在运行日志中记录审批答复：操作键绑定 CallID 与审批意图，同一调用恢复后回放答复，不再询问；
-// 意图（参数、绑定单元、提出 Ask 的钩子、主体）变化时得到新的操作键，重新询问。审批人可在其中调用 durable.AwaitInput 异步等待。
+// 意图（参数、绑定单元、提出 Ask 的钩子、主体）变化时得到新的操作键，重新询问。审批人可在其中调用 durable.Await 异步等待。
 // replayed 报告答复来自日志回放。
 func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage, req ApprovalRequest) (res ApprovalResult, replayed bool, err error) {
 	hooks := make([]string, len(asks))

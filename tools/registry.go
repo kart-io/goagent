@@ -24,25 +24,17 @@ func NewRegistry() *Registry {
 // Register adds a tool to the registry
 func (r *Registry) Register(tool interfaces.Tool) error {
 	if r == nil || nilTool(tool) {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "registry and non-nil tool are required").
-			WithComponent("registry").
-			WithOperation("register")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "registry and non-nil tool are required")
 	}
 	name := tool.Name()
 	if name == "" || strings.TrimSpace(name) != name {
-		return agentErrors.Newf(agentErrors.CodeToolValidation, "invalid tool name").
-			WithComponent("registry").
-			WithOperation("register").
-			WithContext("tool_name", name)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid tool name")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if _, exists := r.tools[name]; exists {
-		return agentErrors.New(agentErrors.CodeToolValidation, "tool already registered").
-			WithComponent("registry").
-			WithOperation("register").
-			WithContext("tool_name", name)
+		return agentErrors.New(agentErrors.KindInvalidInput, "tool already registered")
 	}
 
 	if r.tools == nil {

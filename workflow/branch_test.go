@@ -112,7 +112,7 @@ func TestParallelCompletionMatrix(t *testing.T) {
 				switch f := chunk.Event.Failure; {
 				case f == nil:
 					got[i] = statusOK
-				case f.Code == string(agentErrors.CodeContextCanceled):
+				case f.Code == string(agentErrors.KindCanceled):
 					got[i] = statusCanceled
 				default:
 					got[i] = statusFailed
@@ -128,13 +128,13 @@ func TestParallelCompletionMatrix(t *testing.T) {
 			require.Equal(t, tc.want, got)
 			for i, status := range tc.want {
 				if status == statusCanceled {
-					require.ErrorIs(t, causes[i], agentErrors.ErrBranchCanceled)
+					require.ErrorIs(t, causes[i], ErrBranchCanceled)
 				}
 			}
 			if !tc.merged {
 				require.Error(t, final)
 				require.Nil(t, merged)
-				require.NotErrorIs(t, final, agentErrors.ErrBranchCanceled)
+				require.NotErrorIs(t, final, ErrBranchCanceled)
 				for i, status := range tc.want {
 					if status == statusFailed {
 						require.ErrorIs(t, final, failures[i])
@@ -153,11 +153,11 @@ func TestParallelCompletionMatrix(t *testing.T) {
 					require.Equal(t, 1<<i, res.Value)
 				case statusFailed:
 					require.ErrorIs(t, res.Err, failures[i])
-					require.NotErrorIs(t, res.Err, agentErrors.ErrBranchCanceled)
+					require.NotErrorIs(t, res.Err, ErrBranchCanceled)
 					require.Equal(t, failures[i].Error(), res.Failure.Message)
 				case statusCanceled:
-					require.ErrorIs(t, res.Err, agentErrors.ErrBranchCanceled)
-					require.Equal(t, agentErrors.CodeContextCanceled, agentErrors.GetCode(res.Err))
+					require.ErrorIs(t, res.Err, ErrBranchCanceled)
+					require.Equal(t, agentErrors.KindCanceled, agentErrors.KindOf(res.Err))
 					require.Equal(t, names[i], res.Failure.Branch)
 				}
 			}
@@ -194,7 +194,7 @@ func TestCompletionValidation(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		})
 	}
 }
@@ -203,8 +203,8 @@ func TestCompletionValidation(t *testing.T) {
 func TestFailureErrorWithoutRealFailures(t *testing.T) {
 	results := []BranchResult[int]{canceledResult[int](0, "a", 1)}
 	err := failureError(results)
-	require.Equal(t, agentErrors.CodeInternal, agentErrors.GetCode(err))
-	require.False(t, errors.Is(err, agentErrors.ErrBranchCanceled))
+	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
+	require.False(t, errors.Is(err, ErrBranchCanceled))
 }
 
 // 结果已定后才返回的真实错误仍是失败：不能因工作 context 已取消就记成被取消，丢掉错误本身。
@@ -302,7 +302,7 @@ func TestParallelBranchEvents(t *testing.T) {
 			require.NoError(t, final)
 			require.Len(t, merged, len(branches))
 			for _, res := range merged[1:] {
-				require.ErrorIs(t, res.Err, agentErrors.ErrBranchCanceled)
+				require.ErrorIs(t, res.Err, ErrBranchCanceled)
 			}
 		})
 	}

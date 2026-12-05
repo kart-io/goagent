@@ -92,10 +92,10 @@ func (r Record) invalidated(at time.Time, reason InvalidReason, by string) Recor
 
 func (r Record) validate() error {
 	if r.ID == "" || strings.TrimSpace(r.Content) == "" || !slices.Contains(kinds, r.Kind) || r.Importance < 0 || r.Importance > 1 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "记录需要 ID、内容、合法类别与 [0,1] 内的重要度").WithComponent("memory").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录需要 ID、内容、合法类别与 [0,1] 内的重要度")
 	}
 	if r.InvalidAt.IsZero() != (r.InvalidReason == "") {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "记录的失效时间与失效原因须同时设置").WithComponent("memory").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的失效时间与失效原因须同时设置")
 	}
 	return ValidateNamespace(r.Namespace)
 }
@@ -129,11 +129,11 @@ func requireNamespace(ctx context.Context) ([]string, error) {
 // ValidateNamespace 校验长期记忆的命名空间：非空，组件不能为空白，也不能含 NUL。违反时返回 CodeInvalidInput。
 func ValidateNamespace(ns []string) error {
 	if len(ns) == 0 || slices.ContainsFunc(ns, func(s string) bool { return strings.TrimSpace(s) == "" }) {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "长期记忆需要命名空间：用 memory.WithNamespace 绑定可信身份").WithComponent("memory").WithOperation("namespace")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "长期记忆需要命名空间：用 memory.WithNamespace 绑定可信身份")
 	}
 	// 索引与缓存以 NUL 连接命名空间组件，组件含 NUL 时不同的命名空间会得到同一个键。
 	if slices.ContainsFunc(ns, func(s string) bool { return strings.ContainsRune(s, 0) }) {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "长期记忆的命名空间组件不能包含 NUL").WithComponent("memory").WithOperation("namespace")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "长期记忆的命名空间组件不能包含 NUL")
 	}
 	return nil
 }

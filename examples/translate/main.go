@@ -162,10 +162,7 @@ func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.Configura
 输入: "こんにちは"
 输出: 日语`
 
-	agent, err := builder.NewSimpleBuilder(t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: t.llmClient, SystemPrompt: systemPrompt, Callbacks: []core.Callback{t.tokenTracker}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建语言检测代理失败: %v", err)
 	}
@@ -200,10 +197,7 @@ func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAge
 输入: "Thank you very much!"
 输出: 非常感谢！`
 
-	agent, err := builder.NewSimpleBuilder(t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: t.llmClient, SystemPrompt: systemPrompt, Callbacks: []core.Callback{t.tokenTracker}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建翻译代理失败: %v", err)
 	}

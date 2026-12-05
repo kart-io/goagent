@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -80,13 +79,15 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		if e != nil {
 			return got, e
 		}
-		b, _, e := execution.NewGovernedBuilder(model, scope, shared.RoleAssistant, registry, tools.DispatchConfig{MaxConcurrency: 4, Timeout: 30 * time.Second, MaxAdmissionConcurrency: 1, MaxQueued: 2, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		spec, _, e := execution.NewGovernedSpec(model, scope, shared.RoleAssistant, registry, tools.DispatchConfig{MaxConcurrency: 4, Timeout: 30 * time.Second, MaxAdmissionConcurrency: 1, MaxQueued: 2, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
 			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
 		})})
 		if e != nil {
 			return got, e
 		}
-		b.WithSessionLog(sessions).WithMaxIterations(3).WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Config.SessionLog = sessions
+		spec.Config.MaxIterations = 3
+		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if out.Result != "回执" || got.Effects != 1 {
 				return fmt.Errorf("最终回执或工具效果数错误")
 			}
@@ -96,7 +97,7 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		if e != nil {
 			return got, e
 		}
-		agent, e := b.BuildContext(bound)
+		agent, e := builder.Build(bound, spec)
 		before := model.calls.Load()
 		if e == nil {
 			_, e = agent.AsRunnable().Invoke(bound, "读取记录")
@@ -144,7 +145,7 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		return got, err
 	}
 	wait, err := compiled.Run(ctx, "approval", 41, "")
-	if !errors.Is(err, agentErrors.ErrApprovalRequired) || !wait.Waiting || got.Effects != 1 {
+	if !errors.Is(err, durable.ErrApprovalRequired) || !wait.Waiting || got.Effects != 1 {
 		return got, fmt.Errorf("审批前产生效果或未暂停：%w", err)
 	}
 	done, err := compiled.Run(ctx, "approval", 999, wait.Key)

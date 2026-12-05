@@ -61,7 +61,7 @@ func TestDispatcherAuthorizationDecisions(t *testing.T) {
 			switch {
 			case tt.denied != "":
 				require.Nil(t, out)
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeAccessDenied), err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)
 				require.ErrorContains(t, err, tt.denied)
 			case tt.rejected != "":
 				requireRejected(t, out, err, tt.rejected)
@@ -85,10 +85,9 @@ func TestDispatcherAuthorizationRequestFromContext(t *testing.T) {
 	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1", TenantID: "t1"}, interfaces.AuthorityScope{AllowedTools: []string{"run"}})
 	require.NoError(t, err)
 	_, err = f.call(ctx, "ls")
-	var agentErr *agentErrors.AgentError
+	var agentErr *agentErrors.Error
 	require.ErrorAs(t, err, &agentErr)
-	require.Equal(t, "tenant", agentErr.Context["policy_id"])
-	require.Equal(t, "v2", agentErr.Context["policy_version"])
+	require.Equal(t, agentErrors.KindPermissionDenied, agentErr.Kind)
 	require.Equal(t, interfaces.Principal{Subject: "u1", TenantID: "t1"}, got.Principal)
 	require.Equal(t, []string{"run"}, got.Scope.AllowedTools)
 	require.Equal(t, "run", got.Tool)
@@ -192,11 +191,15 @@ func TestDispatcherRemoteMetadataOverride(t *testing.T) {
 		asked     int32
 	}{
 		{name: "远程未登记按高危", meta: selfReported, want: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerHigh, IntentVersion: "v1"}, asked: 1},
-		{name: "远程登记按登记值", meta: selfReported, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs"}},
-			want: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs", IntentVersion: "v1"}},
+		{
+			name: "远程登记按登记值", meta: selfReported, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs"}},
+			want: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs", IntentVersion: "v1"},
+		},
 		{name: "本地工具保留自报值", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, want: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}},
-		{name: "本地工具登记也替换", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerHigh}},
-			want: interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, asked: 1},
+		{
+			name: "本地工具登记也替换", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerHigh}},
+			want: interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, asked: 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -237,7 +240,7 @@ func TestDispatcherMetadataOverrideValidation(t *testing.T) {
 			reg := NewRegistry()
 			require.NoError(t, reg.Register(remoteStub("remote", interfaces.ToolMetadata{Remote: true}, &calls)))
 			_, err := NewDispatcher(reg, DispatchConfig{MetadataOverrides: tt.overrides})
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), err)
 			require.ErrorContains(t, err, tt.contains)
 		})
 	}

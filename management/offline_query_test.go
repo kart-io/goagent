@@ -17,7 +17,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/usage"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/internal/managementtest"
@@ -87,11 +86,11 @@ func TestOfflineQueryAuthorizationRelations(t *testing.T) {
 			}
 			require.NoError(t, tc.query(f.Actor))
 			require.Equal(t, 1, calls)
-			require.ErrorIs(t, tc.query(mg.Actor{}), agentErrors.ErrManagementUnauthenticated)
-			require.ErrorIs(t, tc.query(mg.Actor{TenantID: "other", Subject: f.Actor.Subject}), agentErrors.ErrManagementNotFound)
+			require.ErrorIs(t, tc.query(mg.Actor{}), mg.ErrManagementUnauthenticated)
+			require.ErrorIs(t, tc.query(mg.Actor{TenantID: "other", Subject: f.Actor.Subject}), mg.ErrManagementNotFound)
 			require.Equal(t, 1, calls, "无身份和跨租户查询不得进入资源授权")
-			policy.authorize = func(mg.Actor, string, mg.ResourceRef) error { return agentErrors.ErrManagementForbidden }
-			require.ErrorIs(t, tc.query(f.Actor), agentErrors.ErrManagementNotFound, "详情不能泄露被拒绝资源是否存在")
+			policy.authorize = func(mg.Actor, string, mg.ResourceRef) error { return mg.ErrManagementForbidden }
+			require.ErrorIs(t, tc.query(f.Actor), mg.ErrManagementNotFound, "详情不能泄露被拒绝资源是否存在")
 			backendErr := errors.New("授权服务不可用")
 			policy.authorize = func(mg.Actor, string, mg.ResourceRef) error { return backendErr }
 			require.ErrorIs(t, tc.query(f.Actor), backendErr)
@@ -178,14 +177,14 @@ func TestOfflineQueryCursorBindsIdentityFiltersAndPolicy(t *testing.T) {
 			a, changed := f.Actor, q
 			tc.mutate(&a, &changed)
 			_, err := svc.ListTasks(ctx, a, changed)
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, err, mg.ErrManagementInvalid)
 		})
 	}
 	_, err = svc.ListSessions(ctx, f.Actor, q)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "游标不能跨资源种类使用")
+	require.ErrorIs(t, err, mg.ErrManagementInvalid, "游标不能跨资源种类使用")
 	policy.visibility.PolicyVersion = "v2"
 	_, err = svc.ListTasks(ctx, f.Actor, q)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	q.Cursor, q.Limit = "", 0
 	page, err := svc.ListTasks(ctx, f.Actor, q)
 	require.NoError(t, err)
@@ -215,10 +214,10 @@ func TestOfflineQueryListFailuresAndPublicLists(t *testing.T) {
 	svc, err := mg.New(cfg)
 	require.NoError(t, err)
 	_, err = svc.ListAgents(ctx, mg.Actor{}, mg.Query{})
-	require.ErrorIs(t, err, agentErrors.ErrManagementUnauthenticated)
+	require.ErrorIs(t, err, mg.ErrManagementUnauthenticated)
 	for _, limit := range []int{-1, 201} {
 		_, err = svc.ListAgents(ctx, f.Actor, mg.Query{Limit: limit})
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	backendErr := errors.New("查询存储失败")
 	policy.scopeErr = backendErr
@@ -228,9 +227,9 @@ func TestOfflineQueryListFailuresAndPublicLists(t *testing.T) {
 	f.Store.FailNext("list", "agents", backendErr)
 	_, err = svc.ListAgents(ctx, f.Actor, mg.Query{})
 	require.ErrorIs(t, err, backendErr)
-	policy.authorize = func(mg.Actor, string, mg.ResourceRef) error { return agentErrors.ErrManagementForbidden }
+	policy.authorize = func(mg.Actor, string, mg.ResourceRef) error { return mg.ErrManagementForbidden }
 	page, err := svc.ListAgents(ctx, f.Actor, mg.Query{})
-	require.ErrorIs(t, err, agentErrors.ErrManagementForbidden, "范围授权不能绕过逐项授权")
+	require.ErrorIs(t, err, mg.ErrManagementForbidden, "范围授权不能绕过逐项授权")
 	require.Empty(t, page.Items)
 }
 
@@ -267,20 +266,20 @@ func TestOfflineQueryHistoryFiltersAndAuthorization(t *testing.T) {
 	for _, req := range []mg.HistoryRequest{{AfterSeq: -1}, {Limit: -1}} {
 		req.SessionID = se.ID
 		_, err = f.Service.History(ctx, f.Actor, req)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
 	for _, typ := range []string{constants.SessionEventBoundarySnapshot, "management/private"} {
 		_, err = f.Service.History(ctx, f.Actor, mg.HistoryRequest{SessionID: se.ID, Types: []string{typ}})
-		require.ErrorIs(t, err, agentErrors.ErrManagementForbidden)
+		require.ErrorIs(t, err, mg.ErrManagementForbidden)
 	}
 	_, err = f.Service.History(ctx, mg.Actor{TenantID: "other", Subject: "reader"}, mg.HistoryRequest{SessionID: se.ID})
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	cfg := f.Config()
-	cfg.Authorizer = &offlineQueryPolicy{authorize: func(mg.Actor, string, mg.ResourceRef) error { return agentErrors.ErrManagementForbidden }}
+	cfg.Authorizer = &offlineQueryPolicy{authorize: func(mg.Actor, string, mg.ResourceRef) error { return mg.ErrManagementForbidden }}
 	svc, err := mg.New(cfg)
 	require.NoError(t, err)
 	_, err = svc.History(ctx, f.Actor, mg.HistoryRequest{SessionID: se.ID})
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	after, err := f.Sessions.Read(ctx, se.LogID, 0)
 	require.NoError(t, err)
 	require.Equal(t, all, after)
@@ -541,7 +540,7 @@ func TestOfflineQueryUsageUnavailableAndCancellation(t *testing.T) {
 	_, err = svc.SummarizeRuns(canceled, f.Actor, mg.Query{})
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = svc.SummarizeRuns(ctx, f.Actor, mg.Query{Cursor: "不可使用分页游标"})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	for _, failure := range []struct{ op, kind string }{{"get", "sessions"}, {"list", "attempts"}, {"get", "tasks"}} {
 		backendErr := errors.New("运行查询存储失败")
 		f.Store.FailNext(failure.op, failure.kind, backendErr)
@@ -564,7 +563,7 @@ func TestOfflineQuerySummaryRespectsResourceScope(t *testing.T) {
 	policy.authorize = func(_ mg.Actor, action string, ref mg.ResourceRef) error {
 		require.Equal(t, "run.read", action)
 		if ref.ID != visible.ID {
-			return agentErrors.ErrManagementForbidden
+			return mg.ErrManagementForbidden
 		}
 		return nil
 	}
@@ -578,7 +577,7 @@ func TestOfflineQuerySummaryRespectsResourceScope(t *testing.T) {
 	require.Equal(t, visible.ID, page.Items[0].Task.ID)
 	require.Empty(t, page.NextCursor, "不可见记录不得占用分页名额或泄漏游标")
 	_, err = svc.GetRun(ctx, f.Actor, hidden.ID)
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	summary, err := svc.SummarizeRuns(ctx, f.Actor, mg.Query{Limit: 1})
 	require.NoError(t, err)
 	require.Equal(t, 1, summary.Totals.Tasks)
@@ -687,7 +686,7 @@ func TestOfflineQuerySummaryRejectsTokenOverflow(t *testing.T) {
 				require.Equal(t, math.MaxInt, run.Usage.Root.KnownTokens.TotalTokens, "单笔证据合法，溢出只出现在跨运行累计")
 			}
 			_, err := f.Service.SummarizeRuns(ctx, f.Actor, mg.Query{Limit: 1})
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "跨页累计溢出必须拒绝，不能绕回负数")
+			require.ErrorIs(t, err, mg.ErrManagementInvalid, "跨页累计溢出必须拒绝，不能绕回负数")
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -53,7 +54,7 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // propagated as Go errors.
 func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	if len(members) == 0 {
-		return nil, agentErrors.NewInvalidConfigError("multiagent", "members", "HandoffTools 需要至少一个成员")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "members", "HandoffTools 需要至少一个成员")
 	}
 	seen := map[string]bool{}
 	canHandoff := map[string][]string{}
@@ -66,11 +67,11 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	for _, m := range members {
 		switch {
 		case m.Name == "" || m.Description == "" || m.Version == "" || m.Factory == nil:
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "成员 %q 需要 Name、Description、Version 与 Factory", m.Name).WithComponent("multiagent").WithOperation("handoff_tools")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "成员 %q 需要 Name、Description、Version 与 Factory", m.Name)
 		case seen[m.Name]:
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "成员名 %q 重复", m.Name).WithComponent("multiagent").WithOperation("handoff_tools")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "成员名 %q 重复", m.Name)
 		case m.Timeout < 0:
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "成员 %q 的 Timeout 不能为负", m.Name).WithComponent("multiagent").WithOperation("handoff_tools")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "成员 %q 的 Timeout 不能为负", m.Name)
 		}
 		seen[m.Name] = true
 		memberCopy := m
@@ -117,31 +118,26 @@ type memberOutcome struct {
 	Failure *core.FailureArtifact
 }
 
-// propagatedCodes 列出成员失败时仍须上抛的错误类别：它们属于宿主或持久基础设施，交给模型无从处理。
-var propagatedCodes = []agentErrors.ErrorCode{
-	agentErrors.CodeWaiting,
-	agentErrors.CodeApprovalRequired,
-	agentErrors.CodeAttentionRequired,
-	agentErrors.CodeLeaseLost,
-	agentErrors.CodeLockUnavailable,
-	agentErrors.CodeScopeRemoved,
+// propagatedSentinels 列出成员失败时仍须上抛的宿主/持久基础设施信号，交给模型无从处理。
+var propagatedSentinels = []error{
+	durable.ErrOperationAttention,
+	durable.ErrApprovalRequired,
+	durable.ErrLockUnavailable,
+	durable.ErrLeaseLost,
+	durable.ErrScopeRemoved,
+	builder.ErrAgentWaiting,
+	tools.ErrToolWorkflowWaiting,
 }
 
 func propagates(ctx context.Context, err error) bool {
 	var panicErr *agentErrors.PanicError
-	return ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) ||
-		agentErrors.IsBudgetStop(err) || hasPropagatedCode(err)
-}
-
-func hasPropagatedCode(err error) bool {
-	if slices.Contains(propagatedCodes, agentErrors.GetCode(err)) {
+	if ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) || budget.IsBudgetStop(err) {
 		return true
 	}
-	switch node := err.(type) {
-	case interface{ Unwrap() error }:
-		return node.Unwrap() != nil && hasPropagatedCode(node.Unwrap())
-	case interface{ Unwrap() []error }:
-		return slices.ContainsFunc(node.Unwrap(), hasPropagatedCode)
+	for _, sentinel := range propagatedSentinels {
+		if errors.Is(err, sentinel) {
+			return true
+		}
 	}
 	return false
 }
@@ -185,13 +181,13 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string) func(c
 					return memberOutcome{}, ferr
 				}
 				if isNil(owned.Runnable) {
-					return memberOutcome{}, agentErrors.NewInvalidConfigError("multiagent", "session_factory", "会话需要 Runnable")
+					return memberOutcome{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "session_factory", "会话需要 Runnable")
 				}
 				agentOut, runErr := owned.Runnable.Invoke(childCtx, pkt)
 				switch {
 				case runErr == nil:
 					if agentOut == nil {
-						return memberOutcome{}, agentErrors.New(agentErrors.CodeInvalidOutput, "成员 Agent 没有返回输出").WithComponent("multiagent").WithOperation("member_outcome")
+						return memberOutcome{}, agentErrors.New(agentErrors.KindInternal, "成员 Agent 没有返回输出")
 					}
 					return memberOutcome{Output: agentOut}, nil
 				case propagates(childCtx, runErr):

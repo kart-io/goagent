@@ -34,10 +34,7 @@ func (b *BaseProvider) ResolveReasoning(req *llm.CompletionRequest) *usage.Reaso
 // RejectReasoning is used by providers without an implementation for controls.
 func (b *BaseProvider) RejectReasoning(req *llm.CompletionRequest) error {
 	if b.ResolveReasoning(req) != nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "provider %s does not support explicit reasoning configuration", b.Config.Provider).
-			WithComponent("llm").
-			WithOperation("validate_reasoning").
-			WithContext("provider", b.Config.Provider)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "provider %s does not support explicit reasoning configuration", b.Config.Provider)
 	}
 	return nil
 }

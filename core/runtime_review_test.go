@@ -20,7 +20,7 @@ func TestRuntimeErrorGateCallbackClassification(t *testing.T) {
 	c := NewCostTrackingCallback(nil)
 	ctx := context.Background()
 	require.NoError(t, c.OnLLMStart(ctx, nil, "模型"))
-	require.True(t, agentErrors.IsCode(c.OnLLMStart(ctx, nil, "模型"), agentErrors.CodeInvalidInput))
+	require.True(t, agentErrors.IsKind(c.OnLLMStart(ctx, nil, "模型"), agentErrors.KindInvalidInput))
 }
 
 func (c reviewEndCallback) OnEnd(context.Context, interface{}) error { return c.failure }

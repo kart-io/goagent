@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
-	"github.com/stretchr/testify/require"
 )
 
 func maintenanceConfig(t *testing.T, st durable.Store, root string, requests int) *BackgroundConfig {
@@ -84,6 +85,7 @@ func TestDerivationFailureWithoutNewJobsRemainsDirty(t *testing.T) {
 	require.Equal(t, want, after.Derivations["reflection"])
 	require.Equal(t, before.RequestSeq, after.RequestSeq)
 }
+
 func TestOversizedDerivationPausesBeforeRequest(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "oversize", 10)
@@ -153,6 +155,7 @@ func TestCommunityProgressSurvivesPassLimitAndRestart(t *testing.T) {
 		})
 	}
 }
+
 func TestNewMaintenanceWindowUnblocksBudgetOnly(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "first", 1)
@@ -233,6 +236,7 @@ func TestBudgetPausePreservesPendingExtraction(t *testing.T) {
 		require.Equal(t, tc.n, s.ReservedRequests)
 	}
 }
+
 func TestEraseStillCompletesWhenEmbeddingBudgetExhausted(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "erase", 1)

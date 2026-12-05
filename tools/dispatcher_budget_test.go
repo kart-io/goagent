@@ -10,7 +10,6 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -36,7 +35,7 @@ func TestDispatcherRootToolBudgetDoesNotChargeReplay(t *testing.T) {
 	require.NoError(t, err)
 	req.Input.CallID = "two"
 	_, err = dispatcher.Invoke(ctx, req)
-	require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
+	require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
 	require.Equal(t, 1, calls)
 	snap, err := controller.Snapshot(context.Background())
 	require.NoError(t, err)
@@ -51,7 +50,7 @@ func TestDispatcherToolBudgetBoundsExecutionsAcrossRestart(t *testing.T) {
 		wantErr   error
 		wantCalls int
 	}{
-		{"额度只够首次执行", 1, agentErrors.ErrModelBudgetExceeded, 1},
+		{"额度只够首次执行", 1, budget.ErrModelBudgetExceeded, 1},
 		{"额度允许重跑", 2, nil, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

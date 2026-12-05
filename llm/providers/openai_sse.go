@@ -90,5 +90,5 @@ func (b *sseSniffBody) decide() {
 }
 
 func newNonSSEStreamError() error {
-	return agentErrors.New(agentErrors.CodeLLMResponse, "上游返回的不是 SSE 事件流").WithComponent("llm").WithOperation("decode_stream")
+	return agentErrors.New(agentErrors.KindInternal, "上游返回的不是 SSE 事件流")
 }

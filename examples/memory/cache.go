@@ -61,8 +61,9 @@ func eraseBuildRules(ctx context.Context, root string) error {
 		if err != nil {
 			return fmt.Errorf("%s：memory.New：%w", c.name, err)
 		}
-		_, err = e.agent(mocks.NewScriptedClient(), func(b *builder.AgentBuilder) *builder.AgentBuilder {
-			return b.WithModelCache(c.mc)
+		mc := c.mc
+		_, err = e.agent(mocks.NewScriptedClient(), func(s *builder.Spec) {
+			s.Config.ModelCache = &mc
 		})
 		checks = append(checks, configErr(c.name+" 构建", err, c.wantErr))
 	}
@@ -74,14 +75,14 @@ func eraseBuildRules(ctx context.Context, root string) error {
 // configErr 断言 err 是含关键字 want 的配置错误；want 为空时断言没有错误。
 func configErr(what string, err error, want string) check {
 	type outcome struct {
-		code    agentErrors.ErrorCode
+		code    agentErrors.Kind
 		hasWant bool
 	}
-	got := outcome{code: agentErrors.GetCode(err), hasWant: err != nil && strings.Contains(err.Error(), want)}
+	got := outcome{code: agentErrors.KindOf(err), hasWant: err != nil && strings.Contains(err.Error(), want)}
 	if want == "" {
 		return check{what + "（错误：" + fmt.Sprint(err) + "）", got, outcome{}}
 	}
-	return check{what + "（错误：" + fmt.Sprint(err) + "）", got, outcome{code: agentErrors.CodeInvalidConfig, hasWant: true}}
+	return check{what + "（错误：" + fmt.Sprint(err) + "）", got, outcome{code: agentErrors.KindInvalidConfig, hasWant: true}}
 }
 
 // eraseOp 是一种删除操作；session 已先被退回到空（重新生成），Rewound 按宿主契约紧跟其后调用。
@@ -154,7 +155,7 @@ func eraseCase(ctx context.Context, root, name string, mode builder.EraseMode, o
 		return res, err
 	}
 	chat := routedClient(4, route{reply: "你喜欢喝咖啡"})
-	a, err := e.agent(chat, func(b *builder.AgentBuilder) *builder.AgentBuilder { return b.WithModelCache(mc) })
+	a, err := e.agent(chat, func(s *builder.Spec) { s.Config.ModelCache = &mc })
 	if err != nil {
 		return res, err
 	}

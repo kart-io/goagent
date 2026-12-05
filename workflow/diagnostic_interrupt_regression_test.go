@@ -10,7 +10,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -41,10 +40,10 @@ func TestDiagnosticInterruptMatrix(t *testing.T) {
 			}
 			d := compile(store)
 			wait, err := d.Run(ctx, "diagnose", 10, "")
-			require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+			require.ErrorIs(t, err, durable.ErrApprovalRequired)
 			if len(wait.Interrupts) == 0 {
 				wait, err = d.Run(ctx, "diagnose", 0, wait.Key)
-				require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+				require.ErrorIs(t, err, durable.ErrApprovalRequired)
 			}
 			require.NotEmpty(t, wait.Interrupts)
 			reader := compile(graphDiagnosticReadOnly{store})
@@ -61,7 +60,7 @@ func TestDiagnosticInterruptMatrix(t *testing.T) {
 					require.True(t, wait.Done)
 					break
 				}
-				require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+				require.ErrorIs(t, err, durable.ErrApprovalRequired)
 				require.NotEmpty(t, wait.Interrupts)
 			}
 		})
@@ -74,7 +73,7 @@ func TestDiagnosticInterruptDoesNotDecodeBusinessState(t *testing.T) {
 	var calls atomic.Int32
 	d := compileAsk(t, store, &calls)
 	_, err := d.Run(ctx, "ask", 10, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	g := workflow.NewGraph[manifestPanicState]()
 	require.NoError(t, g.AddNode("effect", func(context.Context, manifestPanicState) (manifestPanicState, error) {
 		panic("诊断不得执行节点")
@@ -96,7 +95,7 @@ func TestDiagnosticParallelInterruptDoesNotDecodeBusinessState(t *testing.T) {
 		CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "par-v1"})
 	require.NoError(t, err)
 	_, err = d.Run(ctx, "par", 10, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	g := workflow.NewGraph[manifestPanicState](workflow.Config{MaxConcurrency: 2})
 	branches := []workflow.Branch[manifestPanicState]{}
 	for _, name := range []string{"a", "b"} {
@@ -132,9 +131,9 @@ func TestDiagnosticInterruptRejectsCorruptMetadata(t *testing.T) {
 			d, err := g.CompileDurable(ctx, cfg)
 			require.NoError(t, err)
 			wait, err := d.Run(ctx, "ask", 10, "")
-			require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+			require.ErrorIs(t, err, durable.ErrApprovalRequired)
 			_, err = d.Run(ctx, "ask", 0, wait.Key)
-			require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+			require.ErrorIs(t, err, durable.ErrApprovalRequired)
 			cp, err := store.Load(ctx, "ask")
 			require.NoError(t, err)
 			var meta map[string]json.RawMessage

@@ -254,7 +254,7 @@ func loadHead(ctx context.Context, st durable.Store) (head, error) {
 		return head{}, err
 	}
 	if (snap.Version != headVersion && snap.Version != headV3 && snap.Version != headV2) || snap.Plan != statePlan {
-		return head{}, agentErrors.Newf(agentErrors.CodeStateLoad, "长期记忆 head 的版本 %q 无法识别，需要升级", snap.Version).WithComponent("memory").WithOperation("load")
+		return head{}, agentErrors.Newf(agentErrors.KindInternal, "长期记忆 head 的版本 %q 无法识别，需要升级", snap.Version)
 	}
 	var h head
 	if err := json.Unmarshal(snap.Data, &h); err != nil {
@@ -272,7 +272,7 @@ func saveHead(ctx context.Context, st durable.Store, h head) error {
 }
 
 // errBaseChanged 表示 head 引用的基础快照已被后来的压缩改写，读者从 Load(head) 重来。
-var errBaseChanged = agentErrors.New(agentErrors.CodeConflict, "长期记忆的基础快照在读取期间被压缩改写").WithComponent("memory")
+var errBaseChanged = agentErrors.New(agentErrors.KindConflict, "长期记忆的基础快照在读取期间被压缩改写")
 
 // view 是还原出的 state 及其来源：基础快照与覆盖层，以及召回的查询结构（都可能与缓存共享，只读）。
 type view struct {
@@ -352,7 +352,7 @@ func (m *Memory) loadBase(ctx context.Context, st durable.Store, ns []string, sc
 		return state{}, nil, nil, err
 	}
 	if (snap.Version != stateBlobVersion && snap.Version != stateBlobV3 && snap.Version != stateBlobV2) || snap.Plan != statePlan {
-		return state{}, nil, nil, agentErrors.Newf(agentErrors.CodeStateLoad, "长期记忆基础快照的版本 %q 无法识别，需要升级", snap.Version).WithComponent("memory").WithOperation("load")
+		return state{}, nil, nil, agentErrors.Newf(agentErrors.KindInternal, "长期记忆基础快照的版本 %q 无法识别，需要升级", snap.Version)
 	}
 	blob, err := decodeBlob(snap.Data)
 	if err != nil {
@@ -409,7 +409,7 @@ func (m *Memory) compact(ctx context.Context, ns []string, force, wait bool) err
 	unlockC, err := st.Lock(lockCtx, compactID)
 	cancel()
 	if err != nil {
-		if errors.Is(err, agentErrors.ErrLockUnavailable) && !wait {
+		if errors.Is(err, durable.ErrLockUnavailable) && !wait {
 			return nil
 		}
 		return scopeRemoved(err)
@@ -480,7 +480,7 @@ func (m *Memory) switchBase(ctx, commitCtx context.Context, st durable.Store, ns
 		return scopeRemoved(err)
 	}
 	if h1.Base != h0.Base {
-		return agentErrors.New(agentErrors.CodeConflict, "长期记忆的基础快照在压缩期间被切换").WithComponent("memory").WithOperation("compact")
+		return agentErrors.New(agentErrors.KindConflict, "长期记忆的基础快照在压缩期间被切换")
 	}
 	v1, err := m.materialize(ctx, st, ns, scope, h1)
 	if err != nil {
@@ -570,14 +570,14 @@ func (m *Memory) commitHead(commitCtx context.Context, st durable.Store, h head)
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, agentErrors.ErrLeaseLost):
+	case errors.Is(err, durable.ErrLeaseLost):
 		return err
-	case errors.Is(err, agentErrors.ErrScopeRemoved):
+	case errors.Is(err, durable.ErrScopeRemoved):
 		return errScopeChanged
 	}
 	if got, lerr := loadHead(commitCtx, st); lerr == nil && got.CommitID == h.CommitID {
 		return nil
 	}
 	// 读不到本次的 CommitID 也不能断定失败：服务端可能稍后才完成提交。
-	return fmt.Errorf("%w：%w", agentErrors.ErrMemoryCommitUnknown, err)
+	return fmt.Errorf("%w：%w", ErrMemoryCommitUnknown, err)
 }

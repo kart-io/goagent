@@ -269,9 +269,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	middle, err := safeInvoke(p.first.Invoke, ctx, input)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "first runnable failed").
-			WithComponent("runnable_pipe").
-			WithOperation("invoke")
+		return zero, agentErrors.Wrap(err, agentErrors.KindInternal, "first runnable failed")
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -283,9 +281,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	output, err := safeInvoke(p.second.Invoke, ctx, middle)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "second runnable failed").
-			WithComponent("runnable_pipe").
-			WithOperation("invoke")
+		return zero, agentErrors.Wrap(err, agentErrors.KindInternal, "second runnable failed")
 	}
 
 	return output, nil
@@ -296,14 +292,14 @@ func (p *RunnablePipe[I, M, O]) Stream(ctx context.Context, input I) (<-chan Str
 	runner := NewStreamRunnable(StreamModeSteps, func(ctx context.Context, input I, emit func(StreamChunk[O]) error) error {
 		middle, err := safeInvoke(p.first.Invoke, ctx, input)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "first runnable failed").WithComponent("runnable_pipe").WithOperation("stream")
+			return agentErrors.Wrap(err, agentErrors.KindInternal, "first runnable failed")
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stream, err := safeInvoke(p.second.Stream, ctx, middle)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeStreamRead, "second runnable stream failed").WithComponent("runnable_pipe").WithOperation("stream")
+			return agentErrors.Wrap(err, agentErrors.KindInternal, "second runnable stream failed")
 		}
 		return forwardRunnableStream(ctx, stream, emit)
 	})
@@ -452,17 +448,14 @@ func (s *RunnableSequence) Invoke(ctx context.Context, input any) (any, error) {
 func (s *RunnableSequence) invoke(ctx context.Context, input any) (any, error) {
 	current := input
 
-	for i, runnable := range s.runnables {
+	for _, runnable := range s.runnables {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		// 带 panic 保护执行每个 Runnable
 		output, err := safeInvoke(runnable.Invoke, ctx, current)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "runnable failed").
-				WithComponent("runnable_sequence").
-				WithOperation("invoke").
-				WithContext("index", i)
+			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "runnable failed")
 		}
 		current = output
 	}
@@ -481,13 +474,13 @@ func (s *RunnableSequence) Stream(ctx context.Context, input any) (<-chan Stream
 			if i == len(s.runnables)-1 {
 				stream, err := safeInvoke(runnable.Stream, ctx, current)
 				if err != nil {
-					return agentErrors.Wrap(err, agentErrors.CodeStreamRead, "runnable stream failed").WithComponent("runnable_sequence").WithOperation("stream").WithContext("index", i)
+					return agentErrors.Wrap(err, agentErrors.KindInternal, "runnable stream failed")
 				}
 				return forwardRunnableStream(ctx, stream, emit)
 			}
 			output, err := safeInvoke(runnable.Invoke, ctx, current)
 			if err != nil {
-				return agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "runnable failed").WithComponent("runnable_sequence").WithOperation("stream").WithContext("index", i)
+				return agentErrors.Wrap(err, agentErrors.KindInternal, "runnable failed")
 			}
 			current = output
 		}

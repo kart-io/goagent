@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"sync"
 	"time"
@@ -50,7 +49,7 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value i
 func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key string, value interface{}, metadata map[string]interface{}) error {
 	input, err := snapshot.Clone(&store.Value{Value: value, Namespace: namespace, Metadata: metadata})
 	if err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储写入快照失败").WithComponent("store").WithOperation("put_with_metadata")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
 	}
 	storeValue := input.(*store.Value)
 	nsKey := namespaceToKey(namespace)
@@ -95,15 +94,12 @@ func (s *Store) readValue(namespace []string, key string) (*store.Value, error) 
 
 	nsKey := namespaceToKey(namespace)
 	if s.data[nsKey] == nil {
-		return nil, agentErrors.New(agentErrors.CodeStoreNotFound, "namespace not found").
-			WithComponent("store").
-			WithOperation("get").
-			WithContext("namespace", fmt.Sprintf("%v", namespace))
+		return nil, agentErrors.New(agentErrors.KindNotFound, "namespace not found")
 	}
 
 	value, ok := s.data[nsKey][key]
 	if !ok {
-		return nil, agentErrors.NewStoreNotFoundError(namespace, key)
+		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 
 	return value, nil
@@ -112,7 +108,7 @@ func (s *Store) readValue(namespace []string, key string) (*store.Value, error) 
 func copyValue(value *store.Value) (*store.Value, error) {
 	copy, err := snapshot.Clone(value)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储记录快照失败").WithComponent("store").WithOperation("snapshot")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "存储记录快照失败")
 	}
 	return copy.(*store.Value), nil
 }

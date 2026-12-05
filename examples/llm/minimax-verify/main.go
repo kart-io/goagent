@@ -71,7 +71,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		b, _, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
+		spec, _, e := execution.NewGovernedSpec(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 1, MaxQueued: 1,
 			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
@@ -91,7 +91,12 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		b.WithMaxIterations(5).WithTurnStopping(tools.HookSpec{Name: "tool-contract"}, contract.Stop).WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Config.MaxIterations = 5
+		spec.Config.TurnStopping = append(spec.Config.TurnStopping, builder.HookRule[builder.TurnStoppingHook]{
+			Spec: tools.HookSpec{Name: "tool-contract"},
+			Hook: contract.Stop,
+		})
+		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if got.Effects != 1 {
 				return fmt.Errorf("必须恰好执行一次核验工具")
 			}
@@ -101,7 +106,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		a, e := b.BuildContext(bound)
+		a, e := builder.Build(bound, spec)
 		if e == nil {
 			_, e = a.AsRunnable().Invoke(bound, `调用 verify 一次，参数 id="9007199254740993"、rate="0.1234567890123456789"、label="<核验&>"。三个字段均按字符串原样传入。完成后只输出工具结果 receipt 的字符串原值，不要输出JSON或说明。`)
 		}

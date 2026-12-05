@@ -40,7 +40,7 @@ func tenantFilter(ctx context.Context, _ string) (map[string]any, error) {
 func TestRetrievalFilterPassedToRequestRetriever(t *testing.T) {
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient("Answer [1]")}
 	retriever := &filteringRetriever{}
-	agent, err := NewSimpleBuilder(client).WithRetriever(retriever, RetrievalConfig{Filter: tenantFilter}).Build()
+	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: tenantFilter}})
 	require.NoError(t, err)
 
 	ctx := context.WithValue(context.Background(), tenantKey{}, "t1")
@@ -54,9 +54,9 @@ func TestRetrievalFilterPassedToRequestRetriever(t *testing.T) {
 
 func TestRetrievalFilterRequiresRequestRetriever(t *testing.T) {
 	plain := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) { return nil, nil })
-	_, err := NewSimpleBuilder(NewMockLLMClient()).WithRetriever(plain, RetrievalConfig{Filter: tenantFilter}).Build()
+	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: plain, Retrieval: RetrievalConfig{Filter: tenantFilter}})
 	require.Error(t, err)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestRetrievalFilterFailuresDoNotCallModel(t *testing.T) {
@@ -69,7 +69,7 @@ func TestRetrievalFilterFailuresDoNotCallModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
 			retriever := &filteringRetriever{}
-			agent, err := NewSimpleBuilder(client).WithRetriever(retriever, RetrievalConfig{Filter: filter}).Build()
+			agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: filter}})
 			require.NoError(t, err)
 
 			_, err = agent.AsRunnable().Invoke(context.Background(), "question")

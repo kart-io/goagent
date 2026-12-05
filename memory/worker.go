@@ -56,7 +56,7 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 	ctx = m.maintenanceParent(ctx)
 	if m.cfg.Model == nil || m.cfg.Sessions == nil {
-		return 0, agentErrors.Newf(agentErrors.CodeInvalidConfig, "抽取需要 Model 与 Sessions").WithComponent("memory").WithOperation("process")
+		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
 	}
 	unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 	if err != nil {
@@ -935,8 +935,7 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 			return err
 		}
 		if resp.FinishReason != "" && resp.FinishReason != "stop" {
-			return agentErrors.Newf(agentErrors.CodeLLMResponse, "记忆模型的回复不完整（finish_reason=%s）；因长度截断时调大模型的 MaxTokens", resp.FinishReason).
-				WithComponent("memory").WithOperation("chat_json")
+			return agentErrors.Newf(agentErrors.KindInternal, "记忆模型的回复不完整（finish_reason=%s）；因长度截断时调大模型的 MaxTokens", resp.FinishReason)
 		}
 		err = decodeJSON(resp.Content, out)
 		if err == nil || attempt == constants.MemoryJSONRepairAttempts {
@@ -951,10 +950,10 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 func decodeJSON(text string, out any) error {
 	start, end := strings.Index(text, "{"), strings.LastIndex(text, "}")
 	if start < 0 || end < start {
-		return agentErrors.Newf(agentErrors.CodeLLMResponse, "记忆模型没有返回 JSON").WithComponent("memory").WithOperation("chat_json")
+		return agentErrors.Newf(agentErrors.KindInternal, "记忆模型没有返回 JSON")
 	}
 	if err := json.Unmarshal([]byte(text[start:end+1]), out); err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeLLMResponse, "记忆模型返回的 JSON 无法解析").WithComponent("memory").WithOperation("chat_json")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "记忆模型返回的 JSON 无法解析")
 	}
 	return nil
 }

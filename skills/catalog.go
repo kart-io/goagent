@@ -63,7 +63,7 @@ func resolveLimit[T int | int64](name string, v, def T, unlimited T) (T, error) 
 	case v == Unlimited:
 		return unlimited, nil
 	case v < 0:
-		return 0, agenterrors.Newf(agenterrors.CodeInvalidConfig, "invalid DiscoverOptions.%s %d", name, v)
+		return 0, agenterrors.Newf(agenterrors.KindInvalidConfig, "invalid DiscoverOptions.%s %d", name, v)
 	}
 	return v, nil
 }
@@ -144,7 +144,7 @@ func DiscoverWithOptions(ctx context.Context, opts DiscoverOptions, roots ...*os
 	srcs := make([]source, len(roots))
 	for i, root := range roots {
 		if root == nil {
-			return nil, agenterrors.New(agenterrors.CodeInvalidConfig, "nil skill source root")
+			return nil, agenterrors.New(agenterrors.KindInvalidConfig, "nil skill source root")
 		}
 		srcs[i] = &rootSource{root: root}
 	}
@@ -194,7 +194,7 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 			c.entries[s.Metadata.Name] = entry{skill: s, src: dir}
 			c.order = append(c.order, s.Metadata.Name)
 			if len(c.order) > constants.SkillMaxCount {
-				return nil, agenterrors.New(agenterrors.CodeInvalidInput, "skill count limit exceeded")
+				return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill count limit exceeded")
 			}
 		}
 	}
@@ -225,7 +225,7 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 		return Skill{}, src, fmt.Errorf("skill %s: %w", parent.sourcePath(name), err)
 	}
 	if s.Metadata.Name != name {
-		return Skill{}, src, agenterrors.Newf(agenterrors.CodeInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
+		return Skill{}, src, agenterrors.Newf(agenterrors.KindInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
 	}
 	s.Metadata.Source = parent.sourcePath(name)
 	return s, src, nil
@@ -418,10 +418,10 @@ func (r *rootSource) readDir(name string, remaining *int) (_ []fs.DirEntry, err 
 
 func readLimited(f io.Reader, info fs.FileInfo, limit int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
-		return nil, agenterrors.New(agenterrors.CodeInvalidInput, "skill content must be a regular file")
+		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill content must be a regular file")
 	}
 	if info.Size() > limit {
-		return nil, agenterrors.New(agenterrors.CodeInvalidInput, "skill file byte limit exceeded")
+		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill file byte limit exceeded")
 	}
 	read := limit
 	if read < math.MaxInt64 {
@@ -432,7 +432,7 @@ func readLimited(f io.Reader, info fs.FileInfo, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, agenterrors.New(agenterrors.CodeInvalidInput, "skill file byte limit exceeded")
+		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill file byte limit exceeded")
 	}
 	return data, nil
 }
@@ -447,7 +447,7 @@ func readDirCount(remaining int) int {
 
 func takeEntries(entries []fs.DirEntry, remaining *int) ([]fs.DirEntry, error) {
 	if len(entries) > *remaining {
-		return nil, agenterrors.New(agenterrors.CodeInvalidInput, "skill directory entry limit exceeded")
+		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill directory entry limit exceeded")
 	}
 	*remaining -= len(entries)
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
@@ -459,7 +459,7 @@ func resourceFiles(ctx context.Context, src source, l limits, dir string, depth 
 		return err
 	}
 	if depth > l.depth {
-		return agenterrors.New(agenterrors.CodeInvalidInput, "skill resource depth limit exceeded")
+		return agenterrors.New(agenterrors.KindInvalidInput, "skill resource depth limit exceeded")
 	}
 	entries, err := src.readDir(dir, remaining)
 	if err != nil {

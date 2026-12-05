@@ -25,7 +25,7 @@ func TestSimpleCacheBytes(t *testing.T) {
 		{
 			name:    "不存在的键未命中",
 			setup:   func(c *SimpleCache) {},
-			wantErr: func(err error) bool { return errors.Is(err, agentErrors.ErrCacheMiss) },
+			wantErr: func(err error) bool { return errors.Is(err, ErrCacheMiss) },
 		},
 		{
 			name: "过期后未命中",
@@ -33,12 +33,12 @@ func TestSimpleCacheBytes(t *testing.T) {
 				_ = c.SetBytes(ctx, "k", []byte("v"), 10*time.Millisecond)
 				time.Sleep(30 * time.Millisecond)
 			},
-			wantErr: func(err error) bool { return errors.Is(err, agentErrors.ErrCacheMiss) },
+			wantErr: func(err error) bool { return errors.Is(err, ErrCacheMiss) },
 		},
 		{
 			name:    "非字节值返回 CodeInvalidInput",
 			setup:   func(c *SimpleCache) { _ = c.Set(ctx, "k", "str", time.Minute) },
-			wantErr: func(err error) bool { return agentErrors.IsCode(err, agentErrors.CodeInvalidInput) },
+			wantErr: func(err error) bool { return agentErrors.IsKind(err, agentErrors.KindInvalidInput) },
 		},
 	}
 	for _, tt := range tests {

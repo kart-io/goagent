@@ -22,8 +22,10 @@ var countRef = state.CellRef{Scope: "test", Key: "count"}
 
 func setCount(t *testing.T, m *state.MechanicalState, n int) {
 	t.Helper()
-	require.NoError(t, m.SetCell(state.StateCell{Scope: countRef.Scope, Key: countRef.Key, Value: n,
-		Provenance: state.Provenance{ProducerTool: "test", CallID: "set"}}))
+	require.NoError(t, m.SetCell(state.StateCell{
+		Scope: countRef.Scope, Key: countRef.Key, Value: n,
+		Provenance: state.Provenance{ProducerTool: "test", CallID: "set"},
+	}))
 }
 
 // readCount 统一读出 count：内存中是 int，从会话日志恢复后是 JSON 数字。
@@ -50,8 +52,7 @@ func replies(answers ...string) *mocks.ScriptedClient {
 
 func newCounterAgent(t *testing.T, store session.Store, answers ...string) *ConfigurableAgent {
 	t.Helper()
-	agent, err := NewSimpleBuilder(replies(answers...)).
-		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
+	agent, err := Build(context.Background(), Spec{Client: replies(answers...), Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	return agent
 }
@@ -112,8 +113,8 @@ func TestSessionStateFollowsRewind(t *testing.T) {
 }
 
 func TestSessionStateRequiresLog(t *testing.T) {
-	_, err := NewSimpleBuilder(replies()).WithSessionState().Build()
-	require.ErrorContains(t, err, "WithSessionState")
+	_, err := Build(context.Background(), Spec{Client: replies(), Config: AgentConfig{SessionState: true}})
+	require.ErrorContains(t, err, "SessionState")
 }
 
 // 恢复写回构建时的同一个状态对象：GetState 与工具在 ctx 中看到的机械状态始终一致。
@@ -132,8 +133,7 @@ func TestSessionStateRestoresInPlace(t *testing.T) {
 		mocks.ToolCallReply("t1", mocks.ToolCall("c1", "probe", `{}`)),
 		mocks.TextReply("t2", "完成"),
 	)
-	second, err := NewSimpleBuilder(client).WithTools(probe).
-		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
+	second, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{probe}, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	mechanical := second.GetState().Mechanical
 	runTurn(t, second, "a")
@@ -167,8 +167,10 @@ func (t *mechanicalTool) Invoke(ctx context.Context, _ *interfaces.ToolInput) (*
 // newBumpTool 把 count 改写为 99，用来观察失败轮次的修改是否被撤回。
 func newBumpTool() *mechanicalTool {
 	return &mechanicalTool{name: "bump", run: func(m *state.MechanicalState) (string, error) {
-		return "ok", m.SetCell(state.StateCell{Scope: countRef.Scope, Key: countRef.Key, Value: 99,
-			Provenance: state.Provenance{ProducerTool: "bump", CallID: "c1"}})
+		return "ok", m.SetCell(state.StateCell{
+			Scope: countRef.Scope, Key: countRef.Key, Value: 99,
+			Provenance: state.Provenance{ProducerTool: "bump", CallID: "c1"},
+		})
 	}}
 }
 
@@ -183,8 +185,7 @@ func TestSessionStateDiscardsAbortedTurn(t *testing.T) {
 		}},
 		mocks.TextReply("t3", "三"),
 	)
-	agent, err := NewSimpleBuilder(client).WithTools(newBumpTool()).
-		WithSessionID("a").WithSessionLog(store).WithSessionState().Build()
+	agent, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{newBumpTool()}, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	setCount(t, agent.GetState().Mechanical, 1)
 	runTurn(t, agent, "a")
@@ -210,8 +211,7 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 		)
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, newBumpTool())
 		require.NoError(t, err)
-		agent, err := NewSimpleBuilder(client).WithTools(dispatched...).
-			WithSessionID("a").WithSessionLog(store).WithSessionState().WithDurableScope("replay").Build()
+		agent, err := Build(context.Background(), Spec{Client: client, Tools: dispatched, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true, DurableScope: "replay"}})
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), session.DurableStore(store, "a"))
 		_, err = agent.AsRunnable().Invoke(ctx, "改")
@@ -224,7 +224,7 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 
 // 宿主已在 ctx 绑定状态时拒绝执行，不静默替换成 Agent 自己的状态，绑定的就是 Agent 自己的状态也一样。
 func TestExecuteRejectsHostBoundState(t *testing.T) {
-	agent, err := NewSimpleBuilder(replies("不会到达")).Build()
+	agent, err := Build(context.Background(), Spec{Client: replies("不会到达")})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
@@ -241,7 +241,7 @@ func TestExecuteRejectsHostBoundState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := agent.AsRunnable().Invoke(tc.bind(context.Background()), "hi")
 			require.Error(t, err)
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err), "%v", err)
 		})
 	}
 }
@@ -266,13 +266,13 @@ func TestNestedAgentPropagatesTaint(t *testing.T) {
 			}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true, UntrustedOutput: true})))
 			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 			require.NoError(t, err)
-			inner, err := NewSimpleBuilder(mocks.NewScriptedClient(tc.replies...)).WithDispatcher(d).Build()
+			inner, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(tc.replies...), Dispatcher: d})
 			require.NoError(t, err)
 
-			outer, err := NewSimpleBuilder(mocks.NewScriptedClient(
+			outer, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
 				mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 				mocks.TextReply("o2", "外层完成"),
-			)).WithTools(&delegateTool{name: "delegate", inner: inner}).Build()
+			), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: inner}}})
 			require.NoError(t, err)
 			outer.GetState().AddTaint("source:mail")
 
@@ -292,13 +292,13 @@ func TestNestedAgentPropagatesTaint(t *testing.T) {
 // 嵌套 Agent 的工具读写嵌套 Agent 自己的机械状态，返回外层后外层工具仍看到外层状态。
 func TestNestedAgentShadowsOuterMechanicalState(t *testing.T) {
 	var innerSeen, outerSeen *state.MechanicalState
-	inner, err := NewSimpleBuilder(mocks.NewScriptedClient(
+	inner, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("i1", mocks.ToolCall("c1", "inner_probe", `{}`)),
 		mocks.TextReply("i2", "内层完成"),
-	)).WithTools(&mechanicalTool{name: "inner_probe", run: func(m *state.MechanicalState) (string, error) {
+	), Tools: []interfaces.Tool{&mechanicalTool{name: "inner_probe", run: func(m *state.MechanicalState) (string, error) {
 		innerSeen = m
 		return "ok", nil
-	}}).Build()
+	}}}})
 	require.NoError(t, err)
 
 	delegate := &delegateTool{name: "delegate", inner: inner}
@@ -306,11 +306,11 @@ func TestNestedAgentShadowsOuterMechanicalState(t *testing.T) {
 		outerSeen = m
 		return "ok", nil
 	}}
-	outer, err := NewSimpleBuilder(mocks.NewScriptedClient(
+	outer, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 		mocks.ToolCallReply("o2", mocks.ToolCall("c2", "outer_probe", `{}`)),
 		mocks.TextReply("o3", "外层完成"),
-	)).WithTools(delegate, outerProbe).Build()
+	), Tools: []interfaces.Tool{delegate, outerProbe}})
 	require.NoError(t, err)
 
 	_, err = outer.AsRunnable().Invoke(context.Background(), "hi")
@@ -338,7 +338,7 @@ func (t *delegateTool) Invoke(ctx context.Context, _ *interfaces.ToolInput) (*in
 
 // 零值 UnifiedState 缺少机械平面与工作区，构建时拒绝而不是在执行时空指针。
 func TestBuildRejectsZeroValueState(t *testing.T) {
-	_, err := NewSimpleBuilder(replies()).WithState(&state.UnifiedState{}).Build()
+	_, err := Build(context.Background(), Spec{Client: replies(), State: &state.UnifiedState{}})
 	require.Error(t, err)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err), "%v", err)
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err), "%v", err)
 }

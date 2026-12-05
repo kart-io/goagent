@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -32,13 +33,13 @@ func TestRememberCreatesOnce(t *testing.T) {
 	require.NotEqual(t, a.Incarnation, b.Incarnation)
 
 	_, err = m.Remember(ctx, Record{ID: "a", Content: "用户喜欢茶", Importance: 0.5})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "ID 已存在：%v", err)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "ID 已存在：%v", err)
 	got, err := m.Get(ctx, "a")
 	require.NoError(t, err)
 	require.Equal(t, "用户喜欢咖啡", got.Content, "冲突时不覆盖")
 
 	_, err = m.Remember(ctx, Record{ID: "x", Content: "失效", Importance: 0.5, InvalidAt: time.Now()})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidInput), "失效时间与原因须同时设置")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "失效时间与原因须同时设置")
 	stateOf(t, m)
 }
 
@@ -51,17 +52,17 @@ func TestUpdate(t *testing.T) {
 		id                 string
 		patch              Patch
 		forget             bool
-		code               agentErrors.ErrorCode
+		code               agentErrors.Kind
 		revision, content  int64
 		wantText, wantHits string
 	}{
 		{name: "只改重要度", expect: 1, id: "a", patch: Patch{Importance: f(0.9)}, revision: 2, content: 1, wantText: "用户喜欢咖啡"},
 		{name: "正文不变不算内容修改", expect: 1, id: "a", patch: Patch{Content: str("用户喜欢咖啡")}, revision: 2, content: 1, wantText: "用户喜欢咖啡"},
 		{name: "修改正文并重写向量", expect: 1, id: "a", patch: Patch{Content: str("用户喜欢乌龙茶")}, revision: 2, content: 2, wantText: "用户喜欢乌龙茶", wantHits: "乌龙茶"},
-		{name: "修订号过期", expect: 2, id: "a", patch: Patch{Importance: f(0.9)}, code: agentErrors.CodeConflict},
-		{name: "记录已失效", expect: 2, id: "a", forget: true, patch: Patch{Importance: f(0.9)}, code: agentErrors.CodeConflict},
-		{name: "记录不存在", expect: 1, id: "nope", patch: Patch{Importance: f(0.9)}, code: agentErrors.CodeStoreNotFound},
-		{name: "修改后不合法", expect: 1, id: "a", patch: Patch{Importance: f(2)}, code: agentErrors.CodeInvalidInput},
+		{name: "修订号过期", expect: 2, id: "a", patch: Patch{Importance: f(0.9)}, code: agentErrors.KindConflict},
+		{name: "记录已失效", expect: 2, id: "a", forget: true, patch: Patch{Importance: f(0.9)}, code: agentErrors.KindConflict},
+		{name: "记录不存在", expect: 1, id: "nope", patch: Patch{Importance: f(0.9)}, code: agentErrors.KindNotFound},
+		{name: "修改后不合法", expect: 1, id: "a", patch: Patch{Importance: f(2)}, code: agentErrors.KindInvalidInput},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,7 +75,7 @@ func TestUpdate(t *testing.T) {
 			}
 			got, err := m.Update(ctx, tt.id, tt.expect, tt.patch)
 			if tt.code != "" {
-				require.True(t, agentErrors.IsCode(err, tt.code), "%v", err)
+				require.True(t, agentErrors.IsKind(err, tt.code), "%v", err)
 				return
 			}
 			require.NoError(t, err)
@@ -112,8 +113,8 @@ func TestForget(t *testing.T) {
 	require.NoError(t, m.Forget(ctx, "a"), "已遗忘时直接返回")
 	require.Equal(t, s.Seq, stateOf(t, m).Seq, "重复遗忘不提交")
 	_, err = m.Update(ctx, "a", r.Revision, Patch{Content: new(string)})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "遗忘是终态")
-	require.True(t, agentErrors.IsCode(m.Forget(ctx, "nope"), agentErrors.CodeStoreNotFound))
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "遗忘是终态")
+	require.True(t, agentErrors.IsKind(m.Forget(ctx, "nope"), agentErrors.KindNotFound))
 
 	log, err := m.Deletions(ctx)
 	require.NoError(t, err)
@@ -318,7 +319,7 @@ func TestPurgeSwitchesScope(t *testing.T) {
 
 	require.NoError(t, m.Purge(ctx))
 	_, err = loadHead(ctx, m.scoped(testNS, initialScope))
-	require.ErrorIs(t, err, agentErrors.ErrScopeRemoved, "Purge 返回时旧作用域已物理删除")
+	require.ErrorIs(t, err, durable.ErrScopeRemoved, "Purge 返回时旧作用域已物理删除")
 	meta, err := m.loadMeta(ctx, testNS)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, meta.Purges)

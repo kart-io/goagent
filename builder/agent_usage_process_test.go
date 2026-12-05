@@ -51,7 +51,7 @@ func TestAgentUsageProcessExitAfterModelBeforeEvidence(t *testing.T) {
 	if child {
 		model = nativeModel(answerTurn("saved", 8))
 	}
-	a, err := NewSimpleBuilder(model).WithAgentID("root").WithDurableScope("root").WithTools(dispatcherFor(t, plainTool()).Tools()...).Build()
+	a, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{AgentID: "root", DurableScope: "root"}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(ctx, "task")
 	require.NoError(t, err)

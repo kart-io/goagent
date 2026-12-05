@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // 执行函数声明结果未知时，记录按中断处理并把未决操作交给宿主，ParentKey 指回所在执行键。
@@ -19,13 +18,13 @@ func TestEffectUnknownIsInterrupted(t *testing.T) {
 	_, err := Do(ctx, "write", json.RawMessage(`{}`), OperationPolicy{MaxAttempts: 2, RetryInterrupted: true}, func(context.Context) (json.RawMessage, error) {
 		calls++
 		if calls == 1 {
-			return nil, fmt.Errorf("连接在响应前断开：%w", agentErrors.ErrEffectUnknown)
+			return nil, fmt.Errorf("连接在响应前断开：%w", ErrEffectUnknown)
 		}
 		return json.RawMessage(`"ok"`), nil
 	})
 	var opErr *OperationError
 	require.ErrorAs(t, err, &opErr)
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, ErrOperationAttention)
 	require.Equal(t, OperationError{ID: "write", Kind: "effect_unknown", ParentKey: "node-key"}, *opErr)
 	record, err := InspectOperation(ctx, "write")
 	require.NoError(t, err)
@@ -46,9 +45,9 @@ func TestEffectUnknownIsInterrupted(t *testing.T) {
 func TestEffectUnknownConsultsReconcile(t *testing.T) {
 	ctx := operationContext(t)
 	_, err := Do(ctx, "write", json.RawMessage(`{}`), OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
-		return nil, agentErrors.ErrEffectUnknown
+		return nil, ErrEffectUnknown
 	})
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, ErrOperationAttention)
 	reconciled := 0
 	record, err := Do(ctx, "write", json.RawMessage(`{}`), OperationPolicy{Reconcile: func(context.Context) (json.RawMessage, bool, error) {
 		reconciled++
@@ -78,7 +77,7 @@ func nestedAttentionKeepsOuterPending(t *testing.T, resumable bool) {
 	run := func(ctx context.Context) (json.RawMessage, error) {
 		_, err := Do(ctx, "inner", json.RawMessage(`{}`), OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
 			innerRuns++
-			return nil, agentErrors.ErrEffectUnknown
+			return nil, ErrEffectUnknown
 		})
 		if err != nil {
 			return nil, fmt.Errorf("子流程：%w", err)

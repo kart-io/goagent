@@ -25,10 +25,10 @@ const (
 
 var (
 	// ErrHandoffDenied is returned when ToRole is not in FromRole's CanHandoffTo whitelist.
-	ErrHandoffDenied = agentErrors.New(agentErrors.CodeAccessDenied, "handoff target not allowed").WithComponent("multiagent")
+	ErrHandoffDenied = agentErrors.New(agentErrors.KindPermissionDenied, "handoff target not allowed")
 	// ErrHandoffEscalated is returned when a handoff cycle or MaxHops limit
 	// triggers escalation instead of ordinary failure.
-	ErrHandoffEscalated = agentErrors.New(agentErrors.CodeExecutionLimit, "handoff escalated").WithComponent("multiagent")
+	ErrHandoffEscalated = agentErrors.New(agentErrors.KindRateLimited, "handoff escalated")
 )
 
 // ArtifactRef points to a verifiable artifact produced by an upstream role.
@@ -111,7 +111,7 @@ type RolePolicy struct {
 func RouteHandoff(pkt HandoffPacket, policies map[string]RolePolicy) (HandoffPacket, error) {
 	out := pkt.Clone()
 	if out.FromRole == "" || out.ToRole == "" {
-		return out, agentErrors.NewInvalidInputError("multiagent", "route_handoff", "HandoffPacket 需要非空的 FromRole 与 ToRole")
+		return out, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "multiagent", "route_handoff", "HandoffPacket 需要非空的 FromRole 与 ToRole")
 	}
 	policy, ok := policies[out.FromRole]
 	if !ok || !slices.Contains(policy.CanHandoffTo, out.ToRole) {

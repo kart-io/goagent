@@ -23,7 +23,7 @@ func TestMechanicalStateProvenanceAndFreshness(t *testing.T) {
 		{Key: "order_id", Value: "ord-1", Provenance: Provenance{ProducerTool: "t", CallID: "c"}},
 		{Scope: "tenant-a", Key: "order_id", Value: "ord-1"},
 	} {
-		require.True(t, agentErrors.IsCode(m.SetCell(bad), agentErrors.CodeStateValidation), "缺少坐标或来源：%+v", bad)
+		require.True(t, agentErrors.IsKind(m.SetCell(bad), agentErrors.KindInvalidInput), "缺少坐标或来源：%+v", bad)
 	}
 
 	require.NoError(t, m.SetCell(StateCell{
@@ -41,17 +41,17 @@ func TestMechanicalStateProvenanceAndFreshness(t *testing.T) {
 		},
 	}))
 	err := m.SetCell(StateCell{Scope: "tenant-a", Key: "order_id", Value: "ord-2", Provenance: Provenance{ProducerTool: "other", CallID: "call-2", Version: 3}})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "不可变单元禁止覆盖")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "不可变单元禁止覆盖")
 
 	got, err := m.RequireFresh(ref, 2, now.Add(5*time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, "ord-1", got.Value)
 	_, err = m.RequireFresh(ref, 3, now.Add(5*time.Minute))
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "版本不足")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "版本不足")
 	_, err = m.RequireFresh(ref, 2, now.Add(11*time.Minute))
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "已过期")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "已过期")
 	_, err = m.RequireFresh(CellRef{Scope: "tenant-b", Key: "order_id"}, 0, now)
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "其他作用域读不到")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "其他作用域读不到")
 }
 
 // 同一 Key 在不同 Scope 下是不同单元，写入互不覆盖。
@@ -99,7 +99,7 @@ func TestMechanicalStateJSONRejectsBadCells(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var m MechanicalState
-			require.True(t, agentErrors.IsCode(json.Unmarshal([]byte(tt.raw), &m), agentErrors.CodeStateValidation))
+			require.True(t, agentErrors.IsKind(json.Unmarshal([]byte(tt.raw), &m), agentErrors.KindInvalidInput))
 		})
 	}
 }
@@ -107,7 +107,7 @@ func TestMechanicalStateJSONRejectsBadCells(t *testing.T) {
 func TestPlanWorkspaceDAGInvariants(t *testing.T) {
 	ws := NewPlanWorkspace()
 	err := ws.SetSteps([]PlanStep{{ID: "a", DependsOn: []string{"b"}}, {ID: "b", DependsOn: []string{"a"}}})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "环依赖")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "环依赖")
 
 	require.NoError(t, ws.SetSteps([]PlanStep{
 		{ID: "fetch", Title: "取证", Status: StepPending},
@@ -122,7 +122,7 @@ func TestPlanWorkspaceDAGInvariants(t *testing.T) {
 	require.Len(t, ready, 1)
 	require.Equal(t, "approve", ready[0].ID)
 
-	require.True(t, agentErrors.IsCode(ws.MarkStatus("fetch", StepFailed, nil, "retry"), agentErrors.CodeConflict), "completed 不可回退")
+	require.True(t, agentErrors.IsKind(ws.MarkStatus("fetch", StepFailed, nil, "retry"), agentErrors.KindConflict), "completed 不可回退")
 }
 
 func TestPlanWorkspaceReplanCannotResetSettledSteps(t *testing.T) {
@@ -142,7 +142,7 @@ func TestPlanWorkspaceReplanCannotResetSettledSteps(t *testing.T) {
 			ws := NewPlanWorkspace()
 			require.NoError(t, ws.SetSteps([]PlanStep{{ID: "s"}}))
 			require.NoError(t, ws.MarkStatus("s", tt.status, nil, ""))
-			require.True(t, agentErrors.IsCode(ws.SetSteps(tt.replan), agentErrors.CodeConflict))
+			require.True(t, agentErrors.IsKind(ws.SetSteps(tt.replan), agentErrors.KindConflict))
 			require.Equal(t, tt.status, ws.Steps()[0].Status)
 		})
 	}
@@ -162,7 +162,7 @@ func TestPlanWorkspaceNeedsReview(t *testing.T) {
 		ws := newWS(t)
 		require.Empty(t, ws.ReadySteps())
 		for _, s := range []StepStatus{StepPending, StepRunning, StepCompleted} {
-			require.True(t, agentErrors.IsCode(ws.MarkStatus("pay", s, nil, ""), agentErrors.CodeConflict), s)
+			require.True(t, agentErrors.IsKind(ws.MarkStatus("pay", s, nil, ""), agentErrors.KindConflict), s)
 		}
 	})
 	t.Run("复核记录不完整被拒", func(t *testing.T) {
@@ -174,7 +174,7 @@ func TestPlanWorkspaceNeedsReview(t *testing.T) {
 			{Reviewer: valid.Reviewer, Conclusion: valid.Conclusion, EvidenceRefs: valid.EvidenceRefs, Next: StepNeedsReview},
 		} {
 			ws := newWS(t)
-			require.True(t, agentErrors.IsCode(ws.Review("pay", bad), agentErrors.CodeStateValidation), "%+v", bad)
+			require.True(t, agentErrors.IsKind(ws.Review("pay", bad), agentErrors.KindInvalidInput), "%+v", bad)
 			require.Equal(t, StepNeedsReview, ws.Steps()[0].Status)
 		}
 	})
@@ -186,7 +186,7 @@ func TestPlanWorkspaceNeedsReview(t *testing.T) {
 		require.Len(t, steps[0].Reviews, 1)
 		require.Equal(t, "ops@corp", steps[0].Reviews[0].Reviewer)
 		require.Equal(t, "notify", ws.ReadySteps()[0].ID)
-		require.True(t, agentErrors.IsCode(ws.Review("pay", valid), agentErrors.CodeConflict), "不在 needs_review 时不能复核")
+		require.True(t, agentErrors.IsKind(ws.Review("pay", valid), agentErrors.KindConflict), "不在 needs_review 时不能复核")
 	})
 	t.Run("重规划不能伪造或抹掉复核记录", func(t *testing.T) {
 		ws := newWS(t)
@@ -217,7 +217,7 @@ func TestPlanWorkspaceDependentStepsCannotRunTogether(t *testing.T) {
 			require.NoError(t, ws.MarkStatus(tt.running, StepRunning, nil, ""))
 			err := ws.MarkStatus(tt.start, StepRunning, nil, "")
 			if tt.wantErr {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict))
 				return
 			}
 			require.NoError(t, err)
@@ -225,13 +225,13 @@ func TestPlanWorkspaceDependentStepsCannotRunTogether(t *testing.T) {
 	}
 	ws := NewPlanWorkspace()
 	err := ws.SetSteps([]PlanStep{{ID: "a", Status: StepRunning}, {ID: "b", DependsOn: []string{"a"}, Status: StepRunning}})
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict), "重规划也不能让依赖步骤同时运行")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "重规划也不能让依赖步骤同时运行")
 }
 
 func TestUnifiedStateLedgerAndTaint(t *testing.T) {
 	u := NewUnifiedState(GoalAnchor{GoalID: "g", Objective: "o"})
 	require.NoError(t, u.AdvanceLedger(5))
-	require.True(t, agentErrors.IsCode(u.AdvanceLedger(4), agentErrors.CodeConflict), "游标不回退")
+	require.True(t, agentErrors.IsKind(u.AdvanceLedger(4), agentErrors.KindConflict), "游标不回退")
 	require.Equal(t, int64(5), u.Narrative().LedgerSeq)
 
 	u.AddTaint("web:example.com", "", "mcp:search", "web:example.com")
@@ -258,7 +258,7 @@ func TestGoalAnchorValidateRequiredWrites(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 		})
 	}
 }
@@ -341,8 +341,10 @@ func TestUnifiedStateUnmarshalRestoresInPlace(t *testing.T) {
 func TestStateCellValueIsDeepCopied(t *testing.T) {
 	m := NewMechanicalState()
 	value := map[string]any{"items": []any{"a"}, "meta": map[string]any{"k": "v"}}
-	require.NoError(t, m.SetCell(StateCell{Scope: "s", Key: "cart", Value: value,
-		Provenance: Provenance{ProducerTool: "cart", CallID: "c1"}}))
+	require.NoError(t, m.SetCell(StateCell{
+		Scope: "s", Key: "cart", Value: value,
+		Provenance: Provenance{ProducerTool: "cart", CallID: "c1"},
+	}))
 	value["items"].([]any)[0] = "changed"
 	value["meta"].(map[string]any)["k"] = "changed"
 
@@ -360,8 +362,11 @@ func TestStateCellValueIsDeepCopied(t *testing.T) {
 func TestPlanWorkspaceReplan(t *testing.T) {
 	// a → b → c，x 独立，d 依赖 a 与 x。
 	plan := []PlanStep{
-		{ID: "a"}, {ID: "b", DependsOn: []string{"a"}}, {ID: "c", DependsOn: []string{"b"}},
-		{ID: "x"}, {ID: "d", DependsOn: []string{"a", "x"}},
+		{ID: "a"},
+		{ID: "b", DependsOn: []string{"a"}},
+		{ID: "c", DependsOn: []string{"b"}},
+		{ID: "x"},
+		{ID: "d", DependsOn: []string{"a", "x"}},
 	}
 	setup := func(t *testing.T) *PlanWorkspace {
 		ws := NewPlanWorkspace()
@@ -384,16 +389,16 @@ func TestPlanWorkspaceReplan(t *testing.T) {
 		failed   string
 		repl     []PlanStep
 		wantIDs  []string
-		wantCode agentErrors.ErrorCode
+		wantCode agentErrors.Kind
 	}{
 		{"替换失败步骤及后代并占原位置", "b", []PlanStep{{ID: "b2", DependsOn: []string{"a"}}, {ID: "c2", DependsOn: []string{"b2"}}}, []string{"a", "b2", "c2", "x", "d"}, ""},
 		{"可复用被替换的 ID", "b", []PlanStep{{ID: "b", DependsOn: []string{"a"}, Status: StepReady}}, []string{"a", "b", "x", "d"}, ""},
 		{"空替换即放弃该分支", "b", nil, []string{"a", "x", "d"}, ""},
-		{"替换 ID 与范围外步骤冲突被拒", "b", []PlanStep{{ID: "x"}}, nil, agentErrors.CodeStateValidation},
-		{"替换依赖不存在的步骤被拒", "b", []PlanStep{{ID: "b2", DependsOn: []string{"c"}}}, nil, agentErrors.CodeStateValidation},
-		{"替换步骤不能自带终态", "b", []PlanStep{{ID: "b2", Status: StepCompleted}}, nil, agentErrors.CodeStateValidation},
-		{"非 failed 步骤不能重规划", "a", nil, nil, agentErrors.CodeConflict},
-		{"未知步骤", "nope", nil, nil, agentErrors.CodeNotFound},
+		{"替换 ID 与范围外步骤冲突被拒", "b", []PlanStep{{ID: "x"}}, nil, agentErrors.KindInvalidInput},
+		{"替换依赖不存在的步骤被拒", "b", []PlanStep{{ID: "b2", DependsOn: []string{"c"}}}, nil, agentErrors.KindInvalidInput},
+		{"替换步骤不能自带终态", "b", []PlanStep{{ID: "b2", Status: StepCompleted}}, nil, agentErrors.KindInvalidInput},
+		{"非 failed 步骤不能重规划", "a", nil, nil, agentErrors.KindConflict},
+		{"未知步骤", "nope", nil, nil, agentErrors.KindNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -401,7 +406,7 @@ func TestPlanWorkspaceReplan(t *testing.T) {
 			before := ws.Steps()
 			err := ws.Replan(tt.failed, tt.repl)
 			if tt.wantCode != "" {
-				require.True(t, agentErrors.IsCode(err, tt.wantCode), "%v", err)
+				require.True(t, agentErrors.IsKind(err, tt.wantCode), "%v", err)
 				require.Equal(t, before, ws.Steps(), "失败时工作区不变")
 				return
 			}
@@ -452,8 +457,8 @@ func TestPlanWorkspaceReplanBlockedByReview(t *testing.T) {
 	require.Equal(t, map[string]StepStatus{"a": StepFailed, "r": StepNeedsReview, "c": StepBlocked, "z": StepBlocked}, status())
 
 	_, err := ws.ReplanScope("a")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeConflict))
-	require.True(t, agentErrors.IsCode(ws.Replan("a", []PlanStep{{ID: "a2"}}), agentErrors.CodeConflict), "复核前不能重置 needs_review 下游")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict))
+	require.True(t, agentErrors.IsKind(ws.Replan("a", []PlanStep{{ID: "a2"}}), agentErrors.KindConflict), "复核前不能重置 needs_review 下游")
 	require.Equal(t, StepBlocked, status()["c"])
 
 	require.NoError(t, ws.Review("r", ReviewRecord{Reviewer: "ops", Conclusion: "人工确认", EvidenceRefs: []string{"e/1"}, Next: StepCompleted}))

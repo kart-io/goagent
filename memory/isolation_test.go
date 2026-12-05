@@ -54,7 +54,7 @@ func TestReturnedStatesAreImmutable(t *testing.T) {
 		func(i int) {
 			id := fmt.Sprintf("r%02d", i%16)
 			r, err := m.Get(ctx, id)
-			if agentErrors.IsCode(err, agentErrors.CodeStoreNotFound) {
+			if agentErrors.IsKind(err, agentErrors.KindNotFound) {
 				return // 并发的遗忘与整理可能已物理删除
 			}
 			require.NoError(t, err)

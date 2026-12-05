@@ -7,7 +7,6 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // usageSnapshot 只读取一次源快照。预算构造器的初始化仅作用于内存副本，
@@ -41,13 +40,13 @@ func (s *usageSnapshot) Load(_ context.Context, id string) (*durable.Snapshot, e
 	}
 	snapshot, err := s.source.Load(s.ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, agentErrors.ErrManagementUsageMissing
+		return nil, ErrManagementUsageMissing
 	}
 	if err != nil {
 		return nil, err
 	}
 	if snapshot == nil {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, ErrManagementInvalid
 	}
 	s.snapshots[id] = cloneUsageSnapshot(snapshot)
 	return cloneUsageSnapshot(snapshot), nil
@@ -77,7 +76,7 @@ func readUsage(ctx context.Context, config budget.Config, source durable.Store) 
 		if ctx.Err() != nil {
 			return nil, "unavailable", ctx.Err()
 		}
-		if errors.Is(err, agentErrors.ErrManagementUsageMissing) {
+		if errors.Is(err, ErrManagementUsageMissing) {
 			return nil, "missing", nil
 		}
 		return nil, "unavailable", nil

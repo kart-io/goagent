@@ -34,7 +34,7 @@ type (
 // be released.
 func WithUsageHookTimeout(ctx context.Context, d time.Duration) (context.Context, error) {
 	if d < 0 {
-		return ctx, agentErrors.Newf(agentErrors.CodeInvalidInput, "usage hook timeout must not be negative").WithComponent("budget").WithOperation("usage_hook_timeout")
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "usage hook timeout must not be negative")
 	}
 	return context.WithValue(ctx, usageHookTimeoutKey{}, d), nil
 }
@@ -84,7 +84,7 @@ func usageStatistics(ctx context.Context, c *Controller) (report AttributionRepo
 	defer func() {
 		if recover() != nil {
 			report = AttributionReport{}
-			err = agentErrors.Newf(agentErrors.CodeAgentExecution, "usage statistics query panicked").WithComponent("budget").WithOperation("usage_statistics")
+			err = agentErrors.Newf(agentErrors.KindInternal, "usage statistics query panicked")
 		}
 	}()
 	return c.Attribution(ctx)

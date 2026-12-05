@@ -7,8 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestCacheKeyGenerator_GenerateKey(t *testing.T) {
@@ -59,20 +57,20 @@ func TestNoOpCache(t *testing.T) {
 
 	// All operations should return ErrCacheDisabled
 	_, err := cache.Get(ctx, "key")
-	assert.Equal(t, agentErrors.ErrCacheDisabled, err)
+	assert.Equal(t, ErrCacheDisabled, err)
 
 	err = cache.Set(ctx, "key", "value", 0)
-	assert.Equal(t, agentErrors.ErrCacheDisabled, err)
+	assert.Equal(t, ErrCacheDisabled, err)
 
 	err = cache.Delete(ctx, "key")
-	assert.Equal(t, agentErrors.ErrCacheDisabled, err)
+	assert.Equal(t, ErrCacheDisabled, err)
 
 	err = cache.Clear(ctx)
-	assert.Equal(t, agentErrors.ErrCacheDisabled, err)
+	assert.Equal(t, ErrCacheDisabled, err)
 
 	has, err := cache.Has(ctx, "key")
 	assert.False(t, has)
-	assert.Equal(t, agentErrors.ErrCacheDisabled, err)
+	assert.Equal(t, ErrCacheDisabled, err)
 
 	stats := cache.GetStats()
 	assert.Equal(t, CacheStats{}, stats)
@@ -101,7 +99,7 @@ func TestNewCacheFromConfig(t *testing.T) {
 		configured := NewCacheFromConfig(CacheConfig{Enabled: false})
 		_, ok := configured.(*NoOpCache)
 		require.True(t, ok)
-		require.ErrorIs(t, configured.Set(context.Background(), "key", "value", 0), agentErrors.ErrCacheDisabled)
+		require.ErrorIs(t, configured.Set(context.Background(), "key", "value", 0), ErrCacheDisabled)
 	})
 }
 

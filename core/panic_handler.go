@@ -90,7 +90,7 @@ type PanicLogger interface {
 // DefaultPanicHandler is the default panic handler implementation.
 //
 // Behavior:
-//   - Converts all panics to AgentError with CodeInternal
+//   - Converts all panics to *agentErrors.Error with KindInternal
 //   - Cause is a *agentErrors.PanicError; use errors.As to detect it and read
 //     the panic value and stack trace
 //   - Compatible with existing error handling infrastructure
@@ -104,11 +104,9 @@ type DefaultPanicHandler struct{}
 func (h *DefaultPanicHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
 	return agentErrors.Wrap(
 		newPanicCause(component, operation, panicValue, []byte(stackTrace)),
-		agentErrors.CodeInternal,
+		agentErrors.KindInternal,
 		"panic 已恢复",
-	).
-		WithComponent(component).
-		WithOperation(operation)
+	)
 }
 
 // NoOpMetricsCollector is a no-op metrics collector (default).

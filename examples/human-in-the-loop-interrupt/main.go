@@ -12,7 +12,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -56,7 +55,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		// 实际应用须先认证回应者；中断键只定位暂停，不是授权凭证。
 		snap, err = graph.Resume(ctx, "refund-"+*order, workflow.ResumeRequest{Key: *key, Input: json.RawMessage(*input)})
 	}
-	if err != nil && !errors.Is(err, agentErrors.ErrApprovalRequired) {
+	if err != nil && !errors.Is(err, durable.ErrApprovalRequired) {
 		return err
 	}
 	return json.Encode(out, snap, json.Pretty)
@@ -65,7 +64,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 func build(ctx context.Context, store durable.Store) (*workflow.DurableGraph[refund], error) {
 	g := workflow.NewGraph[refund]()
 	err := g.AddNode("refund", func(ctx context.Context, r refund) (refund, error) {
-		raw, err := durable.AwaitInput(ctx, "amount", json.RawMessage(`{"question":"退款金额（正整数）"}`), func(raw json.RawMessage) error {
+		raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("amount"), json.RawMessage(`{"question":"退款金额（正整数）"}`), func(raw json.RawMessage) error {
 			var n int
 			if json.Unmarshal(raw, &n) != nil || n <= 0 {
 				return errors.New("需要正整数")

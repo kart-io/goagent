@@ -46,7 +46,7 @@ type PoolSnapshot struct {
 // have room. Each in-memory run needs its own RootKey within a pool; durable
 // controllers with the same RootKey share one ledger and count once. Freeze
 // makes every later reservation of every attached run fail with
-// errors.ErrBudgetFrozen. Pool is safe for concurrent use; a durable pool
+// ErrBudgetFrozen. Pool is safe for concurrent use; a durable pool
 // coordinates processes through Store locks.
 type Pool struct {
 	config PoolConfig
@@ -75,7 +75,7 @@ type poolRecord struct {
 // NewPool creates an in-memory pool; only in-memory controllers can attach to it.
 func NewPool(config PoolConfig) (*Pool, error) {
 	if config.Key == "" || config.MaxModelRequests < 0 || config.MaxReservedTokens < 0 || config.MaxToolCalls < 0 || config.MaxAgentCalls < 0 || (config.MaxReservedTokens > 0 && config.TokenPolicyVersion == "") {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "预算池需要 Key 与非负限额，限 Token 时需要 TokenPolicyVersion").WithComponent("budget").WithOperation("new_pool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "预算池需要 Key 与非负限额，限 Token 时需要 TokenPolicyVersion")
 	}
 	return &Pool{config: config, memory: poolRecord{Key: config.Key}}, nil
 }
@@ -84,7 +84,7 @@ func NewPool(config PoolConfig) (*Pool, error) {
 // can attach to it.
 func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 	if store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久预算池需要 Store").WithComponent("budget").WithOperation("new_durable_pool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池需要 Store")
 	}
 	p, err := NewPool(config)
 	if err != nil {
@@ -95,11 +95,11 @@ func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 }
 
 // Freeze stops admission: every later reservation of every attached run
-// fails with errors.ErrBudgetFrozen until Unfreeze. Reason is required and
+// fails with ErrBudgetFrozen until Unfreeze. Reason is required and
 // reported by Snapshot.
 func (p *Pool) Freeze(ctx context.Context, reason string) error {
 	if reason == "" {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "冻结预算池须说明原因").WithComponent("budget").WithOperation("freeze")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "冻结预算池须说明原因")
 	}
 	return p.transaction(ctx, func(r *poolRecord) (bool, error) {
 		r.Frozen, r.Reason = true, reason
@@ -130,7 +130,7 @@ func (p *Pool) claim(root string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.roots[root] {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "RootKey %q 已挂接到该内存预算池", root).WithComponent("budget").WithOperation("new")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "RootKey %q 已挂接到该内存预算池", root)
 	}
 	if p.roots == nil {
 		p.roots = map[string]bool{}
@@ -167,11 +167,11 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 		case e != nil:
 			return e
 		case s == nil || s.RunID != id || s.Version != poolFormat:
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的预算池记录").WithComponent("budget").WithOperation("pool_transaction")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池记录")
 		default:
 			r = poolRecord{}
 			if json.Unmarshal(s.Data, &r) != nil {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的预算池记录").WithComponent("budget").WithOperation("pool_transaction")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池记录")
 			}
 		}
 	}
@@ -200,13 +200,13 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 
 func (r *poolRecord) validate(key string) error {
 	if r.Key != key || (!r.Frozen && r.Reason != "") || (r.Frozen && r.Reason == "") {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "预算池记录与配置不符").WithComponent("budget").WithOperation("pool_transaction")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "预算池记录与配置不符")
 	}
 	var t poolUsage
 	for root, u := range r.Runs {
 		if root == "" || u.Requests < 0 || u.Tokens < 0 || u.Tools < 0 || u.Agents < 0 || u == (poolUsage{}) ||
 			u.Requests > math.MaxInt-t.Requests || u.Tokens > math.MaxInt-t.Tokens || u.Tools > math.MaxInt-t.Tools || u.Agents > math.MaxInt-t.Agents {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的预算池用量").WithComponent("budget").WithOperation("pool_transaction")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池用量")
 		}
 		t = t.add(u)
 	}
@@ -232,7 +232,7 @@ func (p *Pool) settle(ctx context.Context, root string, before, after poolUsage)
 		grew := [4]bool{after.Requests > before.Requests, after.Tokens > before.Tokens, after.Tools > before.Tools, after.Agents > before.Agents}
 		if grew != [4]bool{} {
 			if r.Frozen {
-				return false, agentErrors.ErrBudgetFrozen
+				return false, ErrBudgetFrozen
 			}
 			t := r.total()
 			old := r.Runs[root]
@@ -241,7 +241,7 @@ func (p *Pool) settle(ctx context.Context, root string, before, after poolUsage)
 			limit := [4]int{p.config.MaxModelRequests, p.config.MaxReservedTokens, p.config.MaxToolCalls, p.config.MaxAgentCalls}
 			for i := range grew {
 				if grew[i] && (add[i] > math.MaxInt-sum[i] || exceeds(sum[i]+add[i], limit[i])) {
-					return false, agentErrors.ErrPoolBudgetExceeded
+					return false, ErrPoolBudgetExceeded
 				}
 			}
 		}

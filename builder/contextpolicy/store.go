@@ -27,14 +27,14 @@ type Ref struct{ RunKey, Key, SHA256, Version string }
 //
 // Release deletes all evidence written by one run (Ref.RunKey) and also
 // succeeds when the run does not exist. After release the run key cannot be
-// reused: a late PutIfAbsent returns errors.ErrResultScopeReleased and leaves
-// no data, and Get likewise returns errors.ErrResultScopeReleased (also when a
+// reused: a late PutIfAbsent returns ErrResultScopeReleased and leaves
+// no data, and Get likewise returns ErrResultScopeReleased (also when a
 // durable Release crashed midway before the evidence was deleted).
 //
 // Rejecting late reads and writes relies on one tombstone per released run key.
 // PruneReleased reclaims tombstones released earlier than olderThan, with the
 // same semantics for the memory and durable implementations: late reads and
-// writes within the threshold still return errors.ErrResultScopeReleased;
+// writes within the threshold still return ErrResultScopeReleased;
 // after a tombstone is reclaimed, Get returns os.ErrNotExist and a late write
 // for that run key succeeds and leaves residue. The host should set olderThan greater than the
 // longest retry or recovery window (for example, process crash and restart,
@@ -71,7 +71,7 @@ func validRef(ctx context.Context, ref Ref) error {
 		return err
 	}
 	if ref.RunKey == "" || ref.RunKey != ResultScope(ctx) || ref.Key == "" || len(ref.SHA256) != 64 || ref.Version != resultVersion {
-		return agentErrors.Newf(agentErrors.CodeAccessDenied, "invalid or out-of-scope result reference").WithComponent("builder/contextpolicy").WithOperation("valid_ref")
+		return agentErrors.Newf(agentErrors.KindPermissionDenied, "invalid or out-of-scope result reference")
 	}
 	return nil
 }
@@ -105,7 +105,7 @@ func NewMemoryStore() ResultStore {
 // itself, and Release and PruneReleased return errors.
 func NewDurableResultStore(store durable.Store) (ResultStore, error) {
 	if store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "result store required").WithComponent("builder/contextpolicy").WithOperation("new_durable_result_store")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "result store required")
 	}
 	return &resultStore{store: store}, nil
 }
@@ -131,25 +131,25 @@ func load(ctx context.Context, store durable.Store, id string) (saved entry, fou
 		return saved, false, err
 	}
 	if snap == nil || snap.RunID != id || snap.Version != resultVersion || json.Unmarshal(snap.Data, &saved) != nil {
-		return saved, false, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid context result record").WithComponent("builder/contextpolicy").WithOperation("load")
+		return saved, false, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid context result record")
 	}
 	return saved, true, nil
 }
 
 // releasedError 把底层作用域的 ErrScopeRemoved 转为 ErrResultScopeReleased，并保留原错误链。
 func releasedError(err error) error {
-	if errors.Is(err, agentErrors.ErrScopeRemoved) {
-		return fmt.Errorf("%w: %w", agentErrors.ErrResultScopeReleased, err)
+	if errors.Is(err, durable.ErrScopeRemoved) {
+		return fmt.Errorf("%w: %w", ErrResultScopeReleased, err)
 	}
 	return err
 }
 
 func verify(saved entry, ref Ref) error {
 	if digest(saved.Data) != saved.Ref.SHA256 {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "result identity or content conflict").WithComponent("builder/contextpolicy").WithOperation("verify")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "result identity or content conflict")
 	}
 	if saved.Ref != ref {
-		return agentErrors.Newf(agentErrors.CodeConflict, "result identity or content conflict").WithComponent("builder/contextpolicy").WithOperation("verify")
+		return agentErrors.Newf(agentErrors.KindConflict, "result identity or content conflict")
 	}
 	return nil
 }
@@ -159,7 +159,7 @@ func (s *resultStore) PutIfAbsent(ctx context.Context, ref Ref, data []byte) (er
 		return err
 	}
 	if digest(data) != ref.SHA256 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "result content digest mismatch").WithComponent("builder/contextpolicy").WithOperation("put_if_absent")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "result content digest mismatch")
 	}
 	id := resultID(ref)
 	saved := entry{Ref: ref, Data: append([]byte(nil), data...)}
@@ -167,7 +167,7 @@ func (s *resultStore) PutIfAbsent(ctx context.Context, ref Ref, data []byte) (er
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if _, ok := s.released[ref.RunKey]; ok {
-			return agentErrors.ErrResultScopeReleased
+			return ErrResultScopeReleased
 		}
 		if old, ok := s.memory[ref.RunKey][id]; ok {
 			return verify(old, ref)
@@ -217,7 +217,7 @@ func (s *resultStore) Get(ctx context.Context, ref Ref) ([]byte, error) {
 		saved, found = s.memory[ref.RunKey][id]
 		s.mu.Unlock()
 		if released {
-			return nil, agentErrors.ErrResultScopeReleased
+			return nil, ErrResultScopeReleased
 		}
 	} else {
 		var err error
@@ -237,7 +237,7 @@ func (s *resultStore) Get(ctx context.Context, ref Ref) ([]byte, error) {
 // Release implements ResultStore.
 func (s *resultStore) Release(ctx context.Context, run string) error {
 	if run == "" {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "result run key required").WithComponent("builder/contextpolicy").WithOperation("release")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "result run key required")
 	}
 	if s.store == nil {
 		s.mu.Lock()
@@ -266,7 +266,7 @@ func (s *resultStore) PruneReleased(ctx context.Context, olderThan time.Duration
 		return scoped.PruneRemoved(ctx, olderThan)
 	}
 	if olderThan < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "墓碑保留时长不能为负：%v", olderThan).WithComponent("builder/contextpolicy").WithOperation("prune_released")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -285,7 +285,7 @@ func (s *resultStore) PruneReleased(ctx context.Context, olderThan time.Duration
 func (s *resultStore) scoped() (durable.Scoped, error) {
 	scoped, ok := s.store.(durable.Scoped)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久结果存储不支持释放：底层 store 未实现 durable.Scoped").WithComponent("builder/contextpolicy").WithOperation("scoped")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久结果存储不支持释放：底层 store 未实现 durable.Scoped")
 	}
 	return scoped, nil
 }
