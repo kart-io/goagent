@@ -193,8 +193,41 @@ func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string
 	} else if err := json.Unmarshal(meta.State, &upgradedVal); err != nil {
 		return nil, agentErrors.Wrap(err, agentErrors.CodeStateValidation, "迁移检查点时业务状态解码失败").WithComponent("workflow").WithOperation("migrate_checkpoint")
 	}
+	nextParallel := meta.Parallel
+	if meta.Parallel != nil && rule.TransformState != nil {
+		cloned := meta.Parallel.clone()
+		if meta.Parallel.Inputs != nil {
+			cloned.Inputs = make(map[string]json.RawMessage, len(meta.Parallel.Inputs))
+			for branch, raw := range meta.Parallel.Inputs {
+				val, terr := invokeTransformState(ctx, rule.TransformState, slices.Clone(raw))
+				if terr != nil {
+					return nil, terr
+				}
+				encoded, merr := json.Marshal(val)
+				if merr != nil {
+					return nil, merr
+				}
+				cloned.Inputs[branch] = encoded
+			}
+		}
+		if meta.Parallel.Outputs != nil {
+			cloned.Outputs = make(map[string]json.RawMessage, len(meta.Parallel.Outputs))
+			for branch, raw := range meta.Parallel.Outputs {
+				val, terr := invokeTransformState(ctx, rule.TransformState, slices.Clone(raw))
+				if terr != nil {
+					return nil, terr
+				}
+				encoded, merr := json.Marshal(val)
+				if merr != nil {
+					return nil, merr
+				}
+				cloned.Outputs[branch] = encoded
+			}
+		}
+		nextParallel = cloned
+	}
 	nextState := graphState[T]{
-		Parallel:   meta.Parallel,
+		Parallel:   nextParallel,
 		Node:       targetNode,
 		Routing:    meta.Routing,
 		State:      upgradedVal,

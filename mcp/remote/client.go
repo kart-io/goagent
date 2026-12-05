@@ -251,7 +251,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, err
 	}
 	if result.NeedsInput() {
-		pending, err := pendingCall(request, result)
+		pending, err := pendingCall(request, result, t.delegationRole)
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +324,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		if step >= maxInputRounds {
 			return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "MCP tool %s 输入轮数超过 %d", t.name, maxInputRounds)
 		}
-		pending, e := pendingCall(request, result)
+		pending, e := pendingCall(request, result, t.delegationRole)
 		if e != nil {
 			return nil, e
 		}

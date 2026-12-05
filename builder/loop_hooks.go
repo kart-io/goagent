@@ -369,7 +369,7 @@ func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, f
 	return journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (preStepOutcome, error) {
 		step := &Step{Index: round, Messages: messages, Inputs: inputs, Final: final}
 		for _, p := range a.config.PreStep {
-			before := step.Messages
+			before := slices.Clone(step.Messages)
 			var r PreStepResult
 			ok, err := runRule(ctx, "PreStep", p.Spec, func() (e error) { r, e = p.Hook(ctx, step); return })
 			if err != nil {
@@ -478,6 +478,13 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
 	for _, rule := range a.config.RequestHooks {
 		saved := *req
+		var savedReq llm.CompletionRequest
+		if req.Request != nil {
+			savedReq = *req.Request
+			savedReq.Messages = slices.Clone(req.Request.Messages)
+			savedReq.Reasoning = req.Request.Reasoning.Clone()
+			saved.Request = &savedReq
+		}
 		ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
 		if err != nil {
 			return nil, nil, messages, err

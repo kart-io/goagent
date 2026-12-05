@@ -72,7 +72,10 @@ func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 }
 
 // agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。
-type agentStateKey struct{}
+type (
+	agentStateKey struct{}
+	outerTaintKey struct{}
+)
 
 func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
 	// 如果配置了超时则应用
@@ -93,6 +96,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
 	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回。
 	if outer != nil && outer != a.state {
+		ctx = context.WithValue(ctx, outerTaintKey{}, outer)
 		a.state.AddTaint(outer.TaintedBy()...)
 		defer func() { outer.AddTaint(a.state.TaintedBy()...) }()
 	}

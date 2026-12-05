@@ -825,7 +825,11 @@ type unifiedStateKey struct{}
 // MechanicalStateFrom returns u.Mechanical. The tool Dispatcher reads the
 // taint set from it and adds the labels of untrusted results to it.
 func WithUnifiedState(ctx context.Context, u *UnifiedState) context.Context {
-	return context.WithValue(WithMechanicalState(ctx, u.Mechanical), unifiedStateKey{}, u)
+	var m *MechanicalState
+	if u != nil {
+		m = u.Mechanical
+	}
+	return context.WithValue(WithMechanicalState(ctx, m), unifiedStateKey{}, u)
 }
 
 // UnifiedStateFrom returns the UnifiedState bound by WithUnifiedState.

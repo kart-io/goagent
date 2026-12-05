@@ -124,7 +124,7 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		criticPkt := genPkt.Clone()
 		criticPkt.FromRole = "generator"
 		criticPkt.ToRole = "critic"
-		criticPkt.DelegatedScope = r.cfg.CriticScope.Clone()
+		criticPkt.DelegatedScope = criticPkt.DelegatedScope.Narrow(r.cfg.CriticScope)
 
 		criticCtx, cleanup, isoErr := IsolateMember(ctx, criticMember, criticPkt)
 		if isoErr != nil {

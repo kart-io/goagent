@@ -563,7 +563,17 @@ func (e *PlanExecutor) replan(ctx context.Context, st *planState, save func() er
 		failure := StepFailure{Step: s, Failure: st.failure(s), Scope: scope}
 		steps := st.Workspace.Steps()
 		opID := fmt.Sprintf("plan/replan/%d/%d", st.Replans, st.ReplanTry)
-		input, err := json.Marshal(map[string]any{"failure": failure, "steps": steps})
+		// 只将失败信息与计划拓扑结构纳入持久意图，避免其他步骤的独立 Review
+		// 改变无关步骤的状态/复核记录后导致挂起或中断的 replan 无法恢复。
+		type stepStructure struct {
+			ID        string   `json:"id"`
+			DependsOn []string `json:"depends_on,omitempty"`
+		}
+		structure := make([]stepStructure, len(steps))
+		for i, step := range steps {
+			structure[i] = stepStructure{ID: step.ID, DependsOn: step.DependsOn}
+		}
+		input, err := json.Marshal(map[string]any{"failure": failure, "structure": structure})
 		if err != nil {
 			return err
 		}

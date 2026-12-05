@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -31,7 +32,7 @@ func (b *AgentBuilder) WithCompaction(c *contextpolicy.Compaction) *AgentBuilder
 		return PreStepResult{}, nil
 	})
 	b.WithRequestError(tools.HookSpec{Name: "compaction/recover", Version: c.Identity(), Owner: "goagent"}, func(ctx context.Context, f *RequestFailure) (RequestErrorDecision, error) {
-		if !f.Class.ShouldCompress {
+		if !f.Class.ShouldCompress || durable.HasJournal(ctx) {
 			return RequestErrorDecision{}, nil
 		}
 		messages, changed, err := c.Recover(ctx, f.Messages)

@@ -227,7 +227,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	} else if err != nil {
 		return nil, err
 	}
-	if checkpoint.Version != d.version || checkpoint.Plan != d.plan {
+	if checkpoint != nil && (checkpoint.Version != d.version || checkpoint.Plan != d.plan) {
 		migrated, merr := d.migrateCheckpoint(ctx, store, id, checkpoint)
 		if merr != nil {
 			return nil, merr
@@ -510,7 +510,7 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 	if err != nil {
 		return nil, err
 	}
-	if cp.Version != d.version || cp.Plan != d.plan {
+	if cp != nil && (cp.Version != d.version || cp.Plan != d.plan) {
 		migrated, merr := d.buildMigratedCheckpoint(ctx, id, cp)
 		if merr != nil {
 			return nil, merr

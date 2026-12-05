@@ -44,6 +44,11 @@ func IsolateMember(ctx context.Context, member Member, pkt HandoffPacket) (child
 	if member.IsolateEnv != nil {
 		childCtx, envCleanup, err = member.IsolateEnv(childCtx)
 		if err != nil {
+			if envCleanup != nil {
+				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shared.DefaultSessionCleanupTimeout)
+				defer cancel()
+				err = errors.Join(err, envCleanup(cleanCtx))
+			}
 			return nil, nil, err
 		}
 	}

@@ -96,6 +96,9 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if p, ok := outboundPrincipal(req.Context()); ok && req.Header.Get(PrincipalHeader) == "" {
 		if data, err := json.Marshal(p); err == nil {
 			cloned := req.Clone(req.Context())
+			if cloned.Header == nil {
+				cloned.Header = make(http.Header)
+			}
 			cloned.Header.Set(PrincipalHeader, string(data))
 			return base.RoundTrip(cloned)
 		}

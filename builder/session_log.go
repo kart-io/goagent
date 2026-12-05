@@ -58,7 +58,7 @@ func encodeSessionState(log session.Store, st *state.UnifiedState) (json.RawMess
 }
 
 // restoreSessionState 让当前状态与会话 id 在 events 中的最后状态一致。
-func (a *ConfigurableAgent) restoreSessionState(id string, events []session.Event) error {
+func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, events []session.Event) error {
 	if !a.config.SessionState {
 		return nil
 	}
@@ -83,6 +83,9 @@ func (a *ConfigurableAgent) restoreSessionState(id string, events []session.Even
 	}
 	if err := json.Unmarshal(data, a.state); err != nil {
 		return fmt.Errorf("恢复会话状态：%w", err)
+	}
+	if outer, _ := ctx.Value(outerTaintKey{}).(*state.UnifiedState); outer != nil && outer != a.state {
+		a.state.AddTaint(outer.TaintedBy()...)
 	}
 	a.stateSession, a.stateSeq, a.stateBase = id, seq, nil
 	return nil
@@ -197,11 +200,11 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				return nil, nil, err
 			}
 			turn.ended = a.memoryJob(id, turn.start, false, turn.memory)
-			if err := a.restoreSessionState(id, events[:start]); err != nil {
+			if err := a.restoreSessionState(ctx, id, events[:start]); err != nil {
 				return nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
-			turn.replayed = func() error { return a.restoreSessionState(id, events) }
+			turn.replayed = func() error { return a.restoreSessionState(ctx, id, events) }
 			history, err := turn.deriveHistory(events[:start])
 			return turn, history, err
 		}
@@ -225,7 +228,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			if err = a.restoreTurnMemory(ctx, turn, d); err != nil {
 				return nil, nil, err
 			}
-			if err := a.restoreSessionState(id, before); err != nil {
+			if err := a.restoreSessionState(ctx, id, before); err != nil {
 				return nil, nil, err
 			}
 			a.bindSessionTurn(turn, id)
@@ -256,7 +259,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			}
 		}
 	}
-	if err := a.restoreSessionState(id, rec.Events()); err != nil {
+	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return nil, nil, err
 	}
 	if turn.memory, err = a.turnMemory(ctx, nil); err != nil {

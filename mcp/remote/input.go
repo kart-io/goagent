@@ -20,10 +20,11 @@ type InputHandler func(context.Context, *InputRequiredError) (mcp.InputResponseM
 // sessions is allowed is still up to the remote service; the initial
 // stateless call is not resent here.
 type InputRequiredError struct {
-	Name         string              `json:"name"`
-	Arguments    json.RawMessage     `json:"arguments"`
-	RequestState string              `json:"request_state"`
-	Requests     mcp.InputRequestMap `json:"requests"`
+	Name           string              `json:"name"`
+	Arguments      json.RawMessage     `json:"arguments"`
+	RequestState   string              `json:"request_state"`
+	Requests       mcp.InputRequestMap `json:"requests"`
+	DelegationRole string              `json:"delegation_role,omitempty"`
 }
 
 func (e *InputRequiredError) Error() string {
@@ -34,12 +35,18 @@ func (e *InputRequiredError) Unwrap() error {
 	return agentErrors.Newf(agentErrors.CodeToolExecution, "MCP 需要输入续接")
 }
 
-func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult) (*InputRequiredError, error) {
+func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRole string) (*InputRequiredError, error) {
 	args, err := json.Marshal(r.Arguments)
 	if err != nil {
 		return nil, err
 	}
-	return &InputRequiredError{Name: r.Name, Arguments: args, RequestState: result.RequestState, Requests: result.InputRequests}, nil
+	return &InputRequiredError{
+		Name:           r.Name,
+		Arguments:      args,
+		RequestState:   result.RequestState,
+		Requests:       result.InputRequests,
+		DelegationRole: delegationRole,
+	}, nil
 }
 
 // Continue resends the pending call on session s with responses, which must
@@ -53,7 +60,7 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 	if err != nil {
 		return nil, err
 	}
-	attachPrincipalMeta(ctx, r, "")
+	attachPrincipalMeta(ctx, r, e.DelegationRole)
 	result, err := s.CallTool(ctx, r)
 	if err != nil {
 		return nil, err
@@ -62,7 +69,7 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "MCP 返回空结果")
 	}
 	if result.NeedsInput() {
-		next, err := pendingCall(r, result)
+		next, err := pendingCall(r, result, e.DelegationRole)
 		if err != nil {
 			return nil, err
 		}

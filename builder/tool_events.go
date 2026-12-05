@@ -227,7 +227,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		metadata["model_calls"] = modelCalls
 		metadata["usage_reports"] = reports
 		metadata["usage_complete"] = reports == modelCalls
-		if len(tools) == 0 && len(turn.ToolCalls) > 0 {
+		if len(tools) == 0 && len(turn.ToolCalls) > 0 && (final || !a.config.ToolErrorFeedback) {
 			if lastFailure != "" {
 				unrun(round, turn.ToolCalls, agentErrors.CodeToolNotFound)
 				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", exhausted(round+1))

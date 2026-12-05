@@ -146,7 +146,7 @@ func RouteHandoff(pkt HandoffPacket, policies map[string]RolePolicy) (HandoffPac
 func HandoffPacketFromLoopExhausted(handoffID, fromRole, toRole string, goal state.GoalAnchor, err *builder.LoopExhaustedError, scope interfaces.AuthorityScope) HandoffPacket {
 	pkt := HandoffPacket{
 		HandoffID:      handoffID,
-		Goal:           goal,
+		Goal:           goal.Clone(),
 		FromRole:       fromRole,
 		ToRole:         toRole,
 		DelegatedScope: scope.Clone(),

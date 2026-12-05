@@ -9,6 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
+	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -55,6 +56,12 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 		return nil, agentErrors.NewInvalidConfigError("multiagent", "members", "HandoffTools 需要至少一个成员")
 	}
 	seen := map[string]bool{}
+	canHandoff := map[string][]string{}
+	for _, m := range members {
+		if len(m.CanHandoffTo) > 0 {
+			canHandoff[m.Name] = slices.Clone(m.CanHandoffTo)
+		}
+	}
 	out := make([]interfaces.Tool, 0, len(members))
 	for _, m := range members {
 		switch {
@@ -69,7 +76,7 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 		memberCopy := m
 		memberCopy.RoleScope = m.RoleScope.Clone()
 		memberCopy.CanHandoffTo = slices.Clone(m.CanHandoffTo)
-		tool, err := tools.NewRunnableToolFactory(handoffOutcomeFactory(memberCopy), tools.RunnableToolConfig[HandoffPacket, memberOutcome]{
+		tool, err := tools.NewRunnableToolFactory(handoffOutcomeFactory(memberCopy, canHandoff), tools.RunnableToolConfig[HandoffPacket, memberOutcome]{
 			Name: m.Name, Description: m.Description, ArgsSchema: handoffArgsSchema, Version: m.Version,
 			Decode: func(args map[string]any) (HandoffPacket, error) {
 				return decodeHandoffPacket(memberCopy.Name, args)
@@ -139,16 +146,26 @@ func hasPropagatedCode(err error) bool {
 	return false
 }
 
-func handoffOutcomeFactory(member Member) func(context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
+func handoffOutcomeFactory(member Member, canHandoff map[string][]string) func(context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
 	return func(ctx context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
 		return tools.OwnedRunnable[HandoffPacket, memberOutcome]{
 			Runnable: core.NewRunnableFunc(func(callCtx context.Context, pkt HandoffPacket) (out memberOutcome, err error) {
-				if slices.Contains(pkt.Visited, member.Name) {
+				if pkt.FromRole != "" {
+					if allowed, hasPolicy := canHandoff[pkt.FromRole]; hasPolicy && !slices.Contains(allowed, member.Name) {
+						return memberOutcome{}, fmt.Errorf("%w: %s -> %s", ErrHandoffDenied, pkt.FromRole, member.Name)
+					}
+				}
+				visited := slices.Clone(pkt.Visited)
+				if pkt.FromRole != "" && !slices.Contains(visited, pkt.FromRole) {
+					visited = append(visited, pkt.FromRole)
+				}
+				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				if pkt.MaxHops > 0 && len(pkt.Visited) >= pkt.MaxHops {
+				if pkt.MaxHops > 0 && len(visited) >= pkt.MaxHops {
 					return memberOutcome{}, fmt.Errorf("%w: max hops %d reached", ErrHandoffEscalated, pkt.MaxHops)
 				}
+				pkt.Visited = visited
 				childCtx, cleanup, isoErr := IsolateMember(callCtx, member, pkt)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
@@ -159,7 +176,9 @@ func handoffOutcomeFactory(member Member) func(context.Context) (tools.OwnedRunn
 				owned, ferr := member.Factory(childCtx)
 				if owned.Close != nil {
 					defer func() {
-						err = errors.Join(err, owned.Close(childCtx))
+						cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(childCtx), shared.DefaultSessionCleanupTimeout)
+						defer cancel()
+						err = errors.Join(err, owned.Close(cleanCtx))
 					}()
 				}
 				if ferr != nil {

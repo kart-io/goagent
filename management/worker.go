@@ -621,9 +621,6 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 	if task.State != Running || attempt.ID == "" {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	runCtx := ctx
 	launched = true
 	go func() {

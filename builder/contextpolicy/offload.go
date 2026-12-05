@@ -206,6 +206,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 		return out, nil
 	}
+	nextIdx := nextAliasIndex(run, out)
 	total := 0
 	for _, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
@@ -233,8 +234,9 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if err := p.config.Store.PutIfAbsent(ctx, ref, []byte(m.Content)); err != nil {
 			return nil, err
 		}
-		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有的引用数编号，恢复时重建结果一致。
-		r := reference{Alias: "r" + strconv.Itoa(len(table)+1), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
+		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有最大编号递增，避免压缩删掉旧引用后发生冲突或跨重启漂移。
+		r := reference{Alias: "r" + strconv.Itoa(nextIdx), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
+		nextIdx++
 		r.Stored.Key, r.Stored.SHA256 = ref.Key, ref.SHA256
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -247,8 +249,23 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	return out, nil
 }
 
+// nextAliasIndex 返回 out 中已有 offload 别名 "rN" 的最大编号加一，保证只依赖对话内容且永不撞名。
+func nextAliasIndex(run string, messages []llm.Message) int {
+	maxIdx := 0
+	for _, m := range messages {
+		alias, _, ok := parse(run, m.Content)
+		if !ok || len(alias) < 2 || alias[0] != 'r' {
+			continue
+		}
+		if n, err := strconv.Atoi(alias[1:]); err == nil && n > maxIdx {
+			maxIdx = n
+		}
+	}
+	return maxIdx + 1
+}
+
 // restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；
-// 从最近一条往前分配，放不下的结果平分剩余预算，结果只取决于对话与配置。
+// 从最近一条往前分配，并为更早的每条结果预留省略标记预算，结果只取决于对话与配置。
 func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
 	var refs []int
 	for i, m := range out {
@@ -256,22 +273,31 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 			refs = append(refs, i)
 		}
 	}
-	limit, left := p.config.MaxFinalRestoreTokens, p.config.MaxFinalRestoreTokens
-	for k := len(refs) - 1; k >= 0; k-- {
-		i := refs[k]
+	texts := make([]string, len(refs))
+	minTokens := make([]int, len(refs))
+	remMin := 0
+	for k, i := range refs {
 		_, ref, _ := parse(run, out[i].Content)
 		data, err := p.config.Store.Get(ctx, ref)
 		if err != nil {
 			return err
 		}
-		text := string(data)
+		texts[k] = string(data)
+		minTokens[k] = len(omission(utf8.RuneCountInString(texts[k]))) / 3
+		remMin += minTokens[k]
+	}
+	limit, left := p.config.MaxFinalRestoreTokens, p.config.MaxFinalRestoreTokens
+	for k := len(refs) - 1; k >= 0; k-- {
+		remMin -= minTokens[k]
+		text := texts[k]
 		if limit > 0 {
-			if len(text)/3 > left {
-				text = clipMiddle(text, left/(k+1)*3)
+			avail := max(left-remMin, 0)
+			if len(text)/3 > avail {
+				text = clipMiddle(text, avail/(k+1)*3)
 			}
 			left = max(left-len(text)/3, 0)
 		}
-		out[i].Content = text
+		out[refs[k]].Content = text
 	}
 	return nil
 }

@@ -258,7 +258,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		meteredCoreVal   any
 		meteredBudgetVal any
 	)
-	wrapIntent := func(raw json.RawMessage) (json.RawMessage, error) {
+	wrapIntent := func(raw json.RawMessage, meta modelMetadata) (json.RawMessage, error) {
 		if meteredEnv == nil {
 			return raw, nil
 		}
@@ -267,7 +267,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 			Budget   budget.Config
 			Owners   []usage.Owner
 			Model    modelMetadata
-		}{raw, meteredEnv.Budget, meteredEnv.Owners, meteredEnv.Model})
+		}{raw, meteredEnv.Budget, meteredEnv.Owners, meta})
 	}
 	if metered {
 		meta, _ := ctx.Value(modelMetadataKey{}).(modelMetadata)
@@ -281,7 +281,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		meteredCoreVal = meteredCore{Owners: owners, Model: meta}
 		meteredBudgetVal = cfg
 		var err error
-		intent, err = wrapIntent(intent)
+		intent, err = wrapIntent(intent, meteredEnv.Model)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +310,26 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 				if err != nil {
 					return false, err
 				}
-				wrapped, err := wrapIntent(raw)
+				var candidateMeta modelMetadata
+				if meteredEnv != nil {
+					candidateMeta = meteredEnv.Model
+					if candidate.Provider != "" {
+						candidateMeta.Provider = candidate.Provider
+					}
+					if candidate.Request != nil {
+						if candidate.Request.Model != "" {
+							candidateMeta.Model = candidate.Request.Model
+						}
+						if candidate.Request.Reasoning != nil {
+							candidateMeta.Reasoning = *candidate.Request.Reasoning
+							candidateMeta.ReasoningConfigured = true
+						} else if migSpec.current.Request != nil && migSpec.current.Request.Reasoning != nil {
+							candidateMeta.Reasoning = usage.ReasoningConfig{}
+							candidateMeta.ReasoningConfigured = false
+						}
+					}
+				}
+				wrapped, err := wrapIntent(raw, candidateMeta)
 				if err != nil {
 					return false, err
 				}

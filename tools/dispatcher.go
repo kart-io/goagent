@@ -595,19 +595,25 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			}
 		}
 		var toolReconcile func(context.Context) (*interfaces.ToolOutput, bool, error)
-		if r, ok := entry.tool.(ReconcilableTool); ok && argResult == nil {
+		reconcileEntry := entry
+		reconcileInput := input
+		if admitted != nil && admitted.rejected == nil {
+			reconcileEntry = admitted.entry
+			reconcileInput = admitted.input
+		}
+		if r, ok := reconcileEntry.tool.(ReconcilableTool); ok && argResult == nil {
 			toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
-				lookup := input
+				lookup := reconcileInput
 				result, found, e := r.Reconcile(callCtx, &lookup)
 				if e != nil || !found {
 					return nil, false, e
 				}
-				result = labelUntrusted(entry, result)
+				result = labelUntrusted(reconcileEntry, result)
 				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-					return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", req.Name).
+					return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", reconcileEntry.name).
 						WithComponent("dispatcher").
 						WithOperation("invoke").
-						WithContext("tool_name", req.Name)
+						WithContext("tool_name", reconcileEntry.name)
 				}
 				return result, true, nil
 			}
@@ -681,6 +687,15 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			return encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
 		})
 		if e != nil {
+			// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
+			// 避免并发或后续同幂等键调用看不到回执而重复执行。
+			if record != nil && record.Status == "completed" {
+				if _, lateCells, _, decodeErr := decodeJournaledOutput(record.Value); decodeErr == nil && len(lateCells) > 0 {
+					if cms, bound := state.MechanicalStateFrom(ctx); bound {
+						_ = applyCells(cms, lateCells)
+					}
+				}
+			}
 			return nil, e
 		}
 		// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
@@ -886,8 +901,12 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 
 // checkSubstitute 对替代调用执行与模型调用相同的校验与授权。替代参数来自宿主钩子，不合法即中止。
 func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) ([]hookAsk, []state.StateCell, error) {
-	vctx, cancel := context.WithTimeout(ctx, target.timeout)
-	defer cancel()
+	vctx := ctx
+	if target.timeout > 0 {
+		var cancel context.CancelFunc
+		vctx, cancel = context.WithTimeout(ctx, target.timeout)
+		defer cancel()
+	}
 	ms, err := boundState(vctx, target, input.CallID)
 	if err != nil {
 		return nil, nil, err

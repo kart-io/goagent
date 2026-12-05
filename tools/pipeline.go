@@ -262,6 +262,8 @@ type hookGrant struct {
 	hook      string
 	grant     SessionGrant
 	digest    string // 空表示 Grant 无法持久化
+	subject   string
+	tenant    string
 	expiresAt time.Time
 }
 
@@ -304,13 +306,15 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 	}
 	grants := p.grantSnapshot(call.SessionID)
 	now := time.Now()
+	principal, ok := grantPrincipal(ctx)
 	var stored []storedGrant
 	loaded := false
 	for _, a := range asks {
-		if slices.ContainsFunc(grants, func(g hookGrant) bool { return !g.expired(now) && g.hook == a.hook && g.grant.Matches(call) }) {
+		if slices.ContainsFunc(grants, func(g hookGrant) bool {
+			return !g.expired(now) && g.hook == a.hook && g.subject == principal.Subject && g.tenant == principal.TenantID && g.grant.Matches(call)
+		}) {
 			continue
 		}
-		principal, ok := grantPrincipal(ctx)
 		digest := ""
 		if a.decision.Grant != nil {
 			digest = grantDigest(a.decision.Grant)
@@ -399,28 +403,37 @@ func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookA
 	if p.GrantTTL > 0 {
 		expiresAt = time.Now().Add(p.GrantTTL)
 	}
+	principal, ok := grantPrincipal(ctx)
 	added := make([]hookGrant, len(asks))
 	for i, a := range asks {
-		added[i] = hookGrant{hook: a.hook, grant: a.decision.Grant, digest: grantDigest(a.decision.Grant), expiresAt: expiresAt}
+		added[i] = hookGrant{
+			hook:      a.hook,
+			grant:     a.decision.Grant,
+			digest:    grantDigest(a.decision.Grant),
+			subject:   principal.Subject,
+			tenant:    principal.TenantID,
+			expiresAt: expiresAt,
+		}
+	}
+	if ok && p.GrantStore != nil {
+		now := time.Now()
+		if err := p.updateGrants(ctx, sessionID, func(grants []storedGrant) []storedGrant {
+			grants = slices.DeleteFunc(grants, func(g storedGrant) bool { return g.expired(now) })
+			for _, g := range added {
+				if g.digest == "" || slices.ContainsFunc(grants, func(s storedGrant) bool {
+					return s.Hook == g.hook && s.Digest == g.digest && s.Subject == principal.Subject && s.Tenant == principal.TenantID
+				}) {
+					continue
+				}
+				grants = append(grants, storedGrant{Hook: g.hook, Digest: g.digest, Describe: g.grant.Describe(), Subject: principal.Subject, Tenant: principal.TenantID, ExpiresAt: g.expiresAt})
+			}
+			return grants
+		}); err != nil {
+			return err
+		}
 	}
 	p.addMemoryGrants(sessionID, added)
-	principal, ok := grantPrincipal(ctx)
-	if !ok || p.GrantStore == nil {
-		return nil
-	}
-	now := time.Now()
-	return p.updateGrants(ctx, sessionID, func(grants []storedGrant) []storedGrant {
-		grants = slices.DeleteFunc(grants, func(g storedGrant) bool { return g.expired(now) })
-		for _, g := range added {
-			if g.digest == "" || slices.ContainsFunc(grants, func(s storedGrant) bool {
-				return s.Hook == g.hook && s.Digest == g.digest && s.Subject == principal.Subject && s.Tenant == principal.TenantID
-			}) {
-				continue
-			}
-			grants = append(grants, storedGrant{Hook: g.hook, Digest: g.digest, Describe: g.grant.Describe(), Subject: principal.Subject, Tenant: principal.TenantID, ExpiresAt: g.expiresAt})
-		}
-		return grants
-	})
+	return nil
 }
 
 func (p *Pipeline) addMemoryGrants(sessionID string, added []hookGrant) {
@@ -433,7 +446,7 @@ func (p *Pipeline) addMemoryGrants(sessionID string, added []hookGrant) {
 	now := time.Now()
 	for _, g := range added {
 		if g.digest != "" && slices.ContainsFunc(set.grants, func(old hookGrant) bool {
-			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest
+			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest && old.subject == g.subject && old.tenant == g.tenant
 		}) {
 			continue
 		}
@@ -575,9 +588,12 @@ func (p *Pipeline) leadApproval(ctx context.Context, key string, pending *pendin
 
 // askApprover 在 ApprovalTimeout 内等待答复（0 = 只受 ctx 约束）。审批人不响应 ctx 时也按时返回，迟到的答复被丢弃。
 func (p *Pipeline) askApprover(ctx context.Context, req ApprovalRequest) (ApprovalResult, error) {
-	actx, cancel := context.WithCancel(ctx)
+	var actx context.Context
+	var cancel context.CancelFunc
 	if p.ApprovalTimeout > 0 {
 		actx, cancel = context.WithTimeout(ctx, p.ApprovalTimeout)
+	} else {
+		actx, cancel = context.WithCancel(ctx)
 	}
 	defer cancel()
 	type answer struct {
