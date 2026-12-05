@@ -33,8 +33,8 @@ type Message struct {
 	// ProviderState preserves opaque response parts (e.g. Gemini signatures).
 	// Replay unchanged with the matching assistant content and tool calls.
 	ProviderState *ProviderState `json:"provider_state,omitzero"`
-	// Images are sent with the message. The OpenAI-compatible family supports
-	// them; Anthropic, native Gemini and DeepSeek reject them.
+	// Images are sent with the message. OpenAI-compatible, Anthropic and native
+	// Gemini providers support them; DeepSeek rejects them.
 	Images []ImagePart `json:"images,omitempty"`
 }
 

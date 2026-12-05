@@ -149,8 +149,8 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 		return nil
 	}
 	for _, msg := range messages {
-		if len(msg.Images) > 0 {
-			return nil, "", agentErrors.New(agentErrors.CodeInvalidInput, "anthropic: images not supported").
+		if len(msg.Images) > 0 && msg.Role != shared.RoleUser {
+			return nil, "", agentErrors.New(agentErrors.CodeInvalidInput, "anthropic: images are only supported on user messages").
 				WithComponent("anthropic").
 				WithOperation("build_request")
 		}
@@ -163,7 +163,22 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 		case shared.RoleSystem:
 			system = append(system, msg.Content)
 		case shared.RoleUser:
-			result = append(result, anthropic.NewUserMessage(anthropic.NewTextBlock(msg.Content)))
+			if len(msg.Images) == 0 {
+				result = append(result, anthropic.NewUserMessage(anthropic.NewTextBlock(msg.Content)))
+				break
+			}
+			blocks := make([]anthropic.ContentBlockParamUnion, 0, len(msg.Images)+1)
+			if msg.Content != "" {
+				blocks = append(blocks, anthropic.NewTextBlock(msg.Content))
+			}
+			for _, img := range msg.Images {
+				block, err := anthropicImageBlock(img)
+				if err != nil {
+					return nil, "", err
+				}
+				blocks = append(blocks, block)
+			}
+			result = append(result, anthropic.NewUserMessage(blocks...))
 		case shared.RoleAssistant:
 			param, err := anthropicAssistant(msg)
 			if err != nil {

@@ -2,10 +2,10 @@ package providers
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
+	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
@@ -66,21 +67,109 @@ func TestOpenAIPlainMessageStaysString(t *testing.T) {
 	require.Equal(t, "hi", messages[0].(map[string]any)["content"])
 }
 
-func TestAnthropicRejectsImages(t *testing.T) {
+func TestAnthropicSendsImagesAsContentBlocks(t *testing.T) {
+	pngData := base64.StdEncoding.EncodeToString([]byte("png-bytes"))
+	msgs, _, err := anthropicMessages([]agentllm.Message{{
+		Role:    "user",
+		Content: "看图",
+		Images: []agentllm.ImagePart{
+			{URL: "data:image/png;base64," + pngData, Ref: "image:1", MIME: "image/png"},
+			{URL: "https://example.com/b.png"},
+		},
+	}}, "")
+	require.NoError(t, err)
+	raw, err := json.Marshal(msgs)
+	require.NoError(t, err)
+
+	var decoded []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Len(t, decoded, 1)
+	require.Equal(t, []any{
+		map[string]any{"type": "text", "text": "看图"},
+		map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": pngData}},
+		map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": "https://example.com/b.png"}},
+	}, decoded[0]["content"])
+}
+
+func TestAnthropicImageOnlyMessageOmitsTextBlock(t *testing.T) {
+	msgs, _, err := anthropicMessages([]agentllm.Message{{
+		Role:   "user",
+		Images: []agentllm.ImagePart{{URL: "https://example.com/only.webp"}},
+	}}, "")
+	require.NoError(t, err)
+	raw, err := json.Marshal(msgs)
+	require.NoError(t, err)
+
+	var decoded []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, []any{
+		map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": "https://example.com/only.webp"}},
+	}, decoded[0]["content"])
+}
+
+func TestAnthropicRejectsUnresolvedOrInvalidImages(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer server.Close()
 	p := newTestAnthropic(t, server.URL)
-	_, err := p.CompleteStream(context.Background(), &agentllm.CompletionRequest{
-		Messages: []agentllm.Message{{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "data:image/png;base64,AAA"}}}},
-	})
-	require.Error(t, err)
-	require.True(t, strings.Contains(err.Error(), "images not supported"), err.Error())
+	for _, msg := range []agentllm.Message{
+		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{Ref: "image:1"}}},
+		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "data:image/svg+xml;base64,AAA="}}},
+		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
+	} {
+		_, err := p.CompleteStream(context.Background(), &agentllm.CompletionRequest{Messages: []agentllm.Message{msg}})
+		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	}
 	require.Zero(t, hits.Load())
 }
 
-func TestGeminiRejectsImages(t *testing.T) {
-	_, _, err := geminiMessages([]agentllm.Message{{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "data:image/png;base64,AAA"}}}}, "")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "images not supported")
+func TestGeminiSendsImagesAsParts(t *testing.T) {
+	pngBytes := []byte("png-bytes")
+	pngData := base64.StdEncoding.EncodeToString(pngBytes)
+	contents, _, err := geminiMessages([]agentllm.Message{{
+		Role:    "user",
+		Content: "看图",
+		Images: []agentllm.ImagePart{
+			{URL: "data:image/png;base64," + pngData, Ref: "image:1", MIME: "image/png"},
+			{URL: "https://example.com/b.jpg"},
+			{URL: "gs://bucket/img", MIME: "image/webp"},
+		},
+	}}, "")
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+	require.Len(t, contents[0].Parts, 4)
+	require.Equal(t, "看图", contents[0].Parts[0].Text)
+	require.NotNil(t, contents[0].Parts[1].InlineData)
+	require.Equal(t, "image/png", contents[0].Parts[1].InlineData.MIMEType)
+	require.Equal(t, pngBytes, contents[0].Parts[1].InlineData.Data)
+	require.NotNil(t, contents[0].Parts[2].FileData)
+	require.Equal(t, "https://example.com/b.jpg", contents[0].Parts[2].FileData.FileURI)
+	require.Equal(t, "image/jpeg", contents[0].Parts[2].FileData.MIMEType)
+	require.NotNil(t, contents[0].Parts[3].FileData)
+	require.Equal(t, "gs://bucket/img", contents[0].Parts[3].FileData.FileURI)
+	require.Equal(t, "image/webp", contents[0].Parts[3].FileData.MIMEType)
+}
+
+func TestGeminiImageOnlyMessageOmitsTextPart(t *testing.T) {
+	contents, _, err := geminiMessages([]agentllm.Message{{
+		Role:   "user",
+		Images: []agentllm.ImagePart{{URL: "https://example.com/only.png"}},
+	}}, "")
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+	require.Len(t, contents[0].Parts, 1)
+	require.NotNil(t, contents[0].Parts[0].FileData)
+	require.Equal(t, "https://example.com/only.png", contents[0].Parts[0].FileData.FileURI)
+}
+
+func TestGeminiRejectsUnresolvedOrInvalidImages(t *testing.T) {
+	for _, msg := range []agentllm.Message{
+		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{Ref: "image:1"}}},
+		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "https://example.com/no-ext"}}},
+		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "file:///tmp/a.png"}}},
+		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
+	} {
+		_, _, err := geminiMessages([]agentllm.Message{msg}, "")
+		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	}
 }

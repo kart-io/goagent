@@ -45,8 +45,8 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 	var order []string
 	responses := map[string]*genai.Part{}
 	for _, msg := range messages {
-		if len(msg.Images) > 0 {
-			return nil, nil, agentErrors.New(agentErrors.CodeInvalidInput, "gemini: images not supported").
+		if len(msg.Images) > 0 && msg.Role != shared.RoleUser {
+			return nil, nil, agentErrors.New(agentErrors.CodeInvalidInput, "gemini: images are only supported on user messages").
 				WithComponent("gemini").
 				WithOperation("build_request")
 		}
@@ -69,7 +69,22 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 		case shared.RoleSystem:
 			system = append(system, msg.Content)
 		case shared.RoleUser:
-			contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: []*genai.Part{{Text: msg.Content}}})
+			if len(msg.Images) == 0 {
+				contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: []*genai.Part{{Text: msg.Content}}})
+				break
+			}
+			parts := make([]*genai.Part, 0, len(msg.Images)+1)
+			if msg.Content != "" {
+				parts = append(parts, &genai.Part{Text: msg.Content})
+			}
+			for _, img := range msg.Images {
+				part, err := geminiImagePart(img)
+				if err != nil {
+					return nil, nil, err
+				}
+				parts = append(parts, part)
+			}
+			contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: parts})
 		case shared.RoleAssistant:
 			content, calls, err := geminiAssistant(msg)
 			if err != nil {
