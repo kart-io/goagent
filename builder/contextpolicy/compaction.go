@@ -382,9 +382,12 @@ func AnchorMessage(a state.GoalAnchor) (llm.Message, error) {
 		items []string
 	}{{"不做", a.NonGoals}, {"硬约束", a.HardConstraints}, {"验收标准", a.AcceptanceCriteria}} {
 		if len(part.items) > 0 {
-			b.WriteString("\n" + part.title + "：")
+			b.WriteByte('\n')
+			b.WriteString(part.title)
+			b.WriteString("：")
 			for _, item := range part.items {
-				b.WriteString("\n- " + item)
+				b.WriteString("\n- ")
+				b.WriteString(item)
 			}
 		}
 	}
