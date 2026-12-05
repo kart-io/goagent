@@ -381,11 +381,8 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			WithOperation("invoke").
 			WithContext("tool_name", req.Name)
 	}
-	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+	if err = checkDurableBudget(ctx, req.Name); err != nil {
+		return nil, err
 	}
 	if controller, ok := budget.FromContext(ctx); ok && controller.Configuration().DeadlineUnixMilli > 0 {
 		var stop context.CancelFunc
@@ -407,36 +404,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	entry, ok := d.entries[req.Name]
-	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeToolNotFound, "unknown tool %q", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
-	}
-	if req.Input == nil || req.Input.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q requires object arguments", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
-	}
-	// Context and execution key are host-controlled, never accepted from Args.
-	input := *req.Input
-	if key := durable.ExecutionKey(ctx); key != "" {
-		input.ExecutionKey = key
-	}
-	if input.CallID != "" && input.ExecutionKey != "" {
-		// Keep the parent in ctx for journal lookup; expose the child key to
-		// validators/authorizers as well as the actual tool implementation.
-		ctx = durable.WithExecutionKey(ctx, input.ExecutionKey)
-		input.ExecutionKey = durable.ChildKey(input.ExecutionKey, "tool/"+input.CallID)
-	}
-	// 宿主输入键可以在原 ctx 没有执行键时启用日志，因此也校验最终绑定。
-	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+	ctx, entry, input, err := d.prepareCallInput(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey})
 	releaseAdmission, err := d.acquireSlot(ctx, d.admissionSlots)
@@ -463,30 +433,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err != nil {
 		return nil, err
 	}
-	// 参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。绑定注入在校验之前。
-	var argResult *interfaces.ToolOutput
-	pinned, err := bindInputs(vctx, ms, entry, &input)
-	if err == nil {
-		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-			message := err.Error()
-			if detail, ok := err.(*agentErrors.AgentError); ok {
-				message = detail.Message
-			}
-			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", req.Name, message), Err: err}
-		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
-			if err = custom.Validate(vctx, &input); err == nil {
-				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
+	pinned, argResult, err := validateAndBindInputs(vctx, ms, entry, &input, settled)
 	if err != nil {
-		var ok bool
-		if argResult, ok = argumentResult(err, settled); !ok {
-			return nil, err
-		}
-		err = nil
+		return nil, err
 	}
 	asks, err := d.authorize(vctx, entry, &input)
 	if err != nil {
@@ -504,53 +453,24 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 准入在工具日志之外，终止与取消不留工具记录；审批答复另记为 approval 操作。工具已完成的调用直接回放，不再准入。
 	var admitted *admission
 	if argResult == nil {
-		completed, checkErr := journalCompleted(vctx, input.CallID)
-		if checkErr != nil {
-			return nil, checkErr
-		}
-		if conflict := immutableConflict(ms, entry); !completed && conflict != "" {
-			// 不可变单元已存在时执行前拒绝，交还模型；不必再走审批。
-			admitted = &admission{call: newCall(ctx, entry, input), entry: entry, input: input, rejected: Rejected(conflict, nil)}
-		} else if !completed {
-			if admitted, err = d.admit(ctx, entry, input, pinned, asks, &deadline); err != nil {
-				return nil, err
-			}
+		if admitted, err = d.admitCall(ctx, vctx, ms, entry, input, pinned, asks, &deadline); err != nil {
+			return nil, err
 		}
 	}
 	releaseAdmission()
 	// 在进入 durable.Do 前等待：排队取消不应留下 pending 操作；日志回放和拒绝不占执行槽位。
 	if argResult == nil && admitted != nil && admitted.rejected == nil {
-		resume, pauseErr := pauseClock(&deadline)
-		if pauseErr != nil {
-			return nil, pauseErr
-		}
-		releaseExecution, waitErr := d.acquireSlot(ctx, d.slots)
-		if waitErr != nil {
-			return nil, waitErr
-		}
-		defer releaseExecution()
-		// 同一幂等键或写回目标的调用串行，后到者在锁内看到先到者写入的回执与目标单元。
-		w, prepErr := prepareWriteback(admitted)
-		if prepErr != nil {
-			return nil, prepErr
-		}
-		if w != nil {
-			unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
-			if lockErr != nil {
-				return nil, lockErr
-			}
-			releaseWriteback = unlock
-			defer unlock()
-		}
-		resume()
-		// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。
-		if err = recheckFresh(ctx, admitted); err != nil {
+		var releaseExecution func()
+		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, admitted, &deadline)
+		if err != nil {
 			return nil, err
 		}
+		defer releaseExecution()
+		defer releaseWriteback()
 	}
 	ectx, ecancel := withCallDeadline(ctx, deadline)
 	defer ecancel()
-	invoke := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, error) {
+	runOnce := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, error) {
 		if err := callCtx.Err(); err != nil {
 			return nil, err
 		}
@@ -570,187 +490,334 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		return result, e
 	}
 	if input.CallID == "" {
-		out, err = invoke(ectx, admitted)
+		out, err = runOnce(ectx, admitted)
 	} else {
-		intent, e := toolIntent(entry, input.CallerID, intentArgs(entry, input.Args))
-		if e != nil {
-			return nil, e
-		}
-		// 与 durable 日志的 InputHash 同值，事件可直接关联到日志条目。
-		sum := sha256.Sum256(intent)
-		observe.SetIntentID(ctx, hex.EncodeToString(sum[:]))
-		policy := durable.OperationPolicy{MaxAttempts: d.config.MaxAttempts, RetryFailed: true, RetryInterrupted: true}
-		if entry.policy != nil {
-			policy = *entry.policy
-		}
-		if p, ok := entry.tool.(DurableCallPolicyProvider); ok && argResult == nil {
-			if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
-				if callPolicy.MaxAttempts < 1 {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
-						WithComponent("dispatcher").
-						WithOperation("invoke").
-						WithContext("tool_name", req.Name)
-				}
-				policy = callPolicy
-			}
-		}
-		var toolReconcile func(context.Context) (*interfaces.ToolOutput, bool, error)
-		reconcileEntry := entry
-		reconcileInput := input
-		if admitted != nil && admitted.rejected == nil {
-			reconcileEntry = admitted.entry
-			reconcileInput = admitted.input
-		}
-		if r, ok := reconcileEntry.tool.(ReconcilableTool); ok && argResult == nil {
-			toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
-				lookup := reconcileInput
-				result, found, e := r.Reconcile(callCtx, &lookup)
-				if e != nil || !found {
-					return nil, false, e
-				}
-				result = labelUntrusted(reconcileEntry, result)
-				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-					return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", reconcileEntry.name).
-						WithComponent("dispatcher").
-						WithOperation("invoke").
-						WithContext("tool_name", reconcileEntry.name)
-				}
-				return result, true, nil
-			}
-			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
-				result, found, e := toolReconcile(callCtx)
-				if e != nil || !found {
-					return nil, false, e
-				}
-				cells, e := produceCells(callCtx, ms, admitted, input.CallID, result)
-				if e != nil {
-					return nil, false, e
-				}
-				wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
-				if e != nil {
-					return nil, false, e
-				}
-				data, e := encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
-				return data, e == nil, e
-			}
-		}
-		// 宿主核对结论替换工具自己的核对：结论已由人确认，不能再退回 attention。
-		if resolution, listed := reconciliationFor(ctx, durable.ExecutionKey(ctx), "tool/"+input.CallID); listed && argResult == nil {
-			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
-				if resolution == "not_applied" {
-					data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil), nil)
-					return data, e == nil, e
-				}
-				result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
-				if toolReconcile != nil {
-					if found, ok, e := toolReconcile(callCtx); e == nil && ok && found.Success {
-						result = found
-					}
-				}
-				// 宿主确认已生效：写回目标照样记下回执，缺撤销句柄时判为 APPLIED_WITH_WARNINGS。
-				wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
-				if e != nil {
-					return nil, false, e
-				}
-				data, e := encodeJournaledOutput(result, wb, wbCells...)
-				return data, e == nil, e
-			}
-		}
-		record, e := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
-			// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
-			decision, decideErr := decideWriteback(callCtx, admitted)
-			if decideErr != nil {
-				return nil, decideErr
-			}
-			if decision != nil && decision.noop != nil {
-				return encodeJournaledOutput(noopOutput(decision.noop), decision.noop)
-			}
-			a := admitted
-			if decision != nil && decision.blocked != nil {
-				blocked := *admitted
-				blocked.rejected = blockedOutput(admitted.entry.name, decision.blocked)
-				a = &blocked
-			}
-			result, invokeErr := invoke(callCtx, a)
-			if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
-				return nil, invokeErr
-			}
-			// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
-			cells, cellErr := produceCells(callCtx, ms, a, input.CallID, result)
-			if cellErr != nil {
-				return nil, cellErr
-			}
-			wb, wbCells, wbErr := decision.outcome(callCtx, input.CallID, result)
-			if wbErr != nil {
-				return nil, wbErr
-			}
-			return encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
-		})
-		if e != nil {
-			// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
-			// 避免并发或后续同幂等键调用看不到回执而重复执行。
-			if record != nil && record.Status == "completed" {
-				if _, lateCells, _, decodeErr := decodeJournaledOutput(record.Value); decodeErr == nil && len(lateCells) > 0 {
-					if cms, bound := state.MechanicalStateFrom(ctx); bound {
-						_ = applyCells(cms, lateCells)
-					}
-				}
-			}
-			return nil, e
-		}
-		// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
-		var cells []state.StateCell
-		out, cells, writeback, err = decodeJournaledOutput(record.Value)
-		if err == nil && len(cells) > 0 {
-			// 替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
-			cms, bound := state.MechanicalStateFrom(ctx)
-			if !bound {
-				err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", req.Name).
-					WithComponent("dispatcher").
-					WithOperation("invoke").
-					WithContext("tool_name", req.Name)
-			} else {
-				err = applyCells(cms, cells)
-			}
-		}
-		releaseWriteback()
-		if err == nil && writeback != nil && !record.Replayed {
-			observe.Emit(ctx, observe.Event{Type: "writeback_" + string(writeback.Verdict)})
-		}
-		if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
-			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", req.Name).
-				WithComponent("dispatcher").
-				WithOperation("invoke").
-				WithContext("tool_name", req.Name)
-		}
-		replayed = record.Replayed
-		if record.Replayed && err == nil {
-			err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: req.Name})
-		}
+		out, writeback, replayed, err = d.invokeDurable(ctx, ectx, ms, entry, input, admitted, argResult, recoverArgs, releaseWriteback, emit, runOnce)
 	}
 	if err != nil {
 		return nil, err
 	}
 	absorbTaint(ctx, out)
 	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed, Writeback: writeback}
-	if deferred != nil {
-		if err = deferred.add(deferredCall{
-			deliver: func() error {
-				e := Settle(caller, d.deliverResult(resultCtx, result, emit))
-				endTool(e, replayed)
-				return e
-			},
-			abandon: func(e error) { endTool(e, replayed) },
-		}); err != nil {
-			return nil, err
-		}
-		handedOff = true
-		return out, nil
-	}
-	if err = d.deliverResult(resultCtx, result, emit); err != nil {
+	if err = d.deliverOrDefer(caller, resultCtx, deferred, result, emit, endTool, &handedOff); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func checkDurableBudget(ctx context.Context, toolName string) error {
+	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
+		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
+			WithComponent("dispatcher").
+			WithOperation("invoke").
+			WithContext("tool_name", toolName)
+	}
+	return nil
+}
+
+func (d *Dispatcher) prepareCallInput(ctx context.Context, req ToolRequest) (context.Context, dispatchEntry, interfaces.ToolInput, error) {
+	entry, ok := d.entries[req.Name]
+	if !ok {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.CodeToolNotFound, "unknown tool %q", req.Name).
+			WithComponent("dispatcher").
+			WithOperation("invoke").
+			WithContext("tool_name", req.Name)
+	}
+	if req.Input == nil || req.Input.Args == nil {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q requires object arguments", req.Name).
+			WithComponent("dispatcher").
+			WithOperation("invoke").
+			WithContext("tool_name", req.Name)
+	}
+	// Context and execution key are host-controlled, never accepted from Args.
+	input := *req.Input
+	if key := durable.ExecutionKey(ctx); key != "" {
+		input.ExecutionKey = key
+	}
+	if input.CallID != "" && input.ExecutionKey != "" {
+		// Keep the parent in ctx for journal lookup; expose the child key to
+		// validators/authorizers as well as the actual tool implementation.
+		ctx = durable.WithExecutionKey(ctx, input.ExecutionKey)
+		input.ExecutionKey = durable.ChildKey(input.ExecutionKey, "tool/"+input.CallID)
+	}
+	// 宿主输入键可以在原 ctx 没有执行键时启用日志，因此也校验最终绑定。
+	if err := checkDurableBudget(ctx, req.Name); err != nil {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, err
+	}
+	return ctx, entry, input, nil
+}
+
+// validateAndBindInputs 在校验之前完成输入绑定注入；参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。
+func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input *interfaces.ToolInput, settled *settledSet) ([]state.StateCell, *interfaces.ToolOutput, error) {
+	pinned, err := bindInputs(vctx, ms, entry, input)
+	if err == nil {
+		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+			message := err.Error()
+			if detail, ok := err.(*agentErrors.AgentError); ok {
+				message = detail.Message
+			}
+			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", entry.name, message), Err: err}
+		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
+			if err = custom.Validate(vctx, input); err == nil {
+				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
+	if err != nil {
+		if argResult, ok := argumentResult(err, settled); ok {
+			return pinned, argResult, nil
+		}
+		return nil, nil, err
+	}
+	return pinned, nil, nil
+}
+
+func (d *Dispatcher) admitCall(ctx, vctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell, asks []hookAsk, deadline *time.Time) (*admission, error) {
+	completed, err := journalCompleted(vctx, input.CallID)
+	if err != nil {
+		return nil, err
+	}
+	if completed {
+		return nil, nil
+	}
+	if conflict := immutableConflict(ms, entry); conflict != "" {
+		// 不可变单元已存在时执行前拒绝，交还模型；不必再走审批。
+		return &admission{call: newCall(ctx, entry, input), entry: entry, input: input, rejected: Rejected(conflict, nil)}, nil
+	}
+	return d.admit(ctx, entry, input, pinned, asks, deadline)
+}
+
+func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *admission, deadline *time.Time) (func(), func(), error) {
+	resume, err := pauseClock(deadline)
+	if err != nil {
+		return nil, nil, err
+	}
+	releaseExecution, err := d.acquireSlot(ctx, d.slots)
+	if err != nil {
+		return nil, nil, err
+	}
+	// 同一幂等键或写回目标的调用串行，后到者在锁内看到先到者写入的回执与目标单元。
+	w, err := prepareWriteback(admitted)
+	if err != nil {
+		releaseExecution()
+		return nil, nil, err
+	}
+	releaseWriteback := func() {}
+	if w != nil {
+		unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
+		if lockErr != nil {
+			releaseExecution()
+			return nil, nil, lockErr
+		}
+		releaseWriteback = unlock
+	}
+	resume()
+	// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。
+	if err = recheckFresh(ctx, admitted); err != nil {
+		releaseWriteback()
+		releaseExecution()
+		return nil, nil, err
+	}
+	return releaseExecution, releaseWriteback, nil
+}
+
+func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, admitted *admission, argResult *interfaces.ToolOutput) (durable.OperationPolicy, error) {
+	policy := durable.OperationPolicy{MaxAttempts: d.config.MaxAttempts, RetryFailed: true, RetryInterrupted: true}
+	if entry.policy != nil {
+		policy = *entry.policy
+	}
+	if p, ok := entry.tool.(DurableCallPolicyProvider); ok && argResult == nil {
+		if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
+			if callPolicy.MaxAttempts < 1 {
+				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
+					WithComponent("dispatcher").
+					WithOperation("invoke").
+					WithContext("tool_name", entry.name)
+			}
+			policy = callPolicy
+		}
+	}
+	if argResult != nil {
+		return policy, nil
+	}
+	var toolReconcile func(context.Context) (*interfaces.ToolOutput, bool, error)
+	reconcileEntry := entry
+	reconcileInput := input
+	if admitted != nil && admitted.rejected == nil {
+		reconcileEntry = admitted.entry
+		reconcileInput = admitted.input
+	}
+	if r, ok := reconcileEntry.tool.(ReconcilableTool); ok {
+		toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
+			lookup := reconcileInput
+			result, found, e := r.Reconcile(callCtx, &lookup)
+			if e != nil || !found {
+				return nil, false, e
+			}
+			result = labelUntrusted(reconcileEntry, result)
+			if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
+				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", reconcileEntry.name).
+					WithComponent("dispatcher").
+					WithOperation("invoke").
+					WithContext("tool_name", reconcileEntry.name)
+			}
+			return result, true, nil
+		}
+		policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
+			result, found, e := toolReconcile(callCtx)
+			if e != nil || !found {
+				return nil, false, e
+			}
+			cells, e := produceCells(callCtx, ms, admitted, input.CallID, result)
+			if e != nil {
+				return nil, false, e
+			}
+			wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
+			if e != nil {
+				return nil, false, e
+			}
+			data, e := encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
+			return data, e == nil, e
+		}
+	}
+	// 宿主核对结论替换工具自己的核对：结论已由人确认，不能再退回 attention。
+	if resolution, listed := reconciliationFor(ctx, durable.ExecutionKey(ctx), "tool/"+input.CallID); listed {
+		policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
+			if resolution == "not_applied" {
+				data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil), nil)
+				return data, e == nil, e
+			}
+			result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
+			if toolReconcile != nil {
+				if found, ok, e := toolReconcile(callCtx); e == nil && ok && found.Success {
+					result = found
+				}
+			}
+			// 宿主确认已生效：写回目标照样记下回执，缺撤销句柄时判为 APPLIED_WITH_WARNINGS。
+			wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
+			if e != nil {
+				return nil, false, e
+			}
+			data, e := encodeJournaledOutput(result, wb, wbCells...)
+			return data, e == nil, e
+		}
+	}
+	return policy, nil
+}
+
+func (d *Dispatcher) invokeDurable(
+	ctx, ectx context.Context,
+	ms *state.MechanicalState,
+	entry dispatchEntry,
+	input interfaces.ToolInput,
+	admitted *admission,
+	argResult *interfaces.ToolOutput,
+	recoverArgs bool,
+	releaseWriteback func(),
+	emit func(*core.StreamEvent) error,
+	runOnce func(context.Context, *admission) (*interfaces.ToolOutput, error),
+) (*interfaces.ToolOutput, *WritebackOutcome, bool, error) {
+	intent, err := toolIntent(entry, input.CallerID, intentArgs(entry, input.Args))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// 与 durable 日志的 InputHash 同值，事件可直接关联到日志条目。
+	sum := sha256.Sum256(intent)
+	observe.SetIntentID(ctx, hex.EncodeToString(sum[:]))
+	policy, err := d.buildDurablePolicy(ctx, ms, entry, input, admitted, argResult)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	record, err := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
+		// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
+		decision, decideErr := decideWriteback(callCtx, admitted)
+		if decideErr != nil {
+			return nil, decideErr
+		}
+		if decision != nil && decision.noop != nil {
+			return encodeJournaledOutput(noopOutput(decision.noop), decision.noop)
+		}
+		a := admitted
+		if decision != nil && decision.blocked != nil {
+			blocked := *admitted
+			blocked.rejected = blockedOutput(admitted.entry.name, decision.blocked)
+			a = &blocked
+		}
+		result, invokeErr := runOnce(callCtx, a)
+		if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
+			return nil, invokeErr
+		}
+		// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
+		cells, cellErr := produceCells(callCtx, ms, a, input.CallID, result)
+		if cellErr != nil {
+			return nil, cellErr
+		}
+		wb, wbCells, wbErr := decision.outcome(callCtx, input.CallID, result)
+		if wbErr != nil {
+			return nil, wbErr
+		}
+		return encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
+	})
+	if err != nil {
+		// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
+		// 避免并发或后续同幂等键调用看不到回执而重复执行。
+		if record != nil && record.Status == "completed" {
+			if _, lateCells, _, decodeErr := decodeJournaledOutput(record.Value); decodeErr == nil && len(lateCells) > 0 {
+				if cms, bound := state.MechanicalStateFrom(ctx); bound {
+					_ = applyCells(cms, lateCells)
+				}
+			}
+		}
+		return nil, nil, false, err
+	}
+	// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
+	out, cells, writeback, err := decodeJournaledOutput(record.Value)
+	if err == nil && len(cells) > 0 {
+		// 替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
+		cms, bound := state.MechanicalStateFrom(ctx)
+		if !bound {
+			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", entry.name).
+				WithComponent("dispatcher").
+				WithOperation("invoke").
+				WithContext("tool_name", entry.name)
+		} else {
+			err = applyCells(cms, cells)
+		}
+	}
+	releaseWriteback()
+	if err == nil && writeback != nil && !record.Replayed {
+		observe.Emit(ctx, observe.Event{Type: "writeback_" + string(writeback.Verdict)})
+	}
+	if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
+		err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", entry.name).
+			WithComponent("dispatcher").
+			WithOperation("invoke").
+			WithContext("tool_name", entry.name)
+	}
+	if record.Replayed && err == nil {
+		err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: entry.name})
+	}
+	return out, writeback, record.Replayed, err
+}
+
+func (d *Dispatcher) deliverOrDefer(caller, resultCtx context.Context, deferred *deferredResult, result DispatchResult, emit func(*core.StreamEvent) error, endTool func(error, bool), handedOff *bool) error {
+	if deferred == nil {
+		return d.deliverResult(resultCtx, result, emit)
+	}
+	if err := deferred.add(deferredCall{
+		deliver: func() error {
+			e := Settle(caller, d.deliverResult(resultCtx, result, emit))
+			endTool(e, result.Replayed)
+			return e
+		},
+		abandon: func(e error) { endTool(e, result.Replayed) },
+	}); err != nil {
+		return err
+	}
+	*handedOff = true
+	return nil
 }
 
 // admission 是准入阶段的结论：rejected 非 nil 时不执行工具，否则执行 entry 与 input（替代调用时为目标工具）。

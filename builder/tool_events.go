@@ -55,6 +55,306 @@ func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, im
 	return append(messages, user), nil
 }
 
+type toolLoopState struct {
+	agent        *ConfigurableAgent
+	request      *middleware.MiddlewareRequest
+	input        string
+	messages     []llm.Message
+	metadata     map[string]interface{}
+	emit         func(AgentEvent) error
+	box          *inbox
+	slog         *sessionTurn
+	usage        *interfaces.TokenUsage
+	reports      int
+	lastFailure  string
+	attempts     []ToolAttempt
+	emptyRetries int
+	cachedRounds int
+	inputs       int
+	recall       *memory.Snapshot
+}
+
+// finish 结束本轮：记下对话供 Handle 的 Followup 续接。
+func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Message) (*middleware.MiddlewareResponse, error) {
+	if err := s.slog.end(ctx, append(slices.Clone(s.messages), final), answer, s.usage); err != nil {
+		return nil, fmt.Errorf("会话日志: %w", err)
+	}
+	if s.box != nil {
+		transcript := slices.Clone(s.messages)
+		if len(transcript) > 0 && transcript[0].Role == "system" {
+			transcript = transcript[1:]
+		}
+		s.box.mu.Lock()
+		s.box.transcript = append(transcript, final)
+		s.box.mu.Unlock()
+	}
+	return s.agent.finishEvents(ctx, s.request, s.input, answer, s.usage, s.metadata, s.emit)
+}
+
+func (s *toolLoopState) exhausted(rounds int) error {
+	return &LoopExhaustedError{Code: agentErrors.CodeExecutionLimit, Rounds: rounds, LastFailure: s.lastFailure, Attempts: slices.Clone(s.attempts)}
+}
+
+// recordUnrun 记下本轮模型请求但不会执行的调用。
+func (s *toolLoopState) recordUnrun(round int, calls []llm.ToolCall, code agentErrors.ErrorCode) {
+	for _, tc := range calls {
+		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: tc.Function.Name, Args: attemptArgs(tc.Function.Arguments), Code: code})
+	}
+}
+
+func (s *toolLoopState) drainInbox(ctx context.Context, round int) error {
+	if s.box == nil {
+		return nil
+	}
+	items, err := journaled(ctx, fmt.Sprintf("loop/inbox/%d", round), func(context.Context) ([]inboxItem, error) { return s.box.drain(), nil })
+	if err != nil {
+		return err
+	}
+	var seqs []uint64
+	for _, item := range items {
+		s.messages = append(s.messages, llm.UserMessage(item.Text))
+		if item.Seq != 0 {
+			seqs = append(seqs, item.Seq)
+		}
+	}
+	s.inputs += len(items)
+	// 领取记录落盘后才确认；回放时同样确认，崩溃在两者之间的输入不会被再次领取。
+	if err := s.box.ack(seqs); err != nil {
+		return fmt.Errorf("确认收件箱输入: %w", err)
+	}
+	return nil
+}
+
+func (s *toolLoopState) selectTools(ctx context.Context, round int, final bool) ([]interfaces.Tool, error) {
+	// Layer 1 授权与过滤器只收窄本次模型可见工具；每次调用仍由 Dispatcher 的 Layer 2 复核。
+	selected, err := s.agent.filterTools(ctx, round, final, s.messages)
+	if err != nil {
+		return nil, err
+	}
+	if !final {
+		return selected, nil
+	}
+	var directOnly []interfaces.Tool
+	for _, tool := range selected {
+		if slices.Contains(s.agent.config.ReturnDirectTools, tool.Name()) {
+			directOnly = append(directOnly, tool)
+		}
+	}
+	s.metadata["final_answer_only"] = len(directOnly) == 0
+	return directOnly, nil
+}
+
+func (s *toolLoopState) handleFinalAnswer(ctx context.Context, round int, turn *llm.StreamChunk, turnCached bool) (*middleware.MiddlewareResponse, bool, error) {
+	if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
+		return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型未返回最终答案或完整工具调用").WithComponent("builder").WithOperation("run_tool_events")
+	}
+	s.metadata["answer_usage_reported"] = answerUsageReported(turn, turnCached)
+	final := llm.Message{Role: "assistant", Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
+	// 收件箱中的 Steer 唤醒续跑，下一步领取；否则询问 TurnStopping。TurnStopping 续跑后至少还要有一步带工具，
+	// 模型才能按反馈修改；额度不足时不询问，按原答复结束并标记 turn_stopping_skipped。
+	wake := false
+	var err error
+	if s.box != nil && !s.agent.config.reachedIterations(round+1) {
+		if wake, err = journaled(ctx, fmt.Sprintf("loop/wake/%d", round), func(context.Context) (bool, error) { return s.box.wakes(), nil }); err != nil {
+			return nil, false, err
+		}
+	}
+	next := ""
+	if !wake && len(s.agent.config.TurnStopping) > 0 {
+		if s.agent.config.reachedIterations(round + 2) {
+			s.metadata["turn_stopping_skipped"] = true
+		} else if next, err = s.agent.runTurnStopping(ctx, &Stopping{
+			Step: round, Answer: turn.Content,
+			Continued: metadataInt(s.metadata, "continued_turns"), Blocked: metadataInt(s.metadata, "stopping_continued"),
+		}); err != nil {
+			return nil, false, err
+		}
+	}
+	if wake || next != "" {
+		s.messages = append(s.messages, final)
+		if next != "" {
+			s.messages = append(s.messages, llm.UserMessage(next))
+			s.metadata["stopping_continued"] = metadataInt(s.metadata, "stopping_continued") + 1
+		}
+		s.metadata["continued_turns"] = metadataInt(s.metadata, "continued_turns") + 1
+		return nil, false, nil
+	}
+	resp, err := s.finish(ctx, turn.Content, final)
+	return resp, true, err
+}
+
+func (s *toolLoopState) prepareToolCalls(ctx context.Context, round int, turn *llm.StreamChunk, offered []interfaces.Tool) ([]ToolCall, map[int]string, map[int]agentErrors.ErrorCode, error) {
+	calls := make([]ToolCall, len(turn.ToolCalls))
+	ids := map[string]bool{}
+	// invalid 记录交还模型的无效调用，这些调用不执行；invalidCode 是它们在 Attempts 中的错误码。
+	invalid := map[int]string{}
+	invalidCode := map[int]agentErrors.ErrorCode{}
+	for i, tc := range turn.ToolCalls {
+		if tc.ID == "" || ids[tc.ID] || tc.Function.Name == "" {
+			return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具调用 ID 或名称无效").WithComponent("builder").WithOperation("run_tool_events")
+		}
+		ids[tc.ID] = true
+		calls[i] = ToolCall{Name: tc.Function.Name}
+		if !slices.ContainsFunc(offered, func(t interfaces.Tool) bool { return t.Name() == tc.Function.Name }) {
+			if !s.agent.config.ToolErrorFeedback {
+				return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model requested unoffered tool %q", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
+			}
+			invalid[i] = unofferedToolMessage(tc.Function.Name, offered)
+			invalidCode[i] = agentErrors.CodeToolNotFound
+			continue
+		}
+		if durable.HasJournal(ctx) {
+			calls[i].ID = fmt.Sprintf("turn/%d/call/%s", round, tc.ID)
+		}
+		// 从解析起只有一份参数：校验、授权、审批与执行看到同一个值，大整数不经 float64 舍入。
+		args, ok := toolargs.Parse(tc.Function.Arguments)
+		calls[i].Input = args
+		if !ok {
+			if !s.agent.config.ToolErrorFeedback {
+				return nil, nil, nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具 %s 的参数必须为 JSON 对象", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
+			}
+			invalid[i] = fmt.Sprintf("工具 %s 的参数必须为 JSON 对象，请修正后重新调用", tc.Function.Name)
+			invalidCode[i] = agentErrors.CodeToolValidation
+		}
+	}
+	return calls, invalid, invalidCode, nil
+}
+
+func (s *toolLoopState) recordLastFailure(output *interfaces.ToolOutput, text string) {
+	s.lastFailure = ""
+	if output.Success {
+		return
+	}
+	lastFailure := text
+	if message, ok := rejectedMessage(output); ok {
+		lastFailure = message
+	} else if m, ok := output.Result.(map[string]any); ok {
+		if message, ok := m["message"].(string); ok {
+			lastFailure = message
+		}
+	}
+	s.lastFailure = truncateRunes(lastFailure, maxFailureRunes)
+}
+
+func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *llm.StreamChunk, offered []interfaces.Tool) (*middleware.MiddlewareResponse, bool, error) {
+	direct := len(turn.ToolCalls) == 1 && slices.Contains(s.agent.config.ReturnDirectTools, turn.ToolCalls[0].Function.Name)
+	// 直接返回无需下一次模型请求；其余路径预留最终答案额度。
+	if !direct && s.agent.config.reachedIterations(round+1) {
+		s.recordUnrun(round, turn.ToolCalls, agentErrors.CodeExecutionLimit)
+		return nil, false, s.exhausted(round + 1)
+	}
+	calls, invalid, invalidCode, err := s.prepareToolCalls(ctx, round, turn, offered)
+	if err != nil {
+		return nil, false, err
+	}
+	s.messages = append(s.messages, llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ToolCalls: turn.ToolCalls, ProviderState: turn.ProviderState})
+	invoke := func(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
+		return s.agent.invokeToolCall(ctx, call)
+	}
+	// 并发时 tool_start 在派发前按序发出，tool_end 在全部结束后按序发出，事件顺序与执行时序无关；
+	// Dispatcher 的结果回调同样推迟到全部结束后按序触发。
+	parallel := len(invalid) == 0 && s.agent.concurrentCalls(calls)
+	var results []toolCallResult
+	if parallel {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		for _, call := range calls {
+			if err := s.emit(AgentEvent{Type: "step", Step: "tool_start", Tool: call.Name}); err != nil {
+				return nil, false, err
+			}
+		}
+		results = invokeConcurrently(ctx, calls, s.agent.config.ParallelToolCalls, invoke)
+		for i := range results {
+			if out, ok := s.agent.errorFeedback(ctx, results[i].err); ok {
+				results[i] = toolCallResult{output: out, code: agentErrors.GetCode(results[i].err)}
+			}
+		}
+		if err := parallelFailure(results); err != nil {
+			return nil, false, err
+		}
+	}
+	var additional []string
+	for i, call := range calls {
+		var output *interfaces.ToolOutput
+		var callErr error
+		// fed 是被 ToolErrorFeedback 转为结果的原始错误码。
+		var fed agentErrors.ErrorCode
+		if parallel {
+			output, callErr, fed = results[i].output, results[i].err, results[i].code
+		} else {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			if err := s.emit(AgentEvent{Type: "step", Step: "tool_start", Tool: call.Name}); err != nil {
+				return nil, false, err
+			}
+			if message, bad := invalid[i]; bad {
+				output = rejectedOutput(message)
+			} else if output, callErr = invoke(ctx, call); callErr != nil {
+				if out, ok := s.agent.errorFeedback(ctx, callErr); ok {
+					output, callErr, fed = out, nil, agentErrors.GetCode(callErr)
+				}
+			}
+		}
+		if waits := durable.Waits(callErr); waits != nil {
+			return nil, false, &WaitingError{Waits: waits}
+		}
+		if callErr != nil {
+			return nil, false, callErr
+		}
+		if output == nil {
+			return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool returned nil output").WithComponent("builder").WithOperation("run_tool_events")
+		}
+		// 参数错误与业务拒绝按普通工具结果交给模型，其他失败不能成为答案。
+		if direct && !output.Success {
+			if !isArgumentErrorResult(output) && !isRejectedResult(output) {
+				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 未成功完成", call.Name).WithComponent("builder").WithOperation("run_tool_events")
+			}
+		}
+		text, isText := output.Result.(string)
+		if !isText {
+			if text, err = toolResultText(output.Result); err != nil {
+				return nil, false, err
+			}
+		}
+		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
+		s.recordLastFailure(output, text)
+		// 字符串已是工具正文，不再包一层 JSON 引号或转义。
+		s.messages = append(s.messages, llm.Message{Role: "tool", Content: text, ToolCallID: turn.ToolCalls[i].ID})
+		s.slog.toolResult(turn.ToolCalls[i].ID, call.Name, output.Success)
+		additional = append(additional, output.AdditionalContext...)
+		if err := s.emit(AgentEvent{Type: "step", Step: "tool_end", Tool: call.Name}); err != nil {
+			return nil, false, err
+		}
+		if direct && !output.Success {
+			if s.agent.config.reachedIterations(round + 1) {
+				return nil, false, s.exhausted(round + 1)
+			}
+			break
+		}
+		if direct {
+			answer := text
+			if output.Result == nil || (!isText && text == "null") || strings.TrimSpace(answer) == "" {
+				return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 返回空答案", call.Name).WithComponent("builder").WithOperation("run_tool_events")
+			}
+			s.metadata["answer_source"] = "tool"
+			s.metadata["return_direct_tool"] = call.Name
+			s.metadata["answer_usage_reported"] = false
+			if err := s.emit(AgentEvent{Type: "text", Delta: answer}); err != nil {
+				return nil, false, err
+			}
+			resp, err := s.finish(ctx, answer, llm.Message{Role: constants.RoleAssistant, Content: answer})
+			return resp, true, err
+		}
+	}
+	// 调用后钩子追加的上下文在本批工具结果之后作为一条 user 消息注入；assistant(tool_calls)→tool→user 在各 provider 上都合法。
+	if len(additional) > 0 {
+		s.messages = append(s.messages, llm.Message{Role: constants.RoleUser, Content: additionalContextMessage(additional)})
+	}
+	return nil, false, nil
+}
+
 // runToolEvents 每轮直接选择工具或输出答案，MaxIterations 包含最终答案请求。
 func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
 	// 会话级审批授权按会话隔离；宿主已声明会话时沿用宿主的值。
@@ -69,9 +369,21 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			}
 		}()
 	}
-	usage := &interfaces.TokenUsage{}
-	reports := 0
-	box := inboxFrom(ctx)
+	// 反复失败直至额度耗尽时，把最近一次工具失败与全部调用带进报错，便于定位与交接。
+	// 持久恢复时调用结果来自日志，attempts 随回放重建，不另外落盘。
+	loop := &toolLoopState{
+		agent:    a,
+		request:  request,
+		input:    input,
+		messages: messages,
+		metadata: metadata,
+		emit:     emit,
+		box:      inboxFrom(ctx),
+		slog:     sessionTurnFrom(ctx),
+		usage:    &interfaces.TokenUsage{},
+		// inputs 是尚未交给 PreStep 的用户输入条数，起始为轮次输入。
+		inputs: 1,
+	}
 	if len(a.config.PromptSections) > 0 {
 		sections, err := journaled(ctx, "loop/sections", func(context.Context) (string, error) {
 			return a.sectionText(PromptScope{SessionID: tools.SessionIDFrom(ctx)}), nil
@@ -79,70 +391,18 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		if err != nil {
 			return nil, err
 		}
-		messages = withSections(messages, sections)
+		loop.messages = withSections(loop.messages, sections)
 	}
-	slog := sessionTurnFrom(ctx)
-	if err := slog.begin(ctx, messages, a.tools); err != nil {
+	if err := loop.slog.begin(ctx, loop.messages, a.tools); err != nil {
 		return nil, fmt.Errorf("会话日志: %w", err)
 	}
-	// finish 结束本轮：记下对话供 Handle 的 Followup 续接。
-	finish := func(answer string, final llm.Message) (*middleware.MiddlewareResponse, error) {
-		if err := slog.end(ctx, append(slices.Clone(messages), final), answer, usage); err != nil {
-			return nil, fmt.Errorf("会话日志: %w", err)
-		}
-		if box != nil {
-			transcript := slices.Clone(messages)
-			if len(transcript) > 0 && transcript[0].Role == "system" {
-				transcript = transcript[1:]
-			}
-			box.mu.Lock()
-			box.transcript = append(transcript, final)
-			box.mu.Unlock()
-		}
-		return a.finishEvents(ctx, request, input, answer, usage, metadata, emit)
-	}
-	// 反复失败直至额度耗尽时，把最近一次工具失败与全部调用带进报错，便于定位与交接。
-	// 持久恢复时调用结果来自日志，attempts 随回放重建，不另外落盘。
-	lastFailure := ""
-	var attempts []ToolAttempt
-	exhausted := func(rounds int) error {
-		return &LoopExhaustedError{Code: agentErrors.CodeExecutionLimit, Rounds: rounds, LastFailure: lastFailure, Attempts: slices.Clone(attempts)}
-	}
-	// unrun 记下本轮模型请求但不会执行的调用。
-	unrun := func(round int, calls []llm.ToolCall, code agentErrors.ErrorCode) {
-		for _, tc := range calls {
-			attempts = append(attempts, ToolAttempt{Round: round, Tool: tc.Function.Name, Args: attemptArgs(tc.Function.Arguments), Code: code})
-		}
-	}
-	emptyRetries := 0
-	// cachedRounds 是完全来自缓存的回合数，不计入 model_calls。
-	cachedRounds := 0
-	// inputs 是尚未交给 PreStep 的用户输入条数，起始为轮次输入。
-	inputs := 1
-	// recall 是本轮的召回快照，第 0 步 PreStep 之前生成。
-	var recall *memory.Snapshot
 	round := 0
 	for ; !a.config.reachedIterations(round); round++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if box != nil {
-			items, err := journaled(ctx, fmt.Sprintf("loop/inbox/%d", round), func(context.Context) ([]inboxItem, error) { return box.drain(), nil })
-			if err != nil {
-				return nil, err
-			}
-			var seqs []uint64
-			for _, item := range items {
-				messages = append(messages, llm.UserMessage(item.Text))
-				if item.Seq != 0 {
-					seqs = append(seqs, item.Seq)
-				}
-			}
-			inputs += len(items)
-			// 领取记录落盘后才确认；回放时同样确认，崩溃在两者之间的输入不会被再次领取。
-			if err := box.ack(seqs); err != nil {
-				return nil, fmt.Errorf("确认收件箱输入: %w", err)
-			}
+		if err := loop.drainInbox(ctx, round); err != nil {
+			return nil, err
 		}
 		if err := emit(AgentEvent{Type: "step", Step: "model_start"}); err != nil {
 			return nil, err
@@ -150,289 +410,99 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 设置了 MaxIterations 时，已有结果的最后一轮只能回答或使用显式配置的终态工具。
 		// 首轮及尚有更多额度时保留完整工具集，支持连续查询。
 		final := round > 0 && a.config.MaxIterations > 0 && round+1 == a.config.MaxIterations
-		// Layer 1 授权与过滤器只收窄本次模型可见工具；每次调用仍由 Dispatcher 的 Layer 2 复核。
-		tools, err := a.filterTools(ctx, round, final, messages)
+		selectedTools, err := loop.selectTools(ctx, round, final)
 		if err != nil {
 			return nil, err
 		}
-		if final {
-			selected := tools
-			tools = nil
-			for _, tool := range selected {
-				if slices.Contains(a.config.ReturnDirectTools, tool.Name()) {
-					tools = append(tools, tool)
-				}
-			}
-			metadata["final_answer_only"] = len(tools) == 0
-		}
 		if round == 0 {
-			if recall, err = a.snapshotRecall(ctx, messages, inputs); err != nil {
+			if loop.recall, err = a.snapshotRecall(ctx, loop.messages, loop.inputs); err != nil {
 				return nil, err
 			}
 		}
-		pre, err := a.runPreStep(ctx, round, inputs, final, messages)
+		pre, err := a.runPreStep(ctx, round, loop.inputs, final, loop.messages)
 		if err != nil {
 			return nil, err
 		}
-		messages = pre.Messages
-		a.trackOffloads(ctx, messages)
-		inputs = 0
+		loop.messages = pre.Messages
+		a.trackOffloads(ctx, loop.messages)
+		loop.inputs = 0
 		if pre.Result.Halt {
 			metadata["answer_source"] = "pre_step"
-			return finish(pre.Result.Answer, llm.Message{Role: "assistant", Content: pre.Result.Answer})
+			return loop.finish(ctx, pre.Result.Answer, llm.Message{Role: "assistant", Content: pre.Result.Answer})
 		}
 		if pre.Result.Stop != "" {
-			return nil, &LoopExhaustedError{Code: agentErrors.CodeLoopStopped, Rounds: round + 1, Hook: pre.Hook, Reason: pre.Result.Stop, LastFailure: lastFailure, Attempts: slices.Clone(attempts)}
+			return nil, &LoopExhaustedError{Code: agentErrors.CodeLoopStopped, Rounds: round + 1, Hook: pre.Hook, Reason: pre.Result.Stop, LastFailure: loop.lastFailure, Attempts: slices.Clone(loop.attempts)}
 		}
-		if err := slog.sync(ctx, messages); err != nil {
+		if err := loop.slog.sync(ctx, loop.messages); err != nil {
 			return nil, fmt.Errorf("会话日志: %w", err)
 		}
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
-		allowEmpty := emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
+		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, box, round, client, messages, tools, final, allowEmpty, recall, emit)
+		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, emit)
 		if err != nil {
 			return nil, err
 		}
 		after, _ := modelCacheCounts(ctx)
 		turnCached := counted && after.cachedSince(before)
 		if turnCached {
-			cachedRounds++
+			loop.cachedRounds++
 		}
-		messages = recovered
+		loop.messages = recovered
 		if redirected != nil {
 			// 保留已流出的文本，追加纠正后重新请求；重新请求占用一次额度。
 			if redirected.partial != "" {
-				messages = append(messages, llm.Message{Role: "assistant", Content: redirected.partial})
+				loop.messages = append(loop.messages, llm.Message{Role: "assistant", Content: redirected.partial})
 			}
 			for _, msg := range redirected.messages {
-				messages = append(messages, llm.UserMessage(msg))
+				loop.messages = append(loop.messages, llm.UserMessage(msg))
 			}
-			inputs += len(redirected.messages)
+			loop.inputs += len(redirected.messages)
 			if a.config.reachedIterations(round + 1) {
-				return nil, exhausted(round + 1)
+				return nil, loop.exhausted(round + 1)
 			}
 			continue
 		}
 		if turn.Usage != nil {
 			copy := turn.Usage.Tokens()
-			usage.Add(&copy)
-			reports++
+			loop.usage.Add(&copy)
+			loop.reports++
 		}
 		// 完全来自缓存的回合不是真实调用：不计入 model_calls，usage_complete 按真实调用数比较。
-		modelCalls := round + 1 - cachedRounds
+		modelCalls := round + 1 - loop.cachedRounds
 		if counted {
 			metadata["model_cache_hits"] = after.hits
 		}
 		metadata["model_calls"] = modelCalls
-		metadata["usage_reports"] = reports
-		metadata["usage_complete"] = reports == modelCalls
-		if len(tools) == 0 && len(turn.ToolCalls) > 0 && (final || !a.config.ToolErrorFeedback) {
-			if lastFailure != "" {
-				unrun(round, turn.ToolCalls, agentErrors.CodeToolNotFound)
-				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", exhausted(round+1))
+		metadata["usage_reports"] = loop.reports
+		metadata["usage_complete"] = loop.reports == modelCalls
+		if len(selectedTools) == 0 && len(turn.ToolCalls) > 0 && (final || !a.config.ToolErrorFeedback) {
+			if loop.lastFailure != "" {
+				loop.recordUnrun(round, turn.ToolCalls, agentErrors.CodeToolNotFound)
+				return nil, fmt.Errorf("最终回答回合未提供工具，模型仍返回工具调用；%w", loop.exhausted(round+1))
 			}
 			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终回答回合未提供工具，模型仍返回工具调用").WithComponent("builder").WithOperation("run_tool_events")
 		}
 		if allowEmpty && isEmptyAnswer(turn) {
 			// 不追加空 assistant 消息：部分提供方拒绝空内容。
-			emptyRetries++
-			metadata["empty_answer_retries"] = emptyRetries
-			messages = append(messages, llm.UserMessage(emptyAnswerPrompt))
+			loop.emptyRetries++
+			metadata["empty_answer_retries"] = loop.emptyRetries
+			loop.messages = append(loop.messages, llm.UserMessage(emptyAnswerPrompt))
 			continue
 		}
 		if len(turn.ToolCalls) == 0 {
-			if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型未返回最终答案或完整工具调用").WithComponent("builder").WithOperation("run_tool_events")
+			resp, done, err := loop.handleFinalAnswer(ctx, round, turn, turnCached)
+			if err != nil || done {
+				return resp, err
 			}
-			metadata["answer_usage_reported"] = answerUsageReported(turn, turnCached)
-			final := llm.Message{Role: "assistant", Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
-			// 收件箱中的 Steer 唤醒续跑，下一步领取；否则询问 TurnStopping。TurnStopping 续跑后至少还要有一步带工具，
-			// 模型才能按反馈修改；额度不足时不询问，按原答复结束并标记 turn_stopping_skipped。
-			wake := false
-			if box != nil && !a.config.reachedIterations(round+1) {
-				if wake, err = journaled(ctx, fmt.Sprintf("loop/wake/%d", round), func(context.Context) (bool, error) { return box.wakes(), nil }); err != nil {
-					return nil, err
-				}
-			}
-			next := ""
-			if !wake && len(a.config.TurnStopping) > 0 {
-				if a.config.reachedIterations(round + 2) {
-					metadata["turn_stopping_skipped"] = true
-				} else if next, err = a.runTurnStopping(ctx, &Stopping{
-					Step: round, Answer: turn.Content,
-					Continued: metadataInt(metadata, "continued_turns"), Blocked: metadataInt(metadata, "stopping_continued"),
-				}); err != nil {
-					return nil, err
-				}
-			}
-			if wake || next != "" {
-				messages = append(messages, final)
-				if next != "" {
-					messages = append(messages, llm.UserMessage(next))
-					metadata["stopping_continued"] = metadataInt(metadata, "stopping_continued") + 1
-				}
-				metadata["continued_turns"] = metadataInt(metadata, "continued_turns") + 1
-				continue
-			}
-			return finish(turn.Content, final)
+			continue
 		}
-		direct := len(turn.ToolCalls) == 1 && slices.Contains(a.config.ReturnDirectTools, turn.ToolCalls[0].Function.Name)
-		// 直接返回无需下一次模型请求；其余路径预留最终答案额度。
-		if !direct && a.config.reachedIterations(round+1) {
-			unrun(round, turn.ToolCalls, agentErrors.CodeExecutionLimit)
-			return nil, exhausted(round + 1)
-		}
-		calls := make([]ToolCall, len(turn.ToolCalls))
-		ids := map[string]bool{}
-		// invalid 记录交还模型的无效调用，这些调用不执行；invalidCode 是它们在 Attempts 中的错误码。
-		invalid := map[int]string{}
-		invalidCode := map[int]agentErrors.ErrorCode{}
-		for i, tc := range turn.ToolCalls {
-			if tc.ID == "" || ids[tc.ID] || tc.Function.Name == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具调用 ID 或名称无效").WithComponent("builder").WithOperation("run_tool_events")
-			}
-			ids[tc.ID] = true
-			calls[i] = ToolCall{Name: tc.Function.Name}
-			if !slices.ContainsFunc(tools, func(t interfaces.Tool) bool { return t.Name() == tc.Function.Name }) {
-				if !a.config.ToolErrorFeedback {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model requested unoffered tool %q", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
-				}
-				invalid[i] = unofferedToolMessage(tc.Function.Name, tools)
-				invalidCode[i] = agentErrors.CodeToolNotFound
-				continue
-			}
-			if durable.HasJournal(ctx) {
-				calls[i].ID = fmt.Sprintf("turn/%d/call/%s", round, tc.ID)
-			}
-			// 从解析起只有一份参数：校验、授权、审批与执行看到同一个值，大整数不经 float64 舍入。
-			args, ok := toolargs.Parse(tc.Function.Arguments)
-			calls[i].Input = args
-			if !ok {
-				if !a.config.ToolErrorFeedback {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "工具 %s 的参数必须为 JSON 对象", tc.Function.Name).WithComponent("builder").WithOperation("run_tool_events")
-				}
-				invalid[i] = fmt.Sprintf("工具 %s 的参数必须为 JSON 对象，请修正后重新调用", tc.Function.Name)
-				invalidCode[i] = agentErrors.CodeToolValidation
-			}
-		}
-		messages = append(messages, llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ToolCalls: turn.ToolCalls, ProviderState: turn.ProviderState})
-		invoke := func(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
-			return a.invokeToolCall(ctx, call)
-		}
-		// 并发时 tool_start 在派发前按序发出，tool_end 在全部结束后按序发出，事件顺序与执行时序无关；
-		// Dispatcher 的结果回调同样推迟到全部结束后按序触发。
-		parallel := len(invalid) == 0 && a.concurrentCalls(calls)
-		var results []toolCallResult
-		if parallel {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			for _, call := range calls {
-				if err := emit(AgentEvent{Type: "step", Step: "tool_start", Tool: call.Name}); err != nil {
-					return nil, err
-				}
-			}
-			results = invokeConcurrently(ctx, calls, a.config.ParallelToolCalls, invoke)
-			for i := range results {
-				if out, ok := a.errorFeedback(ctx, results[i].err); ok {
-					results[i] = toolCallResult{output: out, code: agentErrors.GetCode(results[i].err)}
-				}
-			}
-			if err := parallelFailure(results); err != nil {
-				return nil, err
-			}
-		}
-		var additional []string
-		for i, call := range calls {
-			var output *interfaces.ToolOutput
-			var err error
-			// fed 是被 ToolErrorFeedback 转为结果的原始错误码。
-			var fed agentErrors.ErrorCode
-			if parallel {
-				output, err, fed = results[i].output, results[i].err, results[i].code
-			} else {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				if err := emit(AgentEvent{Type: "step", Step: "tool_start", Tool: call.Name}); err != nil {
-					return nil, err
-				}
-				if message, bad := invalid[i]; bad {
-					output = rejectedOutput(message)
-				} else if output, err = invoke(ctx, call); err != nil {
-					if out, ok := a.errorFeedback(ctx, err); ok {
-						output, err, fed = out, nil, agentErrors.GetCode(err)
-					}
-				}
-			}
-			if waits := durable.Waits(err); waits != nil {
-				return nil, &WaitingError{Waits: waits}
-			}
-			if err != nil {
-				return nil, err
-			}
-			if output == nil {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool returned nil output").WithComponent("builder").WithOperation("run_tool_events")
-			}
-			// 参数错误与业务拒绝按普通工具结果交给模型，其他失败不能成为答案。
-			if direct && !output.Success {
-				if !isArgumentErrorResult(output) && !isRejectedResult(output) {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 未成功完成", call.Name).WithComponent("builder").WithOperation("run_tool_events")
-				}
-			}
-			text, isText := output.Result.(string)
-			if !isText {
-				if text, err = toolResultText(output.Result); err != nil {
-					return nil, err
-				}
-			}
-			attempts = append(attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
-			lastFailure = ""
-			if !output.Success {
-				lastFailure = text
-				if message, ok := rejectedMessage(output); ok {
-					lastFailure = message
-				} else if m, ok := output.Result.(map[string]any); ok {
-					if message, ok := m["message"].(string); ok {
-						lastFailure = message
-					}
-				}
-				lastFailure = truncateRunes(lastFailure, maxFailureRunes)
-			}
-			// 字符串已是工具正文，不再包一层 JSON 引号或转义。
-			messages = append(messages, llm.Message{Role: "tool", Content: text, ToolCallID: turn.ToolCalls[i].ID})
-			slog.toolResult(turn.ToolCalls[i].ID, call.Name, output.Success)
-			additional = append(additional, output.AdditionalContext...)
-			if err := emit(AgentEvent{Type: "step", Step: "tool_end", Tool: call.Name}); err != nil {
-				return nil, err
-			}
-			if direct && !output.Success {
-				if a.config.reachedIterations(round + 1) {
-					return nil, exhausted(round + 1)
-				}
-				break
-			}
-			if direct {
-				answer := text
-				if output.Result == nil || (!isText && text == "null") || strings.TrimSpace(answer) == "" {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "直接返回工具 %s 返回空答案", call.Name).WithComponent("builder").WithOperation("run_tool_events")
-				}
-				metadata["answer_source"] = "tool"
-				metadata["return_direct_tool"] = call.Name
-				metadata["answer_usage_reported"] = false
-				if err := emit(AgentEvent{Type: "text", Delta: answer}); err != nil {
-					return nil, err
-				}
-				return finish(answer, llm.Message{Role: constants.RoleAssistant, Content: answer})
-			}
-		}
-		// 调用后钩子追加的上下文在本批工具结果之后作为一条 user 消息注入；assistant(tool_calls)→tool→user 在各 provider 上都合法。
-		if len(additional) > 0 {
-			messages = append(messages, llm.Message{Role: constants.RoleUser, Content: additionalContextMessage(additional)})
+		resp, done, err := loop.executeToolBatch(ctx, round, turn, selectedTools)
+		if err != nil || done {
+			return resp, err
 		}
 	}
-	return nil, exhausted(round)
+	return nil, loop.exhausted(round)
 }
 
 type toolCallResult struct {
