@@ -65,6 +65,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 | `Controller.ReserveTool(ctx, key)` | Admits one actual tool execution |
 | `Controller.RecordUsage` / `RecordEvidence` | Record basic token usage / usage evidence with a field mask for a reserved key |
 | `Controller.Remaining(ctx)` | Model requests that can still be reserved (point-in-time); with a pool, the smaller of run and pool, 0 while frozen |
+| `Controller.Frozen(ctx)` | Whether the parent pool is frozen (point-in-time); false without a pool |
 | `Controller.Snapshot(ctx)` / `Attribution(ctx)` | Root aggregation / per-call and per-agent `Self` and `Inclusive` usage |
 | `WithUsageHook(ctx, hook)` / `UsageHook` / `UsageEvent` | Read-only per-attempt usage notification with an optional cumulative snapshot |
 | `WithUsageHookTimeout(ctx, d)` | Bounds one statistics query plus hook call |

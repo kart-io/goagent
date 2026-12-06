@@ -197,6 +197,7 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 		if !ok || cur.Status != JobPending {
 			return errNoChange
 		}
+		blocked := cur.BlockedBudgetRootKey
 		cur.BlockedBudgetRootKey = ""
 		switch {
 		case errors.Is(result, errBackgroundBudget):
@@ -208,6 +209,9 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 		case stale:
 			cur.Status, dropped = JobDropped, true
 		case errors.Is(result, errBackgroundFrozen):
+			if cur.Error == result.Error() && blocked == "" {
+				return errNoChange
+			}
 		default:
 			cur.Attempts++
 			if cur.Attempts >= m.cfg.JobAttempts {

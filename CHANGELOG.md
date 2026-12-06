@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
 
+`core/session`：`FileStore` 从读位置缓存续读前，先核对缓存末行仍在原处且序号一致，否则重读整个文件。此前会话被删除、再经 `Fork` 重建为同样长度后，删除方和指向同一目录的其他实例都会从旧偏移续读，追加时报序号冲突；`MemoryStore.Append` 追加 0 条事件不再创建空会话，与 `FileStore` 一致，`sessiontest.Run` 新增这两项一致性用例。
+
+`memory`：后台维护在预算池冻结时不再每轮递增 `RequestSeq` 并重写派生与任务状态。新增 `budget.Controller.Frozen(ctx)` 只读查询父池冻结状态，维护在落盘请求序号前先查；冻结结果与上次相同时不再写回。
+
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
 
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）

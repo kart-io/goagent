@@ -526,7 +526,18 @@ func TestFrozenPoolDefersMaintenanceWithoutCountingAttempts(t *testing.T) {
 	from, to := appendTurn(t, m.cfg.Sessions, "s", false, llm.UserMessage("一个事实"))
 	require.NoError(t, m.Enqueue(ctx, Job{Key: "k", Namespace: testNS, Scope: initialScope, Session: "s", From: from, To: to}))
 	require.NoError(t, pool.Freeze(ctx, "租户欠费"))
+	var saves []string
+	var firstSeq int64
 	for i := 0; i < 2; i++ {
+		if i == 1 {
+			// 冻结期间的后续轮次除心跳外不得再写持久状态（含请求序号），否则每轮都放大写入。
+			st.h.before = func(op, _, id string) error {
+				if (op == "save" || op == "saveall") && id != workerID {
+					saves = append(saves, op+" "+id)
+				}
+				return nil
+			}
+		}
 		_, err = m.ProcessPending(ctx)
 		require.NoError(t, err)
 		require.Empty(t, model.calls)
@@ -544,11 +555,31 @@ func TestFrozenPoolDefersMaintenanceWithoutCountingAttempts(t *testing.T) {
 		require.False(t, w.Paused)
 		require.True(t, w.RetryAt.IsZero())
 		require.Empty(t, w.BlockedBudgetRootKey)
+		if i == 0 {
+			firstSeq = s.RequestSeq
+		}
+		require.Equal(t, firstSeq, s.RequestSeq, "冻结时不应消耗请求序号")
 	}
+	st.h.before = nil
+	require.Empty(t, saves)
+	// 冻结轮的免写入只适用于没有阻塞标记的任务：旧窗口留下的标记仍须清掉。
+	_, err = m.mutate(ctx, testNS, initialScope, func(x *tx) error {
+		j, _ := x.Jobs.Get("k")
+		j.BlockedBudgetRootKey = "old"
+		x.Jobs.Put("k", j)
+		return nil
+	})
+	require.NoError(t, err)
+	_, err = m.ProcessPending(ctx)
+	require.NoError(t, err)
+	j, _, err := m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobPending, j.Status)
+	require.Empty(t, j.BlockedBudgetRootKey)
 	require.NoError(t, pool.Unfreeze(ctx))
 	_, _ = m.ProcessPending(ctx)
 	require.NotEmpty(t, model.calls)
-	j, _, err := m.Job(ctx, "k")
+	j, _, err = m.Job(ctx, "k")
 	require.NoError(t, err)
 	require.Equal(t, JobDone, j.Status)
 }

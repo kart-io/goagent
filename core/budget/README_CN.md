@@ -65,6 +65,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 | `Controller.ReserveTool(ctx, key)` | 准入一次实际工具执行 |
 | `Controller.RecordUsage` / `RecordEvidence` | 为已预留的键登记基本 Token 用量 / 带字段位图的用量证据 |
 | `Controller.Remaining(ctx)` | 仍可预留的模型请求数（时点值）；挂池时取运行与池的较小值，池冻结时为 0 |
+| `Controller.Frozen(ctx)` | 父池是否冻结（时点值）；未挂池时为 false |
 | `Controller.Snapshot(ctx)` / `Attribution(ctx)` | 根汇总 / 按调用和按 Agent 的 `Self` 与 `Inclusive` 用量 |
 | `WithUsageHook(ctx, hook)` / `UsageHook` / `UsageEvent` | 只读的逐尝试用量通知，可附带累计快照 |
 | `WithUsageHookTimeout(ctx, d)` | 限制一次统计查询加钩子调用的耗时 |

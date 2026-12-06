@@ -411,3 +411,32 @@ func TestLoweredPoolLimitOnlyBlocksGrowth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, n, "池不限请求时余量取运行自身")
 }
+
+func TestControllerFrozen(t *testing.T) {
+	ctx := context.Background()
+	pool, err := NewPool(PoolConfig{Key: "tenant"})
+	require.NoError(t, err)
+	pooled, err := New(Config{RootKey: "pooled", Version: "v1"}, WithParent(pool))
+	require.NoError(t, err)
+	unpooled, err := New(Config{RootKey: "unpooled", Version: "v1"})
+	require.NoError(t, err)
+	check := func(c *Controller, want bool) {
+		t.Helper()
+		got, err := c.Frozen(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	check(nil, false)
+	check(unpooled, false)
+	check(pooled, false)
+	require.NoError(t, pool.Freeze(ctx, "租户欠费"))
+	check(pooled, true)
+	check(unpooled, false)
+	require.NoError(t, pool.Unfreeze(ctx))
+	check(pooled, false)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = pooled.Frozen(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+}

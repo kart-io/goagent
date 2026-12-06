@@ -153,7 +153,11 @@ func (m *Memory) runDerivationKinds(ctx context.Context, e queueEntry, kinds []s
 			if cur.DirtySeq != w.DirtySeq {
 				return errNoChange
 			}
+			before := cur
 			cur.finish(result, root, m.now())
+			if cur == before {
+				return errNoChange
+			}
 			t.Derivations.Put(kind, cur)
 			return nil
 		}, shrinking()) // 只豁免控制状态结算；派生正文仍经普通容量检查。

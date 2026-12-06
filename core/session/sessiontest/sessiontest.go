@@ -46,6 +46,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 	}{
 		{"不存在返回ErrNotFound", testNotFound},
 		{"追加按期望序号比较并交换", testAppendCAS},
+		{"空追加不创建会话", testEmptyAppend},
 		{"批量追加跨实例可见", testAppendAll},
 		{"批量追加任一冲突时不写入", testAppendAllConflict},
 		{"批量追加拒绝时不写入", testAppendAllRejected},
@@ -72,6 +73,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 			t.Skip("后端未实现 session.Deleter")
 		}
 		testDelete(t, d, a, b)
+		testDeleteThenFork(t, d, a, b)
 	})
 	t.Run("DurableStore", func(t *testing.T) {
 		// 租约钩子收到的是 DurableStore 视图，按创建时的对应关系找回底层实例。
@@ -152,6 +154,68 @@ func testDelete(t *testing.T, d session.Deleter, a, b session.Store) {
 	_, err = b.Append(ctx, "s", 0, user(t, "重建"))
 	require.NoError(t, err, "删除后的 ID 可重新写入")
 	require.Equal(t, []int64{1}, seqs(read(t, a, "s", 0)))
+}
+
+// testDeleteThenFork 让分叉重建的会话与被删会话的文件长度相同，读位置缓存若残留，会把重建会话的最后序号读成旧值。
+// 删除方与另一个实例都要按重建后的内容续写。
+func testDeleteThenFork(t *testing.T, d session.Deleter, a, b session.Store) {
+	ctx := context.Background()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	event := func(text string, seq int64) session.Event {
+		ev := user(t, text)
+		ev.Time, ev.Seq = at, seq
+		return ev
+	}
+	size := func(events ...session.Event) int {
+		raw, err := json.Marshal(events)
+		require.NoError(t, err)
+		return len(raw)
+	}
+	deleted := []session.Event{event("一", 1), event("二", 2)}
+	text := ""
+	for size(event(text, 1)) < size(deleted...) {
+		text += "x"
+	}
+	require.Equal(t, size(deleted...), size(event(text, 1)))
+
+	for _, w := range []struct {
+		name   string
+		writer session.Store
+	}{{"删除方", a}, {"另一实例", b}} {
+		t.Run(w.name, func(t *testing.T) {
+			r, src := "r-"+w.name, "src-"+w.name
+			_, err := a.Append(ctx, r, 0, deleted...)
+			require.NoError(t, err)
+			require.Len(t, read(t, b, r, 0), 2)
+			_, err = a.Append(ctx, src, 0, event(text, 0))
+			require.NoError(t, err)
+			require.NoError(t, d.Delete(ctx, r))
+			require.NoError(t, a.Fork(ctx, src, r, 0))
+			_, err = w.writer.Append(ctx, r, 1, user(t, "续写"))
+			require.NoError(t, err, "重建会话的最后序号是分叉复制的最后一个事件")
+			require.Equal(t, []int64{1, 2}, seqs(read(t, a, r, 0)))
+			require.Equal(t, []int64{1, 2}, seqs(read(t, b, r, 0)))
+		})
+	}
+}
+
+func testEmptyAppend(t *testing.T, a, b session.Store) {
+	ctx := context.Background()
+	last, err := a.Append(ctx, "s", 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), last)
+	_, err = b.Read(ctx, "s", 0)
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "不带事件的追加不创建会话")
+	ids, err := b.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	_, err = a.Append(ctx, "s", 0, user(t, "一"))
+	require.NoError(t, err)
+	last, err = a.Append(ctx, "s", 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), last)
+	_, err = a.Append(ctx, "s", 0)
+	require.ErrorIs(t, err, session.ErrSessionConflict, "空追加同样按期望序号比较")
 }
 
 func testNotFound(t *testing.T, a, _ session.Store) {

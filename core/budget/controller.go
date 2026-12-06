@@ -335,6 +335,18 @@ func (c *Controller) Remaining(ctx context.Context) (remaining int, err error) {
 	return
 }
 
+// Frozen reports whether the parent pool is frozen, so a caller can skip
+// work that must precede a reservation. Like Remaining it is a point-in-time
+// snapshot; Reserve still decides admission. A nil receiver or a run without
+// a parent pool is never frozen.
+func (c *Controller) Frozen(ctx context.Context) (bool, error) {
+	if c == nil || c.pool == nil {
+		return false, nil
+	}
+	s, err := c.pool.Snapshot(ctx)
+	return s.Frozen, err
+}
+
 // RecordUsage records complete basic usage through the same evidence path.
 // nil records unknown usage. Source remains unspecified unless the caller uses RecordEvidence.
 func (c *Controller) RecordUsage(ctx context.Context, key string, u *interfaces.TokenUsage) error {

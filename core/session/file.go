@@ -48,8 +48,10 @@ type FileStore struct {
 }
 
 // readPos 记录上次读到的文件末尾，使"读取上次之后的事件"只读新增部分。
+// tail 是末尾前最后一个完整行的起点，续读前据此核对文件未被删除重建（可能由别的实例或进程完成）。
 type readPos struct {
 	offset int64
+	tail   int64
 	seq    int64
 }
 
@@ -93,31 +95,33 @@ func (s *FileStore) Lock(ctx context.Context, id, name string) (func() error, er
 	return lockFile(ctx, filepath.Join(s.dir, digest(id)+"."+digest(name)+".lock"))
 }
 
-// scan 读取文件中 start 偏移之后的完整行。返回事件、最后一个完整行的结束偏移，以及文件头（start 为 0 时）。
-func scan(r io.Reader, start int64, id string) (events []Event, end int64, err error) {
+// scan 读取文件中 start 偏移之后的完整行，start 为 0 时校验文件头。
+// 返回事件、最后一个完整行的起点（没有读到完整行时为 -1）与结束偏移。
+func scan(r io.Reader, start int64, id string) (events []Event, tail, end int64, err error) {
 	br := bufio.NewReaderSize(r, 64*1024)
-	end = start
+	tail, end = -1, start
 	for {
 		line, err := br.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			// 没有换行的末尾是写入中崩溃留下的不完整行。
-			return events, end, nil
+			return events, tail, end, nil
 		}
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		if end == 0 {
 			var h fileHeader
 			if json.Unmarshal(line, &h) != nil || h.Version != fileVersion || h.Session != id {
-				return nil, 0, agentErrors.Newf(agentErrors.KindInvalidInput, "会话文件头无效")
+				return nil, 0, 0, agentErrors.Newf(agentErrors.KindInvalidInput, "会话文件头无效")
 			}
 		} else {
 			var batch []Event
 			if err := json.Unmarshal(line, &batch); err != nil {
-				return nil, 0, fmt.Errorf("会话文件在偏移 %d 处损坏: %w", end, err)
+				return nil, 0, 0, fmt.Errorf("会话文件在偏移 %d 处损坏: %w", end, err)
 			}
 			events = append(events, batch...)
 		}
+		tail = end
 		end += int64(len(line))
 	}
 }
@@ -136,17 +140,15 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 	pos, cached := s.cache[id]
 	s.mu.Unlock()
 	start := int64(0)
-	if cached && pos.seq <= after {
-		if info, err := f.Stat(); err == nil && info.Size() >= pos.offset && validBoundary(f, pos.offset) {
-			start = pos.offset
-		}
+	if cached && pos.seq <= after && stillAt(f, pos) {
+		start = pos.offset
 	}
 	if start > 0 {
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
 			return nil, 0, 0, err
 		}
 	}
-	all, end, err := scan(f, start, id)
+	all, tail, end, err := scan(f, start, id)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -157,21 +159,44 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 	if len(all) > 0 {
 		last = all[len(all)-1].Seq
 	}
+	if tail < 0 {
+		tail = pos.tail
+		if start == 0 {
+			tail = 0
+		}
+	}
 	s.mu.Lock()
-	s.cache[id] = readPos{offset: end, seq: last}
+	s.cache[id] = readPos{offset: end, tail: tail, seq: last}
 	s.mu.Unlock()
 	n := sort.Search(len(all), func(i int) bool { return all[i].Seq > after })
 	return all[n:], last, end, nil
 }
 
-// validBoundary 报告 offset 处是否紧跟在一个换行之后（缓存的位置仍是完整行的边界）。
-func validBoundary(f *os.File, offset int64) bool {
-	if offset == 0 {
+// stillAt 报告缓存的位置是否仍指向同一份日志：tail 处是一个完整行，且该行最后的序号与缓存一致
+// （只有文件头时为 0）。从 offset 续读只依赖这一前缀，内容相同的重建文件同样可以续读。
+// 校验要解码整条末行，代价与末批大小成正比。
+func stillAt(f *os.File, pos readPos) bool {
+	if pos.offset == 0 {
 		return true
 	}
-	b := make([]byte, 1)
-	_, err := f.ReadAt(b, offset-1)
-	return err == nil && b[0] == '\n'
+	if pos.tail == 0 {
+		return pos.seq == 0 && validLine(f, 0, pos.offset) != nil
+	}
+	line := validLine(f, pos.tail-1, pos.offset)
+	var batch []Event
+	if line == nil || json.Unmarshal(line[1:], &batch) != nil || len(batch) == 0 {
+		return false
+	}
+	return batch[len(batch)-1].Seq == pos.seq
+}
+
+// validLine 读取 [from, to)，它须以换行结尾，from 大于 0 时还须以换行开头；不满足时返回 nil。
+func validLine(f *os.File, from, to int64) []byte {
+	b := make([]byte, to-from)
+	if _, err := f.ReadAt(b, from); err != nil || b[len(b)-1] != '\n' || (from > 0 && b[0] != '\n') {
+		return nil
+	}
+	return b
 }
 
 // Read implements Store.
@@ -227,6 +252,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 	if err != nil {
 		return 0, err
 	}
+	tail := end + int64(buf.Len())
 	buf.Write(append(batch, '\n'))
 	f, err := os.OpenFile(s.path(id), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -252,7 +278,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 	}
 	last = expected + int64(len(events))
 	s.mu.Lock()
-	s.cache[id] = readPos{offset: end + int64(buf.Len()), seq: last}
+	s.cache[id] = readPos{offset: end + int64(buf.Len()), tail: tail, seq: last}
 	s.mu.Unlock()
 	return last, nil
 }

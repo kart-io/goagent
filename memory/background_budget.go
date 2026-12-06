@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,6 +80,10 @@ func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate i
 	}
 	if estimate <= 0 {
 		return "", budget.ErrTokenEstimateRequired
+	}
+	// 序号须先落盘再预留才能防崩溃重放；冻结时预留必被拒，先查可免去每轮一次的持久写入。
+	if frozen, err := m.cfg.Background.Budget.Frozen(ctx); err != nil || frozen {
+		return "", cmp.Or(err, errors.Join(errBackgroundFrozen, budget.ErrBudgetFrozen))
 	}
 	var seq int64
 	_, err = m.mutate(ctx, ns, scope, func(t *tx) error {

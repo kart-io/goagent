@@ -149,6 +149,9 @@ func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, eve
 	if LastSeq(cur) != expected {
 		return 0, fmt.Errorf("%w：期望序号 %d，当前 %d", ErrSessionConflict, expected, LastSeq(cur))
 	}
+	if len(events) == 0 {
+		return expected, nil
+	}
 	s.sessions[id] = append(cur, assign(ctx, events, expected)...)
 	return expected + int64(len(events)), nil
 }

@@ -56,6 +56,76 @@ func TestFileStoreTornTail(t *testing.T) {
 	require.Equal(t, 3, strings.Count(string(data), "\n"), "header plus two batches; the torn line is gone")
 }
 
+// 读位置缓存之后文件被外部改写：带缓存的续读须与新实例的全量读取结果一致。
+func TestFileStoreCacheSurvivesRewrite(t *testing.T) {
+	cases := []struct {
+		name          string
+		before, after [][]string
+		suffix        string
+	}{
+		{name: "只有文件头后追加", before: nil, after: [][]string{{"一"}}},
+		{name: "末行同位同序号内容不同", before: [][]string{{"一"}, {"甲"}}, after: [][]string{{"一"}, {"乙"}, {"三"}}},
+		{name: "重建为更短文件", before: [][]string{{"一"}, {"二"}, {"三"}}, after: [][]string{{"一"}}},
+		{name: "多批合并为一行", before: [][]string{{"一"}, {"二"}, {"三"}}, after: [][]string{{"一", "二", "三"}, {"四"}}},
+		{name: "末尾出现半行", before: [][]string{{"一"}, {"二"}}, after: [][]string{{"一"}, {"二"}}, suffix: `[{"seq":3,"ty`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			s, err := NewFileStore(dir)
+			require.NoError(t, err)
+			writeLog(t, s.path("s"), tc.before, "")
+			events, err := s.Read(ctx, "s", 0)
+			require.NoError(t, err)
+			seen := int64(len(events))
+
+			writeLog(t, s.path("s"), tc.after, tc.suffix)
+			fresh, err := NewFileStore(dir)
+			require.NoError(t, err)
+			got, err := s.Read(ctx, "s", seen)
+			require.NoError(t, err)
+			want, err := fresh.Read(ctx, "s", seen)
+			require.NoError(t, err)
+			if len(want) == 0 {
+				require.Empty(t, got)
+			} else {
+				require.Equal(t, want, got)
+			}
+			total := int64(0)
+			for _, b := range tc.after {
+				total += int64(len(b))
+			}
+			last, err := s.Append(ctx, "s", total, msgEvent(t, llm.UserMessage("新")))
+			require.NoError(t, err)
+			require.Equal(t, total+1, last)
+		})
+	}
+}
+
+// writeLog 按批写出会话文件，每批一行、序号从 1 连续编号，suffix 原样追加在末尾。
+func writeLog(t *testing.T, path string, batches [][]string, suffix string) {
+	t.Helper()
+	header, err := json.Marshal(fileHeader{Session: "s", Version: fileVersion})
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	buf.Write(append(header, '\n'))
+	seq := int64(0)
+	for _, texts := range batches {
+		batch := make([]Event, len(texts))
+		for i, text := range texts {
+			seq++
+			batch[i] = msgEvent(t, llm.UserMessage(text))
+			batch[i].Seq = seq
+		}
+		line, err := json.Marshal(batch)
+		require.NoError(t, err)
+		buf.Write(append(line, '\n'))
+	}
+	buf.WriteString(suffix)
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+}
+
 func TestDerive(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemoryStore()
