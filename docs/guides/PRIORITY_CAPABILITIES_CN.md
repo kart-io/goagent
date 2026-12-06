@@ -8,7 +8,7 @@
 
 检索器位于独立模块 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)（导入路径 `github.com/kart-io/goagent-contrib/retrieval`），本节与下一节的 API 均在该模块中，满足 `interfaces.DocumentRetriever`，可直接传给 `builder.Spec.Retriever`。
 
-内置检索器构造函数显式绑定检索实现，`Invoke/Stream/Batch/Pipe`、`WithConfig/WithCallbacks` 调用的都是该实现。自定义检索器使用：
+内置检索器构造函数显式绑定检索实现，`Invoke/Stream/Batch/Pipe`、`WithConfig` 调用的都是该实现。自定义检索器使用：
 
 ```go
 r := retrieval.AsRetriever(customDocumentRetriever)

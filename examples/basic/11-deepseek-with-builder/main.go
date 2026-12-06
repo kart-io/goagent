@@ -513,10 +513,12 @@ agent, err := builder.Build(context.Background(), builder.Spec{
     Client:       llmClient,
     SystemPrompt: "你是一个友好的 AI 助手",
     Tools:        []interfaces.Tool{calculatorTool, weatherTool},
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
+        Verbose: true,
+    },
+    Loop: builder.LoopConfig{
         MaxIterations: 10,
         Timeout:       30 * time.Second,
-        Verbose:       true,
     },
 })
 

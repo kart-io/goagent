@@ -126,7 +126,7 @@ if err != nil {
 }
 ```
 
-分类依赖 `*llm.ProviderError`，各 Provider 的流式与非流式请求失败都会构造它。在 `builder.Spec` 中重试模型请求时，配置 `AgentConfig.MaxRequestRecoveries` 与 `AgentConfig.RequestErrorHooks`（配合 `tools.HookSpec{Name: "retry-transient"}` 和 `builder.RetryTransient(n, nil)`），见 [核心 API](../api/CORE_API.md#模型请求恢复)。
+分类依赖 `*llm.ProviderError`，各 Provider 的流式与非流式请求失败都会构造它。在 `builder.Spec` 中重试模型请求时，配置 `LoopConfig.MaxRequestRecoveries` 与 `HooksConfig.RequestErrorHooks`（配合 `tools.HookSpec{Name: "retry-transient"}` 和 `builder.RetryTransient(n, nil)`），见 [核心 API](../api/CORE_API.md#模型请求恢复)。
 
 ## 超时
 

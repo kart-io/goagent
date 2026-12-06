@@ -25,7 +25,7 @@ defer cancel()
 agent, err := builder.Build(runCtx, builder.Spec{
     Client:     client,
     Dispatcher: dispatcher,
-    Config:     builder.AgentConfig{TokenEstimator: hostEstimate},
+    Model:      builder.ModelConfig{TokenEstimator: hostEstimate},
 })
 ```
 
@@ -62,7 +62,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 - Dispatcher 在这类结果的副本上设置 `trust=untrusted` 与 `tool=<名称>`（不改工具返回的对象），并把 `tool:<名称>` 写入 ctx 中绑定的 `*state.UnifiedState` 的污点集合；结果带 `source` 标签时另加 `source:<值>`。标签随结果写入操作日志，崩溃后回放已完成的调用即恢复污点，工具不再执行。
 - 污点集合非空时，调用非 `ReadOnly` 工具都会单独发起一次审批，与 `Authorization` 的裁决无关：Allow 不能取消它，Deny 照常中止。这次审批不带 Grant，此前的“本会话允许”覆盖不到它；污点前后的调用也不会合并为同一次审批。没有 Approver 时调用被拒绝并退回模型。替代调用的目标同样检查。
 - `AuthRequest.TaintedBy` 在 Layer 1 与 Layer 2 都把污点集合交给授权提供方，宿主要更严的规则（例如直接拒绝）在那里判断。
-- 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里），并随 `Config.SessionState` 持久化。宿主需要清除时换一份新状态。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
+- 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里），并随 `Context.SessionState` 持久化。宿主需要清除时换一份新状态。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
 - Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。单独使用 Dispatcher 而 ctx 未绑定 `UnifiedState` 时不跟踪污点；`Spec.Tools` 给的工具完全不经 Dispatcher，需要污点治理时用 `Spec.Dispatcher`。
 
 ## 结构写回门禁

@@ -13,19 +13,19 @@ import (
 type HookStage string
 
 const (
-	// StagePreStep runs before each model request is assembled (builder.WithPreStep).
+	// StagePreStep runs before each model request is assembled (builder.HooksConfig.PreStep).
 	StagePreStep HookStage = "pre_step"
-	// StageToolSelect narrows the tools visible to the model for one step (builder.WithToolFilter).
+	// StageToolSelect narrows the tools visible to the model for one step (builder.HooksConfig.ToolFilters).
 	StageToolSelect HookStage = "tool_select"
-	// StagePreModel runs just before a model request is sent (builder.WithRequestHook).
+	// StagePreModel runs just before a model request is sent (builder.HooksConfig.RequestHooks).
 	StagePreModel HookStage = "pre_model"
-	// StageModelError runs when a model request fails (builder.WithRequestError).
+	// StageModelError runs when a model request fails (builder.HooksConfig.RequestErrorHooks).
 	StageModelError HookStage = "model_error"
 	// StagePreTool runs before a tool call is admitted (Pipeline.Pre).
 	StagePreTool HookStage = "pre_tool"
 	// StagePostTool runs after a tool call has finished or been rejected (Pipeline.Post).
 	StagePostTool HookStage = "post_tool"
-	// StageTurnStopping runs when the model gives its final reply (builder.WithTurnStopping).
+	// StageTurnStopping runs when the model gives its final reply (builder.HooksConfig.TurnStopping).
 	StageTurnStopping HookStage = "turn_stopping"
 )
 

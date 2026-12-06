@@ -26,7 +26,7 @@
 
 Agent 状态是 `core/state.UnifiedState`：目标锚点、带来源的机械参数与计划工作区，见 [core/state](state/README_CN.md)。
 
-会话持久化与恢复使用 [core/session](session/README_CN.md) 的会话日志与 `core/durable`（builder 的 `WithSessionLog`、`WithDurableScope`）。
+会话持久化与恢复使用 [core/session](session/README_CN.md) 的会话日志与 `core/durable`（builder 的 `Spec.Context.SessionLog`、`Spec.Identity.DurableScope`）。
 
 ## 使用方法
 
@@ -75,7 +75,7 @@ results, err := core.Collect(core.Take(even, 10))
 ## 中间件与辅助执行契约
 
 - `OnBefore` / `OnAfter` 返回 `(nil, err)` 且自己的 `OnError` 抑制错误时，保留进入该阶段的有效对象；处理器错误被抑制时保留处理器提供的部分响应，没有响应则构造空响应并保留请求状态。`OnError` 可通过 `RequestFromContext` 读取当前请求；错误清除后停止错误传播。
-- 按步筛选工具由 `builder.Spec.Config.ToolFilters` 完成；筛选只控制模型可见工具，宿主授权仍由 Dispatcher 执行。
+- 按步筛选工具由 `builder.Spec.Hooks.ToolFilters` 完成；筛选只控制模型可见工具，宿主授权仍由 Dispatcher 执行。
 - 只读生命周期观测统一通过 `execution.Scope` 或 `observe.WithObserver` 注入 `core/observe.Observer`（或 `observe.ObserverFunc`）；模型用量通知统一使用 `budget.UsageHook`。
 
 ## 代码结构

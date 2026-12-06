@@ -75,7 +75,7 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 | `Scope.RunID()` / `Scope.SessionID()` | 根运行身份（供图的 `RunRequest` 使用）与宿主会话身份 |
 | `FromContext(ctx)` / `MustFromContext(ctx)` | 从 `ctx` 读回绑定的 `*Scope` |
 | `Report(ctx, err)` | 向绑定的观测器上报执行错误 |
-| `ConfigureSpec(spec, scope, agentID)` | 在 `builder.Spec` 上设置 `Config.SessionID`、`Config.DurableScope`、`Config.AgentID`；不执行构建 |
+| `ConfigureSpec(spec, scope, agentID)` | 在 `builder.Spec` 上设置 `Identity.SessionID`、`Identity.DurableScope`、`Identity.AgentID`；不执行构建 |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | 返回接入 `tools.Dispatcher` 的 `builder.Spec` 和一份 `GovernanceReport` |
 | `GovernanceReport` | 创建时的快照：运行/会话/Agent ID、日志与预算模式、模型/工具额度、根超时与期限、分发治理配置 |
 

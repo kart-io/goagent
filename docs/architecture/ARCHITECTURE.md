@@ -107,8 +107,8 @@ graph TD
 | `core/observe` | 只读执行事件与 OTel 上下文传递，`Observer`、`AsyncObserver` |
 | `core/middleware` | Agent 级请求/响应中间件链（`Middleware`、`MiddlewareChain`） |
 | `core/flow` | 实验性的同步只读增量管道 |
-| `builder` | `AgentBuilder` / `ConfigurableAgent`：原生工具循环、循环钩子、会话日志、持久回合、`Handle` |
-| `plugin` | Agent 能力包：Host 启停、共享资源、Install 装进 Builder |
+| `builder` | `Build(ctx, Spec)` / `ConfigurableAgent`：原生工具循环、循环钩子、会话日志、持久回合、`Handle` |
+| `plugin` | Agent 能力包：Host 启停、共享资源、Compose 合成 builder.Spec |
 | `builder/contextpolicy` | 超长工具结果卸载（`Offload`）与证据存储（`ResultStore`） |
 | `tools` | `Registry`、`Dispatcher`、`Pipeline`（Pre/审批/Guard/Around/Post）、`FunctionTool`、`NewRunnableTool` |
 | `tools/compute`、`tools/http`、`tools/search`、`tools/shell` | 内置工具 |
@@ -137,21 +137,21 @@ graph TD
 
 ### Agent 与 Runnable
 
-`builder.NewSimpleBuilder(client)` 配置后经 `Build()` / `BuildContext(ctx)` 得到 `*ConfigurableAgent`。推荐入口 `agent.AsRunnable()` 返回 `*core.StreamRunnable[any, *builder.AgentOutput]`，`Invoke` 与 `Stream` 共享 `ExecuteStream` 同一执行源。完整契约见 [执行契约](../guides/EXECUTION_CONTRACT.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
+`builder.Build(ctx, builder.Spec{...})` 一次性校验声明式配置，得到 `*ConfigurableAgent`。推荐入口 `agent.AsRunnable()` 返回 `*core.StreamRunnable[any, *builder.AgentOutput]`，`Invoke` 与 `Stream` 共享 `ExecuteStream` 同一执行源。完整契约见 [执行契约](../guides/EXECUTION_CONTRACT.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，走原生工具循环：每轮一次 `CompleteToolsStream`，模型返回工具调用则执行并追加 `tool` 消息，返回文本则结束；`WithMaxIterations` 限制模型请求次数。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，走原生工具循环：每轮一次 `CompleteToolsStream`，模型返回工具调用则执行并追加 `tool` 消息，返回文本则结束；`Spec.Loop.MaxIterations` 限制模型请求次数。
 
 ### 工具执行
 
-工具实现 `interfaces.Tool`（`Name`/`Description`/`ArgsSchema`/`Invoke`）。注册到 `tools.Registry` 后由 `tools.NewDispatcher` 快照，`Dispatcher.Tools()` 交给 `WithTools`，Builder 与 `workflow` 节点共用这一条路径：Schema 校验 → `Authorize` → `Pipeline` 准入 → 执行（`durable.Do` 记录）→ `OnResult`。持久运行要求每个工具都支持持久调用（如 `Dispatcher.Tools()`）。
+工具实现 `interfaces.Tool`（`Name`/`Description`/`ArgsSchema`/`Invoke`）。注册到 `tools.Registry` 后由 `tools.NewDispatcher` 快照，`Dispatcher` 交给 `Spec.Dispatcher`，Builder 与 `workflow` 节点共用这一条路径：Schema 校验 → `Authorization` 授权 → `Pipeline` 准入 → 执行（`durable.Do` 记录）→ `OnResult`。持久运行要求每个工具都支持持久调用（如 `Dispatcher.Tools()`）。
 
 ### 持久执行与会话日志
 
-宿主在 ctx 上绑定执行键与日志：`durable.WithJournal(durable.WithExecutionKey(ctx, key), store)`，并用 `WithDurableScope` 给 Agent 稳定作用域。模型回合（`model/turn/N`）、工具调用（`tool/<CallID>`）和循环扩展点（`loop/pre/N`、`loop/stopping/N` 等）各为一条持久操作，相同执行键重新执行时回放已完成的操作。`session.DurableStore` 让这些快照与对话写进同一份会话日志，`WithSessionLog` 从日志推导历史。见 [core/session](../../core/session/README.md)。
+宿主在 ctx 上绑定执行键与日志：`durable.WithJournal(durable.WithExecutionKey(ctx, key), store)`，并用 `Spec.Identity.DurableScope` 给 Agent 稳定作用域。模型回合（`model/turn/N`）、工具调用（`tool/<CallID>`）和循环扩展点（`loop/pre/N`、`loop/stopping/N` 等）各为一条持久操作，相同执行键重新执行时回放已完成的操作。`session.DurableStore` 让这些快照与对话写进同一份会话日志，`Spec.Context.SessionLog` 从日志推导历史。见 [core/session](../../core/session/README.md)。
 
 ### 预算、观察与宿主装配
 
-`core/budget.Controller` 在根执行上限制模型请求与期限，经 ctx 传递；绑定日志时须用 `NewDurable`。`core/observe.Observer` 只读接收 agent/model/tool 事件。`execution.NewScope` → `Scope.Bind` → `execution.ConfigureBuilder` 把这些身份与资源一次装配好，见 [宿主接入](../guides/HOST_INTEGRATION.md)。
+`core/budget.Controller` 在根执行上限制模型请求与期限，经 ctx 传递；绑定日志时须用 `NewDurable`。`core/observe.Observer` 只读接收 agent/model/tool 事件。`execution.NewScope` → `Scope.Bind` → `execution.ConfigureSpec` 把这些身份与资源一次装配进 `Spec`，见 [宿主接入](../guides/HOST_INTEGRATION.md)。
 
 ### 编排
 
@@ -177,14 +177,14 @@ func run(ctx context.Context, client llm.Client, store session.Store, sessionID,
 	}
 	// 持久运行：模型回合与工具调用记入会话日志，同一 runKey 重新执行时回放已完成的操作。
 	ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.DurableStore(store, sessionID))
-	agent, err := builder.NewSimpleBuilder(client).
-		WithSystemPrompt("你是订单助手").
-		WithTools(dispatcher.Tools()...).
-		WithMaxIterations(5).
-		WithSessionID(sessionID).
-		WithSessionLog(store).
-		WithDurableScope("order-assistant").
-		BuildContext(ctx)
+	agent, err := builder.Build(ctx, builder.Spec{
+		Client:       client,
+		SystemPrompt: "你是订单助手",
+		Dispatcher:   dispatcher,
+		Identity:     builder.IdentityConfig{SessionID: sessionID, DurableScope: "order-assistant"},
+		Loop:         builder.LoopConfig{MaxIterations: 5},
+		Context:      builder.ContextConfig{SessionLog: store},
+	})
 	if err != nil {
 		return nil, err
 	}

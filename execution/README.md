@@ -75,7 +75,7 @@ The full example, including rebuild and replay, is in [examples/execution-govern
 | `Scope.RunID()` / `Scope.SessionID()` | Root run identity (for a graph `RunRequest`) and host session identity |
 | `FromContext(ctx)` / `MustFromContext(ctx)` | Read back the `*Scope` bound to `ctx` |
 | `Report(ctx, err)` | Report an execution error to the bound observer/telemetry |
-| `ConfigureSpec(spec, scope, agentID)` | Sets `Config.SessionID`, `Config.DurableScope`, and `Config.AgentID` on a `builder.Spec`; does not build |
+| `ConfigureSpec(spec, scope, agentID)` | Sets `Identity.SessionID`, `Identity.DurableScope`, and `Identity.AgentID` on a `builder.Spec`; does not build |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | Returns a `builder.Spec` wired with a `tools.Dispatcher`, plus a `GovernanceReport` |
 | `GovernanceReport` | Snapshot of run/session/agent IDs, journal and budget mode, model/tool limits, root timeout and deadline, and dispatch governance at creation time |
 

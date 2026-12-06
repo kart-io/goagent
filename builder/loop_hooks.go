@@ -125,7 +125,7 @@ func defaultRetryBackoff(retry int) time.Duration {
 // starting at 500ms, capped at 8s). It gives up when the wait would pass the
 // ctx deadline or Retry-After exceeds 1 minute. retries is the number of
 // retries after the first request, so 0 never retries; it caps the recoveries
-// already made in this step and shares WithMaxRequestRecoveries with
+// already made in this step and shares Loop.MaxRequestRecoveries with
 // recoveries by other hooks.
 func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestErrorHook {
 	if backoff == nil {
@@ -177,14 +177,14 @@ type TurnStoppingHook func(ctx context.Context, stopping *Stopping) (continueWit
 type PromptScope struct {
 	// SessionID is the same session ID that tool calls see: a session declared
 	// by the host in ctx takes precedence; otherwise it is the value from
-	// WithSessionID.
+	// Identity.SessionID.
 	SessionID string
 	Step      int
 	// Final is the same as Step.Final. Final and Deadline are provided only to
 	// PromptContext; sections must not change within a turn, so both are zero
 	// values when computing them.
 	Final bool
-	// Deadline is the run's deadline (WithTimeout or the caller's ctx), or the
+	// Deadline is the run's deadline (Loop.Timeout or the caller's ctx), or the
 	// zero value when there is none. In a durable run it is recorded in the
 	// journal with the context.
 	Deadline time.Time

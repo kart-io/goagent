@@ -5,7 +5,7 @@
 #   alias    类型别名：冻结指向
 # 新增暴露必须在此登记；已不再暴露的条目必须删除。
 
-memory.Memory          identity  # builder.WithLongTermMemory、AgentConfig.LongTermMemory：由 memory.New 构造后透传
+memory.Memory          identity  # builder.ContextConfig.LongTermMemory：由 memory.New 构造后透传
 memory.EraseFunc       full      # builder.ModelCache.Eraser 的返回值，调用方赋给 memory.Config.OnErase
 
 utils/httpclient.Client full     # llm/common.BaseProvider.NewHTTPClient 的返回值

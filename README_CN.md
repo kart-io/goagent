@@ -103,7 +103,7 @@ func main() {
     agent, err := builder.Build(context.Background(), builder.Spec{
         Client:       client,
         SystemPrompt: "你是一个有帮助的助手。",
-        Config: builder.AgentConfig{
+        Loop: builder.LoopConfig{
             MaxIterations: 6,
             Timeout:       30 * time.Second,
         },
@@ -139,9 +139,11 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你可以查询天气。",
     Tools:        []interfaces.Tool{weather},
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxIterations:        6, // 包含最终回答
         MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{
             {
                 Spec: tools.HookSpec{Name: "retry-transient"},
@@ -200,13 +202,14 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 
 ### 运行句柄与循环钩子
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`Config.PreStep`、`Config.ToolFilters`、`Config.RequestHooks`、`Config.RequestErrorHooks`、`Config.TurnStopping`、`Config.PromptSections`、`Config.PromptContexts`）、工具结果卸载（`Config.Offloads`）与会话日志（`Config.SessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`Hooks.PreStep`、`Hooks.ToolFilters`、`Hooks.RequestHooks`、`Hooks.RequestErrorHooks`、`Hooks.TurnStopping`、`Context.PromptSections`、`Context.PromptContexts`）、工具结果卸载（`Context.Offloads`）与会话日志（`Context.SessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
 
 ### 持久执行与编排
 
 - [人工介入](docs/guides/HUMAN_IN_THE_LOOP_CN.md)：审批时接收人工输入、执行中途中断、检查点与故障语义；离线示例：`examples/human-in-the-loop`、`examples/human-in-the-loop-interrupt`。
 - [原生编排](docs/guides/NATIVE_ORCHESTRATION_CN.md)：`workflow.Graph`、持久图 `AsRunnable`、分支级恢复与 `tools.Dispatcher`。
 - [工作流](workflow/README_CN.md)：类型化图、分支、并行汇合与有界循环。
+- [多 Agent 用量统计](docs/guides/MULTI_AGENT_USAGE_CN.md)：`Identity.UsageHook` 按次接收 token 并累计统计，Agent 身份与统一计费；示例：[goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage)。
 - [多 Agent 预置模式](docs/guides/MULTI_AGENT_PATTERNS_CN.md)：`multiagent` 包在 `workflow` 之上提供 Sequential、Loop、RouterSupervisor、`ParallelStep`、结构化交接与隔离（`HandoffPacket` / `HandoffTools`）及独立对抗评审（`AdversarialReview`）；离线示例：`go run ./examples/multi-agent-patterns`。
 - [可组合编排](docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)：用 `tools.NewRunnableToolFactory` 把子 Agent 或 `workflow.DurableGraph` 包装为工具；子流程等待审批时，父流程以 `builder.ErrAgentWaiting` 挂起。
 - [宿主接入](docs/guides/HOST_INTEGRATION_CN.md)：`execution.NewScope` + `execution.ConfigureSpec` + `builder.Build`；离线示例：`go run ./examples/execution-scope`。

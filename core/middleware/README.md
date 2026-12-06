@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-This package provides the agent request middleware chain and built-in middleware for logging, timing, rate limiting, validation, transformation, authentication and circuit breaking. Each middleware gets `OnBefore` (inspect or replace the request, or stop the chain), `OnAfter` (inspect or replace the response) and `OnError` (handle, wrap or suppress an error). The Builder accepts these through `WithMiddleware`; use the chain types directly when wrapping your own `Handler`. Tool admission and Around/Post hooks are a separate mechanism in `tools.Pipeline`.
+This package provides the agent request middleware chain and built-in middleware for logging, timing, rate limiting, validation, transformation, authentication and circuit breaking. Each middleware gets `OnBefore` (inspect or replace the request, or stop the chain), `OnAfter` (inspect or replace the response) and `OnError` (handle, wrap or suppress an error). The Builder accepts these through `Spec.Middleware`; use the chain types directly when wrapping your own `Handler`. Tool admission and Around/Post hooks are a separate mechanism in `tools.Pipeline`.
 
 ## Usage
 
@@ -46,7 +46,7 @@ if err != nil {
 fmt.Println(resp.Output, timing.GetAverageLatency())
 ```
 
-A fixed set of middleware can use `NewImmutableMiddlewareChain(handler, mws...)`; with the Builder, pass them to `WithMiddleware(...)` (see the User Guide).
+With the Builder, list them in `Spec.Middleware` (see the User Guide).
 
 ## Key API
 
@@ -56,8 +56,6 @@ A fixed set of middleware can use `NewImmutableMiddlewareChain(handler, mws...)`
 | `Handler` | `func(ctx, *MiddlewareRequest) (*MiddlewareResponse, error)`, the wrapped execution |
 | `MiddlewareRequest` / `MiddlewareResponse` | `Input`/`Output`, `State`, `Metadata`, `Headers`; the response also has `Duration`, `TokenUsage`, `Error` |
 | `NewMiddlewareChain(handler)` | Mutable chain; `Use` appends, `Execute` runs, `WithHandler` snapshots the middleware with another handler |
-| `NewImmutableMiddlewareChain(handler, mws...)` | Chain with a fixed middleware list |
-| `NewFastMiddlewareChain(handler, mws...)` | Chain that runs `OnBefore` only, never `OnAfter` |
 | `NewBaseMiddleware(name)` | No-op implementation to embed in custom middleware |
 | `NewMiddlewareFunc(name, before, after, onError)` | Middleware built from functions |
 | `RequestFromContext(ctx)` | Request whose execution failed, for use in `OnError` |
@@ -81,10 +79,9 @@ A fixed set of middleware can use `NewImmutableMiddlewareChain(handler, mws...)`
 - `RateLimiterMiddleware` keys requests by `State["user_id"]`, then `Metadata["user_id"]`, else `"default"`, and writes `rate_limit_remaining` and `rate_limit_reset` into `Metadata`.
 - `CircuitBreakerMiddleware` opens after `maxFailures` errors seen in `OnError`, allows a trial request after `resetTimeout`, and closes on a successful response.
 - Middleware side effects are not automatically idempotent.
-- `GetMiddlewareRequest`/`PutMiddlewareRequest` (and the response pair) reuse pooled objects; do not use an object after putting it back.
 
 ## See Also
 
 - [User Guide: Using Middleware](../../docs/guides/USER_GUIDE.md#using-middleware)
-- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `WithMiddleware`
+- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `Spec.Middleware`
 - [Extension Contract](../../docs/guides/EXTENSION_CONTRACT.md): middleware side effects and error semantics

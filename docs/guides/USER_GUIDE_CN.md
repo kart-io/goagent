@@ -32,7 +32,7 @@ go run ./examples/workflow
 
 ## 会话与恢复
 
-`Config.SessionID` 设置会话 ID；`Config.SessionLog` 使用会话日志推导模型历史；`Config.LongTermMemory` 接入跨会话的长期记忆（需要 `Config.SessionLog`）。它们不能替代宿主的待澄清任务管理。
+`Identity.SessionID` 设置会话 ID；`Context.SessionLog` 使用会话日志推导模型历史；`Context.LongTermMemory` 接入跨会话的长期记忆（需要 `Context.SessionLog`）。它们不能替代宿主的待澄清任务管理。
 
 会话历史、Agent 会话状态检查点和工作流 durable.Store 职责不同。RunID/CallID/Agent作用域来自宿主并跨恢复稳定；新任务不能误用已完成运行身份。统一装配见 [宿主接入](HOST_INTEGRATION_CN.md)。
 
@@ -66,9 +66,9 @@ fmt.Println(output.Result)
 
 ## 上下文、重试与观察
 
-- 长工具结果通过 `Config.Offloads` 和已注册的读取工具处理；旧 ContextPolicy/WithContextPolicies 已删除，迁移见 [上下文指南](CONTEXT_POLICY_CN.md)。
-- 自定义请求前改写用 `Config.PreStep`，持久运行把配置写进 HookSpec.Version；角色和业务分派不放进通用上下文钩子。
-- 模型暂时错误使用 `Config.RequestErrorHooks` 与 `builder.RetryTransient`；WithModelRetry 已删除。每次尝试分别占预算，子 Agent 不自动继承父层重试钩子。
+- 长工具结果通过 `Context.Offloads` 和已注册的读取工具处理；旧 ContextPolicy/WithContextPolicies 已删除，迁移见 [上下文指南](CONTEXT_POLICY_CN.md)。
+- 自定义请求前改写用 `Hooks.PreStep`，持久运行把配置写进 HookSpec.Version；角色和业务分派不放进通用上下文钩子。
+- 模型暂时错误使用 `Hooks.RequestErrorHooks` 与 `builder.RetryTransient`；WithModelRetry 已删除。每次尝试分别占预算，子 Agent 不自动继承父层重试钩子。
 - `Spec.Middleware` 接收 core/middleware 的处理链协议；工具准入与 Around/Post 由 tools.Pipeline 处理，详见 [中间件 API](../api/MIDDLEWARE_API.md)。
 - Observer 只读，不是业务状态或检查点；宿主负责关闭借用资源。
 
@@ -154,9 +154,11 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
         SessionLog: sessions,
-        SessionID:  "session-001",
     },
 })
 ```
@@ -173,14 +175,14 @@ mem, err := memory.New(memory.Config{
     Index:    memory.NewMemoryIndex(), // 可选；与 Embedder 同时提供时启用向量召回
     Embedder: embedClient,             // llm.EmbeddingClient
     Model:    extractClient,           // Worker 抽取、整理与反思用的模型
-    Sessions: sessions,                // 与 Config.SessionLog 相同
+    Sessions: sessions,                // 与 Context.SessionLog 相同
 })
 go mem.Run(ctx, nil) // 异步处理每轮结束登记的抽取任务；不运行 Worker 时须运行 mem.RunMaintenance
 
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  mem.Tools(), // 可选：memory_search、memory_save、memory_replace、memory_forget
-    Config: builder.AgentConfig{
+    Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,
     },
@@ -203,8 +205,10 @@ if err != nil {
 }
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
-        SessionID:  "session-001",
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
         SessionLog: store,
     },
 })
@@ -233,7 +237,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 })
 ```
 
-缓存模型答案用 `Config.ModelCache`（`Scope` 返回宿主可信的隔离身份；缺省的 `EraseAuto` 在缓存支持标签时要求 `TagKey`）：
+缓存模型答案用 `Model.ModelCache`（`Scope` 返回宿主可信的隔离身份；缺省的 `EraseAuto` 在缓存支持标签时要求 `TagKey`）：
 
 ```go
 import (
@@ -249,7 +253,7 @@ import (
 // tagKey 是至少 32 字节的 []byte，生产环境从密钥管理读取，不写进代码。
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Model: builder.ModelConfig{
         ModelCache: &builder.ModelCache{
             Cache:  cache.NewSimpleCache(5 * time.Minute),
             TTL:    5 * time.Minute,
@@ -351,8 +355,10 @@ agent, err := builder.Build(ctx, builder.Spec{
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
             Spec: tools.HookSpec{Name: "retry-transient"},
             Hook: builder.RetryTransient(3, func(retry int) time.Duration {

@@ -8,7 +8,7 @@ This package defines `UnifiedState`, the runtime state of an agent. It splits st
 - **Mechanical**: `MechanicalState`, authoritative parameters such as order IDs or amounts, stored as `StateCell`s with provenance (producing tool, call ID, receipt), version and expiry. The model cannot overwrite these through free-form text, and compaction does not touch them.
 - **Workspace**: `PlanWorkspace`, a typed plan DAG of `PlanStep`s with status transitions and review records.
 
-The Builder keeps one `UnifiedState` per agent (`WithState`, default `NewUnifiedState(GoalAnchor{})`) and binds its mechanical plane to the context of every execution, where tools and the tool Dispatcher read it with `MechanicalStateFrom`. State lives in process; persistence across processes goes through the Builder's `WithSessionState`, which records the state's JSON in the session log.
+The Builder keeps one `UnifiedState` per agent (`Spec.State`, default `NewUnifiedState(GoalAnchor{})`) and binds its mechanical plane to the context of every execution, where tools and the tool Dispatcher read it with `MechanicalStateFrom`. State lives in process; persistence across processes goes through the Builder's `Spec.Context.SessionState`, which records the state's JSON in the session log.
 
 ## Usage
 
@@ -82,5 +82,5 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 
 ## See Also
 
-- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `WithState`, `GetState`, `WithSessionState`
+- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `Spec.State`, `GetState`, `Spec.Context.SessionState`
 - [middleware](../middleware/README.md): `MiddlewareRequest.State`

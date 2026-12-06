@@ -59,7 +59,7 @@ func exampleObserve() {
 
 	processRunnable := core.NewRunnableFunc(
 		func(ctx context.Context, input string) (string, error) {
-			ctx, end := observe.Start(ctx, observe.Event{Type: "llm", Path: "gpt-4"})
+			_, end := observe.Start(ctx, observe.Event{Type: "llm", Path: "gpt-4"})
 			defer func() { end(nil, false) }()
 			time.Sleep(100 * time.Millisecond) // 模拟延迟
 			return fmt.Sprintf("Processed: %s", input), nil

@@ -80,7 +80,7 @@ type CompactionPrompts struct {
 }
 
 // Compaction compacts overly long conversations. The Builder installs it via
-// WithCompaction as a PreStep with an identity, and when a request fails
+// Spec.Compaction as a PreStep with an identity, and when a request fails
 // because it exceeds the context, forces one compaction and retries. The
 // Goal anchor messages (AnchorMessage) never enter the compacted span: they
 // are kept verbatim regardless of KeepTokens and are not sent to the summary

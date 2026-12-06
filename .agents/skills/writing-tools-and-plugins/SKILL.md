@@ -8,7 +8,7 @@ description: Implements interfaces.Tool, tools.Dispatcher, tools.Pipeline govern
 ## Tool Path
 
 All tools execute through one governed path:
-`tools.Registry` -> `tools.NewDispatcher` -> Schema validation -> `Authorize` -> `tools.Pipeline` (Pre/Approval/Guard) -> `durable.Do` -> `OnResult`.
+`tools.Registry` -> `tools.NewDispatcher` -> Schema validation -> `Authorization` -> `tools.Pipeline` (Pre/Approval/Guard) -> `durable.Do` -> `OnResult`.
 
 - Prefer `tools.NewFunctionTool` or implementing `interfaces.Tool`.
 - Set `ToolMetadata.ConcurrentSafe = true` only when the tool is genuinely safe for concurrent calls under `ParallelToolCalls`.

@@ -41,7 +41,7 @@ Provider 配置按名称隔离：默认 `openai` 读取 `OPENAI_API_KEY/BASE_URL
 
 输出 `dataset.json`、`manifest.json`、即时追加的 `results.jsonl` 和 `summary.json`。统计按配置和类别列出成功、调用契约、完整用量、全部请求/Token、P50/P95；失败保留在分母。失败或中断返回非零退出码，已完成记录保留。未知用量不补作已知零值。并发延迟不能直接当作纯框架开销。
 
-系统提示版本 `task-semantics-v2` 区分原样输出和事实推理。已有工具结果的最后一轮只保留显式终态工具，其他情况下使用剩余预算回答；不保证证据充分。生产原样输出业务应显式配置 `WithReturnDirectTools`，推理任务保持模型回答。
+系统提示版本 `task-semantics-v2` 区分原样输出和事实推理。已有工具结果的最后一轮只保留显式终态工具，其他情况下使用剩余预算回答；不保证证据充分。生产原样输出业务应显式配置 `Loop.ReturnDirectTools`，推理任务保持模型回答。
 
 ## 自有数据与小题集
 

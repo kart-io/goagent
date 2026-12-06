@@ -1,5 +1,5 @@
 // Advanced API 示例
-// 展示 Builder API 的 Advanced 层级（30+ 个方法，覆盖 100% 使用场景）
+// 展示 builder.Spec 的进阶字段
 //
 // 本示例演示：
 // 1. 带目标锚点状态的 Agent（UnifiedState）
@@ -107,9 +107,8 @@ func createLLMClient(apiKey, providerName string) (llm.Client, error) {
 
 // 示例 1: 带目标锚点状态的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Advanced API: WithState（UnifiedState 承载目标锚点与机械状态），WithMetadata（业务上下文）
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, State（UnifiedState 承载目标锚点与机械状态）, Metadata（业务上下文）
 func example1AgentWithGoalState(apiKey, providerName string) {
 	fmt.Println("--- 示例 1: 带目标锚点状态的 Agent ---")
 
@@ -149,9 +148,8 @@ func example1AgentWithGoalState(apiKey, providerName string) {
 
 // 示例 2: 带中间件与模型调用缓存的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Advanced API: WithMiddleware, WithModelCache
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Middleware, Model.ModelCache
 func example2AgentWithMiddleware(apiKey, providerName string) {
 	fmt.Println("--- 示例 2: 带中间件与模型调用缓存的 Agent ---")
 
@@ -197,13 +195,11 @@ func example2AgentWithMiddleware(apiKey, providerName string) {
 
 // 示例 3: 带对话记忆的会话管理 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Core API: WithSessionLog
-// - Advanced API: WithSessionID
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Compaction, Context.SessionLog, Identity.SessionID
 //
 // 本示例演示如何结合对话记忆和会话管理实现有状态的多轮对话。
-// Agent 会记住之前的对话内容，对话历史按会话 ID 保存在记忆管理器中。
+// Agent 会记住之前的对话内容，对话历史按会话 ID 记在会话日志中。
 func example3AgentWithSessionManagement(apiKey, providerName string) {
 	fmt.Println("--- 示例 3: 带对话记忆的会话管理 Agent ---")
 
@@ -405,12 +401,11 @@ func (e *enterpriseObserver) Observe(_ context.Context, ev observe.Event) {
 
 // 示例 5: 输出格式控制（结合企业级配置）
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithOutputFormat, WithCustomOutputFormat
-// - Core API: WithTimeout, WithMaxTokens, WithCallbacks
-// - Advanced API: WithMetadata, WithSessionID
+// 使用的配置：
+// - Spec: SystemPrompt, Output, Loop.Timeout, Model.MaxTokens, Metadata, Identity.SessionID
+// - observe.WithObserver 注入只读观测器
 //
-// 本示例展示如何将输出格式控制与 Advanced 层级的企业级功能结合使用
+// 本示例展示如何将输出格式控制与企业级配置结合使用
 func example5OutputFormatEnterprise(apiKey, providerName string) {
 	fmt.Println("--- 示例 5: 输出格式控制（结合企业级配置）---")
 

@@ -77,7 +77,7 @@ When tools execute concurrently, GoAgent keeps results, tool_end, and OnResult p
 
 ## Sessions and the External Environment Are Managed Separately
 
-`AgentConfig.SessionLog` records model history and history/rewrite; PreStep rewrites subsequent context, and Offload moves long results out and reads them by reference. UI details, credentials, and audit information should not all enter the model context; when redacting, check both the text and structured copies. Rewrite records in the session log may contain old content and are not equivalent to deleting historical secrets.
+`ContextConfig.SessionLog` records model history and history/rewrite; PreStep rewrites subsequent context, and Offload moves long results out and reads them by reference. UI details, credentials, and audit information should not all enter the model context; when redacting, check both the text and structured copies. Rewrite records in the session log may contain old content and are not equivalent to deleting historical secrets.
 
 `session.Store.Fork` copies history events and does not undo tool side effects. The host maintains SessionID, RunID/ExecutionKey, sub-task identity, and SandboxID separately; when continuing from old history, explicitly choose the original environment or a new environment/artifacts. Do not change the execution key to bypass pending results or repeat business execution.
 

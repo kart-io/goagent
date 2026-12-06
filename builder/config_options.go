@@ -15,13 +15,7 @@ import (
 	"github.com/kart-io/goagent/memory"
 )
 
-// Runtime 配置定义
-// 本文件包含 AgentConfig 与输出格式等运行时配置定义
-//
-// API 分层说明：
-// - [Simple]: 日常 API，覆盖 80% 使用场景（常用配置）
-// - [Core]: 标准 API，覆盖 95% 使用场景（性能调优）
-// - [Advanced]: 完整 API，覆盖所有场景（细粒度控制）
+// 本文件定义 Spec 的配置分组（Identity、Loop、Model、Context、Hooks、Output）与输出格式。
 
 // OutputFormat defines the LLM output format type.
 type OutputFormat string

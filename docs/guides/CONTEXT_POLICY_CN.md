@@ -17,9 +17,11 @@ offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{searchTool, offload}, // 读取工具即 offload 本身；持久运行与其他工具一起经 Dispatcher
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxIterations: 12,
-        Offloads:      []*contextpolicy.Offload{offload},
+    },
+    Context: builder.ContextConfig{
+        Offloads: []*contextpolicy.Offload{offload},
     },
 })
 ```
@@ -32,7 +34,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 assistant 的工具调用、reasoning_content、结果角色和 tool_call_id 保持不变。模型以 `read_context_result` 的 `key`（`context_result` 的值）和可选 `offset` 分页读取原文；offset 按 Unicode 字符计数，每页至多 `ReadPageRunes` 个字符，`ReadPageRunes` 为 0 时一次返回从 `offset` 到末尾的全部内容。返回 `text`、`next_offset` 和 `done`。别名按对话中已有的引用数编号（`r1`、`r2`…），避免模型抄写长哈希出错；键不存在时返回 `{"error":"unknown context_result key","valid_keys":[...]}`，`offset` 非法时返回 `{"error":"invalid offset","min_offset":0,"max_offset":<原文字符数>}`，都不中止执行。读取工具本身与排除名单中的工具不卸载。
 
-最后一次模型请求（`Step.Final`）不再提供工具，模型无法读取，因此把引用全部还原为原文；不承诺最终请求的上下文变小，需要时在此前用工具提取业务字段或增加预算。`AgentConfig.ReturnDirectTools` 返回完整工具原文。
+最后一次模型请求（`Step.Final`）不再提供工具，模型无法读取，因此把引用全部还原为原文；不承诺最终请求的上下文变小，需要时在此前用工具提取业务字段或增加预算。`LoopConfig.ReturnDirectTools` 返回完整工具原文。
 
 ### 实例、作用域与恢复
 
@@ -59,7 +61,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
     Compaction: compaction,
-    Config: builder.AgentConfig{
+    Context: builder.ContextConfig{
         SessionLog: sessions,
     },
 })
@@ -81,7 +83,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Hooks: builder.HooksConfig{
         PreStep: []builder.HookRule[builder.PreStepHook]{
             {
                 Spec: tools.HookSpec{Name: "glossary", Version: version + "/" + hash},
@@ -101,9 +103,9 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 | 旧 | 新 |
 |---|---|
-| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `AgentConfig.Offloads`（`[]*contextpolicy.Offload{offload}`），并把 `offload` 注册为工具；`ExcludeTools` 等字段移到 `OffloadConfig` |
+| `WithContextPolicy(ContextPolicy{MaxToolResultRunes, …})` | `ContextConfig.Offloads`（`[]*contextpolicy.Offload{offload}`），并把 `offload` 注册为工具；`ExcludeTools` 等字段移到 `OffloadConfig` |
 | `ContextPolicy.HistorySummary` | `Spec.Compaction`（`contextpolicy.NewCompaction(...)`） |
-| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`AgentConfig.Offloads`，读取工具与业务工具一起经 Dispatcher；自定义策略：`AgentConfig.PreStep` |
+| `WithContextPolicies(factories...)` + `WithPolicyToolAdapter` | Offload：`ContextConfig.Offloads`，读取工具与业务工具一起经 Dispatcher；自定义策略：`HooksConfig.PreStep` |
 | `contextpolicy.Policy`、`Descriptor`、`Turn`、`Factory` | 删除；`Descriptor.ConfigHash` 的作用由 PreStep 的 `Version` 承担 |
 | 元数据 `context_offloaded_results`、`policy.<id>.*`、`summary_calls` | 删除；用 `offload.Stats()` |
 

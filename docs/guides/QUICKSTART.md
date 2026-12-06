@@ -32,7 +32,7 @@ func main() {
     agent, err := builder.Build(context.Background(), builder.Spec{
         Client:       client,
         SystemPrompt: "You are a helpful assistant.",
-        Config: builder.AgentConfig{
+        Loop: builder.LoopConfig{
             MaxIterations: 6,
             Timeout:       30 * time.Second,
         },
@@ -54,16 +54,16 @@ agent, err := builder.Build(ctx, builder.Spec{
     Tools:     []interfaces.Tool{lookupTool},
     Retriever: retriever,
     Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
-    Config:    builder.AgentConfig{MaxIterations: 8},
+    Loop:      builder.LoopConfig{MaxIterations: 8},
 })
 // After checking err, call it via agent.AsRunnable().Invoke(ctx, question).
 ```
 
 Tools implement `interfaces.Tool`, providing Name, Description, ArgsSchema, and Invoke; a function can be wrapped with `tools.NewFunctionTool`. Retrievers implement `interfaces.DocumentRetriever`; BM25, vector, hybrid retrieval, and reranking implementations live in goagent-contrib.
 
-- For a single terminal tool whose result is already complete and presentable, configure `Config.ReturnDirectTools: []string{"lookup"}` explicitly; the model is then not called again to summarize or add citations.
-- `Config.SessionLog` and `Config.SessionID` enable multi-turn conversations; `Spec.Compaction` compresses earlier messages into a summary when the conversation gets too long.
-- Long-running tasks can use `Config.Offloads` to replace oversized tool results with references that are read back page by page through a read tool; see [Context Governance](CONTEXT_POLICY.md). Disabled by default.
+- For a single terminal tool whose result is already complete and presentable, configure `Loop.ReturnDirectTools: []string{"lookup"}` explicitly; the model is then not called again to summarize or add citations.
+- `Context.SessionLog` and `Identity.SessionID` enable multi-turn conversations; `Spec.Compaction` compresses earlier messages into a summary when the conversation gets too long.
+- Long-running tasks can use `Context.Offloads` to replace oversized tool results with references that are read back page by page through a read tool; see [Context Governance](CONTEXT_POLICY.md). Disabled by default.
 - For retriever implementations see [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); [MCP and Resumable Steps](PRIORITY_CAPABILITIES.md) shows external tools and approval resumption.
 
 ## Streaming

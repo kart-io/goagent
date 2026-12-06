@@ -79,20 +79,20 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 
 **Agent side**:
 
-- Each Agent sets a stable, non-empty scope via `AgentConfig.DurableScope`; the journal key is "node execution key → `agent/<scope>` → model or tool operation key". Each Step is an independent node, and within a loop the execution key of each visit includes the step number, so they do not conflict. A second Agent call within the same node must use a different scope. For scope rules see [Native Orchestration: Multi-Agent Scopes and Entry Constraints](NATIVE_ORCHESTRATION.md#multi-agent-scopes-and-entry-constraints).
+- Each Agent sets a stable, non-empty scope via `IdentityConfig.DurableScope`; the journal key is "node execution key → `agent/<scope>` → model or tool operation key". Each Step is an independent node, and within a loop the execution key of each visit includes the step number, so they do not conflict. A second Agent call within the same node must use a different scope. For scope rules see [Native Orchestration: Multi-Agent Scopes and Entry Constraints](NATIVE_ORCHESTRATION.md#multi-agent-scopes-and-entry-constraints).
 - With tools, the model client must implement `llm.ToolStreamClient`, and tools must be wrapped by `Dispatcher.Tools()`; otherwise it fails before the model call.
 - The session is created anew by `AgentFactory` each time. If any nondeterministic content (memory, retrieval results, the current time, random examples, render, and so on) changes on recovery, the intent of completed requests becomes inconsistent and an error is reported; it is never silently replayed.
 
 **Model request interruption**: by default a model request is allowed only one attempt. On recovery it is handled according to the journal record:
 
-| What happened | Record | Default | `AgentConfig.InterruptedModelResends: 2` |
+| What happened | Record | Default | `LoopConfig.InterruptedModelResends: 2` |
 |---|---|---|---|
 | Crash after the request was sent and before the terminal state was persisted (or saving the terminal state failed) | pending (`ambiguous`) | Rejected | Resent while attempts < 3 |
 | The run ctx was canceled | failed (`canceled`) | Rejected | Resent while attempts < 3 |
 | The error chain contains `context.DeadlineExceeded` (run timeout or root budget deadline) | failed (`deadline`) | Rejected | Resent while attempts < 3 |
 | The model returned another error | failed (`execution`) | Rejected | Rejected |
 
-"Rejected" means the node fails with `*durable.OperationError` (`errors.Is(err, durable.ErrOperationAttention)`) and the same run ID cannot continue. The 3 counts durable attempts, not requests: within each attempt, `AgentConfig.RequestErrorHooks` may still retry as is, so one turn sends at most `3 × (1 + maxRecoveries)` requests (`TestModelResendWithRequestRetries` in `builder/model_resend_test.go`). When the model client wraps a timeout as a cancellation, the timeout is also recorded as canceled and may be resent. Resending may cause duplicate charges; the switch must stay the same for the entire lifetime of a run, otherwise recovery reports a policy change. For the deadline and execution classification see `core/durable/operation_test.go`.
+"Rejected" means the node fails with `*durable.OperationError` (`errors.Is(err, durable.ErrOperationAttention)`) and the same run ID cannot continue. The 3 counts durable attempts, not requests: within each attempt, `HooksConfig.RequestErrorHooks` may still retry as is, so one turn sends at most `3 × (1 + maxRecoveries)` requests (`TestModelResendWithRequestRetries` in `builder/model_resend_test.go`). When the model client wraps a timeout as a cancellation, the timeout is also recorded as canceled and may be resent. Resending may cause duplicate charges; the switch must stay the same for the entire lifetime of a run, otherwise recovery reports a policy change. For the deadline and execution classification see `core/durable/operation_test.go`.
 
 **Budget**:
 
@@ -109,7 +109,7 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 ```go
 orderIDToken := durable.WaitToken[string]("order-id")
 step := multiagent.Step[Case]{Name: "extract", Run: core.NewRunnableFunc(func(ctx context.Context, c Case) (Case, error) {
-    fields, err := extractOnce(ctx, c) // The Agent sets AgentConfig.DurableScope = "extract" and is replayed from the journal on recovery
+    fields, err := extractOnce(ctx, c) // The Agent sets IdentityConfig.DurableScope = "extract" and is replayed from the journal on recovery
     if err != nil || fields.OrderID != "" {
         c.OrderID = fields.OrderID
         return c, err

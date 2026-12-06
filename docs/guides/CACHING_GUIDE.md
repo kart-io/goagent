@@ -8,7 +8,7 @@ GoAgent does not cache any model answer or tool result by default (`ConfigureFor
 |---|---|---|
 | Generic key-value | `cache.Cache`; recommended `cache.NewSimpleCache(ttl)`; use `cache.WithoutBackgroundCleanup()` when there is no background lifecycle entry point | `sync.Map` + TTL with background cleanup; `NoOpCache` is the empty implementation. See [cache/README.md](../../cache/README.md) for the package |
 | Results of a single tool | `tools/middleware.Caching` (via `middleware.Wrap`) | Backed by any `cache.Cache`; see [Tool Middleware](TOOL_MIDDLEWARE.md#built-in-middleware) |
-| A single model call → answer | `builder.AgentConfig{ModelCache: &builder.ModelCache{...}}` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
+| A single model call → answer | `builder.ModelConfig{ModelCache: &builder.ModelCache{...}}` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
 
 ## Generic Key-Value Cache
 
@@ -61,7 +61,7 @@ mc := builder.ModelCache{
 }
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Model: builder.ModelConfig{
         ModelCache: &mc,
     },
 })

@@ -79,20 +79,20 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 **Agent 侧**：
 
-- 每个 Agent 通过 `AgentConfig.DurableScope` 设置稳定的非空 scope，日志键为“节点执行键 → `agent/<scope>` → 模型或工具操作键”。每个 Step 是独立节点，循环中每次访问的执行键包含步数，互不冲突。同一节点内第二次调用 Agent 必须换 scope。作用域规则见[原生编排：多 Agent 作用域与入口约束](NATIVE_ORCHESTRATION_CN.md#多-agent-作用域与入口约束)。
+- 每个 Agent 通过 `IdentityConfig.DurableScope` 设置稳定的非空 scope，日志键为“节点执行键 → `agent/<scope>` → 模型或工具操作键”。每个 Step 是独立节点，循环中每次访问的执行键包含步数，互不冲突。同一节点内第二次调用 Agent 必须换 scope。作用域规则见[原生编排：多 Agent 作用域与入口约束](NATIVE_ORCHESTRATION_CN.md#多-agent-作用域与入口约束)。
 - 带工具时，模型客户端必须实现 `llm.ToolStreamClient`，工具必须经 `Dispatcher.Tools()` 包装；否则在模型调用前失败。
 - 会话由 `AgentFactory` 每次新建。记忆、检索结果、当前时间、随机示例、render 等任何非确定性内容在恢复时变化，都会使已完成请求的意图不一致而报错，不会静默回放。
 
 **模型请求中断**：模型请求默认只允许一次尝试。恢复时按日志记录处理：
 
-| 发生了什么 | 记录 | 默认 | `AgentConfig.InterruptedModelResends: 2` |
+| 发生了什么 | 记录 | 默认 | `LoopConfig.InterruptedModelResends: 2` |
 |---|---|---|---|
 | 请求发出后、终态落盘前崩溃（或终态保存失败） | pending（`ambiguous`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 运行 ctx 被取消 | failed（`canceled`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 错误链含 `context.DeadlineExceeded`（运行超时或根预算截止） | failed（`deadline`） | 拒绝 | 尝试次数 < 3 时重发 |
 | 模型返回其他错误 | failed（`execution`） | 拒绝 | 拒绝 |
 
-“拒绝”指节点以 `*durable.OperationError` 失败（`errors.Is(err, durable.ErrOperationAttention)`），同一运行 ID 无法继续。3 次是持久尝试次数，不是请求次数：每次尝试内 `AgentConfig.RequestErrorHooks` 还可原样重试，同一回合最多发出 `3 × (1 + maxRecoveries)` 个请求（`builder/model_resend_test.go` 的 `TestModelResendWithRequestRetries`）。模型客户端把超时包装成取消时，超时也会记为 canceled 并可能被重发。重发可能重复计费；开关在运行的整个生命周期内必须一致，否则恢复时报策略变更。deadline 与 execution 的分类见 `core/durable/operation_test.go`。
+“拒绝”指节点以 `*durable.OperationError` 失败（`errors.Is(err, durable.ErrOperationAttention)`），同一运行 ID 无法继续。3 次是持久尝试次数，不是请求次数：每次尝试内 `HooksConfig.RequestErrorHooks` 还可原样重试，同一回合最多发出 `3 × (1 + maxRecoveries)` 个请求（`builder/model_resend_test.go` 的 `TestModelResendWithRequestRetries`）。模型客户端把超时包装成取消时，超时也会记为 canceled 并可能被重发。重发可能重复计费；开关在运行的整个生命周期内必须一致，否则恢复时报策略变更。deadline 与 execution 的分类见 `core/durable/operation_test.go`。
 
 **预算**：
 
@@ -109,7 +109,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 ```go
 orderIDToken := durable.WaitToken[string]("order-id")
 step := multiagent.Step[Case]{Name: "extract", Run: core.NewRunnableFunc(func(ctx context.Context, c Case) (Case, error) {
-    fields, err := extractOnce(ctx, c) // Agent 配置 AgentConfig.DurableScope = "extract"，恢复时从日志回放
+    fields, err := extractOnce(ctx, c) // Agent 配置 IdentityConfig.DurableScope = "extract"，恢复时从日志回放
     if err != nil || fields.OrderID != "" {
         c.OrderID = fields.OrderID
         return c, err

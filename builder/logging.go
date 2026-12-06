@@ -18,7 +18,7 @@ func (a *ConfigurableAgent) bindLogger(ctx context.Context) context.Context {
 	return context.WithValue(ctx, loggerBoundKey{}, true)
 }
 
-// verboseLog 让 WithVerbose 的请求/响应日志写入 Builder 的 Logger。
+// verboseLog 让 Identity.Verbose 的请求/响应日志写入 Builder 的 Logger。
 func verboseLog(l logging.Logger) func(string) {
 	l = logging.OrDefault(l)
 	return func(msg string) { l.InfoContext(context.Background(), msg) }

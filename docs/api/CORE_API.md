@@ -13,32 +13,28 @@ go doc -all github.com/kart-io/goagent/core
 ## Builder
 
 ```go
-func NewSimpleBuilder(llmClient llm.Client) *AgentBuilder
-
-func (b *AgentBuilder) BuildContext(ctx context.Context) (*ConfigurableAgent, error) // 宿主推荐
-func (b *AgentBuilder) Build() (*ConfigurableAgent, error)                          // 使用 Background
+func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 ```
 
-Builder 是可变对象，不要并发配置。所有 `With*` 方法返回同一个 Builder，可链式调用。
+`Build` 是唯一的声明式构造入口：一次性校验完整的 `Spec`，把 `ctx` 传给初始化回调，拒绝 nil 或已取消的 context。
 
-### 配置方法
+### Spec
 
-| 类别 | 方法 |
+| 字段 | 内容 |
 |---|---|
-| 提示与输出 | `WithSystemPrompt`、`WithOutputFormat(OutputFormat)`、`WithCustomOutputFormat(prompt)`、`WithPromptSections`、`WithPromptContexts` |
-| 生成参数 | `WithMaxTokens`、`WithTemperature`、`WithMaxIterations`、`WithTimeout` |
-| 工具 | `WithTools(...interfaces.Tool)`、`WithReturnDirectTools(names...)`、`WithParallelToolCalls(n)`、`WithEmptyAnswerRetries(n)` |
-| 循环钩子 | `WithPreStep(spec, hook)`、`WithToolFilter(spec, hook)`、`WithRequestHook(spec, hook)`、`WithRequestError(spec, hook)`、`WithMaxRequestRecoveries(n)`、`WithTurnStopping(spec, hook)`、`WithOffload(*contextpolicy.Offload)`、`WithTokenEstimator` |
-| 会话与持久化 | `WithSessionID`、`WithSessionLog(session.Store)`、`WithDurableScope`、`WithState(S)` |
-| 记忆与检索 | `WithSessionLog(session.Store)`、`WithCompaction(*contextpolicy.Compaction)`、`WithLongTermMemory(*memory.Memory)`、`WithRetriever(interfaces.DocumentRetriever, ...RetrievalConfig)` |
-| 横切 | `WithMiddleware(...middleware.Middleware)`、`WithCallbacks(...core.Callback)`、`WithErrorHandler`、`WithMetadata`、`WithInputSerializer`、`WithVerbose` |
-| 预设 | `ConfigureForChatbot`、`ConfigureForRAG`、`ConfigureForAnalysis` |
+| 顶层 | `Client`（必填）、`SystemPrompt`、`Tools` / `Dispatcher`（二选一）、`State`、`Middleware`、`Retriever` + `Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata` |
+| `Identity`（`IdentityConfig`） | `AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose` |
+| `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
+| `Model`（`ModelConfig`） | `MaxTokens`、`Temperature` + `TemperatureSet`、`Reasoning`、`ModelCache`、`TokenEstimator` |
+| `Context`（`ContextConfig`） | `SessionLog`、`SessionState`、`Offloads`、`LongTermMemory`、`PromptSections`、`PromptContexts` |
+| `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |
+| `Output`（`OutputConfig`） | `OutputFormat`、`CustomOutputPrompt`、`OutputValidators` |
 
-所有循环钩子以 `(tools.HookSpec, hook)` 注册；`Spec.Name` 在整个 Agent（含 Dispatcher 管道）内唯一，`Mode`、`FailurePolicy`、`Priority` 生效，声明冲突时 `Build` 失败。循环钩子、`WithReturnDirectTools`、`WithEmptyAnswerRetries`、`WithOffload` 只作用于原生工具流，要求客户端实现 `llm.ToolStreamClient`。`WithParallelToolCalls(n>=2)` 只对声明 `ToolMetadata.ConcurrentSafe` 的工具并发执行。`WithMiddleware` 的中间件见 [Middleware API](MIDDLEWARE_API.md)。
+预设 `ConfigureForChatbot`、`ConfigureForRAG`、`ConfigureForAnalysis` 接收并返回 `Spec`。
 
-`OutputFormat` 取值：`OutputFormatDefault`（空字符串）、`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`、`OutputFormatCustom`。
+所有循环钩子以 `HookRule{Spec: tools.HookSpec{...}, Hook: ...}` 声明；`HookSpec.Name` 在整个 Agent（含 Dispatcher 管道）内唯一，`Mode`、`FailurePolicy`、`Priority` 生效，声明冲突时 `Build` 失败。循环钩子、`Loop.ReturnDirectTools`、`Loop.EmptyAnswerRetries`、`Context.Offloads` 只作用于原生工具流，要求客户端实现 `llm.ToolStreamClient`。`Loop.ParallelToolCalls >= 2` 只对声明 `ToolMetadata.ConcurrentSafe` 的工具并发执行。`Spec.Middleware` 的中间件见 [Middleware API](MIDDLEWARE_API.md)。
 
-`AgentConfig` 保存上述配置，`DefaultAgentConfig()` 返回默认值；字段说明见 `go doc ./builder AgentConfig`。
+`OutputFormat` 取值：`OutputFormatDefault`（空字符串）、`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`、`OutputFormatCustom`。各字段默认值与说明见 [Builder API 参考](../guides/BUILDER_API_REFERENCE_CN.md)。
 
 快捷构造函数返回 `*ConfigurableAgent`：`QuickAgent(client, systemPrompt)`、`ChatAgent`、`RAGAgent`、`AnalysisAgent`、`ResearchAgent`、`MonitoringAgent`、`WorkflowAgent`。
 
@@ -52,10 +48,16 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 `RequestFailure` 携带 `Step`、`Attempt`、`Err`、`Class`（`llm.ClassifiedError`）、`Messages` 和 `Emitted`。钩子返回 `RequestErrorDecision{Action: RequestRetry, ...}` 时可替换 `Messages`（压缩）、`Client`（回退）或设置 `Delay`；`RequestFail` 交给下一个钩子。`RetryTransient` 只原样重试 `ClassifyError` 判为可重试且尚未输出内容的失败，优先遵循 `Retry-After`，`backoff` 为 nil 时从 500ms 指数增长、上限 8s。
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithMaxRequestRecoveries(3).
-    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, nil)).
-    BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Loop:   builder.LoopConfig{MaxRequestRecoveries: 3},
+    Hooks: builder.HooksConfig{
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
+            Spec: tools.HookSpec{Name: "retry-transient"},
+            Hook: builder.RetryTransient(3, nil),
+        }},
+    },
+})
 ```
 
 其他钩子类型：`PreStepHook func(ctx, *Step) (PreStepResult, error)`、`ToolFilterHook func(ctx, *ToolSelection) (ToolFilterResult, error)`、`RequestHook func(ctx, *ModelRequest) error`、`TurnStoppingHook func(ctx, *Stopping) (continueWith string, err error)`。
@@ -82,13 +84,18 @@ if err != nil {
     return err
 }
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("你是一个有帮助的助手").
-    WithTools(calculatorTool).
-    WithMaxIterations(5).
-    WithMaxRequestRecoveries(3).
-    WithRequestError(tools.HookSpec{Name: "retry-transient"}, builder.RetryTransient(3, nil)).
-    BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "你是一个有帮助的助手",
+    Tools:        []interfaces.Tool{calculatorTool},
+    Loop:         builder.LoopConfig{MaxIterations: 5, MaxRequestRecoveries: 3},
+    Hooks: builder.HooksConfig{
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
+            Spec: tools.HookSpec{Name: "retry-transient"},
+            Hook: builder.RetryTransient(3, nil),
+        }},
+    },
+})
 if err != nil {
     return err
 }
@@ -125,7 +132,6 @@ type Runnable[I, O any] interface {
     Stream(ctx context.Context, input I) (<-chan StreamChunk[O], error)
     Batch(ctx context.Context, inputs []I) ([]O, error)
     Pipe(next Runnable[O, any]) Runnable[I, any]
-    WithCallbacks(callbacks ...Callback) Runnable[I, O]
     WithConfig(config RunnableConfig) Runnable[I, O]
 }
 
@@ -139,7 +145,7 @@ type StreamChunk[T any] struct {
 
 - `StreamRunnable[I, O]`（`NewStreamRunnable(mode, source)`）从同一执行源提供 `Invoke`、`Stream`、`Batch`、`Pipe`；`StreamMode()` 说明实际输出能力。
 - `RunnableFunc`（`NewRunnableFunc`）、`RunnablePipe`（`NewRunnablePipe`）、`RunnableSequence` 用于组合；组合语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md#pipe-与-sequence-的一致性修复)。
-- `Callback` / `BaseCallback`、`CallbackManager` 以及 `LoggingCallback`、`MetricsCallback`、`CostTrackingCallback` 提供生命周期通知。
+- 生命周期观察用 `core/observe`：`observe.WithObserver(ctx, o)` 注入只读观察器；token 用量用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`。
 
 ## State
 
@@ -151,11 +157,11 @@ err := us.Mechanical.SetCell(state.StateCell{Scope: "tenant-1", Key: "order_id",
     Provenance: state.Provenance{ProducerTool: "lookup_order", CallID: "call-1"}})
 ```
 
-Builder 用 `WithState` 接收它，每次执行把机械平面绑定到 context，工具用 `state.MechanicalStateFrom(ctx)` 读取。完整说明见 [core/state](../../core/state/README_CN.md)。
+Builder 用 `Spec.State` 接收它，每次执行把机械平面绑定到 context，工具用 `state.MechanicalStateFrom(ctx)` 读取。完整说明见 [core/state](../../core/state/README_CN.md)。
 
 ## 持久化
 
-会话持久化与恢复使用 `core/session` 的会话日志（`WithSessionLog`）与 `core/durable`（`WithDurableScope`），接入见 [宿主接入指南](../guides/HOST_INTEGRATION.md)。
+会话持久化与恢复使用 `core/session` 的会话日志（`Spec.Context.SessionLog`）与 `core/durable`（`Spec.Identity.DurableScope`），接入见 [宿主接入指南](../guides/HOST_INTEGRATION.md)。
 
 ## 相关文档
 

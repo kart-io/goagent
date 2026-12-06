@@ -21,6 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `core/durable.AwaitInput` 无类型等待入口 | 泛型 `durable.WaitToken[T]`、`durable.Await[T]`、`durable.WithResumeValue[T]` 及 `durable.Run`（`Do` / `Call[T]`） |
 | — | 实例级可控时钟 `interfaces.Clock`（注入 `core/budget`、`core/durable`、`execution.Scope`）与一等测试 Harness `testing/agenttest`、`core/session/sessiontest` |
 
+### 破坏性变更：`builder.Spec` 配置分组，退役 `core.Callback`、`MockStreamClient`、中间件对象池与只返回固定结果的搜索引擎
+
+| 旧 | 新 |
+|---|---|
+| `builder.Spec.Config`（`builder.AgentConfig`）、`builder.DefaultAgentConfig` | `Spec` 的 6 个分组：`Identity`（`IdentityConfig`：`AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose`）、`Loop`（`LoopConfig`）、`Model`（`ModelConfig`）、`Context`（`ContextConfig`）、`Hooks`（`HooksConfig`）、`Output`（`OutputConfig`）。迁移：`Config: builder.AgentConfig{MaxIterations: 5, Temperature: 0.3, TemperatureSet: true, SessionLog: log}` 改为 `Loop: builder.LoopConfig{MaxIterations: 5}, Model: builder.ModelConfig{Temperature: 0.3, TemperatureSet: true}, Context: builder.ContextConfig{SessionLog: log}`；各字段的零值语义不变（如 `Loop.MaxIterations`、`Loop.Timeout` 为 0 表示不限，`Loop.MaxRequestRecoveries` 为 0 表示不恢复） |
+| `core.Callback`、`BaseCallback`、`CallbackManager`、`NotifyCallbacks` 及 `CostTrackingCallback`、`StdoutCallback`、`LoggingCallback`、`MetricsCallback`、`TracingCallback`；`Spec.Callbacks`；`Runnable.WithCallbacks` | 执行事件改用调用 ctx 上的 `observe.WithObserver(ctx, observer)`（只读）；模型用量改用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`，按 `budget.UsageEvent.Model.Tokens` 自行累计 token 与成本；日志改用 `Identity.Logger` |
+| `llm.MockStreamClient`、`llm.NewMockStreamClient` | `testing/mocks.MockLLMClient` 或 `ScriptedClient` |
+| `core/middleware` 的 `GetMiddlewareRequest`/`PutMiddlewareRequest`/`GetMiddlewareResponse`/`PutMiddlewareResponse` 对象池，`ImmutableMiddlewareChain`/`NewImmutableMiddlewareChain`、`FastMiddlewareChain`/`NewFastMiddlewareChain` | 直接构造请求与响应；中间件链只保留 `MiddlewareChain`；需从插件合成结果去掉某个中间件时用 `plugin.RemoveMiddleware(names...)` |
+| `tools/search` 的 `NewGoogleSearchEngine`、`NewDuckDuckGoSearchEngine`（只返回固定结果的模拟实现） | 测试用 `NewMockSearchEngine()`；真实搜索由调用方实现 `search.SearchEngine`，多个引擎用 `NewAggregatedSearchEngine` / `NewAggregatedSearchEngineWithTimeout` 聚合 |
+
+文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
+
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
 
 此前 `multiagent/text.go` 通过 `"[Agent]: Output"` 字符串拼接与首行文本做路由，混杂控制平面与叙事平面；`SupervisorTools` 参数写死 `{"task": string}`，子代理缺乏权限交集收窄、临时授权回收与独立评审红旗。

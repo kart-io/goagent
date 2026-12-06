@@ -11,7 +11,7 @@ import (
 // type still goes through the configured InputSerializer. The images are
 // recorded in the history and the session log as given, normally as
 // references with an empty URL; the resolver configured with
-// WithImageResolver fills URLs only in outgoing model requests.
+// Spec.Images fills URLs only in outgoing model requests.
 type UserInput struct {
 	Text   string
 	Images []llm.ImagePart

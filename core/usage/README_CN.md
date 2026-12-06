@@ -55,5 +55,5 @@ e, err = usage.Merge(e, usage.Evidence{
 ## 另见
 
 - [多 Agent 钩子与 Token 统计](../../docs/guides/MULTI_AGENT_USAGE_CN.md)
-- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)（`WithReasoning`）
+- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)（`Spec.Model.Reasoning`）
 - [budget](../budget/README_CN.md)、[observe](../observe/README_CN.md)

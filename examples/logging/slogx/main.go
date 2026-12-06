@@ -1,6 +1,6 @@
 // Command slogx shows how a host wires github.com/kart-io/slogx into goagent.
 //
-// slogx.Init configures the process-wide logger; Builder.WithLogger then
+// slogx.Init configures the process-wide logger; builder.IdentityConfig.Logger then
 // writes every run event (agent, model call, tool call, usage) as one JSON
 // record carrying run_id, path, duration and error kind, never inputs or
 // outputs. With DEEPSEEK_API_KEY set the example calls DeepSeek, otherwise a

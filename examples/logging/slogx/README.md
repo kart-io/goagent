@@ -1,6 +1,6 @@
 # slogx logging
 
-Wires [kart-io/slogx](https://github.com/kart-io/slogx) into goagent: `slogx.Init` configures the process logger, and `builder.AgentConfig.Logger` writes every run event as one JSON record.
+Wires [kart-io/slogx](https://github.com/kart-io/slogx) into goagent: `slogx.Init` configures the process logger, and `builder.IdentityConfig.Logger` writes every run event as one JSON record.
 
 ```bash
 cd examples/logging/slogx

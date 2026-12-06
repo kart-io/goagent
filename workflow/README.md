@@ -107,7 +107,7 @@ res, err := plan.Run(ctx)     // *workflow.PlanStoppedError when steps remain un
 
 ## Execution and Events
 
-Compiled results support Invoke, Stream, Batch, Pipe, WithConfig, and WithCallbacks. Synchronous and streaming execution use the same source. `StreamMode()` is steps; existing text events from nodes pass through, but the state on an edge is always delivered downstream only after the node completes successfully.
+Compiled results support Invoke, Stream, Batch, Pipe, and WithConfig. Synchronous and streaming execution use the same source. `StreamMode()` is steps; existing text events from nodes pass through, but the state on an edge is always delivered downstream only after the node completes successfully.
 
 | Event.Type | Event.Step |
 |---|---|
@@ -187,7 +187,7 @@ This includes a test where a real subprocess exits after an effect is persisted 
 
 ## Model and Multi-Tool Recovery Within a Single Node
 
-Durable graphs and `core/durable.Runner` automatically inject the operation journal into the node context. The Builder must set `Config.DurableScope` (e.g., `builder.AgentConfig{DurableScope: "agent-name"}`), and different logical calls within the same node use different stable names. The Builder's native tool loop first saves the model plan (call IDs, arguments, usage, provider continuation state) and executes tools only after the whole turn passes Schema pre-checks; recovery first replays the plan and the completed tool results. Tools must be plugged in through `Dispatcher.Tools()` or an adapter declaring `ToolMetadata.DurableCalls`; bare Tools are rejected before the paid request.
+Durable graphs and `core/durable.Runner` automatically inject the operation journal into the node context. The Builder must set `Identity.DurableScope` (e.g., `builder.IdentityConfig{DurableScope: "agent-name"}`), and different logical calls within the same node use different stable names. The Builder's native tool loop first saves the model plan (call IDs, arguments, usage, provider continuation state) and executes tools only after the whole turn passes Schema pre-checks; recovery first replays the plan and the completed tool results. Tools must be plugged in through `Dispatcher.Tools()` or an adapter declaring `ToolMetadata.DurableCalls`; bare Tools are rejected before the paid request.
 
 Hand-written multi-tool nodes use a stable host-generated `ToolInput.CallID`, for example `"reserve"` and `"notify"`. The Dispatcher derives `parent execution key + tool/CallID` into an independent child key and injects it into the tool's context and ExecutionKey. Completed calls read their results directly; calls whose effect was committed but whose result was not saved can only rely on the target service deduplicating on the same child key. The legacy empty CallID keeps single-effect node behavior.
 

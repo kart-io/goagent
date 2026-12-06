@@ -26,10 +26,10 @@ The table below helps choose an entry point; old API examples do not mean new ca
 
 | Builder entry | Tool and context governance | Concurrency protection for the same Builder | Use |
 |---|---|---|---|
-| `AsRunnable().Invoke/Stream` | Runs configured tools automatically; the native `ToolStreamClient` path supports `Config.Offloads` and ReturnDirect | All entries share one serial execution gate | Recommended entry for new code and Runnable orchestration |
+| `AsRunnable().Invoke/Stream` | Runs configured tools automatically; the native `ToolStreamClient` path supports `Context.Offloads` and ReturnDirect | All entries share one serial execution gate | Recommended entry for new code and Runnable orchestration |
 | `ExecuteStream` | Shares the execution source and capabilities with AsRunnable | Acquires the same serial execution gate | Consume Builder events directly |
 
-Implementing only `llm.Client` does not mean native tool streaming is supported. Configuring `Config.Offloads` or `Config.ReturnDirectTools` also requires passing build checks such as `ToolStreamClient`; a provider's capabilities cannot be inferred from method names.
+Implementing only `llm.Client` does not mean native tool streaming is supported. Configuring `Context.Offloads` or `Loop.ReturnDirectTools` also requires passing build checks such as `ToolStreamClient`; a provider's capabilities cannot be inferred from method names.
 
 ```go
 ctx, cancel := context.WithCancel(ctx)
@@ -53,7 +53,7 @@ if err := ctx.Err(); err != nil { return err }
 
 A standard stream ends with one `Done=true` chunk: `Error != nil` means failure, and only a chunk without an error means success. On cancellation the channel closes and the terminal chunk is sent on a best-effort basis; `ctx.Err()` is authoritative. If you stop reading early, you must cancel the context.
 
-`NewStreamRunnable` binds an execution source explicitly and uniformly supports Batch, Pipe, WithConfig and WithCallbacks. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination, errors after termination and callback failures never produce a success chunk.
+`NewStreamRunnable` binds an execution source explicitly and uniformly supports Batch, Pipe and WithConfig. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination, errors after termination and callback failures never produce a success chunk.
 
 The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time, and Batch preserves input order. For concurrency across sessions, create separate Builders. Tools or Builder callbacks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Initialize, Shutdown and configuration changes must still be scheduled by the caller before or after execution. Runnable callbacks are an additional orchestration-layer callback; callbacks configured on the Builder still run independently, so do not register the same side-effecting callback twice.
 
@@ -71,7 +71,7 @@ Orchestration and recovery by entry point:
 
 ## Optional Context Governance
 
-`Config.Offloads` adds large-result offloading and paged reading to the native tool stream (a PreStep component); history compaction uses `Spec.Compaction` (`contextpolicy.NewCompaction(...)`). Off by default; the last request restores offloaded originals so the model is not left with references it can no longer read. See [Tool Context](CONTEXT_POLICY.md).
+`Context.Offloads` adds large-result offloading and paged reading to the native tool stream (a PreStep component); history compaction uses `Spec.Compaction` (`contextpolicy.NewCompaction(...)`). Off by default; the last request restores offloaded originals so the model is not left with references it can no longer read. See [Tool Context](CONTEXT_POLICY.md).
 
 Starter code is in [Quickstart and Migration](QUICKSTART.md). For complex flows in the main module use [workflow.Graph[T]](../../workflow/README.md).
 
@@ -125,13 +125,13 @@ OpenAI-compatible providers now send `tools` and parse `tool_calls`, while still
 
 ## Comparison and Next Steps
 
-A terminal tool can use `Config.ReturnDirectTools` to save one model request:
+A terminal tool can use `Loop.ReturnDirectTools` to save one model request:
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
     },
@@ -166,7 +166,7 @@ The Stream Done of `DurableGraph.AsRunnable` means this call has ended; check `D
 
 ## Composable Orchestration R2
 
-Adds root budgets, controlled Runnable tools, OTel observation and immutable context result references; see the [Composable Orchestration guide](COMPOSABLE_ORCHESTRATION.md). Context result offloading uses `Config.Offloads`; in durable runs the read tool goes through the host Dispatcher together with business tools. Stream previews still do not represent business terminal state; core/flow is only an experimental prototype.
+Adds root budgets, controlled Runnable tools, OTel observation and immutable context result references; see the [Composable Orchestration guide](COMPOSABLE_ORCHESTRATION.md). Context result offloading uses `Context.Offloads`; in durable runs the read tool goes through the host Dispatcher together with business tools. Stream previews still do not represent business terminal state; core/flow is only an experimental prototype.
 
 The root budget applies to all execution entries of the Builder.
 
@@ -178,4 +178,4 @@ For interfaces and migration details see the [Extension Contract](EXTENSION_CONT
 
 ## Final Result Acceptance
 
-`Config.OutputValidators` checks the final output at the middleware and completion-callback boundary, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Callbacks can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).
+`Output.OutputValidators` checks the final output at the middleware and completion-callback boundary, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Callbacks can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).

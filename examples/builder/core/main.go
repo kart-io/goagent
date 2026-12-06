@@ -1,8 +1,8 @@
 // Core API 示例
-// 展示 Builder API 的 Core 层级（15-20 个方法，覆盖 95% 使用场景）
+// 展示 builder.Spec 的常用字段
 //
 // 本示例演示：
-// 1. 带监控和日志的 Agent（Callbacks）
+// 1. 带监控和日志的 Agent（observe.WithObserver）
 // 2. 带超时和性能控制的 Agent
 // 3. 带对话记忆的 Agent（多轮对话）
 // 4. 带错误处理的 Agent
@@ -100,9 +100,9 @@ func createLLMClient(apiKey, providerName string) (llm.Client, error) {
 
 // 示例 1: 带监控和日志的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools, Build
-// - Core API: WithCallbacks, WithVerbose
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Identity.Verbose, Loop
+// - observe.WithObserver 注入只读观测器
 func example1AgentWithMonitoring(apiKey, providerName string) {
 	fmt.Println("--- 示例 1: 带监控和日志的 Agent ---")
 
@@ -140,9 +140,8 @@ func example1AgentWithMonitoring(apiKey, providerName string) {
 
 // 示例 2: 带超时和性能控制的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Core API: WithTimeout, WithMaxTokens
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Loop.Timeout, Model.MaxTokens
 func example2AgentWithPerformanceControl(apiKey, providerName string) {
 	fmt.Println("--- 示例 2: 带超时和性能控制的 Agent ---")
 
@@ -175,9 +174,8 @@ func example2AgentWithPerformanceControl(apiKey, providerName string) {
 
 // 示例 3: 带对话记忆的 Agent（多轮对话）
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools, Build
-// - Core API: WithSessionLog, WithSessionID
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Context.SessionLog, Identity.SessionID
 //
 // 本示例演示如何用会话日志实现多轮对话。
 // Agent 会记住之前的对话内容，在后续对话中可以引用之前的信息。
@@ -256,9 +254,8 @@ func example3AgentWithMemory(apiKey, providerName string) {
 
 // 示例 4: 带错误处理的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Core API: WithErrorHandler
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, ErrorHandler
 func example4AgentWithErrorHandling(apiKey, providerName string) {
 	fmt.Println("--- 示例 4: 带错误处理的 Agent ---")
 
@@ -370,11 +367,10 @@ func createCalculatorTool() interfaces.Tool {
 
 // 示例 5: 输出格式控制（结合性能配置）
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithOutputFormat, WithCustomOutputFormat
-// - Core API: WithTimeout, WithMaxTokens, WithVerbose
+// 使用的配置：
+// - Spec: SystemPrompt, Output.OutputFormat, Output.CustomOutputPrompt, Loop.Timeout, Model.MaxTokens, Identity.Verbose
 //
-// 本示例展示如何将输出格式控制与 Core 层级的性能配置结合使用
+// 本示例展示如何将输出格式控制与性能配置结合使用
 func example5OutputFormatWithPerformance(apiKey, providerName string) {
 	fmt.Println("--- 示例 5: 输出格式控制（结合性能配置）---")
 

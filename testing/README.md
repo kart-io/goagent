@@ -436,10 +436,12 @@ ctx, log, report, _ := rp.Prepare(ctx, turns[0])
 agent, _ := builder.Build(ctx, builder.Spec{
     Client: model,
     Tools:  tools,
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
         SessionID:    "s",
-        SessionLog:   log,
         DurableScope: scope,
+    },
+    Context: builder.ContextConfig{
+        SessionLog: log,
     },
 }) // 与记录时相同的会话 ID 与 DurableScope
 out, _ := agent.AsRunnable().Invoke(ctx, turns[0].Input)

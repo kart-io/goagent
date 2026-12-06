@@ -8,9 +8,9 @@
 
 | Interface | Purpose | Use / implementation in this repository |
 |---|---|---|
-| `Tool` and optional interfaces | Tool execution | `builder.WithTools`, all tools in the `tools` package |
-| `DocumentRetriever` | Evidence retrieval | `builder.WithRetriever` |
-| `RequestRetriever` | Retrieval with `TopK` and a metadata filter (tenant, permissions) | `builder.WithRetriever`; required when `RetrievalConfig.Filter` is set |
+| `Tool` and optional interfaces | Tool execution | `builder.Spec.Tools`, all tools in the `tools` package |
+| `DocumentRetriever` | Evidence retrieval | `builder.Spec.Retriever` |
+| `RequestRetriever` | Retrieval with `TopK` and a metadata filter (tenant, permissions) | `builder.Spec.Retriever`; required when `RetrievalConfig.Filter` is set |
 | `VectorStore` | Vector search | Implemented by the vector store adapters in goagent-contrib/retrieval |
 
 ## Tool

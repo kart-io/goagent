@@ -99,8 +99,8 @@ func createLLMClient(apiKey, providerName string) (llm.Client, error) {
 // 示例 1: 最简单的 Agent（仅 3 行代码）
 //
 // 使用的方法：
-// - WithSystemPrompt (Simple)
-// - Build (Simple)
+// - Spec.SystemPrompt
+// - Build
 func example1SimpleAgent(apiKey, providerName string) {
 	fmt.Println("--- 示例 1: 最简单的 Agent ---")
 
@@ -131,9 +131,9 @@ func example1SimpleAgent(apiKey, providerName string) {
 // 示例 2: 带工具的 Agent
 //
 // 使用的方法：
-// - WithSystemPrompt (Simple)
-// - WithTools (Simple)
-// - Build (Simple)
+// - Spec.SystemPrompt
+// - Spec.Tools
+// - Build
 func example2AgentWithTools(apiKey, providerName string) {
 	fmt.Println("--- 示例 2: 带工具的 Agent ---")
 
@@ -167,12 +167,12 @@ func example2AgentWithTools(apiKey, providerName string) {
 // 示例 3: 调整常用配置
 //
 // 使用的方法：
-// - WithSystemPrompt (Simple)
-// - WithTools (Simple)
-// - WithMaxIterations (Simple) - 控制推理步骤数
-// - WithTemperature (Simple) - 控制创造性
-// - WithOutputFormat (Simple) - 控制输出格式
-// - Build (Simple)
+// - Spec.SystemPrompt
+// - Spec.Tools
+// - Loop.MaxIterations - 控制推理步骤数
+// - Model.Temperature / TemperatureSet - 控制创造性
+// - Output.OutputFormat - 控制输出格式
+// - Build
 func example3ConfiguredAgent(apiKey, providerName string) {
 	fmt.Println("--- 示例 3: 调整常用配置 ---")
 
@@ -346,10 +346,10 @@ func createTimeTool() interfaces.Tool {
 // 示例 5: 输出格式控制
 //
 // 使用的方法：
-// - WithSystemPrompt (Simple)
-// - WithOutputFormat (Simple) - 预定义格式
-// - WithCustomOutputFormat (Simple) - 自定义格式
-// - Build (Simple)
+// - Spec.SystemPrompt
+// - Output.OutputFormat - 预定义格式
+// - Output.CustomOutputPrompt - 自定义格式
+// - Build
 //
 // 支持的预定义格式：
 // - OutputFormatDefault: 不指定格式，由 LLM 自行决定

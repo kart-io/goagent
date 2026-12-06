@@ -22,7 +22,7 @@ type Tool interface {
 | 子包 | 内容 |
 |---|---|
 | `tools/compute` | `CalculatorTool`（参数 `expression`，支持 `+ - * / ^` 与括号）、`AdvancedCalculatorTool`（参数 `operation`、`operands`，由 `CalculatorOperations` 选择开放的操作） |
-| `tools/search` | `SearchTool` 与 `SearchEngine` 接口；引擎有 `MockSearchEngine`、`GoogleSearchEngine`、`DuckDuckGoSearchEngine`、`AggregatedSearchEngine` |
+| `tools/search` | `SearchTool` 与 `SearchEngine` 接口；引擎有 `MockSearchEngine` 与 `AggregatedSearchEngine`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | 命令白名单 Shell 工具，见 [tools/shell](shell/README.md) |
 | `tools/http` | `APITool`：参数 `method`、`url`、`headers`、`body`、`timeout`；另有 `Get`/`Post`/`Put`/`Delete`/`Patch` 便捷方法与 `NewAPIToolBuilder` |
 | `tools/middleware` | 单个工具的包装中间件（日志、缓存、限流），见 [工具中间件](../docs/guides/TOOL_MIDDLEWARE_CN.md) |

@@ -62,7 +62,7 @@ type TurnEnd struct {
 	Aborted bool        `json:"aborted,omitzero"`
 	Usage   *TokenUsage `json:"usage,omitzero"`
 	// State is the encoded host state at the end of this turn, written by the
-	// AgentConfig.SessionState.
+	// ContextConfig.SessionState.
 	State json.RawMessage `json:"state,omitempty"`
 }
 

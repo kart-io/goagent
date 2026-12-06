@@ -4,8 +4,8 @@ import "time"
 
 // Durable model and inbox policy. Changing the resend count fails the policy
 // check of existing runs. DefaultModelResendAttempts is the default total send
-// count for interrupted model turns (2 resends via AgentConfig.InterruptedModelResends);
-// DefaultInboxWriteTimeout is the AgentConfig.PersistTimeout default.
+// count for interrupted model turns (2 resends via LoopConfig.InterruptedModelResends);
+// DefaultInboxWriteTimeout is the LoopConfig.PersistTimeout default.
 const (
 	DefaultModelResendAttempts = 3
 	DefaultInboxWriteTimeout   = 5 * time.Second

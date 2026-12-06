@@ -26,10 +26,10 @@ output, err := runnable.Invoke(ctx, "退款政策是什么？")
 
 | Builder 入口 | 工具与上下文治理 | 同一 Builder 的并发保护 | 用途 |
 |---|---|---|---|
-| `AsRunnable().Invoke/Stream` | 自动执行已配置工具；原生 `ToolStreamClient` 路径支持 `Config.Offloads` 和 ReturnDirect | 所有入口共享串行执行门 | 新业务与 Runnable 编排的推荐入口 |
+| `AsRunnable().Invoke/Stream` | 自动执行已配置工具；原生 `ToolStreamClient` 路径支持 `Context.Offloads` 和 ReturnDirect | 所有入口共享串行执行门 | 新业务与 Runnable 编排的推荐入口 |
 | `ExecuteStream` | 与 AsRunnable 共用执行源及能力 | 获取同一串行执行门 | 直接消费 Builder 事件 |
 
-仅实现 `llm.Client` 不等于支持原生工具流。配置 `Config.Offloads` 或 `Config.ReturnDirectTools` 时还须满足 `ToolStreamClient` 等构建校验；不同 Provider 的能力不能由方法名称推断。
+仅实现 `llm.Client` 不等于支持原生工具流。配置 `Context.Offloads` 或 `Loop.ReturnDirectTools` 时还须满足 `ToolStreamClient` 等构建校验；不同 Provider 的能力不能由方法名称推断。
 
 ```go
 ctx, cancel := context.WithCancel(ctx)
@@ -53,7 +53,7 @@ if err := ctx.Err(); err != nil { return err }
 
 标准流以一个 `Done=true` 块终止：`Error != nil` 表示失败，只有无错误才表示成功。取消时通道关闭，终止块尽力发送，以 `ctx.Err()` 为准。提前停止读取必须取消 context。
 
-`NewStreamRunnable` 显式绑定执行源，统一支持 Batch、Pipe、WithConfig、WithCallbacks。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止、终止后出错和回调失败都不会产生成功块。
+`NewStreamRunnable` 显式绑定执行源，统一支持 Batch、Pipe、WithConfig。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止、终止后出错和回调失败都不会产生成功块。
 
 同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享可取消的串行执行门，配置的 Timeout 包含排队时间，Batch 保持输入顺序。跨会话并发应创建独立 Builder。工具或 Builder 回调不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。Initialize、Shutdown 及配置变更仍应由调用方安排在执行前后。Runnable 回调是额外的编排层回调，Builder 已配置的回调仍独立执行，不要把同一个副作用回调注册两次。
 
@@ -71,7 +71,7 @@ if err := ctx.Err(); err != nil { return err }
 
 ## 可选上下文治理
 
-`Config.Offloads` 为原生工具流增加大结果卸载与分页读取（PreStep 组件），历史压缩用 `Spec.Compaction`（`contextpolicy.NewCompaction(...)`）。默认关闭；最后一次请求还原已卸载的原文，避免只剩无法读取的引用。详见[工具上下文](CONTEXT_POLICY_CN.md)。
+`Context.Offloads` 为原生工具流增加大结果卸载与分页读取（PreStep 组件），历史压缩用 `Spec.Compaction`（`contextpolicy.NewCompaction(...)`）。默认关闭；最后一次请求还原已卸载的原文，避免只剩无法读取的引用。详见[工具上下文](CONTEXT_POLICY_CN.md)。
 
 入门代码统一见[快速入门与迁移](QUICKSTART_CN.md)。主模块复杂流程使用 [workflow.Graph[T]](../../workflow/README_CN.md)。
 
@@ -125,13 +125,13 @@ OpenAI 兼容 Provider 改为发送 `tools` 并解析 `tool_calls`，保留旧 `
 
 ## 对照与下一步
 
-终态工具可使用 `Config.ReturnDirectTools` 减少一次模型请求：
+终态工具可使用 `Loop.ReturnDirectTools` 减少一次模型请求：
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
     },
@@ -166,7 +166,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 ## 可组合编排 R2
 
-新增根预算、受控 Runnable 工具、OTel 观察及不可变上下文结果引用；见 [可组合编排指南](COMPOSABLE_ORCHESTRATION_CN.md)。上下文结果卸载使用 `Config.Offloads`，持久运行中读取工具与业务工具一起经宿主 Dispatcher。流预览仍不代表业务终态，core/flow 仅为实验原型。
+新增根预算、受控 Runnable 工具、OTel 观察及不可变上下文结果引用；见 [可组合编排指南](COMPOSABLE_ORCHESTRATION_CN.md)。上下文结果卸载使用 `Context.Offloads`，持久运行中读取工具与业务工具一起经宿主 Dispatcher。流预览仍不代表业务终态，core/flow 仅为实验原型。
 
 根预算在 Builder 的所有执行入口生效。
 
@@ -178,4 +178,4 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 ## 最终结果验收
 
-`Config.OutputValidators` 在中间件与完成回调边界检查最终输出，覆盖纯文本、工具直返、提前结束和回放；不受TurnStopping的纠正额度影响。回调可改写输出，因此最终投递前再次验收，失败不发布成功终态；不会回滚已发生的效果。签名、纯文本能力迁移与恢复清单见[验收与治理指南](EXECUTION_ACCEPTANCE_CN.md)。
+`Output.OutputValidators` 在中间件与完成回调边界检查最终输出，覆盖纯文本、工具直返、提前结束和回放；不受TurnStopping的纠正额度影响。回调可改写输出，因此最终投递前再次验收，失败不发布成功终态；不会回滚已发生的效果。签名、纯文本能力迁移与恢复清单见[验收与治理指南](EXECUTION_ACCEPTANCE_CN.md)。

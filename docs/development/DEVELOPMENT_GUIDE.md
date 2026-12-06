@@ -78,7 +78,7 @@ func isInput(err error) bool { return agentErrors.IsCode(err, agentErrors.CodeIn
 
 ### 新工具
 
-实现 `interfaces.Tool`，或用 `tools.NewFunctionTool` / `NewTypedFunctionTool`。工具注册到 `tools.Registry`，经 `tools.NewDispatcher` 交给 Builder（`WithTools(d.Tools()...)`）；Dispatcher 负责 Schema 校验、授权、管线与持久记录，工具本身不必处理这些。
+实现 `interfaces.Tool`，或用 `tools.NewFunctionTool` / `NewTypedFunctionTool`。工具注册到 `tools.Registry`，经 `tools.NewDispatcher` 交给 Builder（`Spec.Dispatcher`）；Dispatcher 负责 Schema 校验、授权、管线与持久记录，工具本身不必处理这些。
 
 ```go
 type WeatherArgs struct {
@@ -150,7 +150,7 @@ func (c *MyClient) Provider() constants.Provider { return ProviderMy }
 
 ### 新 Agent 中间件
 
-实现 `core/middleware.Middleware`（`Name`/`OnBefore`/`OnAfter`/`OnError`），通常嵌入 `BaseMiddleware` 只覆盖需要的方法，再用 `WithMiddleware` 注册：
+实现 `core/middleware.Middleware`（`Name`/`OnBefore`/`OnAfter`/`OnError`），通常嵌入 `BaseMiddleware` 只覆盖需要的方法，再列入 `Spec.Middleware`：
 
 ```go
 type TenantMiddleware struct {
@@ -167,16 +167,19 @@ func (m *TenantMiddleware) OnBefore(ctx context.Context, req *middleware.Middlew
 	return req, nil
 }
 
-func useMiddleware(client llm.Client) (*builder.ConfigurableAgent, error) {
-	return builder.NewSimpleBuilder(client).WithMiddleware(NewTenantMiddleware("acme")).Build()
+func useMiddleware(ctx context.Context, client llm.Client) (*builder.ConfigurableAgent, error) {
+	return builder.Build(ctx, builder.Spec{
+		Client:     client,
+		Middleware: []middleware.Middleware{NewTenantMiddleware("acme")},
+	})
 }
 ```
 
-这里的 `middleware` 是 `github.com/kart-io/goagent/core/middleware`。改变模型请求、历史或工具调用的行为优先用循环钩子（`WithPreStep`、`WithRequestHook`、`WithRequestError`、`WithTurnStopping`）或 `tools.Pipeline`，它们的持久与恢复语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
+这里的 `middleware` 是 `github.com/kart-io/goagent/core/middleware`。改变模型请求、历史或工具调用的行为优先用循环钩子（`Spec.Hooks` 的 `PreStep`、`RequestHooks`、`RequestErrorHooks`、`TurnStopping`）或 `tools.Pipeline`，它们的持久与恢复语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
 
 ## 调试
 
-- `WithVerbose(true)` 打开 Builder 的详细输出。
+- `Spec.Identity.Verbose: true` 打开 Builder 的详细输出。
 - 用 `core/observe.WithObserver` 接收 agent/model/tool 事件；`devtools.NewRecorder` 记录事件，`devtools.WriteReport` 生成图报告。
 - 持久运行可用 `durable.InspectOperation`、`durable.DiagnoseOperations`、`Runner.Diagnose` / `DurableGraph.Diagnose` 只读诊断；会话日志可用 `testing/replay` 回放。
 

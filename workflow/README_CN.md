@@ -107,7 +107,7 @@ res, err := plan.Run(ctx)     // 仍有步骤未完成时返回 *workflow.PlanSt
 
 ## 执行与事件
 
-编译结果支持 Invoke、Stream、Batch、Pipe、WithConfig、WithCallbacks。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。
+编译结果支持 Invoke、Stream、Batch、Pipe、WithConfig。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。
 
 | Event.Type | Event.Step |
 |---|---|
@@ -187,7 +187,7 @@ go test -race ./workflow -run DurableGraph
 
 ## 单节点内的模型与多工具恢复
 
-持久图和 `core/durable.Runner` 自动向节点 context 注入操作日志。Builder 必须设置 `Config.DurableScope`（例如 `builder.AgentConfig{DurableScope: "agent-name"}`），同一节点内不同逻辑调用使用不同稳定名称。Builder 的原生工具循环会先保存模型计划（调用 ID、参数、用量、Provider 续接状态），整轮 Schema 预检通过后才执行工具；恢复先重放计划和已完成工具结果。工具必须经 `Dispatcher.Tools()` 或声明 `ToolMetadata.DurableCalls` 的适配器接入；裸 Tool 在付费请求前被拒绝。
+持久图和 `core/durable.Runner` 自动向节点 context 注入操作日志。Builder 必须设置 `Identity.DurableScope`（例如 `builder.IdentityConfig{DurableScope: "agent-name"}`），同一节点内不同逻辑调用使用不同稳定名称。Builder 的原生工具循环会先保存模型计划（调用 ID、参数、用量、Provider 续接状态），整轮 Schema 预检通过后才执行工具；恢复先重放计划和已完成工具结果。工具必须经 `Dispatcher.Tools()` 或声明 `ToolMetadata.DurableCalls` 的适配器接入；裸 Tool 在付费请求前被拒绝。
 
 手写多工具节点使用宿主生成的稳定 `ToolInput.CallID`，例如 `"reserve"`、`"notify"`。Dispatcher 将 `父执行键 + tool/CallID` 派生为独立子键，注入工具的 context 与 ExecutionKey。已完成调用直接读取结果；效果已提交但结果未保存的调用只能依靠目标服务对同一子键去重。旧的空 CallID 保持单效果节点行为。
 

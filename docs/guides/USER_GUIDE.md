@@ -32,7 +32,7 @@ Tool failures, argument rejections the model can revise, approval waits, and uns
 
 ## Sessions and Recovery
 
-`Config.SessionID` sets the session ID; `Config.SessionLog` derives model history from the session log; `Config.LongTermMemory` adds cross-session long-term memory (requires `Config.SessionLog`). None of these replace the host's management of tasks awaiting clarification.
+`Identity.SessionID` sets the session ID; `Context.SessionLog` derives model history from the session log; `Context.LongTermMemory` adds cross-session long-term memory (requires `Context.SessionLog`). None of these replace the host's management of tasks awaiting clarification.
 
 Session history, agent session state checkpoints, and the workflow durable.Store have different responsibilities. RunID/CallID/agent scope come from the host and stay stable across recovery; a new task must not reuse the identity of a completed run. For unified wiring see [Host Integration](HOST_INTEGRATION.md).
 
@@ -66,9 +66,9 @@ fmt.Println(output.Result)
 
 ## Context, Retries, and Observation
 
-- Long tool results are handled through `Config.Offloads` and a registered read tool; the old ContextPolicy/WithContextPolicies has been removed, see the [Context Guide](CONTEXT_POLICY.md) for migration.
-- Custom pre-request rewrites use `Config.PreStep`, with the configuration in HookSpec.Version for durable runs; role and business dispatch do not belong in generic context hooks.
-- Transient model errors use `Config.RequestErrorHooks` with `builder.RetryTransient`; WithModelRetry has been removed. Each attempt consumes budget separately, and sub-agents do not automatically inherit the parent's retry hooks.
+- Long tool results are handled through `Context.Offloads` and a registered read tool; the old ContextPolicy/WithContextPolicies has been removed, see the [Context Guide](CONTEXT_POLICY.md) for migration.
+- Custom pre-request rewrites use `Hooks.PreStep`, with the configuration in HookSpec.Version for durable runs; role and business dispatch do not belong in generic context hooks.
+- Transient model errors use `Hooks.RequestErrorHooks` with `builder.RetryTransient`; WithModelRetry has been removed. Each attempt consumes budget separately, and sub-agents do not automatically inherit the parent's retry hooks.
 - `Spec.Middleware` accepts the handler-chain protocol from core/middleware; tool admission and Around/Post are handled by tools.Pipeline, see [Middleware API](../api/MIDDLEWARE_API.md).
 - Observers are read-only and are not business state or checkpoints; the host is responsible for closing borrowed resources.
 
@@ -154,9 +154,11 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
         SessionLog: sessions,
-        SessionID:  "session-001",
     },
 })
 ```
@@ -173,14 +175,14 @@ mem, err := memory.New(memory.Config{
     Index:    memory.NewMemoryIndex(), // Optional; enables vector recall when provided together with Embedder
     Embedder: embedClient,             // llm.EmbeddingClient
     Model:    extractClient,           // Model used by the Worker for extraction, consolidation, and reflection
-    Sessions: sessions,                // Same as Config.SessionLog
+    Sessions: sessions,                // Same as Context.SessionLog
 })
 go mem.Run(ctx, nil) // Asynchronously processes extraction tasks registered at the end of each turn; run mem.RunMaintenance if no Worker runs
 
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  mem.Tools(), // Optional: memory_search, memory_save, memory_replace, memory_forget
-    Config: builder.AgentConfig{
+    Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,
     },
@@ -203,8 +205,10 @@ if err != nil {
 }
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
-        SessionID:  "session-001",
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
         SessionLog: store,
     },
 })
@@ -233,7 +237,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 })
 ```
 
-Cache model answers with `Config.ModelCache` (`Scope` returns a host-trusted isolation identity; the default `EraseAuto` requires `TagKey` when the cache supports tags):
+Cache model answers with `Model.ModelCache` (`Scope` returns a host-trusted isolation identity; the default `EraseAuto` requires `TagKey` when the cache supports tags):
 
 ```go
 import (
@@ -249,7 +253,7 @@ import (
 // tagKey is a []byte of at least 32 bytes; in production read it from secret management, never hard-code it.
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Model: builder.ModelConfig{
         ModelCache: &builder.ModelCache{
             Cache:  cache.NewSimpleCache(5 * time.Minute),
             TTL:    5 * time.Minute,
@@ -351,8 +355,10 @@ agent, err := builder.Build(ctx, builder.Spec{
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
             Spec: tools.HookSpec{Name: "retry-transient"},
             Hook: builder.RetryTransient(3, func(retry int) time.Duration {

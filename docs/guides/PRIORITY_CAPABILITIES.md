@@ -8,7 +8,7 @@ This document summarizes four kinds of entry points: the retriever contract in g
 
 Retrievers live in the separate module [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval) (import path `github.com/kart-io/goagent-contrib/retrieval`); the APIs in this section and the next are all in that module. They satisfy `interfaces.DocumentRetriever` and can be passed directly to `builder.Spec.Retriever`.
 
-Built-in retriever constructors bind the retrieval implementation explicitly, and `Invoke/Stream/Batch/Pipe` and `WithConfig/WithCallbacks` all call that implementation. For a custom retriever, use:
+Built-in retriever constructors bind the retrieval implementation explicitly, and `Invoke/Stream/Batch/Pipe` and `WithConfig` all call that implementation. For a custom retriever, use:
 
 ```go
 r := retrieval.AsRetriever(customDocumentRetriever)

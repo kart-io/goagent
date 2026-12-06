@@ -26,7 +26,7 @@ Implementations: `RunnableFunc` (wraps a function), `RunnablePipe`, `RunnableSeq
 
 Agent state is `core/state.UnifiedState`: a goal anchor, mechanical parameters with provenance, and a plan workspace; see [core/state](state/README.md).
 
-Session persistence and recovery use the session log of [core/session](session/README.md) and `core/durable` (the builder's `WithSessionLog` and `WithDurableScope`).
+Session persistence and recovery use the session log of [core/session](session/README.md) and `core/durable` (the builder's `Spec.Context.SessionLog` and `Spec.Identity.DurableScope`).
 
 ## Usage
 
@@ -75,7 +75,7 @@ There are also `Map`, `GeneratorFunc`, `FromChannel`, and `ToChannel`.
 ## Middleware and Auxiliary Execution Contract
 
 - When `OnBefore` / `OnAfter` returns `(nil, err)` and its own `OnError` suppresses the error, the valid object that entered that stage is kept; when a handler error is suppressed, the partial response provided by the handler is kept, and if there is no response an empty response is constructed and the request state is kept. `OnError` can read the current request through `RequestFromContext`; once the error is cleared, error propagation stops.
-- Per-step tool selection is done by `builder.Spec.Config.ToolFilters`; it only controls which tools the model can see, and host authorization is still enforced by the Dispatcher.
+- Per-step tool selection is done by `builder.Spec.Hooks.ToolFilters`; it only controls which tools the model can see, and host authorization is still enforced by the Dispatcher.
 - Read-only lifecycle observation uses `core/observe.Observer` (or `observe.ObserverFunc`) via `execution.Scope` or `observe.WithObserver`; model usage notifications use `budget.UsageHook`.
 
 ## Code Layout

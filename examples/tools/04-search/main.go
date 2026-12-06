@@ -204,7 +204,6 @@ func main() {
 	fmt.Println("  ✓ 创建模拟搜索引擎")
 	fmt.Println("  ✓ 添加预设搜索响应")
 	fmt.Println("  ✓ 执行搜索查询")
-	fmt.Println("  ✓ 使用不同搜索引擎（Google、DuckDuckGo）")
 	fmt.Println("  ✓ 聚合搜索（多引擎合并去重排序）")
 	fmt.Println("  ✓ 获取搜索元数据")
 	fmt.Println()

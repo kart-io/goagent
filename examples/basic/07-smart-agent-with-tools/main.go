@@ -336,7 +336,7 @@ agent, err := builder.Build(context.Background(), builder.Spec{
         createWeatherAPITool(),
         createAPITool(),
     },
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxIterations: 10,
         Timeout:       5 * time.Minute,
     },

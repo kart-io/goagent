@@ -153,7 +153,7 @@ func TestDefaultAgentConfig(t *testing.T) {
 	assert.False(t, config.Verbose)
 }
 
-func TestNewSimpleBuilder(t *testing.T) {
+func TestBuild_MinimalSpec(t *testing.T) {
 	llmClient := NewMockLLMClient()
 	agent, err := Build(context.Background(), Spec{Client: llmClient})
 
@@ -810,7 +810,7 @@ func TestConfigurableAgent_Execute_WithMetadata(t *testing.T) {
 	assert.NotNil(t, output.Metadata)
 }
 
-// TestAgentBuilder_FineGrainedOptions 测试 Spec.Config 细粒度配置选项
+// TestAgentBuilder_FineGrainedOptions 测试 Spec 配置分组的细粒度字段
 func TestAgentBuilder_FineGrainedOptions(t *testing.T) {
 	mockClient := NewMockLLMClient()
 
@@ -885,7 +885,7 @@ func TestAgentBuilder_FineGrainedOptions(t *testing.T) {
 	})
 }
 
-// TestAgentBuilder_FineGrainedMethods tests declarative AgentConfig fields
+// TestAgentBuilder_FineGrainedMethods tests declarative Spec config group fields
 func TestAgentBuilder_FineGrainedMethods(t *testing.T) {
 	mockClient := NewMockLLMClient()
 

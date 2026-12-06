@@ -32,7 +32,7 @@ type Tool interface {
 | 字段 | 作用 |
 |---|---|
 | `ReturnArgErrors` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
-| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `WithParallelToolCalls(n>=2)` |
+| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `Loop.ParallelToolCalls >= 2` |
 | `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
 | `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
 | `Interruptible` | 可在执行中途调用 `durable.AwaitInput`，须同时声明 `IntentVersion` |
@@ -145,7 +145,7 @@ func (r *Registry) Clear()
 
 ## Dispatcher 与 Pipeline
 
-`NewDispatcher(registry, DispatchConfig)` 在注册表之上提供治理后的调用：并发与排队上限（`MaxConcurrency` 默认 4）、单次 `Timeout`、`Authorize`、`OnResult`，以及 `Pipeline`（PreHook → 审批 → Guard → Around → 工具 → PostHook）。`Dispatcher.Tools()` 返回可交给 `builder.WithTools` 的工具，`Invoke` / `AsRunnable` 供直接调用。没有隐式重试。行为契约见 [执行治理](../guides/EXECUTION_GOVERNANCE.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)；`tools/policy` 提供基于规则的放行/询问/拒绝策略，`tools/spill` 把超长结果写入文件并提供 `read_spill` 读取工具。
+`NewDispatcher(registry, DispatchConfig)` 在注册表之上提供治理后的调用：并发与排队上限（`MaxConcurrency` 默认 4）、单次 `Timeout`、`Authorization`（`interfaces.AuthorizationProvider`）、`OnResult`，以及 `Pipeline`（Pre → 审批 → Guard → Around → 工具 → Post）。`Dispatcher.Tools()` 返回可放入 `builder.Spec.Tools` 的工具，`Invoke` / `AsRunnable` 供直接调用。没有隐式重试。行为契约见 [执行治理](../guides/EXECUTION_GOVERNANCE.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)；`tools/policy` 提供基于规则的放行/询问/拒绝策略，`tools/spill` 把超长结果写入文件并提供 `read_spill` 读取工具。
 
 ## 内置工具
 
@@ -153,7 +153,7 @@ func (r *Registry) Clear()
 |---|---|
 | `tools/compute` | `NewCalculatorTool()`、`NewAdvancedCalculatorTool(CalculatorOperations)` |
 | `tools/http` | `NewAPITool(baseURL, timeout, headers)`、`NewAPIToolBuilder()`（`WithBaseURL`、`WithTimeout`、`WithHeader(s)`、`WithAuth`、`Build`） |
-| `tools/search` | `NewSearchTool(engine SearchEngine)`；引擎：`NewDuckDuckGoSearchEngine()`、`NewGoogleSearchEngine(apiKey, cx)`、`NewAggregatedSearchEngine(engines...)`、`NewMockSearchEngine()` |
+| `tools/search` | `NewSearchTool(engine SearchEngine)`；引擎：`NewMockSearchEngine()`、`NewAggregatedSearchEngine(engines...)`、`NewAggregatedSearchEngineWithTimeout(timeout, engines...)`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | `NewShellTool(allowedCommands, timeout)`（只执行白名单命令）、`NewShellToolBuilder()`、`CommonShellTools()` |
 
 ```go
@@ -161,7 +161,7 @@ shellTool := shell.NewShellTool([]string{"ls", "cat", "grep"}, 10*time.Second)
 calculator := compute.NewCalculatorTool()
 apiTool := http.NewAPITool("https://api.example.com", 30*time.Second,
     map[string]string{"Authorization": "Bearer token"})
-searchTool := search.NewSearchTool(search.NewDuckDuckGoSearchEngine())
+searchTool := search.NewSearchTool(search.NewMockSearchEngine())
 ```
 
 不在本模块的工具：编码工具（`tools/coding`）在 `github.com/kart-io/goagent-harness`；网页爬取与文件操作工具在 [`github.com/kart-io/goagent-contrib/tools/practical`](https://github.com/kart-io/goagent-contrib/tree/master/tools/practical)，数据库查询工具在其子模块 `tools/database`。

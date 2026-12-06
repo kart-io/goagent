@@ -29,14 +29,14 @@ mem, err := memory.New(memory.Config{
     Embedder: embedClient,             // llm.EmbeddingClient
     EmbedModel: "text-embedding-3-small",
     Model:    extractClient,           // 抽取、整理、教训与反思
-    Sessions: sessions,                // 与 AgentConfig.SessionLog 相同的会话日志
+    Sessions: sessions,                // 与 ContextConfig.SessionLog 相同的会话日志
 })
 go mem.Run(ctx, func(err error) { log.Println(err) }) // 不运行 Worker 时改用 go mem.RunMaintenance(ctx, time.Minute, onError)
 
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  mem.Tools(),
-    Config: builder.AgentConfig{
+    Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,
     },

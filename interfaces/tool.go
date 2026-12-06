@@ -33,7 +33,7 @@ type ToolMetadata struct {
 	Idempotent    bool   `json:"idempotent,omitzero"`
 	// ConcurrentSafe declares that Invoke may run concurrently with other
 	// calls of the same turn and limits its own concurrency. It only permits
-	// concurrency; Builder also needs WithParallelToolCalls(n>=2).
+	// concurrency; the builder also needs Loop.ParallelToolCalls >= 2.
 	ConcurrentSafe bool `json:"concurrent_safe,omitzero"`
 	// RequiresFreshState declares that the tool must not run on stale bound
 	// state. A Dispatcher requires input bindings for it and, after admission

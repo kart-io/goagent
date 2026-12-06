@@ -47,7 +47,7 @@ type OffloadConfig struct {
 // the conversation with references, which the model reads back page by page
 // through the read tool (the instance itself, named
 // constants.ToolReadContextResult); references are restored to the originals
-// before the last request. The Builder installs it via WithOffload as a PreStep
+// before the last request. The Builder installs it via Spec.Context.Offloads as a PreStep
 // with an identity, and the host registers the read tool along with the other
 // tools.
 //

@@ -1313,7 +1313,7 @@ func (d *Dispatcher) HookSpecs() []HookSpec {
 
 // Tools returns wrappers suitable for builder.Spec.Tools. They use the same
 // dispatcher limits, validation and authorization as AsRunnable, without retry.
-// A wrapper supports concurrent calls (Builder.WithParallelToolCalls) only when
+// A wrapper supports concurrent calls (builder.LoopConfig.ParallelToolCalls) only when
 // the registered tool declares ToolMetadata.ConcurrentSafe; one undeclared
 // tool in a round makes the whole round sequential.
 func (d *Dispatcher) Tools() []interfaces.Tool {

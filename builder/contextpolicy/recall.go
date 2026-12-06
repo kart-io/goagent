@@ -17,8 +17,8 @@ import (
 // RecallTool lets the model retrieve original messages in this session that
 // were replaced by compaction or offloading (messages rewritten by
 // history/rewrite in the log and not yet undone). The session ID comes from the
-// request context (tools.WithSessionID; the Builder fills in the WithSessionID
-// value by default), so only this session can be read.
+// request context (tools.WithSessionID; the Builder fills in
+// Spec.Identity.SessionID by default), so only this session can be read.
 type RecallTool struct {
 	store  session.Store
 	config RecallConfig
@@ -35,7 +35,7 @@ type RecallConfig struct {
 }
 
 // NewRecallTool returns a recall tool that reads session logs from store; it
-// must use the same store as WithSessionLog. It keeps the fixed caps it always
+// must use the same store as Spec.Context.SessionLog. It keeps the fixed caps it always
 // had (constants.MaxRecallHistoryLimit messages, constants.MaxRecallHistoryRunes
 // per message); use NewRecallToolConfig to choose them.
 func NewRecallTool(store session.Store) (*RecallTool, error) {

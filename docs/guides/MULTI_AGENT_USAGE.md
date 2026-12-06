@@ -16,13 +16,13 @@ controller, err := budget.New(budget.Config{
 ctx := budget.WithController(hostCtx, controller)
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
         AgentID: "coordinator",
     },
 })
 ```
 
-Each agent automatically establishes a call identity; `AgentConfig.AgentID` names the role explicitly, and when it is not set the role is anonymous. A child agent uses its own instance/session and the passed-in context, and inherits the root budget and Observer. Durable calls still need `AgentConfig.DurableScope`; `AgentID` does not replace it. `execution.ConfigureSpec` sets `SessionID`, `DurableScope`, and `AgentID`.
+Each agent automatically establishes a call identity; `IdentityConfig.AgentID` names the role explicitly, and when it is not set the role is anonymous. A child agent uses its own instance/session and the passed-in context, and inherits the root budget and Observer. Durable calls still need `IdentityConfig.DurableScope`; `AgentID` does not replace it. `execution.ConfigureSpec` sets `SessionID`, `DurableScope`, and `AgentID`.
 
 MaxAgentCalls limits the number of saved call nodes, including intermediate agents that make zero model calls; 0 means no limit and negative values are rejected; in-flight ledgers written with DefaultMaxAgentCalls=1000 must keep passing 1000 explicitly, otherwise the configuration change is rejected. Recovering the same logical call does not take an extra slot. A role with the same name can have several different call keys. The root RunID is determined by the Scope or Controller.RootKey; if an existing parent identity or observation root does not match, the call is rejected before the request is sent.
 
@@ -35,7 +35,7 @@ To get tokens and cumulative statistics directly, use the dedicated hook; there 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {
             // e.Model.Tokens: this attempt; KnownFields marks which fields were reported.
             // e.Model.AgentID / AgentCallKey: agent attribution.
@@ -50,7 +50,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 })
 ```
 
-You can also bind parent and child calls together with `budget.WithUsageHook(ctx, hook)`. The parent hook is inherited by child agents by default; a non-nil `AgentConfig.UsageHook` set on a child `builder.Spec` replaces the inherited one, and a nil configuration keeps the inherited one. Calling `budget.WithUsageHook(ctx, nil)` directly clears it. An Observer can work at the same time; when you need several targets, dispatch from a single hook.
+You can also bind parent and child calls together with `budget.WithUsageHook(ctx, hook)`. The parent hook is inherited by child agents by default; a non-nil `IdentityConfig.UsageHook` set on a child `builder.Spec` replaces the inherited one, and a nil configuration keeps the inherited one. Calling `budget.WithUsageHook(ctx, nil)` directly clears it. An Observer can work at the same time; when you need several targets, dispatch from a single hook.
 
 Without a budget, per-call usage is still notified, with HasStatistics=false; no ledger is created implicitly. When the query fails, StatisticsError is non-nil and the per-call Model evidence is still kept; when accounting fails, AccountingCommitted=false and the usage must not be treated as reliably recorded. Callback and query failures do not change the business result.
 
@@ -142,7 +142,7 @@ go run ./agent-usage
 
 The example includes two parallel child agents, one failed retry, and a durable replay. Both outputs show Root=18, parent Self=9, parent Inclusive=18; there are 5 requests, one of which lacks usage, so unknown=1. The example creates and cleans up its own temporary directory and needs no model credentials.
 
-The example receives all descendant notifications through the parent `AgentConfig.UsageHook` and prints hook: live=5 replay=2; the number of notifications is not the same as new cost, and the root total after replay is still 18.
+The example receives all descendant notifications through the parent `IdentityConfig.UsageHook` and prints hook: live=5 replay=2; the number of notifications is not the same as new cost, and the root total after replay is still 18.
 
 See the [design](../design/MULTI_AGENT_HOOKS_AND_USAGE.md) for the implementation basis and the delivery report for verification.
 
@@ -151,8 +151,7 @@ See the [design](../design/MULTI_AGENT_HOOKS_AND_USAGE.md) for the implementatio
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Config: builder.AgentConfig{
-        Reasoning: &usage.ReasoningConfig{Effort: "low"}, // OpenAI-compatible/DeepSeek; the model must support it
+    Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {
             fmt.Println(e.Model.Model, e.Model.ResponseModel) // Requested name and actual name from the response
             if e.Model.KnownFields&usage.Reasoning != 0 {
@@ -163,6 +162,9 @@ agent, err := builder.Build(ctx, builder.Spec{
             }
             // ReasoningConfigured/Reasoning record the explicitly requested settings and do not infer upstream defaults.
         },
+    },
+    Model: builder.ModelConfig{
+        Reasoning: &usage.ReasoningConfig{Effort: "low"}, // OpenAI-compatible/DeepSeek; the model must support it
     },
 })
 ```

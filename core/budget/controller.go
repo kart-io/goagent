@@ -394,13 +394,6 @@ func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 	})
 }
 
-func (c *Controller) now() time.Time {
-	if c == nil || c.clock == nil {
-		return interfaces.SystemClock().Now()
-	}
-	return c.clock.Now()
-}
-
 func (c *Controller) nowFrom(ctx context.Context) time.Time {
 	if c != nil && c.clock != nil {
 		return c.clock.Now()

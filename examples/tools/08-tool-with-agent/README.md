@@ -28,10 +28,12 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: `你是一个智能助手，可以使用以下工具来帮助用户：...`,
     Tools:        toolList,
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
+        Verbose: true,
+    },
+    Loop: builder.LoopConfig{
         MaxIterations: 5,
         Timeout:       60 * time.Second,
-        Verbose:       true,
     },
 })
 

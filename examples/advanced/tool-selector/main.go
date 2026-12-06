@@ -1,4 +1,4 @@
-// tool-selector 用离线模型演示 WithToolFilter：按问题关键词挑选工具，并在每步去掉已经用过的工具，
+// tool-selector 用离线模型演示 Hooks.ToolFilters：按问题关键词挑选工具，并在每步去掉已经用过的工具，
 // 两步任务的每一步因此看到不同的工具集。
 package main
 

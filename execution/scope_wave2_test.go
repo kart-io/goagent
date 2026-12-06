@@ -72,7 +72,7 @@ func TestWave2SingleScopeServicesBudgetAndSessionInheritance(t *testing.T) {
 		mocks.ToolCallReply("lookup", mocks.ToolCall("c1", "lookup_tenant_order", `{"id":"42"}`)),
 		mocks.TextReply("done", "ok"),
 	)
-	// 不再在 Spec.Config 中重复配置 SessionLog 或 SessionID：直接从 Scope 继承。
+	// 不再在 Spec 中重复配置 SessionLog 或 SessionID：直接从 Scope 继承。
 	agent, err := builder.Build(ctx, builder.Spec{
 		Client: client,
 		Tools:  disp.Tools(), Identity: builder.IdentityConfig{AgentID: "wave2-agent",
@@ -89,7 +89,7 @@ func TestWave2SingleScopeServicesBudgetAndSessionInheritance(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, events)
 
-	// 验证 Spec.Config.SessionLog 与 Scope.SessionLog 冲突时显式报错。
+	// 验证 Spec.Context.SessionLog 与 Scope.SessionLog 冲突时显式报错。
 	_, err = builder.Build(ctx, builder.Spec{
 		Client: client, Context: builder.ContextConfig{SessionLog: session.NewMemoryStore()},
 	})

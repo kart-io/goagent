@@ -35,9 +35,9 @@ func main() {
 	fmt.Println("----------------------------")
 	dynamicPromptDemo()
 
-	// 3. Tool Filter (builder.WithToolFilter)
-	fmt.Println("\n3. Tool Filter (builder.WithToolFilter)")
-	fmt.Println("---------------------------------------")
+	// 3. Tool Filter (builder.HooksConfig.ToolFilters)
+	fmt.Println("\n3. Tool Filter (builder.HooksConfig.ToolFilters)")
+	fmt.Println("------------------------------------------------")
 	toolSelectorDemo()
 
 	// 4. Rate Limiter Middleware
@@ -96,7 +96,7 @@ func basicMiddlewareDemo() {
 	fmt.Printf("  Response: %v\n", resp.Output)
 	fmt.Printf("  Duration: %v\n", resp.Duration)
 
-	// 响应缓存已移出中间件链：模型调用缓存通过 builder.WithModelCache 启用
+	// 响应缓存已移出中间件链：模型调用缓存通过 builder.ModelConfig.ModelCache 启用
 	mc := exampleModelCache()
 	fmt.Printf("\n  模型调用缓存配置示例：TTL=%v，标签密钥 %d 字节\n", mc.TTL, len(mc.TagKey))
 }
@@ -104,7 +104,7 @@ func basicMiddlewareDemo() {
 // exampleUserKey 是示例中携带用户 ID 的 ctx 键，实际应由认证中间件写入。
 type exampleUserKey struct{}
 
-// exampleModelCache 返回可传给 builder.WithModelCache 的示例配置。
+// exampleModelCache 返回可传给 builder.ModelConfig.ModelCache 的示例配置。
 func exampleModelCache() builder.ModelCache {
 	return builder.ModelCache{
 		Cache: cache.NewSimpleCache(5 * time.Minute),
@@ -156,7 +156,7 @@ func dynamicPromptDemo() {
 	}
 }
 
-// toolSelectorDemo narrows the tools offered to the model with builder.WithToolFilter.
+// toolSelectorDemo narrows the tools offered to the model with builder.HooksConfig.ToolFilters.
 func toolSelectorDemo() {
 	keywords := map[string][]string{
 		"calculator":  {"calculate", "+"},

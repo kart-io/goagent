@@ -77,7 +77,7 @@ Followup 的派生执行键只标识轮次内的持久操作，不会持久保�
 
 ## 会话与外部环境各自管理
 
-`AgentConfig.SessionLog` 记录模型历史和 history/rewrite；PreStep 改写后续上下文，Offload 将长结果外置并按引用读取。UI 详情、凭据和审计信息不应全部进入模型上下文；脱敏时检查文本与结构化副本。会话日志的重写记录可能包含旧内容，不等于删除历史秘密。
+`ContextConfig.SessionLog` 记录模型历史和 history/rewrite；PreStep 改写后续上下文，Offload 将长结果外置并按引用读取。UI 详情、凭据和审计信息不应全部进入模型上下文；脱敏时检查文本与结构化副本。会话日志的重写记录可能包含旧内容，不等于删除历史秘密。
 
 `session.Store.Fork` 复制历史事件，不撤销工具副作用。宿主分别维护 SessionID、RunID/ExecutionKey、子任务身份和 SandboxID；从旧历史继续时明确选择原环境或新的环境/产物。不要更换执行键来绕过 pending 或重复执行业务。
 

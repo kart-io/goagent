@@ -6,25 +6,23 @@
 
 ```mermaid
 classDiagram
-    class AgentBuilder~S~ {
+    class Spec {
         <<builder>>
-        +WithSystemPrompt(string)
-        +WithTools(...interfaces.Tool)
-        +WithMaxIterations(int)
-        +WithMiddleware(...middleware.Middleware)
-        +WithRetriever(DocumentRetriever, ...RetrievalConfig)
-        +WithSessionID(string)
-        +WithSessionLog(session.Store)
-        +WithDurableScope(string)
-        +WithPreStep / WithToolFilter
-        +WithRequestHook / WithRequestError / WithTurnStopping
-        +WithOffload(*contextpolicy.Offload)
-        +WithCompaction(*contextpolicy.Compaction)
-        +WithLongTermMemory(*memory.Memory)
-        +Build() (*ConfigurableAgent, error)
-        +BuildContext(ctx) (*ConfigurableAgent, error)
+        Client llm.Client
+        SystemPrompt string
+        Tools []interfaces.Tool
+        Dispatcher *tools.Dispatcher
+        Middleware []middleware.Middleware
+        Retriever DocumentRetriever
+        Compaction *contextpolicy.Compaction
+        Identity IdentityConfig
+        Loop LoopConfig
+        Model ModelConfig
+        Context ContextConfig
+        Hooks HooksConfig
+        Output OutputConfig
     }
-    class ConfigurableAgent~S~ {
+    class ConfigurableAgent {
         <<builder>>
         +AsRunnable() *core.StreamRunnable[any, *AgentOutput]
         +ExecuteStream(ctx, input) (<-chan AgentEvent, error)
@@ -55,13 +53,13 @@ classDiagram
         Observer observe.Observer
         Tracer trace.Tracer
     }
-    AgentBuilder --> ConfigurableAgent : Build / BuildContext
+    Spec --> ConfigurableAgent : Build(ctx, spec)
     ConfigurableAgent --> Handle : Start
     Config --> Scope : NewScope
-    Scope ..> AgentBuilder : ConfigureBuilder(b, scope, agentID)
+    Scope ..> Spec : ConfigureSpec(spec, scope, agentID)
 ```
 
-`NewSimpleBuilder` 创建非泛型 `AgentBuilder`，`Build` 得到 `ConfigurableAgent`，状态类型固定为 `*state.UnifiedState`。
+`builder.Build` 校验 `Spec` 后得到 `ConfigurableAgent`，状态类型固定为 `*state.UnifiedState`。
 
 ## Runnable 组合
 
@@ -73,7 +71,6 @@ classDiagram
         +Stream(ctx, I) (<-chan StreamChunk[O], error)
         +Batch(ctx, []I) ([]O, error)
         +Pipe(Runnable[O, any]) Runnable[I, any]
-        +WithCallbacks(...Callback) Runnable[I, O]
         +WithConfig(RunnableConfig) Runnable[I, O]
     }
     class StreamRunnable~I,O~ {
@@ -148,18 +145,18 @@ classDiagram
         <<tools>>
         MaxAttempts, MaxConcurrency, MaxAdmissionConcurrency, MaxQueued int
         Timeout time.Duration
-        Authorize func
+        Authorization AuthorizationProvider
         OnResult func
         ReturnArgumentErrors bool
         Pipeline *Pipeline
     }
     class Pipeline {
         <<tools>>
-        Pre []PreHook
+        Pre []PreRule
         Approver Approver
         Guards []Guard
         Around []Around
-        Post []PostHook
+        Post []PostRule
     }
     Tool <|-- ValidatableTool
     Tool <|-- DescribedTool

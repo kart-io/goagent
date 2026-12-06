@@ -8,7 +8,7 @@
 - **机械平面**：`MechanicalState`，保存订单号、金额这类权威参数。每个值是一个 `StateCell`，带来源（产出工具、调用 ID、回执）、版本与有效期。模型无法通过自由文本改写它们，上下文压缩也不会动它们。
 - **工作区平面**：`PlanWorkspace`，由 `PlanStep` 组成的类型化计划 DAG，含状态流转与复核记录。
 
-Builder 为每个 Agent 持有一个 `UnifiedState`（`WithState`，默认 `NewUnifiedState(GoalAnchor{})`），每次执行都把其中的机械平面绑定到 context，工具与工具派发器通过 `MechanicalStateFrom` 读取。状态保存在进程内；跨进程持久化走 Builder 的 `WithSessionState`，它把状态的 JSON 记入会话日志。
+Builder 为每个 Agent 持有一个 `UnifiedState`（`Spec.State`，默认 `NewUnifiedState(GoalAnchor{})`），每次执行都把其中的机械平面绑定到 context，工具与工具派发器通过 `MechanicalStateFrom` 读取。状态保存在进程内；跨进程持久化走 Builder 的 `Spec.Context.SessionState`，它把状态的 JSON 记入会话日志。
 
 ## 用法
 
@@ -82,5 +82,5 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 
 ## 另见
 
-- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)：`WithState`、`GetState`、`WithSessionState`
+- [Builder API 参考](../../docs/guides/BUILDER_API_REFERENCE_CN.md)：`Spec.State`、`GetState`、`Spec.Context.SessionState`
 - [middleware](../middleware/README_CN.md)：`MiddlewareRequest.State`

@@ -103,7 +103,7 @@ func main() {
     agent, err := builder.Build(context.Background(), builder.Spec{
         Client:       client,
         SystemPrompt: "You are a helpful assistant.",
-        Config: builder.AgentConfig{
+        Loop: builder.LoopConfig{
             MaxIterations: 6,
             Timeout:       30 * time.Second,
         },
@@ -139,9 +139,11 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "You can look up the weather.",
     Tools:        []interfaces.Tool{weather},
-    Config: builder.AgentConfig{
+    Loop: builder.LoopConfig{
         MaxIterations:        6, // includes the final answer
         MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{
             {
                 Spec: tools.HookSpec{Name: "retry-transient"},
@@ -200,14 +202,14 @@ Setting `Spec.Retriever` and `Spec.Retrieval` (`builder.RetrievalConfig{MaxDocum
 
 ### Running Handle and Loop Hooks
 
-With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`Config.PreStep`, `Config.ToolFilters`, `Config.RequestHooks`, `Config.RequestErrorHooks`, `Config.TurnStopping`, `Config.PromptSections`, `Config.PromptContexts`), tool-result offloading (`Config.Offloads`) and session logs (`Config.SessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
+With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`Hooks.PreStep`, `Hooks.ToolFilters`, `Hooks.RequestHooks`, `Hooks.RequestErrorHooks`, `Hooks.TurnStopping`, `Context.PromptSections`, `Context.PromptContexts`), tool-result offloading (`Context.Offloads`) and session logs (`Context.SessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
 
 ### Durable Execution and Orchestration
 
 - [Native orchestration](docs/guides/NATIVE_ORCHESTRATION.md) - `workflow.Graph`, durable graphs via `AsRunnable`, branch-level resume and `tools.Dispatcher`.
 - [Human in the loop](docs/guides/HUMAN_IN_THE_LOOP.md) - approval with human input, mid-execution interrupts, checkpoint and failure semantics; offline examples: `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt`.
 - [Workflow](workflow/README.md) - typed graphs, branches, parallel joins and bounded loops.
-- [Multi-agent usage](docs/guides/MULTI_AGENT_USAGE.md) - `Config.UsageHook` for per-attempt tokens and cumulative statistics, agent identity and unified accounting; examples: [goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
+- [Multi-agent usage](docs/guides/MULTI_AGENT_USAGE.md) - `Identity.UsageHook` for per-attempt tokens and cumulative statistics, agent identity and unified accounting; examples: [goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
 - [Multi-agent patterns](docs/guides/MULTI_AGENT_PATTERNS.md) - `multiagent`: Sequential, Loop, RouterSupervisor, `ParallelStep`, `HandoffPacket` / `HandoffTools` (C4/C5 isolation), and `AdversarialReview` (C3) on top of `workflow`; offline example: `go run ./examples/multi-agent-patterns`.
 - [Composable orchestration](docs/guides/COMPOSABLE_ORCHESTRATION.md) - wrap a child agent or `workflow.DurableGraph` as a tool with `tools.NewRunnableToolFactory`; a child waiting for approval suspends the parent with `builder.ErrAgentWaiting`.
 - [Agent composition and input boundaries](docs/guides/AGENT_COMPOSITION.md) - direct workflows, child-agent tools, pending input and completion scopes.

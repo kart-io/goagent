@@ -25,7 +25,7 @@ defer cancel()
 agent, err := builder.Build(runCtx, builder.Spec{
     Client:     client,
     Dispatcher: dispatcher,
-    Config:     builder.AgentConfig{TokenEstimator: hostEstimate},
+    Model:      builder.ModelConfig{TokenEstimator: hostEstimate},
 })
 ```
 
@@ -62,7 +62,7 @@ Content a tool fetches from outside the system (web pages, search results, HTTP 
 - The Dispatcher sets `trust=untrusted` and `tool=<name>` on such a result (on a copy; the tool's own output is not modified) and adds `tool:<name>`, plus `source:<value>` when the result has a `source` label, to the taint set of the `*state.UnifiedState` bound to ctx. The labels are written to the operation journal with the result, so replaying a completed call after a crash restores the taint without running the tool again.
 - While the taint set is non-empty, every call to a tool that is not `ReadOnly` raises its own approval request, whatever the `Authorization` provider decides: Allow does not cancel it, Deny still aborts. It carries no Grant, so an earlier "allow for this session" does not cover it, and calls made before and after the taint are never merged into one approval. Without an Approver the call is rejected back to the model. Substitution targets are checked the same way.
 - `AuthRequest.TaintedBy` carries the taint set to the provider in both Layer 1 and Layer 2, so a host that wants a stricter rule denies there.
-- Taint lives as long as the `UnifiedState`: it is not cleared between runs, because the untrusted content stays in the session history, and it persists with `Config.SessionState`. A host that wants a clean slate supplies a new state. Because taint belongs to the state, an agent shared by several sessions shares their taint: give each session its own agent.
+- Taint lives as long as the `UnifiedState`: it is not cleared between runs, because the untrusted content stays in the session history, and it persists with `Context.SessionState`. A host that wants a clean slate supplies a new state. Because taint belongs to the state, an agent shared by several sessions shares their taint: give each session its own agent.
 - The Builder binds its state with `state.WithUnifiedState` on every execution. A nested agent starts with the outer agent's taint and hands its own back when it returns, including on failure. A Dispatcher used without a bound `UnifiedState` does not track taint, and tools given with `Spec.Tools` bypass the Dispatcher entirely: use `Spec.Dispatcher` where taint matters.
 
 ## Structural Writeback Gate

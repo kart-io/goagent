@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. `builder.Build` installs `Offload` and `Compaction` as PreSteps with an identity via `Config.Offloads` and `Spec.Compaction`.
+`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. `builder.Build` installs `Offload` and `Compaction` as PreSteps with an identity via `Context.Offloads` and `Spec.Compaction`.
 
 ## Usage
 
@@ -33,7 +33,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload is also the read_context_result tool
     Compaction: compaction,
-    Config: builder.AgentConfig{
+    Context: builder.ContextConfig{
         Offloads:   []*contextpolicy.Offload{offload},
         SessionLog: sessions,
     },
@@ -57,7 +57,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | Deletes all evidence and the reference table of the current result scope |
 | `Offload.Stats()` | Cumulative number of results this instance replaced with references |
 | `NewCompaction(CompactionConfig)` | Validates the configuration, fills in defaults, and returns a `Compaction` |
-| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `Config.SessionLog` |
+| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `Context.SessionLog` |
 | `ResultStore` | Evidence store interface: `PutIfAbsent`, `Get`, `Release`, `PruneReleased` |
 | `NewMemoryStore()` | Concurrency-safe in-memory `ResultStore` |
 | `NewDurableResultStore(durable.Store)` | `ResultStore` backed by a durable store |

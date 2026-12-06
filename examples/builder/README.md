@@ -4,8 +4,8 @@
 
 | 目录 | 内容 | 用到的字段 / 函数 |
 | --- | --- | --- |
-| [simple/](simple/main.go) | 最简 Agent、带工具、常用配置、`QuickAgent`/`ChatAgent`、输出格式 | `builder.Build`、`Spec{Client, SystemPrompt, Tools, Config}`、`AgentConfig{MaxIterations, Temperature, OutputFormat, CustomOutputFormat}` |
-| [core/](core/main.go) | 回调监控、超时与 token 控制、对话记忆多轮对话、错误处理、输出格式 | 上表加 `Spec{Callbacks, ErrorHandler}`、`AgentConfig{Verbose, Timeout, MaxTokens, SessionLog, SessionID}` |
+| [simple/](simple/main.go) | 最简 Agent、带工具、常用配置、`QuickAgent`/`ChatAgent`、输出格式 | `builder.Build`、`Spec{Client, SystemPrompt, Tools}`、`Loop.MaxIterations`、`Model.Temperature`、`Output{OutputFormat, CustomOutputPrompt}` |
+| [core/](core/main.go) | 观察监控、超时与 token 控制、对话记忆多轮对话、错误处理、输出格式 | 上表加 `observe.WithObserver`、`Spec.ErrorHandler`、`Identity{Verbose, SessionID}`、`Loop.Timeout`、`Model.MaxTokens`、`Context.SessionLog` |
 | [advanced/](advanced/main.go) | 统一状态（目标锚点）、带中间件（日志、限流、缓存）的 Agent、会话管理、企业级配置（回调 + 元数据）、输出格式 | 上表加 `Spec{State, Middleware, Metadata}` |
 | [serialization/](serialization/) | 用 `Spec.InputSerializer` 在输入发给模型前脱敏 | `Spec.InputSerializer` |
 
@@ -27,15 +27,17 @@ go run ./examples/builder/advanced
 agent, err := builder.Build(ctx, builder.Spec{
     Client:       llmClient,
     SystemPrompt: "你是一个翻译助手，专门将中文翻译成英文。",
-    Config:       builder.AgentConfig{OutputFormat: builder.OutputFormatPlainText},
+    Output:       builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText},
 })
 
 // core：对话记忆
 agent, err := builder.Build(ctx, builder.Spec{
     Client: llmClient,
-    Config: builder.AgentConfig{
+    Identity: builder.IdentityConfig{
+        SessionID: sessionID,
+    },
+    Context: builder.ContextConfig{
         SessionLog: session.NewMemoryStore(),
-        SessionID:  sessionID,
     },
 })
 

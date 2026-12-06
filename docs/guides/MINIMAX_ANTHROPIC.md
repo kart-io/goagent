@@ -40,16 +40,16 @@ The returned client implements `llm.ToolStreamClient` and can be passed via `bui
 
 The tool loop must fully preserve the assistant message's `ProviderState`, which contains native thinking, signatures, and tool_use. The Builder preserves it automatically; when continuing manually, put the final block's `ToolCalls` and `ProviderState` together into the next assistant message, then append the corresponding tool results. Thinking tokens of `MiniMax-M3.1-Flash` count toward the output limit; do not send `thinking.type=disabled`. The official documentation is authoritative for the provider's specific limits.
 
-If a tool result is itself the complete answer, configure `AgentConfig.ReturnDirectTools` explicitly. Returning complete JSON directly and requiring the model to output only a receipt are different contracts; callers should choose according to business needs.
+If a tool result is itself the complete answer, configure `LoopConfig.ReturnDirectTools` explicitly. Returning complete JSON directly and requiring the model to output only a receipt are different contracts; callers should choose according to business needs.
 
 
 ## Exact Arguments and Receipt Acceptance
 
 Exact identifiers and decimals should be declared as `type: "string"`, and the host validates them field by field against trusted business reference values; keeping `json.Number` only on the decoding side cannot recover digits already truncated upstream.
 
-When the model must answer in a specified format, reuse `AgentConfig.TurnStopping` to check the final text, correct it at most once, and return a failure if it is still wrong. The evaluation reference implementation is [`agentbench.ToolContract`](../../evaluation/agentbench/tool_contract.go); see the [regression test](../../evaluation/agentbench/tool_contract_test.go) for complete assembly and replay. `CheckArguments` should be wired into both Dispatcher authorization and tool execution; `CheckAnswer` should be called again before returning the authoritative final state. This acceptance checker targets this set of synthetic fields; real business should replace it with its own schema, trusted data, and permission rules.
+When the model must answer in a specified format, reuse `HooksConfig.TurnStopping` to check the final text, correct it at most once, and return a failure if it is still wrong. The evaluation reference implementation is [`agentbench.ToolContract`](../../evaluation/agentbench/tool_contract.go); see the [regression test](../../evaluation/agentbench/tool_contract_test.go) for complete assembly and replay. `CheckArguments` should be wired into both Dispatcher authorization and tool execution; `CheckAnswer` should be called again before returning the authoritative final state. This acceptance checker targets this set of synthetic fields; real business should replace it with its own schema, trusted data, and permission rules.
 
-You can set `AgentConfig.MaxIterations: 5` to reserve steps for the stop hook, while limiting the root budget with `MaxModelRequests: 3` and `MaxToolCalls: 1`, and then set a request timeout. A second malformed answer should terminate the run; do not extract JSON fields to stand in for a successful model answer; intermediate streamed text may already have been output. When changing acceptance rules, update the durable scope and budget version to avoid reusing final states from the old policy directly.
+You can set `LoopConfig.MaxIterations: 5` to reserve steps for the stop hook, while limiting the root budget with `MaxModelRequests: 3` and `MaxToolCalls: 1`, and then set a request timeout. A second malformed answer should terminate the run; do not extract JSON fields to stand in for a successful model answer; intermediate streamed text may already have been output. When changing acceptance rules, update the durable scope and budget version to avoid reusing final states from the old policy directly.
 
 ## Bounded Periodic Regression
 

@@ -5,13 +5,13 @@
 
 ## 与 Builder 的关系
 
-`builder.WithMiddleware(...middleware.Middleware)` 注册的中间件包裹整次 Agent 执行（`ExecuteStream`、`AsRunnable` 与 `Start` 都经过同一条链），不是每次模型调用都执行一次。请求中：
+`builder.Spec.Middleware`（`[]middleware.Middleware`）声明的中间件包裹整次 Agent 执行（`ExecuteStream`、`AsRunnable` 与 `Start` 都经过同一条链），不是每次模型调用都执行一次。请求中：
 
 - `Input` 是调用方传入的输入；
 - `State` 是 Agent 状态；
-- `Metadata` 预先填入 `WithMetadata` 设置的键值。
+- `Metadata` 预先填入 `Spec.Metadata` 的键值。
 
-处理器返回的 `Output` 是最终答案，`TokenUsage` 是本次执行的用量。`WithVerbose(true)` 会在用户中间件之前自动加入 `LoggingMiddleware` 与 `TimingMiddleware`。中间件副作用不会自动幂等，契约见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
+处理器返回的 `Output` 是最终答案，`TokenUsage` 是本次执行的用量。`Spec.Identity.Verbose: true` 会在用户中间件之前自动加入 `LoggingMiddleware` 与 `TimingMiddleware`。中间件副作用不会自动幂等，契约见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
 
 ## 接口与类型
 
@@ -46,8 +46,6 @@ type MiddlewareResponse struct {
 
 `BaseMiddleware`（`NewBaseMiddleware(name)`）提供三个钩子的空实现，自定义中间件嵌入它后只覆盖需要的方法。`MiddlewareFunc`（`NewMiddlewareFunc(name, before, after, onError)`）用函数构造中间件，任一函数可为 nil。
 
-`GetMiddlewareRequest` / `PutMiddlewareRequest`、`GetMiddlewareResponse` / `PutMiddlewareResponse` 是对象池。
-
 ## 中间件链
 
 ```go
@@ -64,13 +62,11 @@ func (c *MiddlewareChain) Size() int
 2. 调用处理器。处理器出错时按添加顺序调用 `OnError`，非 nil 返回值替换当前错误，遇到返回 nil 的中间件即停止并吞掉错误；最终错误非 nil 则返回该错误，不再执行 `OnAfter`，错误被吞掉时继续执行 `OnAfter`（处理器未返回响应时补一个空响应）。
 3. 按添加顺序的逆序调用 `OnAfter`。某个 `OnAfter` 出错时调用该中间件的 `OnError`，非 nil 则中止。
 
-`NewImmutableMiddlewareChain(handler, mws...)` 是构造后不可变的链；`NewFastMiddlewareChain(handler, mws...)` 只执行 `OnBefore`。
-
 ## 内置中间件
 
 | 构造函数 | 行为 |
 |---|---|
-| `NewLoggingMiddleware(logger func(string))` | 记录请求、响应与错误；logger 为 nil 时用 `fmt.Println` |
+| `NewLoggingMiddleware(logger func(string))` | 记录请求、响应与错误；logger 为 nil 时经 `logging.Default()`（即 `slog.Default()`）以 info 级别输出 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings()`、`GetAverageLatency()` |
 | `NewRateLimiterMiddleware(maxRequests, window)` | 固定窗口计数，按 `State` 或 `Metadata` 中的 `user_id` 分组，超限时 `OnBefore` 返回错误；`Reset()` |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | 连续失败达到阈值后打开并拒绝请求（成功清零计数，自身的拒绝不计为失败）；超过 resetTimeout 后半开，半开时成功则关闭、失败则重新打开 |
@@ -80,7 +76,7 @@ func (c *MiddlewareChain) Size() int
 | `NewDynamicPromptMiddleware(modifier)` | `Input` 为字符串时，用 modifier 的结果并附加 `State` 中的 `user_name`、`conversation_history` |
 | `NewRandomDelayMiddleware(min, max)` | 随机延迟，用于测试 |
 
-整轮响应缓存中间件已删除。缓存模型答案用 `builder.WithModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。
+整轮响应缓存中间件已删除。缓存模型答案用 `builder.ModelConfig.ModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。
 
 ### 自定义中间件示例
 
@@ -118,9 +114,10 @@ requireInput := middleware.NewMiddlewareFunc("require_input",
     nil, nil,
 )
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithMiddleware(requireInput, newAuditMiddleware(record)).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Middleware: []middleware.Middleware{requireInput, newAuditMiddleware(record)},
+})
 ```
 
 上例中 `requireInput` 的 `OnError` 为 nil，`OnBefore` 的错误原样中止执行。

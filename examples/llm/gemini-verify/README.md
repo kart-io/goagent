@@ -53,7 +53,7 @@ if err != nil { return err }
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{lookupTool},
-    Config: builder.AgentConfig{MaxIterations: 3},
+    Loop:   builder.LoopConfig{MaxIterations: 3},
 })
 if err != nil { return err }
 output, err := agent.AsRunnable().Invoke(ctx, "查询订单的退款期限")

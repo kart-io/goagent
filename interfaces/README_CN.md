@@ -8,9 +8,9 @@
 
 | 接口 | 用途 | 仓库内的使用 / 实现 |
 |---|---|---|
-| `Tool` 及可选接口 | 工具执行 | `builder.WithTools`、`tools` 包的全部工具 |
-| `DocumentRetriever` | 检索证据 | `builder.WithRetriever` |
-| `RequestRetriever` | 带 `TopK` 与元数据过滤（租户、权限）的检索 | `builder.WithRetriever`；设置 `RetrievalConfig.Filter` 时必须实现 |
+| `Tool` 及可选接口 | 工具执行 | `builder.Spec.Tools`、`tools` 包的全部工具 |
+| `DocumentRetriever` | 检索证据 | `builder.Spec.Retriever` |
+| `RequestRetriever` | 带 `TopK` 与元数据过滤（租户、权限）的检索 | `builder.Spec.Retriever`；设置 `RetrievalConfig.Filter` 时必须实现 |
 | `VectorStore` | 向量检索 | 由 goagent-contrib/retrieval 的向量库适配实现 |
 
 ## Tool

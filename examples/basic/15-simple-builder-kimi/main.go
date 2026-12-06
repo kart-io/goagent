@@ -578,7 +578,7 @@ func runMockExample() {
    agent, err := builder.Build(context.Background(), builder.Spec{
        Client:       llmClient,
        SystemPrompt: "你是 Kimi，一个友好的 AI 助手",
-       Config: builder.AgentConfig{
+       Loop: builder.LoopConfig{
            MaxIterations: 10,
            Timeout:       5 * time.Minute,
        },

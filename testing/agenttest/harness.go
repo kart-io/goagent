@@ -306,7 +306,7 @@ func (h *Harness) AssertReported(target error) {
 }
 
 // ConfigureSpec wires spec with the harness's Scope identity and in-memory
-// SessionStore (when spec.Config.SessionLog is nil), failing t on error.
+// SessionStore (when spec.Context.SessionLog is nil), failing t on error.
 func (h *Harness) ConfigureSpec(spec builder.Spec, agentID string) builder.Spec {
 	h.t.Helper()
 	if spec.Context.SessionLog == nil {

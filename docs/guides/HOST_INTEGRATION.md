@@ -37,9 +37,9 @@ The Builder's persistence entry points each handle one concern and cannot substi
 
 | Concern | Entry point | Behavior |
 |---|---|---|
-| Recovery from a mid-run crash | Scope's Journal and `Config.DurableScope` | Records model and tool calls; when resuming with the same execution key, completed operations are replayed |
-| Conversation history | `Config.SessionLog` | History is derived from the session log; a SessionLog can also serve as the durable journal (`session.DurableStore`) |
-| Business state between turns | `Spec.State` | Kept in-process by default; `Config.SessionState` restores state across processes through the session log; otherwise the host persists it, or it becomes the state of a graph compiled with `workflow.Graph[T].CompileDurable` |
+| Recovery from a mid-run crash | Scope's Journal and `Identity.DurableScope` | Records model and tool calls; when resuming with the same execution key, completed operations are replayed |
+| Conversation history | `Context.SessionLog` | History is derived from the session log; a SessionLog can also serve as the durable journal (`session.DurableStore`) |
+| Business state between turns | `Spec.State` | Kept in-process by default; `Context.SessionState` restores state across processes through the session log; otherwise the host persists it, or it becomes the state of a graph compiled with `workflow.Graph[T].CompileDurable` |
 
 The durable journal only replays operation results; it does not save `Spec.State` state.
 
@@ -68,12 +68,12 @@ if err != nil {
 }
 defer cleanup()
 
-spec.Config.Logger = logger
+spec.Identity.Logger = logger
 agent, err := builder.Build(runCtx, spec)
 ```
 
 A runnable version lives in [examples/logging/slogx](../../examples/logging/slogx/). Use slogx v0.2.2 or later: v0.2.0 pins an OpenTelemetry log SDK that does not compile alongside goagent, and v0.2.1 still attaches goagent's internal call stack to error records of run events.
 
-- `Config.Logger` turns every observe event of a run (agent, model call, retry, tool call, cache, usage) into one structured record, in addition to any observer already bound by `execution.Scope`. Records carry identities, durations and error kinds only, never inputs, outputs or provider error text. Failed executions are Error, cancellations and retries are Warn, finished lifecycles are Info, and starts, usage and cache hits are Debug. In nested Agents the outermost Agent with a Logger records the whole run.
+- `Identity.Logger` turns every observe event of a run (agent, model call, retry, tool call, cache, usage) into one structured record, in addition to any observer already bound by `execution.Scope`. Records carry identities, durations and error kinds only, never inputs, outputs or provider error text. Failed executions are Error, cancellations and retries are Warn, finished lifecycles are Info, and starts, usage and cache hits are Debug. In nested Agents the outermost Agent with a Logger records the whole run.
 - Code that receives no logger writes through `logging.Default()`, which reads `slog.Default()` on each call; `slogx.Init` installs it, so the Builder's warnings and the default output of `core/middleware.NewLoggingMiddleware(nil)` and `tools/middleware.NewLoggingMiddleware()` follow the host's configuration.
 - Outside the Builder, `observe.NewLogObserver(logger)` with `observe.AddObserver(ctx, ...)` logs workflows and other producers the same way. Tool middleware takes `WithContextLogger`, `WithCacheContextLogger` and `WithRateLimitContextLogger`.
