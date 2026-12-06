@@ -130,6 +130,7 @@ func stateJSON(t *testing.T, s state) string {
 func TestIncrementalMatchesReferenceModel(t *testing.T) {
 	for _, seed := range []uint64{1, 2, 3, 4} {
 		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			dir := t.TempDir()
 			open := func(cache int) *Memory {

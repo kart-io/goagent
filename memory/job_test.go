@@ -117,12 +117,16 @@ func TestJobLifecycle(t *testing.T) {
 	checkInvariants(t, ns, s)
 }
 
-// 设计 7.1：Enqueue 与 Worker 移除登记随机交错 1000 次，没有任务丢失：全部完成，登记全部移除。
+// 设计 7.1：Enqueue 与 Worker 移除登记随机交错 1000 次（-short 下 200 次），没有任务丢失：全部完成，登记全部移除。
 func TestEnqueueRacesWorker(t *testing.T) {
 	m := workerMemory(t, Config{})
 	ns := []string{"u"}
 	ctx := WithNamespace(context.Background(), ns...)
-	const writers, perWriter = 4, 250
+	const writers = 4
+	perWriter := 250
+	if testing.Short() {
+		perWriter = 50
+	}
 	var wg sync.WaitGroup
 	var enqueued atomic.Bool
 	for w := range writers {
