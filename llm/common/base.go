@@ -411,10 +411,12 @@ func (p *ProviderCapabilities) AddCapability(cap agentllm.Capability) {
 // MapHTTPError maps an HTTP error to a classified error based on status code.
 // This provides consistent error handling across all providers.
 func MapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) error {
-	return WithHTTPStatus(mapHTTPError(err, providerName, model, parseError), err)
+	// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准；只取一次，错误文本与 ProviderError 用同一个值。
+	retryAfter := RetryAfterDuration(err.Headers["Retry-After"], time.Now())
+	return attachProviderError(mapHTTPError(err, providerName, model, parseError, retryAfter), err, retryAfter)
 }
 
-func mapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) *agentErrors.Error {
+func mapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string, retryAfter time.Duration) *agentErrors.Error {
 	// Try to get error message from response body
 	errorMsg := ""
 	if parseError != nil {
@@ -443,9 +445,9 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 		}
 		return agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", providerName, model, agentllm.MessageModelNotFound)
 	case 429:
-		// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
-		if retryAfter := RetryAfterDuration(err.Headers["Retry-After"], time.Now()); retryAfter > 0 {
-			return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, retryAfter)
+		if retryAfter > 0 {
+			// HTTP 日期算出的时长带纳秒零头，文本只保留到秒。
+			return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, retryAfter.Round(time.Second))
 		}
 		return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s)", providerName, model)
 	case 500, 502, 503, 504:
@@ -463,13 +465,18 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 // it; the error code is unchanged. e must be a freshly constructed error that
 // has not been shared.
 func WithHTTPStatus(e *agentErrors.Error, resp HTTPError) *agentErrors.Error {
+	// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
+	return attachProviderError(e, resp, RetryAfterDuration(resp.Headers["Retry-After"], time.Now()))
+}
+
+func attachProviderError(e *agentErrors.Error, resp HTTPError, retryAfter time.Duration) *agentErrors.Error {
 	cause := e.Err
 	if cause == nil {
 		cause = agentErrors.Newf(agentErrors.KindInternal, "HTTP %d", resp.StatusCode)
 	}
 	e.Err = &agentllm.ProviderError{
 		StatusCode: resp.StatusCode,
-		RetryAfter: RetryAfterDuration(resp.Headers["Retry-After"], time.Now()), // wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
+		RetryAfter: retryAfter,
 		Err:        cause,
 	}
 	return e

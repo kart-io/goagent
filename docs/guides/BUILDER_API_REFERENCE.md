@@ -182,12 +182,14 @@ Provider support:
 
 | Provider | Images |
 |---|---|
-| `OpenAIProvider` | Declares `CapabilityVision`; images are sent as image parts |
-| MiniMax | Declares `CapabilityVision`; a request with images sends `max_completion_tokens` (the only limit the vision endpoint reads) instead of `max_tokens` |
-| Kimi, SiliconFlow, Ollama presets | Do not declare vision; image parts are forwarded, and whether they are accepted depends on the model |
-| Anthropic | Rejected |
-| Native Gemini | Rejected |
+| `OpenAIProvider` | Declares `CapabilityVision`. Accepts http(s) URLs and base64 `data:` URIs of png, jpeg, webp or gif; a `data:` URI is decoded and re-encoded in standard form. Any other type, broken base64 or URL scheme returns `KindInvalidInput` before the request is sent |
+| MiniMax | Declares `CapabilityVision`; image URLs are forwarded without a type check. A request with images sends `max_completion_tokens` (the only limit the vision endpoint reads) instead of `max_tokens` |
+| Kimi, SiliconFlow, Ollama presets | Do not declare vision; image URLs are forwarded without a type check, and whether they are accepted depends on the model |
+| Anthropic | Does not declare vision; images are accepted in `user` messages only. Accepts http(s) URLs and base64 `data:` URIs of jpeg, png, gif or webp; base64 is decoded and re-encoded in standard form |
+| Native Gemini | Does not declare vision; images are accepted in `user` messages only. Accepts http(s) and `gs://` URLs and base64 `data:` URIs of png, jpeg, webp, heic or heif; gif is rejected. A URL takes its type from `ImagePart.MIME`, or from the file extension (.png, .jpg/.jpeg, .webp) when that is empty, so a .heic or .heif URL needs `ImagePart.MIME`; a URL with neither is rejected |
 | DeepSeek | Rejected |
+
+Every provider rejects an image without a URL (for example, a `Ref` the resolver did not fill in) with `KindInvalidInput`.
 
 ## Middleware, Observation, and Metadata
 

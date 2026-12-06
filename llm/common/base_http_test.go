@@ -1,6 +1,8 @@
 package common_test
 
 import (
+	"net/http"
+	"regexp"
 	"testing"
 	"time"
 
@@ -156,6 +158,23 @@ func TestMapHTTPError_RateLimit(t *testing.T) {
 			assert.Equal(t, tt.wantRetry, pe.RetryAfter)
 		})
 	}
+}
+
+// HTTP 日期形式的 Retry-After：文本取整到秒，且与 ProviderError.RetryAfter 出自同一次计算。
+func TestMapHTTPError_RateLimitHTTPDate(t *testing.T) {
+	header := time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)
+	err := common.MapHTTPError(common.HTTPError{StatusCode: 429, Headers: map[string]string{"Retry-After": header}}, "test-provider", "test-model", nil)
+	require.Error(t, err)
+
+	var pe *agentllm.ProviderError
+	require.ErrorAs(t, err, &pe)
+	assert.Greater(t, pe.RetryAfter, 80*time.Second)
+	assert.LessOrEqual(t, pe.RetryAfter, 90*time.Second)
+
+	m := regexp.MustCompile(`retry after ([^)]+)\)`).FindStringSubmatch(err.Error())
+	require.Len(t, m, 2, err.Error())
+	assert.Equal(t, pe.RetryAfter.Round(time.Second).String(), m[1])
+	assert.NotContains(t, m[1], ".", "文本不应带秒以下的零头")
 }
 
 func TestMapHTTPError_InternalServerError(t *testing.T) {

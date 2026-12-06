@@ -182,12 +182,14 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 
 | 提供方 | 图片 |
 |---|---|
-| `OpenAIProvider` | 声明 `CapabilityVision`，图片作为图片部件发送 |
-| MiniMax | 声明 `CapabilityVision`；带图片的请求发送 `max_completion_tokens`（视觉接口只读这个上限）而不是 `max_tokens` |
-| Kimi、SiliconFlow、Ollama 预设 | 不声明视觉能力；图片部件照常转发，是否被接受取决于所选模型 |
-| Anthropic | 拒绝 |
-| 原生 Gemini | 拒绝 |
+| `OpenAIProvider` | 声明 `CapabilityVision`。接受 http(s) 地址与 png、jpeg、webp、gif 的 base64 `data:` URI；`data:` URI 解码校验后按标准编码重组。其他类型、base64 损坏或地址协议不支持时返回 `KindInvalidInput`，不发出请求 |
+| MiniMax | 声明 `CapabilityVision`；图片地址不查类型，原样转发。带图片的请求发送 `max_completion_tokens`（视觉接口只读这个上限）而不是 `max_tokens` |
+| Kimi、SiliconFlow、Ollama 预设 | 不声明视觉能力；图片地址不查类型，原样转发，是否被接受取决于所选模型 |
+| Anthropic | 不声明视觉能力；只有 `user` 消息可带图片。接受 http(s) 地址与 jpeg、png、gif、webp 的 base64 `data:` URI，base64 解码校验后按标准编码转发 |
+| 原生 Gemini | 不声明视觉能力；只有 `user` 消息可带图片。接受 http(s)、`gs://` 地址与 png、jpeg、webp、heic、heif 的 base64 `data:` URI；不接受 gif。地址的类型取自 `ImagePart.MIME`，为空时按扩展名（.png、.jpg/.jpeg、.webp）推断，因此 .heic、.heif 地址须给出 `ImagePart.MIME`；两者都没有时拒绝 |
 | DeepSeek | 拒绝 |
+
+所有提供方遇到没有地址的图片（如解析器未填入地址的 `Ref`），都返回 `KindInvalidInput`。
 
 ## 中间件、观察与元数据
 

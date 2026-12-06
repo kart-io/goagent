@@ -80,6 +80,11 @@ func TestOpenAIRejectsUnsupportedImages(t *testing.T) {
 		{"非 base64 编码", agentllm.ImagePart{URL: "data:image/png,raw"}},
 		{"data URI 缺少类型", agentllm.ImagePart{URL: "data:;base64,AAA="}},
 		{"不支持的地址协议", agentllm.ImagePart{URL: "gs://bucket/a.png"}},
+		{"大写协议名不视为 http(s)", agentllm.ImagePart{URL: "HTTP://example.com/a.png"}},
+		{"大写 DATA 前缀不视为 data URI", agentllm.ImagePart{URL: "DATA:image/png;base64,AAA="}},
+		{"URL-safe base64", agentllm.ImagePart{URL: "data:image/png;base64,-_-_"}},
+		{"空的 base64 内容", agentllm.ImagePart{URL: "data:image/png;base64,"}},
+		{"未解析的图片引用", agentllm.ImagePart{Ref: "image:1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,6 +109,7 @@ func TestOpenAINormalizesImageDataURI(t *testing.T) {
 	}{
 		{"类型转小写", agentllm.ImagePart{URL: "data:IMAGE/GIF;base64," + std}, "data:image/gif;base64," + std},
 		{"类型取自 MIME 字段", agentllm.ImagePart{URL: "data:;base64," + std, MIME: "image/webp"}, "data:image/webp;base64," + std},
+		{"去掉 base64 以外的参数", agentllm.ImagePart{URL: "data:image/png;charset=x;base64," + std}, "data:image/png;base64," + std},
 		{"无填充补齐", agentllm.ImagePart{URL: "data:image/jpeg;base64," + base64.RawStdEncoding.EncodeToString(raw)}, "data:image/jpeg;base64," + std},
 	}
 	for _, tt := range tests {
@@ -127,6 +133,16 @@ func TestOpenAICompatibleForwardsImagesUnchecked(t *testing.T) {
 	}
 	require.EqualValues(t, 1, atomic.LoadInt32(requests))
 	require.Contains(t, <-bodies, `"url":"data:image/bmp;base64,AAA"`)
+}
+
+// 兼容服务不查类型，但未解析的图片引用仍在发送前拒绝。
+func TestOpenAICompatibleRejectsUnresolvedImage(t *testing.T) {
+	server, requests, _ := imageRefServer(t)
+	client, err := NewKimiWithOptions(agentllm.WithAPIKey("test"), agentllm.WithBaseURL(server.URL+"/v1"))
+	require.NoError(t, err)
+	_, err = client.CompleteStream(context.Background(), imageRefRequest(agentllm.ImagePart{Ref: "image:1"}))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%v", err)
+	require.Zero(t, atomic.LoadInt32(requests))
 }
 
 func TestOpenAIPlainMessageStaysString(t *testing.T) {
