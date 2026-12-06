@@ -16,6 +16,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/common"
 )
@@ -246,7 +247,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 		send := func(c *agentllm.StreamChunk) bool {
 			c.Index = index
 			index++
-			c.Timestamp = time.Now()
+			c.Timestamp = execscope.Now(ctx)
 			c.Role = shared.RoleAssistant
 			select {
 			case out <- c:
@@ -433,7 +434,7 @@ func (p *GeminiStreamingProvider) StreamWithContext(ctx context.Context, prompt 
 	go func() {
 		defer close(out)
 		send := func(e StreamEvent) bool {
-			e.Timestamp = time.Now()
+			e.Timestamp = execscope.Now(ctx)
 			select {
 			case out <- e:
 				return true

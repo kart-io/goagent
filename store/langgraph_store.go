@@ -7,6 +7,7 @@ import (
 	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/snapshot"
 )
 
@@ -19,12 +20,38 @@ type StoreValue struct {
 	Version   int                    `json:"version"`
 }
 
-// IsExpired checks if the value has expired
-func (v *StoreValue) IsExpired() bool {
+// IsExpired reports whether the value's TTL has elapsed at now.
+func (v *StoreValue) IsExpired(now time.Time) bool {
 	if v.TTL == nil {
 		return false
 	}
-	return time.Since(v.Timestamp) > *v.TTL
+	return now.Sub(v.Timestamp) > *v.TTL
+}
+
+// Option configures the in-memory store implementations.
+type Option func(*options)
+
+type options struct{ clock interfaces.Clock }
+
+// WithClock supplies the clock used for value and event timestamps and TTL
+// checks. A nil clock is ignored; the default is interfaces.SystemClock().
+// The store reads the clock while holding its locks, so the clock must not
+// call back into the store. A StoreWithCache judges business TTL against the
+// backend's Timestamp, so give the backend and the cache the same clock.
+func WithClock(clock interfaces.Clock) Option {
+	return func(o *options) {
+		if clock != nil {
+			o.clock = clock
+		}
+	}
+}
+
+func buildOptions(opts []Option) options {
+	o := options{clock: interfaces.SystemClock()}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
 }
 
 // LangGraphStore 定义带版本、TTL与通知的存储接口。
@@ -85,6 +112,7 @@ const (
 type InMemoryLangGraphStore struct {
 	data      map[string]map[string]*StoreValue
 	watchers  map[string][]*storeWatcher
+	clock     interfaces.Clock
 	mu        sync.RWMutex
 	closed    bool
 	closeOnce sync.Once
@@ -96,10 +124,11 @@ type storeWatcher struct {
 }
 
 // NewInMemoryLangGraphStore creates a new in-memory store
-func NewInMemoryLangGraphStore() *InMemoryLangGraphStore {
+func NewInMemoryLangGraphStore(opts ...Option) *InMemoryLangGraphStore {
 	return &InMemoryLangGraphStore{
 		data:     make(map[string]map[string]*StoreValue),
 		watchers: make(map[string][]*storeWatcher),
+		clock:    buildOptions(opts).clock,
 	}
 }
 
@@ -133,7 +162,7 @@ func (s *InMemoryLangGraphStore) PutWithTTL(ctx context.Context, namespace []str
 		version = existing.Version + 1
 	}
 
-	storeValue.Timestamp = time.Now()
+	storeValue.Timestamp = s.clock.Now()
 	storeValue.Version = version
 
 	// Notify watchers
@@ -142,7 +171,7 @@ func (s *InMemoryLangGraphStore) PutWithTTL(ctx context.Context, namespace []str
 		Namespace: namespace,
 		Key:       key,
 		Value:     storeValue,
-		Timestamp: time.Now(),
+		Timestamp: storeValue.Timestamp,
 	}); err != nil {
 		return err
 	}
@@ -183,7 +212,7 @@ func (s *InMemoryLangGraphStore) readValue(namespace []string, key string) (*Sto
 	}
 
 	// Check expiration
-	if value.IsExpired() {
+	if value.IsExpired(s.clock.Now()) {
 		return nil, agentErrors.New(agentErrors.KindNotFound, "value has expired")
 	}
 
@@ -222,10 +251,11 @@ func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, 
 
 	results := make([]*StoreValue, 0, limit)
 	queryLower := strings.ToLower(query)
+	now := s.clock.Now()
 
 	for key, value := range s.data[ns] {
 		// Skip expired values
-		if value.IsExpired() {
+		if value.IsExpired(now) {
 			continue
 		}
 
@@ -282,7 +312,7 @@ func (s *InMemoryLangGraphStore) Delete(ctx context.Context, namespace []string,
 		Type:      EventTypeDelete,
 		Namespace: namespace,
 		Key:       key,
-		Timestamp: time.Now(),
+		Timestamp: s.clock.Now(),
 	}); err != nil {
 		return err
 	}
@@ -306,9 +336,10 @@ func (s *InMemoryLangGraphStore) List(ctx context.Context, namespace []string) (
 	}
 
 	keys := make([]string, 0, len(s.data[ns]))
+	now := s.clock.Now()
 	for key, value := range s.data[ns] {
 		// Skip expired values
-		if !value.IsExpired() {
+		if !value.IsExpired(now) {
 			keys = append(keys, key)
 		}
 	}
@@ -331,8 +362,9 @@ func (s *InMemoryLangGraphStore) ListWithPrefix(ctx context.Context, namespace [
 	}
 
 	keys := make([]string, 0)
+	now := s.clock.Now()
 	for key, value := range s.data[ns] {
-		if strings.HasPrefix(key, prefix) && !value.IsExpired() {
+		if strings.HasPrefix(key, prefix) && !value.IsExpired(now) {
 			keys = append(keys, key)
 		}
 	}
@@ -354,7 +386,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 	current, exists := s.data[ns][key]
 	if !exists {
 		current = &StoreValue{
-			Timestamp: time.Now(),
+			Timestamp: s.clock.Now(),
 			Version:   0,
 		}
 	}
@@ -380,7 +412,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 
 	// Update version
 	updated.Version = current.Version + 1
-	updated.Timestamp = time.Now()
+	updated.Timestamp = s.clock.Now()
 
 	// Notify watchers
 	if err := s.notifyWatchers(namespace, StoreEvent{
@@ -388,7 +420,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 		Namespace: namespace,
 		Key:       key,
 		Value:     updated,
-		Timestamp: time.Now(),
+		Timestamp: updated.Timestamp,
 	}); err != nil {
 		return err
 	}
@@ -512,11 +544,13 @@ type StoreWithCache struct {
 
 type cacheKey struct{ namespace, key string }
 
-// NewStoreWithCache creates a cached store
-func NewStoreWithCache(backend LangGraphStore, ttl time.Duration) *StoreWithCache {
+// NewStoreWithCache creates a cached store. opts configure the local cache;
+// its clock must match the backend's, because business TTL is checked against
+// the Timestamp the backend recorded.
+func NewStoreWithCache(backend LangGraphStore, ttl time.Duration, opts ...Option) *StoreWithCache {
 	return &StoreWithCache{
 		backend: backend,
-		cache:   NewInMemoryLangGraphStore(),
+		cache:   NewInMemoryLangGraphStore(opts...),
 		ttl:     ttl,
 		expires: make(map[cacheKey]time.Time),
 	}
@@ -526,7 +560,7 @@ func NewStoreWithCache(backend LangGraphStore, ttl time.Duration) *StoreWithCach
 func (s *StoreWithCache) Get(ctx context.Context, namespace []string, key string) (*StoreValue, error) {
 	id := cacheKey{namespaceToString(namespace), key}
 	s.mu.Lock()
-	if deadline := s.expires[id]; !deadline.IsZero() && !time.Now().Before(deadline) {
+	if deadline := s.expires[id]; !deadline.IsZero() && !s.cache.clock.Now().Before(deadline) {
 		s.invalidate(namespace, key)
 	}
 	writes := s.writes
@@ -541,7 +575,7 @@ func (s *StoreWithCache) Get(ctx context.Context, namespace []string, key string
 		return nil, err
 	}
 
-	if value == nil || value.IsExpired() {
+	if value == nil || value.IsExpired(s.cache.clock.Now()) {
 		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 	if err := s.populate(namespace, key, value, writes); err != nil {
@@ -557,7 +591,7 @@ func (s *StoreWithCache) populate(namespace []string, key string, value *StoreVa
 	if err != nil {
 		return err
 	}
-	if copy.IsExpired() {
+	if copy.IsExpired(s.cache.clock.Now()) {
 		return nil
 	}
 	ns := namespaceToString(namespace)
@@ -576,7 +610,7 @@ func (s *StoreWithCache) populate(namespace []string, key string, value *StoreVa
 	}
 	s.cache.data[ns][key] = copy
 	if s.ttl > 0 {
-		s.expires[cacheKey{ns, key}] = time.Now().Add(s.ttl)
+		s.expires[cacheKey{ns, key}] = s.cache.clock.Now().Add(s.ttl)
 	}
 	return nil
 }
@@ -597,7 +631,7 @@ func (s *StoreWithCache) committed(ctx context.Context, namespace []string, key 
 	if !refresh {
 		return
 	}
-	if value, err := s.backend.Get(ctx, namespace, key); err == nil && value != nil && !value.IsExpired() {
+	if value, err := s.backend.Get(ctx, namespace, key); err == nil && value != nil && !value.IsExpired(s.cache.clock.Now()) {
 		_ = s.populate(namespace, key, value, writes)
 	}
 }

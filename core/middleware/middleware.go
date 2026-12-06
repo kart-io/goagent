@@ -390,7 +390,7 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 		duration = response.Duration
 	} else if startTime, ok := response.Metadata["timing_start"].(time.Time); ok {
 		// 回退：从元数据中获取开始时间（直接调用 OnAfter 的场景）
-		duration = time.Since(startTime)
+		duration = execscope.Now(ctx).Sub(startTime)
 	}
 
 	if duration > 0 {

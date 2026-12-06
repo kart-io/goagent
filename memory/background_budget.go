@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/core/budget"
@@ -98,8 +97,7 @@ func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate i
 	}
 	key := fmt.Sprintf("memory/%s/%d", scopeName(ns, scope), seq)
 	err = m.cfg.Background.Budget.ReserveAttributed(ctx, key, estimate, nil)
-	deadline := m.cfg.Background.Budget.Configuration().DeadlineUnixMilli
-	windowExpired := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && deadline > 0 && time.Now().UnixMilli() >= deadline
+	windowExpired := errors.Is(err, budget.ErrDeadlineReached)
 	if errors.Is(err, budget.ErrBudgetFrozen) {
 		return "", errors.Join(errBackgroundFrozen, err)
 	}

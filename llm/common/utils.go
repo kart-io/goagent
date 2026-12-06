@@ -29,6 +29,7 @@ func ParseRetryAfter(header string) int {
 
 	// Try parsing as HTTP-date (RFC1123)
 	if t, err := time.Parse(time.RFC1123, header); err == nil {
+		// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
 		return int(time.Until(t).Seconds())
 	}
 
@@ -54,8 +55,10 @@ func GenerateCallID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		// Fallback to timestamp-based ID if crypto/rand fails
+		// wallclock: 调用 ID 只求唯一，不参与业务时间。
 		return fmt.Sprintf("call_%d", time.Now().UnixNano())
 	}
+	// wallclock: 调用 ID 只求唯一，不参与业务时间。
 	return fmt.Sprintf("call_%d_%s", time.Now().UnixNano(), hex.EncodeToString(b))
 }
 

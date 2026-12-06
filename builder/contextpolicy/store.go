@@ -93,7 +93,7 @@ type resultStore struct {
 // After Release it keeps a tombstone (run key and release time) for the run key
 // to reject late reads and writes; PruneReleased reclaims it.
 func NewMemoryStore() ResultStore {
-	return &resultStore{memory: map[string]map[string]entry{}, released: map[string]time.Time{}, now: time.Now}
+	return &resultStore{memory: map[string]map[string]entry{}, released: map[string]time.Time{}, now: time.Now} // wallclock: 墓碑按真实存活时长回收内存。
 }
 
 // NewDurableResultStore stores immutable evidence snapshots independently of operation records.

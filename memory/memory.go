@@ -194,7 +194,7 @@ func New(cfg Config) (*Memory, error) {
 	cfg.RecallK = min(cfg.RecallK, constants.MaxMemoryRecallK)
 	now := cfg.Now
 	if now == nil {
-		now = time.Now
+		now = time.Now // wallclock: Config.Now 未注入时按文档回退系统时钟。
 	}
 	// 外层的 Graph 字段沿用 G0 的指纹形式：配置不变时 Identity 不变，已有的召回快照照常恢复。
 	fingerprint, err := json.Marshal(struct {

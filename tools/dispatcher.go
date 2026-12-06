@@ -1377,6 +1377,7 @@ func pauseClock(deadline *time.Time) (resume func(), err error) {
 	if deadline.IsZero() {
 		return func() {}, nil
 	}
+	// wallclock: 单次超时截止时间按墙钟生成，剩余时长同用墙钟。
 	remaining := time.Until(*deadline)
 	if remaining <= 0 {
 		return nil, context.DeadlineExceeded

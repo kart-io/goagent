@@ -4,9 +4,9 @@ import (
 	"context"
 	"reflect"
 	"sync"
-	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/snapshot"
 	"github.com/kart-io/goagent/store"
 )
@@ -29,15 +29,35 @@ type Store struct {
 	// Structure: namespace -> metadataKey -> metadataValue -> set of store.Value pointers
 	index map[string]map[string]map[interface{}]map[*store.Value]struct{}
 
+	clock interfaces.Clock
+
 	mu sync.RWMutex
 }
 
+// Option configures a Store.
+type Option func(*Store)
+
+// WithClock supplies the clock used for Created and Updated timestamps. A nil
+// clock is ignored; the default is interfaces.SystemClock().
+func WithClock(clock interfaces.Clock) Option {
+	return func(s *Store) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
+
 // New creates a new in-memory store.
-func New() *Store {
-	return &Store{
+func New(opts ...Option) *Store {
+	s := &Store{
 		data:  make(map[string]map[string]*store.Value),
 		index: make(map[string]map[string]map[interface{}]map[*store.Value]struct{}),
+		clock: interfaces.SystemClock(),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Put 保存独立快照，并保留已有元数据。
@@ -53,7 +73,7 @@ func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key str
 	}
 	storeValue := input.(*store.Value)
 	nsKey := namespaceToKey(namespace)
-	now := time.Now()
+	now := s.clock.Now()
 	storeValue.Updated = now
 	storeValue.Key = key
 	storeValue.Created = now

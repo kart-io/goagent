@@ -233,7 +233,7 @@ func (w *StreamWriter) Write(delta string) error {
 	chunk := &StreamChunk{
 		Delta:     delta,
 		Index:     0,
-		Timestamp: time.Now(),
+		Timestamp: time.Now(), // wallclock: StreamWriter 不持有 ctx，宿主自写的流按真实时间打戳。
 		Done:      false,
 	}
 

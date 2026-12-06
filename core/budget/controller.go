@@ -425,7 +425,7 @@ func (c *Controller) checkDeadline(ctx context.Context) error {
 		return err
 	}
 	if c.config.DeadlineUnixMilli > 0 && !c.nowFrom(ctx).Before(time.UnixMilli(c.config.DeadlineUnixMilli)) {
-		return fmt.Errorf("根预算截止时间已到: %w", context.DeadlineExceeded)
+		return fmt.Errorf("%w: %w", ErrDeadlineReached, context.DeadlineExceeded)
 	}
 	return nil
 }

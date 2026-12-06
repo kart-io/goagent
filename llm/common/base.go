@@ -466,7 +466,7 @@ func WithHTTPStatus(e *agentErrors.Error, resp HTTPError) *agentErrors.Error {
 	}
 	e.Err = &agentllm.ProviderError{
 		StatusCode: resp.StatusCode,
-		RetryAfter: RetryAfterDuration(resp.Headers["Retry-After"], time.Now()),
+		RetryAfter: RetryAfterDuration(resp.Headers["Retry-After"], time.Now()), // wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
 		Err:        cause,
 	}
 	return e

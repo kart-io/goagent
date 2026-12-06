@@ -55,6 +55,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | — | `multiagent.IsolateMember`（权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `DelegationChain`，退出或失败时自动回收 `RevokeGrants` 与环境句柄） |
 | — | `multiagent.NewAdversarialReview` / `AdversarialReviewer`（构造强校验独立性来源，非平凡产出零问题标记 `VerdictSuspicious`，每轮向 `observe` 写 `issues_per_turn`）与 `StepMeta` / `TopologyMetadata` |
 
+### 破坏性变更：时间读取统一走注入时钟，墙钟调用须显式标注
+
+此前部分包混用 Scope 时钟与墙钟：预算截止已按控制器时钟判定，后台维护却按墙钟判断窗口；熔断器用 Scope 时钟记录失败时间、用墙钟计算恢复。注入固定时钟时，两边结论互相矛盾。
+
+| 旧 | 新 |
+|---|---|
+| `store.StoreValue.IsExpired()` 内部读 `time.Now()` | `IsExpired(now time.Time)`，由调用方传入当前时间 |
+| `store.NewInMemoryLangGraphStore()`、`store.NewStoreWithCache(backend, ttl)`、`store/memory.New()` 固定使用墙钟 | 增加可变参数选项：`store.WithClock`、`memory.WithClock` 注入 `interfaces.Clock`（nil 忽略，默认系统时钟）；`NewStoreWithCache` 把选项传给内部缓存，缓存时钟须与后端一致；时钟在持锁时读取，不得回调同一存储 |
+| 根预算截止只返回包裹 `context.DeadlineExceeded` 的错误 | 新增哨兵 `budget.ErrDeadlineReached`（`KindTimeout`），仍可用 `errors.Is(err, context.DeadlineExceeded)` 匹配 |
+
+- `memory` 后台维护改为按 `budget.ErrDeadlineReached` 判断预算窗口是否已过，不再自读墙钟比较截止时间。
+- `core/middleware`：`CircuitBreakerMiddleware` 的半开判断、`TimingMiddleware` 的回退耗时计算改用 `execscope.Now(ctx)`，与记录时间用同一时钟。
+- `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
+- `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
+
 ### 新增：`a2a/remote` 与 `mcp/remote` 透传 `Principal` 委托链
 
 此前经 `a2a/remote` 或 `mcp/remote` 调用远端 Agent/工具时，调用者 `Principal` 与 `DelegationChain` 未随请求透传，对端审计只能看到服务账号。

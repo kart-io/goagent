@@ -264,7 +264,7 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		return resp.ValidationError(fmt.Sprintf("unsupported HTTP method: %s", method), shared.FieldMethod, method)
 	}
 
-	duration := time.Since(startTime)
+	duration := time.Since(startTime) // wallclock: 测量外部 HTTP 请求真实墙钟耗时。
 
 	if err != nil {
 		// 网络错误，完全失败；错误文本含完整请求 URL，先脱敏

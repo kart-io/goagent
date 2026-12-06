@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/sashabaranov/go-openai"
 
@@ -13,6 +12,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
@@ -129,7 +129,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		send := func(chunk *agentllm.StreamChunk) bool {
 			chunk.Index = index
 			index++
-			chunk.Timestamp = time.Now()
+			chunk.Timestamp = execscope.Now(ctx)
 			select {
 			case out <- chunk:
 				return true

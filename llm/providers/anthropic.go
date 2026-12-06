@@ -15,6 +15,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/common"
 )
@@ -305,6 +306,7 @@ func anthropicProviderError(err error) *agentllm.ProviderError {
 		e.StatusCode = apiErr.StatusCode
 		e.QuotaExhausted = string(apiErr.Type()) == "billing_error"
 		if apiErr.Response != nil {
+			// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
 			e.RetryAfter = common.RetryAfterDuration(apiErr.Response.Header.Get("Retry-After"), time.Now())
 		}
 	}
@@ -355,7 +357,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 		var content strings.Builder
 		index := 0
 		send := func(chunk *agentllm.StreamChunk) bool {
-			chunk.Index, chunk.Timestamp = index, time.Now()
+			chunk.Index, chunk.Timestamp = index, execscope.Now(ctx)
 			index++
 			select {
 			case out <- chunk:

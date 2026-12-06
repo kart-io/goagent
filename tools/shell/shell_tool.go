@@ -219,7 +219,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	// wallclock: 测量子进程执行真实墙钟耗时。
 	startTime := time.Now()
 	err = cmd.Run()
-	duration := time.Since(startTime)
+	duration := time.Since(startTime) // wallclock: 测量子进程执行真实墙钟耗时。
 
 	exitCode := 0
 	if cmd.ProcessState != nil {

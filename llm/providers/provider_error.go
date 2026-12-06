@@ -34,6 +34,7 @@ func (d retryAfterDoer) Do(req *http.Request) (*http.Response, error) {
 	resp, err := d.next.Do(req)
 	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
 		if slot, ok := req.Context().Value(retryAfterKey{}).(*time.Duration); ok {
+			// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
 			*slot = common.RetryAfterDuration(resp.Header.Get("Retry-After"), time.Now())
 		}
 	}

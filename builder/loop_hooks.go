@@ -144,6 +144,7 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 		} else {
 			delay = max(backoff(f.Attempt+1), 0)
 		}
+		// wallclock: ctx 截止时间由运行时按墙钟计时，剩余时长须用墙钟比较。
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
 			return RequestErrorDecision{}, nil
 		}

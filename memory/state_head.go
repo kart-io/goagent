@@ -296,9 +296,11 @@ func (m *Memory) materialize(ctx context.Context, st durable.Store, ns []string,
 		return view{cur: e.cur, base: e.base, baseIdx: e.baseIdx, deps: e.deps, ov: e.ov, idx: e.idx}, nil
 	}
 	ch := m.decodes.DoChan(key+"#"+scope+"#"+h.CommitID, func() (any, error) {
+		// wallclock: 解码耗时统计，测的是真实耗时。
 		start := time.Now()
 		v, err := m.decode(context.WithoutCancel(ctx), st, ns, scope, h)
 		if err == nil {
+			// wallclock: 解码耗时统计，测的是真实耗时。
 			m.cache.decoded(time.Since(start))
 			m.cache.put(v.entry(key, scope, h.Base, h.CommitID, h.OverlayBytes))
 		}

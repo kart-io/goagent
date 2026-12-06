@@ -19,3 +19,5 @@ Watch 是有缓冲、非阻塞的尽力通知，缓冲满仍会丢事件；它�
 `StoreWithCache` 缓存完整 StoreValue，包括后端 Version、Timestamp、Metadata 与业务 TTL。配置 ttl 为正时另设本地淘汰期限；ttl<=0 表示不额外限制缓存寿命，业务 TTL 始终按原 Timestamp 判断。后端成功写入后先失效，再尽力读取完整条目预热；预热失败不会把已提交写入误报为失败。冷缓存删除或更新也保持后端成功结果。包装器内的 Get 与写操作串行，避免冷读与失效交错发布旧值。这个锁会串行化该实例的后端 I/O；大规模并发场景需要衡量吞吐。
 
 缓存不会监听直接写入后端或其他包装器的修改，可能在配置期限内返回旧值；宿主需自行限制这种用法或选择较短 ttl。Search、List、Watch 继续使用后端能力。Close 仍同时关闭包装器缓存与后端，注入后端的生命周期由现有接口约定负责。
+
+每个存储实例的时间戳与业务 TTL 都读自己的实例时钟。默认使用系统时钟；测试或回放可用 `store.WithClock` / `memory.WithClock` 注入 `interfaces.Clock`。时钟在存储持锁时读取，不得回调同一存储。`NewStoreWithCache` 把选项传给内部缓存，缓存淘汰期限与业务 TTL 都按缓存时钟判断，而业务 TTL 的起点是后端写入的 Timestamp，因此后端与缓存须注入同一个时钟。`StoreValue.IsExpired(now)` 由调用方传入当前时间，不再自读墙钟。

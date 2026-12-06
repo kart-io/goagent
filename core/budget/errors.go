@@ -15,6 +15,9 @@ var (
 	ErrBudgetFrozen = agentErrors.New(agentErrors.KindRateLimited, "共享预算池已冻结")
 	// ErrReservationExists reports that a reservation key has already been recorded.
 	ErrReservationExists = agentErrors.New(agentErrors.KindAlreadyExists, "model request reservation already exists")
+	// ErrDeadlineReached reports that the root deadline has passed by the
+	// controller's clock. Errors carrying it also match context.DeadlineExceeded.
+	ErrDeadlineReached = agentErrors.New(agentErrors.KindTimeout, "根预算截止时间已到")
 	// ErrTokenEstimateRequired reports that a token limit requires a host estimator.
 	ErrTokenEstimateRequired = agentErrors.New(agentErrors.KindInvalidInput, "token limit requires a host estimate")
 )

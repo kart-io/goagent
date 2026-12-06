@@ -276,7 +276,7 @@ func (m *CircuitBreakerMiddleware) OnBefore(ctx context.Context, request *Middle
 	switch state {
 	case "open":
 		// Check if we should transition to half-open
-		if time.Since(lastFailure) > m.resetTimeout {
+		if execscope.Now(ctx).Sub(lastFailure) > m.resetTimeout {
 			m.mu.Lock()
 			m.state = "half-open"
 			m.mu.Unlock()

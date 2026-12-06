@@ -17,6 +17,7 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 )
@@ -550,4 +551,20 @@ func TestFrozenPoolDefersMaintenanceWithoutCountingAttempts(t *testing.T) {
 	j, _, err := m.Job(ctx, "k")
 	require.NoError(t, err)
 	require.Equal(t, JobDone, j.Status)
+}
+
+// 预算注入时钟后，截止判断只能以预算的时钟为准；用系统时钟复核会把已过的窗口当成普通错误。
+func TestReserveBackgroundUsesBudgetClockForDeadline(t *testing.T) {
+	st := newHookStore(t)
+	deadline := time.Now().Add(time.Hour)
+	c, err := budget.NewDurable(budget.Config{RootKey: "clock", Version: "1", MaxModelRequests: 5, MaxReservedTokens: 100000, TokenPolicyVersion: "1", DeadlineUnixMilli: deadline.UnixMilli()}, st,
+		budget.WithClock(interfaces.ClockFunc(func() time.Time { return deadline.Add(time.Minute) })))
+	require.NoError(t, err)
+	b := maintenanceConfig(t, newHookStore(t), "clock", 5)
+	b.Budget = c
+	m := durableMemory(t, st, Config{Background: b, Model: &scriptedModel{reply: func(string, string) (string, error) { return "{}", nil }}})
+	ctx := m.maintenanceContext(context.Background(), testNS, initialScope)
+	err = m.chatJSON(ctx, "system", "user", &struct{}{})
+	require.ErrorIs(t, err, errBackgroundBudget)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

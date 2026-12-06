@@ -56,6 +56,7 @@ func TestBudgetDeadlineBindsExecutionAndStopsAdmission(t *testing.T) {
 	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 	require.ErrorIs(t, c.Reserve(context.Background(), "model"), context.DeadlineExceeded)
 	require.ErrorIs(t, c.ReserveTool(context.Background(), "tool"), context.DeadlineExceeded)
+	require.ErrorIs(t, c.ReserveTool(context.Background(), "tool"), ErrDeadlineReached, "调用方须能区分预算截止与其他超时")
 }
 
 func TestBudgetRejectsOldStorageFormats(t *testing.T) {
