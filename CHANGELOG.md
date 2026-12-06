@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 未设置 `Identity.SessionID` 且上下文没有 `tools.WithSessionID` 时，缺省会话 ID 由 `session-<纳秒时间戳>` 改为 `session-<UUID>`：此前取自执行时钟，宿主注入固定时钟（测试或回放）时多个 Agent 会拿到同一 ID，共用会话日志与会话级批准。
 
+`plugin.Compose` 的 `ExcludeTools`、`RemoveHook`、`RemoveMiddleware` 中任何一个名字未命中所选插件的贡献时，返回 `KindNotFound`，一次列出全部未匹配项；此前静默忽略，拼错的名字会让宿主想禁用的工具或钩子照样生效。`RemoveHook` 须写完整名 `plugin/<插件名>/<钩子名>`；排除未被 `Only` 选中插件的贡献也会报错，迁移时删掉这类排除项。
+
+`tools.Dispatcher` 在持久运行中遇到迟到的成功（工具已生效但调用方 ctx 已结束）时，若回执单元写回机械状态失败（如目标已被并发写为不可变单元），返回的错误同时包含取消原因与写回错误（`KindConflict` 等）；此前写回错误被丢弃，调用方只看到 `context canceled`。
+
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
 
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ func Dispatch(cfg tools.DispatchConfig) ComposeOption {
 
 // ExcludeTools omits named plugin-contributed tools from the composed Spec,
 // allowing the host to disable specific tools without rejecting the whole plugin.
+// Compose fails with KindNotFound if a name matches no selected plugin tool.
 func ExcludeTools(names ...string) ComposeOption {
 	return func(c *composeConfig) {
 		if c.excludeTools == nil {
@@ -60,6 +62,7 @@ func ExcludeTools(names ...string) ComposeOption {
 
 // RemoveHook omits plugin-contributed loop hooks matching the given full hook
 // names (e.g., "plugin/<pluginName>/<hookName>") from the composed Spec.
+// Compose fails with KindNotFound if a name matches no selected plugin hook.
 func RemoveHook(fullNames ...string) ComposeOption {
 	return func(c *composeConfig) {
 		if c.removeHooks == nil {
@@ -74,7 +77,8 @@ func RemoveHook(fullNames ...string) ComposeOption {
 }
 
 // RemoveMiddleware omits plugin-contributed middleware matching the given
-// middleware names from the composed Spec.
+// middleware names from the composed Spec. Compose fails with KindNotFound if
+// a name matches no selected plugin middleware.
 func RemoveMiddleware(names ...string) ComposeOption {
 	return func(c *composeConfig) {
 		if c.removeMiddleware == nil {
@@ -115,6 +119,9 @@ func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...Compos
 		contributions[i] = c
 	}
 	if err := validate(selected, contributions); err != nil {
+		return builder.Spec{}, err
+	}
+	if err := checkRemovals(selected, contributions, cfg); err != nil {
 		return builder.Spec{}, err
 	}
 	toolset, err := collectTools(contributions, cfg.dispatch, cfg.excludeTools)
@@ -222,6 +229,47 @@ func validate(selected []Plugin, cs []Contribution) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkRemovals 要求每个排除项都命中所选插件的贡献：拼错的名字若被静默忽略，宿主想禁用的工具或钩子会照样生效。
+func checkRemovals(selected []Plugin, cs []Contribution, cfg composeConfig) error {
+	toolNames, hookNames, mwNames := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i, p := range selected {
+		c := cs[i]
+		for _, t := range c.Tools {
+			toolNames[t.Name()] = true
+		}
+		for _, m := range c.Middleware {
+			mwNames[m.Name()] = true
+		}
+		addHookNames(hookNames, p, c.PreSteps)
+		addHookNames(hookNames, p, c.ToolFilters)
+		addHookNames(hookNames, p, c.RequestHooks)
+		addHookNames(hookNames, p, c.RequestErrors)
+		addHookNames(hookNames, p, c.TurnStopping)
+	}
+	var errs []error
+	for _, r := range []struct {
+		kind       string
+		want, have map[string]bool
+	}{
+		{"工具", cfg.excludeTools, toolNames},
+		{"钩子", cfg.removeHooks, hookNames},
+		{"中间件", cfg.removeMiddleware, mwNames},
+	} {
+		for _, name := range slices.Sorted(maps.Keys(r.want)) {
+			if !r.have[name] {
+				errs = append(errs, agentErrors.Newf(agentErrors.KindNotFound, "要排除的%s %q 不在所选插件的贡献中", r.kind, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func addHookNames[F any](set map[string]bool, p Plugin, rules []builder.HookRule[F]) {
+	for _, r := range pluginRules(p, rules) {
+		set[r.Spec.Name] = true
+	}
 }
 
 func hookRules[F any](bad func(string, ...any), kind string, rules []builder.HookRule[F]) {

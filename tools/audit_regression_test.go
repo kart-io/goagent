@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -175,6 +176,33 @@ func TestLateSuccessAppliesCellsBeforeReturn(t *testing.T) {
 	require.True(t, ok, "迟到的成功必须把回执单元写回状态")
 	require.Equal(t, "ord-new", cell.Value)
 	require.Equal(t, 1, runs)
+}
+
+// 迟到的成功写回失败（如目标单元已被并发写成不可变）时，调用方必须同时看到取消与写回错误，不能只剩 context canceled。
+func TestLateSuccessReportsWritebackFailure(t *testing.T) {
+	store := session.DurableStore(session.NewMemoryStore(), "late-success-conflict")
+	base := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), store)
+	ms := state.NewMechanicalState()
+	ctx, cancel := context.WithCancel(state.WithMechanicalState(base, ms))
+	defer cancel()
+
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(NewBaseTool("create_order", "create", `{"type":"object","properties":{}}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		require.NoError(t, ms.SetCell(plainCell(orderCell, "ord-other", 1, true)))
+		cancel()
+		return &interfaces.ToolOutput{Success: true, Result: map[string]any{"receipt": map[string]any{"id": "ord-new"}}}, nil
+	})))
+	d, err := NewDispatcher(reg, DispatchConfig{
+		Bindings: map[string]ToolBinding{"create_order": {Outputs: []OutputBinding{{Path: "receipt.id", Cell: orderCell}}}},
+	})
+	require.NoError(t, err)
+
+	_, err = d.Invoke(ctx, ToolRequest{Name: "create_order", Input: &interfaces.ToolInput{Args: map[string]any{}, CallID: "c1"}})
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "写回冲突不得被吞掉: %v", err)
+	cell, ok := ms.GetCell(orderCell)
+	require.True(t, ok)
+	require.Equal(t, "ord-other", cell.Value, "不可变单元保持原值")
 }
 
 // reconcileProbe 记录自己的核对次数与收到的参数；首次执行生效后应答丢失（阻塞到 ctx 结束）。

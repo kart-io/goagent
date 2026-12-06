@@ -733,24 +733,18 @@ func (d *Dispatcher) invokeDurable(
 		// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
 		// 避免并发或后续同幂等键调用看不到回执而重复执行。
 		if record != nil && record.Status == "completed" {
-			if _, lateCells, _, decodeErr := decodeJournaledOutput(record.Value); decodeErr == nil && len(lateCells) > 0 {
-				if cms, bound := state.MechanicalStateFrom(ctx); bound {
-					_ = applyCells(cms, lateCells)
-				}
+			_, lateCells, _, decodeErr := decodeJournaledOutput(record.Value)
+			if decodeErr == nil {
+				decodeErr = applyJournaledCells(ctx, entry.name, lateCells)
 			}
+			err = errors.Join(err, decodeErr)
 		}
 		return nil, nil, false, err
 	}
 	// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
 	out, cells, writeback, err := decodeJournaledOutput(record.Value)
-	if err == nil && len(cells) > 0 {
-		// 替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
-		cms, bound := state.MechanicalStateFrom(ctx)
-		if !bound {
-			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", entry.name)
-		} else {
-			err = applyCells(cms, cells)
-		}
+	if err == nil {
+		err = applyJournaledCells(ctx, entry.name, cells)
 	}
 	releaseWriteback()
 	if err == nil && writeback != nil && !record.Replayed {
@@ -763,6 +757,18 @@ func (d *Dispatcher) invokeDurable(
 		err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: entry.name})
 	}
 	return out, writeback, record.Replayed, err
+}
+
+// applyJournaledCells 把日志记录的单元写回 ctx 的机械状态；替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
+func applyJournaledCells(ctx context.Context, tool string, cells []state.StateCell) error {
+	if len(cells) == 0 {
+		return nil
+	}
+	cms, bound := state.MechanicalStateFrom(ctx)
+	if !bound {
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q journaled state cells, but ctx has no MechanicalState", tool)
+	}
+	return applyCells(cms, cells)
 }
 
 func (d *Dispatcher) deliverOrDefer(caller, resultCtx context.Context, deferred *deferredResult, result DispatchResult, emit func(*core.StreamEvent) error, endTool func(error, bool), handedOff *bool) error {
