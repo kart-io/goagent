@@ -74,6 +74,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
 - `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
 
+### 变更：`memory_search` 的输出受 `RecallRunes` 限制
+
+此前 `memory_search` 按 `k`（最大 50）返回完整正文，并附带关系与主题，输出没有上限。
+
+- 记忆、关系、主题按顺序依次放入，各条目 JSON 编码后的字符数合计不超过 `memory.Config.RecallRunes`。外层键名、括号和逗号不计入，所以整个输出可能略超过这个值。与召回块共用这一额度，不新增配置。放不下的条目跳过，排在后面、更短的条目仍可放入。
+- 记忆在前，占满额度时关系与主题返回空数组。`RecallRunes` 过小，或单条记录就超过额度时，结果为空，只带 `omitted`。
+- 有条目没放下时，结果带 `omitted` 字段，值为跳过的条数；全部放入时不带这个字段。
+
 ### 新增：模型响应后钩子 `Hooks.ResponseHooks`
 
 - `builder.HooksConfig.ResponseHooks`（`[]HookRule[ResponseHook]`，阶段 `tools.StagePostModel`）在原生工具循环每次模型成功响应之后、执行工具调用或采纳答复之前运行。钩子拿到 `ModelResponse` 的只读副本，返回错误即以该错误中止运行：被拒响应不进入历史、会话日志与模型缓存，其工具调用不执行，已流出的文本不撤回。只支持 enforce 模式；`FailOpen` 出错时跳过并发出 `hook_fail_open`，不接受 `FailClosed`。与其他循环钩子一样要求 `llm.ToolStreamClient` 且配置了工具。

@@ -93,6 +93,7 @@ type Config struct {
 
 	RecallK int `json:"recall_k"`
 	// RecallRunes 是整个召回块的字符上限，含块头（约 60 个字符）与换行；小于块头时召回块总为空。
+	// memory_search 的结果也受它限制：各条目 JSON 编码后的字符数合计不超过此值，外层结构不计入。
 	RecallRunes int `json:"recall_runes"`
 	// ContextLayout optionally limits pinned records within RecallRunes.
 	ContextLayout       *ContextLayout `json:"context_layout,omitempty"`

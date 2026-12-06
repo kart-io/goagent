@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -15,7 +16,7 @@ import (
 func (m *Memory) Tools() []interfaces.Tool {
 	return []interfaces.Tool{
 		&memoryTool{
-			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。",
+			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。结果有字符上限，omitted 是因此没有返回的条数，需要时换更具体的 query。",
 			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
 			run: func(ctx context.Context, args map[string]any) (any, error) {
 				query, _ := args["query"].(string)
@@ -41,7 +42,39 @@ func (m *Memory) Tools() []interfaces.Tool {
 				for i, c := range graph.Communities {
 					topics[i] = map[string]any{"name": c.Name, "summary": c.Summary}
 				}
-				return map[string]any{"memories": items, "relations": facts, "topics": topics}, nil
+				// 与召回块共用 RecallRunes：按排序依次放入，放不下的跳过，后面更短的仍可放入。
+				budget, omitted := m.cfg.RecallRunes, 0
+				fit := func(in []map[string]any) ([]map[string]any, error) {
+					kept := make([]map[string]any, 0, len(in))
+					for _, it := range in {
+						b, err := json.Marshal(it)
+						if err != nil {
+							return nil, err
+						}
+						if n := utf8.RuneCount(b); n <= budget {
+							budget -= n
+							kept = append(kept, it)
+							continue
+						}
+						omitted++
+					}
+					return kept, nil
+				}
+				out := map[string]any{}
+				for _, g := range []struct {
+					key   string
+					items []map[string]any
+				}{{"memories", items}, {"relations", facts}, {"topics", topics}} {
+					kept, err := fit(g.items)
+					if err != nil {
+						return nil, err
+					}
+					out[g.key] = kept
+				}
+				if omitted > 0 {
+					out["omitted"] = omitted
+				}
+				return out, nil
 			},
 		},
 		&memoryTool{

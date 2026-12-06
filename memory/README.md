@@ -57,7 +57,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `Enqueue` / `Job` / `DroppedJobs` | 登记抽取任务（Builder 在每轮结束登记）/ 查询任务状态，已完成的任务带统计 `Stats`（写入的记录与关系、丢弃的关系、复核不成立而降级的整理决定 `Conflicts`、模型给出不存在的 target 而降级为新增的整理决定 `InvalidTargets`）/ 因作用域切换、遗忘、回退或 state 超限而丢弃的任务数 |
 | `Run` / `ProcessPending` | Worker：每轮先执行 `Maintain`，再处理各命名空间的待处理任务；多个实例同时运行时由锁保证同一时刻只有一个在处理 |
 | `Maintain(ctx)` / `RunMaintenance(ctx, interval, onError)` | 不需要模型的维护：完成 Purge 遗留的旧作用域清理、Forget 崩溃后残留的向量清理，每 `ReindexEvery` 轮补写向量并清理过期的删除标记。**不运行 Worker 的部署必须运行 `RunMaintenance`** |
-| `Tools()` | `memory_search`、`memory_save`、`memory_replace`（以新内容取代旧记录）、`memory_forget` |
+| `Tools()` | `memory_search`、`memory_save`、`memory_replace`（以新内容取代旧记录）、`memory_forget`；`memory_search` 的结果与召回块共用 `RecallRunes` 额度（按条目 JSON 计，外层结构不计），放不下的条数记在 `omitted` |
 | `MigrateFromStore(ctx, src, namespaces, opts)` | 从 G0 的 `store.Store` 迁入记录，见下文"从 G0 迁移" |
 
 ## 时序知识图谱
