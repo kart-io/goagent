@@ -15,9 +15,12 @@ import (
 	"github.com/kart-io/goagent/llm/common"
 )
 
-// wrapProviderError 保留 SDK 原因与恢复提示，并为提供方请求补充统一的业务上下文。
+// wrapProviderError 保留 SDK 原因与恢复提示；外层错误先于 cause 被 errors.As 命中，可重试判断须取自 cause。
 func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.Error {
-	return agentErrors.Wrap(cause, cause.ErrorKind(), "模型请求失败")
+	retry := cause.Retryable()
+	err := agentErrors.Wrapf(cause, cause.ErrorKind(), "模型请求失败 (%s/%s)", provider, model)
+	err.Retry = &retry
+	return err
 }
 
 type retryAfterKey struct{}
@@ -32,10 +35,12 @@ type retryAfterDoer struct{ next openai.HTTPDoer }
 
 func (d retryAfterDoer) Do(req *http.Request) (*http.Response, error) {
 	resp, err := d.next.Do(req)
-	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
-		if slot, ok := req.Context().Value(retryAfterKey{}).(*time.Duration); ok {
-			// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
-			*slot = common.RetryAfterDuration(resp.Header.Get("Retry-After"), time.Now())
+	if err == nil && resp != nil {
+		if header := resp.Header.Get("Retry-After"); header != "" {
+			if slot, ok := req.Context().Value(retryAfterKey{}).(*time.Duration); ok {
+				// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
+				*slot = common.RetryAfterDuration(header, time.Now())
+			}
 		}
 	}
 	return resp, err

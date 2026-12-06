@@ -22,9 +22,9 @@ func TestRateLimitTextRetryAfter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := mapHTTPError(HTTPError{StatusCode: 429}, "p", "m", nil, tt.retryAfter)
-			require.Contains(t, err.Error(), tt.want)
+			msg := httpErrorMessage(HTTPError{StatusCode: 429}, "p", "m", nil, tt.retryAfter)
+			require.Contains(t, msg, tt.want)
 		})
 	}
-	require.NotContains(t, mapHTTPError(HTTPError{StatusCode: 429}, "p", "m", nil, 0).Error(), "retry after")
+	require.NotContains(t, httpErrorMessage(HTTPError{StatusCode: 429}, "p", "m", nil, 0), "retry after")
 }

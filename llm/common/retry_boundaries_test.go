@@ -80,6 +80,7 @@ func TestExecuteWithRetry超时与退避饱和(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, agentErrors.KindTimeout, agentErrors.KindOf(err))
 	require.Equal(t, 1, calls)
+	require.NotContains(t, err.Error(), "after 0s")
 }
 
 func TestExecuteWithRetry真实HTTP保留重试信息(t *testing.T) {

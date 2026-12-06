@@ -35,7 +35,7 @@ func Test提供方真实HTTP保留错误码与恢复信息(t *testing.T) {
 				{429, agentErrors.KindRateLimited, llm.ReasonRateLimit, true},
 				{401, agentErrors.KindInvalidConfig, llm.ReasonAuth, false},
 				{403, agentErrors.KindPermissionDenied, llm.ReasonAuth, false},
-				{503, agentErrors.KindInternal, llm.ReasonServer, true},
+				{503, agentErrors.KindUnavailable, llm.ReasonServer, true},
 			} {
 				t.Run(fmt.Sprintf("%s/%s/%d", name, mode, tc.status), func(t *testing.T) {
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +66,7 @@ func Test提供方真实HTTP保留错误码与恢复信息(t *testing.T) {
 					classification := llm.ClassifyError(err)
 					require.Equal(t, tc.reason, classification.Reason)
 					require.Equal(t, tc.retry, common.IsRetryable(err))
+					require.Equal(t, tc.retry, agentErrors.IsRetryable(err))
 					var pe *llm.ProviderError
 					require.ErrorAs(t, err, &pe)
 					require.Equal(t, tc.status, pe.StatusCode)
@@ -154,4 +155,26 @@ func Test提供方真实请求超时与取消保留原因(t *testing.T) {
 			}
 		}
 	}
+}
+
+// 连接被服务端直接关闭属于暂时性错误：重试耗尽后的外层错误与 ProviderError 对可重试的判断须一致。
+func TestDeepSeek连接中断两种可重试判断一致(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer server.Close()
+	client, err := providers.NewDeepSeekWithOptions(llm.WithAPIKey("test"), llm.WithBaseURL(server.URL))
+	require.NoError(t, err)
+	_, err = client.Embed(context.Background(), "q")
+	require.Error(t, err)
+	var pe *llm.ProviderError
+	require.ErrorAs(t, err, &pe)
+	require.True(t, pe.Retryable(), "连接被关闭应判为暂时性错误：%v", err)
+	require.True(t, common.IsRetryable(err))
+	require.True(t, agentErrors.IsRetryable(err), "外层错误不得遮蔽 ProviderError 的可重试判断")
+	require.Equal(t, pe.ErrorKind(), agentErrors.KindOf(err))
+	require.Contains(t, err.Error(), "deepseek/")
 }

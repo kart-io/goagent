@@ -56,7 +56,7 @@ A complete client must still implement `CompleteStream` and `Provider()` from `l
 | `NewHTTPClient(HTTPClientConfig)` | Returns a cached `*httpclient.Client` merging `WithCustomHeaders` |
 | `RetryConfig`, `DefaultRetryConfig()`, `ExecuteWithRetry` | Exponential backoff with jitter for retryable errors |
 | `IsRetryable(err)` | Uses `llm.ClassifyError` for `*llm.ProviderError`, otherwise rate-limit, timeout, and request error codes |
-| `HTTPError`, `MapHTTPError`, `WithHTTPStatus`, `RestyResponseToHTTPError` | Map a non-2xx response to an `*errors.Error` with a `*llm.ProviderError` cause |
+| `HTTPError`, `MapHTTPError`, `RestyResponseToHTTPError` | Map a non-2xx response to an `*errors.Error` with a `*llm.ProviderError` cause |
 | `ProviderCapabilities`, `NewProviderCapabilities` | Embed to implement `HasCapability` / `Capabilities` |
 | `ConvertMessages`, `ConvertMessagesWithRoleMapping`, `ToStandardMessage` | Convert `llm.Message` slices to provider message types |
 | `RetryAfterDuration`, `GenerateCallID` | Retry-After parsing and tool call ID generation |
@@ -67,7 +67,7 @@ A complete client must still implement `CompleteStream` and `Provider()` from `l
 - `EnsureAPIKey` rejects a client-level reasoning config for providers other than OpenAI, DeepSeek, and Gemini.
 - `RetryConfig.Retries` counts retries after the first attempt; 0 means no retry. Negative retries or delays are errors. `DefaultRetryConfig()` gives 3 attempts.
 - `ExecuteWithRetry` returns non-retryable errors immediately, stops on context cancellation or deadline (returned as an `*errors.Error` that still matches `context.Canceled` / `context.DeadlineExceeded` via `errors.Is`), and wraps the last error with the attempt count. With `GO_TEST_MODE=true` the base delay becomes 10ms.
-- `MapHTTPError` maps 400 to invalid input, 401/403 to invalid API key config, 404 to an LLM response error, 429 to a rate-limit error, and 5xx and other statuses to a request error. `RetryAfterDuration` returns 0 for missing, unparsable, or expired values; the 429 error text then omits the wait.
+- `MapHTTPError` takes the kind and retryability from `llm.ProviderError`: 400/413/422 map to `KindInvalidInput`, 401 to `KindInvalidConfig`, 403 to `KindPermissionDenied`, 404 to `KindNotFound`, 429 to `KindRateLimited`, 5xx to `KindUnavailable`, and other statuses to `KindInternal`; the message is `LLM request failed (<provider>/<model>)[: <detail>]`, or `LLM rate limit exceeded (<provider>/<model>[, retry after Ns])` for 429. `RetryAfterDuration` returns 0 for missing, unparsable, or expired values; the 429 error text then omits the wait.
 - `NewHTTPClient` reuses clients with the same configuration from a global cache; config custom headers override `HTTPClientConfig.Headers`.
 
 ## See also

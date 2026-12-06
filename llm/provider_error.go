@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -33,6 +32,18 @@ type ProviderError struct {
 func (e *ProviderError) Error() string { return e.Err.Error() }
 func (e *ProviderError) Unwrap() error { return e.Err }
 
+// statusKinds is the only HTTP status to Kind mapping; 5xx is KindUnavailable
+// and any other unlisted status is KindInternal.
+var statusKinds = map[int]agentErrors.Kind{
+	400: agentErrors.KindInvalidInput,
+	401: agentErrors.KindInvalidConfig,
+	403: agentErrors.KindPermissionDenied,
+	404: agentErrors.KindNotFound,
+	413: agentErrors.KindInvalidInput,
+	422: agentErrors.KindInvalidInput,
+	429: agentErrors.KindRateLimited,
+}
+
 // ErrorKind maps failures known at the provider boundary to the framework's
 // orthogonal error kinds without changing the original cause chain.
 func (e *ProviderError) ErrorKind() agentErrors.Kind {
@@ -40,15 +51,12 @@ func (e *ProviderError) ErrorKind() agentErrors.Kind {
 		return agentErrors.KindInternal
 	}
 	switch {
-	case e.StatusCode == 429:
-		return agentErrors.KindRateLimited
-	case e.StatusCode == 401:
-		return agentErrors.KindInvalidConfig
-	case e.StatusCode == 403:
-		return agentErrors.KindPermissionDenied
-	case e.StatusCode == 400 || e.StatusCode == 413 || e.StatusCode == 422:
-		return agentErrors.KindInvalidInput
+	case e.StatusCode >= 500 && e.StatusCode <= 599:
+		return agentErrors.KindUnavailable
 	case e.StatusCode != 0:
+		if kind, ok := statusKinds[e.StatusCode]; ok {
+			return kind
+		}
 		return agentErrors.KindInternal
 	case errors.Is(e.Err, context.Canceled):
 		return agentErrors.KindCanceled
@@ -62,11 +70,6 @@ func (e *ProviderError) ErrorKind() agentErrors.Kind {
 	var netErr net.Error
 	if errors.As(e.Err, &netErr) && netErr.Timeout() {
 		return agentErrors.KindTimeout
-	}
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(e.Err, &syntaxErr) || errors.As(e.Err, &typeErr) {
-		return agentErrors.KindInternal
 	}
 	return agentErrors.KindInternal
 }

@@ -81,7 +81,7 @@ func TestMapHTTPError_Forbidden(t *testing.T) {
 	err := common.MapHTTPError(httpErr, "test-provider", "test-model", nil)
 
 	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+	assert.Equal(t, agentErrors.KindPermissionDenied, agentErrors.KindOf(err))
 }
 
 func TestMapHTTPError_ForbiddenWithMessage(t *testing.T) {
@@ -97,7 +97,7 @@ func TestMapHTTPError_ForbiddenWithMessage(t *testing.T) {
 	err := common.MapHTTPError(httpErr, "test-provider", "test-model", parseError)
 
 	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+	assert.Equal(t, agentErrors.KindPermissionDenied, agentErrors.KindOf(err))
 	assert.Contains(t, err.Error(), "insufficient permissions")
 }
 
@@ -110,7 +110,7 @@ func TestMapHTTPError_NotFound(t *testing.T) {
 	err := common.MapHTTPError(httpErr, "test-provider", "test-model", nil)
 
 	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
+	assert.Equal(t, agentErrors.KindNotFound, agentErrors.KindOf(err))
 }
 
 func TestMapHTTPError_NotFoundWithMessage(t *testing.T) {
@@ -126,7 +126,7 @@ func TestMapHTTPError_NotFoundWithMessage(t *testing.T) {
 	err := common.MapHTTPError(httpErr, "test-provider", "test-model", parseError)
 
 	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
+	assert.Equal(t, agentErrors.KindNotFound, agentErrors.KindOf(err))
 	assert.Contains(t, err.Error(), "model not found")
 }
 
@@ -226,7 +226,7 @@ func TestMapHTTPError_InternalServerError(t *testing.T) {
 			err := common.MapHTTPError(httpErr, "test-provider", "test-model", tc.parseError)
 
 			require.Error(t, err)
-			assert.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
+			assert.Equal(t, agentErrors.KindUnavailable, agentErrors.KindOf(err))
 		})
 	}
 }

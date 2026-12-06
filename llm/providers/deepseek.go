@@ -109,7 +109,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 
 	resp, err := p.callAPI(ctx, "/embeddings", req)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "retrieval embedding failed")
+		return nil, err
 	}
 
 	var embedResp EmbedResponse
@@ -154,7 +154,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint string, payload
 			SetBody(payload).
 			Post(url)
 		if err != nil {
-			return nil, agentErrors.Wrapf(&agentllm.ProviderError{Err: err}, agentErrors.KindInternal, "LLM request failed (%s/%s)", p.ProviderName(), model)
+			return nil, wrapProviderError(p.ProviderName(), model, &agentllm.ProviderError{Err: err})
 		}
 
 		if !resp.IsSuccess() {
