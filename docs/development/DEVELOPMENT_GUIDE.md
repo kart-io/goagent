@@ -55,19 +55,19 @@ import agentErrors "github.com/kart-io/goagent/errors"
 
 func validate(input map[string]any) error {
 	if input == nil {
-		return agentErrors.NewInvalidInputError("my_component", "input", "input cannot be nil")
+		return agentErrors.New(agentErrors.KindInvalidInput, "input cannot be nil")
 	}
 	return nil
 }
 
 func wrap(err error) error {
 	if err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to do something")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "failed to do something")
 	}
 	return nil
 }
 
-func isInput(err error) bool { return agentErrors.IsCode(err, agentErrors.CodeInvalidInput) }
+func isInput(err error) bool { return agentErrors.IsKind(err, agentErrors.KindInvalidInput) }
 ```
 
 - 会调用宿主代码的同步入口用 `core.CallSafely` / `core.RecoverPanic` 把 panic 转为错误，见 [Panic 处理](PANIC_HANDLING.md)。

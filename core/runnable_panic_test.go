@@ -32,7 +32,7 @@ func TestRunnableFunc_PanicRecovery(t *testing.T) {
 
 		// 验证错误类型
 		agentErr, ok := err.(*agentErrors.Error)
-		require.True(t, ok, "error should be AgentError")
+		require.True(t, ok, "error should be *errors.Error")
 		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
 		// 错误文本只含位置，panic 信息经 errors.As 读取

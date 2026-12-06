@@ -97,8 +97,8 @@ func (v *InputValidator) Validate(ctx context.Context, tool interfaces.Tool, inp
 	return nil
 }
 
-// validationReason 返回校验失败的具体原因：AgentError 取固定描述的 Message 与参数名，不含参数值，
-// 因为 Error() 会交还模型。非 AgentError（如自定义校验的 fmt.Errorf）原文可能含参数值，只返回固定文本，
+// validationReason 返回校验失败的具体原因：*errors.Error 取固定描述的 Message 与参数名，不含参数值，
+// 因为 Error() 会交还模型。非 *errors.Error（如自定义校验的 fmt.Errorf）原文可能含参数值，只返回固定文本，
 // 原文由调用方放入 Context。
 func validationReason(err error) string {
 	var agentErr *agentErrors.Error

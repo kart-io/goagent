@@ -126,7 +126,7 @@ func requireNamespace(ctx context.Context) ([]string, error) {
 	return ns, nil
 }
 
-// ValidateNamespace 校验长期记忆的命名空间：非空，组件不能为空白，也不能含 NUL。违反时返回 CodeInvalidInput。
+// ValidateNamespace 校验长期记忆的命名空间：非空，组件不能为空白，也不能含 NUL。违反时返回 KindInvalidInput。
 func ValidateNamespace(ns []string) error {
 	if len(ns) == 0 || slices.ContainsFunc(ns, func(s string) bool { return strings.TrimSpace(s) == "" }) {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "长期记忆需要命名空间：用 memory.WithNamespace 绑定可信身份")

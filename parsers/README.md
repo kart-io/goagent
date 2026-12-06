@@ -88,7 +88,7 @@ type OutputParser[T any] interface {
 }
 ```
 
-`BaseOutputParser[T]` 供嵌入：提供 `GetType`，其 `Parse` 返回 `CodeNotImplemented`、`GetFormatInstructions` 返回空串，需由嵌入方重写。
+`BaseOutputParser[T]` 供嵌入：提供 `GetType`，其 `Parse` 返回 `KindInternal` 错误、`GetFormatInstructions` 返回空串，需由嵌入方重写。
 
 ## 解析器类型
 
@@ -373,7 +373,9 @@ Validate(parsed *ReActOutput) error
 
 ### 错误变量
 
-解析错误是 `github.com/kart-io/goagent/errors` 包中的哨兵，用 `errors.Is` 判断：`ErrParseFailed`、`ErrInvalidFormat`、`ErrTypeConversion`（错误码 `CodeParserFailed`）、`ErrMissingField`（`CodeParserMissingField`）、`ErrNoParsers`（`CodeInvalidConfig`）。
+解析错误是本包 `parsers` 中的哨兵，用 `errors.Is` 判断：`ErrParseFailed`（`KindInternal`）、`ErrInvalidFormat`、`ErrMissingField`、`ErrTypeConversion`（均为 `KindInvalidInput`）、`ErrNoParsers`（`KindInvalidConfig`）。
+
+返回的错误常把哨兵包在另一个 Kind 的外层错误里（例如 `ErrInvalidFormat` 包在 `KindInternal` 中），`errors.KindOf` 读到的是外层 Kind。判断具体原因用 `errors.Is`，不要按 Kind 判断。
 
 ## 代码结构
 

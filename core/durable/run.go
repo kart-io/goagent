@@ -75,11 +75,6 @@ func WithResumeValue[T any](ctx context.Context, parentKey string, token WaitTok
 // StepOption customizes the OperationPolicy of a Run step.
 type StepOption func(*OperationPolicy)
 
-// WithStepPolicy overrides the OperationPolicy for a single durable step.
-func WithStepPolicy(p OperationPolicy) StepOption {
-	return func(dst *OperationPolicy) { *dst = p }
-}
-
 // Run provides a low-boilerplate, code-first wrapper over durable.Do for
 // writing typed multi-step durable flows in plain Go.
 type Run struct {

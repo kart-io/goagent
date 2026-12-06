@@ -29,9 +29,9 @@ type PanicLogger interface {
 }
 ```
 
-约定：`HandlePanic` 返回的错误文本（包括 `AgentError` 的 Message 与 Context）不应包含 `panicValue` 与 `stackTrace`；registry 不改写 handler 的文本，handler 结果中没有 `*PanicError` 时由 registry 补到错误链上，handler 返回 nil 时直接返回 `*PanicError`。
+约定：`HandlePanic` 返回的错误文本（`*errors.Error` 的 Message 与 cause 都会进入 `Error()`，`Attrs` 不会）不应包含 `panicValue` 与 `stackTrace`；registry 不改写 handler 的文本，handler 结果中没有 `*PanicError` 时由 registry 补到错误链上，handler 返回 nil 时直接返回 `*PanicError`。
 
-默认实现：`DefaultPanicHandler` 返回错误码 `CodeInternal`、Message 为 `panic 已恢复` 的 `AgentError`，cause 为 `*PanicError`；`NoOpMetricsCollector`、`NoOpPanicLogger` 不做任何事。
+默认实现：`DefaultPanicHandler` 返回 Kind 为 `KindInternal`、Message 为 `panic 已恢复` 的 `*errors.Error`，cause 为 `*PanicError`；`NoOpMetricsCollector`、`NoOpPanicLogger` 不做任何事。
 
 registry 用原子指针保存三个实现，`core.SetGlobalPanicHandler`、`SetGlobalMetricsCollector`、`SetGlobalPanicLogger` 可在运行时替换，`GlobalPanicHandlerRegistry().GetHandler()` 等读取当前实现。
 
@@ -113,15 +113,16 @@ type CustomPanicHandler struct {
 }
 
 func (h *CustomPanicHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
-	code := agentErrors.CodeInternal
-	if component == "runnable" {
-		code = agentErrors.CodeAgentExecution
+	// Message 会出现在 Error() 文本中，不写入 panicValue、stackTrace；Attrs 只进日志。
+	return &agentErrors.Error{
+		Kind:    agentErrors.KindInternal,
+		Message: "panic 已恢复",
+		Attrs: []slog.Attr{
+			slog.String("component", component),
+			slog.String("operation", operation),
+			slog.String("service", h.serviceName),
+		},
 	}
-	// Message 与 Context 会出现在 Error() 文本中，不写入 panicValue、stackTrace。
-	return agentErrors.New(code, "panic 已恢复").
-		WithComponent(component).
-		WithOperation(operation).
-		WithContext("service", h.serviceName)
 }
 
 func setupHandler() { core.SetGlobalPanicHandler(&CustomPanicHandler{serviceName: "my-service"}) }

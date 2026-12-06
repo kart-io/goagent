@@ -36,7 +36,7 @@ func TestSimpleCacheBytes(t *testing.T) {
 			wantErr: func(err error) bool { return errors.Is(err, ErrCacheMiss) },
 		},
 		{
-			name:    "非字节值返回 CodeInvalidInput",
+			name:    "非字节值返回 KindInvalidInput",
 			setup:   func(c *SimpleCache) { _ = c.Set(ctx, "k", "str", time.Minute) },
 			wantErr: func(err error) bool { return agentErrors.IsKind(err, agentErrors.KindInvalidInput) },
 		},

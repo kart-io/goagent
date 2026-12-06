@@ -32,7 +32,7 @@ import (
    - 使用场景：操作完全成功
 
 重要：
-- 始终返回 ToolOutput 对象（非 nil）以保持向后兼容性
+- 始终返回非 nil 的 ToolOutput，调用方无需判空
 - Success 字段明确标识成功/失败状态
 - 错误时同时设置 Error 字段和返回 error
 - 唯一例外：Dispatcher.Tools() 开启 ReturnArgumentErrors 时，参数错误以
@@ -144,7 +144,6 @@ func (r *ToolErrorResponse) ExecutionError(message string, partialResult interfa
 		errorMsg = message + ": " + cause.Error()
 	}
 
-	// 始终返回 ToolOutput 对象，保持向后兼容性
 	output := &interfaces.ToolOutput{
 		Result:  partialResult,
 		Success: false,

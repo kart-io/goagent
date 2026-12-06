@@ -755,8 +755,7 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval
 // 用尽后审批返回 durable.OperationError，由宿主处理。属于操作身份，不可更改。
 const approvalAttempts = 1000
 
-// approvalSignal 是审批阶段内部的失败信号，不离开 Pipeline。不用 AgentError：它按 Code 匹配，
-// 审批人返回同 Code 的错误会被误认为信号。
+// approvalSignal 是审批阶段内部的失败信号，不离开 Pipeline，不带 Kind。
 type approvalSignal string
 
 func (s approvalSignal) Error() string { return string(s) }

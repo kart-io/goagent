@@ -1161,7 +1161,7 @@ func TestInputValidator_ErrorHasReasonWithoutValue(t *testing.T) {
 	}
 }
 
-// 自定义校验的非 AgentError 原文可能含参数值，Error() 只给固定文本，原文留在 Context。
+// 自定义校验的非 *errors.Error 原文可能含参数值，Error() 只给固定文本，原文留在 Context。
 func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 	validator := NewInputValidator()
 	baseTool := NewBaseTool("test_tool", "Test tool", `{"type": "object", "properties": {"password": {"type": "string"}}}`, nil)
@@ -1174,7 +1174,7 @@ func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 	}{
 		{"普通错误", fmt.Errorf("invalid password hunter2"), "tool custom validation failed: 校验未通过", "invalid password hunter2"},
 		{
-			"AgentError 取 Message 与参数名",
+			"*errors.Error 取 Message 与参数名",
 			&agentErrors.Error{Kind: agentErrors.KindInvalidInput, Message: "password too weak", Attrs: []slog.Attr{slog.String("parameter", "password")}},
 			"tool custom validation failed: password too weak: password",
 			"",

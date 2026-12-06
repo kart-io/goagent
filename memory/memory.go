@@ -222,13 +222,12 @@ func (m *Memory) CacheStats() CacheStats {
 // Identity 标识召回配置；写入召回快照，配置改变后旧快照恢复时召回为空。
 func (m *Memory) Identity() string { return m.identity }
 
-// sentinel 是包内控制流使用的哨兵错误，按值比较：AgentError.Is 只比较错误码，用它做哨兵会与同码的无关错误互相匹配。
+// sentinel 是包内控制流使用的哨兵错误，按值比较，不带 Kind。
 type sentinel string
 
 func (e sentinel) Error() string { return string(e) }
 
-// isSentinel 沿错误链按身份查找 target。errScopeChanged 等对外仍是 CodeConflict 的 *AgentError，
-// errors.Is 会把同码的其它冲突错误也当成它们。
+// isSentinel 沿错误链按身份查找 target。
 func isSentinel(err, target error) bool {
 	for err != nil {
 		if err == target {
@@ -254,7 +253,7 @@ func isSentinel(err, target error) bool {
 // errNoChange 由修改函数返回，表示没有需要提交的修改：mutate 不提交，返回当前 state。
 const errNoChange = sentinel("长期记忆没有需要提交的修改")
 
-// conflict 返回 CodeConflict 错误。
+// conflict 返回 KindConflict 错误。
 func conflict(format string, args ...any) error {
 	return agentErrors.Newf(agentErrors.KindConflict, format, args...)
 }
@@ -292,16 +291,16 @@ func createRecord(t *tx, r Record) bool {
 	return true
 }
 
-// Remember 写入一条新记录（命名空间取自上下文），返回补齐后的记录。ID 为空时生成；ID 已存在时返回 CodeConflict，修改用 Update。
-// 嵌入在锁外完成，向量在提交之后写入；作用域在嵌入期间改变（Purge）时重试一次，仍改变则返回 CodeConflict。
-// 返回 ErrMemoryCommitUnknown 时可以重试：得到 CodeConflict 说明上一次其实已经提交。
+// Remember 写入一条新记录（命名空间取自上下文），返回补齐后的记录。ID 为空时生成；ID 已存在时返回 KindConflict，修改用 Update。
+// 嵌入在锁外完成，向量在提交之后写入；作用域在嵌入期间改变（Purge）时重试一次，仍改变则返回 KindConflict。
+// 返回 ErrMemoryCommitUnknown 时可以重试：得到 KindConflict 说明上一次其实已经提交。
 func (m *Memory) Remember(ctx context.Context, r Record) (Record, error) {
 	return m.remember(ctx, r, "", "")
 }
 
 // remember 写入作用域 expect；expect 为空时写入当前作用域，期间发生 Purge 则在新作用域重试一次。
 // 指定的作用域已不是当前作用域时返回 errScopeChanged。replaces 非空时在同一提交中取代该有效记录：
-// 旧记录以 superseded 失效、SupersededBy 指向新记录，新记录继承钉住（与整理阶段一致）；旧记录不存在返回 CodeStoreNotFound，已失效返回 CodeConflict。
+// 旧记录以 superseded 失效、SupersededBy 指向新记录，新记录继承钉住（与整理阶段一致）；旧记录不存在返回 KindNotFound，已失效返回 KindConflict。
 func (m *Memory) remember(ctx context.Context, r Record, expect, replaces string) (Record, error) {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
@@ -375,7 +374,7 @@ type Patch struct {
 	Pinned     *bool
 }
 
-// Update 修改一条有效记录：要求记录的 Revision 等于 expect，否则返回 CodeConflict（并发修改或已失效）；记录不存在时返回 CodeStoreNotFound。
+// Update 修改一条有效记录：要求记录的 Revision 等于 expect，否则返回 KindConflict（并发修改或已失效）；记录不存在时返回 KindNotFound。
 // Revision 加一；正文改变时 ContentRev 加一，在同一提交中级联重算（派生自旧正文的关系与名称来源删除），并在提交后重写向量。
 // 按 expect 判重，结果未知时重试是幂等的。
 func (m *Memory) Update(ctx context.Context, id string, expect int64, p Patch) (Record, error) {
@@ -449,7 +448,7 @@ func (m *Memory) Update(ctx context.Context, id string, expect int64, p Patch) (
 		m.dropIndex(ctx, ns, meta.Current, recordSpace, old), m.indexAfter(ctx, ns, meta.Current, c))
 }
 
-// Get 返回当前命名空间中的一条记录（含失效记录）；不存在时返回 CodeStoreNotFound。
+// Get 返回当前命名空间中的一条记录（含失效记录）；不存在时返回 KindNotFound。
 func (m *Memory) Get(ctx context.Context, id string) (Record, error) {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
@@ -615,7 +614,7 @@ func pinnedOf(s state) []Record {
 }
 
 // Forget 遗忘一条记录：标记为 forgotten（终态）并清空正文、关键词与实体，移出索引；基础快照中的旧内容在 EraseWithin 内物理擦除。
-// 开启删除日志时先写日志。已遗忘时直接返回；记录不存在时返回 CodeStoreNotFound。同一提交中级联重算：由它合并或反思出的记录被擦除，
+// 开启删除日志时先写日志。已遗忘时直接返回；记录不存在时返回 KindNotFound。同一提交中级联重算：由它合并或反思出的记录被擦除，
 // 派生自这些记录的关系与实体名称被删除（设计 docs/design/MEMORY_G2_DERIVATION.md 第 3 节）；不级联到取代它的记录。
 func (m *Memory) Forget(ctx context.Context, id string) error {
 	ns, err := requireNamespace(ctx)

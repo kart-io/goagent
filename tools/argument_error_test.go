@@ -65,33 +65,33 @@ func TestArgumentErrorClassification(t *testing.T) {
 		message string
 		ok      bool
 	}{
-		"直接":                 {a, "id 必填", true},
-		"包装后取内层消息":           {fmt.Errorf("decode: %w", a), "id 必填", true},
-		"全部分支可恢复":            {errors.Join(a, b), "id 必填; amount 必须为正数", true},
-		"多重 %w":              {fmt.Errorf("%w / %w", a, b), "id 必填; amount 必须为正数", true},
-		"混入普通错误":             {errors.Join(a, errors.New("cleanup failed")), "", false},
-		"包装的 Join 混入普通错误":    {fmt.Errorf("x: %w", errors.Join(a, errors.New("cleanup failed"))), "", false},
-		"普通错误":               {errors.New("upstream"), "", false},
-		"nil":                {nil, "", false},
-		"空 Join":             {errors.Join(), "", false},
-		"原因为深度超限":            {&ArgumentError{Message: "x", Err: ErrNestedExecutionLimit}, "", false},
-		"原因为重入":              {&ArgumentError{Message: "x", Err: ErrDispatcherReentry}, "", false},
-		"原因为等待宿主":            {&ArgumentError{Message: "x", Err: ErrToolWorkflowWaiting}, "", false},
-		"与取消并列":              {errors.Join(a, context.Canceled), "", false},
-		"原因为超时":              {&ArgumentError{Message: "x", Err: context.DeadlineExceeded}, "", false},
-		"内层已定性":              {innerArg, "", false},
-		"内层原样返回的整条链":         {innerErr, "", false},
-		"包装的内层已定性":           {fmt.Errorf("outer: %w", innerArg), "", false},
-		"与内层已定性并列":           {errors.Join(a, innerArg), "", false},
-		"同类型的另一个值":           {&ArgumentError{Message: "内层"}, "内层", true},
-		"已标记的 AgentError":    {marked("url 必填"), "url 必填", true},
-		"包装的已标记":             {agentErrors.Wrap(marked("url 必填"), agentErrors.KindInternal, "run"), "url 必填", true},
-		"已标记与参数错误并列":         {errors.Join(marked("url 必填"), a), "url 必填; id 必填", true},
-		"未标记的 INVALID_INPUT": {agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"), "", false},
-		"已标记与未标记并列":          {errors.Join(marked("url 必填"), agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "llm", "request", "400")), "", false},
-		"已标记但内层已定性":          {innerMarked, "", false},
-		"重新标记内层错误视为本层定性":     {agentErrors.Wrap(innerArg, agentErrors.KindInvalidInput, "重新定性").MarkModelArgument(), "重新定性", true},
-		"已标记但原因为取消":          {agentErrors.Wrap(context.Canceled, agentErrors.KindInvalidInput, "x").MarkModelArgument(), "", false},
+		"直接":                    {a, "id 必填", true},
+		"包装后取内层消息":              {fmt.Errorf("decode: %w", a), "id 必填", true},
+		"全部分支可恢复":               {errors.Join(a, b), "id 必填; amount 必须为正数", true},
+		"多重 %w":                 {fmt.Errorf("%w / %w", a, b), "id 必填; amount 必须为正数", true},
+		"混入普通错误":                {errors.Join(a, errors.New("cleanup failed")), "", false},
+		"包装的 Join 混入普通错误":       {fmt.Errorf("x: %w", errors.Join(a, errors.New("cleanup failed"))), "", false},
+		"普通错误":                  {errors.New("upstream"), "", false},
+		"nil":                   {nil, "", false},
+		"空 Join":                {errors.Join(), "", false},
+		"原因为深度超限":               {&ArgumentError{Message: "x", Err: ErrNestedExecutionLimit}, "", false},
+		"原因为重入":                 {&ArgumentError{Message: "x", Err: ErrDispatcherReentry}, "", false},
+		"原因为等待宿主":               {&ArgumentError{Message: "x", Err: ErrToolWorkflowWaiting}, "", false},
+		"与取消并列":                 {errors.Join(a, context.Canceled), "", false},
+		"原因为超时":                 {&ArgumentError{Message: "x", Err: context.DeadlineExceeded}, "", false},
+		"内层已定性":                 {innerArg, "", false},
+		"内层原样返回的整条链":            {innerErr, "", false},
+		"包装的内层已定性":              {fmt.Errorf("outer: %w", innerArg), "", false},
+		"与内层已定性并列":              {errors.Join(a, innerArg), "", false},
+		"同类型的另一个值":              {&ArgumentError{Message: "内层"}, "内层", true},
+		"已标记的 *errors.Error":    {marked("url 必填"), "url 必填", true},
+		"包装的已标记":                {agentErrors.Wrap(marked("url 必填"), agentErrors.KindInternal, "run"), "url 必填", true},
+		"已标记与参数错误并列":            {errors.Join(marked("url 必填"), a), "url 必填; id 必填", true},
+		"未标记的 KindInvalidInput": {agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"), "", false},
+		"已标记与未标记并列":             {errors.Join(marked("url 必填"), agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "llm", "request", "400")), "", false},
+		"已标记但内层已定性":             {innerMarked, "", false},
+		"重新标记内层错误视为本层定性":        {agentErrors.Wrap(innerArg, agentErrors.KindInvalidInput, "重新定性").MarkModelArgument(), "重新定性", true},
+		"已标记但原因为取消":             {agentErrors.Wrap(context.Canceled, agentErrors.KindInvalidInput, "x").MarkModelArgument(), "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			message, ok := argumentErrorMessage(c.err, settled)
@@ -393,7 +393,7 @@ func TestValidationErrorIsModelArgument(t *testing.T) {
 	require.EqualError(t, err, "url 必填", "宿主路径不受开关影响")
 }
 
-// 未经 ValidationError 标记的 CodeInvalidInput 多为宿主侧问题（越权、配置、上游 400），开启后仍中止。
+// 未经 ValidationError 标记的 KindInvalidInput 多为宿主侧问题（越权、配置、上游 400），开启后仍中止。
 func TestUnmarkedInvalidInputIsFatal(t *testing.T) {
 	for _, hostErr := range []error{
 		agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"),

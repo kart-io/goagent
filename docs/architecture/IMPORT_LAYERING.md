@@ -14,7 +14,7 @@
 
 ## 错误模型与行为接口
 
-框架业务错误通过 `github.com/kart-io/goagent/errors` 的行为接口（`CodedError`、`RetryableError`、`ModelVisibleError`）统一提取错误码、可重试性与模型可见消息，并保留 `*AgentError` 与不可变 `SentinelError` 供边界层和稳定控制信号使用。子包可自由使用标准库 `errors.New`、`fmt.Errorf` 与轻量领域错误类型，仅在需要统一分类或结构化元数据时实现行为接口或构造 `AgentError`。`errors` 包只依赖标准库（含 `log/slog`）与 `constants`，不耦合第三方日志库。
+框架业务错误通过 `github.com/kart-io/goagent/errors` 的行为接口（`Kinded`、`Fault`、`Public`、`Retryable`、`ModelVisible`）统一提取错误类别、是否为故障、对外消息、可重试性与模型可见消息，`*errors.Error` 是这些接口的通用实现。子包可自由使用标准库 `errors.New`、`fmt.Errorf` 与轻量领域错误类型，仅在需要统一分类或结构化元数据时实现行为接口或构造 `*errors.Error`。`errors` 包只依赖标准库（含 `log/slog`）与 `constants`，不耦合第三方日志库。
 
 ## 分层
 

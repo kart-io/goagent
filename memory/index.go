@@ -116,7 +116,7 @@ func (x *MemoryIndex) Search(_ context.Context, ns []string, vector []float32, k
 }
 
 // NormalizeVector 把向量归一化为单位向量，以 float64 计算范数，避免大幅值 float32 平方溢出。
-// 零向量与含 NaN、Inf 的向量返回 CodeInvalidInput。供其他 Index 实现与 MemoryIndex 保持一致的校验与归一化。
+// 零向量与含 NaN、Inf 的向量返回 KindInvalidInput。供其他 Index 实现与 MemoryIndex 保持一致的校验与归一化。
 func NormalizeVector(v []float32) ([]float64, error) {
 	out := make([]float64, len(v))
 	scale := 0.0

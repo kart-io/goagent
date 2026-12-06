@@ -383,7 +383,7 @@ func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
 
 // ReplanScope returns, in plan order, the IDs that Replan(failedID, ...)
 // would replace: the failed step and all of its descendants. It fails with
-// CodeNotFound for an unknown step and with CodeConflict when the step is not
+// KindNotFound for an unknown step and with KindConflict when the step is not
 // failed or when any step in the scope is downstream of a needs_review step,
 // because a replan cannot reset what a pending review blocks.
 func (w *PlanWorkspace) ReplanScope(failedID string) ([]string, error) {

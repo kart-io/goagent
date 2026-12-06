@@ -110,7 +110,7 @@ func TestMemoryConcurrentWrites(t *testing.T) {
 					ok++
 					continue
 				}
-				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "失败的写者应得到 CodeConflict：%v", err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "失败的写者应得到 KindConflict：%v", err)
 			}
 			require.Equal(t, 1, ok)
 			c.after(t, ctx, e.mem)

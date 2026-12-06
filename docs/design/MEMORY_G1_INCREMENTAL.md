@@ -72,7 +72,7 @@ G1a 的"整份重写"模型在两种存储上都达不到写吞吐阈值。原�
 ```text
 materialize(head):
   base ← 缓存中作用域相同、base.commit_id 相同的已解码基础快照；否则 Load(memory/base/<slot>) 并解码
-  若 base 的 commit_id ≠ head.base.commit_id → 槽位已被后来的压缩改写，从 Load(head) 重来（最多 3 次，否则返回 CodeConflict）
+  若 base 的 commit_id ≠ head.base.commit_id → 槽位已被后来的压缩改写，从 Load(head) 重来（最多 3 次，否则返回 KindConflict）
   state ← base 的副本（复制映射）⊕ head.overlay（墓碑即删除）；标量取 head
   缓存 (作用域, head.commit_id) → state，以及 (作用域, base.commit_id) → base
 ```

@@ -241,6 +241,29 @@ func TestUnifiedStateLedgerAndTaint(t *testing.T) {
 	require.Equal(t, "mcp:search", u.TaintedBy()[0], "返回副本")
 }
 
+// 叙事面是持久化格式的一部分：字段名固定，游标为 0 时省略，解码后原样还原。
+func TestSessionNarrativeWire(t *testing.T) {
+	anchor := GoalAnchor{GoalID: "g", Objective: "o"}
+	cases := []struct {
+		name string
+		n    SessionNarrative
+		want string
+	}{
+		{name: "游标为零时省略", n: SessionNarrative{Anchor: anchor}, want: `{"anchor":{"goal_id":"g","objective":"o"}}`},
+		{name: "游标非零", n: SessionNarrative{Anchor: anchor, LedgerSeq: 7}, want: `{"anchor":{"goal_id":"g","objective":"o"},"ledger_seq":7}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.n)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(raw))
+			var got SessionNarrative
+			require.NoError(t, json.Unmarshal(raw, &got))
+			require.Equal(t, tc.n, got)
+		})
+	}
+}
+
 func TestGoalAnchorValidateRequiredWrites(t *testing.T) {
 	cases := []struct {
 		name string

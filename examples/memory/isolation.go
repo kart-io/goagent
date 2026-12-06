@@ -72,7 +72,7 @@ func unboundRejected(ctx context.Context, root string) error {
 			return err
 		}})
 	}
-	// 只断言"有错误"不够：Get、Forget 与 memory_forget 在绑定后也会因记录不存在而报错，必须是未绑定特有的 CodeInvalidInput。
+	// 只断言"有错误"不够：Get、Forget 与 memory_forget 在绑定后也会因记录不存在而报错，必须是未绑定特有的 KindInvalidInput。
 	var checks []check
 	for _, op := range ops {
 		err := op.do(ctx)

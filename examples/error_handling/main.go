@@ -8,7 +8,7 @@ import (
 )
 
 // DomainError demonstrates an idiomatic Go error implementing behavioral
-// interfaces without depending on *AgentError.
+// interfaces without depending on *errors.Error.
 type DomainError struct {
 	OrderID string
 	Reason  string

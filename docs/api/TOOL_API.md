@@ -35,7 +35,7 @@ type Tool interface {
 | `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `Loop.ParallelToolCalls >= 2` |
 | `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
 | `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
-| `Interruptible` | 可在执行中途调用 `durable.AwaitInput`，须同时声明 `IntentVersion` |
+| `Interruptible` | 可在执行中途调用 `durable.Await`，须同时声明 `IntentVersion` |
 | `IntentVersion` | 持久意图版本；改变会拒绝旧版本的日志记录 |
 | `Timeout` | 经 Dispatcher 调用时替代默认单次超时 |
 
@@ -253,7 +253,7 @@ Schema/自定义验证与宿主检查 → PreHook → 审批 → Guard → Aroun
 - GrantTTL：会话批准有效期，非正值不设过期；Grants(ctx, sid)、RevokeGrants(ctx, sid)、PruneGrants 查询和回收范围。
 - GrantStore：durable.Store，非 nil 时会话授权按 HookSpec.Name、Grant 摘要与主体持久化；读写失败时调用失败；nil 时只在内存。
 
-参数非法不进入 Pipeline。Pre/Guard 在操作日志之外，恢复时重跑；审批答复按调用记为 `approval/<CallID>/<意图哈希前缀>`，同一意图恢复后回放。准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Approver 可调用 durable.AwaitInput 暂停运行。
+参数非法不进入 Pipeline。Pre/Guard 在操作日志之外，恢复时重跑；审批答复按调用记为 `approval/<CallID>/<意图哈希前缀>`，同一意图恢复后回放。准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Approver 可调用 durable.Await 暂停运行。
 
 ## Runnable、Workflow 与子 Agent
 

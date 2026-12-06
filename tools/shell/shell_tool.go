@@ -157,7 +157,6 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 		output, err := resp.ValidationError("command not allowed: "+command,
 			"command", command,
 			"allowed_commands", s.GetAllowedCommands())
-		// 添加 Metadata 以保持向后兼容性
 		output.Metadata = map[string]interface{}{
 			"allowed_commands": s.GetAllowedCommands(),
 		}
@@ -310,7 +309,6 @@ func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args [
 	if !s.allowedCommands["bash"] && !s.allowedCommands["sh"] {
 		output, err := resp.ValidationError("bash or sh command must be in whitelist to execute scripts",
 			"allowed_commands", s.GetAllowedCommands())
-		// 添加 Metadata 以保持向后兼容性
 		output.Metadata = map[string]interface{}{
 			"allowed_commands": s.GetAllowedCommands(),
 		}
@@ -350,7 +348,6 @@ func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*in
 			output, err := resp.ValidationError("command not allowed in pipeline: "+cmdName,
 				"disallowed_command", cmdName,
 				"allowed_commands", s.GetAllowedCommands())
-			// 添加 Metadata 以保持向后兼容性
 			output.Metadata = map[string]interface{}{
 				"disallowed_command": cmdName,
 				"allowed_commands":   s.GetAllowedCommands(),

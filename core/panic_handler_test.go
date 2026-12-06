@@ -160,12 +160,12 @@ func TestDefaultPanicHandler(t *testing.T) {
 	handler := &DefaultPanicHandler{}
 	ctx := context.Background()
 
-	t.Run("Converts panic to AgentError", func(t *testing.T) {
+	t.Run("Converts panic to *errors.Error", func(t *testing.T) {
 		err := handler.HandlePanic(ctx, "test_component", "test_op", "test panic", "stack trace here")
 
 		require.Error(t, err)
 		agentErr, ok := err.(*agentErrors.Error)
-		require.True(t, ok, "Should return AgentError")
+		require.True(t, ok, "Should return *errors.Error")
 
 		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 		assert.Empty(t, agentErr.Attrs, "panic 值与调用栈不进入 Attrs")

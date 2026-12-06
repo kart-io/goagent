@@ -187,7 +187,7 @@ type deletionLog struct {
 
 - `Config.MaxStateBytes` 限制一个命名空间的 state **解压后**的字节数（即数据块 gob 编码的总长，版本头的 `raw_bytes`），与压缩率无关；默认 8 MiB，最终取值以 7.3 的结论为准。
   - 存储设置标为 `json:"-"`，不进入召回配置的 `Identity`：调整上限或缓存不应使已有的召回快照失效。
-- 只拒绝"让 state 变大并且超过上限"的提交，返回 `CodeStateSave`（错误码表中没有 `CodeResourceExhausted`），提示调小 `MaxRecords` 或缩短保留期。
+- 只拒绝"让 state 变大并且超过上限"的提交，返回 `KindInternal`（包着 `errStateFull`），提示调小 `MaxRecords` 或缩短保留期。
 - **永远放行**：
   - 删除与收缩类操作：`Forget`、`Prune`、`Rewound`、`Purge`、标记任务完成。即使提交后仍超过上限，也不拒绝，删除承诺优先。
   - `Enqueue`：超过上限时丢弃任务并计数，返回 nil，避免整轮执行失败。
@@ -223,11 +223,11 @@ state 快照的 `Data` 是一个 JSON 数组：
   - 数组的分隔处容忍 JSON 空白，以适应会重排 JSON 的存储。
 - **规范形式**：提交前把 state 改为解码后的形式（`normalize`）：对象的 `Namespace` 设为 ns，空切片设为 nil。
   - 这样写入方放进缓存的 state，与其他实例完整解码得到的 state 逐字节等价，召回结果不因是否命中缓存而不同。
-  - 对象属于其他命名空间时拒绝提交（`CodeInvalidInput`），使不变量 4 在写入时就被强制。
+  - 对象属于其他命名空间时拒绝提交（`KindInvalidInput`），使不变量 4 在写入时就被强制。
 - **数据块**：把各映射的条目轮流分到 16 块，每块依次做 gob 编码、zstd 压缩（`github.com/klauspost/compress/zstd`，默认级别）、base64 编码。第 6 版由 gzip 改为 zstd，版本升为 `memory-state-blob/2`，见 7.8。
   - base64 字面量不含引号与转义，解码时按引号定位，不经 JSON 扫描。
   - 16 块并行编解码，解码后按键合并为映射。
-  - zstd 帧的校验和发现截断与损坏，错误为 `CodeStateLoad`。
+  - zstd 帧的校验和发现截断与损坏，错误为 `KindInternal`。
   - 解压的输出以版本头记录的块长度为上限（`WithDecodeAllCapLimit`），长度不符即拒绝，挡住读路径上的解压炸弹。
 - **省去的字段**：对象的 `Namespace` 不写入，解码时补为 state 所属的命名空间（不变量 4）。命名空间通常是两个较长的 ID，每个对象重复一份会使数据量增加一成以上。
 - **选择 gob 与压缩的依据**（7.3 实测，5k 条记录、真实中文）：
@@ -304,14 +304,14 @@ func (m *Memory) mutate(ctx, ns []string, expectScope string, fn func(*state) er
 
 // read：不加锁的一致读取
 func (m *Memory) read(ctx, ns []string) (scope string, s state, err error)
-//  Load(meta) → Load(state)（与 mutate 第 4 步相同：按版本头核对缓存）→ Load(meta)：两次 Current 不同时重读，最多 3 次，否则返回 CodeConflict
+//  Load(meta) → Load(state)（与 mutate 第 4 步相同：按版本头核对缓存）→ Load(meta)：两次 Current 不同时重读，最多 3 次，否则返回 KindConflict
 //  state 不存在，或作用域已删除，视为空 state；返回的 state 与缓存共享，只读
 ```
 
 - **首写不需要锁 meta**：meta 不存在时，所有写入方都得到同一个确定的作用域 `0`。只有 `Purge` 和迁移会在 meta 锁内写 meta，迁移不改变 `Current`，因此并发首写不会产生两个作用域。
 - **`ErrMemoryCommitUnknown`**（文中简称 `ErrCommitUnknown`）：调用方可以重试。
   - `Forget`、`Update` 重试是幂等的：Update 依靠 `expect` 修订号。
-  - `Remember` 重试时可能得到 `CodeConflict`，说明上一次其实已经提交。
+  - `Remember` 重试时可能得到 `KindConflict`，说明上一次其实已经提交。
   - `memory_save` 把它转为工具错误，说明"结果未知，请先 `memory_search` 确认"。
 - **`fn` 内不做 I/O**：需要模型或嵌入的工作在锁外完成，结果在 `fn` 内按 Basis 复核。
 - **加锁顺序**：
@@ -333,16 +333,16 @@ func (m *Memory) read(ctx, ns []string) (scope string, s state, err error)
 
 | 操作 | 实现 | 冲突与错误 |
 |---|---|---|
-| `Remember`（宿主） | 锁外嵌入 → `mutate`：ID 已存在返回 `CodeConflict`；分配实例号；`Revision = ContentRev = 1` → 提交后写索引并复核（4.4） | 作用域在嵌入期间变化：重试一次，仍变化则 `CodeConflict` |
+| `Remember`（宿主） | 锁外嵌入 → `mutate`：ID 已存在返回 `KindConflict`；分配实例号；`Revision = ContentRev = 1` → 提交后写索引并复核（4.4） | 作用域在嵌入期间变化：重试一次，仍变化则 `KindConflict` |
 | `Remember`（`memory_save`） | 同上，`expectScope = TurnMemory.Scope`；见 4.5 的旧绑定规则 | `ErrScopeChanged` 转为工具错误 |
-| `Update(id, expect, Patch)` | 正文变化时锁外嵌入 → `mutate`：记录有效且 `Revision == expect`，否则 `CodeConflict`；`Revision++`；正文变化时 `ContentRev++` → 写索引并复核 | G1 不级联 |
-| `Forget` | 开启删除日志时**先写日志**（4.6）→ `mutate`：已是 forgotten 时直接返回；否则改为 forgotten，`LastForgetSeq = 新 Seq`；`beforeSave` 在 queue 分片中登记"索引待清理"→ 提交后删除这条记录的全部索引键 | 记录不存在时返回 `CodeStoreNotFound` |
+| `Update(id, expect, Patch)` | 正文变化时锁外嵌入 → `mutate`：记录有效且 `Revision == expect`，否则 `KindConflict`；`Revision++`；正文变化时 `ContentRev++` → 写索引并复核 | G1 不级联 |
+| `Forget` | 开启删除日志时**先写日志**（4.6）→ `mutate`：已是 forgotten 时直接返回；否则改为 forgotten，`LastForgetSeq = 新 Seq`；`beforeSave` 在 queue 分片中登记"索引待清理"→ 提交后删除这条记录的全部索引键 | 记录不存在时返回 `KindNotFound` |
 | `Rewound` | `mutate`：来源被回退的有效记录改为 rewound；superseded 记录只有在替代者的原因是 rewound 时才恢复（替代者是 forgotten 时不恢复）；forgotten 不动；关系同理；涉及变化关系的社区删除 → 恢复的记录重写向量，失效的删除向量 | — |
 | `Prune` | `mutate`：删除超过保留期的失效对象；TTL 到期改为 expired；超出 `MaxRecords` 的改为 expired（`TrackAccess` 关闭时新近性按 `CreatedAt` 计算）；删除超过保留期的 `DoneJobs` → 删除对应索引键；开启 `TrackAccess` 时同时清理 access 中已删除对象的条目；之后单独锁 deletions，删除超过 `RollbackWindow` 的条目 | — |
 | `Reindex(force)` | `read` → 锁外嵌入缺失或过期的有效对象 → 写入版本化键 → 复核 → `IDs` 列出全部键，删除确认过期的键 | 不写 state |
 | 召回（`Snapshot` 等） | `read`，不写 state。`TrackAccess` 开启时异步批量 `mutate(access)`，失败忽略 | — |
 | `Hydrate` | `read`；引用的作用域不是 Current、实例号或 `ContentRev` 不一致的项丢弃（G0 格式的引用见 4.5） | — |
-| `Purge` | meta 的 `Migrating` 非空时拒绝，返回 `CodeConflict`，因为迁移阶段二会写入当时的 Current → Lock(meta) → Lock(retiring) → Lock(deletions，仅在开启删除日志时) → 一次 `SaveAll`：meta 的 `Current` 改为新 UUID、`Purges++`；retiring 加入旧作用域；删除日志追加这次 Purge → 解锁 → 执行一次清理（4.3） | 提交点是这次 `SaveAll` |
+| `Purge` | meta 的 `Migrating` 非空时拒绝，返回 `KindConflict`，因为迁移阶段二会写入当时的 Current → Lock(meta) → Lock(retiring) → Lock(deletions，仅在开启删除日志时) → 一次 `SaveAll`：meta 的 `Current` 改为新 UUID、`Purges++`；retiring 加入旧作用域；删除日志追加这次 Purge → 解锁 → 执行一次清理（4.3） | 提交点是这次 `SaveAll` |
 | `Enqueue(job)` | 见 4.3 | — |
 | `Job(ctx, key)` | `read` 当前作用域，在 `Jobs` 与 `DoneJobs` 中查找 | — |
 
@@ -957,10 +957,10 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 
 **交付**（计划见 `.claude/plan-g1c.md`）：
 
-- `Purge` 改为切换作用域：按 meta → retiring → deletions（开启删除日志时）加锁，一次 `SaveAll` 写入新的 `Current`（UUID）与 `Purges+1`、retiring 条目、删除日志；迁移进行中返回 `CodeConflict`。随后清理一次。过渡实现的整表清空与强制压缩已删除。
+- `Purge` 改为切换作用域：按 meta → retiring → deletions（开启删除日志时）加锁，一次 `SaveAll` 写入新的 `Current`（UUID）与 `Purges+1`、retiring 条目、删除日志；迁移进行中返回 `KindConflict`。随后清理一次。过渡实现的整表清空与强制压缩已删除。
 - 清理 `cleanupRetiring`：逐个 retiring 条目，不持锁读旧作用域的记录 ID（不经缓存）→ 删索引 → `RemoveScope`；完成的条目再锁 retiring 移出。`Purge` 结束前与每轮 `ProcessPending` 开始时执行；`ProcessPending` 返回清理错误。
 - `TurnMemory` 增加 `Scope`、`Seq`（omitzero），`Turn` 从一次 `read` 取得；builder 与 memeval 登记任务时填写 `Job.Scope`、`Job.TurnSeq`。
-- `memory_save`：有绑定时写入绑定的作用域，作用域已改变返回 `CodeConflict` 的工具错误；G0 绑定（无 `Scope`）在 `Purges == 0` 时用当前作用域，否则工具错误；没有绑定时写当前作用域（`Remember` 的语义不变，Purge 竞争时在新作用域重试一次）。
+- `memory_save`：有绑定时写入绑定的作用域，作用域已改变返回 `KindConflict` 的工具错误；G0 绑定（无 `Scope`）在 `Purges == 0` 时用当前作用域，否则工具错误；没有绑定时写当前作用域（`Remember` 的语义不变，Purge 竞争时在新作用域重试一次）。
 - `Enqueue`：没有 `Scope` 或不是当前作用域时丢弃、计数、返回 nil。Worker：任务作用域不是当前时标记 `JobDropped`；处理中每次读取都核对作用域（reconcile、reflect、关系、社区），派生写入以任务作用域为 `expectScope`。
 - `Ref` 增加 `Scope`、`Incarnation`、`ContentRev`，`RecallProtocol = memory-recall/2`；`Hydrate` 丢弃作用域、实例号或正文版本不一致的项。
 - `Digest` 按快照协议编码：`/1` 用 G0 的三字段引用，与 G0 逐字节相同（常量取自 `a4f09197` 的计算）；`Turn.Scope`、`Turn.Seq` 不进入摘要。
@@ -1090,7 +1090,7 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 | 变更 | 影响 | 处理 |
 |---|---|---|
 | `Config.Store`、`Config.Graph`（接口）、`RecordStore`、`NewRecordStore`、`Graph`、`NewGraph` 删除；新增 `Config.Durable`（`json:"-"`，必须实现 `Scoped`）、`Config.Graph bool`、`TrackAccess`、`MaxStateBytes` 与 `StateCacheBytes`（均为 `json:"-"`，不进入 `Identity`）、`RollbackWindow`、`ReindexEvery`、`RetireGrace`；新增 `Maintain`、`RunMaintenance`、`ErrCommitUnknown` | 自定义存储与图谱实现编译失败；本仓库内的 memeval、`codec/tags_test.go` 需要修改 | 一并修改；CHANGELOG 写明迁移步骤 |
-| `Remember` 只创建；新增 `Update` | 依赖覆盖写入的调用方得到 `CodeConflict` | 改用 `Update` |
+| `Remember` 只创建；新增 `Update` | 依赖覆盖写入的调用方得到 `KindConflict` | 改用 `Update` |
 | `Index` 增加 `IDs`、`Clear`；键带版本；实体向量移入 `Index` 的独立子命名空间 | 自定义 `Index` 编译失败；旧向量不再被采用 | 实现新方法；升级后运行 `Reindex(true)` |
 | `Entity.Vector`、`Entity.EmbedModel`、`Record.EmbedModel` 删除 | 相关代码编译失败 | 改为查询 `Index`；模型由索引键中的摘要表示 |
 | `TrackAccess` 默认关闭 | 新近性改为从创建时间起算，影响召回排序与 `MaxRecords` 淘汰 | 需要旧行为时开启；memeval 冒烟对比 |

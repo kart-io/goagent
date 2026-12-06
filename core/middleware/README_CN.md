@@ -71,7 +71,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 - 顺序：`OnBefore` 按注册顺序执行，然后执行 handler，`OnAfter` 再按逆序执行。
 - `OnBefore` 返回的错误先交给该中间件的 `OnError`。`OnError` 返回 nil 时链以它收到的请求继续；否则错误还会传给此前各中间件的 `OnError`，`Execute` 返回该错误。
 - handler 的错误按顺序交给各中间件的 `OnError`，直到某个返回 nil（吞掉）。handler 返回 nil 响应时（例如错误被吞掉之后），使用一个带请求 `State` 的空响应。
-- 无错误却返回 nil 请求或响应时，链以 `CodeMiddlewareExecution` 失败。
+- 无错误却返回 nil 请求或响应时，链以 `errors.KindInternal` 失败。
 - handler 未设置 `Duration` 时，`Execute` 用 handler 耗时填充。
 - `MiddlewareChain.Use` 采用写时复制，`Execute` 无锁读取中间件列表。中间件实例在多次执行间共享（包括 `WithHandler` 的副本），其自身状态必须并发安全。
 - `NewLoggingMiddleware(nil)` 以 info 级别经 `logging.Default()`（即 `slog.Default()`）写出每一行。

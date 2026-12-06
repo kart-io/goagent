@@ -439,7 +439,7 @@ func TestJobDroppedAfterForget(t *testing.T) {
 	requireQueueEmpty(t, m)
 }
 
-// 处理结果与 errScopeChanged、errJobStale 同为 CodeConflict 时，按失败计尝试次数，不当作过期任务丢弃（AgentError.Is 只比较错误码）。
+// 处理结果与 errScopeChanged、errJobStale 同为 KindConflict 时，按失败计尝试次数，不当作过期任务丢弃。
 func TestFinishJobClassifiesSentinelsByIdentity(t *testing.T) {
 	cases := []struct {
 		name     string

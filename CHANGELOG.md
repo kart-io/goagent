@@ -163,14 +163,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | 旧 | 新 |
 |---|---|
-| 额度耗尽返回 `*errors.AgentError`（`CodeExecutionLimit`，component `builder`） | 返回 `*builder.LoopExhaustedError`：`Code` 仍为 `CodeExecutionLimit`，`GetCode`/`IsCode` 结果不变；另有 `Rounds`、`LastFailure` 与 `Attempts []ToolAttempt` |
+| 额度耗尽返回 `*errors.AgentError`（`CodeExecutionLimit`，component `builder`） | 返回 `*builder.LoopExhaustedError`：`Code` 为 `errors.KindRateLimited`，`errors.KindOf` 经 `ErrorKind()` 读到同一 Kind；另有 `Rounds`、`LastFailure` 与 `Attempts []ToolAttempt` |
 | — | `ToolAttempt{Round, Tool, Args, Code}` 记录模型请求过的每个工具调用，含未执行的无效调用与额度不足而未执行的调用；`Args` 为键排序后的 JSON，截断到 200 字符，不进入 `Error()` |
-| PreStep 只能 `Halt` 成功结束 | `PreStepResult.Stop`（原因）以 `CodeLoopStopped` 的 `*LoopExhaustedError` 失败结束，`Hook` 为发出者的 `HookSpec.Name`；与 `Halt` 同时设置报 `CodeInvalidOutput`；持久运行中随 PreStep 记录回放 |
-| — | 新增错误码 `errors.CodeToolRejected`（工具业务拒绝）与 `errors.CodeLoopStopped` |
+| PreStep 只能 `Halt` 成功结束 | `PreStepResult.Stop`（原因）以 `Code` 为 `errors.KindRejected` 的 `*LoopExhaustedError` 失败结束，`Hook` 为发出者的 `HookSpec.Name`；与 `Halt` 同时设置报 `errors.KindInternal`；持久运行中随 PreStep 记录回放 |
+| — | `ToolAttempt.Code` 区分调用结果：工具业务拒绝为 `errors.KindRejected`，参数非法或不是对象为 `errors.KindInvalidInput` |
 
 迁移：
 
-1. 以 `var ae *errors.AgentError; errors.As(err, &ae)` 识别额度耗尽的代码改为 `var ex *builder.LoopExhaustedError; errors.As(err, &ex)`，或继续用 `errors.GetCode(err) == errors.CodeExecutionLimit`。
+1. 以 `var ae *errors.AgentError; errors.As(err, &ae)` 识别额度耗尽的代码改为 `var ex *builder.LoopExhaustedError; errors.As(err, &ex)`，或用 `errors.IsKind(err, errors.KindRateLimited)`。
 2. 解析耗尽错误文本、读取其 `Component`/`Operation` 的代码改读 `LoopExhaustedError` 的字段。
 3. 用 `Halt` 表示“循环无进展、应当失败”的钩子改返回 `Stop`。
 

@@ -36,7 +36,7 @@ func newCache() *cache.SimpleCache {
 }
 
 func eraseBuildRules(ctx context.Context, root string) error {
-	// wantErr 为空表示应能构建；否则是构建错误中应出现的关键字，错误码一律为 CodeInvalidConfig。
+	// wantErr 为空表示应能构建；否则是构建错误中应出现的关键字，错误码一律为 KindInvalidConfig。
 	cases := []struct {
 		name    string
 		mc      builder.ModelCache

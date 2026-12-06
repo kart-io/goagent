@@ -157,7 +157,7 @@ func (c *SimpleCache) Get(ctx context.Context, key string) (interface{}, error) 
 	return entry.value, nil
 }
 
-// GetBytes 按 Get 的命中、过期与统计路径读取；值不是 []byte 时返回 CodeInvalidInput。
+// GetBytes 按 Get 的命中、过期与统计路径读取；值不是 []byte 时返回 KindInvalidInput。
 func (c *SimpleCache) GetBytes(ctx context.Context, key string) ([]byte, error) {
 	v, err := c.Get(ctx, key)
 	if err != nil {
