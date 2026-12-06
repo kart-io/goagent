@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `tools.Dispatcher` 在持久运行中遇到迟到的成功（工具已生效但调用方 ctx 已结束）时，若回执单元写回机械状态失败（如目标已被并发写为不可变单元），返回的错误同时包含取消原因与写回错误（`KindConflict` 等）；此前写回错误被丢弃，调用方只看到 `context canceled`。
 
+`llm`：Anthropic 与原生 Gemini Provider 支持 `Message.Images`。Anthropic 接受 http(s) 地址与 base64 `data:` URI，Gemini 另接受 `gs://`；只有 `user` 消息可带图片。出站前按各家文档校验图片类型（Anthropic：jpeg、png、gif、webp；Gemini：png、jpeg、webp、heic、heif，含按扩展名推断出的类型），并解码校验 base64 内容，不合规的部件返回 `KindInvalidInput`，不发出请求。单次请求的图片数量由 `builder.ImagePolicy.MaxImagesPerRequest` 限制，图片大小由宿主的 `ImageResolver` 控制。Gemini 不接受 gif：宿主的 `ImageResolver` 若返回 gif，须先转成 png 或 jpeg，否则本地即拒绝。Anthropic 的 base64 内容在解码校验后按标准编码重新转发。
+
+`builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
+
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
 
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）

@@ -178,3 +178,17 @@ func TestScopeUsageHookSingleCarrierAndExplicitClear(t *testing.T) {
 	require.False(t, budget.HasUsageHook(cleared))
 	_ = seen
 }
+
+// SessionLog 冲突与其他配置错误须一次报出，宿主不必逐个修了再试。
+func TestBuildReportsSessionLogConflictWithOtherErrors(t *testing.T) {
+	scope, err := execution.NewScope(execution.Config{RunID: "run-conflict", SessionLog: session.NewMemoryStore()})
+	require.NoError(t, err)
+	ctx, cancel, err := scope.Bind(context.Background())
+	require.NoError(t, err)
+	defer cancel()
+
+	_, err = builder.Build(ctx, builder.Spec{Context: builder.ContextConfig{SessionLog: session.NewMemoryStore()}})
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
+	require.ErrorContains(t, err, "SessionLog 冲突")
+	require.ErrorContains(t, err, "LLM client is required")
+}

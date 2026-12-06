@@ -64,12 +64,14 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		HooksConfig:    spec.Hooks,
 		OutputConfig:   spec.Output,
 	}
+	var specErrs []error
 	if view, ok := execscope.Find[interface{ SessionLog() session.Store }](ctx); ok {
 		if scopeLog := view.SessionLog(); scopeLog != nil {
 			if cfg.SessionLog != nil && cfg.SessionLog != scopeLog {
-				return nil, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Context.SessionLog 与 execution.Scope.SessionLog 冲突")
+				specErrs = append(specErrs, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Context.SessionLog 与 execution.Scope.SessionLog 冲突"))
+			} else {
+				cfg.SessionLog = scopeLog
 			}
-			cfg.SessionLog = scopeLog
 		}
 	}
 	if cfg.Logger == nil {
@@ -148,6 +150,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		errorHandler:    spec.ErrorHandler,
 		inputSerializer: serializer,
 		metadata:        maps.Clone(spec.Metadata),
+		specErrs:        specErrs,
 	}
 	if b.metadata == nil {
 		b.metadata = make(map[string]any)

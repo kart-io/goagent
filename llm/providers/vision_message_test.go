@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,10 +116,11 @@ func TestAnthropicRejectsUnresolvedOrInvalidImages(t *testing.T) {
 	for _, msg := range []agentllm.Message{
 		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{Ref: "image:1"}}},
 		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "data:image/svg+xml;base64,AAA="}}},
+		{Role: "user", Content: "base64 损坏", Images: []agentllm.ImagePart{{URL: "data:image/png;base64,不是base64!"}}},
 		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
 	} {
 		_, err := p.CompleteStream(context.Background(), &agentllm.CompletionRequest{Messages: []agentllm.Message{msg}})
-		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), msg.Content)
 	}
 	require.Zero(t, hits.Load())
 }
@@ -167,9 +169,32 @@ func TestGeminiRejectsUnresolvedOrInvalidImages(t *testing.T) {
 		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{Ref: "image:1"}}},
 		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "https://example.com/no-ext"}}},
 		{Role: "user", Content: "看图", Images: []agentllm.ImagePart{{URL: "file:///tmp/a.png"}}},
+		{Role: "user", Content: "内联非图片类型", Images: []agentllm.ImagePart{{URL: "data:application/pdf;base64,AAA="}}},
+		{Role: "user", Content: "内联 Gemini 不支持的图片类型", Images: []agentllm.ImagePart{{URL: "data:image/svg+xml;base64,AAA="}}},
+		{Role: "user", Content: "扩展名推断出 Gemini 不支持的 gif", Images: []agentllm.ImagePart{{URL: "https://example.com/a.gif"}}},
+		{Role: "user", Content: "显式声明非图片类型", Images: []agentllm.ImagePart{{URL: "gs://bucket/doc", MIME: "text/plain"}}},
 		{Role: "assistant", Content: "ok", Images: []agentllm.ImagePart{{URL: "https://example.com/a.png"}}},
 	} {
 		_, _, err := geminiMessages([]agentllm.Message{msg}, "")
-		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), msg.Content)
+	}
+}
+
+// 无填充或带换行的 base64 通过本地校验后，须按 Anthropic 要求的标准编码转发，校验与发送的是同一份内容。
+func TestAnthropicNormalizesBase64ImagePayload(t *testing.T) {
+	raw := []byte("png-bytes!")
+	std := base64.StdEncoding.EncodeToString(raw)
+	require.True(t, strings.HasSuffix(std, "="), "用例数据须需要填充")
+	for name, payload := range map[string]string{
+		"无填充": base64.RawStdEncoding.EncodeToString(raw),
+		"带换行": std[:4] + "\r\n" + std[4:],
+	} {
+		t.Run(name, func(t *testing.T) {
+			block, err := anthropicImageBlock(agentllm.ImagePart{URL: "data:image/png;base64," + payload})
+			require.NoError(t, err)
+			require.NotNil(t, block.OfImage)
+			require.NotNil(t, block.OfImage.Source.OfBase64)
+			require.Equal(t, std, block.OfImage.Source.OfBase64.Data)
+		})
 	}
 }

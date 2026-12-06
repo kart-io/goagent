@@ -57,6 +57,9 @@ type specBuilder struct {
 
 	// 元数据
 	metadata map[string]interface{}
+
+	// Build 阶段发现的配置错误，并入 build 的统一校验一次报出
+	specErrs []error
 }
 
 func joinBuildErrors(errs []error) error {
@@ -80,7 +83,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		return nil, fmt.Errorf("构建 Agent 已取消：%w", err)
 	}
 
-	var errs []error
+	errs := slices.Clone(b.specErrs)
 	toolset := b.tools
 	if b.dispatcher != nil {
 		if len(toolset) > 0 {
