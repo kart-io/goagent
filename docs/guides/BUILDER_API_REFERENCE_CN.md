@@ -128,7 +128,7 @@ if errors.As(err, &ex) {
 | `Spec.Compaction`（`*contextpolicy.Compaction`） | 无 | 对话超过阈值时压缩较早的消息；仅作用于原生工具流 |
 | `Context.LongTermMemory`（`*memory.Memory`） | 无 | 跨会话长期记忆：每轮召回、轮末登记抽取任务；需要 `Context.SessionLog` 与请求上下文中的 `memory.WithNamespace`；召回仅作用于原生工具流；Request 钩子不得改写或移动召回消息 |
 | `Model.ModelCache`（`*builder.ModelCache`） | 无 | 模型调用缓存：以完整请求为键，`Scope` 声明可信的隔离身份（配置了长期记忆时默认取其命名空间）；`Erase` 为 `EraseOff` / `EraseAuto`（默认）/ `EraseRequired`；使用标签删除时 `TagKey` 至少 32 字节；`Build` 校验配置，见[缓存指南](CACHING_GUIDE_CN.md#模型调用缓存) |
-| `Identity.SessionID`（`string`） | `session-<纳秒时间戳>` | 会话日志的缺省会话 ID；请求上下文中的 `tools.WithSessionID` 优先 |
+| `Identity.SessionID`（`string`） | `session-<UUID>` | 会话日志的缺省会话 ID；请求上下文中的 `tools.WithSessionID` 优先 |
 | `Spec.State`（`*state.UnifiedState`） | `state.NewUnifiedState(state.GoalAnchor{})` | 初始状态；其机械平面在每次执行时绑定到 context，见 [core/state](../../core/state/README_CN.md) |
 
 需要进程重启后续跑的多步任务使用 `core/durable` 与 `workflow`，见[原生编排](NATIVE_ORCHESTRATION_CN.md)。

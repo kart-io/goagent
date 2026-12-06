@@ -2,6 +2,7 @@ package multiagent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -243,4 +244,126 @@ func TestHandoffPacketFromLoopExhaustedClonesGoal(t *testing.T) {
 	pkt := HandoffPacketFromLoopExhausted("h1", "a", "b", goal, nil, interfaces.AuthorityScope{})
 	goal.HardConstraints[0] = "mutated"
 	require.Equal(t, []string{"no-regression"}, pkt.Goal.HardConstraints)
+}
+
+func TestHandoffToolsCleanupRunsAfterCallerCanceled(t *testing.T) {
+	var closeErr, revokeErr, envErr error
+	var closed, revoked, envCleaned bool
+	callerCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ht, err := HandoffTools(Member{
+		Name: "b", Description: "b", Version: "1",
+		RevokeGrants: func(ctx context.Context) error {
+			revoked, revokeErr = true, ctx.Err()
+			return nil
+		},
+		IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+			return ctx, func(c context.Context) error {
+				envCleaned, envErr = true, c.Err()
+				return nil
+			}, nil
+		},
+		Factory: func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+			return tools.OwnedRunnable[any, *builder.AgentOutput]{
+				Runnable: core.NewRunnableFunc(func(context.Context, any) (*builder.AgentOutput, error) {
+					cancel()
+					return &builder.AgentOutput{Result: "done"}, nil
+				}),
+				Close: func(ctx context.Context) error {
+					closed, closeErr = true, ctx.Err()
+					return nil
+				},
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	ctrl, err := budget.New(budget.Config{RootKey: "handoff-cancel", Version: "v1", MaxModelRequests: 10, MaxToolCalls: 10, MaxAgentCalls: 10})
+	require.NoError(t, err)
+
+	_, _ = ht[0].Invoke(budget.WithController(callerCtx, ctrl), &interfaces.ToolInput{
+		Args: map[string]any{"goal": map[string]any{"objective": "x"}},
+	})
+
+	for name, tc := range map[string]struct {
+		ran bool
+		err error
+	}{
+		"Factory.Close": {closed, closeErr},
+		"RevokeGrants":  {revoked, revokeErr},
+		"IsolateEnv 清理": {envCleaned, envErr},
+	} {
+		require.True(t, tc.ran, "%s 应被调用", name)
+		require.NoError(t, tc.err, "%s 收到的上下文不得随调用方取消而失效", name)
+	}
+}
+
+func TestIsolateMemberCleansEnvWhenIsolateEnvFails(t *testing.T) {
+	isolateErr := errors.New("创建隔离环境失败")
+	cleanupErr := errors.New("回收失败")
+	tests := []struct {
+		name       string
+		cleanup    func(*int, *error) func(context.Context) error
+		wantCalls  int
+		wantErrIs  []error
+		cancelBase bool
+	}{
+		{
+			name: "返回了清理函数则必须回收",
+			cleanup: func(calls *int, ctxErr *error) func(context.Context) error {
+				return func(ctx context.Context) error { *calls++; *ctxErr = ctx.Err(); return nil }
+			},
+			wantCalls: 1,
+			wantErrIs: []error{isolateErr},
+		},
+		{
+			name: "调用方已取消时清理仍拿到可用上下文",
+			cleanup: func(calls *int, ctxErr *error) func(context.Context) error {
+				return func(ctx context.Context) error { *calls++; *ctxErr = ctx.Err(); return nil }
+			},
+			wantCalls:  1,
+			wantErrIs:  []error{isolateErr},
+			cancelBase: true,
+		},
+		{
+			name: "清理本身失败时两个错误都保留",
+			cleanup: func(calls *int, _ *error) func(context.Context) error {
+				return func(context.Context) error { *calls++; return cleanupErr }
+			},
+			wantCalls: 1,
+			wantErrIs: []error{isolateErr, cleanupErr},
+		},
+		{
+			name:      "未返回清理函数时只报原错误",
+			cleanup:   func(*int, *error) func(context.Context) error { return nil },
+			wantCalls: 0,
+			wantErrIs: []error{isolateErr},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			var ctxErr error
+			member := Member{
+				Name: "b",
+				IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+					return ctx, tt.cleanup(&calls, &ctxErr), isolateErr
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			if tt.cancelBase {
+				cancel()
+			}
+			defer cancel()
+
+			childCtx, cleanup, err := IsolateMember(ctx, member, HandoffPacket{})
+
+			require.Nil(t, childCtx)
+			require.Nil(t, cleanup)
+			for _, want := range tt.wantErrIs {
+				require.ErrorIs(t, err, want)
+			}
+			require.Equal(t, tt.wantCalls, calls)
+			require.NoError(t, ctxErr)
+		})
+	}
 }

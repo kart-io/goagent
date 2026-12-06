@@ -128,7 +128,7 @@ if errors.As(err, &ex) {
 | `Spec.Compaction` (`*contextpolicy.Compaction`) | none | Compresses earlier messages when the conversation exceeds the threshold; applies only to native tool streaming |
 | `Context.LongTermMemory` (`*memory.Memory`) | none | Cross-session long-term memory: recalls each turn and registers an extraction task at turn end; requires `Context.SessionLog` and `memory.WithNamespace` in the request context; recall applies only to native tool streaming; Request hooks must not rewrite or move the recall message |
 | `Model.ModelCache` (`*builder.ModelCache`) | none | Model call cache keyed by the full request; `Scope` declares a trusted isolation identity (defaults to the long-term memory namespace when long-term memory is configured); `Erase` is `EraseOff` / `EraseAuto` (default) / `EraseRequired`; with tag-based deletion `TagKey` must be at least 32 bytes; `Build` validates the config, see the [Caching Guide](CACHING_GUIDE.md#model-call-caching) |
-| `Identity.SessionID` (`string`) | `session-<nanosecond timestamp>` | Default session ID for the session log; `tools.WithSessionID` in the request context takes precedence |
+| `Identity.SessionID` (`string`) | `session-<UUID>` | Default session ID for the session log; `tools.WithSessionID` in the request context takes precedence |
 | `Spec.State` (`*state.UnifiedState`) | `state.NewUnifiedState(state.GoalAnchor{})` | Initial state; its mechanical plane is bound to the context of every execution, see [core/state](../../core/state/README.md) |
 
 Multi-step tasks that must resume after a process restart use `core/durable` and `workflow`; see [Native Orchestration](NATIVE_ORCHESTRATION.md).

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `core/middleware` 的 `GetMiddlewareRequest`/`PutMiddlewareRequest`/`GetMiddlewareResponse`/`PutMiddlewareResponse` 对象池，`ImmutableMiddlewareChain`/`NewImmutableMiddlewareChain`、`FastMiddlewareChain`/`NewFastMiddlewareChain` | 直接构造请求与响应；中间件链只保留 `MiddlewareChain`；需从插件合成结果去掉某个中间件时用 `plugin.RemoveMiddleware(names...)` |
 | `tools/search` 的 `NewGoogleSearchEngine`、`NewDuckDuckGoSearchEngine`（只返回固定结果的模拟实现） | 测试用 `NewMockSearchEngine()`；真实搜索由调用方实现 `search.SearchEngine`，多个引擎用 `NewAggregatedSearchEngine` / `NewAggregatedSearchEngineWithTimeout` 聚合 |
 
+未设置 `Identity.SessionID` 且上下文没有 `tools.WithSessionID` 时，缺省会话 ID 由 `session-<纳秒时间戳>` 改为 `session-<UUID>`：此前取自执行时钟，宿主注入固定时钟（测试或回放）时多个 Agent 会拿到同一 ID，共用会话日志与会话级批准。
+
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
 
 ### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）

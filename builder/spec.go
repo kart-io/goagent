@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/logging"
@@ -79,7 +81,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		if sid := tools.SessionIDFrom(ctx); sid != "" {
 			cfg.SessionID = sid
 		} else {
-			cfg.SessionID = fmt.Sprintf("session-%d", execscope.Now(ctx).UnixNano())
+			cfg.SessionID = "session-" + uuid.NewString()
 		}
 	}
 	if spec.Images != nil {

@@ -1,8 +1,9 @@
 package builder
 
 import (
-	"fmt"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	shared "github.com/kart-io/goagent/constants"
@@ -11,7 +12,6 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
-	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/memory"
 )
 
@@ -204,7 +204,7 @@ func (c *agentConfig) validateLimits() error {
 func defaultAgentConfig() *agentConfig {
 	return &agentConfig{
 		IdentityConfig: IdentityConfig{
-			SessionID: fmt.Sprintf("session-%d", interfaces.SystemClock().Now().UnixNano()),
+			SessionID: "session-" + uuid.NewString(),
 			Verbose:   false,
 		},
 	}
