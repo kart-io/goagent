@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/memory"
 )
 
@@ -194,7 +195,7 @@ func (c *AgentConfig) validateLimits() error {
 // DefaultAgentConfig returns the default configuration.
 func DefaultAgentConfig() *AgentConfig {
 	return &AgentConfig{
-		SessionID: fmt.Sprintf("session-%d", time.Now().UnixNano()),
+		SessionID: fmt.Sprintf("session-%d", interfaces.SystemClock().Now().UnixNano()),
 		Verbose:   false,
 	}
 }

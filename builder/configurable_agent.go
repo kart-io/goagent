@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -107,7 +108,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		State:     a.state,
 		Metadata:  make(map[string]interface{}),
 		Headers:   make(map[string]string),
-		Timestamp: time.Now(),
+		Timestamp: execscope.Now(ctx),
 	}
 
 	// 添加元数据
@@ -131,7 +132,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		State:      response.State,
 		Metadata:   response.Metadata,
 		Duration:   response.Duration,
-		Timestamp:  time.Now(),
+		Timestamp:  execscope.Now(ctx),
 		TokenUsage: response.TokenUsage,
 	}
 

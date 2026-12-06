@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // DynamicPromptMiddleware modifies prompts based on context and state
@@ -90,7 +91,7 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	now := time.Now()
+	now := execscope.Now(ctx)
 	window, exists := m.requestCounts[userID]
 
 	if !exists || now.Sub(window.windowStart) > m.windowSize {
@@ -298,7 +299,7 @@ func (m *CircuitBreakerMiddleware) OnError(ctx context.Context, err error) error
 		defer m.mu.Unlock()
 
 		m.failureCount++
-		m.lastFailureTime = time.Now()
+		m.lastFailureTime = execscope.Now(ctx)
 
 		if m.state == "half-open" {
 			// Failed in half-open state, go back to open

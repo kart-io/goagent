@@ -33,7 +33,7 @@ type GeminiProvider struct {
 // call makes one upstream request.
 func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error) {
 	base := common.NewBaseProvider(opts...)
-	base.ApplyProviderDefaults(shared.ProviderGemini, "https://generativelanguage.googleapis.com", "gemini-2.5-flash", shared.EnvGeminiBaseURL, shared.EnvGeminiModel)
+	base.ApplyProviderDefaults(shared.ProviderGemini, shared.GeminiBaseURL, shared.GeminiDefaultModel, shared.EnvGeminiBaseURL, shared.EnvGeminiModel)
 	if err := base.EnsureAPIKey(shared.EnvGeminiAPIKey, shared.ProviderGemini); err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 	}
 	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey: base.Config.APIKey, Backend: genai.BackendGeminiAPI, HTTPClient: httpClient,
-		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: "v1beta", Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
+		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
 	})
 	if err != nil {
 		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "gemini_provider")
@@ -63,7 +63,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 		base.Config.EmbeddingModel = os.Getenv(shared.EnvGeminiEmbeddingModel)
 	}
 	if base.Config.EmbeddingModel == "" {
-		base.Config.EmbeddingModel = "gemini-embedding-001"
+		base.Config.EmbeddingModel = shared.GeminiDefaultEmbeddingModel
 	}
 	return &GeminiProvider{BaseProvider: base, client: client, ProviderCapabilities: common.NewProviderCapabilities(agentllm.CapabilityCompletion, agentllm.CapabilityChat, agentllm.CapabilityStreaming, agentllm.CapabilityToolCalling, agentllm.CapabilityStructuredStreaming, agentllm.CapabilityToolStreaming, agentllm.CapabilityEmbedding)}, nil
 }

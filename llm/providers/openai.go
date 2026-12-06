@@ -235,10 +235,6 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 	if len(texts) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: embedding input is required", p.ProviderName())
 	}
-	textPreview := texts[0]
-	if len(textPreview) > 100 {
-		textPreview = textPreview[:100] + "..."
-	}
 	model := openai.EmbeddingModel(p.Config.EmbeddingModel)
 	if model == "" {
 		model = openai.AdaEmbeddingV2

@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -82,7 +83,7 @@ func ConnectWithOptions(ctx context.Context, transport mcp.Transport, options *m
 	if opts.Capabilities == nil {
 		opts.Capabilities = &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}}}
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "goagent", Version: "1.0.0"}, &opts)
+	client := mcp.NewClient(&mcp.Implementation{Name: "goagent", Version: execscope.BuildVersion()}, &opts)
 	return client.Connect(ctx, transport, nil)
 }
 

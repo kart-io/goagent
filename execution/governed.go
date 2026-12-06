@@ -11,6 +11,10 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
+// HookExecutionGovernance is the built-in request hook name installed by
+// NewGovernedSpec.
+const HookExecutionGovernance = "execution/governance"
+
 // GovernanceReport is a snapshot of the governance wiring at creation time.
 // Later Builder configuration is not reflected in it.
 type GovernanceReport struct {
@@ -82,7 +86,7 @@ func NewGovernedSpec(client llm.Client, s *Scope, agentID string, registry *tool
 		return builder.Spec{}, GovernanceReport{}, err
 	}
 	spec.Config.RequestHooks = append(spec.Config.RequestHooks, builder.HookRule[builder.RequestHook]{
-		Spec: tools.HookSpec{Name: "execution/governance", Owner: "goagent"},
+		Spec: tools.HookSpec{Name: HookExecutionGovernance, Owner: builder.OwnerGoAgent},
 		Hook: func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) },
 	})
 	return spec, report, nil

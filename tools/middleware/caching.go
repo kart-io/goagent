@@ -261,6 +261,7 @@ func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	data, err := json.Marshal(filtered)
 	if err != nil {
 		// 序列化失败，使用时间戳作为键（确保不会缓存）
+		// wallclock: 序列化失败时生成唯一非缓存键。
 		return fmt.Sprintf("tool:%s:error:%d", toolName, time.Now().UnixNano())
 	}
 

@@ -40,7 +40,11 @@ func (d *DurableGraph[T]) AsRunnable() *core.StreamRunnable[RunRequest[T], *Grap
 			}
 			key, input = req.Resume.Key, req.Resume.Input
 		}
-		snapshot, err := d.run(ctx, d.store, req.RunID, req.Initial, key, input, emit)
+		runID := req.RunID
+		if runID == "" {
+			runID = durable.ExecutionKey(ctx)
+		}
+		snapshot, err := d.run(ctx, d.store, runID, req.Initial, key, input, emit)
 		// Only the actual durable wait is a normal pause. Joined unlock errors or
 		// observer errors must not be converted to a successful invocation.
 		if err != nil && (err != durable.ErrApprovalRequired || snapshot == nil || !snapshot.Waiting) {

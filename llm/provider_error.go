@@ -141,6 +141,25 @@ var contextLengthMarkers = []string{
 	"prompt is too long", "too many tokens", "input is too long", "reduce the length",
 }
 
+// ErrorClassifier optionally overrides or extends ClassifyError for custom
+// gateways or provider-specific error formats. Returning handled=true stops
+// further classification.
+type ErrorClassifier func(err error) (classified ClassifiedError, handled bool)
+
+// ClassifyErrorWith runs custom classifiers first and falls back to the
+// built-in ClassifyError rules.
+func ClassifyErrorWith(err error, classifiers ...ErrorClassifier) ClassifiedError {
+	for _, fn := range classifiers {
+		if fn == nil {
+			continue
+		}
+		if c, handled := fn(err); handled {
+			return c
+		}
+	}
+	return ClassifyError(err)
+}
+
 // ClassifyError classifies a model request error, reusing ProviderError's
 // status code and transience checks.
 func ClassifyError(err error) ClassifiedError {

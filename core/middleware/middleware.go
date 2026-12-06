@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Object pools for MiddlewareRequest and MiddlewareResponse to reduce allocations
@@ -236,7 +237,7 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
 	}
 	ctx = context.WithValue(ctx, requestContextKey{}, request)
-	start := time.Now()
+	start := execscope.Now(ctx)
 	response, err := handler(ctx, request)
 	if err != nil {
 		for _, mw := range middlewares {
@@ -253,7 +254,7 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 		response = &MiddlewareResponse{State: request.State, Metadata: make(map[string]interface{}), Headers: make(map[string]string)}
 	}
 	if response.Duration == 0 {
-		response.Duration = time.Since(start)
+		response.Duration = execscope.Now(ctx).Sub(start)
 	}
 	if after {
 		for i := len(middlewares) - 1; i >= 0; i-- {
@@ -434,7 +435,7 @@ func (m *TimingMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequ
 		request.Metadata = make(map[string]interface{})
 	}
 	// 同时存储在 metadata 和 request 中，以便 OnAfter 可以访问
-	startTime := time.Now()
+	startTime := execscope.Now(ctx)
 	request.Metadata["timing_start"] = startTime
 	return request, nil
 }
@@ -461,7 +462,7 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 		m.mu.Lock()
 		m.counter++
 		m.total += duration
-		record := timingRecord{key: fmt.Sprintf("%s_%d", time.Now().Format(time.RFC3339Nano), m.counter), duration: duration}
+		record := timingRecord{key: fmt.Sprintf("%s_%d", execscope.Now(ctx).Format(time.RFC3339Nano), m.counter), duration: duration}
 		if len(m.recent) < constants.DefaultTimingWindow {
 			m.recent = append(m.recent, record)
 		} else {

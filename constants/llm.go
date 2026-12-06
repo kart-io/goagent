@@ -58,13 +58,28 @@ const (
 
 // Provider endpoints and models.
 const (
-	AnthropicBaseURL      = "https://api.anthropic.com"
-	AnthropicDefaultModel = "claude-opus-5-5"
-	KimiBaseURL           = "https://api.moonshot.cn/v1"
-	MiniMaxBaseURL        = "https://api.minimaxi.com/v1"
-	SiliconFlowBaseURL    = "https://api.siliconflow.cn/v1"
-	DeepSeekDefaultModel  = "deepseek-chat"
-	DeepSeekBaseURL       = "https://api.deepseek.com/v1"
+	OpenAIBaseURL                 = "https://api.openai.com/v1"
+	AnthropicBaseURL              = "https://api.anthropic.com"
+	AnthropicDefaultModel         = "claude-opus-5-5"
+	GeminiBaseURL                 = "https://generativelanguage.googleapis.com"
+	GeminiDefaultModel            = "gemini-2.5-flash"
+	GeminiDefaultEmbeddingModel   = "gemini-embedding-001"
+	GeminiAPIVersion              = "v1beta"
+	KimiBaseURL                   = "https://api.moonshot.cn/v1"
+	MiniMaxBaseURL                = "https://api.minimaxi.com/v1"
+	SiliconFlowBaseURL            = "https://api.siliconflow.cn/v1"
+	DeepSeekDefaultModel          = "deepseek-chat"
+	DeepSeekDefaultEmbeddingModel = "deepseek-embedding"
+	DeepSeekBaseURL               = "https://api.deepseek.com/v1"
+)
+
+// Common LLM finish reasons and tool call types.
+const (
+	FinishReasonStop          = "stop"
+	FinishReasonToolCalls     = "tool_calls"
+	FinishReasonLength        = "length"
+	FinishReasonContentFilter = "content_filter"
+	ToolTypeFunction          = "function"
 )
 
 // Connection pool settings.

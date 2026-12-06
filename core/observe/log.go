@@ -4,9 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/kart-io/goagent/core/logging"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // NewLogObserver returns an Observer that writes every event to l as one
@@ -25,7 +25,7 @@ func NewLogObserver(l logging.Logger) Observer {
 // AddObserver binds o in addition to the observer already bound to ctx, so
 // both receive every event; without one it is the same as WithObserver.
 func AddObserver(ctx context.Context, o Observer) context.Context {
-	if prev, ok := ctx.Value(observerKey{}).(Observer); ok && prev != nil {
+	if prev := observerFrom(ctx); prev != nil {
 		return WithObserver(ctx, tee{prev, o})
 	}
 	return WithObserver(ctx, o)
@@ -51,14 +51,14 @@ var (
 		"model_retry_start": slog.LevelWarn,
 	}
 	levelBySuffix = map[string]slog.Level{
-		"_end":      slog.LevelInfo,
-		"_replayed": slog.LevelInfo,
-		"_waiting":  slog.LevelInfo,
+		SuffixEnd:      slog.LevelInfo,
+		SuffixReplayed: slog.LevelInfo,
+		SuffixWaiting:  slog.LevelInfo,
 	}
 	// errorLevelByKind 是 *_error 事件按 ErrorKind 的定级；未列出的类别（取消、超时、待处理、缓存降级）为 Warn。
 	errorLevelByKind = map[string]slog.Level{
-		"execution": slog.LevelError,
-		"panic":     slog.LevelError,
+		ErrorKindExecution: slog.LevelError,
+		ErrorKindPanic:     slog.LevelError,
 	}
 )
 
@@ -66,7 +66,7 @@ func eventLevel(e Event) slog.Level {
 	if lv, ok := levelByType[e.Type]; ok {
 		return lv
 	}
-	if strings.HasSuffix(e.Type, "_error") {
+	if strings.HasSuffix(e.Type, SuffixError) {
 		if lv, ok := errorLevelByKind[e.ErrorKind]; ok {
 			return lv
 		}
@@ -102,7 +102,7 @@ func (o logObserver) Observe(ctx context.Context, e Event) {
 	if !handler.Enabled(ctx, level) {
 		return
 	}
-	r := slog.NewRecord(time.Now(), level, e.Type, 0)
+	r := slog.NewRecord(execscope.Now(ctx), level, e.Type, 0)
 	r.Add(eventAttrs(e)...)
 	_ = handler.Handle(ctx, r)
 }

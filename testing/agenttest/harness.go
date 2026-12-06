@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/tools"
 )
 
 // Option customizes a Harness constructed by New.
@@ -287,6 +289,48 @@ func (h *Harness) AssertReported(target error) {
 		}
 	}
 	h.t.Errorf("agenttest: 期望上报匹配 %v 的系统故障，但未找到（共上报 %d 条）", target, len(h.Reported()))
+}
+
+// ConfigureSpec wires spec with the harness's Scope identity and in-memory
+// SessionStore (when spec.Config.SessionLog is nil), failing t on error.
+func (h *Harness) ConfigureSpec(spec builder.Spec, agentID string) builder.Spec {
+	h.t.Helper()
+	if spec.Config.SessionLog == nil {
+		spec.Config.SessionLog = h.session
+	}
+	configured, err := execution.ConfigureSpec(spec, h.scope, agentID)
+	if err != nil {
+		h.t.Fatalf("agenttest: ConfigureSpec 失败: %v", err)
+	}
+	return configured
+}
+
+// BuildAgent configures and builds a ConfigurableAgent bound to this harness.
+func (h *Harness) BuildAgent(spec builder.Spec, agentID string) *builder.ConfigurableAgent {
+	h.t.Helper()
+	configured := h.ConfigureSpec(spec, agentID)
+	agent, err := builder.Build(h.ctx, configured)
+	if err != nil {
+		h.t.Fatalf("agenttest: builder.Build 失败: %v", err)
+	}
+	return agent
+}
+
+// NewDispatcher creates a tools.Registry, registers ts, and returns a snapshot
+// tools.Dispatcher, failing t on any registration or configuration error.
+func (h *Harness) NewDispatcher(cfg tools.DispatchConfig, ts ...interfaces.Tool) *tools.Dispatcher {
+	h.t.Helper()
+	reg := tools.NewRegistry()
+	for _, tool := range ts {
+		if err := reg.Register(tool); err != nil {
+			h.t.Fatalf("agenttest: 注册工具失败: %v", err)
+		}
+	}
+	disp, err := tools.NewDispatcher(reg, cfg)
+	if err != nil {
+		h.t.Fatalf("agenttest: 创建 Dispatcher 失败: %v", err)
+	}
+	return disp
 }
 
 // AssertReportedWhere fails the test unless a reported fault unwraps to type E

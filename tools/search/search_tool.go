@@ -131,18 +131,20 @@ func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults 
 	// 返回通用模拟结果
 	return []SearchResult{
 		{
-			Title:       fmt.Sprintf("Result for '%s' - Article 1", query),
-			URL:         fmt.Sprintf("https://example.com/article1?q=%s", url.QueryEscape(query)),
-			Snippet:     fmt.Sprintf("This is a mock search result for query: %s. This article provides detailed information...", query),
-			Source:      "example.com",
+			Title:   fmt.Sprintf("Result for '%s' - Article 1", query),
+			URL:     fmt.Sprintf("https://example.com/article1?q=%s", url.QueryEscape(query)),
+			Snippet: fmt.Sprintf("This is a mock search result for query: %s. This article provides detailed information...", query),
+			Source:  "example.com",
+			// wallclock: 默认模拟搜索结果的相对发布日期。
 			PublishDate: time.Now().AddDate(0, -1, 0),
 			Score:       0.95,
 		},
 		{
-			Title:       fmt.Sprintf("Result for '%s' - Article 2", query),
-			URL:         fmt.Sprintf("https://example.org/article2?q=%s", url.QueryEscape(query)),
-			Snippet:     fmt.Sprintf("Another relevant result about %s with comprehensive coverage...", query),
-			Source:      "example.org",
+			Title:   fmt.Sprintf("Result for '%s' - Article 2", query),
+			URL:     fmt.Sprintf("https://example.org/article2?q=%s", url.QueryEscape(query)),
+			Snippet: fmt.Sprintf("Another relevant result about %s with comprehensive coverage...", query),
+			Source:  "example.org",
+			// wallclock: 默认模拟搜索结果的相对发布日期。
 			PublishDate: time.Now().AddDate(0, -2, 0),
 			Score:       0.87,
 		},

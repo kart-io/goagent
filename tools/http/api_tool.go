@@ -244,6 +244,7 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	}
 
 	// 执行请求
+	// wallclock: 测量外部 HTTP 请求真实墙钟耗时。
 	startTime := time.Now()
 	var httpResp *resty.Response
 	var err error

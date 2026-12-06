@@ -199,11 +199,11 @@ func (s *FileStore) Append(ctx context.Context, id string, expected int64, event
 	if err := s.recover(ctx); err != nil {
 		return 0, err
 	}
-	return s.appendLocked(id, expected, events)
+	return s.appendLocked(ctx, id, expected, events)
 }
 
 // appendLocked 比较序号并追加；调用方持有 id 的会话锁。
-func (s *FileStore) appendLocked(id string, expected int64, events []Event) (last int64, err error) {
+func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64, events []Event) (last int64, err error) {
 	_, cur, end, err := s.load(id, 1<<62)
 	created := errors.Is(err, ErrSessionNotFound)
 	if err != nil && !created {
@@ -223,7 +223,7 @@ func (s *FileStore) appendLocked(id string, expected int64, events []Event) (las
 		header, _ := json.Marshal(fileHeader{Session: id, Version: fileVersion})
 		buf.Write(append(header, '\n'))
 	}
-	batch, err := json.Marshal(assign(events, expected))
+	batch, err := json.Marshal(assign(ctx, events, expected))
 	if err != nil {
 		return 0, err
 	}
@@ -280,7 +280,7 @@ func (s *FileStore) applyTxn(payload []byte) error {
 		if cur >= batch.Expected+int64(len(batch.Events)) {
 			continue
 		}
-		if _, err := s.appendLocked(batch.ID, batch.Expected, batch.Events); err != nil {
+		if _, err := s.appendLocked(context.Background(), batch.ID, batch.Expected, batch.Events); err != nil {
 			return err
 		}
 	}
@@ -322,7 +322,7 @@ func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (last
 		if cur != batch.Expected {
 			return nil, fmt.Errorf("%w：会话 %q 期望序号 %d，当前 %d", ErrSessionConflict, batch.ID, batch.Expected, cur)
 		}
-		txn[i] = AppendBatch{ID: batch.ID, Expected: batch.Expected, Events: assign(batch.Events, batch.Expected)}
+		txn[i] = AppendBatch{ID: batch.ID, Expected: batch.Expected, Events: assign(ctx, batch.Events, batch.Expected)}
 		lasts[i] = batch.Expected + int64(len(batch.Events))
 	}
 	payload, err := json.Marshal(txn)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -53,6 +54,7 @@ type Contribution struct {
 	// 若宿主 Spec 已显式设置 MaxRequestRecoveries（>0），宿主值始终优先。
 	MaxRecoveries int
 	TurnStopping  []builder.HookRule[builder.TurnStoppingHook]
+	Offloads      []*contextpolicy.Offload
 	Middleware    []middleware.Middleware
 	Callbacks     []core.Callback
 }

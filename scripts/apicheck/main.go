@@ -165,6 +165,7 @@ func inspectWithConstantTypes(fset *token.FileSet, file string, node *ast.File, 
 	out = append(out, forwardingConstantFindings(fset, file, node)...)
 	out = append(out, sharedConstantFindings(fset, file, node, types)...)
 	out = append(out, retiredAPIFindings(fset, file, node, types)...)
+	out = append(out, wallClockFindings(fset, file, node)...)
 	return append(out, formatFindings(fset, file, node)...)
 }
 
@@ -290,7 +291,7 @@ func scan(root string) (int, error) {
 		if err != nil {
 			return err
 		}
-		node, err := parser.ParseFile(fset, path, nil, 0)
+		node, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			return err
 		}

@@ -28,6 +28,9 @@ import (
 // MaxTotalBytes is the one exception, see its documentation.
 const Unlimited = -1
 
+// ManifestFile is the canonical skill manifest filename inside a skill directory.
+const ManifestFile = "SKILL.md"
+
 // DiscoverOptions overrides the abuse limits applied while discovering and
 // reading skills. The zero value of each field keeps the package default
 // (see the constants package), Unlimited removes the limit, and any other
@@ -215,7 +218,7 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 			src = nil
 		}
 	}()
-	data, err := src.readFile("SKILL.md", min(l.docBytes, *totalLeft))
+	data, err := src.readFile(ManifestFile, min(l.docBytes, *totalLeft))
 	if err != nil {
 		return Skill{}, src, err
 	}
@@ -372,7 +375,7 @@ type source interface {
 type rootSource struct{ root *os.Root }
 
 func (r *rootSource) sourcePath(skill string) string {
-	return filepath.Join(r.root.Name(), skill, "SKILL.md")
+	return filepath.Join(r.root.Name(), skill, ManifestFile)
 }
 
 func (r *rootSource) close() error { return r.root.Close() }
@@ -474,7 +477,7 @@ func resourceFiles(ctx context.Context, src source, l limits, dir string, depth 
 			if err := resourceFiles(ctx, src, l, name, depth+1, remaining, files); err != nil {
 				return err
 			}
-		} else if name != "SKILL.md" && (entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0) {
+		} else if name != ManifestFile && (entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0) {
 			*files = append(*files, name)
 		}
 	}

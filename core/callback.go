@@ -9,6 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/core/logging"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Callback defines the callback handler interface.
@@ -285,7 +286,7 @@ func NewMetricsCallback(metrics MetricsCollector) *MetricsCallback {
 func (m *MetricsCallback) OnLLMStart(ctx context.Context, prompts []string, model string) error {
 	// 记录开始时间
 	key := fmt.Sprintf("llm_%p", ctx)
-	m.timers.Store(key, time.Now())
+	m.timers.Store(key, execscope.Now(ctx))
 
 	// 增加调用计数
 	m.metrics.IncrementCounter("llm.calls", 1, map[string]string{
@@ -299,7 +300,7 @@ func (m *MetricsCallback) OnLLMEnd(ctx context.Context, output string, tokenUsag
 	// 记录延迟
 	key := fmt.Sprintf("llm_%p", ctx)
 	if startTime, ok := m.timers.Load(key); ok {
-		duration := time.Since(startTime.(time.Time))
+		duration := execscope.Now(ctx).Sub(startTime.(time.Time))
 		m.metrics.RecordHistogram("llm.latency", duration.Seconds(), nil)
 		m.timers.Delete(key)
 	}
@@ -312,7 +313,7 @@ func (m *MetricsCallback) OnLLMEnd(ctx context.Context, output string, tokenUsag
 
 func (m *MetricsCallback) OnToolStart(ctx context.Context, toolName string, input interface{}) error {
 	key := fmt.Sprintf("tool_%s_%p", toolName, ctx)
-	m.timers.Store(key, time.Now())
+	m.timers.Store(key, execscope.Now(ctx))
 
 	m.metrics.IncrementCounter("tool.calls", 1, map[string]string{
 		"tool": toolName,
@@ -324,7 +325,7 @@ func (m *MetricsCallback) OnToolStart(ctx context.Context, toolName string, inpu
 func (m *MetricsCallback) OnToolEnd(ctx context.Context, toolName string, output interface{}) error {
 	key := fmt.Sprintf("tool_%s_%p", toolName, ctx)
 	if startTime, ok := m.timers.Load(key); ok {
-		duration := time.Since(startTime.(time.Time))
+		duration := execscope.Now(ctx).Sub(startTime.(time.Time))
 		m.metrics.RecordHistogram("tool.latency", duration.Seconds(), map[string]string{
 			"tool": toolName,
 		})

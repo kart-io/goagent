@@ -89,6 +89,7 @@ func (s *Service) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
 	}
+	// wallclock: 未注入 s.Now 时回退系统时钟。
 	return time.Now()
 }
 

@@ -408,6 +408,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 单次超时约束校验、授权、日志读写与执行，在管线准入阶段（含等待人工审批）暂停计时。
 	var deadline time.Time
 	if entry.timeout > 0 {
+		// wallclock: 工具单次执行超时按单调墙钟计算。
 		deadline = time.Now().Add(entry.timeout)
 	}
 	vctx, cancel := withCallDeadline(ctx, deadline)
@@ -1374,6 +1375,7 @@ func pauseClock(deadline *time.Time) (resume func(), err error) {
 	if remaining <= 0 {
 		return nil, context.DeadlineExceeded
 	}
+	// wallclock: 准入暂停后按单调墙钟恢复剩余超时。
 	return func() { *deadline = time.Now().Add(remaining) }, nil
 }
 

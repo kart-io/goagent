@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type journalContext struct{}
@@ -35,15 +36,22 @@ func WithJournal(ctx context.Context, store Store) context.Context {
 // Nested subflows use it to write their state into the same Store as the parent
 // journal.
 func JournalStore(ctx context.Context) Store {
-	s, _ := ctx.Value(journalContext{}).(Store)
-	return s
+	if ctx == nil {
+		return nil
+	}
+	if s, _ := ctx.Value(journalContext{}).(Store); s != nil {
+		return s
+	}
+	if view, ok := execscope.Find[interface{ JournalStore() Store }](ctx); ok {
+		return view.JournalStore()
+	}
+	return nil
 }
 
 // HasJournal reports whether Do in ctx journals operations: ctx carries both
 // a journal Store and an execution key. Otherwise Do just calls run.
 func HasJournal(ctx context.Context) bool {
-	s, _ := ctx.Value(journalContext{}).(Store)
-	return s != nil && ExecutionKey(ctx) != ""
+	return JournalStore(ctx) != nil && ExecutionKey(ctx) != ""
 }
 
 // ChildKey derives an unambiguous key for a named logical operation. IDs must
@@ -131,7 +139,16 @@ type OperationRecord struct {
 	Replayed  bool   `json:"-"`
 }
 
-const operationVersion = "goagent-operation-v2"
+// OperationRecord status values and schema version constants.
+const (
+	OperationVersion = "goagent-operation-v2"
+	StatusPending    = "pending"
+	StatusCompleted  = "completed"
+	StatusFailed     = "failed"
+	StatusWaiting    = "waiting"
+)
+
+const operationVersion = OperationVersion
 
 type waitableContext struct{}
 
@@ -257,7 +274,7 @@ func OperationStorageID(key string) string { return "goagent/operation/" + key }
 
 // InspectOperation reads a child record under the same host store/parent key.
 func InspectOperation(ctx context.Context, id string) (record *OperationRecord, err error) {
-	store, _ := ctx.Value(journalContext{}).(Store)
+	store := JournalStore(ctx)
 	key := ChildKey(ExecutionKey(ctx), id)
 	if store == nil || key == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "operation journal, parent key and ID required")
@@ -323,7 +340,10 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if key != "" {
 		childCtx = WithExecutionKey(ctx, key)
 	}
-	store, _ := ctx.Value(journalContext{}).(Store)
+	store := JournalStore(ctx)
+	if store != nil && ExecutionKey(ctx) == "" {
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "durable: 已绑定 Journal Store 但缺少 ExecutionKey（请使用 execution.Scope.Bind 或 durable.WithExecutionKey）")
+	}
 	replayOnly, _ := ctx.Value(replayOnlyContext{}).(bool)
 	childCtx = context.WithValue(childCtx, waitableContext{}, policy.Resumable && store != nil && key != "")
 	childCtx = context.WithValue(childCtx, interruptHostContext{}, false)

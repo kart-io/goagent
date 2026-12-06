@@ -112,9 +112,6 @@ func (s *ShellTool) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 1}
 }
 
-// shellMetachars 是 shell 会解释的字符，换行在 bash -c 中等同于命令分隔符
-const shellMetachars = ";|&`$><\n\r"
-
 // The output cap is an anti-abuse cap rather than a policy limit: the command
 // and its arguments come from the model, and unbounded output would be held in
 // memory and returned to it whole. For that reason 0 means the default here,
@@ -202,10 +199,10 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	defer cancel()
 
 	// Validate command to prevent shell injection
-	if strings.ContainsAny(command, shellMetachars) {
+	if strings.ContainsAny(command, shared.ShellMetachars) {
 		return resp.ValidationError("command contains potentially dangerous characters",
 			"command", command,
-			"dangerous_chars", strings.Split(shellMetachars, ""))
+			"dangerous_chars", strings.Split(shared.ShellMetachars, ""))
 	}
 
 	// 构建命令
@@ -219,6 +216,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	// 执行命令
 	output := limitedBuffer{limit: s.maxOutput}
 	cmd.Stdout, cmd.Stderr = &output, &output
+	// wallclock: 测量子进程执行真实墙钟耗时。
 	startTime := time.Now()
 	err = cmd.Run()
 	duration := time.Since(startTime)
@@ -341,10 +339,10 @@ func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*in
 		}
 
 		// 管道经 bash -c 执行，参数中的元字符会绕过白名单
-		if strings.ContainsAny(cmd, shellMetachars) {
+		if strings.ContainsAny(cmd, shared.ShellMetachars) {
 			return resp.ValidationError("command in pipeline contains potentially dangerous characters",
 				"command", cmd,
-				"dangerous_chars", strings.Split(shellMetachars, ""))
+				"dangerous_chars", strings.Split(shared.ShellMetachars, ""))
 		}
 
 		cmdName := fields[0]

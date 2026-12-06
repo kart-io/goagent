@@ -73,7 +73,7 @@ func (r *Recorder) Append(ctx context.Context, events ...Event) ([]Event, error)
 	for {
 		last, err := r.store.Append(ctx, r.id, r.seq, events...)
 		if err == nil {
-			added := assign(events, last-int64(len(events)))
+			added := assign(ctx, events, last-int64(len(events)))
 			r.absorb(added)
 			return added, nil
 		}
@@ -142,7 +142,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	}
 	data := func(m llm.Message) MessageData {
 		d := MessageData{Message: m}
-		if meta, ok := tools[m.ToolCallID]; ok && m.Role == "tool" {
+		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
 			d.Tool = &meta
 		}
 		return d

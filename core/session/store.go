@@ -6,10 +6,10 @@ import (
 	"slices"
 	"sort"
 	"sync"
-	"time"
 
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Store persists session journals. Implementations must satisfy:
@@ -89,12 +89,13 @@ func validID(id string) error {
 }
 
 // assign 为事件分配序号并补全时间。
-func assign(events []Event, expected int64) []Event {
+func assign(ctx context.Context, events []Event, expected int64) []Event {
 	out := cloneEvents(events)
+	now := execscope.Now(ctx).UTC()
 	for i, ev := range out {
 		ev.Seq = expected + int64(i) + 1
 		if ev.Time.IsZero() {
-			ev.Time = time.Now().UTC()
+			ev.Time = now
 		}
 		out[i] = ev
 	}
@@ -148,7 +149,7 @@ func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, eve
 	if LastSeq(cur) != expected {
 		return 0, fmt.Errorf("%w：期望序号 %d，当前 %d", ErrSessionConflict, expected, LastSeq(cur))
 	}
-	s.sessions[id] = append(cur, assign(events, expected)...)
+	s.sessions[id] = append(cur, assign(ctx, events, expected)...)
 	return expected + int64(len(events)), nil
 }
 
@@ -171,7 +172,7 @@ func (s *MemoryStore) AppendAll(ctx context.Context, batches ...AppendBatch) ([]
 	for i, batch := range batches {
 		lasts[i] = batch.Expected + int64(len(batch.Events))
 		if len(batch.Events) > 0 {
-			s.sessions[batch.ID] = append(s.sessions[batch.ID], assign(batch.Events, batch.Expected)...)
+			s.sessions[batch.ID] = append(s.sessions[batch.ID], assign(ctx, batch.Events, batch.Expected)...)
 		}
 	}
 	return lasts, nil

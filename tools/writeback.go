@@ -9,13 +9,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // WritebackSpec is the host's declaration that calls of one tool write a
@@ -427,7 +427,7 @@ func (dec *writebackDecision) outcome(ctx context.Context, callID string, out *i
 		return dec.noop, nil, nil
 	}
 	ms, _ := state.MechanicalStateFrom(ctx)
-	return dec.call.applied(ms, callID, out)
+	return dec.call.applied(ctx, ms, callID, out)
 }
 
 // reconciledWriteback 为核对确认已生效的调用生成回执；工具已执行过，不再做执行前检查。
@@ -450,7 +450,7 @@ func noopOutput(o *WritebackOutcome) *interfaces.ToolOutput {
 }
 
 // applied 在工具成功后生成回执单元与目标单元；结果不是成功时返回 nil。
-func (w *writebackCall) applied(ms *state.MechanicalState, callID string, out *interfaces.ToolOutput) (*WritebackOutcome, []state.StateCell, error) {
+func (w *writebackCall) applied(ctx context.Context, ms *state.MechanicalState, callID string, out *interfaces.ToolOutput) (*WritebackOutcome, []state.StateCell, error) {
 	if w == nil || ms == nil || out == nil || !out.Success || out.Error != "" || !w.hasTarget || w.key == "" {
 		return nil, nil, nil
 	}
@@ -468,7 +468,7 @@ func (w *writebackCall) applied(ms *state.MechanicalState, callID string, out *i
 		outcome.Verdict = WritebackAppliedWithWarnings
 		outcome.Warnings = []string{fmt.Sprintf("tool returned no undo handle at %q", w.spec.UndoPath)}
 	}
-	now := time.Now().UTC()
+	now := execscope.Now(ctx).UTC()
 	current, _ := ms.GetCell(w.target)
 	ref := w.receiptRef()
 	receipt := state.WritebackReceipt{

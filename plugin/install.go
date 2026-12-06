@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -20,9 +21,11 @@ import (
 type ComposeOption func(*composeConfig)
 
 type composeConfig struct {
-	only     []string
-	onlySet  bool
-	dispatch *tools.DispatchConfig
+	only         []string
+	onlySet      bool
+	dispatch     *tools.DispatchConfig
+	excludeTools map[string]bool
+	removeHooks  map[string]bool
 }
 
 // Only restricts Compose to the named plugins; execution still follows Host's
@@ -38,6 +41,36 @@ func Only(names ...string) ComposeOption {
 // into the returned builder.Spec; durable runs require journaled tools.
 func Dispatch(cfg tools.DispatchConfig) ComposeOption {
 	return func(c *composeConfig) { c.dispatch = &cfg }
+}
+
+// ExcludeTools omits named plugin-contributed tools from the composed Spec,
+// allowing the host to disable specific tools without rejecting the whole plugin.
+func ExcludeTools(names ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.excludeTools == nil {
+			c.excludeTools = make(map[string]bool, len(names))
+		}
+		for _, name := range names {
+			if name != "" {
+				c.excludeTools[name] = true
+			}
+		}
+	}
+}
+
+// RemoveHook omits plugin-contributed loop hooks matching the given full hook
+// names (e.g., "plugin/<pluginName>/<hookName>") from the composed Spec.
+func RemoveHook(fullNames ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.removeHooks == nil {
+			c.removeHooks = make(map[string]bool, len(fullNames))
+		}
+		for _, name := range fullNames {
+			if name != "" {
+				c.removeHooks[name] = true
+			}
+		}
+	}
 }
 
 // Compose merges selected plugin contributions from h with hostSpec into a new
@@ -69,11 +102,11 @@ func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...Compos
 	if err := validate(selected, contributions); err != nil {
 		return builder.Spec{}, err
 	}
-	toolset, err := collectTools(contributions, cfg.dispatch)
+	toolset, err := collectTools(contributions, cfg.dispatch, cfg.excludeTools)
 	if err != nil {
 		return builder.Spec{}, err
 	}
-	return mergeSpec(hostSpec, selected, contributions, toolset), nil
+	return mergeSpec(hostSpec, selected, contributions, toolset, cfg.removeHooks), nil
 }
 
 func (h *Host) selectStarted(cfg composeConfig) ([]Plugin, error) {
@@ -164,6 +197,11 @@ func validate(selected []Plugin, cs []Contribution) error {
 		hookRules(bad, "RequestHook", c.RequestHooks)
 		hookRules(bad, "RequestError", c.RequestErrors)
 		hookRules(bad, "TurnStopping", c.TurnStopping)
+		for j, o := range c.Offloads {
+			if o == nil {
+				bad("第 %d 个 Offload 为 nil", j)
+			}
+		}
 		for j, cb := range c.Callbacks {
 			if cb == nil {
 				bad("第 %d 个回调为 nil", j)
@@ -211,10 +249,29 @@ func isNilFunc[F any](f F) bool {
 	return v.Kind() == reflect.Func && v.IsNil()
 }
 
-func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfaces.Tool, error) {
+func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []builder.HookRule[F] {
+	if len(removed) == 0 || len(rules) == 0 {
+		return rules
+	}
+	out := make([]builder.HookRule[F], 0, len(rules))
+	for _, r := range rules {
+		if removed[r.Spec.Name] {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map[string]bool) ([]interfaces.Tool, error) {
 	var all []interfaces.Tool
 	for _, c := range cs {
-		all = append(all, c.Tools...)
+		for _, t := range c.Tools {
+			if exclude[t.Name()] {
+				continue
+			}
+			all = append(all, t)
+		}
 	}
 	if dispatch == nil || len(all) == 0 {
 		return all, nil
@@ -232,7 +289,7 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfac
 	return d.Tools(), nil
 }
 
-func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool) builder.Spec {
+func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks map[string]bool) builder.Spec {
 	out := host
 	out.Tools = slices.Concat(toolset, host.Tools)
 
@@ -244,6 +301,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		requestHooks  []builder.HookRule[builder.RequestHook]
 		requestErrors []builder.HookRule[builder.RequestErrorHook]
 		turnStopping  []builder.HookRule[builder.TurnStoppingHook]
+		offloads      []*contextpolicy.Offload
 		mws           = make([]middleware.Middleware, 0)
 		cbs           = make([]core.Callback, 0)
 		hasRecoveries bool
@@ -253,14 +311,16 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		c := cs[i]
 		sections = append(sections, c.PromptSections...)
 		contexts = append(contexts, c.PromptContexts...)
-		preSteps = append(preSteps, pluginRules(p, c.PreSteps)...)
-		toolFilters = append(toolFilters, pluginRules(p, c.ToolFilters)...)
-		requestHooks = append(requestHooks, pluginRules(p, c.RequestHooks)...)
-		if len(c.RequestErrors) > 0 {
-			requestErrors = append(requestErrors, pluginRules(p, c.RequestErrors)...)
+		preSteps = append(preSteps, filterRules(pluginRules(p, c.PreSteps), removedHooks)...)
+		toolFilters = append(toolFilters, filterRules(pluginRules(p, c.ToolFilters), removedHooks)...)
+		requestHooks = append(requestHooks, filterRules(pluginRules(p, c.RequestHooks), removedHooks)...)
+		filteredErrs := filterRules(pluginRules(p, c.RequestErrors), removedHooks)
+		if len(filteredErrs) > 0 {
+			requestErrors = append(requestErrors, filteredErrs...)
 			hasRecoveries = true
 		}
-		turnStopping = append(turnStopping, pluginRules(p, c.TurnStopping)...)
+		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
+		offloads = append(offloads, c.Offloads...)
 		mws = append(mws, c.Middleware...)
 		cbs = append(cbs, c.Callbacks...)
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
@@ -269,6 +329,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
 	out.Middleware = slices.Concat(mws, host.Middleware)
 	out.Callbacks = slices.Concat(cbs, host.Callbacks)
+	out.Config.Offloads = slices.Concat(offloads, host.Config.Offloads)
 	out.Config.PromptSections = slices.Concat(sections, host.Config.PromptSections)
 	out.Config.PromptContexts = slices.Concat(contexts, host.Config.PromptContexts)
 	out.Config.PreStep = slices.Concat(preSteps, host.Config.PreStep)

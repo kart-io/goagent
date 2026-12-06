@@ -1,6 +1,21 @@
 package usage
 
-import agentErrors "github.com/kart-io/goagent/errors"
+import (
+	"math"
+
+	agentErrors "github.com/kart-io/goagent/errors"
+)
+
+// Supported reasoning effort levels.
+const (
+	EffortNone    = "none"
+	EffortMinimal = "minimal"
+	EffortLow     = "low"
+	EffortMedium  = "medium"
+	EffortHigh    = "high"
+	EffortXHigh   = "xhigh"
+	EffortMax     = "max"
+)
 
 // ReasoningConfig is an explicit request setting, never an inferred server
 // default or a claim that two providers apply equivalent reasoning policies.
@@ -14,7 +29,7 @@ type ReasoningConfig struct {
 // Validate rejects unknown efforts, budgets outside [-1, MaxInt32], a nonzero
 // budget without BudgetSet, and an effort combined with a budget.
 func (c ReasoningConfig) Validate() error {
-	if c.BudgetSet && (c.BudgetTokens < -1 || int64(c.BudgetTokens) > 2147483647) {
+	if c.BudgetSet && (c.BudgetTokens < -1 || int64(c.BudgetTokens) > math.MaxInt32) {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid thinking budget")
 	}
 	if !c.BudgetSet && c.BudgetTokens != 0 {
@@ -24,7 +39,7 @@ func (c ReasoningConfig) Validate() error {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "reasoning effort and thinking budget are mutually exclusive")
 	}
 	switch c.Effort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	case "", EffortNone, EffortMinimal, EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax:
 	default:
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid reasoning effort")
 	}

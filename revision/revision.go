@@ -105,7 +105,7 @@ func Seal(def Definition, files map[string][]byte) (AgentRevision, error) {
 		if !validPath(dir, true) {
 			return AgentRevision{}, invalid("技能目录无效：%q", dir)
 		}
-		doc, ok := files[path.Join(dir, "SKILL.md")]
+		doc, ok := files[path.Join(dir, skills.ManifestFile)]
 		if !ok {
 			return AgentRevision{}, invalid("技能 %q 缺少 SKILL.md", name)
 		}

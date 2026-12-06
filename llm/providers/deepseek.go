@@ -98,8 +98,12 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 		} `json:"usage"`
 	}
 
+	embedModel := p.Config.EmbeddingModel
+	if embedModel == "" {
+		embedModel = shared.DeepSeekDefaultEmbeddingModel
+	}
 	req := EmbedRequest{
-		Model: "deepseek-embedding",
+		Model: embedModel,
 		Input: []string{text},
 	}
 
@@ -114,7 +118,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 	}
 
 	if len(embedResp.Data) == 0 {
-		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), "deepseek-embedding", "no embeddings in response")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), embedModel, "no embeddings in response")
 	}
 
 	return embedResp.Data[0].Embedding, nil

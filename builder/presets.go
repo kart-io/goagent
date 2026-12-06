@@ -46,7 +46,8 @@ func ConfigureForAnalysis(spec Spec) Spec {
 			nil,
 			func(output interface{}) (interface{}, error) {
 				return map[string]interface{}{
-					"analysis":  output,
+					"analysis": output,
+					// wallclock: TransformMiddleware 回调不接收 context。
 					"timestamp": time.Now(),
 				}, nil
 			},

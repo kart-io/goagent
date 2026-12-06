@@ -35,7 +35,7 @@ type fsSource struct {
 	label string
 }
 
-func (s *fsSource) sourcePath(skill string) string { return path.Join(s.label, skill, "SKILL.md") }
+func (s *fsSource) sourcePath(skill string) string { return path.Join(s.label, skill, ManifestFile) }
 
 func (s *fsSource) resolve(name string) (string, error) {
 	full := path.Join(s.dir, name)

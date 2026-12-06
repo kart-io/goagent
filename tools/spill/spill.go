@@ -138,6 +138,7 @@ func (s *Store) write(ctx context.Context, call *tools.Call, data []byte) (strin
 // Prune removes spill files whose modification time is more than olderThan
 // ago.
 func (s *Store) Prune(olderThan time.Duration) error {
+	// wallclock: 按文件 mtime 清理过期落盘文件。
 	cutoff := time.Now().Add(-olderThan)
 	return filepath.WalkDir(s.Dir(), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

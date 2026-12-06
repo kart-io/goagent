@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // ToolBinding is the host's declaration of which arguments of one tool the
@@ -165,7 +166,7 @@ func bindInputs(ctx context.Context, ms *state.MechanicalState, entry dispatchEn
 		return nil, nil
 	}
 	args := maps.Clone(input.Args)
-	now := time.Now()
+	now := execscope.Now(ctx)
 	pinned := make([]state.StateCell, 0, len(entry.binding.Inputs))
 	for _, b := range entry.binding.Inputs {
 		if _, supplied := args[b.Field]; supplied {
@@ -201,7 +202,7 @@ func recheckFresh(ctx context.Context, a *admission) error {
 		return nil
 	}
 	ms, _ := state.MechanicalStateFrom(ctx)
-	now := time.Now()
+	now := execscope.Now(ctx)
 	for _, pin := range a.pinned {
 		cell, err := ms.RequireFresh(pin.Ref(), 0, now)
 		if err == nil && (cell.Provenance.Version != pin.Provenance.Version || cell.Provenance.CallID != pin.Provenance.CallID) {
@@ -255,7 +256,7 @@ func produceCells(ctx context.Context, ms *state.MechanicalState, a *admission, 
 	if err := json.Unmarshal(data, &result, json.UseNumber); err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := execscope.Now(ctx).UTC()
 	cells := make([]state.StateCell, 0, len(a.entry.binding.Outputs))
 	for _, b := range a.entry.binding.Outputs {
 		value, ok := lookupPath(result, b.Path)

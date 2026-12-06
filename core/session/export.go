@@ -149,7 +149,7 @@ func (t *Trajectory) WriteShareGPT(w io.Writer) error {
 		pending = nil
 	}
 	for _, m := range t.Messages {
-		if m.Role != "tool" {
+		if m.Role != constants.RoleTool {
 			flush()
 		}
 		switch m.Role {

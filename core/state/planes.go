@@ -169,6 +169,7 @@ func (m *MechanicalState) SetCell(cell StateCell) error {
 		return mechanicalError(agentErrors.KindInvalidInput, "set_cell", "机械状态单元需要 Scope、Key、ProducerTool 与 CallID")
 	}
 	if cell.Provenance.CapturedAt.IsZero() {
+		// wallclock: 无上下文数据结构写入默认取系统 UTC 时间。
 		cell.Provenance.CapturedAt = time.Now().UTC()
 	}
 	m.mu.Lock()
@@ -691,6 +692,7 @@ func (w *PlanWorkspace) Review(id string, rec ReviewRecord) error {
 		return planError(agentErrors.KindInvalidInput, "review", "复核记录需要指明离开 needs_review 后的状态")
 	}
 	if rec.ReviewedAt.IsZero() {
+		// wallclock: 无上下文复核记录默认取系统 UTC 时间。
 		rec.ReviewedAt = time.Now().UTC()
 	}
 	rec.EvidenceRefs = slices.Clone(rec.EvidenceRefs)

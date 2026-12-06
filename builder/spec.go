@@ -9,11 +9,23 @@ import (
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
+)
+
+// Built-in framework hook names and owner identifier.
+const (
+	OwnerGoAgent          = "goagent"
+	HookCompaction        = "compaction"
+	HookCompactionRecover = "compaction/recover"
+	HookOffload           = "offload"
 )
 
 // Spec declaratively describes an agent to be constructed by Build. Every field
@@ -40,11 +52,27 @@ type Spec struct {
 // Build constructs and initializes a ConfigurableAgent from a declarative Spec.
 func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 	cfg := DefaultAgentConfig()
-	defaultSessionID := cfg.SessionID
 	cfgVal := spec.Config
 	*cfg = cfgVal
+	if view, ok := execscope.Find[interface{ SessionLog() session.Store }](ctx); ok {
+		if scopeLog := view.SessionLog(); scopeLog != nil {
+			if cfg.SessionLog != nil && cfg.SessionLog != scopeLog {
+				return nil, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Config.SessionLog 与 execution.Scope.SessionLog 冲突")
+			}
+			cfg.SessionLog = scopeLog
+		}
+	}
+	if cfg.Logger == nil {
+		if view, ok := execscope.Find[interface{ Logger() logging.Logger }](ctx); ok {
+			cfg.Logger = view.Logger()
+		}
+	}
 	if cfg.SessionID == "" {
-		cfg.SessionID = defaultSessionID
+		if sid := tools.SessionIDFrom(ctx); sid != "" {
+			cfg.SessionID = sid
+		} else {
+			cfg.SessionID = fmt.Sprintf("session-%d", execscope.Now(ctx).UnixNano())
+		}
 	}
 	if spec.Images != nil {
 		cfg.images = &imageConfig{resolve: spec.Images.Resolve, policy: spec.Images.Policy}
@@ -52,7 +80,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 	if spec.Compaction != nil {
 		c := spec.Compaction
 		cfg.PreStep = append(slices.Clone(cfg.PreStep), HookRule[PreStepHook]{
-			Spec: tools.HookSpec{Name: "compaction", Version: c.Identity(), Owner: "goagent"},
+			Spec: tools.HookSpec{Name: HookCompaction, Version: c.Identity(), Owner: OwnerGoAgent},
 			Hook: func(ctx context.Context, step *Step) (PreStepResult, error) {
 				messages, err := c.Reduce(ctx, step.Messages, step.Inputs)
 				if err != nil {
@@ -63,7 +91,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 			},
 		})
 		cfg.RequestErrorHooks = append(slices.Clone(cfg.RequestErrorHooks), HookRule[RequestErrorHook]{
-			Spec: tools.HookSpec{Name: "compaction/recover", Version: c.Identity(), Owner: "goagent"},
+			Spec: tools.HookSpec{Name: HookCompactionRecover, Version: c.Identity(), Owner: OwnerGoAgent},
 			Hook: func(ctx context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 				if !f.Class.ShouldCompress || durable.HasJournal(ctx) {
 					return RequestErrorDecision{}, nil
@@ -82,7 +110,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		}
 		offload := o
 		cfg.PreStep = append(slices.Clone(cfg.PreStep), HookRule[PreStepHook]{
-			Spec: tools.HookSpec{Name: "offload", Version: offload.Identity(), Owner: "goagent"},
+			Spec: tools.HookSpec{Name: HookOffload, Version: offload.Identity(), Owner: OwnerGoAgent},
 			Hook: func(ctx context.Context, step *Step) (PreStepResult, error) {
 				messages, err := offload.Reduce(ctx, step.Messages, step.Final)
 				if err != nil {

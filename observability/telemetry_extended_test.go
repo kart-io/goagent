@@ -15,7 +15,7 @@ func TestDefaultTelemetryConfig_Values(t *testing.T) {
 	require.NotNil(t, config)
 
 	assert.Equal(t, "agent-service", config.ServiceName)
-	assert.Equal(t, "1.0.0", config.ServiceVersion)
+	assert.NotEmpty(t, config.ServiceVersion)
 	assert.Equal(t, "development", config.Environment)
 	assert.True(t, config.TraceEnabled)
 	assert.Equal(t, "otlp", config.TraceExporter)

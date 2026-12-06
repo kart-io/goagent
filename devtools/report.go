@@ -20,7 +20,7 @@ func WriteReport(w io.Writer, graph workflow.GraphDescription, events []observe.
 	if w == nil {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "report writer required")
 	}
-	if graph.FormatVersion != "goagent-graph-v1" {
+	if graph.FormatVersion != workflow.GraphFormatVersion {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "unsupported graph description format")
 	}
 	var dropped uint64
@@ -28,10 +28,10 @@ func WriteReport(w io.Writer, graph workflow.GraphDescription, events []observe.
 		dropped += e.Dropped
 	}
 	t, err := template.New("report").Funcs(template.FuncMap{"eventClass": func(e observe.Event) string {
-		if e.ErrorKind == "waiting" || strings.HasSuffix(e.Type, "_waiting") {
+		if e.ErrorKind == observe.ErrorKindWaiting || strings.HasSuffix(e.Type, observe.SuffixWaiting) {
 			return "waiting"
 		}
-		if e.ErrorKind != "" || strings.HasSuffix(e.Type, "_error") {
+		if e.ErrorKind != "" || strings.HasSuffix(e.Type, observe.SuffixError) {
 			return "error"
 		}
 		if e.Replayed {

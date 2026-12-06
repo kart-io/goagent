@@ -66,8 +66,8 @@ func TestFileStoreApplyTxnIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.Background()
 	payload, err := json.Marshal([]AppendBatch{
-		{ID: "a", Events: assign([]Event{userEvent(t, "a1")}, 0)},
-		{ID: "b", Events: assign([]Event{userEvent(t, "b1")}, 0)},
+		{ID: "a", Events: assign(ctx, []Event{userEvent(t, "a1")}, 0)},
+		{ID: "b", Events: assign(ctx, []Event{userEvent(t, "b1")}, 0)},
 	})
 	require.NoError(t, err)
 	_, err = store.Append(ctx, "a", 0, userEvent(t, "a1"))

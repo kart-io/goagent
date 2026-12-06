@@ -63,6 +63,14 @@ func (e Evidence) Validate() error {
 	return nil
 }
 
+// Standard Evidence.Source identifiers.
+const (
+	SourceProvider      = "provider"
+	SourceCache         = "cache"
+	SourceSaved         = "saved"
+	SourceLegacyUnknown = "legacy_unknown"
+)
+
 // Merge adds only newly known fields. Duplicate delivery preserves source and revision.
 func Merge(old, next Evidence) (Evidence, error) {
 	if err := old.Validate(); err != nil {
@@ -73,7 +81,7 @@ func Merge(old, next Evidence) (Evidence, error) {
 	}
 	out := old
 	// saved describes delivery, never the original evidence source.
-	if out.Source == "" && next.Source != "saved" {
+	if out.Source == "" && next.Source != SourceSaved {
 		out.Source = next.Source
 	}
 	dst := []*int{&out.Tokens.PromptTokens, &out.Tokens.CompletionTokens, &out.Tokens.TotalTokens, &out.Tokens.CachedTokens, &out.Tokens.ReasoningTokens, &out.Tokens.ToolUsePromptTokens}

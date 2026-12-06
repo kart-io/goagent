@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // TelemetryProvider OpenTelemetry 提供者
@@ -61,7 +62,7 @@ type TelemetryConfig struct {
 func DefaultTelemetryConfig() *TelemetryConfig {
 	return &TelemetryConfig{
 		ServiceName:     "agent-service",
-		ServiceVersion:  "1.0.0",
+		ServiceVersion:  execscope.BuildVersion(),
 		Environment:     "development",
 		TraceEnabled:    true,
 		TraceExporter:   "otlp",

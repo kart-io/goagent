@@ -14,6 +14,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/protocol"
 )
@@ -76,7 +77,7 @@ func New(s *mg.Service, c Config) (*mcp.Server, error) {
 		names[a.Name] = true
 		h.agents[a.ID] = true
 	}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "goagent", Version: "1.0.0"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "goagent", Version: execscope.BuildVersion()}, nil)
 	for _, a := range c.Agents {
 		srv.AddTool(&mcp.Tool{Name: a.Name, Description: a.Description, InputSchema: schema(map[string]any{"message_id": textSchema(), "session_id": textSchema(), "input": map[string]any{}}, "message_id", "input")}, h.handle(func(ctx context.Context, actor mg.Actor, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var in struct {

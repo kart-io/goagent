@@ -18,6 +18,7 @@ import (
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Call is one tool call handed to the pipeline stages. Args is read-only: the
@@ -305,7 +306,7 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 		return false, nil
 	}
 	grants := p.grantSnapshot(call.SessionID)
-	now := time.Now()
+	now := execscope.Now(ctx)
 	principal, ok := grantPrincipal(ctx)
 	var stored []storedGrant
 	loaded := false
@@ -399,7 +400,7 @@ func (p *Pipeline) grantSnapshot(sessionID string) []hookGrant {
 func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookAsk) error {
 	var expiresAt time.Time
 	if p.GrantTTL > 0 {
-		expiresAt = time.Now().Add(p.GrantTTL)
+		expiresAt = execscope.Now(ctx).Add(p.GrantTTL)
 	}
 	principal, ok := grantPrincipal(ctx)
 	added := make([]hookGrant, len(asks))
@@ -414,7 +415,7 @@ func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookA
 		}
 	}
 	if ok && p.GrantStore != nil {
-		now := time.Now()
+		now := execscope.Now(ctx)
 		if err := p.updateGrants(ctx, sessionID, func(grants []storedGrant) []storedGrant {
 			grants = slices.DeleteFunc(grants, func(g storedGrant) bool { return g.expired(now) })
 			for _, g := range added {
@@ -430,18 +431,18 @@ func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookA
 			return err
 		}
 	}
-	p.addMemoryGrants(sessionID, added)
+	p.addMemoryGrants(ctx, sessionID, added)
 	return nil
 }
 
-func (p *Pipeline) addMemoryGrants(sessionID string, added []hookGrant) {
+func (p *Pipeline) addMemoryGrants(ctx context.Context, sessionID string, added []hookGrant) {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
 	v, _ := p.grants.LoadOrStore(sessionID, &grantSet{})
 	set := v.(*grantSet)
 	set.mu.Lock()
 	defer set.mu.Unlock()
-	now := time.Now()
+	now := execscope.Now(ctx)
 	for _, g := range added {
 		if g.digest != "" && slices.ContainsFunc(set.grants, func(old hookGrant) bool {
 			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest && old.subject == g.subject && old.tenant == g.tenant
@@ -456,7 +457,7 @@ func (p *Pipeline) addMemoryGrants(sessionID string, added []hookGrant) {
 // session, from memory and from GrantStore, for the host to display or check
 // before revoking.
 func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, error) {
-	now := time.Now()
+	now := execscope.Now(ctx)
 	var out []string
 	seen := map[[2]string]bool{}
 	for _, g := range p.grantSnapshot(sessionID) {
@@ -516,7 +517,7 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 func (p *Pipeline) PruneGrants() int {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
-	now := time.Now()
+	now := interfaces.SystemClock().Now()
 	removed := 0
 	p.grants.Range(func(key, value any) bool {
 		set := value.(*grantSet)
@@ -1041,8 +1042,17 @@ func WithSessionID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, sessionKey{}, id)
 }
 
-// SessionIDFrom returns the session ID set by WithSessionID.
+// SessionIDFrom returns the session ID set by WithSessionID or the bound
+// execution Scope.
 func SessionIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(sessionKey{}).(string)
-	return id
+	if ctx == nil {
+		return ""
+	}
+	if id, _ := ctx.Value(sessionKey{}).(string); id != "" {
+		return id
+	}
+	if view, ok := execscope.Find[interface{ SessionID() string }](ctx); ok {
+		return view.SessionID()
+	}
+	return ""
 }

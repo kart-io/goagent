@@ -14,9 +14,12 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -25,17 +28,21 @@ import (
 // trusted identity and authority envelope Bind passes to
 // interfaces.BindAuthority; Authority requires a valid Principal.
 type Config struct {
-	RunID     string
-	SessionID string
-	Journal   durable.Store
-	Budget    *budget.Controller
-	Timeout   time.Duration
-	Observer  observe.Observer
-	Tracer    trace.Tracer
-	Principal interfaces.Principal
-	Authority interfaces.AuthorityScope
-	Clock     interfaces.Clock
-	Errors    ErrorPolicy
+	RunID        string
+	SessionID    string
+	Journal      durable.Store
+	SessionLog   session.Store
+	Budget       *budget.Controller
+	BudgetConfig *budget.Config
+	Timeout      time.Duration
+	Observer     observe.Observer
+	Tracer       trace.Tracer
+	Logger       logging.Logger
+	Principal    interfaces.Principal
+	Authority    interfaces.AuthorityScope
+	Clock        interfaces.Clock
+	Errors       ErrorPolicy
+	Services     any
 }
 
 // Scope holds the immutable wiring of one logical execution. Each call binds
@@ -80,8 +87,11 @@ func NewScope(config Config) (*Scope, error) {
 	if config.Timeout < 0 {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Timeout 不能为负数"))
 	}
-	if typedNil(config.Journal) || typedNil(config.Observer) || typedNil(config.Tracer) || typedNil(config.Clock) {
-		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Journal、Observer、Tracer 或 Clock 不能为带类型的 nil"))
+	if typedNil(config.Journal) || typedNil(config.SessionLog) || typedNil(config.Observer) || typedNil(config.Tracer) || typedNil(config.Logger) || typedNil(config.Clock) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Journal、SessionLog、Observer、Tracer、Logger 或 Clock 不能为带类型的 nil"))
+	}
+	if config.Budget != nil && config.BudgetConfig != nil {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Budget 与 BudgetConfig 不能同时设置"))
 	}
 	if !config.Principal.Valid() && (!reflect.ValueOf(config.Principal).IsZero() || !reflect.ValueOf(config.Authority).IsZero()) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 设置身份或权限时 Principal.Subject 不能为空"))
@@ -105,15 +115,37 @@ func NewScope(config Config) (*Scope, error) {
 	if config.Clock == nil {
 		config.Clock = interfaces.SystemClock()
 	}
+	if config.Budget == nil && config.BudgetConfig != nil {
+		bcfg := *config.BudgetConfig
+		if bcfg.RootKey == "" {
+			bcfg.RootKey = config.RunID
+		} else if bcfg.RootKey != config.RunID {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID")
+		}
+		var err error
+		if config.Journal != nil {
+			config.Budget, err = budget.NewDurable(bcfg, config.Journal, budget.WithClock(config.Clock))
+		} else {
+			config.Budget, err = budget.New(bcfg, budget.WithClock(config.Clock))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Scope{config: config, valid: true}, nil
+}
+
+// Clock returns the scope's instance-level clock.
+func (s *Scope) Clock() interfaces.Clock {
+	if s == nil || s.config.Clock == nil {
+		return interfaces.SystemClock()
+	}
+	return s.config.Clock
 }
 
 // Now returns the current time from the scope's instance-level clock.
 func (s *Scope) Now() time.Time {
-	if s == nil || s.config.Clock == nil {
-		return time.Now()
-	}
-	return s.config.Clock.Now()
+	return s.Clock().Now()
 }
 
 // RunID returns the root run identity the host passes to a graph RunRequest.
@@ -130,6 +162,76 @@ func (s *Scope) SessionID() string {
 		return ""
 	}
 	return s.config.SessionID
+}
+
+// ExecutionKey returns the root durable execution key (same as RunID).
+func (s *Scope) ExecutionKey() string { return s.RunID() }
+
+// JournalStore returns the host durable journal Store, or nil if unset.
+func (s *Scope) JournalStore() durable.Store {
+	if s == nil {
+		return nil
+	}
+	return s.config.Journal
+}
+
+// SessionLog returns the host session Store, or nil if unset.
+func (s *Scope) SessionLog() session.Store {
+	if s == nil {
+		return nil
+	}
+	return s.config.SessionLog
+}
+
+// Logger returns the host Logger, or nil if unset.
+func (s *Scope) Logger() logging.Logger {
+	if s == nil {
+		return nil
+	}
+	return s.config.Logger
+}
+
+// Budget returns the root budget controller, or nil if unset.
+func (s *Scope) Budget() *budget.Controller {
+	if s == nil {
+		return nil
+	}
+	return s.config.Budget
+}
+
+// Observer returns the read-only execution observer, or nil if unset.
+func (s *Scope) Observer() observe.Observer {
+	if s == nil {
+		return nil
+	}
+	return s.config.Observer
+}
+
+// Tracer returns the OpenTelemetry tracer, or nil if unset.
+func (s *Scope) Tracer() trace.Tracer {
+	if s == nil {
+		return nil
+	}
+	return s.config.Tracer
+}
+
+// Services returns the opaque host services container attached to this Scope.
+func (s *Scope) Services() any {
+	if s == nil {
+		return nil
+	}
+	return s.config.Services
+}
+
+// ServicesOf extracts the host-supplied services value bound to ctx via Scope.
+func ServicesOf[T any](ctx context.Context) (T, bool) {
+	var zero T
+	s, ok := FromContext(ctx)
+	if !ok || s.config.Services == nil {
+		return zero, false
+	}
+	v, ok := s.config.Services.(T)
+	return v, ok
 }
 
 // FromContext returns the execution Scope bound to ctx by Scope.Bind.
@@ -194,16 +296,13 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 		ctx = bound
 	}
 	ctx = context.WithValue(ctx, scopeKey{}, s)
-	ctx = tools.WithSessionID(ctx, s.config.SessionID)
-	ctx = durable.WithExecutionKey(ctx, s.config.RunID)
-	if s.config.Journal != nil {
-		ctx = durable.WithJournal(ctx, s.config.Journal)
-	}
+	ctx = execscope.With(ctx, s)
 	ctx = observe.WithRunID(ctx, s.config.RunID)
-	if s.config.Observer != nil {
+	// 若外层 ctx 已单独绑定 Observer/Tracer，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
+	if s.config.Observer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithObserver(ctx, s.config.Observer)
 	}
-	if s.config.Tracer != nil {
+	if s.config.Tracer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithTracer(ctx, s.config.Tracer)
 	}
 	var timeoutCancel context.CancelFunc

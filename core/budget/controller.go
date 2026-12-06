@@ -20,6 +20,7 @@ import (
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 const ledgerFormat = "goagent-model-budget"
@@ -174,8 +175,18 @@ func WithController(ctx context.Context, c *Controller) context.Context {
 
 // FromContext returns the host-provided budget, if any.
 func FromContext(ctx context.Context) (*Controller, bool) {
-	c, _ := ctx.Value(contextKey{}).(*Controller)
-	return c, c != nil
+	if ctx == nil {
+		return nil, false
+	}
+	if c, _ := ctx.Value(contextKey{}).(*Controller); c != nil {
+		return c, true
+	}
+	if view, ok := execscope.Find[interface{ Budget() *Controller }](ctx); ok {
+		if c := view.Budget(); c != nil {
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 func (c *Controller) storageID() string {
@@ -385,9 +396,16 @@ func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 
 func (c *Controller) now() time.Time {
 	if c == nil || c.clock == nil {
-		return time.Now()
+		return interfaces.SystemClock().Now()
 	}
 	return c.clock.Now()
+}
+
+func (c *Controller) nowFrom(ctx context.Context) time.Time {
+	if c != nil && c.clock != nil {
+		return c.clock.Now()
+	}
+	return execscope.Now(ctx)
 }
 
 // Bind binds the root budget and absolute deadline, propagating the deadline to
@@ -401,6 +419,7 @@ func Bind(ctx context.Context, c *Controller) (context.Context, context.CancelFu
 		}
 		now := c.clock.Now()
 		if !now.Before(deadline) {
+			// wallclock: 立即构造已过期的 context.DeadlineExceeded。
 			return context.WithDeadline(ctx, time.Now().Add(-time.Nanosecond))
 		}
 		return context.WithTimeout(ctx, deadline.Sub(now))
@@ -412,7 +431,7 @@ func (c *Controller) checkDeadline(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.config.DeadlineUnixMilli > 0 && !c.now().Before(time.UnixMilli(c.config.DeadlineUnixMilli)) {
+	if c.config.DeadlineUnixMilli > 0 && !c.nowFrom(ctx).Before(time.UnixMilli(c.config.DeadlineUnixMilli)) {
 		return fmt.Errorf("根预算截止时间已到: %w", context.DeadlineExceeded)
 	}
 	return nil

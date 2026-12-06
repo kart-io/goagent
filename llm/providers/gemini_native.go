@@ -48,7 +48,7 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 		if len(msg.Images) > 0 && msg.Role != shared.RoleUser {
 			return nil, nil, agentErrors.New(agentErrors.KindInvalidInput, "gemini: images are only supported on user messages")
 		}
-		if msg.Role != "tool" && len(pending) > 0 {
+		if msg.Role != shared.RoleTool && len(pending) > 0 {
 			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: missing tool responses before next message")
 		}
 		if msg.Role != shared.RoleAssistant && (msg.ProviderState != nil || len(msg.ToolCalls) > 0) {

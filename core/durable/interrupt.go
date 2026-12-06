@@ -124,7 +124,7 @@ func InterruptAnswer(ctx context.Context, store Store, key, id string) (answer j
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
-	if err != nil || record.Status != "completed" {
+	if err != nil || record.Status != StatusCompleted {
 		return nil, false, err
 	}
 	return record.Value, true, nil

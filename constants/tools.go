@@ -58,3 +58,7 @@ const (
 // CalculatorMaxNesting caps parenthesis and unary minus nesting in calculator
 // expressions so long input cannot exhaust the stack.
 const CalculatorMaxNesting = 64
+
+// ShellMetachars is the shared set of shell metacharacters rejected by both
+// tools/policy and tools/shell to prevent command injection.
+const ShellMetachars = ";&|`$()<>\n\r'\"\\"
