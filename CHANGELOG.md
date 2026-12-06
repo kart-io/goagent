@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `multiagent.HandoffTools` 构造时校验 `Member.CanHandoffTo`：名单中出现本集合以外的成员名返回 `KindInvalidConfig`；此前拼错的名字要到运行时才以 `ErrHandoffDenied` 暴露。
 
+`builder.Build` 补齐构造期校验，并与其他配置错误合并后一次返回（`KindInvalidConfig`）：`Spec.Tools`（含 `Dispatcher` 提供的工具）中的 nil 工具（含 typed-nil）、空白工具名与重名工具；负的 `Loop.ParallelToolCalls`、`Loop.EmptyAnswerRetries`、`Model.MaxTokens`；`TemperatureSet` 为 true 时超出 [0, 2] 或为 NaN 的 `Model.Temperature`；未知的 `Output.OutputFormat`；`OutputFormatCustom` 配空白的 `CustomOutputPrompt`。此前这些值被静默接受，nil 工具要到运行时才 panic。`validateLimits` 一次报出全部越界项，不再只报第一个。
+
 `builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
 
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。

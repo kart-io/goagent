@@ -18,14 +18,14 @@
 | 字段（`Spec` 路径） | 默认值 | 说明 |
 |---|---|---|
 | `Spec.SystemPrompt`（`string`） | 空 | 系统提示词 |
-| `Spec.Tools`（`[]interfaces.Tool`） | 无 | 提供给模型的工具（与 `Spec.Dispatcher` 互斥） |
+| `Spec.Tools`（`[]interfaces.Tool`） | 无 | 提供给模型的工具（与 `Spec.Dispatcher` 互斥）；nil 工具、空白工具名与重名会被拒绝 |
 | `Spec.Dispatcher`（`*tools.Dispatcher`） | 无 | 统一工具派发器（与 `Spec.Tools` 互斥） |
 | `Loop.MaxIterations`（`int`） | 0（不限；快捷构造函数与预设用 10） | 模型请求上限，包含最终回答；0 表示不限，负数被拒绝。用尽时返回 `*builder.LoopExhaustedError`（`errors.KindRateLimited`） |
 | `Loop.Timeout`（`time.Duration`） | 0（不限；快捷构造函数与预设用 5 分钟） | 单次执行超时，排队等待会话串行锁也计入 |
-| `Model.MaxTokens`（`int`） | 未设置，沿用客户端配置 | 模型最大输出 Token |
-| `Model.Temperature`（`float64`）+ `Model.TemperatureSet`（`bool`） | 未设置，沿用客户端配置 | 采样温度，设置 `TemperatureSet: true` 显式发送（支持 `0`）；Spec 中的值优先于客户端配置 |
-| `Output.OutputFormat`（`OutputFormat`） | `OutputFormatDefault` | 在系统提示词后追加格式说明：`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON` |
-| `Output.CustomOutputPrompt`（`string`） | 无 | 自定义格式说明（仅当 `OutputFormat == OutputFormatCustom` 时生效） |
+| `Model.MaxTokens`（`int`） | 未设置，沿用客户端配置 | 模型最大输出 Token；负数被拒绝 |
+| `Model.Temperature`（`float64`）+ `Model.TemperatureSet`（`bool`） | 未设置，沿用客户端配置 | 采样温度，设置 `TemperatureSet: true` 显式发送（支持 `0`）；Spec 中的值优先于客户端配置；超出 [0, 2] 被拒绝 |
+| `Output.OutputFormat`（`OutputFormat`） | `OutputFormatDefault` | 在系统提示词后追加格式说明：`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`；其他值被拒绝 |
+| `Output.CustomOutputPrompt`（`string`） | 无 | 自定义格式说明（仅当 `OutputFormat == OutputFormatCustom` 时生效，此时不能为空） |
 | `Spec.InputSerializer`（`InputSerializer`） | `DefaultInputSerializer` | 把任意输入转为提示文本 |
 | `Identity.Verbose`（`bool`） | false | 追加日志与计时中间件 |
 
@@ -35,9 +35,9 @@
 
 | 字段 / 辅助函数 | 说明 |
 |---|---|
-| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher` 的工具）时才并发 |
+| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序，负数被拒绝。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher` 的工具）时才并发 |
 | `Loop.ReturnDirectTools`（`[]string`） | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
-| `Loop.EmptyAnswerRetries`（`int`） | 模型返回空回答时重问次数；默认 0，每次重问占用一次迭代额度 |
+| `Loop.EmptyAnswerRetries`（`int`） | 模型返回空回答时重问次数；默认 0，负数被拒绝，每次重问占用一次迭代额度 |
 | `Context.Offloads`（`[]*contextpolicy.Offload`） | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |
 | `Hooks.PreStep`（`[]HookRule[PreStepHook]`） | 每次模型请求前改写 `Step.Messages`，以 `PreStepResult{Halt: true}` 成功结束，或以 `PreStepResult{Stop: 原因}` 失败结束（`*builder.LoopExhaustedError`，`errors.KindRejected`）；任一 PreStep 的 `Name@Version` 改变后，恢复旧的持久运行以 `intent changed` 失败 |
 | `Hooks.ToolFilters`（`[]HookRule[ToolFilterHook]`） | 每次请求前收窄提供给模型的工具；持久运行回放记录的选择 |

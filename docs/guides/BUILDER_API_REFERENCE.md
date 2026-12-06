@@ -18,14 +18,14 @@ State is kept in process only; `Build` neither loads nor saves state. For sessio
 | Field (`Spec` path) | Default | Description |
 |---|---|---|
 | `Spec.SystemPrompt` (`string`) | empty | System prompt |
-| `Spec.Tools` (`[]interfaces.Tool`) | none | Tools offered to the model (mutually exclusive with `Spec.Dispatcher`) |
+| `Spec.Tools` (`[]interfaces.Tool`) | none | Tools offered to the model (mutually exclusive with `Spec.Dispatcher`); nil tools, blank names, and duplicate names are rejected |
 | `Spec.Dispatcher` (`*tools.Dispatcher`) | none | Unified tool dispatcher (mutually exclusive with `Spec.Tools`) |
 | `Loop.MaxIterations` (`int`) | 0 (unlimited; quick constructors and presets use 10) | Upper bound on model requests, including the final answer; 0 means unlimited, negative values are rejected. Running out returns `*builder.LoopExhaustedError` (`errors.KindRateLimited`) |
 | `Loop.Timeout` (`time.Duration`) | 0 (unlimited; quick constructors and presets use 5 minutes) | Timeout per execution; time spent waiting for the session serialization lock also counts |
-| `Model.MaxTokens` (`int`) | unset, uses client config | Maximum model output tokens |
-| `Model.Temperature` (`float64`) + `Model.TemperatureSet` (`bool`) | unset, uses client config | Sampling temperature; set `TemperatureSet: true` to send explicitly (supports `0`); the Spec value takes precedence over the client config |
-| `Output.OutputFormat` (`OutputFormat`) | `OutputFormatDefault` | Appends format instructions after the system prompt: `OutputFormatPlainText`, `OutputFormatMarkdown`, `OutputFormatJSON` |
-| `Output.CustomOutputPrompt` (`string`) | none | Custom format instructions (takes effect when `OutputFormat == OutputFormatCustom`) |
+| `Model.MaxTokens` (`int`) | unset, uses client config | Maximum model output tokens; negative values are rejected |
+| `Model.Temperature` (`float64`) + `Model.TemperatureSet` (`bool`) | unset, uses client config | Sampling temperature; set `TemperatureSet: true` to send explicitly (supports `0`); the Spec value takes precedence over the client config; values outside [0, 2] are rejected |
+| `Output.OutputFormat` (`OutputFormat`) | `OutputFormatDefault` | Appends format instructions after the system prompt: `OutputFormatPlainText`, `OutputFormatMarkdown`, `OutputFormatJSON`; other values are rejected |
+| `Output.CustomOutputPrompt` (`string`) | none | Custom format instructions (takes effect when `OutputFormat == OutputFormatCustom`, and must then be non-empty) |
 | `Spec.InputSerializer` (`InputSerializer`) | `DefaultInputSerializer` | Converts arbitrary input into prompt text |
 | `Identity.Verbose` (`bool`) | false | Adds logging and timing middleware |
 
@@ -35,9 +35,9 @@ The following fields apply only to native tool streaming: the client implements 
 
 | Field / Helper | Description |
 |---|---|
-| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` (such as the `Dispatcher`'s tools) |
+| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential; negative values are rejected. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` (such as the `Dispatcher`'s tools) |
 | `Loop.ReturnDirectTools` (`[]string`) | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
-| `Loop.EmptyAnswerRetries` (`int`) | Number of re-asks when the model returns an empty answer; default 0, and each re-ask consumes one iteration |
+| `Loop.EmptyAnswerRetries` (`int`) | Number of re-asks when the model returns an empty answer; default 0, negative values are rejected, and each re-ask consumes one iteration |
 | `Context.Offloads` (`[]*contextpolicy.Offload`) | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |
 | `Hooks.PreStep` (`[]HookRule[PreStepHook]`) | Rewrites `Step.Messages` before each model request, ends the run successfully with `PreStepResult{Halt: true}`, or fails it with `PreStepResult{Stop: reason}` (`*builder.LoopExhaustedError`, `errors.KindRejected`); after any PreStep's `Name@Version` changes, resuming an old durable run fails with `intent changed` |
 | `Hooks.ToolFilters` (`[]HookRule[ToolFilterHook]`) | Narrows the tools offered to the model before each request; durable runs replay the journaled selection |

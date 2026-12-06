@@ -1,6 +1,8 @@
 package builder
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -148,10 +150,12 @@ type HooksConfig struct {
 type OutputConfig struct {
 	// OutputFormat specifies the LLM output format. Supported values:
 	// OutputFormatDefault (default), OutputFormatPlainText,
-	// OutputFormatMarkdown, OutputFormatJSON, and OutputFormatCustom.
+	// OutputFormatMarkdown, OutputFormatJSON, and OutputFormatCustom; Build
+	// rejects any other value.
 	OutputFormat OutputFormat
 	// CustomOutputPrompt is the custom output format prompt. It takes effect
-	// only when OutputFormat is OutputFormatCustom.
+	// only when OutputFormat is OutputFormatCustom, which requires it to be
+	// non-blank.
 	CustomOutputPrompt string
 	// OutputValidators validates final agent outputs before returning or streaming Done.
 	OutputValidators []OutputValidator `json:"-"`
@@ -183,8 +187,9 @@ func (c *agentConfig) reachedIterations(rounds int) bool {
 	return c.MaxIterations > 0 && rounds >= c.MaxIterations
 }
 
-// validateLimits rejects negative caller-owned limits.
+// validateLimits rejects out-of-range caller-owned limits and unknown output formats.
 func (c *agentConfig) validateLimits() error {
+	var errs []error
 	for _, v := range []struct {
 		name string
 		bad  bool
@@ -192,14 +197,29 @@ func (c *agentConfig) validateLimits() error {
 		{"max_iterations", c.MaxIterations < 0},
 		{"timeout", c.Timeout < 0},
 		{"persist_timeout", c.PersistTimeout < 0},
+		{"parallel_tool_calls", c.ParallelToolCalls < 0},
+		{"empty_answer_retries", c.EmptyAnswerRetries < 0},
 		{"interrupted_model_resends", c.InterruptedModelResends < 0},
 		{"max_request_recoveries", c.MaxRequestRecoveries < 0},
+		{"max_tokens", c.MaxTokens < 0},
 	} {
 		if v.bad {
-			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", v.name, "must not be negative")
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", v.name, "must not be negative"))
 		}
 	}
-	return nil
+	// 各厂商取值上限不同（Anthropic 为 1），这里只拦明显越界值，细分范围由客户端校验。
+	if c.TemperatureSet && !(c.Temperature >= 0 && c.Temperature <= 2) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "temperature", "must be within [0, 2]"))
+	}
+	switch {
+	case c.OutputFormat == OutputFormatCustom:
+		if strings.TrimSpace(c.CustomOutputPrompt) == "" {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "OutputFormatCustom 需要非空的 CustomOutputPrompt"))
+		}
+	case c.OutputFormat != OutputFormatDefault && outputFormatPrompts[c.OutputFormat] == "":
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "未知输出格式 %q", c.OutputFormat))
+	}
+	return errors.Join(errs...)
 }
 
 func defaultAgentConfig() *agentConfig {

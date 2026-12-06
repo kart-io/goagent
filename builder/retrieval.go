@@ -33,7 +33,7 @@ func (f documentRetrieverFunc) GetRelevantDocuments(ctx context.Context, query s
 	return f(ctx, query)
 }
 
-func isNilRetriever(value interface{}) bool {
+func isNilValue(value interface{}) bool {
 	if value == nil {
 		return true
 	}

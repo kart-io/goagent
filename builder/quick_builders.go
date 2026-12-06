@@ -46,7 +46,7 @@ func RAGAgent(llmClient llm.Client, retriever interface{}) (*ConfigurableAgent, 
 	if retriever == nil {
 		return Build(context.Background(), spec)
 	}
-	if isNilRetriever(retriever) {
+	if isNilValue(retriever) {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retriever", "retriever must not be a typed nil")
 	}
 	switch r := retriever.(type) {

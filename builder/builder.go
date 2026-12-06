@@ -73,6 +73,27 @@ func joinBuildErrors(errs []error) error {
 	}
 }
 
+// validateToolset 拒绝 nil 工具、空名与重名：重名会让模型调用落到哪个工具取决于注册顺序。
+func validateToolset(toolset []interfaces.Tool) []error {
+	var errs []error
+	seen := make(map[string]bool, len(toolset))
+	for i, tool := range toolset {
+		if isNilValue(tool) {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "第 %d 个工具不能为 nil", i))
+			continue
+		}
+		name := tool.Name()
+		switch {
+		case strings.TrimSpace(name) == "":
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "第 %d 个工具的工具名不能为空", i))
+		case seen[name]:
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具名 %q 重复", name))
+		}
+		seen[name] = true
+	}
+	return errs
+}
+
 // build constructs and initializes the agent using the host context,
 // collecting all configuration problems and returning them together.
 func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
@@ -91,6 +112,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		}
 		toolset = b.dispatcher.Tools()
 	}
+	errs = append(errs, validateToolset(toolset)...)
 	for _, validate := range b.config.OutputValidators {
 		if validate == nil {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终输出验收器不能为nil"))
@@ -114,7 +136,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	if b.inputSerializer == nil {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "input_serializer", "input serializer must not be nil"))
 	}
-	if b.retriever != nil && isNilRetriever(b.retriever) {
+	if b.retriever != nil && isNilValue(b.retriever) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retriever", "retriever must not be a typed nil"))
 	}
 	if b.retrievalConfig.Filter != nil {
