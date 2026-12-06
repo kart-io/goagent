@@ -1,6 +1,8 @@
 package common_test
 
 import (
+	"math"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -11,43 +13,28 @@ import (
 	"github.com/kart-io/goagent/llm/common"
 )
 
-func TestParseRetryAfter_Integer(t *testing.T) {
-	// Test integer seconds
-	seconds := common.ParseRetryAfter("120")
-	assert.Equal(t, 120, seconds)
-}
-
-func TestParseRetryAfter_Empty(t *testing.T) {
-	// Test empty header returns default
-	seconds := common.ParseRetryAfter("")
-	assert.Equal(t, 60, seconds)
-}
-
-func TestParseRetryAfter_RFC1123(t *testing.T) {
-	// Test HTTP-date format
-	future := time.Now().Add(90 * time.Second)
-	httpDate := future.Format(time.RFC1123)
-
-	seconds := common.ParseRetryAfter(httpDate)
-	// Should be approximately 90 seconds (allow some tolerance)
-	assert.Greater(t, seconds, 85)
-	assert.Less(t, seconds, 95)
-}
-
-func TestParseRetryAfter_InvalidFormat(t *testing.T) {
-	// Test invalid format returns default
-	seconds := common.ParseRetryAfter("invalid")
-	assert.Equal(t, 60, seconds)
-}
-
-func TestParseRetryAfter_PastDate(t *testing.T) {
-	// Test past date
-	past := time.Now().Add(-30 * time.Second)
-	httpDate := past.Format(time.RFC1123)
-
-	seconds := common.ParseRetryAfter(httpDate)
-	// Should return negative or small value
-	assert.LessOrEqual(t, seconds, 0)
+func TestRetryAfterDuration(t *testing.T) {
+	now := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{"整数秒", "120", 120 * time.Second},
+		{"前后空白", " 5 ", 5 * time.Second},
+		{"零秒", "0", 0},
+		{"负数视为未给出", "-3", 0},
+		{"缺失", "", 0},
+		{"无法解析不回退默认值", "invalid", 0},
+		{"超大秒数封顶不溢出", "99999999999999999", time.Duration(math.MaxInt64/int64(time.Second)) * time.Second},
+		{"未来的 HTTP 日期", now.Add(90 * time.Second).Format(http.TimeFormat), 90 * time.Second},
+		{"已过期的 HTTP 日期", now.Add(-30 * time.Second).Format(http.TimeFormat), 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, common.RetryAfterDuration(tt.header, now))
+		})
+	}
 }
 
 func TestGenerateCallID_Uniqueness(t *testing.T) {

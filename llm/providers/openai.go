@@ -29,6 +29,8 @@ type OpenAIProvider struct {
 	thinkingSwitch bool
 	// imageCompletionTokens 为 true 时，带图片的请求把输出上限发为 max_completion_tokens。
 	imageCompletionTokens bool
+	// imageMIMEs 是服务文档列出的图片类型；nil 表示不校验。
+	imageMIMEs map[string]bool
 	// thinkingNoneOnly 用于不接受 reasoning_effort 的服务（DeepSeek）：只接受 effort=none 并改发 thinking 禁用，
 	// 其余推理配置仍在请求前报错。
 	thinkingNoneOnly bool
@@ -48,6 +50,7 @@ func NewOpenAIWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error
 		envBaseURL:     shared.EnvOpenAIBaseURL,
 		envModel:       shared.EnvOpenAIModel,
 		reasoning:      true,
+		imageMIMEs:     openAIImageMIMEs,
 		capabilities: []agentllm.Capability{
 			agentllm.CapabilityCompletion,
 			agentllm.CapabilityChat,
@@ -80,7 +83,9 @@ type openAICompatibleSpec struct {
 	reasoningSplit bool
 	// imageCompletionTokens 表示服务的视觉接口只读 max_completion_tokens、忽略 max_tokens。
 	imageCompletionTokens bool
-	capabilities          []agentllm.Capability
+	// imageMIMEs 是服务文档列出的图片类型，出站前据此校验 data: URI；nil 表示类型依模型而定、原样转发。
+	imageMIMEs   map[string]bool
+	capabilities []agentllm.Capability
 }
 
 // openAICompatibleCapabilities 是兼容服务的保守能力集：Embed 固定使用 OpenAI 的向量模型，
@@ -139,6 +144,7 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 		disableThinkingForModel: spec.disableThinkingForModel,
 		quotaMarkers:            spec.quotaMarkers,
 		imageCompletionTokens:   spec.imageCompletionTokens,
+		imageMIMEs:              spec.imageMIMEs,
 	}, nil
 }
 

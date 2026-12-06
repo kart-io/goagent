@@ -2,11 +2,13 @@ package common_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/common"
 )
 
@@ -126,30 +128,34 @@ func TestMapHTTPError_NotFoundWithMessage(t *testing.T) {
 	assert.Contains(t, err.Error(), "model not found")
 }
 
-func TestMapHTTPError_RateLimitWithRetryAfter(t *testing.T) {
-	httpErr := common.HTTPError{
-		StatusCode: 429,
-		Headers: map[string]string{
-			"Retry-After": "120",
-		},
+// 429 的错误文本与 ProviderError 用同一份 Retry-After 解析：缺失或无法解析时不再写出 60 秒的虚构等待。
+func TestMapHTTPError_RateLimit(t *testing.T) {
+	tests := []struct {
+		name       string
+		headers    map[string]string
+		wantMsg    string
+		wantRetry  time.Duration
+		notWantMsg string
+	}{
+		{"带 Retry-After", map[string]string{"Retry-After": "120"}, "LLM rate limit exceeded (test-provider/test-model, retry after 2m0s)", 120 * time.Second, ""},
+		{"缺失 Retry-After", map[string]string{}, "LLM rate limit exceeded (test-provider/test-model)", 0, "retry after"},
+		{"无法解析的 Retry-After", map[string]string{"Retry-After": "soon"}, "LLM rate limit exceeded (test-provider/test-model)", 0, "retry after"},
 	}
-
-	err := common.MapHTTPError(httpErr, "test-provider", "test-model", nil)
-
-	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
-}
-
-func TestMapHTTPError_RateLimitNoRetryAfter(t *testing.T) {
-	httpErr := common.HTTPError{
-		StatusCode: 429,
-		Headers:    map[string]string{},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := common.MapHTTPError(common.HTTPError{StatusCode: 429, Headers: tt.headers}, "test-provider", "test-model", nil)
+			require.Error(t, err)
+			assert.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
+			assert.Contains(t, err.Error(), tt.wantMsg)
+			if tt.notWantMsg != "" {
+				assert.NotContains(t, err.Error(), tt.notWantMsg)
+			}
+			var pe *agentllm.ProviderError
+			require.ErrorAs(t, err, &pe)
+			assert.Equal(t, 429, pe.StatusCode)
+			assert.Equal(t, tt.wantRetry, pe.RetryAfter)
+		})
 	}
-
-	err := common.MapHTTPError(httpErr, "test-provider", "test-model", nil)
-
-	require.Error(t, err)
-	assert.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
 }
 
 func TestMapHTTPError_InternalServerError(t *testing.T) {

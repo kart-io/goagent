@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `llm`：Anthropic 与原生 Gemini Provider 支持 `Message.Images`。Anthropic 接受 http(s) 地址与 base64 `data:` URI，Gemini 另接受 `gs://`；只有 `user` 消息可带图片。出站前按各家文档校验图片类型（Anthropic：jpeg、png、gif、webp；Gemini：png、jpeg、webp、heic、heif，含按扩展名推断出的类型），并解码校验 base64 内容，不合规的部件返回 `KindInvalidInput`，不发出请求。单次请求的图片数量由 `builder.ImagePolicy.MaxImagesPerRequest` 限制，图片大小由宿主的 `ImageResolver` 控制。Gemini 不接受 gif：宿主的 `ImageResolver` 若返回 gif，须先转成 png 或 jpeg，否则本地即拒绝。Anthropic 的 base64 内容在解码校验后按标准编码重新转发。
 
+`llm`：`OpenAIProvider` 出站前按 OpenAI 文档校验图片：只接受 http(s) 地址与 png、jpeg、webp、gif 的 base64 `data:` URI，类型不在表内、base64 损坏或地址协议不支持时返回 `KindInvalidInput`，不发出请求；`data:` URI 解码校验后按标准编码重组转发（类型转小写，缺省类型取 `ImagePart.MIME`）。Kimi、SiliconFlow、Ollama、MiniMax 等兼容预设接受的类型依模型而定，仍原样转发。
+
+`llm/common`：删除 `ParseRetryAfter`，Retry-After 只保留 `RetryAfterDuration` 一个解析函数。`MapHTTPError` 的 429 错误文本此前用前者，缺失或无法解析时写出虚构的 `retry after 60s`，与 `ProviderError.RetryAfter`（为 0）不一致；现在两者同源，未给出等待时长时文本不带 `retry after`，给出时按 `time.Duration` 格式书写（如 `retry after 2m0s`）。
+
 `builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
 
 文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。

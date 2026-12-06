@@ -443,8 +443,11 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 		}
 		return agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", providerName, model, agentllm.MessageModelNotFound)
 	case 429:
-		retryAfter := ParseRetryAfter(err.Headers["Retry-After"])
-		return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", providerName, model, retryAfter)
+		// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
+		if retryAfter := RetryAfterDuration(err.Headers["Retry-After"], time.Now()); retryAfter > 0 {
+			return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, retryAfter)
+		}
+		return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s)", providerName, model)
 	case 500, 502, 503, 504:
 		if errorMsg != "" {
 			return agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "server error: %s", errorMsg), agentErrors.KindInternal, "LLM request failed (%s/%s)", providerName, model)

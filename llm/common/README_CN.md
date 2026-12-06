@@ -59,7 +59,7 @@ func (p *myProvider) send(ctx context.Context, body any) (string, error) {
 | `HTTPError`、`MapHTTPError`、`WithHTTPStatus`、`RestyResponseToHTTPError` | 把非 2xx 响应映射为以 `*llm.ProviderError` 为原因的 `*errors.Error` |
 | `ProviderCapabilities`、`NewProviderCapabilities` | 嵌入后即实现 `HasCapability` / `Capabilities` |
 | `ConvertMessages`、`ConvertMessagesWithRoleMapping`、`ToStandardMessage` | 把 `llm.Message` 切片转换为提供商的消息类型 |
-| `RetryAfterDuration`、`ParseRetryAfter`、`GenerateCallID` | Retry-After 解析与工具调用 ID 生成 |
+| `RetryAfterDuration`、`GenerateCallID` | Retry-After 解析与工具调用 ID 生成 |
 
 ## 行为说明
 
@@ -67,7 +67,7 @@ func (p *myProvider) send(ctx context.Context, body any) (string, error) {
 - 对 OpenAI、DeepSeek、Gemini 以外的提供商，`EnsureAPIKey` 拒绝客户端级推理配置。
 - `RetryConfig.Retries` 是首次尝试之后的重试次数，0 表示不重试。重试次数或延迟为负会报错。`DefaultRetryConfig()` 为 3 次尝试。
 - `ExecuteWithRetry` 对不可重试错误立即返回；context 取消或到期时停止（返回的 `*errors.Error` 仍可用 `errors.Is` 匹配 `context.Canceled` / `context.DeadlineExceeded`）；最后一次失败会附带尝试次数。设置 `GO_TEST_MODE=true` 时基础延迟变为 10ms。
-- `MapHTTPError` 把 400 映射为无效输入，401/403 映射为 API key 配置无效，404 映射为 LLM 响应错误，429 映射为限流错误，5xx 及其他状态映射为请求错误。`ParseRetryAfter` 回退到 60 秒；`RetryAfterDuration` 对缺失或无法解析的值返回 0。
+- `MapHTTPError` 把 400 映射为无效输入，401/403 映射为 API key 配置无效，404 映射为 LLM 响应错误，429 映射为限流错误，5xx 及其他状态映射为请求错误。`RetryAfterDuration` 对缺失、无法解析或已过期的值返回 0，此时 429 错误文本不写等待时长。
 - `NewHTTPClient` 从全局缓存复用相同配置的客户端；配置中的自定义请求头覆盖 `HTTPClientConfig.Headers`。
 
 ## 另见

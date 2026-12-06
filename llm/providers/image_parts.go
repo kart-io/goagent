@@ -71,11 +71,41 @@ func inferImageMIME(rawURL string) string {
 	}
 }
 
-// 两家服务商各自文档列出的图片类型；不在表内的类型在发请求前拒绝。
+// 各服务商文档列出的图片类型；不在表内的类型在发请求前拒绝。
 var (
 	anthropicImageMIMEs = map[string]bool{"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true}
 	geminiImageMIMEs    = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/heic": true, "image/heif": true}
+	openAIImageMIMEs    = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
 )
+
+// openAIImageURL 返回出站的 image_url。mimes 为 nil 的兼容服务是否接受取决于模型，原样转发；
+// 否则只放行 http(s) 地址与类型在表内的 base64 data: URI，后者解码校验后按标准编码重组。
+func openAIImageURL(img agentllm.ImagePart, mimes map[string]bool) (string, error) {
+	if img.URL == "" {
+		return "", agentErrors.New(agentErrors.KindInvalidInput, "openai: unresolved image reference")
+	}
+	if mimes == nil {
+		return img.URL, nil
+	}
+	if mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME); isData {
+		if err != nil {
+			return "", agentErrors.Wrap(err, agentErrors.KindInvalidInput, "openai: invalid image data URI")
+		}
+		mediaType = strings.ToLower(mediaType)
+		if !mimes[mediaType] {
+			return "", agentErrors.Newf(agentErrors.KindInvalidInput, "openai: unsupported image media type %q", mediaType)
+		}
+		data, decErr := decodeBase64Payload(payload)
+		if decErr != nil {
+			return "", agentErrors.Wrap(decErr, agentErrors.KindInvalidInput, "openai: invalid base64 image payload")
+		}
+		return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	}
+	if strings.HasPrefix(img.URL, "https://") || strings.HasPrefix(img.URL, "http://") {
+		return img.URL, nil
+	}
+	return "", agentErrors.New(agentErrors.KindInvalidInput, "openai: image URL must be http(s) or data: URI")
+}
 
 func anthropicImageBlock(img agentllm.ImagePart) (anthropic.ContentBlockParamUnion, error) {
 	if img.URL == "" {

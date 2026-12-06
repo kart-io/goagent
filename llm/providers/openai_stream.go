@@ -57,12 +57,6 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 	}
 	for _, msg := range req.Messages {
 		message := openai.ChatCompletionMessage{Role: msg.Role, Content: msg.Content, Name: msg.Name, ToolCallID: msg.ToolCallID, ReasoningContent: msg.ReasoningContent}
-		for _, image := range msg.Images {
-			// 未解析的宿主引用与空图片部件绝不能出站
-			if image.URL == "" {
-				return nil, agentErrors.New(agentErrors.KindInvalidInput, "openai: unresolved image reference")
-			}
-		}
 		if len(msg.Images) > 0 {
 			completionTokens = completionTokens || p.imageCompletionTokens
 			message.Content = ""
@@ -70,7 +64,11 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeText, Text: msg.Content})
 			}
 			for _, image := range msg.Images {
-				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeImageURL, ImageURL: &openai.ChatMessageImageURL{URL: image.URL}})
+				imageURL, err := openAIImageURL(image, p.imageMIMEs)
+				if err != nil {
+					return nil, err
+				}
+				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeImageURL, ImageURL: &openai.ChatMessageImageURL{URL: imageURL}})
 			}
 		}
 		for _, call := range msg.ToolCalls {

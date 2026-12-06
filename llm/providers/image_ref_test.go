@@ -64,7 +64,7 @@ func TestOpenAIStreamSendsResolvedImageURL(t *testing.T) {
 	}
 	require.EqualValues(t, 1, atomic.LoadInt32(requests))
 	body := <-bodies
-	require.Contains(t, body, `"url":"data:image/png;base64,AA"`)
+	require.Contains(t, body, `"url":"data:image/png;base64,AA=="`)
 	require.False(t, strings.Contains(body, "image:1"), body)
 }
 
