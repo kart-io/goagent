@@ -8,7 +8,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/builder/contextpolicy"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -56,7 +55,6 @@ type Contribution struct {
 	TurnStopping  []builder.HookRule[builder.TurnStoppingHook]
 	Offloads      []*contextpolicy.Offload
 	Middleware    []middleware.Middleware
-	Callbacks     []core.Callback
 }
 
 func validateName(name string) error {

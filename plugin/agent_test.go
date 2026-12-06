@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/interfaces"
@@ -26,19 +25,9 @@ func (m *countingMiddleware) OnBefore(ctx context.Context, r *middleware.Middlew
 	return m.BaseMiddleware.OnBefore(ctx, r)
 }
 
-type startCallback struct {
-	*core.BaseCallback
-	calls *atomic.Int32
-}
-
-func (c *startCallback) OnStart(context.Context, interface{}) error {
-	c.calls.Add(1)
-	return nil
-}
-
 // 每类贡献都真正作用于 Agent。
 func TestPluginContributionsDriveAgent(t *testing.T) {
-	var toolRuns, preSteps, stops, mw, cb atomic.Int32
+	var toolRuns, preSteps, stops, mw atomic.Int32
 	p := contributing("orders", Contribution{
 		Tools:          []interfaces.Tool{toolNamed("lookup_order", &toolRuns)},
 		PromptSections: []builder.PromptSection{section("orders", "退款须提供订单号")},
@@ -58,7 +47,6 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 			return "", nil
 		}}},
 		Middleware: []middleware.Middleware{&countingMiddleware{BaseMiddleware: middleware.NewBaseMiddleware("count"), calls: &mw}},
-		Callbacks:  []core.Callback{&startCallback{BaseCallback: core.NewBaseCallback(), calls: &cb}},
 	})
 	h := startedHost(t, p)
 	model := newModel(calls("lookup_order"), answer("已退款"), answer("订单 A1 已退款"))
@@ -81,7 +69,6 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 	require.GreaterOrEqual(t, preSteps.Load(), int32(1))
 	require.EqualValues(t, 2, stops.Load())
 	require.GreaterOrEqual(t, mw.Load(), int32(1))
-	require.GreaterOrEqual(t, cb.Load(), int32(1))
 }
 
 // 持久运行中插件钩子的声明包含名称与版本：升级版本后恢复旧运行以 intent or attempt policy changed 失败。

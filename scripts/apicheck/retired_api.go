@@ -14,12 +14,13 @@ var retiredAPIEntries = func() map[string]bool {
 		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool", "InterruptibleTool", "DispatchTimeoutProvider", "DurableIntentVersioner"},
 		"cache":            {"CacheEntry", "InMemoryCache", "NewInMemoryCache", "LRUCache", "NewLRUCache", "MultiTierCache", "NewMultiTierCache"},
 		"tools/middleware": {"ToolMiddleware", "BaseToolMiddleware", "NewBaseToolMiddleware", "Chain", "createMiddlewareInvoker"},
-		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState"},
+		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState", "Callback", "BaseCallback", "CallbackManager", "NotifyCallbacks", "CostTrackingCallback", "StdoutCallback", "LoggingCallback", "MetricsCallback", "TracingCallback"},
 		"core/state":       {"State", "AgentState", "NewAgentState", "TypedState", "NewTypedState", "StateSchema"},
-		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware"},
+		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware", "GetMiddlewareRequest", "PutMiddlewareRequest", "GetMiddlewareResponse", "PutMiddlewareResponse", "ImmutableMiddlewareChain", "NewImmutableMiddlewareChain", "FastMiddlewareChain", "NewFastMiddlewareChain"},
 		"core/execution":   {"RuntimeConfig", "DefaultRuntimeConfig", "RuntimeMetrics", "NewRuntimeMetrics"},
 		"core/durable":     {"operationVersionV1"},
 		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent"},
+		"llm":              {"MockStreamClient", "NewMockStreamClient"},
 		"multiagent":       {"TextStep", "TextNext", "Conversation", "Turn", "CloneConversation", "MergeTurns", "SupervisorTools", "TextOption", "WithRender", "WithLastTurns"},
 		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards"},
 	}
@@ -40,8 +41,10 @@ var retiredAPIEntries = func() map[string]bool {
 }()
 
 var retiredConfigFields = map[string]map[string]bool{
-	"core/RunnableConfig":                           {"RetryPolicy": true},
-	"cache/CacheConfig":                             {"Type": true, "MaxSize": true, "CleanupInterval": true},
+	"core/RunnableConfig": {"RetryPolicy": true, "Callbacks": true},
+	"builder/Spec":        {"Callbacks": true},
+	"plugin/Contribution": {"Callbacks": true},
+	"cache/CacheConfig":   {"Type": true, "MaxSize": true, "CleanupInterval": true},
 	"core/checkpoint/DistributedCheckpointerConfig": {"FailbackDelay": true},
 }
 

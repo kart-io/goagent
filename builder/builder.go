@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -49,9 +48,6 @@ type specBuilder struct {
 
 	// 配置
 	config *AgentConfig
-
-	// 回调
-	callbacks []core.Callback
 
 	// 错误处理
 	errorHandler func(error) error
@@ -203,7 +199,6 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		state:           b.state,
 		chain:           chain,
 		config:          snapshotAgentConfig(b.config),
-		callbacks:       slices.Clone(b.callbacks),
 		errorHandler:    b.errorHandler,
 		metadata:        maps.Clone(b.metadata),
 		inputSerializer: b.inputSerializer,

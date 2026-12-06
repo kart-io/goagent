@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 )
@@ -83,12 +84,25 @@ func main() {
 	fmt.Println("✨ 翻译完成!")
 }
 
+// tokenTracker 基于 UsageHook 统计累计 token 与成本。
+type tokenTracker struct {
+	pricePerToken float64
+	tokens        atomic.Int64
+}
+
+func (t *tokenTracker) hook(_ context.Context, ev budget.UsageEvent) {
+	t.tokens.Add(int64(ev.Model.Tokens.TotalTokens))
+}
+
+func (t *tokenTracker) GetTotalTokens() int   { return int(t.tokens.Load()) }
+func (t *tokenTracker) GetTotalCost() float64 { return float64(t.tokens.Load()) * t.pricePerToken }
+
 // SimpleTranslator 简化的翻译器
 type SimpleTranslator struct {
 	llmClient        llm.Client
 	detectionAgent   *builder.ConfigurableAgent
 	translationAgent *builder.ConfigurableAgent
-	tokenTracker     *core.CostTrackingCallback // Token 追踪器
+	tokenTracker     *tokenTracker // Token 追踪器
 }
 
 type TranslationResult struct {
@@ -102,27 +116,24 @@ type TranslationResult struct {
 
 func NewSimpleTranslator(llmClient llm.Client) *SimpleTranslator {
 	// 创建 token 追踪器（DeepSeek 定价）
-	pricing := map[string]float64{
-		"deepseek-chat": 0.21 / 1_000_000,
-	}
-	tokenTracker := core.NewCostTrackingCallback(pricing)
+	tracker := &tokenTracker{pricePerToken: 0.21 / 1_000_000}
 
 	translator := &SimpleTranslator{
 		llmClient:    llmClient,
-		tokenTracker: tokenTracker,
+		tokenTracker: tracker,
 	}
 
 	// 创建代理（带 token 追踪）
-	translator.detectionAgent = createDetectionAgent(llmClient, tokenTracker)
-	translator.translationAgent = createTranslationAgent(llmClient, tokenTracker)
+	translator.detectionAgent = createDetectionAgent(llmClient, tracker)
+	translator.translationAgent = createTranslationAgent(llmClient, tracker)
 
 	return translator
 }
 
-func createDetectionAgent(llmClient llm.Client, tokenTracker *core.CostTrackingCallback) *builder.ConfigurableAgent {
+func createDetectionAgent(llmClient llm.Client, tracker *tokenTracker) *builder.ConfigurableAgent {
 	systemPrompt := `你是语言检测专家。识别文本语言并用中文返回语言名称（如：英语、法语、日语、西班牙语、德语、俄语、中文、韩语等）。只返回语言名称，不要其他内容。`
 
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Callbacks: []core.Callback{tokenTracker}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, UsageHook: tracker.hook}})
 	if err != nil {
 		log.Fatalf("创建语言检测代理失败: %v", err)
 	}
@@ -130,10 +141,10 @@ func createDetectionAgent(llmClient llm.Client, tokenTracker *core.CostTrackingC
 	return agent
 }
 
-func createTranslationAgent(llmClient llm.Client, tokenTracker *core.CostTrackingCallback) *builder.ConfigurableAgent {
+func createTranslationAgent(llmClient llm.Client, tracker *tokenTracker) *builder.ConfigurableAgent {
 	systemPrompt := `你是专业翻译专家。将输入文本翻译成简体中文。保持原文语气和风格，确保翻译准确、自然、流畅。如果输入已经是中文，保持不变。只返回翻译结果，不要其他内容。`
 
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Callbacks: []core.Callback{tokenTracker}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, UsageHook: tracker.hook}})
 	if err != nil {
 		log.Fatalf("创建翻译代理失败: %v", err)
 	}

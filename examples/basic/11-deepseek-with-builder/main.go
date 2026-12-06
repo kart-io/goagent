@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -179,16 +179,26 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 		return fmt.Errorf("创建 DeepSeek 客户端失败: %w", err)
 	}
 
-	// 创建成本追踪回调
-	fmt.Println("📊 配置成本追踪...")
-	pricing := map[string]float64{
-		"deepseek-chat": 0.21 / 1_000_000, // DeepSeek 平均定价：$0.21/M tokens
+	// 使用 UsageHook 追踪真实模型用量与估算成本
+	fmt.Println("📊 配置用量追踪...")
+	const pricePerToken = 0.21 / 1_000_000 // DeepSeek 平均定价：$0.21/M tokens
+	var totalTokens int
+	usageHook := func(_ context.Context, ev budget.UsageEvent) {
+		totalTokens += ev.Model.Tokens.TotalTokens
 	}
-	costTracker := core.NewCostTrackingCallback(pricing)
 
-	// 使用 builder.Spec 创建带中间件和回调的 Agent
+	// 使用 builder.Spec 创建带用量追踪的 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个专业的 AI 助手。", Callbacks: []core.Callback{costTracker}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, Verbose: true}})
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client:       llmClient,
+		SystemPrompt: "你是一个专业的 AI 助手。",
+		Config: builder.AgentConfig{
+			MaxIterations: 10,
+			Timeout:       5 * time.Minute,
+			Verbose:       true,
+			UsageHook:     usageHook,
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -210,8 +220,8 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 
 	// 显示成本追踪信息
 	fmt.Printf("\n💰 成本信息:\n")
-	fmt.Printf("总 Tokens: %d\n", costTracker.GetTotalTokens())
-	fmt.Printf("总成本: $%.6f\n", costTracker.GetTotalCost())
+	fmt.Printf("总 Tokens: %d\n", totalTokens)
+	fmt.Printf("总成本: $%.6f\n", float64(totalTokens)*pricePerToken)
 
 	return nil
 }

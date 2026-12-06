@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
@@ -38,7 +37,6 @@ type Spec struct {
 	Dispatcher      *tools.Dispatcher
 	State           *state.UnifiedState
 	Middleware      []middleware.Middleware
-	Callbacks       []core.Callback
 	Retriever       interfaces.DocumentRetriever
 	Retrieval       RetrievalConfig
 	Compaction      *contextpolicy.Compaction
@@ -135,7 +133,6 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		retriever:       spec.Retriever,
 		retrievalConfig: spec.Retrieval,
 		config:          cfg,
-		callbacks:       slices.Clone(spec.Callbacks),
 		errorHandler:    spec.ErrorHandler,
 		inputSerializer: serializer,
 		metadata:        maps.Clone(spec.Metadata),

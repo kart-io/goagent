@@ -9,8 +9,69 @@ import (
 	shared2 "github.com/kart-io/goagent/constants"
 )
 
+type testMockStreamClient struct {
+	provider shared2.Provider
+}
+
+func newTestMockStreamClient() *testMockStreamClient {
+	return &testMockStreamClient{provider: shared2.ProviderCustom}
+}
+
+func (m *testMockStreamClient) CompleteStream(ctx context.Context, _ *CompletionRequest) (<-chan *StreamChunk, error) {
+	out := make(chan *StreamChunk, 100)
+	go func() {
+		defer close(out)
+		response := "This is a mock streaming response from the LLM."
+		accumulated := ""
+		for i, char := range response {
+			if ctx.Err() != nil {
+				select {
+				case out <- &StreamChunk{Content: accumulated, Index: i, Done: true, Error: ctx.Err()}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			delta := string(char)
+			accumulated += delta
+			select {
+			case out <- &StreamChunk{Content: accumulated, Delta: delta, Role: shared2.RoleAssistant, Index: i, Timestamp: time.Now()}:
+			case <-ctx.Done():
+				select {
+				case out <- &StreamChunk{Content: accumulated, Index: i, Done: true, Error: ctx.Err()}:
+				default:
+				}
+				return
+			}
+			select {
+			case <-time.After(10 * time.Millisecond):
+			case <-ctx.Done():
+				select {
+				case out <- &StreamChunk{Content: accumulated, Index: i + 1, Done: true, Error: ctx.Err()}:
+				default:
+				}
+				return
+			}
+		}
+		select {
+		case out <- &StreamChunk{
+			Content:      accumulated,
+			Role:         shared2.RoleAssistant,
+			FinishReason: "stop",
+			Usage:        &Usage{PromptTokens: 10, CompletionTokens: len(response), TotalTokens: 10 + len(response)},
+			Index:        len(response),
+			Timestamp:    time.Now(),
+			Done:         true,
+		}:
+		case <-ctx.Done():
+		}
+	}()
+	return out, nil
+}
+
+func (m *testMockStreamClient) Provider() shared2.Provider { return m.provider }
+
 func TestMockStreamClient(t *testing.T) {
-	client := NewMockStreamClient()
+	client := newTestMockStreamClient()
 
 	t.Run("Provider", func(t *testing.T) {
 		if client.Provider() != shared2.ProviderCustom {
@@ -55,7 +116,7 @@ func TestMockStreamClient(t *testing.T) {
 }
 
 func TestMockStreamClient_CompleteStream(t *testing.T) {
-	client := NewMockStreamClient()
+	client := newTestMockStreamClient()
 
 	t.Run("Stream completion", func(t *testing.T) {
 		ctx := context.Background()
@@ -341,7 +402,7 @@ func TestStreamWriter(t *testing.T) {
 }
 
 func BenchmarkStreamClient_CompleteStream(b *testing.B) {
-	client := NewMockStreamClient()
+	client := newTestMockStreamClient()
 	ctx := context.Background()
 
 	req := &CompletionRequest{

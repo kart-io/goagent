@@ -9,19 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
-
-type streamCallback struct {
-	*BaseCallback
-	starts, ends, failures atomic.Int32
-	endErr                 error
-}
-
-func (c *streamCallback) OnStart(context.Context, any) error   { c.starts.Add(1); return nil }
-func (c *streamCallback) OnEnd(context.Context, any) error     { c.ends.Add(1); return c.endErr }
-func (c *streamCallback) OnError(context.Context, error) error { c.failures.Add(1); return nil }
 
 func TestStreamRunnableExecutionContract(t *testing.T) {
 	var calls atomic.Int32
@@ -32,8 +20,7 @@ func TestStreamRunnableExecutionContract(t *testing.T) {
 		}
 		return emit(StreamChunk[int]{Done: true, Data: input * 2})
 	})
-	cb := &streamCallback{BaseCallback: NewBaseCallback()}
-	r := source.WithConfig(RunnableConfig{MaxConcurrency: 2}).WithCallbacks(cb)
+	r := source.WithConfig(RunnableConfig{MaxConcurrency: 2})
 	output, err := r.Invoke(context.Background(), 3)
 	require.NoError(t, err)
 	require.Equal(t, 6, output)
@@ -55,18 +42,13 @@ func TestStreamRunnableExecutionContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 11, outputAny)
 	require.EqualValues(t, 6, calls.Load())
-	require.EqualValues(t, 6, cb.starts.Load())
-	require.EqualValues(t, 6, cb.ends.Load())
-	require.EqualValues(t, 0, cb.failures.Load())
-	require.Empty(t, source.GetConfig().Callbacks)
 	require.Equal(t, StreamModeTokens, r.(StreamCapability).StreamMode())
 }
 
 func TestStreamRunnableRejectsFalseSuccess(t *testing.T) {
 	failure := errors.New("执行失败")
-	for _, scenario := range []string{"无最终块", "完成后失败", "重复完成", "块内错误", "忽略发送错误", "panic", "回调错误"} {
+	for _, scenario := range []string{"无最终块", "完成后失败", "重复完成", "块内错误", "忽略发送错误", "panic"} {
 		t.Run(scenario, func(t *testing.T) {
-			cb := &streamCallback{BaseCallback: NewBaseCallback()}
 			r := NewStreamRunnable(StreamModeFinal, func(ctx context.Context, input int, emit func(StreamChunk[int]) error) error {
 				switch scenario {
 				case "无最终块":
@@ -83,16 +65,11 @@ func TestStreamRunnableRejectsFalseSuccess(t *testing.T) {
 					_ = emit(StreamChunk[int]{Error: failure})
 					_ = emit(StreamChunk[int]{Done: true})
 					return nil
-				case "panic":
-					panic("执行崩溃")
 				default:
-					return emit(StreamChunk[int]{Done: true})
+					panic("执行崩溃")
 				}
 			})
-			if scenario == "回调错误" {
-				cb.endErr = failure
-			}
-			stream, err := r.WithCallbacks(cb).Stream(context.Background(), 0)
+			stream, err := r.Stream(context.Background(), 0)
 			require.NoError(t, err)
 			var chunks []StreamChunk[int]
 			for c := range stream {
@@ -104,7 +81,6 @@ func TestStreamRunnableRejectsFalseSuccess(t *testing.T) {
 			if scenario == "无最终块" {
 				require.ErrorIs(t, chunks[0].Error, io.ErrUnexpectedEOF)
 			}
-			require.EqualValues(t, 1, cb.failures.Load())
 		})
 	}
 }
@@ -135,20 +111,19 @@ func TestStreamRunnableCancellationStopsProducer(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestFinalValidatorSurvivesConfigurationAndCallbackMutation(t *testing.T) {
-	reject := errors.New("最终值被回调改写")
-	source := NewStreamRunnable(StreamModeFinal, func(_ context.Context, in *int, emit func(StreamChunk[*int]) error) error {
-		return emit(StreamChunk[*int]{Done: true, Data: in})
+func TestFinalValidatorSurvivesConfiguration(t *testing.T) {
+	reject := errors.New("最终值不满足验收条件")
+	source := NewStreamRunnable(StreamModeFinal, func(_ context.Context, in int, emit func(StreamChunk[int]) error) error {
+		return emit(StreamChunk[int]{Done: true, Data: in})
 	})
-	checked := source.WithFinalValidator(func(_ context.Context, out *int) error {
-		if *out != 1 {
+	checked := source.WithFinalValidator(func(_ context.Context, out int) error {
+		if out != 1 {
 			return reject
 		}
 		return nil
 	})
-	r := checked.WithConfig(RunnableConfig{MaxConcurrency: 2}).WithCallbacks(finalMutation{BaseCallback: NewBaseCallback()})
-	value := 1
-	stream, err := r.Stream(context.Background(), &value)
+	r := checked.WithConfig(RunnableConfig{MaxConcurrency: 2})
+	stream, err := r.Stream(context.Background(), 2)
 	require.NoError(t, err)
 	failed := false
 	for chunk := range stream {
@@ -159,36 +134,7 @@ func TestFinalValidatorSurvivesConfigurationAndCallbackMutation(t *testing.T) {
 		}
 	}
 	require.True(t, failed)
-	value = 1
-	out, err := source.Invoke(context.Background(), &value)
+	out, err := source.Invoke(context.Background(), 2)
 	require.NoError(t, err)
-	require.Same(t, &value, out)
+	require.Equal(t, 2, out)
 }
-
-type finalMutation struct{ *BaseCallback }
-
-func (finalMutation) OnEnd(_ context.Context, out any) error { *out.(*int) = 2; return nil }
-
-func TestFinalValidatorErrorSurvivesErrorCallbackPanic(t *testing.T) {
-	rejection := errors.New("必须保留的验收错误")
-	r := NewStreamRunnable(StreamModeFinal, func(_ context.Context, in int, emit func(StreamChunk[int]) error) error {
-		return emit(StreamChunk[int]{Done: true, Data: in})
-	}).WithFinalValidator(func(context.Context, int) error { return rejection }).WithCallbacks(finalErrorPanic{BaseCallback: NewBaseCallback()})
-	_, err := r.Invoke(context.Background(), 1)
-	require.ErrorIs(t, err, rejection)
-	var pe *agentErrors.PanicError
-	require.ErrorAs(t, err, &pe)
-	stream, err := r.Stream(context.Background(), 1)
-	require.NoError(t, err)
-	for chunk := range stream {
-		require.False(t, chunk.Done && chunk.Error == nil)
-		if chunk.Error != nil {
-			require.ErrorIs(t, chunk.Error, rejection)
-			require.ErrorAs(t, chunk.Error, &pe)
-		}
-	}
-}
-
-type finalErrorPanic struct{ *BaseCallback }
-
-func (finalErrorPanic) OnError(context.Context, error) error { panic("外层错误回调异常") }

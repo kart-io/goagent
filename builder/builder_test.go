@@ -134,13 +134,6 @@ func (t *MockTool) Pipe(next core.Runnable[*interfaces.ToolOutput, any]) core.Ru
 	return core.NewRunnablePipe[*interfaces.ToolInput, *interfaces.ToolOutput, any](t, next)
 }
 
-// WithCallbacks adds callbacks to the tool
-func (t *MockTool) WithCallbacks(callbacks ...core.Callback) core.Runnable[*interfaces.ToolInput, *interfaces.ToolOutput] {
-	newTool := *t
-	newTool.BaseRunnable = t.BaseRunnable.WithCallbacks(callbacks...)
-	return &newTool
-}
-
 // WithConfig sets the config for the tool
 func (t *MockTool) WithConfig(config core.RunnableConfig) core.Runnable[*interfaces.ToolInput, *interfaces.ToolOutput] {
 	newTool := *t
@@ -581,48 +574,6 @@ func BenchmarkConfigurableAgent_Execute(b *testing.B) {
 	}
 }
 
-// MockCallback implements core.Callback for testing
-type MockCallback struct {
-	*core.BaseCallback
-	onStartCalled bool
-	onEndCalled   bool
-	onErrorCalled bool
-	onStartError  error
-}
-
-func NewMockCallback() *MockCallback {
-	return &MockCallback{
-		BaseCallback: core.NewBaseCallback(),
-	}
-}
-
-func (mc *MockCallback) OnStart(ctx context.Context, input interface{}) error {
-	mc.onStartCalled = true
-	return mc.onStartError
-}
-
-func (mc *MockCallback) OnEnd(ctx context.Context, output interface{}) error {
-	mc.onEndCalled = true
-	return nil
-}
-
-func (mc *MockCallback) OnError(ctx context.Context, err error) error {
-	mc.onErrorCalled = true
-	return nil
-}
-
-// TestAgentBuilder_WithCallbacks tests registering multiple callbacks via Spec
-func TestAgentBuilder_WithCallbacks(t *testing.T) {
-	llmClient := NewMockLLMClient()
-	cb1 := NewMockCallback()
-	cb2 := NewMockCallback()
-
-	agent, err := Build(context.Background(), Spec{Client: llmClient, Callbacks: []core.Callback{cb1, cb2}})
-
-	require.NoError(t, err)
-	assert.Equal(t, 2, len(agent.callbacks))
-}
-
 // TestAgentBuilder_WithMetadata_Multiple tests configuring metadata with multiple keys via Spec
 func TestAgentBuilder_WithMetadata_Multiple(t *testing.T) {
 	llmClient := NewMockLLMClient()
@@ -675,49 +626,6 @@ func TestConfigurableAgent_Execute_WithTimeout(t *testing.T) {
 	assert.NotNil(t, output)
 }
 
-// TestConfigurableAgent_Initialize_WithCallback tests callback execution during initialization
-func TestConfigurableAgent_Initialize_WithCallback(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	callback := NewMockCallback()
-
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Callbacks: []core.Callback{callback}})
-
-	require.NoError(t, err)
-	assert.NotNil(t, agent)
-	assert.True(t, callback.onStartCalled)
-}
-
-// TestConfigurableAgent_Initialize_WithCallbackError tests callback error handling
-func TestConfigurableAgent_Initialize_WithCallbackError(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	callback := NewMockCallback()
-	callback.onStartError = fmt.Errorf("callback error")
-
-	_, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Callbacks: []core.Callback{callback}})
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "callback error")
-}
-
-// TestConfigurableAgent_Execute_WithCallbacks tests callback execution during execution
-func TestConfigurableAgent_Execute_WithCallbacks(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	callback := NewMockCallback()
-
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Callbacks: []core.Callback{callback}})
-
-	require.NoError(t, err)
-	require.True(t, callback.onStartCalled)
-
-	// Reset for execution test
-	callback.onEndCalled = false
-	output, err := agent.AsRunnable().Invoke(context.Background(), "test")
-
-	require.NoError(t, err)
-	assert.True(t, callback.onEndCalled)
-	assert.NotNil(t, output)
-}
-
 // TestConfigurableAgent_Shutdown_WithSaveError tests shutdown when save fails
 func TestConfigurableAgent_Shutdown_WithSaveError(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
@@ -728,19 +636,6 @@ func TestConfigurableAgent_Shutdown_WithSaveError(t *testing.T) {
 
 	// Execute to populate state
 	agent.AsRunnable().Invoke(context.Background(), "test")
-
-	err = agent.Shutdown(context.Background())
-	assert.NoError(t, err)
-}
-
-// TestConfigurableAgent_Shutdown_WithCallback tests callback execution during shutdown
-func TestConfigurableAgent_Shutdown_WithCallback(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	callback := NewMockCallback()
-
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Callbacks: []core.Callback{callback}})
-
-	require.NoError(t, err)
 
 	err = agent.Shutdown(context.Background())
 	assert.NoError(t, err)

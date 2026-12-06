@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -48,10 +47,8 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 				if mode == "无原生接口" {
 					client = NewMockLLMClient()
 				}
-				cb := NewMockCallback()
 				spec := Spec{
-					Client:    client,
-					Callbacks: []core.Callback{cb},
+					Client: client,
 				}
 				if mode == "完整工具流" {
 					spec.Tools = []interfaces.Tool{NewMockTool("lookup", "合成查询")}
@@ -62,7 +59,6 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 					require.NoError(t, err)
 				} else {
 					require.ErrorContains(t, err, tc.name)
-					require.False(t, cb.onStartCalled)
 				}
 			})
 		}

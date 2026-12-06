@@ -156,3 +156,30 @@ func TestWave2ClassifyErrorWithCustomClassifier(t *testing.T) {
 	require.Equal(t, llm.ReasonContextLength, got.Reason)
 	require.True(t, got.ShouldCompress)
 }
+
+func TestScopeUsageHookSingleCarrierAndExplicitClear(t *testing.T) {
+	var seen int
+	scope, err := execution.NewScope(execution.Config{
+		RunID: "run-usage-hook",
+		UsageHook: func(_ context.Context, ev budget.UsageEvent) {
+			seen += ev.Model.Tokens.TotalTokens
+		},
+	})
+	require.NoError(t, err)
+
+	ctx, cancel, err := scope.Bind(context.Background())
+	require.NoError(t, err)
+	defer cancel()
+
+	require.True(t, budget.HasUsageHook(ctx))
+	client := mocks.NewScriptedClient(mocks.TextReply("ok", "done"))
+	agent, err := builder.Build(ctx, builder.Spec{Client: client})
+	require.NoError(t, err)
+	_, err = agent.AsRunnable().Invoke(ctx, "hi")
+	require.NoError(t, err)
+
+	// 显式传 nil 可以清除从 Scope 继承的 UsageHook。
+	cleared := budget.WithUsageHook(ctx, nil)
+	require.False(t, budget.HasUsageHook(cleared))
+	_ = seen
+}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/builder/contextpolicy"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -21,11 +20,12 @@ import (
 type ComposeOption func(*composeConfig)
 
 type composeConfig struct {
-	only         []string
-	onlySet      bool
-	dispatch     *tools.DispatchConfig
-	excludeTools map[string]bool
-	removeHooks  map[string]bool
+	only             []string
+	onlySet          bool
+	dispatch         *tools.DispatchConfig
+	excludeTools     map[string]bool
+	removeHooks      map[string]bool
+	removeMiddleware map[string]bool
 }
 
 // Only restricts Compose to the named plugins; execution still follows Host's
@@ -73,6 +73,21 @@ func RemoveHook(fullNames ...string) ComposeOption {
 	}
 }
 
+// RemoveMiddleware omits plugin-contributed middleware matching the given
+// middleware names from the composed Spec.
+func RemoveMiddleware(names ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.removeMiddleware == nil {
+			c.removeMiddleware = make(map[string]bool, len(names))
+		}
+		for _, name := range names {
+			if name != "" {
+				c.removeMiddleware[name] = true
+			}
+		}
+	}
+}
+
 // Compose merges selected plugin contributions from h with hostSpec into a new
 // declarative builder.Spec without mutating hostSpec. Precedence is strictly
 // deterministic: plugin contributions apply in Host dependency order, followed
@@ -106,7 +121,7 @@ func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...Compos
 	if err != nil {
 		return builder.Spec{}, err
 	}
-	return mergeSpec(hostSpec, selected, contributions, toolset, cfg.removeHooks), nil
+	return mergeSpec(hostSpec, selected, contributions, toolset, cfg.removeHooks, cfg.removeMiddleware), nil
 }
 
 func (h *Host) selectStarted(cfg composeConfig) ([]Plugin, error) {
@@ -202,11 +217,6 @@ func validate(selected []Plugin, cs []Contribution) error {
 				bad("第 %d 个 Offload 为 nil", j)
 			}
 		}
-		for j, cb := range c.Callbacks {
-			if cb == nil {
-				bad("第 %d 个回调为 nil", j)
-			}
-		}
 		if c.MaxRecoveries < 0 {
 			bad("MaxRecoveries 不能为负数：%d", c.MaxRecoveries)
 		}
@@ -289,7 +299,7 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map
 	return d.Tools(), nil
 }
 
-func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks map[string]bool) builder.Spec {
+func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks, removedMiddleware map[string]bool) builder.Spec {
 	out := host
 	out.Tools = slices.Concat(toolset, host.Tools)
 
@@ -303,7 +313,6 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		turnStopping  []builder.HookRule[builder.TurnStoppingHook]
 		offloads      []*contextpolicy.Offload
 		mws           = make([]middleware.Middleware, 0)
-		cbs           = make([]core.Callback, 0)
 		hasRecoveries bool
 		maxRecoveries int
 	)
@@ -321,14 +330,17 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		}
 		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
 		offloads = append(offloads, c.Offloads...)
-		mws = append(mws, c.Middleware...)
-		cbs = append(cbs, c.Callbacks...)
+		for _, mw := range c.Middleware {
+			if mw != nil && removedMiddleware[mw.Name()] {
+				continue
+			}
+			mws = append(mws, mw)
+		}
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
 
 	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
 	out.Middleware = slices.Concat(mws, host.Middleware)
-	out.Callbacks = slices.Concat(cbs, host.Callbacks)
 	out.Config.Offloads = slices.Concat(offloads, host.Config.Offloads)
 	out.Config.PromptSections = slices.Concat(sections, host.Config.PromptSections)
 	out.Config.PromptContexts = slices.Concat(contexts, host.Config.PromptContexts)

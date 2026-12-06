@@ -20,8 +20,8 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/cache"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
@@ -286,19 +286,17 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	// 创建回调
-	metricsCallback := &enterpriseCallbackImpl{
-		BaseCallback: core.NewBaseCallback(),
-	}
+	// 创建企业级只读观测器
+	metricsObserver := &enterpriseObserver{}
 
 	// 完整的企业级配置
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级智能助手，为组织提供专业服务", Tools: []interfaces.Tool{calculator}, Callbacks: []core.Callback{metricsCallback}, Metadata: map[string]any{"tenant_id": "tenant-001", "region": "us-west-2", "environment": "production", "org_id": "org-001"}, Config: builder.AgentConfig{MaxIterations: 30, Temperature: 0.5, TemperatureSet: true, Timeout: 10 * time.Minute, MaxTokens: 5000, Verbose: false, SessionID: "enterprise-session-001"}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级智能助手，为组织提供专业服务", Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"tenant_id": "tenant-001", "region": "us-west-2", "environment": "production", "org_id": "org-001"}, Config: builder.AgentConfig{MaxIterations: 30, Temperature: 0.5, TemperatureSet: true, Timeout: 10 * time.Minute, MaxTokens: 5000, Verbose: false, SessionID: "enterprise-session-001"}})
 	if err != nil {
 		log.Fatalf("创建企业级 Agent 失败: %v", err)
 	}
 
 	// 执行企业级任务
-	ctx := context.Background()
+	ctx := observe.WithObserver(context.Background(), metricsObserver)
 	fmt.Println("执行企业级任务...")
 
 	result, err := agent.AsRunnable().Invoke(ctx, "分析销售数据：计算 1000 乘以 1.2")
@@ -310,9 +308,9 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 
 	// 打印企业级指标
 	fmt.Println("\n企业级指标:")
-	fmt.Printf("- 总请求数: %d\n", metricsCallback.requestCount)
-	fmt.Printf("- 平均延迟: %v\n", metricsCallback.avgLatency)
-	fmt.Printf("- 错误率: %.2f%%\n", metricsCallback.errorRate*100)
+	fmt.Printf("- 总请求数: %d\n", metricsObserver.requestCount)
+	fmt.Printf("- 平均延迟: %v\n", metricsObserver.avgLatency)
+	fmt.Printf("- 错误率: %.2f%%\n", metricsObserver.errorRate*100)
 	fmt.Printf("- 组织 ID: %v\n", "org-001")
 
 	fmt.Println()
@@ -383,32 +381,26 @@ func createCalculatorTool() interfaces.Tool {
 	return tool
 }
 
-// enterpriseCallbackImpl 企业级回调实现
-type enterpriseCallbackImpl struct {
-	*core.BaseCallback
+// enterpriseObserver 企业级只读观测实现
+type enterpriseObserver struct {
 	requestCount int
+	errorCount   int
 	avgLatency   time.Duration
 	errorRate    float64
-	startTime    time.Time
 }
 
-func (e *enterpriseCallbackImpl) OnLLMStart(ctx context.Context, prompts []string, model string) error {
-	e.requestCount++
-	e.startTime = time.Now()
-	return nil
-}
-
-func (e *enterpriseCallbackImpl) OnLLMEnd(ctx context.Context, output string, tokenUsage int) error {
-	latency := time.Since(e.startTime)
-	e.avgLatency = (e.avgLatency + latency) / 2
-	return nil
-}
-
-func (e *enterpriseCallbackImpl) OnError(ctx context.Context, err error) error {
-	if e.requestCount > 0 {
-		e.errorRate = float64(1) / float64(e.requestCount)
+func (e *enterpriseObserver) Observe(_ context.Context, ev observe.Event) {
+	switch ev.Type {
+	case "model_start":
+		e.requestCount++
+	case "model_end":
+		e.avgLatency = (e.avgLatency + ev.Duration) / 2
+	case "model_error":
+		e.errorCount++
+		if e.requestCount > 0 {
+			e.errorRate = float64(e.errorCount) / float64(e.requestCount)
+		}
 	}
-	return nil
 }
 
 // 示例 5: 输出格式控制（结合企业级配置）
@@ -441,21 +433,19 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 		fmt.Printf("输出: %v\n", result.Result)
 	}
 
-	// 5.2 自定义格式 + 监控回调（适合生产环境）
-	fmt.Println("\n5.2 自定义格式 + 监控回调:")
+	// 5.2 自定义格式 + 观测器（适合生产环境）
+	fmt.Println("\n5.2 自定义格式 + 观测器:")
 
-	// 创建监控回调
-	monitorCallback := &enterpriseCallbackImpl{
-		BaseCallback: core.NewBaseCallback(),
-	}
+	// 创建观测器
+	monitorObserver := &enterpriseObserver{}
 
-	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个报告生成助手", Callbacks: []core.Callback{monitorCallback}, Metadata: map[string]any{"report_type": "analysis", "department": "engineering"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】", Timeout: 2 * time.Minute, MaxTokens: 3000}})
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个报告生成助手", Metadata: map[string]any{"report_type": "analysis", "department": "engineering"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】", Timeout: 2 * time.Minute, MaxTokens: 3000}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
-		result, _ := agent2.AsRunnable().Invoke(ctx, "分析 Go 语言在微服务架构中的应用现状")
+		result, _ := agent2.AsRunnable().Invoke(observe.WithObserver(ctx, monitorObserver), "分析 Go 语言在微服务架构中的应用现状")
 		fmt.Printf("输出:\n%v\n", result.Result)
-		fmt.Printf("监控指标 - 请求数: %d, 平均延迟: %v\n", monitorCallback.requestCount, monitorCallback.avgLatency)
+		fmt.Printf("监控指标 - 请求数: %d, 平均延迟: %v\n", monitorObserver.requestCount, monitorObserver.avgLatency)
 	}
 
 	// 5.3 多格式支持 + 完整企业配置

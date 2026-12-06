@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -115,18 +115,20 @@ func example1AgentWithMonitoring(apiKey, providerName string) {
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	// 创建回调函数用于监控
-	stdoutCallback := core.NewStdoutCallback(true) // 打印详细日志
+	// 创建只读观测器用于监控执行事件
+	observer := observe.ObserverFunc(func(_ context.Context, e observe.Event) {
+		fmt.Printf("[observe] type=%s path=%s duration=%v err=%s\n", e.Type, e.Path, e.Duration, e.ErrorKind)
+	})
 
 	// 配置带监控的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手", Tools: []interfaces.Tool{calculator}, Callbacks: []core.Callback{stdoutCallback}, Config: builder.AgentConfig{Timeout: 5 * time.Minute, MaxIterations: 10, Verbose: true}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手", Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{Timeout: 5 * time.Minute, MaxIterations: 10, Verbose: true}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
 
-	// 执行 Agent（会打印详细的执行日志）
+	// 执行 Agent（经 observe.WithObserver 注入只读观测器）
 	fmt.Println("\n开始执行 Agent（观察详细日志）：")
-	result, err := agent.AsRunnable().Invoke(context.Background(), "计算 (10 + 20) * 3")
+	result, err := agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), observer), "计算 (10 + 20) * 3")
 	if err != nil {
 		log.Printf("执行失败: %v", err)
 	} else {

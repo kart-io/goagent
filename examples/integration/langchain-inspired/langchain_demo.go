@@ -8,6 +8,7 @@ import (
 
 	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/parsers"
 )
 
@@ -41,38 +42,39 @@ func exampleRunnable() {
 	fmt.Printf("Output: %s\n\n", result)
 }
 
-// 示例 2: 使用 Callbacks 监控执行过程
-func exampleCallbacks() {
-	fmt.Println("=== Example 2: Callbacks for Monitoring ===")
+// 示例 2: 使用 core/observe 监控执行过程
+func exampleObserve() {
+	fmt.Println("=== Example 2: core/observe for Monitoring ===")
 	fmt.Println()
 
-	// 创建 Stdout 回调（输出到控制台）
-	stdoutCallback := core.NewStdoutCallback(true) // 启用颜色
+	var calls int64
+	var totalLatency time.Duration
+	observer := observe.ObserverFunc(func(_ context.Context, e observe.Event) {
+		fmt.Printf("[observe] type=%s path=%s duration=%v\n", e.Type, e.Path, e.Duration)
+		if e.Type == "llm_end" {
+			calls++
+			totalLatency += e.Duration
+		}
+	})
 
-	// 创建 Metrics 回调（收集指标）
-	metricsCollector := &SimpleMetricsCollector{}
-	metricsCallback := core.NewMetricsCallback(metricsCollector)
-
-	// 创建带回调的 Runnable
 	processRunnable := core.NewRunnableFunc(
 		func(ctx context.Context, input string) (string, error) {
-			// 模拟 LLM 调用
-			_ = stdoutCallback.OnLLMStart(ctx, []string{input}, "gpt-4")
+			ctx, end := observe.Start(ctx, observe.Event{Type: "llm", Path: "gpt-4"})
+			defer func() { end(nil, false) }()
 			time.Sleep(100 * time.Millisecond) // 模拟延迟
-			result := fmt.Sprintf("Processed: %s", input)
-			_ = stdoutCallback.OnLLMEnd(ctx, result, 50)
-			return result, nil
+			return fmt.Sprintf("Processed: %s", input), nil
 		},
-	).WithCallbacks(stdoutCallback, metricsCallback)
+	)
 
 	// 执行
-	result, _ := processRunnable.Invoke(context.Background(), "analyze system logs")
+	ctx := observe.WithObserver(context.Background(), observer)
+	result, _ := processRunnable.Invoke(ctx, "analyze system logs")
 	fmt.Printf("\nResult: %s\n\n", result)
 
 	// 查看收集的指标
 	fmt.Printf("Metrics Collected:\n")
-	fmt.Printf("- Total Calls: %d\n", metricsCollector.calls)
-	fmt.Printf("- Total Latency: %v\n\n", metricsCollector.totalLatency)
+	fmt.Printf("- Total Calls: %d\n", calls)
+	fmt.Printf("- Total Latency: %v\n\n", totalLatency)
 }
 
 // 示例 3: 使用 Output Parsers 解析结构化输出
@@ -198,19 +200,21 @@ func exampleRAGPipeline() {
 	// 创建组件（使用 SimpleCache）
 	cacheInstance := cache.NewSimpleCache(5 * time.Minute)
 	parser := parsers.NewJSONOutputParser[RAGResponse](false)
-	stdoutCallback := core.NewStdoutCallback(true)
+	observer := observe.ObserverFunc(func(_ context.Context, e observe.Event) {
+		fmt.Printf("[observe] type=%s path=%s duration=%v\n", e.Type, e.Path, e.Duration)
+	})
 
 	// Step 1: 检索相关文档 (Retrieval)
 	retrievalStep := core.NewRunnableFunc(
 		func(ctx context.Context, query string) ([]string, error) {
-			_ = stdoutCallback.OnToolStart(ctx, "VectorStoreRetriever", query)
+			_, end := observe.Start(ctx, observe.Event{Type: "tool", Path: "VectorStoreRetriever"})
+			defer func() { end(nil, false) }()
 			// 模拟从向量数据库检索
 			docs := []string{
 				"Kubernetes is a container orchestration platform",
 				"K8s provides automated deployment and scaling",
 				"Pods are the smallest deployable units in Kubernetes",
 			}
-			_ = stdoutCallback.OnToolEnd(ctx, "VectorStoreRetriever", fmt.Sprintf("%v", docs))
 			return docs, nil
 		},
 	)
@@ -233,14 +237,15 @@ func exampleRAGPipeline() {
 	// Step 3: 调用 LLM (Generate)
 	llmStep := core.NewRunnableFunc(
 		func(ctx context.Context, prompt string) (string, error) {
-			_ = stdoutCallback.OnLLMStart(ctx, []string{prompt}, "gpt-4")
+			ctx, end := observe.Start(ctx, observe.Event{Type: "llm", Path: "gpt-4"})
+			defer func() { end(nil, false) }()
 
 			// 检查缓存
 			keyGen := cache.NewCacheKeyGenerator("rag")
 			key := keyGen.GenerateKeySimple(prompt)
 
 			if cached, err := cacheInstance.Get(ctx, key); err == nil {
-				_ = stdoutCallback.OnLLMEnd(ctx, cached.(string), 0)
+				observe.MarkCached(ctx)
 				return cached.(string), nil
 			}
 
@@ -256,7 +261,6 @@ func exampleRAGPipeline() {
 ` + "```" + `
 `
 			_ = cacheInstance.Set(ctx, key, response, 0)
-			_ = stdoutCallback.OnLLMEnd(ctx, response, 150)
 			return response, nil
 		},
 	)
@@ -279,13 +283,12 @@ func exampleRAGPipeline() {
 		})).
 		Pipe(core.NewRunnableFunc(func(ctx context.Context, input any) (any, error) {
 			return parseStep.Invoke(ctx, input.(string))
-		})).
-		WithCallbacks(stdoutCallback)
+		}))
 
 	// 执行 RAG 查询
 	fmt.Println("Executing RAG Pipeline...")
 	fmt.Println()
-	result, err := ragPipeline.Invoke(context.Background(), "What is Kubernetes?")
+	result, err := ragPipeline.Invoke(observe.WithObserver(context.Background(), observer), "What is Kubernetes?")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -338,36 +341,16 @@ func exampleBatchProcessing() {
 	fmt.Println()
 }
 
-// SimpleMetricsCollector 简单的指标收集器实现
-type SimpleMetricsCollector struct {
-	calls        int64
-	totalLatency time.Duration
-}
-
-func (m *SimpleMetricsCollector) IncrementCounter(name string, value int64, tags map[string]string) {
-	m.calls += value
-}
-
-func (m *SimpleMetricsCollector) RecordHistogram(name string, value float64, tags map[string]string) {
-	if name == "llm.latency" {
-		m.totalLatency += time.Duration(value * float64(time.Second))
-	}
-}
-
-func (m *SimpleMetricsCollector) RecordGauge(name string, value float64, tags map[string]string) {
-	// No-op for this example
-}
-
 func main() {
 	fmt.Println("╔═══════════════════════════════════════════════════════════╗")
 	fmt.Println("║  LangChain-Inspired pkg/agent Examples                   ║")
-	fmt.Println("║  Demonstrating Runnable, Callbacks, Parsers, and Cache   ║")
+	fmt.Println("║  Demonstrating Runnable, Observe, Parsers, and Cache     ║")
 	fmt.Println("╚═══════════════════════════════════════════════════════════╝")
 	fmt.Println()
 
 	// 运行所有示例
 	exampleRunnable()
-	exampleCallbacks()
+	exampleObserve()
 	exampleOutputParsers()
 	exampleCaching()
 	exampleRAGPipeline()

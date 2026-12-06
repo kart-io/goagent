@@ -6,7 +6,7 @@
 
 ## Core Types
 
-- `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Callbacks`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, `Config`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
+- `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, `Config`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
 - `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `Config.SessionLog` and `Config.DurableScope`; long-term memory uses `Config.LongTermMemory`.
 - `AgentConfig`: configuration; `DefaultAgentConfig()` sets no limits: `MaxIterations` 0 and `Timeout` 0 mean unlimited, and `MaxTokens` and `Temperature` are not sent unless set explicitly (`TemperatureSet: true`), so the LLM client configuration decides. Limits are caller policy; set `AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60. The quick constructors (`RAGAgent`, `ChatAgent`, ...) still apply those values.
 

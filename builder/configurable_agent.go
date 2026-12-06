@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
-	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
@@ -27,7 +25,6 @@ type ConfigurableAgent struct {
 	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
 	config          *AgentConfig
-	callbacks       []core.Callback
 	errorHandler    func(error) error
 	metadata        map[string]interface{}
 	inputSerializer InputSerializer
@@ -55,20 +52,6 @@ func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// 通知回调
-	for _, cb := range a.callbacks {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		callbackErr := cb.OnStart(ctx, a.metadata)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if callbackErr != nil {
-			return callbackErr
-		}
-	}
-
 	return nil
 }
 
@@ -139,42 +122,17 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 	if err := a.validateOutput(ctx, output); err != nil {
 		return nil, a.outputValidationError(ctx, err)
 	}
-	if err := a.notifyEnd(ctx, output); err != nil {
-		return nil, err
-	}
-	if err := a.validateOutput(ctx, output); err != nil {
-		return nil, a.outputValidationError(ctx, err)
-	}
 	return output, nil
 }
 
-// handleError 让错误依次经过 errorHandler 与各回调的 OnError。
-// errorHandler 或 OnError 自身 panic 时直接返回 *PanicError，不再调用剩余回调，
-// 也不把这个 panic 再交给 errorHandler 或 OnError，避免回调处理自身 panic 形成递归。
+// handleError 让错误经过 errorHandler。
+// errorHandler 自身 panic 时直接返回 *PanicError，避免递归。
 func (a *ConfigurableAgent) handleError(ctx context.Context, err error) (handled error) {
 	defer recoverPanic("Agent 错误处理回调", &handled)
 	if a.errorHandler != nil {
 		err = a.errorHandler(err)
 	}
-	for _, cb := range a.callbacks {
-		if cbErr := cb.OnError(ctx, err); cbErr != nil {
-			// 记录回调错误但不覆盖原始错误
-			logging.OrDefault(a.config.Logger).ErrorContext(ctx, "回调 OnError 失败", "error", cbErr)
-		}
-	}
 	return err
-}
-
-// notifyEnd 通知各回调的 OnEnd。OnEnd 自身 panic 时直接返回 *PanicError，
-// 不再调用剩余回调，也不交给 errorHandler 或 OnError（同 handleError，避免回调递归）。
-func (a *ConfigurableAgent) notifyEnd(ctx context.Context, output *AgentOutput) (err error) {
-	defer recoverPanic("Agent 完成回调", &err)
-	for _, cb := range a.callbacks {
-		if err := cb.OnEnd(ctx, output); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // buildSystemPromptContent 构建完整的系统提示内容（包含输出格式指示）
@@ -285,15 +243,6 @@ func (a *ConfigurableAgent) GetMetrics() map[string]interface{} {
 // Shutdown gracefully shuts down the agent.
 func (a *ConfigurableAgent) Shutdown(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 关闭", &err)
-	// 通知回调
-	for _, cb := range a.callbacks {
-		if shutdown, ok := cb.(interface{ OnShutdown(context.Context) error }); ok {
-			if err := shutdown.OnShutdown(ctx); err != nil {
-				return err
-			}
-		}
-	}
-
 	return nil
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/plugin"
 	"github.com/kart-io/goagent/tools"
@@ -29,6 +30,10 @@ func (p *overridePlugin) Contribute(_ context.Context, _ *plugin.Env) (plugin.Co
 	return plugin.Contribution{
 		Tools:    []interfaces.Tool{safeTool, riskyTool},
 		Offloads: []*contextpolicy.Offload{p.offload},
+		Middleware: []middleware.Middleware{
+			middleware.NewBaseMiddleware("keep-mw"),
+			middleware.NewBaseMiddleware("drop-mw"),
+		},
 		PreSteps: []builder.HookRule[builder.PreStepHook]{
 			{
 				Spec: tools.HookSpec{Name: "keep-pre"},
@@ -62,6 +67,7 @@ func TestComposeExcludeToolsRemoveHookAndOffloads(t *testing.T) {
 		builder.Spec{},
 		plugin.ExcludeTools("risky_exec"),
 		plugin.RemoveHook("plugin/ops/drop-pre"),
+		plugin.RemoveMiddleware("drop-mw"),
 	)
 	require.NoError(t, err)
 
@@ -69,6 +75,8 @@ func TestComposeExcludeToolsRemoveHookAndOffloads(t *testing.T) {
 	require.Equal(t, "safe_read", spec.Tools[0].Name())
 	require.Len(t, spec.Config.PreStep, 1)
 	require.Equal(t, "plugin/ops/keep-pre", spec.Config.PreStep[0].Spec.Name)
+	require.Len(t, spec.Middleware, 1)
+	require.Equal(t, "keep-mw", spec.Middleware[0].Name())
 	require.Len(t, spec.Config.Offloads, 1)
 	require.Equal(t, offload, spec.Config.Offloads[0])
 }

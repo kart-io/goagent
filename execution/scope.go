@@ -34,6 +34,7 @@ type Config struct {
 	SessionLog   session.Store
 	Budget       *budget.Controller
 	BudgetConfig *budget.Config
+	UsageHook    budget.UsageHook
 	Timeout      time.Duration
 	Observer     observe.Observer
 	Tracer       trace.Tracer
@@ -197,6 +198,14 @@ func (s *Scope) Budget() *budget.Controller {
 		return nil
 	}
 	return s.config.Budget
+}
+
+// UsageHook returns the root usage notification hook, or nil if unset.
+func (s *Scope) UsageHook() budget.UsageHook {
+	if s == nil {
+		return nil
+	}
+	return s.config.UsageHook
 }
 
 // Observer returns the read-only execution observer, or nil if unset.

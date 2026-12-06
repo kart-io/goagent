@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -23,16 +22,9 @@ func (rewriteOutput) OnAfter(_ context.Context, r *middleware.MiddlewareResponse
 	return r, nil
 }
 
-type rewriteEnd struct{ *core.BaseCallback }
-
-func (rewriteEnd) OnEnd(_ context.Context, v any) error {
-	v.(*AgentOutput).Result = "无效"
-	return nil
-}
-
 func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 	rejection := errors.New("最终验收失败")
-	for _, mode := range []string{"纯文本", "钩子额度不足", "直接返回", "提前结束", "中间件改写", "Builder回调改写", "Runnable回调改写"} {
+	for _, mode := range []string{"纯文本", "钩子额度不足", "直接返回", "提前结束", "中间件改写"} {
 		t.Run(mode, func(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Done: true, Content: "通过", FinishReason: "stop"}})
 			model.chunks = model.turns[0]
@@ -65,11 +57,9 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 				}}
 			case "中间件改写":
 				spec.Middleware = []middleware.Middleware{rewriteOutput{middleware.NewBaseMiddleware("改写")}}
-			case "Builder回调改写":
-				spec.Callbacks = []core.Callback{rewriteEnd{core.NewBaseCallback()}}
 			}
 			spec.Config.OutputValidators = []OutputValidator{func(_ context.Context, out *AgentOutput) error {
-				if mode == "中间件改写" || mode == "Builder回调改写" || mode == "Runnable回调改写" {
+				if mode == "中间件改写" {
 					if out.Result == "通过" {
 						return nil
 					}
@@ -79,11 +69,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 			spec.ErrorHandler = func(error) error { return nil }
 			a, err := Build(context.Background(), spec)
 			require.NoError(t, err)
-			var r core.Runnable[any, *AgentOutput] = a.AsRunnable()
-			if mode == "Runnable回调改写" {
-				r = r.WithCallbacks(rewriteEnd{core.NewBaseCallback()})
-			}
-			stream, err := r.Stream(context.Background(), "核验")
+			stream, err := a.AsRunnable().Stream(context.Background(), "核验")
 			require.NoError(t, err)
 			var got error
 			for chunk := range stream {
@@ -104,8 +90,7 @@ func TestOutputValidatorCancellationPanicAndNil(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			cb := NewMockCallback()
-			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Callbacks: []core.Callback{cb}, Config: AgentConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
+			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Config: AgentConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 				if mode == "异常" {
 					panic("验收异常")
 				}
@@ -116,7 +101,6 @@ func TestOutputValidatorCancellationPanicAndNil(t *testing.T) {
 			out, err := a.AsRunnable().Invoke(ctx, "核验")
 			require.Error(t, err)
 			require.Nil(t, out)
-			require.False(t, cb.onEndCalled)
 			if mode == "取消" {
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
@@ -164,17 +148,3 @@ func TestOutputValidatorRechecksDurableReplay(t *testing.T) {
 	require.Equal(t, 1, effects)
 	require.Len(t, model.requests, 2)
 }
-
-func TestOutputValidatorErrorSurvivesOuterErrorCallbackPanic(t *testing.T) {
-	rejection := errors.New("必须保留的业务验收错误")
-	a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "回答"}}}, Config: AgentConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error { return rejection }}}})
-	require.NoError(t, err)
-	_, err = a.AsRunnable().WithCallbacks(outputErrorPanic{core.NewBaseCallback()}).Invoke(context.Background(), "核验")
-	require.ErrorIs(t, err, rejection)
-	var pe *agentErrors.PanicError
-	require.ErrorAs(t, err, &pe)
-}
-
-type outputErrorPanic struct{ *core.BaseCallback }
-
-func (outputErrorPanic) OnError(context.Context, error) error { panic("外层错误回调异常") }

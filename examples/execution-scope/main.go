@@ -11,7 +11,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/execution"
-	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/testing/mocks"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func run(ctx context.Context) error {
 	}
 	defer cancel()
 	configured, err := execution.ConfigureSpec(builder.Spec{
-		Client: llm.NewMockStreamClient(),
+		Client: mocks.NewScriptedClient(mocks.TextReply("demo", "离线模拟响应")),
 		Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
 	}, scope, "assistant")
 	if err != nil {

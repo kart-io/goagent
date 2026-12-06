@@ -15,69 +15,6 @@ import (
 	"github.com/kart-io/goagent/internal/execscope"
 )
 
-// Object pools for MiddlewareRequest and MiddlewareResponse to reduce allocations
-var middlewareRequestPool = sync.Pool{
-	New: func() interface{} {
-		return &MiddlewareRequest{
-			Metadata: make(map[string]interface{}, 4),
-			Headers:  make(map[string]string, 4),
-		}
-	},
-}
-
-var middlewareResponsePool = sync.Pool{
-	New: func() interface{} {
-		return &MiddlewareResponse{
-			Metadata: make(map[string]interface{}, 4),
-			Headers:  make(map[string]string, 4),
-		}
-	},
-}
-
-// GetMiddlewareRequest retrieves a MiddlewareRequest from the object pool
-func GetMiddlewareRequest() *MiddlewareRequest {
-	req := middlewareRequestPool.Get().(*MiddlewareRequest)
-	metadata, headers := req.Metadata, req.Headers
-	*req = MiddlewareRequest{Metadata: metadata, Headers: headers}
-	// 清空容器并保留容量，其余所有字段已整体归零。
-	if len(req.Metadata) > 0 {
-		clear(req.Metadata)
-	}
-	if len(req.Headers) > 0 {
-		clear(req.Headers)
-	}
-	return req
-}
-
-// PutMiddlewareRequest returns a MiddlewareRequest to the object pool
-func PutMiddlewareRequest(req *MiddlewareRequest) {
-	if req != nil {
-		middlewareRequestPool.Put(req)
-	}
-}
-
-// GetMiddlewareResponse retrieves a MiddlewareResponse from the object pool
-func GetMiddlewareResponse() *MiddlewareResponse {
-	resp := middlewareResponsePool.Get().(*MiddlewareResponse)
-	metadata, headers := resp.Metadata, resp.Headers
-	*resp = MiddlewareResponse{Metadata: metadata, Headers: headers}
-	// 清空容器并保留容量，其余所有字段已整体归零。
-	if len(resp.Metadata) > 0 {
-		clear(resp.Metadata)
-	}
-	if len(resp.Headers) > 0 {
-		clear(resp.Headers)
-	}
-	return resp
-}
-
-// PutMiddlewareResponse returns a MiddlewareResponse to the object pool
-func PutMiddlewareResponse(resp *MiddlewareResponse) {
-	if resp != nil {
-		middlewareResponsePool.Put(resp)
-	}
-}
-
 // Middleware defines the interface for request/response interceptors.
 //
 // Inspired by LangChain's middleware system, it provides:

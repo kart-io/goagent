@@ -268,11 +268,9 @@ type recoveredPanicError struct {
 func (e *recoveredPanicError) Error() string   { return e.err.Error() }
 func (e *recoveredPanicError) Unwrap() []error { return []error{e.err, e.cause} }
 
-// CallSafely invokes host code once, for call sites that do not go through the
-// Callback interface (stream consumers, chain steps, and so on), with the same
-// semantics as NotifyCallbacks: if call panics, panicked is true and err is
-// converted by the global PanicHandler, and errors.As can detect
-// *agentErrors.PanicError in it.
+// CallSafely invokes host code once (stream consumers, chain steps, and so on):
+// if call panics, panicked is true and err is converted by the global
+// PanicHandler, and errors.As can detect *agentErrors.PanicError in it.
 func CallSafely(ctx context.Context, component, operation string, call func() error) (panicked bool, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

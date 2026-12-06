@@ -9,7 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -20,7 +20,8 @@ type answerState struct {
 }
 
 func TestBuilderAgentRunsInsideTypedWorkflow(t *testing.T) {
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llm.NewMockStreamClient()})
+	client := mocks.NewScriptedClient(mocks.TextReply("answer", "This is a mock streaming response from the LLM."))
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client})
 	require.NoError(t, err)
 	node, err := workflow.Adapt(agent.AsRunnable(), func(state answerState) (any, error) { return state.Question, nil }, func(state answerState, out *builder.AgentOutput) (answerState, error) {
 		state.Answer = out.Result.(string)

@@ -3,13 +3,11 @@ package middleware
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	agentErrors "github.com/kart-io/goagent/errors"
-	"github.com/kart-io/goagent/interfaces"
 )
 
 func TestRuntimeErrorGateMiddlewareClassification(t *testing.T) {
@@ -31,59 +29,37 @@ func TestRuntimeErrorGateMiddlewareClassification(t *testing.T) {
 }
 
 func TestReviewRT04RecoveryObjects(t *testing.T) {
-	for _, kind := range []string{"普通", "不可变", "快速"} {
-		for _, stage := range []string{"before", "handler", "after"} {
-			if kind == "快速" && stage == "after" {
-				continue
-			}
-			t.Run(kind+stage, func(t *testing.T) {
-				failure := errors.New("可恢复")
-				mw := NewMiddlewareFunc("恢复", func(_ context.Context, r *MiddlewareRequest) (*MiddlewareRequest, error) {
-					if stage == "before" {
-						return nil, failure
-					}
-					return r, nil
-				}, func(_ context.Context, r *MiddlewareResponse) (*MiddlewareResponse, error) {
-					if stage == "after" {
-						return nil, failure
-					}
-					return r, nil
-				}, func(ctx context.Context, err error) error {
-					r, ok := RequestFromContext(ctx)
-					require.True(t, ok)
-					require.Equal(t, "请求", r.Input)
-					return nil
-				})
-				handler := func(_ context.Context, r *MiddlewareRequest) (*MiddlewareResponse, error) {
-					require.NotNil(t, r)
-					resp := &MiddlewareResponse{Output: r.Input}
-					if stage == "handler" {
-						return resp, failure
-					}
-					return resp, nil
+	for _, stage := range []string{"before", "handler", "after"} {
+		t.Run(stage, func(t *testing.T) {
+			failure := errors.New("可恢复")
+			mw := NewMiddlewareFunc("恢复", func(_ context.Context, r *MiddlewareRequest) (*MiddlewareRequest, error) {
+				if stage == "before" {
+					return nil, failure
 				}
-				var execute func(context.Context, *MiddlewareRequest) (*MiddlewareResponse, error)
-				switch kind {
-				case "普通":
-					execute = NewMiddlewareChain(handler).Use(mw).Execute
-				case "不可变":
-					execute = NewImmutableMiddlewareChain(handler, mw).Execute
-				case "快速":
-					execute = NewFastMiddlewareChain(handler, mw).Execute
+				return r, nil
+			}, func(_ context.Context, r *MiddlewareResponse) (*MiddlewareResponse, error) {
+				if stage == "after" {
+					return nil, failure
 				}
-				r, err := execute(context.Background(), &MiddlewareRequest{Input: "请求"})
-				require.NoError(t, err)
-				require.NotNil(t, r)
-				require.Equal(t, "请求", r.Output)
+				return r, nil
+			}, func(ctx context.Context, err error) error {
+				r, ok := RequestFromContext(ctx)
+				require.True(t, ok)
+				require.Equal(t, "请求", r.Input)
+				return nil
 			})
-		}
+			handler := func(_ context.Context, r *MiddlewareRequest) (*MiddlewareResponse, error) {
+				require.NotNil(t, r)
+				resp := &MiddlewareResponse{Output: r.Input}
+				if stage == "handler" {
+					return resp, failure
+				}
+				return resp, nil
+			}
+			r, err := NewMiddlewareChain(handler).Use(mw).Execute(context.Background(), &MiddlewareRequest{Input: "请求"})
+			require.NoError(t, err)
+			require.NotNil(t, r)
+			require.Equal(t, "请求", r.Output)
+		})
 	}
-}
-
-func TestReviewRT08PoolReset(t *testing.T) {
-	middlewareResponsePool = sync.Pool{New: func() any { return &MiddlewareResponse{TokenUsage: &interfaces.TokenUsage{TotalTokens: 999}} }}
-	defer func() {
-		middlewareResponsePool = sync.Pool{New: func() any { return &MiddlewareResponse{Metadata: map[string]any{}, Headers: map[string]string{}} }}
-	}()
-	require.Nil(t, GetMiddlewareResponse().TokenUsage)
 }

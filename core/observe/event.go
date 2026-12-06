@@ -61,20 +61,29 @@ type Event struct {
 
 // Observer must support concurrent calls. Custom callbacks must return promptly.
 type (
-	Observer    interface{ Observe(context.Context, Event) }
-	observerKey struct{}
-	tracerKey   struct{}
-	scopeKey    struct{}
-	pathKey     struct{}
-	cachedKey   struct{}
-	versionsKey struct{}
-	outcomeKey  struct{}
-	scope       struct {
+	Observer interface{ Observe(context.Context, Event) }
+	// ObserverFunc adapts an ordinary function to Observer.
+	ObserverFunc func(context.Context, Event)
+	observerKey  struct{}
+	tracerKey    struct{}
+	scopeKey     struct{}
+	pathKey      struct{}
+	cachedKey    struct{}
+	versionsKey  struct{}
+	outcomeKey   struct{}
+	scope        struct {
 		id         string
 		invocation string
 		seq        atomic.Uint64
 	}
 )
+
+// Observe calls f(ctx, e).
+func (f ObserverFunc) Observe(ctx context.Context, e Event) {
+	if f != nil {
+		f(ctx, e)
+	}
+}
 
 // WithVersions attaches active component versions to observation events.
 func WithVersions(ctx context.Context, v ComponentVersions) context.Context {

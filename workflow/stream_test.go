@@ -97,8 +97,7 @@ func TestGraphRejectsBrokenNodeStreamsBeforeDownstream(t *testing.T) {
 			require.NoError(t, g.AddEdge("downstream", constants.WorkflowEnd))
 			r, err := g.Compile(context.Background())
 			require.NoError(t, err)
-			cb := &workflowCallback{BaseCallback: core.NewBaseCallback()}
-			stream, err := r.WithCallbacks(cb).Stream(context.Background(), 1)
+			stream, err := r.Stream(context.Background(), 1)
 			require.NoError(t, err)
 			terminal := 0
 			for chunk := range stream {
@@ -112,8 +111,6 @@ func TestGraphRejectsBrokenNodeStreamsBeforeDownstream(t *testing.T) {
 			}
 			require.Equal(t, 1, terminal)
 			require.Zero(t, downstream.Load())
-			require.EqualValues(t, 1, cb.failures.Load())
-			require.Zero(t, cb.ends.Load())
 		})
 	}
 }
