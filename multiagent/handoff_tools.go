@@ -40,13 +40,21 @@ type Member struct {
 	ConcurrentCalls bool          // 见 tools.RunnableToolConfig.ConcurrentCalls：成员无副作用时才声明，默认同轮串行
 }
 
-const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}},"required_writes":{"type":"array","items":{"type":"object"}},"created_at":{"type":"string"}},"required":["objective"]},"from_role":{"type":"string"},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object"},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}},"visited":{"type":"array","items":{"type":"string"}},"max_hops":{"type":"integer"}},"required":["goal"],"additionalProperties":false}`
+const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}},"required_writes":{"type":"array","items":{"type":"object"}},"created_at":{"type":"string"}},"required":["objective"]},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object"},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`
 
 // HandoffTools wraps each member as a model-callable tool accepting a
 // structured HandoffPacket (C4). Each invocation opens a fresh isolated member
 // session (C5): parent conversation history is never inherited, authority is
 // narrowed to ParentScope ∩ Member.RoleScope ∩ DelegatedScope with DelegationChain
 // appended, and temporary grants/environment handles are revoked on exit or failure.
+//
+// The caller role and visited chain are derived from the context chain built by
+// nested HandoffTools calls, never from model arguments: the schema rejects
+// from_role, visited and max_hops. A top-level call has no caller, so
+// CanHandoffTo does not restrict the supervising model; nested calls enforce
+// the caller's CanHandoffTo and escalate any repeated member, which bounds
+// handoff depth by the number of members. The chain is scoped to one
+// HandoffTools set.
 //
 // On success the tool result is {"output": text}. When the member run fails,
 // the call returns {"output": null, "failure": FailureArtifact} so the caller
@@ -58,6 +66,8 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	}
 	seen := map[string]bool{}
 	canHandoff := map[string][]string{}
+	// 链按工具集隔离：成员名只在本集合内有意义，嵌套的另一套 HandoffTools 从顶层起算。
+	chainKey := &handoffChainKey{}
 	for _, m := range members {
 		if len(m.CanHandoffTo) > 0 {
 			canHandoff[m.Name] = slices.Clone(m.CanHandoffTo)
@@ -77,7 +87,7 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 		memberCopy := m
 		memberCopy.RoleScope = m.RoleScope.Clone()
 		memberCopy.CanHandoffTo = slices.Clone(m.CanHandoffTo)
-		tool, err := tools.NewRunnableToolFactory(handoffOutcomeFactory(memberCopy, canHandoff), tools.RunnableToolConfig[HandoffPacket, memberOutcome]{
+		tool, err := tools.NewRunnableToolFactory(handoffOutcomeFactory(memberCopy, canHandoff, chainKey), tools.RunnableToolConfig[HandoffPacket, memberOutcome]{
 			Name: m.Name, Description: m.Description, ArgsSchema: handoffArgsSchema, Version: m.Version,
 			Decode: func(args map[string]any) (HandoffPacket, error) {
 				return decodeHandoffPacket(memberCopy.Name, args)
@@ -142,30 +152,27 @@ func propagates(ctx context.Context, err error) bool {
 	return false
 }
 
-func handoffOutcomeFactory(member Member, canHandoff map[string][]string) func(context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
+func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainKey *handoffChainKey) func(context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
 	return func(ctx context.Context) (tools.OwnedRunnable[HandoffPacket, memberOutcome], error) {
 		return tools.OwnedRunnable[HandoffPacket, memberOutcome]{
 			Runnable: core.NewRunnableFunc(func(callCtx context.Context, pkt HandoffPacket) (out memberOutcome, err error) {
-				if pkt.FromRole != "" {
+				// 调用方角色与已访问链只取自上下文：模型参数可被伪造，不能作为交接策略的依据。
+				visited := handoffChainFrom(callCtx, chainKey)
+				pkt.FromRole, pkt.Visited, pkt.MaxHops = "", visited, 0
+				if n := len(visited); n > 0 {
+					pkt.FromRole = visited[n-1]
 					if allowed, hasPolicy := canHandoff[pkt.FromRole]; hasPolicy && !slices.Contains(allowed, member.Name) {
 						return memberOutcome{}, fmt.Errorf("%w: %s -> %s", ErrHandoffDenied, pkt.FromRole, member.Name)
 					}
 				}
-				visited := slices.Clone(pkt.Visited)
-				if pkt.FromRole != "" && !slices.Contains(visited, pkt.FromRole) {
-					visited = append(visited, pkt.FromRole)
-				}
 				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				if pkt.MaxHops > 0 && len(visited) >= pkt.MaxHops {
-					return memberOutcome{}, fmt.Errorf("%w: max hops %d reached", ErrHandoffEscalated, pkt.MaxHops)
-				}
-				pkt.Visited = visited
 				childCtx, cleanup, isoErr := IsolateMember(callCtx, member, pkt)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
 				}
+				childCtx = context.WithValue(childCtx, chainKey, append(slices.Clone(visited), member.Name))
 				defer func() {
 					err = errors.Join(err, cleanup(callCtx))
 				}()
@@ -199,6 +206,15 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string) func(c
 			Close: func(context.Context) error { return nil },
 		}, nil
 	}
+}
+
+// handoffChainKey 非零大小，保证每个工具集取到不同的指针。
+type handoffChainKey struct{ _ byte }
+
+// handoffChainFrom 返回经 HandoffTools 进入当前上下文的成员链，顶层调用为空。
+func handoffChainFrom(ctx context.Context, key *handoffChainKey) []string {
+	chain, _ := ctx.Value(key).([]string)
+	return slices.Clone(chain)
 }
 
 func resultText(result any) (string, error) {

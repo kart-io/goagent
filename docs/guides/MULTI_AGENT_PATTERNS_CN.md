@@ -22,7 +22,7 @@
 | S8 超限转人工 | `MaxRounds` / `MaxIterations` | 返回 `workflow.ErrWorkflowMaxSteps`，换运行 ID 与新根预算 |
 | S9 判断无效转人工 | `RouterConfig.Fallback`、`LoopConfig.Fallback` | 路由无效时执行兜底 Step 后结束 |
 
-两种 Supervisor 的取舍：`RouterSupervisor` 的每一步都是图节点，有节点检查点、可列入 `ApprovalNodes`、步数有硬上限，路由由宿主代码决定；`HandoffTools` 把成员做成接收结构化 `HandoffPacket` 的隔离模型工具，自动按 `ParentScope ∩ RoleScope ∩ DelegatedScope` 收窄权限，灵活但受 Agent 的 `MaxIterations`、`MaxHops` 与根预算约束，成员调用不是图节点，不能经 `ApprovalNodes` 单独审批。
+两种 Supervisor 的取舍：`RouterSupervisor` 的每一步都是图节点，有节点检查点、可列入 `ApprovalNodes`、步数有硬上限，路由由宿主代码决定；`HandoffTools` 把成员做成接收结构化 `HandoffPacket` 的隔离模型工具，自动按 `ParentScope ∩ RoleScope ∩ DelegatedScope` 收窄权限，灵活但受 Agent 的 `MaxIterations`、成员链不重复规则与根预算约束，成员调用不是图节点，不能经 `ApprovalNodes` 单独审批。
 
 ## 状态设计
 
@@ -160,7 +160,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 ## HandoffTools
 
-每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，同时校验 `Visited` 回环与 `MaxHops` 上限（超限返 `ErrHandoffEscalated`）。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，调用方角色与已访问链只取自嵌套 `HandoffTools` 调用形成的上下文链，不取模型参数，schema 拒绝 `from_role`、`visited` 与 `max_hops`。顶层调用没有调用方，`CanHandoffTo` 不约束 Supervisor 模型；嵌套调用校验调用方的 `CanHandoffTo`（不通过返 `ErrHandoffDenied`），成员已在链中即升级（返 `ErrHandoffEscalated`），交接深度因此不超过成员数。链按 `HandoffTools` 集合隔离，成员内另建的一套从顶层起算。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
 
 宿主把返回的工具注册到 Supervisor Agent 的 Dispatcher，再经 `Dispatcher.Tools()` 交给 Agent。参数不合法时持久运行默认拒绝整个模型回合；要把参数错误交还模型改正，在 Supervisor 的 Dispatcher 上开启 `ReturnArgumentErrors`。用量归属与成员身份见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。
 

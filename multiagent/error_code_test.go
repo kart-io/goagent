@@ -34,7 +34,7 @@ func TestMultiagentErrorsExposeConfigurationAndOutputCodes(t *testing.T) {
 	nilOutput := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: core.NewRunnableFunc(func(context.Context, any) (*builder.AgentOutput, error) { return nil, nil })}, nil
 	}
-	owned, err := handoffOutcomeFactory(Member{Name: "billing", Factory: nilOutput}, nil)(context.Background())
+	owned, err := handoffOutcomeFactory(Member{Name: "billing", Factory: nilOutput}, nil, &handoffChainKey{})(context.Background())
 	require.NoError(t, err)
 	_, err = owned.Runnable.Invoke(context.Background(), HandoffPacket{ToRole: "billing"})
 	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))

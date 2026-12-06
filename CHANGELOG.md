@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | 旧 | 新 |
 |---|---|
 | `multiagent.TextStep`、`TextNext`、`Conversation`、`Turn`、`CloneConversation`、`MergeTurns`、`TextOption`/`WithRender`/`WithLastTurns`（已删除） | 使用类型化状态搭配 `AgentStep`，或使用结构化 `HandoffPacket`（保留完整 `state.GoalAnchor`、工件、决策、否决路径与未决问题） |
-| `multiagent.SupervisorTools`（`{"task": string}`） | `multiagent.HandoffTools`（接收结构化 `HandoffPacket`，`Member` 新增 `RoleScope`、`CanHandoffTo`、`RevokeGrants`、`IsolateEnv`） |
+| `multiagent.SupervisorTools`（`{"task": string}`） | `multiagent.HandoffTools`（接收结构化 `HandoffPacket`，`Member` 新增 `RoleScope`、`CanHandoffTo`、`RevokeGrants`、`IsolateEnv`；调用方角色与已访问链取自嵌套调用的上下文链，工具 schema 不再接受 `from_role`、`visited`、`max_hops`，传入即返回参数错误；成员链不重复即限定深度） |
 | — | `multiagent.RouteHandoff` + `RolePolicy`（白名单拒绝 `ErrHandoffDenied`，A→B→A 回环与超出 `MaxHops` 标记 `HandoffEscalated` 并返回 `ErrHandoffEscalated`）与 `HandoffPacketFromLoopExhausted` |
 | — | `multiagent.IsolateMember`（权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `DelegationChain`，退出或失败时自动回收 `RevokeGrants` 与环境句柄） |
 | — | `multiagent.NewAdversarialReview` / `AdversarialReviewer`（构造强校验独立性来源，非平凡产出零问题标记 `VerdictSuspicious`，每轮向 `observe` 写 `issues_per_turn`）与 `StepMeta` / `TopologyMetadata` |
