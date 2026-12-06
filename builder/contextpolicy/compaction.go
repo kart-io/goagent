@@ -63,6 +63,20 @@ type CompactionConfig struct {
 	// empty string means none. On later compactions the note is not passed to
 	// the summary model.
 	Annotate func(span []llm.Message) string `json:"-"`
+	// Prompts optionally overrides the default summarization prompt templates
+	// and summary markers. Unset fields fall back to package defaults.
+	Prompts *CompactionPrompts `json:"prompts,omitempty"`
+}
+
+// CompactionPrompts overrides the default prompt templates and structural
+// markers used by Compaction. Any empty field falls back to the built-in
+// default.
+type CompactionPrompts struct {
+	SystemPrompt    string `json:"system_prompt,omitempty"`
+	TranscriptOpen  string `json:"transcript_open,omitempty"`
+	TranscriptClose string `json:"transcript_close,omitempty"`
+	SummaryPrefix   string `json:"summary_prefix,omitempty"`
+	AnnotationMark  string `json:"annotation_mark,omitempty"`
 }
 
 // Compaction compacts overly long conversations. The Builder installs it via
@@ -135,18 +149,72 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 	textEstimate, imageTokens := cfg.Estimate, cfg.ImageTokens
 	cfg.Estimate = func(m llm.Message) int { return textEstimate(m) + len(m.Images)*imageTokens }
 	if cfg.Keep == nil {
+		prefix := SummaryPrefix
+		if cfg.Prompts != nil && cfg.Prompts.SummaryPrefix != "" {
+			prefix = cfg.Prompts.SummaryPrefix
+		}
 		cfg.Keep = func(span []llm.Message, limit int) []llm.Message {
-			return KeepUserMessages(span, limit, cfg.Estimate, nil)
+			return KeepUserMessages(span, limit, cfg.Estimate, func(m llm.Message) bool {
+				return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, prefix)
+			})
 		}
 	}
 	fingerprint, _ := json.Marshal(struct {
 		ID, Version, Instructions string
 		Max, Keep                 int
 		Model                     bool
-		Render                    int `json:",omitzero"`
-		Image                     int `json:",omitzero"`
-	}{cfg.ID, cfg.Version, cfg.Instructions, cfg.MaxTokens, cfg.KeepTokens, cfg.Model != nil, cfg.MaxRenderedRunes, explicitImageTokens})
+		Render                    int                `json:",omitzero"`
+		Image                     int                `json:",omitzero"`
+		Prompts                   *CompactionPrompts `json:",omitempty"`
+	}{cfg.ID, cfg.Version, cfg.Instructions, cfg.MaxTokens, cfg.KeepTokens, cfg.Model != nil, cfg.MaxRenderedRunes, explicitImageTokens, cfg.Prompts})
 	return &Compaction{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint)}, nil
+}
+
+func (c *Compaction) summaryPrefix() string {
+	if c.config.Prompts != nil && c.config.Prompts.SummaryPrefix != "" {
+		return c.config.Prompts.SummaryPrefix
+	}
+	return SummaryPrefix
+}
+
+func (c *Compaction) annotationMark() string {
+	if c.config.Prompts != nil && c.config.Prompts.AnnotationMark != "" {
+		return c.config.Prompts.AnnotationMark
+	}
+	return annotationMark
+}
+
+func (c *Compaction) systemPrompt() string {
+	if c.config.Prompts != nil && c.config.Prompts.SystemPrompt != "" {
+		return c.config.Prompts.SystemPrompt
+	}
+	return compactionPrompt
+}
+
+func (c *Compaction) transcriptOpen() string {
+	if c.config.Prompts != nil && c.config.Prompts.TranscriptOpen != "" {
+		return c.config.Prompts.TranscriptOpen
+	}
+	return transcriptOpen
+}
+
+func (c *Compaction) transcriptClose() string {
+	if c.config.Prompts != nil && c.config.Prompts.TranscriptClose != "" {
+		return c.config.Prompts.TranscriptClose
+	}
+	return transcriptClose
+}
+
+func (c *Compaction) isSummary(m llm.Message) bool {
+	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, c.summaryPrefix())
+}
+
+func (c *Compaction) summaryBody(content string) string {
+	content = strings.TrimPrefix(content, c.summaryPrefix())
+	if i := strings.Index(content, c.annotationMark()); i >= 0 {
+		content = content[:i]
+	}
+	return content
 }
 
 // Identity identifies the configuration; it enters the durable journal as the
@@ -176,7 +244,7 @@ func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out [
 // 末尾 inputs 条消息（至少一条）总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
 func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs, keep int) ([]llm.Message, bool, error) {
 	head := 0
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		head = 1
 	}
 	limit := len(messages) - max(inputs, 1)
@@ -185,7 +253,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		if i < limit {
 			tail += c.config.Estimate(messages[i])
 		}
-		if messages[i].Role == "tool" {
+		if messages[i].Role == constants.RoleTool {
 			continue
 		}
 		if cut < 0 || tail <= keep {
@@ -209,7 +277,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	kept := c.config.Keep(span, c.config.KeepTokens/2)
 	summaries := 0
 	for _, m := range span {
-		if IsSummary(m) {
+		if c.isSummary(m) {
 			summaries++
 		}
 	}
@@ -225,11 +293,11 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	}
 	if c.config.Annotate != nil {
 		if note := c.config.Annotate(span); note != "" {
-			summary += annotationMark + note
+			summary += c.annotationMark() + note
 		}
 	}
 	out := append([]llm.Message{}, messages[:head]...)
-	out = append(out, llm.UserMessage(SummaryPrefix+summary))
+	out = append(out, llm.UserMessage(c.summaryPrefix()+summary))
 	out = append(out, anchors...)
 	out = append(out, kept...)
 	return append(out, messages[cut:]...), true, nil
@@ -242,8 +310,8 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 		return omitted(span, nil), nil
 	}
 	msgs := []llm.Message{
-		llm.SystemMessage(strings.TrimSpace(compactionPrompt + "\n" + c.config.Instructions)),
-		llm.UserMessage(transcriptOpen + renderTranscript(span, c.config.MaxRenderedRunes) + transcriptClose + fmt.Sprintf("摘要不超过 %d 字，篇幅紧张时只留仍影响后续工作的信息。", c.config.KeepTokens/2)),
+		llm.SystemMessage(strings.TrimSpace(c.systemPrompt() + "\n" + c.config.Instructions)),
+		llm.UserMessage(c.transcriptOpen() + c.renderTranscript(span, c.config.MaxRenderedRunes) + c.transcriptClose() + fmt.Sprintf("摘要不超过 %d 字，篇幅紧张时只留仍影响后续工作的信息。", c.config.KeepTokens/2)),
 	}
 	ctrl, metered := budget.FromContext(ctx)
 	// 每次请求用新键：同一键不能重复预留。
@@ -449,7 +517,7 @@ func KeepUserMessages(span []llm.Message, limit int, estimate func(llm.Message) 
 
 // renderTranscript 把消息写成纯文本交给摘要模型，不依赖提供方对工具调用消息的支持。
 // limit 是单条消息的字数上限，0 = 不截断。
-func renderTranscript(messages []llm.Message, limit int) string {
+func (c *Compaction) renderTranscript(messages []llm.Message, limit int) string {
 	clip := func(s string) string {
 		if limit > 0 {
 			return truncateRunes(s, limit)
@@ -460,8 +528,8 @@ func renderTranscript(messages []llm.Message, limit int) string {
 	for _, m := range messages {
 		content := m.Content
 		// 旧摘要不截断，否则多次压缩逐级失真。
-		if IsSummary(m) {
-			content = SummaryPrefix + SummaryBody(content)
+		if c.isSummary(m) {
+			content = c.summaryPrefix() + c.summaryBody(content)
 		} else {
 			content = clip(content)
 		}

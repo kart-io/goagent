@@ -212,68 +212,6 @@ func TestMockSearchEngine_CaseInsensitive(t *testing.T) {
 	}
 }
 
-// TestGoogleSearchEngine_New 测试创建 Google 搜索引擎
-func TestGoogleSearchEngine_New(t *testing.T) {
-	engine := NewGoogleSearchEngine("api-key", "cx-id")
-
-	if engine == nil {
-		t.Error("Expected non-nil engine")
-	}
-
-	if engine.apiKey != "api-key" {
-		t.Error("Expected API key to be set")
-	}
-
-	if engine.cx != "cx-id" {
-		t.Error("Expected CX to be set")
-	}
-}
-
-// TestGoogleSearchEngine_Search 测试 Google 搜索引擎的搜索功能
-func TestGoogleSearchEngine_Search(t *testing.T) {
-	engine := NewGoogleSearchEngine("test-key", "test-cx")
-
-	results, err := engine.Search(context.Background(), "test query", 5)
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-
-	if len(results) == 0 {
-		t.Error("Expected at least one mock result")
-	}
-
-	if results[0].Source != "google.com" {
-		t.Errorf("Expected source to be google.com, got: %s", results[0].Source)
-	}
-}
-
-// TestDuckDuckGoSearchEngine_New 测试创建 DuckDuckGo 搜索引擎
-func TestDuckDuckGoSearchEngine_New(t *testing.T) {
-	engine := NewDuckDuckGoSearchEngine()
-
-	if engine == nil {
-		t.Error("Expected non-nil engine")
-	}
-}
-
-// TestDuckDuckGoSearchEngine_Search 测试 DuckDuckGo 搜索引擎的搜索功能
-func TestDuckDuckGoSearchEngine_Search(t *testing.T) {
-	engine := NewDuckDuckGoSearchEngine()
-
-	results, err := engine.Search(context.Background(), "test query", 5)
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-
-	if len(results) == 0 {
-		t.Error("Expected at least one mock result")
-	}
-
-	if results[0].Source != "duckduckgo.com" {
-		t.Errorf("Expected source to be duckduckgo.com, got: %s", results[0].Source)
-	}
-}
-
 // TestAggregatedSearchEngine_New 测试创建聚合搜索引擎
 func TestAggregatedSearchEngine_New(t *testing.T) {
 	engine1 := NewMockSearchEngine()

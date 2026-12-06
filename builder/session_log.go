@@ -313,7 +313,7 @@ func (t *sessionTurn) begin(ctx context.Context, messages []llm.Message, offered
 		return nil
 	}
 	system := ""
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		system = messages[0].Content
 	}
 	if err := t.rec.SyncSystem(ctx, system); err != nil {
@@ -331,7 +331,7 @@ func (t *sessionTurn) sync(ctx context.Context, messages []llm.Message) error {
 	if t == nil {
 		return nil
 	}
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		messages = messages[1:]
 	}
 	if t.resumed > 0 {

@@ -40,25 +40,23 @@ func (d retryAfterDoer) Do(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func openAIProviderError(err error, retryAfter time.Duration) *agentllm.ProviderError {
+func openAIProviderError(err error, retryAfter time.Duration, quotaMarkers []string) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{RetryAfter: retryAfter, Err: err}
 	var apiErr *openai.APIError
 	var reqErr *openai.RequestError
 	if errors.As(err, &apiErr) {
 		e.StatusCode = apiErr.HTTPStatusCode
-		e.QuotaExhausted = quotaExhausted(apiErr)
+		e.QuotaExhausted = quotaExhausted(apiErr, quotaMarkers)
 	} else if errors.As(err, &reqErr) {
 		e.StatusCode = reqErr.HTTPStatusCode
 	}
 	return e
 }
 
-// quotaMarkers 是 OpenAI 兼容服务表示额度耗尽的错误消息片段：MiniMax 的套餐用量上限（错误码 2056）。
-var quotaMarkers = []string{"用量上限", "(2056)"}
-
 // quotaExhausted 识别 OpenAI 兼容服务的额度耗尽。OpenAI 以 insufficient_quota 标在 code 或 type 上；
 // 消息里的 "exceeded your current quota" 不能作依据，Gemini 的按分钟限流也这样写。
-func quotaExhausted(e *openai.APIError) bool {
+// 特定提供方可通过 quotaMarkers 补充专有消息片段（如 MiniMax 的 2056）。
+func quotaExhausted(e *openai.APIError, quotaMarkers []string) bool {
 	if code, _ := e.Code.(string); code == "insufficient_quota" || e.Type == "insufficient_quota" {
 		return true
 	}

@@ -13,6 +13,12 @@ import (
 	mg "github.com/kart-io/goagent/management"
 )
 
+const (
+	toolOperationPrefix  = "tool/"
+	resolutionApplied    = "applied"
+	resolutionNotApplied = "not_applied"
+)
+
 // currentTurn 读取会话日志，只收集本任务所在轮次的工具记录；followup 轮次与之前的轮次不混入。
 func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Event, map[string]*durable.OperationRecord, bool, error) {
 	events, err := n.r.Sessions.Read(ctx, n.r.Session.LogID, 0)
@@ -47,7 +53,7 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 				ID  string `json:"id"`
 				Key string `json:"key"`
 			}
-			if json.Unmarshal(snapshot.Data, &identity) != nil || !strings.HasPrefix(identity.ID, "tool/") {
+			if json.Unmarshal(snapshot.Data, &identity) != nil || !strings.HasPrefix(identity.ID, toolOperationPrefix) {
 				continue
 			}
 			record, e := durable.DecodeOperationRecord(&snapshot, identity.Key, identity.ID)
@@ -70,9 +76,9 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 
 func interruptedRecord(r *durable.OperationRecord) bool {
 	switch r.Status {
-	case "pending":
+	case durable.StatusPending:
 		return r.FailureKind != "nested_attention"
-	case "failed":
+	case durable.StatusFailed:
 		return r.FailureKind == "canceled" || r.FailureKind == "deadline" || r.FailureKind == "effect_unknown"
 	}
 	return false
@@ -87,7 +93,7 @@ func toolOperations(err error) []durable.OperationRef {
 		if e == nil {
 			return
 		}
-		if op, ok := e.(*durable.OperationError); ok && strings.HasPrefix(op.ID, "tool/") && op.ParentKey != "" {
+		if op, ok := e.(*durable.OperationError); ok && strings.HasPrefix(op.ID, toolOperationPrefix) && op.ParentKey != "" {
 			ref := durable.OperationRef{ParentKey: op.ParentKey, ID: op.ID}
 			if !seen[ref] {
 				seen[ref] = true
@@ -112,7 +118,7 @@ func toolOperations(err error) []durable.OperationRef {
 // spec.Reconciliation and the Dispatcher settles the listed calls with the
 // host's conclusion. It never reports completed: the turn still has to finish.
 func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconciliation) (mg.RunEvidence, error) {
-	if rec.Resolution != "applied" && rec.Resolution != "not_applied" {
+	if rec.Resolution != resolutionApplied && rec.Resolution != resolutionNotApplied {
 		return mg.RunEvidence{}, mg.ErrManagementConflict
 	}
 	_, records, completed, err := n.currentTurn(ctx, spec)

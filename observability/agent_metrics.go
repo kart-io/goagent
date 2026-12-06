@@ -97,7 +97,7 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 // RecordRequest 记录请求
 func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float64, success bool, attrs ...attribute.KeyValue) {
 	// 添加 success 属性
-	attrs = append(attrs, attribute.Bool("success", success))
+	attrs = append(attrs, attribute.Bool(AttrSuccess, success))
 
 	// 记录计数
 	m.requestsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
@@ -108,15 +108,15 @@ func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float6
 
 // RecordError 记录错误
 func (m *AgentMetrics) RecordError(ctx context.Context, errorType string, attrs ...attribute.KeyValue) {
-	attrs = append(attrs, attribute.String("error.type", errorType))
+	attrs = append(attrs, attribute.String(AttrErrorType, errorType))
 	m.errorsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
 // RecordToolCall 记录工具调用
 func (m *AgentMetrics) RecordToolCall(ctx context.Context, toolName string, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
-		attribute.String("tool.name", toolName),
-		attribute.Bool("success", success),
+		attribute.String(AttrToolName, toolName),
+		attribute.Bool(AttrSuccess, success),
 	}
 
 	// 记录计数
@@ -134,8 +134,8 @@ func (m *AgentMetrics) IncrementActiveAgents(ctx context.Context, delta int64) {
 // RecordAgentExecution 记录 Agent 执行 (便利方法)
 func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agentType string, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
-		attribute.String("agent.name", agentName),
-		attribute.String("agent.type", agentType),
+		attribute.String(AttrAgentName, agentName),
+		attribute.String(AttrAgentType, agentType),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
@@ -143,10 +143,10 @@ func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agen
 // RecordLLMCall 记录 LLM 调用
 func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string, tokens int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
-		attribute.String("llm.model", model),
-		attribute.String("llm.provider", provider),
-		attribute.Int("llm.tokens", tokens),
-		attribute.Bool("success", success),
+		attribute.String(AttrLLMModel, model),
+		attribute.String(AttrLLMProvider, provider),
+		attribute.Int(AttrLLMTokens, tokens),
+		attribute.Bool(AttrSuccess, success),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
@@ -154,9 +154,9 @@ func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string
 // RecordMemoryOperation 记录内存操作
 func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, size int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
-		attribute.String("memory.operation", operation),
-		attribute.String("memory.type", memoryType),
-		attribute.Int("memory.size", size),
+		attribute.String(AttrMemoryOperation, operation),
+		attribute.String(AttrMemoryType, memoryType),
+		attribute.Int(AttrMemorySize, size),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
@@ -164,8 +164,8 @@ func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, mem
 // RecordChainExecution 记录链执行
 func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, steps int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
-		attribute.String("chain.name", chainName),
-		attribute.Int("chain.steps", steps),
+		attribute.String(AttrChainName, chainName),
+		attribute.Int(AttrChainSteps, steps),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }

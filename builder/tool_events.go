@@ -31,7 +31,7 @@ const emptyAnswerPrompt = "上一轮没有输出，请直接给出最终回答�
 
 // isEmptyAnswer 判断模型正常结束却既无正文也无工具调用。
 func isEmptyAnswer(turn *llm.StreamChunk) bool {
-	return turn.FinishReason == "stop" && len(turn.ToolCalls) == 0 && strings.TrimSpace(turn.Content) == ""
+	return turn.FinishReason == constants.FinishReasonStop && len(turn.ToolCalls) == 0 && strings.TrimSpace(turn.Content) == ""
 }
 
 // streamMessages 保留消息角色，系统指令与证据各发送一次，避免重复包装。
@@ -82,7 +82,7 @@ func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Mes
 	}
 	if s.box != nil {
 		transcript := slices.Clone(s.messages)
-		if len(transcript) > 0 && transcript[0].Role == "system" {
+		if len(transcript) > 0 && transcript[0].Role == constants.RoleSystem {
 			transcript = transcript[1:]
 		}
 		s.box.mu.Lock()
@@ -146,11 +146,11 @@ func (s *toolLoopState) selectTools(ctx context.Context, round int, final bool) 
 }
 
 func (s *toolLoopState) handleFinalAnswer(ctx context.Context, round int, turn *llm.StreamChunk, turnCached bool) (*middleware.MiddlewareResponse, bool, error) {
-	if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
+	if turn.FinishReason == constants.FinishReasonToolCalls || strings.TrimSpace(turn.Content) == "" {
 		return nil, false, agentErrors.Newf(agentErrors.KindInternal, "模型未返回最终答案或完整工具调用")
 	}
 	s.metadata["answer_usage_reported"] = answerUsageReported(turn, turnCached)
-	final := llm.Message{Role: "assistant", Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
+	final := llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
 	// 收件箱中的 Steer 唤醒续跑，下一步领取；否则询问 TurnStopping。TurnStopping 续跑后至少还要有一步带工具，
 	// 模型才能按反馈修改；额度不足时不询问，按原答复结束并标记 turn_stopping_skipped。
 	wake := false
@@ -663,7 +663,7 @@ func readToolTurn(ctx context.Context, stream <-chan *llm.StreamChunk, emit func
 				return partial(), chunk.Error
 			}
 			if chunk.Done {
-				if chunk.FinishReason == "length" || chunk.FinishReason == "content_filter" {
+				if chunk.FinishReason == constants.FinishReasonLength || chunk.FinishReason == constants.FinishReasonContentFilter {
 					return partial(), agentErrors.Newf(agentErrors.KindInternal, "模型输出未完整结束：%s", chunk.FinishReason)
 				}
 				return partial(), nil

@@ -32,13 +32,17 @@ type OpenAIProvider struct {
 	// thinkingNoneOnly 用于不接受 reasoning_effort 的服务（DeepSeek）：只接受 effort=none 并改发 thinking 禁用，
 	// 其余推理配置仍在请求前报错。
 	thinkingNoneOnly bool
+	// disableThinkingForModel 在 thinkingSwitch 为 true 且 effort=none 时，判断目标模型是否需要注入 thinking 禁用字段。
+	disableThinkingForModel func(model string) bool
+	// quotaMarkers 声明服务专有的额度耗尽错误消息片段。
+	quotaMarkers []string
 }
 
 // NewOpenAIWithOptions creates a new OpenAI provider using options pattern
 func NewOpenAIWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error) {
 	return newOpenAICompatible(openAICompatibleSpec{
 		provider:       shared.ProviderOpenAI,
-		defaultBaseURL: "https://api.openai.com/v1",
+		defaultBaseURL: shared.OpenAIBaseURL,
 		defaultModel:   openai.GPT4TurboPreview,
 		envAPIKey:      shared.EnvOpenAIAPIKey,
 		envBaseURL:     shared.EnvOpenAIBaseURL,
@@ -68,6 +72,10 @@ type openAICompatibleSpec struct {
 	reasoning      bool
 	// thinkingSwitch 表示服务用 thinking 开关控制推理：effort=none 时按模型改写为 thinking 禁用。
 	thinkingSwitch bool
+	// disableThinkingForModel 在 thinkingSwitch 为 true 时指定哪些模型需要发送 thinking 禁用字段。
+	disableThinkingForModel func(model string) bool
+	// quotaMarkers 声明该服务专有的额度耗尽错误消息片段。
+	quotaMarkers []string
 	// reasoningSplit 表示服务缺省把思维链内联在 content 中，须在请求体声明 reasoning_split 才分到 reasoning_content。
 	reasoningSplit bool
 	// imageCompletionTokens 表示服务的视觉接口只读 max_completion_tokens、忽略 max_tokens。
@@ -123,12 +131,14 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 	clientConfig.HTTPClient = zeroTemperatureDoer{next: doer}
 
 	return &OpenAIProvider{
-		BaseProvider:          base,
-		ProviderCapabilities:  common.NewProviderCapabilities(spec.capabilities...),
-		client:                openai.NewClientWithConfig(clientConfig),
-		reasoning:             spec.reasoning,
-		thinkingSwitch:        spec.thinkingSwitch,
-		imageCompletionTokens: spec.imageCompletionTokens,
+		BaseProvider:            base,
+		ProviderCapabilities:    common.NewProviderCapabilities(spec.capabilities...),
+		client:                  openai.NewClientWithConfig(clientConfig),
+		reasoning:               spec.reasoning,
+		thinkingSwitch:          spec.thinkingSwitch,
+		disableThinkingForModel: spec.disableThinkingForModel,
+		quotaMarkers:            spec.quotaMarkers,
+		imageCompletionTokens:   spec.imageCompletionTokens,
 	}, nil
 }
 
@@ -247,7 +257,7 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		Dimensions: p.Config.EmbeddingDimensions,
 	})
 	if err != nil {
-		return nil, wrapProviderError(p.ProviderName(), string(model), openAIProviderError(err, *retryAfter))
+		return nil, wrapProviderError(p.ProviderName(), string(model), openAIProviderError(err, *retryAfter, p.quotaMarkers))
 	}
 
 	if len(resp.Data) != len(texts) {

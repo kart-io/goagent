@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -120,7 +121,7 @@ func computeTurnFingerprint(ti TurnIntent, meteredCore, meteredThreshold any) (*
 		roles = make([]string, len(ti.Request.Messages))
 		for i, m := range ti.Request.Messages {
 			roles[i] = m.Role
-			if m.Role == "system" {
+			if m.Role == constants.RoleSystem {
 				sysMsgs = append(sysMsgs, m)
 			} else {
 				nonSystem = append(nonSystem, m)
@@ -230,14 +231,14 @@ func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *l
 
 // feedback 为真时未提供的工具与非 JSON 参数照常提交，由工具循环交还模型。
 func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEmpty, feedback bool) error {
-	if turn.FinishReason != "stop" && turn.FinishReason != "tool_calls" {
+	if turn.FinishReason != constants.FinishReasonStop && turn.FinishReason != constants.FinishReasonToolCalls {
 		return agentErrors.Newf(agentErrors.KindInternal, "incomplete model turn")
 	}
 	if allowEmpty && isEmptyAnswer(turn) {
 		return nil
 	}
 	if len(turn.ToolCalls) == 0 {
-		if turn.FinishReason == "tool_calls" || strings.TrimSpace(turn.Content) == "" {
+		if turn.FinishReason == constants.FinishReasonToolCalls || strings.TrimSpace(turn.Content) == "" {
 			return agentErrors.Newf(agentErrors.KindInternal, "model returned no final answer or tool calls")
 		}
 		return nil

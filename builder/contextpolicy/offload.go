@@ -269,7 +269,7 @@ func nextAliasIndex(run string, messages []llm.Message) int {
 func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
 	var refs []int
 	for i, m := range out {
-		if _, _, ok := parse(run, m.Content); ok && m.Role == "tool" {
+		if _, _, ok := parse(run, m.Content); ok && m.Role == constants.RoleTool {
 			refs = append(refs, i)
 		}
 	}

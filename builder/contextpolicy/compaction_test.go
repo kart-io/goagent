@@ -343,3 +343,34 @@ func TestOmittedKeepsErrorSignatures(t *testing.T) {
 	require.Equal(t, 1, strings.Count(text, "config.go:42"), "相同错误只列一次")
 	require.Equal(t, text, omitted(span, nil))
 }
+
+func TestCompactionCustomPrompts(t *testing.T) {
+	defaultCompaction, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate})
+	require.NoError(t, err)
+
+	model := &summaryModel{reply: "Order checked"}
+	custom, err := NewCompaction(CompactionConfig{
+		MaxTokens:  100,
+		KeepTokens: 20,
+		Model:      model,
+		Estimate:   lengthEstimate,
+		Annotate:   func([]llm.Message) string { return "TODO: ship" },
+		Prompts: &CompactionPrompts{
+			SystemPrompt:    "Summarize conversation.",
+			TranscriptOpen:  "<transcript>\n",
+			TranscriptClose: "</transcript>\n",
+			SummaryPrefix:   "[Summary]\n",
+			AnnotationMark:  "\n\n[Notes]\n",
+		},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, defaultCompaction.Identity(), custom.Identity(), "自定义提示词配置应改变指纹")
+
+	out, err := custom.Reduce(context.Background(), longConversation(), 1)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(out[1].Content, "[Summary]\nOrder checked\n\n[Notes]\nTODO: ship"))
+	require.Len(t, model.requests, 1)
+	require.Equal(t, "Summarize conversation.", model.requests[0].Messages[0].Content)
+	require.Contains(t, model.requests[0].Messages[1].Content, "<transcript>\n")
+	require.Contains(t, model.requests[0].Messages[1].Content, "</transcript>\n")
+}

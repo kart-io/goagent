@@ -21,8 +21,13 @@ import (
 func contractProvider(t *testing.T, name, endpoint string) llm.ToolStreamClient {
 	t.Helper()
 	opts := []llm.ClientOption{llm.WithAPIKey("contract-test"), llm.WithBaseURL(endpoint), llm.WithModel("contract-model"), llm.WithTimeout(3 * time.Second), llm.WithCustomHeaders(map[string]string{"X-Contract": "native"})}
-	if name == "deepseek" {
+	switch name {
+	case "deepseek":
 		client, err := providers.NewDeepSeekWithOptions(opts...)
+		require.NoError(t, err)
+		return client
+	case "minimax":
+		client, err := providers.NewMiniMaxWithOptions(opts...)
 		require.NoError(t, err)
 		return client
 	}

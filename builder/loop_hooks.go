@@ -291,7 +291,7 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	if text == "" {
 		return messages
 	}
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		out := slices.Clone(messages)
 		out[0].Content = strings.TrimSpace(out[0].Content + "\n\n" + text)
 		return out

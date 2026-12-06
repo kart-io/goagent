@@ -151,60 +151,6 @@ func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults 
 	}, nil
 }
 
-// GoogleSearchEngine Google 搜索引擎适配器
-//
-// 实际项目中应集成 Google Custom Search API
-type GoogleSearchEngine struct {
-	apiKey string
-	cx     string // Custom Search Engine ID
-}
-
-// NewGoogleSearchEngine 创建 Google 搜索引擎
-func NewGoogleSearchEngine(apiKey, cx string) *GoogleSearchEngine {
-	return &GoogleSearchEngine{
-		apiKey: apiKey,
-		cx:     cx,
-	}
-}
-
-// Search 执行 Google 搜索
-// 注意：当前返回模拟结果，生产环境需集成 Google Custom Search API
-func (g *GoogleSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
-	// 模拟实现：生产环境请使用 Google Custom Search JSON API
-	return []SearchResult{
-		{
-			Title:   "Google Search Result",
-			URL:     "https://www.google.com/search?q=" + url.QueryEscape(query),
-			Snippet: "This would be a real Google search result",
-			Source:  "google.com",
-			Score:   1.0,
-		},
-	}, nil
-}
-
-// DuckDuckGoSearchEngine DuckDuckGo 搜索引擎适配器
-type DuckDuckGoSearchEngine struct{}
-
-// NewDuckDuckGoSearchEngine 创建 DuckDuckGo 搜索引擎
-func NewDuckDuckGoSearchEngine() *DuckDuckGoSearchEngine {
-	return &DuckDuckGoSearchEngine{}
-}
-
-// Search 执行 DuckDuckGo 搜索
-// 注意：当前返回模拟结果，生产环境需集成 DuckDuckGo Instant Answer API
-func (d *DuckDuckGoSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
-	// 模拟实现：生产环境请使用 DuckDuckGo API
-	return []SearchResult{
-		{
-			Title:   "DuckDuckGo Search Result",
-			URL:     "https://duckduckgo.com/?q=" + url.QueryEscape(query),
-			Snippet: "This would be a real DuckDuckGo search result",
-			Source:  "duckduckgo.com",
-			Score:   1.0,
-		},
-	}, nil
-}
-
 // AggregatedSearchEngine 聚合搜索引擎
 //
 // 从多个搜索引擎聚合结果

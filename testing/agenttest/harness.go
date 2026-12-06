@@ -22,13 +22,14 @@ import (
 type Option func(*config)
 
 type config struct {
-	runID     string
-	sessionID string
-	timeout   time.Duration
-	budgetCfg *budget.Config
-	principal interfaces.Principal
-	authority interfaces.AuthorityScope
-	durable   bool
+	runID      string
+	sessionID  string
+	timeout    time.Duration
+	budgetCfg  *budget.Config
+	principal  interfaces.Principal
+	authority  interfaces.AuthorityScope
+	durable    bool
+	journalDir string
 }
 
 // WithRunID overrides the default run identifier.
@@ -54,6 +55,15 @@ func WithBudget(cfg budget.Config) Option {
 // WithDurable enables a per-test durable FileStore rooted in t.TempDir().
 func WithDurable() Option {
 	return func(c *config) { c.durable = true }
+}
+
+// WithJournalDir enables a durable FileStore rooted at dir, allowing tests to
+// simulate process restarts against the same on-disk journal.
+func WithJournalDir(dir string) Option {
+	return func(c *config) {
+		c.durable = true
+		c.journalDir = dir
+	}
 }
 
 // WithPrincipal attaches a trusted principal and optional authority scope.
@@ -136,7 +146,11 @@ func New(t testing.TB, opts ...Option) *Harness {
 
 	var journal durable.Store
 	if cfg.durable {
-		fs, err := durable.NewFileStore(t.TempDir(), durable.WithFileStoreClock(clk))
+		dir := cfg.journalDir
+		if dir == "" {
+			dir = t.TempDir()
+		}
+		fs, err := durable.NewFileStore(dir, durable.WithFileStoreClock(clk))
 		if err != nil {
 			t.Fatalf("agenttest: 创建持久存储失败: %v", err)
 		}

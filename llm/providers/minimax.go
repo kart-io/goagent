@@ -24,16 +24,18 @@ import (
 // <think> text inside Content.
 func NewMiniMaxWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error) {
 	return newOpenAICompatible(openAICompatibleSpec{
-		provider:              shared.ProviderMiniMax,
-		defaultBaseURL:        shared.MiniMaxBaseURL,
-		defaultModel:          shared.MiniMaxDefaultModel,
-		envAPIKey:             shared.EnvMiniMaxAPIKey,
-		envBaseURL:            shared.EnvMiniMaxBaseURL,
-		envModel:              shared.EnvMiniMaxModel,
-		reasoning:             true,
-		thinkingSwitch:        true,
-		reasoningSplit:        true,
-		imageCompletionTokens: true,
+		provider:                shared.ProviderMiniMax,
+		defaultBaseURL:          shared.MiniMaxBaseURL,
+		defaultModel:            shared.MiniMaxDefaultModel,
+		envAPIKey:               shared.EnvMiniMaxAPIKey,
+		envBaseURL:              shared.EnvMiniMaxBaseURL,
+		envModel:                shared.EnvMiniMaxModel,
+		reasoning:               true,
+		thinkingSwitch:          true,
+		disableThinkingForModel: isMiniMaxM3,
+		quotaMarkers:            minimaxQuotaMarkers,
+		reasoningSplit:          true,
+		imageCompletionTokens:   true,
 		capabilities: []agentllm.Capability{
 			agentllm.CapabilityCompletion,
 			agentllm.CapabilityChat,
@@ -45,6 +47,9 @@ func NewMiniMaxWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, erro
 		},
 	}, opts...)
 }
+
+// minimaxQuotaMarkers 是 MiniMax 套餐用量上限的错误消息片段（错误码 2056）。
+var minimaxQuotaMarkers = []string{"用量上限", "(2056)"}
 
 func isMiniMaxM3(model string) bool {
 	return strings.Contains(strings.ToLower(model), "m3")
