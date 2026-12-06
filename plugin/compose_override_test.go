@@ -107,6 +107,9 @@ func TestComposeRejectsUnmatchedRemovals(t *testing.T) {
 		{"工具名拼错", []plugin.ComposeOption{plugin.ExcludeTools("risky_exce")}, []string{`"risky_exce"`}},
 		{"钩子缺少插件命名空间", []plugin.ComposeOption{plugin.RemoveHook("drop-pre")}, []string{`"drop-pre"`}},
 		{"中间件名拼错", []plugin.ComposeOption{plugin.RemoveMiddleware("drop_mw")}, []string{`"drop_mw"`}},
+		{"空工具名", []plugin.ComposeOption{plugin.ExcludeTools("")}, []string{`""`}},
+		{"空钩子名", []plugin.ComposeOption{plugin.RemoveHook("")}, []string{`""`}},
+		{"空中间件名", []plugin.ComposeOption{plugin.RemoveMiddleware("")}, []string{`""`}},
 		{"一次报告全部未匹配项", []plugin.ComposeOption{
 			plugin.ExcludeTools("risky_exec", "ghost"),
 			plugin.RemoveHook("plugin/ops/drop-pre", "plugin/ops/ghost"),

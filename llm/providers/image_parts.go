@@ -66,6 +66,10 @@ func inferImageMIME(rawURL string) string {
 		return "image/webp"
 	case ".gif":
 		return "image/gif"
+	case ".heic":
+		return "image/heic"
+	case ".heif":
+		return "image/heif"
 	default:
 		return ""
 	}
@@ -78,6 +82,25 @@ var (
 	openAIImageMIMEs    = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
 )
 
+// decodeImageDataURI 解析 base64 data: URI，校验类型在 mimes 内并解码内容；isData 为 false 表示不是 data: URI。
+func decodeImageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType string, data []byte, isData bool, err error) {
+	mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME)
+	if !isData {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid image data URI")
+	}
+	mediaType = strings.ToLower(mediaType)
+	if !mimes[mediaType] {
+		return "", nil, true, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: unsupported image media type %q", provider, mediaType)
+	}
+	if data, err = decodeBase64Payload(payload); err != nil {
+		return "", nil, true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid base64 image payload")
+	}
+	return mediaType, data, true, nil
+}
+
 // openAIImageURL 返回出站的 image_url。mimes 为 nil 的兼容服务是否接受取决于模型，原样转发；
 // 否则只放行 http(s) 地址与类型在表内的 base64 data: URI，后者解码校验后按标准编码重组。
 func openAIImageURL(img agentllm.ImagePart, mimes map[string]bool) (string, error) {
@@ -87,17 +110,9 @@ func openAIImageURL(img agentllm.ImagePart, mimes map[string]bool) (string, erro
 	if mimes == nil {
 		return img.URL, nil
 	}
-	if mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME); isData {
+	if mediaType, data, isData, err := decodeImageDataURI("openai", img, mimes); isData {
 		if err != nil {
-			return "", agentErrors.Wrap(err, agentErrors.KindInvalidInput, "openai: invalid image data URI")
-		}
-		mediaType = strings.ToLower(mediaType)
-		if !mimes[mediaType] {
-			return "", agentErrors.Newf(agentErrors.KindInvalidInput, "openai: unsupported image media type %q", mediaType)
-		}
-		data, decErr := decodeBase64Payload(payload)
-		if decErr != nil {
-			return "", agentErrors.Wrap(decErr, agentErrors.KindInvalidInput, "openai: invalid base64 image payload")
+			return "", err
 		}
 		return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 	}
@@ -111,17 +126,9 @@ func anthropicImageBlock(img agentllm.ImagePart) (anthropic.ContentBlockParamUni
 	if img.URL == "" {
 		return anthropic.ContentBlockParamUnion{}, agentErrors.New(agentErrors.KindInvalidInput, "anthropic: unresolved image reference")
 	}
-	if mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME); isData {
+	if mediaType, data, isData, err := decodeImageDataURI("anthropic", img, anthropicImageMIMEs); isData {
 		if err != nil {
-			return anthropic.ContentBlockParamUnion{}, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "anthropic: invalid image data URI")
-		}
-		mediaType = strings.ToLower(mediaType)
-		if !anthropicImageMIMEs[mediaType] {
-			return anthropic.ContentBlockParamUnion{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: unsupported image media type %q", mediaType)
-		}
-		data, decErr := decodeBase64Payload(payload)
-		if decErr != nil {
-			return anthropic.ContentBlockParamUnion{}, agentErrors.Wrap(decErr, agentErrors.KindInvalidInput, "anthropic: invalid base64 image payload")
+			return anthropic.ContentBlockParamUnion{}, err
 		}
 		return anthropic.NewImageBlockBase64(mediaType, base64.StdEncoding.EncodeToString(data)), nil
 	}
@@ -135,17 +142,9 @@ func geminiImagePart(img agentllm.ImagePart) (*genai.Part, error) {
 	if img.URL == "" {
 		return nil, agentErrors.New(agentErrors.KindInvalidInput, "gemini: unresolved image reference")
 	}
-	if mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME); isData {
+	if mediaType, data, isData, err := decodeImageDataURI("gemini", img, geminiImageMIMEs); isData {
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "gemini: invalid image data URI")
-		}
-		mediaType = strings.ToLower(mediaType)
-		if !geminiImageMIMEs[mediaType] {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: unsupported image media type %q", mediaType)
-		}
-		data, decErr := decodeBase64Payload(payload)
-		if decErr != nil {
-			return nil, agentErrors.Wrap(decErr, agentErrors.KindInvalidInput, "gemini: invalid base64 image payload")
+			return nil, err
 		}
 		return genai.NewPartFromBytes(data, mediaType), nil
 	}

@@ -102,6 +102,9 @@ func TestBigramIndexEquivalentToRecall(t *testing.T) {
 	for _, ds := range benchDatasets(t) {
 		for _, n := range []int{150, 1000} { // 150 < minIndexedRecords：不建索引的路径
 			t.Run(fmt.Sprintf("%s/%d", ds.name, n), func(t *testing.T) {
+				if n >= minIndexedRecords && testing.Short() {
+					t.Skip("-short 下跳过建索引规模的暴力对照，CI 全量运行")
+				}
 				m := manualCompaction(durableMemory(t, newHookStore(t), Config{}))
 				now := time.Unix(1_800_500_000, 0).UTC()
 				m.now = func() time.Time { return now }

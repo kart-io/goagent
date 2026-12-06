@@ -53,9 +53,7 @@ func ExcludeTools(names ...string) ComposeOption {
 			c.excludeTools = make(map[string]bool, len(names))
 		}
 		for _, name := range names {
-			if name != "" {
-				c.excludeTools[name] = true
-			}
+			c.excludeTools[name] = true
 		}
 	}
 }
@@ -69,9 +67,7 @@ func RemoveHook(fullNames ...string) ComposeOption {
 			c.removeHooks = make(map[string]bool, len(fullNames))
 		}
 		for _, name := range fullNames {
-			if name != "" {
-				c.removeHooks[name] = true
-			}
+			c.removeHooks[name] = true
 		}
 	}
 }
@@ -85,9 +81,7 @@ func RemoveMiddleware(names ...string) ComposeOption {
 			c.removeMiddleware = make(map[string]bool, len(names))
 		}
 		for _, name := range names {
-			if name != "" {
-				c.removeMiddleware[name] = true
-			}
+			c.removeMiddleware[name] = true
 		}
 	}
 }

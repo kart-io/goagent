@@ -446,8 +446,8 @@ func mapHTTPError(err HTTPError, providerName, model string, parseError func(bod
 		return agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", providerName, model, agentllm.MessageModelNotFound)
 	case 429:
 		if retryAfter > 0 {
-			// HTTP 日期算出的时长带纳秒零头，文本只保留到秒。
-			return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, retryAfter.Round(time.Second))
+			// HTTP 日期算出的时长带纳秒零头，文本只保留到秒；不足 1 秒按 1s 写，避免出现 "retry after 0s"。
+			return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, max(retryAfter.Round(time.Second), time.Second))
 		}
 		return agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s)", providerName, model)
 	case 500, 502, 503, 504:

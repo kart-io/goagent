@@ -221,3 +221,36 @@ func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestHandoffToolsRejectsUnknownHandoffTarget(t *testing.T) {
+	factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+		return tools.OwnedRunnable[any, *builder.AgentOutput]{}, nil
+	}
+	tests := []struct {
+		name    string
+		members []Member
+		want    []string
+	}{
+		{"拼错的目标", []Member{
+			{Name: "triage", Description: "t", Version: "1", CanHandoffTo: []string{"revierwer"}, Factory: factory},
+			{Name: "reviewer", Description: "r", Version: "1", Factory: factory},
+		}, []string{`"triage"`, `"revierwer"`}},
+		{"目标在后声明的成员也合法", []Member{
+			{Name: "a", Description: "a", Version: "1", CanHandoffTo: []string{"b"}, Factory: factory},
+			{Name: "b", Description: "b", Version: "1", CanHandoffTo: []string{"a"}, Factory: factory},
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := HandoffTools(tt.members...)
+			if tt.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
+			for _, w := range tt.want {
+				require.ErrorContains(t, err, w)
+			}
+		})
+	}
+}

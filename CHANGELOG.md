@@ -33,15 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 未设置 `Identity.SessionID` 且上下文没有 `tools.WithSessionID` 时，缺省会话 ID 由 `session-<纳秒时间戳>` 改为 `session-<UUID>`：此前取自执行时钟，宿主注入固定时钟（测试或回放）时多个 Agent 会拿到同一 ID，共用会话日志与会话级批准。
 
-`plugin.Compose` 的 `ExcludeTools`、`RemoveHook`、`RemoveMiddleware` 中任何一个名字未命中所选插件的贡献时，返回 `KindNotFound`，一次列出全部未匹配项；此前静默忽略，拼错的名字会让宿主想禁用的工具或钩子照样生效。`RemoveHook` 须写完整名 `plugin/<插件名>/<钩子名>`；排除未被 `Only` 选中插件的贡献也会报错，迁移时删掉这类排除项。
+`plugin.Compose` 的 `ExcludeTools`、`RemoveHook`、`RemoveMiddleware` 中任何一个名字（包括空串）未命中所选插件的贡献时，返回 `KindNotFound`，一次列出全部未匹配项；此前静默忽略，拼错的名字会让宿主想禁用的工具或钩子照样生效。`RemoveHook` 须写完整名 `plugin/<插件名>/<钩子名>`；排除未被 `Only` 选中插件的贡献也会报错，迁移时删掉这类排除项。
 
 `tools.Dispatcher` 在持久运行中遇到迟到的成功（工具已生效但调用方 ctx 已结束）时，若回执单元写回机械状态失败（如目标已被并发写为不可变单元），返回的错误同时包含取消原因与写回错误（`KindConflict` 等）；此前写回错误被丢弃，调用方只看到 `context canceled`。
 
-`llm`：Anthropic 与原生 Gemini Provider 支持 `Message.Images`。Anthropic 接受 http(s) 地址与 base64 `data:` URI，Gemini 另接受 `gs://`；只有 `user` 消息可带图片。出站前按各家文档校验图片类型（Anthropic：jpeg、png、gif、webp；Gemini：png、jpeg、webp、heic、heif；Gemini 地址的类型取自 `ImagePart.MIME`，为空时按扩展名推断），并解码校验 base64 内容，不合规的部件返回 `KindInvalidInput`，不发出请求。单次请求的图片数量由 `builder.ImagePolicy.MaxImagesPerRequest` 限制，图片大小由宿主的 `ImageResolver` 控制。Gemini 不接受 gif：宿主的 `ImageResolver` 若返回 gif，须先转成 png 或 jpeg，否则本地即拒绝。Anthropic 的 base64 内容在解码校验后按标准编码重新转发。
+`llm`：Anthropic 与原生 Gemini Provider 支持 `Message.Images`。Anthropic 接受 http(s) 地址与 base64 `data:` URI，Gemini 另接受 `gs://`；只有 `user` 消息可带图片。出站前按各家文档校验图片类型（Anthropic：jpeg、png、gif、webp；Gemini：png、jpeg、webp、heic、heif；Gemini 地址的类型取自 `ImagePart.MIME`，为空时按扩展名推断，含 .heic、.heif），并解码校验 base64 内容，不合规的部件返回 `KindInvalidInput`，不发出请求。单次请求的图片数量由 `builder.ImagePolicy.MaxImagesPerRequest` 限制，图片大小由宿主的 `ImageResolver` 控制。Gemini 不接受 gif：宿主的 `ImageResolver` 若返回 gif，须先转成 png 或 jpeg，否则本地即拒绝。Anthropic 的 base64 内容在解码校验后按标准编码重新转发。
 
 `llm`：`OpenAIProvider` 出站前按 OpenAI 文档校验图片：只接受 http(s) 地址与 png、jpeg、webp、gif 的 base64 `data:` URI，类型不在表内、base64 损坏或地址协议不支持时返回 `KindInvalidInput`，不发出请求；`data:` URI 解码校验后按标准编码重组转发（类型转小写，缺省类型取 `ImagePart.MIME`，`base64` 以外的参数去掉）。Kimi、SiliconFlow、Ollama、MiniMax 等兼容预设接受的类型依模型而定，仍原样转发。
 
-`llm/common`：删除 `ParseRetryAfter`，Retry-After 只保留 `RetryAfterDuration` 一个解析函数。`MapHTTPError` 的 429 错误文本此前用前者，缺失或无法解析时写出虚构的 `retry after 60s`，与 `ProviderError.RetryAfter`（为 0）不一致；现在两者同源，未给出等待时长时文本不带 `retry after`，给出时按 `time.Duration` 格式书写并四舍五入到秒（如 `retry after 2m0s`）。文本与 `ProviderError.RetryAfter` 由同一次取时计算。
+`llm/common`：删除 `ParseRetryAfter`，Retry-After 只保留 `RetryAfterDuration` 一个解析函数。`MapHTTPError` 的 429 错误文本此前用前者，缺失或无法解析时写出虚构的 `retry after 60s`，与 `ProviderError.RetryAfter`（为 0）不一致；现在两者同源，未给出等待时长时文本不带 `retry after`，给出时按 `time.Duration` 格式书写并四舍五入到秒（如 `retry after 2m0s`），不足 1 秒写作 `retry after 1s`。文本与 `ProviderError.RetryAfter` 由同一次取时计算。
+
+`multiagent.HandoffTools` 构造时校验 `Member.CanHandoffTo`：名单中出现本集合以外的成员名返回 `KindInvalidConfig`；此前拼错的名字要到运行时才以 `ErrHandoffDenied` 暴露。
 
 `builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
 

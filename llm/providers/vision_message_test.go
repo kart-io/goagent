@@ -217,11 +217,13 @@ func TestGeminiSendsImagesAsParts(t *testing.T) {
 			{URL: "data:image/png;base64," + pngData, Ref: "image:1", MIME: "image/png"},
 			{URL: "https://example.com/b.jpg"},
 			{URL: "gs://bucket/img", MIME: "image/webp"},
+			{URL: "gs://bucket/photo.HEIC"},
+			{URL: "https://example.com/c.heif?sig=1"},
 		},
 	}}, "")
 	require.NoError(t, err)
 	require.Len(t, contents, 1)
-	require.Len(t, contents[0].Parts, 4)
+	require.Len(t, contents[0].Parts, 6)
 	require.Equal(t, "看图", contents[0].Parts[0].Text)
 	require.NotNil(t, contents[0].Parts[1].InlineData)
 	require.Equal(t, "image/png", contents[0].Parts[1].InlineData.MIMEType)
@@ -232,6 +234,8 @@ func TestGeminiSendsImagesAsParts(t *testing.T) {
 	require.NotNil(t, contents[0].Parts[3].FileData)
 	require.Equal(t, "gs://bucket/img", contents[0].Parts[3].FileData.FileURI)
 	require.Equal(t, "image/webp", contents[0].Parts[3].FileData.MIMEType)
+	require.Equal(t, "image/heic", contents[0].Parts[4].FileData.MIMEType)
+	require.Equal(t, "image/heif", contents[0].Parts[5].FileData.MIMEType)
 }
 
 func TestGeminiImageOnlyMessageOmitsTextPart(t *testing.T) {

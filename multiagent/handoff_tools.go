@@ -27,6 +27,7 @@ type Member struct {
 	// intersected with the parent scope and HandoffPacket.DelegatedScope (C5).
 	RoleScope interfaces.AuthorityScope
 	// CanHandoffTo lists downstream roles this member is permitted to hand off to.
+	// Every entry must name a member passed to the same HandoffTools call.
 	CanHandoffTo []string
 	// RevokeGrants is called on member exit or failure to revoke temporary
 	// SessionGrants or handles created for this subagent invocation.
@@ -47,6 +48,7 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // session (C5): parent conversation history is never inherited, authority is
 // narrowed to ParentScope ∩ Member.RoleScope ∩ DelegatedScope with DelegationChain
 // appended, and temporary grants/environment handles are revoked on exit or failure.
+// It returns KindInvalidConfig when a CanHandoffTo entry names no member of the set.
 //
 // The caller role and visited chain are derived from the context chain built by
 // nested HandoffTools calls, never from model arguments: the schema rejects
@@ -99,6 +101,13 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 			return nil, fmt.Errorf("成员 %q: %w", m.Name, err)
 		}
 		out = append(out, tool)
+	}
+	for _, m := range members {
+		for _, to := range m.CanHandoffTo {
+			if !seen[to] {
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "成员 %q 的 CanHandoffTo 含未知成员 %q", m.Name, to)
+			}
+		}
 	}
 	return out, nil
 }
