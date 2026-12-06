@@ -13,6 +13,7 @@ func snapshotAgentConfig(config *agentConfig) *agentConfig {
 	copy.ToolFilters = sortedRules(config.ToolFilters)
 	copy.RequestHooks = sortedRules(config.RequestHooks)
 	copy.RequestErrorHooks = sortedRules(config.RequestErrorHooks)
+	copy.ResponseHooks = sortedRules(config.ResponseHooks)
 	copy.TurnStopping = sortedRules(config.TurnStopping)
 	copy.PromptSections = slices.Clone(config.PromptSections)
 	copy.PromptContexts = slices.Clone(config.PromptContexts)

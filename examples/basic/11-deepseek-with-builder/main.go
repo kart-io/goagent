@@ -4,7 +4,7 @@
 // - Creating DeepSeek LLM client with options
 // - Building agents with builder pattern
 // - Using tools with agents
-// - Configuring middleware and callbacks
+// - Configuring middleware and a usage hook
 // - Streaming responses
 // - Custom configuration
 package main
@@ -480,8 +480,8 @@ func runMockExample() {
 	fmt.Println("   - Agent 自动选择和调用工具")
 	fmt.Println("   - 查看工具使用情况")
 	fmt.Println()
-	fmt.Println("3️⃣  中间件和回调:")
-	fmt.Println("   - 添加成本追踪回调")
+	fmt.Println("3️⃣  中间件和用量钩子:")
+	fmt.Println("   - 用 UsageHook 追踪成本")
 	fmt.Println("   - 启用日志和计时中间件")
 	fmt.Println("   - 监控 Agent 执行")
 	fmt.Println()

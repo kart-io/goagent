@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [中文](QUICKSTART_CN.md)
 
-新应用统一使用 `agent.AsRunnable()`。同步和流式调用使用相同执行源，配置的工具、检索器、中间件及完成回调走同一路径。要求 Go 1.27+ 与实现 `llm.Client`（`CompleteStream`）的客户端；内置 Provider（OpenAI 及其兼容预设、DeepSeek、Gemini、Anthropic）都同时实现原生工具流（`llm.ToolStreamClient`）。
+新应用统一使用 `agent.AsRunnable()`。同步和流式调用使用相同执行源，配置的工具、检索器与中间件走同一路径。要求 Go 1.27+ 与实现 `llm.Client`（`CompleteStream`）的客户端；内置 Provider（OpenAI 及其兼容预设、DeepSeek、Gemini、Anthropic）都同时实现原生工具流（`llm.ToolStreamClient`）。
 
 ```sh
 go get github.com/kart-io/goagent
@@ -79,7 +79,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // 暂态文本，可能含工具调用前说明。
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // 经过中间件和回调后的最终结果。
+        fmt.Println(chunk.Data.Result) // 经过中间件后的最终结果。
     }
 }
 if err := ctx.Err(); err != nil { return err }
@@ -114,7 +114,7 @@ Builder 接受任意 `llm.Client`，配置工具时还要求 `llm.ToolStreamClie
 bash scripts/verify_imports.sh
 ```
 
-旧入口与旧接口已经删除，残留调用会直接编译失败。逐项迁移时确认 Provider 的 ToolStreamClient、自动工具执行、预算和回调语义，不要批量替换。
+旧入口与旧接口已经删除，残留调用会直接编译失败。逐项迁移时确认 Provider 的 ToolStreamClient、自动工具执行、预算和钩子语义，不要批量替换。
 
 [Provider 持续回归](PROVIDER_REGRESSION_CN.md)提供离线门禁与有界真实测试。退款应用可复用 [refund.Service](../../workflow/refund/README.md)；串行图恢复使用 [CompileDurable](../../workflow/README_CN.md#节点边界的持久化恢复)。
 

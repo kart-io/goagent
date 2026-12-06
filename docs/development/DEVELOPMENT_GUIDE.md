@@ -175,7 +175,7 @@ func useMiddleware(ctx context.Context, client llm.Client) (*builder.Configurabl
 }
 ```
 
-这里的 `middleware` 是 `github.com/kart-io/goagent/core/middleware`。改变模型请求、历史或工具调用的行为优先用循环钩子（`Spec.Hooks` 的 `PreStep`、`RequestHooks`、`RequestErrorHooks`、`TurnStopping`）或 `tools.Pipeline`，它们的持久与恢复语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
+这里的 `middleware` 是 `github.com/kart-io/goagent/core/middleware`。改变模型请求、历史或工具调用的行为优先用循环钩子（`Spec.Hooks` 的 `PreStep`、`RequestHooks`、`RequestErrorHooks`、`ResponseHooks`、`TurnStopping`）或 `tools.Pipeline`，它们的持久与恢复语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
 
 ## 调试
 

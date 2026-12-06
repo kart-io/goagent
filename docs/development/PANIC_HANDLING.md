@@ -6,7 +6,7 @@ GoAgent 在调用宿主代码的边界恢复 panic，把它变成错误返回，
 
 | 路径 | 使用位置 | 结果 |
 |------|----------|------|
-| 全局 `core.PanicHandlerRegistry` | `core` 中的 Runnable（`RunnableFunc` 组件名 `runnable`，`StreamRunnable` 组件名 `stream_runnable`）、回调通知、`core.CallSafely` / `RecoverPanic` / `ReportPanic` 的调用点（生成器、`tools/search`、`devtools`、顶层 `middleware` 等） | 经可替换的 `PanicHandler` 转换，并调用 `PanicMetricsCollector`、`PanicLogger` |
+| 全局 `core.PanicHandlerRegistry` | `core` 中的 Runnable（`RunnableFunc` 组件名 `runnable`，`StreamRunnable` 组件名 `stream_runnable`）、`core.CallSafely` / `RecoverPanic` / `ReportPanic` 的调用点（生成器、`tools/search`、`devtools`、顶层 `middleware` 等） | 经可替换的 `PanicHandler` 转换，并调用 `PanicMetricsCollector`、`PanicLogger` |
 | 直接构造 `*agentErrors.PanicError` | Builder 执行入口与宿主回调（`builder/panic.go` 的 `recoverPanic`）、`tools.Dispatcher` | 不经全局 registry，不触发自定义 handler、指标与日志 |
 
 两条路径的错误链中都能用 `errors.As` 取到 `*agentErrors.PanicError`（字段 `Op`、`Value`、`Stack`）。`PanicError.Error()` 只含位置，不含 panic 值与调用栈：错误文本可能进入日志、事件甚至交给模型。
@@ -171,7 +171,7 @@ func TestRunnablePanicUsesHandler(t *testing.T) {
 }
 ```
 
-可能让进程直接退出的场景（如未恢复的 goroutine panic）用 `testing/panictest` 在子进程中运行。参考测试：`core/panic_handler_test.go`、`core/runnable_panic_test.go`、`core/stream_runnable_panic_test.go`、`core/callback_panic_test.go`、`core/goroutine_panic_test.go`。
+可能让进程直接退出的场景（如未恢复的 goroutine panic）用 `testing/panictest` 在子进程中运行。参考测试：`core/panic_handler_test.go`、`core/runnable_panic_test.go`、`core/stream_runnable_panic_test.go`、`core/goroutine_panic_test.go`。
 
 ## 相关文档
 

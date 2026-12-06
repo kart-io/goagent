@@ -14,7 +14,7 @@ go run ./examples/execution-scope
 
 典型顺序是 `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `spec, err := execution.ConfigureSpec(spec, scope, agentID)` → `agent, err := builder.Build(runCtx, spec)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`。每一步都检查错误，并对 Bind 返回的取消函数使用 defer。在处理器或钩子内部，可通过 `execution.FromContext(ctx)` / `execution.MustFromContext(ctx)` 读取已绑定的 Scope，并通过 `execution.Report(ctx, err)` 上报边界错误。
 
-`builder.Build(ctx, spec)` 一次性校验完整 `builder.Spec`，拒绝 nil、已取消和已超时上下文，将同一上下文传入初始化和 OnStart 回调，并在存储操作、各回调返回后检查取消。框架不能强制中断忽略上下文的同步实现，也不回滚初始化回调已经发生的外部效果。宿主应使用支持上下文的存储与回调。
+`builder.Build(ctx, spec)` 一次性校验完整 `builder.Spec`，拒绝 nil、已取消和已超时上下文，并在返回前再次检查取消。框架不能强制中断忽略上下文的同步实现；宿主应使用支持上下文的存储。
 
 ## 身份与恢复
 

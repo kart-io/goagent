@@ -115,7 +115,7 @@ Compiled results support Invoke, Stream, Batch, Pipe, and WithConfig. Synchronou
 | `branch_start` / `branch_end` | parallel node name/branch name |
 | the node's own events | node name/original Step; only the node name when the original Step is empty |
 
-A node's Done is not passed off as graph completion. Only after all selected nodes and the graph completion callbacks succeed is a single error-free Done emitted, with Data being the final T. On error, the stream ends with a final chunk carrying Error; for cancellation ctx.Err() is authoritative, and sending the error final chunk is best effort. Stopping consumption early requires canceling the context.
+A node's Done is not passed off as graph completion. Only after all selected nodes succeed is a single error-free Done emitted, with Data being the final T. On error, the stream ends with a final chunk carrying Error; for cancellation ctx.Err() is authoritative, and sending the error final chunk is best effort. Stopping consumption early requires canceling the context.
 
 A custom Runnable must close its stream and provide exactly one final chunk. A missing/duplicate final chunk, data or errors after the final chunk, or a nil stream all fail, and downstream does not run. User-provided Runnables or Nodes must stop any background work they start. Usage in node events is a cumulative snapshot reported by that node, with Step identifying the scope; the graph does not automatically add up usage across nodes, and cross-node aggregation is up to the application.
 

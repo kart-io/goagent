@@ -80,6 +80,7 @@ func TestComposeRejectsConflictsWithoutMutatingHostSpec(t *testing.T) {
 		{"片段缺少名称", Contribution{PromptSections: []builder.PromptSection{section("", "x")}}, "缺少 Name"},
 		{"钩子缺少名称", Contribution{PreSteps: []builder.HookRule[builder.PreStepHook]{{Hook: noop}}}, "缺少 Spec.Name"},
 		{"nil 钩子", Contribution{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "stop"}}}}, "为 nil"},
+		{"nil 响应钩子", Contribution{ResponseHooks: []builder.HookRule[builder.ResponseHook]{{Spec: tools.HookSpec{Name: "guard"}}}}, "为 nil"},
 		{"nil 工具", Contribution{Tools: []interfaces.Tool{nil}}, "为 nil"},
 		{"负的恢复次数", Contribution{MaxRecoveries: -1}, "MaxRecoveries"},
 	} {

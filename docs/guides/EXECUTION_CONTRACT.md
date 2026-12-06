@@ -17,7 +17,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 if err != nil { return err }
 runnable := agent.AsRunnable()
 output, err := runnable.Invoke(ctx, "What is the refund policy?")
-// output is the *builder.AgentOutput after retrieval, tool execution, middleware and completion callbacks.
+// output is the *builder.AgentOutput after retrieval, tool execution, middleware and output validation.
 ```
 
 `Invoke` and `Stream` share the `ExecuteStream` execution source; Invoke only collects the final output and **does not make an extra synchronous model call**. The Builder accepts any `llm.Client` (which only has a streaming interface); when tools are configured it also requires `llm.ToolStreamClient`, and Build fails otherwise.
@@ -53,9 +53,9 @@ if err := ctx.Err(); err != nil { return err }
 
 A standard stream ends with one `Done=true` chunk: `Error != nil` means failure, and only a chunk without an error means success. On cancellation the channel closes and the terminal chunk is sent on a best-effort basis; `ctx.Err()` is authoritative. If you stop reading early, you must cancel the context.
 
-`NewStreamRunnable` binds an execution source explicitly and uniformly supports Batch, Pipe and WithConfig. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination, errors after termination and callback failures never produce a success chunk.
+`NewStreamRunnable` binds an execution source explicitly and uniformly supports Batch, Pipe and WithConfig. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
 
-The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time, and Batch preserves input order. For concurrency across sessions, create separate Builders. Tools or Builder callbacks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Initialize, Shutdown and configuration changes must still be scheduled by the caller before or after execution. Runnable callbacks are an additional orchestration-layer callback; callbacks configured on the Builder still run independently, so do not register the same side-effecting callback twice.
+The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time, and Batch preserves input order. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Initialize, Shutdown and configuration changes must still be scheduled by the caller before or after execution.
 
 The current semantics of `Pipe` are to wait for the upstream final output and then run the downstream; it does not transform the upstream stream token by token. For general orchestration use the new [workflow.Graph[T]](../../workflow/README.md), which supports conditional branches, explicit parallel Clone/Merge and bounded loops; it still does not provide cross-node chunk-by-chunk Transform.
 
@@ -141,7 +141,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 This applies only to the native tool path of `ExecuteStream/AsRunnable`; Build verifies that the provider supports `ToolStreamClient` and that the names are registered uniquely. When the turn has exactly one tool call and it is on the list, a successful tool's string is output directly and other results are JSON-encoded; tool failures, empty results and cancellation are never turned into success. The final answer must already meet business display requirements: the model will not summarize, add citations or apply output-format instructions afterwards. Multiple tool calls continue the model loop, so they need a larger MaxIterations.
 
-A direct return still passes through memory, state, checkpoints, middleware and callbacks; the metadata marks `answer_source=tool` and `return_direct_tool`. Model explanations before the tool remain transient text; `done.Output` is authoritative. Cost-control research on other frameworks explains the rationale and follow-up work.
+A direct return still passes through memory, state and middleware; the metadata marks `answer_source=tool` and `return_direct_tool`. Model explanations before the tool remain transient text; `done.Output` is authoritative. Cost-control research on other frameworks explains the rationale and follow-up work.
 
 [GoAgent evaluation](../../evaluation/agentbench/README.md) uses a fixed question set and request budget to validate the Builder's native tool path. The evaluation is part of the main module; it is not a pure framework-overhead benchmark.
 
@@ -150,7 +150,7 @@ The framework does not provide cross-instance scheduling, task distribution or a
 
 ## General Graph Execution
 
-`workflow.NewGraph[T]().Compile(ctx)` produces a standard StreamRunnable; single calls, step streams, batching, composition and callbacks share the same execution source. AddRunnable plugs in nodes of the same type, and Adapt explicitly converts the input and output of heterogeneous Agents. Default MaxSteps=100; each node entry counts as one step; exceeding it can be checked with `errors.Is(err, workflow.ErrWorkflowMaxSteps)`.
+`workflow.NewGraph[T]().Compile(ctx)` produces a standard StreamRunnable; single calls, step streams, batching and composition share the same execution source. AddRunnable plugs in nodes of the same type, and Adapt explicitly converts the input and output of heterogeneous Agents. Default MaxSteps=100; each node entry counts as one step; exceeding it can be checked with `errors.Is(err, workflow.ErrWorkflowMaxSteps)`.
 
 Conditional routing can only return predeclared targets and selects one successor at a time; ordinary multiple in-edges do not wait for unselected paths. Parallel nodes must provide Clone and Merge and join in registration order; MaxConcurrency defaults to 4 and bounds the workers of each parallel node. `Completion` decides when a parallel node succeeds and whether a failure cancels siblings; once the outcome is decided the remaining branches are canceled with `ErrBranchCanceled`, and started branches are awaited. Merge receives every branch's `BranchResult`; functions must respond to context.
 
@@ -172,10 +172,10 @@ The root budget applies to all execution entries of the Builder.
 
 ## Execution Reliability and Governance Updates
 
-Initialization no longer ignores checkpoint read failures; memory can opt into strict mode. Pipe/Sequence reuse the common stream terminal and cancellation rules; explicit parent callbacks and parent Batch concurrency configuration take effect. Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
+Pipe/Sequence reuse the common stream terminal and cancellation rules, and the parent Batch concurrency configuration takes effect. Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
 
 For interfaces and migration details see the [Extension Contract](EXTENSION_CONTRACT.md) and the [Execution Governance guide](EXECUTION_GOVERNANCE.md). The old synchronous entry has been removed; full results are collected uniformly through `AsRunnable().Invoke`; for migration see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
 
 ## Final Result Acceptance
 
-`Output.OutputValidators` checks the final output at the middleware and completion-callback boundary, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Callbacks can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).
+`Output.OutputValidators` checks the final output after middleware processing, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Middleware can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).

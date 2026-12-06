@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [中文](QUICKSTART_CN.md)
 
-New applications should use `agent.AsRunnable()` throughout. Synchronous and streaming calls share the same execution source, and configured tools, retrievers, middleware, and completion callbacks all go through the same path. Requires Go 1.27+ and a client implementing `llm.Client` (`CompleteStream`); the built-in providers (OpenAI and its compatible presets, DeepSeek, Gemini, Anthropic) all also implement native tool streaming (`llm.ToolStreamClient`).
+New applications should use `agent.AsRunnable()` throughout. Synchronous and streaming calls share the same execution source, and configured tools, retrievers, and middleware all go through the same path. Requires Go 1.27+ and a client implementing `llm.Client` (`CompleteStream`); the built-in providers (OpenAI and its compatible presets, DeepSeek, Gemini, Anthropic) all also implement native tool streaming (`llm.ToolStreamClient`).
 
 ```sh
 go get github.com/kart-io/goagent
@@ -79,7 +79,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // Transient text; may include commentary before a tool call.
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // Final result after middleware and callbacks.
+        fmt.Println(chunk.Data.Result) // Final result after middleware.
     }
 }
 if err := ctx.Err(); err != nil { return err }
@@ -114,7 +114,7 @@ When upgrading from v0.42 or earlier to v0.46, also handle the following changes
 bash scripts/verify_imports.sh
 ```
 
-Legacy entry points and interfaces have been removed, and leftover calls fail to compile. When migrating item by item, confirm the provider's ToolStreamClient support, automatic tool execution, budgets, and callback semantics; do not bulk-replace.
+Legacy entry points and interfaces have been removed, and leftover calls fail to compile. When migrating item by item, confirm the provider's ToolStreamClient support, automatic tool execution, budgets, and hook semantics; do not bulk-replace.
 
 [Provider Continuous Regression](PROVIDER_REGRESSION.md) provides offline gates and bounded real tests. Refund applications can reuse [refund.Service](../../workflow/refund/README.md); serial graph recovery uses [CompileDurable](../../workflow/README.md#durable-recovery-at-node-boundaries).
 

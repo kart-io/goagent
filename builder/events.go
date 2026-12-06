@@ -39,7 +39,7 @@ type AgentEvent struct {
 }
 
 // ExecuteStream combines retrieval, native tool execution and answer streaming,
-// running the configured middleware and completion callbacks.
+// running the configured middleware and output validators.
 // Cancel ctx when abandoning the stream; cancellation closes it promptly. On
 // cancellation an error event is best-effort, and ctx.Err() is authoritative.
 // A cached middleware response may produce only done, with no model deltas.

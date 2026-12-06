@@ -1,6 +1,6 @@
 # plugin
 
-Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子、中间件、回调与进程级资源，由 `Host` 管理启停，经 `Compose` 合成到 `builder.Spec`。
+Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子、中间件与进程级资源，由 `Host` 管理启停，经 `Compose` 合成到 `builder.Spec`。
 
 | 文件 | 内容 |
 |---|---|

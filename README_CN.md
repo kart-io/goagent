@@ -62,9 +62,9 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 ## 特性
 
 - **Skills 加载**：独立的只读 `skills.Catalog` 提供元数据、正文和附属资源读取，可选 `load_skill` 工具适配。见 [Skills 指南](docs/guides/SKILLS_CN.md)。
-- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream`、`Batch`、`Pipe` 共用同一执行源，工具、检索、中间件与回调走同一路径。
+- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream`、`Batch`、`Pipe` 共用同一执行源，工具、检索、中间件与钩子走同一路径。
 - **原生工具循环**：模型在一次流式请求中选择工具或直接回答（OpenAI、DeepSeek、Gemini、Anthropic Provider 及 Kimi、SiliconFlow、Ollama 预设）；可选并发工具调用与直接返回工具。
-- **循环扩展点**：PreStep、Request、RequestError、TurnStopping 钩子，提示词段落与上下文，以及接受 Steer/Inject/Redirect/Followup 的运行句柄 `Handle`。
+- **循环扩展点**：PreStep、Request、RequestError、Response、TurnStopping 钩子，提示词段落与上下文，以及接受 Steer/Inject/Redirect/Followup 的运行句柄 `Handle`。
 - **持久执行**：`core/durable` 记录模型回合与工具调用；`workflow.Graph` 编译带分支、并行汇合、有界循环与审批恢复的类型化图。
 - **人工介入**：审批暂停处经 `DurableGraph.Resume` 接收校验后的人工输入；节点、并行分支、可中断工具与嵌套子图可用 `durable.Await[T]`（配合类型化 `durable.WaitToken[T]`）在执行中途暂停，从检查点恢复。见 [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md)。
 - **执行治理**：根预算（`core/budget`）、带审批、守卫与准入限制的 `tools.Dispatcher`/`Pipeline`、工具结果卸载、会话日志（`core/session`）。
@@ -178,7 +178,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // 暂态文本，可能出现在工具调用之前
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // 经过中间件和回调后的最终结果
+        fmt.Println(chunk.Data.Result) // 经过中间件后的最终结果
     }
 }
 return ctx.Err()
@@ -202,7 +202,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 
 ### 运行句柄与循环钩子
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`Hooks.PreStep`、`Hooks.ToolFilters`、`Hooks.RequestHooks`、`Hooks.RequestErrorHooks`、`Hooks.TurnStopping`、`Context.PromptSections`、`Context.PromptContexts`）、工具结果卸载（`Context.Offloads`）与会话日志（`Context.SessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`、`PendingInputs`）。`PendingInputs` 是排队中、尚未领取的输入快照，不是持久投递回执。钩子（`Hooks.PreStep`、`Hooks.ToolFilters`、`Hooks.RequestHooks`、`Hooks.RequestErrorHooks`、`Hooks.ResponseHooks`、`Hooks.TurnStopping`、`Context.PromptSections`、`Context.PromptContexts`）、工具结果卸载（`Context.Offloads`）与会话日志（`Context.SessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
 
 ### 持久执行与编排
 
@@ -221,7 +221,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 |----|------|
 | [builder](builder/) | 声明式 `Spec` 构建 Agent、原生工具循环、钩子、`Handle` |
 | [builder/contextpolicy](builder/contextpolicy/) | 工具结果卸载（`Offload`） |
-| [core](core/) | `Runnable`/`StreamRunnable`、回调、状态；子包 `durable`、`budget`、`session`、`observe`、`middleware` |
+| [core](core/) | `Runnable`/`StreamRunnable`、panic 处理、状态；子包 `durable`、`budget`、`session`、`observe`、`middleware` |
 | [execution](execution/) | 宿主作用域：运行与会话身份、日志、预算、期限、观察者 |
 | [workflow](workflow/) | 类型化图编译与持久图 |
 | [llm](llm/) | 客户端接口与选项；`llm/providers` 为各提供商实现 |

@@ -4,7 +4,7 @@ Examples that combine several packages. Run from the repository root with `go ru
 
 | Directory | Contents |
 | --- | --- |
-| `langchain-inspired` | `core` Runnable pipes, callbacks, `cache` and `parsers` |
+| `langchain-inspired` | `core` Runnable pipes, `core/observe`, `cache` and `parsers` |
 | `langchain-phase2` | `core/middleware` request/response interceptor chains |
 | `preconfig-agents` | Preconfigured agent templates from `builder`, with a mock LLM |
 

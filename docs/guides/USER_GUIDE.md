@@ -62,7 +62,7 @@ if err != nil {
 fmt.Println(output.Result)
 ```
 
-`AsRunnable().Invoke` is the unified entry point; configured tools, retrieval, middleware, and callbacks all go through the same path. The Builder accepts any `llm.Client` and requires `llm.ToolStreamClient` when tools are configured. For an entry point mapping see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
+`AsRunnable().Invoke` is the unified entry point; configured tools, retrieval, middleware, and loop hooks all go through the same path. The Builder accepts any `llm.Client` and requires `llm.ToolStreamClient` when tools are configured. For an entry point mapping see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
 
 ## Context, Retries, and Observation
 

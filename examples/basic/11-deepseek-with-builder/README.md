@@ -1,6 +1,6 @@
 # DeepSeek + Builder Spec 示例
 
-用 `builder.Build`（`builder.Spec`）与 DeepSeek（`deepseek-chat`）构建 Agent，演示工具、回调、常用配置和预设。
+用 `builder.Build`（`builder.Spec`）与 DeepSeek（`deepseek-chat`）构建 Agent，演示工具、中间件与用量钩子、常用配置和预设。
 
 ## 运行
 

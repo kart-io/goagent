@@ -106,13 +106,13 @@ func TestTurnMigrationDeclarativeCompatibleVsBreaking(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "v1-answer"}})
 			emit := func(AgentEvent) error { return nil }
 
-			turn1, err := readJournaledTurn(ctx, 0, model, baseReq("v1 prompt", "m1", 100), []interfaces.Tool{makeTool("lookup", "v1 desc", v1Schema)}, false, false, recallSlot{}, emit)
+			turn1, err := readJournaledTurn(ctx, 0, model, baseReq("v1 prompt", "m1", 100), []interfaces.Tool{makeTool("lookup", "v1 desc", v1Schema)}, false, false, recallSlot{}, nil, emit)
 			require.NoError(t, err)
 			require.Equal(t, "v1-answer", turn1.Content)
 			require.Len(t, model.requests, 1)
 
 			resumeCtx := withTurnMigration(ctx, tc.policy)
-			turn2, err := readJournaledTurn(resumeCtx, 0, model, tc.v2Req, tc.v2Tools, false, false, recallSlot{}, emit)
+			turn2, err := readJournaledTurn(resumeCtx, 0, model, tc.v2Req, tc.v2Tools, false, false, recallSlot{}, nil, emit)
 			if tc.wantReplay {
 				require.NoError(t, err)
 				require.Equal(t, "v1-answer", turn2.Content)
@@ -225,7 +225,7 @@ func TestTurnMigrationBudgetThresholdRelaxation(t *testing.T) {
 
 	b1, err := budget.NewDurable(budget.Config{RootKey: "r1", Version: "v1", MaxModelRequests: 5}, store)
 	require.NoError(t, err)
-	turn1, err := readJournaledTurn(budget.WithController(baseCtx, b1), 0, model, req, nil, false, false, recallSlot{}, emit)
+	turn1, err := readJournaledTurn(budget.WithController(baseCtx, b1), 0, model, req, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 	require.Equal(t, "budget-ok", turn1.Content)
 
@@ -238,11 +238,11 @@ func TestTurnMigrationBudgetThresholdRelaxation(t *testing.T) {
 	ctx2 := budget.WithController(baseCtx, b2)
 
 	// Without AllowThresholdRelaxation, refused.
-	_, err = readJournaledTurn(ctx2, 0, model, req, nil, false, false, recallSlot{}, emit)
+	_, err = readJournaledTurn(ctx2, 0, model, req, nil, false, false, recallSlot{}, nil, emit)
 	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// With AllowThresholdRelaxation, replays without calling model.
-	turn2, err := readJournaledTurn(withTurnMigration(ctx2, &TurnMigrationPolicy{AllowThresholdRelaxation: true}), 0, model, req, nil, false, false, recallSlot{}, emit)
+	turn2, err := readJournaledTurn(withTurnMigration(ctx2, &TurnMigrationPolicy{AllowThresholdRelaxation: true}), 0, model, req, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 	require.Equal(t, "budget-ok", turn2.Content)
 	require.Len(t, model.requests, 1)

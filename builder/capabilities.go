@@ -30,6 +30,7 @@ func (b *specBuilder) validateLoopCapabilities(toolset []interfaces.Tool) error 
 		{"PreStep", len(b.config.PreStep) > 0},
 		{"ToolFilter", len(b.config.ToolFilters) > 0},
 		{"RequestHook", len(b.config.RequestHooks) > 0},
+		{"ResponseHook", len(b.config.ResponseHooks) > 0},
 		{"TurnStopping", len(b.config.TurnStopping) > 0},
 		{"PromptSections", len(b.config.PromptSections) > 0},
 		{"PromptContexts", len(b.config.PromptContexts) > 0},

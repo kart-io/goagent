@@ -33,7 +33,7 @@ func TestTurnMigrationBilledTurnRestoresPriorIntentModelMetadata(t *testing.T) {
 	}
 
 	oldReq := request("m1")
-	_, err = readJournaledTurn(withModelMetadata(ctx, model, oldReq), 0, model, oldReq, nil, false, false, recallSlot{}, emit)
+	_, err = readJournaledTurn(withModelMetadata(ctx, model, oldReq), 0, model, oldReq, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 
 	newReq := request("m2")
@@ -43,7 +43,7 @@ func TestTurnMigrationBilledTurnRestoresPriorIntentModelMetadata(t *testing.T) {
 			return ti
 		}},
 	})
-	turn, err := readJournaledTurn(migCtx, 0, model, newReq, nil, false, false, recallSlot{}, emit)
+	turn, err := readJournaledTurn(migCtx, 0, model, newReq, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 	require.Equal(t, "m1-answer", turn.Content)
 	require.Len(t, model.requests, 1, "命中旧记录时不应再次调用模型")

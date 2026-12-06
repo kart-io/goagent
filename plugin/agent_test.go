@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -68,6 +70,62 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 	require.GreaterOrEqual(t, preSteps.Load(), int32(1))
 	require.EqualValues(t, 2, stops.Load())
 	require.GreaterOrEqual(t, mw.Load(), int32(1))
+}
+
+// 插件的响应钩子与宿主的合并后生效：插件钩子先于宿主钩子运行，拒绝即终止运行；RemoveHook 与 Only 能把它去掉。
+func TestPluginResponseHooksGuardAgent(t *testing.T) {
+	errRejected := errors.New("响应含敏感词")
+	var order []string
+	guard := contributing("guard", Contribution{
+		Tools: []interfaces.Tool{toolNamed("lookup_order", nil)},
+		ResponseHooks: []builder.HookRule[builder.ResponseHook]{{Spec: tools.HookSpec{Name: "reject"}, Hook: func(_ context.Context, r *builder.ModelResponse) error {
+			order = append(order, "plugin")
+			if r.Content == "敏感" {
+				return errRejected
+			}
+			return nil
+		}}},
+	})
+	other := contributing("other", Contribution{Tools: []interfaces.Tool{toolNamed("noop", nil)}})
+	h := startedHost(t, guard, other)
+	host := builder.HookRule[builder.ResponseHook]{Spec: tools.HookSpec{Name: "host"}, Hook: func(context.Context, *builder.ModelResponse) error {
+		order = append(order, "host")
+		return nil
+	}}
+
+	tests := []struct {
+		name      string
+		opts      []ComposeOption
+		wantErr   bool
+		wantOrder []string
+	}{
+		{"插件钩子拒绝时运行终止", nil, true, []string{"plugin"}},
+		{"RemoveHook 去掉插件钩子", []ComposeOption{RemoveHook("plugin/guard/reject")}, false, []string{"host"}},
+		{"Only 未选中的插件不贡献钩子", []ComposeOption{Only("other")}, false, []string{"host"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			order = nil
+			spec, err := Compose(context.Background(), h, builder.Spec{
+				Client: newModel(answer("敏感")),
+				Hooks:  builder.HooksConfig{ResponseHooks: []builder.HookRule[builder.ResponseHook]{host}},
+			}, tt.opts...)
+			require.NoError(t, err)
+			agent, err := builder.Build(context.Background(), spec)
+			require.NoError(t, err)
+			_, err = agent.AsRunnable().Invoke(context.Background(), "问")
+			if tt.wantErr {
+				require.ErrorIs(t, err, errRejected)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantOrder, order)
+		})
+	}
+
+	_, err := Compose(context.Background(), h, builder.Spec{}, RemoveHook("plugin/guard/ghost"))
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "RemoveHook 指向不存在的响应钩子应报 NotFound: %v", err)
+	require.ErrorContains(t, err, `"plugin/guard/ghost"`)
 }
 
 // 持久运行中插件钩子的声明包含名称与版本：升级版本后恢复旧运行以 intent or attempt policy changed 失败。

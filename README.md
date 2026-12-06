@@ -62,9 +62,9 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 ## Features
 
 - **Skills loading** - standalone read-only `skills.Catalog` for metadata, instructions and resources, with an optional `load_skill` tool. See the [Skills guide](docs/guides/SKILLS.md).
-- **One execution entry** - `agent.AsRunnable()` serves `Invoke`, `Stream`, `Batch` and `Pipe` from the same stream source, so tools, retrieval, middleware and callbacks run on one path.
+- **One execution entry** - `agent.AsRunnable()` serves `Invoke`, `Stream`, `Batch` and `Pipe` from the same stream source, so tools, retrieval, middleware and hooks run on one path.
 - **Native tool loop** - the model picks tools or answers in a single streaming request (OpenAI, DeepSeek, Gemini and Anthropic providers, plus the Kimi, SiliconFlow and Ollama presets); optional parallel tool calls and direct-return tools.
-- **Loop extension points** - PreStep, Request, RequestError, TurnStopping hooks, prompt sections/contexts, and a running `Handle` that accepts Steer/Inject/Redirect/Followup.
+- **Loop extension points** - PreStep, Request, RequestError, Response, TurnStopping hooks, prompt sections/contexts, and a running `Handle` that accepts Steer/Inject/Redirect/Followup.
 - **Durable execution** - `core/durable` journals model turns and tool calls; `workflow.Graph` compiles typed graphs with branches, parallel joins, bounded loops and approval resume.
 - **Human in the loop** - approval gates accept validated human input via `DurableGraph.Resume`; nodes, parallel branches, interruptible tools and nested graphs pause mid-execution with `durable.Await[T]` (via a typed `durable.WaitToken[T]`) and resume from the checkpoint. See the [HITL guide](docs/guides/HUMAN_IN_THE_LOOP.md).
 - **Governance** - root request budgets (`core/budget`), `tools.Dispatcher`/`Pipeline` with approvals, guards and admission limits, tool-result offloading, session logs (`core/session`).
@@ -178,7 +178,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // transient text; may precede a tool call
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // final result after middleware and callbacks
+        fmt.Println(chunk.Data.Result) // final result after middleware
     }
 }
 return ctx.Err()
@@ -202,7 +202,7 @@ Setting `Spec.Retriever` and `Spec.Retrieval` (`builder.RetrievalConfig{MaxDocum
 
 ### Running Handle and Loop Hooks
 
-With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`Hooks.PreStep`, `Hooks.ToolFilters`, `Hooks.RequestHooks`, `Hooks.RequestErrorHooks`, `Hooks.TurnStopping`, `Context.PromptSections`, `Context.PromptContexts`), tool-result offloading (`Context.Offloads`) and session logs (`Context.SessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
+With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`Hooks.PreStep`, `Hooks.ToolFilters`, `Hooks.RequestHooks`, `Hooks.RequestErrorHooks`, `Hooks.ResponseHooks`, `Hooks.TurnStopping`, `Context.PromptSections`, `Context.PromptContexts`), tool-result offloading (`Context.Offloads`) and session logs (`Context.SessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
 
 ### Durable Execution and Orchestration
 
@@ -223,7 +223,7 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 |---------|-------------|
 | [builder](builder/) | Declarative `Spec` agent construction, native tool loop, hooks, `Handle` |
 | [builder/contextpolicy](builder/contextpolicy/) | Tool-result offloading (`Offload`) |
-| [core](core/) | `Runnable`/`StreamRunnable`, callbacks, state; subpackages `durable`, `budget`, `session`, `observe`, `middleware` |
+| [core](core/) | `Runnable`/`StreamRunnable`, panic handling, state; subpackages `durable`, `budget`, `session`, `observe`, `middleware` |
 | [execution](execution/) | Host scope: run/session identity, journal, budget, deadline, observer |
 | [workflow](workflow/) | Typed graph compilation and durable graphs |
 | [llm](llm/) | Client interfaces, options; `llm/providers` implementations |

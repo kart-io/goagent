@@ -177,8 +177,8 @@ func computeTurnFingerprint(ti TurnIntent, meteredCore, meteredThreshold any) (*
 }
 
 // allowEmpty 为真时，正常结束的空回答按已完成记录，由调用方重问。
-// recall 是本步的召回消息：意图中按 recallIntent 换成占位消息。
-func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *llm.CompletionRequest, tools []interfaces.Tool, allowEmpty, feedback bool, recall recallSlot, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
+// recall 是本步的召回消息：意图中按 recallIntent 换成占位消息。check 非 nil 时是 Response 钩子的缓存校验，未通过的响应不写入也不复用缓存。
+func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *llm.CompletionRequest, tools []interfaces.Tool, allowEmpty, feedback bool, recall recallSlot, check func(*llm.StreamChunk) error, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
 	if err := llm.ValidateReasoningRequest(client, req); err != nil {
 		return nil, err
 	}
@@ -203,7 +203,12 @@ func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *l
 		return readToolTurn(callCtx, stream, emit)
 	}
 	// 反馈模式下未提供的工具与非法参数同样不写入缓存。
-	cacheable := func(turn *llm.StreamChunk) error { return validateDurableTurn(turn, tools, false, false) }
+	cacheable := func(turn *llm.StreamChunk) error {
+		if err := validateDurableTurn(turn, tools, false, false); err != nil || check == nil {
+			return err
+		}
+		return check(turn)
+	}
 	cr := cacheRequest{client: client, req: req, tools: tools}
 	if !durable.HasJournal(ctx) {
 		return modelOperation(ctx, fmt.Sprintf("model/turn/%d", round), nil, nil, invoke, nil, cacheable, cr, emit)

@@ -44,7 +44,7 @@ type Step struct {
 // PreStepResult is the result of a PreStep. When Halt is true, the model is not
 // requested and the turn ends with Answer as its final reply. When Stop is
 // non-empty, the model is not requested and the run fails with a
-// *LoopExhaustedError whose Code is errors.CodeLoopStopped and whose Reason is
+// *LoopExhaustedError whose Code is errors.KindRejected and whose Reason is
 // Stop. Either ends the step without running later PreStep hooks; setting both
 // is an error.
 type PreStepResult struct {
@@ -73,6 +73,35 @@ type ModelRequest struct {
 // RequestHook runs before a model request is sent; returning an error aborts
 // the run.
 type RequestHook func(ctx context.Context, req *ModelRequest) error
+
+// ModelResponse is one successful model response in the native tool loop. It
+// is a copy: changes made by a hook are not applied. The response has passed
+// the loop's structural checks but may still be empty (when no re-ask is left)
+// or contain tool calls that the step did not offer or whose arguments are
+// invalid (when Loop.ToolErrorFeedback hands them back to the model).
+type ModelResponse struct {
+	// Step is the index of the model request within the turn.
+	Step int
+	// Final is the same as Step.Final.
+	Final            bool
+	Content          string
+	ReasoningContent string
+	ToolCalls        []llm.ToolCall
+	FinishReason     string
+	// ResponseModel is the model reported by the provider; empty means
+	// unreported.
+	ResponseModel string
+}
+
+// ResponseHook runs after a model response is received and before the loop
+// acts on it; returning an error aborts the run with that error. A rejected
+// response does not enter history, the session log, or the model cache, and
+// its tool calls do not run; text already streamed to the consumer is not
+// withdrawn. The hook must be deterministic and free of side effects: it also
+// decides whether the model cache may store or reuse a response, so it can
+// run twice for one response, and a durable run re-runs it on the replayed
+// response when resuming.
+type ResponseHook func(ctx context.Context, resp *ModelResponse) error
 
 // RequestErrorAction is the action taken after a model request fails. The zero
 // value is RequestFail.
@@ -382,6 +411,25 @@ func (a *ConfigurableAgent) requestRecovery(step int, messages *[]llm.Message, a
 	}
 }
 
+// checkResponse 依次执行 Response 钩子，每个钩子拿到独立副本。inLoop 为假时用于缓存校验：失败只表示不缓存，
+// 不中止运行也不发事件；FailOpen 钩子出错按通过处理，与循环里跳过它的结论一致。
+func (a *ConfigurableAgent) checkResponse(ctx context.Context, round int, final bool, turn *llm.StreamChunk, inLoop bool) error {
+	for _, rule := range a.config.ResponseHooks {
+		resp := &ModelResponse{Step: round, Final: final, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ToolCalls: slices.Clone(turn.ToolCalls), FinishReason: turn.FinishReason, ResponseModel: turn.ResponseModel}
+		fn := func() error { return rule.Hook(ctx, resp) }
+		if inLoop {
+			if _, err := runRule(ctx, "Response", rule.Spec, fn); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := callHook("Response", fn); err != nil && !failOpenSkips(ctx, rule.Spec, err) {
+			return err
+		}
+	}
+	return nil
+}
+
 // callHook 把钩子的 panic 转为错误。
 func callHook(name string, fn func() error) (err error) {
 	defer recoverPanic(name+" 钩子", &err)
@@ -445,6 +493,10 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	if req.Client == nil || req.Request == nil {
 		return nil, nil, messages, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
 	}
+	var check func(*llm.StreamChunk) error
+	if len(a.config.ResponseHooks) > 0 {
+		check = func(turn *llm.StreamChunk) error { return a.checkResponse(ctx, round, final, turn, false) }
+	}
 	redirectable := box != nil && !durable.HasJournal(ctx)
 	attempt := 0
 	for {
@@ -459,7 +511,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()

@@ -56,7 +56,7 @@ output, err := agent.AsRunnable().Invoke(ctx, "分析这些数据……")
 
 所有入口按会话串行执行，排队等待计入 Timeout；跨会话并发应创建独立 Agent。
 
-`Build(ctx, spec)` 为生成的 Agent 保存配置快照，后续修改 `Spec` 的字段、工具列表、回调列表和顶层元数据不会追溯修改已有 Agent。客户端、状态、存储、记忆、回调对象及元数据中的业务对象仍按引用共享；跨会话应构建独立 Agent，并按需提供独立状态。
+`Build(ctx, spec)` 为生成的 Agent 保存配置快照，后续修改 `Spec` 的字段、工具列表、钩子列表和顶层元数据不会追溯修改已有 Agent。客户端、状态、存储、记忆、钩子函数及元数据中的业务对象仍按引用共享；跨会话应构建独立 Agent，并按需提供独立状态。
 
 ## 运行中交互与循环扩展点
 
@@ -83,11 +83,12 @@ pending := h.PendingInputs()   // 独立快照：仍在队列、尚未被执行�
 | `Context.Offloads` | 同 PreStep | 超长工具结果换成引用，见[上下文治理](../docs/guides/CONTEXT_POLICY_CN.md) |
 | `Hooks.RequestHooks` | 发送模型请求前 | 替换客户端（路由、换模型）、调整参数 |
 | `Hooks.RequestErrorHooks` | 模型请求失败 | 依据 `llm.ClassifyError` 的分类决定重试、压缩（替换消息）或回退（替换客户端）；`RetryTransient` 是原样重试暂时性失败的组件；`Loop.MaxRequestRecoveries` 设置单步恢复上限（默认 0，不恢复） |
+| `Hooks.ResponseHooks` | 每次模型成功响应后、执行其工具调用或采纳答复之前 | 只读检查；返回错误即中止运行，该响应不进入历史、会话日志和模型缓存，其工具调用不执行；已流出的文本不撤回 |
 | `Hooks.TurnStopping` | 模型给出最终答复、没有待处理的 Steer | 返回一条 user 消息续跑（目标驱动、Stop 钩子） |
 | `Context.PromptSections` | 每轮开始时计算一次 | 追加到 system，同一轮内字节不变，保持提示词缓存前缀 |
 | `Context.PromptContexts` | 每步重算 | 作为一条 user 消息附在本次请求末尾，不进入之后的历史 |
 
-持久运行中，PreStep、TurnStopping、提示词段落与上下文、按步领取的 Steer/Inject 和唤醒决定记入日志，恢复时回放而不重新计算；以 `Start` 开始的持久运行须同样以 `Start` 恢复。持久运行中，`Steer`、`Inject`、`Redirect`、`Followup` 写入持久收件箱后才返回成功，写入失败时返回错误；`SteerOnce` 还按键去重，投递方崩溃后重投不产生第二条；用同一执行键再次 `Start` 会恢复未领取的输入，并按记录的批次继续 Followup 轮次，宿主不需要重建，也不应重复提交。Request 钩子须是确定性的；RequestError 的原样重试在同一条回合记录内进行，持久运行中替换消息或客户端的决定以错误结束；Redirect 只在非持久运行中生效（持久运行中降级为 Steer）。被进程停止或崩溃打断的模型请求默认不重发（可能已计费），恢复时报 `durable.ErrOperationAttention`；`Loop.InterruptedModelResends` 允许最多重发 n 次（n=2 即同一回合最多发出 3 次），每次各占一份预算，n 须在运行的整个生命周期内保持一致。子流程等待宿主续跑时，执行以 `builder.ErrAgentWaiting`（`*WaitingError`）暂停，见[可组合编排](../docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)。
+持久运行中，PreStep、TurnStopping、提示词段落与上下文、按步领取的 Steer/Inject 和唤醒决定记入日志，恢复时回放而不重新计算；以 `Start` 开始的持久运行须同样以 `Start` 恢复。持久运行中，`Steer`、`Inject`、`Redirect`、`Followup` 写入持久收件箱后才返回成功，写入失败时返回错误；`SteerOnce` 还按键去重，投递方崩溃后重投不产生第二条；用同一执行键再次 `Start` 会恢复未领取的输入，并按记录的批次继续 Followup 轮次，宿主不需要重建，也不应重复提交。Request 钩子须是确定性的；Response 钩子还须无副作用，它决定模型缓存能否写入或复用响应，持久运行恢复时也会对回放的响应重新执行；RequestError 的原样重试在同一条回合记录内进行，持久运行中替换消息或客户端的决定以错误结束；Redirect 只在非持久运行中生效（持久运行中降级为 Steer）。被进程停止或崩溃打断的模型请求默认不重发（可能已计费），恢复时报 `durable.ErrOperationAttention`；`Loop.InterruptedModelResends` 允许最多重发 n 次（n=2 即同一回合最多发出 3 次），每次各占一份预算，n 须在运行的整个生命周期内保持一致。子流程等待宿主续跑时，执行以 `builder.ErrAgentWaiting`（`*WaitingError`）暂停，见[可组合编排](../docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)。
 
 ## 计划步骤
 
@@ -113,7 +114,7 @@ builder/
 ├── events.go               # ExecuteStream 与事件
 ├── tool_events.go          # 原生工具循环
 ├── hooks.go                # HookRule、ToolFilterHook 与钩子图校验
-├── loop_hooks.go           # PreStep、Request、RequestError、TurnStopping、提示词段落与上下文
+├── loop_hooks.go           # PreStep、Request、RequestError、Response、TurnStopping、提示词段落与上下文
 ├── handle.go               # Start 与 Handle
 ├── offload.go              # 结果卸载接线
 ├── long_term_memory.go     # 长期记忆集成

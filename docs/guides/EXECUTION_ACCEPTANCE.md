@@ -6,7 +6,7 @@ This guide covers the execution contract improvements. Complete offline example:
 
 ## Final Output Acceptance
 
-`builder.OutputConfig.OutputValidators` (`[]builder.OutputValidator`, where each validator is `func(context.Context, *builder.AgentOutput) error`) checks the final output after middleware processing, covering plain text, native tool loops, direct tool returns, early termination by PreStep, and durable replay. It runs both before and after the Builder's completion callbacks, and `AsRunnable` additionally checks after the outer completion callbacks via `core.StreamRunnable.WithFinalValidator`; cloning the configuration and callbacks keeps this terminal gate.
+`builder.OutputConfig.OutputValidators` (`[]builder.OutputValidator`, where each validator is `func(context.Context, *builder.AgentOutput) error`) checks the final output after middleware processing, covering plain text, native tool loops, direct tool returns, early termination by PreStep, and durable replay. `AsRunnable` checks again via `core.StreamRunnable.WithFinalValidator` before publishing the terminal result; cloning the configuration keeps this terminal gate.
 
 ```go
 spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx context.Context, out *builder.AgentOutput) error {
@@ -18,9 +18,9 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 Validators must be read-only and safe to call repeatedly; they should not bill, write to a database, or modify the result. On an error or cancellation, no successful terminal state is published, and the Builder's error handler cannot clear the validation error; a panic is converted into a recognizable error. A streaming error chunk may also carry `Done=true`; success requires `Done && Error == nil`.
 
-`TurnStopping` handles optional correction, while `OutputValidator` handles mandatory acceptance. Insufficient iteration quota skips the former but cannot skip the latter. Validators do not trigger retries and do not roll back model calls, tool effects, session logs, checkpoints, or callback effects that have already happened. Intermediate text may already have been emitted. Other results actively transformed by a downstream `Pipe` should be accepted separately by that stage.
+`TurnStopping` handles optional correction, while `OutputValidator` handles mandatory acceptance. Insufficient iteration quota skips the former but cannot skip the latter. Validators do not trigger retries and do not roll back model calls, tool effects, session logs, or checkpoints that have already happened. Intermediate text may already have been emitted. Other results actively transformed by a downstream `Pipe` should be accepted separately by that stage.
 
-A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Context, O) error)` to check the result after its own completion callbacks; multiple validators run in order. and `WithConfig` keep the validators; when no validator is configured, no model requests are added.
+A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Context, O) error)` to check the result before its terminal chunk is published; multiple validators run in order, and `WithConfig` keeps the validators; when no validator is configured, no model requests are added.
 
 ## Standard Governance Assembly
 
@@ -36,7 +36,7 @@ The report only describes the assembly at creation time: root deadline, root quo
 
 ## Build-Time Capability Checks and Migration
 
-The following configurations require a `ToolStreamClient` and a non-empty tool set; otherwise `builder.Build` fails before initialization callbacks and storage access: `PreStep`, `RequestHooks`, `TurnStopping`, `PromptSections`, `PromptContexts`. Some of these were previously ignored; they are now uniformly rejected up front. `SessionLog` supports ordinary streaming chat and native tool loops and does not require tools; plain chat keeps using the existing `model/answer/0` durable operation key.
+The following configurations require a `ToolStreamClient` and a non-empty tool set; otherwise `builder.Build` fails before agent initialization and storage access: `PreStep`, `RequestHooks`, `ResponseHooks`, `TurnStopping`, `PromptSections`, `PromptContexts`. Some of these were previously ignored; they are now uniformly rejected up front. `SessionLog` supports ordinary streaming chat and native tool loops and does not require tools; plain chat keeps using the existing `model/answer/0` durable operation key.
 
 Plain-text workloads that only check the final format should use `Output.OutputValidators`; when loop intervention is needed, configure a real tool stream. `RequestErrorHooks` unchanged retries still support the tool-less path. Existing `Spec.Tools` usage keeps working; when unified dispatch is needed, switch to `Spec.Dispatcher` and leave `Spec.Tools` empty.
 

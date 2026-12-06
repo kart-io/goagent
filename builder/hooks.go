@@ -82,6 +82,7 @@ func (b *specBuilder) validateHooks() error {
 	collect(hookSpecsOf(tools.StageToolSelect, b.config.ToolFilters))
 	collect(hookSpecsOf(tools.StagePreModel, b.config.RequestHooks))
 	collect(hookSpecsOf(tools.StageModelError, b.config.RequestErrorHooks))
+	collect(hookSpecsOf(tools.StagePostModel, b.config.ResponseHooks))
 	collect(hookSpecsOf(tools.StageTurnStopping, b.config.TurnStopping))
 	if err := errors.Join(errs...); err != nil {
 		return err
@@ -121,11 +122,16 @@ func runRule(ctx context.Context, kind string, spec tools.HookSpec, fn func() er
 	if err == nil {
 		return true, nil
 	}
-	if spec.FailurePolicy != tools.FailOpen || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !failOpenSkips(ctx, spec, err) {
 		return false, err
 	}
 	observe.Emit(ctx, observe.Event{Type: "hook_fail_open", Path: spec.Name, ErrorKind: observe.ErrorKind(err)})
 	return false, nil
+}
+
+// failOpenSkips 判断钩子错误能否按 FailOpen 跳过：上下文取消或超时类错误一律不跳过。
+func failOpenSkips(ctx context.Context, spec tools.HookSpec, err error) bool {
+	return spec.FailurePolicy == tools.FailOpen && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // keepTools 返回 offered 中名字在 keep 里的工具；keep 含未提供的工具时报错。

@@ -14,7 +14,7 @@ go run ./examples/execution-scope
 
 The typical order is `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `spec, err := execution.ConfigureSpec(spec, scope, agentID)` → `agent, err := builder.Build(runCtx, spec)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`. Check the error at every step and defer the cancel function returned by Bind. Inside handlers and hooks, retrieve the bound scope with `execution.FromContext(ctx)` / `execution.MustFromContext(ctx)` and report boundary errors via `execution.Report(ctx, err)`.
 
-`builder.Build(ctx, spec)` validates the complete `builder.Spec` at once, rejects nil, canceled, and timed-out contexts, passes the same context to initialization and OnStart callbacks, and checks for cancellation after store operations and after each callback returns. The framework cannot forcibly interrupt synchronous implementations that ignore the context, and it does not roll back external effects already produced by initialization callbacks. Hosts should use stores and callbacks that honor the context.
+`builder.Build(ctx, spec)` validates the complete `builder.Spec` at once, rejects nil, canceled, and timed-out contexts, and checks for cancellation again before returning. The framework cannot forcibly interrupt synchronous implementations that ignore the context; hosts should use stores that honor the context.
 
 ## Identity and Recovery
 

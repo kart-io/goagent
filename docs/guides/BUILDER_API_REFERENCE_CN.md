@@ -8,7 +8,7 @@
 
 | 函数 / 类型 | 说明 |
 |---|---|
-| `Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)` | 唯一声明式构造入口；一次性校验完整 `Spec`，把宿主上下文传给初始化回调，拒绝 nil 或已取消的上下文，见[宿主接入](HOST_INTEGRATION_CN.md) |
+| `Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)` | 唯一声明式构造入口；一次性校验完整 `Spec`，拒绝 nil 或已取消的上下文，见[宿主接入](HOST_INTEGRATION_CN.md) |
 | `Spec` | 声明式配置结构体：`Client`（必填）、`SystemPrompt`、`Tools`、`Dispatcher`、`State`、`Middleware`、`Retriever`、`Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata`，以及分组 `Identity`（`IdentityConfig`）、`Loop`（`LoopConfig`）、`Model`（`ModelConfig`）、`Context`（`ContextConfig`）、`Hooks`（`HooksConfig`）、`Output`（`OutputConfig`） |
 
 状态只在进程内保留，`Build` 不加载也不保存状态；会话持久化使用 `Context.SessionLog` 与 `Identity.DurableScope`，`Context.SessionState: true` 另外从会话日志恢复状态。
@@ -45,6 +45,7 @@
 | `Hooks.RequestErrorHooks`（`[]HookRule[RequestErrorHook]`） | 模型请求失败时决定重试、替换消息或替换客户端 |
 | `Loop.MaxRequestRecoveries`（`int`） | `RequestErrorHooks` 钩子的单步恢复上限（默认 0，不恢复） |
 | `RetryTransient(retries, backoff)` | `RequestErrorHook` 辅助函数：原样重试 `llm.ClassifyError` 判定为暂时性的失败（429、5xx、连接错误）；已输出文本后不重试 |
+| `Hooks.ResponseHooks`（`[]HookRule[ResponseHook]`） | 在执行工具调用或采纳答复前检查每次模型响应的只读副本；返回错误即中止运行，被拒响应不进入历史、会话日志和模型缓存 |
 | `Hooks.TurnStopping`（`[]HookRule[TurnStoppingHook]`） | 模型给出最终答复时返回非空字符串，作为 user 消息续跑 |
 | `Context.PromptSections`（`[]PromptSection`） | 每轮开始时计算一次，进入 system，保持提示词缓存前缀稳定 |
 | `Context.PromptContexts`（`[]PromptContext`） | 每步重算，作为一条 user 消息附在本次请求末尾，不进入历史 |
@@ -52,7 +53,7 @@
 | `Model.TokenEstimator`（`TokenEstimator`） | 根预算开启 Token 上限时的请求 Token 预估 |
 | `Identity.DurableScope`（`string`） | 持久执行必需：同一持久节点内每个逻辑调用的稳定名称 |
 
-持久运行中，PreStep、TurnStopping、提示词段落与上下文按步骤记入日志并在恢复时回放；RequestError 的原样重试在同一条回合记录内进行，替换消息或客户端的决定以错误结束。
+持久运行中，PreStep、TurnStopping、提示词段落与上下文按步骤记入日志并在恢复时回放；RequestError 的原样重试在同一条回合记录内进行，替换消息或客户端的决定以错误结束。持久运行恢复时对回放的响应重新执行 Response 钩子，因此它须确定且无副作用。
 
 ```go
 offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{

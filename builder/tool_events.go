@@ -491,6 +491,9 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 			loop.messages = append(loop.messages, llm.UserMessage(emptyAnswerPrompt))
 			continue
 		}
+		if err := a.checkResponse(ctx, round, final, turn, true); err != nil {
+			return nil, err
+		}
 		if len(turn.ToolCalls) == 0 {
 			resp, done, err := loop.handleFinalAnswer(ctx, round, turn, turnCached)
 			if err != nil || done {

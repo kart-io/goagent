@@ -62,7 +62,7 @@ if err != nil {
 fmt.Println(output.Result)
 ```
 
-`AsRunnable().Invoke` 是统一入口，配置的工具、检索、中间件与回调走同一路径；Builder 接受任意 `llm.Client`，配置工具时要求 `llm.ToolStreamClient`。入口对照见[快速入门](QUICKSTART_CN.md#旧接口迁移)。
+`AsRunnable().Invoke` 是统一入口，配置的工具、检索、中间件与循环钩子走同一路径；Builder 接受任意 `llm.Client`，配置工具时要求 `llm.ToolStreamClient`。入口对照见[快速入门](QUICKSTART_CN.md#旧接口迁移)。
 
 ## 上下文、重试与观察
 

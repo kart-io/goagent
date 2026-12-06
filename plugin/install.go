@@ -218,6 +218,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 		hookRules(bad, "ToolFilter", c.ToolFilters)
 		hookRules(bad, "RequestHook", c.RequestHooks)
 		hookRules(bad, "RequestError", c.RequestErrors)
+		hookRules(bad, "ResponseHook", c.ResponseHooks)
 		hookRules(bad, "TurnStopping", c.TurnStopping)
 		for j, o := range c.Offloads {
 			if o == nil {
@@ -246,6 +247,7 @@ func checkRemovals(selected []Plugin, cs []Contribution, cfg composeConfig) erro
 		addHookNames(hookNames, p, c.ToolFilters)
 		addHookNames(hookNames, p, c.RequestHooks)
 		addHookNames(hookNames, p, c.RequestErrors)
+		addHookNames(hookNames, p, c.ResponseHooks)
 		addHookNames(hookNames, p, c.TurnStopping)
 	}
 	var errs []error
@@ -358,6 +360,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		toolFilters   []builder.HookRule[builder.ToolFilterHook]
 		requestHooks  []builder.HookRule[builder.RequestHook]
 		requestErrors []builder.HookRule[builder.RequestErrorHook]
+		responseHooks []builder.HookRule[builder.ResponseHook]
 		turnStopping  []builder.HookRule[builder.TurnStoppingHook]
 		offloads      []*contextpolicy.Offload
 		mws           = make([]middleware.Middleware, 0)
@@ -376,6 +379,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 			requestErrors = append(requestErrors, filteredErrs...)
 			hasRecoveries = true
 		}
+		responseHooks = append(responseHooks, filterRules(pluginRules(p, c.ResponseHooks), removedHooks)...)
 		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
 		offloads = append(offloads, c.Offloads...)
 		for _, mw := range c.Middleware {
@@ -396,6 +400,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
 	out.Hooks.RequestHooks = slices.Concat(requestHooks, host.Hooks.RequestHooks)
 	out.Hooks.RequestErrorHooks = slices.Concat(requestErrors, host.Hooks.RequestErrorHooks)
+	out.Hooks.ResponseHooks = slices.Concat(responseHooks, host.Hooks.ResponseHooks)
 	out.Hooks.TurnStopping = slices.Concat(turnStopping, host.Hooks.TurnStopping)
 
 	if host.Loop.MaxRequestRecoveries == 0 && hasRecoveries {

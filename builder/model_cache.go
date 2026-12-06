@@ -281,7 +281,8 @@ func cacheableTurn(turn *llm.StreamChunk, cacheable func(*llm.StreamChunk) error
 	return cacheable(turn)
 }
 
-// lookup 返回可用的缓存回合。查找出错按未命中处理；值损坏或未通过 cacheable 时删除该条目并按未命中处理。
+// lookup 返回可用的缓存回合。查找出错按未命中处理；值损坏或未通过 cacheable 时删除该条目并按未命中处理，
+// 但 ctx 已结束时的失败不代表条目无效，不删除。
 func (e *modelCacheEntry) lookup(ctx context.Context, cacheable func(*llm.StreamChunk) error) *llm.StreamChunk {
 	b, err := e.scope.cfg.Cache.GetBytes(ctx, e.key)
 	if errors.Is(err, cache.ErrCacheMiss) {
@@ -300,6 +301,9 @@ func (e *modelCacheEntry) lookup(ctx context.Context, cacheable func(*llm.Stream
 		err = cacheableTurn(turn, cacheable)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		observe.Emit(ctx, observe.Event{Type: "model_cache_invalid", Path: "cache", ErrorKind: observe.ErrorKind(err)})
 		e.deleteKey(ctx)
 		return nil

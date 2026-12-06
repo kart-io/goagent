@@ -8,7 +8,7 @@ Quick reference for the `builder` package's declarative `Spec` and its config gr
 
 | Function / Type | Description |
 |---|---|
-| `Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)` | The single declarative constructor; validates the complete `Spec` at once, passes `ctx` to initialization callbacks, and rejects nil or canceled contexts; see [Host Integration](HOST_INTEGRATION.md) |
+| `Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)` | The single declarative constructor; validates the complete `Spec` at once and rejects nil or canceled contexts; see [Host Integration](HOST_INTEGRATION.md) |
 | `Spec` | Declarative specification struct: `Client` (required), `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, and the groups `Identity` (`IdentityConfig`), `Loop` (`LoopConfig`), `Model` (`ModelConfig`), `Context` (`ContextConfig`), `Hooks` (`HooksConfig`), `Output` (`OutputConfig`) |
 
 State is kept in process only; `Build` neither loads nor saves state. For session persistence set `Context.SessionLog` and `Identity.DurableScope`; `Context.SessionState: true` additionally restores the state from the session log.
@@ -45,6 +45,7 @@ The following fields apply only to native tool streaming: the client implements 
 | `Hooks.RequestErrorHooks` (`[]HookRule[RequestErrorHook]`) | Decides on a model request failure whether to retry, replace messages, or replace the client |
 | `Loop.MaxRequestRecoveries` (`int`) | Per-step recovery limit for `RequestErrorHooks` (default 0: no recovery) |
 | `RetryTransient(retries, backoff)` | Helper `RequestErrorHook`: retries unchanged the failures that `llm.ClassifyError` classifies as transient (429, 5xx, connection errors); does not retry once text has been emitted |
+| `Hooks.ResponseHooks` (`[]HookRule[ResponseHook]`) | Inspects a read-only copy of each model response before its tool calls run or the answer is accepted; returning an error aborts the run, and the rejected response does not enter history, the session log, or the model cache |
 | `Hooks.TurnStopping` (`[]HookRule[TurnStoppingHook]`) | When the model gives its final reply, a non-empty returned string is sent as a user message to continue the run |
 | `Context.PromptSections` (`[]PromptSection`) | Computed once at the start of each turn and placed in system, keeping the prompt cache prefix stable |
 | `Context.PromptContexts` (`[]PromptContext`) | Recomputed every step and attached as one user message at the end of the current request; not added to history |
@@ -52,7 +53,7 @@ The following fields apply only to native tool streaming: the client implements 
 | `Model.TokenEstimator` (`TokenEstimator`) | Request token estimation when the root budget enables a token limit |
 | `Identity.DurableScope` (`string`) | Required for durable execution: a stable name for each logical call within the same durable node |
 
-In durable runs, PreStep, TurnStopping, prompt sections, and contexts are logged per step and replayed on recovery; RequestError's unchanged retries happen within the same turn record, while decisions to replace messages or the client end with an error.
+In durable runs, PreStep, TurnStopping, prompt sections, and contexts are logged per step and replayed on recovery; RequestError's unchanged retries happen within the same turn record, while decisions to replace messages or the client end with an error. Response hooks are re-run on the replayed response when a durable run resumes, so they must be deterministic and side-effect free.
 
 ```go
 offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{

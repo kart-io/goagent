@@ -49,7 +49,7 @@ for event := range stream {
     case "text":    // event.Delta，原生模型增量
     case "usage":   // event.Usage，全部模型请求的累计用量快照
     case "error":   // event.Error（Go）；JSON 对应 event.Message
-    case "done":    // event.Output，经过中间件与完成回调的最终结果
+    case "done":    // event.Output，经过中间件与输出验收的最终结果
     }
 }
 ```

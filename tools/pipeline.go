@@ -879,7 +879,7 @@ func (p *Pipeline) post(ctx context.Context, call *Call, out *interfaces.ToolOut
 	for _, rule := range p.postRules {
 		d, err := callPost(ctx, rule.Hook, call, out)
 		if err != nil {
-			if rule.Spec.FailurePolicy != FailOpen || isContextError(err) {
+			if rule.Spec.FailurePolicy != FailOpen || ctx.Err() != nil || isContextError(err) {
 				return nil, err
 			}
 			emitHook(ctx, "hook_fail_open", rule.Spec, observe.ErrorKind(err))
@@ -958,9 +958,9 @@ func (p *Pipeline) HookSpecs() []HookSpec {
 	return slices.Clone(p.specs)
 }
 
-// preFailure 按失败策略把钩子自身的失败转为裁决；上下文取消与未声明策略时原样返回错误。
+// preFailure 按失败策略把钩子自身的失败转为裁决；上下文已结束、取消类错误与未声明策略时原样返回错误。
 func preFailure(ctx context.Context, spec HookSpec, call *Call, err error) (PreDecision, error) {
-	if isContextError(err) {
+	if ctx.Err() != nil || isContextError(err) {
 		return PreDecision{}, err
 	}
 	reason := fmt.Sprintf("policy hook %s failed", spec.Name)

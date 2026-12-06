@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | 旧 | 新 |
 |---|---|
 | `builder.Spec.Config`（`builder.AgentConfig`）、`builder.DefaultAgentConfig` | `Spec` 的 6 个分组：`Identity`（`IdentityConfig`：`AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose`）、`Loop`（`LoopConfig`）、`Model`（`ModelConfig`）、`Context`（`ContextConfig`）、`Hooks`（`HooksConfig`）、`Output`（`OutputConfig`）。迁移：`Config: builder.AgentConfig{MaxIterations: 5, Temperature: 0.3, TemperatureSet: true, SessionLog: log}` 改为 `Loop: builder.LoopConfig{MaxIterations: 5}, Model: builder.ModelConfig{Temperature: 0.3, TemperatureSet: true}, Context: builder.ContextConfig{SessionLog: log}`；各字段的零值语义不变（如 `Loop.MaxIterations`、`Loop.Timeout` 为 0 表示不限，`Loop.MaxRequestRecoveries` 为 0 表示不恢复） |
-| `core.Callback`、`BaseCallback`、`CallbackManager`、`NotifyCallbacks` 及 `CostTrackingCallback`、`StdoutCallback`、`LoggingCallback`、`MetricsCallback`、`TracingCallback`；`Spec.Callbacks`；`Runnable.WithCallbacks` | 执行事件改用调用 ctx 上的 `observe.WithObserver(ctx, observer)`（只读）；模型用量改用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`，按 `budget.UsageEvent.Model.Tokens` 自行累计 token 与成本；日志改用 `Identity.Logger` |
+| `core.Callback`、`BaseCallback`、`CallbackManager`、`NotifyCallbacks` 及 `CostTrackingCallback`、`StdoutCallback`、`LoggingCallback`、`MetricsCallback`、`TracingCallback`；`Spec.Callbacks`；`Runnable.WithCallbacks` | 执行事件改用调用 ctx 上的 `observe.WithObserver(ctx, observer)`（只读）；模型用量改用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`，按 `budget.UsageEvent.Model.Tokens` 自行累计 token 与成本；日志改用 `Identity.Logger`；原先在回调里返回错误拒绝结果的，最终输出改用 `Output.OutputValidators`，单次模型响应改用 `Hooks.ResponseHooks` |
 | `llm.MockStreamClient`、`llm.NewMockStreamClient` | `testing/mocks.MockLLMClient` 或 `ScriptedClient` |
 | `core/middleware` 的 `GetMiddlewareRequest`/`PutMiddlewareRequest`/`GetMiddlewareResponse`/`PutMiddlewareResponse` 对象池，`ImmutableMiddlewareChain`/`NewImmutableMiddlewareChain`、`FastMiddlewareChain`/`NewFastMiddlewareChain` | 直接构造请求与响应；中间件链只保留 `MiddlewareChain`；需从插件合成结果去掉某个中间件时用 `plugin.RemoveMiddleware(names...)` |
 | `tools/search` 的 `NewGoogleSearchEngine`、`NewDuckDuckGoSearchEngine`（只返回固定结果的模拟实现） | 测试用 `NewMockSearchEngine()`；真实搜索由调用方实现 `search.SearchEngine`，多个引擎用 `NewAggregatedSearchEngine` / `NewAggregatedSearchEngineWithTimeout` 聚合 |
@@ -69,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `core/middleware`：`CircuitBreakerMiddleware` 的半开判断、`TimingMiddleware` 的回退耗时计算改用 `execscope.Now(ctx)`，与记录时间用同一时钟。
 - `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
 - `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
+
+### 新增：模型响应后钩子 `Hooks.ResponseHooks`
+
+- `builder.HooksConfig.ResponseHooks`（`[]HookRule[ResponseHook]`，阶段 `tools.StagePostModel`）在原生工具循环每次模型成功响应之后、执行工具调用或采纳答复之前运行。钩子拿到 `ModelResponse` 的只读副本，返回错误即以该错误中止运行：被拒响应不进入历史、会话日志与模型缓存，其工具调用不执行，已流出的文本不撤回。只支持 enforce 模式；`FailOpen` 出错时跳过并发出 `hook_fail_open`，不接受 `FailClosed`。与其他循环钩子一样要求 `llm.ToolStreamClient` 且配置了工具。
+- 钩子须确定且无副作用：它同时决定模型缓存能否写入或复用某条响应，同一响应可能被检查两次；持久运行恢复时对回放的响应重新执行，规则收紧后旧运行恢复即被拒绝。
+- `plugin.Contribution.ResponseHooks` 供插件贡献，合成后排在宿主钩子之前；`plugin.RemoveHook("plugin/<插件名>/<钩子名>")` 可去掉。
+- 模型缓存：读取时若校验因调用 ctx 结束而失败，不再删除缓存项，也不发出 `model_cache_invalid`。
+- 失败策略：钩子执行期间调用 ctx 已结束，或钩子返回取消/超时类错误时，`FailOpen` 不再跳过、`FailClosed`/`FailEscalate` 也不再转为裁决，原样返回钩子错误；builder 的循环钩子、模型缓存校验与 `tools.Dispatcher` 的 PreTool/PostTool 判定一致。此前 ctx 已结束但钩子返回其他错误时，tools 层会按策略降级放行。
 
 ### 新增：`a2a/remote` 与 `mcp/remote` 透传 `Principal` 委托链
 

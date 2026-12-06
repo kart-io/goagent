@@ -44,8 +44,8 @@ type StreamSource[I, O any] func(context.Context, I, func(StreamChunk[O]) error)
 
 // StreamRunnable provides Invoke, Stream, Batch, and Pipe from a single
 // execution source. The final chunk is emitted only after both the source and
-// the completion callbacks succeed, so no successful terminal chunk appears
-// after an error.
+// the final validators succeed, so no successful terminal chunk appears after
+// an error.
 type StreamRunnable[I, O any] struct {
 	*BaseRunnable[I, O]
 	source          StreamSource[I, O]

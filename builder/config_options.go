@@ -140,6 +140,7 @@ type HooksConfig struct {
 	ToolFilters       []HookRule[ToolFilterHook]   `json:"-"`
 	RequestHooks      []HookRule[RequestHook]      `json:"-"`
 	RequestErrorHooks []HookRule[RequestErrorHook] `json:"-"`
+	ResponseHooks     []HookRule[ResponseHook]     `json:"-"`
 	TurnStopping      []HookRule[TurnStoppingHook] `json:"-"`
 }
 

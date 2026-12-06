@@ -1,4 +1,4 @@
-// Package plugin 提供 Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子、中间件、回调与进程级资源，
+// Package plugin 提供 Agent 能力包：在 Go 中静态组合工具、提示词片段、循环钩子、中间件与进程级资源，
 // 由 Host 管理启停，经 Compose 按“插件贡献 → 宿主 Spec”的确定性优先级合成为 builder.Spec。
 package plugin
 
@@ -38,9 +38,9 @@ type Dependent interface {
 // Contribution 是插件向 Agent 贡献的能力，各字段对应 Builder 的同名扩展点。
 //
 // 循环钩子的 Spec.Name 在插件内唯一且非空，安装时改写为 "plugin/<插件名>/<Name>"，Version 改写为插件版本
-// （Spec.Version 非空时为 "<插件版本>/<Version>"），Owner 为空时取插件名。持久运行的意图由全部钩子的 Name@Version
-// 按执行顺序组成，因此增删含钩子的插件、改变 Only 选择、升级插件版本（含补丁版本）都会使在途持久运行无法恢复，
-// 须先排空在途运行再做这些变更。
+// （Spec.Version 非空时为 "<插件版本>/<Version>"），Owner 为空时取插件名。持久运行的意图包含 PreSteps 与 ToolFilters
+// 按执行顺序的 Name@Version，因此增删含这两类钩子的插件、改变 Only 选择、升级这类插件的版本（含补丁版本）都会使在途持久运行
+// 无法恢复，须先排空在途运行再做这些变更；其余钩子不进入意图，变更它们须由宿主通过 workflow.DurableConfig.Version 管理。
 type Contribution struct {
 	Tools          []interfaces.Tool
 	PromptSections []builder.PromptSection
@@ -52,6 +52,7 @@ type Contribution struct {
 	// MaxRecoveries 只对 RequestErrors 生效，是首次请求之后的重试次数；所选插件取最大值，全为 0 时不恢复。
 	// 若宿主 Spec 已显式设置 MaxRequestRecoveries（>0），宿主值始终优先。
 	MaxRecoveries int
+	ResponseHooks []builder.HookRule[builder.ResponseHook]
 	TurnStopping  []builder.HookRule[builder.TurnStoppingHook]
 	Offloads      []*contextpolicy.Offload
 	Middleware    []middleware.Middleware

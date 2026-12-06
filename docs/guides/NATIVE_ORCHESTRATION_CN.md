@@ -176,7 +176,7 @@ out, err := dispatcher.Invoke(ctx, tools.ToolRequest{
 
 `durable.Do` 可供其他节点保存具名子操作，`WithJournal` 与 `WithExecutionKey` 可供宿主显式接入。其输入保存摘要，输出保存 JSON，错误仅保存类别。默认一次尝试；`RetryFailed: true` 配合 MaxAttempts 允许显式恢复。未绑定日志时直接执行，不提供持久性。
 
-模型、提示词、工具实现、策略或输入结构改变时，必须提升 `DurableConfig.Version`。模型请求中的 provider、消息与工具定义另有意图校验，但框架不能推断闭包配置的全部变化。恢复要求固定输入和上下文；PreStep（含 `ContextConfig.Offloads`）的结果随日志回放，见[工具上下文](CONTEXT_POLICY_CN.md)。外部记忆、检索、中间件、完成回调也不是任意调用栈检查点，需由宿主保证稳定或自行持久化。
+模型、提示词、工具实现、策略或输入结构改变时，必须提升 `DurableConfig.Version`。模型请求中的 provider、消息与工具定义另有意图校验，但框架不能推断闭包配置的全部变化。恢复要求固定输入和上下文；PreStep（含 `ContextConfig.Offloads`）的结果随日志回放，见[工具上下文](CONTEXT_POLICY_CN.md)。外部记忆、检索、中间件也不是任意调用栈检查点，需由宿主保证稳定或自行持久化。
 
 ## 类型化流适配与能力声明
 

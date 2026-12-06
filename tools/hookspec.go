@@ -19,6 +19,8 @@ const (
 	StageToolSelect HookStage = "tool_select"
 	// StagePreModel runs just before a model request is sent (builder.HooksConfig.RequestHooks).
 	StagePreModel HookStage = "pre_model"
+	// StagePostModel runs after a model response is received, before the loop acts on it (builder.HooksConfig.ResponseHooks).
+	StagePostModel HookStage = "post_model"
 	// StageModelError runs when a model request fails (builder.HooksConfig.RequestErrorHooks).
 	StageModelError HookStage = "model_error"
 	// StagePreTool runs before a tool call is admitted (Pipeline.Pre).
@@ -31,7 +33,8 @@ const (
 
 // FailurePolicy decides what happens when a hook itself fails (returns an
 // error or panics). The zero value aborts the run, as an unhandled hook error
-// always has. Cancellation of the run's context always aborts.
+// always has. A run context that is already done, or a hook error that wraps
+// context.Canceled or context.DeadlineExceeded, always aborts.
 type FailurePolicy string
 
 const (
@@ -97,6 +100,7 @@ var stageRules = map[HookStage]stageRule{
 	StagePreStep:      {modes: []HookMode{HookEnforce}, policies: []FailurePolicy{"", FailOpen}},
 	StageToolSelect:   {modes: []HookMode{HookEnforce, HookMonitor}, policies: []FailurePolicy{"", FailOpen}},
 	StagePreModel:     {modes: []HookMode{HookEnforce}, policies: []FailurePolicy{"", FailOpen}},
+	StagePostModel:    {modes: []HookMode{HookEnforce}, policies: []FailurePolicy{"", FailOpen}},
 	StageModelError:   {modes: []HookMode{HookEnforce}, policies: []FailurePolicy{"", FailOpen}},
 	StagePreTool:      {modes: []HookMode{HookEnforce, HookMonitor, HookSoft}, policies: []FailurePolicy{"", FailOpen, FailClosed, FailEscalate}},
 	StagePostTool:     {modes: []HookMode{HookEnforce}, policies: []FailurePolicy{"", FailOpen}},

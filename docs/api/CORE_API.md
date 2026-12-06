@@ -16,7 +16,7 @@ go doc -all github.com/kart-io/goagent/core
 func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 ```
 
-`Build` 是唯一的声明式构造入口：一次性校验完整的 `Spec`，把 `ctx` 传给初始化回调，拒绝 nil 或已取消的 context。
+`Build` 是唯一的声明式构造入口：一次性校验完整的 `Spec`，拒绝 nil 或已取消的 context。
 
 ### Spec
 
@@ -27,7 +27,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 | `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
 | `Model`（`ModelConfig`） | `MaxTokens`、`Temperature` + `TemperatureSet`、`Reasoning`、`ModelCache`、`TokenEstimator` |
 | `Context`（`ContextConfig`） | `SessionLog`、`SessionState`、`Offloads`、`LongTermMemory`、`PromptSections`、`PromptContexts` |
-| `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |
+| `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`ResponseHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |
 | `Output`（`OutputConfig`） | `OutputFormat`、`CustomOutputPrompt`、`OutputValidators` |
 
 预设 `ConfigureForChatbot`、`ConfigureForRAG`、`ConfigureForAnalysis` 接收并返回 `Spec`。
@@ -60,7 +60,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 })
 ```
 
-其他钩子类型：`PreStepHook func(ctx, *Step) (PreStepResult, error)`、`ToolFilterHook func(ctx, *ToolSelection) (ToolFilterResult, error)`、`RequestHook func(ctx, *ModelRequest) error`、`TurnStoppingHook func(ctx, *Stopping) (continueWith string, err error)`。
+其他钩子类型：`PreStepHook func(ctx, *Step) (PreStepResult, error)`、`ToolFilterHook func(ctx, *ToolSelection) (ToolFilterResult, error)`、`RequestHook func(ctx, *ModelRequest) error`、`ResponseHook func(ctx, *ModelResponse) error`（只读副本，返回错误即中止运行）、`TurnStoppingHook func(ctx, *Stopping) (continueWith string, err error)`。
 
 ## ConfigurableAgent
 

@@ -13,16 +13,16 @@ import (
 const maxAttemptArgRunes = 200
 
 // LoopExhaustedError reports that the model/tool loop ended without an answer.
-// Code is errors.CodeExecutionLimit when MaxIterations ran out, and
-// errors.CodeLoopStopped when a PreStep hook returned Stop; Hook then names
-// that hook. Attempts lets a caller hand the task to a person or another agent
+// Code is errors.KindRateLimited when MaxIterations ran out, and
+// errors.KindRejected when a PreStep hook returned Stop; Hook then names that
+// hook. Attempts lets a caller hand the task to a person or another agent
 // without reading the run journal.
 type LoopExhaustedError struct {
 	Code agentErrors.Kind
 	// Rounds is the number of loop steps started, including the one that
 	// ended the loop.
 	Rounds int
-	// Hook and Reason are set only for CodeLoopStopped.
+	// Hook and Reason are set only when a PreStep hook returned Stop.
 	Hook   string
 	Reason string
 	// LastFailure is the text of the most recent failed tool result, if the

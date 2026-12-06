@@ -80,6 +80,21 @@ func TestBuildHookGraph(t *testing.T) {
 			wantErr: `does not support mode "monitor"`,
 		},
 		{
+			name:    "PostModel 声明 monitor",
+			specs:   []HookSpec{{Name: "a", Stage: StagePostModel, Mode: HookMonitor}},
+			wantErr: `stage post_model does not support mode "monitor"`,
+		},
+		{
+			name:    "PostModel 声明 FailClosed",
+			specs:   []HookSpec{{Name: "a", Stage: StagePostModel, FailurePolicy: FailClosed}},
+			wantErr: `stage post_model does not support failure policy "fail_closed"`,
+		},
+		{
+			name:  "PostModel 可声明 FailOpen 并按 Priority 排序",
+			specs: []HookSpec{{Name: "b", Stage: StagePostModel, Priority: 2}, {Name: "a", Stage: StagePostModel, Priority: 1, FailurePolicy: FailOpen}},
+			order: map[HookStage][]string{StagePostModel: {"a", "b"}},
+		},
+		{
 			name:    "ToolSelect 声明 soft",
 			specs:   []HookSpec{{Name: "a", Stage: StageToolSelect, Mode: HookSoft}},
 			wantErr: `does not support mode "soft"`,

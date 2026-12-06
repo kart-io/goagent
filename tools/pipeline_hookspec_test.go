@@ -178,6 +178,47 @@ func TestPipelinePostFailOpenKeepsResult(t *testing.T) {
 	require.Equal(t, []string{"run/redact:execution"}, sink.of("hook_fail_open"))
 }
 
+// 钩子执行期间 ctx 已结束时，即使钩子返回的不是取消类错误，失败策略也不会把它降级放行。
+func TestPipelineFailurePolicyStopsWhenContextDone(t *testing.T) {
+	boom := errors.New("policy backend down")
+	tests := []struct {
+		name    string
+		policy  FailurePolicy
+		post    bool
+		wantRun bool
+	}{
+		{"FailOpen 前置钩子", FailOpen, false, false},
+		{"FailClosed 前置钩子", FailClosed, false, false},
+		{"FailOpen 后置钩子", FailOpen, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			spec := HookSpec{Name: "flaky", FailurePolicy: tt.policy}
+			p := &Pipeline{}
+			if tt.post {
+				p.Post = []PostRule{{Spec: spec, Hook: func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
+					cancel()
+					return PostDecision{}, boom
+				}}}
+			} else {
+				p.Pre = []PreRule{{Spec: spec, Hook: func(context.Context, *Call) (PreDecision, error) {
+					cancel()
+					return PreDecision{}, boom
+				}}}
+			}
+			f := newPipelineFixture(t, p, DispatchConfig{})
+			sink := &hookEvents{}
+			_, err := f.call(observe.WithObserver(ctx, sink), "ls")
+			require.ErrorIs(t, err, boom)
+			require.Equal(t, tt.wantRun, f.calls.Load() == 1)
+			require.Empty(t, sink.of("hook_fail_open"))
+			require.Empty(t, sink.of("hook_fail_closed"))
+		})
+	}
+}
+
 func TestPipelineRulesRunInPriorityOrder(t *testing.T) {
 	var order []string
 	record := func(name string) PreHook {

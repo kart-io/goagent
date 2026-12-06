@@ -6,7 +6,7 @@
 
 ## 最终输出验收
 
-`builder.OutputConfig.OutputValidators`（`[]builder.OutputValidator`，单个校验器签名为 `func(context.Context, *builder.AgentOutput) error`）检查中间件处理后的最终输出，覆盖纯文本、原生工具循环、工具直返、PreStep 提前结束及持久回放。Builder 完成回调前后均执行，`AsRunnable` 还通过 `core.StreamRunnable.WithFinalValidator` 在外层完成回调之后检查；配置和回调克隆会保留该终态门。
+`builder.OutputConfig.OutputValidators`（`[]builder.OutputValidator`，单个校验器签名为 `func(context.Context, *builder.AgentOutput) error`）检查中间件处理后的最终输出，覆盖纯文本、原生工具循环、工具直返、PreStep 提前结束及持久回放。`AsRunnable` 在发布终态结果前还会通过 `core.StreamRunnable.WithFinalValidator` 再检查一次；克隆配置会保留该终态门。
 
 ```go
 spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx context.Context, out *builder.AgentOutput) error {
@@ -18,9 +18,9 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 校验器须只读、可重复调用，不应计费、写数据库或修改结果。返回错误或取消时不发布成功终态，Builder 的错误处理器不能把校验错误清除；panic 转为可识别的错误。流式错误块可以同时带 `Done=true`，成功必须满足 `Done && Error == nil`。
 
-`TurnStopping` 负责可选纠正，`OutputValidator` 负责必须通过的验收。迭代额度不足会跳过前者，但不能跳过后者。校验器不发起重试，也不回滚已经发生的模型调用、工具效果、会话日志、检查点或回调效果。中间文本可能已经发出。下游 `Pipe` 主动变换出的其他结果应由该阶段另行验收。
+`TurnStopping` 负责可选纠正，`OutputValidator` 负责必须通过的验收。迭代额度不足会跳过前者，但不能跳过后者。校验器不发起重试，也不回滚已经发生的模型调用、工具效果、会话日志或检查点。中间文本可能已经发出。下游 `Pipe` 主动变换出的其他结果应由该阶段另行验收。
 
-纯通用 `StreamRunnable` 可用 `WithFinalValidator(func(context.Context, O) error)` 检查自身完成回调后的结果，多个验收器顺序执行。`WithConfig` 保留验收器；没有配置验收时不增加模型请求。
+纯通用 `StreamRunnable` 可用 `WithFinalValidator(func(context.Context, O) error)` 在发布终态块之前检查结果，多个验收器顺序执行。`WithConfig` 保留验收器；没有配置验收时不增加模型请求。
 
 ## 标准治理装配
 
@@ -36,7 +36,7 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 ## 构建期能力检查与迁移
 
-以下配置要求 `ToolStreamClient` 且工具集合非空，否则 `builder.Build` 在初始化回调与存储访问前报错：`PreStep`、`RequestHooks`、`TurnStopping`、`PromptSections`、`PromptContexts`。此前有的配置会被忽略，现在统一提前拒绝。`SessionLog` 支持普通流式聊天和原生工具循环，不要求配置工具；纯聊天继续使用原有 `model/answer/0` 持久操作键。
+以下配置要求 `ToolStreamClient` 且工具集合非空，否则 `builder.Build` 在 Agent 初始化与存储访问前报错：`PreStep`、`RequestHooks`、`ResponseHooks`、`TurnStopping`、`PromptSections`、`PromptContexts`。此前有的配置会被忽略，现在统一提前拒绝。`SessionLog` 支持普通流式聊天和原生工具循环，不要求配置工具；纯聊天继续使用原有 `model/answer/0` 持久操作键。
 
 只检查最终格式的纯文本业务应使用 `Output.OutputValidators`；需要循环干预时配置真实工具流。`RequestErrorHooks` 的原样重试仍支持无工具路径。已有 `Spec.Tools` 用法保持可用，需要统一派发时改为 `Spec.Dispatcher` 并清空 `Spec.Tools`。
 

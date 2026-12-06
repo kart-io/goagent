@@ -49,7 +49,7 @@ for event := range stream {
     case "text":    // event.Delta, native model delta
     case "usage":   // event.Usage, cumulative usage snapshot across all model requests
     case "error":   // event.Error (Go); event.Message in JSON
-    case "done":    // event.Output, the final result after middleware and completion callbacks
+    case "done":    // event.Output, the final result after middleware and output validators
     }
 }
 ```

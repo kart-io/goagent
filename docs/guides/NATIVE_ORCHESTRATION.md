@@ -176,7 +176,7 @@ A model turn first validates all tool names, IDs, JSON arguments and Schemas; if
 
 `durable.Do` lets other nodes save named child operations, and `WithJournal` and `WithExecutionKey` let the host wire them explicitly. Inputs are saved as digests, outputs as JSON, and errors only as categories. One attempt by default; `RetryFailed: true` together with MaxAttempts allows explicit recovery. Without a bound journal it executes directly with no durability.
 
-When the model, prompts, tool implementations, policies or input structure change, `DurableConfig.Version` must be bumped. Provider, messages and tool definitions in model requests have separate intent checks, but the framework cannot infer every change to closure configuration. Recovery requires fixed input and context; PreStep results (including `ContextConfig.Offloads`) are replayed with the journal; see [Tool Context](CONTEXT_POLICY.md). External memory, retrieval, middleware and completion callbacks are also not arbitrary call-stack checkpoints; the host must keep them stable or persist them itself.
+When the model, prompts, tool implementations, policies or input structure change, `DurableConfig.Version` must be bumped. Provider, messages and tool definitions in model requests have separate intent checks, but the framework cannot infer every change to closure configuration. Recovery requires fixed input and context; PreStep results (including `ContextConfig.Offloads`) are replayed with the journal; see [Tool Context](CONTEXT_POLICY.md). External memory, retrieval and middleware are also not arbitrary call-stack checkpoints; the host must keep them stable or persist them itself.
 
 ## Typed Stream Adaptation and Capability Declaration
 
