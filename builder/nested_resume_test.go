@@ -97,7 +97,7 @@ func TestNestedApprovalPausesAndResumesParentAgent(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "refund_workflow", `{"order_id":"A1"}`)}, Usage: &llm.Usage{TotalTokens: 3}}},
 		answerTurn("已退款 R-A1", 4),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, store, effects), "refund_workflow")).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, store, effects), "refund_workflow")).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 A1")
@@ -151,7 +151,7 @@ func TestNestedWaitThroughChildAgent(t *testing.T) {
 		answerTurn("子流程完成", 1),
 	)
 	childFactory := func(context.Context) (tools.OwnedRunnable[any, *AgentOutput], error) {
-		child, err := Build(context.Background(), Spec{Client: childModel, Tools: dispatcherFor(t, refundTool(t, graph, "refund_workflow")).Tools(), Config: AgentConfig{DurableScope: "refund-agent", MaxIterations: 2}})
+		child, err := Build(context.Background(), Spec{Client: childModel, Tools: dispatcherFor(t, refundTool(t, graph, "refund_workflow")).Tools(), Identity: IdentityConfig{DurableScope: "refund-agent"}, Loop: LoopConfig{MaxIterations: 2}})
 		if err != nil {
 			return tools.OwnedRunnable[any, *AgentOutput]{}, err
 		}
@@ -168,7 +168,7 @@ func TestNestedWaitThroughChildAgent(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("p1", "refund_agent", `{"task":"退款 B2"}`)}}},
 		answerTurn("已处理", 1),
 	)
-	parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: dispatcherFor(t, childTool).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: dispatcherFor(t, childTool).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	controller, err := budget.NewDurable(budget.Config{RootKey: "ticket-2", Version: "v1", MaxModelRequests: 4}, store)
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestNestedResumeAfterCrashDoesNotRepeatEffect(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "refund_workflow", `{"order_id":"C3"}`)}}},
 		answerTurn("已退款", 1),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, inner, effects), "refund_workflow")).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, inner, effects), "refund_workflow")).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 C3")
 	wait, c := requireWaiting(t, err)
@@ -258,7 +258,7 @@ func TestChildGraphInNonResumableToolFailsBeforeRunning(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "refund_workflow", `{"order_id":"D4"}`)}}},
 		answerTurn("不应到达", 1),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundToolWith(t, graph, "refund_workflow", false)).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundToolWith(t, graph, "refund_workflow", false)).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 D4")
@@ -290,7 +290,7 @@ func TestChildGraphCheckpointsLiveInParentJournalStore(t *testing.T) {
 	newAgent := func() *ConfigurableAgent {
 		volatile, err := durable.NewFileStore(t.TempDir())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, volatile, effects), "refund_workflow")).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, volatile, effects), "refund_workflow")).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 		require.NoError(t, err)
 		return agent
 	}

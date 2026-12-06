@@ -121,7 +121,7 @@ func example1AgentWithMonitoring(apiKey, providerName string) {
 	})
 
 	// 配置带监控的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手", Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{Timeout: 5 * time.Minute, MaxIterations: 10, Verbose: true}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手", Tools: []interfaces.Tool{calculator}, Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{Timeout: 5 * time.Minute, MaxIterations: 10}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -156,7 +156,7 @@ func example2AgentWithPerformanceControl(apiKey, providerName string) {
 	calculator := createCalculatorTool()
 
 	// 配置带性能控制的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高效的助手", Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 3 * time.Minute, MaxTokens: 3000}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高效的助手", Tools: []interfaces.Tool{calculator}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 3 * time.Minute}, Model: builder.ModelConfig{MaxTokens: 3000}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -200,7 +200,7 @@ func example3AgentWithMemory(apiKey, providerName string) {
 	sessionID := "user-session-001"
 
 	// 配置带对话记忆的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的助手，可以进行数学计算。请记住用户之前告诉你的信息。", Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, SessionLog: sessions, SessionID: sessionID}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的助手，可以进行数学计算。请记住用户之前告诉你的信息。", Tools: []interfaces.Tool{calculator}, Identity: builder.IdentityConfig{SessionID: sessionID}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: sessions}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -287,7 +287,7 @@ func example4AgentWithErrorHandling(apiKey, providerName string) {
 	}
 
 	// 配置带错误处理的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个可靠的助手", ErrorHandler: errorHandler, Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个可靠的助手", ErrorHandler: errorHandler, Tools: []interfaces.Tool{calculator}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -388,7 +388,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 
 	// 5.1 JSON 格式 + 性能优化（适合 API 响应）
 	fmt.Println("\n5.1 JSON 格式 + 性能优化:")
-	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个 API 数据助手", Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatJSON, Timeout: 30 * time.Second, MaxTokens: 1000}})
+	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个 API 数据助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 30 * time.Second}, Model: builder.ModelConfig{MaxTokens: 1000}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatJSON}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -398,7 +398,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 
 	// 5.2 自定义格式 + 详细日志（适合调试）
 	fmt.Println("\n5.2 自定义格式 + 详细日志:")
-	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个代码审查助手", Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下格式回复：\n[问题] 发现的问题\n[建议] 改进建议\n[示例] 代码示例", Verbose: true, Timeout: 60 * time.Second}})
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个代码审查助手", Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 60 * time.Second}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下格式回复：\n[问题] 发现的问题\n[建议] 改进建议\n[示例] 代码示例"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -411,7 +411,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 	sessions := session.NewMemoryStore()
 	sessionID := fmt.Sprintf("format-demo-%d", time.Now().Unix())
 
-	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的聊天助手", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatPlainText, SessionLog: sessions, SessionID: sessionID}})
+	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的聊天助手", Identity: builder.IdentityConfig{SessionID: sessionID}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: sessions}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {

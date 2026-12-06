@@ -129,7 +129,7 @@ func example1AgentWithGoalState(apiKey, providerName string) {
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级助手", State: goalState, Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"user_id": "user-123", "tenant_id": "tenant-001"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级助手", State: goalState, Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"user_id": "user-123", "tenant_id": "tenant-001"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -168,7 +168,7 @@ func example2AgentWithMiddleware(apiKey, providerName string) {
 	fmt.Println("注册中间件: 日志、限流（每分钟 10 次）；模型调用缓存（TTL 5 分钟）")
 
 	// 配置 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高性能助手", Tools: []interfaces.Tool{calculator}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(func(msg string) { fmt.Println("  " + msg) }), middleware.NewRateLimiterMiddleware(10, time.Minute)}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, ModelCache: &builder.ModelCache{
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高性能助手", Tools: []interfaces.Tool{calculator}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(func(msg string) { fmt.Println("  " + msg) }), middleware.NewRateLimiterMiddleware(10, time.Minute)}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Model: builder.ModelConfig{ModelCache: &builder.ModelCache{
 		Cache: cache.NewSimpleCache(5 * time.Minute),
 		TTL:   5 * time.Minute,
 
@@ -228,7 +228,7 @@ func example3AgentWithSessionManagement(apiKey, providerName string) {
 	sessionID := fmt.Sprintf("session-%d", time.Now().Unix())
 
 	// 配置带对话记忆和会话管理的 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个有记忆的助手，请记住用户告诉你的所有信息。", Compaction: compaction, Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, SessionLog: sessions, MaxRequestRecoveries: 3, SessionID: sessionID}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个有记忆的助手，请记住用户告诉你的所有信息。", Compaction: compaction, Tools: []interfaces.Tool{calculator}, Identity: builder.IdentityConfig{SessionID: sessionID}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute, MaxRequestRecoveries: 3}, Context: builder.ContextConfig{SessionLog: sessions}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -290,7 +290,7 @@ func example4EnterpriseAgent(apiKey, providerName string) {
 	metricsObserver := &enterpriseObserver{}
 
 	// 完整的企业级配置
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级智能助手，为组织提供专业服务", Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"tenant_id": "tenant-001", "region": "us-west-2", "environment": "production", "org_id": "org-001"}, Config: builder.AgentConfig{MaxIterations: 30, Temperature: 0.5, TemperatureSet: true, Timeout: 10 * time.Minute, MaxTokens: 5000, Verbose: false, SessionID: "enterprise-session-001"}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个企业级智能助手，为组织提供专业服务", Tools: []interfaces.Tool{calculator}, Metadata: map[string]any{"tenant_id": "tenant-001", "region": "us-west-2", "environment": "production", "org_id": "org-001"}, Identity: builder.IdentityConfig{Verbose: false, SessionID: "enterprise-session-001"}, Loop: builder.LoopConfig{MaxIterations: 30, Timeout: 10 * time.Minute}, Model: builder.ModelConfig{Temperature: 0.5, TemperatureSet: true, MaxTokens: 5000}})
 	if err != nil {
 		log.Fatalf("创建企业级 Agent 失败: %v", err)
 	}
@@ -425,7 +425,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	// 5.1 JSON 格式 + 元数据（适合数据处理管道）
 	fmt.Println("\n5.1 JSON 格式 + 元数据:")
 
-	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数据提取助手，专门从文本中提取结构化数据", Metadata: map[string]any{"pipeline": "data-extraction", "output_schema": "order"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatJSON, SessionID: "data-pipeline-001"}})
+	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数据提取助手，专门从文本中提取结构化数据", Metadata: map[string]any{"pipeline": "data-extraction", "output_schema": "order"}, Identity: builder.IdentityConfig{SessionID: "data-pipeline-001"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatJSON}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -439,7 +439,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	// 创建观测器
 	monitorObserver := &enterpriseObserver{}
 
-	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个报告生成助手", Metadata: map[string]any{"report_type": "analysis", "department": "engineering"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】", Timeout: 2 * time.Minute, MaxTokens: 3000}})
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个报告生成助手", Metadata: map[string]any{"report_type": "analysis", "department": "engineering"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 2 * time.Minute}, Model: builder.ModelConfig{MaxTokens: 3000}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下企业报告格式回复：\n=== 报告标题 ===\n【摘要】\n【详细分析】\n【结论与建议】\n【风险提示】"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -451,7 +451,7 @@ func example5OutputFormatEnterprise(apiKey, providerName string) {
 	// 5.3 多格式支持 + 完整企业配置
 	fmt.Println("\n5.3 多格式支持演示（Markdown 格式 + 企业配置）:")
 
-	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个技术文档助手", Metadata: map[string]any{"doc_type": "technical", "format": "markdown"}, Config: builder.AgentConfig{MaxIterations: 10, OutputFormat: builder.OutputFormatMarkdown, Timeout: 90 * time.Second, MaxTokens: 2000, SessionID: "doc-gen-001"}})
+	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个技术文档助手", Metadata: map[string]any{"doc_type": "technical", "format": "markdown"}, Identity: builder.IdentityConfig{SessionID: "doc-gen-001"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 90 * time.Second}, Model: builder.ModelConfig{MaxTokens: 2000}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatMarkdown}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {

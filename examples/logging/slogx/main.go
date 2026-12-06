@@ -55,7 +55,7 @@ func run(ctx context.Context, logs io.Writer, apiKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: "你是电商客服。回答发货问题前必须调用 lookup_order 查询订单。", Tools: []interfaces.Tool{lookupOrder()}, Config: builder.AgentConfig{Timeout: 5 * time.Minute, MaxIterations: 3, Logger: logger}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: "你是电商客服。回答发货问题前必须调用 lookup_order 查询订单。", Tools: []interfaces.Tool{lookupOrder()}, Identity: builder.IdentityConfig{Logger: logger}, Loop: builder.LoopConfig{Timeout: 5 * time.Minute, MaxIterations: 3}})
 	if err != nil {
 		return "", err
 	}

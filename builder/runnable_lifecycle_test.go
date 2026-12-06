@@ -37,7 +37,7 @@ func TestBuilderRunnableCancellationJoinsJournalCompletion(t *testing.T) {
 				store := &runnableCompletionGate{Store: inner, entered: make(chan struct{}), release: make(chan struct{})}
 				base := durable.WithJournal(durable.WithExecutionKey(t.Context(), "root"), store)
 				model := &eventModel{MockLLMClient: NewMockLLMClient(), stall: true, started: make(chan struct{})}
-				agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "member"}})
+				agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "member"}})
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(base)
 				defer cancel()

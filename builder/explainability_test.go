@@ -25,7 +25,7 @@ func TestExplainabilitySurvivesJournalAndHooks(t *testing.T) {
 	fields := usage.BasicFields | usage.Reasoning | usage.ToolUsePrompt
 	m := &explainabilityModel{nativeModel([]*llm.StreamChunk{{ResponseModel: "actual-model", Usage: &llm.Usage{ReasoningTokens: 6, ToolUsePromptTokens: 3, KnownFields: &fields}}, {Delta: "ok", Done: true, FinishReason: "stop", Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 21}}})}
 	var events []budget.UsageEvent
-	a, err := Build(context.Background(), Spec{Client: m, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{AgentID: "writer", DurableScope: "writer", Reasoning: &usage.ReasoningConfig{Effort: "low"}, UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e) }}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: "writer", DurableScope: "writer", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e) }}, Model: ModelConfig{Reasoning: &usage.ReasoningConfig{Effort: "low"}}})
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
 		_, err = a.AsRunnable().Invoke(ctx, "task")
@@ -54,7 +54,7 @@ func (m *explainabilityModel) ValidateReasoning(req *llm.CompletionRequest) erro
 func TestReasoningRequestHookDoesNotMutateDefaults(t *testing.T) {
 	m := &explainabilityModel{nativeModel(answerTurn("first", 3), answerTurn("second", 3))}
 	var seen []string
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Reasoning: &usage.ReasoningConfig{Effort: "low"}, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, r *ModelRequest) error {
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Model: ModelConfig{Reasoning: &usage.ReasoningConfig{Effort: "low"}}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, r *ModelRequest) error {
 		seen = append(seen, r.Request.Reasoning.Effort)
 		r.Request.Reasoning.Effort = "high"
 		return nil
@@ -71,7 +71,7 @@ func TestSessionLogRetainsUsageDetails(t *testing.T) {
 	store := session.NewMemoryStore()
 	fields := usage.BasicFields | usage.Reasoning | usage.ToolUsePrompt
 	m := nativeModel([]*llm.StreamChunk{{Delta: "ok", Done: true, FinishReason: "stop", Usage: &llm.Usage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 21, ReasoningTokens: 6, ToolUsePromptTokens: 3, KnownFields: &fields}}})
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionID: "details", SessionLog: store}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "details"}, Context: ContextConfig{SessionLog: store}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "task")
 	require.NoError(t, err)

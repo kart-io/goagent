@@ -46,7 +46,7 @@ func main() {
 
 	// 1. Default Serializer
 	fmt.Println("--- Default Serializer ---")
-	agent1, _ := builder.Build(context.Background(), builder.Spec{Client: client, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent1, _ := builder.Build(context.Background(), builder.Spec{Client: client, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	// We expect the LLM to receive the raw email
 	res1, err := agent1.AsRunnable().Invoke(context.Background(), "user@example.com")
 	if err != nil {
@@ -57,7 +57,7 @@ func main() {
 
 	// 2. Custom Masking Serializer
 	fmt.Println("\n--- Custom Masking Serializer ---")
-	agent2, _ := builder.Build(context.Background(), builder.Spec{Client: client, InputSerializer: &MaskingSerializer{}, SystemPrompt: "你是一个有用的助手。请始终使用中文回答用户的请求。如果收到 'MASKED_EMAIL'，请解释什么是脱敏数据以及为什么保护隐私很重要。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent2, _ := builder.Build(context.Background(), builder.Spec{Client: client, InputSerializer: &MaskingSerializer{}, SystemPrompt: "你是一个有用的助手。请始终使用中文回答用户的请求。如果收到 'MASKED_EMAIL'，请解释什么是脱敏数据以及为什么保护隐私很重要。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 
 	// We expect the LLM to receive "MASKED_EMAIL"
 	res2, err := agent2.AsRunnable().Invoke(context.Background(), "user@example.com")

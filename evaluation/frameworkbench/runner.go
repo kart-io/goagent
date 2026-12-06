@@ -112,11 +112,8 @@ func newGoAgent(scenario string) (*Runner, error) {
 	c := &counts{}
 	m := &goModel{counts: c, scenario: scenario}
 	spec := builder.Spec{
-		Client: m,
-		Config: builder.AgentConfig{
-			Timeout:       5 * time.Minute,
-			MaxIterations: 2,
-		},
+		Client: m, Loop: builder.LoopConfig{Timeout: 5 * time.Minute,
+			MaxIterations: 2},
 	}
 	if scenario == "agent_tool" {
 		spec.Tools = []interfaces.Tool{tools.NewFunctionTool("lookup", "Look up refund_days for an order", ToolSchema, func(_ context.Context, args map[string]any) (any, error) {

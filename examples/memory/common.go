@@ -99,13 +99,9 @@ func newEnv(root, name string, cfg memory.Config) (*env, error) {
 func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.Spec)) (*builder.ConfigurableAgent, error) {
 	spec := builder.Spec{
 		Client: cachedClient{chat},
-		Tools:  e.mem.Tools(),
-		Config: builder.AgentConfig{
-			MaxIterations:  10,
-			Timeout:        5 * time.Minute,
-			SessionLog:     e.sessions,
-			LongTermMemory: e.mem,
-		},
+		Tools:  e.mem.Tools(), Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: e.sessions,
+			LongTermMemory: e.mem},
 	}
 	if extra != nil {
 		extra(&spec)

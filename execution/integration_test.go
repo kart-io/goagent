@@ -68,11 +68,8 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 		}))
 		agent := h.BuildAgent(builder.Spec{
 			Client: model,
-			Tools:  dispatcher.Tools(),
-			Config: builder.AgentConfig{
-				ReturnDirectTools: []string{"write"},
-				MaxIterations:     1,
-			},
+			Tools:  dispatcher.Tools(), Loop: builder.LoopConfig{ReturnDirectTools: []string{"write"},
+				MaxIterations: 1},
 		}, "support-agent")
 		g := workflow.NewGraph[string]()
 		require.NoError(t, g.AddNode("effect", func(ctx context.Context, input string) (string, error) {

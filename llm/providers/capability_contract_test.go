@@ -63,7 +63,7 @@ func TestProviderCapabilityContractMatrix(t *testing.T) {
 				require.ErrorContains(t, err, "StreamClient")
 			}
 			if !tc.native {
-				_, err = builder.Build(context.Background(), builder.Spec{Client: client, Config: builder.AgentConfig{ReturnDirectTools: []string{"lookup"}}})
+				_, err = builder.Build(context.Background(), builder.Spec{Client: client, Loop: builder.LoopConfig{ReturnDirectTools: []string{"lookup"}}})
 				require.ErrorContains(t, err, "ToolStreamClient")
 			}
 			require.Zero(t, calls.Load(), "capability rejection must happen before HTTP")

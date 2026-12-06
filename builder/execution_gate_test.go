@@ -17,7 +17,7 @@ func TestAllExecutionEntriesShareSessionGate(t *testing.T) {
 	for _, entry := range []string{"events", "runnable"} {
 		t.Run(entry, func(t *testing.T) {
 			model := &eventModel{MockLLMClient: NewMockLLMClient("sync"), chunks: []*llm.StreamChunk{{Delta: "stream"}, {Done: true}}}
-			agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{Timeout: 20 * time.Millisecond}})
+			agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{Timeout: 20 * time.Millisecond}})
 			require.NoError(t, err)
 			invoke := func() error {
 				switch entry {
@@ -87,7 +87,7 @@ func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 func TestAsRunnableUsesNativeDirectPipeline(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "lookup", "{}")}, Usage: &llm.Usage{TotalTokens: 3}}})
 	tool := &countingEventTool{MockTool: NewMockTool("lookup", "original")}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Config: AgentConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}})
 	require.NoError(t, err)
 	agent.chain.Use(endingMiddleware{middleware.NewBaseMiddleware("test")})
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")

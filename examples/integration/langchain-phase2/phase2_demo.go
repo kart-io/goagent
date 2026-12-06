@@ -183,7 +183,7 @@ func toolSelectorDemo() {
 	}
 	for _, query := range queries {
 		model := &offeredTools{ScriptedClient: mocks.NewScriptedClient(mocks.TextReply("answer", "done"))}
-		agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{demoTool("calculator"), demoTool("search"), demoTool("file_reader"), demoTool("translator")}, Config: builder.AgentConfig{MaxIterations: 2, ToolFilters: []builder.HookRule[builder.ToolFilterHook]{{Spec: tools.HookSpec{Name: "keyword", Version: "v1"}, Hook: byKeyword}}}})
+		agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{demoTool("calculator"), demoTool("search"), demoTool("file_reader"), demoTool("translator")}, Loop: builder.LoopConfig{MaxIterations: 2}, Hooks: builder.HooksConfig{ToolFilters: []builder.HookRule[builder.ToolFilterHook]{{Spec: tools.HookSpec{Name: "keyword", Version: "v1"}, Hook: byKeyword}}}})
 		if err == nil {
 			_, err = agent.AsRunnable().Invoke(context.Background(), query)
 		}

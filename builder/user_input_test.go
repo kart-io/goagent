@@ -19,7 +19,7 @@ import (
 
 func runUserInput(t *testing.T, store session.Store, model *mocks.ScriptedClient, ctx context.Context, input any) (*AgentOutput, error) {
 	t.Helper()
-	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "ui"}})
+	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Identity: IdentityConfig{SessionID: "s", DurableScope: "ui"}, Context: ContextConfig{SessionLog: store}})
 	require.NoError(t, err)
 	return agent.AsRunnable().Invoke(ctx, input)
 }
@@ -68,7 +68,7 @@ func TestUserInputRecordsImageRefsInSessionLog(t *testing.T) {
 func TestUserInputReachesNativeToolLoop(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
-	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionID: "s", SessionLog: store}})
+	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: store}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{testImage}})
 	require.NoError(t, err)

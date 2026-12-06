@@ -6,9 +6,9 @@
 
 ## Core Types
 
-- `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, `Config`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
-- `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `Config.SessionLog` and `Config.DurableScope`; long-term memory uses `Config.LongTermMemory`.
-- `AgentConfig`: configuration; `DefaultAgentConfig()` sets no limits: `MaxIterations` 0 and `Timeout` 0 mean unlimited, and `MaxTokens` and `Temperature` are not sent unless set explicitly (`TemperatureSet: true`), so the LLM client configuration decides. Limits are caller policy; set `AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60. The quick constructors (`RAGAgent`, `ChatAgent`, ...) still apply those values.
+- `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, plus six grouped config structs: `Identity`, `Loop`, `Model`, `Context`, `Hooks`, `Output`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
+- `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `Context.SessionLog` and `Identity.DurableScope`; long-term memory uses `Context.LongTermMemory`.
+- Grouped config structs (`IdentityConfig`, `LoopConfig`, `ModelConfig`, `ContextConfig`, `HooksConfig`, `OutputConfig`): zero values impose no limits (`Loop.MaxIterations` 0 and `Loop.Timeout` 0 mean unlimited; `Model.MaxTokens` and `Model.Temperature` are not sent unless set explicitly via `Model.TemperatureSet: true`, so the LLM client configuration decides). Limits are caller policy; set `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60. The quick constructors (`RAGAgent`, `ChatAgent`, ...) still apply those values.
 
 ## Usage
 
@@ -18,14 +18,22 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "You are a professional data analyst",
     Tools:        []interfaces.Tool{calculatorTool, searchTool},
     Middleware:   []middleware.Middleware{middleware.NewTimingMiddleware()},
-    Config: builder.AgentConfig{
-        MaxIterations:  5,
-        Timeout:        2 * time.Minute,
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Loop: builder.LoopConfig{
+        MaxIterations: 5,
+        Timeout:       2 * time.Minute,
+    },
+    Model: builder.ModelConfig{
         Temperature:    0.5,
         TemperatureSet: true,
-        OutputFormat:   builder.OutputFormatJSON,
-        SessionLog:     session.NewMemoryStore(),
-        SessionID:      "session-001",
+    },
+    Context: builder.ContextConfig{
+        SessionLog: session.NewMemoryStore(),
+    },
+    Output: builder.OutputConfig{
+        OutputFormat: builder.OutputFormatJSON,
     },
 })
 if err != nil {

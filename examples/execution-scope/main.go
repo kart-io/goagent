@@ -37,8 +37,7 @@ func run(ctx context.Context) error {
 	}
 	defer cancel()
 	configured, err := execution.ConfigureSpec(builder.Spec{
-		Client: mocks.NewScriptedClient(mocks.TextReply("demo", "离线模拟响应")),
-		Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+		Client: mocks.NewScriptedClient(mocks.TextReply("demo", "离线模拟响应")), Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
 	}, scope, "assistant")
 	if err != nil {
 		return err

@@ -91,12 +91,11 @@ func TestModelCacheValidation(t *testing.T) {
 			buf := captureSlog(t)
 			mcCopy := tt.mc
 			spec := Spec{
-				Client: newScriptModel(),
-				Config: AgentConfig{ModelCache: &mcCopy},
+				Client: newScriptModel(), Model: ModelConfig{ModelCache: &mcCopy},
 			}
 			if tt.memory != nil {
-				spec.Config.SessionLog = session.NewMemoryStore()
-				spec.Config.LongTermMemory = tt.memory(t)
+				spec.Context.SessionLog = session.NewMemoryStore()
+				spec.Context.LongTermMemory = tt.memory(t)
 			}
 			_, err := Build(context.Background(), spec)
 			if tt.errContains != "" {
@@ -403,7 +402,7 @@ func TestModelCacheValidate(t *testing.T) {
 			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 			require.Contains(t, err.Error(), tt.wantErr)
 			// Build 对同一配置报同一条错误。
-			_, berr := Build(context.Background(), Spec{Client: newScriptModel(), Config: AgentConfig{ModelCache: func() *ModelCache { v := with(func(m *ModelCache) { *m = tt.mc; m.Scope = fixedScope }); return &v }()}})
+			_, berr := Build(context.Background(), Spec{Client: newScriptModel(), Model: ModelConfig{ModelCache: func() *ModelCache { v := with(func(m *ModelCache) { *m = tt.mc; m.Scope = fixedScope }); return &v }()}})
 			require.Error(t, berr)
 			require.Equal(t, err.Error(), berr.Error())
 		})

@@ -141,11 +141,10 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 			}
 			spec := builder.Spec{
 				Client: model,
-				Tools:  d.Tools(),
-				Config: builder.AgentConfig{MaxIterations: 4},
+				Tools:  d.Tools(), Loop: builder.LoopConfig{MaxIterations: 4},
 			}
 			if parallel > 1 {
-				spec.Config.ParallelToolCalls = parallel
+				spec.Loop.ParallelToolCalls = parallel
 			}
 			return spec, nil, nil
 		},
@@ -599,7 +598,7 @@ func TestNestedMemberReconcileReachesInnerWrite(t *testing.T) {
 				if err != nil {
 					return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 				}
-				agent, err := builder.Build(context.Background(), builder.Spec{Client: child, Tools: d.Tools(), Config: builder.AgentConfig{DurableScope: "billing", MaxIterations: 4}})
+				agent, err := builder.Build(context.Background(), builder.Spec{Client: child, Tools: d.Tools(), Identity: builder.IdentityConfig{DurableScope: "billing"}, Loop: builder.LoopConfig{MaxIterations: 4}})
 				if err != nil {
 					return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 				}

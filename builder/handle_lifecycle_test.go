@@ -43,7 +43,7 @@ func TestHandleFollowupApprovalRecoveryUsesRecordedBatch(t *testing.T) {
 	effects := map[string]int{}
 	build := func(model *scriptModel, gate func()) *ConfigurableAgent {
 		var first sync.Once
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, store, effects), "refund_workflow")).Tools(), Config: AgentConfig{DurableScope: "followup", MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, refundTool(t, refundGraph(t, store, effects), "refund_workflow")).Tools(), Identity: IdentityConfig{DurableScope: "followup"}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 			if gate != nil {
 				first.Do(gate)
 			}
@@ -123,7 +123,7 @@ func TestHandleInterruptWaitsForOwnedCleanup(t *testing.T) {
 	})
 	require.NoError(t, err)
 	model := newScriptModel(callTool("child-1", "lookup"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{child}, Config: AgentConfig{MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{child}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started

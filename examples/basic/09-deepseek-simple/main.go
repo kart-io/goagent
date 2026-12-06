@@ -104,7 +104,7 @@ func runBuilderExample(apiKey string) {
 	}
 
 	// 使用 Builder 构建 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: "你是一个专业的 Go 语言顾问，擅长解答 Go 编程相关的问题。", Metadata: map[string]any{"name": "Go-Advisor", "description": "Go 语言专业顾问"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: "你是一个专业的 Go 语言顾问，擅长解答 Go 编程相关的问题。", Metadata: map[string]any{"name": "Go-Advisor", "description": "Go 语言专业顾问"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("构建 Agent 失败: %v", err)
 	}
@@ -147,7 +147,7 @@ func runStructuredOutputExample(apiKey string) {
 
 	// 使用 Builder 构建 Agent，要求输出 JSON 格式
 	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: `你是一个数据分析助手。你的任务是根据用户的要求，生成结构化的 JSON 数据。
-请确保输出的是有效的 JSON 格式，不要包含任何其他文字说明。`, Metadata: map[string]any{"name": "DataGenerator", "description": "结构化数据生成器"}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+请确保输出的是有效的 JSON 格式，不要包含任何其他文字说明。`, Metadata: map[string]any{"name": "DataGenerator", "description": "结构化数据生成器"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("构建 Agent 失败: %v", err)
 	}

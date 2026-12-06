@@ -105,7 +105,7 @@ func runSimpleBuilderBasic(apiKey string) error {
 
 	// 使用 builder.Spec - 无需泛型参数
 	fmt.Println("使用 builder.Spec 构建 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，由月之暗面科技开发的智能助手。你擅长用简洁明了的语言回答问题。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，由月之暗面科技开发的智能助手。你擅长用简洁明了的语言回答问题。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -198,7 +198,7 @@ func runSimpleBuilderWithTools(apiKey string) error {
 
 	// 使用 builder.Spec 构建带工具的 Agent
 	fmt.Println("构建带工具的 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, timeTool}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 30 * time.Second}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, timeTool}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 30 * time.Second}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -332,7 +332,7 @@ func runJSONFormatExample(apiKey string) error {
   "analysis": "分析内容",
   "result": "结果",
   "confidence": 0.0-1.0之间的数字
-}`, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+}`, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -391,7 +391,7 @@ func runLongContextExample(apiKey string) error {
 
 	// 构建 Agent
 	fmt.Println("构建支持超长上下文的 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，一个擅长处理长文本的智能助手。你可以分析和总结大量文本内容。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是 Kimi，一个擅长处理长文本的智能助手。你可以分析和总结大量文本内容。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}

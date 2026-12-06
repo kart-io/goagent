@@ -47,12 +47,8 @@ func TestUnboundedTurnWarning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			spec := Spec{
-				Config: AgentConfig{
-					Logger:        debugLogger(&buf),
-					MaxIterations: tc.maxIter,
-					Timeout:       tc.timeout,
-				},
+			spec := Spec{Identity: IdentityConfig{Logger: debugLogger(&buf)}, Loop: LoopConfig{MaxIterations: tc.maxIter,
+				Timeout: tc.timeout},
 			}
 			if tc.tools {
 				spec.Client = newScriptModel(answer("完成"), answer("完成"))
@@ -90,7 +86,7 @@ func TestUnboundedTurnWarningOnceUnderConcurrency(t *testing.T) {
 		steps[i] = answer("完成")
 	}
 	var buf syncBuffer
-	agent, err := Build(context.Background(), Spec{Client: newScriptModel(steps...), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: slog.New(slog.NewTextHandler(&buf, nil))}})
+	agent, err := Build(context.Background(), Spec{Client: newScriptModel(steps...), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{Logger: slog.New(slog.NewTextHandler(&buf, nil))}})
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	errs := make(chan error, callers)
@@ -110,7 +106,7 @@ func TestUnboundedTurnWarningOnceUnderConcurrency(t *testing.T) {
 
 func TestUnboundedTurnWarningOnStreamPath(t *testing.T) {
 	var buf bytes.Buffer
-	agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("完成")), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: debugLogger(&buf)}})
+	agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("完成")), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{Logger: debugLogger(&buf)}})
 	require.NoError(t, err)
 	runToEnd(t, agent, context.Background())
 	require.Equal(t, 1, strings.Count(buf.String(), unboundedWarning))
@@ -129,7 +125,7 @@ func TestUnboundedTurnWarningNestedAgent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var outerLog, innerLog bytes.Buffer
-			inner, err := Build(context.Background(), Spec{Client: newScriptModel(answer("内层")), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Logger: debugLogger(&innerLog)}})
+			inner, err := Build(context.Background(), Spec{Client: newScriptModel(answer("内层")), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{Logger: debugLogger(&innerLog)}})
 			require.NoError(t, err)
 			delegate := tools.NewBaseTool("delegate", "test", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				out, err := inner.AsRunnable().Invoke(ctx, "子问题")
@@ -138,7 +134,7 @@ func TestUnboundedTurnWarningNestedAgent(t *testing.T) {
 				}
 				return &interfaces.ToolOutput{Success: true, Result: out.Result}, nil
 			})
-			outer, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("c1", "delegate"), answer("完成")), Tools: []interfaces.Tool{delegate}, Config: AgentConfig{Timeout: tc.outerTimeout, Logger: debugLogger(&outerLog)}})
+			outer, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("c1", "delegate"), answer("完成")), Tools: []interfaces.Tool{delegate}, Identity: IdentityConfig{Logger: debugLogger(&outerLog)}, Loop: LoopConfig{Timeout: tc.outerTimeout}})
 			require.NoError(t, err)
 			out, err := outer.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)

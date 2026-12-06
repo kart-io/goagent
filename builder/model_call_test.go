@@ -162,7 +162,7 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 			if !replay {
 				model.chunks = []*llm.StreamChunk{{Delta: answer}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 7}}}
 			}
-			agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: answer}})
+			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: answer}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(ctx, "same question")
 			require.NoError(t, err)
@@ -173,7 +173,7 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 		}
 		if !replay {
 			model := &eventModel{MockLLMClient: NewMockLLMClient()}
-			agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "over-budget"}})
+			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "over-budget"}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "same question")
 			require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)

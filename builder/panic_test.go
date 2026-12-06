@@ -94,25 +94,20 @@ func runPanicCase(name string) error {
 	case "pre_step":
 		spec = Spec{
 			Client: answerModel(),
-			Tools:  []interfaces.Tool{lookup},
-			Config: AgentConfig{
-				PreStep: []HookRule[PreStepHook]{{
-					Spec: testSpec("pre", ""),
-					Hook: func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") },
-				}},
-			},
+			Tools:  []interfaces.Tool{lookup}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{
+				Spec: testSpec("pre", ""),
+				Hook: func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") },
+			}}},
 		}
 	case "raw_tool":
 		spec = Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}")),
-			Tools:  []interfaces.Tool{panicTool("boom")},
-			Config: AgentConfig{MaxIterations: 3},
+			Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
 		}
 	case "concurrent_tool":
 		spec = Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}"), nativeCall("c2", "boom", "{}")),
-			Tools:  []interfaces.Tool{concurrentPanicTool{panicTool("boom")}},
-			Config: AgentConfig{ParallelToolCalls: 2, MaxIterations: 3},
+			Tools:  []interfaces.Tool{concurrentPanicTool{panicTool("boom")}}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 3},
 		}
 	case "model":
 		spec = Spec{
@@ -137,8 +132,7 @@ func runPanicCase(name string) error {
 		}
 		spec = Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}")),
-			Tools:  ts,
-			Config: AgentConfig{MaxIterations: 3},
+			Tools:  ts, Loop: LoopConfig{MaxIterations: 3},
 		}
 		if name == "dispatcher_durable_tool" {
 			store, err := durable.NewFileStore(os.Getenv(panicCaseEnv + "_DIR"))
@@ -146,14 +140,13 @@ func runPanicCase(name string) error {
 				return err
 			}
 			ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "node"), store)
-			spec.Config.DurableScope = "panic"
+			spec.Identity.DurableScope = "panic"
 		}
 	case "stream_error_handler":
 		spec = Spec{
 			Client:       answerModel(nativeCall("c1", "boom", "{}")),
 			Tools:        []interfaces.Tool{panicTool("boom")},
-			ErrorHandler: panicErrorHandler,
-			Config:       AgentConfig{MaxIterations: 3},
+			ErrorHandler: panicErrorHandler, Loop: LoopConfig{MaxIterations: 3},
 		}
 	case "execute_sync_middleware":
 		agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
@@ -267,8 +260,7 @@ func TestExecutePanicReachesErrorHandler(t *testing.T) {
 		{name: "stream_tool", wantValue: "boom boom", stream: true, spec: func() Spec {
 			return Spec{
 				Client: answerModel(nativeCall("c1", "boom", "{}")),
-				Tools:  []interfaces.Tool{panicTool("boom")},
-				Config: AgentConfig{MaxIterations: 3},
+				Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
 			}
 		}},
 		{name: "stream_middleware", wantValue: "middleware boom", stream: true, spec: func() Spec {
@@ -348,8 +340,7 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 			spec: func() Spec {
 				return Spec{
 					Client: answerModel(),
-					Tools:  []interfaces.Tool{durablePanicTool{NewMockTool("boom", "x")}},
-					Config: AgentConfig{DurableScope: "panic"},
+					Tools:  []interfaces.Tool{durablePanicTool{NewMockTool("boom", "x")}}, Identity: IdentityConfig{DurableScope: "panic"},
 				}
 			},
 			run: func(ctx context.Context, agent *agentT) error {

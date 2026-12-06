@@ -50,117 +50,132 @@ var outputFormatPrompts = map[OutputFormat]string{
 	OutputFormatJSON:      "请使用 JSON 格式回复。",
 }
 
-// AgentConfig holds agent configuration options.
-type AgentConfig struct {
-	OutputValidators []OutputValidator      `json:"-"`
-	Reasoning        *usage.ReasoningConfig `json:"reasoning,omitzero"`
-	UsageHook        budget.UsageHook       `json:"-"`
-	AgentID          string                 `json:",omitempty"`
-	// TokenEstimator is the host's conservative token estimator; it is not
-	// written to the durable configuration.
-	TokenEstimator TokenEstimator `json:"-"`
-	// Logger receives run lifecycle records and build warnings.
-	// It is not written to the durable configuration.
-	Logger logging.Logger `json:"-"`
-
+// IdentityConfig holds agent identity, durable scope, and lightweight runtime
+// logging/usage overrides when no execution.Scope is bound.
+type IdentityConfig struct {
+	AgentID string `json:",omitempty"`
+	// SessionID is the default session ID for the session log; a session ID
+	// supplied in the request context via execution.Scope or tools.WithSessionID takes precedence.
+	SessionID string
 	// DurableScope identifies one logical Agent invocation within a durable node.
 	// It must be unique among siblings and stable across restarts.
 	DurableScope string
-
 	// TurnMigration declares which non-structural intent differences are
 	// accepted when replaying already-completed durable model turns.
 	TurnMigration *TurnMigrationPolicy `json:"-"`
+	// Logger receives run lifecycle records and build warnings.
+	// It is not written to the durable configuration.
+	Logger logging.Logger `json:"-"`
+	// UsageHook receives read-only per-attempt model usage notifications.
+	UsageHook budget.UsageHook `json:"-"`
+	// Verbose enables verbose logging.
+	Verbose bool
+}
 
-	// Offloads are the result offloads installed on the native tool stream.
-	Offloads []*contextpolicy.Offload `json:"-"`
-
-	// LongTermMemory is the long-term memory attached to the agent.
-	LongTermMemory *memory.Memory `json:"-"`
-
-	// ModelCache is the model call cache configuration.
-	ModelCache *ModelCache `json:"-"`
-
-	// images 是 Spec.Images 配置的解析器与策略。
-	images *imageConfig
-
+// LoopConfig holds turn loop bounds, timeouts, tool concurrency, and recovery policies.
+type LoopConfig struct {
+	// MaxIterations limits the number of model rounds per turn, including the
+	// final answer request. 0 means unlimited; negative values are rejected.
+	MaxIterations int
+	// Timeout bounds one turn, including the wait for the execution gate.
+	// 0 means no turn timeout; negative values are rejected.
+	Timeout time.Duration
+	// PersistTimeout bounds persistence operations at turn boundaries.
+	PersistTimeout time.Duration
+	// ParallelToolCalls is the maximum number of tool calls in one round that
+	// may run concurrently; below 2 (default 0) they run sequentially.
+	ParallelToolCalls int
 	// ReturnDirectTools lets a single tool call provide the final answer
 	// directly; it applies only to the native tool stream.
 	ReturnDirectTools []string
-
 	// EmptyAnswerRetries is the number of times to re-ask when the model
 	// finishes normally but returns an empty answer; it applies only to the
 	// native tool stream. 0 means no re-asking.
 	EmptyAnswerRetries int
-
-	// ParallelToolCalls is the maximum number of tool calls in one round that
-	// may run concurrently; below 2 (default 0) they run sequentially.
-	ParallelToolCalls int
-
 	// ToolErrorFeedback hands recoverable tool failures to the model as tool
 	// results; it applies only to the native tool stream.
 	ToolErrorFeedback bool
 	// ReplayablePartialOutput declares that the caller can discard deltas
 	// already emitted by a failed request.
 	ReplayablePartialOutput bool
-
-	// Loop extension points and prompt assembly; see loop_hooks.go. They apply
-	// only to the native tool stream.
-	PreStep              []HookRule[PreStepHook]      `json:"-"`
-	ToolFilters          []HookRule[ToolFilterHook]   `json:"-"`
-	RequestHooks         []HookRule[RequestHook]      `json:"-"`
-	RequestErrorHooks    []HookRule[RequestErrorHook] `json:"-"`
-	MaxRequestRecoveries int
-	TurnStopping         []HookRule[TurnStoppingHook] `json:"-"`
-	PromptSections       []PromptSection              `json:"-"`
-	PromptContexts       []PromptContext              `json:"-"`
-	SessionLog           session.Store                `json:"-"`
-	// SessionState enables persisting and restoring agent state in SessionLog.
-	SessionState bool
-
 	// InterruptedModelResends bounds automatic resends for interrupted model turns.
 	InterruptedModelResends int
+	// MaxRequestRecoveries limits automatic retries performed by RequestErrorHooks.
+	MaxRequestRecoveries int
+}
 
-	// MaxIterations limits the number of model rounds per turn, including the
-	// final answer request. 0 means unlimited; negative values are rejected.
-	MaxIterations int
-
-	// Timeout bounds one turn, including the wait for the execution gate.
-	// 0 means no turn timeout; negative values are rejected.
-	Timeout time.Duration
-
-	// PersistTimeout bounds persistence operations at turn boundaries.
-	PersistTimeout time.Duration
-
+// ModelConfig holds model sampling, reasoning, caching, and token estimation settings.
+type ModelConfig struct {
 	// MaxTokens limits the maximum number of tokens in the LLM response; 0
 	// means it is not sent and the LLM client configuration decides.
 	MaxTokens int
-
 	// Temperature controls the randomness of LLM sampling; it is sent only when
 	// TemperatureSet is true.
 	Temperature float64
-
 	// TemperatureSet reports whether Temperature was set explicitly; when
 	// false, the LLM client configuration decides.
 	TemperatureSet bool
+	// Reasoning configures optional model reasoning settings.
+	Reasoning *usage.ReasoningConfig `json:"reasoning,omitzero"`
+	// ModelCache is the model call cache configuration.
+	ModelCache *ModelCache `json:"-"`
+	// TokenEstimator is the host's conservative token estimator; it is not
+	// written to the durable configuration.
+	TokenEstimator TokenEstimator `json:"-"`
+}
 
-	// SessionID is the default session ID for the session log; a session ID
-	// supplied in the request context via tools.WithSessionID takes precedence.
-	SessionID string
+// ContextConfig holds session log, memory, result offload, and prompt assembly settings.
+type ContextConfig struct {
+	// SessionLog is the optional session store fallback when no execution.Scope is bound.
+	SessionLog session.Store `json:"-"`
+	// SessionState enables persisting and restoring agent state in SessionLog.
+	SessionState bool
+	// Offloads are the result offloads installed on the native tool stream.
+	Offloads []*contextpolicy.Offload `json:"-"`
+	// LongTermMemory is the long-term memory attached to the agent.
+	LongTermMemory *memory.Memory `json:"-"`
+	// PromptSections appends static/scoped sections to the system prompt.
+	PromptSections []PromptSection `json:"-"`
+	// PromptContexts appends dynamic turn contexts to the prompt.
+	PromptContexts []PromptContext `json:"-"`
+}
 
-	// Verbose enables verbose logging.
-	Verbose bool
+// HooksConfig holds native tool-loop extension hooks.
+type HooksConfig struct {
+	PreStep           []HookRule[PreStepHook]      `json:"-"`
+	ToolFilters       []HookRule[ToolFilterHook]   `json:"-"`
+	RequestHooks      []HookRule[RequestHook]      `json:"-"`
+	RequestErrorHooks []HookRule[RequestErrorHook] `json:"-"`
+	TurnStopping      []HookRule[TurnStoppingHook] `json:"-"`
+}
 
+// OutputConfig holds output format instructions and final output validators.
+type OutputConfig struct {
 	// OutputFormat specifies the LLM output format. Supported values:
 	// OutputFormatDefault (default), OutputFormatPlainText,
 	// OutputFormatMarkdown, OutputFormatJSON, and OutputFormatCustom.
 	OutputFormat OutputFormat
-
 	// CustomOutputPrompt is the custom output format prompt. It takes effect
 	// only when OutputFormat is OutputFormatCustom.
 	CustomOutputPrompt string
+	// OutputValidators validates final agent outputs before returning or streaming Done.
+	OutputValidators []OutputValidator `json:"-"`
 }
 
-func (c *AgentConfig) persistTimeout() time.Duration {
+// agentConfig 是 builder 内部统一持有的只读配置快照，匿名嵌入 6 个语义配置组以保持字段单一真相源。
+type agentConfig struct {
+	IdentityConfig
+	LoopConfig
+	ModelConfig
+	ContextConfig
+	HooksConfig
+	OutputConfig
+
+	// images 是 Spec.Images 配置的解析器与策略。
+	images *imageConfig
+}
+
+func (c *agentConfig) persistTimeout() time.Duration {
 	if c.PersistTimeout > 0 {
 		return c.PersistTimeout
 	}
@@ -169,12 +184,12 @@ func (c *AgentConfig) persistTimeout() time.Duration {
 
 // reachedIterations reports whether rounds model rounds use up MaxIterations;
 // it is never true when MaxIterations is 0 (unlimited).
-func (c *AgentConfig) reachedIterations(rounds int) bool {
+func (c *agentConfig) reachedIterations(rounds int) bool {
 	return c.MaxIterations > 0 && rounds >= c.MaxIterations
 }
 
 // validateLimits rejects negative caller-owned limits.
-func (c *AgentConfig) validateLimits() error {
+func (c *agentConfig) validateLimits() error {
 	for _, v := range []struct {
 		name string
 		bad  bool
@@ -192,11 +207,12 @@ func (c *AgentConfig) validateLimits() error {
 	return nil
 }
 
-// DefaultAgentConfig returns the default configuration.
-func DefaultAgentConfig() *AgentConfig {
-	return &AgentConfig{
-		SessionID: fmt.Sprintf("session-%d", interfaces.SystemClock().Now().UnixNano()),
-		Verbose:   false,
+func defaultAgentConfig() *agentConfig {
+	return &agentConfig{
+		IdentityConfig: IdentityConfig{
+			SessionID: fmt.Sprintf("session-%d", interfaces.SystemClock().Now().UnixNano()),
+			Verbose:   false,
+		},
 	}
 }
 

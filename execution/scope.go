@@ -342,8 +342,8 @@ func ConfigureSpec(spec builder.Spec, s *Scope, agentID string) (builder.Spec, e
 	if !validID(agentID) {
 		return builder.Spec{}, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: agentID 必须非空且无首尾空白")
 	}
-	spec.Config.SessionID = s.config.SessionID
-	spec.Config.DurableScope = agentID
-	spec.Config.AgentID = agentID
+	spec.Identity.SessionID = s.config.SessionID
+	spec.Identity.DurableScope = agentID
+	spec.Identity.AgentID = agentID
 	return spec, nil
 }

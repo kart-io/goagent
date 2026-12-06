@@ -42,7 +42,7 @@ func TestAgentUsagePanicRetryDoesNotReusePreviousEvidence(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "panic-retry", Version: "v1", MaxModelRequests: 2, MaxAgentCalls: 2})
 	require.NoError(t, err)
 	m := &panicRetryUsageModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Usage: &llm.Usage{TotalTokens: 3}, Error: unavailable(503, 0)}})}
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root", MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "task")
 	require.Error(t, err)
@@ -59,7 +59,7 @@ func TestAgentUsageRetryUnknownAndBudgetRejection(t *testing.T) {
 	sink := &agentUsageSink{}
 	ctx := observe.WithObserver(budget.WithController(context.Background(), c), sink)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 7)), steps: []error{unavailable(503, 0)}}
-	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "retrying", MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
+	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "retrying"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, "task")
 	require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestAgentUsageCachedTokensAndFailureEvidence(t *testing.T) {
 	require.NoError(t, err)
 	fields := usage.AllFields
 	model := nativeModel([]*llm.StreamChunk{{Usage: &llm.Usage{PromptTokens: 8, CompletionTokens: 2, TotalTokens: 10, CachedTokens: 4, KnownFields: &fields}}, {Error: errors.New("stream failed")}})
-	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root"}})
+	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "task")
 	require.Error(t, err)
@@ -119,7 +119,7 @@ func TestAgentUsageMergesPartialUsageFrames(t *testing.T) {
 	require.NoError(t, err)
 	cached, total := usage.Cached, usage.Total
 	m := nativeModel([]*llm.StreamChunk{{Usage: &llm.Usage{CachedTokens: 4, KnownFields: &cached}}, {Delta: "ok", Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 19, KnownFields: &total}}})
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root"}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "task")
 	require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestAgentUsageKnownModelReplayAfterEvidenceSaveFailure(t *testing.T) {
 	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "saved"), store), c)
 	model := nativeModel(answerTurn("ok", 8))
 	build := func() *ConfigurableAgent {
-		a, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{AgentID: "root", DurableScope: "root"}})
+		a, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: "root", DurableScope: "root"}})
 		require.NoError(t, err)
 		return a
 	}
@@ -213,13 +213,13 @@ func TestAgentUsageParentChildAttributionAndHooks(t *testing.T) {
 	sink := &agentUsageSink{}
 	ctx := observe.WithObserver(budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "accounting"), store), c), sink)
 	childModel := nativeModel(answerTurn("child", 5))
-	child, err := Build(context.Background(), Spec{Client: childModel, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{AgentID: "specialist", DurableScope: "specialist"}})
+	child, err := Build(context.Background(), Spec{Client: childModel, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: "specialist", DurableScope: "specialist"}})
 	require.NoError(t, err)
 	tool, err := tools.NewRunnableTool(child.AsRunnable(), tools.RunnableToolConfig[any, *AgentOutput]{Name: "child", Description: "child", Version: "v1", ModelInvoking: true, ArgsSchema: `{"type":"object"}`, Decode: func(map[string]any) (any, error) { return "task", nil }, Encode: func(out *AgentOutput) (any, error) { return out.Result, nil }})
 	require.NoError(t, err)
 	parentModel := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("child-1", "child", "{}")}, Usage: &llm.Usage{TotalTokens: 2}}}, answerTurn("summary", 3))
 	build := func(id string) *ConfigurableAgent {
-		a, err := Build(context.Background(), Spec{Client: parentModel, Tools: dispatcherFor(t, tool).Tools(), Config: AgentConfig{AgentID: id, DurableScope: "parent", MaxIterations: 2}})
+		a, err := Build(context.Background(), Spec{Client: parentModel, Tools: dispatcherFor(t, tool).Tools(), Identity: IdentityConfig{AgentID: id, DurableScope: "parent"}, Loop: LoopConfig{MaxIterations: 2}})
 		require.NoError(t, err)
 		return a
 	}
@@ -279,7 +279,7 @@ func TestAgentUsageRejectsConflictingRootBeforeModel(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "budget-root", Version: "v1", MaxModelRequests: 1})
 	require.NoError(t, err)
 	model := nativeModel(answerTurn("unused", 1))
-	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root"}})
+	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}})
 	require.NoError(t, err)
 	ctx := observe.WithRunID(budget.WithController(context.Background(), c), "other-root")
 	_, err = a.AsRunnable().Invoke(ctx, "task")
@@ -294,7 +294,7 @@ func TestAgentUsageSameRoleConcurrentCallsHaveDistinctOwners(t *testing.T) {
 	ctx := observe.WithObserver(budget.WithController(context.Background(), c), sink)
 	errs := make(chan error, 2)
 	for range 2 {
-		a, err := Build(context.Background(), Spec{Client: nativeModel(answerTurn("ok", 2)), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "same"}})
+		a, err := Build(context.Background(), Spec{Client: nativeModel(answerTurn("ok", 2)), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "same"}})
 		require.NoError(t, err)
 		go func() { _, err := a.AsRunnable().Invoke(ctx, "task"); errs <- err }()
 	}
@@ -323,7 +323,7 @@ func TestAgentUsageDefaultBudgetPersistsPartialEvidence(t *testing.T) {
 	sink := &agentUsageSink{}
 	fields := usage.Prompt
 	m := nativeModel([]*llm.StreamChunk{{Delta: "answer", Done: true, FinishReason: "stop", Usage: &llm.Usage{PromptTokens: 10, KnownFields: &fields}}})
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root"}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(observe.WithObserver(budget.WithController(context.Background(), c), sink), "task")
 	require.NoError(t, err)
@@ -344,7 +344,7 @@ func TestAgentUsageInvalidEvidenceStillClosesAttemptObservation(t *testing.T) {
 	require.NoError(t, err)
 	sink := &agentUsageSink{}
 	m := nativeModel(answerTurn("answer", -1))
-	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{AgentID: "root"}})
+	a, err := Build(context.Background(), Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "root"}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(observe.WithObserver(budget.WithController(context.Background(), c), sink), "task")
 	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))

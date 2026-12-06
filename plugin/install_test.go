@@ -51,8 +51,7 @@ func TestComposeOnly(t *testing.T) {
 
 	model := newModel(calls("lookup_order"), answer("已查到"))
 	spec, err := Compose(context.Background(), h, builder.Spec{
-		Client: model,
-		Config: builder.AgentConfig{MaxIterations: 4},
+		Client: model, Loop: builder.LoopConfig{MaxIterations: 4},
 	}, Only("orders"))
 	require.NoError(t, err)
 	agent, err := builder.Build(context.Background(), spec)
@@ -153,11 +152,10 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 
 	// 宿主显式设置的 MaxRequestRecoveries 始终优先于插件值（确定性优先级：插件 < 宿主）。
 	hostSpec, err := Compose(context.Background(), h, builder.Spec{
-		Client: newModel(failing(down), failing(down), answer("不应到达")),
-		Config: builder.AgentConfig{MaxRequestRecoveries: 1},
+		Client: newModel(failing(down), failing(down), answer("不应到达")), Loop: builder.LoopConfig{MaxRequestRecoveries: 1},
 	})
 	require.NoError(t, err)
-	require.Equal(t, 1, hostSpec.Config.MaxRequestRecoveries)
+	require.Equal(t, 1, hostSpec.Loop.MaxRequestRecoveries)
 	agent, err = builder.Build(context.Background(), hostSpec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -169,8 +167,7 @@ func TestComposeDispatchWrapsPluginTools(t *testing.T) {
 	h := startedHost(t, contributing("orders", Contribution{Tools: []interfaces.Tool{toolNamed("lookup_order", &runs)}}))
 	model := newModel(calls("lookup_order"), answer("好"))
 	spec, err := Compose(context.Background(), h, builder.Spec{
-		Client: model,
-		Config: builder.AgentConfig{MaxIterations: 4},
+		Client: model, Loop: builder.LoopConfig{MaxIterations: 4},
 	}, Dispatch(tools.DispatchConfig{MaxConcurrency: 1}))
 	require.NoError(t, err)
 	agent, err := builder.Build(context.Background(), spec)

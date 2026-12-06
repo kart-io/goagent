@@ -16,7 +16,7 @@ func TestHandleFailedTurnRetainsFollowup(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	boom := errors.New("provider unavailable")
 	model := newScriptModel(answer("draft"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 3, TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
 		close(started)
 		<-release
 		return "", boom
@@ -35,7 +35,7 @@ func TestHandleFailedTurnRetainsFollowup(t *testing.T) {
 func TestHandlePendingInputsAtStoppingBoundary(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(answer("finished"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 3, TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
 		close(started)
 		<-release
 		return "", nil
@@ -60,7 +60,7 @@ func TestHandlePendingInputsAtStoppingBoundary(t *testing.T) {
 func TestHandlePendingInputsAtIterationLimit(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("finished")))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: 1}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 1}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started

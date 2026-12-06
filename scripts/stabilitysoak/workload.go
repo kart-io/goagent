@@ -85,9 +85,9 @@ func exercise(ctx context.Context, directory string) (got cycleResult, err error
 		if e != nil {
 			return got, e
 		}
-		spec.Config.SessionLog = sessions
-		spec.Config.MaxIterations = 3
-		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Context.SessionLog = sessions
+		spec.Loop.MaxIterations = 3
+		spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if out.Result != "回执" || got.Effects != 1 {
 				return fmt.Errorf("最终回执或工具效果数错误")
 			}

@@ -193,7 +193,7 @@ func TestWithTurnMigrationBuilderOptionEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "final"}})
 
-	agentV1, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2}})
+	agentV1, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise", Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "scope-1"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	out1, err := agentV1.AsRunnable().Invoke(ctx, "hello")
 	require.NoError(t, err)
@@ -201,13 +201,13 @@ func TestWithTurnMigrationBuilderOptionEndToEnd(t *testing.T) {
 	require.Len(t, model.requests, 1)
 
 	// Without WithTurnMigration, changed system prompt refuses replay.
-	agentV2NoMig, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2}})
+	agentV2NoMig, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "scope-1"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	_, err = agentV2NoMig.AsRunnable().Invoke(ctx, "hello")
 	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// With WithTurnMigration(AllowPromptWording: true), replays seamlessly without calling model.
-	agentV2, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "scope-1", MaxIterations: 2, TurnMigration: &TurnMigrationPolicy{AllowPromptWording: true}}})
+	agentV2, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "be concise and polite", Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "scope-1", TurnMigration: &TurnMigrationPolicy{AllowPromptWording: true}}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	out2, err := agentV2.AsRunnable().Invoke(ctx, "hello")
 	require.NoError(t, err)

@@ -42,7 +42,7 @@ func lastToolMessage(t *testing.T, model *nativeEventModel) string {
 func TestToolErrorFeedbackDisabledByDefault(t *testing.T) {
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{}`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(errors.New("磁盘已满"), &calls)}, Config: AgentConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(errors.New("磁盘已满"), &calls)}, Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.ErrorContains(t, err, "磁盘已满")
@@ -51,7 +51,7 @@ func TestToolErrorFeedbackDisabledByDefault(t *testing.T) {
 func TestToolErrorFeedbackReturnsExecutionError(t *testing.T) {
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{}`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(errors.New("磁盘已满"), &calls)}, Config: AgentConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(errors.New("磁盘已满"), &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func TestToolErrorFeedbackReturnsExecutionError(t *testing.T) {
 func TestToolErrorFeedbackUnofferedTool(t *testing.T) {
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "nope", `{}`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(nil, &calls)}, Config: AgentConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(nil, &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestToolErrorFeedbackUnofferedTool(t *testing.T) {
 func TestToolErrorFeedbackInvalidArguments(t *testing.T) {
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{"a":`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(nil, &calls)}, Config: AgentConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(nil, &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)
@@ -92,7 +92,7 @@ func TestToolErrorFeedbackKeepsFatalErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{}`))...)
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(fatal, &calls)}, Config: AgentConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(fatal, &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 			require.ErrorIs(t, err, fatal)
@@ -105,7 +105,7 @@ func TestToolErrorFeedbackKeepsPanic(t *testing.T) {
 	boom := tools.NewBaseTool("boom", "panic", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		panic("bug")
 	})
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{boom}, Config: AgentConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{boom}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.Error(t, err)
@@ -115,7 +115,7 @@ func TestToolErrorFeedbackDurableExecutionErrorStillFails(t *testing.T) {
 	ctx := journalContextForTest(t)
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{}`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, failingTool(errors.New("磁盘已满"), &calls)), Config: AgentConfig{DurableScope: "fb", ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, failingTool(errors.New("磁盘已满"), &calls)), Identity: IdentityConfig{DurableScope: "fb"}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "go")
 	require.ErrorContains(t, err, "磁盘已满", "持久运行无法记录失败结果，保持中止")
@@ -125,7 +125,7 @@ func TestToolErrorFeedbackDurableUnofferedToolReplays(t *testing.T) {
 	ctx := journalContextForTest(t)
 	calls := 0
 	model := nativeModel(feedbackTurns(nativeCall("c1", "nope", `{}`))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, failingTool(nil, &calls)), Config: AgentConfig{DurableScope: "fb", ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, failingTool(nil, &calls)), Identity: IdentityConfig{DurableScope: "fb"}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(ctx, "go")
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestToolErrorFeedbackParallel(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "bad", `{}`), nativeCall("c2", "good", `{}`)}}},
 		[]*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}},
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Config: AgentConfig{ParallelToolCalls: 2, ToolErrorFeedback: true, MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Loop: LoopConfig{ParallelToolCalls: 2, ToolErrorFeedback: true, MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)

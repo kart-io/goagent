@@ -47,7 +47,7 @@ type specBuilder struct {
 	retrievalConfig RetrievalConfig
 
 	// 配置
-	config *AgentConfig
+	config *agentConfig
 
 	// 错误处理
 	errorHandler func(error) error
@@ -144,7 +144,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	}
 	if len(b.config.Offloads) > 0 {
 		if _, ok := b.llmClient.(llm.ToolStreamClient); !ok || len(toolset) == 0 {
-			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentConfig.Offloads requires tools and llm.ToolStreamClient"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads requires tools and llm.ToolStreamClient"))
 		} else if err := b.validateOffloads(toolset); err != nil {
 			errs = append(errs, err)
 		}

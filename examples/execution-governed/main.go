@@ -66,7 +66,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if out.Result != "回执" {
 				return fmt.Errorf("最终回执不匹配")
 			}

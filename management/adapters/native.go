@@ -43,10 +43,10 @@ func (f NativeFactory) Build(ctx context.Context, v mg.Version, r mg.Resources) 
 	if spec.Client == nil {
 		return binding, mg.ErrManagementInvalid
 	}
-	spec.Config.SessionID = r.Session.LogID
-	spec.Config.SessionLog = r.Sessions
-	spec.Config.DurableScope = v.AgentID + "@" + v.Version + "/" + v.ConfigHash
-	spec.Config.AgentID = v.AgentID
+	spec.Identity.SessionID = r.Session.LogID
+	spec.Context.SessionLog = r.Sessions
+	spec.Identity.DurableScope = v.AgentID + "@" + v.Version + "/" + v.ConfigHash
+	spec.Identity.AgentID = v.AgentID
 	agent, err := builder.Build(ctx, spec)
 	if err != nil {
 		return binding, err

@@ -20,7 +20,7 @@ func (b *specBuilder) validateLongTermMemory() error {
 		return nil
 	}
 	if b.config.SessionLog == nil {
-		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "long_term_memory", "长期记忆需要配置 AgentConfig.SessionLog：抽取任务从会话日志读取轮次")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "long_term_memory", "长期记忆需要配置 Spec.Context.SessionLog：抽取任务从会话日志读取轮次")
 	}
 	return nil
 }

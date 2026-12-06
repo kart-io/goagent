@@ -16,7 +16,7 @@ func TestSessionLogClearsRemovedSystemPrompt(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := newScriptModel(answer("第一次回答"), answer("第二次回答"))
 	for _, system := range []string{"旧系统提示词", ""} {
-		agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: system, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionID: "s", SessionLog: store}})
+		agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: system, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: store}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "任务")
 		require.NoError(t, err)

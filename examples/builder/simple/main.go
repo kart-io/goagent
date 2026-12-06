@@ -111,7 +111,7 @@ func example1SimpleAgent(apiKey, providerName string) {
 	}
 
 	// 仅需 3 个方法调用！
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个翻译助手，专门将中文翻译成英文。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatPlainText}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个翻译助手，专门将中文翻译成英文。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -147,7 +147,7 @@ func example2AgentWithTools(apiKey, providerName string) {
 	calculator := createCalculatorTool()
 
 	// 添加工具到 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手，可以使用计算器工具来计算。", Tools: []interfaces.Tool{calculator}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatPlainText}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手，可以使用计算器工具来计算。", Tools: []interfaces.Tool{calculator}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -186,7 +186,7 @@ func example3ConfiguredAgent(apiKey, providerName string) {
 	timeTool := createTimeTool()
 
 	// 配置 Agent
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个时间助手，可以告诉用户当前时间。", Tools: []interfaces.Tool{timeTool}, Config: builder.AgentConfig{Timeout: 5 * time.Minute, MaxIterations: 15, Temperature: 0.3, TemperatureSet: true, OutputFormat: builder.OutputFormatPlainText}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个时间助手，可以告诉用户当前时间。", Tools: []interfaces.Tool{timeTool}, Loop: builder.LoopConfig{Timeout: 5 * time.Minute, MaxIterations: 15}, Model: builder.ModelConfig{Temperature: 0.3, TemperatureSet: true}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -369,7 +369,7 @@ func example5OutputFormat(apiKey, providerName string) {
 
 	// 5.1 使用纯文本格式（适合终端显示）
 	fmt.Println("\n5.1 纯文本格式:")
-	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个知识助手", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatPlainText}})
+	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个知识助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -379,7 +379,7 @@ func example5OutputFormat(apiKey, providerName string) {
 
 	// 5.2 使用 JSON 格式（适合程序解析）
 	fmt.Println("\n5.2 JSON 格式:")
-	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数据助手", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatJSON}})
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数据助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatJSON}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -389,7 +389,7 @@ func example5OutputFormat(apiKey, providerName string) {
 
 	// 5.3 使用自定义格式
 	fmt.Println("\n5.3 自定义格式:")
-	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个技术文档助手", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下格式回复：\n【摘要】一句话概述\n【详情】详细说明\n【建议】给出建议"}})
+	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个技术文档助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下格式回复：\n【摘要】一句话概述\n【详情】详细说明\n【建议】给出建议"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -399,7 +399,7 @@ func example5OutputFormat(apiKey, providerName string) {
 
 	// 5.4 使用 Markdown 格式（适合富文本显示）
 	fmt.Println("\n5.4 Markdown 格式:")
-	agent4, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个文档助手", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, OutputFormat: builder.OutputFormatMarkdown}})
+	agent4, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个文档助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatMarkdown}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {

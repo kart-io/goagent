@@ -127,8 +127,7 @@ func TestNativeToolLargeMatrix(t *testing.T) {
 				model := nativeModel(turns...)
 				spec := Spec{
 					Client: model,
-					Tools:  []interfaces.Tool{tool},
-					Config: AgentConfig{MaxIterations: budget},
+					Tools:  []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: budget},
 				}
 				if direct {
 					name := "status"
@@ -136,7 +135,7 @@ func TestNativeToolLargeMatrix(t *testing.T) {
 						name = "final"
 						spec.Tools = append(spec.Tools, NewMockTool("final", "结果"))
 					}
-					spec.Config.ReturnDirectTools = []string{name}
+					spec.Loop.ReturnDirectTools = []string{name}
 				}
 				agent, err := Build(context.Background(), spec)
 				require.NoError(t, err, "%s/%d", scenario, sample)

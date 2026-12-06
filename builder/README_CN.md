@@ -6,9 +6,9 @@
 
 ## 核心类型
 
-- `Spec` / `Build(ctx, spec)`：声明式 Agent 规格（包含 `Client`、`SystemPrompt`、`Tools`、`Dispatcher`、`State`、`Middleware`、`Retriever`、`Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata`、`Config`）。Agent 状态是 `*state.UnifiedState`（`Spec.State`），见 [core/state](../core/state/README_CN.md)。
-- `ConfigurableAgent`：`Build(ctx, spec)` 的结果。`Build` 一次性校验完整 `Spec`（汇总返回所有配置问题），组装中间件链并调用 `Initialize`。会话持久化与恢复使用 `Config.SessionLog`、`Config.DurableScope`，长期记忆使用 `Config.LongTermMemory`。
-- `AgentConfig`：配置项，`DefaultAgentConfig()` 不设任何限额：`MaxIterations` 与 `Timeout` 为 0 表示不限；`MaxTokens` 与 `Temperature` 未显式设置时（`TemperatureSet: true`）不下发，由 LLM 客户端配置决定。限额属于调用方策略，要保持 v0.60 之前的行为请设置 `AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}`；快捷构造函数（`RAGAgent`、`ChatAgent` 等）仍沿用这两个值。
+- `Spec` / `Build(ctx, spec)`：声明式 Agent 规格（包含 `Client`、`SystemPrompt`、`Tools`、`Dispatcher`、`State`、`Middleware`、`Retriever`、`Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata`，以及 6 个语义配置分组 `Identity`、`Loop`、`Model`、`Context`、`Hooks`、`Output`）。Agent 状态是 `*state.UnifiedState`（`Spec.State`），见 [core/state](../core/state/README_CN.md)。
+- `ConfigurableAgent`：`Build(ctx, spec)` 的结果。`Build` 一次性校验完整 `Spec`（汇总返回所有配置问题），组装中间件链并调用 `Initialize`。会话持久化与恢复使用 `Context.SessionLog`、`Identity.DurableScope`，长期记忆使用 `Context.LongTermMemory`。
+- 分组配置结构体（`IdentityConfig`、`LoopConfig`、`ModelConfig`、`ContextConfig`、`HooksConfig`、`OutputConfig`）：零值不设任何限额，`Loop.MaxIterations` 与 `Loop.Timeout` 为 0 表示不限；`Model.MaxTokens` 与 `Model.Temperature` 未显式设置时（`Model.TemperatureSet: true`）不下发，由 LLM 客户端配置决定。限额属于调用方策略，要保持 v0.60 之前的行为请设置 `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}`；快捷构造函数（`RAGAgent`、`ChatAgent` 等）仍沿用这两个值。
 
 ## 使用
 
@@ -18,14 +18,22 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "你是一个专业的数据分析师",
     Tools:        []interfaces.Tool{calculatorTool, searchTool},
     Middleware:   []middleware.Middleware{middleware.NewTimingMiddleware()},
-    Config: builder.AgentConfig{
-        MaxIterations:  5,
-        Timeout:        2 * time.Minute,
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Loop: builder.LoopConfig{
+        MaxIterations: 5,
+        Timeout:       2 * time.Minute,
+    },
+    Model: builder.ModelConfig{
         Temperature:    0.5,
         TemperatureSet: true,
-        OutputFormat:   builder.OutputFormatJSON,
-        SessionLog:     session.NewMemoryStore(),
-        SessionID:      "session-001",
+    },
+    Context: builder.ContextConfig{
+        SessionLog: session.NewMemoryStore(),
+    },
+    Output: builder.OutputConfig{
+        OutputFormat: builder.OutputFormatJSON,
     },
 })
 if err != nil {

@@ -64,7 +64,7 @@ func run(ctx context.Context) ([][]string, any, error) {
 		mocks.ToolCallReply("再搜索", mocks.ToolCall("c2", "search", "{}")),
 		mocks.TextReply("答复", "2+3=5，已搜索相关资料"),
 	)}
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{fakeTool("calculator", "5"), fakeTool("search", "资料"), fakeTool("file_reader", "内容")}, Config: builder.AgentConfig{MaxIterations: 4, ToolFilters: []builder.HookRule[builder.ToolFilterHook]{{Spec: tools.HookSpec{Name: "keyword", Version: "v1"}, Hook: byKeyword}, {Spec: tools.HookSpec{Name: "skip-used", Version: "v1", Priority: 1}, Hook: skipUsed}}}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{fakeTool("calculator", "5"), fakeTool("search", "资料"), fakeTool("file_reader", "内容")}, Loop: builder.LoopConfig{MaxIterations: 4}, Hooks: builder.HooksConfig{ToolFilters: []builder.HookRule[builder.ToolFilterHook]{{Spec: tools.HookSpec{Name: "keyword", Version: "v1"}, Hook: byKeyword}, {Spec: tools.HookSpec{Name: "skip-used", Version: "v1", Priority: 1}, Hook: skipUsed}}}})
 	if err != nil {
 		return nil, nil, err
 	}

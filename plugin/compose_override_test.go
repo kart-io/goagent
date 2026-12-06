@@ -73,10 +73,10 @@ func TestComposeExcludeToolsRemoveHookAndOffloads(t *testing.T) {
 
 	require.Len(t, spec.Tools, 1)
 	require.Equal(t, "safe_read", spec.Tools[0].Name())
-	require.Len(t, spec.Config.PreStep, 1)
-	require.Equal(t, "plugin/ops/keep-pre", spec.Config.PreStep[0].Spec.Name)
+	require.Len(t, spec.Hooks.PreStep, 1)
+	require.Equal(t, "plugin/ops/keep-pre", spec.Hooks.PreStep[0].Spec.Name)
 	require.Len(t, spec.Middleware, 1)
 	require.Equal(t, "keep-mw", spec.Middleware[0].Name())
-	require.Len(t, spec.Config.Offloads, 1)
-	require.Equal(t, offload, spec.Config.Offloads[0])
+	require.Len(t, spec.Context.Offloads, 1)
+	require.Equal(t, offload, spec.Context.Offloads[0])
 }

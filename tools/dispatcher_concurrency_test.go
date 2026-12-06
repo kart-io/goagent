@@ -116,7 +116,7 @@ func TestParallelRoundWithUndeclaredToolRunsSerially(t *testing.T) {
 				round.Reply.ToolCalls = append(round.Reply.ToolCalls, mocks.ToolCall("call-"+name, name, `{}`))
 			}
 			model := mocks.NewScriptedClient(round, mocks.TextReply("结束", "完成"))
-			agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Config: builder.AgentConfig{ParallelToolCalls: 4, MaxIterations: 3}})
+			agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Loop: builder.LoopConfig{ParallelToolCalls: 4, MaxIterations: 3}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "开始")
 			require.NoError(t, err)

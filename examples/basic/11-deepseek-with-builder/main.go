@@ -95,7 +95,7 @@ func runBasicAgentBuilder(apiKey string) error {
 
 	// 步骤 2: 使用 builder.Spec 创建 Agent
 	fmt.Println("🔨 使用 builder.Spec 构建 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。", Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -142,7 +142,7 @@ func runAgentBuilderWithTools(apiKey string) error {
 
 	// 使用 builder.Spec 创建带工具的 Agent
 	fmt.Println("🔨 构建带工具的 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, weatherTool, timeTool}, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 30 * time.Second, Verbose: true}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, weatherTool, timeTool}, Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 30 * time.Second}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -191,13 +191,9 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 	fmt.Println("🔨 构建 Agent...")
 	agent, err := builder.Build(context.Background(), builder.Spec{
 		Client:       llmClient,
-		SystemPrompt: "你是一个专业的 AI 助手。",
-		Config: builder.AgentConfig{
-			MaxIterations: 10,
-			Timeout:       5 * time.Minute,
-			Verbose:       true,
-			UsageHook:     usageHook,
-		},
+		SystemPrompt: "你是一个专业的 AI 助手。", Identity: builder.IdentityConfig{Verbose: true,
+			UsageHook: usageHook}, Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute},
 	})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
@@ -240,19 +236,16 @@ func runAgentBuilderWithConfig(apiKey string) error {
 		return fmt.Errorf("创建 DeepSeek 客户端失败: %w", err)
 	}
 
-	// 自定义配置
-	fmt.Println("⚙️  配置自定义选项...")
-	customConfig := &builder.AgentConfig{
-		MaxIterations: 5,
-		Timeout:       60 * time.Second,
-		MaxTokens:     1000,
-		Temperature:   0.3,
-		Verbose:       false,
-	}
-
 	// 使用 builder.Spec 创建 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个专业的技术文档写作助手，专注于准确性和清晰度。", Metadata: map[string]any{"version": "1.0", "purpose": "documentation"}, Config: builder.AgentConfig{MaxIterations: customConfig.MaxIterations, Timeout: customConfig.Timeout, MaxTokens: customConfig.MaxTokens, Temperature: customConfig.Temperature, TemperatureSet: true, Verbose: customConfig.Verbose}})
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client:       llmClient,
+		SystemPrompt: "你是一个专业的技术文档写作助手，专注于准确性和清晰度。",
+		Metadata:     map[string]any{"version": "1.0", "purpose": "documentation"},
+		Identity:     builder.IdentityConfig{Verbose: false},
+		Loop:         builder.LoopConfig{MaxIterations: 5, Timeout: 60 * time.Second},
+		Model:        builder.ModelConfig{MaxTokens: 1000, Temperature: 0.3, TemperatureSet: true},
+	})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -292,11 +285,8 @@ func runChatbotAgent(apiKey string) error {
 	fmt.Println("🤖 创建聊天机器人 Agent...")
 	agent, err := builder.Build(context.Background(), builder.ConfigureForChatbot(builder.Spec{
 		Client:       llmClient,
-		SystemPrompt: "你是一个友好、幽默的聊天机器人，喜欢用轻松的语气与用户交流。",
-		Config: builder.AgentConfig{
-			MaxIterations: 10,
-			Timeout:       5 * time.Minute,
-		},
+		SystemPrompt: "你是一个友好、幽默的聊天机器人，喜欢用轻松的语气与用户交流。", Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute},
 	}))
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)

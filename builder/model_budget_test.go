@@ -20,7 +20,7 @@ func TestHostTokenEstimatorControlsNativeRequests(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Delta: "答案", Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 3}}})
 			spec := Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}}
 			if estimated {
-				spec.Config.TokenEstimator = func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error) { return 6, nil }
+				spec.Model.TokenEstimator = func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error) { return 6, nil }
 			}
 			a, err := Build(context.Background(), spec)
 			require.NoError(t, err)

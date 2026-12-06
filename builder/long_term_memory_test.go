@@ -50,11 +50,11 @@ func TestLongTermMemoryRecallsAndEnqueues(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
 	m, _ := newTestMemory(t, ctx, "用户喜欢喝美式咖啡")
 
-	_, err := Build(context.Background(), Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{LongTermMemory: m}})
+	_, err := Build(context.Background(), Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Context: ContextConfig{LongTermMemory: m}})
 	require.Error(t, err, "长期记忆需要会话日志")
 
 	model := newScriptModel(callTool("c1", "lookup"), answer("推荐美式"), failing(errors.New("模型不可用")), answer("好的"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m, MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")
@@ -126,7 +126,7 @@ func TestLongTermMemoryAbortedTurnUsesStartBinding(t *testing.T) {
 	bob := memory.WithNamespace(context.Background(), "t1", "bob")
 	m, _ := newTestMemory(t, alice)
 	model := newScriptModel(failing(errors.New("模型不可用")), answer("好的"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(alice, "第一轮")
 	require.Error(t, err)
@@ -164,7 +164,7 @@ func TestLongTermMemoryFiltersLegacyRecallBlocks(t *testing.T) {
 	require.NoError(t, err)
 
 	model := newScriptModel(answer("好的"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{SessionLog: log, SessionID: "s", LongTermMemory: m}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
 	require.NoError(t, err)
@@ -178,7 +178,7 @@ func TestLongTermMemoryToolsUseTurnBinding(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
 	m, _ := newTestMemory(t, ctx)
 	model := newScriptModel(callToolWith("c1", constants.ToolMemorySave, `{"content":"用户住在杭州"}`), answer("记住了"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: m.Tools(), Config: AgentConfig{SessionLog: session.NewMemoryStore(), SessionID: "s", LongTermMemory: m}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: m.Tools(), Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: session.NewMemoryStore(), LongTermMemory: m}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "记住我住在杭州")
 	require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestLongTermMemoryDurableResumeDropsForgotten(t *testing.T) {
 	run := func(ctx context.Context, model *scriptModel) (*AgentOutput, error) {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4}})
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "memory"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store, LongTermMemory: m}})
 		require.NoError(t, err)
 		crash.Store = session.DurableStore(store, "s")
 		return agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "run-1"), crash), "推荐一杯咖啡")
@@ -280,7 +280,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			run := func(model *scriptModel) error {
 				dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 				require.NoError(t, err)
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: c.hook}}}})
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "memory"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store, LongTermMemory: m}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: c.hook}}}})
 				require.NoError(t, err)
 				crash.Store = session.DurableStore(store, "s")
 				_, err = agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), crash), "推荐一杯咖啡")
@@ -318,7 +318,7 @@ func TestLongTermMemoryResumesG0Journal(t *testing.T) {
 	dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
 	resumed := newScriptModel(answer("推荐美式"))
-	agent, err := Build(context.Background(), Spec{Client: resumed, Tools: dispatched, Config: AgentConfig{SessionID: "s", SessionLog: store, DurableScope: "memory", LongTermMemory: m, MaxIterations: 4}})
+	agent, err := Build(context.Background(), Spec{Client: resumed, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "memory"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store, LongTermMemory: m}})
 	require.NoError(t, err)
 	journal := session.DurableStore(store, "s")
 	out, err := agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), journal), "推荐一杯咖啡")

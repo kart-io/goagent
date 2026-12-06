@@ -104,7 +104,7 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 	if err != nil {
 		return nil, err
 	}
-	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: d.Tools(), Config: builder.AgentConfig{SessionLog: p.store, SessionID: "probe-session", DurableScope: "probe-agent", ParallelToolCalls: 2, MaxIterations: 4}})
+	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: d.Tools(), Identity: builder.IdentityConfig{SessionID: "probe-session", DurableScope: "probe-agent"}, Loop: builder.LoopConfig{ParallelToolCalls: 2, MaxIterations: 4}, Context: builder.ContextConfig{SessionLog: p.store}})
 	if err != nil {
 		return nil, err
 	}

@@ -36,7 +36,7 @@ func TestNestedAgentSessionLogOwnership(t *testing.T) {
 			}
 			ownLog := mode == "独立日志" || mode == "Handle独立日志"
 			if ownLog {
-				childSpec.Config.SessionLog = store
+				childSpec.Context.SessionLog = store
 			}
 			child, err := Build(context.Background(), childSpec)
 			require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestNestedAgentSessionLogOwnership(t *testing.T) {
 				after, err = store.Read(ctx, "parent", 0)
 				return &interfaces.ToolOutput{Success: err == nil, Result: out.Result}, err
 			})
-			parent, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("c1", "delegate"), answer("父答案")), SystemPrompt: "父系统", Tools: []interfaces.Tool{delegate}, Config: AgentConfig{SessionID: "parent", SessionLog: store}})
+			parent, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("c1", "delegate"), answer("父答案")), SystemPrompt: "父系统", Tools: []interfaces.Tool{delegate}, Identity: IdentityConfig{SessionID: "parent"}, Context: ContextConfig{SessionLog: store}})
 			require.NoError(t, err)
 			out, err := parent.AsRunnable().Invoke(ctx, "父任务")
 			require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestNestedPlainAgentAllowsParentDurableResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "run"), session.DurableStore(store, "parent"))
-	child, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(mocks.TextReply("子任务", "子回答")), Config: AgentConfig{DurableScope: "child"}})
+	child, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(mocks.TextReply("子任务", "子回答")), Identity: IdentityConfig{DurableScope: "child"}})
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "调用子Agent", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := child.AsRunnable().Invoke(ctx, "子任务")
@@ -106,7 +106,7 @@ func TestNestedPlainAgentAllowsParentDurableResume(t *testing.T) {
 	model := newScriptModel(callTool("c1", "delegate"), answer("父答案"))
 	build := func() *ConfigurableAgent {
 		t.Helper()
-		a, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Config: AgentConfig{SessionID: "parent", SessionLog: store, DurableScope: "parent", RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, req *ModelRequest) error {
+		a, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "parent", DurableScope: "parent"}, Context: ContextConfig{SessionLog: store}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, req *ModelRequest) error {
 			if req.Step == 1 && !stopped {
 				stopped = true
 				return errors.New("注入中断")
@@ -134,7 +134,7 @@ func TestNestedPlainAgentDoesNotRetainFailedParentHistory(t *testing.T) {
 		return &interfaces.ToolOutput{Success: err == nil, Result: "子结果"}, err
 	})
 	model := newScriptModel(callTool("c1", "delegate"), failing(errors.New("父模型中断")), answer("下一轮"))
-	parent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{delegate}, Config: AgentConfig{SessionID: "parent", SessionLog: store}})
+	parent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{delegate}, Identity: IdentityConfig{SessionID: "parent"}, Context: ContextConfig{SessionLog: store}})
 	require.NoError(t, err)
 	_, err = parent.AsRunnable().Invoke(ctx, "失败的父任务")
 	require.ErrorContains(t, err, "父模型中断")

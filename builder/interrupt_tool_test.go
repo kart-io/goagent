@@ -66,7 +66,7 @@ func TestInterruptibleToolPausesAgentAndResumesWithInvoke(t *testing.T) {
 	ctx := interruptAgentContext(t, "ticket-int-1")
 	calls := 0
 	model := interruptModel()
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 A1")
@@ -84,7 +84,7 @@ func TestInterruptibleToolResumesWithStart(t *testing.T) {
 	ctx := interruptAgentContext(t, "ticket-int-2")
 	calls := 0
 	model := interruptModel()
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Config: AgentConfig{DurableScope: "support", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -111,7 +111,7 @@ func TestParallelToolCallsOneInterruptsOthersComplete(t *testing.T) {
 		}, Usage: &llm.Usage{TotalTokens: 3}}},
 		answerTurn("完成", 4),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, concurrentFunc{confirmRefundTool(t, &calls).(*tools.FunctionTool)}, concurrentFunc{lookup}).Tools(), Config: AgentConfig{DurableScope: "support", ParallelToolCalls: 2, MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, concurrentFunc{confirmRefundTool(t, &calls).(*tools.FunctionTool)}, concurrentFunc{lookup}).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 A1")

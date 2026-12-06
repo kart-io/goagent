@@ -51,8 +51,7 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 	h := startedHost(t, p)
 	model := newModel(calls("lookup_order"), answer("已退款"), answer("订单 A1 已退款"))
 	spec, err := Compose(context.Background(), h, builder.Spec{
-		Client: model,
-		Config: builder.AgentConfig{MaxIterations: 6},
+		Client: model, Loop: builder.LoopConfig{MaxIterations: 6},
 	})
 	require.NoError(t, err)
 	agent, err := builder.Build(context.Background(), spec)
@@ -88,8 +87,7 @@ func TestPluginVersionEntersDurableIdentity(t *testing.T) {
 		}}
 		h := startedHost(t, p)
 		spec, err := Compose(ctx, h, builder.Spec{
-			Client: model,
-			Config: builder.AgentConfig{DurableScope: "support", MaxIterations: 4},
+			Client: model, Identity: builder.IdentityConfig{DurableScope: "support"}, Loop: builder.LoopConfig{MaxIterations: 4},
 		}, Dispatch(tools.DispatchConfig{MaxConcurrency: 1}))
 		if err != nil {
 			return nil, err

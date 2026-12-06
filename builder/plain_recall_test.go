@@ -23,7 +23,7 @@ const plainQuery = "推荐一杯咖啡"
 
 func runPlainRecall(t *testing.T, ns context.Context, key string, log session.Store, journal durable.Store, client llm.Client, m *memory.Memory) error {
 	t.Helper()
-	a, e := Build(context.Background(), Spec{Client: client, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain", InterruptedModelResends: 1, LongTermMemory: m}})
+	a, e := Build(context.Background(), Spec{Client: client, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Loop: LoopConfig{InterruptedModelResends: 1}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
 	require.NoError(t, e)
 	_, e = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, key), journal), plainQuery)
 	return e
@@ -176,7 +176,7 @@ func TestPlainNoneRecoveryPreservesUserHistory(t *testing.T) {
 	log := session.NewMemoryStore()
 	journal := session.DurableStore(log, "s")
 	model := mocks.NewScriptedClient(mocks.TextReply("首次", "好"), mocks.TextReply("第二轮", "好"))
-	a, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain"}})
+	a, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "prior"), journal), memory.RecallPrefix+"用户自己的文字")
 	require.NoError(t, err)
@@ -194,7 +194,7 @@ func TestPlainRecallModeCannotSwitchToNativeOnResume(t *testing.T) {
 	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, client, nil))
 	offered, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
-	a, err := Build(context.Background(), Spec{Client: client, Tools: offered, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain"}})
+	a, err := Build(context.Background(), Spec{Client: client, Tools: offered, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "one"), journal), plainQuery)
 	require.ErrorContains(t, err, "纯聊天轮次")
@@ -210,7 +210,7 @@ func TestPlainRecallRetryHydratesAfterForget(t *testing.T) {
 			model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "暂时失败", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
 				return mocks.ScriptedReply{}, errors.New("暂时失败")
 			}}, mocks.TextReply("再次发送", "好"))
-			a, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{SessionID: "s", SessionLog: log, DurableScope: "plain", LongTermMemory: m, MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
+			a, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(ctx context.Context, _ *RequestFailure) (RequestErrorDecision, error) {
 				if err := m.Forget(ctx, ids[0]); err != nil {
 					return RequestErrorDecision{}, err
 				}

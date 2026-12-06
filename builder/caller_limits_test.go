@@ -38,7 +38,7 @@ func TestToolsKeptOnLastRoundWhenUnlimited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := newScriptModel(callTool("c1", "lookup"), answer("完成"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxIterations: tc.max}})
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: tc.max}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 			}})
 			spec := Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}
 			if tc.timeout >= 0 {
-				spec.Config.Timeout = tc.timeout
+				spec.Loop.Timeout = tc.timeout
 			}
 			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
@@ -78,11 +78,11 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 
 func TestBuilderRejectsNegativeLimits(t *testing.T) {
 	for name, set := range map[string]func(*Spec){
-		"MaxIterations":   func(s *Spec) { s.Config.MaxIterations = -1 },
-		"Timeout":         func(s *Spec) { s.Config.Timeout = -time.Second },
-		"PersistTimeout":  func(s *Spec) { s.Config.PersistTimeout = -time.Second },
-		"ModelResends":    func(s *Spec) { s.Config.InterruptedModelResends = -1 },
-		"RequestRecovery": func(s *Spec) { s.Config.MaxRequestRecoveries = -1 },
+		"MaxIterations":   func(s *Spec) { s.Loop.MaxIterations = -1 },
+		"Timeout":         func(s *Spec) { s.Loop.Timeout = -time.Second },
+		"PersistTimeout":  func(s *Spec) { s.Loop.PersistTimeout = -time.Second },
+		"ModelResends":    func(s *Spec) { s.Loop.InterruptedModelResends = -1 },
+		"RequestRecovery": func(s *Spec) { s.Loop.MaxRequestRecoveries = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := Spec{Client: NewMockLLMClient()}
@@ -100,7 +100,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 		{0, 5 * time.Second},
 		{time.Minute, time.Minute},
 	} {
-		c := AgentConfig{PersistTimeout: tc.set}
+		c := agentConfig{LoopConfig: LoopConfig{PersistTimeout: tc.set}}
 		require.Equal(t, tc.want, c.persistTimeout())
 	}
 }
@@ -108,7 +108,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 func TestRequestErrorZeroRecoveriesNeverRetries(t *testing.T) {
 	down := &llm.ProviderError{StatusCode: 503, Err: fmt.Errorf("unavailable")}
 	model := newScriptModel(failing(down), answer("不会到这里"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{MaxRequestRecoveries: 0, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, func(int) time.Duration { return 0 })}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 0}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, func(int) time.Duration { return 0 })}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.Error(t, err)
@@ -131,7 +131,7 @@ func TestRetrievalZeroLimitsAreUnlimited(t *testing.T) {
 func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("好的", 7))}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend", InterruptedModelResends: 0}})
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}, Loop: LoopConfig{InterruptedModelResends: 0}})
 	require.NoError(t, err)
 	r := agent.AsRunnable()
 	*f.crash = true
@@ -145,12 +145,12 @@ func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {
 
 func TestInterruptedResendTwiceMeansThreeSends(t *testing.T) {
 	for name, enable := range map[string]func(*Spec){
-		"重发 2 次": func(s *Spec) { s.Config.InterruptedModelResends = 2 },
+		"重发 2 次": func(s *Spec) { s.Loop.InterruptedModelResends = 2 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newResendFixture(t, 5)
 			model := &flakyModel{nativeEventModel: nativeModel(answerTurn("一", 7), answerTurn("二", 7), answerTurn("三", 7), answerTurn("四", 7))}
-			spec := Spec{Client: model, Config: AgentConfig{DurableScope: "resend"}}
+			spec := Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}}
 			enable(&spec)
 			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)

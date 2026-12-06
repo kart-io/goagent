@@ -75,12 +75,8 @@ func TestWave2SingleScopeServicesBudgetAndSessionInheritance(t *testing.T) {
 	// 不再在 Spec.Config 中重复配置 SessionLog 或 SessionID：直接从 Scope 继承。
 	agent, err := builder.Build(ctx, builder.Spec{
 		Client: client,
-		Tools:  disp.Tools(),
-		Config: builder.AgentConfig{
-			AgentID:       "wave2-agent",
-			DurableScope:  "wave2-agent",
-			MaxIterations: 3,
-		},
+		Tools:  disp.Tools(), Identity: builder.IdentityConfig{AgentID: "wave2-agent",
+			DurableScope: "wave2-agent"}, Loop: builder.LoopConfig{MaxIterations: 3},
 	})
 	require.NoError(t, err)
 
@@ -95,8 +91,7 @@ func TestWave2SingleScopeServicesBudgetAndSessionInheritance(t *testing.T) {
 
 	// 验证 Spec.Config.SessionLog 与 Scope.SessionLog 冲突时显式报错。
 	_, err = builder.Build(ctx, builder.Spec{
-		Client: client,
-		Config: builder.AgentConfig{SessionLog: session.NewMemoryStore()},
+		Client: client, Context: builder.ContextConfig{SessionLog: session.NewMemoryStore()},
 	})
 	require.Error(t, err)
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))

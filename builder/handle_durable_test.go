@@ -55,7 +55,7 @@ func TestHandleAcceptedInputsSurviveProcessExit(t *testing.T) {
 	const env = "GOAGENT_HANDLE_CRASH_DIR"
 	if dir := os.Getenv(env); dir != "" {
 		started := make(chan struct{})
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("draft")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("draft")), Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
 			close(started)
 			select {}
 		}}}}})
@@ -73,7 +73,7 @@ func TestHandleAcceptedInputsSurviveProcessExit(t *testing.T) {
 	runHandleChild(t, "TestHandleAcceptedInputsSurviveProcessExit", env, dir)
 
 	model := newScriptModel(answer("after followup"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}})
 	require.NoError(t, err)
 	h := agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 	require.Equal(t, "after followup", waitAnswer(t, h).Result)
@@ -107,7 +107,7 @@ func TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck(t *testing.T) {
 	if dir := os.Getenv(env); dir != "" {
 		started, release := make(chan struct{}), make(chan struct{})
 		turns := 0
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("call-1", "lookup"), answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(callTool("call-1", "lookup"), answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 			if turns++; turns == 1 {
 				close(started)
 				<-release
@@ -127,7 +127,7 @@ func TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck(t *testing.T) {
 	runHandleChild(t, "TestHandleClaimedInputIsNotDuplicatedAfterCrashBeforeAck", env, dir)
 
 	model := newScriptModel(answer("done"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}})
 	require.NoError(t, err)
 	h := agent.Start(durableHandleContext(t, newHandleStore(t, dir)), "task")
 	require.Equal(t, "done", waitAnswer(t, h).Result)
@@ -141,7 +141,7 @@ func TestHandleSteerOnceDeduplicatesAfterRestartAndClaim(t *testing.T) {
 	const env = "GOAGENT_HANDLE_STEER_ONCE_DIR"
 	if child := os.Getenv(env); child != "" {
 		started := make(chan struct{})
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("unreachable")), Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 			close(started)
 			select {}
 		}}}}})
@@ -157,7 +157,7 @@ func TestHandleSteerOnceDeduplicatesAfterRestartAndClaim(t *testing.T) {
 	var h *Handle
 	started := make(chan struct{})
 	turns := 0
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 		<-started
 		if turns++; turns == 2 {
 			require.Empty(t, h.PendingInputs(), "第二次请求之前输入已被领取")
@@ -177,7 +177,7 @@ func TestHandleSteerOnceWithoutJournal(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(answer("draft"), answer("done"))
 	turns := 0
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{MaxIterations: 5, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 		if turns++; turns == 1 {
 			close(started)
 			<-release
@@ -213,7 +213,7 @@ func TestHandleInputPersistFailureIsReported(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	boom := errors.New("disk full")
 	model := newScriptModel(answer("done"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
 		close(started)
 		<-release
 		return nil
@@ -235,7 +235,7 @@ func TestHandleInputPersistFailureIsReported(t *testing.T) {
 func TestHandleClaimedFollowupBatchResumesAfterRestart(t *testing.T) {
 	const env = "GOAGENT_HANDLE_FOLLOWUP_CRASH_DIR"
 	build := func(model *scriptModel, hook func(context.Context, *ModelRequest) error) *ConfigurableAgent {
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{DurableScope: "handle", MaxIterations: 2, RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: hook}}}})
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "handle"}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: hook}}}})
 		require.NoError(t, err)
 		return agent
 	}

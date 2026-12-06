@@ -91,12 +91,12 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		spec.Config.MaxIterations = 5
-		spec.Config.TurnStopping = append(spec.Config.TurnStopping, builder.HookRule[builder.TurnStoppingHook]{
+		spec.Loop.MaxIterations = 5
+		spec.Hooks.TurnStopping = append(spec.Hooks.TurnStopping, builder.HookRule[builder.TurnStoppingHook]{
 			Spec: tools.HookSpec{Name: "tool-contract"},
 			Hook: contract.Stop,
 		})
-		spec.Config.OutputValidators = append(spec.Config.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if got.Effects != 1 {
 				return fmt.Errorf("必须恰好执行一次核验工具")
 			}

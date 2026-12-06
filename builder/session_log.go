@@ -17,10 +17,10 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
-// encodeSessionState 校验 AgentConfig.SessionState 的前提并编码构建时的状态。
+// encodeSessionState 校验 Spec.Context.SessionState 的前提并编码构建时的状态。
 func encodeSessionState(log session.Store, st *state.UnifiedState) (json.RawMessage, error) {
 	if log == nil {
-		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_state", "AgentConfig.SessionState 需要配置 AgentConfig.SessionLog")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_state", "Spec.Context.SessionState 需要配置 Spec.Context.SessionLog")
 	}
 	data, err := json.Marshal(st)
 	if err != nil {

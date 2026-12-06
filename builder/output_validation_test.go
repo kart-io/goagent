@@ -29,14 +29,13 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Done: true, Content: "通过", FinishReason: "stop"}})
 			model.chunks = model.turns[0]
 			spec := Spec{
-				Client: model,
-				Config: AgentConfig{MaxIterations: 1},
+				Client: model, Loop: LoopConfig{MaxIterations: 1},
 			}
 			tool := NewMockTool("lookup", "合成工具")
 			switch mode {
 			case "钩子额度不足":
 				spec.Tools = []interfaces.Tool{tool}
-				spec.Config.TurnStopping = []HookRule[TurnStoppingHook]{{
+				spec.Hooks.TurnStopping = []HookRule[TurnStoppingHook]{{
 					Spec: testSpec("stopping", ""),
 					Hook: func(context.Context, *Stopping) (string, error) {
 						t.Fatal("额度不足时不会运行纠正钩子")
@@ -46,10 +45,10 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 			case "直接返回":
 				model.turns = [][]*llm.StreamChunk{{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "lookup", "{}")}}}}
 				spec.Tools = []interfaces.Tool{tool}
-				spec.Config.ReturnDirectTools = []string{"lookup"}
+				spec.Loop.ReturnDirectTools = []string{"lookup"}
 			case "提前结束":
 				spec.Tools = []interfaces.Tool{tool}
-				spec.Config.PreStep = []HookRule[PreStepHook]{{
+				spec.Hooks.PreStep = []HookRule[PreStepHook]{{
 					Spec: testSpec("pre", ""),
 					Hook: func(context.Context, *Step) (PreStepResult, error) {
 						return PreStepResult{Halt: true, Answer: "无效"}, nil
@@ -58,7 +57,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 			case "中间件改写":
 				spec.Middleware = []middleware.Middleware{rewriteOutput{middleware.NewBaseMiddleware("改写")}}
 			}
-			spec.Config.OutputValidators = []OutputValidator{func(_ context.Context, out *AgentOutput) error {
+			spec.Output.OutputValidators = []OutputValidator{func(_ context.Context, out *AgentOutput) error {
 				if mode == "中间件改写" {
 					if out.Result == "通过" {
 						return nil
@@ -84,13 +83,13 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 }
 
 func TestOutputValidatorCancellationPanicAndNil(t *testing.T) {
-	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Config: AgentConfig{OutputValidators: []OutputValidator{nil}}})
+	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Output: OutputConfig{OutputValidators: []OutputValidator{nil}}})
 	require.Error(t, err)
 	for _, mode := range []string{"取消", "异常"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Config: AgentConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
+			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 				if mode == "异常" {
 					panic("验收异常")
 				}
@@ -126,7 +125,7 @@ func TestOutputValidatorRechecksDurableReplay(t *testing.T) {
 		})))
 		d, e := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, e)
-		a, e := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Config: AgentConfig{DurableScope: "验收v1", OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
+		a, e := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Identity: IdentityConfig{DurableScope: "验收v1"}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 			checks++
 			if attempt == 1 {
 				return rejection

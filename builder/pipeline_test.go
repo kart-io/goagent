@@ -36,7 +36,7 @@ func TestPipelineAdditionalContextAndSession(t *testing.T) {
 		}}},
 	}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Config: AgentConfig{SessionID: "sess-1", MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Identity: IdentityConfig{SessionID: "sess-1"}, Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -56,7 +56,7 @@ func TestPipelineStopAbortsRun(t *testing.T) {
 		return tools.PreDecision{Kind: tools.PreStop, Feedback: "budget exhausted"}, nil
 	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Config: AgentConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	var stop *tools.StopError
@@ -70,7 +70,7 @@ func TestPipelineDenyContinuesRun(t *testing.T) {
 		return tools.PreDecision{Kind: tools.PreDeny, Feedback: "use search instead"}, nil
 	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Config: AgentConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)

@@ -46,7 +46,7 @@ func newResendFixtureWithStore(t *testing.T, maxRequests int, inner durable.Stor
 
 func resendAgent(t *testing.T, model llm.Client) *core.StreamRunnable[any, *AgentOutput] {
 	t.Helper()
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend", InterruptedModelResends: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}, Loop: LoopConfig{InterruptedModelResends: 2}})
 	require.NoError(t, err)
 	return agent.AsRunnable()
 }
@@ -207,7 +207,7 @@ func TestModelResendSkipsOrdinaryFailure(t *testing.T) {
 func TestModelResendWithRequestRetries(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("好的", 7)), steps: []error{unavailable(503, 0), nil, unavailable(503, 0)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend", InterruptedModelResends: 2, MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}, Loop: LoopConfig{InterruptedModelResends: 2, MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 
 	*f.crash = true
@@ -231,7 +231,7 @@ func TestModelResendWithRequestRetries(t *testing.T) {
 func TestModelResendIsNotInheritedByChildAgent(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("不应发出", 7))}
-	child, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "resend"}})
+	child, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}})
 	require.NoError(t, err)
 	ctx := withInterruptedModelResend(f.ctx, 2)
 
@@ -260,9 +260,9 @@ func TestModelResendInDurableToolLoop(t *testing.T) {
 		})))
 		dispatch, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, err)
-		spec := Spec{Client: model, Tools: dispatch.Tools(), Config: AgentConfig{DurableScope: "resend"}}
+		spec := Spec{Client: model, Tools: dispatch.Tools(), Identity: IdentityConfig{DurableScope: "resend"}}
 		if resend {
-			spec.Config.InterruptedModelResends = 2
+			spec.Loop.InterruptedModelResends = 2
 		}
 		agent, err := Build(context.Background(), spec)
 		require.NoError(t, err)

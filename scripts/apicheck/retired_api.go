@@ -19,7 +19,7 @@ var retiredAPIEntries = func() map[string]bool {
 		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware", "GetMiddlewareRequest", "PutMiddlewareRequest", "GetMiddlewareResponse", "PutMiddlewareResponse", "ImmutableMiddlewareChain", "NewImmutableMiddlewareChain", "FastMiddlewareChain", "NewFastMiddlewareChain"},
 		"core/execution":   {"RuntimeConfig", "DefaultRuntimeConfig", "RuntimeMetrics", "NewRuntimeMetrics"},
 		"core/durable":     {"operationVersionV1"},
-		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent"},
+		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent", "AgentConfig", "DefaultAgentConfig"},
 		"llm":              {"MockStreamClient", "NewMockStreamClient"},
 		"multiagent":       {"TextStep", "TextNext", "Conversation", "Turn", "CloneConversation", "MergeTurns", "SupervisorTools", "TextOption", "WithRender", "WithLastTurns"},
 		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards"},
@@ -42,7 +42,7 @@ var retiredAPIEntries = func() map[string]bool {
 
 var retiredConfigFields = map[string]map[string]bool{
 	"core/RunnableConfig": {"RetryPolicy": true, "Callbacks": true},
-	"builder/Spec":        {"Callbacks": true},
+	"builder/Spec":        {"Callbacks": true, "Config": true},
 	"plugin/Contribution": {"Callbacks": true},
 	"cache/CacheConfig":   {"Type": true, "MaxSize": true, "CleanupInterval": true},
 	"core/checkpoint/DistributedCheckpointerConfig": {"FailbackDelay": true},

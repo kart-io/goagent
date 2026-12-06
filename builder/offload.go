@@ -23,7 +23,7 @@ func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "同一 Agent 只能装一个 Offload：读取工具名 %q 唯一", constants.ToolReadContextResult)
 	}
 	if b.config.Offloads[0] == nil {
-		return agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentConfig.Offloads 不能包含 nil")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads 不能包含 nil")
 	}
 	readers := 0
 	for _, tool := range toolset {
@@ -32,7 +32,7 @@ func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 		}
 	}
 	if readers != 1 {
-		return agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentConfig.Offloads 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult)
 	}
 	return nil
 }

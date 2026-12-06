@@ -75,12 +75,9 @@ func lastUser(t *testing.T, req llm.CompletionRequest) llm.Message {
 func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*Spec)) *ConfigurableAgent {
 	t.Helper()
 	spec := Spec{
-		Client: model,
-		Config: AgentConfig{
-			SessionID:    "s",
-			SessionLog:   store,
-			DurableScope: "img",
-		},
+		Client: model, Identity: IdentityConfig{SessionID: "s",
+
+			DurableScope: "img"}, Context: ContextConfig{SessionLog: store},
 	}
 	if r != nil {
 		spec.Images = &ImageConfig{Resolve: r.resolve, Policy: p}
@@ -104,7 +101,7 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 	var stepImages, hookImages [][]llm.ImagePart
 	agent := imageAgent(t, model, store, r, ImagePolicy{}, func(spec *Spec) {
 		spec.Tools = []interfaces.Tool{plainTool()}
-		spec.Config.PreStep = append(spec.Config.PreStep, HookRule[PreStepHook]{
+		spec.Hooks.PreStep = append(spec.Hooks.PreStep, HookRule[PreStepHook]{
 			Spec: testSpec("pre", ""),
 			Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 				for _, m := range s.Messages {
@@ -115,7 +112,7 @@ func TestResolverFillsURLOnlyInOutgoingRequest(t *testing.T) {
 				return PreStepResult{}, nil
 			},
 		})
-		spec.Config.RequestHooks = append(spec.Config.RequestHooks, HookRule[RequestHook]{
+		spec.Hooks.RequestHooks = append(spec.Hooks.RequestHooks, HookRule[RequestHook]{
 			Spec: testSpec("request", ""),
 			Hook: func(_ context.Context, req *ModelRequest) error {
 				hookImages = append(hookImages, lastUser(t, *req.Request).Images)
@@ -165,7 +162,7 @@ func TestResolverURLChangeKeepsIntent(t *testing.T) {
 	}}
 	input := UserInput{Text: "看图", Images: []llm.ImagePart{imageRef(1)}}
 	resend := func(spec *Spec) {
-		spec.Config.InterruptedModelResends = 1
+		spec.Loop.InterruptedModelResends = 1
 	}
 
 	// 第一次请求挂起到进程停止，回合未落盘。
@@ -299,7 +296,7 @@ func TestTurnAgeCountsSessionTurnsNotInTurnMessages(t *testing.T) {
 	continued := 0
 	agent := imageAgent(t, model, store, r, ImagePolicy{KeepRecentTurns: 1}, func(spec *Spec) {
 		spec.Tools = []interfaces.Tool{plainTool()}
-		spec.Config.TurnStopping = append(spec.Config.TurnStopping, HookRule[TurnStoppingHook]{
+		spec.Hooks.TurnStopping = append(spec.Hooks.TurnStopping, HookRule[TurnStoppingHook]{
 			Spec: testSpec("stopping", ""),
 			Hook: func(context.Context, *Stopping) (string, error) {
 				// 只在第 2 轮续跑一次：轮次内追加的用户消息不开始新轮次。
@@ -408,8 +405,8 @@ func TestTransientResolverErrorFailsRequest(t *testing.T) {
 		}}
 		var seen []error
 		retry := func(spec *Spec) {
-			spec.Config.MaxRequestRecoveries = 1
-			spec.Config.RequestErrorHooks = append(spec.Config.RequestErrorHooks, HookRule[RequestErrorHook]{
+			spec.Loop.MaxRequestRecoveries = 1
+			spec.Hooks.RequestErrorHooks = append(spec.Hooks.RequestErrorHooks, HookRule[RequestErrorHook]{
 				Spec: testSpec("recover", ""),
 				Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 					seen = append(seen, f.Err)

@@ -80,18 +80,14 @@ func BenchmarkModelCacheVersion(b *testing.B) {
 				build := func(model *cacheModel) *ConfigurableAgent {
 					spec := Spec{
 						Client: model,
-						Tools:  []interfaces.Tool{plainTool()},
-						Config: AgentConfig{
-							SessionID:  "s",
-							SessionLog: session.NewMemoryStore(),
-						},
+						Tools:  []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: session.NewMemoryStore()},
 					}
 					if withMemory {
 						mcCopy := mc
-						spec.Config.LongTermMemory = m
-						spec.Config.ModelCache = &mcCopy
+						spec.Context.LongTermMemory = m
+						spec.Model.ModelCache = &mcCopy
 					} else {
-						spec.Config.ModelCache = &ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey}
+						spec.Model.ModelCache = &ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey}
 					}
 					agent, err := Build(context.Background(), spec)
 					require.NoError(b, err)

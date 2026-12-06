@@ -35,7 +35,7 @@ func TestMultiAgentUsageRootIsNotSumOfNestedOutputs(t *testing.T) {
 			var childTools []interfaces.Tool
 			for index, tokens := range []int{4, 5} {
 				children[index] = nativeModel(answerTurn("child", tokens))
-				child, err := Build(context.Background(), Spec{Client: children[index], Tools: dispatcherFor(t, plainTool()).Tools(), Config: AgentConfig{AgentID: fmt.Sprintf("child-%d", index), DurableScope: fmt.Sprintf("child-%d", index), MaxIterations: 1}})
+				child, err := Build(context.Background(), Spec{Client: children[index], Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: fmt.Sprintf("child-%d", index), DurableScope: fmt.Sprintf("child-%d", index)}, Loop: LoopConfig{MaxIterations: 1}})
 				require.NoError(t, err)
 				tool, err := tools.NewRunnableTool(child.AsRunnable(), tools.RunnableToolConfig[any, *AgentOutput]{
 					Name: fmt.Sprintf("child_%d", index), Description: "child", Version: "v1", ModelInvoking: true,
@@ -54,7 +54,7 @@ func TestMultiAgentUsageRootIsNotSumOfNestedOutputs(t *testing.T) {
 				}}}, answerTurn("summary", 6),
 			)
 			build := func() *ConfigurableAgent {
-				agent, err := Build(context.Background(), Spec{Client: parent, Tools: dispatcherFor(t, childTools...).Tools(), Config: AgentConfig{AgentID: "parent", DurableScope: "parent", ParallelToolCalls: 2, MaxIterations: 2}})
+				agent, err := Build(context.Background(), Spec{Client: parent, Tools: dispatcherFor(t, childTools...).Tools(), Identity: IdentityConfig{AgentID: "parent", DurableScope: "parent"}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 2}})
 				require.NoError(t, err)
 				return agent
 			}

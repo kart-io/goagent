@@ -33,7 +33,7 @@ func TestStreamToolFailureEventCarriesTool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &concurrencyProbe{}
 			model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("1", "bad", "2")}})
-			a, err := Build(context.Background(), Spec{Client: model, Tools: probeTools(t, probe, 4), Config: AgentConfig{ParallelToolCalls: tc.limit, MaxIterations: 3}})
+			a, err := Build(context.Background(), Spec{Client: model, Tools: probeTools(t, probe, 4), Loop: LoopConfig{ParallelToolCalls: tc.limit, MaxIterations: 3}})
 			require.NoError(t, err)
 			events, err := a.ExecuteStream(context.Background(), "q")
 			require.NoError(t, err)

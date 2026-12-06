@@ -115,7 +115,7 @@ func build(ctx context.Context, client *countedClient, store durable.Store, prov
 	g := workflow.NewGraph[state]()
 	modelNode := func(stage, prompt string) workflow.Node[state] {
 		return func(ctx context.Context, s state) (state, error) {
-			a, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: prompt, Config: builder.AgentConfig{DurableScope: stage, MaxIterations: 1, MaxTokens: maxOutput, Temperature: 0, TemperatureSet: true, Timeout: callTimeout}})
+			a, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: prompt, Identity: builder.IdentityConfig{DurableScope: stage}, Loop: builder.LoopConfig{MaxIterations: 1, Timeout: callTimeout}, Model: builder.ModelConfig{MaxTokens: maxOutput, Temperature: 0, TemperatureSet: true}})
 			if err != nil {
 				return s, err
 			}

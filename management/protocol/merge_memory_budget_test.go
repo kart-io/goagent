@@ -76,7 +76,7 @@ func TestRemoteBudgetWithReopenedMemoryV4(t *testing.T) {
 			factory := mergeMemoryFactory{NativeFactory: adapters.NativeFactory{
 				Check: func(context.Context, mg.Version) error { return nil },
 				BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
-					return builder.Spec{Client: model, Tools: dispatcher.Tools(), Config: builder.AgentConfig{LongTermMemory: mem}}, nil, nil
+					return builder.Spec{Client: model, Tools: dispatcher.Tools(), Context: builder.ContextConfig{LongTermMemory: mem}}, nil, nil
 				},
 			}}
 			f := managementtest.NewFixture(t)

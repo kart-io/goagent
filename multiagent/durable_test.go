@@ -149,7 +149,7 @@ func interruptedModel(t *testing.T, e *env, client *mocks.ScriptedClient, resend
 	factory := s.scripted(client, "answer", func(spec *builder.Spec) {
 		tool(spec)
 		if resend {
-			spec.Config.InterruptedModelResends = 2
+			spec.Loop.InterruptedModelResends = 2
 		}
 	})
 	return compile(t, e, agentGraph(t, keyed(factory, key)), "v1")

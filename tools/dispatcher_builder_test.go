@@ -42,7 +42,7 @@ func TestBuilderUsesNativeDispatcherContract(t *testing.T) {
 				return &interfaces.ToolOutput{Success: true, Result: "receipt"}, nil
 			}}
 			d := newTestDispatcher(t, tool, tools.DispatchConfig{})
-			agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: d.Tools(), Config: builder.AgentConfig{MaxIterations: 1, ReturnDirectTools: []string{"refund"}}})
+			agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: d.Tools(), Loop: builder.LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"refund"}}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(durable.WithExecutionKey(context.Background(), "host-effect"), "issue the reviewed refund")
 			if invalid {

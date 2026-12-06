@@ -100,7 +100,7 @@ func TestNativeFactoryApprovalBoundToStoredDecision(t *testing.T) {
 				if err != nil {
 					return builder.Spec{}, nil, err
 				}
-				return builder.Spec{Client: model, Tools: d.Tools(), Config: builder.AgentConfig{MaxIterations: 4}}, nil, nil
+				return builder.Spec{Client: model, Tools: d.Tools(), Loop: builder.LoopConfig{MaxIterations: 4}}, nil, nil
 			}}
 			v := mg.Version{AgentID: "agent", Version: "v1", ConfigHash: "hash"}
 			binding, err := f.Build(ctx, v, r)

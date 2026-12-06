@@ -341,17 +341,17 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 
 	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
 	out.Middleware = slices.Concat(mws, host.Middleware)
-	out.Config.Offloads = slices.Concat(offloads, host.Config.Offloads)
-	out.Config.PromptSections = slices.Concat(sections, host.Config.PromptSections)
-	out.Config.PromptContexts = slices.Concat(contexts, host.Config.PromptContexts)
-	out.Config.PreStep = slices.Concat(preSteps, host.Config.PreStep)
-	out.Config.ToolFilters = slices.Concat(toolFilters, host.Config.ToolFilters)
-	out.Config.RequestHooks = slices.Concat(requestHooks, host.Config.RequestHooks)
-	out.Config.RequestErrorHooks = slices.Concat(requestErrors, host.Config.RequestErrorHooks)
-	out.Config.TurnStopping = slices.Concat(turnStopping, host.Config.TurnStopping)
+	out.Context.Offloads = slices.Concat(offloads, host.Context.Offloads)
+	out.Context.PromptSections = slices.Concat(sections, host.Context.PromptSections)
+	out.Context.PromptContexts = slices.Concat(contexts, host.Context.PromptContexts)
+	out.Hooks.PreStep = slices.Concat(preSteps, host.Hooks.PreStep)
+	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
+	out.Hooks.RequestHooks = slices.Concat(requestHooks, host.Hooks.RequestHooks)
+	out.Hooks.RequestErrorHooks = slices.Concat(requestErrors, host.Hooks.RequestErrorHooks)
+	out.Hooks.TurnStopping = slices.Concat(turnStopping, host.Hooks.TurnStopping)
 
-	if host.Config.MaxRequestRecoveries == 0 && hasRecoveries {
-		out.Config.MaxRequestRecoveries = maxRecoveries
+	if host.Loop.MaxRequestRecoveries == 0 && hasRecoveries {
+		out.Loop.MaxRequestRecoveries = maxRecoveries
 	}
 	return out
 }

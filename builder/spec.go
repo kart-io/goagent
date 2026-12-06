@@ -44,18 +44,28 @@ type Spec struct {
 	ErrorHandler    func(error) error
 	InputSerializer InputSerializer
 	Metadata        map[string]any
-	Config          AgentConfig
+	Identity        IdentityConfig
+	Loop            LoopConfig
+	Model           ModelConfig
+	Context         ContextConfig
+	Hooks           HooksConfig
+	Output          OutputConfig
 }
 
 // Build constructs and initializes a ConfigurableAgent from a declarative Spec.
 func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
-	cfg := DefaultAgentConfig()
-	cfgVal := spec.Config
-	*cfg = cfgVal
+	cfg := &agentConfig{
+		IdentityConfig: spec.Identity,
+		LoopConfig:     spec.Loop,
+		ModelConfig:    spec.Model,
+		ContextConfig:  spec.Context,
+		HooksConfig:    spec.Hooks,
+		OutputConfig:   spec.Output,
+	}
 	if view, ok := execscope.Find[interface{ SessionLog() session.Store }](ctx); ok {
 		if scopeLog := view.SessionLog(); scopeLog != nil {
 			if cfg.SessionLog != nil && cfg.SessionLog != scopeLog {
-				return nil, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Config.SessionLog 与 execution.Scope.SessionLog 冲突")
+				return nil, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Context.SessionLog 与 execution.Scope.SessionLog 冲突")
 			}
 			cfg.SessionLog = scopeLog
 		}

@@ -36,7 +36,7 @@ func TestCompactionAcrossSessionTurnsAndRecall(t *testing.T) {
 		callToolWith("r1", "recall_history", `{"query":"秘密编号"}`), answer("编号是 42"),
 		callToolWith("r2", "recall_history", `{"query":"秘密编号"}`), answer("没有记录"),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{recall}, Config: AgentConfig{SessionLog: log, SessionID: "s", MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{recall}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "秘密编号是 42，"+strings.Repeat("补", 30))
@@ -93,7 +93,7 @@ func TestCompactionKeepsMechanicalState(t *testing.T) {
 		callToolWith("l1", "lookup", `{}`), answer(strings.Repeat("查", 70)),
 		callToolWith("r1", "refund", `{}`), answer("退款完成"),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{lookup, refund}, Config: AgentConfig{SessionLog: session.NewMemoryStore(), SessionID: "s", MaxIterations: 3}})
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{lookup, refund}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "查一下订单")

@@ -308,7 +308,7 @@ func (a *ConfigurableAgent) scopeDurableExecution(ctx context.Context) (context.
 	}
 	scope := a.config.DurableScope
 	if strings.TrimSpace(scope) == "" || strings.TrimSpace(scope) != scope {
-		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable Agent requires a nonempty stable DurableScope; set AgentConfig.DurableScope")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable Agent requires a nonempty stable DurableScope; set Spec.Identity.DurableScope")
 	}
 	// Do not silently move an old unscoped run to new keys: that would rerun
 	// completed tools under different idempotency keys.

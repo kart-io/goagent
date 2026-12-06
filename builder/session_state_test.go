@@ -52,7 +52,7 @@ func replies(answers ...string) *mocks.ScriptedClient {
 
 func newCounterAgent(t *testing.T, store session.Store, answers ...string) *ConfigurableAgent {
 	t.Helper()
-	agent, err := Build(context.Background(), Spec{Client: replies(answers...), Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
+	agent, err := Build(context.Background(), Spec{Client: replies(answers...), Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	return agent
 }
@@ -113,7 +113,7 @@ func TestSessionStateFollowsRewind(t *testing.T) {
 }
 
 func TestSessionStateRequiresLog(t *testing.T) {
-	_, err := Build(context.Background(), Spec{Client: replies(), Config: AgentConfig{SessionState: true}})
+	_, err := Build(context.Background(), Spec{Client: replies(), Context: ContextConfig{SessionState: true}})
 	require.ErrorContains(t, err, "SessionState")
 }
 
@@ -133,7 +133,7 @@ func TestSessionStateRestoresInPlace(t *testing.T) {
 		mocks.ToolCallReply("t1", mocks.ToolCall("c1", "probe", `{}`)),
 		mocks.TextReply("t2", "完成"),
 	)
-	second, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{probe}, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
+	second, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{probe}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	mechanical := second.GetState().Mechanical
 	runTurn(t, second, "a")
@@ -185,7 +185,7 @@ func TestSessionStateDiscardsAbortedTurn(t *testing.T) {
 		}},
 		mocks.TextReply("t3", "三"),
 	)
-	agent, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{newBumpTool()}, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true}})
+	agent, err := Build(context.Background(), Spec{Client: client, Tools: []interfaces.Tool{newBumpTool()}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	setCount(t, agent.GetState().Mechanical, 1)
 	runTurn(t, agent, "a")
@@ -211,7 +211,7 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 		)
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, newBumpTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: client, Tools: dispatched, Config: AgentConfig{SessionID: "a", SessionLog: store, SessionState: true, DurableScope: "replay"}})
+		agent, err := Build(context.Background(), Spec{Client: client, Tools: dispatched, Identity: IdentityConfig{SessionID: "a", DurableScope: "replay"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), session.DurableStore(store, "a"))
 		_, err = agent.AsRunnable().Invoke(ctx, "改")

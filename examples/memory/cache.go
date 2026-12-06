@@ -63,7 +63,7 @@ func eraseBuildRules(ctx context.Context, root string) error {
 		}
 		mc := c.mc
 		_, err = e.agent(mocks.NewScriptedClient(), func(s *builder.Spec) {
-			s.Config.ModelCache = &mc
+			s.Model.ModelCache = &mc
 		})
 		checks = append(checks, configErr(c.name+" 构建", err, c.wantErr))
 	}
@@ -155,7 +155,7 @@ func eraseCase(ctx context.Context, root, name string, mode builder.EraseMode, o
 		return res, err
 	}
 	chat := routedClient(4, route{reply: "你喜欢喝咖啡"})
-	a, err := e.agent(chat, func(s *builder.Spec) { s.Config.ModelCache = &mc })
+	a, err := e.agent(chat, func(s *builder.Spec) { s.Model.ModelCache = &mc })
 	if err != nil {
 		return res, err
 	}

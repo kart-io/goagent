@@ -58,7 +58,7 @@ func TestInvalidSecondToolPlanBlocksWholeRound(t *testing.T) {
 	dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 	require.NoError(t, err)
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("a", "write", `{"stage":"A"}`), nativeCall("b", "write", `{"key":"unexpected"}`)}, Usage: &llm.Usage{TotalTokens: 23}}})
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcher.Tools(), Config: AgentConfig{DurableScope: "agent", MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "agent"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "run")
 	require.ErrorContains(t, err, "invalid arguments")

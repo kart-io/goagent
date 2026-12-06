@@ -18,10 +18,7 @@ func TestBuildSpecCollectsAllValidationProblems(t *testing.T) {
 		State:  &state.UnifiedState{}, // 缺少 Mechanical/Workspace
 		Retrieval: RetrievalConfig{
 			MaxDocuments: -1,
-		},
-		Config: AgentConfig{
-			MaxIterations: -2,
-		},
+		}, Loop: LoopConfig{MaxIterations: -2},
 	})
 	require.Error(t, err)
 	msg := err.Error()

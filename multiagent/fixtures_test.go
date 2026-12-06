@@ -63,7 +63,7 @@ func (s *sessions) scripted(client llm.Client, scope string, configure func(*bui
 	return func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		spec := builder.Spec{Client: client}
 		if scope != "" {
-			spec.Config.DurableScope = scope
+			spec.Identity.DurableScope = scope
 		}
 		if configure != nil {
 			configure(&spec)
@@ -91,7 +91,7 @@ func withTools(t *testing.T, cfg tools.DispatchConfig, list ...interfaces.Tool) 
 	require.NoError(t, err)
 	return func(spec *builder.Spec) {
 		spec.Tools = append(spec.Tools, d.Tools()...)
-		spec.Config.MaxIterations = 4
+		spec.Loop.MaxIterations = 4
 	}
 }
 

@@ -133,7 +133,7 @@ func NewSimpleTranslator(llmClient llm.Client) *SimpleTranslator {
 func createDetectionAgent(llmClient llm.Client, tracker *tokenTracker) *builder.ConfigurableAgent {
 	systemPrompt := `你是语言检测专家。识别文本语言并用中文返回语言名称（如：英语、法语、日语、西班牙语、德语、俄语、中文、韩语等）。只返回语言名称，不要其他内容。`
 
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, UsageHook: tracker.hook}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Identity: builder.IdentityConfig{UsageHook: tracker.hook}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建语言检测代理失败: %v", err)
 	}
@@ -144,7 +144,7 @@ func createDetectionAgent(llmClient llm.Client, tracker *tokenTracker) *builder.
 func createTranslationAgent(llmClient llm.Client, tracker *tokenTracker) *builder.ConfigurableAgent {
 	systemPrompt := `你是专业翻译专家。将输入文本翻译成简体中文。保持原文语气和风格，确保翻译准确、自然、流畅。如果输入已经是中文，保持不变。只返回翻译结果，不要其他内容。`
 
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Config: builder.AgentConfig{MaxIterations: 10, Timeout: 5 * time.Minute, UsageHook: tracker.hook}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: systemPrompt, Identity: builder.IdentityConfig{UsageHook: tracker.hook}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建翻译代理失败: %v", err)
 	}

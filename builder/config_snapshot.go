@@ -3,7 +3,7 @@ package builder
 import "slices"
 
 // snapshotAgentConfig 隔离构建配置的可变容器，宿主资源与函数仍按引用共享。
-func snapshotAgentConfig(config *AgentConfig) *AgentConfig {
+func snapshotAgentConfig(config *agentConfig) *agentConfig {
 	copy := *config
 	copy.Reasoning = config.Reasoning.Clone()
 	copy.OutputValidators = slices.Clone(config.OutputValidators)

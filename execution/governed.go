@@ -85,7 +85,7 @@ func NewGovernedSpec(client llm.Client, s *Scope, agentID string, registry *tool
 	if err != nil {
 		return builder.Spec{}, GovernanceReport{}, err
 	}
-	spec.Config.RequestHooks = append(spec.Config.RequestHooks, builder.HookRule[builder.RequestHook]{
+	spec.Hooks.RequestHooks = append(spec.Hooks.RequestHooks, builder.HookRule[builder.RequestHook]{
 		Spec: tools.HookSpec{Name: HookExecutionGovernance, Owner: builder.OwnerGoAgent},
 		Hook: func(ctx context.Context, _ *builder.ModelRequest) error { return check(ctx) },
 	})

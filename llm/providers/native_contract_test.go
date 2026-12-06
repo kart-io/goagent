@@ -110,12 +110,11 @@ func TestNativeProvidersShareToolCompletionContract(t *testing.T) {
 				tool := &contractTool{}
 				spec := builder.Spec{
 					Client: client,
-					Tools:  []interfaces.Tool{tool},
-					Config: builder.AgentConfig{MaxIterations: 2},
+					Tools:  []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 2},
 				}
 				if mode == "direct" {
-					spec.Config.ReturnDirectTools = []string{"lookup"}
-					spec.Config.MaxIterations = 1
+					spec.Loop.ReturnDirectTools = []string{"lookup"}
+					spec.Loop.MaxIterations = 1
 				}
 				agent, err := builder.Build(context.Background(), spec)
 				require.NoError(t, err)

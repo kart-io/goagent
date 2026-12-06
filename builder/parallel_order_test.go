@@ -49,11 +49,10 @@ func runOrder(t *testing.T, parallel *int, viaDispatcher bool) ([]string, []stri
 	)
 	spec := Spec{
 		Client: model,
-		Tools:  ts,
-		Config: AgentConfig{MaxIterations: 3},
+		Tools:  ts, Loop: LoopConfig{MaxIterations: 3},
 	}
 	if parallel != nil {
-		spec.Config.ParallelToolCalls = *parallel
+		spec.Loop.ParallelToolCalls = *parallel
 	}
 	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)

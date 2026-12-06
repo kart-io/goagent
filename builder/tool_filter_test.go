@@ -46,7 +46,7 @@ func keepFilter(keep ...string) ToolFilterHook {
 func TestToolFilterNarrowsEachStep(t *testing.T) {
 	model := nativeModel(toolCalls(nativeCall("1", "search", "{}")), finalAnswer("答案"))
 	var steps []int
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", "结果"), NewMockTool("calculator", "")}, Config: AgentConfig{MaxIterations: 4, ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("by-step", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", "结果"), NewMockTool("calculator", "")}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("by-step", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
 		steps = append(steps, s.Step)
 		require.Equal(t, []string{"search", "calculator"}, toolNames(s.Tools))
 		if s.Step == 0 {
@@ -70,7 +70,7 @@ func TestToolFilterNarrowsEachStep(t *testing.T) {
 func TestToolFilterChainsInPriorityOrder(t *testing.T) {
 	model := nativeModel(finalAnswer("答案"))
 	var seen []string
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("a", ""), NewMockTool("b", ""), NewMockTool("c", "")}, Config: AgentConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tools.HookSpec{Name: "second", Priority: 1}, Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("a", ""), NewMockTool("b", ""), NewMockTool("c", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tools.HookSpec{Name: "second", Priority: 1}, Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
 		seen = toolNames(s.Tools)
 		return ToolFilterResult{Keep: []string{}}, nil
 	}}, {Spec: tools.HookSpec{Name: "pass"}, Hook: func(context.Context, *ToolSelection) (ToolFilterResult, error) { return ToolFilterResult{}, nil }}, {Spec: tools.HookSpec{Name: "first", Priority: -1}, Hook: keepFilter("a", "b")}}}})
@@ -102,7 +102,7 @@ func TestToolFilterModesAndFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(finalAnswer("答案"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}, Config: AgentConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tt.spec, Hook: tt.hook}}}})
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tt.spec, Hook: tt.hook}}}})
 			require.NoError(t, err)
 			sink := &filterSink{}
 			_, err = agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问")
@@ -132,7 +132,7 @@ func TestToolFilterCannotBypassHostAuthorization(t *testing.T) {
 	})})
 	require.NoError(t, err)
 	model := nativeModel(toolCalls(nativeCall("1", "search", "{}")))
-	agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Config: AgentConfig{MaxIterations: 2, ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("keep-search", ""), Hook: keepFilter("search")}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("keep-search", ""), Hook: keepFilter("search")}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "search")
 	require.ErrorIs(t, err, denied)
@@ -146,7 +146,7 @@ func TestToolFilterReplaysFromJournal(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "filter"), store)
 	run := func(spec tools.HookSpec, hook ToolFilterHook) (*nativeEventModel, error) {
 		model := nativeModel(finalAnswer("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", "")), Config: AgentConfig{DurableScope: "filter", ToolFilters: []HookRule[ToolFilterHook]{{Spec: spec, Hook: hook}}}})
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", "")), Identity: IdentityConfig{DurableScope: "filter"}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: spec, Hook: hook}}}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "问")
 		return model, err
@@ -211,7 +211,7 @@ func TestToolExposureAuthorization(t *testing.T) {
 		var layer1 int
 		var seen []string
 		model := nativeModel(finalAnswer("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: authDispatcher(t, deny, &layer1, newTools()...), Config: AgentConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("f", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: authDispatcher(t, deny, &layer1, newTools()...), Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("f", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
 			seen = toolNames(s.Tools)
 			return ToolFilterResult{Keep: []string{"search"}}, nil
 		}}}}})
@@ -236,7 +236,7 @@ func TestToolExposureAuthorization(t *testing.T) {
 		})})
 		require.NoError(t, err)
 		model := nativeModel(toolCalls(nativeCall("1", "delete", "{}")), finalAnswer("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Config: AgentConfig{MaxIterations: 3}})
+		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Loop: LoopConfig{MaxIterations: 3}})
 		require.NoError(t, err)
 		_, _ = agent.AsRunnable().Invoke(context.Background(), "删")
 		require.False(t, executed)
@@ -266,7 +266,7 @@ func TestToolExposureReplaysFromJournal(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "exposure"), store)
 	run := func(d *tools.Dispatcher) (*nativeEventModel, error) {
 		model := nativeModel(finalAnswer("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Config: AgentConfig{DurableScope: "exposure"}})
+		agent, err := Build(context.Background(), Spec{Client: model, Dispatcher: d, Identity: IdentityConfig{DurableScope: "exposure"}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "问")
 		return model, err
@@ -299,8 +299,8 @@ func TestBuildRejectsConflictingHookSpecs(t *testing.T) {
 		wantErr   string
 	}{
 		{"不同阶段重名", func(s *Spec) {
-			s.Config.PreStep = append(s.Config.PreStep, HookRule[PreStepHook]{Spec: testSpec("guard", ""), Hook: pre})
-			s.Config.ToolFilters = append(s.Config.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("guard", ""), Hook: keepFilter()})
+			s.Hooks.PreStep = append(s.Hooks.PreStep, HookRule[PreStepHook]{Spec: testSpec("guard", ""), Hook: pre})
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("guard", ""), Hook: keepFilter()})
 		}, "more than once"},
 		{"与 Dispatcher 管道钩子重名", func(s *Spec) {
 			reg := tools.NewRegistry()
@@ -308,28 +308,28 @@ func TestBuildRejectsConflictingHookSpecs(t *testing.T) {
 			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Pre: []tools.PreRule{{Spec: testSpec("guard", ""), Hook: allow}}}})
 			require.NoError(t, err)
 			s.Dispatcher = d
-			s.Config.ToolFilters = append(s.Config.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("guard", ""), Hook: keepFilter()})
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("guard", ""), Hook: keepFilter()})
 		}, "more than once"},
 		{"同阶段写同一处", func(s *Spec) {
-			s.Config.ToolFilters = append(s.Config.ToolFilters,
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters,
 				HookRule[ToolFilterHook]{Spec: tools.HookSpec{Name: "a", Writes: []string{"tools"}}, Hook: keepFilter()},
 				HookRule[ToolFilterHook]{Spec: tools.HookSpec{Name: "b", Writes: []string{"tools"}}, Hook: keepFilter()},
 			)
 		}, `both write "tools"`},
 		{"ToolSelect 不支持 soft", func(s *Spec) {
-			s.Config.ToolFilters = append(s.Config.ToolFilters, HookRule[ToolFilterHook]{Spec: tools.HookSpec{Name: "a", Mode: tools.HookSoft}, Hook: keepFilter()})
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters, HookRule[ToolFilterHook]{Spec: tools.HookSpec{Name: "a", Mode: tools.HookSoft}, Hook: keepFilter()})
 		}, `mode "soft"`},
 		{"PreStep 不支持 FailClosed", func(s *Spec) {
-			s.Config.PreStep = append(s.Config.PreStep, HookRule[PreStepHook]{Spec: tools.HookSpec{Name: "a", FailurePolicy: tools.FailClosed}, Hook: pre})
+			s.Hooks.PreStep = append(s.Hooks.PreStep, HookRule[PreStepHook]{Spec: tools.HookSpec{Name: "a", FailurePolicy: tools.FailClosed}, Hook: pre})
 		}, "fail_closed"},
 		{"阶段与注册点不符", func(s *Spec) {
-			s.Config.PreStep = append(s.Config.PreStep, HookRule[PreStepHook]{Spec: tools.HookSpec{Name: "a", Stage: tools.StageToolSelect}, Hook: pre})
+			s.Hooks.PreStep = append(s.Hooks.PreStep, HookRule[PreStepHook]{Spec: tools.HookSpec{Name: "a", Stage: tools.StageToolSelect}, Hook: pre})
 		}, "registered at"},
 		{"名字为空", func(s *Spec) {
-			s.Config.ToolFilters = append(s.Config.ToolFilters, HookRule[ToolFilterHook]{Spec: tools.HookSpec{}, Hook: keepFilter()})
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters, HookRule[ToolFilterHook]{Spec: tools.HookSpec{}, Hook: keepFilter()})
 		}, "must be non-empty"},
 		{"钩子为空", func(s *Spec) {
-			s.Config.ToolFilters = append(s.Config.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("a", ""), Hook: nil})
+			s.Hooks.ToolFilters = append(s.Hooks.ToolFilters, HookRule[ToolFilterHook]{Spec: testSpec("a", ""), Hook: nil})
 		}, "为 nil"},
 	}
 	for _, tt := range tests {

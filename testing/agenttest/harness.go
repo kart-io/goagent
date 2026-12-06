@@ -309,8 +309,8 @@ func (h *Harness) AssertReported(target error) {
 // SessionStore (when spec.Config.SessionLog is nil), failing t on error.
 func (h *Harness) ConfigureSpec(spec builder.Spec, agentID string) builder.Spec {
 	h.t.Helper()
-	if spec.Config.SessionLog == nil {
-		spec.Config.SessionLog = h.session
+	if spec.Context.SessionLog == nil {
+		spec.Context.SessionLog = h.session
 	}
 	configured, err := execution.ConfigureSpec(spec, h.scope, agentID)
 	if err != nil {

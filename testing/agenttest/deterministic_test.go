@@ -33,8 +33,7 @@ func TestDeterministicClockAcrossObserveSessionAndCache(t *testing.T) {
 	)
 	agent := h.BuildAgent(builder.Spec{
 		Client: client,
-		Tools:  disp.Tools(),
-		Config: builder.AgentConfig{MaxIterations: 3},
+		Tools:  disp.Tools(), Loop: builder.LoopConfig{MaxIterations: 3},
 	}, "order-agent")
 
 	out, err := agent.AsRunnable().Invoke(h.Context(), "订单 A-1 到哪了？")

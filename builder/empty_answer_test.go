@@ -41,7 +41,7 @@ func TestEmptyAnswerRetrySucceeds(t *testing.T) {
 				runs = 2
 			}
 			for range runs {
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Config: AgentConfig{DurableScope: "empty", EmptyAnswerRetries: 1, MaxIterations: 3}})
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Identity: IdentityConfig{DurableScope: "empty"}, Loop: LoopConfig{EmptyAnswerRetries: 1, MaxIterations: 3}})
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(ctx, "问题")
 				require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestEmptyAnswerRetryLimits(t *testing.T) {
 				ctx, _ := emptyAnswerContext(t, persistent)
 				empty := []*llm.StreamChunk{{Done: true, FinishReason: "stop"}}
 				model := nativeModel(empty, empty, empty)
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Config: AgentConfig{DurableScope: "empty", EmptyAnswerRetries: tc.retries, MaxIterations: tc.maxRounds}})
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, map[string]int{}), Identity: IdentityConfig{DurableScope: "empty"}, Loop: LoopConfig{EmptyAnswerRetries: tc.retries, MaxIterations: tc.maxRounds}})
 				require.NoError(t, err)
 				_, err = agent.AsRunnable().Invoke(ctx, "问题")
 				if persistent {

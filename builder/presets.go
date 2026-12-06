@@ -14,9 +14,9 @@ import (
 // ConfigureForRAG adds common RAG (retrieval-augmented generation) components to spec.
 func ConfigureForRAG(spec Spec) Spec {
 	spec.Middleware = append(spec.Middleware, middleware.NewTimingMiddleware())
-	spec.Config.MaxTokens = 3000
-	spec.Config.Temperature = 0.3
-	spec.Config.TemperatureSet = true
+	spec.Model.MaxTokens = 3000
+	spec.Model.Temperature = 0.3
+	spec.Model.TemperatureSet = true
 	return spec
 }
 
@@ -33,8 +33,8 @@ func ConfigureForChatbot(spec Spec) Spec {
 			},
 		),
 	)
-	spec.Config.Temperature = 0.8
-	spec.Config.TemperatureSet = true
+	spec.Model.Temperature = 0.8
+	spec.Model.TemperatureSet = true
 	return spec
 }
 
@@ -53,8 +53,8 @@ func ConfigureForAnalysis(spec Spec) Spec {
 			},
 		),
 	)
-	spec.Config.Temperature = 0.1
-	spec.Config.TemperatureSet = true
-	spec.Config.MaxIterations = 20
+	spec.Model.Temperature = 0.1
+	spec.Model.TemperatureSet = true
+	spec.Loop.MaxIterations = 20
 	return spec
 }

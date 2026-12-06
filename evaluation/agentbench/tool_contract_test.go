@@ -89,7 +89,7 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 		ctrl, err := budget.NewDurable(budget.Config{RootKey: "receipt", Version: "v2", MaxModelRequests: 3, MaxToolCalls: 1}, store)
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(budget.WithController(context.Background(), ctrl), "receipt"), store)
-		a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Config: builder.AgentConfig{DurableScope: "strict-v2", MaxIterations: 5, TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
+		a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Identity: builder.IdentityConfig{DurableScope: "strict-v2"}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 		require.NoError(t, err)
 		out, err := a.AsRunnable().Invoke(ctx, "核验后只输出回执")
 		require.NoError(t, err)
@@ -108,7 +108,7 @@ func TestToolContractFailsAfterOneCorrection(t *testing.T) {
 	a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		t.Fatal("不应执行工具")
 		return nil, nil
-	})}, Config: builder.AgentConfig{MaxIterations: 5, TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
+	})}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "只输出回执")
 	require.Error(t, err)

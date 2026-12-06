@@ -24,7 +24,7 @@ type ConfigurableAgent struct {
 	systemPrompt    string
 	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
-	config          *AgentConfig
+	config          *agentConfig
 	errorHandler    func(error) error
 	metadata        map[string]interface{}
 	inputSerializer InputSerializer

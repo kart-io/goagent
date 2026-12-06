@@ -17,7 +17,7 @@ import (
 func TestRunTimeoutIsReportedAsDeadline(t *testing.T) {
 	for i := range 50 {
 		hang := step{run: func(ctx context.Context, _ func(*llm.StreamChunk) bool) { <-ctx.Done() }}
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(hang), Tools: []interfaces.Tool{plainTool()}, Config: AgentConfig{Timeout: 5 * time.Millisecond}})
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(hang), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Timeout: 5 * time.Millisecond}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 		require.ErrorIs(t, err, context.DeadlineExceeded, "run %d", i)

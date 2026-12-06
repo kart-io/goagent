@@ -19,18 +19,13 @@ func TestBuiltAgentKeepsItsConfigurationAndSession(t *testing.T) {
 	spec := Spec{
 		Client:   model,
 		Tools:    []interfaces.Tool{plainTool()},
-		Metadata: map[string]any{"owner": "original"},
-		Config: AgentConfig{
-			SessionID:  "original",
-			MaxTokens:  10,
-			SessionLog: log,
-		},
+		Metadata: map[string]any{"owner": "original"}, Identity: IdentityConfig{SessionID: "original"}, Model: ModelConfig{MaxTokens: 10}, Context: ContextConfig{SessionLog: log},
 	}
 	original, err := Build(ctx, spec)
 	require.NoError(t, err)
 
-	spec.Config.SessionID = "next"
-	spec.Config.MaxTokens = 20
+	spec.Identity.SessionID = "next"
+	spec.Model.MaxTokens = 20
 	spec.Metadata["owner"] = "next"
 	next, err := Build(ctx, spec)
 	require.NoError(t, err)
@@ -66,7 +61,7 @@ func TestBuiltAgentDoesNotAcquireLaterBuilderHooks(t *testing.T) {
 	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	later := errors.New("后续构建专用钩子")
-	spec.Config.RequestHooks = append(spec.Config.RequestHooks, HookRule[RequestHook]{
+	spec.Hooks.RequestHooks = append(spec.Hooks.RequestHooks, HookRule[RequestHook]{
 		Spec: testSpec("request", ""),
 		Hook: func(context.Context, *ModelRequest) error { return later },
 	})

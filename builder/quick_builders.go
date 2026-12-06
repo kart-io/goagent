@@ -19,7 +19,7 @@ import (
 func quickSpec(llmClient llm.Client) Spec {
 	return Spec{
 		Client: llmClient,
-		Config: AgentConfig{
+		Loop: LoopConfig{
 			MaxIterations: shared.DefaultAgentMaxIterations,
 			Timeout:       shared.DefaultAgentExecutionTimeout,
 		},
@@ -96,7 +96,7 @@ func AnalysisAgent(llmClient llm.Client, dataSource interface{}) (*ConfigurableA
 func WorkflowAgent(llmClient llm.Client, workflows map[string]interface{}) (*ConfigurableAgent, error) {
 	spec := quickSpec(llmClient)
 	spec.SystemPrompt = "You are a workflow orchestrator. Execute tasks systematically, validate results, and handle errors gracefully."
-	spec.Config.MaxIterations = 15
+	spec.Loop.MaxIterations = 15
 	spec.Middleware = []middleware.Middleware{
 		middleware.NewLoggingMiddleware(nil),
 		middleware.NewCircuitBreakerMiddleware(5, 30*time.Second),
@@ -118,9 +118,9 @@ func WorkflowAgent(llmClient llm.Client, workflows map[string]interface{}) (*Con
 func MonitoringAgent(llmClient llm.Client, checkInterval time.Duration) (*ConfigurableAgent, error) {
 	spec := quickSpec(llmClient)
 	spec.SystemPrompt = "You are a system monitoring expert. Observe metrics, detect anomalies, and alert on issues promptly."
-	spec.Config.MaxIterations = 100
-	spec.Config.Temperature = 0.3
-	spec.Config.TemperatureSet = true
+	spec.Loop.MaxIterations = 100
+	spec.Model.Temperature = 0.3
+	spec.Model.TemperatureSet = true
 	spec.Middleware = []middleware.Middleware{
 		middleware.NewRateLimiterMiddleware(60, time.Minute),
 		middleware.NewTimingMiddleware(),
@@ -137,10 +137,10 @@ func MonitoringAgent(llmClient llm.Client, checkInterval time.Duration) (*Config
 func ResearchAgent(llmClient llm.Client, sources []string) (*ConfigurableAgent, error) {
 	spec := quickSpec(llmClient)
 	spec.SystemPrompt = "You are a research expert. Gather information from multiple sources, synthesize findings, and provide comprehensive, well-cited reports."
-	spec.Config.MaxTokens = 4000
-	spec.Config.Temperature = 0.5
-	spec.Config.TemperatureSet = true
-	spec.Config.MaxIterations = 15
+	spec.Model.MaxTokens = 4000
+	spec.Model.Temperature = 0.5
+	spec.Model.TemperatureSet = true
+	spec.Loop.MaxIterations = 15
 	spec.Middleware = []middleware.Middleware{
 		middleware.NewTimingMiddleware(),
 	}

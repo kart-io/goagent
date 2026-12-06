@@ -51,7 +51,7 @@ func TestModelRetryRecoversTransientFailure(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 3})
 	require.NoError(t, err)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 5)), steps: []error{unavailable(503, 0)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(budget.WithController(context.Background(), c), "q")
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestModelRetryStopsWhenNotRetryable(t *testing.T) {
 				ctx, cancel = tc.ctx()
 			}
 			defer cancel()
-			agent, err := Build(context.Background(), Spec{Client: tc.model, Config: AgentConfig{MaxRequestRecoveries: tc.retries, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(tc.retries, noWait)}}}})
+			agent, err := Build(context.Background(), Spec{Client: tc.model, Loop: LoopConfig{MaxRequestRecoveries: tc.retries}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(tc.retries, noWait)}}}})
 			require.NoError(t, err)
 			started := time.Now()
 			_, err = agent.AsRunnable().Invoke(ctx, "q")
@@ -97,7 +97,7 @@ func TestModelRetryStopsWhenNotRetryable(t *testing.T) {
 
 func TestModelRetryDoesNotRepeatEmittedText(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Delta: "半句"}, {Done: true, Error: unavailable(503, 0)}}, answerTurn("完整", 1))}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 	var pe *llm.ProviderError
@@ -108,7 +108,7 @@ func TestModelRetryDoesNotRepeatEmittedText(t *testing.T) {
 // 调用方声明能丢弃中途输出后，已输出片段的失败请求照常重试，最终答复只来自重试成功的那次。
 func TestModelRetryReplaysPartialOutputWhenAllowed(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel([]*llm.StreamChunk{{Delta: "半句"}, {Done: true, Error: unavailable(503, 0)}}, answerTurn("完整", 1))}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 2, ReplayablePartialOutput: true, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 2, ReplayablePartialOutput: true}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "q")
 	require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestModelRetryReplaysPartialOutputWhenAllowed(t *testing.T) {
 
 func TestModelRetryHonorsRetryAfter(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(429, 60*time.Millisecond)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, func(int) time.Duration { return time.Hour })}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, func(int) time.Duration { return time.Hour })}}}})
 	require.NoError(t, err)
 	started := time.Now()
 	out, err := agent.AsRunnable().Invoke(context.Background(), "q")
@@ -129,7 +129,7 @@ func TestModelRetryHonorsRetryAfter(t *testing.T) {
 
 func TestModelRetryDoesNotWaitBeyondRetryAfterCap(t *testing.T) {
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(429, 2*constants.MaxModelRetryAfter)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 1, Timeout: time.Hour, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 1, Timeout: time.Hour}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
 	require.NoError(t, err)
 	started := time.Now()
 	_, err = agent.AsRunnable().Invoke(context.Background(), "q")
@@ -143,7 +143,7 @@ func TestModelRetryRejectedByBudgetBeforeSend(t *testing.T) {
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 1})
 	require.NoError(t, err)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("ok", 1)), steps: []error{unavailable(503, 0)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{MaxRequestRecoveries: 3, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(3, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 3}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(3, noWait)}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(budget.WithController(context.Background(), c), "q")
 	require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
@@ -171,13 +171,13 @@ func TestModelRetryDurableReplayUsesSuccessfulAttemptKey(t *testing.T) {
 	require.NoError(t, err)
 	ctx = budget.WithController(ctx, c)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 7)), steps: []error{unavailable(503, 0)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "retry", MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "retry"}, Loop: LoopConfig{MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 	first, err := agent.AsRunnable().Invoke(ctx, "q")
 	require.NoError(t, err)
 
 	// 修改重试配置后恢复：不因意图变化被拒绝，也不发新请求。
-	resumed, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "retry", MaxRequestRecoveries: 5, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, noWait)}}}})
+	resumed, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "retry"}, Loop: LoopConfig{MaxRequestRecoveries: 5}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, noWait)}}}})
 	require.NoError(t, err)
 	model.turns = nil
 	second, err := resumed.AsRunnable().Invoke(ctx, "q")
@@ -214,7 +214,7 @@ func TestModelRetryCrashDuringRetryNeedsHostAttention(t *testing.T) {
 	require.NoError(t, err)
 	ctx = budget.WithController(ctx, c)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("好的", 7)), steps: []error{unavailable(503, 0)}}
-	agent, err := Build(context.Background(), Spec{Client: model, Config: AgentConfig{DurableScope: "retry", MaxRequestRecoveries: 2, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "retry"}, Loop: LoopConfig{MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(2, noWait)}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "q")
 	require.ErrorContains(t, err, "crash")
@@ -235,7 +235,7 @@ func TestModelRetryInToolLoop(t *testing.T) {
 		answerTurn("三十天", 1),
 	), steps: []error{nil, unavailable(502, 0)}}
 	lookup := &countingEventTool{MockTool: NewMockTool("lookup", "30")}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup}, Config: AgentConfig{MaxIterations: 2, MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup}, Loop: LoopConfig{MaxIterations: 2, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
 	require.NoError(t, err)
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 3})
 	require.NoError(t, err)
@@ -258,7 +258,7 @@ func TestRequestErrorInDurableToolLoop(t *testing.T) {
 		require.NoError(t, reg.Register(plainTool()))
 		dispatch, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatch.Tools(), Config: AgentConfig{DurableScope: "retry", MaxRequestRecoveries: 1, RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: hook}}}})
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatch.Tools(), Identity: IdentityConfig{DurableScope: "retry"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: hook}}}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "q")
 		return model, err
