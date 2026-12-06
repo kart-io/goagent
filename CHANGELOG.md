@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 记忆、关系、主题按顺序依次放入，各条目 JSON 编码后的字符数合计不超过 `memory.Config.RecallRunes`。外层键名、括号和逗号不计入，所以整个输出可能略超过这个值。与召回块共用这一额度，不新增配置。放不下的条目跳过，排在后面、更短的条目仍可放入。
 - 记忆在前，占满额度时关系与主题返回空数组。`RecallRunes` 过小，或单条记录就超过额度时，结果为空，只带 `omitted`。
 - 有条目没放下时，结果带 `omitted` 字段，值为跳过的条数；全部放入时不带这个字段。
+- `memory_save`、`memory_replace` 拒绝按当前 `RecallRunes` 放不进召回块或单条 `memory_search` 结果的正文，返回 `KindInvalidInput`，不写入。此前这样的记录能写入，但模型永远读不到。分数的编码长度随宿主权重变化，检查按最长的编码计算，因此可写入的正文比实际能放下的最多短约 23 个字符。宿主经 `Remember`、`Update` 写入不受此限，可用 `Recall` 读取完整记录。
 
 ### 新增：模型响应后钩子 `Hooks.ResponseHooks`
 

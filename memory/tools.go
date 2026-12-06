@@ -2,8 +2,11 @@ package memory
 
 import (
 	"context"
+	"math"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -27,7 +30,7 @@ func (m *Memory) Tools() []interfaces.Tool {
 				items := make([]map[string]any, len(found))
 				var names []string
 				for i, r := range found {
-					items[i] = map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": r.Score}
+					items[i] = searchItem(r.Record, r.Score)
 					names = append(names, r.Entities...)
 				}
 				graph, err := m.Related(ctx, query, names, m.cfg.GraphHops, m.cfg.GraphRelations)
@@ -129,11 +132,37 @@ func (m *Memory) saveFromArgs(ctx context.Context, args map[string]any, replaces
 	if v, ok := args["importance"]; ok {
 		importance = number(v)
 	}
+	r := Record{ID: uuid.NewString(), Kind: Kind(kind), Content: content, Importance: importance, Pinned: pinned}
+	if err := m.checkRecallable(r); err != nil {
+		return Record{}, err
+	}
 	scope, err := m.saveScope(ctx)
 	if err != nil {
 		return Record{}, err
 	}
-	return m.remember(ctx, Record{Kind: Kind(kind), Content: content, Importance: importance, Pinned: pinned}, scope, replaces)
+	return m.remember(ctx, r, scope, replaces)
+}
+
+func searchItem(r Record, score float64) map[string]any {
+	return map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": score}
+}
+
+// checkRecallable 拒绝模型写入的、按当前 RecallRunes 放不进召回块或单条 memory_search 结果的正文：
+// 这样的记录模型永远读不到。召回行按未钉住的类别标签计算（钉住后标签更短），分数按编码最长的值计算。
+func (m *Memory) checkRecallable(r Record) error {
+	r.Pinned = false
+	if r.Kind == "" {
+		r.Kind = KindFact
+	}
+	b, err := json.Marshal(searchItem(r, -math.MaxFloat64))
+	if err != nil {
+		return err
+	}
+	over := max(utf8.RuneCountInString(recordItem(nil, "", r).line)-(m.cfg.RecallRunes-recallHeaderRunes), utf8.RuneCount(b)-m.cfg.RecallRunes)
+	if over > 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记忆正文 %d 个字符，超出召回上限 %d 个字符，写入后无法被检索到；请缩短或拆成多条", utf8.RuneCountInString(r.Content), over)
+	}
+	return nil
 }
 
 type memoryTool struct {

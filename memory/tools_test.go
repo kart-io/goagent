@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -278,4 +279,92 @@ func TestMemorySearchDefaultRecallRunes(t *testing.T) {
 	require.Less(t, kept, n, "默认额度放不下 50 条")
 	require.LessOrEqual(t, got.used(), constants.DefaultMemoryRecallRunes)
 	requireOmitted(t, got, n-kept)
+}
+
+// memory_save 与 memory_replace 只接受按当前 RecallRunes 能被模型读到的正文：上限处写入后召回块与 memory_search 都能返回，
+// 多一个字符即拒绝且不写入。检查按编码最长的分数计算，实际分数最短只有 1 个字符，因此再多 scoreSlack 个字符的正文
+// 由宿主经 Remember 写入时，无论分数是多少，召回块或 memory_search 至少一处放不下。
+func TestMemoryWriteToolsRejectUnrecallableContent(t *testing.T) {
+	const recallRunes, query = 400, "结算周期"
+	scoreSlack := len("-1.7976931348623157e+308") - len("0")
+	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
+	ctx := WithNamespace(context.Background(), testNS...)
+	fresh := func(t *testing.T) *Memory {
+		return newMemory(t, Config{RecallRunes: recallRunes, Now: func() time.Time { return at }})
+	}
+	save := func(m *Memory, args map[string]any) (string, error) {
+		out, err := memoryToolNamed(m, constants.ToolMemorySave).Invoke(ctx, &interfaces.ToolInput{Args: args})
+		if err != nil {
+			return "", err
+		}
+		var res struct {
+			ID string `json:"id"`
+		}
+		return res.ID, json.Unmarshal([]byte(out.Result.(string)), &res)
+	}
+	cases := []struct {
+		name, filler, kind string
+	}{
+		{"中文", "账", ""},
+		{"ASCII", "a", ""},
+		{"JSON 转义加倍", "\"", ""},
+		{"skill 类别", "账", "skill"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			content := func(n int) string { return query + strings.Repeat(tc.filler, n) }
+			args := func(n int) map[string]any {
+				a := map[string]any{"content": content(n)}
+				if tc.kind != "" {
+					a["kind"] = tc.kind
+				}
+				return a
+			}
+			lo, hi := 0, recallRunes // content(lo) 可写入，content(hi) 被拒绝
+			_, err := save(fresh(t), args(lo))
+			require.NoError(t, err)
+			for hi-lo > 1 {
+				mid := (lo + hi) / 2
+				if _, err := save(fresh(t), args(mid)); err == nil {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+
+			m := fresh(t)
+			id, err := save(m, args(lo))
+			require.NoError(t, err)
+			got := runSearch(t, m, ctx, query, 5)
+			require.Equal(t, []string{id}, got.ids["memories"])
+			requireOmitted(t, got, 0)
+			block, err := m.RecallBlock(ctx, query)
+			require.NoError(t, err)
+			require.Contains(t, block, content(lo))
+
+			m = fresh(t)
+			_, err = save(m, args(hi))
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "错误码：%v", err)
+			_, s, err := m.read(ctx, testNS)
+			require.NoError(t, err)
+			require.Empty(t, s.Records, "拒绝时不写入")
+
+			hostID := uuid.NewString() // 与工具生成的 ID 等长，召回行与条目长度才可比
+			_, err = m.Remember(ctx, Record{ID: hostID, Kind: Kind(tc.kind), Content: content(hi + scoreSlack), Importance: 0.5})
+			require.NoError(t, err, "宿主写入不受召回上限限制")
+			got = runSearch(t, m, ctx, query, 5)
+			block, err = m.RecallBlock(ctx, query)
+			require.NoError(t, err)
+			require.True(t, len(got.ids["memories"]) == 0 || !strings.Contains(block, content(hi+scoreSlack)), "超出上限的正文至少有一处读不到")
+
+			replace := args(hi)
+			replace["id"] = hostID
+			_, err = memoryToolNamed(m, constants.ToolMemoryReplace).Invoke(ctx, &interfaces.ToolInput{Args: replace})
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "memory_replace 同样拒绝：%v", err)
+			_, s, err = m.read(ctx, testNS)
+			require.NoError(t, err)
+			require.Len(t, s.Records, 1)
+			require.True(t, s.Records[hostID].Valid(), "拒绝时旧记录不失效")
+		})
+	}
 }
