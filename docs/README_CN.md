@@ -58,6 +58,7 @@ GoAgent 是嵌入 Go 服务的 Agent 执行内核：原生工具循环、类型�
 
 ## 架构与设计
 
+- [代码设计与功能思维导读](architecture/CODE_READING_GUIDE_CN.md)：全局 8 层分层、功能模块树、3 条核心执行链路与源码阅读路线
 - [架构概述](architecture/ARCHITECTURE.md)、[组件关系图](architecture/COMPONENT_DIAGRAM.md)、[导入层级](architecture/IMPORT_LAYERING.md)
 - [设计概述](design/DESIGN_OVERVIEW.md)、[时序图](design/SEQUENCE_DIAGRAMS.md)、[流程图](design/FLOW_DIAGRAMS.md)
 - [Harness 核心设计](design/HARNESS_CORE_DESIGN.md)

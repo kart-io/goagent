@@ -233,7 +233,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 | [evaluation/agentbench](evaluation/agentbench/README.md) | 可复现的任务评测 |
 | [testing](testing/) | Mock、测试工具与会话日志回放 |
 
-其他包：`cache`、`errors`、`interfaces`、`parsers`、`store`、`middleware`、`devtools`、`utils`。
+其他包：`cache`、`errors`、`interfaces`、`parsers`、`store`、`devtools`、`utils`。
 
 ## 文档
 

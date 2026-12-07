@@ -1,6 +1,6 @@
 # GoAgent 定位与四仓库边界
 
-状态：已定稿（作为 [ADPS 重构方案](ADPS_REFACTOR_DESIGN.md) 的前置约束）　日期：2026-12-03
+状态：已定稿（作为 [ADPS 重构方案](archive/ADPS_REFACTOR_DESIGN.md) 的前置约束）　日期：2026-12-03
 
 本文回答三个问题，并据此调整 ADPS 重构方案的任务归属：
 
@@ -100,7 +100,7 @@ flowchart LR
 “状态”列含义：
 
 - **既有**：代码已具备；
-- **Tx.y**：由 [ADPS 方案](ADPS_REFACTOR_DESIGN.md)第 5 节对应任务交付；
+- **Tx.y**：由 [ADPS 方案](archive/ADPS_REFACTOR_DESIGN.md)第 5 节对应任务交付；
 - **另立**：另行立项；
 - **不做**：见 1.2 或 ADPS 方案 6.1。
 
@@ -209,7 +209,7 @@ flowchart LR
 
 ## 6. 与既有设计文档的关系
 
-- [ADPS_REFACTOR_DESIGN.md](ADPS_REFACTOR_DESIGN.md)：
+- [ADPS_REFACTOR_DESIGN.md](archive/ADPS_REFACTOR_DESIGN.md)：
   - 任务归属以本文第 3、4 节为准；
   - 该方案第 5 节已按本文调整 T2.10、T3.3 与“另行立项”中的评测和 G3。
 - [MEMORY_GOVERNANCE.md](MEMORY_GOVERNANCE.md)：

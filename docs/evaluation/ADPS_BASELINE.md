@@ -1,6 +1,6 @@
 # ADPS 重构评测基线
 
-状态：第一版（2026-12-03）。本文是 [ADPS 重构方案](../design/ADPS_REFACTOR_DESIGN.md) 在动代码前的基线记录，对应 ADPS 六步选型法的第 2 步「运行基线」。按[定位文档](../design/GOAGENT_POSITIONING.md) 4.1，任务集、原始结果与评审器都留在 goagent-examples 与 `~/cs-eval-archive`，本文只引用并汇总，不复制原件。
+状态：第一版（2026-12-03）。本文是 [ADPS 重构方案](../design/archive/ADPS_REFACTOR_DESIGN.md) 在动代码前的基线记录，对应 ADPS 六步选型法的第 2 步「运行基线」。按[定位文档](../design/GOAGENT_POSITIONING.md) 4.1，任务集、原始结果与评审器都留在 goagent-examples 与 `~/cs-eval-archive`，本文只引用并汇总，不复制原件。
 
 ## 1. 结论
 

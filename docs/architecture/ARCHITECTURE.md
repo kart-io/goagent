@@ -11,7 +11,7 @@ GoAgent（`github.com/kart-io/goagent`）是 Go 的 Agent 执行内核：Builder
 
 ## 技术栈
 
-- 最低 Go 1.27.0，开发工具链 Go 1.27.3（以 `go.mod` 声明为准）
+- 最低 Go 1.27.0，开发工具链 Go 1.27.4（以 `go.mod` 声明为准）
 - 模型：`github.com/sashabaranov/go-openai`（OpenAI 兼容协议）、`google.golang.org/genai`（Gemini）、`github.com/anthropics/anthropic-sdk-go/v2`（Anthropic）；Ollama、Kimi、SiliconFlow 是 OpenAI 兼容预设，见 `llm/providers`
 - MCP：官方 `github.com/modelcontextprotocol/go-sdk`
 - 观测：OpenTelemetry（trace/metric/OTLP gRPC 导出）、Prometheus client
@@ -79,8 +79,6 @@ graph TD
     providers --> common[llm/common]
     mcpremote[mcp/remote] --> tools
     mcpremote --> durable
-    middleware --> coremw
-    middleware --> observability
     observability --> observe
     devtools --> workflow
     devtools --> observe
@@ -125,7 +123,7 @@ graph TD
 | `mcp/remote` | 基于官方 SDK 的 MCP 客户端适配 |
 | `revision`、`management/adapters` | 宿主层不可变配置与工件归档、精确程序加载；management 的 Version、Session、Task 固定归档身份，不向执行内核引入版本发布逻辑 |
 | `skills`、`tools/skill` | 与内核无关的本地技能目录、格式解析和受限资源读取；可选 `load_skill` 工具。Harness 保留来源配置、授权、提示词与 Manifest 装配 |
-| `middleware`、`observability` | Agent 中间件实现（LLM 工具选择、动态提示词、可观测性等）；OTel 遥测提供者、指标与跨服务追踪 |
+| `observability` | OTel 遥测提供者、指标与跨服务追踪 |
 | `parsers` | 输出解析器（JSON、结构化、列表、枚举等） |
 | `codec` | 统一的数据格式编解码入口，与 Kubernetes 一样一种格式一个子包：`codec/json`（`Marshal`、`Unmarshal`、`Encode`、`Strict` 等）、`codec/yaml`（经 JSON 转换，结构体只需 json 标签）；`codec` 提供按名称或扩展名选择的 `Codec` 接口、`ReadFile` 读取配置文件、`Convert` 按 json 标签转换通用值；其余代码不直接使用 JSON/YAML/TOML/XML 库与 mapstructure |
 | `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装） |

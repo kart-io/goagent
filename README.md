@@ -235,7 +235,7 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 | [evaluation/agentbench](evaluation/agentbench/README.md) | Reproducible task evaluation |
 | [testing](testing/) | Mocks, test utilities and session-log replay |
 
-Other packages: `cache`, `errors`, `interfaces`, `parsers`, `store`, `middleware`, `devtools`, `utils`.
+Other packages: `cache`, `errors`, `interfaces`, `parsers`, `store`, `devtools`, `utils`.
 
 ## Documentation
 

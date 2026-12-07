@@ -19,7 +19,7 @@ The list matches import paths exactly; a subpackage is stable only if it is list
 
 ## Experimental packages
 
-Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness`, `cache`, `codec`, `parsers`, `store`, `skills`, `plugin`, `revision`, `observability`, `middleware`, `utils`, `testing`, `core/flow`, the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`) and `workflow/refund`.
+Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness`, `cache`, `codec`, `parsers`, `store`, `skills`, `plugin`, `revision`, `observability`, `utils`, `testing`, `core/flow`, the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`) and `workflow/refund`.
 
 Experimental packages may change in any minor release. Breaking changes are still listed with migration steps in [CHANGELOG.md](../CHANGELOG.md).
 
