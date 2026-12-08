@@ -143,6 +143,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **升级影响**：不需要 DDL，新字段写在会话文档的 JSON 里。经 HTTP API、MCP 或升级前经 A2A 建立的会话没有 `owner`，升级后不能再经 A2A 续写，其下任务经 A2A 访问返回 not found；把旧会话 ID 当 contextId 发来会新建一个映射会话。管理服务与 worker 必须一次性全部升级、不能新旧混跑：旧版本整体编码写回 `Session` 时会丢掉 `context_id` 与 `owner`，之后这段对话按不存在拒绝。客户端侧的 contextId 派生（W-G）须在服务端升级后再发布，否则旧服务端按会话 ID 查找派生值，返回 not found。
 
+### 破坏性变更：`a2a/remote.Tool` 不再接受模型给的 message_id 与 context_id，任务操作限于本会话
+
+此前工具 schema 含 `message_id` 与 `context_id`，模型可以复用或伪造消息 ID、把消息发进任意对话；`get`、`cancel` 与带 `task_id` 的 `send` 直接按模型给的 taskId 调用远端，模型能查询、取消或接续同一主体下的任何任务。现在：
+
+- schema 只剩 `action`、`task_id`、`input`；传 `message_id` 或 `context_id` 按未知参数拒绝。
+- 消息 ID 为 `goagent-msg-` 加工具名、会话 ID（`tools.SessionIDFrom`）、`ToolInput.ExecutionKey` 与 `ToolInput.CallID` 经长度前缀编码后的 sha256：同一调用重试复用原 ID，换会话不碰撞。只用 CallID 不够：供应方可能每轮都从 `call_0` 开始，同一会话后一轮的发送会被远端当作前一轮的重试，返回旧任务。`Dispatcher` 在持久运行中为每次调用派生执行键，Builder 只在绑定日志时给 CallID 加轮次；没有日志、缺执行键或 CallID 时每次调用随机生成，这类发送被宿主重试时会重复发出。持久发送（`WithDurableInput`）缺 CallID 或执行键时拒绝；发送意图记录消息 ID 与 contextId，恢复时会话 ID 必须与暂停前相同，否则返回 `KindConflict`。Builder 默认每次构建生成新会话 ID，持久使用须设置稳定的 `Identity.SessionID` 或经 `tools.WithSessionID` 提供。接续输入的消息 ID 仍为 `<首条消息 ID>/input/<n>`。
+- contextId 为 `goagent-ctx-` 加工具名与会话 ID 的 sha256：同一会话的发送落在同一远端对话，远端看不到本地会话 ID 原文。
+- `get`、`cancel` 与带 `task_id` 的 `send` 先 `GetTask`，任务的 contextId 不等于本会话派生值时返回 `KindNotFound`，不发出取消或消息。
+- 上下文没有会话 ID 时所有操作返回 `KindInvalidConfig`。Builder 默认为每个 Agent 生成会话 ID；直接经 `Dispatcher` 或 `Invoke` 调用的宿主须用 `tools.WithSessionID` 或执行 Scope 提供。
+
+**升级影响**：goagent 自家的 `management/a2a` 服务端须先升级到上一节的 contextId 映射，否则旧服务端按会话 ID 查找派生 contextId，返回 not found。远端若不保留客户端传入的 contextId、改用自己分配的值，`get`、`cancel` 与接续 `send` 会一律按不存在拒绝。升级前在模型上下文中拿到的 taskId 属于旧 contextId，升级后无法再经本工具访问。升级前须让在 A2A 输入上暂停的持久运行全部结束：恢复时日志里的发送意图仍是模型给的 `message_id`、`context_id`，与派生值对不上；旧参数含 `message_id`，也会被严格解码拒绝。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

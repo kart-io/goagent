@@ -25,6 +25,7 @@ import (
 	"github.com/kart-io/goagent/management/mcpserver"
 	"github.com/kart-io/goagent/management/protocol"
 	mcpremote "github.com/kart-io/goagent/mcp/remote"
+	"github.com/kart-io/goagent/tools"
 )
 
 type endpoints struct {
@@ -263,7 +264,7 @@ func TestA2AInputResumeAndRemoteTool(t *testing.T) {
 	e := serve(t, ctx, f, se.AgentID)
 	tool, err := a2aremote.Tool(e.a2a, "remote_agent", "调用外部 Agent")
 	require.NoError(t, err)
-	out, err := tool.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"action": "send", "message_id": "send", "context_id": se.ID, "input": "工作"}})
+	out, err := tool.Invoke(tools.WithSessionID(ctx, "host-session"), &interfaces.ToolInput{CallID: "send", Args: map[string]any{"action": "send", "input": "工作"}})
 	require.NoError(t, err)
 	waiting := out.Result.(*api.Task)
 	v := view(t, waiting.Metadata["goagent"])

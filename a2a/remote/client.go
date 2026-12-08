@@ -3,6 +3,9 @@ package remote
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -167,17 +170,34 @@ func WithDelegationRole(role string) Option {
 	return func(o *options) { o.delegationRole = role }
 }
 
-// WithDurableInput 让 send 在持久运行中以 durable 等待处理远端的 input-required：每次发送记入日志，
-// 任务等待输入时以 durable.Await 暂停，Continuation 的 Info 是该任务的 JSON；宿主以任意 JSON 恢复后，
-// 该输入作为下一条消息发往同一任务，消息 ID 由原 message_id 派生，已完成的发送回放而不重发。
-// version 是持久 intent 版本（ToolMetadata.IntentVersion），不能为空；此时工具不再声明持久策略。
-// 不在持久运行中时 send 照旧返回等待输入的任务。
+// WithDurableInput makes send handle a remote input-required state with a
+// durable wait inside a durable run. Each send is journaled; while the task
+// waits for input the run pauses with durable.Await and the Continuation Info
+// is the task JSON. The host resumes with any JSON, which is sent as the next
+// message to the same task with an ID derived from the first message ID;
+// completed sends are replayed, not resent. version is the durable intent
+// version (ToolMetadata.IntentVersion) and must not be empty; the tool then no
+// longer declares a durable policy. Outside a durable run send still returns
+// the waiting task. A durable send requires ToolInput.CallID and
+// ToolInput.ExecutionKey (the Dispatcher supplies both) and otherwise fails
+// with KindInvalidConfig. The message ID and contextId are recorded in the
+// send intent, so the session ID must stay the same across resumes: resuming
+// under another session ID fails with KindConflict.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }
 
-// Tool 将 send/get/cancel 暴露为一个工具；人工回复使用 task_id 和结构化 input。
-// send 等到完成或等待输入后返回完整任务；不会自动替用户作审批决定。
+// Tool exposes send, get and cancel as one tool; human replies use task_id
+// and a structured input. send returns the full task once it completes or
+// waits for input, and never makes approval decisions on the user's behalf.
+// The message ID and contextId are derived by the framework and cannot be set
+// by the model: the contextId from the tool name and the session
+// (tools.SessionIDFrom), the message ID additionally from
+// ToolInput.ExecutionKey and ToolInput.CallID. Without a durable journal or
+// either of those, every call uses a fresh random message ID. get, cancel and
+// send with task_id first fetch the task and only act on tasks whose contextId
+// belongs to the current session.
+// Calls without a session are rejected.
 func Tool(client *a2aclient.Client, name, description string, opts ...Option) (interfaces.Tool, error) {
 	if client == nil || name == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 客户端和工具名不能为空")
@@ -189,7 +209,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 	if o.durableInput != nil && *o.durableInput == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 持久输入需要版本")
 	}
-	schema := `{"type":"object","properties":{"action":{"type":"string","enum":["send","get","cancel"]},"message_id":{"type":"string"},"context_id":{"type":"string"},"task_id":{"type":"string"},"input":{}},"required":["action"],"additionalProperties":false}`
+	schema := `{"type":"object","properties":{"action":{"type":"string","enum":["send","get","cancel"]},"task_id":{"type":"string"},"input":{}},"required":["action"],"additionalProperties":false}`
 	t := tools.NewBaseTool(name, description, schema, func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		if in == nil {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 工具输入不能为空")
@@ -199,15 +219,18 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			return nil, err
 		}
 		var args struct {
-			Action    string          `json:"action"`
-			MessageID string          `json:"message_id"`
-			ContextID string          `json:"context_id"`
-			TaskID    string          `json:"task_id"`
-			Input     json.RawMessage `json:"input"`
+			Action string          `json:"action"`
+			TaskID string          `json:"task_id"`
+			Input  json.RawMessage `json:"input"`
 		}
 		if err = json.Unmarshal(raw, &args, json.Strict); err != nil {
 			return nil, err
 		}
+		sessionID := tools.SessionIDFrom(ctx)
+		if sessionID == "" {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 工具需要会话 ID 才能界定任务归属")
+		}
+		contextID := derivedID("goagent-ctx-", name, sessionID)
 		var result any
 		principal, hasPrincipal := interfaces.PrincipalFrom(ctx)
 		if hasPrincipal && principal.Valid() {
@@ -218,19 +241,33 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		} else {
 			hasPrincipal = false
 		}
+		// ownedTask 只返回 contextId 属于本会话的任务；其他任务与不存在同样拒绝，不暴露是否存在。
+		ownedTask := func() (*a2a.Task, error) {
+			req := &a2a.GetTaskRequest{ID: a2a.TaskID(args.TaskID)}
+			if hasPrincipal {
+				req.Tenant = principal.TenantID
+			}
+			task, err := client.GetTask(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if task == nil || task.ContextID != contextID {
+				return nil, agentErrors.Newf(agentErrors.KindNotFound, "A2A 任务不存在或不属于当前会话")
+			}
+			return task, nil
+		}
 		switch args.Action {
 		case "get":
 			if args.TaskID == "" {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
 			}
-			req := &a2a.GetTaskRequest{ID: a2a.TaskID(args.TaskID)}
-			if hasPrincipal {
-				req.Tenant = principal.TenantID
-			}
-			result, err = client.GetTask(ctx, req)
+			result, err = ownedTask()
 		case "cancel":
 			if args.TaskID == "" {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
+			}
+			if _, err = ownedTask(); err != nil {
+				return nil, err
 			}
 			req := &a2a.CancelTaskRequest{ID: a2a.TaskID(args.TaskID)}
 			if hasPrincipal {
@@ -239,8 +276,24 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			}
 			result, err = client.CancelTask(ctx, req)
 		case "send":
-			if args.MessageID == "" || len(args.Input) == 0 {
-				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要稳定 message_id 和 input")
+			if len(args.Input) == 0 {
+				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要 input")
+			}
+			durableSend := o.durableInput != nil && durable.CanWait(ctx)
+			// 供应方 CallID 可能跨轮复用（如每轮都从 call_0 开始）；Builder 只在有日志时给 CallID 加轮次，
+			// 所以只有日志、执行键与 CallID 齐备时才能唯一标识一次调用。
+			messageID := derivedID("goagent-msg-", name, sessionID, in.ExecutionKey, in.CallID)
+			if in.CallID == "" || in.ExecutionKey == "" || !durable.HasJournal(ctx) {
+				if durableSend {
+					return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 持久发送需要 CallID 与执行键")
+				}
+				// 没有可重试的调用身份，每次调用都是新消息。
+				messageID = "goagent-msg-" + rand.Text()
+			}
+			if args.TaskID != "" {
+				if _, err = ownedTask(); err != nil {
+					return nil, err
+				}
 			}
 			send := func(ctx context.Context, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (a2a.SendMessageResult, error) {
 				var value any
@@ -260,11 +313,11 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				}
 				return client.SendMessage(ctx, req)
 			}
-			if o.durableInput != nil && durable.CanWait(ctx) {
-				result, err = sendDurable(ctx, send, args.MessageID, args.ContextID, a2a.TaskID(args.TaskID), args.Input)
+			if durableSend {
+				result, err = sendDurable(ctx, send, messageID, contextID, a2a.TaskID(args.TaskID), args.Input)
 				break
 			}
-			result, err = send(ctx, args.MessageID, args.ContextID, a2a.TaskID(args.TaskID), args.Input)
+			result, err = send(ctx, messageID, contextID, a2a.TaskID(args.TaskID), args.Input)
 		default:
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "未知 A2A 操作")
 		}
@@ -278,6 +331,15 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		return &interruptibleAgentTool{BaseTool: t, version: *o.durableInput}, nil
 	}
 	return &agentTool{t}, nil
+}
+
+// derivedID 以长度前缀拼接各段后取 SHA-256，避免拼接歧义，也不把本地会话 ID、执行键与 CallID 原文发给远端。
+func derivedID(prefix string, parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(h, "%d:%s", len(p), p)
+	}
+	return prefix + hex.EncodeToString(h.Sum(nil))
 }
 
 type sendFunc func(ctx context.Context, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (a2a.SendMessageResult, error)

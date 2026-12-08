@@ -75,6 +75,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 		hasMsgMeta    bool
 		seenGetHeader interfaces.Principal
 		hasGetHeader  bool
+		sentContext   string
 	)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +96,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 		_ = json.Unmarshal(body, &rpc)
 		switch rpc.Method {
 		case "SendMessage":
+			sentContext = rpc.Params["message"].(map[string]any)["contextId"].(string)
 			seenHeader, hasHeader = PrincipalFromHeader(r.Header)
 			if meta, ok := rpc.Params["metadata"].(map[string]any); ok {
 				seenReqMeta, hasReqMeta = PrincipalFromMetadata(meta)
@@ -110,7 +112,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 				"result": map[string]any{
 					"task": map[string]any{
 						"id":        "task-1",
-						"contextId": "ctx-1",
+						"contextId": sentContext,
 						"status":    map[string]any{"state": "TASK_STATE_COMPLETED"},
 					},
 				},
@@ -124,7 +126,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 				"id":      rpc.ID,
 				"result": map[string]any{
 					"id":        "task-1",
-					"contextId": "ctx-1",
+					"contextId": sentContext,
 					"status":    map[string]any{"state": "TASK_STATE_COMPLETED"},
 				},
 			})
@@ -149,6 +151,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 	require.NoError(t, err)
 	ctx, err = interfaces.BindAuthority(ctx, rootPrincipal.Delegate("hop-1"), interfaces.AuthorityScope{})
 	require.NoError(t, err)
+	ctx = tools.WithSessionID(ctx, "session-1")
 
 	// Unregistered remote tool must be treated as DangerHigh by Dispatcher.
 	var seenDanger interfaces.DangerLevel
@@ -164,7 +167,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 
 	res, err := disp.Invoke(ctx, tools.ToolRequest{
 		Name:  "remote_agent",
-		Input: &interfaces.ToolInput{CallID: "call-1", Args: map[string]any{"action": "send", "message_id": "m1", "input": "hello"}},
+		Input: &interfaces.ToolInput{CallID: "call-1", Args: map[string]any{"action": "send", "input": "hello"}},
 	})
 	require.NoError(t, err)
 	require.True(t, res.Success)
