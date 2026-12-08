@@ -283,10 +283,13 @@ func PublicMessage(err error) string {
 		return "internal error"
 	}
 	var e *Error
-	if errors.As(err, &e) && e != nil && e.Message != "" {
-		return e.Message
+	if errors.As(err, &e) && e != nil {
+		if e.Message != "" {
+			return e.Message
+		}
+		return string(e.ErrorKind())
 	}
-	return err.Error()
+	return RootCause(err).Error()
 }
 
 // ErrorType returns the Go type name of the concrete error beneath fmt.Errorf

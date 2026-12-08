@@ -273,8 +273,12 @@ func TestPublicMessageSelection(t *testing.T) {
 	}{
 		{"业务错误暴露 Message 而非包装上下文", fmt.Errorf("tenant=acme: %w", errors.New(errors.KindRejected, "额度不足")), "额度不足"},
 		{"业务错误带原因时只暴露 Message", errors.Wrap(stderrors.New("sql: secret"), errors.KindConflict, "版本冲突"), "版本冲突"},
-		{"业务错误无 Message 时回落 Error()", errors.New(errors.KindNotFound, ""), "not_found"},
-		{"非 *Error 的非故障错误回落 Error()", kindedOnly{errors.KindNotFound}, "kinded"},
+		{"业务错误无 Message 时回落 Kind 名", errors.New(errors.KindNotFound, ""), "not_found"},
+		{"非 *Error 的非故障错误回落自身文本", kindedOnly{errors.KindNotFound}, "kinded"},
+		{"普通包装的非故障错误只返回最内层文本", fmt.Errorf("调用 10.0.0.1 失败: %w", context.Canceled), "context canceled"},
+		{"多层包装的非故障错误只返回最内层文本", fmt.Errorf("a: %w", fmt.Errorf("tenant=acme: %w", kindedOnly{errors.KindNotFound})), "kinded"},
+		{"包装后的自有错误空 Message 只返回 Kind 名", fmt.Errorf("tenant=acme: %w", errors.New(errors.KindNotFound, "")), "not_found"},
+		{"自有错误空 Message 不暴露原因", errors.Wrap(stderrors.New("sql: secret"), errors.KindNotFound, ""), "not_found"},
 		{"系统故障隐藏细节", errors.New(errors.KindTimeout, "dial 10.0.0.1"), "internal error"},
 		{"取消不是故障，不隐藏为 internal error", context.Canceled, "context canceled"},
 	}

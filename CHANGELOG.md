@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
 - `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
 
+### 修复：`errors.PublicMessage` 不再带出包装上下文与底层原因
+
+此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到完整的 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本。这与 godoc「包装上下文与底层原因从不暴露」不符。
+
+- `Message` 为空的 `*Error` 只返回 Kind 名，例如 `not_found`。
+- 其他非故障错误只返回主 `Unwrap` 链最内层错误的文本，例如 `context canceled`。
+
 ### 变更：`memory_search` 的输出受 `RecallRunes` 限制
 
 此前 `memory_search` 按 `k`（最大 50）返回完整正文，并附带关系与主题，输出没有上限。
