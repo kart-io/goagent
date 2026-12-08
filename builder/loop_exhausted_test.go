@@ -76,7 +76,7 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 				callsTurn(nativeCall("8", "ok", `{}`)),
 			},
 			rounds: 2,
-			last:   "连接被重置",
+			last:   "工具执行失败（internal）：internal error",
 			want: []ToolAttempt{
 				{Round: 0, Tool: "ok", Args: `{"a":"<x>","b":2}`},
 				{Round: 0, Tool: "refuse", Args: `{}`, Code: agentErrors.KindRejected},
@@ -108,7 +108,7 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 				callsTurn(nativeCall("4", "refuse", `{}`)),
 			},
 			rounds: 2,
-			last:   "上游超时",
+			last:   "工具执行失败（timeout，可重试）：internal error",
 			want: []ToolAttempt{
 				{Round: 0, Tool: "slow", Args: `{}`, Code: agentErrors.KindRejected},
 				{Round: 0, Tool: "ok", Args: `{}`},

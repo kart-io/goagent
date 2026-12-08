@@ -89,7 +89,8 @@ type LoopConfig struct {
 	// native tool stream. 0 means no re-asking.
 	EmptyAnswerRetries int
 	// ToolErrorFeedback hands recoverable tool failures to the model as tool
-	// results; it applies only to the native tool stream.
+	// results; it applies only to the native tool stream. The result carries
+	// the error's Kind, a retry hint and errors.PublicMessage, never err.Error().
 	ToolErrorFeedback bool
 	// ReplayablePartialOutput declares that the caller can discard deltas
 	// already emitted by a failed request.

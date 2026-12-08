@@ -201,11 +201,8 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 				return result, err
 			}
 		} else if failure, ok := cp.Failures[b.Name]; ok {
-			e := live[i]
-			if e == nil {
-				e = branchError(b.Name, failure.Err())
-			}
-			results[i] = BranchResult[T]{Index: i, Err: e, Failure: &failure}
+			// Merge 一律看工件重建的错误，首次运行与恢复后一致。
+			results[i] = BranchResult[T]{Index: i, Err: branchError(b.Name, failure.Err()), Failure: &failure}
 		} else {
 			results[i] = canceledResult[T](i, b.Name, cp.Attempt)
 		}
@@ -222,5 +219,5 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	if err = save(next); err != nil {
 		return result, err
 	}
-	return result, failureError(results)
+	return result, failureError(results, live)
 }

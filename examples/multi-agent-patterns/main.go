@@ -19,6 +19,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/multiagent"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -116,7 +117,7 @@ func mergeTurns(_ context.Context, base conversation, results []workflow.BranchR
 	n := len(base.Turns)
 	for i, r := range results {
 		if r.Err != nil {
-			out.Turns = append(out.Turns, turn{Agent: fmt.Sprintf("branch-%d", i+1), Output: r.Err.Error()})
+			out.Turns = append(out.Turns, turn{Agent: fmt.Sprintf("branch-%d", i+1), Output: agentErrors.PublicMessage(r.Err)})
 			continue
 		}
 		out.Turns = append(out.Turns, r.Value.Turns[n:]...)

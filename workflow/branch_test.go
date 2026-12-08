@@ -154,7 +154,7 @@ func TestParallelCompletionMatrix(t *testing.T) {
 				case statusFailed:
 					require.ErrorIs(t, res.Err, failures[i])
 					require.NotErrorIs(t, res.Err, ErrBranchCanceled)
-					require.Equal(t, failures[i].Error(), res.Failure.Message)
+					require.Equal(t, agentErrors.PublicMessage(failures[i]), res.Failure.Message)
 				case statusCanceled:
 					require.ErrorIs(t, res.Err, ErrBranchCanceled)
 					require.Equal(t, agentErrors.KindCanceled, agentErrors.KindOf(res.Err))
@@ -202,7 +202,7 @@ func TestCompletionValidation(t *testing.T) {
 // 只有被取消的分支时，汇总错误不能是取消哨兵，否则调用方会误判为主动取消。
 func TestFailureErrorWithoutRealFailures(t *testing.T) {
 	results := []BranchResult[int]{canceledResult[int](0, "a", 1)}
-	err := failureError(results)
+	err := failureError(results, nil)
 	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 	require.False(t, errors.Is(err, ErrBranchCanceled))
 }
@@ -239,7 +239,8 @@ func TestParallelRealFailureAfterDecision(t *testing.T) {
 	}
 	require.ErrorIs(t, final, errA)
 	require.ErrorIs(t, final, errB)
-	require.Equal(t, map[string]string{"a": errA.Error(), "b": errB.Error()}, messages)
+	// 未分类错误是故障，对外只给公开文本，不带原文。
+	require.Equal(t, map[string]string{"a": "internal error", "b": "internal error"}, messages)
 }
 
 // 并发上限小于分支数时，结果已定后未派发的分支不发任何事件；在等待上暂停的分支不发 branch_end。

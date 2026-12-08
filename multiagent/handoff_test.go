@@ -478,4 +478,23 @@ func TestResultTextAndEncodeOutcome(t *testing.T) {
 		require.Equal(t, 2, m["failure"].(map[string]any)["attempt"])
 		require.Equal(t, "m", m["failure"].(map[string]any)["branch"])
 	})
+
+	t.Run("成员失败只携带公开文本", func(t *testing.T) {
+		for _, tc := range []struct {
+			err  error
+			want string
+		}{
+			{errors.New("dial 10.0.0.1 token=abc"), "internal error"},
+			{agentErrors.Wrap(errors.New("token=abc"), agentErrors.KindNotFound, "订单不存在"), "订单不存在"},
+		} {
+			f := core.NewFailureArtifact("m", tc.err, 1)
+			encoded, err := encodeOutcome(memberOutcome{Failure: &f})
+			require.NoError(t, err)
+			data, err := json.Marshal(encoded)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, encoded.(map[string]any)["failure"].(map[string]any)["message"])
+			require.NotContains(t, string(data), "token=")
+			require.NotContains(t, string(data), "10.0.0.1")
+		}
+	})
 }

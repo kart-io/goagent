@@ -63,6 +63,7 @@ Pages marked *(Chinese)* are not translated yet.
 - [Architecture overview](architecture/ARCHITECTURE.md), [component diagram](architecture/COMPONENT_DIAGRAM.md), [import layering](architecture/IMPORT_LAYERING.md)
 - [Design overview](design/DESIGN_OVERVIEW.md), [sequence diagrams](design/SEQUENCE_DIAGRAMS.md), [flow diagrams](design/FLOW_DIAGRAMS.md)
 - [Harness core design](design/HARNESS_CORE_DESIGN.md)
+- [Error semantics](design/ERROR_SEMANTICS.md): one classifier for fault, kind and retry; public text boundary; failure artifact round trip
 - [Runtime readiness](guides/RUNTIME_READINESS.md): implemented capabilities, deployment limits, memory migration and pending evaluations
 - [Memory design](design/MEMORY_DESIGN.md), [deletion first for long-term memory](design/MEMORY_GOVERNANCE.md), [memory administration](design/MEMORY_ADMIN.md)
 - [HTTP agent design](design/HTTP_AGENT_DESIGN.md): boundary between the kernel and the network module

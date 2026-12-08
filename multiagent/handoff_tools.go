@@ -60,8 +60,9 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 //
 // On success the tool result is {"output": text}. When the member run fails,
 // the call returns {"output": null, "failure": FailureArtifact} so the caller
-// can choose another member or escalate; infrastructure/wait/budget errors are
-// propagated as Go errors.
+// can choose another member or escalate; its message is errors.PublicMessage
+// of the member's error, never err.Error(). Infrastructure/wait/budget errors
+// are propagated as Go errors.
 func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	if len(members) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "members", "HandoffTools 需要至少一个成员")
@@ -239,7 +240,7 @@ func resultText(result any) (string, error) {
 
 func encodeOutcome(o memberOutcome) (any, error) {
 	if f := o.Failure; f != nil {
-		return map[string]any{"output": nil, "failure": map[string]any{"branch": f.Branch, "code": f.Code, "message": f.Message, "attempt": f.Attempt}}, nil
+		return map[string]any{"output": nil, "failure": map[string]any{"branch": f.Branch, "code": f.Code, "message": agentErrors.PublicMessage(f.Err()), "attempt": f.Attempt}}, nil
 	}
 	text, err := resultText(o.Output.Result)
 	if err != nil {

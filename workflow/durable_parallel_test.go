@@ -410,8 +410,11 @@ func TestDurableParallelFailureAttempts(t *testing.T) {
 	require.False(t, cp.Failed)
 	require.Contains(t, cp.Failures, "a")
 
+	// a 的失败从检查点恢复，只带公开文本与分类。
 	_, err = run.Run(ctx, "attempts", 999, "")
-	require.ErrorContains(t, err, "a unavailable")
+	require.ErrorContains(t, err, `parallel branch "a": internal error`)
+	require.NotContains(t, err.Error(), "a unavailable")
+	require.True(t, agentErrors.IsFault(err))
 	require.Equal(t, map[string]int{"a": 1, "b": 2}, calls)
 	cp = loadParallel(t, store, "attempts")
 	require.True(t, cp.Failed)
@@ -435,10 +438,11 @@ func TestDurableParallelFailureAttempts(t *testing.T) {
 }
 
 // 检查点被改写成任一非法形态后恢复必须拒绝；合法失败记录作对照，证明改写本身不会被误拒。
+// 改写出的失败记录是升级前格式（无 public 标记），message 为原文，恢复后不得外泄。
 func TestDurableParallelRejectsCorruptCheckpoint(t *testing.T) {
 	failures := func(code string, attempt int) func(map[string]json.RawMessage) {
 		return func(parallel map[string]json.RawMessage) {
-			parallel["failures"] = json.RawMessage(fmt.Sprintf(`{"a":{"branch":"a","code":%q,"message":"m","attempt":%d}}`, code, attempt))
+			parallel["failures"] = json.RawMessage(fmt.Sprintf(`{"a":{"branch":"a","code":%q,"message":"dial 10.0.0.1","attempt":%d}}`, code, attempt))
 		}
 	}
 	cases := []struct {
@@ -484,7 +488,8 @@ func TestDurableParallelRejectsCorruptCheckpoint(t *testing.T) {
 				require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 				return
 			}
-			require.ErrorContains(t, err, `parallel branch "a": m`)
+			require.ErrorContains(t, err, `parallel branch "a": internal error`)
+			require.NotContains(t, err.Error(), "10.0.0.1")
 		})
 	}
 }
@@ -503,9 +508,9 @@ func TestDurableParallelBranchEvents(t *testing.T) {
 		starts []string
 		ends   map[string]string
 	}{
-		{"失败后未派发分支无事件", 1, []error{down, nil}, false, []string{"a"}, map[string]string{"a": "a down"}},
-		{"等待与失败并存", 2, []error{down, wait}, false, []string{"a", "b"}, map[string]string{"a": "a down"}},
-		{"结果已定后的真实失败", 2, []error{down, rejected}, true, []string{"a", "b"}, map[string]string{"a": "a down", "b": "b rejected"}},
+		{"失败后未派发分支无事件", 1, []error{down, nil}, false, []string{"a"}, map[string]string{"a": "internal error"}},
+		{"等待与失败并存", 2, []error{down, wait}, false, []string{"a", "b"}, map[string]string{"a": "internal error"}},
+		{"结果已定后的真实失败", 2, []error{down, rejected}, true, []string{"a", "b"}, map[string]string{"a": "internal error", "b": "internal error"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -570,4 +575,112 @@ func TestDurableParallelBranchEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mergeView struct {
+	text   string
+	public string
+	kind   agentErrors.Kind
+	fault  bool
+	retry  bool
+}
+
+func TestDurableParallelMergeSeesRestoredFailure(t *testing.T) {
+	ctx := context.Background()
+	sentinel := errors.New("哨兵")
+	branches := []workflow.Branch[int]{
+		{Name: "a", Run: func(_ context.Context, n int) (int, error) {
+			return n, agentErrors.Wrap(sentinel, agentErrors.KindUnavailable, "dial 10.0.0.1")
+		}},
+		{Name: "b", Run: func(_ context.Context, n int) (int, error) { return n + 2, nil }},
+	}
+
+	t.Run("首次运行与恢复后 Merge 看到等价错误", func(t *testing.T) {
+		var views []mergeView
+		failMerge := true
+		g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
+		require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
+			Branches: branches, Clone: func(n int) int { return n },
+			Completion: workflow.Completion{Mode: workflow.CompleteQuorum, N: 1, OnBranchError: workflow.BranchIsolate},
+			Merge: func(ctx context.Context, n int, out []workflow.BranchResult[int]) (int, error) {
+				e := out[0].Err
+				views = append(views, mergeView{e.Error(), agentErrors.PublicMessage(e), agentErrors.KindOf(e), agentErrors.IsFault(e), agentErrors.IsRetryable(e)})
+				if failMerge {
+					return n, errors.New("merge unavailable")
+				}
+				return sumBranches(ctx, n, out)
+			},
+		}))
+		require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
+		require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
+		run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: newStore(t), Version: "v1"})
+		require.NoError(t, err)
+
+		_, err = run.Run(ctx, "merge-view", 10, "")
+		require.ErrorContains(t, err, "merge unavailable")
+		failMerge = false
+		done, err := run.Run(ctx, "merge-view", 999, "")
+		require.NoError(t, err)
+		require.True(t, done.Done)
+
+		require.Len(t, views, 2)
+		require.Equal(t, views[0], views[1], "恢复后 Merge 看到的错误与首次运行一致")
+		require.Equal(t, mergeView{`parallel branch "a": internal error`, "internal error", agentErrors.KindUnavailable, true, true}, views[0])
+	})
+
+	t.Run("升级前检查点的失败原文不进入 Merge", func(t *testing.T) {
+		var failureMsg string
+		var view mergeView
+		failMerge := true
+		g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
+		require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
+			Branches: branches, Clone: func(n int) int { return n },
+			Completion: workflow.Completion{Mode: workflow.CompleteQuorum, N: 1, OnBranchError: workflow.BranchIsolate},
+			Merge: func(ctx context.Context, n int, out []workflow.BranchResult[int]) (int, error) {
+				failureMsg = out[0].Failure.Message
+				e := out[0].Err
+				view = mergeView{e.Error(), agentErrors.PublicMessage(e), agentErrors.KindOf(e), agentErrors.IsFault(e), agentErrors.IsRetryable(e)}
+				if failMerge {
+					return n, errors.New("merge unavailable")
+				}
+				return sumBranches(ctx, n, out)
+			},
+		}))
+		require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
+		require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
+		store := newStore(t)
+		run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
+		require.NoError(t, err)
+		_, err = run.Run(ctx, "legacy", 10, "")
+		require.ErrorContains(t, err, "merge unavailable")
+
+		// 改写成升级前格式：没有 public 标记，message 是 err.Error() 原文。
+		cp, err := store.Load(ctx, "legacy")
+		require.NoError(t, err)
+		var data map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(cp.Data, &data))
+		var parallel map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data["parallel"], &parallel))
+		parallel["failures"] = json.RawMessage(`{"a":{"branch":"a","code":"unavailable","message":"dial 10.0.0.1","attempt":1}}`)
+		data["parallel"], err = json.Marshal(parallel)
+		require.NoError(t, err)
+		cp.Data, err = json.Marshal(data)
+		require.NoError(t, err)
+		require.NoError(t, store.Save(ctx, "legacy", cp))
+
+		failMerge = false
+		done, err := run.Run(ctx, "legacy", 999, "")
+		require.NoError(t, err)
+		require.True(t, done.Done)
+		require.Equal(t, "internal error", failureMsg, "Merge 读到的 Failure.Message")
+		require.Equal(t, mergeView{`parallel branch "a": internal error`, "internal error", agentErrors.KindUnavailable, true, false}, view)
+	})
+
+	t.Run("节点失败错误保留本进程原始哨兵", func(t *testing.T) {
+		run, err := parallelGraph(t, 1, branches, sumBranches).CompileDurable(ctx, workflow.DurableConfig{Store: newStore(t), Version: "v1"})
+		require.NoError(t, err)
+		_, err = run.Run(ctx, "sentinel", 10, "")
+		require.ErrorIs(t, err, sentinel)
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindUnavailable))
+	})
 }

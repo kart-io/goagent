@@ -222,11 +222,16 @@ func failedResult[T any](index int, name string, err error, attempt int) BranchR
 	return BranchResult[T]{Index: index, Err: branchError(name, err), Failure: &failure}
 }
 
-// failureError 汇总失败分支的错误，按登记顺序。
-func failureError[T any](results []BranchResult[T]) error {
+// failureError 汇总失败分支的错误，按登记顺序；live 中有本进程原始错误的分支优先用它，保留哨兵身份。
+func failureError[T any](results []BranchResult[T], live map[int]error) error {
 	var errs []error
-	for _, r := range results {
-		if r.Failure != nil && !errors.Is(r.Err, ErrBranchCanceled) {
+	for i, r := range results {
+		if r.Failure == nil || errors.Is(r.Err, ErrBranchCanceled) || errors.Is(live[i], ErrBranchCanceled) {
+			continue
+		}
+		if e, ok := live[i]; ok {
+			errs = append(errs, e)
+		} else {
 			errs = append(errs, r.Err)
 		}
 	}

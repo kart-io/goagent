@@ -84,6 +84,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
 - `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
 
+### 破坏性变更：错误统一分类，失败工件与模型、事件出口只带公开文本
+
+`KindOf`、`IsKind`、`IsFault`、`IsRetryable`、`PublicMessage` 改由同一个分类器得出，规则见 [docs/design/ERROR_SEMANTICS.md](docs/design/ERROR_SEMANTICS.md)。持久化的失败工件、交给模型的工具失败反馈和流式错误事件不再携带 `err.Error()` 原文。
+
+- 分类结论改变：含取消的 `Join` 中的故障分支不再被取消掩盖，`execution.Report` 会上报它；`Join(业务错误, 普通错误)` 的 `KindOf` 由业务 Kind 变为 `internal`，影响 `tools/skill` 加载错误分类与 `workflow` 计划冲突判定；唯一原因是取消的 Kind 节点降级为 `canceled`，其自身文本不对外。
+- 同一节点同时实现 `Public` 与 `Fault` 时以 `Fault` 为准：`IsFault` 为 true 的公开错误由非故障变为故障，`PublicMessage` 仍返回其 `Public` 文本。故障错误的 `PublicMessage` 不再返回可见的 `ModelVisible` 文本。`PanicError` 的 Kind 固定为 `internal`。
+- `core.FailureArtifact` 新增 `Expected`、`Retryable`（零值即不可重试故障）与 `Public`（`Message` 来自 `errors.PublicMessage` 的标记，零值时解码即把 `Message` 替换为 `"internal error"`，恢复错误也只给出它），`Message` 改为公开文本，`Err()` 返回的具体类型改变：以 `errors.As(*errors.Error)` 判断恢复错误的代码改用分类函数。升级前写入的检查点没有 `expected` 字段，恢复后一律按故障处理，包括原本是取消或业务拒绝的失败；其 `message` 是升级前的 `err.Error()` 原文，恢复后不再对外。
+- `workflow` 持久并行的 `Merge` 收到的失败分支错误一律由工件重建，首次运行也不再携带哨兵身份与原文；节点整体失败的错误仍保留本进程原始错误。计划复核驳回记为 `rejected`、非故障；`PlanStep.Error` 只写公开文本。
+- `builder` 的 `ToolErrorFeedback` 交给模型的文本改为 `工具执行失败（<kind>[，可重试]）[：<公开文本>]`；`ToolAttempt.Code` 可能出现 `canceled`、`internal`；流式 `error` 事件的 `AgentEvent.Message` 改为 `errors.PublicMessage(err)`，原错误仍在 `AgentEvent.Error`。
+- `multiagent` 交接工具交给监督模型的成员失败 `message` 为公开文本。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

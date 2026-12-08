@@ -25,6 +25,10 @@ func (e *PanicError) Unwrap() error {
 	return err
 }
 
+// ErrorKind reports that a recovered panic is always KindInternal; the Kind of
+// the panic value does not leak through Unwrap.
+func (e *PanicError) ErrorKind() Kind { return KindInternal }
+
 // IsFault reports that a recovered panic is always a system fault.
 func (e *PanicError) IsFault() bool { return true }
 

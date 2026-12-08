@@ -21,9 +21,10 @@
 
 1. **行为接口驱动**：边界层通过 `KindOf`、`IsKind`、`IsFault`、`IsRetryable`、`PublicMessage`、`ModelMessage` 提取错误语义，任何实现对应行为接口（`Kinded`、`Fault`、`Public`、`Retryable`、`ModelVisible`）的领域错误或标准库错误（如 `context.Canceled`、`context.DeadlineExceeded`）均可无缝协作。
 2. **故障（Fault）与预期结果分离**：`IsFault(err)` 将需要告警上报的意外系统故障与预期业务/控制流结果（如 `KindInvalidInput`、`KindNotFound`、`KindRejected`、`KindCanceled`）清晰区分，供 `execution.Report` 自动过滤。
-3. **结构化安全隔离**：`Error.Attrs` 仅通过 `slog.LogValuer` 输出到结构化日志，不拼入 `Error()` 文本；`PublicMessage(err)` 从不返回 `err` 及其包装链中任何错误的 `Error()` 文本：错误树（`errors.Join`、多个 `%w`、自定义 `Unwrap() []error`）中任一分支为系统故障时返回 `"internal error"`；否则依次返回 `Public` 或 `ModelVisible` 文案、`*Error` 的 `Message`、Kind 名（如 `not_found`、`canceled`）。
-4. **哨兵指针身份匹配**：`*Error` 在 `errors.Is` 下采用指针身份匹配，确保共享同一 `Kind` 的不同领域哨兵互不混淆。精确哨兵识别用 `errors.Is(err, pkg.ErrX)`，分类判断用 `agentErrors.IsKind(err, agentErrors.KindX)`。
-5. **零冗余全栈抓取**：普通业务错误不抓取 32 帧调用栈，仅 `PanicError` 保留 `debug.Stack()`，常规上报边界只记录单个调用点位置。
+3. **唯一分类器**：`IsFault`、`KindOf`、`IsKind`、`IsRetryable`、`PublicMessage` 共用同一套错误树分类。每条分支（`errors.Join`、多个 `%w`、自定义 `Unwrap() []error`）由最外层已分类错误决定，任一分支为故障即为故障，取消不会掩盖其他分支的故障。Kind 节点之下的原因只有取消时降级为 `canceled`、非故障，因此 `Wrap(ctx.Err(), KindInternal, ...)` 不会被上报。显式声明（`PanicError`、`Fault` 实现、带 `FaultFlag` 的 `*Error`）不被取消推翻。`KindOf` 取第一个故障分支的 Kind，没有故障时取第一个非取消分支。`IsRetryable` 要求所有分支都可重试。`PanicError` 的 Kind 恒为 `KindInternal`。详见 [ERROR_SEMANTICS](../docs/design/ERROR_SEMANTICS.md)。
+4. **结构化安全隔离**：`Error.Attrs` 仅通过 `slog.LogValuer` 输出到结构化日志，不拼入 `Error()` 文本；`PublicMessage(err)` 从不返回 `err` 及其包装链中任何错误的 `Error()` 文本：故障时返回故障分支的 `Public` 文案，没有则返回 `"internal error"`；非故障时依次返回 `Public` 或可见 `ModelVisible` 文案、自身声明非故障的 `*Error` 的 `Message`、Kind 名（如 `not_found`、`canceled`）。因取消降级的 Kind 节点不外露其任何文本（`Public`、`ModelVisible`、`Message`）。
+5. **哨兵指针身份匹配**：`*Error` 在 `errors.Is` 下采用指针身份匹配，确保共享同一 `Kind` 的不同领域哨兵互不混淆。精确哨兵识别用 `errors.Is(err, pkg.ErrX)`，分类判断用 `agentErrors.IsKind(err, agentErrors.KindX)`。
+6. **零冗余全栈抓取**：普通业务错误不抓取 32 帧调用栈，仅 `PanicError` 保留 `debug.Stack()`，常规上报边界只记录单个调用点位置。
 
 ## 使用示例
 

@@ -204,6 +204,14 @@ func TestPlanExecutorRun(t *testing.T) {
 				requireStopped(t, err, PlanStepFailed, "b2")
 				require.Equal(t, 1, replans)
 				require.Equal(t, 1, res.Replans)
+				failed := 0
+				for _, st := range res.Steps {
+					if st.Status == state.StepFailed {
+						failed++
+						require.Equal(t, "internal error", st.Error, "步骤台账不保存错误原文：%s", st.ID)
+					}
+				}
+				require.Positive(t, failed)
 			},
 		},
 		{
@@ -212,7 +220,8 @@ func TestPlanExecutorRun(t *testing.T) {
 			check: func(t *testing.T, s *scriptedSteps, res *PlanResult, err error, _ int) {
 				stop := requireStopped(t, err, PlanStepFailed, "x")
 				require.True(t, agentErrors.IsKind(stop.Err, agentErrors.KindInternal), "%v", stop.Err)
-				require.Contains(t, stop.Err.Error(), "plan step x")
+				require.True(t, agentErrors.IsFault(stop.Err))
+				require.Equal(t, "internal error", stop.Err.Error(), "恢复的失败只带公开文本")
 				require.Equal(t, state.StepCompleted, statuses(res.Steps)["c"])
 			},
 		},
@@ -376,6 +385,9 @@ func TestPlanExecutorReviewUnblocksDownstream(t *testing.T) {
 			replanner := func(_ context.Context, f StepFailure, _ []state.PlanStep) ([]state.PlanStep, error) {
 				replans++
 				require.Equal(t, "复核未通过：人工核对", f.Failure.Message)
+				require.Equal(t, string(agentErrors.KindRejected), f.Failure.Code)
+				require.True(t, f.Failure.Expected, "复核拒绝是预期结果，不是故障")
+				require.False(t, agentErrors.IsFault(f.Failure.Err()))
 				return []state.PlanStep{{ID: "a2"}, {ID: "b", DependsOn: []string{"a2"}}, {ID: "c", DependsOn: []string{"b"}}}, nil
 			}
 			e, err := NewPlanExecutor(PlanConfig{Executor: s, Probe: probe, MaxReplans: 1, Replanner: replanner}, chainPlan())

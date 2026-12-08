@@ -581,7 +581,21 @@ func (a *ConfigurableAgent) errorFeedback(ctx context.Context, err error) (*inte
 	if durable.Waits(err) != nil || budget.IsBudgetStop(err) || errors.As(err, &panicErr) {
 		return nil, false
 	}
-	return tools.Rejected("工具执行失败："+err.Error(), nil), true
+	return tools.Rejected(feedbackMessage(err), nil), true
+}
+
+// feedbackMessage 只给模型 Kind、可重试提示与公开文本，不含 err.Error() 原文。
+func feedbackMessage(err error) string {
+	kind := agentErrors.KindOf(err)
+	head := "工具执行失败（" + string(kind)
+	if agentErrors.IsRetryable(err) {
+		head += "，可重试"
+	}
+	head += "）"
+	if msg := agentErrors.PublicMessage(err); msg != string(kind) {
+		head += "：" + msg
+	}
+	return head
 }
 
 // unofferedToolMessage 告诉模型本轮可用的工具，便于它改用正确的名称。

@@ -158,7 +158,7 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 			result.output, result.err = output, err
 		}
 		if err != nil {
-			failed := AgentEvent{Type: "error", Error: err, Message: err.Error()}
+			failed := AgentEvent{Type: "error", Error: err, Message: agentErrors.PublicMessage(err)}
 			mu.Lock()
 			if len(running) > 0 {
 				failed.Tool = running[0]

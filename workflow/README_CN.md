@@ -62,7 +62,7 @@ err := graph.AddParallel("lookup", workflow.ParallelConfig[State]{
 })
 ```
 
-Clone 和 Merge 均为必填。框架在启动 worker 前串行调用 Clone 为每个分支准备输入。T 包含 map、slice、pointer 时，调用方需深复制分支可能修改的内容；标量或不可变状态可原样返回。Merge 获得原始输入和每个分支一个 `BranchResult`，按注册顺序排列；分支完成顺序不改变结果顺序。结果要么有 `Value`（成功），要么有 `Err` 和 `Failure`（`core.FailureArtifact`，含分支名、错误码、消息和尝试次数）。Merge 只在节点成功时执行，`CompleteAny` 或 `CompleteQuorum` 下仍可能收到失败或被取消的分支，必须把部分失败写进输出，否则下游无从得知。
+Clone 和 Merge 均为必填。框架在启动 worker 前串行调用 Clone 为每个分支准备输入。T 包含 map、slice、pointer 时，调用方需深复制分支可能修改的内容；标量或不可变状态可原样返回。Merge 获得原始输入和每个分支一个 `BranchResult`，按注册顺序排列；分支完成顺序不改变结果顺序。结果要么有 `Value`（成功），要么有 `Err` 和 `Failure`（`core.FailureArtifact`，含分支名、错误码、公开文本、尝试次数，以及是否预期、可否重试、是否公开文本三个标记；没有公开文本标记的工件，例如升级前写入的检查点，解码时公开文本即被替换为 "internal error"）。持久图中失败分支的 `Err` 一律由 `Failure` 重建，首次运行与恢复后 Merge 看到的错误一致：保留 Kind、是否故障、可否重试与公开文本，不保留错误原文和哨兵身份。节点整体失败时返回的错误仍包装本进程内分支的原始错误，其 `Error()` 含原文，对外传递前须经 `errors.PublicMessage`。Merge 只在节点成功时执行，`CompleteAny` 或 `CompleteQuorum` 下仍可能收到失败或被取消的分支，必须把部分失败写进输出，否则下游无从得知。
 
 MaxConcurrency 默认 4，限制每个并行节点的 worker 数量。Batch 并发与此限制相互独立；多个图执行或嵌套并行不会共享全局并发额度。
 

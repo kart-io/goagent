@@ -280,7 +280,7 @@ func (e *PlanExecutor) Review(ctx context.Context, stepID string, rec state.Revi
 			delete(st.Outputs, stepID)
 		}
 		if ok && rec.Next == state.StepFailed {
-			st.Failures[stepID] = core.FailureArtifact{Branch: stepID, Code: string(agentErrors.KindInternal), Message: "复核未通过：" + rec.Conclusion, Attempt: step.Attempt}
+			st.Failures[stepID] = core.NewFailureArtifact(stepID, agentErrors.New(agentErrors.KindRejected, "复核未通过："+rec.Conclusion), step.Attempt)
 		}
 		st.Workspace.SyncBlocked()
 		return e.save(ctx, st)
@@ -699,5 +699,5 @@ func (st *planState) failure(s state.PlanStep) core.FailureArtifact {
 	if f, ok := st.Failures[s.ID]; ok {
 		return f
 	}
-	return core.FailureArtifact{Branch: s.ID, Code: string(agentErrors.KindInternal), Message: s.Error, Attempt: s.Attempt}
+	return core.FailureArtifact{Branch: s.ID, Code: string(agentErrors.KindInternal), Message: "internal error", Attempt: s.Attempt}
 }

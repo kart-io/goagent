@@ -138,6 +138,6 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 	case len(waits) > 0 && !t.unreachable():
 		return result, errors.Join(waits...)
 	default:
-		return result, failureError(results)
+		return result, failureError(results, nil)
 	}
 }

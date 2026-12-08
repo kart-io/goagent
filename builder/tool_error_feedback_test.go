@@ -56,7 +56,7 @@ func TestToolErrorFeedbackReturnsExecutionError(t *testing.T) {
 	out, err := agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)
 	require.Equal(t, "已处理", out.Result)
-	require.Contains(t, lastToolMessage(t, model), "磁盘已满")
+	require.JSONEq(t, `{"error":"rejected","message":"工具执行失败（internal）：internal error"}`, lastToolMessage(t, model), "未分类故障不把原文交给模型")
 }
 
 func TestToolErrorFeedbackUnofferedTool(t *testing.T) {
@@ -156,6 +156,6 @@ func TestToolErrorFeedbackParallel(t *testing.T) {
 	_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 	require.NoError(t, err)
 	msgs := model.requests[1].Messages
-	require.Contains(t, msgs[len(msgs)-2].Content, "连接被拒绝")
+	require.JSONEq(t, `{"error":"rejected","message":"工具执行失败（internal）：internal error"}`, msgs[len(msgs)-2].Content)
 	require.Contains(t, msgs[len(msgs)-1].Content, "fine")
 }

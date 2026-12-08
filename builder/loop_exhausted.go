@@ -45,7 +45,7 @@ type ToolAttempt struct {
 	// Code is empty when the call succeeded. Otherwise it is
 	// errors.KindRejected for a business rejection, KindInvalidInput for
 	// invalid or non-object arguments, KindNotFound for a tool that was not offered,
-	// the original error's kind for an error fed back to the model,
+	// errors.KindOf of an error fed back to the model (any Kind),
 	// KindRateLimited for a call left unrun because no model request
 	// remained to read its result, and KindInternal for any other failed
 	// result. Calls returned in a final round that offered no tools are
