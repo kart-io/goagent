@@ -152,7 +152,7 @@ func (r *Registry) Clear()
 | 包 | 构造函数 |
 |---|---|
 | `tools/compute` | `NewCalculatorTool()`、`NewAdvancedCalculatorTool(CalculatorOperations)` |
-| `tools/http` | `NewAPITool(baseURL, timeout, headers)`、`NewAPIToolBuilder()`（`WithBaseURL`、`WithTimeout`、`WithHeader(s)`、`WithAuth`、`Build`） |
+| `tools/http` | `NewAPITool(baseURL, timeout, headers)`、`NewAPIToolBuilder()`（`WithBaseURL`、`WithTimeout`、`WithHeader(s)`、`WithAuth`、`Build`）；baseURL 须为带主机的 http(s) 绝对 URL，未配置时默认头只允许 `User-Agent`、`Accept`、`Accept-Language`、`Accept-Encoding`，否则每次调用返回 `KindInvalidConfig` |
 | `tools/search` | `NewSearchTool(engine SearchEngine)`；引擎：`NewMockSearchEngine()`、`NewAggregatedSearchEngine(engines...)`、`NewAggregatedSearchEngineWithTimeout(timeout, engines...)`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | `NewShellTool(allowedCommands, timeout)`（只执行白名单命令）、`NewShellToolBuilder()`、`CommonShellTools()` |
 

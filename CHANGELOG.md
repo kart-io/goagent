@@ -113,6 +113,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **升级影响**：所有会话的目录都换成 `v1.` 开头的新名字，升级后任何会话都读不到升级前写的 spill 文件，包括目录名恰好等于某个会话 ID 的旧文件（如 `default/`、`a_b/`）：旧目录名不含 `.`，新目录名都含 `.`，两者不会相同。spill 文件是临时结果，未做迁移；升级前在模型上下文中拿到的旧 `spill_path` 会按不存在拒绝。旧文件仍占用磁盘：`Prune` 会按修改时间删掉旧文件，但不删目录；可在升级后删除 spill 根目录下名字不以 `v1.` 开头的条目，或在没有运行中的任务时清空整个 spill 目录。
 
+### 破坏性变更：`tools/http` 未配置 baseURL 时只允许不含凭据的默认请求头，baseURL 非法时拒绝执行
+
+此前 `APITool` 只在配置了 baseURL 时把请求限制在该主机。未配置 baseURL 时，请求发往模型给出的任意绝对 URL，默认请求头（`WithAuth` 设置的 `Authorization`、`WithHeader` 设置的 API key 或 Cookie）随之发往任意主机；baseURL 无法解析（如 `http://a b.com`）时被静默当作未配置，同样会把凭据头发给模型指定的主机。现在未配置 baseURL 时，默认请求头只允许 `User-Agent`、`Accept`、`Accept-Language` 与 `Accept-Encoding`（名字不区分大小写）；baseURL 必须是带主机的 `http` 或 `https` 绝对 URL（`api.example.com`、`api.example.com:8080`、`/v1`、`//api.example.com`、`http://:80`、`ftp://...` 都不合法）。不满足时 `NewAPITool` 与 `Build` 照常返回工具，但每次调用都返回 `errors.KindInvalidConfig` 错误、不发出请求，与上限配置非法时的处理相同。模型在单次调用参数里传的 `headers` 不受影响。
+
+**升级影响**：未设 baseURL 且配置了白名单以外默认头的工具、baseURL 不是合法 http(s) 绝对 URL 的工具，升级后每次调用都失败。迁移：需要凭据的工具为目标主机配置 baseURL（多个主机各建一个工具）；不需要凭据的默认头改为由调用参数 `headers` 传入，或删去。
+
+### 修复：`tools/http` 未配置 baseURL 时，非公网拦截装不上就拒绝执行
+
+未配置 baseURL 的 `APITool` 靠替换传输层的 `DialContext` 拒绝连接回环、私网与云元数据地址。此前传输层不是 `*http.Transport` 时静默跳过拦截；传输层设置了 `DialTLSContext` 或 `DialTLS` 时，HTTPS 连接走 TLS 拨号、不经过 `DialContext`，拦截同样失效。`httpclient` 克隆 `http.DefaultTransport` 作为传输层，宿主给 `http.DefaultTransport` 设了 TLS 拨号时，这类工具可以连到内网地址（已用回环地址复现）。现在拨号检查装不上时，工具每次调用都返回 `errors.KindInvalidConfig` 错误、不发出请求。配置了 baseURL 或调用了 `WithPrivateNetwork()` 的工具不做拨号检查，不受影响。
+
+**升级影响**：宿主给 `http.DefaultTransport` 设了 `DialTLSContext` 或 `DialTLS` 时，未配置 baseURL 且未开放内网的 `APITool` 升级后每次调用都失败。把 `http.DefaultTransport` 整个换成其他 `RoundTripper` 的宿主不受影响：httpclient 此时改用新建的标准传输层。迁移：为工具配置 baseURL，或在确认可以访问内网时使用 `WithPrivateNetwork()`。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。
