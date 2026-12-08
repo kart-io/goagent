@@ -35,15 +35,18 @@ func Key(a mg.Actor, agent, message string) string {
 	return fmt.Sprintf("protocol/%x", sha256.Sum256([]byte(a.TenantID+"\x00"+a.Subject+"\x00"+agent+"\x00"+message)))
 }
 
+// StartRequest names the session either by SessionID or by ContextID, never
+// both; ContextID resolves through Management.ContextSession.
 type StartRequest struct {
 	AgentID   string          `json:"agent_id"`
 	SessionID string          `json:"session_id,omitempty"`
+	ContextID string          `json:"context_id,omitempty"`
 	MessageID string          `json:"message_id"`
 	Input     json.RawMessage `json:"input"`
 }
 
 func (s *Service) Start(ctx context.Context, a mg.Actor, r StartRequest) (mg.Task, error) {
-	if r.AgentID == "" || r.MessageID == "" || len(r.MessageID) > 256 {
+	if r.AgentID == "" || r.MessageID == "" || len(r.MessageID) > 256 || r.SessionID != "" && r.ContextID != "" {
 		return mg.Task{}, mg.ErrManagementInvalid
 	}
 	if _, err := mg.CanonicalJSON(r.Input); err != nil {
@@ -51,7 +54,14 @@ func (s *Service) Start(ctx context.Context, a mg.Actor, r StartRequest) (mg.Tas
 	}
 	key := Key(a, r.AgentID, r.MessageID)
 	id := r.SessionID
-	if id == "" {
+	switch {
+	case r.ContextID != "":
+		se, err := s.Management.ContextSession(ctx, a, r.AgentID, r.ContextID)
+		if err != nil {
+			return mg.Task{}, err
+		}
+		id = se.ID
+	case id == "":
 		se, err := s.Management.CreateSession(ctx, a, mg.CreateSessionRequest{IdempotencyKey: key, AgentID: r.AgentID})
 		if err != nil {
 			return mg.Task{}, err

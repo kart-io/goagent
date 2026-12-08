@@ -99,6 +99,10 @@ type Session struct {
 	ForkSeq      int64  `json:"fork_seq,omitempty"`
 	SourceHash   string `json:"source_hash,omitempty"`
 	ActiveTaskID string `json:"active_task_id,omitempty"`
+	// ContextID and Owner are set only on sessions created by ContextSession:
+	// the caller-chosen conversation key and the Subject that owns it.
+	ContextID string `json:"context_id,omitempty"`
+	Owner     string `json:"owner,omitempty"`
 }
 type Task struct {
 	// Operations lists the operations that last put the task into attention.

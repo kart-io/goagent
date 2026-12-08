@@ -176,9 +176,9 @@ func taskState(s mg.TaskState) api.TaskState {
 	}
 }
 
-func task(t mg.Task) *api.Task {
+func task(t mg.Task, contextID string) *api.Task {
 	v := protocol.View(t)
-	result := &api.Task{ID: api.TaskID(t.ID), ContextID: t.SessionID, Status: api.TaskStatus{State: taskState(t.State), Timestamp: t.FinishedAt}, Metadata: map[string]any{"goagent": v}}
+	result := &api.Task{ID: api.TaskID(t.ID), ContextID: contextID, Status: api.TaskStatus{State: taskState(t.State), Timestamp: t.FinishedAt}, Metadata: map[string]any{"goagent": v}}
 	if protocol.Paused(t) && !t.State.Terminal() {
 		result.Status.Message = api.NewMessageForTask(api.MessageRoleAgent, result, api.NewDataPart(v))
 		result.Status.Message.ID = fmt.Sprintf("%s/wait/%d", t.ID, t.Revision)
@@ -193,12 +193,12 @@ func task(t mg.Task) *api.Task {
 }
 
 // project 补充同一任务的公开审批身份，不在协议层复制审批状态。
-func (h *Handler) project(ctx context.Context, a mg.Actor, t mg.Task) (*api.Task, error) {
+func (h *Handler) project(ctx context.Context, a mg.Actor, t mg.Task, contextID string) (*api.Task, error) {
 	v, err := h.service.Describe(ctx, a, t)
 	if err != nil {
 		return nil, translate(err)
 	}
-	out := task(t)
+	out := task(t, contextID)
 	out.Metadata["goagent"] = v
 	if out.Status.Message != nil {
 		out.Status.Message.Parts = api.ContentParts{api.NewDataPart(v)}
@@ -217,11 +217,11 @@ func (h *Handler) GetTask(ctx context.Context, r *api.GetTaskRequest) (*api.Task
 	if err != nil {
 		return nil, err
 	}
-	t, err := h.service.Task(ctx, a, h.cfg.AgentID, string(r.ID))
+	t, se, err := h.service.Management.ContextTask(ctx, a, h.cfg.AgentID, string(r.ID))
 	if err != nil {
 		return nil, translate(err)
 	}
-	return h.project(ctx, a, t)
+	return h.project(ctx, a, t, se.ContextID)
 }
 
 func (h *Handler) CancelTask(ctx context.Context, r *api.CancelTaskRequest) (*api.Task, error) {
@@ -232,12 +232,12 @@ func (h *Handler) CancelTask(ctx context.Context, r *api.CancelTaskRequest) (*ap
 	if err != nil {
 		return nil, err
 	}
-	t, err := h.service.Task(ctx, a, h.cfg.AgentID, string(r.ID))
+	t, se, err := h.service.Management.ContextTask(ctx, a, h.cfg.AgentID, string(r.ID))
 	if err != nil {
 		return nil, translate(err)
 	}
 	if t.State == mg.Canceled {
-		return h.project(ctx, a, t)
+		return h.project(ctx, a, t, se.ContextID)
 	}
 	if t.State.Terminal() {
 		return nil, api.ErrTaskNotCancelable
@@ -256,7 +256,7 @@ func (h *Handler) CancelTask(ctx context.Context, r *api.CancelTaskRequest) (*ap
 	if t.State != mg.Canceled {
 		return nil, api.ErrTaskNotCancelable
 	}
-	return h.project(ctx, a, t)
+	return h.project(ctx, a, t, se.ContextID)
 }
 
 func messageInput(ctx context.Context, m *api.Message) (json.RawMessage, error) {
@@ -282,65 +282,71 @@ func messageInput(ctx context.Context, m *api.Message) (json.RawMessage, error) 
 	}
 }
 
-func (h *Handler) send(ctx context.Context, r *api.SendMessageRequest) (mg.Actor, mg.Task, error) {
+// send 返回任务及其所属会话的 contextId。
+func (h *Handler) send(ctx context.Context, r *api.SendMessageRequest) (mg.Actor, mg.Task, string, error) {
 	if r == nil || r.Message == nil || r.Message.ID == "" || r.Message.Role != api.MessageRoleUser {
-		return mg.Actor{}, mg.Task{}, api.ErrInvalidParams
+		return mg.Actor{}, mg.Task{}, "", api.ErrInvalidParams
 	}
 	a, err := actor(ctx, r.Tenant)
 	if err != nil {
-		return a, mg.Task{}, err
+		return a, mg.Task{}, "", err
 	}
 	if r.Config != nil {
 		if r.Config.PushConfig != nil {
-			return a, mg.Task{}, api.ErrPushNotificationNotSupported
+			return a, mg.Task{}, "", api.ErrPushNotificationNotSupported
 		}
 		if r.Config.HistoryLength != nil && *r.Config.HistoryLength != 0 {
-			return a, mg.Task{}, api.ErrUnsupportedOperation
+			return a, mg.Task{}, "", api.ErrUnsupportedOperation
 		}
 		if len(r.Config.AcceptedOutputModes) > 0 && !slices.Contains(r.Config.AcceptedOutputModes, "application/json") {
-			return a, mg.Task{}, api.ErrUnsupportedContentType
+			return a, mg.Task{}, "", api.ErrUnsupportedContentType
 		}
 	}
 	m := r.Message
 	if len(m.Extensions) > 0 || len(m.ReferenceTasks) > 0 {
-		return a, mg.Task{}, api.ErrUnsupportedOperation
+		return a, mg.Task{}, "", api.ErrUnsupportedOperation
 	}
 	input, err := messageInput(ctx, m)
 	if err != nil {
-		return a, mg.Task{}, err
+		return a, mg.Task{}, "", err
 	}
 	if m.TaskID == "" {
-		t, err := h.service.Start(ctx, a, protocol.StartRequest{AgentID: h.cfg.AgentID, SessionID: m.ContextID, MessageID: m.ID, Input: input})
-		return a, t, translate(err)
+		contextID := m.ContextID
+		if contextID == "" {
+			// 由消息键派生而非随机生成：同一消息重试仍落到同一会话，幂等提交才能取回原任务。
+			contextID = "ctx-" + strings.TrimPrefix(protocol.Key(a, h.cfg.AgentID, "context/"+m.ID), "protocol/")
+		}
+		t, err := h.service.Start(ctx, a, protocol.StartRequest{AgentID: h.cfg.AgentID, ContextID: contextID, MessageID: m.ID, Input: input})
+		return a, t, contextID, translate(err)
 	}
-	t, err := h.service.Task(ctx, a, h.cfg.AgentID, string(m.TaskID))
+	t, se, err := h.service.Management.ContextTask(ctx, a, h.cfg.AgentID, string(m.TaskID))
 	if err != nil {
-		return a, t, translate(err)
+		return a, t, "", translate(err)
 	}
-	if m.ContextID != "" && m.ContextID != t.SessionID {
-		return a, t, api.ErrInvalidParams
+	if m.ContextID != "" && m.ContextID != se.ContextID {
+		return a, t, "", api.ErrInvalidParams
 	}
 	var response protocol.Response
 	if json.Unmarshal(input, &response, json.Strict) != nil {
-		return a, t, api.ErrInvalidParams
+		return a, t, "", api.ErrInvalidParams
 	}
 	if response.MessageID != "" && response.MessageID != m.ID {
-		return a, t, api.ErrInvalidParams
+		return a, t, "", api.ErrInvalidParams
 	}
 	response.MessageID = m.ID
 	command, err := h.service.Respond(ctx, a, h.cfg.AgentID, t.ID, response)
 	if err != nil {
-		return a, t, translate(err)
+		return a, t, "", translate(err)
 	}
 	if err = h.service.WaitCommand(ctx, a, command); err != nil {
-		return a, t, translate(err)
+		return a, t, "", translate(err)
 	}
 	t, err = h.service.Task(ctx, a, h.cfg.AgentID, t.ID)
-	return a, t, translate(err)
+	return a, t, se.ContextID, translate(err)
 }
 
 func (h *Handler) SendMessage(ctx context.Context, r *api.SendMessageRequest) (api.SendMessageResult, error) {
-	a, t, err := h.send(ctx, r)
+	a, t, contextID, err := h.send(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -350,10 +356,10 @@ func (h *Handler) SendMessage(ctx context.Context, r *api.SendMessageRequest) (a
 	if err != nil {
 		return nil, translate(err)
 	}
-	return h.project(ctx, a, t)
+	return h.project(ctx, a, t, contextID)
 }
 
-func (h *Handler) stream(ctx context.Context, a mg.Actor, id string) iter.Seq2[api.Event, error] {
+func (h *Handler) stream(ctx context.Context, a mg.Actor, id, contextID string) iter.Seq2[api.Event, error] {
 	return func(yield func(api.Event, error) bool) {
 		first := true
 		for t, err := range h.service.Watch(ctx, a, h.cfg.AgentID, id) {
@@ -361,7 +367,7 @@ func (h *Handler) stream(ctx context.Context, a mg.Actor, id string) iter.Seq2[a
 				yield(nil, translate(err))
 				return
 			}
-			out, err := h.project(ctx, a, t)
+			out, err := h.project(ctx, a, t, contextID)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -387,12 +393,12 @@ func (h *Handler) stream(ctx context.Context, a mg.Actor, id string) iter.Seq2[a
 
 func (h *Handler) SendStreamingMessage(ctx context.Context, r *api.SendMessageRequest) iter.Seq2[api.Event, error] {
 	return func(yield func(api.Event, error) bool) {
-		a, t, err := h.send(ctx, r)
+		a, t, contextID, err := h.send(ctx, r)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		h.stream(ctx, a, t.ID)(yield)
+		h.stream(ctx, a, t.ID, contextID)(yield)
 	}
 }
 
@@ -407,7 +413,7 @@ func (h *Handler) SubscribeToTask(ctx context.Context, r *api.SubscribeToTaskReq
 			yield(nil, err)
 			return
 		}
-		t, err := h.service.Task(ctx, a, h.cfg.AgentID, string(r.ID))
+		t, se, err := h.service.Management.ContextTask(ctx, a, h.cfg.AgentID, string(r.ID))
 		if err != nil {
 			yield(nil, translate(err))
 			return
@@ -416,7 +422,7 @@ func (h *Handler) SubscribeToTask(ctx context.Context, r *api.SubscribeToTaskReq
 			yield(nil, api.ErrUnsupportedOperation)
 			return
 		}
-		h.stream(ctx, a, string(r.ID))(yield)
+		h.stream(ctx, a, string(r.ID), se.ContextID)(yield)
 	}
 }
 

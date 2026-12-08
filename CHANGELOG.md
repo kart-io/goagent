@@ -129,6 +129,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前 `Service` 的幂等记录只按租户、操作与 Idempotency-Key 定位，同租户的两个主体用同一个键时，后到者内容相同会直接取回前者的响应（例如前者创建的 Agent 或任务），内容不同则被判为冲突、无法提交。现在记录 id 与请求哈希都纳入 `Actor.Subject`：同一主体重试仍复用原响应、换内容仍冲突；其他主体用相同的键各自执行、互不可见。升级后旧记录不再命中：升级前已提交、在保留期内用原键重试的请求会按新请求再执行一次，宜在无在途重试时升级；旧记录按 `IdempotencyRetention` 由 `Prune` 清理（`task.*` 记录在任务结束前保留），保留期为 0 的旧记录需宿主自行删除 `idempotency` 类文档。
 
+### 破坏性变更：A2A contextId 映射到按调用方隔离的管理会话，任务操作校验提交者
+
+此前 `management/a2a` 把 contextId 当作已有的管理会话 ID：同租户的调用方拿到另一主体的会话 ID 就能往那个会话里续写；`tasks/get`、`tasks/cancel`、`tasks/resubscribe` 与接续 send 只校验租户与 agent，拿到他人的 taskId 就能读取或取消任务。现在 contextId 是调用方自选的对话键，由 `Service.ContextSession` 映射到会话：
+
+- 会话 ID 由租户、Subject、AgentID 与 contextId 经长度前缀编码后取 sha256 确定，形如 `a2a.` 加 64 位十六进制。不同主体用同一个 contextId 各得一个会话，互不可见。会话记录新增 `context_id` 与 `owner` 字段。
+- 首次使用时以 agent 已发布的版本建会话，并发请求只建成一个会话、一条 `create_session` 命令与一条审计记录。会话删除后，同一 contextId 再次发送会建一个新的空会话；会话已标为删除、尚未删净时，同一 contextId 的新消息返回冲突。
+- 未传 contextId 时，服务端按调用方与消息 ID 派生 `ctx-` 开头的值（不随机生成，同一消息重试仍落到同一会话，幂等提交才能取回原任务）。contextId 超过 256 字节（`MaxContextIDBytes`）返回 `InvalidParams`。
+- `tasks/get`、`tasks/cancel`、`tasks/resubscribe` 与接续 send 经 `Service.ContextTask` 读取任务：只有调用方自己提交、位于调用方经 contextId 建立的会话、且属于当前 agent 的任务可见，其余（他人提交的任务，包括他人经管理接口提交到本会话的任务；其他租户、其他 agent、经 HTTP API 或 MCP 建立的会话；不存在的任务）一律返回 task not found，不区分是否存在。
+- 响应中的 contextId 为客户端传入的原值或派生值，不再等于会话 ID。
+- 隔离只在 A2A 入口强制。HTTP API 与 MCP 的会话操作仍只经 `Authorizer` 鉴权，`ResourceRef` 不含会话的 owner：在只看租户的 `TenantAuthorizer` 下，同租户的其他主体仍可列出、分叉、删除这类会话或向其提交任务（分叉出的会话不带 owner，经 A2A 不可见）。`ListSessions`、`GetSession` 的输出含 `context_id` 与 `owner`。需要在管理接口上按主体隔离的宿主，须在自己的 `Authorizer` 中实现。
+- 新增 API：`Service.ContextSession`、`Service.ContextTask`、`MaxContextIDBytes`、`Session.ContextID`、`Session.Owner`、`protocol.StartRequest.ContextID`（与 `SessionID` 互斥，同时设置返回 `ErrManagementInvalid`），以及供存储实现自测的 `storetest.RunInsertConformance`（并发重复 Insert 恰好一个成功，其余返回 `ErrManagementConflict`）。
+
+**升级影响**：不需要 DDL，新字段写在会话文档的 JSON 里。经 HTTP API、MCP 或升级前经 A2A 建立的会话没有 `owner`，升级后不能再经 A2A 续写，其下任务经 A2A 访问返回 not found；把旧会话 ID 当 contextId 发来会新建一个映射会话。管理服务与 worker 必须一次性全部升级、不能新旧混跑：旧版本整体编码写回 `Session` 时会丢掉 `context_id` 与 `owner`，之后这段对话按不存在拒绝。客户端侧的 contextId 派生（W-G）须在服务端升级后再发布，否则旧服务端按会话 ID 查找派生值，返回 not found。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

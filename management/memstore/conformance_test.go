@@ -23,3 +23,7 @@ func TestHistoryConformance(t *testing.T) {
 func TestReconciliationConformance(t *testing.T) {
 	storetest.RunReconciliationConformance(t, func(*testing.T) mg.ReconciliationStore { return &memstore.Reconciliations{} })
 }
+
+func TestInsertConformance(t *testing.T) {
+	storetest.RunInsertConformance(t, func(*testing.T) mg.Store { return memstore.New() })
+}
