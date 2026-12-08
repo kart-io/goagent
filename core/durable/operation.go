@@ -76,6 +76,9 @@ type OperationPolicy struct {
 	// It applies only to ordinary failures with a known outcome; interrupted
 	// records (crash, cancellation, timeout) are rerun only after Reconcile
 	// confirms the effect did not take place or RetryInterrupted is declared.
+	// A failure is recorded as interrupted by cancellation or timeout when
+	// run's error wraps the context error, or when ctx has already ended as run
+	// returns, whatever run returned.
 	RetryFailed bool `json:"retry_failed"`
 	// Reconcile is called before a rerun when a record was interrupted (stuck
 	// in pending, failed due to cancellation or timeout, or failed with
@@ -404,7 +407,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		absent := false
 		// nested 的外层没有中断：它停下是因为内层操作需要宿主处理，再次进入只回放内层记录。
 		nested := record.Status == "pending" && record.FailureKind == nestedAttentionKind
-		interrupted := !nested && (record.Status == "pending" || (record.Status == "failed" && (record.FailureKind == "canceled" || record.FailureKind == "deadline" || record.FailureKind == "effect_unknown")))
+		interrupted := !nested && (record.Status == "pending" || (record.Status == "failed" && interruptedKind(record.FailureKind)))
 		if interrupted && policy.Reconcile != nil {
 			value, found, e := reconcileOperation(childCtx, policy.Reconcile)
 			if e != nil {
@@ -475,12 +478,12 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		record.Status, record.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
 		record.Status, record.FailureKind = "failed", "execution"
-		// 取消后供应方可能只返回“连接已关闭”，错误链里没有 context.Canceled。
-		if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			record.FailureKind = "canceled"
-		}
-		if errors.Is(callErr, context.DeadlineExceeded) {
-			record.FailureKind = "deadline"
+		// ctx 结束后供应方可能只返回“连接已关闭”，错误链里没有 ctx 错误，所以同时看 ctx.Err()。
+		for _, c := range interruptKinds {
+			if errors.Is(callErr, c.cause) || errors.Is(ctx.Err(), c.cause) {
+				record.FailureKind = c.kind
+				break
+			}
 		}
 		if errors.Is(callErr, ErrEffectUnknown) {
 			record.FailureKind = "effect_unknown"
@@ -495,6 +498,24 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		callErr = errors.Join(callErr, ctx.Err())
 	}
 	return record, errors.Join(callErr, save(saveCtx))
+}
+
+// interruptKinds maps context errors to interrupted failure kinds; the first
+// match wins.
+var interruptKinds = []interruptKind{
+	{context.DeadlineExceeded, "deadline"},
+	{context.Canceled, "canceled"},
+}
+
+// interruptedKind reports whether a failed record of this kind may already
+// have taken effect.
+func interruptedKind(kind string) bool {
+	return kind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == kind })
+}
+
+type interruptKind struct {
+	cause error
+	kind  string
 }
 
 // nestedAttentionKind marks a pending record whose run stopped because an

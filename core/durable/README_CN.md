@@ -81,7 +81,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 - `Run` 要求非空的 `id`、`Version`、`Store`，步骤名非空且唯一。计划（版本加步骤名与审批标志）不一致的检查点会被拒绝，因此修改步骤需要新的 `Version`。
 - `initial` 只用于新运行，必须是合法 JSON（为空即 `null`）；步骤输出也必须是合法 JSON。
 - `RequireApproval` 的步骤保存 `Waiting` 并返回 `ErrApprovalRequired`。续跑需要精确的 `Snapshot.Key`，它把审批绑定到该运行、计划和步骤，是幂等键而非认证凭据；授权由宿主负责。
-- ctx 中没有记账 store 或执行键时，`Do` 直接调用 `run`。有记账时已完成记录直接回放；`MaxAttempts` 默认为 1，`Do` 在单次调用内从不重试：`RetryFailed` 只允许之后的调用再试一次。中断的记录只有在 `Reconcile` 确认效果未发生，或设置了 `RetryInterrupted` 时才重跑。
+- ctx 中没有记账 store 或执行键时，`Do` 直接调用 `run`。有记账时已完成记录直接回放；`MaxAttempts` 默认为 1，`Do` 在单次调用内从不重试：`RetryFailed` 只允许之后的调用再试一次。中断的记录只有在 `Reconcile` 确认效果未发生，或设置了 `RetryInterrupted` 时才重跑。`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，不论 `run` 返回什么错误，都记为取消或超时（中断）。
 - 持久化的操作错误只含类别，不含第三方错误文本。`Await[T]` 校验函数返回的错误文本会被持久化，不得包含敏感信息。
 - `FileStore` 使用操作系统文件锁、fsync 与同目录原子重命名，面向单机本地文件系统，不是分布式租约服务；多实例共享的运行，执行契约指向 goagent-contrib 的 `durable/pgstore`。
 - `Store.Lock` 一直等到取得锁或 ctx 结束，不可重入，也没有死锁检测。
