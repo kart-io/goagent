@@ -11,7 +11,9 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
@@ -280,4 +282,99 @@ func TestScopeBindAuthority(t *testing.T) {
 	defer done()
 	_, ok := interfaces.PrincipalFrom(bound)
 	require.False(t, ok, "未配置 Principal 时不写入身份")
+}
+
+// 全部字段设置时访问器原样返回宿主传入的值；零值与 nil 接收者返回安全默认。
+func TestScopeAccessors(t *testing.T) {
+	journal, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sess := session.NewMemoryStore()
+	obs := &sink{}
+	tracer := noop.NewTracerProvider().Tracer("t")
+	logger := logging.Discard()
+	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := interfaces.ClockFunc(func() time.Time { return fixed })
+	hookCalled := 0
+	hook := budget.UsageHook(func(context.Context, budget.UsageEvent) { hookCalled++ })
+	ctrl, err := budget.NewDurable(budget.Config{RootKey: "run", Version: "v1", MaxModelRequests: 2}, journal)
+	require.NoError(t, err)
+	services := &hostServices{Tenant: "t1"}
+
+	full, err := execution.NewScope(execution.Config{
+		RunID: "run", SessionID: "sess", Journal: journal, SessionLog: sess,
+		Budget: ctrl, UsageHook: hook, Observer: obs, Tracer: tracer,
+		Logger: logger, Clock: clock, Services: services,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "run", full.RunID())
+	require.Equal(t, "run", full.ExecutionKey())
+	require.Equal(t, "sess", full.SessionID())
+	require.Same(t, journal, full.JournalStore())
+	require.Same(t, sess, full.SessionLog())
+	require.Same(t, ctrl, full.Budget())
+	require.Same(t, obs, full.Observer())
+	require.Equal(t, tracer, full.Tracer())
+	require.Equal(t, logger, full.Logger())
+	require.Same(t, services, full.Services())
+	require.Equal(t, fixed, full.Now())
+	require.Equal(t, fixed, full.Clock().Now())
+	full.UsageHook()(context.Background(), budget.UsageEvent{})
+	require.Equal(t, 1, hookCalled)
+
+	minimal, err := execution.NewScope(execution.Config{RunID: "run"})
+	require.NoError(t, err)
+	var nilScope *execution.Scope
+	for name, s := range map[string]*execution.Scope{"未设置": minimal, "nil 接收者": nilScope} {
+		t.Run(name, func(t *testing.T) {
+			require.Nil(t, s.JournalStore())
+			require.Nil(t, s.SessionLog())
+			require.Nil(t, s.Logger())
+			require.Nil(t, s.Budget())
+			require.Nil(t, s.UsageHook())
+			require.Nil(t, s.Observer())
+			require.Nil(t, s.Tracer())
+			require.Nil(t, s.Services())
+			require.NotNil(t, s.Clock())
+			require.WithinDuration(t, time.Now(), s.Now(), time.Minute)
+		})
+	}
+	require.Empty(t, nilScope.RunID())
+	require.Empty(t, nilScope.SessionID())
+	require.Empty(t, nilScope.ExecutionKey())
+}
+
+func TestFromContextAndMustFromContext(t *testing.T) {
+	scope, err := execution.NewScope(execution.Config{RunID: "run"})
+	require.NoError(t, err)
+	bound, cancel, err := scope.Bind(context.Background())
+	require.NoError(t, err)
+	defer cancel()
+
+	got, ok := execution.FromContext(bound)
+	require.True(t, ok)
+	require.Same(t, scope, got)
+	require.Same(t, scope, execution.MustFromContext(bound))
+
+	var nilCtx context.Context
+	for name, ctx := range map[string]context.Context{"nil ctx": nilCtx, "未绑定": context.Background()} {
+		t.Run(name, func(t *testing.T) {
+			s, ok := execution.FromContext(ctx)
+			require.False(t, ok)
+			require.Nil(t, s)
+			defer func() {
+				msg, _ := recover().(string)
+				require.Contains(t, msg, "Bind", "panic 信息应指引调用方绑定 Scope")
+			}()
+			execution.MustFromContext(ctx)
+		})
+	}
+}
+
+// 多项配置同时非法时一次报全，而不是只报第一项。
+func TestNewScopeJoinsAllValidationErrors(t *testing.T) {
+	_, err := execution.NewScope(execution.Config{RunID: "", Timeout: -1})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "RunID")
+	require.Contains(t, err.Error(), "Timeout")
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }

@@ -10,10 +10,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type collector struct{ events []Event }
@@ -163,4 +165,79 @@ func TestObserveEnrichesPrincipalVersionsAndCausalFields(t *testing.T) {
 	// 修改回调拿到的切片不应影响后续事件。
 	sink.events[0].Versions.SkillVersions[0] = "tampered"
 	require.Equal(t, "skill-a@1", sink.events[1].Versions.SkillVersions[0])
+}
+
+func TestObserverFuncNilIsNoop(t *testing.T) {
+	var nilFunc ObserverFunc
+	require.NotPanics(t, func() { nilFunc.Observe(context.Background(), Event{Type: "x"}) })
+
+	var got []Event
+	ObserverFunc(func(_ context.Context, e Event) { got = append(got, e) }).Observe(context.Background(), Event{Type: "x"})
+	require.Len(t, got, 1)
+	require.Equal(t, "x", got[0].Type)
+}
+
+func TestSetIntentID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  *string
+		want string
+	}{
+		{"结束前设置", ptr("intent-final"), "intent-final"},
+		{"未设置时沿用开始事件的值", nil, "intent-start"},
+		{"可覆盖为空串", ptr(""), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &collector{}
+			ctx, end := Start(WithObserver(context.Background(), sink), Event{Type: "tool", Path: "t", IntentID: "intent-start"})
+			if tc.set != nil {
+				SetIntentID(ctx, *tc.set)
+			}
+			end(nil, false)
+			require.Len(t, sink.events, 2)
+			require.Equal(t, "intent-start", sink.events[0].IntentID)
+			require.Equal(t, tc.want, sink.events[1].IntentID)
+		})
+	}
+	t.Run("观测关闭时不 panic", func(t *testing.T) {
+		require.NotPanics(t, func() { SetIntentID(context.Background(), "x") })
+	})
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type scopeView struct {
+	obs Observer
+	trc oteltrace.Tracer
+}
+
+func (v scopeView) Observer() Observer       { return v.obs }
+func (v scopeView) Tracer() oteltrace.Tracer { return v.trc }
+
+// 散装 ctx 键优先于 Scope 视图；nil ctx 与未绑定时视为未启用。
+func TestObserverAndTracerResolution(t *testing.T) {
+	viewSink, keySink := &collector{}, &collector{}
+	viewTracer := trace.NewTracerProvider().Tracer("view")
+	keyTracer := trace.NewTracerProvider().Tracer("key")
+	view := execscope.With(context.Background(), scopeView{obs: viewSink, trc: viewTracer})
+
+	var nilCtx context.Context
+	require.False(t, Enabled(nilCtx))
+	require.Equal(t, noTracer, TracerFromContext(nilCtx))
+	require.False(t, Enabled(context.Background()))
+
+	require.True(t, Enabled(view))
+	Emit(view, Event{Type: "from_view"})
+	require.Len(t, viewSink.events, 1)
+	require.Equal(t, viewTracer, TracerFromContext(view))
+
+	keyed := WithTracer(WithObserver(view, keySink), keyTracer)
+	Emit(keyed, Event{Type: "from_key"})
+	require.Len(t, keySink.events, 1)
+	require.Len(t, viewSink.events, 1)
+	require.Equal(t, keyTracer, TracerFromContext(keyed))
+
+	empty := execscope.With(context.Background(), scopeView{})
+	require.False(t, Enabled(empty))
+	require.Equal(t, noTracer, TracerFromContext(empty))
 }

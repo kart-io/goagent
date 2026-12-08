@@ -3,6 +3,7 @@ package multiagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -253,4 +256,226 @@ func TestHandoffToolsRejectsUnknownHandoffTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandoffPacketCloneIsIndependent(t *testing.T) {
+	orig := HandoffPacket{
+		Goal: state.GoalAnchor{
+			Objective:          "o",
+			NonGoals:           []string{"n"},
+			HardConstraints:    []string{"h"},
+			AcceptanceCriteria: []string{"a"},
+		},
+		Artifacts:        []ArtifactRef{{ID: "a1"}},
+		Decisions:        []Decision{{What: "w", Evidence: []ArtifactRef{{ID: "e1"}}}},
+		RejectedPaths:    []string{"r"},
+		OpenQuestions:    []string{"q"},
+		DelegatedScope:   interfaces.AuthorityScope{AllowedTools: []string{"read"}},
+		AcceptanceChecks: []string{"c"},
+		NextRequired:     []string{"n"},
+		Visited:          []string{"v"},
+	}
+	clone := orig.Clone()
+	require.Equal(t, orig, clone)
+
+	clone.Goal.NonGoals[0] = "x"
+	clone.Goal.HardConstraints[0] = "x"
+	clone.Goal.AcceptanceCriteria[0] = "x"
+	clone.Artifacts[0].ID = "x"
+	clone.Decisions[0].Evidence[0].ID = "x"
+	clone.RejectedPaths[0] = "x"
+	clone.OpenQuestions[0] = "x"
+	clone.DelegatedScope.AllowedTools[0] = "x"
+	clone.AcceptanceChecks[0] = "x"
+	clone.NextRequired[0] = "x"
+	clone.Visited[0] = "x"
+
+	require.Equal(t, "n", orig.Goal.NonGoals[0])
+	require.Equal(t, "h", orig.Goal.HardConstraints[0])
+	require.Equal(t, "a", orig.Goal.AcceptanceCriteria[0])
+	require.Equal(t, "a1", orig.Artifacts[0].ID)
+	require.Equal(t, "e1", orig.Decisions[0].Evidence[0].ID)
+	require.Equal(t, "r", orig.RejectedPaths[0])
+	require.Equal(t, "q", orig.OpenQuestions[0])
+	require.Equal(t, "read", orig.DelegatedScope.AllowedTools[0])
+	require.Equal(t, "c", orig.AcceptanceChecks[0])
+	require.Equal(t, "n", orig.NextRequired[0])
+	require.Equal(t, "v", orig.Visited[0])
+
+	t.Run("零值包的克隆保持空切片为 nil", func(t *testing.T) {
+		z := HandoffPacket{}.Clone()
+		require.Nil(t, z.Decisions)
+		require.Nil(t, z.Visited)
+	})
+}
+
+func TestHandoffPacketFromLoopExhaustedBranches(t *testing.T) {
+	goal := state.GoalAnchor{GoalID: "g", Objective: "obj"}
+	tests := []struct {
+		name       string
+		err        *builder.LoopExhaustedError
+		wantReason string
+		wantQ      []string
+		wantPaths  []string
+	}{
+		{"err 为 nil 时只保留目标并标记升级", nil, "", nil, nil},
+		{
+			"无 Reason 时用 LastFailure",
+			&builder.LoopExhaustedError{Rounds: 2, LastFailure: "tool boom"},
+			"tool boom",
+			[]string{"tool boom"},
+			nil,
+		},
+		{
+			"Reason 与 LastFailure 都空时按轮数生成原因",
+			&builder.LoopExhaustedError{Code: agentErrors.KindRateLimited, Rounds: 5},
+			"loop exhausted after 5 rounds (rate_limited)",
+			[]string{"loop exhausted after 5 rounds (rate_limited)"},
+			nil,
+		},
+		{
+			"尝试记录按有无 Code 与 Args 拼接",
+			&builder.LoopExhaustedError{
+				Reason: "stop",
+				Attempts: []builder.ToolAttempt{
+					{Round: 1, Tool: "a"},
+					{Round: 2, Tool: "b", Code: agentErrors.KindInvalidInput},
+					{Round: 3, Tool: "c", Args: `{"x":1}`},
+					{Round: 4, Tool: "d", Code: agentErrors.KindRejected, Args: `{}`},
+				},
+			},
+			"stop",
+			[]string{"stop"},
+			[]string{"round 1: a", "round 2: b [invalid_input]", `round 3: c {"x":1}`, "round 4: d [rejected] {}"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pkt := HandoffPacketFromLoopExhausted("h", "from", "to", goal, tt.err, interfaces.AuthorityScope{})
+			require.Equal(t, HandoffEscalated, pkt.Status)
+			require.Equal(t, goal, pkt.Goal)
+			require.Equal(t, "from", pkt.FromRole)
+			require.Equal(t, "to", pkt.ToRole)
+			require.Equal(t, tt.wantReason, pkt.EscalationReason)
+			require.Equal(t, tt.wantQ, pkt.OpenQuestions)
+			require.Equal(t, tt.wantPaths, pkt.RejectedPaths)
+		})
+	}
+}
+
+func TestDecodeHandoffPacket(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    map[string]any
+		wantMsg string
+		check   func(t *testing.T, pkt HandoffPacket)
+	}{
+		{
+			name: "合法参数补全目标角色与默认状态",
+			args: map[string]any{"goal": map[string]any{"objective": "do it"}},
+			check: func(t *testing.T, pkt HandoffPacket) {
+				require.Equal(t, "reviewer", pkt.ToRole)
+				require.Equal(t, HandoffPending, pkt.Status)
+				require.Equal(t, "do it", pkt.Goal.Objective)
+			},
+		},
+		{
+			name: "已给定状态不被覆盖，模型伪造的目标角色被替换",
+			args: map[string]any{"goal": map[string]any{"objective": "x"}, "status": "completed", "to_role": "admin"},
+			check: func(t *testing.T, pkt HandoffPacket) {
+				require.Equal(t, HandoffCompleted, pkt.Status)
+				require.Equal(t, "reviewer", pkt.ToRole)
+			},
+		},
+		{name: "缺少 objective", args: map[string]any{"goal": map[string]any{}}, wantMsg: "goal.objective 不能为空"},
+		{name: "无 goal", args: map[string]any{}, wantMsg: "goal.objective 不能为空"},
+		{name: "字段类型错误", args: map[string]any{"goal": "not-an-object"}, wantMsg: "交接参数格式无效"},
+		{name: "无法编码的参数", args: map[string]any{"goal": make(chan int)}, wantMsg: "无法编码交接参数"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pkt, err := decodeHandoffPacket("reviewer", tt.args)
+			if tt.wantMsg != "" {
+				var argErr *tools.ArgumentError
+				require.ErrorAs(t, err, &argErr)
+				require.Contains(t, argErr.Message, tt.wantMsg)
+				return
+			}
+			require.NoError(t, err)
+			tt.check(t, pkt)
+		})
+	}
+}
+
+func TestHandoffMemberFailurePropagation(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"普通业务错误交给模型", context.Background(), errors.New("boom"), false},
+		{"调用方取消", canceled, errors.New("boom"), true},
+		{"panic 上抛", context.Background(), agentErrors.NewPanicError("member", "x"), true},
+		{"包装的 panic 上抛", context.Background(), errors.Join(errors.New("a"), agentErrors.NewPanicError("member", "x")), true},
+		{"模型预算耗尽", context.Background(), budget.ErrModelBudgetExceeded, true},
+		{"预算池冻结", context.Background(), fmt.Errorf("w: %w", budget.ErrBudgetFrozen), true},
+		{"持久操作需介入", context.Background(), durable.ErrOperationAttention, true},
+		{"需要审批", context.Background(), durable.ErrApprovalRequired, true},
+		{"锁不可用", context.Background(), durable.ErrLockUnavailable, true},
+		{"租约丢失", context.Background(), durable.ErrLeaseLost, true},
+		{"作用域被移除", context.Background(), durable.ErrScopeRemoved, true},
+		{"Agent 等待", context.Background(), fmt.Errorf("w: %w", builder.ErrAgentWaiting), true},
+		{"工具工作流等待", context.Background(), tools.ErrToolWorkflowWaiting, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, propagates(tt.ctx, tt.err))
+		})
+	}
+}
+
+func TestResultTextAndEncodeOutcome(t *testing.T) {
+	type payload struct {
+		N int `json:"n"`
+	}
+	tests := []struct {
+		name    string
+		result  any
+		want    string
+		wantErr bool
+	}{
+		{"字符串原样返回", "hello", "hello", false},
+		{"结构体编码为 JSON", payload{N: 3}, `{"n":3}`, false},
+		{"nil 编码为 null", nil, "null", false},
+		{"无法编码的结果报错", make(chan int), "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text, err := resultText(tt.result)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "编码 Agent 结果")
+				_, encErr := encodeOutcome(memberOutcome{Output: &builder.AgentOutput{Result: tt.result}})
+				require.Error(t, encErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, text)
+			encoded, err := encodeOutcome(memberOutcome{Output: &builder.AgentOutput{Result: tt.result}})
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"output": tt.want}, encoded)
+		})
+	}
+
+	t.Run("失败结果携带 failure 且 output 为 nil", func(t *testing.T) {
+		f := core.NewFailureArtifact("m", errors.New("bad"), 2)
+		encoded, err := encodeOutcome(memberOutcome{Failure: &f})
+		require.NoError(t, err)
+		m := encoded.(map[string]any)
+		require.Nil(t, m["output"])
+		require.Equal(t, 2, m["failure"].(map[string]any)["attempt"])
+		require.Equal(t, "m", m["failure"].(map[string]any)["branch"])
+	})
 }

@@ -73,3 +73,289 @@ func TestPanicErrorAndModelMessage(t *testing.T) {
 	require.Equal(t, "id is required", errors.PublicMessage(argErr))
 	require.True(t, strings.Contains(pe.Error(), "panic"))
 }
+
+func TestNewfAndWrapfFormatMessage(t *testing.T) {
+	cause := stderrors.New("disk full")
+	tests := []struct {
+		name    string
+		err     *errors.Error
+		kind    errors.Kind
+		message string
+		cause   error
+	}{
+		{"Newf 格式化消息", errors.Newf(errors.KindNotFound, "tool %q (id=%d)", "search", 7), errors.KindNotFound, `tool "search" (id=7)`, nil},
+		{"Wrapf 保留原因并格式化", errors.Wrapf(cause, errors.KindUnavailable, "写入 %s 失败", "ckpt"), errors.KindUnavailable, "写入 ckpt 失败", cause},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NotNil(t, tt.err)
+			require.Equal(t, tt.kind, errors.KindOf(tt.err))
+			require.Equal(t, tt.message, tt.err.Message)
+			if tt.cause == nil {
+				require.Equal(t, tt.message, tt.err.Error())
+				return
+			}
+			require.ErrorIs(t, tt.err, tt.cause)
+			require.Equal(t, tt.message+": "+tt.cause.Error(), tt.err.Error())
+		})
+	}
+
+	t.Run("Wrap 与 Wrapf 对 nil 返回 nil", func(t *testing.T) {
+		require.Nil(t, errors.Wrap(nil, errors.KindInternal, "x"))
+		require.Nil(t, errors.Wrapf(nil, errors.KindInternal, "x %d", 1))
+	})
+}
+
+func TestErrorNilReceiverAndDefaults(t *testing.T) {
+	var nilErr *errors.Error
+	require.Equal(t, "<nil>", nilErr.Error())
+	require.Nil(t, nilErr.Unwrap())
+	require.Equal(t, errors.KindInternal, nilErr.ErrorKind())
+	require.False(t, nilErr.IsFault())
+	require.False(t, nilErr.Retryable())
+	require.Nil(t, nilErr.MarkModelArgument())
+	msg, ok := nilErr.ModelArgumentMessage()
+	require.False(t, ok)
+	require.Empty(t, msg)
+	require.Equal(t, slog.StringValue("<nil>"), nilErr.LogValue())
+
+	t.Run("空 Kind 视为内部故障", func(t *testing.T) {
+		e := &errors.Error{}
+		require.Equal(t, errors.KindInternal, e.ErrorKind())
+		require.True(t, e.IsFault())
+		require.Equal(t, "internal", e.Error(), "无消息时回落到 Kind 名")
+	})
+
+	t.Run("未标记模型可见时不暴露消息", func(t *testing.T) {
+		msg, ok := errors.New(errors.KindInvalidInput, "bad").ModelArgumentMessage()
+		require.False(t, ok)
+		require.Empty(t, msg)
+	})
+}
+
+func TestErrorFaultAndRetryOverrides(t *testing.T) {
+	yes, no := true, false
+	tests := []struct {
+		name      string
+		err       *errors.Error
+		wantFault bool
+		wantRetry bool
+	}{
+		{"Kind 默认：不可重试的内部故障", errors.New(errors.KindInternal, "x"), true, false},
+		{"Kind 默认：可重试的业务限流", errors.New(errors.KindRateLimited, "x"), false, true},
+		{"显式标记故障覆盖 Kind 默认", &errors.Error{Kind: errors.KindNotFound, FaultFlag: &yes}, true, false},
+		{"显式取消故障覆盖 Kind 默认", &errors.Error{Kind: errors.KindInternal, FaultFlag: &no}, false, false},
+		{"显式可重试覆盖 Kind 默认", &errors.Error{Kind: errors.KindInvalidInput, Retry: &yes}, false, true},
+		{"显式不可重试覆盖 Kind 默认", &errors.Error{Kind: errors.KindUnavailable, Retry: &no}, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.wantFault, tt.err.IsFault())
+			require.Equal(t, tt.wantRetry, tt.err.Retryable())
+			wrapped := fmt.Errorf("ctx: %w", tt.err)
+			require.Equal(t, tt.wantFault, errors.IsFault(wrapped))
+			require.Equal(t, tt.wantRetry, errors.IsRetryable(wrapped))
+		})
+	}
+}
+
+func TestKindDefaults(t *testing.T) {
+	tests := []struct {
+		kind      errors.Kind
+		wantFault bool
+		wantRetry bool
+	}{
+		{errors.KindInternal, true, false},
+		{errors.KindInvalidConfig, true, false},
+		{errors.KindTimeout, true, true},
+		{errors.KindUnavailable, true, true},
+		{errors.KindRateLimited, false, true},
+		{errors.KindCanceled, false, false},
+		{errors.KindConflict, false, false},
+		{errors.Kind("unknown"), true, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.kind), func(t *testing.T) {
+			require.Equal(t, tt.wantFault, tt.kind.DefaultFault())
+			require.Equal(t, tt.wantRetry, tt.kind.DefaultRetryable())
+		})
+	}
+}
+
+type kindedOnly struct{ kind errors.Kind }
+
+func (k kindedOnly) Error() string          { return "kinded" }
+func (k kindedOnly) ErrorKind() errors.Kind { return k.kind }
+
+type behaviorErr struct {
+	fault, retry bool
+	public       string
+}
+
+func (b behaviorErr) Error() string         { return "raw detail" }
+func (b behaviorErr) IsFault() bool         { return b.fault }
+func (b behaviorErr) Retryable() bool       { return b.retry }
+func (b behaviorErr) PublicMessage() string { return b.public }
+
+type wrapKinded struct {
+	kindedOnly
+	next error
+}
+
+func (j wrapKinded) Unwrap() error { return j.next }
+
+type projectedErr struct{}
+
+func (p projectedErr) Error() string { return "projected" }
+func (p projectedErr) As(target any) bool {
+	if k, ok := target.(*errors.Kinded); ok {
+		*k = kindedOnly{kind: errors.KindConflict}
+		return true
+	}
+	return false
+}
+
+func TestKindOfTraversal(t *testing.T) {
+	first := errors.New(errors.KindNotFound, "a")
+	second := errors.New(errors.KindConflict, "b")
+	tests := []struct {
+		name string
+		err  error
+		want errors.Kind
+	}{
+		{"nil 返回空 Kind", nil, ""},
+		{"未分类错误为 Internal", stderrors.New("plain"), errors.KindInternal},
+		{"自定义 Kinded 实现", fmt.Errorf("w: %w", kindedOnly{errors.KindRateLimited}), errors.KindRateLimited},
+		{"空 Kind 的 Kinded 继续向下找", fmt.Errorf("w: %w", wrapKinded{kindedOnly{""}, first}), errors.KindNotFound},
+		{"Join 取第一个带 Kind 的分支", stderrors.Join(stderrors.New("x"), first, second), errors.KindNotFound},
+		{"Join 全部未分类回落 Internal", stderrors.Join(stderrors.New("x"), stderrors.New("y")), errors.KindInternal},
+		{"Join 内含取消回落 Canceled", stderrors.Join(stderrors.New("x"), context.Canceled), errors.KindCanceled},
+		{"As 投影提供 Kind", projectedErr{}, errors.KindConflict},
+		{"多层 fmt 包装", fmt.Errorf("a: %w", fmt.Errorf("b: %w", second)), errors.KindConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, errors.KindOf(tt.err))
+		})
+	}
+	require.False(t, errors.IsKind(nil, errors.KindInternal))
+}
+
+func TestBehaviorInterfacesViaChain(t *testing.T) {
+	t.Run("Fault 与 Retryable 自定义实现优先于 Kind", func(t *testing.T) {
+		err := fmt.Errorf("w: %w", behaviorErr{fault: false, retry: true, public: "请稍后"})
+		require.False(t, errors.IsFault(err))
+		require.True(t, errors.IsRetryable(err))
+		require.Equal(t, "请稍后", errors.PublicMessage(err))
+	})
+	t.Run("nil 与未知错误", func(t *testing.T) {
+		require.False(t, errors.IsFault(nil))
+		require.False(t, errors.IsRetryable(nil))
+		require.Empty(t, errors.PublicMessage(nil))
+		require.True(t, errors.IsFault(stderrors.New("plain")))
+		require.False(t, errors.IsRetryable(stderrors.New("plain")))
+		require.True(t, errors.IsRetryable(fmt.Errorf("w: %w", context.DeadlineExceeded)))
+	})
+	t.Run("ModelMessage 未标记时无结果", func(t *testing.T) {
+		msg, ok := errors.ModelMessage(errors.New(errors.KindInvalidInput, "x"))
+		require.False(t, ok)
+		require.Empty(t, msg)
+		_, ok = errors.ModelMessage(nil)
+		require.False(t, ok)
+	})
+}
+
+func TestPublicMessageSelection(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"业务错误暴露 Message 而非包装上下文", fmt.Errorf("tenant=acme: %w", errors.New(errors.KindRejected, "额度不足")), "额度不足"},
+		{"业务错误带原因时只暴露 Message", errors.Wrap(stderrors.New("sql: secret"), errors.KindConflict, "版本冲突"), "版本冲突"},
+		{"业务错误无 Message 时回落 Error()", errors.New(errors.KindNotFound, ""), "not_found"},
+		{"非 *Error 的非故障错误回落 Error()", kindedOnly{errors.KindNotFound}, "kinded"},
+		{"系统故障隐藏细节", errors.New(errors.KindTimeout, "dial 10.0.0.1"), "internal error"},
+		{"取消不是故障，不隐藏为 internal error", context.Canceled, "context canceled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, errors.PublicMessage(tt.err))
+		})
+	}
+}
+
+func TestErrorTypeUnwrapsFmtWrappers(t *testing.T) {
+	inner := errors.New(errors.KindInternal, "x")
+	multi := fmt.Errorf("a: %w, %w", inner, inner)
+	joined := stderrors.Join(inner)
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"fmt 单层包装", fmt.Errorf("w: %w", inner), "*errors.Error"},
+		{"fmt 多层包装", fmt.Errorf("a: %w", fmt.Errorf("b: %w", inner)), "*errors.Error"},
+		{"多 %w 包装无单一链时取自身类型", multi, fmt.Sprintf("%T", multi)},
+		{"errors.Join 取自身类型", joined, fmt.Sprintf("%T", joined)},
+		{"PanicError", errors.NewPanicError("op", "boom"), "*errors.PanicError"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, errors.ErrorType(tt.err))
+		})
+	}
+}
+
+func TestErrorChainAndRootCause(t *testing.T) {
+	root := stderrors.New("root")
+	mid := errors.Wrap(root, errors.KindUnavailable, "mid")
+	top := fmt.Errorf("top: %w", mid)
+
+	require.Equal(t, []error{top, mid, root}, errors.ErrorChain(top))
+	require.Equal(t, root, errors.RootCause(top))
+
+	t.Run("nil 为空链", func(t *testing.T) {
+		require.Empty(t, errors.ErrorChain(nil))
+		require.Nil(t, errors.RootCause(nil))
+	})
+	t.Run("单个错误的根因是自身", func(t *testing.T) {
+		require.Equal(t, root, errors.RootCause(root))
+		require.Equal(t, []error{root}, errors.ErrorChain(root))
+	})
+	t.Run("Join 不属于主 Unwrap 链", func(t *testing.T) {
+		joined := stderrors.Join(root, mid)
+		require.Equal(t, []error{joined}, errors.ErrorChain(joined))
+		require.Equal(t, joined, errors.RootCause(joined))
+	})
+}
+
+func TestPanicErrorBehavior(t *testing.T) {
+	cause := stderrors.New("nil deref")
+	t.Run("非 error 的 panic 值没有 Unwrap 原因", func(t *testing.T) {
+		pe := errors.NewPanicError("decode", "boom")
+		require.Nil(t, pe.Unwrap())
+		require.NotEmpty(t, pe.Stack)
+		require.Equal(t, "boom", pe.Value)
+		require.NotContains(t, pe.Error(), "boom", "错误文本不泄漏 panic 值")
+		require.Contains(t, pe.Error(), "decode")
+	})
+	t.Run("error 类 panic 值可被 errors.Is 命中", func(t *testing.T) {
+		require.ErrorIs(t, fmt.Errorf("w: %w", errors.NewPanicError("decode", cause)), cause)
+	})
+	t.Run("重复包装保留首次现场", func(t *testing.T) {
+		first := errors.NewPanicError("inner", cause)
+		require.Same(t, first, errors.NewPanicError("outer", first))
+	})
+	t.Run("nil 接收者 Unwrap 安全", func(t *testing.T) {
+		var pe *errors.PanicError
+		require.Nil(t, pe.Unwrap())
+	})
+	t.Run("经 fmt 包装仍可 errors.As 取回", func(t *testing.T) {
+		var got *errors.PanicError
+		require.True(t, stderrors.As(fmt.Errorf("w: %w", errors.NewPanicError("op", 42)), &got))
+		require.Equal(t, 42, got.Value)
+		require.True(t, errors.IsFault(got))
+	})
+}

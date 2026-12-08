@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -119,4 +120,51 @@ func TestLogObserverRecordsNoSource(t *testing.T) {
 			require.NotContains(t, buf.String(), "source=")
 		})
 	}
+}
+
+type recordingLogger struct{ calls []string }
+
+func (r *recordingLogger) rec(level, msg string, args []any) {
+	keys := []string{}
+	for _, a := range args {
+		if attr, ok := a.(slog.Attr); ok {
+			keys = append(keys, attr.Key)
+		}
+	}
+	r.calls = append(r.calls, fmt.Sprint(level, " ", msg, " ", keys))
+}
+
+func (r *recordingLogger) DebugContext(_ context.Context, msg string, a ...any) {
+	r.rec("DEBUG", msg, a)
+}
+
+func (r *recordingLogger) InfoContext(_ context.Context, msg string, a ...any) { r.rec("INFO", msg, a) }
+
+func (r *recordingLogger) WarnContext(_ context.Context, msg string, a ...any) { r.rec("WARN", msg, a) }
+
+func (r *recordingLogger) ErrorContext(_ context.Context, msg string, a ...any) {
+	r.rec("ERROR", msg, a)
+}
+
+// 日志器不暴露处理器时按事件级别走对应方法；处理器未启用该级别时不写记录。
+func TestLogObserverLoggerShapes(t *testing.T) {
+	t.Run("无处理器的日志器按级别分派", func(t *testing.T) {
+		rec := &recordingLogger{}
+		obs := NewLogObserver(rec)
+		obs.Observe(context.Background(), Event{Type: "model_start"})
+		obs.Observe(context.Background(), Event{Type: "model_end", RunID: "r1"})
+		obs.Observe(context.Background(), Event{Type: "model_error", ErrorKind: "canceled"})
+		obs.Observe(context.Background(), Event{Type: "model_error", ErrorKind: "execution"})
+		require.Equal(t, []string{"DEBUG model_start []", "INFO model_end [run_id]", "WARN model_error [error_kind]", "ERROR model_error [error_kind]"}, rec.calls)
+	})
+	t.Run("处理器未启用级别时丢弃", func(t *testing.T) {
+		var buf bytes.Buffer
+		l := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		obs := NewLogObserver(l)
+		obs.Observe(context.Background(), Event{Type: "model_start"})
+		obs.Observe(context.Background(), Event{Type: "model_end"})
+		require.Empty(t, buf.String())
+		obs.Observe(context.Background(), Event{Type: "model_error", ErrorKind: "execution"})
+		require.Contains(t, buf.String(), "level=ERROR msg=model_error")
+	})
 }
