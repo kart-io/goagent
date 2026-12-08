@@ -195,8 +195,10 @@ func mutate[T any](s *Service, ctx context.Context, a Actor, key, op string, req
 	if err != nil {
 		return out, err
 	}
-	hash := digest(raw)
-	id := digest([]byte(op + "\x00" + key))
+	// 记录按 Subject 隔离：同租户的其他主体不能凭相同的键取回或挡住本主体的响应。
+	// 长度前缀让各段边界不可混淆，且不随 Go 版本的转义规则变化。
+	hash := digest(fmt.Appendf(nil, "%d:%s%s", len(a.Subject), a.Subject, raw))
+	id := digest(fmt.Appendf(nil, "%d:%s%d:%s%d:%s", len(op), op, len(a.Subject), a.Subject, len(key), key))
 	err = s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		old, e := read[Idempotency](ctx, tx, "idempotency", a.TenantID, id)
 		if e == nil && (old.ExpiresAt.IsZero() || old.ExpiresAt.After(s.cfg.Now())) {

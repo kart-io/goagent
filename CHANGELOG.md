@@ -125,6 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **升级影响**：宿主给 `http.DefaultTransport` 设了 `DialTLSContext` 或 `DialTLS` 时，未配置 baseURL 且未开放内网的 `APITool` 升级后每次调用都失败。把 `http.DefaultTransport` 整个换成其他 `RoundTripper` 的宿主不受影响：httpclient 此时改用新建的标准传输层。迁移：为工具配置 baseURL，或在确认可以访问内网时使用 `WithPrivateNetwork()`。
 
+### 修复：management 幂等记录按 Subject 隔离
+
+此前 `Service` 的幂等记录只按租户、操作与 Idempotency-Key 定位，同租户的两个主体用同一个键时，后到者内容相同会直接取回前者的响应（例如前者创建的 Agent 或任务），内容不同则被判为冲突、无法提交。现在记录 id 与请求哈希都纳入 `Actor.Subject`：同一主体重试仍复用原响应、换内容仍冲突；其他主体用相同的键各自执行、互不可见。升级后旧记录不再命中：升级前已提交、在保留期内用原键重试的请求会按新请求再执行一次，宜在无在途重试时升级；旧记录按 `IdempotencyRetention` 由 `Prune` 清理（`task.*` 记录在任务结束前保留），保留期为 0 的旧记录需宿主自行删除 `idempotency` 类文档。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

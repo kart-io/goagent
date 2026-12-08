@@ -19,7 +19,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 请求与执行合约
 
-- 创建和命令使用 Idempotency-Key；内容相同复用原响应，内容不同拒绝。修订更新采用 expected_revision。
+- 创建和命令使用 Idempotency-Key，记录按租户与 Subject 隔离：同一 Subject 内容相同复用原响应，内容不同拒绝；其他 Subject 用相同的键各自执行。修订更新采用 expected_revision。
 - 业务配置版本为不可变记录。发布影响新 Session，已有 Session 和 Fork 继续绑定原版本；这不属于软件旧接口兼容。
 - Agent 停用后拒绝新 Session（包括 Fork）和新 Task；重新启用后可重试先前被拒绝的请求。
 - 任务取消在生产者实际退出后确认。未知外部效果保持 attention，须提供可信核对证据，不能直接重新执行。
