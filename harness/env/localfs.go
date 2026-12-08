@@ -248,9 +248,8 @@ func publishLocalFile(ctx context.Context, abs string, data []byte, perm fs.File
 			}
 			return err
 		}
-		if err := os.Remove(name); err != nil {
-			return err
-		}
+		// 目标已发布，此后再报错会让调用方误以为没写成；临时名删不掉时交给 defer 再试。
+		_ = os.Remove(name)
 	} else if err := os.Rename(name, abs); err != nil {
 		return err
 	}

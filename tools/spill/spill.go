@@ -8,6 +8,7 @@ package spill
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -29,7 +31,8 @@ import (
 )
 
 // Store is a spill directory. Spill files are grouped into per-session
-// directories, and file names are made of the tool name and call ID.
+// directories, one per session ID, and file names are made of the tool name and
+// call ID.
 type Store struct {
 	fs  *env.LocalFS
 	cfg Config
@@ -118,21 +121,90 @@ func (s *Store) Hook() tools.PostHook {
 func (s *Store) write(ctx context.Context, call *tools.Call, data []byte) (string, error) {
 	id := call.CallID
 	if id == "" {
-		b := make([]byte, 8)
-		if _, err := rand.Read(b); err != nil {
+		r, err := randomID()
+		if err != nil {
 			return "", err
 		}
-		id = hex.EncodeToString(b)
+		id = r
 	}
-	session := call.SessionID
-	if session == "" {
-		session = "default"
+	// 文件名映射有损且 CallID 可能跨轮复用，只创建不覆盖：同名时换带随机后缀的名字，
+	// 已交给模型的 spill_path 始终指向自己的内容。
+	stem := fitName(sanitize(call.Tool)+"-"+sanitize(id), maxNameBytes-suffixBytes-len(".txt"))
+	base := sessionDir(call.SessionID) + "/" + stem
+	name := base + ".txt"
+	_, err := s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true})
+	if errors.Is(err, env.ErrExists) {
+		r, rerr := randomID()
+		if rerr != nil {
+			return "", rerr
+		}
+		name = base + "-" + r + ".txt"
+		_, err = s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true})
 	}
-	name := sanitize(session) + "/" + sanitize(call.Tool) + "-" + sanitize(id) + ".txt"
-	if _, err := s.fs.WriteFile(ctx, name, data, env.WriteIntent{}); err != nil {
+	if err != nil {
 		return "", err
 	}
 	return name, nil
+}
+
+// maxNameBytes 是常见文件系统单个路径段的字节上限；文件名为随机后缀预留空间，碰撞后改名仍不超限。
+const (
+	maxNameBytes = 255
+	suffixBytes  = len("-") + 16 // 碰撞时追加的 "-" 与 8 字节随机数的十六进制
+)
+
+// fitName 原样返回不超过 limit 字节的 s；更长时截到字符边界，再接上整段的哈希，截断后同前缀的不同名字仍可区分。
+// limit 须不小于哈希部分的 17 字节，调用方只传上面的常量。
+func fitName(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	tag := "-" + hex.EncodeToString(sum[:8])
+	return truncate(s, limit-len(tag)) + tag
+}
+
+// sessionDirVersion 是会话目录名的版本段。升级前的目录名不含 "."，带版本段的目录名不会与之相同，
+// 旧版留下的文件不会被新版会话读到；目录规则再变时换版本段。
+const sessionDirVersion = "v1."
+
+// sessionDir 把会话 ID 映射为会话目录名，read_spill 据此只放行本会话的文件。目录名为版本段、可读前缀、"." 与原 ID
+// 哈希的 32 位十六进制，只含小写 ASCII 字母、数字与 "_-."：大小写折叠与 Unicode 规范化对它都不起作用，
+// 不同 ID 在大小写或规范化不敏感的文件系统上也落到不同目录。前缀只为便于排查，区分会话靠哈希。
+func sessionDir(id string) string {
+	prefix := strings.Map(func(r rune) rune {
+		switch {
+		case 'a' <= r && r <= 'z', '0' <= r && r <= '9', r == '_', r == '-':
+			return r
+		case 'A' <= r && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '_'
+		}
+	}, id)
+	sum := sha256.Sum256([]byte(id))
+	tag := "." + hex.EncodeToString(sum[:16])
+	return sessionDirVersion + truncate(prefix, maxNameBytes-len(sessionDirVersion)-len(tag)) + tag
+}
+
+// truncate 把 s 截到不超过 n 字节的字符边界。
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// randomID 返回 8 字节随机数的十六进制形式；测试替换它来构造后缀再次碰撞。
+var randomID = func() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // Prune removes spill files whose modification time is more than olderThan
@@ -155,8 +227,9 @@ func (s *Store) Prune(olderThan time.Duration) error {
 	})
 }
 
-// ReadTool returns the read_spill tool, which can only read spill files in
-// this directory.
+// ReadTool returns the read_spill tool, which reads only spill files written
+// in the caller's session: the session ID comes from ctx (see
+// tools.SessionIDFrom), and calls without one share a single session.
 func (s *Store) ReadTool() interfaces.Tool {
 	limitDoc := "默认读到文件末尾"
 	if s.cfg.ReadLimitLines > 0 {
@@ -183,12 +256,28 @@ func (s *Store) ReadTool() interfaces.Tool {
 			if offset < 1 || limit < 1 {
 				return tools.Rejected("offset and limit must be integers >= 1", nil), nil
 			}
+			notExist := tools.Rejected("spill file "+name+" does not exist (it may have been cleaned up)", nil)
+			// 只接受本会话目录下 write 能写出的单个文件名，不做路径归一化：".."、多余路径段与绝对路径都可能绕回其他会话目录；
+			// 含 NUL 或超长的名字会让系统调用报错并带出宿主绝对路径；写入中途的临时文件不以 .txt 结尾。
+			// 拒绝与文件不存在同文，模型无法借此探测其他会话的文件。
+			file, ok := strings.CutPrefix(name, sessionDir(tools.SessionIDFrom(ctx))+"/")
+			if !ok || len(file) > maxNameBytes || !strings.HasSuffix(file, ".txt") || strings.ContainsAny(file, "/\\\x00") {
+				return notExist, nil
+			}
+			// 会话目录或文件是符号链接时，解析后的真实路径与请求路径不同，可能指向其他会话。
+			if rel, err := s.fs.Resolve(name); err != nil || rel != name {
+				return notExist, nil
+			}
 			data, _, err := s.fs.ReadFile(ctx, name)
 			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, env.ErrOutsideWorkspace) {
-				return tools.Rejected("spill file "+name+" does not exist (it may have been cleaned up)", nil), nil
+				return notExist, nil
 			}
 			if err != nil {
-				return nil, err
+				// PathError 带宿主绝对路径，只保留底层原因。
+				if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+					err = pe.Err
+				}
+				return nil, fmt.Errorf("read spill file %s: %w", name, err)
 			}
 			lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 			if offset > len(lines) {

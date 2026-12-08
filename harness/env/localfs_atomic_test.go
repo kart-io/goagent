@@ -87,3 +87,48 @@ func TestLocalFSCancelledMutationLeavesFileUnchanged(t *testing.T) {
 	require.ErrorIs(t, l.Remove(ctx, "file"), context.Canceled)
 	require.Equal(t, "原始内容", get(t, l, "file"))
 }
+
+// 发布的每条出口都删除临时文件：创建成功、目标已被其他进程抢先创建（越过进程内锁与 Stat 检查后在硬链接处冲突）、发布前 ctx 结束。
+func TestPublishLocalFileRemovesTempOnEveryExit(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		existing bool
+		create   bool
+		wantErr  error
+		want     string
+	}{
+		{"创建成功", context.Background(), false, true, nil, "新内容"},
+		{"硬链接处冲突", context.Background(), true, true, ErrExists, "抢先写入"},
+		{"替换成功", context.Background(), true, false, nil, "新内容"},
+		{"发布前取消创建", canceled, false, true, context.Canceled, ""},
+		{"发布前取消替换", canceled, true, false, context.Canceled, "抢先写入"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "file")
+			if tt.existing {
+				require.NoError(t, os.WriteFile(target, []byte("抢先写入"), 0o600))
+			}
+			err := publishLocalFile(tt.ctx, target, []byte("新内容"), 0o600, tt.create)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.Empty(t, entries, "不得留下目标或临时文件")
+				return
+			}
+			require.Len(t, entries, 1, "只剩目标文件，不留临时文件")
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(data))
+		})
+	}
+}
