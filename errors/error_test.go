@@ -265,7 +265,29 @@ func TestBehaviorInterfacesViaChain(t *testing.T) {
 	})
 }
 
+type multiUnwrap []error
+
+func (m multiUnwrap) Error() string   { return "multi: password=hunter2" }
+func (m multiUnwrap) Unwrap() []error { return m }
+
+type nilUnwrap struct{}
+
+func (nilUnwrap) Error() string { return "token=abc" }
+func (nilUnwrap) Unwrap() error { return nil }
+
+type canceledLike struct{}
+
+func (canceledLike) Error() string        { return "token=abc canceled" }
+func (canceledLike) Is(target error) bool { return target == context.Canceled }
+
+type wrapPublic struct{ cause error }
+
+func (w wrapPublic) Error() string         { return "public: " + w.cause.Error() }
+func (w wrapPublic) PublicMessage() string { return "请稍后" }
+func (w wrapPublic) Unwrap() error         { return w.cause }
+
 func TestPublicMessageSelection(t *testing.T) {
+	secret := stderrors.New("pq: password=hunter2 host=10.0.0.1")
 	tests := []struct {
 		name string
 		err  error
@@ -274,17 +296,49 @@ func TestPublicMessageSelection(t *testing.T) {
 		{"业务错误暴露 Message 而非包装上下文", fmt.Errorf("tenant=acme: %w", errors.New(errors.KindRejected, "额度不足")), "额度不足"},
 		{"业务错误带原因时只暴露 Message", errors.Wrap(stderrors.New("sql: secret"), errors.KindConflict, "版本冲突"), "版本冲突"},
 		{"业务错误无 Message 时回落 Kind 名", errors.New(errors.KindNotFound, ""), "not_found"},
-		{"非 *Error 的非故障错误回落自身文本", kindedOnly{errors.KindNotFound}, "kinded"},
-		{"普通包装的非故障错误只返回最内层文本", fmt.Errorf("调用 10.0.0.1 失败: %w", context.Canceled), "context canceled"},
-		{"多层包装的非故障错误只返回最内层文本", fmt.Errorf("a: %w", fmt.Errorf("tenant=acme: %w", kindedOnly{errors.KindNotFound})), "kinded"},
+		{"非 *Error 的非故障错误只返回 Kind 名", kindedOnly{errors.KindNotFound}, "not_found"},
+		{"普通包装的取消只返回 Kind 名", fmt.Errorf("调用 10.0.0.1 失败: %w", context.Canceled), "canceled"},
+		{"多层包装的非故障错误只返回 Kind 名", fmt.Errorf("a: %w", fmt.Errorf("tenant=acme: %w", kindedOnly{errors.KindNotFound})), "not_found"},
 		{"包装后的自有错误空 Message 只返回 Kind 名", fmt.Errorf("tenant=acme: %w", errors.New(errors.KindNotFound, "")), "not_found"},
 		{"自有错误空 Message 不暴露原因", errors.Wrap(stderrors.New("sql: secret"), errors.KindNotFound, ""), "not_found"},
 		{"系统故障隐藏细节", errors.New(errors.KindTimeout, "dial 10.0.0.1"), "internal error"},
-		{"取消不是故障，不隐藏为 internal error", context.Canceled, "context canceled"},
+		{"取消不是故障，返回 Kind 名", context.Canceled, "canceled"},
+		{"自定义非故障包装不暴露敏感原因", wrapKinded{kindedOnly{errors.KindNotFound}, secret}, "not_found"},
+		{"Unwrap 返回 nil 的 Kinded 只返回 Kind 名", wrapKinded{kindedOnly{errors.KindNotFound}, nil}, "not_found"},
+		{"Unwrap 返回 nil 的未分类错误视为故障", nilUnwrap{}, "internal error"},
+		{"空 Kind 的自有错误视为内部故障", &errors.Error{Err: secret}, "internal error"},
+		{"包装的 DeadlineExceeded 视为故障", fmt.Errorf("调用 10.0.0.1: %w", context.DeadlineExceeded), "internal error"},
+		{"未分类错误视为故障", secret, "internal error"},
+		{"Join 取消与敏感错误时整体为故障", stderrors.Join(context.Canceled, secret), "internal error"},
+		{"多个 %w 含敏感错误时整体为故障", fmt.Errorf("host 10.0.0.1: %w / %w", context.Canceled, secret), "internal error"},
+		{"自定义 Unwrap []error 含敏感错误时整体为故障", multiUnwrap{context.Canceled, secret}, "internal error"},
+		{"Join 业务错误与系统故障时故障优先", stderrors.Join(errors.New(errors.KindRejected, "a"), errors.New(errors.KindInternal, "db down 10.0.0.1")), "internal error"},
+		{"Join 公开错误与系统故障时故障优先", stderrors.Join(behaviorErr{public: "请稍后"}, secret), "internal error"},
+		{"Join 模型可见错误与系统故障时故障优先", stderrors.Join(errors.New(errors.KindInvalidInput, "id 必填").MarkModelArgument(), secret), "internal error"},
+		{"Join 全部非故障时取第一个 Kind", stderrors.Join(context.Canceled, kindedOnly{errors.KindNotFound}), "not_found"},
+		{"多个 %w 全部非故障时返回 Message", fmt.Errorf("tenant=acme: %w / %w", context.Canceled, errors.New(errors.KindRejected, "额度不足")), "额度不足"},
+		{"自定义 Unwrap []error 全部为取消", multiUnwrap{context.Canceled, nil, fmt.Errorf("x: %w", context.Canceled)}, "canceled"},
+		{"自定义 Unwrap []error 无子错误视为故障", multiUnwrap{nil}, "internal error"},
+		{"单链上公开错误优先于其下的故障原因", fmt.Errorf("w: %w", wrapPublic{secret}), "请稍后"},
+		{"As 投影提供非故障 Kind", fmt.Errorf("w: %w", projectedErr{}), "conflict"},
+		{"Public 节点即使声明故障也返回其公开文本", behaviorErr{fault: true, public: "请稍后"}, "请稍后"},
+		{"非故障包装不取其下故障 *Error 的 Message", wrapKinded{kindedOnly{errors.KindNotFound}, errors.New(errors.KindInternal, "db 10.0.0.1 password=hunter2")}, "not_found"},
+		{"Join 取消与非故障包装时不取其下故障 Message", stderrors.Join(context.Canceled, wrapKinded{kindedOnly{errors.KindNotFound}, errors.New(errors.KindInternal, "db 10.0.0.1")}), "not_found"},
+		{"非故障 *Error 不取其下公开文本", errors.Wrap(wrapPublic{secret}, errors.KindNotFound, ""), "not_found"},
+		{"外层故障优先于其下的公开文本", errors.Wrap(wrapPublic{secret}, errors.KindInternal, "db 10.0.0.1"), "internal error"},
+		{"带类型的 nil *Error 不 panic", error((*errors.Error)(nil)), "internal"},
+		{"包装的带类型 nil *Error 不 panic", fmt.Errorf("tenant=acme: %w", (*errors.Error)(nil)), "internal"},
+		{"Join 中带类型 nil *Error 不 panic", stderrors.Join((*errors.Error)(nil), context.Canceled), "internal"},
+		{"仅以 Is 匹配取消的叶子视为取消", fmt.Errorf("tenant=acme: %w", canceledLike{}), "canceled"},
+		{"Join 中仅以 Is 匹配取消的叶子不掩盖故障", stderrors.Join(canceledLike{}, secret), "internal error"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, errors.PublicMessage(tt.err))
+			got := errors.PublicMessage(tt.err)
+			require.Equal(t, tt.want, got)
+			for _, leak := range []string{"hunter2", "10.0.0.1", "tenant", "token"} {
+				require.NotContains(t, got, leak)
+			}
 		})
 	}
 }

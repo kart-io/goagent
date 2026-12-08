@@ -84,12 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
 - `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
 
-### 修复：`errors.PublicMessage` 不再带出包装上下文与底层原因
+### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
-此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到完整的 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本。这与 godoc「包装上下文与底层原因从不暴露」不符。
+此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。
 
-- `Message` 为空的 `*Error` 只返回 Kind 名，例如 `not_found`。
-- 其他非故障错误只返回主 `Unwrap` 链最内层错误的文本，例如 `context canceled`。
+- 不再用任何 `Error()` 文本兜底。没有显式对外文案时返回 Kind 名：普通非故障错误如 `not_found`、`canceled`，`Message` 为空的 `*Error` 同样返回 Kind 名。原先返回 `context canceled` 的取消错误现在返回 `canceled`。
+- 故障按整棵错误树判定：`errors.Join`、多个 `%w`、自定义 `Unwrap() []error` 中任一分支为系统故障，整体返回 `internal error`，优先于其他分支的 `Public`、`ModelVisible` 与业务 `Message`。每条分支由最先出现的已分类节点（`Public`、`ModelVisible`、`Fault`、`Kinded`、`context.Canceled`）决定，未分类的叶子与 `Unwrap()` 返回 nil 的未分类错误视为故障。
+- `Public` 与 `ModelVisible` 仍返回其显式公开的文案。对外文案只取各分支的决定节点：外层已分类的节点不再被其下更深的 `Public`、`ModelVisible` 或 `*Error` 覆盖。例如外层为故障 `*Error`、内层实现 `Public` 时返回 `internal error`，外层为 `KindNotFound` 时返回 `not_found`。
 
 ### 变更：`memory_search` 的输出受 `RecallRunes` 限制
 

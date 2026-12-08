@@ -195,18 +195,8 @@ func KindOf(err error) Kind {
 
 func findKind(err error) (Kind, bool) {
 	for err != nil {
-		if k, ok := err.(Kinded); ok {
-			if kind := k.ErrorKind(); kind != "" {
-				return kind, true
-			}
-		}
-		if projected, ok := err.(interface{ As(any) bool }); ok {
-			var k Kinded
-			if projected.As(&k) && k != nil {
-				if kind := k.ErrorKind(); kind != "" {
-					return kind, true
-				}
-			}
+		if kind, ok := nodeKind(err); ok {
+			return kind, true
 		}
 		switch node := err.(type) {
 		case interface{ Unwrap() error }:
@@ -266,30 +256,109 @@ func ModelMessage(err error) (string, bool) {
 }
 
 // PublicMessage returns a safe message for external callers or LLM feedback.
-// Developer context added with fmt.Errorf and underlying causes are never
-// exposed; system faults default to "internal error".
+// The Error() text of err and of every error in its tree is never used.
+// If any branch of the tree (errors.Join, multiple %w, Unwrap() []error) is a
+// system fault, the result is "internal error". Otherwise it returns, in order:
+// a Public message, a ModelVisible message, the *Error Message, or the Kind
+// name (for example "not_found" or "canceled"), taken only from the first
+// classified error of each branch, never from errors nested beneath it.
 func PublicMessage(err error) string {
 	if err == nil {
 		return ""
 	}
-	var p Public
-	if errors.As(err, &p) && p != nil {
-		return p.PublicMessage()
-	}
-	if msg, ok := ModelMessage(err); ok {
-		return msg
-	}
-	if IsFault(err) {
+	deciders, fault := publicDeciders(err, nil)
+	if fault || len(deciders) == 0 {
 		return "internal error"
 	}
-	var e *Error
-	if errors.As(err, &e) && e != nil {
-		if e.Message != "" {
+	for _, d := range deciders {
+		if p, ok := d.(Public); ok {
+			return p.PublicMessage()
+		}
+	}
+	for _, d := range deciders {
+		if m, ok := d.(ModelVisible); ok {
+			if msg, visible := m.ModelArgumentMessage(); visible {
+				return msg
+			}
+		}
+	}
+	for _, d := range deciders {
+		if e, ok := d.(*Error); ok && e != nil && e.Message != "" {
 			return e.Message
 		}
-		return string(e.ErrorKind())
 	}
-	return RootCause(err).Error()
+	return string(KindOf(errors.Join(deciders...)))
+}
+
+// publicDeciders 逐分支找出决定该分支语义的节点：每条分支由最先出现的已分类节点决定，
+// 未分类的叶子视为故障；任一分支为故障则整体为故障。对外文案只从这些节点取，
+// 避免非故障节点之下更深的故障错误文本被 errors.As 取出。
+func publicDeciders(err error, acc []error) ([]error, bool) {
+	if p, ok := err.(Public); ok && p != nil {
+		return append(acc, err), false
+	}
+	if m, ok := err.(ModelVisible); ok && m != nil {
+		if _, visible := m.ModelArgumentMessage(); visible {
+			return append(acc, err), false
+		}
+	}
+	if f, ok := err.(Fault); ok && f != nil {
+		return append(acc, err), f.IsFault()
+	}
+	if kind, ok := nodeKind(err); ok {
+		return append(acc, err), kind.DefaultFault()
+	}
+	switch node := err.(type) {
+	case interface{ Unwrap() error }:
+		if next := node.Unwrap(); next != nil {
+			return publicDeciders(next, acc)
+		}
+	case interface{ Unwrap() []error }:
+		leaf := true
+		for _, child := range node.Unwrap() {
+			if child == nil {
+				continue
+			}
+			var fault bool
+			if acc, fault = publicDeciders(child, acc); fault {
+				return acc, true
+			}
+			leaf = false
+		}
+		if !leaf {
+			return acc, false
+		}
+	}
+	if isCanceledLeaf(err) {
+		return append(acc, err), false
+	}
+	return acc, true
+}
+
+// isCanceledLeaf 只看节点自身（含其 Is 方法），不跨越子错误，以免 Join 中的取消掩盖其他分支。
+func isCanceledLeaf(err error) bool {
+	if err == context.Canceled {
+		return true
+	}
+	is, ok := err.(interface{ Is(error) bool })
+	return ok && is.Is(context.Canceled)
+}
+
+func nodeKind(err error) (Kind, bool) {
+	if k, ok := err.(Kinded); ok {
+		if kind := k.ErrorKind(); kind != "" {
+			return kind, true
+		}
+	}
+	if projected, ok := err.(interface{ As(any) bool }); ok {
+		var k Kinded
+		if projected.As(&k) && k != nil {
+			if kind := k.ErrorKind(); kind != "" {
+				return kind, true
+			}
+		}
+	}
+	return "", false
 }
 
 // ErrorType returns the Go type name of the concrete error beneath fmt.Errorf
