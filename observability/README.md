@@ -123,5 +123,4 @@ observability/
 
 ## 扩展阅读
 
-- [middleware](../middleware/README.md) - 基于 TelemetryProvider 的 ObservabilityMiddleware
 - [core](../core/README.md) - Agent 接口

@@ -4,13 +4,13 @@
 
 > 本文对照 ADPS（Agent 设计模式共同体）白皮书 v0.9 及核心工程概念体系，系统梳理 `goagent` 当前代码库的结构性缺失与历史包袱，提出在 `v1.0` 封版前的主干演进式重构设计方案与任务拆解。
 >
-> **兼容策略（2026-12-03 负责人决定）**：本次重构不保留任何兼容代码——不加 `// Deprecated:`、不留垫片、不设弃用期，旧入口在新契约就位的同一提交内删除。此决定覆盖 [API_STABILITY.md](../API_STABILITY.md) 的弃用期规则，仅适用于本方案范围内的改动。
+> **兼容策略（2026-12-03 负责人决定）**：本次重构不保留任何兼容代码——不加 `// Deprecated:`、不留垫片、不设弃用期，旧入口在新契约就位的同一提交内删除。此决定覆盖 [API_STABILITY.md](../../API_STABILITY.md) 的弃用期规则，仅适用于本方案范围内的改动。
 >
 > **评审修订（2026-12-03）**：修正 G3 与能力认证生命周期的混淆、三平面中叙事平面的缺失；拆分 `ToolMetadata.Version` 与持久意图版本（已改代码）；收窄 `ToolMetadata` 的收敛范围；修正 `Offload` final 轮方案；补齐机械状态持久化、审批幂等与主体绑定约束；Phase 2/3 每项任务补验收标准，Phase 4 拆出另行立项。
 >
 > **差距补充（2026-12-03）**：重新对照白皮书全部模式族，补入代码已核实的缺口——不可信内容污点传播、并行分支结果与部分失败披露、循环停滞与耗尽交接、Hook 灰度档位、G2 跨运行聚合池、M3 台账不变量与待复核状态、记忆信任状态与证据、交接路由约束、C3 评审红旗；修正 `HandoffPacket.Decisions`、写回门禁检查项与记忆状态混用的误读。不纳入与待核实项列于第 6 节。
 >
-> **定位约束（2026-12-03）**：任务归属以 [GOAGENT_POSITIONING.md](GOAGENT_POSITIONING.md) 为准。据此：评测运行器移出内核（harness `eval`）；T2.10 只留机制，判定规则归 harness `loop-detect`；T3.3 以单 Agent 基线为前置；G3 档位记录归 harness。
+> **定位约束（2026-12-03）**：任务归属以 [GOAGENT_POSITIONING.md](../GOAGENT_POSITIONING.md) 为准。据此：评测运行器移出内核（harness `eval`）；T2.10 只留机制，判定规则归 harness `loop-detect`；T3.3 以单 Agent 基线为前置；G3 档位记录归 harness。
 
 ---
 
@@ -48,7 +48,7 @@
    - 缺乏跨运行的域级/租户级累计爆炸半径控制（G2；单次运行层已有，见第 5 点），以及按 `authority_key = (agent_version, capability, scenario, resource_scope, environment)` 分档管理局部自治权的渐进承诺（G3：Shadow → Recommend → Bounded Execute → Expanded Execute → Frozen/Retired）。
    - 另有 ADPS **候选概念**“能力认证生命周期”（`draft → candidate → active`，认证对象是管线、Skill、工具封装或子流程，版本漂移后失效），它不是 G3，也不作用于整个 Agent。
 4. **缺失记忆分层准入、M4 失败日记、M5 程序性记忆与反思/评测演进闭环**
-   - **四类记忆发展不均衡**：工作与会话记忆（`core/session` + `contextpolicy`）与情景/语义记忆（`memory/` 的 `KindFact`/`KindEpisode` + 时序图谱）工程化较深；但**程序记忆（Procedural Memory）处于割裂与空白状态**——`memory.KindSkill` 仅保存一段自由文本（[memory/record.go](../../memory/record.go)），而 `skills/` 则是完全独立的静态只读目录加载器（[skills/catalog.go](../../skills/catalog.go)），两者既不连通，也缺乏触发条件、前置检查、依赖版本认证与回放验证。
+   - **四类记忆发展不均衡**：工作与会话记忆（`core/session` + `contextpolicy`）与情景/语义记忆（`memory/` 的 `KindFact`/`KindEpisode` + 时序图谱）工程化较深；但**程序记忆（Procedural Memory）处于割裂与空白状态**——`memory.KindSkill` 仅保存一段自由文本（[memory/record.go](../../../memory/record.go)），而 `skills/` 则是完全独立的静态只读目录加载器（[skills/catalog.go](../../../skills/catalog.go)），两者既不连通，也缺乏触发条件、前置检查、依赖版本认证与回放验证。
    - **缺乏 M1 正交分层与准入门禁**：`builder/long_term_memory.go` 异步抽取结果和中止轮次的 `KindReflection` 直接入库参与在线召回，缺少 `candidate → accepted → retired` 准入审核门；`memory.Retention` 仅按总条数淘汰非 `Pinned` 记录，未保护低频高风险安全/合规规则。
    - **缺乏 M4 失败日记与 F3 经验回放**：缺少 `FailureEvent → CandidateDiagnosis → VerifiedLesson` 结构化闭环，也未建立从 `core/session` 轨迹离线合并并关联延迟结果后的经验发布链路。
    - **缺乏 M2 知识编译与完整证据链**：`builder/retrieval.go` 的 `RetrievalSource` 缺少文档版本、有效时间、作用域校验及选/丢理由 `RetrievalTrace`。
@@ -95,7 +95,7 @@
 - **新增导出 API 先有调用方**：没有弃用期意味着形状错了也能直接改，但新类型仍须在同一阶段内被内核真实调用（不只是测试），以免把未经使用的设计带进 v1.0。
 - **ADPS 候选概念不进稳定包**：标记为“候选概念”或仅来自研讨会的条目（能力认证生命周期、推理资产化、双反馈时钟等）只在 experimental 包或 contrib 中落地。
 - **问题驱动**：每项任务必须写明它修复的、可用测试复现的失败场景与验收标准（见第 5 节）；无法给出复现场景的模式不进入本方案。
-- **严格遵守 [导入层级规范](../architecture/IMPORT_LAYERING.md)**：每项新增类型与接口按 0–7 层归属，保证 `bash scripts/verify_imports.sh` 始终为 `0 findings`。
+- **严格遵守 [导入层级规范](../../architecture/IMPORT_LAYERING.md)**：每项新增类型与接口按 0–7 层归属，保证 `bash scripts/verify_imports.sh` 始终为 `0 findings`。
 
 ### 2.2 目标四层正交架构
 
@@ -320,7 +320,7 @@ type ToolMetadata struct {
 - **durable 恢复不重跑已完成分支**：每个分支结果单独写 durable 记录，恢复时只派发未完成分支。
 
 #### 3.4.4 循环停滞检测与耗尽交接（`builder`，R4 / F1 / C4）
-- **停止信号**：`HookSpec` 提供停止信号，Hook 发出后本轮不再调用模型，以 `LoopExhaustedError` 结束。“同签名第 K 次拒绝”“连续 N 轮无进展”等判定规则属策略，不内置，由 harness `loop-detect` 组件基于此信号实现（见[定位文档](GOAGENT_POSITIONING.md) 4.2）。
+- **停止信号**：`HookSpec` 提供停止信号，Hook 发出后本轮不再调用模型，以 `LoopExhaustedError` 结束。“同签名第 K 次拒绝”“连续 N 轮无进展”等判定规则属策略，不内置，由 harness `loop-detect` 组件基于此信号实现（见[定位文档](../GOAGENT_POSITIONING.md) 4.2）。
 - **耗尽返回类型化错误**：`exhausted()` 改为返回 `*LoopExhaustedError{Code, Rounds, Attempts []ToolAttempt}`（`ToolAttempt` 含工具名、参数摘要、错误码、轮次），调用方用 `errors.As` 取证据。`builder` 不导入 `multiagent`；证据字段与 `HandoffPacket` 的 `RejectedPaths`、`OpenQuestions` 对齐，由 `multiagent` 层转成交接包，交给人工或上级 Agent。
 
 ---
@@ -452,7 +452,7 @@ type ProceduralAsset struct {
 1. **`core/observe` 全因果链（X1）**：
    - `observe.Event` 新增 `Versions`（`PromptVersion`、`ModelVersion`、`PolicyVersion`、`ToolSchemaVersion`）、`IntentID`、`ApprovalID`、`OutcomeKey` 与 `StateDeltaDigest`（延续敏感原文脱敏与 best-effort 非阻断原则，不将 X2 评分结论混入 X1 观测事实）。
    - 重试因果已有字段支撑（`TraceID/SpanID/ParentSpanID`、`Replayed`），缺的是验收：同一调用 durable 重试时 `IntentID` 相同、`SpanID` 不同、`Replayed` 正确，补表驱动测试锁定。
-2. **`evaluation` 业务评测与外部验收探针（X2）**（归属已调整：运行器与发布门归 harness `eval`，内核只保留 `ExternalAcceptanceProbe` 接口与调用点，见[定位文档](GOAGENT_POSITIONING.md) 4.1；以下作为设计约束随之迁移）：
+2. **`evaluation` 业务评测与外部验收探针（X2）**（归属已调整：运行器与发布门归 harness `eval`，内核只保留 `ExternalAcceptanceProbe` 接口与调用点，见[定位文档](../GOAGENT_POSITIONING.md) 4.1；以下作为设计约束随之迁移）：
    - 在 `interfaces` 定义 `ExternalAcceptanceProbe`，支持对写后业务状态（如 DB 回读、HTTP 真实接口响应、文件 Diff 实质增量）进行消费端验收，挂载至 `Builder` 终态与 `Workflow` 提交门后；同时确保评测器与发布门置于受保护隔离边界，Agent 运行时不可改写评测规则或读取生产密钥。
    - 在 `evaluation/` 新增 `EvalContract` 运行器，支持 `Trials` 多次运行分布（统计 P0 极端失败而非仅平均值）、`ForbiddenOutcomes` 断言、技能组合共存冲突评测（防误触发/漏触发/能力退化）及 `DualFeedbackClock`（支持延迟业务结果通过 `OutcomeKey` 回链更新历史 Trace 的业务结论）。
 3. **`management` 渐进承诺与域级爆炸半径（G3 + G2）**：
@@ -836,7 +836,7 @@ type ProceduralAsset struct {
     3. `core/durable` 最小增量：在 `OperationPolicy` 增加 `MigrateIntent` 回调与 `durable.IntentHash`，在 `durable.Do` 持锁路径内对已完成记录核验并升级 `InputHash`（`WithReplayOnly` 下只回放不写盘）。
   - 进度（2026-12-04）：已在工作区完成，待提交。纯增量改动，无破坏性 API 变更。测试：`core/durable/migration_test.go`、`workflow/migration_test.go`、`builder/turn_migration_test.go`；`go build ./...`、`go vet ./...`、`verify_imports.sh`（0 findings）与受影响包 `-race` 测试全部通过。
 - [x] **T3.3**：重构 `multiagent/`（experimental）：删除 `text.go` 与旧字符串包装，实现 `HandoffPacket`、C5 子代理权限/上下文/环境隔离与回收、C3 独立对抗评审及拓扑降阶元信息保留。
-  - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）；owner 2026-12-04 确认在缺少 `feat/cs-memory` 基线分支情况下直接推进完整版 T3.3。
+  - 前置：goagent-examples 中至少一个场景已有单 Agent 基线（完成率、关键失败类型、延迟、成本、人工介入），见[定位文档](../GOAGENT_POSITIONING.md) 4.3。现状见[评测基线](../../evaluation/ADPS_BASELINE.md)：客服场景已有当前多成员拓扑的基线，单 Agent 对照未做（5.1）；owner 2026-12-04 确认在缺少 `feat/cs-memory` 基线分支情况下直接推进完整版 T3.3。
   - 失败场景：子 Agent 继承父 Agent 全部工具与权限；交接只传自由文本，目标与约束在交接中丢失。
   - 验收：子 Agent 权限为父的子集且退出后回收的测试；`HandoffPacket` 往返后 `GoalAnchor` 不变的测试。
   - 同时实现 3.5 的交接路由约束与 C3 红旗：白名单外目标被拒、A→B→A 回环与超出 `MaxHops` 进入 `escalated` 的测试；Critic 与 Generator 同客户端且未声明独立数据源时构造失败的测试；零问题评审被标 `suspicious` 的测试；`LoopExhaustedError` 转换为 `HandoffPacket` 的测试。
