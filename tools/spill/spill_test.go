@@ -131,3 +131,33 @@ func TestSpillWriteFailure(t *testing.T) {
 	require.Nil(t, res["spill_path"])
 	require.Contains(t, res["note"], "could not be saved")
 }
+
+// Prune 只删 spill 目录内过期的文件：符号链接本身可删，指向的目录外文件不受影响。
+func TestPruneStaysInsideDir(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	s, err := New(dir, 10)
+	require.NoError(t, err)
+	old := time.Now().Add(-2 * time.Hour)
+
+	target := filepath.Join(outside, "victim.txt")
+	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+	require.NoError(t, os.Chtimes(target, old, old))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sess"), 0o750))
+	stale := filepath.Join(dir, "sess", "stale.txt")
+	fresh := filepath.Join(dir, "sess", "fresh.txt")
+	for _, p := range []string{stale, fresh} {
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+	}
+	require.NoError(t, os.Chtimes(stale, old, old))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "sess", "link.txt")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "linkdir")))
+
+	require.NoError(t, s.Prune(time.Hour))
+
+	_, err = os.Stat(stale)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(fresh)
+	require.NoError(t, err)
+	_, err = os.Stat(target)
+	require.NoError(t, err, "目录外的文件不能被删")
+}

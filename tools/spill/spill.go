@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,7 +211,13 @@ var randomID = func() (string, error) {
 func (s *Store) Prune(olderThan time.Duration) error {
 	// wallclock: 按文件 mtime 清理过期落盘文件。
 	cutoff := time.Now().Add(-olderThan)
-	return filepath.WalkDir(s.Dir(), func(p string, d fs.DirEntry, err error) error {
+	// 遍历与删除都限定在 os.Root 内：遍历期间目录被换成符号链接也删不到目录外的文件。
+	root, err := os.OpenRoot(s.Dir())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -221,7 +226,7 @@ func (s *Store) Prune(olderThan time.Duration) error {
 			return err
 		}
 		if info.ModTime().Before(cutoff) {
-			return os.Remove(p)
+			return root.Remove(p)
 		}
 		return nil
 	})
