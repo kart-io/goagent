@@ -298,12 +298,23 @@ func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) 
 	return chunk, nil
 }
 
+// anthropicStreamErrorStatus 是 HTTP 200 之后经 SSE error 事件报告的错误类型在非流式响应中对应的状态码。
+var anthropicStreamErrorStatus = map[string]int{
+	"rate_limit_error": 429,
+	"api_error":        500,
+	"timeout_error":    504,
+	"overloaded_error": 529,
+}
+
 // anthropicProviderError 保留状态码与 Retry-After，供 ClassifyError 判断是否可重试；billing_error 视为额度耗尽。
 func anthropicProviderError(err error) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{Err: err}
 	var apiErr *anthropic.Error
 	if errors.As(err, &apiErr) {
 		e.StatusCode = apiErr.StatusCode
+		if status, ok := anthropicStreamErrorStatus[string(apiErr.Type())]; ok && apiErr.StatusCode < 400 {
+			e.StatusCode = status
+		}
 		e.QuotaExhausted = string(apiErr.Type()) == "billing_error"
 		if apiErr.Response != nil {
 			// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。

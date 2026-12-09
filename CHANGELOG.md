@@ -163,6 +163,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前认证失败、限流与熔断打开都返回 `KindInternal`，限流与熔断因此不可重试，认证失败被当成系统故障。现在 `core/middleware` 的 `AuthenticationMiddleware` 认证未通过返回 `KindPermissionDenied`，`RateLimiterMiddleware` 超限返回 `KindRateLimited`，`CircuitBreakerMiddleware` 打开时直接返回 `ErrCircuitOpen`（`KindUnavailable`）；`tools/middleware` 的 `RateLimitMiddleware` 拒绝时返回单层 `KindRateLimited` 错误（消息为 `rate limit exceeded for tool: <name>`，不再外包一层 `rate limit exceeded`），配置 `WithWaitTimeout` 时若等待期间调用方 context 结束，返回该 context 的错误且不计入拒绝数。限流与熔断错误现在可重试。`PublicMessage` 对认证失败与限流返回其消息文本（如 `authentication failed: unauthorized`），此前均为 `internal error`；熔断打开仍为系统故障，返回 `internal error`。按 `errors.IsKind(err, errors.KindInternal)` 判断这些拒绝的调用方需改为对应 Kind。
 
+### 修复：Anthropic 流中途的 error 事件按错误类型分类
+
+HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 `rate_limit_error`、`api_error`、`timeout_error`、`overloaded_error` 取同类错误在非流式响应中的状态码（429、500、504、529），分别归为限流与不可用并可重试。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

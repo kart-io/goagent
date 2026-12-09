@@ -17,7 +17,9 @@ import (
 // it rather than on any SDK error type. Its Error text is the same as Err's.
 type ProviderError struct {
 	// StatusCode is the HTTP status code; 0 means no response was received, or the
-	// stream broke after the response started.
+	// stream broke after the response started. A provider that reports a typed
+	// error event after the response started sets the status the same error type
+	// carries on a non-streaming response.
 	StatusCode int
 	// RetryAfter is the wait duration suggested by the server; 0 means none was
 	// given.
