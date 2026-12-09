@@ -155,6 +155,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **升级影响**：goagent 自家的 `management/a2a` 服务端须先升级到上一节的 contextId 映射，否则旧服务端按会话 ID 查找派生 contextId，返回 not found。远端若不保留客户端传入的 contextId、改用自己分配的值，`get`、`cancel` 与接续 `send` 会一律按不存在拒绝。升级前在模型上下文中拿到的 taskId 属于旧 contextId，升级后无法再经本工具访问。升级前须让在 A2A 输入上暂停的持久运行全部结束：恢复时日志里的发送意图仍是模型给的 `message_id`、`context_id`，与派生值对不上；旧参数含 `message_id`，也会被严格解码拒绝。
 
+### 修复：组合 Runnable、中间件与 Builder 不再把内层错误改判为 `internal`
+
+此前 `Pipe`、`Sequence`（含 Stream 路径）、`core/middleware` 的认证、校验、输入与输出转换中间件，以及 `builder.Build` 的初始化、检索上下文失败，都用 `errors.Wrap(err, KindInternal, ...)` 包装内层错误。外层已分类节点决定结果，限流、权限、不可用、超时等错误因此一律成了不可重试的系统故障，对外文案变成 `internal error`。现在这些位置改用 `%w` 包装，`KindOf`、`IsRetryable`、`IsFault` 与 `PublicMessage` 取内层错误的分类；内层本就是未分类错误或 panic 时仍为 `internal`。按 `KindInternal` 判断、或把这些路径的错误断言为 `*errors.Error` 的调用方需改为判断具体 Kind。内层非故障错误的 `Message` 现在会作为公开文案透出，回调不应把敏感内容写进其中。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

@@ -52,7 +52,7 @@ func retrieveContext(ctx context.Context, retriever interfaces.DocumentRetriever
 	}
 	docs, err := fetchDocuments(ctx, retriever, config, query)
 	if err != nil {
-		return "", nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to retrieve agent context")
+		return "", nil, fmt.Errorf("failed to retrieve agent context: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err

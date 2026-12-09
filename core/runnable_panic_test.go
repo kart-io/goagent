@@ -187,10 +187,8 @@ func TestRunnableSequence_PanicRecovery(t *testing.T) {
 		assert.Nil(t, output)
 		requireRedactedPanic(t, err, "middle panic")
 
-		// 验证错误上下文包含索引信息
-		agentErr, ok := err.(*agentErrors.Error)
-		require.True(t, ok)
-		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
+		assert.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
+		assert.True(t, agentErrors.IsFault(err))
 	})
 
 	t.Run("Last runnable panics", func(t *testing.T) {

@@ -155,7 +155,7 @@ func (m *AuthenticationMiddleware) OnBefore(ctx context.Context, request *Middle
 	if m.authFunc != nil {
 		authenticated, err := m.authFunc(ctx, request)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "authentication error")
+			return nil, fmt.Errorf("authentication error: %w", err)
 		}
 		if !authenticated {
 			return nil, agentErrors.New(agentErrors.KindInternal, "authentication failed: unauthorized")
@@ -188,7 +188,7 @@ func NewValidationMiddleware(validators ...func(*MiddlewareRequest) error) *Vali
 func (m *ValidationMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
 	for _, validator := range m.validators {
 		if err := validator(request); err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "validation failed")
+			return nil, fmt.Errorf("validation failed: %w", err)
 		}
 	}
 
@@ -225,7 +225,7 @@ func (m *TransformMiddleware) OnBefore(ctx context.Context, request *MiddlewareR
 	if m.inputTransform != nil {
 		transformed, err := m.inputTransform(request.Input)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "input transform failed")
+			return nil, fmt.Errorf("input transform failed: %w", err)
 		}
 		request.Input = transformed
 	}
@@ -237,7 +237,7 @@ func (m *TransformMiddleware) OnAfter(ctx context.Context, response *MiddlewareR
 	if m.outputTransform != nil && response.Error == nil {
 		transformed, err := m.outputTransform(response.Output)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "output transform failed")
+			return nil, fmt.Errorf("output transform failed: %w", err)
 		}
 		response.Output = transformed
 	}

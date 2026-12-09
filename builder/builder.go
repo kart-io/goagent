@@ -233,11 +233,11 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 
 	// 如果需要则初始化
 	if err := agent.Initialize(ctx); err != nil {
-		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "configurable_agent")
+		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "configurable_agent")
+		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
 	}
 	return agent, nil
 }

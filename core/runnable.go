@@ -2,10 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // Runnable defines a unified executable interface.
@@ -250,7 +249,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	middle, err := safeInvoke(p.first.Invoke, ctx, input)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.KindInternal, "first runnable failed")
+		return zero, fmt.Errorf("first runnable failed: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -262,7 +261,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	output, err := safeInvoke(p.second.Invoke, ctx, middle)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.KindInternal, "second runnable failed")
+		return zero, fmt.Errorf("second runnable failed: %w", err)
 	}
 
 	return output, nil
@@ -273,14 +272,14 @@ func (p *RunnablePipe[I, M, O]) Stream(ctx context.Context, input I) (<-chan Str
 	runner := NewStreamRunnable(StreamModeSteps, func(ctx context.Context, input I, emit func(StreamChunk[O]) error) error {
 		middle, err := safeInvoke(p.first.Invoke, ctx, input)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.KindInternal, "first runnable failed")
+			return fmt.Errorf("first runnable failed: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stream, err := safeInvoke(p.second.Stream, ctx, middle)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.KindInternal, "second runnable stream failed")
+			return fmt.Errorf("second runnable stream failed: %w", err)
 		}
 		return forwardRunnableStream(ctx, stream, emit)
 	})
@@ -400,7 +399,7 @@ func (s *RunnableSequence) invoke(ctx context.Context, input any) (any, error) {
 		// 带 panic 保护执行每个 Runnable
 		output, err := safeInvoke(runnable.Invoke, ctx, current)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "runnable failed")
+			return nil, fmt.Errorf("runnable failed: %w", err)
 		}
 		current = output
 	}
@@ -419,13 +418,13 @@ func (s *RunnableSequence) Stream(ctx context.Context, input any) (<-chan Stream
 			if i == len(s.runnables)-1 {
 				stream, err := safeInvoke(runnable.Stream, ctx, current)
 				if err != nil {
-					return agentErrors.Wrap(err, agentErrors.KindInternal, "runnable stream failed")
+					return fmt.Errorf("runnable stream failed: %w", err)
 				}
 				return forwardRunnableStream(ctx, stream, emit)
 			}
 			output, err := safeInvoke(runnable.Invoke, ctx, current)
 			if err != nil {
-				return agentErrors.Wrap(err, agentErrors.KindInternal, "runnable failed")
+				return fmt.Errorf("runnable failed: %w", err)
 			}
 			current = output
 		}
