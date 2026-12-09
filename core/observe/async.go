@@ -44,7 +44,7 @@ func NewAsyncObserver(sink Observer, capacity, workers int) (*AsyncObserver, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &AsyncObserver{sink: sink, queue: make(chan queuedEvent, capacity), ctx: ctx, cancel: cancel, done: make(chan struct{})}
-	a.remaining.Store(int32(workers)) // #nosec G115 -- workers 是 goroutine 数，远小于 int32 上限
+	a.remaining.Store(int32(workers)) // #nosec G115 -- 每个 worker 启动一个 goroutine，超过 int32 上限前内存早已耗尽
 	for i := 0; i < workers; i++ {
 		go a.work()
 	}

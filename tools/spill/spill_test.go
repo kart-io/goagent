@@ -132,7 +132,8 @@ func TestSpillWriteFailure(t *testing.T) {
 	require.Contains(t, res["note"], "could not be saved")
 }
 
-// Prune 只删 spill 目录内过期的文件：符号链接本身可删，指向的目录外文件不受影响。
+// Prune 只删 spill 目录内过期的文件，目录内指向外部的符号链接不会让外部文件被删。
+// 遍历中途把子目录换成符号链接的竞态未覆盖。
 func TestPruneStaysInsideDir(t *testing.T) {
 	dir, outside := t.TempDir(), t.TempDir()
 	s, err := New(dir, 10)

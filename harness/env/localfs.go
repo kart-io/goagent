@@ -154,7 +154,7 @@ func (l *LocalFS) ReadFile(ctx context.Context, p string) ([]byte, Version, erro
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := os.ReadFile(abs) // #nosec G304 -- abs 已由 l.abs 解析符号链接并限定在工作区内
+	data, err := os.ReadFile(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
 	if err != nil {
 		return nil, "", err
 	}
@@ -186,7 +186,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 			return "", ErrExists
 		}
 		if intent.IfVersion != "" {
-			current, err := os.ReadFile(abs) // #nosec G304 -- abs 已由 l.abs 解析符号链接并限定在工作区内
+			current, err := os.ReadFile(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
 			if err != nil {
 				return "", err
 			}
