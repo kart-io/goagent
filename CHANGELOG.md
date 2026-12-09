@@ -159,6 +159,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前 `Pipe`、`Sequence`（含 Stream 路径）、`core/middleware` 的认证、校验、输入与输出转换中间件，以及 `builder.Build` 的初始化、检索上下文失败，都用 `errors.Wrap(err, KindInternal, ...)` 包装内层错误。外层已分类节点决定结果，限流、权限、不可用、超时等错误因此一律成了不可重试的系统故障，对外文案变成 `internal error`。现在这些位置改用 `%w` 包装，`KindOf`、`IsRetryable`、`IsFault` 与 `PublicMessage` 取内层错误的分类；内层本就是未分类错误或 panic 时仍为 `internal`。按 `KindInternal` 判断、或把这些路径的错误断言为 `*errors.Error` 的调用方需改为判断具体 Kind。内层非故障错误的 `Message` 现在会作为公开文案透出，回调不应把敏感内容写进其中。
 
+### 修复：中间件的拒绝按原因分类
+
+此前认证失败、限流与熔断打开都返回 `KindInternal`，限流与熔断因此不可重试，认证失败被当成系统故障。现在 `core/middleware` 的 `AuthenticationMiddleware` 认证未通过返回 `KindPermissionDenied`，`RateLimiterMiddleware` 超限返回 `KindRateLimited`，`CircuitBreakerMiddleware` 打开时直接返回 `ErrCircuitOpen`（`KindUnavailable`）；`tools/middleware` 的 `RateLimitMiddleware` 拒绝时返回单层 `KindRateLimited` 错误（消息为 `rate limit exceeded for tool: <name>`，不再外包一层 `rate limit exceeded`），配置 `WithWaitTimeout` 时若等待期间调用方 context 结束，返回该 context 的错误且不计入拒绝数。限流与熔断错误现在可重试。`PublicMessage` 对认证失败与限流返回其消息文本（如 `authentication failed: unauthorized`），此前均为 `internal error`；熔断打开仍为系统故障，返回 `internal error`。按 `errors.IsKind(err, errors.KindInternal)` 判断这些拒绝的调用方需改为对应 Kind。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

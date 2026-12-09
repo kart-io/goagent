@@ -172,8 +172,10 @@ func (m *RateLimitMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolI
 			waitCtx, cancel := context.WithTimeout(ctx, m.config.WaitTimeout)
 			defer cancel()
 
-			err := limiter.Wait(waitCtx)
-			allowed = (err == nil)
+			allowed = limiter.Wait(waitCtx) == nil
+			if !allowed && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		} else {
 			// 无等待超时，立即检查是否允许
 			allowed = limiter.Allow()
@@ -194,11 +196,7 @@ func (m *RateLimitMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolI
 				)
 			}
 
-			return nil, errors.Wrap(
-				errors.Newf(errors.KindInternal, "rate limit exceeded for tool: %s", tool.Name()),
-				errors.KindInternal,
-				"rate limit exceeded",
-			)
+			return nil, errors.Newf(errors.KindRateLimited, "rate limit exceeded for tool: %s", tool.Name())
 		}
 
 		// 允许请求

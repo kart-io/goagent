@@ -103,7 +103,7 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 	} else {
 		// Check rate limit
 		if window.count >= m.maxRequests {
-			return nil, agentErrors.New(agentErrors.KindInternal,
+			return nil, agentErrors.New(agentErrors.KindRateLimited,
 				fmt.Sprintf("rate limit exceeded: %d requests in %v", m.maxRequests, m.windowSize))
 		}
 		window.count++
@@ -158,7 +158,7 @@ func (m *AuthenticationMiddleware) OnBefore(ctx context.Context, request *Middle
 			return nil, fmt.Errorf("authentication error: %w", err)
 		}
 		if !authenticated {
-			return nil, agentErrors.New(agentErrors.KindInternal, "authentication failed: unauthorized")
+			return nil, agentErrors.New(agentErrors.KindPermissionDenied, "authentication failed: unauthorized")
 		}
 
 		// Mark as authenticated in metadata
@@ -281,7 +281,7 @@ func (m *CircuitBreakerMiddleware) OnBefore(ctx context.Context, request *Middle
 			m.state = "half-open"
 			m.mu.Unlock()
 		} else {
-			return nil, agentErrors.Wrap(ErrCircuitOpen, agentErrors.KindInternal, "circuit breaker is open")
+			return nil, ErrCircuitOpen
 		}
 	case "half-open":
 		// Allow request to proceed (testing)
