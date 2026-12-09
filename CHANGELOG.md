@@ -165,7 +165,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 修复：Anthropic 流中途的 error 事件按错误类型分类
 
-HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 `rate_limit_error`、`api_error`、`timeout_error`、`overloaded_error` 取同类错误在非流式响应中的状态码（429、500、504、529），分别归为限流与不可用并可重试。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
+HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 Anthropic 文档列出的错误类型都取同类错误在非流式响应中的状态码：`invalid_request_error` 400、`authentication_error` 401、`billing_error` 402、`permission_error` 403、`not_found_error` 404、`request_too_large` 413、`rate_limit_error` 429、`api_error` 500、`timeout_error` 504、`overloaded_error` 529。其中 429 与 5xx 归为限流与不可用并可重试；4xx 类此前一律判为内部错误，现在与同状态码的 HTTP 错误一致，分别归为输入无效、配置错误、权限拒绝、未找到（`request_too_large` 的 `ClassifyError` 原因为 `context_length`），均不重试。未登记的类型仍按内部错误处理。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
 
 ### 修复：模型按内容策略拒答归为业务拒绝
 

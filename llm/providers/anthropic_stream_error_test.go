@@ -29,7 +29,13 @@ func TestAnthropicStreamErrorEventClassifiedByType(t *testing.T) {
 		{"timeout_error", agentErrors.KindUnavailable, true, agentllm.ReasonServer},
 		{"rate_limit_error", agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
 		{"billing_error", agentErrors.KindRateLimited, false, agentllm.ReasonQuota},
-		{"invalid_request_error", agentErrors.KindInternal, false, agentllm.ReasonUnknown},
+		{"invalid_request_error", agentErrors.KindInvalidInput, false, agentllm.ReasonBadRequest},
+		{"authentication_error", agentErrors.KindInvalidConfig, false, agentllm.ReasonAuth},
+		{"permission_error", agentErrors.KindPermissionDenied, false, agentllm.ReasonAuth},
+		{"not_found_error", agentErrors.KindNotFound, false, agentllm.ReasonNotFound},
+		{"request_too_large", agentErrors.KindInvalidInput, false, agentllm.ReasonContextLength},
+		// 未登记的类型保持 SDK 给出的 200，归为内部错误。
+		{"unlisted_error", agentErrors.KindInternal, false, agentllm.ReasonUnknown},
 	}
 	positions := []struct {
 		name   string
