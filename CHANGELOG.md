@@ -179,6 +179,13 @@ HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍
 
 按 `KindInternal` 判断或统计这些拒答的调用方，需改为判断 `KindRejected`。
 
+### 变更：记忆任务遇到业务拒绝不再重试
+
+此前记忆抽取任务的任何失败（预算窗口耗尽、预算池冻结、过期丢弃除外）都计一次尝试，达到 `JobAttempts` 才标记 failed。模型按内容策略拒答时，同一段对话每次重试都会再被拒，白白多调用 `JobAttempts-1` 次模型。现在任务处理结果的 `errors.KindOf` 为 `KindRejected` 时，计一次尝试后直接标记 failed，错误记在 `Job.Error`。
+
+- 其余失败照旧按 `JobAttempts` 重试，包括冲突（`KindConflict`）、未分类的普通错误、非 JSON 回复与可重试错误。
+- `errors.Join` 中同时有拒绝和系统故障时，`KindOf` 取故障，仍按故障重试。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

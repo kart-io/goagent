@@ -28,7 +28,7 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
-// 单个任务的失败记入任务并按 JobAttempts 重试；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
+// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
