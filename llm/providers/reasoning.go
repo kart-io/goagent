@@ -39,7 +39,7 @@ func (p *GeminiProvider) thinkingConfig(req *llm.CompletionRequest) (*genai.Thin
 	}
 	cfg := &genai.ThinkingConfig{}
 	if c.BudgetSet {
-		n := int32(c.BudgetTokens)
+		n := int32(c.BudgetTokens) // #nosec G115 -- Validate 已限定在 [-1, MaxInt32]
 		cfg.ThinkingBudget = &n
 	}
 	if c.Effort != "" {

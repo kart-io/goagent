@@ -154,7 +154,7 @@ func (l *LocalFS) ReadFile(ctx context.Context, p string) ([]byte, Version, erro
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := os.ReadFile(abs)
+	data, err := os.ReadFile(abs) // #nosec G304 -- abs 已由 l.abs 解析符号链接并限定在工作区内
 	if err != nil {
 		return nil, "", err
 	}
@@ -186,7 +186,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 			return "", ErrExists
 		}
 		if intent.IfVersion != "" {
-			current, err := os.ReadFile(abs)
+			current, err := os.ReadFile(abs) // #nosec G304 -- abs 已由 l.abs 解析符号链接并限定在工作区内
 			if err != nil {
 				return "", err
 			}
@@ -207,7 +207,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 	default:
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil { // #nosec G301 -- 工作区目录与文件默认 0o644 一样对宿主可读
 		return "", err
 	}
 	if err := publishLocalFile(ctx, abs, data, perm, intent.CreateIfAbsent); err != nil {

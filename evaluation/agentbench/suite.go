@@ -54,7 +54,7 @@ func ValidateSuite(cases []SuiteCase) error {
 
 // GenerateSuite 生成可复现的合成任务，循环覆盖 12 类场景，不表示独立生产样本。
 func GenerateSuite(seed int64, count int) []SuiteCase {
-	rng := rand.New(rand.NewSource(seed)) // 固定种子用于复现，非安全用途。
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- 固定种子用于复现，非安全用途。
 	cases := make([]SuiteCase, 0, count)
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("case-%04d-%06d", i, rng.Intn(1000000))

@@ -85,7 +85,7 @@ func (l *Log) recoverLocked(apply func([]byte) error) error {
 			}
 			continue
 		}
-		payload, err := os.ReadFile(path)
+		payload, err := os.ReadFile(path) // #nosec G304 -- 路径由日志目录与其下的条目名拼成
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func (l *Log) Commit(ctx context.Context, payload []byte, apply func([]byte) err
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- 只打开存储自身的目录做 fsync
 	if err != nil {
 		return err
 	}

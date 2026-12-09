@@ -205,7 +205,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	}
 
 	// 构建命令
-	cmd := exec.CommandContext(cmdCtx, command, args...)
+	cmd := exec.CommandContext(cmdCtx, command, args...) // #nosec G204 -- 命令经白名单与元字符校验，不经 shell 解释
 	processgroup.Configure(cmd)
 	cmd.WaitDelay = time.Second
 	defer func() { _ = processgroup.Kill(cmd) }()

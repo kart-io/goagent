@@ -217,15 +217,15 @@ func createWeatherTool() interfaces.Tool {
 
 			// 模拟天气数据
 			conditions := []string{"晴", "多云", "阴", "小雨", "大雨"}
-			temp := 15 + rand.Intn(20)
-			humidity := 30 + rand.Intn(50)
+			temp := 15 + rand.Intn(20)     // #nosec G404 -- 模拟天气数据
+			humidity := 30 + rand.Intn(50) // #nosec G404 -- 模拟天气数据
 
 			return map[string]interface{}{
 				"city":        city,
 				"temperature": fmt.Sprintf("%d°C", temp),
-				"condition":   conditions[rand.Intn(len(conditions))],
+				"condition":   conditions[rand.Intn(len(conditions))], // #nosec G404 -- 模拟天气数据
 				"humidity":    fmt.Sprintf("%d%%", humidity),
-				"wind":        fmt.Sprintf("%d级", 1+rand.Intn(5)),
+				"wind":        fmt.Sprintf("%d级", 1+rand.Intn(5)), // #nosec G404 -- 模拟天气数据
 			}, nil
 		}).
 		MustBuild()

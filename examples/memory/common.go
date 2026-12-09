@@ -81,7 +81,7 @@ type env struct {
 
 func newEnv(root, name string, cfg memory.Config) (*env, error) {
 	dir := filepath.Join(root, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	fs, err := durable.NewFileStore(dir)

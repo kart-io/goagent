@@ -362,7 +362,7 @@ func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (last
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- 只打开存储自身的目录做 fsync
 	if err != nil {
 		return err
 	}

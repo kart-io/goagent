@@ -336,7 +336,7 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 		}
 		wait := delay
 		if bound := int64(delay) / 2; bound > 0 {
-			wait += min(time.Duration(mathrand.Int63n(bound)), time.Duration(math.MaxInt64)-wait)
+			wait += min(time.Duration(mathrand.Int63n(bound)), time.Duration(math.MaxInt64)-wait) // #nosec G404 -- 重试退避抖动，与安全无关
 		}
 		if cfg.MaxDelay > 0 && wait > cfg.MaxDelay {
 			wait = cfg.MaxDelay
