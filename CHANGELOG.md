@@ -167,6 +167,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 `rate_limit_error`、`api_error`、`timeout_error`、`overloaded_error` 取同类错误在非流式响应中的状态码（429、500、504、529），分别归为限流与不可用并可重试。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
 
+### 修复：模型按内容策略拒答归为业务拒绝
+
+此前 Anthropic 的 `stop_reason=refusal`、Gemini 的提示词拦截（`PromptFeedback.BlockReason`）与策略类结束原因、Builder 工具回合收到的 `content_filter` 结束，以及记忆模型回复的 `content_filter` 结束，都返回 `KindInternal`，被当成系统故障，对外文案为 `internal error`；记忆路径还提示调大 MaxTokens。现在这些情况返回 `KindRejected`：非故障、不可重试，`PublicMessage` 返回错误消息，内容是拦截类别或结束原因，例如 `anthropic: request refused (category="cyber")`、`gemini: prompt blocked (SAFETY)`、`gemini: response blocked (finish="RECITATION")`、`模型输出被内容策略拦截：content_filter`。
+
+- Gemini 按拒答处理的结束原因：SAFETY、RECITATION、BLOCKLIST、PROHIBITED_CONTENT、SPII、IMAGE_SAFETY、IMAGE_PROHIBITED_CONTENT、IMAGE_RECITATION、ESCALATION、MODEL_ARMOR、LANGUAGE（不支持的语言）。提示词拦截不论原因都按拒答处理。其余非 STOP 原因的消息由 `incomplete or blocked response` 改为 `incomplete response`。
+- 仍为 `KindInternal`：输出被截断（Anthropic `max_tokens`、Gemini `MAX_TOKENS`、`length`）、输出格式缺陷、原因不明（Gemini OTHER、IMAGE_OTHER），以及 Gemini `PUP_LIMITED_DISABLED`（账号因违规被限制，需要运维处理）。
+- RECITATION 重试时有时能通过，框架不自动重试，需要时由宿主重试。
+- 拒答不再是故障，`execution` 的错误上报（`Errors.Report`）不再收到它们，`core.Failure` 记为 `Expected`。需要统计拒答的宿主对返回的错误用 `errors.KindOf` 判断 `KindRejected` 后自行计数；`observe` 事件的 `ErrorKind` 只区分 panic、取消、超时、等待等粗类，不含此 Kind。
+- OpenAI 兼容与 DeepSeek 提供方仍把 `content_filter` 作为 `FinishReason` 正常返回，不转成错误；Builder 与记忆路径在读取回合时判定。直接调用提供方 `Complete`/`CompleteStream` 的宿主须自行检查 `FinishReason`。
+
+按 `KindInternal` 判断或统计这些拒答的调用方，需改为判断 `KindRejected`。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

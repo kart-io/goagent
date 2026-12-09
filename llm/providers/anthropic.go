@@ -285,7 +285,7 @@ func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) 
 		chunk.FinishReason = "tool_calls"
 	case anthropic.StopReasonRefusal:
 		chunk.ToolCalls = nil
-		return chunk, agentErrors.Newf(agentErrors.KindInternal, "anthropic: request refused (category=%q)", message.StopDetails.Category)
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "anthropic: request refused (category=%q)", message.StopDetails.Category)
 	default:
 		chunk.ToolCalls = nil
 		return chunk, agentErrors.Newf(agentErrors.KindInternal, "anthropic: incomplete response (stop_reason=%q)", message.StopReason)

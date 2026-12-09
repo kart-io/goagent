@@ -680,7 +680,10 @@ func readToolTurn(ctx context.Context, stream <-chan *llm.StreamChunk, emit func
 				return partial(), chunk.Error
 			}
 			if chunk.Done {
-				if chunk.FinishReason == constants.FinishReasonLength || chunk.FinishReason == constants.FinishReasonContentFilter {
+				switch chunk.FinishReason {
+				case constants.FinishReasonContentFilter:
+					return partial(), agentErrors.Newf(agentErrors.KindRejected, "模型输出被内容策略拦截：%s", chunk.FinishReason)
+				case constants.FinishReasonLength:
 					return partial(), agentErrors.Newf(agentErrors.KindInternal, "模型输出未完整结束：%s", chunk.FinishReason)
 				}
 				return partial(), nil

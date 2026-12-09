@@ -144,6 +144,14 @@ func geminiReplayableParts(parts []*genai.Part) []*genai.Part {
 	return kept
 }
 
+// 内容策略拦截的结束原因；其余非 STOP 原因是截断或输出缺陷。
+var geminiPolicyFinish = map[genai.FinishReason]bool{
+	genai.FinishReasonSafety: true, genai.FinishReasonRecitation: true, genai.FinishReasonBlocklist: true,
+	genai.FinishReasonProhibitedContent: true, genai.FinishReasonSPII: true, genai.FinishReasonImageSafety: true,
+	genai.FinishReasonImageProhibitedContent: true, genai.FinishReasonImageRecitation: true,
+	genai.FinishReasonEscalation: true, genai.FinishReasonModelArmor: true, genai.FinishReasonLanguage: true,
+}
+
 // decodeGeminiResponse does not assume candidates, content or usage are present.
 // Thought parts are not exposed as answer text. FunctionCall is a field of Part
 // in the Google GenAI SDK, rather than a pointer type assertion on a legacy Part.
@@ -156,7 +164,7 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		chunk.Usage = sdkUsageDetails(sdkUsage(int(u.PromptTokenCount), int(u.CandidatesTokenCount), int(u.TotalTokenCount), int(u.CachedContentTokenCount)), int(u.ThoughtsTokenCount), int(u.ToolUsePromptTokenCount))
 	}
 	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
-		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason)
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason)
 	}
 	if len(resp.Candidates) == 0 {
 		return chunk, nil
@@ -166,8 +174,11 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: nil candidate")
 	}
 	chunk.FinishReason = string(candidate.FinishReason)
+	if geminiPolicyFinish[candidate.FinishReason] {
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "gemini: response blocked (finish=%q)", chunk.FinishReason)
+	}
 	if chunk.FinishReason != "" && chunk.FinishReason != "STOP" {
-		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete or blocked response (finish=%q)", chunk.FinishReason)
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete response (finish=%q)", chunk.FinishReason)
 	}
 	if chunk.FinishReason == "STOP" {
 		chunk.FinishReason = "stop"

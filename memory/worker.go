@@ -934,6 +934,9 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 		if err != nil {
 			return err
 		}
+		if resp.FinishReason == constants.FinishReasonContentFilter {
+			return agentErrors.Newf(agentErrors.KindRejected, "记忆模型的回复被内容策略拦截（finish_reason=%s）", resp.FinishReason)
+		}
 		if resp.FinishReason != "" && resp.FinishReason != "stop" {
 			return agentErrors.Newf(agentErrors.KindInternal, "记忆模型的回复不完整（finish_reason=%s）；因长度截断时调大模型的 MaxTokens", resp.FinishReason)
 		}
