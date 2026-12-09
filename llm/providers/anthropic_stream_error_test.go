@@ -28,6 +28,7 @@ func TestAnthropicStreamErrorEventClassifiedByType(t *testing.T) {
 		{"api_error", agentErrors.KindUnavailable, true, agentllm.ReasonServer},
 		{"timeout_error", agentErrors.KindUnavailable, true, agentllm.ReasonServer},
 		{"rate_limit_error", agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
+		{"billing_error", agentErrors.KindRateLimited, false, agentllm.ReasonQuota},
 		{"invalid_request_error", agentErrors.KindInternal, false, agentllm.ReasonUnknown},
 	}
 	positions := []struct {

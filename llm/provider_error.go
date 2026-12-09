@@ -19,7 +19,8 @@ type ProviderError struct {
 	// StatusCode is the HTTP status code; 0 means no response was received, or the
 	// stream broke after the response started. A provider that reports a typed
 	// error event after the response started sets the status the same error type
-	// carries on a non-streaming response.
+	// carries on a non-streaming response. Gemini's invalid API key error
+	// (reason API_KEY_INVALID) arrives as 400 and is reported as 401.
 	StatusCode int
 	// RetryAfter is the wait duration suggested by the server; 0 means none was
 	// given.
@@ -27,6 +28,7 @@ type ProviderError struct {
 	// QuotaExhausted reports that the account quota or plan usage is exhausted
 	// (such as OpenAI's insufficient_quota). Servers often return it as 429, but it
 	// requires a top-up or quota recovery, so short-term retries will not succeed.
+	// A 402 status is treated as exhausted quota whether or not this is set.
 	QuotaExhausted bool
 	Err            error
 }
@@ -35,10 +37,12 @@ func (e *ProviderError) Error() string { return e.Err.Error() }
 func (e *ProviderError) Unwrap() error { return e.Err }
 
 // statusKinds is the only HTTP status to Kind mapping; 5xx is KindUnavailable
-// and any other unlisted status is KindInternal.
+// and any other unlisted status is KindInternal. 402 (payment required) is
+// KindRateLimited like exhausted quota: not a fault, and not retryable.
 var statusKinds = map[int]agentErrors.Kind{
 	400: agentErrors.KindInvalidInput,
 	401: agentErrors.KindInvalidConfig,
+	402: agentErrors.KindRateLimited,
 	403: agentErrors.KindPermissionDenied,
 	404: agentErrors.KindNotFound,
 	413: agentErrors.KindInvalidInput,
@@ -186,7 +190,7 @@ func ClassifyError(err error) ClassifiedError {
 	}
 	c := ClassifiedError{Retryable: pe.Retryable()}
 	switch {
-	case pe.QuotaExhausted:
+	case pe.QuotaExhausted || pe.StatusCode == 402:
 		c.Reason, c.ShouldFallback = ReasonQuota, true
 	case pe.StatusCode == 429:
 		c.Reason, c.ShouldFallback = ReasonRateLimit, true

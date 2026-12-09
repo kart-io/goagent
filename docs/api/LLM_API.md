@@ -153,10 +153,10 @@ func streamAnswer(ctx context.Context, client llm.Client, prompt string) error {
 type ProviderError struct {
     StatusCode int           // HTTP 状态码；0 表示没有响应或流在开始后中断
     RetryAfter time.Duration // 服务端建议的等待时长，0 表示未给出
-    QuotaExhausted bool      // 账户额度耗尽（如 insufficient_quota），常以 429 返回但短时重试不会成功
+    QuotaExhausted bool      // 账户额度耗尽（如 insufficient_quota），常以 429 返回但短时重试不会成功；402 不论是否设置都按额度耗尽处理
     Err        error
 }
-func (e *ProviderError) Retryable() bool // 429、5xx 与暂时性连接错误；QuotaExhausted 时为 false
+func (e *ProviderError) Retryable() bool // 429、5xx 与暂时性连接错误；QuotaExhausted 或 402 时为 false
 
 func ClassifyError(err error) ClassifiedError
 

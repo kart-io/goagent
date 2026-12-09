@@ -67,7 +67,7 @@ func (p *myProvider) send(ctx context.Context, body any) (string, error) {
 - 对 OpenAI、DeepSeek、Gemini 以外的提供商，`EnsureAPIKey` 拒绝客户端级推理配置。
 - `RetryConfig.Retries` 是首次尝试之后的重试次数，0 表示不重试。重试次数或延迟为负会报错。`DefaultRetryConfig()` 为 3 次尝试。
 - `ExecuteWithRetry` 对不可重试错误立即返回；context 取消或到期时停止（返回的 `*errors.Error` 仍可用 `errors.Is` 匹配 `context.Canceled` / `context.DeadlineExceeded`）；最后一次失败会附带尝试次数。设置 `GO_TEST_MODE=true` 时基础延迟变为 10ms。
-- `MapHTTPError` 的错误类别与可重试性取自 `llm.ProviderError`：400/413/422 为 `KindInvalidInput`，401 为 `KindInvalidConfig`，403 为 `KindPermissionDenied`，404 为 `KindNotFound`，429 为 `KindRateLimited`，5xx 为 `KindUnavailable`，其他状态为 `KindInternal`；错误文本为 `LLM request failed (<provider>/<model>)[: <detail>]`，429 为 `LLM rate limit exceeded (<provider>/<model>[, retry after Ns])`。`RetryAfterDuration` 对缺失、无法解析或已过期的值返回 0，此时 429 错误文本不写等待时长。
+- `MapHTTPError` 的错误类别与可重试性取自 `llm.ProviderError`：400/413/422 为 `KindInvalidInput`，401 为 `KindInvalidConfig`，402 为 `KindRateLimited`（按额度耗尽处理，不可重试），403 为 `KindPermissionDenied`，404 为 `KindNotFound`，429 为 `KindRateLimited`，5xx 为 `KindUnavailable`，其他状态为 `KindInternal`；错误文本为 `LLM request failed (<provider>/<model>)[: <detail>]`，429 为 `LLM rate limit exceeded (<provider>/<model>[, retry after Ns])`。`RetryAfterDuration` 对缺失、无法解析或已过期的值返回 0，此时 429 错误文本不写等待时长。
 - `NewHTTPClient` 从全局缓存复用相同配置的客户端；配置中的自定义请求头覆盖 `HTTPClientConfig.Headers`。
 
 ## 另见

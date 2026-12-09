@@ -72,6 +72,8 @@ func TestClassifyError(t *testing.T) {
 		{&ProviderError{StatusCode: 429, Err: errors.New("slow down")}, ClassifiedError{Reason: ReasonRateLimit, Retryable: true, ShouldFallback: true}},
 		{&ProviderError{StatusCode: 503, Err: errors.New("unavailable")}, ClassifiedError{Reason: ReasonServer, Retryable: true, ShouldFallback: true}},
 		{&ProviderError{StatusCode: 429, QuotaExhausted: true, Err: errors.New("quota")}, ClassifiedError{Reason: ReasonQuota, ShouldFallback: true}},
+		{&ProviderError{StatusCode: 402, Err: errors.New("insufficient balance")}, ClassifiedError{Reason: ReasonQuota, ShouldFallback: true}},
+		{&ProviderError{StatusCode: 402, QuotaExhausted: true, Err: errors.New("billing")}, ClassifiedError{Reason: ReasonQuota, ShouldFallback: true}},
 		{&ProviderError{StatusCode: 401, Err: errors.New("bad key")}, ClassifiedError{Reason: ReasonAuth, ShouldFallback: true}},
 		{&ProviderError{StatusCode: 404, Err: errors.New("no such model")}, ClassifiedError{Reason: ReasonNotFound, ShouldFallback: true}},
 		{&ProviderError{StatusCode: 400, Err: errors.New("This model's maximum context length is 128000 tokens")}, ClassifiedError{Reason: ReasonContextLength, ShouldCompress: true}},
@@ -112,6 +114,7 @@ func TestProviderErrorCode(t *testing.T) {
 	}{
 		{"429 限流", &ProviderError{StatusCode: 429, Err: errors.New("x")}, agentErrors.KindRateLimited},
 		{"401 凭据", &ProviderError{StatusCode: 401, Err: errors.New("x")}, agentErrors.KindInvalidConfig},
+		{"402 欠费", &ProviderError{StatusCode: 402, Err: errors.New("x")}, agentErrors.KindRateLimited},
 		{"403 拒绝访问", &ProviderError{StatusCode: 403, Err: errors.New("x")}, agentErrors.KindPermissionDenied},
 		{"400 请求无效", &ProviderError{StatusCode: 400, Err: errors.New("x")}, agentErrors.KindInvalidInput},
 		{"413 请求过大", &ProviderError{StatusCode: 413, Err: errors.New("x")}, agentErrors.KindInvalidInput},

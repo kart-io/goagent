@@ -186,6 +186,16 @@ HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍
 - 其余失败照旧按 `JobAttempts` 重试，包括冲突（`KindConflict`）、未分类的普通错误、非 JSON 回复与可重试错误。
 - `errors.Join` 中同时有拒绝和系统故障时，`KindOf` 取故障，仍按故障重试。
 
+### 变更：欠费（402）按额度耗尽处理，Gemini 无效 API key 按凭据错误处理
+
+此前 HTTP 402（如 DeepSeek 余额不足、Anthropic `billing_error`）不在状态码映射表中，判为 `KindInternal`，`ClassifyError` 归为 `ReasonUnknown`，不建议切换提供方。Gemini 以 400 报告无效 API key（`google.rpc.ErrorInfo` 的 reason 为 `API_KEY_INVALID`），判为 `KindInvalidInput` 与 `ReasonBadRequest`，被当成请求本身有误。
+
+- 402 一律判为 `KindRateLimited`：非故障、不可重试，`ClassifyError` 归为 `ReasonQuota` 并建议切换提供方（`ShouldFallback`），与 `QuotaExhausted` 一致；OpenAI 兼容、DeepSeek（含 Embed）、Anthropic、Gemini 与 `common.MapHTTPError` 同样生效。Anthropic 流中途以 SSE `error` 事件报告的 `billing_error` 取状态码 402，同样处理。
+- 欠费不再是故障，`execution` 的错误上报（`Errors.Report`）不再收到它，`PublicMessage` 不再是 `internal error`：OpenAI 兼容、DeepSeek 与 Anthropic 返回错误消息（如 `模型请求失败 (deepseek/<model>)`），Gemini 返回 Kind 名 `rate_limited`。需要欠费告警的宿主对返回的错误按 `errors.KindOf` 为 `KindRateLimited` 或 `ClassifyError` 的 `ReasonQuota` 自行告警。
+- Gemini 的 `API_KEY_INVALID` 改写为状态码 401：`ProviderError.StatusCode` 为 401，判为 `KindInvalidConfig`（故障、不可重试），`ClassifyError` 归为 `ReasonAuth` 并建议切换提供方。其他 400（含其他 ErrorInfo reason）不变。
+
+按 `KindInternal` 识别欠费、或按 `KindInvalidInput`/状态码 400 识别 Gemini 无效 key 的调用方需相应调整。
+
 ### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
 
 此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。

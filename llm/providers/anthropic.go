@@ -301,6 +301,7 @@ func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) 
 // anthropicStreamErrorStatus 是 HTTP 200 之后经 SSE error 事件报告的错误类型在非流式响应中对应的状态码。
 var anthropicStreamErrorStatus = map[string]int{
 	"rate_limit_error": 429,
+	"billing_error":    402,
 	"api_error":        500,
 	"timeout_error":    504,
 	"overloaded_error": 529,

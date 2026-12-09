@@ -74,16 +74,34 @@ func quotaExhausted(e *openai.APIError, quotaMarkers []string) bool {
 	return false
 }
 
+// geminiProviderError 保留状态码与 RetryInfo；无效 API key 的 400 改记为 401，与其他提供方的凭据错误一致。
 func geminiProviderError(err error) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{Err: err}
 	var apiErr genai.APIError
 	var apiErrPtr *genai.APIError
+	var details []map[string]any
 	if errors.As(err, &apiErr) {
-		e.StatusCode, e.RetryAfter = apiErr.Code, geminiRetryDelay(apiErr.Details)
+		e.StatusCode, details = apiErr.Code, apiErr.Details
 	} else if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
-		e.StatusCode, e.RetryAfter = apiErrPtr.Code, geminiRetryDelay(apiErrPtr.Details)
+		e.StatusCode, details = apiErrPtr.Code, apiErrPtr.Details
+	}
+	e.RetryAfter = geminiRetryDelay(details)
+	if e.StatusCode == http.StatusBadRequest && geminiErrorReason(details) == "API_KEY_INVALID" {
+		e.StatusCode = http.StatusUnauthorized
 	}
 	return e
+}
+
+// geminiErrorReason 读取 google.rpc.ErrorInfo 的 reason。
+func geminiErrorReason(details []map[string]any) string {
+	for _, d := range details {
+		if kind, _ := d["@type"].(string); strings.HasSuffix(kind, "google.rpc.ErrorInfo") {
+			if reason, _ := d["reason"].(string); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
 }
 
 // geminiRetryDelay 读取 google.rpc.RetryInfo 的 retryDelay（如 "30s"）。

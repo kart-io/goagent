@@ -84,6 +84,17 @@ func TestMapHTTPError_Forbidden(t *testing.T) {
 	assert.Equal(t, agentErrors.KindPermissionDenied, agentErrors.KindOf(err))
 }
 
+func TestMapHTTPError_PaymentRequired(t *testing.T) {
+	err := common.MapHTTPError(common.HTTPError{StatusCode: 402, Body: ""}, "test-provider", "test-model", nil)
+
+	require.Error(t, err)
+	assert.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
+	assert.False(t, agentErrors.IsFault(err))
+	assert.False(t, agentErrors.IsRetryable(err))
+	assert.Equal(t, agentllm.ReasonQuota, agentllm.ClassifyError(err).Reason)
+	assert.NotContains(t, err.Error(), "rate limit exceeded")
+}
+
 func TestMapHTTPError_ForbiddenWithMessage(t *testing.T) {
 	httpErr := common.HTTPError{
 		StatusCode: 403,
