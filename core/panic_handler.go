@@ -168,22 +168,35 @@ func NewPanicHandlerRegistry() *PanicHandlerRegistry {
 	return registry
 }
 
-// SetHandler replaces the panic handler (thread-safe).
+// SetHandler replaces the panic handler (thread-safe). A nil interface value
+// restores DefaultPanicHandler; a typed nil pointer is stored as given.
 func (r *PanicHandlerRegistry) SetHandler(handler PanicHandler) {
+	if handler == nil {
+		handler = &DefaultPanicHandler{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handler.Store(&handler)
 }
 
-// SetMetricsCollector replaces the metrics collector (thread-safe).
+// SetMetricsCollector replaces the metrics collector (thread-safe). A nil
+// interface value restores NoOpMetricsCollector; a typed nil pointer is
+// stored as given.
 func (r *PanicHandlerRegistry) SetMetricsCollector(collector PanicMetricsCollector) {
+	if collector == nil {
+		collector = &NoOpMetricsCollector{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.metrics.Store(&collector)
 }
 
-// SetLogger replaces the panic logger (thread-safe).
+// SetLogger replaces the panic logger (thread-safe). A nil interface value
+// restores NoOpPanicLogger; a typed nil pointer is stored as given.
 func (r *PanicHandlerRegistry) SetLogger(logger PanicLogger) {
+	if logger == nil {
+		logger = &NoOpPanicLogger{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.logger.Store(&logger)

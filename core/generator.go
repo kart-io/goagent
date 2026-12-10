@@ -190,13 +190,20 @@ func Collect[T any](gen Generator[T]) ([]T, error) {
 //	}
 func Take[T any](gen Generator[T], n int) Generator[T] {
 	return func(yield func(T, error) bool) {
+		if n <= 0 {
+			return
+		}
 		count := 0
+		done := false
+		// 第 n 个元素交出后立即让上游停下，不再多拉一个；
+		// 上游无视 false 继续推送时不再转发给已退出的下游
 		gen(func(data T, err error) bool {
-			if count >= n {
-				return false // 停止上游生成器
+			if done {
+				return false
 			}
 			count++
-			return yield(data, err) // 传递下游的停止信号
+			done = !yield(data, err) || count >= n
+			return !done
 		})
 	}
 }

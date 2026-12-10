@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：`core.Take` 多拉取一个元素，panic 处理器设为 nil 后崩溃，工具枚举比较 panic 与数值误拒
+
+- `core.Take` 交出第 n 个元素后立即让上游停下。此前它会再向上游拉取一个元素后丢弃，上游每产出一个元素都要调用模型或读流时，多出一次调用；`n` 为 0 或负数时也会拉取一个。现在 `n ≤ 0` 不调用上游。上游无视停止信号继续推送时，Take 不再把元素转给已经 `break` 的下游循环（此前会触发 Go 运行时 panic）。
+- `core.PanicHandlerRegistry` 的 `SetHandler`、`SetMetricsCollector`、`SetLogger` 传入 nil 接口值时恢复默认实现（`DefaultPanicHandler`、`NoOpMetricsCollector`、`NoOpPanicLogger`）；带类型的 nil 指针仍按原样存入。此前存入 nil 后，下一次 `HandlePanic` 在 recover 中再次 panic。
+- `tools.InputValidator` 校验 `enum` 时，参数值为数组或对象不再 panic，按内容比较，`[]string`、`map[string]int` 这类调用方构造的值也能匹配；数值按值比较，不再要求 Go 类型相同：`int`、`int32`、`int64`、`float32` 与 schema 中的 `1`、`2.5` 能匹配，顶层 `json.Number` 按原文与枚举值精确比较，`NaN`、`Inf` 不匹配任何枚举。值为 null 时仍跳过枚举检查。
+
 ### 修复：存储搜索上限、NaN 元数据、执行器工作目录越界与 OTLP 连接泄漏
 
 - `store.LangGraphStore.Search` 的 `limit` 必须大于 0，否则返回 `KindInvalidInput`。此前内存实现在 `limit` 为 0 时仍返回一条，为负数时 panic，很大时按上限预分配内存；结果顺序还随 map 遍历变化。现在按键排序后取前 `limit` 条，同样的数据每次返回同样的结果。原先传 0 或负数的调用方需改传正数。

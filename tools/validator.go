@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"errors"
+	"math"
 	"net/mail"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -301,8 +303,9 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 	// 验证枚举值
 	if len(prop.Enum) > 0 {
 		found := false
+		form := enumForm(value)
 		for _, enumVal := range prop.Enum {
-			if value == enumVal {
+			if enumMatches(value, form, enumVal) {
 				found = true
 				break
 			}
@@ -313,6 +316,60 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 	}
 
 	return nil
+}
+
+// enumMatches 判断参数值是否等于某个枚举值：顶层 json.Number 按原文与数值枚举精确比较，
+// 其余先把数值统一成 float64、切片与 map 统一成 JSON 解码形态，再按内容比较。
+// form 是 enumForm(value)，由调用方在枚举循环外算一次。
+func enumMatches(value, form, enumVal interface{}) bool {
+	if exact, isExact := value.(json.Number); isExact {
+		want, ok := numberValue(enumVal)
+		got, valid := numberValue(exact)
+		// Compare 对 NaN、Inf 等非法数字返回 0，必须先排除
+		return ok && valid && !math.IsNaN(got) && !math.IsInf(got, 0) && toolargs.Compare(exact, want) == 0
+	}
+	return reflect.DeepEqual(form, enumForm(enumVal))
+}
+
+// enumForm 把调用方构造的值转成 schema 枚举经 JSON 解码后的形态。
+func enumForm(v interface{}) interface{} {
+	if f, ok := numberValue(v); ok {
+		return f
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]interface{}, rv.Len())
+		for i := range out {
+			out[i] = enumForm(rv.Index(i).Interface())
+		}
+		return out
+	case reflect.Map:
+		if rv.Type().Key().Kind() != reflect.String {
+			return v
+		}
+		out := make(map[string]interface{}, rv.Len())
+		for it := rv.MapRange(); it.Next(); {
+			out[it.Key().String()] = enumForm(it.Value().Interface())
+		}
+		return out
+	}
+	return v
+}
+
+// numberValue 把 JSON 解码或调用方直接构造的数值统一成 float64。
+func numberValue(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	}
+	return toolargs.Float64(v)
 }
 
 // validateNoExtraArgs 验证是否有未定义的参数
