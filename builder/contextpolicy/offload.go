@@ -68,8 +68,10 @@ type Offload struct {
 	// nonce 使非持久存储中不同实例的证据互不冲突。
 	nonce string
 
-	mu        sync.Mutex
-	tables    map[string]map[string]Ref
+	mu     sync.Mutex
+	tables map[string]map[string]Ref
+	// runs 按作用域排序 Reduce（读）与 Release（写）：存储 I/O 不持 mu，同一作用域的 Release 仍要等进行中的 Reduce 写完。
+	runs      map[string]*sync.RWMutex
 	offloaded int64
 }
 
@@ -109,7 +111,7 @@ func NewOffload(cfg OffloadConfig) (*Offload, error) {
 		Exclude                []string
 		Restore                int `json:",omitzero"`
 	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools, cfg.MaxFinalRestoreTokens})
-	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}}
+	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}, runs: map[string]*sync.RWMutex{}}
 	if !persistent {
 		p.nonce = uuid.NewString()
 	}
@@ -130,16 +132,33 @@ func (p *Offload) Stats() map[string]int64 {
 }
 
 // Release deletes all evidence and the reference table of the current result
-// scope.
+// scope. It waits for Reduce calls in progress on the same scope, so a store
+// that ignores cancellation can delay it.
 func (p *Offload) Release(ctx context.Context) error {
 	run := ResultScope(ctx)
 	if run == "" {
 		return nil
 	}
+	lock := p.runLock(run)
+	lock.Lock()
+	defer lock.Unlock()
 	p.mu.Lock()
+	// runs[run] 不删：排队中的调用已拿到这把锁，删掉后新调用会建另一把，同一作用域的互斥随之失效。
 	delete(p.tables, run)
 	p.mu.Unlock()
 	return p.config.Store.Release(ctx, run)
+}
+
+// runLock 返回作用域 run 的读写锁，不存在时创建。
+func (p *Offload) runLock(run string) *sync.RWMutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	lock := p.runs[run]
+	if lock == nil {
+		lock = &sync.RWMutex{}
+		p.runs[run] = lock
+	}
+	return lock
 }
 
 // parse 识别引用，返回其别名与证据的 Ref。
@@ -186,8 +205,6 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // configuration, so repeated calls with the same conversation yield
 // byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -198,9 +215,13 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	if durable.HasJournal(ctx) && (!p.persistent || durable.ExecutionKey(ctx) == "") {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable offload requires a durable result store and stable execution key")
 	}
+	lock := p.runLock(run)
+	lock.RLock()
+	defer lock.RUnlock()
 	out := slices.Clone(messages)
-	table := p.track(run, out)
+	// 存储读写不持 p.mu，避免一次慢 I/O 串行阻塞共享本实例的其他执行；引用表只在内存中短暂加锁更新。
 	if final {
+		p.Track(ctx, out)
 		if err := p.restore(ctx, run, out); err != nil {
 			return nil, err
 		}
@@ -214,7 +235,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 	}
 	names := map[string]string{}
-	round := 0
+	round, offloaded := 0, 0
 	for i, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
 			round++
@@ -242,10 +263,13 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if err != nil {
 			return nil, err
 		}
-		table[r.Alias] = ref
 		out[i].Content = string(b)
-		p.offloaded++
+		offloaded++
 	}
+	p.mu.Lock()
+	p.track(run, out)
+	p.offloaded += int64(offloaded)
+	p.mu.Unlock()
 	return out, nil
 }
 

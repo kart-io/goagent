@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：图片 data URI 整段解码再编码，摘要失败把供应方原文写进对话且不重试，Offload 在存储 I/O 期间持锁
+
+- OpenAI 兼容与 Anthropic 发送 base64 data URI 图片时，标准编码（无换行、填充正确）的载荷以流式校验后原样转发，不再整段解码再重新编码。此前 13 MB 的载荷要额外分配约 38–52 MB。无填充、带换行或尾部比特非零的载荷仍规范化后发送，非法载荷照旧报错。Gemini 原生接口需要字节，仍然解码。
+- `contextpolicy.Compaction` 生成摘要遇到可重试错误（限流、网络抖动等，按 `errors.IsRetryable` 判断）时再试一次，不可重试错误、预算停止与 ctx 结束不重试。仍失败时退化为省略说明，说明里只写错误类别（如 `摘要生成失败（unavailable），`），不再写供应方错误原文。此前原文会持久化进会话并发给模型，可能带地址与请求 ID。已持久化的旧省略说明不改写。
+- `contextpolicy.Offload.Reduce` 只在读写引用表时持锁，`ResultStore` 的 `PutIfAbsent` 与 `Get` 移到锁外。此前一次执行的慢存储读写会让共享同一 `Offload` 的其他执行的 `Reduce`、`read_context_result` 与 `Stats` 全部排队等待。同一作用域的 `Release` 仍等进行中的 `Reduce` 写完再删除，不会留下 Release 之后写入的证据。
+
 ### 修复：Anthropic 流中途失败丢失用量，兼容网关重复函数名被拼接
 
 - Anthropic 流在 HTTP 200 之后失败（SSE error 事件、读流错误、事件累计失败）时，终止块带上已累计的 `Usage`（`message_start` 报告的输入与缓存用量，以及已收到的输出用量）。此前失败块不含用量，已消耗的输入 token 不进预算与计费；OpenAI 兼容与 Gemini 流已经这样做。

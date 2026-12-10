@@ -285,6 +285,10 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		return messages, false, nil
 	}
 	summary, err := c.summarize(ctx, span)
+	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明。
+	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && agentErrors.IsRetryable(err) {
+		summary, err = c.summarize(ctx, span)
+	}
 	if err != nil {
 		if ctx.Err() != nil || budget.IsBudgetStop(err) {
 			return nil, false, err
@@ -379,7 +383,8 @@ func omitted(span []llm.Message, cause error) string {
 	}
 	text := fmt.Sprintf("较早的 %d 条消息已省略。", len(span))
 	if cause != nil {
-		text = fmt.Sprintf("摘要生成失败（%v），", cause) + text
+		// 只写错误类别：这段文字会持久化并发给模型，供应方原文可能带地址与请求 ID。
+		text = fmt.Sprintf("摘要生成失败（%s），", agentErrors.KindOf(cause)) + text
 	}
 	if len(names) > 0 {
 		parts := make([]string, len(names))

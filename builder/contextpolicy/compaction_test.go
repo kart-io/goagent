@@ -2,7 +2,6 @@ package contextpolicy
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -14,17 +13,18 @@ import (
 	"github.com/kart-io/goagent/llm"
 )
 
-// summaryModel 记录收到的摘要请求，按 reply 返回摘要或错误。
+// summaryModel 记录收到的摘要请求，按 reply 返回摘要或错误；failures 大于 0 时只有前 failures 次返回 err。
 type summaryModel struct {
 	reply    string
 	err      error
+	failures int
 	requests []*llm.CompletionRequest
 }
 
 func (m *summaryModel) Provider() constants.Provider { return constants.Provider("fake") }
 func (m *summaryModel) CompleteStream(_ context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	m.requests = append(m.requests, req)
-	if m.err != nil {
+	if m.err != nil && (m.failures == 0 || len(m.requests) <= m.failures) {
 		return nil, m.err
 	}
 	ch := make(chan *llm.StreamChunk, 2)
@@ -81,12 +81,29 @@ func TestCompactionReduce(t *testing.T) {
 			},
 		},
 		{
-			name: "摘要失败退化为省略说明", model: &summaryModel{err: errors.New("模型不可用")}, max: 100,
-			check: func(t *testing.T, _, out []llm.Message, _ *summaryModel) {
+			name: "摘要失败退化为省略说明且只写错误类别", model: &summaryModel{err: agentErrors.New(agentErrors.KindInvalidInput, "模型不可用 https://api.example/v1 req-123")}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
 				body := SummaryBody(out[1].Content)
-				require.Contains(t, body, "模型不可用")
+				require.NotContains(t, body, "模型不可用")
+				require.NotContains(t, body, "req-123")
+				require.Contains(t, body, "摘要生成失败（"+string(agentErrors.KindInvalidInput)+"）")
 				require.Contains(t, body, "lookup 1 次")
 				require.Contains(t, body, constants.ToolRecallHistory)
+				require.Len(t, model.requests, 1, "不可重试的错误不重试")
+			},
+		},
+		{
+			name: "可重试错误重试一次后成功", model: &summaryModel{reply: "已查询订单", err: agentErrors.New(agentErrors.KindUnavailable, "限流"), failures: 1}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
+				require.Equal(t, "已查询订单", SummaryBody(out[1].Content))
+				require.Len(t, model.requests, 2)
+			},
+		},
+		{
+			name: "可重试错误只重试一次", model: &summaryModel{err: agentErrors.New(agentErrors.KindUnavailable, "限流")}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
+				require.Contains(t, SummaryBody(out[1].Content), "摘要生成失败（"+string(agentErrors.KindUnavailable)+"）")
+				require.Len(t, model.requests, 2)
 			},
 		},
 		{

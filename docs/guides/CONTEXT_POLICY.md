@@ -69,7 +69,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 - When the conversation's estimated length exceeds `MaxTokens`, the messages after the system message and before roughly the last `KeepTokens` are replaced by a single user message starting with `[此前对话的摘要]`. The kept region starts at a non-tool message and never splits a tool call from its result; input newly received in this step is always kept; the first and most recent user utterances in the compacted range are kept verbatim within `KeepTokens/2` (`Keep` can replace this).
 - On subsequent compaction, the old summary is given to the summary model together with the new messages, without truncating the old summary; notes returned by `Annotate` are appended after the summary and are not given to the summary model.
-- When summarization fails, it falls back to an omission note, with the old summary appended unchanged; cancellation and root budget exhaustion return errors. Summary requests count against the root budget.
+- A retryable summarization error is retried once. When summarization still fails, it falls back to an omission note that names only the error kind, not the provider's error text, with the old summary appended unchanged; cancellation and root budget exhaustion return errors. Summary requests count against the root budget.
 - When a request fails because it exceeds the context, compaction is forced once, keeping only the most recent interaction, and the request is retried.
 - `Estimate` by default estimates tokens as one third of the UTF-8 byte count, which is conservative for English.
 - `Compaction.Identity()` is computed from the ID, Version, and all limits, and enters the durable journal as the PreStep's `Version`; change `Version` when the behavior of `Keep` or `Annotate` changes.

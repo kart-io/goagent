@@ -2,6 +2,7 @@ package providers
 
 import (
 	"encoding/base64"
+	"io"
 	"net/url"
 	"path"
 	"strings"
@@ -82,18 +83,27 @@ var (
 	openAIImageMIMEs    = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
 )
 
-// decodeImageDataURI 解析 base64 data: URI，校验类型在 mimes 内并解码内容；isData 为 false 表示不是 data: URI。
-func decodeImageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType string, data []byte, isData bool, err error) {
-	mediaType, payload, isData, err := parseBase64DataURI(img.URL, img.MIME)
+// imageDataURI 解析 base64 data: URI 并校验类型在 mimes 内；isData 为 false 表示不是 data: URI。
+func imageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType, payload string, isData bool, err error) {
+	mediaType, payload, isData, err = parseBase64DataURI(img.URL, img.MIME)
 	if !isData {
-		return "", nil, false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", nil, true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid image data URI")
+		return "", "", true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid image data URI")
 	}
 	mediaType = strings.ToLower(mediaType)
 	if !mimes[mediaType] {
-		return "", nil, true, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: unsupported image media type %q", provider, mediaType)
+		return "", "", true, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: unsupported image media type %q", provider, mediaType)
+	}
+	return mediaType, payload, true, nil
+}
+
+// decodeImageDataURI 校验 data: URI 并解码内容。
+func decodeImageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType string, data []byte, isData bool, err error) {
+	mediaType, payload, isData, err := imageDataURI(provider, img, mimes)
+	if !isData || err != nil {
+		return mediaType, nil, isData, err
 	}
 	if data, err = decodeBase64Payload(payload); err != nil {
 		return "", nil, true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid base64 image payload")
@@ -101,8 +111,27 @@ func decodeImageDataURI(provider string, img agentllm.ImagePart, mimes map[strin
 	return mediaType, data, true, nil
 }
 
+// encodedImageDataURI 校验 data: URI 并返回标准 base64 编码。严格标准编码且无换行时只流式校验、
+// 返回原文子串，大图不再产生解码与重编码两份副本；其他形式解码后按标准编码重组。
+func encodedImageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType, encoded string, isData bool, err error) {
+	mediaType, payload, isData, err := imageDataURI(provider, img, mimes)
+	if !isData || err != nil {
+		return mediaType, "", isData, err
+	}
+	if !strings.ContainsAny(payload, "\r\n") {
+		if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(payload))); err == nil {
+			return mediaType, payload, true, nil
+		}
+	}
+	data, err := decodeBase64Payload(payload)
+	if err != nil {
+		return "", "", true, agentErrors.Wrap(err, agentErrors.KindInvalidInput, provider+": invalid base64 image payload")
+	}
+	return mediaType, base64.StdEncoding.EncodeToString(data), true, nil
+}
+
 // openAIImageURL 返回出站的 image_url。mimes 为 nil 的兼容服务是否接受取决于模型，原样转发；
-// 否则只放行 http(s) 地址与类型在表内的 base64 data: URI，后者解码校验后按标准编码重组。
+// 否则只放行 http(s) 地址与类型在表内的 base64 data: URI，后者校验后以标准编码转发，与原文一致时原样返回。
 func openAIImageURL(img agentllm.ImagePart, mimes map[string]bool) (string, error) {
 	if img.URL == "" {
 		return "", agentErrors.New(agentErrors.KindInvalidInput, "openai: unresolved image reference")
@@ -110,11 +139,15 @@ func openAIImageURL(img agentllm.ImagePart, mimes map[string]bool) (string, erro
 	if mimes == nil {
 		return img.URL, nil
 	}
-	if mediaType, data, isData, err := decodeImageDataURI("openai", img, mimes); isData {
+	if mediaType, encoded, isData, err := encodedImageDataURI("openai", img, mimes); isData {
 		if err != nil {
 			return "", err
 		}
-		return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+		prefix := "data:" + mediaType + ";base64,"
+		if rest, ok := strings.CutPrefix(img.URL, prefix); ok && rest == encoded {
+			return img.URL, nil
+		}
+		return prefix + encoded, nil
 	}
 	if strings.HasPrefix(img.URL, "https://") || strings.HasPrefix(img.URL, "http://") {
 		return img.URL, nil
@@ -126,11 +159,11 @@ func anthropicImageBlock(img agentllm.ImagePart) (anthropic.ContentBlockParamUni
 	if img.URL == "" {
 		return anthropic.ContentBlockParamUnion{}, agentErrors.New(agentErrors.KindInvalidInput, "anthropic: unresolved image reference")
 	}
-	if mediaType, data, isData, err := decodeImageDataURI("anthropic", img, anthropicImageMIMEs); isData {
+	if mediaType, encoded, isData, err := encodedImageDataURI("anthropic", img, anthropicImageMIMEs); isData {
 		if err != nil {
 			return anthropic.ContentBlockParamUnion{}, err
 		}
-		return anthropic.NewImageBlockBase64(mediaType, base64.StdEncoding.EncodeToString(data)), nil
+		return anthropic.NewImageBlockBase64(mediaType, encoded), nil
 	}
 	if strings.HasPrefix(img.URL, "https://") || strings.HasPrefix(img.URL, "http://") {
 		return anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: img.URL}), nil
