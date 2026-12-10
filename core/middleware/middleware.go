@@ -3,6 +3,9 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -304,7 +307,9 @@ func (m *MiddlewareFunc) OnError(ctx context.Context, err error) error {
 	return err
 }
 
-// LoggingMiddleware logs requests and responses
+// LoggingMiddleware logs a summary of requests, responses and errors: payload
+// types and sizes, metadata keys and durations, never input, output or
+// metadata values.
 type LoggingMiddleware struct {
 	*BaseMiddleware
 	logger func(string)
@@ -322,24 +327,42 @@ func NewLoggingMiddleware(logger func(string)) *LoggingMiddleware {
 	}
 }
 
-// OnBefore logs the incoming request
+// OnBefore logs the type and size of the request input and the sorted
+// metadata keys, never their values; metadata keys must not carry sensitive
+// data.
 func (m *LoggingMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
-	m.logger(fmt.Sprintf("[%s] Request: %v (metadata: %v)",
-		m.Name(), request.Input, request.Metadata))
+	keys := slices.Sorted(maps.Keys(request.Metadata))
+	m.logger(fmt.Sprintf("[%s] Request: %s (metadata_keys=%v)",
+		m.Name(), payloadSummary(request.Input), keys))
 	return request, nil
 }
 
-// OnAfter logs the outgoing response
+// OnAfter logs the type and size of the response output and the duration.
 func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResponse) (*MiddlewareResponse, error) {
-	m.logger(fmt.Sprintf("[%s] Response: %v (duration: %v)",
-		m.Name(), response.Output, response.Duration))
+	m.logger(fmt.Sprintf("[%s] Response: %s (duration: %v)",
+		m.Name(), payloadSummary(response.Output), response.Duration))
 	return response, nil
 }
 
-// OnError logs errors
+// OnError logs the error with URL credentials, query and fragment removed by
+// errors.RedactURLError, and returns the original error unchanged. Only URLs
+// are redacted: other error text is logged as is.
 func (m *LoggingMiddleware) OnError(ctx context.Context, err error) error {
-	m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), err))
+	m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), agentErrors.RedactURLError(err)))
 	return err
+}
+
+// payloadSummary 只给出类型与长度，输入输出常含用户数据与凭据，不写值。
+func payloadSummary(v interface{}) string {
+	if v == nil {
+		return "<nil>"
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.String, reflect.Slice, reflect.Array, reflect.Map, reflect.Chan:
+		return fmt.Sprintf("%T(len=%d)", v, rv.Len())
+	default:
+		return fmt.Sprintf("%T", v)
+	}
 }
 
 // TimingMiddleware tracks execution time

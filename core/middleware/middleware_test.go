@@ -213,7 +213,7 @@ func TestLoggingMiddleware(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, logs, 1)
 	assert.Contains(t, logs[0], "Request")
-	assert.Contains(t, logs[0], "test input")
+	assert.Contains(t, logs[0], "string(len=10) (metadata_keys=[key])")
 
 	// Test logging response
 	resp := &MiddlewareResponse{
@@ -224,7 +224,7 @@ func TestLoggingMiddleware(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, logs, 2)
 	assert.Contains(t, logs[1], "Response")
-	assert.Contains(t, logs[1], "test output")
+	assert.Contains(t, logs[1], "string(len=11)")
 	assert.Contains(t, logs[1], "100ms")
 
 	// Test logging error

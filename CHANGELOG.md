@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：`core/middleware` 日志中间件不再记录输入、输出与元数据的值
+
+- `LoggingMiddleware` 原先用 `%v` 把 `Input`、`Metadata`、`Output` 原样写进日志，用户数据与凭据会随之落盘。现在请求行只写输入的类型与长度（字符串、切片、数组、map 与 chan 写长度，如 `string(len=22)`、`map[string]string(len=1)`，其余类型只写类型）和排序后的元数据键，响应行只写输出的类型与长度和耗时。
+- 错误行经 `errors.RedactURLError` 去掉 URL 中的用户信息、查询与片段，其余错误文本仍原样记录；`OnError` 仍原样返回原错误。元数据键照常记录，不应携带敏感信息。
+- 依赖旧日志内容排查问题的宿主，需要在自己的中间件里按需记录脱敏后的字段。
+
 ### 破坏性变更：退款服务回执由宿主签发，修订归档可回收临时文件，持久诊断按阻塞原因给出动作
 
 - `refund.Service` 新增必填字段 `Issuer ReceiptIssuer`，回执由宿主在 Store 事务内签发，本包不再生成 `demo-refund-` 前缀的哈希回执。未设置 `Issuer` 时 `Service` 的所有方法返回 `KindInvalidConfig`。`Issuer` 返回错误或空回执时事务回滚，已有已提交回执的请求不再调用它。事务回滚会丢弃回执，`Issuer` 不能执行远程扣款等不可回滚的效果。升级时须给 `Service` 注入 `Issuer`。

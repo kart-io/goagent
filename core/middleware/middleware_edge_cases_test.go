@@ -221,7 +221,7 @@ func TestLoggingMiddleware_DefaultLogger(t *testing.T) {
 	req := &MiddlewareRequest{Input: "test"}
 	_, err := mw.OnBefore(context.Background(), req)
 	assert.NoError(t, err)
-	assert.Contains(t, buf.String(), `level=INFO msg="[logging] Request: test`)
+	assert.Contains(t, buf.String(), `level=INFO msg="[logging] Request: string(len=4)`)
 }
 
 func TestLoggingMiddleware_LogsComplexMetadata(t *testing.T) {
@@ -245,7 +245,7 @@ func TestLoggingMiddleware_LogsComplexMetadata(t *testing.T) {
 
 	assert.Len(t, capturedLogs, 1)
 	assert.Contains(t, capturedLogs[0], "Request")
-	assert.Contains(t, capturedLogs[0], "test")
+	assert.Contains(t, capturedLogs[0], "metadata_keys=[key1 key2 key3]")
 }
 
 // ===== Timing Middleware Edge Cases =====

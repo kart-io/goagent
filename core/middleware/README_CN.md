@@ -59,7 +59,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 | `NewBaseMiddleware(name)` | 空实现，供自定义中间件嵌入 |
 | `NewMiddlewareFunc(name, before, after, onError)` | 由函数构造的中间件 |
 | `RequestFromContext(ctx)` | 取得执行失败的请求，供 `OnError` 使用 |
-| `NewLoggingMiddleware(logger)` | 记录请求、响应与错误行 |
+| `NewLoggingMiddleware(logger)` | 记录请求、响应与错误行：只写载荷类型与长度、元数据键和耗时，不写输入、输出与元数据的值；错误文本只脱敏其中的 URL，其余原样记录；元数据键不应携带敏感信息 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings`、`GetAverageLatency` |
 | `NewRateLimiterMiddleware(max, window)` | 按用户 ID 的固定窗口限流 |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open 熔断器 |

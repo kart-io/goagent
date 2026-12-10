@@ -59,7 +59,7 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 | `NewBaseMiddleware(name)` | No-op implementation to embed in custom middleware |
 | `NewMiddlewareFunc(name, before, after, onError)` | Middleware built from functions |
 | `RequestFromContext(ctx)` | Request whose execution failed, for use in `OnError` |
-| `NewLoggingMiddleware(logger)` | Logs request, response and error lines |
+| `NewLoggingMiddleware(logger)` | Logs request, response and error lines: payload type and length, metadata keys and duration, never input, output or metadata values; only URLs in error text are redacted, the rest is logged as is; metadata keys must not carry sensitive data |
 | `NewTimingMiddleware()` | Records durations; `GetTimings`, `GetAverageLatency` |
 | `NewRateLimiterMiddleware(max, window)` | Fixed-window limit per user ID |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open breaker |
