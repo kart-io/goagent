@@ -225,7 +225,8 @@ func (ri *recallIndex) indexed() bool {
 func (ri *recallIndex) matches(q []bigram) map[string]int {
 	ri.prepare()
 	out := map[string]int{}
-	counts := make([]uint16, len(ri.idx.ids))
+	// 计数上限须不小于查询的字符对数：查询长度不受限，uint16 会回绕。
+	counts := make([]uint32, len(ri.idx.ids))
 	for _, b := range q {
 		ri.idx.each(b, func(o int32) {
 			if !ri.masked[o] {

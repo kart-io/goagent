@@ -474,3 +474,65 @@ func TestSupersedeChainKeepsPinned(t *testing.T) {
 	require.Equal(t, stableID("k", "1"), s.Records[x.ID].SupersededBy)
 	require.True(t, s.Records[stableID("k", "1")].Pinned)
 }
+
+// 任务提交之后写向量索引失败：ProcessPending 返回这个错误而不是吞掉，任务仍是 done，
+// 并登记"索引待修补"，下一轮维护执行 Reindex 补齐缺失的向量。
+func TestJobIndexFailureAfterCommitIsRepaired(t *testing.T) {
+	base := NewMemoryIndex()
+	errIndex := errors.New("索引不可用")
+	var failing atomic.Bool
+	idx := hookIndex{Index: base, before: func(op string, _ []string, _ string) error {
+		if op == "upsert" && failing.Load() {
+			return errIndex
+		}
+		return nil
+	}}
+	f := newCommitFixture(t, Config{Index: idx, Embedder: bigramEmbedder{}, EmbedModel: "v1"})
+	f.extract = `{"memories":[{"kind":"fact","content":"用户住在上海","importance":0.8}]}`
+	f.enqueue("k", false)
+	failing.Store(true)
+	_, err := f.m.ProcessPending(f.ctx)
+	require.ErrorIs(t, err, errIndex, "提交之后的索引失败不被吞掉")
+	require.Equal(t, JobDone, f.job("k").Status, "记录已提交，任务完成")
+	require.Empty(t, indexKeys(base, []string{"u"}), "索引中还没有这条记录")
+	entries, err := f.m.queued(f.ctx)
+	require.NoError(t, err)
+	require.Contains(t, entries, queueEntry{Namespace: []string{"u"}, Scope: initialScope, Reason: queueIndex}, "登记了索引修补")
+
+	failing.Store(false)
+	require.NoError(t, f.m.Maintain(f.ctx))
+	require.Len(t, indexKeys(base, []string{"u"}), 1, "维护补齐了缺失的向量")
+	requireQueueEmpty(t, f.m)
+}
+
+// 写索引期间 ctx 被取消：任务已提交，修补仍然登记，ProcessPending 的错误里带着索引失败。
+func TestJobIndexRepairRegisteredWhenCanceled(t *testing.T) {
+	base := NewMemoryIndex()
+	ctx, cancel := context.WithCancel(WithNamespace(context.Background(), "u"))
+	var failing atomic.Bool
+	idx := hookIndex{Index: base, before: func(op string, _ []string, _ string) error {
+		if op == "upsert" && failing.Load() {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}}
+	f := newCommitFixture(t, Config{Index: idx, Embedder: bigramEmbedder{}, EmbedModel: "v1"})
+	f.extract = `{"memories":[{"kind":"fact","content":"用户住在上海","importance":0.8}]}`
+	f.enqueue("k", false)
+	failing.Store(true)
+	_, err := f.m.ProcessPending(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, isSentinel(err, errIndexAfterCommit), "取消时仍返回索引失败")
+	require.Equal(t, JobDone, f.job("k").Status)
+	entries, err := f.m.queued(f.ctx)
+	require.NoError(t, err)
+	require.Contains(t, entries, queueEntry{Namespace: []string{"u"}, Scope: initialScope, Reason: queueIndex}, "取消时也登记了索引修补")
+
+	failing.Store(false)
+	// 取消的一轮没来得及移除任务登记，下一轮移除。
+	_, err = f.m.ProcessPending(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, indexKeys(base, []string{"u"}), 1)
+	requireQueueEmpty(t, f.m)
+}

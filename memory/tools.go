@@ -20,7 +20,7 @@ func (m *Memory) Tools() []interfaces.Tool {
 	return []interfaces.Tool{
 		&memoryTool{
 			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。结果有字符上限，omitted 是因此没有返回的条数，需要时换更具体的 query。",
-			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
+			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":2000},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
 			run: func(ctx context.Context, args map[string]any) (any, error) {
 				query, _ := args["query"].(string)
 				found, err := m.Recall(ctx, Query{Text: query, K: int(number(args["k"]))})

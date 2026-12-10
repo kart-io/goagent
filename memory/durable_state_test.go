@@ -408,3 +408,32 @@ func TestStateSnapshotVersionAndConfig(t *testing.T) {
 
 // notScoped 只暴露 durable.Store 的方法。
 type notScoped struct{ durable.Store }
+
+// 提交结果未知后，用同一个 ID 重试 Remember 是幂等的：得到 KindConflict，只有一条记录。
+func TestRememberRetryWithIDAfterUnknownCommit(t *testing.T) {
+	ctx := WithNamespace(context.Background(), testNS...)
+	st := newHookStore(t)
+	m := durableMemory(t, st, Config{})
+	st.h.afterSave = func(_, id string) error {
+		if id != headID {
+			return nil
+		}
+		st.h.afterSave = nil
+		st.h.before = func(op, _, id string) error {
+			if op == "load" && id == headID {
+				st.h.before = nil
+				return errors.New("读超时")
+			}
+			return nil
+		}
+		return errors.New("连接中断")
+	}
+	_, err := m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
+	require.ErrorIs(t, err, ErrMemoryCommitUnknown, "写入已生效但无法确认")
+
+	_, err = m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "上一次其实已经提交：%v", err)
+	_, s, err := m.read(ctx, testNS)
+	require.NoError(t, err)
+	require.Len(t, s.Records, 1)
+}

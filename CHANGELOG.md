@@ -117,6 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：长期记忆召回计数回绕、搜索查询不限长、任务提交后的索引失败被吞掉
+
+- 召回的字符对倒排索引用 `uint16` 统计每条记录的命中数，查询与某条记录共有 65536 个以上字符对时计数回绕，完全匹配的记录反而被丢掉。计数改为 `uint32`。
+- `memory_search` 工具的 `query` 不限长度，超长查询会放大召回开销。现在 schema 限定 1 到 2000：工具参数校验按 UTF-8 字节计 `maxLength`，中文约 666 字。超过时返回 `KindInvalidInput`。
+- 抽取任务提交之后写向量索引失败时，错误被 Worker 吞掉，记录没有向量，任务已是 done，重新登记也会被当作重复，索引得不到补齐。现在 `ProcessPending` 返回这个错误，并登记索引修补，下一轮维护执行 `Reindex(false)` 补齐。
+- 文档：`Remember` 返回 `ErrMemoryCommitUnknown` 时用同一个 ID 重试，得到 `KindConflict` 说明上一次已经提交；ID 留空时每次生成新 ID，重试可能写出重复记录。README 中 `Remember` 一行原先写的"写入或覆盖、先写索引再写正文"与实现不符，已更正。
+- 文档：完成记录过了 `Retention.InvalidRetention` 被 `Prune` 删除后，回放再次登记同一任务会重新调用模型抽取；轮次之后发生过遗忘的任务仍按遗忘序号丢弃，被遗忘的内容不会学回。
+
 ### 修复：A2A 客户端跟随跨源重定向时把 principal 发给第三方
 
 `a2a/remote.Connect` 给宿主 `http.Client` 装上 principal 传输层后，Go 默认跟随重定向，重定向后的请求同样经过这一层，带上 `X-GoAgent-Principal` 头；307/308 还会把带 principal 元数据的请求体原样重发。远端 Agent 或中间人返回指向其他源的重定向，就能拿到调用方身份。现在只跟随与发现地址同源（scheme、host、port 一致，省略的端口按 http 80、https 443 计）的重定向，跨源重定向返回 `KindInvalidConfig` 错误；宿主自己设置的 `CheckRedirect` 仍对同源重定向生效，未设置时沿用 10 次上限。依赖跨源重定向访问 Agent 的部署需改为直接配置最终地址。

@@ -293,7 +293,8 @@ func createRecord(t *tx, r Record) bool {
 
 // Remember 写入一条新记录（命名空间取自上下文），返回补齐后的记录。ID 为空时生成；ID 已存在时返回 KindConflict，修改用 Update。
 // 嵌入在锁外完成，向量在提交之后写入；作用域在嵌入期间改变（Purge）时重试一次，仍改变则返回 KindConflict。
-// 返回 ErrMemoryCommitUnknown 时可以重试：得到 KindConflict 说明上一次其实已经提交。
+// 返回 ErrMemoryCommitUnknown 时，用同一个 ID 重试：得到 KindConflict 说明上一次其实已经提交。
+// ID 留空时每次调用生成新 ID，重试可能写出两条内容相同的记录；需要重试幂等时由调用方指定 ID。
 func (m *Memory) Remember(ctx context.Context, r Record) (Record, error) {
 	return m.remember(ctx, r, "", "")
 }
