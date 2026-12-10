@@ -27,6 +27,8 @@ type RateLimitConfig struct {
 	// WaitTimeout is the timeout for waiting for a token (0 means do not wait;
 	// reject immediately).
 	WaitTimeout time.Duration `json:"wait_timeout"`
+	// key 由 WithRateLimitKey 设置；用指针保存是为了让 RateLimitConfig 保持可比较。
+	key *func(ctx context.Context, input *interfaces.ToolInput) string
 }
 
 // RateLimitOption is a rate limiting middleware option.
@@ -71,6 +73,24 @@ func WithWaitTimeout(timeout time.Duration) RateLimitOption {
 	}
 }
 
+// WithRateLimitKey limits each caller key separately, for example the
+// Principal subject or tenant taken from ctx. Calls with the same key, empty
+// included, share one quota. Buckets that have refilled completely are
+// reclaimed lazily: a sweep runs when a new bucket is needed while the count
+// has reached a threshold of at least 1024, twice the buckets left by the
+// previous sweep.
+// Memory therefore tracks the keys seen within one refill window (Burst/QPS),
+// not all keys ever seen.
+func WithRateLimitKey(key func(ctx context.Context, input *interfaces.ToolInput) string) RateLimitOption {
+	return func(cfg *RateLimitConfig) {
+		if key == nil {
+			cfg.key = nil
+			return
+		}
+		cfg.key = &key
+	}
+}
+
 // RateLimitMiddleware rate-limits tool calls (functional implementation).
 //
 // It uses a token bucket algorithm to limit the tool call rate and supports:
@@ -88,13 +108,19 @@ func WithWaitTimeout(timeout time.Duration) RateLimitOption {
 //	)
 //	wrappedTool := middleware.Wrap(myTool, rateLimitMW)
 type RateLimitMiddleware struct {
-	config   *RateLimitConfig
-	global   *rate.Limiter
-	perTool  map[string]*rate.Limiter
-	mu       sync.RWMutex
-	rejected atomic.Int64
-	allowed  atomic.Int64
+	config    *RateLimitConfig
+	global    *rate.Limiter
+	buckets   map[bucketKey]*rate.Limiter
+	nextSweep int
+	mu        sync.RWMutex
+	rejected  atomic.Int64
+	allowed   atomic.Int64
 }
+
+type bucketKey struct{ tool, caller string }
+
+// minSweepBuckets 是触发回收的最小桶数；回收后阈值翻倍，使回收开销均摊为常数。
+const minSweepBuckets = 1024
 
 // NewRateLimitMiddleware creates a new rate limiting middleware.
 //
@@ -116,44 +142,60 @@ func NewRateLimitMiddleware(opts ...RateLimitOption) *RateLimitMiddleware {
 	}
 
 	middleware := &RateLimitMiddleware{
-		config:  cfg,
-		perTool: make(map[string]*rate.Limiter),
+		config:    cfg,
+		buckets:   make(map[bucketKey]*rate.Limiter),
+		nextSweep: minSweepBuckets,
 	}
 
 	// 如果是全局限流，创建全局限流器
-	if !cfg.PerTool {
+	if !cfg.PerTool && cfg.key == nil {
 		middleware.global = rate.NewLimiter(rate.Limit(cfg.QPS), cfg.Burst)
 	}
 
 	return middleware
 }
 
-// getLimiter 获取限流器（全局或按工具）
-func (m *RateLimitMiddleware) getLimiter(toolName string) *rate.Limiter {
-	if !m.config.PerTool {
+// getLimiter 获取限流器（全局、按工具或按调用方 key）
+func (m *RateLimitMiddleware) getLimiter(ctx context.Context, toolName string, input *interfaces.ToolInput) *rate.Limiter {
+	if m.global != nil {
 		return m.global
 	}
+	var key bucketKey
+	if m.config.PerTool {
+		key.tool = toolName
+	}
+	if m.config.key != nil {
+		key.caller = (*m.config.key)(ctx, input)
+	}
 
-	// 按工具限流，需要加锁
 	m.mu.RLock()
-	limiter, exists := m.perTool[toolName]
+	limiter, exists := m.buckets[key]
 	m.mu.RUnlock()
 
 	if exists {
 		return limiter
 	}
 
-	// 创建新的限流器
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	// 双重检查
-	if limiter, exists := m.perTool[toolName]; exists {
+	if limiter, exists := m.buckets[key]; exists {
 		return limiter
 	}
 
+	if len(m.buckets) >= m.nextSweep {
+		// 补满的桶与新建的桶等价，删掉不改变任何调用方的配额。
+		for k, l := range m.buckets {
+			if l.Tokens() >= float64(m.config.Burst) {
+				delete(m.buckets, k)
+			}
+		}
+		m.nextSweep = max(minSweepBuckets, 2*len(m.buckets))
+	}
+
 	limiter = rate.NewLimiter(rate.Limit(m.config.QPS), m.config.Burst)
-	m.perTool[toolName] = limiter
+	m.buckets[key] = limiter
 	return limiter
 }
 
@@ -163,7 +205,7 @@ func (m *RateLimitMiddleware) getLimiter(toolName string) *rate.Limiter {
 // exceeded.
 func (m *RateLimitMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInvoker {
 	return func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-		limiter := m.getLimiter(tool.Name())
+		limiter := m.getLimiter(ctx, tool.Name(), input)
 
 		// 尝试获取令牌
 		var allowed bool

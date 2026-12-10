@@ -49,6 +49,7 @@ if errors.As(err, &pending) {
 | `WithToolName(func)` | Chooses the name exposed to the model; returning false omits the tool |
 | `WithToolErrorsAsRejected()` | Returns remote `IsError` results to the model as `tools.Rejected` instead of aborting |
 | `WithDurablePolicy(durable.OperationPolicy)` | Declares the journal policy for durable runs (`tools.DurablePolicyProvider`) |
+| `WithPrincipalFilter(func)` | Decides which caller Principal is attached to CallTool `_meta`; returning false or a Principal without a subject sends none |
 | `WithInputHandler(handler, maxRounds)` | Host callback that collects input within the same tool call, up to `maxRounds` (1-64) |
 | `WithDurableInput(version)` | In durable runs, pauses on input requests with `durable.Await` and `durable.WaitToken[json.RawMessage]` (declares `ToolMetadata.Interruptible`) |
 | `InputRequiredError` | JSON-serializable checkpoint: tool name, arguments, request state, and input requests |
@@ -64,6 +65,7 @@ if errors.As(err, &pending) {
 - `Continue` requires one response per pending request, with a matching type; an elicitation response must have action `accept`, `decline`, or `cancel`. Whether a reconnected session may continue is up to the server.
 - With `WithInputHandler`, exhausting `maxRounds`, a handler error, or cancellation returns an error that still contains the `*InputRequiredError`.
 - `WithDurableInput` journals each remote call with `MaxAttempts: 1`, replays completed calls on resume, and accepts the JSON of an `mcp.InputResponseMap` as the resume value. It requires a non-empty version, cannot be combined with `WithDurablePolicy`; when the context cannot wait durably (`durable.CanWait` is false), input requests are handled as described above.
+- By default the caller Principal from ctx is attached to CallTool `_meta` in full. `WithPrincipalFilter` receives a copy after `WithDelegationRole` is applied and returns what to send. The filter is not saved in `InputRequiredError`: a checkpoint from a filtered tool that is restored from JSON continues without any Principal.
 - Invalid option combinations are returned by `Tools` as `errors.KindInvalidConfig` errors.
 
 ## See also

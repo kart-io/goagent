@@ -33,13 +33,15 @@ const PrincipalHeader = "X-GoAgent-Principal"
 
 type outboundPrincipalKey struct{}
 
+// withOutboundPrincipal 记录本次外发的 Principal；传入无效 Principal 表示不外发，
+// 此时 outboundPrincipal 不再回退到上下文里的调用方 Principal。
 func withOutboundPrincipal(ctx context.Context, p interfaces.Principal) context.Context {
 	return context.WithValue(ctx, outboundPrincipalKey{}, p.Clone())
 }
 
 func outboundPrincipal(ctx context.Context) (interfaces.Principal, bool) {
-	if p, ok := ctx.Value(outboundPrincipalKey{}).(interfaces.Principal); ok && p.Valid() {
-		return p.Clone(), true
+	if p, ok := ctx.Value(outboundPrincipalKey{}).(interfaces.Principal); ok {
+		return p.Clone(), p.Valid()
 	}
 	if p, ok := interfaces.PrincipalFrom(ctx); ok && p.Valid() {
 		return p.Clone(), true
@@ -192,8 +194,21 @@ const maxInputRounds = 64
 type Option func(*options)
 
 type options struct {
-	durableInput   *string
-	delegationRole string
+	durableInput    *string
+	delegationRole  string
+	principalFilter func(interfaces.Principal) (interfaces.Principal, bool)
+}
+
+// WithPrincipalFilter decides which caller Principal is sent to the remote
+// peer, in the HTTP header, request and message metadata, and as the request
+// tenant. filter receives a copy of the Principal after WithDelegationRole is
+// applied and returns the Principal to send; returning false or a Principal
+// without a subject sends none. Without this option the full Principal is
+// sent. The filter does not cover the Agent Card request made by Connect, which
+// carries the Principal bound to Connect's ctx; pass Connect a ctx without a
+// Principal when none may reach the peer.
+func WithPrincipalFilter(filter func(interfaces.Principal) (interfaces.Principal, bool)) Option {
+	return func(o *options) { o.principalFilter = filter }
 }
 
 // WithDelegationRole appends role to the caller Principal's DelegationChain
@@ -269,10 +284,17 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			if o.delegationRole != "" {
 				principal = principal.Delegate(o.delegationRole)
 			}
-			ctx = withOutboundPrincipal(ctx, principal)
+			if o.principalFilter != nil {
+				principal, hasPrincipal = o.principalFilter(principal.Clone())
+				hasPrincipal = hasPrincipal && principal.Valid()
+			}
 		} else {
 			hasPrincipal = false
 		}
+		if !hasPrincipal {
+			principal = interfaces.Principal{}
+		}
+		ctx = withOutboundPrincipal(ctx, principal)
 		// ownedTask 只返回 contextId 属于本会话的任务；其他任务与不存在同样拒绝，不暴露是否存在。
 		ownedTask := func() (*a2a.Task, error) {
 			req := &a2a.GetTaskRequest{ID: a2a.TaskID(args.TaskID)}

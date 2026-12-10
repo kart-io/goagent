@@ -44,7 +44,15 @@ func PrincipalFromMeta(meta mcp.Meta) (interfaces.Principal, bool) {
 	return p, true
 }
 
-func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegationRole string) {
+// principalFilter 决定外发的 Principal，见 WithPrincipalFilter。
+type principalFilter = func(interfaces.Principal) (interfaces.Principal, bool)
+
+// omitPrincipal 用于恢复后丢失过滤器的续接点：不知道原过滤规则时宁可不外发。
+func omitPrincipal(interfaces.Principal) (interfaces.Principal, bool) {
+	return interfaces.Principal{}, false
+}
+
+func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegationRole string, filter principalFilter) {
 	if req == nil {
 		return
 	}
@@ -54,6 +62,11 @@ func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegatio
 	}
 	if delegationRole != "" {
 		p = p.Delegate(delegationRole)
+	}
+	if filter != nil {
+		if p, ok = filter(p.Clone()); !ok || !p.Valid() {
+			return
+		}
 	}
 	if req.Meta == nil {
 		req.Meta = mcp.Meta{}
@@ -98,6 +111,17 @@ type options struct {
 	maxInputRounds int
 	durableInput   *string
 	delegationRole string
+	filter         principalFilter
+}
+
+// WithPrincipalFilter decides which caller Principal is attached to CallTool
+// _meta. filter receives a copy of the Principal after WithDelegationRole is
+// applied and returns the Principal to send; returning false or a Principal
+// without a subject sends none. Without this option the full Principal is
+// sent. The filter is not serialized with an InputRequiredError: a restored
+// checkpoint from a filtered tool continues without any Principal.
+func WithPrincipalFilter(filter func(interfaces.Principal) (interfaces.Principal, bool)) Option {
+	return func(o *options) { o.filter = filter }
 }
 
 // WithDelegationRole appends role to the caller Principal's DelegationChain
@@ -182,7 +206,7 @@ func Tools(ctx context.Context, session *mcp.ClientSession, opts ...Option) ([]i
 		if err != nil {
 			return nil, fmt.Errorf("MCP tool schema %s: %w", tool.Name, err)
 		}
-		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds, delegationRole: o.delegationRole}
+		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds, delegationRole: o.delegationRole, filter: o.filter}
 		if o.durableInput != nil {
 			rt.durableInput = *o.durableInput
 		}
@@ -203,6 +227,7 @@ type remoteTool struct {
 	maxInputRounds                        int
 	durableInput                          string
 	delegationRole                        string
+	filter                                principalFilter
 }
 
 // maxInputRounds 限制单次调用的连续输入轮数。
@@ -234,7 +259,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP tool input is required")
 	}
 	request := &mcp.CallToolParams{Name: t.remoteName, Arguments: input.Args}
-	attachPrincipalMeta(ctx, request, t.delegationRole)
+	attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
 	if t.durableInput != "" && durable.CanWait(ctx) {
 		result, err := t.invokeDurable(ctx, request)
 		if err != nil {
@@ -247,7 +272,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, err
 	}
 	if result.NeedsInput() {
-		pending, err := pendingCall(request, result, t.delegationRole)
+		pending, err := pendingCall(request, result, t.delegationRole, t.filter)
 		if err != nil {
 			return nil, err
 		}
@@ -317,7 +342,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		if step >= maxInputRounds {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s 输入轮数超过 %d", t.name, maxInputRounds)
 		}
-		pending, e := pendingCall(request, result, t.delegationRole)
+		pending, e := pendingCall(request, result, t.delegationRole, t.filter)
 		if e != nil {
 			return nil, e
 		}
@@ -338,7 +363,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		if request, e = decode(raw); e != nil {
 			return nil, e
 		}
-		attachPrincipalMeta(ctx, request, t.delegationRole)
+		attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
 		result, err = call(step+1, request)
 	}
 	return result, err
