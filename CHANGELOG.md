@@ -117,6 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：删除会话后读取位置缓存残留，持久 FileStore 崩溃留下的临时快照无人回收
+
+- `session.FileStore.Delete` 删除会话文件后没有清掉该会话的读取位置缓存，删除过的会话越多，缓存越大。现在删除成功即移除缓存项。会话锁文件仍然保留，删掉它会和正在等锁的写者竞争。
+- `durable.FileStore` 写快照时进程崩溃，会在根目录或作用域目录留下 `.checkpoint-*` 临时文件，此前从不回收。现在 `PruneRemoved(ctx, olderThan)` 回收墓碑的同时，删除修改时间早于 `olderThan` 的这类文件；写入超过这个时长仍未完成的，提交会失败而不是写入残缺快照。按 ID 的锁文件同样保留。
+- 文档：`leasestore.Store.Lock` 返回的解锁函数释放租约失败时，经 `OnError` 报告并返回 nil，该 ID 在 `LeaseTTL` 到期前连本进程也拿不到锁；`Close` 超时返回后，等待持有者的 goroutine 会一直运行到它们全部解锁。
+- 文档：`session.DurableStore` 的日志不压缩，每次持久操作约追加两个快照（实测 100 次 `durable.Do` 写入 200 个快照事件），首次 `Load` 读入整份日志；内存中每个 ID 只保留最新快照。
+- 文档：预算池写入之后运行账本写入失败，与两次写之间崩溃一样只会多算，运行的下一次写入即纠正；该运行此后不再写入时，多算保留到池键轮换。
+
 ### 修复：长期记忆召回计数回绕、搜索查询不限长、任务提交后的索引失败被吞掉
 
 - 召回的字符对倒排索引用 `uint16` 统计每条记录的命中数，查询与某条记录共有 65536 个以上字符对时计数回绕，完全匹配的记录反而被丢掉。计数改为 `uint32`。

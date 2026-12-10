@@ -157,7 +157,9 @@ func lockUnavailable(ctx context.Context) error {
 	return fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
 }
 
-// Lock implements durable.Store.
+// Lock implements durable.Store. The returned unlock reports a failed lease
+// release through OnError and still returns nil; the lease then blocks this ID,
+// in this process too, until it expires after LeaseTTL.
 func (s *Store) Lock(ctx context.Context, id string) (func() error, error) {
 	return s.lock(ctx, "", id)
 }
@@ -460,7 +462,8 @@ func (s *Store) renew() {
 // Close rejects new Locks, waits until ctx ends for current holders to unlock,
 // then stops renewal and releases the remaining leases. It does not close the
 // Backend. On timeout it returns the ctx error, and later writes of holders
-// still running may fail because their lease was taken over.
+// still running may fail because their lease was taken over; a goroutine keeps
+// waiting for them until they all unlock.
 func (s *Store) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {

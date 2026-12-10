@@ -81,7 +81,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 - 挂了 `WithParent` 时，运行与池都有余量才准入。超出池限额返回 `budget.ErrPoolBudgetExceeded`；`Pool.Freeze` 之后，凡有消耗的预留都返回 `budget.ErrBudgetFrozen`，已在跑的运行在下一次预留时停止；为已有预留登记用量不受影响。
 - 池限额是累计额度，从不退还；需要按时间窗口计额时轮换 `PoolConfig.Key`（如租户加日期）。限额不持久化：每个进程按自己打开池时的限额检查，宿主可随时调高或调低；调低只拦截增长的维度。
 - 内存控制器须挂 `NewPool` 的池，持久控制器须挂 `NewDurablePool` 的池。同一个池上的内存运行须用不同的 `RootKey`；持久运行 `RootKey` 相同即共用一份账本。持久运行恢复时须挂同一个池键，池键轮换后该运行不能续跑。池限 Token 时，运行须设 `MaxReservedTokens` 且 `TokenPolicyVersion` 与池相同；池的 `TokenPolicyVersion` 与限额一样不持久化，各进程须用同一版本打开持久池。
-- 池记录每次运行的用量快照。池写入与运行写入之间崩溃只会多算，运行的下一次预留或用量登记即纠正。重放同一预留键返回 `budget.ErrReservationExists`，不扣池额度。 挂池运行的每次写入都要拿池锁，持久池还要读写一条装着全部运行快照的记录，所以同一池的准入是串行的，开销随运行数增长；轮换池键可让这条记录保持小。
+- 池记录每次运行的用量快照。池写入之后崩溃或运行写入失败只会多算，运行的下一次预留或用量登记即纠正；该运行不再写入时，多算一直保留到池键轮换。重放同一预留键返回 `budget.ErrReservationExists`，不扣池额度。 挂池运行的每次写入都要拿池锁，持久池还要读写一条装着全部运行快照的记录，所以同一池的准入是串行的，开销随运行数增长；轮换池键可让这条记录保持小。
 - `Controller` 可并发使用；持久控制器通过 Store 锁协调。`Remaining` 只是快照，准入由 `Reserve` 决定。
 - 用量钩子在记账之后、账本锁之外同步执行，所用 context 脱离执行取消信号并受 `WithUsageHookTimeout` 约束（0 取 `constants.DefaultUsageHookTimeout`，负值被拒绝）。钩子必须支持并发调用并及时返回；其失败和 panic 不改变业务结果。钩子不是持久投递：应以 `Attribution` 为准核对。
 

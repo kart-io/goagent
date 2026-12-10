@@ -17,8 +17,9 @@ import (
 // snapshot for the ID. Durable operation records therefore live in the same
 // journal as the conversation and are addressed by execution key (boundary +
 // count); the session view (DeriveMessages) ignores these events, and Rewind
-// does not affect them. Lock delegates to Store.Lock with the name
-// DurableLockName(name).
+// does not affect them. The journal is never compacted: each durable operation
+// appends about two snapshots, and the first Load reads the whole journal.
+// Lock delegates to Store.Lock with the name DurableLockName(name).
 func DurableStore(store Store, id string) durable.Store {
 	return &durableStore{store: store, id: id, snaps: map[string]json.RawMessage{}}
 }

@@ -115,7 +115,7 @@ func (s *FileStore) Save(ctx context.Context, id string, snapshot *Snapshot) err
 
 // replace 把 id 的快照原子替换为 data。
 func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
-	file, err := os.CreateTemp(s.dir, ".checkpoint-*")
+	file, err := os.CreateTemp(s.dir, tempPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -208,8 +208,9 @@ type fileScope struct {
 }
 
 const (
-	scopesDir = "scopes"
-	gateExt   = ".gate"
+	scopesDir  = "scopes"
+	gateExt    = ".gate"
+	tempPrefix = ".checkpoint-"
 )
 
 var scopeTombstone = []byte("removed\n")
@@ -258,10 +259,19 @@ func (s *FileStore) RemoveScope(ctx context.Context, name string) (err error) {
 // it is mutually exclusive with writes. Guarantee boundary: late writes within
 // the threshold are still rejected; after a tombstone is reclaimed, a late
 // write to a scope of the same name succeeds and leaves residue, so olderThan
-// must exceed the longest retry or recovery window.
+// must exceed the longest retry or recovery window. It also deletes snapshot
+// temp files a crashed write left in the store and in each scope that are older
+// than olderThan; a write still in progress past that age fails instead of
+// committing, so olderThan must also exceed the longest snapshot write.
+// Per-ID lock files are kept: deleting one would race with a writer waiting
+// on it.
 func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) error {
 	if olderThan < 0 {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
+	}
+	cutoff := s.now().Add(-olderThan)
+	if err := pruneTemp(ctx, s.dir, cutoff); err != nil {
+		return err
 	}
 	root := filepath.Join(s.dir, scopesDir)
 	entries, err := os.ReadDir(root)
@@ -271,14 +281,17 @@ func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) e
 	if err != nil {
 		return err
 	}
-	cutoff := s.now().Add(-olderThan)
 	var errs []error
 	for _, entry := range entries {
 		if err = ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
+		if entry.IsDir() {
+			errs = append(errs, pruneTemp(ctx, filepath.Join(root, entry.Name()), cutoff))
+			continue
+		}
 		name, ok := strings.CutSuffix(entry.Name(), gateExt)
-		if !ok || entry.IsDir() {
+		if !ok {
 			continue
 		}
 		// 预筛避免为未过期的闸门加锁；文件已被并发回收时跳过，加锁后再以持锁视图复核。
@@ -286,6 +299,33 @@ func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) e
 			continue
 		}
 		errs = append(errs, pruneScope(ctx, filepath.Join(root, name), filepath.Join(root, entry.Name()), cutoff))
+	}
+	return errors.Join(errs...)
+}
+
+// pruneTemp 删除 dir 中修改时间早于 cutoff 的快照临时文件；目录被并发回收时视为已清理。
+func pruneTemp(ctx context.Context, dir string, cutoff time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), tempPrefix) {
+			continue
+		}
+		if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

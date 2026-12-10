@@ -387,6 +387,9 @@ func (s *FileStore) Delete(ctx context.Context, id string) (err error) {
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	s.mu.Lock()
+	delete(s.cache, id)
+	s.mu.Unlock()
 	return syncDir(s.dir)
 }
 

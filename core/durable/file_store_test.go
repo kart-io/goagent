@@ -112,6 +112,46 @@ func TestPruneRemoved(t *testing.T) {
 	require.NoError(t, saveScope(ctx, store, "old", "late"), "墓碑回收后迟到写入不再被拒绝（保证边界）")
 }
 
+// PruneRemoved 一并回收崩溃留下的过期 .checkpoint-* 临时文件（根目录与作用域目录），新临时文件与快照不动。
+func TestPruneRemovedReclaimsStaleTempFiles(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, store.Save(ctx, "a", &Snapshot{RunID: "a"}))
+	require.NoError(t, saveScope(ctx, store, "live", "a"))
+	scopeDir := store.scope("live").files.dir
+	old := time.Now().Add(-2 * time.Hour)
+	files := []struct {
+		path string
+		mod  time.Time
+		kept bool
+	}{
+		{filepath.Join(store.dir, ".checkpoint-old"), old, false},
+		{filepath.Join(scopeDir, ".checkpoint-old"), old, false},
+		{filepath.Join(store.dir, ".checkpoint-fresh"), time.Now(), true},
+		{store.path("a"), old, true},
+		{store.path("a") + ".lock", old, true},
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f.path); errors.Is(err, os.ErrNotExist) {
+			require.NoError(t, os.WriteFile(f.path, []byte("x"), 0o600))
+		}
+		require.NoError(t, os.Chtimes(f.path, f.mod, f.mod))
+	}
+
+	require.NoError(t, store.PruneRemoved(ctx, time.Hour))
+	for _, f := range files {
+		_, err := os.Stat(f.path)
+		if f.kept {
+			require.NoError(t, err, f.path)
+		} else {
+			require.ErrorIs(t, err, os.ErrNotExist, f.path)
+		}
+	}
+	_, err = store.Load(ctx, "a")
+	require.NoError(t, err)
+}
+
 // 回收与写入并发（多个实例模拟多进程）：未过期墓碑始终拒绝；过期作用域的写入要么被拒绝，
 // 要么发生在回收之后并且保留下来——回收方不会删掉锁在已删除旧闸门上之后新写入的数据。
 func TestPruneRemovedConcurrentWrites(t *testing.T) {
