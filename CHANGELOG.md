@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：管理面输入续跑绑定等待纪元，Outbox 投递器失去槽位即停止，A2A 繁忙改为可重试错误
+
+- `management` 输入续跑：`Command` 新增 `WaitEpoch`，`ResumeTask` 记下等待点当时的纪元，worker 认领时纪元不符判为 `conflict`。回答被接受后运行再次停在同一等待点（中断 ID 与提示相同，`WaitPoint.ID` 不变）时换新纪元。此前两条针对同一轮等待的输入命令都处于待处理时，第一条被接受、运行重入同一等待点后，第二条会被当作新一轮的回答。回答被校验拒绝时仍是同一轮，纪元不变。升级前写下、没有 `WaitEpoch` 的待处理输入命令会判为 `conflict`，须重新提交。
+- `management` `OutboxDispatcher.Run`：认领投递前在同一事务内核对槽位属主，槽位经 `RecoverOutboxSlot` 交给其他投递器后返回 `ErrManagementOwner`，不再认领新投递；认领槽位改用与 Worker 相同的持久化上下文，`ctx` 在认领提交期间取消时槽位仍能释放。此前失去槽位的投递器会一直继续投递。认领后到投递完成之间失去槽位的那一条仍可能被新属主再投一次，投递语义仍是至少一次。
+- `management/a2a`：`ErrManagementBusy`、`ErrManagementActorBusy`、`ErrManagementUnavailable` 映射为 `a2a.ErrServerError`（JSON-RPC `-32000`），ErrorInfo 元数据带 `retryable: "true"`。此前统一映射为 `a2a.ErrInternalError`，客户端无法区分稍后重试与服务端故障。
+
 ### 破坏性变更：httpclient 默认只重试幂等方法；LocalFS 只读普通文件；插件启动 panic 回滚；管理面游标与并发取消修复
 
 - `utils/httpclient`：客户端只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE。此前 `DefaultConfig()`/`Default()` 的 3 次重试同样作用于 POST、PATCH，连接在服务端已处理请求后断开时会重复提交。依赖 POST 自动重试的宿主须自行加重试条件。

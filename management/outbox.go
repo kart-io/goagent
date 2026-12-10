@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -23,7 +24,11 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 	if d.s.cfg.Delivery == nil {
 		return ErrManagementUnsupported
 	}
-	if err = d.owner.owner(ctx, false); err != nil {
+	// 认领不随 ctx 取消：提交途中被取消时服务端可能已提交，而本端不会进入下方释放，槽位就泄漏了。
+	claim, cancelClaim := d.owner.persistCtx(ctx)
+	err = d.owner.owner(claim, false)
+	cancelClaim()
+	if err != nil {
 		return err
 	}
 	defer func() {
@@ -38,6 +43,12 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 	// saveFailures 统计连续的结果保存失败：单条失败不让投递器退出，按退避等待后整轮重试。
 	saveFailures := 0
 	for {
+		if e := d.owns(ctx, d.s.cfg.Store); e != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return e
+		}
 		items, e := all[Delivery](ctx, d.s.cfg.Store, "outbox", "", Query{Statuses: []string{"pending", "applying"}})
 		if e != nil && ctx.Err() == nil {
 			return e
@@ -50,6 +61,9 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				continue
 			}
 			err = d.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+				if e := d.owns(ctx, tx); e != nil {
+					return e
+				}
 				cur, e := read[Delivery](ctx, tx, "outbox", item.TenantID, item.ID)
 				if e != nil {
 					return e
@@ -64,6 +78,9 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				item = cur
 				return update(ctx, tx, "outbox", cur, old)
 			})
+			if errors.Is(err, ErrManagementOwner) {
+				return err
+			}
 			if err != nil {
 				continue
 			}
@@ -123,6 +140,19 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 		case <-wait:
 		}
 	}
+}
+
+// owns 在槽位被恢复并交给其他投递器后返回 ErrManagementOwner。认领与属主检查在同一事务内，
+// 失去槽位后不会再开始新的投递；已开始的投递照常保存结果，由修订号避免覆盖新属主的进度。
+func (d *OutboxDispatcher) owns(ctx context.Context, r Reader) error {
+	o, err := read[WorkerOwner](ctx, r, "workers", "__system", d.owner.slot)
+	if err != nil {
+		return err
+	}
+	if o.OwnerID != d.owner.id {
+		return ErrManagementOwner
+	}
+	return nil
 }
 
 // accept 把接收端的 panic 计为一次投递失败，投递器继续运行。

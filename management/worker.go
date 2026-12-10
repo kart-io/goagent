@@ -607,6 +607,10 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 						return e
 					}
 					c.Input, _ = json.Marshal(ApprovalAnswer{ap.ID, ap.Decision, point.IntentHash})
+				} else if point.Epoch != c.WaitEpoch {
+					// 同一等待点重入后 ID 不变，只有纪元能区分输入针对的是哪一轮等待。
+					found = false
+					break
 				}
 				inputs[point.Key] = string(c.Input)
 			}
@@ -1049,7 +1053,9 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 				for i := range t.Waits {
 					point := &t.Waits[i]
 					for _, prev := range original.Waits {
-						if prev.ID == point.ID {
+						// 输入回答被接受后同一等待点再次出现是新一轮等待：换新纪元使针对旧一轮的命令失效。
+						// 回答被校验拒绝时仍是同一轮；审批记录按等待点 ID 唯一，换纪元会使其无法再决定，二者都保留纪元。
+						if prev.ID == point.ID && (prev.ID != c.WaitID || point.Rejected || point.Kind == "approval") {
 							point.Epoch = prev.Epoch
 						}
 					}

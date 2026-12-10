@@ -154,6 +154,9 @@ func translate(err error) error {
 		return api.ErrInvalidParams
 	case errors.Is(err, mg.ErrManagementConflict), errors.Is(err, mg.ErrManagementApprovalRequired), errors.Is(err, mg.ErrManagementUnsupported):
 		return api.ErrUnsupportedOperation
+	case errors.Is(err, mg.ErrManagementBusy), errors.Is(err, mg.ErrManagementActorBusy), errors.Is(err, mg.ErrManagementUnavailable):
+		// A2A 没有“稍后重试”错误码：用实现自定义的服务端错误，并在 ErrorInfo 中标明可重试，与内部故障区分。
+		return api.NewError(api.ErrServerError, "服务繁忙或依赖暂不可用，请稍后重试").WithErrorInfoMeta(map[string]string{"retryable": "true"})
 	default:
 		return api.ErrInternalError
 	}

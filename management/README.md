@@ -37,6 +37,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次进入 attention 时的未决操作。
 - 审批等待的 `Wait.Info` 带 `arguments`（工具调用参数），供审批人判断。
 - 审批必须经 DecideApproval；决定和续跑命令原子持久化，普通 ResumeTask 不能绕过审批。
+- 输入续跑命令记下提交时等待点的纪元（`Command.WaitEpoch`）。回答被接受后运行再次停在同一等待点（ID 相同）时换新纪元，针对上一轮等待、尚未处理的输入命令判为 `conflict`，不会被新一轮等待消费；回答被校验拒绝时仍是同一轮，纪元不变。
 - JSON 使用 codec/json，精确保留数字并拒绝重复键；HTTP DTO 使用 Strict 规则，拒绝未知字段、非法 UTF-8 和不匹配大小写的字段名。
 - 查询只读取已存在的日志/用量证据，未知消耗保留未知；运行汇总不把查询页大小当作总量限制。
 
@@ -66,7 +67,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 已知限制
 
-- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`。
+- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`。Outbox 投递器同样占单槽：槽位经 `RecoverOutboxSlot` 回收并交给其他投递器后，原投递器不再认领新投递并返回 `ErrManagementOwner`；已开始的投递照常保存结果。
 - 全局 advisory lock：contrib 的 PostgreSQL Store 在每个管理写事务和迁移中取同一把 `pg_advisory_xact_lock`，所有管理写入串行。多实例部署的分片与锁粒度另行设计，本版本不处理。
 - 持久（journal）模式下 Builder 的 `errorFeedback` 被禁用：工具返回 Go 错误或超时会让任务失败，而不是把错误交给模型。工具的业务失败应作为工具结果返回（如 `tools.Rejected`）。
 - 投递重试按 `DeliveryBackoffMax` 封顶退避；`DeliveryMaxAttempts` 为 0（默认）时不限次数，接收端持续失败的投递会一直重投并阻止对应任务回收。设了上限时，投递尝试次数（含结果未能保存的尝试）到上限后转入终态 `dead`，经 `Config.Report`（kind `outbox_dead`）上报，不再重投，也不再阻止任务回收；没有重新入队接口。`Prune` 回收任务时连同它的 `done`、`dead` 投递记录一起删除。结果保存失败经 `Config.Report`（kind `outbox_save`）上报后按退避整轮重试，接收端 panic 计为一次失败。

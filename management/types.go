@@ -174,6 +174,7 @@ type Command struct {
 	State       string          `json:"state"`
 	Actor       Actor           `json:"actor"`
 	WaitID      string          `json:"wait_id,omitempty"`
+	WaitEpoch   int64           `json:"wait_epoch,omitempty"`
 	ApprovalID  string          `json:"approval_id,omitempty"`
 	Input       json.RawMessage `json:"input,omitempty"`
 	ErrorKind   string          `json:"error_kind,omitempty"`

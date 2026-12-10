@@ -236,6 +236,7 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "task.resume/"+r.TaskID, r, func(tx Tx) (Command, error) {
 		var reconciliationHash string
+		var waitEpoch int64
 		t, e := read[Task](ctx, tx, "tasks", a.TenantID, r.TaskID)
 		if e != nil {
 			return Command{}, e
@@ -276,13 +277,14 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 						return Command{}, ErrManagementApprovalRequired
 					}
 					found = true
+					waitEpoch = w.Epoch
 				}
 			}
 			if !found || !json.Valid(r.Input) || over(len(r.Input), s.cfg.Limits.MaxInputBytes) {
 				return Command{}, ErrManagementInvalid
 			}
 		}
-		c := Command{Meta: s.meta(a), TaskID: t.ID, SessionID: t.SessionID, Kind: "resume", State: "pending", Actor: a, WaitID: r.WaitID, Input: r.Input, AvailableAt: s.cfg.Now().UTC()}
+		c := Command{Meta: s.meta(a), TaskID: t.ID, SessionID: t.SessionID, Kind: "resume", State: "pending", Actor: a, WaitID: r.WaitID, WaitEpoch: waitEpoch, Input: r.Input, AvailableAt: s.cfg.Now().UTC()}
 		c.ReconciliationRef = r.ReconciliationRef
 		c.ReconciliationHash = reconciliationHash
 		if e = insert(ctx, tx, "commands", c); e != nil {
