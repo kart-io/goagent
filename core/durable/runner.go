@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -235,7 +236,11 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		next.Key = ""
 		next.Approved = false
 		next.Waiting = false
-		if err = r.Store.Save(ctx, id, &next); err != nil {
+		// 步骤已返回，副作用已经生效：调用方此时取消也要记下结果，否则恢复时会重跑步骤。
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+		err = r.Store.Save(saveCtx, id, &next)
+		cancel()
+		if err != nil {
 			return snapshot, err
 		}
 		snapshot = &next

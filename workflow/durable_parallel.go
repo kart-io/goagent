@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
@@ -78,7 +79,7 @@ func validateParallelStructure[T any](cfg ParallelConfig[T], cp *parallelCheckpo
 	return nil
 }
 
-func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[T], limit int, cp *parallelCheckpoint, save func(*parallelCheckpoint) error, emitEvent func(*core.StreamEvent) error) (result T, err error) {
+func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[T], limit int, cp *parallelCheckpoint, save func(context.Context, *parallelCheckpoint) error, emitEvent func(*core.StreamEvent) error) (result T, err error) {
 	if cp == nil {
 		cp = &parallelCheckpoint{Inputs: map[string]json.RawMessage{}, Outputs: map[string]json.RawMessage{}, Attempt: 1}
 		// All cloning and serialization happens before any branch effect can start.
@@ -92,7 +93,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 			}
 			cp.Inputs[b.Name] = data
 		}
-		if err = save(cp); err != nil {
+		if err = save(ctx, cp); err != nil {
 			return result, err
 		}
 	}
@@ -104,7 +105,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		next := cp.clone()
 		next.Failures, next.Failed = nil, false
 		next.Attempt++
-		if err = save(next); err != nil {
+		if err = save(ctx, next); err != nil {
 			return result, err
 		}
 		cp = next
@@ -127,6 +128,8 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		b := cfg.Branches[i]
 		// Use a source runner for panic/cancellation handling, just like normal nodes.
 		var runErr error
+		// 分支成功后 ctx 才结束时，流式执行层会丢弃结果；在这里留下结果以便照常落盘。
+		var returned json.RawMessage
 		runner := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, _ T, done func(core.StreamChunk[json.RawMessage]) error) error {
 			var in T
 			if runErr = json.Unmarshal(inputs[b.Name], &in); runErr != nil {
@@ -142,15 +145,20 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 				runErr = e
 				return e
 			}
+			returned = data
 			return done(core.StreamChunk[json.RawMessage]{Done: true, Data: data})
 		})
 		key := graphDigest([]string{DurableKey(ctx), "branch", b.Name})
 		var zero T
 		branchCtx, endBranch := observe.Start(durable.WithExecutionKey(workCtx, key), observe.Event{Type: "branch", Path: b.Name, OperationKey: key})
 		out, e := runner.Invoke(branchCtx, zero)
-		if runErr != nil {
+		switch {
+		case runErr != nil:
 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
 			e = runErr
+		case e != nil && returned != nil && ctx.Err() != nil:
+			// 只吸收调用方取消；兄弟失败或已够数引起的取消仍按中止处理，与 Completion 的约定一致。
+			out, e = returned, nil
 		}
 		endBranch(e, false)
 		return out, e
@@ -158,8 +166,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	started := func(i int) error {
 		return emit(&core.StreamEvent{Type: "branch_start", Step: cfg.Branches[i].Name})
 	}
-	// Settled siblings are saved even after another branch fails. The parent
-	// context, not the canceled work context, controls storage availability.
+	// 已落定的分支副作用已经生效：兄弟分支失败或调用方取消后也要记下结果，否则恢复时会重跑。
 	finished := func(i int, data json.RawMessage, e error, kind branchKind) error {
 		name := cfg.Branches[i].Name
 		var r BranchResult[T]
@@ -181,7 +188,10 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		case branchAborted:
 			return emit(endEvent(name, canceledResult[T](i, name, cp.Attempt)))
 		}
-		if err := save(next); err != nil {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+		err := save(saveCtx, next)
+		cancel()
+		if err != nil {
 			return err
 		}
 		cp = next
@@ -216,7 +226,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	}
 	next := cp.clone()
 	next.Failed = true
-	if err = save(next); err != nil {
+	if err = save(ctx, next); err != nil {
 		return result, err
 	}
 	return result, failureError(results, live)

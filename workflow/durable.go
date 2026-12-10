@@ -368,10 +368,10 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			var e error
 			if cfg, ok := d.graph.parallel[nodeName]; ok {
 				out, e = runDurableParallel(ctx, in, cfg, d.graph.config.MaxConcurrency, state.Parallel,
-					func(progress *parallelCheckpoint) error {
+					func(saveCtx context.Context, progress *parallelCheckpoint) error {
 						nextState := state
 						nextState.Parallel = progress
-						return save(*checkpoint, nextState)
+						return saveWith(saveCtx, *checkpoint, nextState)
 					}, func(event *core.StreamEvent) error {
 						copy := *event
 						copy.Step = nodeName + "/" + event.Step

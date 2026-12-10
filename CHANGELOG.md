@@ -95,6 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `builder` 的 `ToolErrorFeedback` 交给模型的文本改为 `工具执行失败（<kind>[，可重试]）[：<公开文本>]`；`ToolAttempt.Code` 可能出现 `canceled`、`internal`；流式 `error` 事件的 `AgentEvent.Message` 改为 `errors.PublicMessage(err)`，原错误仍在 `AgentEvent.Error`。
 - `multiagent` 交接工具交给监督模型的成员失败 `message` 为公开文本。
 
+### 修复：durable `Runner` 与持久并行分支在调用方取消后仍记下已完成的结果
+
+`durable.Runner.Run` 的步骤返回后、`workflow` 持久并行分支落定后，完成态保存改用脱离取消的 context（上限 `constants.DurableCompletionSaveTimeout`）。此前调用方恰在步骤或分支返回时取消，完成记录写不进去，恢复时会重跑已生效的副作用。分支自身已成功、只是返回时调用方已取消的，按成功记录，不再当作中止丢弃；兄弟失败或成功数已够引起的取消仍按中止处理。
+
 ### 修复：`durable.Do` 超时后供应方吞掉 ctx 错误时不再按普通失败重跑
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
