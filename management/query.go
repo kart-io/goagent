@@ -142,7 +142,6 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 		if err = s.cfg.Authorizer.Authorize(ctx, a, action, ref); err != nil {
 			// NotFound 表示该项对调用方不存在（如他人的会话），只隐藏这一项。
 			if errors.Is(err, ErrManagementNotFound) {
-				err = nil
 				continue
 			}
 			return out, ErrManagementForbidden
