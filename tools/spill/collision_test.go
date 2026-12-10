@@ -32,12 +32,14 @@ func spillOnce(t *testing.T, s *Store, c spillCall, content string) (string, map
 	return path, res
 }
 
-// readSpill 以 session 的身份经模型可见的 read_spill 读回 path 的全部内容（去掉行号）。直接调用工具，
-// 不经过 dispatcher，免得读回的内容超过 MaxBytes 又被落盘。
+// readSpill 以 session 的身份经模型可见的 read_spill 读回 path 的全部内容（去掉行号）。读取方是同一目录上
+// MaxBytes 足够大的 Store，一次读完，不受被测 Store 的输出上限截断。
 func readSpill(t *testing.T, s *Store, session, path string) string {
 	t.Helper()
+	reader, err := New(s.Dir(), 1<<20)
+	require.NoError(t, err)
 	ctx := tools.WithSessionID(context.Background(), session)
-	out, err := s.ReadTool().Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"path": path}})
+	out, err := reader.ReadTool().Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"path": path}})
 	require.NoError(t, err)
 	require.True(t, out.Success, "read_spill 应能读到 %s", path)
 	var lines []string

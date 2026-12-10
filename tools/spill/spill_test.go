@@ -37,7 +37,7 @@ func fixed(name string, result any) interfaces.Tool {
 // 模型看到的分页默认值必须与省略 limit 时的实际读取边界一致。
 func TestReadToolSchemaDefaultMatchesPagination(t *testing.T) {
 	dir := t.TempDir()
-	s, err := New(dir, 1)
+	s, err := New(dir, 1<<20)
 	require.NoError(t, err)
 	tool := s.ReadTool()
 	var schema struct {

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,8 +43,9 @@ type Store struct {
 // PreviewRunes truncates the preview returned in place of a spilled result,
 // MaxLineRunes truncates each line read_spill returns, and ReadLimitLines is
 // how many lines read_spill returns when the model passes no limit; for all
-// three, 0 means no truncation (read to the end). Negative values are
-// rejected.
+// three, 0 means no truncation (read to the end). Whatever they are,
+// read_spill output stays within MaxBytes, except that it always returns at
+// least one line number with a cut line. Negative values are rejected.
 type Config struct {
 	MaxBytes       int
 	PreviewRunes   int
@@ -87,26 +89,29 @@ func NewWithConfig(dir string, cfg Config) (*Store, error) {
 func (s *Store) Dir() string { return s.fs.Root() }
 
 // Hook returns a post-call hook that applies to successful results of any
-// tool. When writing fails, it still returns the preview with the reason and
-// does not return an error, so that a tool whose side effects already happened
-// is not rerun because spilling failed.
+// tool except read_spill, whose output ReadTool already keeps within
+// MaxBytes. When writing fails, it still returns the preview and does not
+// return an error, so that a tool whose side effects already happened is not
+// rerun because spilling failed; the reason is not shown to the model, as it
+// may contain host paths.
 func (s *Store) Hook() tools.PostHook {
 	return func(ctx context.Context, call *tools.Call, out *interfaces.ToolOutput) (tools.PostDecision, error) {
-		if !out.Success {
+		if !out.Success || call.Tool == constants.ToolReadSpill {
 			return tools.PostDecision{}, nil
 		}
 		data, err := spillText(out.Result)
 		if err != nil || len(data) <= s.cfg.MaxBytes {
 			return tools.PostDecision{}, nil
 		}
-		preview := []rune(string(data))
-		if n := s.cfg.PreviewRunes; n > 0 && len(preview) > n {
-			preview = preview[:n]
+		preview, _ := cutRunes(string(data), s.cfg.PreviewRunes)
+		if !utf8.ValidString(preview) {
+			// 逐字节换成 U+FFFD，与按字符计数一致；预览已截短，转换开销有限。
+			preview = string([]rune(preview))
 		}
-		result := map[string]any{"truncated": true, "bytes": len(data), "preview": string(preview)}
+		result := map[string]any{"truncated": true, "bytes": len(data), "preview": preview}
 		name, err := s.write(ctx, call, data)
 		if err != nil {
-			result["note"] = "the full result could not be saved (" + err.Error() + "); only the preview is available"
+			result["note"] = "the full result could not be saved; only the preview is available"
 		} else {
 			result["spill_path"] = name
 			result["note"] = "the full result was saved to spill_path; read it with " + constants.ToolReadSpill + " using offset and limit"
@@ -129,16 +134,21 @@ func (s *Store) write(ctx context.Context, call *tools.Call, data []byte) (strin
 	// 文件名映射有损且 CallID 可能跨轮复用，只创建不覆盖：同名时换带随机后缀的名字，
 	// 已交给模型的 spill_path 始终指向自己的内容。
 	stem := fitName(sanitize(call.Tool)+"-"+sanitize(id), maxNameBytes-suffixBytes-len(".txt"))
-	base := sessionDir(call.SessionID) + "/" + stem
+	dir := sessionDir(call.SessionID)
+	// 先以 0o700 建会话目录，LocalFS 按工作区惯例建的目录对其他用户可读。
+	if err := os.MkdirAll(filepath.Join(s.Dir(), dir), 0o700); err != nil {
+		return "", err
+	}
+	base := dir + "/" + stem
 	name := base + ".txt"
-	_, err := s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true})
+	_, err := s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true, Perm: 0o600})
 	if errors.Is(err, env.ErrExists) {
 		r, rerr := randomID()
 		if rerr != nil {
 			return "", rerr
 		}
 		name = base + "-" + r + ".txt"
-		_, err = s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true})
+		_, err = s.fs.WriteFile(ctx, name, data, env.WriteIntent{CreateIfAbsent: true, Perm: 0o600})
 	}
 	if err != nil {
 		return "", err
@@ -195,6 +205,21 @@ func truncate(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// cutRunes 把 s 截到前 n 个字符，n 为 0 时不截；第二个返回值表示是否截断。不把整段转成 []rune。
+func cutRunes(s string, n int) (string, bool) {
+	if n <= 0 {
+		return s, false
+	}
+	i := 0
+	for idx := range s {
+		if i == n {
+			return s[:idx], true
+		}
+		i++
+	}
+	return s, false
 }
 
 // randomID 返回 8 字节随机数的十六进制形式；测试替换它来构造后缀再次碰撞。
@@ -284,24 +309,45 @@ func (s *Store) ReadTool() interfaces.Tool {
 				}
 				return nil, fmt.Errorf("read spill file %s: %w", name, err)
 			}
-			lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-			if offset > len(lines) {
-				return tools.Rejected(fmt.Sprintf("offset %d exceeds total lines %d", offset, len(lines)), nil), nil
+			text := strings.TrimSuffix(string(data), "\n")
+			total := strings.Count(text, "\n") + 1
+			if offset > total {
+				return tools.Rejected(fmt.Sprintf("offset %d exceeds total lines %d", offset, total), nil), nil
 			}
-			end := offset - 1 + min(len(lines)-offset+1, limit)
+			for range offset - 1 {
+				_, text, _ = strings.Cut(text, "\n")
+			}
+			// 输出不超过 MaxBytes：钩子不再落盘 read_spill 的结果，超出的部分由模型按 offset 续读。
+			// 单行就超出时截断这一行，否则模型永远读不到它之后的内容。
 			var sb strings.Builder
-			for i := offset - 1; i < end; i++ {
-				line := lines[i]
-				if n := s.cfg.MaxLineRunes; n > 0 {
-					if r := []rune(line); len(r) > n {
-						line = string(r[:n]) + "…"
-					}
+			var note string
+			end := offset - 1
+			for end < total && end-offset+1 < limit {
+				line, rest, _ := strings.Cut(text, "\n")
+				if cut, ok := cutRunes(line, s.cfg.MaxLineRunes); ok {
+					line = cut + "…"
 				}
-				fmt.Fprintf(&sb, "%6d\t%s\n", i+1, line)
+				prefix := fmt.Sprintf("%6d\t", end+1)
+				if room := s.cfg.MaxBytes - sb.Len() - len(prefix) - len("\n"); len(line) > room {
+					if sb.Len() > 0 {
+						note = fmt.Sprintf("output reached the %d-byte limit; continue with offset %d", s.cfg.MaxBytes, end+1)
+						break
+					}
+					line = truncate(line, max(room-len("…"), 0)) + "…"
+					note = fmt.Sprintf("line %d exceeds the %d-byte limit and was cut; continue with offset %d", end+1, s.cfg.MaxBytes, end+2)
+				}
+				sb.WriteString(prefix + line + "\n")
+				end++
+				text = rest
+				if note != "" {
+					break
+				}
 			}
-			return &interfaces.ToolOutput{Success: true, Result: map[string]any{
-				"path": name, "content": sb.String(), "start_line": offset, "end_line": end, "total_lines": len(lines),
-			}}, nil
+			result := map[string]any{"path": name, "content": sb.String(), "start_line": offset, "end_line": end, "total_lines": total}
+			if note != "" && end < total {
+				result["note"] = note
+			}
+			return &interfaces.ToolOutput{Success: true, Result: result}, nil
 		})
 }
 
