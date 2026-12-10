@@ -106,7 +106,10 @@ Grants are keyed by `HookSpec.Name`; renaming a hook invalidates its grants. Whe
 | `completed` | The saved resume position is complete |
 | `approval_waiting` | The checkpoint is waiting for host review and approval |
 | `outcome_unknown` | Not complete; it may be running, have crashed, or have failed, and cannot be safely re-run directly |
+| `migratable` | Graph reports only: the version or plan differs, but a registered migration policy can migrate it on the next `Run`; the suggested action is `resume_to_migrate_checkpoint` |
 | `blocked` | Version, topology, or checkpoint structure mismatch |
+
+Actions for `blocked` follow the blockers, deduplicated in blocker order: `version_mismatch` and `plan_mismatch` map to `restore_matching_plan_or_migrate_checkpoint`, and `invalid_checkpoint` maps to `restore_valid_checkpoint`. An operation's `FailureKind` is one of `execution`, `canceled`, `deadline`, `not_resumable` and `effect_unknown`; anything else is reported as `unknown`.
 
 Only explicit operation records provide pending/failed evidence: pending means the result is unknown, and failed also requires checking external effects and the retry policy. Suggested actions are not execution authorization; diagnosis does not modify state, approve, invoke nodes/routers/coordinators, or take execution locks. Multiple Loads are not a consistent transaction; coordinate in-flight executions before actual recovery. Graph reports do not call the host state deserialization function and do not verify business state type compatibility.
 

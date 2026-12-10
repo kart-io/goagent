@@ -216,7 +216,7 @@ err = g.AddBranch("review", route, targets...)
 
 ## Versioning and Migration
 
-The plan digest of a durable graph includes `DurableConfig.Version` and the entire `workflow.Config` (including `MaxSteps` and `MaxConcurrency`), and both are checked on recovery. After changing `MaxIterations`, `MaxRounds`, `MaxConcurrency`, the step list, or approval nodes, old runs cannot be recovered by the new graph, and bumping `Version` does not help either. The host keeps the old version's construction parameters to compile the old graph and process unfinished old runs; the new version only accepts new runs. Checkpoints carry their own version, so route by version:
+The plan digest of a durable graph includes `DurableConfig.Version` and the entire `workflow.Config` (including `MaxSteps` and `MaxConcurrency`), and both are checked on recovery. A parallel node's `Completion` is not in the digest; changing it does not block recovery, which judges the saved branch results under the new policy and reruns branches without a saved result, so their external effects must be idempotent. After changing `MaxIterations`, `MaxRounds`, `MaxConcurrency`, the step list, or approval nodes, old runs cannot be recovered by the new graph, and bumping `Version` does not help either. The host keeps the old version's construction parameters to compile the old graph and process unfinished old runs; the new version only accepts new runs. Checkpoints carry their own version, so route by version:
 
 ```go
 graphs := map[string]*workflow.DurableGraph[multiagent.Conversation]{

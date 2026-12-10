@@ -216,7 +216,7 @@ err = g.AddBranch("review", route, targets...)
 
 ## 版本与迁移
 
-持久图的计划摘要包含 `DurableConfig.Version` 与整个 `workflow.Config`（含 `MaxSteps`、`MaxConcurrency`），恢复时同时校验。修改 `MaxIterations`、`MaxRounds`、`MaxConcurrency`、步骤列表或审批节点后，旧运行不能交给新图恢复，提升 `Version` 也不行。宿主保留旧版本的构造参数编译旧图，处理未完成的旧运行；新版本只接收新运行。检查点自带版本，按版本分流：
+持久图的计划摘要包含 `DurableConfig.Version` 与整个 `workflow.Config`（含 `MaxSteps`、`MaxConcurrency`），恢复时同时校验。并行节点的 `Completion` 不进摘要，修改它不阻止恢复：恢复时按新策略判定已保存的分支结果，没有保存结果的分支会重跑，其外部效果须幂等。修改 `MaxIterations`、`MaxRounds`、`MaxConcurrency`、步骤列表或审批节点后，旧运行不能交给新图恢复，提升 `Version` 也不行。宿主保留旧版本的构造参数编译旧图，处理未完成的旧运行；新版本只接收新运行。检查点自带版本，按版本分流：
 
 ```go
 graphs := map[string]*workflow.DurableGraph[multiagent.Conversation]{

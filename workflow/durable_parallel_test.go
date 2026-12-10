@@ -684,3 +684,49 @@ func TestDurableParallelMergeSeesRestoredFailure(t *testing.T) {
 		require.True(t, agentErrors.IsKind(err, agentErrors.KindUnavailable))
 	})
 }
+
+// Completion 不进计划摘要：节点失败后改策略仍可恢复，新尝试按新策略判定已保存的分支结果。
+func TestDurableParallelCompletionChangeOnResume(t *testing.T) {
+	isolateAll := workflow.Completion{OnBranchError: workflow.BranchIsolate}
+	tests := []struct {
+		name      string
+		before    workflow.Completion
+		after     workflow.Completion
+		wantCalls map[string]int
+		wantState int
+	}{
+		// b 的成功已保存，Any 立即满足；a 不再重跑。
+		{"All 改 Any", isolateAll, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 1, "b": 1}, 12},
+		// FailFast 下 a 失败后 b 被取消且未落盘，改为 Any 后新尝试重跑 a 与 b。
+		{"FailFast 改 Any 隔离", workflow.Completion{}, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 2, "b": 1}, 12},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := newStore(t)
+			calls := map[string]int{}
+			build := func(c workflow.Completion) *workflow.DurableGraph[int] {
+				g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
+				require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
+					Branches: []workflow.Branch[int]{
+						{Name: "a", Run: func(_ context.Context, n int) (int, error) { calls["a"]++; return n, errors.New("a unavailable") }},
+						{Name: "b", Run: func(_ context.Context, n int) (int, error) { calls["b"]++; return n + 2, nil }},
+					},
+					Clone: func(n int) int { return n }, Merge: sumBranches, Completion: c,
+				}))
+				require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
+				require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
+				run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
+				require.NoError(t, err)
+				return run
+			}
+			_, err := build(tt.before).Run(ctx, "completion", 10, "")
+			require.ErrorContains(t, err, "a unavailable")
+			done, err := build(tt.after).Run(ctx, "completion", 999, "")
+			require.NoError(t, err)
+			require.True(t, done.Done)
+			require.Equal(t, tt.wantState, done.State)
+			require.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}

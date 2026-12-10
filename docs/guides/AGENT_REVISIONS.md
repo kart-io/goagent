@@ -30,7 +30,7 @@ Using the Builder or `core/session.Store` on its own does not automatically get 
 | `Runtime` | Program kind, version, SHA-256, and an executable path or an image reference pinned by digest |
 | `AgentRevision.ID` | Content digest of all definitions and files; callers cannot specify or override it |
 
-`revision.Seal` can seal in memory only, and `Verify` validates; `revision.Open` creates a file archive handle, `Put` seals and persists, `Load` reads by ID, and `Close` releases the handle.
+`revision.Seal` can seal in memory only, and `Verify` validates; `revision.Open` creates a file archive handle, `Put` seals and persists, `Load` reads by ID, `PruneTemp` removes temporary files left by a crash, and `Close` releases the handle.
 All snapshots copy their input and do not borrow maps or bytes that the caller may modify later. JSON numbers keep their original text, so `1` and `1.0` can produce different digests.
 
 A model configuration reference is not an archive of model weights: the availability of an external model service and behavior changes of a model with the same name remain subject to the provider.
@@ -96,7 +96,7 @@ Cancellation while a build is blocked keeps the check responsibility for earlier
 
 ## Storage and Deployment Responsibilities
 
-File archives should be placed in a durable directory managed by the host. The archive first syncs a temporary file, creates the target atomically with a hard link, and finally syncs the directory, without overwriting content with the same ID; the file system must support hard links and directory sync.
+File archives should be placed in a durable directory managed by the host. The archive first syncs a temporary file, creates the target atomically with a hard link, and finally syncs the directory, without overwriting content with the same ID; the file system must support hard links and directory sync. Temporary files left by a crash are not removed automatically; the host calls `PruneTemp(ctx, olderThan)` periodically, with `olderThan` longer than the longest write.
 Reads verify integrity and do not silently repair rewritten files. Close waits for existing operations to finish and does not preempt file system calls in progress.
 
 The current size limits are: 16 MiB per file, 4 MiB for the definition, 64 MiB for the full archive (including the Base64 encoding of files), and at most 10000 files.

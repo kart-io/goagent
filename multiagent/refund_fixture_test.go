@@ -181,6 +181,9 @@ func newRefundDesk(paidCents, threshold int64) *refundDesk {
 			return nil
 		}),
 		Policy: func(context.Context, refund.Request, refund.Order) error { return nil },
+		Issuer: func(_ context.Context, _ string, r refund.Request) (string, error) {
+			return "receipt-" + r.RequestID, nil
+		},
 	}}
 }
 

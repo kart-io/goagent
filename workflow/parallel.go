@@ -22,7 +22,11 @@ type Branch[T any] struct {
 // value requires every branch to succeed and cancels the rest on the first
 // failure. Merge runs only when the node succeeds, and receives one result per
 // branch in registration order, including failed and canceled ones, so a
-// partial failure must be written into its output by Merge.
+// partial failure must be written into its output by Merge. A durable graph's
+// plan digest covers branch names but not Completion, so changing Completion
+// does not block recovery: a resumed node judges its saved branch results under
+// the new policy and reruns branches that have no saved result, so their
+// external effects must be idempotent.
 type ParallelConfig[T any] struct {
 	Branches   []Branch[T]
 	Clone      func(T) T

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow/refund"
 )
 
@@ -76,6 +77,9 @@ func TestServiceRevocationCommitFailureAndRecovery(t *testing.T) {
 			}
 			return nil
 		}), Policy: func(context.Context, refund.Request, refund.Order) error { return nil },
+		Issuer: func(_ context.Context, key string, r refund.Request) (string, error) {
+			return "receipt/" + r.RequestID + "/" + key, nil
+		},
 	}
 	req := refund.Request{RequestID: "tenant-A/refund-1", OrderID: "tenant-A/order-1", AmountCents: 500, PaidCents: 1000, Currency: "CNY", OrderVersion: 1, DeliveryDays: 2, ValidUntil: now.Add(time.Minute).Format(time.RFC3339Nano)}
 	registered, err := svc.Register(ctx, req)
@@ -102,7 +106,7 @@ func TestServiceRevocationCommitFailureAndRecovery(t *testing.T) {
 	db.commitErr = nil
 	receipt, err = svc.Refund(ctx, "execution-1", req)
 	require.NoError(t, err)
-	require.NotEmpty(t, receipt)
+	require.Equal(t, "receipt/tenant-A/refund-1/execution-1", receipt, "回执由宿主签发")
 	allowed = false
 	now = now.Add(time.Hour)
 	db.tx.order.Version++
@@ -134,6 +138,7 @@ func hookFixture(hook func(context.Context, refund.Transaction, refund.Request) 
 		Store: db, Now: func() time.Time { return now }, OnRegister: hook,
 		Authorizer: refund.AuthorizeFunc(func(context.Context, string, refund.Request) error { return nil }),
 		Policy:     func(context.Context, refund.Request, refund.Order) error { return nil },
+		Issuer:     func(context.Context, string, refund.Request) (string, error) { return "receipt-1", nil },
 	}
 	req := refund.Request{RequestID: "tenant-A/refund-1", OrderID: "tenant-A/order-1", AmountCents: 500, PaidCents: 1000, Currency: "CNY", OrderVersion: 1, DeliveryDays: 2, ValidUntil: now.Add(time.Minute).Format(time.RFC3339Nano)}
 	return db, svc, req
@@ -175,4 +180,104 @@ func TestServiceWithoutOnRegisterUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, req, registered)
 	require.Equal(t, req, db.tx.req)
+}
+
+func TestServiceRequiresIssuer(t *testing.T) {
+	_, svc, req := hookFixture(nil)
+	svc.Issuer = nil
+	_, err := svc.Register(context.Background(), req)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "缺少 Issuer 应返回 KindInvalidConfig：%v", err)
+}
+
+func TestServiceIssuerNotCalledWhenChecksFail(t *testing.T) {
+	denied := errors.New("拒绝")
+	tests := []struct {
+		name    string
+		approve bool
+		mutate  func(*refund.Service, *memoryStore)
+	}{
+		{"未审批", false, func(*refund.Service, *memoryStore) {}},
+		{"授权被撤销", true, func(svc *refund.Service, _ *memoryStore) {
+			svc.Authorizer = refund.AuthorizeFunc(func(context.Context, string, refund.Request) error { return denied })
+		}},
+		{"策略拒绝", true, func(svc *refund.Service, _ *memoryStore) {
+			svc.Policy = func(context.Context, refund.Request, refund.Order) error { return denied }
+		}},
+		{"审批过期", true, func(svc *refund.Service, _ *memoryStore) {
+			later := time.Now().Add(time.Hour)
+			svc.Now = func() time.Time { return later }
+		}},
+		{"订单已变更", true, func(_ *refund.Service, db *memoryStore) { db.tx.order.Version++ }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, svc, req := hookFixture(nil)
+			_, err := svc.Register(ctx, req)
+			require.NoError(t, err)
+			if tc.approve {
+				require.NoError(t, svc.Approve(ctx, req, "verified-user"))
+			}
+			calls := 0
+			svc.Issuer = func(context.Context, string, refund.Request) (string, error) {
+				calls++
+				return "receipt-1", nil
+			}
+			tc.mutate(svc, db)
+			_, err = svc.Refund(ctx, "execution-1", req)
+			require.Error(t, err)
+			require.Zero(t, calls, "检查未通过时不签发回执")
+		})
+	}
+}
+
+func TestServiceIssuerFailureRollsBack(t *testing.T) {
+	issueErr := errors.New("回执号段耗尽")
+	tests := []struct {
+		name    string
+		issue   func(context.Context, string, refund.Request) (string, error)
+		wantErr error
+		wantMsg string
+	}{
+		{"签发出错", func(context.Context, string, refund.Request) (string, error) { return "", issueErr }, issueErr, ""},
+		{"签发空回执", func(context.Context, string, refund.Request) (string, error) { return "", nil }, nil, "empty receipt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, svc, req := hookFixture(nil)
+			_, err := svc.Register(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, svc.Approve(ctx, req, "verified-user"))
+			svc.Issuer = tc.issue
+			receipt, err := svc.Refund(ctx, "execution-1", req)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.ErrorContains(t, err, tc.wantMsg)
+			}
+			require.Empty(t, receipt)
+			require.Empty(t, db.tx.receipt, "签发失败时不写入退款效果")
+			require.Zero(t, db.tx.total)
+		})
+	}
+}
+
+func TestServiceIssuerNotCalledForCommittedReceipt(t *testing.T) {
+	ctx := context.Background()
+	_, svc, req := hookFixture(nil)
+	_, err := svc.Register(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, svc.Approve(ctx, req, "verified-user"))
+	calls := 0
+	svc.Issuer = func(context.Context, string, refund.Request) (string, error) {
+		calls++
+		return "receipt-1", nil
+	}
+	first, err := svc.Refund(ctx, "execution-1", req)
+	require.NoError(t, err)
+	again, err := svc.Refund(ctx, "execution-2", req)
+	require.NoError(t, err)
+	require.Equal(t, first, again)
+	require.Equal(t, 1, calls, "已提交回执直接返回，不再签发")
 }

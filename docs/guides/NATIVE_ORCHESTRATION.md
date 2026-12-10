@@ -96,7 +96,7 @@ Events include node_start/node_end, branch_start/branch_end, tool and node nativ
 ## Parallel Recovery and Effect Deduplication
 
 1. Before a parallel node starts, the Clone'd input of each branch is persisted as JSON before tools or other effects are scheduled.
-2. Each branch saves its result or failure separately; recovery within the same attempt skips them. Whether a failure cancels unfinished siblings follows `ParallelConfig.Completion`; already-started functions are always awaited. If the node failed, the next invocation starts a new attempt that keeps successes and reruns failed and canceled branches.
+2. Each branch saves its result or failure separately; recovery within the same attempt skips them. Whether a failure cancels unfinished siblings follows `ParallelConfig.Completion`; already-started functions are always awaited. If the node failed, the next invocation starts a new attempt that keeps successes and reruns failed and canceled branches. The plan digest covers branch names but not `Completion`; changing `Completion` does not block recovery, and the resumed node judges the saved branch results under the new policy. Branches without a saved result, such as previously canceled ones, rerun under the new policy, so their external effects must be idempotent.
 3. The join always runs in branch registration order. Merge must be side-effect free; if it fails or saving its output checkpoint fails, recovery redoes only the Merge and keeps the branch results.
 4. The node and each branch have their own stable execution key, and different visits in a loop use different keys. If an effect was committed but its result was not saved, it may still run again, and the business service provides idempotency.
 

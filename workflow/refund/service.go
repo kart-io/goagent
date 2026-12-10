@@ -4,8 +4,6 @@ package refund
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"time"
 
@@ -75,10 +73,19 @@ func (f AuthorizeFunc) Authorize(ctx context.Context, actor string, req Request)
 // enforced by Service independently of this policy.
 type Policy func(context.Context, Request, Order) error
 
+// ReceiptIssuer returns the receipt recorded with a new refund effect. Service
+// calls it inside the Store transaction after every check passes and never for
+// a request that already has a committed receipt. key is the execution audit
+// key passed to Refund. A rolled-back transaction discards the receipt, so the
+// issuer must not perform irreversible remote effects such as charging a
+// payment provider. An error rolls the transaction back; an empty receipt is rejected.
+type ReceiptIssuer func(ctx context.Context, key string, req Request) (string, error)
+
 type Service struct {
 	Store      Store
 	Authorizer Authorizer
 	Policy     Policy
+	Issuer     ReceiptIssuer
 	Now        func() time.Time // nil uses time.Now; do not mutate configuration during use.
 	// OnRegister 可选：Register 新插入申请后、在同一事务内调用，用于写入与申请同生共灭的业务记录（如争议判定）。
 	// 返回错误时整个事务回滚、Register 返回该错误；同一申请 ID 重复登记时不调用。
@@ -97,8 +104,8 @@ func (s *Service) transact(ctx context.Context, f func(Transaction) error) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s == nil || s.Store == nil || s.Authorizer == nil || s.Policy == nil {
-		return agentErrors.Newf(agentErrors.KindInvalidConfig, "store, authorizer and policy are required")
+	if s == nil || s.Store == nil || s.Authorizer == nil || s.Policy == nil || s.Issuer == nil {
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "store, authorizer, policy and receipt issuer are required")
 	}
 	return s.Store.Transaction(ctx, f)
 }
@@ -261,8 +268,12 @@ func (s *Service) Refund(ctx context.Context, key string, req Request) (receipt 
 		if refunded < 0 || refunded > req.PaidCents || req.AmountCents > req.PaidCents-refunded {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "cumulative refund exceeds paid amount")
 		}
-		hash := sha256.Sum256([]byte(req.RequestID))
-		receipt = "demo-refund-" + hex.EncodeToString(hash[:])
+		if receipt, e = s.Issuer(ctx, key, stored); e != nil {
+			return e
+		}
+		if receipt == "" {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "receipt issuer returned an empty receipt")
+		}
 		return tx.InsertRefund(ctx, key, req, receipt)
 	})
 	if err != nil {

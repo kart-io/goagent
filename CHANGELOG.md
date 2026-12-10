@@ -117,6 +117,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：退款服务回执由宿主签发，修订归档可回收临时文件，持久诊断按阻塞原因给出动作
+
+- `refund.Service` 新增必填字段 `Issuer ReceiptIssuer`，回执由宿主在 Store 事务内签发，本包不再生成 `demo-refund-` 前缀的哈希回执。未设置 `Issuer` 时 `Service` 的所有方法返回 `KindInvalidConfig`。`Issuer` 返回错误或空回执时事务回滚，已有已提交回执的请求不再调用它。事务回滚会丢弃回执，`Issuer` 不能执行远程扣款等不可回滚的效果。升级时须给 `Service` 注入 `Issuer`。
+- `revision.FileArchive` 新增 `PruneTemp(ctx, olderThan)`：删除崩溃遗留、修改时间早于 `olderThan` 的 `.revision-*.tmp` 发布临时文件，不触碰已发布对象；负数时长返回 `fs.ErrInvalid`。多进程共用归档时，写入超过该时长仍未完成的 `Put` 会失败而不发布，`olderThan` 须大于最长一次写入。对象已发布后删除临时文件失败不再报错，遗留文件交给 `PruneTemp`。
+- `Runner.Diagnose` 与 `DurableGraph.Diagnose` 的 `blocked` 报告按障碍给出动作：`invalid_checkpoint` 改为 `restore_valid_checkpoint`，版本或计划不符仍为 `restore_matching_plan_or_migrate_checkpoint`，同时存在时两项都给出。此前结构损坏的检查点也提示去恢复匹配的计划。
+- `DiagnoseOperations` 原样报告 `effect_unknown` 失败类别，此前显示为 `unknown`。
+- 文档：并行节点的 `Completion` 不进入计划摘要，修改它不阻止恢复；恢复时按新策略判定已保存的分支结果，没有保存结果的分支（例如此前被取消的）会重跑，其外部效果须幂等。新增测试覆盖恢复前修改 `Completion` 的情形。执行治理指南的诊断状态表补上 `migratable`。
+- 测试：`internal/processgroup` 补充 unix 用例，覆盖取消时杀掉整个进程组（含孙进程）以及未启动、已退出时 `Kill` 返回 `os.ErrProcessDone`。
+
 ### 破坏性变更：缓存键改用长度前缀，存储删除幂等、过期记录读时回收，`StoreWithCache` 不再关闭后端并支持条目上限
 
 - `cache.CacheKeyGenerator.GenerateKey` 改为返回 `(string, error)`。参数无法序列化时返回 `KindInvalidInput`，不再静默生成只含 prompt 的键，避免参数不同的请求共用一个缓存条目。

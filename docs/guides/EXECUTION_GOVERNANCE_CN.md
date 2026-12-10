@@ -106,7 +106,10 @@ agent, err := builder.Build(runCtx, builder.Spec{
 | `completed` | 已保存的续跑位置为完成 |
 | `approval_waiting` | 检查点等待宿主审核与批准 |
 | `outcome_unknown` | 未完成；可能运行中、崩溃或执行失败，不能直接安全重跑 |
+| `migratable` | 仅图报告：版本或计划不符，但已登记的迁移策略可在下次 `Run` 时迁移，建议动作 `resume_to_migrate_checkpoint` |
 | `blocked` | 版本、拓扑或检查点结构不匹配 |
+
+`blocked` 的建议动作按障碍给出、去重并保持障碍顺序：`version_mismatch` 与 `plan_mismatch` 对应 `restore_matching_plan_or_migrate_checkpoint`，`invalid_checkpoint` 对应 `restore_valid_checkpoint`。操作的 `FailureKind` 取 `execution`、`canceled`、`deadline`、`not_resumable`、`effect_unknown` 之一，其余记为 `unknown`。
 
 仅显式操作记录提供pending/failed证据：pending表示结果未知，failed也须核对外部效果与重试策略。建议动作不是执行授权，诊断不修改状态、不批准、不调用节点/路由/协调器、不取执行锁。跨多条Load不是一致性事务，实际恢复前须协调在途执行。图报告不调用宿主状态反序列化函数，也不验证业务状态类型兼容性。
 

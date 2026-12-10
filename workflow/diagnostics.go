@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -69,7 +70,7 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 	}
 	if len(report.Blockers) > 0 {
 		report.Status = "blocked"
-		report.Actions = []string{"restore_matching_plan_or_migrate_checkpoint"}
+		report.Actions = blockerActions(report.Blockers)
 	}
 	report.Operations, err = durable.DiagnoseOperations(ctx, d.store, refs...)
 	if err != nil {
@@ -91,4 +92,21 @@ func (d *DurableGraph[T]) decodeDiagnosticCheckpoint(id string, cp *durable.Snap
 		return meta, err
 	}
 	return meta, nil
+}
+
+var blockerAction = map[string]string{
+	"version_mismatch":   "restore_matching_plan_or_migrate_checkpoint",
+	"plan_mismatch":      "restore_matching_plan_or_migrate_checkpoint",
+	"invalid_checkpoint": "restore_valid_checkpoint",
+}
+
+// blockerActions returns the distinct actions for blockers in blocker order.
+func blockerActions(blockers []string) []string {
+	var actions []string
+	for _, b := range blockers {
+		if a, ok := blockerAction[b]; ok && !slices.Contains(actions, a) {
+			actions = append(actions, a)
+		}
+	}
+	return actions
 }
