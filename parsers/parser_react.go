@@ -78,8 +78,14 @@ func (p *ReActOutputParser) Parse(ctx context.Context, text string) (*ReActOutpu
 	}
 
 	// 解析行动输入
-	if matches := p.actionInputPattern.FindStringSubmatch(text); len(matches) > 1 {
-		actionInputStr := strings.TrimSpace(matches[1])
+	if loc := p.actionInputPattern.FindStringSubmatchIndex(text); loc != nil {
+		actionInputStr := strings.TrimSpace(text[loc[2]:loc[3]])
+		// 模式只取到行尾，跨行的 JSON 要从起始括号配平取完整。
+		if start := loc[2]; text[start] == '{' || text[start] == '[' {
+			if end := balancedEnd(text, start); end != -1 && json.Valid([]byte(text[start:end+1])) {
+				actionInputStr = text[start : end+1]
+			}
+		}
 
 		// 尝试解析为 JSON
 		var actionInput map[string]interface{}

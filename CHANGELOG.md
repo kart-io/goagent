@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：结构化解析按子串匹配字段名，ReAct 多行 Action Input 被截断，JSON 提取被前置括号带偏
+
+- `StructuredOutputParser` 的字段名须位于行首（允许缩进、`- `/`1. `/`> ` 等列表或引用前缀与 `**` 加粗），`id` 不再命中 `paid: ...`。同一行内并列多个字段（`a: 1, b: 2`）的写法不再支持。
+- `ReActOutputParser` 的 `Action Input` 跨多行时按括号配平取完整 JSON，不再只取第一行后降级为 `{"input":"{"}`；配平片段不是合法 JSON 时仍取该行文本。
+- `JSONOutputParser` 依次尝试各个 `{`、`[` 起点，取第一段配平且合法的顶层 JSON，解码不进目标类型（如引用标记 `[1]`）时继续尝试后面的顶层片段，不拆出片段内部的子对象；未能取出合法 JSON 的起点最多尝试 16 个，括号密集的文本不会退化为平方复杂度。没有合法片段时沿用原有的严格/宽松行为。目标类型为 `any` 或 `[]any` 时 `[1]` 本身能解码，仍会被返回。
+
 ### 新增：`memory.Memory.Close` 等待后台访问写入，内置供应方缓存身份纳入 baseURL
 
 - `memory.Memory` 新增 `Close`：等后台访问计数写完再返回，宿主退出前调用可避免丢失最后一批访问记录；关闭后召回照常可用但不再登记访问，重复调用无害，不关闭宿主传入的存储。构建器不会替宿主调用。召回按序号范围读取会话日志的部分（R-21 后半）未改：`session.Store` 只有 `Read(after)`，按范围读取需要新增存储方法，待单独决定。
