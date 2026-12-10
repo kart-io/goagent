@@ -105,7 +105,8 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		cfg.RequestErrorHooks = append(slices.Clone(cfg.RequestErrorHooks), HookRule[RequestErrorHook]{
 			Spec: tools.HookSpec{Name: HookCompactionRecover, Version: c.Identity(), Owner: OwnerGoAgent},
 			Hook: func(ctx context.Context, f *RequestFailure) (RequestErrorDecision, error) {
-				if !f.Class.ShouldCompress || durable.HasJournal(ctx) {
+				// 已输出的片段无法撤回，压缩后重试会让调用方收到重复内容。
+				if !f.Class.ShouldCompress || f.Emitted || durable.HasJournal(ctx) {
 					return RequestErrorDecision{}, nil
 				}
 				messages, changed, err := c.Recover(ctx, f.Messages)

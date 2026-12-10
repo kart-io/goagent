@@ -167,6 +167,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 Anthropic 文档列出的错误类型都取同类错误在非流式响应中的状态码：`invalid_request_error` 400、`authentication_error` 401、`billing_error` 402、`permission_error` 403、`not_found_error` 404、`request_too_large` 413、`rate_limit_error` 429、`api_error` 500、`timeout_error` 504、`overloaded_error` 529。其中 429 与 5xx 归为限流与不可用并可重试；4xx 类此前一律判为内部错误，现在与同状态码的 HTTP 错误一致，分别归为输入无效、配置错误、权限拒绝、未找到（`request_too_large` 的 `ClassifyError` 原因为 `context_length`），均不重试。未登记的类型仍按内部错误处理。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
 
+### 修复：已向调用方输出片段后，上下文超长不再压缩重试
+
+配置 `Compaction` 时，Builder 的 `compaction/recover` 钩子在请求报上下文超长（`ShouldCompress`）后压缩消息并重试，但不检查失败的请求是否已经向调用方输出过片段：流中途报错时，已输出的文本无法撤回，重试又输出一遍，调用方收到重复内容。现在与 `RetryTransient` 一致，已输出片段时不压缩重试、直接返回原错误；宿主开启 `ReplayablePartialOutput` 时照常重试。
+
 ### 修复：模型按内容策略拒答归为业务拒绝
 
 此前 Anthropic 的 `stop_reason=refusal`、Gemini 的提示词拦截（`PromptFeedback.BlockReason`）与策略类结束原因、Builder 工具回合收到的 `content_filter` 结束，以及记忆模型回复的 `content_filter` 结束，都返回 `KindInternal`，被当成系统故障，对外文案为 `internal error`；记忆路径还提示调大 MaxTokens。现在这些情况返回 `KindRejected`：非故障、不可重试，`PublicMessage` 返回错误消息，内容是拦截类别或结束原因，例如 `anthropic: request refused (category="cyber")`、`gemini: prompt blocked (SAFETY)`、`gemini: response blocked (finish="RECITATION")`、`模型输出被内容策略拦截：content_filter`。

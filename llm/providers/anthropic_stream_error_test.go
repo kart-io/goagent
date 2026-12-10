@@ -64,6 +64,7 @@ func TestAnthropicStreamErrorEventClassifiedByType(t *testing.T) {
 				class := agentllm.ClassifyError(err)
 				assert.Equal(t, c.reason, class.Reason, "Reason")
 				assert.Equal(t, c.retryable, class.Retryable, "Class.Retryable")
+				assert.Equal(t, c.errType == "request_too_large", class.ShouldCompress, "ShouldCompress")
 			})
 		}
 	}

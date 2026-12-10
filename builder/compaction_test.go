@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -120,4 +121,45 @@ func slicesContainSummary(messages []llm.Message) bool {
 		}
 	}
 	return false
+}
+
+// 请求中途报上下文超长时压缩后重试；已向调用方输出过片段时不重试，除非调用方声明能丢弃中途输出。
+func TestCompactionRecoverRespectsEmittedOutput(t *testing.T) {
+	tooLarge := &llm.ProviderError{StatusCode: 413, Err: errors.New("request_too_large")}
+	cases := []struct {
+		name       string
+		partial    bool
+		replayable bool
+		calls      int
+	}{
+		{"未输出", false, false, 3},
+		{"已输出", true, false, 2},
+		{"已输出但可丢弃", true, true, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 1000, KeepTokens: 100, Estimate: func(m llm.Message) int { return len([]rune(m.Content)) }})
+			require.NoError(t, err)
+			failed := []*llm.StreamChunk{{Done: true, Error: tooLarge}}
+			if tc.partial {
+				failed = append([]*llm.StreamChunk{{Delta: "半句"}}, failed...)
+			}
+			model := &flakyModel{nativeEventModel: nativeModel(answerTurn("第一答", 1), failed, answerTurn("压缩后", 1))}
+			agent, err := Build(ctx, Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxRequestRecoveries: 1, ReplayablePartialOutput: tc.replayable}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}})
+			require.NoError(t, err)
+			_, err = agent.AsRunnable().Invoke(ctx, "第一问")
+			require.NoError(t, err)
+			out, err := agent.AsRunnable().Invoke(ctx, "第二问")
+			require.Equal(t, tc.calls, model.calls)
+			if tc.calls == 2 {
+				var pe *llm.ProviderError
+				require.True(t, errors.As(err, &pe), "%v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "压缩后", out.Result)
+			require.True(t, slicesContainSummary(model.requests[2].Messages), "重试请求应已压缩")
+		})
+	}
 }
