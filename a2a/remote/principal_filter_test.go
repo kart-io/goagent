@@ -106,48 +106,47 @@ func TestPrincipalFilterReceivesCopy(t *testing.T) {
 	require.Equal(t, []string{"analyst"}, p.Roles)
 }
 
-// Connect 的 Agent Card 请求不经过工具过滤器，带的是传给 Connect 的 ctx 中的 Principal。
-func TestConnectSendsContextPrincipalOnAgentCard(t *testing.T) {
-	tests := []struct {
-		name string
-		bind bool
-	}{
-		{"ctx 绑定 Principal 时 Agent Card 请求携带", true},
-		{"ctx 不带 Principal 时不携带", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var (
-				server *httptest.Server
-				mu     sync.Mutex
-				got    interfaces.Principal
-				has    bool
-			)
-			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				got, has = PrincipalFromHeader(r.Header)
-				mu.Unlock()
-				data, _ := json.Marshal(&a2a.AgentCard{Name: "remote", SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(server.URL+"/rpc", a2a.TransportProtocolJSONRPC)}})
-				_, _ = w.Write(data)
-			}))
-			t.Cleanup(server.Close)
-			ctx := context.Background()
-			if tt.bind {
-				var err error
-				ctx, err = interfaces.BindAuthority(ctx, interfaces.Principal{Subject: "alice", TenantID: "tenant-1"}, interfaces.AuthorityScope{})
-				require.NoError(t, err)
-			}
-			client, err := Connect(ctx, server.URL, server.Client())
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Destroy() })
-			mu.Lock()
-			defer mu.Unlock()
-			require.Equal(t, tt.bind, has)
-			if tt.bind {
-				require.Equal(t, "alice", got.Subject)
-			}
-		})
-	}
+// Agent Card 只是能力发现，Connect 不在这次请求里带调用方 Principal；
+// 直接用返回的客户端发请求时，仍发送请求 ctx 中的 Principal。
+func TestConnectOmitsPrincipalOnAgentCard(t *testing.T) {
+	var (
+		server *httptest.Server
+		mu     sync.Mutex
+		seen   = map[string]*interfaces.Principal{}
+	)
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if p, ok := PrincipalFromHeader(r.Header); ok {
+			seen[r.URL.Path] = &p
+		} else {
+			seen[r.URL.Path] = nil
+		}
+		mu.Unlock()
+		if r.URL.Path == "/.well-known/agent-card.json" {
+			data, _ := json.Marshal(&a2a.AgentCard{Name: "remote", SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(server.URL+"/rpc", a2a.TransportProtocolJSONRPC)}})
+			_, _ = w.Write(data)
+			return
+		}
+		http.Error(w, "测试桩", http.StatusTeapot)
+	}))
+	t.Cleanup(server.Close)
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "alice", TenantID: "tenant-1"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	client, err := Connect(ctx, server.URL, server.Client())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Destroy() })
+	msg := &a2a.Message{ID: "m1", Role: a2a.MessageRoleUser, Parts: a2a.ContentParts{a2a.NewTextPart("hi")}}
+	_, _ = client.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg})
+
+	mu.Lock()
+	defer mu.Unlock()
+	card, ok := seen["/.well-known/agent-card.json"]
+	require.True(t, ok, "应请求 Agent Card")
+	require.Nil(t, card, "Agent Card 请求不应带 Principal")
+	rpc, ok := seen["/rpc"]
+	require.True(t, ok, "应发出 RPC 请求")
+	require.NotNil(t, rpc, "直接调用客户端时应带 ctx 中的 Principal")
+	require.Equal(t, "alice", rpc.Subject)
 }
 
 func methodsOf(calls []seenOutbound) []string {

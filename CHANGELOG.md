@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 变更：`a2a/remote.Connect` 的 Agent Card 请求不再携带 Principal
+
+- `Connect` 获取 Agent Card 时不再发送 `PrincipalHeader`。此前这次请求带传给 `Connect` 的 ctx 中绑定的调用方 Principal，`WithPrincipalFilter` 管不到它，宿主只能另传不带 Principal 的 ctx。Agent Card 只用于能力发现，对端尚未校验，不需要调用方身份。依赖这次请求里的 Principal 做鉴权的对端改用宿主 HTTP client 携带的凭证。用 `Connect` 返回的客户端直接发出的请求不受影响，仍带请求 ctx 中的 Principal；经 `remote.Tool` 发出的请求仍按 `WithPrincipalFilter` 发送。
+
 ### 性能：`recall_history` 只读新增事件，`read_spill` 流式分页
 
 - `contextpolicy.RecallConfig` 新增 `CacheBytes`。`RecallTool` 在调用之间缓存各会话日志，下一次调用只读上次之后追加的事件，并重读缓存的末事件，会话被删除或重建、末事件不同时重读整份日志。`CacheBytes` 限制所有会话缓存的事件数据总量，超出时淘汰最久未用的会话，单个会话超过上限时不缓存；上限只计事件数据，实际内存占用更大；负值被拒绝。`NewRecallTool` 默认缓存上限为新增常量 `constants.RecallHistoryCacheBytes`（16 MiB），`NewRecallToolConfig` 零值不缓存，与此前行为相同。2000 条消息的 `FileStore` 会话上，追加一条后再调用的耗时由约 15.6 ms 降到约 69 µs，每次分配由约 11.6 MB 降到约 124 KB。
@@ -125,7 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 新增：远程客户端可过滤外发 Principal，工具限流可按调用方 key 分桶
 
-- `mcp/remote` 与 `a2a/remote` 新增 `WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool))`。过滤函数收到应用 `WithDelegationRole` 之后的 Principal 副本，返回要发给远端的 Principal；返回 false 或没有主体的 Principal 时不发送。MCP 作用于 CallTool `_meta`；A2A 作用于 `PrincipalHeader` 请求头、请求与消息元数据和请求租户，不作用于 `Connect` 发出的 Agent Card 请求。不设置时行为不变，仍完整发送。
+- `mcp/remote` 与 `a2a/remote` 新增 `WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool))`。过滤函数收到应用 `WithDelegationRole` 之后的 Principal 副本，返回要发给远端的 Principal；返回 false 或没有主体的 Principal 时不发送。MCP 作用于 CallTool `_meta`；A2A 作用于 `PrincipalHeader` 请求头、请求与消息元数据和请求租户。不设置时行为不变，仍完整发送。
 - `mcp/remote` `InputRequiredError` 新增 `PrincipalFiltered` 字段（JSON `principal_filtered`）。过滤函数无法序列化，带过滤的工具产生的检查点从 JSON 恢复后，`Continue` 不附带 Principal，避免恢复后把过滤前的身份发出去。
 - `tools/middleware` 新增 `WithRateLimitKey(key)`，按调用方 key 各用一个令牌桶，与 `WithPerToolRateLimit` 同用时按调用方与工具分桶；key 为空的调用共用一个桶。桶数达到阈值（至少 1024，每次回收后取剩余桶数的两倍）时回收令牌已补满的桶，补满的桶与新建桶等价，回收不会重置限额；回收与取桶并发时，同一调用方最多多放行一个 burst。内存随一个补满窗口（`Burst/QPS`）内出现的 key 数增长。
 

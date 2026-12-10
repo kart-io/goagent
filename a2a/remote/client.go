@@ -116,6 +116,7 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // 只跟随同源重定向，跨源重定向返回 KindInvalidConfig 错误。
 // 只使用 Agent Card 中与发现地址同源的接口：宿主 client 可能带凭证，不能被远端声明的地址引向其他主机；
 // 接口部署在其他源时，由宿主自行校验 Agent Card 后用 a2aclient.NewFromCard 连接。
+// Agent Card 请求不带 Principal；之后直接用返回客户端发出的请求带请求 ctx 中的 Principal。
 func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2aclient.Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
@@ -140,7 +141,8 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		}
 		return nil
 	}
-	card, err := agentcard.NewResolver(&httpClient).Resolve(ctx, endpoint)
+	// Agent Card 只是能力发现，不把调用方身份发给尚未校验的对端。
+	card, err := agentcard.NewResolver(&httpClient).Resolve(withOutboundPrincipal(ctx, interfaces.Principal{}), endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -204,9 +206,7 @@ type options struct {
 // tenant. filter receives a copy of the Principal after WithDelegationRole is
 // applied and returns the Principal to send; returning false or a Principal
 // without a subject sends none. Without this option the full Principal is
-// sent. The filter does not cover the Agent Card request made by Connect, which
-// carries the Principal bound to Connect's ctx; pass Connect a ctx without a
-// Principal when none may reach the peer.
+// sent.
 func WithPrincipalFilter(filter func(interfaces.Principal) (interfaces.Principal, bool)) Option {
 	return func(o *options) { o.principalFilter = filter }
 }
