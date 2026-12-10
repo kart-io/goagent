@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：`devtools.Recorder` Writer panic 时关闭自有文件，`testing/replay` 大整数比较与批量写入失败回滚
+
+- `devtools` `Recorder`：宿主 Writer 在写入协程中 panic 时，按 `Path` 打开的自有文件仍会关闭，`Close` 返回 panic 错误。此前关闭自有文件只在写入循环正常结束后执行，panic 时被跳过，文件句柄泄漏。
+- `testing/replay` 判定分歧时按精确值比较数字。此前先解码为 float64，超过 2^53 的不同整数（如 ID）被判为一致，分歧被漏掉。`1.0` 与 `1`、`1e2` 与 `100` 仍视为一致。
+- `testing/replay` 重放用 durable Store 的 `SaveAll` 先检查全部写入，任一写入失败时快照、`Report` 条目与切换为实跑的状态都不变。此前失败只回滚快照，已处理写入留下的分歧条目与切换状态残留，之后的边界被误判为实跑。`Save` 失败时同样不再记下快照。
+
 ### 破坏性变更：OTLP 追踪导出默认走 TLS，`NewTelemetryProvider` 不再设置全局 Provider，跨服务 span 注入修正
 
 - `observability` `TelemetryConfig` 新增 `TraceInsecure`。为 false 时 OTLP gRPC 导出使用 TLS，按系统证书池校验服务端，最低 TLS 1.2；为 true 时走明文。此前固定使用明文，无法连接要求 TLS 的 collector。`DefaultTelemetryConfig()` 指向本机 `localhost:4317`，`TraceInsecure` 默认为 true；自行构造 `TelemetryConfig`，或从 JSON/YAML 加载配置，且连接明文 collector 的调用方须显式设置 `TraceInsecure: true`（配置文件写 `trace_insecure: true`）。

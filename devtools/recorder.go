@@ -92,6 +92,12 @@ func (r *Recorder) Observe(_ context.Context, e observe.Event) {
 
 func (r *Recorder) write() {
 	defer close(r.done)
+	// 关闭自有文件排在 panic 恢复之后执行，panic 时也不泄漏句柄。
+	defer func() {
+		if r.owned != nil {
+			r.err = errors.Join(r.err, r.owned.Close())
+		}
+	}()
 	// 宿主提供的 Writer 在本 goroutine 中 panic 时，经全局 PanicHandler 转换后由 Close 返回；之后的事件不再写出。
 	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &r.err)
 	for e := range r.queue {
@@ -108,9 +114,6 @@ func (r *Recorder) write() {
 	}
 	if n := r.dropped.Load(); n > 0 && r.err == nil {
 		r.err = json.Encode(r.writer, observe.Event{Type: "events_dropped", Dropped: n})
-	}
-	if r.owned != nil {
-		r.err = errors.Join(r.err, r.owned.Close())
 	}
 }
 

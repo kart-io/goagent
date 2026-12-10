@@ -3,6 +3,8 @@ package devtools
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,5 +28,23 @@ func TestRecorderWriterPanicDoesNotKillProcess(t *testing.T) {
 		var p *agentErrors.PanicError
 		require.True(t, errors.As(err, &p), "应返回 PanicError：%v", err)
 		require.Equal(t, "writer boom", p.Value)
+	})
+}
+
+// Recorder 自己按 Path 打开的文件，在 Writer panic 后也要关闭，不能泄漏句柄。
+func TestRecorderClosesOwnedFileWhenWriterPanics(t *testing.T) {
+	panictest.Run(t, func(t *testing.T) {
+		r, err := NewRecorder(RecorderConfig{Path: filepath.Join(t.TempDir(), "events.jsonl")})
+		require.NoError(t, err)
+		f, ok := r.owned.(*os.File)
+		require.True(t, ok)
+		// 写出协程只在收到事件后读取 writer，Observe 的发送先于读取，替换不构成竞争。
+		r.writer = panicWriter{}
+		r.Observe(context.Background(), observe.Event{Type: "node_start"})
+
+		var p *agentErrors.PanicError
+		require.True(t, errors.As(r.Close(context.Background()), &p))
+		_, err = f.Write([]byte("x"))
+		require.ErrorIs(t, err, os.ErrClosed)
 	})
 }
