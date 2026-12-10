@@ -96,6 +96,9 @@ type LoopConfig struct {
 	// already emitted by a failed request.
 	ReplayablePartialOutput bool
 	// InterruptedModelResends bounds automatic resends for interrupted model turns.
+	// A resend happens only when a later invocation resumes the run, and it
+	// streams the turn again from the start: hosts that join event streams
+	// across invocations must drop fragments from the interrupted one.
 	InterruptedModelResends int
 	// MaxRequestRecoveries limits automatic retries performed by RequestErrorHooks.
 	MaxRequestRecoveries int
