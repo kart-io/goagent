@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：`TelemetryConfig` 删除未实现的指标与日志字段，`stdout` 追踪导出器改为报错
+
+- `observability` `TelemetryConfig` 删除 `MetricsEnabled`、`MetricsExporter`、`MetricsEndpoint`、`MetricsInterval`、`LogsEnabled`、`LogsExporter`、`LogsEndpoint`。这些字段此前不影响导出：MeterProvider 只挂了无人读取的 ManualReader，日志字段没有实现。配置文件须删除对应键：宽容解码时它们被忽略，按约定用 `codec/json.Strict` 解码配置文件时残留的旧键会因未知字段报错。
+- `TelemetryProvider` 不再创建 MeterProvider。`GetMeter` 改为取 OTel 全局 MeterProvider 的 Meter：宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`NewAgentMetrics` 记录的指标由它导出；未安装时为 no-op。此前 `AgentMetrics` 的数据写进无人读取的 Reader，从未导出。
+- `TraceExporter: "stdout"` 返回 `KindInvalidConfig` 错误。此前静默改用 noop，span 被丢弃而调用方不知情。不导出时显式写 `"noop"`。未知导出器的错误类别同样由 `KindInternal` 改为 `KindInvalidConfig`，错误信息带上导出器名称；OTLP 导出器创建失败（含底层连接错误）仍为 `KindInternal`。
+
 ### 修复：`devtools.Recorder` Writer panic 时关闭自有文件，`testing/replay` 大整数比较与批量写入失败回滚
 
 - `devtools` `Recorder`：宿主 Writer 在写入协程中 panic 时，按 `Path` 打开的自有文件仍会关闭，`Close` 返回 panic 错误。此前关闭自有文件只在写入循环正常结束后执行，panic 时被跳过，文件句柄泄漏。

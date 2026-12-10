@@ -18,14 +18,11 @@ func TestNewTelemetryProvider(t *testing.T) {
 		{
 			name: "default config",
 			config: &TelemetryConfig{
-				ServiceName:     "test-service",
-				ServiceVersion:  "1.0.0",
-				Environment:     "test",
-				TraceEnabled:    true,
-				TraceExporter:   "noop",
-				MetricsEnabled:  true,
-				MetricsExporter: "noop",
-				MetricsInterval: 60 * time.Second,
+				ServiceName:    "test-service",
+				ServiceVersion: "1.0.0",
+				Environment:    "test",
+				TraceEnabled:   true,
+				TraceExporter:  "noop",
 			},
 			wantErr: false,
 		},
@@ -42,20 +39,16 @@ func TestNewTelemetryProvider(t *testing.T) {
 				Environment:    "test",
 				TraceEnabled:   true,
 				TraceExporter:  "noop",
-				MetricsEnabled: false,
 			},
 			wantErr: false,
 		},
 		{
 			name: "metrics only",
 			config: &TelemetryConfig{
-				ServiceName:     "test-service",
-				ServiceVersion:  "1.0.0",
-				Environment:     "test",
-				TraceEnabled:    false,
-				MetricsEnabled:  true,
-				MetricsExporter: "noop",
-				MetricsInterval: 60 * time.Second,
+				ServiceName:    "test-service",
+				ServiceVersion: "1.0.0",
+				Environment:    "test",
+				TraceEnabled:   false,
 			},
 			wantErr: false,
 		},
@@ -92,7 +85,6 @@ func TestTelemetryProvider_GetTracer(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -115,13 +107,10 @@ func TestTelemetryProvider_GetTracer(t *testing.T) {
 
 func TestTelemetryProvider_GetMeter(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -144,14 +133,11 @@ func TestTelemetryProvider_GetMeter(t *testing.T) {
 
 func TestTelemetryProvider_Shutdown(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -168,14 +154,11 @@ func TestTelemetryProvider_Shutdown(t *testing.T) {
 
 func TestTelemetryProvider_ForceFlush(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -200,7 +183,6 @@ func TestDefaultTelemetryConfig(t *testing.T) {
 	assert.Equal(t, "development", config.Environment)
 	assert.True(t, config.TraceEnabled)
 	assert.Equal(t, "otlp", config.TraceExporter)
-	assert.True(t, config.MetricsEnabled)
 	assert.Equal(t, float64(1.0), config.TraceSampleRate)
 }
 
@@ -224,7 +206,6 @@ func TestTelemetryProvider_SamplingRate(t *testing.T) {
 				TraceEnabled:    true,
 				TraceExporter:   "noop",
 				TraceSampleRate: tt.sampleRate,
-				MetricsEnabled:  false,
 			}
 
 			provider, err := NewTelemetryProvider(config)
@@ -248,7 +229,6 @@ func BenchmarkTelemetryProvider_GetTracer(b *testing.B) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -268,7 +248,6 @@ func BenchmarkTelemetryProvider_CreateSpan(b *testing.B) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)

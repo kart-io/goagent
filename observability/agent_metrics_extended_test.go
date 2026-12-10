@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,13 +12,10 @@ import (
 
 func TestAgentMetrics_ConcurrentRecordRequest(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -54,13 +50,10 @@ func TestAgentMetrics_ConcurrentRecordRequest(t *testing.T) {
 
 func TestAgentMetrics_ConcurrentRecordToolCall(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -90,13 +83,10 @@ func TestAgentMetrics_ConcurrentRecordToolCall(t *testing.T) {
 
 func TestAgentMetrics_ConcurrentIncrementActiveAgents(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -133,13 +123,10 @@ func TestAgentMetrics_ConcurrentIncrementActiveAgents(t *testing.T) {
 
 func TestAgentMetrics_RecordRequest_WithVariousAttributes(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -191,13 +178,10 @@ func TestAgentMetrics_RecordRequest_WithVariousAttributes(t *testing.T) {
 
 func TestAgentMetrics_RecordError_WithVariousErrorTypes(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -232,13 +216,10 @@ func TestAgentMetrics_RecordError_WithVariousErrorTypes(t *testing.T) {
 
 func TestAgentMetrics_RecordLLMCall_WithVariousModels(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -274,13 +255,10 @@ func TestAgentMetrics_RecordLLMCall_WithVariousModels(t *testing.T) {
 
 func TestAgentMetrics_RecordMemoryOperation_WithVariousOperations(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -306,13 +284,10 @@ func TestAgentMetrics_RecordMemoryOperation_WithVariousOperations(t *testing.T) 
 
 func TestAgentMetrics_RecordChainExecution_WithVariousCombinations(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -347,13 +322,10 @@ func TestAgentMetrics_RecordChainExecution_WithVariousCombinations(t *testing.T)
 
 func TestAgentMetrics_HighFrequencyUpdates(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -375,13 +347,10 @@ func TestAgentMetrics_HighFrequencyUpdates(t *testing.T) {
 
 func TestAgentMetrics_DurationRanges(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -416,13 +385,10 @@ func TestAgentMetrics_DurationRanges(t *testing.T) {
 
 func TestAgentMetrics_SuccessFailureRates(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -450,13 +416,10 @@ func TestAgentMetrics_SuccessFailureRates(t *testing.T) {
 
 func BenchmarkAgentMetrics_RecordRequest_Concurrent(b *testing.B) {
 	provider, _ := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	defer provider.Shutdown(context.Background())
 
@@ -475,13 +438,10 @@ func BenchmarkAgentMetrics_RecordRequest_Concurrent(b *testing.B) {
 
 func BenchmarkAgentMetrics_RecordToolCall_Concurrent(b *testing.B) {
 	provider, _ := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	defer provider.Shutdown(context.Background())
 
@@ -497,13 +457,10 @@ func BenchmarkAgentMetrics_RecordToolCall_Concurrent(b *testing.B) {
 
 func BenchmarkAgentMetrics_IncrementActiveAgents_Concurrent(b *testing.B) {
 	provider, _ := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	defer provider.Shutdown(context.Background())
 
@@ -520,13 +477,10 @@ func BenchmarkAgentMetrics_IncrementActiveAgents_Concurrent(b *testing.B) {
 
 func BenchmarkAgentMetrics_MixedOperations(b *testing.B) {
 	provider, _ := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	})
 	defer provider.Shutdown(context.Background())
 

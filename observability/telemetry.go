@@ -6,13 +6,12 @@ import (
 	stderrors "errors"
 	"log"
 	"sync"
-	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/metric"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
@@ -28,7 +27,6 @@ import (
 // TelemetryProvider OpenTelemetry 提供者
 type TelemetryProvider struct {
 	tracerProvider *sdktrace.TracerProvider
-	meterProvider  *sdkmetric.MeterProvider
 	logger         *log.Logger
 	config         *TelemetryConfig
 	resource       *resource.Resource
@@ -45,23 +43,12 @@ type TelemetryConfig struct {
 
 	// Trace
 	TraceEnabled    bool    `json:"trace_enabled"`
-	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "stdout", "noop"
+	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "noop"
 	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
 	TraceSampleRate float64 `json:"trace_sample_rate"` // 0.0 to 1.0
 	// TraceInsecure sends OTLP traces over plaintext gRPC. When false the
 	// exporter uses TLS verified against the system certificate pool.
 	TraceInsecure bool `json:"trace_insecure"`
-
-	// Metrics
-	MetricsEnabled  bool          `json:"metrics_enabled"`
-	MetricsExporter string        `json:"metrics_exporter"` // "prometheus", "otlp", "noop"
-	MetricsEndpoint string        `json:"metrics_endpoint"`
-	MetricsInterval time.Duration `json:"metrics_interval"`
-
-	// Logs (optional)
-	LogsEnabled  bool   `json:"logs_enabled"`
-	LogsExporter string `json:"logs_exporter"`
-	LogsEndpoint string `json:"logs_endpoint"`
 
 	// Resource attributes
 	ResourceAttributes map[string]string `json:"resource_attributes"`
@@ -78,10 +65,6 @@ func DefaultTelemetryConfig() *TelemetryConfig {
 		TraceEndpoint:   "localhost:4317",
 		TraceSampleRate: 1.0,
 		TraceInsecure:   true,
-		MetricsEnabled:  true,
-		MetricsExporter: "prometheus",
-		MetricsInterval: 60 * time.Second,
-		LogsEnabled:     false,
 		ResourceAttributes: map[string]string{
 			"deployment.environment": "development",
 		},
@@ -110,15 +93,9 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 	if config.TraceEnabled {
 		tracerProvider, err := provider.initTracer(res)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to initialize tracer")
+			return nil, agentErrors.Wrap(err, agentErrors.KindOf(err), "failed to initialize tracer")
 		}
 		provider.tracerProvider = tracerProvider
-	}
-
-	// 初始化 Meter
-	if config.MetricsEnabled {
-		meterProvider := provider.initMeter(res)
-		provider.meterProvider = meterProvider
 	}
 
 	return provider, nil
@@ -167,13 +144,10 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 		if err != nil {
 			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP exporter")
 		}
-	case "stdout":
-		// stdout exporter 不再支持，使用 noop 替代
-		exporter = &noopExporter{}
 	case "noop":
 		exporter = &noopExporter{}
 	default:
-		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "unsupported trace exporter")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unsupported trace exporter %q", p.config.TraceExporter)
 	}
 
 	// 创建采样器
@@ -222,20 +196,6 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 	return exporter, nil
 }
 
-// initMeter 初始化 Meter
-func (p *TelemetryProvider) initMeter(res *resource.Resource) *sdkmetric.MeterProvider {
-	// 创建 Manual Reader
-	reader := sdkmetric.NewManualReader()
-
-	// 创建 Meter Provider
-	meterProvider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(reader),
-	)
-
-	return meterProvider
-}
-
 // GetTracer 获取 Tracer
 func (p *TelemetryProvider) GetTracer(name string) trace.Tracer {
 	if p.tracerProvider == nil {
@@ -244,13 +204,11 @@ func (p *TelemetryProvider) GetTracer(name string) trace.Tracer {
 	return p.tracerProvider.Tracer(name)
 }
 
-// GetMeter 获取 Meter
+// GetMeter returns a meter from the global MeterProvider. TelemetryProvider
+// does not export metrics itself; hosts that want them install a MeterProvider
+// with otel.SetMeterProvider. Without one the meter is a no-op.
 func (p *TelemetryProvider) GetMeter(name string) metric.Meter {
-	if p.meterProvider == nil {
-		// Return a noop meter provider's meter
-		return sdkmetric.NewMeterProvider().Meter(name)
-	}
-	return p.meterProvider.Meter(name)
+	return otel.GetMeterProvider().Meter(name)
 }
 
 // Shutdown 关闭
@@ -260,18 +218,6 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 	if p.tracerProvider != nil {
 		if shutdownErr := p.tracerProvider.Shutdown(ctx); shutdownErr != nil {
 			err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown tracer provider")
-		}
-	}
-
-	if p.meterProvider != nil {
-		if shutdownErr := p.meterProvider.Shutdown(ctx); shutdownErr != nil {
-			if err != nil {
-				// Combine errors - append the meter provider shutdown error
-				meterErr := agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown meter provider")
-				err = agentErrors.Wrap(err, agentErrors.KindInternal, meterErr.Error())
-			} else {
-				err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown meter provider")
-			}
 		}
 	}
 
@@ -296,18 +242,6 @@ func (p *TelemetryProvider) ForceFlush(ctx context.Context) error {
 	if p.tracerProvider != nil {
 		if flushErr := p.tracerProvider.ForceFlush(ctx); flushErr != nil {
 			err = agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush tracer provider")
-		}
-	}
-
-	if p.meterProvider != nil {
-		if flushErr := p.meterProvider.ForceFlush(ctx); flushErr != nil {
-			if err != nil {
-				// Combine errors - append the meter provider flush error
-				meterErr := agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush meter provider")
-				err = agentErrors.Wrap(err, agentErrors.KindInternal, meterErr.Error())
-			} else {
-				err = agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush meter provider")
-			}
 		}
 	}
 

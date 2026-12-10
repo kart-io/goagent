@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -95,14 +97,36 @@ func TestNewTelemetryProviderLeavesGlobalsToHost(t *testing.T) {
 	otel.SetMeterProvider(hostMP)
 
 	p, err := NewTelemetryProvider(&TelemetryConfig{
-		ServiceName:    "svc",
-		TraceEnabled:   true,
-		TraceExporter:  "noop",
-		MetricsEnabled: true,
+		ServiceName:   "svc",
+		TraceEnabled:  true,
+		TraceExporter: "noop",
 	})
 	require.NoError(t, err)
 	defer func() { _ = p.Shutdown(context.Background()) }()
 
 	assert.Equal(t, hostTP, otel.GetTracerProvider(), "全局 TracerProvider 由宿主决定")
 	assert.Equal(t, hostMP, otel.GetMeterProvider(), "全局 MeterProvider 由宿主决定")
+}
+
+func TestAgentMetricsUsesHostMeterProvider(t *testing.T) {
+	t.Cleanup(func() { otel.SetMeterProvider(noop.NewMeterProvider()) })
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+
+	p, err := NewTelemetryProvider(&TelemetryConfig{ServiceName: "svc"})
+	require.NoError(t, err)
+	defer func() { _ = p.Shutdown(context.Background()) }()
+	m, err := NewAgentMetrics(p, "agent")
+	require.NoError(t, err)
+	m.RecordRequest(context.Background(), 0.1, true)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var names []string
+	for _, sm := range rm.ScopeMetrics {
+		for _, md := range sm.Metrics {
+			names = append(names, md.Name)
+		}
+	}
+	assert.Contains(t, names, "agent.requests.total", "宿主安装的 MeterProvider 应收到 AgentMetrics 的数据")
 }

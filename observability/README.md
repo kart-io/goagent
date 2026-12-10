@@ -4,7 +4,7 @@
 
 | 能力 | 入口 | Tracer / 注册表 |
 |---|---|---|
-| Provider 追踪与 OTel 指标 | `TelemetryProvider`、`AgentTracer`、`AgentMetrics` | Provider 自有的 TracerProvider / MeterProvider |
+| Provider 追踪与 OTel 指标 | `TelemetryProvider`、`AgentTracer`、`AgentMetrics` | 追踪用 Provider 自有的 TracerProvider；指标用宿主安装的全局 MeterProvider |
 | 包级追踪函数与分布式传播 | `StartAgentSpan` 等函数、`DistributedTracer`、`CrossServiceTracer` | OTel 全局 TracerProvider 与 propagator |
 | Prometheus 指标 | `GetMetrics`、`RecordAgentExecution` 等函数 | Prometheus 默认注册表（`promauto`） |
 
@@ -33,14 +33,14 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 |------|--------|------|
 | `ServiceName` / `ServiceVersion` / `Environment` | `agent-service` / `1.0.0` / `development` | 写入 resource |
 | `TraceEnabled` | true | |
-| `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出；`stdout` 与 `noop` 都不导出 |
+| `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出，`noop` 不导出；其他取值（含 `stdout`）返回 `KindInvalidConfig` 错误 |
 | `TraceEndpoint` | `localhost:4317` | |
 | `TraceSampleRate` | 1.0 | |
 | `TraceInsecure` | true | 为 true 时 OTLP 走明文 gRPC；为 false 时走 TLS，按系统证书池校验。自行构造配置或从配置文件加载时未写该字段即为 TLS，连明文 collector 须写 `trace_insecure: true` |
-| `MetricsEnabled` / `MetricsInterval` | true / 60s | |
-| `MetricsExporter` | `prometheus` | 当前不影响行为：MeterProvider 使用 ManualReader，OTel 指标不会被自动导出 |
 
 方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。
+
+`TelemetryProvider` 只导出追踪，不创建 MeterProvider：`GetMeter` 取全局 MeterProvider 的 Meter。宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`AgentMetrics` 的数据由它导出；未安装时为 no-op。
 
 ## AgentTracer
 

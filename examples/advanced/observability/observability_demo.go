@@ -61,9 +61,6 @@ func main() {
 		TraceEnabled:    true,
 		TraceExporter:   "noop", // 使用 noop 导出器用于演示
 		TraceSampleRate: 1.0,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
 	}
 
 	provider, err := observability.NewTelemetryProvider(telemetryConfig)
@@ -76,6 +73,7 @@ func main() {
 	// 2. 创建 Tracer 和 Metrics
 	fmt.Println("2. Creating Tracer and Metrics...")
 	tracer := observability.NewAgentTracer(provider, "example-tracer")
+	// 指标写入 OTel 全局 MeterProvider；本示例未用 otel.SetMeterProvider 安装，记录为 no-op。
 	metrics, err := observability.NewAgentMetrics(provider, "example-metrics")
 	if err != nil {
 		log.Fatalf("Failed to create metrics: %v", err)

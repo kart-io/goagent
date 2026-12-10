@@ -18,7 +18,6 @@ func TestNewAgentTracer(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -35,7 +34,6 @@ func TestAgentTracer_StartSpan(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -59,7 +57,6 @@ func TestAgentTracer_SpanFromContext(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -83,7 +80,6 @@ func TestAgentTracer_AddEvent(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -109,7 +105,6 @@ func TestAgentTracer_SetAttributes(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -135,7 +130,6 @@ func TestAgentTracer_RecordError(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -158,7 +152,6 @@ func TestAgentTracer_SetStatus(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -180,7 +173,6 @@ func TestAgentTracer_StartAgentSpan(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -203,7 +195,6 @@ func TestAgentTracer_StartToolSpan(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -226,7 +217,6 @@ func TestAgentTracer_StartLLMSpan(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -249,7 +239,6 @@ func TestAgentTracer_WithSpanContext(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	require.NoError(t, err)
 	defer provider.Shutdown(context.Background())
@@ -320,7 +309,6 @@ func BenchmarkAgentTracer_StartSpan(b *testing.B) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	defer provider.Shutdown(context.Background())
 
@@ -341,7 +329,6 @@ func BenchmarkAgentTracer_WithSpanContext(b *testing.B) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	})
 	defer provider.Shutdown(context.Background())
 
