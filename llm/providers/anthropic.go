@@ -376,6 +376,8 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 		send := func(chunk *agentllm.StreamChunk) bool {
 			chunk.Index, chunk.Timestamp = index, execscope.Now(ctx)
 			index++
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- chunk:
 				return true

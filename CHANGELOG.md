@@ -117,6 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：模型错误分类先看状态码，OpenAI 兼容流中途的错误可重试，Gemini 流受空闲与总时限约束
+
+- `llm.ClassifyError` 只在没有状态码或状态码为 400、413、422 时按错误文本判断上下文超长。此前 429 或 5xx 的文本里出现 "too many tokens" 之类片段（如 Bedrock 限流经 OpenAI 兼容网关返回 "Too many tokens, please wait before trying again."）会被判为上下文超长：不重试，装配了压缩钩子时还会丢掉历史后重发。代价是：把上下文超长报成 5xx 的网关现在按服务端错误重试，不再触发压缩；这类网关需要压缩时，可在 `builder.Config.RequestErrorHooks` 中注册自己的钩子，按 `RequestFailure.Err` 判断后返回压缩过的消息重试。
+- OpenAI 兼容流已开始后经 error 帧报告的失败（不带 HTTP 状态码）按 `code`、`type` 推出状态码：`server_error` 为 500、`rate_limit_exceeded` 为 429，可重试；`insufficient_quota` 为额度耗尽；`invalid_api_key` 为 401；`context_length_exceeded`、`invalid_request_error` 为 400；`model_not_found` 为 404。此前一律不可重试，与 Anthropic 不一致。只识别字符串形式的 `code`，数字 `code` 按 `type` 查表；未登记的类型仍为内部错误。
+- Gemini 流式请求此前忽略 `llm.WithStreamIdleTimeout` 与 `llm.WithStreamTimeout`，上游停住时要等到总超时或调用方取消。现在与 OpenAI 兼容、Anthropic 流一致，超限以可重试的超时结束。
+- 三类流的空闲计时不再包含等待调用方读取的时间。此前调用方每片读得比 `StreamIdleTimeout` 慢时，即使上游数据早已到达，流也会被报成“没有新数据”的可重试超时并可能被重发。
+
 ### 修复：`read_spill` 的输出不再被 spill 钩子再次落盘
 
 此前 spill 钩子对 `read_spill` 的结果同样生效，默认配置下（单行上限 2000 字符、默认读 2000 行）`read_spill` 一次输出远超 `MaxBytes`，又被落成新的 spill 文件、只返回预览，模型不主动传很小的 `limit` 就读不到内容，反复落盘浪费回合。现在钩子跳过 `read_spill`，`read_spill` 的输出连同行号不超过 `MaxBytes`：再加一行就超出时停下，并在 `note` 中给出续读的 offset；单行就超出时截断这一行并以 `…` 结尾，该行其余部分读不到；`MaxBytes` 小到放不下行号与 `…`（约 11 字节）时仍返回这一行，输出略超上限。`ReadLimitLines` 为 0 时也受这一上限约束，不再一次读到文件末尾。

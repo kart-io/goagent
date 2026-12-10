@@ -52,11 +52,34 @@ func openAIProviderError(err error, retryAfter time.Duration, quotaMarkers []str
 	var reqErr *openai.RequestError
 	if errors.As(err, &apiErr) {
 		e.StatusCode = apiErr.HTTPStatusCode
+		if e.StatusCode == 0 {
+			e.StatusCode = openAIStreamErrorStatus(apiErr)
+		}
 		e.QuotaExhausted = quotaExhausted(apiErr, quotaMarkers)
 	} else if errors.As(err, &reqErr) {
 		e.StatusCode = reqErr.HTTPStatusCode
 	}
 	return e
+}
+
+// openAIStreamErrorStatuses 是流已开始后 error 帧的 code 或 type 在非流式响应中对应的状态码；
+// 这类帧不带 HTTP 状态码，不映射就一律不可重试。
+var openAIStreamErrorStatuses = map[string]int{
+	"invalid_request_error":   http.StatusBadRequest,
+	"context_length_exceeded": http.StatusBadRequest,
+	"invalid_api_key":         http.StatusUnauthorized,
+	"model_not_found":         http.StatusNotFound,
+	"rate_limit_exceeded":     http.StatusTooManyRequests,
+	"insufficient_quota":      http.StatusTooManyRequests,
+	"server_error":            http.StatusInternalServerError,
+}
+
+// openAIStreamErrorStatus 先查 code 再查 type：code 更具体，如 type 为 invalid_request_error、code 为 invalid_api_key。
+func openAIStreamErrorStatus(e *openai.APIError) int {
+	if code, _ := e.Code.(string); openAIStreamErrorStatuses[code] != 0 {
+		return openAIStreamErrorStatuses[code]
+	}
+	return openAIStreamErrorStatuses[e.Type]
 }
 
 // quotaExhausted 识别 OpenAI 兼容服务的额度耗尽。OpenAI 以 insufficient_quota 标在 code 或 type 上；

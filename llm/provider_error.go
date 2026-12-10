@@ -150,6 +150,10 @@ var contextLengthMarkers = []string{
 	"prompt is too long", "too many tokens", "input is too long", "reduce the length",
 }
 
+// contextLengthStatuses 是允许按错误文本判为上下文超长的状态码；限流、服务端等状态码已说明原因，
+// 其文本里的同类片段（如 Bedrock 限流的 "Too many tokens"）不改变分类。0 表示没有状态码。
+var contextLengthStatuses = map[int]bool{0: true, 400: true, 413: true, 422: true}
+
 // ErrorClassifier optionally overrides or extends ClassifyError for custom
 // gateways or provider-specific error formats. Returning handled=true stops
 // further classification.
@@ -170,7 +174,9 @@ func ClassifyErrorWith(err error, classifiers ...ErrorClassifier) ClassifiedErro
 }
 
 // ClassifyError classifies a model request error, reusing ProviderError's
-// status code and transience checks.
+// status code and transience checks. Context-length wording in the error text
+// counts only without a status code or with 400, 413, or 422; a 429 or 5xx is
+// classified by its status whatever the text says.
 func ClassifyError(err error) ClassifiedError {
 	switch {
 	case err == nil:
@@ -178,14 +184,17 @@ func ClassifyError(err error) ClassifiedError {
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		return ClassifiedError{Reason: ReasonCanceled}
 	}
-	text := strings.ToLower(err.Error())
-	for _, marker := range contextLengthMarkers {
-		if strings.Contains(text, marker) {
-			return ClassifiedError{Reason: ReasonContextLength, ShouldCompress: true}
+	var pe *ProviderError
+	isProvider := errors.As(err, &pe)
+	if !isProvider || contextLengthStatuses[pe.StatusCode] {
+		text := strings.ToLower(err.Error())
+		for _, marker := range contextLengthMarkers {
+			if strings.Contains(text, marker) {
+				return ClassifiedError{Reason: ReasonContextLength, ShouldCompress: true}
+			}
 		}
 	}
-	var pe *ProviderError
-	if !errors.As(err, &pe) {
+	if !isProvider {
 		return ClassifiedError{Reason: ReasonUnknown}
 	}
 	c := ClassifiedError{Retryable: pe.Retryable()}

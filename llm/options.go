@@ -97,8 +97,8 @@ func WithTimeout(timeout time.Duration) ClientOption {
 // WithStreamIdleTimeout sets the maximum gap between two data receipts in a
 // streaming response; when exceeded, the stream is aborted with a retryable
 // timeout. An overloaded server may stall after sending only the first chunk,
-// which the response header timeout (WithTimeout) does not cover. 0 means no
-// limit.
+// which the response header timeout (WithTimeout) does not cover. Time spent
+// waiting for the caller to read a chunk does not count. 0 means no limit.
 func WithStreamIdleTimeout(d time.Duration) ClientOption {
 	return func(c *LLMOptions) { c.StreamIdleTimeout = max(d, 0) }
 }

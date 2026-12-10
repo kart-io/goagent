@@ -128,6 +128,8 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			chunk.Index = index
 			index++
 			chunk.Timestamp = execscope.Now(ctx)
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- chunk:
 				return true

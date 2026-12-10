@@ -55,7 +55,7 @@ models, err := client.ListModels(ctx) // 读取 /models
 ## 行为说明
 
 - `APIKey`、`BaseURL`、`Model` 依次取显式选项、提供商环境变量、内置默认值（名称定义在 `constants`，如 `constants.EnvOpenAIAPIKey`）。除 Ollama 外，缺少 API key 时构造函数返回错误。构造函数不发起请求。
-- 未传 `llm.WithTimeout` 时所有客户端都不设超时。对 OpenAI 兼容客户端、DeepSeek 和 Anthropic，超时只限制等待响应头，长流不会被截断；这些客户端上 `llm.WithStreamIdleTimeout` 与 `llm.WithStreamTimeout` 会以可重试超时中止停滞或过长的流。
+- 未传 `llm.WithTimeout` 时所有客户端都不设超时。对 OpenAI 兼容客户端、DeepSeek 和 Anthropic，超时只限制等待响应头，长流不会被截断；这些客户端上 `llm.WithStreamIdleTimeout` 与 `llm.WithStreamTimeout` 会以可重试超时中止停滞或过长的流。Gemini 的超时限制整个流式请求，这两项流式限制同样生效。
 - Anthropic、Gemini 和 DeepSeek 流式不做 SDK 隐式重试；一次调用对应一次上游请求。
 - Anthropic 不发送 `temperature` 与 `top_p`，拒绝负数 `WithMaxTokens`，max tokens 为 0 时使用 `constants.DefaultClientMaxTokens`，并拒绝非文本响应格式。
 - 单次请求的推理配置（`CompletionRequest.Reasoning`）被 OpenAI、MiniMax、Gemini、DeepSeek 接受（DeepSeek 只接受 effort `"none"`，改发 thinking 禁用；OpenAI 兼容路径拒绝 thinking budget）。客户端级 `llm.WithReasoning` 只被 OpenAI、DeepSeek、Gemini 的构造函数接受。其余提供商返回错误而不是忽略。

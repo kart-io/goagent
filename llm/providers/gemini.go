@@ -237,22 +237,29 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 		return nil, err
 	}
 	ctx, cancel := p.WithTimeout(ctx)
-	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(ctx, p.GetModel(req.Model), contents, cfg))
+	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
+	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(watch.ctx, p.GetModel(req.Model), contents, cfg))
 	first, err, ok := geminiSDKNext(next)
 	if err != nil || !ok {
 		stop()
+		if stall := watch.stalled(); stall != nil && err != nil {
+			err = stall
+		}
+		watch.stop()
 		cancel()
 		if err == nil {
 			return nil, io.ErrUnexpectedEOF
 		}
 		return nil, geminiProviderError(err)
 	}
+	watch.touch()
 	// One terminal slot retains evidence even when the caller cancels before
 	// reading the failure. Cancellation may discard a pending text delta.
 	out := make(chan *agentllm.StreamChunk, 1)
 	go func() {
 		defer close(out)
 		defer cancel()
+		defer watch.stop()
 		defer stop()
 		index := 0
 		send := func(c *agentllm.StreamChunk) bool {
@@ -260,6 +267,8 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			index++
 			c.Timestamp = execscope.Now(ctx)
 			c.Role = shared.RoleAssistant
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- c:
 				return true
@@ -317,12 +326,16 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			}
 			resp, err, ok = geminiSDKNext(next)
 			if err != nil {
+				if stall := watch.stalled(); stall != nil {
+					err = stall
+				}
 				fail(geminiProviderError(err))
 				return
 			}
 			if !ok {
 				break
 			}
+			watch.touch()
 		}
 		if total.FinishReason != "stop" && total.FinishReason != "tool_calls" {
 			total.ToolCalls = nil

@@ -137,3 +137,34 @@ func TestProviderErrorCode(t *testing.T) {
 		})
 	}
 }
+
+// 状态码已说明是限流或服务端故障时，错误文本里的上下文超长片段不能改变分类。
+func TestClassifyErrorStatusBeforeContextLengthText(t *testing.T) {
+	const text = "Too many tokens, please wait before trying again."
+	cases := []struct {
+		name     string
+		err      error
+		reason   ErrorReason
+		compress bool
+	}{
+		{"429", &ProviderError{StatusCode: 429, Err: errors.New(text)}, ReasonRateLimit, false},
+		{"503", &ProviderError{StatusCode: 503, Err: errors.New("context length: upstream busy")}, ReasonServer, false},
+		{"401", &ProviderError{StatusCode: 401, Err: errors.New("reduce the length of your key")}, ReasonAuth, false},
+		{"400", &ProviderError{StatusCode: 400, Err: errors.New("This model's maximum context length is 8192 tokens")}, ReasonContextLength, true},
+		{"422", &ProviderError{StatusCode: 422, Err: errors.New("prompt is too long")}, ReasonContextLength, true},
+		{"402", &ProviderError{StatusCode: 402, Err: errors.New(text)}, ReasonQuota, false},
+		{"404", &ProviderError{StatusCode: 404, Err: errors.New("reduce the length of the model name")}, ReasonNotFound, false},
+		// 网关把上下文超长报成 5xx 时按服务端错误处理，不压缩。
+		{"500", &ProviderError{StatusCode: 500, Err: errors.New("This model's maximum context length is 8192 tokens")}, ReasonServer, false},
+		{"413", &ProviderError{StatusCode: 413, Err: errors.New("request entity too large")}, ReasonContextLength, true},
+		{"无状态码", &ProviderError{Err: errors.New(text)}, ReasonContextLength, true},
+		{"非 ProviderError", errors.New(text), ReasonContextLength, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := ClassifyError(c.err)
+			require.Equal(t, c.reason, got.Reason)
+			require.Equal(t, c.compress, got.ShouldCompress)
+		})
+	}
+}

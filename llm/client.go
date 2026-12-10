@@ -123,10 +123,10 @@ type LLMOptions struct {
 	// Network settings.
 	Timeout int `json:"timeout"` // request timeout in seconds
 	// StreamIdleTimeout is the maximum gap between two data receipts in a streaming
-	// response, and StreamTimeout is the upper bound on the total duration of one
+	// response, excluding time spent waiting for the caller to read, and StreamTimeout is the upper bound on the total duration of one
 	// streaming request; when exceeded, the stream is aborted with a retryable
-	// timeout error. 0 means no limit. They currently apply to OpenAI-compatible
-	// tool streams (including DeepSeek).
+	// timeout error. 0 means no limit. They apply to OpenAI-compatible (including
+	// DeepSeek), Anthropic, and Gemini streams.
 	StreamIdleTimeout time.Duration `json:"stream_idle_timeout,omitzero"`
 	StreamTimeout     time.Duration `json:"stream_timeout,omitzero"`
 	// DisableStreamUsage stops OpenAI-compatible streaming requests (including
