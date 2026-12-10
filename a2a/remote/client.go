@@ -111,6 +111,7 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 // Connect 使用宿主 HTTP client 完成能力发现和传输；调用方负责 Destroy。
 // 返回官方客户端，直接支持流式发送、重订阅、查询与取消。
+// 只跟随同源重定向，跨源重定向返回 KindInvalidConfig 错误。
 // 只使用 Agent Card 中与发现地址同源的接口：宿主 client 可能带凭证，不能被远端声明的地址引向其他主机；
 // 接口部署在其他源时，由宿主自行校验 Agent Card 后用 a2aclient.NewFromCard 连接。
 func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2aclient.Client, error) {
@@ -123,18 +124,49 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		httpClient = *client
 	}
 	httpClient.Transport = principalTransport{base: httpClient.Transport}
+	// 重定向后的请求同样经过 principalTransport，307/308 还会重发带 Principal 元数据的请求体，所以只跟随同源重定向。
+	hostCheck := httpClient.CheckRedirect
+	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !sameOrigin(req.URL, u) {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 不跟随跨源重定向")
+		}
+		if hostCheck != nil {
+			return hostCheck(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 重定向次数超过 %d", maxRedirects)
+		}
+		return nil
+	}
 	card, err := agentcard.NewResolver(&httpClient).Resolve(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
 	card.SupportedInterfaces = slices.DeleteFunc(card.SupportedInterfaces, func(i *a2a.AgentInterface) bool {
 		target, err := url.Parse(i.URL)
-		return err != nil || target.Scheme != u.Scheme || !strings.EqualFold(target.Host, u.Host)
+		return err != nil || !sameOrigin(target, u)
 	})
 	if len(card.SupportedInterfaces) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A Agent Card 没有与发现地址同源的接口")
 	}
 	return a2aclient.NewFromCard(ctx, card, a2aclient.WithDefaultsDisabled(), a2aclient.WithJSONRPCTransport(&httpClient), a2aclient.WithRESTTransport(&httpClient))
+}
+
+// maxRedirects 与 net/http 未设置 CheckRedirect 时的默认上限一致。
+const maxRedirects = 10
+
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && originPort(a) == originPort(b)
+}
+
+func originPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 type agentTool struct{ *tools.BaseTool }

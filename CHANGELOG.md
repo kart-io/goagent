@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：A2A 客户端跟随跨源重定向时把 principal 发给第三方
+
+`a2a/remote.Connect` 给宿主 `http.Client` 装上 principal 传输层后，Go 默认跟随重定向，重定向后的请求同样经过这一层，带上 `X-GoAgent-Principal` 头；307/308 还会把带 principal 元数据的请求体原样重发。远端 Agent 或中间人返回指向其他源的重定向，就能拿到调用方身份。现在只跟随与发现地址同源（scheme、host、port 一致，省略的端口按 http 80、https 443 计）的重定向，跨源重定向返回 `KindInvalidConfig` 错误；宿主自己设置的 `CheckRedirect` 仍对同源重定向生效，未设置时沿用 10 次上限。依赖跨源重定向访问 Agent 的部署需改为直接配置最终地址。
+
 ### 修复：结构化解析按子串匹配字段名，ReAct 多行 Action Input 被截断，JSON 提取被前置括号带偏
 
 - `StructuredOutputParser` 的字段名须位于行首（允许缩进、`- `/`1. `/`> ` 等列表或引用前缀与 `**` 加粗），`id` 不再命中 `paid: ...`。同一行内并列多个字段（`a: 1, b: 2`）的写法不再支持。
