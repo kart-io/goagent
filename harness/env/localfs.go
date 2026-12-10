@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,6 +22,9 @@ import (
 type LocalFS struct {
 	root string
 }
+
+// maxLocalReadBytes 限制 ReadFile 一次读入内存的大小，超出时返回错误而不是耗尽内存。
+const maxLocalReadBytes = 256 << 20
 
 // 按真实绝对路径分片，让不同实例及重叠根目录中的同一路径共享锁，且不随访问路径数增长。
 // 分片碰撞只会降低并行度；等待可取消。直接通过 os 或其他进程写入不参与该协调。
@@ -154,11 +158,57 @@ func (l *LocalFS) ReadFile(ctx context.Context, p string) ([]byte, Version, erro
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := os.ReadFile(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	data, err := readRegular(abs, p)
 	if err != nil {
 		return nil, "", err
 	}
 	return data, versionOf(data), nil
+}
+
+// readRegular 只读取普通文件：FIFO、设备文件的打开或读取可能永久阻塞，过大的文件会耗尽内存。
+// 打开前后各检查一次，解析到打开之间被替换的窗口与 LocalFS 文档所述一致。
+func readRegular(abs, p string) ([]byte, error) {
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReadable(fi, p); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if err := checkReadable(fi, p); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxLocalReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxLocalReadBytes {
+		return nil, fmt.Errorf("%s exceeds the %d-byte read limit", p, maxLocalReadBytes)
+	}
+	return data, nil
+}
+
+func checkReadable(fi fs.FileInfo, p string) error {
+	switch {
+	case fi.IsDir():
+		return fmt.Errorf("%s is a directory", p)
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file", p)
+	case fi.Size() > maxLocalReadBytes:
+		return fmt.Errorf("%s exceeds the %d-byte read limit", p, maxLocalReadBytes)
+	}
+	return nil
 }
 
 // WriteFile 实现 FileSystem。
@@ -186,7 +236,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 			return "", ErrExists
 		}
 		if intent.IfVersion != "" {
-			current, err := os.ReadFile(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
+			current, err := readRegular(abs, p)
 			if err != nil {
 				return "", err
 			}

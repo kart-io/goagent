@@ -24,7 +24,8 @@ type RecorderConfig struct {
 	MaxEvents     int       `json:"max_events"`
 }
 
-// RecorderStats reports accepted and dropped events independently of business output.
+// RecorderStats reports written and dropped events independently of business output.
+// Dropped counts events rejected by the queue or the event limit and events lost to a Writer failure.
 type RecorderStats struct{ Recorded, Dropped uint64 }
 
 // Recorder is a nonblocking Observer. A custom Writer must eventually return.
@@ -94,12 +95,15 @@ func (r *Recorder) write() {
 	// 宿主提供的 Writer 在本 goroutine 中 panic 时，经全局 PanicHandler 转换后由 Close 返回；之后的事件不再写出。
 	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &r.err)
 	for e := range r.queue {
-		if r.err == nil {
-			if err := json.Encode(r.writer, e); err != nil {
-				r.err = err
-			} else {
-				r.written.Add(1)
-			}
+		if r.err != nil {
+			r.dropped.Add(1)
+			continue
+		}
+		if err := json.Encode(r.writer, e); err != nil {
+			r.err = err
+			r.dropped.Add(1)
+		} else {
+			r.written.Add(1)
 		}
 	}
 	if n := r.dropped.Load(); n > 0 && r.err == nil {

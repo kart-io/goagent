@@ -117,6 +117,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：httpclient 默认只重试幂等方法；LocalFS 只读普通文件；插件启动 panic 回滚；管理面游标与并发取消修复
+
+- `utils/httpclient`：客户端只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE。此前 `DefaultConfig()`/`Default()` 的 3 次重试同样作用于 POST、PATCH，连接在服务端已处理请求后断开时会重复提交。依赖 POST 自动重试的宿主须自行加重试条件。
+- `utils/httpclient`：`GetOrCreateClient` 的缓存最多保留 128 个客户端，超出时淘汰最早加入的，被淘汰的客户端不关闭。此前请求头随令牌轮换变化时缓存无上限增长。`SetCachingEnabled` 与并发查找不再有数据竞争。
+- `harness/env` `LocalFS.ReadFile`：只读普通文件，目录、FIFO、设备等返回 error，单个文件超过 256 MiB 返回 error；打开后再次检查文件类型，ctx 已结束时不读取。此前读取无写端的 FIFO 会永久阻塞，读取超大文件会耗尽内存。`IfVersion` 写入读取旧内容时同样受此限制。
+- `plugin` `Host.Start`：插件 `Start` panic 时转为 `errors.PanicError`，逆序停止已启动的插件，Host 进入已停止状态，插件持有的 `Env` 不能再提供资源。此前 panic 直接穿透，已启动的插件不被停止，`Env` 的启动窗口一直打开。
+- `utils` `MultiCloser`：`Add` 与 `Close` 可并发调用；`Close` 只执行一次，之后返回 nil；`Close` 之后 `Add` 的 Closer 会被立即关闭。此前并发调用有数据竞争，重复 `Close` 会重复关闭各资源。
+- `devtools` `Recorder`：Writer 失败后未写出的事件计入 `Stats().Dropped`。此前这些事件既不算写出也不算丢弃。
+- `management` 构建重试：读取历史 attempt 分页时游标改用 `FormatCursor`，统一为 UTC。此前 attempt 创建时间带非 UTC 时区时游标格式与存储约定不一致。
+- `management/a2a` `CancelTask`：幂等键由任务 ID 与修订号确定，同一修订上的并发取消请求共用一次取消结果。此前每次请求生成随机键，并发取消运行中的任务时只有一个成功，其余返回冲突。
+
 ### 破坏性变更：回写门禁按载荷判重，审批合并按主体隔离，结果缓存只服务只读且有作用域的调用，API 工具收紧网段与响应头
 
 - `tools` 回写门禁：`state.WritebackReceipt` 新增 `PayloadDigest`（载荷规范 JSON 的 SHA-256 十六进制）。同一工具同一幂等键只有载荷相同时才裁决为 `noop`；换了载荷裁决为 `blocked`，违规项为 `idempotency_key`。此前新载荷被静默丢弃，模型却收到成功结果。升级前写下、没有 `PayloadDigest` 的回执，其幂等键的任何复用都判为 `blocked`。

@@ -150,9 +150,7 @@ func (h *Host) Start(ctx context.Context) error {
 		err := ctx.Err()
 		if err == nil {
 			env := h.envs[p.Name()]
-			env.starting.Store(true)
-			err = s.Start(ctx, env)
-			env.starting.Store(false)
+			err = startPlugin(ctx, s, env)
 			if err != nil {
 				err = fmt.Errorf("插件 %q 启动失败：%w", p.Name(), err)
 			}
@@ -182,6 +180,18 @@ func (h *Host) Stop(ctx context.Context) error {
 	}
 	h.state = hostStopped
 	return h.stopStarted(ctx)
+}
+
+// startPlugin 把插件 Start 中的 panic 转成错误，由调用方按失败回滚已启动的插件；Env 的启动窗口在任何情况下都会关闭。
+func startPlugin(ctx context.Context, s Starter, env *Env) (err error) {
+	env.starting.Store(true)
+	defer env.starting.Store(false)
+	defer func() {
+		if p := recover(); p != nil {
+			err = agentErrors.NewPanicError("plugin.Start", p)
+		}
+	}()
+	return s.Start(ctx, env)
 }
 
 func (h *Host) stopStarted(ctx context.Context) error {

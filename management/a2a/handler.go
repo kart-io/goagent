@@ -11,12 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	api "github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
-	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
 	mg "github.com/kart-io/goagent/management"
@@ -242,7 +242,7 @@ func (h *Handler) CancelTask(ctx context.Context, r *api.CancelTaskRequest) (*ap
 	if t.State.Terminal() {
 		return nil, api.ErrTaskNotCancelable
 	}
-	t, err = h.service.Management.CancelTask(ctx, a, mg.CancelTaskRequest{TaskID: t.ID, IdempotencyKey: protocol.Key(a, h.cfg.AgentID, "cancel/"+uuid.NewString()), ExpectedRevision: t.Revision, Reason: "A2A 请求取消"})
+	t, err = h.service.Management.CancelTask(ctx, a, mg.CancelTaskRequest{TaskID: t.ID, IdempotencyKey: protocol.Key(a, h.cfg.AgentID, "cancel/"+t.ID+"/"+strconv.FormatInt(t.Revision, 10)), ExpectedRevision: t.Revision, Reason: "A2A 请求取消"})
 	if err != nil {
 		return nil, translate(err)
 	}

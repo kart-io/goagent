@@ -2,7 +2,6 @@ package management
 
 import (
 	"context"
-	"time"
 )
 
 // RetryableBuildError 由 Factory 显式声明：本次 Build 未执行任务、未产生业务副作用，
@@ -56,7 +55,7 @@ func nextAttemptNumber(ctx context.Context, reader Reader, task Task) (int, erro
 			return maximum + 1, nil
 		}
 		last := attempts[len(attempts)-1]
-		query.Cursor = last.CreatedAt.Format(time.RFC3339Nano) + "|" + last.ID
+		query.Cursor = FormatCursor(last.CreatedAt, last.ID)
 	}
 }
 

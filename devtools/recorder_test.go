@@ -35,3 +35,15 @@ func TestRecorderReportsDiskFailure(t *testing.T) {
 	r.Observe(context.Background(), observe.Event{Type: "node_start"})
 	require.ErrorContains(t, r.Close(context.Background()), "disk failed")
 }
+
+func TestRecorderCountsEventsLostToWriterFailure(t *testing.T) {
+	r, err := NewRecorder(RecorderConfig{Writer: badWriter{}, QueueCapacity: 8})
+	require.NoError(t, err)
+	for range 3 {
+		r.Observe(context.Background(), observe.Event{Type: "node_start"})
+	}
+	require.ErrorContains(t, r.Close(context.Background()), "disk failed")
+	stats := r.Stats()
+	require.Equal(t, uint64(0), stats.Recorded)
+	require.Equal(t, uint64(3), stats.Dropped, "写出失败及其后的事件计入 Dropped")
+}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -93,7 +94,8 @@ func NewClient(config *Config) *Client {
 		SetHeaders(config.Headers).
 		SetLogger(newRestyLogger(os.Stderr)).
 		OnRequestLog(func(l *resty.RequestLog) error { maskSecretHeaders(l.Header); return nil }).
-		OnResponseLog(func(l *resty.ResponseLog) error { maskSecretHeaders(l.Header); return nil })
+		OnResponseLog(func(l *resty.ResponseLog) error { maskSecretHeaders(l.Header); return nil }).
+		AddRetryCondition(retryIdempotentOnError)
 
 	// 设置基础 URL
 	if config.BaseURL != "" {
@@ -271,24 +273,40 @@ func (c *Client) Config() *Config {
 	return &configCopy
 }
 
+// idempotentMethods 是 RFC 9110 定义的幂等方法；POST、PATCH 的请求可能已被服务端处理，重发会重复副作用。
+var idempotentMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodOptions: true,
+	http.MethodTrace: true, http.MethodPut: true, http.MethodDelete: true,
+}
+
+// retryIdempotentOnError 取代 resty 的默认判断：只在网络错误时重试幂等方法。
+// resty 对请求前中间件与限流的错误不返回响应，这里随之不重试，与默认行为一致。
+func retryIdempotentOnError(resp *resty.Response, err error) bool {
+	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method]
+}
+
 // 全局默认客户端
 var (
 	defaultClient *Client
 	defaultMu     sync.Mutex
 )
 
+// maxCachedClients 限制缓存的客户端数；键随请求头变化，轮换令牌时不设上限会持续增长。
+const maxCachedClients = 128
+
 // 全局客户端缓存：优化 LLM Provider HTTP 客户端复用
 // Key: 基于完整 Config（BaseURL、Headers、超时、重试等）生成的唯一标识
-// Value: 复用的 HTTP 客户端实例
+// Value: 复用的 HTTP 客户端实例；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
 var (
-	clientCache   sync.Map // map[string]*Client
-	cachingConfig = &CachingConfig{
-		Enabled:   true,
-		KeyFields: []string{"BaseURL", "Headers", "Timeout", "RetryCount", "RetryWaitTime", "RetryMaxWaitTime", "Debug", "DisableKeepAlive", "MaxIdleConnsPerHost"},
-	}
+	cacheMu        sync.Mutex
+	clientCache    = map[string]*Client{}
+	cacheOrder     []string
+	cachingEnabled atomic.Bool
 )
 
-// CachingConfig 控制客户端缓存行为
+func init() { cachingEnabled.Store(true) }
+
+// CachingConfig 已不被读取：缓存开关用 SetCachingEnabled，缓存键固定由 Config 的全部字段决定。
 type CachingConfig struct {
 	Enabled   bool     `json:"enabled"`    // 是否启用缓存
 	KeyFields []string `json:"key_fields"` // 用于生成缓存 key 的字段
@@ -297,7 +315,7 @@ type CachingConfig struct {
 // generateCacheKey 根据配置生成缓存 key
 // 相同配置的客户端将复用同一实例，提升性能
 func generateCacheKey(config *Config) string {
-	if config == nil || !cachingConfig.Enabled {
+	if config == nil || !cachingEnabled.Load() {
 		return ""
 	}
 
@@ -348,47 +366,44 @@ func GetOrCreateClient(config *Config) *Client {
 		return NewClient(config)
 	}
 
-	// 尝试从缓存获取
-	if cached, ok := clientCache.Load(cacheKey); ok {
-		if client, ok := cached.(*Client); ok {
-			return client
-		}
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if client, ok := clientCache[cacheKey]; ok {
+		return client
 	}
-
-	// 缓存未命中，创建新客户端
 	client := NewClient(config)
-
-	// 存入缓存（使用 LoadOrStore 避免并发创建）
-	actual, _ := clientCache.LoadOrStore(cacheKey, client)
-	return actual.(*Client)
+	if len(cacheOrder) >= maxCachedClients {
+		delete(clientCache, cacheOrder[0])
+		cacheOrder = cacheOrder[1:]
+	}
+	clientCache[cacheKey] = client
+	cacheOrder = append(cacheOrder, cacheKey)
+	return client
 }
 
 // SetCachingEnabled 控制是否启用客户端缓存
 // 注意：修改此设置不影响已缓存的客户端
 func SetCachingEnabled(enabled bool) {
-	cachingConfig.Enabled = enabled
+	cachingEnabled.Store(enabled)
 }
 
 // ClearCache 清空客户端缓存
 // 用于测试或需要强制重建客户端的场景
 func ClearCache() {
-	clientCache.Range(func(key, value interface{}) bool {
-		clientCache.Delete(key)
-		return true
-	})
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	clear(clientCache)
+	cacheOrder = nil
 }
 
 // GetCacheStats 获取缓存统计信息（用于监控和调试）
 func GetCacheStats() map[string]int {
-	count := 0
-	clientCache.Range(func(key, value interface{}) bool {
-		count++
-		return true
-	})
-
+	cacheMu.Lock()
+	count := len(clientCache)
+	cacheMu.Unlock()
 	return map[string]int{
 		"cached_clients": count,
-		"enabled":        boolToInt(cachingConfig.Enabled),
+		"enabled":        boolToInt(cachingEnabled.Load()),
 	}
 }
 

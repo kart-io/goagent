@@ -35,7 +35,7 @@ fmt.Println(string(resp.Body()))
 | 字段 | `DefaultConfig()` 取值 | 说明 |
 |---|---|---|
 | `Timeout` | 30s | 请求超时 |
-| `RetryCount` | 3 | resty 重试次数 |
+| `RetryCount` | 3 | resty 重试次数；只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE，POST、PATCH 与非 2xx 响应不重试。经 `Resty()` 追加的重试条件与它按“任一为真即重试”叠加 |
 | `RetryWaitTime` / `RetryMaxWaitTime` | 1s / 5s | 重试等待 |
 | `BaseURL` | 空 | |
 | `Headers` | 空 map | 默认请求头 |
@@ -62,7 +62,7 @@ cfg := client.Config() // 配置副本，修改它不影响客户端
 ## 默认客户端与缓存
 
 - `Default()`：首次调用时以默认配置创建，之后返回同一实例。`SetDefault(c)` 替换它（可在首次 `Default()` 之前调用），`ResetDefault()` 使下次 `Default()` 重新创建；三者均并发安全。
-- `GetOrCreateClient(cfg)`：按 `BaseURL`、`Headers`、超时、重试、`Debug`、`DisableKeepAlive`、`MaxIdleConnsPerHost` 的哈希复用客户端；`SetCachingEnabled(false)` 后每次新建。`ClearCache()` 清空缓存，`GetCacheStats()` 返回 `cached_clients` 与 `enabled`。
+- `GetOrCreateClient(cfg)`：按 `BaseURL`、`Headers`、超时、重试、`Debug`、`DisableKeepAlive`、`MaxIdleConnsPerHost` 的哈希复用客户端；最多缓存 128 个，超出时淘汰最早加入的（被淘汰的客户端不关闭，已取得者可继续使用）；`SetCachingEnabled(false)` 后每次新建，可与查找并发调用。`ClearCache()` 清空缓存，`GetCacheStats()` 返回 `cached_clients` 与 `enabled`。
 
 ## 日志脱敏
 
