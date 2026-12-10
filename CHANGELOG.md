@@ -117,6 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：存储搜索上限、NaN 元数据、执行器工作目录越界与 OTLP 连接泄漏
+
+- `store.LangGraphStore.Search` 的 `limit` 必须大于 0，否则返回 `KindInvalidInput`。此前内存实现在 `limit` 为 0 时仍返回一条，为负数时 panic，很大时按上限预分配内存；结果顺序还随 map 遍历变化。现在按键排序后取前 `limit` 条，同样的数据每次返回同样的结果。原先传 0 或负数的调用方需改传正数。
+- `store/memory.Store` 写入值为 NaN 的元数据（float32/float64，或实部、虚部含 NaN 的复数）时不再 panic。此前记录已被替换后才在建索引时崩溃，留下不完整的索引。NaN 不等于任何值，按这类字段过滤查不到记录，与此前不可索引的值一致。
+- `harness/env.LocalExecutor` 与 `DockerExecutor` 解析 `Command.Dir` 的 `..` 与符号链接，落到工作区之外时返回 `ErrOutsideWorkspace`，不再执行命令。此前 `../..` 或指向外部的符号链接可以让命令在工作区外运行。根目录为空时报错，不再退化为宿主进程的当前目录。工作区内的符号链接目录现在按真实路径进入，落在根目录内的绝对路径也被接受，容器内 `-w` 也是真实路径对应的 `/workspace` 子目录。`DockerExecutor` 挂载解析符号链接后的绝对根目录；根目录含 `:` 时直接报错（`-v` 会把它误拆），不存在时报错而不是交给 docker 新建。
+- `observability.TelemetryProvider.Shutdown` 关闭 OTLP 导出器使用的 gRPC 连接。此前连接经 `WithGRPCConn` 传入，导出器不负责关闭，每建一个 provider 泄漏一个连接。导出器创建失败时连接也会关闭。
+
 ### 修复：模型错误分类先看状态码，OpenAI 兼容流中途的错误可重试，Gemini 流受空闲与总时限约束
 
 - `llm.ClassifyError` 只在没有状态码或状态码为 400、413、422 时按错误文本判断上下文超长。此前 429 或 5xx 的文本里出现 "too many tokens" 之类片段（如 Bedrock 限流经 OpenAI 兼容网关返回 "Too many tokens, please wait before trying again."）会被判为上下文超长：不重试，装配了压缩钩子时还会丢掉历史后重发。代价是：把上下文超长报成 5xx 的网关现在按服务端错误重试，不再触发压缩；这类网关需要压缩时，可在 `builder.Config.RequestErrorHooks` 中注册自己的钩子，按 `RequestFailure.Err` 判断后返回压缩过的消息重试。

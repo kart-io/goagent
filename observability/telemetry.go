@@ -2,7 +2,9 @@ package observability
 
 import (
 	"context"
+	stderrors "errors"
 	"log"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -29,6 +31,9 @@ type TelemetryProvider struct {
 	logger         *log.Logger
 	config         *TelemetryConfig
 	resource       *resource.Resource
+	// grpcConn 是 OTLP 导出器使用的连接。WithGRPCConn 传入的连接不归导出器所有，由 Shutdown 关闭。
+	grpcConn *grpc.ClientConn
+	connMu   sync.Mutex
 }
 
 // TelemetryConfig 配置
@@ -206,8 +211,10 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 		),
 	)
 	if err != nil {
+		_ = conn.Close()
 		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP trace exporter")
 	}
+	p.grpcConn = conn
 
 	return exporter, nil
 }
@@ -262,6 +269,17 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 			} else {
 				err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown meter provider")
 			}
+		}
+	}
+
+	// 连接最后关闭：tracer provider 关闭时还要经它导出剩余的 span。
+	p.connMu.Lock()
+	conn := p.grpcConn
+	p.grpcConn = nil
+	p.connMu.Unlock()
+	if conn != nil {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = stderrors.Join(err, agentErrors.Wrap(closeErr, agentErrors.KindInternal, "failed to close OTLP gRPC connection"))
 		}
 	}
 

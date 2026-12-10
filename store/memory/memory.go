@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"sync"
 
@@ -403,15 +404,21 @@ func (s *Store) searchWithIndex(nsKey string, filter map[string]interface{}) []*
 	return results
 }
 
+// indexable 判断值能否作为索引的 map 键。NaN 不等于自身，作键后既查不到也删不掉，按不可索引处理。
 func indexable(value interface{}) bool {
 	if value == nil {
 		return true
 	}
-	switch reflect.TypeOf(value).Kind() {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
 	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
-		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
+	case reflect.Float32, reflect.Float64:
+		return !math.IsNaN(v.Float())
+	case reflect.Complex64, reflect.Complex128:
+		c := v.Complex()
+		return !math.IsNaN(real(c)) && !math.IsNaN(imag(c))
 	default:
 		return false
 	}

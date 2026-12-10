@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,8 @@ type LangGraphStore interface {
 	// Get retrieves a value from the specified namespace and key
 	Get(ctx context.Context, namespace []string, key string) (*StoreValue, error)
 
-	// Search performs similarity search within a namespace
+	// Search performs similarity search within a namespace and returns at most
+	// limit results. A limit <= 0 is rejected with KindInvalidInput.
 	Search(ctx context.Context, namespace []string, query string, limit int) ([]*StoreValue, error)
 
 	// Delete removes a value
@@ -237,6 +239,9 @@ func (s *InMemoryLangGraphStore) Search(ctx context.Context, namespace []string,
 }
 
 func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, limit int) ([]*StoreValue, error) {
+	if limit <= 0 {
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "search limit 必须大于 0")
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -249,7 +254,7 @@ func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, 
 		return []*StoreValue{}, nil
 	}
 
-	results := make([]*StoreValue, 0, limit)
+	keys := make([]string, 0)
 	queryLower := strings.ToLower(query)
 	now := s.clock.Now()
 
@@ -276,13 +281,17 @@ func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, 
 		}
 
 		if matched {
-			results = append(results, value)
-			if len(results) >= limit {
-				break
-			}
+			keys = append(keys, key)
 		}
 	}
 
+	// map 遍历无序，按键排序后截断，同样的数据每次返回同样的前 limit 条。
+	sort.Strings(keys)
+	keys = keys[:min(limit, len(keys))]
+	results := make([]*StoreValue, len(keys))
+	for i, key := range keys {
+		results[i] = s.data[ns][key]
+	}
 	return results, nil
 }
 
