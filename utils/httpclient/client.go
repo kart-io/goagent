@@ -306,12 +306,6 @@ var (
 
 func init() { cachingEnabled.Store(true) }
 
-// CachingConfig 已不被读取：缓存开关用 SetCachingEnabled，缓存键固定由 Config 的全部字段决定。
-type CachingConfig struct {
-	Enabled   bool     `json:"enabled"`    // 是否启用缓存
-	KeyFields []string `json:"key_fields"` // 用于生成缓存 key 的字段
-}
-
 // generateCacheKey 根据配置生成缓存 key
 // 相同配置的客户端将复用同一实例，提升性能
 func generateCacheKey(config *Config) string {

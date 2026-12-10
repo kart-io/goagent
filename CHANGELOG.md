@@ -117,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：删除 `httpclient.CachingConfig`，`LocalFS` 读取上限可配置
+
+- `utils/httpclient` 删除 `CachingConfig`。该类型不被任何代码读取：客户端缓存开关用 `SetCachingEnabled`，缓存键由 `Config` 的全部字段决定。引用它的调用方直接删除。
+- `harness/env` 新增 `LocalFSOption` 与 `WithReadLimit(n)`，`NewLocalFS` 改为 `NewLocalFS(root, opts...)`。`ReadFile` 与 `IfVersion` 写入读取旧内容时的单文件上限默认仍为 256 MiB，可按需调大或调小；`n` 不为正数时 `NewLocalFS` 返回错误。已有调用不受影响，只有把 `NewLocalFS` 当作函数值使用、或赋给 `func(string) (*LocalFS, error)` 类型字段的代码需要调整。
+
 ### 破坏性变更：`TelemetryConfig` 删除未实现的指标与日志字段，`stdout` 追踪导出器改为报错
 
 - `observability` `TelemetryConfig` 删除 `MetricsEnabled`、`MetricsExporter`、`MetricsEndpoint`、`MetricsInterval`、`LogsEnabled`、`LogsExporter`、`LogsEndpoint`。这些字段此前不影响导出：MeterProvider 只挂了无人读取的 ManualReader，日志字段没有实现。配置文件须删除对应键：宽容解码时它们被忽略，按约定用 `codec/json.Strict` 解码配置文件时残留的旧键会因未知字段报错。
