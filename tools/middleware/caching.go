@@ -95,6 +95,13 @@ type cachingStats struct {
 // successful tool execution results, using a configurable TTL (time to live)
 // and cache key generation function.
 //
+// Only tools whose interfaces.ToolMetadata declares ReadOnly are cached; other
+// tools are passed through, since replaying a write's result would skip the
+// write. A call with neither a session ID (tools.WithSessionID) nor a
+// ToolInput.CallerID is also passed through: its caller cannot be told apart,
+// so its result must not be shared. Pass-through calls count neither hits nor
+// misses.
+//
 // Example:
 //
 //	cachingMW := Caching(
@@ -140,8 +147,14 @@ func NewCachingMiddleware(opts ...CachingOption) *CachingMiddleware {
 // It returns a new ToolInvoker that returns the cached result directly on a
 // cache hit without calling the actual tool, avoiding unnecessary computation.
 func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInvoker {
+	if !interfaces.DescribeTool(tool).ReadOnly {
+		return next
+	}
 	return func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-		cacheKey := scopedKey(ctx, input, m.config.KeyFunc(tool.Name(), input.Args))
+		cacheKey, scoped := scopedKey(ctx, input, m.config.KeyFunc(tool.Name(), input.Args))
+		if !scoped {
+			return next(ctx, input)
+		}
 
 		// 尝试从缓存获取
 		if result, ok := m.cachedOutput(ctx, cacheKey); ok {
@@ -274,14 +287,14 @@ func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 }
 
 // scopedKey 把会话与调用者并入缓存键：工具结果可能依赖调用者身份，不同会话或调用者以相同参数调用不共享结果。
-// 自定义 KeyFunc 同样经过它，KeyFunc 只决定作用域内的键。
-func scopedKey(ctx context.Context, input *interfaces.ToolInput, key string) string {
+// 自定义 KeyFunc 同样经过它，KeyFunc 只决定作用域内的键。两者都为空时无法区分调用方，返回 false，不缓存。
+func scopedKey(ctx context.Context, input *interfaces.ToolInput, key string) (string, bool) {
 	session := tools.SessionIDFrom(ctx)
 	if session == "" && input.CallerID == "" {
-		return key
+		return "", false
 	}
 	scope := sha256.Sum256([]byte(session + "\x00" + input.CallerID))
-	return hex.EncodeToString(scope[:8]) + ":" + key
+	return hex.EncodeToString(scope[:8]) + ":" + key, true
 }
 
 // cloneToolOutput 隔离所有业务字段，保留具体 Go 类型。

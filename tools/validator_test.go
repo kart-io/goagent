@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -439,6 +440,23 @@ func TestInputValidator_StringConstraints(t *testing.T) {
 			args:    map[string]interface{}{"username": "this_username_is_way_too_long"},
 			wantErr: true,
 			errMsg:  "length must be at most maximum",
+		},
+		{
+			name:    "长度按字符计：20 个汉字不超上限",
+			args:    map[string]interface{}{"username": strings.Repeat("名", 20)},
+			wantErr: false,
+		},
+		{
+			name:    "长度按字符计：21 个汉字超上限",
+			args:    map[string]interface{}{"username": strings.Repeat("名", 21)},
+			wantErr: true,
+			errMsg:  "length must be at most maximum",
+		},
+		{
+			name:    "长度按字符计：2 个汉字不足下限",
+			args:    map[string]interface{}{"username": "名字"},
+			wantErr: true,
+			errMsg:  "length must be at least minimum",
 		},
 	}
 

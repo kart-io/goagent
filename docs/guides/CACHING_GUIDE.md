@@ -46,7 +46,8 @@ cachedTool := middleware.Wrap(originalTool, middleware.Caching(
 ```
 
 - Only successful results are cached; the key consists of the tool name and the full SHA256 of the arguments, and is isolated by session (`tools.WithSessionID`, set by the Builder from `SessionID`) and `ToolInput.CallerID`. Other dimensions that affect the result, such as tenant or knowledge version, must still be put into the key with `WithCacheKeyFunc`, or not cached.
-- Do not cache tools with side effects: on a hit the tool does not run.
+- Only tools whose own metadata declares `ReadOnly` (via `interfaces.DescribeTool`) are cached, and only calls that carry a session ID or a `CallerID`; other calls pass straight through and count neither hits nor misses. The middleware reads the metadata once in `Wrap`, so a `ReadOnly` set later through Dispatcher registration options is not seen.
+- Do not mark tools with side effects as `ReadOnly`: on a hit the tool does not run.
 - Durable runs already rely on the Dispatcher call journal to replay on recovery without re-executing; tool caching addresses repeated computation across runs, and the two are unrelated. Wrapped tools forward `ToolMetadata` but not behavioral interfaces such as `DurablePolicyProvider`; for caveats see [Tool Middleware](TOOL_MIDDLEWARE.md#middlewarewrap).
 
 ## Model Call Caching

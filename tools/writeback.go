@@ -36,9 +36,16 @@ import (
 //   - the value at TargetKeyPath is not a non-empty string, or the target
 //     cell is immutable.
 //
+// The call is also BLOCKED (check idempotency_key) when a receipt for the
+// same tool and idempotency key records a different payload digest (the
+// digest covers the canonical JSON text, so 1 and 1.0 differ when arguments
+// carry numbers as json.Number); receipts
+// written before PayloadDigest existed have none and block every reuse of
+// their key.
+//
 // The call is a NOOP, and the tool does not run, when a receipt for the same
-// tool and idempotency key is already recorded, or when the target cell was
-// written by the gate and already holds the same payload. Otherwise the tool
+// tool and idempotency key records the same payload, or when the target cell
+// was written by the gate and already holds the same payload. Otherwise the tool
 // runs, and a successful result records, in the same journal record, an
 // immutable state.WritebackReceipt cell in state.WritebackScope and the
 // target cell {TargetScope, key} holding the payload, whose
@@ -188,6 +195,7 @@ type writebackCall struct {
 	hasPayload bool
 	key        string
 	missingKey []string
+	digest     string
 	target     state.CellRef
 	hasTarget  bool
 }
@@ -205,7 +213,12 @@ func prepareWriteback(a *admission) (*writebackCall, error) {
 		if err != nil {
 			return nil, err
 		}
-		w.payload, w.hasPayload = payload, true
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		w.payload, w.hasPayload, w.digest = payload, true, hex.EncodeToString(sum[:])
 	}
 	values := make([]any, 0, len(s.IdempotencyKey))
 	for _, p := range s.IdempotencyKey {
@@ -410,6 +423,12 @@ func decideWriteback(ctx context.Context, a *admission) (*writebackDecision, err
 	if err != nil {
 		return nil, err
 	}
+	if found && receipt.Tool == w.entry.name && receipt.IdempotencyKey == w.key && receipt.PayloadDigest != w.digest {
+		return &writebackDecision{call: w, blocked: &WritebackOutcome{Verdict: WritebackBlocked, Violations: []WritebackViolation{{
+			Check: "idempotency_key", Path: w.spec.PayloadPath,
+			Reason: fmt.Sprintf("idempotency key was already applied by call %s with a different payload", receipt.CallID),
+		}}}}, nil
+	}
 	if found {
 		return &writebackDecision{call: w, noop: &WritebackOutcome{Verdict: WritebackNoop, Receipt: receipt}}, nil
 	}
@@ -475,6 +494,7 @@ func (w *writebackCall) applied(ctx context.Context, ms *state.MechanicalState, 
 		Tool:            w.entry.name,
 		CallID:          callID,
 		IdempotencyKey:  w.key,
+		PayloadDigest:   w.digest,
 		Target:          w.target,
 		PreviousVersion: current.Provenance.Version,
 		UndoRef:         undoRef,

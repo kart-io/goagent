@@ -5,6 +5,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/logging"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
 )
@@ -117,7 +118,7 @@ func (m *LoggingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		output, err := next(ctx, input)
 		duration := execscope.Now(ctx).Sub(started).Milliseconds()
 		if err != nil {
-			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", err.Error(), "duration_ms", duration)
+			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", agentErrors.RedactURLError(err).Error(), "duration_ms", duration)
 			return output, err
 		}
 		fields = []interface{}{"tool", tool.Name(), "duration_ms", duration}

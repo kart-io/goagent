@@ -88,13 +88,15 @@ const WritebackScope = "writeback"
 // WritebackReceipt records one write applied through the tool Dispatcher's
 // writeback gate. It is stored as an immutable cell in WritebackScope, and the
 // written target cell's Provenance.ReceiptRef names that cell. IdempotencyKey
-// is the hex SHA-256 of the declared idempotency key values; PreviousVersion
+// is the hex SHA-256 of the declared idempotency key values; PayloadDigest
+// is the hex SHA-256 of the written payload's canonical JSON; PreviousVersion
 // is the target cell's version before the write (0 when it did not exist);
 // UndoRef is the undo handle the tool returned, empty when it returned none.
 type WritebackReceipt struct {
 	Tool            string    `json:"tool"`
 	CallID          string    `json:"call_id"`
 	IdempotencyKey  string    `json:"idempotency_key"`
+	PayloadDigest   string    `json:"payload_digest"`
 	Target          CellRef   `json:"target"`
 	PreviousVersion int64     `json:"previous_version,omitzero"`
 	UndoRef         string    `json:"undo_ref,omitempty"`

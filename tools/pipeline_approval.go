@@ -21,8 +21,8 @@ type pendingApproval struct {
 	err    error
 }
 
-// approve 向审批人请求确认。同一会话中工具、参数与提出 Ask 的钩子（hooks）都相同的并发请求只询问一次；
-// 没有会话 ID 时无法区分运行，不合并。
+// approve 向审批人请求确认。同一会话、同一主体（租户与 Subject）中工具、参数与提出 Ask 的钩子（hooks）
+// 都相同的并发请求只询问一次；没有会话 ID 时无法区分运行，不合并。
 func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks string) (ApprovalResult, error) {
 	if p.Approver == nil {
 		return ApprovalResult{Outcome: ApprovalUnavailable}, nil
@@ -30,12 +30,17 @@ func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks strin
 	if req.Call.SessionID == "" {
 		return p.askApprover(ctx, req)
 	}
-	// encoding/json 按键排序，相同参数得到相同的合并键。
+	// encoding/json 按键排序，相同参数得到相同的合并键；整体编码为数组，各字段之间不会拼接碰撞。
 	args, err := json.Marshal(req.Call.Args)
 	if err != nil {
 		return ApprovalResult{}, err
 	}
-	key := req.Call.SessionID + "\x00" + req.Call.Tool + "\x00" + hooks + "\x00" + string(args)
+	principal, _ := interfaces.PrincipalFrom(ctx)
+	data, err := json.Marshal([]any{principal.TenantID, principal.Subject, req.Call.SessionID, req.Call.Tool, hooks, json.RawMessage(args)})
+	if err != nil {
+		return ApprovalResult{}, err
+	}
+	key := string(data)
 	for {
 		pending := &pendingApproval{done: make(chan struct{})}
 		v, loaded := p.inflight.LoadOrStore(key, pending)

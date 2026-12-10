@@ -49,7 +49,9 @@ dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 - `Hook` maps `Allow` to `PreAllow`, `Deny` to `PreDeny` with feedback `"<tool> is denied by policy"`, and `Ask` to `PreAsk`.
 - A rule with `Command` only matches calls that have the command argument. The command is split on whitespace; argv-style tools also contribute each element of the `ArgsArg` array as one word.
 - Allow rules require the same first word and never match commands containing shell control characters, quotes or backslashes. Deny and ask rules compare the file name of the first word (`/usr/bin/git push` matches `"git push"`); for a command they cannot judge, they decide at least `Ask`.
-- An allow rule allows every argument of that command. Deny rules can be bypassed (`env rm`, `sh -c`, script files), so do not rely on them for isolation; use a container executor.
+- **An allow rule allows every argument of that command**: `{Command: "go test"}` also allows `go test -exec <program>`, which runs an arbitrary program. Allow only commands whose every argument is safe.
+- **Rules with `Command` look only at the argument named `CommandArg`.** A tool whose command argument has another name (`cmd`, `script`) never matches them, so it falls through to tool-level rules and `Default`; set `CommandArg` to match, or give such tools a tool-level Deny or Ask rule.
+- Deny rules can be bypassed (`env rm`, `sh -c`, script files), so do not rely on them for isolation; use a container executor.
 - On `Ask`, the session grant offered for a command call is narrowed to the first word, plus the second word when it is a letters-only subcommand (`go test`); commands with shell control characters get no session grant. Tools in `SessionTools` without a command argument get a whole-tool grant; other tools can only be approved once.
 
 ## See Also

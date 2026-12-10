@@ -117,6 +117,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：回写门禁按载荷判重，审批合并按主体隔离，结果缓存只服务只读且有作用域的调用，API 工具收紧网段与响应头
+
+- `tools` 回写门禁：`state.WritebackReceipt` 新增 `PayloadDigest`（载荷规范 JSON 的 SHA-256 十六进制）。同一工具同一幂等键只有载荷相同时才裁决为 `noop`；换了载荷裁决为 `blocked`，违规项为 `idempotency_key`。此前新载荷被静默丢弃，模型却收到成功结果。升级前写下、没有 `PayloadDigest` 的回执，其幂等键的任何复用都判为 `blocked`。
+- `tools` 审批合并：并发相同调用的合并键加入 `Principal` 的 `TenantID` 与 `Subject`。此前同一会话中不同主体的相同调用会沿用第一个主体的审批结果。
+- `tools/middleware` 结果缓存：只缓存 `interfaces.DescribeTool` 声明 `ReadOnly` 的工具；既无会话 ID 也无 `CallerID` 的调用不走缓存。这两类调用直接执行，不计入 `GetStats()` 的命中或未命中。此前写工具的成功结果也会被缓存，重复调用不再执行；无作用域的调用方会共享结果。依赖缓存的宿主须给工具声明 `ReadOnly`，并在调用时提供会话或 `CallerID`。
+- `tools/middleware` 调用日志：错误文本经 `errors.RedactURLError` 去掉 URL 中的用户信息、查询与片段后再记录，返回给调用方的错误不变。
+- `tools/http` API 工具：未配置 baseURL 时，非公网拦截新增拒绝 192.0.0.0/24、198.18.0.0/15、240.0.0.0/4（原有 100.64.0.0/10），对 NAT64 与 6to4 内嵌地址同样生效。结果中的 `headers` 改为白名单，只保留 Cache-Control、Content-Disposition、Content-Encoding、Content-Language、Content-Length、Content-Type、Date、ETag、Expires、Last-Modified、Link、Location、Retry-After；`Set-Cookie` 等其他响应头不再交给模型。
+- `tools` 输入校验器（`ValidateAndInvoke` 等）：字符串的 `minLength`/`maxLength` 按字符（Unicode 码点）计数，此前按字节计数，中文等多字节文本会被误判超长。
+- 文档：`tools/policy` README 醒目说明放行规则放行全部参数（如 `go test -exec`），以及命令参数名与 `CommandArg` 不符时带 `Command` 的规则不会生效。
+
 ### 修复：`core/middleware` 日志中间件不再记录输入、输出与元数据的值
 
 - `LoggingMiddleware` 原先用 `%v` 把 `Input`、`Metadata`、`Output` 原样写进日志，用户数据与凭据会随之落盘。现在请求行只写输入的类型与长度（字符串、切片、数组、map 与 chan 写长度，如 `string(len=22)`、`map[string]string(len=1)`，其余类型只写类型）和排序后的元数据键，响应行只写输出的类型与长度和耗时。

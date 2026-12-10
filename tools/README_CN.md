@@ -141,7 +141,7 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 })
 ```
 
-- 执行前，作用域不符、Payload 缺失或不符 `PayloadSchema`、引用的 Cell 不存在、`AcceptedPaths` 的值不是由输入绑定从带 `Provenance.ReceiptRef` 的 Cell 注入、幂等键缺项、目标键为空或目标 Cell 不可变时，裁决为 `blocked`，模型收到列出违规项的 `Rejected` 结果。同一工具同一幂等键已有回执，或目标 Cell 由门禁写入且已是该 Payload 时，裁决为 `noop`。两种情况工具都不执行。
+- 执行前，作用域不符、Payload 缺失或不符 `PayloadSchema`、引用的 Cell 不存在、`AcceptedPaths` 的值不是由输入绑定从带 `Provenance.ReceiptRef` 的 Cell 注入、幂等键缺项、目标键为空或目标 Cell 不可变时，裁决为 `blocked`，模型收到列出违规项的 `Rejected` 结果。同一工具同一幂等键已有回执且 Payload 相同，或目标 Cell 由门禁写入且已是该 Payload 时，裁决为 `noop`；同一幂等键换了 Payload 则裁决为 `blocked`（按规范 JSON 文本比较，参数以 `json.Number` 保留数字原文时 `1` 与 `1.0` 视为不同）（没有 `PayloadDigest` 的旧回执，其幂等键的任何复用都判为 `blocked`）。两种情况工具都不执行。
 - 成功的调用在结果所在的同一条日志记录中写入不可变回执 Cell（作用域 `state.WritebackScope`，值为 `state.WritebackReceipt`）与目标 Cell，目标 Cell 的 `Provenance.ReceiptRef` 指向回执。`UndoPath` 处没有撤销句柄时裁决为 `applied_with_warnings`。
 - 裁决随记录持久化，回放原样返回；`DispatchResult.Writeback` 携带裁决，非回放调用发 `writeback_<verdict>` 事件。
 - 受门禁约束的调用须带 CallID，ctx 须绑定 `MechanicalState`。同一 Dispatcher 内同幂等键或同目标的调用串行执行；跨进程去重由工具自身幂等或 harness `effects` 队列负责。

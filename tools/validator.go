@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -225,10 +226,12 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 		}
 		// 验证字符串长度
 		if s, ok := value.(string); ok {
-			if prop.MinLength != nil && len(s) < *prop.MinLength {
+			// JSON Schema 的长度按字符计，不是字节。
+			n := utf8.RuneCountInString(s)
+			if prop.MinLength != nil && n < *prop.MinLength {
 				return agentErrors.New(agentErrors.KindInvalidInput, "parameter length must be at least minimum")
 			}
-			if prop.MaxLength != nil && len(s) > *prop.MaxLength {
+			if prop.MaxLength != nil && n > *prop.MaxLength {
 				return agentErrors.New(agentErrors.KindInvalidInput, "parameter length must be at most maximum")
 			}
 			// 验证格式

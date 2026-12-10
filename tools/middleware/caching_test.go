@@ -17,8 +17,8 @@ import (
 
 // TestCachingMiddleware_Basic 测试基本缓存功能
 func TestCachingMiddleware_Basic(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware()
 
@@ -61,8 +61,8 @@ func TestCachingMiddleware_Basic(t *testing.T) {
 
 // TestCachingMiddleware_DifferentArgs 测试不同参数使用不同缓存
 func TestCachingMiddleware_DifferentArgs(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware()
 
@@ -106,8 +106,8 @@ func TestCachingMiddleware_DifferentArgs(t *testing.T) {
 
 // TestCachingMiddleware_OnlySuccessIsCached 测试只缓存成功结果
 func TestCachingMiddleware_OnlySuccessIsCached(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware()
 
@@ -150,8 +150,8 @@ func TestCachingMiddleware_OnlySuccessIsCached(t *testing.T) {
 
 // TestCachingMiddleware_TTL 测试缓存过期
 func TestCachingMiddleware_TTL(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware(
 		WithTTL(50 * time.Millisecond), // 50ms TTL
@@ -195,8 +195,8 @@ func TestCachingMiddleware_TTL(t *testing.T) {
 
 // TestCachingMiddleware_CustomCache 测试自定义缓存
 func TestCachingMiddleware_CustomCache(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	customCache := cache.NewSimpleCache(5 * time.Minute)
 	t.Cleanup(customCache.Close)
@@ -239,15 +239,15 @@ func TestCachingStoreSelection(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			require.NoError(t, store.Clear(context.Background()))
+			require.NoError(t, store.Clear(cacheCtx()))
 			calls := 0
-			wrapped := NewCachingMiddleware(c.opts...).Wrap(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			wrapped := NewCachingMiddleware(c.opts...).Wrap(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				calls++
 				return &interfaces.ToolOutput{Result: "r", Success: true}, nil
 			})
 			input := &interfaces.ToolInput{Args: map[string]any{"k": "v"}}
 			for range 2 {
-				_, err := wrapped(context.Background(), input)
+				_, err := wrapped(cacheCtx(), input)
 				require.NoError(t, err)
 			}
 			assert.Equal(t, 1, calls, "第二次调用应命中缓存")
@@ -258,8 +258,8 @@ func TestCachingStoreSelection(t *testing.T) {
 
 // TestCachingMiddleware_CustomKeyFunc 测试自定义缓存键函数
 func TestCachingMiddleware_CustomKeyFunc(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	// 自定义键函数：忽略参数，总是返回相同的键
 	customKeyFunc := func(toolName string, args map[string]interface{}) string {
@@ -354,8 +354,8 @@ func TestDefaultCacheKeyFunc_InternalMetadata(t *testing.T) {
 
 // TestCachingMiddleware_Concurrent 测试并发访问
 func TestCachingMiddleware_Concurrent(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware()
 
@@ -405,8 +405,8 @@ func TestCachingMiddleware_Concurrent(t *testing.T) {
 
 // TestCachingMiddleware_CacheHitDoesNotCallNext 测试缓存命中时不调用实际工具（关键测试）
 func TestCachingMiddleware_CacheHitDoesNotCallNext(t *testing.T) {
-	ctx := context.Background()
-	tool := newMockTool()
+	ctx := cacheCtx()
+	tool := newReadOnlyMockTool()
 
 	middleware := NewCachingMiddleware()
 
@@ -449,11 +449,11 @@ func TestCachingMiddleware_ExactArgumentsDoNotCollide(t *testing.T) {
 	invoker := func(_ context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true, Result: input.Args["id"]}, nil
 	}
-	wrapped := NewCachingMiddleware().Wrap(newMockTool(), invoker)
+	wrapped := NewCachingMiddleware().Wrap(newReadOnlyMockTool(), invoker)
 	for _, id := range []string{"9007199254740992", "9007199254740993"} {
 		args, ok := toolargs.Parse(`{"id":` + id + `}`)
 		require.True(t, ok)
-		out, err := wrapped(context.Background(), &interfaces.ToolInput{Args: args})
+		out, err := wrapped(cacheCtx(), &interfaces.ToolInput{Args: args})
 		require.NoError(t, err)
 		require.Equal(t, args["id"], out.Result)
 	}
@@ -462,7 +462,7 @@ func TestCachingMiddleware_ExactArgumentsDoNotCollide(t *testing.T) {
 // 缓存按会话与调用者隔离：结果可能依赖调用者身份，不同会话或调用者以相同参数调用不能读到彼此的结果。
 func TestCachingIsolatesSessionsAndCallers(t *testing.T) {
 	calls := 0
-	tool := &mockTool{name: "lookup"}
+	tool := &describedMockTool{mockTool: mockTool{name: "lookup"}, meta: interfaces.ToolMetadata{ReadOnly: true}}
 	next := func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		calls++
 		return &interfaces.ToolOutput{Success: true, Result: in.CallerID}, nil

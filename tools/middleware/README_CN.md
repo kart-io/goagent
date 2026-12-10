@@ -64,8 +64,8 @@ func Audit(log func(string, ...any)) middleware.ToolMiddlewareFunc {
 
 - 不传中间件时 `Wrap` 返回原工具。中间件为 nil 或返回 nil 调用器时，组装阶段以 `errors.KindInvalidConfig` 错误 panic。
 - `WrappedTool` 原样转发原工具的 `Descriptor()`（`interfaces.ToolMetadata`），不转发 `DurablePolicyProvider`、`ValidatableTool` 等行为接口。
-- 日志：未设置 `WithContextLogger` 时写入 `logging.Default()`（即 `slog.Default()`）；显式传 nil 关闭日志。参数与结果默认不记录；序列化后的参数默认截断到 1024 字节。错误与输出原样透传，仅在输出非 nil 时写入 `Metadata["execution_time"]`（毫秒）。
-- 缓存：只存 `err == nil` 且 `Success == true` 的结果。未指定存储时使用内置内存缓存；`TTL` 为 0 表示不过期，`MaxEntries` 为 0 表示不限条数，键来自模型输入时应设上限。键按 `tools.WithSessionID` 的会话 ID 与 `ToolInput.CallerID` 隔离；默认键忽略以 `__` 开头的参数。命中时不调用内层，返回副本并置 `Metadata["cache_hit"]` 与 `Metadata["cached"]` 为 true。`ResultCache` 的值是 `*interfaces.ToolOutput` 副本，存储必须在进程内。
+- 日志：未设置 `WithContextLogger` 时写入 `logging.Default()`（即 `slog.Default()`）；显式传 nil 关闭日志。参数与结果默认不记录；序列化后的参数默认截断到 1024 字节。错误与输出原样透传，日志里的错误文本会去掉 URL 查询串与凭证；仅在输出非 nil 时写入 `Metadata["execution_time"]`（毫秒）。
+- 缓存：只缓存自身 `interfaces.DescribeTool` 元数据声明 `ReadOnly` 的工具（`Wrap` 时读取一次，看不到 Dispatcher 注册时的覆盖）；其他工具，以及既无会话 ID 也无 `CallerID` 的调用，每次都真正执行，不计入命中或未命中。只存 `err == nil` 且 `Success == true` 的结果。未指定存储时使用内置内存缓存；`TTL` 为 0 表示不过期，`MaxEntries` 为 0 表示不限条数，键来自模型输入时应设上限。键按 `tools.WithSessionID` 的会话 ID 与 `ToolInput.CallerID` 隔离；默认键忽略以 `__` 开头的参数。命中时不调用内层，返回副本并置 `Metadata["cache_hit"]` 与 `Metadata["cached"]` 为 true。`ResultCache` 的值是 `*interfaces.ToolOutput` 副本，存储必须在进程内。
 - 限流：默认 10 QPS、突发 20、全局共用一个限流器、不等待。拒绝时返回类型为 `errors.KindRateLimited` 的可重试错误。`WithWaitTimeout(d)` 在 `d > 0` 时最多等待 `d` 获取令牌，等待期间调用方取消时返回调用方 context 的错误，不计入拒绝数。
 - 缓存放在限流外层时，缓存命中不消耗限流配额。
 

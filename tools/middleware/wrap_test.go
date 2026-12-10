@@ -88,16 +88,17 @@ func TestCleanupFunctionalMiddlewareErrorBoundaries(t *testing.T) {
 
 func TestCleanupLoggingCacheAndRateLimitCompose(t *testing.T) {
 	tool := &mockToolForWrapper{name: "实际组合"}
+	ctx := tools.WithSessionID(context.Background(), "组合会话")
 	caching := middleware.NewCachingMiddleware()
 	limit := middleware.NewRateLimitMiddleware(middleware.WithQPS(0), middleware.WithBurst(1))
 	wrapped := middleware.Wrap(tool, middleware.Logging(middleware.WithContextLogger(nil)), caching.Wrap, limit.Wrap)
 	input := &interfaces.ToolInput{Args: map[string]interface{}{"value": "甲"}}
-	_, err := wrapped.Invoke(context.Background(), input)
+	_, err := wrapped.Invoke(ctx, input)
 	require.NoError(t, err)
-	out, err := wrapped.Invoke(context.Background(), input)
+	out, err := wrapped.Invoke(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, true, out.Metadata["cache_hit"])
-	_, err = wrapped.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]interface{}{"value": "乙"}})
+	_, err = wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]interface{}{"value": "乙"}})
 	require.Error(t, err, "不同输入缓存未命中时须经过真实限流")
 	require.EqualValues(t, 1, tool.callCount.Load())
 	allowed, rejected := limit.GetStats()
@@ -112,6 +113,14 @@ type mockToolForWrapper struct {
 	callCount   atomic.Int32 // 使用原子操作保证线程安全
 	shouldError bool
 }
+
+// 声明只读，缓存中间件才会缓存它的结果。
+func (m *mockToolForWrapper) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ReadOnly: true}
+}
+
+// wrapCtx 带会话 ID，使缓存调用具备作用域。
+func wrapCtx() context.Context { return tools.WithSessionID(context.Background(), "wrap-session") }
 
 func (m *mockToolForWrapper) Name() string {
 	return m.name
@@ -148,7 +157,7 @@ func (m *mockToolForWrapper) Invoke(ctx context.Context, input *interfaces.ToolI
 
 // TestWrap_NoMiddleware 测试无中间件时的包装
 func TestWrap_NoMiddleware(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	wrapped := middleware.Wrap(tool)
@@ -167,7 +176,7 @@ func TestWrap_NoMiddleware(t *testing.T) {
 
 // TestWrap_SingleFunctionalMiddleware 测试单个函数式中间件
 func TestWrap_SingleFunctionalMiddleware(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 使用缓存中间件
@@ -195,7 +204,7 @@ func TestWrap_SingleFunctionalMiddleware(t *testing.T) {
 
 // TestWrap_MultipleFunctionalMiddleware 测试多个函数式中间件
 func TestWrap_MultipleFunctionalMiddleware(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 应用多个中间件：缓存 + 限流
@@ -235,7 +244,7 @@ func TestWrap_MultipleFunctionalMiddleware(t *testing.T) {
 
 // TestWrap_StatefulWrap 测试显式装配有状态对象。
 func TestWrap_StatefulWrap(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 使用接口式中间件
@@ -287,7 +296,7 @@ func TestWrap_Unwrap(t *testing.T) {
 
 // TestWrap_CachingEffectiveness 测试缓存中间件的有效性
 func TestWrap_CachingEffectiveness(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	wrapped := middleware.Wrap(
@@ -314,7 +323,7 @@ func TestWrap_CachingEffectiveness(t *testing.T) {
 
 // TestWrap_RateLimitEffectiveness 测试限流中间件的有效性
 func TestWrap_RateLimitEffectiveness(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	wrapped := middleware.Wrap(
@@ -349,7 +358,7 @@ func TestWrap_RateLimitEffectiveness(t *testing.T) {
 
 // TestWrap_Concurrent 测试并发场景
 func TestWrap_Concurrent(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 
 	tool := &mockToolForWrapper{name: "test_tool"}
 	wrapped := middleware.Wrap(
@@ -406,7 +415,7 @@ func TestWrap_Concurrent(t *testing.T) {
 
 // TestWrap_MixedTypes 测试混合类型的中间件
 func TestWrap_MixedTypes(t *testing.T) {
-	ctx := context.Background()
+	ctx := wrapCtx()
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 混合使用函数式中间件

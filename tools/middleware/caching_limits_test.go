@@ -23,11 +23,11 @@ func TestCachingZeroTTLAndCapacityAreUnlimited(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewCachingMiddleware(tc.opts...)
 			require.Zero(t, m.config.TTL, "旧默认 5 分钟")
-			wrapped := m.Wrap(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			wrapped := m.Wrap(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				return &interfaces.ToolOutput{Success: true, Result: "r"}, nil
 			})
 			for i := range 20 {
-				_, err := wrapped(context.Background(), &interfaces.ToolInput{Args: map[string]any{"k": fmt.Sprint(i)}})
+				_, err := wrapped(cacheCtx(), &interfaces.ToolInput{Args: map[string]any{"k": fmt.Sprint(i)}})
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.want, m.config.Store.(*cache.SimpleCache).GetStats().Size)

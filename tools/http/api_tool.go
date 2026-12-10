@@ -288,7 +288,7 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	result := map[string]interface{}{
 		shared.FieldStatusCode: httpResp.StatusCode(),
 		shared.FieldStatus:     httpResp.Status(),
-		shared.FieldHeaders:    httpResp.Header(),
+		shared.FieldHeaders:    allowedHeaders(httpResp.Header()),
 		shared.FieldBody:       jsonBody,
 		shared.FieldDuration:   duration.String(),
 	}
@@ -307,8 +307,30 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	})
 }
 
-// cgnat 是运营商级 NAT 地址段，部分云厂商的元数据服务位于其中（如 100.100.100.200）。
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// reservedIPv4 是 IsGlobalUnicast 放行但不属于公网的 IPv4 段：运营商级 NAT（部分云厂商的元数据服务位于其中，
+// 如 100.100.100.200）、IETF 协议分配、基准测试与保留段。
+var reservedIPv4 = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// responseHeaders 是交给模型的响应头白名单，Set-Cookie 等可能携带凭据或内部信息的头不返回。
+var responseHeaders = []string{
+	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Content-Length",
+	"Content-Type", "Date", "Etag", "Expires", "Last-Modified", "Link", "Location", "Retry-After",
+}
+
+func allowedHeaders(h http.Header) http.Header {
+	out := make(http.Header)
+	for _, name := range responseHeaders {
+		if v := h.Values(name); len(v) > 0 {
+			out[name] = slices.Clone(v)
+		}
+	}
+	return out
+}
 
 // embeddedIPv4 是把 IPv4 地址嵌入 IPv6 的转换前缀（NAT64、6to4），offset 是 IPv4 所在的字节位置；
 // 经过这些网关仍会到达内嵌的 IPv4，须按内嵌地址判断。
@@ -337,7 +359,7 @@ func publicAddress(addr netip.Addr) bool {
 			break
 		}
 	}
-	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !cgnat.Contains(addr)
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !slices.ContainsFunc(reservedIPv4, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
 // rejectNonPublic 在建立连接前检查实际拨号的 IP，域名解析到内网同样拒绝。
