@@ -6,6 +6,7 @@ import (
 	"math"
 	mathrand "math/rand"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -208,6 +209,18 @@ func (b *BaseProvider) ModelName() string {
 // This is a convenience method that delegates to GetMaxTokens with zero request tokens.
 func (b *BaseProvider) MaxTokensValue() int {
 	return b.GetMaxTokens(0)
+}
+
+// CacheIdentity identifies the deployment for response caches: provider, base
+// URL (trailing slashes ignored) and configured model, so the same model name
+// behind different endpoints never shares cached responses. The API key is
+// not part of it. It is empty when no model is configured.
+func (b *BaseProvider) CacheIdentity() string {
+	model := b.ModelName()
+	if model == "" {
+		return ""
+	}
+	return b.ProviderName() + "\x00" + strings.TrimRight(b.Config.BaseURL, "/") + "\x00" + model
 }
 
 // ProviderName returns the provider name as a string.

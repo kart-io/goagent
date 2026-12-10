@@ -71,6 +71,8 @@ type accessBatcher struct {
 	mu      sync.Mutex
 	pending map[string]*accessBatch
 	wg      sync.WaitGroup
+	// closed 在锁内置位，保证 Close 等待期间不会再有 wg.Add。
+	closed bool
 }
 
 type accessBatch struct {
@@ -90,6 +92,9 @@ func (m *Memory) touch(ns []string, scope string, out []Scored) {
 	key := store.NamespaceKey(ns) + "#" + scope
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
 	if b.pending == nil {
 		b.pending = map[string]*accessBatch{}
 	}
@@ -144,3 +149,14 @@ func (m *Memory) flushAccess(key string, p *accessBatch) {
 
 // waitAccess 等待已登记的访问写完（测试与关闭时使用）。
 func (m *Memory) waitAccess() { m.access.wg.Wait() }
+
+// Close 等待后台的访问记录写完（每批受 constants.MemoryCommitTimeout 约束），之后的召回照常可用但不再登记访问。
+// 存储由宿主拥有，Close 不关闭它们；重复调用无害，返回值恒为 nil，便于作为 io.Closer 使用。
+func (m *Memory) Close() error {
+	b := &m.access
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
+	m.waitAccess()
+	return nil
+}

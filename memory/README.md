@@ -46,7 +46,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | 方法 | 说明 |
 |---|---|
 | `Remember(ctx, Record)` | 写入或覆盖一条记录；先写索引再写正文 |
-| `Recall(ctx, Query)` | 混合召回：向量相似度与字符对重合取较大者为相关性，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权；查询含字符对时不返回相关性为 0 的记录；`TrackAccess` 开启时异步记录访问时间（默认关闭） |
+| `Recall(ctx, Query)` | 混合召回：向量相似度与字符对重合取较大者为相关性，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权；查询含字符对时不返回相关性为 0 的记录；`TrackAccess` 开启时异步记录访问时间（默认关闭），退出前调用 `Close` 等待这些写入完成 |
 | `RecallBlock(ctx, query)` / `Retrieve(ctx, query)` | 核心记忆在前、召回结果在后的注入文本，不超过 `RecallRunes`；`Retrieve` 另返回写入块中的记录、关系与社区，`Sessions()` 给出它们依据的会话 |
 | `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
@@ -58,6 +58,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `Run` / `ProcessPending` | Worker：每轮先执行 `Maintain`，再处理各命名空间的待处理任务；多个实例同时运行时由锁保证同一时刻只有一个在处理 |
 | `Maintain(ctx)` / `RunMaintenance(ctx, interval, onError)` | 不需要模型的维护：完成 Purge 遗留的旧作用域清理、Forget 崩溃后残留的向量清理，每 `ReindexEvery` 轮补写向量并清理过期的删除标记。**不运行 Worker 的部署必须运行 `RunMaintenance`** |
 | `Tools()` | `memory_search`、`memory_save`、`memory_replace`（以新内容取代旧记录）、`memory_forget`；`memory_search` 的结果与召回块共用 `RecallRunes` 额度（按条目 JSON 计，外层结构不计），放不下的条数记在 `omitted`；`memory_save`、`memory_replace` 拒绝放不进召回块或单条检索结果的正文（`KindInvalidInput`），`Remember` 不受此限 |
+| `Close()` | 等待 `TrackAccess` 的后台访问写入完成，之后的召回照常可用但不再登记访问；不关闭宿主传入的存储，可重复调用 |
 | `MigrateFromStore(ctx, src, namespaces, opts)` | 从 G0 的 `store.Store` 迁入记录，见下文"从 G0 迁移" |
 
 ## 时序知识图谱

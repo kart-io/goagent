@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 新增：`memory.Memory.Close` 等待后台访问写入，内置供应方缓存身份纳入 baseURL
+
+- `memory.Memory` 新增 `Close`：等后台访问计数写完再返回，宿主退出前调用可避免丢失最后一批访问记录；关闭后召回照常可用但不再登记访问，重复调用无害，不关闭宿主传入的存储。构建器不会替宿主调用。召回按序号范围读取会话日志的部分（R-21 后半）未改：`session.Store` 只有 `Read(after)`，按范围读取需要新增存储方法，待单独决定。
+- `common.BaseProvider` 新增 `CacheIdentity`，内置供应方的模型缓存身份由 `provider + baseURL + model` 组成（末尾 `/` 不影响），同名模型指向不同网关不再共用缓存。未配置模型时身份为空，回退为不缓存。嵌入 `BaseProvider` 却路由到其他后端的类型应自行声明身份。
+- 升级影响：内置供应方的缓存键会变化一次，已有缓存条目在 TTL 到期前都不会命中。
+
 ### 修复：图片 data URI 整段解码再编码，摘要失败把供应方原文写进对话且不重试，Offload 在存储 I/O 期间持锁
 
 - OpenAI 兼容与 Anthropic 发送 base64 data URI 图片时，标准编码（无换行、填充正确）的载荷以流式校验后原样转发，不再整段解码再重新编码。此前 13 MB 的载荷要额外分配约 38–52 MB。无填充、带换行或尾部比特非零的载荷仍规范化后发送，非法载荷照旧报错。Gemini 原生接口需要字节，仍然解码。
