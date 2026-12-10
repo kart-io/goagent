@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：Anthropic 流中途失败丢失用量，兼容网关重复函数名被拼接
+
+- Anthropic 流在 HTTP 200 之后失败（SSE error 事件、读流错误、事件累计失败）时，终止块带上已累计的 `Usage`（`message_start` 报告的输入与缓存用量，以及已收到的输出用量）。此前失败块不含用量，已消耗的输入 token 不进预算与计费；OpenAI 兼容与 Gemini 流已经这样做。
+- OpenAI 兼容原生工具流合并函数名分片时，若当前名称已是声明的工具名、新分片与它相同，且拼接结果不是声明的工具名，视为网关在每个分片中重复了完整名称，不再拼接。此前这类网关会得到 `lookuplookup`，工具调用因找不到工具失败。拼接结果本身是声明的工具名时仍按分片拼接。
+- 文档：`common.ExecuteWithRetry` 与 `llm.WithEmbeddingRetries` 写明最后一次失败的错误仍标为可重试，外层再按 `errors.IsRetryable` 重试时请求数是两层次数之积。行为不变：仓库内没有对 Embed 错误做外层重试的循环，且默认不重试时唯一一次失败本就可重试。
+
 ### 修复：`core.Take` 多拉取一个元素，panic 处理器设为 nil 后崩溃，工具枚举比较 panic 与数值误拒
 
 - `core.Take` 交出第 n 个元素后立即让上游停下。此前它会再向上游拉取一个元素后丢弃，上游每产出一个元素都要调用模型或读流时，多出一次调用；`n` 为 0 或负数时也会拉取一个。现在 `n ≤ 0` 不调用上游。上游无视停止信号继续推送时，Take 不再把元素转给已经 `break` 的下游循环（此前会触发 Go 运行时 panic）。

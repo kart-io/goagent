@@ -121,6 +121,10 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		var finishReason string
 		var responseModel string
 		calls := map[int]*agentllm.ToolCall{}
+		declared := make(map[string]bool, len(tools))
+		for _, tool := range tools {
+			declared[tool.Name()] = true
+		}
 		completeBatchSeen := false
 		order := []int{}
 		index := 0
@@ -215,7 +219,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				if delta.ID != "" {
 					call.ID = delta.ID
 				}
-				call.Function.Name += delta.Function.Name
+				call.Function.Name = appendToolName(call.Function.Name, delta.Function.Name, declared)
 				call.Function.Arguments += delta.Function.Arguments
 			}
 			content.WriteString(choice.Delta.Content)
@@ -231,6 +235,15 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		}
 	}()
 	return out, nil
+}
+
+// appendToolName 拼接函数名分片；部分兼容网关在每个分片里重复完整名称，
+// 已是声明工具名且拼接结果不是声明工具名时视为重复，不再拼接。
+func appendToolName(name, fragment string, declared map[string]bool) string {
+	if name == fragment && declared[name] && !declared[name+fragment] {
+		return name
+	}
+	return name + fragment
 }
 
 // Google may send complete tool calls without indices in a single terminal frame.

@@ -255,16 +255,21 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 	return anthropic.NewAssistantMessage(blocks...), nil
 }
 
-// anthropicResult 把完整消息转换为终止块；未正常结束（截断、拒答等）返回错误。
-func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) {
-	chunk := &agentllm.StreamChunk{Done: true, ResponseModel: string(message.Model), Role: shared.RoleAssistant}
+// anthropicUsage 返回已累计的用量；缓存读写都计入输入总数，缓存读取单独标出。
+func anthropicUsage(message *anthropic.Message) *agentllm.Usage {
 	u := message.Usage
 	cached := int(u.CacheReadInputTokens)
 	prompt := int(u.InputTokens) + cached + int(u.CacheCreationInputTokens)
 	completion := int(u.OutputTokens)
-	if prompt != 0 || completion != 0 {
-		chunk.Usage = sdkUsage(prompt, completion, prompt+completion, cached)
+	if prompt == 0 && completion == 0 {
+		return nil
 	}
+	return sdkUsage(prompt, completion, prompt+completion, cached)
+}
+
+// anthropicResult 把完整消息转换为终止块；未正常结束（截断、拒答等）返回错误。
+func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) {
+	chunk := &agentllm.StreamChunk{Done: true, ResponseModel: string(message.Model), Role: shared.RoleAssistant, Usage: anthropicUsage(message)}
 	for _, block := range message.Content {
 		switch b := block.AsAny().(type) {
 		case anthropic.TextBlock:
@@ -389,7 +394,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 			watch.touch()
 			event := stream.Current()
 			if err := message.Accumulate(event); err != nil {
-				send(&agentllm.StreamChunk{Done: true, Error: err, Content: content.String()})
+				send(&agentllm.StreamChunk{Done: true, Error: err, Content: content.String(), Usage: anthropicUsage(&message)})
 				return
 			}
 			if delta, ok := event.AsAny().(anthropic.ContentBlockDeltaEvent); ok {
@@ -405,7 +410,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 			}
 		}
 		if err := stream.Err(); err != nil {
-			send(&agentllm.StreamChunk{Done: true, Error: wrap(err), Content: content.String()})
+			send(&agentllm.StreamChunk{Done: true, Error: wrap(err), Content: content.String(), Usage: anthropicUsage(&message)})
 			return
 		}
 		terminal, err := anthropicResult(&message)

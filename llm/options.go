@@ -123,7 +123,9 @@ func WithStreamUsage(enabled bool) ClientOption {
 // request is retried, not counting the first attempt; 0, the default, means no
 // retry (DeepSeek Embed previously retried twice). It only affects providers
 // that retry embeddings through common.ExecuteWithRetry, currently DeepSeek;
-// chat requests are retried by the Builder's RequestError hook instead.
+// chat requests are retried by the Builder's RequestError hook instead. The
+// error after the last retry stays retryable, so a caller that retries Embed
+// on errors.IsRetryable multiplies its attempts by n+1.
 func WithEmbeddingRetries(n int) ClientOption {
 	return func(c *LLMOptions) { c.EmbeddingRetries = n }
 }

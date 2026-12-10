@@ -291,6 +291,8 @@ type ExecuteFunc[T any] func(ctx context.Context) (T, error)
 
 // ExecuteWithRetry executes a function with exponential backoff retry logic.
 // It respects context cancellation; delays come only from cfg.BaseDelay and cfg.MaxDelay.
+// The error from the last attempt stays retryable, so an outer loop that retries
+// on errors.IsRetryable sends up to its attempts times cfg.Retries+1 requests.
 func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName string, execute ExecuteFunc[T]) (T, error) {
 	var zero T
 	if cfg.BaseDelay < 0 || cfg.MaxDelay < 0 {
