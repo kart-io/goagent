@@ -289,3 +289,66 @@ func TestModelResendInDurableToolLoop(t *testing.T) {
 		require.Equal(t, 1, calls, "已完成的工具不重跑")
 	}
 }
+
+// partialModel 的第一次请求先吐出一段增量，再挂起到 ctx 取消，模拟流到一半被打断。
+type partialModel struct {
+	*nativeEventModel
+	calls   int
+	emitted chan struct{}
+}
+
+func (m *partialModel) CompleteToolsStream(ctx context.Context, req *llm.CompletionRequest, tools []interfaces.Tool) (<-chan *llm.StreamChunk, error) {
+	m.calls++
+	if m.calls > 1 {
+		return m.nativeEventModel.CompleteToolsStream(ctx, req, tools)
+	}
+	out := make(chan *llm.StreamChunk, 1)
+	out <- &llm.StreamChunk{Delta: "残片"}
+	go func() {
+		defer close(out)
+		close(m.emitted)
+		<-ctx.Done()
+	}()
+	return out, nil
+}
+
+func (m *partialModel) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
+	return m.CompleteToolsStream(ctx, req, nil)
+}
+
+// 已输出片段的回合被打断后，同一次调用不重发；续跑那次从头完整输出，不带残片。
+func TestModelResendAfterPartialOutput(t *testing.T) {
+	f := newResendFixture(t, 5)
+	model := &partialModel{nativeEventModel: nativeModel(answerTurn("完整答案", 7)), emitted: make(chan struct{})}
+	agent := resendAgent(t, model)
+
+	collect := func(ctx context.Context, onDelta func()) (string, *AgentOutput) {
+		stream, err := agent.Stream(ctx, "q")
+		require.NoError(t, err)
+		var text string
+		var final *AgentOutput
+		for c := range stream {
+			if c.Event != nil && c.Event.Delta != "" {
+				text += c.Event.Delta
+				onDelta()
+			}
+			if c.Done && c.Error == nil {
+				final = c.Data
+			}
+		}
+		return text, final
+	}
+
+	stopping, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	text, final := collect(stopping, cancel)
+	require.Equal(t, "残片", text, "被打断那次的调用方已收到片段")
+	require.Nil(t, final, "被打断那次没有结果")
+	require.Equal(t, 1, model.calls, "同一次调用内不重发")
+
+	text, final = collect(f.ctx, func() {})
+	require.Equal(t, "完整答案", text, "续跑从头输出，不拼接残片")
+	require.NotNil(t, final)
+	require.Equal(t, "完整答案", final.Result)
+	require.Equal(t, 2, model.calls)
+}
