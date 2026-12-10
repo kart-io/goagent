@@ -132,9 +132,9 @@ func TestContextTaskOwnership(t *testing.T) {
 
 	unowned, err := f.Service.SubmitTask(ctx, f.Actor, mg.SubmitTaskRequest{IdempotencyKey: "plain", SessionID: plain.ID, Input: []byte(`"x"`)})
 	require.NoError(t, err)
-	// 同租户的其他主体经管理接口往本会话里提交任务：会话归属对得上，任务却不是调用方提交的。
-	intruded, err := f.Service.SubmitTask(ctx, mg.Actor{TenantID: f.Actor.TenantID, Subject: "bob"}, mg.SubmitTaskRequest{IdempotencyKey: "intrude", SessionID: se.ID, Input: []byte(`"y"`)})
-	require.NoError(t, err)
+	// 同租户的其他主体不能经管理接口往本会话里提交任务。
+	_, err = f.Service.SubmitTask(ctx, mg.Actor{TenantID: f.Actor.TenantID, Subject: "bob"}, mg.SubmitTaskRequest{IdempotencyKey: "intrude", SessionID: se.ID, Input: []byte(`"y"`)})
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 
 	task, got, err := f.Service.ContextTask(ctx, f.Actor, ag.ID, owned.ID)
 	require.NoError(t, err)
@@ -152,7 +152,6 @@ func TestContextTaskOwnership(t *testing.T) {
 		{"其他 agent", f.Actor, "other-agent", owned.ID},
 		{"同 agent 下没有创建者映射的会话", f.Actor, ag.ID, unowned.ID},
 		{"不存在的任务", f.Actor, ag.ID, "missing"},
-		{"他人提交到本会话的任务", f.Actor, ag.ID, intruded.ID},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, _, err := f.Service.ContextTask(ctx, tt.actor, tt.agent, tt.id)

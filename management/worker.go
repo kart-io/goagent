@@ -538,7 +538,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		inputs = map[string]string{}
 		if c.Kind == "resume" {
 			if c.ApprovalID == "" {
-				if e = w.s.cfg.Authorizer.Authorize(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID}); e != nil {
+				if e = w.s.cfg.Authorizer.Authorize(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID, Owner: se.Owner}); e != nil {
 					return e
 				}
 			}
@@ -556,7 +556,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 					if ap.Wait.ID != point.ID || ap.Wait.Epoch != point.Epoch || ap.Wait.IntentHash != point.IntentHash || (ap.State != "approved" && ap.State != "rejected") {
 						return ErrManagementConflict
 					}
-					if e = w.s.cfg.Authorizer.Authorize(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID}); e != nil {
+					if e = w.s.cfg.Authorizer.Authorize(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID, Owner: se.Owner}); e != nil {
 						return e
 					}
 					c.Input, _ = json.Marshal(ApprovalAnswer{ap.ID, ap.Decision, point.IntentHash})

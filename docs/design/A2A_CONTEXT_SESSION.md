@@ -120,5 +120,31 @@ flowchart TD
 - **复审后补充**：
   - 任务级校验加上提交者（决策 2 已采纳并补全）：同租户其他主体经 HTTP API 往调用方的 `a2a.` 会话里 `SubmitTask` 的任务，经 A2A 不可见（先写用例在旧实现上跑红）。
   - 会话处于 `deleting`、尚未删净时，同一 contextId 的新消息由 `protocol.Start` 返回冲突；删净后才建新会话。用例 `TestStartContextIDWhileSessionDeleting` 固定此行为。
-  - 隔离边界只在 A2A 入口：`ResourceRef` 不含 owner，HTTP API 与 MCP 在 `TenantAuthorizer` 下仍可让同租户其他主体分叉、删除 `a2a.` 会话或往其中提交任务；`owner` 与 `context_id` 随会话输出对有 `session.read` 的主体可见。是否把 owner 放进 `ResourceRef` 交由 owner 决定，本单元不改。
+  - 隔离边界只在 A2A 入口：`ResourceRef` 不含 owner，HTTP API 与 MCP 在 `TenantAuthorizer` 下仍可让同租户其他主体分叉、删除 `a2a.` 会话或往其中提交任务；`owner` 与 `context_id` 随会话输出对有 `session.read` 的主体可见。已由下文「会话所有权纳入资源授权」修复。
   - 同一 messageId 先后换 contextId 重发时，第二次的 `SubmitTask` 因幂等请求不一致返回冲突，已建出的空会话保留；会话数量没有单独配额。与改动前每条无 contextId 的消息都建会话的情况同类，未在本单元处理。
+
+## 会话所有权纳入资源授权（2026-12-10，审查 R-02）
+
+owner 已定方向（2026-12-08）：同租户不代表有会话操作权，HTTP API、MCP 的读取、分叉、删除与任务提交都须遵循会话所有权。
+
+**方案**
+
+- `ResourceRef` 增加 `Owner`：资源为会话时取会话的 `owner`；资源挂在会话下（任务、审批、命令）时取所属会话的 `owner`。无主会话（`CreateSession` 建出的）`Owner` 为空，行为不变。
+- `TenantAuthorizer` 在租户一致之外再要求 `Owner` 为空或等于 `Actor.Subject`，不一致返回 `ErrManagementNotFound`，与跨租户一样不暴露存在性。宿主自定义的 `Authorizer` 自行决定如何使用 `Owner`（例如允许管理员）。
+- 所属会话读不到时按不存在处理（fail-closed）：详情返回 `ErrManagementNotFound`，列表跳过该项。
+- 列表：`Authorizer` 对某一项返回 `ErrManagementNotFound` 时跳过该项，其余拒绝仍让整页失败。因此一页可能少于 `Limit` 条甚至为空，游标照常推进，翻页以 `NextCursor` 为空判断结束。
+- `ForkSession`：子会话继承源会话的 `Owner`（不继承 `ContextID`，A2A 不会路由到它）。子会话复制了源会话历史，归属不能因分叉而放宽。
+- 工作器在执行恢复、审批命令前的复检也带上 `Owner`。
+
+```mermaid
+flowchart LR
+  R[HTTP / MCP / A2A 请求] --> S[Service.auth / getAuthorized / listAuthorized]
+  S --> REF[resourceRef：解析资源，按 session_id 取会话 owner]
+  REF --> A{Authorizer.Authorize}
+  A -->|租户不符或 Owner≠Subject| NF[ErrManagementNotFound，列表中跳过]
+  A -->|通过| OK[执行]
+```
+
+**兼容性**：`ResourceRef` 新增字段（增量）；默认授权对有主会话收紧（行为破坏性），写入 CHANGELOG。
+
+**测试**：`management/session_owner_test.go` 覆盖他人读取、历史、分叉、删除、提交、读取与取消任务、两类列表，分叉继承归属，无主会话不受影响；`TestOrphanTaskHiddenWithoutFailingList` 覆盖所属会话已不存在的任务；`TestSessionOwnerIsolatesChildResources` 覆盖审批、命令、运行记录与他人审批决定、任务恢复；`TestListSkipsItemsAuthorizerHides` 覆盖自定义 Authorizer 隐藏项与空页翻页。先在旧代码上跑红。

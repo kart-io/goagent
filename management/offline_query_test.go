@@ -132,6 +132,9 @@ func TestOfflineQueryCursorBindsIdentityFiltersAndPolicy(t *testing.T) {
 	} {
 		require.NoError(t, f.Store.Put(ctx, "tasks", mg.Task{Meta: offlineQueryMeta(row.id, row.tenant), AgentID: row.agent, SessionID: row.se, State: row.state}))
 	}
+	for _, id := range []string{"hidden", "session", "other"} {
+		require.NoError(t, f.Store.Put(ctx, "sessions", mg.Session{Meta: offlineQueryMeta(id, f.Actor.TenantID)}))
+	}
 	policy := &offlineQueryPolicy{visibility: mg.Visibility{AgentIDs: []string{"allowed"}, PolicyVersion: "v1"}}
 	policy.authorize = func(_ mg.Actor, action string, ref mg.ResourceRef) error {
 		require.Equal(t, "task.read", action)

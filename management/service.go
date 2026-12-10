@@ -168,7 +168,7 @@ func (s *Service) auth(ctx context.Context, a Actor, action, kind, id string) er
 		if err != nil {
 			return err
 		}
-		ref, err = resourceReference(kind, a.TenantID, id, d.Data)
+		ref, err = resourceRef(ctx, s.cfg.Store, kind, a.TenantID, id, d.Data, nil)
 		if err != nil {
 			return err
 		}

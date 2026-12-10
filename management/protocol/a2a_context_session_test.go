@@ -50,11 +50,13 @@ func sendTask(ctx context.Context, c *a2aclient.Client, req *api.SendMessageRequ
 	return out.(*api.Task), nil
 }
 
-// sessionOf 读出任务所属的管理会话 ID。
+// sessionOf 绕过授权直接从存储读出任务所属的管理会话 ID：任务可能属于其他调用方。
 func sessionOf(t *testing.T, ctx context.Context, f *managementtest.Fixture, id api.TaskID) string {
 	t.Helper()
-	task, err := f.Service.GetTask(ctx, f.Actor, string(id))
+	d, err := f.Store.Get(ctx, "tasks", f.Actor.TenantID, string(id))
 	require.NoError(t, err)
+	var task mg.Task
+	require.NoError(t, json.Unmarshal(d.Data, &task))
 	return task.SessionID
 }
 

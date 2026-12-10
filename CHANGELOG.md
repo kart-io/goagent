@@ -138,10 +138,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 未传 contextId 时，服务端按调用方与消息 ID 派生 `ctx-` 开头的值（不随机生成，同一消息重试仍落到同一会话，幂等提交才能取回原任务）。contextId 超过 256 字节（`MaxContextIDBytes`）返回 `InvalidParams`。
 - `tasks/get`、`tasks/cancel`、`tasks/resubscribe` 与接续 send 经 `Service.ContextTask` 读取任务：只有调用方自己提交、位于调用方经 contextId 建立的会话、且属于当前 agent 的任务可见，其余（他人提交的任务，包括他人经管理接口提交到本会话的任务；其他租户、其他 agent、经 HTTP API 或 MCP 建立的会话；不存在的任务）一律返回 task not found，不区分是否存在。
 - 响应中的 contextId 为客户端传入的原值或派生值，不再等于会话 ID。
-- 隔离只在 A2A 入口强制。HTTP API 与 MCP 的会话操作仍只经 `Authorizer` 鉴权，`ResourceRef` 不含会话的 owner：在只看租户的 `TenantAuthorizer` 下，同租户的其他主体仍可列出、分叉、删除这类会话或向其提交任务（分叉出的会话不带 owner，经 A2A 不可见）。`ListSessions`、`GetSession` 的输出含 `context_id` 与 `owner`。需要在管理接口上按主体隔离的宿主，须在自己的 `Authorizer` 中实现。
+- HTTP API 与 MCP 的会话操作同样按会话 owner 隔离，见下节「管理接口按会话 owner 授权」。`ListSessions`、`GetSession` 的输出含 `context_id` 与 `owner`。
 - 新增 API：`Service.ContextSession`、`Service.ContextTask`、`MaxContextIDBytes`、`Session.ContextID`、`Session.Owner`、`protocol.StartRequest.ContextID`（与 `SessionID` 互斥，同时设置返回 `ErrManagementInvalid`），以及供存储实现自测的 `storetest.RunInsertConformance`（并发重复 Insert 恰好一个成功，其余返回 `ErrManagementConflict`）。
 
 **升级影响**：不需要 DDL，新字段写在会话文档的 JSON 里。经 HTTP API、MCP 或升级前经 A2A 建立的会话没有 `owner`，升级后不能再经 A2A 续写，其下任务经 A2A 访问返回 not found；把旧会话 ID 当 contextId 发来会新建一个映射会话。管理服务与 worker 必须一次性全部升级、不能新旧混跑：旧版本整体编码写回 `Session` 时会丢掉 `context_id` 与 `owner`，之后这段对话按不存在拒绝。客户端侧的 contextId 派生（W-G）须在服务端升级后再发布，否则旧服务端按会话 ID 查找派生值，返回 not found。
+
+### 破坏性变更：管理接口按会话 owner 授权
+
+此前 `ResourceRef` 不含会话的 owner，默认 `TenantAuthorizer` 只比较租户：同租户的其他主体经 HTTP API 或 MCP 仍可读取、列出、分叉、删除他人经 A2A 建立的会话，或往其中提交任务、读取和取消其中的任务。现在：
+
+- `ResourceRef` 新增 `Owner`：资源为会话时取会话的 `owner`；资源挂在会话下（任务、审批、命令）时取所属会话的 `owner`，读不到所属会话时按不存在处理（fail-closed）。
+- `TenantAuthorizer` 在租户一致之外要求 `Owner` 为空或等于 `Actor.Subject`，否则返回 `ErrManagementNotFound`，不暴露存在性。无主会话（`CreateSession` 建立的）`Owner` 为空，行为不变。自定义 `Authorizer` 自行决定如何使用 `Owner`。
+- 列表接口跳过 `Authorize` 返回 `ErrManagementNotFound` 的项与所属会话已不存在的项，因此一页可能少于 `Limit` 条，甚至为空但仍带 `NextCursor`，翻页须以 `NextCursor` 为空判断结束；`Authorize` 的其他错误仍按 `ErrManagementForbidden` 拒绝整页。
+- `ForkSession` 分叉出的会话继承源会话的 `owner`（`context_id` 不继承，经 A2A 仍不可见）。
+- worker 恢复任务与执行审批决定时的复核同样带上会话 `owner`。
+
+**升级影响**：不需要 DDL。依赖同租户其他主体代为管理 A2A 会话（如运维账号分叉、删除）的宿主，须在自己的 `Authorizer` 中放行这些主体。
 
 ### 破坏性变更：`a2a/remote.Tool` 不再接受模型给的 message_id 与 context_id，任务操作限于本会话
 

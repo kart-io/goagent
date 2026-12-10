@@ -304,7 +304,10 @@ type Visibility struct {
 	PolicyVersion                     string
 }
 type (
-	ResourceRef struct{ Type, ID, AgentID, SessionID, TenantID string }
+	// ResourceRef describes the resource an action targets. Owner is the
+	// Subject that owns the Session the resource is, or belongs to; it is
+	// empty for sessions no Subject owns.
+	ResourceRef struct{ Type, ID, AgentID, SessionID, TenantID, Owner string }
 	Authorizer  interface {
 		Authorize(context.Context, Actor, string, ResourceRef) error
 		Scope(context.Context, Actor, string, string) (Visibility, error)
@@ -312,13 +315,14 @@ type (
 )
 
 // TenantAuthorizer 仅用于宿主已经完成用户权限校验的单租户接入，不提供跨租户授权。
+// 有主会话及其下的资源只对 owner 可见。
 type TenantAuthorizer struct{}
 
 func (TenantAuthorizer) Authorize(_ context.Context, a Actor, _ string, r ResourceRef) error {
 	if err := ValidateActor(a); err != nil {
 		return err
 	}
-	if r.TenantID != a.TenantID {
+	if r.TenantID != a.TenantID || (r.Owner != "" && r.Owner != a.Subject) {
 		return ErrManagementNotFound
 	}
 	return nil

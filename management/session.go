@@ -205,7 +205,7 @@ func (s *Service) ForkSession(ctx context.Context, a Actor, r ForkSessionRequest
 		if source.RevisionID != v.RevisionID {
 			return Session{}, ErrManagementConflict
 		}
-		se := Session{Meta: s.meta(a), AgentID: source.AgentID, Version: source.Version, RevisionID: source.RevisionID, Status: "preparing", ParentID: source.ID, ForkSeq: seq, SourceHash: digest(raw)}
+		se := Session{Meta: s.meta(a), AgentID: source.AgentID, Version: source.Version, RevisionID: source.RevisionID, Status: "preparing", ParentID: source.ID, ForkSeq: seq, SourceHash: digest(raw), Owner: source.Owner}
 		se.LogID = "management/session/" + se.ID
 		if err = insert(ctx, tx, "sessions", se); err != nil {
 			return se, err

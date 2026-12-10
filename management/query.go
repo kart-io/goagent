@@ -19,7 +19,7 @@ func getAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, action
 	if err != nil {
 		return v, err
 	}
-	ref, err := resourceReference(kind, a.TenantID, id, d.Data)
+	ref, err := resourceRef(ctx, s.cfg.Store, kind, a.TenantID, id, d.Data, nil)
 	if err != nil {
 		return v, err
 	}
@@ -125,16 +125,26 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 		out.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(hash + "#" + FormatCursor(last.CreatedAt, last.ID)))
 		ds = ds[:limit]
 	}
+	owners := map[string]string{}
 	for _, d := range ds {
 		var value T
 		if err = json.Unmarshal(d.Data, &value); err != nil {
 			return out, err
 		}
-		ref, e := resourceReference(kind, a.TenantID, d.ID, d.Data)
+		ref, e := resourceRef(ctx, s.cfg.Store, kind, a.TenantID, d.ID, d.Data, owners)
+		if errors.Is(e, ErrManagementNotFound) {
+			// 所属会话已不存在时无从判断 owner，按不可见跳过，不让一条孤儿记录拖垮整页。
+			continue
+		}
 		if e != nil {
 			return out, e
 		}
 		if err = s.cfg.Authorizer.Authorize(ctx, a, action, ref); err != nil {
+			// NotFound 表示该项对调用方不存在（如他人的会话），只隐藏这一项。
+			if errors.Is(err, ErrManagementNotFound) {
+				err = nil
+				continue
+			}
 			return out, ErrManagementForbidden
 		}
 		out.Items = append(out.Items, value)
