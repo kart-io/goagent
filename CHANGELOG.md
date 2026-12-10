@@ -117,6 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：OTLP 追踪导出默认走 TLS，`NewTelemetryProvider` 不再设置全局 Provider，跨服务 span 注入修正
+
+- `observability` `TelemetryConfig` 新增 `TraceInsecure`。为 false 时 OTLP gRPC 导出使用 TLS，按系统证书池校验服务端，最低 TLS 1.2；为 true 时走明文。此前固定使用明文，无法连接要求 TLS 的 collector。`DefaultTelemetryConfig()` 指向本机 `localhost:4317`，`TraceInsecure` 默认为 true；自行构造 `TelemetryConfig`，或从 JSON/YAML 加载配置，且连接明文 collector 的调用方须显式设置 `TraceInsecure: true`（配置文件写 `trace_insecure: true`）。
+- `observability` `NewTelemetryProvider` 不再调用 `otel.SetTracerProvider` 与 `otel.SetMeterProvider`，与 README 写明的契约一致：全局 Provider 由宿主决定。依赖它让包级函数（`StartAgentSpan` 等）导出 span 的宿主须自行调用 `otel.SetTracerProvider(provider)`。
+- `observability` `CrossServiceTracer.TraceHTTPRequest` 与 `TraceMessage` 先创建 span 再注入载体。此前先注入后建 span，下游拿到的父 span 是调用方的 span，本次请求或消息的 span 在链路中断开。span 分别标为 client、producer，并记录 `service.name` 与 `messaging.destination.name`（此前 `serviceName`、`topic` 未使用）。
+- `observability` `DistributedTracer` 每次调用时读取 OTel 全局 Tracer 与 propagator。此前在构造时取值，之后由宿主安装的 propagator 不生效，注入结果为空。
+
 ### 破坏性变更：管理面输入续跑绑定等待纪元，Outbox 投递器失去槽位即停止，A2A 繁忙改为可重试错误
 
 - `management` 输入续跑：`Command` 新增 `WaitEpoch`，`ResumeTask` 记下等待点当时的纪元，worker 认领时纪元不符判为 `conflict`。回答被接受后运行再次停在同一等待点（中断 ID 与提示相同，`WaitPoint.ID` 不变）时换新纪元。此前两条针对同一轮等待的输入命令都处于待处理时，第一条被接受、运行重入同一等待点后，第二条会被当作新一轮的回答。回答被校验拒绝时仍是同一轮，纪元不变。升级前写下、没有 `WaitEpoch` 的待处理输入命令会判为 `conflict`，须重新提交。

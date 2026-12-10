@@ -8,7 +8,7 @@
 | 包级追踪函数与分布式传播 | `StartAgentSpan` 等函数、`DistributedTracer`、`CrossServiceTracer` | OTel 全局 TracerProvider 与 propagator |
 | Prometheus 指标 | `GetMetrics`、`RecordAgentExecution` 等函数 | Prometheus 默认注册表（`promauto`） |
 
-`NewTelemetryProvider` 不会设置 OTel 全局 TracerProvider；需要包级函数的 span 也导出时，由宿主调用 `otel.SetTracerProvider`。
+`NewTelemetryProvider` 不会设置 OTel 全局 TracerProvider 与 MeterProvider；需要包级函数的 span 也导出时，由宿主调用 `otel.SetTracerProvider`。
 
 ## TelemetryProvider
 
@@ -36,6 +36,7 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 | `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出；`stdout` 与 `noop` 都不导出 |
 | `TraceEndpoint` | `localhost:4317` | |
 | `TraceSampleRate` | 1.0 | |
+| `TraceInsecure` | true | 为 true 时 OTLP 走明文 gRPC；为 false 时走 TLS，按系统证书池校验。自行构造配置或从配置文件加载时未写该字段即为 TLS，连明文 collector 须写 `trace_insecure: true` |
 | `MetricsEnabled` / `MetricsInterval` | true / 60s | |
 | `MetricsExporter` | `prometheus` | 当前不影响行为：MeterProvider 使用 ManualReader，OTel 指标不会被自动导出 |
 

@@ -11,28 +11,27 @@ import (
 )
 
 // DistributedTracer 分布式追踪器
-type DistributedTracer struct {
-	tracer     trace.Tracer
-	propagator propagation.TextMapPropagator
-}
+type DistributedTracer struct{}
 
 // NewDistributedTracer 创建分布式追踪器
 func NewDistributedTracer() *DistributedTracer {
-	return &DistributedTracer{
-		tracer:     otel.Tracer("distributed-agent"),
-		propagator: otel.GetTextMapPropagator(),
-	}
+	return &DistributedTracer{}
+}
+
+// otel 全局对象一旦被显式设置就不再委托，构造时取到的旧值会屏蔽之后安装的实现，所以每次调用时再取。
+func (t *DistributedTracer) tracer() trace.Tracer {
+	return otel.Tracer("distributed-agent")
 }
 
 // InjectContext 注入上下文到 carrier
 func (t *DistributedTracer) InjectContext(ctx context.Context, carrier propagation.TextMapCarrier) error {
-	t.propagator.Inject(ctx, carrier)
+	otel.GetTextMapPropagator().Inject(ctx, carrier)
 	return nil
 }
 
 // ExtractContext 从 carrier 提取上下文
 func (t *DistributedTracer) ExtractContext(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
-	return t.propagator.Extract(ctx, carrier)
+	return otel.GetTextMapPropagator().Extract(ctx, carrier)
 }
 
 // StartRemoteSpan 开始远程 Span
@@ -40,7 +39,7 @@ func (t *DistributedTracer) StartRemoteSpan(ctx context.Context, name string, ca
 	// 从 carrier 提取上下文
 	ctx = t.ExtractContext(ctx, carrier)
 	// 启动新 span
-	return t.tracer.Start(ctx, name)
+	return t.tracer().Start(ctx, name)
 }
 
 // HTTPCarrier HTTP 载体
@@ -125,12 +124,11 @@ func NewCrossServiceTracer(serviceName string) *CrossServiceTracer {
 
 // TraceHTTPRequest 追踪 HTTP 请求
 func (t *CrossServiceTracer) TraceHTTPRequest(ctx context.Context, req *http.Request) (context.Context, trace.Span) {
-	// 注入上下文到请求头
-	carrier := NewHTTPCarrier(req.Header)
-	t.tracer.InjectContext(ctx, carrier)
-
-	// 启动 span
-	ctx, span := t.tracer.tracer.Start(ctx, "http.request")
+	// 先建 span 再注入，下游的父 span 才是本次请求而不是调用方。
+	ctx, span := t.tracer.tracer().Start(ctx, "http.request",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("service.name", t.serviceName)))
+	_ = t.tracer.InjectContext(ctx, NewHTTPCarrier(req.Header))
 	return ctx, span
 }
 
@@ -143,14 +141,13 @@ func (t *CrossServiceTracer) TraceHTTPResponse(ctx context.Context, resp *http.R
 
 // TraceMessage 追踪消息（NATS/Kafka 等）
 func (t *CrossServiceTracer) TraceMessage(ctx context.Context, topic string, message []byte) (context.Context, trace.Span, *MessageCarrier) {
-	// 创建消息载体
+	ctx, span := t.tracer.tracer().Start(ctx, "message.send",
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			attribute.String("service.name", t.serviceName),
+			attribute.String("messaging.destination.name", topic),
+		))
 	carrier := NewMessageCarrier(nil)
-
-	// 注入上下文
-	t.tracer.InjectContext(ctx, carrier)
-
-	// 启动 span
-	ctx, span := t.tracer.tracer.Start(ctx, "message.send")
-
+	_ = t.tracer.InjectContext(ctx, carrier)
 	return ctx, span, carrier
 }

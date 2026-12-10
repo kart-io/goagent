@@ -2,12 +2,12 @@ package observability
 
 import (
 	"context"
+	"crypto/tls"
 	stderrors "errors"
 	"log"
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
@@ -18,6 +18,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -47,6 +48,9 @@ type TelemetryConfig struct {
 	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "stdout", "noop"
 	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
 	TraceSampleRate float64 `json:"trace_sample_rate"` // 0.0 to 1.0
+	// TraceInsecure sends OTLP traces over plaintext gRPC. When false the
+	// exporter uses TLS verified against the system certificate pool.
+	TraceInsecure bool `json:"trace_insecure"`
 
 	// Metrics
 	MetricsEnabled  bool          `json:"metrics_enabled"`
@@ -73,6 +77,7 @@ func DefaultTelemetryConfig() *TelemetryConfig {
 		TraceExporter:   "otlp",
 		TraceEndpoint:   "localhost:4317",
 		TraceSampleRate: 1.0,
+		TraceInsecure:   true,
 		MetricsEnabled:  true,
 		MetricsExporter: "prometheus",
 		MetricsInterval: 60 * time.Second,
@@ -108,14 +113,12 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to initialize tracer")
 		}
 		provider.tracerProvider = tracerProvider
-		otel.SetTracerProvider(tracerProvider)
 	}
 
 	// 初始化 Meter
 	if config.MetricsEnabled {
 		meterProvider := provider.initMeter(res)
 		provider.meterProvider = meterProvider
-		otel.SetMeterProvider(meterProvider)
 	}
 
 	return provider, nil
@@ -194,11 +197,11 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 	// as this is a setup operation that doesn't depend on specific request context
 	ctx := context.Background()
 
-	// 创建 gRPC 连接
-	conn, err := grpc.NewClient(
-		p.config.TraceEndpoint,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	if p.config.TraceInsecure {
+		creds = insecure.NewCredentials()
+	}
+	conn, err := grpc.NewClient(p.config.TraceEndpoint, grpc.WithTransportCredentials(creds))
 	if err != nil {
 		return nil, agentErrors.Wrap(err, agentErrors.KindUnavailable, "failed to create gRPC connection")
 	}

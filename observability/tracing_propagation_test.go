@@ -1,0 +1,115 @@
+package observability
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
+)
+
+// installGlobals 安装可观察的全局 TracerProvider 与 propagator，测试结束后换回 noop。
+// 不还原成原先取到的全局对象：默认的委托型 provider 被设置一次后会一直指向本测试的 recorder。
+func installGlobals(t *testing.T) *tracetest.SpanRecorder {
+	t.Helper()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(tracenoop.NewTracerProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	})
+	rec := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	return rec
+}
+
+func TestCrossServiceTracerInjectsOwnSpan(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T, tr *CrossServiceTracer, ctx context.Context) (context.Context, trace.Span, propagation.TextMapCarrier)
+	}{
+		{
+			name: "HTTP 请求",
+			run: func(t *testing.T, tr *CrossServiceTracer, ctx context.Context) (context.Context, trace.Span, propagation.TextMapCarrier) {
+				req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+				require.NoError(t, err)
+				ctx, span := tr.TraceHTTPRequest(ctx, req)
+				return ctx, span, NewHTTPCarrier(req.Header)
+			},
+		},
+		{
+			name: "消息",
+			run: func(t *testing.T, tr *CrossServiceTracer, ctx context.Context) (context.Context, trace.Span, propagation.TextMapCarrier) {
+				ctx, span, carrier := tr.TraceMessage(ctx, "orders", []byte("x"))
+				return ctx, span, carrier
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			installGlobals(t)
+			tr := NewCrossServiceTracer("svc")
+			parentCtx, parent := otel.Tracer("test").Start(context.Background(), "caller")
+			defer parent.End()
+
+			_, span, carrier := tc.run(t, tr, parentCtx)
+			defer span.End()
+
+			remote := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(), carrier))
+			require.True(t, remote.IsValid(), "载体中应有 traceparent")
+			assert.Equal(t, span.SpanContext().SpanID(), remote.SpanID(), "下游的父 span 应是本次新建的 span")
+			assert.Equal(t, parent.SpanContext().TraceID(), remote.TraceID())
+		})
+	}
+}
+
+func TestCrossServiceTracerRecordsServiceAndTopic(t *testing.T) {
+	rec := installGlobals(t)
+	tr := NewCrossServiceTracer("svc")
+
+	req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+	require.NoError(t, err)
+	_, httpSpan := tr.TraceHTTPRequest(context.Background(), req)
+	httpSpan.End()
+	_, msgSpan, _ := tr.TraceMessage(context.Background(), "orders", nil)
+	msgSpan.End()
+
+	ended := rec.Ended()
+	require.Len(t, ended, 2)
+	want := []struct {
+		kind  trace.SpanKind
+		attrs map[string]string
+	}{
+		{trace.SpanKindClient, map[string]string{"service.name": "svc"}},
+		{trace.SpanKindProducer, map[string]string{"service.name": "svc", "messaging.destination.name": "orders"}},
+	}
+	for i, w := range want {
+		assert.Equal(t, w.kind, ended[i].SpanKind())
+		got := map[string]string{}
+		for _, kv := range ended[i].Attributes() {
+			got[string(kv.Key)] = kv.Value.Emit()
+		}
+		for k, v := range w.attrs {
+			assert.Equal(t, v, got[k], k)
+		}
+	}
+}
+
+func TestDistributedTracerUsesPropagatorInstalledLater(t *testing.T) {
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+
+	tr := NewDistributedTracer()
+	installGlobals(t)
+	ctx, span := otel.Tracer("test").Start(context.Background(), "caller")
+	defer span.End()
+
+	carrier := NewMessageCarrier(nil)
+	require.NoError(t, tr.InjectContext(ctx, carrier))
+	assert.NotEmpty(t, carrier.Get("traceparent"), "构造之后安装的 propagator 也应生效")
+}
