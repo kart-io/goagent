@@ -268,10 +268,7 @@ func TestStore_Namespaces(t *testing.T) {
 	err = store.Put(ctx, []string{"products"}, "product1", "value2")
 	require.NoError(t, err)
 
-	namespaces := store.Namespaces()
-	assert.Equal(t, 2, len(namespaces))
-	assert.Contains(t, namespaces, "5:users")
-	assert.Contains(t, namespaces, "8:products")
+	assert.Equal(t, [][]string{{"products"}, {"users"}}, store.Namespaces())
 }
 
 func TestNamespaceToKey(t *testing.T) {

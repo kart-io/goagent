@@ -117,6 +117,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 破坏性变更：缓存键改用长度前缀，存储删除幂等、过期记录读时回收，`StoreWithCache` 不再关闭后端并支持条目上限
+
+- `cache.CacheKeyGenerator.GenerateKey` 改为返回 `(string, error)`。参数无法序列化时返回 `KindInvalidInput`，不再静默生成只含 prompt 的键，避免参数不同的请求共用一个缓存条目。
+- `GenerateKey` 与 `GenerateKeySimple` 对每个片段按 `长度:内容` 拼接后再哈希，`("a:b","c")` 与 `("a","b:c")` 不再得到同一个键。键值因此全部变化，升级后已有缓存条目不再命中。
+- 文档：`SimpleCache` 默认不限条目数；`WithMaxEntries` 超出上限时按 `sync.Map` 遍历顺序淘汰，不是 LRU。
+- `InMemoryLangGraphStore.Delete` 删除不存在或已过期的键返回 nil，不再返回 NotFound；只有删除有效记录才发 Watch 事件。`Store.Delete` 接口文档同步说明。
+- `InMemoryLangGraphStore` 的 Get、List、ListWithPrefix、Search 读到业务 TTL 已过期的记录时就地删除，过期记录不再一直占用内存。回收前记录若已被重写则保留新值，回收不发 Watch 事件。过期记录按不存在处理：再次写入时版本从 1 开始，Update 回调拿到空记录，此前过期未回收的记录会延续旧版本号并把旧值交给回调。命名空间最后一个键被删除或回收后，空命名空间一并删除，按会话生成的命名空间不再只增不减。List 与 ListWithPrefix 按键排序返回。
+- `StoreWithCache.Close` 只关闭包装器缓存，不再关闭后端；后端由宿主关闭。宿主原先依赖它连带关闭后端的，需要自行关闭。关闭后包装器的所有方法返回 `KindUnavailable`。
+- 新增 `store.WithMaxEntries(n)`：`NewStoreWithCache` 的本地缓存超过 n 条时淘汰最早发布的条目，重新发布会移到队尾。`InMemoryLangGraphStore` 忽略该选项。缓存条目过期后的读取未命中会释放它占用的淘汰位置。
+- `memory.Store.Namespaces()` 改为返回解码后的 `[][]string`，按逐段比较排序，根空间为 nil，结果是独立副本。原先返回长度前缀编码后的字符串。`memory.Store` 的 List 与 Search 结果按键排序。
+- `decorator.NewWithMetadata` 的后端为 nil 或不实现 `store.MetadataWriter` 时，此后所有操作都返回 `KindInvalidConfig`。此前 Get 等读操作会因 nil 后端 panic，不支持的后端要到首次写入才报错。
+
 ### 修复：删除会话后读取位置缓存残留，持久 FileStore 崩溃留下的临时快照无人回收
 
 - `session.FileStore.Delete` 删除会话文件后没有清掉该会话的读取位置缓存，删除过的会话越多，缓存越大。现在删除成功即移除缓存项。会话锁文件仍然保留，删掉它会和正在等锁的写者竞争。

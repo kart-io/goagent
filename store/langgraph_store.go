@@ -1,6 +1,7 @@
 package store
 
 import (
+	"container/list"
 	"context"
 	"sort"
 	"strings"
@@ -32,7 +33,10 @@ func (v *StoreValue) IsExpired(now time.Time) bool {
 // Option configures the in-memory store implementations.
 type Option func(*options)
 
-type options struct{ clock interfaces.Clock }
+type options struct {
+	clock      interfaces.Clock
+	maxEntries int
+}
 
 // WithClock supplies the clock used for value and event timestamps and TTL
 // checks. A nil clock is ignored; the default is interfaces.SystemClock().
@@ -45,6 +49,14 @@ func WithClock(clock interfaces.Clock) Option {
 			o.clock = clock
 		}
 	}
+}
+
+// WithMaxEntries caps how many entries a StoreWithCache keeps locally; when
+// full it evicts the entry published longest ago. n <= 0, the default, means
+// no cap. Only NewStoreWithCache reads it: an InMemoryLangGraphStore holds
+// primary data and never evicts.
+func WithMaxEntries(n int) Option {
+	return func(o *options) { o.maxEntries = max(n, 0) }
 }
 
 func buildOptions(opts []Option) options {
@@ -72,19 +84,22 @@ type LangGraphStore interface {
 	// limit results. A limit <= 0 is rejected with KindInvalidInput.
 	Search(ctx context.Context, namespace []string, query string, limit int) ([]*StoreValue, error)
 
-	// Delete removes a value
+	// Delete removes a value. Deleting a missing or expired key is not an
+	// error and emits no event.
 	Delete(ctx context.Context, namespace []string, key string) error
 
-	// List returns all keys in a namespace
+	// List returns all keys in a namespace, sorted
 	List(ctx context.Context, namespace []string) ([]string, error)
 
-	// ListWithPrefix returns keys with a specific prefix
+	// ListWithPrefix returns keys with a specific prefix, sorted
 	ListWithPrefix(ctx context.Context, namespace []string, prefix string) ([]string, error)
 
 	// Update atomically updates a value
 	Update(ctx context.Context, namespace []string, key string, updateFunc func(*StoreValue) (*StoreValue, error)) error
 
-	// Watch watches for changes in a namespace
+	// Watch watches for changes in a namespace. Delivery is best effort: the
+	// in-memory store buffers 100 events per watcher and drops events while the
+	// buffer is full, so a watcher that falls behind must re-read the namespace.
 	Watch(ctx context.Context, namespace []string) (<-chan StoreEvent, error)
 
 	// Close closes the store
@@ -159,8 +174,9 @@ func (s *InMemoryLangGraphStore) PutWithTTL(ctx context.Context, namespace []str
 	ns := namespaceToString(namespace)
 
 	// Get current version
+	// 过期记录视为不存在，版本不因是否已被读时回收而不同。
 	version := 1
-	if existing, exists := s.data[ns][key]; exists {
+	if existing, exists := s.data[ns][key]; exists && !existing.IsExpired(s.clock.Now()) {
 		version = existing.Version + 1
 	}
 
@@ -187,7 +203,10 @@ func (s *InMemoryLangGraphStore) PutWithTTL(ctx context.Context, namespace []str
 
 // Get retrieves a value
 func (s *InMemoryLangGraphStore) Get(ctx context.Context, namespace []string, key string) (*StoreValue, error) {
-	value, err := s.readValue(namespace, key)
+	value, expired, err := s.readValue(namespace, key)
+	if expired != nil {
+		s.reclaim(namespaceToString(namespace), map[string]*StoreValue{key: expired})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -195,36 +214,51 @@ func (s *InMemoryLangGraphStore) Get(ctx context.Context, namespace []string, ke
 	return s.copyStoreValue(value)
 }
 
-func (s *InMemoryLangGraphStore) readValue(namespace []string, key string) (*StoreValue, error) {
+// readValue 读到过期记录时一并返回它，由调用方释放读锁后回收。
+func (s *InMemoryLangGraphStore) readValue(namespace []string, key string) (value, expired *StoreValue, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
+		return nil, nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
 	if s.data[ns] == nil {
-		return nil, agentErrors.New(agentErrors.KindNotFound, "namespace not found")
+		return nil, nil, agentErrors.New(agentErrors.KindNotFound, "namespace not found")
 	}
 
 	value, exists := s.data[ns][key]
 	if !exists {
-		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
+		return nil, nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 
-	// Check expiration
 	if value.IsExpired(s.clock.Now()) {
-		return nil, agentErrors.New(agentErrors.KindNotFound, "value has expired")
+		return nil, value, agentErrors.New(agentErrors.KindNotFound, "value has expired")
 	}
 
 	// 已发布记录保持不可变，由公共读取入口在锁外复制。
-	return value, nil
+	return value, nil, nil
+}
+
+// reclaim 删除读取时发现的过期记录；记录已被改写或删除时保持原状。回收不发 Watch 事件。
+func (s *InMemoryLangGraphStore) reclaim(ns string, expired map[string]*StoreValue) {
+	if len(expired) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, value := range expired {
+		if s.data[ns][key] == value {
+			s.deleteKey(ns, key)
+		}
+	}
 }
 
 // Search performs similarity search (simplified for in-memory)
 func (s *InMemoryLangGraphStore) Search(ctx context.Context, namespace []string, query string, limit int) ([]*StoreValue, error) {
-	results, err := s.searchValues(namespace, query, limit)
+	results, expired, err := s.searchValues(namespace, query, limit)
+	s.reclaim(namespaceToString(namespace), expired)
 	if err != nil {
 		return nil, err
 	}
@@ -238,29 +272,30 @@ func (s *InMemoryLangGraphStore) Search(ctx context.Context, namespace []string,
 	return results, nil
 }
 
-func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, limit int) ([]*StoreValue, error) {
+func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, limit int) ([]*StoreValue, map[string]*StoreValue, error) {
 	if limit <= 0 {
-		return nil, agentErrors.New(agentErrors.KindInvalidInput, "search limit 必须大于 0")
+		return nil, nil, agentErrors.New(agentErrors.KindInvalidInput, "search limit 必须大于 0")
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
+		return nil, nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	ns := namespaceToString(namespace)
 	if s.data[ns] == nil {
-		return []*StoreValue{}, nil
+		return []*StoreValue{}, nil, nil
 	}
 
 	keys := make([]string, 0)
 	queryLower := strings.ToLower(query)
 	now := s.clock.Now()
+	var expired map[string]*StoreValue
 
 	for key, value := range s.data[ns] {
-		// Skip expired values
 		if value.IsExpired(now) {
+			expired = addExpired(expired, key, value)
 			continue
 		}
 
@@ -292,7 +327,15 @@ func (s *InMemoryLangGraphStore) searchValues(namespace []string, query string, 
 	for i, key := range keys {
 		results[i] = s.data[ns][key]
 	}
-	return results, nil
+	return results, expired, nil
+}
+
+func addExpired(expired map[string]*StoreValue, key string, value *StoreValue) map[string]*StoreValue {
+	if expired == nil {
+		expired = make(map[string]*StoreValue)
+	}
+	expired[key] = value
+	return expired
 }
 
 // Delete removes a value
@@ -305,16 +348,14 @@ func (s *InMemoryLangGraphStore) Delete(ctx context.Context, namespace []string,
 	}
 
 	ns := namespaceToString(namespace)
-	if s.data[ns] == nil {
-		return agentErrors.New(agentErrors.KindNotFound, "namespace not found")
+	value, exists := s.data[ns][key]
+	if !exists {
+		return nil
 	}
-
-	if _, exists := s.data[ns][key]; !exists {
-		return agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
+	if value.IsExpired(s.clock.Now()) {
+		s.deleteKey(ns, key)
+		return nil
 	}
-
-	// Note: We intentionally keep empty namespaces to distinguish
-	// between "namespace not found" and "key not found" errors
 
 	// Notify watchers
 	if err := s.notifyWatchers(namespace, StoreEvent{
@@ -325,60 +366,54 @@ func (s *InMemoryLangGraphStore) Delete(ctx context.Context, namespace []string,
 	}); err != nil {
 		return err
 	}
-	delete(s.data[ns], key)
+	s.deleteKey(ns, key)
 
 	return nil
 }
 
-// List returns all keys in a namespace
+// deleteKey 须持写锁调用；命名空间空了一并删除，按会话等动态生成的命名空间不会只增不减。
+func (s *InMemoryLangGraphStore) deleteKey(ns, key string) {
+	delete(s.data[ns], key)
+	if len(s.data[ns]) == 0 {
+		delete(s.data, ns)
+	}
+}
+
+// List returns all keys in a namespace, sorted
 func (s *InMemoryLangGraphStore) List(ctx context.Context, namespace []string) ([]string, error) {
+	return s.ListWithPrefix(ctx, namespace, "")
+}
+
+// ListWithPrefix returns keys with a specific prefix, sorted
+func (s *InMemoryLangGraphStore) ListWithPrefix(ctx context.Context, namespace []string, prefix string) ([]string, error) {
+	ns := namespaceToString(namespace)
+	keys, expired, err := s.listKeys(ns, prefix)
+	s.reclaim(ns, expired)
+	return keys, err
+}
+
+func (s *InMemoryLangGraphStore) listKeys(ns, prefix string) ([]string, map[string]*StoreValue, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.closed {
-		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
-	}
-
-	ns := namespaceToString(namespace)
-	if s.data[ns] == nil {
-		return []string{}, nil
+		return nil, nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
 	}
 
 	keys := make([]string, 0, len(s.data[ns]))
 	now := s.clock.Now()
+	var expired map[string]*StoreValue
 	for key, value := range s.data[ns] {
-		// Skip expired values
-		if !value.IsExpired(now) {
+		switch {
+		case value.IsExpired(now):
+			expired = addExpired(expired, key, value)
+		case strings.HasPrefix(key, prefix):
 			keys = append(keys, key)
 		}
 	}
+	sort.Strings(keys)
 
-	return keys, nil
-}
-
-// ListWithPrefix returns keys with a specific prefix
-func (s *InMemoryLangGraphStore) ListWithPrefix(ctx context.Context, namespace []string, prefix string) ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.closed {
-		return nil, agentErrors.New(agentErrors.KindInternal, "store is closed")
-	}
-
-	ns := namespaceToString(namespace)
-	if s.data[ns] == nil {
-		return []string{}, nil
-	}
-
-	keys := make([]string, 0)
-	now := s.clock.Now()
-	for key, value := range s.data[ns] {
-		if strings.HasPrefix(key, prefix) && !value.IsExpired(now) {
-			keys = append(keys, key)
-		}
-	}
-
-	return keys, nil
+	return keys, expired, nil
 }
 
 // Update atomically updates a value
@@ -393,7 +428,7 @@ func (s *InMemoryLangGraphStore) Update(ctx context.Context, namespace []string,
 	ns := namespaceToString(namespace)
 
 	current, exists := s.data[ns][key]
-	if !exists {
+	if !exists || current.IsExpired(s.clock.Now()) {
 		current = &StoreValue{
 			Timestamp: s.clock.Now(),
 			Version:   0,
@@ -543,40 +578,73 @@ func namespaceToString(namespace []string) string {
 // 写入频繁时冷读可能因此不进缓存，但不会读到旧值。
 // 直接改写backend可能在配置期限内读到旧缓存，跨包装器一致性由宿主负责。
 type StoreWithCache struct {
-	backend LangGraphStore
-	cache   *InMemoryLangGraphStore
-	ttl     time.Duration
-	mu      sync.Mutex // 只保护 expires 与 writes
-	expires map[cacheKey]time.Time
-	writes  uint64 // 写入提交到后端后递增
+	backend    LangGraphStore
+	cache      *InMemoryLangGraphStore
+	ttl        time.Duration
+	maxEntries int
+	mu         sync.Mutex // 保护 entries、order、writes 与 closed
+	entries    map[cacheKey]*list.Element
+	order      *list.List // 按发布先后排列的 *cacheSlot，表头最早
+	writes     uint64     // 写入提交到后端后递增
+	closed     bool
 }
 
 type cacheKey struct{ namespace, key string }
 
+type cacheSlot struct {
+	id       cacheKey
+	deadline time.Time // 零值表示不另设本地淘汰期限
+}
+
 // NewStoreWithCache creates a cached store. opts configure the local cache;
 // its clock must match the backend's, because business TTL is checked against
-// the Timestamp the backend recorded.
+// the Timestamp the backend recorded. WithMaxEntries caps the local cache. The
+// caller owns backend: Close does not close it.
 func NewStoreWithCache(backend LangGraphStore, ttl time.Duration, opts ...Option) *StoreWithCache {
 	return &StoreWithCache{
-		backend: backend,
-		cache:   NewInMemoryLangGraphStore(opts...),
-		ttl:     ttl,
-		expires: make(map[cacheKey]time.Time),
+		maxEntries: buildOptions(opts).maxEntries,
+		order:      list.New(),
+		backend:    backend,
+		cache:      NewInMemoryLangGraphStore(opts...),
+		ttl:        ttl,
+		entries:    make(map[cacheKey]*list.Element),
 	}
+}
+
+// checkOpen 让关闭后的包装器整体失效；后端仍归宿主，可以继续直接使用。
+func (s *StoreWithCache) checkOpen() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return agentErrors.New(agentErrors.KindUnavailable, "缓存存储已关闭")
+	}
+	return nil
 }
 
 // Get retrieves with cache
 func (s *StoreWithCache) Get(ctx context.Context, namespace []string, key string) (*StoreValue, error) {
 	id := cacheKey{namespaceToString(namespace), key}
 	s.mu.Lock()
-	if deadline := s.expires[id]; !deadline.IsZero() && !s.cache.clock.Now().Before(deadline) {
-		s.invalidate(namespace, key)
+	if s.closed {
+		s.mu.Unlock()
+		return nil, agentErrors.New(agentErrors.KindUnavailable, "缓存存储已关闭")
+	}
+	if slot := s.entries[id]; slot != nil {
+		if deadline := slot.Value.(*cacheSlot).deadline; !deadline.IsZero() && !s.cache.clock.Now().Before(deadline) {
+			s.invalidate(namespace, key)
+		}
 	}
 	writes := s.writes
 	s.mu.Unlock()
 	if cached, err := s.cache.Get(ctx, namespace, key); err == nil {
 		return cached, nil
 	}
+	// 本地条目可能已按业务TTL被回收，释放它占的淘汰位置；误删并发发布的新条目只会多一次冷读。
+	s.mu.Lock()
+	if s.entries[id] != nil {
+		s.invalidate(namespace, key)
+	}
+	s.mu.Unlock()
 
 	// Get from backend
 	value, err := s.backend.Get(ctx, namespace, key)
@@ -618,8 +686,18 @@ func (s *StoreWithCache) populate(namespace []string, key string, value *StoreVa
 		s.cache.data[ns] = make(map[string]*StoreValue)
 	}
 	s.cache.data[ns][key] = copy
+	slot := &cacheSlot{id: cacheKey{ns, key}}
 	if s.ttl > 0 {
-		s.expires[cacheKey{ns, key}] = s.cache.clock.Now().Add(s.ttl)
+		slot.deadline = s.cache.clock.Now().Add(s.ttl)
+	}
+	if old := s.entries[slot.id]; old != nil {
+		s.order.Remove(old)
+	}
+	s.entries[slot.id] = s.order.PushBack(slot)
+	for s.maxEntries > 0 && s.order.Len() > s.maxEntries {
+		oldest := s.order.Remove(s.order.Front()).(*cacheSlot).id
+		delete(s.entries, oldest)
+		s.cache.deleteKey(oldest.namespace, oldest.key)
 	}
 	return nil
 }
@@ -627,7 +705,11 @@ func (s *StoreWithCache) populate(namespace []string, key string, value *StoreVa
 // invalidate 须在持有 s.mu 时调用；成功与否不影响已经提交的后端写入，冷缓存缺失也是正常状态。
 func (s *StoreWithCache) invalidate(namespace []string, key string) {
 	_ = s.cache.Delete(context.Background(), namespace, key)
-	delete(s.expires, cacheKey{namespaceToString(namespace), key})
+	id := cacheKey{namespaceToString(namespace), key}
+	if slot := s.entries[id]; slot != nil {
+		s.order.Remove(slot)
+		delete(s.entries, id)
+	}
 }
 
 // committed 在写入提交到后端后调用：递增写入计数并失效缓存，refresh 时重新读取并发布。
@@ -647,6 +729,9 @@ func (s *StoreWithCache) committed(ctx context.Context, namespace []string, key 
 
 // Put stores in both cache and backend
 func (s *StoreWithCache) Put(ctx context.Context, namespace []string, key string, value interface{}) error {
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
 	owned, err := snapshot.Clone(value)
 	if err != nil {
 		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
@@ -660,6 +745,9 @@ func (s *StoreWithCache) Put(ctx context.Context, namespace []string, key string
 
 // PutWithTTL stores with TTL in both cache and backend
 func (s *StoreWithCache) PutWithTTL(ctx context.Context, namespace []string, key string, value interface{}, ttl time.Duration) error {
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
 	owned, err := snapshot.Clone(value)
 	if err != nil {
 		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
@@ -673,6 +761,9 @@ func (s *StoreWithCache) PutWithTTL(ctx context.Context, namespace []string, key
 
 // Search performs search on backend
 func (s *StoreWithCache) Search(ctx context.Context, namespace []string, query string, limit int) ([]*StoreValue, error) {
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
 	values, err := s.backend.Search(ctx, namespace, query, limit)
 	if err != nil {
 		return nil, err
@@ -686,6 +777,9 @@ func (s *StoreWithCache) Search(ctx context.Context, namespace []string, query s
 
 // Delete removes from both cache and backend
 func (s *StoreWithCache) Delete(ctx context.Context, namespace []string, key string) error {
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
 	if err := s.backend.Delete(ctx, namespace, key); err != nil {
 		return err
 	}
@@ -695,16 +789,25 @@ func (s *StoreWithCache) Delete(ctx context.Context, namespace []string, key str
 
 // List returns keys from backend
 func (s *StoreWithCache) List(ctx context.Context, namespace []string) ([]string, error) {
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
 	return s.backend.List(ctx, namespace)
 }
 
 // ListWithPrefix returns keys with prefix from backend
 func (s *StoreWithCache) ListWithPrefix(ctx context.Context, namespace []string, prefix string) ([]string, error) {
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
 	return s.backend.ListWithPrefix(ctx, namespace, prefix)
 }
 
 // Update atomically updates in backend and invalidates cache
 func (s *StoreWithCache) Update(ctx context.Context, namespace []string, key string, updateFunc func(*StoreValue) (*StoreValue, error)) error {
+	if err := s.checkOpen(); err != nil {
+		return err
+	}
 	if err := s.backend.Update(ctx, namespace, key, func(current *StoreValue) (*StoreValue, error) {
 		copy, err := s.cache.copyStoreValue(current)
 		if err != nil {
@@ -728,14 +831,20 @@ func (s *StoreWithCache) Update(ctx context.Context, namespace []string, key str
 
 // Watch watches backend for changes
 func (s *StoreWithCache) Watch(ctx context.Context, namespace []string) (<-chan StoreEvent, error) {
+	if err := s.checkOpen(); err != nil {
+		return nil, err
+	}
 	return s.backend.Watch(ctx, namespace)
 }
 
-// Close closes both cache and backend
+// Close releases the local cache; every later call on s fails with
+// KindUnavailable, while calls already in progress may still reach the
+// backend. The backend stays open: its creator closes it.
 func (s *StoreWithCache) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.cache.Close()
-	clear(s.expires)
-	return s.backend.Close()
+	s.closed = true
+	clear(s.entries)
+	s.order.Init()
+	return s.cache.Close()
 }

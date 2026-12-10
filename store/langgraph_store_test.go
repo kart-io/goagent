@@ -141,15 +141,9 @@ func TestInMemoryLangGraphStore_Delete(t *testing.T) {
 	assert.Error(t, err)
 	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
-	// Delete non-existent key
-	err = store.Delete(ctx, []string{"users"}, "999")
-	assert.Error(t, err)
-	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
-
-	// Delete from non-existent namespace
-	err = store.Delete(ctx, []string{"nonexistent"}, "key")
-	assert.Error(t, err)
-	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
+	// 删除缺失的键或命名空间是幂等的空操作
+	assert.NoError(t, store.Delete(ctx, []string{"users"}, "999"))
+	assert.NoError(t, store.Delete(ctx, []string{"nonexistent"}, "key"))
 }
 
 func TestInMemoryLangGraphStore_List(t *testing.T) {

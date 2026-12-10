@@ -24,7 +24,7 @@ if errors.Is(err, cache.ErrCacheMiss) {
 stats := c.GetStats() // Hits, Misses, Size, HitRate
 ```
 
-`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 (`GenerateKey(prompt, params)`, `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
+`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 over length-prefixed parts (`GenerateKey(prompt, params)` returns an error when params cannot be encoded; `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
 
 `InMemoryCache`, `LRUCache`, `MultiTierCache`, and their constructors have been removed, with no compatibility aliases:
 

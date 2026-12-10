@@ -12,9 +12,12 @@ import (
 func TestCacheKeyGenerator_GenerateKey(t *testing.T) {
 	gen := NewCacheKeyGenerator("llm")
 
-	key1 := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.7})
-	key2 := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.7})
-	key3 := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.8})
+	key1, err := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.7})
+	require.NoError(t, err)
+	key2, err := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.7})
+	require.NoError(t, err)
+	key3, err := gen.GenerateKey("hello", map[string]interface{}{"temp": 0.8})
+	require.NoError(t, err)
 
 	// Same inputs should generate same key
 	assert.Equal(t, key1, key2)
@@ -46,7 +49,8 @@ func TestCacheKeyGenerator_GenerateKeySimple(t *testing.T) {
 func TestCacheKeyGenerator_NoPrefix(t *testing.T) {
 	gen := NewCacheKeyGenerator("")
 
-	key := gen.GenerateKey("test", map[string]interface{}{})
+	key, err := gen.GenerateKey("test", map[string]interface{}{})
+	require.NoError(t, err)
 	// Should not have colon
 	assert.NotContains(t, key, ":")
 }
@@ -112,6 +116,6 @@ func BenchmarkCacheKeyGenerator_GenerateKey(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		gen.GenerateKey("test prompt", params)
+		_, _ = gen.GenerateKey("test prompt", params)
 	}
 }

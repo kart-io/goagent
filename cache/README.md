@@ -8,7 +8,7 @@
 |---|---|
 | `Cache` | 接口：`Get`/`Set`/`Delete`/`Clear`/`Has`/`GetStats` |
 | `Bytes` | 接口：`GetBytes`/`SetBytes`/`Delete`，只收发字节，供外部缓存（如 Redis）实现；`SimpleCache` 实现 |
-| `SimpleCache` | 内置实现，`sync.Map` + TTL，默认后台每 `ttl/2` 清理一次过期条目，`Close()` 停止清理；访问驱动模式见 `WithoutBackgroundCleanup`；`WithMaxEntries(n)` 限制条目数，超出时先回收过期条目再淘汰其他条目 |
+| `SimpleCache` | 内置实现，`sync.Map` + TTL，默认后台每 `ttl/2` 清理一次过期条目，`Close()` 停止清理；访问驱动模式见 `WithoutBackgroundCleanup`；默认不限条目数；`WithMaxEntries(n)` 限制条目数，超出时先回收过期条目再淘汰其他条目，淘汰顺序由 `sync.Map` 遍历决定，不是 LRU |
 | `Tagged` | 可选接口：`SetTagged` 写入条目并关联标签，`DeleteTag` 删除带该标签的全部条目；`SimpleCache` 实现，用于模型调用缓存的物理删除 |
 | `NoOpCache` | 禁用实现：不存储条目，读写均返回 `cache.ErrCacheDisabled` |
 | `CacheKeyGenerator` | 基于 SHA256 的键生成器 |
@@ -58,10 +58,13 @@ fmt.Printf("命中率: %.2f%%\n", stats.HitRate*100)
 
 ```go
 keyGen := cache.NewCacheKeyGenerator("llm")
-key := keyGen.GenerateKey(prompt, map[string]interface{}{
+key, err := keyGen.GenerateKey(prompt, map[string]interface{}{
     "temperature": 0.7,
     "model":       "gpt-4",
 })
+if err != nil {
+    return nil, err
+}
 
 if cached, err := llmCache.Get(ctx, key); err == nil {
     return cached.(*llm.CompletionResponse), nil
@@ -90,9 +93,11 @@ result, err := cachedTool.Invoke(ctx, input)
 
 ```go
 gen := cache.NewCacheKeyGenerator("llm")
-gen.GenerateKey("hello world", map[string]interface{}{"temp": 0.7}) // "llm:" + SHA256(prompt|参数JSON)
-gen.GenerateKeySimple("model", "gpt4", "system")                     // "llm:" + SHA256("model|gpt4|system|")
+key, err := gen.GenerateKey("hello world", map[string]interface{}{"temp": 0.7}) // "llm:" + SHA256(长度前缀的 prompt 与参数 JSON)
+gen.GenerateKeySimple("model", "gpt4", "system")                                // "llm:" + SHA256("5:model4:gpt46:system")
 ```
+
+每段都带长度前缀，`("a|b", "c")` 与 `("a", "b|c")` 得到不同的键。参数无法序列化（如含 channel、函数）时 `GenerateKey` 返回 `KindInvalidInput`，不会退化成相同的键。
 
 前缀为空时只返回十六进制哈希。
 

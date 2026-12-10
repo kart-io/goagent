@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -12,7 +14,8 @@ import (
 	"github.com/kart-io/goagent/store"
 )
 
-// Store is a thread-safe in-memory implementation of store.Store.
+// Store is a thread-safe in-memory implementation of store.Store. Its
+// operations never block, so they do not consult ctx.
 //
 // Suitable for:
 //   - Development and testing
@@ -158,11 +161,12 @@ func (s *Store) Delete(ctx context.Context, namespace []string, key string) erro
 	return nil
 }
 
-// Search finds values matching the filter within a namespace.
+// Search finds values matching the filter within a namespace, sorted by key.
 // Optimization: Uses inverted index for O(1) lookup when filter is provided,
 // falling back to linear scan only when no filter is specified.
 func (s *Store) Search(ctx context.Context, namespace []string, filter map[string]interface{}) ([]*store.Value, error) {
 	results := s.searchValues(namespace, filter)
+	slices.SortFunc(results, func(a, b *store.Value) int { return strings.Compare(a.Key, b.Key) })
 	for i, value := range results {
 		copy, err := copyValue(value)
 		if err != nil {
@@ -196,7 +200,7 @@ func (s *Store) searchValues(namespace []string, filter map[string]interface{}) 
 	return s.searchWithIndex(nsKey, filter)
 }
 
-// List returns all keys within a namespace.
+// List returns all keys within a namespace, sorted.
 func (s *Store) List(ctx context.Context, namespace []string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -210,6 +214,7 @@ func (s *Store) List(ctx context.Context, namespace []string) ([]string, error) 
 	for key := range s.data[nsKey] {
 		keys = append(keys, key)
 	}
+	slices.Sort(keys)
 
 	return keys, nil
 }
@@ -238,15 +243,25 @@ func (s *Store) Size() int {
 	return total
 }
 
-// Namespaces returns all namespace keys currently in the store.
-func (s *Store) Namespaces() []string {
+// Namespaces returns every namespace that holds at least one value, as
+// caller-owned copies sorted component by component. The root namespace is nil.
+func (s *Store) Namespaces() [][]string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	namespaces := make([]string, 0, len(s.data))
-	for ns := range s.data {
-		namespaces = append(namespaces, ns)
+	namespaces := make([][]string, 0, len(s.data))
+	for _, values := range s.data {
+		// 空命名空间在 Delete/Clear 时即被移除，任取一条记录即可还原命名空间。
+		for _, value := range values {
+			if len(value.Namespace) > 0 {
+				namespaces = append(namespaces, slices.Clone(value.Namespace))
+			} else {
+				namespaces = append(namespaces, nil)
+			}
+			break
+		}
 	}
+	slices.SortFunc(namespaces, slices.Compare)
 	return namespaces
 }
 

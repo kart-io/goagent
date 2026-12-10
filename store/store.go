@@ -26,7 +26,8 @@ type Store interface {
 	// Get retrieves a value by namespace and key.
 	Get(ctx context.Context, namespace []string, key string) (*Value, error)
 
-	// Delete removes a value by namespace and key.
+	// Delete removes a value by namespace and key. Deleting a missing key is
+	// not an error.
 	Delete(ctx context.Context, namespace []string, key string) error
 
 	// Search finds values matching the filter within a namespace.

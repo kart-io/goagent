@@ -104,12 +104,13 @@ func WithoutBackgroundCleanup() SimpleCacheOption {
 }
 
 // WithMaxEntries 限制条目数：超出时先回收过期条目，仍超出则淘汰其他条目。n<=0 表示不限。
+// 淘汰哪些条目取决于 sync.Map 的遍历顺序，不是 LRU，热点条目也可能被淘汰。
 // 键由外部输入决定时（如工具参数）应设置它，否则 TTL 窗口内内存随不同键持续增长。
 func WithMaxEntries(n int) SimpleCacheOption {
 	return func(cfg *simpleCacheConfig) { cfg.maxEntries = int64(max(n, 0)) }
 }
 
-// NewSimpleCache 创建简化缓存。默认启用后台清理，调用方须关闭它。
+// NewSimpleCache 创建简化缓存。默认启用后台清理，调用方须关闭它；默认不限条目数，见 WithMaxEntries。
 // ttl 是 Set 未给 ttl 时的默认过期时间；0 表示条目不过期（以前表示 5 分钟），负数按 0 处理。
 func NewSimpleCache(ttl time.Duration, opts ...SimpleCacheOption) *SimpleCache {
 	ttl = max(ttl, 0)

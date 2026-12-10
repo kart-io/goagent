@@ -48,3 +48,28 @@ func TestMetadataUnsupportedBackendFailsBeforeWrite(t *testing.T) {
 	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 	require.Equal(t, 0, backend.Size())
 }
+
+func TestMetadataRejectsUnusableBackendAtConstruction(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name    string
+		backend store.Store
+	}{
+		{"nil 后端", nil},
+		{"不支持元数据写入", legacyOnly{Store: memory.New()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := decorator.NewWithMetadata(tt.backend, nil)
+			_, err := d.Get(ctx, nil, "k")
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(d.Delete(ctx, nil, "k")))
+			_, err = d.Search(ctx, nil, nil)
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+			_, err = d.List(ctx, nil)
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(d.Clear(ctx, nil)))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(d.Put(ctx, nil, "k", 1)))
+		})
+	}
+}
