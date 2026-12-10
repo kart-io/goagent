@@ -60,6 +60,7 @@ func TestSessionOwnerIsolation(t *testing.T) {
 			return e
 		}},
 		{"删除", func(a mg.Actor) error { return f.Service.DeleteSession(ctx, a, se.ID) }},
+		{"重置", func(a mg.Actor) error { return f.Service.ResetSession(ctx, a, se.ID) }},
 		{"提交任务", func(a mg.Actor) error {
 			_, e := f.Service.SubmitTask(ctx, a, mg.SubmitTaskRequest{IdempotencyKey: "bob-submit", SessionID: se.ID, Input: []byte(`"y"`)})
 			return e

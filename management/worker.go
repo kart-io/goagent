@@ -91,7 +91,15 @@ func (w *Worker) BeginShutdown() {
 }
 
 func (w *Worker) Shutdown(ctx context.Context) error {
+	// 与置 closing 同在一次加锁内判断：之后的 Run 必然被拒，不会有人再关闭 done。
+	w.mu.Lock()
+	started := w.cancel != nil
+	w.closing = true
+	w.mu.Unlock()
 	w.BeginShutdown()
+	if !started {
+		return nil
+	}
 	select {
 	case <-w.done:
 		return nil
@@ -308,6 +316,28 @@ func (w *Worker) poll(ctx context.Context) error {
 		}
 		if c.Kind == "create_session" || c.Kind == "fork" {
 			err = w.s.applySession(ctx, c)
+			if err != nil && !sessionApplyFailed(err) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				// 源会话忙或锁被占是正常等待，不当作故障上报；同类故障持续时只在首次上报。
+				kind := "application_retry"
+				if errors.Is(err, ErrManagementBusy) || errors.Is(err, durable.ErrLockUnavailable) {
+					kind = "session_busy"
+				}
+				changed, e := w.retrySession(ctx, c, kind)
+				if e != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					w.report("session_apply", e)
+					continue
+				}
+				if changed && kind == "application_retry" {
+					w.report("session_apply", err)
+				}
+				continue
+			}
 			state := "applied"
 			if err != nil {
 				state = "attention"
@@ -354,6 +384,23 @@ func (w *Worker) forget(cs []Command) {
 			delete(w.seen, id)
 		}
 	}
+}
+
+// retrySession 让会话命令按 BuildRetryDelay 稍后重试，返回 ErrorKind 是否因此改变。
+func (w *Worker) retrySession(ctx context.Context, c Command, kind string) (changed bool, err error) {
+	err = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
+		if e != nil || cur.State != "pending" {
+			return e
+		}
+		old := cur.Revision
+		changed = cur.ErrorKind != kind
+		cur.ErrorKind = kind
+		cur.AvailableAt = w.s.cfg.Now().Add(w.s.cfg.Limits.BuildRetryDelay).UTC()
+		cur.Revision++
+		return update(ctx, tx, "commands", cur, old)
+	})
+	return changed, err
 }
 
 func (w *Worker) commandState(ctx context.Context, c Command, state string, cause error) error {

@@ -497,6 +497,8 @@ func TestOfflineExecutionPruneDependencies(t *testing.T) {
 	counts, err = f.Service.Prune(ctx, f.Actor)
 	require.NoError(t, err)
 	require.Equal(t, 1, counts["tasks"])
+	require.Equal(t, 1, counts["outbox"], "已确认的投递应随任务回收")
+	require.Empty(t, offlineExecutionDocuments(t, f, "outbox", mg.Query{}))
 	_, err = f.Service.GetTask(ctx, f.Actor, finished.ID)
 	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	for _, kind := range []string{"commands", "attempts", "approvals"} {

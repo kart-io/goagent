@@ -54,7 +54,7 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				if e != nil {
 					return e
 				}
-				if cur.State == "done" {
+				if cur.State == "done" || cur.State == "dead" {
 					return ErrManagementConflict
 				}
 				old := cur.Revision
@@ -81,12 +81,20 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				}
 				old := cur.Revision
 				cur.Revision++
-				if deliveryErr == nil {
+				switch limit := d.s.cfg.Limits.DeliveryMaxAttempts; {
+				case deliveryErr == nil:
 					cur.State = "done"
-				} else {
+				case ctx.Err() != nil:
+					// 被本投递器关闭打断，不是接收方的失败；不计次数，下次运行照常投递。
+					cur.State = "pending"
+					cur.Attempts--
+				case limit > 0 && cur.Attempts >= limit:
+					cur.State = "dead"
+				default:
 					cur.State = "pending"
 					cur.AvailableAt = d.s.cfg.Now().Add(redeliveryDelay(cur.Attempts, d.s.cfg.Limits.DeliveryBackoffMax))
 				}
+				item = cur
 				return update(save, tx, "outbox", cur, old)
 			})
 			cancel()
@@ -99,6 +107,9 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				break
 			}
 			saveFailures = 0
+			if item.State == "dead" {
+				d.owner.report("outbox_dead", deliveryErr)
+			}
 		}
 		wait, stop := tick.C, func() bool { return false }
 		if saveFailures > 0 {

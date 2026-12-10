@@ -95,6 +95,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `builder` 的 `ToolErrorFeedback` 交给模型的文本改为 `工具执行失败（<kind>[，可重试]）[：<公开文本>]`；`ToolAttempt.Code` 可能出现 `canceled`、`internal`；流式 `error` 事件的 `AgentEvent.Message` 改为 `errors.PublicMessage(err)`，原错误仍在 `AgentEvent.Error`。
 - `multiagent` 交接工具交给监督模型的成员失败 `message` 为公开文本。
 
+### 破坏性变更：会话准备只在日志不一致时转入 attention，新增 `Service.ResetSession`
+
+`management` Worker 处理新建会话与分叉命令时，源会话正在执行任务、会话锁被占和存储读写失败不再让会话转入 `attention`：命令保持 `pending`，按 `Limits.BuildRetryDelay` 不限次重试：等待源会话或会话锁时 `ErrorKind` 为 `session_busy`，不上报；存储读写失败时为 `application_retry`，经 `Config.Report`（kind `session_apply`）上报，同一命令从别的状态转入 `application_retry` 时上报一次，其后连续的存储失败不再重复上报。日志头、分叉哈希不一致，源会话或日志不存在，日志结构无效仍转入 `attention`。此前一次暂时故障就会让会话永久停在 `attention`，没有出口。
+
+新增 `Service.ResetSession(ctx, actor, id)`（授权动作 `session.reset`）：宿主排除原因后把 `attention` 会话改回 `preparing`，重新入队它的会话命令并记 `reset` 审计。自定义 `Authorizer` 须放行或拒绝这个新动作。
+
+### 新增：outbox 投递次数上限与 `dead` 终态
+
+`management.Limits.DeliveryMaxAttempts`：0（默认）保持不限次重投；设了上限时，投递尝试次数（含结果未能保存的尝试）到上限后转入终态 `dead`，经 `Config.Report`（kind `outbox_dead`）上报，不再重投，也不再阻止任务回收。`Prune` 回收任务时连同它的 `done`、`dead` 投递记录一起删除，返回的计数新增 `outbox` 键。此前已确认的投递记录永远不被回收。投递被投递器关闭打断时不计入次数，下次运行照常投递。升级前任务已被回收、只剩 `done` 记录的投递不会被清理，需要时由宿主按 `management` 存储自行删除。
+
+### 修复：未启动的 `management.Worker` 调用 `Shutdown` 不再阻塞
+
+`Run` 之前调用 `Shutdown` 会一直等到 ctx 结束才返回。现在立即返回 nil，之后的 `Run` 返回 `ErrManagementConflict`。
+
 ### 修复：durable `Runner` 与持久并行分支在调用方取消后仍记下已完成的结果
 
 `durable.Runner.Run` 的步骤返回后、`workflow` 持久并行分支落定后，完成态保存改用脱离取消的 context（上限 `constants.DurableCompletionSaveTimeout`）。此前调用方恰在步骤或分支返回时取消，完成记录写不进去，恢复时会重跑已生效的副作用。分支自身已成功、只是返回时调用方已取消的，按成功记录，不再当作中止丢弃；兄弟失败或成功数已够引起的取消仍按中止处理。

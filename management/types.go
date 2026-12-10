@@ -336,7 +336,8 @@ func (TenantAuthorizer) Scope(_ context.Context, a Actor, _, _ string) (Visibili
 // "all zero means defaults" rule.
 //
 // Caps (0 = unlimited): MaxPageSize, MaxInputBytes, MaxOutputBytes,
-// MaxPending, IdempotencyRetention, TaskRetention and AuditRetention.
+// MaxPending, IdempotencyRetention, TaskRetention, AuditRetention and
+// DeliveryMaxAttempts.
 // PageSize is the page size used when a request omits one (0 = 50, lowered to
 // MaxPageSize when that is smaller).
 //
@@ -384,6 +385,10 @@ type Limits struct {
 	DeliveryTimeout time.Duration
 	// DeliveryBackoffMax caps the doubling redelivery delay (0 = 256s).
 	DeliveryBackoffMax time.Duration
+	// DeliveryMaxAttempts is how many delivery attempts move an outbox row
+	// to the terminal "dead" state, reported as "outbox_dead"
+	// (0 = retry forever).
+	DeliveryMaxAttempts int
 	// BuildRetryDelay is how long a blocked build or a busy session lock waits
 	// before the command is retried (0 = 1s).
 	BuildRetryDelay time.Duration
@@ -402,7 +407,7 @@ func DefaultLimits() Limits {
 }
 
 func (l Limits) normalize() (Limits, error) {
-	for _, n := range []int{l.PageSize, l.MaxPageSize, l.MaxInputBytes, l.MaxOutputBytes, l.Workers, l.MaxPending, l.ActorPending, l.ActorWorkers} {
+	for _, n := range []int{l.PageSize, l.MaxPageSize, l.MaxInputBytes, l.MaxOutputBytes, l.Workers, l.MaxPending, l.ActorPending, l.ActorWorkers, l.DeliveryMaxAttempts} {
 		if n < 0 {
 			return l, ErrManagementInvalid
 		}

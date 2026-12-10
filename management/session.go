@@ -301,6 +301,68 @@ func prefixEvents(events []session.Event, seq int64) []session.Event {
 	return out
 }
 
+// errSessionDiverged 表示会话日志与管理记录不一致，重试不会改变结果。
+var errSessionDiverged = fmt.Errorf("%w: 会话日志与管理记录不一致", ErrManagementConflict)
+
+// sessionApplyFinal 列出由日志内容决定的失败：命令转入 attention 等人处理，其余失败按 BuildRetryDelay 重试。
+var sessionApplyFinal = []error{errSessionDiverged, ErrManagementNotFound, session.ErrSessionNotFound, session.ErrSessionInvalidLog}
+
+func sessionApplyFailed(err error) bool {
+	for _, final := range sessionApplyFinal {
+		if errors.Is(err, final) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResetSession requeues the session commands of a Session in "attention",
+// after the host has removed the cause, and returns the Session to
+// "preparing". The authorization action is "session.reset". It returns
+// ErrManagementConflict when the Session is not in "attention" or has no
+// session command to requeue.
+func (s *Service) ResetSession(ctx context.Context, a Actor, id string) error {
+	if err := s.auth(ctx, a, "session.reset", "sessions", id); err != nil {
+		return err
+	}
+	return s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		se, err := read[Session](ctx, tx, "sessions", a.TenantID, id)
+		if err != nil {
+			return err
+		}
+		if se.Status != "attention" {
+			return ErrManagementConflict
+		}
+		cs, err := all[Command](ctx, tx, "commands", a.TenantID, Query{SessionID: id, Statuses: []string{"attention"}})
+		if err != nil {
+			return err
+		}
+		requeued := false
+		for _, c := range cs {
+			if c.Kind != "create_session" && c.Kind != "fork" {
+				continue
+			}
+			old := c.Revision
+			c.State, c.ErrorKind, c.AvailableAt = "pending", "", s.cfg.Now().UTC()
+			c.Revision++
+			if err = update(ctx, tx, "commands", c, old); err != nil {
+				return err
+			}
+			requeued = true
+		}
+		if !requeued {
+			return ErrManagementConflict
+		}
+		old := se.Revision
+		se.Status = "preparing"
+		se.Revision++
+		if err = update(ctx, tx, "sessions", se, old); err != nil {
+			return err
+		}
+		return s.audit(ctx, tx, a, "sessions", id, "reset", "")
+	})
+}
+
 func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 	se, err := read[Session](ctx, s.cfg.Store, "sessions", c.TenantID, c.SessionID)
 	if err != nil {
@@ -313,7 +375,7 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		events, e := s.cfg.Sessions.Read(ctx, se.LogID, 0)
 		if e == nil {
 			if len(events) == 0 || events[0].Type != "management/session" || string(events[0].Data) != `"`+se.ID+`"` {
-				return ErrManagementConflict
+				return errSessionDiverged
 			}
 		} else {
 			if !errors.Is(e, session.ErrSessionNotFound) {
@@ -342,7 +404,7 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 			return e
 		}
 		if source.ActiveTaskID != "" {
-			return ErrManagementConflict
+			return ErrManagementBusy
 		}
 		events, e := s.cfg.Sessions.Read(ctx, source.LogID, 0)
 		if e != nil {
@@ -350,17 +412,20 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		}
 		raw, _ := encode(prefixEvents(events, se.ForkSeq))
 		if digest(raw) != se.SourceHash {
-			return ErrManagementConflict
+			return errSessionDiverged
 		}
 		target, e := s.cfg.Sessions.Read(ctx, se.LogID, 0)
-		if e != nil {
+		switch {
+		case errors.Is(e, session.ErrSessionNotFound):
 			if e = s.cfg.Sessions.Fork(ctx, source.LogID, se.LogID, se.ForkSeq); e != nil {
 				return e
 			}
-		} else {
+		case e != nil:
+			return e
+		default:
 			raw, _ = encode(target)
 			if digest(raw) != se.SourceHash {
-				return ErrManagementConflict
+				return errSessionDiverged
 			}
 		}
 	}
