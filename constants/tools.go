@@ -37,6 +37,9 @@ const (
 	DefaultRecallHistoryLimit = 20
 	MaxRecallHistoryLimit     = 100
 	MaxRecallHistoryRunes     = 4000
+	// RecallHistoryCacheBytes is the event Data recall_history keeps between
+	// calls, across sessions, so that a call reads only newly appended events.
+	RecallHistoryCacheBytes = 16 << 20
 )
 
 // Anti-abuse caps for tools whose input comes from the model: 0 in the

@@ -68,7 +68,7 @@ return offload.Release(ctx)
 
 ## Behavior Notes
 
-- Limits are caller policy. In `CompactionConfig` and `RecallConfig`, 0 means unlimited and negative values are rejected. `CompactionConfig.MaxTokens` 0 never compacts proactively; `KeepTokens` 0 means `MaxTokens/4`, so it is required when `MaxTokens` is 0.
+- Limits are caller policy. In `CompactionConfig` and `RecallConfig`, 0 means unlimited (for `RecallConfig.CacheBytes`, no cache) and negative values are rejected. `CompactionConfig.MaxTokens` 0 never compacts proactively; `KeepTokens` 0 means `MaxTokens/4`, so it is required when `MaxTokens` is 0.
 - `OffloadConfig.MaxToolResultRunes` must be positive. `ReadPageRunes` 0 returns the rest of the result in one page. Empty `ID`, `Version`, and `Namespace` default to `offload`, `v3`, and `results`; change `Namespace` when switching storage backends.
 - `Offload.Reduce` depends only on the conversation and configuration, so repeated calls give byte-identical results. On the final request (`final` true) references are restored to the original text. `MaxFinalRestoreTokens` (0 = unlimited) caps the restored text: the most recent results are restored whole, older ones keep their head and tail with the middle replaced by an omission marker, because the model can no longer read references on that request. The budget must leave room for one marker per result.
 - When a request fails because it exceeds the context, the Builder forces one compaction (`Recover`, keeping only the most recent exchange) and retries.
@@ -78,6 +78,7 @@ return offload.Release(ctx)
 - `ResultStore` never overwrites a logical key with different evidence. After `Release`, late reads and writes for that run key return `contextpolicy.ErrResultScopeReleased` until `PruneReleased` reclaims the tombstone; set its `olderThan` above the longest retry or recovery window and call it periodically.
 - `NewDurableResultStore` gives per-run release only when the underlying store implements `durable.Scoped` (such as `durable.FileStore`); otherwise `Release` and `PruneReleased` return errors.
 - `RecallTool` takes the session ID from the request context (`tools.WithSessionID`, filled in by the Builder by default), so only the current session can be read.
+- `RecallTool` caches each session's log between calls and reads only events appended since the last call; it rereads the last cached event to detect a deleted or recreated session and rereads the whole log when it differs. `CacheBytes` caps the event data cached across all sessions, least recently used sessions are dropped first, and a session larger than the cap is not cached. Only event data counts toward the cap; event headers and decoded messages are also kept, so the cache uses more memory than `CacheBytes`. `NewRecallTool` caches up to `constants.RecallHistoryCacheBytes` (16 MiB); `NewRecallToolConfig` caches only when `CacheBytes` is set.
 
 ## See Also
 

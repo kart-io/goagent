@@ -68,7 +68,7 @@ return offload.Release(ctx)
 
 ## 行为说明
 
-- 限额由调用方决定。`CompactionConfig` 与 `RecallConfig` 中 0 表示不限制，负值被拒绝。`CompactionConfig.MaxTokens` 为 0 时从不主动压缩；`KeepTokens` 为 0 时取 `MaxTokens/4`，因此 `MaxTokens` 为 0 时必须设置它。
+- 限额由调用方决定。`CompactionConfig` 与 `RecallConfig` 中 0 表示不限制（`RecallConfig.CacheBytes` 为 0 表示不缓存），负值被拒绝。`CompactionConfig.MaxTokens` 为 0 时从不主动压缩；`KeepTokens` 为 0 时取 `MaxTokens/4`，因此 `MaxTokens` 为 0 时必须设置它。
 - `OffloadConfig.MaxToolResultRunes` 必须为正数。`ReadPageRunes` 为 0 时一页返回剩余全部内容。`ID`、`Version`、`Namespace` 为空时分别默认为 `offload`、`v3`、`results`；切换存储后端时须更换 `Namespace`。
 - `Offload.Reduce` 的结果只取决于对话和配置，同一对话重复调用得到逐字节相同的结果。最后一次请求（`final` 为 true）时引用会还原为原文。`MaxFinalRestoreTokens`（0 表示不限）限制还原总量：最近的结果完整还原，较早的保留首尾、中间换成省略标记，因为这一轮模型已无法再读引用。预算须够每条结果留下一个省略标记。
 - 请求因超出上下文而失败时，Builder 强制压缩一次（`Recover`，只保留最近一次交互）后重试。
@@ -78,6 +78,7 @@ return offload.Release(ctx)
 - `ResultStore` 从不以不同证据覆盖同一逻辑键。`Release` 之后，该运行键迟到的读写返回 `contextpolicy.ErrResultScopeReleased`，直到 `PruneReleased` 回收墓碑；其 `olderThan` 应大于最长的重试或恢复窗口，并定期调用。
 - 只有底层存储实现了 `durable.Scoped`（如 `durable.FileStore`）时，`NewDurableResultStore` 才能按运行整体释放；否则 `Release` 与 `PruneReleased` 返回错误。
 - `RecallTool` 从请求上下文取得会话 ID（`tools.WithSessionID`，Builder 默认填充），因此只能读取当前会话。
+- `RecallTool` 在调用之间缓存各会话的日志，每次只读上次之后追加的事件；它会重读缓存的末事件，会话被删除或重建、末事件不同时重读整份日志。`CacheBytes` 限制所有会话缓存的事件数据总量，超出时先淘汰最久未用的会话，单个会话超过上限时不缓存。上限只计事件数据，事件头与解码后的消息同样留在内存中，实际占用大于 `CacheBytes`。`NewRecallTool` 缓存上限为 `constants.RecallHistoryCacheBytes`（16 MiB）；`NewRecallToolConfig` 只在设置了 `CacheBytes` 时缓存。
 
 ## 另见
 

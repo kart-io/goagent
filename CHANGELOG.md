@@ -117,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 性能：`recall_history` 只读新增事件，`read_spill` 流式分页
+
+- `contextpolicy.RecallConfig` 新增 `CacheBytes`。`RecallTool` 在调用之间缓存各会话日志，下一次调用只读上次之后追加的事件，并重读缓存的末事件，会话被删除或重建、末事件不同时重读整份日志。`CacheBytes` 限制所有会话缓存的事件数据总量，超出时淘汰最久未用的会话，单个会话超过上限时不缓存；上限只计事件数据，实际内存占用更大；负值被拒绝。`NewRecallTool` 默认缓存上限为新增常量 `constants.RecallHistoryCacheBytes`（16 MiB），`NewRecallToolConfig` 零值不缓存，与此前行为相同。2000 条消息的 `FileStore` 会话上，追加一条后再调用的耗时由约 15.6 ms 降到约 69 µs，每次分配由约 11.6 MB 降到约 124 KB。
+- `session.FileStore` 读取缓存位置的末事件及其后时，从末行起点续读，不再从文件开头重扫。
+- `read_spill` 逐行读取文件，内存中只保留返回的一页与当前行不超过 `MaxBytes` 的前缀，不再整份读入，也不再受 `env.LocalFS` 整文件读取上限（默认 256 MiB）约束；返回内容与此前逐字节一致。8 MiB 文件读 50 行，每次分配由约 16.8 MB 降到约 48 KB。读一页仍扫描到文件末尾以统计 `total_lines`。FIFO、目录等非普通文件在打开前即报错，不会阻塞。
+
 ### 新增：远程客户端可过滤外发 Principal，工具限流可按调用方 key 分桶
 
 - `mcp/remote` 与 `a2a/remote` 新增 `WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool))`。过滤函数收到应用 `WithDelegationRole` 之后的 Principal 副本，返回要发给远端的 Principal；返回 false 或没有主体的 Principal 时不发送。MCP 作用于 CallTool `_meta`；A2A 作用于 `PrincipalHeader` 请求头、请求与消息元数据和请求租户，不作用于 `Connect` 发出的 Agent Card 请求。不设置时行为不变，仍完整发送。

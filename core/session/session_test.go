@@ -103,6 +103,50 @@ func TestFileStoreCacheSurvivesRewrite(t *testing.T) {
 	}
 }
 
+// 读过一次后，从缓存末事件的前一个序号续读只解码末批：更早的行即使已损坏也不影响；
+// 需要末批之前的事件时仍整段读取。
+func TestFileStoreReadsLastBatchFromCache(t *testing.T) {
+	cases := []struct {
+		name    string
+		batches [][]string
+		after   int64
+		want    []int64
+		wantErr bool
+	}{
+		{name: "末批单事件", batches: [][]string{{"一"}, {"二"}, {"三"}}, after: 2, want: []int64{3}},
+		{name: "末批多事件", batches: [][]string{{"一"}, {"二", "三"}}, after: 2, want: []int64{3}},
+		{name: "需要更早的批", batches: [][]string{{"一"}, {"二"}, {"三"}}, after: 1, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, err := NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			writeLog(t, s.path("s"), tc.batches, "")
+			_, err = s.Read(ctx, "s", 0)
+			require.NoError(t, err)
+
+			// 原位把第一批的序号改成非法 JSON，长度不变，末行与缓存的偏移仍对得上。
+			data, err := os.ReadFile(s.path("s"))
+			require.NoError(t, err)
+			data = bytes.Replace(data, []byte(`"seq":1,`), []byte(`"seq":x,`), 1)
+			require.NoError(t, os.WriteFile(s.path("s"), data, 0o600))
+
+			events, err := s.Read(ctx, "s", tc.after)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			var seqs []int64
+			for _, e := range events {
+				seqs = append(seqs, e.Seq)
+			}
+			require.Equal(t, tc.want, seqs)
+		})
+	}
+}
+
 // writeLog 按批写出会话文件，每批一行、序号从 1 连续编号，suffix 原样追加在末尾。
 func writeLog(t *testing.T, path string, batches [][]string, suffix string) {
 	t.Helper()

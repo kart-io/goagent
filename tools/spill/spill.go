@@ -6,12 +6,14 @@
 package spill
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -298,8 +300,8 @@ func (s *Store) ReadTool() interfaces.Tool {
 			if rel, err := s.fs.Resolve(name); err != nil || rel != name {
 				return notExist, nil
 			}
-			data, _, err := s.fs.ReadFile(ctx, name)
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, env.ErrOutsideWorkspace) {
+			res, err := s.readPage(name, offset, limit)
+			if errors.Is(err, fs.ErrNotExist) {
 				return notExist, nil
 			}
 			if err != nil {
@@ -309,46 +311,123 @@ func (s *Store) ReadTool() interfaces.Tool {
 				}
 				return nil, fmt.Errorf("read spill file %s: %w", name, err)
 			}
-			text := strings.TrimSuffix(string(data), "\n")
-			total := strings.Count(text, "\n") + 1
-			if offset > total {
-				return tools.Rejected(fmt.Sprintf("offset %d exceeds total lines %d", offset, total), nil), nil
+			if offset > res.total {
+				return tools.Rejected(fmt.Sprintf("offset %d exceeds total lines %d", offset, res.total), nil), nil
 			}
-			for range offset - 1 {
-				_, text, _ = strings.Cut(text, "\n")
-			}
-			// 输出不超过 MaxBytes：钩子不再落盘 read_spill 的结果，超出的部分由模型按 offset 续读。
-			// 单行就超出时截断这一行，否则模型永远读不到它之后的内容。
-			var sb strings.Builder
-			var note string
-			end := offset - 1
-			for end < total && end-offset+1 < limit {
-				line, rest, _ := strings.Cut(text, "\n")
-				if cut, ok := cutRunes(line, s.cfg.MaxLineRunes); ok {
-					line = cut + "…"
-				}
-				prefix := fmt.Sprintf("%6d\t", end+1)
-				if room := s.cfg.MaxBytes - sb.Len() - len(prefix) - len("\n"); len(line) > room {
-					if sb.Len() > 0 {
-						note = fmt.Sprintf("output reached the %d-byte limit; continue with offset %d", s.cfg.MaxBytes, end+1)
-						break
-					}
-					line = truncate(line, max(room-len("…"), 0)) + "…"
-					note = fmt.Sprintf("line %d exceeds the %d-byte limit and was cut; continue with offset %d", end+1, s.cfg.MaxBytes, end+2)
-				}
-				sb.WriteString(prefix + line + "\n")
-				end++
-				text = rest
-				if note != "" {
-					break
-				}
-			}
-			result := map[string]any{"path": name, "content": sb.String(), "start_line": offset, "end_line": end, "total_lines": total}
-			if note != "" && end < total {
-				result["note"] = note
+			result := map[string]any{"path": name, "content": res.content, "start_line": offset, "end_line": res.end, "total_lines": res.total}
+			if res.note != "" && res.end < res.total {
+				result["note"] = res.note
 			}
 			return &interfaces.ToolOutput{Success: true, Result: result}, nil
 		})
+}
+
+type page struct {
+	content    string
+	end, total int
+	note       string
+}
+
+// readPage 逐行流式读取 name 的 [offset, offset+limit) 行，只在内存中保留输出页与当前行的前缀，
+// 其余行只计数：文件多大都不整份读入，也不受 LocalFS 的整文件读取上限约束。
+// 行按 "\n" 切分，末尾的一个 "\n" 不另起一行，空文件算一行。
+func (s *Store) readPage(name string, offset, limit int) (page, error) {
+	root, err := os.OpenRoot(s.Dir())
+	if err != nil {
+		return page{}, err
+	}
+	defer func() { _ = root.Close() }()
+	// 先 Lstat 再打开：FIFO 等非普通文件在打开时就可能阻塞。
+	if info, err := root.Lstat(name); err != nil {
+		return page{}, err
+	} else if !info.Mode().IsRegular() {
+		return page{}, errors.New("not a regular file")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return page{}, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil {
+		return page{}, err
+	} else if !info.Mode().IsRegular() {
+		return page{}, errors.New("not a regular file")
+	}
+
+	// 输出页一行的余量总小于 MaxBytes，达到 MaxBytes 字节的行无论是否按字符截断都会再按字节截到余量以内，
+	// 只保留这么长的前缀结果不变。
+	keep := s.cfg.MaxBytes
+	r := bufio.NewReader(f)
+	var sb strings.Builder
+	var line []byte
+	p := page{end: offset - 1}
+	emitting := true
+	for n := 1; ; n++ {
+		want := emitting && n >= offset && n-offset < limit
+		line = line[:0]
+		var last bool
+		read := 0
+		for {
+			chunk, err := r.ReadSlice('\n')
+			read += len(chunk)
+			if want && len(line) < keep {
+				line = append(line, chunk[:min(len(chunk), keep-len(line))]...)
+			}
+			if err == nil {
+				break
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			if !errors.Is(err, io.EOF) {
+				return page{}, err
+			}
+			last = true
+			// 文件以换行结尾（或为空）时本行没有任何字节：它不是新的一行，空文件除外。
+			// 不能只看最后一块：末行长度恰为缓冲区整数倍时，EOF 前的最后一块也是空的。
+			if read == 0 && n > 1 {
+				p.total = n - 1
+				p.content = sb.String()
+				return p, nil
+			}
+			break
+		}
+		if want {
+			text := strings.TrimSuffix(string(line), "\n")
+			if !s.appendLine(&sb, &p, n, text) {
+				emitting = false
+			}
+		}
+		if last {
+			p.total = n
+			p.content = sb.String()
+			return p, nil
+		}
+	}
+}
+
+// appendLine 把第 n 行追加到输出，返回能否继续追加后续行。
+// 输出不超过 MaxBytes：钩子不再落盘 read_spill 的结果，超出的部分由模型按 offset 续读。
+// 单行就超出时截断这一行，否则模型永远读不到它之后的内容。
+func (s *Store) appendLine(sb *strings.Builder, p *page, n int, line string) bool {
+	if cut, ok := cutRunes(line, s.cfg.MaxLineRunes); ok {
+		line = cut + "…"
+	}
+	prefix := fmt.Sprintf("%6d\t", n)
+	if room := s.cfg.MaxBytes - sb.Len() - len(prefix) - len("\n"); len(line) > room {
+		if sb.Len() > 0 {
+			p.note = fmt.Sprintf("output reached the %d-byte limit; continue with offset %d", s.cfg.MaxBytes, n)
+			return false
+		}
+		line = truncate(line, max(room-len("…"), 0)) + "…"
+		p.note = fmt.Sprintf("line %d exceeds the %d-byte limit and was cut; continue with offset %d", n, s.cfg.MaxBytes, n+1)
+		sb.WriteString(prefix + line + "\n")
+		p.end = n
+		return false
+	}
+	sb.WriteString(prefix + line + "\n")
+	p.end = n
+	return true
 }
 
 // intArg 接受 JSON 数字（float64、json.Number）与整数，缺省或无法解析时返回 def。

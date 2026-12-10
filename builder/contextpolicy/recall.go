@@ -1,10 +1,14 @@
 package contextpolicy
 
 import (
+	"bytes"
+	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -22,6 +26,25 @@ import (
 type RecallTool struct {
 	store  session.Store
 	config RecallConfig
+	// 缓存放在指针后面，RecallTool 仍可比较。
+	cache *recallCache
+}
+
+// recallCache 按会话缓存日志，事件数据总量不超过 limit。
+type recallCache struct {
+	limit int
+	mu    sync.Mutex
+	byID  map[string]*list.Element // 值为 *recallLog
+	lru   *list.List               // 队首最近使用
+	used  int
+}
+
+// recallLog 是缓存的会话日志与由它算出的已归档消息，两者只读，可被并发调用共享。
+type recallLog struct {
+	id       string
+	events   []session.Event
+	archived []session.Entry
+	size     int
 }
 
 // RecallConfig limits what one recall_history call returns. Limits are caller
@@ -32,14 +55,30 @@ type RecallConfig struct {
 	MaxLimit int
 	// MaxRunes truncates each returned message, marking the cut.
 	MaxRunes int
+	// CacheBytes caps the event Data, summed over all sessions, kept between
+	// calls so that a call reads only the events appended since the previous
+	// one; the least recently used sessions are dropped first and a session
+	// larger than the cap is not kept. Only event Data counts toward the cap:
+	// event headers and the decoded messages also stay in memory, so the
+	// cache uses more than CacheBytes. 0 disables the cache, so every call
+	// reads the whole log. Before reusing a session the tool rereads its last
+	// cached event and reads the whole log again if that event changed, which
+	// catches a session deleted and recreated with different content; a
+	// recreated log identical up to that event is reused.
+	CacheBytes int
 }
 
 // NewRecallTool returns a recall tool that reads session logs from store; it
 // must use the same store as Spec.Context.SessionLog. It keeps the fixed caps it always
 // had (constants.MaxRecallHistoryLimit messages, constants.MaxRecallHistoryRunes
-// per message); use NewRecallToolConfig to choose them.
+// per message) and caches constants.RecallHistoryCacheBytes of event Data; use
+// NewRecallToolConfig to choose them.
 func NewRecallTool(store session.Store) (*RecallTool, error) {
-	return NewRecallToolConfig(store, RecallConfig{MaxLimit: constants.MaxRecallHistoryLimit, MaxRunes: constants.MaxRecallHistoryRunes})
+	return NewRecallToolConfig(store, RecallConfig{
+		MaxLimit:   constants.MaxRecallHistoryLimit,
+		MaxRunes:   constants.MaxRecallHistoryRunes,
+		CacheBytes: constants.RecallHistoryCacheBytes,
+	})
 }
 
 // NewRecallToolConfig is NewRecallTool with caller-owned limits.
@@ -47,10 +86,10 @@ func NewRecallToolConfig(store session.Store, cfg RecallConfig) (*RecallTool, er
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recall_history 需要会话日志存储")
 	}
-	if cfg.MaxLimit < 0 || cfg.MaxRunes < 0 {
+	if cfg.MaxLimit < 0 || cfg.MaxRunes < 0 || cfg.CacheBytes < 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recall_history 的上限不能为负")
 	}
-	return &RecallTool{store: store, config: cfg}, nil
+	return &RecallTool{store: store, config: cfg, cache: &recallCache{limit: cfg.CacheBytes, byID: map[string]*list.Element{}, lru: list.New()}}, nil
 }
 
 // Name returns constants.ToolRecallHistory.
@@ -104,11 +143,7 @@ func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 	if r.config.MaxLimit > 0 {
 		limit = min(limit, int64(r.config.MaxLimit))
 	}
-	events, err := r.store.Read(ctx, id, 0)
-	if err != nil {
-		return nil, err
-	}
-	archived, err := session.Archived(events)
+	archived, err := r.archived(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +173,110 @@ func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, err
 	}
 	return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
+}
+
+// archived 返回会话的已归档消息。有缓存时只读缓存末事件及其后的事件：末事件对得上就接上新增部分，
+// 没有新增时直接复用上次算出的结果；对不上说明会话被删除重建，整段重读。
+func (r *RecallTool) archived(ctx context.Context, id string) ([]session.Entry, error) {
+	if r.config.CacheBytes == 0 {
+		events, err := r.store.Read(ctx, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		return session.Archived(events)
+	}
+	var events []session.Event
+	if prev := r.cache.lookup(id); prev != nil {
+		last := prev.events[len(prev.events)-1]
+		tail, err := r.store.Read(ctx, id, last.Seq-1)
+		if err != nil {
+			if errors.Is(err, session.ErrSessionNotFound) {
+				r.cache.drop(prev)
+			}
+			return nil, err
+		}
+		if len(tail) > 0 && sameEvent(tail[0], last) {
+			if len(tail) == 1 {
+				return prev.archived, nil
+			}
+			// Concat 总是新建切片，不改动其他调用仍在读取的缓存。
+			events = slices.Concat(prev.events, tail[1:])
+		} else {
+			// 会话已重建：先移除旧缓存，否则重建后的日志 seq 更小时 keep 会把它当作更旧的读取而保留旧缓存。
+			r.cache.drop(prev)
+		}
+	}
+	if events == nil {
+		all, err := r.store.Read(ctx, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		events = all
+	}
+	archived, err := session.Archived(events)
+	if err != nil {
+		return nil, err
+	}
+	r.cache.keep(&recallLog{id: id, events: events, archived: archived})
+	return archived, nil
+}
+
+func (c *recallCache) lookup(id string) *recallLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.byID[id]
+	if !ok {
+		return nil
+	}
+	c.lru.MoveToFront(el)
+	return el.Value.(*recallLog)
+}
+
+// keep 缓存 log；并发调用中读得更旧的一方不覆盖更新的缓存。超过上限时从最久未用的会话开始淘汰。
+func (c *recallCache) keep(log *recallLog) {
+	if len(log.events) == 0 {
+		return
+	}
+	for _, e := range log.events {
+		log.size += len(e.Data)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.byID[log.id]; ok {
+		cur := el.Value.(*recallLog)
+		if session.LastSeq(cur.events) > session.LastSeq(log.events) {
+			return
+		}
+		c.removeLocked(el)
+	}
+	if log.size > c.limit {
+		return
+	}
+	c.byID[log.id] = c.lru.PushFront(log)
+	c.used += log.size
+	for c.used > c.limit {
+		c.removeLocked(c.lru.Back())
+	}
+}
+
+// drop 只移除仍是 log 的缓存项，不误删并发调用刚写入的新缓存。
+func (c *recallCache) drop(log *recallLog) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.byID[log.id]; ok && el.Value == log {
+		c.removeLocked(el)
+	}
+}
+
+func (c *recallCache) removeLocked(el *list.Element) {
+	log := c.lru.Remove(el).(*recallLog)
+	delete(c.byID, log.id)
+	c.used -= log.size
+}
+
+func sameEvent(a, b session.Event) bool {
+	return a.Seq == b.Seq && a.Type == b.Type && a.Time.Equal(b.Time) && bytes.Equal(a.Data, b.Data) &&
+		(a.Surface == b.Surface || (a.Surface != nil && b.Surface != nil && *a.Surface == *b.Surface))
 }
 
 func intArg(v any) int64 {

@@ -140,8 +140,12 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 	pos, cached := s.cache[id]
 	s.mu.Unlock()
 	start := int64(0)
-	if cached && pos.seq <= after && stillAt(f, pos) {
+	if cached && pos.seq-1 <= after && stillAt(f, pos) {
 		start = pos.offset
+		// 要的是缓存的末事件及其后：从末行起点续读，末行即末批，含该事件。
+		if pos.seq > after {
+			start = pos.tail
+		}
 	}
 	if start > 0 {
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
