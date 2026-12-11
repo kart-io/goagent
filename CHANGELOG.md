@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-11
+
 ### 破坏性变更：`memory` 记录带事件时间，召回可按时间过滤
 
 `Record` 新增 `Occurred`（`Interval`，内容所述事情发生的时间），`Patch` 新增 `Occurred`，`Query` 新增 `Time`（`*TimeFilter`，按事件时间 `ByOccurred` 或获知时间 `ByLearned` 过滤）。设计见 [docs/design/MEMORY_G3_TIME_EVIDENCE.md](docs/design/MEMORY_G3_TIME_EVIDENCE.md)。
@@ -2491,7 +2493,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.68.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.69.0...HEAD
+[0.69.0]: https://github.com/kart-io/goagent/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/kart-io/goagent/compare/v0.67.2...v0.68.0
 [0.65.0]: https://github.com/kart-io/goagent/compare/v0.64.1...v0.65.0
 [0.64.1]: https://github.com/kart-io/goagent/compare/v0.64.0...v0.64.1
