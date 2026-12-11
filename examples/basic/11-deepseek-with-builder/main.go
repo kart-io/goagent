@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
@@ -54,8 +55,8 @@ func main() {
 		fmt.Printf("❌ 示例 2 失败: %v\n", err)
 	}
 
-	// 示例 3: Agent Builder + 中间件
-	fmt.Println("\n示例 3: Agent Builder + 中间件")
+	// 示例 3: Agent Builder + 用量钩子
+	fmt.Println("\n示例 3: Agent Builder + 用量钩子")
 	fmt.Println("----------------------------")
 	if err := runAgentBuilderWithMiddleware(apiKey); err != nil {
 		fmt.Printf("❌ 示例 3 失败: %v\n", err)
@@ -165,7 +166,7 @@ func runAgentBuilderWithTools(apiKey string) error {
 	return nil
 }
 
-// runAgentBuilderWithMiddleware 演示 Agent Builder + 中间件
+// runAgentBuilderWithMiddleware 演示 Agent Builder + 用量钩子
 func runAgentBuilderWithMiddleware(apiKey string) error {
 	// 创建 DeepSeek 客户端
 	llmClient, err := providers.NewDeepSeekWithOptions(
@@ -182,9 +183,10 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 	// 使用 UsageHook 追踪真实模型用量与估算成本
 	fmt.Println("📊 配置用量追踪...")
 	const pricePerToken = 0.21 / 1_000_000 // DeepSeek 平均定价：$0.21/M tokens
-	var totalTokens int
+	// hook 可能被并发调用，计数用原子类型。
+	var totalTokens atomic.Int64
 	usageHook := func(_ context.Context, ev budget.UsageEvent) {
-		totalTokens += ev.Model.Tokens.TotalTokens
+		totalTokens.Add(int64(ev.Model.Tokens.TotalTokens))
 	}
 
 	// 使用 builder.Spec 创建带用量追踪的 Agent
@@ -216,8 +218,8 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 
 	// 显示成本追踪信息
 	fmt.Printf("\n💰 成本信息:\n")
-	fmt.Printf("总 Tokens: %d\n", totalTokens)
-	fmt.Printf("总成本: $%.6f\n", float64(totalTokens)*pricePerToken)
+	fmt.Printf("总 Tokens: %d\n", totalTokens.Load())
+	fmt.Printf("总成本: $%.6f\n", float64(totalTokens.Load())*pricePerToken)
 
 	return nil
 }
@@ -480,9 +482,8 @@ func runMockExample() {
 	fmt.Println("   - Agent 自动选择和调用工具")
 	fmt.Println("   - 查看工具使用情况")
 	fmt.Println()
-	fmt.Println("3️⃣  中间件和用量钩子:")
+	fmt.Println("3️⃣  用量钩子:")
 	fmt.Println("   - 用 UsageHook 追踪成本")
-	fmt.Println("   - 启用日志和计时中间件")
 	fmt.Println("   - 监控 Agent 执行")
 	fmt.Println()
 	fmt.Println("4️⃣  自定义配置:")
@@ -524,7 +525,7 @@ agent, err := builder.Build(context.Background(), builder.Spec{
 
 // 运行 Agent
 ctx := context.Background()
-output, err := agent.Execute(ctx, "请帮我计算 15 * 8")
+output, err := agent.AsRunnable().Invoke(ctx, "请帮我计算 15 * 8")
 fmt.Println(output.Result)
 `
 	fmt.Println(exampleCode)

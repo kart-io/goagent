@@ -117,11 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
-### 修复：计划步骤验收探针出错、循环耗尽的可重试判断与工具参数校验错误
+### 修复：计划步骤验收探针出错、循环耗尽的可重试判断、工具参数校验错误与 DeepSeek 嵌入模型
 
 - `workflow.PlanExecutor`：没有 durable 日志时，验收探针出错的步骤记为失败并交给 `Replanner`，不再保持待执行。此前下一次 `Run` 会重新执行该步骤，副作用重复发生。这与无日志时步骤自身取消、超时的处理方式一致。有日志时仍算中断，下一次 `Run` 回放步骤结果后重新验收。
 - `builder.LoopExhaustedError` 新增 `Retryable()`，始终返回 false。此前 `Code` 为 `KindRateLimited` 时，`errors.IsRetryable` 判为可重试：把 Agent 当工具调用时，交还模型的提示写着"可重试"，失败工件的 `Retryable` 也为 true，但原样重试只会再次耗尽循环。`errors.KindOf` 仍返回 `Code`。
 - `tools.InputValidator`：类型、长度、范围、格式与枚举校验失败时，错误末尾带参数名（如 `parameter type validation failed: parameter must be string: query`），不含参数值。此前除枚举外都不带参数名，模型无法判断是哪个参数出错。
+- DeepSeek `Embed` 请求使用 `llm.WithEmbeddingModel` 设置的模型，未设置时为 `deepseek-embedding`。此前模型名写死，该选项对 DeepSeek 不生效。嵌入请求的错误文本改写实际请求的嵌入模型，此前写的是聊天模型。
+- `management/mcpserver` 向 MCP 客户端报告的服务端版本改为编译进来的 goagent 模块版本（取不到时为 `dev`），此前固定为 `1.0.0`。
 
 ### 破坏性变更：删除 `multiagent.RolePolicy.Scope`
 

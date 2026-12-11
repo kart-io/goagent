@@ -196,6 +196,47 @@ func TestDeepSeekProvider_Embed(t *testing.T) {
 	assert.Equal(t, float32(0.1), embedding[0])
 }
 
+// TestDeepSeekProvider_EmbedErrorNamesEmbeddingModel 嵌入请求出错时错误文本应写实际请求的嵌入模型，而不是聊天模型。
+func TestDeepSeekProvider_EmbedErrorNamesEmbeddingModel(t *testing.T) {
+	tests := []struct {
+		name      string
+		opts      []agentllm.ClientOption
+		wantModel string
+	}{
+		{"默认嵌入模型", nil, shared.DeepSeekDefaultEmbeddingModel},
+		{"自定义嵌入模型", []agentllm.ClientOption{agentllm.WithEmbeddingModel("embed-x")}, "embed-x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotModel := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Model string `json:"model"`
+				}
+				_ = json.Decode(r.Body, &req)
+				gotModel <- req.Model
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			defer server.Close()
+
+			opts := append([]agentllm.ClientOption{
+				agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(server.URL),
+				agentllm.WithModel("deepseek-chat"), agentllm.WithEmbeddingRetries(0),
+			}, tt.opts...)
+			provider, err := NewDeepSeekWithOptions(opts...)
+			require.NoError(t, err)
+
+			_, err = provider.Embed(context.Background(), "x")
+			require.Error(t, err)
+			// handler 先写入再响应，Embed 返回时请求必已记录；未发出请求时立即失败而不是阻塞。
+			require.Len(t, gotModel, 1, "服务端未收到嵌入请求")
+			assert.Equal(t, tt.wantModel, <-gotModel)
+			assert.Contains(t, err.Error(), "/"+tt.wantModel+")")
+			assert.NotContains(t, err.Error(), "deepseek-chat")
+		})
+	}
+}
+
 // TestDeepSeekProvider_CallAPI_HTTPError tests HTTP error handling
 func TestDeepSeekProvider_CallAPI_HTTPError(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

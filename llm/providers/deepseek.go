@@ -107,7 +107,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 		Input: []string{text},
 	}
 
-	resp, err := p.callAPI(ctx, "/embeddings", req)
+	resp, err := p.callAPI(ctx, "/embeddings", embedModel, req)
 	if err != nil {
 		return nil, err
 	}
@@ -136,10 +136,10 @@ func (p *DeepSeekProvider) MaxTokens() int {
 
 // Helper methods
 
-// callAPI makes an API call to DeepSeek with retry logic
-func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint string, payload interface{}) (*resty.Response, error) {
+// callAPI makes an API call to DeepSeek with retry logic; model names the
+// requested model in errors.
+func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint, model string, payload interface{}) (*resty.Response, error) {
 	url := p.baseURL + endpoint
-	model := p.GetModel("")
 
 	// Use the shared retry logic from common.BaseProvider
 	retryConfig := common.RetryConfig{

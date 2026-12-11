@@ -52,8 +52,8 @@ func main() {
 		fmt.Printf("示例 2 失败: %v\n", err)
 	}
 
-	// 示例 3: SimpleBuilder + 工具
-	fmt.Println("\n示例 3: SimpleBuilder + 工具")
+	// 示例 3: builder.Spec + 工具
+	fmt.Println("\n示例 3: builder.Spec + 工具")
 	fmt.Println("-----------------------------------")
 	if err := runSimpleBuilderWithTools(apiKey); err != nil {
 		fmt.Printf("示例 3 失败: %v\n", err)
@@ -165,7 +165,7 @@ func runQuickAgent(apiKey string) error {
 	return nil
 }
 
-// runSimpleBuilderWithTools 演示 SimpleBuilder + 工具
+// runSimpleBuilderWithTools 演示 builder.Spec + 工具
 func runSimpleBuilderWithTools(apiKey string) error {
 	// 创建 DeepSeek LLM 客户端
 	llmClient, err := providers.NewDeepSeekWithOptions(
