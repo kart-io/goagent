@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-11
+
 ### 破坏性变更：公共错误内核重塑、声明式 Builder Spec、确定性插件合成与类型安全持久等待
 
 采用 Clean-Break（零兼容层）方案完成 6 个架构优化阶段及 `errors` 公共错误包重塑：
@@ -2469,7 +2471,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.65.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.68.0...HEAD
+[0.68.0]: https://github.com/kart-io/goagent/compare/v0.67.2...v0.68.0
 [0.65.0]: https://github.com/kart-io/goagent/compare/v0.64.1...v0.65.0
 [0.64.1]: https://github.com/kart-io/goagent/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/kart-io/goagent/compare/v0.63.1...v0.64.0
