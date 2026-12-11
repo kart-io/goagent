@@ -62,7 +62,7 @@ func main() {
 				return nil, fmt.Errorf("min (%d) cannot be greater than max (%d)", min, max)
 			}
 
-			result := rand.Intn(max-min+1) + min
+			result := rand.Intn(max-min+1) + min // #nosec G404 -- 示例随机数工具，不涉及安全
 			return map[string]interface{}{
 				"random_number": result,
 				"range":         fmt.Sprintf("[%d, %d]", min, max),
@@ -300,6 +300,7 @@ func main() {
 			data, ok := weatherData[city]
 			if !ok {
 				// 生成随机数据
+				// #nosec G404 -- 模拟天气数据，不涉及安全
 				data = map[string]interface{}{
 					"temp":      15 + rand.Intn(20),
 					"condition": []string{"晴", "多云", "阴", "小雨"}[rand.Intn(4)],

@@ -28,7 +28,7 @@ var postgresContracts = map[string][]string{
 }
 
 func checkPostgresEvidence(directory string) error {
-	raw, err := os.ReadFile(filepath.Join(directory, "summary.json"))
+	raw, err := os.ReadFile(filepath.Join(directory, "summary.json")) // #nosec G304 -- 读取命令行指定的证据目录
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func checkPostgresEvidence(directory string) error {
 
 // 包和测试都必须有开始与终态；只检查顶层 pass 无法证明日志完整。
 func testEvidence(path string, result *moduleResult) (map[string]string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- 读取命令行指定的证据目录中的日志
 	if err != nil {
 		return nil, err
 	}

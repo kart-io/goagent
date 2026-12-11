@@ -75,7 +75,7 @@ func run(ctx context.Context, o options) error {
 	if !ok || data == "" {
 		return fmt.Errorf("需要 -data 与受支持的 -format（longmemeval、locomo），当前为 %q", format)
 	}
-	f, err := os.Open(data)
+	f, err := os.Open(data) // #nosec G304 -- 读取命令行指定的数据集
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func run(ctx context.Context, o options) error {
 				return err
 			}
 		}
-		if err := os.WriteFile(o.results, []byte(sb.String()), 0o644); err != nil {
+		if err := os.WriteFile(o.results, []byte(sb.String()), 0o644); err != nil { // #nosec G306 -- 评测结果供人阅读，权限有意为 0644
 			return err
 		}
 	}
@@ -163,7 +163,7 @@ func run(ctx context.Context, o options) error {
 	}
 	if o.out == "" {
 		fmt.Print(report)
-	} else if err := os.WriteFile(o.out, []byte(report), 0o644); err != nil {
+	} else if err := os.WriteFile(o.out, []byte(report), 0o644); err != nil { // #nosec G306 -- 评测报告供人阅读，权限有意为 0644
 		return err
 	}
 	return runErr

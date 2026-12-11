@@ -118,6 +118,7 @@ func (l *WeatherLogic) generateMockWeather(city string) types.WeatherInfo {
 	// 基于城市生成不同的基础温度
 	baseTemp := l.getCityBaseTemp(city)
 
+	// #nosec G404 -- 模拟天气数据，不涉及安全
 	return types.WeatherInfo{
 		Condition:   conditions[rand.Intn(len(conditions))],
 		Temperature: baseTemp + float64(rand.Intn(10)-5),
@@ -136,8 +137,9 @@ func (l *WeatherLogic) generateMockForecastItem(date time.Time) types.ForecastIt
 	conditions := []string{"晴", "多云", "阴", "小雨", "中雨"}
 	windDirs := []string{"东风", "南风", "西风", "北风"}
 
-	baseTemp := 20.0 + float64(rand.Intn(10)-5)
+	baseTemp := 20.0 + float64(rand.Intn(10)-5) // #nosec G404 -- 模拟天气数据，不涉及安全
 
+	// #nosec G404 -- 模拟天气数据，不涉及安全
 	return types.ForecastItem{
 		Date:      date.Format("2006-01-02"),
 		Condition: conditions[rand.Intn(len(conditions))],
