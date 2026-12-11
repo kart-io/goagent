@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 安全：`toolchain` 升到 go1.27.5，`golang.org/x/net` 升到 v0.64.0
+
+修复 `govulncheck` 报告的 GO-2026-7037、GO-2026-7038、GO-2026-7039、GO-2026-7049、GO-2026-7051、GO-2026-7052，涉及标准库 `net/http`（含内部 HTTP/2）、`encoding/json`、`mime/multipart` 与 `golang.org/x/net`；调用链经过 `llm/providers` 的 HTTP 客户端、`codec/json`、`management/a2a`、`store` 与评测、回放工具。`x/net` v0.64.0 要求的 `golang.org/x/crypto` v0.60.0 与 `golang.org/x/sys` v0.50.0 随之升级。独立模块 `evaluation/frameworkbench` 的 `x/sys` 与 `examples/logging/slogx` 的 `x/crypto`、`x/net`、`x/sys` 间接依赖同步升级，否则其 `-mod=readonly` 测试无法通过。`toolchain` 只约束本模块自身的构建，下游二进制须用 go1.27.5 及以上编译。
+
 ### 新增：`durable.OperationRecord.Interrupted`
 
 - `core/durable` 新增 `(*OperationRecord).Interrupted()`，判断记录是否在结果未知时停下：pending（等待内层操作的外层除外），或以 `canceled`、`deadline`、`effect_unknown` 失败。`Do` 重入时据此决定是否先核对再重跑，`management` 原生适配器校验核对范围也改用它，此前适配器另写一份中断类别清单，两处可能不一致。
