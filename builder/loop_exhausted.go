@@ -68,6 +68,10 @@ func (e *LoopExhaustedError) Error() string {
 // ErrorKind returns Code, so errors.KindOf classifies the error.
 func (e *LoopExhaustedError) ErrorKind() agentErrors.Kind { return e.Code }
 
+// Retryable reports false: rerunning the same task would exhaust the loop
+// again, even though KindRateLimited is retryable by default.
+func (e *LoopExhaustedError) Retryable() bool { return false }
+
 // attemptArgs 返回键按序排列的 JSON；参数不是对象时保留原文，同样截断。
 func attemptArgs(raw string) string {
 	if args, ok := toolargs.Parse(raw); ok {

@@ -155,7 +155,7 @@ type Tool interface {
 //	func (t *MyTool) Validate(ctx context.Context, input *ToolInput) error {
 //	    // Custom validation logic
 //	    if val, ok := input.Args["amount"].(float64); ok && val < 0 {
-//	        return agentErrors.NewToolValidationError(t.Name(), "amount must be non-negative")
+//	        return agentErrors.New(agentErrors.KindInvalidInput, "amount must be non-negative")
 //	    }
 //	    return nil
 //	}

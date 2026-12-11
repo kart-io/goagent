@@ -1167,7 +1167,8 @@ func TestInputValidator_ErrorHasReasonWithoutValue(t *testing.T) {
 	}{
 		{"缺少必填参数", map[string]interface{}{}, "required parameter validation failed: required parameter is missing: query"},
 		{"枚举不匹配", map[string]interface{}{"query": "q", "mode": "secret-mode-value"}, "parameter type validation failed: parameter must be one of enum values: mode"},
-		{"格式不合法", map[string]interface{}{"query": "q", "email": "secret-email-value"}, "parameter type validation failed: invalid email format"},
+		{"格式不合法", map[string]interface{}{"query": "q", "email": "secret-email-value"}, "parameter type validation failed: invalid email format: email"},
+		{"类型不符", map[string]interface{}{"query": 42}, "parameter type validation failed: parameter must be string: query"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -471,18 +471,44 @@ func TestPlanExecutorProbeRequestAndError(t *testing.T) {
 	require.NoError(t, err)
 
 	res, err := e.Run(ctx)
-	require.ErrorContains(t, err, "探针不可达")
-	require.Equal(t, state.StepPending, res.Steps[0].Status, "探针出错时步骤保持原状")
+	var stopped *PlanStoppedError
+	require.ErrorAs(t, err, &stopped)
+	require.Equal(t, PlanStepFailed, stopped.Reason)
+	require.Equal(t, state.StepFailed, res.Steps[0].Status, "无 durable 日志时重跑会重复副作用，探针出错记为失败")
 	require.Equal(t, "plan/step/0/a/1", got.OutcomeKey, "探针按步骤操作 ID 区分每次执行")
 	require.Equal(t, "t1", got.Principal.TenantID)
 	require.Equal(t, []string{"artifact://a"}, got.ReceiptRefs)
 	require.Equal(t, map[string]any{"verification": "账单已入账", "expected_outputs": []string{"bill_id"}}, got.Metadata)
 
 	fail = false
+	_, err = e.Run(ctx)
+	require.ErrorAs(t, err, &stopped)
+	require.Equal(t, 1, s.count("a"), "失败的步骤不会被重跑")
+}
+
+// 有 durable 日志时探针出错只算中断：下次 Run 回放步骤结果重新验收，不重跑步骤。
+func TestPlanExecutorProbeErrorWithJournalReplays(t *testing.T) {
+	fail := true
+	probe := probeFunc(func(context.Context, interfaces.AcceptanceRequest) (interfaces.AcceptanceResult, error) {
+		if fail {
+			return interfaces.AcceptanceResult{}, errors.New("探针不可达")
+		}
+		return interfaces.AcceptanceResult{Status: interfaces.AcceptancePassed}, nil
+	})
+	s := newScripted()
+	e, err := NewPlanExecutor(PlanConfig{Executor: s, Probe: probe}, []state.PlanStep{{ID: "a"}})
+	require.NoError(t, err)
+	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-probe"), newPlanStore(t))
+
+	res, err := e.Run(ctx)
+	require.ErrorContains(t, err, "探针不可达")
+	require.Equal(t, state.StepPending, res.Steps[0].Status, "探针出错时步骤保持原状")
+
+	fail = false
 	res, err = e.Run(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, s.count("a"), "无 durable 日志时重跑步骤")
-	require.Equal(t, 1, res.Steps[0].Attempt)
+	require.Equal(t, state.StepCompleted, res.Steps[0].Status)
+	require.Equal(t, 1, s.count("a"), "回放步骤结果，不重跑")
 }
 
 func TestPlanExecutorDurableResume(t *testing.T) {

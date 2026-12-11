@@ -241,11 +241,11 @@ func (e *PlanExecutor) fresh() *planState {
 // Run runs the plan until every step completes or no step is ready. It
 // returns the plan state, and a *PlanStoppedError when steps remain
 // unfinished. An interruption (a durable wait, an operation needing host
-// attention, cancellation or timeout of ctx, or an acceptance probe error) is
-// returned as is and leaves the interrupted steps unchanged. With a durable
-// journal a step or replan that is itself canceled or times out is also an
-// interruption, and whether the next Run reruns it follows Policy (see
-// PlanConfig.Policy); without one it counts as failed. If ctx is already done, Run returns a nil result and
+// attention, or cancellation or timeout of ctx) is returned as is and leaves
+// the interrupted steps unchanged. With a durable journal a step or replan
+// that is itself canceled or times out, or an acceptance probe error, is also
+// an interruption, and whether the next Run reruns it follows Policy (see
+// PlanConfig.Policy); without one these count as failed. If ctx is already done, Run returns a nil result and
 // ctx.Err().
 func (e *PlanExecutor) Run(ctx context.Context) (*PlanResult, error) {
 	e.mu.Lock()
@@ -519,9 +519,12 @@ func (e *PlanExecutor) execute(ctx context.Context, st *planState, step state.Pl
 		Metadata:    map[string]any{"verification": step.Verification, "expected_outputs": append([]string(nil), step.ExpectedOutputs...)},
 	})
 	switch {
-	case err != nil:
-		// 探针只读外部状态：出错时步骤保持原状，下次 Run 回放步骤结果后重新验收。
+	case err != nil && (durable.HasJournal(ctx) || ctx.Err() != nil):
+		// 探针只读外部状态：有日志时步骤保持原状，下次 Run 回放步骤结果后重新验收。
 		return stepOutcome{interrupt: true, err: err}
+	case err != nil:
+		// 无日志时下次 Run 会重跑步骤、重复副作用，与 interrupted 一致记为失败交给 Replan。
+		return stepOutcome{status: state.StepFailed, err: err}
 	case res.Status == interfaces.AcceptancePassed:
 		return stepOutcome{output: o, status: state.StepCompleted, receipt: res.ReceiptRef}
 	case res.Status == interfaces.AcceptanceFailed:

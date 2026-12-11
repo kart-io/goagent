@@ -3,12 +3,14 @@ package builder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/core"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -450,4 +452,17 @@ func TestLoopExhaustedErrorReplaysAttempts(t *testing.T) {
 	require.ErrorAs(t, again, &got)
 	require.Equal(t, want, got)
 	require.Empty(t, model.requests)
+}
+
+// 循环耗尽原样重试只会再次耗尽，任何 Code 都不可重试，Kind 仍按 Code 分类。
+// KindTimeout 不是实际出现的 Code，用来确认结论不依赖 Kind 的默认可重试性。
+func TestLoopExhaustedErrorNotRetryable(t *testing.T) {
+	for _, code := range []agentErrors.Kind{agentErrors.KindRateLimited, agentErrors.KindRejected, agentErrors.KindTimeout} {
+		t.Run(string(code), func(t *testing.T) {
+			err := fmt.Errorf("外层包装：%w", &LoopExhaustedError{Code: code})
+			require.False(t, agentErrors.IsRetryable(err))
+			require.Equal(t, code, agentErrors.KindOf(err))
+			require.False(t, core.NewFailureArtifact("b", err, 1).Retryable)
+		})
+	}
 }

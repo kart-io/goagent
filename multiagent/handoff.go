@@ -92,12 +92,11 @@ func (p HandoffPacket) Clone() HandoffPacket {
 	return out
 }
 
-// RolePolicy declares handoff routing permissions and default authority scope
-// for one role.
+// RolePolicy declares handoff routing permissions for one role. Authority is
+// narrowed by IsolateMember, not by RouteHandoff.
 type RolePolicy struct {
 	Name         string
 	CanHandoffTo []string
-	Scope        interfaces.AuthorityScope
 }
 
 // RouteHandoff validates a handoff transition against role policies and hop

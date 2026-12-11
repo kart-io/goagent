@@ -117,6 +117,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 修复：计划步骤验收探针出错、循环耗尽的可重试判断与工具参数校验错误
+
+- `workflow.PlanExecutor`：没有 durable 日志时，验收探针出错的步骤记为失败并交给 `Replanner`，不再保持待执行。此前下一次 `Run` 会重新执行该步骤，副作用重复发生。这与无日志时步骤自身取消、超时的处理方式一致。有日志时仍算中断，下一次 `Run` 回放步骤结果后重新验收。
+- `builder.LoopExhaustedError` 新增 `Retryable()`，始终返回 false。此前 `Code` 为 `KindRateLimited` 时，`errors.IsRetryable` 判为可重试：把 Agent 当工具调用时，交还模型的提示写着"可重试"，失败工件的 `Retryable` 也为 true，但原样重试只会再次耗尽循环。`errors.KindOf` 仍返回 `Code`。
+- `tools.InputValidator`：类型、长度、范围、格式与枚举校验失败时，错误末尾带参数名（如 `parameter type validation failed: parameter must be string: query`），不含参数值。此前除枚举外都不带参数名，模型无法判断是哪个参数出错。
+
+### 破坏性变更：删除 `multiagent.RolePolicy.Scope`
+
+`RouteHandoff` 从未读取这个字段，权限收窄由 `IsolateMember` 按成员的 `RoleScope`、父级授权与交接包的 `DelegatedScope` 完成。设置过该字段的调用方删去它即可；角色的默认权限改在 `Member.RoleScope` 上声明。
+
 ### 依赖：移除未使用的 `go.uber.org/zap` 与 `go.uber.org/multierr`
 
 代码中已没有 `go.uber.org/zap` 与 `go.uber.org/multierr` 的导入，`go.mod` 删去这两项，`go.sum` 同时删去它们以及升级后不再用到的 `x/net`、`x/crypto`、`x/sys` 旧版本条目。`evaluation/frameworkbench` 与 `examples/logging/slogx` 两个子模块同步删去这两项的间接依赖条目。

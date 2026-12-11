@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/mail"
 	"reflect"
@@ -207,6 +208,11 @@ func (v *InputValidator) validateTypes(s *schema, args map[string]interface{}) e
 		}
 
 		if err := v.validateType(key, value, prop); err != nil {
+			// validateType 每次新建错误，补上参数名供 validationReason 交还模型。
+			var agentErr *agentErrors.Error
+			if errors.As(err, &agentErr) {
+				agentErr.Attrs = append(agentErr.Attrs, slog.String("parameter", key))
+			}
 			return err
 		}
 	}
@@ -314,7 +320,7 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 			}
 		}
 		if !found {
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "parameter must be one of enum values: %s", key)
+			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be one of enum values")
 		}
 	}
 
