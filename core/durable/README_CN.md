@@ -70,6 +70,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 | `Do(ctx, id, input, policy, run)` | 为具名子操作记账；`OperationPolicy` 设置 `MaxAttempts`、`RetryFailed`、`RetryInterrupted`、`Resumable`、`Reconcile` |
 | `NewRun(ctx)` / `Run.Do` / `Call[T]` | 基于 `Do` 的代码优先类型安全持久步骤封装 |
 | `InspectOperation` / `DiagnoseOperations` | 读取子操作记录；对显式指定的 `OperationRef` 做只读诊断 |
+| `OperationRecord.Interrupted` | 记录是否在结果未知时停下（pending，或以 canceled、deadline、effect_unknown 失败），与 `Do` 重跑前的判定相同 |
 | `Await[T]` / `WaitToken[T]` / `WithResumeValue[T]` / `WaitError` / `WithResume` / `InterruptAnswer` | 暂停操作等待类型化宿主输入并续跑 |
 | `OpenInbox` / `Inbox` | 运行期间收到的输入，持久保存直到 `Ack` |
 | `WithJournal`、`WithExecutionKey`、`ExecutionKey`、`ChildKey` | 把 store 与执行键绑定到 ctx；派生子键 |

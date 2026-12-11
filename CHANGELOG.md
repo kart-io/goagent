@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
 
+### 新增：`durable.OperationRecord.Interrupted`
+
+- `core/durable` 新增 `(*OperationRecord).Interrupted()`，判断记录是否在结果未知时停下：pending（等待内层操作的外层除外），或以 `canceled`、`deadline`、`effect_unknown` 失败。`Do` 重入时据此决定是否先核对再重跑，`management` 原生适配器校验核对范围也改用它，此前适配器另写一份中断类别清单，两处可能不一致。
+
 ### 变更：`a2a/remote.Connect` 的 Agent Card 请求不再携带 Principal
 
 - `Connect` 获取 Agent Card 时不再发送 `PrincipalHeader`。此前这次请求带传给 `Connect` 的 ctx 中绑定的调用方 Principal，`WithPrincipalFilter` 管不到它，宿主只能另传不带 Principal 的 ctx。Agent Card 只用于能力发现，对端尚未校验，不需要调用方身份。依赖这次请求里的 Principal 做鉴权的对端改用宿主 HTTP client 携带的凭证。用 `Connect` 返回的客户端直接发出的请求不受影响，仍带请求 ctx 中的 Principal；经 `remote.Tool` 发出的请求仍按 `WithPrincipalFilter` 发送。

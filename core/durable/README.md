@@ -70,6 +70,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 | `Do(ctx, id, input, policy, run)` | Journals a named child operation; `OperationPolicy` sets `MaxAttempts`, `RetryFailed`, `RetryInterrupted`, `Resumable`, `Reconcile` |
 | `NewRun(ctx)` / `Run.Do` / `Call[T]` | Code-first typed durable step wrapper over `Do` |
 | `InspectOperation` / `DiagnoseOperations` | Read a child record; read-only diagnosis of explicit `OperationRef`s |
+| `OperationRecord.Interrupted` | Whether a record stopped without a known outcome (pending, or failed as canceled, deadline or effect_unknown), the same test `Do` applies before rerunning |
 | `Await[T]` / `WaitToken[T]` / `WithResumeValue[T]` / `WaitError` / `WithResume` / `InterruptAnswer` | Pause an operation for typed host input and resume it |
 | `OpenInbox` / `Inbox` | Persisted inputs received during a run, kept until `Ack` |
 | `WithJournal`, `WithExecutionKey`, `ExecutionKey`, `ChildKey` | Bind a store and execution key to a ctx; derive child keys |

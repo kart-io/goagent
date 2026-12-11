@@ -74,16 +74,6 @@ func (n *native) currentTurn(ctx context.Context, spec mg.RunSpec) ([]session.Ev
 	return events, records, completed, nil
 }
 
-func interruptedRecord(r *durable.OperationRecord) bool {
-	switch r.Status {
-	case durable.StatusPending:
-		return r.FailureKind != "nested_attention"
-	case durable.StatusFailed:
-		return r.FailureKind == "canceled" || r.FailureKind == "deadline" || r.FailureKind == "effect_unknown"
-	}
-	return false
-}
-
 // toolOperations 收集错误树中工具调用的 OperationError；模型请求等其他操作不交给宿主核对。
 func toolOperations(err error) []durable.OperationRef {
 	var refs []durable.OperationRef
@@ -132,14 +122,14 @@ func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconcil
 	for _, ref := range rec.OperationRefs {
 		key := durable.ChildKey(ref.ParentKey, ref.ID)
 		record, ok := records[key]
-		if key == "" || listed[key] || !ok || !interruptedRecord(record) {
+		if key == "" || listed[key] || !ok || !record.Interrupted() {
 			return mg.RunEvidence{}, conflict("核对的操作不是本轮未决的工具调用")
 		}
 		listed[key] = true
 	}
 	// 尝试次数已用尽的中断记录只能由核对定案，必须全部在核对范围内。
 	for key, record := range records {
-		if interruptedRecord(record) && record.Attempts >= record.MaxAttempts && !listed[key] {
+		if record.Interrupted() && record.Attempts >= record.MaxAttempts && !listed[key] {
 			return mg.RunEvidence{}, conflict("核对未覆盖全部未决的工具调用")
 		}
 	}

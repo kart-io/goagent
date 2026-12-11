@@ -407,7 +407,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		absent := false
 		// nested 的外层没有中断：它停下是因为内层操作需要宿主处理，再次进入只回放内层记录。
 		nested := record.Status == "pending" && record.FailureKind == nestedAttentionKind
-		interrupted := !nested && (record.Status == "pending" || (record.Status == "failed" && interruptedKind(record.FailureKind)))
+		interrupted := record.Interrupted()
 		if interrupted && policy.Reconcile != nil {
 			value, found, e := reconcileOperation(childCtx, policy.Reconcile)
 			if e != nil {
@@ -507,10 +507,19 @@ var interruptKinds = []interruptKind{
 	{context.Canceled, "canceled"},
 }
 
-// interruptedKind reports whether a failed record of this kind may already
-// have taken effect.
-func interruptedKind(kind string) bool {
-	return kind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == kind })
+// Interrupted reports whether the operation stopped without a known outcome,
+// so its effect may already have taken place: it was left pending (other than
+// waiting on an inner operation) or failed as canceled, deadline or
+// effect_unknown. Do consults Reconcile, when declared, before rerunning such
+// a record; hosts reconciling operations use the same test.
+func (r *OperationRecord) Interrupted() bool {
+	switch r.Status {
+	case StatusPending:
+		return r.FailureKind != nestedAttentionKind
+	case StatusFailed:
+		return r.FailureKind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == r.FailureKind })
+	}
+	return false
 }
 
 type interruptKind struct {
