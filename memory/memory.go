@@ -277,6 +277,7 @@ func (m *Memory) prepare(r Record, ns []string) (Record, error) {
 	if r.ValidFrom.IsZero() {
 		r.ValidFrom = r.CreatedAt
 	}
+	r.Occurred = normalizeOccurred(r.Kind, r.Occurred)
 	r.Keywords, r.Entities, r.Sources = slices.Clone(r.Keywords), slices.Clone(r.Entities), slices.Clone(r.Sources)
 	return r, r.validate()
 }
@@ -302,6 +303,7 @@ func (m *Memory) Remember(ctx context.Context, r Record) (Record, error) {
 // remember 写入作用域 expect；expect 为空时写入当前作用域，期间发生 Purge 则在新作用域重试一次。
 // 指定的作用域已不是当前作用域时返回 errScopeChanged。replaces 非空时在同一提交中取代该有效记录：
 // 旧记录以 superseded 失效、SupersededBy 指向新记录，新记录继承钉住（与整理阶段一致）；旧记录不存在返回 KindNotFound，已失效返回 KindConflict。
+// 新记录没有写事件时间时继承旧记录写明的事件时间。
 func (m *Memory) remember(ctx context.Context, r Record, expect, replaces string) (Record, error) {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
@@ -334,6 +336,10 @@ func (m *Memory) remember(ctx context.Context, r Record, expect, replaces string
 				return conflict("长期记忆记录 %q 已失效，不能被取代", replaces)
 			}
 			r.Pinned = r.Pinned || old.Pinned
+			// 只照抄写明的区间：回落出来的起点是旧记录被说起的时间，状态变更时不该带给新记录。
+			if r.Occurred.IsZero() {
+				r.Occurred = old.Occurred
+			}
 			replaced = old
 		}
 		if !createRecord(t, r) {
@@ -373,6 +379,8 @@ type Patch struct {
 	Entities   *[]string
 	Importance *float64
 	Pinned     *bool
+	// Occurred replaces the event time without changing ContentRev. A start-only interval becomes a point on an episode or reflection.
+	Occurred *Interval
 }
 
 // Update 修改一条有效记录：要求记录的 Revision 等于 expect，否则返回 KindConflict（并发修改或已失效）；记录不存在时返回 KindNotFound。
@@ -421,6 +429,9 @@ func (m *Memory) Update(ctx context.Context, id string, expect int64, p Patch) (
 		}
 		if p.Pinned != nil {
 			r.Pinned = *p.Pinned
+		}
+		if p.Occurred != nil {
+			r.Occurred = normalizeOccurred(r.Kind, *p.Occurred)
 		}
 		r.Revision++
 		if changed {
@@ -471,6 +482,53 @@ type Query struct {
 	Text  string
 	K     int
 	Kinds []Kind
+	// Time keeps only records whose time intersects the window. A fact or skill with a start but no end counts as ongoing,
+	// so it matches every later window; write To equal to From for a one-off. With a vector index the candidate pool is
+	// widened but still bounded, so a record matched by similarity alone can be missed in a narrow window.
+	Time *TimeFilter
+}
+
+// TimeBasis selects which time of a record a TimeFilter compares.
+type TimeBasis string
+
+const (
+	// ByOccurred compares the event time, falling back to ValidFrom when Occurred is unknown.
+	ByOccurred TimeBasis = "occurred"
+	// ByLearned compares CreatedAt.
+	ByLearned TimeBasis = "learned"
+)
+
+var timeBases = []TimeBasis{ByOccurred, ByLearned}
+
+// TimeFilter selects records whose time intersects [From, To]. A zero From leaves the window open below and a zero To
+// open above; they cannot both be zero.
+type TimeFilter struct {
+	Basis TimeBasis
+	From  time.Time
+	To    time.Time
+}
+
+func (f TimeFilter) validate() error {
+	switch {
+	case !slices.Contains(timeBases, f.Basis):
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "时间过滤的 Basis 无效：%q", f.Basis)
+	case f.From.IsZero() && f.To.IsZero():
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "时间过滤的 From 与 To 至少给一个")
+	case !f.To.IsZero() && f.To.Before(f.From):
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "时间过滤的 To 早于 From")
+	}
+	return nil
+}
+
+func (f TimeFilter) matches(r Record) bool {
+	iv := Interval{From: r.CreatedAt, To: r.CreatedAt}
+	if f.Basis == ByOccurred {
+		iv = r.occurred()
+	}
+	if !f.To.IsZero() && iv.From.After(f.To) {
+		return false
+	}
+	return f.From.IsZero() || iv.To.IsZero() || !iv.To.Before(f.From)
 }
 
 // Scored 是召回结果。
@@ -517,6 +575,11 @@ func (m *Memory) Recall(ctx context.Context, q Query) ([]Scored, error) {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if q.Time != nil {
+		if err := q.Time.validate(); err != nil {
+			return nil, err
+		}
 	}
 	out, scope, err := m.search(ctx, ns, q)
 	if err != nil {
@@ -683,7 +746,7 @@ func (m *Memory) Forget(ctx context.Context, id string) error {
 // forget 在 tx 中遗忘 r：清空内容、标记擦除，并把 LastForgetSeq 设为本次提交的 Seq。
 func forget(t *tx, r Record, at time.Time) {
 	r = r.invalidated(at, ReasonForgotten, "")
-	r.Content, r.Keywords, r.Entities = "", nil, nil
+	r.erase()
 	r.ContentRev++
 	t.Records.Put(r.ID, r)
 	t.Records.MarkErasure(r.ID)

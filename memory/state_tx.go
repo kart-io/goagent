@@ -238,7 +238,7 @@ var recordKind = kind[Record]{
 		return normNS(&r.Namespace, ns)
 	},
 	size: func(_ string, r Record) int {
-		return 112 + len(r.ID) + len(r.Kind) + len(r.Content) + strLen(r.Keywords) + strLen(r.Entities) + len(r.SupersededBy) + len(r.InvalidReason) +
+		return 160 + len(r.ID) + len(r.Kind) + len(r.Content) + strLen(r.Keywords) + strLen(r.Entities) + len(r.SupersededBy) + len(r.InvalidReason) +
 			sourcesLen(r.Sources) + refsLen(r.MergedFrom) + refsLen(r.ReflectedFrom)
 	},
 }

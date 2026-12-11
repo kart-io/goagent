@@ -282,8 +282,8 @@ func TestMemorySearchDefaultRecallRunes(t *testing.T) {
 }
 
 // memory_save 与 memory_replace 只接受按当前 RecallRunes 能被模型读到的正文：上限处写入后召回块与 memory_search 都能返回，
-// 多一个字符即拒绝且不写入。检查按编码最长的分数计算，实际分数最短只有 1 个字符，因此再多 scoreSlack 个字符的正文
-// 由宿主经 Remember 写入时，无论分数是多少，召回块或 memory_search 至少一处放不下。
+// 多一个字符即拒绝且不写入。检查按展示最长的事件时间与编码最长的分数计算，实际分数最短只有 1 个字符，因此带最长事件时间、
+// 再多 scoreSlack 个字符的正文由宿主经 Remember 写入时，无论分数是多少，召回块或 memory_search 至少一处放不下。
 func TestMemoryWriteToolsRejectUnrecallableContent(t *testing.T) {
 	const recallRunes, query = 400, "结算周期"
 	scoreSlack := len("-1.7976931348623157e+308") - len("0")
@@ -350,7 +350,7 @@ func TestMemoryWriteToolsRejectUnrecallableContent(t *testing.T) {
 			require.Empty(t, s.Records, "拒绝时不写入")
 
 			hostID := uuid.NewString() // 与工具生成的 ID 等长，召回行与条目长度才可比
-			_, err = m.Remember(ctx, Record{ID: hostID, Kind: Kind(tc.kind), Content: content(hi + scoreSlack), Importance: 0.5})
+			_, err = m.Remember(ctx, Record{ID: hostID, Kind: Kind(tc.kind), Content: content(hi + scoreSlack), Importance: 0.5, Occurred: longestOccurred})
 			require.NoError(t, err, "宿主写入不受召回上限限制")
 			got = runSearch(t, m, ctx, query, 5)
 			block, err = m.RecallBlock(ctx, query)

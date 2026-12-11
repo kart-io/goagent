@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：`memory` 记录带事件时间，召回可按时间过滤
+
+`Record` 新增 `Occurred`（`Interval`，内容所述事情发生的时间），`Patch` 新增 `Occurred`，`Query` 新增 `Time`（`*TimeFilter`，按事件时间 `ByOccurred` 或获知时间 `ByLearned` 过滤）。设计见 [docs/design/MEMORY_G3_TIME_EVIDENCE.md](docs/design/MEMORY_G3_TIME_EVIDENCE.md)。
+
+| 变更 | 影响 |
+|---|---|
+| `Remember`、`Update` 校验 `Occurred` | 只有终点没有起点、终点早于起点、或年份不在 1 到 9999 之间的写入返回 `KindInvalidInput` |
+| `Remember`、`Update` 为 episode、reflection 补全终点 | 这两类记录只给起点时存为时间点（终点等于起点）；fact、skill 只给起点表示持续至今 |
+| 召回行与 `memory_search` 结果展示事件时间 | 带事件时间的记录，召回行在时间后多出 ` 事件 <时间>`，工具结果多一个 `occurred` 字段；解析召回行格式的调用方需处理 |
+| `memory_save`、`memory_replace` 的正文上限按带事件时间的行估算 | 工具可写入的正文上限减少一个固定长度（最长事件时间文本的长度），此前恰好卡在上限的正文会被拒绝 |
+| `memory_replace` 与带 `replaces` 的写入继承事件时间 | 新记录没有写事件时间时，照抄被取代记录写明的 `Occurred`；被取代记录没有写明时不继承 |
+| `Patch.Occurred` 只增 `Revision`，不增 `ContentRev` | 已被引用的记录改事件时间后，`Hydrate` 仍采用原引用，召回行按当前事件时间展示 |
+| `Forget` 的擦除清空 `Occurred` | 被擦除的记录不再保留事件时间 |
+| 反思记录的 `Occurred` 取依据情景事件时间的并集 | 依据的情景改了事件时间后，进行中的反思作废重做 |
+| 带 `Time` 的召回，向量候选数由 `K*4` 增至 `K*16` | 向量后端的单次查询量增大；窗口外更相似的记录多于候选数时，窗口内的记录仍可能漏掉 |
+
+没有写 `Occurred` 的记录（含升级前的全部数据）按类型回落：episode、reflection 视为发生在 `ValidFrom` 那一刻，fact、skill 视为从 `ValidFrom` 起持续至今。
+
+状态编码不升版本号。升级后回滚到旧版本，旧程序写回状态时会丢弃全部 `Occurred`（不只是回滚期间写入的）；丢的是时间信息，不影响删除保证。
+
 ## [0.68.0] - 2026-12-11
 
 ### 破坏性变更：公共错误内核重塑、声明式 Builder Spec、确定性插件合成与类型安全持久等待

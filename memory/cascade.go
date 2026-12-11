@@ -175,7 +175,7 @@ func cascadeRecords(t *tx, now time.Time, all bool, out *cascaded) {
 				} else {
 					r.Revision++
 				}
-				r.Content, r.Keywords, r.Entities = "", nil, nil
+				r.erase()
 				r.ContentRev++
 				t.Records.Put(id, r)
 				t.Records.MarkErasure(id)

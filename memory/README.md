@@ -13,7 +13,7 @@
 | `reflection` | 从多次经历提炼的结论；失败轮次的教训 | 反思、中止的轮次 |
 | `skill` | 验证有效、可复用的做法 | 抽取、`memory_save` |
 
-`Record` 带有命名空间、关键词、实体、重要度（0 到 1）、来源与有效期。`Sources` 是内容依据的全部轮次（会话与事件序号区间），合并更新时继承旧记录的来源。被新事实否定或合并、被遗忘或来源轮次被退回的记录写入 `InvalidAt`（被否定或合并时 `SupersededBy` 指向新记录），不再召回，保留期后删除。`Pinned` 的记录是核心记忆，每轮都放入召回块；整理合并或否定它、或模型以 `memory_replace` 取代它时，取代者继承钉住。
+`Record` 带有命名空间、关键词、实体、重要度（0 到 1）、来源与有效期。`Occurred` 是内容所述事情发生的时间（闭区间；起点为零表示未知，终点为零表示持续至今，时间点写成终点等于起点），与说话时间 `ValidFrom`、获知时间 `CreatedAt` 分开；episode、reflection 只给起点时存为时间点。没有写 `Occurred` 的记录在按时间过滤时回落：episode、reflection 视为发生在 `ValidFrom` 那一刻，fact、skill 视为从 `ValidFrom` 起持续至今。`Update` 的 `Patch.Occurred` 可改写或清除它。`Sources` 是内容依据的全部轮次（会话与事件序号区间），合并更新时继承旧记录的来源。被新事实否定或合并、被遗忘或来源轮次被退回的记录写入 `InvalidAt`（被否定或合并时 `SupersededBy` 指向新记录），不再召回，保留期后删除。`Pinned` 的记录是核心记忆，每轮都放入召回块；整理合并或否定它、或模型以 `memory_replace` 取代它时，取代者继承钉住。
 
 ## 命名空间
 
@@ -46,7 +46,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | 方法 | 说明 |
 |---|---|
 | `Remember(ctx, Record)` | 写入一条新记录，ID 已存在返回 `KindConflict`（修改用 `Update`）；先提交正文再写向量索引。返回 `ErrMemoryCommitUnknown` 时用同一个 ID 重试才是幂等的，ID 留空每次生成新 ID |
-| `Recall(ctx, Query)` | 混合召回：向量相似度与字符对重合取较大者为相关性，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权；查询含字符对时不返回相关性为 0 的记录；`TrackAccess` 开启时异步记录访问时间（默认关闭），退出前调用 `Close` 等待这些写入完成 |
+| `Recall(ctx, Query)` | 混合召回：向量相似度与字符对重合取较大者为相关性，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权；查询含字符对时不返回相关性为 0 的记录；`TrackAccess` 开启时异步记录访问时间（默认关闭），退出前调用 `Close` 等待这些写入完成。`Query.Time` 只保留时间与窗口 `[From, To]` 相交的记录（两端可留一端为零表示不限），`Basis` 取 `ByOccurred`（事件时间）或 `ByLearned`（获知时间）；只给了起点的 fact、skill 会被之后的任何窗口命中，要表达时间点须把终点写成与起点相同；向量索引不按时间过滤，带 `Time` 时多取候选（`K*16`），窗口外更相似的记录超过这个数时窗口内的仍可能漏掉 |
 | `RecallBlock(ctx, query)` / `Retrieve(ctx, query)` | 核心记忆在前、召回结果在后的注入文本，不超过 `RecallRunes`；`Retrieve` 另返回写入块中的记录、关系与社区，`Sessions()` 给出它们依据的会话 |
 | `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
@@ -57,7 +57,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `Enqueue` / `Job` / `DroppedJobs` | 登记抽取任务（Builder 在每轮结束登记）/ 查询任务状态，已完成的任务带统计 `Stats`（写入的记录与关系、丢弃的关系、复核不成立而降级的整理决定 `Conflicts`、模型给出不存在的 target 而降级为新增的整理决定 `InvalidTargets`）/ 因作用域切换、遗忘、回退或 state 超限而丢弃的任务数。完成记录按 `Retention.InvalidRetention` 删除，之后回放再次登记同一任务会重新调用模型抽取；登记的轮次之后发生过遗忘的任务仍按遗忘序号丢弃，被遗忘的内容不会学回 |
 | `Run` / `ProcessPending` | Worker：每轮先执行 `Maintain`，再处理各命名空间的待处理任务；多个实例同时运行时由锁保证同一时刻只有一个在处理。任务提交之后写向量索引失败时任务仍算完成，错误随本轮返回，缺失的向量由下一轮维护补齐 |
 | `Maintain(ctx)` / `RunMaintenance(ctx, interval, onError)` | 不需要模型的维护：完成 Purge 遗留的旧作用域清理、Forget 崩溃后残留的向量清理，每 `ReindexEvery` 轮补写向量并清理过期的删除标记。**不运行 Worker 的部署必须运行 `RunMaintenance`** |
-| `Tools()` | `memory_search`、`memory_save`、`memory_replace`（以新内容取代旧记录）、`memory_forget`；`memory_search` 的 query 最长 2000 字节（工具参数校验按 UTF-8 字节计 `maxLength`）；结果与召回块共用 `RecallRunes` 额度（按条目 JSON 计，外层结构不计），放不下的条数记在 `omitted`；`memory_save`、`memory_replace` 拒绝放不进召回块或单条检索结果的正文（`KindInvalidInput`），`Remember` 不受此限 |
+| `Tools()` | `memory_search`、`memory_save`、`memory_replace`（以新内容取代旧记录）、`memory_forget`；`memory_search` 的 query 最长 2000 字节（工具参数校验按 UTF-8 字节计 `maxLength`）；结果与召回块共用 `RecallRunes` 额度（按条目 JSON 计，外层结构不计），带事件时间的记录在结果里多一个 `occurred` 字段，`memory_replace` 的新记录继承被取代记录写明的事件时间（工具本身没有时间参数）；放不下的条数记在 `omitted`；`memory_save`、`memory_replace` 拒绝放不进召回块或单条检索结果的正文（`KindInvalidInput`），`Remember` 不受此限 |
 | `Close()` | 等待 `TrackAccess` 的后台访问写入完成，之后的召回照常可用但不再登记访问；不关闭宿主传入的存储，可重复调用 |
 | `MigrateFromStore(ctx, src, namespaces, opts)` | 从 G0 的 `store.Store` 迁入记录，见下文"从 G0 迁移" |
 

@@ -179,11 +179,42 @@ func recordItem(ns []string, scope string, r Record) recallItem {
 	if r.Pinned {
 		tag = "核心"
 	}
+	when := r.ValidFrom.Format(time.DateTime)
+	if !r.Occurred.IsZero() {
+		when += " 事件 " + occurredText(r.Occurred)
+	}
 	return recallItem{
 		ref: Ref{Kind: RefRecord, Namespace: ns, ID: r.ID, Scope: scope, Incarnation: r.Incarnation, ContentRev: r.ContentRev}, record: &r,
-		line: fmt.Sprintf("- [%s %s %s] %s", tag, r.ID, r.ValidFrom.Format(time.DateTime), r.Content),
+		line: fmt.Sprintf("- [%s %s %s] %s", tag, r.ID, when, r.Content),
 	}
 }
+
+func dayStart(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+}
+
+func dayEnd(t time.Time) bool {
+	return t.Hour() == 23 && t.Minute() == 59 && t.Second() == 59 && t.Nanosecond() == 999999999
+}
+
+// occurredText 展示非零的事件时间：整天的区间写日期，否则写到分钟；时间点与同一天只写一个值，没有终点写成"起点~"。
+func occurredText(iv Interval) string {
+	layout := "2006-01-02 15:04"
+	if iv.From.Equal(dayStart(iv.From)) && (iv.To.IsZero() || dayEnd(iv.To)) {
+		layout = time.DateOnly
+	}
+	from := iv.From.Format(layout)
+	if iv.To.IsZero() {
+		return from + "~"
+	}
+	if to := iv.To.Format(layout); !iv.To.Equal(iv.From) && to != from {
+		return from + "~" + to
+	}
+	return from
+}
+
+// longestOccurred 的展示文本是 occurredText 能给出的最长形式。
+var longestOccurred = Interval{From: time.Date(2006, 1, 2, 15, 4, 0, 0, time.UTC), To: time.Date(2006, 1, 3, 15, 4, 0, 0, time.UTC)}
 
 func relationItem(ns []string, scope string, rel Relation) recallItem {
 	return recallItem{

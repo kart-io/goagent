@@ -282,7 +282,7 @@ func (m *Memory) rankState(s state, ri *recallIndex, q Query, vector map[string]
 		}
 	}
 	score := func(r Record, n int) (Scored, bool) {
-		if !r.Valid() || (len(q.Kinds) > 0 && !slices.Contains(q.Kinds, r.Kind)) {
+		if !r.Valid() || (len(q.Kinds) > 0 && !slices.Contains(q.Kinds, r.Kind)) || (q.Time != nil && !q.Time.matches(r)) {
 			return Scored{}, false
 		}
 		rel := vector[r.ID]

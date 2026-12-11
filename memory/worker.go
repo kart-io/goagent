@@ -847,6 +847,20 @@ func (m *Memory) reflect(ctx context.Context) error {
 	for _, r := range episodes {
 		basis = append(basis, refOf(r))
 	}
+	// 没有终点的依据按起点计入，反思的区间总是有界。
+	var span Interval
+	for _, r := range episodes {
+		iv := r.occurred()
+		if iv.To.IsZero() {
+			iv.To = iv.From
+		}
+		if span.IsZero() || iv.From.Before(span.From) {
+			span.From = iv.From
+		}
+		if iv.To.After(span.To) {
+			span.To = iv.To
+		}
+	}
 	var insights []Record
 	for i, in := range out.Insights {
 		if strings.TrimSpace(in.Content) == "" {
@@ -854,7 +868,7 @@ func (m *Memory) reflect(ctx context.Context) error {
 		}
 		insights = append(insights, Record{
 			ID: stableID(key, fmt.Sprint(i)), Kind: KindReflection, Content: in.Content, Keywords: in.Keywords,
-			Importance: min(max(in.Importance, 0), 1), ReflectedFrom: basis,
+			Importance: min(max(in.Importance, 0), 1), ReflectedFrom: basis, Occurred: span,
 		})
 	}
 	// 结论与"已反思"标记在同一次提交中。

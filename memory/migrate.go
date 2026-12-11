@@ -222,7 +222,7 @@ func legacyRecords(ctx context.Context, src store.Store, ns []string) ([]Record,
 				r.InvalidReason = ReasonSuperseded
 			} else {
 				r.InvalidReason = ReasonForgotten
-				r.Content, r.Keywords, r.Entities = "", nil, nil
+				r.erase()
 			}
 		}
 		out = append(out, r)
