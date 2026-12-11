@@ -72,6 +72,10 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if e.Image == "" {
 		return Result{}, errors.New("docker executor image is required")
 	}
+	// 镜像名作为位置参数传给 docker，以 - 开头时会被当作选项解析。
+	if strings.HasPrefix(e.Image, "-") {
+		return Result{}, fmt.Errorf("docker executor image %q must not start with '-'", e.Image)
+	}
 	docker := e.Docker
 	if docker == "" {
 		docker = "docker"
@@ -153,7 +157,7 @@ const createTimeout = time.Minute
 func createContainer(ctx context.Context, docker, image string, args []string) (Result, error) {
 	for pulled := false; ; pulled = true {
 		createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
-		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...) // #nosec G204 -- docker 与镜像由宿主配置，命令按 argv 传给容器，不经 shell
+		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...) // #nosec G204 -- docker 与镜像由宿主配置且镜像名不以 - 开头，命令按 argv 传给容器，不经 shell
 		c.WaitDelay = time.Second
 		res, err := runExec(createCtx, c)
 		cancel()
@@ -163,12 +167,12 @@ func createContainer(ctx context.Context, docker, image string, args []string) (
 		if err != nil || res.ExitCode == 0 || pulled {
 			return res, err
 		}
-		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image) // #nosec G204 -- docker 与镜像由宿主配置
+		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image) // #nosec G204 -- docker 与镜像由宿主配置，镜像名不以 - 开头
 		inspect.WaitDelay = time.Second
 		if inspect.Run() == nil {
 			return res, nil
 		}
-		pull := exec.CommandContext(ctx, docker, "pull", "-q", image) // #nosec G204 -- docker 与镜像由宿主配置
+		pull := exec.CommandContext(ctx, docker, "pull", "-q", image) // #nosec G204 -- docker 与镜像由宿主配置，镜像名不以 - 开头
 		pull.WaitDelay = time.Second
 		pullRes, pullErr := runExec(ctx, pull)
 		if pullErr != nil || pullRes.ExitCode != 0 {

@@ -82,6 +82,40 @@ func TestDockerExecutorRejectsAmbiguousRoot(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr), "根目录不合法时不应调用 docker")
 }
 
+// 以 - 开头的镜像名会被 docker create、image inspect、pull 当作选项解析，必须在调用 docker 前拒绝。
+func TestDockerExecutorRejectsFlagLikeImage(t *testing.T) {
+	tests := []struct {
+		name     string
+		image    string
+		rejected bool
+	}{
+		{"短选项", "-v", true},
+		{"长选项", "--privileged", true},
+		{"只有连字符", "-", true},
+		{"合法镜像会调用 docker", "fake", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// 任何子命令（含延迟执行的 rm）都留下标记；合法镜像一例确认标记机制本身有效。
+			dir := t.TempDir()
+			called := filepath.Join(dir, "called")
+			docker := filepath.Join(dir, "docker")
+			require.NoError(t, os.WriteFile(docker, []byte("#!/bin/sh\ntouch '"+called+"'\n"), 0o755))
+
+			_, err := DockerExecutor{Root: t.TempDir(), Image: tt.image, Docker: docker}.Run(context.Background(), Command{Argv: []string{"pwd"}})
+			_, statErr := os.Stat(called)
+			if !tt.rejected {
+				require.NoError(t, err)
+				require.NoError(t, statErr, "合法镜像应调用 docker")
+				return
+			}
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tt.image)
+			require.True(t, os.IsNotExist(statErr), "镜像名不合法时不应调用 docker")
+		})
+	}
+}
+
 // 根目录为空时不能退化为宿主进程的当前目录；相对根目录按绝对路径挂载，不会被 docker 当作命名卷。
 func TestExecutorRoot(t *testing.T) {
 	base := t.TempDir()
