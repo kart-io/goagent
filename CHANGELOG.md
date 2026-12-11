@@ -119,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 依赖：移除未使用的 `go.uber.org/zap` 与 `go.uber.org/multierr`
 
-代码中已没有 `go.uber.org/zap` 与 `go.uber.org/multierr` 的导入，`go.mod` 删去这两项，`go.sum` 同时删去它们以及升级后不再用到的 `x/net`、`x/crypto`、`x/sys` 旧版本条目。goagent 根模块不再依赖 zap。
+代码中已没有 `go.uber.org/zap` 与 `go.uber.org/multierr` 的导入，`go.mod` 删去这两项，`go.sum` 同时删去它们以及升级后不再用到的 `x/net`、`x/crypto`、`x/sys` 旧版本条目。`evaluation/frameworkbench` 与 `examples/logging/slogx` 两个子模块同步删去这两项的间接依赖条目。
 
 ### 修复：`harness/env.DockerExecutor` 拒绝以 `-` 开头的镜像名
 
