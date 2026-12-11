@@ -31,6 +31,7 @@ func TestStateV2AndV3MigrateToV4(t *testing.T) {
 			_, s, err := m.read(ctx, testNS)
 			require.NoError(t, err)
 			require.Contains(t, s.Records, "r00")
+			require.True(t, s.Records["r00"].Occurred.IsZero(), "旧数据没有事件时间")
 			require.Empty(t, s.Derivations)
 			require.Zero(t, s.RequestSeq)
 			require.NoError(t, m.MarkDerivationsDirty(ctx))

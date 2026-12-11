@@ -27,6 +27,27 @@ const (
 
 var kinds = []Kind{KindFact, KindEpisode, KindReflection, KindSkill}
 
+// ongoing 标出没有终点时按持续至今处理的类型；其余类型按时间点处理。kinds 中每个类型都要有一行。
+var ongoing = map[Kind]bool{KindFact: true, KindSkill: true, KindEpisode: false, KindReflection: false}
+
+// Interval is the closed time range [From, To]. A zero From means unknown, and To must then be zero too.
+// A non-zero From with a zero To means ongoing since From; a point in time has To equal to From.
+type Interval struct {
+	From time.Time `json:"from,omitzero"`
+	To   time.Time `json:"to,omitzero"`
+}
+
+// IsZero reports whether the interval is unknown.
+func (iv Interval) IsZero() bool { return iv.From.IsZero() }
+
+// normalizeOccurred 补全外部输入的区间：类型按时间点处理而 To 为零时，To 取 From。
+func normalizeOccurred(k Kind, iv Interval) Interval {
+	if !iv.From.IsZero() && iv.To.IsZero() && !ongoing[k] {
+		iv.To = iv.From
+	}
+	return iv
+}
+
 // Source 是记录或关系的一个来源：会话、事件序号区间与生成它的抽取任务。
 type Source struct {
 	Session string `json:"session,omitempty"`
@@ -78,6 +99,23 @@ type Record struct {
 	ContentRev    int64       `json:"content_rev,omitzero"`
 	// Reflected 表示该情景已参与过反思。
 	Reflected bool `json:"reflected,omitzero"`
+	// Occurred is when the thing the content describes happened, as opposed to when it was said (ValidFrom) or learned (CreatedAt).
+	// Zero means unknown: time filters then fall back to ValidFrom, as a point for episodes and reflections and as ongoing for facts and skills.
+	// Remember and Update turn a start-only interval on an episode or reflection into a point; pass the whole-day range when only the date is known.
+	Occurred Interval `json:"occurred,omitzero"`
+}
+
+// occurred 返回记录的明确区间：Occurred 为零时按类型从 ValidFrom 回落。
+func (r Record) occurred() Interval {
+	if !r.Occurred.IsZero() {
+		return r.Occurred
+	}
+	return normalizeOccurred(r.Kind, Interval{From: r.ValidFrom})
+}
+
+// erase 清空正文与从正文派生的字段。依赖引用保留，级联反查还要用。
+func (r *Record) erase() {
+	r.Content, r.Keywords, r.Entities, r.Occurred = "", nil, nil, Interval{}
 }
 
 // Valid 报告记录是否仍然有效。
@@ -96,6 +134,15 @@ func (r Record) validate() error {
 	}
 	if r.InvalidAt.IsZero() != (r.InvalidReason == "") {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的失效时间与失效原因须同时设置")
+	}
+	if o := r.Occurred; !o.To.IsZero() && (o.From.IsZero() || o.To.Before(o.From)) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间须有起点，且终点不早于起点")
+	}
+	// 展示与正文上限的估算都按四位年份。
+	for _, at := range []time.Time{r.Occurred.From, r.Occurred.To} {
+		if !at.IsZero() && (at.Year() < 1 || at.Year() > 9999) {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间年份须在 1 到 9999 之间：%d", at.Year())
+		}
 	}
 	return ValidateNamespace(r.Namespace)
 }

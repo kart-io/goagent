@@ -144,13 +144,17 @@ func (m *Memory) saveFromArgs(ctx context.Context, args map[string]any, replaces
 }
 
 func searchItem(r Record, score float64) map[string]any {
-	return map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": score}
+	item := map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": score}
+	if !r.Occurred.IsZero() {
+		item["occurred"] = occurredText(r.Occurred)
+	}
+	return item
 }
 
 // checkRecallable 拒绝模型写入的、按当前 RecallRunes 放不进召回块或单条 memory_search 结果的正文：
-// 这样的记录模型永远读不到。召回行按未钉住的类别标签计算（钉住后标签更短），分数按编码最长的值计算。
+// 这样的记录模型永远读不到。召回行按未钉住的类别标签计算（钉住后标签更短），分数按编码最长的值计算，事件时间按最长的展示计算（替换时可能继承到）。
 func (m *Memory) checkRecallable(r Record) error {
-	r.Pinned = false
+	r.Pinned, r.Occurred = false, longestOccurred
 	if r.Kind == "" {
 		r.Kind = KindFact
 	}

@@ -197,7 +197,12 @@ func (m *Memory) vectorHits(ctx context.Context, ns []string, scope string, s st
 	if err != nil {
 		return nil, fmt.Errorf("生成查询向量：%w", err)
 	}
-	hits, err := m.cfg.Index.Search(ctx, recordSpace.namespace(ns, scope), vec, m.recallK(q)*4)
+	n := m.recallK(q) * 4
+	if q.Time != nil {
+		// 索引不能按时间过滤，窗口外的命中会占掉名额。
+		n *= 4
+	}
+	hits, err := m.cfg.Index.Search(ctx, recordSpace.namespace(ns, scope), vec, n)
 	if err != nil {
 		return nil, err
 	}
