@@ -38,7 +38,7 @@ func recordBigrams(r Record, dst []bigram) []bigram {
 	have := false
 	add := func(c rune) {
 		if have {
-			dst = append(dst, bigram(uint64(uint32(prev))<<32|uint64(uint32(c))))
+			dst = append(dst, bigram(uint64(uint32(prev))<<32|uint64(uint32(c)))) // #nosec G115 -- eachRune 只产出字母与数字，码点非负且不超过 21 位
 		}
 		prev, have = c, true
 	}
@@ -69,8 +69,8 @@ type bigramIndex struct {
 const ordBits = 22
 
 func packKey(b bigram, ord int32) uint64 {
-	r1, r2 := uint64(b>>32), uint64(uint32(b))
-	return r1<<(64-21) | r2<<ordBits | uint64(ord)
+	r1, r2 := uint64(b>>32), uint64(uint32(b))     // #nosec G115 -- 有意截取字符对的低 32 位，即次字
+	return r1<<(64-21) | r2<<ordBits | uint64(ord) // #nosec G115 -- ord 是非负记录序号，buildIndex 保证小于 1<<ordBits
 }
 
 // buildIndex 为 records 中的有效记录建索引；记录少于 minIndexedRecords 或多于序号能表示的上限时返回 nil（查询时逐条计算）。
@@ -100,7 +100,7 @@ func buildIndex(records map[string]Record) *bigramIndex {
 			for o := lo; o < hi; o++ {
 				buf = recordBigrams(records[ids[o]], buf)
 				for _, b := range buf {
-					run = append(run, packKey(b, int32(o)))
+					run = append(run, packKey(b, int32(o))) // #nosec G115 -- buildIndex 已限定记录数小于 1<<ordBits
 				}
 			}
 			slices.Sort(run)

@@ -34,7 +34,7 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...)
+	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...) // #nosec G204 -- 执行调用方给出的命令正是 LocalExecutor 的职责；参数按 argv 传递，不经 shell
 	c.Dir = filepath.Join(root, filepath.FromSlash(rel))
 	// 后台子进程可能一直持有输出管道，命令退出或超时后最多再等 1 秒。
 	c.WaitDelay = time.Second
@@ -111,12 +111,12 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(rmCtx, docker, "rm", "-f", name).Run()
+		_ = exec.CommandContext(rmCtx, docker, "rm", "-f", name).Run() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	}()
 	if res, err := createContainer(ctx, docker, e.Image, args); err != nil || res.ExitCode != 0 {
 		return res, err
 	}
-	c := exec.CommandContext(ctx, docker, "start", "-a", name)
+	c := exec.CommandContext(ctx, docker, "start", "-a", name) // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	c.WaitDelay = time.Second
 	res, err := runExec(ctx, c)
 	if err == nil && res.ExitCode != 0 {
@@ -153,7 +153,7 @@ const createTimeout = time.Minute
 func createContainer(ctx context.Context, docker, image string, args []string) (Result, error) {
 	for pulled := false; ; pulled = true {
 		createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
-		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...)
+		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...) // #nosec G204 -- docker 与镜像由宿主配置，命令按 argv 传给容器，不经 shell
 		c.WaitDelay = time.Second
 		res, err := runExec(createCtx, c)
 		cancel()
@@ -163,12 +163,12 @@ func createContainer(ctx context.Context, docker, image string, args []string) (
 		if err != nil || res.ExitCode == 0 || pulled {
 			return res, err
 		}
-		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image)
+		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image) // #nosec G204 -- docker 与镜像由宿主配置
 		inspect.WaitDelay = time.Second
 		if inspect.Run() == nil {
 			return res, nil
 		}
-		pull := exec.CommandContext(ctx, docker, "pull", "-q", image)
+		pull := exec.CommandContext(ctx, docker, "pull", "-q", image) // #nosec G204 -- docker 与镜像由宿主配置
 		pull.WaitDelay = time.Second
 		pullRes, pullErr := runExec(ctx, pull)
 		if pullErr != nil || pullRes.ExitCode != 0 {

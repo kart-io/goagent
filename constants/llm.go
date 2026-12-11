@@ -21,25 +21,25 @@ const (
 
 // Provider environment variable names.
 const (
-	EnvOpenAIAPIKey         = "OPENAI_API_KEY"
+	EnvOpenAIAPIKey         = "OPENAI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvOpenAIBaseURL        = "OPENAI_BASE_URL"
 	EnvOpenAIModel          = "OPENAI_MODEL"
-	EnvAnthropicAPIKey      = "ANTHROPIC_API_KEY"
+	EnvAnthropicAPIKey      = "ANTHROPIC_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvAnthropicBaseURL     = "ANTHROPIC_BASE_URL"
 	EnvAnthropicModel       = "ANTHROPIC_MODEL"
-	EnvKimiAPIKey           = "KIMI_API_KEY"
+	EnvKimiAPIKey           = "KIMI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvKimiBaseURL          = "KIMI_BASE_URL"
 	EnvKimiModel            = "KIMI_MODEL"
 	EnvMiniMaxAPIKey        = "MINIMAX_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvMiniMaxBaseURL       = "MINIMAX_BASE_URL"
 	EnvMiniMaxModel         = "MINIMAX_MODEL"
-	EnvSiliconFlowAPIKey    = "SILICONFLOW_API_KEY"
+	EnvSiliconFlowAPIKey    = "SILICONFLOW_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvSiliconFlowBaseURL   = "SILICONFLOW_BASE_URL"
 	EnvSiliconFlowModel     = "SILICONFLOW_MODEL"
-	EnvDeepSeekAPIKey       = "DEEPSEEK_API_KEY"
+	EnvDeepSeekAPIKey       = "DEEPSEEK_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvDeepSeekBaseURL      = "DEEPSEEK_BASE_URL"
 	EnvDeepSeekModel        = "DEEPSEEK_MODEL"
-	EnvGeminiAPIKey         = "GEMINI_API_KEY"
+	EnvGeminiAPIKey         = "GEMINI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvGeminiBaseURL        = "GEMINI_BASE_URL"
 	EnvGeminiModel          = "GEMINI_MODEL"
 	EnvGeminiEmbeddingModel = "GEMINI_EMBEDDING_MODEL"
