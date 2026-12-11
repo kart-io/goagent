@@ -2,32 +2,37 @@ package observability
 
 import (
 	"context"
+	"crypto/tls"
+	stderrors "errors"
 	"log"
-	"time"
+	"sync"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/metric"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // TelemetryProvider OpenTelemetry 提供者
 type TelemetryProvider struct {
 	tracerProvider *sdktrace.TracerProvider
-	meterProvider  *sdkmetric.MeterProvider
 	logger         *log.Logger
 	config         *TelemetryConfig
 	resource       *resource.Resource
+	// grpcConn 是 OTLP 导出器使用的连接。WithGRPCConn 传入的连接不归导出器所有，由 Shutdown 关闭。
+	grpcConn *grpc.ClientConn
+	connMu   sync.Mutex
 }
 
 // TelemetryConfig 配置
@@ -38,20 +43,12 @@ type TelemetryConfig struct {
 
 	// Trace
 	TraceEnabled    bool    `json:"trace_enabled"`
-	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "stdout", "noop"
+	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "noop"
 	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
 	TraceSampleRate float64 `json:"trace_sample_rate"` // 0.0 to 1.0
-
-	// Metrics
-	MetricsEnabled  bool          `json:"metrics_enabled"`
-	MetricsExporter string        `json:"metrics_exporter"` // "prometheus", "otlp", "noop"
-	MetricsEndpoint string        `json:"metrics_endpoint"`
-	MetricsInterval time.Duration `json:"metrics_interval"`
-
-	// Logs (optional)
-	LogsEnabled  bool   `json:"logs_enabled"`
-	LogsExporter string `json:"logs_exporter"`
-	LogsEndpoint string `json:"logs_endpoint"`
+	// TraceInsecure sends OTLP traces over plaintext gRPC. When false the
+	// exporter uses TLS verified against the system certificate pool.
+	TraceInsecure bool `json:"trace_insecure"`
 
 	// Resource attributes
 	ResourceAttributes map[string]string `json:"resource_attributes"`
@@ -61,16 +58,13 @@ type TelemetryConfig struct {
 func DefaultTelemetryConfig() *TelemetryConfig {
 	return &TelemetryConfig{
 		ServiceName:     "agent-service",
-		ServiceVersion:  "1.0.0",
+		ServiceVersion:  execscope.BuildVersion(),
 		Environment:     "development",
 		TraceEnabled:    true,
 		TraceExporter:   "otlp",
 		TraceEndpoint:   "localhost:4317",
 		TraceSampleRate: 1.0,
-		MetricsEnabled:  true,
-		MetricsExporter: "prometheus",
-		MetricsInterval: 60 * time.Second,
-		LogsEnabled:     false,
+		TraceInsecure:   true,
 		ResourceAttributes: map[string]string{
 			"deployment.environment": "development",
 		},
@@ -91,9 +85,7 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 	// 创建资源
 	res, err := provider.createResource()
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create resource").
-			WithComponent("telemetry").
-			WithOperation("NewTelemetryProvider")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create resource")
 	}
 	provider.resource = res
 
@@ -101,19 +93,9 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 	if config.TraceEnabled {
 		tracerProvider, err := provider.initTracer(res)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to initialize tracer").
-				WithComponent("telemetry").
-				WithOperation("NewTelemetryProvider")
+			return nil, agentErrors.Wrap(err, agentErrors.KindOf(err), "failed to initialize tracer")
 		}
 		provider.tracerProvider = tracerProvider
-		otel.SetTracerProvider(tracerProvider)
-	}
-
-	// 初始化 Meter
-	if config.MetricsEnabled {
-		meterProvider := provider.initMeter(res)
-		provider.meterProvider = meterProvider
-		otel.SetMeterProvider(meterProvider)
 	}
 
 	return provider, nil
@@ -145,9 +127,7 @@ func (p *TelemetryProvider) createResource() (*resource.Resource, error) {
 		attrs...,
 	)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create resource").
-			WithComponent("telemetry").
-			WithOperation("createResource")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create resource")
 	}
 
 	return res, nil
@@ -162,21 +142,12 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 	case "otlp":
 		exporter, err = p.createOTLPExporter()
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create OTLP exporter").
-				WithComponent("telemetry").
-				WithOperation("initTracer").
-				WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP exporter")
 		}
-	case "stdout":
-		// stdout exporter 不再支持，使用 noop 替代
-		exporter = &noopExporter{}
 	case "noop":
 		exporter = &noopExporter{}
 	default:
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "unsupported trace exporter").
-			WithComponent("telemetry").
-			WithOperation("initTracer").
-			WithContext("exporter", p.config.TraceExporter)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unsupported trace exporter %q", p.config.TraceExporter)
 	}
 
 	// 创建采样器
@@ -200,16 +171,13 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 	// as this is a setup operation that doesn't depend on specific request context
 	ctx := context.Background()
 
-	// 创建 gRPC 连接
-	conn, err := grpc.NewClient(
-		p.config.TraceEndpoint,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	if p.config.TraceInsecure {
+		creds = insecure.NewCredentials()
+	}
+	conn, err := grpc.NewClient(p.config.TraceEndpoint, grpc.WithTransportCredentials(creds))
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreConnection, "failed to create gRPC connection").
-			WithComponent("telemetry").
-			WithOperation("createOTLPExporter").
-			WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+		return nil, agentErrors.Wrap(err, agentErrors.KindUnavailable, "failed to create gRPC connection")
 	}
 
 	// 创建 OTLP trace 导出器
@@ -220,27 +188,12 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 		),
 	)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInternal, "failed to create OTLP trace exporter").
-			WithComponent("telemetry").
-			WithOperation("createOTLPExporter").
-			WithContext("endpoint", agentErrors.RedactURL(p.config.TraceEndpoint))
+		_ = conn.Close()
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to create OTLP trace exporter")
 	}
+	p.grpcConn = conn
 
 	return exporter, nil
-}
-
-// initMeter 初始化 Meter
-func (p *TelemetryProvider) initMeter(res *resource.Resource) *sdkmetric.MeterProvider {
-	// 创建 Manual Reader
-	reader := sdkmetric.NewManualReader()
-
-	// 创建 Meter Provider
-	meterProvider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(reader),
-	)
-
-	return meterProvider
 }
 
 // GetTracer 获取 Tracer
@@ -251,13 +204,11 @@ func (p *TelemetryProvider) GetTracer(name string) trace.Tracer {
 	return p.tracerProvider.Tracer(name)
 }
 
-// GetMeter 获取 Meter
+// GetMeter returns a meter from the global MeterProvider. TelemetryProvider
+// does not export metrics itself; hosts that want them install a MeterProvider
+// with otel.SetMeterProvider. Without one the meter is a no-op.
 func (p *TelemetryProvider) GetMeter(name string) metric.Meter {
-	if p.meterProvider == nil {
-		// Return a noop meter provider's meter
-		return sdkmetric.NewMeterProvider().Meter(name)
-	}
-	return p.meterProvider.Meter(name)
+	return otel.GetMeterProvider().Meter(name)
 }
 
 // Shutdown 关闭
@@ -266,27 +217,18 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 
 	if p.tracerProvider != nil {
 		if shutdownErr := p.tracerProvider.Shutdown(ctx); shutdownErr != nil {
-			err = agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown tracer provider").
-				WithComponent("telemetry").
-				WithOperation("Shutdown")
+			err = agentErrors.Wrap(shutdownErr, agentErrors.KindInternal, "failed to shutdown tracer provider")
 		}
 	}
 
-	if p.meterProvider != nil {
-		if shutdownErr := p.meterProvider.Shutdown(ctx); shutdownErr != nil {
-			if err != nil {
-				// Combine errors - append the meter provider shutdown error
-				meterErr := agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown meter provider").
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
-				err = agentErrors.Wrap(err, agentErrors.CodeInternal, meterErr.Error()).
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
-			} else {
-				err = agentErrors.Wrap(shutdownErr, agentErrors.CodeInternal, "failed to shutdown meter provider").
-					WithComponent("telemetry").
-					WithOperation("Shutdown")
-			}
+	// 连接最后关闭：tracer provider 关闭时还要经它导出剩余的 span。
+	p.connMu.Lock()
+	conn := p.grpcConn
+	p.grpcConn = nil
+	p.connMu.Unlock()
+	if conn != nil {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = stderrors.Join(err, agentErrors.Wrap(closeErr, agentErrors.KindInternal, "failed to close OTLP gRPC connection"))
 		}
 	}
 
@@ -299,27 +241,7 @@ func (p *TelemetryProvider) ForceFlush(ctx context.Context) error {
 
 	if p.tracerProvider != nil {
 		if flushErr := p.tracerProvider.ForceFlush(ctx); flushErr != nil {
-			err = agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush tracer provider").
-				WithComponent("telemetry").
-				WithOperation("ForceFlush")
-		}
-	}
-
-	if p.meterProvider != nil {
-		if flushErr := p.meterProvider.ForceFlush(ctx); flushErr != nil {
-			if err != nil {
-				// Combine errors - append the meter provider flush error
-				meterErr := agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush meter provider").
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
-				err = agentErrors.Wrap(err, agentErrors.CodeInternal, meterErr.Error()).
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
-			} else {
-				err = agentErrors.Wrap(flushErr, agentErrors.CodeInternal, "failed to flush meter provider").
-					WithComponent("telemetry").
-					WithOperation("ForceFlush")
-			}
+			err = agentErrors.Wrap(flushErr, agentErrors.KindInternal, "failed to flush tracer provider")
 		}
 	}
 

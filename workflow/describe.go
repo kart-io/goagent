@@ -31,8 +31,11 @@ func (g *Graph[T]) Describe() (GraphDescription, error) {
 	return describe(compiled), nil
 }
 
+// GraphFormatVersion is the canonical format version of GraphDescription.
+const GraphFormatVersion = "goagent-graph-v1"
+
 func describe[T any](g *compiled[T]) GraphDescription {
-	out := GraphDescription{FormatVersion: "goagent-graph-v1"}
+	out := GraphDescription{FormatVersion: GraphFormatVersion}
 	for _, id := range slices.Sorted(maps.Keys(g.nodes)) {
 		node := NodeDescription{ID: id, Kind: "node"}
 		if p, ok := g.parallel[id]; ok {

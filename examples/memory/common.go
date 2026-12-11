@@ -14,7 +14,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/llm"
@@ -82,7 +81,7 @@ type env struct {
 
 func newEnv(root, name string, cfg memory.Config) (*env, error) {
 	dir := filepath.Join(root, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	fs, err := durable.NewFileStore(dir)
@@ -97,19 +96,21 @@ func newEnv(root, name string, cfg memory.Config) (*env, error) {
 }
 
 // agent 按长期记忆的标准装配构建主 Agent；extra 用于追加模型缓存等选项。
-func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.SimpleAgentBuilder) *builder.SimpleAgentBuilder) (*builder.ConfigurableAgent[*core.AgentState], error) {
-	b := builder.NewSimpleBuilder(cachedClient{chat}).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSessionLog(e.sessions).
-		WithLongTermMemory(e.mem).
-		WithTools(e.mem.Tools()...)
-	if extra != nil {
-		b = extra(b)
+func (e *env) agent(chat *mocks.ScriptedClient, extra func(*builder.Spec)) (*builder.ConfigurableAgent, error) {
+	spec := builder.Spec{
+		Client: cachedClient{chat},
+		Tools:  e.mem.Tools(), Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: e.sessions,
+			LongTermMemory: e.mem},
 	}
-	return b.Build()
+	if extra != nil {
+		extra(&spec)
+	}
+	return builder.Build(context.Background(), spec)
 }
 
 // turn 以 ns 与会话 sid 跑一轮，返回本轮登记的抽取任务 Key（"会话 ID/轮次起始序号"）。
-func (e *env) turn(ctx context.Context, a *builder.ConfigurableAgent[*core.AgentState], ns []string, sid, input string) (string, *builder.AgentOutput, error) {
+func (e *env) turn(ctx context.Context, a *builder.ConfigurableAgent, ns []string, sid, input string) (string, *builder.AgentOutput, error) {
 	ctx = tools.WithSessionID(memory.WithNamespace(ctx, ns...), sid)
 	out, err := a.AsRunnable().Invoke(ctx, input)
 	if err != nil {

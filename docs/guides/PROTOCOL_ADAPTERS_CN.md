@@ -46,7 +46,7 @@ queued → A2A submitted，running/canceling → working，waiting_input/waiting
 
 默认 SendMessage 等到完成或等待输入；`returnImmediately=true` 在接纳新任务或恢复命令开始应用后返回。流式回复先给完整 Task 快照，再给状态/结果事件；恢复不等执行器完成才发首事件。同一等待修订的状态消息 ID 稳定，新修订使用新 ID。断开订阅或 HTTP 超时不取消后台任务；取消须显式调用 CancelTask。终态订阅返回 UnsupportedOperation，应使用 GetTask 读取结果。
 
-流式更新来自持久状态轮询（默认100ms），不是模型 token 流，也不承诺重放每个中间修订。推送通知、文件/多 part 输入、扩展 Card、消息历史及 ListTasks 当前明确返回不支持。管理 Store 没有 A2A 要求的状态更新时间排序契约，因此没有用创建时间排序冒充 ListTasks；任务列表仍可经管理 HTTP 查询。
+流式更新来自持久状态轮询（默认100ms），不是模型 token 流，也不承诺重放每个中间修订。推送通知、文件/多 part 输入、扩展 Card、消息历史及 ListTasks 当前明确返回不支持。管理 Store 没有 A2A 要求的状态更新时间排序契约，因此没有用创建时间排序冒充 ListTasks；任务列表仍可经管理 HTTP 查询。容量已满或依赖暂不可用（`ErrManagementBusy`、`ErrManagementActorBusy`、`ErrManagementUnavailable`）时，A2A 返回实现自定义的服务端错误（JSON-RPC `-32000`，`a2a.ErrServerError`），ErrorInfo 元数据带 `retryable: "true"`，客户端可稍后重试；其他未归类的失败仍为 `a2a.ErrInternalError`。
 
 调用外部 Agent：
 
@@ -55,12 +55,12 @@ client, err := remote.Connect(ctx, "https://agent.example", authenticatedHTTPCli
 if err != nil { return err }
 defer client.Destroy()
 tool, err := remote.Tool(client, "remote_agent", "调用远端 Agent")
-// 将 tool 交给 builder.WithTools；也可直接用 client 的流式、查询、取消接口。
+// 将 tool 通过 builder.Spec{Tools: []interfaces.Tool{tool}} 传入；也可直接用 client 的流式、查询、取消接口。
 ```
 
-此处 remote 为 `github.com/kart-io/goagent/a2a/remote`。工具 action 为 send/get/cancel；send 需要 message_id 和 input，可带 context_id/task_id。工具调用成功只说明协议请求成功，宿主/模型仍须检查返回 Task 的业务状态。默认 durable 策略 MaxAttempts=1，防止未知外部效果被自动重复执行。
+此处 remote 为 `github.com/kart-io/goagent/a2a/remote`。工具 action 为 send/get/cancel；send 需要 input，可带 task_id 接续任务。模型不能指定消息 ID 与 contextId。contextId 按工具名与会话 ID（`tools.SessionIDFrom`）派生，同一会话的发送落在同一远端对话；消息 ID 另加 `ToolInput.ExecutionKey` 与 `ToolInput.CallID` 派生，同一调用重试复用原 ID。没有持久日志、缺执行键或 CallID 时每次调用随机生成，宿主重试会再发一次。get、cancel 与带 task_id 的 send 只能操作 contextId 属于本会话的任务，其他任务按不存在拒绝；上下文没有会话 ID 时拒绝调用。工具调用成功只说明协议请求成功，宿主/模型仍须检查返回 Task 的业务状态。默认 durable 策略 MaxAttempts=1，防止未知外部效果被自动重复执行。`Connect` 只跟随同源重定向：重定向后的请求仍带 principal 头，307/308 还会重发带 principal 元数据的请求体，所以跨源重定向直接让请求失败。宿主 `http.Client` 上设置的 `CheckRedirect` 对同源重定向照常生效。
 
-持久运行中传 `remote.WithDurableInput("v1")`，send 遇到 input-required 时以 `durable.AwaitInput` 暂停，`Info` 为该任务 JSON；宿主以任意 JSON 恢复，该值作为下一条消息发往同一任务（消息 ID 为 `<message_id>/input/<n>`），已完成的发送从日志回放而不重发。此时工具声明 `tools.InterruptibleTool`，不再提供上述持久策略；不在持久运行中时行为不变。认证、HTTP 超时和允许访问的远端地址由宿主管理。
+持久运行中传 `remote.WithDurableInput("v1")`，send 遇到 input-required 时以 `durable.Await` 暂停，`Info` 为该任务 JSON；宿主以任意 JSON 恢复，该值作为下一条消息发往同一任务（消息 ID 为 `<首条消息 ID>/input/<n>`，持久发送须同时有执行键与 CallID，且恢复时会话 ID 须与暂停前相同，否则返回 `KindConflict`；Builder 默认每次构建生成新会话 ID，须设置稳定的 `Identity.SessionID` 或用 `tools.WithSessionID`），已完成的发送从日志回放而不重发。此时工具声明 `ToolMetadata.Interruptible`，不再提供上述持久策略；不在持久运行中时行为不变。认证、HTTP 超时和允许访问的远端地址由宿主管理。默认把 ctx 中的调用方 Principal 完整发给远端：写入 `remote.PrincipalHeader` 请求头、请求与消息元数据，并作为请求租户。`remote.WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool))` 收到应用 `WithDelegationRole` 之后的副本，返回要发送的 Principal；返回 false 或没有主体的 Principal 时以上各处都不发送。`Connect` 发出的 Agent Card 请求不带 Principal；直接用 `Connect` 返回的客户端发出的请求，带各自请求 ctx 中的 Principal。
 
 **数值边界：** GoAgent A2A HTTP 入口在 SDK 解码前保留原始 Data，持久输入与幂等比较不会把 `9007199254740993` 舍入为 `9007199254740992`。官方客户端将返回的 Metadata/Data 等 `any` 解码为 float64；`a2a/remote.Tool` 继承这一结果解码边界。需要精确跨平台表示的大整数标识或高精度小数应使用 JSON 字符串；不要依赖 SDK 的 any 数字做账务或身份比较。服务端发出的 JSON 数字原文仍保持精度。
 

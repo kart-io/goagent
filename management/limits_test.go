@@ -7,8 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestLimitsFieldsIndependent(t *testing.T) {
@@ -24,7 +22,7 @@ func TestLimitsFieldsIndependent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 20, got.PageSize, "default page size never exceeds MaxPageSize")
 	_, err = Limits{PageSize: 30, MaxPageSize: 20}.normalize()
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, ErrManagementInvalid)
 
 	got, err = Limits{PageSize: 500}.normalize()
 	require.NoError(t, err)
@@ -56,7 +54,7 @@ func TestRequiredParamsRejectNegativeAndDefaultOnZero(t *testing.T) {
 			var l Limits
 			tt.set(&l, -1)
 			_, err := l.normalize()
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, err, ErrManagementInvalid)
 			l = Limits{}
 			got, err := l.normalize()
 			require.NoError(t, err)
@@ -89,7 +87,7 @@ func TestRequestBytesAntiAbuseCap(t *testing.T) {
 	} {
 		got, err := RequestBytes(tc.in)
 		if tc.invalid {
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, err, ErrManagementInvalid)
 			continue
 		}
 		require.NoError(t, err)
@@ -109,7 +107,7 @@ func TestSlotLimitsValidated(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := tc.l.normalize()
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+			require.ErrorIs(t, err, ErrManagementInvalid)
 		})
 	}
 	kinds := map[string]int{"text": 2}

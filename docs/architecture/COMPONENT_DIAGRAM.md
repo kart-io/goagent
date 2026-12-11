@@ -6,25 +6,23 @@
 
 ```mermaid
 classDiagram
-    class AgentBuilder~S~ {
+    class Spec {
         <<builder>>
-        +WithSystemPrompt(string)
-        +WithTools(...interfaces.Tool)
-        +WithMaxIterations(int)
-        +WithMiddleware(...middleware.Middleware)
-        +WithRetriever(DocumentRetriever, ...RetrievalConfig)
-        +WithSessionID(string)
-        +WithSessionLog(session.Store)
-        +WithDurableScope(string)
-        +WithPreStep / WithIdentifiedPreStep
-        +WithRequestHook / WithRequestError / WithTurnStopping
-        +WithOffload(*contextpolicy.Offload)
-        +WithCompaction(*contextpolicy.Compaction)
-        +WithLongTermMemory(*memory.Memory)
-        +Build() (*ConfigurableAgent, error)
-        +BuildContext(ctx) (*ConfigurableAgent, error)
+        Client llm.Client
+        SystemPrompt string
+        Tools []interfaces.Tool
+        Dispatcher *tools.Dispatcher
+        Middleware []middleware.Middleware
+        Retriever DocumentRetriever
+        Compaction *contextpolicy.Compaction
+        Identity IdentityConfig
+        Loop LoopConfig
+        Model ModelConfig
+        Context ContextConfig
+        Hooks HooksConfig
+        Output OutputConfig
     }
-    class ConfigurableAgent~S~ {
+    class ConfigurableAgent {
         <<builder>>
         +AsRunnable() *core.StreamRunnable[any, *AgentOutput]
         +ExecuteStream(ctx, input) (<-chan AgentEvent, error)
@@ -55,13 +53,13 @@ classDiagram
         Observer observe.Observer
         Tracer trace.Tracer
     }
-    AgentBuilder --> ConfigurableAgent : Build / BuildContext
+    Spec --> ConfigurableAgent : Build(ctx, spec)
     ConfigurableAgent --> Handle : Start
     Config --> Scope : NewScope
-    Scope ..> AgentBuilder : ConfigureBuilder(b, scope, agentID)
+    Scope ..> Spec : ConfigureSpec(spec, scope, agentID)
 ```
 
-`SimpleAgentBuilder` 与 `SimpleAgent` 是 `S=*core.AgentState` 的别名，`NewSimpleBuilder` 创建前者。
+`builder.Build` 校验 `Spec` 后得到 `ConfigurableAgent`，状态类型固定为 `*state.UnifiedState`。
 
 ## Runnable 组合
 
@@ -73,7 +71,6 @@ classDiagram
         +Stream(ctx, I) (<-chan StreamChunk[O], error)
         +Batch(ctx, []I) ([]O, error)
         +Pipe(Runnable[O, any]) Runnable[I, any]
-        +WithCallbacks(...Callback) Runnable[I, O]
         +WithConfig(RunnableConfig) Runnable[I, O]
     }
     class StreamRunnable~I,O~ {
@@ -121,13 +118,16 @@ classDiagram
         <<interface interfaces>>
         +Validate(ctx, *ToolInput) error
     }
-    class DurableCallTool {
+    class DescribedTool {
         <<interface interfaces>>
-        +SupportsDurableCalls() bool
+        +Descriptor() ToolMetadata
     }
-    class ConcurrentCallTool {
-        <<interface interfaces>>
-        +SupportsConcurrentCalls() bool
+    class ToolMetadata {
+        <<interfaces>>
+        IntentVersion string
+        ConcurrentSafe, DurableCalls, EmitsEvents bool
+        ReturnArgErrors, Interruptible bool
+        Timeout time.Duration
     }
     class Registry {
         <<tools>>
@@ -145,27 +145,27 @@ classDiagram
         <<tools>>
         MaxAttempts, MaxConcurrency, MaxAdmissionConcurrency, MaxQueued int
         Timeout time.Duration
-        Authorize func
+        Authorization AuthorizationProvider
         OnResult func
         ReturnArgumentErrors bool
         Pipeline *Pipeline
     }
     class Pipeline {
         <<tools>>
-        Pre []PreHook
+        Pre []PreRule
         Approver Approver
         Guards []Guard
         Around []Around
-        Post []PostHook
+        Post []PostRule
     }
     Tool <|-- ValidatableTool
-    Tool <|-- DurableCallTool
-    Tool <|-- ConcurrentCallTool
+    Tool <|-- DescribedTool
+    DescribedTool --> ToolMetadata
     Registry o-- Tool
     Dispatcher --> Registry : NewDispatcher 快照
     Dispatcher --> DispatchConfig
     DispatchConfig --> Pipeline
-    Dispatcher ..> DurableCallTool : Tools() 返回的工具实现
+    Dispatcher ..> DescribedTool : Tools() 返回的工具声明 DurableCalls
 ```
 
 内置实现：`tools.FunctionTool`（`NewFunctionTool` / `NewTypedFunctionTool` / `NewFunctionToolBuilder`）、`tools/compute`、`tools/http`、`tools/search`、`tools/shell`、`tools/spill`、`contextpolicy.Offload`（读取工具）、`mcp/remote.Tools`（MCP 远程工具）。`tools/policy.Policy` 作为 `Pipeline` 的调用前钩子使用；`tools/middleware` 提供日志、缓存、限流工具中间件。

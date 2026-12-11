@@ -16,28 +16,9 @@ import (
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
-// ParseRetryAfter parses Retry-After header (seconds or HTTP-date)
-func ParseRetryAfter(header string) int {
-	if header == "" {
-		return 60 // Default 60 seconds
-	}
-
-	// Try parsing as integer (seconds)
-	if seconds, err := strconv.Atoi(header); err == nil {
-		return seconds
-	}
-
-	// Try parsing as HTTP-date (RFC1123)
-	if t, err := time.Parse(time.RFC1123, header); err == nil {
-		return int(time.Until(t).Seconds())
-	}
-
-	return 60 // Fallback
-}
-
-// RetryAfterDuration parses seconds or an HTTP date; missing, unparsable, or
-// already-expired values all return 0, meaning none was given. Unlike
-// ParseRetryAfter, it does not fall back to 60 seconds for unparsable values.
+// RetryAfterDuration parses a Retry-After header given as seconds or an HTTP
+// date; missing, unparsable, or already-expired values all return 0, meaning
+// none was given.
 func RetryAfterDuration(header string, now time.Time) time.Duration {
 	if seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64); err == nil {
 		return time.Duration(min(max(seconds, 0), math.MaxInt64/int64(time.Second))) * time.Second
@@ -54,8 +35,10 @@ func GenerateCallID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		// Fallback to timestamp-based ID if crypto/rand fails
+		// wallclock: 调用 ID 只求唯一，不参与业务时间。
 		return fmt.Sprintf("call_%d", time.Now().UnixNano())
 	}
+	// wallclock: 调用 ID 只求唯一，不参与业务时间。
 	return fmt.Sprintf("call_%d_%s", time.Now().UnixNano(), hex.EncodeToString(b))
 }
 
@@ -70,8 +53,5 @@ func IsRetryable(err error) bool {
 		return agentllm.ClassifyError(err).Retryable
 	}
 
-	code := agentErrors.GetCode(err)
-	return code == agentErrors.CodeLLMRateLimit ||
-		code == agentErrors.CodeLLMTimeout ||
-		code == agentErrors.CodeLLMRequest
+	return agentErrors.IsRetryable(err)
 }

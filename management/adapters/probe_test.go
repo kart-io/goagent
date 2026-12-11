@@ -64,7 +64,9 @@ func (p *probe) CompleteToolsStream(_ context.Context, r *llm.CompletionRequest,
 // concurrentTool 让探针的并行审批真正并发：Dispatcher 只转述内层工具的并发声明。
 type concurrentTool struct{ *tools.BaseTool }
 
-func (concurrentTool) SupportsConcurrentCalls() bool { return true }
+func (concurrentTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.AgentOutput, error) {
 	ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "probe-run"), session.DurableStore(p.store, "probe-session"))
@@ -81,11 +83,11 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 		return nil, err
 	}
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{
-		Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+		Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 			return tools.PreDecision{Kind: tools.PreAsk}, nil
-		}},
+		}}},
 		Approver: tools.ApproverFunc(func(ctx context.Context, r tools.ApprovalRequest) (tools.ApprovalResult, error) {
-			raw, err := durable.AwaitInput(durable.AllowInterrupt(ctx), "approval/"+r.Call.CallID, json.RawMessage(`{"kind":"approval"}`), nil)
+			raw, err := durable.Await(durable.AllowInterrupt(ctx), durable.WaitToken[json.RawMessage]("approval/"+r.Call.CallID), json.RawMessage(`{"kind":"approval"}`), nil)
 			if err != nil {
 				return tools.ApprovalResult{}, err
 			}
@@ -102,7 +104,7 @@ func (p *probe) run(ctx context.Context, inputs map[string]string) (*builder.Age
 	if err != nil {
 		return nil, err
 	}
-	a, err := builder.NewSimpleBuilder(p).WithTools(d.Tools()...).WithSessionLog(p.store).WithSessionID("probe-session").WithDurableScope("probe-agent").WithParallelToolCalls(2).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: d.Tools(), Identity: builder.IdentityConfig{SessionID: "probe-session", DurableScope: "probe-agent"}, Loop: builder.LoopConfig{ParallelToolCalls: 2, MaxIterations: 4}, Context: builder.ContextConfig{SessionLog: p.store}})
 	if err != nil {
 		return nil, err
 	}

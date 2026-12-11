@@ -15,7 +15,7 @@ import (
 // memory of one Builder belong to one session, so the adapter executes
 // serially, and waiting can be canceled. Completion joins the event producer,
 // including cancellation evidence and cleanup, before releasing its resources.
-func (a *ConfigurableAgent[S]) AsRunnable() *core.StreamRunnable[any, *AgentOutput] {
+func (a *ConfigurableAgent) AsRunnable() *core.StreamRunnable[any, *AgentOutput] {
 	mode := core.StreamModeTokens
 	if capability, ok := a.llmClient.(core.StreamCapability); ok {
 		mode = capability.StreamMode()
@@ -50,14 +50,14 @@ func (a *ConfigurableAgent[S]) AsRunnable() *core.StreamRunnable[any, *AgentOutp
 					return event.Error
 				}
 				if event.Type == "error" {
-					return agentErrors.Newf(agentErrors.CodeAgentExecution, "执行失败：%s", event.Message).WithComponent("builder").WithOperation("as_runnable")
+					return agentErrors.Newf(agentErrors.KindInternal, "执行失败：%s", event.Message)
 				}
 				chunk := core.StreamChunk[*AgentOutput]{
 					Data: event.Output, Done: event.Type == "done",
 					Event: &core.StreamEvent{Type: event.Type, Delta: event.Delta, Step: event.Step, Tool: event.Tool, Sources: event.Sources, Usage: event.Usage},
 				}
 				if chunk.Done && chunk.Data == nil {
-					return agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终事件缺少输出").WithComponent("builder").WithOperation("as_runnable")
+					return agentErrors.Newf(agentErrors.KindInternal, "最终事件缺少输出")
 				}
 				if err := emit(chunk); err != nil {
 					return err

@@ -7,14 +7,16 @@ goagent 可以将检索组件（goagent-contrib 中的关键词、向量、混�
 ## 检索增强生成
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("根据参考文档回答问题。").
-    ConfigureForRAG().
-    WithRetriever(retriever, builder.RetrievalConfig{
+spec := builder.ConfigureForRAG(builder.Spec{
+    Client:       client,
+    SystemPrompt: "根据参考文档回答问题。",
+    Retriever:    retriever,
+    Retrieval: builder.RetrievalConfig{
         MaxDocuments:    4,
         MaxContextRunes: 12000,
-    }).
-    Build()
+    },
+})
+agent, err := builder.Build(ctx, spec)
 if err != nil {
     return err
 }
@@ -33,22 +35,26 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 - `MaxContextRunes` 限制文档正文的 Unicode 字符数，不包括固定提示词与引用编号，也不是 Token 数。超限截断不会破坏中文 UTF-8；原文档保持不变。
 - 检索内容和原始问题分开传给模型；对话记忆保存原问题，不保存扩充后的参考材料。
 - 所有执行入口（`AsRunnable`、`ExecuteStream`、`Start`）都先检索。
-- `ConfigureForRAG()` 只设置计时中间件、`MaxTokens=3000` 与 `Temperature=0.3`，不缓存答案，以免相同问题命中已过期证据。需要缓存时，显式配置能区分用户、会话和知识版本的缓存策略。
+- `builder.ConfigureForRAG(spec)` 只追加计时中间件、设置 `MaxTokens=3000` 与 `Temperature=0.3`，不缓存答案，以免相同问题命中已过期证据。需要缓存时，显式配置能区分用户、会话和知识版本的缓存策略。
 
 ### 按租户或权限过滤
 
 `RetrievalConfig.Filter` 为每次请求生成元数据过滤条件，检索器按 `interfaces.RetrievalRequest` 执行：
 
 ```go
-WithRetriever(retriever, builder.RetrievalConfig{
-    Filter: func(ctx context.Context, query string) (map[string]any, error) {
-        tenant, ok := tenantFrom(ctx)
-        if !ok {
-            return nil, errors.New("missing tenant")
-        }
-        return map[string]any{"tenant_id": tenant}, nil
+spec := builder.Spec{
+    Client:    client,
+    Retriever: retriever,
+    Retrieval: builder.RetrievalConfig{
+        Filter: func(ctx context.Context, query string) (map[string]any, error) {
+            tenant, ok := tenantFrom(ctx)
+            if !ok {
+                return nil, errors.New("missing tenant")
+            }
+            return map[string]any{"tenant_id": tenant}, nil
+        },
     },
-})
+}
 ```
 
 - 条件的每个键都须与文档元数据同名字段相等，多个键同时满足。
@@ -65,7 +71,7 @@ WithRetriever(retriever, builder.RetrievalConfig{
 | `retrieval_context_runes` | 实际采用的正文字符数 |
 | `retrieval_truncated` | 是否因文档数或字符预算省略了证据 |
 
-检索器实现（BM25、混合检索、重排、Qdrant 等）位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)，均满足 `interfaces.DocumentRetriever`，可直接传给 `RAGAgent` 或 `WithRetriever`。
+检索器实现（BM25、混合检索、重排、Qdrant 等）位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)，均满足 `interfaces.DocumentRetriever`，可直接传给 `RAGAgent` 或 `builder.Spec.Retriever`。
 
 ## 真实模型 Token 流
 

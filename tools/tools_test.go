@@ -85,51 +85,7 @@ func TestFunctionTool(t *testing.T) {
 	}
 }
 
-// TestToolWithCallbacks 测试工具回调
-// NOTE: This test is disabled because WithCallbacks is no longer part of the simplified interfaces.Tool interface
-/*
-func TestToolWithCallbacks(t *testing.T) {
-	var callbackExecuted bool
-
-	callback := &testCallback{
-		onToolStart: func(ctx context.Context, toolName string, input interface{}) error {
-			callbackExecuted = true
-			if toolName != "test_tool" {
-				t.Errorf("Expected toolName 'test_tool', got '%s'", toolName)
-			}
-			return nil
-		},
-	}
-
-	tool := NewBaseTool(
-		"test_tool",
-		"A test tool",
-		`{}`,
-		func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-			return &interfaces.ToolOutput{Success: true}, nil
-		},
-	)
-
-	toolWithCallback := tool.WithCallbacks(callback).(interfaces.Tool)
-
-	ctx := context.Background()
-	input := &interfaces.ToolInput{
-		Args:    map[string]interface{}{},
-		Context: ctx,
-	}
-
-	_, err := toolWithCallback.Invoke(ctx, input)
-	if err != nil {
-		t.Fatalf("Invoke failed: %v", err)
-	}
-
-	if !callbackExecuted {
-		t.Error("Callback was not executed")
-	}
-}
-*/
-
-// TestBasicToolInvocation tests basic tool invocation without callbacks
+// TestBasicToolInvocation tests basic tool invocation.
 func TestBasicToolInvocation(t *testing.T) {
 	tool := NewBaseTool(
 		"test_tool",
@@ -161,38 +117,6 @@ func TestBasicToolInvocation(t *testing.T) {
 		t.Errorf("Expected result 'tool executed', got '%v'", output.Result)
 	}
 }
-
-// testCallback 测试回调实现
-// NOTE: Commented out - no longer used after interface simplification
-/*
-type testCallback struct {
-	agentcore.BaseCallback
-	onToolStart func(ctx context.Context, toolName string, input interface{}) error
-	onToolEnd   func(ctx context.Context, toolName string, output interface{}) error
-	onToolError func(ctx context.Context, toolName string, err error) error
-}
-
-func (t *testCallback) OnToolStart(ctx context.Context, toolName string, input interface{}) error {
-	if t.onToolStart != nil {
-		return t.onToolStart(ctx, toolName, input)
-	}
-	return nil
-}
-
-func (t *testCallback) OnToolEnd(ctx context.Context, toolName string, output interface{}) error {
-	if t.onToolEnd != nil {
-		return t.onToolEnd(ctx, toolName, output)
-	}
-	return nil
-}
-
-func (t *testCallback) OnToolError(ctx context.Context, toolName string, err error) error {
-	if t.onToolError != nil {
-		return t.onToolError(ctx, toolName, err)
-	}
-	return nil
-}
-*/
 
 // BenchmarkFunctionTool 性能测试
 func BenchmarkFunctionTool(b *testing.B) {
@@ -523,7 +447,7 @@ func TestFunctionToolWithArgsSchemaFromStruct(t *testing.T) {
 			case "subtract":
 				return a - b, nil
 			default:
-				return nil, agentErrors.New(agentErrors.CodeInvalidInput, "unknown operation")
+				return nil, agentErrors.New(agentErrors.KindInvalidInput, "unknown operation")
 			}
 		}).
 		MustBuild()

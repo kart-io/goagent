@@ -6,7 +6,7 @@ Agent capability packs are covered in the first section; connecting MCP servers 
 
 ## Agent Capability Packs
 
-A plugin bundles tools, prompt sections, loop hooks, middleware, callbacks, and process-level resources, and is installed into an Agent via `plugin.Install`. `builder` does not depend on `plugin`; goagent-harness preset components can wrap plugins directly.
+A plugin bundles tools, prompt sections, loop hooks, middleware, and process-level resources, and is composed into a `builder.Spec` via `plugin.Compose`. `builder` does not depend on `plugin`; goagent-harness preset components can wrap plugins directly.
 
 ```go
 type Orders struct{ cfg OrdersConfig }
@@ -28,9 +28,13 @@ if err != nil { return err }
 if err := host.Start(ctx); err != nil { return err }
 defer host.Stop(context.Background())
 
-b := builder.NewSimpleBuilder(client).WithDurableScope("support")
-if err := plugin.Install(ctx, b, host, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4})); err != nil { return err }
-agent, err := b.Build()
+hostSpec := builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{DurableScope: "support"},
+}
+spec, err := plugin.Compose(ctx, host, hostSpec, plugin.Dispatch(tools.DispatchConfig{MaxConcurrency: 4}))
+if err != nil { return err }
+agent, err := builder.Build(ctx, spec)
 ```
 
 Rules (the code is authoritative):
@@ -38,11 +42,10 @@ Rules (the code is authoritative):
 - Plugin names are unique within a Host: non-empty, no leading or trailing whitespace, and no `/`, `@`, or `.` (`.` is the resource namespace separator, and a dot in the name would let the prefix protection be bypassed); versions are non-empty, have no leading or trailing whitespace, and contain no `/`. `NewHost` reports all name, version, duplicate-name, and unregistered-dependency problems at once; only after these pass does it check for dependency cycles.
 - `Host.Start` calls `Starter.Start` in dependency topological order (keeping registration order within the same level); if any start fails or the ctx ends, already-started plugins are stopped in reverse order, and `Stop` is not called on the failed plugin itself. A Host cannot be restarted; `Stop` stops plugins in reverse order and merges errors, and repeated calls return nil.
 - Resources can only be published by a plugin in its own `Start` via `env.Provide("<plugin name>.<name>", v)`; other plugins retrieve them with `plugin.Lookup[T]`. Resources are cleared after the Host stops, so deactivate the Agent before stopping the Host.
-- `Install` requires the Host to be started; it first calls `Contribute` on the selected plugins and validates the results (duplicate tool, prompt section, prompt context, or middleware names; prompt sections or contexts missing a Name; PreSteps missing an Identity; nil hooks), and writes to the Builder only after all checks pass. `Only(names...)` selects plugins; `Dispatch(cfg)` wraps all plugin tools through a single Dispatcher and is required for durable runs.
-- A plugin PreStep enters the durable log as `plugin/<name>@<version>/<Identity>`; after a version upgrade, resuming an old run fails with `operation intent or attempt policy changed`. The durable intent combines the identities of all PreSteps on the Agent in registration order (host PreSteps without an identity count as an empty string), so adding, removing, or adjusting plugins with PreSteps, changing the `Only` selection or the registration order, upgrading the version of any plugin with PreSteps (including patch versions), or the host adding or removing PreSteps will all make in-flight durable runs unrecoverable; drain in-flight runs before making these changes.
-- The `RequestErrors` of all plugins are merged and registered once, and the recovery count is the maximum of the plugins' `MaxRecoveries`; `Install` overrides the recovery limit previously set by `WithRequestError` (when all selected plugins have 0, no recovery is performed); to customize the limit, the host must call `WithRequestError` after `Install`.
-- A given Builder should be Installed only once.
-- `Host` is not reentrant: plugins must not call `Start`/`Stop` of the same Host from within `Start`/`Stop` (this deadlocks). Multiple goroutines can `Install` the same Host concurrently, so plugins' `Contribute` must be concurrency-safe; `Install` must not run concurrently with `Host.Stop`.
+- `Compose` requires the Host to be started; it first calls `Contribute` on the selected plugins and validates the results (duplicate tool, prompt section, prompt context, or middleware names; prompt sections or contexts missing a Name; loop hooks missing `Spec.Name`; nil hooks), and returns the merged `builder.Spec` only after all checks pass, leaving `hostSpec` unchanged. `Only(names...)` selects plugins; `Dispatch(cfg)` wraps all plugin tools through a single Dispatcher and is required for durable runs. `ExcludeTools`, `RemoveHook` (full name `plugin/<plugin>/<hook>`), and `RemoveMiddleware` drop individual contributions of the selected plugins; any name that matches nothing, including an empty string, returns `KindNotFound`.
+- Plugin loop hooks are renamed to `plugin/<name>/<Spec.Name>` with version `<plugin version>[/<Spec.Version>]`. PreStep and ToolFilter journals record the `Name@Version` of all hooks of that stage in execution order, so adding, removing, or adjusting plugins with such hooks, changing the `Only` selection or the registration order, upgrading the version of any such plugin (including patch versions), or the host adding or removing those hooks makes in-flight durable runs fail with `operation intent or attempt policy changed`; drain in-flight runs before making these changes.
+- The `RequestErrors` of all plugins are merged and registered once, and the recovery count is the maximum of the plugins' `MaxRecoveries`; it applies only when `hostSpec.Loop.MaxRequestRecoveries` is 0 and some selected plugin contributes `RequestErrors` (when all of them have 0, no recovery is performed); a positive host value always takes precedence.
+- `Host` is not reentrant: plugins must not call `Start`/`Stop` of the same Host from within `Start`/`Stop` (this deadlocks). Multiple goroutines can `Compose` from the same Host concurrently, so plugins' `Contribute` must be concurrency-safe; `Compose` must not run concurrently with `Host.Stop`.
 
 See `orchestration/plugin/` in goagent-examples for an example.
 
@@ -66,7 +69,7 @@ mcpTools, err := remote.Tools(ctx, session)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).WithTools(mcpTools...).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: mcpTools})
 ```
 
 For the HTTP transport and behavior notes, see [Official MCP client adapter](PRIORITY_CAPABILITIES.md#official-mcp-client-adapter).

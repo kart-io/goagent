@@ -12,8 +12,7 @@ import (
 func TestNewDistributedTracer(t *testing.T) {
 	tracer := NewDistributedTracer()
 	assert.NotNil(t, tracer)
-	assert.NotNil(t, tracer.tracer)
-	assert.NotNil(t, tracer.propagator)
+	assert.NotNil(t, tracer.tracer())
 }
 
 func TestDistributedTracer_InjectContext(t *testing.T) {
@@ -379,7 +378,7 @@ func TestCrossServiceTracer_TraceHTTPResponse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			_, span := tracer.tracer.tracer.Start(ctx, "http.request")
+			_, span := tracer.tracer.tracer().Start(ctx, "http.request")
 			ctx = context.WithValue(ctx, "span", span)
 
 			resp := &http.Response{

@@ -41,23 +41,25 @@ func requireInterruptWait(t *testing.T, err error) InterruptContinuation {
 	return c
 }
 
-func TestAwaitInputWaitsThenFixesFirstAnswer(t *testing.T) {
+const amountToken WaitToken[json.RawMessage] = "amount"
+
+func TestAwaitWaitsThenFixesFirstAnswer(t *testing.T) {
 	ctx := interruptContext(t)
-	_, err := AwaitInput(ctx, "amount", amountInfo, positive)
+	_, err := Await(ctx, amountToken, amountInfo, positive)
 	c := requireInterruptWait(t, err)
 	require.Equal(t, "amount", c.ID)
 	require.JSONEq(t, string(amountInfo), string(c.Info))
 	require.False(t, c.Rejected)
 
-	got, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `5`), "amount", amountInfo, positive)
+	got, err := Await(WithResume(ctx, interruptKey("amount"), `5`), amountToken, amountInfo, positive)
 	require.NoError(t, err)
 	require.JSONEq(t, `5`, string(got))
 
 	// 已固定的输入只回放：不带输入、或带不同输入都返回第一次的值。
-	got, err = AwaitInput(ctx, "amount", amountInfo, positive)
+	got, err = Await(ctx, amountToken, amountInfo, positive)
 	require.NoError(t, err)
 	require.JSONEq(t, `5`, string(got))
-	got, err = AwaitInput(WithResume(ctx, interruptKey("amount"), `9`), "amount", amountInfo, positive)
+	got, err = Await(WithResume(ctx, interruptKey("amount"), `9`), amountToken, amountInfo, positive)
 	require.NoError(t, err)
 	require.JSONEq(t, `5`, string(got))
 
@@ -67,7 +69,7 @@ func TestAwaitInputWaitsThenFixesFirstAnswer(t *testing.T) {
 	require.JSONEq(t, `5`, string(answer))
 }
 
-func TestAwaitInputRejectionsStayWaiting(t *testing.T) {
+func TestAwaitRejectionsStayWaiting(t *testing.T) {
 	for _, tc := range []struct {
 		name, input, reason string
 		validate            func(json.RawMessage) error
@@ -79,52 +81,52 @@ func TestAwaitInputRejectionsStayWaiting(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := interruptContext(t)
-			_, err := AwaitInput(WithResume(ctx, interruptKey("amount"), tc.input), "amount", amountInfo, tc.validate)
+			_, err := Await(WithResume(ctx, interruptKey("amount"), tc.input), amountToken, amountInfo, tc.validate)
 			c := requireInterruptWait(t, err)
 			require.True(t, c.Rejected)
 			require.Equal(t, tc.reason, c.Reason)
 			_, ok, err := InterruptAnswer(ctx, JournalStore(ctx), interruptKey("amount"), "amount")
 			require.NoError(t, err)
 			require.False(t, ok)
-			got, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `2`), "amount", amountInfo, tc.validate)
+			got, err := Await(WithResume(ctx, interruptKey("amount"), `2`), amountToken, amountInfo, tc.validate)
 			require.NoError(t, err)
 			require.JSONEq(t, `2`, string(got))
 		})
 	}
 }
 
-func TestAwaitInputAcceptsNullWithoutValidator(t *testing.T) {
+func TestAwaitAcceptsNullWithoutValidator(t *testing.T) {
 	ctx := interruptContext(t)
-	got, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `null`), "amount", amountInfo, nil)
+	got, err := Await(WithResume(ctx, interruptKey("amount"), `null`), amountToken, amountInfo, nil)
 	require.NoError(t, err)
 	require.Equal(t, "null", string(got))
 }
 
-func TestAwaitInputRequiresJournalAndWaitableContext(t *testing.T) {
-	_, err := AwaitInput(AllowInterrupt(context.Background()), "amount", amountInfo, nil)
-	require.ErrorIs(t, err, agentErrors.ErrInterruptNotDurable)
+func TestAwaitRequiresJournalAndWaitableContext(t *testing.T) {
+	_, err := Await(AllowInterrupt(context.Background()), amountToken, amountInfo, nil)
+	require.ErrorIs(t, err, ErrInterruptNotDurable)
 
 	ctx := operationContext(t)
-	_, err = AwaitInput(ctx, "amount", amountInfo, nil)
-	require.ErrorIs(t, err, agentErrors.ErrWaitNotResumable)
+	_, err = Await(ctx, amountToken, amountInfo, nil)
+	require.ErrorIs(t, err, ErrWaitNotResumable)
 	_, err = InspectOperation(ctx, "interrupt/amount")
 	require.ErrorIs(t, err, os.ErrNotExist, "不可等待时不能写记录")
 
 	// Do 为子操作清除 AllowInterrupt 标记：不可续跑的操作里不能暂停。
 	host := AllowInterrupt(ctx)
 	_, err = Do(host, "plain", json.RawMessage(`{}`), OperationPolicy{}, func(ctx context.Context) (json.RawMessage, error) {
-		_, e := AwaitInput(ctx, "amount", amountInfo, nil)
+		_, e := Await(ctx, amountToken, amountInfo, nil)
 		return nil, e
 	})
-	require.ErrorIs(t, err, agentErrors.ErrWaitNotResumable)
+	require.ErrorIs(t, err, ErrWaitNotResumable)
 	_, err = InspectOperation(WithExecutionKey(host, ChildKey("node-key", "plain")), "interrupt/amount")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func TestAwaitInputInsideResumableOperation(t *testing.T) {
+func TestAwaitInsideResumableOperation(t *testing.T) {
 	ctx := operationContext(t)
 	run := func(ctx context.Context) (json.RawMessage, error) {
-		return AwaitInput(ctx, "amount", amountInfo, positive)
+		return Await(ctx, amountToken, amountInfo, positive)
 	}
 	policy := OperationPolicy{Resumable: true, MaxAttempts: 1}
 	_, err := Do(ctx, "tool/c1", json.RawMessage(`{}`), policy, run)
@@ -137,7 +139,7 @@ func TestAwaitInputInsideResumableOperation(t *testing.T) {
 	require.JSONEq(t, `3`, string(record.Value))
 }
 
-func TestAwaitInputReentersAfterCrashBeforeWaitingSaved(t *testing.T) {
+func TestAwaitReentersAfterCrashBeforeWaitingSaved(t *testing.T) {
 	ctx := interruptContext(t)
 	key := interruptKey("amount")
 	pending := &OperationRecord{
@@ -145,16 +147,16 @@ func TestAwaitInputReentersAfterCrashBeforeWaitingSaved(t *testing.T) {
 		Attempts: 1, MaxAttempts: constants.DefaultInterruptAttempts, Value: json.RawMessage(`null`), FailureKind: "ambiguous",
 	}
 	require.NoError(t, saveOperation(ctx, JournalStore(ctx), OperationStorageID(key), pending))
-	got, err := AwaitInput(WithResume(ctx, key, `7`), "amount", amountInfo, positive)
+	got, err := Await(WithResume(ctx, key, `7`), amountToken, amountInfo, positive)
 	require.NoError(t, err)
 	require.JSONEq(t, `7`, string(got))
 }
 
-func TestAwaitInputInfoChangeIsIntentChange(t *testing.T) {
+func TestAwaitInfoChangeIsIntentChange(t *testing.T) {
 	ctx := interruptContext(t)
-	_, err := AwaitInput(ctx, "amount", amountInfo, nil)
+	_, err := Await(ctx, amountToken, amountInfo, nil)
 	requireInterruptWait(t, err)
-	_, err = AwaitInput(ctx, "amount", json.RawMessage(`{"question":"其他"}`), nil)
+	_, err = Await(ctx, amountToken, json.RawMessage(`{"question":"其他"}`), nil)
 	require.ErrorContains(t, err, "intent")
 }
 
@@ -171,7 +173,7 @@ func TestDoDoesNotDetectResumableChange(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
-func TestAwaitInputValidatePanicStaysWaiting(t *testing.T) {
+func TestAwaitValidatePanicStaysWaiting(t *testing.T) {
 	ctx := interruptContext(t)
 	validate := func(raw json.RawMessage) error {
 		if string(raw) == "null" {
@@ -179,7 +181,7 @@ func TestAwaitInputValidatePanicStaysWaiting(t *testing.T) {
 		}
 		return positive(raw)
 	}
-	_, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `null`), "amount", amountInfo, validate)
+	_, err := Await(WithResume(ctx, interruptKey("amount"), `null`), amountToken, amountInfo, validate)
 	c := requireInterruptWait(t, err)
 	require.True(t, c.Rejected)
 	require.Equal(t, constants.InterruptReasonValidatePanic, c.Reason)
@@ -190,28 +192,28 @@ func TestAwaitInputValidatePanicStaysWaiting(t *testing.T) {
 	require.Equal(t, "validate 未处理 null", panicErr.Value)
 	require.NotContains(t, string(waits[0].Continuation), "未处理", "panic 值不进检查点")
 
-	got, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `4`), "amount", amountInfo, validate)
+	got, err := Await(WithResume(ctx, interruptKey("amount"), `4`), amountToken, amountInfo, validate)
 	require.NoError(t, err)
 	require.JSONEq(t, `4`, string(got))
 }
 
-func TestAwaitInputEmptyValidateErrorIsRejection(t *testing.T) {
+func TestAwaitEmptyValidateErrorIsRejection(t *testing.T) {
 	ctx := interruptContext(t)
 	validate := func(json.RawMessage) error { return errors.New("") }
-	_, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `1`), "amount", amountInfo, validate)
+	_, err := Await(WithResume(ctx, interruptKey("amount"), `1`), amountToken, amountInfo, validate)
 	c := requireInterruptWait(t, err)
 	require.True(t, c.Rejected)
 	require.Equal(t, constants.InterruptReasonRejected, c.Reason)
 }
 
-func TestAwaitInputAcceptsAfterManyRejections(t *testing.T) {
+func TestAwaitAcceptsAfterManyRejections(t *testing.T) {
 	ctx := interruptContext(t)
 	for i := 0; i < constants.DefaultInterruptAttempts+2; i++ {
-		_, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `-1`), "amount", amountInfo, positive)
+		_, err := Await(WithResume(ctx, interruptKey("amount"), `-1`), amountToken, amountInfo, positive)
 		c := requireInterruptWait(t, err)
 		require.True(t, c.Rejected, "第 %d 次", i)
 	}
-	got, err := AwaitInput(WithResume(ctx, interruptKey("amount"), `7`), "amount", amountInfo, positive)
+	got, err := Await(WithResume(ctx, interruptKey("amount"), `7`), amountToken, amountInfo, positive)
 	require.NoError(t, err)
 	require.JSONEq(t, `7`, string(got))
 }

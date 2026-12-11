@@ -117,12 +117,16 @@ func TestJobLifecycle(t *testing.T) {
 	checkInvariants(t, ns, s)
 }
 
-// 设计 7.1：Enqueue 与 Worker 移除登记随机交错 1000 次，没有任务丢失：全部完成，登记全部移除。
+// 设计 7.1：Enqueue 与 Worker 移除登记随机交错 1000 次（-short 下 200 次），没有任务丢失：全部完成，登记全部移除。
 func TestEnqueueRacesWorker(t *testing.T) {
 	m := workerMemory(t, Config{})
 	ns := []string{"u"}
 	ctx := WithNamespace(context.Background(), ns...)
-	const writers, perWriter = 4, 250
+	const writers = 4
+	perWriter := 250
+	if testing.Short() {
+		perWriter = 50
+	}
 	var wg sync.WaitGroup
 	var enqueued atomic.Bool
 	for w := range writers {
@@ -233,12 +237,12 @@ func TestWorkerLeaseLostEndsRound(t *testing.T) {
 	}
 	st.h.before = func(op, scope, id string) error {
 		if op == "save" && scope == "" && id == workerID {
-			return agentErrors.ErrLeaseLost
+			return durable.ErrLeaseLost
 		}
 		return nil
 	}
 	n, err := m.ProcessPending(ctx)
-	require.ErrorIs(t, err, agentErrors.ErrLeaseLost)
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
 	require.Equal(t, 1, n, "心跳失败后不再处理下一个任务")
 	_, s, err := m.read(ctx, ns)
 	require.NoError(t, err)
@@ -314,7 +318,7 @@ func TestRunMaintenanceCompletesPurge(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 	_, err = loadHead(ctx, m.scoped(testNS, initialScope))
-	require.ErrorIs(t, err, agentErrors.ErrScopeRemoved)
+	require.ErrorIs(t, err, durable.ErrScopeRemoved)
 	require.Empty(t, indexKeys(x, testNS))
 }
 
@@ -439,7 +443,7 @@ func TestJobDroppedAfterForget(t *testing.T) {
 	requireQueueEmpty(t, m)
 }
 
-// 处理结果与 errScopeChanged、errJobStale 同为 CodeConflict 时，按失败计尝试次数，不当作过期任务丢弃（AgentError.Is 只比较错误码）。
+// 处理结果与 errScopeChanged、errJobStale 同为 KindConflict 时，按失败计尝试次数，不当作过期任务丢弃。
 func TestFinishJobClassifiesSentinelsByIdentity(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -448,7 +452,7 @@ func TestFinishJobClassifiesSentinelsByIdentity(t *testing.T) {
 		attempts int
 		dropped  int64
 	}{
-		{"读取反复冲突的普通错误", agentErrors.Newf(agentErrors.CodeConflict, "长期记忆的作用域或基础快照在读取期间反复改变").WithComponent("memory"), JobPending, 1, 0},
+		{"读取反复冲突的普通错误", agentErrors.Newf(agentErrors.KindConflict, "长期记忆的作用域或基础快照在读取期间反复改变"), JobPending, 1, 0},
 		{"记录冲突", conflict("长期记忆记录 %q 已存在：修改用 Update", "r"), JobPending, 1, 0},
 		{"任务过期", errJobStale, JobDropped, 0, 1},
 		{"包装的任务过期", fmt.Errorf("处理：%w", errJobStale), JobDropped, 0, 1},
@@ -468,6 +472,70 @@ func TestFinishJobClassifiesSentinelsByIdentity(t *testing.T) {
 			require.Equal(t, c.status, got.Status)
 			require.Equal(t, c.attempts, got.Attempts)
 			require.Equal(t, c.dropped, m.DroppedJobs())
+		})
+	}
+}
+
+// DoneJobs 过了保留期被 Prune 删除后，回放按原绑定再次登记同一任务：
+// 期间发生过遗忘的按 LastForgetSeq 丢弃，不调用模型、不学回被遗忘的内容；没有遗忘的会重新抽取一次。
+func TestReplayAfterDoneJobsPruned(t *testing.T) {
+	for _, forget := range []bool{true, false} {
+		t.Run(map[bool]string{true: "遗忘之后丢弃", false: "无遗忘重新抽取"}[forget], func(t *testing.T) {
+			sessions := session.NewMemoryStore()
+			ns := []string{"u"}
+			ctx := WithNamespace(context.Background(), ns...)
+			model := &lockedModel{reply: func(system, user string) (string, error) {
+				return `{"memories":[{"kind":"fact","content":"用户喜欢咖啡","importance":0.8}]}`, nil
+			}}
+			m := newMemory(t, Config{Model: model, Sessions: sessions, Retention: Retention{InvalidRetention: time.Hour}})
+			now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+			m.now = func() time.Time { return now }
+			turn, err := m.Turn(ctx)
+			require.NoError(t, err)
+			from, to := appendTurn(t, sessions, "s", false, llm.UserMessage("我喜欢咖啡"), llm.Message{Role: "assistant", Content: "好的"})
+			job := Job{Key: "k", Namespace: ns, Session: "s", From: from, To: to, Scope: turn.Scope, TurnSeq: turn.Seq}
+			require.NoError(t, m.Enqueue(ctx, job))
+			_, err = m.ProcessPending(ctx)
+			require.NoError(t, err)
+			require.Len(t, model.calls, 1)
+
+			if forget {
+				_, s, err := m.read(ctx, ns)
+				require.NoError(t, err)
+				for id, r := range s.Records {
+					if strings.Contains(r.Content, "咖啡") {
+						require.NoError(t, m.Forget(ctx, id))
+					}
+				}
+			}
+			now = now.Add(2 * time.Hour)
+			require.NoError(t, m.Prune(ctx))
+			_, s, err := m.read(ctx, ns)
+			require.NoError(t, err)
+			require.NotContains(t, s.DoneJobs, "k", "保留期过后完成记录已删除")
+
+			require.NoError(t, m.Enqueue(ctx, job))
+			_, err = m.ProcessPending(ctx)
+			require.NoError(t, err)
+			j, _, err := m.Job(ctx, "k")
+			require.NoError(t, err)
+			_, s, err = m.read(ctx, ns)
+			require.NoError(t, err)
+			learned := 0
+			for _, r := range s.Records {
+				if r.Valid() && strings.Contains(r.Content, "咖啡") {
+					learned++
+				}
+			}
+			if forget {
+				require.Equal(t, JobDropped, j.Status)
+				require.Len(t, model.calls, 1, "遗忘之后的回放不调用模型")
+				require.Zero(t, learned, "被遗忘的内容没有学回")
+				return
+			}
+			require.Equal(t, JobDone, j.Status)
+			require.Greater(t, len(model.calls), 1, "完成记录删除后同一任务会重新调用模型")
+			require.Positive(t, learned)
 		})
 	}
 }

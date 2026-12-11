@@ -41,7 +41,7 @@ func TestExecuteWithRetry_SuccessAfterRetries(t *testing.T) {
 	execute := func(ctx context.Context) (string, error) {
 		callCount++
 		if callCount < 3 {
-			return "", agentErrors.NewLLMRateLimitError("test", "test-model", 60)
+			return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "test-model", 60)
 		}
 		return "success", nil
 	}
@@ -66,7 +66,7 @@ func TestExecuteWithRetry_MaxRetriesExceeded(t *testing.T) {
 	callCount := 0
 	execute := func(ctx context.Context) (string, error) {
 		callCount++
-		return "", agentErrors.NewLLMRateLimitError("test", "test-model", 60)
+		return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "test-model", 60)
 	}
 
 	cfg := common.RetryConfig{
@@ -94,7 +94,7 @@ func TestExecuteWithRetry_ContextCanceled(t *testing.T) {
 			// Cancel context after first failure
 			cancel()
 		}
-		return "", agentErrors.NewLLMRateLimitError("test", "test-model", 60)
+		return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "test-model", 60)
 	}
 
 	cfg := common.RetryConfig{
@@ -106,7 +106,7 @@ func TestExecuteWithRetry_ContextCanceled(t *testing.T) {
 	_, err := common.ExecuteWithRetry(ctx, cfg, "test-provider", execute)
 
 	require.Error(t, err)
-	assert.Equal(t, agentErrors.CodeContextCanceled, agentErrors.GetCode(err))
+	assert.Equal(t, agentErrors.KindCanceled, agentErrors.KindOf(err))
 }
 
 func TestExecuteWithRetry_NonRetryableError(t *testing.T) {
@@ -114,7 +114,7 @@ func TestExecuteWithRetry_NonRetryableError(t *testing.T) {
 	callCount := 0
 	execute := func(ctx context.Context) (string, error) {
 		callCount++
-		return "", agentErrors.NewInvalidInputError("test", "input", "invalid")
+		return "", agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "test", "input", "invalid")
 	}
 
 	cfg := common.DefaultRetryConfig()
@@ -124,7 +124,7 @@ func TestExecuteWithRetry_NonRetryableError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Equal(t, 1, callCount, "Should not retry non-retryable errors")
-	assert.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	assert.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 }
 
 func TestExecuteWithRetry_ExponentialBackoff(t *testing.T) {
@@ -137,7 +137,7 @@ func TestExecuteWithRetry_ExponentialBackoff(t *testing.T) {
 		callCount++
 		timestamps = append(timestamps, time.Now())
 		if callCount < 3 {
-			return "", agentErrors.NewLLMRateLimitError("test", "test-model", 60)
+			return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "test-model", 60)
 		}
 		return "success", nil
 	}
@@ -173,7 +173,7 @@ func TestExecuteWithRetry_MaxDelayLimit(t *testing.T) {
 	callCount := 0
 	execute := func(ctx context.Context) (string, error) {
 		callCount++
-		return "", agentErrors.NewLLMRateLimitError("test", "test-model", 60)
+		return "", agentErrors.Newf(agentErrors.KindRateLimited, "LLM rate limit exceeded (%s/%s, retry after %ds)", "test", "test-model", 60)
 	}
 
 	cfg := common.RetryConfig{

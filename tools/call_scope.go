@@ -23,19 +23,15 @@ func enterRunnable(ctx context.Context, maxDepth int, modelInvoking bool) (conte
 	}
 	scope.depth++
 	if scope.limit > 0 && scope.depth > scope.limit {
-		return nil, agentErrors.ErrNestedExecutionLimit
+		return nil, ErrNestedExecutionLimit
 	}
 	if modelInvoking {
 		c, ok := budget.FromContext(ctx)
 		if !ok {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "model tool requires root budget").
-				WithComponent("runnable_tool").
-				WithOperation("enter_scope")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "model tool requires root budget")
 		}
 		if durable.HasJournal(ctx) && !c.IsDurable() {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "model tool requires durable root budget").
-				WithComponent("runnable_tool").
-				WithOperation("enter_scope")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "model tool requires durable root budget")
 		}
 	}
 	return context.WithValue(ctx, depthKey{}, scope), nil
@@ -47,7 +43,7 @@ func enterDispatcher(ctx context.Context, d *Dispatcher) (context.Context, error
 	stack, _ := ctx.Value(dispatcherKey{}).([]*Dispatcher)
 	for _, active := range stack {
 		if active == d {
-			return nil, agentErrors.ErrDispatcherReentry
+			return nil, ErrDispatcherReentry
 		}
 	}
 	next := append(append([]*Dispatcher(nil), stack...), d)

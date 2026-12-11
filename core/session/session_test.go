@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -57,6 +56,120 @@ func TestFileStoreTornTail(t *testing.T) {
 	require.Equal(t, 3, strings.Count(string(data), "\n"), "header plus two batches; the torn line is gone")
 }
 
+// 读位置缓存之后文件被外部改写：带缓存的续读须与新实例的全量读取结果一致。
+func TestFileStoreCacheSurvivesRewrite(t *testing.T) {
+	cases := []struct {
+		name          string
+		before, after [][]string
+		suffix        string
+	}{
+		{name: "只有文件头后追加", before: nil, after: [][]string{{"一"}}},
+		{name: "末行同位同序号内容不同", before: [][]string{{"一"}, {"甲"}}, after: [][]string{{"一"}, {"乙"}, {"三"}}},
+		{name: "重建为更短文件", before: [][]string{{"一"}, {"二"}, {"三"}}, after: [][]string{{"一"}}},
+		{name: "多批合并为一行", before: [][]string{{"一"}, {"二"}, {"三"}}, after: [][]string{{"一", "二", "三"}, {"四"}}},
+		{name: "末尾出现半行", before: [][]string{{"一"}, {"二"}}, after: [][]string{{"一"}, {"二"}}, suffix: `[{"seq":3,"ty`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			s, err := NewFileStore(dir)
+			require.NoError(t, err)
+			writeLog(t, s.path("s"), tc.before, "")
+			events, err := s.Read(ctx, "s", 0)
+			require.NoError(t, err)
+			seen := int64(len(events))
+
+			writeLog(t, s.path("s"), tc.after, tc.suffix)
+			fresh, err := NewFileStore(dir)
+			require.NoError(t, err)
+			got, err := s.Read(ctx, "s", seen)
+			require.NoError(t, err)
+			want, err := fresh.Read(ctx, "s", seen)
+			require.NoError(t, err)
+			if len(want) == 0 {
+				require.Empty(t, got)
+			} else {
+				require.Equal(t, want, got)
+			}
+			total := int64(0)
+			for _, b := range tc.after {
+				total += int64(len(b))
+			}
+			last, err := s.Append(ctx, "s", total, msgEvent(t, llm.UserMessage("新")))
+			require.NoError(t, err)
+			require.Equal(t, total+1, last)
+		})
+	}
+}
+
+// 读过一次后，从缓存末事件的前一个序号续读只解码末批：更早的行即使已损坏也不影响；
+// 需要末批之前的事件时仍整段读取。
+func TestFileStoreReadsLastBatchFromCache(t *testing.T) {
+	cases := []struct {
+		name    string
+		batches [][]string
+		after   int64
+		want    []int64
+		wantErr bool
+	}{
+		{name: "末批单事件", batches: [][]string{{"一"}, {"二"}, {"三"}}, after: 2, want: []int64{3}},
+		{name: "末批多事件", batches: [][]string{{"一"}, {"二", "三"}}, after: 2, want: []int64{3}},
+		{name: "需要更早的批", batches: [][]string{{"一"}, {"二"}, {"三"}}, after: 1, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, err := NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			writeLog(t, s.path("s"), tc.batches, "")
+			_, err = s.Read(ctx, "s", 0)
+			require.NoError(t, err)
+
+			// 原位把第一批的序号改成非法 JSON，长度不变，末行与缓存的偏移仍对得上。
+			data, err := os.ReadFile(s.path("s"))
+			require.NoError(t, err)
+			data = bytes.Replace(data, []byte(`"seq":1,`), []byte(`"seq":x,`), 1)
+			require.NoError(t, os.WriteFile(s.path("s"), data, 0o600))
+
+			events, err := s.Read(ctx, "s", tc.after)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			var seqs []int64
+			for _, e := range events {
+				seqs = append(seqs, e.Seq)
+			}
+			require.Equal(t, tc.want, seqs)
+		})
+	}
+}
+
+// writeLog 按批写出会话文件，每批一行、序号从 1 连续编号，suffix 原样追加在末尾。
+func writeLog(t *testing.T, path string, batches [][]string, suffix string) {
+	t.Helper()
+	header, err := json.Marshal(fileHeader{Session: "s", Version: fileVersion})
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	buf.Write(append(header, '\n'))
+	seq := int64(0)
+	for _, texts := range batches {
+		batch := make([]Event, len(texts))
+		for i, text := range texts {
+			seq++
+			batch[i] = msgEvent(t, llm.UserMessage(text))
+			batch[i].Seq = seq
+		}
+		line, err := json.Marshal(batch)
+		require.NoError(t, err)
+		buf.Write(append(line, '\n'))
+	}
+	buf.WriteString(suffix)
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+}
+
 func TestDerive(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemoryStore()
@@ -95,7 +208,7 @@ func TestDerive(t *testing.T) {
 	_, err = Rewind(ctx, s, "s", 4, 4)
 	require.ErrorContains(t, err, "须在")
 	_, err = Rewind(ctx, s, "s", 3, 4)
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict, "a stale view cannot rewind")
+	require.ErrorIs(t, err, ErrSessionConflict, "a stale view cannot rewind")
 	_, err = Rewind(ctx, s, "s", 4, LastSeq(events))
 	require.NoError(t, err)
 	events, _ = s.Read(ctx, "s", 0)
@@ -120,7 +233,7 @@ func TestRecorderToleratesSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, other.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("他人")}, nil))
 	err = r.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("我")}, nil)
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict, "messages from another writer are a conflict")
+	require.ErrorIs(t, err, ErrSessionConflict, "messages from another writer are a conflict")
 	_, err = ds.Load(ctx, "missing")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }

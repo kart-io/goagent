@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/durable/leasestore"
 	"github.com/kart-io/goagent/core/durable/leasestore/backendtest"
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/core/session"
 )
 
 // memBackend 是测试用的内存后端：一把互斥锁让每个方法都是原子操作。
@@ -32,7 +33,7 @@ func newMemBackend() *memBackend {
 
 func (m *memBackend) removed(ns string) error {
 	if _, ok := m.tombs[ns]; ok {
-		return agentErrors.ErrScopeRemoved
+		return durable.ErrScopeRemoved
 	}
 	return nil
 }
@@ -65,7 +66,7 @@ func (m *memBackend) ReleaseLease(_ context.Context, l leasestore.Lease) error {
 func (m *memBackend) verify(l leasestore.Lease, ttl time.Duration) error {
 	k := [2]string{l.NS, l.ID}
 	if cur, ok := m.leases[k]; !ok || cur.token != l.Token {
-		return agentErrors.ErrLeaseLost
+		return durable.ErrLeaseLost
 	}
 	m.leases[k] = memLease{token: l.Token, expires: time.Now().Add(ttl)}
 	return nil
@@ -109,7 +110,7 @@ func (m *memBackend) SaveSnapshots(_ context.Context, ns string, writes []leases
 	}
 	for _, w := range writes {
 		if cur, ok := m.leases[[2]string{ns, w.Lease.ID}]; !ok || cur.token != w.Lease.Token {
-			return agentErrors.ErrLeaseLost
+			return durable.ErrLeaseLost
 		}
 	}
 	for _, w := range writes {
@@ -166,7 +167,7 @@ func (m *memBackend) AppendEvents(_ context.Context, batches []leasestore.EventB
 	for _, b := range batches {
 		for _, l := range b.Fences {
 			if cur, ok := m.leases[[2]string{l.NS, l.ID}]; !ok || cur.token != l.Token {
-				return agentErrors.ErrLeaseLost
+				return durable.ErrLeaseLost
 			}
 		}
 		if cur := int64(len(m.sessions[b.SessionID])); cur != b.Expected {
@@ -189,7 +190,7 @@ func (m *memBackend) ReadEvents(_ context.Context, id string, after int64) ([][]
 	defer m.mu.Unlock()
 	events, ok := m.sessions[id]
 	if !ok {
-		return nil, agentErrors.ErrSessionNotFound
+		return nil, session.ErrSessionNotFound
 	}
 	if after >= int64(len(events)) {
 		return nil, nil
@@ -213,10 +214,10 @@ func (m *memBackend) ForkSession(_ context.Context, src, dst string, upTo int64)
 	defer m.mu.Unlock()
 	events, ok := m.sessions[src]
 	if !ok {
-		return agentErrors.ErrSessionNotFound
+		return session.ErrSessionNotFound
 	}
 	if _, ok := m.sessions[dst]; ok {
-		return agentErrors.ErrSessionExists
+		return session.ErrSessionExists
 	}
 	n := int64(len(events))
 	if upTo > 0 {

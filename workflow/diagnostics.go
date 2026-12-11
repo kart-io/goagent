@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -20,7 +21,7 @@ import (
 // coordinate active executors and reconcile external effects.
 func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durable.OperationRef) (*durable.DiagnosticReport, error) {
 	if d == nil || d.store == nil || d.graph == nil || id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "诊断需要已编译的持久图和运行 ID").WithComponent("workflow").WithOperation("diagnose")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "诊断需要已编译的持久图和运行 ID")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, &durable.DiagnosticError{Cause: err}
@@ -42,7 +43,12 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 		if cp.Plan != d.plan {
 			report.Blockers = append(report.Blockers, "plan_mismatch")
 		}
-		if len(report.Blockers) == 0 {
+		if len(report.Blockers) > 0 && d.canMigrateMetadata(id, cp) {
+			report.Blockers = nil
+			report.Position = cp.Next
+			report.Status = "migratable"
+			report.Actions = []string{"resume_to_migrate_checkpoint"}
+		} else if len(report.Blockers) == 0 {
 			// 仅解码原始 JSON 元数据，避免调用宿主的 T.UnmarshalJSON 或暴露业务状态。
 			state, e := d.decodeDiagnosticCheckpoint(id, cp)
 			if e != nil {
@@ -64,7 +70,7 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 	}
 	if len(report.Blockers) > 0 {
 		report.Status = "blocked"
-		report.Actions = []string{"restore_matching_plan_or_migrate_checkpoint"}
+		report.Actions = blockerActions(report.Blockers)
 	}
 	report.Operations, err = durable.DiagnoseOperations(ctx, d.store, refs...)
 	if err != nil {
@@ -77,13 +83,30 @@ func (d *DurableGraph[T]) Diagnose(ctx context.Context, id string, refs ...durab
 func (d *DurableGraph[T]) decodeDiagnosticCheckpoint(id string, cp *durable.Snapshot) (graphState[json.RawMessage], error) {
 	var meta graphState[json.RawMessage]
 	if cp.RunID != id || cp.Next < 0 || cp.Next > d.graph.config.MaxSteps || json.Unmarshal(cp.Data, &meta) != nil {
-		return meta, agentErrors.Newf(agentErrors.CodeStateValidation, "检查点无效").WithComponent("workflow").WithOperation("decode_diagnostic_checkpoint")
+		return meta, agentErrors.Newf(agentErrors.KindInvalidInput, "检查点无效")
 	}
 	if meta.Node != constants.WorkflowEnd && d.graph.nodes[meta.Node] == nil {
-		return meta, agentErrors.Newf(agentErrors.CodeStateValidation, "未知节点").WithComponent("workflow").WithOperation("decode_diagnostic_checkpoint")
+		return meta, agentErrors.Newf(agentErrors.KindInvalidInput, "未知节点")
 	}
 	if err := d.validateContinuationMetadata(id, cp, meta); err != nil {
 		return meta, err
 	}
 	return meta, nil
+}
+
+var blockerAction = map[string]string{
+	"version_mismatch":   "restore_matching_plan_or_migrate_checkpoint",
+	"plan_mismatch":      "restore_matching_plan_or_migrate_checkpoint",
+	"invalid_checkpoint": "restore_valid_checkpoint",
+}
+
+// blockerActions returns the distinct actions for blockers in blocker order.
+func blockerActions(blockers []string) []string {
+	var actions []string
+	for _, b := range blockers {
+		if a, ok := blockerAction[b]; ok && !slices.Contains(actions, a) {
+			actions = append(actions, a)
+		}
+	}
+	return actions
 }

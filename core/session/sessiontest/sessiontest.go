@@ -16,7 +16,6 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/durable/storetest"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -47,6 +46,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 	}{
 		{"不存在返回ErrNotFound", testNotFound},
 		{"追加按期望序号比较并交换", testAppendCAS},
+		{"空追加不创建会话", testEmptyAppend},
 		{"批量追加跨实例可见", testAppendAll},
 		{"批量追加任一冲突时不写入", testAppendAllConflict},
 		{"批量追加拒绝时不写入", testAppendAllRejected},
@@ -73,6 +73,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 			t.Skip("后端未实现 session.Deleter")
 		}
 		testDelete(t, d, a, b)
+		testDeleteThenFork(t, d, a, b)
 	})
 	t.Run("DurableStore", func(t *testing.T) {
 		// 租约钩子收到的是 DurableStore 视图，按创建时的对应关系找回底层实例。
@@ -142,7 +143,7 @@ func testDelete(t *testing.T, d session.Deleter, a, b session.Store) {
 	require.NoError(t, a.Fork(ctx, "s", "copy", 0))
 	require.NoError(t, d.Delete(ctx, "s"))
 	_, err := b.Read(ctx, "s", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound, "删除对其他实例可见")
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "删除对其他实例可见")
 	ids, err := b.List(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []string{"copy", "keep"}, ids)
@@ -155,22 +156,84 @@ func testDelete(t *testing.T, d session.Deleter, a, b session.Store) {
 	require.Equal(t, []int64{1}, seqs(read(t, a, "s", 0)))
 }
 
+// testDeleteThenFork 让分叉重建的会话与被删会话的文件长度相同，读位置缓存若残留，会把重建会话的最后序号读成旧值。
+// 删除方与另一个实例都要按重建后的内容续写。
+func testDeleteThenFork(t *testing.T, d session.Deleter, a, b session.Store) {
+	ctx := context.Background()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	event := func(text string, seq int64) session.Event {
+		ev := user(t, text)
+		ev.Time, ev.Seq = at, seq
+		return ev
+	}
+	size := func(events ...session.Event) int {
+		raw, err := json.Marshal(events)
+		require.NoError(t, err)
+		return len(raw)
+	}
+	deleted := []session.Event{event("一", 1), event("二", 2)}
+	text := ""
+	for size(event(text, 1)) < size(deleted...) {
+		text += "x"
+	}
+	require.Equal(t, size(deleted...), size(event(text, 1)))
+
+	for _, w := range []struct {
+		name   string
+		writer session.Store
+	}{{"删除方", a}, {"另一实例", b}} {
+		t.Run(w.name, func(t *testing.T) {
+			r, src := "r-"+w.name, "src-"+w.name
+			_, err := a.Append(ctx, r, 0, deleted...)
+			require.NoError(t, err)
+			require.Len(t, read(t, b, r, 0), 2)
+			_, err = a.Append(ctx, src, 0, event(text, 0))
+			require.NoError(t, err)
+			require.NoError(t, d.Delete(ctx, r))
+			require.NoError(t, a.Fork(ctx, src, r, 0))
+			_, err = w.writer.Append(ctx, r, 1, user(t, "续写"))
+			require.NoError(t, err, "重建会话的最后序号是分叉复制的最后一个事件")
+			require.Equal(t, []int64{1, 2}, seqs(read(t, a, r, 0)))
+			require.Equal(t, []int64{1, 2}, seqs(read(t, b, r, 0)))
+		})
+	}
+}
+
+func testEmptyAppend(t *testing.T, a, b session.Store) {
+	ctx := context.Background()
+	last, err := a.Append(ctx, "s", 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), last)
+	_, err = b.Read(ctx, "s", 0)
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "不带事件的追加不创建会话")
+	ids, err := b.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	_, err = a.Append(ctx, "s", 0, user(t, "一"))
+	require.NoError(t, err)
+	last, err = a.Append(ctx, "s", 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), last)
+	_, err = a.Append(ctx, "s", 0)
+	require.ErrorIs(t, err, session.ErrSessionConflict, "空追加同样按期望序号比较")
+}
+
 func testNotFound(t *testing.T, a, _ session.Store) {
 	_, err := a.Read(context.Background(), "s", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, err, session.ErrSessionNotFound)
 }
 
 func testAppendCAS(t *testing.T, a, b session.Store) {
 	ctx := context.Background()
 	_, err := a.Append(ctx, "s", 1, user(t, "不存在的会话"))
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict, "会话不存在时期望序号须为 0")
+	require.ErrorIs(t, err, session.ErrSessionConflict, "会话不存在时期望序号须为 0")
 	last, err := a.Append(ctx, "s", 0, user(t, "一"), user(t, "二"))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, last)
 	_, err = b.Append(ctx, "s", 0, user(t, "冲突"))
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict, "过期的期望序号被拒")
+	require.ErrorIs(t, err, session.ErrSessionConflict, "过期的期望序号被拒")
 	_, err = b.Append(ctx, "s", 3, user(t, "超前"))
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict)
+	require.ErrorIs(t, err, session.ErrSessionConflict)
 	last, err = b.Append(ctx, "s", 2, user(t, "三"))
 	require.NoError(t, err)
 	require.EqualValues(t, 3, last)
@@ -204,7 +267,7 @@ func testConcurrentAppend(t *testing.T, a, b session.Store) {
 				won = append(won, lasts[w])
 				continue
 			}
-			require.ErrorIs(t, err, agentErrors.ErrSessionConflict)
+			require.ErrorIs(t, err, session.ErrSessionConflict)
 		}
 		require.Equal(t, []int64{expected + 2}, won, "第 %d 轮", round)
 		expected += 2
@@ -270,16 +333,16 @@ func testFork(t *testing.T, a, b session.Store) {
 	_, err := a.Append(ctx, "s", 0, user(t, "一"), user(t, "二"), user(t, "三"))
 	require.NoError(t, err)
 	require.NoError(t, a.Fork(ctx, "s", "f", 2))
-	require.ErrorIs(t, b.Fork(ctx, "s", "f", 0), agentErrors.ErrSessionExists)
-	require.ErrorIs(t, b.Fork(ctx, "missing", "g", 0), agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, b.Fork(ctx, "s", "f", 0), session.ErrSessionExists)
+	require.ErrorIs(t, b.Fork(ctx, "missing", "g", 0), session.ErrSessionNotFound)
 	_, err = b.Read(ctx, "g", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound, "失败的分叉不创建会话")
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "失败的分叉不创建会话")
 
 	forked := read(t, b, "f", 0)
 	require.Equal(t, []int64{1, 2}, seqs(forked))
 	require.Equal(t, read(t, a, "s", 0)[:2], forked, "分叉原样复制事件")
 	_, err = b.Append(ctx, "f", 3, user(t, "超前"))
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict, "分叉的最后序号是复制的最后一个事件")
+	require.ErrorIs(t, err, session.ErrSessionConflict, "分叉的最后序号是复制的最后一个事件")
 	_, err = b.Append(ctx, "f", 2, user(t, "分支"))
 	require.NoError(t, err)
 	require.Len(t, read(t, a, "s", 0), 3, "分叉不影响来源")
@@ -331,7 +394,7 @@ func requireBlocked(t *testing.T, s session.Store, id, name string) {
 	if err == nil {
 		_ = unlock()
 	}
-	require.ErrorIs(t, err, agentErrors.ErrLockUnavailable)
+	require.ErrorIs(t, err, durable.ErrLockUnavailable)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "须保留 ctx 错误")
 }
 
@@ -379,9 +442,9 @@ func testAppendAllConflict(t *testing.T, a, b session.Store) {
 		session.AppendBatch{ID: "s2", Events: []session.Event{user(t, "new")}},
 		session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "stale")}},
 	)
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict)
+	require.ErrorIs(t, err, session.ErrSessionConflict)
 	_, err = b.Read(ctx, "s2", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, err, session.ErrSessionNotFound)
 	require.Len(t, read(t, b, "s1", 0), 1)
 	// 只比较的空批次同样参与判定。
 	_, err = a.AppendAll(
@@ -389,9 +452,9 @@ func testAppendAllConflict(t *testing.T, a, b session.Store) {
 		session.AppendBatch{ID: "s2", Events: []session.Event{user(t, "new")}},
 		session.AppendBatch{ID: "s1", Expected: 9},
 	)
-	require.ErrorIs(t, err, agentErrors.ErrSessionConflict)
+	require.ErrorIs(t, err, session.ErrSessionConflict)
 	_, err = b.Read(ctx, "s2", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, err, session.ErrSessionNotFound)
 }
 
 func testAppendAllRejected(t *testing.T, a, b session.Store) {
@@ -405,5 +468,5 @@ func testAppendAllRejected(t *testing.T, a, b session.Store) {
 	_, err = a.AppendAll(ctx, session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "x")}}, session.AppendBatch{})
 	require.Error(t, err)
 	_, err = b.Read(ctx, "s1", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound)
+	require.ErrorIs(t, err, session.ErrSessionNotFound)
 }

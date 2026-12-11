@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
@@ -29,8 +30,12 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if len(cmd.Argv) == 0 {
 		return Result{}, errors.New("empty command")
 	}
-	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...)
-	c.Dir = filepath.Join(e.Root, filepath.FromSlash(cmd.Dir))
+	root, rel, err := workDir(e.Root, cmd.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...) // #nosec G204 -- 执行调用方给出的命令正是 LocalExecutor 的职责；参数按 argv 传递，不经 shell
+	c.Dir = filepath.Join(root, filepath.FromSlash(rel))
 	// 后台子进程可能一直持有输出管道，命令退出或超时后最多再等 1 秒。
 	c.WaitDelay = time.Second
 	isolateProcessGroup(c)
@@ -67,6 +72,10 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if e.Image == "" {
 		return Result{}, errors.New("docker executor image is required")
 	}
+	// 镜像名作为位置参数传给 docker，以 - 开头时会被当作选项解析。
+	if strings.HasPrefix(e.Image, "-") {
+		return Result{}, fmt.Errorf("docker executor image %q must not start with '-'", e.Image)
+	}
 	docker := e.Docker
 	if docker == "" {
 		docker = "docker"
@@ -75,17 +84,25 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if network == "" {
 		network = "none"
 	}
+	root, rel, err := workDir(e.Root, cmd.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	// -v 以冒号分隔源、目标与选项，源路径里（盘符之外）的冒号会被误拆。
+	if strings.Contains(root[len(filepath.VolumeName(root)):], ":") {
+		return Result{}, fmt.Errorf("docker executor root %q must not contain ':'", root)
+	}
 	name, err := containerName()
 	if err != nil {
 		return Result{}, err
 	}
-	mount := e.Root + ":/workspace"
+	mount := root + ":/workspace"
 	if e.ReadOnly {
 		mount += ":ro"
 	}
 	args := []string{
 		"--rm", "--name", name, "--network", network,
-		"-v", mount, "-w", path.Join("/workspace", cmd.Dir),
+		"-v", mount, "-w", path.Join("/workspace", rel),
 		// 以宿主机 uid 运行时镜像里没有对应用户，HOME 默认为不可写的 /，工具链缓存会写失败。
 		"-e", "HOME=/tmp",
 	}
@@ -98,12 +115,12 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(rmCtx, docker, "rm", "-f", name).Run()
+		_ = exec.CommandContext(rmCtx, docker, "rm", "-f", name).Run() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	}()
 	if res, err := createContainer(ctx, docker, e.Image, args); err != nil || res.ExitCode != 0 {
 		return res, err
 	}
-	c := exec.CommandContext(ctx, docker, "start", "-a", name)
+	c := exec.CommandContext(ctx, docker, "start", "-a", name) // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	c.WaitDelay = time.Second
 	res, err := runExec(ctx, c)
 	if err == nil && res.ExitCode != 0 {
@@ -114,6 +131,24 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	return res, err
 }
 
+// workDir 解析工作区根目录与 Command.Dir 的符号链接，返回真实根目录和其下的相对目录；
+// 经 .. 或符号链接落到根目录之外时返回 ErrOutsideWorkspace。
+func workDir(root, dir string) (realRoot, rel string, err error) {
+	// 空根目录会被 filepath.Abs 当成当前目录，宿主进程的工作目录不应被当作工作区。
+	if root == "" {
+		return "", "", errors.New("executor root is required")
+	}
+	l, err := NewLocalFS(root)
+	if err != nil {
+		return "", "", err
+	}
+	if dir == "" {
+		return l.Root(), ".", nil
+	}
+	_, rel, err = l.abs(dir)
+	return l.Root(), rel, err
+}
+
 // createTimeout 限制不随 ctx 取消的 docker create。镜像已在本地，创建通常一两秒内完成。
 const createTimeout = time.Minute
 
@@ -122,7 +157,7 @@ const createTimeout = time.Minute
 func createContainer(ctx context.Context, docker, image string, args []string) (Result, error) {
 	for pulled := false; ; pulled = true {
 		createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
-		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...)
+		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...) // #nosec G204 -- docker 与镜像由宿主配置且镜像名不以 - 开头，命令按 argv 传给容器，不经 shell
 		c.WaitDelay = time.Second
 		res, err := runExec(createCtx, c)
 		cancel()
@@ -132,12 +167,12 @@ func createContainer(ctx context.Context, docker, image string, args []string) (
 		if err != nil || res.ExitCode == 0 || pulled {
 			return res, err
 		}
-		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image)
+		inspect := exec.CommandContext(ctx, docker, "image", "inspect", image) // #nosec G204 -- docker 与镜像由宿主配置，镜像名不以 - 开头
 		inspect.WaitDelay = time.Second
 		if inspect.Run() == nil {
 			return res, nil
 		}
-		pull := exec.CommandContext(ctx, docker, "pull", "-q", image)
+		pull := exec.CommandContext(ctx, docker, "pull", "-q", image) // #nosec G204 -- docker 与镜像由宿主配置，镜像名不以 - 开头
 		pull.WaitDelay = time.Second
 		pullRes, pullErr := runExec(ctx, pull)
 		if pullErr != nil || pullRes.ExitCode != 0 {

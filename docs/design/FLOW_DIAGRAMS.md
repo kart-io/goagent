@@ -12,7 +12,7 @@ flowchart TB
     BUDGET -->|预算已耗尽| ERR([返回错误])
     BUDGET --> TC{配置了工具?}
     TC -->|是，且不是 ToolStreamClient| ERR
-    TC --> GATE[beginExecution：WithTimeout、budget.Bind、<br/>等待本实例执行权]
+    TC --> GATE[beginExecution：Loop.Timeout、budget.Bind、<br/>等待本实例执行权]
     TC -->|否| GATE
     GATE --> DUR[scopeDurableExecution：<br/>有日志时检查工具支持持久调用、DurableScope 非空，<br/>执行键派生为 key/agent/scope]
     DUR --> GO[启动 goroutine，返回事件通道]
@@ -29,11 +29,11 @@ flowchart TB
     CHAIN -->|错误| ERRE([error 事件，带出错工具名])
 ```
 
-会话日志（`WithSessionLog`）支持普通流式聊天与原生工具循环，纯聊天无需工具；根预算与持久日志不支持旧工具选择路径。
+会话日志（`Context.SessionLog`）支持普通流式聊天与原生工具循环，纯聊天无需工具；根预算与持久日志不支持旧工具选择路径。
 
 ## 2. 原生工具循环
 
-`runToolEvents`（`builder/tool_events.go`）每轮一次模型请求，`WithMaxIterations` 包含最终答案那一次。
+`runToolEvents`（`builder/tool_events.go`）每轮一次模型请求，`Loop.MaxIterations` 包含最终答案那一次。
 
 ```mermaid
 flowchart TB
@@ -50,13 +50,16 @@ flowchart TB
     RE -->|重试/替换| REQ
     RE -->|失败| ERR([错误])
     REQ -->|Handle.Redirect| S
-    REQ --> CALLS{有工具调用?}
-    CALLS -->|否，空回答且可重问| S
+    REQ --> EMPTY{空回答且可重问?}
+    EMPTY -->|是| S
+    EMPTY -->|否| RESP{ResponseHooks<br/>只读检查响应}
+    RESP -->|拒绝| ERR
+    RESP --> CALLS{有工具调用?}
     CALLS -->|否| STOP{Steer 唤醒或<br/>TurnStopping 续跑?}
     STOP -->|是| S
     STOP -->|否| ANSWER([finish：结束本轮])
     CALLS -->|是| CHECK[校验调用 ID、工具名已提供、参数为 JSON 对象]
-    CHECK --> EXEC{WithParallelToolCalls 且<br/>工具支持并发?}
+    CHECK --> EXEC{Loop.ParallelToolCalls 且<br/>工具支持并发?}
     EXEC -->|是| PAR[invokeConcurrently]
     EXEC -->|否| SEQ[逐个 invokeToolCall]
     PAR --> RES[按模型顺序追加 tool 消息，发出 tool_end]
@@ -67,7 +70,7 @@ flowchart TB
     ADD --> S
 ```
 
-额度用尽时返回“模型调用达到 MaxIterations 上限”的错误，最近一次工具失败时附上其信息。
+额度用尽时返回 `*LoopExhaustedError`（`KindRateLimited`），带最近一次工具失败与本次运行的全部工具调用；PreStep 返回 `Stop` 时以同一类型（`KindRejected`）结束。
 
 ## 3. Dispatcher 工具调用
 

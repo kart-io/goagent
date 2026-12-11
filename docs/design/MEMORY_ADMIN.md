@@ -24,7 +24,7 @@ func (m *Memory) List(ctx context.Context, opts ListOptions) (Page, error)
 
 - **读取**：读取当前作用域的 `state` 快照，在内存中过滤和排序。快照是一次性读出的，所以每一页内部是一致的。
 - **排序**：固定为 `CreatedAt` 降序、`ID` 降序。`Remember` 只创建，`Update` 不修改 `CreatedAt`，所以排序键稳定。
-- **游标**：编码了命名空间摘要、作用域 ID、过滤条件摘要、排序版本，以及上一页最后一条记录的 `CreatedAt` 和 `ID`。以下情况会返回 `CodeInvalidInput`：
+- **游标**：编码了命名空间摘要、作用域 ID、过滤条件摘要、排序版本，以及上一页最后一条记录的 `CreatedAt` 和 `ID`。以下情况会返回 `KindInvalidInput`：
   - 拿到别的命名空间使用。
   - 换了过滤条件使用。
   - 在 `Purge` 之后使用（作用域已经变了）。
@@ -44,7 +44,7 @@ sequenceDiagram
     alt 修订号一致
         M-->>P: 新记录；派生数据已在同一次提交中重算
     else 期间被整理、遗忘或在别处修改
-        M-->>P: CodeConflict
+        M-->>P: KindConflict
         P->>M: Get(id)
         P-->>U: 显示最新内容，请用户确认后重试
     end

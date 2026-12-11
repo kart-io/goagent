@@ -29,6 +29,8 @@ type StreamEvent struct {
 	Tool    string                       `json:"tool,omitempty"`
 	Sources []interfaces.RetrievalSource `json:"sources,omitempty"`
 	Usage   *interfaces.TokenUsage       `json:"usage,omitzero"`
+	// Failure describes a failed or canceled parallel branch on branch_end.
+	Failure *FailureArtifact `json:"failure,omitzero"`
 }
 
 // StreamCapability lets callers explicitly distinguish final chunks, step
@@ -42,8 +44,8 @@ type StreamSource[I, O any] func(context.Context, I, func(StreamChunk[O]) error)
 
 // StreamRunnable provides Invoke, Stream, Batch, and Pipe from a single
 // execution source. The final chunk is emitted only after both the source and
-// the completion callbacks succeed, so no successful terminal chunk appears
-// after an error.
+// the final validators succeed, so no successful terminal chunk appears after
+// an error.
 type StreamRunnable[I, O any] struct {
 	*BaseRunnable[I, O]
 	source          StreamSource[I, O]
@@ -63,33 +65,13 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		return result, err
 	}
 	if r.source == nil {
-		return result, agentErrors.Newf(agentErrors.CodeInvalidConfig, "流式执行源未配置").WithComponent("stream_runnable").WithOperation("run")
+		return result, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
 	}
-	callbacks := r.GetConfig().Callbacks
-	callbackPanicked := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = panicToError(ctx, "stream_runnable", "run", recovered)
 		}
-		if err != nil && !callbackPanicked {
-			failure := err
-			if panicked, panicErr := NotifyCallbacks(ctx, "stream_runnable", "on_error", callbacks, func(cb Callback) error {
-				_ = cb.OnError(ctx, failure)
-				return nil
-			}); panicked {
-				// 配置验收时保留原错误；无验收时沿用回调异常优先的既有契约。
-				err = panicErr
-				if len(r.finalValidators) > 0 {
-					err = errors.Join(failure, panicErr)
-				}
-			}
-		}
 	}()
-	if callbackPanicked, err = NotifyCallbacks(ctx, "stream_runnable", "on_start", callbacks, func(cb Callback) error {
-		return cb.OnStart(ctx, input)
-	}); err != nil {
-		return result, err
-	}
 	var final StreamChunk[O]
 	finished := false
 	var emitErr error
@@ -103,7 +85,7 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		case chunk.Error != nil:
 			emitErr = chunk.Error
 		case finished:
-			emitErr = agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终块之后不能继续发送事件").WithComponent("stream_runnable").WithOperation("run")
+			emitErr = agentErrors.Newf(agentErrors.KindInternal, "最终块之后不能继续发送事件")
 		case chunk.Done:
 			final, finished = chunk, true
 		default:
@@ -128,15 +110,10 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		return result, io.ErrUnexpectedEOF
 	}
 	result = final.Data
-	if callbackPanicked, err = NotifyCallbacks(ctx, "stream_runnable", "on_end", callbacks, func(cb Callback) error {
-		return cb.OnEnd(ctx, result)
-	}); err != nil {
-		return result, err
-	}
 	for _, validate := range r.finalValidators {
 		if validate == nil {
 			var zero O
-			return zero, agentErrors.Newf(agentErrors.CodeInvalidConfig, "最终验收器不能为空").WithComponent("stream_runnable").WithOperation("run")
+			return zero, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终验收器不能为空")
 		}
 		if err = validate(ctx, result); err != nil {
 			var zero O
@@ -151,28 +128,6 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 	return result, err
 }
 
-// NotifyCallbacks invokes host callbacks in order and stops at the first error;
-// all components that call Callback share it. If a callback itself panics,
-// panicked is true and errors.As can detect *agentErrors.PanicError in err
-// (converted by the global PanicHandler). The caller should return that error,
-// not call the remaining callbacks, and not pass it to OnError, to avoid
-// recursion from callbacks handling their own panic (consistent with the
-// builder's handleError/notifyEnd). For notifications that ignore callback
-// errors (such as OnError), have call return nil.
-func NotifyCallbacks(ctx context.Context, component, operation string, callbacks []Callback, call func(Callback) error) (panicked bool, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			panicked, err = true, panicToError(ctx, component, operation, recovered)
-		}
-	}()
-	for _, cb := range callbacks {
-		if err = call(cb); err != nil {
-			return false, err
-		}
-	}
-	return false, nil
-}
-
 func (r *StreamRunnable[I, O]) Invoke(ctx context.Context, input I) (O, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -184,7 +139,7 @@ func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan Stre
 		return nil, err
 	}
 	if r.source == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "流式执行源未配置").WithComponent("stream_runnable").WithOperation("stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
 	}
 	output := make(chan StreamChunk[O], 1)
 	go func() {
@@ -217,12 +172,6 @@ func (r *StreamRunnable[I, O]) Pipe(next Runnable[O, any]) Runnable[I, any] {
 func (r *StreamRunnable[I, O]) WithConfig(config RunnableConfig) Runnable[I, O] {
 	clone := *r
 	clone.BaseRunnable = r.BaseRunnable.WithConfig(config)
-	return &clone
-}
-
-func (r *StreamRunnable[I, O]) WithCallbacks(callbacks ...Callback) Runnable[I, O] {
-	clone := *r
-	clone.BaseRunnable = r.BaseRunnable.WithCallbacks(callbacks...)
 	return &clone
 }
 
@@ -262,10 +211,9 @@ func forwardRunnableStream[T any](ctx context.Context, stream <-chan StreamChunk
 }
 
 // WithFinalValidator appends validators that run before a successful terminal
-// result is published; WithConfig and WithCallbacks keep these validators.
-// Validation runs after the completion callbacks and must be read-only and safe
-// to call repeatedly; it does not roll back callbacks or external effects that
-// have already run.
+// result is published; WithConfig keeps these validators.
+// Validation must be read-only and safe to call repeatedly; it does not roll
+// back external effects that have already run.
 func (r *StreamRunnable[I, O]) WithFinalValidator(validators ...func(context.Context, O) error) *StreamRunnable[I, O] {
 	copy := *r
 	copy.finalValidators = append(append([]func(context.Context, O) error(nil), r.finalValidators...), validators...)

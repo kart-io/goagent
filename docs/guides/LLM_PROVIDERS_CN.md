@@ -103,7 +103,7 @@ client, err := createClient(os.Getenv("LLM_PROVIDER"))
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{Client: client})
 ```
 
 上例中 API Key 从各自的环境变量读取。原生工具循环要求客户端实现 `ToolStreamClient`，选择提供商时先查 [能力矩阵](PROVIDER_CAPABILITIES_CN.md)。
@@ -126,7 +126,7 @@ if err != nil {
 }
 ```
 
-分类依赖 `*llm.ProviderError`，各 Provider 的流式与非流式请求失败都会构造它。在 Builder 中重试模型请求用 `WithRequestError(n, builder.RetryTransient(n, nil))`，见 [核心 API](../api/CORE_API.md#模型请求恢复)。
+分类依赖 `*llm.ProviderError`，各 Provider 的流式与非流式请求失败都会构造它。在 `builder.Spec` 中重试模型请求时，配置 `LoopConfig.MaxRequestRecoveries` 与 `HooksConfig.RequestErrorHooks`（配合 `tools.HookSpec{Name: "retry-transient"}` 和 `builder.RetryTransient(n, nil)`），见 [核心 API](../api/CORE_API.md#模型请求恢复)。
 
 ## 超时
 

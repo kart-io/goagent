@@ -154,7 +154,7 @@ func encodeCachedTurn(t *llm.StreamChunk) ([]byte, error) {
 func decodeCachedTurn(b []byte) (*llm.StreamChunk, error) {
 	body, ok := strings.CutPrefix(string(b), cachedTurnMagic)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "缓存的模型回合缺少 %q 前缀", cachedTurnMagic).WithComponent("builder").WithOperation("decode_cached_turn")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "缓存的模型回合缺少 %q 前缀", cachedTurnMagic)
 	}
 	var t llm.StreamChunk
 	if err := json.Unmarshal([]byte(body), &t); err != nil {

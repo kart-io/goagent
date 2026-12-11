@@ -18,16 +18,6 @@ import (
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
-// DurableIntentVersioner versions otherwise opaque tool implementation semantics.
-type DurableIntentVersioner interface{ DurableIntentVersion() string }
-
-// InterruptibleTool declares that the tool may call durable.AwaitInput
-// mid-execution; ok being false means it is not declared. version is the
-// durable intent version and is required when enabled.
-type InterruptibleTool interface {
-	InterruptibleVersion() (version string, ok bool)
-}
-
 // DurablePolicyProvider specifies an explicit journal policy for composite calls.
 type DurablePolicyProvider interface {
 	DurableOperationPolicy() durable.OperationPolicy
@@ -43,14 +33,10 @@ type DurableCallPolicyProvider interface {
 	DurableCallPolicy(args map[string]any) (policy durable.OperationPolicy, declared bool)
 }
 
-// DispatchTimeoutProvider declares the tool's timeout when called through the
-// Dispatcher; a positive value replaces DispatchConfig.Timeout, and 0 keeps it.
-type DispatchTimeoutProvider interface{ DispatchTimeout() time.Duration }
-
 // RunnableToolConfig defines trusted codecs and version identity. ModelInvoking is
 // a host declaration, not a mechanism to discover hidden SDK requests.
 // CleanupTimeout bounds OwnedRunnable.Close after parent cancellation; 0 means 5s.
-// Timeout is passed to the Dispatcher via DispatchTimeoutProvider; 0 keeps the
+// Timeout is passed to the Dispatcher via ToolMetadata.Timeout; 0 keeps the
 // Dispatcher default. Sub-agents usually need it raised explicitly. It has no
 // effect when Invoke is called directly; the timeout is then determined by the
 // caller's ctx.
@@ -71,7 +57,7 @@ type DispatchTimeoutProvider interface{ DispatchTimeout() time.Duration }
 // policy limit, because recursive delegation would otherwise never stop: 0
 // means constants.DefaultRunnableToolMaxDepth and UnlimitedRunnableDepth removes the cap.
 // ConcurrentCalls declares that calls may run in the same parallel round as
-// other concurrent tools (interfaces.ConcurrentCallTool). Only the host knows
+// other concurrent tools (interfaces.ToolMetadata.ConcurrentSafe). Only the host knows
 // whether the subflow has side effects, so it defaults to false and the
 // Dispatcher runs such a round serially.
 type RunnableToolConfig[I, O any] struct {
@@ -99,10 +85,7 @@ const UnlimitedRunnableDepth = -1
 // NewRunnableTool adapts a fixed runnable without taking ownership of its resources.
 func NewRunnableTool[I, O any](run core.Runnable[I, O], cfg RunnableToolConfig[I, O]) (interfaces.Tool, error) {
 	if nilRunnable(run) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "runnable required").
-			WithComponent("runnable_tool").
-			WithOperation("initialize").
-			WithContext("tool_name", cfg.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "runnable required")
 	}
 	t, err := newRunnableTool(cfg)
 	if err != nil {
@@ -121,10 +104,7 @@ type OwnedRunnable[I, O any] struct {
 // NewRunnableToolFactory creates a new child session for each actual invocation.
 func NewRunnableToolFactory[I, O any](factory func(context.Context) (OwnedRunnable[I, O], error), cfg RunnableToolConfig[I, O]) (interfaces.Tool, error) {
 	if factory == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "runnable factory required").
-			WithComponent("runnable_tool").
-			WithOperation("initialize").
-			WithContext("tool_name", cfg.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "runnable factory required")
 	}
 	t, err := newRunnableTool(cfg)
 	if err != nil {
@@ -148,20 +128,14 @@ func nilRunnable(value any) bool {
 
 func newRunnableTool[I, O any](cfg RunnableToolConfig[I, O]) (*runnableTool[I, O], error) {
 	if cfg.Name == "" || strings.TrimSpace(cfg.Name) != cfg.Name || cfg.Version == "" || cfg.Decode == nil || cfg.Encode == nil || cfg.MaxAttempts < 0 || cfg.MaxDepth < UnlimitedRunnableDepth || cfg.CleanupTimeout < 0 || cfg.Timeout < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool requires name, version, codecs, valid attempts, depth, cleanup timeout and timeout").
-			WithComponent("runnable_tool").
-			WithOperation("initialize").
-			WithContext("tool_name", cfg.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool requires name, version, codecs, valid attempts, depth, cleanup timeout and timeout")
 	}
 	var schema jsonschema.Schema
 	if err := json.Unmarshal([]byte(cfg.ArgsSchema), &schema); err != nil {
 		return nil, err
 	}
 	if schema.Type != "object" {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool schema must be object").
-			WithComponent("runnable_tool").
-			WithOperation("initialize").
-			WithContext("tool_name", cfg.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool schema must be object")
 	}
 	resolved, err := schema.Resolve(nil)
 	if err != nil {
@@ -178,10 +152,9 @@ func newRunnableTool[I, O any](cfg RunnableToolConfig[I, O]) (*runnableTool[I, O
 	}
 	return &runnableTool[I, O]{config: cfg, schema: resolved}, nil
 }
-func (t *runnableTool[I, O]) Name() string                 { return t.config.Name }
-func (t *runnableTool[I, O]) Description() string          { return t.config.Description }
-func (t *runnableTool[I, O]) ArgsSchema() string           { return t.config.ArgsSchema }
-func (t *runnableTool[I, O]) DurableIntentVersion() string { return t.config.Version }
+func (t *runnableTool[I, O]) Name() string        { return t.config.Name }
+func (t *runnableTool[I, O]) Description() string { return t.config.Description }
+func (t *runnableTool[I, O]) ArgsSchema() string  { return t.config.ArgsSchema }
 func (t *runnableTool[I, O]) DurableOperationPolicy() durable.OperationPolicy {
 	if t.config.Resumable {
 		return durable.OperationPolicy{MaxAttempts: t.config.MaxAttempts, Resumable: true}
@@ -189,11 +162,15 @@ func (t *runnableTool[I, O]) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 1}
 }
 
-func (t *runnableTool[I, O]) DispatchTimeout() time.Duration { return t.config.Timeout }
+// Descriptor implements interfaces.DescribedTool.
+func (t *runnableTool[I, O]) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{
+		IntentVersion:  t.config.Version,
+		ConcurrentSafe: t.config.ConcurrentCalls,
+		Timeout:        t.config.Timeout,
+	}
+}
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool from
-// RunnableToolConfig.ConcurrentCalls.
-func (t *runnableTool[I, O]) SupportsConcurrentCalls() bool { return t.config.ConcurrentCalls }
 func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolInput) (out *interfaces.ToolOutput, err error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -206,22 +183,16 @@ func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolI
 		return nil, err
 	}
 	if t.config.Resumable && !durable.HasJournal(ctx) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "resumable tool %q requires a journaled dispatcher call", t.config.Name).
-			WithComponent("runnable_tool").
-			WithOperation("invoke").
-			WithContext("tool_name", t.config.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "resumable tool %q requires a journaled dispatcher call", t.config.Name)
 	}
 	if input == nil || input.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool object arguments required").
-			WithComponent("runnable_tool").
-			WithOperation("invoke").
-			WithContext("tool_name", t.config.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool object arguments required")
 	}
 	// 参数问题在启动子会话之前发现，可交还模型改正；Decode 只有返回 *ArgumentError 才可恢复。
 	// 子会话及其内层工具的错误一律定性为本工具的执行失败，不能被外层当作参数错误。
 	if err = toolargs.Validate(t.schema, input.Args); err != nil {
 		message := err.Error()
-		if detail, ok := err.(*agentErrors.AgentError); ok {
+		if detail, ok := err.(*agentErrors.Error); ok {
 			message = detail.Message
 		}
 		return nil, &ArgumentError{Message: message, Err: err}
@@ -247,10 +218,7 @@ func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolI
 			return nil, Settle(ctx, e)
 		}
 		if owned.Close == nil || nilRunnable(owned.Runnable) {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "owned runnable and cleanup required").
-				WithComponent("runnable_tool").
-				WithOperation("invoke").
-				WithContext("tool_name", t.config.Name)
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "owned runnable and cleanup required")
 		}
 		run = owned.Runnable
 	}

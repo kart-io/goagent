@@ -15,10 +15,11 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // ErrClosed means the Store is closed and accepts no new Lock.
-var ErrClosed = agentErrors.New(agentErrors.CodeStoreConnection, "leasestore 已关闭")
+var ErrClosed = agentErrors.New(agentErrors.KindUnavailable, "leasestore 已关闭")
 
 // Config configures a Store. A zero duration selects the default.
 type Config struct {
@@ -55,6 +56,9 @@ type Config struct {
 	// OnError receives errors swallowed in the background and on unlock
 	// (renew, cleanup, release); it may be nil.
 	OnError func(op string, err error)
+	// Clock supplies the instance-level clock for cleanup intervals and session
+	// timestamps. Nil uses interfaces.SystemClock().
+	Clock interfaces.Clock
 }
 
 // Store implements durable.Store and durable.Scoped on a Backend.
@@ -62,7 +66,7 @@ type Config struct {
 // A lock is a lease with an expiry: it is renewed in the background, and after
 // the holder crashes it expires after LeaseTTL so another instance can take
 // over. Every write carries the lease token, and a holder that was taken over
-// gets errors.ErrLeaseLost. Inside one process each ID also has a gate held
+// gets durable.ErrLeaseLost. Inside one process each ID also has a gate held
 // until that holder unlocks, so an old holder never borrows a new holder's
 // token.
 type Store struct {
@@ -98,7 +102,7 @@ var (
 // New validates cfg and starts background renewal.
 func New(cfg Config) (*Store, error) {
 	if cfg.Backend == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "leasestore 需要 Backend")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore 需要 Backend")
 	}
 	if cfg.RenewBackend == nil {
 		cfg.RenewBackend = cfg.Backend
@@ -119,7 +123,7 @@ func New(cfg Config) (*Store, error) {
 		cfg.ExpiredGrace = 10 * cfg.LeaseTTL
 	}
 	if cfg.LeaseTTL < 0 || cfg.RenewInterval <= 0 || cfg.RenewInterval >= cfg.LeaseTTL || cfg.PollInterval < 0 || cfg.OpTimeout < 0 || cfg.ExpiredGrace < 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "leasestore 配置无效：须满足 0 < RenewInterval < LeaseTTL，其余时长非负")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore 配置无效：须满足 0 < RenewInterval < LeaseTTL，其余时长非负")
 	}
 	if cfg.Owner == "" {
 		host, _ := os.Hostname()
@@ -150,10 +154,12 @@ func (s *Store) opContext() (context.Context, context.CancelFunc) {
 }
 
 func lockUnavailable(ctx context.Context) error {
-	return fmt.Errorf("%w: %w", agentErrors.ErrLockUnavailable, ctx.Err())
+	return fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
 }
 
-// Lock implements durable.Store.
+// Lock implements durable.Store. The returned unlock reports a failed lease
+// release through OnError and still returns nil; the lease then blocks this ID,
+// in this process too, until it expires after LeaseTTL.
 func (s *Store) Lock(ctx context.Context, id string) (func() error, error) {
 	return s.lock(ctx, "", id)
 }
@@ -338,7 +344,7 @@ func (s *Store) saveAll(ctx context.Context, ns string, writes []durable.Write) 
 	for i, write := range writes {
 		l, ok := s.held(ns, write.ID)
 		if !ok {
-			return fmt.Errorf("%w：本进程未持有 %q 的锁", agentErrors.ErrLeaseLost, write.ID)
+			return fmt.Errorf("%w：本进程未持有 %q 的锁", durable.ErrLeaseLost, write.ID)
 		}
 		data, err := json.Marshal(write.Snapshot)
 		if err != nil {
@@ -387,7 +393,7 @@ func (s *Store) RemoveScope(ctx context.Context, name string) error {
 // retry or recovery window.
 func (s *Store) PruneRemoved(ctx context.Context, olderThan time.Duration) error {
 	if olderThan < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
 	}
 	return s.cfg.Backend.PruneScopes(ctx, olderThan)
 }
@@ -405,12 +411,19 @@ func (s *Store) StopRenew(match func(Lease) bool) {
 	}
 }
 
+func (s *Store) now() time.Time {
+	if s == nil || s.cfg.Clock == nil {
+		return time.Now()
+	}
+	return s.cfg.Clock.Now()
+}
+
 // background 定期批量续约本进程持有的租约，并清理过期已久的租约。
 func (s *Store) background() {
 	defer close(s.renewDone)
 	ticker := time.NewTicker(s.cfg.RenewInterval)
 	defer ticker.Stop()
-	lastCleanup := time.Now()
+	lastCleanup := s.now()
 	for {
 		select {
 		case <-s.stop:
@@ -418,8 +431,8 @@ func (s *Store) background() {
 		case <-ticker.C:
 		}
 		s.renew()
-		if time.Since(lastCleanup) >= s.cfg.ExpiredGrace {
-			lastCleanup = time.Now()
+		if s.now().Sub(lastCleanup) >= s.cfg.ExpiredGrace {
+			lastCleanup = s.now()
 			// 持久操作 ID 由执行键派生，崩溃留下的租约可能永远不会再被获取；
 			// 删除是安全的，旧持有者写入时因令牌不存在而被拒。
 			ctx, cancel := s.opContext()
@@ -449,7 +462,8 @@ func (s *Store) renew() {
 // Close rejects new Locks, waits until ctx ends for current holders to unlock,
 // then stops renewal and releases the remaining leases. It does not close the
 // Backend. On timeout it returns the ctx error, and later writes of holders
-// still running may fail because their lease was taken over.
+// still running may fail because their lease was taken over; a goroutine keeps
+// waiting for them until they all unlock.
 func (s *Store) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {

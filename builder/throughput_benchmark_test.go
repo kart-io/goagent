@@ -29,8 +29,8 @@ func BenchmarkAgentSessions(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			model := &throughputModel{}
-			factory := func() *SimpleAgent {
-				a, err := NewSimpleBuilder(model).Build()
+			factory := func() *ConfigurableAgent {
+				a, err := Build(context.Background(), Spec{Client: model})
 				if err != nil {
 					b.Fatal(err)
 				}

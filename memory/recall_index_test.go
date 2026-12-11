@@ -102,6 +102,14 @@ func TestBigramIndexEquivalentToRecall(t *testing.T) {
 	for _, ds := range benchDatasets(t) {
 		for _, n := range []int{150, 1000} { // 150 < minIndexedRecords：不建索引的路径
 			t.Run(fmt.Sprintf("%s/%d", ds.name, n), func(t *testing.T) {
+				t.Parallel()
+				queries := 1000
+				if testing.Short() {
+					if n >= minIndexedRecords {
+						t.Skip("-short 下跳过建索引规模的暴力对照，CI 全量运行")
+					}
+					queries = 100
+				}
 				m := manualCompaction(durableMemory(t, newHookStore(t), Config{}))
 				now := time.Unix(1_800_500_000, 0).UTC()
 				m.now = func() time.Time { return now }
@@ -133,7 +141,7 @@ func TestBigramIndexEquivalentToRecall(t *testing.T) {
 						requireSameRanking(t, want, got, q)
 					}
 				}
-				check("基础快照", 1000)
+				check("基础快照", queries)
 
 				// 覆盖层：修改正文、失效、恢复、删除、新增，不压缩，基础索引被遮蔽的部分由覆盖层补上。
 				_, err = m.mutate(ctx, testNS, "", func(t *tx) error {
@@ -165,7 +173,7 @@ func TestBigramIndexEquivalentToRecall(t *testing.T) {
 				require.NoError(t, err)
 				h := headOf(t, m)
 				require.Positive(t, h.OverlayItems, "这些修改留在覆盖层中")
-				check("基础快照加覆盖层", 1000)
+				check("基础快照加覆盖层", queries)
 			})
 		}
 	}

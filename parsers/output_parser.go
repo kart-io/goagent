@@ -3,6 +3,7 @@ package parsers
 import (
 	"context"
 	"fmt"
+	"iter"
 	"reflect"
 	"regexp"
 	"slices"
@@ -57,9 +58,7 @@ func (p *BaseOutputParser[T]) GetType() string {
 // Parse 需要由子类实现
 func (p *BaseOutputParser[T]) Parse(ctx context.Context, text string) (T, error) {
 	var zero T
-	return zero, agentErrors.New(agentErrors.CodeNotImplemented, "Parse method must be implemented").
-		WithComponent("base_output_parser").
-		WithOperation("parse")
+	return zero, agentErrors.New(agentErrors.KindInternal, "Parse method must be implemented")
 }
 
 // GetFormatInstructions 需要由子类实现
@@ -90,21 +89,21 @@ func (p *JSONOutputParser[T]) Parse(ctx context.Context, text string) (T, error)
 	// 提取 JSON（支持 markdown 代码块）
 	jsonStr := p.extractJSON(text)
 	if jsonStr == "" {
-		return result, agentErrors.Wrap(agentErrors.ErrParseFailed, agentErrors.CodeParserInvalidJSON, "no JSON found in output").
-			WithComponent("json_parser").
-			WithOperation("parse").
-			WithContext("text_length", len(text))
+		return result, agentErrors.Wrap(ErrParseFailed, agentErrors.KindInternal, "no JSON found in output")
 	}
 
-	// 解析 JSON
-	if err := json.Unmarshal([]byte(jsonStr), &result); err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserInvalidJSON, "failed to unmarshal JSON").
-			WithComponent("json_parser").
-			WithOperation("parse").
-			WithContext("json_snippet", jsonStr[:min(100, len(jsonStr))])
+	err := json.Unmarshal([]byte(jsonStr), &result)
+	if err == nil {
+		return result, nil
 	}
-
-	return result, nil
+	// "[1]" 这类引用本身是合法 JSON，但解码不进 T，继续尝试后面的合法片段。
+	for span := range jsonSpans(text) {
+		var next T
+		if json.Unmarshal([]byte(span), &next) == nil {
+			return next, nil
+		}
+	}
+	return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal JSON")
 }
 
 // extractJSON 从文本中提取 JSON
@@ -125,36 +124,62 @@ func (p *JSONOutputParser[T]) extractJSON(text string) string {
 		}
 	}
 
-	// 尝试提取纯 JSON（查找 { } 或 [ ]）
-	// 优化：延迟 TrimSpace，只在需要时执行
-	// 找到第一个 { 或 [
-	startIdx := -1
-	startChar := byte(0)
-	for i := 0; i < len(text); i++ {
-		ch := text[i]
-		if ch == '{' || ch == '[' {
-			startIdx = i
-			startChar = ch
-			break
-		}
+	for span := range jsonSpans(text) {
+		return detach(text, span)
 	}
-
-	if startIdx == -1 {
+	first := strings.IndexAny(text, "{[")
+	if first == -1 {
 		return ""
 	}
 
-	// 找到对应的结束符
-	endChar := byte('}')
-	if startChar == '[' {
-		endChar = ']'
+	// 没有合法候选时沿用首个候选：配平片段交给 Unmarshal 报出具体错误，非严格模式取到末尾。
+	if end := balancedEnd(text, first); end != -1 {
+		return detach(text, text[first:end+1])
 	}
+	if !p.strict {
+		return detach(text, text[first:])
+	}
+	return ""
+}
 
+// jsonSpans 依次产出文本中配平且合法的顶层 JSON 片段：前置文本里的 "{name}"、未闭合的 "[" 都会被跳过。
+// 产出过的片段整段跳过，不再拆出其中的子对象，否则外层解码失败时会拿内层对象解码成零值；
+// 不合法的配平片段（如 "[见附录 {...}]"）仍会进入内部继续找。
+func jsonSpans(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		failed := 0
+		for i := 0; i < len(text) && failed < maxFailedCandidates; i++ {
+			if text[i] != '{' && text[i] != '[' {
+				continue
+			}
+			end := balancedEnd(text, i)
+			if end == -1 || !json.Valid([]byte(text[i:end+1])) {
+				failed++
+				continue
+			}
+			if !yield(text[i : end+1]) {
+				return
+			}
+			i = end
+		}
+	}
+}
+
+// maxFailedCandidates 限制未能取出合法 JSON 的起点数：每个都可能扫到文本末尾，不设上限时括号密集的文本是平方复杂度。
+const maxFailedCandidates = 16
+
+// balancedEnd 返回从 start 处的 '{' 或 '[' 开始、与之配平的结束符下标，未配平时返回 -1。字符串内的括号不参与配对。
+func balancedEnd(text string, start int) int {
+	open := text[start]
+	closing := byte('}')
+	if open == '[' {
+		closing = ']'
+	}
 	depth := 0
 	inString := false
 	escaped := false
-	for i := startIdx; i < len(text); i++ {
+	for i := start; i < len(text); i++ {
 		ch := text[i]
-		// 字符串内的括号不参与配对
 		if inString {
 			switch {
 			case escaped:
@@ -169,32 +194,24 @@ func (p *JSONOutputParser[T]) extractJSON(text string) string {
 		switch ch {
 		case '"':
 			inString = true
-		case startChar:
+		case open:
 			depth++
-		case endChar:
+		case closing:
 			depth--
 			if depth == 0 {
-				extracted := text[startIdx : i+1]
-				// 优化：对于大文本中的小 JSON，使用 Clone 释放原字符串内存
-				if len(text) > 1000 && len(extracted) < len(text)/10 {
-					return strings.Clone(extracted)
-				}
-				return extracted
+				return i
 			}
 		}
 	}
+	return -1
+}
 
-	// 如果不是严格模式，返回从起始位置到末尾
-	if !p.strict {
-		extracted := text[startIdx:]
-		// 优化：对于大文本中的小片段，使用 Clone
-		if len(text) > 1000 && len(extracted) < len(text)/10 {
-			return strings.Clone(extracted)
-		}
-		return extracted
+// detach 对大文本中的小片段做拷贝，避免片段长期引用整段原文。
+func detach(text, extracted string) string {
+	if len(text) > 1000 && len(extracted) < len(text)/10 {
+		return strings.Clone(extracted)
 	}
-
-	return ""
+	return extracted
 }
 
 // extractJSONOptimized 是优化后的 extractJSON 实现（用于基准测试对比）
@@ -250,7 +267,8 @@ func (p *JSONOutputParser[T]) generateExample() string {
 // 支持自定义字段的结构化解析
 type StructuredOutputParser[T any] struct {
 	*BaseOutputParser[T]
-	schema map[string]FieldSchema // 字段模式
+	schema   map[string]FieldSchema    // 字段模式
+	patterns map[string]*regexp.Regexp // 字段名到行首匹配模式
 }
 
 // FieldSchema 字段模式定义
@@ -263,9 +281,14 @@ type FieldSchema struct {
 
 // NewStructuredOutputParser 创建结构化输出解析器
 func NewStructuredOutputParser[T any](schema map[string]FieldSchema) *StructuredOutputParser[T] {
+	patterns := make(map[string]*regexp.Regexp, len(schema))
+	for fieldName := range schema {
+		patterns[fieldName] = regexp.MustCompile(`(?m)^[\t ]*(?:(?:[-*+>]|\d+[.)])[\t ]+)?(?:\*\*)?` + regexp.QuoteMeta(fieldName) + `(?:\*\*)?:(?:\*\*)?[\t ]*(.*)$`)
+	}
 	return &StructuredOutputParser[T]{
 		BaseOutputParser: NewBaseOutputParser[T](),
 		schema:           schema,
+		patterns:         patterns,
 	}
 }
 
@@ -285,11 +308,7 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	// 检查必需字段
 	for fieldName, schema := range p.schema {
 		if schema.Required && fields[fieldName] == "" {
-			return result, agentErrors.Wrap(agentErrors.ErrMissingField, agentErrors.CodeParserMissingField, "required field not found").
-				WithComponent("structured_parser").
-				WithOperation("parse").
-				WithContext("field", fieldName).
-				WithContext("field_type", schema.Type)
+			return result, agentErrors.Wrap(ErrMissingField, agentErrors.KindInvalidInput, "required field not found")
 		}
 	}
 
@@ -297,11 +316,7 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	for fieldName, value := range fields {
 		converted, err := convertFieldValue(value, p.schema[fieldName].Type)
 		if err != nil {
-			return result, agentErrors.Wrap(agentErrors.ErrTypeConversion, agentErrors.CodeParserFailed, "field value does not match schema type").
-				WithComponent("structured_parser").
-				WithOperation("parse").
-				WithContext("field", fieldName).
-				WithContext("field_type", p.schema[fieldName].Type)
+			return result, agentErrors.Wrap(ErrTypeConversion, agentErrors.KindInternal, "field value does not match schema type")
 		}
 		typed[fieldName] = converted
 	}
@@ -309,17 +324,11 @@ func (p *StructuredOutputParser[T]) Parse(ctx context.Context, text string) (T, 
 	// 构造 JSON 并解析
 	jsonData, err := json.Marshal(typed)
 	if err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserFailed, "failed to marshal fields to JSON").
-			WithComponent("structured_parser").
-			WithOperation("parse").
-			WithContext("fields_count", len(fields))
+		return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to marshal fields to JSON")
 	}
 
 	if err := json.Unmarshal(jsonData, &result); err != nil {
-		return result, agentErrors.Wrap(err, agentErrors.CodeParserFailed, "failed to unmarshal to result type").
-			WithComponent("structured_parser").
-			WithOperation("parse").
-			WithContext("fields_count", len(fields))
+		return result, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal to result type")
 	}
 
 	return result, nil
@@ -338,28 +347,15 @@ func convertFieldValue(value, fieldType string) (any, error) {
 	return value, nil
 }
 
-// extractField 从文本中提取字段值
+// extractField 从文本中提取字段值。字段名须位于行首，允许缩进、列表或引用前缀与 ** 加粗，避免 id 命中 paid: 这类子串。
 func (p *StructuredOutputParser[T]) extractField(text, fieldName string) string {
-	// 查找 "field_name: value" 模式
-	patterns := []string{
-		fmt.Sprintf("%s: ", fieldName),
-		fmt.Sprintf("%s:", fieldName),
-		fmt.Sprintf("**%s**: ", fieldName),
-		fmt.Sprintf("**%s**:", fieldName),
+	re := p.patterns[fieldName]
+	if re == nil {
+		return ""
 	}
-
-	for _, pattern := range patterns {
-		idx := strings.Index(text, pattern)
-		if idx != -1 {
-			start := idx + len(pattern)
-			end := strings.Index(text[start:], "\n")
-			if end == -1 {
-				return strings.TrimSpace(text[start:])
-			}
-			return strings.TrimSpace(text[start : start+end])
-		}
+	if m := re.FindStringSubmatch(text); m != nil {
+		return strings.TrimSpace(m[1])
 	}
-
 	return ""
 }
 
@@ -498,11 +494,7 @@ func (p *EnumOutputParser) Parse(ctx context.Context, text string) (string, erro
 		}
 	}
 
-	return "", agentErrors.Wrap(agentErrors.ErrInvalidFormat, agentErrors.CodeParserFailed, "value is not in allowed enum values").
-		WithComponent("enum_parser").
-		WithOperation("parse").
-		WithContext("value", text).
-		WithContext("allowed_values", p.allowedValues)
+	return "", agentErrors.Wrap(ErrInvalidFormat, agentErrors.KindInternal, "value is not in allowed enum values")
 }
 
 // GetFormatInstructions 获取格式化指令
@@ -542,12 +534,7 @@ func (p *BooleanOutputParser) Parse(ctx context.Context, text string) (bool, err
 		}
 	}
 
-	return false, agentErrors.Wrap(agentErrors.ErrParseFailed, agentErrors.CodeParserFailed, "cannot determine boolean value from text").
-		WithComponent("boolean_parser").
-		WithOperation("parse").
-		WithContext("text", text).
-		WithContext("true_values", p.trueValues).
-		WithContext("false_values", p.falseValues)
+	return false, agentErrors.Wrap(ErrParseFailed, agentErrors.KindInternal, "cannot determine boolean value from text")
 }
 
 // chineseBooleanPhrases 按顺序匹配：中文没有词边界，否定和固定搭配须先于单字判断。
@@ -613,9 +600,7 @@ func (p *RegexOutputParser) Parse(ctx context.Context, text string) (map[string]
 	for fieldName, pattern := range p.patterns {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidInput, "invalid regex pattern").
-				WithContext("field", fieldName).
-				WithContext("pattern", pattern)
+			return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "invalid regex pattern")
 		}
 
 		matches := re.FindStringSubmatch(text)
@@ -663,13 +648,10 @@ func (p *ChainOutputParser[T]) Parse(ctx context.Context, text string) (T, error
 	}
 
 	if lastErr == nil {
-		lastErr = agentErrors.ErrNoParsers
+		lastErr = ErrNoParsers
 	}
 	var zero T
-	return zero, agentErrors.Wrap(lastErr, agentErrors.CodeParserFailed, "all parsers in chain failed").
-		WithComponent("chain_parser").
-		WithOperation("parse").
-		WithContext("parsers_count", len(p.parsers))
+	return zero, agentErrors.Wrap(lastErr, agentErrors.KindInternal, "all parsers in chain failed")
 }
 
 // GetFormatInstructions 获取格式化指令
@@ -686,12 +668,4 @@ func (p *ChainOutputParser[T]) GetType() string {
 		return p.parsers[0].GetType()
 	}
 	return "unknown"
-}
-
-// min returns the minimum of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

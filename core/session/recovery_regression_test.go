@@ -101,3 +101,30 @@ func TestRecorderEventOwnership(t *testing.T) {
 	opened[0].Data[5] = '7'
 	require.JSONEq(t, `{"v":1}`, string(r2.Events()[0].Data))
 }
+
+func TestFileStoreDeleteDropsReadCache(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ev := Event{Type: constants.SessionEventTurnStart, Data: json.RawMessage(`{"input":"一"}`)}
+	for _, id := range []string{"a", "b"} {
+		_, err := s.Append(ctx, id, 0, ev)
+		require.NoError(t, err)
+		_, err = s.Read(ctx, id, 0)
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.Delete(ctx, "a"))
+	require.NoError(t, s.Delete(ctx, "missing"))
+	s.mu.Lock()
+	_, a := s.cache["a"]
+	_, b := s.cache["b"]
+	s.mu.Unlock()
+	require.False(t, a, "删除的会话不应留下读取位置缓存")
+	require.True(t, b)
+
+	_, err = s.Append(ctx, "a", 0, ev)
+	require.NoError(t, err)
+	got, err := s.Read(ctx, "a", 0)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+}

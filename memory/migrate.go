@@ -78,7 +78,7 @@ type MigrationReport struct {
 // 导入之后为有效记录补写向量，失败时留给 Reindex(false)。返回的错误汇总各命名空间的冲突与失败，报告给出逐个结果。
 func (m *Memory) MigrateFromStore(ctx context.Context, legacy MigrationSource, namespaces [][]string, opts MigrateOptions) (MigrationReport, error) {
 	if legacy.Store == nil {
-		return MigrationReport{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "迁移需要旧存储").WithComponent("memory").WithOperation("migrate")
+		return MigrationReport{}, agentErrors.Newf(agentErrors.KindInvalidInput, "迁移需要旧存储")
 	}
 	jobs, err := legacyJobs(ctx, legacy.Store)
 	if err != nil {
@@ -251,7 +251,7 @@ func legacyJobs(ctx context.Context, src store.Store) ([]Job, error) {
 func decodeLegacy(v *store.Value, out any) error {
 	text, ok := v.Value.(string)
 	if !ok {
-		return agentErrors.Newf(agentErrors.CodeStoreSerialization, "旧记忆数据 %q 不是 JSON 文本", v.Key).WithComponent("memory").WithOperation("migrate")
+		return agentErrors.Newf(agentErrors.KindInternal, "旧记忆数据 %q 不是 JSON 文本", v.Key)
 	}
 	return json.Unmarshal([]byte(text), out)
 }
@@ -279,7 +279,7 @@ func clearLegacy(ctx context.Context, legacy MigrationSource, ns []string, jobs 
 	}
 	for _, j := range jobs {
 		if slices.Equal(j.Namespace, ns) {
-			if err := legacy.Store.Delete(ctx, legacyJobsNS, j.Key); err != nil && !agentErrors.IsCode(err, agentErrors.CodeStoreNotFound) {
+			if err := legacy.Store.Delete(ctx, legacyJobsNS, j.Key); err != nil && !agentErrors.IsKind(err, agentErrors.KindNotFound) {
 				errs = append(errs, err)
 			}
 		}

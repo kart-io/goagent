@@ -54,9 +54,13 @@ func (s *Service) Prune(ctx context.Context, a Actor) (map[string]int, error) {
 }
 
 func (s *Service) pruneTasks(ctx context.Context, tx Tx, tenant string, now time.Time, counts map[string]int) error {
+	// dead 已是终态，不再等它；回收任务时连同它的投递记录一起删除。
 	undelivered := map[string]bool{}
+	settled := map[string][]Meta{}
 	if e := each(ctx, tx, "outbox", tenant, Query{}, func(d Delivery) (bool, error) {
-		if d.State != "done" {
+		if d.State == "done" || d.State == "dead" {
+			settled[d.ResourceID] = append(settled[d.ResourceID], d.Meta)
+		} else {
 			undelivered[d.ResourceID] = true
 		}
 		return false, nil
@@ -80,6 +84,12 @@ func (s *Service) pruneTasks(ctx context.Context, tx Tx, tenant string, now time
 			}); e != nil {
 				return false, e
 			}
+		}
+		for _, d := range settled[task.ID] {
+			if e := tx.Delete(ctx, "outbox", tenant, d.ID, d.Revision); e != nil {
+				return false, e
+			}
+			counts["outbox"]++
 		}
 		counts["tasks"]++
 		return false, tx.Delete(ctx, "tasks", tenant, task.ID, task.Revision)

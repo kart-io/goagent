@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -224,7 +225,7 @@ func (g ToolGrant) Describe() string { return "本会话内允许 " + g.Tool + "
 func (g ToolGrant) Matches(call *tools.Call) bool { return call.Tool == g.Tool }
 
 func unsafeCommand(command string) bool {
-	return strings.ContainsAny(command, ";&|`$()<>\n\r'\"\\")
+	return strings.ContainsAny(command, constants.ShellMetachars)
 }
 
 // restrictedPrefix 供拒绝与询问规则使用：首词取文件名，带路径调用同一程序也算匹配。

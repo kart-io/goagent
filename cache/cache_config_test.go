@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestCacheConfigRejectsRetiredFields(t *testing.T) {
@@ -35,6 +34,6 @@ func TestCacheConfigUsesDeclaredTTL(t *testing.T) {
 	require.NoError(t, configured.Set(ctx, "configured", "value", 0))
 	require.Eventually(t, func() bool {
 		_, err := configured.Get(ctx, "configured")
-		return err == agentErrors.ErrCacheMiss
+		return err == ErrCacheMiss
 	}, time.Second, time.Millisecond, "默认TTL必须作用于实际写入的条目")
 }

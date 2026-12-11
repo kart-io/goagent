@@ -65,33 +65,33 @@ func TestArgumentErrorClassification(t *testing.T) {
 		message string
 		ok      bool
 	}{
-		"直接":                 {a, "id 必填", true},
-		"包装后取内层消息":           {fmt.Errorf("decode: %w", a), "id 必填", true},
-		"全部分支可恢复":            {errors.Join(a, b), "id 必填; amount 必须为正数", true},
-		"多重 %w":              {fmt.Errorf("%w / %w", a, b), "id 必填; amount 必须为正数", true},
-		"混入普通错误":             {errors.Join(a, errors.New("cleanup failed")), "", false},
-		"包装的 Join 混入普通错误":    {fmt.Errorf("x: %w", errors.Join(a, errors.New("cleanup failed"))), "", false},
-		"普通错误":               {errors.New("upstream"), "", false},
-		"nil":                {nil, "", false},
-		"空 Join":             {errors.Join(), "", false},
-		"原因为深度超限":            {&ArgumentError{Message: "x", Err: agentErrors.ErrNestedExecutionLimit}, "", false},
-		"原因为重入":              {&ArgumentError{Message: "x", Err: agentErrors.ErrDispatcherReentry}, "", false},
-		"原因为等待宿主":            {&ArgumentError{Message: "x", Err: agentErrors.ErrToolWorkflowWaiting}, "", false},
-		"与取消并列":              {errors.Join(a, context.Canceled), "", false},
-		"原因为超时":              {&ArgumentError{Message: "x", Err: context.DeadlineExceeded}, "", false},
-		"内层已定性":              {innerArg, "", false},
-		"内层原样返回的整条链":         {innerErr, "", false},
-		"包装的内层已定性":           {fmt.Errorf("outer: %w", innerArg), "", false},
-		"与内层已定性并列":           {errors.Join(a, innerArg), "", false},
-		"同类型的另一个值":           {&ArgumentError{Message: "内层"}, "内层", true},
-		"已标记的 AgentError":    {marked("url 必填"), "url 必填", true},
-		"包装的已标记":             {agentErrors.Wrap(marked("url 必填"), agentErrors.CodeToolExecution, "run"), "url 必填", true},
-		"已标记与参数错误并列":         {errors.Join(marked("url 必填"), a), "url 必填; id 必填", true},
-		"未标记的 INVALID_INPUT": {agentErrors.New(agentErrors.CodeInvalidInput, "access to namespace is not allowed"), "", false},
-		"已标记与未标记并列":          {errors.Join(marked("url 必填"), agentErrors.NewInvalidInputError("llm", "request", "400")), "", false},
-		"已标记但内层已定性":          {innerMarked, "", false},
-		"重新标记内层错误视为本层定性":     {agentErrors.Wrap(innerArg, agentErrors.CodeInvalidInput, "重新定性").MarkModelArgument(), "重新定性", true},
-		"已标记但原因为取消":          {agentErrors.Wrap(context.Canceled, agentErrors.CodeInvalidInput, "x").MarkModelArgument(), "", false},
+		"直接":                    {a, "id 必填", true},
+		"包装后取内层消息":              {fmt.Errorf("decode: %w", a), "id 必填", true},
+		"全部分支可恢复":               {errors.Join(a, b), "id 必填; amount 必须为正数", true},
+		"多重 %w":                 {fmt.Errorf("%w / %w", a, b), "id 必填; amount 必须为正数", true},
+		"混入普通错误":                {errors.Join(a, errors.New("cleanup failed")), "", false},
+		"包装的 Join 混入普通错误":       {fmt.Errorf("x: %w", errors.Join(a, errors.New("cleanup failed"))), "", false},
+		"普通错误":                  {errors.New("upstream"), "", false},
+		"nil":                   {nil, "", false},
+		"空 Join":                {errors.Join(), "", false},
+		"原因为深度超限":               {&ArgumentError{Message: "x", Err: ErrNestedExecutionLimit}, "", false},
+		"原因为重入":                 {&ArgumentError{Message: "x", Err: ErrDispatcherReentry}, "", false},
+		"原因为等待宿主":               {&ArgumentError{Message: "x", Err: ErrToolWorkflowWaiting}, "", false},
+		"与取消并列":                 {errors.Join(a, context.Canceled), "", false},
+		"原因为超时":                 {&ArgumentError{Message: "x", Err: context.DeadlineExceeded}, "", false},
+		"内层已定性":                 {innerArg, "", false},
+		"内层原样返回的整条链":            {innerErr, "", false},
+		"包装的内层已定性":              {fmt.Errorf("outer: %w", innerArg), "", false},
+		"与内层已定性并列":              {errors.Join(a, innerArg), "", false},
+		"同类型的另一个值":              {&ArgumentError{Message: "内层"}, "内层", true},
+		"已标记的 *errors.Error":    {marked("url 必填"), "url 必填", true},
+		"包装的已标记":                {agentErrors.Wrap(marked("url 必填"), agentErrors.KindInternal, "run"), "url 必填", true},
+		"已标记与参数错误并列":            {errors.Join(marked("url 必填"), a), "url 必填; id 必填", true},
+		"未标记的 KindInvalidInput": {agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"), "", false},
+		"已标记与未标记并列":             {errors.Join(marked("url 必填"), agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "llm", "request", "400")), "", false},
+		"已标记但内层已定性":             {innerMarked, "", false},
+		"重新标记内层错误视为本层定性":        {agentErrors.Wrap(innerArg, agentErrors.KindInvalidInput, "重新定性").MarkModelArgument(), "重新定性", true},
+		"已标记但原因为取消":             {agentErrors.Wrap(context.Canceled, agentErrors.KindInvalidInput, "x").MarkModelArgument(), "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			message, ok := argumentErrorMessage(c.err, settled)
@@ -133,10 +133,10 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 			calls++
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
 			authorized++
-			return nil
-		}}, tool)
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})}, tool)
 		for _, args := range []map[string]any{{}, {"id": ""}, {"id": 1}, {"id": "x", "extra": true}} {
 			out, err := modelCall(ctx, d, "lookup", &interfaces.ToolInput{Args: args})
 			require.NoError(t, err, args)
@@ -177,9 +177,9 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 		for _, fatal := range []error{
 			errors.New("upstream"),
 			errors.Join(&ArgumentError{Message: "x"}, errors.New("cleanup failed")),
-			agentErrors.ErrNestedExecutionLimit,
-			agentErrors.ErrDispatcherReentry,
-			&ArgumentError{Message: "x", Err: agentErrors.ErrNestedExecutionLimit},
+			ErrNestedExecutionLimit,
+			ErrDispatcherReentry,
+			&ArgumentError{Message: "x", Err: ErrNestedExecutionLimit},
 		} {
 			out, err = invoke(fatal)
 			require.Nil(t, out, fatal)
@@ -190,12 +190,13 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 		tool := NewBaseTool("op", "test", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
-			return &ArgumentError{Message: "denied"}
-		}}, tool)
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			return interfaces.AuthResult{}, &ArgumentError{Message: "denied"}
+		})}, tool)
 		out, err := modelCall(ctx, d, "op", &interfaces.ToolInput{Args: map[string]any{"id": "x"}})
 		require.Nil(t, out)
-		require.EqualError(t, err, "denied")
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)
+		require.ErrorContains(t, err, "denied")
 	})
 	t.Run("授权拒绝先于参数错误结果", func(t *testing.T) {
 		calls, authorized := 0, 0
@@ -203,13 +204,14 @@ func TestDispatcherReturnsArgumentErrors(t *testing.T) {
 			calls++
 			return &interfaces.ToolOutput{Success: true}, nil
 		})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(context.Context, string, *interfaces.ToolInput) error {
+		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
 			authorized++
-			return errors.New("denied")
-		}}, tool)
+			return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "denied"}, nil
+		})}, tool)
 		out, err := modelCall(ctx, d, "op", &interfaces.ToolInput{Args: map[string]any{}})
 		require.Nil(t, out)
-		require.EqualError(t, err, "denied")
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)
+		require.ErrorContains(t, err, "denied")
 		require.Equal(t, 1, authorized)
 		require.Zero(t, calls)
 	})
@@ -357,22 +359,20 @@ func TestDispatcherArgumentErrorEvents(t *testing.T) {
 }
 
 func marked(message string) error {
-	return agentErrors.New(agentErrors.CodeInvalidInput, message).MarkModelArgument()
+	return agentErrors.New(agentErrors.KindInvalidInput, message).MarkModelArgument()
 }
 
 // ValidationError 的类型与 Error() 文本与引入恢复前一致；仅在开启恢复的模型调用路径上交还 message。
 func TestValidationErrorIsModelArgument(t *testing.T) {
-	const legacy = "[INVALID_INPUT] [fetch] operation=run: url 必填"
-	resp := NewToolErrorResponse("fetch").WithOperation("run")
+	resp := NewToolErrorResponse("fetch")
 	out, verr := resp.ValidationError("url 必填", "field", "url")
 	require.Equal(t, &interfaces.ToolOutput{Success: false, Error: "url 必填"}, out)
-	agentErr, ok := verr.(*agentErrors.AgentError)
+	agentErr, ok := verr.(*agentErrors.Error)
 	require.True(t, ok, "仍可直接类型断言")
-	require.Equal(t, legacy, verr.Error())
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErr.Code)
-	require.Nil(t, agentErr.Cause)
-	require.Equal(t, "url", agentErr.Context["field"])
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.ErrorWithRetry(verr, 1, 3).Code)
+	require.Equal(t, "url 必填", verr.Error())
+	require.Equal(t, agentErrors.KindInvalidInput, agentErr.Kind)
+	require.Nil(t, agentErr.Err)
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.Wrapf(verr, agentErrors.KindOf(verr), "attempt %d/%d failed", 1, 3).Kind)
 
 	tool := NewBaseTool("fetch", "test", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return resp.ValidationError("url 必填", "field", "url")
@@ -382,7 +382,7 @@ func TestValidationErrorIsModelArgument(t *testing.T) {
 	off := argDispatcher(t, DispatchConfig{}, tool)
 	out, err := modelCall(context.Background(), off, "fetch", in())
 	require.Nil(t, out)
-	require.EqualError(t, err, legacy, "关闭时错误文本不变")
+	require.EqualError(t, err, "url 必填", "关闭时错误文本不变")
 	require.ErrorAs(t, err, &agentErr)
 
 	on := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true}, tool)
@@ -390,15 +390,15 @@ func TestValidationErrorIsModelArgument(t *testing.T) {
 	requireArgumentResult(t, out, err, "url 必填")
 	out, err = on.Invoke(context.Background(), ToolRequest{Name: "fetch", Input: in()})
 	require.Nil(t, out)
-	require.EqualError(t, err, legacy, "宿主路径不受开关影响")
+	require.EqualError(t, err, "url 必填", "宿主路径不受开关影响")
 }
 
-// 未经 ValidationError 标记的 CodeInvalidInput 多为宿主侧问题（越权、配置、上游 400），开启后仍中止。
+// 未经 ValidationError 标记的 KindInvalidInput 多为宿主侧问题（越权、配置、上游 400），开启后仍中止。
 func TestUnmarkedInvalidInputIsFatal(t *testing.T) {
 	for _, hostErr := range []error{
-		agentErrors.New(agentErrors.CodeInvalidInput, "access to namespace is not allowed").WithComponent("tool_runtime"),
-		agentErrors.NewInvalidInputError("openai", "request", "Bad Request"),
-		agentErrors.Wrap(errors.New("bad regex"), agentErrors.CodeInvalidInput, "invalid regex pattern"),
+		agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"),
+		agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "openai", "request", "Bad Request"),
+		agentErrors.Wrap(errors.New("bad regex"), agentErrors.KindInvalidInput, "invalid regex pattern"),
 	} {
 		tool := NewBaseTool("op", "test", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			return &interfaces.ToolOutput{Success: false, Error: "x"}, hostErr
@@ -427,9 +427,9 @@ func TestNestedDispatcherArgumentErrors(t *testing.T) {
 
 	out, err = outer.Invoke(ctx, ToolRequest{Name: "lookup", Input: in()})
 	require.Nil(t, out)
-	var detail *agentErrors.AgentError
+	var detail *agentErrors.Error
 	require.ErrorAs(t, err, &detail)
-	require.Equal(t, agentErrors.CodeToolExecution, detail.Code)
+	require.Equal(t, agentErrors.KindInternal, detail.Kind)
 	require.Equal(t, `tool "lookup" failed: 未知 id`, detail.Message, "宿主路径致命且带上消息")
 	_, marked := detail.ModelArgumentMessage()
 	require.False(t, marked, "执行失败不被外层恢复为参数错误")
@@ -518,13 +518,13 @@ func TestRunnableToolArgumentErrors(t *testing.T) {
 	}
 	out, err = invoke(deep, float64(-1))
 	require.Nil(t, out)
-	require.ErrorIs(t, err, agentErrors.ErrNestedExecutionLimit, "深度检查先于参数校验")
+	require.ErrorIs(t, err, ErrNestedExecutionLimit, "深度检查先于参数校验")
 }
 
 // 子会话返回的错误原样交给外层：组合工具不包装、errors.Is 可识别，外层模型路径不恢复。
 func TestRunnableChildErrorsSettled(t *testing.T) {
 	in := func() *interfaces.ToolInput { return &interfaces.ToolInput{Args: map[string]any{"n": float64(1)}} }
-	for _, cause := range []error{context.Canceled, agentErrors.ErrNestedExecutionLimit, &ArgumentError{Message: "内层"}, marked("内层")} {
+	for _, cause := range []error{context.Canceled, ErrNestedExecutionLimit, &ArgumentError{Message: "内层"}, marked("内层")} {
 		child := core.NewStreamRunnable(core.StreamModeFinal, func(context.Context, int, func(core.StreamChunk[int]) error) error {
 			return cause
 		})
@@ -550,7 +550,7 @@ func TestRunnableChildErrorsSettled(t *testing.T) {
 // 经 Dispatcher 返回的工具错误与工具原始返回值是同一个值，可直接类型断言和 == 比较。
 func TestDispatcherReturnsToolErrorUnchanged(t *testing.T) {
 	sentinel := errors.New("sentinel")
-	agentErr := agentErrors.New(agentErrors.CodeToolExecution, "upstream down")
+	agentErr := agentErrors.New(agentErrors.KindInternal, "upstream down")
 	argErr := &ArgumentError{Message: "id 不存在"}
 	var terr error
 	tool := NewBaseTool("op", "test", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -571,7 +571,7 @@ func TestDispatcherReturnsToolErrorUnchanged(t *testing.T) {
 			require.True(t, err == sentinel, name)
 			terr = agentErr
 			_, err = call()
-			got, ok := err.(*agentErrors.AgentError)
+			got, ok := err.(*agentErrors.Error)
 			require.True(t, ok, name)
 			require.Same(t, agentErr, got, name)
 			if name == "Invoke" || !cfg.ReturnArgumentErrors {
@@ -678,15 +678,15 @@ func TestArgumentResultShapeNotTrusted(t *testing.T) {
 	require.ErrorContains(t, err, `tool "fwd" failed`)
 }
 
-// 参数不合法时 Authorize 仍会执行；它的 panic 单独报告，不算作工具 panic。
+// 参数不合法时授权仍会执行；它的 panic 单独报告，不算作工具 panic。
 func TestAuthorizePanicReported(t *testing.T) {
 	tool := NewBaseTool("op", "t", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error {
-		_ = in.Args["id"].(string)
-		return nil
-	}}, tool)
+	d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		_ = req.Args["id"].(string)
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})}, tool)
 	out, err := modelCall(context.Background(), d, "op", &interfaces.ToolInput{Args: map[string]any{}})
 	require.Nil(t, out)
 	require.EqualError(t, err, `工具 "op" 的授权回调 发生 panic`)

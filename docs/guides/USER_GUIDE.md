@@ -8,7 +8,7 @@ New applications compose business logic with Builder.AsRunnable and typed Workfl
 
 | Need | Entry point |
 | --- | --- |
-| Model answers, retrieval, native tool loop | `builder.NewSimpleBuilder(client)` → `BuildContext(ctx)` → `AsRunnable().Invoke/Stream` |
+| Model answers, retrieval, native tool loop | `builder.Build(ctx, builder.Spec{Client: client, ...})` → `AsRunnable().Invoke/Stream` |
 | Fixed steps, branches, loops, and parallelism | `workflow.Graph[T]` → Compile |
 | Node/branch-level recovery, approvals | CompileDurable with durable model/tool records |
 | Sub-agent or subgraph as a capability | NewRunnableTool / NewRunnableToolFactory, called through the Dispatcher |
@@ -32,7 +32,7 @@ Tool failures, argument rejections the model can revise, approval waits, and uns
 
 ## Sessions and Recovery
 
-WithSessionID sets the session ID; WithSessionLog derives model history from the session log; WithLongTermMemory adds cross-session long-term memory (requires WithSessionLog). None of these replace the host's management of tasks awaiting clarification.
+`Identity.SessionID` sets the session ID; `Context.SessionLog` derives model history from the session log; `Context.LongTermMemory` adds cross-session long-term memory (requires `Context.SessionLog`). None of these replace the host's management of tasks awaiting clarification.
 
 Session history, agent session state checkpoints, and the workflow durable.Store have different responsibilities. RunID/CallID/agent scope come from the host and stay stable across recovery; a new task must not reuse the identity of a completed run. For unified wiring see [Host Integration](HOST_INTEGRATION.md).
 
@@ -49,7 +49,7 @@ if err != nil {
 }
 
 // 2. Build the agent
-agent, err := builder.NewSimpleBuilder(client).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: client})
 if err != nil {
     return err
 }
@@ -62,14 +62,14 @@ if err != nil {
 fmt.Println(output.Result)
 ```
 
-`AsRunnable().Invoke` is the unified entry point; configured tools, retrieval, middleware, and callbacks all go through the same path. The Builder accepts any `llm.Client` and requires `llm.ToolStreamClient` when tools are configured. For an entry point mapping see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
+`AsRunnable().Invoke` is the unified entry point; configured tools, retrieval, middleware, and loop hooks all go through the same path. The Builder accepts any `llm.Client` and requires `llm.ToolStreamClient` when tools are configured. For an entry point mapping see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
 
 ## Context, Retries, and Observation
 
-- Long tool results are handled through WithOffload and a registered read tool; the old ContextPolicy/WithContextPolicies has been removed, see the [Context Guide](CONTEXT_POLICY.md) for migration.
-- Custom pre-request rewrites use WithIdentifiedPreStep to manage durable identity; role and business dispatch do not belong in generic context hooks.
-- Transient model errors use WithRequestError with RetryTransient; WithModelRetry has been removed. Each attempt consumes budget separately, and sub-agents do not automatically inherit the parent's retry hooks.
-- WithMiddleware accepts the handler-chain protocol from core/middleware; tool admission and Around/Post are handled by tools.Pipeline, see [Middleware API](../api/MIDDLEWARE_API.md).
+- Long tool results are handled through `Context.Offloads` and a registered read tool; the old ContextPolicy/WithContextPolicies has been removed, see the [Context Guide](CONTEXT_POLICY.md) for migration.
+- Custom pre-request rewrites use `Hooks.PreStep`, with the configuration in HookSpec.Version for durable runs; role and business dispatch do not belong in generic context hooks.
+- Transient model errors use `Hooks.RequestErrorHooks` with `builder.RetryTransient`; WithModelRetry has been removed. Each attempt consumes budget separately, and sub-agents do not automatically inherit the parent's retry hooks.
+- `Spec.Middleware` accepts the handler-chain protocol from core/middleware; tool admission and Around/Post are handled by tools.Pipeline, see [Middleware API](../api/MIDDLEWARE_API.md).
 - Observers are read-only and are not business state or checkpoints; the host is responsible for closing borrowed resources.
 
 ---
@@ -125,10 +125,11 @@ apiTool := http.NewAPITool("https://api.example.com", 30*time.Second, nil)
 ### Letting the Agent Call Tools
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("You can look up the weather and do calculations").
-    WithTools(weatherTool, calculator).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "You can look up the weather and do calculations",
+    Tools:        []interfaces.Tool{weatherTool, calculator},
+})
 if err != nil {
     return err
 }
@@ -149,12 +150,17 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{Ma
 recall, err := contextpolicy.NewRecallTool(sessions)
 // check err
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionLog(sessions).
-    WithSessionID("session-001").
-    WithCompaction(compaction).
-    WithTools(recall).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Compaction: compaction,
+    Tools:      []interfaces.Tool{recall},
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
+        SessionLog: sessions,
+    },
+})
 ```
 
 Multi-turn history is derived from the [core/session](../../core/session/README.md) session log; when the request context supplies a session ID via `tools.WithSessionID(ctx, id)`, the request's ID wins. When the conversation exceeds the threshold, earlier messages are compressed into a summary; the original text stays in the log and the model can retrieve it with `recall_history`, see [Context Governance](CONTEXT_POLICY.md#history-compaction).
@@ -169,15 +175,18 @@ mem, err := memory.New(memory.Config{
     Index:    memory.NewMemoryIndex(), // Optional; enables vector recall when provided together with Embedder
     Embedder: embedClient,             // llm.EmbeddingClient
     Model:    extractClient,           // Model used by the Worker for extraction, consolidation, and reflection
-    Sessions: sessions,                // Same as WithSessionLog
+    Sessions: sessions,                // Same as Context.SessionLog
 })
 go mem.Run(ctx, nil) // Asynchronously processes extraction tasks registered at the end of each turn; run mem.RunMaintenance if no Worker runs
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionLog(sessions).
-    WithLongTermMemory(mem).
-    WithTools(mem.Tools()...). // Optional: memory_search, memory_save, memory_replace, memory_forget
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  mem.Tools(), // Optional: memory_search, memory_save, memory_replace, memory_forget
+    Context: builder.ContextConfig{
+        SessionLog:     sessions,
+        LongTermMemory: mem,
+    },
+})
 
 ctx = memory.WithNamespace(ctx, tenantID, userID) // Must come from a trusted identity
 out, err := agent.AsRunnable().Invoke(ctx, "Recommend a coffee")
@@ -194,10 +203,15 @@ store, err := session.NewFileStore(dir) // or session.NewMemoryStore()
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).
-    WithSessionID("session-001").
-    WithSessionLog(store).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        SessionID: "session-001",
+    },
+    Context: builder.ContextConfig{
+        SessionLog: store,
+    },
+})
 ```
 
 Session history is derived from the log, so after a process restart the conversation continues with the same SessionID; see [core/session](../../core/session/README.md).
@@ -213,16 +227,17 @@ Multi-step tasks that must resume after a process restart use `core/durable`; se
 ```go
 import "github.com/kart-io/goagent/core/middleware"
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithMiddleware(
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
         middleware.NewTimingMiddleware(),
         middleware.NewRateLimiterMiddleware(10, time.Second),
-    ).
-    Build()
+    },
+})
 ```
 
-Cache model answers with `WithModelCache` (`Scope` returns a host-trusted isolation identity; the default `EraseAuto` requires `TagKey` when the cache supports tags):
+Cache model answers with `Model.ModelCache` (`Scope` returns a host-trusted isolation identity; the default `EraseAuto` requires `TagKey` when the cache supports tags):
 
 ```go
 import (
@@ -236,14 +251,17 @@ import (
 // client is an llm.Client; see QUICKSTART.md and docs/api/LLM_API.md for how to create it.
 // tenantUser is the host's own function that extracts the "tenant/user" identity from the authenticated request context, returning false when unavailable.
 // tagKey is a []byte of at least 32 bytes; in production read it from secret management, never hard-code it.
-agent, err := builder.NewSimpleBuilder(client).
-    WithModelCache(builder.ModelCache{
-        Cache:  cache.NewSimpleCache(5 * time.Minute),
-        TTL:    5 * time.Minute,
-        Scope:  func(ctx context.Context) (string, bool) { return tenantUser(ctx) },
-        TagKey: tagKey,
-    }).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Model: builder.ModelConfig{
+        ModelCache: &builder.ModelCache{
+            Cache:  cache.NewSimpleCache(5 * time.Minute),
+            TTL:    5 * time.Minute,
+            Scope:  func(ctx context.Context) (string, bool) { return tenantUser(ctx) },
+            TagKey: tagKey,
+        },
+    },
+})
 ```
 
 For trust boundaries, hit scenarios, and deletion guarantees see the [Caching Guide](CACHING_GUIDE.md#model-call-caching).
@@ -302,23 +320,20 @@ Consumers must drain the channel or cancel ctx; otherwise the upstream hangs due
 
 ## Error Handling
 
-### Checking Error Codes
+### Checking Error Kinds
 
 ```go
 import agentErrors "github.com/kart-io/goagent/errors"
 
 output, err := agent.AsRunnable().Invoke(ctx, "Hello")
 if err != nil {
-    switch {
-    case agentErrors.IsCode(err, agentErrors.CodeInvalidInput):
+    switch agentErrors.KindOf(err) {
+    case agentErrors.KindInvalidInput:
         log.Printf("Input error: %v", err)
-    case agentErrors.IsCode(err, agentErrors.CodeLLMRequest),
-        agentErrors.IsCode(err, agentErrors.CodeLLMTimeout):
-        log.Printf("LLM error: %v", err)
-    case agentErrors.IsCode(err, agentErrors.CodeToolExecution):
-        log.Printf("Tool error: %v", err)
+    case agentErrors.KindTimeout, agentErrors.KindUnavailable, agentErrors.KindRateLimited:
+        log.Printf("Transient error (retryable=%v): %v", agentErrors.IsRetryable(err), err)
     default:
-        log.Printf("Other error: %v", err)
+        log.Printf("Other error (fault=%v): %v", agentErrors.IsFault(err), err)
     }
 }
 ```
@@ -326,22 +341,32 @@ if err != nil {
 ### Custom Error Handling
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithErrorHandler(func(err error) error {
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    ErrorHandler: func(err error) error {
         log.Printf("Agent error: %v", err)
         return fmt.Errorf("wrapped: %w", err)
-    }).
-    Build()
+    },
+})
 ```
 
 ### Retrying Model Calls
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
-        return time.Duration(retry) * 100 * time.Millisecond
-    })).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Loop: builder.LoopConfig{
+        MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
+            Spec: tools.HookSpec{Name: "retry-transient"},
+            Hook: builder.RetryTransient(3, func(retry int) time.Duration {
+                return time.Duration(retry) * 100 * time.Millisecond
+            }),
+        }},
+    },
+})
 ```
 
 `RetryTransient` retries unchanged only on 429, 5xx, and connection errors, and does not retry once text has been emitted; in durable runs the retry happens within the same turn record.
@@ -375,6 +400,6 @@ import "github.com/kart-io/goagent/testing/mocks"
 mockClient := mocks.NewMockLLMClient()
 mockClient.SetResponses(llm.CompletionResponse{Content: "Canned answer"})
 
-agent, err := builder.NewSimpleBuilder(mockClient).Build()
+agent, err := builder.Build(ctx, builder.Spec{Client: mockClient})
 // MockLLMClient implements llm.ToolStreamClient and can be called directly via AsRunnable.
 ```

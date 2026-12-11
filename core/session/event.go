@@ -62,7 +62,7 @@ type TurnEnd struct {
 	Aborted bool        `json:"aborted,omitzero"`
 	Usage   *TokenUsage `json:"usage,omitzero"`
 	// State is the encoded host state at the end of this turn, written by the
-	// Builder's WithSessionState.
+	// ContextConfig.SessionState.
 	State json.RawMessage `json:"state,omitempty"`
 }
 
@@ -106,14 +106,14 @@ type BoundaryData struct {
 	Snapshot json.RawMessage `json:"snapshot"`
 }
 
-// NewEvent constructs an event with data encoded as JSON. Seq is assigned by
-// the Store.
+// NewEvent constructs an event with data encoded as JSON. Seq and zero Time
+// are assigned by the Store using ctx's deterministic clock.
 func NewEvent(typ string, data any) (Event, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return Event{}, err
 	}
-	return Event{Type: typ, Time: time.Now().UTC(), Data: raw}, nil
+	return Event{Type: typ, Data: raw}, nil
 }
 
 // Entry is a derived message together with the sequence number of the event

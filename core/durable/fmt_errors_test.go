@@ -15,10 +15,10 @@ func TestFormattedOperationErrorClassification(t *testing.T) {
 		calls := 0
 		run := func(context.Context) (json.RawMessage, error) { calls++; return json.RawMessage(`null`), nil }
 		_, err := Do(context.Background(), "", json.RawMessage(`{}`), OperationPolicy{}, run)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 		require.Zero(t, calls)
 		_, err = Do(context.Background(), "op", json.RawMessage(`{}`), OperationPolicy{MaxAttempts: -1}, run)
-		require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		require.Zero(t, calls)
 	})
 	t.Run("损坏记录不能续跑", func(t *testing.T) {
@@ -28,14 +28,14 @@ func TestFormattedOperationErrorClassification(t *testing.T) {
 		require.NoError(t, JournalStore(ctx).Save(ctx, id, &Snapshot{RunID: id, Version: operationVersion, Data: json.RawMessage(`{}`)}))
 		calls := 0
 		_, err := Do(ctx, "op", json.RawMessage(`{}`), OperationPolicy{}, func(context.Context) (json.RawMessage, error) { calls++; return json.RawMessage(`null`), nil })
-		require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 		require.ErrorContains(t, err, "invalid durable operation record")
 		require.Zero(t, calls)
 	})
 	t.Run("输出无效记为失败", func(t *testing.T) {
 		ctx := operationContext(t)
 		record, err := Do(ctx, "op", json.RawMessage(`{}`), OperationPolicy{}, func(context.Context) (json.RawMessage, error) { return json.RawMessage(`broken`), nil })
-		require.Equal(t, agentErrors.CodeInvalidOutput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 		require.Equal(t, "failed", record.Status)
 		require.Nil(t, Waits(err))
 		saved, err := InspectOperation(ctx, "op")

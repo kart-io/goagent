@@ -2,10 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // Runnable defines a unified executable interface.
@@ -16,7 +15,6 @@ import (
 //   - streaming execution (Stream)
 //   - batch execution (Batch)
 //   - pipeline composition (Pipe)
-//   - callbacks (WithCallbacks)
 //
 // Type parameters:
 //   - I: the input type
@@ -36,9 +34,6 @@ type Runnable[I, O any] interface {
 	// Runnable becomes the input of the next one.
 	Pipe(next Runnable[O, any]) Runnable[I, any]
 
-	// WithCallbacks adds callback handlers.
-	WithCallbacks(callbacks ...Callback) Runnable[I, O]
-
 	// WithConfig configures the Runnable.
 	WithConfig(config RunnableConfig) Runnable[I, O]
 }
@@ -53,9 +48,6 @@ type StreamChunk[T any] struct {
 
 // RunnableConfig is the Runnable configuration.
 type RunnableConfig struct {
-	// Callbacks is the list of callback handlers.
-	Callbacks []Callback `json:"-"`
-
 	// Tags are labels used for identification and classification.
 	Tags []string `json:"tags"`
 
@@ -118,7 +110,7 @@ func safeInvoke[I, O any](fn func(context.Context, I) (O, error), ctx context.Co
 
 // BaseRunnable provides a base implementation of Runnable.
 //
-// It implements common functionality such as batching and callbacks. Concrete
+// It implements common functionality such as batching. Concrete
 // Invoke and Stream must be implemented by embedding types.
 type BaseRunnable[I, O any] struct {
 	config RunnableConfig
@@ -128,9 +120,8 @@ type BaseRunnable[I, O any] struct {
 func NewBaseRunnable[I, O any]() *BaseRunnable[I, O] {
 	return &BaseRunnable[I, O]{
 		config: RunnableConfig{
-			Callbacks: []Callback{},
-			Tags:      []string{},
-			Metadata:  make(map[string]interface{}),
+			Tags:     []string{},
+			Metadata: make(map[string]interface{}),
 		},
 	}
 }
@@ -207,13 +198,6 @@ func (r *BaseRunnable[I, O]) Batch(ctx context.Context, inputs []I, invoker func
 	return outputs, firstError
 }
 
-// WithCallbacks adds callbacks.
-func (r *BaseRunnable[I, O]) WithCallbacks(callbacks ...Callback) *BaseRunnable[I, O] {
-	newRunnable := *r
-	newRunnable.config.Callbacks = append(append([]Callback(nil), r.config.Callbacks...), callbacks...)
-	return &newRunnable
-}
-
 // WithConfig configures the Runnable.
 func (r *BaseRunnable[I, O]) WithConfig(config RunnableConfig) *BaseRunnable[I, O] {
 	newRunnable := *r
@@ -221,9 +205,8 @@ func (r *BaseRunnable[I, O]) WithConfig(config RunnableConfig) *BaseRunnable[I, 
 	return &newRunnable
 }
 
-// cloneRunnableConfig 复制配置容器，避免克隆间互相修改；回调对象本身仍共享。
+// cloneRunnableConfig 复制配置容器，避免克隆间互相修改。
 func cloneRunnableConfig(config RunnableConfig) RunnableConfig {
-	config.Callbacks = slices.Clone(config.Callbacks)
 	config.Tags = slices.Clone(config.Tags)
 	config.Metadata = maps.Clone(config.Metadata)
 	return config
@@ -246,9 +229,6 @@ func NewRunnablePipe[I, M, O any](first Runnable[I, M], second Runnable[M, O]) *
 	return &RunnablePipe[I, M, O]{
 		first:  first,
 		second: second,
-		config: RunnableConfig{
-			Callbacks: []Callback{},
-		},
 	}
 }
 
@@ -269,9 +249,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	middle, err := safeInvoke(p.first.Invoke, ctx, input)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "first runnable failed").
-			WithComponent("runnable_pipe").
-			WithOperation("invoke")
+		return zero, fmt.Errorf("first runnable failed: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -283,9 +261,7 @@ func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) 
 	output, err := safeInvoke(p.second.Invoke, ctx, middle)
 	if err != nil {
 		var zero O
-		return zero, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "second runnable failed").
-			WithComponent("runnable_pipe").
-			WithOperation("invoke")
+		return zero, fmt.Errorf("second runnable failed: %w", err)
 	}
 
 	return output, nil
@@ -296,14 +272,14 @@ func (p *RunnablePipe[I, M, O]) Stream(ctx context.Context, input I) (<-chan Str
 	runner := NewStreamRunnable(StreamModeSteps, func(ctx context.Context, input I, emit func(StreamChunk[O]) error) error {
 		middle, err := safeInvoke(p.first.Invoke, ctx, input)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "first runnable failed").WithComponent("runnable_pipe").WithOperation("stream")
+			return fmt.Errorf("first runnable failed: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stream, err := safeInvoke(p.second.Stream, ctx, middle)
 		if err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeStreamRead, "second runnable stream failed").WithComponent("runnable_pipe").WithOperation("stream")
+			return fmt.Errorf("second runnable stream failed: %w", err)
 		}
 		return forwardRunnableStream(ctx, stream, emit)
 	})
@@ -319,13 +295,6 @@ func (p *RunnablePipe[I, M, O]) Batch(ctx context.Context, inputs []I) ([]O, err
 // Pipe connects to another Runnable.
 func (p *RunnablePipe[I, M, O]) Pipe(next Runnable[O, any]) Runnable[I, any] {
 	return NewRunnablePipe[I, O, any](p, next)
-}
-
-// WithCallbacks adds callbacks.
-func (p *RunnablePipe[I, M, O]) WithCallbacks(callbacks ...Callback) Runnable[I, O] {
-	newPipe := *p
-	newPipe.config.Callbacks = append(slices.Clone(p.config.Callbacks), callbacks...)
-	return &newPipe
 }
 
 // WithConfig configures the pipeline.
@@ -353,27 +322,8 @@ func NewRunnableFunc[I, O any](fn func(context.Context, I) (O, error)) *Runnable
 
 // Invoke executes the function.
 func (f *RunnableFunc[I, O]) Invoke(ctx context.Context, input I) (O, error) {
-	callbacks := f.GetConfig().Callbacks
-	if _, err := NotifyCallbacks(ctx, "runnable_func", "on_start", callbacks, func(cb Callback) error {
-		return cb.OnStart(ctx, input)
-	}); err != nil {
-		var zero O
-		return zero, err
-	}
-
 	// 执行函数（带 panic 保护 - 这是保护第三方插件的关键）
-	output, err := safeInvoke(f.fn, ctx, input)
-
-	// 完成回调可以拒绝结果；错误回调不能覆盖原始执行错误。
-	operation, notify := "on_end", func(cb Callback) error { return cb.OnEnd(ctx, output) }
-	if err != nil {
-		failure := err
-		operation, notify = "on_error", func(cb Callback) error { _ = cb.OnError(ctx, failure); return nil }
-	}
-	if _, callbackErr := NotifyCallbacks(ctx, "runnable_func", operation, callbacks, notify); callbackErr != nil {
-		return output, callbackErr
-	}
-	return output, err
+	return safeInvoke(f.fn, ctx, input)
 }
 
 // Stream executes in streaming mode (default implementation: wraps the result
@@ -405,13 +355,6 @@ func (f *RunnableFunc[I, O]) Pipe(next Runnable[O, any]) Runnable[I, any] {
 	return NewRunnablePipe[I, O, any](f, next)
 }
 
-// WithCallbacks adds callbacks (overridden to return the correct type).
-func (f *RunnableFunc[I, O]) WithCallbacks(callbacks ...Callback) Runnable[I, O] {
-	newFunc := *f
-	newFunc.BaseRunnable = f.BaseRunnable.WithCallbacks(callbacks...)
-	return &newFunc
-}
-
 // WithConfig configures the Runnable (overridden to return the correct type).
 func (f *RunnableFunc[I, O]) WithConfig(config RunnableConfig) Runnable[I, O] {
 	newFunc := *f
@@ -431,9 +374,6 @@ type RunnableSequence struct {
 func NewRunnableSequence(runnables ...Runnable[any, any]) *RunnableSequence {
 	return &RunnableSequence{
 		runnables: slices.Clone(runnables),
-		config: RunnableConfig{
-			Callbacks: []Callback{},
-		},
 	}
 }
 
@@ -452,17 +392,14 @@ func (s *RunnableSequence) Invoke(ctx context.Context, input any) (any, error) {
 func (s *RunnableSequence) invoke(ctx context.Context, input any) (any, error) {
 	current := input
 
-	for i, runnable := range s.runnables {
+	for _, runnable := range s.runnables {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		// 带 panic 保护执行每个 Runnable
 		output, err := safeInvoke(runnable.Invoke, ctx, current)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "runnable failed").
-				WithComponent("runnable_sequence").
-				WithOperation("invoke").
-				WithContext("index", i)
+			return nil, fmt.Errorf("runnable failed: %w", err)
 		}
 		current = output
 	}
@@ -481,13 +418,13 @@ func (s *RunnableSequence) Stream(ctx context.Context, input any) (<-chan Stream
 			if i == len(s.runnables)-1 {
 				stream, err := safeInvoke(runnable.Stream, ctx, current)
 				if err != nil {
-					return agentErrors.Wrap(err, agentErrors.CodeStreamRead, "runnable stream failed").WithComponent("runnable_sequence").WithOperation("stream").WithContext("index", i)
+					return fmt.Errorf("runnable stream failed: %w", err)
 				}
 				return forwardRunnableStream(ctx, stream, emit)
 			}
 			output, err := safeInvoke(runnable.Invoke, ctx, current)
 			if err != nil {
-				return agentErrors.Wrap(err, agentErrors.CodeAgentExecution, "runnable failed").WithComponent("runnable_sequence").WithOperation("stream").WithContext("index", i)
+				return fmt.Errorf("runnable failed: %w", err)
 			}
 			current = output
 		}
@@ -509,13 +446,6 @@ func (s *RunnableSequence) Pipe(next Runnable[any, any]) Runnable[any, any] {
 	clone.runnables = newRunnables
 	clone.config = cloneRunnableConfig(s.config)
 	return &clone
-}
-
-// WithCallbacks adds callbacks.
-func (s *RunnableSequence) WithCallbacks(callbacks ...Callback) Runnable[any, any] {
-	newSeq := *s
-	newSeq.config.Callbacks = append(slices.Clone(s.config.Callbacks), callbacks...)
-	return &newSeq
 }
 
 // WithConfig configures the sequence.

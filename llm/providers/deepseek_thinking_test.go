@@ -88,7 +88,7 @@ func TestDeepSeekRejectsOtherReasoningConfig(t *testing.T) {
 			req := &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("hi")}, Reasoning: &tt.reasoning}
 
 			_, err := p.CompleteToolsStream(context.Background(), req, nil)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), "err = %v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "err = %v", err)
 			require.Error(t, p.ValidateReasoning(req))
 			require.Empty(t, tripper.bodies)
 		})

@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/testing/panictest"
 )
 
@@ -90,7 +89,7 @@ func TestResultStoreChildProcess(t *testing.T) {
 			for j := range childRefs {
 				ref, data := childRef(run, j)
 				outcome := "ok"
-				if err := s.PutIfAbsent(ctx, ref, data); errors.Is(err, agentErrors.ErrResultScopeReleased) {
+				if err := s.PutIfAbsent(ctx, ref, data); errors.Is(err, ErrResultScopeReleased) {
 					outcome = "released"
 				} else if err != nil {
 					outcome = "error " + strings.ReplaceAll(err.Error(), "\n", " ")
@@ -288,7 +287,7 @@ func TestResultStoreProcessConcurrentRelease(t *testing.T) {
 		for j := range childRefs {
 			ref, _ := childRef(run, j)
 			_, err := s.Get(WithResultScope(context.Background(), run), ref)
-			require.ErrorIs(t, err, agentErrors.ErrResultScopeReleased)
+			require.ErrorIs(t, err, ErrResultScopeReleased)
 		}
 	}
 }
@@ -326,7 +325,7 @@ func TestResultStoreProcessKilledWriter(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second)
 	requireOnlyTombstones(t, dir, 1)
 	ref, data := childRef(run, 1)
-	require.ErrorIs(t, s.PutIfAbsent(ctx, ref, data), agentErrors.ErrResultScopeReleased)
+	require.ErrorIs(t, s.PutIfAbsent(ctx, ref, data), ErrResultScopeReleased)
 	requireOnlyTombstones(t, dir, 1)
 }
 

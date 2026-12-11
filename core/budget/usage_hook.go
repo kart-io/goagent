@@ -7,6 +7,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // UsageEvent contains one attempt's evidence and an optional cumulative ledger
@@ -24,6 +25,7 @@ type UsageEvent struct {
 type (
 	UsageHook           func(context.Context, UsageEvent)
 	usageHookKey        struct{}
+	usageHookBinding    struct{ hook UsageHook }
 	usageHookTimeoutKey struct{}
 )
 
@@ -34,7 +36,7 @@ type (
 // be released.
 func WithUsageHookTimeout(ctx context.Context, d time.Duration) (context.Context, error) {
 	if d < 0 {
-		return ctx, agentErrors.Newf(agentErrors.CodeInvalidInput, "usage hook timeout must not be negative").WithComponent("budget").WithOperation("usage_hook_timeout")
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "usage hook timeout must not be negative")
 	}
 	return context.WithValue(ctx, usageHookTimeoutKey{}, d), nil
 }
@@ -50,13 +52,25 @@ func usageHookTimeout(ctx context.Context) time.Duration {
 // WithUsageHook binds the single inherited usage sink. A child may replace it;
 // nil explicitly clears it. It does not replace an Observer or create a ledger.
 func WithUsageHook(ctx context.Context, hook UsageHook) context.Context {
-	return context.WithValue(ctx, usageHookKey{}, hook)
+	return context.WithValue(ctx, usageHookKey{}, usageHookBinding{hook: hook})
+}
+
+func usageHookFrom(ctx context.Context) UsageHook {
+	if ctx == nil {
+		return nil
+	}
+	if b, ok := ctx.Value(usageHookKey{}).(usageHookBinding); ok {
+		return b.hook
+	}
+	if view, ok := execscope.Find[interface{ UsageHook() UsageHook }](ctx); ok {
+		return view.UsageHook()
+	}
+	return nil
 }
 
 // HasUsageHook reports whether usage notifications have an active sink.
 func HasUsageHook(ctx context.Context) bool {
-	hook, _ := ctx.Value(usageHookKey{}).(UsageHook)
-	return hook != nil
+	return usageHookFrom(ctx) != nil
 }
 
 // NotifyUsage delivers a copy after accounting, outside ledger locks. The
@@ -65,7 +79,7 @@ func HasUsageHook(ctx context.Context) bool {
 // Hook/query failures never change the business outcome. Hooks are not durable
 // delivery: reconcile projections from Attribution using attempt keys/revisions.
 func NotifyUsage(ctx context.Context, model usage.ModelEvidence, errorKind string) {
-	hook, _ := ctx.Value(usageHookKey{}).(UsageHook)
+	hook := usageHookFrom(ctx)
 	if hook == nil {
 		return
 	}
@@ -84,7 +98,7 @@ func usageStatistics(ctx context.Context, c *Controller) (report AttributionRepo
 	defer func() {
 		if recover() != nil {
 			report = AttributionReport{}
-			err = agentErrors.Newf(agentErrors.CodeAgentExecution, "usage statistics query panicked").WithComponent("budget").WithOperation("usage_statistics")
+			err = agentErrors.Newf(agentErrors.KindInternal, "usage statistics query panicked")
 		}
 	}()
 	return c.Attribution(ctx)

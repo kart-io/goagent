@@ -48,11 +48,35 @@ var migratedConstantOwners = map[string]string{
 	"workflow/START":                         "constants.WorkflowStart",
 }
 
+// isIndependentPackage 报告文件是否属于不参与框架共享常量约束的独立边界（测试、工具、命令行与环境接口）。
+func isIndependentPackage(file string) bool {
+	file = filepath.ToSlash(file)
+	if strings.HasSuffix(file, "_test.go") {
+		return true
+	}
+	parts := strings.Split(file, "/")
+	switch parts[0] {
+	case "errors", "codec", "examples", "scripts", "testing", "cmd":
+		return true
+	case "harness":
+		return len(parts) > 2 && parts[1] == "env"
+	case "core":
+		return strings.HasPrefix(file, "core/durable/storetest/") || strings.HasPrefix(file, "core/session/sessiontest/")
+	case "evaluation":
+		for _, part := range parts[1 : len(parts)-1] {
+			if part == "cmd" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sharedConstantFindings 约束包级共享默认值，不干预领域类型枚举、内部格式和算法参数。
 func sharedConstantFindings(fset *token.FileSet, file string, node *ast.File, types *constantTypeContext) []finding {
 	file = filepath.ToSlash(file)
 	owner := filepath.ToSlash(filepath.Dir(file))
-	if owner == "constants" || allowsPlainErrors(file) || strings.HasPrefix(file, "core/session/sessiontest/") {
+	if owner == "constants" || isIndependentPackage(file) {
 		return nil
 	}
 	var out []finding

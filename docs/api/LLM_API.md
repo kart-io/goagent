@@ -46,7 +46,7 @@ func Chat(ctx context.Context, client Client, messages []Message) (*CompletionRe
 
 检测规则：
 
-- `HasToolStreaming` 只检查接口实现，不看能力声明。Builder 接受任意 `llm.Client`；配置工具或 `WithReturnDirectTools` 时要求 `ToolStreamClient`，否则 Build 报错。
+- `HasToolStreaming` 只检查接口实现，不看能力声明。Builder 接受任意 `llm.Client`；配置工具或 `Loop.ReturnDirectTools` 时要求 `ToolStreamClient`，否则 Build 报错。
 - `HasEmbedding` / `AsEmbedder` 同时要求实现 `EmbeddingClient`，且（若实现了 `CapabilityChecker`）声明了 `CapabilityEmbedding`。
 
 ### 能力常量
@@ -95,7 +95,7 @@ type CompletionResponse struct {
 }
 ```
 
-温度的优先级为请求、客户端配置、默认值 `0.7`。`llm.WithTemperature(0)` 和 Builder 的 `WithTemperature(0)` 均保留显式零。直接构造请求时使用 `CompletionRequest{Temperature: 0, TemperatureSet: true}`；直接构造客户端配置时也需设置 `LLMOptions.TemperatureSet`。JSON 中 `"temperature":0` 自动标记为显式设置，缺省字段保持原值，`null` 清除设置。旧的零值请求继续回落到客户端配置。Builder 始终提供其温度（默认 `0.7`），因此需要零温时也应在 Builder 上设置。
+温度的优先级为请求、客户端配置、默认值 `0.7`。`llm.WithTemperature(0)` 和 Builder 的 `Model.Temperature: 0, TemperatureSet: true` 均保留显式零。直接构造请求时使用 `CompletionRequest{Temperature: 0, TemperatureSet: true}`；直接构造客户端配置时也需设置 `LLMOptions.TemperatureSet`。JSON 中 `"temperature":0` 自动标记为显式设置，缺省字段保持原值，`null` 清除设置。旧的零值请求继续回落到客户端配置。Builder 未设置 `Model.TemperatureSet` 时不下发温度，由客户端配置决定；需要零温时在 Builder 上设置 `Model.TemperatureSet: true`。
 
 自定义 Provider 可调用 `BaseProvider.ResolveTemperature(req)` 保留请求的显式零；旧的 `GetTemperature(float64)` 接口无法区分零与缺省。
 
@@ -125,7 +125,7 @@ type StreamChunk struct {
 - 不能执行尚未完成的工具参数分片，只使用无错误的 `Done` 块里的 `ToolCalls`。
 - 提前停止读取时必须取消 ctx，否则 goroutine 与连接不会释放。
 
-辅助类型：`StreamReader`（`NewStreamReader`，提供 `ReadAll`、`ReadChunks`、`CollectDeltas`）、`StreamWriter`（`NewStreamWriter`）、`StreamOptions` / `DefaultStreamOptions`，以及测试用的 `MockStreamClient`。
+辅助类型：`StreamReader`（`NewStreamReader`，提供 `ReadAll`、`ReadChunks`、`CollectDeltas`）、`StreamWriter`（`NewStreamWriter`）、`StreamOptions` / `DefaultStreamOptions`。测试替身见 `testing/mocks`（`MockLLMClient`、`ScriptedClient`）。
 
 ```go
 func streamAnswer(ctx context.Context, client llm.Client, prompt string) error {
@@ -153,10 +153,10 @@ func streamAnswer(ctx context.Context, client llm.Client, prompt string) error {
 type ProviderError struct {
     StatusCode int           // HTTP 状态码；0 表示没有响应或流在开始后中断
     RetryAfter time.Duration // 服务端建议的等待时长，0 表示未给出
-    QuotaExhausted bool      // 账户额度耗尽（如 insufficient_quota），常以 429 返回但短时重试不会成功
+    QuotaExhausted bool      // 账户额度耗尽（如 insufficient_quota），常以 429 返回但短时重试不会成功；402 不论是否设置都按额度耗尽处理
     Err        error
 }
-func (e *ProviderError) Retryable() bool // 429、5xx 与暂时性连接错误；QuotaExhausted 时为 false
+func (e *ProviderError) Retryable() bool // 429、5xx 与暂时性连接错误；QuotaExhausted 或 402 时为 false
 
 func ClassifyError(err error) ClassifiedError
 
@@ -187,7 +187,7 @@ type ClassifiedError struct {
 | `WithCustomHeaders` | 附加到所有内置 Provider 的请求，覆盖 SDK 设置的同名头 |
 | `WithProvider` | 由构造函数自行设置，通常不需要 |
 
-模型调用的重试应在 Builder 层用 `WithRequestError` + `RetryTransient` 配置。DeepSeek 的非流式 `Embed` 调用默认不重试，可通过 `llm.WithEmbeddingRetries(n)` 配置重试次数；OpenAI、Gemini 与 Anthropic 不做隐式重试。
+模型调用的重试应在 Builder 层用 `Hooks.RequestErrorHooks` + `RetryTransient` 配置。DeepSeek 的非流式 `Embed` 调用默认不重试，可通过 `llm.WithEmbeddingRetries(n)` 配置重试次数；OpenAI、Gemini 与 Anthropic 不做隐式重试。
 
 ## Provider 构造函数
 

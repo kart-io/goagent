@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/revision"
 )
 
@@ -27,7 +26,7 @@ func validateFactory(ctx context.Context, factory Factory, v Version) (Capabilit
 	}
 	archived, ok := factory.(RevisionFactory)
 	if !ok {
-		return Capabilities{}, agentErrors.ErrManagementUnsupported
+		return Capabilities{}, ErrManagementUnsupported
 	}
 	snapshot, caps, err := archived.ValidateRevision(ctx, v)
 	if err != nil {
@@ -38,7 +37,7 @@ func validateFactory(ctx context.Context, factory Factory, v Version) (Capabilit
 	}
 	config, err := CanonicalJSON(snapshot.Definition.Config)
 	if err != nil || !bytes.Equal(config, v.Config) || snapshot.ID != v.RevisionID || snapshot.Definition.Runtime.Version != v.ImplementationVersion {
-		return Capabilities{}, agentErrors.ErrManagementConflict
+		return Capabilities{}, ErrManagementConflict
 	}
 	return caps, nil
 }

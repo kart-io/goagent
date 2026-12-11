@@ -42,6 +42,17 @@ type SimpleCache struct {
 	// 不变量：缓存只能多删、不能漏删——锁外任一可读的带标签条目都登记在其每个标签下，DeleteTag 因此删尽它。
 	tagMu sync.Mutex
 	tags  map[string]map[string]struct{}
+
+	// clock 为空时默认使用系统时钟。
+	clock func() time.Time
+}
+
+func (c *SimpleCache) now() time.Time {
+	if c != nil && c.clock != nil {
+		return c.clock()
+	}
+	// wallclock: 缓存未注入确定性时钟时回退系统时钟。
+	return time.Now()
 }
 
 // cacheEntry 缓存条目
@@ -52,11 +63,11 @@ type cacheEntry struct {
 }
 
 // expiry 返回 ttl 对应的到期时刻；ttl 为 0 时返回零值，表示不过期。
-func expiry(ttl time.Duration) time.Time {
+func (c *SimpleCache) expiry(ttl time.Duration) time.Time {
 	if ttl <= 0 {
 		return time.Time{}
 	}
-	return time.Now().Add(ttl)
+	return c.now().Add(ttl)
 }
 
 func (e *cacheEntry) expired(now time.Time) bool {
@@ -77,8 +88,14 @@ type (
 	simpleCacheConfig struct {
 		lazy       bool
 		maxEntries int64
+		clock      func() time.Time
 	}
 )
+
+// WithClock overrides the clock used for TTL checks and lazy cleanup.
+func WithClock(now func() time.Time) SimpleCacheOption {
+	return func(cfg *simpleCacheConfig) { cfg.clock = now }
+}
 
 // WithoutBackgroundCleanup 以访问和写入驱动清理，不创建后台协程。
 // 适用于不能把 Close 句柄交给调用方的函数式装配；闲置期间到期数据在下次访问或写入回收。
@@ -87,12 +104,13 @@ func WithoutBackgroundCleanup() SimpleCacheOption {
 }
 
 // WithMaxEntries 限制条目数：超出时先回收过期条目，仍超出则淘汰其他条目。n<=0 表示不限。
+// 淘汰哪些条目取决于 sync.Map 的遍历顺序，不是 LRU，热点条目也可能被淘汰。
 // 键由外部输入决定时（如工具参数）应设置它，否则 TTL 窗口内内存随不同键持续增长。
 func WithMaxEntries(n int) SimpleCacheOption {
 	return func(cfg *simpleCacheConfig) { cfg.maxEntries = int64(max(n, 0)) }
 }
 
-// NewSimpleCache 创建简化缓存。默认启用后台清理，调用方须关闭它。
+// NewSimpleCache 创建简化缓存。默认启用后台清理，调用方须关闭它；默认不限条目数，见 WithMaxEntries。
 // ttl 是 Set 未给 ttl 时的默认过期时间；0 表示条目不过期（以前表示 5 分钟），负数按 0 处理。
 func NewSimpleCache(ttl time.Duration, opts ...SimpleCacheOption) *SimpleCache {
 	ttl = max(ttl, 0)
@@ -109,9 +127,10 @@ func NewSimpleCache(ttl time.Duration, opts ...SimpleCacheOption) *SimpleCache {
 		lazy:       cfg.lazy,
 		maxEntries: cfg.maxEntries,
 		tags:       make(map[string]map[string]struct{}),
+		clock:      cfg.clock,
 	}
 
-	c.nextCleanup.Store(time.Now().Add(c.cleanupInterval()).UnixNano())
+	c.nextCleanup.Store(c.now().Add(c.cleanupInterval()).UnixNano())
 	if !c.lazy {
 		c.wg.Add(1)
 		go c.cleanup()
@@ -125,21 +144,21 @@ func (c *SimpleCache) Get(ctx context.Context, key string) (interface{}, error) 
 	v, ok := c.data.Load(key)
 	if !ok {
 		c.misses.Add(1)
-		return nil, agentErrors.ErrCacheMiss
+		return nil, ErrCacheMiss
 	}
 
 	entry := v.(*cacheEntry)
-	if entry.expired(time.Now()) {
+	if entry.expired(c.now()) {
 		c.remove(key, v)
 		c.misses.Add(1)
-		return nil, agentErrors.ErrCacheMiss
+		return nil, ErrCacheMiss
 	}
 
 	c.hits.Add(1)
 	return entry.value, nil
 }
 
-// GetBytes 按 Get 的命中、过期与统计路径读取；值不是 []byte 时返回 CodeInvalidInput。
+// GetBytes 按 Get 的命中、过期与统计路径读取；值不是 []byte 时返回 KindInvalidInput。
 func (c *SimpleCache) GetBytes(ctx context.Context, key string) ([]byte, error) {
 	v, err := c.Get(ctx, key)
 	if err != nil {
@@ -147,7 +166,7 @@ func (c *SimpleCache) GetBytes(ctx context.Context, key string) ([]byte, error) 
 	}
 	b, ok := v.([]byte)
 	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "缓存值类型为 %T，不是 []byte", v).WithComponent("cache").WithOperation("GetBytes")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "缓存值类型为 %T，不是 []byte", v)
 	}
 	return b, nil
 }
@@ -163,7 +182,7 @@ func (c *SimpleCache) Set(ctx context.Context, key string, value interface{}, tt
 	if ttl <= 0 {
 		ttl = c.ttl
 	}
-	old, loaded := c.data.Swap(key, &cacheEntry{value: value, expiresAt: expiry(ttl)})
+	old, loaded := c.data.Swap(key, &cacheEntry{value: value, expiresAt: c.expiry(ttl)})
 	if loaded && len(old.(*cacheEntry).tags) > 0 {
 		c.tagMu.Lock()
 		c.untagStale(key, old.(*cacheEntry).tags)
@@ -182,7 +201,7 @@ func (c *SimpleCache) set(key string, value interface{}, ttl time.Duration, tags
 	c.tagMu.Lock()
 	old, loaded := c.data.Swap(key, &cacheEntry{
 		value:     value,
-		expiresAt: expiry(ttl),
+		expiresAt: c.expiry(ttl),
 		tags:      tags,
 	})
 	if loaded {
@@ -202,7 +221,7 @@ func (c *SimpleCache) afterInsert(key string, loaded bool) {
 		c.evict(key)
 	}
 	if c.lazy {
-		now := time.Now()
+		now := c.now()
 		due := c.nextCleanup.Load()
 		if now.UnixNano() >= due && c.nextCleanup.CompareAndSwap(due, now.Add(c.cleanupInterval()).UnixNano()) {
 			c.cleanupExpired()
@@ -239,7 +258,7 @@ func (c *SimpleCache) Has(ctx context.Context, key string) (bool, error) {
 	}
 
 	entry := v.(*cacheEntry)
-	if entry.expired(time.Now()) {
+	if entry.expired(c.now()) {
 		c.remove(key, v)
 		return false, nil
 	}
@@ -299,7 +318,7 @@ func (c *SimpleCache) cleanup() {
 
 // cleanupExpired 清理过期条目
 func (c *SimpleCache) cleanupExpired() {
-	now := time.Now()
+	now := c.now()
 	c.data.Range(func(key, value interface{}) bool {
 		entry := value.(*cacheEntry)
 		if entry.expired(now) {

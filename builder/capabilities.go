@@ -18,7 +18,7 @@ func nativeToolLoop(client llm.Client, tools int) llm.ToolStreamClient {
 }
 
 // validateLoopCapabilities 在初始化或访问宿主资源前拒绝会被执行模式忽略的配置。
-func (b *AgentBuilder[S]) validateLoopCapabilities(toolset []interfaces.Tool) error {
+func (b *specBuilder) validateLoopCapabilities(toolset []interfaces.Tool) error {
 	if nativeToolLoop(b.llmClient, len(toolset)) != nil {
 		return nil
 	}
@@ -28,7 +28,9 @@ func (b *AgentBuilder[S]) validateLoopCapabilities(toolset []interfaces.Tool) er
 		enabled bool
 	}{
 		{"PreStep", len(b.config.PreStep) > 0},
+		{"ToolFilter", len(b.config.ToolFilters) > 0},
 		{"RequestHook", len(b.config.RequestHooks) > 0},
+		{"ResponseHook", len(b.config.ResponseHooks) > 0},
 		{"TurnStopping", len(b.config.TurnStopping) > 0},
 		{"PromptSections", len(b.config.PromptSections) > 0},
 		{"PromptContexts", len(b.config.PromptContexts) > 0},
@@ -38,7 +40,7 @@ func (b *AgentBuilder[S]) validateLoopCapabilities(toolset []interfaces.Tool) er
 		}
 	}
 	if len(unavailable) > 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "%s需要ToolStreamClient和至少一个工具，当前配置没有原生工具循环", strings.Join(unavailable, "、")).WithComponent("builder").WithOperation("validate_loop_capabilities")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s需要ToolStreamClient和至少一个工具，当前配置没有原生工具循环", strings.Join(unavailable, "、"))
 	}
 	return nil
 }

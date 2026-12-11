@@ -44,11 +44,11 @@ func (c *BudgetClient) CompleteStream(ctx context.Context, req *llm.CompletionRe
 	}
 	if req == nil || c.Client == nil || c.Budget.MaxCalls <= 0 || c.Budget.MaxOutputTokens <= 0 {
 		c.mu.Unlock()
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "client, request and positive call/output budgets required").WithComponent("evaluation").WithOperation("complete_stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "client, request and positive call/output budgets required")
 	}
 	if c.metrics.Calls >= c.Budget.MaxCalls || (c.Budget.ObservedTokens > 0 && c.metrics.Usage.TotalTokens >= c.Budget.ObservedTokens) {
 		c.mu.Unlock()
-		return nil, agentErrors.ErrEvaluationBudgetExceeded
+		return nil, ErrEvaluationBudgetExceeded
 	}
 	request := *req
 	request.Model = c.Budget.Model

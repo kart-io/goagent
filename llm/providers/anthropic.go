@@ -15,6 +15,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/common"
 )
@@ -38,16 +39,14 @@ type AnthropicProvider struct {
 func NewAnthropicWithOptions(opts ...agentllm.ClientOption) (*AnthropicProvider, error) {
 	base := common.NewBaseProvider(opts...)
 	if base.Config.MaxTokens < 0 {
-		return nil, agentErrors.NewInvalidConfigError(string(shared.ProviderAnthropic), "max_tokens", "anthropic max_tokens must not be negative")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", string(shared.ProviderAnthropic), "max_tokens", "anthropic max_tokens must not be negative")
 	}
 	base.ApplyProviderDefaults(shared.ProviderAnthropic, shared.AnthropicBaseURL, shared.AnthropicDefaultModel, shared.EnvAnthropicBaseURL, shared.EnvAnthropicModel)
 	if err := base.EnsureAPIKey(shared.EnvAnthropicAPIKey, shared.ProviderAnthropic); err != nil {
 		return nil, err
 	}
 	if format := base.Config.ResponseFormat; format != nil && format.Type != agentllm.ResponseFormatText.Type {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: response format %q is not supported by the Messages API", format.Type).
-			WithComponent("anthropic").
-			WithOperation("new_provider")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: response format %q is not supported by the Messages API", format.Type)
 	}
 	// 关闭 SDK 隐式重试：一次调用对应一次上游请求，重试由 Builder 的 RequestError 钩子决定。
 	client := anthropic.NewClient(
@@ -72,9 +71,7 @@ func NewAnthropicWithOptions(opts ...agentllm.ClientOption) (*AnthropicProvider,
 
 func (p *AnthropicProvider) params(req *agentllm.CompletionRequest, tools []interfaces.Tool) (anthropic.MessageNewParams, error) {
 	if req == nil || len(req.Messages) == 0 {
-		return anthropic.MessageNewParams{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: messages are required").
-			WithComponent("anthropic").
-			WithOperation("build_request")
+		return anthropic.MessageNewParams{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: messages are required")
 	}
 	if err := p.RejectReasoning(req); err != nil {
 		return anthropic.MessageNewParams{}, err
@@ -138,9 +135,7 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 	pending := map[string]bool{}
 	flush := func() error {
 		if len(pending) > 0 {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: missing tool responses before next message").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: missing tool responses before next message")
 		}
 		if len(results) > 0 {
 			result = append(result, anthropic.NewUserMessage(results...))
@@ -149,10 +144,8 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 		return nil
 	}
 	for _, msg := range messages {
-		if len(msg.Images) > 0 {
-			return nil, "", agentErrors.New(agentErrors.CodeInvalidInput, "anthropic: images not supported").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+		if len(msg.Images) > 0 && msg.Role != shared.RoleUser {
+			return nil, "", agentErrors.New(agentErrors.KindInvalidInput, "anthropic: images are only supported on user messages")
 		}
 		if msg.Role != shared.RoleTool {
 			if err := flush(); err != nil {
@@ -163,7 +156,22 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 		case shared.RoleSystem:
 			system = append(system, msg.Content)
 		case shared.RoleUser:
-			result = append(result, anthropic.NewUserMessage(anthropic.NewTextBlock(msg.Content)))
+			if len(msg.Images) == 0 {
+				result = append(result, anthropic.NewUserMessage(anthropic.NewTextBlock(msg.Content)))
+				break
+			}
+			blocks := make([]anthropic.ContentBlockParamUnion, 0, len(msg.Images)+1)
+			if msg.Content != "" {
+				blocks = append(blocks, anthropic.NewTextBlock(msg.Content))
+			}
+			for _, img := range msg.Images {
+				block, err := anthropicImageBlock(img)
+				if err != nil {
+					return nil, "", err
+				}
+				blocks = append(blocks, block)
+			}
+			result = append(result, anthropic.NewUserMessage(blocks...))
 		case shared.RoleAssistant:
 			param, err := anthropicAssistant(msg)
 			if err != nil {
@@ -172,34 +180,25 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 			result = append(result, param)
 			for _, call := range msg.ToolCalls {
 				if call.ID == "" || pending[call.ID] {
-					return nil, "", agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: missing or duplicate tool call ID").
-						WithComponent("anthropic").
-						WithOperation("build_request")
+					return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: missing or duplicate tool call ID")
 				}
 				pending[call.ID] = true
 			}
 		case shared.RoleTool:
 			if !pending[msg.ToolCallID] {
-				return nil, "", agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: unmatched or duplicate tool response").
-					WithComponent("anthropic").
-					WithOperation("build_request")
+				return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: unmatched or duplicate tool response")
 			}
 			delete(pending, msg.ToolCallID)
 			results = append(results, anthropic.NewToolResultBlock(msg.ToolCallID, msg.Content, false))
 		default:
-			return nil, "", agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: unsupported message role %q", msg.Role).
-				WithComponent("anthropic").
-				WithOperation("build_request").
-				WithContext("role", msg.Role)
+			return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: unsupported message role %q", msg.Role)
 		}
 	}
 	if err := flush(); err != nil {
 		return nil, "", err
 	}
 	if len(result) == 0 {
-		return nil, "", agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: at least one user message is required").
-			WithComponent("anthropic").
-			WithOperation("build_request")
+		return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: at least one user message is required")
 	}
 	return result, strings.Join(system, "\n\n"), nil
 }
@@ -209,9 +208,7 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 	if state := msg.ProviderState; state != nil && state.Provider == shared.ProviderAnthropic {
 		var param anthropic.MessageParam
 		if err := json.Unmarshal(state.Data, &param); err != nil || param.OfAssistant == nil {
-			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: invalid provider state").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: invalid provider state")
 		}
 		// SDK 自定义解码把 tool_use.input 解成含 float64 的 any；另外读取原文并覆盖，
 		// 避免原生状态回放绕过无状态分支的精度保护，同时保留思考签名等原生字段。
@@ -221,9 +218,7 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 			} `json:"content"`
 		}
 		if err := json.Unmarshal(state.Data, &raw); err != nil || len(raw.Content) != len(param.OfAssistant.Content) {
-			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: invalid provider state").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: invalid provider state")
 		}
 		var ids []string
 		for i, block := range param.OfAssistant.Content {
@@ -233,15 +228,11 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 			}
 		}
 		if len(ids) != len(msg.ToolCalls) {
-			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: provider state does not match tool calls").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: provider state does not match tool calls")
 		}
 		for i, id := range ids {
 			if id != msg.ToolCalls[i].ID {
-				return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: provider state does not match tool calls").
-					WithComponent("anthropic").
-					WithOperation("build_request")
+				return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: provider state does not match tool calls")
 			}
 		}
 		return param, nil
@@ -252,9 +243,7 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 	}
 	for _, call := range msg.ToolCalls {
 		if _, ok := call.ArgumentsObject(); !ok || call.Function.Name == "" {
-			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "anthropic: tool arguments must be an object with a function name").
-				WithComponent("anthropic").
-				WithOperation("build_request")
+			return anthropic.MessageParam{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: tool arguments must be an object with a function name")
 		}
 		// 发送参数原文：解到 map 会把大整数与高精度小数改写为 float64，SDK 又会把 json.Number 编码成字符串。
 		raw, err := json.Compact([]byte(call.Function.Arguments))
@@ -266,16 +255,21 @@ func anthropicAssistant(msg agentllm.Message) (anthropic.MessageParam, error) {
 	return anthropic.NewAssistantMessage(blocks...), nil
 }
 
-// anthropicResult 把完整消息转换为终止块；未正常结束（截断、拒答等）返回错误。
-func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) {
-	chunk := &agentllm.StreamChunk{Done: true, ResponseModel: string(message.Model), Role: shared.RoleAssistant}
+// anthropicUsage 返回已累计的用量；缓存读写都计入输入总数，缓存读取单独标出。
+func anthropicUsage(message *anthropic.Message) *agentllm.Usage {
 	u := message.Usage
 	cached := int(u.CacheReadInputTokens)
 	prompt := int(u.InputTokens) + cached + int(u.CacheCreationInputTokens)
 	completion := int(u.OutputTokens)
-	if prompt != 0 || completion != 0 {
-		chunk.Usage = sdkUsage(prompt, completion, prompt+completion, cached)
+	if prompt == 0 && completion == 0 {
+		return nil
 	}
+	return sdkUsage(prompt, completion, prompt+completion, cached)
+}
+
+// anthropicResult 把完整消息转换为终止块；未正常结束（截断、拒答等）返回错误。
+func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) {
+	chunk := &agentllm.StreamChunk{Done: true, ResponseModel: string(message.Model), Role: shared.RoleAssistant, Usage: anthropicUsage(message)}
 	for _, block := range message.Content {
 		switch b := block.AsAny().(type) {
 		case anthropic.TextBlock:
@@ -296,16 +290,10 @@ func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) 
 		chunk.FinishReason = "tool_calls"
 	case anthropic.StopReasonRefusal:
 		chunk.ToolCalls = nil
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "anthropic: request refused (category=%q)", message.StopDetails.Category).
-			WithComponent("anthropic").
-			WithOperation("parse_response").
-			WithContext("category", message.StopDetails.Category)
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "anthropic: request refused (category=%q)", message.StopDetails.Category)
 	default:
 		chunk.ToolCalls = nil
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "anthropic: incomplete response (stop_reason=%q)", message.StopReason).
-			WithComponent("anthropic").
-			WithOperation("parse_response").
-			WithContext("stop_reason", message.StopReason)
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "anthropic: incomplete response (stop_reason=%q)", message.StopReason)
 	}
 	data, err := json.Marshal(message.ToParam())
 	if err != nil {
@@ -315,14 +303,32 @@ func anthropicResult(message *anthropic.Message) (*agentllm.StreamChunk, error) 
 	return chunk, nil
 }
 
+// anthropicStreamErrorStatus 是 HTTP 200 之后经 SSE error 事件报告的错误类型在非流式响应中对应的状态码。
+var anthropicStreamErrorStatus = map[string]int{
+	"invalid_request_error": 400,
+	"authentication_error":  401,
+	"billing_error":         402,
+	"permission_error":      403,
+	"not_found_error":       404,
+	"request_too_large":     413,
+	"rate_limit_error":      429,
+	"api_error":             500,
+	"timeout_error":         504,
+	"overloaded_error":      529,
+}
+
 // anthropicProviderError 保留状态码与 Retry-After，供 ClassifyError 判断是否可重试；billing_error 视为额度耗尽。
 func anthropicProviderError(err error) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{Err: err}
 	var apiErr *anthropic.Error
 	if errors.As(err, &apiErr) {
 		e.StatusCode = apiErr.StatusCode
+		if status, ok := anthropicStreamErrorStatus[string(apiErr.Type())]; ok && apiErr.StatusCode < 400 {
+			e.StatusCode = status
+		}
 		e.QuotaExhausted = string(apiErr.Type()) == "billing_error"
 		if apiErr.Response != nil {
+			// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
 			e.RetryAfter = common.RetryAfterDuration(apiErr.Response.Header.Get("Retry-After"), time.Now())
 		}
 	}
@@ -352,7 +358,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 		if stall := watch.stalled(); stall != nil {
 			err = stall
 		}
-		return wrapProviderError(p.ProviderName(), params.Model, anthropicProviderError(err)).WithContext("stream", true)
+		return wrapProviderError(p.ProviderName(), params.Model, anthropicProviderError(err))
 	}
 	stream := p.client.Messages.NewStreaming(watch.ctx, params)
 	if !stream.Next() {
@@ -373,8 +379,10 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 		var content strings.Builder
 		index := 0
 		send := func(chunk *agentllm.StreamChunk) bool {
-			chunk.Index, chunk.Timestamp = index, time.Now()
+			chunk.Index, chunk.Timestamp = index, execscope.Now(ctx)
 			index++
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- chunk:
 				return true
@@ -386,7 +394,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 			watch.touch()
 			event := stream.Current()
 			if err := message.Accumulate(event); err != nil {
-				send(&agentllm.StreamChunk{Done: true, Error: err, Content: content.String()})
+				send(&agentllm.StreamChunk{Done: true, Error: err, Content: content.String(), Usage: anthropicUsage(&message)})
 				return
 			}
 			if delta, ok := event.AsAny().(anthropic.ContentBlockDeltaEvent); ok {
@@ -402,7 +410,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 			}
 		}
 		if err := stream.Err(); err != nil {
-			send(&agentllm.StreamChunk{Done: true, Error: wrap(err), Content: content.String()})
+			send(&agentllm.StreamChunk{Done: true, Error: wrap(err), Content: content.String(), Usage: anthropicUsage(&message)})
 			return
 		}
 		terminal, err := anthropicResult(&message)

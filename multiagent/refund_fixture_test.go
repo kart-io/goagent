@@ -12,7 +12,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/kart-io/goagent/workflow/refund"
 )
@@ -133,7 +132,7 @@ func (t *ledgerTx) Order(context.Context, string) (refund.Order, error) { return
 func (t *ledgerTx) Request(_ context.Context, id string) (refund.Request, string, error) {
 	r, ok := t.s.requests[id]
 	if !ok {
-		return refund.Request{}, "", agentErrors.ErrRefundNotFound
+		return refund.Request{}, "", refund.ErrRefundNotFound
 	}
 	return r, t.s.actors[id], nil
 }
@@ -141,7 +140,7 @@ func (t *ledgerTx) Request(_ context.Context, id string) (refund.Request, string
 func (t *ledgerTx) Receipt(_ context.Context, id string) (string, error) {
 	r, ok := t.s.receipts[id]
 	if !ok {
-		return "", agentErrors.ErrRefundNotFound
+		return "", refund.ErrRefundNotFound
 	}
 	return r, nil
 }
@@ -182,6 +181,9 @@ func newRefundDesk(paidCents, threshold int64) *refundDesk {
 			return nil
 		}),
 		Policy: func(context.Context, refund.Request, refund.Order) error { return nil },
+		Issuer: func(_ context.Context, _ string, r refund.Request) (string, error) {
+			return "receipt-" + r.RequestID, nil
+		},
 	}}
 }
 
@@ -286,10 +288,10 @@ func (d *refundDesk) reconcileExecute(id string) func(context.Context) (json.Raw
 }
 
 // refundMember 是 S5 的退款成员：提议 → 登记（固定判定）→ 有争议时等待审核 → 执行（先查回执）。
-func refundMember(desk *refundDesk, agent AgentFactory) Step[Conversation] {
-	return Step[Conversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c Conversation) (Conversation, error) {
-		reply := func(text string) (Conversation, error) {
-			c.Turns = append(c.Turns, Turn{Agent: "refund", Output: text})
+func refundMember(desk *refundDesk, agent AgentFactory) Step[testConversation] {
+	return Step[testConversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c testConversation) (testConversation, error) {
+		reply := func(text string) (testConversation, error) {
+			c.Turns = append(c.Turns, testTurn{Agent: "refund", Output: text})
 			return c, nil
 		}
 		desk.nodeKey.Store(workflow.DurableKey(ctx))
@@ -332,11 +334,8 @@ func refundMember(desk *refundDesk, agent AgentFactory) Step[Conversation] {
 		}
 		approver := "rule:auto"
 		if reg.Verdict.Disputed {
-			info, err := json.Marshal(map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": reg.Verdict.Reason, "submitter": "agent:refund"})
-			if err != nil {
-				return c, err
-			}
-			raw, err := durable.AwaitInput(ctx, "refund-review", info, validateReview)
+			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": reg.Verdict.Reason, "submitter": "agent:refund"}
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, validateReview)
 			if err != nil {
 				return c, err
 			}

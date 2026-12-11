@@ -16,6 +16,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/common"
 )
@@ -33,7 +34,7 @@ type GeminiProvider struct {
 // call makes one upstream request.
 func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error) {
 	base := common.NewBaseProvider(opts...)
-	base.ApplyProviderDefaults(shared.ProviderGemini, "https://generativelanguage.googleapis.com", "gemini-2.5-flash", shared.EnvGeminiBaseURL, shared.EnvGeminiModel)
+	base.ApplyProviderDefaults(shared.ProviderGemini, shared.GeminiBaseURL, shared.GeminiDefaultModel, shared.EnvGeminiBaseURL, shared.EnvGeminiModel)
 	if err := base.EnsureAPIKey(shared.EnvGeminiAPIKey, shared.ProviderGemini); err != nil {
 		return nil, err
 	}
@@ -54,16 +55,16 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 	}
 	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey: base.Config.APIKey, Backend: genai.BackendGeminiAPI, HTTPClient: httpClient,
-		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: "v1beta", Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
+		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
 	})
 	if err != nil {
-		return nil, agentErrors.NewAgentInitializationError("gemini_provider", err)
+		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "gemini_provider")
 	}
 	if base.Config.EmbeddingModel == "" {
 		base.Config.EmbeddingModel = os.Getenv(shared.EnvGeminiEmbeddingModel)
 	}
 	if base.Config.EmbeddingModel == "" {
-		base.Config.EmbeddingModel = "gemini-embedding-001"
+		base.Config.EmbeddingModel = shared.GeminiDefaultEmbeddingModel
 	}
 	return &GeminiProvider{BaseProvider: base, client: client, ProviderCapabilities: common.NewProviderCapabilities(agentllm.CapabilityCompletion, agentllm.CapabilityChat, agentllm.CapabilityStreaming, agentllm.CapabilityToolCalling, agentllm.CapabilityStructuredStreaming, agentllm.CapabilityToolStreaming, agentllm.CapabilityEmbedding)}, nil
 }
@@ -72,9 +73,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 // never mutate a shared model. System messages stay outside conversation history.
 func (p *GeminiProvider) request(req *agentllm.CompletionRequest, tools []interfaces.Tool) ([]*genai.Content, *genai.GenerateContentConfig, error) {
 	if req == nil || len(req.Messages) == 0 {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: messages are required").
-			WithComponent("gemini").
-			WithOperation("build_request")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: messages are required")
 	}
 	contents, system, err := geminiMessages(req.Messages, p.Config.SystemPrompt)
 	if err != nil {
@@ -90,7 +89,7 @@ func (p *GeminiProvider) request(req *agentllm.CompletionRequest, tools []interf
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg := &genai.GenerateContentConfig{ThinkingConfig: thinking, MaxOutputTokens: int32(maxTokens), Temperature: &temperature, TopP: &topP, StopSequences: append([]string(nil), req.Stop...)}
+	cfg := &genai.GenerateContentConfig{ThinkingConfig: thinking, MaxOutputTokens: int32(maxTokens), Temperature: &temperature, TopP: &topP, StopSequences: append([]string(nil), req.Stop...)} // #nosec G115 -- maxTokens 已用 min 截到 int32 上限
 	cfg.ResponseMIMEType = mimeType
 	// 与关闭 SDK 重试同理：自动续传会在一次调用内追加计费请求，绕过请求预算与中断重发策略；CONTINUATION 按未完成报错。
 	cfg.AutomaticContinuation = genai.Ptr(false)
@@ -118,9 +117,7 @@ func geminiResponseMIMEType(format *agentllm.ResponseFormat) (string, error) {
 	case agentllm.ResponseFormatJSON.Type:
 		return "application/json", nil
 	}
-	return "", agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: unsupported response format %q", format.Type).
-		WithComponent("gemini").
-		WithOperation("build_request")
+	return "", agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: unsupported response format %q", format.Type)
 }
 
 func geminiUsage(usage *agentllm.Usage) *interfaces.TokenUsage {
@@ -147,6 +144,14 @@ func geminiReplayableParts(parts []*genai.Part) []*genai.Part {
 	return kept
 }
 
+// 内容策略拦截的结束原因；其余非 STOP 原因是截断或输出缺陷。
+var geminiPolicyFinish = map[genai.FinishReason]bool{
+	genai.FinishReasonSafety: true, genai.FinishReasonRecitation: true, genai.FinishReasonBlocklist: true,
+	genai.FinishReasonProhibitedContent: true, genai.FinishReasonSPII: true, genai.FinishReasonImageSafety: true,
+	genai.FinishReasonImageProhibitedContent: true, genai.FinishReasonImageRecitation: true,
+	genai.FinishReasonEscalation: true, genai.FinishReasonModelArmor: true, genai.FinishReasonLanguage: true,
+}
+
 // decodeGeminiResponse does not assume candidates, content or usage are present.
 // Thought parts are not exposed as answer text. FunctionCall is a field of Part
 // in the Google GenAI SDK, rather than a pointer type assertion on a legacy Part.
@@ -159,26 +164,21 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		chunk.Usage = sdkUsageDetails(sdkUsage(int(u.PromptTokenCount), int(u.CandidatesTokenCount), int(u.TotalTokenCount), int(u.CachedContentTokenCount)), int(u.ThoughtsTokenCount), int(u.ToolUsePromptTokenCount))
 	}
 	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason).
-			WithComponent("gemini").
-			WithOperation("parse_response").
-			WithContext("block_reason", resp.PromptFeedback.BlockReason)
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "gemini: prompt blocked (%s)", resp.PromptFeedback.BlockReason)
 	}
 	if len(resp.Candidates) == 0 {
 		return chunk, nil
 	} // A stream may have a usage-only frame.
 	candidate := resp.Candidates[0]
 	if candidate == nil {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: nil candidate").
-			WithComponent("gemini").
-			WithOperation("parse_response")
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: nil candidate")
 	}
 	chunk.FinishReason = string(candidate.FinishReason)
+	if geminiPolicyFinish[candidate.FinishReason] {
+		return chunk, agentErrors.Newf(agentErrors.KindRejected, "gemini: response blocked (finish=%q)", chunk.FinishReason)
+	}
 	if chunk.FinishReason != "" && chunk.FinishReason != "STOP" {
-		return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: incomplete or blocked response (finish=%q)", chunk.FinishReason).
-			WithComponent("gemini").
-			WithOperation("parse_response").
-			WithContext("finish_reason", chunk.FinishReason)
+		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete response (finish=%q)", chunk.FinishReason)
 	}
 	if chunk.FinishReason == "STOP" {
 		chunk.FinishReason = "stop"
@@ -201,14 +201,10 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		chunk.Content += part.Text
 		if f := part.FunctionCall; f != nil {
 			if len(f.PartialArgs) > 0 || (f.WillContinue != nil && *f.WillContinue) {
-				return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: incomplete function arguments").
-					WithComponent("gemini").
-					WithOperation("parse_response")
+				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete function arguments")
 			}
 			if f.Name == "" {
-				return chunk, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: function call without a name").
-					WithComponent("gemini").
-					WithOperation("parse_response")
+				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: function call without a name")
 			}
 			args := f.Args
 			if args == nil {
@@ -241,29 +237,38 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 		return nil, err
 	}
 	ctx, cancel := p.WithTimeout(ctx)
-	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(ctx, p.GetModel(req.Model), contents, cfg))
+	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
+	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(watch.ctx, p.GetModel(req.Model), contents, cfg))
 	first, err, ok := geminiSDKNext(next)
 	if err != nil || !ok {
 		stop()
+		if stall := watch.stalled(); stall != nil && err != nil {
+			err = stall
+		}
+		watch.stop()
 		cancel()
 		if err == nil {
 			return nil, io.ErrUnexpectedEOF
 		}
 		return nil, geminiProviderError(err)
 	}
+	watch.touch()
 	// One terminal slot retains evidence even when the caller cancels before
 	// reading the failure. Cancellation may discard a pending text delta.
 	out := make(chan *agentllm.StreamChunk, 1)
 	go func() {
 		defer close(out)
 		defer cancel()
+		defer watch.stop()
 		defer stop()
 		index := 0
 		send := func(c *agentllm.StreamChunk) bool {
 			c.Index = index
 			index++
-			c.Timestamp = time.Now()
+			c.Timestamp = execscope.Now(ctx)
 			c.Role = shared.RoleAssistant
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- c:
 				return true
@@ -321,12 +326,16 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			}
 			resp, err, ok = geminiSDKNext(next)
 			if err != nil {
+				if stall := watch.stalled(); stall != nil {
+					err = stall
+				}
 				fail(geminiProviderError(err))
 				return
 			}
 			if !ok {
 				break
 			}
+			watch.touch()
 		}
 		if total.FinishReason != "stop" && total.FinishReason != "tool_calls" {
 			total.ToolCalls = nil
@@ -352,9 +361,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 func geminiSDKNext(next func() (*genai.GenerateContentResponse, error, bool)) (response *genai.GenerateContentResponse, err error, ok bool) {
 	defer func() {
 		if recover() != nil {
-			response, err, ok = nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: SDK failed to decode stream response").
-				WithComponent("gemini").
-				WithOperation("parse_response"), false
+			response, err, ok = nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: SDK failed to decode stream response"), false
 		}
 	}()
 	return next()
@@ -364,9 +371,7 @@ func (p *GeminiProvider) convertToolsToFunctions(tools []interfaces.Tool) ([]*ge
 	functions := make([]*genai.FunctionDeclaration, 0, len(tools))
 	for _, tool := range tools {
 		if tool == nil || tool.Name() == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "gemini: tool name is required").
-				WithComponent("gemini").
-				WithOperation("convert_tool_schema")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: tool name is required")
 		}
 		schema, err := p.toolSchemaToGeminiSchema(tool.ArgsSchema())
 		if err != nil {
@@ -405,9 +410,7 @@ func (p *GeminiProvider) toolSchemaToGeminiSchema(schema any) (map[string]any, e
 		return nil, err
 	}
 	if result == nil || result["type"] != "object" {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "parameters must be an object schema").
-			WithComponent("gemini").
-			WithOperation("convert_tool_schema")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "parameters must be an object schema")
 	}
 	return result, nil
 }
@@ -455,7 +458,7 @@ func (p *GeminiStreamingProvider) StreamWithContext(ctx context.Context, prompt 
 	go func() {
 		defer close(out)
 		send := func(e StreamEvent) bool {
-			e.Timestamp = time.Now()
+			e.Timestamp = execscope.Now(ctx)
 			select {
 			case out <- e:
 				return true

@@ -97,8 +97,8 @@ func WithTimeout(timeout time.Duration) ClientOption {
 // WithStreamIdleTimeout sets the maximum gap between two data receipts in a
 // streaming response; when exceeded, the stream is aborted with a retryable
 // timeout. An overloaded server may stall after sending only the first chunk,
-// which the response header timeout (WithTimeout) does not cover. 0 means no
-// limit.
+// which the response header timeout (WithTimeout) does not cover. Time spent
+// waiting for the caller to read a chunk does not count. 0 means no limit.
 func WithStreamIdleTimeout(d time.Duration) ClientOption {
 	return func(c *LLMOptions) { c.StreamIdleTimeout = max(d, 0) }
 }
@@ -123,7 +123,9 @@ func WithStreamUsage(enabled bool) ClientOption {
 // request is retried, not counting the first attempt; 0, the default, means no
 // retry (DeepSeek Embed previously retried twice). It only affects providers
 // that retry embeddings through common.ExecuteWithRetry, currently DeepSeek;
-// chat requests are retried by the Builder's RequestError hook instead.
+// chat requests are retried by the Builder's RequestError hook instead. The
+// error after the last retry stays retryable, so a caller that retries Embed
+// on errors.IsRetryable multiplies its attempts by n+1.
 func WithEmbeddingRetries(n int) ClientOption {
 	return func(c *LLMOptions) { c.EmbeddingRetries = n }
 }

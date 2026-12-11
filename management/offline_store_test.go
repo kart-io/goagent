@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -61,10 +60,10 @@ func TestOfflineStoreTransactionContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stored.Revision)
 	require.JSONEq(t, string(offlineDocument(t, "agents", a).Data), string(stored.Data))
-	require.ErrorIs(t, st.WithinTx(ctx, func(tx mg.Tx) error { return tx.Insert(ctx, stored) }), agentErrors.ErrManagementConflict)
-	require.ErrorIs(t, st.WithinTx(ctx, func(tx mg.Tx) error { return tx.Delete(ctx, "agents", "tenant", "a", 2) }), agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, st.WithinTx(ctx, func(tx mg.Tx) error { return tx.Insert(ctx, stored) }), mg.ErrManagementConflict)
+	require.ErrorIs(t, st.WithinTx(ctx, func(tx mg.Tx) error { return tx.Delete(ctx, "agents", "tenant", "a", 2) }), mg.ErrManagementConflict)
 	_, err = st.Get(ctx, "agents", "other", "a")
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 
 	// 同一修订号只有一个成功写入者，并发测试不在协程中使用 Fatal。
 	results := make(chan error, 8)
@@ -93,7 +92,7 @@ func TestOfflineStoreTransactionContract(t *testing.T) {
 		if e == nil {
 			winners++
 		} else {
-			require.ErrorIs(t, e, agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, e, mg.ErrManagementConflict)
 		}
 	}
 	require.Equal(t, 1, winners)
@@ -145,7 +144,7 @@ func TestOfflineStoreFiltersBeforePagination(t *testing.T) {
 	require.Empty(t, docs)
 	sel.Query.Cursor = "损坏游标"
 	_, err = st.List(ctx, "tasks", sel)
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	sel.Query.Cursor = ""
 	sel.Visibility = mg.Visibility{}
 	docs, err = st.List(ctx, "tasks", sel)
@@ -153,5 +152,5 @@ func TestOfflineStoreFiltersBeforePagination(t *testing.T) {
 	require.Empty(t, docs, "空授权范围必须拒绝全部结果")
 	sel.TenantID = ""
 	_, err = st.List(ctx, "tasks", sel)
-	require.ErrorIs(t, err, agentErrors.ErrManagementForbidden)
+	require.ErrorIs(t, err, mg.ErrManagementForbidden)
 }

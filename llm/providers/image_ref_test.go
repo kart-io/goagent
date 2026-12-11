@@ -45,9 +45,9 @@ func TestOpenAIStreamRejectsUnresolvedImageRef(t *testing.T) {
 	for _, part := range []agentllm.ImagePart{{Ref: "image:1"}, {}} {
 		req := imageRefRequest(part)
 		_, err = client.CompleteStream(ctx, req)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "%+v", part)
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%+v", part)
 		_, err = client.CompleteToolsStream(ctx, req, nil)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), "%+v", part)
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "%+v", part)
 	}
 	require.Zero(t, atomic.LoadInt32(requests))
 }
@@ -64,7 +64,7 @@ func TestOpenAIStreamSendsResolvedImageURL(t *testing.T) {
 	}
 	require.EqualValues(t, 1, atomic.LoadInt32(requests))
 	body := <-bodies
-	require.Contains(t, body, `"url":"data:image/png;base64,AA"`)
+	require.Contains(t, body, `"url":"data:image/png;base64,AA=="`)
 	require.False(t, strings.Contains(body, "image:1"), body)
 }
 
@@ -77,9 +77,9 @@ func TestDeepSeekRejectsImages(t *testing.T) {
 	for _, part := range []agentllm.ImagePart{{Ref: "image:1"}, {URL: "data:image/png;base64,AA"}} {
 		req := imageRefRequest(part)
 		_, err = client.CompleteStream(ctx, req)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 		_, err = client.CompleteToolsStream(ctx, req, nil)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	}
 	require.Zero(t, atomic.LoadInt32(requests))
 }

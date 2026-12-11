@@ -46,10 +46,10 @@ func (o *observed) count() int {
 func observeFactory(observe func(context.Context, mg.Task, builder.AgentEvent)) NativeFactory {
 	return NativeFactory{
 		Check: func(context.Context, mg.Version) error { return nil },
-		BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
+		BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
 			model := mocks.NewMockStreamingLLMClient()
 			model.SetStreamChunks("a", "b")
-			return builder.NewSimpleBuilder(model), nil, nil
+			return builder.Spec{Client: model}, nil, nil
 		},
 		Observe: observe,
 	}

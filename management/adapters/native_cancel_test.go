@@ -47,8 +47,8 @@ func TestNativeCancelMarksTaskCanceled(t *testing.T) {
 	model := &blockingModel{MockStreamingLLMClient: mocks.NewMockStreamingLLMClient(), started: make(chan struct{})}
 	factory := NativeFactory{
 		Check: func(context.Context, mg.Version) error { return nil },
-		BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error) {
-			return builder.NewSimpleBuilder(model), nil, nil
+		BuildAgent: func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error) {
+			return builder.Spec{Client: model}, nil, nil
 		},
 	}
 	sessions := session.NewMemoryStore()

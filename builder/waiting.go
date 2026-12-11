@@ -20,20 +20,20 @@ type WaitingError struct {
 	Waits []*durable.WaitError
 }
 
-// ErrorCode identifies the wait category; it does not change the unwrapping
+// ErrorKind identifies the wait category; it does not change the unwrapping
 // rules for wait leaves or diagnostic causes.
-func (e *WaitingError) ErrorCode() agentErrors.ErrorCode {
+func (e *WaitingError) ErrorKind() agentErrors.Kind {
 	if e == nil {
-		return agentErrors.CodeInternal
+		return agentErrors.KindInternal
 	}
-	return agentErrors.CodeWaiting
+	return agentErrors.KindRejected
 }
 
 func (e *WaitingError) Error() string {
-	return fmt.Sprintf("%v: %d pending wait(s)", agentErrors.ErrAgentWaiting, len(e.Waits))
+	return fmt.Sprintf("%v: %d pending wait(s)", ErrAgentWaiting, len(e.Waits))
 }
 
-func (e *WaitingError) Is(target error) bool { return target == agentErrors.ErrAgentWaiting }
+func (e *WaitingError) Is(target error) bool { return target == ErrAgentWaiting }
 
 func (e *WaitingError) Unwrap() []error {
 	errs := make([]error, len(e.Waits))
@@ -64,11 +64,11 @@ func parallelFailure(results []toolCallResult) error {
 		if failure == nil {
 			failure = r.err
 		}
-		if errors.Is(r.err, agentErrors.ErrOperationAttention) {
+		if errors.Is(r.err, durable.ErrOperationAttention) {
 			attention = append(attention, r.err)
 		}
 	}
-	if len(attention) > 1 && errors.Is(failure, agentErrors.ErrOperationAttention) {
+	if len(attention) > 1 && errors.Is(failure, durable.ErrOperationAttention) {
 		return errors.Join(attention...)
 	}
 	switch {

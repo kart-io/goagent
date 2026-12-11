@@ -1,10 +1,10 @@
-// Package main demonstrates using DeepSeek LLM with AgentBuilder
+// Package main demonstrates using DeepSeek LLM with builder.Spec
 //
-// This example shows how to use the fluent AgentBuilder API with DeepSeek:
+// This example shows how to use the declarative builder.Spec API with DeepSeek:
 // - Creating DeepSeek LLM client with options
 // - Building agents with builder pattern
 // - Using tools with agents
-// - Configuring middleware and callbacks
+// - Configuring middleware and a usage hook
 // - Streaming responses
 // - Custom configuration
 package main
@@ -14,11 +14,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
-	agentstate "github.com/kart-io/goagent/core/state"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -55,8 +55,8 @@ func main() {
 		fmt.Printf("❌ 示例 2 失败: %v\n", err)
 	}
 
-	// 示例 3: Agent Builder + 中间件
-	fmt.Println("\n示例 3: Agent Builder + 中间件")
+	// 示例 3: Agent Builder + 用量钩子
+	fmt.Println("\n示例 3: Agent Builder + 用量钩子")
 	fmt.Println("----------------------------")
 	if err := runAgentBuilderWithMiddleware(apiKey); err != nil {
 		fmt.Printf("❌ 示例 3 失败: %v\n", err)
@@ -94,12 +94,9 @@ func runBasicAgentBuilder(apiKey string) error {
 		return fmt.Errorf("创建 DeepSeek 客户端失败: %w", err)
 	}
 
-	// 步骤 2: 使用 AgentBuilder 创建 Agent
-	fmt.Println("🔨 使用 AgentBuilder 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。").
-		WithState(agentstate.NewAgentState()).
-		Build()
+	// 步骤 2: 使用 builder.Spec 创建 Agent
+	fmt.Println("🔨 使用 builder.Spec 构建 Agent...")
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的 AI 助手，擅长用简洁明了的语言回答问题。", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -144,16 +141,9 @@ func runAgentBuilderWithTools(apiKey string) error {
 	weatherTool := createWeatherTool()
 	timeTool := createTimeTool()
 
-	// 使用 AgentBuilder 创建带工具的 Agent
+	// 使用 builder.Spec 创建带工具的 Agent
 	fmt.Println("🔨 构建带工具的 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).
-		WithSystemPrompt("你是一个智能助手，可以使用工具来帮助用户完成任务。").
-		WithTools(calculatorTool, weatherTool, timeTool).
-		WithState(agentstate.NewAgentState()).
-		WithMaxIterations(10).
-		WithTimeout(30 * time.Second).
-		WithVerbose(true).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个智能助手，可以使用工具来帮助用户完成任务。", Tools: []interfaces.Tool{calculatorTool, weatherTool, timeTool}, Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 30 * time.Second}})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -176,7 +166,7 @@ func runAgentBuilderWithTools(apiKey string) error {
 	return nil
 }
 
-// runAgentBuilderWithMiddleware 演示 Agent Builder + 中间件
+// runAgentBuilderWithMiddleware 演示 Agent Builder + 用量钩子
 func runAgentBuilderWithMiddleware(apiKey string) error {
 	// 创建 DeepSeek 客户端
 	llmClient, err := providers.NewDeepSeekWithOptions(
@@ -190,21 +180,23 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 		return fmt.Errorf("创建 DeepSeek 客户端失败: %w", err)
 	}
 
-	// 创建成本追踪回调
-	fmt.Println("📊 配置成本追踪...")
-	pricing := map[string]float64{
-		"deepseek-chat": 0.21 / 1_000_000, // DeepSeek 平均定价：$0.21/M tokens
+	// 使用 UsageHook 追踪真实模型用量与估算成本
+	fmt.Println("📊 配置用量追踪...")
+	const pricePerToken = 0.21 / 1_000_000 // DeepSeek 平均定价：$0.21/M tokens
+	// hook 可能被并发调用，计数用原子类型。
+	var totalTokens atomic.Int64
+	usageHook := func(_ context.Context, ev budget.UsageEvent) {
+		totalTokens.Add(int64(ev.Model.Tokens.TotalTokens))
 	}
-	costTracker := core.NewCostTrackingCallback(pricing)
 
-	// 使用 AgentBuilder 创建带中间件和回调的 Agent
+	// 使用 builder.Spec 创建带用量追踪的 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是一个专业的 AI 助手。").
-		WithState(agentstate.NewAgentState()).
-		WithCallbacks(costTracker).
-		WithVerbose(true). // 自动添加日志和计时中间件
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client:       llmClient,
+		SystemPrompt: "你是一个专业的 AI 助手。", Identity: builder.IdentityConfig{Verbose: true,
+			UsageHook: usageHook}, Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute},
+	})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -226,8 +218,8 @@ func runAgentBuilderWithMiddleware(apiKey string) error {
 
 	// 显示成本追踪信息
 	fmt.Printf("\n💰 成本信息:\n")
-	fmt.Printf("总 Tokens: %d\n", costTracker.GetTotalTokens())
-	fmt.Printf("总成本: $%.6f\n", costTracker.GetTotalCost())
+	fmt.Printf("总 Tokens: %d\n", totalTokens.Load())
+	fmt.Printf("总成本: $%.6f\n", float64(totalTokens.Load())*pricePerToken)
 
 	return nil
 }
@@ -246,29 +238,16 @@ func runAgentBuilderWithConfig(apiKey string) error {
 		return fmt.Errorf("创建 DeepSeek 客户端失败: %w", err)
 	}
 
-	// 自定义配置
-	fmt.Println("⚙️  配置自定义选项...")
-	customConfig := &builder.AgentConfig{
-		MaxIterations: 5,
-		Timeout:       60 * time.Second,
-		MaxTokens:     1000,
-		Temperature:   0.3,
-		Verbose:       false,
-	}
-
-	// 使用 AgentBuilder 创建 Agent
+	// 使用 builder.Spec 创建 Agent
 	fmt.Println("🔨 构建 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).
-		WithSystemPrompt("你是一个专业的技术文档写作助手，专注于准确性和清晰度。").
-		WithState(agentstate.NewAgentState()).
-		WithMaxIterations(customConfig.MaxIterations).
-		WithTimeout(customConfig.Timeout).
-		WithMaxTokens(customConfig.MaxTokens).
-		WithTemperature(customConfig.Temperature).
-		WithVerbose(customConfig.Verbose).
-		WithMetadata("version", "1.0").
-		WithMetadata("purpose", "documentation").
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client:       llmClient,
+		SystemPrompt: "你是一个专业的技术文档写作助手，专注于准确性和清晰度。",
+		Metadata:     map[string]any{"version": "1.0", "purpose": "documentation"},
+		Identity:     builder.IdentityConfig{Verbose: false},
+		Loop:         builder.LoopConfig{MaxIterations: 5, Timeout: 60 * time.Second},
+		Model:        builder.ModelConfig{MaxTokens: 1000, Temperature: 0.3, TemperatureSet: true},
+	})
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -306,11 +285,11 @@ func runChatbotAgent(apiKey string) error {
 
 	// 使用聊天机器人预设配置
 	fmt.Println("🤖 创建聊天机器人 Agent...")
-	agent, err := builder.NewAgentBuilder[core.State](llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是一个友好、幽默的聊天机器人，喜欢用轻松的语气与用户交流。").
-		WithState(agentstate.NewAgentState()).
-		ConfigureForChatbot(). // 使用聊天机器人预设配置
-		Build()
+	agent, err := builder.Build(context.Background(), builder.ConfigureForChatbot(builder.Spec{
+		Client:       llmClient,
+		SystemPrompt: "你是一个友好、幽默的聊天机器人，喜欢用轻松的语气与用户交流。", Loop: builder.LoopConfig{MaxIterations: 10,
+			Timeout: 5 * time.Minute},
+	}))
 	if err != nil {
 		return fmt.Errorf("构建 Agent 失败: %w", err)
 	}
@@ -490,22 +469,21 @@ func createTimeTool() interfaces.Tool {
 func runMockExample() {
 	fmt.Println("🎭 模拟模式示例")
 	fmt.Println("----------------------------")
-	fmt.Println("\n这个示例展示了 DeepSeek + AgentBuilder 的使用方法：")
+	fmt.Println("\n这个示例展示了 DeepSeek + builder.Spec 的使用方法：")
 	fmt.Println()
 	fmt.Println("1️⃣  基础用法:")
 	fmt.Println("   - 创建 DeepSeek LLM 客户端")
-	fmt.Println("   - 使用 NewAgentBuilder 构建 Agent")
+	fmt.Println("   - 使用 builder.Build(ctx, builder.Spec{...}) 构建 Agent")
 	fmt.Println("   - 设置系统提示词")
 	fmt.Println("   - 运行 Agent 并获取结果")
 	fmt.Println()
 	fmt.Println("2️⃣  工具集成:")
-	fmt.Println("   - 使用 WithTools 添加工具")
+	fmt.Println("   - 在 builder.Spec.Tools 中添加工具")
 	fmt.Println("   - Agent 自动选择和调用工具")
 	fmt.Println("   - 查看工具使用情况")
 	fmt.Println()
-	fmt.Println("3️⃣  中间件和回调:")
-	fmt.Println("   - 添加成本追踪回调")
-	fmt.Println("   - 启用日志和计时中间件")
+	fmt.Println("3️⃣  用量钩子:")
+	fmt.Println("   - 用 UsageHook 追踪成本")
 	fmt.Println("   - 监控 Agent 执行")
 	fmt.Println()
 	fmt.Println("4️⃣  自定义配置:")
@@ -515,9 +493,9 @@ func runMockExample() {
 	fmt.Println("   - 添加元数据")
 	fmt.Println()
 	fmt.Println("5️⃣  预设配置:")
-	fmt.Println("   - ConfigureForChatbot() - 聊天机器人配置")
-	fmt.Println("   - ConfigureForRAG() - RAG 系统配置")
-	fmt.Println("   - ConfigureForAnalysis() - 数据分析配置")
+	fmt.Println("   - builder.ConfigureForChatbot(spec) - 聊天机器人配置")
+	fmt.Println("   - builder.ConfigureForRAG(spec) - RAG 系统配置")
+	fmt.Println("   - builder.ConfigureForAnalysis(spec) - 数据分析配置")
 	fmt.Println()
 	fmt.Println("💡 完整代码示例:")
 	fmt.Println()
@@ -531,19 +509,23 @@ llmClient, err := providers.NewDeepSeekWithOptions(
     llm.WithMaxTokens(2000),
 )
 
-// 使用 AgentBuilder 构建 Agent（agentstate = "github.com/kart-io/goagent/core/state"）
-agent, err := builder.NewAgentBuilder[core.State](llmClient).
-    WithSystemPrompt("你是一个友好的 AI 助手").
-    WithTools(calculatorTool, weatherTool).
-    WithState(agentstate.NewAgentState()).
-    WithMaxIterations(10).
-    WithTimeout(30 * time.Second).
-    WithVerbose(true).
-    Build()
+// 使用 builder.Spec 构建 Agent
+agent, err := builder.Build(context.Background(), builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: "你是一个友好的 AI 助手",
+    Tools:        []interfaces.Tool{calculatorTool, weatherTool},
+    Identity: builder.IdentityConfig{
+        Verbose: true,
+    },
+    Loop: builder.LoopConfig{
+        MaxIterations: 10,
+        Timeout:       30 * time.Second,
+    },
+})
 
 // 运行 Agent
 ctx := context.Background()
-output, err := agent.Execute(ctx, "请帮我计算 15 * 8")
+output, err := agent.AsRunnable().Invoke(ctx, "请帮我计算 15 * 8")
 fmt.Println(output.Result)
 `
 	fmt.Println(exampleCode)
@@ -556,5 +538,5 @@ fmt.Println(output.Result)
 	fmt.Println("📚 更多信息:")
 	fmt.Println("   - DeepSeek 文档: https://platform.deepseek.com/docs")
 	fmt.Println("   - GoAgent 文档: https://github.com/kart-io/goagent")
-	fmt.Println("   - AgentBuilder 文档: https://github.com/kart-io/goagent/tree/master/builder")
+	fmt.Println("   - Builder 文档: https://github.com/kart-io/goagent/tree/master/builder")
 }

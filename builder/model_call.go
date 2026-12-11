@@ -37,7 +37,7 @@ func modelInvocations(ctx context.Context) int64 {
 
 func validateModelBudget(ctx context.Context) error {
 	if c, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !c.IsDurable() {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable model calls require a durable root budget").WithComponent("builder").WithOperation("validate_model_budget")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "durable model calls require a durable root budget")
 	}
 	return nil
 }
@@ -78,11 +78,14 @@ type savedTurn struct {
 	// Cached reports that the turn came from the model call cache: nothing was
 	// reserved, and replay does not charge it.
 	Cached bool `json:"model_cached,omitzero"`
+	// Fingerprint records structural and non-structural intent digests for
+	// declarative TurnMigrationPolicy matching on future resumes.
+	Fingerprint *turnFingerprint `json:"turn_fingerprint,omitzero"`
 }
 
 // modelOperation 执行一次模型回合。cacheable 是写入缓存前的校验，与 cr 一起决定本次能否查找与写入缓存；
 // cacheable 为 nil 时不缓存。
-func modelOperation(ctx context.Context, id string, intent json.RawMessage, invoke func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error), validate, cacheable func(*llm.StreamChunk) error, cr cacheRequest, emit func(AgentEvent) error) (result *llm.StreamChunk, resultErr error) {
+func modelOperation(ctx context.Context, id string, intent json.RawMessage, migSpec *turnMigrationSpec, invoke func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error), validate, cacheable func(*llm.StreamChunk) error, cr cacheRequest, emit func(AgentEvent) error) (result *llm.StreamChunk, resultErr error) {
 	c, metered := budget.FromContext(ctx)
 	key := durable.ChildKey(durable.ExecutionKey(ctx), id)
 	if (metered || observe.Enabled(ctx) || budget.HasUsageHook(ctx)) && (!durable.HasJournal(ctx) || key == "") {
@@ -206,7 +209,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 				return turn, n - 1, err
 			case decision.Messages != nil || decision.Client != nil:
 				if durable.HasJournal(ctx) {
-					return turn, n - 1, errors.Join(err, agentErrors.NewInvalidConfigError("builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
+					return turn, n - 1, errors.Join(err, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
 				}
 				return turn, n - 1, &replanRequest{decision: decision, err: err}
 			}
@@ -242,14 +245,51 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 		}
 		return turn, err
 	}
-	if metered {
-		var err error
-		intent, err = json.Marshal(struct {
+	type meteredCore struct {
+		Owners []usage.Owner
+		Model  modelMetadata
+	}
+	var (
+		meteredEnv *struct {
+			Budget budget.Config
+			Owners []usage.Owner
+			Model  modelMetadata
+		}
+		meteredCoreVal   any
+		meteredBudgetVal any
+	)
+	wrapIntent := func(raw json.RawMessage, meta modelMetadata) (json.RawMessage, error) {
+		if meteredEnv == nil {
+			return raw, nil
+		}
+		return json.Marshal(struct {
 			Original json.RawMessage
 			Budget   budget.Config
 			Owners   []usage.Owner
 			Model    modelMetadata
-		}{intent, c.Configuration(), usage.Lineage(ctx), func() modelMetadata { m, _ := ctx.Value(modelMetadataKey{}).(modelMetadata); return m }()})
+		}{raw, meteredEnv.Budget, meteredEnv.Owners, meta})
+	}
+	if metered {
+		meta, _ := ctx.Value(modelMetadataKey{}).(modelMetadata)
+		cfg := c.Configuration()
+		owners := usage.Lineage(ctx)
+		meteredEnv = &struct {
+			Budget budget.Config
+			Owners []usage.Owner
+			Model  modelMetadata
+		}{Budget: cfg, Owners: owners, Model: meta}
+		meteredCoreVal = meteredCore{Owners: owners, Model: meta}
+		meteredBudgetVal = cfg
+		var err error
+		intent, err = wrapIntent(intent, meteredEnv.Model)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var currentFP *turnFingerprint
+	if migSpec != nil {
+		var err error
+		currentFP, err = computeTurnFingerprint(migSpec.current, meteredCoreVal, meteredBudgetVal)
 		if err != nil {
 			return nil, err
 		}
@@ -258,6 +298,69 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 	policy := durable.OperationPolicy{}
 	if resends, _ := ctx.Value(modelResendKey{}).(int); resends > 0 {
 		policy = durable.OperationPolicy{MaxAttempts: resends + 1, RetryInterrupted: true}
+	}
+	if migPolicy, _ := ctx.Value(turnMigrationKey{}).(*TurnMigrationPolicy); migPolicy != nil && migSpec != nil {
+		policy.MigrateIntent = func(_ context.Context, stored durable.OperationRecord, _ string) (bool, error) {
+			for _, priorFn := range migPolicy.PriorIntents {
+				if priorFn == nil {
+					continue
+				}
+				candidate := priorFn(cloneTurnIntent(migSpec.current))
+				raw, err := migSpec.encode(candidate)
+				if err != nil {
+					return false, err
+				}
+				var candidateMeta modelMetadata
+				if meteredEnv != nil {
+					candidateMeta = meteredEnv.Model
+					if candidate.Provider != "" {
+						candidateMeta.Provider = candidate.Provider
+					}
+					if candidate.Request != nil {
+						if candidate.Request.Model != "" {
+							candidateMeta.Model = candidate.Request.Model
+						}
+						if candidate.Request.Reasoning != nil {
+							candidateMeta.Reasoning = *candidate.Request.Reasoning
+							candidateMeta.ReasoningConfigured = true
+						} else if migSpec.current.Request != nil && migSpec.current.Request.Reasoning != nil {
+							candidateMeta.Reasoning = usage.ReasoningConfig{}
+							candidateMeta.ReasoningConfigured = false
+						}
+					}
+				}
+				wrapped, err := wrapIntent(raw, candidateMeta)
+				if err != nil {
+					return false, err
+				}
+				if durable.IntentHash(wrapped) == stored.InputHash {
+					return true, nil
+				}
+			}
+			if !migPolicy.AllowPromptWording && !migPolicy.AllowToolDescription && !migPolicy.AllowThresholdRelaxation {
+				return false, nil
+			}
+			if currentFP == nil || len(stored.Value) == 0 || string(stored.Value) == "null" {
+				return false, nil
+			}
+			var saved savedTurn
+			if err := json.Unmarshal(stored.Value, &saved); err != nil || saved.Fingerprint == nil {
+				return false, nil
+			}
+			if saved.Fingerprint.CoreHash != currentFP.CoreHash {
+				return false, nil
+			}
+			if saved.Fingerprint.PromptHash != currentFP.PromptHash && !migPolicy.AllowPromptWording {
+				return false, nil
+			}
+			if saved.Fingerprint.ToolDescHash != currentFP.ToolDescHash && !migPolicy.AllowToolDescription {
+				return false, nil
+			}
+			if saved.Fingerprint.ThresholdHash != currentFP.ThresholdHash && !migPolicy.AllowThresholdRelaxation {
+				return false, nil
+			}
+			return true, nil
+		}
 	}
 	record, opErr := durable.Do(ctx, id, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		attempted = true
@@ -274,7 +377,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 		if turn == nil {
 			return nil, err
 		}
-		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit}
+		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit, Fingerprint: currentFP}
 		if meta, ok := ctx.Value(modelMetadataKey{}).(modelMetadata); ok {
 			saved.Metadata = &meta
 			saved.EvidenceSource = "provider"
@@ -327,7 +430,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, invo
 		return turn, opErr
 	}
 	if turn == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "model operation has no result").WithComponent("builder").WithOperation("model_operation")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "model operation has no result")
 	}
 	if record.Replayed {
 		if err := emit(AgentEvent{Type: "step", Step: "model_replayed"}); err != nil {
@@ -361,17 +464,23 @@ func readPlainModelTurnWithIntent(ctx context.Context, id string, client llm.Cli
 	ctx = withModelMetadata(ctx, client, req)
 	ctx = withTokenRequest(ctx, req, nil)
 	var intent json.RawMessage
+	var migSpec *turnMigrationSpec
 	var err error
 	if durable.HasJournal(ctx) {
-		intent, err = json.Marshal(struct {
-			Provider string
-			Request  *llm.CompletionRequest
-		}{string(client.Provider()), intentReq})
+		encode := func(ti TurnIntent) (json.RawMessage, error) {
+			return json.Marshal(struct {
+				Provider string
+				Request  *llm.CompletionRequest
+			}{ti.Provider, ti.Request})
+		}
+		ti := TurnIntent{Provider: string(client.Provider()), Request: intentReq}
+		intent, err = encode(ti)
+		migSpec = &turnMigrationSpec{current: ti, encode: encode}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return modelOperation(ctx, id, intent, func(callCtx context.Context, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
+	return modelOperation(ctx, id, intent, migSpec, func(callCtx context.Context, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
 		current := req
 		if currentRequest != nil {
 			var e error

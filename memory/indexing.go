@@ -296,6 +296,7 @@ func sameIndexInputs(before, after state) bool {
 	}
 	return true
 }
+
 func activeRecordKey(r Record) indexKey {
 	if !r.Valid() {
 		return indexKey{}
@@ -332,6 +333,7 @@ func (m *Memory) reindex(ctx context.Context, ns []string, scope string, s state
 	}
 	return nil
 }
+
 func (m *Memory) cleanIndex(ctx context.Context, ns []string, scope string, sp indexSpace) error {
 	ins := sp.namespace(ns, scope)
 	listed, err := m.cfg.Index.IDs(ctx, ins)

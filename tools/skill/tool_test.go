@@ -136,7 +136,7 @@ func TestInvalidArgumentsUseFrameworkValidation(t *testing.T) {
 			require.Error(t, err)
 			require.NotNil(t, out)
 			require.False(t, out.Success)
-			var frameworkError *agentErrors.AgentError
+			var frameworkError *agentErrors.Error
 			require.ErrorAs(t, err, &frameworkError)
 			message, marked := frameworkError.ModelArgumentMessage()
 			require.True(t, marked)
@@ -176,7 +176,7 @@ func TestCanceledAndClosedCatalogRemainErrors(t *testing.T) {
 func TestNilCatalogFailsWithoutPanic(t *testing.T) {
 	out, err := skill.New(nil).Invoke(context.Background(), input(map[string]any{"name": "example"}))
 	require.Error(t, err)
-	var frameworkError *agentErrors.AgentError
+	var frameworkError *agentErrors.Error
 	require.True(t, errors.As(err, &frameworkError))
 	_, rejected := tools.RejectedResult(out)
 	require.False(t, rejected)

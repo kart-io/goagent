@@ -14,6 +14,7 @@ type BaseTool struct {
 	name        string
 	description string
 	argsSchema  string
+	metadata    interfaces.ToolMetadata
 	runFunc     func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error)
 }
 
@@ -30,6 +31,17 @@ func NewBaseTool(
 		argsSchema:  argsSchema,
 		runFunc:     runFunc,
 	}
+}
+
+// WithMetadata sets the unified governance and capability metadata of the tool.
+func (t *BaseTool) WithMetadata(meta interfaces.ToolMetadata) *BaseTool {
+	t.metadata = meta
+	return t
+}
+
+// Descriptor implements interfaces.DescribedTool.
+func (t *BaseTool) Descriptor() interfaces.ToolMetadata {
+	return t.metadata
 }
 
 // Name returns the tool name.

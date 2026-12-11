@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // textGen 生成 n 个字的中文文本。
@@ -417,7 +416,7 @@ func TestStateStress10k(t *testing.T) {
 		switch n := rand.IntN(100); {
 		case n < 25:
 			leaseLost.Add(1)
-			return agentErrors.ErrLeaseLost
+			return durable.ErrLeaseLost
 		case n < 27:
 			unknown.Add(1)
 			return errUnknown
@@ -470,7 +469,7 @@ func TestStateStress10k(t *testing.T) {
 				t0 := time.Now()
 				_, err := m.mutate(ctx, benchNS, "", fn, opts...)
 				d := time.Since(t0)
-				if errors.Is(err, agentErrors.ErrLeaseLost) {
+				if errors.Is(err, durable.ErrLeaseLost) {
 					mu.Lock()
 					if j%3 == 2 {
 						notDeleted[id] = true
@@ -480,7 +479,7 @@ func TestStateStress10k(t *testing.T) {
 					mu.Unlock()
 					continue
 				}
-				if errors.Is(err, agentErrors.ErrMemoryCommitUnknown) {
+				if errors.Is(err, ErrMemoryCommitUnknown) {
 					continue // 结果未知：不断言是否生效
 				}
 				if !assert.NoError(t, err) {

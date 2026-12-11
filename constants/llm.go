@@ -21,25 +21,25 @@ const (
 
 // Provider environment variable names.
 const (
-	EnvOpenAIAPIKey         = "OPENAI_API_KEY"
+	EnvOpenAIAPIKey         = "OPENAI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvOpenAIBaseURL        = "OPENAI_BASE_URL"
 	EnvOpenAIModel          = "OPENAI_MODEL"
-	EnvAnthropicAPIKey      = "ANTHROPIC_API_KEY"
+	EnvAnthropicAPIKey      = "ANTHROPIC_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvAnthropicBaseURL     = "ANTHROPIC_BASE_URL"
 	EnvAnthropicModel       = "ANTHROPIC_MODEL"
-	EnvKimiAPIKey           = "KIMI_API_KEY"
+	EnvKimiAPIKey           = "KIMI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvKimiBaseURL          = "KIMI_BASE_URL"
 	EnvKimiModel            = "KIMI_MODEL"
 	EnvMiniMaxAPIKey        = "MINIMAX_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvMiniMaxBaseURL       = "MINIMAX_BASE_URL"
 	EnvMiniMaxModel         = "MINIMAX_MODEL"
-	EnvSiliconFlowAPIKey    = "SILICONFLOW_API_KEY"
+	EnvSiliconFlowAPIKey    = "SILICONFLOW_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvSiliconFlowBaseURL   = "SILICONFLOW_BASE_URL"
 	EnvSiliconFlowModel     = "SILICONFLOW_MODEL"
-	EnvDeepSeekAPIKey       = "DEEPSEEK_API_KEY"
+	EnvDeepSeekAPIKey       = "DEEPSEEK_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvDeepSeekBaseURL      = "DEEPSEEK_BASE_URL"
 	EnvDeepSeekModel        = "DEEPSEEK_MODEL"
-	EnvGeminiAPIKey         = "GEMINI_API_KEY"
+	EnvGeminiAPIKey         = "GEMINI_API_KEY" // #nosec G101 -- variable name, not a credential
 	EnvGeminiBaseURL        = "GEMINI_BASE_URL"
 	EnvGeminiModel          = "GEMINI_MODEL"
 	EnvGeminiEmbeddingModel = "GEMINI_EMBEDDING_MODEL"
@@ -58,13 +58,28 @@ const (
 
 // Provider endpoints and models.
 const (
-	AnthropicBaseURL      = "https://api.anthropic.com"
-	AnthropicDefaultModel = "claude-opus-5-5"
-	KimiBaseURL           = "https://api.moonshot.cn/v1"
-	MiniMaxBaseURL        = "https://api.minimaxi.com/v1"
-	SiliconFlowBaseURL    = "https://api.siliconflow.cn/v1"
-	DeepSeekDefaultModel  = "deepseek-chat"
-	DeepSeekBaseURL       = "https://api.deepseek.com/v1"
+	OpenAIBaseURL                 = "https://api.openai.com/v1"
+	AnthropicBaseURL              = "https://api.anthropic.com"
+	AnthropicDefaultModel         = "claude-opus-5-5"
+	GeminiBaseURL                 = "https://generativelanguage.googleapis.com"
+	GeminiDefaultModel            = "gemini-2.5-flash"
+	GeminiDefaultEmbeddingModel   = "gemini-embedding-001"
+	GeminiAPIVersion              = "v1beta"
+	KimiBaseURL                   = "https://api.moonshot.cn/v1"
+	MiniMaxBaseURL                = "https://api.minimaxi.com/v1"
+	SiliconFlowBaseURL            = "https://api.siliconflow.cn/v1"
+	DeepSeekDefaultModel          = "deepseek-chat"
+	DeepSeekDefaultEmbeddingModel = "deepseek-embedding"
+	DeepSeekBaseURL               = "https://api.deepseek.com/v1"
+)
+
+// Common LLM finish reasons and tool call types.
+const (
+	FinishReasonStop          = "stop"
+	FinishReasonToolCalls     = "tool_calls"
+	FinishReasonLength        = "length"
+	FinishReasonContentFilter = "content_filter"
+	ToolTypeFunction          = "function"
 )
 
 // Connection pool settings.

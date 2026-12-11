@@ -98,7 +98,7 @@ func (t *lookup) Invoke(ctx context.Context, input *interfaces.ToolInput) (*inte
 	t.calls.Add(1)
 	if len(t.parameters) > 0 {
 		if input == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "missing tool input").WithComponent("evaluation/agentbench").WithOperation("invoke")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "missing tool input")
 		}
 		data, err := json.Marshal(input.Args)
 		if err != nil {
@@ -110,7 +110,7 @@ func (t *lookup) Invoke(ctx context.Context, input *interfaces.ToolInput) (*inte
 	}
 	if t.orders != nil {
 		if input == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "missing tool input").WithComponent("evaluation/agentbench").WithOperation("invoke")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "missing tool input")
 		}
 		text, missed, err := t.orders.query(ctx, input.Args)
 		if err != nil {
@@ -233,14 +233,21 @@ func runGoAgent(ctx context.Context, baseURL string, cfg Config, c Case, t *look
 	if c.Lookup != nil {
 		instruction = strings.Replace(instruction, "该无参数工具每题只需查询一次", "根据用户问题填写工具参数，每题只需查询一次", 1)
 	}
-	b := builder.NewSimpleBuilder(client).WithSystemPrompt(instruction).WithMaxIterations(cfg.Budget.MaxCalls).WithMaxTokens(cfg.Budget.MaxOutputTokens).WithTemperature(cfg.Budget.Temperature).WithTimeout(cfg.Timeout)
+	spec := builder.Spec{
+		Client:       client,
+		SystemPrompt: instruction, Loop: builder.LoopConfig{MaxIterations: cfg.Budget.MaxCalls,
+
+			Timeout: cfg.Timeout}, Model: builder.ModelConfig{MaxTokens: cfg.Budget.MaxOutputTokens,
+			Temperature:    cfg.Budget.Temperature,
+			TemperatureSet: true},
+	}
 	if hasLookupTool(c) {
-		b.WithTools(t)
+		spec.Tools = []interfaces.Tool{t}
 		if cfg.DirectTools {
-			b.WithReturnDirectTools(t.Name())
+			spec.Loop.ReturnDirectTools = []string{t.Name()}
 		}
 	}
-	agent, err := b.Build()
+	agent, err := builder.Build(ctx, spec)
 	if err != nil {
 		return err
 	}
@@ -257,7 +264,7 @@ func runGoAgent(ctx context.Context, baseURL string, cfg Config, c Case, t *look
 		}
 		if chunk.Done {
 			if chunk.Data == nil {
-				return agentErrors.Newf(agentErrors.CodeInvalidOutput, "最终输出为空").WithComponent("evaluation/agentbench").WithOperation("run_go_agent")
+				return agentErrors.Newf(agentErrors.KindInternal, "最终输出为空")
 			}
 			onFinal(fmt.Sprint(chunk.Data.Result))
 			return nil

@@ -15,15 +15,7 @@ import (
 type FunctionTool struct {
 	*BaseTool
 	fn func(context.Context, map[string]interface{}) (interface{}, error)
-
-	interruptible bool
-	version       string
 }
-
-// InterruptibleVersion reports whether the tool declares that it may call
-// durable.AwaitInput mid-execution, and the corresponding durable intent
-// version.
-func (f *FunctionTool) InterruptibleVersion() (string, bool) { return f.version, f.interruptible }
 
 // NewFunctionTool creates a function tool.
 //
@@ -48,7 +40,7 @@ func NewFunctionTool(
 
 // run 执行函数
 func (f *FunctionTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := NewToolErrorResponse(f.Name()).WithOperation("run")
+	resp := NewToolErrorResponse(f.Name())
 
 	result, err := f.fn(ctx, input.Args)
 	if err != nil {
@@ -64,9 +56,7 @@ type FunctionToolBuilder struct {
 	description string
 	argsSchema  string
 	fn          func(context.Context, map[string]interface{}) (interface{}, error)
-
-	interruptible bool
-	version       string
+	metadata    interfaces.ToolMetadata
 }
 
 // NewFunctionToolBuilder creates a function tool builder.
@@ -105,13 +95,9 @@ func (b *FunctionToolBuilder) WithFunction(
 	return b
 }
 
-// WithInterruptible declares that the tool may pause mid-execution by calling
-// durable.AwaitInput. Resuming reruns the whole tool, so side effects before
-// AwaitInput that were not recorded via durable.Do are repeated; confirm this
-// is acceptable before enabling it. version is the durable intent version and
-// must be bumped when the tool's semantics change.
-func (b *FunctionToolBuilder) WithInterruptible(version string) *FunctionToolBuilder {
-	b.interruptible, b.version = true, version
+// WithMetadata sets unified tool governance and capability metadata.
+func (b *FunctionToolBuilder) WithMetadata(meta interfaces.ToolMetadata) *FunctionToolBuilder {
+	b.metadata = meta
 	return b
 }
 
@@ -121,15 +107,13 @@ func (b *FunctionToolBuilder) WithInterruptible(version string) *FunctionToolBui
 // This replaces the previous panic behavior with proper error handling.
 func (b *FunctionToolBuilder) Build() (*FunctionTool, error) {
 	if b.fn == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "function is required").
-			WithComponent("function_tool_builder").
-			WithOperation("build")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "function is required")
 	}
 	if b.argsSchema == "" {
 		b.argsSchema = "{}"
 	}
 	tool := NewFunctionTool(b.name, b.description, b.argsSchema, b.fn)
-	tool.interruptible, tool.version = b.interruptible, b.version
+	tool.WithMetadata(b.metadata)
 	return tool, nil
 }
 
@@ -320,14 +304,10 @@ func NewTypedFunctionTool[I, O any](
 			var input I
 			data, err := json.Marshal(args)
 			if err != nil {
-				return nil, agentErrors.Wrap(err, agentErrors.CodeToolExecution, "failed to marshal args").
-					WithComponent("function_tool").
-					WithOperation("typed_function_run")
+				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to marshal args")
 			}
 			if err := json.Unmarshal(data, &input); err != nil {
-				return nil, agentErrors.Wrap(err, agentErrors.CodeToolExecution, "failed to unmarshal args").
-					WithComponent("function_tool").
-					WithOperation("typed_function_run")
+				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal args")
 			}
 
 			// 执行类型化函数

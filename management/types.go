@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/revision"
 )
@@ -60,7 +59,7 @@ type Actor struct {
 
 func ValidateActor(a Actor) error {
 	if a.TenantID == "" || a.Subject == "" {
-		return agentErrors.ErrManagementUnauthenticated
+		return ErrManagementUnauthenticated
 	}
 	return nil
 }
@@ -100,6 +99,10 @@ type Session struct {
 	ForkSeq      int64  `json:"fork_seq,omitempty"`
 	SourceHash   string `json:"source_hash,omitempty"`
 	ActiveTaskID string `json:"active_task_id,omitempty"`
+	// ContextID and Owner are set only on sessions created by ContextSession:
+	// the caller-chosen conversation key and the Subject that owns it.
+	ContextID string `json:"context_id,omitempty"`
+	Owner     string `json:"owner,omitempty"`
 }
 type Task struct {
 	// Operations lists the operations that last put the task into attention.
@@ -171,6 +174,7 @@ type Command struct {
 	State       string          `json:"state"`
 	Actor       Actor           `json:"actor"`
 	WaitID      string          `json:"wait_id,omitempty"`
+	WaitEpoch   int64           `json:"wait_epoch,omitempty"`
 	ApprovalID  string          `json:"approval_id,omitempty"`
 	Input       json.RawMessage `json:"input,omitempty"`
 	ErrorKind   string          `json:"error_kind,omitempty"`
@@ -301,7 +305,10 @@ type Visibility struct {
 	PolicyVersion                     string
 }
 type (
-	ResourceRef struct{ Type, ID, AgentID, SessionID, TenantID string }
+	// ResourceRef describes the resource an action targets. Owner is the
+	// Subject that owns the Session the resource is, or belongs to; it is
+	// empty for sessions no Subject owns.
+	ResourceRef struct{ Type, ID, AgentID, SessionID, TenantID, Owner string }
 	Authorizer  interface {
 		Authorize(context.Context, Actor, string, ResourceRef) error
 		Scope(context.Context, Actor, string, string) (Visibility, error)
@@ -309,14 +316,15 @@ type (
 )
 
 // TenantAuthorizer 仅用于宿主已经完成用户权限校验的单租户接入，不提供跨租户授权。
+// 有主会话及其下的资源只对 owner 可见。
 type TenantAuthorizer struct{}
 
 func (TenantAuthorizer) Authorize(_ context.Context, a Actor, _ string, r ResourceRef) error {
 	if err := ValidateActor(a); err != nil {
 		return err
 	}
-	if r.TenantID != a.TenantID {
-		return agentErrors.ErrManagementNotFound
+	if r.TenantID != a.TenantID || (r.Owner != "" && r.Owner != a.Subject) {
+		return ErrManagementNotFound
 	}
 	return nil
 }
@@ -329,7 +337,8 @@ func (TenantAuthorizer) Scope(_ context.Context, a Actor, _, _ string) (Visibili
 // "all zero means defaults" rule.
 //
 // Caps (0 = unlimited): MaxPageSize, MaxInputBytes, MaxOutputBytes,
-// MaxPending, IdempotencyRetention, TaskRetention and AuditRetention.
+// MaxPending, IdempotencyRetention, TaskRetention, AuditRetention and
+// DeliveryMaxAttempts.
 // PageSize is the page size used when a request omits one (0 = 50, lowered to
 // MaxPageSize when that is smaller).
 //
@@ -377,6 +386,10 @@ type Limits struct {
 	DeliveryTimeout time.Duration
 	// DeliveryBackoffMax caps the doubling redelivery delay (0 = 256s).
 	DeliveryBackoffMax time.Duration
+	// DeliveryMaxAttempts is how many delivery attempts move an outbox row
+	// to the terminal "dead" state, reported as "outbox_dead"
+	// (0 = retry forever).
+	DeliveryMaxAttempts int
 	// BuildRetryDelay is how long a blocked build or a busy session lock waits
 	// before the command is retried (0 = 1s).
 	BuildRetryDelay time.Duration
@@ -395,24 +408,24 @@ func DefaultLimits() Limits {
 }
 
 func (l Limits) normalize() (Limits, error) {
-	for _, n := range []int{l.PageSize, l.MaxPageSize, l.MaxInputBytes, l.MaxOutputBytes, l.Workers, l.MaxPending, l.ActorPending, l.ActorWorkers} {
+	for _, n := range []int{l.PageSize, l.MaxPageSize, l.MaxInputBytes, l.MaxOutputBytes, l.Workers, l.MaxPending, l.ActorPending, l.ActorWorkers, l.DeliveryMaxAttempts} {
 		if n < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	for kind, n := range l.KindWorkers {
 		if kind == "" || n < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	l.KindWorkers = maps.Clone(l.KindWorkers)
 	for _, d := range []time.Duration{l.IdempotencyRetention, l.TaskRetention, l.AuditRetention, l.PollInterval, l.OutboxPollInterval, l.PersistTimeout, l.DeliveryTimeout, l.DeliveryBackoffMax, l.BuildRetryDelay} {
 		if d < 0 {
-			return l, agentErrors.ErrManagementInvalid
+			return l, ErrManagementInvalid
 		}
 	}
 	if l.MaxPageSize > 0 && l.PageSize > l.MaxPageSize {
-		return l, agentErrors.ErrManagementInvalid
+		return l, ErrManagementInvalid
 	}
 	if l.PageSize == 0 {
 		l.PageSize = constants.DefaultManagementPageSize
@@ -446,7 +459,7 @@ func RequestBytes(n int64) (int64, error) {
 	case n == UnlimitedRequestBytes || n > 0:
 		return n, nil
 	}
-	return 0, agentErrors.ErrManagementInvalid
+	return 0, ErrManagementInvalid
 }
 
 // over reports whether n exceeds limit, where limit 0 means no limit.
@@ -464,7 +477,7 @@ type TaskBudget struct {
 
 func (b TaskBudget) validate() error {
 	if b.MaxModelRequests < 0 || b.MaxToolCalls < 0 || b.MaxAgentCalls < 0 || b.Timeout < 0 {
-		return agentErrors.ErrManagementInvalid
+		return ErrManagementInvalid
 	}
 	return nil
 }

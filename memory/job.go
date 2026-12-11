@@ -65,15 +65,17 @@ type JobStats struct {
 func (j Job) source() Source { return Source{Session: j.Session, From: j.From, To: j.To, Job: j.Key} }
 
 // errJobStale 表示轮次之后作用域内发生了遗忘，或回退遮蔽了这一轮的消息，任务被丢弃。
-var errJobStale = agentErrors.New(agentErrors.CodeConflict, "抽取任务所在轮次之后发生了遗忘或回退，任务被丢弃").WithComponent("memory")
+var errJobStale = agentErrors.New(agentErrors.KindConflict, "抽取任务所在轮次之后发生了遗忘或回退，任务被丢弃")
 
 // Enqueue 登记一轮的抽取任务；同一 Key 已登记时不做任何事。Builder 在轮次结束（含中止）时调用。
+// 完成记录过了 Retention.InvalidRetention 被 Prune 删除后，同一 Key 会重新登记并再次调用模型；
+// 轮次之后发生过遗忘的仍按 LastForgetSeq 丢弃（它不随 Prune 清除），被遗忘的内容不会学回。
 // 没有作用域（G0 的绑定）、作用域已不是当前的（跨越了 Purge）或 state 已达 MaxStateBytes 时丢弃任务、计入 DroppedJobs
 // 并返回 nil：已完成轮次的回放会再次登记，不能报错（设计 3.2、4.3、4.5）。
 // 轮次进行中发生过回退时按回退标记处理（G2 设计第 5 节）：整轮被遮蔽的登记为 dropped，被切开的截到可见部分登记。
 func (m *Memory) Enqueue(ctx context.Context, j Job) error {
 	if j.Key == "" || j.Session == "" || j.From <= 0 || j.To < j.From {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "抽取任务需要 Key、会话与合法的序号区间").WithComponent("memory").WithOperation("enqueue")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "抽取任务需要 Key、会话与合法的序号区间")
 	}
 	if err := ValidateNamespace(j.Namespace); err != nil {
 		return err
@@ -184,7 +186,7 @@ func hasPending(t *tx) bool {
 	return false
 }
 
-// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；失败的计入尝试次数，达到 JobAttempts 时为 failed；
+// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数，达到 JobAttempts 或错误为 KindRejected 时为 failed；
 // 丢弃的为 dropped 并计入 DroppedJobs。任务已不是待处理（或作用域已切换）时不修改。标记任务结束不受 MaxStateBytes 限制。
 func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 	now := m.now()
@@ -197,6 +199,7 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 		if !ok || cur.Status != JobPending {
 			return errNoChange
 		}
+		blocked := cur.BlockedBudgetRootKey
 		cur.BlockedBudgetRootKey = ""
 		switch {
 		case errors.Is(result, errBackgroundBudget):
@@ -207,9 +210,14 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 			return nil
 		case stale:
 			cur.Status, dropped = JobDropped, true
+		case errors.Is(result, errBackgroundFrozen):
+			if cur.Error == result.Error() && blocked == "" {
+				return errNoChange
+			}
 		default:
 			cur.Attempts++
-			if cur.Attempts >= m.cfg.JobAttempts {
+			// 业务拒绝（如模型按内容策略拒答）对同一输入重试也不会成功。
+			if cur.Attempts >= m.cfg.JobAttempts || agentErrors.KindOf(result) == agentErrors.KindRejected {
 				cur.Status = JobFailed
 			}
 		}
@@ -272,7 +280,8 @@ func queueID(ns []string) string {
 	return queueShardID(h.Sum32() % queueShards)
 }
 
-// register 登记 e：先不加锁读取分片，已登记时不写。调用方持有 e 所在作用域的 state 锁（加锁顺序 state → 分片），
+// register 登记 e：先不加锁读取分片，已登记时不写。调用方持有 e 所在作用域的 state 锁（加锁顺序 state → 分片；
+// commitJob 提交之后登记索引修补是例外，理由见那里），
 // 当前作用域的登记只有持有 state 锁才能移除，所以无锁读到的登记不会在提交前消失（设计 4.3 Enqueue 第 2 步）。
 func (m *Memory) register(ctx context.Context, e queueEntry) error {
 	id := queueID(e.Namespace)

@@ -33,7 +33,7 @@ func OpenRecorder(ctx context.Context, store Store, id string) (*Recorder, []Eve
 		return nil, nil, err
 	}
 	events, err := store.Read(ctx, id, 0)
-	if err != nil && !errors.Is(err, agentErrors.ErrSessionNotFound) {
+	if err != nil && !errors.Is(err, ErrSessionNotFound) {
 		return nil, nil, err
 	}
 	r := &Recorder{store: store, id: id}
@@ -73,11 +73,11 @@ func (r *Recorder) Append(ctx context.Context, events ...Event) ([]Event, error)
 	for {
 		last, err := r.store.Append(ctx, r.id, r.seq, events...)
 		if err == nil {
-			added := assign(events, last-int64(len(events)))
+			added := assign(ctx, events, last-int64(len(events)))
 			r.absorb(added)
 			return added, nil
 		}
-		if !errors.Is(err, agentErrors.ErrSessionConflict) {
+		if !errors.Is(err, ErrSessionConflict) {
 			return nil, err
 		}
 		newer, rerr := r.store.Read(ctx, r.id, r.seq)
@@ -86,7 +86,7 @@ func (r *Recorder) Append(ctx context.Context, events ...Event) ([]Event, error)
 		}
 		for _, ev := range newer {
 			if ev.Type != constants.SessionEventBoundarySnapshot {
-				return nil, fmt.Errorf("%w：序号 %d 处出现了其他写入者的 %s", agentErrors.ErrSessionConflict, ev.Seq, ev.Type)
+				return nil, fmt.Errorf("%w：序号 %d 处出现了其他写入者的 %s", ErrSessionConflict, ev.Seq, ev.Type)
 			}
 		}
 		if len(newer) == 0 {
@@ -142,7 +142,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	}
 	data := func(m llm.Message) MessageData {
 		d := MessageData{Message: m}
-		if meta, ok := tools[m.ToolCallID]; ok && m.Role == "tool" {
+		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
 			d.Tool = &meta
 		}
 		return d
@@ -227,7 +227,7 @@ func sameMessage(a, b llm.Message) bool {
 // operation snapshots are unaffected.
 func Rewind(ctx context.Context, store Store, id string, to, expected int64) (int64, error) {
 	if to < 0 || to >= expected {
-		return 0, agentErrors.Newf(agentErrors.CodeInvalidInput, "退回位置 %d 须在 [0, %d) 内", to, expected).WithComponent("session_recorder").WithOperation("rewind")
+		return 0, agentErrors.Newf(agentErrors.KindInvalidInput, "退回位置 %d 须在 [0, %d) 内", to, expected)
 	}
 	ev, err := NewEvent(constants.SessionEventRewind, struct {
 		To int64 `json:"to"`

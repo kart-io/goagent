@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 )
 
@@ -20,7 +19,7 @@ type Service struct{ cfg Config }
 
 func New(c Config) (*Service, error) {
 	if c.Store == nil || c.Sessions == nil || c.HistoryReader == nil || c.Authorizer == nil || len(c.Factories) == 0 {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, ErrManagementInvalid
 	}
 	limits, err := c.Limits.normalize()
 	if err != nil {
@@ -31,14 +30,14 @@ func New(c Config) (*Service, error) {
 		return nil, err
 	}
 	if _, err := execution.NewScope(execution.Config{RunID: "management/config-validation", Tracer: c.Tracer}); err != nil {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, ErrManagementInvalid
 	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
 	for name, f := range c.Factories {
 		if name == "" || f == nil {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, ErrManagementInvalid
 		}
 	}
 	copyFactories := make(map[string]Factory, len(c.Factories))
@@ -55,10 +54,10 @@ func New(c Config) (*Service, error) {
 // construction; hosts with their own remote entry point should do the same.
 func (s *Service) ValidateRemoteTaskBudget() error {
 	if s == nil {
-		return agentErrors.ErrManagementInvalid
+		return ErrManagementInvalid
 	}
 	if s.cfg.DefaultTaskBudget == (TaskBudget{}) && !s.cfg.UnlimitedRemoteTaskBudget {
-		return fmt.Errorf("%w：远程入口要求配置 DefaultTaskBudget，或显式设置 UnlimitedRemoteTaskBudget", agentErrors.ErrManagementInvalid)
+		return fmt.Errorf("%w：远程入口要求配置 DefaultTaskBudget，或显式设置 UnlimitedRemoteTaskBudget", ErrManagementInvalid)
 	}
 	return nil
 }
@@ -169,7 +168,7 @@ func (s *Service) auth(ctx context.Context, a Actor, action, kind, id string) er
 		if err != nil {
 			return err
 		}
-		ref, err = resourceReference(kind, a.TenantID, id, d.Data)
+		ref, err = resourceRef(ctx, s.cfg.Store, kind, a.TenantID, id, d.Data, nil)
 		if err != nil {
 			return err
 		}
@@ -183,30 +182,32 @@ func (s *Service) audit(ctx context.Context, tx Tx, a Actor, kind, id, op, reaso
 
 func mutate[T any](s *Service, ctx context.Context, a Actor, key, op string, request any, fn func(Tx) (T, error)) (out T, err error) {
 	if ValidateActor(a) != nil {
-		return out, agentErrors.ErrManagementUnauthenticated
+		return out, ErrManagementUnauthenticated
 	}
 	if key == "" || len(key) > 256 {
-		return out, agentErrors.ErrManagementInvalid
+		return out, ErrManagementInvalid
 	}
 	raw, err := json.Marshal(request)
 	if err != nil {
-		return out, agentErrors.ErrManagementInvalid
+		return out, ErrManagementInvalid
 	}
 	raw, err = CanonicalJSON(raw)
 	if err != nil {
 		return out, err
 	}
-	hash := digest(raw)
-	id := digest([]byte(op + "\x00" + key))
+	// 记录按 Subject 隔离：同租户的其他主体不能凭相同的键取回或挡住本主体的响应。
+	// 长度前缀让各段边界不可混淆，且不随 Go 版本的转义规则变化。
+	hash := digest(fmt.Appendf(nil, "%d:%s%s", len(a.Subject), a.Subject, raw))
+	id := digest(fmt.Appendf(nil, "%d:%s%d:%s%d:%s", len(op), op, len(a.Subject), a.Subject, len(key), key))
 	err = s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		old, e := read[Idempotency](ctx, tx, "idempotency", a.TenantID, id)
 		if e == nil && (old.ExpiresAt.IsZero() || old.ExpiresAt.After(s.cfg.Now())) {
 			if old.Hash != hash {
-				return agentErrors.ErrManagementConflict
+				return ErrManagementConflict
 			}
 			return json.Unmarshal(old.Response, &out)
 		}
-		if e != nil && !errors.Is(e, agentErrors.ErrManagementNotFound) {
+		if e != nil && !errors.Is(e, ErrManagementNotFound) {
 			return e
 		}
 		if e == nil {
@@ -237,7 +238,7 @@ func mutate[T any](s *Service, ctx context.Context, a Actor, key, op string, req
 func CanonicalJSON(raw []byte) ([]byte, error) {
 	var value any
 	if err := json.Unmarshal(raw, &value, json.Strict, json.UseNumber); err != nil {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, ErrManagementInvalid
 	}
 	return json.Marshal(value)
 }
@@ -255,5 +256,5 @@ func wrapInvalid(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w：%v", agentErrors.ErrManagementInvalid, err)
+	return fmt.Errorf("%w：%v", ErrManagementInvalid, err)
 }

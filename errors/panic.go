@@ -16,6 +16,22 @@ type PanicError struct {
 
 func (e *PanicError) Error() string { return e.Op + " 发生 panic" }
 
+// Unwrap returns e.Value when the recovered panic value implements error.
+func (e *PanicError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	err, _ := e.Value.(error)
+	return err
+}
+
+// ErrorKind reports that a recovered panic is always KindInternal; the Kind of
+// the panic value does not leak through Unwrap.
+func (e *PanicError) ErrorKind() Kind { return KindInternal }
+
+// IsFault reports that a recovered panic is always a system fault.
+func (e *PanicError) IsFault() bool { return true }
+
 // NewPanicError must be called at the deferred recover so that Stack points to
 // where the panic occurred. When value is already a *PanicError (re-panicked
 // after an inner recovery) it is returned as is, preserving the original

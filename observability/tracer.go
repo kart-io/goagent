@@ -57,32 +57,32 @@ func (t *AgentTracer) SetStatus(ctx context.Context, code codes.Code, descriptio
 
 // StartAgentSpan 启动 Agent 执行 span
 func (t *AgentTracer) StartAgentSpan(ctx context.Context, agentName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String("agent.name", agentName))
-	return t.StartSpan(ctx, "agent.execute", trace.WithAttributes(attrs...))
+	attrs = append(attrs, attribute.String(AttrAgentName, agentName))
+	return t.StartSpan(ctx, SpanAgentExecute, trace.WithAttributes(attrs...))
 }
 
 // StartToolSpan 启动工具调用 span
 func (t *AgentTracer) StartToolSpan(ctx context.Context, toolName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String("tool.name", toolName))
-	return t.StartSpan(ctx, "tool.call", trace.WithAttributes(attrs...))
+	attrs = append(attrs, attribute.String(AttrToolName, toolName))
+	return t.StartSpan(ctx, SpanToolCall, trace.WithAttributes(attrs...))
 }
 
 // StartLLMSpan 启动 LLM 调用 span
 func (t *AgentTracer) StartLLMSpan(ctx context.Context, model string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String("llm.model", model))
-	return t.StartSpan(ctx, "llm.call", trace.WithAttributes(attrs...))
+	attrs = append(attrs, attribute.String(AttrLLMModel, model))
+	return t.StartSpan(ctx, SpanLLMCall, trace.WithAttributes(attrs...))
 }
 
 // StartMemorySpan 启动内存操作 span
 func (t *AgentTracer) StartMemorySpan(ctx context.Context, operation string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String("memory.operation", operation))
-	return t.StartSpan(ctx, "memory.access", trace.WithAttributes(attrs...))
+	attrs = append(attrs, attribute.String(AttrMemoryOperation, operation))
+	return t.StartSpan(ctx, SpanMemoryAccess, trace.WithAttributes(attrs...))
 }
 
 // StartChainSpan 启动链执行 span
 func (t *AgentTracer) StartChainSpan(ctx context.Context, chainName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String("chain.name", chainName))
-	return t.StartSpan(ctx, "chain.execute", trace.WithAttributes(attrs...))
+	attrs = append(attrs, attribute.String(AttrChainName, chainName))
+	return t.StartSpan(ctx, SpanChainExecute, trace.WithAttributes(attrs...))
 }
 
 // WithSpanContext 在新 span 中执行函数
@@ -108,41 +108,41 @@ func (t *AgentTracer) GetTracer() trace.Tracer {
 // AgentAttributes 创建 Agent 属性
 func AgentAttributes(agentName, agentType string) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("agent.name", agentName),
-		attribute.String("agent.type", agentType),
+		attribute.String(AttrAgentName, agentName),
+		attribute.String(AttrAgentType, agentType),
 	}
 }
 
 // ToolAttributes 创建工具属性
 func ToolAttributes(toolName, toolType string) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("tool.name", toolName),
-		attribute.String("tool.type", toolType),
+		attribute.String(AttrToolName, toolName),
+		attribute.String(AttrToolType, toolType),
 	}
 }
 
 // LLMAttributes 创建 LLM 属性
 func LLMAttributes(model, provider string, tokens int) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("llm.model", model),
-		attribute.String("llm.provider", provider),
-		attribute.Int("llm.tokens", tokens),
+		attribute.String(AttrLLMModel, model),
+		attribute.String(AttrLLMProvider, provider),
+		attribute.Int(AttrLLMTokens, tokens),
 	}
 }
 
 // MemoryAttributes 创建内存属性
 func MemoryAttributes(operation, memoryType string, size int) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("memory.operation", operation),
-		attribute.String("memory.type", memoryType),
-		attribute.Int("memory.size", size),
+		attribute.String(AttrMemoryOperation, operation),
+		attribute.String(AttrMemoryType, memoryType),
+		attribute.Int(AttrMemorySize, size),
 	}
 }
 
 // ErrorAttributes 创建错误属性
 func ErrorAttributes(errorType, errorMessage string) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("error.type", errorType),
-		attribute.String("error.message", errorMessage),
+		attribute.String(AttrErrorType, errorType),
+		attribute.String(AttrErrorMessage, errorMessage),
 	}
 }

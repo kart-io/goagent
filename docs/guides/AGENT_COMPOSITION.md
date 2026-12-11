@@ -32,7 +32,7 @@ Parent and child Dispatchers use separate instances to avoid reentrancy deadlock
 
 ## A Resumable Subflow Is Not a Background Task Service
 
-`DurableGraph.AsChildRunnable()` uses the Store of the parent's operation journal and a derived execution key; the outer tool must declare `Resumable: true`. An approval wait returns `durable.WaitError`, and the parent Builder pauses with `agentErrors.ErrAgentWaiting`; a wait must not be treated as a successful, model-visible tool result.
+`DurableGraph.AsChildRunnable()` uses the Store of the parent's operation journal and a derived execution key; the outer tool must declare `Resumable: true`. An approval wait returns `durable.WaitError`, and the parent Agent pauses with `builder.ErrAgentWaiting`; a wait must not be treated as a successful, model-visible tool result.
 
 The host takes the operation execution key `operationKey` from the last element of the wait path, and the child graph checkpoint key `approvalKey` from `ChildContinuation.ApprovalKey`. After completing business authorization, it supplies a structured approval with `workflow.WithResume(ctx, operationKey, workflow.ResumeRequest{Key: approvalKey})`; when there is a human payload, write it to `ResumeRequest.Input`. The two keys are not interchangeable, and a bare approval key is no longer accepted as child graph resume input. The approval key is a resume credential, not proof that the user is entitled to approve. When resuming, keep the execution key, scope, version, and input intent stable. See the [actual nested approval regression](../../builder/nested_resume_test.go) and the [graph entry point](../../workflow/README.md).
 
@@ -77,8 +77,8 @@ When tools execute concurrently, GoAgent keeps results, tool_end, and OnResult p
 
 ## Sessions and the External Environment Are Managed Separately
 
-`WithSessionLog` records model history and history/rewrite; PreStep rewrites subsequent context, and Offload moves long results out and reads them by reference. UI details, credentials, and audit information should not all enter the model context; when redacting, check both the text and structured copies. Rewrite records in the session log may contain old content and are not equivalent to deleting historical secrets.
+`ContextConfig.SessionLog` records model history and history/rewrite; PreStep rewrites subsequent context, and Offload moves long results out and reads them by reference. UI details, credentials, and audit information should not all enter the model context; when redacting, check both the text and structured copies. Rewrite records in the session log may contain old content and are not equivalent to deleting historical secrets.
 
 `session.Store.Fork` copies history events and does not undo tool side effects. The host maintains SessionID, RunID/ExecutionKey, sub-task identity, and SandboxID separately; when continuing from old history, explicitly choose the original environment or a new environment/artifacts. Do not change the execution key to bypass pending results or repeat business execution.
 
-For positioning and follow-up admission, see the [Pi core adoption design](../design/PI_CORE_ADOPTION.md) and the capability comparison.
+For positioning and follow-up admission, see the [Pi core adoption design](../design/archive/PI_CORE_ADOPTION.md) and the capability comparison.

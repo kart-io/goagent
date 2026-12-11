@@ -20,10 +20,17 @@ type InputHandler func(context.Context, *InputRequiredError) (mcp.InputResponseM
 // sessions is allowed is still up to the remote service; the initial
 // stateless call is not resent here.
 type InputRequiredError struct {
-	Name         string              `json:"name"`
-	Arguments    json.RawMessage     `json:"arguments"`
-	RequestState string              `json:"request_state"`
-	Requests     mcp.InputRequestMap `json:"requests"`
+	Name           string              `json:"name"`
+	Arguments      json.RawMessage     `json:"arguments"`
+	RequestState   string              `json:"request_state"`
+	Requests       mcp.InputRequestMap `json:"requests"`
+	DelegationRole string              `json:"delegation_role,omitempty"`
+	// PrincipalFiltered records that the tool had WithPrincipalFilter; a
+	// restored checkpoint without the filter then continues without any
+	// Principal.
+	PrincipalFiltered bool `json:"principal_filtered,omitempty"`
+
+	filter principalFilter
 }
 
 func (e *InputRequiredError) Error() string {
@@ -31,15 +38,23 @@ func (e *InputRequiredError) Error() string {
 }
 
 func (e *InputRequiredError) Unwrap() error {
-	return agentErrors.Newf(agentErrors.CodeToolExecution, "MCP 需要输入续接")
+	return agentErrors.Newf(agentErrors.KindInternal, "MCP 需要输入续接")
 }
 
-func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult) (*InputRequiredError, error) {
+func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRole string, filter principalFilter) (*InputRequiredError, error) {
 	args, err := json.Marshal(r.Arguments)
 	if err != nil {
 		return nil, err
 	}
-	return &InputRequiredError{Name: r.Name, Arguments: args, RequestState: result.RequestState, Requests: result.InputRequests}, nil
+	return &InputRequiredError{
+		Name:              r.Name,
+		Arguments:         args,
+		RequestState:      result.RequestState,
+		Requests:          result.InputRequests,
+		DelegationRole:    delegationRole,
+		PrincipalFiltered: filter != nil,
+		filter:            filter,
+	}, nil
 }
 
 // Continue resends the pending call on session s with responses, which must
@@ -47,21 +62,26 @@ func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult) (*InputRequi
 // asks for more input, it returns a new *InputRequiredError.
 func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession, responses mcp.InputResponseMap) (*mcp.CallToolResult, error) {
 	if s == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "MCP 续接参数无效")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 续接参数无效")
 	}
 	r, err := e.params(responses)
 	if err != nil {
 		return nil, err
 	}
+	filter := e.filter
+	if filter == nil && e.PrincipalFiltered {
+		filter = omitPrincipal
+	}
+	attachPrincipalMeta(ctx, r, e.DelegationRole, filter)
 	result, err := s.CallTool(ctx, r)
 	if err != nil {
 		return nil, err
 	}
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "MCP 返回空结果")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果")
 	}
 	if result.NeedsInput() {
-		next, err := pendingCall(r, result)
+		next, err := pendingCall(r, result, e.DelegationRole, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -73,12 +93,12 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 // params 校验输入响应与等待中的请求一一对应，构造携带原业务参数与请求状态的续接调用。
 func (e *InputRequiredError) params(responses mcp.InputResponseMap) (*mcp.CallToolParams, error) {
 	if e == nil || e.Name == "" || !json.Valid(e.Arguments) || len(responses) != len(e.Requests) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "MCP 续接参数无效")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 续接参数无效")
 	}
 	for id, req := range e.Requests {
 		response, ok := responses[id]
 		if !ok || response == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "MCP 续接缺少输入响应")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 续接缺少输入响应")
 		}
 		valid := false
 		switch req.(type) {
@@ -89,7 +109,7 @@ func (e *InputRequiredError) params(responses mcp.InputResponseMap) (*mcp.CallTo
 			valid = legacyResponseMatches(req, response)
 		}
 		if !valid {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "MCP 输入响应类型不匹配")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 输入响应类型不匹配")
 		}
 	}
 	return &mcp.CallToolParams{Name: e.Name, Arguments: e.Arguments, RequestState: e.RequestState, InputResponses: responses}, nil

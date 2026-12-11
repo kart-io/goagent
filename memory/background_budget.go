@@ -1,13 +1,13 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/core/budget"
@@ -39,11 +39,13 @@ func (b *BackgroundConfig) validate() error {
 			return nil
 		}
 	}
-	return agentErrors.New(agentErrors.CodeInvalidConfig, "后台维护需要持久且有界的预算、匹配的估算器和单请求客户端").WithComponent("memory")
+	return agentErrors.New(agentErrors.KindInvalidConfig, "后台维护需要持久且有界的预算、匹配的估算器和单请求客户端")
 }
 
-type maintenanceKey struct{}
-type cancelOnly struct{ context.Context }
+type (
+	maintenanceKey struct{}
+	cancelOnly     struct{ context.Context }
+)
 
 func (cancelOnly) Value(any) any { return nil }
 
@@ -54,6 +56,7 @@ func (m *Memory) maintenanceParent(ctx context.Context) context.Context {
 	}
 	return budget.WithController(cancelOnly{ctx}, m.cfg.Background.Budget)
 }
+
 func (m *Memory) maintenanceContext(ctx context.Context, ns []string, scope string) context.Context {
 	if m.cfg.Background == nil {
 		return WithNamespace(ctx, ns...)
@@ -62,8 +65,13 @@ func (m *Memory) maintenanceContext(ctx context.Context, ns []string, scope stri
 	return context.WithValue(WithNamespace(ctx, ns...), maintenanceKey{}, scope)
 }
 
-const errBackgroundBudget = sentinel("后台维护窗口额度已耗尽")
-const errInputOversized = sentinel("后台维护输入超长")
+const (
+	errBackgroundBudget = sentinel("后台维护窗口额度已耗尽")
+	errInputOversized   = sentinel("后台维护输入超长")
+)
+
+// errBackgroundFrozen 表示预算池冻结：不计失败次数、不按窗口阻塞，下一轮照常重试。
+const errBackgroundFrozen = sentinel("后台维护预算池已冻结")
 
 func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate int) (string, error) {
 	ns, err := requireNamespace(ctx)
@@ -71,7 +79,11 @@ func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate i
 		return "", err
 	}
 	if estimate <= 0 {
-		return "", agentErrors.ErrTokenEstimateRequired
+		return "", budget.ErrTokenEstimateRequired
+	}
+	// 序号须先落盘再预留才能防崩溃重放；冻结时预留必被拒，先查可免去每轮一次的持久写入。
+	if frozen, err := m.cfg.Background.Budget.Frozen(ctx); err != nil || frozen {
+		return "", cmp.Or(err, errors.Join(errBackgroundFrozen, budget.ErrBudgetFrozen))
 	}
 	var seq int64
 	_, err = m.mutate(ctx, ns, scope, func(t *tx) error {
@@ -90,13 +102,16 @@ func (m *Memory) reserveBackground(ctx context.Context, scope string, estimate i
 	}
 	key := fmt.Sprintf("memory/%s/%d", scopeName(ns, scope), seq)
 	err = m.cfg.Background.Budget.ReserveAttributed(ctx, key, estimate, nil)
-	deadline := m.cfg.Background.Budget.Configuration().DeadlineUnixMilli
-	windowExpired := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && deadline > 0 && time.Now().UnixMilli() >= deadline
-	if errors.Is(err, agentErrors.ErrModelBudgetExceeded) || windowExpired {
+	windowExpired := errors.Is(err, budget.ErrDeadlineReached)
+	if errors.Is(err, budget.ErrBudgetFrozen) {
+		return "", errors.Join(errBackgroundFrozen, err)
+	}
+	if errors.Is(err, budget.ErrModelBudgetExceeded) || errors.Is(err, budget.ErrPoolBudgetExceeded) || windowExpired {
 		return "", errors.Join(errBackgroundBudget, err)
 	}
 	return key, err
 }
+
 func (m *Memory) backgroundChat(ctx context.Context, msgs []llm.Message) (*llm.CompletionResponse, error) {
 	scope, ok := ctx.Value(maintenanceKey{}).(string)
 	if !ok {
@@ -116,7 +131,7 @@ func (m *Memory) backgroundChat(ctx context.Context, msgs []llm.Message) (*llm.C
 		return nil, err
 	}
 	if estimate < b.MaxOutputTokens {
-		return nil, agentErrors.ErrTokenEstimateRequired
+		return nil, budget.ErrTokenEstimateRequired
 	}
 	key, err := m.reserveBackground(ctx, scope, estimate)
 	if err != nil {
@@ -131,6 +146,7 @@ func (m *Memory) backgroundChat(ctx context.Context, msgs []llm.Message) (*llm.C
 	}
 	return resp, nil
 }
+
 func (m *Memory) collectBackground(ctx context.Context, req *llm.CompletionRequest) (*llm.CompletionResponse, usage.Evidence, error) {
 	var evidence usage.Evidence
 	if err := ctx.Err(); err != nil {
@@ -171,7 +187,7 @@ func (m *Memory) collectBackground(ctx context.Context, req *llm.CompletionReque
 					result = content.String()
 				}
 				if utf8.RuneCountInString(result) > m.cfg.Background.MaxOutputRunes {
-					return nil, evidence, agentErrors.New(agentErrors.CodeInvalidOutput, "后台维护输出超长").WithComponent("memory").WithOperation("background_chat")
+					return nil, evidence, agentErrors.New(agentErrors.KindInternal, "后台维护输出超长")
 				}
 				return &llm.CompletionResponse{Content: result, FinishReason: chunk.FinishReason}, evidence, nil
 			}

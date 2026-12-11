@@ -8,7 +8,7 @@ GoAgent 不默认缓存任何模型答案或工具结果（`ConfigureForRAG` 也
 |---|---|---|
 | 通用键值 | `cache.Cache`；推荐 `cache.NewSimpleCache(ttl)`；无后台生命周期入口时用 `cache.WithoutBackgroundCleanup()` | `sync.Map` + TTL，后台清理；`NoOpCache` 为空实现。包说明见 [cache/README.md](../../cache/README.md) |
 | 单个工具的结果 | `tools/middleware.Caching`（经 `middleware.Wrap`） | 底层是任意 `cache.Cache`，见[工具中间件](TOOL_MIDDLEWARE_CN.md#内置中间件) |
-| 单次模型调用 → 回答 | `builder.WithModelCache(builder.ModelCache{...})` | 以完整请求为键，按宿主声明的隔离身份隔离；命中只省掉一次模型调用，会话日志照常写入。见[模型调用缓存](#模型调用缓存) |
+| 单次模型调用 → 回答 | `builder.ModelConfig{ModelCache: &builder.ModelCache{...}}` | 以完整请求为键，按宿主声明的隔离身份隔离；命中只省掉一次模型调用，会话日志照常写入。见[模型调用缓存](#模型调用缓存) |
 
 ## 通用键值缓存
 
@@ -18,13 +18,13 @@ defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // ttl <= 0 时使用构造时的 TTL
 value, err := c.Get(ctx, "key")
-if errors.Is(err, agentErrors.ErrCacheMiss) {
+if errors.Is(err, cache.ErrCacheMiss) {
     // 未命中或已过期
 }
 stats := c.GetStats() // Hits、Misses、Size、HitRate
 ```
 
-`cache.NewCacheKeyGenerator(prefix)` 用 SHA256 生成键（`GenerateKey(prompt, params)`、`GenerateKeySimple(parts...)`）。`cache.NewCacheFromConfig(cfg)` 在 `Enabled=false` 时返回 `NoOpCache`，否则返回以 `DefaultTTL` 构造的 `SimpleCache`。`CacheConfig` 只包含实际生效的 `Enabled` 和 `DefaultTTL`；原 `Type`、`MaxSize`、`CleanupInterval` 字段已删除，严格配置解码会拒绝对应旧键。
+`cache.NewCacheKeyGenerator(prefix)` 对带长度前缀的各段求 SHA256 生成键（`GenerateKey(prompt, params)` 在参数无法序列化时返回错误；`GenerateKeySimple(parts...)`）。`cache.NewCacheFromConfig(cfg)` 在 `Enabled=false` 时返回 `NoOpCache`，否则返回以 `DefaultTTL` 构造的 `SimpleCache`。`CacheConfig` 只包含实际生效的 `Enabled` 和 `DefaultTTL`；原 `Type`、`MaxSize`、`CleanupInterval` 字段已删除，严格配置解码会拒绝对应旧键。
 
 `InMemoryCache`、`LRUCache`、`MultiTierCache` 及其构造器已经删除，不保留兼容别名：
 
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits、Misses、Size、HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | 仅需 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要容量和 LRU 语义时注入明确实现这些契约的 `cache.Cache` |
 | `cache.NewMultiTierCache(tiers...)` | 仅需单层 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要多层语义时显式组合并实现 `cache.Cache` |
 
-`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回中央 `errors.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
+`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
 
 ## 工具结果缓存
 
@@ -46,8 +46,9 @@ cachedTool := middleware.Wrap(originalTool, middleware.Caching(
 ```
 
 - 只缓存成功结果；键由工具名与参数的完整 SHA256 组成，并按会话（`tools.WithSessionID`，Builder 以 `SessionID` 设置）与 `ToolInput.CallerID` 隔离。租户、知识版本等其他影响结果的维度仍须用 `WithCacheKeyFunc` 放进键，或不缓存。
-- 有副作用的工具不要缓存：命中时工具不执行。
-- 持久运行已由 Dispatcher 调用日志保证恢复时回放、不重复执行；工具缓存解决的是跨运行的重复计算，二者无关。包装后的工具不转发 `DispatchTimeoutProvider` 等可选接口，注意事项见[工具中间件](TOOL_MIDDLEWARE_CN.md#middlewarewrap)。
+- 只缓存自身元数据（经 `interfaces.DescribeTool`）声明 `ReadOnly` 的工具，且调用须带会话 ID 或 `CallerID`；其他调用直接透传，不计入命中或未命中。中间件在 `Wrap` 时读取一次元数据，之后经 Dispatcher 注册选项设置的 `ReadOnly` 看不到。
+- 有副作用的工具不要声明 `ReadOnly`：命中时工具不执行。
+- 持久运行已由 Dispatcher 调用日志保证恢复时回放、不重复执行；工具缓存解决的是跨运行的重复计算，二者无关。包装后的工具转发 `ToolMetadata`，但不转发 `DurablePolicyProvider` 等行为接口，注意事项见[工具中间件](TOOL_MIDDLEWARE_CN.md#middlewarewrap)。
 
 ## 模型调用缓存
 
@@ -59,12 +60,17 @@ mc := builder.ModelCache{
     Erase:  builder.EraseAuto, // EraseOff / EraseAuto（默认）/ EraseRequired
     TagKey: tagKey,           // 标签摘要的 HMAC 密钥；使用标签时至少 32 字节
 }
-agent, err := builder.NewSimpleBuilder(client).WithModelCache(mc).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Model: builder.ModelConfig{
+        ModelCache: &mc,
+    },
+})
 ```
 
 `Scope` 返回可信的隔离身份（租户、用户），返回 `false` 或空串时本次不查也不写。会话 ID 不能当隔离依据：它由调用方任意设置，缺省时共享同一个 Agent 的所有用户取到同一个值。配置了长期记忆时 `Scope` 可以省略，默认取 `memory.WithNamespace` 绑定的命名空间；否则必填。
 
-键是下列内容的 SHA-256：隔离身份、会话 ID、客户端身份与解析后的模型名、完整请求（含召回块、采样参数）、规范化后的工具定义、长期记忆的版本。任何一项变化都不命中。客户端可以实现 `CacheIdentity() string` 声明自己的身份（base URL、部署名等）；没有声明时用提供商加模型名（请求的 `Model`，为空时取客户端的 `ModelName()`），两者都取不到时本次不查也不写，没有错误或事件。
+键是下列内容的 SHA-256：隔离身份、会话 ID、客户端身份与解析后的模型名、完整请求（含召回块、采样参数）、规范化后的工具定义、长期记忆的版本。任何一项变化都不命中。客户端可以实现 `CacheIdentity() string` 声明自己的身份（base URL、部署名等），内置提供商都声明了由提供商、base URL 与配置的模型名组成的身份，指向不同端点的同名模型不会共用条目（未配置模型名时为空，按下面的规则回退）。嵌入 `common.BaseProvider` 却路由到其他后端的类型会继承这个身份，应自行声明；没有声明时用提供商加模型名（请求的 `Model`，为空时取客户端的 `ModelName()`），两者都取不到时本次不查也不写，没有错误或事件。
 
 ### 适用场景
 

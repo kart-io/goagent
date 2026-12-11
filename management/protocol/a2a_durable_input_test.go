@@ -67,8 +67,8 @@ func TestA2ADurableInputPausesAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	runCtx := durable.WithJournal(durable.WithExecutionKey(ctx, "parent"), store)
-	req := tools.ToolRequest{Name: "remote_agent", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"action": "send", "message_id": "send", "context_id": se.ID, "input": "工作"}}}
+	runCtx := durable.WithJournal(durable.WithExecutionKey(tools.WithSessionID(ctx, "host-session"), "parent"), store)
+	req := tools.ToolRequest{Name: "remote_agent", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"action": "send", "input": "工作"}}}
 
 	_, err = d.Invoke(runCtx, req)
 	waits := durable.Waits(err)

@@ -20,7 +20,6 @@ graph TB
     subgraph "Mock 层"
         MockTool[MockTool<br/>工具 Mock]
         MockLLM[MockLLMClient<br/>LLM Mock]
-        MockState[MockState<br/>状态 Mock]
         MockStore[MockStore<br/>存储 Mock]
     end
 
@@ -32,7 +31,6 @@ graph TB
 
     MockTool --> Agent
     MockLLM --> Agent
-    MockState --> Agent
     MockStore --> Memory
     style MockLLM fill:#e8f5e9
 ```
@@ -98,22 +96,7 @@ sequenceDiagram
 | `SetStreamChunks(chunks...)` | 设置流式分块 |
 | `CompleteStream(ctx, req)` | 依次返回各分块增量，最后是终止块 |
 
-### 4. MockState 状态 Mock
-
-**实现接口**：`state.State`
-
-**核心功能**：
-
-| 方法 | 说明 |
-|------|------|
-| `Get/Set/Delete/Clear` | 基础 CRUD |
-| `Snapshot/Restore/Clone` | 快照管理 |
-| `Update/Keys/Size` | 批量更新与查询（`SetUpdateFunc` 的回调只在 `Update` 中触发） |
-| `GetString/Int/Bool/Float64/Time` | 类型化获取 |
-| `SetUpdateFunc(fn)` | 设置更新回调 |
-| `GetStats()` | 获取统计 (get/set 次数) |
-
-### 5. MockStore 存储 Mock
+### 4. MockStore 存储 Mock
 
 **实现接口**：`store.Store`
 
@@ -129,7 +112,7 @@ sequenceDiagram
 | `SetError(should, msg)` | 配置错误 |
 | `GetStats()` | 获取统计 |
 
-### 6. MockToolRegistry 工具注册表 Mock
+### 5. MockToolRegistry 工具注册表 Mock
 
 **核心功能**：
 
@@ -140,7 +123,7 @@ sequenceDiagram
 | `List()` | 列出所有工具 |
 | `Clear()` | 清空注册表 |
 
-### 7. MockToolExecutor 工具执行器 Mock
+### 6. MockToolExecutor 工具执行器 Mock
 
 **核心功能**：
 
@@ -257,40 +240,6 @@ func TestStreamingResponse(t *testing.T) {
 }
 ```
 
-### Mock 状态测试
-
-```go
-func TestStateManagement(t *testing.T) {
-    state := mocks.NewMockState()
-
-    // 设置更新回调
-    var updates []string
-    state.SetUpdateFunc(func(key string, value interface{}) error {
-        updates = append(updates, key)
-        return nil
-    })
-
-    // 执行操作
-    state.Set("key1", "value1")
-    state.Update(map[string]interface{}{
-        "key2": "value2",
-        "key3": "value3",
-    })
-
-    // 验证
-    require.Equal(t, 2, len(updates))
-
-    // 快照和恢复
-    snapshot := state.Snapshot()
-    state.Clear()
-    state.Restore(snapshot)
-
-    val, ok := state.GetString("key1")
-    require.True(t, ok)
-    require.Equal(t, "value1", val)
-}
-```
-
 ### Mock 存储测试
 
 ```go
@@ -392,9 +341,6 @@ ToolCallReply(name string, calls ...llm.ToolCall) ScriptedRule
 ToolCall(id, tool, arguments string) llm.ToolCall
 RequestContains(parts ...string) func(*llm.CompletionRequest) bool
 
-// 状态 Mock
-NewMockState() *MockState
-
 // 存储 Mock
 NewMockStore() *MockStore
 ```
@@ -403,6 +349,9 @@ NewMockStore() *MockStore
 
 ```text
 testing/
+├── agenttest/             # 一等测试 Harness（execution.Scope、可控时钟、事件与错误报告断言）
+│   ├── clock.go
+│   └── harness.go
 ├── mocks/
 │   ├── mock_tools.go      # 工具相关 Mock
 │   │   ├── MockTool
@@ -413,8 +362,7 @@ testing/
 │   │   └── MockStreamingLLMClient
 │   ├── scripted_client.go # 按规则逐条回复的模型 Mock，可发起工具调用
 │   │   └── ScriptedClient
-│   └── mock_state.go      # 状态和存储 Mock
-│       ├── MockState
+│   └── mock_store.go      # 存储 Mock
 │       └── MockStore
 ├── panictest/             # 在子进程中运行可能使进程退出的测试
 └── replay/                # 会话日志回放
@@ -452,6 +400,31 @@ t.Cleanup(func() {
 })
 ```
 
+## 一等 Agent 测试 Harness（testing/agenttest）
+
+`testing/agenttest` 为 Agent 与工作流测试提供与生产等价的隔离执行环境：内置 `execution.Scope` 装配、可控时钟（`Clock` / `Travel` / `Freeze`）、内存会话存储、可选 `t.TempDir()` 持久日志、观测事件录制与错误报告捕获，并通过 `t.Cleanup` 自动清理。
+
+```go
+h := agenttest.New(t,
+    agenttest.WithSessionID("s"),
+    agenttest.WithDurable(),
+    agenttest.WithBudget(budget.Config{MaxModelRequests: 4}),
+)
+spec := execution.ConfigureSpec(builder.Spec{
+    Client: model,
+    Tools:  tools,
+}, h.Scope())
+agent, err := builder.Build(h.Context(), spec)
+require.NoError(t, err)
+
+_, err = agent.AsRunnable().Invoke(h.Context(), "hello")
+require.NoError(t, err)
+h.AssertNothingReported()
+h.AssertEventType("run_end")
+```
+
+常用选项与断言方法：`WithRunID`、`WithSessionID`、`WithTimeout`、`WithBudget`、`WithDurable`、`WithPrincipal`；`Context()`、`Scope()`、`Clock()`、`Budget()`、`SessionStore()`、`Journal()`；`Events()`、`AssertEvent`、`AssertEventType`、`AssertNoEventType`；`Reported()`、`AssertNothingReported`、`AssertReported`。
+
 ## 回放会话日志（testing/replay）
 
 把 [`core/session`](../core/session/README.md) 中记录的持久运行转为回归测试（cut-point replay）。重放一轮时，模型回合、工具调用、循环扩展点等持久操作按边界逐个决定：返回记录的结果，或用当前代码实跑。实跑结果与记录不同（分歧）之后的边界一律实跑，因为它们的输入已经改变。重放只读原日志，写入留在内存中。
@@ -460,8 +433,17 @@ t.Cleanup(func() {
 rp := &replay.Replayer{Source: store, SessionID: "s", Live: replay.Kind("tool")} // 工具用新代码实跑，其余回放
 turns, _ := rp.Turns(ctx)                                                         // 日志中已结束的持久运行
 ctx, log, report, _ := rp.Prepare(ctx, turns[0])
-agent, _ := builder.NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(log).
-    WithDurableScope(scope).WithTools(tools...).Build() // 与记录时相同的会话 ID 与 DurableScope
+agent, _ := builder.Build(ctx, builder.Spec{
+    Client: model,
+    Tools:  tools,
+    Identity: builder.IdentityConfig{
+        SessionID:    "s",
+        DurableScope: scope,
+    },
+    Context: builder.ContextConfig{
+        SessionLog: log,
+    },
+}) // 与记录时相同的会话 ID 与 DurableScope
 out, _ := agent.AsRunnable().Invoke(ctx, turns[0].Input)
 if res, ok := report.Diverged(); ok {
     t.Errorf("%s 的结果变了：记录 %s，现在 %s", res.ID, res.Recorded, res.Value)

@@ -22,8 +22,11 @@ controller, err := budget.NewDurable(budget.Config{
 if err != nil { return err }
 runCtx, cancel := budget.Bind(ctx, controller)
 defer cancel()
-agent, err := builder.NewSimpleBuilder(client).
-    WithTokenEstimator(hostEstimate).WithTools(dispatcher.Tools()...).Build()
+agent, err := builder.Build(runCtx, builder.Spec{
+    Client:     client,
+    Dispatcher: dispatcher,
+    Model:      builder.ModelConfig{TokenEstimator: hostEstimate},
+})
 ```
 
 `hostEstimate` has type `builder.TokenEstimator`; its arguments are the read-only model request and the tool list. It must return a conservative estimate covering input, tool definitions, and maximum output. There is no default approximation: if the token limit is enabled but no estimator is set, or the estimator returns zero/negative or fails, the call is rejected before any network request. Each retry reserves independently; replays of completed operations are not re-estimated.
@@ -32,16 +35,53 @@ For direct admission, call `ReserveEstimated(ctx,key,tokens)`; the old `Reserve`
 
 The root budget is shared across child calls. Independent per-subtask quotas and monetary pricing are allocated by the host based on business needs; this version introduces no price table and assumes no model rates. Tool counting is based on calls that actually cross the Dispatcher invocation boundary; nested tool boundaries each count separately, and functions that bypass the Dispatcher are not counted automatically.
 
-`Bind` propagates the root deadline to the entire graph, callbacks, and subtasks. With only `WithController`, the Builder and Dispatcher still bind the deadline for their own execution, but for arbitrary host graph nodes and external callbacks to get the same deadline, use Bind. Third parties must still honor the context.
+A quota that spans runs, such as a tenant's, is a `budget.Pool`: create it with `NewPool` or `NewDurablePool` and pass `budget.WithParent(pool)` to every run's `New`/`NewDurable`. A reservation is admitted only when both the run and the pool have room; over a pool limit it fails with `budget.ErrPoolBudgetExceeded`. `Pool.Freeze(ctx, reason)` is the kill switch: every later reservation that consumes anything fails with `budget.ErrBudgetFrozen`, so runs already in progress stop at their next model request or tool call; `Unfreeze` resumes admission. Pool limits are cumulative and never refunded; rotate `PoolConfig.Key` per time window for a daily or monthly quota. `budget.IsBudgetStop` covers all three budget stops; management task records report `budget_exhausted` or `budget_frozen` in `ErrorKind`.
+
+`Bind` propagates the root deadline to the entire graph, host callback functions, and subtasks. With only `WithController`, the Builder and Dispatcher still bind the deadline for their own execution, but for arbitrary host graph nodes and external callbacks to get the same deadline, use Bind. Third parties must still honor the context.
 
 Durable runs must use a durable Controller, including tool-only tasks; an in-memory budget cannot retain its quota across restarts. Zero values of the new Config fields are omitted from JSON, so old ledgers and completed model intents remain recoverable. Enabling or changing a new limit or the estimator version rejects old runs; a new RootKey/version is required, and the original ledger cannot be silently modified.
+
+## Principal and Authority Binding
+
+Authorization reads the caller's `interfaces.Principal` and `interfaces.AuthorityScope` from ctx, and both are written only by `interfaces.BindAuthority(ctx, principal, scope)`. The first binding on a ctx is the root; every later binding on a derived ctx must be equal or narrower, otherwise it returns `*interfaces.AuthorityBindingError` naming the offending field. Narrower means:
+
+- `Subject`, `TenantID`, `Environment` and `AgentVersion` stay the same; `Roles` is a subset; `DelegationChain` only appends.
+- A non-empty parent `AllowedTools` requires a non-empty child list within it; `DeniedTools` keeps every parent entry.
+- `MaxRiskLevel` and `ExpiresAtUnix` are no looser than the parent's once the parent sets them; an unknown parent risk level must be repeated exactly.
+- `ResourceScopes` keys the parent sets to a non-empty value keep that value; the child may fill keys the parent leaves empty or absent.
+
+A widening binding is rejected rather than intersected, so a configuration mistake surfaces instead of silently shrinking permissions. `AuthorityScope.Narrow` computes a narrower scope that always passes this check.
+
+`execution.Config.Principal` and `Config.Authority` hand the run's identity to the Scope; `Scope.Bind` calls `BindAuthority` and fails with `errors.KindPermissionDenied` when they exceed what host middleware already bound. `execution.NewGovernedSpec` requires a valid `Principal`. Its model requests and tool authorization accept only a ctx from that Scope's `Bind`, so code holding the Dispatcher cannot bind a fresh root on `context.Background()` to change identity; no separate re-check at those entry points is needed, because the Scope marker is unexported and `Bind` writes it only after the binding succeeds. A plain `tools.Dispatcher` used without this assembly cannot detect a fresh root binding: the host must bind authority at its own request boundary and not hand callers an unbound ctx.
+
+## Untrusted Output and Taint
+
+Content a tool fetches from outside the system (web pages, search results, HTTP responses, mail) can carry instructions aimed at the model. The Dispatcher tracks it per run and asks before acting on it:
+
+- A tool's output is untrusted when its `ToolMetadata.UntrustedOutput` is set, when `DispatchConfig.MetadataOverrides` sets `UntrustedOutput` for it, when it is a `Remote` tool without an override, or when a result carries `Labels["trust"] == "untrusted"`. An override replaces the tool's self-reported metadata as a whole and is the only way to make an untrusted tool trusted again; a label can only add taint. The built-in search and HTTP API tools declare `UntrustedOutput`; the search tool is also `ReadOnly`, so repeated searches are not held up by their own taint.
+- The Dispatcher sets `trust=untrusted` and `tool=<name>` on such a result (on a copy; the tool's own output is not modified) and adds `tool:<name>`, plus `source:<value>` when the result has a `source` label, to the taint set of the `*state.UnifiedState` bound to ctx. The labels are written to the operation journal with the result, so replaying a completed call after a crash restores the taint without running the tool again.
+- While the taint set is non-empty, every call to a tool that is not `ReadOnly` raises its own approval request, whatever the `Authorization` provider decides: Allow does not cancel it, Deny still aborts. It carries no Grant, so an earlier "allow for this session" does not cover it, and calls made before and after the taint are never merged into one approval. Without an Approver the call is rejected back to the model. Substitution targets are checked the same way.
+- `AuthRequest.TaintedBy` carries the taint set to the provider in both Layer 1 and Layer 2, so a host that wants a stricter rule denies there.
+- Taint lives as long as the `UnifiedState`: it is not cleared between runs, because the untrusted content stays in the session history, and it persists with `Context.SessionState`. A host that wants a clean slate supplies a new state. Because taint belongs to the state, an agent shared by several sessions shares their taint: give each session its own agent.
+- The Builder binds its state with `state.WithUnifiedState` on every execution. A nested agent starts with the outer agent's taint and hands its own back when it returns, including on failure. A Dispatcher used without a bound `UnifiedState` does not track taint, and tools given with `Spec.Tools` bypass the Dispatcher entirely: use `Spec.Dispatcher` where taint matters.
+
+## Structural Writeback Gate
+
+A tool that writes a state object (a ticket, an invoice, a payroll record) relies on the host to keep the write inside the caller's tenant, well formed, pointing at objects that exist, and built from accepted results rather than model text. `DispatchConfig.Writeback` declares these rules per tool, and the Dispatcher enforces them before the tool runs; see [tools](../../tools/README.md#writeback-gate) for the declaration.
+
+- Scope: `ScopePath` must equal `AuthorityScope.ResourceScopes[ScopeKey]` when the bound scope sets that key, so the writeback gate follows the authority binding above.
+- Accepted content: `AcceptedPaths` must be filled by input bindings from cells carrying `Provenance.ReceiptRef`, which the host sets after acceptance or the gate sets on the cells it writes. Model-supplied values for those fields are rejected.
+- Required objects: `GoalAnchor.RequiredWrites` lists the cells the goal must write. `workflow.PlanExecutor` with `PlanConfig.State` stops with `writeback_incomplete` when the plan completes while one of them has no receipt naming it in `state.WritebackScope`, so a hand-set `ReceiptRef` does not count; a single call is not held to the whole list.
+- A blocked call returns to the model as a `Rejected` result listing the violations, so the model can correct it; repeated rejections end through `LoopExhaustedError` or a `PreStep` stop. Hosts that want to abort on the first block do so in `OnResult`.
+- The gate serializes calls with the same idempotency key or target within one Dispatcher. Several processes writing the same object need the tool to be idempotent itself, or the harness `effects` queue; the receipt's idempotency key is the hash those layers can share.
+- The undo handle comes from the tool, since only the tool knows how to reverse its external effect. A tool that returns none still has its write recorded, with verdict `applied_with_warnings`, rather than being reported as failed and retried.
 
 ## Two-Phase Admission in the Dispatcher
 
 - `MaxConcurrency` (default 4) only constrains actual execution and is no longer occupied by approval waits.
 - `MaxAdmissionConcurrency` (default 0, unlimited) independently constrains validation and Pipeline admission; hosts that need to control large numbers of pending-approval requests should configure it explicitly.
-- `MaxQueued` (default 0, unlimited) limits the number of blocked waiters shared by both phases; immediately acquiring a free slot does not take a queue position. Exceeding it returns `agentErrors.ErrDispatcherBusy`, which can be matched with errors.Is.
-- Both queues are bounded only by the host/root-budget ctx. Validation, Authorize, journaling, and execution cumulatively consume the single-call Timeout; Pipeline admission and waiting for an execution slot pause the clock. Cancellation is checked again after a slot is acquired, to avoid late execution.
+- `MaxQueued` (default 0, unlimited) limits the number of blocked waiters shared by both phases; immediately acquiring a free slot does not take a queue position. Exceeding it returns `tools.ErrDispatcherBusy`, which can be matched with `errors.Is`.
+- Both queues are bounded only by the host/root-budget ctx. Validation, authorization, journaling, and execution cumulatively consume the single-call Timeout; Pipeline admission and waiting for an execution slot pause the clock. Cancellation is checked again after a slot is acquired, to avoid late execution.
 - Replays and admission rejections need no execution slot; cancellation or queuing failure does not create a new pending operation. A third party that does not honor the context cannot be forcibly stopped by a timeout.
 
 Approvals no longer occupying execution slots is an intentional semantic fix. If a host relied on the old MaxConcurrency to also limit the number of pending approvals, it should add MaxAdmissionConcurrency; neither guarantees fair scheduling.
@@ -52,7 +92,9 @@ Approvals no longer occupying execution slots is an intentional semantic fix. If
 
 The host must call `Close(ctx)`: a normal close first stops accepting events, then drains. If ctx is canceled, the sink context is canceled and Close returns; Close can be called again afterwards to wait. A sink that ignores the context still occupies its worker; the framework does not create a replacement goroutine and cannot kill it. Asynchronous events keep context values and are detached from the original call's cancellation; they are not durable audit or metering evidence.
 
-`Pipeline.GrantTTL` sets how long a new session grant remains valid from approval; <=0 keeps it non-expiring. An expired grant no longer takes effect even before it is cleaned up; `Grants` filters out expired entries; the host periodically calls `PruneGrants()` to reclaim expired grants and empty sessions, which returns the number of grants removed. `RevokeGrants(sessionID)` revokes explicitly; cleanup does not modify in-flight approvals.
+`Pipeline.GrantTTL` sets how long a new session grant remains valid from approval; <=0 keeps it non-expiring. An expired grant no longer takes effect even before it is cleaned up; `Grants` filters out expired entries; the host periodically calls `PruneGrants()` to reclaim expired grants and empty sessions, which returns the number of grants removed. `RevokeGrants(ctx, sessionID)` revokes explicitly; cleanup does not modify in-flight approvals.
+
+Grants are keyed by `HookSpec.Name`; renaming a hook invalidates its grants. When `Pipeline.GrantStore` is set, session grants are also saved there per session together with the principal, a digest of the Grant and its expiry; after a restart a stored grant applies only when the hook proposes a Grant with the same digest for the same subject and tenant, and `Matches` is not called. Grants without a principal, or whose Grant cannot be encoded to non-empty JSON, stay in memory; `PruneGrants()` only reclaims memory. In a run with a durable journal, each call's approval answer is recorded as `approval/<CallID>/<intent hash prefix>`: recovery replays the answer instead of asking again, and any change to arguments, bound cells, asking hooks or principal asks again. The Approver may call `durable.Await[T]` to pause the run; `ApprovalTimeout` does not bound such a wait. Unavailable approvers and approval timeouts are not journaled, so recovery asks again; a replayed "allow for this session" answer allows only that call and records no grant. Calls fail when `GrantStore` cannot be read or written or holds a record that cannot be decoded; `RevokeGrants` overwrites the record, including a corrupt one. Pre hooks and Guards rerun on recovery and must be idempotent.
 
 ## Read-Only Reports for Durable Runs
 
@@ -64,7 +106,10 @@ The host must call `Close(ctx)`: a normal close first stops accepting events, th
 | `completed` | The saved resume position is complete |
 | `approval_waiting` | The checkpoint is waiting for host review and approval |
 | `outcome_unknown` | Not complete; it may be running, have crashed, or have failed, and cannot be safely re-run directly |
+| `migratable` | Graph reports only: the version or plan differs, but a registered migration policy can migrate it on the next `Run`; the suggested action is `resume_to_migrate_checkpoint` |
 | `blocked` | Version, topology, or checkpoint structure mismatch |
+
+Actions for `blocked` follow the blockers, deduplicated in blocker order: `version_mismatch` and `plan_mismatch` map to `restore_matching_plan_or_migrate_checkpoint`, and `invalid_checkpoint` maps to `restore_valid_checkpoint`. An operation's `FailureKind` is one of `execution`, `canceled`, `deadline`, `not_resumable` and `effect_unknown`; anything else is reported as `unknown`.
 
 Only explicit operation records provide pending/failed evidence: pending means the result is unknown, and failed also requires checking external effects and the retry policy. Suggested actions are not execution authorization; diagnosis does not modify state, approve, invoke nodes/routers/coordinators, or take execution locks. Multiple Loads are not a consistent transaction; coordinate in-flight executions before actual recovery. Graph reports do not call the host state deserialization function and do not verify business state type compatibility.
 

@@ -2,6 +2,7 @@ package contextpolicy
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -24,23 +25,29 @@ import (
 // MaxToolResultRunes is the offload threshold and must be positive. ReadPageRunes
 // caps one page returned by the read tool; 0 returns the rest of the result in
 // one page (it previously meant 1024).
+// MaxFinalRestoreTokens caps the estimated tokens (one third of the UTF-8 byte
+// count, as in EstimateTokens) of results restored on the final request, when
+// references can no longer be read: the most recent results are restored
+// whole, and the rest are inlined with their middle omitted. 0 means
+// unlimited; the budget must leave room for one omission marker per result.
 // Namespace identifies host storage configuration; changing backends requires a new namespace/version.
 type OffloadConfig struct {
-	ID                   string      `json:"id"`
-	Version              string      `json:"version"`
-	Namespace            string      `json:"namespace"`
-	MaxToolResultRunes   int         `json:"max_tool_result_runes"`
-	KeepRecentToolRounds int         `json:"keep_recent_tool_rounds"`
-	ReadPageRunes        int         `json:"read_page_runes"`
-	ExcludeTools         []string    `json:"exclude_tools"`
-	Store                ResultStore `json:"-"`
+	ID                    string      `json:"id"`
+	Version               string      `json:"version"`
+	Namespace             string      `json:"namespace"`
+	MaxToolResultRunes    int         `json:"max_tool_result_runes"`
+	KeepRecentToolRounds  int         `json:"keep_recent_tool_rounds"`
+	ReadPageRunes         int         `json:"read_page_runes"`
+	MaxFinalRestoreTokens int         `json:"max_final_restore_tokens,omitzero"`
+	ExcludeTools          []string    `json:"exclude_tools"`
+	Store                 ResultStore `json:"-"`
 }
 
 // Offload writes oversized tool results to the ResultStore and replaces them in
 // the conversation with references, which the model reads back page by page
 // through the read tool (the instance itself, named
 // constants.ToolReadContextResult); references are restored to the originals
-// before the last request. The Builder installs it via WithOffload as a PreStep
+// before the last request. The Builder installs it via Spec.Context.Offloads as a PreStep
 // with an identity, and the host registers the read tool along with the other
 // tools.
 //
@@ -61,8 +68,10 @@ type Offload struct {
 	// nonce 使非持久存储中不同实例的证据互不冲突。
 	nonce string
 
-	mu        sync.Mutex
-	tables    map[string]map[string]Ref
+	mu     sync.Mutex
+	tables map[string]map[string]Ref
+	// runs 按作用域排序 Reduce（读）与 Release（写）：存储 I/O 不持 mu，同一作用域的 Release 仍要等进行中的 Reduce 写完。
+	runs      map[string]*sync.RWMutex
 	offloaded int64
 }
 
@@ -79,8 +88,8 @@ type reference struct {
 
 // NewOffload validates immutable configuration.
 func NewOffload(cfg OffloadConfig) (*Offload, error) {
-	if cfg.MaxToolResultRunes < 1 || cfg.KeepRecentToolRounds < 0 || cfg.ReadPageRunes < 0 || cfg.Store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "offload requires store and positive limits").WithComponent("builder/contextpolicy").WithOperation("new_offload")
+	if cfg.MaxToolResultRunes < 1 || cfg.KeepRecentToolRounds < 0 || cfg.ReadPageRunes < 0 || cfg.MaxFinalRestoreTokens < 0 || cfg.Store == nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "offload requires store and positive limits")
 	}
 	if cfg.ID == "" {
 		cfg.ID = "offload"
@@ -100,8 +109,9 @@ func NewOffload(cfg OffloadConfig) (*Offload, error) {
 		ID, Version, Namespace string
 		Max, Keep, Page        int
 		Exclude                []string
-	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools})
-	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}}
+		Restore                int `json:",omitzero"`
+	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools, cfg.MaxFinalRestoreTokens})
+	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}, runs: map[string]*sync.RWMutex{}}
 	if !persistent {
 		p.nonce = uuid.NewString()
 	}
@@ -122,16 +132,33 @@ func (p *Offload) Stats() map[string]int64 {
 }
 
 // Release deletes all evidence and the reference table of the current result
-// scope.
+// scope. It waits for Reduce calls in progress on the same scope, so a store
+// that ignores cancellation can delay it.
 func (p *Offload) Release(ctx context.Context) error {
 	run := ResultScope(ctx)
 	if run == "" {
 		return nil
 	}
+	lock := p.runLock(run)
+	lock.Lock()
+	defer lock.Unlock()
 	p.mu.Lock()
+	// runs[run] 不删：排队中的调用已拿到这把锁，删掉后新调用会建另一把，同一作用域的互斥随之失效。
 	delete(p.tables, run)
 	p.mu.Unlock()
 	return p.config.Store.Release(ctx, run)
+}
+
+// runLock 返回作用域 run 的读写锁，不存在时创建。
+func (p *Offload) runLock(run string) *sync.RWMutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	lock := p.runs[run]
+	if lock == nil {
+		lock = &sync.RWMutex{}
+		p.runs[run] = lock
+	}
+	return lock
 }
 
 // parse 识别引用，返回其别名与证据的 Ref。
@@ -174,36 +201,33 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // Reduce returns the rewritten conversation: oversized tool results are written
 // to the store and replaced with references; when final is true (the last
 // request, after which the model can no longer read), references are restored
-// to the originals. The result depends only on the conversation and
+// to the originals within MaxFinalRestoreTokens. The result depends only on the conversation and
 // configuration, so repeated calls with the same conversation yield
 // byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	run := ResultScope(ctx)
 	if run == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "offload result scope required").WithComponent("builder/contextpolicy").WithOperation("reduce")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "offload result scope required")
 	}
 	if durable.HasJournal(ctx) && (!p.persistent || durable.ExecutionKey(ctx) == "") {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable offload requires a durable result store and stable execution key").WithComponent("builder/contextpolicy").WithOperation("reduce")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable offload requires a durable result store and stable execution key")
 	}
+	lock := p.runLock(run)
+	lock.RLock()
+	defer lock.RUnlock()
 	out := slices.Clone(messages)
-	table := p.track(run, out)
+	// 存储读写不持 p.mu，避免一次慢 I/O 串行阻塞共享本实例的其他执行；引用表只在内存中短暂加锁更新。
 	if final {
-		for i, m := range out {
-			if _, ref, ok := parse(run, m.Content); ok && m.Role == "tool" {
-				data, err := p.config.Store.Get(ctx, ref)
-				if err != nil {
-					return nil, err
-				}
-				out[i].Content = string(data)
-			}
+		p.Track(ctx, out)
+		if err := p.restore(ctx, run, out); err != nil {
+			return nil, err
 		}
 		return out, nil
 	}
+	nextIdx := nextAliasIndex(run, out)
 	total := 0
 	for _, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
@@ -211,7 +235,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 	}
 	names := map[string]string{}
-	round := 0
+	round, offloaded := 0, 0
 	for i, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
 			round++
@@ -231,29 +255,107 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if err := p.config.Store.PutIfAbsent(ctx, ref, []byte(m.Content)); err != nil {
 			return nil, err
 		}
-		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有的引用数编号，恢复时重建结果一致。
-		r := reference{Alias: "r" + strconv.Itoa(len(table)+1), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
+		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有最大编号递增，避免压缩删掉旧引用后发生冲突或跨重启漂移。
+		r := reference{Alias: "r" + strconv.Itoa(nextIdx), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
+		nextIdx++
 		r.Stored.Key, r.Stored.SHA256 = ref.Key, ref.SHA256
 		b, err := json.Marshal(r)
 		if err != nil {
 			return nil, err
 		}
-		table[r.Alias] = ref
 		out[i].Content = string(b)
-		p.offloaded++
+		offloaded++
 	}
+	p.mu.Lock()
+	p.track(run, out)
+	p.offloaded += int64(offloaded)
+	p.mu.Unlock()
 	return out, nil
 }
 
-// DurableIntentVersion binds reader operations to the offload configuration.
-func (p *Offload) DurableIntentVersion() string { return p.identity }
+// nextAliasIndex 返回 out 中已有 offload 别名 "rN" 的最大编号加一，保证只依赖对话内容且永不撞名。
+func nextAliasIndex(run string, messages []llm.Message) int {
+	maxIdx := 0
+	for _, m := range messages {
+		alias, _, ok := parse(run, m.Content)
+		if !ok || len(alias) < 2 || alias[0] != 'r' {
+			continue
+		}
+		if n, err := strconv.Atoi(alias[1:]); err == nil && n > maxIdx {
+			maxIdx = n
+		}
+	}
+	return maxIdx + 1
+}
+
+// restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；
+// 从最近一条往前分配，并为更早的每条结果预留省略标记预算，结果只取决于对话与配置。
+func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
+	var refs []int
+	for i, m := range out {
+		if _, _, ok := parse(run, m.Content); ok && m.Role == constants.RoleTool {
+			refs = append(refs, i)
+		}
+	}
+	texts := make([]string, len(refs))
+	minTokens := make([]int, len(refs))
+	remMin := 0
+	for k, i := range refs {
+		_, ref, _ := parse(run, out[i].Content)
+		data, err := p.config.Store.Get(ctx, ref)
+		if err != nil {
+			return err
+		}
+		texts[k] = string(data)
+		minTokens[k] = len(omission(utf8.RuneCountInString(texts[k]))) / 3
+		remMin += minTokens[k]
+	}
+	limit, left := p.config.MaxFinalRestoreTokens, p.config.MaxFinalRestoreTokens
+	for k := len(refs) - 1; k >= 0; k-- {
+		remMin -= minTokens[k]
+		text := texts[k]
+		if limit > 0 {
+			avail := max(left-remMin, 0)
+			if len(text)/3 > avail {
+				text = clipMiddle(text, avail/(k+1)*3)
+			}
+			left = max(left-len(text)/3, 0)
+		}
+		out[refs[k]].Content = text
+	}
+	return nil
+}
+
+func omission(n int) string { return fmt.Sprintf("\n…（已省略 %d 字）…\n", n) }
+
+// clipMiddle 保留 s 的首尾，中间换成省略标记，结果不超过 limit 字节；放不下首尾时只留标记。
+func clipMiddle(s string, limit int) string {
+	r := []rune(s)
+	// 按省略全部字数的标记预留空间，实际省略数更少、标记不会更长。
+	room := max(limit-len(omission(len(r))), 0)
+	head, used := 0, 0
+	for head < len(r) && used+utf8.RuneLen(r[head]) <= room/2 {
+		used += utf8.RuneLen(r[head])
+		head++
+	}
+	tail := len(r)
+	for tail > head && used+utf8.RuneLen(r[tail-1]) <= room {
+		used += utf8.RuneLen(r[tail-1])
+		tail--
+	}
+	return string(r[:head]) + omission(tail-head) + string(r[tail:])
+}
 
 // Name returns constants.ToolReadContextResult.
 func (p *Offload) Name() string { return constants.ToolReadContextResult }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool: the reader
-// only reads stored evidence and the reference table is guarded by a mutex.
-func (p *Offload) SupportsConcurrentCalls() bool { return true }
+// Descriptor implements interfaces.DescribedTool. The intent version binds
+// reader operations to the offload configuration; calls may run concurrently
+// because the reader only reads stored evidence and the reference table is
+// guarded by a mutex.
+func (p *Offload) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{IntentVersion: p.identity, ConcurrentSafe: true}
+}
 
 // Description returns the model-facing description of the evidence reader.
 func (p *Offload) Description() string {
@@ -270,7 +372,7 @@ func (p *Offload) ArgsSchema() string {
 // result describing the error so the model can correct its arguments.
 func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if input == nil || input.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "evidence reader arguments required").WithComponent("builder/contextpolicy").WithOperation("invoke")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "evidence reader arguments required")
 	}
 	key, _ := input.Args["key"].(string)
 	p.mu.Lock()
@@ -300,7 +402,7 @@ func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*int
 		case json.Number:
 			n, err = v.Float64()
 		default:
-			err = agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid offset type").WithComponent("builder/contextpolicy").WithOperation("invoke")
+			err = agentErrors.Newf(agentErrors.KindInvalidInput, "invalid offset type")
 		}
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > float64(len(runes)) || math.Trunc(n) != n {
 			// 与未知键一致，以成功结果交还模型改正。

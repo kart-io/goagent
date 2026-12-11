@@ -35,7 +35,7 @@ func TestRejectedToolResultReachesModelAndReplays(t *testing.T) {
 	ctx := journalContextForTest(t)
 	calls := 0
 	model := nativeModel(rejectionTurns()...)
-	agent, err := NewSimpleBuilder(model).WithDurableScope("refund").WithTools(rejectingDispatcher(t, &calls).Tools()...).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: rejectingDispatcher(t, &calls).Tools(), Identity: IdentityConfig{DurableScope: "refund"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(ctx, "退订单 A1")
 	require.NoError(t, err)
@@ -56,7 +56,7 @@ func TestRejectedToolResultReachesModelAndReplays(t *testing.T) {
 func TestRejectedDirectToolContinuesToModel(t *testing.T) {
 	calls := 0
 	model := nativeModel(rejectionTurns()...)
-	agent, err := NewSimpleBuilder(model).WithTools(rejectingDispatcher(t, &calls).Tools()...).WithReturnDirectTools("refund").WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: rejectingDispatcher(t, &calls).Tools(), Loop: LoopConfig{MaxIterations: 2, ReturnDirectTools: []string{"refund"}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "退订单 A1")
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestRejectedDirectToolContinuesToModel(t *testing.T) {
 func TestRejectedMessageReportedWhenIterationsExhausted(t *testing.T) {
 	calls := 0
 	model := nativeModel(rejectionTurns()...)
-	agent, err := NewSimpleBuilder(model).WithTools(rejectingDispatcher(t, &calls).Tools()...).WithReturnDirectTools("refund").WithMaxIterations(1).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: rejectingDispatcher(t, &calls).Tools(), Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"refund"}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "退订单 A1")
 	require.ErrorContains(t, err, "最近一次工具失败：订单不存在")

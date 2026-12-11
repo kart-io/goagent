@@ -1,6 +1,6 @@
 # DeepSeek 简单示例
 
-用 DeepSeek 演示两种最基本的用法：直接调用 Provider 对话，以及用 `builder.NewAgentBuilder` 构建 Agent。
+用 DeepSeek 演示两种最基本的用法：直接调用 Provider 对话，以及用 `builder.Build` 与 `builder.Spec` 构建 Agent。
 
 ## 运行
 
@@ -34,10 +34,11 @@ response, err := llm.Chat(ctx, client, []llm.Message{
 ### 示例 2：Builder 构建 Agent
 
 ```go
-agent, err := builder.NewAgentBuilder[*agentcore.AgentState](client).
-    WithSystemPrompt("你是一个专业的 Go 语言顾问，擅长解答 Go 编程相关的问题。").
-    WithMetadata("name", "Go-Advisor").
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "你是一个专业的 Go 语言顾问，擅长解答 Go 编程相关的问题。",
+    Metadata:     map[string]any{"name": "Go-Advisor"},
+})
 output, err := agent.AsRunnable().Invoke(ctx, "请列举 Go 语言的三个主要特点。")
 ```
 

@@ -22,7 +22,7 @@ type Tool interface {
 | 子包 | 内容 |
 |---|---|
 | `tools/compute` | `CalculatorTool`（参数 `expression`，支持 `+ - * / ^` 与括号）、`AdvancedCalculatorTool`（参数 `operation`、`operands`，由 `CalculatorOperations` 选择开放的操作） |
-| `tools/search` | `SearchTool` 与 `SearchEngine` 接口；引擎有 `MockSearchEngine`、`GoogleSearchEngine`、`DuckDuckGoSearchEngine`、`AggregatedSearchEngine` |
+| `tools/search` | `SearchTool` 与 `SearchEngine` 接口；引擎有 `MockSearchEngine` 与 `AggregatedSearchEngine`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | 命令白名单 Shell 工具，见 [tools/shell](shell/README.md) |
 | `tools/http` | `APITool`：参数 `method`、`url`、`headers`、`body`、`timeout`；另有 `Get`/`Post`/`Put`/`Delete`/`Patch` 便捷方法与 `NewAPIToolBuilder` |
 | `tools/middleware` | 单个工具的包装中间件（日志、缓存、限流），见 [工具中间件](../docs/guides/TOOL_MIDDLEWARE_CN.md) |
@@ -98,17 +98,18 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
     Timeout:              30 * time.Second, // 单次调用超时，0 = 不设截止时间
     ReturnArgumentErrors: true,             // 参数错误交还模型改正，而不是中止
     Pipeline: &tools.Pipeline{
-        Pre:  []tools.PreHook{(&policy.Policy{Default: policy.Allow}).Hook()},
-        Post: []tools.PostHook{spillStore.Hook()},
+        Pre:  []tools.PreRule{{Spec: tools.HookSpec{Name: "policy"}, Hook: (&policy.Policy{Default: policy.Allow}).Hook()}},
+        Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "spill"}, Hook: spillStore.Hook()}},
     },
 })
 if err != nil {
     return err
 }
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(append(d.Tools(), spillStore.ReadTool())...).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  append(d.Tools(), spillStore.ReadTool()),
+})
 
 // 宿主直接调用
 out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfaces.ToolInput{
@@ -116,10 +117,34 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 }})
 ```
 
-- `Tools()` 返回供 `WithTools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
-- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `errors.ErrDispatcherBusy`）、`Authorize`（宿主授权，拒绝即中止）、`OnResult`（每次得到结果后同步回调，回放也触发）。
+- `Tools()` 返回供 `builder.Spec.Tools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
+- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `tools.ErrDispatcherBusy`）、`Authorization`（Layer 1 宿主授权，拒绝即中止）、`MetadataOverrides`、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
 - `Pipeline` 依次执行 `Pre`（`PreHook` 裁决 `PreAllow`、`PreDeny`、`PreAsk`、`PreStop` 或 `PreSubstitute`）→ `Approver` 审批 → `Guards` → `Around`（计入超时）→ 工具 → `Post`（替换结果或追加上下文）。准入阶段（Pre、审批、Guard）在操作日志之外，不计入 `Timeout`。会话级批准用 `tools.WithSessionID(ctx, id)` 区分会话，`Grants`/`RevokeGrants`/`PruneGrants` 管理已授予的批准。
-- 工具可实现 `DispatchTimeoutProvider`（自定义超时）、`DurablePolicyProvider`（持久运行中的操作策略）、`DurableIntentVersioner` 等可选接口。
+- 工具在 `interfaces.ToolMetadata` 中声明 `Timeout`、`IntentVersion`、`ConcurrentSafe`、`Interruptible` 等能力（经 `BaseTool.WithMetadata` 或 `Descriptor()`），并可实现 `DurablePolicyProvider`（持久运行中的操作策略）等行为接口。
+
+### 写回门禁
+
+`DispatchConfig.Writeback` 按工具声明其调用会写入状态对象，须经写回门禁：
+
+```go
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+    Writeback: map[string]tools.WritebackSpec{
+        "update_ticket": {
+            ScopeKey: "tenant", ScopePath: "tenant",           // 须等于 AuthorityScope.ResourceScopes["tenant"]
+            TargetScope: "ticket", TargetKeyPath: "ticket_id", // 目标 Cell {ticket, <ticket_id>}
+            PayloadPath: "patch", PayloadSchema: patchSchema,  // 待写入内容，执行前校验
+            References:     []tools.WritebackReference{{Path: "related", Scope: "ticket"}},
+            IdempotencyKey: []string{"ticket_id", "request_id"},
+            UndoPath:       "undo", // 工具结果中的撤销句柄
+        },
+    },
+})
+```
+
+- 执行前，作用域不符、Payload 缺失或不符 `PayloadSchema`、引用的 Cell 不存在、`AcceptedPaths` 的值不是由输入绑定从带 `Provenance.ReceiptRef` 的 Cell 注入、幂等键缺项、目标键为空或目标 Cell 不可变时，裁决为 `blocked`，模型收到列出违规项的 `Rejected` 结果。同一工具同一幂等键已有回执且 Payload 相同，或目标 Cell 由门禁写入且已是该 Payload 时，裁决为 `noop`；同一幂等键换了 Payload 则裁决为 `blocked`（按规范 JSON 文本比较，参数以 `json.Number` 保留数字原文时 `1` 与 `1.0` 视为不同）（没有 `PayloadDigest` 的旧回执，其幂等键的任何复用都判为 `blocked`）。两种情况工具都不执行。
+- 成功的调用在结果所在的同一条日志记录中写入不可变回执 Cell（作用域 `state.WritebackScope`，值为 `state.WritebackReceipt`）与目标 Cell，目标 Cell 的 `Provenance.ReceiptRef` 指向回执。`UndoPath` 处没有撤销句柄时裁决为 `applied_with_warnings`。
+- 裁决随记录持久化，回放原样返回；`DispatchResult.Writeback` 携带裁决，非回放调用发 `writeback_<verdict>` 事件。
+- 受门禁约束的调用须带 CallID，ctx 须绑定 `MechanicalState`。同一 Dispatcher 内同幂等键或同目标的调用串行执行；跨进程去重由工具自身幂等或 harness `effects` 队列负责。
 
 扩展点的错误与恢复语义见 [扩展契约](../docs/guides/EXTENSION_CONTRACT_CN.md)。
 

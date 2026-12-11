@@ -19,7 +19,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 实验性包
 
-其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness`、`cache`、`codec`、`parsers`、`store`、`skills`、`plugin`、`revision`、`observability`、`middleware`、`utils`、`testing`、`core/flow`、`tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）以及 `workflow/refund`。
+其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness`、`cache`、`codec`、`parsers`、`store`、`skills`、`plugin`、`revision`、`observability`、`utils`、`testing`、`core/flow`、`tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）以及 `workflow/refund`。
 
 实验性包可在任意次版本中变化，破坏性变更仍须在 [CHANGELOG.md](../CHANGELOG.md) 中写明迁移步骤。
 
@@ -43,7 +43,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 传递暴露
 
-稳定包的导出 API 有时会用到实验包的类型，例如 `builder.WithLongTermMemory`（`*memory.Memory`）、`llm/common.BaseProvider.NewHTTPClient`（`*httpclient.Client`）。调用方经稳定包依赖到的部分同样受稳定承诺约束，分三种模式：
+稳定包的导出 API 有时会用到实验包的类型，例如 `builder.ContextConfig.LongTermMemory`（`*memory.Memory`）、`llm/common.BaseProvider.NewHTTPClient`（`*httpclient.Client`）。调用方经稳定包依赖到的部分同样受稳定承诺约束，分三种模式：
 
 | 模式 | 适用 | 冻结内容 |
 |---|---|---|

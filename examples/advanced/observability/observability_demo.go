@@ -8,10 +8,8 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/middleware"
 	"github.com/kart-io/goagent/observability"
 )
 
@@ -63,9 +61,6 @@ func main() {
 		TraceEnabled:    true,
 		TraceExporter:   "noop", // 使用 noop 导出器用于演示
 		TraceSampleRate: 1.0,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
 	}
 
 	provider, err := observability.NewTelemetryProvider(telemetryConfig)
@@ -78,6 +73,7 @@ func main() {
 	// 2. 创建 Tracer 和 Metrics
 	fmt.Println("2. Creating Tracer and Metrics...")
 	tracer := observability.NewAgentTracer(provider, "example-tracer")
+	// 指标写入 OTel 全局 MeterProvider；本示例未用 otel.SetMeterProvider 安装，记录为 no-op。
 	metrics, err := observability.NewAgentMetrics(provider, "example-metrics")
 	if err != nil {
 		log.Fatalf("Failed to create metrics: %v", err)
@@ -87,26 +83,14 @@ func main() {
 	// 3. 创建带有可观测性的 Agent
 	fmt.Println("3. Creating Agent with Observability...")
 
-	// 创建可观测性中间件
-	obsMiddleware, err := middleware.NewObservabilityMiddleware(provider)
-	if err != nil {
-		log.Fatalf("Failed to create observability middleware: %v", err)
-	}
-
 	// 创建 Agent
 	llmClient := &MockLLMClient{}
-	agent, err := builder.NewAgentBuilder[*core.AgentState](llmClient).WithMaxIterations(10).WithTimeout(5*time.Minute).
-		WithSystemPrompt("You are a helpful AI assistant with full observability.").
-		WithState(core.NewAgentState()).
-		WithMiddleware(obsMiddleware).
-		WithMetadata("agent.name", "observability-agent").
-		WithMetadata("agent.type", "demo").
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "You are a helpful AI assistant with full observability.", Metadata: map[string]any{"agent.name": "observability-agent", "agent.type": "demo"}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("Failed to create agent: %v", err)
 	}
 	defer agent.Shutdown(context.Background())
-	fmt.Println("✓ Agent created with observability middleware")
+	fmt.Println("✓ Agent created")
 
 	// 4. 演示追踪
 	fmt.Println("4. Demonstrating Tracing...")

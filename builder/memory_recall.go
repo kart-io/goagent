@@ -30,7 +30,7 @@ type recallSlot struct {
 }
 
 // snapshotRecall 在 PreStep 之前以本轮输入（末尾 inputs 条消息）召回；持久运行中只把引用记入 memory/recall。
-func (a *ConfigurableAgent[S]) snapshotRecall(ctx context.Context, messages []llm.Message, inputs int) (*memory.Snapshot, error) {
+func (a *ConfigurableAgent) snapshotRecall(ctx context.Context, messages []llm.Message, inputs int) (*memory.Snapshot, error) {
 	m := a.config.LongTermMemory
 	if m == nil || inputs <= 0 {
 		return nil, nil
@@ -50,7 +50,7 @@ func (a *ConfigurableAgent[S]) snapshotRecall(ctx context.Context, messages []ll
 
 // hydrateRecall 还原第 round 步的召回块，持久运行中把采用的引用子集记入 memory/use/<round>。
 // 回放时按日志中的子集宽松还原：已删除的项不再发送。
-func (a *ConfigurableAgent[S]) hydrateRecall(ctx context.Context, s *memory.Snapshot, round int) (recallSlot, error) {
+func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s *memory.Snapshot, round int) (recallSlot, error) {
 	if s == nil {
 		return recallSlot{}, nil
 	}
@@ -101,12 +101,12 @@ func recallIntent(msgs []llm.Message, slot recallSlot) []llm.Message {
 }
 
 // plainRecallSlot 核对新协议的操作顺序；首次请求先记召回引用，恢复时只还原该快照。
-func (a *ConfigurableAgent[S]) plainRecallSlot(ctx context.Context, messages []llm.Message) (recallSlot, error) {
+func (a *ConfigurableAgent) plainRecallSlot(ctx context.Context, messages []llm.Message) (recallSlot, error) {
 	if durable.HasJournal(ctx) {
 		if _, err := durable.InspectOperation(ctx, "memory/recall"); errors.Is(err, os.ErrNotExist) {
 			for _, id := range []string{"memory/use/0", "model/answer/0"} {
 				if _, err := durable.InspectOperation(ctx, id); err == nil {
-					return recallSlot{}, agentErrors.Newf(agentErrors.CodeStateValidation, "纯聊天轮次已记录 %s，却缺少 memory/recall", id)
+					return recallSlot{}, agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次已记录 %s，却缺少 memory/recall", id)
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return recallSlot{}, err
 				}

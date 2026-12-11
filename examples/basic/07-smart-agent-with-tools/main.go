@@ -328,14 +328,19 @@ if err != nil {
     log.Fatal(err)
 }
 
-agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-    WithSystemPrompt("你是智能助手，可以获取时间和查询天气").
-    WithTools(
+agent, err := builder.Build(context.Background(), builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: "你是智能助手，可以获取时间和查询天气",
+    Tools: []interfaces.Tool{
         createTimeTool(),
         createWeatherAPITool(),
         createAPITool(),
-    ).
-    Build()
+    },
+    Loop: builder.LoopConfig{
+        MaxIterations: 10,
+        Timeout:       5 * time.Minute,
+    },
+})
 if err != nil {
     log.Fatal(err)
 }
@@ -371,11 +376,10 @@ fmt.Printf("Agent 回复: %v\n", output.Result)
 //    llmClient := providers.NewOpenAIClient(os.Getenv("OPENAI_API_KEY"), "gpt-4")
 //
 // 3. 创建 Agent
-//    agent, err := builder.NewAgentBuilder(llmClient).
-//        WithName("SmartAssistant").
-//        WithDescription("智能助手，可以获取时间信息和调用各种 API").
-//        WithTools(timeTool, weatherTool, apiTool).
-//        Build()
+//    agent, err := builder.Build(context.Background(), builder.Spec{
+//        Client: llmClient,
+//        Tools:  []interfaces.Tool{timeTool, weatherTool, apiTool},
+//    })
 //
 // 4. 运行 Agent
 //    ctx := context.Background()

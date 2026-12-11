@@ -44,6 +44,7 @@ type DurableGraph[T any] struct {
 	approvals     map[string]bool
 	beforeApprove func(context.Context, string, *GraphSnapshot[T]) error
 	resumeHandler func(context.Context, string, *GraphSnapshot[T], json.RawMessage) (T, error)
+	migration     MigrationPolicy[T]
 }
 
 // DurableOption configures durable graph behavior that depends on the state
@@ -98,6 +99,9 @@ type graphState[T any] struct {
 	Routing    bool                `json:"routing"`
 	State      T                   `json:"state"`
 	Interrupts []InterruptPoint    `json:"interrupts,omitempty"`
+	// KeyPlan records the original plan digest when a mid-node paused checkpoint
+	// is upgraded via MigrationCompatible while preserving its execution Key.
+	KeyPlan string `json:"key_plan,omitempty"`
 }
 
 // DurableKey identifies this node/branch visit across retries. External effect
@@ -112,15 +116,15 @@ func graphDigest(value any) string {
 
 func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts ...DurableOption[T]) (*DurableGraph[T], error) {
 	if cfg.Store == nil || cfg.Version == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "durable graph requires store and version").WithComponent("workflow").WithOperation("compile_durable")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable graph requires store and version")
 	}
 	if strings.TrimSpace(cfg.StateVersion) != cfg.StateVersion {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "状态版本不能含首尾空白").WithComponent("workflow").WithOperation("compile_durable")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "状态版本不能含首尾空白")
 	}
 	components := maps.Clone(cfg.Components)
 	for name, version := range components {
 		if name == "" || version == "" || strings.TrimSpace(name) != name || strings.TrimSpace(version) != version {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "组件名和版本必须非空且无首尾空白").WithComponent("workflow").WithOperation("compile_durable")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "组件名和版本必须非空且无首尾空白")
 		}
 	}
 	graph, err := g.compile(ctx)
@@ -130,7 +134,7 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 	approvals := map[string]bool{}
 	for _, node := range cfg.ApprovalNodes {
 		if graph.nodes[node] == nil || approvals[node] {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "unknown or duplicate approval node %q", node).WithComponent("workflow").WithOperation("compile_durable")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "unknown or duplicate approval node %q", node)
 		}
 		approvals[node] = true
 	}
@@ -155,10 +159,13 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 		Parallel     map[string][]string `json:",omitempty"`
 		StateVersion string              `json:",omitempty"`
 		Components   map[string]string   `json:",omitempty"`
-	}{"goagent-graph-v1", cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, cfg.StateVersion, components}
+	}{GraphFormatVersion, cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, cfg.StateVersion, components}
 	d := &DurableGraph[T]{graph: graph, store: cfg.Store, version: cfg.Version, plan: graphDigest(descriptor), stateVersion: cfg.StateVersion, components: components, approvals: approvals}
 	for _, opt := range opts {
 		opt(d)
+	}
+	if err := d.validateMigrationPolicy(); err != nil {
+		return nil, err
 	}
 	return d, nil
 }
@@ -190,7 +197,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		return emitChunk(core.StreamChunk[*GraphSnapshot[T]]{Event: event})
 	}
 	if d == nil || store == nil || id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compiled durable graph and run ID are required").WithComponent("workflow").WithOperation("run")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
@@ -207,7 +214,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	checkpoint, err := store.Load(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		if approvalKey != "" {
-			return nil, agentErrors.Newf(agentErrors.CodeNotFound, "cannot approve a run that does not exist").WithComponent("workflow").WithOperation("run")
+			return nil, agentErrors.Newf(agentErrors.KindNotFound, "cannot approve a run that does not exist")
 		}
 		data, e := json.Marshal(graphState[T]{Node: d.graph.entry, State: initial})
 		if e != nil {
@@ -219,6 +226,15 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		}
 	} else if err != nil {
 		return nil, err
+	}
+	if checkpoint != nil && (checkpoint.Version != d.version || checkpoint.Plan != d.plan) {
+		migrated, merr := d.migrateCheckpoint(ctx, store, id, checkpoint)
+		if merr != nil {
+			return nil, merr
+		}
+		if migrated != nil {
+			checkpoint = migrated
+		}
 	}
 	state, err := d.decodeCheckpoint(id, checkpoint)
 	if err != nil {
@@ -255,11 +271,11 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		approvalKey = ""
 	} else {
 		if approvalKey != "" && (!checkpoint.Waiting || checkpoint.Key != approvalKey) {
-			return result, agentErrors.ErrApprovalMismatch
+			return result, ErrApprovalMismatch
 		}
 		if resumeInput != nil || (approvalKey != "" && d.resumeHandler != nil) {
 			if approvalKey == "" || (resumeInput != nil && !json.Valid(resumeInput)) {
-				return result, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.CodeInvalidInput, "human input requires a waiting key and valid JSON").WithComponent("workflow").WithOperation("run")}
+				return result, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "human input requires a waiting key and valid JSON")}
 			}
 			next, updated, e := d.applyResume(ctx, id, checkpoint, resumeInput)
 			if e != nil {
@@ -306,11 +322,15 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			continue
 		}
 		if checkpoint.Next >= d.graph.config.MaxSteps {
-			return result, fmt.Errorf("%w: limit %d", agentErrors.ErrWorkflowMaxSteps, d.graph.config.MaxSteps)
+			return result, fmt.Errorf("%w: limit %d", ErrWorkflowMaxSteps, d.graph.config.MaxSteps)
 		}
 		// 意图快照只改位置与键，状态沿用 checkpoint.Data，不重新编码。
 		intent := *checkpoint
-		intent.Key = graphDigest([]any{id, d.plan, state.Node, checkpoint.Next})
+		keyPlan := d.plan
+		if state.KeyPlan != "" {
+			keyPlan = state.KeyPlan
+		}
+		intent.Key = graphDigest([]any{id, keyPlan, state.Node, checkpoint.Next})
 		if d.approvals[state.Node] && !intent.Approved {
 			if approvalKey == intent.Key {
 				intent.Approved = true
@@ -324,7 +344,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				if err = emit(&core.StreamEvent{Type: "approval_required", Step: state.Node}); err != nil {
 					return result, err
 				}
-				return result, agentErrors.ErrApprovalRequired
+				return result, durable.ErrApprovalRequired
 			}
 		}
 		if err = commit(intent, state); err != nil {
@@ -348,10 +368,10 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			var e error
 			if cfg, ok := d.graph.parallel[nodeName]; ok {
 				out, e = runDurableParallel(ctx, in, cfg, d.graph.config.MaxConcurrency, state.Parallel,
-					func(progress *parallelCheckpoint) error {
+					func(saveCtx context.Context, progress *parallelCheckpoint) error {
 						nextState := state
 						nextState.Parallel = progress
-						return save(*checkpoint, nextState)
+						return saveWith(saveCtx, *checkpoint, nextState)
 					}, func(event *core.StreamEvent) error {
 						copy := *event
 						copy.Step = nodeName + "/" + event.Step
@@ -397,7 +417,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 					return result, err
 				}
 				if i := slices.IndexFunc(points, func(p InterruptPoint) bool { return p.Key == answered && p.Rejected }); answered != "" && i >= 0 {
-					var rejected error = agentErrors.Newf(agentErrors.CodeInvalidInput, "中断输入被拒绝：%s", points[i].Reason).WithComponent("workflow").WithOperation("run")
+					var rejected error = agentErrors.Newf(agentErrors.KindInvalidInput, "中断输入被拒绝：%s", points[i].Reason)
 					if cause := waitCause(durable.Waits(e)); cause != nil {
 						rejected = fmt.Errorf("%w: %w", rejected, cause)
 					}
@@ -406,7 +426,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				if err = emit(&core.StreamEvent{Type: "interrupt_required", Step: nodeName}); err != nil {
 					return result, err
 				}
-				return result, agentErrors.ErrApprovalRequired
+				return result, durable.ErrApprovalRequired
 			}
 			return result, fmt.Errorf("node %q: %w", state.Node, e)
 		}
@@ -453,10 +473,10 @@ func (d *DurableGraph[T]) decodeCheckpoint(id string, checkpoint *durable.Snapsh
 		}
 	}()
 	if checkpoint == nil || checkpoint.Plan != d.plan || checkpoint.Version != d.version || checkpoint.RunID != id || checkpoint.Next < 0 || checkpoint.Next > d.graph.config.MaxSteps || json.Unmarshal(checkpoint.Data, &state) != nil {
-		return state, agentErrors.Newf(agentErrors.CodeStateValidation, "checkpoint does not match versioned graph or is corrupt").WithComponent("workflow").WithOperation("decode_checkpoint")
+		return state, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match versioned graph or is corrupt")
 	}
 	if state.Node != constants.WorkflowEnd && d.graph.nodes[state.Node] == nil {
-		return state, agentErrors.Newf(agentErrors.CodeStateValidation, "checkpoint contains unknown node").WithComponent("workflow").WithOperation("decode_checkpoint")
+		return state, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint contains unknown node")
 	}
 	if err = d.validateContinuation(id, checkpoint, state); err != nil {
 		return state, err
@@ -468,14 +488,14 @@ func (d *DurableGraph[T]) decodeCheckpoint(id string, checkpoint *durable.Snapsh
 // run lock and may wait for active work; use a bounded context for status reads.
 func (d *DurableGraph[T]) Snapshot(ctx context.Context, id string) (out *GraphSnapshot[T], err error) {
 	if d == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compiled durable graph and run ID are required").WithComponent("workflow").WithOperation("snapshot")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
 	}
 	return d.snapshot(ctx, d.store, id)
 }
 
 func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id string) (out *GraphSnapshot[T], err error) {
 	if store == nil || id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compiled durable graph and run ID are required").WithComponent("workflow").WithOperation("snapshot")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
 	}
 	unlock, err := store.Lock(ctx, id)
 	if err != nil {
@@ -490,6 +510,15 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 	if err != nil {
 		return nil, err
 	}
+	if cp != nil && (cp.Version != d.version || cp.Plan != d.plan) {
+		migrated, merr := d.buildMigratedCheckpoint(ctx, id, cp)
+		if merr != nil {
+			return nil, merr
+		}
+		if migrated != nil {
+			cp = migrated
+		}
+	}
 	state, err := d.decodeCheckpoint(id, cp)
 	if err != nil {
 		return nil, err
@@ -498,7 +527,7 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 }
 
 func (d *DurableGraph[T]) validateContinuation(id string, cp *durable.Snapshot, state graphState[T]) error {
-	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts}); err != nil {
+	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts, KeyPlan: state.KeyPlan}); err != nil {
 		return err
 	}
 	if state.Parallel != nil {
@@ -513,47 +542,54 @@ func (d *DurableGraph[T]) validateContinuationMetadata(id string, cp *durable.Sn
 	if state.Parallel != nil {
 		cfg, ok := d.graph.parallel[state.Node]
 		if !ok || state.Routing || cp.Key == "" || (cp.Waiting && !interrupted) || (d.approvals[state.Node] && !cp.Approved) {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt parallel continuation").WithComponent("workflow").WithOperation("validate_continuation")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt parallel continuation")
 		}
 		if err := validateParallelStructure(cfg, state.Parallel); err != nil {
 			return err
 		}
 	}
 	if state.Routing && (state.Node == constants.WorkflowEnd || cp.Next == 0) {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph routing position").WithComponent("workflow").WithOperation("validate_continuation")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph routing position")
 	}
 	if state.Node == constants.WorkflowEnd && cp.Next == 0 {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph completion position").WithComponent("workflow").WithOperation("validate_continuation")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph completion position")
 	}
 	if state.Routing || state.Node == constants.WorkflowEnd {
-		if cp.Key != "" || cp.Waiting || cp.Approved || interrupted {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt completed node intent").WithComponent("workflow").WithOperation("validate_continuation")
+		if cp.Key != "" || state.KeyPlan != "" || cp.Waiting || cp.Approved || interrupted {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt completed node intent")
 		}
 		return nil
 	}
 	if interrupted {
 		// 中断等待：节点已开始执行；审批节点必须已获批准。
 		if !cp.Waiting || cp.Key == "" || (d.approvals[state.Node] && !cp.Approved) {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph interrupt state").WithComponent("workflow").WithOperation("validate_continuation")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph interrupt state")
 		}
 		for _, p := range state.Interrupts {
 			if p.Key == "" || p.ID == "" || !json.Valid(p.Info) {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph interrupt state").WithComponent("workflow").WithOperation("validate_continuation")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph interrupt state")
 			}
 		}
 	} else {
 		if cp.Waiting && cp.Approved {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph approval state").WithComponent("workflow").WithOperation("validate_continuation")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph approval state")
 		}
 		if cp.Waiting || cp.Approved {
 			if !d.approvals[state.Node] || cp.Key == "" {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph approval binding").WithComponent("workflow").WithOperation("validate_continuation")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph approval binding")
 			}
 		}
 	}
-	expected := graphDigest([]any{id, d.plan, state.Node, cp.Next})
+	if cp.Key == "" && state.KeyPlan != "" {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph execution key")
+	}
+	keyPlan := d.plan
+	if state.KeyPlan != "" {
+		keyPlan = state.KeyPlan
+	}
+	expected := graphDigest([]any{id, keyPlan, state.Node, cp.Next})
 	if cp.Key != "" && cp.Key != expected {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "corrupt graph execution key").WithComponent("workflow").WithOperation("validate_continuation")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph execution key")
 	}
 	return nil
 }
@@ -571,7 +607,7 @@ func (d *DurableGraph[T]) route(ctx context.Context, name string, state T) (targ
 			return "", fmt.Errorf("branch %q: %w", name, err)
 		}
 		if !branch.targets[target] {
-			return "", agentErrors.Newf(agentErrors.CodeInvalidOutput, "branch %q selected undeclared destination %q", name, target).WithComponent("workflow").WithOperation("route")
+			return "", agentErrors.Newf(agentErrors.KindInternal, "branch %q selected undeclared destination %q", name, target)
 		}
 	}
 	if err = ctx.Err(); err != nil {

@@ -34,20 +34,21 @@ wrapped := middleware.Wrap(calculator,
 output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a": 1, "b": 2}})
 ```
 
-`middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` 按洋葱模型包装，第一个函数在最外层。`Logging`、`Caching`、`RateLimit` 返回同一种强类型函数；需要保留对象以读取统计时显式传 `NewCachingMiddleware(...).Wrap` 或 `NewRateLimitMiddleware(...).Wrap`。对象或其他任意类型不能作为参数通过编译；中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.CodeInvalidConfig` 错误 panic。
-不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.ConcurrentCallTool`（`SupportsConcurrentCalls` 转发原工具的声明），**不转发**原工具声明的其他可选接口（如 `DispatchTimeoutProvider`、`DurablePolicyProvider`、`interfaces.ArgumentErrorTool`），Dispatcher 也不会调用 `Unwrap`；依赖这些声明的工具不要先包装再注册。
+`middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` 按洋葱模型包装，第一个函数在最外层。`Logging`、`Caching`、`RateLimit` 返回同一种强类型函数；需要保留对象以读取统计时显式传 `NewCachingMiddleware(...).Wrap` 或 `NewRateLimitMiddleware(...).Wrap`。对象或其他任意类型不能作为参数通过编译；中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.KindInvalidConfig` 错误 panic。
+不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.DescribedTool`（`Descriptor()` 原样转发原工具的 `ToolMetadata`，含 `Timeout`、`ConcurrentSafe`、`ReturnArgErrors`、`Interruptible`、`IntentVersion`），**不转发**原工具的行为接口（如 `DurablePolicyProvider`、`interfaces.ValidatableTool`、`tools.ReconcilableTool`），Dispatcher 也不会调用 `Unwrap`；依赖这些行为的工具不要先包装再注册。
 
 ### 内置中间件
 
-**Logging**：`Logging(opts...)`（或 `NewLoggingMiddleware(opts...).Wrap`），默认经 `logging.Default()`（`core/logging`）输出，每次调用时解析为 `slog.Default()`，即输出到宿主配置的默认 slog logger，记录工具名、CallerID、TraceID 与耗时；参数与结果常含用户数据和凭证，默认不记录，分别用 `WithInputLogging`、`WithOutputLogging` 开启。其他选项：`WithContextLogger`、`WithMaxArgBytes`（默认 1024 字节，超出截断）。计时留在每次调用的局部变量，不修改业务输入；成功返回时写入 `Metadata["execution_time"]`。错误及部分结果原样传递，空输入和空输出也不会被日志包装改写。
+**Logging**：`Logging(opts...)`（或 `NewLoggingMiddleware(opts...).Wrap`），默认经 `logging.Default()`（`core/logging`）输出，每次调用时解析为 `slog.Default()`，即输出到宿主配置的默认 slog logger，记录工具名、CallerID、TraceID 与耗时；参数与结果常含用户数据和凭证，默认不记录，分别用 `WithInputLogging`、`WithOutputLogging` 开启。其他选项：`WithContextLogger`、`WithMaxArgBytes`（默认 1024 字节，超出截断）。计时留在每次调用的局部变量，不修改业务输入；成功返回时写入 `Metadata["execution_time"]`。错误及部分结果原样传递（日志里的错误文本会去掉 URL 查询串与凭证），空输入和空输出也不会被日志包装改写。
 
 **Caching**：`Caching(opts...)`（或 `NewCachingMiddleware(opts...).Wrap`，后者的 `GetStats()` 返回命中/未命中次数）。
 
 - 默认缓存 `cache.NewSimpleCache(TTL, cache.WithoutBackgroundCleanup(), cache.WithMaxEntries(MaxEntries))`（无后台协程）。TTL 与容量属于调用方策略：0 表示不过期、不限条目；要保持 v0.60 之前的默认请传 `WithTTL(5*time.Minute)` 与 `WithCacheMaxEntries(constants.DefaultMiddlewareCacheCapacity)`；键按 `tools.WithSessionID` 的会话与 `ToolInput.CallerID` 隔离，`WithCacheKeyFunc` 只决定作用域内的键；选项 `WithResultCache(middleware.ResultCache)`、`WithTTL`、`WithCacheMaxEntries`、`WithCacheKeyFunc(func(toolName string, args map[string]any) string)`、`WithCacheContextLogger`。
-- 默认键 `tool:<name>:<sha256(参数JSON) 的完整十六进制摘要>`，忽略 `__` 开头的参数；键前自动加会话与 CallerID 的哈希前缀，二者都为空时才不隔离。
+- 默认键 `tool:<name>:<sha256(参数JSON) 的完整十六进制摘要>`，忽略 `__` 开头的参数；键前自动加会话与 CallerID 的哈希前缀。
+- 只缓存自身 `interfaces.DescribeTool` 元数据声明 `ReadOnly` 的工具（`Wrap` 时读取一次，看不到 Dispatcher 注册时的覆盖），其他工具的调用直接透传；既无会话 ID 也无 `CallerID` 的调用同样不走缓存。透传的调用不计入命中或未命中。
 - 只缓存 `err == nil` 且 `Success=true` 的结果（不含 `__` 开头的元数据）。命中时不调用内层，返回副本并设置 `Metadata["cache_hit"]=true`、`Metadata["cached"]=true`；未命中且写入时设置 `cache_hit=false`、`cache_stored=true`。
 
-**RateLimit**：`RateLimit(opts...)`，基于 `golang.org/x/time/rate` 令牌桶。默认 10 QPS、突发 20、全局共享、不等待；选项 `WithQPS`、`WithBurst`、`WithPerToolRateLimit()`（按工具名独立限流）、`WithWaitTimeout`（大于 0 时最多等待这么久取令牌）、`WithRateLimitContextLogger`。拒绝时返回错误码 `errors.CodeMiddlewareExecution`，可用 `errors.IsCode(err, errors.CodeMiddlewareExecution)` 判断。
+**RateLimit**：`RateLimit(opts...)`，基于 `golang.org/x/time/rate` 令牌桶。默认 10 QPS、突发 20、全局共享、不等待；选项 `WithQPS`、`WithBurst`、`WithPerToolRateLimit()`（按工具名独立限流）、`WithWaitTimeout`（大于 0 时最多等待这么久取令牌）、`WithRateLimitContextLogger`。拒绝时返回类型为 `errors.KindRateLimited` 的可重试错误，可用 `errors.IsKind(err, errors.KindRateLimited)` 判断；等待令牌期间调用方 context 结束时返回该 context 的错误，不计入拒绝数。
 
 缓存放在限流外层时，命中不消耗限流额度。
 
@@ -104,4 +105,4 @@ dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 - 源码：`tools/middleware/`（`Wrap` 在 `wrap.go`）、`tools/pipeline.go`、`tools/dispatcher.go`
 - [缓存指南](CACHING_GUIDE_CN.md)
 
-具有 `Wrap(interfaces.Tool, ToolInvoker) ToolInvoker` 方法的中间件对象须显式传入其 `Wrap`，如 `middleware.Wrap(tool, logging.Wrap)`。装配入口只接受 `ToolMiddlewareFunc`，其它类型由编译器拒绝；函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.CodeInvalidConfig` 错误 panic。原工具可选能力仍须按前述约束显式装配。
+具有 `Wrap(interfaces.Tool, ToolInvoker) ToolInvoker` 方法的中间件对象须显式传入其 `Wrap`，如 `middleware.Wrap(tool, logging.Wrap)`。装配入口只接受 `ToolMiddlewareFunc`，其它类型由编译器拒绝；函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.KindInvalidConfig` 错误 panic。原工具可选能力仍须按前述约束显式装配。

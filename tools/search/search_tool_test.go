@@ -26,6 +26,11 @@ func TestNewSearchTool(t *testing.T) {
 	if tool.ArgsSchema() == "" {
 		t.Error("Expected non-empty args schema")
 	}
+
+	// 输出不可信，但搜索本身只读：读过网页后仍能继续检索，不触发污点审批。
+	if meta := interfaces.DescribeTool(tool); !meta.ReadOnly || !meta.UntrustedOutput {
+		t.Errorf("Expected read-only tool with untrusted output, got: %+v", meta)
+	}
 }
 
 // TestSearchTool_Run_Success 测试成功执行搜索
@@ -204,68 +209,6 @@ func TestMockSearchEngine_CaseInsensitive(t *testing.T) {
 
 	if len(results) != 1 {
 		t.Errorf("Expected 1 result, got: %d", len(results))
-	}
-}
-
-// TestGoogleSearchEngine_New 测试创建 Google 搜索引擎
-func TestGoogleSearchEngine_New(t *testing.T) {
-	engine := NewGoogleSearchEngine("api-key", "cx-id")
-
-	if engine == nil {
-		t.Error("Expected non-nil engine")
-	}
-
-	if engine.apiKey != "api-key" {
-		t.Error("Expected API key to be set")
-	}
-
-	if engine.cx != "cx-id" {
-		t.Error("Expected CX to be set")
-	}
-}
-
-// TestGoogleSearchEngine_Search 测试 Google 搜索引擎的搜索功能
-func TestGoogleSearchEngine_Search(t *testing.T) {
-	engine := NewGoogleSearchEngine("test-key", "test-cx")
-
-	results, err := engine.Search(context.Background(), "test query", 5)
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-
-	if len(results) == 0 {
-		t.Error("Expected at least one mock result")
-	}
-
-	if results[0].Source != "google.com" {
-		t.Errorf("Expected source to be google.com, got: %s", results[0].Source)
-	}
-}
-
-// TestDuckDuckGoSearchEngine_New 测试创建 DuckDuckGo 搜索引擎
-func TestDuckDuckGoSearchEngine_New(t *testing.T) {
-	engine := NewDuckDuckGoSearchEngine()
-
-	if engine == nil {
-		t.Error("Expected non-nil engine")
-	}
-}
-
-// TestDuckDuckGoSearchEngine_Search 测试 DuckDuckGo 搜索引擎的搜索功能
-func TestDuckDuckGoSearchEngine_Search(t *testing.T) {
-	engine := NewDuckDuckGoSearchEngine()
-
-	results, err := engine.Search(context.Background(), "test query", 5)
-	if err != nil {
-		t.Errorf("Expected no error, got: %v", err)
-	}
-
-	if len(results) == 0 {
-		t.Error("Expected at least one mock result")
-	}
-
-	if results[0].Source != "duckduckgo.com" {
-		t.Errorf("Expected source to be duckduckgo.com, got: %s", results[0].Source)
 	}
 }
 

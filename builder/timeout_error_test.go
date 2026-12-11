@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -16,7 +17,7 @@ import (
 func TestRunTimeoutIsReportedAsDeadline(t *testing.T) {
 	for i := range 50 {
 		hang := step{run: func(ctx context.Context, _ func(*llm.StreamChunk) bool) { <-ctx.Done() }}
-		agent, err := NewSimpleBuilder(newScriptModel(hang)).WithTools(plainTool()).WithTimeout(5 * time.Millisecond).Build()
+		agent, err := Build(context.Background(), Spec{Client: newScriptModel(hang), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Timeout: 5 * time.Millisecond}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 		require.ErrorIs(t, err, context.DeadlineExceeded, "run %d", i)

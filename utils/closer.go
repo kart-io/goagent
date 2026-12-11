@@ -3,6 +3,7 @@ package utils
 import (
 	"errors"
 	"io"
+	"sync"
 )
 
 // Closer 提供统一的资源关闭处理工具
@@ -99,14 +100,17 @@ func (f CloserFunc) Close() error {
 // MultiCloser 组合多个 Closer，按顺序关闭
 //
 // 适用于需要同时关闭多个资源的场景
-// 所有错误会被收集并合并返回
+// 所有错误会被收集并合并返回；Add 与 Close 可并发调用，Close 只执行一次，
+// 之后的 Close 返回 nil，Close 之后 Add 的 Closer 会被立即关闭。
 //
 // 用法:
 //
 //	mc := utils.NewMultiCloser(file1, file2, conn)
 //	defer utils.CloseQuietly(mc)
 type MultiCloser struct {
+	mu      sync.Mutex
 	closers []io.Closer
+	closed  bool
 }
 
 // NewMultiCloser 创建 MultiCloser
@@ -116,15 +120,33 @@ func NewMultiCloser(closers ...io.Closer) *MultiCloser {
 
 // Add 添加 Closer
 func (mc *MultiCloser) Add(closer io.Closer) {
-	if closer != nil {
-		mc.closers = append(mc.closers, closer)
+	if closer == nil {
+		return
 	}
+	mc.mu.Lock()
+	if !mc.closed {
+		mc.closers = append(mc.closers, closer)
+		mc.mu.Unlock()
+		return
+	}
+	mc.mu.Unlock()
+	// 已关闭的组合不会再关闭它，调用方也无处接收错误，只能立即释放。
+	_ = closer.Close()
 }
 
 // Close 关闭所有资源，合并所有错误
 func (mc *MultiCloser) Close() error {
+	mc.mu.Lock()
+	if mc.closed {
+		mc.mu.Unlock()
+		return nil
+	}
+	mc.closed = true
+	closers := mc.closers
+	mc.closers = nil
+	mc.mu.Unlock()
 	var errs []error
-	for _, closer := range mc.closers {
+	for _, closer := range closers {
 		if closer != nil {
 			if err := closer.Close(); err != nil {
 				errs = append(errs, err)

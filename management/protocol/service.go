@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -20,7 +19,7 @@ type Service struct {
 
 func New(s *mg.Service, interval time.Duration) (*Service, error) {
 	if s == nil || interval < 0 {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	if err := s.ValidateRemoteTaskBudget(); err != nil {
 		return nil, err
@@ -36,23 +35,33 @@ func Key(a mg.Actor, agent, message string) string {
 	return fmt.Sprintf("protocol/%x", sha256.Sum256([]byte(a.TenantID+"\x00"+a.Subject+"\x00"+agent+"\x00"+message)))
 }
 
+// StartRequest names the session either by SessionID or by ContextID, never
+// both; ContextID resolves through Management.ContextSession.
 type StartRequest struct {
 	AgentID   string          `json:"agent_id"`
 	SessionID string          `json:"session_id,omitempty"`
+	ContextID string          `json:"context_id,omitempty"`
 	MessageID string          `json:"message_id"`
 	Input     json.RawMessage `json:"input"`
 }
 
 func (s *Service) Start(ctx context.Context, a mg.Actor, r StartRequest) (mg.Task, error) {
-	if r.AgentID == "" || r.MessageID == "" || len(r.MessageID) > 256 {
-		return mg.Task{}, agentErrors.ErrManagementInvalid
+	if r.AgentID == "" || r.MessageID == "" || len(r.MessageID) > 256 || r.SessionID != "" && r.ContextID != "" {
+		return mg.Task{}, mg.ErrManagementInvalid
 	}
 	if _, err := mg.CanonicalJSON(r.Input); err != nil {
 		return mg.Task{}, err
 	}
 	key := Key(a, r.AgentID, r.MessageID)
 	id := r.SessionID
-	if id == "" {
+	switch {
+	case r.ContextID != "":
+		se, err := s.Management.ContextSession(ctx, a, r.AgentID, r.ContextID)
+		if err != nil {
+			return mg.Task{}, err
+		}
+		id = se.ID
+	case id == "":
 		se, err := s.Management.CreateSession(ctx, a, mg.CreateSessionRequest{IdempotencyKey: key, AgentID: r.AgentID})
 		if err != nil {
 			return mg.Task{}, err
@@ -65,13 +74,13 @@ func (s *Service) Start(ctx context.Context, a mg.Actor, r StartRequest) (mg.Tas
 			return mg.Task{}, err
 		}
 		if se.AgentID != r.AgentID {
-			return mg.Task{}, agentErrors.ErrManagementNotFound
+			return mg.Task{}, mg.ErrManagementNotFound
 		}
 		if se.Status == "ready" {
 			break
 		}
 		if se.Status != "preparing" {
-			return mg.Task{}, agentErrors.ErrManagementConflict
+			return mg.Task{}, mg.ErrManagementConflict
 		}
 		if err = s.pause(ctx); err != nil {
 			return mg.Task{}, err
@@ -87,7 +96,7 @@ func (s *Service) Start(ctx context.Context, a mg.Actor, r StartRequest) (mg.Tas
 func (s *Service) Task(ctx context.Context, a mg.Actor, agent, id string) (mg.Task, error) {
 	t, err := s.Management.GetTask(ctx, a, id)
 	if err == nil && t.AgentID != agent {
-		return mg.Task{}, agentErrors.ErrManagementNotFound
+		return mg.Task{}, mg.ErrManagementNotFound
 	}
 	return t, err
 }
@@ -106,7 +115,7 @@ type Response struct {
 
 func (s *Service) Respond(ctx context.Context, a mg.Actor, agent, id string, r Response) (string, error) {
 	if r.MessageID == "" || len(r.MessageID) > 256 {
-		return "", agentErrors.ErrManagementInvalid
+		return "", mg.ErrManagementInvalid
 	}
 	if _, err := s.Task(ctx, a, agent, id); err != nil {
 		return "", err
@@ -114,20 +123,20 @@ func (s *Service) Respond(ctx context.Context, a mg.Actor, agent, id string, r R
 	key := Key(a, agent, r.MessageID)
 	if r.ApprovalID != "" {
 		if r.WaitID != "" || len(r.Input) > 0 {
-			return "", agentErrors.ErrManagementInvalid
+			return "", mg.ErrManagementInvalid
 		}
 		ap, err := s.Management.GetApproval(ctx, a, r.ApprovalID)
 		if err != nil {
 			return "", err
 		}
 		if ap.TaskID != id {
-			return "", agentErrors.ErrManagementNotFound
+			return "", mg.ErrManagementNotFound
 		}
 		ap, err = s.Management.DecideApproval(ctx, a, mg.DecisionRequest{IdempotencyKey: key, ApprovalID: ap.ID, ExpectedRevision: r.ApprovalRevision, Decision: r.Decision, Reason: r.Reason})
 		return ap.CommandID, err
 	}
 	if r.Decision != "" || r.ApprovalRevision != 0 {
-		return "", agentErrors.ErrManagementInvalid
+		return "", mg.ErrManagementInvalid
 	}
 	c, err := s.Management.ResumeTask(ctx, a, mg.ResumeTaskRequest{IdempotencyKey: key, TaskID: id, ExpectedRevision: r.ExpectedRevision, WaitID: r.WaitID, Input: r.Input})
 	return c.ID, err
@@ -145,7 +154,7 @@ func (s *Service) WaitCommand(ctx context.Context, a mg.Actor, id string) error 
 			return nil
 		case "pending":
 		default:
-			return agentErrors.ErrManagementConflict
+			return mg.ErrManagementConflict
 		}
 		if err = s.pause(ctx); err != nil {
 			return err

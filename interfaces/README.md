@@ -8,9 +8,9 @@
 
 | Interface | Purpose | Use / implementation in this repository |
 |---|---|---|
-| `Tool` and optional interfaces | Tool execution | `builder.WithTools`, all tools in the `tools` package |
-| `DocumentRetriever` | Evidence retrieval | `builder.WithRetriever` |
-| `RequestRetriever` | Retrieval with `TopK` and a metadata filter (tenant, permissions) | `builder.WithRetriever`; required when `RetrievalConfig.Filter` is set |
+| `Tool` and optional interfaces | Tool execution | `builder.Spec.Tools`, all tools in the `tools` package |
+| `DocumentRetriever` | Evidence retrieval | `builder.Spec.Retriever` |
+| `RequestRetriever` | Retrieval with `TopK` and a metadata filter (tenant, permissions) | `builder.Spec.Retriever`; required when `RetrievalConfig.Filter` is set |
 | `VectorStore` | Vector search | Implemented by the vector store adapters in goagent-contrib/retrieval |
 
 ## Tool
@@ -27,11 +27,11 @@ type Tool interface {
 | Optional interface | Method | Meaning |
 |---|---|---|
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | Custom validation before execution |
-| `ArgumentErrorTool` | `ReturnsArgumentErrors() bool` | Argument errors are returned to the model as results so it can correct them |
-| `ConcurrentCallTool` | `SupportsConcurrentCalls() bool` | Allows multiple calls in the same turn to run concurrently |
-| `DurableCallTool` | `SupportsDurableCalls() bool` | Records completed results by `ToolInput.CallID` and replays them |
+| `DescribedTool` | `Descriptor() ToolMetadata` | Declares capabilities as data; read with `DescribeTool(tool)`, zero value when not implemented |
 
-A wrapping tool must forward these optional interfaces explicitly; otherwise they are treated as not declared.
+Capability fields of `ToolMetadata` include `ReturnArgErrors` (argument errors are returned to the model as results so it can correct them), `ConcurrentSafe` (multiple calls in the same turn may run concurrently), `DurableCalls` (records completed results by `ToolInput.CallID` and replays them), `EmitsEvents`, `Interruptible`, `IntentVersion` and `Timeout`.
+
+A wrapping tool must forward the wrapped tool's `Descriptor()` and any behavioral interface such as `ValidatableTool`; otherwise they are treated as not declared.
 
 ```go
 type ToolInput struct {

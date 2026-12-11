@@ -15,46 +15,19 @@ import (
 	"github.com/kart-io/goagent/memory"
 )
 
-// WithLongTermMemory attaches cross-session long-term memory. It requires
-// WithSessionLog; the host binds the namespace in the request context via
-// memory.WithNamespace.
-//   - Binding: at the start of each turn the memory binding (memory.TurnMemory)
-//     is determined and recorded in turn/start; resuming the turn reuses it,
-//     and if the host rebinds the namespace it returns
-//     ErrMemoryNamespaceChanged.
-//   - Recall: before the first model request of each turn, memories are
-//     recalled using the turn's input; the durable journal records only
-//     references (memory/recall, memory/use/<step>). When each step's request
-//     is assembled, the recall block is inserted as one low-trust user message
-//     before the run context; it does not enter the session history or the
-//     durable journal. Both plain chat and native tool streams support recall. Request hooks
-//     must not rewrite or move the recall message; otherwise the intent will
-//     not match when a durable run resumes.
-//   - Formation: at the end of each turn (including aborted turns), an
-//     extraction task is registered in m under the turn's binding and processed
-//     asynchronously by the host-run m.Run; tasks are idempotent per
-//     session/turn.
-//
-// To let the model search or save memories itself, register m.Tools()
-// separately.
-func (b *AgentBuilder[S]) WithLongTermMemory(m *memory.Memory) *AgentBuilder[S] {
-	b.config.LongTermMemory = m
-	return b
-}
-
-func (b *AgentBuilder[S]) validateLongTermMemory() error {
+func (b *specBuilder) validateLongTermMemory() error {
 	if b.config.LongTermMemory == nil {
 		return nil
 	}
 	if b.config.SessionLog == nil {
-		return agentErrors.NewInvalidConfigError("builder", "long_term_memory", "长期记忆需要 WithSessionLog：抽取任务从会话日志读取轮次")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "long_term_memory", "长期记忆需要配置 Spec.Context.SessionLog：抽取任务从会话日志读取轮次")
 	}
 	return nil
 }
 
 // turnMemory 返回本轮的记忆绑定：stored 非空时是已记录的绑定（恢复的轮次），核对宿主的命名空间未变；
 // 否则按宿主当前的绑定生成。未配置长期记忆时为 nil。
-func (a *ConfigurableAgent[S]) turnMemory(ctx context.Context, stored json.RawMessage) (*memory.TurnMemory, error) {
+func (a *ConfigurableAgent) turnMemory(ctx context.Context, stored json.RawMessage) (*memory.TurnMemory, error) {
 	m := a.config.LongTermMemory
 	if m == nil {
 		return nil, nil
@@ -91,7 +64,7 @@ func (t *sessionTurn) deriveHistory(events []session.Event) ([]llm.Message, erro
 }
 
 // memoryJob 返回在轮次结束后按绑定 t 登记抽取任务的回调；未配置长期记忆或没有绑定时为 nil。
-func (a *ConfigurableAgent[S]) memoryJob(session string, start int64, aborted bool, t *memory.TurnMemory) func(context.Context, int64) error {
+func (a *ConfigurableAgent) memoryJob(session string, start int64, aborted bool, t *memory.TurnMemory) func(context.Context, int64) error {
 	m := a.config.LongTermMemory
 	if m == nil || t == nil {
 		return nil

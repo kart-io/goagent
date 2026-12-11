@@ -19,7 +19,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 请求与执行合约
 
-- 创建和命令使用 Idempotency-Key；内容相同复用原响应，内容不同拒绝。修订更新采用 expected_revision。
+- 创建和命令使用 Idempotency-Key，记录按租户与 Subject 隔离：同一 Subject 内容相同复用原响应，内容不同拒绝；其他 Subject 用相同的键各自执行。修订更新采用 expected_revision。
 - 业务配置版本为不可变记录。发布影响新 Session，已有 Session 和 Fork 继续绑定原版本；这不属于软件旧接口兼容。
 - Agent 停用后拒绝新 Session（包括 Fork）和新 Task；重新启用后可重试先前被拒绝的请求。
 - 任务取消在生产者实际退出后确认。未知外部效果保持 attention，须提供可信核对证据，不能直接重新执行。
@@ -28,15 +28,16 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 原生运行时的核对
 
-`adapters.NativeFactory` 声明 `Capabilities.Reconcile`。工具调用经 Dispatcher 写入操作日志，崩溃或结果未知（工具返回 wrap 了 `errors.ErrEffectUnknown` 的错误）后：
+`adapters.NativeFactory` 声明 `Capabilities.Reconcile`。工具调用经 Dispatcher 写入操作日志，崩溃或结果未知（工具返回 wrap 了 `durable.ErrEffectUnknown` 的错误）后：
 
 - `Inspect` 对本轮中断的工具记录一律返回 `absent`，只统计本任务所在轮次；续跑中的 `durable.Do` 按工具策略处理。默认策略（`MaxAttempts` 3、`RetryInterrupted`）的工具自动重跑；声明 `{MaxAttempts: 1}` 的工具先调用 `tools.ReconcilableTool.Reconcile`，查到结果即定案，查不到才进入 attention，`Task.Operations` 只列出这些调用（`tool/` 前缀，带 `ParentKey`）。
 - 宿主核对后以 `ResumeTask{ReconciliationRef}` 续跑。`Reconcile` 要求 `OperationRefs` 恰好覆盖本轮未决的工具调用，否则返回 `ErrManagementConflict`；通过后返回 `absent`，worker 带着结论调用 `Run`。结论对整组统一适用：`applied` 取工具 `Reconcile` 的成功结果，取不到时工具结果为 `operation was verified as applied; output unavailable`；`not_applied` 记为业务拒绝 `operation was not applied; call again if still needed`，不调用工具 `Reconcile`、不重跑。未列入的调用照常按策略执行。需要逐个给结论时，宿主应让写工具串行，使未决调用最多一项。
 - 子智能体（RunnableTool、Supervisor 成员）内层工具未决时，外层调用记录保持 pending、不消耗尝试次数；续跑时无论外层是否 `Resumable` 都重新进入，只回放内层已完成的步骤，核对结论直接作用于内层记录。
-- 运行报错的任务转为 `failed`：`ErrorKind` 为 `execution`；错误链含 `errors.ErrOperationIntentChanged`（版本、插件或宿主工具定义在本轮开始后变了，已完成的操作无法按原意图回放）时为 `intent_changed`，重试同一任务不会成功，只能重新提交。两种情况的原因都经 `Config.Report("run", err)` 交给宿主，任务记录只留 `ErrorKind`。
+- 运行报错的任务转为 `failed`：`ErrorKind` 为 `execution`；错误链含 `durable.ErrOperationIntentChanged`（版本、插件或宿主工具定义在本轮开始后变了，已完成的操作无法按原意图回放）时为 `intent_changed`，重试同一任务不会成功，只能重新提交。两种情况的原因都经 `Config.Report("run", err)` 交给宿主，任务记录只留 `ErrorKind`。
 - `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次进入 attention 时的未决操作。
 - 审批等待的 `Wait.Info` 带 `arguments`（工具调用参数），供审批人判断。
 - 审批必须经 DecideApproval；决定和续跑命令原子持久化，普通 ResumeTask 不能绕过审批。
+- 输入续跑命令记下提交时等待点的纪元（`Command.WaitEpoch`）。回答被接受后运行再次停在同一等待点（ID 相同）时换新纪元，针对上一轮等待、尚未处理的输入命令判为 `conflict`，不会被新一轮等待消费；回答被校验拒绝时仍是同一轮，纪元不变。
 - JSON 使用 codec/json，精确保留数字并拒绝重复键；HTTP DTO 使用 Strict 规则，拒绝未知字段、非法 UTF-8 和不匹配大小写的字段名。
 - 查询只读取已存在的日志/用量证据，未知消耗保留未知；运行汇总不把查询页大小当作总量限制。
 
@@ -46,11 +47,17 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 删除分三步：先把会话标为 `deleting`（此后不再接收任务与分叉），再删日志，最后删管理记录。中途失败时会话停在 `deleting`，再次调用即完成。任务的持久快照按执行键存放，不在本接口范围内。
 
+## 会话准备与重置
+
+新建会话与分叉由 Worker 执行持久命令完成准备（`preparing` → `ready`）。只有日志内容决定的失败才让会话进入 `attention`：根会话日志头不属于本会话、分叉源前缀或已有目标日志的哈希与受理时不一致、源会话或其日志不存在、日志结构无效。源会话正在执行任务、会话锁被占和存储读写失败都是暂时状态，命令保持 `pending`，按 `BuildRetryDelay` 不限次重试。等待源会话或会话锁时 `ErrorKind` 为 `session_busy`，不上报；存储读写失败时为 `application_retry`，经 `Config.Report`（kind `session_apply`）上报，同一命令从别的状态转入 `application_retry` 时上报一次，其后连续的存储失败不再重复上报。
+
+宿主排除原因后调用 `Service.ResetSession(ctx, actor, id)`，授权动作为 `session.reset`：会话回到 `preparing`，它停在 `attention` 的会话命令重新入队并记一条 `reset` 审计。会话不在 `attention` 或没有可重新入队的会话命令时返回 `ErrManagementConflict`。原因未排除时重置，命令重跑后会话再次进入 `attention`。
+
 ## 限额配置
 
 限额属于宿主策略，`Config.Limits` 的每个字段按类别独立解释，不再有“全零才套默认”：
 
-- 限额类：`MaxPageSize`、`MaxPending`（按租户分页计数，到上限即停）、`ActorPending`（同一 Actor 的未完成任务数，超出时提交返回 `ErrManagementActorBusy`）、`MaxInputBytes`、`MaxOutputBytes`、`IdempotencyRetention`、`TaskRetention`、`AuditRetention`，0 表示不限制或永不清理。保留期在写入时算出 `ExpiresAt`，改配置只影响新行。`PageSize` 为 0 时取 `constants.DefaultManagementPageSize`（50），`DeliveryTimeout` 为 0 时只受 ctx 约束。
+- 限额类：`MaxPageSize`、`MaxPending`（按租户分页计数，到上限即停）、`ActorPending`（同一 Actor 的未完成任务数，超出时提交返回 `ErrManagementActorBusy`）、`MaxInputBytes`、`MaxOutputBytes`、`IdempotencyRetention`、`TaskRetention`、`AuditRetention`、`DeliveryMaxAttempts`，0 表示不限制或永不清理。保留期在写入时算出 `ExpiresAt`，改配置只影响新行。`PageSize` 为 0 时取 `constants.DefaultManagementPageSize`（50），`DeliveryTimeout` 为 0 时只受 ctx 约束。
 - 槽位分配：`KindWorkers`（`RunnerKind` → 槽数）在 `Workers` 之外为某类任务另留专用槽，该类任务先占专用槽，占满后再占共享槽；别的任务会提交并等待的那类任务（例如工具内部提交的子任务）应配专用槽，否则共享槽被等待方占满时双方都不前进。`ActorWorkers` 限制同一 Actor（租户 + Subject）同时占用的共享槽数，超出的任务留在队列，专用槽不计入；二者为 0 或 nil 表示不启用，负数报错。
 - 必需值：`Workers`、`PollInterval`、`OutboxPollInterval`、`PersistTimeout`、`DeliveryBackoffMax`、`BuildRetryDelay`，0 取同名 `Default*` 常量，负数报错。
 - 任务预算：`Config.DefaultTaskBudget` 与 `SubmitTaskRequest.Budget`（`MaxModelRequests`、`MaxToolCalls`、`MaxAgentCalls`、`Timeout`），0 表示不限，计入幂等哈希并随 Task 以 `management/v2` 持久化；`management/v1` 任务解码时把 `MaxAgentCalls` 补成 1000。远程调用方无法自带预算（httpapi、a2a、mcpserver 都丢弃客户端提交的预算），所以 `DefaultTaskBudget` 为零值时这三个入口构造报错；确需远程任务不限时设置 `Config.UnlimitedRemoteTaskBudget`。自建远程入口应在构造时调用 `Service.ValidateRemoteTaskBudget()`。
@@ -60,12 +67,12 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 已知限制
 
-- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`。
+- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`。Outbox 投递器同样占单槽：槽位经 `RecoverOutboxSlot` 回收并交给其他投递器后，原投递器不再认领新投递并返回 `ErrManagementOwner`；已开始的投递照常保存结果。
 - 全局 advisory lock：contrib 的 PostgreSQL Store 在每个管理写事务和迁移中取同一把 `pg_advisory_xact_lock`，所有管理写入串行。多实例部署的分片与锁粒度另行设计，本版本不处理。
 - 持久（journal）模式下 Builder 的 `errorFeedback` 被禁用：工具返回 Go 错误或超时会让任务失败，而不是把错误交给模型。工具的业务失败应作为工具结果返回（如 `tools.Rejected`）。
-- 投递重试只有退避上限（`DeliveryBackoffMax`），没有次数上限，也没有死信；接收端持续失败的投递会一直重投。结果保存失败经 `Config.Report`（kind `outbox_save`）上报后按退避整轮重试，接收端 panic 计为一次失败。
+- 投递重试按 `DeliveryBackoffMax` 封顶退避；`DeliveryMaxAttempts` 为 0（默认）时不限次数，接收端持续失败的投递会一直重投并阻止对应任务回收。设了上限时，投递尝试次数（含结果未能保存的尝试）到上限后转入终态 `dead`，经 `Config.Report`（kind `outbox_dead`）上报，不再重投，也不再阻止任务回收；没有重新入队接口。`Prune` 回收任务时连同它的 `done`、`dead` 投递记录一起删除。结果保存失败经 `Config.Report`（kind `outbox_save`）上报后按退避整轮重试，接收端 panic 计为一次失败。
 
-领域错误直接使用 `github.com/kart-io/goagent/errors` 中的 `ErrManagement*`，不在本包维护旧错误别名。迁移说明和完整对应关系见 [核心迁移指南](../docs/guides/MANAGEMENT_MIGRATION_CN.md)。
+领域错误定义在本包中（`management.ErrManagement*`），底层错误分类由 `github.com/kart-io/goagent/errors` 的 `Kind*` 承载。迁移说明和完整对应关系见 [核心迁移指南](../docs/guides/MANAGEMENT_MIGRATION_CN.md)。
 
 ## 本地验证
 

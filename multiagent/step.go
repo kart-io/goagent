@@ -14,18 +14,52 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
+// StepMeta preserves multi-agent topology-reduction metadata (DesignPattern,
+// Role, Owner, Acceptance) when steps are lowered into a workflow.Graph.
+type StepMeta struct {
+	DesignPattern string `json:"design_pattern,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	Acceptance    string `json:"acceptance,omitempty"`
+}
+
 // Step 是图中的一步。Run 必须非 nil；ParallelStep 返回的 Step 由私有字段描述并行分支，忽略 Run。
 type Step[T any] struct {
 	Name     string
 	Run      core.Runnable[T, T]
+	Meta     StepMeta
 	parallel *parallelSpec[T]
+}
+
+// WithMeta returns a copy of the step with topology-reduction metadata attached.
+func (s Step[T]) WithMeta(meta StepMeta) Step[T] {
+	s.Meta = meta
+	return s
+}
+
+// TopologyMetadata extracts per-node StepMeta for a multiagent topology,
+// filling DesignPattern whenever a step did not specify one.
+func TopologyMetadata[T any](designPattern string, steps ...Step[T]) map[string]StepMeta {
+	out := make(map[string]StepMeta, len(steps))
+	for _, s := range steps {
+		m := s.Meta
+		if m.DesignPattern == "" {
+			m.DesignPattern = designPattern
+		}
+		if m.Role == "" {
+			m.Role = s.Name
+		}
+		out[s.Name] = m
+	}
+	return out
 }
 
 // parallelSpec 是 ParallelStep 复制保存的分支配置，由 AddStep 注册为并行节点。
 type parallelSpec[T any] struct {
-	steps []Step[T]
-	clone func(T) T
-	merge func(context.Context, T, []T) (T, error)
+	steps      []Step[T]
+	clone      func(T) T
+	merge      func(context.Context, T, []workflow.BranchResult[T]) (T, error)
+	completion workflow.Completion
 }
 
 // AgentFactory 为每次节点执行新建一个 Agent 会话，避免循环与重复调用共享可变记忆。
@@ -40,10 +74,10 @@ func AgentStep[T any](name string, agent AgentFactory,
 	in func(T) (any, error), out func(T, *builder.AgentOutput) (T, error),
 ) (Step[T], error) {
 	if !validName(name) {
-		return Step[T]{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "Step 名称 %q 无效", name).WithComponent("multiagent").WithOperation("agent_step")
+		return Step[T]{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "Step 名称 %q 无效", name)
 	}
 	if agent == nil || in == nil || out == nil {
-		return Step[T]{}, agentErrors.Newf(agentErrors.CodeInvalidConfig, "AgentStep %q 需要 agent、in 与 out", name).WithComponent("multiagent").WithOperation("agent_step")
+		return Step[T]{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "AgentStep %q 需要 agent、in 与 out", name)
 	}
 	run, err := workflow.Adapt(sessionRunnable(agent), in, out)
 	if err != nil {
@@ -68,14 +102,14 @@ func sessionRunnable(factory AgentFactory) *core.StreamRunnable[any, *builder.Ag
 			return err
 		}
 		if owned.Close == nil || isNil(owned.Runnable) {
-			return agentErrors.NewInvalidConfigError("multiagent", "session_factory", "会话需要 Runnable 与 Close")
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "session_factory", "会话需要 Runnable 与 Close")
 		}
 		chunks, err := owned.Runnable.Stream(ctx, input)
 		if err != nil {
 			return err
 		}
 		if chunks == nil {
-			return agentErrors.New(agentErrors.CodeInvalidOutput, "会话返回了 nil 流").WithComponent("multiagent").WithOperation("stream_session")
+			return agentErrors.New(agentErrors.KindInternal, "会话返回了 nil 流")
 		}
 		var failure error
 		// 出错后仍读到流关闭，保证 Close 在会话结束之后调用。
@@ -85,7 +119,7 @@ func sessionRunnable(factory AgentFactory) *core.StreamRunnable[any, *builder.Ag
 			case chunk.Error != nil:
 				failure = chunk.Error
 			case chunk.Done && chunk.Data == nil:
-				failure = agentErrors.New(agentErrors.CodeInvalidOutput, "会话没有返回输出").WithComponent("multiagent").WithOperation("stream_session")
+				failure = agentErrors.New(agentErrors.KindInternal, "会话没有返回输出")
 			default:
 				failure = emit(chunk)
 			}
@@ -113,10 +147,10 @@ func isNil(value any) bool {
 
 func checkStep[T any](s Step[T]) error {
 	if !validName(s.Name) {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "Step 名称 %q 无效", s.Name).WithComponent("multiagent").WithOperation("check_step")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Step 名称 %q 无效", s.Name)
 	}
 	if isNil(s.Run) {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "Step %q 缺少 Run", s.Name).WithComponent("multiagent").WithOperation("check_step")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Step %q 缺少 Run", s.Name)
 	}
 	return nil
 }

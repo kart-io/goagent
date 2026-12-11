@@ -77,7 +77,7 @@ func TestDesignMemoryCloneFailureReleasesLocks(t *testing.T) {
 func TestDesignMemorySnapshotErrorClassification(t *testing.T) {
 	cause := errors.New("底层快照拒绝")
 	err := New().Put(context.Background(), nil, "k", rejectedSnapshot{cause: cause})
-	require.Equal(t, agentErrors.CodeStoreSerialization, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 	require.ErrorIs(t, err, cause)
 }
 

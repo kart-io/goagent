@@ -8,9 +8,9 @@
 
 | 接口 | 用途 | 仓库内的使用 / 实现 |
 |---|---|---|
-| `Tool` 及可选接口 | 工具执行 | `builder.WithTools`、`tools` 包的全部工具 |
-| `DocumentRetriever` | 检索证据 | `builder.WithRetriever` |
-| `RequestRetriever` | 带 `TopK` 与元数据过滤（租户、权限）的检索 | `builder.WithRetriever`；设置 `RetrievalConfig.Filter` 时必须实现 |
+| `Tool` 及可选接口 | 工具执行 | `builder.Spec.Tools`、`tools` 包的全部工具 |
+| `DocumentRetriever` | 检索证据 | `builder.Spec.Retriever` |
+| `RequestRetriever` | 带 `TopK` 与元数据过滤（租户、权限）的检索 | `builder.Spec.Retriever`；设置 `RetrievalConfig.Filter` 时必须实现 |
 | `VectorStore` | 向量检索 | 由 goagent-contrib/retrieval 的向量库适配实现 |
 
 ## Tool
@@ -27,11 +27,11 @@ type Tool interface {
 | 可选接口 | 方法 | 含义 |
 |---|---|---|
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验 |
-| `ArgumentErrorTool` | `ReturnsArgumentErrors() bool` | 参数错误作为结果交还模型改正 |
-| `ConcurrentCallTool` | `SupportsConcurrentCalls() bool` | 允许同一轮多个调用并发执行 |
-| `DurableCallTool` | `SupportsDurableCalls() bool` | 按 `ToolInput.CallID` 记录并回放已完成结果 |
+| `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力；经 `DescribeTool(tool)` 读取，未实现时为零值 |
 
-包装工具时必须显式转发这些可选接口，否则视为未声明。
+`ToolMetadata` 的能力字段包括 `ReturnArgErrors`（参数错误作为结果交还模型改正）、`ConcurrentSafe`（允许同一轮多个调用并发执行）、`DurableCalls`（按 `ToolInput.CallID` 记录并回放已完成结果）、`EmitsEvents`、`Interruptible`、`IntentVersion` 与 `Timeout`。
+
+包装工具时必须转发内层工具的 `Descriptor()` 及 `ValidatableTool` 等行为接口，否则视为未声明。
 
 ```go
 type ToolInput struct {

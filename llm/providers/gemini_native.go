@@ -45,31 +45,38 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 	var order []string
 	responses := map[string]*genai.Part{}
 	for _, msg := range messages {
-		if len(msg.Images) > 0 {
-			return nil, nil, agentErrors.New(agentErrors.CodeInvalidInput, "gemini: images not supported").
-				WithComponent("gemini").
-				WithOperation("build_request")
+		if len(msg.Images) > 0 && msg.Role != shared.RoleUser {
+			return nil, nil, agentErrors.New(agentErrors.KindInvalidInput, "gemini: images are only supported on user messages")
 		}
-		if msg.Role != "tool" && len(pending) > 0 {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: missing tool responses before next message").
-				WithComponent("gemini").
-				WithOperation("build_request")
+		if msg.Role != shared.RoleTool && len(pending) > 0 {
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: missing tool responses before next message")
 		}
 		if msg.Role != shared.RoleAssistant && (msg.ProviderState != nil || len(msg.ToolCalls) > 0) {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: native state and calls require assistant role").
-				WithComponent("gemini").
-				WithOperation("build_request")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: native state and calls require assistant role")
 		}
 		if msg.Role != shared.RoleTool && msg.ToolCallID != "" {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: tool_call_id requires tool role").
-				WithComponent("gemini").
-				WithOperation("build_request")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: tool_call_id requires tool role")
 		}
 		switch msg.Role {
 		case shared.RoleSystem:
 			system = append(system, msg.Content)
 		case shared.RoleUser:
-			contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: []*genai.Part{{Text: msg.Content}}})
+			if len(msg.Images) == 0 {
+				contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: []*genai.Part{{Text: msg.Content}}})
+				break
+			}
+			parts := make([]*genai.Part, 0, len(msg.Images)+1)
+			if msg.Content != "" {
+				parts = append(parts, &genai.Part{Text: msg.Content})
+			}
+			for _, img := range msg.Images {
+				part, err := geminiImagePart(img)
+				if err != nil {
+					return nil, nil, err
+				}
+				parts = append(parts, part)
+			}
+			contents = append(contents, &genai.Content{Role: shared.RoleUser, Parts: parts})
 		case shared.RoleAssistant:
 			content, calls, err := geminiAssistant(msg)
 			if err != nil {
@@ -80,9 +87,7 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 			responses = map[string]*genai.Part{}
 			for i, call := range msg.ToolCalls {
 				if call.ID == "" || pending[call.ID] != nil {
-					return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: missing or duplicate tool call ID").
-						WithComponent("gemini").
-						WithOperation("build_request")
+					return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: missing or duplicate tool call ID")
 				}
 				pending[call.ID] = calls[i]
 				order = append(order, call.ID)
@@ -90,9 +95,7 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 		case shared.RoleTool:
 			call := pending[msg.ToolCallID]
 			if call == nil || responses[msg.ToolCallID] != nil || (msg.Name != "" && msg.Name != call.Name) {
-				return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: unmatched or duplicate tool response").
-					WithComponent("gemini").
-					WithOperation("build_request")
+				return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: unmatched or duplicate tool response")
 			}
 			// Preserve the tool's exact text, even when it happens to be valid JSON.
 			responses[msg.ToolCallID] = &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: call.ID, Name: call.Name, Response: map[string]any{"output": msg.Content}}}
@@ -105,21 +108,14 @@ func geminiMessages(messages []llm.Message, configuredSystem string) ([]*genai.C
 				pending = map[string]*genai.FunctionCall{}
 			}
 		default:
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: unsupported message role %q", msg.Role).
-				WithComponent("gemini").
-				WithOperation("build_request").
-				WithContext("role", msg.Role)
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: unsupported message role %q", msg.Role)
 		}
 	}
 	if len(pending) > 0 {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: missing tool responses").
-			WithComponent("gemini").
-			WithOperation("build_request")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: missing tool responses")
 	}
 	if len(contents) == 0 || contents[len(contents)-1].Role != shared.RoleUser {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: last message must be a user or completed tool response").
-			WithComponent("gemini").
-			WithOperation("build_request")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: last message must be a user or completed tool response")
 	}
 	return contents, system, nil
 }
@@ -130,9 +126,7 @@ func geminiAssistant(msg llm.Message) (*genai.Content, []*genai.FunctionCall, er
 	content := &genai.Content{Role: "model"}
 	if state := msg.ProviderState; state != nil {
 		if state.Provider != shared.ProviderGemini || json.Unmarshal(state.Data, content) != nil || content.Role != "model" {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: invalid provider state").
-				WithComponent("gemini").
-				WithOperation("build_request")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: invalid provider state")
 		}
 	} else {
 		if msg.Content != "" {
@@ -142,9 +136,7 @@ func geminiAssistant(msg llm.Message) (*genai.Content, []*genai.FunctionCall, er
 			// genai 构造请求时经 encoding/json 转成 map，数字总会变成 float64，这里无法保留原文。
 			args, ok := call.ArgumentsObject()
 			if !ok || call.Function.Name == "" {
-				return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: tool arguments must be an object with a function name").
-					WithComponent("gemini").
-					WithOperation("build_request")
+				return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: tool arguments must be an object with a function name")
 			}
 			content.Parts = append(content.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{ID: call.ID, Name: call.Function.Name, Args: args}})
 		}
@@ -153,9 +145,7 @@ func geminiAssistant(msg llm.Message) (*genai.Content, []*genai.FunctionCall, er
 	var calls []*genai.FunctionCall
 	for _, part := range content.Parts {
 		if part == nil {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: nil native content part").
-				WithComponent("gemini").
-				WithOperation("build_request")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: nil native content part")
 		}
 		if !part.Thought {
 			text.WriteString(part.Text)
@@ -165,9 +155,7 @@ func geminiAssistant(msg llm.Message) (*genai.Content, []*genai.FunctionCall, er
 		}
 	}
 	if text.String() != msg.Content || len(calls) != len(msg.ToolCalls) {
-		return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: provider state does not match assistant content").
-			WithComponent("gemini").
-			WithOperation("build_request")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: provider state does not match assistant content")
 	}
 	for i, call := range calls {
 		logical := msg.ToolCalls[i]
@@ -177,9 +165,7 @@ func geminiAssistant(msg llm.Message) (*genai.Content, []*genai.FunctionCall, er
 		}
 		args, ok := logical.ArgumentsObject()
 		if logical.Type != "function" || call.Name != logical.Function.Name || (call.ID != "" && call.ID != logical.ID) || !ok || !reflect.DeepEqual(args, actual) {
-			return nil, nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: provider state does not match tool call").
-				WithComponent("gemini").
-				WithOperation("build_request")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: provider state does not match tool call")
 		}
 	}
 	return content, calls, nil
@@ -201,25 +187,19 @@ func (p *GeminiProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return nil, geminiProviderError(err)
 	}
 	if len(texts) == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: embedding text is required").
-			WithComponent("gemini").
-			WithOperation("embed")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: embedding text is required")
 	}
 	contents := make([]*genai.Content, len(texts))
 	for i, text := range texts {
 		if strings.TrimSpace(text) == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: embedding text is required").
-				WithComponent("gemini").
-				WithOperation("embed")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: embedding text is required")
 		}
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
 	}
 	var config *genai.EmbedContentConfig
 	if n := p.Config.EmbeddingDimensions; n > 0 {
 		if n > math.MaxInt32 {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "gemini: embedding dimensions %d exceed int32", n).
-				WithComponent("gemini").
-				WithOperation("embed")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: embedding dimensions %d exceed int32", n)
 		}
 		dims := int32(n)
 		config = &genai.EmbedContentConfig{OutputDimensionality: &dims}
@@ -233,29 +213,23 @@ func (p *GeminiProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return nil, geminiProviderError(err)
 	}
 	if response == nil || len(response.Embeddings) != len(texts) {
-		return nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: missing embedding vector").
-			WithComponent("gemini").
-			WithOperation("embed")
+		return nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: missing embedding vector")
 	}
 	out := make([][]float32, len(texts))
 	for i, embedding := range response.Embeddings {
 		if embedding == nil || len(embedding.Values) == 0 {
-			return nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: missing embedding vector").
-				WithComponent("gemini").
-				WithOperation("embed")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: missing embedding vector")
 		}
 		nonzero := false
 		for _, value := range embedding.Values {
 			v := float64(value)
 			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: non-finite embedding value").
-					WithComponent("gemini").
-					WithOperation("embed")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: non-finite embedding value")
 			}
 			nonzero = nonzero || value != 0
 		}
 		if !nonzero {
-			return nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: zero embedding vector").WithComponent("gemini").WithOperation("embed")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: zero embedding vector")
 		}
 		out[i] = embedding.Values
 	}
@@ -265,9 +239,7 @@ func (p *GeminiProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 func geminiSDKEmbed(call func() (*genai.EmbedContentResponse, error)) (response *genai.EmbedContentResponse, err error) {
 	defer func() {
 		if recover() != nil {
-			response, err = nil, agentErrors.Newf(agentErrors.CodeLLMResponse, "gemini: SDK failed to decode embedding response").
-				WithComponent("gemini").
-				WithOperation("parse_embedding_response")
+			response, err = nil, agentErrors.Newf(agentErrors.KindInternal, "gemini: SDK failed to decode embedding response")
 		}
 	}()
 	return call()

@@ -21,8 +21,13 @@ import (
 func contractProvider(t *testing.T, name, endpoint string) llm.ToolStreamClient {
 	t.Helper()
 	opts := []llm.ClientOption{llm.WithAPIKey("contract-test"), llm.WithBaseURL(endpoint), llm.WithModel("contract-model"), llm.WithTimeout(3 * time.Second), llm.WithCustomHeaders(map[string]string{"X-Contract": "native"})}
-	if name == "deepseek" {
+	switch name {
+	case "deepseek":
 		client, err := providers.NewDeepSeekWithOptions(opts...)
+		require.NoError(t, err)
+		return client
+	case "minimax":
+		client, err := providers.NewMiniMaxWithOptions(opts...)
 		require.NoError(t, err)
 		return client
 	}
@@ -103,11 +108,15 @@ func TestNativeProvidersShareToolCompletionContract(t *testing.T) {
 				require.True(t, checker.HasCapability(llm.CapabilityStructuredStreaming))
 				require.True(t, checker.HasCapability(llm.CapabilityToolStreaming))
 				tool := &contractTool{}
-				b := builder.NewSimpleBuilder(client).WithTools(tool).WithMaxIterations(2)
-				if mode == "direct" {
-					b.WithReturnDirectTools("lookup").WithMaxIterations(1)
+				spec := builder.Spec{
+					Client: client,
+					Tools:  []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 2},
 				}
-				agent, err := b.Build()
+				if mode == "direct" {
+					spec.Loop.ReturnDirectTools = []string{"lookup"}
+					spec.Loop.MaxIterations = 1
+				}
+				agent, err := builder.Build(context.Background(), spec)
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 				if mode == "incomplete" || mode == "truncated" {

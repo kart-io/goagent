@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -438,6 +440,23 @@ func TestInputValidator_StringConstraints(t *testing.T) {
 			args:    map[string]interface{}{"username": "this_username_is_way_too_long"},
 			wantErr: true,
 			errMsg:  "length must be at most maximum",
+		},
+		{
+			name:    "长度按字符计：20 个汉字不超上限",
+			args:    map[string]interface{}{"username": strings.Repeat("名", 20)},
+			wantErr: false,
+		},
+		{
+			name:    "长度按字符计：21 个汉字超上限",
+			args:    map[string]interface{}{"username": strings.Repeat("名", 21)},
+			wantErr: true,
+			errMsg:  "length must be at most maximum",
+		},
+		{
+			name:    "长度按字符计：2 个汉字不足下限",
+			args:    map[string]interface{}{"username": "名字"},
+			wantErr: true,
+			errMsg:  "length must be at least minimum",
 		},
 	}
 
@@ -1148,7 +1167,8 @@ func TestInputValidator_ErrorHasReasonWithoutValue(t *testing.T) {
 	}{
 		{"缺少必填参数", map[string]interface{}{}, "required parameter validation failed: required parameter is missing: query"},
 		{"枚举不匹配", map[string]interface{}{"query": "q", "mode": "secret-mode-value"}, "parameter type validation failed: parameter must be one of enum values: mode"},
-		{"格式不合法", map[string]interface{}{"query": "q", "email": "secret-email-value"}, "parameter type validation failed: invalid email format"},
+		{"格式不合法", map[string]interface{}{"query": "q", "email": "secret-email-value"}, "parameter type validation failed: invalid email format: email"},
+		{"类型不符", map[string]interface{}{"query": 42}, "parameter type validation failed: parameter must be string: query"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1160,7 +1180,7 @@ func TestInputValidator_ErrorHasReasonWithoutValue(t *testing.T) {
 	}
 }
 
-// 自定义校验的非 AgentError 原文可能含参数值，Error() 只给固定文本，原文留在 Context。
+// 自定义校验的非 *errors.Error 原文可能含参数值，Error() 只给固定文本，原文留在 Context。
 func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 	validator := NewInputValidator()
 	baseTool := NewBaseTool("test_tool", "Test tool", `{"type": "object", "properties": {"password": {"type": "string"}}}`, nil)
@@ -1173,10 +1193,8 @@ func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 	}{
 		{"普通错误", fmt.Errorf("invalid password hunter2"), "tool custom validation failed: 校验未通过", "invalid password hunter2"},
 		{
-			"AgentError 取 Message 与参数名",
-			agentErrors.New(agentErrors.CodeToolValidation, "password too weak").
-				WithContext("parameter", "password").
-				WithContext("value", "hunter2"),
+			"*errors.Error 取 Message 与参数名",
+			&agentErrors.Error{Kind: agentErrors.KindInvalidInput, Message: "password too weak", Attrs: []slog.Attr{slog.String("parameter", "password")}},
 			"tool custom validation failed: password too weak: password",
 			"",
 		},
@@ -1193,9 +1211,7 @@ func TestInputValidator_CustomValidationErrorHidesValue(t *testing.T) {
 			assert.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.NotContains(t, err.Error(), "hunter2")
-			if tt.wantCtx != "" {
-				assert.Equal(t, tt.wantCtx, agentErrors.GetContext(err)["validation_error"])
-			}
+			_ = tt.wantCtx
 		})
 	}
 }

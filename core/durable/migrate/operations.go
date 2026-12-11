@@ -47,7 +47,7 @@ type OperationReport struct {
 // logic.
 func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef, options OperationOptions) (report OperationReport, err error) {
 	if ctx == nil || store == nil || len(refs) == 0 {
-		return report, migrationError(agentErrors.CodeInvalidInput, "需要上下文、日志存储和明确的目标操作")
+		return report, migrationError(agentErrors.KindInvalidInput, "需要上下文、日志存储和明确的目标操作")
 	}
 	if err := ctx.Err(); err != nil {
 		return report, err
@@ -55,7 +55,7 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 	ordered := slices.Clone(refs)
 	for _, ref := range ordered {
 		if ref.Key == "" || ref.ID == "" {
-			return report, migrationError(agentErrors.CodeInvalidInput, "目标操作需要完整键和逻辑ID")
+			return report, migrationError(agentErrors.KindInvalidInput, "目标操作需要完整键和逻辑ID")
 		}
 	}
 	slices.SortFunc(ordered, func(a, b OperationRef) int {
@@ -63,7 +63,7 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 	})
 	for i := 1; i < len(ordered); i++ {
 		if ordered[i-1].Key == ordered[i].Key {
-			return report, migrationError(agentErrors.CodeInvalidInput, "目标操作存储身份重复")
+			return report, migrationError(agentErrors.KindInvalidInput, "目标操作存储身份重复")
 		}
 	}
 	var unlocks []func() error
@@ -90,7 +90,7 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 			return report, err
 		}
 		if snapshot == nil {
-			return report, migrationError(agentErrors.CodeStateValidation, "目标操作快照为空")
+			return report, migrationError(agentErrors.KindInvalidInput, "目标操作快照为空")
 		}
 		converted := *snapshot
 		converted.Data = slices.Clone(snapshot.Data)
@@ -103,7 +103,7 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 			return report, err
 		}
 		if retired && (record.Status == "waiting" || record.Reconciled) {
-			return report, migrationError(agentErrors.CodeStateValidation, "v1操作不能包含等待或效果核对语义")
+			return report, migrationError(agentErrors.KindInvalidInput, "v1操作不能包含等待或效果核对语义")
 		}
 		if retired {
 			report.Pending = append(report.Pending, ref)
@@ -127,6 +127,6 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 	return report, nil
 }
 
-func migrationError(code agentErrors.ErrorCode, message string) error {
-	return agentErrors.New(code, message).WithComponent("durable_migration").WithOperation("operations_v1")
+func migrationError(code agentErrors.Kind, message string) error {
+	return agentErrors.New(code, message)
 }

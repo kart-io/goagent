@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -61,7 +62,7 @@ func (e *DiagnosticError) Unwrap() error { return e.Cause }
 // unknown; it does not prove the operation is running.
 func DiagnoseOperations(ctx context.Context, store Store, refs ...OperationRef) ([]OperationDiagnostic, error) {
 	if store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "诊断需要 Store").WithComponent("durable_diagnostics").WithOperation("diagnose_operations")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "诊断需要 Store")
 	}
 	result := make([]OperationDiagnostic, 0, len(refs))
 	for _, ref := range refs {
@@ -69,7 +70,7 @@ func DiagnoseOperations(ctx context.Context, store Store, refs ...OperationRef) 
 			return nil, &DiagnosticError{Cause: err}
 		}
 		if ref.ParentKey == "" || ref.ID == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "操作父执行键和 ID 不能为空").WithComponent("durable_diagnostics").WithOperation("diagnose_operations")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "操作父执行键和 ID 不能为空")
 		}
 		item := OperationDiagnostic{ID: ref.ID}
 		record, err := loadOperation(ctx, store, ChildKey(ref.ParentKey, ref.ID), ref.ID)
@@ -89,7 +90,7 @@ func DiagnoseOperations(ctx context.Context, store Store, refs ...OperationRef) 
 			case "failed":
 				item.Actions = []string{"review_failure_and_retry_policy"}
 				switch record.FailureKind {
-				case "execution", "canceled", "deadline", "not_resumable":
+				case "execution", "canceled", "deadline", "not_resumable", "effect_unknown":
 					item.FailureKind = record.FailureKind
 				default:
 					item.FailureKind = "unknown"
@@ -110,7 +111,7 @@ func DiagnoseOperations(ctx context.Context, store Store, refs ...OperationRef) 
 // checkpoint alone cannot prove that retrying external effects is safe.
 func (r *Runner) Diagnose(ctx context.Context, id string, refs ...OperationRef) (*DiagnosticReport, error) {
 	if r == nil || r.Store == nil || r.Version == "" || id == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "运行 ID、版本和 Store 不能为空").WithComponent("durable_diagnostics").WithOperation("diagnose")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "运行 ID、版本和 Store 不能为空")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, &DiagnosticError{Cause: err}
@@ -119,7 +120,7 @@ func (r *Runner) Diagnose(ctx context.Context, id string, refs ...OperationRef) 
 	descriptor := r.Version
 	for _, step := range r.Steps {
 		if step.Name == "" || names[step.Name] || step.Run == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "步骤需要唯一名称和执行函数").WithComponent("durable_diagnostics").WithOperation("diagnose")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "步骤需要唯一名称和执行函数")
 		}
 		names[step.Name] = true
 		descriptor += fmt.Sprintf("\x00%s:%t", step.Name, step.RequireApproval)
@@ -169,11 +170,28 @@ func (r *Runner) Diagnose(ctx context.Context, id string, refs ...OperationRef) 
 	}
 	if len(report.Blockers) > 0 {
 		report.Status = "blocked"
-		report.Actions = []string{"restore_matching_plan_or_migrate_checkpoint"}
+		report.Actions = blockerActions(report.Blockers)
 	}
 	report.Operations, err = DiagnoseOperations(ctx, r.Store, refs...)
 	if err != nil {
 		return nil, err
 	}
 	return report, nil
+}
+
+var blockerAction = map[string]string{
+	"version_mismatch":   "restore_matching_plan_or_migrate_checkpoint",
+	"plan_mismatch":      "restore_matching_plan_or_migrate_checkpoint",
+	"invalid_checkpoint": "restore_valid_checkpoint",
+}
+
+// blockerActions returns the distinct actions for blockers in blocker order.
+func blockerActions(blockers []string) []string {
+	var actions []string
+	for _, b := range blockers {
+		if a, ok := blockerAction[b]; ok && !slices.Contains(actions, a) {
+			actions = append(actions, a)
+		}
+	}
+	return actions
 }

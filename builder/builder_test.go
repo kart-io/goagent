@@ -12,6 +12,7 @@ import (
 	shared2 "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -133,13 +134,6 @@ func (t *MockTool) Pipe(next core.Runnable[*interfaces.ToolOutput, any]) core.Ru
 	return core.NewRunnablePipe[*interfaces.ToolInput, *interfaces.ToolOutput, any](t, next)
 }
 
-// WithCallbacks adds callbacks to the tool
-func (t *MockTool) WithCallbacks(callbacks ...core.Callback) core.Runnable[*interfaces.ToolInput, *interfaces.ToolOutput] {
-	newTool := *t
-	newTool.BaseRunnable = t.BaseRunnable.WithCallbacks(callbacks...)
-	return &newTool
-}
-
 // WithConfig sets the config for the tool
 func (t *MockTool) WithConfig(config core.RunnableConfig) core.Runnable[*interfaces.ToolInput, *interfaces.ToolOutput] {
 	newTool := *t
@@ -148,7 +142,7 @@ func (t *MockTool) WithConfig(config core.RunnableConfig) core.Runnable[*interfa
 }
 
 func TestDefaultAgentConfig(t *testing.T) {
-	config := DefaultAgentConfig()
+	config := defaultAgentConfig()
 
 	require.NotNil(t, config)
 	assert.Zero(t, config.MaxIterations, "0 = 不限轮次")
@@ -159,125 +153,117 @@ func TestDefaultAgentConfig(t *testing.T) {
 	assert.False(t, config.Verbose)
 }
 
-func TestNewAgentBuilder(t *testing.T) {
+func TestBuild_MinimalSpec(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	agent, err := Build(context.Background(), Spec{Client: llmClient})
 
-	require.NotNil(t, builder)
-	assert.Equal(t, llmClient, builder.llmClient)
-	assert.Empty(t, builder.tools)
-	assert.Empty(t, builder.middlewares)
-	assert.NotNil(t, builder.config)
+	require.NoError(t, err)
+	require.NotNil(t, agent)
+	assert.Equal(t, llmClient, agent.llmClient)
+	assert.Empty(t, agent.tools)
+	assert.NotNil(t, agent.config)
 }
 
 func TestAgentBuilder_WithTools(t *testing.T) {
-	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
-
+	llmClient := MockToolLLMClient{NewMockLLMClient()}
 	tool1 := NewMockTool("tool1", "result1")
 	tool2 := NewMockTool("tool2", "result2")
 
-	builder.WithTools(tool1, tool2)
+	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2}})
 
-	assert.Equal(t, 2, len(builder.tools))
+	require.NoError(t, err)
+	assert.Equal(t, 2, len(agent.tools))
 }
 
 func TestAgentBuilder_WithSystemPrompt(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
-
 	prompt := "You are a helpful assistant"
-	builder.WithSystemPrompt(prompt)
 
-	assert.Equal(t, prompt, builder.systemPrompt)
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: prompt})
+
+	require.NoError(t, err)
+	assert.Equal(t, prompt, agent.systemPrompt)
 }
 
 func TestAgentBuilder_WithState(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	st := state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "answer"})
 
-	state := core.NewAgentState()
-	state.Set("key", "value")
-	builder.WithState(state)
+	agent, err := Build(context.Background(), Spec{Client: llmClient, State: st})
 
-	assert.NotNil(t, builder.state)
-	val, ok := builder.state.Get("key")
-	assert.True(t, ok)
-	assert.Equal(t, "value", val)
+	require.NoError(t, err)
+	assert.Same(t, st, agent.state)
 }
 
 func TestAgentBuilder_WithMiddleware(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
-
 	mw1 := middleware.NewLoggingMiddleware(nil)
 	mw2 := middleware.NewTimingMiddleware()
 
-	builder.WithMiddleware(mw1, mw2)
+	agent, err := Build(context.Background(), Spec{Client: llmClient, Middleware: []middleware.Middleware{mw1, mw2}})
 
-	assert.Equal(t, 2, len(builder.middlewares))
+	require.NoError(t, err)
+	assert.NotNil(t, agent.chain)
 }
 
 func TestAgentBuilder_WithConfig(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	agent, err := Build(context.Background(), Spec{
+		Client: llmClient,
+		Loop:   LoopConfig{MaxIterations: 20, Timeout: 10 * time.Minute},
+		Model:  ModelConfig{Temperature: 0.5, TemperatureSet: true},
+	})
 
-	config := &AgentConfig{
-		MaxIterations: 20,
-		Timeout:       10 * time.Minute,
-		Temperature:   0.5,
-	}
-	builder.WithMaxIterations(config.MaxIterations).
-		WithTimeout(config.Timeout).
-		WithTemperature(config.Temperature)
-
-	assert.Equal(t, 20, builder.config.MaxIterations)
-	assert.Equal(t, 10*time.Minute, builder.config.Timeout)
-	assert.Equal(t, 0.5, builder.config.Temperature)
+	require.NoError(t, err)
+	assert.Equal(t, 20, agent.config.MaxIterations)
+	assert.Equal(t, 10*time.Minute, agent.config.Timeout)
+	assert.Equal(t, 0.5, agent.config.Temperature)
 }
 
 func TestAgentBuilder_ConfigureForRAG(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	spec := ConfigureForRAG(Spec{Client: llmClient})
 
-	builder.ConfigureForRAG()
+	assert.Equal(t, 3000, spec.Model.MaxTokens)
+	assert.Equal(t, 0.3, spec.Model.Temperature)
+	assert.Greater(t, len(spec.Middleware), 0)
 
-	assert.Equal(t, 3000, builder.config.MaxTokens)
-	assert.Equal(t, 0.3, builder.config.Temperature)
-	assert.Greater(t, len(builder.middlewares), 0)
+	agent, err := Build(context.Background(), spec)
+	require.NoError(t, err)
+	assert.Equal(t, 3000, agent.config.MaxTokens)
+	assert.Equal(t, 0.3, agent.config.Temperature)
 }
 
 func TestAgentBuilder_ConfigureForChatbot(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	spec := ConfigureForChatbot(Spec{Client: llmClient})
 
-	builder.ConfigureForChatbot()
+	assert.Equal(t, 0.8, spec.Model.Temperature)
+	assert.Greater(t, len(spec.Middleware), 0)
 
-	assert.Equal(t, 0.8, builder.config.Temperature)
-	assert.Greater(t, len(builder.middlewares), 0)
+	agent, err := Build(context.Background(), spec)
+	require.NoError(t, err)
+	assert.Equal(t, 0.8, agent.config.Temperature)
 }
 
 func TestAgentBuilder_ConfigureForAnalysis(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
+	spec := ConfigureForAnalysis(Spec{Client: llmClient})
 
-	builder.ConfigureForAnalysis()
+	assert.Equal(t, 0.1, spec.Model.Temperature)
+	assert.Equal(t, 20, spec.Loop.MaxIterations)
+	assert.Greater(t, len(spec.Middleware), 0)
 
-	assert.Equal(t, 0.1, builder.config.Temperature)
-	assert.Equal(t, 20, builder.config.MaxIterations)
-	assert.Greater(t, len(builder.middlewares), 0)
+	agent, err := Build(context.Background(), spec)
+	require.NoError(t, err)
+	assert.Equal(t, 0.1, agent.config.Temperature)
+	assert.Equal(t, 20, agent.config.MaxIterations)
 }
 
 func TestAgentBuilder_Build(t *testing.T) {
 	llmClient := NewMockLLMClient("Test response")
 
-	state := core.NewAgentState()
-	state.Set("user", "Alice")
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("You are a test assistant").
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are a test assistant"})
 
 	require.NoError(t, err)
 	require.NotNil(t, agent)
@@ -291,9 +277,7 @@ func TestAgentBuilder_BuildWithDefaults(t *testing.T) {
 	llmClient := NewMockLLMClient("Test response")
 
 	// Build with minimal configuration - should use defaults
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test prompt").
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test prompt"})
 
 	require.NoError(t, err)
 	require.NotNil(t, agent)
@@ -303,9 +287,7 @@ func TestAgentBuilder_BuildWithDefaults(t *testing.T) {
 }
 
 func TestAgentBuilder_BuildWithoutLLMClient(t *testing.T) {
-	builder := NewAgentBuilder[*core.AgentState](nil)
-
-	agent, err := builder.Build()
+	agent, err := Build(context.Background(), Spec{})
 
 	assert.Error(t, err)
 	assert.Nil(t, agent)
@@ -315,12 +297,7 @@ func TestAgentBuilder_BuildWithoutLLMClient(t *testing.T) {
 func TestConfigurableAgent_Execute(t *testing.T) {
 	llmClient := NewMockLLMClient("Agent response")
 
-	state := core.NewAgentState()
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("You are helpful").
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are helpful"})
 	require.NoError(t, err)
 
 	output, err := agent.AsRunnable().Invoke(context.Background(), "Test input")
@@ -335,28 +312,20 @@ func TestConfigurableAgent_Execute(t *testing.T) {
 func TestConfigurableAgent_GetState(t *testing.T) {
 	llmClient := NewMockLLMClient()
 
-	state := core.NewAgentState()
-	state.Set("initial", "value")
+	st := state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "answer"})
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, State: st})
 	require.NoError(t, err)
 
-	retrievedState := agent.GetState()
-	val, ok := retrievedState.Get("initial")
-	assert.True(t, ok)
-	assert.Equal(t, "value", val)
+	assert.Same(t, st, agent.GetState())
+	assert.Equal(t, "g1", agent.GetState().Anchor().GoalID)
 }
 
 func TestConfigurableAgent_GetMetrics(t *testing.T) {
 	llmClient := MockToolLLMClient{NewMockLLMClient()}
 	tool := NewMockTool("test-tool", "result")
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithTools(tool).
-		WithMiddleware(middleware.NewLoggingMiddleware(nil)).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(nil)}})
 	require.NoError(t, err)
 
 	metrics := agent.GetMetrics()
@@ -368,12 +337,8 @@ func TestConfigurableAgent_GetMetrics(t *testing.T) {
 
 func TestConfigurableAgent_Shutdown(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	state := core.NewAgentState()
-	state.Set("key", "value")
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient})
 	require.NoError(t, err)
 
 	// Execute to create some state
@@ -417,10 +382,7 @@ func TestChatAgent(t *testing.T) {
 	assert.Contains(t, agent.systemPrompt, "Bob")
 	assert.Equal(t, "chatbot", agent.metadata["type"])
 
-	// Check user name was set in state
-	userName, ok := agent.GetState().Get("user_name")
-	assert.True(t, ok)
-	assert.Equal(t, "Bob", userName)
+	assert.Equal(t, "Bob", agent.metadata["user_name"])
 }
 
 func TestAnalysisAgent(t *testing.T) {
@@ -440,10 +402,7 @@ func TestAnalysisAgent(t *testing.T) {
 	assert.Equal(t, 0.1, agent.config.Temperature)
 	assert.Equal(t, 20, agent.config.MaxIterations)
 
-	// Check data source was set in state
-	ds, ok := agent.GetState().Get("data_source")
-	assert.True(t, ok)
-	assert.Equal(t, dataSource, ds)
+	assert.Equal(t, dataSource, agent.metadata["data_source"])
 }
 
 func TestWorkflowAgent(t *testing.T) {
@@ -462,14 +421,7 @@ func TestWorkflowAgent(t *testing.T) {
 	assert.Equal(t, "workflow", agent.metadata["type"])
 	assert.Equal(t, 15, agent.config.MaxIterations)
 
-	// Check workflows were set in state
-	wf, ok := agent.GetState().Get("workflows")
-	assert.True(t, ok)
-	assert.Equal(t, workflows, wf)
-
-	status, ok := agent.GetState().Get("workflow_status")
-	assert.True(t, ok)
-	assert.Equal(t, "initialized", status)
+	assert.Equal(t, workflows, agent.metadata["workflows"])
 }
 
 func TestMonitoringAgent(t *testing.T) {
@@ -486,14 +438,7 @@ func TestMonitoringAgent(t *testing.T) {
 	assert.Equal(t, 100, agent.config.MaxIterations) // Long-running
 	assert.Equal(t, 0.3, agent.config.Temperature)
 
-	// Check check_interval was set in state
-	interval, ok := agent.GetState().Get("check_interval")
-	assert.True(t, ok)
-	assert.Equal(t, checkInterval, interval)
-
-	status, ok := agent.GetState().Get("monitoring_status")
-	assert.True(t, ok)
-	assert.Equal(t, "active", status)
+	assert.Equal(t, checkInterval.String(), agent.metadata["check_interval"])
 }
 
 func TestResearchAgent(t *testing.T) {
@@ -515,18 +460,8 @@ func TestResearchAgent(t *testing.T) {
 	assert.Equal(t, 0.5, agent.config.Temperature)
 	assert.Equal(t, 15, agent.config.MaxIterations)
 
-	// Check sources were set in state
-	stateSources, ok := agent.GetState().Get("sources")
-	assert.True(t, ok)
-	assert.Equal(t, sources, stateSources)
-
-	count, ok := agent.GetState().Get("sources_count")
-	assert.True(t, ok)
-	assert.Equal(t, 3, count)
-
-	status, ok := agent.GetState().Get("research_status")
-	assert.True(t, ok)
-	assert.Equal(t, "initialized", status)
+	assert.Equal(t, sources, agent.metadata["sources"])
+	assert.Equal(t, 3, agent.metadata["sources_count"])
 }
 
 func TestAnalysisAgent_NilDataSource(t *testing.T) {
@@ -570,9 +505,7 @@ func TestAgentBuilder_ErrorHandling(t *testing.T) {
 		return fmt.Errorf("handled: %w", err)
 	}
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithErrorHandler(errorHandler).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, ErrorHandler: errorHandler})
 	require.NoError(t, err)
 
 	assert.NotNil(t, agent.errorHandler)
@@ -583,8 +516,6 @@ func TestAgentBuilder_CompleteFlow(t *testing.T) {
 	llmClient := MockToolLLMClient{NewMockLLMClient("Complete flow response")}
 
 	// Create components
-	state := core.NewAgentState()
-	state.Set("session_start", time.Now())
 
 	// Create tools
 	calcTool := NewMockTool("calculator", "42")
@@ -596,17 +527,7 @@ func TestAgentBuilder_CompleteFlow(t *testing.T) {
 	})
 
 	// Build agent with everything
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("You are a comprehensive assistant").
-		WithState(state).
-		WithTools(calcTool, searchTool).
-		WithMiddleware(loggingMW).
-		WithMetadata("test", "complete").
-		WithMaxIterations(5).
-		WithTimeout(1 * time.Minute).
-		WithTemperature(0.5).
-		WithVerbose(true).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are a comprehensive assistant", Tools: []interfaces.Tool{calcTool, searchTool}, Middleware: []middleware.Middleware{loggingMW}, Metadata: map[string]any{"test": "complete"}, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 5, Timeout: 1 * time.Minute}, Model: ModelConfig{Temperature: 0.5, TemperatureSet: true}})
 
 	require.NoError(t, err)
 	require.NotNil(t, agent)
@@ -632,18 +553,14 @@ func BenchmarkAgentBuilder_Build(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		agent, _ := NewAgentBuilder[*core.AgentState](llmClient).
-			WithSystemPrompt("Benchmark prompt").
-			Build()
+		agent, _ := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Benchmark prompt"})
 		_ = agent
 	}
 }
 
 func BenchmarkConfigurableAgent_Execute(b *testing.B) {
 	llmClient := NewMockLLMClient("Benchmark response")
-	agent, _ := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Benchmark").
-		Build()
+	agent, _ := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Benchmark"})
 
 	ctx := context.Background()
 
@@ -654,76 +571,30 @@ func BenchmarkConfigurableAgent_Execute(b *testing.B) {
 	}
 }
 
-// MockCallback implements core.Callback for testing
-type MockCallback struct {
-	*core.BaseCallback
-	onStartCalled bool
-	onEndCalled   bool
-	onErrorCalled bool
-	onStartError  error
-}
-
-func NewMockCallback() *MockCallback {
-	return &MockCallback{
-		BaseCallback: core.NewBaseCallback(),
-	}
-}
-
-func (mc *MockCallback) OnStart(ctx context.Context, input interface{}) error {
-	mc.onStartCalled = true
-	return mc.onStartError
-}
-
-func (mc *MockCallback) OnEnd(ctx context.Context, output interface{}) error {
-	mc.onEndCalled = true
-	return nil
-}
-
-func (mc *MockCallback) OnError(ctx context.Context, err error) error {
-	mc.onErrorCalled = true
-	return nil
-}
-
-// TestAgentBuilder_WithCallbacks tests the WithCallbacks method
-func TestAgentBuilder_WithCallbacks(t *testing.T) {
-	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
-
-	cb1 := NewMockCallback()
-	cb2 := NewMockCallback()
-
-	builder.WithCallbacks(cb1, cb2)
-
-	assert.Equal(t, 2, len(builder.callbacks))
-}
-
-// TestAgentBuilder_WithMetadata tests the WithMetadata method with multiple keys
+// TestAgentBuilder_WithMetadata_Multiple tests configuring metadata with multiple keys via Spec
 func TestAgentBuilder_WithMetadata_Multiple(t *testing.T) {
 	llmClient := NewMockLLMClient()
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
 
-	builder.
-		WithMetadata("key1", "value1").
-		WithMetadata("key2", 42).
-		WithMetadata("key3", map[string]interface{}{"nested": "value"})
+	agent, err := Build(context.Background(), Spec{
+		Client: llmClient,
+		Metadata: map[string]any{
+			"key1": "value1",
+			"key2": 42,
+			"key3": map[string]interface{}{"nested": "value"},
+		},
+	})
 
-	assert.Equal(t, "value1", builder.metadata["key1"])
-	assert.Equal(t, 42, builder.metadata["key2"])
-	assert.Equal(t, map[string]interface{}{"nested": "value"}, builder.metadata["key3"])
+	require.NoError(t, err)
+	assert.Equal(t, "value1", agent.metadata["key1"])
+	assert.Equal(t, 42, agent.metadata["key2"])
+	assert.Equal(t, map[string]interface{}{"nested": "value"}, agent.metadata["key3"])
 }
 
 // TestAgentBuilder_ChainedConfiguration tests method chaining
 func TestAgentBuilder_ChainedConfiguration(t *testing.T) {
 	llmClient := MockToolLLMClient{NewMockLLMClient("response")}
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithMetadata("key1", "value1").
-		WithMetadata("key2", "value2").
-		WithTools(NewMockTool("tool1", "result")).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Tools: []interfaces.Tool{NewMockTool("tool1", "result")}, Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
 
 	require.NoError(t, err)
 	assert.Equal(t, "Test", agent.systemPrompt)
@@ -735,21 +606,13 @@ func TestAgentBuilder_ChainedConfiguration(t *testing.T) {
 // TestConfigurableAgent_Execute_WithTimeout tests execution timeout
 func TestConfigurableAgent_Execute_WithTimeout(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
 
-	config := &AgentConfig{
-		Timeout:     100 * time.Millisecond,
-		MaxTokens:   2000,
-		Temperature: 0.7,
-	}
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithTimeout(config.Timeout).
-		WithMaxTokens(config.MaxTokens).
-		WithTemperature(config.Temperature).
-		Build()
+	agent, err := Build(context.Background(), Spec{
+		Client:       llmClient,
+		SystemPrompt: "Test",
+		Loop:         LoopConfig{Timeout: 100 * time.Millisecond},
+		Model:        ModelConfig{MaxTokens: 2000, Temperature: 0.7, TemperatureSet: true},
+	})
 
 	require.NoError(t, err)
 
@@ -759,96 +622,16 @@ func TestConfigurableAgent_Execute_WithTimeout(t *testing.T) {
 	assert.NotNil(t, output)
 }
 
-// TestConfigurableAgent_Initialize_WithCallback tests callback execution during initialization
-func TestConfigurableAgent_Initialize_WithCallback(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	callback := NewMockCallback()
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithCallbacks(callback).
-		Build()
-
-	require.NoError(t, err)
-	assert.NotNil(t, agent)
-	assert.True(t, callback.onStartCalled)
-}
-
-// TestConfigurableAgent_Initialize_WithCallbackError tests callback error handling
-func TestConfigurableAgent_Initialize_WithCallbackError(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	callback := NewMockCallback()
-	callback.onStartError = fmt.Errorf("callback error")
-
-	_, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithCallbacks(callback).
-		Build()
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "callback error")
-}
-
-// TestConfigurableAgent_Execute_WithCallbacks tests callback execution during execution
-func TestConfigurableAgent_Execute_WithCallbacks(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	callback := NewMockCallback()
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithCallbacks(callback).
-		Build()
-
-	require.NoError(t, err)
-	require.True(t, callback.onStartCalled)
-
-	// Reset for execution test
-	callback.onEndCalled = false
-	output, err := agent.AsRunnable().Invoke(context.Background(), "test")
-
-	require.NoError(t, err)
-	assert.True(t, callback.onEndCalled)
-	assert.NotNil(t, output)
-}
-
 // TestConfigurableAgent_Shutdown_WithSaveError tests shutdown when save fails
 func TestConfigurableAgent_Shutdown_WithSaveError(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test"})
 
 	require.NoError(t, err)
 
 	// Execute to populate state
 	agent.AsRunnable().Invoke(context.Background(), "test")
-
-	err = agent.Shutdown(context.Background())
-	assert.NoError(t, err)
-}
-
-// TestConfigurableAgent_Shutdown_WithCallback tests callback execution during shutdown
-func TestConfigurableAgent_Shutdown_WithCallback(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	callback := NewMockCallback()
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithCallbacks(callback).
-		Build()
-
-	require.NoError(t, err)
 
 	err = agent.Shutdown(context.Background())
 	assert.NoError(t, err)
@@ -861,29 +644,24 @@ func TestConfigurableAgent_Execute_WithErrorHandler(t *testing.T) {
 	}
 
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithErrorHandler(errorHandler).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", ErrorHandler: errorHandler})
 
 	require.NoError(t, err)
 	assert.NotNil(t, agent.errorHandler)
 }
 
-// TestConfigurableAgent_GetMetrics_WithAgentState tests metrics with AgentState
-func TestConfigurableAgent_GetMetrics_WithAgentState(t *testing.T) {
+func TestConfigurableAgent_GetMetrics_WithMechanicalCells(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	state.Set("key1", "value1")
-	state.Set("key2", "value2")
+	st := state.NewUnifiedState(state.GoalAnchor{})
+	for _, key := range []string{"order_id", "amount"} {
+		require.NoError(t, st.Mechanical.SetCell(state.StateCell{
+			Scope: "s1", Key: key, Value: "v",
+			Provenance: state.Provenance{ProducerTool: "lookup", CallID: "c1"},
+		}))
+	}
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", State: st})
 
 	require.NoError(t, err)
 
@@ -891,58 +669,31 @@ func TestConfigurableAgent_GetMetrics_WithAgentState(t *testing.T) {
 	assert.NotNil(t, metrics)
 	assert.Equal(t, 0, metrics["tools_count"]) // No tools added
 	assert.NotEmpty(t, metrics["session_id"])
-	assert.NotNil(t, metrics["state_size"])
-}
-
-// TestAgentBuilder_BuildWithStateRequired tests build fails without required state
-func TestAgentBuilder_BuildWithStateRequired(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-
-	// Create a builder with custom state type that requires explicit state
-	// For AgentState, it should auto-create if not provided
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		Build()
-
-	// Should succeed because AgentState can be auto-created
-	require.NoError(t, err)
-	assert.NotNil(t, agent)
+	assert.Equal(t, 2, metrics["mechanical_cells"])
 }
 
 // TestAgentBuilder_ConfigureForChatbot_Validation tests validation middleware
 func TestAgentBuilder_ConfigureForChatbot_Validation(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
+	spec := ConfigureForChatbot(Spec{Client: llmClient, SystemPrompt: "Test"})
 
-	builder := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state)
-
-	builder.ConfigureForChatbot()
-
-	agent, err := builder.Build()
+	agent, err := Build(context.Background(), spec)
 
 	require.NoError(t, err)
 	assert.Equal(t, 0.8, agent.config.Temperature)
-	assert.Greater(t, len(builder.middlewares), 0)
+	assert.Greater(t, len(spec.Middleware), 0)
 }
 
 // TestAgentBuilder_ConfigureForRAG_FullCoverage tests RAG configuration
 func TestAgentBuilder_ConfigureForRAG_FullCoverage(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
+	spec := ConfigureForRAG(Spec{Client: llmClient, SystemPrompt: "Test"})
 
-	builder := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state)
+	assert.Equal(t, 3000, spec.Model.MaxTokens)
+	assert.Equal(t, 0.3, spec.Model.Temperature)
+	assert.Greater(t, len(spec.Middleware), 0)
 
-	builder.ConfigureForRAG()
-
-	assert.Equal(t, 3000, builder.config.MaxTokens)
-	assert.Equal(t, 0.3, builder.config.Temperature)
-	assert.Greater(t, len(builder.middlewares), 0)
-
-	agent, err := builder.Build()
+	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	assert.NotNil(t, agent)
 }
@@ -950,19 +701,13 @@ func TestAgentBuilder_ConfigureForRAG_FullCoverage(t *testing.T) {
 // TestAgentBuilder_ConfigureForAnalysis_FullCoverage tests analysis configuration
 func TestAgentBuilder_ConfigureForAnalysis_FullCoverage(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
+	spec := ConfigureForAnalysis(Spec{Client: llmClient, SystemPrompt: "Test"})
 
-	builder := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state)
+	assert.Equal(t, 0.1, spec.Model.Temperature)
+	assert.Equal(t, 20, spec.Loop.MaxIterations)
+	assert.Greater(t, len(spec.Middleware), 0)
 
-	builder.ConfigureForAnalysis()
-
-	assert.Equal(t, 0.1, builder.config.Temperature)
-	assert.Equal(t, 20, builder.config.MaxIterations)
-	assert.Greater(t, len(builder.middlewares), 0)
-
-	agent, err := builder.Build()
+	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	assert.NotNil(t, agent)
 }
@@ -983,31 +728,24 @@ func TestWorkflowAgent_WithValidation(t *testing.T) {
 	assert.NotNil(t, agent)
 }
 
-// TestAgentBuilder_MultipleTools tests adding multiple tools in separate calls
+// TestAgentBuilder_MultipleTools tests adding multiple tools via Spec
 func TestAgentBuilder_MultipleTools(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-	builder := NewAgentBuilder[*core.AgentState](llmClient)
-
+	llmClient := MockToolLLMClient{NewMockLLMClient("response")}
 	tool1 := NewMockTool("tool1", "result1")
 	tool2 := NewMockTool("tool2", "result2")
 	tool3 := NewMockTool("tool3", "result3")
 
-	builder.
-		WithTools(tool1).
-		WithTools(tool2, tool3)
+	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2, tool3}})
 
-	assert.Equal(t, 3, len(builder.tools))
+	require.NoError(t, err)
+	assert.Equal(t, 3, len(agent.tools))
 }
 
 // TestConfigurableAgent_GetState_Concurrent tests concurrent GetState access
 func TestConfigurableAgent_GetState_Concurrent(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
-	state.Set("initial", "value")
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient})
 	require.NoError(t, err)
 
 	// Concurrent reads should be safe
@@ -1030,25 +768,14 @@ func TestConfigurableAgent_GetState_Concurrent(t *testing.T) {
 // TestAgentBuilder_Build_WithVerboseConfig tests verbose mode configuration
 func TestAgentBuilder_Build_WithVerboseConfig(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
 
-	config := &AgentConfig{
-		MaxIterations: 10,
-		Timeout:       5 * time.Minute,
-		Temperature:   0.7,
-		MaxTokens:     2000,
-		Verbose:       true,
-	}
-
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithMaxIterations(config.MaxIterations).
-		WithTimeout(config.Timeout).
-		WithTemperature(config.Temperature).
-		WithMaxTokens(config.MaxTokens).
-		WithVerbose(config.Verbose).
-		Build()
+	agent, err := Build(context.Background(), Spec{
+		Client:       llmClient,
+		SystemPrompt: "Test",
+		Identity:     IdentityConfig{Verbose: true},
+		Loop:         LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+		Model:        ModelConfig{Temperature: 0.7, TemperatureSet: true, MaxTokens: 2000},
+	})
 
 	require.NoError(t, err)
 	assert.True(t, agent.config.Verbose)
@@ -1057,12 +784,8 @@ func TestAgentBuilder_Build_WithVerboseConfig(t *testing.T) {
 // TestConfigurableAgent_Execute_UpdatesState tests that Execute updates state
 func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 	llmClient := NewMockLLMClient("Test response")
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test"})
 
 	require.NoError(t, err)
 
@@ -1075,14 +798,8 @@ func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 // TestConfigurableAgent_Execute_WithMetadata tests metadata propagation
 func TestConfigurableAgent_Execute_WithMetadata(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](llmClient).
-		WithSystemPrompt("Test").
-		WithState(state).
-		WithMetadata("key1", "value1").
-		WithMetadata("key2", "value2").
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
 
 	require.NoError(t, err)
 
@@ -1093,163 +810,131 @@ func TestConfigurableAgent_Execute_WithMetadata(t *testing.T) {
 	assert.NotNil(t, output.Metadata)
 }
 
-// TestAgentBuilder_FineGrainedOptions 测试新的细粒度 Option 方法
+// TestAgentBuilder_FineGrainedOptions 测试 Spec 配置分组的细粒度字段
 func TestAgentBuilder_FineGrainedOptions(t *testing.T) {
 	mockClient := NewMockLLMClient()
 
-	t.Run("WithMaxIterations", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithMaxIterations(25)
-
-		assert.Equal(t, 25, builder.config.MaxIterations)
+	t.Run("MaxIterations", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Loop: LoopConfig{MaxIterations: 25}})
+		require.NoError(t, err)
+		assert.Equal(t, 25, agent.config.MaxIterations)
 
 		// 负数在 Build 时报错，不再静默忽略
-		_, err := builder.WithMaxIterations(-1).Build()
+		_, err = Build(context.Background(), Spec{Client: mockClient, Loop: LoopConfig{MaxIterations: -1}})
 		require.Error(t, err)
 	})
 
-	t.Run("WithTimeout", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithTimeout(2 * time.Minute)
-
-		assert.Equal(t, 2*time.Minute, builder.config.Timeout)
+	t.Run("Timeout", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Loop: LoopConfig{Timeout: 2 * time.Minute}})
+		require.NoError(t, err)
+		assert.Equal(t, 2*time.Minute, agent.config.Timeout)
 
 		// 负数在 Build 时报错，不再静默忽略
-		_, err := builder.WithTimeout(-1 * time.Second).Build()
+		_, err = Build(context.Background(), Spec{Client: mockClient, Loop: LoopConfig{Timeout: -1 * time.Second}})
 		require.Error(t, err)
 	})
 
-	t.Run("WithTemperature", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithTemperature(0.5)
-
-		assert.Equal(t, 0.5, builder.config.Temperature)
-
-		// Out of range value should be ignored
-		builder.WithTemperature(3.0)                     // > 2.0
-		assert.Equal(t, 0.5, builder.config.Temperature) // Should remain unchanged
-
-		builder.WithTemperature(-0.1)                    // < 0
-		assert.Equal(t, 0.5, builder.config.Temperature) // Should remain unchanged
+	t.Run("Temperature", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Model: ModelConfig{Temperature: 0.5, TemperatureSet: true}})
+		require.NoError(t, err)
+		assert.Equal(t, 0.5, agent.config.Temperature)
+		assert.True(t, agent.config.TemperatureSet)
 	})
 
-	t.Run("WithMaxTokens", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithMaxTokens(5000)
-
-		assert.Equal(t, 5000, builder.config.MaxTokens)
-
-		// Invalid value should be ignored
-		builder.WithMaxTokens(0)
-		assert.Equal(t, 5000, builder.config.MaxTokens) // Should remain unchanged
+	t.Run("MaxTokens", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Model: ModelConfig{MaxTokens: 5000}})
+		require.NoError(t, err)
+		assert.Equal(t, 5000, agent.config.MaxTokens)
 	})
 
-	t.Run("WithSessionID", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithSessionID("custom-session-123")
+	t.Run("SessionID", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Identity: IdentityConfig{SessionID: "custom-session-123"}})
+		require.NoError(t, err)
+		assert.Equal(t, "custom-session-123", agent.config.SessionID)
 
-		assert.Equal(t, "custom-session-123", builder.config.SessionID)
-
-		// Empty string should be ignored
-		builder.WithSessionID("")
-		assert.Equal(t, "custom-session-123", builder.config.SessionID) // Should remain unchanged
+		// Empty string uses a generated default session ID
+		defaultAgent, err := Build(context.Background(), Spec{Client: mockClient})
+		require.NoError(t, err)
+		assert.NotEmpty(t, defaultAgent.config.SessionID)
 	})
 
-	t.Run("WithVerbose", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithVerbose(true)
+	t.Run("Verbose", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient, Identity: IdentityConfig{Verbose: true}})
+		require.NoError(t, err)
+		assert.True(t, agent.config.Verbose)
 
-		assert.True(t, builder.config.Verbose)
-
-		builder.WithVerbose(false)
-		assert.False(t, builder.config.Verbose)
+		agent, err = Build(context.Background(), Spec{Client: mockClient, Identity: IdentityConfig{Verbose: false}})
+		require.NoError(t, err)
+		assert.False(t, agent.config.Verbose)
 	})
 
-	t.Run("chaining multiple options", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithMaxIterations(15).
-			WithTimeout(45 * time.Second).
-			WithTemperature(0.8).
-			WithMaxTokens(3000).
-			WithVerbose(true)
+	t.Run("multiple options", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{
+			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 15,
+				Timeout: 45 * time.Second}, Model: ModelConfig{Temperature: 0.8,
+				TemperatureSet: true,
+				MaxTokens:      3000},
+		})
+		require.NoError(t, err)
 
-		assert.Equal(t, 15, builder.config.MaxIterations)
-		assert.Equal(t, 45*time.Second, builder.config.Timeout)
-		assert.Equal(t, 0.8, builder.config.Temperature)
-		assert.Equal(t, 3000, builder.config.MaxTokens)
-		assert.True(t, builder.config.Verbose)
+		assert.Equal(t, 15, agent.config.MaxIterations)
+		assert.Equal(t, 45*time.Second, agent.config.Timeout)
+		assert.Equal(t, 0.8, agent.config.Temperature)
+		assert.Equal(t, 3000, agent.config.MaxTokens)
+		assert.True(t, agent.config.Verbose)
 	})
 }
 
-// TestAgentBuilder_FineGrainedMethods tests fine-grained configuration methods
+// TestAgentBuilder_FineGrainedMethods tests declarative Spec config group fields
 func TestAgentBuilder_FineGrainedMethods(t *testing.T) {
 	mockClient := NewMockLLMClient()
 
-	t.Run("fine-grained methods apply all fields", func(t *testing.T) {
-		customConfig := &AgentConfig{
-			MaxIterations: 25,
-			Timeout:       2 * time.Minute,
-			MaxTokens:     4000,
-			Temperature:   0.6,
-			SessionID:     "test-session",
-			Verbose:       true,
-		}
+	t.Run("config applies all fields", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{
+			Client:   mockClient,
+			Identity: IdentityConfig{SessionID: "test-session", Verbose: true},
+			Loop:     LoopConfig{MaxIterations: 25, Timeout: 2 * time.Minute},
+			Model:    ModelConfig{MaxTokens: 4000, Temperature: 0.6, TemperatureSet: true},
+		})
+		require.NoError(t, err)
 
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithMaxIterations(customConfig.MaxIterations).
-			WithTimeout(customConfig.Timeout).
-			WithMaxTokens(customConfig.MaxTokens).
-			WithTemperature(customConfig.Temperature).
-			WithSessionID(customConfig.SessionID).
-			WithVerbose(customConfig.Verbose)
-
-		assert.Equal(t, 25, builder.config.MaxIterations)
-		assert.Equal(t, 2*time.Minute, builder.config.Timeout)
-		assert.Equal(t, 4000, builder.config.MaxTokens)
-		assert.Equal(t, 0.6, builder.config.Temperature)
-		assert.Equal(t, "test-session", builder.config.SessionID)
-		assert.True(t, builder.config.Verbose)
+		assert.Equal(t, 25, agent.config.MaxIterations)
+		assert.Equal(t, 2*time.Minute, agent.config.Timeout)
+		assert.Equal(t, 4000, agent.config.MaxTokens)
+		assert.Equal(t, 0.6, agent.config.Temperature)
+		assert.Equal(t, "test-session", agent.config.SessionID)
+		assert.True(t, agent.config.Verbose)
 	})
 
-	t.Run("using fine-grained methods", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient)
-		originalConfig := builder.config
+	t.Run("zero values keep defaults", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{Client: mockClient})
+		require.NoError(t, err)
 
-		// No changes should occur
-		builder.WithMaxIterations(0) // 0 is ignored
-
-		// Config should remain unchanged
-		assert.Equal(t, originalConfig, builder.config)
+		assert.Zero(t, agent.config.MaxIterations)
+		assert.Zero(t, agent.config.Timeout)
+		assert.NotEmpty(t, agent.config.SessionID)
 	})
 
-	t.Run("mixing fine-grained options", func(t *testing.T) {
-		builder := NewAgentBuilder[*core.AgentState](mockClient).
-			WithMaxIterations(20).
-			WithTemperature(0.5).
-			WithMaxTokens(3500).
-			WithVerbose(true)
+	t.Run("mixing options", func(t *testing.T) {
+		agent, err := Build(context.Background(), Spec{
+			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 20}, Model: ModelConfig{Temperature: 0.5,
+				TemperatureSet: true,
+				MaxTokens:      3500},
+		})
+		require.NoError(t, err)
 
-		assert.Equal(t, 20, builder.config.MaxIterations)
-		assert.Equal(t, 0.5, builder.config.Temperature)
-		assert.Equal(t, 3500, builder.config.MaxTokens)
-		assert.True(t, builder.config.Verbose)
+		assert.Equal(t, 20, agent.config.MaxIterations)
+		assert.Equal(t, 0.5, agent.config.Temperature)
+		assert.Equal(t, 3500, agent.config.MaxTokens)
+		assert.True(t, agent.config.Verbose)
 	})
 }
 
 // TestAgentBuilder_FineGrainedOptions_Integration 测试细粒度选项的集成功能
 func TestAgentBuilder_FineGrainedOptions_Integration(t *testing.T) {
 	mockClient := NewMockLLMClient("Test response")
-	state := core.NewAgentState()
 
-	agent, err := NewAgentBuilder[*core.AgentState](mockClient).
-		WithSystemPrompt("You are a test assistant").
-		WithState(state).
-		WithMaxIterations(5).
-		WithTimeout(30 * time.Second).
-		WithTemperature(0.7).
-		WithMaxTokens(2500).
-		WithVerbose(false).
-		Build()
+	agent, err := Build(context.Background(), Spec{Client: mockClient, SystemPrompt: "You are a test assistant", Identity: IdentityConfig{Verbose: false}, Loop: LoopConfig{MaxIterations: 5, Timeout: 30 * time.Second}, Model: ModelConfig{Temperature: 0.7, TemperatureSet: true, MaxTokens: 2500}})
 
 	require.NoError(t, err)
 	require.NotNil(t, agent)

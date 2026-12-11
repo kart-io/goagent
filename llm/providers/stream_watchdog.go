@@ -43,6 +43,13 @@ func (w *streamWatchdog) touch() {
 	}
 }
 
+// pause 在把数据交给调用方期间停掉空闲计时：调用方读得慢不算上游没有新数据，交付后由 touch 重新计时。
+func (w *streamWatchdog) pause() {
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+	}
+}
+
 // stalled 返回看门狗中断请求的原因；调用方自己的 ctx 先结束时返回 nil，由调用方报告它的错误。
 func (w *streamWatchdog) stalled() error {
 	var stall streamStallError

@@ -11,13 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
-	"github.com/stretchr/testify/require"
 )
 
 func maintenanceConfig(t *testing.T, st durable.Store, root string, requests int) *BackgroundConfig {
@@ -84,6 +86,7 @@ func TestDerivationFailureWithoutNewJobsRemainsDirty(t *testing.T) {
 	require.Equal(t, want, after.Derivations["reflection"])
 	require.Equal(t, before.RequestSeq, after.RequestSeq)
 }
+
 func TestOversizedDerivationPausesBeforeRequest(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "oversize", 10)
@@ -153,6 +156,7 @@ func TestCommunityProgressSurvivesPassLimitAndRestart(t *testing.T) {
 		})
 	}
 }
+
 func TestNewMaintenanceWindowUnblocksBudgetOnly(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "first", 1)
@@ -233,6 +237,7 @@ func TestBudgetPausePreservesPendingExtraction(t *testing.T) {
 		require.Equal(t, tc.n, s.ReservedRequests)
 	}
 }
+
 func TestEraseStillCompletesWhenEmbeddingBudgetExhausted(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "erase", 1)
@@ -504,4 +509,93 @@ func TestForegroundWritesWithoutDerivationTracking(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, s.Derivations)
 	require.Zero(t, s.RequestSeq)
+}
+
+func TestFrozenPoolDefersMaintenanceWithoutCountingAttempts(t *testing.T) {
+	st := newHookStore(t)
+	pool, err := budget.NewDurablePool(budget.PoolConfig{Key: "tenant"}, st)
+	require.NoError(t, err)
+	b := maintenanceConfig(t, st, "unpooled", 1)
+	b.Budget, err = budget.NewDurable(budget.Config{RootKey: "frozen", Version: "1", MaxModelRequests: 20, MaxReservedTokens: 100000, TokenPolicyVersion: "1"}, st, budget.WithParent(pool))
+	require.NoError(t, err)
+	model := &scriptedModel{reply: func(string, string) (string, error) { return "{}", nil }}
+	m := workerMemory(t, Config{Durable: st, Background: b, Model: model, ReflectionThreshold: .5})
+	ctx := WithNamespace(context.Background(), testNS...)
+	_, err = m.Remember(ctx, Record{ID: "e", Kind: KindEpisode, Content: "一次经历", Importance: 1})
+	require.NoError(t, err)
+	from, to := appendTurn(t, m.cfg.Sessions, "s", false, llm.UserMessage("一个事实"))
+	require.NoError(t, m.Enqueue(ctx, Job{Key: "k", Namespace: testNS, Scope: initialScope, Session: "s", From: from, To: to}))
+	require.NoError(t, pool.Freeze(ctx, "租户欠费"))
+	var saves []string
+	var firstSeq int64
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			// 冻结期间的后续轮次除心跳外不得再写持久状态（含请求序号），否则每轮都放大写入。
+			st.h.before = func(op, _, id string) error {
+				if (op == "save" || op == "saveall") && id != workerID {
+					saves = append(saves, op+" "+id)
+				}
+				return nil
+			}
+		}
+		_, err = m.ProcessPending(ctx)
+		require.NoError(t, err)
+		require.Empty(t, model.calls)
+		j, ok, err := m.Job(ctx, "k")
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, JobPending, j.Status)
+		require.Zero(t, j.Attempts)
+		_, s, err := m.read(ctx, testNS)
+		require.NoError(t, err)
+		w := s.Derivations["reflection"]
+		require.Greater(t, w.DirtySeq, w.DoneSeq)
+		require.Equal(t, "budget_frozen", w.LastErrorCode)
+		require.Zero(t, w.Attempts)
+		require.False(t, w.Paused)
+		require.True(t, w.RetryAt.IsZero())
+		require.Empty(t, w.BlockedBudgetRootKey)
+		if i == 0 {
+			firstSeq = s.RequestSeq
+		}
+		require.Equal(t, firstSeq, s.RequestSeq, "冻结时不应消耗请求序号")
+	}
+	st.h.before = nil
+	require.Empty(t, saves)
+	// 冻结轮的免写入只适用于没有阻塞标记的任务：旧窗口留下的标记仍须清掉。
+	_, err = m.mutate(ctx, testNS, initialScope, func(x *tx) error {
+		j, _ := x.Jobs.Get("k")
+		j.BlockedBudgetRootKey = "old"
+		x.Jobs.Put("k", j)
+		return nil
+	})
+	require.NoError(t, err)
+	_, err = m.ProcessPending(ctx)
+	require.NoError(t, err)
+	j, _, err := m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobPending, j.Status)
+	require.Empty(t, j.BlockedBudgetRootKey)
+	require.NoError(t, pool.Unfreeze(ctx))
+	_, _ = m.ProcessPending(ctx)
+	require.NotEmpty(t, model.calls)
+	j, _, err = m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobDone, j.Status)
+}
+
+// 预算注入时钟后，截止判断只能以预算的时钟为准；用系统时钟复核会把已过的窗口当成普通错误。
+func TestReserveBackgroundUsesBudgetClockForDeadline(t *testing.T) {
+	st := newHookStore(t)
+	deadline := time.Now().Add(time.Hour)
+	c, err := budget.NewDurable(budget.Config{RootKey: "clock", Version: "1", MaxModelRequests: 5, MaxReservedTokens: 100000, TokenPolicyVersion: "1", DeadlineUnixMilli: deadline.UnixMilli()}, st,
+		budget.WithClock(interfaces.ClockFunc(func() time.Time { return deadline.Add(time.Minute) })))
+	require.NoError(t, err)
+	b := maintenanceConfig(t, newHookStore(t), "clock", 5)
+	b.Budget = c
+	m := durableMemory(t, st, Config{Background: b, Model: &scriptedModel{reply: func(string, string) (string, error) { return "{}", nil }}})
+	ctx := m.maintenanceContext(context.Background(), testNS, initialScope)
+	err = m.chatJSON(ctx, "system", "user", &struct{}{})
+	require.ErrorIs(t, err, errBackgroundBudget)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

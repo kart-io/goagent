@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // DynamicPromptMiddleware modifies prompts based on context and state
@@ -34,15 +32,12 @@ func (m *DynamicPromptMiddleware) OnBefore(ctx context.Context, request *Middlew
 	if m.promptModifier != nil {
 		// Get the current prompt from input
 		if prompt, ok := request.Input.(string); ok {
-			// Add context from state if available
 			contextInfo := ""
-			if request.State != nil {
-				if userName, ok := request.State.Get("user_name"); ok {
-					contextInfo = fmt.Sprintf("\n[Context: User=%v]", userName)
-				}
-				if history, ok := request.State.Get("conversation_history"); ok {
-					contextInfo += fmt.Sprintf("\n[Previous context: %v]", history)
-				}
+			if userName, ok := request.Metadata["user_name"]; ok {
+				contextInfo = fmt.Sprintf("\n[Context: User=%v]", userName)
+			}
+			if history, ok := request.Metadata["conversation_history"]; ok {
+				contextInfo += fmt.Sprintf("\n[Previous context: %v]", history)
 			}
 
 			// Modify the prompt
@@ -61,122 +56,6 @@ func (m *DynamicPromptMiddleware) OnBefore(ctx context.Context, request *Middlew
 		}
 	}
 	return request, nil
-}
-
-// ToolSelectorMiddleware filters and selects appropriate tools
-type ToolSelectorMiddleware struct {
-	*BaseMiddleware
-	availableTools []string
-	maxTools       int
-	selector       func(query string, tools []string) []string
-}
-
-// NewToolSelectorMiddleware creates a middleware that selects tools based on the query
-func NewToolSelectorMiddleware(tools []string, maxTools int) *ToolSelectorMiddleware {
-	return &ToolSelectorMiddleware{
-		BaseMiddleware: NewBaseMiddleware("tool-selector"),
-		availableTools: slices.Clone(tools),
-		maxTools:       maxTools,
-		selector:       defaultToolSelector,
-	}
-}
-
-// WithSelector sets a custom tool selection function
-func (m *ToolSelectorMiddleware) WithSelector(selector func(query string, tools []string) []string) *ToolSelectorMiddleware {
-	m.selector = selector
-	return m
-}
-
-// OnBefore selects appropriate tools for the request
-func (m *ToolSelectorMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
-	// Extract query from input
-	query := ""
-	switch v := request.Input.(type) {
-	case string:
-		query = v
-	case map[string]interface{}:
-		if q, ok := v["query"].(string); ok {
-			query = q
-		}
-	}
-
-	// Select tools
-	selectedTools := m.selector(query, slices.Clone(m.availableTools))
-	// 自定义选择器只能收窄候选集，不能增加未知工具或重复工具。
-	filtered := make([]string, 0, len(selectedTools))
-	for _, name := range selectedTools {
-		if slices.Contains(m.availableTools, name) && !slices.Contains(filtered, name) {
-			filtered = append(filtered, name)
-		}
-	}
-	selectedTools = filtered
-
-	// Limit number of tools
-	if m.maxTools >= 0 && len(selectedTools) > m.maxTools {
-		selectedTools = selectedTools[:m.maxTools]
-	}
-
-	// Add selected tools to metadata
-	if request.Metadata == nil {
-		request.Metadata = make(map[string]interface{})
-	}
-	request.Metadata["selected_tools"] = selectedTools
-	request.Metadata["tool_count"] = len(selectedTools)
-
-	return request, nil
-}
-
-// defaultToolSelector is a simple tool selector based on keywords
-func defaultToolSelector(query string, tools []string) []string {
-	// Simple keyword-based selection (in real implementation, use NLP)
-	selected := []string{}
-	for _, tool := range tools {
-		// Simplified logic - select tools that might be relevant
-		if shouldSelectTool(query, tool) {
-			selected = append(selected, tool)
-		}
-	}
-	return selected
-}
-
-// shouldSelectTool determines if a tool should be selected for a query
-func shouldSelectTool(query string, tool string) bool {
-	if containsKeyword(query, tool) {
-		return true
-	}
-	// Simplified logic - in production, use more sophisticated matching
-	keywordMap := map[string][]string{
-		"calculator":   {"calculate", "math", "add", "subtract", "multiply", "divide"},
-		"search":       {"search", "find", "look", "query"},
-		"database":     {"database", "sql", "query", "table"},
-		"file_reader":  {"read", "file", "open", "load"},
-		"file_writer":  {"write", "save", "create", "store"},
-		"web_scraper":  {"scrape", "web", "url", "fetch"},
-		"translator":   {"translate", "language", "convert"},
-		"code_runner":  {"run", "execute", "code", "script"},
-		"image_reader": {"image", "picture", "photo", "visual"},
-		"api_caller":   {"api", "endpoint", "request", "call"},
-	}
-
-	if keywords, ok := keywordMap[tool]; ok {
-		for _, keyword := range keywords {
-			// Simple contains check (case-insensitive would be better)
-			if containsKeyword(query, keyword) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// containsKeyword checks if a query contains a keyword
-func containsKeyword(query, keyword string) bool {
-	if keyword == "" {
-		return false
-	}
-	words := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-	return slices.Contains(words, strings.ToLower(keyword))
 }
 
 // RateLimiterMiddleware implements rate limiting
@@ -212,7 +91,7 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	now := time.Now()
+	now := execscope.Now(ctx)
 	window, exists := m.requestCounts[userID]
 
 	if !exists || now.Sub(window.windowStart) > m.windowSize {
@@ -224,13 +103,8 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 	} else {
 		// Check rate limit
 		if window.count >= m.maxRequests {
-			return nil, agentErrors.New(agentErrors.CodeMiddlewareExecution,
-				fmt.Sprintf("rate limit exceeded: %d requests in %v", m.maxRequests, m.windowSize)).
-				WithComponent("rate-limiter").
-				WithOperation("OnBefore").
-				WithContext("user_id", userID).
-				WithContext("max_requests", m.maxRequests).
-				WithContext("window_size", m.windowSize)
+			return nil, agentErrors.New(agentErrors.KindRateLimited,
+				fmt.Sprintf("rate limit exceeded: %d requests in %v", m.maxRequests, m.windowSize))
 		}
 		window.count++
 	}
@@ -247,18 +121,8 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 
 // getUserID extracts user ID from request
 func (m *RateLimiterMiddleware) getUserID(request *MiddlewareRequest) string {
-	// Try to get from state
-	if request.State != nil {
-		if userID, ok := request.State.Get("user_id"); ok {
-			return fmt.Sprintf("%v", userID)
-		}
-	}
-
-	// Try to get from metadata
-	if request.Metadata != nil {
-		if userID, ok := request.Metadata["user_id"]; ok {
-			return fmt.Sprintf("%v", userID)
-		}
+	if userID, ok := request.Metadata["user_id"]; ok {
+		return fmt.Sprintf("%v", userID)
 	}
 
 	// Default to a generic ID
@@ -291,14 +155,10 @@ func (m *AuthenticationMiddleware) OnBefore(ctx context.Context, request *Middle
 	if m.authFunc != nil {
 		authenticated, err := m.authFunc(ctx, request)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeMiddlewareExecution, "authentication error").
-				WithComponent("authentication").
-				WithOperation("OnBefore")
+			return nil, fmt.Errorf("authentication error: %w", err)
 		}
 		if !authenticated {
-			return nil, agentErrors.New(agentErrors.CodeMiddlewareExecution, "authentication failed: unauthorized").
-				WithComponent("authentication").
-				WithOperation("OnBefore")
+			return nil, agentErrors.New(agentErrors.KindPermissionDenied, "authentication failed: unauthorized")
 		}
 
 		// Mark as authenticated in metadata
@@ -326,12 +186,9 @@ func NewValidationMiddleware(validators ...func(*MiddlewareRequest) error) *Vali
 
 // OnBefore validates the request
 func (m *ValidationMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
-	for i, validator := range m.validators {
+	for _, validator := range m.validators {
 		if err := validator(request); err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeMiddlewareExecution, "validation failed").
-				WithComponent("validation").
-				WithOperation("OnBefore").
-				WithContext("validator_index", i)
+			return nil, fmt.Errorf("validation failed: %w", err)
 		}
 	}
 
@@ -368,9 +225,7 @@ func (m *TransformMiddleware) OnBefore(ctx context.Context, request *MiddlewareR
 	if m.inputTransform != nil {
 		transformed, err := m.inputTransform(request.Input)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeMiddlewareExecution, "input transform failed").
-				WithComponent("transform").
-				WithOperation("OnBefore")
+			return nil, fmt.Errorf("input transform failed: %w", err)
 		}
 		request.Input = transformed
 	}
@@ -382,9 +237,7 @@ func (m *TransformMiddleware) OnAfter(ctx context.Context, response *MiddlewareR
 	if m.outputTransform != nil && response.Error == nil {
 		transformed, err := m.outputTransform(response.Output)
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeMiddlewareExecution, "output transform failed").
-				WithComponent("transform").
-				WithOperation("OnAfter")
+			return nil, fmt.Errorf("output transform failed: %w", err)
 		}
 		response.Output = transformed
 	}
@@ -423,17 +276,12 @@ func (m *CircuitBreakerMiddleware) OnBefore(ctx context.Context, request *Middle
 	switch state {
 	case "open":
 		// Check if we should transition to half-open
-		if time.Since(lastFailure) > m.resetTimeout {
+		if execscope.Now(ctx).Sub(lastFailure) > m.resetTimeout {
 			m.mu.Lock()
 			m.state = "half-open"
 			m.mu.Unlock()
 		} else {
-			return nil, agentErrors.Wrap(agentErrors.ErrCircuitOpen, agentErrors.CodeMiddlewareExecution, "circuit breaker is open").
-				WithComponent("circuit-breaker").
-				WithOperation("OnBefore").
-				WithContext("state", state).
-				WithContext("last_failure", lastFailure).
-				WithContext("reset_timeout", m.resetTimeout)
+			return nil, ErrCircuitOpen
 		}
 	case "half-open":
 		// Allow request to proceed (testing)
@@ -446,12 +294,12 @@ func (m *CircuitBreakerMiddleware) OnBefore(ctx context.Context, request *Middle
 
 // OnError handles errors and updates circuit state
 func (m *CircuitBreakerMiddleware) OnError(ctx context.Context, err error) error {
-	if err != nil && !errors.Is(err, agentErrors.ErrCircuitOpen) {
+	if err != nil && !errors.Is(err, ErrCircuitOpen) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
 		m.failureCount++
-		m.lastFailureTime = time.Now()
+		m.lastFailureTime = execscope.Now(ctx)
 
 		if m.state == "half-open" {
 			// Failed in half-open state, go back to open
@@ -502,11 +350,7 @@ func (m *RandomDelayMiddleware) OnBefore(ctx context.Context, request *Middlewar
 		// Use crypto/rand for secure random number generation
 		n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(delayRange))
 		if err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeMiddlewareExecution, "failed to generate random delay").
-				WithComponent("random-delay").
-				WithOperation("OnBefore").
-				WithContext("min_delay", m.minDelay).
-				WithContext("max_delay", m.maxDelay)
+			return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to generate random delay")
 		}
 		delay := m.minDelay + time.Duration(n.Int64())
 		select {

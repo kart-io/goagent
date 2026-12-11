@@ -5,6 +5,7 @@ package observe
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -19,15 +20,36 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
+
+// ComponentVersions records the component, prompt, model, policy, and skill
+// versions active for an observed execution span.
+type ComponentVersions struct {
+	PromptVersion     string   `json:"prompt_version,omitempty"`
+	ModelVersion      string   `json:"model_version,omitempty"`
+	PolicyVersion     string   `json:"policy_version,omitempty"`
+	ToolSchemaVersion string   `json:"tool_schema_version,omitempty"`
+	SkillVersions     []string `json:"skill_versions,omitempty"`
+}
+
+func (v ComponentVersions) clone() ComponentVersions {
+	v.SkillVersions = slices.Clone(v.SkillVersions)
+	return v
+}
 
 // Event deliberately excludes raw inputs, outputs and provider error messages.
 type Event struct {
-	Agent                                       *usage.Invocation    `json:",omitzero"`
-	Usage                                       *usage.ModelEvidence `json:",omitzero"`
+	Agent                                       *usage.Invocation     `json:",omitzero"`
+	Usage                                       *usage.ModelEvidence  `json:",omitzero"`
+	Principal                                   *interfaces.Principal `json:",omitzero"`
+	Versions                                    *ComponentVersions    `json:",omitzero"`
 	RunID, OperationKey, VisitID, EventID, Type string
 	TraceID, SpanID, ParentSpanID               string
 	Path, ErrorKind                             string
+	IntentID, ApprovalID, OutcomeKey            string
+	StateDeltaDigest                            string
 	At                                          time.Time
 	Duration                                    time.Duration
 	Replayed                                    bool
@@ -39,18 +61,39 @@ type Event struct {
 
 // Observer must support concurrent calls. Custom callbacks must return promptly.
 type (
-	Observer    interface{ Observe(context.Context, Event) }
-	observerKey struct{}
-	tracerKey   struct{}
-	scopeKey    struct{}
-	pathKey     struct{}
-	cachedKey   struct{}
-	scope       struct {
+	Observer interface{ Observe(context.Context, Event) }
+	// ObserverFunc adapts an ordinary function to Observer.
+	ObserverFunc func(context.Context, Event)
+	observerKey  struct{}
+	tracerKey    struct{}
+	scopeKey     struct{}
+	pathKey      struct{}
+	cachedKey    struct{}
+	versionsKey  struct{}
+	outcomeKey   struct{}
+	scope        struct {
 		id         string
 		invocation string
 		seq        atomic.Uint64
 	}
 )
+
+// Observe calls f(ctx, e).
+func (f ObserverFunc) Observe(ctx context.Context, e Event) {
+	if f != nil {
+		f(ctx, e)
+	}
+}
+
+// WithVersions attaches active component versions to observation events.
+func WithVersions(ctx context.Context, v ComponentVersions) context.Context {
+	return context.WithValue(ctx, versionsKey{}, v.clone())
+}
+
+// WithOutcomeKey attaches the delayed business outcome correlation key to events.
+func WithOutcomeKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, outcomeKey{}, key)
+}
 
 var noTracer = noop.NewTracerProvider().Tracer("goagent")
 
@@ -64,9 +107,35 @@ func WithTracer(ctx context.Context, t trace.Tracer) context.Context {
 	return context.WithValue(ctx, tracerKey{}, t)
 }
 
+func observerFrom(ctx context.Context) Observer {
+	if ctx == nil {
+		return nil
+	}
+	if o, ok := ctx.Value(observerKey{}).(Observer); ok && o != nil {
+		return o
+	}
+	if view, ok := execscope.Find[interface{ Observer() Observer }](ctx); ok {
+		return view.Observer()
+	}
+	return nil
+}
+
+func tracerFrom(ctx context.Context) trace.Tracer {
+	if ctx == nil {
+		return nil
+	}
+	if t, ok := ctx.Value(tracerKey{}).(trace.Tracer); ok && t != nil {
+		return t
+	}
+	if view, ok := execscope.Find[interface{ Tracer() trace.Tracer }](ctx); ok {
+		return view.Tracer()
+	}
+	return nil
+}
+
 // TracerFromContext defaults to a noop tracer.
 func TracerFromContext(ctx context.Context) trace.Tracer {
-	if t, ok := ctx.Value(tracerKey{}).(trace.Tracer); ok && t != nil {
+	if t := tracerFrom(ctx); t != nil {
 		return t
 	}
 	return noTracer
@@ -83,12 +152,12 @@ func WithRunID(ctx context.Context, id string) context.Context {
 
 // Enabled reports whether a sink or tracer is configured.
 func Enabled(ctx context.Context) bool {
-	return ctx.Value(observerKey{}) != nil || ctx.Value(tracerKey{}) != nil
+	return observerFrom(ctx) != nil || tracerFrom(ctx) != nil
 }
 
 func send(ctx context.Context, e Event) {
 	defer func() { _ = recover() }()
-	if o, ok := ctx.Value(observerKey{}).(Observer); ok && o != nil {
+	if o := observerFrom(ctx); o != nil {
 		o.Observe(ctx, cloneEvent(e))
 	}
 }
@@ -103,7 +172,34 @@ func cloneEvent(e Event) Event {
 		v := *e.Usage
 		e.Usage = &v
 	}
+	if e.Principal != nil {
+		v := e.Principal.Clone()
+		e.Principal = &v
+	}
+	if e.Versions != nil {
+		v := e.Versions.clone()
+		e.Versions = &v
+	}
 	return e
+}
+
+func enrichEventFromContext(ctx context.Context, e *Event) {
+	if e.Principal == nil {
+		if p, ok := interfaces.PrincipalFrom(ctx); ok && p.Valid() {
+			e.Principal = &p
+		}
+	}
+	if e.Versions == nil {
+		if v, ok := ctx.Value(versionsKey{}).(ComponentVersions); ok {
+			cv := v.clone()
+			e.Versions = &cv
+		}
+	}
+	if e.OutcomeKey == "" {
+		if k, ok := ctx.Value(outcomeKey{}).(string); ok && k != "" {
+			e.OutcomeKey = k
+		}
+	}
 }
 
 // Emit delivers a standalone read-only event without creating a lifecycle span.
@@ -122,6 +218,7 @@ func Emit(ctx context.Context, e Event) {
 	if in, ok := usage.FromContext(ctx); ok {
 		e.Agent = &in
 	}
+	enrichEventFromContext(ctx, &e)
 	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
 		if e.Path == "" {
 			e.Path = prefix
@@ -133,13 +230,29 @@ func Emit(ctx context.Context, e Event) {
 		e.OperationKey = durable.ExecutionKey(ctx)
 	}
 	id := sc.invocation + "/" + strconv.FormatUint(sc.seq.Add(1), 10)
-	e.VisitID, e.EventID, e.At = id, id, time.Now()
+	e.VisitID, e.EventID, e.At = id, id, execscope.Now(ctx)
 	if current := trace.SpanContextFromContext(ctx); current.IsValid() {
 		e.TraceID = current.TraceID().String()
 		e.SpanID = current.SpanID().String()
 	}
 	send(ctx, e)
 }
+
+// Bounded ErrorKind categories and lifecycle event suffixes.
+const (
+	ErrorKindPanic     = "panic"
+	ErrorKindCanceled  = "canceled"
+	ErrorKindDeadline  = "deadline"
+	ErrorKindWaiting   = "waiting"
+	ErrorKindAttention = "attention"
+	ErrorKindExecution = "execution"
+
+	SuffixStart    = "_start"
+	SuffixEnd      = "_end"
+	SuffixReplayed = "_replayed"
+	SuffixError    = "_error"
+	SuffixWaiting  = "_waiting"
+)
 
 // ErrorKind returns a bounded category, never the original error text.
 // For panics only the category is recorded; the panic value and call stack
@@ -150,17 +263,17 @@ func ErrorKind(err error) string {
 	case err == nil:
 		return ""
 	case errors.As(err, &panicErr):
-		return "panic"
+		return ErrorKindPanic
 	case errors.Is(err, context.Canceled):
-		return "canceled"
+		return ErrorKindCanceled
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline"
-	case errors.Is(err, agentErrors.ErrApprovalRequired) || durable.Waits(err) != nil:
-		return "waiting"
-	case errors.Is(err, agentErrors.ErrOperationAttention):
-		return "attention"
+		return ErrorKindDeadline
+	case errors.Is(err, durable.ErrApprovalRequired) || durable.Waits(err) != nil:
+		return ErrorKindWaiting
+	case errors.Is(err, durable.ErrOperationAttention):
+		return ErrorKindAttention
 	default:
-		return "execution"
+		return ErrorKindExecution
 	}
 }
 func disabledEnd(error, bool) {}
@@ -168,9 +281,25 @@ func disabledEnd(error, bool) {}
 // MarkCached marks the most recently started lifecycle that ctx belongs to, so
 // its end event carries Cached. It does nothing when observation is disabled.
 func MarkCached(ctx context.Context) {
-	if cached, ok := ctx.Value(cachedKey{}).(*atomic.Bool); ok {
-		cached.Store(true)
+	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
+		m.cached.Store(true)
 	}
+}
+
+// SetIntentID records the intent of the most recently started lifecycle that
+// ctx belongs to, so its end event carries IntentID. Callers set it once the
+// intent is final, e.g. after approval may have rewritten tool arguments. It
+// does nothing when observation is disabled.
+func SetIntentID(ctx context.Context, id string) {
+	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
+		m.intent.Store(&id)
+	}
+}
+
+// marks 承载生命周期开始后才确定、要写进结束事件的标注。
+type marks struct {
+	cached atomic.Bool
+	intent atomic.Pointer[string]
 }
 
 // Start propagates the actual OTel child context; end must be called exactly once.
@@ -186,6 +315,7 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	if in, ok := usage.FromContext(ctx); ok {
 		e.Agent = &in
 	}
+	enrichEventFromContext(ctx, &e)
 	sc, _ := ctx.Value(scopeKey{}).(*scope)
 	if sc == nil {
 		in, _ := usage.FromContext(ctx)
@@ -196,14 +326,14 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
 		e.Path = prefix + "/" + e.Path
 	}
-	cached := new(atomic.Bool)
-	ctx = context.WithValue(context.WithValue(ctx, pathKey{}, e.Path), cachedKey{}, cached)
+	m := new(marks)
+	ctx = context.WithValue(context.WithValue(ctx, pathKey{}, e.Path), cachedKey{}, m)
 	if e.OperationKey == "" {
 		e.OperationKey = durable.ExecutionKey(ctx)
 	}
 	n := sc.seq.Add(1)
 	e.VisitID = sc.invocation + "/" + strconv.FormatUint(n, 10)
-	e.At = time.Now()
+	e.At = execscope.Now(ctx)
 	kind := e.Type
 	parent := trace.SpanContextFromContext(ctx)
 	ctx, span := TracerFromContext(ctx).Start(ctx, kind, trace.WithAttributes(attribute.String("goagent.run_id", e.RunID), attribute.String("goagent.path", e.Path)))
@@ -215,26 +345,30 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	if parent.IsValid() {
 		e.ParentSpanID = parent.SpanID().String()
 	}
-	e.Type = kind + "_start"
+	e.Type = kind + SuffixStart
 	e.EventID = sc.invocation + "/" + strconv.FormatUint(n, 10)
 	send(ctx, e)
 	var once sync.Once
 	return ctx, func(err error, replayed bool) {
 		once.Do(func() {
-			e.Duration = time.Since(e.At)
-			e.At = time.Now()
+			endAt := execscope.Now(ctx)
+			e.Duration = endAt.Sub(e.At)
+			e.At = endAt
 			e.ErrorKind = ErrorKind(err)
 			e.Replayed = replayed
-			e.Cached = cached.Load()
-			e.Type = kind + "_end"
+			e.Cached = m.cached.Load()
+			if id := m.intent.Load(); id != nil {
+				e.IntentID = *id
+			}
+			e.Type = kind + SuffixEnd
 			if replayed {
-				e.Type = kind + "_replayed"
+				e.Type = kind + SuffixReplayed
 			}
 			if err != nil {
-				e.Type = kind + "_error"
+				e.Type = kind + SuffixError
 				span.SetStatus(codes.Error, e.ErrorKind)
-				if e.ErrorKind == "waiting" {
-					e.Type = kind + "_waiting"
+				if e.ErrorKind == ErrorKindWaiting {
+					e.Type = kind + SuffixWaiting
 				}
 			}
 			e.EventID = sc.invocation + "/" + strconv.FormatUint(sc.seq.Add(1), 10)

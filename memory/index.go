@@ -116,20 +116,20 @@ func (x *MemoryIndex) Search(_ context.Context, ns []string, vector []float32, k
 }
 
 // NormalizeVector 把向量归一化为单位向量，以 float64 计算范数，避免大幅值 float32 平方溢出。
-// 零向量与含 NaN、Inf 的向量返回 CodeInvalidInput。供其他 Index 实现与 MemoryIndex 保持一致的校验与归一化。
+// 零向量与含 NaN、Inf 的向量返回 KindInvalidInput。供其他 Index 实现与 MemoryIndex 保持一致的校验与归一化。
 func NormalizeVector(v []float32) ([]float64, error) {
 	out := make([]float64, len(v))
 	scale := 0.0
 	for i, f := range v {
 		x := float64(f)
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "向量含非有限值").WithComponent("memory").WithOperation("normalize")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "向量含非有限值")
 		}
 		out[i] = x
 		scale = max(scale, math.Abs(x))
 	}
 	if scale == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "向量为空或全为零").WithComponent("memory").WithOperation("normalize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "向量为空或全为零")
 	}
 	norm := 0.0
 	for i := range out {

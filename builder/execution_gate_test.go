@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -16,7 +17,7 @@ func TestAllExecutionEntriesShareSessionGate(t *testing.T) {
 	for _, entry := range []string{"events", "runnable"} {
 		t.Run(entry, func(t *testing.T) {
 			model := &eventModel{MockLLMClient: NewMockLLMClient("sync"), chunks: []*llm.StreamChunk{{Delta: "stream"}, {Done: true}}}
-			agent, err := NewSimpleBuilder(model).WithTimeout(20 * time.Millisecond).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{Timeout: 20 * time.Millisecond}})
 			require.NoError(t, err)
 			invoke := func() error {
 				switch entry {
@@ -61,7 +62,7 @@ func (m *stallOnceModel) CompleteStream(ctx context.Context, r *llm.CompletionRe
 
 func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 	model := &stallOnceModel{eventModel: &eventModel{MockLLMClient: NewMockLLMClient("sync"), stall: true, started: make(chan struct{})}}
-	agent, err := NewSimpleBuilder(model).Build()
+	agent, err := Build(context.Background(), Spec{Client: model})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -86,7 +87,7 @@ func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 func TestAsRunnableUsesNativeDirectPipeline(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "lookup", "{}")}, Usage: &llm.Usage{TotalTokens: 3}}})
 	tool := &countingEventTool{MockTool: NewMockTool("lookup", "original")}
-	agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("lookup").WithMaxIterations(1).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}})
 	require.NoError(t, err)
 	agent.chain.Use(endingMiddleware{middleware.NewBaseMiddleware("test")})
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")

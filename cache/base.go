@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"strings"
+	"io"
+	"strconv"
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -62,58 +62,33 @@ func NewCacheKeyGenerator(prefix string) *CacheKeyGenerator {
 
 // GenerateKey 生成缓存键
 //
-// 根据提示和参数生成唯一的缓存键
-func (g *CacheKeyGenerator) GenerateKey(prompt string, params map[string]interface{}) string {
-	// 将参数序列化为 JSON
-	paramsJSON, _ := json.Marshal(params)
-
-	// 组合提示和参数
-	combined := fmt.Sprintf("%s|%s", prompt, paramsJSON)
-
-	// 使用 SHA256 生成哈希
-	hash := sha256.Sum256([]byte(combined))
-	hashStr := hex.EncodeToString(hash[:])
-
-	if g.prefix != "" {
-		return fmt.Sprintf("%s:%s", g.prefix, hashStr)
+// 根据提示和参数生成唯一的缓存键；参数无法序列化时返回 KindInvalidInput。
+func (g *CacheKeyGenerator) GenerateKey(prompt string, params map[string]interface{}) (string, error) {
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return "", agentErrors.Wrap(err, agentErrors.KindInvalidInput, "缓存键参数无法序列化")
 	}
-
-	return hashStr
+	return g.hash(prompt, string(paramsJSON)), nil
 }
 
 // GenerateKeySimple 生成简单的缓存键
-//
-// Optimized to use strings.Builder for efficient string concatenation
-// and avoid multiple allocations in the loop.
 func (g *CacheKeyGenerator) GenerateKeySimple(parts ...string) string {
-	// Pre-calculate total length for efficient allocation
-	totalLen := 0
+	return g.hash(parts...)
+}
+
+// hash 给每段加长度前缀再求摘要，段内含分隔符也不会与其他切分方式撞键。
+func (g *CacheKeyGenerator) hash(parts ...string) string {
+	h := sha256.New()
 	for _, part := range parts {
-		totalLen += len(part) + 1 // +1 for separator
+		_, _ = io.WriteString(h, strconv.Itoa(len(part)))
+		_, _ = io.WriteString(h, ":")
+		_, _ = io.WriteString(h, part)
 	}
-
-	var builder strings.Builder
-	builder.Grow(totalLen)
-
-	for _, part := range parts {
-		builder.WriteString(part)
-		builder.WriteByte('|')
-	}
-
-	hash := sha256.Sum256([]byte(builder.String()))
-	hashStr := hex.EncodeToString(hash[:])
-
+	sum := hex.EncodeToString(h.Sum(nil))
 	if g.prefix != "" {
-		// Use strings.Builder for final concatenation
-		var result strings.Builder
-		result.Grow(len(g.prefix) + 1 + len(hashStr))
-		result.WriteString(g.prefix)
-		result.WriteByte(':')
-		result.WriteString(hashStr)
-		return result.String()
+		return g.prefix + ":" + sum
 	}
-
-	return hashStr
+	return sum
 }
 
 // NoOpCache 无操作缓存
@@ -127,23 +102,23 @@ func NewNoOpCache() *NoOpCache {
 }
 
 func (c *NoOpCache) Get(ctx context.Context, key string) (interface{}, error) {
-	return nil, agentErrors.ErrCacheDisabled
+	return nil, ErrCacheDisabled
 }
 
 func (c *NoOpCache) Set(ctx context.Context, key string, value interface{}, ttl time.Duration) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Delete(ctx context.Context, key string) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Clear(ctx context.Context) error {
-	return agentErrors.ErrCacheDisabled
+	return ErrCacheDisabled
 }
 
 func (c *NoOpCache) Has(ctx context.Context, key string) (bool, error) {
-	return false, agentErrors.ErrCacheDisabled
+	return false, ErrCacheDisabled
 }
 
 func (c *NoOpCache) GetStats() CacheStats {

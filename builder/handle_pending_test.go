@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // A failed turn must not discard input which was accepted for a later turn.
@@ -16,12 +16,11 @@ func TestHandleFailedTurnRetainsFollowup(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	boom := errors.New("provider unavailable")
 	model := newScriptModel(answer("draft"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(3).
-		WithTurnStopping(func(context.Context, *Stopping) (string, error) {
-			close(started)
-			<-release
-			return "", boom
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+		close(started)
+		<-release
+		return "", boom
+	}}}}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started
@@ -36,12 +35,11 @@ func TestHandleFailedTurnRetainsFollowup(t *testing.T) {
 func TestHandlePendingInputsAtStoppingBoundary(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(answer("finished"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(3).
-		WithTurnStopping(func(context.Context, *Stopping) (string, error) {
-			close(started) // The loop has already checked whether Steer should wake it.
-			<-release
-			return "", nil
-		}).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+		close(started)
+		<-release
+		return "", nil
+	}}}}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started
@@ -56,13 +54,13 @@ func TestHandlePendingInputsAtStoppingBoundary(t *testing.T) {
 		{Kind: "steer", Text: "late redirect"},
 	}, h.PendingInputs())
 	require.Equal(t, 1, model.count(), "snapshot does not create another turn or bypass limits")
-	require.ErrorIs(t, h.Followup(context.Background(), "too late"), agentErrors.ErrAgentHandleDone)
+	require.ErrorIs(t, h.Followup(context.Background(), "too late"), ErrAgentHandleDone)
 }
 
 func TestHandlePendingInputsAtIterationLimit(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("finished")))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(1).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 1}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started
@@ -76,7 +74,7 @@ func TestHandlePendingInputsAtIterationLimit(t *testing.T) {
 func TestHandlePendingInputsAfterInterrupt(t *testing.T) {
 	started := make(chan struct{})
 	model := newScriptModel(gated(started, make(chan struct{}), answer("unused")))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started
@@ -102,7 +100,7 @@ func TestHandlePendingInputsAfterInterrupt(t *testing.T) {
 func TestHandlePendingInputsSnapshotAndConsumption(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("one")), answer("two"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started

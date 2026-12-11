@@ -34,14 +34,14 @@ func TestValidateReasoningRequest(t *testing.T) {
 		name     string
 		client   Client
 		req      *CompletionRequest
-		wantCode agentErrors.ErrorCode // 空表示应成功
+		wantCode agentErrors.Kind // 空表示应成功
 	}{
 		{name: "请求为 nil", client: plainClient{}},
 		{name: "未设置推理", client: plainClient{}, req: &CompletionRequest{}},
-		{name: "不支持的客户端拒绝显式设置", client: plainClient{}, req: &CompletionRequest{Reasoning: high}, wantCode: agentErrors.CodeInvalidConfig},
-		{name: "非法设置先于能力检查被拒绝", client: &reasoningClient{}, req: &CompletionRequest{Reasoning: invalid}, wantCode: agentErrors.CodeInvalidConfig},
+		{name: "不支持的客户端拒绝显式设置", client: plainClient{}, req: &CompletionRequest{Reasoning: high}, wantCode: agentErrors.KindInvalidConfig},
+		{name: "非法设置先于能力检查被拒绝", client: &reasoningClient{}, req: &CompletionRequest{Reasoning: invalid}, wantCode: agentErrors.KindInvalidConfig},
 		{name: "支持的客户端交给其校验", client: &reasoningClient{}, req: &CompletionRequest{Reasoning: high}},
-		{name: "客户端默认值参与检查", client: resolvingClient{config: high}, req: &CompletionRequest{}, wantCode: agentErrors.CodeInvalidConfig},
+		{name: "客户端默认值参与检查", client: resolvingClient{config: high}, req: &CompletionRequest{}, wantCode: agentErrors.KindInvalidConfig},
 		{name: "客户端默认值清空请求设置", client: resolvingClient{}, req: &CompletionRequest{Reasoning: high}},
 	}
 	for _, c := range cases {
@@ -52,7 +52,7 @@ func TestValidateReasoningRequest(t *testing.T) {
 				return
 			}
 			require.Error(t, err)
-			require.Equal(t, c.wantCode, agentErrors.GetCode(err))
+			require.Equal(t, c.wantCode, agentErrors.KindOf(err))
 		})
 	}
 

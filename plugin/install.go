@@ -4,94 +4,145 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
 )
 
-// InstallOption 调整 Install 的行为。
-type InstallOption func(*installConfig)
+// ComposeOption adjusts Compose behavior.
+type ComposeOption func(*composeConfig)
 
-type installConfig struct {
-	only     []string
-	onlySet  bool
-	dispatch *tools.DispatchConfig
+type composeConfig struct {
+	only             []string
+	onlySet          bool
+	dispatch         *tools.DispatchConfig
+	excludeTools     map[string]bool
+	removeHooks      map[string]bool
+	removeMiddleware map[string]bool
 }
 
-// Only 只安装列出的插件；顺序仍按 Host 的依赖顺序。
-func Only(names ...string) InstallOption {
-	return func(c *installConfig) {
+// Only restricts Compose to the named plugins; execution still follows Host's
+// dependency order.
+func Only(names ...string) ComposeOption {
+	return func(c *composeConfig) {
 		c.only = append(c.only, names...)
 		c.onlySet = true
 	}
 }
 
-// Dispatch 把所选插件的全部工具注册进一个 Dispatcher 再交给 Builder；持久运行要求工具经 Dispatcher 记入日志。
-// 宿主自己的工具仍由宿主自行包装。
-func Dispatch(cfg tools.DispatchConfig) InstallOption {
-	return func(c *installConfig) { c.dispatch = &cfg }
+// Dispatch wraps all selected plugin tools in a Dispatcher before composing
+// into the returned builder.Spec; durable runs require journaled tools.
+func Dispatch(cfg tools.DispatchConfig) ComposeOption {
+	return func(c *composeConfig) { c.dispatch = &cfg }
 }
 
-// Install 把 Host 中插件的贡献装进 b。先调用所选插件的 Contribute 并完成全部校验，
-// 全部通过后才写入 b，任一失败时 b 不变。同一个 Builder 只应 Install 一次：重复安装时
-// 重名工具会在 Build 时报错，钩子则会重复执行。
-// Install 会覆盖此前 WithRequestError 设置的恢复次数上限（所选插件全为 0 时为 Builder 默认值 3）；
-// 宿主要自定义上限，须在 Install 之后调用 WithRequestError。
-// 多个 goroutine 可同时 Install 同一 Host，插件的 Contribute 须并发安全；Install 不得与 Host.Stop 并发。
-func Install[S core.State](ctx context.Context, b *builder.AgentBuilder[S], h *Host, opts ...InstallOption) error {
-	if b == nil || h == nil {
-		return agentErrors.New(agentErrors.CodeInvalidInput, "plugin.Install 需要非 nil 的 Builder 与 Host").WithComponent("plugin").WithOperation("install")
+// ExcludeTools omits named plugin-contributed tools from the composed Spec,
+// allowing the host to disable specific tools without rejecting the whole plugin.
+// Compose fails with KindNotFound if a name matches no selected plugin tool.
+func ExcludeTools(names ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.excludeTools == nil {
+			c.excludeTools = make(map[string]bool, len(names))
+		}
+		for _, name := range names {
+			c.excludeTools[name] = true
+		}
 	}
-	var cfg installConfig
+}
+
+// RemoveHook omits plugin-contributed loop hooks matching the given full hook
+// names (e.g., "plugin/<pluginName>/<hookName>") from the composed Spec.
+// Compose fails with KindNotFound if a name matches no selected plugin hook.
+func RemoveHook(fullNames ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.removeHooks == nil {
+			c.removeHooks = make(map[string]bool, len(fullNames))
+		}
+		for _, name := range fullNames {
+			c.removeHooks[name] = true
+		}
+	}
+}
+
+// RemoveMiddleware omits plugin-contributed middleware matching the given
+// middleware names from the composed Spec. Compose fails with KindNotFound if
+// a name matches no selected plugin middleware.
+func RemoveMiddleware(names ...string) ComposeOption {
+	return func(c *composeConfig) {
+		if c.removeMiddleware == nil {
+			c.removeMiddleware = make(map[string]bool, len(names))
+		}
+		for _, name := range names {
+			c.removeMiddleware[name] = true
+		}
+	}
+}
+
+// Compose merges selected plugin contributions from h with hostSpec into a new
+// declarative builder.Spec without mutating hostSpec. Precedence is strictly
+// deterministic: plugin contributions apply in Host dependency order, followed
+// by hostSpec so explicit host settings always take precedence.
+func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...ComposeOption) (builder.Spec, error) {
+	if h == nil {
+		return builder.Spec{}, agentErrors.New(agentErrors.KindInvalidInput, "plugin.Compose 需要非 nil 的 Host")
+	}
+	var cfg composeConfig
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	selected, err := h.selectStarted(cfg)
 	if err != nil {
-		return err
+		return builder.Spec{}, err
 	}
 	contributions := make([]Contribution, len(selected))
 	for i, p := range selected {
 		c, err := p.Contribute(ctx, h.envs[p.Name()])
 		if err != nil {
-			return fmt.Errorf("插件 %q 贡献失败：%w", p.Name(), err)
+			return builder.Spec{}, fmt.Errorf("插件 %q 贡献失败：%w", p.Name(), err)
 		}
 		contributions[i] = c
 	}
 	if err := validate(selected, contributions); err != nil {
-		return err
+		return builder.Spec{}, err
 	}
-	toolset, err := collectTools(contributions, cfg.dispatch)
+	if err := checkRemovals(selected, contributions, cfg); err != nil {
+		return builder.Spec{}, err
+	}
+	toolset, err := collectTools(contributions, cfg.dispatch, cfg.excludeTools)
 	if err != nil {
-		return err
+		return builder.Spec{}, err
 	}
-	apply(b, selected, contributions, toolset)
-	return nil
+	return mergeSpec(hostSpec, selected, contributions, toolset, cfg.removeHooks, cfg.removeMiddleware), nil
 }
 
-func (h *Host) selectStarted(cfg installConfig) ([]Plugin, error) {
+func (h *Host) selectStarted(cfg composeConfig) ([]Plugin, error) {
 	h.mu.Lock()
 	state := h.state
 	h.mu.Unlock()
 	if state != hostStarted {
-		return nil, agentErrors.New(agentErrors.CodeInvalidConfig, "Host 未启动或已停止，Install 前须先调用 Start").WithComponent("plugin").WithOperation("install")
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "Host 未启动或已停止，Compose 前须先调用 Start")
 	}
 	if !cfg.onlySet {
 		return append([]Plugin(nil), h.order...), nil
 	}
 	if len(cfg.only) == 0 {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "Only 至少需要一个插件名").WithComponent("plugin").WithOperation("select")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "Only 至少需要一个插件名")
 	}
 	wanted := map[string]bool{}
 	var unknown []error
 	for _, name := range cfg.only {
 		if _, ok := h.envs[name]; !ok {
-			unknown = append(unknown, agentErrors.Newf(agentErrors.CodeNotFound, "插件 %q 未注册", name).WithComponent("plugin").WithOperation("select_started"))
+			unknown = append(unknown, agentErrors.Newf(agentErrors.KindNotFound, "插件 %q 未注册", name))
 		}
 		wanted[name] = true
 	}
@@ -113,7 +164,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 	claim := func(kind, key, plugin string) {
 		k := kind + "\x00" + key
 		if prev, ok := owners[k]; ok {
-			errs = append(errs, agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件 %q 与 %q 提供了同名%s %q", prev, plugin, kind, key).WithComponent("plugin").WithOperation("validate"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 与 %q 提供了同名%s %q", prev, plugin, kind, key))
 			return
 		}
 		owners[k] = plugin
@@ -121,7 +172,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 	for i, p := range selected {
 		name, c := p.Name(), cs[i]
 		bad := func(format string, args ...any) {
-			errs = append(errs, agentErrors.Newf(agentErrors.CodeInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)).WithComponent("plugin").WithOperation("validate"))
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)))
 		}
 		for j, t := range c.Tools {
 			if t == nil {
@@ -150,14 +201,6 @@ func validate(selected []Plugin, cs []Contribution) error {
 			}
 			claim("提示词上下文", s.Name, name)
 		}
-		for j, s := range c.PreSteps {
-			if strings.TrimSpace(s.Identity) == "" {
-				bad("第 %d 个 PreStep 缺少 Identity", j)
-			}
-			if s.Hook == nil {
-				bad("第 %d 个 PreStep 的 Hook 为 nil", j)
-			}
-		}
 		for j, m := range c.Middleware {
 			if m == nil {
 				bad("第 %d 个中间件为 nil", j)
@@ -165,12 +208,15 @@ func validate(selected []Plugin, cs []Contribution) error {
 			}
 			claim("中间件", m.Name(), name)
 		}
-		nilHooks(bad, "RequestHook", c.RequestHooks)
-		nilHooks(bad, "RequestError", c.RequestErrors)
-		nilHooks(bad, "TurnStopping", c.TurnStopping)
-		for j, cb := range c.Callbacks {
-			if cb == nil {
-				bad("第 %d 个回调为 nil", j)
+		hookRules(bad, "PreStep", c.PreSteps)
+		hookRules(bad, "ToolFilter", c.ToolFilters)
+		hookRules(bad, "RequestHook", c.RequestHooks)
+		hookRules(bad, "RequestError", c.RequestErrors)
+		hookRules(bad, "ResponseHook", c.ResponseHooks)
+		hookRules(bad, "TurnStopping", c.TurnStopping)
+		for j, o := range c.Offloads {
+			if o == nil {
+				bad("第 %d 个 Offload 为 nil", j)
 			}
 		}
 		if c.MaxRecoveries < 0 {
@@ -180,12 +226,75 @@ func validate(selected []Plugin, cs []Contribution) error {
 	return errors.Join(errs...)
 }
 
-func nilHooks[F any](bad func(string, ...any), kind string, hooks []F) {
-	for j, h := range hooks {
-		if isNilFunc(h) {
+// checkRemovals 要求每个排除项都命中所选插件的贡献：拼错的名字若被静默忽略，宿主想禁用的工具或钩子会照样生效。
+func checkRemovals(selected []Plugin, cs []Contribution, cfg composeConfig) error {
+	toolNames, hookNames, mwNames := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i, p := range selected {
+		c := cs[i]
+		for _, t := range c.Tools {
+			toolNames[t.Name()] = true
+		}
+		for _, m := range c.Middleware {
+			mwNames[m.Name()] = true
+		}
+		addHookNames(hookNames, p, c.PreSteps)
+		addHookNames(hookNames, p, c.ToolFilters)
+		addHookNames(hookNames, p, c.RequestHooks)
+		addHookNames(hookNames, p, c.RequestErrors)
+		addHookNames(hookNames, p, c.ResponseHooks)
+		addHookNames(hookNames, p, c.TurnStopping)
+	}
+	var errs []error
+	for _, r := range []struct {
+		kind       string
+		want, have map[string]bool
+	}{
+		{"工具", cfg.excludeTools, toolNames},
+		{"钩子", cfg.removeHooks, hookNames},
+		{"中间件", cfg.removeMiddleware, mwNames},
+	} {
+		for _, name := range slices.Sorted(maps.Keys(r.want)) {
+			if !r.have[name] {
+				errs = append(errs, agentErrors.Newf(agentErrors.KindNotFound, "要排除的%s %q 不在所选插件的贡献中", r.kind, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func addHookNames[F any](set map[string]bool, p Plugin, rules []builder.HookRule[F]) {
+	for _, r := range pluginRules(p, rules) {
+		set[r.Spec.Name] = true
+	}
+}
+
+func hookRules[F any](bad func(string, ...any), kind string, rules []builder.HookRule[F]) {
+	for j, r := range rules {
+		if strings.TrimSpace(r.Spec.Name) == "" {
+			bad("第 %d 个 %s 钩子缺少 Spec.Name", j, kind)
+		}
+		if isNilFunc(r.Hook) {
 			bad("第 %d 个 %s 钩子为 nil", j, kind)
 		}
 	}
+}
+
+// pluginRules 把钩子声明改写到插件命名空间，避免不同插件同名，并让插件版本进入持久意图。
+func pluginRules[F any](p Plugin, rules []builder.HookRule[F]) []builder.HookRule[F] {
+	out := make([]builder.HookRule[F], len(rules))
+	for i, r := range rules {
+		r.Spec.Name = "plugin/" + p.Name() + "/" + r.Spec.Name
+		version := p.Version()
+		if r.Spec.Version != "" {
+			version += "/" + r.Spec.Version
+		}
+		r.Spec.Version = version
+		if r.Spec.Owner == "" {
+			r.Spec.Owner = p.Name()
+		}
+		out[i] = r
+	}
+	return out
 }
 
 // isNilFunc 判断函数类型的值是否为 nil；钩子都是函数类型，装进 any 后不能直接与 nil 比较。
@@ -194,10 +303,29 @@ func isNilFunc[F any](f F) bool {
 	return v.Kind() == reflect.Func && v.IsNil()
 }
 
-func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfaces.Tool, error) {
+func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []builder.HookRule[F] {
+	if len(removed) == 0 || len(rules) == 0 {
+		return rules
+	}
+	out := make([]builder.HookRule[F], 0, len(rules))
+	for _, r := range rules {
+		if removed[r.Spec.Name] {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map[string]bool) ([]interfaces.Tool, error) {
 	var all []interfaces.Tool
 	for _, c := range cs {
-		all = append(all, c.Tools...)
+		for _, t := range c.Tools {
+			if exclude[t.Name()] {
+				continue
+			}
+			all = append(all, t)
+		}
 	}
 	if dispatch == nil || len(all) == 0 {
 		return all, nil
@@ -215,26 +343,62 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig) ([]interfac
 	return d.Tools(), nil
 }
 
-func apply[S core.State](b *builder.AgentBuilder[S], selected []Plugin, cs []Contribution, toolset []interfaces.Tool) {
-	b.WithTools(toolset...)
-	var recoveries []builder.RequestErrorHook
-	maxRecoveries := 0
+func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks, removedMiddleware map[string]bool) builder.Spec {
+	out := host
+	out.Tools = slices.Concat(toolset, host.Tools)
+
+	var (
+		sections      []builder.PromptSection
+		contexts      []builder.PromptContext
+		preSteps      []builder.HookRule[builder.PreStepHook]
+		toolFilters   []builder.HookRule[builder.ToolFilterHook]
+		requestHooks  []builder.HookRule[builder.RequestHook]
+		requestErrors []builder.HookRule[builder.RequestErrorHook]
+		responseHooks []builder.HookRule[builder.ResponseHook]
+		turnStopping  []builder.HookRule[builder.TurnStoppingHook]
+		offloads      []*contextpolicy.Offload
+		mws           = make([]middleware.Middleware, 0)
+		hasRecoveries bool
+		maxRecoveries int
+	)
 	for i, p := range selected {
 		c := cs[i]
-		prefix := "plugin/" + p.Name() + "@" + p.Version() + "/"
-		b.WithPromptSections(c.PromptSections...)
-		b.WithPromptContexts(c.PromptContexts...)
-		for _, s := range c.PreSteps {
-			b.WithIdentifiedPreStep(prefix+s.Identity, s.Hook)
+		sections = append(sections, c.PromptSections...)
+		contexts = append(contexts, c.PromptContexts...)
+		preSteps = append(preSteps, filterRules(pluginRules(p, c.PreSteps), removedHooks)...)
+		toolFilters = append(toolFilters, filterRules(pluginRules(p, c.ToolFilters), removedHooks)...)
+		requestHooks = append(requestHooks, filterRules(pluginRules(p, c.RequestHooks), removedHooks)...)
+		filteredErrs := filterRules(pluginRules(p, c.RequestErrors), removedHooks)
+		if len(filteredErrs) > 0 {
+			requestErrors = append(requestErrors, filteredErrs...)
+			hasRecoveries = true
 		}
-		b.WithRequestHook(c.RequestHooks...)
-		b.WithTurnStopping(c.TurnStopping...)
-		b.WithMiddleware(c.Middleware...)
-		b.WithCallbacks(c.Callbacks...)
-		recoveries = append(recoveries, c.RequestErrors...)
+		responseHooks = append(responseHooks, filterRules(pluginRules(p, c.ResponseHooks), removedHooks)...)
+		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
+		offloads = append(offloads, c.Offloads...)
+		for _, mw := range c.Middleware {
+			if mw != nil && removedMiddleware[mw.Name()] {
+				continue
+			}
+			mws = append(mws, mw)
+		}
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
-	if len(recoveries) > 0 {
-		b.WithRequestError(maxRecoveries, recoveries...)
+
+	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
+	out.Middleware = slices.Concat(mws, host.Middleware)
+	out.Context.Offloads = slices.Concat(offloads, host.Context.Offloads)
+	out.Context.PromptSections = slices.Concat(sections, host.Context.PromptSections)
+	out.Context.PromptContexts = slices.Concat(contexts, host.Context.PromptContexts)
+	out.Hooks.PreStep = slices.Concat(preSteps, host.Hooks.PreStep)
+	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
+	out.Hooks.RequestHooks = slices.Concat(requestHooks, host.Hooks.RequestHooks)
+	out.Hooks.RequestErrorHooks = slices.Concat(requestErrors, host.Hooks.RequestErrorHooks)
+	out.Hooks.ResponseHooks = slices.Concat(responseHooks, host.Hooks.ResponseHooks)
+	out.Hooks.TurnStopping = slices.Concat(turnStopping, host.Hooks.TurnStopping)
+
+	if host.Loop.MaxRequestRecoveries == 0 && hasRecoveries {
+		out.Loop.MaxRequestRecoveries = maxRecoveries
 	}
+	return out
 }

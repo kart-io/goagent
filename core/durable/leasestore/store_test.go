@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // stubBackend 只实现租约的获取与释放，记录引擎的调用；其余方法未实现，调用即 panic。
@@ -66,38 +65,50 @@ func TestLockFailureLeavesNoState(t *testing.T) {
 		// calls 是后端被调用的次数，released 是引擎补偿释放的次数。
 		calls, released int
 	}{
-		{name: "已取消的调用方不触达后端",
+		{
+			name: "已取消的调用方不触达后端",
 			ctx: func() (context.Context, context.CancelFunc) {
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
 				return ctx, cancel
 			},
-			wantErr: []error{agentErrors.ErrLockUnavailable, context.Canceled}},
-		{name: "已过期的调用方不触达后端",
+			wantErr: []error{durable.ErrLockUnavailable, context.Canceled},
+		},
+		{
+			name: "已过期的调用方不触达后端",
 			ctx: func() (context.Context, context.CancelFunc) {
 				return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			},
-			wantErr: []error{agentErrors.ErrLockUnavailable, context.DeadlineExceeded}},
-		{name: "后端错误原样返回",
+			wantErr: []error{durable.ErrLockUnavailable, context.DeadlineExceeded},
+		},
+		{
+			name: "后端错误原样返回",
 			acquire: func(context.CancelFunc) func(context.Context, Lease) (bool, error) {
 				return func(context.Context, Lease) (bool, error) { return false, boom }
 			},
-			wantErr: []error{boom}, calls: 1},
-		{name: "结果不确定时补偿释放",
+			wantErr: []error{boom}, calls: 1,
+		},
+		{
+			name: "结果不确定时补偿释放",
 			acquire: func(context.CancelFunc) func(context.Context, Lease) (bool, error) {
 				return func(context.Context, Lease) (bool, error) { return false, Uncertain(boom) }
 			},
-			wantErr: []error{boom}, calls: 1, released: 1},
-		{name: "获取成功后才发现取消须释放",
+			wantErr: []error{boom}, calls: 1, released: 1,
+		},
+		{
+			name: "获取成功后才发现取消须释放",
 			acquire: func(cancel context.CancelFunc) func(context.Context, Lease) (bool, error) {
 				return func(context.Context, Lease) (bool, error) { cancel(); return true, nil }
 			},
-			wantErr: []error{agentErrors.ErrLockUnavailable, context.Canceled}, calls: 1, released: 1},
-		{name: "等待他人释放时取消",
+			wantErr: []error{durable.ErrLockUnavailable, context.Canceled}, calls: 1, released: 1,
+		},
+		{
+			name: "等待他人释放时取消",
 			acquire: func(cancel context.CancelFunc) func(context.Context, Lease) (bool, error) {
 				return func(context.Context, Lease) (bool, error) { cancel(); return false, nil }
 			},
-			wantErr: []error{agentErrors.ErrLockUnavailable, context.Canceled}, calls: 1},
+			wantErr: []error{durable.ErrLockUnavailable, context.Canceled}, calls: 1,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -146,7 +157,7 @@ func TestUnlockReleasesOnceAndCloseRejectsLock(t *testing.T) {
 func TestSaveRequiresHeldLock(t *testing.T) {
 	s := newTestStore(t, &stubBackend{})
 	err := s.Save(context.Background(), "run", snapshotForTest())
-	require.ErrorIs(t, err, agentErrors.ErrLeaseLost)
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
 }
 
 func TestNewRejectsInvalidConfig(t *testing.T) {

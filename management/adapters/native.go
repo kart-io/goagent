@@ -18,10 +18,10 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
-// NativeFactory 由宿主提供固定实现版本的 Builder；适配器强制绑定管理身份与日志。
+// NativeFactory 由宿主提供固定实现版本的 Spec；适配器强制绑定管理身份与日志。
 type NativeFactory struct {
 	Check      func(context.Context, mg.Version) error
-	BuildAgent func(context.Context, mg.Version, mg.Resources, tools.Approver) (*builder.SimpleAgentBuilder, func(context.Context) error, error)
+	BuildAgent func(context.Context, mg.Version, mg.Resources, tools.Approver) (builder.Spec, func(context.Context) error, error)
 	// Observe 可选：Run 对每个收到的事件先调用它再折叠结果；Inspect 的只读重放不调用。
 	// 钩子不影响任务结果，panic 会被忽略。
 	Observe func(ctx context.Context, task mg.Task, ev builder.AgentEvent)
@@ -29,21 +29,25 @@ type NativeFactory struct {
 
 func (f NativeFactory) Validate(ctx context.Context, v mg.Version) (mg.Capabilities, error) {
 	if f.BuildAgent == nil || f.Check == nil {
-		return mg.Capabilities{}, agentErrors.ErrManagementInvalid
+		return mg.Capabilities{}, mg.ErrManagementInvalid
 	}
 	return mg.Capabilities{Reconcile: true, Approval: true, Fork: true, Input: true}, f.Check(ctx, v)
 }
 
 func (f NativeFactory) Build(ctx context.Context, v mg.Version, r mg.Resources) (mg.Binding, error) {
-	b, cleanup, err := f.BuildAgent(ctx, v, r, approver{r: r})
+	spec, cleanup, err := f.BuildAgent(ctx, v, r, approver{r: r})
 	binding := mg.Binding{Cleanup: cleanup}
 	if err != nil {
 		return binding, err
 	}
-	if b == nil {
-		return binding, agentErrors.ErrManagementInvalid
+	if spec.Client == nil {
+		return binding, mg.ErrManagementInvalid
 	}
-	agent, err := b.WithSessionID(r.Session.LogID).WithSessionLog(r.Sessions).WithDurableScope(v.AgentID + "@" + v.Version + "/" + v.ConfigHash).WithAgentID(v.AgentID).BuildContext(ctx)
+	spec.Identity.SessionID = r.Session.LogID
+	spec.Context.SessionLog = r.Sessions
+	spec.Identity.DurableScope = v.AgentID + "@" + v.Version + "/" + v.ConfigHash
+	spec.Identity.AgentID = v.AgentID
+	agent, err := builder.Build(ctx, spec)
 	if err != nil {
 		return binding, err
 	}
@@ -78,7 +82,7 @@ type structuredImage struct {
 // userInput 仅在顶层对象含 images 键时调用，按严格结构解码。
 func userInput(raw json.RawMessage) (builder.UserInput, error) {
 	invalid := func(format string, args ...any) error {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, format, args...).WithComponent("management").WithOperation("input")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, format, args...)
 	}
 	var in structuredInput
 	if err := json.Unmarshal(raw, &in, json.Strict); err != nil {
@@ -148,7 +152,7 @@ func (n *native) run(ctx context.Context, spec mg.RunSpec, observe func(context.
 		if waits := durable.Waits(err); waits != nil {
 			return mg.RunResult{Outcome: "waiting", Waits: mg.WaitPoints(waits)}, err
 		}
-		if refs := toolOperations(err); len(refs) > 0 && errors.Is(err, agentErrors.ErrOperationAttention) {
+		if refs := toolOperations(err); len(refs) > 0 && errors.Is(err, durable.ErrOperationAttention) {
 			return mg.RunResult{Outcome: "attention", Operations: refs}, err
 		}
 		// 取消时终止事件可能被丢弃，按 builder 约定以 ctx.Err() 为准。
@@ -161,7 +165,7 @@ func (n *native) run(ctx context.Context, spec mg.RunSpec, observe func(context.
 		if cerr := ctx.Err(); cerr != nil {
 			return mg.RunResult{}, cerr
 		}
-		return mg.RunResult{}, agentErrors.Newf(agentErrors.CodeInvalidOutput, "生产者退出时没有确定结果").WithComponent("management")
+		return mg.RunResult{}, agentErrors.Newf(agentErrors.KindInternal, "生产者退出时没有确定结果")
 	}
 	raw, err := json.Marshal(output.Result)
 	return mg.RunResult{Outcome: "completed", Output: raw}, err
@@ -200,7 +204,7 @@ type approver struct{ r mg.Resources }
 func hash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
 	if req.Call == nil || req.Call.CallID == "" || a.r.ApprovalReader == nil {
-		return tools.ApprovalResult{}, agentErrors.ErrManagementInvalid
+		return tools.ApprovalResult{}, mg.ErrManagementInvalid
 	}
 	intent, err := json.Marshal(struct {
 		Tool, CallID, Key string
@@ -210,21 +214,18 @@ func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools
 		return tools.ApprovalResult{}, err
 	}
 	intentHash := hash(intent)
-	info, err := json.Marshal(map[string]any{"kind": "approval", "intent_hash": intentHash, "tool": req.Call.Tool, "reason": req.Reason, "arguments": req.Call.Args})
-	if err != nil {
-		return tools.ApprovalResult{}, err
-	}
-	raw, err := durable.AwaitInput(durable.AllowInterrupt(ctx), "management/approval/"+req.Call.CallID, info, func(raw json.RawMessage) error {
+	info := map[string]any{"kind": "approval", "intent_hash": intentHash, "tool": req.Call.Tool, "reason": req.Reason, "arguments": req.Call.Args}
+	raw, err := durable.Await(durable.AllowInterrupt(ctx), durable.WaitToken[json.RawMessage]("management/approval/"+req.Call.CallID), info, func(raw json.RawMessage) error {
 		var answer mg.ApprovalAnswer
 		if json.Unmarshal(raw, &answer) != nil || answer.IntentHash != intentHash || (answer.Decision != "approve" && answer.Decision != "reject") {
-			return agentErrors.ErrManagementInvalid
+			return mg.ErrManagementInvalid
 		}
 		ap, e := a.r.ApprovalReader(ctx, answer.ApprovalID)
 		if e != nil {
 			return e
 		}
 		if ap.TaskID != a.r.Task.ID || ap.Wait.IntentHash != intentHash || ap.Decision != answer.Decision || (ap.State != "approved" && ap.State != "rejected") {
-			return agentErrors.ErrManagementForbidden
+			return mg.ErrManagementForbidden
 		}
 		return nil
 	})
@@ -241,5 +242,5 @@ func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools
 	case "reject":
 		return tools.ApprovalResult{Outcome: tools.ApprovalRejected, Feedback: "审批人已拒绝此操作"}, nil
 	}
-	return tools.ApprovalResult{}, fmt.Errorf("%w：未知审批决定", agentErrors.ErrManagementInvalid)
+	return tools.ApprovalResult{}, fmt.Errorf("%w：未知审批决定", mg.ErrManagementInvalid)
 }

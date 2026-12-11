@@ -16,8 +16,8 @@ func TestImportRulesUseCurrentModuleAndLayeredExceptions(t *testing.T) {
 		bad       bool
 	}{
 		{"core/sub/x.go", "tools/compute", true},
-		{"builder/new.go", "middleware", true},
-		{"parsers/x.go", "middleware", true},
+		{"core/x.go", "parsers", true},
+		{"parsers/x.go", "builder", true},
 		{"tools/x.go", "core", false},
 		{"tools/x.go", "tools/middleware", true},
 		{"tools/x_test.go", "tools/middleware", false},
@@ -118,7 +118,7 @@ func TestCanonicalConstantsDoNotGainForwardingEntrypoints(t *testing.T) {
 	}{
 		{"interfaces/roles.go", `package interfaces; import c "github.com/kart-io/goagent/constants"; const RoleUser = c.RoleUser`, true},
 		{"core/timeout.go", `package core; import c "github.com/kart-io/goagent/constants"; const timeout = (c.DefaultToolTimeout)`, true},
-		{"tools/codes.go", `package tools; import e "github.com/kart-io/goagent/errors"; const CodeToolFailure = e.CodeToolExecution`, true},
+		{"tools/codes.go", `package tools; import e "github.com/kart-io/goagent/errors"; const CodeToolFailure = e.KindInternal`, true},
 		{"constants/defaults.go", `package constants; import "time"; const Timeout = 5*time.Second`, false},
 		{"tools/policy/policy.go", `package policy; type Decision string; const Allow Decision="allow"`, false},
 		{"llm/custom.go", `package llm; import c "github.com/kart-io/goagent/constants"; const Custom c.Provider = "minimax"`, false},
@@ -131,45 +131,10 @@ func TestCanonicalConstantsDoNotGainForwardingEntrypoints(t *testing.T) {
 	}
 }
 
-// 按真实导入路径识别错误构造，覆盖别名、局部遮蔽和独立工具边界。
-func TestFrameworkErrorsUseStructuredConstruction(t *testing.T) {
-	for _, tc := range []struct {
-		file, src string
-		bad       bool
-	}{
-		{"core/x.go", `package core; import "errors"; var err = errors.New("failure")`, true},
-		{"memory/x.go", `package memory; import stdErrors "errors"; func f() error { return stdErrors.New("failure") }`, true},
-		{"core/x.go", `package core; import "errors"; var makeError = errors.New`, true},
-		{"core/x.go", `package core; import . "errors"; var err = New("failure")`, true},
-		{"core/x.go", `package core; import "errors"; func f(err error) bool { return errors.Is(err, nil) }`, false},
-		{"core/x.go", `package core; import "errors"; func f(err error) error { return errors.Join(err, nil) }`, false},
-		{"core/x.go", `package core; import "errors"; func f(err error) bool { return errors.As(err, new(*structError)) }`, false},
-		{"core/x.go", `package core; import errors "github.com/kart-io/goagent/errors"; var err = errors.New(errors.CodeInternal, "failure")`, false},
-		{"core/x.go", `package core; import "errors"; func f() { errors := struct{ New func(string) error }{}; _ = errors.New("local") }`, false},
-		{"core/x_test.go", `package core; import "errors"; var err = errors.New("injected")`, false},
-		{"errors/sentinels.go", `package errors; import stdErrors "errors"; var err = stdErrors.New("sentinel")`, false},
-		{"codec/yaml/yaml.go", `package yaml; import "errors"; var err = errors.New("format")`, false},
-		{"harness/env/localfs.go", `package env; import "errors"; var err = errors.New("path")`, false},
-		{"harness/env_extra/x.go", `package envextra; import "errors"; var err = errors.New("failure")`, true},
-		{"examples/demo/main.go", `package main; import "errors"; var err = errors.New("flag")`, false},
-		{"scripts/probe/main.go", `package main; import "errors"; var err = errors.New("flag")`, false},
-		{"testing/panictest/helper.go", `package panictest; import "errors"; var err = errors.New("injected")`, false},
-		{"cmd/host/main.go", `package main; import "errors"; var err = errors.New("flag")`, false},
-		{"evaluation/hitlbench/cmd/run/main.go", `package main; import "errors"; var err = errors.New("flag")`, false},
-		{"evaluation/budget.go", `package evaluation; import "errors"; var err = errors.New("budget")`, true},
-		{"core/cmd/x.go", `package command; import "errors"; var err = errors.New("failure")`, true},
-	} {
-		fset := token.NewFileSet()
-		node, err := parser.ParseFile(fset, tc.file, tc.src, 0)
-		require.NoError(t, err)
-		require.Equal(t, tc.bad, len(inspect(fset, tc.file, node)) > 0, tc.file+": "+tc.src)
-	}
-}
-
 func TestCacheCanImportOnlyRootErrors(t *testing.T) {
 	require.False(t, forbidden("cache/base.go", module+"errors"))
 	require.True(t, forbidden("cache/base.go", module+"errors/sub"))
-	require.True(t, forbidden("errors/sentinels.go", module+"cache"))
+	require.True(t, forbidden("errors/error.go", module+"cache"))
 }
 
 func TestCacheCanImportOnlyRootInterfaces(t *testing.T) {
@@ -178,26 +143,8 @@ func TestCacheCanImportOnlyRootInterfaces(t *testing.T) {
 	require.True(t, forbidden("interfaces/cache.go", module+"cache"))
 }
 
-func TestScanEnforcesErrorConstructionOutsideIndependentTools(t *testing.T) {
-	root := t.TempDir()
-	for name, src := range map[string]string{
-		"core/a.go":                    "package core\nimport plain \"errors\"\nvar err = plain.New(\"failure\")\n",
-		"evaluation/budget.go":         "package evaluation\nimport \"errors\"\nvar err = errors.New(\"budget\")\n",
-		"evaluation/x/cmd/run/main.go": "package main\nimport \"errors\"\nvar err = errors.New(\"flag\")\n",
-		"core/a_test.go":               "package core\nimport \"errors\"\nvar err = errors.New(\"injected\")\n",
-		"harness/env/localfs.go":       "package env\nimport \"errors\"\nvar err = errors.New(\"path\")\n",
-	} {
-		path := filepath.Join(root, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
-	}
-	count, err := scan(root)
-	require.NoError(t, err)
-	require.Equal(t, 2, count)
-}
-
 func TestExecutionFacadeCannotBeImportedByLowerLayers(t *testing.T) {
-	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "parsers/x.go", "middleware/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "parsers/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"execution"), file)
 	}
 	for _, file := range []string{"execution/scope.go", "examples/host/main.go", "evaluation/executionbench/probe.go", "cmd/host/main.go"} {
@@ -215,7 +162,7 @@ func TestPluginIsTopLevel(t *testing.T) {
 }
 
 func TestMultiagentIsAboveMechanismLayers(t *testing.T) {
-	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "parsers/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "middleware/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "parsers/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"multiagent"), file)
 	}
 	for _, file := range []string{"examples/multi-agent-patterns/main.go", "execution/scope.go", "plugin/install.go", "evaluation/bench/x.go", "testing/mocks/x.go"} {
@@ -274,66 +221,6 @@ func TestScanChecksTestFilesForFormatLibsOnly(t *testing.T) {
 	count, err := scan(root)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
-}
-
-// 格式化业务错误必须有分类，标准错误链包装保持原构造语义。
-func TestFormattedBusinessErrorConstruction(t *testing.T) {
-	for _, tc := range []struct {
-		file, src string
-		bad       bool
-	}{
-		{"core/x.go", `package x; import "fmt"; var e=fmt.Errorf("invalid input %d",1)`, true},
-		{"core/x.go", `package x; import f "fmt"; var e=f.Errorf("invalid input")`, true},
-		{"core/x.go", `package x; import "fmt"; var e=fmt.Errorf("literal %%w")`, true},
-		{"core/x.go", `package x; import "fmt"; var e=fmt.Errorf("% %w")`, true},
-		{"core/x.go", `package x; import "fmt"; var e=fmt.Errorf("%*%w",1)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("wrapped: %w",cause)`, false},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=(fmt.Errorf)("wrapped: %w",cause)`, false},
-		{"core/x.go", `package x; import f "fmt"; var cause error; var e=(((f.Errorf)))("wrapped: %w",cause)`, false},
-		{"core/x.go", `package x; import "fmt"; var e=(fmt.Errorf)("invalid input")`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("wrapped: %[1]w",cause)`, false},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[1]2w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[1].2w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[1][1]w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[0]w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%10000010w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%.10000010w",cause)`, true},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%w %10000010w",cause,cause)`, false},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[2]*[1]w",cause,1)`, false},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("%[2]*.[3]*[1]w",cause,4,2)`, false},
-		{"core/x.go", `package x; import "fmt"; var cause error; var e=fmt.Errorf("prefix " + "%w",cause)`, false},
-		{"core/x.go", `package x; import "fmt"; var a,b error; var e=fmt.Errorf("%w: %w",a,b)`, false},
-		{"core/x.go", `package x; import "fmt"; var newError=fmt.Errorf`, true},
-		{"core/x.go", `package x; import . "fmt"; var e=Errorf("invalid")`, true},
-		{"core/x.go", `package x; import "fmt"; var format string; var e=fmt.Errorf(format)`, true},
-		{"core/x.go", `package x; import "fmt"; func f(){fmt:=struct{Errorf func(string)error}{}; _=fmt.Errorf("local")}`, false},
-		{"core/x.go", `package x; import e "github.com/kart-io/goagent/errors"; var err=e.Newf(e.CodeInvalidInput,"invalid %d",1)`, false},
-		{"codec/x.go", `package x; import "fmt"; var e=fmt.Errorf("invalid %d",1)`, false},
-		{"core/durable/storetest/x.go", `package x; import "fmt"; var e=fmt.Errorf("injected %d",1)`, false},
-		{"evaluation/agentbench/run.go", `package x; import "fmt"; var e=fmt.Errorf("invalid %d",1)`, true},
-	} {
-		fset := token.NewFileSet()
-		node, err := parser.ParseFile(fset, tc.file, tc.src, 0)
-		require.NoError(t, err)
-		require.Equal(t, tc.bad, len(inspect(fset, tc.file, node)) > 0, tc.file+": "+tc.src)
-	}
-}
-
-func TestScanEnforcesFormattedErrorBoundary(t *testing.T) {
-	root := t.TempDir()
-	for file, src := range map[string]string{
-		"core/plain.go":                     "package core\nimport f \"fmt\"\nvar e=f.Errorf(\"input %d\",1)\n",
-		"core/wrapped.go":                   "package core\nimport \"fmt\"\nvar cause error\nvar e=fmt.Errorf(\"operation: %w\",cause)\n",
-		"core/injected_test.go":             "package core\nimport \"fmt\"\nvar e=fmt.Errorf(\"injected %d\",1)\n",
-		"core/durable/storetest/helpers.go": "package storetest\nimport \"fmt\"\nvar e=fmt.Errorf(\"injected %d\",1)\n",
-	} {
-		p := filepath.Join(root, file)
-		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
-		require.NoError(t, os.WriteFile(p, []byte(src), 0o644))
-	}
-	findings, err := scan(root)
-	require.NoError(t, err)
-	require.Equal(t, 1, findings)
 }
 
 // 管理层可以装配执行能力，执行基础层不能反向依赖它或外部具体后端。

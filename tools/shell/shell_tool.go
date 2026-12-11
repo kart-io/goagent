@@ -112,9 +112,6 @@ func (s *ShellTool) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 1}
 }
 
-// shellMetachars 是 shell 会解释的字符，换行在 bash -c 中等同于命令分隔符
-const shellMetachars = ";|&`$><\n\r"
-
 // The output cap is an anti-abuse cap rather than a policy limit: the command
 // and its arguments come from the model, and unbounded output would be held in
 // memory and returned to it whole. For that reason 0 means the default here,
@@ -144,7 +141,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 // run 执行 shell 命令
 func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(s.Name())
 	if s.invalid != nil {
 		return nil, s.invalid
 	}
@@ -160,7 +157,6 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 		output, err := resp.ValidationError("command not allowed: "+command,
 			"command", command,
 			"allowed_commands", s.GetAllowedCommands())
-		// 添加 Metadata 以保持向后兼容性
 		output.Metadata = map[string]interface{}{
 			"allowed_commands": s.GetAllowedCommands(),
 		}
@@ -202,14 +198,14 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	defer cancel()
 
 	// Validate command to prevent shell injection
-	if strings.ContainsAny(command, shellMetachars) {
+	if strings.ContainsAny(command, shared.ShellMetachars) {
 		return resp.ValidationError("command contains potentially dangerous characters",
 			"command", command,
-			"dangerous_chars", strings.Split(shellMetachars, ""))
+			"dangerous_chars", strings.Split(shared.ShellMetachars, ""))
 	}
 
 	// 构建命令
-	cmd := exec.CommandContext(cmdCtx, command, args...)
+	cmd := exec.CommandContext(cmdCtx, command, args...) // #nosec G204 -- 只有命令名受白名单限制，参数由模型决定，风险见 NewShellTool 的说明
 	processgroup.Configure(cmd)
 	cmd.WaitDelay = time.Second
 	defer func() { _ = processgroup.Kill(cmd) }()
@@ -219,9 +215,10 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	// 执行命令
 	output := limitedBuffer{limit: s.maxOutput}
 	cmd.Stdout, cmd.Stderr = &output, &output
+	// wallclock: 测量子进程执行真实墙钟耗时。
 	startTime := time.Now()
 	err = cmd.Run()
-	duration := time.Since(startTime)
+	duration := time.Since(startTime) // wallclock: 测量子进程执行真实墙钟耗时。
 
 	exitCode := 0
 	if cmd.ProcessState != nil {
@@ -284,7 +281,7 @@ func (s *ShellTool) resolveWorkDir(workDir string) (string, error) {
 		return "", fmt.Errorf("resolve work_dir: %w", err)
 	}
 	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) && rel != "." {
-		return "", agentErrors.Newf(agentErrors.CodeToolValidation, "work_dir must stay inside the root dir")
+		return "", agentErrors.Newf(agentErrors.KindInvalidInput, "work_dir must stay inside the root dir")
 	}
 	return resolved, nil
 }
@@ -306,13 +303,12 @@ func (s *ShellTool) IsCommandAllowed(command string) bool {
 // ExecuteScript 执行脚本的便捷方法
 // 注意：此方法要求 "bash" 命令必须在白名单中
 func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args []string) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("ExecuteScript")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	// 安全检查：验证 bash 命令是否在白名单中
 	if !s.allowedCommands["bash"] && !s.allowedCommands["sh"] {
 		output, err := resp.ValidationError("bash or sh command must be in whitelist to execute scripts",
 			"allowed_commands", s.GetAllowedCommands())
-		// 添加 Metadata 以保持向后兼容性
 		output.Metadata = map[string]interface{}{
 			"allowed_commands": s.GetAllowedCommands(),
 		}
@@ -330,7 +326,7 @@ func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args [
 // ExecutePipeline 执行管道命令的便捷方法
 // 注意：此方法会验证管道中的每个命令是否在白名单中
 func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("ExecutePipeline")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	// 安全检查：验证每个命令都在白名单中
 	for _, cmd := range commands {
@@ -341,10 +337,10 @@ func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*in
 		}
 
 		// 管道经 bash -c 执行，参数中的元字符会绕过白名单
-		if strings.ContainsAny(cmd, shellMetachars) {
+		if strings.ContainsAny(cmd, shared.ShellMetachars) {
 			return resp.ValidationError("command in pipeline contains potentially dangerous characters",
 				"command", cmd,
-				"dangerous_chars", strings.Split(shellMetachars, ""))
+				"dangerous_chars", strings.Split(shared.ShellMetachars, ""))
 		}
 
 		cmdName := fields[0]
@@ -352,7 +348,6 @@ func (s *ShellTool) ExecutePipeline(ctx context.Context, commands []string) (*in
 			output, err := resp.ValidationError("command not allowed in pipeline: "+cmdName,
 				"disallowed_command", cmdName,
 				"allowed_commands", s.GetAllowedCommands())
-			// 添加 Metadata 以保持向后兼容性
 			output.Metadata = map[string]interface{}{
 				"disallowed_command": cmdName,
 				"allowed_commands":   s.GetAllowedCommands(),
@@ -432,8 +427,7 @@ func (b *ShellToolBuilder) Build() *ShellTool {
 	case b.maxOutput > 0:
 		tool.maxOutput = b.maxOutput
 	case b.maxOutput < 0:
-		tool.invalid = agentErrors.New(agentErrors.CodeInvalidConfig, "shell tool output cap must be positive, 0 or UnlimitedOutput").
-			WithComponent("shell_tool").WithOperation("build")
+		tool.invalid = agentErrors.New(agentErrors.KindInvalidConfig, "shell tool output cap must be positive, 0 or UnlimitedOutput")
 	}
 	tool.rootDir = b.rootDir
 	tool.env = slices.Clone(b.env)

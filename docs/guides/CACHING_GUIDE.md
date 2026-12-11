@@ -8,7 +8,7 @@ GoAgent does not cache any model answer or tool result by default (`ConfigureFor
 |---|---|---|
 | Generic key-value | `cache.Cache`; recommended `cache.NewSimpleCache(ttl)`; use `cache.WithoutBackgroundCleanup()` when there is no background lifecycle entry point | `sync.Map` + TTL with background cleanup; `NoOpCache` is the empty implementation. See [cache/README.md](../../cache/README.md) for the package |
 | Results of a single tool | `tools/middleware.Caching` (via `middleware.Wrap`) | Backed by any `cache.Cache`; see [Tool Middleware](TOOL_MIDDLEWARE.md#built-in-middleware) |
-| A single model call → answer | `builder.WithModelCache(builder.ModelCache{...})` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
+| A single model call → answer | `builder.ModelConfig{ModelCache: &builder.ModelCache{...}}` | Keyed by the full request and isolated by the isolation identity the host declares; a hit only saves one model call, and the session log is still written. See [Model Call Caching](#model-call-caching) |
 
 ## Generic Key-Value Cache
 
@@ -18,13 +18,13 @@ defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // uses the TTL given at construction when ttl <= 0
 value, err := c.Get(ctx, "key")
-if errors.Is(err, agentErrors.ErrCacheMiss) {
+if errors.Is(err, cache.ErrCacheMiss) {
     // miss or expired
 }
 stats := c.GetStats() // Hits, Misses, Size, HitRate
 ```
 
-`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 (`GenerateKey(prompt, params)`, `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
+`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 over length-prefixed parts (`GenerateKey(prompt, params)` returns an error when params cannot be encoded; `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
 
 `InMemoryCache`, `LRUCache`, `MultiTierCache`, and their constructors have been removed, with no compatibility aliases:
 
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits, Misses, Size, HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | When only TTL is needed, use `cache.NewSimpleCache(ttl)`; when you need capacity and LRU semantics, inject a `cache.Cache` that explicitly implements those contracts |
 | `cache.NewMultiTierCache(tiers...)` | When only a single TTL tier is needed, use `cache.NewSimpleCache(ttl)`; when you need multi-tier semantics, compose them explicitly and implement `cache.Cache` |
 
-`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns the central `errors.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
+`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
 
 ## Tool Result Caching
 
@@ -46,8 +46,9 @@ cachedTool := middleware.Wrap(originalTool, middleware.Caching(
 ```
 
 - Only successful results are cached; the key consists of the tool name and the full SHA256 of the arguments, and is isolated by session (`tools.WithSessionID`, set by the Builder from `SessionID`) and `ToolInput.CallerID`. Other dimensions that affect the result, such as tenant or knowledge version, must still be put into the key with `WithCacheKeyFunc`, or not cached.
-- Do not cache tools with side effects: on a hit the tool does not run.
-- Durable runs already rely on the Dispatcher call journal to replay on recovery without re-executing; tool caching addresses repeated computation across runs, and the two are unrelated. Wrapped tools do not forward optional interfaces such as `DispatchTimeoutProvider`; for caveats see [Tool Middleware](TOOL_MIDDLEWARE.md#middlewarewrap).
+- Only tools whose own metadata declares `ReadOnly` (via `interfaces.DescribeTool`) are cached, and only calls that carry a session ID or a `CallerID`; other calls pass straight through and count neither hits nor misses. The middleware reads the metadata once in `Wrap`, so a `ReadOnly` set later through Dispatcher registration options is not seen.
+- Do not mark tools with side effects as `ReadOnly`: on a hit the tool does not run.
+- Durable runs already rely on the Dispatcher call journal to replay on recovery without re-executing; tool caching addresses repeated computation across runs, and the two are unrelated. Wrapped tools forward `ToolMetadata` but not behavioral interfaces such as `DurablePolicyProvider`; for caveats see [Tool Middleware](TOOL_MIDDLEWARE.md#middlewarewrap).
 
 ## Model Call Caching
 
@@ -59,12 +60,17 @@ mc := builder.ModelCache{
     Erase:  builder.EraseAuto, // EraseOff / EraseAuto (default) / EraseRequired
     TagKey: tagKey,           // HMAC key for tag digests; at least 32 bytes when tags are used
 }
-agent, err := builder.NewSimpleBuilder(client).WithModelCache(mc).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Model: builder.ModelConfig{
+        ModelCache: &mc,
+    },
+})
 ```
 
 `Scope` returns a trusted isolation identity (tenant, user); when it returns `false` or an empty string, this call neither reads nor writes the cache. The session ID cannot serve as the basis for isolation: the caller sets it arbitrarily, and when it is omitted, all users sharing the same Agent get the same value. When long-term memory is configured, `Scope` can be omitted and defaults to the namespace bound by `memory.WithNamespace`; otherwise it is required.
 
-The key is the SHA-256 of: the isolation identity, the session ID, the client identity and resolved model name, the full request (including recalled blocks and sampling parameters), the normalized tool definitions, and the long-term memory version. A change in any of them is a miss. A client can implement `CacheIdentity() string` to declare its own identity (base URL, deployment name, etc.); without a declaration, the provider plus model name is used (the request's `Model`, or the client's `ModelName()` when it is empty). When neither can be obtained, this call neither reads nor writes the cache, with no error or event.
+The key is the SHA-256 of: the isolation identity, the session ID, the client identity and resolved model name, the full request (including recalled blocks and sampling parameters), the normalized tool definitions, and the long-term memory version. A change in any of them is a miss. A client can implement `CacheIdentity() string` to declare its own identity (base URL, deployment name, etc.); every built-in provider declares one made of the provider, the base URL and the configured model, so the same model name behind different endpoints never shares entries (it is empty when no model is configured, which falls back to the rule below). A type that embeds `common.BaseProvider` but routes to other backends inherits this identity and should declare its own. Without a declaration, the provider plus model name is used (the request's `Model`, or the client's `ModelName()` when it is empty). When neither can be obtained, this call neither reads nor writes the cache, with no error or event.
 
 ### When It Applies
 

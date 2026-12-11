@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
@@ -36,8 +35,7 @@ func TestMultiAgentUsageRootIsNotSumOfNestedOutputs(t *testing.T) {
 			var childTools []interfaces.Tool
 			for index, tokens := range []int{4, 5} {
 				children[index] = nativeModel(answerTurn("child", tokens))
-				child, err := NewSimpleBuilder(children[index]).WithAgentID(fmt.Sprintf("child-%d", index)).WithDurableScope(fmt.Sprintf("child-%d", index)).
-					WithTools(dispatcherFor(t, plainTool()).Tools()...).WithMaxIterations(1).Build()
+				child, err := Build(context.Background(), Spec{Client: children[index], Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: fmt.Sprintf("child-%d", index), DurableScope: fmt.Sprintf("child-%d", index)}, Loop: LoopConfig{MaxIterations: 1}})
 				require.NoError(t, err)
 				tool, err := tools.NewRunnableTool(child.AsRunnable(), tools.RunnableToolConfig[any, *AgentOutput]{
 					Name: fmt.Sprintf("child_%d", index), Description: "child", Version: "v1", ModelInvoking: true,
@@ -55,9 +53,8 @@ func TestMultiAgentUsageRootIsNotSumOfNestedOutputs(t *testing.T) {
 					nativeCall("a", "child_0", "{}"), nativeCall("b", "child_1", "{}"),
 				}}}, answerTurn("summary", 6),
 			)
-			build := func() *ConfigurableAgent[*core.AgentState] {
-				agent, err := NewSimpleBuilder(parent).WithAgentID("parent").WithDurableScope("parent").WithParallelToolCalls(2).
-					WithTools(dispatcherFor(t, childTools...).Tools()...).WithMaxIterations(2).Build()
+			build := func() *ConfigurableAgent {
+				agent, err := Build(context.Background(), Spec{Client: parent, Tools: dispatcherFor(t, childTools...).Tools(), Identity: IdentityConfig{AgentID: "parent", DurableScope: "parent"}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 2}})
 				require.NoError(t, err)
 				return agent
 			}

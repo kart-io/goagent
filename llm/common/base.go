@@ -6,6 +6,7 @@ import (
 	"math"
 	mathrand "math/rand"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -106,7 +107,7 @@ func (b *BaseProvider) EnsureAPIKey(envVar string, providerName shared2.Provider
 		b.Config.APIKey = os.Getenv(envVar)
 	}
 	if b.Config.APIKey == "" {
-		return agentErrors.NewInvalidConfigError(string(providerName), agentErrors.ErrorFieldAPIKey, fmt.Sprintf(agentErrors.MessageAPIKeyMissing, string(providerName)))
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", string(providerName), agentllm.ErrorFieldAPIKey, fmt.Sprintf(agentllm.MessageAPIKeyMissing, string(providerName)))
 	}
 	return nil
 }
@@ -210,6 +211,18 @@ func (b *BaseProvider) MaxTokensValue() int {
 	return b.GetMaxTokens(0)
 }
 
+// CacheIdentity identifies the deployment for response caches: provider, base
+// URL (trailing slashes ignored) and configured model, so the same model name
+// behind different endpoints never shares cached responses. The API key is
+// not part of it. It is empty when no model is configured.
+func (b *BaseProvider) CacheIdentity() string {
+	model := b.ModelName()
+	if model == "" {
+		return ""
+	}
+	return b.ProviderName() + "\x00" + strings.TrimRight(b.Config.BaseURL, "/") + "\x00" + model
+}
+
 // ProviderName returns the provider name as a string.
 func (b *BaseProvider) ProviderName() string {
 	return string(b.Config.Provider)
@@ -280,7 +293,7 @@ func DefaultRetryConfig() RetryConfig {
 // attempts 返回总尝试次数：首次尝试加 Retries 次重试。
 func (cfg RetryConfig) attempts(providerName string) (int, error) {
 	if cfg.Retries < 0 {
-		return 0, agentErrors.NewInvalidConfigError(providerName, "retries", "重试次数不能为负数")
+		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, "retries", "重试次数不能为负数")
 	}
 	return cfg.Retries + 1, nil
 }
@@ -291,10 +304,12 @@ type ExecuteFunc[T any] func(ctx context.Context) (T, error)
 
 // ExecuteWithRetry executes a function with exponential backoff retry logic.
 // It respects context cancellation; delays come only from cfg.BaseDelay and cfg.MaxDelay.
+// The error from the last attempt stays retryable, so an outer loop that retries
+// on errors.IsRetryable sends up to its attempts times cfg.Retries+1 requests.
 func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName string, execute ExecuteFunc[T]) (T, error) {
 	var zero T
 	if cfg.BaseDelay < 0 || cfg.MaxDelay < 0 {
-		return zero, agentErrors.NewInvalidConfigError(providerName, "retry_delay", "重试延迟不能为负数")
+		return zero, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", providerName, "retry_delay", "重试延迟不能为负数")
 	}
 
 	maxAttempts, err := cfg.attempts(providerName)
@@ -323,7 +338,11 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 
 		// Last attempt failed
 		if attempt == maxAttempts {
-			return zero, agentErrors.ErrorWithRetry(err, attempt, maxAttempts)
+			// 外层错误先于原因被 errors.As 命中，须带上本函数已判定的可重试结论，供外层重试循环使用。
+			exhausted := agentErrors.Wrapf(err, agentErrors.KindOf(err), "attempt %d/%d failed", attempt, maxAttempts)
+			retry := true
+			exhausted.Retry = &retry
+			return zero, exhausted
 		}
 
 		// 纳秒级或零延迟不需要随机抖动；饱和运算避免大退避值溢出。
@@ -332,7 +351,7 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 		}
 		wait := delay
 		if bound := int64(delay) / 2; bound > 0 {
-			wait += min(time.Duration(mathrand.Int63n(bound)), time.Duration(math.MaxInt64)-wait)
+			wait += min(time.Duration(mathrand.Int63n(bound)), time.Duration(math.MaxInt64)-wait) // #nosec G404 -- 重试退避抖动，与安全无关
 		}
 		if cfg.MaxDelay > 0 && wait > cfg.MaxDelay {
 			wait = cfg.MaxDelay
@@ -347,18 +366,15 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 		delay += min(delay, time.Duration(math.MaxInt64)-delay)
 	}
 
-	return zero, agentErrors.NewInternalError(providerName, "execute_with_retry", agentErrors.Newf(agentErrors.CodeInternal, "%s", agentErrors.MessageMaxRetriesExceeded).
-		WithComponent("llm").
-		WithOperation("execute_with_retry").
-		WithContext("provider", providerName))
+	return zero, agentErrors.Wrapf(agentErrors.Newf(agentErrors.KindInternal, "%s", agentllm.MessageMaxRetriesExceeded), agentErrors.KindInternal, "%s %s failed", providerName, "execute_with_retry")
 }
 
 // retryContextError 保留原始上下文原因，调用方可继续使用 errors.Is。
 func retryContextError(err error) error {
 	if err == context.DeadlineExceeded {
-		return agentErrors.NewContextTimeoutError("llm_request", 0)
+		return agentErrors.Wrap(context.DeadlineExceeded, agentErrors.KindTimeout, "llm_request timed out")
 	}
-	return agentErrors.NewContextCanceledError("llm_request")
+	return agentErrors.Wrap(context.Canceled, agentErrors.KindCanceled, "llm_request"+" canceled")
 }
 
 // HTTPError represents an HTTP error with status code and response body.
@@ -411,83 +427,49 @@ func (p *ProviderCapabilities) AddCapability(cap agentllm.Capability) {
 	p.caps[cap] = true
 }
 
-// MapHTTPError maps an HTTP error to an appropriate AgentError based on status code.
-// This provides consistent error handling across all providers.
+// MapHTTPError maps a non-2xx response to an *errors.Error whose cause is a
+// *llm.ProviderError. Its Kind and retry decision are taken from the
+// ProviderError so that every classification path agrees.
 func MapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) error {
-	return WithHTTPStatus(mapHTTPError(err, providerName, model, parseError), err)
+	// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准；只取一次，错误文本与 ProviderError 用同一个值。
+	retryAfter := RetryAfterDuration(err.Headers["Retry-After"], time.Now())
+	cause := &agentllm.ProviderError{StatusCode: err.StatusCode, RetryAfter: retryAfter, Err: fmt.Errorf("HTTP %d", err.StatusCode)}
+	retry := cause.Retryable()
+	return &agentErrors.Error{
+		Kind:    cause.ErrorKind(),
+		Message: httpErrorMessage(err, providerName, model, parseError, retryAfter),
+		Err:     cause,
+		Retry:   &retry,
+	}
 }
 
-func mapHTTPError(err HTTPError, providerName, model string, parseError func(body string) string) *agentErrors.AgentError {
-	// Try to get error message from response body
-	errorMsg := ""
+// httpStatusDetails 是响应体没有可读错误时各状态码的默认说明。
+var httpStatusDetails = map[int]string{
+	400: agentllm.MessageBadRequest,
+	401: agentllm.MessageInvalidAPIKey,
+	403: agentllm.MessageAPIKeyLacksPermissions,
+	404: agentllm.MessageModelNotFound,
+}
+
+func httpErrorMessage(err HTTPError, providerName, model string, parseError func(body string) string, retryAfter time.Duration) string {
+	if err.StatusCode == 429 {
+		if retryAfter > 0 {
+			// HTTP 日期算出的时长带纳秒零头，文本只保留到秒；不足 1 秒按 1s 写，避免出现 "retry after 0s"。
+			return fmt.Sprintf("LLM rate limit exceeded (%s/%s, retry after %s)", providerName, model, max(retryAfter.Round(time.Second), time.Second))
+		}
+		return fmt.Sprintf("LLM rate limit exceeded (%s/%s)", providerName, model)
+	}
+	detail := ""
 	if parseError != nil {
-		errorMsg = parseError(err.Body)
+		detail = parseError(err.Body)
 	}
-
-	switch err.StatusCode {
-	case 400:
-		if errorMsg != "" {
-			return agentErrors.NewInvalidInputError(providerName, "request", errorMsg)
-		}
-		return agentErrors.NewInvalidInputError(providerName, "request", agentErrors.MessageBadRequest)
-	case 401:
-		if errorMsg != "" {
-			return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, errorMsg)
-		}
-		return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, agentErrors.MessageInvalidAPIKey)
-	case 403:
-		if errorMsg != "" {
-			return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, errorMsg)
-		}
-		return agentErrors.NewInvalidConfigError(providerName, agentErrors.ErrorFieldAPIKey, agentErrors.MessageAPIKeyLacksPermissions)
-	case 404:
-		if errorMsg != "" {
-			return agentErrors.NewLLMResponseError(providerName, model, errorMsg)
-		}
-		return agentErrors.NewLLMResponseError(providerName, model, agentErrors.MessageModelNotFound)
-	case 429:
-		retryAfter := ParseRetryAfter(err.Headers["Retry-After"])
-		return agentErrors.NewLLMRateLimitError(providerName, model, retryAfter)
-	case 500, 502, 503, 504:
-		if errorMsg != "" {
-			return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "server error: %s", errorMsg).
-				WithComponent("llm").
-				WithOperation("request").
-				WithContext("provider", providerName).
-				WithContext("model", model))
-		}
-		return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "server error: %d", err.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("provider", providerName).
-			WithContext("model", model))
-	default:
-		return agentErrors.NewLLMRequestError(providerName, model, agentErrors.Newf(agentErrors.CodeLLMRequest, "unexpected status: %d", err.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("provider", providerName).
-			WithContext("model", model))
+	if detail == "" {
+		detail = httpStatusDetails[err.StatusCode]
 	}
-}
-
-// WithHTTPStatus attaches the status code and Retry-After of a non-2xx response
-// to e's cause as a *llm.ProviderError so that llm.ClassifyError can classify
-// it; the error code is unchanged. e must be a freshly constructed error that
-// has not been shared.
-func WithHTTPStatus(e *agentErrors.AgentError, resp HTTPError) *agentErrors.AgentError {
-	cause := e.Cause
-	if cause == nil {
-		cause = agentErrors.Newf(agentErrors.CodeLLMRequest, "HTTP %d", resp.StatusCode).
-			WithComponent("llm").
-			WithOperation("request").
-			WithContext("status_code", resp.StatusCode)
+	if detail == "" {
+		return fmt.Sprintf("LLM request failed (%s/%s)", providerName, model)
 	}
-	e.Cause = &agentllm.ProviderError{
-		StatusCode: resp.StatusCode,
-		RetryAfter: RetryAfterDuration(resp.Headers["Retry-After"], time.Now()),
-		Err:        cause,
-	}
-	return e
+	return fmt.Sprintf("LLM request failed (%s/%s): %s", providerName, model, detail)
 }
 
 // RestyResponseToHTTPError converts a resty.Response to an HTTPError.

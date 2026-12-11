@@ -29,7 +29,7 @@ func (s *orderedSink) add(v string) {
 func TestAgentObservationEndsBeforeTerminalEvent(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "ok"}, {Done: true, FinishReason: "stop"}}}
-		agent, err := NewSimpleBuilder(model).Build()
+		agent, err := Build(context.Background(), Spec{Client: model})
 		require.NoError(t, err)
 		sink := &orderedSink{}
 		events, err := agent.ExecuteStream(observe.WithObserver(context.Background(), sink), "q")

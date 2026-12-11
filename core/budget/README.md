@@ -29,7 +29,7 @@ c, err := budget.New(budget.Config{RootKey: "run", Version: "v1", MaxModelReques
 if err != nil {
     return err
 }
-if err := c.Reserve(ctx, "call-1"); errors.Is(err, agentErrors.ErrModelBudgetExceeded) {
+if err := c.Reserve(ctx, "call-1"); errors.Is(err, budget.ErrModelBudgetExceeded) {
     return err // over the limit: do not send the request
 } else if err != nil {
     return err
@@ -54,13 +54,18 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 | Identifier | Description |
 |---|---|
 | `Config` | Host-supplied policy: `RootKey`, `Version`, `MaxModelRequests`, `MaxReservedTokens`, `TokenPolicyVersion`, `MaxToolCalls`, `MaxAgentCalls`, `DeadlineUnixMilli` |
-| `New(Config)` / `NewDurable(Config, durable.Store)` | In-memory controller / controller persisted to a stable root record |
+| `New(Config, ...Option)` / `NewDurable(Config, durable.Store, ...Option)` | In-memory controller / controller persisted to a stable root record |
+| `WithParent(*Pool)` | Attaches the controller to a shared pool |
+| `PoolConfig` / `NewPool` / `NewDurablePool` | Budget shared by several runs (for example one tenant): `Key` plus cumulative request, token, tool-call and agent-call limits |
+| `Pool.Freeze(ctx, reason)` / `Unfreeze` / `Snapshot` | Kill switch / resume / usage summed over attached runs |
+| `IsBudgetStop(err)` | Reports run exhaustion, pool exhaustion or a frozen pool |
 | `Bind(ctx, c)` | Binds the root budget and its absolute deadline, propagating the deadline to graph nodes and subtasks |
 | `WithController(ctx, c)` / `FromContext(ctx)` | Shares a controller with child model and tool invocations / reads it back |
 | `Controller.Reserve`, `ReserveEstimated`, `ReserveAttributed` | Admit one model request before the network call; the estimated forms also reserve a host token estimate |
 | `Controller.ReserveTool(ctx, key)` | Admits one actual tool execution |
 | `Controller.RecordUsage` / `RecordEvidence` | Record basic token usage / usage evidence with a field mask for a reserved key |
-| `Controller.Remaining(ctx)` | Model requests that can still be reserved (point-in-time) |
+| `Controller.Remaining(ctx)` | Model requests that can still be reserved (point-in-time); with a pool, the smaller of run and pool, 0 while frozen |
+| `Controller.Frozen(ctx)` | Whether the parent pool is frozen (point-in-time); false without a pool |
 | `Controller.Snapshot(ctx)` / `Attribution(ctx)` | Root aggregation / per-call and per-agent `Self` and `Inclusive` usage |
 | `WithUsageHook(ctx, hook)` / `UsageHook` / `UsageEvent` | Read-only per-attempt usage notification with an optional cumulative snapshot |
 | `WithUsageHookTimeout(ctx, d)` | Bounds one statistics query plus hook call |
@@ -69,10 +74,14 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 
 - Every limit is caller-owned: 0 means unlimited. `New` rejects an empty `RootKey` or `Version`, negative limits, and `MaxReservedTokens > 0` without `TokenPolicyVersion`.
 - The configuration is persisted with a durable ledger and must not change for the lifetime of `RootKey`.
-- Over a request or tool-call limit, admission returns `errors.ErrModelBudgetExceeded`; reusing a key returns `errors.ErrReservationExists`. Past `DeadlineUnixMilli`, admission returns an error wrapping `context.DeadlineExceeded`.
-- With `MaxReservedTokens` set, `Reserve` returns `errors.ErrTokenEstimateRequired`; use `ReserveEstimated`. Reservations are never refunded, whether actual usage is lower, the call is canceled, or the process crashes.
+- Over a request or tool-call limit, admission returns `budget.ErrModelBudgetExceeded`; reusing a key returns `budget.ErrReservationExists`. Past `DeadlineUnixMilli`, admission returns an error wrapping `context.DeadlineExceeded`.
+- With `MaxReservedTokens` set, `Reserve` returns `budget.ErrTokenEstimateRequired`; use `ReserveEstimated`. Reservations are never refunded, whether actual usage is lower, the call is canceled, or the process crashes.
 - `RecordUsage` requires a prior reservation for the key; `nil` records unknown usage. Recording the same evidence again is idempotent; changing an already known field is an error.
 - `ReserveTool` should not be called on journal replay; a retry is a new execution with a new key. Under a durable journal it requires a durable controller.
+- With `WithParent`, a reservation is admitted only when both the run and the pool have room. Over a pool limit it returns `budget.ErrPoolBudgetExceeded`; after `Pool.Freeze` every reservation that consumes anything returns `budget.ErrBudgetFrozen`, including the next reservation of runs already in progress, while `RecordUsage` for existing reservations still succeeds.
+- Pool limits are cumulative and never refunded; for a quota per time window, rotate `PoolConfig.Key` (for example tenant plus date). Limits are not persisted: each process checks the limits it opened the pool with, so a host may raise or lower them; a lowered limit only blocks dimensions that grow.
+- An in-memory controller needs a pool from `NewPool`, a durable one a pool from `NewDurablePool`. In-memory runs on one pool need distinct `RootKey`s; durable runs with the same `RootKey` share one ledger. A durable run must be reopened with the same pool key, so a run cannot be resumed after its pool key rotates. A pool that limits tokens requires the run to set `MaxReservedTokens` and the same `TokenPolicyVersion`; like the limits, the pool's `TokenPolicyVersion` is not persisted, so every process must open a durable pool with the same version.
+- The pool stores each run's usage snapshot. A crash or failed run write after the pool write only over-counts; the run's next reservation or usage record corrects it, and a run that never writes again keeps the over-count until the pool key rotates. Replaying a reservation key returns `budget.ErrReservationExists` and charges the pool nothing. Every write of an attached run takes the pool lock and, for a durable pool, loads and rewrites one record holding every run's snapshot, so admission across a pool is serialized and its cost grows with the number of runs; rotate the pool key to keep that record small.
 - `Controller` is safe for concurrent use; durable controllers coordinate through Store locks. `Remaining` is only a snapshot: admission is decided by `Reserve`.
 - Usage hooks run synchronously after accounting, outside ledger locks, on a context detached from execution cancellation and bounded by `WithUsageHookTimeout` (0 selects `constants.DefaultUsageHookTimeout`, negative is rejected). Hooks must support concurrent calls and return promptly; their failures and panics do not change the business outcome. Hooks are not durable delivery: reconcile from `Attribution`.
 

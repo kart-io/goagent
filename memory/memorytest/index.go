@@ -182,7 +182,7 @@ func testIndexInvalidNamespace(t *testing.T, ctx context.Context, x memory.Index
 	} {
 		err := x.Upsert(ctx, ns, "a", []float32{1, 0})
 		require.Error(t, err, name)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err), name)
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), name)
 	}
 }
 

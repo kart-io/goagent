@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [中文](QUICKSTART_CN.md)
 
-新应用统一使用 `agent.AsRunnable()`。同步和流式调用使用相同执行源，配置的工具、检索器、中间件及完成回调走同一路径。要求 Go 1.27+ 与实现 `llm.Client`（`CompleteStream`）的客户端；内置 Provider（OpenAI 及其兼容预设、DeepSeek、Gemini、Anthropic）都同时实现原生工具流（`llm.ToolStreamClient`）。
+新应用统一使用 `agent.AsRunnable()`。同步和流式调用使用相同执行源，配置的工具、检索器与中间件走同一路径。要求 Go 1.27+ 与实现 `llm.Client`（`CompleteStream`）的客户端；内置 Provider（OpenAI 及其兼容预设、DeepSeek、Gemini、Anthropic）都同时实现原生工具流（`llm.ToolStreamClient`）。
 
 ```sh
 go get github.com/kart-io/goagent
@@ -29,11 +29,14 @@ import (
 func main() {
     client, err := providers.NewOpenAIWithOptions()
     if err != nil { log.Fatal(err) }
-    agent, err := builder.NewSimpleBuilder(client).
-        WithSystemPrompt("你是一个有帮助的助手。").
-        WithMaxIterations(6).
-        WithTimeout(30 * time.Second).
-        Build()
+    agent, err := builder.Build(context.Background(), builder.Spec{
+        Client:       client,
+        SystemPrompt: "你是一个有帮助的助手。",
+        Loop: builder.LoopConfig{
+            MaxIterations: 6,
+            Timeout:       30 * time.Second,
+        },
+    })
     if err != nil { log.Fatal(err) }
     output, err := agent.AsRunnable().Invoke(context.Background(), "你好，请介绍一下自己。")
     if err != nil { log.Fatal(err) }
@@ -46,19 +49,21 @@ func main() {
 ## 工具、RAG 与记忆
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(lookupTool).
-    WithRetriever(retriever, builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000}).
-    WithMaxIterations(8).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Tools:     []interfaces.Tool{lookupTool},
+    Retriever: retriever,
+    Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+    Loop:      builder.LoopConfig{MaxIterations: 8},
+})
 // 检查 err 后，通过 agent.AsRunnable().Invoke(ctx, question) 调用。
 ```
 
 工具实现 `interfaces.Tool`，提供 Name、Description、ArgsSchema 和 Invoke，函数可用 `tools.NewFunctionTool` 包装。检索器实现 `interfaces.DocumentRetriever`；BM25、向量、混合检索及重排序实现位于 goagent-contrib。
 
-- 结果已完整可展示的单个终态工具，可显式配置 `WithReturnDirectTools("lookup")`；不会再调用模型总结或补充引用。
-- `WithSessionLog(store).WithSessionID(sessionID)` 启用多轮对话；`WithCompaction` 在对话过长时把较早的消息压缩成摘要。
-- 长任务可用 `WithOffload` 把超长工具结果换成引用、经读取工具分页读回，见[上下文治理](CONTEXT_POLICY_CN.md)；默认关闭。
+- 结果已完整可展示的单个终态工具，可显式配置 `Loop.ReturnDirectTools: []string{"lookup"}`；不会再调用模型总结或补充引用。
+- `Context.SessionLog` 与 `Identity.SessionID` 启用多轮对话；`Spec.Compaction` 在对话过长时把较早的消息压缩成摘要。
+- 长任务可用 `Context.Offloads` 把超长工具结果换成引用、经读取工具分页读回，见[上下文治理](CONTEXT_POLICY_CN.md)；默认关闭。
 - 检索器实现见 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)；[MCP 与可恢复步骤](PRIORITY_CAPABILITIES_CN.md)展示外部工具及审批恢复。
 
 ## 流式调用
@@ -74,7 +79,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // 暂态文本，可能含工具调用前说明。
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // 经过中间件和回调后的最终结果。
+        fmt.Println(chunk.Data.Result) // 经过中间件后的最终结果。
     }
 }
 if err := ctx.Err(); err != nil { return err }
@@ -109,7 +114,7 @@ Builder 接受任意 `llm.Client`，配置工具时还要求 `llm.ToolStreamClie
 bash scripts/verify_imports.sh
 ```
 
-旧入口与旧接口已经删除，残留调用会直接编译失败。逐项迁移时确认 Provider 的 ToolStreamClient、自动工具执行、预算和回调语义，不要批量替换。
+旧入口与旧接口已经删除，残留调用会直接编译失败。逐项迁移时确认 Provider 的 ToolStreamClient、自动工具执行、预算和钩子语义，不要批量替换。
 
 [Provider 持续回归](PROVIDER_REGRESSION_CN.md)提供离线门禁与有界真实测试。退款应用可复用 [refund.Service](../../workflow/refund/README.md)；串行图恢复使用 [CompileDurable](../../workflow/README_CN.md#节点边界的持久化恢复)。
 

@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // TestInMemoryLangGraphStore tests
@@ -88,12 +92,12 @@ func TestInMemoryLangGraphStore_Get(t *testing.T) {
 	// Test non-existent namespace
 	_, err = store.Get(ctx, []string{"nonexistent"}, "key")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
 	// Test non-existent key
 	_, err = store.Get(ctx, []string{"users"}, "999")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 }
 
 func TestInMemoryLangGraphStore_Search(t *testing.T) {
@@ -135,17 +139,11 @@ func TestInMemoryLangGraphStore_Delete(t *testing.T) {
 	// Verify deletion
 	_, err = store.Get(ctx, []string{"users"}, "123")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 
-	// Delete non-existent key
-	err = store.Delete(ctx, []string{"users"}, "999")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
-
-	// Delete from non-existent namespace
-	err = store.Delete(ctx, []string{"nonexistent"}, "key")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "STORE_NOT_FOUND")
+	// 删除缺失的键或命名空间是幂等的空操作
+	assert.NoError(t, store.Delete(ctx, []string{"users"}, "999"))
+	assert.NoError(t, store.Delete(ctx, []string{"nonexistent"}, "key"))
 }
 
 func TestInMemoryLangGraphStore_List(t *testing.T) {
@@ -323,30 +321,79 @@ func TestInMemoryLangGraphStore_Close(t *testing.T) {
 }
 
 func TestStoreValue_IsExpired(t *testing.T) {
-	// Test without TTL
-	value := &StoreValue{
-		Value:     "data",
-		Timestamp: time.Now(),
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	ttl := time.Hour
+	tests := []struct {
+		name  string
+		value StoreValue
+		want  bool
+	}{
+		{"无 TTL 永不过期", StoreValue{Timestamp: now.Add(-24 * time.Hour)}, false},
+		{"TTL 未到", StoreValue{Timestamp: now.Add(-59 * time.Minute), TTL: &ttl}, false},
+		{"恰好到 TTL 仍有效", StoreValue{Timestamp: now.Add(-time.Hour), TTL: &ttl}, false},
+		{"超过 TTL", StoreValue{Timestamp: now.Add(-time.Hour - time.Nanosecond), TTL: &ttl}, true},
 	}
-	assert.False(t, value.IsExpired())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.value.IsExpired(now))
+		})
+	}
+}
 
-	// Test with unexpired TTL
-	ttl := 1 * time.Hour
-	value = &StoreValue{
-		Value:     "data",
-		Timestamp: time.Now(),
-		TTL:       &ttl,
-	}
-	assert.False(t, value.IsExpired())
+// 时间戳与 TTL 都按注入的时钟计算，测试与回放不受真实时间影响。
+func TestInMemoryStoreUsesInjectedClock(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := interfaces.ClockFunc(func() time.Time { return now })
+	ctx := context.Background()
+	ns := []string{"clock"}
+	for name, s := range map[string]LangGraphStore{
+		"内存存储":  NewInMemoryLangGraphStore(WithClock(clock)),
+		"带缓存存储": NewStoreWithCache(NewInMemoryLangGraphStore(WithClock(clock)), time.Hour, WithClock(clock)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			now = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			require.NoError(t, s.PutWithTTL(ctx, ns, "k", "v", time.Minute))
+			got, err := s.Get(ctx, ns, "k")
+			require.NoError(t, err)
+			require.Equal(t, now, got.Timestamp)
 
-	// Test with expired TTL
-	ttl = 1 * time.Millisecond
-	value = &StoreValue{
-		Value:     "data",
-		Timestamp: time.Now().Add(-1 * time.Hour),
-		TTL:       &ttl,
+			now = now.Add(time.Minute + time.Second)
+			_, err = s.Get(ctx, ns, "k")
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "%v", err)
+		})
 	}
-	assert.True(t, value.IsExpired())
+}
+
+// 缓存条目的淘汰期限同样按注入时钟计算：期限一到就回源读取后端的新值。
+func TestStoreWithCacheExpiresEntriesByInjectedClock(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := interfaces.ClockFunc(func() time.Time { return now })
+	ctx := context.Background()
+	ns := []string{"cache"}
+	backend := NewInMemoryLangGraphStore(WithClock(clock))
+	s := NewStoreWithCache(backend, time.Minute, WithClock(clock))
+	require.NoError(t, s.Put(ctx, ns, "k", "旧值"))
+	got, err := s.Get(ctx, ns, "k")
+	require.NoError(t, err)
+	require.Equal(t, "旧值", got.Value)
+
+	require.NoError(t, backend.Put(ctx, ns, "k", "新值"))
+	got, err = s.Get(ctx, ns, "k")
+	require.NoError(t, err)
+	require.Equal(t, "旧值", got.Value, "期限内命中缓存")
+
+	now = now.Add(time.Minute)
+	got, err = s.Get(ctx, ns, "k")
+	require.NoError(t, err)
+	require.Equal(t, "新值", got.Value, "期限已到须回源")
+}
+
+func TestWithClockIgnoresNil(t *testing.T) {
+	s := NewInMemoryLangGraphStore(WithClock(nil))
+	require.NoError(t, s.Put(context.Background(), []string{"n"}, "k", "v"))
+	got, err := s.Get(context.Background(), []string{"n"}, "k")
+	require.NoError(t, err)
+	require.False(t, got.Timestamp.IsZero())
 }
 
 func TestNamespaceToString(t *testing.T) {

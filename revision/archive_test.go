@@ -385,3 +385,71 @@ func TestFileArchiveRetainsOpenedDirectory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, r, loaded)
 }
+
+func TestFileArchivePruneTempRemovesOnlyStaleTempFiles(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a := openTestArchive(t, dir)
+	def, files := revisionFixture()
+	rev, err := a.Put(ctx, def, files)
+	require.NoError(t, err)
+	leftover, err := filepath.Glob(filepath.Join(dir, ".revision-*.tmp"))
+	require.NoError(t, err)
+	require.Empty(t, leftover, "Put 成功后不应残留临时文件")
+	old := time.Now().Add(-2 * time.Hour)
+	write := func(name string, stale bool) {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+		if stale {
+			require.NoError(t, os.Chtimes(path, old, old))
+		}
+	}
+	write(".revision-crashed.tmp", true)
+	write(".revision-inflight.tmp", false)
+	write("notes.tmp", true)
+	require.NoError(t, os.Chtimes(filepath.Join(dir, rev.ID+".json"), old, old))
+
+	require.NoError(t, a.PruneTemp(ctx, time.Hour))
+
+	_, err = os.Stat(filepath.Join(dir, ".revision-crashed.tmp"))
+	require.ErrorIs(t, err, fs.ErrNotExist, "过期临时文件应被删除")
+	for _, name := range []string{".revision-inflight.tmp", "notes.tmp", rev.ID + ".json"} {
+		_, err = os.Stat(filepath.Join(dir, name))
+		require.NoError(t, err, "%s 不应被删除", name)
+	}
+	loaded, err := a.Load(ctx, rev.ID)
+	require.NoError(t, err)
+	require.Equal(t, rev.ID, loaded.ID)
+}
+
+func TestFileArchivePruneTempRejects(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		olderThan time.Duration
+		closed    bool
+		want      error
+	}{
+		{"负时长", context.Background(), -time.Second, false, fs.ErrInvalid},
+		{"已取消", canceled, time.Hour, false, context.Canceled},
+		{"已关闭", context.Background(), time.Hour, true, fs.ErrClosed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a := openTestArchive(t, dir)
+			stale := filepath.Join(dir, ".revision-crashed.tmp")
+			require.NoError(t, os.WriteFile(stale, []byte("x"), 0o600))
+			past := time.Now().Add(-2 * time.Hour)
+			require.NoError(t, os.Chtimes(stale, past, past))
+			if tc.closed {
+				require.NoError(t, a.Close())
+			}
+			require.ErrorIs(t, a.PruneTemp(tc.ctx, tc.olderThan), tc.want)
+			_, err := os.Stat(stale)
+			require.NoError(t, err, "拒绝时不删除任何文件")
+		})
+	}
+}

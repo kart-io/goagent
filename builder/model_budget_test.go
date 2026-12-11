@@ -10,7 +10,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -19,17 +18,17 @@ func TestHostTokenEstimatorControlsNativeRequests(t *testing.T) {
 	for _, estimated := range []bool{false, true} {
 		t.Run(map[bool]string{false: "缺少估计", true: "保守预留"}[estimated], func(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Delta: "答案", Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 3}}})
-			b := NewSimpleBuilder(model).WithTools(NewMockTool("lookup", "x"))
+			spec := Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}}
 			if estimated {
-				b = b.WithTokenEstimator(func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error) { return 6, nil })
+				spec.Model.TokenEstimator = func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error) { return 6, nil }
 			}
-			a, err := b.Build()
+			a, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 2, MaxReservedTokens: 6, TokenPolicyVersion: "host-v1"})
 			require.NoError(t, err)
 			_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "问题")
 			if !estimated {
-				require.ErrorIs(t, err, agentErrors.ErrTokenEstimateRequired)
+				require.ErrorIs(t, err, budget.ErrTokenEstimateRequired)
 				require.Empty(t, model.requests)
 				return
 			}
@@ -70,7 +69,7 @@ func TestBudgetRejectsObsoleteModelIntentBeforeSending(t *testing.T) {
 	})
 	require.NoError(t, err)
 	called := false
-	turn, err := modelOperation(ctx, "model", intent, func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error) {
+	turn, err := modelOperation(ctx, "model", intent, nil, func(context.Context, func(AgentEvent) error) (*llm.StreamChunk, error) {
 		called = true
 		return nil, errors.New("不应重新请求模型")
 	}, nil, nil, cacheRequest{}, func(AgentEvent) error { return nil })

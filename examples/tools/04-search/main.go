@@ -132,25 +132,8 @@ func main() {
 	}
 	fmt.Println()
 
-	// 4. 使用不同搜索引擎
-	fmt.Println("【步骤 4】使用不同搜索引擎")
-	fmt.Println("────────────────────────────────────────")
-
-	// Google 搜索引擎（模拟）
-	googleEngine := search.NewGoogleSearchEngine("your-api-key", "your-cx")
-	googleTool := search.NewSearchTool(googleEngine)
-	fmt.Printf("✓ Google 搜索工具创建成功: %s\n", googleTool.Name())
-
-	// DuckDuckGo 搜索引擎（模拟）
-	ddgEngine := search.NewDuckDuckGoSearchEngine()
-	ddgTool := search.NewSearchTool(ddgEngine)
-	fmt.Printf("✓ DuckDuckGo 搜索工具创建成功: %s\n", ddgTool.Name())
-
-	fmt.Println("（注：以上搜索引擎为模拟实现，生产环境需集成真实 API）")
-	fmt.Println()
-
-	// 5. 聚合搜索
-	fmt.Println("【步骤 5】聚合搜索")
+	// 4. 聚合搜索
+	fmt.Println("【步骤 4】聚合搜索")
 	fmt.Println("────────────────────────────────────────")
 
 	// 创建多个模拟引擎
@@ -221,7 +204,6 @@ func main() {
 	fmt.Println("  ✓ 创建模拟搜索引擎")
 	fmt.Println("  ✓ 添加预设搜索响应")
 	fmt.Println("  ✓ 执行搜索查询")
-	fmt.Println("  ✓ 使用不同搜索引擎（Google、DuckDuckGo）")
 	fmt.Println("  ✓ 聚合搜索（多引擎合并去重排序）")
 	fmt.Println("  ✓ 获取搜索元数据")
 	fmt.Println()

@@ -29,7 +29,7 @@ func Run(t *testing.T, fn func(t *testing.T)) {
 		fmt.Println(survivedMarker)
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1")
+	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1") // #nosec G204 G702 -- 重新执行当前测试二进制，参数固定且不经 shell
 	cmd.Env = append(os.Environ(), childEnv+"="+t.Name())
 	out, err := CombinedOutput(cmd, ChildTimeout(t, defaultChildTimeout))
 	text := string(out)

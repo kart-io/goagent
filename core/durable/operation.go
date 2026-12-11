@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type journalContext struct{}
@@ -35,15 +36,22 @@ func WithJournal(ctx context.Context, store Store) context.Context {
 // Nested subflows use it to write their state into the same Store as the parent
 // journal.
 func JournalStore(ctx context.Context) Store {
-	s, _ := ctx.Value(journalContext{}).(Store)
-	return s
+	if ctx == nil {
+		return nil
+	}
+	if s, _ := ctx.Value(journalContext{}).(Store); s != nil {
+		return s
+	}
+	if view, ok := execscope.Find[interface{ JournalStore() Store }](ctx); ok {
+		return view.JournalStore()
+	}
+	return nil
 }
 
 // HasJournal reports whether Do in ctx journals operations: ctx carries both
 // a journal Store and an execution key. Otherwise Do just calls run.
 func HasJournal(ctx context.Context) bool {
-	s, _ := ctx.Value(journalContext{}).(Store)
-	return s != nil && ExecutionKey(ctx) != ""
+	return JournalStore(ctx) != nil && ExecutionKey(ctx) != ""
 }
 
 // ChildKey derives an unambiguous key for a named logical operation. IDs must
@@ -68,10 +76,13 @@ type OperationPolicy struct {
 	// It applies only to ordinary failures with a known outcome; interrupted
 	// records (crash, cancellation, timeout) are rerun only after Reconcile
 	// confirms the effect did not take place or RetryInterrupted is declared.
+	// A failure is recorded as interrupted by cancellation or timeout when
+	// run's error wraps the context error, or when ctx has already ended as run
+	// returns, whatever run returned.
 	RetryFailed bool `json:"retry_failed"`
 	// Reconcile is called before a rerun when a record was interrupted (stuck
 	// in pending, failed due to cancellation or timeout, or failed with
-	// agentErrors.ErrEffectUnknown) and checks by derived execution key whether the effect has taken
+	// ErrEffectUnknown) and checks by derived execution key whether the effect has taken
 	// place: if found is true the record is completed with value without
 	// calling run or counting an attempt; if it returns an error the record is
 	// unchanged.
@@ -88,11 +99,23 @@ type OperationPolicy struct {
 	Resumable bool `json:"resumable"`
 	// RetryInterrupted allows rerunning an interrupted operation within
 	// MaxAttempts: one whose record is stuck in pending (process crash), failed
-	// due to cancellation or timeout, or failed with agentErrors.ErrEffectUnknown. The previous execution may already
+	// due to cancellation or timeout, or failed with ErrEffectUnknown. The previous execution may already
 	// have taken effect, so the caller must accept duplicate effects; ordinary
 	// failures are not interruptions.
 	RetryInterrupted bool `json:"retry_interrupted"`
+	// MigrateIntent is invoked inside the operation lock when an existing
+	// completed record has a different InputHash (while MaxAttempts still
+	// matches). It receives a copy of the stored record and the new InputHash;
+	// returning accept=true replays the completed record and upgrades its stored
+	// InputHash (without writing under WithReplayOnly). Returning accept=false
+	// refuses replay with ErrOperationIntentChanged. Non-completed records never
+	// invoke MigrateIntent.
+	MigrateIntent func(ctx context.Context, stored OperationRecord, newInputHash string) (accept bool, err error) `json:"-"`
 }
+
+// IntentHash computes the canonical SHA-256 hex digest that Do stores in
+// OperationRecord.InputHash for the given JSON intent.
+func IntentHash(input json.RawMessage) string { return digest(string(input)) }
 
 // OperationRecord is the journaled state of one operation, keyed by Key
 // (derived from the parent execution key and ID). Replayed is set in memory
@@ -119,7 +142,16 @@ type OperationRecord struct {
 	Replayed  bool   `json:"-"`
 }
 
-const operationVersion = "goagent-operation-v2"
+// OperationRecord status values and schema version constants.
+const (
+	OperationVersion = "goagent-operation-v2"
+	StatusPending    = "pending"
+	StatusCompleted  = "completed"
+	StatusFailed     = "failed"
+	StatusWaiting    = "waiting"
+)
+
+const operationVersion = OperationVersion
 
 type waitableContext struct{}
 
@@ -142,7 +174,7 @@ type OperationError struct {
 func (e *OperationError) Error() string {
 	return fmt.Sprintf("operation %q needs host attention (%s)", e.ID, e.Kind)
 }
-func (e *OperationError) Unwrap() error { return agentErrors.ErrOperationAttention }
+func (e *OperationError) Unwrap() error { return ErrOperationAttention }
 
 // WaitStep locates one journaled operation on the path to a wait, outermost first.
 type WaitStep struct {
@@ -164,13 +196,13 @@ type WaitError struct {
 	Cause error `json:"-"`
 }
 
-// ErrorCode identifies the wait category without changing how wait leaves or
+// ErrorKind identifies the wait category without changing how wait leaves or
 // diagnostic causes are unwrapped.
-func (e *WaitError) ErrorCode() agentErrors.ErrorCode {
+func (e *WaitError) ErrorKind() agentErrors.Kind {
 	if e == nil {
-		return agentErrors.CodeInternal
+		return agentErrors.KindInternal
 	}
-	return agentErrors.CodeWaiting
+	return agentErrors.KindRejected
 }
 
 func (e *WaitError) Error() string {
@@ -216,7 +248,7 @@ func Waits(err error) []*WaitError {
 func decodeWaits(r *OperationRecord) ([]*WaitError, error) {
 	var waits []*WaitError
 	if json.Unmarshal(r.Continuation, &waits) != nil || len(waits) == 0 || slices.Contains(waits, nil) {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid durable operation record").WithComponent("durable_operation").WithOperation("decode_waits")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid durable operation record")
 	}
 	return waits, nil
 }
@@ -245,10 +277,10 @@ func OperationStorageID(key string) string { return "goagent/operation/" + key }
 
 // InspectOperation reads a child record under the same host store/parent key.
 func InspectOperation(ctx context.Context, id string) (record *OperationRecord, err error) {
-	store, _ := ctx.Value(journalContext{}).(Store)
+	store := JournalStore(ctx)
 	key := ChildKey(ExecutionKey(ctx), id)
 	if store == nil || key == "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "operation journal, parent key and ID required").WithComponent("durable_operation").WithOperation("inspect_operation")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "operation journal, parent key and ID required")
 	}
 	unlock, err := store.Lock(ctx, OperationStorageID(key))
 	if err != nil {
@@ -275,11 +307,11 @@ func DecodeOperationRecord(snapshot *Snapshot, key, id string) (*OperationRecord
 	if key == "" || id == "" || snapshot == nil || snapshot.Version != operationVersion || snapshot.RunID != OperationStorageID(key) || json.Unmarshal(snapshot.Data, &r) != nil ||
 		r.ID != id || r.Key != key || r.InputHash == "" || r.Attempts < 1 || r.MaxAttempts < 1 || r.Attempts > r.MaxAttempts || !json.Valid(r.Value) ||
 		(r.Status != "pending" && r.Status != "completed" && r.Status != "failed" && r.Status != "waiting") {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid durable operation record").WithComponent("durable_operation").WithOperation("load_operation")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid durable operation record")
 	}
 	// 等待状态与续跑定位信息必须一致，核对结果只能用于已完成记录。
 	if (r.Status == "waiting") != (len(r.Continuation) > 0) || (r.Reconciled && r.Status != "completed") {
-		return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid durable operation record").WithComponent("durable_operation").WithOperation("load_operation")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid durable operation record")
 	}
 	if r.Status == "waiting" {
 		if _, err := decodeWaits(&r); err != nil {
@@ -295,13 +327,13 @@ func DecodeOperationRecord(snapshot *Snapshot, key, id string) (*OperationRecord
 // Effects around a process crash still need target-side idempotency by child key.
 func Do(ctx context.Context, id string, input json.RawMessage, policy OperationPolicy, run func(context.Context) (json.RawMessage, error)) (record *OperationRecord, err error) {
 	if id == "" || !json.Valid(input) || run == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "operation requires ID, JSON intent and function").WithComponent("durable_operation").WithOperation("do")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "operation requires ID, JSON intent and function")
 	}
 	if policy.MaxAttempts == 0 {
 		policy.MaxAttempts = 1
 	}
 	if policy.MaxAttempts < 1 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "positive operation attempt budget required").WithComponent("durable_operation").WithOperation("do")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "positive operation attempt budget required")
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
@@ -311,13 +343,16 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if key != "" {
 		childCtx = WithExecutionKey(ctx, key)
 	}
-	store, _ := ctx.Value(journalContext{}).(Store)
+	store := JournalStore(ctx)
+	if store != nil && ExecutionKey(ctx) == "" {
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "durable: 已绑定 Journal Store 但缺少 ExecutionKey（请使用 execution.Scope.Bind 或 durable.WithExecutionKey）")
+	}
 	replayOnly, _ := ctx.Value(replayOnlyContext{}).(bool)
 	childCtx = context.WithValue(childCtx, waitableContext{}, policy.Resumable && store != nil && key != "")
 	childCtx = context.WithValue(childCtx, interruptHostContext{}, false)
 	if store == nil || key == "" {
 		if replayOnly {
-			return nil, agentErrors.ErrReplayOnly
+			return nil, ErrReplayOnly
 		}
 		value, e := run(childCtx)
 		return &OperationRecord{ID: id, Key: key, Value: value, Attempts: 1}, e
@@ -334,13 +369,36 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		return nil, err
 	}
 	if replayOnly && (err != nil || record.Status != "completed") {
-		return nil, agentErrors.ErrReplayOnly
+		return nil, ErrReplayOnly
 	}
 	parentKey := ExecutionKey(ctx)
 	if err == nil {
 		record.ParentKey = parentKey
-		if record.InputHash != inputHash || record.MaxAttempts != policy.MaxAttempts {
-			return record, agentErrors.Wrap(agentErrors.ErrOperationIntentChanged, agentErrors.CodeConflict, "replay refused").WithComponent("durable_operation").WithOperation("do")
+		if record.MaxAttempts != policy.MaxAttempts {
+			return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
+		}
+		if record.InputHash != inputHash {
+			if record.Status != "completed" || policy.MigrateIntent == nil {
+				return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
+			}
+			storedCopy := *record
+			storedCopy.Value = slices.Clone(record.Value)
+			storedCopy.Continuation = slices.Clone(record.Continuation)
+			accept, merr := migrateOperationIntent(childCtx, policy.MigrateIntent, storedCopy, inputHash)
+			if merr != nil {
+				return record, merr
+			}
+			if !accept {
+				return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
+			}
+			record.InputHash = inputHash
+			if !replayOnly {
+				if err = saveOperation(ctx, store, storageID, record); err != nil {
+					return record, err
+				}
+			}
+			record.Replayed = true
+			return record, nil
 		}
 		if record.Status == "completed" {
 			record.Replayed = true
@@ -349,7 +407,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		absent := false
 		// nested 的外层没有中断：它停下是因为内层操作需要宿主处理，再次进入只回放内层记录。
 		nested := record.Status == "pending" && record.FailureKind == nestedAttentionKind
-		interrupted := !nested && (record.Status == "pending" || (record.Status == "failed" && (record.FailureKind == "canceled" || record.FailureKind == "deadline" || record.FailureKind == "effect_unknown")))
+		interrupted := record.Interrupted()
 		if interrupted && policy.Reconcile != nil {
 			value, found, e := reconcileOperation(childCtx, policy.Reconcile)
 			if e != nil {
@@ -395,12 +453,12 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	}
 	if !json.Valid(value) {
 		value = json.RawMessage(`null`)
-		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.CodeInvalidOutput, "operation output is not JSON").WithComponent("durable_operation").WithOperation("do"))
+		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON"))
 	}
 	record.Value, record.Status, record.FailureKind = value, "completed", ""
 	if waits := Waits(callErr); waits != nil && !policy.Resumable {
 		record.Status, record.FailureKind = "failed", "not_resumable"
-		callErr = fmt.Errorf("%w：操作 %q 收到 %v", agentErrors.ErrWaitNotResumable, id, callErr)
+		callErr = fmt.Errorf("%w：操作 %q 收到 %v", ErrWaitNotResumable, id, callErr)
 	} else if waits != nil {
 		record.Status = "waiting"
 		if record.Continuation, err = json.Marshal(waits); err != nil {
@@ -415,19 +473,19 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				}
 			}
 		}
-	} else if errors.Is(callErr, agentErrors.ErrOperationAttention) && !errors.Is(callErr, agentErrors.ErrEffectUnknown) {
+	} else if errors.Is(callErr, ErrOperationAttention) && !errors.Is(callErr, ErrEffectUnknown) {
 		// 内层操作需要宿主处理：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
 		record.Status, record.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
 		record.Status, record.FailureKind = "failed", "execution"
-		// 取消后供应方可能只返回“连接已关闭”，错误链里没有 context.Canceled。
-		if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			record.FailureKind = "canceled"
+		// ctx 结束后供应方可能只返回“连接已关闭”，错误链里没有 ctx 错误，所以同时看 ctx.Err()。
+		for _, c := range interruptKinds {
+			if errors.Is(callErr, c.cause) || errors.Is(ctx.Err(), c.cause) {
+				record.FailureKind = c.kind
+				break
+			}
 		}
-		if errors.Is(callErr, context.DeadlineExceeded) {
-			record.FailureKind = "deadline"
-		}
-		if errors.Is(callErr, agentErrors.ErrEffectUnknown) {
+		if errors.Is(callErr, ErrEffectUnknown) {
 			record.FailureKind = "effect_unknown"
 			// 只返回分类错误：外层据此判断是内层待处理，而不是把结果未知记到自己身上。
 			callErr = &OperationError{ID: id, Kind: "effect_unknown", ParentKey: parentKey}
@@ -440,6 +498,33 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		callErr = errors.Join(callErr, ctx.Err())
 	}
 	return record, errors.Join(callErr, save(saveCtx))
+}
+
+// interruptKinds maps context errors to interrupted failure kinds; the first
+// match wins.
+var interruptKinds = []interruptKind{
+	{context.DeadlineExceeded, "deadline"},
+	{context.Canceled, "canceled"},
+}
+
+// Interrupted reports whether the operation stopped without a known outcome,
+// so its effect may already have taken place: it was left pending (other than
+// waiting on an inner operation) or failed as canceled, deadline or
+// effect_unknown. Do consults Reconcile, when declared, before rerunning such
+// a record; hosts reconciling operations use the same test.
+func (r *OperationRecord) Interrupted() bool {
+	switch r.Status {
+	case StatusPending:
+		return r.FailureKind != nestedAttentionKind
+	case StatusFailed:
+		return r.FailureKind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == r.FailureKind })
+	}
+	return false
+}
+
+type interruptKind struct {
+	cause error
+	kind  string
 }
 
 // nestedAttentionKind marks a pending record whose run stopped because an
@@ -476,7 +561,7 @@ func reconcileOperation(ctx context.Context, reconcile func(context.Context) (js
 			value = json.RawMessage(`null`)
 		}
 		if !json.Valid(value) {
-			return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "reconciled output is not JSON").WithComponent("durable_operation").WithOperation("reconcile_operation")
+			return nil, false, agentErrors.Newf(agentErrors.KindInternal, "reconciled output is not JSON")
 		}
 	}
 	return value, found, err
@@ -489,4 +574,13 @@ func invokeOperation(ctx context.Context, run func(context.Context) (json.RawMes
 		}
 	}()
 	return run(ctx)
+}
+
+func migrateOperationIntent(ctx context.Context, fn func(context.Context, OperationRecord, string) (bool, error), stored OperationRecord, newInputHash string) (accept bool, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			accept, err = false, agentErrors.NewPanicError("持久操作意图迁移", v)
+		}
+	}()
+	return fn(ctx, stored, newInputHash)
 }

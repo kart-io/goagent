@@ -6,9 +6,9 @@ This document summarizes four kinds of entry points: the retriever contract in g
 
 ## Retriever Execution Contract
 
-Retrievers live in the separate module [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval) (import path `github.com/kart-io/goagent-contrib/retrieval`); the APIs in this section and the next are all in that module. They satisfy `interfaces.DocumentRetriever` and can be passed directly to `builder.WithRetriever`.
+Retrievers live in the separate module [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval) (import path `github.com/kart-io/goagent-contrib/retrieval`); the APIs in this section and the next are all in that module. They satisfy `interfaces.DocumentRetriever` and can be passed directly to `builder.Spec.Retriever`.
 
-Built-in retriever constructors bind the retrieval implementation explicitly, and `Invoke/Stream/Batch/Pipe` and `WithConfig/WithCallbacks` all call that implementation. For a custom retriever, use:
+Built-in retriever constructors bind the retrieval implementation explicitly, and `Invoke/Stream/Batch/Pipe` and `WithConfig` all call that implementation. For a custom retriever, use:
 
 ```go
 r := retrieval.AsRetriever(customDocumentRetriever)
@@ -49,7 +49,7 @@ for event := range stream {
     case "text":    // event.Delta, native model delta
     case "usage":   // event.Usage, cumulative usage snapshot across all model requests
     case "error":   // event.Error (Go); event.Message in JSON
-    case "done":    // event.Output, the final result after middleware and completion callbacks
+    case "done":    // event.Output, the final result after middleware and output validators
     }
 }
 ```
@@ -67,10 +67,10 @@ session, err := remote.Connect(ctx, &mcp.StreamableClientTransport{
 if err != nil { return err }
 defer session.Close()
 tools, err := remote.Tools(ctx, session)
-// builder.NewSimpleBuilder(client).WithTools(tools...)
+// builder.Build(ctx, builder.Spec{Client: client, Tools: tools})
 ```
 
-`remote` is `github.com/kart-io/goagent/mcp/remote`; `mcp` is `github.com/modelcontextprotocol/go-sdk/mcp`. The official SDK v1.8.0 handles protocol negotiation, transport, pagination, and cancellation; you can also pass a `CommandTransport` to use stdio. Both HTTP and real subprocess stdio have interoperability tests. Tools keep the full CallToolResult (including structured content and other content blocks), and IsError is converted to a Go error (`remote.WithToolErrorsAsRejected()` changes this to a rejection result handed back to the model). `remote.WithToolName` renames or filters tools, and `remote.WithDurablePolicy` sets the operation policy for durable calls through the Dispatcher. Authentication, request size limits, and the HTTPClient are configured by the SDK transport. When interactive input is required, `*remote.InputRequiredError` is returned by default, and its `Continue` can be used to resume on the SDK session; with `remote.WithInputHandler` the host collects input, and `remote.WithDurableInput` pauses with `durable.AwaitInput` in a durable run (see the [MCP README](../../mcp/README.md)). The adapter layer does not approve input requests automatically. The tool list is a snapshot of this discovery; re-read it after it changes.
+`remote` is `github.com/kart-io/goagent/mcp/remote`; `mcp` is `github.com/modelcontextprotocol/go-sdk/mcp`. The official SDK v1.8.0 handles protocol negotiation, transport, pagination, and cancellation; you can also pass a `CommandTransport` to use stdio. Both HTTP and real subprocess stdio have interoperability tests. Tools keep the full CallToolResult (including structured content and other content blocks), and IsError is converted to a Go error (`remote.WithToolErrorsAsRejected()` changes this to a rejection result handed back to the model). `remote.WithToolName` renames or filters tools, and `remote.WithDurablePolicy` sets the operation policy for durable calls through the Dispatcher. Authentication, request size limits, and the HTTPClient are configured by the SDK transport. When interactive input is required, `*remote.InputRequiredError` is returned by default, and its `Continue` can be used to resume on the SDK session; with `remote.WithInputHandler` the host collects input, and `remote.WithDurableInput` pauses with `durable.Await` in a durable run (see the [MCP README](../../mcp/README.md)). The adapter layer does not approve input requests automatically. The tool list is a snapshot of this discovery; re-read it after it changes.
 
 References: [official SDK](https://github.com/modelcontextprotocol/go-sdk/tree/v1.8.0), [transport notes](https://github.com/modelcontextprotocol/go-sdk/blob/v1.8.0/docs/protocol.md).
 
@@ -87,7 +87,7 @@ runner := &durable.Runner{Store: store, Version: "refund-v1", Steps: []durable.S
      }},
 }}
 snapshot, err := runner.Run(ctx, "request-123", json.RawMessage(`{"order":"123"}`), "")
-// errors.Is(err, agentErrors.ErrApprovalRequired): save/show the snapshot and wait for the application to authorize.
+// errors.Is(err, durable.ErrApprovalRequired): save/show the snapshot and wait for the application to authorize.
 // After a restart, re-register the steps of the same version, then pass the approved snapshot.Key:
 snapshot, err = runner.Run(ctx, "request-123", nil, snapshot.Key)
 ```

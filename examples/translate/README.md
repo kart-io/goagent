@@ -1,6 +1,6 @@
 # 智能翻译系统 (Multi-Agent Translation System)
 
-用两个 Agent 协作：先检测输入文本的语言，再翻译成简体中文，并用 `core.CostTrackingCallback` 统计 token 与成本。
+用两个 Agent 协作：先检测输入文本的语言，再翻译成简体中文，并用 `Identity.UsageHook` 统计 token 与成本。
 
 ## 结构
 
@@ -16,22 +16,27 @@
 1. **语言检测 Agent**：系统提示要求只返回中文语言名称（如“英语”“法语”）。
 2. **翻译 Agent**：系统提示要求只返回简体中文译文；检测结果为“中文”时跳过翻译，直接返回原文。
 
-两个 Agent 用同一个 DeepSeek 客户端（`deepseek-chat`，temperature 0.3，max tokens 2000）构建，并共享一个 token 追踪回调：
+两个 Agent 用同一个 DeepSeek 客户端（`deepseek-chat`，temperature 0.3，max tokens 2000）构建，并共享一个 token 追踪器（`UsageHook` 只读接收每次模型调用的用量）：
 
 ```go
-pricing := map[string]float64{
-    "deepseek-chat": 0.21 / 1_000_000, // 输入/输出单价的简化平均值
+type tokenTracker struct {
+    pricePerToken float64 // 输入/输出单价的简化平均值：0.21 / 1_000_000
+    tokens        atomic.Int64
 }
-tokenTracker := core.NewCostTrackingCallback(pricing)
 
-agent, err := builder.NewAgentBuilder[core.State](llmClient).
-    WithSystemPrompt(systemPrompt).
-    WithState(state.NewAgentState()).
-    WithCallbacks(tokenTracker).
-    Build()
+func (t *tokenTracker) hook(_ context.Context, ev budget.UsageEvent) {
+    t.tokens.Add(int64(ev.Model.Tokens.TotalTokens))
+}
+
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       llmClient,
+    SystemPrompt: systemPrompt,
+    Identity:     builder.IdentityConfig{UsageHook: tracker.hook},
+    Loop:         builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+})
 ```
 
-每一步的 token 用量通过前后两次 `tokenTracker.GetTotalTokens()` 的差值计算，结果写入 `TranslationResult` 的 `DetectionTokens`、`TranslationTokens`、`TokensUsed`；成本由 `GetTotalCost()` 给出。
+每一步的 token 用量通过前后两次 `tokenTracker.GetTotalTokens()` 的差值计算（`GetTotalTokens` 读取 `tokens`），结果写入 `TranslationResult` 的 `DetectionTokens`、`TranslationTokens`、`TokensUsed`；成本由 `GetTotalCost()` 按 token 数乘单价给出。
 
 ## 运行
 

@@ -1,6 +1,6 @@
 # 记忆系统设计
 
-2026-11-22增补提案：[后台整理与上下文装配](MEMORY_DREAMING_ADOPTION.md)，包括持久派生重试、背景预算、引用装配与纯聊天兼容；overview仅保留为后续候选。该增量已于 v0.61.0 合并实现，运行与升级说明见[记忆运行指南](../guides/MEMORY_RUNTIME_CN.md)。
+2026-11-22增补提案：[后台整理与上下文装配](archive/MEMORY_DREAMING_ADOPTION.md)，包括持久派生重试、背景预算、引用装配与纯聊天兼容；overview仅保留为后续候选。该增量已于 v0.61.0 合并实现，运行与升级说明见[记忆运行指南](../guides/MEMORY_RUNTIME_CN.md)。
 
 状态于 2026-11-14 核对：压缩、长期记忆、时序图谱与社区摘要已实现；后续 G0/G1/G2 已合并到 master（v0.53.0）。本文是最初方案，包含已被后续存储与删除治理取代的接口和改造前问题。当前接口、能力限制和升级步骤见[运行能力与后续验收](../guides/RUNTIME_READINESS_CN.md)，管理端分页与共享命名空间仍待实施。
 
@@ -62,7 +62,7 @@ type CompactionConfig struct {
 
 - 估算长度超过 `MaxTokens` 时，把 system 之后、保留区之前的消息换成一条以 `[此前对话的摘要]` 开头的用户消息。保留区从非 tool 消息开始，不拆开工具调用与结果；本步新输入总在保留区内。
 - 摘要提示把旧摘要与新消息一起交给模型（递归摘要），旧摘要不截断；摘要长度要求不超过 `KeepTokens/2`。
-- 摘要失败时退化为省略说明，旧摘要原样接在后面；取消与预算耗尽时返回错误。摘要调用计入根预算。
+- 摘要遇到可重试错误时重试一次；仍失败时退化为省略说明（只写错误类别），旧摘要原样接在后面；取消与预算耗尽时返回错误。摘要调用计入根预算。
 - 请求因超出上下文失败时只保留最近一次交互强制压缩一次后重试（非持久运行）。
 - `Identity()` 由配置计算，写入召回快照；配置改变后，旧快照恢复时召回为空。
 - 改写由 `Recorder.Sync` 记为带 `Surface` 的 `history/rewrite`：原文仍在日志中，Rewind 撤销摘要，回放不再调用模型。
@@ -115,14 +115,14 @@ type Record struct {
 2. 宿主运行 `go mem.Run(ctx, onError)`；Worker 从会话日志读该轮的消息事件（跳过注入的召回块，已被退回的轮次跳过），请求抽取模型得到候选。同一任务存储只运行一个 Worker。
 3. 每个候选检索同命名空间、同类别最相似的 `ReconcileCandidates` 条（不更新访问时间），由模型判定 add / update / invalidate / noop（Mem0）。update 与 invalidate 写入新记录，旧记录写 `InvalidAt` 与 `SupersededBy`（Zep），不物理删除。
 4. 中止的轮次只写一条 `reflection` 教训（Reflexion）；未参与反思的有效情景累计重要度达到 `ReflectionThreshold` 时提炼结论并标记这些情景（Generative Agents）。
-5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；任务失败按 `JobAttempts` 重试后标记 failed，错误记在任务中。
+5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；任务失败按 `JobAttempts` 重试后标记 failed，业务拒绝（`KindRejected`，如模型按内容策略拒答）不重试、直接标记 failed，错误记在任务中。
 6. 宿主在 `session.Rewind` 之后调用 `mem.Rewound(ctx, session, to)`：任一来源位于被退回轮次的记录失效，只被这些记录取代的旧记录恢复有效。合并更新的记录带有旧记录与本轮两个来源，回退本轮时合并记录失效、旧记录恢复，较早轮次的事实不会随之丢失。
 
 ### 3.3 召回
 
 - 混合检索：相关性取向量相似度与字符对重合（对中英文都适用）的较大者，与新近性（半衰期 `HalfLife`）、重要性按 `Weights` 加权（Generative Agents）；命名空间与类别在排序前过滤。召回会读取命名空间内全部记录，规模由 `Retention.MaxRecords` 限制。
 - 自动召回：每轮第一次请求前以本轮输入为查询生成引用快照，召回块以 `[相关长期记忆]` 开头，组装每步请求时作为用户消息插在运行上下文之前（不作为 system），并说明只作参考、与用户当前所说冲突时以用户为准。召回块不进入会话历史与持久日志，持久日志只记引用，模型请求的意图用引用子集的摘要代替正文，见 [长期记忆的删除优先](MEMORY_GOVERNANCE.md) 第 2 节。
-- 工具：`memory_search`、`memory_save`、`memory_replace`、`memory_forget`，作用域为当前命名空间。
+- 工具：`memory_search`、`memory_save`、`memory_replace`、`memory_forget`，作用域为当前命名空间。`memory_search` 的结果与召回块共用 `RecallRunes`：记忆、关系、主题按顺序依次放入，各条目 JSON 编码后的字符数合计不超过上限（外层结构不计，输出可略超出），放不下的跳过并计入 `omitted`。顺序与召回块（核心、记录、主题、关系）不同：记忆占满额度时关系与主题为空；额度过小或单条记录超限时结果为空，只带 `omitted`。没有采用"先返回索引、再按 ID 拉正文"的两段式：记录本身已是提炼过的短事实，拆开只会多一轮工具调用。
 - 核心记忆：`Pinned` 的记录（MemGPT Working Context）每轮都放在召回块最前，与召回结果共用 `RecallRunes`。
 
 ### 3.4 遗忘与保留

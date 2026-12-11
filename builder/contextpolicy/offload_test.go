@@ -142,3 +142,68 @@ func TestOffloadInvalidOffsetRecoverable(t *testing.T) {
 		require.Contains(t, out.Result, `"done":true`, name)
 	}
 }
+
+// final 轮引用已不可读：卸载总量超过 MaxFinalRestoreTokens 时，最近的结果优先原样还原，其余换成内联的首尾截断原文，
+// 还原内容合计不超预算（预算须够每条留下省略标记）；同一对话两次还原逐字节一致；0 表示不限。
+func TestOffloadFinalRestoreBudget(t *testing.T) {
+	ctx := WithResultScope(context.Background(), "exec")
+	bodies := []string{
+		"OLD-HEAD" + strings.Repeat("a", 600) + "OLD-TAIL",
+		"MID-HEAD" + strings.Repeat("中", 200) + "MID-TAIL",
+		"NEW-HEAD" + strings.Repeat("c", 150) + "NEW-TAIL",
+	}
+	var messages []llm.Message
+	for i, b := range bodies {
+		id := string(rune('a' + i))
+		messages = append(messages, toolRound(id, "fetch"), llm.Message{Role: "tool", ToolCallID: id, Content: b})
+	}
+	tokens := func(s string) int { return EstimateTokens(llm.Message{Content: s}) - 4 }
+
+	for _, tc := range []struct {
+		name   string
+		budget int
+		full   []bool // 每条结果是否原样还原
+	}{
+		{"不限", 0, []bool{true, true, true}},
+		{"预算足够", 2000, []bool{true, true, true}},
+		{"只够最近一条", 120, []bool{false, false, true}},
+		{"一条都不够", 50, []bool{false, false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10, MaxFinalRestoreTokens: tc.budget})
+			require.NoError(t, err)
+			out, err := p.Reduce(ctx, messages, false)
+			require.NoError(t, err)
+			restored, err := p.Reduce(ctx, out, true)
+			require.NoError(t, err)
+			again, err := p.Reduce(ctx, out, true)
+			require.NoError(t, err)
+			require.Equal(t, restored, again, "同一对话逐字节一致")
+
+			used := 0
+			for i, b := range bodies {
+				got := restored[2*i+1].Content
+				used += tokens(got)
+				if tc.full[i] {
+					require.Equal(t, b, got)
+					continue
+				}
+				require.NotContains(t, got, `"context_result"`, "final 轮不留不可读的引用")
+				require.Contains(t, got, "已省略")
+				if tc.budget >= 120 {
+					require.True(t, strings.HasPrefix(got, b[:4]), "保留开头：%q", got)
+					require.True(t, strings.HasSuffix(got, b[len(b)-4:]), "保留结尾：%q", got)
+				}
+			}
+			if tc.budget > 0 {
+				require.LessOrEqual(t, used, tc.budget, "还原内容合计不超预算")
+			}
+		})
+	}
+
+	_, err := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10, MaxFinalRestoreTokens: -1})
+	require.Error(t, err)
+	a, _ := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10})
+	b, _ := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10, MaxFinalRestoreTokens: 100})
+	require.NotEqual(t, a.Identity(), b.Identity(), "预算进入配置身份")
+}

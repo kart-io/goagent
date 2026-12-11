@@ -15,13 +15,12 @@ import (
 	"github.com/kart-io/goagent/llm/common"
 )
 
-// wrapProviderError 保留 SDK 原因与恢复提示，并为提供方请求补充统一的业务上下文。
-func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.AgentError {
-	return agentErrors.Wrap(cause, cause.ErrorCode(), "模型请求失败").
-		WithComponent("llm").
-		WithOperation("request").
-		WithContext("provider", provider).
-		WithContext("model", model)
+// wrapProviderError 保留 SDK 原因与恢复提示；外层错误先于 cause 被 errors.As 命中，可重试判断须取自 cause。
+func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.Error {
+	retry := cause.Retryable()
+	err := agentErrors.Wrapf(cause, cause.ErrorKind(), "模型请求失败 (%s/%s)", provider, model)
+	err.Retry = &retry
+	return err
 }
 
 type retryAfterKey struct{}
@@ -36,33 +35,57 @@ type retryAfterDoer struct{ next openai.HTTPDoer }
 
 func (d retryAfterDoer) Do(req *http.Request) (*http.Response, error) {
 	resp, err := d.next.Do(req)
-	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
-		if slot, ok := req.Context().Value(retryAfterKey{}).(*time.Duration); ok {
-			*slot = common.RetryAfterDuration(resp.Header.Get("Retry-After"), time.Now())
+	if err == nil && resp != nil {
+		if header := resp.Header.Get("Retry-After"); header != "" {
+			if slot, ok := req.Context().Value(retryAfterKey{}).(*time.Duration); ok {
+				// wallclock: Retry-After 的 HTTP 日期以服务端真实时间为准。
+				*slot = common.RetryAfterDuration(header, time.Now())
+			}
 		}
 	}
 	return resp, err
 }
 
-func openAIProviderError(err error, retryAfter time.Duration) *agentllm.ProviderError {
+func openAIProviderError(err error, retryAfter time.Duration, quotaMarkers []string) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{RetryAfter: retryAfter, Err: err}
 	var apiErr *openai.APIError
 	var reqErr *openai.RequestError
 	if errors.As(err, &apiErr) {
 		e.StatusCode = apiErr.HTTPStatusCode
-		e.QuotaExhausted = quotaExhausted(apiErr)
+		if e.StatusCode == 0 {
+			e.StatusCode = openAIStreamErrorStatus(apiErr)
+		}
+		e.QuotaExhausted = quotaExhausted(apiErr, quotaMarkers)
 	} else if errors.As(err, &reqErr) {
 		e.StatusCode = reqErr.HTTPStatusCode
 	}
 	return e
 }
 
-// quotaMarkers 是 OpenAI 兼容服务表示额度耗尽的错误消息片段：MiniMax 的套餐用量上限（错误码 2056）。
-var quotaMarkers = []string{"用量上限", "(2056)"}
+// openAIStreamErrorStatuses 是流已开始后 error 帧的 code 或 type 在非流式响应中对应的状态码；
+// 这类帧不带 HTTP 状态码，不映射就一律不可重试。
+var openAIStreamErrorStatuses = map[string]int{
+	"invalid_request_error":   http.StatusBadRequest,
+	"context_length_exceeded": http.StatusBadRequest,
+	"invalid_api_key":         http.StatusUnauthorized,
+	"model_not_found":         http.StatusNotFound,
+	"rate_limit_exceeded":     http.StatusTooManyRequests,
+	"insufficient_quota":      http.StatusTooManyRequests,
+	"server_error":            http.StatusInternalServerError,
+}
+
+// openAIStreamErrorStatus 先查 code 再查 type：code 更具体，如 type 为 invalid_request_error、code 为 invalid_api_key。
+func openAIStreamErrorStatus(e *openai.APIError) int {
+	if code, _ := e.Code.(string); openAIStreamErrorStatuses[code] != 0 {
+		return openAIStreamErrorStatuses[code]
+	}
+	return openAIStreamErrorStatuses[e.Type]
+}
 
 // quotaExhausted 识别 OpenAI 兼容服务的额度耗尽。OpenAI 以 insufficient_quota 标在 code 或 type 上；
 // 消息里的 "exceeded your current quota" 不能作依据，Gemini 的按分钟限流也这样写。
-func quotaExhausted(e *openai.APIError) bool {
+// 特定提供方可通过 quotaMarkers 补充专有消息片段（如 MiniMax 的 2056）。
+func quotaExhausted(e *openai.APIError, quotaMarkers []string) bool {
 	if code, _ := e.Code.(string); code == "insufficient_quota" || e.Type == "insufficient_quota" {
 		return true
 	}
@@ -74,16 +97,34 @@ func quotaExhausted(e *openai.APIError) bool {
 	return false
 }
 
+// geminiProviderError 保留状态码与 RetryInfo；无效 API key 的 400 改记为 401，与其他提供方的凭据错误一致。
 func geminiProviderError(err error) *agentllm.ProviderError {
 	e := &agentllm.ProviderError{Err: err}
 	var apiErr genai.APIError
 	var apiErrPtr *genai.APIError
+	var details []map[string]any
 	if errors.As(err, &apiErr) {
-		e.StatusCode, e.RetryAfter = apiErr.Code, geminiRetryDelay(apiErr.Details)
+		e.StatusCode, details = apiErr.Code, apiErr.Details
 	} else if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
-		e.StatusCode, e.RetryAfter = apiErrPtr.Code, geminiRetryDelay(apiErrPtr.Details)
+		e.StatusCode, details = apiErrPtr.Code, apiErrPtr.Details
+	}
+	e.RetryAfter = geminiRetryDelay(details)
+	if e.StatusCode == http.StatusBadRequest && geminiErrorReason(details) == "API_KEY_INVALID" {
+		e.StatusCode = http.StatusUnauthorized
 	}
 	return e
+}
+
+// geminiErrorReason 读取 google.rpc.ErrorInfo 的 reason。
+func geminiErrorReason(details []map[string]any) string {
+	for _, d := range details {
+		if kind, _ := d["@type"].(string); strings.HasSuffix(kind, "google.rpc.ErrorInfo") {
+			if reason, _ := d["reason"].(string); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
 }
 
 // geminiRetryDelay 读取 google.rpc.RetryInfo 的 retryDelay（如 "30s"）。

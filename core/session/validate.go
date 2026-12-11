@@ -5,13 +5,12 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // Validate checks the structural invariants of a complete journal as returned
 // by Store.Read(ctx, id, 0), so that a custom Store, a Fork or a hand-written
 // event cannot silently change the derived history. It reports the first
-// violation wrapped in errors.ErrSessionInvalidLog:
+// violation wrapped in ErrSessionInvalidLog:
 //   - sequence numbers start at 1 and are consecutive, and every type is
 //     non-empty and every Data is valid JSON;
 //   - known event types decode into their data types, message roles match the
@@ -29,7 +28,7 @@ func Validate(events []Event) error {
 	v := validator{kinds: make(map[int64]string, len(events))}
 	for i, ev := range events {
 		if reason := v.check(int64(i)+1, ev); reason != "" {
-			return fmt.Errorf("%w：事件 %d（%s）：%s", agentErrors.ErrSessionInvalidLog, ev.Seq, ev.Type, reason)
+			return fmt.Errorf("%w：事件 %d（%s）：%s", ErrSessionInvalidLog, ev.Seq, ev.Type, reason)
 		}
 		v.kinds[ev.Seq] = ev.Type
 	}

@@ -6,11 +6,11 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
-	"github.com/kart-io/goagent/core/state"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 )
@@ -102,26 +102,36 @@ func initializeDeepSeekClient() (llm.Client, error) {
 	return providers.NewDeepSeekWithOptions(opts...)
 }
 
+// tokenTracker 基于 UsageHook 统计累计 token 与成本。
+type tokenTracker struct {
+	pricePerToken float64
+	tokens        atomic.Int64
+}
+
+func (t *tokenTracker) hook(_ context.Context, ev budget.UsageEvent) {
+	t.tokens.Add(int64(ev.Model.Tokens.TotalTokens))
+}
+
+func (t *tokenTracker) GetTotalTokens() int   { return int(t.tokens.Load()) }
+func (t *tokenTracker) GetTotalCost() float64 { return float64(t.tokens.Load()) * t.pricePerToken }
+
 // MultiAgentTranslator 多代理翻译器
 type MultiAgentTranslator struct {
 	llmClient        llm.Client
-	detectionAgent   *builder.ConfigurableAgent[core.State]
-	translationAgent *builder.ConfigurableAgent[core.State]
-	tokenTracker     *core.CostTrackingCallback // Token 追踪器
+	detectionAgent   *builder.ConfigurableAgent
+	translationAgent *builder.ConfigurableAgent
+	tokenTracker     *tokenTracker // Token 追踪器
 }
 
 // NewMultiAgentTranslator 创建新的多代理翻译器
 func NewMultiAgentTranslator(llmClient llm.Client) *MultiAgentTranslator {
 	// 创建 token 追踪器（DeepSeek 定价：输入 $0.14/M tokens，输出 $0.28/M tokens）
 	// 简化为平均 $0.21/M tokens
-	pricing := map[string]float64{
-		"deepseek-chat": 0.21 / 1_000_000, // 每个 token 的成本
-	}
-	tokenTracker := core.NewCostTrackingCallback(pricing)
+	tracker := &tokenTracker{pricePerToken: 0.21 / 1_000_000}
 
 	translator := &MultiAgentTranslator{
 		llmClient:    llmClient,
-		tokenTracker: tokenTracker,
+		tokenTracker: tracker,
 	}
 
 	// 创建语言检测代理（带 token 追踪）
@@ -133,7 +143,7 @@ func NewMultiAgentTranslator(llmClient llm.Client) *MultiAgentTranslator {
 }
 
 // createLanguageDetectionAgent 创建语言检测代理
-func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.ConfigurableAgent[core.State] {
+func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.ConfigurableAgent {
 	systemPrompt := `你是一个专业的语言检测专家。你的任务是：
 
 1. 分析输入的文本
@@ -163,11 +173,7 @@ func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.Configura
 输入: "こんにちは"
 输出: 日语`
 
-	agent, err := builder.NewAgentBuilder[core.State](t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithState(state.NewAgentState()).
-		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: t.llmClient, SystemPrompt: systemPrompt, Identity: builder.IdentityConfig{UsageHook: t.tokenTracker.hook}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建语言检测代理失败: %v", err)
 	}
@@ -176,7 +182,7 @@ func (t *MultiAgentTranslator) createLanguageDetectionAgent() *builder.Configura
 }
 
 // createTranslationAgent 创建翻译代理
-func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAgent[core.State] {
+func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAgent {
 	systemPrompt := `你是一个专业的翻译专家。你的任务是：
 
 1. 将输入的文本翻译成简体中文
@@ -202,11 +208,7 @@ func (t *MultiAgentTranslator) createTranslationAgent() *builder.ConfigurableAge
 输入: "Thank you very much!"
 输出: 非常感谢！`
 
-	agent, err := builder.NewAgentBuilder[core.State](t.llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt(systemPrompt).
-		WithState(state.NewAgentState()).
-		WithCallbacks(t.tokenTracker). // 添加 token 追踪回调
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: t.llmClient, SystemPrompt: systemPrompt, Identity: builder.IdentityConfig{UsageHook: t.tokenTracker.hook}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建翻译代理失败: %v", err)
 	}

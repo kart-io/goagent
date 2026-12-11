@@ -6,28 +6,38 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
 func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 	cases := []struct {
 		name      string
-		configure func(*SimpleAgentBuilder)
+		configure func(*Spec)
 	}{
-		{"PreStep", func(b *SimpleAgentBuilder) {
-			b.WithPreStep(func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil })
+		{"PreStep", func(s *Spec) {
+			s.Hooks.PreStep = append(s.Hooks.PreStep, HookRule[PreStepHook]{
+				Spec: testSpec("pre", ""),
+				Hook: func(context.Context, *Step) (PreStepResult, error) { return PreStepResult{}, nil },
+			})
 		}},
-		{"RequestHook", func(b *SimpleAgentBuilder) {
-			b.WithRequestHook(func(context.Context, *ModelRequest) error { return nil })
+		{"RequestHook", func(s *Spec) {
+			s.Hooks.RequestHooks = append(s.Hooks.RequestHooks, HookRule[RequestHook]{
+				Spec: testSpec("request", ""),
+				Hook: func(context.Context, *ModelRequest) error { return nil },
+			})
 		}},
-		{"TurnStopping", func(b *SimpleAgentBuilder) {
-			b.WithTurnStopping(func(context.Context, *Stopping) (string, error) { return "", nil })
+		{"TurnStopping", func(s *Spec) {
+			s.Hooks.TurnStopping = append(s.Hooks.TurnStopping, HookRule[TurnStoppingHook]{
+				Spec: testSpec("stopping", ""),
+				Hook: func(context.Context, *Stopping) (string, error) { return "", nil },
+			})
 		}},
-		{"PromptSections", func(b *SimpleAgentBuilder) {
-			b.WithPromptSections(PromptSection{Text: func(PromptScope) string { return "说明" }})
+		{"PromptSections", func(s *Spec) {
+			s.Context.PromptSections = append(s.Context.PromptSections, PromptSection{Text: func(PromptScope) string { return "说明" }})
 		}},
-		{"PromptContexts", func(b *SimpleAgentBuilder) {
-			b.WithPromptContexts(PromptContext{Text: func(PromptScope) string { return "说明" }})
+		{"PromptContexts", func(s *Spec) {
+			s.Context.PromptContexts = append(s.Context.PromptContexts, PromptContext{Text: func(PromptScope) string { return "说明" }})
 		}},
 	}
 	for _, tc := range cases {
@@ -37,19 +47,18 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 				if mode == "无原生接口" {
 					client = NewMockLLMClient()
 				}
-				b := NewSimpleBuilder(client)
-				cb := NewMockCallback()
-				b.WithCallbacks(cb)
-				if mode == "完整工具流" {
-					b.WithTools(NewMockTool("lookup", "合成查询"))
+				spec := Spec{
+					Client: client,
 				}
-				tc.configure(b)
-				_, err := b.BuildContext(context.Background())
+				if mode == "完整工具流" {
+					spec.Tools = []interfaces.Tool{NewMockTool("lookup", "合成查询")}
+				}
+				tc.configure(&spec)
+				_, err := Build(context.Background(), spec)
 				if mode == "完整工具流" {
 					require.NoError(t, err)
 				} else {
 					require.ErrorContains(t, err, tc.name)
-					require.False(t, cb.onStartCalled)
 				}
 			})
 		}
@@ -59,7 +68,7 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 func TestBuildAllowsPlainRetryAndFinalValidation(t *testing.T) {
 	checked := false
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "完成"}}}
-	a, err := NewSimpleBuilder(model).WithRequestError(1, RetryTransient(1, nil)).WithOutputValidator(func(context.Context, *AgentOutput) error { checked = true; return nil }).Build()
+	a, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, nil)}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error { checked = true; return nil }}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "请求")
 	require.NoError(t, err)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -11,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -60,12 +63,28 @@ type CompactionConfig struct {
 	// empty string means none. On later compactions the note is not passed to
 	// the summary model.
 	Annotate func(span []llm.Message) string `json:"-"`
+	// Prompts optionally overrides the default summarization prompt templates
+	// and summary markers. Unset fields fall back to package defaults.
+	Prompts *CompactionPrompts `json:"prompts,omitempty"`
+}
+
+// CompactionPrompts overrides the default prompt templates and structural
+// markers used by Compaction. Any empty field falls back to the built-in
+// default.
+type CompactionPrompts struct {
+	SystemPrompt    string `json:"system_prompt,omitempty"`
+	TranscriptOpen  string `json:"transcript_open,omitempty"`
+	TranscriptClose string `json:"transcript_close,omitempty"`
+	SummaryPrefix   string `json:"summary_prefix,omitempty"`
+	AnnotationMark  string `json:"annotation_mark,omitempty"`
 }
 
 // Compaction compacts overly long conversations. The Builder installs it via
-// WithCompaction as a PreStep with an identity, and when a request fails
+// Spec.Compaction as a PreStep with an identity, and when a request fails
 // because it exceeds the context, forces one compaction and retries. The
-// rewritten conversation is recorded by the session log as history/rewrite: the
+// Goal anchor messages (AnchorMessage) never enter the compacted span: they
+// are kept verbatim regardless of KeepTokens and are not sent to the summary
+// model. The rewritten conversation is recorded by the session log as history/rewrite: the
 // originals stay in the log and can be retrieved via RecallTool, Rewind undoes
 // the summary, and durable replay does not request the summary model again.
 type Compaction struct {
@@ -77,6 +96,15 @@ type Compaction struct {
 const (
 	SummaryPrefix  = "[此前对话的摘要]\n"
 	annotationMark = "\n\n[附注]\n"
+	// AnchorPrefix starts a goal anchor message.
+	AnchorPrefix = "[任务目标锚点]\n"
+)
+
+const (
+	// maxErrorSignatures 限制省略说明列出的不同工具错误条数，保留最近的。
+	maxErrorSignatures = 20
+	// maxErrorMessageRunes 是每条错误信息保留的字数，足以容纳路径、行号与数值。
+	maxErrorMessageRunes = 200
 )
 
 const compactionPrompt = "你负责压缩 Agent 的对话历史。把用户给出的对话整理成摘要，供 Agent 接着完成任务：" +
@@ -107,7 +135,7 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 		cfg.KeepTokens = cfg.MaxTokens / 4
 	}
 	if cfg.MaxTokens < 0 || cfg.KeepTokens < 0 || (cfg.MaxTokens == 0 && cfg.KeepTokens == 0) || (cfg.MaxTokens > 0 && cfg.KeepTokens >= cfg.MaxTokens) || cfg.MaxRenderedRunes < 0 || cfg.ImageTokens < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "compaction 需要 0 < keep_tokens，设置 max_tokens 时 keep_tokens < max_tokens，且上限与 image_tokens 不能为负").WithComponent("builder/contextpolicy").WithOperation("new_compaction")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compaction 需要 0 < keep_tokens，设置 max_tokens 时 keep_tokens < max_tokens，且上限与 image_tokens 不能为负")
 	}
 	// 指纹只含调用方显式设置的值，未设置时旧配置的身份保持不变。
 	explicitImageTokens := cfg.ImageTokens
@@ -121,18 +149,72 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 	textEstimate, imageTokens := cfg.Estimate, cfg.ImageTokens
 	cfg.Estimate = func(m llm.Message) int { return textEstimate(m) + len(m.Images)*imageTokens }
 	if cfg.Keep == nil {
+		prefix := SummaryPrefix
+		if cfg.Prompts != nil && cfg.Prompts.SummaryPrefix != "" {
+			prefix = cfg.Prompts.SummaryPrefix
+		}
 		cfg.Keep = func(span []llm.Message, limit int) []llm.Message {
-			return KeepUserMessages(span, limit, cfg.Estimate, nil)
+			return KeepUserMessages(span, limit, cfg.Estimate, func(m llm.Message) bool {
+				return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, prefix)
+			})
 		}
 	}
 	fingerprint, _ := json.Marshal(struct {
 		ID, Version, Instructions string
 		Max, Keep                 int
 		Model                     bool
-		Render                    int `json:",omitzero"`
-		Image                     int `json:",omitzero"`
-	}{cfg.ID, cfg.Version, cfg.Instructions, cfg.MaxTokens, cfg.KeepTokens, cfg.Model != nil, cfg.MaxRenderedRunes, explicitImageTokens})
+		Render                    int                `json:",omitzero"`
+		Image                     int                `json:",omitzero"`
+		Prompts                   *CompactionPrompts `json:",omitempty"`
+	}{cfg.ID, cfg.Version, cfg.Instructions, cfg.MaxTokens, cfg.KeepTokens, cfg.Model != nil, cfg.MaxRenderedRunes, explicitImageTokens, cfg.Prompts})
 	return &Compaction{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint)}, nil
+}
+
+func (c *Compaction) summaryPrefix() string {
+	if c.config.Prompts != nil && c.config.Prompts.SummaryPrefix != "" {
+		return c.config.Prompts.SummaryPrefix
+	}
+	return SummaryPrefix
+}
+
+func (c *Compaction) annotationMark() string {
+	if c.config.Prompts != nil && c.config.Prompts.AnnotationMark != "" {
+		return c.config.Prompts.AnnotationMark
+	}
+	return annotationMark
+}
+
+func (c *Compaction) systemPrompt() string {
+	if c.config.Prompts != nil && c.config.Prompts.SystemPrompt != "" {
+		return c.config.Prompts.SystemPrompt
+	}
+	return compactionPrompt
+}
+
+func (c *Compaction) transcriptOpen() string {
+	if c.config.Prompts != nil && c.config.Prompts.TranscriptOpen != "" {
+		return c.config.Prompts.TranscriptOpen
+	}
+	return transcriptOpen
+}
+
+func (c *Compaction) transcriptClose() string {
+	if c.config.Prompts != nil && c.config.Prompts.TranscriptClose != "" {
+		return c.config.Prompts.TranscriptClose
+	}
+	return transcriptClose
+}
+
+func (c *Compaction) isSummary(m llm.Message) bool {
+	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, c.summaryPrefix())
+}
+
+func (c *Compaction) summaryBody(content string) string {
+	content = strings.TrimPrefix(content, c.summaryPrefix())
+	if i := strings.Index(content, c.annotationMark()); i >= 0 {
+		content = content[:i]
+	}
+	return content
 }
 
 // Identity identifies the configuration; it enters the durable journal as the
@@ -162,7 +244,7 @@ func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out [
 // 末尾 inputs 条消息（至少一条）总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
 func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs, keep int) ([]llm.Message, bool, error) {
 	head := 0
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		head = 1
 	}
 	limit := len(messages) - max(inputs, 1)
@@ -171,7 +253,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		if i < limit {
 			tail += c.config.Estimate(messages[i])
 		}
-		if messages[i].Role == "tool" {
+		if messages[i].Role == constants.RoleTool {
 			continue
 		}
 		if cut < 0 || tail <= keep {
@@ -184,11 +266,18 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	if cut <= head {
 		return messages, false, nil
 	}
-	span := messages[head:cut]
+	var anchors, span []llm.Message
+	for _, m := range messages[head:cut] {
+		if IsAnchor(m) {
+			anchors = append(anchors, m)
+		} else {
+			span = append(span, m)
+		}
+	}
 	kept := c.config.Keep(span, c.config.KeepTokens/2)
 	summaries := 0
 	for _, m := range span {
-		if IsSummary(m) {
+		if c.isSummary(m) {
 			summaries++
 		}
 	}
@@ -196,19 +285,24 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		return messages, false, nil
 	}
 	summary, err := c.summarize(ctx, span)
+	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明。
+	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && agentErrors.IsRetryable(err) {
+		summary, err = c.summarize(ctx, span)
+	}
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, agentErrors.ErrModelBudgetExceeded) {
+		if ctx.Err() != nil || budget.IsBudgetStop(err) {
 			return nil, false, err
 		}
 		summary = omitted(span, err)
 	}
 	if c.config.Annotate != nil {
 		if note := c.config.Annotate(span); note != "" {
-			summary += annotationMark + note
+			summary += c.annotationMark() + note
 		}
 	}
 	out := append([]llm.Message{}, messages[:head]...)
-	out = append(out, llm.UserMessage(SummaryPrefix+summary))
+	out = append(out, llm.UserMessage(c.summaryPrefix()+summary))
+	out = append(out, anchors...)
 	out = append(out, kept...)
 	return append(out, messages[cut:]...), true, nil
 }
@@ -220,8 +314,8 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 		return omitted(span, nil), nil
 	}
 	msgs := []llm.Message{
-		llm.SystemMessage(strings.TrimSpace(compactionPrompt + "\n" + c.config.Instructions)),
-		llm.UserMessage(transcriptOpen + renderTranscript(span, c.config.MaxRenderedRunes) + transcriptClose + fmt.Sprintf("摘要不超过 %d 字，篇幅紧张时只留仍影响后续工作的信息。", c.config.KeepTokens/2)),
+		llm.SystemMessage(strings.TrimSpace(c.systemPrompt() + "\n" + c.config.Instructions)),
+		llm.UserMessage(c.transcriptOpen() + c.renderTranscript(span, c.config.MaxRenderedRunes) + c.transcriptClose() + fmt.Sprintf("摘要不超过 %d 字，篇幅紧张时只留仍影响后续工作的信息。", c.config.KeepTokens/2)),
 	}
 	ctrl, metered := budget.FromContext(ctx)
 	// 每次请求用新键：同一键不能重复预留。
@@ -248,7 +342,7 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 	}
 	summary := strings.TrimSpace(resp.Content)
 	if summary == "" {
-		return "", agentErrors.Newf(agentErrors.CodeLLMResponse, "摘要模型返回了空内容").WithComponent("builder/contextpolicy").WithOperation("summarize")
+		return "", agentErrors.Newf(agentErrors.KindInternal, "摘要模型返回了空内容")
 	}
 	return summary, nil
 }
@@ -262,23 +356,35 @@ func (c *Compaction) estimate(messages []llm.Message) int {
 }
 
 // omitted 说明省略了什么，模型据此知道需要时用 recall_history 取回；区间里的旧摘要原样接在后面，不因省略丢失。
+// 工具错误单独列出错误码、参数键与错误信息：没有摘要模型时，这是避免重蹈覆辙的唯一线索。
 func omitted(span []llm.Message, cause error) string {
 	var names, earlier []string
 	counts := map[string]int{}
+	calls := map[string]llm.ToolCall{}
+	var failures []string
+	failed := map[string]int{}
 	for _, m := range span {
 		if IsSummary(m) {
 			earlier = append(earlier, SummaryBody(m.Content))
 		}
 		for _, tc := range m.ToolCalls {
+			calls[tc.ID] = tc
 			if counts[tc.Function.Name] == 0 {
 				names = append(names, tc.Function.Name)
 			}
 			counts[tc.Function.Name]++
 		}
+		if sig, ok := errorSignature(m, calls); ok {
+			if failed[sig] == 0 {
+				failures = append(failures, sig)
+			}
+			failed[sig]++
+		}
 	}
 	text := fmt.Sprintf("较早的 %d 条消息已省略。", len(span))
 	if cause != nil {
-		text = fmt.Sprintf("摘要生成失败（%v），", cause) + text
+		// 只写错误类别：这段文字会持久化并发给模型，供应方原文可能带地址与请求 ID。
+		text = fmt.Sprintf("摘要生成失败（%s），", agentErrors.KindOf(cause)) + text
 	}
 	if len(names) > 0 {
 		parts := make([]string, len(names))
@@ -287,11 +393,83 @@ func omitted(span []llm.Message, cause error) string {
 		}
 		text += "其中调用过的工具：" + strings.Join(parts, "、") + "。"
 	}
+	if len(failures) > 0 {
+		text += "其中的工具错误："
+		if n := len(failures) - maxErrorSignatures; n > 0 {
+			text += fmt.Sprintf("（另有更早的 %d 种未列出）", n)
+			failures = failures[n:]
+		}
+		for _, sig := range failures {
+			text += "\n- " + sig
+			if failed[sig] > 1 {
+				text += fmt.Sprintf("（%d 次）", failed[sig])
+			}
+		}
+		text += "\n"
+	}
 	text += "需要其中的信息时请重新查看或用 recall_history 取回原文。"
 	for _, e := range earlier {
 		text += "\n\n更早的摘要：\n" + e
 	}
 	return text
+}
+
+// errorSignature 把形如 {"error":...,"message":...} 的工具结果写成一行：工具名、参数键、错误码与截断的错误信息。
+func errorSignature(m llm.Message, calls map[string]llm.ToolCall) (string, bool) {
+	if m.Role != "tool" {
+		return "", false
+	}
+	var result map[string]any
+	if json.Unmarshal([]byte(m.Content), &result) != nil {
+		return "", false
+	}
+	code, ok := result["error"].(string)
+	if !ok || code == "" {
+		return "", false
+	}
+	sig := "未知工具"
+	if call, ok := calls[m.ToolCallID]; ok {
+		sig = call.Function.Name
+		var args map[string]any
+		if json.Unmarshal([]byte(call.Function.Arguments), &args) == nil && len(args) > 0 {
+			sig += "（参数键 " + strings.Join(slices.Sorted(maps.Keys(args)), "、") + "）"
+		}
+	}
+	sig += " error=" + code
+	if message, ok := result["message"].(string); ok && message != "" {
+		sig += "：" + truncateRunes(message, maxErrorMessageRunes)
+	}
+	return sig, true
+}
+
+// AnchorMessage renders a goal anchor as a user message that Compaction always
+// keeps verbatim. It returns an error when the anchor is invalid.
+func AnchorMessage(a state.GoalAnchor) (llm.Message, error) {
+	if err := a.Validate(); err != nil {
+		return llm.Message{}, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s目标（%s）：%s", AnchorPrefix, a.GoalID, a.Objective)
+	for _, part := range []struct {
+		title string
+		items []string
+	}{{"不做", a.NonGoals}, {"硬约束", a.HardConstraints}, {"验收标准", a.AcceptanceCriteria}} {
+		if len(part.items) > 0 {
+			b.WriteByte('\n')
+			b.WriteString(part.title)
+			b.WriteString("：")
+			for _, item := range part.items {
+				b.WriteString("\n- ")
+				b.WriteString(item)
+			}
+		}
+	}
+	return llm.UserMessage(b.String()), nil
+}
+
+// IsAnchor reports whether m is a goal anchor message built by AnchorMessage.
+func IsAnchor(m llm.Message) bool {
+	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, AnchorPrefix)
 }
 
 // IsSummary reports whether m is a summary message produced by compaction.
@@ -344,7 +522,7 @@ func KeepUserMessages(span []llm.Message, limit int, estimate func(llm.Message) 
 
 // renderTranscript 把消息写成纯文本交给摘要模型，不依赖提供方对工具调用消息的支持。
 // limit 是单条消息的字数上限，0 = 不截断。
-func renderTranscript(messages []llm.Message, limit int) string {
+func (c *Compaction) renderTranscript(messages []llm.Message, limit int) string {
 	clip := func(s string) string {
 		if limit > 0 {
 			return truncateRunes(s, limit)
@@ -355,8 +533,8 @@ func renderTranscript(messages []llm.Message, limit int) string {
 	for _, m := range messages {
 		content := m.Content
 		// 旧摘要不截断，否则多次压缩逐级失真。
-		if IsSummary(m) {
-			content = SummaryPrefix + SummaryBody(content)
+		if c.isSummary(m) {
+			content = c.summaryPrefix() + c.summaryBody(content)
 		} else {
 			content = clip(content)
 		}

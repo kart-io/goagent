@@ -42,7 +42,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		scope, e := execution.NewScope(execution.Config{RunID: "demo", Journal: journal, Budget: controller, Timeout: 10 * time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "demo", Journal: journal, Budget: controller, Timeout: 10 * time.Second, Principal: interfaces.Principal{Subject: "demo-user"}})
 		if e != nil {
 			return e
 		}
@@ -53,20 +53,20 @@ func run(ctx context.Context) (err error) {
 		})); e != nil {
 			return e
 		}
-		b, report, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
+		spec, report, e := execution.NewGovernedSpec(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 2, MaxQueued: 8,
-			Authorize: func(_ context.Context, name string, _ *interfaces.ToolInput) error {
-				if name != "lookup" {
-					return fmt.Errorf("工具未获授权")
+			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if req.Tool != "lookup" {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "工具未获授权"}, nil
 				}
-				return nil
-			},
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}),
 		})
 		if e != nil {
 			return e
 		}
-		b.WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if out.Result != "回执" {
 				return fmt.Errorf("最终回执不匹配")
 			}
@@ -76,7 +76,7 @@ func run(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
-		a, e := b.BuildContext(bound)
+		a, e := builder.Build(bound, spec)
 		if e != nil {
 			cancel()
 			return e

@@ -3,8 +3,6 @@ package management
 import (
 	"strings"
 	"time"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // FormatCursor builds the Query.Cursor that resumes a List after the row
@@ -14,14 +12,14 @@ func FormatCursor(createdAt time.Time, id string) string {
 }
 
 // ParseCursor splits a Query.Cursor built by FormatCursor. A malformed cursor
-// returns errors.ErrManagementInvalid.
+// returns ErrManagementInvalid.
 func ParseCursor(cursor string) (createdAt time.Time, id string, err error) {
 	at, id, ok := strings.Cut(cursor, "|")
 	if !ok {
-		return time.Time{}, "", agentErrors.ErrManagementInvalid
+		return time.Time{}, "", ErrManagementInvalid
 	}
 	if createdAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
-		return time.Time{}, "", agentErrors.ErrManagementInvalid
+		return time.Time{}, "", ErrManagementInvalid
 	}
 	return createdAt, id, nil
 }

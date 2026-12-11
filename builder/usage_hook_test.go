@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/usage"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -20,7 +21,7 @@ import (
 func TestUsageHookWithoutObserverOrBudget(t *testing.T) {
 	var events []budget.UsageEvent
 	model := nativeModel(answerTurn("ok", 7))
-	a, err := NewSimpleBuilder(model).WithAgentID("solo").WithTools(plainTool()).WithUsageHook(func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }).Build()
+	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "solo", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "task")
 	require.NoError(t, err)
@@ -70,7 +71,7 @@ func TestUsageHookKeepsKnownEvidenceWhenAccountingLoadFails(t *testing.T) {
 	var event budget.UsageEvent
 	called := 0
 	m := nativeModel(answerTurn("answer", 7))
-	a, err := NewSimpleBuilder(m).WithDurableScope("root").WithTools(dispatcherFor(t, plainTool()).Tools()...).WithUsageHook(func(_ context.Context, e budget.UsageEvent) { called++; event = e }).Build()
+	a, err := Build(context.Background(), Spec{Client: m, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "root", UsageHook: func(_ context.Context, e budget.UsageEvent) { called++; event = e }}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, "task")
 	require.ErrorContains(t, err, "ledger lookup failed")
@@ -88,10 +89,10 @@ func TestUsageHookCoexistsWithObserverAndCannotModifyEvidence(t *testing.T) {
 	require.NoError(t, err)
 	sink := &agentUsageSink{}
 	ctx := observe.WithObserver(budget.WithController(context.Background(), c), sink)
-	a, err := NewSimpleBuilder(nativeModel(answerTurn("ok", 7))).WithTools(plainTool()).WithUsageHook(func(_ context.Context, e budget.UsageEvent) {
+	a, err := Build(context.Background(), Spec{Client: nativeModel(answerTurn("ok", 7)), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{UsageHook: func(_ context.Context, e budget.UsageEvent) {
 		e.Model.Tokens.TotalTokens = 999
 		e.Statistics.Calls[0].Self.KnownTokens.TotalTokens = 999
-	}).Build()
+	}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(ctx, "task")
 	require.NoError(t, err)
@@ -119,16 +120,20 @@ func TestUsageHookInheritedChildrenTotalsAndReplay(t *testing.T) {
 			ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "usage-hook"), store), c)
 			var parentEvents, childEvents []budget.UsageEvent
 			childModel := nativeModel(answerTurn("child", 5))
-			childBuilder := NewSimpleBuilder(childModel).WithAgentID("child").WithDurableScope("child").WithTools(dispatcherFor(t, plainTool()).Tools()...)
-			if override {
-				childBuilder.WithUsageHook(func(_ context.Context, e budget.UsageEvent) { childEvents = append(childEvents, e) })
+			childSpec := Spec{
+				Client: childModel,
+				Tools:  dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: "child",
+					DurableScope: "child"},
 			}
-			child, err := childBuilder.Build()
+			if override {
+				childSpec.Identity.UsageHook = func(_ context.Context, e budget.UsageEvent) { childEvents = append(childEvents, e) }
+			}
+			child, err := Build(context.Background(), childSpec)
 			require.NoError(t, err)
 			childTool, err := tools.NewRunnableTool(child.AsRunnable(), tools.RunnableToolConfig[any, *AgentOutput]{Name: "child", Description: "child", Version: "policy", ModelInvoking: true, ArgsSchema: `{"type":"object"}`, Decode: func(map[string]any) (any, error) { return "task", nil }, Encode: func(out *AgentOutput) (any, error) { return out.Result, nil }})
 			require.NoError(t, err)
 			parentModel := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c", "child", "{}")}, Usage: &llm.Usage{TotalTokens: 2}}}, answerTurn("summary", 3))
-			parent, err := NewSimpleBuilder(parentModel).WithAgentID("parent").WithDurableScope("parent").WithTools(dispatcherFor(t, childTool).Tools()...).WithUsageHook(func(_ context.Context, e budget.UsageEvent) { parentEvents = append(parentEvents, e) }).WithMaxIterations(2).Build()
+			parent, err := Build(context.Background(), Spec{Client: parentModel, Tools: dispatcherFor(t, childTool).Tools(), Identity: IdentityConfig{AgentID: "parent", DurableScope: "parent", UsageHook: func(_ context.Context, e budget.UsageEvent) { parentEvents = append(parentEvents, e) }}, Loop: LoopConfig{MaxIterations: 2}})
 			require.NoError(t, err)
 			_, err = parent.AsRunnable().Invoke(ctx, "delegate")
 			require.NoError(t, err)
@@ -178,7 +183,7 @@ func TestUsageHookReceivesFailedKnownAndInvalidEvidence(t *testing.T) {
 			var event budget.UsageEvent
 			called := 0
 			ctx := budget.WithUsageHook(budget.WithController(context.Background(), c), func(_ context.Context, e budget.UsageEvent) { called++; event = e })
-			a, err := NewSimpleBuilder(model).WithTools(plainTool()).Build()
+			a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 			require.NoError(t, err)
 			_, err = a.AsRunnable().Invoke(ctx, "task")
 			require.Error(t, err)

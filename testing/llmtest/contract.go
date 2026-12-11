@@ -1,0 +1,92 @@
+// Package llmtest provides reusable contract test suites for llm.ToolStreamClient
+// implementations and external provider adapters.
+package llmtest
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/llm"
+)
+
+// ToolStreamFixtures supplies fresh clients configured for each contract case.
+type ToolStreamFixtures struct {
+	// TextClient returns a client that streams a non-empty text answer.
+	TextClient func(t *testing.T) llm.ToolStreamClient
+	// ToolCallClient returns a client that emits at least one structured tool call.
+	ToolCallClient func(t *testing.T) llm.ToolStreamClient
+}
+
+// RunToolStreamClientContract verifies core streaming invariants expected by
+// GoAgent's native tool loop: single terminal done chunk, non-empty content or
+// tool calls, and clean channel closure.
+func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
+	t.Helper()
+
+	if f.TextClient != nil {
+		t.Run("TextStreamSingleTerminalChunk", func(t *testing.T) {
+			client := f.TextClient(t)
+			req := &llm.CompletionRequest{
+				Messages: []llm.Message{{Role: constants.RoleUser, Content: "hello"}},
+			}
+			ch, err := client.CompleteToolsStream(context.Background(), req, nil)
+			if err != nil {
+				t.Fatalf("CompleteToolsStream failed: %v", err)
+			}
+			var text strings.Builder
+			doneCount := 0
+			for chunk := range ch {
+				if chunk.Error != nil {
+					t.Fatalf("unexpected chunk error: %v", chunk.Error)
+				}
+				text.WriteString(chunk.Content)
+				if chunk.Done {
+					doneCount++
+				}
+			}
+			if doneCount != 1 {
+				t.Fatalf("expected exactly 1 terminal Done chunk, got %d", doneCount)
+			}
+			if strings.TrimSpace(text.String()) == "" {
+				t.Fatal("expected non-empty streamed text")
+			}
+		})
+	}
+
+	if f.ToolCallClient != nil {
+		t.Run("ToolCallStreamSingleTerminalChunk", func(t *testing.T) {
+			client := f.ToolCallClient(t)
+			req := &llm.CompletionRequest{
+				Messages: []llm.Message{{Role: constants.RoleUser, Content: "call tool"}},
+			}
+			ch, err := client.CompleteToolsStream(context.Background(), req, nil)
+			if err != nil {
+				t.Fatalf("CompleteToolsStream failed: %v", err)
+			}
+			doneCount := 0
+			var calls []llm.ToolCall
+			for chunk := range ch {
+				if chunk.Error != nil {
+					t.Fatalf("unexpected chunk error: %v", chunk.Error)
+				}
+				calls = append(calls, chunk.ToolCalls...)
+				if chunk.Done {
+					doneCount++
+				}
+			}
+			if doneCount != 1 {
+				t.Fatalf("expected exactly 1 terminal Done chunk, got %d", doneCount)
+			}
+			if len(calls) == 0 {
+				t.Fatal("expected at least one tool call")
+			}
+			for _, c := range calls {
+				if c.ID == "" || c.Function.Name == "" {
+					t.Fatalf("tool call missing ID or Name: %+v", c)
+				}
+			}
+		})
+	}
+}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -69,7 +68,7 @@ func TestOpaqueToolReplayAndPending(t *testing.T) {
 			_, second := d.Invoke(ctx, req)
 			if fail {
 				require.Error(t, first)
-				require.ErrorIs(t, second, agentErrors.ErrOperationAttention)
+				require.ErrorIs(t, second, durable.ErrOperationAttention)
 			} else {
 				require.NoError(t, first)
 				require.NoError(t, second)
@@ -91,9 +90,9 @@ func TestOpaqueToolReplayAndPending(t *testing.T) {
 func TestWaitingOutputIsNotSuccess(t *testing.T) {
 	calls := 0
 	cfg := runnableConfig()
-	cfg.Encode = func(int) (any, error) { return nil, agentErrors.ErrToolWorkflowWaiting }
+	cfg.Encode = func(int) (any, error) { return nil, ErrToolWorkflowWaiting }
 	tool, err := NewRunnableTool(numberRun(&calls, false), cfg)
 	require.NoError(t, err)
 	_, err = tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"n": float64(2)}})
-	require.ErrorIs(t, err, agentErrors.ErrToolWorkflowWaiting)
+	require.ErrorIs(t, err, ErrToolWorkflowWaiting)
 }

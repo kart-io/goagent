@@ -12,15 +12,15 @@ The complete runnable code is in the [offline example](../../examples/execution-
 go run ./examples/execution-scope
 ```
 
-The typical order is `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `execution.ConfigureBuilder(b, scope, agentID)` → `b.BuildContext(runCtx)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`. Check the error at every step and defer the cancel function returned by Bind. ConfigureBuilder returns the configured Builder; the type parameter is inferred from the Builder. The Builder is mutable and must not be configured concurrently.
+The typical order is `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `spec, err := execution.ConfigureSpec(spec, scope, agentID)` → `agent, err := builder.Build(runCtx, spec)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`. Check the error at every step and defer the cancel function returned by Bind. Inside handlers and hooks, retrieve the bound scope with `execution.FromContext(ctx)` / `execution.MustFromContext(ctx)` and report boundary errors via `execution.Report(ctx, err)`.
 
-`BuildContext(ctx)` rejects nil, canceled, and timed-out contexts, passes the same context to checkpoint initialization and OnStart callbacks, and checks for cancellation after store operations and after each callback returns. The old `Build()` still uses Background. The framework cannot forcibly interrupt synchronous implementations that ignore the context, and it does not roll back external effects already produced by initialization callbacks. Hosts should use stores and callbacks that honor the context.
+`builder.Build(ctx, spec)` validates the complete `builder.Spec` at once, rejects nil, canceled, and timed-out contexts, and checks for cancellation again before returning. The framework cannot forcibly interrupt synchronous implementations that ignore the context; hosts should use stores that honor the context.
 
 ## Identity and Recovery
 
 - `Config.RunID` is required and must have no leading or trailing whitespace; the Budget's RootKey must equal the RunID. On recovery, keep the RunID, agentID, budget version, and configuration.
 - An empty SessionID defaults to the RunID; an explicit SessionID is kept as the host session identity. Multiple runs may share a session, but the host must still coordinate concurrent writes to the same session from different Agent instances.
-- `ConfigureBuilder` sets the session and durable scope; do not override these identities afterwards. A workflow's `RunRequest.RunID` uses `scope.RunID()`; node execution keys are still derived from the graph and must not all be replaced with the root RunID.
+- `execution.ConfigureSpec` sets the session and durable scope on the returned `builder.Spec`; do not override these identities afterwards. A workflow's `RunRequest.RunID` uses `scope.RunID()`; node execution keys are still derived from the graph and must not all be replaced with the root RunID.
 - `observe.RunIDFromContext(ctx)` reads the observation identity. Bind checks for conflicts with an existing execution key, session, observation identity, and budget.
 
 Use a fresh host request context for each Bind; do not reuse a context that was already bound. Any pre-bound Journal is rejected, including a Journal without an execution key; this prevents a host request from accidentally inheriting another run's journal. A matching bare identity and the same budget controller are accepted.
@@ -37,11 +37,11 @@ The Builder's persistence entry points each handle one concern and cannot substi
 
 | Concern | Entry point | Behavior |
 |---|---|---|
-| Recovery from a mid-run crash | Scope's Journal and `WithDurableScope` | Records model and tool calls; when resuming with the same execution key, completed operations are replayed |
-| Conversation history | `WithSessionLog` | History is derived from the session log; a SessionLog can also serve as the durable journal (`session.DurableStore`) |
-| Business state between turns | `WithState` | Kept in-process by default; `WithSessionState` restores state across processes through the session log; otherwise the host persists it, or it becomes the state of a graph compiled with `workflow.Graph[T].CompileDurable` |
+| Recovery from a mid-run crash | Scope's Journal and `Identity.DurableScope` | Records model and tool calls; when resuming with the same execution key, completed operations are replayed |
+| Conversation history | `Context.SessionLog` | History is derived from the session log; a SessionLog can also serve as the durable journal (`session.DurableStore`) |
+| Business state between turns | `Spec.State` | Kept in-process by default; `Context.SessionState` restores state across processes through the session log; otherwise the host persists it, or it becomes the state of a graph compiled with `workflow.Graph[T].CompileDurable` |
 
-The durable journal only replays operation results; it does not save `WithState` state.
+The durable journal only replays operation results; it does not save `Spec.State` state.
 
 ## Overhead and Acceptance
 
@@ -55,7 +55,7 @@ This is a synthetic load on a single machine; file mode only covers budget persi
 
 ## Governed Tool Flow
 
-When you need explicit authorization plus a bounded root budget, admission, and queuing, use `execution.NewGovernedBuilder` and run it under the same Scope.Bind; tools are supplied uniformly through WithDispatcher and must not be mixed with WithTools. It returns a regular Builder and a static governance report, without creating a new run engine or taking ownership of resources. See the [full guide](EXECUTION_ACCEPTANCE.md#standard-governance-assembly) and the [offline example](../../examples/execution-governed/main.go).
+When you need explicit authorization plus a bounded root budget, admission, and queuing, use `execution.NewGovernedSpec` and build/run it under the same `scope.Bind`; tools are supplied uniformly through `Spec.Dispatcher` and must not be mixed with `Spec.Tools`. It returns a `builder.Spec` and a static governance report, without creating a new run engine or taking ownership of resources. See the [full guide](EXECUTION_ACCEPTANCE.md#standard-governance-assembly) and the [offline example](../../examples/execution-governed/main.go).
 
 ## Logging
 
@@ -68,11 +68,12 @@ if err != nil {
 }
 defer cleanup()
 
-agent, err := b.WithLogger(logger).BuildContext(runCtx)
+spec.Identity.Logger = logger
+agent, err := builder.Build(runCtx, spec)
 ```
 
 A runnable version lives in [examples/logging/slogx](../../examples/logging/slogx/). Use slogx v0.2.2 or later: v0.2.0 pins an OpenTelemetry log SDK that does not compile alongside goagent, and v0.2.1 still attaches goagent's internal call stack to error records of run events.
 
-- `WithLogger` turns every observe event of a run (agent, model call, retry, tool call, cache, usage) into one structured record, in addition to any observer already bound by `execution.Scope`. Records carry identities, durations and error kinds only, never inputs, outputs or provider error text. Failed executions are Error, cancellations and retries are Warn, finished lifecycles are Info, and starts, usage and cache hits are Debug. In nested Agents the outermost Agent with a Logger records the whole run.
+- `Identity.Logger` turns every observe event of a run (agent, model call, retry, tool call, cache, usage) into one structured record, in addition to any observer already bound by `execution.Scope`. Records carry identities, durations and error kinds only, never inputs, outputs or provider error text. Failed executions are Error, cancellations and retries are Warn, finished lifecycles are Info, and starts, usage and cache hits are Debug. In nested Agents the outermost Agent with a Logger records the whole run.
 - Code that receives no logger writes through `logging.Default()`, which reads `slog.Default()` on each call; `slogx.Init` installs it, so the Builder's warnings and the default output of `core/middleware.NewLoggingMiddleware(nil)` and `tools/middleware.NewLoggingMiddleware()` follow the host's configuration.
 - Outside the Builder, `observe.NewLogObserver(logger)` with `observe.AddObserver(ctx, ...)` logs workflows and other producers the same way. Tool middleware takes `WithContextLogger`, `WithCacheContextLogger` and `WithRateLimitContextLogger`.

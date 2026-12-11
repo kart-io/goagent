@@ -12,10 +12,14 @@
 
 旧代码若通过 `Get(...).Metadata[...] = ...` 修改元数据，应改用 `memory.Store.PutWithMetadata(ctx, namespace, key, value, metadata)`。它在一次写入内合并元数据，更新同一 key 时保留未覆盖字段、保持 Created，并原子替换索引。`Put` 保留既有元数据；结构化元数据使用完整相等扫描，标量使用索引。`decorator.WithMetadata` 使用可选的 `store.MetadataWriter` 接口一次提交，支持叠加装饰器；不支持该接口的后端会在写入前报错。装饰器构造时保存配置快照，不可快照配置在首次 Put 时返回错误。
 
-两个内存存储统一使用长度前缀编码命名空间：`["a:b"]` 为 `3:a:b`，`["a","b"]` 为 `1:a1:b`；空数组和 nil 都是根空间，`[""]` 是独立空间。所有公开存取、查询、清理和 Watch 路径均使用同一编码。`memory.Store.Namespaces()` 现在返回该编码，旧的 `/users` 形式变为 `5:users`。两者都是易失内存实现，无磁盘数据迁移；使用 Namespaces 输出做解析或对账的宿主需要调整，不能把旧的分隔符拼接结果映射为唯一空间。
+两个内存存储统一使用长度前缀编码命名空间：`["a:b"]` 为 `3:a:b`，`["a","b"]` 为 `1:a1:b`；空数组和 nil 都是根空间，`[""]` 是独立空间。所有公开存取、查询、清理和 Watch 路径均使用同一编码。`memory.Store.Namespaces()` 返回解码后的 `[][]string`，按元素逐段排序，根空间为 nil；结果是独立副本，修改不影响存储。两者都是易失内存实现，无磁盘数据迁移。
 
 Watch 是有缓冲、非阻塞的尽力通知，缓冲满仍会丢事件；它不是持久事件日志。取消与 Close 在同一锁下删除注册项并唯一关闭通道，Close 会注销取消回调；Background context 不占用永久等待 goroutine。
 
 `StoreWithCache` 缓存完整 StoreValue，包括后端 Version、Timestamp、Metadata 与业务 TTL。配置 ttl 为正时另设本地淘汰期限；ttl<=0 表示不额外限制缓存寿命，业务 TTL 始终按原 Timestamp 判断。后端成功写入后先失效，再尽力读取完整条目预热；预热失败不会把已提交写入误报为失败。冷缓存删除或更新也保持后端成功结果。包装器内的 Get 与写操作串行，避免冷读与失效交错发布旧值。这个锁会串行化该实例的后端 I/O；大规模并发场景需要衡量吞吐。
 
-缓存不会监听直接写入后端或其他包装器的修改，可能在配置期限内返回旧值；宿主需自行限制这种用法或选择较短 ttl。Search、List、Watch 继续使用后端能力。Close 仍同时关闭包装器缓存与后端，注入后端的生命周期由现有接口约定负责。
+缓存不会监听直接写入后端或其他包装器的修改，可能在配置期限内返回旧值；宿主需自行限制这种用法或选择较短 ttl。Search、List、Watch 继续使用后端能力。Close 只关闭包装器自己的缓存，不关闭后端；后端由创建它的宿主关闭。关闭后包装器的所有方法返回 `KindUnavailable`，宿主可以继续直接使用后端。`store.WithMaxEntries(n)` 为包装器缓存设条目上限，超出时按发布顺序淘汰最早发布的条目（重新发布会移到队尾），n<=0 表示不设上限；`InMemoryLangGraphStore` 忽略该选项，不做淘汰。
+
+`InMemoryLangGraphStore` 在 Get、List、ListWithPrefix、Search 读到业务 TTL 已过期的记录时惰性删除；回收前若记录已被重写则保留新值，回收不发 Watch 事件。过期记录按不存在处理：再次 Put 或 Update 时版本从 1 开始，Update 回调拿到的是空记录，结果与它是否已被回收无关。命名空间的最后一个键被删除或回收后，命名空间本身一并删除。Delete 对不存在或已过期的键返回 nil，只有删除有效记录才通知 Watch。List 与 ListWithPrefix 结果按键排序，`memory.Store` 的 List 与 Search 也按键排序。
+
+每个存储实例的时间戳与业务 TTL 都读自己的实例时钟。默认使用系统时钟；测试或回放可用 `store.WithClock` / `memory.WithClock` 注入 `interfaces.Clock`。时钟在存储持锁时读取，不得回调同一存储。`NewStoreWithCache` 把选项传给内部缓存，缓存淘汰期限与业务 TTL 都按缓存时钟判断，而业务 TTL 的起点是后端写入的 Timestamp，因此后端与缓存须注入同一个时钟。`StoreValue.IsExpired(now)` 由调用方传入当前时间，不再自读墙钟。

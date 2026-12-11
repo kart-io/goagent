@@ -24,13 +24,18 @@ go run ./examples/tools/08-tool-with-agent
 ## 关键代码
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt(`你是一个智能助手，可以使用以下工具来帮助用户：...`).
-    WithTools(toolList...).
-    WithMaxIterations(5).
-    WithTimeout(60 * time.Second).
-    WithVerbose(true).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: `你是一个智能助手，可以使用以下工具来帮助用户：...`,
+    Tools:        toolList,
+    Identity: builder.IdentityConfig{
+        Verbose: true,
+    },
+    Loop: builder.LoopConfig{
+        MaxIterations: 5,
+        Timeout:       60 * time.Second,
+    },
+})
 
 output, err := agent.AsRunnable().Invoke(ctx, "计算 (25 + 17) * 3 的结果")
 ```

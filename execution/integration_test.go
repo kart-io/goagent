@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/testing/agenttest"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
 )
@@ -48,30 +49,28 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 	interrupted := errors.New("after effect before node checkpoint")
 	for phase := 0; phase < 4; phase++ {
 		// 每轮重新打开文件存储并重建预算、Scope、Builder 和 Graph。
-		store, err := durable.NewFileStore(directory)
-		require.NoError(t, err)
-		controller, err := budget.NewDurable(budget.Config{RootKey: "ticket-1", Version: "v1", MaxModelRequests: 1, MaxToolCalls: 1}, store)
-		require.NoError(t, err)
-		scope, err := execution.NewScope(execution.Config{RunID: "ticket-1", SessionID: "support-session", Journal: store, Budget: controller})
-		require.NoError(t, err)
-		ctx, cancel, err := scope.Bind(context.Background())
-		require.NoError(t, err)
+		h := agenttest.New(t,
+			agenttest.WithRunID("ticket-1"),
+			agenttest.WithSessionID("support-session"),
+			agenttest.WithJournalDir(directory),
+			agenttest.WithBudget(budget.Config{RootKey: "ticket-1", Version: "v1", MaxModelRequests: 1, MaxToolCalls: 1}),
+		)
+		ctx := h.Context()
+		scope := h.Scope()
 		require.Equal(t, scope.RunID(), durable.ExecutionKey(ctx))
 		model := &scopeModel{allow: phase == 1}
-		registry := tools.NewRegistry()
-		require.NoError(t, registry.Register(tools.NewBaseTool("write", "write", `{"type":"object"}`, func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		dispatcher := h.NewDispatcher(tools.DispatchConfig{}, tools.NewBaseTool("write", "write", `{"type":"object"}`, func(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			require.Equal(t, "support-session", tools.SessionIDFrom(ctx))
 			require.Equal(t, durable.ExecutionKey(ctx), in.ExecutionKey)
 			require.NotEqual(t, scope.RunID(), in.ExecutionKey)
 			effects[in.ExecutionKey]++
 			return &interfaces.ToolOutput{Success: true, Result: "done"}, nil
-		})))
-		dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
-		require.NoError(t, err)
-		configured, err := execution.ConfigureBuilder(builder.NewSimpleBuilder(model).WithTools(dispatcher.Tools()...).WithReturnDirectTools("write").WithMaxIterations(1), scope, "support-agent")
-		require.NoError(t, err)
-		agent, err := configured.BuildContext(ctx)
-		require.NoError(t, err)
+		}))
+		agent := h.BuildAgent(builder.Spec{
+			Client: model,
+			Tools:  dispatcher.Tools(), Loop: builder.LoopConfig{ReturnDirectTools: []string{"write"},
+				MaxIterations: 1},
+		}, "support-agent")
 		g := workflow.NewGraph[string]()
 		require.NoError(t, g.AddNode("effect", func(ctx context.Context, input string) (string, error) {
 			nodeKeys = append(nodeKeys, workflow.DurableKey(ctx))
@@ -87,9 +86,9 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 		}))
 		require.NoError(t, g.AddEdge(shared.WorkflowStart, "effect"))
 		require.NoError(t, g.AddEdge("effect", shared.WorkflowEnd))
-		graph, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1", ApprovalNodes: []string{"effect"}})
+		graph, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: h.Journal(), Version: "v1", ApprovalNodes: []string{"effect"}})
 		require.NoError(t, err)
-		result, err := graph.AsRunnable().Invoke(ctx, workflow.RunRequest[string]{RunID: scope.RunID(), Initial: "task", ApprovalKey: approval})
+		result, err := graph.AsRunnable().Invoke(ctx, workflow.RunRequest[string]{Initial: "task", ApprovalKey: approval})
 		switch phase {
 		case 0:
 			require.NoError(t, err)
@@ -109,7 +108,7 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 			require.Equal(t, "done", result.State)
 			require.Zero(t, model.requests)
 		}
-		snapshot, err := controller.Snapshot(ctx)
+		snapshot, err := h.Budget().Snapshot(ctx)
 		require.NoError(t, err)
 		if phase == 0 {
 			require.Zero(t, snapshot.ReservedRequests)
@@ -119,7 +118,6 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 			require.Equal(t, 1, snapshot.ReservedToolCalls)
 			require.Equal(t, 7, snapshot.KnownTokens.TotalTokens)
 		}
-		cancel()
 	}
 	require.Len(t, nodeKeys, 2)
 	require.Equal(t, nodeKeys[0], nodeKeys[1], "重建后节点派生键稳定")
@@ -129,19 +127,16 @@ func TestScopeBuilderGraphApprovalAndRestart(t *testing.T) {
 	}
 }
 
-func TestConfigureBuilderValidation(t *testing.T) {
+func TestConfigureSpecValidation(t *testing.T) {
 	scope, err := execution.NewScope(execution.Config{RunID: "run"})
 	require.NoError(t, err)
-	b := builder.NewSimpleBuilder(&scopeModel{})
+	spec := builder.Spec{Client: &scopeModel{}}
 	for _, id := range []string{"", " agent", "agent "} {
-		_, err := execution.ConfigureBuilder(b, scope, id)
+		_, err := execution.ConfigureSpec(spec, scope, id)
 		require.Error(t, err)
 	}
-	_, err = execution.ConfigureBuilder(b, (*execution.Scope)(nil), "agent")
+	_, err = execution.ConfigureSpec(spec, (*execution.Scope)(nil), "agent")
 	require.Error(t, err)
-	_, err = execution.ConfigureBuilder(b, &execution.Scope{}, "agent")
-	require.Error(t, err)
-	var empty *builder.SimpleAgentBuilder
-	_, err = execution.ConfigureBuilder(empty, scope, "agent")
+	_, err = execution.ConfigureSpec(spec, &execution.Scope{}, "agent")
 	require.Error(t, err)
 }

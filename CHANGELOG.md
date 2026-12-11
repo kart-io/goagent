@@ -7,6 +7,768 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：公共错误内核重塑、声明式 Builder Spec、确定性插件合成与类型安全持久等待
+
+采用 Clean-Break（零兼容层）方案完成 6 个架构优化阶段及 `errors` 公共错误包重塑：
+
+| 旧 | 新 |
+|---|---|
+| `errors` 上帝包（68 个 `Code*`、`*AgentError`、`zapcore`、`sentinels.go`、`llm.go`、`management.go`、47 个 `New*Error`） | 4 文件纯标准库内核（`kind.go` 12 个正交 `Kind`、`error.go` 5 个行为接口 + 极薄 `*Error`、`panic.go`、`redact.go`）；全部领域哨兵下沉到各自所属包（`core/budget`、`core/durable`、`core/session`、`cache`、`tools`、`workflow`、`memory`、`builder`、`management` 等） |
+| 领域错误 `ErrorCode()` 方法 | 统一为 `ErrorKind() errors.Kind`（实现 `errors.Kinded`） |
+| `builder.NewSimpleBuilder(client).With*(...).Build()` 链式 `AgentBuilder` | 纯声明式 `builder.Build(ctx, builder.Spec{...})` + Problem-Collector 全量聚合校验（`errors.Join`）；预设函数改为 `ConfigureForRAG(spec)` / `ConfigureForChatbot(spec)` / `ConfigureForAnalysis(spec)` |
+| `execution.ConfigureBuilder`、`execution.NewGovernedBuilder` | `execution.ConfigureSpec`、`execution.NewGovernedSpec`；新增 `execution.FromContext`、`execution.MustFromContext` 与 `execution.Report` / `ErrorPolicy` 统一故障上报管道 |
+| `plugin.Install(ctx, b, h, ...)` 原地修改可变 Builder | `plugin.Compose(ctx, host, hostSpec, opts...) (builder.Spec, error)`，严格保证 `Plugins（依赖顺序）→ Host Spec` 确定性覆盖 |
+| `core/durable.AwaitInput` 无类型等待入口 | 泛型 `durable.WaitToken[T]`、`durable.Await[T]`、`durable.WithResumeValue[T]` 及 `durable.Run`（`Do` / `Call[T]`） |
+| — | 实例级可控时钟 `interfaces.Clock`（注入 `core/budget`、`core/durable`、`execution.Scope`）与一等测试 Harness `testing/agenttest`、`core/session/sessiontest` |
+
+### 破坏性变更：`builder.Spec` 配置分组，退役 `core.Callback`、`MockStreamClient`、中间件对象池与只返回固定结果的搜索引擎
+
+| 旧 | 新 |
+|---|---|
+| `builder.Spec.Config`（`builder.AgentConfig`）、`builder.DefaultAgentConfig` | `Spec` 的 6 个分组：`Identity`（`IdentityConfig`：`AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose`）、`Loop`（`LoopConfig`）、`Model`（`ModelConfig`）、`Context`（`ContextConfig`）、`Hooks`（`HooksConfig`）、`Output`（`OutputConfig`）。迁移：`Config: builder.AgentConfig{MaxIterations: 5, Temperature: 0.3, TemperatureSet: true, SessionLog: log}` 改为 `Loop: builder.LoopConfig{MaxIterations: 5}, Model: builder.ModelConfig{Temperature: 0.3, TemperatureSet: true}, Context: builder.ContextConfig{SessionLog: log}`；各字段的零值语义不变（如 `Loop.MaxIterations`、`Loop.Timeout` 为 0 表示不限，`Loop.MaxRequestRecoveries` 为 0 表示不恢复） |
+| `core.Callback`、`BaseCallback`、`CallbackManager`、`NotifyCallbacks` 及 `CostTrackingCallback`、`StdoutCallback`、`LoggingCallback`、`MetricsCallback`、`TracingCallback`；`Spec.Callbacks`；`Runnable.WithCallbacks` | 执行事件改用调用 ctx 上的 `observe.WithObserver(ctx, observer)`（只读）；模型用量改用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`，按 `budget.UsageEvent.Model.Tokens` 自行累计 token 与成本；日志改用 `Identity.Logger`；原先在回调里返回错误拒绝结果的，最终输出改用 `Output.OutputValidators`，单次模型响应改用 `Hooks.ResponseHooks` |
+| `llm.MockStreamClient`、`llm.NewMockStreamClient` | `testing/mocks.MockLLMClient` 或 `ScriptedClient` |
+| `core/middleware` 的 `GetMiddlewareRequest`/`PutMiddlewareRequest`/`GetMiddlewareResponse`/`PutMiddlewareResponse` 对象池，`ImmutableMiddlewareChain`/`NewImmutableMiddlewareChain`、`FastMiddlewareChain`/`NewFastMiddlewareChain` | 直接构造请求与响应；中间件链只保留 `MiddlewareChain`；需从插件合成结果去掉某个中间件时用 `plugin.RemoveMiddleware(names...)` |
+| `tools/search` 的 `NewGoogleSearchEngine`、`NewDuckDuckGoSearchEngine`（只返回固定结果的模拟实现） | 测试用 `NewMockSearchEngine()`；真实搜索由调用方实现 `search.SearchEngine`，多个引擎用 `NewAggregatedSearchEngine` / `NewAggregatedSearchEngineWithTimeout` 聚合 |
+
+未设置 `Identity.SessionID` 且上下文没有 `tools.WithSessionID` 时，缺省会话 ID 由 `session-<纳秒时间戳>` 改为 `session-<UUID>`：此前取自执行时钟，宿主注入固定时钟（测试或回放）时多个 Agent 会拿到同一 ID，共用会话日志与会话级批准。
+
+`plugin.Compose` 的 `ExcludeTools`、`RemoveHook`、`RemoveMiddleware` 中任何一个名字（包括空串）未命中所选插件的贡献时，返回 `KindNotFound`，一次列出全部未匹配项；此前静默忽略，拼错的名字会让宿主想禁用的工具或钩子照样生效。`RemoveHook` 须写完整名 `plugin/<插件名>/<钩子名>`；排除未被 `Only` 选中插件的贡献也会报错，迁移时删掉这类排除项。
+
+`tools.Dispatcher` 在持久运行中遇到迟到的成功（工具已生效但调用方 ctx 已结束）时，若回执单元写回机械状态失败（如目标已被并发写为不可变单元），返回的错误同时包含取消原因与写回错误（`KindConflict` 等）；此前写回错误被丢弃，调用方只看到 `context canceled`。
+
+`llm`：Anthropic 与原生 Gemini Provider 支持 `Message.Images`。Anthropic 接受 http(s) 地址与 base64 `data:` URI，Gemini 另接受 `gs://`；只有 `user` 消息可带图片。出站前按各家文档校验图片类型（Anthropic：jpeg、png、gif、webp；Gemini：png、jpeg、webp、heic、heif；Gemini 地址的类型取自 `ImagePart.MIME`，为空时按扩展名推断，含 .heic、.heif），并解码校验 base64 内容，不合规的部件返回 `KindInvalidInput`，不发出请求。单次请求的图片数量由 `builder.ImagePolicy.MaxImagesPerRequest` 限制，图片大小由宿主的 `ImageResolver` 控制。Gemini 不接受 gif：宿主的 `ImageResolver` 若返回 gif，须先转成 png 或 jpeg，否则本地即拒绝。Anthropic 的 base64 内容在解码校验后按标准编码重新转发。
+
+`llm` 的 HTTP 状态码到错误类别只保留 `llm.ProviderError.ErrorKind` 一张表，`common.MapHTTPError` 与 `providers` 包装出的外层 `*errors.Error` 都取它的类别，`Retry` 也按 `ProviderError.Retryable` 设置，`errors.IsRetryable` 与 `common.IsRetryable` 对框架产生的错误结论一致；DeepSeek 的连接层错误改走同一包装（此前固定为 `KindInternal`，`Embed` 还会再包一层 `KindInternal` 并加上 `retrieval embedding failed` 前缀，现均去掉），`common.ExecuteWithRetry` 重试耗尽时返回的错误显式标记为可重试，供外层重试循环使用。行为变化：403 由 `KindInvalidConfig` 改为 `KindPermissionDenied`，404 由 `KindInternal` 改为 `KindNotFound`，5xx 由 `KindInternal`（不可重试）改为 `KindUnavailable`（可重试），其他未列出的状态仍为 `KindInternal`。删除无调用方的 `common.WithHTTPStatus`。`MapHTTPError` 的错误文本改为 `LLM request failed (<provider>/<model>)[: <detail>]` 与 `LLM rate limit exceeded (<provider>/<model>[, retry after Ns])`；`providers` 包装的错误文本带上 `<provider>/<model>`。`Retry-After` 头不论状态码都会记录（此前只认 429 与 503）。请求超时的错误文本不再写出 `after 0s`。依赖旧类别或旧文本做判断的宿主须同步调整。
+
+`llm`：`OpenAIProvider` 出站前按 OpenAI 文档校验图片：只接受 http(s) 地址与 png、jpeg、webp、gif 的 base64 `data:` URI，类型不在表内、base64 损坏或地址协议不支持时返回 `KindInvalidInput`，不发出请求；`data:` URI 解码校验后按标准编码重组转发（类型转小写，缺省类型取 `ImagePart.MIME`，`base64` 以外的参数去掉）。Kimi、SiliconFlow、Ollama、MiniMax 等兼容预设接受的类型依模型而定，仍原样转发。
+
+`llm/common`：删除 `ParseRetryAfter`，Retry-After 只保留 `RetryAfterDuration` 一个解析函数。`MapHTTPError` 的 429 错误文本此前用前者，缺失或无法解析时写出虚构的 `retry after 60s`，与 `ProviderError.RetryAfter`（为 0）不一致；现在两者同源，未给出等待时长时文本不带 `retry after`，给出时按 `time.Duration` 格式书写并四舍五入到秒（如 `retry after 2m0s`），不足 1 秒写作 `retry after 1s`。文本与 `ProviderError.RetryAfter` 由同一次取时计算。
+
+`multiagent.HandoffTools` 构造时校验 `Member.CanHandoffTo`：名单中出现本集合以外的成员名返回 `KindInvalidConfig`；此前拼错的名字要到运行时才以 `ErrHandoffDenied` 暴露。
+
+`builder.Build` 补齐构造期校验，并与其他配置错误合并后一次返回（`KindInvalidConfig`）：`Spec.Tools`（含 `Dispatcher` 提供的工具）中的 nil 工具（含 typed-nil）、空白工具名与重名工具；负的 `Loop.ParallelToolCalls`、`Loop.EmptyAnswerRetries`、`Model.MaxTokens`；`TemperatureSet` 为 true 时超出 [0, 2] 或为 NaN 的 `Model.Temperature`；未知的 `Output.OutputFormat`；`OutputFormatCustom` 配空白的 `CustomOutputPrompt`。此前这些值被静默接受，nil 工具要到运行时才 panic。`validateLimits` 一次报出全部越界项，不再只报第一个。
+
+`builder.Build` 遇到 `Spec.Context.SessionLog` 与 `execution.Scope.SessionLog` 冲突时，与其他配置错误合并后一次返回（`KindInvalidConfig`），不再先单独返回冲突。
+
+`core/session`：`FileStore` 从读位置缓存续读前，先核对缓存末行仍在原处且序号一致，否则重读整个文件。此前会话被删除、再经 `Fork` 重建为同样长度后，删除方和指向同一目录的其他实例都会从旧偏移续读，追加时报序号冲突；`MemoryStore.Append` 追加 0 条事件不再创建空会话，与 `FileStore` 一致，`sessiontest.Run` 新增这两项一致性用例。
+
+`memory`：后台维护在预算池冻结时不再每轮递增 `RequestSeq` 并重写派生与任务状态。新增 `budget.Controller.Frozen(ctx)` 只读查询父池冻结状态，维护在落盘请求序号前先查；冻结结果与上次相同时不再写回。
+
+文档同步：README、`docs/api`、`docs/guides`、包 README 与示例注释中残留的 `NewSimpleBuilder`、`With*` 链式方法、`plugin.Install`、`AgentConfig`、`Spec.Callbacks` 写法改为当前 API；插件指南中 `MaxRecoveries` 的生效规则改为与代码一致（宿主 `Loop.MaxRequestRecoveries` 为正值时始终优先）。
+
+### 破坏性变更：`multiagent` 删除文本接力层，落地结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
+
+此前 `multiagent/text.go` 通过 `"[Agent]: Output"` 字符串拼接与首行文本做路由，混杂控制平面与叙事平面；`SupervisorTools` 参数写死 `{"task": string}`，子代理缺乏权限交集收窄、临时授权回收与独立评审红旗。
+
+| 旧 | 新 |
+|---|---|
+| `multiagent.TextStep`、`TextNext`、`Conversation`、`Turn`、`CloneConversation`、`MergeTurns`、`TextOption`/`WithRender`/`WithLastTurns`（已删除） | 使用类型化状态搭配 `AgentStep`，或使用结构化 `HandoffPacket`（保留完整 `state.GoalAnchor`、工件、决策、否决路径与未决问题） |
+| `multiagent.SupervisorTools`（`{"task": string}`） | `multiagent.HandoffTools`（接收结构化 `HandoffPacket`，`Member` 新增 `RoleScope`、`CanHandoffTo`、`RevokeGrants`、`IsolateEnv`；调用方角色与已访问链取自嵌套调用的上下文链，工具 schema 不再接受 `from_role`、`visited`、`max_hops`，传入即返回参数错误；成员链不重复即限定深度） |
+| — | `multiagent.RouteHandoff` + `RolePolicy`（白名单拒绝 `ErrHandoffDenied`，A→B→A 回环与超出 `MaxHops` 标记 `HandoffEscalated` 并返回 `ErrHandoffEscalated`）与 `HandoffPacketFromLoopExhausted` |
+| — | `multiagent.IsolateMember`（权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `DelegationChain`，退出或失败时自动回收 `RevokeGrants` 与环境句柄） |
+| — | `multiagent.NewAdversarialReview` / `AdversarialReviewer`（构造强校验独立性来源，非平凡产出零问题标记 `VerdictSuspicious`，每轮向 `observe` 写 `issues_per_turn`）与 `StepMeta` / `TopologyMetadata` |
+
+### 破坏性变更：时间读取统一走注入时钟，墙钟调用须显式标注
+
+此前部分包混用 Scope 时钟与墙钟：预算截止已按控制器时钟判定，后台维护却按墙钟判断窗口；熔断器用 Scope 时钟记录失败时间、用墙钟计算恢复。注入固定时钟时，两边结论互相矛盾。
+
+| 旧 | 新 |
+|---|---|
+| `store.StoreValue.IsExpired()` 内部读 `time.Now()` | `IsExpired(now time.Time)`，由调用方传入当前时间 |
+| `store.NewInMemoryLangGraphStore()`、`store.NewStoreWithCache(backend, ttl)`、`store/memory.New()` 固定使用墙钟 | 增加可变参数选项：`store.WithClock`、`memory.WithClock` 注入 `interfaces.Clock`（nil 忽略，默认系统时钟）；`NewStoreWithCache` 把选项传给内部缓存，缓存时钟须与后端一致；时钟在持锁时读取，不得回调同一存储 |
+| 根预算截止只返回包裹 `context.DeadlineExceeded` 的错误 | 新增哨兵 `budget.ErrDeadlineReached`（`KindTimeout`），仍可用 `errors.Is(err, context.DeadlineExceeded)` 匹配 |
+
+- `memory` 后台维护改为按 `budget.ErrDeadlineReached` 判断预算窗口是否已过，不再自读墙钟比较截止时间。
+- `core/middleware`：`CircuitBreakerMiddleware` 的半开判断、`TimingMiddleware` 的回退耗时计算改用 `execscope.Now(ctx)`，与记录时间用同一时钟。
+- `llm/providers` 中 Anthropic、Gemini、OpenAI 流式分片的 `Timestamp` 改取 `execscope.Now(ctx)`。
+- `scripts/apicheck` 时钟守卫扩展到 `llm`、`store`、`memory`，并同时检查 `time.Since`、`time.Until`；确属墙钟的调用（Retry-After 日期、外部请求耗时、单次超时计时、ctx 截止剩余时长等）以 `// wallclock: <原因>` 标注。
+
+### 破坏性变更：错误统一分类，失败工件与模型、事件出口只带公开文本
+
+`KindOf`、`IsKind`、`IsFault`、`IsRetryable`、`PublicMessage` 改由同一个分类器得出，规则见 [docs/design/ERROR_SEMANTICS.md](docs/design/ERROR_SEMANTICS.md)。持久化的失败工件、交给模型的工具失败反馈和流式错误事件不再携带 `err.Error()` 原文。
+
+- 分类结论改变：含取消的 `Join` 中的故障分支不再被取消掩盖，`execution.Report` 会上报它；`Join(业务错误, 普通错误)` 的 `KindOf` 由业务 Kind 变为 `internal`，影响 `tools/skill` 加载错误分类与 `workflow` 计划冲突判定；唯一原因是取消的 Kind 节点降级为 `canceled`，其自身文本不对外。
+- 同一节点同时实现 `Public` 与 `Fault` 时以 `Fault` 为准：`IsFault` 为 true 的公开错误由非故障变为故障，`PublicMessage` 仍返回其 `Public` 文本。故障错误的 `PublicMessage` 不再返回可见的 `ModelVisible` 文本。`PanicError` 的 Kind 固定为 `internal`。
+- `core.FailureArtifact` 新增 `Expected`、`Retryable`（零值即不可重试故障）与 `Public`（`Message` 来自 `errors.PublicMessage` 的标记，零值时解码即把 `Message` 替换为 `"internal error"`，恢复错误也只给出它），`Message` 改为公开文本，`Err()` 返回的具体类型改变：以 `errors.As(*errors.Error)` 判断恢复错误的代码改用分类函数。升级前写入的检查点没有 `expected` 字段，恢复后一律按故障处理，包括原本是取消或业务拒绝的失败；其 `message` 是升级前的 `err.Error()` 原文，恢复后不再对外。
+- `workflow` 持久并行的 `Merge` 收到的失败分支错误一律由工件重建，首次运行也不再携带哨兵身份与原文；节点整体失败的错误仍保留本进程原始错误。计划复核驳回记为 `rejected`、非故障；`PlanStep.Error` 只写公开文本。
+- `builder` 的 `ToolErrorFeedback` 交给模型的文本改为 `工具执行失败（<kind>[，可重试]）[：<公开文本>]`；`ToolAttempt.Code` 可能出现 `canceled`、`internal`；流式 `error` 事件的 `AgentEvent.Message` 改为 `errors.PublicMessage(err)`，原错误仍在 `AgentEvent.Error`。
+- `multiagent` 交接工具交给监督模型的成员失败 `message` 为公开文本。
+
+### 破坏性变更：会话准备只在日志不一致时转入 attention，新增 `Service.ResetSession`
+
+`management` Worker 处理新建会话与分叉命令时，源会话正在执行任务、会话锁被占和存储读写失败不再让会话转入 `attention`：命令保持 `pending`，按 `Limits.BuildRetryDelay` 不限次重试：等待源会话或会话锁时 `ErrorKind` 为 `session_busy`，不上报；存储读写失败时为 `application_retry`，经 `Config.Report`（kind `session_apply`）上报，同一命令从别的状态转入 `application_retry` 时上报一次，其后连续的存储失败不再重复上报。日志头、分叉哈希不一致，源会话或日志不存在，日志结构无效仍转入 `attention`。此前一次暂时故障就会让会话永久停在 `attention`，没有出口。
+
+新增 `Service.ResetSession(ctx, actor, id)`（授权动作 `session.reset`）：宿主排除原因后把 `attention` 会话改回 `preparing`，重新入队它的会话命令并记 `reset` 审计。自定义 `Authorizer` 须放行或拒绝这个新动作。
+
+### 新增：outbox 投递次数上限与 `dead` 终态
+
+`management.Limits.DeliveryMaxAttempts`：0（默认）保持不限次重投；设了上限时，投递尝试次数（含结果未能保存的尝试）到上限后转入终态 `dead`，经 `Config.Report`（kind `outbox_dead`）上报，不再重投，也不再阻止任务回收。`Prune` 回收任务时连同它的 `done`、`dead` 投递记录一起删除，返回的计数新增 `outbox` 键。此前已确认的投递记录永远不被回收。投递被投递器关闭打断时不计入次数，下次运行照常投递。升级前任务已被回收、只剩 `done` 记录的投递不会被清理，需要时由宿主按 `management` 存储自行删除。
+
+### 修复：未启动的 `management.Worker` 调用 `Shutdown` 不再阻塞
+
+`Run` 之前调用 `Shutdown` 会一直等到 ctx 结束才返回。现在立即返回 nil，之后的 `Run` 返回 `ErrManagementConflict`。
+
+### 修复：durable `Runner` 与持久并行分支在调用方取消后仍记下已完成的结果
+
+`durable.Runner.Run` 的步骤返回后、`workflow` 持久并行分支落定后，完成态保存改用脱离取消的 context（上限 `constants.DurableCompletionSaveTimeout`）。此前调用方恰在步骤或分支返回时取消，完成记录写不进去，恢复时会重跑已生效的副作用。分支自身已成功、只是返回时调用方已取消的，按成功记录，不再当作中止丢弃；兄弟失败或成功数已够引起的取消仍按中止处理。
+
+### 修复：`durable.Do` 超时后供应方吞掉 ctx 错误时不再按普通失败重跑
+
+此前只有取消会看 `ctx.Err()`：`run` 返回时 ctx 已超时、但返回的错误不含 `context.DeadlineExceeded`（如供应方只返回“连接已关闭”）时，记录被记为 `execution`，声明 `RetryFailed` 的操作在下一次调用时直接重跑，计费、发货这类已发往对端的副作用可能重复执行。现在超时与取消对称：`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，都记为 `deadline` 或 `canceled`，只有 `Reconcile` 确认未生效或声明 `RetryInterrupted` 时才重跑。`run` 返回时 ctx 恰好结束的普通失败也按中断处理。升级前已写为 `execution` 的记录不会改写，仍可被 `RetryFailed` 重跑。
+
+### 修复：计划步骤验收探针出错、循环耗尽的可重试判断、工具参数校验错误与 DeepSeek 嵌入模型
+
+- `workflow.PlanExecutor`：没有 durable 日志时，验收探针出错的步骤记为失败并交给 `Replanner`，不再保持待执行。此前下一次 `Run` 会重新执行该步骤，副作用重复发生。这与无日志时步骤自身取消、超时的处理方式一致。有日志时仍算中断，下一次 `Run` 回放步骤结果后重新验收。
+- `builder.LoopExhaustedError` 新增 `Retryable()`，始终返回 false。此前 `Code` 为 `KindRateLimited` 时，`errors.IsRetryable` 判为可重试：把 Agent 当工具调用时，交还模型的提示写着"可重试"，失败工件的 `Retryable` 也为 true，但原样重试只会再次耗尽循环。`errors.KindOf` 仍返回 `Code`。
+- `tools.InputValidator`：类型、长度、范围、格式与枚举校验失败时，错误末尾带参数名（如 `parameter type validation failed: parameter must be string: query`），不含参数值。此前除枚举外都不带参数名，模型无法判断是哪个参数出错。
+- DeepSeek `Embed` 请求使用 `llm.WithEmbeddingModel` 设置的模型，未设置时为 `deepseek-embedding`。此前模型名写死，该选项对 DeepSeek 不生效。嵌入请求的错误文本改写实际请求的嵌入模型，此前写的是聊天模型。
+- `management/mcpserver` 向 MCP 客户端报告的服务端版本改为编译进来的 goagent 模块版本（取不到时为 `dev`），此前固定为 `1.0.0`。
+
+### 破坏性变更：删除 `multiagent.RolePolicy.Scope`
+
+`RouteHandoff` 从未读取这个字段，权限收窄由 `IsolateMember` 按成员的 `RoleScope`、父级授权与交接包的 `DelegatedScope` 完成。设置过该字段的调用方删去它即可；角色的默认权限改在 `Member.RoleScope` 上声明。
+
+### 依赖：移除未使用的 `go.uber.org/zap` 与 `go.uber.org/multierr`
+
+代码中已没有 `go.uber.org/zap` 与 `go.uber.org/multierr` 的导入，`go.mod` 删去这两项，`go.sum` 同时删去它们以及升级后不再用到的 `x/net`、`x/crypto`、`x/sys` 旧版本条目。`evaluation/frameworkbench` 与 `examples/logging/slogx` 两个子模块同步删去这两项的间接依赖条目。
+
+### 修复：`harness/env.DockerExecutor` 拒绝以 `-` 开头的镜像名
+
+镜像名作为位置参数传给 `docker create`、`docker image inspect` 与 `docker pull`，以 `-` 开头时可能被当作选项解析：`docker create` 会把 `--privileged` 这类镜像名当作容器选项生效，并把命令的第一个参数当成镜像。现在 `Run` 在调用 docker 前返回错误。
+
+### 安全：`toolchain` 升到 go1.27.5，`golang.org/x/net` 升到 v0.64.0
+
+修复 `govulncheck` 报告的 GO-2026-7037、GO-2026-7038、GO-2026-7039、GO-2026-7049、GO-2026-7051、GO-2026-7052，涉及标准库 `net/http`（含内部 HTTP/2）、`encoding/json`、`mime/multipart` 与 `golang.org/x/net`；调用链经过 `llm/providers` 的 HTTP 客户端、`codec/json`、`management/a2a`、`store` 与评测、回放工具。`x/net` v0.64.0 要求的 `golang.org/x/crypto` v0.60.0 与 `golang.org/x/sys` v0.50.0 随之升级。独立模块 `evaluation/frameworkbench` 的 `x/sys` 与 `examples/logging/slogx` 的 `x/crypto`、`x/net`、`x/sys` 间接依赖同步升级，否则其 `-mod=readonly` 测试无法通过。`toolchain` 只约束本模块自身的构建，下游二进制须用 go1.27.5 及以上编译。
+
+### 新增：`durable.OperationRecord.Interrupted`
+
+- `core/durable` 新增 `(*OperationRecord).Interrupted()`，判断记录是否在结果未知时停下：pending（等待内层操作的外层除外），或以 `canceled`、`deadline`、`effect_unknown` 失败。`Do` 重入时据此决定是否先核对再重跑，`management` 原生适配器校验核对范围也改用它，此前适配器另写一份中断类别清单，两处可能不一致。
+
+### 变更：`a2a/remote.Connect` 的 Agent Card 请求不再携带 Principal
+
+- `Connect` 获取 Agent Card 时不再发送 `PrincipalHeader`。此前这次请求带传给 `Connect` 的 ctx 中绑定的调用方 Principal，`WithPrincipalFilter` 管不到它，宿主只能另传不带 Principal 的 ctx。Agent Card 只用于能力发现，对端尚未校验，不需要调用方身份。依赖这次请求里的 Principal 做鉴权的对端改用宿主 HTTP client 携带的凭证。用 `Connect` 返回的客户端直接发出的请求不受影响，仍带请求 ctx 中的 Principal；经 `remote.Tool` 发出的请求仍按 `WithPrincipalFilter` 发送。
+
+### 性能：`recall_history` 只读新增事件，`read_spill` 流式分页
+
+- `contextpolicy.RecallConfig` 新增 `CacheBytes`。`RecallTool` 在调用之间缓存各会话日志，下一次调用只读上次之后追加的事件，并重读缓存的末事件，会话被删除或重建、末事件不同时重读整份日志。`CacheBytes` 限制所有会话缓存的事件数据总量，超出时淘汰最久未用的会话，单个会话超过上限时不缓存；上限只计事件数据，实际内存占用更大；负值被拒绝。`NewRecallTool` 默认缓存上限为新增常量 `constants.RecallHistoryCacheBytes`（16 MiB），`NewRecallToolConfig` 零值不缓存，与此前行为相同。2000 条消息的 `FileStore` 会话上，追加一条后再调用的耗时由约 15.6 ms 降到约 69 µs，每次分配由约 11.6 MB 降到约 124 KB。
+- `session.FileStore` 读取缓存位置的末事件及其后时，从末行起点续读，不再从文件开头重扫。
+- `read_spill` 逐行读取文件，内存中只保留返回的一页与当前行不超过 `MaxBytes` 的前缀，不再整份读入，也不再受 `env.LocalFS` 整文件读取上限（默认 256 MiB）约束；返回内容与此前逐字节一致。8 MiB 文件读 50 行，每次分配由约 16.8 MB 降到约 48 KB。读一页仍扫描到文件末尾以统计 `total_lines`。FIFO、目录等非普通文件在打开前即报错，不会阻塞。
+
+### 新增：远程客户端可过滤外发 Principal，工具限流可按调用方 key 分桶
+
+- `mcp/remote` 与 `a2a/remote` 新增 `WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool))`。过滤函数收到应用 `WithDelegationRole` 之后的 Principal 副本，返回要发给远端的 Principal；返回 false 或没有主体的 Principal 时不发送。MCP 作用于 CallTool `_meta`；A2A 作用于 `PrincipalHeader` 请求头、请求与消息元数据和请求租户。不设置时行为不变，仍完整发送。
+- `mcp/remote` `InputRequiredError` 新增 `PrincipalFiltered` 字段（JSON `principal_filtered`）。过滤函数无法序列化，带过滤的工具产生的检查点从 JSON 恢复后，`Continue` 不附带 Principal，避免恢复后把过滤前的身份发出去。
+- `tools/middleware` 新增 `WithRateLimitKey(key)`，按调用方 key 各用一个令牌桶，与 `WithPerToolRateLimit` 同用时按调用方与工具分桶；key 为空的调用共用一个桶。桶数达到阈值（至少 1024，每次回收后取剩余桶数的两倍）时回收令牌已补满的桶，补满的桶与新建桶等价，回收不会重置限额；回收与取桶并发时，同一调用方最多多放行一个 burst。内存随一个补满窗口（`Burst/QPS`）内出现的 key 数增长。
+
+### 破坏性变更：删除 `httpclient.CachingConfig`，`LocalFS` 读取上限可配置
+
+- `utils/httpclient` 删除 `CachingConfig`。该类型不被任何代码读取：客户端缓存开关用 `SetCachingEnabled`，缓存键由 `Config` 的全部字段决定。引用它的调用方直接删除。
+- `harness/env` 新增 `LocalFSOption` 与 `WithReadLimit(n)`，`NewLocalFS` 改为 `NewLocalFS(root, opts...)`。`ReadFile` 与 `IfVersion` 写入读取旧内容时的单文件上限默认仍为 256 MiB，可按需调大或调小；`n` 不为正数时 `NewLocalFS` 返回错误。已有调用不受影响，只有把 `NewLocalFS` 当作函数值使用、或赋给 `func(string) (*LocalFS, error)` 类型字段的代码需要调整。
+
+### 破坏性变更：`TelemetryConfig` 删除未实现的指标与日志字段，`stdout` 追踪导出器改为报错
+
+- `observability` `TelemetryConfig` 删除 `MetricsEnabled`、`MetricsExporter`、`MetricsEndpoint`、`MetricsInterval`、`LogsEnabled`、`LogsExporter`、`LogsEndpoint`。这些字段此前不影响导出：MeterProvider 只挂了无人读取的 ManualReader，日志字段没有实现。配置文件须删除对应键：宽容解码时它们被忽略，按约定用 `codec/json.Strict` 解码配置文件时残留的旧键会因未知字段报错。
+- `TelemetryProvider` 不再创建 MeterProvider。`GetMeter` 改为取 OTel 全局 MeterProvider 的 Meter：宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`NewAgentMetrics` 记录的指标由它导出；未安装时为 no-op。此前 `AgentMetrics` 的数据写进无人读取的 Reader，从未导出。
+- `TraceExporter: "stdout"` 返回 `KindInvalidConfig` 错误。此前静默改用 noop，span 被丢弃而调用方不知情。不导出时显式写 `"noop"`。未知导出器的错误类别同样由 `KindInternal` 改为 `KindInvalidConfig`，错误信息带上导出器名称；OTLP 导出器创建失败（含底层连接错误）仍为 `KindInternal`。
+
+### 修复：`devtools.Recorder` Writer panic 时关闭自有文件，`testing/replay` 大整数比较与批量写入失败回滚
+
+- `devtools` `Recorder`：宿主 Writer 在写入协程中 panic 时，按 `Path` 打开的自有文件仍会关闭，`Close` 返回 panic 错误。此前关闭自有文件只在写入循环正常结束后执行，panic 时被跳过，文件句柄泄漏。
+- `testing/replay` 判定分歧时按精确值比较数字。此前先解码为 float64，超过 2^53 的不同整数（如 ID）被判为一致，分歧被漏掉。`1.0` 与 `1`、`1e2` 与 `100` 仍视为一致。
+- `testing/replay` 重放用 durable Store 的 `SaveAll` 先检查全部写入，任一写入失败时快照、`Report` 条目与切换为实跑的状态都不变。此前失败只回滚快照，已处理写入留下的分歧条目与切换状态残留，之后的边界被误判为实跑。`Save` 失败时同样不再记下快照。
+
+### 破坏性变更：OTLP 追踪导出默认走 TLS，`NewTelemetryProvider` 不再设置全局 Provider，跨服务 span 注入修正
+
+- `observability` `TelemetryConfig` 新增 `TraceInsecure`。为 false 时 OTLP gRPC 导出使用 TLS，按系统证书池校验服务端，最低 TLS 1.2；为 true 时走明文。此前固定使用明文，无法连接要求 TLS 的 collector。`DefaultTelemetryConfig()` 指向本机 `localhost:4317`，`TraceInsecure` 默认为 true；自行构造 `TelemetryConfig`，或从 JSON/YAML 加载配置，且连接明文 collector 的调用方须显式设置 `TraceInsecure: true`（配置文件写 `trace_insecure: true`）。
+- `observability` `NewTelemetryProvider` 不再调用 `otel.SetTracerProvider` 与 `otel.SetMeterProvider`，与 README 写明的契约一致：全局 Provider 由宿主决定。依赖它让包级函数（`StartAgentSpan` 等）导出 span 的宿主须自行调用 `otel.SetTracerProvider(provider)`。
+- `observability` `CrossServiceTracer.TraceHTTPRequest` 与 `TraceMessage` 先创建 span 再注入载体。此前先注入后建 span，下游拿到的父 span 是调用方的 span，本次请求或消息的 span 在链路中断开。span 分别标为 client、producer，并记录 `service.name` 与 `messaging.destination.name`（此前 `serviceName`、`topic` 未使用）。
+- `observability` `DistributedTracer` 每次调用时读取 OTel 全局 Tracer 与 propagator。此前在构造时取值，之后由宿主安装的 propagator 不生效，注入结果为空。
+
+### 破坏性变更：管理面输入续跑绑定等待纪元，Outbox 投递器失去槽位即停止，A2A 繁忙改为可重试错误
+
+- `management` 输入续跑：`Command` 新增 `WaitEpoch`，`ResumeTask` 记下等待点当时的纪元，worker 认领时纪元不符判为 `conflict`。回答被接受后运行再次停在同一等待点（中断 ID 与提示相同，`WaitPoint.ID` 不变）时换新纪元。此前两条针对同一轮等待的输入命令都处于待处理时，第一条被接受、运行重入同一等待点后，第二条会被当作新一轮的回答。回答被校验拒绝时仍是同一轮，纪元不变。升级前写下、没有 `WaitEpoch` 的待处理输入命令会判为 `conflict`，须重新提交。
+- `management` `OutboxDispatcher.Run`：认领投递前在同一事务内核对槽位属主，槽位经 `RecoverOutboxSlot` 交给其他投递器后返回 `ErrManagementOwner`，不再认领新投递；认领槽位改用与 Worker 相同的持久化上下文，`ctx` 在认领提交期间取消时槽位仍能释放。此前失去槽位的投递器会一直继续投递。认领后到投递完成之间失去槽位的那一条仍可能被新属主再投一次，投递语义仍是至少一次。
+- `management/a2a`：`ErrManagementBusy`、`ErrManagementActorBusy`、`ErrManagementUnavailable` 映射为 `a2a.ErrServerError`（JSON-RPC `-32000`），ErrorInfo 元数据带 `retryable: "true"`。此前统一映射为 `a2a.ErrInternalError`，客户端无法区分稍后重试与服务端故障。
+
+### 破坏性变更：httpclient 默认只重试幂等方法；LocalFS 只读普通文件；插件启动 panic 回滚；管理面游标与并发取消修复
+
+- `utils/httpclient`：客户端只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE。此前 `DefaultConfig()`/`Default()` 的 3 次重试同样作用于 POST、PATCH，连接在服务端已处理请求后断开时会重复提交。依赖 POST 自动重试的宿主须自行加重试条件。
+- `utils/httpclient`：`GetOrCreateClient` 的缓存最多保留 128 个客户端，超出时淘汰最早加入的，被淘汰的客户端不关闭。此前请求头随令牌轮换变化时缓存无上限增长。`SetCachingEnabled` 与并发查找不再有数据竞争。
+- `harness/env` `LocalFS.ReadFile`：只读普通文件，目录、FIFO、设备等返回 error，单个文件超过 256 MiB 返回 error；打开后再次检查文件类型，ctx 已结束时不读取。此前读取无写端的 FIFO 会永久阻塞，读取超大文件会耗尽内存。`IfVersion` 写入读取旧内容时同样受此限制。
+- `plugin` `Host.Start`：插件 `Start` panic 时转为 `errors.PanicError`，逆序停止已启动的插件，Host 进入已停止状态，插件持有的 `Env` 不能再提供资源。此前 panic 直接穿透，已启动的插件不被停止，`Env` 的启动窗口一直打开。
+- `utils` `MultiCloser`：`Add` 与 `Close` 可并发调用；`Close` 只执行一次，之后返回 nil；`Close` 之后 `Add` 的 Closer 会被立即关闭。此前并发调用有数据竞争，重复 `Close` 会重复关闭各资源。
+- `devtools` `Recorder`：Writer 失败后未写出的事件计入 `Stats().Dropped`。此前这些事件既不算写出也不算丢弃。
+- `management` 构建重试：读取历史 attempt 分页时游标改用 `FormatCursor`，统一为 UTC。此前 attempt 创建时间带非 UTC 时区时游标格式与存储约定不一致。
+- `management/a2a` `CancelTask`：幂等键由任务 ID 与修订号确定，同一修订上的并发取消请求共用一次取消结果。此前每次请求生成随机键，并发取消运行中的任务时只有一个成功，其余返回冲突。
+
+### 破坏性变更：回写门禁按载荷判重，审批合并按主体隔离，结果缓存只服务只读且有作用域的调用，API 工具收紧网段与响应头
+
+- `tools` 回写门禁：`state.WritebackReceipt` 新增 `PayloadDigest`（载荷规范 JSON 的 SHA-256 十六进制）。同一工具同一幂等键只有载荷相同时才裁决为 `noop`；换了载荷裁决为 `blocked`，违规项为 `idempotency_key`。此前新载荷被静默丢弃，模型却收到成功结果。升级前写下、没有 `PayloadDigest` 的回执，其幂等键的任何复用都判为 `blocked`。
+- `tools` 审批合并：并发相同调用的合并键加入 `Principal` 的 `TenantID` 与 `Subject`。此前同一会话中不同主体的相同调用会沿用第一个主体的审批结果。
+- `tools/middleware` 结果缓存：只缓存 `interfaces.DescribeTool` 声明 `ReadOnly` 的工具；既无会话 ID 也无 `CallerID` 的调用不走缓存。这两类调用直接执行，不计入 `GetStats()` 的命中或未命中。此前写工具的成功结果也会被缓存，重复调用不再执行；无作用域的调用方会共享结果。依赖缓存的宿主须给工具声明 `ReadOnly`，并在调用时提供会话或 `CallerID`。
+- `tools/middleware` 调用日志：错误文本经 `errors.RedactURLError` 去掉 URL 中的用户信息、查询与片段后再记录，返回给调用方的错误不变。
+- `tools/http` API 工具：未配置 baseURL 时，非公网拦截新增拒绝 192.0.0.0/24、198.18.0.0/15、240.0.0.0/4（原有 100.64.0.0/10），对 NAT64 与 6to4 内嵌地址同样生效。结果中的 `headers` 改为白名单，只保留 Cache-Control、Content-Disposition、Content-Encoding、Content-Language、Content-Length、Content-Type、Date、ETag、Expires、Last-Modified、Link、Location、Retry-After；`Set-Cookie` 等其他响应头不再交给模型。
+- `tools` 输入校验器（`ValidateAndInvoke` 等）：字符串的 `minLength`/`maxLength` 按字符（Unicode 码点）计数，此前按字节计数，中文等多字节文本会被误判超长。
+- 文档：`tools/policy` README 醒目说明放行规则放行全部参数（如 `go test -exec`），以及命令参数名与 `CommandArg` 不符时带 `Command` 的规则不会生效。
+
+### 修复：`core/middleware` 日志中间件不再记录输入、输出与元数据的值
+
+- `LoggingMiddleware` 原先用 `%v` 把 `Input`、`Metadata`、`Output` 原样写进日志，用户数据与凭据会随之落盘。现在请求行只写输入的类型与长度（字符串、切片、数组、map 与 chan 写长度，如 `string(len=22)`、`map[string]string(len=1)`，其余类型只写类型）和排序后的元数据键，响应行只写输出的类型与长度和耗时。
+- 错误行经 `errors.RedactURLError` 去掉 URL 中的用户信息、查询与片段，其余错误文本仍原样记录；`OnError` 仍原样返回原错误。元数据键照常记录，不应携带敏感信息。
+- 依赖旧日志内容排查问题的宿主，需要在自己的中间件里按需记录脱敏后的字段。
+
+### 破坏性变更：退款服务回执由宿主签发，修订归档可回收临时文件，持久诊断按阻塞原因给出动作
+
+- `refund.Service` 新增必填字段 `Issuer ReceiptIssuer`，回执由宿主在 Store 事务内签发，本包不再生成 `demo-refund-` 前缀的哈希回执。未设置 `Issuer` 时 `Service` 的所有方法返回 `KindInvalidConfig`。`Issuer` 返回错误或空回执时事务回滚，已有已提交回执的请求不再调用它。事务回滚会丢弃回执，`Issuer` 不能执行远程扣款等不可回滚的效果。升级时须给 `Service` 注入 `Issuer`。
+- `revision.FileArchive` 新增 `PruneTemp(ctx, olderThan)`：删除崩溃遗留、修改时间早于 `olderThan` 的 `.revision-*.tmp` 发布临时文件，不触碰已发布对象；负数时长返回 `fs.ErrInvalid`。多进程共用归档时，写入超过该时长仍未完成的 `Put` 会失败而不发布，`olderThan` 须大于最长一次写入。对象已发布后删除临时文件失败不再报错，遗留文件交给 `PruneTemp`。
+- `Runner.Diagnose` 与 `DurableGraph.Diagnose` 的 `blocked` 报告按障碍给出动作：`invalid_checkpoint` 改为 `restore_valid_checkpoint`，版本或计划不符仍为 `restore_matching_plan_or_migrate_checkpoint`，同时存在时两项都给出。此前结构损坏的检查点也提示去恢复匹配的计划。
+- `DiagnoseOperations` 原样报告 `effect_unknown` 失败类别，此前显示为 `unknown`。
+- 文档：并行节点的 `Completion` 不进入计划摘要，修改它不阻止恢复；恢复时按新策略判定已保存的分支结果，没有保存结果的分支（例如此前被取消的）会重跑，其外部效果须幂等。新增测试覆盖恢复前修改 `Completion` 的情形。执行治理指南的诊断状态表补上 `migratable`。
+- 测试：`internal/processgroup` 补充 unix 用例，覆盖取消时杀掉整个进程组（含孙进程）以及未启动、已退出时 `Kill` 返回 `os.ErrProcessDone`。
+
+### 破坏性变更：缓存键改用长度前缀，存储删除幂等、过期记录读时回收，`StoreWithCache` 不再关闭后端并支持条目上限
+
+- `cache.CacheKeyGenerator.GenerateKey` 改为返回 `(string, error)`。参数无法序列化时返回 `KindInvalidInput`，不再静默生成只含 prompt 的键，避免参数不同的请求共用一个缓存条目。
+- `GenerateKey` 与 `GenerateKeySimple` 对每个片段按 `长度:内容` 拼接后再哈希，`("a:b","c")` 与 `("a","b:c")` 不再得到同一个键。键值因此全部变化，升级后已有缓存条目不再命中。
+- 文档：`SimpleCache` 默认不限条目数；`WithMaxEntries` 超出上限时按 `sync.Map` 遍历顺序淘汰，不是 LRU。
+- `InMemoryLangGraphStore.Delete` 删除不存在或已过期的键返回 nil，不再返回 NotFound；只有删除有效记录才发 Watch 事件。`Store.Delete` 接口文档同步说明。
+- `InMemoryLangGraphStore` 的 Get、List、ListWithPrefix、Search 读到业务 TTL 已过期的记录时就地删除，过期记录不再一直占用内存。回收前记录若已被重写则保留新值，回收不发 Watch 事件。过期记录按不存在处理：再次写入时版本从 1 开始，Update 回调拿到空记录，此前过期未回收的记录会延续旧版本号并把旧值交给回调。命名空间最后一个键被删除或回收后，空命名空间一并删除，按会话生成的命名空间不再只增不减。List 与 ListWithPrefix 按键排序返回。
+- `StoreWithCache.Close` 只关闭包装器缓存，不再关闭后端；后端由宿主关闭。宿主原先依赖它连带关闭后端的，需要自行关闭。关闭后包装器的所有方法返回 `KindUnavailable`。
+- 新增 `store.WithMaxEntries(n)`：`NewStoreWithCache` 的本地缓存超过 n 条时淘汰最早发布的条目，重新发布会移到队尾。`InMemoryLangGraphStore` 忽略该选项。缓存条目过期后的读取未命中会释放它占用的淘汰位置。
+- `memory.Store.Namespaces()` 改为返回解码后的 `[][]string`，按逐段比较排序，根空间为 nil，结果是独立副本。原先返回长度前缀编码后的字符串。`memory.Store` 的 List 与 Search 结果按键排序。
+- `decorator.NewWithMetadata` 的后端为 nil 或不实现 `store.MetadataWriter` 时，此后所有操作都返回 `KindInvalidConfig`。此前 Get 等读操作会因 nil 后端 panic，不支持的后端要到首次写入才报错。
+
+### 修复：删除会话后读取位置缓存残留，持久 FileStore 崩溃留下的临时快照无人回收
+
+- `session.FileStore.Delete` 删除会话文件后没有清掉该会话的读取位置缓存，删除过的会话越多，缓存越大。现在删除成功即移除缓存项。会话锁文件仍然保留，删掉它会和正在等锁的写者竞争。
+- `durable.FileStore` 写快照时进程崩溃，会在根目录或作用域目录留下 `.checkpoint-*` 临时文件，此前从不回收。现在 `PruneRemoved(ctx, olderThan)` 回收墓碑的同时，删除修改时间早于 `olderThan` 的这类文件；写入超过这个时长仍未完成的，提交会失败而不是写入残缺快照。按 ID 的锁文件同样保留。
+- 文档：`leasestore.Store.Lock` 返回的解锁函数释放租约失败时，经 `OnError` 报告并返回 nil，该 ID 在 `LeaseTTL` 到期前连本进程也拿不到锁；`Close` 超时返回后，等待持有者的 goroutine 会一直运行到它们全部解锁。
+- 文档：`session.DurableStore` 的日志不压缩，每次持久操作约追加两个快照（实测 100 次 `durable.Do` 写入 200 个快照事件），首次 `Load` 读入整份日志；内存中每个 ID 只保留最新快照。
+- 文档：预算池写入之后运行账本写入失败，与两次写之间崩溃一样只会多算，运行的下一次写入即纠正；该运行此后不再写入时，多算保留到池键轮换。
+
+### 修复：长期记忆召回计数回绕、搜索查询不限长、任务提交后的索引失败被吞掉
+
+- 召回的字符对倒排索引用 `uint16` 统计每条记录的命中数，查询与某条记录共有 65536 个以上字符对时计数回绕，完全匹配的记录反而被丢掉。计数改为 `uint32`。
+- `memory_search` 工具的 `query` 不限长度，超长查询会放大召回开销。现在 schema 限定 1 到 2000：工具参数校验按 UTF-8 字节计 `maxLength`，中文约 666 字。超过时返回 `KindInvalidInput`。
+- 抽取任务提交之后写向量索引失败时，错误被 Worker 吞掉，记录没有向量，任务已是 done，重新登记也会被当作重复，索引得不到补齐。现在 `ProcessPending` 返回这个错误，并登记索引修补，下一轮维护执行 `Reindex(false)` 补齐。
+- 文档：`Remember` 返回 `ErrMemoryCommitUnknown` 时用同一个 ID 重试，得到 `KindConflict` 说明上一次已经提交；ID 留空时每次生成新 ID，重试可能写出重复记录。README 中 `Remember` 一行原先写的"写入或覆盖、先写索引再写正文"与实现不符，已更正。
+- 文档：完成记录过了 `Retention.InvalidRetention` 被 `Prune` 删除后，回放再次登记同一任务会重新调用模型抽取；轮次之后发生过遗忘的任务仍按遗忘序号丢弃，被遗忘的内容不会学回。
+
+### 修复：A2A 客户端跟随跨源重定向时把 principal 发给第三方
+
+`a2a/remote.Connect` 给宿主 `http.Client` 装上 principal 传输层后，Go 默认跟随重定向，重定向后的请求同样经过这一层，带上 `X-GoAgent-Principal` 头；307/308 还会把带 principal 元数据的请求体原样重发。远端 Agent 或中间人返回指向其他源的重定向，就能拿到调用方身份。现在只跟随与发现地址同源（scheme、host、port 一致，省略的端口按 http 80、https 443 计）的重定向，跨源重定向返回 `KindInvalidConfig` 错误；宿主自己设置的 `CheckRedirect` 仍对同源重定向生效，未设置时沿用 10 次上限。依赖跨源重定向访问 Agent 的部署需改为直接配置最终地址。
+
+### 修复：结构化解析按子串匹配字段名，ReAct 多行 Action Input 被截断，JSON 提取被前置括号带偏
+
+- `StructuredOutputParser` 的字段名须位于行首（允许缩进、`- `/`1. `/`> ` 等列表或引用前缀与 `**` 加粗），`id` 不再命中 `paid: ...`。同一行内并列多个字段（`a: 1, b: 2`）的写法不再支持。
+- `ReActOutputParser` 的 `Action Input` 跨多行时按括号配平取完整 JSON，不再只取第一行后降级为 `{"input":"{"}`；配平片段不是合法 JSON 时仍取该行文本。
+- `JSONOutputParser` 依次尝试各个 `{`、`[` 起点，取第一段配平且合法的顶层 JSON，解码不进目标类型（如引用标记 `[1]`）时继续尝试后面的顶层片段，不拆出片段内部的子对象；未能取出合法 JSON 的起点最多尝试 16 个，括号密集的文本不会退化为平方复杂度。没有合法片段时沿用原有的严格/宽松行为。目标类型为 `any` 或 `[]any` 时 `[1]` 本身能解码，仍会被返回。
+
+### 新增：`memory.Memory.Close` 等待后台访问写入，内置供应方缓存身份纳入 baseURL
+
+- `memory.Memory` 新增 `Close`：等后台访问计数写完再返回，宿主退出前调用可避免丢失最后一批访问记录；关闭后召回照常可用但不再登记访问，重复调用无害，不关闭宿主传入的存储。构建器不会替宿主调用。召回按序号范围读取会话日志的部分（R-21 后半）未改：`session.Store` 只有 `Read(after)`，按范围读取需要新增存储方法，待单独决定。
+- `common.BaseProvider` 新增 `CacheIdentity`，内置供应方的模型缓存身份由 `provider + baseURL + model` 组成（末尾 `/` 不影响），同名模型指向不同网关不再共用缓存。未配置模型时身份为空，回退为不缓存。嵌入 `BaseProvider` 却路由到其他后端的类型应自行声明身份。
+- 升级影响：内置供应方的缓存键会变化一次，已有缓存条目在 TTL 到期前都不会命中。
+
+### 修复：图片 data URI 整段解码再编码，摘要失败把供应方原文写进对话且不重试，Offload 在存储 I/O 期间持锁
+
+- OpenAI 兼容与 Anthropic 发送 base64 data URI 图片时，标准编码（无换行、填充正确）的载荷以流式校验后原样转发，不再整段解码再重新编码。此前 13 MB 的载荷要额外分配约 38–52 MB。无填充、带换行或尾部比特非零的载荷仍规范化后发送，非法载荷照旧报错。Gemini 原生接口需要字节，仍然解码。
+- `contextpolicy.Compaction` 生成摘要遇到可重试错误（限流、网络抖动等，按 `errors.IsRetryable` 判断）时再试一次，不可重试错误、预算停止与 ctx 结束不重试。仍失败时退化为省略说明，说明里只写错误类别（如 `摘要生成失败（unavailable），`），不再写供应方错误原文。此前原文会持久化进会话并发给模型，可能带地址与请求 ID。已持久化的旧省略说明不改写。
+- `contextpolicy.Offload.Reduce` 只在读写引用表时持锁，`ResultStore` 的 `PutIfAbsent` 与 `Get` 移到锁外。此前一次执行的慢存储读写会让共享同一 `Offload` 的其他执行的 `Reduce`、`read_context_result` 与 `Stats` 全部排队等待。同一作用域的 `Release` 仍等进行中的 `Reduce` 写完再删除，不会留下 Release 之后写入的证据。
+
+### 修复：Anthropic 流中途失败丢失用量，兼容网关重复函数名被拼接
+
+- Anthropic 流在 HTTP 200 之后失败（SSE error 事件、读流错误、事件累计失败）时，终止块带上已累计的 `Usage`（`message_start` 报告的输入与缓存用量，以及已收到的输出用量）。此前失败块不含用量，已消耗的输入 token 不进预算与计费；OpenAI 兼容与 Gemini 流已经这样做。
+- OpenAI 兼容原生工具流合并函数名分片时，若当前名称已是声明的工具名、新分片与它相同，且拼接结果不是声明的工具名，视为网关在每个分片中重复了完整名称，不再拼接。此前这类网关会得到 `lookuplookup`，工具调用因找不到工具失败。拼接结果本身是声明的工具名时仍按分片拼接。
+- 文档：`common.ExecuteWithRetry` 与 `llm.WithEmbeddingRetries` 写明最后一次失败的错误仍标为可重试，外层再按 `errors.IsRetryable` 重试时请求数是两层次数之积。行为不变：仓库内没有对 Embed 错误做外层重试的循环，且默认不重试时唯一一次失败本就可重试。
+
+### 修复：`core.Take` 多拉取一个元素，panic 处理器设为 nil 后崩溃，工具枚举比较 panic 与数值误拒
+
+- `core.Take` 交出第 n 个元素后立即让上游停下。此前它会再向上游拉取一个元素后丢弃，上游每产出一个元素都要调用模型或读流时，多出一次调用；`n` 为 0 或负数时也会拉取一个。现在 `n ≤ 0` 不调用上游。上游无视停止信号继续推送时，Take 不再把元素转给已经 `break` 的下游循环（此前会触发 Go 运行时 panic）。
+- `core.PanicHandlerRegistry` 的 `SetHandler`、`SetMetricsCollector`、`SetLogger` 传入 nil 接口值时恢复默认实现（`DefaultPanicHandler`、`NoOpMetricsCollector`、`NoOpPanicLogger`）；带类型的 nil 指针仍按原样存入。此前存入 nil 后，下一次 `HandlePanic` 在 recover 中再次 panic。
+- `tools.InputValidator` 校验 `enum` 时，参数值为数组或对象不再 panic，按内容比较，`[]string`、`map[string]int` 这类调用方构造的值也能匹配；数值按值比较，不再要求 Go 类型相同：`int`、`int32`、`int64`、`float32` 与 schema 中的 `1`、`2.5` 能匹配，顶层 `json.Number` 按原文与枚举值精确比较，`NaN`、`Inf` 不匹配任何枚举。值为 null 时仍跳过枚举检查。
+
+### 修复：存储搜索上限、NaN 元数据、执行器工作目录越界与 OTLP 连接泄漏
+
+- `store.LangGraphStore.Search` 的 `limit` 必须大于 0，否则返回 `KindInvalidInput`。此前内存实现在 `limit` 为 0 时仍返回一条，为负数时 panic，很大时按上限预分配内存；结果顺序还随 map 遍历变化。现在按键排序后取前 `limit` 条，同样的数据每次返回同样的结果。原先传 0 或负数的调用方需改传正数。
+- `store/memory.Store` 写入值为 NaN 的元数据（float32/float64，或实部、虚部含 NaN 的复数）时不再 panic。此前记录已被替换后才在建索引时崩溃，留下不完整的索引。NaN 不等于任何值，按这类字段过滤查不到记录，与此前不可索引的值一致。
+- `harness/env.LocalExecutor` 与 `DockerExecutor` 解析 `Command.Dir` 的 `..` 与符号链接，落到工作区之外时返回 `ErrOutsideWorkspace`，不再执行命令。此前 `../..` 或指向外部的符号链接可以让命令在工作区外运行。根目录为空时报错，不再退化为宿主进程的当前目录。工作区内的符号链接目录现在按真实路径进入，落在根目录内的绝对路径也被接受，容器内 `-w` 也是真实路径对应的 `/workspace` 子目录。`DockerExecutor` 挂载解析符号链接后的绝对根目录；根目录含 `:` 时直接报错（`-v` 会把它误拆），不存在时报错而不是交给 docker 新建。
+- `observability.TelemetryProvider.Shutdown` 关闭 OTLP 导出器使用的 gRPC 连接。此前连接经 `WithGRPCConn` 传入，导出器不负责关闭，每建一个 provider 泄漏一个连接。导出器创建失败时连接也会关闭。
+
+### 修复：模型错误分类先看状态码，OpenAI 兼容流中途的错误可重试，Gemini 流受空闲与总时限约束
+
+- `llm.ClassifyError` 只在没有状态码或状态码为 400、413、422 时按错误文本判断上下文超长。此前 429 或 5xx 的文本里出现 "too many tokens" 之类片段（如 Bedrock 限流经 OpenAI 兼容网关返回 "Too many tokens, please wait before trying again."）会被判为上下文超长：不重试，装配了压缩钩子时还会丢掉历史后重发。代价是：把上下文超长报成 5xx 的网关现在按服务端错误重试，不再触发压缩；这类网关需要压缩时，可在 `builder.Config.RequestErrorHooks` 中注册自己的钩子，按 `RequestFailure.Err` 判断后返回压缩过的消息重试。
+- OpenAI 兼容流已开始后经 error 帧报告的失败（不带 HTTP 状态码）按 `code`、`type` 推出状态码：`server_error` 为 500、`rate_limit_exceeded` 为 429，可重试；`insufficient_quota` 为额度耗尽；`invalid_api_key` 为 401；`context_length_exceeded`、`invalid_request_error` 为 400；`model_not_found` 为 404。此前一律不可重试，与 Anthropic 不一致。只识别字符串形式的 `code`，数字 `code` 按 `type` 查表；未登记的类型仍为内部错误。
+- Gemini 流式请求此前忽略 `llm.WithStreamIdleTimeout` 与 `llm.WithStreamTimeout`，上游停住时要等到总超时或调用方取消。现在与 OpenAI 兼容、Anthropic 流一致，超限以可重试的超时结束。
+- 三类流的空闲计时不再包含等待调用方读取的时间。此前调用方每片读得比 `StreamIdleTimeout` 慢时，即使上游数据早已到达，流也会被报成“没有新数据”的可重试超时并可能被重发。
+
+### 修复：`read_spill` 的输出不再被 spill 钩子再次落盘
+
+此前 spill 钩子对 `read_spill` 的结果同样生效，默认配置下（单行上限 2000 字符、默认读 2000 行）`read_spill` 一次输出远超 `MaxBytes`，又被落成新的 spill 文件、只返回预览，模型不主动传很小的 `limit` 就读不到内容，反复落盘浪费回合。现在钩子跳过 `read_spill`，`read_spill` 的输出连同行号不超过 `MaxBytes`：再加一行就超出时停下，并在 `note` 中给出续读的 offset；单行就超出时截断这一行并以 `…` 结尾，该行其余部分读不到；`MaxBytes` 小到放不下行号与 `…`（约 11 字节）时仍返回这一行，输出略超上限。`ReadLimitLines` 为 0 时也受这一上限约束，不再一次读到文件末尾。
+
+同时：落盘失败的 `note` 不再带错误原文（可能含宿主绝对路径）；会话目录以 `0700`、spill 文件以 `0600` 创建（此前为 `0755` 与 `0644`，已有目录与文件的权限不变）；生成预览与 `read_spill` 分行时不再把整段内容转成字符数组或行数组。
+
+### 修复：spill 落盘不再覆盖已有文件
+
+此前 `tools/spill` 按 `<session>/<tool>-<call ID>.txt` 命名并以覆盖方式写入。名字映射有损（`/`、`\`、`.` 与控制字符都替换为 `_`，工具名与 call ID 之间的 `-` 有歧义，空会话与 `default` 会话同目录），供应方跨轮复用 call ID（如每轮都从 `call_0` 开始）时也会同名；后一次落盘覆盖前一次，模型拿着先前的 `spill_path` 读到的是另一次调用的结果，并发落盘同一名字时多个调用拿到同一路径。现在落盘只创建不覆盖：原名已存在时改用 `<session>/<tool>-<call ID>-<16 位十六进制随机数>.txt`，随机后缀也已存在则返回错误、按写入失败退化为只给预览。每个路径段控制在 255 字节内：`<tool>-<call ID>` 部分超过 234 字节（为后缀与 `.txt` 预留空间）时截到字符边界并接上 16 位十六进制哈希，长名字碰撞后仍能落盘（会话目录名的规则见下一节）。`<tool>-<call ID>` 在 235–251 字节之间的名字此前原样落盘，现在改为截断加哈希的形式；更长的名字此前直接落盘失败。升级前的文件保持原名、照常可读，`spill_path` 以结果中返回的值为准。`harness/env.LocalFS` 以硬链接创建文件时，链接已建立后删除临时文件失败不再返回错误。
+
+**部署限制**：只创建不覆盖依赖 `harness/env.LocalFS` 的硬链接发布，spill 目录须位于支持硬链接的文件系统。此前覆盖写用 rename，不需要硬链接；在 FAT/exFAT、部分 FUSE 或 SMB 挂载上，升级后每次落盘都会失败、只返回预览。
+
+### 破坏性变更：`read_spill` 只能读本会话的落盘文件
+
+此前 `read_spill` 能读 spill 目录下的任意相对路径，只拦截跳出目录的路径。同一个 Store 服务多个会话时，一个会话的模型拿到或猜到另一个会话的 `spill_path`（文件名由会话、工具名与 call ID 组成，call ID 常可预测），或写成 `<本会话>/../<其他会话>/...`，就能读到另一个会话的完整工具结果。现在 `read_spill` 从 ctx 取会话 ID（`tools.SessionIDFrom`，与落盘时相同），只接受 `<本会话目录>/<文件名>` 这一种写法；其他会话目录下的路径、带 `..` 或多余路径段的路径、不以 `.txt` 结尾、超长或含 `\` 与 NUL 的文件名、会话目录或文件是符号链接的路径、绝对路径以及不在会话目录下的文件，都以与文件不存在相同的文本拒绝；其他读取错误不再带出宿主绝对路径。
+
+会话目录名改为按会话 ID 区分。此前 `/`、`\`、`.` 与控制字符替换为 `_` 后同名的会话（如 `a/b` 与 `a_b`）、空会话与 `default` 会话共用目录，仍能互读；在大小写不敏感或做 Unicode 规范化的文件系统上（默认配置的 APFS、NTFS、开启 casefold 的 ext4 等），`A` 与 `a`、预组合的 `é` 与 `e` 加组合重音也落到同一目录，同样能互读（已在 ext4 casefold 上复现）。现在每个会话的目录名为 `v1.<前缀>.<哈希>`：`v1.` 是目录规则的版本段；前缀为会话 ID 的 ASCII 字母转小写、数字与 `_`、`-` 保留、其他字符替换为 `_`，只为便于排查；哈希为原 ID 哈希的 32 位十六进制。任何会话 ID（包括空 ID 与合法的小写 ID）都不再原样作目录名。目录名只含小写 ASCII，大小写折叠与规范化不改变它，不同会话 ID 只有在 128 位哈希相同时才共用目录。按其他规则判定同名的文件系统（FAT 8.3 短名、会改写文件名的 SMB 与 FUSE 挂载）不在保证范围内；Windows 上会话目录名较长时可能超出路径长度上限，写入失败、只返回预览。需要在这类环境下隔离的宿主应为每个会话使用独立的 `Store` 目录。没有会话 ID 的调用共用同一个会话，会话之间的隔离要求宿主配置 `SessionID`。
+
+**升级影响**：所有会话的目录都换成 `v1.` 开头的新名字，升级后任何会话都读不到升级前写的 spill 文件，包括目录名恰好等于某个会话 ID 的旧文件（如 `default/`、`a_b/`）：旧目录名不含 `.`，新目录名都含 `.`，两者不会相同。spill 文件是临时结果，未做迁移；升级前在模型上下文中拿到的旧 `spill_path` 会按不存在拒绝。旧文件仍占用磁盘：`Prune` 会按修改时间删掉旧文件，但不删目录；可在升级后删除 spill 根目录下名字不以 `v1.` 开头的条目，或在没有运行中的任务时清空整个 spill 目录。
+
+### 破坏性变更：`tools/http` 未配置 baseURL 时只允许不含凭据的默认请求头，baseURL 非法时拒绝执行
+
+此前 `APITool` 只在配置了 baseURL 时把请求限制在该主机。未配置 baseURL 时，请求发往模型给出的任意绝对 URL，默认请求头（`WithAuth` 设置的 `Authorization`、`WithHeader` 设置的 API key 或 Cookie）随之发往任意主机；baseURL 无法解析（如 `http://a b.com`）时被静默当作未配置，同样会把凭据头发给模型指定的主机。现在未配置 baseURL 时，默认请求头只允许 `User-Agent`、`Accept`、`Accept-Language` 与 `Accept-Encoding`（名字不区分大小写）；baseURL 必须是带主机的 `http` 或 `https` 绝对 URL（`api.example.com`、`api.example.com:8080`、`/v1`、`//api.example.com`、`http://:80`、`ftp://...` 都不合法）。不满足时 `NewAPITool` 与 `Build` 照常返回工具，但每次调用都返回 `errors.KindInvalidConfig` 错误、不发出请求，与上限配置非法时的处理相同。模型在单次调用参数里传的 `headers` 不受影响。
+
+**升级影响**：未设 baseURL 且配置了白名单以外默认头的工具、baseURL 不是合法 http(s) 绝对 URL 的工具，升级后每次调用都失败。迁移：需要凭据的工具为目标主机配置 baseURL（多个主机各建一个工具）；不需要凭据的默认头改为由调用参数 `headers` 传入，或删去。
+
+### 修复：`tools/http` 未配置 baseURL 时，非公网拦截装不上就拒绝执行
+
+未配置 baseURL 的 `APITool` 靠替换传输层的 `DialContext` 拒绝连接回环、私网与云元数据地址。此前传输层不是 `*http.Transport` 时静默跳过拦截；传输层设置了 `DialTLSContext` 或 `DialTLS` 时，HTTPS 连接走 TLS 拨号、不经过 `DialContext`，拦截同样失效。`httpclient` 克隆 `http.DefaultTransport` 作为传输层，宿主给 `http.DefaultTransport` 设了 TLS 拨号时，这类工具可以连到内网地址（已用回环地址复现）。现在拨号检查装不上时，工具每次调用都返回 `errors.KindInvalidConfig` 错误、不发出请求。配置了 baseURL 或调用了 `WithPrivateNetwork()` 的工具不做拨号检查，不受影响。
+
+**升级影响**：宿主给 `http.DefaultTransport` 设了 `DialTLSContext` 或 `DialTLS` 时，未配置 baseURL 且未开放内网的 `APITool` 升级后每次调用都失败。把 `http.DefaultTransport` 整个换成其他 `RoundTripper` 的宿主不受影响：httpclient 此时改用新建的标准传输层。迁移：为工具配置 baseURL，或在确认可以访问内网时使用 `WithPrivateNetwork()`。
+
+### 修复：management 幂等记录按 Subject 隔离
+
+此前 `Service` 的幂等记录只按租户、操作与 Idempotency-Key 定位，同租户的两个主体用同一个键时，后到者内容相同会直接取回前者的响应（例如前者创建的 Agent 或任务），内容不同则被判为冲突、无法提交。现在记录 id 与请求哈希都纳入 `Actor.Subject`：同一主体重试仍复用原响应、换内容仍冲突；其他主体用相同的键各自执行、互不可见。升级后旧记录不再命中：升级前已提交、在保留期内用原键重试的请求会按新请求再执行一次，宜在无在途重试时升级；旧记录按 `IdempotencyRetention` 由 `Prune` 清理（`task.*` 记录在任务结束前保留），保留期为 0 的旧记录需宿主自行删除 `idempotency` 类文档。
+
+### 破坏性变更：A2A contextId 映射到按调用方隔离的管理会话，任务操作校验提交者
+
+此前 `management/a2a` 把 contextId 当作已有的管理会话 ID：同租户的调用方拿到另一主体的会话 ID 就能往那个会话里续写；`tasks/get`、`tasks/cancel`、`tasks/resubscribe` 与接续 send 只校验租户与 agent，拿到他人的 taskId 就能读取或取消任务。现在 contextId 是调用方自选的对话键，由 `Service.ContextSession` 映射到会话：
+
+- 会话 ID 由租户、Subject、AgentID 与 contextId 经长度前缀编码后取 sha256 确定，形如 `a2a.` 加 64 位十六进制。不同主体用同一个 contextId 各得一个会话，互不可见。会话记录新增 `context_id` 与 `owner` 字段。
+- 首次使用时以 agent 已发布的版本建会话，并发请求只建成一个会话、一条 `create_session` 命令与一条审计记录。会话删除后，同一 contextId 再次发送会建一个新的空会话；会话已标为删除、尚未删净时，同一 contextId 的新消息返回冲突。
+- 未传 contextId 时，服务端按调用方与消息 ID 派生 `ctx-` 开头的值（不随机生成，同一消息重试仍落到同一会话，幂等提交才能取回原任务）。contextId 超过 256 字节（`MaxContextIDBytes`）返回 `InvalidParams`。
+- `tasks/get`、`tasks/cancel`、`tasks/resubscribe` 与接续 send 经 `Service.ContextTask` 读取任务：只有调用方自己提交、位于调用方经 contextId 建立的会话、且属于当前 agent 的任务可见，其余（他人提交的任务，包括他人经管理接口提交到本会话的任务；其他租户、其他 agent、经 HTTP API 或 MCP 建立的会话；不存在的任务）一律返回 task not found，不区分是否存在。
+- 响应中的 contextId 为客户端传入的原值或派生值，不再等于会话 ID。
+- HTTP API 与 MCP 的会话操作同样按会话 owner 隔离，见下节「管理接口按会话 owner 授权」。`ListSessions`、`GetSession` 的输出含 `context_id` 与 `owner`。
+- 新增 API：`Service.ContextSession`、`Service.ContextTask`、`MaxContextIDBytes`、`Session.ContextID`、`Session.Owner`、`protocol.StartRequest.ContextID`（与 `SessionID` 互斥，同时设置返回 `ErrManagementInvalid`），以及供存储实现自测的 `storetest.RunInsertConformance`（并发重复 Insert 恰好一个成功，其余返回 `ErrManagementConflict`）。
+
+**升级影响**：不需要 DDL，新字段写在会话文档的 JSON 里。经 HTTP API、MCP 或升级前经 A2A 建立的会话没有 `owner`，升级后不能再经 A2A 续写，其下任务经 A2A 访问返回 not found；把旧会话 ID 当 contextId 发来会新建一个映射会话。管理服务与 worker 必须一次性全部升级、不能新旧混跑：旧版本整体编码写回 `Session` 时会丢掉 `context_id` 与 `owner`，之后这段对话按不存在拒绝。客户端侧的 contextId 派生（W-G）须在服务端升级后再发布，否则旧服务端按会话 ID 查找派生值，返回 not found。
+
+### 破坏性变更：管理接口按会话 owner 授权
+
+此前 `ResourceRef` 不含会话的 owner，默认 `TenantAuthorizer` 只比较租户：同租户的其他主体经 HTTP API 或 MCP 仍可读取、列出、分叉、删除他人经 A2A 建立的会话，或往其中提交任务、读取和取消其中的任务。现在：
+
+- `ResourceRef` 新增 `Owner`：资源为会话时取会话的 `owner`；资源挂在会话下（任务、审批、命令）时取所属会话的 `owner`，读不到所属会话时按不存在处理（fail-closed）。
+- `TenantAuthorizer` 在租户一致之外要求 `Owner` 为空或等于 `Actor.Subject`，否则返回 `ErrManagementNotFound`，不暴露存在性。无主会话（`CreateSession` 建立的）`Owner` 为空，行为不变。自定义 `Authorizer` 自行决定如何使用 `Owner`。
+- 列表接口跳过 `Authorize` 返回 `ErrManagementNotFound` 的项与所属会话已不存在的项，因此一页可能少于 `Limit` 条，甚至为空但仍带 `NextCursor`，翻页须以 `NextCursor` 为空判断结束；`Authorize` 的其他错误仍按 `ErrManagementForbidden` 拒绝整页。
+- `ForkSession` 分叉出的会话继承源会话的 `owner`（`context_id` 不继承，经 A2A 仍不可见）。
+- worker 恢复任务与执行审批决定时的复核同样带上会话 `owner`。
+
+**升级影响**：不需要 DDL。依赖同租户其他主体代为管理 A2A 会话（如运维账号分叉、删除）的宿主，须在自己的 `Authorizer` 中放行这些主体。
+
+### 破坏性变更：`a2a/remote.Tool` 不再接受模型给的 message_id 与 context_id，任务操作限于本会话
+
+此前工具 schema 含 `message_id` 与 `context_id`，模型可以复用或伪造消息 ID、把消息发进任意对话；`get`、`cancel` 与带 `task_id` 的 `send` 直接按模型给的 taskId 调用远端，模型能查询、取消或接续同一主体下的任何任务。现在：
+
+- schema 只剩 `action`、`task_id`、`input`；传 `message_id` 或 `context_id` 按未知参数拒绝。
+- 消息 ID 为 `goagent-msg-` 加工具名、会话 ID（`tools.SessionIDFrom`）、`ToolInput.ExecutionKey` 与 `ToolInput.CallID` 经长度前缀编码后的 sha256：同一调用重试复用原 ID，换会话不碰撞。只用 CallID 不够：供应方可能每轮都从 `call_0` 开始，同一会话后一轮的发送会被远端当作前一轮的重试，返回旧任务。`Dispatcher` 在持久运行中为每次调用派生执行键，Builder 只在绑定日志时给 CallID 加轮次；没有日志、缺执行键或 CallID 时每次调用随机生成，这类发送被宿主重试时会重复发出。持久发送（`WithDurableInput`）缺 CallID 或执行键时拒绝；发送意图记录消息 ID 与 contextId，恢复时会话 ID 必须与暂停前相同，否则返回 `KindConflict`。Builder 默认每次构建生成新会话 ID，持久使用须设置稳定的 `Identity.SessionID` 或经 `tools.WithSessionID` 提供。接续输入的消息 ID 仍为 `<首条消息 ID>/input/<n>`。
+- contextId 为 `goagent-ctx-` 加工具名与会话 ID 的 sha256：同一会话的发送落在同一远端对话，远端看不到本地会话 ID 原文。
+- `get`、`cancel` 与带 `task_id` 的 `send` 先 `GetTask`，任务的 contextId 不等于本会话派生值时返回 `KindNotFound`，不发出取消或消息。
+- 上下文没有会话 ID 时所有操作返回 `KindInvalidConfig`。Builder 默认为每个 Agent 生成会话 ID；直接经 `Dispatcher` 或 `Invoke` 调用的宿主须用 `tools.WithSessionID` 或执行 Scope 提供。
+
+**升级影响**：goagent 自家的 `management/a2a` 服务端须先升级到上一节的 contextId 映射，否则旧服务端按会话 ID 查找派生 contextId，返回 not found。远端若不保留客户端传入的 contextId、改用自己分配的值，`get`、`cancel` 与接续 `send` 会一律按不存在拒绝。升级前在模型上下文中拿到的 taskId 属于旧 contextId，升级后无法再经本工具访问。升级前须让在 A2A 输入上暂停的持久运行全部结束：恢复时日志里的发送意图仍是模型给的 `message_id`、`context_id`，与派生值对不上；旧参数含 `message_id`，也会被严格解码拒绝。
+
+### 修复：组合 Runnable、中间件与 Builder 不再把内层错误改判为 `internal`
+
+此前 `Pipe`、`Sequence`（含 Stream 路径）、`core/middleware` 的认证、校验、输入与输出转换中间件，以及 `builder.Build` 的初始化、检索上下文失败，都用 `errors.Wrap(err, KindInternal, ...)` 包装内层错误。外层已分类节点决定结果，限流、权限、不可用、超时等错误因此一律成了不可重试的系统故障，对外文案变成 `internal error`。现在这些位置改用 `%w` 包装，`KindOf`、`IsRetryable`、`IsFault` 与 `PublicMessage` 取内层错误的分类；内层本就是未分类错误或 panic 时仍为 `internal`。按 `KindInternal` 判断、或把这些路径的错误断言为 `*errors.Error` 的调用方需改为判断具体 Kind。内层非故障错误的 `Message` 现在会作为公开文案透出，回调不应把敏感内容写进其中。
+
+### 修复：中间件的拒绝按原因分类
+
+此前认证失败、限流与熔断打开都返回 `KindInternal`，限流与熔断因此不可重试，认证失败被当成系统故障。现在 `core/middleware` 的 `AuthenticationMiddleware` 认证未通过返回 `KindPermissionDenied`，`RateLimiterMiddleware` 超限返回 `KindRateLimited`，`CircuitBreakerMiddleware` 打开时直接返回 `ErrCircuitOpen`（`KindUnavailable`）；`tools/middleware` 的 `RateLimitMiddleware` 拒绝时返回单层 `KindRateLimited` 错误（消息为 `rate limit exceeded for tool: <name>`，不再外包一层 `rate limit exceeded`），配置 `WithWaitTimeout` 时若等待期间调用方 context 结束，返回该 context 的错误且不计入拒绝数。限流与熔断错误现在可重试。`PublicMessage` 对认证失败与限流返回其消息文本（如 `authentication failed: unauthorized`），此前均为 `internal error`；熔断打开仍为系统故障，返回 `internal error`。按 `errors.IsKind(err, errors.KindInternal)` 判断这些拒绝的调用方需改为对应 Kind。
+
+### 修复：Anthropic 流中途的 error 事件按错误类型分类
+
+HTTP 200 之后经 SSE `error` 事件报告的错误，SDK 给出的状态码仍是 200，`ProviderError` 因此判为不可重试的内部错误，`overloaded_error` 等临时故障不会触发重试。现在 Anthropic 文档列出的错误类型都取同类错误在非流式响应中的状态码：`invalid_request_error` 400、`authentication_error` 401、`billing_error` 402、`permission_error` 403、`not_found_error` 404、`request_too_large` 413、`rate_limit_error` 429、`api_error` 500、`timeout_error` 504、`overloaded_error` 529。其中 429 与 5xx 归为限流与不可用并可重试；4xx 类此前一律判为内部错误，现在与同状态码的 HTTP 错误一致，分别归为输入无效、配置错误、权限拒绝、未找到（`request_too_large` 的 `ClassifyError` 原因为 `context_length`），均不重试。未登记的类型仍按内部错误处理。已有输出后 Builder 的 `RetryTransient` 仍不重试，不会重复输出；宿主开启 `ReplayablePartialOutput` 时按其约定重试。真实 HTTP 错误响应（状态码 ≥ 400）保留原状态码。
+
+### 修复：已向调用方输出片段后，上下文超长不再压缩重试
+
+配置 `Compaction` 时，Builder 的 `compaction/recover` 钩子在请求报上下文超长（`ShouldCompress`）后压缩消息并重试，但不检查失败的请求是否已经向调用方输出过片段：流中途报错时，已输出的文本无法撤回，重试又输出一遍，调用方收到重复内容。现在与 `RetryTransient` 一致，已输出片段时不压缩重试、直接返回原错误；宿主开启 `ReplayablePartialOutput` 时照常重试。
+
+### 修复：模型按内容策略拒答归为业务拒绝
+
+此前 Anthropic 的 `stop_reason=refusal`、Gemini 的提示词拦截（`PromptFeedback.BlockReason`）与策略类结束原因、Builder 工具回合收到的 `content_filter` 结束，以及记忆模型回复的 `content_filter` 结束，都返回 `KindInternal`，被当成系统故障，对外文案为 `internal error`；记忆路径还提示调大 MaxTokens。现在这些情况返回 `KindRejected`：非故障、不可重试，`PublicMessage` 返回错误消息，内容是拦截类别或结束原因，例如 `anthropic: request refused (category="cyber")`、`gemini: prompt blocked (SAFETY)`、`gemini: response blocked (finish="RECITATION")`、`模型输出被内容策略拦截：content_filter`。
+
+- Gemini 按拒答处理的结束原因：SAFETY、RECITATION、BLOCKLIST、PROHIBITED_CONTENT、SPII、IMAGE_SAFETY、IMAGE_PROHIBITED_CONTENT、IMAGE_RECITATION、ESCALATION、MODEL_ARMOR、LANGUAGE（不支持的语言）。提示词拦截不论原因都按拒答处理。其余非 STOP 原因的消息由 `incomplete or blocked response` 改为 `incomplete response`。
+- 仍为 `KindInternal`：输出被截断（Anthropic `max_tokens`、Gemini `MAX_TOKENS`、`length`）、输出格式缺陷、原因不明（Gemini OTHER、IMAGE_OTHER），以及 Gemini `PUP_LIMITED_DISABLED`（账号因违规被限制，需要运维处理）。
+- RECITATION 重试时有时能通过，框架不自动重试，需要时由宿主重试。
+- 拒答不再是故障，`execution` 的错误上报（`Errors.Report`）不再收到它们，`core.Failure` 记为 `Expected`。需要统计拒答的宿主对返回的错误用 `errors.KindOf` 判断 `KindRejected` 后自行计数；`observe` 事件的 `ErrorKind` 只区分 panic、取消、超时、等待等粗类，不含此 Kind。
+- OpenAI 兼容与 DeepSeek 提供方仍把 `content_filter` 作为 `FinishReason` 正常返回，不转成错误；Builder 与记忆路径在读取回合时判定。直接调用提供方 `Complete`/`CompleteStream` 的宿主须自行检查 `FinishReason`。
+
+按 `KindInternal` 判断或统计这些拒答的调用方，需改为判断 `KindRejected`。
+
+### 变更：记忆任务遇到业务拒绝不再重试
+
+此前记忆抽取任务的任何失败（预算窗口耗尽、预算池冻结、过期丢弃除外）都计一次尝试，达到 `JobAttempts` 才标记 failed。模型按内容策略拒答时，同一段对话每次重试都会再被拒，白白多调用 `JobAttempts-1` 次模型。现在任务处理结果的 `errors.KindOf` 为 `KindRejected` 时，计一次尝试后直接标记 failed，错误记在 `Job.Error`。
+
+- 其余失败照旧按 `JobAttempts` 重试，包括冲突（`KindConflict`）、未分类的普通错误、非 JSON 回复与可重试错误。
+- `errors.Join` 中同时有拒绝和系统故障时，`KindOf` 取故障，仍按故障重试。
+
+### 变更：欠费（402）按额度耗尽处理，Gemini 无效 API key 按凭据错误处理
+
+此前 HTTP 402（如 DeepSeek 余额不足、Anthropic `billing_error`）不在状态码映射表中，判为 `KindInternal`，`ClassifyError` 归为 `ReasonUnknown`，不建议切换提供方。Gemini 以 400 报告无效 API key（`google.rpc.ErrorInfo` 的 reason 为 `API_KEY_INVALID`），判为 `KindInvalidInput` 与 `ReasonBadRequest`，被当成请求本身有误。
+
+- 402 一律判为 `KindRateLimited`：非故障、不可重试，`ClassifyError` 归为 `ReasonQuota` 并建议切换提供方（`ShouldFallback`），与 `QuotaExhausted` 一致；OpenAI 兼容、DeepSeek（含 Embed）、Anthropic、Gemini 与 `common.MapHTTPError` 同样生效。Anthropic 流中途以 SSE `error` 事件报告的 `billing_error` 取状态码 402，同样处理。
+- 欠费不再是故障，`execution` 的错误上报（`Errors.Report`）不再收到它，`PublicMessage` 不再是 `internal error`：OpenAI 兼容、DeepSeek 与 Anthropic 返回错误消息（如 `模型请求失败 (deepseek/<model>)`），Gemini 返回 Kind 名 `rate_limited`。需要欠费告警的宿主对返回的错误按 `errors.KindOf` 为 `KindRateLimited` 或 `ClassifyError` 的 `ReasonQuota` 自行告警。
+- Gemini 的 `API_KEY_INVALID` 改写为状态码 401：`ProviderError.StatusCode` 为 401，判为 `KindInvalidConfig`（故障、不可重试），`ClassifyError` 归为 `ReasonAuth` 并建议切换提供方。其他 400（含其他 ErrorInfo reason）不变。
+
+按 `KindInternal` 识别欠费、或按 `KindInvalidInput`/状态码 400 识别 Gemini 无效 key 的调用方需相应调整。
+
+### 修复：`errors.PublicMessage` 不再带出任何底层错误文本
+
+此前非故障、且没有实现 `Public` 或 `ModelVisible` 的错误回落到 `err.Error()`。经 `fmt.Errorf` 包装的 `context.Canceled` 会把包装文字（地址、租户等）原样返回；`Message` 为空的 `*Error` 会带上底层原因的文本；`errors.Join` 与多个 `%w` 中只要有一支是取消，其他分支里的系统故障就被当成非故障，整段文本原样返回。这与 godoc「包装上下文与底层原因从不暴露」不符。
+
+- 不再用任何 `Error()` 文本兜底。没有显式对外文案时返回 Kind 名：普通非故障错误如 `not_found`、`canceled`，`Message` 为空的 `*Error` 同样返回 Kind 名。原先返回 `context canceled` 的取消错误现在返回 `canceled`。
+- 故障按整棵错误树判定：`errors.Join`、多个 `%w`、自定义 `Unwrap() []error` 中任一分支为系统故障，整体返回 `internal error`，优先于其他分支的 `Public`、`ModelVisible` 与业务 `Message`。每条分支由最先出现的已分类节点（`Public`、`ModelVisible`、`Fault`、`Kinded`、`context.Canceled`）决定，未分类的叶子与 `Unwrap()` 返回 nil 的未分类错误视为故障。
+- `Public` 与 `ModelVisible` 仍返回其显式公开的文案。对外文案只取各分支的决定节点：外层已分类的节点不再被其下更深的 `Public`、`ModelVisible` 或 `*Error` 覆盖。例如外层为故障 `*Error`、内层实现 `Public` 时返回 `internal error`，外层为 `KindNotFound` 时返回 `not_found`。
+
+### 变更：`memory_search` 的输出受 `RecallRunes` 限制
+
+此前 `memory_search` 按 `k`（最大 50）返回完整正文，并附带关系与主题，输出没有上限。
+
+- 记忆、关系、主题按顺序依次放入，各条目 JSON 编码后的字符数合计不超过 `memory.Config.RecallRunes`。外层键名、括号和逗号不计入，所以整个输出可能略超过这个值。与召回块共用这一额度，不新增配置。放不下的条目跳过，排在后面、更短的条目仍可放入。
+- 记忆在前，占满额度时关系与主题返回空数组。`RecallRunes` 过小，或单条记录就超过额度时，结果为空，只带 `omitted`。
+- 有条目没放下时，结果带 `omitted` 字段，值为跳过的条数；全部放入时不带这个字段。
+- `memory_save`、`memory_replace` 拒绝按当前 `RecallRunes` 放不进召回块或单条 `memory_search` 结果的正文，返回 `KindInvalidInput`，不写入。此前这样的记录能写入，但模型永远读不到。分数的编码长度随宿主权重变化，检查按最长的编码计算，因此可写入的正文比实际能放下的最多短约 23 个字符。宿主经 `Remember`、`Update` 写入不受此限，可用 `Recall` 读取完整记录。
+
+### 新增：模型响应后钩子 `Hooks.ResponseHooks`
+
+- `builder.HooksConfig.ResponseHooks`（`[]HookRule[ResponseHook]`，阶段 `tools.StagePostModel`）在原生工具循环每次模型成功响应之后、执行工具调用或采纳答复之前运行。钩子拿到 `ModelResponse` 的只读副本，返回错误即以该错误中止运行：被拒响应不进入历史、会话日志与模型缓存，其工具调用不执行，已流出的文本不撤回。只支持 enforce 模式；`FailOpen` 出错时跳过并发出 `hook_fail_open`，不接受 `FailClosed`。与其他循环钩子一样要求 `llm.ToolStreamClient` 且配置了工具。
+- 钩子须确定且无副作用：它同时决定模型缓存能否写入或复用某条响应，同一响应可能被检查两次；持久运行恢复时对回放的响应重新执行，规则收紧后旧运行恢复即被拒绝。
+- `plugin.Contribution.ResponseHooks` 供插件贡献，合成后排在宿主钩子之前；`plugin.RemoveHook("plugin/<插件名>/<钩子名>")` 可去掉。
+- 模型缓存：读取时若校验因调用 ctx 结束而失败，不再删除缓存项，也不发出 `model_cache_invalid`。
+- 失败策略：钩子执行期间调用 ctx 已结束，或钩子返回取消/超时类错误时，`FailOpen` 不再跳过、`FailClosed`/`FailEscalate` 也不再转为裁决，原样返回钩子错误；builder 的循环钩子、模型缓存校验与 `tools.Dispatcher` 的 PreTool/PostTool 判定一致。此前 ctx 已结束但钩子返回其他错误时，tools 层会按策略降级放行。
+
+### 新增：`a2a/remote` 与 `mcp/remote` 透传 `Principal` 委托链
+
+此前经 `a2a/remote` 或 `mcp/remote` 调用远端 Agent/工具时，调用者 `Principal` 与 `DelegationChain` 未随请求透传，对端审计只能看到服务账号。
+
+- `a2a/remote`：导出 `PrincipalMetaKey`（`"goagent.principal"`）、`PrincipalHeader`（`"X-GoAgent-Principal"`）、`WithDelegationRole`、`PrincipalFromMetadata` 与 `PrincipalFromHeader`。`Connect` 包装传输层（不修改调用方 `*http.Client`），当 ctx 存在有效 `Principal` 时写入 `X-GoAgent-Principal`；`Tool` 在 `send`/`cancel`/`get` 中填充 `Tenant`，在 `send`/`cancel` 的请求与消息 `Metadata` 写入 `Principal`（并在 `sendDurable` 意图中纳入 `principal`）。
+- `mcp/remote`：导出 `PrincipalMetaKey`（`"goagent.principal"`）、`WithDelegationRole` 与 `PrincipalFromMeta`。`Invoke`、`invokeDurable` 续接轮次与 `InputRequiredError.Continue` 将 ctx 中的 `Principal`（含可选追加的委托角色）写入 `CallToolParams.Meta`。
+- 验收测试覆盖两跳委托链路与 `tools.Dispatcher` 对未登记远端工具默认按 `DangerHigh` 处理、登记 `MetadataOverrides` 后按宿主值裁决的端到端行为。
+
+### 新增：声明式断点兼容迁移策略
+
+此前发版微调 Prompt 措辞、工具描述、解码阈值或升级工作流版本/状态结构后，挂起或待恢复的持久运行都会被一刀切拒绝对齐（`CodeStateValidation` 或 `ErrOperationIntentChanged`），只能人工丢弃。
+
+- `core/durable`：`OperationPolicy` 新增 `MigrateIntent func(ctx, stored OperationRecord, newInputHash) (accept bool, err error)`，并在持锁路径内仅对 `completed` 记录调用，接受后升级 `InputHash`（`WithReplayOnly` 下只回放不写盘），未配置或返回 `false` 照旧以 `ErrOperationIntentChanged` 拒绝；导出 `durable.IntentHash(json.RawMessage)` 供调用方计算一致的 SHA-256 摘要。
+- `workflow`：新增 `MigrationKind`（`MigrationCompatible` / `MigrationBreaking`）、`MigrationRule[T]`、`MigrationPolicy[T]` 与 `WithMigrationPolicy[T]`（`CompileDurable` 校验规则合法性）。`Run` 在持锁加载不匹配的旧检查点时按规则就地迁移并原子写回，无规则仍报 `CodeStateValidation`；`MigrationCompatible` 支持节点内挂起（审批或中断等待，`cp.Key != ""`）保留原执行键与子操作日志（经 `KeyPlan` 追踪原计划指纹，节点结束后切回新计划）；`MigrationBreaking` 支持 `NodeMap` 与 `TransformState`，但仅允许在节点边界（`cp.Key == ""`）执行；`Diagnose` 保持只读，对可迁移检查点报告 `Status: "migratable"` 与 `Actions: ["resume_to_migrate_checkpoint"]`。
+- `builder`：新增 `ToolIntentDefinition`、`TurnIntent`、`TurnMigrationPolicy` 与 `WithTurnMigration`。`savedTurn` 增记结构指纹（`CoreHash` 锁定 Provider、Model、Reasoning、工具名与 Schema、消息角色骨架与非 system 消息；`PromptHash`/`ToolDescHash`/`ThresholdHash` 分别对应系统提示、工具描述与解码阈值），支持按 `AllowPromptWording`、`AllowToolDescription`、`AllowThresholdRelaxation` 声明式放行已完成的兼容微调回合，并支持 `PriorIntents` 精确匹配旧版无指纹日志；结构变更与非 `completed` 记录一律拒绝。
+
+### 新增：Dispatcher 结构写回门禁
+
+此前工具写外部系统或状态对象时，作用域、内容格式、引用对象是否存在、内容是否来自已验收结果都靠工具自己把关；同一写入被模型重复发出会再执行一次，写入后也没有回执与撤销句柄可查，计划“全部步骤完成”也不代表目标要求的对象都已写入。
+
+- `tools.DispatchConfig.Writeback map[string]WritebackSpec`：宿主按工具名声明写回门禁，只能声明在合并 `MetadataOverrides` 后仍非只读的工具上，`NewDispatcher` 校验路径、`PayloadSchema`（必填）、引用、`AcceptedPaths`（首段须是输入绑定字段）、幂等键与 `UndoPath`（必填），以及与输出绑定的冲突（目标 Cell 不能同时由输出绑定写入，输出绑定不能写入回执作用域），错误为 `CodeInvalidConfig`。
+- 执行前裁决：作用域与 `ResourceScopes[ScopeKey]` 不符、Payload 缺失或不符 schema、引用的 Cell 不存在、`AcceptedPaths` 的值不是从带 `Provenance.ReceiptRef` 的 Cell 注入、幂等键缺项、目标键为空或目标 Cell 不可变时为 `blocked`，以 `Rejected` 结果交给模型并列出违规项，工具不执行。同一工具同一幂等键已有回执，或目标 Cell 由门禁写入且值与 Payload 相同时为 `noop`，工具不执行。
+- 执行后：成功结果在同一条 durable 记录中写入不可变回执 Cell（作用域 `state.WritebackScope`，键 `<工具>/<幂等键 SHA-256>`，值为 `state.WritebackReceipt`）与目标 Cell（`Provenance.ReceiptRef` 指向回执）。撤销句柄取结果中 `UndoPath` 处的字符串，缺失时裁决为 `applied_with_warnings`，回执 `UndoRef` 为空。
+- 裁决随调用记录持久化，回放返回原裁决，不按变化后的状态重判；非回放时发 `writeback_<verdict>` 事件；`DispatchResult.Writeback *WritebackOutcome` 给出裁决、违规项、警告与回执。
+- 同一 Dispatcher 内同幂等键或同目标的调用串行执行；跨进程去重仍由工具自身幂等或 harness `effects` 负责。经 `PreSubstitute` 替换的调用按实际执行工具的声明判定。
+- 受门禁约束的调用须带 CallID，ctx 须绑定 `MechanicalState`，否则报 `CodeInvalidConfig`。
+- `state.GoalAnchor.RequiredWrites []CellRef`：目标必须经门禁写入的对象，`GoalAnchor.Validate` 与设置了 `State` 的 `NewPlanExecutor` 拒绝 Scope 或 Key 为空的项。`workflow.PlanConfig.State` 设置后，全部步骤完成时若某个对象缺失，或其 `ReceiptRef` 没有指向写回作用域中以它为目标、由同一次调用产生的不可变回执，`Run` 以 `PlanWritebackIncomplete`（`writeback_incomplete`，`CodeStateValidation`）停止。
+
+### 新增：计划执行器按 DAG 调度步骤，失败时只重规划失败步骤及其下游
+
+此前中间步骤失败只能整份计划重来，已完成步骤的副作用会被再执行一次；`needs_review` 步骤的下游也不会被拦住。
+
+- `state.PlanWorkspace.Replan(failedID, replacement)`、`ReplanScope(failedID)`：只替换失败步骤及其全部后代，范围外的步骤不能改动；范围内有步骤在 `needs_review` 下游时报 `CodeConflict`。`SyncBlocked()` 把 `needs_review` 步骤下游的待执行步骤标为 `blocked`，复核离开后恢复为 `pending`。
+- `workflow.NewPlanExecutor(PlanConfig, steps)`：每批取就绪步骤经 `StepExecutor` 执行（`MaxConcurrency` 默认 1）；成功后若配置了 `ExternalAcceptanceProbe`，`Failed`/`Inconclusive` 记为 `needs_review`；失败步骤交给宿主注入的 `Replanner`，次数受 `MaxReplans` 限制（默认 0，不重规划）。停在未完成状态时返回 `*PlanStoppedError`（`needs_review`、`step_failed`、`replan_failed`、`budget`）；`PlanExecutor.Review` 记录复核后下一次 `Run` 继续。
+- 持久：ctx 带 durable 日志时，计划状态写检查点，步骤按 `plan/step/<代次>/<id>/<attempt>`、重规划按 `plan/replan/<n>/<try>` 写 durable 记录；恢复时已完成步骤不重跑，初始计划或 `MaxReplans` 变化时拒绝续跑（`ErrOperationIntentChanged`）。有日志时步骤或重规划自身取消、超时算中断，是否重跑由 `PlanConfig.Policy` 决定（需 `RetryInterrupted` 且 `MaxAttempts` 有余量），零值 Policy 下返回 `ErrOperationAttention`；无日志时步骤记为失败交给 Replanner，重规划以 `replan_failed` 停止。待复核步骤的输出保留在 `PlanResult.Outputs`，探针 `OutcomeKey` 为步骤操作名。
+- `builder.NewPlanStepExecutor(agent, input)`：每个步骤跑一次 Agent，模型只看到该步骤 `AllowedTools` 中的工具（空表示不提供工具，Agent 没有的工具报 `CodeInvalidInput`），白名单先于 Layer 1 授权与工具过滤器收窄；白名单只作用于这个 Agent，工具里嵌套调用的子 Agent 不受影响；预算沿用 ctx 上的 `budget.Controller`。
+
+### 破坏性变更：共享预算池与冻结开关
+
+此前预算只到单次运行：同一租户的多次运行各算各的，宿主无法限制合计用量，也没有办法让已在跑的运行立即停止消耗。
+
+| 旧 | 新 |
+|---|---|
+| `budget.New(Config)` / `budget.NewDurable(Config, durable.Store)` | `New(Config, ...Option)` / `NewDurable(Config, durable.Store, ...Option)`；`WithParent(*Pool)` 挂接共享预算池 |
+| — | `budget.PoolConfig`、`NewPool`、`NewDurablePool`、`Pool.Freeze`/`Unfreeze`/`Snapshot`、`PoolSnapshot`：池限额为累计额度，覆盖请求、预留 Token、工具调用与 Agent 调用；限额不持久化，宿主按时间窗口轮换 `Key` |
+| — | 新增 `errors.ErrPoolBudgetExceeded`（`BUDGET_EXCEEDED`）、`errors.ErrBudgetFrozen` 与错误码 `errors.CodeBudgetFrozen`（`BUDGET_FROZEN`）、`errors.IsBudgetStop` |
+| 只有 `ErrModelBudgetExceeded` 被当作预算停止 | 工具错误反馈、上下文压缩、`SupervisorTools` 成员失败按 `IsBudgetStop` 判断，池额度用完与池冻结同样上抛，不反馈给模型 |
+| management 预算停止只有 `ErrorKind` `budget_exhausted` | 池冻结记为 `budget_frozen`；池额度用完仍为 `budget_exhausted` |
+| `memory` 后台维护只认 `ErrModelBudgetExceeded` 为窗口耗尽 | 池额度用完同样按耗尽阻塞到换窗；池冻结记 `LastErrorCode` `budget_frozen`，不计失败次数，下一轮重试 |
+| 持久账本只记 `Config` | 挂池的持久账本另记池键：恢复时换池、去掉池或池键轮换后续跑都报错；同一内存池上的 `RootKey` 不得重复 |
+
+迁移：
+
+1. 以 `budget.New`/`NewDurable` 作函数值使用（如赋给 `func(Config) (*Controller, error)` 类型）的代码改用新签名或包一层闭包；直接调用无需改动。
+2. 以 `errors.Is(err, errors.ErrModelBudgetExceeded)` 判断“预算停止、不再重试”的代码改用 `errors.IsBudgetStop(err)`，否则池额度用完或冻结会被当作普通失败。
+3. 按 `ErrorKind` 分类任务失败的宿主增加 `budget_frozen`。
+
+### 破坏性变更：循环耗尽返回带调用记录的 LoopExhaustedError，PreStep 可停止循环
+
+此前模型反复调用失败的工具直到 `MaxIterations` 耗尽时，宿主只拿到一段带最近一次失败文本的字符串，不知道试过哪些调用；钩子发现循环无进展时只能用 `Halt` 以一段答复“成功”结束。
+
+| 旧 | 新 |
+|---|---|
+| 额度耗尽返回 `*errors.AgentError`（`CodeExecutionLimit`，component `builder`） | 返回 `*builder.LoopExhaustedError`：`Code` 为 `errors.KindRateLimited`，`errors.KindOf` 经 `ErrorKind()` 读到同一 Kind；另有 `Rounds`、`LastFailure` 与 `Attempts []ToolAttempt` |
+| — | `ToolAttempt{Round, Tool, Args, Code}` 记录模型请求过的每个工具调用，含未执行的无效调用与额度不足而未执行的调用；`Args` 为键排序后的 JSON，截断到 200 字符，不进入 `Error()` |
+| PreStep 只能 `Halt` 成功结束 | `PreStepResult.Stop`（原因）以 `Code` 为 `errors.KindRejected` 的 `*LoopExhaustedError` 失败结束，`Hook` 为发出者的 `HookSpec.Name`；与 `Halt` 同时设置报 `errors.KindInternal`；持久运行中随 PreStep 记录回放 |
+| — | `ToolAttempt.Code` 区分调用结果：工具业务拒绝为 `errors.KindRejected`，参数非法或不是对象为 `errors.KindInvalidInput` |
+
+迁移：
+
+1. 以 `var ae *errors.AgentError; errors.As(err, &ae)` 识别额度耗尽的代码改为 `var ex *builder.LoopExhaustedError; errors.As(err, &ex)`，或用 `errors.IsKind(err, errors.KindRateLimited)`。
+2. 解析耗尽错误文本、读取其 `Component`/`Operation` 的代码改读 `LoopExhaustedError` 的字段。
+3. 用 `Halt` 表示“循环无进展、应当失败”的钩子改返回 `Stop`。
+
+### 破坏性变更：并行分支结果显式化，完成策略可配置
+
+此前并行节点任一分支失败就整体失败，Merge 只拿到成功结果；“部分成功也能继续”只能在分支里吞错误，失败原因既不进 Merge 也不进事件。Supervisor 的成员失败直接让整轮模型调用失败，模型没有机会换一个成员。
+
+| 旧 | 新 |
+|---|---|
+| `ParallelConfig.Merge func(ctx, T, []T)` 只收成功结果 | `Merge func(ctx, T, []workflow.BranchResult[T])`：每个分支一项，按登记顺序；失败或被取消的分支带 `Err` 与 `Failure`（新增 `core.FailureArtifact`） |
+| 任一分支失败即取消其余分支 | 新增 `ParallelConfig.Completion`：`CompleteAll`/`CompleteAny`/`CompleteQuorum`（`N`）× `BranchFailFast`/`BranchIsolate`，零值等同旧行为；任何策略下结果已定即取消其余分支 |
+| 被取消分支的错误是 `context.Canceled` | `errors.ErrBranchCanceled`，错误码 `CONTEXT_CANCELED`；节点失败的错误只汇总真实失败的分支 |
+| `branch_end` 不说明分支结局 | 失败或被取消的分支 `branch_end` 带 `StreamEvent.Failure`；从未派发的分支不发 `branch_start`/`branch_end` |
+| 持久并行只保存成功分支，失败后恢复全部重跑未保存分支 | 检查点新增 `failures`、`attempt`、`failed`：同一次尝试内崩溃恢复不重跑已失败分支；节点失败后再次调用开始新尝试，保留成功结果，重跑失败与被取消分支，`Attempt` 加一 |
+| `multiagent.ParallelConfig.Merge` 同为 `[]T` | 与 workflow 一致，并新增 `Completion` |
+| `multiagent.MergeTurns(ctx, base, []Conversation)` | `MergeTurns(ctx, base, []workflow.BranchResult[Conversation])`；失败分支记为一轮，`Agent` 为分支名，`Output` 写明失败码与消息 |
+| `SupervisorTools` 成员结果为 `AgentOutput.Result` 原文；成员失败使工具调用失败 | 结果为 `{"output": …}`；成员失败时返回 `{"output": null, "failure": {"branch","code","message","attempt"}}`，工具调用成功。等待、审批/关注、租约丢失、运行锁不可用、执行范围撤销、取消、panic、预算耗尽与会话工厂错误仍上抛；成员成功却返回 nil 输出报 `CodeInvalidOutput` |
+
+迁移：
+
+1. 自定义 Merge 改签名，用 `r.Value` 取值；保持零值 `Completion` 时所有结果都成功，可直接忽略 `r.Err`。
+2. 设了 Any 或 Quorum 的 Merge 必须检查 `r.Err`，并把部分失败写进输出状态。
+3. 判断“被取消”的代码改用 `errors.Is(err, agentErrors.ErrBranchCanceled)`，不要匹配 `context.Canceled`。
+4. 按 `branch_start` 数分支的消费者改为不假设每个分支都有事件。
+5. Supervisor 的提示词与解析逻辑改读 `output` 字段，并说明 `failure` 出现时如何处理。
+6. 升级前未完成的持久并行检查点缺少 `attempt`，恢复时报 `corrupt parallel checkpoint`；这类运行在旧版本上跑完，或丢弃后重新开始。持久日志里已记录的 Supervisor 成员结果是旧格式，同样不要跨版本恢复。
+
+### 破坏性变更：读过不可信内容后，非只读工具调用需要审批
+
+此前工具结果的 `Labels` 没有读取方，`UnifiedState` 的污点集合也没有调用方：Agent 读了网页或邮件后，其中夹带的指令可以直接驱动写操作，授权提供方也不知道这次运行读过什么。现在 Dispatcher 记录不可信来源，并在污点存在时为每次非只读工具调用单独发起审批。
+
+| 旧 | 新 |
+|---|---|
+| 工具结果 `Labels` 只是保留字段 | `trust=untrusted` 使本次运行带上污点；Dispatcher 在不可信工具的结果上设置 `trust`、`tool` 标签（作用于副本） |
+| 没有声明输出不可信的方式 | `ToolMetadata.UntrustedOutput`（工具自报，只能标为不可信）；`MetadataOverride.UntrustedOutput` 与其他字段一起整体替换自报值；未登记的 `Remote` 工具按不可信处理；内置搜索工具（只读）与 HTTP API 工具声明为不可信 |
+| 调用非只读工具只看授权与 Pipeline 钩子 | 污点非空时另加一次不带 Grant 的审批：授权 Allow 不能取消，已有的“本会话允许”不覆盖；没有 Approver 时返回 `requires approval but no approver is available` 退回模型 |
+| `AuthRequest` 不含来源信息 | 新增 `AuthRequest.TaintedBy`，Layer 1 与 Layer 2 都会填写 |
+| 审批合并键为“会话 + 工具 + 参数” | 加入发起 Ask 的钩子集合，污点前后的同参调用不再共用一次答复 |
+| Builder 只绑定机械平面 | 每次执行经 `state.WithUnifiedState` 绑定整份状态（新增 `WithUnifiedState`/`UnifiedStateFrom`）；嵌套 Agent 继承外层污点，返回时（含失败）交回 |
+
+迁移：
+
+1. 自定义工具从系统外取回内容时，`WithMetadata(interfaces.ToolMetadata{UntrustedOutput: true})`，或在结果里设置 `Labels{"trust": "untrusted", "source": "<来源>"}`。
+2. 确认可信的远程工具或内置工具，在 `DispatchConfig.MetadataOverrides` 里登记，不设 `UntrustedOutput`。
+3. 读取外部内容后还要调用写工具的 Agent 需要配置 `Pipeline.Approver`；不希望经审批的工具要声明 `ReadOnly`（且确实只读）。
+4. 授权提供方要更严时按 `AuthRequest.TaintedBy` 直接返回 Deny。
+5. 污点不随运行结束清空；需要重新开始的会话换一份新的 `UnifiedState`。
+6. 污点记在状态上：同一个 Agent 服务多个会话时，任一会话读到的不可信内容会让所有会话的非只读调用都要审批，每个会话应使用各自的 Agent（各自的 `UnifiedState`）。
+7. 升级前已写入持久日志的不可信结果不带 `trust` 标签，回放时不产生污点；升级前未完成的持久运行不要在新版本上恢复，或接受这段窗口内不跟踪污点。
+
+### 破坏性变更：Agent 状态统一为 `UnifiedState`
+
+此前 Agent 状态是 `map` 式的 `AgentState`（或泛型 `TypedState`），机械参数、叙事与计划混在一起，压缩会话时机械参数可能被模型复述后的值替换。现在状态固定为 `*state.UnifiedState`：叙事平面（目标锚点）、机械平面（带来源与版本的权威参数）、工作区平面（计划 DAG）。每次执行把机械平面绑定到 ctx，工具用 `state.MechanicalStateFrom(ctx)` 读写；压缩只改对话历史，不改机械平面。
+
+| 旧 | 新 |
+|---|---|
+| `builder.NewAgentBuilder[S](client)`、`AgentBuilder[S]`、`ConfigurableAgent[S]` | `builder.NewSimpleBuilder(client)`，返回非泛型 `*AgentBuilder`，`Build` 得到 `*ConfigurableAgent` |
+| `SimpleAgentBuilder`、`SimpleAgent` 别名 | `*AgentBuilder`、`*ConfigurableAgent` |
+| `execution.ConfigureBuilder[S](b, scope, id)` | `execution.ConfigureBuilder(b, scope, id)`，接收与返回 `*builder.AgentBuilder` |
+| `AgentOutput.State`、`GetState()` 返回状态类型 `S` | 返回 `*state.UnifiedState` |
+| `WithState(core.NewAgentState())`、`WithState(customState)` | `WithState(state.NewUnifiedState(state.GoalAnchor{...}))`；不调用时默认空锚点 |
+| `state.State`、`state.AgentState`、`NewAgentState`/`NewAgentStateWithData`、`state.TypedState`、`StateSchema`、`FieldSchema`、`FieldType*`、`SchemaRegistry`/`GlobalSchemaRegistry`、`StateEnvelope`、`core.State`、`core.AgentState`、`core.NewAgentState` | 删除；权威参数用 `Mechanical.SetCell`/`RequireFresh`，业务上下文用 `WithMetadata` |
+| 自定义状态类型（嵌入 `*core.AgentState`） | 目标写入 `GoalAnchor`，租户、用户等写入 `WithMetadata` |
+| `mocks.MockState`、`testing/mocks/mock_state.go` | 删除；`MockStore` 移到 `mock_store.go` |
+| `MiddlewareRequest.State`/`MiddlewareResponse.State` 为 `state.State` | 为 `*state.UnifiedState`；中间件读取的业务上下文改从 `MiddlewareRequest.Metadata` 取 |
+| 中间件写入状态的 `last_response`、`last_timestamp` | 删除 |
+| `GetMetrics()["state_size"]` | `GetMetrics()["mechanical_cells"]`（机械单元数） |
+| `ChatAgent`、`AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent` 把参数写入状态 | 写入元数据：`user_name`、`data_source`（另有 `data_source_type`）、`workflows`、`check_interval`、`sources`（另有 `sources_count`）；预设写入的状态键全部删除 |
+| `WithSessionState` 按状态类型的 `MarshalJSON`/`UnmarshalJSON` 编码 | 编码为 `UnifiedState` JSON 并原地恢复，`GetState` 与工具看到的始终是同一对象；恢复出的单元值是通用 JSON 类型 |
+| ctx 已经通过 `state.WithMechanicalState` 绑定机械状态时，执行照常进行 | 宿主经 `WithMechanicalState` 或 `WithUnifiedState` 绑定的返回 `CodeInvalidConfig`，不静默替换；外层 Agent 绑定的由嵌套 Agent 用自己的状态遮蔽 |
+
+迁移：
+
+1. 把 `NewAgentBuilder[...]` 换成 `NewSimpleBuilder`，删除类型参数。
+2. 删除 `WithState(core.NewAgentState())`；需要目标时用 `WithState(state.NewUnifiedState(anchor))`。
+3. 原来放进状态的业务字段改用 `WithMetadata`，中间件从 `req.Metadata` 读取；工具依赖的权威参数写成机械单元。
+4. 宿主不要再在执行 ctx 上调用 `state.WithMechanicalState` 或 `state.WithUnifiedState`，改为 `WithState` 传入状态。
+
+### 破坏性变更：执行范围绑定主体与权限
+
+此前主体与权限范围用 `WithPrincipal`、`WithAuthorityScope` 写入 ctx，任何拿到 ctx 的代码都能换成别的身份或更宽的权限；治理装配也不知道这次运行替谁执行。现在只能经 `interfaces.BindAuthority` 写入：第一次绑定为根，之后只能收窄，放宽直接报错；`execution.Scope` 从配置写入身份，治理装配要求必须有身份。
+
+| 旧 | 新 |
+|---|---|
+| `interfaces.WithPrincipal(ctx, p)`、`interfaces.WithAuthorityScope(ctx, s)` | `ctx, err := interfaces.BindAuthority(ctx, p, s)`，处理错误；`p.Subject` 不能为空 |
+| 在已有身份的 ctx 上覆盖为另一主体或更宽的权限 | 返回 `*interfaces.AuthorityBindingError`（`Field` 指出越界字段）；需要换身份时从宿主入口重新建根 ctx |
+| `execution.Config` 无身份字段 | 新增 `Config.Principal`、`Config.Authority`，`Scope.Bind` 据此调用 `BindAuthority`；超出宿主已绑定范围时 `Bind` 返回 `CodeAccessDenied` |
+| `execution.NewGovernedBuilder` 不要求身份 | 要求 `Config.Principal.Valid()`，否则 `CodeInvalidConfig` |
+
+- 收窄规则：主体、租户、环境、Agent 版本不变；角色取子集；委托链只追加；允许列表不超出父列表；拒绝列表保留父级全部项；风险上限与过期时间不比父级宽；父级非空的资源范围不可改写。
+- `NewScope` 仍不要求 `Principal`；只设置 `Authority` 或 `Principal` 的其他字段而 `Subject` 为空时报 `CodeInvalidConfig`。
+- **修复**：`AuthorityScope.Narrow` 此前在三种情况下会放宽权限：子级可改写父级已设的资源范围；允许列表交集为空时变成“不限”；未知风险等级退回 `DangerLow`。现在保留父级资源范围；交集为空时保留原列表并把其中的工具全部加入拒绝列表；未知风险等级原样保留，按拒绝一切处理。
+- 治理装配的模型请求与工具授权只接受该 Scope `Bind` 出的 ctx，在 `context.Background()` 上另建根绑定无法换身份。单独使用的 `tools.Dispatcher` 识别不了新建的根绑定，须由宿主在请求入口绑定。
+
+迁移：
+
+1. 把 `WithPrincipal`/`WithAuthorityScope` 调用合并为一次 `BindAuthority` 并处理错误。
+2. 使用 `NewGovernedBuilder` 的宿主在 `execution.Config` 中填入 `Principal`（需要时一并填 `Authority`）。
+3. 依赖 `Narrow` 旧行为（交集为空即不限、子级改写资源范围）的调用方，改为在父级显式放开对应权限。
+
+### 破坏性变更：审批写入运行日志，会话授权可持久化
+
+此前审批在工具日志之外进行：进程在批准后、工具执行前崩溃，恢复后会再问一次人；会话授权按 `Pre` 下标存在内存，重启即丢，调整钩子顺序会让授权挂到别的钩子上。现在每次调用的审批答复写成 `approval/<CallID>/<意图哈希前缀>` 持久操作，会话授权按 `HookSpec.Name` 记录，并可存进 `Pipeline.GrantStore`。
+
+| 旧 | 新 |
+|---|---|
+| `Pipeline.Grants(sessionID) []string` | `Grants(ctx, sessionID) ([]string, error)`，同时列出 `GrantStore` 中未过期的授权 |
+| `Pipeline.RevokeGrants(sessionID)` | `RevokeGrants(ctx, sessionID) error`，同时清空 `GrantStore` 中该会话的记录（直接覆盖，记录已损坏也能清除） |
+
+新增与行为变化：
+
+- 审批意图由工具名、`IntentVersion`、注入后的完整参数、绑定单元（Scope、Key、CallID、版本）、提出 Ask 的钩子名、`Principal` 的 Subject 与 TenantID 算出。运行带日志且调用有 `CallID` 时，同一意图恢复后回放答复，不再询问；任一项变化换新操作重新询问。并发重放同一审批只问一次。
+- 只有人的明确答复（允许一次、允许本会话、拒绝）记为完成；无人可答与 `ApprovalTimeout` 超时记为失败，恢复后重新询问；这条失败记录写入出错时调用按存储错误失败。审批操作最多尝试 1000 次，用尽后调用返回 `durable.OperationError`，由宿主处理。
+- 回放的"允许本会话"答复只放行本次调用，不再登记授权：吊销后恢复的调用不会复活授权或重置有效期。
+- `Approver` 在可恢复操作内运行，可直接调用 `durable.AwaitInput` 暂停运行、恢复时取答复；`Approver` 接口不变。异步等待不受 `ApprovalTimeout` 约束。中断 Info 会持久化，不要放入参数明文或密钥。
+- `Pipeline.GrantStore durable.Store`：非 nil 时会话授权按会话存一条快照，条目记录钩子名、Grant 摘要（`%T`、JSON 编码与 `Describe()`）、主体与过期时间。从存储恢复的授权只在钩子本次给出的 Grant 摘要相同、主体与租户一致时放行，不调用 `Matches`；没有 Principal、Grant 无法编码或编码为 `{}`/`null` 时只留内存。nil 时行为同前，只在内存。`GrantStore` 读写出错时调用失败，不放行；授权记录版本不符或无法解析时同样失败，用 `RevokeGrants` 清除。
+- `SessionGrant` 持久化后只按摘要识别：授权范围必须全部编码在导出字段里，钩子只应提出与本次调用匹配的 Grant。
+- 授权按钩子名匹配：**钩子改名会使其已有授权失效**，调整顺序不再影响授权归属。同一钩子同一 Grant 重复批准只记一条。
+- PreHook 与 Guard 每次恢复都会重跑（准入在日志之外），有副作用的钩子须幂等。
+
+迁移：
+
+1. `p.Grants(sid)` 改为 `p.Grants(ctx, sid)` 并处理错误；`p.RevokeGrants(sid)` 改为 `p.RevokeGrants(ctx, sid)` 并处理错误。
+2. 需要会话授权跨进程保留时，给 `Pipeline.GrantStore` 设一个按会话共享的 `durable.Store`（不要用按运行划分的日志 Store），并确保请求 ctx 经 `interfaces.BindAuthority` 绑定了主体。
+3. 改名的钩子需要用户重新批准；改名前如需保留，先记下 `Grants` 列表告知用户。
+4. 无需排空在途运行：工具日志的意图编码不变；旧版本没有审批记录，恢复时照旧重新询问一次。
+
+### 破坏性变更：钩子统一由 `HookSpec` 声明
+
+循环钩子与工具管道钩子此前各自注册：有的带身份、有的不带，名字、优先级、失败处理都没有统一约定，冲突只能在运行时暴露。现在每个钩子都以 `(tools.HookSpec, hook)` 注册，`HookSpec` 声明 `Name`、`Version`、`Stage`、`Mode`、`FailurePolicy`、`Priority`、`Writes`；`Build` 与 `NewDispatcher` 用 `tools.BuildHookGraph` 校验整张图。旧入口直接替换，不保留兼容层。
+
+| 旧 | 新 |
+|---|---|
+| `WithPreStep(hook)` | `WithPreStep(tools.HookSpec{Name: "..."}, hook)` |
+| `WithIdentifiedPreStep(identity, hook)` | `WithPreStep(tools.HookSpec{Name: "...", Version: "..."}, hook)`；原身份中的配置写进 `Version` |
+| `WithRequestHook(hooks...)` | 每个钩子一次 `WithRequestHook(spec, hook)` |
+| `WithRequestError(n, hooks...)` | `WithMaxRequestRecoveries(n)` 加每个钩子一次 `WithRequestError(spec, hook)`；上限默认仍为 3 |
+| `WithTurnStopping(hooks...)` | 每个钩子一次 `WithTurnStopping(spec, hook)` |
+| `tools.Pipeline.Pre []PreHook`、`Post []PostHook` | `Pre []tools.PreRule`、`Post []tools.PostRule`（`{Spec, Hook}`） |
+| `plugin.PreStep{Identity, Hook}`、`Contribution` 中的各类钩子切片 | `builder.HookRule[H]{Spec, Hook}`，以 `Spec.Name` 代替 `Identity` |
+| `core/middleware.ToolSelectorMiddleware`、`NewToolSelectorMiddleware`、`Metadata["selected_tools"]` | `builder.WithToolFilter(spec, hook)`；示例见 `examples/advanced/tool-selector` |
+
+新增与行为变化：
+
+- `builder.WithToolFilter(spec, ToolFilterHook)`：每次模型请求前收窄提供给模型的工具，后一个过滤器只看到前一个留下的工具；只改变模型可见工具，授权仍由 Dispatcher 负责；被去掉的工具发出 `tool_filtered` 事件，持久运行按步记录选择与理由并在恢复时回放。
+- `Mode`：`monitor` 只记录（`hook_monitor` 事件）不生效，支持 ToolSelect 与 PreTool；`soft` 只用于 PreTool，把拒绝转为审批请求（`hook_soft`）。
+- `FailurePolicy`：`FailOpen` 跳过失败的钩子并发出 `hook_fail_open`（上下文取消除外），各阶段均支持；`FailClosed`（拒绝调用）与 `FailEscalate`（交给审批）只用于 PreTool。未声明时错误照旧中止运行。
+- `Build` 失败的情形：名字为空或在整个 Agent（含 Dispatcher 管道）内重复、同阶段两个钩子 `Writes` 同一处、阶段不支持所声明的模式或失败策略、`Stage` 与注册点不符、钩子为 nil。
+- 同阶段钩子按 `Priority` 升序执行，相同时按注册顺序。
+- 插件钩子改名为 `plugin/<名称>/<Spec.Name>`，版本为 `<插件版本>[/<Spec.Version>]`；只要所选插件提供了 `RequestErrors`，`Install` 就覆盖此前 `WithMaxRequestRecoveries` 的设置。
+- 持久意图改为 `{"version":"goagent-loop-v1","hooks":["Name@Version", ...]}`（按执行顺序）。**升级前须排空在途持久运行**：升级后恢复旧运行以 `operation intent or attempt policy changed` 失败。
+
+### 破坏性变更：工具能力声明统一为 `ToolMetadata`
+
+工具的声明类能力此前分散在七个可选接口里，包装器漏转发任何一个都会让能力静默丢失（如 `WrappedTool` 只转发并发声明）。现在统一由 `interfaces.ToolMetadata` 描述、经 `interfaces.DescribedTool.Descriptor()` 声明，框架只通过 `interfaces.DescribeTool(tool)` 读取；未实现 `DescribedTool` 的工具元数据为零值。旧接口直接删除，不保留兼容层。
+
+| 删除项 | 迁移 |
+|---|---|
+| `interfaces.ConcurrentCallTool`（`SupportsConcurrentCalls`） | `Descriptor()` 返回 `ConcurrentSafe: true` |
+| `interfaces.ObservedCallTool`（`EmitsToolEvents`） | `EmitsEvents: true` |
+| `interfaces.DurableCallTool`（`SupportsDurableCalls`） | `DurableCalls: true` |
+| `interfaces.ArgumentErrorTool`（`ReturnsArgumentErrors`） | `ReturnArgErrors: true` |
+| `tools.InterruptibleTool`（`InterruptibleVersion`） | `Interruptible: true` 且 `IntentVersion: "v1"`；缺版本时 Dispatcher 构造失败 |
+| `tools.DurableIntentVersioner`（`DurableIntentVersion`） | `IntentVersion` |
+| `tools.DispatchTimeoutProvider`（`DispatchTimeout`） | `Timeout`；负值在构造 Dispatcher 时报错 |
+| `tools.(*FunctionToolBuilder).WithInterruptible(v)`、`(*FunctionTool).InterruptibleVersion` | `WithMetadata(interfaces.ToolMetadata{Interruptible: true, IntentVersion: v})` |
+| `middleware.(*WrappedTool).SupportsConcurrentCalls`、`contextpolicy` 工具上的同名方法与 `(*Offload).DurableIntentVersion` | 由各自的 `Descriptor()` 给出 |
+
+其他迁移要点：
+
+- 基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明，无需自己实现 `Descriptor`。
+- 自定义包装器必须转发内层 `interfaces.DescribeTool(inner)`；只想追加能力时先取内层元数据再改字段，不要整体覆盖，否则会丢掉 `Interruptible`、`IntentVersion` 等声明。`middleware.Wrap` 已原样转发。
+- `ToolMetadata.Version` 只用于观测与认证，不进入持久意图；改变回放语义用 `IntentVersion`。
+- `tools.NewRunnableTool` 的工具不再声明 `DurableCalls`（此前把 `Resumable` 误报为可持久调用）；需要持久调用须经 `Dispatcher.Tools()`。
+- `DurablePolicyProvider`、`DurableCallPolicyProvider`、`ValidatableTool`、`ReconcilableTool` 属于行为接口，保留不变。
+
+### 破坏性变更：删除顶层 `middleware` 包
+
+顶层 `github.com/kart-io/goagent/middleware`（experimental）的状态式实现通过 `Process(ctx, core.State)` 读写 `state["tools"]`，`builder` 从不读取这些键，与运行路径脱节。整包删除，不保留兼容层。
+
+| 删除项 | 迁移 |
+|---|---|
+| `ObservabilityMiddleware` | Agent 运行事件用 `core/observe`（`observe.WithObserver`）；指标与追踪直接用 `observability.AgentMetrics`、`observability.AgentTracer` |
+| `LLMToolSelectorMiddleware` | `builder.WithToolFilter`，见下方“钩子统一由 `HookSpec` 声明” |
+| `DynamicPromptMiddleware` | `core/middleware.NewDynamicPromptMiddleware`，经 `builder.WithMiddleware` 挂载 |
+| `ContextEnrichmentMiddleware`、`AdaptiveMiddleware`、`LLMToolEmulatorMiddleware` | 无替代；需要时在宿主侧实现 `core/middleware.Middleware` |
+
+`examples/advanced/tool-selector` 改用 `builder.WithToolFilter` 重写；`examples/advanced/observability` 不再挂载中间件。
+
+### 破坏性变更：工具授权改为 `AuthorizationProvider`
+
+Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权限范围与合并覆盖表后的元数据；远程工具自报的风险等级不再被信任。
+
+| 原用法 | 迁移 |
+|---|---|
+| `DispatchConfig.Authorize func(ctx, name string, in *interfaces.ToolInput) error` | `DispatchConfig.Authorization interfaces.AuthorizationProvider`；普通函数用 `interfaces.AuthorizationFunc(func(ctx, req interfaces.AuthRequest) (interfaces.AuthResult, error))` 适配 |
+| 返回 `nil` 放行、返回错误拒绝 | 返回 `AuthResult{Decision: AuthAllow}` 放行、`AuthDeny` 拒绝；新增 `AuthAsk`，与 `PreHook` 的 Ask 合并为一次审批（不提供会话授权），没有 `Pipeline` 或审批人时按“需要审批但无审批人”拒绝 |
+| 回调里的 `name`、`in.Args` | `req.Tool`、`req.Args`（绑定注入后的参数）；`req.Meta` 为合并覆盖表后的元数据 |
+| 自行从 ctx 取调用者身份 | `req.Principal`、`req.Scope`，由宿主经 `interfaces.BindAuthority` 或 `execution.Config.Principal`、`Config.Authority` 写入 ctx |
+| `execution.NewGovernedBuilder` 要求 `Authorize` | 改为要求 `Authorization` |
+
+- provider 报错、空裁决或未知裁决一律以 `CodeAccessDenied` 中止，panic 以 `PanicError` 中止（失败即关闭）。日志中已完成的调用回放时不再询问。
+- `Governance().AuthorizationConfigured` 改为反映 `Authorization` 是否配置。
+- 新增 `ToolMetadata.Remote`，`mcp/remote` 与 `a2a/remote` 的工具自动设置。**行为变化**：`Remote` 且未登记的工具按 `DangerHigh`、非只读、无权限范围处理，按风险放行的 provider 会对这类工具改判。需要沿用原等级时在新增的 `DispatchConfig.MetadataOverrides map[string]tools.MetadataOverride{Danger, ReadOnly, PermissionScope}` 中登记；登记即整体替换三项自报值，对本地工具同样生效。未知工具名、非法风险等级在 `NewDispatcher` 报配置错误。`Descriptor()` 与 `Governance()` 给出合并后的值。
+
+### 变更：工具授权在组装工具列表时先做一次（Layer 1）
+
+- 新增 `tools.AuthorizeExposure(ctx, ts)`：对 `Dispatcher.Tools()` 返回的工具以 `Args == nil` 调用 `DispatchConfig.Authorization`，去掉 `AuthDeny` 的工具，`AuthAsk` 保留到调用时审批；provider 报错、panic 或未知裁决时整体失败（失败即关闭）。另有 `tools.ExposureAuthorized`、`tools.ExposureDenial`。
+- builder 每步在工具过滤器之前执行它：被拒工具不进入模型可见列表，发 `tool_filtered` 事件（路径 `authorization/<工具名>`）；过滤器只在授权后的工具中选择。持久运行中结果与过滤器结果写进同一条 `loop/tools/<步>` 记录，恢复时沿用日志中的工具集。
+- **行为变化**：只按参数裁决的 provider 须在 `req.Args == nil` 时放行，否则工具在组装阶段就被去掉，模型看不到。每轮模型请求前会对每个工具调用一次 provider。
+- 启用授权的持久运行，工具选择记录的意图新增 `authorization` 标识，升级前在途的运行无法恢复。
+- 被包装（如 `tools/middleware.Wrap`）的 Dispatcher 工具不做 Layer 1 裁决，调用时的 Layer 2 不受影响。
+
+### 新增：工具参数绑定到机械状态
+
+- `DispatchConfig.Bindings map[string]tools.ToolBinding`：宿主声明工具的哪些参数从 ctx 中的 `MechanicalState`（`state.WithMechanicalState` 绑定，`state.MechanicalStateFrom` 读取）注入（`InputBinding{Field, Cell, Producer}`），以及成功结果中哪些字段记为 Cell（`OutputBinding{Path, Cell, TTL, Immutable}`）。未登记的工具、字段不在 schema 顶层、坐标为空、重复绑定、负有效期、空路径段在 `NewDispatcher` 报 `CodeInvalidConfig`。
+- 输入：被绑定字段从模型可见的 `ArgsSchema()` 中去掉；模型自填、Cell 缺失、来源工具不符或已过期都按参数错误返回给模型，不回退到模型生成的值。调用时 ctx 未绑定 `MechanicalState`，或有输出绑定的调用缺 `CallID`，报 `CodeInvalidConfig`。
+- 输出：Cell 的 `Provenance` 记录来源工具、`CallID`、捕获时间与有效期，和工具结果写进同一条持久记录（`goagent_cells`），首次执行与回放都写回 `MechanicalState`；路径缺失发 `state_binding_missing` 事件；会覆盖已有不可变 Cell 的调用在执行前以业务拒绝返回。
+- `ToolMetadata.RequiresFreshState` 生效：声明它的工具必须登记输入绑定，否则 `NewDispatcher` 报 `CodeInvalidConfig`；准入与审批之后、执行之前复核注入的 Cell，已删除、过期或被其他版本覆盖时以 `CodeConflict` 中止，工具不执行。
+
+### 变更：`core/state` 三平面按 `(Scope, Key)` 定位，叙事平面类型化
+
+`core/state/planes.go` 尚未进入任何发布版本，以下只影响直接依赖 master 的代码。
+
+| 旧 | 新 |
+|---|---|
+| `MechanicalState.GetCell(key)`、`RequireFresh(key, ...)` | `GetCell(state.CellRef{Scope, Key})`、`RequireFresh(ref, ...)`；不同 Scope 的同名 Key 互不覆盖 |
+| `StateCell` 只有 `Key` | 新增必填 `Scope`，`SetCell` 缺 Scope、Key、`ProducerTool` 或 `CallID` 时拒绝 |
+| `MechanicalState` 的 JSON 为 `{key: cell}` | 按 Scope、Key 排序的数组；反序列化拒绝缺坐标、缺来源或重复的单元 |
+| `UnifiedState.Anchor` 字段 | `Anchor()`；完整叙事平面用 `Narrative()`（`SessionNarrative{Anchor, LedgerSeq}`） |
+| `UnifiedState` 上的 `Get`/`Set`/`Update`/`Snapshot`/`Delete`/`Clear`/`Keys`/`Size` | 删除，三平面不再实现 `state.State` 键值接口 |
+| `UnifiedState.Clone()` 返回 `state.State` | 返回 `*UnifiedState` |
+
+新增：
+
+- `UnifiedState.AdvanceLedger(seq)` 推进已消费的 Ledger 序号，回退返回 `CodeConflict`；`AddTaint`/`TaintedBy` 记录只增不减的污点标签。
+- 计划步骤新增 `needs_review` 状态：下游保持阻塞，只能经 `PlanWorkspace.Review(id, ReviewRecord)` 带审阅人、结论与证据引用解除；重新规划不能删除或改写已完成与待审阅的步骤，也不能伪造审阅记录。
+- 存在（传递）依赖关系的两个步骤不能同时处于 running。
+
+### 修复：上下文策略在长任务中丢失关键信息
+
+- `contextpolicy.OffloadConfig` 新增 `MaxFinalRestoreTokens`：final 轮此前把全部卸载结果原样还原，长任务累计内容会超出模型上下文。设置后按最近优先还原，超出预算的结果保留首尾、中间标注省略字数。0（默认）保持原行为，身份不变；设置后身份随之变化，旧 durable 运行须用原配置恢复。
+- `Compaction` 不再压缩目标锚点：用 `contextpolicy.AnchorMessage(state.GoalAnchor)` 生成的消息原样保留，不计入 `KeepTokens`，也不交给摘要模型。
+- 无摘要模型（或摘要失败）时的省略说明保留工具错误签名：工具名、参数键、错误码与错误信息前 200 字，相同错误合并计数，最多列 20 种。
+
+### 新增：工具事件携带 `IntentID`，重试与回放可归并为同一次调用
+
+- `observe.Event` 新增 `IntentID`；`observe.SetIntentID(ctx, id)` 在生命周期开始后补记意图，写进结束事件。
+- `tools.Dispatcher` 在审批改写参数后、进入 durable 前，把意图的 SHA-256 十六进制写入工具事件，与 durable 日志的 `InputHash` 同值。
+- 同一 `CallID` 的每次执行（失败重试或完成后回放）`IntentID` 相同、`SpanID` 不同；只有从日志交付的那次 `Replayed` 为真。
+
 ## [0.67.1] - 2026-11-27
 
 ### 修复

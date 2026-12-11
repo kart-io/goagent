@@ -15,12 +15,12 @@ import (
 )
 
 func TestDesignCachePreservesCompleteOutput(t *testing.T) {
-	ctx := context.Background()
+	ctx := cacheCtx()
 	borrowed := cache.NewSimpleCache(0)
 	defer borrowed.Close()
 	runs := 0
 	type resultMap map[string][]string
-	wrapped := Caching(WithResultCache(borrowed))(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	wrapped := Caching(WithResultCache(borrowed))(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		runs++
 		return &interfaces.ToolOutput{Success: true, Result: resultMap{"evidence": {"原始结果"}}, Metadata: map[string]any{"nested": map[string]string{"value": "原始元数据"}}, AdditionalContext: []string{"补充证据"}, Labels: map[string]string{"source": "test"}}, nil
 	})
@@ -65,14 +65,14 @@ func TestDesignSharedCacheInvalidEntriesAreMisses(t *testing.T) {
 	for _, bad := range []any{"其他组件的值", (*interfaces.ToolOutput)(nil), &interfaces.ToolOutput{Success: true, Result: func() {}}} {
 		c := cache.NewSimpleCache(0)
 		defer c.Close()
-		require.NoError(t, c.Set(context.Background(), "shared", bad, 0))
+		require.NoError(t, c.Set(cacheCtx(), "shared", bad, 0))
 		calls := 0
-		wrapped := Caching(WithResultCache(c), WithCacheKeyFunc(func(string, map[string]any) string { return "shared" }))(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		wrapped := Caching(WithResultCache(c), WithCacheKeyFunc(func(string, map[string]any) string { return "shared" }))(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			calls++
 			return &interfaces.ToolOutput{Success: true, Result: "新结果"}, nil
 		})
 		require.NotPanics(t, func() {
-			out, err := wrapped(context.Background(), &interfaces.ToolInput{Args: map[string]any{}})
+			out, err := wrapped(cacheCtx(), &interfaces.ToolInput{Args: map[string]any{}})
 			require.NoError(t, err)
 			require.Equal(t, "新结果", out.Result)
 		})
@@ -81,19 +81,19 @@ func TestDesignSharedCacheInvalidEntriesAreMisses(t *testing.T) {
 }
 
 func TestDesignCacheWriteFailureDoesNotClaimStored(t *testing.T) {
-	wrapped := Caching(WithResultCache(cache.NewNoOpCache()))(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	wrapped := Caching(WithResultCache(cache.NewNoOpCache()))(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true, Result: "真实结果"}, nil
 	})
-	out, err := wrapped(context.Background(), &interfaces.ToolInput{Args: map[string]any{}})
+	out, err := wrapped(cacheCtx(), &interfaces.ToolInput{Args: map[string]any{}})
 	require.NoError(t, err)
 	require.Equal(t, "真实结果", out.Result)
 	require.NotEqual(t, true, out.Metadata["cache_stored"])
 }
 
 func TestDesignCacheRejectsNilToolOutput(t *testing.T) {
-	wrapped := Caching()(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil })
+	wrapped := Caching()(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil })
 	require.NotPanics(t, func() {
-		_, err := wrapped(context.Background(), &interfaces.ToolInput{Args: map[string]any{}})
+		_, err := wrapped(cacheCtx(), &interfaces.ToolInput{Args: map[string]any{}})
 		require.Error(t, err)
 	})
 }

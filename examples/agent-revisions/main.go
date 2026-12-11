@@ -67,12 +67,12 @@ func run(ctx context.Context) (res result, err error) {
 	for i, prompt := range []string{"旧版提示词", "新版提示词"} {
 		version := fmt.Sprintf("v%d", i+1)
 		binary := filepath.Join(buildDir, version)
-		command := exec.CommandContext(buildCtx, "go", "build", "-trimpath", "-ldflags", "-X main.version="+version, "-o", binary, program)
+		command := exec.CommandContext(buildCtx, "go", "build", "-trimpath", "-ldflags", "-X main.version="+version, "-o", binary, program) // #nosec G204 -- 参数都由示例内部构造
 		command.Env = buildEnvironment()
 		if output, buildErr := command.CombinedOutput(); buildErr != nil {
 			return res, fmt.Errorf("编译 %s 失败：%w；编译器输出：%s", version, errors.Join(buildErr, buildCtx.Err()), output)
 		}
-		data, err := os.ReadFile(binary)
+		data, err := os.ReadFile(binary) // #nosec G304 -- 读取本示例刚编译出的二进制
 		if err != nil {
 			return res, err
 		}
@@ -158,7 +158,7 @@ func executableLoader() adapters.RevisionLoader {
 type executable struct{ path, prompt string }
 
 func (e *executable) Run(ctx context.Context, _ mg.RunSpec) (mg.RunResult, error) {
-	output, err := exec.CommandContext(ctx, e.path, e.prompt).CombinedOutput()
+	output, err := exec.CommandContext(ctx, e.path, e.prompt).CombinedOutput() // #nosec G204 -- 执行宿主登记的受信任归档程序，参数不经 shell
 	if err != nil {
 		return mg.RunResult{}, fmt.Errorf("归档程序执行失败：%w；输出：%s", errors.Join(err, ctx.Err()), output)
 	}

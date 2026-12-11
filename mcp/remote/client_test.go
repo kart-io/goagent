@@ -41,6 +41,7 @@ func TestOfficialSDKHTTPInteroperability(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tools, 1)
 	require.Contains(t, tools[0].ArgsSchema(), "text")
+	require.True(t, interfaces.DescribeTool(tools[0]).Remote)
 	out, err := tools[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]interface{}{"text": "hello"}})
 	require.NoError(t, err)
 	require.True(t, out.Success)
@@ -52,6 +53,83 @@ func TestOfficialSDKHTTPInteroperability(t *testing.T) {
 	stop()
 	_, err = tools[0].Invoke(canceled, &interfaces.ToolInput{Args: map[string]interface{}{"text": "hello"}})
 	require.Error(t, err)
+}
+
+func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
+	var (
+		seenPrincipal interfaces.Principal
+		hasPrincipal  bool
+	)
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	type input struct {
+		Text string `json:"text"`
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "echo", Description: "echo text"}, func(_ context.Context, req *mcp.CallToolRequest, in input) (*mcp.CallToolResult, any, error) {
+		seenPrincipal, hasPrincipal = PrincipalFromMeta(req.Params.Meta)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: in.Text}}}, nil, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL})
+	require.NoError(t, err)
+	defer session.Close()
+
+	adapted, err := Tools(ctx, session, WithDelegationRole("hop-2"))
+	require.NoError(t, err)
+	require.Len(t, adapted, 1)
+
+	rootPrincipal := interfaces.Principal{Subject: "bob", TenantID: "tenant-9", Roles: []string{"ops"}, Environment: "prod"}
+	authCtx, err := interfaces.BindAuthority(ctx, rootPrincipal, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	authCtx, err = interfaces.BindAuthority(authCtx, rootPrincipal.Delegate("hop-1"), interfaces.AuthorityScope{})
+	require.NoError(t, err)
+
+	// Unregistered remote MCP tool is treated as DangerHigh by Dispatcher.
+	var seenDanger interfaces.DangerLevel
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(adapted[0]))
+	disp, err := tools.NewDispatcher(reg, tools.DispatchConfig{
+		Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			seenDanger = req.Meta.Danger
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		}),
+	})
+	require.NoError(t, err)
+
+	out, err := disp.Invoke(authCtx, tools.ToolRequest{
+		Name:  "echo",
+		Input: &interfaces.ToolInput{CallID: "call-1", Args: map[string]any{"text": "hi"}},
+	})
+	require.NoError(t, err)
+	require.True(t, out.Success)
+	require.Equal(t, interfaces.DangerHigh, seenDanger)
+	require.True(t, hasPrincipal)
+	require.Equal(t, "bob", seenPrincipal.Subject)
+	require.Equal(t, "tenant-9", seenPrincipal.TenantID)
+	require.Equal(t, []string{"hop-1", "hop-2"}, seenPrincipal.DelegationChain)
+
+	// Host MetadataOverrides take precedence over default DangerHigh.
+	var overriddenDanger interfaces.DangerLevel
+	dispOverridden, err := tools.NewDispatcher(reg, tools.DispatchConfig{
+		MetadataOverrides: map[string]tools.MetadataOverride{
+			"echo": {Danger: interfaces.DangerLow, ReadOnly: true},
+		},
+		Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			overriddenDanger = req.Meta.Danger
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		}),
+	})
+	require.NoError(t, err)
+	_, err = dispOverridden.Invoke(authCtx, tools.ToolRequest{
+		Name:  "echo",
+		Input: &interfaces.ToolInput{CallID: "call-2", Args: map[string]any{"text": "hi"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, interfaces.DangerLow, overriddenDanger)
 }
 
 func TestOfficialSDKStdioInteroperability(t *testing.T) {

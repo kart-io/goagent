@@ -320,7 +320,7 @@ func TestNewValidatesEraseWindow(t *testing.T) {
 			cfg.Durable = newHookStore(t)
 			_, err := New(cfg)
 			if tt.wantErr {
-				require.True(t, agentErrors.IsCode(err, agentErrors.CodeInvalidConfig), "%v", err)
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
 				return
 			}
 			require.NoError(t, err)

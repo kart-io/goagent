@@ -19,7 +19,7 @@ func TestMaxIterationsZeroIsUnlimited(t *testing.T) {
 		steps = append(steps, callTool(fmt.Sprintf("c%d", i), "lookup"))
 	}
 	model := newScriptModel(append(steps, answer("完成"))...)
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestToolsKeptOnLastRoundWhenUnlimited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := newScriptModel(callTool("c1", "lookup"), answer("完成"))
-			agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithMaxIterations(tc.max).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: tc.max}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)
@@ -63,11 +63,11 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 				_, got = ctx.Deadline()
 				answer("好").run(ctx, send)
 			}})
-			b := NewSimpleBuilder(model).WithTools(plainTool())
+			spec := Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}
 			if tc.timeout >= 0 {
-				b.WithTimeout(tc.timeout)
+				spec.Loop.Timeout = tc.timeout
 			}
-			agent, err := b.Build()
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)
@@ -77,17 +77,17 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 }
 
 func TestBuilderRejectsNegativeLimits(t *testing.T) {
-	for name, set := range map[string]func(*SimpleAgentBuilder){
-		"MaxIterations":   func(b *SimpleAgentBuilder) { b.WithMaxIterations(-1) },
-		"Timeout":         func(b *SimpleAgentBuilder) { b.WithTimeout(-time.Second) },
-		"PersistTimeout":  func(b *SimpleAgentBuilder) { b.WithPersistTimeout(-time.Second) },
-		"ModelResends":    func(b *SimpleAgentBuilder) { b.WithInterruptedModelResends(-1) },
-		"RequestRecovery": func(b *SimpleAgentBuilder) { b.WithRequestError(-1) },
+	for name, set := range map[string]func(*Spec){
+		"MaxIterations":   func(s *Spec) { s.Loop.MaxIterations = -1 },
+		"Timeout":         func(s *Spec) { s.Loop.Timeout = -time.Second },
+		"PersistTimeout":  func(s *Spec) { s.Loop.PersistTimeout = -time.Second },
+		"ModelResends":    func(s *Spec) { s.Loop.InterruptedModelResends = -1 },
+		"RequestRecovery": func(s *Spec) { s.Loop.MaxRequestRecoveries = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := NewSimpleBuilder(NewMockLLMClient())
-			set(b)
-			_, err := b.Build()
+			spec := Spec{Client: NewMockLLMClient()}
+			set(&spec)
+			_, err := Build(context.Background(), spec)
 			require.Error(t, err)
 		})
 	}
@@ -100,7 +100,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 		{0, 5 * time.Second},
 		{time.Minute, time.Minute},
 	} {
-		c := AgentConfig{PersistTimeout: tc.set}
+		c := agentConfig{LoopConfig: LoopConfig{PersistTimeout: tc.set}}
 		require.Equal(t, tc.want, c.persistTimeout())
 	}
 }
@@ -108,7 +108,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 func TestRequestErrorZeroRecoveriesNeverRetries(t *testing.T) {
 	down := &llm.ProviderError{StatusCode: 503, Err: fmt.Errorf("unavailable")}
 	model := newScriptModel(failing(down), answer("不会到这里"))
-	agent, err := NewSimpleBuilder(model).WithTools(plainTool()).WithRequestError(0, RetryTransient(5, func(int) time.Duration { return 0 })).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 0}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, func(int) time.Duration { return 0 })}}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.Error(t, err)
@@ -131,7 +131,7 @@ func TestRetrievalZeroLimitsAreUnlimited(t *testing.T) {
 func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {
 	f := newResendFixture(t, 5)
 	model := &flakyModel{nativeEventModel: nativeModel(answerTurn("丢失", 7), answerTurn("好的", 7))}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("resend").WithInterruptedModelResends(0).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}, Loop: LoopConfig{InterruptedModelResends: 0}})
 	require.NoError(t, err)
 	r := agent.AsRunnable()
 	*f.crash = true
@@ -144,15 +144,15 @@ func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {
 }
 
 func TestInterruptedResendTwiceMeansThreeSends(t *testing.T) {
-	for name, enable := range map[string]func(*SimpleAgentBuilder){
-		"重发 2 次": func(b *SimpleAgentBuilder) { b.WithInterruptedModelResends(2) },
+	for name, enable := range map[string]func(*Spec){
+		"重发 2 次": func(s *Spec) { s.Loop.InterruptedModelResends = 2 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newResendFixture(t, 5)
 			model := &flakyModel{nativeEventModel: nativeModel(answerTurn("一", 7), answerTurn("二", 7), answerTurn("三", 7), answerTurn("四", 7))}
-			b := NewSimpleBuilder(model).WithDurableScope("resend")
-			enable(b)
-			agent, err := b.Build()
+			spec := Spec{Client: model, Identity: IdentityConfig{DurableScope: "resend"}}
+			enable(&spec)
+			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			r := agent.AsRunnable()
 			*f.crash = true

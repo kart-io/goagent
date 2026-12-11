@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. The Builder installs `Offload` and `Compaction` as PreSteps with an identity via `WithOffload` and `WithCompaction`.
+`contextpolicy` keeps long agent conversations within the model context. `Offload` replaces oversized tool results with references that the model reads back page by page, `Compaction` replaces old conversation history with a summary, and `RecallTool` lets the model fetch original messages that were rewritten away. `ResultStore` holds the immutable evidence behind offloaded results. `builder.Build` installs `Offload` and `Compaction` as PreSteps with an identity via `Context.Offloads` and `Spec.Compaction`.
 
 ## Usage
 
@@ -29,12 +29,15 @@ recall, err := contextpolicy.NewRecallTool(sessions)
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(searchTool, offload, recall). // offload is also the read_context_result tool
-    WithOffload(offload).
-    WithSessionLog(sessions).
-    WithCompaction(compaction).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:     client,
+    Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload is also the read_context_result tool
+    Compaction: compaction,
+    Context: builder.ContextConfig{
+        Offloads:   []*contextpolicy.Offload{offload},
+        SessionLog: sessions,
+    },
+})
 ```
 
 When the host owns the run identity, it supplies the result scope and releases it:
@@ -54,25 +57,28 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | Deletes all evidence and the reference table of the current result scope |
 | `Offload.Stats()` | Cumulative number of results this instance replaced with references |
 | `NewCompaction(CompactionConfig)` | Validates the configuration, fills in defaults, and returns a `Compaction` |
-| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `WithSessionLog` |
+| `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `Context.SessionLog` |
 | `ResultStore` | Evidence store interface: `PutIfAbsent`, `Get`, `Release`, `PruneReleased` |
 | `NewMemoryStore()` | Concurrency-safe in-memory `ResultStore` |
 | `NewDurableResultStore(durable.Store)` | `ResultStore` backed by a durable store |
 | `WithResultScope(ctx, runKey)` / `ResultScope(ctx)` | Supplies / reads the trusted run ownership for evidence |
 | `EstimateTokens(msg)` | Default estimate: one third of the UTF-8 byte count |
 | `IsSummary`, `SummaryBody`, `KeepUserMessages` | Helpers for summary messages and custom `Keep` functions |
+| `AnchorMessage(state.GoalAnchor)`, `IsAnchor` | Builds / detects a goal anchor message that compaction always keeps verbatim |
 
 ## Behavior Notes
 
-- Limits are caller policy. In `CompactionConfig` and `RecallConfig`, 0 means unlimited and negative values are rejected. `CompactionConfig.MaxTokens` 0 never compacts proactively; `KeepTokens` 0 means `MaxTokens/4`, so it is required when `MaxTokens` is 0.
+- Limits are caller policy. In `CompactionConfig` and `RecallConfig`, 0 means unlimited (for `RecallConfig.CacheBytes`, no cache) and negative values are rejected. `CompactionConfig.MaxTokens` 0 never compacts proactively; `KeepTokens` 0 means `MaxTokens/4`, so it is required when `MaxTokens` is 0.
 - `OffloadConfig.MaxToolResultRunes` must be positive. `ReadPageRunes` 0 returns the rest of the result in one page. Empty `ID`, `Version`, and `Namespace` default to `offload`, `v3`, and `results`; change `Namespace` when switching storage backends.
-- `Offload.Reduce` depends only on the conversation and configuration, so repeated calls give byte-identical results. On the final request (`final` true) references are restored to the original text.
+- `Offload.Reduce` depends only on the conversation and configuration, so repeated calls give byte-identical results. On the final request (`final` true) references are restored to the original text. `MaxFinalRestoreTokens` (0 = unlimited) caps the restored text: the most recent results are restored whole, older ones keep their head and tail with the middle replaced by an omission marker, because the model can no longer read references on that request. The budget must leave room for one marker per result.
 - When a request fails because it exceeds the context, the Builder forces one compaction (`Recover`, keeping only the most recent exchange) and retries.
+- Goal anchor messages never enter the compacted span: they are kept verbatim regardless of `KeepTokens` and are not sent to the summary model. Without a summary model, the omission note lists each distinct tool error (`{"error":...,"message":...}` results) with tool name, argument keys, error code, and the first 200 characters of the message.
 - `Identity()` of both components covers the ID, version, and limits and enters the durable journal; resuming an old run after a configuration change is rejected. Change `CompactionConfig.Version` when the behavior of `Keep` or `Annotate` changes.
 - One `Offload` is shared concurrently by multiple executions, with reference tables separated by result scope. Temporary scopes of non-durable executions are released when execution ends; scopes supplied via `WithResultScope` (including durable runs) are released by the host, and the run key must not be reused afterward.
-- `ResultStore` never overwrites a logical key with different evidence. After `Release`, late reads and writes for that run key return `errors.ErrResultScopeReleased` until `PruneReleased` reclaims the tombstone; set its `olderThan` above the longest retry or recovery window and call it periodically.
+- `ResultStore` never overwrites a logical key with different evidence. After `Release`, late reads and writes for that run key return `contextpolicy.ErrResultScopeReleased` until `PruneReleased` reclaims the tombstone; set its `olderThan` above the longest retry or recovery window and call it periodically.
 - `NewDurableResultStore` gives per-run release only when the underlying store implements `durable.Scoped` (such as `durable.FileStore`); otherwise `Release` and `PruneReleased` return errors.
 - `RecallTool` takes the session ID from the request context (`tools.WithSessionID`, filled in by the Builder by default), so only the current session can be read.
+- `RecallTool` caches each session's log between calls and reads only events appended since the last call; it rereads the last cached event to detect a deleted or recreated session and rereads the whole log when it differs. `CacheBytes` caps the event data cached across all sessions, least recently used sessions are dropped first, and a session larger than the cap is not cached. Only event data counts toward the cap; event headers and decoded messages are also kept, so the cache uses more memory than `CacheBytes`. `NewRecallTool` caches up to `constants.RecallHistoryCacheBytes` (16 MiB); `NewRecallToolConfig` caches only when `CacheBytes` is set.
 
 ## See Also
 

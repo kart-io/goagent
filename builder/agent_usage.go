@@ -14,22 +14,7 @@ import (
 	"github.com/kart-io/goagent/llm"
 )
 
-// WithAgentID names a logical role independently of its durable namespace.
-// Concurrent calls have separate call keys; role labels must not contain secrets.
-func (b *AgentBuilder[S]) WithAgentID(id string) *AgentBuilder[S] {
-	b.config.AgentID = id
-	return b
-}
-
-// WithUsageHook binds a read-only token hook for this Agent and descendants.
-// A child's nonnil hook replaces the inherited hook; nil retains inheritance.
-// All evidence and totals come from the same accounting path as Observer.
-func (b *AgentBuilder[S]) WithUsageHook(hook budget.UsageHook) *AgentBuilder[S] {
-	b.config.UsageHook = hook
-	return b
-}
-
-func (a *ConfigurableAgent[S]) prepareAgentUsage(ctx context.Context) (context.Context, error) {
+func (a *ConfigurableAgent) prepareAgentUsage(ctx context.Context) (context.Context, error) {
 	c, metered := budget.FromContext(ctx)
 	if a.config.AgentID == "" && !metered && !observe.Enabled(ctx) && !budget.HasUsageHook(ctx) {
 		return ctx, nil
@@ -37,27 +22,27 @@ func (a *ConfigurableAgent[S]) prepareAgentUsage(ctx context.Context) (context.C
 	id := a.config.AgentID
 	if (id != "" || budget.HasUsageHook(ctx)) && len(a.tools) > 0 {
 		if _, ok := a.llmClient.(llm.ToolStreamClient); !ok {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "agent usage requires native ToolStreamClient for tool selection").WithComponent("builder").WithOperation("prepare_agent_usage")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "agent usage requires native ToolStreamClient for tool selection")
 		}
 	}
 	if id == "" {
 		id = "anonymous"
 	}
 	if strings.TrimSpace(id) != id || len(id) > 256 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "invalid AgentID").WithComponent("builder").WithOperation("prepare_agent_usage")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid AgentID")
 	}
 	parent, nested := usage.FromContext(ctx)
 	runID := observe.RunIDFromContext(ctx)
 	if nested {
 		if runID != "" && runID != parent.RunID {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "agent observation root conflict").WithComponent("builder").WithOperation("prepare_agent_usage")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "agent observation root conflict")
 		}
 		runID = parent.RunID
 	}
 	if metered {
 		root := c.Configuration().RootKey
 		if runID != "" && runID != root {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "agent budget root conflict").WithComponent("builder").WithOperation("prepare_agent_usage")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "agent budget root conflict")
 		}
 		runID = root
 	}
@@ -142,11 +127,11 @@ func publishModelUsage(ctx context.Context, operation, key string, attempt int, 
 		if observe.Enabled(ctx) {
 			observe.Emit(ctx, observe.Event{Type: "model_usage", Path: "usage", OperationKey: key, Replayed: replayed, ErrorKind: "usage_invalid", Usage: &notification})
 		}
-		code := agentErrors.CodeLLMResponse
+		code := agentErrors.KindInternal
 		if replayed {
-			code = agentErrors.CodeStateValidation
+			code = agentErrors.KindInvalidInput
 		}
-		return agentErrors.Wrap(err, code, "模型用量证据无效").WithComponent("builder").WithOperation("publish_model_usage")
+		return agentErrors.Wrap(err, code, "模型用量证据无效")
 	}
 	if c, ok := budget.FromContext(ctx); ok {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeoutFrom(ctx))
@@ -163,12 +148,4 @@ func publishModelUsage(ctx context.Context, operation, key string, attempt int, 
 		observe.Emit(ctx, observe.Event{Type: "model_usage", Path: "usage", OperationKey: key, Replayed: replayed, Usage: &notification})
 	}
 	return err
-}
-
-// WithReasoning overrides the client's reasoning settings for this Agent's
-// requests. It does not change children using their own Builder/client settings.
-func (b *AgentBuilder[S]) WithReasoning(config usage.ReasoningConfig) *AgentBuilder[S] {
-	copy := config
-	b.config.Reasoning = &copy
-	return b
 }

@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // TestDefaultTelemetryConfig_Values verifies all default configuration values
@@ -15,16 +17,12 @@ func TestDefaultTelemetryConfig_Values(t *testing.T) {
 	require.NotNil(t, config)
 
 	assert.Equal(t, "agent-service", config.ServiceName)
-	assert.Equal(t, "1.0.0", config.ServiceVersion)
+	assert.NotEmpty(t, config.ServiceVersion)
 	assert.Equal(t, "development", config.Environment)
 	assert.True(t, config.TraceEnabled)
 	assert.Equal(t, "otlp", config.TraceExporter)
 	assert.Equal(t, "localhost:4317", config.TraceEndpoint)
 	assert.Equal(t, float64(1.0), config.TraceSampleRate)
-	assert.True(t, config.MetricsEnabled)
-	assert.Equal(t, "prometheus", config.MetricsExporter)
-	assert.Equal(t, 60*time.Second, config.MetricsInterval)
-	assert.False(t, config.LogsEnabled)
 	assert.NotNil(t, config.ResourceAttributes)
 }
 
@@ -36,12 +34,12 @@ func TestNewTelemetryProvider_UnsupportedTraceExporter(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "unsupported-exporter",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Nil(t, provider)
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "未知导出器应归为配置错误：%v", err)
 }
 
 // TestNewTelemetryProvider_NoopExporter verifies noop exporter works
@@ -52,7 +50,6 @@ func TestNewTelemetryProvider_NoopExporter(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -64,7 +61,7 @@ func TestNewTelemetryProvider_NoopExporter(t *testing.T) {
 	assert.NotNil(t, provider.resource)
 }
 
-// TestNewTelemetryProvider_StdoutExporter verifies stdout exporter (which uses noop)
+// TestNewTelemetryProvider_StdoutExporter 验证未实现的 stdout 导出器按配置错误拒绝，不静默丢弃 span。
 func TestNewTelemetryProvider_StdoutExporter(t *testing.T) {
 	config := &TelemetryConfig{
 		ServiceName:    "test-service",
@@ -72,13 +69,12 @@ func TestNewTelemetryProvider_StdoutExporter(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "stdout",
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
-	require.NoError(t, err)
-	require.NotNil(t, provider)
-	defer provider.Shutdown(context.Background())
+	require.Error(t, err)
+	assert.Nil(t, provider)
+	assert.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "stdout 应归为配置错误：%v", err)
 }
 
 // TestNewTelemetryProvider_WithResourceAttributes tests resource attribute configuration
@@ -89,7 +85,6 @@ func TestNewTelemetryProvider_WithResourceAttributes(t *testing.T) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 		ResourceAttributes: map[string]string{
 			"custom.attr1": "value1",
 			"custom.attr2": "value2",
@@ -112,7 +107,6 @@ func TestNewTelemetryProvider_EmptyResourceAttributes(t *testing.T) {
 		Environment:        "test",
 		TraceEnabled:       true,
 		TraceExporter:      "noop",
-		MetricsEnabled:     false,
 		ResourceAttributes: make(map[string]string),
 	}
 
@@ -144,7 +138,6 @@ func TestTelemetryProvider_SamplingRateBoundaries(t *testing.T) {
 				TraceEnabled:    true,
 				TraceExporter:   "noop",
 				TraceSampleRate: tt.sampleRate,
-				MetricsEnabled:  false,
 			}
 
 			provider, err := NewTelemetryProvider(config)
@@ -162,7 +155,6 @@ func TestTelemetryProvider_GetTracer_NoopBehavior(t *testing.T) {
 		ServiceVersion: "1.0.0",
 		Environment:    "test",
 		TraceEnabled:   false,
-		MetricsEnabled: false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -182,13 +174,10 @@ func TestTelemetryProvider_GetTracer_NoopBehavior(t *testing.T) {
 // TestTelemetryProvider_GetMeter_MultipleMeters tests creating multiple meters
 func TestTelemetryProvider_GetMeter_MultipleMeters(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -207,14 +196,11 @@ func TestTelemetryProvider_GetMeter_MultipleMeters(t *testing.T) {
 // TestTelemetryProvider_Shutdown_MultipleProviders tests shutting down multiple providers
 func TestTelemetryProvider_Shutdown_MultipleProviders(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	provider1, err := NewTelemetryProvider(config)
@@ -236,14 +222,11 @@ func TestTelemetryProvider_Shutdown_MultipleProviders(t *testing.T) {
 // TestTelemetryProvider_Shutdown_WithTimeout tests shutdown with context timeout
 func TestTelemetryProvider_Shutdown_WithTimeout(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -259,14 +242,11 @@ func TestTelemetryProvider_Shutdown_WithTimeout(t *testing.T) {
 // TestTelemetryProvider_ForceFlush_MultipleMeters tests force flush with multiple operations
 func TestTelemetryProvider_ForceFlush_MultipleMeters(t *testing.T) {
 	config := &TelemetryConfig{
-		ServiceName:     "test-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "test-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	provider, err := NewTelemetryProvider(config)
@@ -300,9 +280,6 @@ func TestTelemetryProvider_FullLifecycle(t *testing.T) {
 		TraceEnabled:    true,
 		TraceExporter:   "noop",
 		TraceSampleRate: 0.5,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
 	}
 
 	// Create provider
@@ -356,9 +333,6 @@ func TestTelemetryProvider_ConfigValidation(t *testing.T) {
 				TraceEnabled:    true,
 				TraceExporter:   "noop",
 				TraceSampleRate: 0.1,
-				MetricsEnabled:  true,
-				MetricsExporter: "noop",
-				MetricsInterval: 30 * time.Second,
 			},
 		},
 		{
@@ -370,9 +344,6 @@ func TestTelemetryProvider_ConfigValidation(t *testing.T) {
 				TraceEnabled:    true,
 				TraceExporter:   "noop",
 				TraceSampleRate: 1.0,
-				MetricsEnabled:  true,
-				MetricsExporter: "noop",
-				MetricsInterval: 5 * time.Second,
 			},
 		},
 	}
@@ -390,14 +361,11 @@ func TestTelemetryProvider_ConfigValidation(t *testing.T) {
 // BenchmarkNewTelemetryProvider benchmarks provider creation
 func BenchmarkNewTelemetryProvider(b *testing.B) {
 	config := &TelemetryConfig{
-		ServiceName:     "bench-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "bench-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	b.ResetTimer()
@@ -416,7 +384,6 @@ func BenchmarkTelemetryProvider_GetTracer_Cached(b *testing.B) {
 		Environment:    "test",
 		TraceEnabled:   true,
 		TraceExporter:  "noop",
-		MetricsEnabled: false,
 	}
 
 	provider, _ := NewTelemetryProvider(config)
@@ -431,13 +398,10 @@ func BenchmarkTelemetryProvider_GetTracer_Cached(b *testing.B) {
 // BenchmarkTelemetryProvider_GetMeter benchmarks meter retrieval
 func BenchmarkTelemetryProvider_GetMeter_Cached(b *testing.B) {
 	config := &TelemetryConfig{
-		ServiceName:     "bench-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    false,
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "bench-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   false,
 	}
 
 	provider, _ := NewTelemetryProvider(config)
@@ -452,14 +416,11 @@ func BenchmarkTelemetryProvider_GetMeter_Cached(b *testing.B) {
 // BenchmarkTelemetryProvider_FullCycle benchmarks complete cycle
 func BenchmarkTelemetryProvider_FullCycle(b *testing.B) {
 	config := &TelemetryConfig{
-		ServiceName:     "bench-service",
-		ServiceVersion:  "1.0.0",
-		Environment:     "test",
-		TraceEnabled:    true,
-		TraceExporter:   "noop",
-		MetricsEnabled:  true,
-		MetricsExporter: "noop",
-		MetricsInterval: 60 * time.Second,
+		ServiceName:    "bench-service",
+		ServiceVersion: "1.0.0",
+		Environment:    "test",
+		TraceEnabled:   true,
+		TraceExporter:  "noop",
 	}
 
 	b.ResetTimer()

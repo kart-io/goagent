@@ -134,7 +134,7 @@ func TestMemoryRequiresNamespace(t *testing.T) {
 		"空段":    func() error { _, err := m.Recall(WithNamespace(ctx, "t", " "), Query{}); return err },
 		"含 NUL": func() error { _, err := m.Recall(WithNamespace(ctx, "t\x00u"), Query{}); return err },
 	} {
-		t.Run(name, func(t *testing.T) { require.True(t, agentErrors.IsCode(call(), agentErrors.CodeInvalidInput)) })
+		t.Run(name, func(t *testing.T) { require.True(t, agentErrors.IsKind(call(), agentErrors.KindInvalidInput)) })
 	}
 }
 
@@ -315,7 +315,7 @@ func TestPruneRetention(t *testing.T) {
 	now = now.Add(2 * time.Hour)
 	require.NoError(t, m.Prune(ctx))
 	_, err := m.Get(ctx, "low")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStoreNotFound), "失效超过保留期后删除")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "失效超过保留期后删除")
 }
 
 func TestPurgeAndReindex(t *testing.T) {
@@ -352,7 +352,7 @@ func TestRememberFailsWhenEmbeddingFails(t *testing.T) {
 	_, err := m.Remember(ctx, Record{ID: "x", Content: "内容", Importance: 0.5})
 	require.ErrorContains(t, err, "嵌入服务不可用")
 	_, err = m.Get(ctx, "x")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStoreNotFound))
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound))
 }
 
 func mustEmbed(t *testing.T, text string) []float32 {

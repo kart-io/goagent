@@ -14,11 +14,15 @@ controller, err := budget.New(budget.Config{
 })
 // 检查 err；需要跨进程恢复时使用 NewDurable(config, hostStore)。
 ctx := budget.WithController(hostCtx, controller)
-agent, err := builder.NewSimpleBuilder(client).
-    WithAgentID("coordinator").BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        AgentID: "coordinator",
+    },
+})
 ```
 
-每个 Agent 自动建立调用身份；WithAgentID 显式命名角色，未设置时为 anonymous。子 Agent 使用独立实例/会话和传入 context，继承根预算及 Observer。持久调用仍需 WithDurableScope；AgentID 不替代它。`execution.ConfigureBuilder` 会设置 SessionID、DurableScope 和 AgentID。
+每个 Agent 自动建立调用身份；`IdentityConfig.AgentID` 显式命名角色，未设置时为 anonymous。子 Agent 使用独立实例/会话和传入 context，继承根预算及 Observer。持久调用仍需 `IdentityConfig.DurableScope`；`AgentID` 不替代它。`execution.ConfigureSpec` 会设置 `SessionID`、`DurableScope` 和 `AgentID`。
 
 MaxAgentCalls 约束保存的调用节点数量，包括零模型调用的中间 Agent；为0时不限制，负值拒绝；在途账本按 DefaultMaxAgentCalls=1000 写入的须继续显式传 1000，否则配置变化被拒绝。同一逻辑调用恢复不重复占槽。同名角色可以有多个不同调用键。根 RunID 由 Scope 或 Controller.RootKey 确定，已有父身份/观察根不一致时在发请求前拒绝。
 
@@ -29,20 +33,24 @@ MaxAgentCalls 约束保存的调用节点数量，包括零模型调用的中间
 直接获取 Token 与累计统计可使用专用钩子，无需实现 Observer 或筛选事件：
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithUsageHook(func(ctx context.Context, e budget.UsageEvent) {
-        // e.Model.Tokens：本次尝试；KnownFields 标明哪些字段已报告。
-        // e.Model.AgentID / AgentCallKey：Agent 归属。
-        if e.HasStatistics {
-            total := e.Statistics.Root.KnownTokens.TotalTokens
-            _ = total // 时点累计；不要将多个回调的累计值相加。
-            // e.Statistics.Calls 中按 AgentCallKey 查 Self / Inclusive。
-        }
-        // 回放标识 e.Model.Replayed；尝试键与 Revision 可用于投影去重。
-    }).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        UsageHook: func(ctx context.Context, e budget.UsageEvent) {
+            // e.Model.Tokens：本次尝试；KnownFields 标明哪些字段已报告。
+            // e.Model.AgentID / AgentCallKey：Agent 归属。
+            if e.HasStatistics {
+                total := e.Statistics.Root.KnownTokens.TotalTokens
+                _ = total // 时点累计；不要将多个回调的累计值相加。
+                // e.Statistics.Calls 中按 AgentCallKey 查 Self / Inclusive。
+            }
+            // 回放标识 e.Model.Replayed；尝试键与 Revision 可用于投影去重。
+        },
+    },
+})
 ```
 
-也可通过 `budget.WithUsageHook(ctx, hook)` 统一绑定父子调用。父钩子默认向子 Agent 继承；子 Builder 设置非 nil 钩子会替换继承项，nil 配置保留继承。直接 WithUsageHook(ctx,nil) 清除。Observer 可以同时工作；需要多个目标时在一个钩子中分发。
+也可通过 `budget.WithUsageHook(ctx, hook)` 统一绑定父子调用。父钩子默认向子 Agent 继承；子 `builder.Spec` 设置非 nil `IdentityConfig.UsageHook` 会替换继承项，nil 配置保留继承。直接 `budget.WithUsageHook(ctx, nil)` 清除。Observer 可以同时工作；需要多个目标时在一个钩子中分发。
 
 没有预算时仍通知单次用量，HasStatistics=false；不会隐式创建账本。查询失败时 StatisticsError 非 nil，单次 Model 证据仍保留；记账失败时 AccountingCommitted=false，不能将其当作已可靠登记。回调及查询异常不改变业务结果。
 
@@ -134,25 +142,31 @@ go run ./agent-usage
 
 例子包含两个并行子 Agent、一次失败重试和持久回放。两次输出均为 Root=18、父 Self=9、父 Inclusive=18；请求5次，其中一次缺少 usage，unknown=1。临时目录由示例自己创建并清理，不需要模型凭据。
 
-示例通过父 Builder.WithUsageHook 取得所有后代通知，打印 hook: live=5 replay=2；通知次数不等于新增费用，回放后的根累计仍为18。
+示例通过父 `IdentityConfig.UsageHook` 取得所有后代通知，打印 hook: live=5 replay=2；通知次数不等于新增费用，回放后的根累计仍为18。
 
 实现依据见[设计](../design/MULTI_AGENT_HOOKS_AND_USAGE.md)，验证见交付报告。
 
 ## 推理明细、实际模型与配置
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithReasoning(usage.ReasoningConfig{Effort: "low"}). // OpenAI 兼容/DeepSeek；模型需支持
-    WithUsageHook(func(ctx context.Context, e budget.UsageEvent) {
-        fmt.Println(e.Model.Model, e.Model.ResponseModel) // 请求名与响应实际名
-        if e.Model.KnownFields&usage.Reasoning != 0 {
-            fmt.Println("已知推理 Token", e.Model.Tokens.ReasoningTokens)
-        }
-        if e.Model.KnownFields&usage.ToolUsePrompt != 0 {
-            fmt.Println("工具相关输入", e.Model.Tokens.ToolUsePromptTokens)
-        }
-        // ReasoningConfigured/Reasoning 记录显式请求设置，不推断上游默认。
-    }).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        UsageHook: func(ctx context.Context, e budget.UsageEvent) {
+            fmt.Println(e.Model.Model, e.Model.ResponseModel) // 请求名与响应实际名
+            if e.Model.KnownFields&usage.Reasoning != 0 {
+                fmt.Println("已知推理 Token", e.Model.Tokens.ReasoningTokens)
+            }
+            if e.Model.KnownFields&usage.ToolUsePrompt != 0 {
+                fmt.Println("工具相关输入", e.Model.Tokens.ToolUsePromptTokens)
+            }
+            // ReasoningConfigured/Reasoning 记录显式请求设置，不推断上游默认。
+        },
+    },
+    Model: builder.ModelConfig{
+        Reasoning: &usage.ReasoningConfig{Effort: "low"}, // OpenAI 兼容/DeepSeek；模型需支持
+    },
+})
 ```
 
 Gemini 2.5 可用 `usage.ReasoningConfig{BudgetSet: true, BudgetTokens: 128}` 请求单次思考预算；模型支持零预算时，显式 0 与未设置仍可区分。客户端默认值通过 `llm.WithReasoning(config)` 设置。无实现的 Provider 明确拒绝；自定义客户端实现 `llm.ReasoningRequestValidator` 后才接受 Builder 的显式设置。

@@ -45,14 +45,14 @@ type ArchivedFactory struct {
 // NewArchivedFactory 复制注册表，后续修改调用方的映射不会改变加载器选择。
 func NewArchivedFactory(archive revision.Archive, loaders map[revision.Runtime]RevisionLoader) (*ArchivedFactory, error) {
 	if archivedNil(archive) {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	registry := make(map[revision.Runtime]RevisionLoader, len(loaders))
 	for runtime, loader := range loaders {
 		_, err := hex.DecodeString(runtime.Digest)
 		if strings.TrimSpace(runtime.Kind) == "" || strings.TrimSpace(runtime.Version) == "" ||
 			len(runtime.Digest) != 64 || strings.ToLower(runtime.Digest) != runtime.Digest || err != nil || loader.Check == nil || loader.Build == nil {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, mg.ErrManagementInvalid
 		}
 		registry[runtime] = loader
 	}
@@ -78,7 +78,7 @@ func (f *ArchivedFactory) validateRevision(ctx context.Context, v mg.Version) (s
 		return
 	}
 	if f == nil || archivedNil(f.archive) || v.RevisionID == "" {
-		err = agentErrors.ErrManagementInvalid
+		err = mg.ErrManagementInvalid
 		return
 	}
 	snapshot, err = f.archive.Load(ctx, v.RevisionID)
@@ -89,21 +89,21 @@ func (f *ArchivedFactory) validateRevision(ctx context.Context, v mg.Version) (s
 		return
 	}
 	if err = revision.Verify(snapshot); err != nil {
-		err = errors.Join(agentErrors.ErrManagementInvalid, err)
+		err = errors.Join(mg.ErrManagementInvalid, err)
 		return
 	}
 	if snapshot.ID != v.RevisionID || snapshot.Definition.Runtime.Version != v.ImplementationVersion {
-		err = agentErrors.ErrManagementInvalid
+		err = mg.ErrManagementInvalid
 		return
 	}
 	// 不信任归档实现的所有权约定；校验后取得独立且规范化的快照。
 	snapshot, err = revision.Seal(snapshot.Definition, snapshot.Files)
 	if err != nil {
-		err = errors.Join(agentErrors.ErrManagementInvalid, err)
+		err = errors.Join(mg.ErrManagementInvalid, err)
 		return
 	}
 	if snapshot.ID != v.RevisionID || snapshot.Definition.Runtime.Version != v.ImplementationVersion {
-		err = agentErrors.ErrManagementInvalid
+		err = mg.ErrManagementInvalid
 		return
 	}
 	var config []byte
@@ -112,12 +112,12 @@ func (f *ArchivedFactory) validateRevision(ctx context.Context, v mg.Version) (s
 		return
 	}
 	if !bytes.Equal(config, snapshot.Definition.Config) {
-		err = agentErrors.ErrManagementInvalid
+		err = mg.ErrManagementInvalid
 		return
 	}
 	loader, ok := f.loaders[snapshot.Definition.Runtime]
 	if !ok {
-		err = agentErrors.ErrManagementUnsupported
+		err = mg.ErrManagementUnsupported
 		return
 	}
 	if err = ctx.Err(); err != nil {
@@ -243,7 +243,7 @@ func (f *ArchivedFactory) Build(ctx context.Context, v mg.Version, resources mg.
 	loaderCleanup = binding.Cleanup
 	binding.Cleanup = cleanup
 	if err == nil && archivedNil(binding.Runtime) {
-		err = agentErrors.ErrManagementInvalid
+		err = mg.ErrManagementInvalid
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -304,7 +304,7 @@ func archivedNil(value any) bool {
 }
 
 func archivedPanic(value any) error {
-	err := agentErrors.New(agentErrors.CodeInternal, "归档加载器回调发生 panic").WithComponent("management")
+	err := agentErrors.New(agentErrors.KindInternal, "归档加载器回调发生 panic")
 	if cause, ok := value.(error); ok {
 		return errors.Join(err, cause)
 	}

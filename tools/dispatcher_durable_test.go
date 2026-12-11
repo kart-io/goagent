@@ -85,10 +85,10 @@ func TestDispatcherAuthorizesAndExecutesSameExactArguments(t *testing.T) {
 		executed = in.Args["id"]
 		return &interfaces.ToolOutput{Success: true}, nil
 	})))
-	d, err := NewDispatcher(reg, DispatchConfig{Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error {
-		authorized = in.Args["id"]
-		return nil
-	}})
+	d, err := NewDispatcher(reg, DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		authorized = req.Args["id"]
+		return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+	})})
 	require.NoError(t, err)
 	args, ok := toolargs.Parse(`{"id":9007199254740993}`)
 	require.True(t, ok)

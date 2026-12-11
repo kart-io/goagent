@@ -3,6 +3,9 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,70 +15,8 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
-
-// Object pools for MiddlewareRequest and MiddlewareResponse to reduce allocations
-var middlewareRequestPool = sync.Pool{
-	New: func() interface{} {
-		return &MiddlewareRequest{
-			Metadata: make(map[string]interface{}, 4),
-			Headers:  make(map[string]string, 4),
-		}
-	},
-}
-
-var middlewareResponsePool = sync.Pool{
-	New: func() interface{} {
-		return &MiddlewareResponse{
-			Metadata: make(map[string]interface{}, 4),
-			Headers:  make(map[string]string, 4),
-		}
-	},
-}
-
-// GetMiddlewareRequest retrieves a MiddlewareRequest from the object pool
-func GetMiddlewareRequest() *MiddlewareRequest {
-	req := middlewareRequestPool.Get().(*MiddlewareRequest)
-	metadata, headers := req.Metadata, req.Headers
-	*req = MiddlewareRequest{Metadata: metadata, Headers: headers}
-	// 清空容器并保留容量，其余所有字段已整体归零。
-	if len(req.Metadata) > 0 {
-		clear(req.Metadata)
-	}
-	if len(req.Headers) > 0 {
-		clear(req.Headers)
-	}
-	return req
-}
-
-// PutMiddlewareRequest returns a MiddlewareRequest to the object pool
-func PutMiddlewareRequest(req *MiddlewareRequest) {
-	if req != nil {
-		middlewareRequestPool.Put(req)
-	}
-}
-
-// GetMiddlewareResponse retrieves a MiddlewareResponse from the object pool
-func GetMiddlewareResponse() *MiddlewareResponse {
-	resp := middlewareResponsePool.Get().(*MiddlewareResponse)
-	metadata, headers := resp.Metadata, resp.Headers
-	*resp = MiddlewareResponse{Metadata: metadata, Headers: headers}
-	// 清空容器并保留容量，其余所有字段已整体归零。
-	if len(resp.Metadata) > 0 {
-		clear(resp.Metadata)
-	}
-	if len(resp.Headers) > 0 {
-		clear(resp.Headers)
-	}
-	return resp
-}
-
-// PutMiddlewareResponse returns a MiddlewareResponse to the object pool
-func PutMiddlewareResponse(resp *MiddlewareResponse) {
-	if resp != nil {
-		middlewareResponsePool.Put(resp)
-	}
-}
 
 // Middleware defines the interface for request/response interceptors.
 //
@@ -113,8 +54,8 @@ type MiddlewareRequest struct {
 	// Input is the original input to the agent/tool
 	Input interface{} `json:"input"`
 
-	// State is the current agent state
-	State state.State `json:"-"`
+	// State is the agent's unified state for this execution.
+	State *state.UnifiedState `json:"-"`
 
 	// Metadata holds additional request information
 	Metadata map[string]interface{} `json:"metadata"`
@@ -131,8 +72,8 @@ type MiddlewareResponse struct {
 	// Output is the result from the agent/tool
 	Output interface{} `json:"output"`
 
-	// State is the updated agent state
-	State state.State `json:"-"`
+	// State is the agent's unified state after this execution.
+	State *state.UnifiedState `json:"-"`
 
 	// Metadata holds additional response information
 	Metadata map[string]interface{} `json:"metadata"`
@@ -228,15 +169,15 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 			}
 		}
 		if next == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeMiddlewareExecution, "中间件 %s 返回空请求", mw.Name()).WithComponent("middleware_chain").WithOperation("execute")
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空请求", mw.Name())
 		}
 		request = next
 	}
 	if request == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "中间件请求不能为空").WithComponent("middleware_chain").WithOperation("execute")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
 	}
 	ctx = context.WithValue(ctx, requestContextKey{}, request)
-	start := time.Now()
+	start := execscope.Now(ctx)
 	response, err := handler(ctx, request)
 	if err != nil {
 		for _, mw := range middlewares {
@@ -253,7 +194,7 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 		response = &MiddlewareResponse{State: request.State, Metadata: make(map[string]interface{}), Headers: make(map[string]string)}
 	}
 	if response.Duration == 0 {
-		response.Duration = time.Since(start)
+		response.Duration = execscope.Now(ctx).Sub(start)
 	}
 	if after {
 		for i := len(middlewares) - 1; i >= 0; i-- {
@@ -268,7 +209,7 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 				}
 			}
 			if next == nil {
-				return nil, agentErrors.Newf(agentErrors.CodeMiddlewareExecution, "中间件 %s 返回空响应", middlewares[i].Name()).WithComponent("middleware_chain").WithOperation("execute")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空响应", middlewares[i].Name())
 			}
 			response = next
 		}
@@ -366,7 +307,9 @@ func (m *MiddlewareFunc) OnError(ctx context.Context, err error) error {
 	return err
 }
 
-// LoggingMiddleware logs requests and responses
+// LoggingMiddleware logs a summary of requests, responses and errors: payload
+// types and sizes, metadata keys and durations, never input, output or
+// metadata values.
 type LoggingMiddleware struct {
 	*BaseMiddleware
 	logger func(string)
@@ -384,24 +327,42 @@ func NewLoggingMiddleware(logger func(string)) *LoggingMiddleware {
 	}
 }
 
-// OnBefore logs the incoming request
+// OnBefore logs the type and size of the request input and the sorted
+// metadata keys, never their values; metadata keys must not carry sensitive
+// data.
 func (m *LoggingMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
-	m.logger(fmt.Sprintf("[%s] Request: %v (metadata: %v)",
-		m.Name(), request.Input, request.Metadata))
+	keys := slices.Sorted(maps.Keys(request.Metadata))
+	m.logger(fmt.Sprintf("[%s] Request: %s (metadata_keys=%v)",
+		m.Name(), payloadSummary(request.Input), keys))
 	return request, nil
 }
 
-// OnAfter logs the outgoing response
+// OnAfter logs the type and size of the response output and the duration.
 func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResponse) (*MiddlewareResponse, error) {
-	m.logger(fmt.Sprintf("[%s] Response: %v (duration: %v)",
-		m.Name(), response.Output, response.Duration))
+	m.logger(fmt.Sprintf("[%s] Response: %s (duration: %v)",
+		m.Name(), payloadSummary(response.Output), response.Duration))
 	return response, nil
 }
 
-// OnError logs errors
+// OnError logs the error with URL credentials, query and fragment removed by
+// errors.RedactURLError, and returns the original error unchanged. Only URLs
+// are redacted: other error text is logged as is.
 func (m *LoggingMiddleware) OnError(ctx context.Context, err error) error {
-	m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), err))
+	m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), agentErrors.RedactURLError(err)))
 	return err
+}
+
+// payloadSummary 只给出类型与长度，输入输出常含用户数据与凭据，不写值。
+func payloadSummary(v interface{}) string {
+	if v == nil {
+		return "<nil>"
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.String, reflect.Slice, reflect.Array, reflect.Map, reflect.Chan:
+		return fmt.Sprintf("%T(len=%d)", v, rv.Len())
+	default:
+		return fmt.Sprintf("%T", v)
+	}
 }
 
 // TimingMiddleware tracks execution time
@@ -434,7 +395,7 @@ func (m *TimingMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequ
 		request.Metadata = make(map[string]interface{})
 	}
 	// 同时存储在 metadata 和 request 中，以便 OnAfter 可以访问
-	startTime := time.Now()
+	startTime := execscope.Now(ctx)
 	request.Metadata["timing_start"] = startTime
 	return request, nil
 }
@@ -452,7 +413,7 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 		duration = response.Duration
 	} else if startTime, ok := response.Metadata["timing_start"].(time.Time); ok {
 		// 回退：从元数据中获取开始时间（直接调用 OnAfter 的场景）
-		duration = time.Since(startTime)
+		duration = execscope.Now(ctx).Sub(startTime)
 	}
 
 	if duration > 0 {
@@ -461,7 +422,7 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 		m.mu.Lock()
 		m.counter++
 		m.total += duration
-		record := timingRecord{key: fmt.Sprintf("%s_%d", time.Now().Format(time.RFC3339Nano), m.counter), duration: duration}
+		record := timingRecord{key: fmt.Sprintf("%s_%d", execscope.Now(ctx).Format(time.RFC3339Nano), m.counter), duration: duration}
 		if len(m.recent) < constants.DefaultTimingWindow {
 			m.recent = append(m.recent, record)
 		} else {

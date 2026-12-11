@@ -28,7 +28,7 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
-// 单个任务的失败记入任务并按 JobAttempts 重试；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
+// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -52,11 +52,12 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 
 // ProcessPending 执行一轮 Worker（设计 4.3）：持 memory/worker 锁，先 Maintain，再按 queue 分片中的登记逐个作用域处理待处理的任务，
 // 返回本轮取出的待处理任务数，含被丢弃（dropped）与处理失败的任务。任务自身的失败记入任务，不作为返回错误；每个任务之后保存心跳，失去锁时结束本轮并返回 ErrLeaseLost。
+// 任务提交之后写向量索引失败时任务仍算完成，错误随本轮返回，缺失的向量登记由维护补齐。
 // 没有待处理任务的登记在 state 锁内移除。
 func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 	ctx = m.maintenanceParent(ctx)
 	if m.cfg.Model == nil || m.cfg.Sessions == nil {
-		return 0, agentErrors.Newf(agentErrors.CodeInvalidConfig, "抽取需要 Model 与 Sessions").WithComponent("memory").WithOperation("process")
+		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
 	}
 	unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 	if err != nil {
@@ -98,6 +99,9 @@ func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 // errRoundOver 包装心跳失败：无法确认仍持有 Worker 锁，结束本轮，以免与接管者重复调用模型。
 const errRoundOver = sentinel("长期记忆 Worker 心跳失败，结束本轮")
 
+// errIndexAfterCommit 包装任务提交之后的索引写入失败：记录已写入、任务已完成，缺失的向量由维护补齐。
+const errIndexAfterCommit = sentinel("抽取任务已提交，写入向量索引失败，已登记由维护补齐")
+
 // processEntry 处理一条任务登记：作用域已不是当前的直接移除登记；否则依次处理待处理的任务，最后在 state 锁内移除已没有任务的登记。
 func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 	scope, s, err := m.read(ctx, e.Namespace)
@@ -113,29 +117,32 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 			return j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey && !jobStale(s, j.Session, j.TurnSeq, j.To)
 		})
 	}
+	var errs []error
 	for i, j := range jobs {
 		if err := ctx.Err(); err != nil {
-			return i, err
+			return i, errors.Join(append(errs, err)...)
 		}
 		var result error = errJobStale
 		if !jobStale(s, j.Session, j.TurnSeq, j.To) {
 			result = m.processInScope(ctx, j)
 		}
+		if isSentinel(result, errIndexAfterCommit) {
+			errs = append(errs, result)
+		}
 		if result != nil && ctx.Err() != nil {
-			return i, ctx.Err()
+			return i, errors.Join(append(errs, ctx.Err())...)
 		}
 		if err := m.finishJob(ctx, j, result); err != nil {
-			return i, err
+			return i, errors.Join(append(errs, err)...)
 		}
 		snap, err := encodeSnapshot(workerID, workerBeat{At: m.now()})
 		if err == nil {
 			err = m.cfg.Durable.Save(context.WithoutCancel(ctx), workerID, snap)
 		}
 		if err != nil {
-			return i + 1, fmt.Errorf("%w：%w", errRoundOver, err)
+			return i + 1, errors.Join(append(errs, fmt.Errorf("%w：%w", errRoundOver, err))...)
 		}
 	}
-	var errs []error
 	if len(jobs) > 0 && m.cfg.Background != nil {
 		errs = append(errs, m.Prune(WithNamespace(ctx, e.Namespace...)))
 	} else if len(jobs) > 0 {
@@ -512,10 +519,16 @@ func (m *Memory) commitJob(ctx context.Context, j Job, p *jobPlan) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(m.dropIndex(ctx, j.Namespace, j.Scope, recordSpace, keysOf(w.removed)...),
+	err = errors.Join(m.dropIndex(ctx, j.Namespace, j.Scope, recordSpace, keysOf(w.removed)...),
 		m.writeIndex(ctx, j.Namespace, j.Scope, recordSpace, w.records, w.recordVecs),
 		m.writeIndex(ctx, j.Namespace, j.Scope, entitySpace, w.relations.created, w.relations.vecs),
 		m.indexAfter(ctx, j.Namespace, j.Scope, w.cascaded))
+	if err == nil {
+		return nil
+	}
+	// 任务已经完成，重新登记会被当作重复：登记索引修补，由维护执行 Reindex(false) 补齐。
+	// 不持 state 锁：提交先于登记，之后的 Reindex 读到的总是提交后的 state。ctx 取消时也要登记。
+	return fmt.Errorf("%w：%w", errIndexAfterCommit, errors.Join(err, m.register(context.WithoutCancel(ctx), queueEntry{Namespace: j.Namespace, Scope: j.Scope, Reason: queueIndex})))
 }
 
 // applyDecisions 在 tx 中复核并执行整理决定，返回候选下标到记录版本的映射（关系据此得到依据）。
@@ -934,9 +947,11 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 		if err != nil {
 			return err
 		}
+		if resp.FinishReason == constants.FinishReasonContentFilter {
+			return agentErrors.Newf(agentErrors.KindRejected, "记忆模型的回复被内容策略拦截（finish_reason=%s）", resp.FinishReason)
+		}
 		if resp.FinishReason != "" && resp.FinishReason != "stop" {
-			return agentErrors.Newf(agentErrors.CodeLLMResponse, "记忆模型的回复不完整（finish_reason=%s）；因长度截断时调大模型的 MaxTokens", resp.FinishReason).
-				WithComponent("memory").WithOperation("chat_json")
+			return agentErrors.Newf(agentErrors.KindInternal, "记忆模型的回复不完整（finish_reason=%s）；因长度截断时调大模型的 MaxTokens", resp.FinishReason)
 		}
 		err = decodeJSON(resp.Content, out)
 		if err == nil || attempt == constants.MemoryJSONRepairAttempts {
@@ -951,10 +966,10 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 func decodeJSON(text string, out any) error {
 	start, end := strings.Index(text, "{"), strings.LastIndex(text, "}")
 	if start < 0 || end < start {
-		return agentErrors.Newf(agentErrors.CodeLLMResponse, "记忆模型没有返回 JSON").WithComponent("memory").WithOperation("chat_json")
+		return agentErrors.Newf(agentErrors.KindInternal, "记忆模型没有返回 JSON")
 	}
 	if err := json.Unmarshal([]byte(text[start:end+1]), out); err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeLLMResponse, "记忆模型返回的 JSON 无法解析").WithComponent("memory").WithOperation("chat_json")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "记忆模型返回的 JSON 无法解析")
 	}
 	return nil
 }

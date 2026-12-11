@@ -5,7 +5,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func (s *Service) SubmitTask(ctx context.Context, a Actor, r SubmitTaskRequest) (Task, error) {
@@ -14,7 +13,7 @@ func (s *Service) SubmitTask(ctx context.Context, a Actor, r SubmitTaskRequest) 
 	}
 	raw, err := CanonicalJSON(r.Input)
 	if err != nil || over(len(raw), s.cfg.Limits.MaxInputBytes) {
-		return Task{}, agentErrors.ErrManagementInvalid
+		return Task{}, ErrManagementInvalid
 	}
 	r.Input = raw
 	taskBudget := s.cfg.DefaultTaskBudget
@@ -22,7 +21,7 @@ func (s *Service) SubmitTask(ctx context.Context, a Actor, r SubmitTaskRequest) 
 		taskBudget = *r.Budget
 	}
 	if taskBudget.validate() != nil {
-		return Task{}, agentErrors.ErrManagementInvalid
+		return Task{}, ErrManagementInvalid
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "task.submit", r, func(tx Tx) (Task, error) {
 		se, e := read[Session](ctx, tx, "sessions", a.TenantID, r.SessionID)
@@ -34,7 +33,7 @@ func (s *Service) SubmitTask(ctx context.Context, a Actor, r SubmitTaskRequest) 
 			return Task{}, e
 		}
 		if !ag.Enabled || se.Status != "ready" {
-			return Task{}, agentErrors.ErrManagementConflict
+			return Task{}, ErrManagementConflict
 		}
 		if e = s.checkPending(ctx, tx, a); e != nil {
 			return Task{}, e
@@ -65,9 +64,9 @@ func (s *Service) checkPending(ctx context.Context, tx Tx, a Actor) error {
 	full := func() error {
 		switch {
 		case limits.ActorPending > 0 && mine >= limits.ActorPending:
-			return agentErrors.ErrManagementActorBusy
+			return ErrManagementActorBusy
 		case limits.MaxPending > 0 && all >= limits.MaxPending:
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 		return nil
 	}
@@ -90,7 +89,7 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 		return Task{}, err
 	}
 	if len([]rune(r.Reason)) > 1024 {
-		return Task{}, agentErrors.ErrManagementInvalid
+		return Task{}, ErrManagementInvalid
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "task.cancel/"+r.TaskID, r, func(tx Tx) (Task, error) {
 		t, e := read[Task](ctx, tx, "tasks", a.TenantID, r.TaskID)
@@ -101,7 +100,7 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 			return t, nil
 		}
 		if t.Revision != r.ExpectedRevision {
-			return t, agentErrors.ErrManagementConflict
+			return t, ErrManagementConflict
 		}
 		continuing := false
 		if t.State != Running && t.State != Canceling && !canCancelWithoutInspection(t.State, t.RecoveryNeeded) {
@@ -115,7 +114,7 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 			// 未知结果只能由已接纳的恢复命令核对；待恢复任务没有命令时拒绝取消，
 			// 否则 CancelRequested 会封死公开 ResumeTask 入口。Attention 另行处理。
 			if !continuing && t.State != Attention {
-				return t, agentErrors.ErrManagementConflict
+				return t, ErrManagementConflict
 			}
 		}
 		old := t.Revision
@@ -181,7 +180,7 @@ func (s *Service) DecideApproval(ctx context.Context, a Actor, r DecisionRequest
 		return Approval{}, err
 	}
 	if (r.Decision != "approve" && r.Decision != "reject") || len([]rune(r.Reason)) > 1024 {
-		return Approval{}, agentErrors.ErrManagementInvalid
+		return Approval{}, ErrManagementInvalid
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "approval.decide/"+r.ApprovalID, r, func(tx Tx) (Approval, error) {
 		ap, e := read[Approval](ctx, tx, "approvals", a.TenantID, r.ApprovalID)
@@ -189,14 +188,14 @@ func (s *Service) DecideApproval(ctx context.Context, a Actor, r DecisionRequest
 			return ap, e
 		}
 		if ap.State != "pending" || ap.Revision != r.ExpectedRevision {
-			return ap, agentErrors.ErrManagementConflict
+			return ap, ErrManagementConflict
 		}
 		t, e := read[Task](ctx, tx, "tasks", a.TenantID, ap.TaskID)
 		if e != nil {
 			return ap, e
 		}
 		if t.State.Terminal() || t.CancelRequested {
-			return ap, agentErrors.ErrManagementConflict
+			return ap, ErrManagementConflict
 		}
 		found := false
 		for _, p := range t.Waits {
@@ -205,7 +204,7 @@ func (s *Service) DecideApproval(ctx context.Context, a Actor, r DecisionRequest
 			}
 		}
 		if !found {
-			return ap, agentErrors.ErrManagementConflict
+			return ap, ErrManagementConflict
 		}
 		ap.Decision = r.Decision
 		ap.State = "approved"
@@ -237,19 +236,20 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "task.resume/"+r.TaskID, r, func(tx Tx) (Command, error) {
 		var reconciliationHash string
+		var waitEpoch int64
 		t, e := read[Task](ctx, tx, "tasks", a.TenantID, r.TaskID)
 		if e != nil {
 			return Command{}, e
 		}
 		if t.State.Terminal() || t.CancelRequested || t.Revision != r.ExpectedRevision {
-			return Command{}, agentErrors.ErrManagementConflict
+			return Command{}, ErrManagementConflict
 		}
 		if r.ReconciliationRef != "" {
 			if r.WaitID != "" || len(r.Input) > 0 || t.State != Attention {
-				return Command{}, agentErrors.ErrManagementInvalid
+				return Command{}, ErrManagementInvalid
 			}
 			if s.cfg.Reconciliations == nil {
-				return Command{}, agentErrors.ErrManagementUnsupported
+				return Command{}, ErrManagementUnsupported
 			}
 			rec, e := s.cfg.Reconciliations.Lookup(ctx, a, r.ReconciliationRef)
 			if e != nil {
@@ -260,13 +260,13 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 				return Command{}, e
 			}
 			if !v.Capabilities.Reconcile {
-				return Command{}, agentErrors.ErrManagementUnsupported
+				return Command{}, ErrManagementUnsupported
 			}
 			if rec.TenantID != a.TenantID || rec.TaskID != t.ID || rec.VersionHash != v.ConfigHash || rec.EvidenceHash == "" || rec.VerifiedBy == "" || (rec.Resolution != "applied" && rec.Resolution != "not_applied") {
-				return Command{}, agentErrors.ErrManagementConflict
+				return Command{}, ErrManagementConflict
 			}
 			if !sameOperations(t.Operations, rec.OperationRefs) || rec.VerifiedAt.IsZero() {
-				return Command{}, agentErrors.ErrManagementConflict
+				return Command{}, ErrManagementConflict
 			}
 			reconciliationHash = rec.EvidenceHash
 		} else {
@@ -274,16 +274,17 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 			for _, w := range t.Waits {
 				if w.ID == r.WaitID {
 					if w.Kind == "approval" {
-						return Command{}, agentErrors.ErrManagementApprovalRequired
+						return Command{}, ErrManagementApprovalRequired
 					}
 					found = true
+					waitEpoch = w.Epoch
 				}
 			}
 			if !found || !json.Valid(r.Input) || over(len(r.Input), s.cfg.Limits.MaxInputBytes) {
-				return Command{}, agentErrors.ErrManagementInvalid
+				return Command{}, ErrManagementInvalid
 			}
 		}
-		c := Command{Meta: s.meta(a), TaskID: t.ID, SessionID: t.SessionID, Kind: "resume", State: "pending", Actor: a, WaitID: r.WaitID, Input: r.Input, AvailableAt: s.cfg.Now().UTC()}
+		c := Command{Meta: s.meta(a), TaskID: t.ID, SessionID: t.SessionID, Kind: "resume", State: "pending", Actor: a, WaitID: r.WaitID, WaitEpoch: waitEpoch, Input: r.Input, AvailableAt: s.cfg.Now().UTC()}
 		c.ReconciliationRef = r.ReconciliationRef
 		c.ReconciliationHash = reconciliationHash
 		if e = insert(ctx, tx, "commands", c); e != nil {

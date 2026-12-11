@@ -1,6 +1,99 @@
 package interfaces
 
-import "context"
+import (
+	"context"
+	"time"
+)
+
+// DangerLevel classifies the operational risk of invoking a tool.
+type DangerLevel string
+
+const (
+	// DangerLow indicates read-only or low-impact operations.
+	DangerLow DangerLevel = "low"
+	// DangerMedium indicates reversible or bounded state changes.
+	DangerMedium DangerLevel = "medium"
+	// DangerHigh indicates irreversible or externally visible side effects.
+	DangerHigh DangerLevel = "high"
+	// DangerCritical indicates privileged operations requiring strict gates.
+	DangerCritical DangerLevel = "critical"
+)
+
+// ToolMetadata declares governance, concurrency, durability, and recovery
+// semantics of a tool in one immutable descriptor.
+type ToolMetadata struct {
+	// Version is a descriptive version for observation and certification; it
+	// never affects durable replay.
+	Version string `json:"version,omitempty"`
+	// IntentVersion is the durable intent version folded into journaled
+	// intents. Change it only when replaying records of the old version would
+	// be wrong: a change refuses pending and completed records.
+	IntentVersion string `json:"intent_version,omitempty"`
+	ReadOnly      bool   `json:"read_only,omitzero"`
+	Idempotent    bool   `json:"idempotent,omitzero"`
+	// ConcurrentSafe declares that Invoke may run concurrently with other
+	// calls of the same turn and limits its own concurrency. It only permits
+	// concurrency; the builder also needs Loop.ParallelToolCalls >= 2.
+	ConcurrentSafe bool `json:"concurrent_safe,omitzero"`
+	// RequiresFreshState declares that the tool must not run on stale bound
+	// state. A Dispatcher requires input bindings for it and, after admission
+	// and approval, aborts the call if an injected cell is gone, expired or
+	// replaced by another version.
+	RequiresFreshState bool `json:"requires_fresh_state,omitzero"`
+	// EmitsEvents declares that Invoke emits the tool lifecycle observe events
+	// (tool_start, tool_end, tool_error, tool_replayed) itself, so Builder
+	// does not record them a second time.
+	EmitsEvents bool `json:"emits_events,omitzero"`
+	// DurableCalls declares that Invoke journals ToolInput.CallID under the
+	// host execution key and store, preserving child keys and replaying
+	// completed results. Dispatcher.Tools sets it; a bare Tool implies no
+	// recovery.
+	DurableCalls bool `json:"durable_calls,omitzero"`
+	// ReturnArgErrors declares that Invoke returns invalid model-supplied
+	// arguments to the model as a result for correction, so the host does not
+	// validate them beforehand.
+	ReturnArgErrors bool `json:"return_arg_errors,omitzero"`
+	// Interruptible declares that Invoke may call durable.Await
+	// mid-execution. It requires IntentVersion and excludes an explicit
+	// durable policy. Resuming reruns the whole tool, so side effects before
+	// Await that were not recorded via durable.Do are repeated.
+	Interruptible bool `json:"interruptible,omitzero"`
+	// Remote marks a tool executed by another process or service, such as
+	// an MCP or A2A remote. Its self-reported Danger, ReadOnly and
+	// PermissionScope are untrusted: a Dispatcher treats it as DangerHigh,
+	// not read-only, without a permission scope and with UntrustedOutput
+	// unless DispatchConfig.MetadataOverrides registers it.
+	Remote           bool        `json:"remote,omitzero"`
+	Danger           DangerLevel `json:"danger_level,omitempty"`
+	PermissionScope  string      `json:"permission_scope,omitempty"`
+	RollbackStrategy string      `json:"rollback_strategy,omitempty"`
+	// UntrustedOutput marks results that come from sources outside the
+	// host's control, such as web pages, search results or mail. After such a
+	// result enters the context, the Dispatcher asks for approval before any
+	// tool that is not ReadOnly runs. A tool can only mark itself untrusted;
+	// DispatchConfig.MetadataOverrides is the only way to clear it.
+	UntrustedOutput bool `json:"untrusted_output,omitzero"`
+	// Timeout replaces DispatchConfig.Timeout for calls through the
+	// Dispatcher when positive; 0 keeps the Dispatcher default.
+	Timeout time.Duration `json:"timeout,omitzero"`
+}
+
+// DescribedTool is implemented by tools that declare ToolMetadata. A tool
+// that does not implement it has zero-value metadata. Wrappers must forward
+// the wrapped tool's Descriptor.
+type DescribedTool interface {
+	Tool
+	Descriptor() ToolMetadata
+}
+
+// DescribeTool returns tool's ToolMetadata, or the zero value when tool is nil
+// or does not implement DescribedTool.
+func DescribeTool(tool Tool) ToolMetadata {
+	if described, ok := tool.(DescribedTool); ok {
+		return described.Descriptor()
+	}
+	return ToolMetadata{}
+}
 
 // Tool represents an executable tool that an agent can call.
 //
@@ -49,45 +142,6 @@ type Tool interface {
 	ArgsSchema() string
 }
 
-// DurableCallTool declares that Invoke journals ToolInput.CallID under the host
-// execution key and store, preserving child keys and replaying completed results.
-// Dispatcher.Tools implements this contract. A bare Tool does not imply recovery.
-type DurableCallTool interface {
-	Tool
-	SupportsDurableCalls() bool
-}
-
-// ArgumentErrorTool declares that Invoke returns invalid model-supplied
-// arguments to the model as a result for correction, so the host need not
-// reject them beforehand. Dispatcher.Tools implements this contract; wrappers
-// must forward it explicitly, otherwise the host still validates arguments
-// before the call.
-type ArgumentErrorTool interface {
-	Tool
-	ReturnsArgumentErrors() bool
-}
-
-// ConcurrentCallTool declares that Invoke may be executed concurrently by
-// multiple calls in the same turn and that the implementation limits its own
-// concurrency. Dispatcher.Tools implements this contract; wrappers must forward
-// it explicitly, otherwise Builder executes the turn's calls sequentially. The
-// declaration only permits concurrency; Builder also needs
-// WithParallelToolCalls(n>=2) to execute concurrently.
-type ConcurrentCallTool interface {
-	Tool
-	SupportsConcurrentCalls() bool
-}
-
-// ObservedCallTool declares that Invoke emits the tool lifecycle observe
-// events (tool_start, tool_end, tool_error, tool_replayed) itself.
-// Dispatcher.Tools implements this contract. Builder emits these events for
-// tools that do not declare it, so wrappers must forward it explicitly to
-// avoid recording each call twice.
-type ObservedCallTool interface {
-	Tool
-	EmitsToolEvents() bool
-}
-
 // ValidatableTool is an optional interface a tool can implement to provide
 // custom input validation logic.
 //
@@ -101,7 +155,7 @@ type ObservedCallTool interface {
 //	func (t *MyTool) Validate(ctx context.Context, input *ToolInput) error {
 //	    // Custom validation logic
 //	    if val, ok := input.Args["amount"].(float64); ok && val < 0 {
-//	        return agentErrors.NewToolValidationError(t.Name(), "amount must be non-negative")
+//	        return agentErrors.New(agentErrors.KindInvalidInput, "amount must be non-negative")
 //	    }
 //	    return nil
 //	}
@@ -180,8 +234,10 @@ type ToolOutput struct {
 	// model context as a user message after this batch of tool results.
 	AdditionalContext []string `json:"additional_context,omitempty"`
 
-	// Labels is reserved for data source and trust labels (such as source=web,
-	// trust=untrusted) that policies can act on; it is not propagated yet.
+	// Labels carries data source and trust labels. A result labeled
+	// trust=untrusted taints the run like a tool with UntrustedOutput, and
+	// source names where it came from; the Dispatcher sets both on results of
+	// untrusted tools. A label cannot mark a result trusted.
 	Labels map[string]string `json:"labels,omitempty"`
 }
 

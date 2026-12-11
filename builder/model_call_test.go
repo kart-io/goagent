@@ -11,7 +11,6 @@ import (
 
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -20,7 +19,7 @@ func TestBudgetCoversParentChildAndSummary(t *testing.T) {
 	require.NoError(t, err)
 	ctx := budget.WithController(context.Background(), c)
 	parent := nativeModel([]*llm.StreamChunk{{Delta: "p"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 3}}})
-	_, err = readJournaledTurn(ctx, 0, parent, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+	_, err = readJournaledTurn(ctx, 0, parent, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 	require.NoError(t, err)
 	start := make(chan struct{})
 	errs := make(chan error, 2)
@@ -31,7 +30,7 @@ func TestBudgetCoversParentChildAndSummary(t *testing.T) {
 			defer wg.Done()
 			<-start
 			m := nativeModel([]*llm.StreamChunk{{Delta: "child"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 4}}})
-			_, e := readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+			_, e := readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 			errs <- e
 		}()
 	}
@@ -43,7 +42,7 @@ func TestBudgetCoversParentChildAndSummary(t *testing.T) {
 		if e == nil {
 			success++
 		} else {
-			require.ErrorIs(t, e, agentErrors.ErrModelBudgetExceeded)
+			require.ErrorIs(t, e, budget.ErrModelBudgetExceeded)
 		}
 	}
 	require.Equal(t, 1, success)
@@ -62,7 +61,7 @@ func TestReplayUsageIsNotNewCost(t *testing.T) {
 	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store), c)
 	model := nativeModel([]*llm.StreamChunk{{Delta: "answer"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 8}}})
 	for range 2 {
-		_, err = readJournaledTurn(ctx, 0, model, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+		_, err = readJournaledTurn(ctx, 0, model, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 		require.NoError(t, err)
 	}
 	require.Len(t, model.requests, 1)
@@ -80,7 +79,7 @@ func TestFailedModelUsageReconciliation(t *testing.T) {
 	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store), c)
 	m := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "length", Usage: &llm.Usage{TotalTokens: 19}}})
 	for range 2 {
-		_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+		_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 		require.Error(t, err)
 	}
 	require.Len(t, m.requests, 1)
@@ -96,7 +95,7 @@ func TestDurableModelRejectsMemoryBudget(t *testing.T) {
 	require.NoError(t, err)
 	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store), c)
 	m := nativeModel()
-	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 	require.ErrorContains(t, err, "durable")
 	require.Empty(t, m.requests)
 }
@@ -124,9 +123,9 @@ func TestUsageRegistrationFailureReplaysSavedModel(t *testing.T) {
 	require.NoError(t, err)
 	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store), c)
 	m := nativeModel([]*llm.StreamChunk{{Delta: "answer"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 8}}})
-	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 	require.ErrorContains(t, err, "usage save failed")
-	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, m.requests, 1)
 	s, err := c.Snapshot(ctx)
@@ -140,7 +139,7 @@ func TestMemoryBudgetDoesNotTreatHostKeyAsReplay(t *testing.T) {
 	ctx := budget.WithController(durable.WithExecutionKey(context.Background(), "host-node"), c)
 	m := nativeModel([]*llm.StreamChunk{{Done: true, Content: "one", FinishReason: "stop"}}, []*llm.StreamChunk{{Done: true, Content: "two", FinishReason: "stop"}})
 	for range 2 {
-		_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, func(AgentEvent) error { return nil })
+		_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
 		require.NoError(t, err)
 	}
 	require.Len(t, m.requests, 2)
@@ -163,7 +162,7 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 			if !replay {
 				model.chunks = []*llm.StreamChunk{{Delta: answer}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 7}}}
 			}
-			agent, err := NewSimpleBuilder(model).WithDurableScope(answer).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: answer}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(ctx, "same question")
 			require.NoError(t, err)
@@ -174,10 +173,10 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 		}
 		if !replay {
 			model := &eventModel{MockLLMClient: NewMockLLMClient()}
-			agent, err := NewSimpleBuilder(model).WithDurableScope("over-budget").Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "over-budget"}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "same question")
-			require.ErrorIs(t, err, agentErrors.ErrModelBudgetExceeded)
+			require.ErrorIs(t, err, budget.ErrModelBudgetExceeded)
 			require.Nil(t, model.request)
 		}
 		ledger, err := controller.Snapshot(ctx)

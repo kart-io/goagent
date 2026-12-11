@@ -1,6 +1,6 @@
 // Command slogx shows how a host wires github.com/kart-io/slogx into goagent.
 //
-// slogx.Init configures the process-wide logger; Builder.WithLogger then
+// slogx.Init configures the process-wide logger; builder.IdentityConfig.Logger then
 // writes every run event (agent, model call, tool call, usage) as one JSON
 // record carrying run_id, path, duration and error kind, never inputs or
 // outputs. With DEEPSEEK_API_KEY set the example calls DeepSeek, otherwise a
@@ -55,12 +55,7 @@ func run(ctx context.Context, logs io.Writer, apiKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agent, err := builder.NewSimpleBuilder(client).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是电商客服。回答发货问题前必须调用 lookup_order 查询订单。").
-		WithTools(lookupOrder()).
-		WithMaxIterations(3).
-		WithLogger(logger).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, SystemPrompt: "你是电商客服。回答发货问题前必须调用 lookup_order 查询订单。", Tools: []interfaces.Tool{lookupOrder()}, Identity: builder.IdentityConfig{Logger: logger}, Loop: builder.LoopConfig{Timeout: 5 * time.Minute, MaxIterations: 3}})
 	if err != nil {
 		return "", err
 	}

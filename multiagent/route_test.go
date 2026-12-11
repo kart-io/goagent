@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/workflow"
 )
 
 func fixed(name string, err error) func(context.Context, record) (string, error) {
@@ -46,9 +46,9 @@ func TestGuardRouteTargets(t *testing.T) {
 }
 
 func TestGuardRouteOrder(t *testing.T) {
-	invalid := fmt.Errorf("%w：无法识别", agentErrors.ErrInvalidRoute)
+	invalid := fmt.Errorf("%w：无法识别", ErrInvalidRoute)
 	other := errors.New("存储不可用")
-	limit := fmt.Errorf("%w: review loop limit 3", agentErrors.ErrWorkflowMaxSteps)
+	limit := fmt.Errorf("%w: review loop limit 3", workflow.ErrWorkflowMaxSteps)
 	for _, tc := range []struct {
 		name     string
 		next     func(context.Context, record) (string, error)
@@ -57,15 +57,15 @@ func TestGuardRouteOrder(t *testing.T) {
 		wantErr  error
 	}{
 		{"无效错误转兜底", fixed("a", invalid), "human", "human", nil},
-		{"无效错误无兜底", fixed("a", invalid), "", "", agentErrors.ErrInvalidRoute},
+		{"无效错误无兜底", fixed("a", invalid), "", "", ErrInvalidRoute},
 		{"其他错误原样返回", fixed("a", other), "human", "", other},
-		{"ErrMaxSteps 原样返回", fixed("", limit), "human", "", agentErrors.ErrWorkflowMaxSteps},
+		{"ErrMaxSteps 原样返回", fixed("", limit), "human", "", workflow.ErrWorkflowMaxSteps},
 		{"FINISH 映射为 END", fixed(constants.MultiagentFinish, nil), "human", constants.WorkflowEnd, nil},
 		{"成员", fixed("b", nil), "human", "b", nil},
 		{"未知名转兜底", fixed("x", nil), "human", "human", nil},
-		{"未知名无兜底", fixed("x", nil), "", "", agentErrors.ErrInvalidRoute},
-		{"END 字面值按无效", fixed(constants.WorkflowEnd, nil), "", "", agentErrors.ErrInvalidRoute},
-		{"Supervisor 名按无效", fixed("sup", nil), "", "", agentErrors.ErrInvalidRoute},
+		{"未知名无兜底", fixed("x", nil), "", "", ErrInvalidRoute},
+		{"END 字面值按无效", fixed(constants.WorkflowEnd, nil), "", "", ErrInvalidRoute},
+		{"Supervisor 名按无效", fixed("sup", nil), "", "", ErrInvalidRoute},
 		{"兜底名按无效路由转兜底", fixed("human", nil), "human", "human", nil},
 	} {
 		route, _, err := GuardRoute(tc.next, []string{"a", "b"}, tc.fallback)

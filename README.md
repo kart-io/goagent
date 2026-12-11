@@ -62,11 +62,11 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 ## Features
 
 - **Skills loading** - standalone read-only `skills.Catalog` for metadata, instructions and resources, with an optional `load_skill` tool. See the [Skills guide](docs/guides/SKILLS.md).
-- **One execution entry** - `agent.AsRunnable()` serves `Invoke`, `Stream`, `Batch` and `Pipe` from the same stream source, so tools, retrieval, middleware and callbacks run on one path.
+- **One execution entry** - `agent.AsRunnable()` serves `Invoke`, `Stream`, `Batch` and `Pipe` from the same stream source, so tools, retrieval, middleware and hooks run on one path.
 - **Native tool loop** - the model picks tools or answers in a single streaming request (OpenAI, DeepSeek, Gemini and Anthropic providers, plus the Kimi, SiliconFlow and Ollama presets); optional parallel tool calls and direct-return tools.
-- **Loop extension points** - PreStep, Request, RequestError, TurnStopping hooks, prompt sections/contexts, and a running `Handle` that accepts Steer/Inject/Redirect/Followup.
+- **Loop extension points** - PreStep, Request, RequestError, Response, TurnStopping hooks, prompt sections/contexts, and a running `Handle` that accepts Steer/Inject/Redirect/Followup.
 - **Durable execution** - `core/durable` journals model turns and tool calls; `workflow.Graph` compiles typed graphs with branches, parallel joins, bounded loops and approval resume.
-- **Human in the loop** - approval gates accept validated human input via `DurableGraph.Resume`; nodes, parallel branches, interruptible tools and nested graphs pause mid-execution with `durable.AwaitInput` and resume from the checkpoint. See the [HITL guide](docs/guides/HUMAN_IN_THE_LOOP.md).
+- **Human in the loop** - approval gates accept validated human input via `DurableGraph.Resume`; nodes, parallel branches, interruptible tools and nested graphs pause mid-execution with `durable.Await[T]` (via a typed `durable.WaitToken[T]`) and resume from the checkpoint. See the [HITL guide](docs/guides/HUMAN_IN_THE_LOOP.md).
 - **Governance** - root request budgets (`core/budget`), `tools.Dispatcher`/`Pipeline` with approvals, guards and admission limits, tool-result offloading, session logs (`core/session`).
 - **LLM providers** - OpenAI (and compatible endpoints), DeepSeek and Gemini support `AsRunnable` and the native tool loop; Kimi, SiliconFlow and Ollama are OpenAI-compatible presets with the same support, and Anthropic uses the official SDK with the same support. See the [provider table](docs/README.md#llm-providers).
 - **Observability** - read-only execution events (`core/observe`) and OpenTelemetry integration (`observability`).
@@ -100,11 +100,14 @@ func main() {
         log.Fatal(err)
     }
 
-    agent, err := builder.NewSimpleBuilder(client).
-        WithSystemPrompt("You are a helpful assistant.").
-        WithMaxIterations(6).
-        WithTimeout(30 * time.Second).
-        Build()
+    agent, err := builder.Build(context.Background(), builder.Spec{
+        Client:       client,
+        SystemPrompt: "You are a helpful assistant.",
+        Loop: builder.LoopConfig{
+            MaxIterations: 6,
+            Timeout:       30 * time.Second,
+        },
+    })
     if err != nil {
         log.Fatal(err)
     }
@@ -132,14 +135,25 @@ weather := tools.NewFunctionTool(
     },
 )
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("You can look up the weather.").
-    WithTools(weather).
-    WithMaxIterations(6). // includes the final answer
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
-        return time.Duration(retry) * 200 * time.Millisecond
-    })).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "You can look up the weather.",
+    Tools:        []interfaces.Tool{weather},
+    Loop: builder.LoopConfig{
+        MaxIterations:        6, // includes the final answer
+        MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{
+            {
+                Spec: tools.HookSpec{Name: "retry-transient"},
+                Hook: builder.RetryTransient(3, func(retry int) time.Duration {
+                    return time.Duration(retry) * 200 * time.Millisecond
+                }),
+            },
+        },
+    },
+})
 if err != nil {
     return err
 }
@@ -164,7 +178,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // transient text; may precede a tool call
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // final result after middleware and callbacks
+        fmt.Println(chunk.Data.Result) // final result after middleware
     }
 }
 return ctx.Err()
@@ -184,32 +198,32 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever, a Retrieve
 
 ### Grounded RAG
 
-`WithRetriever(retriever, builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000})` retrieves evidence for every request and returns provenance in the output metadata key `retrieval_sources`. Retrievers satisfy `interfaces.DocumentRetriever`; implementations live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval). See the [RAG and streaming guide](docs/guides/GROUNDED_RAG_AND_STREAMING.md).
+Setting `Spec.Retriever` and `Spec.Retrieval` (`builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000}`) retrieves evidence for every request and returns provenance in the output metadata key `retrieval_sources`. Retrievers satisfy `interfaces.DocumentRetriever`; implementations live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval). See the [RAG and streaming guide](docs/guides/GROUNDED_RAG_AND_STREAMING.md).
 
 ### Running Handle and Loop Hooks
 
-With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`WithPreStep`, `WithIdentifiedPreStep`, `WithRequestHook`, `WithRequestError`, `WithTurnStopping`, `WithPromptSections`, `WithPromptContexts`), tool-result offloading (`WithOffload`) and session logs (`WithSessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
+With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` runs in the background and returns a `*builder.Handle` (`Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`). `PendingInputs` snapshots queued, unclaimed input; it is not a durable delivery receipt. Hooks (`Hooks.PreStep`, `Hooks.ToolFilters`, `Hooks.RequestHooks`, `Hooks.RequestErrorHooks`, `Hooks.ResponseHooks`, `Hooks.TurnStopping`, `Context.PromptSections`, `Context.PromptContexts`), tool-result offloading (`Context.Offloads`) and session logs (`Context.SessionLog`) are described in the [builder README](builder/README.md), the [context policy guide](docs/guides/CONTEXT_POLICY.md) and [core/session](core/session/README.md).
 
 ### Durable Execution and Orchestration
 
 - [Native orchestration](docs/guides/NATIVE_ORCHESTRATION.md) - `workflow.Graph`, durable graphs via `AsRunnable`, branch-level resume and `tools.Dispatcher`.
 - [Human in the loop](docs/guides/HUMAN_IN_THE_LOOP.md) - approval with human input, mid-execution interrupts, checkpoint and failure semantics; offline examples: `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt`.
 - [Workflow](workflow/README.md) - typed graphs, branches, parallel joins and bounded loops.
-- [Multi-agent usage](docs/guides/MULTI_AGENT_USAGE.md) - `WithUsageHook` for per-attempt tokens and cumulative statistics, agent identity and unified accounting; examples: [goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
-- [Multi-agent patterns](docs/guides/MULTI_AGENT_PATTERNS.md) - `multiagent`: Sequential, Loop, RouterSupervisor, `ParallelStep`, `SupervisorTools` and the text relay layer on top of `workflow`; offline example: `go run ./examples/multi-agent-patterns`.
-- [Composable orchestration](docs/guides/COMPOSABLE_ORCHESTRATION.md) - wrap a child agent or `workflow.DurableGraph` as a tool with `tools.NewRunnableToolFactory`; a child waiting for approval suspends the parent with `agentErrors.ErrAgentWaiting`.
+- [Multi-agent usage](docs/guides/MULTI_AGENT_USAGE.md) - `Identity.UsageHook` for per-attempt tokens and cumulative statistics, agent identity and unified accounting; examples: [goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
+- [Multi-agent patterns](docs/guides/MULTI_AGENT_PATTERNS.md) - `multiagent`: Sequential, Loop, RouterSupervisor, `ParallelStep`, `HandoffPacket` / `HandoffTools` (C4/C5 isolation), and `AdversarialReview` (C3) on top of `workflow`; offline example: `go run ./examples/multi-agent-patterns`.
+- [Composable orchestration](docs/guides/COMPOSABLE_ORCHESTRATION.md) - wrap a child agent or `workflow.DurableGraph` as a tool with `tools.NewRunnableToolFactory`; a child waiting for approval suspends the parent with `builder.ErrAgentWaiting`.
 - [Agent composition and input boundaries](docs/guides/AGENT_COMPOSITION.md) - direct workflows, child-agent tools, pending input and completion scopes.
-- [Host integration](docs/guides/HOST_INTEGRATION.md) - `execution.NewScope` + `execution.ConfigureBuilder` + `BuildContext`; offline example: `go run ./examples/execution-scope`.
-- [Final validation, governance setup and upgrade checks](docs/guides/EXECUTION_ACCEPTANCE.md) - final-output validation, governed builders, recovery manifests and scale benchmarks.
+- [Host integration](docs/guides/HOST_INTEGRATION.md) - `execution.NewScope` + `execution.ConfigureSpec` + `builder.Build`; offline example: `go run ./examples/execution-scope`.
+- [Final validation, governance setup and upgrade checks](docs/guides/EXECUTION_ACCEPTANCE.md) - final-output validation, governed specs, recovery manifests and scale benchmarks.
 - [Extension contract](docs/guides/EXTENSION_CONTRACT.md) and [execution governance](docs/guides/EXECUTION_GOVERNANCE.md) - budgets, diagnostics and resource limits.
 
 ## Packages
 
 | Package | Description |
 |---------|-------------|
-| [builder](builder/) | Fluent agent construction, native tool loop, hooks, `Handle` |
+| [builder](builder/) | Declarative `Spec` agent construction, native tool loop, hooks, `Handle` |
 | [builder/contextpolicy](builder/contextpolicy/) | Tool-result offloading (`Offload`) |
-| [core](core/) | `Runnable`/`StreamRunnable`, callbacks, state; subpackages `durable`, `budget`, `session`, `observe`, `middleware` |
+| [core](core/) | `Runnable`/`StreamRunnable`, panic handling, state; subpackages `durable`, `budget`, `session`, `observe`, `middleware` |
 | [execution](execution/) | Host scope: run/session identity, journal, budget, deadline, observer |
 | [workflow](workflow/) | Typed graph compilation and durable graphs |
 | [llm](llm/) | Client interfaces, options; `llm/providers` implementations |
@@ -221,7 +235,7 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 | [evaluation/agentbench](evaluation/agentbench/README.md) | Reproducible task evaluation |
 | [testing](testing/) | Mocks, test utilities and session-log replay |
 
-Other packages: `cache`, `errors`, `interfaces`, `parsers`, `store`, `middleware`, `devtools`, `utils`.
+Other packages: `cache`, `errors`, `interfaces`, `parsers`, `store`, `devtools`, `utils`.
 
 ## Documentation
 

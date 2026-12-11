@@ -33,8 +33,8 @@ type Message struct {
 	// ProviderState preserves opaque response parts (e.g. Gemini signatures).
 	// Replay unchanged with the matching assistant content and tool calls.
 	ProviderState *ProviderState `json:"provider_state,omitzero"`
-	// Images are sent with the message. The OpenAI-compatible family supports
-	// them; Anthropic, native Gemini and DeepSeek reject them.
+	// Images are sent with the message. OpenAI-compatible, Anthropic and native
+	// Gemini providers support them; DeepSeek rejects them.
 	Images []ImagePart `json:"images,omitempty"`
 }
 
@@ -107,7 +107,7 @@ type LLMOptions struct {
 	APIKey         string          `json:"api_key"`                   // API key
 	BaseURL        string          `json:"base_url,omitempty"`        // custom API endpoint
 	Model          string          `json:"model"`                     // default model
-	EmbeddingModel string          `json:"embedding_model,omitempty"` // Separate embedding model, used by OpenAI and Gemini.
+	EmbeddingModel string          `json:"embedding_model,omitempty"` // Separate embedding model, used by OpenAI, Gemini and DeepSeek.
 	// EmbeddingDimensions requests a vector size from OpenAI-family and Gemini embeddings; 0 leaves it to the model.
 	EmbeddingDimensions int `json:"embedding_dimensions,omitempty"`
 	// EmbeddingRetries is set by WithEmbeddingRetries; negative values are
@@ -123,10 +123,10 @@ type LLMOptions struct {
 	// Network settings.
 	Timeout int `json:"timeout"` // request timeout in seconds
 	// StreamIdleTimeout is the maximum gap between two data receipts in a streaming
-	// response, and StreamTimeout is the upper bound on the total duration of one
+	// response, excluding time spent waiting for the caller to read, and StreamTimeout is the upper bound on the total duration of one
 	// streaming request; when exceeded, the stream is aborted with a retryable
-	// timeout error. 0 means no limit. They currently apply to OpenAI-compatible
-	// tool streams (including DeepSeek).
+	// timeout error. 0 means no limit. They apply to OpenAI-compatible (including
+	// DeepSeek), Anthropic, and Gemini streams.
 	StreamIdleTimeout time.Duration `json:"stream_idle_timeout,omitzero"`
 	StreamTimeout     time.Duration `json:"stream_timeout,omitzero"`
 	// DisableStreamUsage stops OpenAI-compatible streaming requests (including

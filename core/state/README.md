@@ -2,84 +2,85 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-This package defines the `State` interface for agent state and two implementations. `AgentState` is a mutex-guarded key/value map; it is the default state type of the Builder (`core.State`, `core.AgentState` and `core.NewAgentState` are aliases of this package) and the `State` carried by `core/middleware` requests. `TypedState` adds a `StateSchema` with field types, required fields, defaults, custom validators and strict mode, plus a versioned JSON envelope. State is in-process only; this package does not persist anything.
+This package defines `UnifiedState`, the runtime state of an agent. It splits state into three planes plus a run-level taint set:
+
+- **Narrative**: the immutable `GoalAnchor` (goal, non-goals, hard constraints, acceptance criteria) and a ledger cursor that only moves forward.
+- **Mechanical**: `MechanicalState`, authoritative parameters such as order IDs or amounts, stored as `StateCell`s with provenance (producing tool, call ID, receipt), version and expiry. The model cannot overwrite these through free-form text, and compaction does not touch them.
+- **Workspace**: `PlanWorkspace`, a typed plan DAG of `PlanStep`s with status transitions and review records.
+
+The Builder keeps one `UnifiedState` per agent (`Spec.State`, default `NewUnifiedState(GoalAnchor{})`) and binds its mechanical plane to the context of every execution, where tools and the tool Dispatcher read it with `MechanicalStateFrom`. State lives in process; persistence across processes goes through the Builder's `Spec.Context.SessionState`, which records the state's JSON in the session log.
 
 ## Usage
 
 ```go
 import (
-    "fmt"
+    "time"
 
-    "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/core/state"
 )
 
-s := state.NewAgentState()
-s.Set("user_id", "u1")
-s.Update(map[string]interface{}{"turn": 1, "tags": []string{"a"}})
+us := state.NewUnifiedState(state.GoalAnchor{
+    GoalID:    "refund-42",
+    Objective: "Refund order A-42",
+})
 
-if name, ok := s.GetString("user_id"); ok {
-    fmt.Println(name)
+order := state.CellRef{Scope: "tenant-1", Key: "order_id"}
+err := us.Mechanical.SetCell(state.StateCell{
+    Scope: order.Scope, Key: order.Key, Value: "A-42",
+    Provenance: state.Provenance{ProducerTool: "lookup_order", CallID: "call-1", Version: 1},
+})
+if err != nil {
+    return err
 }
-snap := s.Snapshot() // copy of the map, safe to modify
-clone := s.Clone()   // deep copy
-fmt.Println(len(snap), clone.Size())
+
+// Before a side effect, require the cell to exist, be at least version 1 and not expired.
+cell, err := us.Mechanical.RequireFresh(order, 1, time.Now())
+if err != nil {
+    return err
+}
+_ = cell.Value
 ```
 
-Schema-validated state:
+Inside a tool, read the plane the agent bound to the context:
 
 ```go
-schema := state.NewStateSchema("order", "v1").
-    AddField(&state.FieldSchema{Name: "id", Type: state.FieldTypeString, Required: true}).
-    AddField(&state.FieldSchema{Name: "qty", Type: state.FieldTypeInt, Default: 1}).
-    WithStrictMode()
-
-ts := state.NewTypedState(schema) // qty starts at its default
-if err := ts.Set("id", "o-1"); err != nil {
-    return err
+m, ok := state.MechanicalStateFrom(ctx)
+if !ok {
+    return nil, errors.New("no mechanical state bound")
 }
-if err := ts.Set("unknown", true); err != nil {
-    fmt.Println("rejected:", err) // strict mode rejects undefined fields
-}
-qty, err := ts.GetInt("qty") // int64
-if err != nil {
-    return err
-}
-fmt.Println(qty)
-
-data, err := json.Marshal(ts) // {"schema_name":"order","schema_version":"v1","data":{...}}
-if err != nil {
-    return err
-}
-restored := state.NewTypedState(schema)
-return json.Unmarshal(data, restored)
+cell, err := m.RequireFresh(order, 1, time.Now())
 ```
 
 ## Key API
 
 | Identifier | Description |
 |---|---|
-| `State` | Interface: `Get`, `Set`, `Update`, `Snapshot`, `Clone`, `Delete`, `Clear`, `Keys`, `Size` |
-| `NewAgentState()` / `NewAgentStateWithData(m)` | Thread-safe `State` implementation |
-| `AgentState.GetString`, `GetInt`, `GetFloat64`, `GetBool`, `GetMap`, `GetSlice` | Typed getters; return false when missing or of another type |
-| `NewStateSchema(name, version)` | Schema; `AddField`, `WithStrictMode`, `Validate(map)` |
-| `FieldSchema` / `FieldType` | Field definition (`Type`, `Required`, `Default`, `ItemType`, `ObjectSchema`, `Validator`) and the `FieldType*` constants |
-| `NewTypedState(schema)` | Schema-validated state; `Set`, `SetBatch`, `FromMap`, `ToMap`, `GetString`/`GetInt`/`GetFloat`/`GetBool` |
-| `TypedState.IsDirty` / `MarkClean` | Unsaved-change flag for the caller's own persistence |
-| `NewSchemaRegistry()` / `GlobalSchemaRegistry()` | Schemas keyed by name and version; `Register`, `Get`, `CreateState` |
-| `StateEnvelope` | JSON shape written by `TypedState.MarshalJSON` |
+| `NewUnifiedState(anchor)` | State with the given goal anchor and empty mechanical and workspace planes |
+| `UnifiedState.Mechanical` / `Workspace` | The mechanical and workspace planes |
+| `UnifiedState.Anchor`, `Narrative`, `AdvanceLedger` | Read the narrative plane; move the ledger cursor forward (`UnmarshalJSON` replaces the whole state, so restoring an earlier session turn can move it back) |
+| `UnifiedState.AddTaint`, `TaintedBy` | Run-level set of untrusted source labels; it only grows. The tool Dispatcher adds to it and asks for approval before non-read-only tools while it is non-empty |
+| `UnifiedState.Clone`, `MarshalJSON`, `UnmarshalJSON` | Deep copy and JSON round trip of all planes |
+| `GoalAnchor.Validate` | Requires a non-empty `GoalID` and `Objective` |
+| `GoalAnchor.RequiredWrites` | Cells the goal must write through the tool Dispatcher's writeback gate; `workflow.PlanExecutor` checks them when the plan completes |
+| `WritebackScope` / `WritebackReceipt` | Scope and value of the immutable receipt cells the writeback gate records; the written cell's `Provenance.ReceiptRef` names its receipt |
+| `MechanicalState.SetCell`, `GetCell`, `RequireFresh`, `Snapshot`, `Clone` | Write, read, check freshness and copy cells |
+| `CellRef` / `StateCell` / `Provenance` | Cell coordinate (`Scope`, `Key`), value with provenance, and the producing call |
+| `WithMechanicalState(ctx, m)` / `MechanicalStateFrom(ctx)` | Bind and read the mechanical plane in a context |
+| `WithUnifiedState(ctx, u)` / `UnifiedStateFrom(ctx)` | Bind the whole state (its mechanical plane included) and read it back; the tool Dispatcher records and checks taint through it |
+| `NewPlanWorkspace()` | Plan DAG; `SetSteps`, `ReadySteps`, `MarkStatus`, `Review`, `Replan`, `ReplanScope`, `SyncBlocked`, `Steps` |
+| `PlanStep` / `StepStatus` / `ReviewRecord` | Plan step, the `Step*` status constants, and the record that leaves `StepNeedsReview` |
 
 ## Behavior Notes
 
-- `AgentState` and `TypedState` are guarded by `sync.RWMutex` and safe for concurrent use.
-- `AgentState.Clone` deep-copies maps and slices; other complex values are copied through a JSON round trip into their original type, and kept as is when that round trip fails.
-- `AgentState.UnmarshalJSON` replaces all values and restores generic JSON types (numbers as `float64`, objects as maps). To restore original types, define a custom `State` with its own JSON methods.
-- `TypedState.Set` validates defined fields; undefined fields are rejected only in strict mode. `SetBatch` and `FromMap` validate the whole map first (including required fields); `FromMap` replaces all data and clears the dirty flag.
-- `TypedState.Delete` refuses to delete a required field. `TypedState.Clone` copies the map but not the values inside it.
-- `TypedState.UnmarshalJSON` fails on a schema version mismatch, restores `int`, `bytes` and `time` fields to their declared types, and replaces the state only after every field decodes and validates.
-- `SchemaRegistry.Register` returns an error when the same name and version is already registered.
+- All planes are guarded by `sync.RWMutex` and safe for concurrent use. Getters return deep copies.
+- `SetCell` requires `Scope`, `Key`, `ProducerTool` and `CallID`, fills a zero `CapturedAt`, refuses to overwrite an `Immutable` cell, and refuses a positive version lower than the stored one.
+- `RequireFresh` fails when the cell is missing, its version is below `minVersion`, or `ValidUntil` has passed.
+- `UnifiedState.UnmarshalJSON` validates the whole input first and leaves the state unchanged on error. It restores the mechanical and workspace planes in place, so pointers taken earlier (including one bound with `WithMechanicalState`) see the restored cells. Restored values are generic JSON types (numbers as `float64`, objects as maps).
+- The Builder rejects an execution whose context already carries a mechanical or unified state bound by the host, rather than silently replacing it. A nested agent (run from inside another agent's tool) shadows the outer agent's state with its own; the outer state is visible again after the nested run returns. The nested agent starts with the outer taint and adds its own taint back to the outer state when it returns.
+- `PlanWorkspace.SetSteps` rejects cycles, unknown dependencies and duplicate IDs. A step in `StepNeedsReview` leaves only through `Review`, which needs a reviewer, a conclusion and at least one evidence reference.
+- `Replan(failedID, replacement)` replaces only the failed step and its descendants (`ReplanScope` lists them); steps outside that scope cannot change, and a scope that reaches below a `StepNeedsReview` step is refused with `KindConflict`. `SyncBlocked` marks pending and ready steps downstream of a `StepNeedsReview` step as `StepBlocked` and returns them to pending once the review is gone. `workflow.PlanExecutor` drives these calls.
 
 ## See Also
 
-- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `NewAgentBuilder[S core.State]`, `WithState`, custom state types
+- [Builder API Reference](../../docs/guides/BUILDER_API_REFERENCE.md): `Spec.State`, `GetState`, `Spec.Context.SessionState`
 - [middleware](../middleware/README.md): `MiddlewareRequest.State`

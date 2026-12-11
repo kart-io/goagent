@@ -12,15 +12,15 @@
 go run ./examples/execution-scope
 ```
 
-典型顺序是 `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `execution.ConfigureBuilder(b, scope, agentID)` → `b.BuildContext(runCtx)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`。每一步都检查错误，并对 Bind 返回的取消函数使用 defer。ConfigureBuilder 返回配置后的 Builder；泛型参数由 Builder 推导。Builder 是可变对象，不应并发配置。
+典型顺序是 `execution.NewScope(config)` → `scope.Bind(requestCtx)` → `spec, err := execution.ConfigureSpec(spec, scope, agentID)` → `agent, err := builder.Build(runCtx, spec)` → `agent.AsRunnable().Invoke/Stream(runCtx, input)`。每一步都检查错误，并对 Bind 返回的取消函数使用 defer。在处理器或钩子内部，可通过 `execution.FromContext(ctx)` / `execution.MustFromContext(ctx)` 读取已绑定的 Scope，并通过 `execution.Report(ctx, err)` 上报边界错误。
 
-`BuildContext(ctx)` 拒绝 nil、已取消和已超时上下文，将同一上下文传入检查点初始化和 OnStart 回调，并在存储操作、各回调返回后检查取消。旧 `Build()` 仍使用 Background。框架不能强制中断忽略上下文的同步实现，也不回滚初始化回调已经发生的外部效果。宿主应使用支持上下文的存储与回调。
+`builder.Build(ctx, spec)` 一次性校验完整 `builder.Spec`，拒绝 nil、已取消和已超时上下文，并在返回前再次检查取消。框架不能强制中断忽略上下文的同步实现；宿主应使用支持上下文的存储。
 
 ## 身份与恢复
 
 - `Config.RunID` 必填且无首尾空白；Budget 的 RootKey 必须与 RunID 一致。恢复时保留 RunID、agentID、预算版本和配置。
 - SessionID 为空时使用 RunID；显式 SessionID 作为宿主会话身份保留。多个运行可以共享会话，宿主仍须协调不同 Agent 实例对同一会话的并发写入。
-- `ConfigureBuilder` 设置会话与持久作用域，之后不要另行覆盖这些身份。工作流的 `RunRequest.RunID` 使用 `scope.RunID()`；节点执行键继续由图派生，不能全部替换成根 RunID。
+- `execution.ConfigureSpec` 在返回的 `builder.Spec` 上设置会话与持久作用域，之后不要另行覆盖这些身份。工作流的 `RunRequest.RunID` 使用 `scope.RunID()`；节点执行键继续由图派生，不能全部替换成根 RunID。
 - `observe.RunIDFromContext(ctx)` 可以读取观察身份。Bind 检查已有执行键、会话、观察身份和预算冲突。
 
 每次 Bind 使用新的宿主请求上下文；不要重用上次已绑定的上下文。任何预绑定 Journal 都会被拒绝，包括没有执行键的 Journal；这防止宿主请求误继承其他运行的日志。已有匹配的裸身份及同一预算控制器可接受。
@@ -37,11 +37,11 @@ Builder 的持久化入口各管一件事，不能相互替代：
 
 | 关注点 | 入口 | 行为 |
 |---|---|---|
-| 运行中途崩溃恢复 | Scope 的 Journal 与 `WithDurableScope` | 记录模型与工具调用，以同一执行键恢复时回放已完成操作 |
-| 对话历史 | `WithSessionLog` | 历史从会话日志推导；SessionLog 可同时作为 durable 日志（`session.DurableStore`） |
-| 轮次之间的业务状态 | `WithState` | 默认只在进程内保留；`WithSessionState` 让状态随会话日志跨进程恢复，否则由宿主持久化，或作为经 `workflow.Graph[T].CompileDurable` 编译的图的状态 |
+| 运行中途崩溃恢复 | Scope 的 Journal 与 `Identity.DurableScope` | 记录模型与工具调用，以同一执行键恢复时回放已完成操作 |
+| 对话历史 | `Context.SessionLog` | 历史从会话日志推导；SessionLog 可同时作为 durable 日志（`session.DurableStore`） |
+| 轮次之间的业务状态 | `Spec.State` | 默认只在进程内保留；`Context.SessionState` 让状态随会话日志跨进程恢复，否则由宿主持久化，或作为经 `workflow.Graph[T].CompileDurable` 编译的图的状态 |
 
-持久日志只回放操作结果，不保存 `WithState` 的状态。
+持久日志只回放操作结果，不保存 `Spec.State` 的状态。
 
 ## 开销与验收
 
@@ -55,7 +55,7 @@ go run ./evaluation/executionbench/cmd/run -operations=10,100,1000 -modes=none,m
 
 ## 受治理工具流
 
-需要显式授权和有限根预算、准入与排队时，使用 `execution.NewGovernedBuilder`，并以同一个Scope.Bind执行；工具通过WithDispatcher统一提供，禁止混入WithTools。它返回常规Builder和静态治理报告，不建立新运行引擎或接管资源。见[完整指南](EXECUTION_ACCEPTANCE_CN.md#标准治理装配)与[离线示例](../../examples/execution-governed/main.go)。
+需要显式授权和有限根预算、准入与排队时，使用 `execution.NewGovernedSpec`，并在同一个 `scope.Bind` 下构建并执行；工具通过 `Spec.Dispatcher` 统一提供，禁止混入 `Spec.Tools`。它返回 `builder.Spec` 和静态治理报告，不建立新运行引擎或接管资源。见[完整指南](EXECUTION_ACCEPTANCE_CN.md#标准治理装配)与[离线示例](../../examples/execution-governed/main.go)。
 
 ## 日志
 
@@ -68,11 +68,12 @@ if err != nil {
 }
 defer cleanup()
 
-agent, err := b.WithLogger(logger).BuildContext(runCtx)
+spec.Identity.Logger = logger
+agent, err := builder.Build(runCtx, spec)
 ```
 
 可运行的完整示例见 [examples/logging/slogx](../../examples/logging/slogx/)。建议使用 slogx v0.2.2 及以上：v0.2.0 固定的 OpenTelemetry 日志 SDK 与 goagent 无法一起编译，v0.2.1 仍会给运行事件的 ERROR 记录附加 goagent 内部调用栈。
 
-- `WithLogger` 把一次执行的每个 observe 事件（Agent、模型调用、重试、工具调用、缓存、用量）写成一条结构化日志，`execution.Scope` 已绑定的观察者照常收到事件。日志只含身份、耗时和错误类别，不含输入、输出和提供方错误原文。执行失败记为 Error，取消和重试记为 Warn，生命周期结束记为 Info，开始、用量和缓存命中记为 Debug。嵌套 Agent 由最外层带 Logger 的 Agent 记录整次执行。
+- `Identity.Logger` 把一次执行的每个 observe 事件（Agent、模型调用、重试、工具调用、缓存、用量）写成一条结构化日志，`execution.Scope` 已绑定的观察者照常收到事件。日志只含身份、耗时和错误类别，不含输入、输出和提供方错误原文。执行失败记为 Error，取消和重试记为 Warn，生命周期结束记为 Info，开始、用量和缓存命中记为 Debug。嵌套 Agent 由最外层带 Logger 的 Agent 记录整次执行。
 - 没拿到日志器的代码写入 `logging.Default()`，它每次调用时读取 `slog.Default()`；`slogx.Init` 会设置它，因此 Builder 的告警，以及 `core/middleware.NewLoggingMiddleware(nil)` 与 `tools/middleware.NewLoggingMiddleware()` 的默认输出都跟随宿主配置。
 - Builder 之外，用 `observe.NewLogObserver(logger)` 配合 `observe.AddObserver(ctx, ...)` 以同样方式记录工作流等其他事件来源。工具中间件使用 `WithContextLogger`、`WithCacheContextLogger`、`WithRateLimitContextLogger`。

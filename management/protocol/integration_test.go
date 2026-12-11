@@ -25,6 +25,7 @@ import (
 	"github.com/kart-io/goagent/management/mcpserver"
 	"github.com/kart-io/goagent/management/protocol"
 	mcpremote "github.com/kart-io/goagent/mcp/remote"
+	"github.com/kart-io/goagent/tools"
 )
 
 type endpoints struct {
@@ -195,16 +196,17 @@ func TestMCPInputAndApprovalContinuation(t *testing.T) {
 				w := f.StartWorker(t)
 				e := serve(t, ctx, f, se.AgentID)
 				submitted := view(t, call(t, ctx, e.mcp, "assistant", map[string]any{"message_id": "mcp-start", "input": "执行"}).StructuredContent)
-				// 无会话身份时先经共同 Worker 准备会话，任务仍可从 A2A 读取。
+				// 无会话身份时先经共同 Worker 准备会话；MCP 建的会话没有 A2A 创建者映射，A2A 读不到。
 				require.NotEmpty(t, submitted.SessionID)
+				_, err := e.a2a.GetTask(ctx, &api.GetTaskRequest{ID: api.TaskID(submitted.ID)})
+				require.ErrorIs(t, err, api.ErrTaskNotFound)
 				p, err := protocol.New(f.Service, time.Millisecond)
 				require.NoError(t, err)
 				waiting, err := p.Wait(ctx, f.Actor, se.AgentID, submitted.ID)
 				require.NoError(t, err)
 				if kind == "approval" {
-					fromA2A, err := e.a2a.GetTask(ctx, &api.GetTaskRequest{ID: api.TaskID(submitted.ID)})
+					v, err := p.Describe(ctx, f.Actor, waiting)
 					require.NoError(t, err)
-					v := view(t, fromA2A.Metadata["goagent"])
 					require.Len(t, v.Approvals, 1)
 					httpCall(t, ctx, e, "POST", "/v1/tasks/"+submitted.ID+"/resume", "bypass", map[string]any{"expected_revision": waiting.Revision, "wait_id": "wait", "input": "approve"}, 409)
 				}
@@ -262,11 +264,11 @@ func TestA2AInputResumeAndRemoteTool(t *testing.T) {
 	e := serve(t, ctx, f, se.AgentID)
 	tool, err := a2aremote.Tool(e.a2a, "remote_agent", "调用外部 Agent")
 	require.NoError(t, err)
-	out, err := tool.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"action": "send", "message_id": "send", "context_id": se.ID, "input": "工作"}})
+	out, err := tool.Invoke(tools.WithSessionID(ctx, "host-session"), &interfaces.ToolInput{CallID: "send", Args: map[string]any{"action": "send", "input": "工作"}})
 	require.NoError(t, err)
 	waiting := out.Result.(*api.Task)
 	v := view(t, waiting.Metadata["goagent"])
-	req := message("reply", se.ID, map[string]any{"expected_revision": v.Revision, "wait_id": "input", "input": "续跑"})
+	req := message("reply", waiting.ContextID, map[string]any{"expected_revision": v.Revision, "wait_id": "input", "input": "续跑"})
 	req.Message.TaskID = waiting.ID
 	var last api.Event
 	for ev, err := range e.a2a.SendStreamingMessage(ctx, req) {

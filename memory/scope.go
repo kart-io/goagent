@@ -15,7 +15,7 @@ import (
 // Purge 删除当前命名空间的全部数据（如用户要求删除个人数据）：把命名空间切换到一个新的空作用域，旧作用域进入 retiring，
 // 随即清理一次。提交点是 meta、retiring 与删除日志的同一次 SaveAll，返回之后不再有读写落在旧作用域上。
 // 清理失败时 Purge 已经生效（旧数据不可读），返回清理的错误；之后的 Purge 或 Worker 轮次会补完物理删除。
-// 迁移进行中时返回 CodeConflict。
+// 迁移进行中时返回 KindConflict。
 func (m *Memory) Purge(ctx context.Context) error {
 	ns, err := requireNamespace(ctx)
 	if err != nil {

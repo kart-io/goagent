@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/cache"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // Cache 是被测后端需要同时满足的接口。
@@ -62,7 +61,7 @@ func opCtx(t *testing.T) context.Context {
 func requireMiss(t *testing.T, c Cache, key string) {
 	t.Helper()
 	v, err := c.GetBytes(opCtx(t), key)
-	require.Truef(t, errors.Is(err, agentErrors.ErrCacheMiss), "GetBytes(%s) 期望未命中，得到 value=%q err=%v", key, v, err)
+	require.Truef(t, errors.Is(err, cache.ErrCacheMiss), "GetBytes(%s) 期望未命中，得到 value=%q err=%v", key, v, err)
 }
 
 func requireValue(t *testing.T, c Cache, key, want string) {
@@ -77,7 +76,7 @@ func requireValueOrMiss(t *testing.T, c Cache, key, want string) {
 	t.Helper()
 	v, err := c.GetBytes(opCtx(t), key)
 	if err != nil {
-		require.Truef(t, errors.Is(err, agentErrors.ErrCacheMiss), "GetBytes(%s) 意外错误: %v", key, err)
+		require.Truef(t, errors.Is(err, cache.ErrCacheMiss), "GetBytes(%s) 意外错误: %v", key, err)
 		return
 	}
 	require.Equal(t, want, string(v))
@@ -140,7 +139,7 @@ func caseTTL(t *testing.T, open func(*testing.T, string) Cache) {
 	require.NoError(t, a.SetTagged(opCtx(t), "k", []byte("v"), 200*time.Millisecond, "s"))
 	require.Eventually(t, func() bool {
 		_, err := a.GetBytes(opCtx(t), "k")
-		return errors.Is(err, agentErrors.ErrCacheMiss)
+		return errors.Is(err, cache.ErrCacheMiss)
 	}, 5*time.Second, 50*time.Millisecond, "TTL 过后条目应未命中")
 	require.NoError(t, a.DeleteTag(opCtx(t), "s"))
 }
@@ -226,7 +225,7 @@ func caseConcurrentNoMissedDelete(t *testing.T, open func(*testing.T, string) Ca
 					time.Sleep(time.Millisecond)
 				}
 				_, err := c.GetBytes(loopCtx, key)
-				if !assert.Truef(t, errors.Is(err, agentErrors.ErrCacheMiss), "写入返回后开始的 DeleteTag 已返回，%s 仍可读: err=%v", key, err) {
+				if !assert.Truef(t, errors.Is(err, cache.ErrCacheMiss), "写入返回后开始的 DeleteTag 已返回，%s 仍可读: err=%v", key, err) {
 					return
 				}
 			}

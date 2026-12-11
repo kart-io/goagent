@@ -371,9 +371,9 @@ func skipSpace(b []byte) []byte {
 }
 
 func badFraming(what string) error {
-	return agentErrors.Newf(agentErrors.CodeStateLoad, "长期记忆的 state 快照损坏：%s", what).WithComponent("memory").WithOperation("decode")
+	return agentErrors.Newf(agentErrors.KindInternal, "长期记忆的 state 快照损坏：%s", what)
 }
 
 func corruptState(err error) error {
-	return agentErrors.Wrap(err, agentErrors.CodeStateLoad, "长期记忆的 state 快照损坏").WithComponent("memory").WithOperation("decode")
+	return agentErrors.Wrap(err, agentErrors.KindInternal, "长期记忆的 state 快照损坏")
 }

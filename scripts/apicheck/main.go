@@ -30,7 +30,7 @@ var layers = [][]string{
 	{"llm", "store", "revision", "harness", "core/durable", "core/middleware", "core/session", "core/budget", "core/observe"},
 	{"core"},
 	{"tools", "workflow", "memory", "observability"},
-	{"builder", "a2a", "mcp", "middleware", "devtools"},
+	{"builder", "a2a", "mcp", "devtools"},
 	{"execution", "multiagent", "plugin", "evaluation"},
 	{"management", "testing", "scripts", "cmd", "examples"},
 }
@@ -89,21 +89,21 @@ func forbidden(file, path string) bool {
 	// execution 是宿主装配薄层，基础和执行机制不得反向依赖它。
 	if dest == "execution" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "devtools", "harness", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness", "multiagent":
 			return true
 		}
 	}
 	// multiagent 组合 workflow、builder 与 tools 的预置模式，基础与执行机制不得反向依赖它。
 	if dest == "multiagent" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "devtools", "harness":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness":
 			return true
 		}
 	}
 	// plugin 在 builder 之上组合能力，执行机制不得反向依赖它。
 	if dest == "plugin" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "middleware", "observability", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "multiagent":
 			return true
 		}
 	}
@@ -128,9 +128,7 @@ func forbidden(file, path string) bool {
 		// interfaces 根包只依赖 constants，cache 的契约以别名指向它不会成环。
 		return dest != "cache" && dest != "codec" && dep != "constants" && dep != "errors" && dep != "interfaces"
 	case "core":
-		return dest == "tools" || dest == "middleware" || dest == "parsers" || dest == "builder" || dest == "skills" || dest == "revision"
-	case "builder", "parsers":
-		return dest == "middleware"
+		return dest == "tools" || dest == "parsers" || dest == "builder" || dest == "skills" || dest == "revision"
 	}
 	return false
 }
@@ -167,8 +165,7 @@ func inspectWithConstantTypes(fset *token.FileSet, file string, node *ast.File, 
 	out = append(out, forwardingConstantFindings(fset, file, node)...)
 	out = append(out, sharedConstantFindings(fset, file, node, types)...)
 	out = append(out, retiredAPIFindings(fset, file, node, types)...)
-	out = append(out, errorConstructionFindings(fset, file, node)...)
-	out = append(out, formattedErrorFindings(fset, file, node)...)
+	out = append(out, wallClockFindings(fset, file, node)...)
 	return append(out, formatFindings(fset, file, node)...)
 }
 
@@ -216,234 +213,6 @@ func forwardingConstantFindings(fset *token.FileSet, file string, node *ast.File
 			}
 		}
 	}
-	return out
-}
-
-// 独立格式库、通用环境接口、命令行与测试工具不依赖框架业务错误模型。
-func allowsPlainErrors(file string) bool {
-	file = filepath.ToSlash(file)
-	if strings.HasSuffix(file, "_test.go") {
-		return true
-	}
-	parts := strings.Split(file, "/")
-	switch parts[0] {
-	case "errors", "codec", "examples", "scripts", "testing", "cmd":
-		return true
-	case "harness":
-		return len(parts) > 2 && parts[1] == "env"
-	case "core":
-		return strings.HasPrefix(file, "core/durable/storetest/")
-	case "evaluation":
-		for _, part := range parts[1 : len(parts)-1] {
-			if part == "cmd" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// 格式化的新业务错误使用框架构造器，真实 %w 包装保留标准错误树。
-func formattedErrorFindings(fset *token.FileSet, file string, node *ast.File) []finding {
-	if allowsPlainErrors(file) {
-		return nil
-	}
-	aliases := map[string]bool{}
-	var out []finding
-	for _, imp := range node.Imports {
-		path, _ := strconv.Unquote(imp.Path.Value)
-		if path != "fmt" {
-			continue
-		}
-		name := "fmt"
-		if imp.Name != nil {
-			name = imp.Name.Name
-		}
-		if name == "." {
-			out = append(out, finding{fset.Position(imp.Pos()).Line, "框架代码不得点导入 fmt；业务错误须使用框架错误构造器"})
-		} else if name != "_" {
-			aliases[name] = true
-		}
-	}
-	calls := map[*ast.SelectorExpr]*ast.CallExpr{}
-	ast.Inspect(node, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok {
-			fun := c.Fun
-			for {
-				p, ok := fun.(*ast.ParenExpr)
-				if !ok {
-					break
-				}
-				fun = p.X
-			}
-			if s, ok := fun.(*ast.SelectorExpr); ok {
-				calls[s] = c
-			}
-		}
-		return true
-	})
-	ast.Inspect(node, func(n ast.Node) bool {
-		s, ok := n.(*ast.SelectorExpr)
-		if !ok || s.Sel.Name != "Errorf" {
-			return true
-		}
-		id, ok := s.X.(*ast.Ident)
-		if !ok || id.Obj != nil || !aliases[id.Name] {
-			return true
-		}
-		c := calls[s]
-		allowed := false
-		if c != nil && len(c.Args) > 0 {
-			if format, ok := constantFormat(c.Args[0]); ok {
-				allowed = hasWrappingVerb(format)
-			}
-		}
-		if !allowed {
-			out = append(out, finding{fset.Position(s.Pos()).Line, "无 %w 的业务错误须使用框架 Newf/专用构造器；fmt.Errorf 仅保留明确的错误链包装"})
-		}
-		return true
-	})
-	return out
-}
-
-func constantFormat(expr ast.Expr) (string, bool) {
-	switch e := expr.(type) {
-	case *ast.BasicLit:
-		if e.Kind == token.STRING {
-			s, err := strconv.Unquote(e.Value)
-			return s, err == nil
-		}
-	case *ast.ParenExpr:
-		return constantFormat(e.X)
-	case *ast.BinaryExpr:
-		if e.Op == token.ADD {
-			a, okA := constantFormat(e.X)
-			b, okB := constantFormat(e.Y)
-			return a + b, okA && okB
-		}
-	}
-	return "", false
-}
-
-// 跳过转义百分号、标志、宽度、精度与参数索引，只把真正的 w 动词视为包装。
-func hasWrappingVerb(format string) bool {
-	index := func(i int) (int, bool, bool) {
-		if i >= len(format) || format[i] != '[' {
-			return i, false, true
-		}
-		j := i + 1
-		for j < len(format) && format[j] >= '0' && format[j] <= '9' {
-			j++
-		}
-		if j == i+1 || j >= len(format) || format[j] != ']' {
-			return i, false, false
-		}
-		n, err := strconv.Atoi(format[i+1 : j])
-		return j + 1, true, err == nil && n > 0
-	}
-	digits := func(i int) int {
-		value := 0
-		for i < len(format) && format[i] >= '0' && format[i] <= '9' {
-			// 与 fmt.parsenum 一样，在读取下一位前检查上限；超限会终止剩余格式解析。
-			if value > 1_000_000 {
-				return len(format)
-			}
-			value = value*10 + int(format[i]-'0')
-			i++
-		}
-		return i
-	}
-	for i := 0; i < len(format); {
-		if format[i] != '%' {
-			i++
-			continue
-		}
-		i++
-		if i < len(format) && format[i] == '%' {
-			i++
-			continue
-		}
-		for i < len(format) && strings.ContainsRune("+-# 0", rune(format[i])) {
-			i++
-		}
-		var afterIndex, valid bool
-		i, afterIndex, valid = index(i)
-		if i < len(format) && format[i] == '*' {
-			i++
-			afterIndex = false
-		} else {
-			start := i
-			i = digits(i)
-			if afterIndex && i > start {
-				valid = false
-			}
-		}
-		if i+1 < len(format) && format[i] == '.' {
-			if afterIndex {
-				valid = false
-			}
-			i++
-			var ok bool
-			i, afterIndex, ok = index(i)
-			valid = valid && ok
-			if i < len(format) && format[i] == '*' {
-				i++
-				afterIndex = false
-			} else {
-				i = digits(i)
-			}
-		}
-		if !afterIndex {
-			var ok bool
-			i, _, ok = index(i)
-			valid = valid && ok
-		}
-		if i < len(format) {
-			if format[i] == 'w' && valid {
-				return true
-			}
-			i++
-		}
-	}
-	return false
-}
-
-// 只约束标准库构造入口；Is/As/Join 及框架 errors.New 不受影响。
-func errorConstructionFindings(fset *token.FileSet, file string, node *ast.File) []finding {
-	if allowsPlainErrors(file) {
-		return nil
-	}
-	var out []finding
-	aliases := map[string]bool{}
-	for _, imp := range node.Imports {
-		path, _ := strconv.Unquote(imp.Path.Value)
-		if path != "errors" {
-			continue
-		}
-		name := "errors"
-		if imp.Name != nil {
-			name = imp.Name.Name
-		}
-		switch name {
-		case ".":
-			out = append(out, finding{fset.Position(imp.Pos()).Line, "框架代码不得点导入标准库 errors；业务错误须由框架 errors 包构造"})
-		case "_":
-		default:
-			aliases[name] = true
-		}
-	}
-	ast.Inspect(node, func(n ast.Node) bool {
-		selector, ok := n.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "New" {
-			return true
-		}
-		name, ok := selector.X.(*ast.Ident)
-		// 局部变量的同名方法不是导入包调用，不能按字符串名称误报。
-		if ok && name.Obj == nil && aliases[name.Name] {
-			out = append(out, finding{fset.Position(selector.Pos()).Line, "框架错误须由 github.com/kart-io/goagent/errors 构造，禁止直接使用标准库 errors.New"})
-		}
-		return true
-	})
 	return out
 }
 
@@ -522,7 +291,7 @@ func scan(root string) (int, error) {
 		if err != nil {
 			return err
 		}
-		node, err := parser.ParseFile(fset, path, nil, 0)
+		node, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			return err
 		}

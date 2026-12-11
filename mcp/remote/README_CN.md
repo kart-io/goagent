@@ -23,7 +23,10 @@ mcpTools, err := remote.Tools(ctx, session,
 if err != nil {
     return err
 }
-agent, err := builder.NewSimpleBuilder(client).WithTools(mcpTools...).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  mcpTools,
+})
 ```
 
 远端工具要求输入且未配置处理器时，调用以可保存的检查点失败：
@@ -46,8 +49,9 @@ if errors.As(err, &pending) {
 | `WithToolName(func)` | 决定暴露给模型的名称；返回 false 时跳过该工具 |
 | `WithToolErrorsAsRejected()` | 远端 `IsError` 结果以 `tools.Rejected` 交给模型，而不是中止运行 |
 | `WithDurablePolicy(durable.OperationPolicy)` | 声明持久运行中的日志策略（`tools.DurablePolicyProvider`） |
+| `WithPrincipalFilter(func)` | 决定 CallTool `_meta` 附带哪个调用方 Principal；返回 false 或没有主体的 Principal 时不附带 |
 | `WithInputHandler(handler, maxRounds)` | 由宿主回调在同一次工具调用内收集输入，最多 `maxRounds` 轮（1–64） |
-| `WithDurableInput(version)` | 持久运行中遇到输入请求时以 `durable.AwaitInput` 暂停（`tools.InterruptibleTool`） |
+| `WithDurableInput(version)` | 持久运行中遇到输入请求时以 `durable.Await`（配合 `durable.WaitToken[json.RawMessage]`）暂停（声明 `ToolMetadata.Interruptible`） |
 | `InputRequiredError` | 可 JSON 序列化的检查点：工具名、参数、请求状态与输入请求 |
 | `InputRequiredError.Continue(ctx, session, responses)` | 发送续接；仍需输入时返回新的 `*InputRequiredError` |
 
@@ -61,7 +65,8 @@ if errors.As(err, &pending) {
 - `Continue` 要求每个待处理请求都有一个类型匹配的响应；elicitation 响应的 action 必须是 `accept`、`decline` 或 `cancel`。重连后的会话能否续接由服务端决定。
 - 使用 `WithInputHandler` 时，用尽 `maxRounds`、回调出错或被取消，返回的错误中仍包含 `*InputRequiredError`。
 - `WithDurableInput` 以 `MaxAttempts: 1` 把每次远端调用记入日志，恢复时回放已完成的调用，并接受 `mcp.InputResponseMap` 的 JSON 作为恢复值。它要求非空版本，不能与 `WithDurablePolicy` 同用；context 不能持久等待（`durable.CanWait` 为 false）时，输入请求按上文方式处理。
-- 无效的选项组合由 `Tools` 以 `CodeInvalidConfig` 错误返回。
+- 默认把 ctx 中的调用方 Principal 完整附在 CallTool `_meta` 中。`WithPrincipalFilter` 收到应用 `WithDelegationRole` 之后的副本，返回要发送的 Principal。过滤函数不随 `InputRequiredError` 保存：带过滤的工具产生的检查点从 JSON 恢复后，`Continue` 不附带任何 Principal。
+- 无效的选项组合由 `Tools` 以 `errors.KindInvalidConfig` 错误返回。
 
 ## 另见
 

@@ -20,8 +20,8 @@ func persistTimeoutFrom(ctx context.Context) time.Duration {
 }
 
 // beginExecution protects a whole session turn, including middleware and
-// callbacks. Queueing consumes the same timeout budget as execution.
-func (a *ConfigurableAgent[S]) beginExecution(ctx context.Context) (context.Context, func(), error) {
+// hooks. Queueing consumes the same timeout budget as execution.
+func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context, func(), error) {
 	var cancel context.CancelFunc
 	if a.config.Timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, a.config.Timeout)
@@ -56,7 +56,7 @@ func (a *ConfigurableAgent[S]) beginExecution(ctx context.Context) (context.Cont
 
 // warnUnboundedTurn 在带工具的 Agent 既无迭代上限、也无截止时间和预算时警告一次：
 // 限额改由调用方配置后，这种组合下模型反复调用工具不会被任何机制终止。
-func (a *ConfigurableAgent[S]) warnUnboundedTurn(ctx context.Context) {
+func (a *ConfigurableAgent) warnUnboundedTurn(ctx context.Context) {
 	if len(a.tools) == 0 || a.config.MaxIterations > 0 {
 		return
 	}

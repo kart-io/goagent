@@ -42,21 +42,20 @@ type Step struct {
 }
 
 // PreStepResult is the result of a PreStep. When Halt is true, the model is not
-// requested and the turn ends with Answer as its final reply.
+// requested and the turn ends with Answer as its final reply. When Stop is
+// non-empty, the model is not requested and the run fails with a
+// *LoopExhaustedError whose Code is errors.KindRejected and whose Reason is
+// Stop. Either ends the step without running later PreStep hooks; setting both
+// is an error.
 type PreStepResult struct {
 	Halt   bool   `json:"halt,omitzero"`
 	Answer string `json:"answer,omitempty"`
+	Stop   string `json:"stop,omitempty"`
 }
 
 // PreStepHook runs after inbox input is claimed and before the request is
 // assembled; returning an error aborts the run.
 type PreStepHook func(ctx context.Context, step *Step) (PreStepResult, error)
-
-// preStep 是注册的 PreStep 钩子与其身份。
-type preStep struct {
-	identity string
-	hook     PreStepHook
-}
 
 // ModelRequest is the model request about to be sent. Request hooks may replace
 // Client (routing, switching models) or modify the parameters of Request; Tools
@@ -74,6 +73,35 @@ type ModelRequest struct {
 // RequestHook runs before a model request is sent; returning an error aborts
 // the run.
 type RequestHook func(ctx context.Context, req *ModelRequest) error
+
+// ModelResponse is one successful model response in the native tool loop. It
+// is a copy: changes made by a hook are not applied. The response has passed
+// the loop's structural checks but may still be empty (when no re-ask is left)
+// or contain tool calls that the step did not offer or whose arguments are
+// invalid (when Loop.ToolErrorFeedback hands them back to the model).
+type ModelResponse struct {
+	// Step is the index of the model request within the turn.
+	Step int
+	// Final is the same as Step.Final.
+	Final            bool
+	Content          string
+	ReasoningContent string
+	ToolCalls        []llm.ToolCall
+	FinishReason     string
+	// ResponseModel is the model reported by the provider; empty means
+	// unreported.
+	ResponseModel string
+}
+
+// ResponseHook runs after a model response is received and before the loop
+// acts on it; returning an error aborts the run with that error. A rejected
+// response does not enter history, the session log, or the model cache, and
+// its tool calls do not run; text already streamed to the consumer is not
+// withdrawn. The hook must be deterministic and free of side effects: it also
+// decides whether the model cache may store or reuse a response, so it can
+// run twice for one response, and a durable run re-runs it on the replayed
+// response when resuming.
+type ResponseHook func(ctx context.Context, resp *ModelResponse) error
 
 // RequestErrorAction is the action taken after a model request fails. The zero
 // value is RequestFail.
@@ -126,7 +154,7 @@ func defaultRetryBackoff(retry int) time.Duration {
 // starting at 500ms, capped at 8s). It gives up when the wait would pass the
 // ctx deadline or Retry-After exceeds 1 minute. retries is the number of
 // retries after the first request, so 0 never retries; it caps the recoveries
-// already made in this step and shares WithRequestError's maxRecoveries with
+// already made in this step and shares Loop.MaxRequestRecoveries with
 // recoveries by other hooks.
 func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestErrorHook {
 	if backoff == nil {
@@ -145,6 +173,7 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 		} else {
 			delay = max(backoff(f.Attempt+1), 0)
 		}
+		// wallclock: ctx 截止时间由运行时按墙钟计时，剩余时长须用墙钟比较。
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
 			return RequestErrorDecision{}, nil
 		}
@@ -178,14 +207,14 @@ type TurnStoppingHook func(ctx context.Context, stopping *Stopping) (continueWit
 type PromptScope struct {
 	// SessionID is the same session ID that tool calls see: a session declared
 	// by the host in ctx takes precedence; otherwise it is the value from
-	// WithSessionID.
+	// Identity.SessionID.
 	SessionID string
 	Step      int
 	// Final is the same as Step.Final. Final and Deadline are provided only to
 	// PromptContext; sections must not change within a turn, so both are zero
 	// values when computing them.
 	Final bool
-	// Deadline is the run's deadline (WithTimeout or the caller's ctx), or the
+	// Deadline is the run's deadline (Loop.Timeout or the caller's ctx), or the
 	// zero value when there is none. In a durable run it is recorded in the
 	// journal with the context.
 	Deadline time.Time
@@ -208,59 +237,6 @@ type PromptContext struct {
 	Name  string
 	Order int
 	Text  func(PromptScope) string
-}
-
-// WithPreStep appends PreStep hooks.
-func (b *AgentBuilder[S]) WithPreStep(hooks ...PreStepHook) *AgentBuilder[S] {
-	for _, hook := range hooks {
-		b.config.PreStep = append(b.config.PreStep, preStep{hook: hook})
-	}
-	return b
-}
-
-// WithIdentifiedPreStep appends a PreStep hook with an identity. identity
-// identifies the hook's configuration (such as a version and configuration
-// digest) and becomes part of the intent of the PreStep record in the durable
-// journal: after the configuration changes, resuming an old run fails with
-// intent changed instead of replaying results computed under the old
-// configuration.
-func (b *AgentBuilder[S]) WithIdentifiedPreStep(identity string, hook PreStepHook) *AgentBuilder[S] {
-	b.config.PreStep = append(b.config.PreStep, preStep{identity: identity, hook: hook})
-	return b
-}
-
-// WithRequestHook appends Request hooks.
-func (b *AgentBuilder[S]) WithRequestHook(hooks ...RequestHook) *AgentBuilder[S] {
-	b.config.RequestHooks = append(b.config.RequestHooks, hooks...)
-	return b
-}
-
-// WithRequestError appends RequestError hooks; maxRecoveries is the per-step
-// number of retries hooks may decide, not counting the first request. 0 means
-// no recovery (hooks are not consulted) and negative values are rejected by
-// Build. The previous default for 0 was 3.
-func (b *AgentBuilder[S]) WithRequestError(maxRecoveries int, hooks ...RequestErrorHook) *AgentBuilder[S] {
-	b.config.RequestErrorHooks = append(b.config.RequestErrorHooks, hooks...)
-	b.config.MaxRequestRecoveries = maxRecoveries
-	return b
-}
-
-// WithTurnStopping appends TurnStopping hooks.
-func (b *AgentBuilder[S]) WithTurnStopping(hooks ...TurnStoppingHook) *AgentBuilder[S] {
-	b.config.TurnStopping = append(b.config.TurnStopping, hooks...)
-	return b
-}
-
-// WithPromptSections appends prompt sections to the system message.
-func (b *AgentBuilder[S]) WithPromptSections(sections ...PromptSection) *AgentBuilder[S] {
-	b.config.PromptSections = append(b.config.PromptSections, sections...)
-	return b
-}
-
-// WithPromptContexts appends prompt contexts recomputed every step.
-func (b *AgentBuilder[S]) WithPromptContexts(contexts ...PromptContext) *AgentBuilder[S] {
-	b.config.PromptContexts = append(b.config.PromptContexts, contexts...)
-	return b
 }
 
 // loopIntent 是循环扩展点记录的意图。
@@ -319,7 +295,7 @@ func renderPrompt(items []promptText, scope PromptScope) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (a *ConfigurableAgent[S]) sectionText(scope PromptScope) string {
+func (a *ConfigurableAgent) sectionText(scope PromptScope) string {
 	items := make([]promptText, len(a.config.PromptSections))
 	for i, s := range a.config.PromptSections {
 		items[i] = promptText{s.Name, s.Order, s.Text}
@@ -327,7 +303,7 @@ func (a *ConfigurableAgent[S]) sectionText(scope PromptScope) string {
 	return renderPrompt(items, scope)
 }
 
-func (a *ConfigurableAgent[S]) contextText(scope PromptScope) string {
+func (a *ConfigurableAgent) contextText(scope PromptScope) string {
 	items := make([]promptText, len(a.config.PromptContexts))
 	for i, c := range a.config.PromptContexts {
 		items[i] = promptText{c.Name, c.Order, c.Text}
@@ -345,7 +321,7 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	if text == "" {
 		return messages
 	}
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		out := slices.Clone(messages)
 		out[0].Content = strings.TrimSpace(out[0].Content + "\n\n" + text)
 		return out
@@ -353,58 +329,51 @@ func withSections(messages []llm.Message, text string) []llm.Message {
 	return append([]llm.Message{llm.SystemMessage(text)}, messages...)
 }
 
-// preStepIntent 是 PreStep 记录的意图：没有带身份的钩子时同其他扩展点，否则包含按注册顺序的全部身份。
-func (a *ConfigurableAgent[S]) preStepIntent() (json.RawMessage, error) {
-	identities := make([]string, len(a.config.PreStep))
-	named := false
-	for i, p := range a.config.PreStep {
-		identities[i] = p.identity
-		named = named || p.identity != ""
-	}
-	if !named {
-		return loopIntent, nil
-	}
-	return json.Marshal(struct {
-		Version string   `json:"version"`
-		PreStep []string `json:"pre_step"`
-	}{"goagent-loop-v1", identities})
+// preStepOutcome 是一步 PreStep 的日志记录；Hook 是发出 Halt 或 Stop 的钩子。
+type preStepOutcome struct {
+	Messages []llm.Message `json:"messages"`
+	Result   PreStepResult `json:"result"`
+	Hook     string        `json:"hook,omitempty"`
 }
 
-func (a *ConfigurableAgent[S]) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) ([]llm.Message, PreStepResult, error) {
+func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) (preStepOutcome, error) {
 	if len(a.config.PreStep) == 0 {
-		return messages, PreStepResult{}, nil
+		return preStepOutcome{Messages: messages}, nil
 	}
-	type outcome struct {
-		Messages []llm.Message `json:"messages"`
-		Result   PreStepResult `json:"result"`
-	}
-	intent, err := a.preStepIntent()
+	intent, err := hookIntent(a.config.PreStep, false)
 	if err != nil {
-		return nil, PreStepResult{}, err
+		return preStepOutcome{}, err
 	}
-	o, err := journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (outcome, error) {
+	return journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (preStepOutcome, error) {
 		step := &Step{Index: round, Messages: messages, Inputs: inputs, Final: final}
 		for _, p := range a.config.PreStep {
-			hook := p.hook
+			before := slices.Clone(step.Messages)
 			var r PreStepResult
-			if err := callHook("PreStep", func() (e error) { r, e = hook(ctx, step); return }); err != nil {
-				return outcome{}, err
+			ok, err := runRule(ctx, "PreStep", p.Spec, func() (e error) { r, e = p.Hook(ctx, step); return })
+			if err != nil {
+				return preStepOutcome{}, err
 			}
-			if r.Halt {
-				return outcome{Messages: step.Messages, Result: r}, nil
+			if !ok {
+				step.Messages = before
+				continue
+			}
+			if r.Halt && r.Stop != "" {
+				return preStepOutcome{}, agentErrors.Newf(agentErrors.KindInternal, "PreStep 钩子 %q 不能同时返回 Halt 与 Stop", p.Spec.Name)
+			}
+			if r.Halt || r.Stop != "" {
+				return preStepOutcome{Messages: step.Messages, Result: r, Hook: p.Spec.Name}, nil
 			}
 		}
-		return outcome{Messages: step.Messages}, nil
+		return preStepOutcome{Messages: step.Messages}, nil
 	})
-	return o.Messages, o.Result, err
 }
 
-func (a *ConfigurableAgent[S]) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
+func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
 	return journaled(ctx, fmt.Sprintf("loop/stopping/%d", stopping.Step), func(ctx context.Context) (string, error) {
-		for _, hook := range a.config.TurnStopping {
+		for _, rule := range a.config.TurnStopping {
 			var next string
-			if err := callHook("TurnStopping", func() (e error) {
-				next, e = hook(ctx, stopping)
+			if _, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
+				next, e = rule.Hook(ctx, stopping)
 				return
 			}); err != nil {
 				return "", err
@@ -419,7 +388,7 @@ func (a *ConfigurableAgent[S]) runTurnStopping(ctx context.Context, stopping *St
 
 // requestRecovery 返回本步模型请求失败时依次询问 RequestError 钩子的函数，取第一个重试决定；*attempt 累计本步的恢复次数，
 // 达到 MaxRequestRecoveries 后不再询问。messages 是钩子看到的本步对话。
-func (a *ConfigurableAgent[S]) requestRecovery(step int, messages *[]llm.Message, attempt *int) requestRecovery {
+func (a *ConfigurableAgent) requestRecovery(step int, messages *[]llm.Message, attempt *int) requestRecovery {
 	if len(a.config.RequestErrorHooks) == 0 {
 		return nil
 	}
@@ -428,9 +397,9 @@ func (a *ConfigurableAgent[S]) requestRecovery(step int, messages *[]llm.Message
 			return nil, nil
 		}
 		failure := &RequestFailure{Step: step, Attempt: *attempt, Err: err, Class: llm.ClassifyError(err), Messages: *messages, Emitted: emitted && !a.config.ReplayablePartialOutput}
-		for _, hook := range a.config.RequestErrorHooks {
+		for _, rule := range a.config.RequestErrorHooks {
 			var d RequestErrorDecision
-			if herr := callHook("RequestError", func() (e error) { d, e = hook(ctx, failure); return }); herr != nil {
+			if _, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return }); herr != nil {
 				return nil, herr
 			}
 			if d.Action == RequestRetry {
@@ -440,6 +409,25 @@ func (a *ConfigurableAgent[S]) requestRecovery(step int, messages *[]llm.Message
 		}
 		return nil, nil
 	}
+}
+
+// checkResponse 依次执行 Response 钩子，每个钩子拿到独立副本。inLoop 为假时用于缓存校验：失败只表示不缓存，
+// 不中止运行也不发事件；FailOpen 钩子出错按通过处理，与循环里跳过它的结论一致。
+func (a *ConfigurableAgent) checkResponse(ctx context.Context, round int, final bool, turn *llm.StreamChunk, inLoop bool) error {
+	for _, rule := range a.config.ResponseHooks {
+		resp := &ModelResponse{Step: round, Final: final, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ToolCalls: slices.Clone(turn.ToolCalls), FinishReason: turn.FinishReason, ResponseModel: turn.ResponseModel}
+		fn := func() error { return rule.Hook(ctx, resp) }
+		if inLoop {
+			if _, err := runRule(ctx, "Response", rule.Spec, fn); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := callHook("Response", fn); err != nil && !failOpenSkips(ctx, rule.Spec, err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // callHook 把钩子的 panic 转为错误。
@@ -456,7 +444,7 @@ type redirection struct {
 
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
-func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, round int, client llm.ToolStreamClient, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall *memory.Snapshot, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
+func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.ToolStreamClient, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall *memory.Snapshot, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
 	slot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err
@@ -485,13 +473,29 @@ func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, roun
 		return nil, nil, messages, err
 	}
 	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
-	for _, hook := range a.config.RequestHooks {
-		if err := callHook("Request", func() error { return hook(ctx, req) }); err != nil {
+	for _, rule := range a.config.RequestHooks {
+		saved := *req
+		var savedReq llm.CompletionRequest
+		if req.Request != nil {
+			savedReq = *req.Request
+			savedReq.Messages = slices.Clone(req.Request.Messages)
+			savedReq.Reasoning = req.Request.Reasoning.Clone()
+			saved.Request = &savedReq
+		}
+		ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
+		if err != nil {
 			return nil, nil, messages, err
+		}
+		if !ok {
+			*req = saved
 		}
 	}
 	if req.Client == nil || req.Request == nil {
-		return nil, nil, messages, agentErrors.Newf(agentErrors.CodeInvalidOutput, "模型客户端或请求被 Request 钩子清空").WithComponent("builder").WithOperation("request_turn")
+		return nil, nil, messages, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
+	}
+	var check func(*llm.StreamChunk) error
+	if len(a.config.ResponseHooks) > 0 {
+		check = func(turn *llm.StreamChunk) error { return a.checkResponse(ctx, round, final, turn, false) }
 	}
 	redirectable := box != nil && !durable.HasJournal(ctx)
 	attempt := 0
@@ -507,7 +511,7 @@ func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, roun
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()
@@ -515,7 +519,7 @@ func (a *ConfigurableAgent[S]) requestTurn(ctx context.Context, box *inbox, roun
 		cause := context.Cause(turnCtx)
 		cancel(nil)
 		if len(redirects) > 0 {
-			if err != nil && errors.Is(cause, agentErrors.ErrModelRedirected) && ctx.Err() == nil {
+			if err != nil && errors.Is(cause, ErrModelRedirected) && ctx.Err() == nil {
 				return nil, &redirection{partial: partial.String(), messages: redirects}, messages, nil
 			}
 			// 请求在取消前已经完成：纠正按 Steer 在下一步领取。

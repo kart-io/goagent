@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	shared "github.com/kart-io/goagent/constants"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -31,7 +30,7 @@ func TestBudgetStopsCallsAndMeasuresActualUsage(t *testing.T) {
 	_, err := llm.Chat(context.Background(), c, nil)
 	require.NoError(t, err)
 	_, err = llm.Chat(context.Background(), c, nil)
-	require.ErrorIs(t, err, agentErrors.ErrEvaluationBudgetExceeded)
+	require.ErrorIs(t, err, ErrEvaluationBudgetExceeded)
 	require.Len(t, m.requests, 1)
 	require.Equal(t, 50, m.requests[0].MaxTokens)
 	require.Equal(t, "same-model", m.requests[0].Model)

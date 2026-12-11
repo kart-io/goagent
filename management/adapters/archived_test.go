@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/revision"
 )
@@ -189,9 +188,9 @@ func TestArchivedMissingLoaderFailsClosed(t *testing.T) {
 			factory, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{key: loader})
 			require.NoError(t, err, "构造适配器失败")
 			_, err = factory.Validate(context.Background(), archivedVersion(snapshot))
-			require.ErrorIs(t, err, agentErrors.ErrManagementUnsupported, "缺少加载器必须拒绝校验")
+			require.ErrorIs(t, err, mg.ErrManagementUnsupported, "缺少加载器必须拒绝校验")
 			_, err = factory.Build(context.Background(), archivedVersion(snapshot), mg.Resources{})
-			require.ErrorIs(t, err, agentErrors.ErrManagementUnsupported, "缺少加载器必须拒绝构建")
+			require.ErrorIs(t, err, mg.ErrManagementUnsupported, "缺少加载器必须拒绝构建")
 		})
 	}
 }
@@ -226,9 +225,9 @@ func TestArchivedCorruptionAndVersionMismatchRejected(t *testing.T) {
 			factory, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{snapshot.Definition.Runtime: loader})
 			require.NoError(t, err, "构造适配器失败")
 			_, _, err = factory.ValidateRevision(context.Background(), version)
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "无效修订必须拒绝")
+			require.ErrorIs(t, err, mg.ErrManagementInvalid, "无效修订必须拒绝")
 			_, err = factory.Build(context.Background(), version, mg.Resources{})
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "无效修订必须拒绝构建")
+			require.ErrorIs(t, err, mg.ErrManagementInvalid, "无效修订必须拒绝构建")
 		})
 	}
 }
@@ -341,7 +340,7 @@ func TestArchivedBuildFailureCleanup(t *testing.T) {
 			case "error", "cleanup-panic":
 				require.ErrorIs(t, err, fs.ErrNotExist, "应保留构建原因")
 			case "nil", "typed-nil":
-				require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "空运行时必须拒绝")
+				require.ErrorIs(t, err, mg.ErrManagementInvalid, "空运行时必须拒绝")
 			case "panic":
 				require.ErrorIs(t, err, fs.ErrInvalid, "应保留 panic 错误原因")
 			case "canceled":
@@ -409,14 +408,14 @@ func TestArchivedConstructorRejectsInvalidInputs(t *testing.T) {
 	var nilArchive archivedTestArchive
 	for _, archive := range []revision.Archive{nil, nilArchive} {
 		_, err := NewArchivedFactory(archive, nil)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "必须拒绝空归档")
+		require.ErrorIs(t, err, mg.ErrManagementInvalid, "必须拒绝空归档")
 	}
 	_, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{snapshot.Definition.Runtime: {}})
-	require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, "必须拒绝缺失回调")
+	require.ErrorIs(t, err, mg.ErrManagementInvalid, "必须拒绝缺失回调")
 	factory, err := NewArchivedFactory(archivedFixed(snapshot), nil)
 	require.NoError(t, err, "允许空注册表用于明确拒绝支持")
 	_, err = factory.Validate(context.Background(), archivedVersion(snapshot))
-	require.True(t, errors.Is(err, agentErrors.ErrManagementUnsupported), "空注册表不得隐式启用加载器")
+	require.True(t, errors.Is(err, mg.ErrManagementUnsupported), "空注册表不得隐式启用加载器")
 }
 
 func TestArchivedMaterializationFailureCleansPartialTree(t *testing.T) {

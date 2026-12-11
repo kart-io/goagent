@@ -2,62 +2,78 @@
 
 [English](ERROR_HANDLING_MIGRATION.md) | [中文](ERROR_HANDLING_MIGRATION_CN.md)
 
-The single entry point for framework errors is `github.com/kart-io/goagent/errors`. This change removes the original domain sentinel declarations and the error constant forwarding, with no compatibility variables. The main repository and the local Examples, Contrib, and Harness have been updated accordingly; other users need to migrate their references before upgrading.
+GoAgent uses a 4-file, stdlib-only **Error Kernel** in `github.com/kart-io/goagent/errors` (`kind.go`, `error.go`, `panic.go`, `redact.go`). Legacy `AgentError`, `Code*` constants, `SentinelError`, and centralized domain sentinel forwarding have been removed without compatibility shims. Domain-specific errors and sentinels live in their owning packages.
 
-## Ordinary Business Errors
+## Orthogonal Error Kinds and `*errors.Error`
+
+The kernel defines 12 orthogonal `errors.Kind` values:
+
+- `KindInternal`, `KindInvalidInput`, `KindInvalidConfig`
+- `KindNotFound`, `KindAlreadyExists`, `KindConflict`
+- `KindPermissionDenied`, `KindRejected`, `KindRateLimited`
+- `KindTimeout`, `KindUnavailable`, `KindCanceled`
 
 ```go
-import agentErrors "github.com/kart-io/goagent/errors"
+import (
+    "log/slog"
 
-return agentErrors.New(agentErrors.CodeInvalidInput, "会话 ID 不能为空").
-    WithComponent("session").WithOperation("validate_id")
+    agentErrors "github.com/kart-io/goagent/errors"
+)
+
+err := agentErrors.New(agentErrors.KindInvalidInput, "session ID is required")
+err.Attrs = []slog.Attr{slog.String("component", "session"), slog.String("op", "validate_id")}
+return err
 ```
 
-When you need to keep the underlying cause, use `Wrap` or an existing dedicated constructor; do not concatenate the underlying error and then drop the error chain. `AgentError.Error()` adds category and component prefixes, so callers should use `GetCode`/`errors.Is`/`errors.As` to check errors and avoid exact matching on business error strings. Context is read only through structured fields and is not mixed into the default error text.
+When you need to preserve an underlying cause, use `agentErrors.Wrap(err, kind, msg)` or `agentErrors.Wrapf(err, kind, format, args...)` (or standard `fmt.Errorf("...: %w", err)`). Structured `Attrs` are emitted via `slog.LogValuer` and are never concatenated into `Error()`. Callers should inspect errors with `errors.Is`, `errors.As`, and kernel classifiers (`KindOf`, `IsKind`, `IsFault`, `IsRetryable`, `PublicMessage`, `ModelMessage`) instead of matching error strings.
 
-## Fixed Control Signals
+## Domain Sentinels and Behavioral Interfaces
+
+Domain-specific sentinels live in their owning packages (`core/budget`, `core/durable`, `core/session`, `cache`, `tools`, `workflow`, `memory`, `builder`, `management`, `parsers`, `multiagent`, `evaluation`). Any domain error can participate in unified classification by implementing the kernel's optional behavioral interfaces:
+
+- `ErrorKind() errors.Kind` (`errors.Kinded`)
+- `IsFault() bool` (`errors.Fault`)
+- `Retryable() bool` (`errors.Retryable`)
+- `PublicMessage() string` (`errors.Public`)
+- `ModelArgumentMessage() (string, bool)` (`errors.ModelVisible`)
 
 ```go
 import (
     "errors"
+
+    "github.com/kart-io/goagent/core/durable"
     agentErrors "github.com/kart-io/goagent/errors"
 )
 
-if errors.Is(err, agentErrors.ErrLeaseLost) {
+if errors.Is(err, durable.ErrLeaseLost) {
     // The current holder has lost write access.
 }
-code := agentErrors.GetCode(err)
-_ = code
+if agentErrors.IsKind(err, agentErrors.KindRateLimited) && agentErrors.IsRetryable(err) {
+    // Safe to back off and retry.
+}
+if agentErrors.IsFault(err) {
+    // System fault: report to operators and return agentErrors.PublicMessage(err) externally.
+}
 ```
 
-Fixed signals keep their original text and distinct identity, and their type changes to `*errors.SentinelError` with immutable fields. A domain error only needs to implement `CodedError.ErrorCode()` to take part in unified classification. `GetCode` also keeps the business error projection of a custom `As`, and recognizes wrapping and joined chains; the same category does not mean the same identity. An outer `AgentError` still provides its category first, and for joined chains the first framework code is taken in the standard left-to-right traversal order. Standard context, fs, and io errors are still matched by their original identity.
+Each `*errors.Error` value has unique pointer identity under `errors.Is`, making it safe for both domain sentinels and one-off boundary errors. Standard `context.Canceled`, `context.DeadlineExceeded`, `fs`, and `io` errors retain their native identities and are classified automatically by `KindOf`.
 
-| Old entry point | New entry point |
+## Migration Mapping
+
+| Legacy pattern (removed) | Current Error Kernel |
 |---|---|
-| `core.ErrAgentAlreadyExists/ErrChainAlreadyExists/ErrToolAlreadyExists/ErrNotImplemented` | Objects with the same names in `errors`; the remaining unused original core sentinels have been deleted |
-| `durable.Err*` | `errors.Err*` |
-| `session.ErrConflict/ErrNotFound/ErrExists` | `errors.ErrSessionConflict/ErrSessionNotFound/ErrSessionExists` |
-| `builder.ErrWaiting/ErrHandleDone` | `errors.ErrAgentWaiting/ErrAgentHandleDone` |
-| `contextpolicy.ErrReleased` | `errors.ErrResultScopeReleased` |
-| `budget.ErrBudgetExceeded` | `errors.ErrModelBudgetExceeded` |
-| `evaluation.ErrBudgetExceeded` | `errors.ErrEvaluationBudgetExceeded` |
-| `workflow.ErrMaxSteps` | `errors.ErrWorkflowMaxSteps` |
-| `refund.ErrNotFound` | `errors.ErrRefundNotFound` |
-| `tools.ErrKeyNotFound/ErrValueNotFound` | `errors.ErrToolKeyNotFound/ErrToolValueNotFound` |
-| Other public sentinels of `tools`, `workflow`, `multiagent`, `cache`, `parsers` | Objects with the same names in `errors` |
+| `errors.AgentError`, `errors.SentinelError` | `*errors.Error` or domain error implementing `ErrorKind() errors.Kind` |
+| `errors.Code*` / `errors.GetCode(err)` | `errors.Kind*` (12 kinds) / `errors.KindOf(err)` / `errors.IsKind(err, kind)` |
+| `errors.Err*` centralized domain sentinels | Owning package sentinels (`durable.Err*`, `session.Err*`, `budget.Err*`, `builder.Err*`, `tools.Err*`, `workflow.Err*`, `cache.Err*`, `memory.Err*`, `management.Err*`, `parsers.Err*`, `multiagent.Err*`, `evaluation.Err*`) |
+| `WithComponent(...)` / `WithOperation(...)` | `slog.Attr` via `Error.Attrs` or structured logging at the boundary |
+| `errors.IsRetryableError(err)` | `errors.IsRetryable(err)` |
+| Ad-hoc model error strings | `err.MarkModelArgument()` + `errors.ModelMessage(err)` |
+| Raw internal error text in public responses | `errors.IsFault(err)` + `errors.PublicMessage(err)` |
 
-Unused sentinels such as the original `core.ErrToolNotFound`, and unused string hints such as the original `tools.ErrToolNotFound`, are deleted outright. For business errors that describe a tool not being found, use the existing `NewToolNotFoundError`, and callers classify by `CodeToolNotFound`. To get the text of a fixed signal that is actually used, call its `Error()`. Model hints use the `Message*` constants that are actually kept (such as `MessageAPIKeyMissing` and `MessageBadRequest`), and the configuration error field keeps the actually used `ErrorFieldAPIKey`.
-
-Of the 68 original sentinels, the 46 actually used objects are kept; the 22 old objects with no business consumers are deleted outright, including `llm.ErrUnsupportedCapability` and `cache.ErrCacheInvalid`. New not-implemented capability errors can be expressed with the existing `NewNotImplementedError` and checked by `CodeNotImplemented`.
-
-`ErrType*` category strings that are not actually used by business code are deleted; business errors reuse the existing structured `Code*` values according to the actual scenario. This change adds codes for only 13 kinds of existing runtime signals, rather than adding one code per message.
-
-## Boundaries and Verification
-
-The checker forbids framework production code from calling or aliasing the standard library `errors.New` directly; the standard library `Is/As/Join` continue to be used. The standalone codec, harness/env, examples/command-line tools, scripts, and test tools keep standard errors; for the actual boundaries, see [Import Layering](../architecture/IMPORT_LAYERING.md). The governance covers both standard `errors.New` and business `fmt.Errorf` without `%w`. Format business errors with `Newf(code, format, args...)` and add the component/operation; existing legitimate `%w` wrapping and SDK-typed errors are kept, so the new classification does not override the original signal. The join semantics of multiple `%w` verbs are also preserved, and `%%w` is just text.
+## Verification
 
 ```sh
-go test ./errors ./scripts/apicheck
+go test ./errors
 go run ./scripts/apicheck -mode imports -root .
 go test -race -count=1 -timeout 5m ./...
 ```

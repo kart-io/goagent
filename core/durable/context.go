@@ -1,6 +1,10 @@
 package durable
 
-import "context"
+import (
+	"context"
+
+	"github.com/kart-io/goagent/internal/execscope"
+)
 
 type executionKeyContext struct{}
 
@@ -13,6 +17,14 @@ func WithExecutionKey(ctx context.Context, key string) context.Context {
 
 // ExecutionKey returns the stable node/branch/step key, or empty outside a run.
 func ExecutionKey(ctx context.Context) string {
-	key, _ := ctx.Value(executionKeyContext{}).(string)
-	return key
+	if ctx == nil {
+		return ""
+	}
+	if key, _ := ctx.Value(executionKeyContext{}).(string); key != "" {
+		return key
+	}
+	if s, ok := execscope.Find[interface{ ExecutionKey() string }](ctx); ok {
+		return s.ExecutionKey()
+	}
+	return ""
 }

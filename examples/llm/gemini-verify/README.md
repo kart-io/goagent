@@ -50,10 +50,11 @@ client, err := providers.NewGeminiWithOptions(
     llm.WithEmbeddingModel("gemini-embedding-001"),
 )
 if err != nil { return err }
-agent, err := builder.NewSimpleBuilder(client).
-    WithTools(lookupTool).
-    WithMaxIterations(3).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Tools:  []interfaces.Tool{lookupTool},
+    Loop:   builder.LoopConfig{MaxIterations: 3},
+})
 if err != nil { return err }
 output, err := agent.AsRunnable().Invoke(ctx, "查询订单的退款期限")
 // output.Result 为最终答案，output.TokenUsage 累计工具循环的生成用量。

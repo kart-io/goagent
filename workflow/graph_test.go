@@ -10,7 +10,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func increment(_ context.Context, in int) (int, error) { return in + 1, nil }
@@ -70,7 +69,7 @@ func TestGraphLoopUsesUpdatedStateAndEnforcesBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, out)
 	_, err = r.Invoke(context.Background(), -1)
-	require.ErrorIs(t, err, agentErrors.ErrWorkflowMaxSteps)
+	require.ErrorIs(t, err, ErrWorkflowMaxSteps)
 }
 
 func TestGraphRejectsInvalidDefinitions(t *testing.T) {
@@ -184,25 +183,12 @@ func TestGraphRejectsUndeclaredBranchAndPropagatesFailure(t *testing.T) {
 	}
 }
 
-type workflowCallback struct {
-	*core.BaseCallback
-	starts, ends, failures atomic.Int32
-}
-
-func (c *workflowCallback) OnStart(context.Context, any) error   { c.starts.Add(1); return nil }
-func (c *workflowCallback) OnEnd(context.Context, any) error     { c.ends.Add(1); return nil }
-func (c *workflowCallback) OnError(context.Context, error) error { c.failures.Add(1); return nil }
-
-func TestGraphRunnableCallbacksPipeAndCanceledContext(t *testing.T) {
+func TestGraphRunnablePipeAndCanceledContext(t *testing.T) {
 	r := compileLinear(t)
-	cb := &workflowCallback{BaseCallback: core.NewBaseCallback()}
-	configured := r.WithCallbacks(cb)
-	pipe := configured.Pipe(core.NewRunnableFunc(func(_ context.Context, in int) (any, error) { return in * 2, nil }))
+	pipe := r.Pipe(core.NewRunnableFunc(func(_ context.Context, in int) (any, error) { return in * 2, nil }))
 	out, err := pipe.Invoke(context.Background(), 2)
 	require.NoError(t, err)
 	require.Equal(t, 6, out)
-	require.EqualValues(t, 1, cb.starts.Load())
-	require.EqualValues(t, 1, cb.ends.Load())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = r.Invoke(ctx, 0)
@@ -211,5 +197,4 @@ func TestGraphRunnableCallbacksPipeAndCanceledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = NewGraph[int]().Compile(ctx)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, r.GetConfig().Callbacks)
 }

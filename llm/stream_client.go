@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	shared2 "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
 )
@@ -115,131 +114,6 @@ func DefaultStreamOptions() *StreamOptions {
 		OnComplete:   nil,
 		OnError:      nil,
 	}
-}
-
-// MockStreamClient is a mock streaming client (for tests).
-type MockStreamClient struct {
-	provider shared2.Provider
-}
-
-// NewMockStreamClient creates a mock streaming client.
-func NewMockStreamClient() *MockStreamClient {
-	return &MockStreamClient{provider: shared2.ProviderCustom}
-}
-
-// CompleteStream performs a streaming completion.
-func (m *MockStreamClient) CompleteStream(ctx context.Context, req *CompletionRequest) (<-chan *StreamChunk, error) {
-	// Increased buffer size to reduce blocking probability
-	// Buffer should accommodate the full response to prevent goroutine leaks
-	out := make(chan *StreamChunk, 100)
-
-	go func() {
-		defer close(out)
-
-		// 模拟流式输出
-		response := "This is a mock streaming response from the LLM."
-		accumulated := ""
-
-		for i, char := range response {
-			// Check context cancellation before processing
-			if ctx.Err() != nil {
-				// Non-blocking send of cancellation error
-				select {
-				case out <- &StreamChunk{
-					Content: accumulated,
-					Delta:   "",
-					Index:   i,
-					Done:    true,
-					Error:   ctx.Err(),
-				}:
-				case <-ctx.Done():
-					// Context already cancelled, exit immediately
-				}
-				return
-			}
-
-			delta := string(char)
-			accumulated += delta
-
-			chunk := &StreamChunk{
-				Content:   accumulated,
-				Delta:     delta,
-				Role:      shared2.RoleAssistant,
-				Index:     i,
-				Timestamp: time.Now(),
-				Done:      false,
-			}
-
-			// Non-blocking send with context cancellation check
-			select {
-			case out <- chunk:
-				// Chunk sent successfully
-			case <-ctx.Done():
-				// Context cancelled while sending, send error chunk
-				select {
-				case out <- &StreamChunk{
-					Content: accumulated,
-					Delta:   "",
-					Index:   i,
-					Done:    true,
-					Error:   ctx.Err(),
-				}:
-				default:
-					// Channel full or consumer gone, exit gracefully
-				}
-				return
-			}
-
-			// 模拟延迟 (check context during sleep)
-			select {
-			case <-time.After(50 * time.Millisecond):
-			case <-ctx.Done():
-				// Context cancelled during sleep
-				select {
-				case out <- &StreamChunk{
-					Content: accumulated,
-					Delta:   "",
-					Index:   i + 1,
-					Done:    true,
-					Error:   ctx.Err(),
-				}:
-				default:
-					// Channel full or consumer gone, exit gracefully
-				}
-				return
-			}
-		}
-
-		// 发送最后一个块 (non-blocking send)
-		finalChunk := &StreamChunk{
-			Content:      accumulated,
-			Delta:        "",
-			Role:         shared2.RoleAssistant,
-			FinishReason: "stop",
-			Usage: &Usage{
-				PromptTokens:     10,
-				CompletionTokens: len(response),
-				TotalTokens:      10 + len(response),
-			},
-			Index:     len(response),
-			Timestamp: time.Now(),
-			Done:      true,
-		}
-
-		select {
-		case out <- finalChunk:
-			// Final chunk sent successfully
-		case <-ctx.Done():
-			// Context cancelled, exit gracefully
-		}
-	}()
-
-	return out, nil
-}
-
-// Provider returns the provider type.
-func (m *MockStreamClient) Provider() shared2.Provider {
-	return m.provider
 }
 
 // StreamReader is a stream reader.
@@ -359,7 +233,7 @@ func (w *StreamWriter) Write(delta string) error {
 	chunk := &StreamChunk{
 		Delta:     delta,
 		Index:     0,
-		Timestamp: time.Now(),
+		Timestamp: time.Now(), // wallclock: StreamWriter 不持有 ctx，宿主自写的流按真实时间打戳。
 		Done:      false,
 	}
 

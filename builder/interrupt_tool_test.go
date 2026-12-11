@@ -11,7 +11,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -20,10 +19,10 @@ import (
 func confirmRefundTool(t *testing.T, calls *int) interfaces.Tool {
 	t.Helper()
 	tool, err := tools.NewFunctionToolBuilder("confirm_refund").WithDescription("向用户确认退款").
-		WithArgsSchema(`{"type":"object","properties":{}}`).WithInterruptible("v1").
+		WithArgsSchema(`{"type":"object","properties":{}}`).WithMetadata(interfaces.ToolMetadata{Interruptible: true, IntentVersion: "v1"}).
 		WithFunction(func(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
 			*calls++
-			raw, err := durable.AwaitInput(ctx, "confirm", json.RawMessage(`{"question":"确认退款？"}`), nil)
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("confirm"), json.RawMessage(`{"question":"确认退款？"}`), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -52,7 +51,7 @@ func interruptModel() *nativeEventModel {
 
 func interruptKeyFrom(t *testing.T, err error) string {
 	t.Helper()
-	require.ErrorIs(t, err, agentErrors.ErrAgentWaiting)
+	require.ErrorIs(t, err, ErrAgentWaiting)
 	var waiting *WaitingError
 	require.True(t, errors.As(err, &waiting))
 	require.Len(t, waiting.Waits, 1)
@@ -67,8 +66,7 @@ func TestInterruptibleToolPausesAgentAndResumesWithInvoke(t *testing.T) {
 	ctx := interruptAgentContext(t, "ticket-int-1")
 	calls := 0
 	model := interruptModel()
-	agent, err := NewSimpleBuilder(model).WithDurableScope("support").
-		WithTools(dispatcherFor(t, confirmRefundTool(t, &calls)).Tools()...).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 A1")
@@ -86,8 +84,7 @@ func TestInterruptibleToolResumesWithStart(t *testing.T) {
 	ctx := interruptAgentContext(t, "ticket-int-2")
 	calls := 0
 	model := interruptModel()
-	agent, err := NewSimpleBuilder(model).WithDurableScope("support").
-		WithTools(dispatcherFor(t, confirmRefundTool(t, &calls)).Tools()...).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, confirmRefundTool(t, &calls)).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -114,8 +111,7 @@ func TestParallelToolCallsOneInterruptsOthersComplete(t *testing.T) {
 		}, Usage: &llm.Usage{TotalTokens: 3}}},
 		answerTurn("完成", 4),
 	)
-	agent, err := NewSimpleBuilder(model).WithDurableScope("support").WithParallelToolCalls(2).
-		WithTools(dispatcherFor(t, concurrentFunc{confirmRefundTool(t, &calls).(*tools.FunctionTool)}, concurrentFunc{lookup}).Tools()...).WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcherFor(t, concurrentFunc{confirmRefundTool(t, &calls).(*tools.FunctionTool)}, concurrentFunc{lookup}).Tools(), Identity: IdentityConfig{DurableScope: "support"}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 2}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "退款 A1")

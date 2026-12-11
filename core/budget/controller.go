@@ -20,6 +20,7 @@ import (
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 const ledgerFormat = "goagent-model-budget"
@@ -57,35 +58,102 @@ type ledger struct {
 	Entries    map[string]entry
 	AgentCalls map[string]usage.Owner `json:",omitempty"`
 	Tools      map[string]bool        `json:",omitempty"`
+	// Parent 是挂接的预算池键；恢复时换池或去掉池都会被拒绝，运行不能借此逃出租户额度。
+	Parent string `json:",omitempty"`
 }
 
 // Controller is safe for concurrent use. Durable controllers coordinate via Store locks.
 type Controller struct {
 	config Config
 	store  durable.Store
+	clock  interfaces.Clock
 	mu     sync.Mutex
 	memory ledger
+	pool   *Pool
+}
+
+// Option configures a Controller when it is created.
+type Option func(*options)
+
+type options struct {
+	parent    *Pool
+	parentSet bool
+	clock     interfaces.Clock
+	clockSet  bool
+}
+
+// WithClock supplies an instance-level clock for deadline evaluation. When
+// omitted, interfaces.SystemClock() is used.
+func WithClock(clock interfaces.Clock) Option {
+	return func(o *options) { o.clock, o.clockSet = clock, true }
+}
+
+// WithParent attaches the controller to a shared pool: every reservation must
+// fit both the run's own Config and the pool, and fails with
+// ErrPoolBudgetExceeded or ErrBudgetFrozen when the pool refuses
+// it. An in-memory controller needs a pool from NewPool, a durable one a pool
+// from NewDurablePool. In-memory runs on one pool need distinct RootKeys. A
+// durable run must be reopened with the same pool, so a run whose pool key was
+// rotated cannot be resumed.
+func WithParent(p *Pool) Option {
+	return func(o *options) { o.parent, o.parentSet = p, true }
 }
 
 // New creates an in-memory request budget.
-func New(config Config) (*Controller, error) {
+func New(config Config, opts ...Option) (*Controller, error) {
+	c, err := newController(config, opts)
+	if err != nil {
+		return nil, err
+	}
+	if c.pool != nil && c.pool.store != nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "内存预算不能挂接持久预算池")
+	}
+	if c.pool != nil {
+		if err = c.pool.claim(config.RootKey); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func newController(config Config, opts []Option) (*Controller, error) {
 	if config.RootKey == "" || config.Version == "" || config.MaxModelRequests < 0 || config.MaxReservedTokens < 0 || config.MaxToolCalls < 0 || config.DeadlineUnixMilli < 0 || (config.MaxReservedTokens > 0 && config.TokenPolicyVersion == "") {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "budget requires root key, version and non-negative limits").WithComponent("budget").WithOperation("new")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "budget requires root key, version and non-negative limits")
 	}
 	if config.MaxAgentCalls < 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "negative agent call limit").WithComponent("budget").WithOperation("new")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "negative agent call limit")
 	}
-	return &Controller{config: config, memory: ledger{Config: config, Entries: map[string]entry{}}}, nil
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.parentSet && o.parent == nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "预算池不能为 nil")
+	}
+	if o.clockSet && o.clock == nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "时钟不能为 nil")
+	}
+	c := &Controller{config: config, clock: o.clock, pool: o.parent, memory: ledger{Config: config, Entries: map[string]entry{}}}
+	if p := c.pool; p != nil {
+		c.memory.Parent = p.config.Key
+		if p.config.MaxReservedTokens > 0 && (config.MaxReservedTokens == 0 || config.TokenPolicyVersion != p.config.TokenPolicyVersion) {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "预算池限 Token 时，运行须限 Token 且 TokenPolicyVersion 与池相同")
+		}
+	}
+	return c, nil
 }
 
 // NewDurable binds an immutable budget policy to a stable root record.
-func NewDurable(config Config, store durable.Store) (*Controller, error) {
+func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller, error) {
 	if store == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "budget store required").WithComponent("budget").WithOperation("new_durable")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "budget store required")
 	}
-	c, err := New(config)
+	c, err := newController(config, opts)
 	if err != nil {
 		return nil, err
+	}
+	if c.pool != nil && c.pool.store == nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算须挂接持久预算池")
 	}
 	c.store = store
 	err = c.transaction(context.Background(), true, func(*ledger) error { return nil })
@@ -107,8 +175,18 @@ func WithController(ctx context.Context, c *Controller) context.Context {
 
 // FromContext returns the host-provided budget, if any.
 func FromContext(ctx context.Context) (*Controller, bool) {
-	c, _ := ctx.Value(contextKey{}).(*Controller)
-	return c, c != nil
+	if ctx == nil {
+		return nil, false
+	}
+	if c, _ := ctx.Value(contextKey{}).(*Controller); c != nil {
+		return c, true
+	}
+	if view, ok := execscope.Find[interface{ Budget() *Controller }](ctx); ok {
+		if c := view.Budget(); c != nil {
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 func (c *Controller) storageID() string {
@@ -118,7 +196,7 @@ func (c *Controller) storageID() string {
 }
 
 func clone(l ledger) ledger {
-	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools)}
+	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools), Parent: l.Parent}
 }
 
 func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledger) error) (err error) {
@@ -140,44 +218,51 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 		defer func() { err = errors.Join(err, unlock()) }()
 		s, e := c.store.Load(ctx, id)
 		if errors.Is(e, os.ErrNotExist) {
-			l = ledger{Config: c.config, Entries: map[string]entry{}}
+			l = ledger{Config: c.config, Entries: map[string]entry{}, Parent: c.memory.Parent}
 		} else if e != nil {
 			return e
 		} else {
 			// 从零值解码，避免JSON缺省字段继承当前配置或上次内存快照。
 			l = ledger{}
 			if s != nil && s.Version != ledgerFormat {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "unsupported budget record format %q; expected %q", s.Version, ledgerFormat).WithComponent("budget").WithOperation("transaction")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "unsupported budget record format %q; expected %q", s.Version, ledgerFormat)
 			}
 			if s == nil || s.RunID != id || json.Unmarshal(s.Data, &l) != nil {
-				return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid budget record").WithComponent("budget").WithOperation("transaction")
+				return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid budget record")
 			}
 		}
 	}
+	if l.Parent != c.memory.Parent {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "运行账本挂接的预算池 %q 与本次 %q 不同，不能换池、去池或在池键轮换后续跑", l.Parent, c.memory.Parent)
+	}
 	if l.Config != c.config || l.Entries == nil || exceeds(len(l.Entries), c.config.MaxModelRequests) {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "budget configuration or record changed").WithComponent("budget").WithOperation("transaction")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "budget configuration or record changed")
 	}
 	for key, item := range l.Entries {
 		if key == "" || item.Estimate < 0 || (c.config.MaxReservedTokens > 0 && item.Estimate == 0) {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "invalid reservation record").WithComponent("budget").WithOperation("transaction")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid reservation record")
 		}
 		if err := item.Evidence.Validate(); err != nil {
-			return agentErrors.Wrap(err, agentErrors.CodeStateValidation, "invalid reservation record").WithComponent("budget").WithOperation("transaction")
+			return agentErrors.Wrap(err, agentErrors.KindInvalidInput, "invalid reservation record")
 		}
 	}
 
 	if reserved, e := reservedTokens(&l); e != nil || (c.config.MaxReservedTokens > 0 && reserved > c.config.MaxReservedTokens) {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的 Token 预算记录").WithComponent("budget").WithOperation("transaction")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的 Token 预算记录")
 	}
 	if c.config.MaxToolCalls > 0 && len(l.Tools) > c.config.MaxToolCalls {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的工具预算记录").WithComponent("budget").WithOperation("transaction")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的工具预算记录")
 	}
 	for key, used := range l.Tools {
 		if key == "" || !used {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "无效的工具执行记录").WithComponent("budget").WithOperation("transaction")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的工具执行记录")
 		}
 	}
 	if err = c.validateAttribution(&l); err != nil {
+		return err
+	}
+	before, err := ledgerUsage(&l)
+	if err != nil {
 		return err
 	}
 	if err = fn(&l); err != nil {
@@ -185,6 +270,16 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	// 先写池后写运行：两次写之间崩溃只会让池多算，该运行下一次写事务按账本覆盖纠正。
+	if write && c.pool != nil {
+		after, e := ledgerUsage(&l)
+		if e != nil {
+			return e
+		}
+		if e = c.pool.settle(ctx, c.config.RootKey, before, after); e != nil {
+			return e
+		}
 	}
 	if write && c.store != nil {
 		data, e := json.Marshal(l)
@@ -208,7 +303,7 @@ func (c *Controller) Reserve(ctx context.Context, key string) error {
 		return err
 	}
 	if c.config.MaxReservedTokens > 0 {
-		return agentErrors.ErrTokenEstimateRequired
+		return ErrTokenEstimateRequired
 	}
 	return c.ReserveEstimated(ctx, key, 0)
 }
@@ -217,9 +312,10 @@ func (c *Controller) Reserve(ctx context.Context, key string) error {
 // a durable budget is read under the Store lock and counts reservations from
 // other processes. The result is only a point-in-time snapshot and concurrent
 // reservations may consume the remainder immediately; admission is still
-// decided by Reserve. A nil receiver or MaxModelRequests 0 means no request
-// limit and returns constants.BudgetUnlimited, so it can be used directly with
-// FromContext.
+// decided by Reserve. With a parent pool the result is the smaller of the
+// run's and the pool's remainder, and 0 while the pool is frozen. A nil
+// receiver, or no request limit on the run or its pool, returns
+// constants.BudgetUnlimited, so it can be used directly with FromContext.
 func (c *Controller) Remaining(ctx context.Context) (remaining int, err error) {
 	if c == nil {
 		return constants.BudgetUnlimited, nil
@@ -229,9 +325,26 @@ func (c *Controller) Remaining(ctx context.Context) (remaining int, err error) {
 		if c.config.MaxModelRequests > 0 {
 			remaining = c.config.MaxModelRequests - len(l.Entries)
 		}
-		return nil
+		if c.pool == nil {
+			return nil
+		}
+		n, e := c.pool.remaining(ctx, c.config.RootKey, len(l.Entries))
+		remaining = min(remaining, n)
+		return e
 	})
 	return
+}
+
+// Frozen reports whether the parent pool is frozen, so a caller can skip
+// work that must precede a reservation. Like Remaining it is a point-in-time
+// snapshot; Reserve still decides admission. A nil receiver or a run without
+// a parent pool is never frozen.
+func (c *Controller) Frozen(ctx context.Context) (bool, error) {
+	if c == nil || c.pool == nil {
+		return false, nil
+	}
+	s, err := c.pool.Snapshot(ctx)
+	return s.Frozen, err
 }
 
 // RecordUsage records complete basic usage through the same evidence path.
@@ -270,20 +383,20 @@ func (c *Controller) ReserveEstimated(ctx context.Context, key string, tokens in
 // call it. A retry is a new actual execution and should use a new key.
 func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 	if durable.HasJournal(ctx) && !c.IsDurable() {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行必须绑定持久根预算").WithComponent("budget").WithOperation("reserve_tool")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "持久工具执行必须绑定持久根预算")
 	}
 	if key == "" {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "工具执行键必填").WithComponent("budget").WithOperation("reserve_tool")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "工具执行键必填")
 	}
 	return c.transaction(ctx, true, func(l *ledger) error {
 		if err := c.checkDeadline(ctx); err != nil {
 			return err
 		}
 		if l.Tools[key] {
-			return agentErrors.ErrReservationExists
+			return ErrReservationExists
 		}
 		if c.config.MaxToolCalls > 0 && len(l.Tools) >= c.config.MaxToolCalls {
-			return agentErrors.ErrModelBudgetExceeded
+			return ErrModelBudgetExceeded
 		}
 		if l.Tools == nil {
 			l.Tools = map[string]bool{}
@@ -293,12 +406,28 @@ func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 	})
 }
 
+func (c *Controller) nowFrom(ctx context.Context) time.Time {
+	if c != nil && c.clock != nil {
+		return c.clock.Now()
+	}
+	return execscope.Now(ctx)
+}
+
 // Bind binds the root budget and absolute deadline, propagating the deadline to
 // graph nodes and all subtasks.
 func Bind(ctx context.Context, c *Controller) (context.Context, context.CancelFunc) {
 	ctx = WithController(ctx, c)
 	if c != nil && c.config.DeadlineUnixMilli > 0 {
-		return context.WithDeadline(ctx, time.UnixMilli(c.config.DeadlineUnixMilli))
+		deadline := time.UnixMilli(c.config.DeadlineUnixMilli)
+		if c.clock == nil {
+			return context.WithDeadline(ctx, deadline)
+		}
+		now := c.clock.Now()
+		if !now.Before(deadline) {
+			// wallclock: 立即构造已过期的 context.DeadlineExceeded。
+			return context.WithDeadline(ctx, time.Now().Add(-time.Nanosecond))
+		}
+		return context.WithTimeout(ctx, deadline.Sub(now))
 	}
 	return context.WithCancel(ctx)
 }
@@ -307,8 +436,8 @@ func (c *Controller) checkDeadline(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.config.DeadlineUnixMilli > 0 && !time.Now().Before(time.UnixMilli(c.config.DeadlineUnixMilli)) {
-		return fmt.Errorf("根预算截止时间已到: %w", context.DeadlineExceeded)
+	if c.config.DeadlineUnixMilli > 0 && !c.nowFrom(ctx).Before(time.UnixMilli(c.config.DeadlineUnixMilli)) {
+		return fmt.Errorf("%w: %w", ErrDeadlineReached, context.DeadlineExceeded)
 	}
 	return nil
 }
@@ -317,11 +446,16 @@ func reservedTokens(l *ledger) (int, error) {
 	total := 0
 	for _, item := range l.Entries {
 		if item.Estimate < 0 || item.Estimate > math.MaxInt-total {
-			return 0, agentErrors.Newf(agentErrors.CodeStateValidation, "invalid token reservation").WithComponent("budget").WithOperation("reserved_tokens")
+			return 0, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid token reservation")
 		}
 		total += item.Estimate
 	}
 	return total, nil
+}
+
+func ledgerUsage(l *ledger) (poolUsage, error) {
+	tokens, err := reservedTokens(l)
+	return poolUsage{Requests: len(l.Entries), Tokens: tokens, Tools: len(l.Tools), Agents: len(l.AgentCalls)}, err
 }
 
 // exceeds reports whether n is above limit, where limit 0 means unlimited.

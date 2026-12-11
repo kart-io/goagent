@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func (s *Service) RegisterAgent(ctx context.Context, a Actor, r RegisterAgentRequest) (Agent, error) {
@@ -12,7 +11,7 @@ func (s *Service) RegisterAgent(ctx context.Context, a Actor, r RegisterAgentReq
 		return Agent{}, err
 	}
 	if !validText(r.Name, 256) {
-		return Agent{}, agentErrors.ErrManagementInvalid
+		return Agent{}, ErrManagementInvalid
 	}
 	return mutate(s, ctx, a, r.IdempotencyKey, "agent.register", r, func(tx Tx) (Agent, error) {
 		v := Agent{Meta: s.meta(a), Name: r.Name, Enabled: true}
@@ -29,11 +28,11 @@ func (s *Service) SaveVersion(ctx context.Context, a Actor, r SaveVersionRequest
 	}
 	f := s.cfg.Factories[r.RunnerKind]
 	if f == nil || !validText(r.Version, 128) || !validText(r.ImplementationVersion, 128) || (r.RevisionID != "" && !validRevisionID(r.RevisionID)) {
-		return Version{}, agentErrors.ErrManagementInvalid
+		return Version{}, ErrManagementInvalid
 	}
 	raw, err := CanonicalJSON(r.Config)
 	if err != nil || over(len(raw), s.cfg.Limits.MaxInputBytes) {
-		return Version{}, agentErrors.ErrManagementInvalid
+		return Version{}, ErrManagementInvalid
 	}
 	r.Config = raw
 	return mutate(s, ctx, a, r.IdempotencyKey, "agent.version/"+r.AgentID, r, func(tx Tx) (Version, error) {
@@ -68,7 +67,7 @@ func (s *Service) PublishVersion(ctx context.Context, a Actor, r PublishRequest)
 			return v, e
 		}
 		if v.Revision != r.ExpectedRevision {
-			return v, agentErrors.ErrManagementConflict
+			return v, ErrManagementConflict
 		}
 		version, e := read[Version](ctx, tx, "versions", a.TenantID, versionID(v.ID, r.Version))
 		if e != nil {
@@ -76,7 +75,7 @@ func (s *Service) PublishVersion(ctx context.Context, a Actor, r PublishRequest)
 		}
 		f := s.cfg.Factories[version.RunnerKind]
 		if f == nil {
-			return v, agentErrors.ErrManagementUnsupported
+			return v, ErrManagementUnsupported
 		}
 		if _, e = validateFactory(ctx, f, version); e != nil {
 			return v, wrapInvalid(e)
@@ -100,7 +99,7 @@ func (s *Service) SetAgentEnabled(ctx context.Context, a Actor, r SetEnabledRequ
 			return v, e
 		}
 		if v.Revision != r.ExpectedRevision {
-			return v, agentErrors.ErrManagementConflict
+			return v, ErrManagementConflict
 		}
 		v.Enabled = r.Enabled
 		v.Revision++

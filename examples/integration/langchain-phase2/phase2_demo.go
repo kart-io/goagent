@@ -3,14 +3,19 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/cache"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/store/memory"
+	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/tools"
 )
 
 func main() {
@@ -30,9 +35,9 @@ func main() {
 	fmt.Println("----------------------------")
 	dynamicPromptDemo()
 
-	// 3. Tool Selector Middleware
-	fmt.Println("\n3. Tool Selector Middleware")
-	fmt.Println("---------------------------")
+	// 3. Tool Filter (builder.HooksConfig.ToolFilters)
+	fmt.Println("\n3. Tool Filter (builder.HooksConfig.ToolFilters)")
+	fmt.Println("------------------------------------------------")
 	toolSelectorDemo()
 
 	// 4. Rate Limiter Middleware
@@ -76,13 +81,9 @@ func basicMiddlewareDemo() {
 	chain.Use(middleware.NewTimingMiddleware())
 
 	// Execute request
-	state := core.NewAgentState()
-	state.Set("user", "Alice")
-
 	request := &middleware.MiddlewareRequest{
 		Input:     "What is Kubernetes?",
-		State:     state,
-		Metadata:  make(map[string]interface{}),
+		Metadata:  map[string]interface{}{"user": "Alice"},
 		Timestamp: time.Now(),
 	}
 
@@ -95,7 +96,7 @@ func basicMiddlewareDemo() {
 	fmt.Printf("  Response: %v\n", resp.Output)
 	fmt.Printf("  Duration: %v\n", resp.Duration)
 
-	// 响应缓存已移出中间件链：模型调用缓存通过 builder.WithModelCache 启用
+	// 响应缓存已移出中间件链：模型调用缓存通过 builder.ModelConfig.ModelCache 启用
 	mc := exampleModelCache()
 	fmt.Printf("\n  模型调用缓存配置示例：TTL=%v，标签密钥 %d 字节\n", mc.TTL, len(mc.TagKey))
 }
@@ -103,7 +104,7 @@ func basicMiddlewareDemo() {
 // exampleUserKey 是示例中携带用户 ID 的 ctx 键，实际应由认证中间件写入。
 type exampleUserKey struct{}
 
-// exampleModelCache 返回可传给 builder.WithModelCache 的示例配置。
+// exampleModelCache 返回可传给 builder.ModelConfig.ModelCache 的示例配置。
 func exampleModelCache() builder.ModelCache {
 	return builder.ModelCache{
 		Cache: cache.NewSimpleCache(5 * time.Minute),
@@ -122,11 +123,9 @@ func exampleModelCache() builder.ModelCache {
 func dynamicPromptDemo() {
 	// Create prompt modifier function
 	promptModifier := func(req *middleware.MiddlewareRequest) string {
-		if req.State != nil {
-			if role, ok := req.State.Get("role"); ok {
-				original := fmt.Sprintf("%v", req.Input)
-				return fmt.Sprintf("You are a %s assistant. %s", role, original)
-			}
+		if role, ok := req.Metadata["role"]; ok {
+			original := fmt.Sprintf("%v", req.Input)
+			return fmt.Sprintf("You are a %s assistant. %s", role, original)
 		}
 		return fmt.Sprintf("%v", req.Input)
 	}
@@ -146,13 +145,9 @@ func dynamicPromptDemo() {
 
 	// Test with different roles
 	for _, role := range []string{"technical", "creative", "analytical"} {
-		state := core.NewAgentState()
-		state.Set("role", role)
-		state.Set("user_name", "Bob")
-
 		request := &middleware.MiddlewareRequest{
-			Input: "Explain cloud computing",
-			State: state,
+			Input:    "Explain cloud computing",
+			Metadata: map[string]interface{}{"role": role, "user_name": "Bob"},
 		}
 
 		resp, _ := chain.Execute(context.Background(), request)
@@ -161,52 +156,64 @@ func dynamicPromptDemo() {
 	}
 }
 
-// toolSelectorDemo demonstrates tool selection middleware
+// toolSelectorDemo narrows the tools offered to the model with builder.HooksConfig.ToolFilters.
 func toolSelectorDemo() {
-	// Available tools
-	tools := []string{
-		"calculator",
-		"search",
-		"database",
-		"file_reader",
-		"file_writer",
-		"web_scraper",
-		"translator",
-		"code_runner",
+	keywords := map[string][]string{
+		"calculator":  {"calculate", "+"},
+		"search":      {"search", "tutorials"},
+		"file_reader": {"read", "file"},
+		"translator":  {"translate", "spanish"},
+	}
+	byKeyword := func(_ context.Context, s *builder.ToolSelection) (builder.ToolFilterResult, error) {
+		question := strings.ToLower(s.Messages[len(s.Messages)-1].Content)
+		keep := []string{}
+		for _, t := range s.Tools {
+			if slices.ContainsFunc(keywords[t.Name()], func(k string) bool { return strings.Contains(question, k) }) {
+				keep = append(keep, t.Name())
+			}
+		}
+		return builder.ToolFilterResult{Keep: keep, Reason: "keyword match"}, nil
 	}
 
-	// Create tool selector middleware
-	toolSelector := middleware.NewToolSelectorMiddleware(tools, 3)
-
-	// Handler that shows selected tools
-	handler := func(ctx context.Context, req *middleware.MiddlewareRequest) (*middleware.MiddlewareResponse, error) {
-		selectedTools := req.Metadata["selected_tools"]
-		return &middleware.MiddlewareResponse{
-			Output: fmt.Sprintf("Selected tools: %v", selectedTools),
-		}, nil
-	}
-
-	chain := middleware.NewMiddlewareChain(handler)
-	chain.Use(toolSelector)
-
-	// Test different queries
 	queries := []string{
 		"Calculate 2 + 2",
 		"Search for Python tutorials",
 		"Read the config file",
 		"Translate this to Spanish",
 	}
-
 	for _, query := range queries {
-		request := &middleware.MiddlewareRequest{
-			Input:    query,
-			Metadata: make(map[string]interface{}),
+		model := &offeredTools{ScriptedClient: mocks.NewScriptedClient(mocks.TextReply("answer", "done"))}
+		agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{demoTool("calculator"), demoTool("search"), demoTool("file_reader"), demoTool("translator")}, Loop: builder.LoopConfig{MaxIterations: 2}, Hooks: builder.HooksConfig{ToolFilters: []builder.HookRule[builder.ToolFilterHook]{{Spec: tools.HookSpec{Name: "keyword", Version: "v1"}, Hook: byKeyword}}}})
+		if err == nil {
+			_, err = agent.AsRunnable().Invoke(context.Background(), query)
 		}
-
-		resp, _ := chain.Execute(context.Background(), request)
+		if err != nil {
+			fmt.Printf("  Query: %s\n  Error: %v\n\n", query, err)
+			continue
+		}
 		fmt.Printf("  Query: %s\n", query)
-		fmt.Printf("  %v\n\n", resp.Output)
+		fmt.Printf("  Tools offered to the model: %v\n\n", model.names)
 	}
+}
+
+// offeredTools records the tools offered to the model on the last request.
+type offeredTools struct {
+	*mocks.ScriptedClient
+	names []string
+}
+
+func (m *offeredTools) CompleteToolsStream(ctx context.Context, req *llm.CompletionRequest, ts []interfaces.Tool) (<-chan *llm.StreamChunk, error) {
+	m.names = m.names[:0]
+	for _, t := range ts {
+		m.names = append(m.names, t.Name())
+	}
+	return m.ScriptedClient.CompleteToolsStream(ctx, req, ts)
+}
+
+func demoTool(name string) interfaces.Tool {
+	return tools.NewBaseTool(name, name+" demo tool", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return &interfaces.ToolOutput{Success: true, Result: name}, nil
+	})
 }
 
 // rateLimiterDemo demonstrates rate limiting
@@ -225,14 +232,10 @@ func rateLimiterDemo() {
 	chain.Use(rateLimiter)
 
 	// Simulate multiple requests
-	state := core.NewAgentState()
-	state.Set("user_id", "user123")
-
 	for i := 1; i <= 5; i++ {
 		request := &middleware.MiddlewareRequest{
 			Input:    fmt.Sprintf("Request %d", i),
-			State:    state,
-			Metadata: make(map[string]interface{}),
+			Metadata: map[string]interface{}{"user_id": "user123"},
 		}
 
 		resp, err := chain.Execute(context.Background(), request)
@@ -253,32 +256,19 @@ func completeAgentDemo() {
 	store := memory.New()
 	ctx := context.Background()
 
-	// Create agent state
-	state := core.NewAgentState()
-	state.Set("session_id", "agent-session-001")
-	state.Set("user_name", "Charlie")
-	state.Set("user_role", "developer")
-	state.Set("conversation_count", 0)
+	// Session context carried in request metadata
+	session := map[string]interface{}{
+		"session_id": "agent-session-001",
+		"user_name":  "Charlie",
+		"user_role":  "developer",
+	}
+	conversationCount := 0
 
 	// Main agent handler (simulates LLM with context)
 	agentHandler := func(ctx context.Context, req *middleware.MiddlewareRequest) (*middleware.MiddlewareResponse, error) {
-		// Increment conversation count
-		if req.State != nil {
-			count, _ := req.State.Get("conversation_count")
-			if c, ok := count.(int); ok {
-				req.State.Set("conversation_count", c+1)
-			}
-		}
+		conversationCount++
 
-		// Process with selected tools
-		tools := "none"
-		if req.Metadata != nil {
-			if selected, ok := req.Metadata["selected_tools"]; ok {
-				tools = fmt.Sprintf("%v", selected)
-			}
-		}
-
-		output := fmt.Sprintf("Processing '%v' with tools: %s", req.Input, tools)
+		output := fmt.Sprintf("Processing '%v'", req.Input)
 
 		// Store in long-term memory
 		err := store.Put(ctx, []string{"conversations", "agent-session-001"},
@@ -286,7 +276,6 @@ func completeAgentDemo() {
 			map[string]interface{}{
 				"input":  req.Input,
 				"output": output,
-				"tools":  tools,
 			})
 		if err != nil {
 			fmt.Printf("    Error: %v\n", err)
@@ -294,7 +283,6 @@ func completeAgentDemo() {
 		}
 		return &middleware.MiddlewareResponse{
 			Output:   output,
-			State:    req.State,
 			Metadata: req.Metadata,
 		}, nil
 	}
@@ -305,10 +293,8 @@ func completeAgentDemo() {
 	// 1. Authentication middleware
 	authMiddleware := middleware.NewAuthenticationMiddleware(func(ctx context.Context, req *middleware.MiddlewareRequest) (bool, error) {
 		// Check if user is authenticated
-		if req.State != nil {
-			if userName, ok := req.State.Get("user_name"); ok && userName != "" {
-				return true, nil
-			}
+		if userName, ok := req.Metadata["user_name"]; ok && userName != "" {
+			return true, nil
 		}
 		return false, nil
 	})
@@ -333,20 +319,13 @@ func completeAgentDemo() {
 
 	// 3. Dynamic prompt middleware
 	dynamicPrompt := middleware.NewDynamicPromptMiddleware(func(req *middleware.MiddlewareRequest) string {
-		if req.State != nil {
-			if role, ok := req.State.Get("user_role"); ok {
-				return fmt.Sprintf("[Role: %v] %v", role, req.Input)
-			}
+		if role, ok := req.Metadata["user_role"]; ok {
+			return fmt.Sprintf("[Role: %v] %v", role, req.Input)
 		}
 		return fmt.Sprintf("%v", req.Input)
 	})
 
-	// 4. Tool selector middleware
-	toolSelector := middleware.NewToolSelectorMiddleware([]string{
-		"code_runner", "database", "file_reader", "search",
-	}, 2)
-
-	// 5. Transform middleware (uppercase for demonstration)
+	// 4. Transform middleware (uppercase for demonstration)
 	transformMiddleware := middleware.NewTransformMiddleware(
 		func(input interface{}) (interface{}, error) {
 			// Transform input to uppercase
@@ -358,18 +337,18 @@ func completeAgentDemo() {
 		},
 	)
 
-	// 6. Rate limiter
+	// 5. Rate limiter
 	rateLimiter := middleware.NewRateLimiterMiddleware(10, 1*time.Minute)
 
-	// 7. Circuit breaker
+	// 6. Circuit breaker
 	circuitBreaker := middleware.NewCircuitBreakerMiddleware(3, 30*time.Second)
 
-	// 8. Logging
+	// 7. Logging
 	logger := middleware.NewLoggingMiddleware(func(msg string) {
 		fmt.Printf("    [LOG] %s\n", msg)
 	})
 
-	// 9. Timing
+	// 8. Timing
 	timing := middleware.NewTimingMiddleware()
 
 	// Add all middleware to chain (order matters!)
@@ -381,7 +360,6 @@ func completeAgentDemo() {
 		circuitBreaker,       // Circuit breaker protection
 		validationMiddleware, // Validate input
 		dynamicPrompt,        // Modify prompt
-		toolSelector,         // Select tools
 		transformMiddleware,  // Transform input/output
 	)
 
@@ -400,8 +378,7 @@ func completeAgentDemo() {
 
 		request := &middleware.MiddlewareRequest{
 			Input:     input,
-			State:     state,
-			Metadata:  make(map[string]interface{}),
+			Metadata:  maps.Clone(session),
 			Timestamp: time.Now(),
 		}
 
@@ -420,8 +397,7 @@ func completeAgentDemo() {
 
 	// Show final statistics
 	fmt.Println("  Final Statistics:")
-	count, _ := state.Get("conversation_count")
-	fmt.Printf("    - Conversation turns: %v\n", count)
+	fmt.Printf("    - Conversation turns: %d\n", conversationCount)
 
 	// Get average latency from timing middleware
 	avgLatency := timing.GetAverageLatency()

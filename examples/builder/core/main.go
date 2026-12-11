@@ -1,8 +1,8 @@
 // Core API 示例
-// 展示 Builder API 的 Core 层级（15-20 个方法，覆盖 95% 使用场景）
+// 展示 builder.Spec 的常用字段
 //
 // 本示例演示：
-// 1. 带监控和日志的 Agent（Callbacks）
+// 1. 带监控和日志的 Agent（observe.WithObserver）
 // 2. 带超时和性能控制的 Agent
 // 3. 带对话记忆的 Agent（多轮对话）
 // 4. 带错误处理的 Agent
@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -100,9 +100,9 @@ func createLLMClient(apiKey, providerName string) (llm.Client, error) {
 
 // 示例 1: 带监控和日志的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools, Build
-// - Core API: WithCallbacks, WithVerbose
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Identity.Verbose, Loop
+// - observe.WithObserver 注入只读观测器
 func example1AgentWithMonitoring(apiKey, providerName string) {
 	fmt.Println("--- 示例 1: 带监控和日志的 Agent ---")
 
@@ -115,28 +115,20 @@ func example1AgentWithMonitoring(apiKey, providerName string) {
 	// 创建工具
 	calculator := createCalculatorTool()
 
-	// 创建回调函数用于监控
-	stdoutCallback := core.NewStdoutCallback(true) // 打印详细日志
+	// 创建只读观测器用于监控执行事件
+	observer := observe.ObserverFunc(func(_ context.Context, e observe.Event) {
+		fmt.Printf("[observe] type=%s path=%s duration=%v err=%s\n", e.Type, e.Path, e.Duration, e.ErrorKind)
+	})
 
 	// 配置带监控的 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithTimeout(5 * time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个数学助手").
-		WithTools(calculator).
-		WithMaxIterations(10).
-
-		// Core API - 监控和调试
-		WithCallbacks(stdoutCallback). // 添加回调函数
-		WithVerbose(true).             // 启用详细日志
-
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个数学助手", Tools: []interfaces.Tool{calculator}, Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{Timeout: 5 * time.Minute, MaxIterations: 10}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
 
-	// 执行 Agent（会打印详细的执行日志）
+	// 执行 Agent（经 observe.WithObserver 注入只读观测器）
 	fmt.Println("\n开始执行 Agent（观察详细日志）：")
-	result, err := agent.AsRunnable().Invoke(context.Background(), "计算 (10 + 20) * 3")
+	result, err := agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), observer), "计算 (10 + 20) * 3")
 	if err != nil {
 		log.Printf("执行失败: %v", err)
 	} else {
@@ -148,9 +140,8 @@ func example1AgentWithMonitoring(apiKey, providerName string) {
 
 // 示例 2: 带超时和性能控制的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Core API: WithTimeout, WithMaxTokens
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Loop.Timeout, Model.MaxTokens
 func example2AgentWithPerformanceControl(apiKey, providerName string) {
 	fmt.Println("--- 示例 2: 带超时和性能控制的 Agent ---")
 
@@ -164,16 +155,7 @@ func example2AgentWithPerformanceControl(apiKey, providerName string) {
 	calculator := createCalculatorTool()
 
 	// 配置带性能控制的 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).
-		// Simple API
-		WithSystemPrompt("你是一个高效的助手").
-		WithTools(calculator).
-
-		// Core API - 性能控制
-		WithTimeout(3 * time.Minute). // 3 分钟超时
-		WithMaxTokens(3000).          // 最多 3000 tokens
-
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个高效的助手", Tools: []interfaces.Tool{calculator}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 3 * time.Minute}, Model: builder.ModelConfig{MaxTokens: 3000}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -192,9 +174,8 @@ func example2AgentWithPerformanceControl(apiKey, providerName string) {
 
 // 示例 3: 带对话记忆的 Agent（多轮对话）
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools, Build
-// - Core API: WithSessionLog, WithSessionID
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, Context.SessionLog, Identity.SessionID
 //
 // 本示例演示如何用会话日志实现多轮对话。
 // Agent 会记住之前的对话内容，在后续对话中可以引用之前的信息。
@@ -217,16 +198,7 @@ func example3AgentWithMemory(apiKey, providerName string) {
 	sessionID := "user-session-001"
 
 	// 配置带对话记忆的 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个友好的助手，可以进行数学计算。请记住用户之前告诉你的信息。").
-		WithTools(calculator).
-
-		// Core API - 对话记忆
-		WithSessionLog(sessions). // 历史来自会话日志
-		WithSessionID(sessionID). // 设置会话 ID
-
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的助手，可以进行数学计算。请记住用户之前告诉你的信息。", Tools: []interfaces.Tool{calculator}, Identity: builder.IdentityConfig{SessionID: sessionID}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: sessions}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -282,9 +254,8 @@ func example3AgentWithMemory(apiKey, providerName string) {
 
 // 示例 4: 带错误处理的 Agent
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithTools
-// - Core API: WithErrorHandler
+// 使用的配置：
+// - Spec: SystemPrompt, Tools, ErrorHandler
 func example4AgentWithErrorHandling(apiKey, providerName string) {
 	fmt.Println("--- 示例 4: 带错误处理的 Agent ---")
 
@@ -313,14 +284,7 @@ func example4AgentWithErrorHandling(apiKey, providerName string) {
 	}
 
 	// 配置带错误处理的 Agent
-	agent, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		// Simple API
-		WithSystemPrompt("你是一个可靠的助手").
-		WithTools(calculator).
-
-		// Core API - 错误处理
-		WithErrorHandler(errorHandler).
-		Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个可靠的助手", ErrorHandler: errorHandler, Tools: []interfaces.Tool{calculator}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}})
 	if err != nil {
 		log.Fatalf("创建 Agent 失败: %v", err)
 	}
@@ -403,11 +367,10 @@ func createCalculatorTool() interfaces.Tool {
 
 // 示例 5: 输出格式控制（结合性能配置）
 //
-// 使用的方法：
-// - Simple API: WithSystemPrompt, WithOutputFormat, WithCustomOutputFormat
-// - Core API: WithTimeout, WithMaxTokens, WithVerbose
+// 使用的配置：
+// - Spec: SystemPrompt, Output.OutputFormat, Output.CustomOutputPrompt, Loop.Timeout, Model.MaxTokens, Identity.Verbose
 //
-// 本示例展示如何将输出格式控制与 Core 层级的性能配置结合使用
+// 本示例展示如何将输出格式控制与性能配置结合使用
 func example5OutputFormatWithPerformance(apiKey, providerName string) {
 	fmt.Println("--- 示例 5: 输出格式控制（结合性能配置）---")
 
@@ -421,13 +384,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 
 	// 5.1 JSON 格式 + 性能优化（适合 API 响应）
 	fmt.Println("\n5.1 JSON 格式 + 性能优化:")
-	agent1, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).
-		WithSystemPrompt("你是一个 API 数据助手").
-		WithOutputFormat(builder.OutputFormatJSON).
-		// Core API - 性能配置
-		WithTimeout(30 * time.Second).
-		WithMaxTokens(1000). // 限制 token 节省成本
-		Build()
+	agent1, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个 API 数据助手", Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 30 * time.Second}, Model: builder.ModelConfig{MaxTokens: 1000}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatJSON}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -437,13 +394,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 
 	// 5.2 自定义格式 + 详细日志（适合调试）
 	fmt.Println("\n5.2 自定义格式 + 详细日志:")
-	agent2, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).
-		WithSystemPrompt("你是一个代码审查助手").
-		WithCustomOutputFormat("请按以下格式回复：\n[问题] 发现的问题\n[建议] 改进建议\n[示例] 代码示例").
-		// Core API - 调试配置
-		WithVerbose(true). // 启用详细日志
-		WithTimeout(60 * time.Second).
-		Build()
+	agent2, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个代码审查助手", Identity: builder.IdentityConfig{Verbose: true}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 60 * time.Second}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatCustom, CustomOutputPrompt: "请按以下格式回复：\n[问题] 发现的问题\n[建议] 改进建议\n[示例] 代码示例"}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {
@@ -456,13 +407,7 @@ func example5OutputFormatWithPerformance(apiKey, providerName string) {
 	sessions := session.NewMemoryStore()
 	sessionID := fmt.Sprintf("format-demo-%d", time.Now().Unix())
 
-	agent3, err := builder.NewSimpleBuilder(llmClient).WithMaxIterations(10).WithTimeout(5 * time.Minute).
-		WithSystemPrompt("你是一个友好的聊天助手").
-		WithOutputFormat(builder.OutputFormatPlainText).
-		// Core API - 对话记忆
-		WithSessionLog(sessions).
-		WithSessionID(sessionID).
-		Build()
+	agent3, err := builder.Build(context.Background(), builder.Spec{Client: llmClient, SystemPrompt: "你是一个友好的聊天助手", Identity: builder.IdentityConfig{SessionID: sessionID}, Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}, Context: builder.ContextConfig{SessionLog: sessions}, Output: builder.OutputConfig{OutputFormat: builder.OutputFormatPlainText}})
 	if err != nil {
 		log.Printf("创建 Agent 失败: %v", err)
 	} else {

@@ -5,13 +5,14 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/sashabaranov/go-openai"
 
 	"github.com/kart-io/goagent/codec/json"
+	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
@@ -32,7 +33,7 @@ func (p *OpenAIProvider) CompleteToolsStream(ctx context.Context, req *agentllm.
 
 func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.CompletionRequest, tools []interfaces.Tool) (<-chan *agentllm.StreamChunk, error) {
 	if req == nil {
-		return nil, agentErrors.New(agentErrors.CodeInvalidInput, "completion request is required")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "completion request is required")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -43,7 +44,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 	}
 	if effort == "none" && (p.thinkingSwitch || p.thinkingNoneOnly) {
 		effort = ""
-		if p.thinkingNoneOnly || isMiniMaxM3(p.GetModel(req.Model)) {
+		if p.thinkingNoneOnly || (p.disableThinkingForModel != nil && p.disableThinkingForModel(p.GetModel(req.Model))) {
 			ctx = withThinkingDisabled(ctx)
 		}
 	}
@@ -56,14 +57,6 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 	}
 	for _, msg := range req.Messages {
 		message := openai.ChatCompletionMessage{Role: msg.Role, Content: msg.Content, Name: msg.Name, ToolCallID: msg.ToolCallID, ReasoningContent: msg.ReasoningContent}
-		for _, image := range msg.Images {
-			// 未解析的宿主引用与空图片部件绝不能出站
-			if image.URL == "" {
-				return nil, agentErrors.New(agentErrors.CodeInvalidInput, "openai: unresolved image reference").
-					WithComponent("openai").
-					WithOperation("build_request")
-			}
-		}
 		if len(msg.Images) > 0 {
 			completionTokens = completionTokens || p.imageCompletionTokens
 			message.Content = ""
@@ -71,7 +64,11 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeText, Text: msg.Content})
 			}
 			for _, image := range msg.Images {
-				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeImageURL, ImageURL: &openai.ChatMessageImageURL{URL: image.URL}})
+				imageURL, err := openAIImageURL(image, p.imageMIMEs)
+				if err != nil {
+					return nil, err
+				}
+				message.MultiContent = append(message.MultiContent, openai.ChatMessagePart{Type: openai.ChatMessagePartTypeImageURL, ImageURL: &openai.ChatMessageImageURL{URL: imageURL}})
 			}
 		}
 		for _, call := range msg.ToolCalls {
@@ -111,7 +108,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			err = stall
 		}
 		watch.stop()
-		return nil, wrapProviderError(p.ProviderName(), model, openAIProviderError(err, *retryAfter)).WithContext("stream", true)
+		return nil, wrapProviderError(p.ProviderName(), model, openAIProviderError(err, *retryAfter, p.quotaMarkers))
 	}
 	out := make(chan *agentllm.StreamChunk)
 	go func() {
@@ -124,13 +121,19 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		var finishReason string
 		var responseModel string
 		calls := map[int]*agentllm.ToolCall{}
+		declared := make(map[string]bool, len(tools))
+		for _, tool := range tools {
+			declared[tool.Name()] = true
+		}
 		completeBatchSeen := false
 		order := []int{}
 		index := 0
 		send := func(chunk *agentllm.StreamChunk) bool {
 			chunk.Index = index
 			index++
-			chunk.Timestamp = time.Now()
+			chunk.Timestamp = execscope.Now(ctx)
+			watch.pause()
+			defer watch.touch()
 			select {
 			case out <- chunk:
 				return true
@@ -150,21 +153,19 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				terminal := &agentllm.StreamChunk{ResponseModel: responseModel, Content: content.String(), ReasoningContent: reasoning.String(), FinishReason: finishReason, Usage: usage, Done: true}
 				// 正常结束恰好碰上时限时仍按正常结束处理。
 				if stall := watch.stalled(); stall != nil && (!errors.Is(err, io.EOF) || finishReason == "") {
-					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(stall, 0))
+					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(stall, 0, p.quotaMarkers))
 				} else if nonSSE.Load() && finishReason == "" && (errors.Is(err, io.EOF) || errors.Is(err, openai.ErrTooManyEmptyStreamMessages)) {
-					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(newNonSSEStreamError(), 0))
+					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(newNonSSEStreamError(), 0, p.quotaMarkers))
 				} else if !errors.Is(err, io.EOF) {
-					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(err, 0))
+					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(err, 0, p.quotaMarkers))
 				} else if finishReason == "" {
 					// 连接在结束帧前关闭：包成 ProviderError，ClassifyError 才能判为可重试。
-					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(io.ErrUnexpectedEOF, 0))
+					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(io.ErrUnexpectedEOF, 0, p.quotaMarkers))
 				} else {
 					for _, index := range order {
 						call := calls[index]
 						if call.ID == "" || call.Function.Name == "" {
-							terminal.Error = agentErrors.Newf(agentErrors.CodeLLMResponse, "工具调用缺少 ID 或名称").
-								WithComponent("openai").
-								WithOperation("parse_response")
+							terminal.Error = agentErrors.Newf(agentErrors.KindInternal, "工具调用缺少 ID 或名称")
 							terminal.ToolCalls = nil
 							break
 						}
@@ -188,14 +189,12 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			choice := response.Choices[0]
 			reasoning.WriteString(choice.Delta.ReasoningContent)
 			if choice.Delta.FunctionCall != nil {
-				fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议").
-					WithComponent("openai").
-					WithOperation("parse_response"))
+				fail(agentErrors.Newf(agentErrors.KindInternal, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议"))
 				return
 			}
 			if len(choice.Delta.ToolCalls) > 0 {
 				if completeBatchSeen {
-					fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "完整工具调用结束帧后仍收到工具分片").WithComponent("openai").WithOperation("parse_response"))
+					fail(agentErrors.Newf(agentErrors.KindInternal, "完整工具调用结束帧后仍收到工具分片"))
 					return
 				}
 				completeBatch, err := indexCompleteToolBatch(choice.Delta.ToolCalls, string(choice.FinishReason), len(calls) > 0)
@@ -207,20 +206,20 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			}
 			for _, delta := range choice.Delta.ToolCalls {
 				if delta.Index == nil || *delta.Index < 0 {
-					fail(agentErrors.Newf(agentErrors.CodeLLMResponse, "工具分片缺少有效索引").WithComponent("openai").WithOperation("parse_response"))
+					fail(agentErrors.Newf(agentErrors.KindInternal, "工具分片缺少有效索引"))
 					return
 				}
 				i := *delta.Index
 				call := calls[i]
 				if call == nil {
-					call = &agentllm.ToolCall{Type: "function"}
+					call = &agentllm.ToolCall{Type: shared.ToolTypeFunction}
 					calls[i] = call
 					order = append(order, i)
 				}
 				if delta.ID != "" {
 					call.ID = delta.ID
 				}
-				call.Function.Name += delta.Function.Name
+				call.Function.Name = appendToolName(call.Function.Name, delta.Function.Name, declared)
 				call.Function.Arguments += delta.Function.Arguments
 			}
 			content.WriteString(choice.Delta.Content)
@@ -238,6 +237,15 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 	return out, nil
 }
 
+// appendToolName 拼接函数名分片；部分兼容网关在每个分片里重复完整名称，
+// 已是声明工具名且拼接结果不是声明工具名时视为重复，不再拼接。
+func appendToolName(name, fragment string, declared map[string]bool) string {
+	if name == fragment && declared[name] && !declared[name+fragment] {
+		return name
+	}
+	return name + fragment
+}
+
 // Google may send complete tool calls without indices in a single terminal frame.
 // Only that unambiguous form is accepted; fragmented/mixed batches still fail.
 func indexCompleteToolBatch(calls []openai.ToolCall, finish string, hasPrevious bool) (bool, error) {
@@ -249,9 +257,7 @@ func indexCompleteToolBatch(calls []openai.ToolCall, finish string, hasPrevious 
 		return false, nil
 	}
 	invalid := func() (bool, error) {
-		return false, agentErrors.Newf(agentErrors.CodeLLMResponse, "缺少索引的工具调用必须为独立、完整的结束帧").
-			WithComponent("openai").
-			WithOperation("parse_response")
+		return false, agentErrors.Newf(agentErrors.KindInternal, "缺少索引的工具调用必须为独立、完整的结束帧")
 	}
 	if hasPrevious || finish != "tool_calls" {
 		return invalid()

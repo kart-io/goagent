@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/adapters"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
@@ -279,7 +278,7 @@ func TestAgentRevisionSurvivesDeploymentAndBindsSessions(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, r1.ID, run.Task.RevisionID)
 			_, err = f.Service.GetSession(ctx, mg.Actor{TenantID: "other", Subject: f.Actor.Subject}, old.ID)
-			require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+			require.ErrorIs(t, err, mg.ErrManagementNotFound)
 		})
 	}
 }
@@ -360,7 +359,7 @@ func TestAgentRevisionSaveAndPublishGates(t *testing.T) {
 	require.Equal(t, v1, retry)
 	r.RevisionID = two.ID
 	_, err = f.Service.SaveVersion(ctx, f.Actor, r)
-	require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	r.Version, r.IdempotencyKey = "v2", "save-v2"
 	v2, err := f.Service.SaveVersion(ctx, f.Actor, r)
 	require.NoError(t, err)

@@ -2,7 +2,7 @@
 
 [English](OPTION_PATTERN_BEST_PRACTICES.md) | [中文](OPTION_PATTERN_BEST_PRACTICES_CN.md)
 
-Components in `goagent` with many optional settings are configured with functional options. Agents are the exception: `builder.AgentBuilder` uses chained `With*` methods (see the [Builder API Reference](BUILDER_API_REFERENCE.md)).
+Components in `goagent` with many optional settings are configured with functional options. Agents are the exception: agents are built declaratively via `builder.Build(ctx, builder.Spec{...})` (see the [Builder API Reference](BUILDER_API_REFERENCE.md)).
 
 ## Existing Options
 

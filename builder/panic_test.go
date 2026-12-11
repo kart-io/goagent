@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
@@ -48,7 +47,9 @@ func (m *panicModel) CompleteToolsStream(context.Context, *llm.CompletionRequest
 // concurrentPanicTool 不经 Dispatcher 直接声明可并发，覆盖并发派发路径自身的恢复。
 type concurrentPanicTool struct{ interfaces.Tool }
 
-func (concurrentPanicTool) SupportsConcurrentCalls() bool { return true }
+func (concurrentPanicTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ConcurrentSafe: true}
+}
 
 type printObserver struct{}
 
@@ -88,19 +89,37 @@ func dispatcherTools(cfg tools.DispatchConfig, tool interfaces.Tool) ([]interfac
 func runPanicCase(name string) error {
 	ctx := observe.WithObserver(context.Background(), printObserver{})
 	lookup := NewMockTool("lookup", "x")
-	var b *SimpleAgentBuilder
+	var spec Spec
 	switch name {
 	case "pre_step":
-		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithPreStep(func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") })
+		spec = Spec{
+			Client: answerModel(),
+			Tools:  []interfaces.Tool{lookup}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{
+				Spec: testSpec("pre", ""),
+				Hook: func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") },
+			}}},
+		}
 	case "raw_tool":
-		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3)
+		spec = Spec{
+			Client: answerModel(nativeCall("c1", "boom", "{}")),
+			Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
+		}
 	case "concurrent_tool":
-		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"), nativeCall("c2", "boom", "{}"))).
-			WithTools(concurrentPanicTool{panicTool("boom")}).WithParallelToolCalls(2).WithMaxIterations(3)
+		spec = Spec{
+			Client: answerModel(nativeCall("c1", "boom", "{}"), nativeCall("c2", "boom", "{}")),
+			Tools:  []interfaces.Tool{concurrentPanicTool{panicTool("boom")}}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 3},
+		}
 	case "model":
-		b = NewSimpleBuilder(&panicModel{answerModel()}).WithTools(lookup)
+		spec = Spec{
+			Client: &panicModel{answerModel()},
+			Tools:  []interfaces.Tool{lookup},
+		}
 	case "middleware_stream":
-		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithMiddleware(panicMiddleware{})
+		spec = Spec{
+			Client:     answerModel(),
+			Tools:      []interfaces.Tool{lookup},
+			Middleware: []middleware.Middleware{panicMiddleware{}},
+		}
 	case "dispatcher_tool", "dispatcher_durable_tool", "dispatcher_on_result":
 		cfg, tool := tools.DispatchConfig{}, panicTool("boom")
 		if name == "dispatcher_on_result" {
@@ -111,25 +130,26 @@ func runPanicCase(name string) error {
 		if err != nil {
 			return err
 		}
-		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(ts...).WithMaxIterations(3)
+		spec = Spec{
+			Client: answerModel(nativeCall("c1", "boom", "{}")),
+			Tools:  ts, Loop: LoopConfig{MaxIterations: 3},
+		}
 		if name == "dispatcher_durable_tool" {
 			store, err := durable.NewFileStore(os.Getenv(panicCaseEnv + "_DIR"))
 			if err != nil {
 				return err
 			}
 			ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "node"), store)
-			b = b.WithDurableScope("panic")
+			spec.Identity.DurableScope = "panic"
 		}
 	case "stream_error_handler":
-		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3).
-			WithErrorHandler(panicErrorHandler)
-	case "stream_on_error":
-		b = NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3).
-			WithCallbacks(&panicCallback{where: "OnError"})
-	case "stream_on_end":
-		b = NewSimpleBuilder(answerModel()).WithTools(lookup).WithCallbacks(&panicCallback{where: "OnEnd"})
+		spec = Spec{
+			Client:       answerModel(nativeCall("c1", "boom", "{}")),
+			Tools:        []interfaces.Tool{panicTool("boom")},
+			ErrorHandler: panicErrorHandler, Loop: LoopConfig{MaxIterations: 3},
+		}
 	case "execute_sync_middleware":
-		agent, err := NewSimpleBuilder(NewMockLLMClient("ok")).WithMiddleware(panicMiddleware{}).Build()
+		agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
 		if err != nil {
 			return err
 		}
@@ -145,7 +165,7 @@ func runPanicCase(name string) error {
 	default:
 		return fmt.Errorf("unknown case %q", name)
 	}
-	agent, err := b.Build()
+	agent, err := Build(context.Background(), spec)
 	if err != nil {
 		return err
 	}
@@ -188,8 +208,6 @@ func TestStreamPanicDoesNotKillProcess(t *testing.T) {
 		{name: "dispatcher_durable_tool", wantValue: "boom boom"},
 		{name: "dispatcher_on_result", wantValue: "on_result boom"},
 		{name: "stream_error_handler", wantValue: "error_handler boom"},
-		{name: "stream_on_error", wantValue: "OnError boom"},
-		{name: "stream_on_end", wantValue: "OnEnd boom"},
 		{name: "execute_sync_middleware", wantValue: "middleware boom", syncCaller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,42 +244,38 @@ func (panicCompleteModel) CompleteStream(context.Context, *llm.CompletionRequest
 	panic("complete boom")
 }
 
-type countingErrorCallback struct {
-	core.BaseCallback
-	errs []error
-}
-
-func (c *countingErrorCallback) OnError(_ context.Context, err error) error {
-	c.errs = append(c.errs, err)
-	return nil
-}
-
-// 链内 panic 转为 *PanicError 后必须经过 errorHandler 与 OnError，各一次。
-func TestExecutePanicReachesErrorHandlerAndOnError(t *testing.T) {
+// 链内 panic 转为 *PanicError 后必须经过 errorHandler 一次。
+func TestExecutePanicReachesErrorHandler(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantValue string
-		build           func() *SimpleAgentBuilder
+		spec            func() Spec
 		stream          bool
 	}{
-		{name: "sync_middleware", wantValue: "middleware boom", build: func() *SimpleAgentBuilder {
-			return NewSimpleBuilder(NewMockLLMClient("ok")).WithMiddleware(panicMiddleware{})
+		{name: "sync_middleware", wantValue: "middleware boom", spec: func() Spec {
+			return Spec{Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}}
 		}},
-		{name: "sync_model", wantValue: "complete boom", build: func() *SimpleAgentBuilder {
-			return NewSimpleBuilder(panicCompleteModel{NewMockLLMClient()})
+		{name: "sync_model", wantValue: "complete boom", spec: func() Spec {
+			return Spec{Client: panicCompleteModel{NewMockLLMClient()}}
 		}},
-		{name: "stream_tool", wantValue: "boom boom", stream: true, build: func() *SimpleAgentBuilder {
-			return NewSimpleBuilder(answerModel(nativeCall("c1", "boom", "{}"))).WithTools(panicTool("boom")).WithMaxIterations(3)
+		{name: "stream_tool", wantValue: "boom boom", stream: true, spec: func() Spec {
+			return Spec{
+				Client: answerModel(nativeCall("c1", "boom", "{}")),
+				Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
+			}
 		}},
-		{name: "stream_middleware", wantValue: "middleware boom", stream: true, build: func() *SimpleAgentBuilder {
-			return NewSimpleBuilder(answerModel()).WithTools(NewMockTool("lookup", "x")).WithMiddleware(panicMiddleware{})
+		{name: "stream_middleware", wantValue: "middleware boom", stream: true, spec: func() Spec {
+			return Spec{
+				Client:     answerModel(),
+				Tools:      []interfaces.Tool{NewMockTool("lookup", "x")},
+				Middleware: []middleware.Middleware{panicMiddleware{}},
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var handled []error
-			cb := &countingErrorCallback{}
-			agent, err := tc.build().
-				WithErrorHandler(func(err error) error { handled = append(handled, err); return err }).
-				WithCallbacks(cb).Build()
+			s := tc.spec()
+			s.ErrorHandler = func(err error) error { handled = append(handled, err); return err }
+			agent, err := Build(context.Background(), s)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,11 +285,7 @@ func TestExecutePanicReachesErrorHandlerAndOnError(t *testing.T) {
 						e = fmt.Errorf("CALLER_RECOVERED: %v", v)
 					}
 				}()
-				if tc.stream {
-					_, e = agent.AsRunnable().Invoke(context.Background(), "hi")
-				} else {
-					_, e = agent.AsRunnable().Invoke(context.Background(), "hi")
-				}
+				_, e = agent.AsRunnable().Invoke(context.Background(), "hi")
 				return e
 			}()
 			var p *agentErrors.PanicError
@@ -285,35 +295,11 @@ func TestExecutePanicReachesErrorHandlerAndOnError(t *testing.T) {
 			if len(handled) != 1 || !errors.As(handled[0], &p) {
 				t.Fatalf("errorHandler 应收到一次 *PanicError，实际 %v", handled)
 			}
-			if len(cb.errs) != 1 || !errors.As(cb.errs[0], &p) {
-				t.Fatalf("OnError 应收到一次 *PanicError，实际 %v", cb.errs)
-			}
 		})
 	}
 }
 
 func panicErrorHandler(error) error { panic("error_handler boom") }
-
-// panicCallback 在 where 指定的回调中 panic，并记录各回调被调用的次数。
-type panicCallback struct {
-	core.BaseCallback
-	where string
-	calls map[string]int
-}
-
-func (c *panicCallback) hit(name string) {
-	if c.calls == nil {
-		c.calls = map[string]int{}
-	}
-	c.calls[name]++
-	if c.where == name {
-		panic(name + " boom")
-	}
-}
-func (c *panicCallback) OnStart(context.Context, interface{}) error { c.hit("OnStart"); return nil }
-func (c *panicCallback) OnEnd(context.Context, interface{}) error   { c.hit("OnEnd"); return nil }
-func (c *panicCallback) OnError(context.Context, error) error       { c.hit("OnError"); return nil }
-func (c *panicCallback) OnShutdown(context.Context) error           { c.hit("OnShutdown"); return nil }
 
 type failingCompleteModel struct{ *MockLLMClient }
 
@@ -321,80 +307,43 @@ func (failingCompleteModel) CompleteStream(context.Context, *llm.CompletionReque
 	return nil, errors.New("complete failed")
 }
 
-// durablePanicTool 在 ExecuteStream 启动 goroutine 前的持久能力检查中 panic。
+// durablePanicTool 在 ExecuteStream 启动 goroutine 前读取元数据时 panic。
 type durablePanicTool struct{ interfaces.Tool }
 
-func (durablePanicTool) SupportsDurableCalls() bool { panic("durable check boom") }
+func (durablePanicTool) Descriptor() interfaces.ToolMetadata { panic("durable check boom") }
 
 // 同步入口中宿主代码的 panic 发生在调用方 goroutine，回归时调用方能接住，因此直接在本进程测试。
 // frame 断言调用栈指向 panic 发生的函数，而不只是测试函数本身。
 func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
-	type agentT = ConfigurableAgent[*core.AgentState]
-	execute := func(ctx context.Context, agent *agentT, _ *panicCallback) error {
+	type agentT = ConfigurableAgent
+	execute := func(ctx context.Context, agent *agentT) error {
 		_, err := agent.AsRunnable().Invoke(ctx, "hi")
 		return err
 	}
 	for _, tc := range []struct {
-		// where 在 Build 之后才生效，Build 内部的 Initialize 不受影响。
-		name, where, wantValue, frame string
-		build                         func(cb *panicCallback) *SimpleAgentBuilder
-		run                           func(ctx context.Context, agent *agentT, cb *panicCallback) error
-		// wantCalls 断言回调 panic 后不再调用回调：发生 panic 的回调只调用一次，其他回调不被调用。
-		wantCalls map[string]int
+		name, wantValue, frame string
+		spec                   func() Spec
+		run                    func(ctx context.Context, agent *agentT) error
 	}{
 		{
 			name: "execute_error_handler", wantValue: "error_handler boom", frame: "builder.panicErrorHandler",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(failingCompleteModel{NewMockLLMClient()}).WithErrorHandler(panicErrorHandler).WithCallbacks(cb)
+			spec: func() Spec {
+				return Spec{
+					Client:       failingCompleteModel{NewMockLLMClient()},
+					ErrorHandler: panicErrorHandler,
+				}
 			},
-			run: execute, wantCalls: map[string]int{},
+			run: execute,
 		},
 		{
-			name: "execute_on_error", where: "OnError", wantValue: "OnError boom", frame: "(*panicCallback).OnError",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(failingCompleteModel{NewMockLLMClient()}).WithCallbacks(cb, cb)
+			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.Descriptor",
+			spec: func() Spec {
+				return Spec{
+					Client: answerModel(),
+					Tools:  []interfaces.Tool{durablePanicTool{NewMockTool("boom", "x")}}, Identity: IdentityConfig{DurableScope: "panic"},
+				}
 			},
-			run: execute, wantCalls: map[string]int{"OnError": 1},
-		},
-		{
-			name: "execute_on_end", where: "OnEnd", wantValue: "OnEnd boom", frame: "(*panicCallback).OnEnd",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
-			},
-			run: execute, wantCalls: map[string]int{"OnEnd": 1},
-		},
-		{
-			name: "build_on_start", where: "OnStart", wantValue: "OnStart boom", frame: "(*panicCallback).OnStart",
-			build: func(cb *panicCallback) *SimpleAgentBuilder { return NewSimpleBuilder(NewMockLLMClient("ok")) },
-			run: func(_ context.Context, _ *agentT, cb *panicCallback) error {
-				_, err := NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb).Build()
-				return err
-			},
-			wantCalls: map[string]int{"OnStart": 1},
-		},
-		{
-			name: "initialize_on_start", where: "OnStart", wantValue: "OnStart boom", frame: "(*panicCallback).OnStart",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
-			},
-			run:       func(ctx context.Context, agent *agentT, _ *panicCallback) error { return agent.Initialize(ctx) },
-			wantCalls: map[string]int{"OnStart": 1},
-		},
-		{
-			name: "shutdown_on_shutdown", where: "OnShutdown", wantValue: "OnShutdown boom", frame: "(*panicCallback).OnShutdown",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(NewMockLLMClient("ok")).WithCallbacks(cb, cb)
-			},
-			run:       func(ctx context.Context, agent *agentT, _ *panicCallback) error { return agent.Shutdown(ctx) },
-			wantCalls: map[string]int{"OnShutdown": 1},
-		},
-		{
-			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.SupportsDurableCalls",
-			build: func(cb *panicCallback) *SimpleAgentBuilder {
-				return NewSimpleBuilder(answerModel()).WithTools(durablePanicTool{NewMockTool("boom", "x")}).
-					WithDurableScope("panic").WithCallbacks(cb)
-			},
-			run: func(ctx context.Context, agent *agentT, _ *panicCallback) error {
+			run: func(ctx context.Context, agent *agentT) error {
 				store, err := durable.NewFileStore(t.TempDir())
 				if err != nil {
 					return err
@@ -411,23 +360,20 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 				}
 				return err
 			},
-			wantCalls: map[string]int{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cb := &panicCallback{}
-			agent, err := tc.build(cb).Build()
+			agent, err := Build(context.Background(), tc.spec())
 			if err != nil {
 				t.Fatal(err)
 			}
-			cb.where, cb.calls = tc.where, nil
 			err = func() (e error) {
 				defer func() {
 					if v := recover(); v != nil {
 						e = fmt.Errorf("CALLER_RECOVERED: %v", v)
 					}
 				}()
-				return tc.run(context.Background(), agent, cb)
+				return tc.run(context.Background(), agent)
 			}()
 			var p *agentErrors.PanicError
 			if !errors.As(err, &p) || fmt.Sprint(p.Value) != tc.wantValue {
@@ -435,9 +381,6 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 			}
 			if !bytes.Contains(p.Stack, []byte(tc.frame)) {
 				t.Fatalf("调用栈未指向 panic 发生处 %q：\n%s", tc.frame, p.Stack)
-			}
-			if fmt.Sprint(cb.calls) != fmt.Sprint(tc.wantCalls) {
-				t.Fatalf("回调调用次数 %v，期望 %v", cb.calls, tc.wantCalls)
 			}
 		})
 	}

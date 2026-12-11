@@ -184,7 +184,7 @@ func scalar(raw json.RawMessage) string {
 }
 
 func invalid(format string, args ...any) error {
-	return agentErrors.Newf(agentErrors.CodeInvalidInput, format, args...).WithComponent("memeval").WithOperation("load")
+	return agentErrors.Newf(agentErrors.KindInvalidInput, format, args...)
 }
 
 // String 便于日志输出。

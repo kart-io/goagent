@@ -89,10 +89,11 @@ Load 会同时枚举资源，枚举失败时整体返回错误，不单独返回
 
 ```go
 tool := skilltool.New(catalog)
-agent, err := builder.NewSimpleBuilder(model).
-    WithSystemPrompt(promptSelectedByHost).
-    WithTools(tool).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       model,
+    SystemPrompt: promptSelectedByHost,
+    Tools:        []interfaces.Tool{tool},
+})
 ```
 
 `load_skill` 接受 `name` 和可选 `file`。省略 file 时返回 `name/instructions/files`；指定 file 时返回
@@ -105,7 +106,7 @@ agent, err := builder.NewSimpleBuilder(model).
 未分类的 I/O 故障返回非 nil 执行错误，保留 `errors.Is` 身份，避免将临时故障记录为已完成的拒绝。
 Go `os.Root` 未公开部分边界错误的标识，这些错误也原样进入执行错误链，读取仍被阻止，不通过错误文本猜测分类。
 
-上述直接 `WithTools(tool)` 示例用于普通调用。持久 Builder 应使用 Dispatcher 装配后的工具和稳定的 DurableScope；
+上述直接传入 `Tools: []interfaces.Tool{tool}` 的示例用于普通调用。持久 Agent 应使用 Dispatcher 装配后的工具和稳定的 `IdentityConfig.DurableScope`；
 使用 Harness 时，宿主还需显式固定 Manifest 并管理 Assembly 生命周期。已完成的成功或拒绝按原调用身份重放，
 不会因文件后来改变而重新读取；需要读取最新资源时应发起新调用。
 

@@ -10,11 +10,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/llm"
-	"github.com/stretchr/testify/require"
 )
 
 func TestBackgroundStoreTimeoutLeavesWindowUsable(t *testing.T) {
@@ -65,6 +66,7 @@ func (lateVector) Embed(ctx context.Context, _ string) ([]float32, error) {
 	<-ctx.Done()
 	return []float32{1, 0}, nil
 }
+
 func TestMaintenanceDeadlineDiscardsLateSuccess(t *testing.T) {
 	for _, kind := range []string{"chat", "embedding"} {
 		t.Run(kind, func(t *testing.T) {
@@ -109,6 +111,7 @@ func TestMaintenanceDeadlineDiscardsLateSuccess(t *testing.T) {
 		})
 	}
 }
+
 func TestMaintenanceParentCancellationKeepsWindowUsable(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	call, stop := context.WithCancel(parent)
@@ -119,12 +122,14 @@ func TestMaintenanceParentCancellationKeepsWindowUsable(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotErrorIs(t, err, errBackgroundBudget)
 }
+
 func indexQueued(t *testing.T, m *Memory) bool {
 	t.Helper()
 	entries, err := m.queued(context.Background())
 	require.NoError(t, err)
 	return slices.ContainsFunc(entries, func(e queueEntry) bool { return e.Reason == queueIndex && slices.Equal(e.Namespace, testNS) })
 }
+
 func TestReflectionUpsertFailureRepairedWithoutJobs(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "reflection-write", 10)
@@ -161,6 +166,7 @@ func TestReflectionUpsertFailureRepairedWithoutJobs(t *testing.T) {
 		require.Contains(t, ids, k.String())
 	}
 }
+
 func TestPruneDuringReindexPreservesNewRepair(t *testing.T) {
 	st := newHookStore(t)
 	b := maintenanceConfig(t, st, "prune-race", 20)

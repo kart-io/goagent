@@ -21,7 +21,6 @@ import (
 	"github.com/kart-io/goagent/observability"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/tools/middleware"
-	"github.com/kart-io/goagent/utils/httpclient"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -50,7 +49,6 @@ func TestConfigTypesTagEveryField(t *testing.T) {
 		reflect.TypeFor[tools.DispatchConfig](),
 		reflect.TypeFor[middleware.CachingConfig](),
 		reflect.TypeFor[middleware.RateLimitConfig](),
-		reflect.TypeFor[httpclient.CachingConfig](),
 		reflect.TypeFor[workflow.DurableConfig](),
 	} {
 		for f := range typ.Fields() {

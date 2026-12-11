@@ -14,15 +14,31 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 )
+
+// FileStoreOption configures a FileStore when created by NewFileStore.
+type FileStoreOption func(*FileStore)
+
+// WithFileStoreClock supplies an instance-level clock for scope pruning.
+func WithFileStoreClock(clock interfaces.Clock) FileStoreOption {
+	return func(s *FileStore) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
 
 // FileStore uses OS-backed per-run locks, fsync and same-directory atomic rename.
 // Use a local filesystem with reliable file locks/rename semantics. It is not a
 // distributed lease service; network filesystem guarantees must be verified.
-type FileStore struct{ dir string }
+type FileStore struct {
+	dir   string
+	clock interfaces.Clock
+}
 
 // NewFileStore returns a FileStore rooted at dir, creating it with mode 0700.
-func NewFileStore(dir string) (*FileStore, error) {
+func NewFileStore(dir string, opts ...FileStoreOption) (*FileStore, error) {
 	path, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -30,7 +46,20 @@ func NewFileStore(dir string) (*FileStore, error) {
 	if err = os.MkdirAll(path, 0o700); err != nil {
 		return nil, err
 	}
-	return &FileStore{dir: path}, nil
+	s := &FileStore{dir: path, clock: interfaces.SystemClock()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+func (s *FileStore) now() time.Time {
+	if s == nil || s.clock == nil {
+		return time.Now()
+	}
+	return s.clock.Now()
 }
 func (s *FileStore) path(id string) string { return filepath.Join(s.dir, digest(id)+".json") }
 
@@ -43,7 +72,7 @@ func (s *FileStore) Lock(ctx context.Context, id string) (func() error, error) {
 		return nil, lockError(ctx, err)
 	}
 	if !ok {
-		return nil, agentErrors.ErrLockUnavailable
+		return nil, ErrLockUnavailable
 	}
 	return lock.Close, nil
 }
@@ -86,7 +115,7 @@ func (s *FileStore) Save(ctx context.Context, id string, snapshot *Snapshot) err
 
 // replace 把 id 的快照原子替换为 data。
 func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
-	file, err := os.CreateTemp(s.dir, ".checkpoint-*")
+	file, err := os.CreateTemp(s.dir, tempPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -179,8 +208,9 @@ type fileScope struct {
 }
 
 const (
-	scopesDir = "scopes"
-	gateExt   = ".gate"
+	scopesDir  = "scopes"
+	gateExt    = ".gate"
+	tempPrefix = ".checkpoint-"
 )
 
 var scopeTombstone = []byte("removed\n")
@@ -195,7 +225,7 @@ func (s *FileStore) scope(name string) *fileScope {
 
 // Scope implements Scoped. The directory is created on first write, and loading
 // a nonexistent record creates no files; Load on a removed scope returns
-// errors.ErrScopeRemoved.
+// ErrScopeRemoved.
 func (s *FileStore) Scope(name string) Store { return s.scope(name) }
 
 // RemoveScope implements Scoped: it waits for in-flight writes to finish,
@@ -229,10 +259,19 @@ func (s *FileStore) RemoveScope(ctx context.Context, name string) (err error) {
 // it is mutually exclusive with writes. Guarantee boundary: late writes within
 // the threshold are still rejected; after a tombstone is reclaimed, a late
 // write to a scope of the same name succeeds and leaves residue, so olderThan
-// must exceed the longest retry or recovery window.
+// must exceed the longest retry or recovery window. It also deletes snapshot
+// temp files a crashed write left in the store and in each scope that are older
+// than olderThan; a write still in progress past that age fails instead of
+// committing, so olderThan must also exceed the longest snapshot write.
+// Per-ID lock files are kept: deleting one would race with a writer waiting
+// on it.
 func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) error {
 	if olderThan < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "墓碑保留时长不能为负：%v", olderThan).WithComponent("durable_store").WithOperation("prune_removed")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
+	}
+	cutoff := s.now().Add(-olderThan)
+	if err := pruneTemp(ctx, s.dir, cutoff); err != nil {
+		return err
 	}
 	root := filepath.Join(s.dir, scopesDir)
 	entries, err := os.ReadDir(root)
@@ -242,14 +281,17 @@ func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) e
 	if err != nil {
 		return err
 	}
-	cutoff := time.Now().Add(-olderThan)
 	var errs []error
 	for _, entry := range entries {
 		if err = ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
+		if entry.IsDir() {
+			errs = append(errs, pruneTemp(ctx, filepath.Join(root, entry.Name()), cutoff))
+			continue
+		}
 		name, ok := strings.CutSuffix(entry.Name(), gateExt)
-		if !ok || entry.IsDir() {
+		if !ok {
 			continue
 		}
 		// 预筛避免为未过期的闸门加锁；文件已被并发回收时跳过，加锁后再以持锁视图复核。
@@ -257,6 +299,33 @@ func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) e
 			continue
 		}
 		errs = append(errs, pruneScope(ctx, filepath.Join(root, name), filepath.Join(root, entry.Name()), cutoff))
+	}
+	return errors.Join(errs...)
+}
+
+// pruneTemp 删除 dir 中修改时间早于 cutoff 的快照临时文件；目录被并发回收时视为已清理。
+func pruneTemp(ctx context.Context, dir string, cutoff time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), tempPrefix) {
+			continue
+		}
+		if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -302,7 +371,7 @@ func lockGate(ctx context.Context, path string, shared, create bool) (*flock.Flo
 		}
 		ok, err := try(ctx, 20*time.Millisecond)
 		if err == nil && !ok {
-			err = agentErrors.ErrLockUnavailable
+			err = ErrLockUnavailable
 		}
 		if err != nil {
 			return nil, lockError(ctx, err)
@@ -327,7 +396,7 @@ func lockGate(ctx context.Context, path string, shared, create bool) (*flock.Flo
 // lockError 把 ctx 结束导致的等锁失败标记为 ErrLockUnavailable，同时保留 ctx 错误；其他错误（如 I/O）原样返回。
 func lockError(ctx context.Context, err error) error {
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return fmt.Errorf("%w: %w", agentErrors.ErrLockUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrLockUnavailable, err)
 	}
 	return err
 }
@@ -379,7 +448,7 @@ func (s *fileScope) enter(ctx context.Context) (func() error, error) {
 	}
 	removed, err := scopeRemoved(gate)
 	if err == nil && removed {
-		err = agentErrors.ErrScopeRemoved
+		err = ErrScopeRemoved
 	}
 	if err == nil {
 		err = os.MkdirAll(s.files.dir, 0o700)
@@ -429,7 +498,7 @@ func (s *fileScope) checkRemoved() error {
 	case err != nil:
 		return err
 	case info.Size() > 0:
-		return agentErrors.ErrScopeRemoved
+		return ErrScopeRemoved
 	}
 	return nil
 }

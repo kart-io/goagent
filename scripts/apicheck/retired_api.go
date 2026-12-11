@@ -10,13 +10,18 @@ import (
 // retiredAPIEntries 记录已退役入口，禁止通过类型、函数或变量重新建立旧API。
 var retiredAPIEntries = func() map[string]bool {
 	entries := map[string][]string{
-		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool"},
+		"interfaces":       {"ConcurrentCallTool", "ObservedCallTool", "DurableCallTool", "ArgumentErrorTool"},
+		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool", "InterruptibleTool", "DispatchTimeoutProvider", "DurableIntentVersioner"},
 		"cache":            {"CacheEntry", "InMemoryCache", "NewInMemoryCache", "LRUCache", "NewLRUCache", "MultiTierCache", "NewMultiTierCache"},
 		"tools/middleware": {"ToolMiddleware", "BaseToolMiddleware", "NewBaseToolMiddleware", "Chain", "createMiddlewareInvoker"},
-		"core":             {"RetryPolicy", "BackoffPolicy"},
-		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards"},
+		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState", "Callback", "BaseCallback", "CallbackManager", "NotifyCallbacks", "CostTrackingCallback", "StdoutCallback", "LoggingCallback", "MetricsCallback", "TracingCallback"},
+		"core/state":       {"State", "AgentState", "NewAgentState", "TypedState", "NewTypedState", "StateSchema"},
+		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware", "GetMiddlewareRequest", "PutMiddlewareRequest", "GetMiddlewareResponse", "PutMiddlewareResponse", "ImmutableMiddlewareChain", "NewImmutableMiddlewareChain", "FastMiddlewareChain", "NewFastMiddlewareChain"},
 		"core/execution":   {"RuntimeConfig", "DefaultRuntimeConfig", "RuntimeMetrics", "NewRuntimeMetrics"},
 		"core/durable":     {"operationVersionV1"},
+		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent", "AgentConfig", "DefaultAgentConfig"},
+		"llm":              {"MockStreamClient", "NewMockStreamClient"},
+		"multiagent":       {"TextStep", "TextNext", "Conversation", "Turn", "CloneConversation", "MergeTurns", "SupervisorTools", "TextOption", "WithRender", "WithLastTurns"},
 		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards"},
 	}
 	streams := []string{"StreamingAgent", "StreamOutput", "LegacyStreamChunk", "ChunkType", "ChunkMetadata", "StreamOptions", "ChunkTransformFunc", "DefaultStreamOptions", "StreamStatus", "StreamState", "StreamWriter", "StreamController", "StreamConsumer", "StreamMultiplexer", "NewStreamChunk", "NewTextChunk", "NewProgressChunk", "NewErrorChunk"}
@@ -36,8 +41,10 @@ var retiredAPIEntries = func() map[string]bool {
 }()
 
 var retiredConfigFields = map[string]map[string]bool{
-	"core/RunnableConfig":                           {"RetryPolicy": true},
-	"cache/CacheConfig":                             {"Type": true, "MaxSize": true, "CleanupInterval": true},
+	"core/RunnableConfig": {"RetryPolicy": true, "Callbacks": true},
+	"builder/Spec":        {"Callbacks": true, "Config": true},
+	"plugin/Contribution": {"Callbacks": true},
+	"cache/CacheConfig":   {"Type": true, "MaxSize": true, "CleanupInterval": true},
 	"core/checkpoint/DistributedCheckpointerConfig": {"FailbackDelay": true},
 }
 

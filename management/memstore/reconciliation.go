@@ -5,7 +5,6 @@ import (
 	"slices"
 	"sync"
 
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -17,7 +16,7 @@ type Reconciliations struct {
 
 func (s *Reconciliations) RecordReconciliation(_ context.Context, r mg.Reconciliation) error {
 	if r.ID == "" || r.TenantID == "" {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	r = mg.NormalizeReconciliation(r)
 	r.OperationRefs = slices.Clone(r.OperationRefs)
@@ -26,7 +25,7 @@ func (s *Reconciliations) RecordReconciliation(_ context.Context, r mg.Reconcili
 	k := [2]string{r.TenantID, r.ID}
 	if stored, ok := s.rows[k]; ok {
 		if !mg.SameReconciliation(stored, r) {
-			return agentErrors.ErrManagementConflict
+			return mg.ErrManagementConflict
 		}
 		return nil
 	}
@@ -42,7 +41,7 @@ func (s *Reconciliations) Lookup(_ context.Context, a mg.Actor, id string) (mg.R
 	defer s.mu.Unlock()
 	r, ok := s.rows[[2]string{a.TenantID, id}]
 	if !ok {
-		return mg.Reconciliation{}, agentErrors.ErrManagementNotFound
+		return mg.Reconciliation{}, mg.ErrManagementNotFound
 	}
 	r.OperationRefs = slices.Clone(r.OperationRefs)
 	return r, nil

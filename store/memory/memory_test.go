@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/store"
 )
 
@@ -267,10 +268,7 @@ func TestStore_Namespaces(t *testing.T) {
 	err = store.Put(ctx, []string{"products"}, "product1", "value2")
 	require.NoError(t, err)
 
-	namespaces := store.Namespaces()
-	assert.Equal(t, 2, len(namespaces))
-	assert.Contains(t, namespaces, "5:users")
-	assert.Contains(t, namespaces, "8:products")
+	assert.Equal(t, [][]string{{"products"}, {"users"}}, store.Namespaces())
 }
 
 func TestNamespaceToKey(t *testing.T) {
@@ -367,3 +365,27 @@ func BenchmarkStore_Search(b *testing.B) {
 
 // storeValue is a type alias to make tests work with the local type
 type storeValue = store.Value
+
+// Created 取首次写入时刻，Updated 取最近一次写入时刻，都按注入的时钟计算。
+func TestStoreUsesInjectedClock(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	first := now
+	s := New(WithClock(interfaces.ClockFunc(func() time.Time { return now })))
+	ctx := context.Background()
+	ns := []string{"clock"}
+	require.NoError(t, s.Put(ctx, ns, "k", "v1"))
+	now = now.Add(time.Hour)
+	require.NoError(t, s.Put(ctx, ns, "k", "v2"))
+	got, err := s.Get(ctx, ns, "k")
+	require.NoError(t, err)
+	require.Equal(t, first, got.Created)
+	require.Equal(t, now, got.Updated)
+}
+
+func TestWithClockIgnoresNil(t *testing.T) {
+	s := New(WithClock(nil))
+	require.NoError(t, s.Put(context.Background(), []string{"n"}, "k", "v"))
+	got, err := s.Get(context.Background(), []string{"n"}, "k")
+	require.NoError(t, err)
+	require.False(t, got.Created.IsZero())
+}

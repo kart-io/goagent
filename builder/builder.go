@@ -2,15 +2,15 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/middleware"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -29,26 +29,15 @@ func (s *DefaultInputSerializer) Serialize(input interface{}) (string, error) {
 	return fmt.Sprintf("%v", input), nil
 }
 
-// AgentBuilder provides a fluent API for building agents.
-//
-// Inspired by LangChain's create_agent function, it integrates:
-//   - LLM client configuration
-//   - Tool registration
-//   - State management
-//   - Runtime context
-//   - Middleware stack
-//   - System prompt
-//   - Conversation memory management
-//   - Input serialization
-type AgentBuilder[S core.State] struct {
+// specBuilder 是 Build 内部的构建状态载体。
+type specBuilder struct {
 	// 核心组件
-	llmClient     llm.Client
-	dispatcher    *tools.Dispatcher
-	dispatcherSet bool
-	tools         []interfaces.Tool
-	systemPrompt  string
+	llmClient    llm.Client
+	dispatcher   *tools.Dispatcher
+	tools        []interfaces.Tool
+	systemPrompt string
 
-	state S
+	state *state.UnifiedState
 
 	// Phase 2 组件
 	middlewares []middleware.Middleware
@@ -58,10 +47,7 @@ type AgentBuilder[S core.State] struct {
 	retrievalConfig RetrievalConfig
 
 	// 配置
-	config *AgentConfig
-
-	// 回调
-	callbacks []core.Callback
+	config *agentConfig
 
 	// 错误处理
 	errorHandler func(error) error
@@ -71,122 +57,141 @@ type AgentBuilder[S core.State] struct {
 
 	// 元数据
 	metadata map[string]interface{}
+
+	// Build 阶段发现的配置错误，并入 build 的统一校验一次报出
+	specErrs []error
 }
 
-// NewAgentBuilder creates a new agent builder.
-func NewAgentBuilder[S core.State](llmClient llm.Client) *AgentBuilder[S] {
-	return &AgentBuilder[S]{
-		llmClient:       llmClient,
-		tools:           []interfaces.Tool{},
-		middlewares:     []middleware.Middleware{},
-		callbacks:       []core.Callback{},
-		config:          DefaultAgentConfig(),
-		inputSerializer: &DefaultInputSerializer{},
-		metadata:        make(map[string]interface{}),
+func joinBuildErrors(errs []error) error {
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return errs[0]
+	default:
+		return errors.Join(errs...)
 	}
 }
 
-// Build builds the final agent.
-func (b *AgentBuilder[S]) Build() (*ConfigurableAgent[S], error) {
-	return b.BuildContext(context.Background())
+// validateToolset 拒绝 nil 工具、空名与重名：重名会让模型调用落到哪个工具取决于注册顺序。
+func validateToolset(toolset []interfaces.Tool) []error {
+	var errs []error
+	seen := make(map[string]bool, len(toolset))
+	for i, tool := range toolset {
+		if isNilValue(tool) {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "第 %d 个工具不能为 nil", i))
+			continue
+		}
+		name := tool.Name()
+		switch {
+		case strings.TrimSpace(name) == "":
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "第 %d 个工具的工具名不能为空", i))
+		case seen[name]:
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具名 %q 重复", name))
+		}
+		seen[name] = true
+	}
+	return errs
 }
 
-// BuildContext builds and initializes the agent using the host context.
-// Cancellation prevents subsequent initialization steps; host calls that ignore
-// the context must still return on their own.
-func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[S], error) {
+// build constructs and initializes the agent using the host context,
+// collecting all configuration problems and returning them together.
+func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	if ctx == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "构建 Agent 的 context 不能为空").WithComponent("builder").WithOperation("build_context")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "构建 Agent 的 context 不能为空（请传入有效的 context.Context）")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("构建 Agent 已取消：%w", err)
 	}
+
+	errs := slices.Clone(b.specErrs)
 	toolset := b.tools
-	if b.dispatcherSet {
-		if b.dispatcher == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithDispatcher需要非空派发器").WithComponent("builder").WithOperation("build_context")
-		}
+	if b.dispatcher != nil {
 		if len(toolset) > 0 {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithDispatcher不能与WithTools混用").WithComponent("builder").WithOperation("build_context")
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Dispatcher 不能与 Spec.Tools 混用"))
 		}
 		toolset = b.dispatcher.Tools()
 	}
+	errs = append(errs, validateToolset(toolset)...)
 	for _, validate := range b.config.OutputValidators {
 		if validate == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "最终输出验收器不能为nil").WithComponent("builder").WithOperation("build_context")
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终输出验收器不能为nil"))
+			break
 		}
 	}
 	// 验证必需组件
 	if b.llmClient == nil {
-		return nil, agentErrors.NewInvalidConfigError("builder", "llm_client", "LLM client is required")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "llm_client", "LLM client is required"))
+	} else if _, ok := b.llmClient.(llm.ToolStreamClient); !ok && len(toolset) > 0 {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "llm_client", "configured tools require llm.ToolStreamClient"))
 	}
-	if _, ok := b.llmClient.(llm.ToolStreamClient); !ok && len(toolset) > 0 {
-		return nil, agentErrors.NewInvalidConfigError("builder", "llm_client", "configured tools require llm.ToolStreamClient")
+	if b.llmClient != nil {
+		if err := b.validateLoopCapabilities(toolset); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	if err := b.validateLoopCapabilities(toolset); err != nil {
-		return nil, err
+	if err := b.validateHooks(); err != nil {
+		errs = append(errs, err)
 	}
 	if b.inputSerializer == nil {
-		return nil, agentErrors.NewInvalidConfigError("builder", "input_serializer", "input serializer must not be nil")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "input_serializer", "input serializer must not be nil"))
 	}
-	if b.retriever != nil && isNilRetriever(b.retriever) {
-		return nil, agentErrors.NewInvalidConfigError("builder", "retriever", "retriever must not be a typed nil")
+	if b.retriever != nil && isNilValue(b.retriever) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retriever", "retriever must not be a typed nil"))
 	}
 	if b.retrievalConfig.Filter != nil {
 		if _, ok := b.retriever.(interfaces.RequestRetriever); !ok {
-			return nil, agentErrors.NewInvalidConfigError("builder", "retrieval", "retrieval filter requires an interfaces.RequestRetriever")
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retrieval", "retrieval filter requires an interfaces.RequestRetriever"))
 		}
 	}
 	if err := b.config.validateLimits(); err != nil {
-		return nil, err
+		errs = append(errs, err)
 	}
 	if b.retrievalConfig.MaxDocuments < 0 || b.retrievalConfig.MaxContextRunes < 0 {
-		return nil, agentErrors.NewInvalidConfigError("builder", "retrieval", "retrieval limits must not be negative")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retrieval", "retrieval limits must not be negative"))
 	}
 	if len(b.config.ReturnDirectTools) > 0 {
 		if _, ok := b.llmClient.(llm.ToolStreamClient); !ok {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "ReturnDirectTools 需要 llm.ToolStreamClient").WithComponent("builder").WithOperation("build_context")
-		}
-		for _, name := range b.config.ReturnDirectTools {
-			matches := 0
-			for _, tool := range toolset {
-				if tool != nil && tool.Name() == name {
-					matches++
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "ReturnDirectTools 需要 llm.ToolStreamClient"))
+		} else {
+			for _, name := range b.config.ReturnDirectTools {
+				matches := 0
+				for _, tool := range toolset {
+					if tool != nil && tool.Name() == name {
+						matches++
+					}
 				}
-			}
-			if strings.TrimSpace(name) == "" || matches != 1 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "直接返回工具 %q 必须唯一注册", name).WithComponent("builder").WithOperation("build_context")
+				if strings.TrimSpace(name) == "" || matches != 1 {
+					errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "直接返回工具 %q 必须唯一注册", name))
+				}
 			}
 		}
 	}
-
 	if len(b.config.Offloads) > 0 {
 		if _, ok := b.llmClient.(llm.ToolStreamClient); !ok || len(toolset) == 0 {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithOffload requires tools and llm.ToolStreamClient").WithComponent("builder").WithOperation("build_context")
-		}
-		if err := b.validateOffloads(toolset); err != nil {
-			return nil, err
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads requires tools and llm.ToolStreamClient"))
+		} else if err := b.validateOffloads(toolset); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if err := b.validateLongTermMemory(); err != nil {
-		return nil, err
+		errs = append(errs, err)
 	}
 	if err := b.validateModelCache(); err != nil {
-		return nil, err
+		errs = append(errs, err)
 	}
 	if err := b.validateImages(); err != nil {
+		errs = append(errs, err)
+	}
+	if b.state != nil && (b.state.Mechanical == nil || b.state.Workspace == nil) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "state", "state must be created with state.NewUnifiedState"))
+	}
+	if err := joinBuildErrors(errs); err != nil {
 		return nil, err
 	}
 
-	// 如果未提供则设置默认值
-	var zero S
-	if reflect.DeepEqual(b.state, zero) {
-		// 尝试创建默认状态,如果 S 是 *core.AgentState
-		if _, ok := any(zero).(*core.AgentState); ok {
-			b.state = any(core.NewAgentState()).(S)
-		} else {
-			return nil, agentErrors.NewInvalidConfigError("builder", "state", "state is required")
-		}
+	if b.state == nil {
+		b.state = state.NewUnifiedState(state.GoalAnchor{})
 	}
 
 	var initialState json.RawMessage
@@ -210,7 +215,7 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 	chain.Use(b.middlewares...)
 
 	// 创建 Agent
-	agent := &ConfigurableAgent[S]{
+	agent := &ConfigurableAgent{
 		executionGate:   make(chan struct{}, 1),
 		initialState:    initialState,
 		llmClient:       b.llmClient,
@@ -219,7 +224,6 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 		state:           b.state,
 		chain:           chain,
 		config:          snapshotAgentConfig(b.config),
-		callbacks:       slices.Clone(b.callbacks),
 		errorHandler:    b.errorHandler,
 		metadata:        maps.Clone(b.metadata),
 		inputSerializer: b.inputSerializer,
@@ -229,68 +233,11 @@ func (b *AgentBuilder[S]) BuildContext(ctx context.Context) (*ConfigurableAgent[
 
 	// 如果需要则初始化
 	if err := agent.Initialize(ctx); err != nil {
-		return nil, agentErrors.NewAgentInitializationError("configurable_agent", err)
+		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, agentErrors.NewAgentInitializationError("configurable_agent", err)
+		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
 	}
 	return agent, nil
-}
-
-// WithInputSerializer sets the input serializer.
-func (b *AgentBuilder[S]) WithInputSerializer(serializer InputSerializer) *AgentBuilder[S] {
-	b.inputSerializer = serializer
-	return b
-}
-
-// ==============================
-// 简化 API（推荐使用）
-// ==============================
-
-// SimpleAgentBuilder is a simplified type alias for AgentBuilder.
-//
-// It uses the most common combination of type parameters:
-//   - Context: any (generic context)
-//   - State: *core.AgentState (standard state implementation)
-//
-// This alias removes generic complexity in more than 95% of use cases. To
-// customize Context or State, use the original NewAgentBuilder[S] function.
-//
-// Example:
-//
-//	builder := builder.NewSimpleBuilder(llmClient)
-//	agent, err := builder.
-//	WithSystemPrompt("You are an assistant").
-//	Build()
-type SimpleAgentBuilder = AgentBuilder[*core.AgentState]
-
-// SimpleAgent is a simplified type alias for ConfigurableAgent.
-//
-// It uses the most common combination of type parameters and matches
-// SimpleAgentBuilder.
-type SimpleAgent = ConfigurableAgent[*core.AgentState]
-
-// NewSimpleBuilder creates a simplified agent builder.
-//
-// This is the recommended way to create a builder and suits most use cases.
-// Compared with NewAgentBuilder[*core.AgentState](client), it does not require
-// explicit type parameters and is more concise.
-//
-// Parameters:
-//   - llmClient: the LLM client instance
-//
-// Returns:
-//   - *SimpleAgentBuilder: the simplified builder instance
-//
-// Example:
-//
-//	client := providers.NewOpenAIClient(apiKey)
-//	builder := builder.NewSimpleBuilder(client)
-//	agent, err := builder.
-//	WithSystemPrompt("You are an assistant").
-//	WithTools(calculatorTool, searchTool).
-//	Build()
-func NewSimpleBuilder(llmClient llm.Client) *SimpleAgentBuilder {
-	return NewAgentBuilder[*core.AgentState](llmClient)
 }

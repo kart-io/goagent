@@ -2,11 +2,12 @@ package middleware
 
 import (
 	"context"
-	"time"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/logging"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // LoggingMiddleware logs tool calls.
@@ -104,7 +105,7 @@ func (m *LoggingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		if m.logger == nil {
 			return next(ctx, input)
 		}
-		started := time.Now()
+		started := execscope.Now(ctx)
 		fields := []interface{}{"tool", tool.Name()}
 		if input != nil {
 			fields = append(fields, "caller_id", input.CallerID, "trace_id", input.TraceID)
@@ -115,9 +116,9 @@ func (m *LoggingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		m.logger.InfoContext(ctx, "Tool invocation started", fields...)
 
 		output, err := next(ctx, input)
-		duration := time.Since(started).Milliseconds()
+		duration := execscope.Now(ctx).Sub(started).Milliseconds()
 		if err != nil {
-			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", err.Error(), "duration_ms", duration)
+			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", agentErrors.RedactURLError(err).Error(), "duration_ms", duration)
 			return output, err
 		}
 		fields = []interface{}{"tool", tool.Name(), "duration_ms", duration}

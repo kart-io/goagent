@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestSimpleCacheTagged(t *testing.T) {
@@ -29,7 +27,7 @@ func TestSimpleCacheTagged(t *testing.T) {
 	hit := func(t *testing.T, c *SimpleCache, key string) bool {
 		t.Helper()
 		_, err := c.Get(ctx, key)
-		if err != nil && !errors.Is(err, agentErrors.ErrCacheMiss) {
+		if err != nil && !errors.Is(err, ErrCacheMiss) {
 			t.Fatalf("Get(%s) 意外错误: %v", key, err)
 		}
 		return err == nil

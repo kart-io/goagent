@@ -9,9 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/memory"
 )
 
@@ -77,14 +77,19 @@ func BenchmarkModelCacheVersion(b *testing.B) {
 			})
 
 			hit := func(b *testing.B, withMemory bool) {
-				build := func(model *cacheModel) *ConfigurableAgent[*core.AgentState] {
-					bld := NewSimpleBuilder(model).WithSessionID("s").WithSessionLog(session.NewMemoryStore()).WithTools(plainTool())
-					if withMemory {
-						bld = bld.WithLongTermMemory(m).WithModelCache(mc)
-					} else {
-						bld = bld.WithModelCache(ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey})
+				build := func(model *cacheModel) *ConfigurableAgent {
+					spec := Spec{
+						Client: model,
+						Tools:  []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: session.NewMemoryStore()},
 					}
-					agent, err := bld.Build()
+					if withMemory {
+						mcCopy := mc
+						spec.Context.LongTermMemory = m
+						spec.Model.ModelCache = &mcCopy
+					} else {
+						spec.Model.ModelCache = &ModelCache{Cache: mc.Cache, TTL: mc.TTL, Scope: scopeOf("u1"), TagKey: mc.TagKey}
+					}
+					agent, err := Build(context.Background(), spec)
 					require.NoError(b, err)
 					return agent
 				}

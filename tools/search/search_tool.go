@@ -65,12 +65,14 @@ func NewSearchTool(engine SearchEngine) *SearchTool {
 		}`,
 		tool.run,
 	)
+	// 搜索结果来自外部站点，标为不可信，之后的非只读调用需要审批；搜索本身只读，连续检索不受污点影响。
+	tool.WithMetadata(interfaces.ToolMetadata{ReadOnly: true, UntrustedOutput: true})
 	return tool
 }
 
 // run 执行搜索
 func (s *SearchTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-	resp := tools.NewToolErrorResponse(s.Name()).WithOperation("run")
+	resp := tools.NewToolErrorResponse(s.Name())
 
 	query, ok := input.Args["query"].(string)
 	if !ok || query == "" {
@@ -129,74 +131,22 @@ func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults 
 	// 返回通用模拟结果
 	return []SearchResult{
 		{
-			Title:       fmt.Sprintf("Result for '%s' - Article 1", query),
-			URL:         fmt.Sprintf("https://example.com/article1?q=%s", url.QueryEscape(query)),
-			Snippet:     fmt.Sprintf("This is a mock search result for query: %s. This article provides detailed information...", query),
-			Source:      "example.com",
+			Title:   fmt.Sprintf("Result for '%s' - Article 1", query),
+			URL:     fmt.Sprintf("https://example.com/article1?q=%s", url.QueryEscape(query)),
+			Snippet: fmt.Sprintf("This is a mock search result for query: %s. This article provides detailed information...", query),
+			Source:  "example.com",
+			// wallclock: 默认模拟搜索结果的相对发布日期。
 			PublishDate: time.Now().AddDate(0, -1, 0),
 			Score:       0.95,
 		},
 		{
-			Title:       fmt.Sprintf("Result for '%s' - Article 2", query),
-			URL:         fmt.Sprintf("https://example.org/article2?q=%s", url.QueryEscape(query)),
-			Snippet:     fmt.Sprintf("Another relevant result about %s with comprehensive coverage...", query),
-			Source:      "example.org",
+			Title:   fmt.Sprintf("Result for '%s' - Article 2", query),
+			URL:     fmt.Sprintf("https://example.org/article2?q=%s", url.QueryEscape(query)),
+			Snippet: fmt.Sprintf("Another relevant result about %s with comprehensive coverage...", query),
+			Source:  "example.org",
+			// wallclock: 默认模拟搜索结果的相对发布日期。
 			PublishDate: time.Now().AddDate(0, -2, 0),
 			Score:       0.87,
-		},
-	}, nil
-}
-
-// GoogleSearchEngine Google 搜索引擎适配器
-//
-// 实际项目中应集成 Google Custom Search API
-type GoogleSearchEngine struct {
-	apiKey string
-	cx     string // Custom Search Engine ID
-}
-
-// NewGoogleSearchEngine 创建 Google 搜索引擎
-func NewGoogleSearchEngine(apiKey, cx string) *GoogleSearchEngine {
-	return &GoogleSearchEngine{
-		apiKey: apiKey,
-		cx:     cx,
-	}
-}
-
-// Search 执行 Google 搜索
-// 注意：当前返回模拟结果，生产环境需集成 Google Custom Search API
-func (g *GoogleSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
-	// 模拟实现：生产环境请使用 Google Custom Search JSON API
-	return []SearchResult{
-		{
-			Title:   "Google Search Result",
-			URL:     "https://www.google.com/search?q=" + url.QueryEscape(query),
-			Snippet: "This would be a real Google search result",
-			Source:  "google.com",
-			Score:   1.0,
-		},
-	}, nil
-}
-
-// DuckDuckGoSearchEngine DuckDuckGo 搜索引擎适配器
-type DuckDuckGoSearchEngine struct{}
-
-// NewDuckDuckGoSearchEngine 创建 DuckDuckGo 搜索引擎
-func NewDuckDuckGoSearchEngine() *DuckDuckGoSearchEngine {
-	return &DuckDuckGoSearchEngine{}
-}
-
-// Search 执行 DuckDuckGo 搜索
-// 注意：当前返回模拟结果，生产环境需集成 DuckDuckGo Instant Answer API
-func (d *DuckDuckGoSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
-	// 模拟实现：生产环境请使用 DuckDuckGo API
-	return []SearchResult{
-		{
-			Title:   "DuckDuckGo Search Result",
-			URL:     "https://duckduckgo.com/?q=" + url.QueryEscape(query),
-			Snippet: "This would be a real DuckDuckGo search result",
-			Source:  "duckduckgo.com",
-			Score:   1.0,
 		},
 	}, nil
 }
@@ -230,9 +180,7 @@ func NewAggregatedSearchEngineWithTimeout(timeout time.Duration, engines ...Sear
 // Search 执行聚合搜索
 func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
 	if len(a.engines) == 0 {
-		return nil, agentErrors.New(agentErrors.CodeToolValidation, "no search engines configured").
-			WithComponent("search_tool").
-			WithOperation("aggregated_search")
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "no search engines configured")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -284,11 +232,7 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 
 	// 如果所有引擎都失败，返回错误
 	if len(allResults) == 0 && len(errors) > 0 {
-		return nil, agentErrors.New(agentErrors.CodeToolExecution, "all search engines failed").
-			WithComponent("search_tool").
-			WithOperation("aggregated_search").
-			WithContext("error_count", len(errors)).
-			WithContext("errors", errors)
+		return nil, agentErrors.New(agentErrors.KindInternal, "all search engines failed")
 	}
 
 	// 去重和排序

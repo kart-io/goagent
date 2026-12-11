@@ -2,17 +2,20 @@ package memory
 
 import (
 	"context"
-	"fmt"
+	"math"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
-	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/snapshot"
 	"github.com/kart-io/goagent/store"
 )
 
-// Store is a thread-safe in-memory implementation of store.Store.
+// Store is a thread-safe in-memory implementation of store.Store. Its
+// operations never block, so they do not consult ctx.
 //
 // Suitable for:
 //   - Development and testing
@@ -30,15 +33,35 @@ type Store struct {
 	// Structure: namespace -> metadataKey -> metadataValue -> set of store.Value pointers
 	index map[string]map[string]map[interface{}]map[*store.Value]struct{}
 
+	clock interfaces.Clock
+
 	mu sync.RWMutex
 }
 
+// Option configures a Store.
+type Option func(*Store)
+
+// WithClock supplies the clock used for Created and Updated timestamps. A nil
+// clock is ignored; the default is interfaces.SystemClock().
+func WithClock(clock interfaces.Clock) Option {
+	return func(s *Store) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
+
 // New creates a new in-memory store.
-func New() *Store {
-	return &Store{
+func New(opts ...Option) *Store {
+	s := &Store{
 		data:  make(map[string]map[string]*store.Value),
 		index: make(map[string]map[string]map[interface{}]map[*store.Value]struct{}),
+		clock: interfaces.SystemClock(),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Put 保存独立快照，并保留已有元数据。
@@ -50,11 +73,11 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value i
 func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key string, value interface{}, metadata map[string]interface{}) error {
 	input, err := snapshot.Clone(&store.Value{Value: value, Namespace: namespace, Metadata: metadata})
 	if err != nil {
-		return agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储写入快照失败").WithComponent("store").WithOperation("put_with_metadata")
+		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
 	}
 	storeValue := input.(*store.Value)
 	nsKey := namespaceToKey(namespace)
-	now := time.Now()
+	now := s.clock.Now()
 	storeValue.Updated = now
 	storeValue.Key = key
 	storeValue.Created = now
@@ -95,15 +118,12 @@ func (s *Store) readValue(namespace []string, key string) (*store.Value, error) 
 
 	nsKey := namespaceToKey(namespace)
 	if s.data[nsKey] == nil {
-		return nil, agentErrors.New(agentErrors.CodeStoreNotFound, "namespace not found").
-			WithComponent("store").
-			WithOperation("get").
-			WithContext("namespace", fmt.Sprintf("%v", namespace))
+		return nil, agentErrors.New(agentErrors.KindNotFound, "namespace not found")
 	}
 
 	value, ok := s.data[nsKey][key]
 	if !ok {
-		return nil, agentErrors.NewStoreNotFoundError(namespace, key)
+		return nil, agentErrors.Newf(agentErrors.KindNotFound, "store item not found: %s", key)
 	}
 
 	return value, nil
@@ -112,7 +132,7 @@ func (s *Store) readValue(namespace []string, key string) (*store.Value, error) 
 func copyValue(value *store.Value) (*store.Value, error) {
 	copy, err := snapshot.Clone(value)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeStoreSerialization, "存储记录快照失败").WithComponent("store").WithOperation("snapshot")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "存储记录快照失败")
 	}
 	return copy.(*store.Value), nil
 }
@@ -141,11 +161,12 @@ func (s *Store) Delete(ctx context.Context, namespace []string, key string) erro
 	return nil
 }
 
-// Search finds values matching the filter within a namespace.
+// Search finds values matching the filter within a namespace, sorted by key.
 // Optimization: Uses inverted index for O(1) lookup when filter is provided,
 // falling back to linear scan only when no filter is specified.
 func (s *Store) Search(ctx context.Context, namespace []string, filter map[string]interface{}) ([]*store.Value, error) {
 	results := s.searchValues(namespace, filter)
+	slices.SortFunc(results, func(a, b *store.Value) int { return strings.Compare(a.Key, b.Key) })
 	for i, value := range results {
 		copy, err := copyValue(value)
 		if err != nil {
@@ -179,7 +200,7 @@ func (s *Store) searchValues(namespace []string, filter map[string]interface{}) 
 	return s.searchWithIndex(nsKey, filter)
 }
 
-// List returns all keys within a namespace.
+// List returns all keys within a namespace, sorted.
 func (s *Store) List(ctx context.Context, namespace []string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -193,6 +214,7 @@ func (s *Store) List(ctx context.Context, namespace []string) ([]string, error) 
 	for key := range s.data[nsKey] {
 		keys = append(keys, key)
 	}
+	slices.Sort(keys)
 
 	return keys, nil
 }
@@ -221,15 +243,25 @@ func (s *Store) Size() int {
 	return total
 }
 
-// Namespaces returns all namespace keys currently in the store.
-func (s *Store) Namespaces() []string {
+// Namespaces returns every namespace that holds at least one value, as
+// caller-owned copies sorted component by component. The root namespace is nil.
+func (s *Store) Namespaces() [][]string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	namespaces := make([]string, 0, len(s.data))
-	for ns := range s.data {
-		namespaces = append(namespaces, ns)
+	namespaces := make([][]string, 0, len(s.data))
+	for _, values := range s.data {
+		// 空命名空间在 Delete/Clear 时即被移除，任取一条记录即可还原命名空间。
+		for _, value := range values {
+			if len(value.Namespace) > 0 {
+				namespaces = append(namespaces, slices.Clone(value.Namespace))
+			} else {
+				namespaces = append(namespaces, nil)
+			}
+			break
+		}
 	}
+	slices.SortFunc(namespaces, slices.Compare)
 	return namespaces
 }
 
@@ -387,15 +419,21 @@ func (s *Store) searchWithIndex(nsKey string, filter map[string]interface{}) []*
 	return results
 }
 
+// indexable 判断值能否作为索引的 map 键。NaN 不等于自身，作键后既查不到也删不掉，按不可索引处理。
 func indexable(value interface{}) bool {
 	if value == nil {
 		return true
 	}
-	switch reflect.TypeOf(value).Kind() {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
 	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
-		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
+	case reflect.Float32, reflect.Float64:
+		return !math.IsNaN(v.Float())
+	case reflect.Complex64, reflect.Complex128:
+		c := v.Complex()
+		return !math.IsNaN(real(c)) && !math.IsNaN(imag(c))
 	default:
 		return false
 	}

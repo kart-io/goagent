@@ -2,13 +2,17 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -33,7 +37,7 @@ func TestCompactionAcrossSessionTurnsAndRecall(t *testing.T) {
 		callToolWith("r1", "recall_history", `{"query":"秘密编号"}`), answer("编号是 42"),
 		callToolWith("r2", "recall_history", `{"query":"秘密编号"}`), answer("没有记录"),
 	)
-	agent, err := NewSimpleBuilder(model).WithTools(recall).WithSessionLog(log).WithSessionID("s").WithCompaction(c).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{recall}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "秘密编号是 42，"+strings.Repeat("补", 30))
@@ -65,6 +69,51 @@ func TestCompactionAcrossSessionTurnsAndRecall(t *testing.T) {
 	require.NotEmpty(t, archived, "原文仍在日志中")
 }
 
+// 压缩只改写发给模型的对话，不触碰机械状态：被压缩轮次里工具写入的单元在下一轮原样可用。
+func TestCompactionKeepsMechanicalState(t *testing.T) {
+	ctx := context.Background()
+	c, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 60, KeepTokens: 20, Estimate: func(m llm.Message) int { return len([]rune(m.Content)) }})
+	require.NoError(t, err)
+	orderRef := state.CellRef{Scope: "tenant-1", Key: "order_id"}
+	lookup := &mechanicalTool{name: "lookup", run: func(m *state.MechanicalState) (string, error) {
+		return "订单号 A-42", m.SetCell(state.StateCell{
+			Scope: orderRef.Scope, Key: orderRef.Key, Value: "A-42",
+			Provenance: state.Provenance{ProducerTool: "lookup", CallID: "l1", Version: 1},
+		})
+	}}
+	var seen string
+	refund := &mechanicalTool{name: "refund", run: func(m *state.MechanicalState) (string, error) {
+		cell, err := m.RequireFresh(orderRef, 1, time.Now())
+		if err != nil {
+			return "", err
+		}
+		seen, _ = cell.Value.(string)
+		return "已退款", nil
+	}}
+	model := newScriptModel(
+		callToolWith("l1", "lookup", `{}`), answer(strings.Repeat("查", 70)),
+		callToolWith("r1", "refund", `{}`), answer("退款完成"),
+	)
+	agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{lookup, refund}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}})
+	require.NoError(t, err)
+
+	_, err = agent.AsRunnable().Invoke(ctx, "查一下订单")
+	require.NoError(t, err)
+	before := agent.GetState().Mechanical.Snapshot()
+	require.Len(t, before, 1)
+
+	out, err := agent.AsRunnable().Invoke(ctx, "退款")
+	require.NoError(t, err)
+	require.Equal(t, "退款完成", out.Result)
+	second := model.request(2).Messages
+	require.True(t, slicesContainSummary(second), "第二轮请求应已压缩")
+	for _, m := range second {
+		require.NotContains(t, m.Content, "A-42", "工具原文应已被压缩出对话")
+	}
+	require.Equal(t, "A-42", seen)
+	require.Equal(t, before, agent.GetState().Mechanical.Snapshot())
+}
+
 func slicesContainSummary(messages []llm.Message) bool {
 	for _, m := range messages {
 		if contextpolicy.IsSummary(m) {
@@ -72,4 +121,45 @@ func slicesContainSummary(messages []llm.Message) bool {
 		}
 	}
 	return false
+}
+
+// 请求中途报上下文超长时压缩后重试；已向调用方输出过片段时不重试，除非调用方声明能丢弃中途输出。
+func TestCompactionRecoverRespectsEmittedOutput(t *testing.T) {
+	tooLarge := &llm.ProviderError{StatusCode: 413, Err: errors.New("request_too_large")}
+	cases := []struct {
+		name       string
+		partial    bool
+		replayable bool
+		calls      int
+	}{
+		{"未输出", false, false, 3},
+		{"已输出", true, false, 2},
+		{"已输出但可丢弃", true, true, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 1000, KeepTokens: 100, Estimate: func(m llm.Message) int { return len([]rune(m.Content)) }})
+			require.NoError(t, err)
+			failed := []*llm.StreamChunk{{Done: true, Error: tooLarge}}
+			if tc.partial {
+				failed = append([]*llm.StreamChunk{{Delta: "半句"}}, failed...)
+			}
+			model := &flakyModel{nativeEventModel: nativeModel(answerTurn("第一答", 1), failed, answerTurn("压缩后", 1))}
+			agent, err := Build(ctx, Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxRequestRecoveries: 1, ReplayablePartialOutput: tc.replayable}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}})
+			require.NoError(t, err)
+			_, err = agent.AsRunnable().Invoke(ctx, "第一问")
+			require.NoError(t, err)
+			out, err := agent.AsRunnable().Invoke(ctx, "第二问")
+			require.Equal(t, tc.calls, model.calls)
+			if tc.calls == 2 {
+				var pe *llm.ProviderError
+				require.True(t, errors.As(err, &pe), "%v", err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "压缩后", out.Result)
+			require.True(t, slicesContainSummary(model.requests[2].Messages), "重试请求应已压缩")
+		})
+	}
 }

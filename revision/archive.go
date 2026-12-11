@@ -9,8 +9,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -72,7 +74,7 @@ func (a *FileArchive) Put(ctx context.Context, def Definition, files map[string]
 		return AgentRevision{}, invalid("归档超过字节上限")
 	}
 	// 随机名称配合 O_EXCL，临时文件同样只通过保留的根目录访问。
-	name := ".revision-" + rand.Text() + ".tmp"
+	name := tempPrefix + rand.Text() + tempSuffix
 	f, err := a.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return AgentRevision{}, err
@@ -103,13 +105,59 @@ func (a *FileArchive) Put(ctx context.Context, def Definition, files map[string]
 		}
 		return old, nil
 	}
-	if err := a.root.Remove(name); err != nil {
-		return AgentRevision{}, err
-	}
+	// 对象已发布：临时文件由 defer 删除，删除失败只留下可由 PruneTemp 回收的文件，不影响结果。
 	if err := a.syncDirectory(); err != nil {
 		return AgentRevision{}, err
 	}
 	return rev, nil
+}
+
+const (
+	tempPrefix = ".revision-"
+	tempSuffix = ".tmp"
+)
+
+// PruneTemp 删除崩溃遗留、修改时间早于 olderThan 的发布临时文件，不触碰已发布对象。
+// 归档可由多个进程共用，仍在写入且已超过该时长的临时文件会被删除，其 Put 返回错误且不发布；
+// 因此 olderThan 须大于最长一次写入。
+func (a *FileArchive) PruneTemp(ctx context.Context, olderThan time.Duration) (err error) {
+	if olderThan < 0 {
+		return invalid("临时文件保留时长不能为负：%v", olderThan)
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if err := a.ready(ctx); err != nil {
+		return err
+	}
+	dir, err := a.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	// wallclock: 与文件系统修改时间比较，只能使用系统时钟。
+	cutoff := time.Now().Add(-olderThan)
+	var errs []error
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, tempPrefix) || !strings.HasSuffix(name, tempSuffix) {
+			continue
+		}
+		// Info 失败通常是文件已被并发删除或发布，跳过即可。
+		if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := a.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Load 校验大小、严格结构、规范字节和内容摘要，返回独立拥有的数据。

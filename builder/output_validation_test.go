@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -23,54 +22,53 @@ func (rewriteOutput) OnAfter(_ context.Context, r *middleware.MiddlewareResponse
 	return r, nil
 }
 
-type rewriteEnd struct{ *core.BaseCallback }
-
-func (rewriteEnd) OnEnd(_ context.Context, v any) error {
-	v.(*AgentOutput).Result = "无效"
-	return nil
-}
-
 func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 	rejection := errors.New("最终验收失败")
-	for _, mode := range []string{"纯文本", "钩子额度不足", "直接返回", "提前结束", "中间件改写", "Builder回调改写", "Runnable回调改写"} {
+	for _, mode := range []string{"纯文本", "钩子额度不足", "直接返回", "提前结束", "中间件改写"} {
 		t.Run(mode, func(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Done: true, Content: "通过", FinishReason: "stop"}})
 			model.chunks = model.turns[0]
-			b := NewSimpleBuilder(model).WithMaxIterations(1)
+			spec := Spec{
+				Client: model, Loop: LoopConfig{MaxIterations: 1},
+			}
 			tool := NewMockTool("lookup", "合成工具")
 			switch mode {
 			case "钩子额度不足":
-				b.WithTools(tool).WithTurnStopping(func(context.Context, *Stopping) (string, error) {
-					t.Fatal("额度不足时不会运行纠正钩子")
-					return "", nil
-				})
+				spec.Tools = []interfaces.Tool{tool}
+				spec.Hooks.TurnStopping = []HookRule[TurnStoppingHook]{{
+					Spec: testSpec("stopping", ""),
+					Hook: func(context.Context, *Stopping) (string, error) {
+						t.Fatal("额度不足时不会运行纠正钩子")
+						return "", nil
+					},
+				}}
 			case "直接返回":
 				model.turns = [][]*llm.StreamChunk{{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "lookup", "{}")}}}}
-				b.WithTools(tool).WithReturnDirectTools("lookup")
+				spec.Tools = []interfaces.Tool{tool}
+				spec.Loop.ReturnDirectTools = []string{"lookup"}
 			case "提前结束":
-				b.WithTools(tool).WithPreStep(func(context.Context, *Step) (PreStepResult, error) {
-					return PreStepResult{Halt: true, Answer: "无效"}, nil
-				})
+				spec.Tools = []interfaces.Tool{tool}
+				spec.Hooks.PreStep = []HookRule[PreStepHook]{{
+					Spec: testSpec("pre", ""),
+					Hook: func(context.Context, *Step) (PreStepResult, error) {
+						return PreStepResult{Halt: true, Answer: "无效"}, nil
+					},
+				}}
 			case "中间件改写":
-				b.WithMiddleware(rewriteOutput{middleware.NewBaseMiddleware("改写")})
-			case "Builder回调改写":
-				b.WithCallbacks(rewriteEnd{core.NewBaseCallback()})
+				spec.Middleware = []middleware.Middleware{rewriteOutput{middleware.NewBaseMiddleware("改写")}}
 			}
-			b.WithOutputValidator(func(_ context.Context, out *AgentOutput) error {
-				if mode == "中间件改写" || mode == "Builder回调改写" || mode == "Runnable回调改写" {
+			spec.Output.OutputValidators = []OutputValidator{func(_ context.Context, out *AgentOutput) error {
+				if mode == "中间件改写" {
 					if out.Result == "通过" {
 						return nil
 					}
 				}
 				return rejection
-			}).WithErrorHandler(func(error) error { return nil })
-			a, err := b.Build()
+			}}
+			spec.ErrorHandler = func(error) error { return nil }
+			a, err := Build(context.Background(), spec)
 			require.NoError(t, err)
-			var r core.Runnable[any, *AgentOutput] = a.AsRunnable()
-			if mode == "Runnable回调改写" {
-				r = r.WithCallbacks(rewriteEnd{core.NewBaseCallback()})
-			}
-			stream, err := r.Stream(context.Background(), "核验")
+			stream, err := a.AsRunnable().Stream(context.Background(), "核验")
 			require.NoError(t, err)
 			var got error
 			for chunk := range stream {
@@ -85,25 +83,23 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 }
 
 func TestOutputValidatorCancellationPanicAndNil(t *testing.T) {
-	_, err := NewSimpleBuilder(NewMockLLMClient()).WithOutputValidator(nil).Build()
+	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Output: OutputConfig{OutputValidators: []OutputValidator{nil}}})
 	require.Error(t, err)
 	for _, mode := range []string{"取消", "异常"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			cb := NewMockCallback()
-			a, err := NewSimpleBuilder(&eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}).WithCallbacks(cb).WithOutputValidator(func(context.Context, *AgentOutput) error {
+			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 				if mode == "异常" {
 					panic("验收异常")
 				}
 				cancel()
 				return nil
-			}).Build()
+			}}}})
 			require.NoError(t, err)
 			out, err := a.AsRunnable().Invoke(ctx, "核验")
 			require.Error(t, err)
 			require.Nil(t, out)
-			require.False(t, cb.onEndCalled)
 			if mode == "取消" {
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
@@ -129,13 +125,13 @@ func TestOutputValidatorRechecksDurableReplay(t *testing.T) {
 		})))
 		d, e := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, e)
-		a, e := NewSimpleBuilder(model).WithDurableScope("验收v1").WithTools(d.Tools()...).WithOutputValidator(func(context.Context, *AgentOutput) error {
+		a, e := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Identity: IdentityConfig{DurableScope: "验收v1"}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 			checks++
 			if attempt == 1 {
 				return rejection
 			}
 			return nil
-		}).Build()
+		}}}})
 		require.NoError(t, e)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), store)
 		out, e := a.AsRunnable().Invoke(ctx, "核验")
@@ -151,17 +147,3 @@ func TestOutputValidatorRechecksDurableReplay(t *testing.T) {
 	require.Equal(t, 1, effects)
 	require.Len(t, model.requests, 2)
 }
-
-func TestOutputValidatorErrorSurvivesOuterErrorCallbackPanic(t *testing.T) {
-	rejection := errors.New("必须保留的业务验收错误")
-	a, err := NewSimpleBuilder(&eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "回答"}}}).WithOutputValidator(func(context.Context, *AgentOutput) error { return rejection }).Build()
-	require.NoError(t, err)
-	_, err = a.AsRunnable().WithCallbacks(outputErrorPanic{core.NewBaseCallback()}).Invoke(context.Background(), "核验")
-	require.ErrorIs(t, err, rejection)
-	var pe *agentErrors.PanicError
-	require.ErrorAs(t, err, &pe)
-}
-
-type outputErrorPanic struct{ *core.BaseCallback }
-
-func (outputErrorPanic) OnError(context.Context, error) error { panic("外层错误回调异常") }

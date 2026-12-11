@@ -11,7 +11,7 @@ GoAgent（`github.com/kart-io/goagent`）是 Go 的 Agent 执行内核：Builder
 
 ## 技术栈
 
-- 最低 Go 1.27.0，开发工具链 Go 1.27.3（以 `go.mod` 声明为准）
+- 最低 Go 1.27.0，开发工具链 Go 1.27.4（以 `go.mod` 声明为准）
 - 模型：`github.com/sashabaranov/go-openai`（OpenAI 兼容协议）、`google.golang.org/genai`（Gemini）、`github.com/anthropics/anthropic-sdk-go/v2`（Anthropic）；Ollama、Kimi、SiliconFlow 是 OpenAI 兼容预设，见 `llm/providers`
 - MCP：官方 `github.com/modelcontextprotocol/go-sdk`
 - 观测：OpenTelemetry（trace/metric/OTLP gRPC 导出）、Prometheus client
@@ -79,8 +79,6 @@ graph TD
     providers --> common[llm/common]
     mcpremote[mcp/remote] --> tools
     mcpremote --> durable
-    middleware --> coremw
-    middleware --> observability
     observability --> observe
     devtools --> workflow
     devtools --> observe
@@ -99,7 +97,7 @@ graph TD
 | `constants` | 共享协议值、字段、状态、默认参数及 Provider 类型的唯一公开入口；只依赖标准库，不保留旧包转发 |
 | `interfaces` | 共享接口：`Tool`、`ToolInput/ToolOutput`、`DocumentRetriever` 等 |
 | `errors` | 统一错误码、不可变固定哨兵、文案、上下文字段及业务错误构造函数（含 panic 错误） |
-| `core` | `Runnable[I,O]`、`StreamRunnable`、`RunnablePipe/Sequence`、`Callback`、panic 处理注册表 |
+| `core` | `Runnable[I,O]`、`StreamRunnable`、`RunnablePipe/Sequence`、panic 处理注册表 |
 | `core/state` | Agent 状态 |
 | `core/durable` | 显式、带版本的持久操作：`Do`、`Runner`、`Store`（`FileStore`）、等待与审批 |
 | `core/session` | 追加写会话事件日志：`Store`（`MemoryStore`/`FileStore`）、`DeriveMessages`、`DurableStore` |
@@ -107,8 +105,8 @@ graph TD
 | `core/observe` | 只读执行事件与 OTel 上下文传递，`Observer`、`AsyncObserver` |
 | `core/middleware` | Agent 级请求/响应中间件链（`Middleware`、`MiddlewareChain`） |
 | `core/flow` | 实验性的同步只读增量管道 |
-| `builder` | `AgentBuilder` / `ConfigurableAgent`：原生工具循环、循环钩子、会话日志、持久回合、`Handle` |
-| `plugin` | Agent 能力包：Host 启停、共享资源、Install 装进 Builder |
+| `builder` | `Build(ctx, Spec)` / `ConfigurableAgent`：原生工具循环、循环钩子、会话日志、持久回合、`Handle` |
+| `plugin` | Agent 能力包：Host 启停、共享资源、Compose 合成 builder.Spec |
 | `builder/contextpolicy` | 超长工具结果卸载（`Offload`）与证据存储（`ResultStore`） |
 | `tools` | `Registry`、`Dispatcher`、`Pipeline`（Pre/审批/Guard/Around/Post）、`FunctionTool`、`NewRunnableTool` |
 | `tools/compute`、`tools/http`、`tools/search`、`tools/shell` | 内置工具 |
@@ -116,7 +114,7 @@ graph TD
 | `tools/policy`、`tools/spill` | 按工具名/命令前缀的权限规则；超长结果落盘与 `read_spill` |
 | `llm`、`llm/providers`、`llm/common` | 模型客户端接口与能力接口（`Client`、`ToolStreamClient` 等）、各提供方实现 |
 | `workflow` | 类型化有界控制流图 `Graph[T]`，`Compile` / `CompileDurable` |
-| `multiagent` | 多 Agent 预置模式：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，`SupervisorTools` 与文本接力层（`Conversation`、`TextStep`、`TextNext`） |
+| `multiagent` | 多 Agent 预置模式与隔离契约：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，结构化交接（`HandoffPacket` / `RouteHandoff`）、子代理隔离与 `HandoffTools`，以及独立对抗评审 `AdversarialReview` |
 | `workflow/refund` | 绑定事务的退款防护示范实现 |
 | `execution` | 宿主装配：`Scope` 组合 RunID、会话、日志、预算、期限与观察者 |
 | `management`（含 `httpapi`、`mcpserver`、`a2a`、`protocol`） | 可嵌入宿主的管理服务：Agent 注册与配置发布、Session/Fork、Task、审批与运行观测，及 HTTP/MCP/A2A 接入 |
@@ -125,7 +123,7 @@ graph TD
 | `mcp/remote` | 基于官方 SDK 的 MCP 客户端适配 |
 | `revision`、`management/adapters` | 宿主层不可变配置与工件归档、精确程序加载；management 的 Version、Session、Task 固定归档身份，不向执行内核引入版本发布逻辑 |
 | `skills`、`tools/skill` | 与内核无关的本地技能目录、格式解析和受限资源读取；可选 `load_skill` 工具。Harness 保留来源配置、授权、提示词与 Manifest 装配 |
-| `middleware`、`observability` | Agent 中间件实现（LLM 工具选择、动态提示词、可观测性等）；OTel 遥测提供者、指标与跨服务追踪 |
+| `observability` | OTel 遥测提供者、指标与跨服务追踪 |
 | `parsers` | 输出解析器（JSON、结构化、列表、枚举等） |
 | `codec` | 统一的数据格式编解码入口，与 Kubernetes 一样一种格式一个子包：`codec/json`（`Marshal`、`Unmarshal`、`Encode`、`Strict` 等）、`codec/yaml`（经 JSON 转换，结构体只需 json 标签）；`codec` 提供按名称或扩展名选择的 `Codec` 接口、`ReadFile` 读取配置文件、`Convert` 按 json 标签转换通用值；其余代码不直接使用 JSON/YAML/TOML/XML 库与 mapstructure |
 | `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装） |
@@ -137,21 +135,21 @@ graph TD
 
 ### Agent 与 Runnable
 
-`builder.NewAgentBuilder[S](client)`（或 `NewSimpleBuilder`）配置后经 `Build()` / `BuildContext(ctx)` 得到 `*ConfigurableAgent`。推荐入口 `agent.AsRunnable()` 返回 `*core.StreamRunnable[any, *builder.AgentOutput]`，`Invoke` 与 `Stream` 共享 `ExecuteStream` 同一执行源。完整契约见 [执行契约](../guides/EXECUTION_CONTRACT.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
+`builder.Build(ctx, builder.Spec{...})` 一次性校验声明式配置，得到 `*ConfigurableAgent`。推荐入口 `agent.AsRunnable()` 返回 `*core.StreamRunnable[any, *builder.AgentOutput]`，`Invoke` 与 `Stream` 共享 `ExecuteStream` 同一执行源。完整契约见 [执行契约](../guides/EXECUTION_CONTRACT.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)。
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，走原生工具循环：每轮一次 `CompleteToolsStream`，模型返回工具调用则执行并追加 `tool` 消息，返回文本则结束；`WithMaxIterations` 限制模型请求次数。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，走原生工具循环：每轮一次 `CompleteToolsStream`，模型返回工具调用则执行并追加 `tool` 消息，返回文本则结束；`Spec.Loop.MaxIterations` 限制模型请求次数。
 
 ### 工具执行
 
-工具实现 `interfaces.Tool`（`Name`/`Description`/`ArgsSchema`/`Invoke`）。注册到 `tools.Registry` 后由 `tools.NewDispatcher` 快照，`Dispatcher.Tools()` 交给 `WithTools`，Builder 与 `workflow` 节点共用这一条路径：Schema 校验 → `Authorize` → `Pipeline` 准入 → 执行（`durable.Do` 记录）→ `OnResult`。持久运行要求每个工具都支持持久调用（如 `Dispatcher.Tools()`）。
+工具实现 `interfaces.Tool`（`Name`/`Description`/`ArgsSchema`/`Invoke`）。注册到 `tools.Registry` 后由 `tools.NewDispatcher` 快照，`Dispatcher` 交给 `Spec.Dispatcher`，Builder 与 `workflow` 节点共用这一条路径：Schema 校验 → `Authorization` 授权 → `Pipeline` 准入 → 执行（`durable.Do` 记录）→ `OnResult`。持久运行要求每个工具都支持持久调用（如 `Dispatcher.Tools()`）。
 
 ### 持久执行与会话日志
 
-宿主在 ctx 上绑定执行键与日志：`durable.WithJournal(durable.WithExecutionKey(ctx, key), store)`，并用 `WithDurableScope` 给 Agent 稳定作用域。模型回合（`model/turn/N`）、工具调用（`tool/<CallID>`）和循环扩展点（`loop/pre/N`、`loop/stopping/N` 等）各为一条持久操作，相同执行键重新执行时回放已完成的操作。`session.DurableStore` 让这些快照与对话写进同一份会话日志，`WithSessionLog` 从日志推导历史。见 [core/session](../../core/session/README.md)。
+宿主在 ctx 上绑定执行键与日志：`durable.WithJournal(durable.WithExecutionKey(ctx, key), store)`，并用 `Spec.Identity.DurableScope` 给 Agent 稳定作用域。模型回合（`model/turn/N`）、工具调用（`tool/<CallID>`）和循环扩展点（`loop/pre/N`、`loop/stopping/N` 等）各为一条持久操作，相同执行键重新执行时回放已完成的操作。`session.DurableStore` 让这些快照与对话写进同一份会话日志，`Spec.Context.SessionLog` 从日志推导历史。见 [core/session](../../core/session/README.md)。
 
 ### 预算、观察与宿主装配
 
-`core/budget.Controller` 在根执行上限制模型请求与期限，经 ctx 传递；绑定日志时须用 `NewDurable`。`core/observe.Observer` 只读接收 agent/model/tool 事件。`execution.NewScope` → `Scope.Bind` → `execution.ConfigureBuilder` 把这些身份与资源一次装配好，见 [宿主接入](../guides/HOST_INTEGRATION.md)。
+`core/budget.Controller` 在根执行上限制模型请求与期限，经 ctx 传递；绑定日志时须用 `NewDurable`。`core/observe.Observer` 只读接收 agent/model/tool 事件。`execution.NewScope` → `Scope.Bind` → `execution.ConfigureSpec` 把这些身份与资源一次装配进 `Spec`，见 [宿主接入](../guides/HOST_INTEGRATION.md)。
 
 ### 编排
 
@@ -177,14 +175,14 @@ func run(ctx context.Context, client llm.Client, store session.Store, sessionID,
 	}
 	// 持久运行：模型回合与工具调用记入会话日志，同一 runKey 重新执行时回放已完成的操作。
 	ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.DurableStore(store, sessionID))
-	agent, err := builder.NewSimpleBuilder(client).
-		WithSystemPrompt("你是订单助手").
-		WithTools(dispatcher.Tools()...).
-		WithMaxIterations(5).
-		WithSessionID(sessionID).
-		WithSessionLog(store).
-		WithDurableScope("order-assistant").
-		BuildContext(ctx)
+	agent, err := builder.Build(ctx, builder.Spec{
+		Client:       client,
+		SystemPrompt: "你是订单助手",
+		Dispatcher:   dispatcher,
+		Identity:     builder.IdentityConfig{SessionID: sessionID, DurableScope: "order-assistant"},
+		Loop:         builder.LoopConfig{MaxIterations: 5},
+		Context:      builder.ContextConfig{SessionLog: store},
+	})
 	if err != nil {
 		return nil, err
 	}

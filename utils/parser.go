@@ -99,7 +99,7 @@ func (p *ResponseParser) ExtractJSON() (string, error) {
 		return match, nil
 	}
 
-	return "", agentErrors.New(agentErrors.CodeParserInvalidJSON, "no valid JSON found in response").WithComponent("response_parser").WithOperation("extract_json")
+	return "", agentErrors.New(agentErrors.KindInternal, "no valid JSON found in response")
 }
 
 // ParseToMap 解析为 map
@@ -136,7 +136,7 @@ func (p *ResponseParser) ExtractCodeBlock(language string) (string, error) {
 	if len(matches) > 1 {
 		return strings.TrimSpace(matches[1]), nil
 	}
-	return "", agentErrors.New(agentErrors.CodeNotFound, "code block not found").WithComponent("response_parser").WithOperation("extract_code_block")
+	return "", agentErrors.New(agentErrors.KindNotFound, "code block not found")
 }
 
 // ExtractAllCodeBlocks 提取所有代码块
@@ -194,7 +194,7 @@ func (p *ResponseParser) ExtractKeyValue(key string) (string, error) {
 			if str, ok := value.(string); ok {
 				return str, nil
 			}
-			return "", agentErrors.New(agentErrors.CodeParserFailed, "value is not a string").WithComponent("response_parser").WithOperation("extract_key_value")
+			return "", agentErrors.New(agentErrors.KindInternal, "value is not a string")
 		}
 	}
 
@@ -206,7 +206,7 @@ func (p *ResponseParser) ExtractKeyValue(key string) (string, error) {
 		return strings.TrimSpace(matches[1]), nil
 	}
 
-	return "", agentErrors.New(agentErrors.CodeParserMissingField, "key not found").WithComponent("response_parser").WithOperation("extract_key_value")
+	return "", agentErrors.New(agentErrors.KindInvalidInput, "key not found")
 }
 
 // ExtractSection 提取指定章节
@@ -218,7 +218,7 @@ func (p *ResponseParser) ExtractSection(title string) (string, error) {
 	if len(matches) > 1 {
 		return strings.TrimSpace(matches[1]), nil
 	}
-	return "", agentErrors.New(agentErrors.CodeNotFound, "section not found").WithComponent("response_parser").WithOperation("extract_section")
+	return "", agentErrors.New(agentErrors.KindNotFound, "section not found")
 }
 
 // RemoveMarkdown 移除 Markdown 格式

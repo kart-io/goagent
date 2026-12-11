@@ -50,18 +50,26 @@ type ModelEvidence struct {
 // Validate rejects invalid masks, negative tokens, and nonzero unreported fields.
 func (e Evidence) Validate() error {
 	if e.KnownFields & ^AllFields != 0 || e.Tokens.PromptTokens < 0 || e.Tokens.CompletionTokens < 0 || e.Tokens.TotalTokens < 0 || e.Tokens.CachedTokens < 0 || e.Tokens.ReasoningTokens < 0 || e.Tokens.ToolUsePromptTokens < 0 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "invalid usage evidence").WithComponent("usage").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid usage evidence")
 	}
 	for i, n := range []int{e.Tokens.PromptTokens, e.Tokens.CompletionTokens, e.Tokens.TotalTokens, e.Tokens.CachedTokens, e.Tokens.ReasoningTokens, e.Tokens.ToolUsePromptTokens} {
 		if e.KnownFields&Fields(1<<i) == 0 && n != 0 {
-			return agentErrors.Newf(agentErrors.CodeInvalidInput, "nonzero unreported usage field").WithComponent("usage").WithOperation("validate")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "nonzero unreported usage field")
 		}
 	}
 	if len(e.Source) > 256 {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "usage source too long").WithComponent("usage").WithOperation("validate")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "usage source too long")
 	}
 	return nil
 }
+
+// Standard Evidence.Source identifiers.
+const (
+	SourceProvider      = "provider"
+	SourceCache         = "cache"
+	SourceSaved         = "saved"
+	SourceLegacyUnknown = "legacy_unknown"
+)
 
 // Merge adds only newly known fields. Duplicate delivery preserves source and revision.
 func Merge(old, next Evidence) (Evidence, error) {
@@ -73,7 +81,7 @@ func Merge(old, next Evidence) (Evidence, error) {
 	}
 	out := old
 	// saved describes delivery, never the original evidence source.
-	if out.Source == "" && next.Source != "saved" {
+	if out.Source == "" && next.Source != SourceSaved {
 		out.Source = next.Source
 	}
 	dst := []*int{&out.Tokens.PromptTokens, &out.Tokens.CompletionTokens, &out.Tokens.TotalTokens, &out.Tokens.CachedTokens, &out.Tokens.ReasoningTokens, &out.Tokens.ToolUsePromptTokens}
@@ -84,13 +92,13 @@ func Merge(old, next Evidence) (Evidence, error) {
 			continue
 		}
 		if old.KnownFields&f != 0 && *p != src[i] {
-			return Evidence{}, agentErrors.Newf(agentErrors.CodeConflict, "model usage evidence changed").WithComponent("usage").WithOperation("merge")
+			return Evidence{}, agentErrors.Newf(agentErrors.KindConflict, "model usage evidence changed")
 		}
 		*p = src[i]
 	}
 	if next.KnownFields & ^old.KnownFields != 0 {
 		if out.Revision == ^uint64(0) {
-			return Evidence{}, agentErrors.Newf(agentErrors.CodeStateValidation, "usage revision overflow").WithComponent("usage").WithOperation("merge")
+			return Evidence{}, agentErrors.Newf(agentErrors.KindInvalidInput, "usage revision overflow")
 		}
 		out.Revision++
 		out.KnownFields |= next.KnownFields

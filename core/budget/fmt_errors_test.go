@@ -16,18 +16,16 @@ import (
 func TestFormattedBudgetErrorClassification(t *testing.T) {
 	t.Run("配置错误", func(t *testing.T) {
 		_, err := New(Config{})
-		require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 		require.ErrorContains(t, err, "budget requires root key")
 	})
 	t.Run("预留输入无效不消耗额度", func(t *testing.T) {
 		c, err := New(Config{RootKey: "run", Version: "v1", MaxModelRequests: 1})
 		require.NoError(t, err)
 		err = c.ReserveEstimated(context.Background(), "", 1)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
-		var business *agentErrors.AgentError
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+		var business *agentErrors.Error
 		require.ErrorAs(t, err, &business)
-		require.Equal(t, "budget", business.Component)
-		require.NotEmpty(t, business.Operation)
 		remaining, err := c.Remaining(context.Background())
 		require.NoError(t, err)
 		require.Equal(t, 1, remaining)
@@ -41,7 +39,7 @@ func TestFormattedBudgetErrorClassification(t *testing.T) {
 		id := c.storageID()
 		require.NoError(t, store.Save(context.Background(), id, &durable.Snapshot{RunID: id, Version: "unexpected", Data: []byte(`{}`)}))
 		err = c.Reserve(context.Background(), "attempt")
-		require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 		require.ErrorContains(t, err, `unsupported budget record format "unexpected"`)
 		saved, err := store.Load(context.Background(), id)
 		require.NoError(t, err)
@@ -74,20 +72,18 @@ func TestSavedBudgetEvidenceErrorClassification(t *testing.T) {
 			require.NoError(t, unlock())
 
 			err = c.Reserve(ctx, "next")
-			require.Equal(t, agentErrors.CodeStateValidation, agentErrors.GetCode(err))
-			var business *agentErrors.AgentError
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+			var business *agentErrors.Error
 			require.ErrorAs(t, err, &business)
-			require.Equal(t, "budget", business.Component)
-			require.Equal(t, "transaction", business.Operation)
-			require.NotNil(t, business.Cause)
-			require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(business.Cause))
+			require.NotNil(t, business.Err)
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(business.Err))
 			require.ErrorContains(t, err, tc.evidence.Validate().Error())
 			saved, err := store.Load(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, corrupt, saved)
 
 			_, inputErr := c.RecordEvidence(ctx, "saved", nil, tc.evidence)
-			require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(inputErr))
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(inputErr))
 			saved, err = store.Load(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, corrupt, saved)

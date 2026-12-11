@@ -44,12 +44,12 @@ func (d *DurableGraph[T]) Manifest() RecoveryManifest {
 // nodes, decode business data, approve, or write.
 func (d *DurableGraph[T]) CheckCompatibility(ctx context.Context, ids ...string) (*CompatibilityReport, error) {
 	if d == nil || d.store == nil || d.graph == nil || ctx == nil || len(ids) == 0 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "兼容检查需要已编译图、上下文和运行ID").WithComponent("workflow").WithOperation("check_compatibility")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "兼容检查需要已编译图、上下文和运行ID")
 	}
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if id == "" || seen[id] {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "运行ID不能为空或重复").WithComponent("workflow").WithOperation("check_compatibility")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "运行ID不能为空或重复")
 		}
 		seen[id] = true
 	}

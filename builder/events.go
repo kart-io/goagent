@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
@@ -40,11 +39,11 @@ type AgentEvent struct {
 }
 
 // ExecuteStream combines retrieval, native tool execution and answer streaming,
-// running the configured middleware and completion callbacks.
+// running the configured middleware and output validators.
 // Cancel ctx when abandoning the stream; cancellation closes it promptly. On
 // cancellation an error event is best-effort, and ctx.Err() is authoritative.
 // A cached middleware response may produce only done, with no model deltas.
-func (a *ConfigurableAgent[S]) ExecuteStream(ctx context.Context, input interface{}) (_ <-chan AgentEvent, err error) {
+func (a *ConfigurableAgent) ExecuteStream(ctx context.Context, input interface{}) (_ <-chan AgentEvent, err error) {
 	// 工具里运行的子 Agent 继承父 Agent 的 ctx，但父 Handle 的输入和对话不属于它；Handle 自己的轮次走 executeStream。
 	ctx = context.WithValue(context.WithValue(ctx, inboxKey{}, (*inbox)(nil)), historyKey{}, nil)
 	return a.executeStream(ctx, input, nil)
@@ -58,7 +57,7 @@ type streamResult struct {
 	err    error
 }
 
-func (a *ConfigurableAgent[S]) executeStream(ctx context.Context, input interface{}, result *streamResult) (_ <-chan AgentEvent, err error) {
+func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}, result *streamResult) (_ <-chan AgentEvent, err error) {
 	// 同步阶段也会调用宿主代码（如 scopeDurableExecution 中的工具与持久存储），panic 时转为错误返回。
 	defer recoverPanic("Agent 流式执行启动", &err)
 	// 每次执行只拥有自己打开的日志轮次；工具子调用和 Handle 都不能继承父轮次的写入权。
@@ -76,7 +75,7 @@ func (a *ConfigurableAgent[S]) executeStream(ctx context.Context, input interfac
 	}
 	client := a.llmClient
 	if _, native := a.llmClient.(llm.ToolStreamClient); len(a.tools) > 0 && !native {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "configured tools require llm.ToolStreamClient").WithComponent("builder").WithOperation("execute_stream")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "configured tools require llm.ToolStreamClient")
 	}
 	// 终态事件按调用方的 ctx 投递：执行 ctx 可能因 WithTimeout 已结束，与仍在接收的调用方同时就绪时 select 会随机丢掉终态，
 	// 调用方只看到流被关闭。
@@ -159,7 +158,7 @@ func (a *ConfigurableAgent[S]) executeStream(ctx context.Context, input interfac
 			result.output, result.err = output, err
 		}
 		if err != nil {
-			failed := AgentEvent{Type: "error", Error: err, Message: err.Error()}
+			failed := AgentEvent{Type: "error", Error: err, Message: agentErrors.PublicMessage(err)}
 			mu.Lock()
 			if len(running) > 0 {
 				failed.Tool = running[0]
@@ -173,12 +172,12 @@ func (a *ConfigurableAgent[S]) executeStream(ctx context.Context, input interfac
 	return events, nil
 }
 
-func (a *ConfigurableAgent[S]) runEvents(ctx context.Context, request *middleware.MiddlewareRequest, client llm.Client, emit func(AgentEvent) error) (*middleware.MiddlewareResponse, error) {
+func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.MiddlewareRequest, client llm.Client, emit func(AgentEvent) error) (*middleware.MiddlewareResponse, error) {
 	input, images, ok := splitUserInput(request.Input)
 	if !ok {
 		var err error
 		if input, err = a.inputSerializer.Serialize(request.Input); err != nil {
-			return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidInput, "failed to serialize input")
+			return nil, agentErrors.Wrap(err, agentErrors.KindInvalidInput, "failed to serialize input")
 		}
 	}
 	if err := a.checkImageInput(images); err != nil {
@@ -235,7 +234,7 @@ func (a *ConfigurableAgent[S]) runEvents(ctx context.Context, request *middlewar
 		return nil, fmt.Errorf("会话日志: %w", err)
 	}
 	attempt := 0
-	ctx = withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends)
+	ctx = withTurnMigration(withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration)
 	before, counted := modelCacheCounts(ctx)
 	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: messages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}
 	var turn *llm.StreamChunk
@@ -281,7 +280,6 @@ func (a *ConfigurableAgent[S]) runEvents(ctx context.Context, request *middlewar
 		metadata["model_cache_hits"] = after.hits
 	}
 
-	recordAnswer(request, turn.Content)
 	if slog != nil {
 		final := llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
 		if err := slog.end(ctx, append(slices.Clone(messages), final), turn.Content, usage); err != nil {
@@ -296,15 +294,7 @@ func answerUsageReported(turn *llm.StreamChunk, cached bool) bool {
 	return turn.Usage != nil || cached
 }
 
-// recordAnswer 在记录轮次结束之前写入状态，使会话日志中的状态包含本轮回答。
-func recordAnswer(request *middleware.MiddlewareRequest, answer string) {
-	if request.State != nil {
-		request.State.Set("last_response", answer)
-		request.State.Set("last_timestamp", time.Now())
-	}
-}
-
-func (a *ConfigurableAgent[S]) finishEvents(ctx context.Context, request *middleware.MiddlewareRequest, input, answer string, usage *interfaces.TokenUsage, metadata map[string]interface{}, emit func(AgentEvent) error) (*middleware.MiddlewareResponse, error) {
+func (a *ConfigurableAgent) finishEvents(ctx context.Context, request *middleware.MiddlewareRequest, input, answer string, usage *interfaces.TokenUsage, metadata map[string]interface{}, emit func(AgentEvent) error) (*middleware.MiddlewareResponse, error) {
 	if c, ok := budget.FromContext(ctx); ok {
 		snapshot, err := c.Snapshot(ctx)
 		if err != nil {

@@ -44,7 +44,7 @@ func TestArgumentErrorReturnedToModelWithinTurn(t *testing.T) {
 	calls := map[string]int{}
 	business := argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)
 	for range 2 {
-		agent, err := NewSimpleBuilder(model).WithDurableScope("arg").WithTools(business...).WithMaxIterations(4).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}})
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(ctx, "question")
 		require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestArgumentErrorReturnedToModelWithinTurn(t *testing.T) {
 func TestArgumentErrorAbortsWhenDisabled(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("a", "lookup", `{"id":""}`)}}})
 	calls := map[string]int{}
-	agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{}, calls)...).WithMaxIterations(4).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{}, calls), Loop: LoopConfig{MaxIterations: 4}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.ErrorContains(t, err, `tool "lookup" arguments:`)
@@ -96,8 +96,7 @@ func TestArgumentErrorNeverBecomesDirectAnswer(t *testing.T) {
 				runs = 2
 			}
 			for range runs {
-				agent, err := NewSimpleBuilder(model).WithDurableScope("arg").WithTools(business...).
-					WithReturnDirectTools("lookup").WithMaxIterations(4).Build()
+				agent, err := Build(context.Background(), Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"lookup"}}})
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(ctx, "question")
 				require.NoError(t, err)
@@ -120,8 +119,7 @@ func TestDirectArgumentErrorOnLastRoundExhausts(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("b", "lookup", `{}`)}}},
 	)
 	calls := map[string]int{}
-	agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)...).
-		WithReturnDirectTools("lookup").WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls), Loop: LoopConfig{MaxIterations: 2, ReturnDirectTools: []string{"lookup"}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.ErrorContains(t, err, "MaxIterations")
@@ -134,26 +132,28 @@ func TestDirectArgumentErrorOnLastRoundExhausts(t *testing.T) {
 func TestDirectToolNonArgumentFailureStillAborts(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "status", "{}")}}})
 	tool := &directResultTool{MockTool: NewMockTool("status", ""), output: &interfaces.ToolOutput{Result: map[string]any{"error": "other", "message": "失败"}}}
-	agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("status").WithMaxIterations(4).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"status"}}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "状态")
 	require.ErrorContains(t, err, "未成功完成")
 	require.Len(t, model.requests, 1)
 }
 
-// 只转发持久调用、未转发 ArgumentErrorTool 的包装器：持久回合仍在提交前校验参数。
+// 只声明持久调用、未转发 ReturnArgErrors 的包装器：持久回合仍在提交前校验参数。
 type durableOnlyTool struct{ interfaces.Tool }
 
-func (durableOnlyTool) SupportsDurableCalls() bool { return true }
+func (durableOnlyTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{DurableCalls: true}
+}
 
-func TestDurableTurnValidatesWhenArgumentErrorToolNotForwarded(t *testing.T) {
+func TestDurableTurnValidatesWhenArgumentErrorsNotForwarded(t *testing.T) {
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "arg-wrap"), store)
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("a", "lookup", `{"id":""}`)}}})
 	calls := map[string]int{}
 	wrapped := durableOnlyTool{argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)[0]}
-	agent, err := NewSimpleBuilder(model).WithDurableScope("arg").WithTools(wrapped).WithMaxIterations(4).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{wrapped}, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "question")
 	require.ErrorContains(t, err, `model returned invalid arguments for "lookup"`)
@@ -168,7 +168,7 @@ func TestMaxIterationsErrorIncludesLastArgumentError(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c", "lookup", `{}`)}}},
 	)
 	calls := map[string]int{}
-	agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)...).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.ErrorContains(t, err, "最近一次工具失败")
@@ -183,7 +183,7 @@ func TestSubAgentArgumentErrorNotReturnedToOuterModel(t *testing.T) {
 	shell := tools.NewBaseTool("shell", "t", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return tools.NewToolErrorResponse("shell").ValidationError("command not allowed: rm")
 	})
-	sub, err := NewSimpleBuilder(innerModel).WithTools(shell).WithMaxIterations(3).Build()
+	sub, err := Build(context.Background(), Spec{Client: innerModel, Tools: []interfaces.Tool{shell}, Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "t", `{"type":"object","properties":{"task":{"type":"string"}}}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := sub.AsRunnable().Invoke(ctx, "do")
@@ -208,7 +208,7 @@ func TestMaxIterationsErrorDropsStaleFailure(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("b", "lookup", `{"id":"ok"}`)}}},
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c", "lookup", `{"id":"ok2"}`)}}},
 	)
-	agent, err := NewSimpleBuilder(model).WithTools(argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, map[string]int{})...).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, map[string]int{}), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.ErrorContains(t, err, "模型仍返回工具调用")

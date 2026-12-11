@@ -89,14 +89,18 @@ func TestModelCacheValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			buf := captureSlog(t)
-			b := NewSimpleBuilder(newScriptModel()).WithModelCache(tt.mc)
-			if tt.memory != nil {
-				b = b.WithSessionLog(session.NewMemoryStore()).WithLongTermMemory(tt.memory(t))
+			mcCopy := tt.mc
+			spec := Spec{
+				Client: newScriptModel(), Model: ModelConfig{ModelCache: &mcCopy},
 			}
-			_, err := b.Build()
+			if tt.memory != nil {
+				spec.Context.SessionLog = session.NewMemoryStore()
+				spec.Context.LongTermMemory = tt.memory(t)
+			}
+			_, err := Build(context.Background(), spec)
 			if tt.errContains != "" {
 				require.Error(t, err)
-				require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+				require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 				require.Contains(t, err.Error(), tt.errContains)
 				return
 			}
@@ -353,7 +357,7 @@ func TestModelCacheEraseTagKeyCheck(t *testing.T) {
 			check := func(err error) {
 				if tt.wantErr {
 					require.Error(t, err)
-					require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+					require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 					return
 				}
 				require.NoError(t, err)
@@ -395,10 +399,10 @@ func TestModelCacheValidate(t *testing.T) {
 				return
 			}
 			require.Error(t, err)
-			require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 			require.Contains(t, err.Error(), tt.wantErr)
 			// Build 对同一配置报同一条错误。
-			_, berr := NewSimpleBuilder(newScriptModel()).WithModelCache(with(func(m *ModelCache) { *m = tt.mc; m.Scope = fixedScope })).Build()
+			_, berr := Build(context.Background(), Spec{Client: newScriptModel(), Model: ModelConfig{ModelCache: func() *ModelCache { v := with(func(m *ModelCache) { *m = tt.mc; m.Scope = fixedScope }); return &v }()}})
 			require.Error(t, berr)
 			require.Equal(t, err.Error(), berr.Error())
 		})

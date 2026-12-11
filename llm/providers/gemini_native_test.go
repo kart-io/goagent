@@ -91,11 +91,14 @@ func TestGeminiAsRunnableToolContract(t *testing.T) {
 				toolRuns.Add(1)
 				return &interfaces.ToolOutput{Success: true, Result: "42"}, nil
 			})
-			b := builder.NewSimpleBuilder(p).WithTools(tool).WithMaxIterations(3)
-			if mode == "direct" {
-				b.WithReturnDirectTools("lookup")
+			spec := builder.Spec{
+				Client: p,
+				Tools:  []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 3},
 			}
-			a, err := b.Build()
+			if mode == "direct" {
+				spec.Loop.ReturnDirectTools = []string{"lookup"}
+			}
+			a, err := builder.Build(context.Background(), spec)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -233,10 +236,10 @@ func TestGeminiEmbeddingDimensionsOverflowRejected(t *testing.T) {
 	p.Config.EmbeddingDimensions = math.MaxInt32 + 1
 	_, err = p.Embed(context.Background(), "sample")
 	require.Error(t, err)
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	_, err = p.EmbedBatch(context.Background(), []string{"a", "b"})
 	require.Error(t, err)
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	require.EqualValues(t, 0, requests.Load())
 }
 
@@ -289,7 +292,7 @@ func TestGeminiStreamDropsEmptyPartsFromNativeState(t *testing.T) {
 	tool := tools.NewBaseTool("lookup", "lookup", `{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true, Result: "42"}, nil
 	})
-	a, err := builder.NewSimpleBuilder(p).WithTools(tool).WithMaxIterations(3).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

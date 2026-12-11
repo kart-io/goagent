@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
@@ -20,6 +19,7 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools/toolargs"
@@ -52,16 +52,43 @@ type DispatchConfig struct {
 	// do not consume queue quota.
 	MaxQueued int `json:"max_queued"`
 	// Timeout is the default per-call timeout; 0 means no per-call timeout (it
-	// previously meant 30 seconds), negative values are rejected. Tools that
-	// implement DispatchTimeoutProvider replace it with their own positive
-	// value, longer or shorter. Validation, authorization, journaling and execution
+	// previously meant 30 seconds), negative values are rejected. A positive
+	// ToolMetadata.Timeout replaces it, longer or shorter. Validation, authorization, journaling and execution
 	// share the clock; admission and both queueing stages pause it, and waiting
 	// is bounded only by the host and root budget ctx.
 	Timeout time.Duration `json:"timeout"`
-	// Authorize also runs for model calls with invalid arguments when
-	// ReturnArgumentErrors is enabled, so it may receive arguments that do not
-	// satisfy the schema.
-	Authorize func(context.Context, string, *interfaces.ToolInput) error `json:"-"`
+	// Authorization decides each call after argument validation and before the
+	// journal and pipeline. The request carries the Principal and
+	// AuthorityScope bound to ctx by interfaces.BindAuthority
+	// (execution.Scope.Bind calls it from Config.Principal), the tool's metadata and the call
+	// arguments; the provider must not modify Args. Deny, an error, a panic or
+	// an unknown decision aborts the call with ACCESS_DENIED. Ask sends the call
+	// to the Pipeline approver together with any hook asks, without offering a
+	// session grant; with no Pipeline or approver the call is rejected back to
+	// the model. Calls already completed in the journal replay without being
+	// asked again. When ReturnArgumentErrors is enabled it also sees calls with
+	// invalid arguments, where only Deny takes effect.
+	Authorization interfaces.AuthorizationProvider `json:"-"`
+	// MetadataOverrides replaces, per tool name, the tool's self-reported
+	// Danger, ReadOnly and PermissionScope as a whole; it is the only way to
+	// lower the DangerHigh a Remote tool otherwise gets. An unknown tool name
+	// or a missing or unknown Danger fails NewDispatcher. Authorization,
+	// Descriptor and Governance all see the merged metadata.
+	MetadataOverrides map[string]MetadataOverride `json:"metadata_overrides,omitempty"`
+	// Bindings declares, per tool name, the arguments filled from and the
+	// result fields recorded into the MechanicalState bound to ctx; see
+	// ToolBinding. An unknown tool name, a bound field that is not a top-level
+	// schema property, or an invalid cell or path fails NewDispatcher. Calls
+	// to a bound tool fail with INVALID_CONFIG when ctx has no MechanicalState,
+	// or, for output bindings, when the call has no CallID.
+	Bindings map[string]ToolBinding `json:"bindings,omitempty"`
+	// Writeback declares, per tool name, the writeback gate for calls that
+	// write a state object; see WritebackSpec. An unknown or read-only tool,
+	// a missing target, payload, schema, idempotency key or undo path, an
+	// invalid path or schema, an accepted path outside the tool's input
+	// bindings, or an output binding into the target scope or into
+	// state.WritebackScope fails NewDispatcher.
+	Writeback map[string]WritebackSpec `json:"writeback,omitempty"`
 	// OnResult is called synchronously after each result is obtained and
 	// before tool_end: first executions, journal replays and argument error
 	// results returned to the model all trigger it, so the host can rebuild its
@@ -89,9 +116,19 @@ type DispatchConfig struct {
 	// Pipeline runs pre-call hooks, approval, guards, execution wrappers and
 	// post-call hooks for calls with valid arguments; nil means execute
 	// directly. It targets model behavior (rejections go back to the model for
-	// revision); Authorize targets host authorization (rejection aborts). The
+	// revision); Authorization targets host authorization (denial aborts). The
 	// two are complementary.
 	Pipeline *Pipeline `json:"-"`
+}
+
+// MetadataOverride is the host's registered governance metadata for one tool.
+// It replaces the tool's self-reported values as a whole, so it is also the
+// only way to clear a self-reported UntrustedOutput.
+type MetadataOverride struct {
+	Danger          interfaces.DangerLevel `json:"danger_level"`
+	ReadOnly        bool                   `json:"read_only,omitzero"`
+	PermissionScope string                 `json:"permission_scope,omitempty"`
+	UntrustedOutput bool                   `json:"untrusted_output,omitzero"`
 }
 
 // DispatchResult is the result of one call passed to OnResult. Args and Output
@@ -106,6 +143,10 @@ type DispatchResult struct {
 	// json.Number), so first execution and replay yield the same value.
 	Output   *interfaces.ToolOutput
 	Replayed bool
+	// Writeback is the writeback gate's verdict for calls of a tool declared
+	// in DispatchConfig.Writeback; nil otherwise. Replay returns the
+	// journaled verdict.
+	Writeback *WritebackOutcome
 }
 
 // ToolRequest selects a registered tool. Identity and execution metadata must
@@ -118,10 +159,15 @@ type ToolRequest struct {
 type dispatchEntry struct {
 	tool                      interfaces.Tool
 	name, description, schema string
-	resolved                  *jsonschema.Resolved
-	version                   string
-	policy                    *durable.OperationPolicy
-	timeout                   time.Duration
+	// modelSchema 是模型可见的 schema：去掉了输入绑定字段；日志意图与参数校验仍用 schema。
+	modelSchema string
+	resolved    *jsonschema.Resolved
+	version     string
+	policy      *durable.OperationPolicy
+	timeout     time.Duration
+	metadata    interfaces.ToolMetadata
+	binding     ToolBinding
+	writeback   *writebackEntry
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -135,6 +181,7 @@ type Dispatcher struct {
 	admissionSlots chan struct{}
 	queueMu        sync.Mutex
 	queued         int
+	writebackLocks keyedLock
 }
 
 func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatcher, err error) {
@@ -144,18 +191,26 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			err = agentErrors.NewPanicError("工具元数据", v)
 		}
 	}()
+	var errs []error
 	if registry == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool registry is required").
-			WithComponent("dispatcher").
-			WithOperation("initialize")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool registry is required"))
 	}
 	if cfg.MaxAttempts == 0 {
 		cfg.MaxAttempts = shared.DefaultDispatcherAttempts
 	}
 	if cfg.MaxConcurrency < 0 || cfg.Timeout < 0 || cfg.MaxAttempts < 1 || cfg.MaxAdmissionConcurrency < 0 || cfg.MaxQueued < 0 || (cfg.Pipeline != nil && cfg.Pipeline.ApprovalTimeout < 0) {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool concurrency, timeout and queue limits must not be negative").
-			WithComponent("dispatcher").
-			WithOperation("initialize")
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool concurrency, timeout and queue limits must not be negative"))
+	}
+	if cfg.Pipeline != nil {
+		if perr := cfg.Pipeline.prepare(); perr != nil {
+			errs = append(errs, perr)
+		}
+	}
+	if len(errs) > 0 {
+		if len(errs) == 1 {
+			return nil, errs[0]
+		}
+		return nil, errors.Join(errs...)
 	}
 	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg}
 	if cfg.MaxConcurrency > 0 {
@@ -166,20 +221,14 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 	}
 	for _, tool := range registry.List() {
 		if nilTool(tool) {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "nil tool").WithComponent("dispatcher").WithOperation("initialize")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "nil tool")
 		}
 		name := tool.Name()
 		if strings.TrimSpace(name) != name || name == "" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "invalid tool name").
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid tool name")
 		}
 		if _, ok := d.entries[name]; ok {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "duplicate tool %q", name).
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "duplicate tool %q", name)
 		}
 		raw := tool.ArgsSchema()
 		var schema jsonschema.Schema
@@ -187,69 +236,87 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
 		}
 		if schema.Type != "object" {
-			return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q schema must have type object", name).
-				WithComponent("dispatcher").
-				WithOperation("initialize").
-				WithContext("tool_name", name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q schema must have type object", name)
 		}
 		resolved, e := schema.Resolve(nil) // external references have no loader and fail closed
 		if e != nil {
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
 		}
-		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, resolved: resolved, timeout: cfg.Timeout}
-		if v, ok := tool.(DispatchTimeoutProvider); ok {
-			if timeout := v.DispatchTimeout(); timeout > 0 {
-				entry.timeout = timeout
-			} else if timeout < 0 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q timeout must not be negative", name).
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
-			}
+		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
+		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
+		if meta.Timeout > 0 {
+			entry.timeout = meta.Timeout
+		} else if meta.Timeout < 0 {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q timeout must not be negative", name)
 		}
-		if v, ok := tool.(DurableIntentVersioner); ok {
-			entry.version = v.DurableIntentVersion()
-			if entry.version == "" {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool version required").
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
-			}
-		}
+		entry.version = meta.IntentVersion
 		if v, ok := tool.(DurablePolicyProvider); ok {
 			policy := v.DurableOperationPolicy()
 			if policy.MaxAttempts < 1 {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
-					WithComponent("dispatcher").
-					WithOperation("initialize").
-					WithContext("tool_name", name)
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
 			}
 			entry.policy = &policy
 		}
-		if v, ok := tool.(InterruptibleTool); ok {
-			if version, on := v.InterruptibleVersion(); on {
-				if entry.policy != nil {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name).
-						WithComponent("dispatcher").
-						WithOperation("initialize").
-						WithContext("tool_name", name)
-				}
-				if version == "" {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "可中断工具 %q 必须声明版本", name).
-						WithComponent("dispatcher").
-						WithOperation("initialize").
-						WithContext("tool_name", name)
-				}
-				// MaxAttempts 为 1：只允许从等待中重入，崩溃留下的 pending 仍交给宿主处理。
-				policy := durable.OperationPolicy{Resumable: true, MaxAttempts: 1}
-				entry.policy, entry.version = &policy, version
+		if meta.Interruptible {
+			if entry.policy != nil {
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 不能同时声明持久策略与可中断", name)
 			}
+			if entry.version == "" {
+				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "可中断工具 %q 必须声明版本", name)
+			}
+			// MaxAttempts 为 1：只允许从等待中重入，崩溃留下的 pending 仍交给宿主处理。
+			policy := durable.OperationPolicy{Resumable: true, MaxAttempts: 1}
+			entry.policy = &policy
 		}
 		d.entries[name] = entry
 		d.names = append(d.names, name)
 	}
 	slices.Sort(d.names)
+	var postErrs []error
+	if oerr := d.checkOverrides(); oerr != nil {
+		postErrs = append(postErrs, oerr)
+	}
+	if berr := d.checkBindings(); berr != nil {
+		postErrs = append(postErrs, berr)
+	}
+	if werr := d.checkWriteback(); werr != nil {
+		postErrs = append(postErrs, werr)
+	}
+	if len(postErrs) == 1 {
+		return nil, postErrs[0]
+	}
+	if len(postErrs) > 1 {
+		return nil, errors.Join(postErrs...)
+	}
 	return d, nil
+}
+
+// governedMetadata 用宿主登记值替换自报的治理元数据；远程工具的自报值不可信，未登记时按最严处理。
+func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
+	if o, ok := overrides[name]; ok {
+		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = o.Danger, o.ReadOnly, o.PermissionScope, o.UntrustedOutput
+	} else if meta.Remote {
+		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = interfaces.DangerHigh, false, "", true
+	}
+	return meta
+}
+
+var dangerLevels = []interfaces.DangerLevel{interfaces.DangerLow, interfaces.DangerMedium, interfaces.DangerHigh, interfaces.DangerCritical}
+
+func (d *Dispatcher) checkOverrides() error {
+	for _, name := range slices.Sorted(maps.Keys(d.config.MetadataOverrides)) {
+		var err *agentErrors.Error
+		switch o := d.config.MetadataOverrides[name]; {
+		case d.entries[name].tool == nil:
+			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
+		case !slices.Contains(dangerLevels, o.Danger):
+			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
+		default:
+			continue
+		}
+		return err
+	}
+	return nil
 }
 
 func nilTool(tool interfaces.Tool) bool {
@@ -275,6 +342,8 @@ func (d *Dispatcher) Invoke(ctx context.Context, req ToolRequest) (out *interfac
 func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*core.StreamEvent) error, recoverArgs bool) (out *interfaces.ToolOutput, err error) {
 	endTool := func(error, bool) {}
 	replayed := false
+	var writeback *WritebackOutcome
+	releaseWriteback := func() {}
 	// 推迟交付时观测交给 deliver 或放弃交付结束，使观测结果与回调结果一致。
 	handedOff := false
 	defer func() {
@@ -292,16 +361,10 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		}
 	}()
 	if d == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "dispatcher is required").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "dispatcher is required")
 	}
-	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+	if err = checkDurableBudget(ctx, req.Name); err != nil {
+		return nil, err
 	}
 	if controller, ok := budget.FromContext(ctx); ok && controller.Configuration().DeadlineUnixMilli > 0 {
 		var stop context.CancelFunc
@@ -323,36 +386,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	entry, ok := d.entries[req.Name]
-	if !ok {
-		return nil, agentErrors.Newf(agentErrors.CodeToolNotFound, "unknown tool %q", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
-	}
-	if req.Input == nil || req.Input.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q requires object arguments", req.Name).
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
-	}
-	// Context and execution key are host-controlled, never accepted from Args.
-	input := *req.Input
-	if key := durable.ExecutionKey(ctx); key != "" {
-		input.ExecutionKey = key
-	}
-	if input.CallID != "" && input.ExecutionKey != "" {
-		// Keep the parent in ctx for journal lookup; expose the child key to
-		// validators/authorizers as well as the actual tool implementation.
-		ctx = durable.WithExecutionKey(ctx, input.ExecutionKey)
-		input.ExecutionKey = durable.ChildKey(input.ExecutionKey, "tool/"+input.CallID)
-	}
-	// 宿主输入键可以在原 ctx 没有执行键时启用日志，因此也校验最终绑定。
-	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "持久工具执行需要持久根预算").
-			WithComponent("dispatcher").
-			WithOperation("invoke").
-			WithContext("tool_name", req.Name)
+	ctx, entry, input, err := d.prepareCallInput(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey})
 	releaseAdmission, err := d.acquireSlot(ctx, d.admissionSlots)
@@ -368,6 +404,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 单次超时约束校验、授权、日志读写与执行，在管线准入阶段（含等待人工审批）暂停计时。
 	var deadline time.Time
 	if entry.timeout > 0 {
+		// wallclock: 工具单次执行超时按单调墙钟计算。
 		deadline = time.Now().Add(entry.timeout)
 	}
 	vctx, cancel := withCallDeadline(ctx, deadline)
@@ -375,29 +412,16 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = vctx.Err(); err != nil {
 		return nil, err
 	}
-	// 参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。
-	var argResult *interfaces.ToolOutput
-	if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-		message := err.Error()
-		if detail, ok := err.(*agentErrors.AgentError); ok {
-			message = detail.Message
-		}
-		err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", req.Name, message), Err: err}
-	} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
-		if err = custom.Validate(vctx, &input); err == nil {
-			if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
-				return nil, err
-			}
-		}
-	}
+	ms, err := boundState(vctx, entry, input.CallID)
 	if err != nil {
-		var ok bool
-		if argResult, ok = argumentResult(err, settled); !ok {
-			return nil, err
-		}
-		err = nil
+		return nil, err
 	}
-	if err = d.authorize(vctx, req.Name, &input); err != nil {
+	pinned, argResult, err := validateAndBindInputs(vctx, ms, entry, &input, settled)
+	if err != nil {
+		return nil, err
+	}
+	asks, err := d.authorize(vctx, entry, &input)
+	if err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -409,36 +433,27 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	// 准入阶段在日志之外：终止、取消与审批出错不留记录；日志中已完成的调用直接回放，不再询问。
+	// 准入在工具日志之外，终止与取消不留工具记录；审批答复另记为 approval 操作。工具已完成的调用直接回放，不再准入。
 	var admitted *admission
 	if argResult == nil {
-		completed, checkErr := journalCompleted(vctx, input.CallID)
-		if checkErr != nil {
-			return nil, checkErr
-		}
-		if !completed {
-			if admitted, err = d.admit(ctx, entry, input, &deadline); err != nil {
-				return nil, err
-			}
+		if admitted, err = d.admitCall(ctx, vctx, ms, entry, input, pinned, asks, &deadline); err != nil {
+			return nil, err
 		}
 	}
 	releaseAdmission()
 	// 在进入 durable.Do 前等待：排队取消不应留下 pending 操作；日志回放和拒绝不占执行槽位。
 	if argResult == nil && admitted != nil && admitted.rejected == nil {
-		resume, pauseErr := pauseClock(&deadline)
-		if pauseErr != nil {
-			return nil, pauseErr
-		}
-		releaseExecution, waitErr := d.acquireSlot(ctx, d.slots)
-		if waitErr != nil {
-			return nil, waitErr
+		var releaseExecution func()
+		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, admitted, &deadline)
+		if err != nil {
+			return nil, err
 		}
 		defer releaseExecution()
-		resume()
+		defer releaseWriteback()
 	}
 	ectx, ecancel := withCallDeadline(ctx, deadline)
 	defer ecancel()
-	invoke := func(callCtx context.Context) (*interfaces.ToolOutput, error) {
+	runOnce := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, error) {
 		if err := callCtx.Err(); err != nil {
 			return nil, err
 		}
@@ -446,511 +461,123 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 			return argResult, nil
 		}
 		if admitted == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeStateValidation, "tool %q: journaled call is no longer completed", req.Name).
-				WithComponent("dispatcher").
-				WithOperation("invoke").
-				WithContext("tool_name", req.Name)
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: journaled call is no longer completed", req.Name)
 		}
-		return d.execute(callCtx, admitted, settled, recoverArgs)
+		result, e := d.execute(callCtx, admitted, settled, recoverArgs)
+		if admitted.rejected == nil {
+			result = labelUntrusted(admitted.entry, result)
+		}
+		return result, e
 	}
 	if input.CallID == "" {
-		out, err = invoke(ectx)
+		out, err = runOnce(ectx, admitted)
 	} else {
-		intent, e := json.Marshal(struct {
-			Name, Schema, Caller string
-			Args                 map[string]any
-		}{entry.name, entry.schema, input.CallerID, input.Args})
-		if e != nil {
-			return nil, e
-		}
-		if entry.version != "" {
-			intent, e = json.Marshal(struct {
-				Original json.RawMessage
-				Version  string
-			}{intent, entry.version})
-			if e != nil {
-				return nil, e
-			}
-		}
-		policy := durable.OperationPolicy{MaxAttempts: d.config.MaxAttempts, RetryFailed: true, RetryInterrupted: true}
-		if entry.policy != nil {
-			policy = *entry.policy
-		}
-		if p, ok := entry.tool.(DurableCallPolicyProvider); ok && argResult == nil {
-			if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
-				if callPolicy.MaxAttempts < 1 {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool attempt policy required").
-						WithComponent("dispatcher").
-						WithOperation("invoke").
-						WithContext("tool_name", req.Name)
-				}
-				policy = callPolicy
-			}
-		}
-		var toolReconcile func(context.Context) (*interfaces.ToolOutput, bool, error)
-		if r, ok := entry.tool.(ReconcilableTool); ok && argResult == nil {
-			toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
-				lookup := input
-				result, found, e := r.Reconcile(callCtx, &lookup)
-				if e != nil || !found {
-					return nil, false, e
-				}
-				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-					return nil, false, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q reconciled an unsuccessful result", req.Name).
-						WithComponent("dispatcher").
-						WithOperation("invoke").
-						WithContext("tool_name", req.Name)
-				}
-				return result, true, nil
-			}
-			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
-				result, found, e := toolReconcile(callCtx)
-				if e != nil || !found {
-					return nil, false, e
-				}
-				data, e := encodeJournaledOutput(result)
-				return data, e == nil, e
-			}
-		}
-		// 宿主核对结论替换工具自己的核对：结论已由人确认，不能再退回 attention。
-		if resolution, listed := reconciliationFor(ctx, durable.ExecutionKey(ctx), "tool/"+input.CallID); listed && argResult == nil {
-			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
-				if resolution == "not_applied" {
-					data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil))
-					return data, e == nil, e
-				}
-				if toolReconcile != nil {
-					if result, found, e := toolReconcile(callCtx); e == nil && found && result.Success {
-						data, e := encodeJournaledOutput(result)
-						return data, e == nil, e
-					}
-				}
-				data, e := encodeJournaledOutput(&interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput})
-				return data, e == nil, e
-			}
-		}
-		record, e := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
-			result, invokeErr := invoke(callCtx)
-			if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
-				return nil, invokeErr
-			}
-			// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
-			return encodeJournaledOutput(result)
-		})
-		if e != nil {
-			return nil, e
-		}
-		// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
-		out, err = decodeJournaledOutput(record.Value)
-		if _, rejected := RejectedResult(out); err == nil && out != nil && !out.Success && !rejected && !recoverArgs {
-			err = agentErrors.Newf(agentErrors.CodeInvalidConfig, "tool %q journaled an argument error result, but argument recovery is not enabled on this path", req.Name).
-				WithComponent("dispatcher").
-				WithOperation("invoke").
-				WithContext("tool_name", req.Name)
-		}
-		replayed = record.Replayed
-		if record.Replayed && err == nil {
-			err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: req.Name})
-		}
+		out, writeback, replayed, err = d.invokeDurable(ctx, ectx, ms, entry, input, admitted, argResult, recoverArgs, releaseWriteback, emit, runOnce)
 	}
 	if err != nil {
 		return nil, err
 	}
-	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed}
-	if deferred != nil {
-		if err = deferred.add(deferredCall{
-			deliver: func() error {
-				e := Settle(caller, d.deliverResult(resultCtx, result, emit))
-				endTool(e, replayed)
-				return e
-			},
-			abandon: func(e error) { endTool(e, replayed) },
-		}); err != nil {
-			return nil, err
-		}
-		handedOff = true
-		return out, nil
-	}
-	if err = d.deliverResult(resultCtx, result, emit); err != nil {
+	absorbTaint(ctx, out)
+	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed, Writeback: writeback}
+	if err = d.deliverOrDefer(caller, resultCtx, deferred, result, emit, endTool, &handedOff); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// admission 是准入阶段的结论：rejected 非 nil 时不执行工具，否则执行 entry 与 input（替代调用时为目标工具）。
-type admission struct {
-	call           *Call
-	entry          dispatchEntry
-	input          interfaces.ToolInput
-	rejected       *interfaces.ToolOutput
-	substitutedFor string
-	// args 是进入管线前的参数编码。Call.Args 与执行参数共用同一个 map，钩子改写它会让执行偏离审批过的参数。
-	args json.RawMessage
-}
-
-// checkArgs 拒绝管线钩子对调用参数的改写；改参数须经 PreSubstitute 重新校验与准入。
-func (a *admission) checkArgs(operation string) error {
-	now, err := json.Marshal(a.input.Args)
-	if err != nil {
-		return err
-	}
-	if string(now) != string(a.args) {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q: pipeline hook modified call arguments; use PreSubstitute to change them", a.entry.name).
-			WithComponent("tool_pipeline").
-			WithOperation(operation).
-			WithContext("tool_name", a.entry.name)
+func checkDurableBudget(ctx context.Context, toolName string) error {
+	if controller, ok := budget.FromContext(ctx); ok && durable.HasJournal(ctx) && !controller.IsDurable() {
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "持久工具执行需要持久根预算")
 	}
 	return nil
 }
 
-func newAdmission(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, substitutedFor string) (*admission, error) {
-	args, err := json.Marshal(input.Args)
-	if err != nil {
-		return nil, err
-	}
-	return &admission{call: newCall(ctx, entry, input), entry: entry, input: input, substitutedFor: substitutedFor, args: args}, nil
-}
-
-func newCall(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput) *Call {
-	return &Call{Tool: entry.name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, CallerID: input.CallerID, SessionID: SessionIDFrom(ctx), Args: input.Args}
-}
-
-// admit 执行管线的调用前钩子、审批与守卫；替代调用按目标工具重新校验、授权并经过准入，但不能再被替代。
-func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input interfaces.ToolInput, deadline *time.Time) (*admission, error) {
-	p := d.config.Pipeline
-	if p == nil {
-		return &admission{call: newCall(ctx, entry, input), entry: entry, input: input}, nil
-	}
-	a, err := newAdmission(ctx, entry, input, "")
-	if err != nil {
-		return nil, err
-	}
-	// 仅管线准入暂停原超时计时；替代目标的校验、授权仍消耗原调用的剩余额度。
-	gate := func(call *Call, allowSubstitution bool) (*interfaces.ToolOutput, *Substitution, error) {
-		resume, err := pauseClock(deadline)
-		if err != nil {
-			return nil, nil, err
-		}
-		rejected, sub, err := p.gate(ctx, call, allowSubstitution)
-		resume()
-		return rejected, sub, err
-	}
-	rejected, sub, err := gate(a.call, true)
-	if err != nil {
-		return nil, err
-	}
-	if sub == nil {
-		a.rejected = rejected
-		return a, a.checkArgs("admit")
-	}
-	target, ok := d.entries[sub.Tool]
+func (d *Dispatcher) prepareCallInput(ctx context.Context, req ToolRequest) (context.Context, dispatchEntry, interfaces.ToolInput, error) {
+	entry, ok := d.entries[req.Name]
 	if !ok {
-		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, agentErrors.ErrSubstituteUnknown)
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.KindNotFound, "unknown tool %q", req.Name)
 	}
-	if sub.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeToolValidation, "tool %q substitution %q requires object arguments", entry.name, sub.Tool).
-			WithComponent("dispatcher").
-			WithOperation("admit").
-			WithContext("tool_name", entry.name).
-			WithContext("substitute", sub.Tool)
+	if req.Input == nil || req.Input.Args == nil {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q requires object arguments", req.Name)
 	}
-	input.Args = sub.Args
-	vctx, cancel := withCallDeadline(ctx, *deadline)
-	defer cancel()
-	if err = d.checkSubstitute(vctx, target, &input); err != nil {
-		return nil, fmt.Errorf("tool %q substitution %q: %w", entry.name, sub.Tool, err)
+	// Context and execution key are host-controlled, never accepted from Args.
+	input := *req.Input
+	if key := durable.ExecutionKey(ctx); key != "" {
+		input.ExecutionKey = key
 	}
-	if a, err = newAdmission(ctx, target, input, entry.name); err != nil {
-		return nil, err
+	if input.CallID != "" && input.ExecutionKey != "" {
+		// Keep the parent in ctx for journal lookup; expose the child key to
+		// validators/authorizers as well as the actual tool implementation.
+		ctx = durable.WithExecutionKey(ctx, input.ExecutionKey)
+		input.ExecutionKey = durable.ChildKey(input.ExecutionKey, "tool/"+input.CallID)
 	}
-	if a.rejected, _, err = gate(a.call, false); err != nil {
-		return nil, err
+	// 宿主输入键可以在原 ctx 没有执行键时启用日志，因此也校验最终绑定。
+	if err := checkDurableBudget(ctx, req.Name); err != nil {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, err
 	}
-	return a, a.checkArgs("admit")
+	return ctx, entry, input, nil
 }
 
-// checkSubstitute 对替代调用执行与模型调用相同的校验与授权。替代参数来自宿主钩子，不合法即中止。
-func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, input *interfaces.ToolInput) error {
-	vctx, cancel := context.WithTimeout(ctx, target.timeout)
-	defer cancel()
-	if err := toolargs.Validate(target.resolved, input.Args); err != nil {
-		return err
-	}
-	if custom, ok := target.tool.(interfaces.ValidatableTool); ok {
-		if err := custom.Validate(vctx, input); err != nil {
-			return err
-		}
-		if err := toolargs.Validate(target.resolved, input.Args); err != nil {
-			return err
-		}
-	}
-	return d.authorize(vctx, target.name, input)
-}
-
-// authorize 执行 DispatchConfig.Authorize。参数可能不满足 Schema，其 panic 单独报告，不算作工具失败。
-func (d *Dispatcher) authorize(ctx context.Context, name string, input *interfaces.ToolInput) (err error) {
-	if d.config.Authorize == nil {
-		return nil
-	}
-	defer func() {
-		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的授权回调", name), v)
-		}
-	}()
-	return d.config.Authorize(ctx, name, input)
-}
-
-// journalCompleted 报告 CallID 在日志中是否已有完成记录。
-func journalCompleted(ctx context.Context, callID string) (bool, error) {
-	if callID == "" || !durable.HasJournal(ctx) || durable.ExecutionKey(ctx) == "" {
-		return false, nil
-	}
-	record, err := durable.InspectOperation(ctx, "tool/"+callID)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return record.Status == "completed", nil
-}
-
-// execute 执行已准入的调用：Around 包住工具，PostHook 处理成功与拒绝结果。
-func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
-	p := d.config.Pipeline
-	if p == nil {
-		return d.runTool(ctx, a.entry, a.input, settled, recoverArgs)
-	}
-	out := a.rejected
-	if out == nil {
-		var err error
-		out, err = p.around(ctx, a.call, func(c context.Context) (*interfaces.ToolOutput, error) {
-			if err := a.checkArgs("execute"); err != nil {
-				return nil, err
+// validateAndBindInputs 在校验之前完成输入绑定注入；参数错误结果与正常执行走同一授权、事件和日志路径，只是不调用工具。
+func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input *interfaces.ToolInput, settled *settledSet) ([]state.StateCell, *interfaces.ToolOutput, error) {
+	pinned, err := bindInputs(vctx, ms, entry, input)
+	if err == nil {
+		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+			message := err.Error()
+			if detail, ok := err.(*agentErrors.Error); ok {
+				message = detail.Message
 			}
-			return d.runTool(c, a.entry, a.input, settled, recoverArgs)
-		})
-		if err != nil {
-			return nil, err
-		}
-		if out == nil {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q returned nil output", a.entry.name).
-				WithComponent("dispatcher").
-				WithOperation("execute").
-				WithContext("tool_name", a.entry.name)
-		}
-	}
-	// 交还模型的参数错误结果不经过调用后钩子，保持其形状供上层识别。
-	if _, isArg := argumentResultMessage(out); isArg {
-		return out, nil
-	}
-	out, err := p.post(ctx, a.call, out)
-	if err != nil {
-		return nil, err
-	}
-	// Around 与 PostHook 给出的结果同样只能是成功或拒绝。
-	if _, rejected := RejectedResult(out); !rejected && (!out.Success || out.Error != "") {
-		return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline")).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", a.entry.name)
-	}
-	if a.substitutedFor == "" {
-		return out, nil
-	}
-	copied := *out
-	copied.Metadata = make(map[string]any, len(out.Metadata)+2)
-	for k, v := range out.Metadata {
-		copied.Metadata[k] = v
-	}
-	copied.Metadata["substituted_for"] = a.substitutedFor
-	copied.Metadata["substitute"] = a.entry.name
-	return &copied, nil
-}
-
-// runTool 调用工具本身并校验结果。
-func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input interfaces.ToolInput, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
-	if controller, ok := budget.FromContext(callCtx); ok {
-		if e := controller.ReserveTool(callCtx, uuid.NewString()); e != nil {
-			return nil, e
-		}
-	}
-	result, e := entry.tool.Invoke(callCtx, &input)
-	if e != nil {
-		if out, ok := argumentResult(e, settled); ok && callCtx.Err() == nil {
-			return out, nil
-		}
-		return nil, e
-	}
-	late := callCtx.Err()
-	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %q returned nil output", entry.name).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", entry.name)
-	}
-	if late != nil {
-		if _, rejected := RejectedResult(result); rejected || !result.Success || result.Error != "" {
-			return nil, late
-		}
-		// 成功结果与 ctx 错误一并返回：调用方据错误得知已放弃，持久路径仍据结果记为已完成，恢复时回放而不再执行。
-		return result, late
-	}
-	if _, rejected := RejectedResult(result); rejected {
-		return result, nil
-	}
-	if !result.Success || result.Error != "" {
-		// 只透传直接注册的内层 Dispatcher 工具交还的参数错误结果；其他工具的同形状结果按失败处理。
-		message, isArg := argumentResultMessage(result)
-		if inner, ok := entry.tool.(*dispatchedTool); recoverArgs && isArg && ok && inner.d.config.ReturnArgumentErrors {
-			return result, nil
-		}
-		if result.Error != "" {
-			message = result.Error
-		}
-		return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %q failed: %s", entry.name, message).
-			WithComponent("dispatcher").
-			WithOperation("execute").
-			WithContext("tool_name", entry.name)
-	}
-	return result, nil
-}
-
-// deliverResult 触发 OnResult 并发出 tool_end；回调失败时不发 tool_end。
-func (d *Dispatcher) deliverResult(ctx context.Context, result DispatchResult, emit func(*core.StreamEvent) error) error {
-	if d.config.OnResult != nil {
-		err := func() (e error) {
-			defer func() {
-				if v := recover(); v != nil {
-					e = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的结果回调", result.Name), v)
+			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", entry.name, message), Err: err}
+		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
+			if err = custom.Validate(vctx, input); err == nil {
+				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+					return nil, nil, err
 				}
-			}()
-			return d.config.OnResult(ctx, result)
-		}()
-		if err != nil {
-			return err
-		}
-	}
-	return emit(&core.StreamEvent{Type: "tool_end", Tool: result.Name})
-}
-
-type deferredResultKey struct{}
-
-// deferredResult 保存经同一 ctx 发起的调用推迟的结果回调，按调用成功的先后追加；宿主可能在同一 ctx 下多次或并发调用。
-// 每个调用只会被 deliver 或 ctx 结束时的放弃交付之一认领。
-type deferredResult struct {
-	ctx     context.Context
-	mu      sync.Mutex
-	calls   []deferredCall
-	stop    func() bool
-	dropped error // 放弃交付的原因，由下一次 deliver 报告
-}
-
-type deferredCall struct {
-	deliver func() error
-	abandon func(error)
-}
-
-func (p *deferredResult) add(c deferredCall) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.ctx.Err(); err != nil {
-		return err
-	}
-	p.calls = append(p.calls, c)
-	// 只在有待交付调用时登记；不可取消的 ctx 上不登记，也不启动 goroutine。
-	if p.stop == nil {
-		p.stop = context.AfterFunc(p.ctx, p.abandon)
-	}
-	return nil
-}
-
-func (p *deferredResult) abandon() {
-	p.mu.Lock()
-	calls := p.calls
-	p.calls, p.stop = nil, nil
-	err := p.ctx.Err()
-	if len(calls) > 0 {
-		p.dropped = err
-	}
-	p.mu.Unlock()
-	for _, c := range calls {
-		c.abandon(err)
-	}
-}
-
-// DeferResults makes Dispatcher calls issued through ctx defer OnResult and
-// tool_end: a successful call only returns its result, and the callback fires
-// when the caller runs deliver. Failed calls, or calls not made through the
-// Dispatcher, add no callback. It only applies to Invoke and tools returned by
-// Tools(); AsRunnable events end with the runnable's stream and are delivered
-// immediately as usual.
-//
-// Observation of a deferred call ends in deliver, ending with an error if the
-// callback fails. If ctx ends before deliver, undelivered calls are abandoned:
-// their observation ends with ctx's error, the callback no longer fires (the
-// journal is unchanged and replay triggers it again on resume), and the next
-// deliver returns that error.
-//
-// It is meant for concurrent calls in one round: after all finish, deliver in
-// call order, so callback order does not depend on execution order. Multiple
-// calls under the same ctx each append a callback in order of success, which
-// is undefined for concurrent calls; use a separate ctx per call when a
-// deterministic order is needed. deliver must run after the calls return; it
-// fires all callbacks not yet fired, in order, each exactly once. Consistent
-// with Builder's same-round concurrency semantics, a failing callback does not
-// skip the others (the failed one emits no tool_end), and after all fire it
-// returns the earliest error.
-func DeferResults(ctx context.Context) (context.Context, func() error) {
-	pending := &deferredResult{ctx: ctx}
-	return context.WithValue(ctx, deferredResultKey{}, pending), func() error {
-		pending.mu.Lock()
-		calls, first := pending.calls, pending.dropped
-		pending.calls, pending.dropped = nil, nil
-		if pending.stop != nil {
-			pending.stop()
-			pending.stop = nil
-		}
-		pending.mu.Unlock()
-		for _, c := range calls {
-			if err := c.deliver(); err != nil && first == nil {
-				first = err
 			}
 		}
-		return first
 	}
+	if err != nil {
+		if argResult, ok := argumentResult(err, settled); ok {
+			return pinned, argResult, nil
+		}
+		return nil, nil, err
+	}
+	return pinned, nil, nil
 }
 
-func takeDeferredResult(ctx context.Context) (context.Context, *deferredResult) {
-	pending, _ := ctx.Value(deferredResultKey{}).(*deferredResult)
-	if pending == nil {
-		return ctx, nil
+func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *admission, deadline *time.Time) (func(), func(), error) {
+	resume, err := pauseClock(deadline)
+	if err != nil {
+		return nil, nil, err
 	}
-	return context.WithValue(ctx, deferredResultKey{}, (*deferredResult)(nil)), pending
-}
-
-func argumentResult(err error, settled *settledSet) (*interfaces.ToolOutput, bool) {
-	if settled == nil {
-		return nil, false
+	releaseExecution, err := d.acquireSlot(ctx, d.slots)
+	if err != nil {
+		return nil, nil, err
 	}
-	message, ok := argumentErrorMessage(err, settled)
-	if !ok {
-		return nil, false
+	// 同一幂等键或写回目标的调用串行，后到者在锁内看到先到者写入的回执与目标单元。
+	w, err := prepareWriteback(admitted)
+	if err != nil {
+		releaseExecution()
+		return nil, nil, err
 	}
-	// 不设置 Error 字段：调用方把 Error 视为执行失败，这里的结果要原样交给模型。
-	return &interfaces.ToolOutput{Success: false, Result: map[string]any{"error": "invalid_arguments", "message": message}}, true
+	releaseWriteback := func() {}
+	if w != nil {
+		unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
+		if lockErr != nil {
+			releaseExecution()
+			return nil, nil, lockErr
+		}
+		releaseWriteback = unlock
+	}
+	resume()
+	// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。
+	if err = recheckFresh(ctx, admitted); err != nil {
+		releaseWriteback()
+		releaseExecution()
+		return nil, nil, err
+	}
+	return releaseExecution, releaseWriteback, nil
 }
-
-// argumentResultMessage 返回结果中的 message；第二个值表示结果是否为参数错误结果的形状。
-func argumentResultMessage(out *interfaces.ToolOutput) (string, bool) {
-	m, _ := out.Result.(map[string]any)
-	message, _ := m["message"].(string)
-	return message, !out.Success && out.Error == "" && m["error"] == "invalid_arguments"
-}
-
-// ReturnsArgumentErrors implements interfaces.ArgumentErrorTool: the Builder
-// does not reject invalid arguments before committing the model turn.
-func (t *dispatchedTool) ReturnsArgumentErrors() bool { return t.d.config.ReturnArgumentErrors }
 
 func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.ToolOutput] {
 	return core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, req ToolRequest, emit func(core.StreamChunk[*interfaces.ToolOutput]) error) error {
@@ -966,10 +593,19 @@ func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.
 	})
 }
 
-// Tools returns wrappers suitable for Builder.WithTools. They use the same
+// HookSpecs returns the declarations of the Pipeline's Pre and Post rules, so
+// that the Builder can validate them together with its own hooks.
+func (d *Dispatcher) HookSpecs() []HookSpec {
+	if d == nil {
+		return nil
+	}
+	return d.config.Pipeline.HookSpecs()
+}
+
+// Tools returns wrappers suitable for builder.Spec.Tools. They use the same
 // dispatcher limits, validation and authorization as AsRunnable, without retry.
-// A wrapper supports concurrent calls (Builder.WithParallelToolCalls) only when
-// the registered tool declares interfaces.ConcurrentCallTool; one undeclared
+// A wrapper supports concurrent calls (builder.LoopConfig.ParallelToolCalls) only when
+// the registered tool declares ToolMetadata.ConcurrentSafe; one undeclared
 // tool in a round makes the whole round sequential.
 func (d *Dispatcher) Tools() []interfaces.Tool {
 	if d == nil {
@@ -987,23 +623,31 @@ type dispatchedTool struct {
 	entry dispatchEntry
 }
 
-func (t *dispatchedTool) SupportsDurableCalls() bool { return true }
-func (t *dispatchedTool) Name() string               { return t.entry.name }
-func (t *dispatchedTool) Description() string        { return t.entry.description }
-func (t *dispatchedTool) ArgsSchema() string         { return t.entry.schema }
+func (t *dispatchedTool) Name() string        { return t.entry.name }
+func (t *dispatchedTool) Description() string { return t.entry.description }
+func (t *dispatchedTool) ArgsSchema() string  { return t.entry.modelSchema }
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	return t.d.invoke(ctx, ToolRequest{Name: t.entry.name, Input: in}, func(*core.StreamEvent) error { return nil }, t.d.config.ReturnArgumentErrors)
 }
 
-// SupportsConcurrentCalls implements interfaces.ConcurrentCallTool by
-// forwarding the wrapped tool's declaration: it is true only when that tool
-// implements interfaces.ConcurrentCallTool and returns true. Concurrent calls
-// still share the MaxConcurrency limit.
-func (t *dispatchedTool) SupportsConcurrentCalls() bool {
-	c, ok := t.entry.tool.(interfaces.ConcurrentCallTool)
-	return ok && c.SupportsConcurrentCalls()
+// Descriptor implements interfaces.DescribedTool. It forwards the registered
+// tool's metadata (ConcurrentSafe calls still share MaxConcurrency) and adds
+// the Dispatcher's journaling, event and argument-error guarantees; with
+// ReturnArgumentErrors the Builder does not reject invalid arguments before
+// committing the model turn.
+func (t *dispatchedTool) Descriptor() interfaces.ToolMetadata {
+	return t.d.describe(t.entry)
 }
-func (t *dispatchedTool) EmitsToolEvents() bool { return true }
+
+func (d *Dispatcher) describe(entry dispatchEntry) interfaces.ToolMetadata {
+	meta := entry.metadata
+	meta.IntentVersion = entry.version
+	meta.Timeout = entry.timeout
+	meta.DurableCalls = true
+	meta.EmitsEvents = true
+	meta.ReturnArgErrors = d.config.ReturnArgumentErrors
+	return meta
+}
 
 // withCallDeadline 绑定单次调用的截止时间；零值表示不限时，只受 ctx 约束。
 func withCallDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
@@ -1018,10 +662,12 @@ func pauseClock(deadline *time.Time) (resume func(), err error) {
 	if deadline.IsZero() {
 		return func() {}, nil
 	}
+	// wallclock: 单次超时截止时间按墙钟生成，剩余时长同用墙钟。
 	remaining := time.Until(*deadline)
 	if remaining <= 0 {
 		return nil, context.DeadlineExceeded
 	}
+	// wallclock: 准入暂停后按单调墙钟恢复剩余超时。
 	return func() { *deadline = time.Now().Add(remaining) }, nil
 }
 
@@ -1059,7 +705,7 @@ func (d *Dispatcher) acquireSlot(ctx context.Context, slots chan struct{}) (func
 	}
 	if d.config.MaxQueued > 0 && d.queued >= d.config.MaxQueued {
 		d.queueMu.Unlock()
-		return nil, agentErrors.ErrDispatcherBusy
+		return nil, ErrDispatcherBusy
 	}
 	d.queued++
 	d.queueMu.Unlock()

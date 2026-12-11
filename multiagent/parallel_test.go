@@ -17,10 +17,14 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
-func mergeLogs(_ context.Context, base record, outs []record) (record, error) {
+func mergeLogs(_ context.Context, base record, results []workflow.BranchResult[record]) (record, error) {
 	merged := cloneRecord(base)
-	for _, o := range outs {
-		merged.Log = append(merged.Log, o.Log[len(base.Log):]...)
+	for _, r := range results {
+		if r.Err != nil {
+			merged.Log = append(merged.Log, "failed:"+r.Failure.Branch)
+			continue
+		}
+		merged.Log = append(merged.Log, r.Value.Log[len(base.Log):]...)
 	}
 	return merged, nil
 }
@@ -56,7 +60,7 @@ func TestParallelStepValidation(t *testing.T) {
 
 func TestParallelStepRunCannotBeInvokedDirectly(t *testing.T) {
 	_, err := lookups(t).Run.Invoke(context.Background(), record{})
-	require.ErrorIs(t, err, agentErrors.ErrParallelRegistration)
+	require.ErrorIs(t, err, ErrParallelRegistration)
 }
 
 // single 用 AddStep 构造 START → s → END。
@@ -128,7 +132,9 @@ func parallelGraph(t *testing.T, cfg ParallelConfig[record]) *core.StreamRunnabl
 func TestParallelMergeErrorFailsNode(t *testing.T) {
 	run := parallelGraph(t, ParallelConfig[record]{
 		Steps: []Step[record]{mark("a")}, Clone: cloneRecord,
-		Merge: func(context.Context, record, []record) (record, error) { return record{}, errors.New("合并失败") },
+		Merge: func(context.Context, record, []workflow.BranchResult[record]) (record, error) {
+			return record{}, errors.New("合并失败")
+		},
 	})
 	_, err := run.Invoke(context.Background(), record{})
 	require.ErrorContains(t, err, `node "p"`)
@@ -209,7 +215,7 @@ func TestDurableParallelRejectsBranchOutputThatCannotRoundTrip(t *testing.T) {
 	bad := Step[money]{Name: "bad", Run: core.NewRunnableFunc(func(context.Context, money) (money, error) { return money{Amount: math.Inf(1)}, nil })}
 	p, err := ParallelStep("p", ParallelConfig[money]{
 		Steps: []Step[money]{bad}, Clone: func(m money) money { return m },
-		Merge: func(_ context.Context, m money, _ []money) (money, error) { return m, nil },
+		Merge: func(_ context.Context, m money, _ []workflow.BranchResult[money]) (money, error) { return m, nil },
 	})
 	require.NoError(t, err)
 	g := single(t, workflow.Config{}, p)
@@ -219,4 +225,18 @@ func TestDurableParallelRejectsBranchOutputThatCannotRoundTrip(t *testing.T) {
 	_, err = d.Run(context.Background(), e.id, money{}, "")
 	var jsonErr *json.UnsupportedValueError
 	require.ErrorAs(t, err, &jsonErr)
+}
+
+// Completion 经 ParallelStep 传到 workflow：Isolate 下失败分支不取消兄弟分支，Any 达成后 Merge 看到失败分支。
+func TestParallelStepCompletion(t *testing.T) {
+	broken := Step[record]{Name: "order", Run: core.NewRunnableFunc(func(context.Context, record) (record, error) {
+		return record{}, errors.New("订单服务不可用")
+	})}
+	run := parallelGraph(t, ParallelConfig[record]{
+		Steps: []Step[record]{mark("kb"), broken}, Clone: cloneRecord, Merge: mergeLogs,
+		Completion: workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate},
+	})
+	out, err := run.Invoke(context.Background(), record{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"kb", "failed:order"}, out.Log)
 }

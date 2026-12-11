@@ -32,7 +32,5 @@ func ValidateReasoningRequest(client Client, req *CompletionRequest) error {
 	if validator, ok := client.(ReasoningRequestValidator); ok {
 		return validator.ValidateReasoning(req)
 	}
-	return agentErrors.Newf(agentErrors.CodeInvalidConfig, "client %T does not support explicit reasoning configuration", client).
-		WithComponent("llm").
-		WithOperation("validate_reasoning")
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, "client %T does not support explicit reasoning configuration", client)
 }

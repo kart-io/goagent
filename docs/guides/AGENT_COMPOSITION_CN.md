@@ -32,7 +32,7 @@ go test ./tools -run '^ExampleNewRunnableTool_workflow$' -v
 
 ## 可恢复子流程不等于后台任务服务
 
-`DurableGraph.AsChildRunnable()` 使用父操作日志的 Store 和派生执行键；外层工具需声明 `Resumable: true`。审批等待返回 `durable.WaitError`，父 Builder 以 `agentErrors.ErrAgentWaiting` 暂停，不能把等待当作模型可见的成功工具结果。
+`DurableGraph.AsChildRunnable()` 使用父操作日志的 Store 和派生执行键；外层工具需声明 `Resumable: true`。审批等待返回 `durable.WaitError`，父 Agent 以 `builder.ErrAgentWaiting` 暂停，不能把等待当作模型可见的成功工具结果。
 
 宿主从等待路径最后一项取得操作执行键 `operationKey`，从 `ChildContinuation.ApprovalKey` 取得子图检查点键 `approvalKey`。完成业务鉴权后用 `workflow.WithResume(ctx, operationKey, workflow.ResumeRequest{Key: approvalKey})` 提供结构化批准；有人工载荷时写入 `ResumeRequest.Input`。两种键不能互换，裸审批键不再作为子图恢复输入接受。审批键是恢复凭据，不是用户有权审批的证明。恢复时保持执行键、作用域、版本和输入意图稳定。可参考[实际嵌套审批回归](../../builder/nested_resume_test.go)及[图入口](../../workflow/README.md)。
 
@@ -77,8 +77,8 @@ Followup 的派生执行键只标识轮次内的持久操作，不会持久保�
 
 ## 会话与外部环境各自管理
 
-`WithSessionLog` 记录模型历史和 history/rewrite；PreStep 改写后续上下文，Offload 将长结果外置并按引用读取。UI 详情、凭据和审计信息不应全部进入模型上下文；脱敏时检查文本与结构化副本。会话日志的重写记录可能包含旧内容，不等于删除历史秘密。
+`ContextConfig.SessionLog` 记录模型历史和 history/rewrite；PreStep 改写后续上下文，Offload 将长结果外置并按引用读取。UI 详情、凭据和审计信息不应全部进入模型上下文；脱敏时检查文本与结构化副本。会话日志的重写记录可能包含旧内容，不等于删除历史秘密。
 
 `session.Store.Fork` 复制历史事件，不撤销工具副作用。宿主分别维护 SessionID、RunID/ExecutionKey、子任务身份和 SandboxID；从旧历史继续时明确选择原环境或新的环境/产物。不要更换执行键来绕过 pending 或重复执行业务。
 
-定位和后续准入见[Pi 核心采纳设计](../design/PI_CORE_ADOPTION.md)及能力对照。
+定位和后续准入见[Pi 核心采纳设计](../design/archive/PI_CORE_ADOPTION.md)及能力对照。

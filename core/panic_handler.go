@@ -90,7 +90,7 @@ type PanicLogger interface {
 // DefaultPanicHandler is the default panic handler implementation.
 //
 // Behavior:
-//   - Converts all panics to AgentError with CodeInternal
+//   - Converts all panics to *agentErrors.Error with KindInternal
 //   - Cause is a *agentErrors.PanicError; use errors.As to detect it and read
 //     the panic value and stack trace
 //   - Compatible with existing error handling infrastructure
@@ -104,11 +104,9 @@ type DefaultPanicHandler struct{}
 func (h *DefaultPanicHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
 	return agentErrors.Wrap(
 		newPanicCause(component, operation, panicValue, []byte(stackTrace)),
-		agentErrors.CodeInternal,
+		agentErrors.KindInternal,
 		"panic 已恢复",
-	).
-		WithComponent(component).
-		WithOperation(operation)
+	)
 }
 
 // NoOpMetricsCollector is a no-op metrics collector (default).
@@ -170,22 +168,35 @@ func NewPanicHandlerRegistry() *PanicHandlerRegistry {
 	return registry
 }
 
-// SetHandler replaces the panic handler (thread-safe).
+// SetHandler replaces the panic handler (thread-safe). A nil interface value
+// restores DefaultPanicHandler; a typed nil pointer is stored as given.
 func (r *PanicHandlerRegistry) SetHandler(handler PanicHandler) {
+	if handler == nil {
+		handler = &DefaultPanicHandler{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handler.Store(&handler)
 }
 
-// SetMetricsCollector replaces the metrics collector (thread-safe).
+// SetMetricsCollector replaces the metrics collector (thread-safe). A nil
+// interface value restores NoOpMetricsCollector; a typed nil pointer is
+// stored as given.
 func (r *PanicHandlerRegistry) SetMetricsCollector(collector PanicMetricsCollector) {
+	if collector == nil {
+		collector = &NoOpMetricsCollector{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.metrics.Store(&collector)
 }
 
-// SetLogger replaces the panic logger (thread-safe).
+// SetLogger replaces the panic logger (thread-safe). A nil interface value
+// restores NoOpPanicLogger; a typed nil pointer is stored as given.
 func (r *PanicHandlerRegistry) SetLogger(logger PanicLogger) {
+	if logger == nil {
+		logger = &NoOpPanicLogger{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.logger.Store(&logger)
@@ -270,11 +281,9 @@ type recoveredPanicError struct {
 func (e *recoveredPanicError) Error() string   { return e.err.Error() }
 func (e *recoveredPanicError) Unwrap() []error { return []error{e.err, e.cause} }
 
-// CallSafely invokes host code once, for call sites that do not go through the
-// Callback interface (stream consumers, chain steps, and so on), with the same
-// semantics as NotifyCallbacks: if call panics, panicked is true and err is
-// converted by the global PanicHandler, and errors.As can detect
-// *agentErrors.PanicError in it.
+// CallSafely invokes host code once (stream consumers, chain steps, and so on):
+// if call panics, panicked is true and err is converted by the global
+// PanicHandler, and errors.As can detect *agentErrors.PanicError in it.
 func CallSafely(ctx context.Context, component, operation string, call func() error) (panicked bool, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

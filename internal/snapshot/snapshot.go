@@ -42,7 +42,7 @@ func cloneReflect(v reflect.Value, seen map[cloneVisit]reflect.Value) (reflect.V
 
 func cloneReflectInto(v reflect.Value, seen map[cloneVisit]reflect.Value, destination reflect.Value) (reflect.Value, error) {
 	if synchronizationType(v.Type()) {
-		return reflect.Value{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "同步类型 %v 不可复制为快照", v.Type()).WithComponent("snapshot").WithOperation("clone")
+		return reflect.Value{}, agentErrors.Newf(agentErrors.KindInvalidInput, "同步类型 %v 不可复制为快照", v.Type())
 	}
 	if v.Kind() == reflect.Interface {
 		out := reflect.New(v.Type()).Elem()
@@ -87,7 +87,7 @@ func cloneReflectInto(v reflect.Value, seen map[cloneVisit]reflect.Value, destin
 			}
 			copy := reflect.ValueOf(result)
 			if !copy.IsValid() || copy.Type() != v.Type() {
-				return reflect.Value{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "存储快照协议必须返回同类型副本：%v", v.Type()).WithComponent("snapshot").WithOperation("clone")
+				return reflect.Value{}, agentErrors.Newf(agentErrors.KindInvalidInput, "存储快照协议必须返回同类型副本：%v", v.Type())
 			}
 			if visit.typ != nil {
 				seen[visit] = copy
@@ -163,7 +163,7 @@ func cloneReflectInto(v reflect.Value, seen map[cloneVisit]reflect.Value, destin
 		for i := 0; i < v.NumField(); i++ {
 			if v.Type().Field(i).PkgPath != "" {
 				if hasMutableState(v.Field(i)) {
-					return reflect.Value{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "快照类型 %v 的私有字段 %s 需要实现 CloneSnapshot", v.Type(), v.Type().Field(i).Name).WithComponent("snapshot").WithOperation("clone")
+					return reflect.Value{}, agentErrors.Newf(agentErrors.KindInvalidInput, "快照类型 %v 的私有字段 %s 需要实现 CloneSnapshot", v.Type(), v.Type().Field(i).Name)
 				}
 				continue
 			}
@@ -176,7 +176,7 @@ func cloneReflectInto(v reflect.Value, seen map[cloneVisit]reflect.Value, destin
 		if v.IsNil() {
 			return reflect.Zero(v.Type()), nil
 		}
-		return reflect.Value{}, agentErrors.Newf(agentErrors.CodeInvalidInput, "类型 %v 不支持快照，需要实现 CloneSnapshot", v.Type()).WithComponent("snapshot").WithOperation("clone")
+		return reflect.Value{}, agentErrors.Newf(agentErrors.KindInvalidInput, "类型 %v 不支持快照，需要实现 CloneSnapshot", v.Type())
 	default:
 		return v, nil
 	}

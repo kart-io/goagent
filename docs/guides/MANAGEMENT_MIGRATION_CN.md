@@ -18,7 +18,7 @@
 
 ## 错误与 JSON 入口
 
-旧 `management.ErrX` 直接改用 `errors.ErrManagementX`，其中 X 为 NotFound、Conflict、Invalid、Unauthenticated、Forbidden、Unsupported、Unavailable、ApprovalRequired、Busy、Owner。不保留旧错误入口。使用标准库 errors.Is 判定固定哨兵身份，结构化分类由核心 errors 包统一提供。
+管理领域哨兵错误定义在 `management` 包中，命名为 `management.ErrManagementX`（其中 `X` 为 `NotFound`、`Conflict`、`Invalid`、`Unauthenticated`、`Forbidden`、`Unsupported`、`Unavailable`、`ApprovalRequired`、`Busy`、`ActorBusy`、`Owner`、`AgentDisabled`、`UsageMissing`），并由核心 `errors` 内核的 `errors.Kind*` 提供统一分类。使用标准库 `errors.Is` 判定哨兵身份，使用 `errors.KindOf` / `errors.IsKind` 获取结构化分类。
 
 管理实体的 RawMessage 使用 `codec/json.RawMessage`。编解码使用 `codec/json`，不再直接依赖 encoding/json；幂等比较保留精确数值和重复键拒绝。HTTP 请求采用核心 Strict 解码规则：字段名必须与协议匹配，未知字段和非法 UTF-8 被拒绝。响应的业务 input/result/config 字段仍完整保留。
 

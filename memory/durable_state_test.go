@@ -75,7 +75,7 @@ func (s *hookStore) requireHeld(id string) error {
 	s.h.mu.Lock()
 	defer s.h.mu.Unlock()
 	if s.h.held[s.scope+"\x00"+id] <= 0 {
-		return fmt.Errorf("%w：未持有 %q 的锁就写入（违反存储契约）", agentErrors.ErrLeaseLost, id)
+		return fmt.Errorf("%w：未持有 %q 的锁就写入（违反存储契约）", durable.ErrLeaseLost, id)
 	}
 	return nil
 }
@@ -303,7 +303,7 @@ func TestMutateRedoesAfterLeaseLost(t *testing.T) {
 			s, err := other.mutate(ctx, testNS, "", addRecord("taker"))
 			taken <- result{s, err}
 		}()
-		return agentErrors.ErrLeaseLost
+		return durable.ErrLeaseLost
 	}
 	mine, err := m.mutate(ctx, testNS, "", addRecord("mine"))
 	require.NoError(t, err)
@@ -339,7 +339,7 @@ func TestMutateUnknownCommitOutcome(t *testing.T) {
 			return nil
 		}
 		_, err := m.mutate(ctx, testNS, "", addRecord("a"))
-		require.ErrorIs(t, err, agentErrors.ErrMemoryCommitUnknown)
+		require.ErrorIs(t, err, ErrMemoryCommitUnknown)
 		require.ErrorContains(t, err, "连接中断")
 	})
 	t.Run("提交时作用域已被删除：视为作用域改变", func(t *testing.T) {
@@ -348,7 +348,7 @@ func TestMutateUnknownCommitOutcome(t *testing.T) {
 		st.h.before = func(op, _, id string) error {
 			if op == "save" && id == headID {
 				st.h.before = nil
-				return agentErrors.ErrScopeRemoved
+				return durable.ErrScopeRemoved
 			}
 			return nil
 		}
@@ -373,7 +373,7 @@ func TestMutateStateSizeLimit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = m.mutate(ctx, testNS, "", big("b"))
 	require.Error(t, err, "变大并且超过上限时拒绝")
-	require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateSave))
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal))
 
 	// 已经超限的 state：删除类操作总能提交，不变大的修改同样放行。
 	_, err = m.mutate(ctx, testNS, "", big("b"), shrinking())
@@ -408,3 +408,32 @@ func TestStateSnapshotVersionAndConfig(t *testing.T) {
 
 // notScoped 只暴露 durable.Store 的方法。
 type notScoped struct{ durable.Store }
+
+// 提交结果未知后，用同一个 ID 重试 Remember 是幂等的：得到 KindConflict，只有一条记录。
+func TestRememberRetryWithIDAfterUnknownCommit(t *testing.T) {
+	ctx := WithNamespace(context.Background(), testNS...)
+	st := newHookStore(t)
+	m := durableMemory(t, st, Config{})
+	st.h.afterSave = func(_, id string) error {
+		if id != headID {
+			return nil
+		}
+		st.h.afterSave = nil
+		st.h.before = func(op, _, id string) error {
+			if op == "load" && id == headID {
+				st.h.before = nil
+				return errors.New("读超时")
+			}
+			return nil
+		}
+		return errors.New("连接中断")
+	}
+	_, err := m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
+	require.ErrorIs(t, err, ErrMemoryCommitUnknown, "写入已生效但无法确认")
+
+	_, err = m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "上一次其实已经提交：%v", err)
+	_, s, err := m.read(ctx, testNS)
+	require.NoError(t, err)
+	require.Len(t, s.Records, 1)
+}

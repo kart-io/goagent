@@ -23,7 +23,7 @@ import (
 // only marks the Catalog closed.
 func DiscoverFS(ctx context.Context, fsys fs.FS, source string, opts DiscoverOptions) (*Catalog, error) {
 	if fsys == nil {
-		return nil, agenterrors.New(agenterrors.CodeInvalidConfig, "nil skill source fs")
+		return nil, agenterrors.New(agenterrors.KindInvalidConfig, "nil skill source fs")
 	}
 	return discoverSources(ctx, opts, &fsSource{fsys: fsys, dir: ".", label: source})
 }
@@ -35,7 +35,7 @@ type fsSource struct {
 	label string
 }
 
-func (s *fsSource) sourcePath(skill string) string { return path.Join(s.label, skill, "SKILL.md") }
+func (s *fsSource) sourcePath(skill string) string { return path.Join(s.label, skill, ManifestFile) }
 
 func (s *fsSource) resolve(name string) (string, error) {
 	full := path.Join(s.dir, name)
@@ -57,7 +57,7 @@ func (s *fsSource) readDir(name string, remaining *int) (_ []fs.DirEntry, err er
 	defer func() { err = errors.Join(err, f.Close()) }()
 	dir, ok := f.(fs.ReadDirFile)
 	if !ok {
-		return nil, &fs.PathError{Op: "readdir", Path: full, Err: agenterrors.New(agenterrors.CodeInvalidInput, "not a directory")}
+		return nil, &fs.PathError{Op: "readdir", Path: full, Err: agenterrors.New(agenterrors.KindInvalidInput, "not a directory")}
 	}
 	entries, err := dir.ReadDir(readDirCount(*remaining))
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -93,7 +93,7 @@ func (s *fsSource) openChild(name string) (source, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, &fs.PathError{Op: "open", Path: full, Err: agenterrors.New(agenterrors.CodeInvalidInput, "not a directory")}
+		return nil, &fs.PathError{Op: "open", Path: full, Err: agenterrors.New(agenterrors.KindInvalidInput, "not a directory")}
 	}
 	return &fsSource{fsys: s.fsys, dir: full, label: s.label}, nil
 }

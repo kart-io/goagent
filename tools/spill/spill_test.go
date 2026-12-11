@@ -23,7 +23,7 @@ func dispatcher(t *testing.T, s *Store, extra ...interfaces.Tool) *tools.Dispatc
 	for _, tool := range append(extra, s.ReadTool()) {
 		require.NoError(t, registry.Register(tool))
 	}
-	d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Pipeline: &tools.Pipeline{Post: []tools.PostHook{s.Hook()}}})
+	d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Pipeline: &tools.Pipeline{Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "post-0"}, Hook: s.Hook()}}}})
 	require.NoError(t, err)
 	return d
 }
@@ -37,7 +37,7 @@ func fixed(name string, result any) interfaces.Tool {
 // 模型看到的分页默认值必须与省略 limit 时的实际读取边界一致。
 func TestReadToolSchemaDefaultMatchesPagination(t *testing.T) {
 	dir := t.TempDir()
-	s, err := New(dir, 1)
+	s, err := New(dir, 1<<20)
 	require.NoError(t, err)
 	tool := s.ReadTool()
 	var schema struct {
@@ -52,17 +52,19 @@ func TestReadToolSchemaDefaultMatchesPagination(t *testing.T) {
 	require.Equal(t, constants.DefaultSpillReadLimitLines, describedLimit)
 
 	total := describedLimit + 2
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "page.txt"), []byte(strings.Repeat("一行\n", total)), 0o600))
+	page := sessionDir("s") + "/page.txt"
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, sessionDir("s")), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, page), []byte(strings.Repeat("一行\n", total)), 0o600))
 	for _, tc := range []struct {
 		name    string
 		args    map[string]any
 		wantEnd int
 	}{
-		{name: "省略上限", args: map[string]any{"path": "page.txt"}, wantEnd: describedLimit},
-		{name: "显式覆盖上限", args: map[string]any{"path": "page.txt", "limit": 1}, wantEnd: 1},
+		{name: "省略上限", args: map[string]any{"path": page}, wantEnd: describedLimit},
+		{name: "显式覆盖上限", args: map[string]any{"path": page, "limit": 1}, wantEnd: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: tc.args})
+			out, err := tool.Invoke(tools.WithSessionID(context.Background(), "s"), &interfaces.ToolInput{Args: tc.args})
 			require.NoError(t, err)
 			require.True(t, out.Success)
 			result := out.Result.(map[string]any)
@@ -85,9 +87,11 @@ func TestSpill(t *testing.T) {
 	require.NoError(t, err)
 	res := out.Result.(map[string]any)
 	require.Equal(t, true, res["truncated"])
-	require.Equal(t, "s_1/fetch-c_1.txt", res["spill_path"])
+	// 目录名带版本段与原 ID 的哈希，与真名为 s_1 的会话区分开。
+	path := res["spill_path"].(string)
+	require.Regexp(t, `^v1\.s_1\.[0-9a-f]{32}/fetch-c_1\.txt$`, path)
 	require.Equal(t, constants.SpillPreviewRunes, len([]rune(res["preview"].(string))))
-	data, err := os.ReadFile(filepath.Join(dir, "s_1/fetch-c_1.txt"))
+	data, err := os.ReadFile(filepath.Join(dir, path))
 	require.NoError(t, err)
 	require.Contains(t, string(data), big)
 
@@ -100,16 +104,16 @@ func TestSpill(t *testing.T) {
 	require.Equal(t, "ok", out.Result)
 
 	// 目录外与已清理的文件交给模型，不中止运行。
-	for _, p := range []string{"../outside.txt", "s_1/missing.txt"} {
+	for _, p := range []string{"../outside.txt", filepath.Dir(path) + "/missing.txt"} {
 		read, err = d.Invoke(ctx, tools.ToolRequest{Name: constants.ToolReadSpill, Input: &interfaces.ToolInput{Args: map[string]any{"path": p}}})
 		require.NoError(t, err)
 		_, rejected := tools.RejectedResult(read)
 		require.True(t, rejected, p)
 	}
 
-	require.NoError(t, os.Chtimes(filepath.Join(dir, "s_1/fetch-c_1.txt"), time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour)))
+	require.NoError(t, os.Chtimes(filepath.Join(dir, path), time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour)))
 	require.NoError(t, s.Prune(time.Hour))
-	_, err = os.Stat(filepath.Join(dir, "s_1/fetch-c_1.txt"))
+	_, err = os.Stat(filepath.Join(dir, path))
 	require.True(t, os.IsNotExist(err))
 }
 
@@ -119,11 +123,42 @@ func TestSpillWriteFailure(t *testing.T) {
 	s, err := New(dir, 10)
 	require.NoError(t, err)
 	// 会话目录的位置被普通文件占据，写入必然失败。
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "default"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, sessionDir("s")), nil, 0o600))
 	d := dispatcher(t, s, fixed("fetch", strings.Repeat("x", 100)))
-	out, err := d.Invoke(context.Background(), tools.ToolRequest{Name: "fetch", Input: &interfaces.ToolInput{CallID: "c", Args: map[string]any{}}})
+	out, err := d.Invoke(tools.WithSessionID(context.Background(), "s"), tools.ToolRequest{Name: "fetch", Input: &interfaces.ToolInput{CallID: "c", Args: map[string]any{}}})
 	require.NoError(t, err)
 	res := out.Result.(map[string]any)
 	require.Nil(t, res["spill_path"])
 	require.Contains(t, res["note"], "could not be saved")
+}
+
+// Prune 只删 spill 目录内过期的文件，目录内指向外部的符号链接不会让外部文件被删。
+// 遍历中途把子目录换成符号链接的竞态未覆盖。
+func TestPruneStaysInsideDir(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	s, err := New(dir, 10)
+	require.NoError(t, err)
+	old := time.Now().Add(-2 * time.Hour)
+
+	target := filepath.Join(outside, "victim.txt")
+	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+	require.NoError(t, os.Chtimes(target, old, old))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sess"), 0o750))
+	stale := filepath.Join(dir, "sess", "stale.txt")
+	fresh := filepath.Join(dir, "sess", "fresh.txt")
+	for _, p := range []string{stale, fresh} {
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+	}
+	require.NoError(t, os.Chtimes(stale, old, old))
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "sess", "link.txt")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "linkdir")))
+
+	require.NoError(t, s.Prune(time.Hour))
+
+	_, err = os.Stat(stale)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(fresh)
+	require.NoError(t, err)
+	_, err = os.Stat(target)
+	require.NoError(t, err, "目录外的文件不能被删")
 }

@@ -25,11 +25,21 @@ type Tool interface {
 | 接口 | 方法 | 作用 |
 |---|---|---|
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前的自定义校验 |
-| `ArgumentErrorTool` | `ReturnsArgumentErrors() bool` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
-| `ConcurrentCallTool` | `SupportsConcurrentCalls() bool` | 允许同一轮多个调用并发；还需 Builder `WithParallelToolCalls(n>=2)` |
-| `DurableCallTool` | `SupportsDurableCalls() bool` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力，经 `interfaces.DescribeTool` 读取；未实现时为零值 |
 
-`tools.Dispatcher.Tools()` 返回的工具实现后三个接口。
+`ToolMetadata` 的能力字段：
+
+| 字段 | 作用 |
+|---|---|
+| `ReturnArgErrors` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
+| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `Loop.ParallelToolCalls >= 2` |
+| `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
+| `Interruptible` | 可在执行中途调用 `durable.Await`，须同时声明 `IntentVersion` |
+| `IntentVersion` | 持久意图版本；改变会拒绝旧版本的日志记录 |
+| `Timeout` | 经 Dispatcher 调用时替代默认单次超时 |
+
+`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，并声明 `DurableCalls`、`EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
 
 ### ToolInput / ToolOutput
 
@@ -135,15 +145,15 @@ func (r *Registry) Clear()
 
 ## Dispatcher 与 Pipeline
 
-`NewDispatcher(registry, DispatchConfig)` 在注册表之上提供治理后的调用：并发与排队上限（`MaxConcurrency` 默认 4）、单次 `Timeout`、`Authorize`、`OnResult`，以及 `Pipeline`（PreHook → 审批 → Guard → Around → 工具 → PostHook）。`Dispatcher.Tools()` 返回可交给 `builder.WithTools` 的工具，`Invoke` / `AsRunnable` 供直接调用。没有隐式重试。行为契约见 [执行治理](../guides/EXECUTION_GOVERNANCE.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)；`tools/policy` 提供基于规则的放行/询问/拒绝策略，`tools/spill` 把超长结果写入文件并提供 `read_spill` 读取工具。
+`NewDispatcher(registry, DispatchConfig)` 在注册表之上提供治理后的调用：并发与排队上限（`MaxConcurrency` 默认 4）、单次 `Timeout`、`Authorization`（`interfaces.AuthorizationProvider`）、`OnResult`，以及 `Pipeline`（Pre → 审批 → Guard → Around → 工具 → Post）。`Dispatcher.Tools()` 返回可放入 `builder.Spec.Tools` 的工具，`Invoke` / `AsRunnable` 供直接调用。没有隐式重试。行为契约见 [执行治理](../guides/EXECUTION_GOVERNANCE.md) 与 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md)；`tools/policy` 提供基于规则的放行/询问/拒绝策略，`tools/spill` 把超长结果写入文件并提供 `read_spill` 读取工具。
 
 ## 内置工具
 
 | 包 | 构造函数 |
 |---|---|
 | `tools/compute` | `NewCalculatorTool()`、`NewAdvancedCalculatorTool(CalculatorOperations)` |
-| `tools/http` | `NewAPITool(baseURL, timeout, headers)`、`NewAPIToolBuilder()`（`WithBaseURL`、`WithTimeout`、`WithHeader(s)`、`WithAuth`、`Build`） |
-| `tools/search` | `NewSearchTool(engine SearchEngine)`；引擎：`NewDuckDuckGoSearchEngine()`、`NewGoogleSearchEngine(apiKey, cx)`、`NewAggregatedSearchEngine(engines...)`、`NewMockSearchEngine()` |
+| `tools/http` | `NewAPITool(baseURL, timeout, headers)`、`NewAPIToolBuilder()`（`WithBaseURL`、`WithTimeout`、`WithHeader(s)`、`WithAuth`、`Build`）；baseURL 须为带主机的 http(s) 绝对 URL，未配置时默认头只允许 `User-Agent`、`Accept`、`Accept-Language`、`Accept-Encoding`，否则每次调用返回 `KindInvalidConfig` |
+| `tools/search` | `NewSearchTool(engine SearchEngine)`；引擎：`NewMockSearchEngine()`、`NewAggregatedSearchEngine(engines...)`、`NewAggregatedSearchEngineWithTimeout(timeout, engines...)`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | `NewShellTool(allowedCommands, timeout)`（只执行白名单命令）、`NewShellToolBuilder()`、`CommonShellTools()` |
 
 ```go
@@ -151,7 +161,7 @@ shellTool := shell.NewShellTool([]string{"ls", "cat", "grep"}, 10*time.Second)
 calculator := compute.NewCalculatorTool()
 apiTool := http.NewAPITool("https://api.example.com", 30*time.Second,
     map[string]string{"Authorization": "Bearer token"})
-searchTool := search.NewSearchTool(search.NewDuckDuckGoSearchEngine())
+searchTool := search.NewSearchTool(search.NewMockSearchEngine())
 ```
 
 不在本模块的工具：编码工具（`tools/coding`）在 `github.com/kart-io/goagent-harness`；网页爬取与文件操作工具在 [`github.com/kart-io/goagent-contrib/tools/practical`](https://github.com/kart-io/goagent-contrib/tree/master/tools/practical)，数据库查询工具在其子模块 `tools/database`。
@@ -215,7 +225,7 @@ Get 未找到返回 nil；List/Names 不保证顺序。Dispatcher 快照 Registr
 | OnResult | 首次与完成回放均调用，宿主应据稳定 ExecutionKey 幂等重建状态 |
 | Pipeline | 可选调用管线 |
 
-实现 DispatchTimeoutProvider 的工具可用正值覆盖默认单次超时，零值沿用默认；直接 Tool.Invoke 仍只受宿主 context 约束。宿主及根预算期限始终有效。OnResult 不受工具单次 Timeout 限制，应合作处理宿主 context。框架不能强杀忽略 context 的同步工具。
+声明 `ToolMetadata.Timeout` 的工具可用正值覆盖默认单次超时，零值沿用默认；直接 Tool.Invoke 仍只受宿主 context 约束。宿主及根预算期限始终有效。OnResult 不受工具单次 Timeout 限制，应合作处理宿主 context。框架不能强杀忽略 context 的同步工具。
 
 ## 参数错误、拒绝与恢复
 
@@ -236,13 +246,14 @@ Pipeline 是工具调用扩展点，不是 Agent 外围中间件：
 Schema/自定义验证与宿主检查 → PreHook → 审批 → Guard → Around → 工具 → PostHook
 ```
 
-- Pre：[]PreHook，返回 PreDecision；优先级 Stop > Deny > Substitute > Ask > Allow。
+- Pre：[]PreRule（`{Spec, Hook}`），钩子返回 PreDecision；优先级 Stop > Deny > Substitute > Ask > Allow。
 - Approver：Approve(ctx, ApprovalRequest) (ApprovalResult,error)；ApprovalTimeout 默认10分钟。
 - Guards：[]Guard，非空原因即拒绝；人的批准不能覆盖 Guard。
-- Around：[]Around，包装执行；Post：[]PostHook，处理成功及 Rejected，可替换输出、追加上下文。
-- GrantTTL：会话批准有效期，非正值不设过期；Grants、RevokeGrants、PruneGrants 查询和回收范围。
+- Around：[]Around，包装执行；Post：[]PostRule，处理成功及 Rejected，可替换输出、追加上下文。
+- GrantTTL：会话批准有效期，非正值不设过期；Grants(ctx, sid)、RevokeGrants(ctx, sid)、PruneGrants 查询和回收范围。
+- GrantStore：durable.Store，非 nil 时会话授权按 HookSpec.Name、Grant 摘要与主体持久化；读写失败时调用失败；nil 时只在内存。
 
-参数非法不进入 Pipeline。Pre/审批/Guard 在操作日志之外；准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Pipeline 审批不等价于可恢复工作流暂停。
+参数非法不进入 Pipeline。Pre/Guard 在操作日志之外，恢复时重跑；审批答复按调用记为 `approval/<CallID>/<意图哈希前缀>`，同一意图恢复后回放。准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Approver 可调用 durable.Await 暂停运行。
 
 ## Runnable、Workflow 与子 Agent
 

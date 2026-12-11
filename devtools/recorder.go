@@ -24,7 +24,8 @@ type RecorderConfig struct {
 	MaxEvents     int       `json:"max_events"`
 }
 
-// RecorderStats reports accepted and dropped events independently of business output.
+// RecorderStats reports written and dropped events independently of business output.
+// Dropped counts events rejected by the queue or the event limit and events lost to a Writer failure.
 type RecorderStats struct{ Recorded, Dropped uint64 }
 
 // Recorder is a nonblocking Observer. A custom Writer must eventually return.
@@ -49,16 +50,10 @@ func NewRecorder(cfg RecorderConfig) (*Recorder, error) {
 		cfg.MaxEvents = 10000
 	}
 	if cfg.QueueCapacity < 1 || cfg.MaxEvents < 1 {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "positive recorder limits required").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize").
-			WithContext("queue_capacity", cfg.QueueCapacity).
-			WithContext("max_events", cfg.MaxEvents)
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "positive recorder limits required")
 	}
 	if cfg.Writer != nil && cfg.Path != "" {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "choose writer or path").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "choose writer or path")
 	}
 	r := &Recorder{queue: make(chan observe.Event, cfg.QueueCapacity), done: make(chan struct{}), max: cfg.MaxEvents, writer: cfg.Writer}
 	if cfg.Path != "" {
@@ -73,9 +68,7 @@ func NewRecorder(cfg RecorderConfig) (*Recorder, error) {
 		r.owned = f
 	}
 	if r.writer == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidConfig, "recorder writer or new path required").
-			WithComponent("devtools_recorder").
-			WithOperation("initialize")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "recorder writer or new path required")
 	}
 	go r.write()
 	return r, nil
@@ -99,22 +92,28 @@ func (r *Recorder) Observe(_ context.Context, e observe.Event) {
 
 func (r *Recorder) write() {
 	defer close(r.done)
+	// 关闭自有文件排在 panic 恢复之后执行，panic 时也不泄漏句柄。
+	defer func() {
+		if r.owned != nil {
+			r.err = errors.Join(r.err, r.owned.Close())
+		}
+	}()
 	// 宿主提供的 Writer 在本 goroutine 中 panic 时，经全局 PanicHandler 转换后由 Close 返回；之后的事件不再写出。
 	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &r.err)
 	for e := range r.queue {
-		if r.err == nil {
-			if err := json.Encode(r.writer, e); err != nil {
-				r.err = err
-			} else {
-				r.written.Add(1)
-			}
+		if r.err != nil {
+			r.dropped.Add(1)
+			continue
+		}
+		if err := json.Encode(r.writer, e); err != nil {
+			r.err = err
+			r.dropped.Add(1)
+		} else {
+			r.written.Add(1)
 		}
 	}
 	if n := r.dropped.Load(); n > 0 && r.err == nil {
 		r.err = json.Encode(r.writer, observe.Event{Type: "events_dropped", Dropped: n})
-	}
-	if r.owned != nil {
-		r.err = errors.Join(r.err, r.owned.Close())
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -58,12 +59,6 @@ const minTagKeyLen = 32
 // writeErrorDeleteTimeout 是写入失败后清理条目的删除超时。
 const writeErrorDeleteTimeout = time.Second
 
-// WithModelCache enables caching for model calls.
-func (b *AgentBuilder[S]) WithModelCache(mc ModelCache) *AgentBuilder[S] {
-	b.config.ModelCache = &mc
-	return b
-}
-
 func (mc ModelCache) tagged() (interfaces.TaggedCache, bool) {
 	t, ok := mc.Cache.(interfaces.TaggedCache)
 	return t, ok
@@ -104,7 +99,7 @@ const shortTagKey = "使用标签删除时 TagKey 至少 32 字节"
 // checkTagKey 拦截 TagKey 不足的标签删除：Worker 不经过 Builder 校验，算出的标签与写入时对不上，删除会静默落空。
 func (mc ModelCache) checkTagKey() error {
 	if len(mc.TagKey) < minTagKeyLen {
-		return agentErrors.NewInvalidConfigError("builder", "model_cache", shortTagKey)
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "model_cache", shortTagKey)
 	}
 	return nil
 }
@@ -139,13 +134,13 @@ func (mc ModelCache) Validate() error {
 func firstConfigError(rules []configRule) error {
 	for _, r := range rules {
 		if r.err != "" && r.bad() {
-			return agentErrors.NewInvalidConfigError("builder", "model_cache", r.err)
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "model_cache", r.err)
 		}
 	}
 	return nil
 }
 
-func (b *AgentBuilder[S]) validateModelCache() error {
+func (b *specBuilder) validateModelCache() error {
 	mc := b.config.ModelCache
 	if mc == nil {
 		return nil
@@ -190,7 +185,7 @@ func withModelCacheScope(ctx context.Context, s *modelCacheScope) context.Contex
 }
 
 // modelCacheScope 按配置、会话 ID 与本轮记忆绑定构造缓存范围；身份不可得时不缓存。
-func (a *ConfigurableAgent[S]) modelCacheScope(ctx context.Context) *modelCacheScope {
+func (a *ConfigurableAgent) modelCacheScope(ctx context.Context) *modelCacheScope {
 	mc := a.config.ModelCache
 	if mc == nil {
 		return nil
@@ -278,22 +273,23 @@ func (s *modelCacheScope) memoryVersion(ctx context.Context) ([]memory.Namespace
 // cacheableTurn 是写入与命中共用的条件：正常结束、通过 cacheable 校验且不含 ProviderState。
 func cacheableTurn(turn *llm.StreamChunk, cacheable func(*llm.StreamChunk) error) error {
 	if turn.FinishReason != "stop" && turn.FinishReason != "tool_calls" {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "未正常结束的模型回合不缓存").WithComponent("builder").WithOperation("model_cache")
+		return agentErrors.Newf(agentErrors.KindInternal, "未正常结束的模型回合不缓存")
 	}
 	if turn.ProviderState != nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidOutput, "带 ProviderState 的模型回合不缓存").WithComponent("builder").WithOperation("model_cache")
+		return agentErrors.Newf(agentErrors.KindInternal, "带 ProviderState 的模型回合不缓存")
 	}
 	return cacheable(turn)
 }
 
-// lookup 返回可用的缓存回合。查找出错按未命中处理；值损坏或未通过 cacheable 时删除该条目并按未命中处理。
+// lookup 返回可用的缓存回合。查找出错按未命中处理；值损坏或未通过 cacheable 时删除该条目并按未命中处理，
+// 但 ctx 已结束时的失败不代表条目无效，不删除。
 func (e *modelCacheEntry) lookup(ctx context.Context, cacheable func(*llm.StreamChunk) error) *llm.StreamChunk {
 	b, err := e.scope.cfg.Cache.GetBytes(ctx, e.key)
-	if errors.Is(err, agentErrors.ErrCacheMiss) {
+	if errors.Is(err, cache.ErrCacheMiss) {
 		observe.Emit(ctx, observe.Event{Type: "model_cache_miss", Path: "cache"})
 		return nil
 	}
-	if err != nil && !agentErrors.IsCode(err, agentErrors.CodeInvalidInput) {
+	if err != nil && !agentErrors.IsKind(err, agentErrors.KindInvalidInput) {
 		observe.Emit(ctx, observe.Event{Type: "model_cache_read_error", Path: "cache", ErrorKind: observe.ErrorKind(err)})
 		return nil
 	}
@@ -305,6 +301,9 @@ func (e *modelCacheEntry) lookup(ctx context.Context, cacheable func(*llm.Stream
 		err = cacheableTurn(turn, cacheable)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		observe.Emit(ctx, observe.Event{Type: "model_cache_invalid", Path: "cache", ErrorKind: observe.ErrorKind(err)})
 		e.deleteKey(ctx)
 		return nil

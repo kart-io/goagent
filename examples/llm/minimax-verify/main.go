@@ -56,7 +56,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		scope, e := execution.NewScope(execution.Config{RunID: "minimax-probe", Journal: store, Budget: ctrl, Timeout: 150 * time.Second})
+		scope, e := execution.NewScope(execution.Config{RunID: "minimax-probe", Journal: store, Budget: ctrl, Timeout: 150 * time.Second, Principal: interfaces.Principal{Subject: "minimax-probe"}})
 		if e != nil {
 			return got, e
 		}
@@ -71,20 +71,32 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		b, _, e := execution.NewGovernedBuilder(model, scope, "assistant", registry, tools.DispatchConfig{
+		spec, _, e := execution.NewGovernedSpec(model, scope, "assistant", registry, tools.DispatchConfig{
 			MaxConcurrency: 4, Timeout: 30 * time.Second,
 			MaxAdmissionConcurrency: 1, MaxQueued: 1,
-			Authorize: func(_ context.Context, name string, in *interfaces.ToolInput) error {
-				if name != "verify" {
-					return fmt.Errorf("未知工具")
+			Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if req.Tool != "verify" {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "未知工具"}, nil
 				}
-				return contract.CheckArguments(in)
-			},
+				// Args 为 nil 是 Layer 1 暴露裁决，参数留到调用时校验。
+				if req.Args == nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+				}
+				if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+				}
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}),
 		})
 		if e != nil {
 			return got, e
 		}
-		b.WithMaxIterations(5).WithTurnStopping(contract.Stop).WithOutputValidator(func(_ context.Context, out *builder.AgentOutput) error {
+		spec.Loop.MaxIterations = 5
+		spec.Hooks.TurnStopping = append(spec.Hooks.TurnStopping, builder.HookRule[builder.TurnStoppingHook]{
+			Spec: tools.HookSpec{Name: "tool-contract"},
+			Hook: contract.Stop,
+		})
+		spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(_ context.Context, out *builder.AgentOutput) error {
 			if got.Effects != 1 {
 				return fmt.Errorf("必须恰好执行一次核验工具")
 			}
@@ -94,7 +106,7 @@ func verify(ctx context.Context, client llm.ToolStreamClient) (got result, err e
 		if e != nil {
 			return got, e
 		}
-		a, e := b.BuildContext(bound)
+		a, e := builder.Build(bound, spec)
 		if e == nil {
 			_, e = a.AsRunnable().Invoke(bound, `调用 verify 一次，参数 id="9007199254740993"、rate="0.1234567890123456789"、label="<核验&>"。三个字段均按字符串原样传入。完成后只输出工具结果 receipt 的字符串原值，不要输出JSON或说明。`)
 		}

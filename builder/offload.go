@@ -14,42 +14,16 @@ import (
 	"github.com/kart-io/goagent/llm"
 )
 
-// WithOffload installs o as a PreStep with an identity (o.Identity()):
-// oversized tool results are written to the result store and replaced with
-// references, and the originals are restored before the last request. The read
-// tool is o itself and must be registered by the host along with the other
-// tools (WithTools); in durable runs it must go through the Dispatcher and be
-// recorded in the journal like any other tool.
-//
-// Result scope: when the host provides one via contextpolicy.WithResultScope,
-// the host reclaims it; otherwise durable executions use the execution key (the
-// host calls o.Release once the run will no longer resume), and non-durable
-// executions use a temporary scope that is released when execution ends.
-func (b *AgentBuilder[S]) WithOffload(o *contextpolicy.Offload) *AgentBuilder[S] {
-	b.config.Offloads = append(b.config.Offloads, o)
-	if o == nil {
-		return b
-	}
-	return b.WithIdentifiedPreStep("offload/"+o.Identity(), func(ctx context.Context, step *Step) (PreStepResult, error) {
-		messages, err := o.Reduce(ctx, step.Messages, step.Final)
-		if err != nil {
-			return PreStepResult{}, err
-		}
-		step.Messages = messages
-		return PreStepResult{}, nil
-	})
-}
-
 // validateOffloads 要求每个结果卸载的读取工具恰好注册一次。
-func (b *AgentBuilder[S]) validateOffloads(toolset []interfaces.Tool) error {
+func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 	if len(b.config.Offloads) == 0 {
 		return nil
 	}
 	if len(b.config.Offloads) > 1 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "同一 Agent 只能装一个 Offload：读取工具名 %q 唯一", constants.ToolReadContextResult).WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "同一 Agent 只能装一个 Offload：读取工具名 %q 唯一", constants.ToolReadContextResult)
 	}
 	if b.config.Offloads[0] == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithOffload 需要 Offload").WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads 不能包含 nil")
 	}
 	readers := 0
 	for _, tool := range toolset {
@@ -58,13 +32,13 @@ func (b *AgentBuilder[S]) validateOffloads(toolset []interfaces.Tool) error {
 		}
 	}
 	if readers != 1 {
-		return agentErrors.Newf(agentErrors.CodeInvalidConfig, "WithOffload 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult).WithComponent("builder").WithOperation("validate_offloads")
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.Context.Offloads 需要把 Offload 作为读取工具 %q 注册一次（持久运行经 Dispatcher）", constants.ToolReadContextResult)
 	}
 	return nil
 }
 
 // offloadScope 补齐结果作用域，返回的 release 在执行结束时释放本次生成的临时作用域；无需释放时为 nil。
-func (a *ConfigurableAgent[S]) offloadScope(ctx context.Context) (context.Context, func(context.Context) error) {
+func (a *ConfigurableAgent) offloadScope(ctx context.Context) (context.Context, func(context.Context) error) {
 	if len(a.config.Offloads) == 0 || contextpolicy.ResultScope(ctx) != "" {
 		return ctx, nil
 	}
@@ -85,7 +59,7 @@ func (a *ConfigurableAgent[S]) offloadScope(ctx context.Context) (context.Contex
 }
 
 // trackOffloads 用本步的对话重建引用表：持久运行恢复时 PreStep 的结果被回放，Reduce 没有执行。
-func (a *ConfigurableAgent[S]) trackOffloads(ctx context.Context, messages []llm.Message) {
+func (a *ConfigurableAgent) trackOffloads(ctx context.Context, messages []llm.Message) {
 	for _, o := range a.config.Offloads {
 		o.Track(ctx, messages)
 	}

@@ -23,11 +23,15 @@ func TestDirectToolSavesFinalRequestAndConversation(t *testing.T) {
 				[]*llm.StreamChunk{{Delta: "已发货"}, {Done: true, Usage: &llm.Usage{TotalTokens: 20}}},
 			)
 			tool := &countingEventTool{MockTool: NewMockTool("status", "已发货")}
-			b := NewSimpleBuilder(model).WithTools(tool).WithSessionLog(log).WithSessionID("direct").WithMaxIterations(2)
-			if direct {
-				b.WithReturnDirectTools("status").WithMaxIterations(1)
+			spec := Spec{
+				Client: model,
+				Tools:  []interfaces.Tool{tool}, Identity: IdentityConfig{SessionID: "direct"}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{SessionLog: log},
 			}
-			agent, err := b.Build()
+			if direct {
+				spec.Loop.ReturnDirectTools = []string{"status"}
+				spec.Loop.MaxIterations = 1
+			}
+			agent, err := Build(ctx, spec)
 			require.NoError(t, err)
 			agent.chain.Use(endingMiddleware{middleware.NewBaseMiddleware("direct-completion")})
 			out, err := agent.AsRunnable().Invoke(ctx, "订单状态")
@@ -49,9 +53,6 @@ func TestDirectToolSavesFinalRequestAndConversation(t *testing.T) {
 			history := sessionMessages(t, log, "direct")
 			require.Equal(t, "订单状态", history[0].Content)
 			require.Equal(t, "已发货", history[len(history)-1].Content)
-			last, ok := agent.GetState().Get("last_response")
-			require.True(t, ok)
-			require.Equal(t, "已发货", last)
 		})
 	}
 }
@@ -97,7 +98,7 @@ func TestDirectToolResultValidation(t *testing.T) {
 			if tc.cancel {
 				tool.cancel = cancel
 			}
-			agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("status").WithMaxIterations(1).Build()
+			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"status"}}})
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(ctx, "状态")
 			if tc.want == "" {
@@ -117,7 +118,7 @@ func TestDirectToolMultipleCallsRequireModelSynthesis(t *testing.T) {
 	for _, budget := range []int{1, 2} {
 		model := nativeModel([]*llm.StreamChunk{{Done: true, ToolCalls: []llm.ToolCall{nativeCall("a", "status", "{}"), nativeCall("b", "status", "{}")}}}, []*llm.StreamChunk{{Delta: "合并答案"}, {Done: true}})
 		tool := &countingEventTool{MockTool: NewMockTool("status", "单个结果")}
-		agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("status").WithMaxIterations(budget).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: budget, ReturnDirectTools: []string{"status"}}})
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(context.Background(), "汇总")
 		if budget == 1 {
@@ -134,13 +135,13 @@ func TestDirectToolMultipleCallsRequireModelSynthesis(t *testing.T) {
 
 func TestDirectToolsConfiguration(t *testing.T) {
 	tool := NewMockTool("status", "结果")
-	_, err := NewSimpleBuilder(&eventModel{MockLLMClient: NewMockLLMClient()}).WithTools(tool).WithReturnDirectTools("status").Build()
+	_, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient()}, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{ReturnDirectTools: []string{"status"}}})
 	require.Error(t, err)
 	for _, name := range []string{"", "unknown"} {
-		_, err = NewSimpleBuilder(nativeModel()).WithTools(tool).WithReturnDirectTools(name).Build()
+		_, err = Build(context.Background(), Spec{Client: nativeModel(), Tools: []interfaces.Tool{tool}, Loop: LoopConfig{ReturnDirectTools: []string{name}}})
 		require.Error(t, err)
 	}
-	_, err = NewSimpleBuilder(nativeModel()).WithTools(tool, tool).WithReturnDirectTools("status").Build()
+	_, err = Build(context.Background(), Spec{Client: nativeModel(), Tools: []interfaces.Tool{tool, tool}, Loop: LoopConfig{ReturnDirectTools: []string{"status"}}})
 	require.Error(t, err)
 }
 
@@ -148,7 +149,7 @@ func TestDirectToolRejectsInvalidCallBeforeExecution(t *testing.T) {
 	for _, call := range []llm.ToolCall{nativeCall("", "status", "{}"), nativeCall("id", "status", "null"), nativeCall("id", "status", `{"id":`)} {
 		model := nativeModel([]*llm.StreamChunk{{Done: true, ToolCalls: []llm.ToolCall{call}}})
 		tool := &countingEventTool{MockTool: NewMockTool("status", "结果")}
-		agent, err := NewSimpleBuilder(model).WithTools(tool).WithReturnDirectTools("status").WithMaxIterations(1).Build()
+		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"status"}}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "状态")
 		require.Error(t, err)
@@ -158,7 +159,7 @@ func TestDirectToolRejectsInvalidCallBeforeExecution(t *testing.T) {
 
 func TestNonDirectToolContinuesModelLoop(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, ToolCalls: []llm.ToolCall{nativeCall("id", "evidence", "{}")}}}, []*llm.StreamChunk{{Delta: "根据证据的答案"}, {Done: true}})
-	agent, err := NewSimpleBuilder(model).WithTools(NewMockTool("status", "状态"), NewMockTool("evidence", "证据")).WithReturnDirectTools("status").WithMaxIterations(2).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("status", "状态"), NewMockTool("evidence", "证据")}, Loop: LoopConfig{MaxIterations: 2, ReturnDirectTools: []string{"status"}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "推理")
 	require.NoError(t, err)

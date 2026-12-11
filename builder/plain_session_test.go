@@ -30,13 +30,13 @@ func TestPlainSessionHistoryReplayAndFork(t *testing.T) {
 			if !native {
 				client = plainSessionClient{model}
 			}
-			build := func(id string, log session.Store) *SimpleAgent {
+			build := func(id string, log session.Store) *ConfigurableAgent {
 				t.Helper()
-				a, e := NewSimpleBuilder(client).WithSessionID(id).WithSessionLog(log).WithDurableScope("聊天/v1").Build()
+				a, e := Build(context.Background(), Spec{Client: client, Identity: IdentityConfig{SessionID: id, DurableScope: "聊天/v1"}, Context: ContextConfig{SessionLog: log}})
 				require.NoError(t, e)
 				return a
 			}
-			run := func(a *SimpleAgent, log session.Store, id, key, input string) *AgentOutput {
+			run := func(a *ConfigurableAgent, log session.Store, id, key, input string) *AgentOutput {
 				t.Helper()
 				bound := durable.WithJournal(durable.WithExecutionKey(ctx, key), session.DurableStore(log, id))
 				out, e := a.AsRunnable().Invoke(bound, input)
@@ -70,7 +70,7 @@ func TestPlainSessionFailureDoesNotCompleteTurn(t *testing.T) {
 	model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "失败", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
 		return mocks.ScriptedReply{}, errors.New("模型暂时失败")
 	}}, mocks.TextReply("恢复", "正常回答"))
-	a, err := NewSimpleBuilder(plainSessionClient{model}).WithSessionID("聊天").WithSessionLog(store).Build()
+	a, err := Build(context.Background(), Spec{Client: plainSessionClient{model}, Identity: IdentityConfig{SessionID: "聊天"}, Context: ContextConfig{SessionLog: store}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, "失败的输入")
 	require.ErrorContains(t, err, "模型暂时失败")
@@ -107,7 +107,7 @@ func TestPlainSessionRecoversLogFailureWithoutRepeatingModel(t *testing.T) {
 		t.Run(typ, func(t *testing.T) {
 			store := &failPlainSessionAppend{Store: session.NewMemoryStore(), typ: typ}
 			model := mocks.NewScriptedClient(mocks.TextReply("唯一请求", "已回答"))
-			a, err := NewSimpleBuilder(plainSessionClient{model}).WithSessionID("会话").WithSessionLog(store).WithDurableScope("v1").Build()
+			a, err := Build(context.Background(), Spec{Client: plainSessionClient{model}, Identity: IdentityConfig{SessionID: "会话", DurableScope: "v1"}, Context: ContextConfig{SessionLog: store}})
 			require.NoError(t, err)
 			ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "执行"), session.DurableStore(store, "会话"))
 			_, err = a.AsRunnable().Invoke(ctx, "问题")

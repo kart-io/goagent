@@ -6,13 +6,13 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -103,7 +103,7 @@ func RunListConformance(t *testing.T, newStore func(t *testing.T) mg.Store) {
 		st := seed(t)
 		for _, c := range []string{"no-separator", "not-a-time|row-0001"} {
 			_, err := list(t, st, mg.Query{Cursor: c})
-			require.ErrorIs(t, err, agentErrors.ErrManagementInvalid, c)
+			require.ErrorIs(t, err, mg.ErrManagementInvalid, c)
 		}
 	})
 	t.Run("filters combine with paging", func(t *testing.T) {
@@ -116,6 +116,76 @@ func RunListConformance(t *testing.T, newStore func(t *testing.T) mg.Store) {
 		rest, err := list(t, st, mg.Query{Statuses: []string{"pending"}, Cursor: cursor(first[len(first)-1])})
 		require.NoError(t, err)
 		require.Equal(t, ids(whole), append(ids(first), ids(rest)...))
+	})
+}
+
+// RunInsertConformance checks the Insert contract that get-or-create paths
+// such as Service.ContextSession rely on: of concurrent transactions inserting
+// the same (Kind, TenantID, ID), exactly one commits and every other fails with
+// ErrManagementConflict, discarding its other writes; the same ID under another
+// tenant does not collide. newStore must return an empty Store for each call.
+func RunInsertConformance(t *testing.T, newStore func(t *testing.T) mg.Store) {
+	const tenant = "storetest-insert"
+	ctx := context.Background()
+	doc := func(t *testing.T, tenantID, id string) mg.Document {
+		t.Helper()
+		created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		raw, err := json.Marshal(mg.Delivery{Meta: mg.Meta{ID: id, TenantID: tenantID, Revision: 1, CreatedAt: created}, Kind: "storetest", ResourceID: "r", State: "pending"})
+		require.NoError(t, err)
+		return mg.Document{Kind: "outbox", TenantID: tenantID, ID: id, Revision: 1, CreatedAt: created, Data: raw}
+	}
+	count := func(t *testing.T, st mg.Store, tenantID string) int {
+		t.Helper()
+		docs, err := st.List(ctx, "outbox", mg.Selection{TenantID: tenantID, Visibility: mg.Visibility{All: true}})
+		require.NoError(t, err)
+		return len(docs)
+	}
+
+	t.Run("concurrent duplicate inserts have one winner", func(t *testing.T) {
+		st := newStore(t)
+		const n = 16
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		shared := doc(t, tenant, "shared")
+		start := make(chan struct{})
+		for i := range n {
+			// A side write proves the losing transaction rolls back as a whole.
+			side := doc(t, tenant, fmt.Sprintf("side-%02d", i))
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = st.WithinTx(ctx, func(tx mg.Tx) error {
+					if err := tx.Insert(ctx, side); err != nil {
+						return err
+					}
+					return tx.Insert(ctx, shared)
+				})
+			}()
+		}
+		close(start)
+		wg.Wait()
+		winners := 0
+		for _, err := range errs {
+			if err == nil {
+				winners++
+				continue
+			}
+			require.ErrorIs(t, err, mg.ErrManagementConflict)
+		}
+		require.Equal(t, 1, winners)
+		require.Equal(t, 2, count(t, st, tenant), "only the winner's rows may remain")
+	})
+	t.Run("sequential duplicate insert conflicts", func(t *testing.T) {
+		st := newStore(t)
+		insert := func(d mg.Document) error {
+			return st.WithinTx(ctx, func(tx mg.Tx) error { return tx.Insert(ctx, d) })
+		}
+		require.NoError(t, insert(doc(t, tenant, "once")))
+		require.ErrorIs(t, insert(doc(t, tenant, "once")), mg.ErrManagementConflict)
+		require.NoError(t, insert(doc(t, tenant+"-other", "once")), "the same ID in another tenant is a different row")
+		require.Equal(t, 1, count(t, st, tenant))
+		require.Equal(t, 1, count(t, st, tenant+"-other"))
 	})
 }
 

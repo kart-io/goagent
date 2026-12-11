@@ -12,7 +12,6 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
@@ -77,14 +76,13 @@ func lookup(result string, runs *atomic.Int32) interfaces.Tool {
 		})
 }
 
-func agent(t *testing.T, m *model, tool interfaces.Tool, log session.Store) *builder.ConfigurableAgent[*core.AgentState] {
+func agent(t *testing.T, m *model, tool interfaces.Tool, log session.Store) *builder.ConfigurableAgent {
 	t.Helper()
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tool))
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
-	a, err := builder.NewSimpleBuilder(m).WithSystemPrompt("你是助手").WithSessionID("s").WithSessionLog(log).
-		WithDurableScope("replay-test").WithTools(d.Tools()...).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: m, SystemPrompt: "你是助手", Tools: d.Tools(), Identity: builder.IdentityConfig{SessionID: "s", DurableScope: "replay-test"}, Loop: builder.LoopConfig{MaxIterations: 4}, Context: builder.ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	return a
 }
@@ -201,8 +199,7 @@ func TestChangedInputWithoutCut(t *testing.T) {
 	require.NoError(t, reg.Register(lookup("42", &runs)))
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
-	a, err := builder.NewSimpleBuilder(&model{}).WithSystemPrompt("你是另一个助手").WithSessionID("s").WithSessionLog(log).
-		WithDurableScope("replay-test").WithTools(d.Tools()...).WithMaxIterations(4).Build()
+	a, err := builder.Build(context.Background(), builder.Spec{Client: &model{}, SystemPrompt: "你是另一个助手", Tools: d.Tools(), Identity: builder.IdentityConfig{SessionID: "s", DurableScope: "replay-test"}, Loop: builder.LoopConfig{MaxIterations: 4}, Context: builder.ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(ctx, turns[0].Input)
 	require.ErrorContains(t, err, "operation intent or attempt policy changed")

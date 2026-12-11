@@ -71,7 +71,7 @@ func ReadFile(path string, v any, opts ...json.Option) error {
 	if !ok {
 		return fmt.Errorf("文件 %s：不支持的扩展名 %q，仅支持 .json、.yaml、.yml", path, filepath.Ext(path))
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- 读取调用方指定的文件正是本函数的职责
 	if err != nil {
 		return fmt.Errorf("读取文件: %w", err)
 	}

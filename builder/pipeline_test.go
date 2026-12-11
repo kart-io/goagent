@@ -27,16 +27,16 @@ func pipelineTools(t *testing.T, p *tools.Pipeline) []interfaces.Tool {
 func TestPipelineAdditionalContextAndSession(t *testing.T) {
 	var session string
 	p := &tools.Pipeline{
-		Pre: []tools.PreHook{func(_ context.Context, c *tools.Call) (tools.PreDecision, error) {
+		Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *tools.Call) (tools.PreDecision, error) {
 			session = c.SessionID
 			return tools.PreDecision{}, nil
-		}},
-		Post: []tools.PostHook{func(context.Context, *tools.Call, *interfaces.ToolOutput) (tools.PostDecision, error) {
+		}}},
+		Post: []tools.PostRule{{Spec: tools.HookSpec{Name: "post-0"}, Hook: func(context.Context, *tools.Call, *interfaces.ToolOutput) (tools.PostDecision, error) {
 			return tools.PostDecision{AdditionalContext: []string{"lint passed", "2 files changed"}}, nil
-		}},
+		}}},
 	}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := NewSimpleBuilder(model).WithSessionID("sess-1").WithTools(pipelineTools(t, p)...).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Identity: IdentityConfig{SessionID: "sess-1"}, Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -52,11 +52,11 @@ func TestPipelineAdditionalContextAndSession(t *testing.T) {
 
 // PreStop 终止整个运行，不再请求模型。
 func TestPipelineStopAbortsRun(t *testing.T) {
-	p := &tools.Pipeline{Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+	p := &tools.Pipeline{Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 		return tools.PreDecision{Kind: tools.PreStop, Feedback: "budget exhausted"}, nil
-	}}}
+	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := NewSimpleBuilder(model).WithTools(pipelineTools(t, p)...).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	var stop *tools.StopError
@@ -66,11 +66,11 @@ func TestPipelineStopAbortsRun(t *testing.T) {
 
 // 拒绝作为工具结果交给模型，运行继续。
 func TestPipelineDenyContinuesRun(t *testing.T) {
-	p := &tools.Pipeline{Pre: []tools.PreHook{func(context.Context, *tools.Call) (tools.PreDecision, error) {
+	p := &tools.Pipeline{Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
 		return tools.PreDecision{Kind: tools.PreDeny, Feedback: "use search instead"}, nil
-	}}}
+	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := NewSimpleBuilder(model).WithTools(pipelineTools(t, p)...).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)

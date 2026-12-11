@@ -43,7 +43,7 @@ func TestParallelDeliverFailureStopsRound(t *testing.T) {
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("0", "1", "2")}},
 		[]*llm.StreamChunk{{Delta: "不应到达"}, {Done: true, FinishReason: "stop"}},
 	)
-	agent, err := NewSimpleBuilder(model).WithTools(d.Tools()...).WithParallelToolCalls(3).WithMaxIterations(3).Build()
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Loop: LoopConfig{ParallelToolCalls: 3, MaxIterations: 3}})
 	require.NoError(t, err)
 
 	events, err := agent.ExecuteStream(observe.WithObserver(context.Background(), sink), "并发")

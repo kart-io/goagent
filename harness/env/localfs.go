@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,7 +20,21 @@ import (
 // Unix 本地文件系统上，写入通过同步临时文件后 rename/link 发布；替换会更换 inode，不保留硬链接关系或扩展属性。
 // 发布前失败保留旧文件；发布后目录同步失败会返回 error，但新内容已可见。
 type LocalFS struct {
-	root string
+	root    string
+	maxRead int64
+}
+
+// maxLocalReadBytes 是 ReadFile 一次读入内存的默认上限，超出时返回错误而不是耗尽内存。
+const maxLocalReadBytes = 256 << 20
+
+// LocalFSOption configures a LocalFS.
+type LocalFSOption func(*LocalFS)
+
+// WithReadLimit sets the largest file, in bytes, that ReadFile and IfVersion
+// writes read into memory; larger files return an error. The default is
+// 256 MiB. NewLocalFS rejects a limit that is not positive.
+func WithReadLimit(n int64) LocalFSOption {
+	return func(l *LocalFS) { l.maxRead = n }
 }
 
 // 按真实绝对路径分片，让不同实例及重叠根目录中的同一路径共享锁，且不随访问路径数增长。
@@ -51,7 +66,14 @@ func lockLocalMutation(ctx context.Context, abs string) (func(), error) {
 }
 
 // NewLocalFS 以已存在的目录 root 为工作区根目录。
-func NewLocalFS(root string) (*LocalFS, error) {
+func NewLocalFS(root string, opts ...LocalFSOption) (*LocalFS, error) {
+	l := &LocalFS{maxRead: maxLocalReadBytes}
+	for _, opt := range opts {
+		opt(l)
+	}
+	if l.maxRead <= 0 {
+		return nil, fmt.Errorf("read limit must be positive, got %d", l.maxRead)
+	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -67,7 +89,8 @@ func NewLocalFS(root string) (*LocalFS, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("workspace root %q is not a directory", root)
 	}
-	return &LocalFS{root: real}, nil
+	l.root = real
+	return l, nil
 }
 
 // Root 返回解析符号链接后的根目录。
@@ -154,11 +177,64 @@ func (l *LocalFS) ReadFile(ctx context.Context, p string) ([]byte, Version, erro
 	if err != nil {
 		return nil, "", err
 	}
-	data, err := os.ReadFile(abs)
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	data, err := readRegular(abs, p, l.maxRead)
 	if err != nil {
 		return nil, "", err
 	}
 	return data, versionOf(data), nil
+}
+
+// readRegular 只读取普通文件：FIFO、设备文件的打开或读取可能永久阻塞，过大的文件会耗尽内存。
+// 打开前后各检查一次，解析到打开之间被替换的窗口与 LocalFS 文档所述一致。
+func readRegular(abs, p string, limit int64) ([]byte, error) {
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReadable(fi, p, limit); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(abs) // #nosec G304 -- l.abs 解析时限定在工作区内；解析到打开之间被换成符号链接不在防护范围
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err = f.Stat(); err != nil {
+		return nil, err
+	}
+	if err := checkReadable(fi, p, limit); err != nil {
+		return nil, err
+	}
+	// 先读满上限再探测一个字节，不用 limit+1：上限为 MaxInt64 时加一会溢出成负数，读到空内容。
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) == limit {
+		n, err := f.Read(make([]byte, 1))
+		if n > 0 {
+			return nil, fmt.Errorf("%s exceeds the %d-byte read limit", p, limit)
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+func checkReadable(fi fs.FileInfo, p string, limit int64) error {
+	switch {
+	case fi.IsDir():
+		return fmt.Errorf("%s is a directory", p)
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file", p)
+	case fi.Size() > limit:
+		return fmt.Errorf("%s exceeds the %d-byte read limit", p, limit)
+	}
+	return nil
 }
 
 // WriteFile 实现 FileSystem。
@@ -186,7 +262,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 			return "", ErrExists
 		}
 		if intent.IfVersion != "" {
-			current, err := os.ReadFile(abs)
+			current, err := readRegular(abs, p, l.maxRead)
 			if err != nil {
 				return "", err
 			}
@@ -207,7 +283,7 @@ func (l *LocalFS) WriteFile(ctx context.Context, p string, data []byte, intent W
 	default:
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil { // #nosec G301 -- 工作区目录与文件默认 0o644 一样对宿主可读
 		return "", err
 	}
 	if err := publishLocalFile(ctx, abs, data, perm, intent.CreateIfAbsent); err != nil {
@@ -248,9 +324,8 @@ func publishLocalFile(ctx context.Context, abs string, data []byte, perm fs.File
 			}
 			return err
 		}
-		if err := os.Remove(name); err != nil {
-			return err
-		}
+		// 目标已发布，此后再报错会让调用方误以为没写成；临时名删不掉时交给 defer 再试。
+		_ = os.Remove(name)
 	} else if err := os.Rename(name, abs); err != nil {
 		return err
 	}

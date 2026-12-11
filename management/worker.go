@@ -91,7 +91,15 @@ func (w *Worker) BeginShutdown() {
 }
 
 func (w *Worker) Shutdown(ctx context.Context) error {
+	// 与置 closing 同在一次加锁内判断：之后的 Run 必然被拒，不会有人再关闭 done。
+	w.mu.Lock()
+	started := w.cancel != nil
+	w.closing = true
+	w.mu.Unlock()
 	w.BeginShutdown()
+	if !started {
+		return nil
+	}
 	select {
 	case <-w.done:
 		return nil
@@ -109,7 +117,7 @@ func (w *Worker) report(kind string, err error) {
 func (w *Worker) owner(ctx context.Context, release bool) error {
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		o, e := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
-		if errors.Is(e, agentErrors.ErrManagementNotFound) && !release {
+		if errors.Is(e, ErrManagementNotFound) && !release {
 			o = WorkerOwner{Meta: Meta{ID: w.slot, TenantID: "__system", Revision: 1, CreatedAt: w.s.cfg.Now().UTC()}, OwnerID: w.id, Generation: 1, LastSeen: w.s.cfg.Now().UTC()}
 			return insert(ctx, tx, "workers", o)
 		}
@@ -118,12 +126,12 @@ func (w *Worker) owner(ctx context.Context, release bool) error {
 		}
 		if release {
 			if o.OwnerID != w.id {
-				return agentErrors.ErrManagementOwner
+				return ErrManagementOwner
 			}
 			o.OwnerID = ""
 		} else {
 			if o.OwnerID != "" && o.OwnerID != w.id {
-				return agentErrors.ErrManagementOwner
+				return ErrManagementOwner
 			}
 			o.OwnerID = w.id
 			o.Generation++
@@ -148,10 +156,10 @@ func (s *Service) recoverSlot(ctx context.Context, a Actor, slot, owner string, 
 		return err
 	}
 	if !validText(reason, 1024) || owner == "" {
-		return agentErrors.ErrManagementInvalid
+		return ErrManagementInvalid
 	}
 	if s.cfg.ConfirmWorkerStopped == nil {
-		return agentErrors.ErrManagementUnsupported
+		return ErrManagementUnsupported
 	}
 	if err := s.cfg.ConfirmWorkerStopped(ctx, owner, generation); err != nil {
 		return err
@@ -162,7 +170,7 @@ func (s *Service) recoverSlot(ctx context.Context, a Actor, slot, owner string, 
 			return e
 		}
 		if o.OwnerID != owner || o.Generation != generation {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		old := o.Revision
 		o.OwnerID = ""
@@ -178,7 +186,7 @@ func (w *Worker) Run(parent context.Context) (runErr error) {
 	w.mu.Lock()
 	if w.cancel != nil || w.closing {
 		w.mu.Unlock()
-		return agentErrors.ErrManagementConflict
+		return ErrManagementConflict
 	}
 	ctx, cancel := context.WithCancel(parent)
 	w.cancel = cancel
@@ -289,7 +297,7 @@ func (w *Worker) poll(ctx context.Context) error {
 	}
 	if owner.OwnerID != w.id {
 		w.BeginShutdown()
-		return agentErrors.ErrManagementOwner
+		return ErrManagementOwner
 	}
 	if err = w.retryUnconfirmed(ctx); err != nil {
 		return err
@@ -308,6 +316,28 @@ func (w *Worker) poll(ctx context.Context) error {
 		}
 		if c.Kind == "create_session" || c.Kind == "fork" {
 			err = w.s.applySession(ctx, c)
+			if err != nil && !sessionApplyFailed(err) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				// 源会话忙或锁被占是正常等待，不当作故障上报；同类故障持续时只在首次上报。
+				kind := "application_retry"
+				if errors.Is(err, ErrManagementBusy) || errors.Is(err, durable.ErrLockUnavailable) {
+					kind = "session_busy"
+				}
+				changed, e := w.retrySession(ctx, c, kind)
+				if e != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					w.report("session_apply", e)
+					continue
+				}
+				if changed && kind == "application_retry" {
+					w.report("session_apply", err)
+				}
+				continue
+			}
 			state := "applied"
 			if err != nil {
 				state = "attention"
@@ -330,7 +360,7 @@ func (w *Worker) poll(ctx context.Context) error {
 			continue
 		}
 		if c.Kind == "start" || c.Kind == "resume" {
-			if err = w.start(ctx, c); err != nil && !errors.Is(err, agentErrors.ErrManagementBusy) && !errors.Is(err, agentErrors.ErrManagementConflict) {
+			if err = w.start(ctx, c); err != nil && !errors.Is(err, ErrManagementBusy) && !errors.Is(err, ErrManagementConflict) {
 				w.report("start", err)
 			}
 		}
@@ -356,6 +386,23 @@ func (w *Worker) forget(cs []Command) {
 	}
 }
 
+// retrySession 让会话命令按 BuildRetryDelay 稍后重试，返回 ErrorKind 是否因此改变。
+func (w *Worker) retrySession(ctx context.Context, c Command, kind string) (changed bool, err error) {
+	err = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
+		if e != nil || cur.State != "pending" {
+			return e
+		}
+		old := cur.Revision
+		changed = cur.ErrorKind != kind
+		cur.ErrorKind = kind
+		cur.AvailableAt = w.s.cfg.Now().Add(w.s.cfg.Limits.BuildRetryDelay).UTC()
+		cur.Revision++
+		return update(ctx, tx, "commands", cur, old)
+	})
+	return changed, err
+}
+
 func (w *Worker) commandState(ctx context.Context, c Command, state string, cause error) error {
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
@@ -366,11 +413,11 @@ func (w *Worker) commandState(ctx context.Context, c Command, state string, caus
 		if cause != nil {
 			kind = "application_failed"
 			switch {
-			case errors.Is(cause, agentErrors.ErrManagementAgentDisabled):
+			case errors.Is(cause, ErrManagementAgentDisabled):
 				kind = "agent_disabled"
-			case errors.Is(cause, agentErrors.ErrManagementForbidden) || errors.Is(cause, agentErrors.ErrManagementUnauthenticated):
+			case errors.Is(cause, ErrManagementForbidden) || errors.Is(cause, ErrManagementUnauthenticated):
 				kind = "permission_denied"
-			case errors.Is(cause, agentErrors.ErrManagementUnsupported):
+			case errors.Is(cause, ErrManagementUnsupported):
 				kind = "implementation_missing"
 			}
 		}
@@ -403,11 +450,11 @@ func (w *Worker) blockStart(ctx context.Context, c Command, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(err, agentErrors.ErrManagementAgentDisabled) || errors.Is(err, agentErrors.ErrManagementForbidden) || errors.Is(err, agentErrors.ErrManagementUnauthenticated) || errors.Is(err, agentErrors.ErrManagementUnsupported) {
+	if errors.Is(err, ErrManagementAgentDisabled) || errors.Is(err, ErrManagementForbidden) || errors.Is(err, ErrManagementUnauthenticated) || errors.Is(err, ErrManagementUnsupported) {
 		if e := w.commandState(ctx, c, "blocked", err); e != nil {
 			return e
 		}
-		return agentErrors.ErrManagementBusy
+		return ErrManagementBusy
 	}
 	return err
 }
@@ -416,12 +463,12 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 	w.mu.Lock()
 	if w.closing || len(w.live) >= w.capacity() || w.live[c.TaskID] != nil {
 		w.mu.Unlock()
-		return agentErrors.ErrManagementBusy
+		return ErrManagementBusy
 	}
 	if known, ok := w.seen[c.TaskID]; ok {
 		if _, ok = w.admit(known); !ok {
 			w.mu.Unlock()
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 	}
 	// 构造前预留槽位；生命周期锁不包数据库或宿主校验。
@@ -453,10 +500,10 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		}
 		factory := w.s.cfg.Factories[version.RunnerKind]
 		if factory == nil {
-			return w.blockStart(ctx, c, agentErrors.ErrManagementUnsupported)
+			return w.blockStart(ctx, c, ErrManagementUnsupported)
 		}
 		if _, e = validateFactory(ctx, factory, version); e != nil {
-			return w.blockStart(ctx, c, agentErrors.ErrManagementUnsupported)
+			return w.blockStart(ctx, c, ErrManagementUnsupported)
 		}
 		want := slot{kind: version.RunnerKind, actor: preview.Actor.TenantID + "\x00" + preview.Actor.Subject}
 		w.mu.Lock()
@@ -469,7 +516,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		}
 		w.mu.Unlock()
 		if !ok {
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 	}
 	if ctx.Err() != nil {
@@ -487,7 +534,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 			return e
 		}
 		if cur.State != "pending" && cur.State != "blocked" {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		task, e = read[Task](ctx, tx, "tasks", c.TenantID, c.TaskID)
 		if e != nil {
@@ -505,40 +552,40 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 			return e
 		}
 		if se.Status != "ready" || (se.ActiveTaskID != "" && se.ActiveTaskID != task.ID) {
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 		ag, e := read[Agent](ctx, tx, "agents", c.TenantID, task.AgentID)
 		if e != nil {
 			return e
 		}
 		if !ag.Enabled {
-			return agentErrors.ErrManagementAgentDisabled
+			return ErrManagementAgentDisabled
 		}
 		v, e = read[Version](ctx, tx, "versions", c.TenantID, versionID(task.AgentID, task.Version))
 		if e != nil {
 			return e
 		}
 		if task.AgentID != se.AgentID || task.Version != se.Version || task.RevisionID != se.RevisionID || task.RevisionID != v.RevisionID {
-			return agentErrors.ErrManagementConflict
+			return ErrManagementConflict
 		}
 		if w.s.cfg.Factories[v.RunnerKind] == nil {
-			return agentErrors.ErrManagementUnsupported
+			return ErrManagementUnsupported
 		}
 		if v.RevisionID != "" {
 			if _, ok := w.s.cfg.Factories[v.RunnerKind].(RevisionFactory); !ok {
-				return agentErrors.ErrManagementUnsupported
+				return ErrManagementUnsupported
 			}
 		}
 		if task.State != Queued && c.Kind != "resume" {
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 		if task.State == Running || task.State == Canceling {
-			return agentErrors.ErrManagementBusy
+			return ErrManagementBusy
 		}
 		inputs = map[string]string{}
 		if c.Kind == "resume" {
 			if c.ApprovalID == "" {
-				if e = w.s.cfg.Authorizer.Authorize(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID}); e != nil {
+				if e = w.s.cfg.Authorizer.Authorize(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID, Owner: se.Owner}); e != nil {
 					return e
 				}
 			}
@@ -554,12 +601,16 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 						return e
 					}
 					if ap.Wait.ID != point.ID || ap.Wait.Epoch != point.Epoch || ap.Wait.IntentHash != point.IntentHash || (ap.State != "approved" && ap.State != "rejected") {
-						return agentErrors.ErrManagementConflict
+						return ErrManagementConflict
 					}
-					if e = w.s.cfg.Authorizer.Authorize(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID}); e != nil {
+					if e = w.s.cfg.Authorizer.Authorize(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID, Owner: se.Owner}); e != nil {
 						return e
 					}
 					c.Input, _ = json.Marshal(ApprovalAnswer{ap.ID, ap.Decision, point.IntentHash})
+				} else if point.Epoch != c.WaitEpoch {
+					// 同一等待点重入后 ID 不变，只有纪元能区分输入针对的是哪一轮等待。
+					found = false
+					break
 				}
 				inputs[point.Key] = string(c.Input)
 			}
@@ -621,9 +672,6 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 	if task.State != Running || attempt.ID == "" {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	runCtx := ctx
 	launched = true
 	go func() {
@@ -664,7 +712,7 @@ func loadOutcome(ctx context.Context, j durable.Store, t Task, versionHash strin
 		return RunResult{}, e
 	}
 	if envelope.TaskID != t.ID || envelope.InputHash != t.InputHash || envelope.VersionHash != versionHash {
-		return RunResult{}, agentErrors.ErrManagementConflict
+		return RunResult{}, ErrManagementConflict
 	}
 	return envelope.Result, nil
 }
@@ -694,7 +742,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	defer func() {
 		if p := recover(); p != nil {
 			blockKind = ""
-			runErr = agentErrors.Newf(agentErrors.CodeInternal, "运行回调发生 panic").WithComponent("management")
+			runErr = agentErrors.Newf(agentErrors.KindInternal, "运行回调发生 panic")
 			result = RunResult{Outcome: "attention", ErrorKind: "panic"}
 		}
 		doneCtx, cancel := w.persistCtx(ctx)
@@ -715,7 +763,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	if err != nil {
 		runErr = err
 		// 崩溃进程的租约过期前锁不可用；此时尚未执行任何步骤，按阻塞重排而非终结任务。
-		if errors.Is(err, agentErrors.ErrLockUnavailable) && parent.Err() == nil {
+		if errors.Is(err, durable.ErrLockUnavailable) && parent.Err() == nil {
 			blockKind = "session_locked"
 		}
 		return
@@ -779,7 +827,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		}()
 	}
 	if binding.Runtime == nil {
-		runErr = agentErrors.ErrManagementInvalid
+		runErr = ErrManagementInvalid
 		return
 	}
 	spec := RunSpec{Task: t, ResumeInputs: inputs}
@@ -857,19 +905,22 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			if len(result.Waits) == 0 {
 				result.Waits = WaitPoints(waits)
 			}
-		} else if errors.Is(runErr, agentErrors.ErrOperationAttention) {
+		} else if errors.Is(runErr, durable.ErrOperationAttention) {
 			result.Outcome = "attention"
 			result.ErrorKind = "unknown_effect"
 		} else if errors.Is(runErr, context.Canceled) {
 			result.Outcome = "interrupted"
-		} else if errors.Is(runErr, agentErrors.ErrModelBudgetExceeded) {
+		} else if errors.Is(runErr, budget.ErrBudgetFrozen) {
+			result.Outcome = "failed"
+			result.ErrorKind = "budget_frozen"
+		} else if budget.IsBudgetStop(runErr) {
 			result.Outcome = "failed"
 			result.ErrorKind = "budget_exhausted"
 		} else {
 			result.Outcome = "failed"
 			result.ErrorKind = "execution"
 			// 版本或宿主工具定义在本轮开始后变了，已完成的操作无法按原意图回放；重试同一任务不会成功。
-			if errors.Is(runErr, agentErrors.ErrOperationIntentChanged) {
+			if errors.Is(runErr, durable.ErrOperationIntentChanged) {
 				result.ErrorKind = "intent_changed"
 			}
 			// 任务记录只留 ErrorKind，原因交给宿主。
@@ -903,7 +954,7 @@ func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v 
 	if result.Outcome != "completed" || !json.Valid(result.Output) {
 		result.Outcome = "attention"
 		result.ErrorKind = "invalid_completion_evidence"
-		return agentErrors.ErrManagementConflict
+		return ErrManagementConflict
 	}
 	if over(len(result.Output), w.s.cfg.Limits.MaxOutputBytes) {
 		result.Outcome = "failed"
@@ -965,7 +1016,7 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
 		if e != nil || owner.OwnerID != w.id {
-			return agentErrors.ErrManagementOwner
+			return ErrManagementOwner
 		}
 		t, e := read[Task](ctx, tx, "tasks", original.TenantID, original.ID)
 		if e != nil {
@@ -1002,7 +1053,9 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 				for i := range t.Waits {
 					point := &t.Waits[i]
 					for _, prev := range original.Waits {
-						if prev.ID == point.ID {
+						// 输入回答被接受后同一等待点再次出现是新一轮等待：换新纪元使针对旧一轮的命令失效。
+						// 回答被校验拒绝时仍是同一轮；审批记录按等待点 ID 唯一，换纪元会使其无法再决定，二者都保留纪元。
+						if prev.ID == point.ID && (prev.ID != c.WaitID || point.Rejected || point.Kind == "approval") {
 							point.Epoch = prev.Epoch
 						}
 					}
@@ -1014,7 +1067,7 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 						t.State = WaitingApproval
 						apID := digest([]byte(t.ID + "/" + point.ID))
 						ap, e := read[Approval](ctx, tx, "approvals", t.TenantID, apID)
-						if errors.Is(e, agentErrors.ErrManagementNotFound) {
+						if errors.Is(e, ErrManagementNotFound) {
 							ap = Approval{Meta: w.s.meta(t.Actor), TaskID: t.ID, AgentID: t.AgentID, SessionID: t.SessionID, Wait: *point, State: "pending"}
 							ap.ID = apID
 							if e = insert(ctx, tx, "approvals", ap); e != nil {

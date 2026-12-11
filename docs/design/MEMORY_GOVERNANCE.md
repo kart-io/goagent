@@ -388,9 +388,9 @@ stateDiagram-v2
 
 | 写入方 | 锁外计算 | Basis | 不符时 |
 |---|---|---|---|
-| `Remember`（宿主调用） | 嵌入 | 当前作用域 | `CodeConflict` |
+| `Remember`（宿主调用） | 嵌入 | 当前作用域 | `KindConflict` |
 | `Remember`（`memory_save` 工具） | 嵌入 | `TurnMemory.Scope` | 工具错误 |
-| `Update` | 嵌入（正文变化时） | 作用域；调用方给出的 `Revision` | `CodeConflict` |
+| `Update` | 嵌入（正文变化时） | 作用域；调用方给出的 `Revision` | `KindConflict` |
 | `Forget`、`Rewound` | — | 全在锁内 | — |
 | 刷新访问时间 | — | `access` 快照：`Lock → Load → 合并 → Save`，批量写入，失败时忽略；按 `(ID, Incarnation)` 记录；默认关闭（`TrackAccess`） | 忽略 |
 | Worker 整理 | 抽取、整理、实体判重 | 见 4.3 | 见 4.3 |
@@ -413,12 +413,12 @@ sequenceDiagram
     S-->>W: 某条边的内容修订号已变，放弃
 ```
 
-**`Remember` 改为只创建**：ID 已存在时返回 `CodeConflict`。
+**`Remember` 改为只创建**：ID 已存在时返回 `KindConflict`。
 
 **新增 `Update`**：
 
 ```go
-// Patch 中为 nil 的字段不修改；全部为 nil 时返回 CodeInvalidInput。
+// Patch 中为 nil 的字段不修改；全部为 nil 时返回 KindInvalidInput。
 type Patch struct {
     Content    *string
     Importance *float64
@@ -426,7 +426,7 @@ type Patch struct {
     Keywords   *[]string
 }
 
-// Update 原位修改一条有效记录；expect 须等于当前 Revision，否则 CodeConflict。
+// Update 原位修改一条有效记录；expect 须等于当前 Revision，否则 KindConflict。
 // 正文变化时 ContentRev 加一、重写向量，并按 4.2 重算派生数据。
 func (m *Memory) Update(ctx context.Context, id string, expect int64, p Patch) (Record, error)
 ```

@@ -24,8 +24,8 @@ Makefile 默认逐包执行，每包超时 10 分钟；包内的 goroutine、性
 
 | 位置 | 内容 |
 |------|------|
-| `llm.NewMockStreamClient()` | 实现 `llm.Client` 的离线客户端，适合不带工具的 Agent |
-| `testing/mocks` | `MockLLMClient`（`SetResponses`、`SetError`、`GetRequestHistory`）、`MockStreamingLLMClient`、`MockState`、`MockStore`、`MockTool` 等 |
+| `testing/mocks` | `MockLLMClient`（实现 `llm.Client` 的离线客户端，`SetResponses`、`SetError`、`GetRequestHistory`）、`ScriptedClient`（按规则顺序回复文本或工具调用的 `llm.ToolStreamClient`）、`MockStreamingLLMClient`、`MockStore`、`MockTool` 等 |
+| `testing/agenttest` | `Harness` 一次装配执行作用域、会话日志、预算与持久日志，供端到端 Agent 测试使用 |
 | `testing/replay` | 把会话日志中的持久运行转为回归测试，按边界选择回放或实跑 |
 | `testing/panictest` | 在子进程中运行可能让进程退出的测试 |
 | `core/durable/storetest`、`core/session/sessiontest` | `durable.Store` / `session.Store` 实现的一致性测试，自定义存储后端须通过 |
@@ -37,14 +37,14 @@ Builder 的原生工具循环要求 `llm.ToolStreamClient`。用一个按顺序�
 ```go
 // scriptedModel 按顺序回放预设的回合，每次 CompleteToolsStream 消费一回合。
 type scriptedModel struct {
-	*llm.MockStreamClient
+	*mocks.MockLLMClient
 	mu       sync.Mutex
 	turns    [][]*llm.StreamChunk
 	requests []*llm.CompletionRequest
 }
 
 func newScriptedModel(turns ...[]*llm.StreamChunk) *scriptedModel {
-	return &scriptedModel{MockStreamClient: llm.NewMockStreamClient(), turns: turns}
+	return &scriptedModel{MockLLMClient: mocks.NewMockLLMClient(), turns: turns}
 }
 
 func (m *scriptedModel) CompleteToolsStream(ctx context.Context, req *llm.CompletionRequest, _ []interfaces.Tool) (<-chan *llm.StreamChunk, error) {
@@ -73,7 +73,7 @@ func answerTurn(text string) []*llm.StreamChunk {
 	return []*llm.StreamChunk{{Delta: text, Content: text}, {Done: true, FinishReason: "stop", Content: text}}
 }
 
-func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.SimpleAgent {
+func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.ConfigurableAgent {
 	t.Helper()
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tools.NewFunctionTool("lookup", "查询",
@@ -84,10 +84,11 @@ func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.
 		})))
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
-	agent, err := builder.NewSimpleBuilder(model).
-		WithTools(d.Tools()...).
-		WithDurableScope("test").
-		BuildContext(context.Background())
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client:     model,
+		Dispatcher: d,
+		Identity:   builder.IdentityConfig{DurableScope: "test"},
+	})
 	require.NoError(t, err)
 	return agent
 }

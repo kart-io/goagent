@@ -15,6 +15,14 @@ import (
 	"github.com/kart-io/goagent/core"
 )
 
+func branchValues[T any](results []BranchResult[T]) []T {
+	values := make([]T, len(results))
+	for i, r := range results {
+		values[i] = r.Value
+	}
+	return values
+}
+
 func TestParallelOverlapsBoundsConcurrencyAndMergesInOrder(t *testing.T) {
 	started := make(chan string, 3)
 	release := make(chan struct{})
@@ -42,11 +50,12 @@ func TestParallelOverlapsBoundsConcurrencyAndMergesInOrder(t *testing.T) {
 	require.NoError(t, g.AddParallel("fanout", ParallelConfig[int]{
 		Branches: []Branch[int]{branch("a", 1), branch("b", 10), branch("c", 100)},
 		Clone:    func(in int) int { return in },
-		Merge: func(_ context.Context, in int, results []int) (int, error) {
-			if !slices.Equal([]int{3, 12, 102}, results) {
-				return 0, fmt.Errorf("out-of-order results: %v", results)
+		Merge: func(_ context.Context, in int, results []BranchResult[int]) (int, error) {
+			values := branchValues(results)
+			if !slices.Equal([]int{3, 12, 102}, values) {
+				return 0, fmt.Errorf("out-of-order results: %v", values)
 			}
-			return results[0] + results[1] + results[2], nil
+			return values[0] + values[1] + values[2], nil
 		},
 	}))
 	require.NoError(t, g.AddEdge(constants.WorkflowStart, "fanout"))
@@ -100,9 +109,9 @@ func TestParallelClonesMutableStateBeforeStarting(t *testing.T) {
 	require.NoError(t, g.AddParallel("parallel", ParallelConfig[map[string]int]{
 		Branches: []Branch[map[string]int]{{Name: "one", Run: mutate(10)}, {Name: "two", Run: mutate(20)}},
 		Clone:    func(in map[string]int) map[string]int { cloneCalls.Add(1); return map[string]int{"value": in["value"]} },
-		Merge: func(_ context.Context, original map[string]int, results []map[string]int) (map[string]int, error) {
+		Merge: func(_ context.Context, original map[string]int, results []BranchResult[map[string]int]) (map[string]int, error) {
 			require.Equal(t, 1, original["value"])
-			return map[string]int{"sum": results[0]["value"] + results[1]["value"]}, nil
+			return map[string]int{"sum": results[0].Value["value"] + results[1].Value["value"]}, nil
 		},
 	}))
 	require.NoError(t, g.AddEdge(constants.WorkflowStart, "parallel"))
@@ -141,7 +150,7 @@ func TestParallelFailureAndPanicCancelSiblingsWithoutMerging(t *testing.T) {
 					<-ctx.Done()
 					return 0, ctx.Err()
 				}},
-			}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []int) (int, error) { merges.Add(1); return in, nil },
+			}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []BranchResult[int]) (int, error) { merges.Add(1); return in, nil },
 		}))
 		require.NoError(t, g.AddEdge(constants.WorkflowStart, "parallel"))
 		require.NoError(t, g.AddEdge("parallel", constants.WorkflowEnd))
@@ -179,7 +188,7 @@ func TestParallelCancellationAndMergeFailure(t *testing.T) {
 				}
 				return in, nil
 			}}},
-			Clone: func(in int) int { return in }, Merge: func(context.Context, int, []int) (int, error) { return 0, failure },
+			Clone: func(in int) int { return in }, Merge: func(context.Context, int, []BranchResult[int]) (int, error) { return 0, failure },
 		}))
 		require.NoError(t, g.AddEdge(constants.WorkflowStart, "parallel"))
 		require.NoError(t, g.AddEdge("parallel", constants.WorkflowEnd))
@@ -211,8 +220,8 @@ func TestParallelRejectsInvalidConfiguration(t *testing.T) {
 	for _, cfg := range []ParallelConfig[int]{
 		{},
 		{Branches: []Branch[int]{{Name: "a", Run: increment}}},
-		{Branches: []Branch[int]{{Name: "a", Run: nil}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []int) (int, error) { return in, nil }},
-		{Branches: []Branch[int]{{Name: "a", Run: increment}, {Name: "a", Run: increment}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []int) (int, error) { return in, nil }},
+		{Branches: []Branch[int]{{Name: "a", Run: nil}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []BranchResult[int]) (int, error) { return in, nil }},
+		{Branches: []Branch[int]{{Name: "a", Run: increment}, {Name: "a", Run: increment}}, Clone: func(in int) int { return in }, Merge: func(_ context.Context, in int, _ []BranchResult[int]) (int, error) { return in, nil }},
 	} {
 		require.Error(t, NewGraph[int]().AddParallel("parallel", cfg))
 	}
@@ -249,7 +258,7 @@ func TestParallelWaitsForAdaptedNodeToSettle(t *testing.T) {
 			})},
 		},
 		Clone: func(in int) int { return in },
-		Merge: func(_ context.Context, in int, _ []int) (int, error) { return in, nil },
+		Merge: func(_ context.Context, in int, _ []BranchResult[int]) (int, error) { return in, nil },
 	}))
 	require.NoError(t, g.AddEdge(constants.WorkflowStart, "parallel"))
 	require.NoError(t, g.AddEdge("parallel", constants.WorkflowEnd))

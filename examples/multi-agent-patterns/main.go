@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,12 +80,16 @@ func (k *kit) agent(client *mocks.ScriptedClient, scope string, list ...interfac
 		}
 		wrapped = d.Tools()
 	}
-	return func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-		b := builder.NewSimpleBuilder(client).WithMaxIterations(10).WithTimeout(5 * time.Minute).WithDurableScope(scope)
-		if len(wrapped) > 0 {
-			b = b.WithTools(wrapped...).WithMaxIterations(4)
+	return func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+		spec := builder.Spec{
+			Client: client, Identity: builder.IdentityConfig{DurableScope: scope}, Loop: builder.LoopConfig{MaxIterations: 10,
+				Timeout: 5 * time.Minute},
 		}
-		a, err := b.Build()
+		if len(wrapped) > 0 {
+			spec.Tools = wrapped
+			spec.Loop.MaxIterations = 4
+		}
+		a, err := builder.Build(ctx, spec)
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 		}
@@ -92,16 +97,80 @@ func (k *kit) agent(client *mocks.ScriptedClient, scope string, list ...interfac
 	}, nil
 }
 
-func (k *kit) text(name string, client *mocks.ScriptedClient) (multiagent.Step[multiagent.Conversation], error) {
-	factory, err := k.agent(client, name)
-	if err != nil {
-		return multiagent.Step[multiagent.Conversation]{}, err
-	}
-	return multiagent.TextStep(name, factory)
+// conversation 是本示例自定义的类型化状态；multiagent 不再内置文本接力类型。
+type turn struct {
+	Agent  string
+	Output string
 }
 
-func (k *kit) texts(clients map[string]*mocks.ScriptedClient, names ...string) ([]multiagent.Step[multiagent.Conversation], error) {
-	steps := make([]multiagent.Step[multiagent.Conversation], len(names))
+type conversation struct {
+	Input string
+	Turns []turn
+}
+
+func cloneConversation(c conversation) conversation {
+	return conversation{Input: c.Input, Turns: slices.Clone(c.Turns)}
+}
+
+func mergeTurns(_ context.Context, base conversation, results []workflow.BranchResult[conversation]) (conversation, error) {
+	out := cloneConversation(base)
+	n := len(base.Turns)
+	for i, r := range results {
+		if r.Err != nil {
+			out.Turns = append(out.Turns, turn{Agent: fmt.Sprintf("branch-%d", i+1), Output: agentErrors.PublicMessage(r.Err)})
+			continue
+		}
+		out.Turns = append(out.Turns, r.Value.Turns[n:]...)
+	}
+	return out, nil
+}
+
+func routeByFirstLine(members ...multiagent.Step[conversation]) (func(context.Context, conversation) (string, error), error) {
+	names := make(map[string]bool, len(members))
+	for _, m := range members {
+		names[m.Name] = true
+	}
+	return func(_ context.Context, c conversation) (string, error) {
+		if len(c.Turns) == 0 {
+			return "", fmt.Errorf("%w：记录为空", multiagent.ErrInvalidRoute)
+		}
+		line, _, _ := strings.Cut(c.Turns[len(c.Turns)-1].Output, "\n")
+		line = strings.TrimSpace(line)
+		if line != constants.MultiagentFinish && !names[line] {
+			return "", fmt.Errorf("%w：%q", multiagent.ErrInvalidRoute, line)
+		}
+		return line, nil
+	}, nil
+}
+
+func textStep(name string, factory multiagent.AgentFactory) (multiagent.Step[conversation], error) {
+	return multiagent.AgentStep(name, factory,
+		func(c conversation) (any, error) {
+			var b strings.Builder
+			b.WriteString(c.Input)
+			for _, t := range c.Turns {
+				b.WriteString("\n[" + t.Agent + "]: " + t.Output)
+			}
+			return b.String(), nil
+		},
+		func(c conversation, o *builder.AgentOutput) (conversation, error) {
+			outText := fmt.Sprint(o.Result)
+			c.Turns = append(slices.Clip(c.Turns), turn{Agent: name, Output: outText})
+			return c, nil
+		},
+	)
+}
+
+func (k *kit) text(name string, client *mocks.ScriptedClient) (multiagent.Step[conversation], error) {
+	factory, err := k.agent(client, name)
+	if err != nil {
+		return multiagent.Step[conversation]{}, err
+	}
+	return textStep(name, factory)
+}
+
+func (k *kit) texts(clients map[string]*mocks.ScriptedClient, names ...string) ([]multiagent.Step[conversation], error) {
+	steps := make([]multiagent.Step[conversation], len(names))
 	for i, name := range names {
 		var err error
 		if steps[i], err = k.text(name, clients[name]); err != nil {
@@ -140,7 +209,7 @@ func invoke[T any](ctx context.Context, g *workflow.Graph[T], in T) (T, error) {
 	return run.Invoke(ctx, in)
 }
 
-func show(w io.Writer, c multiagent.Conversation) {
+func show(w io.Writer, c conversation) {
 	for _, t := range c.Turns {
 		_, _ = fmt.Fprintf(w, "  [%s] %s\n", t.Agent, strings.ReplaceAll(t.Output, "\n", " "))
 	}
@@ -158,23 +227,23 @@ func ticketRouting(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	next, err := multiagent.TextNext(steps[1:]...)
+	next, err := routeByFirstLine(steps[1:]...)
 	if err != nil {
 		return err
 	}
-	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[multiagent.Conversation]{
+	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[conversation]{
 		Supervisor: steps[0], Members: steps[1:], Next: next, MaxRounds: 4,
 	})
 	if err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "重复扣款，且包裹三天未更新"})
+	out, err := invoke(ctx, g, conversation{Input: "重复扣款，且包裹三天未更新"})
 	show(w, out)
 	return err
 }
 
 // parseVerdict 读取最后一轮评审：PASS 通过，REJECT 开头不通过，其余包装 ErrInvalidRoute。
-func parseVerdict(c multiagent.Conversation) (bool, error) {
+func parseVerdict(c conversation) (bool, error) {
 	for i := len(c.Turns) - 1; i >= 0; i-- {
 		if c.Turns[i].Agent != "review" {
 			continue
@@ -186,9 +255,9 @@ func parseVerdict(c multiagent.Conversation) (bool, error) {
 		case strings.HasPrefix(line, "REJECT"):
 			return false, nil
 		}
-		return false, fmt.Errorf("%w：评审结论 %q 无法解析", agentErrors.ErrInvalidRoute, line)
+		return false, fmt.Errorf("%w：评审结论 %q 无法解析", multiagent.ErrInvalidRoute, line)
 	}
-	return false, fmt.Errorf("%w：没有评审结论", agentErrors.ErrInvalidRoute)
+	return false, fmt.Errorf("%w：没有评审结论", multiagent.ErrInvalidRoute)
 }
 
 // S2 回复写作与评审：第一轮不通过，带意见重写后通过。
@@ -200,14 +269,14 @@ func replyReview(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	g, err := multiagent.Loop(workflow.Config{}, multiagent.LoopConfig[multiagent.Conversation]{
+	g, err := multiagent.Loop(workflow.Config{}, multiagent.LoopConfig[conversation]{
 		Steps: steps, MaxIterations: 3,
-		Until: func(_ context.Context, c multiagent.Conversation) (bool, error) { return parseVerdict(c) },
+		Until: func(_ context.Context, c conversation) (bool, error) { return parseVerdict(c) },
 	})
 	if err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "客户询问退款进度"})
+	out, err := invoke(ctx, g, conversation{Input: "客户询问退款进度"})
 	show(w, out)
 	return err
 }
@@ -223,8 +292,8 @@ func parallelLookup(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	lookup, err := multiagent.ParallelStep("lookup", multiagent.ParallelConfig[multiagent.Conversation]{
-		Steps: steps[:3], Clone: multiagent.CloneConversation, Merge: multiagent.MergeTurns,
+	lookup, err := multiagent.ParallelStep("lookup", multiagent.ParallelConfig[conversation]{
+		Steps: steps[:3], Clone: cloneConversation, Merge: mergeTurns,
 	})
 	if err != nil {
 		return err
@@ -233,7 +302,7 @@ func parallelLookup(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "A1 还能退货吗"})
+	out, err := invoke(ctx, g, conversation{Input: "A1 还能退货吗"})
 	show(w, out)
 	return err
 }
@@ -254,10 +323,10 @@ type reviewInput struct {
 }
 
 // refundMember 是 S5 的退款成员：提议 → 登记并固定争议判定 → 有争议时等待审核 → 先查回执再退款。
-func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[multiagent.Conversation] {
-	return multiagent.Step[multiagent.Conversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c multiagent.Conversation) (multiagent.Conversation, error) {
-		answer := func(text string) (multiagent.Conversation, error) {
-			c.Turns = append(c.Turns, multiagent.Turn{Agent: "refund", Output: text})
+func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conversation] {
+	return multiagent.Step[conversation]{Name: "refund", Run: core.NewRunnableFunc(func(ctx context.Context, c conversation) (conversation, error) {
+		answer := func(text string) (conversation, error) {
+			c.Turns = append(c.Turns, turn{Agent: "refund", Output: text})
 			return c, nil
 		}
 		owned, err := agent(ctx)
@@ -300,8 +369,8 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[multi
 		}
 		approver := "rule:auto"
 		if string(reg.Value) == "true" {
-			info, _ := json.Marshal(map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"})
-			raw, err := durable.AwaitInput(ctx, "refund-review", info, func(raw json.RawMessage) error {
+			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"}
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, func(raw json.RawMessage) error {
 				var in reviewInput
 				if json.Unmarshal(raw, &in) != nil || (in.Approved && in.Approver == "") {
 					return errors.New("审核输入需要 approved，批准时需要 approver")
@@ -381,12 +450,12 @@ func refundApproval(ctx context.Context, w io.Writer, k *kit) error {
 		return err
 	}
 	member := book.member(refundAgent)
-	next, err := multiagent.TextNext(member)
+	next, err := routeByFirstLine(member)
 	if err != nil {
 		return err
 	}
-	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[multiagent.Conversation]{
-		Supervisor: triage, Members: []multiagent.Step[multiagent.Conversation]{member}, Next: next, MaxRounds: 2,
+	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[conversation]{
+		Supervisor: triage, Members: []multiagent.Step[conversation]{member}, Next: next, MaxRounds: 2,
 	})
 	if err != nil {
 		return err
@@ -400,8 +469,8 @@ func refundApproval(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	snap, err := d.Run(runCtx, runID, multiagent.Conversation{Input: "订单 A1 申请退款 800 元"}, "")
-	if !errors.Is(err, agentErrors.ErrApprovalRequired) || len(snap.Interrupts) != 1 {
+	snap, err := d.Run(runCtx, runID, conversation{Input: "订单 A1 申请退款 800 元"}, "")
+	if !errors.Is(err, durable.ErrApprovalRequired) || len(snap.Interrupts) != 1 {
 		return fmt.Errorf("应等待审核，得到 %v", err)
 	}
 	_, _ = fmt.Fprintf(w, "  等待审核：%s\n", snap.Interrupts[0].Info)
@@ -424,7 +493,7 @@ func delegation(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	members, err := multiagent.SupervisorTools(
+	members, err := multiagent.HandoffTools(
 		multiagent.Member{Name: "billing", Description: "账单专家", Version: "v1", Factory: billing},
 		multiagent.Member{Name: "tech", Description: "技术专家", Version: "v1", Factory: tech},
 	)
@@ -432,13 +501,13 @@ func delegation(ctx context.Context, w io.Writer, k *kit) error {
 		return err
 	}
 	supervisor, err := k.agent(mocks.NewScriptedClient(
-		mocks.ToolCallReply("委派", mocks.ToolCall("c1", "billing", `{"task":"核对扣款"}`), mocks.ToolCall("c2", "tech", `{"task":"排查登录"}`)),
+		mocks.ToolCallReply("委派", mocks.ToolCall("c1", "billing", `{"goal":{"objective":"核对扣款"}}`), mocks.ToolCall("c2", "tech", `{"goal":{"objective":"排查登录"}}`)),
 		reply("汇总", "已为您退回重复扣款，并请按指引重置密码"),
 	), "supervisor", members...)
 	if err != nil {
 		return err
 	}
-	step, err := multiagent.TextStep("supervisor", supervisor)
+	step, err := textStep("supervisor", supervisor)
 	if err != nil {
 		return err
 	}
@@ -446,14 +515,14 @@ func delegation(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "扣款两次，而且登录不了"})
+	out, err := invoke(ctx, g, conversation{Input: "扣款两次，而且登录不了"})
 	show(w, out)
 	return err
 }
 
-func transferToHuman() *multiagent.Step[multiagent.Conversation] {
-	return &multiagent.Step[multiagent.Conversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c multiagent.Conversation) (multiagent.Conversation, error) {
-		c.Turns = append(c.Turns, multiagent.Turn{Agent: "human", Output: "已转人工，交接上下文含 " + fmt.Sprint(len(c.Turns)) + " 轮记录"})
+func transferToHuman() *multiagent.Step[conversation] {
+	return &multiagent.Step[conversation]{Name: "human", Run: core.NewRunnableFunc(func(_ context.Context, c conversation) (conversation, error) {
+		c.Turns = append(c.Turns, turn{Agent: "human", Output: "已转人工，交接上下文含 " + fmt.Sprint(len(c.Turns)) + " 轮记录"})
 		return c, nil
 	})}
 }
@@ -467,17 +536,17 @@ func invalidDecision(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	next, err := multiagent.TextNext(steps[1])
+	next, err := routeByFirstLine(steps[1])
 	if err != nil {
 		return err
 	}
-	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[multiagent.Conversation]{
+	g, err := multiagent.RouterSupervisor(workflow.Config{}, multiagent.RouterConfig[conversation]{
 		Supervisor: steps[0], Members: steps[1:], Next: next, MaxRounds: 3, Fallback: transferToHuman(),
 	})
 	if err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "重复扣款"})
+	out, err := invoke(ctx, g, conversation{Input: "重复扣款"})
 	show(w, out)
 	return err
 }
@@ -495,7 +564,7 @@ func composedPipeline(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	g := workflow.NewGraph[multiagent.Conversation](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
+	g := workflow.NewGraph[conversation](workflow.Config{MaxSteps: 1 + 2*reviewRounds + 1})
 	for _, s := range append(steps, *transferToHuman()) {
 		if err := multiagent.AddStep(g, s); err != nil {
 			return err
@@ -506,7 +575,7 @@ func composedPipeline(ctx context.Context, w io.Writer, k *kit) error {
 			return err
 		}
 	}
-	reviewExit := func(_ context.Context, c multiagent.Conversation) (string, error) {
+	reviewExit := func(_ context.Context, c conversation) (string, error) {
 		passed, err := parseVerdict(c)
 		if err != nil {
 			return "", err
@@ -521,7 +590,7 @@ func composedPipeline(ctx context.Context, w io.Writer, k *kit) error {
 			}
 		}
 		if rounds >= reviewRounds {
-			return "", fmt.Errorf("%w: review loop limit %d", agentErrors.ErrWorkflowMaxSteps, reviewRounds)
+			return "", fmt.Errorf("%w: review loop limit %d", workflow.ErrWorkflowMaxSteps, reviewRounds)
 		}
 		return "write", nil
 	}
@@ -532,7 +601,7 @@ func composedPipeline(ctx context.Context, w io.Writer, k *kit) error {
 	if err := g.AddBranch("review", route, targets...); err != nil {
 		return err
 	}
-	out, err := invoke(ctx, g, multiagent.Conversation{Input: "我要退款"})
+	out, err := invoke(ctx, g, conversation{Input: "我要退款"})
 	show(w, out)
 	return err
 }

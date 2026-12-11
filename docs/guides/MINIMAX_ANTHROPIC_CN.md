@@ -36,20 +36,20 @@ func NewClient() (*providers.AnthropicProvider, error) {
 }
 ```
 
-返回的客户端实现 `llm.ToolStreamClient`，可交给 `builder.NewSimpleBuilder(client)` 使用。显式传入模型、基地址和 key 后，本机用于其他供应商的 `ANTHROPIC_*` 默认配置不会替换这些值。`Provider()` 标识仍是 `anthropic`，供应商和模型身份需结合实际端点、请求模型与响应模型判断。
+返回的客户端实现 `llm.ToolStreamClient`，可通过 `builder.Spec{Client: client}` 交给 `builder.Build(ctx, spec)` 使用。显式传入模型、基地址和 key 后，本机用于其他供应商的 `ANTHROPIC_*` 默认配置不会替换这些值。`Provider()` 标识仍是 `anthropic`，供应商和模型身份需结合实际端点、请求模型与响应模型判断。
 
 工具循环需要完整保留 assistant 消息的 `ProviderState`，其中包含原生 thinking、签名和 tool_use。Builder 会自动保留；手工续接时应把终态块的 `ToolCalls`、`ProviderState` 一并放入下一轮 assistant 消息，再追加对应工具结果。`MiniMax-M3.1-Flash` 的思考 Token 计入输出上限；不要发送 `thinking.type=disabled`。供应商的具体限制以官方说明为准。
 
-若工具结果本身就是完整答案，可显式使用 `WithReturnDirectTools`。完整 JSON 直返与要求模型只输出回执是不同契约，调用方应按业务需求选择。
+若工具结果本身就是完整答案，可显式配置 `LoopConfig.ReturnDirectTools`。完整 JSON 直返与要求模型只输出回执是不同契约，调用方应按业务需求选择。
 
 
 ## 精确参数与回执验收
 
 精确标识和小数应声明为 `type: "string"`，宿主按可信业务参考值逐字段验证；仅在解码端保留 `json.Number` 无法找回上游已截短的位数。
 
-需要模型按指定格式回答时，复用 `WithTurnStopping` 检查最终文本，最多纠正一次，仍错误就返回失败。评测参考实现为 [`agentbench.ToolContract`](../../evaluation/agentbench/tool_contract.go)，完整装配与重放见[回归测试](../../evaluation/agentbench/tool_contract_test.go)。`CheckArguments` 应接入 Dispatcher 授权和工具执行两处；`CheckAnswer` 应在返回权威终态前再次调用。该验收器针对本组合成字段，实际业务应替换为自己的 Schema、可信数据和权限规则。
+需要模型按指定格式回答时，复用 `HooksConfig.TurnStopping` 检查最终文本，最多纠正一次，仍错误就返回失败。评测参考实现为 [`agentbench.ToolContract`](../../evaluation/agentbench/tool_contract.go)，完整装配与重放见[回归测试](../../evaluation/agentbench/tool_contract_test.go)。`CheckArguments` 应接入 Dispatcher 授权和工具执行两处；`CheckAnswer` 应在返回权威终态前再次调用。该验收器针对本组合成字段，实际业务应替换为自己的 Schema、可信数据和权限规则。
 
-可采用 `WithMaxIterations(5)` 为停止钩子预留步骤，同时通过根预算限制 `MaxModelRequests: 3`、`MaxToolCalls: 1`，再设置请求超时。第二次错误格式应终止，不提取 JSON 字段充当模型回答成功；中间流文本仍可能已经输出。改变验收规则时，更新持久化 scope 和预算版本，避免直接复用旧策略终态。
+可配置 `LoopConfig.MaxIterations: 5` 为停止钩子预留步骤，同时通过根预算限制 `MaxModelRequests: 3`、`MaxToolCalls: 1`，再设置请求超时。第二次错误格式应终止，不提取 JSON 字段充当模型回答成功；中间流文本仍可能已经输出。改变验收规则时，更新持久化 scope 和预算版本，避免直接复用旧策略终态。
 
 ## 有界定期回归
 

@@ -62,11 +62,11 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 ## 特性
 
 - **Skills 加载**：独立的只读 `skills.Catalog` 提供元数据、正文和附属资源读取，可选 `load_skill` 工具适配。见 [Skills 指南](docs/guides/SKILLS_CN.md)。
-- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream`、`Batch`、`Pipe` 共用同一执行源，工具、检索、中间件与回调走同一路径。
+- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream`、`Batch`、`Pipe` 共用同一执行源，工具、检索、中间件与钩子走同一路径。
 - **原生工具循环**：模型在一次流式请求中选择工具或直接回答（OpenAI、DeepSeek、Gemini、Anthropic Provider 及 Kimi、SiliconFlow、Ollama 预设）；可选并发工具调用与直接返回工具。
-- **循环扩展点**：PreStep、Request、RequestError、TurnStopping 钩子，提示词段落与上下文，以及接受 Steer/Inject/Redirect/Followup 的运行句柄 `Handle`。
+- **循环扩展点**：PreStep、Request、RequestError、Response、TurnStopping 钩子，提示词段落与上下文，以及接受 Steer/Inject/Redirect/Followup 的运行句柄 `Handle`。
 - **持久执行**：`core/durable` 记录模型回合与工具调用；`workflow.Graph` 编译带分支、并行汇合、有界循环与审批恢复的类型化图。
-- **人工介入**：审批暂停处经 `DurableGraph.Resume` 接收校验后的人工输入；节点、并行分支、可中断工具与嵌套子图可用 `durable.AwaitInput` 在执行中途暂停，从检查点恢复。见 [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md)。
+- **人工介入**：审批暂停处经 `DurableGraph.Resume` 接收校验后的人工输入；节点、并行分支、可中断工具与嵌套子图可用 `durable.Await[T]`（配合类型化 `durable.WaitToken[T]`）在执行中途暂停，从检查点恢复。见 [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md)。
 - **执行治理**：根预算（`core/budget`）、带审批、守卫与准入限制的 `tools.Dispatcher`/`Pipeline`、工具结果卸载、会话日志（`core/session`）。
 - **LLM 提供商**：OpenAI（及兼容端点）、DeepSeek、Gemini 支持 `AsRunnable` 与原生工具循环；Kimi、SiliconFlow、Ollama 是 OpenAI 兼容预设，Anthropic 基于官方 SDK，支持相同。见[提供商对照](docs/README_CN.md#llm-提供商)。
 - **可观测性**：只读执行事件（`core/observe`）与 OpenTelemetry 集成（`observability`）。
@@ -100,11 +100,14 @@ func main() {
         log.Fatal(err)
     }
 
-    agent, err := builder.NewSimpleBuilder(client).
-        WithSystemPrompt("你是一个有帮助的助手。").
-        WithMaxIterations(6).
-        WithTimeout(30 * time.Second).
-        Build()
+    agent, err := builder.Build(context.Background(), builder.Spec{
+        Client:       client,
+        SystemPrompt: "你是一个有帮助的助手。",
+        Loop: builder.LoopConfig{
+            MaxIterations: 6,
+            Timeout:       30 * time.Second,
+        },
+    })
     if err != nil {
         log.Fatal(err)
     }
@@ -132,14 +135,25 @@ weather := tools.NewFunctionTool(
     },
 )
 
-agent, err := builder.NewSimpleBuilder(client).
-    WithSystemPrompt("你可以查询天气。").
-    WithTools(weather).
-    WithMaxIterations(6). // 包含最终回答
-    WithRequestError(3, builder.RetryTransient(3, func(retry int) time.Duration {
-        return time.Duration(retry) * 200 * time.Millisecond
-    })).
-    Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "你可以查询天气。",
+    Tools:        []interfaces.Tool{weather},
+    Loop: builder.LoopConfig{
+        MaxIterations:        6, // 包含最终回答
+        MaxRequestRecoveries: 3,
+    },
+    Hooks: builder.HooksConfig{
+        RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{
+            {
+                Spec: tools.HookSpec{Name: "retry-transient"},
+                Hook: builder.RetryTransient(3, func(retry int) time.Duration {
+                    return time.Duration(retry) * 200 * time.Millisecond
+                }),
+            },
+        },
+    },
+})
 if err != nil {
     return err
 }
@@ -164,7 +178,7 @@ for chunk := range chunks {
         fmt.Print(chunk.Event.Delta) // 暂态文本，可能出现在工具调用之前
     }
     if chunk.Done {
-        fmt.Println(chunk.Data.Result) // 经过中间件和回调后的最终结果
+        fmt.Println(chunk.Data.Result) // 经过中间件后的最终结果
     }
 }
 return ctx.Err()
@@ -184,29 +198,30 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 
 ### 基于证据的 RAG
 
-`WithRetriever(retriever, builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000})` 在每次请求时检索证据，并在输出元数据 `retrieval_sources` 中返回来源。检索器实现 `interfaces.DocumentRetriever`，现成实现位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)。参见 [RAG 与流式指南](docs/guides/GROUNDED_RAG_AND_STREAMING_CN.md)。
+设置 `Spec.Retriever` 与 `Spec.Retrieval`（`builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000}`）在每次请求时检索证据，并在输出元数据 `retrieval_sources` 中返回来源。检索器实现 `interfaces.DocumentRetriever`，现成实现位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)。参见 [RAG 与流式指南](docs/guides/GROUNDED_RAG_AND_STREAMING_CN.md)。
 
 ### 运行句柄与循环钩子
 
-客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`）。钩子（`WithPreStep`、`WithIdentifiedPreStep`、`WithRequestHook`、`WithRequestError`、`WithTurnStopping`、`WithPromptSections`、`WithPromptContexts`）、工具结果卸载（`WithOffload`）与会话日志（`WithSessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
+客户端实现 `llm.ToolStreamClient` 且配置了工具时，`agent.Start(ctx, input)` 在后台运行并返回 `*builder.Handle`（`Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`、`PendingInputs`）。`PendingInputs` 是排队中、尚未领取的输入快照，不是持久投递回执。钩子（`Hooks.PreStep`、`Hooks.ToolFilters`、`Hooks.RequestHooks`、`Hooks.RequestErrorHooks`、`Hooks.ResponseHooks`、`Hooks.TurnStopping`、`Context.PromptSections`、`Context.PromptContexts`）、工具结果卸载（`Context.Offloads`）与会话日志（`Context.SessionLog`）见 [builder README](builder/README_CN.md)、[上下文治理指南](docs/guides/CONTEXT_POLICY_CN.md) 与 [core/session](core/session/README_CN.md)。
 
 ### 持久执行与编排
 
 - [人工介入](docs/guides/HUMAN_IN_THE_LOOP_CN.md)：审批时接收人工输入、执行中途中断、检查点与故障语义；离线示例：`examples/human-in-the-loop`、`examples/human-in-the-loop-interrupt`。
 - [原生编排](docs/guides/NATIVE_ORCHESTRATION_CN.md)：`workflow.Graph`、持久图 `AsRunnable`、分支级恢复与 `tools.Dispatcher`。
 - [工作流](workflow/README_CN.md)：类型化图、分支、并行汇合与有界循环。
-- [多 Agent 预置模式](docs/guides/MULTI_AGENT_PATTERNS_CN.md)：`multiagent` 包在 `workflow` 之上提供 Sequential、Loop、RouterSupervisor、`ParallelStep`、`SupervisorTools` 与文本接力层；离线示例：`go run ./examples/multi-agent-patterns`。
-- [可组合编排](docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)：用 `tools.NewRunnableToolFactory` 把子 Agent 或 `workflow.DurableGraph` 包装为工具；子流程等待审批时，父流程以 `builder.ErrWaiting` 挂起。
-- [宿主接入](docs/guides/HOST_INTEGRATION_CN.md)：`execution.NewScope` + `execution.ConfigureBuilder` + `BuildContext`；离线示例：`go run ./examples/execution-scope`。
+- [多 Agent 用量统计](docs/guides/MULTI_AGENT_USAGE_CN.md)：`Identity.UsageHook` 按次接收 token 并累计统计，Agent 身份与统一计费；示例：[goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage)。
+- [多 Agent 预置模式](docs/guides/MULTI_AGENT_PATTERNS_CN.md)：`multiagent` 包在 `workflow` 之上提供 Sequential、Loop、RouterSupervisor、`ParallelStep`、结构化交接与隔离（`HandoffPacket` / `HandoffTools`）及独立对抗评审（`AdversarialReview`）；离线示例：`go run ./examples/multi-agent-patterns`。
+- [可组合编排](docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)：用 `tools.NewRunnableToolFactory` 把子 Agent 或 `workflow.DurableGraph` 包装为工具；子流程等待审批时，父流程以 `builder.ErrAgentWaiting` 挂起。
+- [宿主接入](docs/guides/HOST_INTEGRATION_CN.md)：`execution.NewScope` + `execution.ConfigureSpec` + `builder.Build`；离线示例：`go run ./examples/execution-scope`。
 - [扩展契约](docs/guides/EXTENSION_CONTRACT_CN.md)与[执行治理](docs/guides/EXECUTION_GOVERNANCE_CN.md)：预算、诊断与资源限制。
 
 ## 包一览
 
 | 包 | 说明 |
 |----|------|
-| [builder](builder/) | 流式构建 Agent、原生工具循环、钩子、`Handle` |
+| [builder](builder/) | 声明式 `Spec` 构建 Agent、原生工具循环、钩子、`Handle` |
 | [builder/contextpolicy](builder/contextpolicy/) | 工具结果卸载（`Offload`） |
-| [core](core/) | `Runnable`/`StreamRunnable`、回调、状态；子包 `durable`、`budget`、`session`、`observe`、`middleware` |
+| [core](core/) | `Runnable`/`StreamRunnable`、panic 处理、状态；子包 `durable`、`budget`、`session`、`observe`、`middleware` |
 | [execution](execution/) | 宿主作用域：运行与会话身份、日志、预算、期限、观察者 |
 | [workflow](workflow/) | 类型化图编译与持久图 |
 | [llm](llm/) | 客户端接口与选项；`llm/providers` 为各提供商实现 |
@@ -218,7 +233,7 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 | [evaluation/agentbench](evaluation/agentbench/README.md) | 可复现的任务评测 |
 | [testing](testing/) | Mock、测试工具与会话日志回放 |
 
-其他包：`cache`、`errors`、`interfaces`、`parsers`、`store`、`middleware`、`devtools`、`utils`。
+其他包：`cache`、`errors`、`interfaces`、`parsers`、`store`、`devtools`、`utils`。
 
 ## 文档
 

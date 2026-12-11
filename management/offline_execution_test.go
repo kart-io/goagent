@@ -13,7 +13,6 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -82,7 +81,7 @@ func TestOfflineExecutionTaskOutcomes(t *testing.T) {
 		{name: "成功", result: mg.RunResult{Outcome: "completed", Output: []byte(`{"结果":"完成"}`)}, state: mg.Succeeded},
 		{name: "业务失败", result: mg.RunResult{Outcome: "failed", ErrorKind: "business_rejected"}, state: mg.Failed, errorKind: "business_rejected"},
 		{name: "执行报错", err: errors.New("离线执行失败"), state: mg.Failed, errorKind: "execution"},
-		{name: "回放时意图已变", err: fmt.Errorf("模型回合: %w", agentErrors.ErrOperationIntentChanged), state: mg.Failed, errorKind: "intent_changed"},
+		{name: "回放时意图已变", err: fmt.Errorf("模型回合: %w", durable.ErrOperationIntentChanged), state: mg.Failed, errorKind: "intent_changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -222,7 +221,7 @@ func TestOfflineExecutionApprovalDecisions(t *testing.T) {
 			ap := page.Items[0]
 			require.Equal(t, waiting.Waits[0], ap.Wait)
 			_, err = f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "绕过审批", TaskID: task.ID, ExpectedRevision: waiting.Revision, WaitID: point.ID, Input: []byte(`"approve"`)})
-			require.ErrorIs(t, err, agentErrors.ErrManagementApprovalRequired)
+			require.ErrorIs(t, err, mg.ErrManagementApprovalRequired)
 			req := mg.DecisionRequest{IdempotencyKey: "审批决定", ApprovalID: ap.ID, ExpectedRevision: ap.Revision, Decision: tc.decision, Reason: "离线审核结论"}
 			decided, err := f.Service.DecideApproval(ctx, f.Actor, req)
 			require.NoError(t, err)
@@ -250,7 +249,7 @@ func TestOfflineExecutionApprovalDecisions(t *testing.T) {
 			req.IdempotencyKey = "重复决定"
 			req.ExpectedRevision = stored.Revision
 			_, err = f.Service.DecideApproval(ctx, f.Actor, req)
-			require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, err, mg.ErrManagementConflict)
 			offlineExecutionWaitCommands(t, f, task.ID)
 			require.Len(t, offlineExecutionDocuments(t, f, "commands", mg.Query{TaskID: task.ID}), 2)
 			offlineExecutionReleased(t, f, se)
@@ -320,10 +319,10 @@ func TestOfflineExecutionCancel(t *testing.T) {
 				ap := page.Items[0]
 				require.Equal(t, "superseded", ap.State)
 				_, err = f.Service.DecideApproval(ctx, f.Actor, mg.DecisionRequest{IdempotencyKey: "取消后审批", ApprovalID: ap.ID, ExpectedRevision: ap.Revision, Decision: "approve"})
-				require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+				require.ErrorIs(t, err, mg.ErrManagementConflict)
 			}
 			_, err = f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "取消后恢复", TaskID: task.ID, ExpectedRevision: got.Revision, WaitID: "cancel-wait", Input: []byte(`{}`)})
-			require.ErrorIs(t, err, agentErrors.ErrManagementConflict)
+			require.ErrorIs(t, err, mg.ErrManagementConflict)
 			offlineExecutionReleased(t, f, se)
 		})
 	}
@@ -498,8 +497,10 @@ func TestOfflineExecutionPruneDependencies(t *testing.T) {
 	counts, err = f.Service.Prune(ctx, f.Actor)
 	require.NoError(t, err)
 	require.Equal(t, 1, counts["tasks"])
+	require.Equal(t, 1, counts["outbox"], "已确认的投递应随任务回收")
+	require.Empty(t, offlineExecutionDocuments(t, f, "outbox", mg.Query{}))
 	_, err = f.Service.GetTask(ctx, f.Actor, finished.ID)
-	require.ErrorIs(t, err, agentErrors.ErrManagementNotFound)
+	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 	for _, kind := range []string{"commands", "attempts", "approvals"} {
 		require.Empty(t, offlineExecutionDocuments(t, f, kind, mg.Query{TaskID: finished.ID}), "应回收依赖记录 %s", kind)
 	}
@@ -621,7 +622,7 @@ func TestOfflineExecutionDurableInputRejectionAndApproval(t *testing.T) {
 			ctx = durable.WithResume(ctx, key, input)
 		}
 		ctx = durable.AllowInterrupt(ctx)
-		amount, err := durable.AwaitInput(ctx, "amount", inputInfo, func(raw json.RawMessage) error {
+		amount, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("amount"), inputInfo, func(raw json.RawMessage) error {
 			var n int
 			if json.Unmarshal(raw, &n) != nil || n <= 0 {
 				return errors.New("必须为正整数")
@@ -632,7 +633,7 @@ func TestOfflineExecutionDurableInputRejectionAndApproval(t *testing.T) {
 			// 重复等待叶子应合并为同一个等待点，不能重复建审批或增加等待代次。
 			return mg.RunResult{}, errors.Join(err, err)
 		}
-		_, err = durable.AwaitInput(ctx, "confirm", approvalInfo, nil)
+		_, err = durable.Await(ctx, durable.WaitToken[json.RawMessage]("confirm"), approvalInfo, nil)
 		if err != nil {
 			return mg.RunResult{}, err
 		}
@@ -716,7 +717,7 @@ type offlineExecutionResumePolicy struct {
 
 func (p *offlineExecutionResumePolicy) Authorize(ctx context.Context, actor mg.Actor, action string, ref mg.ResourceRef) error {
 	if action == "task.resume" && p.denied.Load() {
-		return agentErrors.ErrManagementForbidden
+		return mg.ErrManagementForbidden
 	}
 	return p.TenantAuthorizer.Authorize(ctx, actor, action, ref)
 }

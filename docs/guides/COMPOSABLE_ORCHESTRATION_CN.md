@@ -31,7 +31,7 @@ go run ./orchestration/composed-order /tmp/goagent-order-demo
 
 `Snapshot` 分开报告 ReservedRequests、KnownUsageEntries、UnknownUsageEntries、KnownTokens。未知包含预留后没有证据的条目，不能当作零费用；子输出的 TokenUsage 不再作为另一笔请求加入根账本。输出 `root_budget` 是根快照，`new_model_invocations` 是本次执行范围新增实际调用数，`model_calls` 是本层逻辑回合数。父子并行时以根账本及 transport 计数为准。Provider 内部重试、宿主自定义客户端或隐藏模型调用需宿主另行管控；这个预算限制统一入口的请求次数。
 
-根账本统一支持归属查询：WithAgentID 标识角色，Attribution 按调用/角色给出 Self、Inclusive 与未知字段；Observer 的 model_attempt_start/model_usage 提供逐尝试元数据。没有格式切换或降级模式，接入见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。原审核记录实施前状态。
+根账本统一支持归属查询：`IdentityConfig.AgentID` 标识角色，Attribution 按调用/角色给出 Self、Inclusive 与未知字段；Observer 的 model_attempt_start/model_usage 提供逐尝试元数据。没有格式切换或降级模式，接入见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。原审核记录实施前状态。
 
 `Remaining(ctx)` 返回尚可预留的模型请求次数（`MaxModelRequests` 减已预留条目）。持久预算在 Store 锁内读取，能看到其他进程的预留。结果只是时点快照，准入仍以 `Reserve` 为准。未绑定预算时 `budget.FromContext` 返回 nil 控制器，对它调用 `Remaining` 返回 `constants.BudgetUnlimited`（目标架构的 `math.MaxInt`）。子预算暂不提供。
 
@@ -49,9 +49,9 @@ go run ./orchestration/composed-order /tmp/goagent-order-demo
 
 ## 上下文结果卸载
 
-上下文改写统一为 PreStep 钩子（见[工具上下文](CONTEXT_POLICY_CN.md)）。`WithOffload(offload)` 把 `contextpolicy.Offload` 装为带身份的 PreStep，读取工具即 `offload` 本身，由宿主与业务工具一起注册；要求 native `llm.ToolStreamClient` 和已配置的业务工具。
+上下文改写统一为 PreStep 钩子（见[工具上下文](CONTEXT_POLICY_CN.md)）。`ContextConfig.Offloads` 将每个 `*contextpolicy.Offload` 装为带身份的 PreStep，读取工具即 `offload` 本身，由宿主与业务工具一起注册；要求 native `llm.ToolStreamClient` 和已配置的业务工具。
 
-`contextpolicy.NewOffload` 消费共享 ResultStore；阈值、保留轮数、分页、排除项、Namespace 均进入 `Identity()`，作为 PreStep 的身份进入持久日志。内存实例采用独立 nonce；持久实例从执行键、回合和工具调用 ID 派生稳定引用。Namespace 必须标识真实后端配置，切换后端需修改它或 Version。证据保留到对其运行键调用 `ResultStore.Release`：非持久执行未提供作用域时，Builder 生成临时作用域并在执行结束后自动释放；宿主经 `WithResultScope` 提供作用域（包括持久执行）时，由宿主在运行不再恢复后释放。释放后该运行键不可复用，迟到的写入返回 `agentErrors.ErrResultScopeReleased`。持久 ResultStore 的底层存储需实现 `durable.Scoped`（`durable.FileStore` 已实现）才支持释放：每次运行一个作用域，释放时整体删除，并为每个已释放运行保留一个 8 字节墓碑。墓碑（内存版是运行键与释放时间）由宿主定期调用 `ResultStore.PruneReleased(ctx, olderThan)` 回收：只删除释放早于 `olderThan` 的墓碑，与写入互斥；阈值内的迟到写入仍被拒绝，回收后的迟到写入不再被拒绝并可能留下残留，因此 `olderThan` 须大于最长的重试或恢复窗口（进程崩溃重启、重试）。跨进程拒绝写入、写入进程被杀后锁自动释放、释放中途崩溃后重试清理均有真实子进程测试覆盖（`builder/contextpolicy/store_process_test.go`、`core/durable/file_store_test.go`），仅适用于同一主机上可靠 flock/rename 的本地文件系统。
+`contextpolicy.NewOffload` 消费共享 ResultStore；阈值、保留轮数、分页、排除项、Namespace 均进入 `Identity()`，作为 PreStep 的 `Version` 进入持久日志。内存实例采用独立 nonce；持久实例从执行键、回合和工具调用 ID 派生稳定引用。Namespace 必须标识真实后端配置，切换后端需修改它或 Version。证据保留到对其运行键调用 `ResultStore.Release`：非持久执行未提供作用域时，Builder 生成临时作用域并在执行结束后自动释放；宿主经 `WithResultScope` 提供作用域（包括持久执行）时，由宿主在运行不再恢复后释放。释放后该运行键不可复用，迟到的写入返回 `contextpolicy.ErrResultScopeReleased`。持久 ResultStore 的底层存储需实现 `durable.Scoped`（`durable.FileStore` 已实现）才支持释放：每次运行一个作用域，释放时整体删除，并为每个已释放运行保留一个 8 字节墓碑。墓碑（内存版是运行键与释放时间）由宿主定期调用 `ResultStore.PruneReleased(ctx, olderThan)` 回收：只删除释放早于 `olderThan` 的墓碑，与写入互斥；阈值内的迟到写入仍被拒绝，回收后的迟到写入不再被拒绝并可能留下残留，因此 `olderThan` 须大于最长的重试或恢复窗口（进程崩溃重启、重试）。跨进程拒绝写入、写入进程被杀后锁自动释放、释放中途崩溃后重试清理均有真实子进程测试覆盖（`builder/contextpolicy/store_process_test.go`、`core/durable/file_store_test.go`），仅适用于同一主机上可靠 flock/rename 的本地文件系统。
 
 持久模式用 `NewDurableResultStore(store)`，读取工具与业务工具一起注册到宿主 Dispatcher，与其他工具一样记入日志（`composed-order` 中的 journalTools 是完整示例）。读取工具未注册或重复注册在 Build 时失败；结果存储不持久或缺少执行键时在首个模型请求前失败。恢复时 PreStep 的结果被回放，Builder 用回放的对话重建引用表。
 
@@ -79,6 +79,6 @@ Graph.Describe 或编译产物可选 Description 返回排序、独立的 `goage
 
 ## 持久 Agent 作用域与升级
 
-所有在持久 context 中执行的 Builder Agent 必须配置 `WithDurableScope("stable-name")`；同一父节点中的逻辑调用名称必须不同且跨重启稳定。`composed-order` 分别使用 `order-review` 和 `policy`，模型日志、工具日志和默认上下文结果引用位于对应 Agent 子作用域；根预算与 OTel context 继续共享。无工具 `llm.Client` 保留 R2 的 `model/answer/0` 日志和预算统计，原生工具循环使用 `model/turn/N`。
+所有在持久 context 中执行的 Agent（经 `builder.Build` 构建）必须配置 `IdentityConfig.DurableScope`（例如 `"stable-name"`）；同一父节点中的逻辑调用名称必须不同且跨重启稳定。`composed-order` 分别使用 `order-review` 和 `policy`，模型日志、工具日志和默认上下文结果引用位于对应 Agent 子作用域；根预算与 OTel context 继续共享。无工具 `llm.Client` 保留 R2 的 `model/answer/0` 日志和预算统计，原生工具循环使用 `model/turn/N`。
 
 检测到旧的无作用域 `model/turn/0` 或 `model/answer/0` 记录时提前拒绝，避免换键重跑。已有目录不能直接当作新运行；先核对业务效果，再制定版本迁移。演示新运行可使用新的空目录，不能通过删除旧评测或检查点来掩盖迁移问题。详细契约见[多 Agent 作用域与入口约束](NATIVE_ORCHESTRATION_CN.md#多-agent-作用域与入口约束)。

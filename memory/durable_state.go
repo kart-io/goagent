@@ -106,14 +106,14 @@ func (s *state) init() {
 }
 
 // errScopeChanged 表示锁住的作用域已不是当前作用域（期间发生了 Purge），这次写入被放弃。
-var errScopeChanged = agentErrors.New(agentErrors.CodeConflict, "长期记忆的作用域已改变（期间发生了 Purge）").WithComponent("memory")
+var errScopeChanged = agentErrors.New(agentErrors.KindConflict, "长期记忆的作用域已改变（期间发生了 Purge）")
 
 // errStateFull 表示提交会让 state 变大并超过 MaxStateBytes。
 const errStateFull = sentinel("长期记忆的数据量超过上限")
 
 // scopeRemoved 把作用域删除统一视为作用域改变：两者都说明期间发生了 Purge。
 func scopeRemoved(err error) error {
-	if errors.Is(err, agentErrors.ErrScopeRemoved) {
+	if errors.Is(err, durable.ErrScopeRemoved) {
 		return errScopeChanged
 	}
 	return err
@@ -129,7 +129,7 @@ func loadJSON(ctx context.Context, st durable.Store, id string, v any) (bool, []
 		return false, nil, err
 	}
 	if snap.Version != stateVersion || snap.Plan != statePlan {
-		return false, nil, agentErrors.Newf(agentErrors.CodeStateLoad, "长期记忆快照 %q 的版本 %q 无法识别，需要升级", id, snap.Version).WithComponent("memory").WithOperation("load")
+		return false, nil, agentErrors.Newf(agentErrors.KindInternal, "长期记忆快照 %q 的版本 %q 无法识别，需要升级", id, snap.Version)
 	}
 	if err := json.Unmarshal(snap.Data, v); err != nil {
 		return false, nil, fmt.Errorf("长期记忆快照 %q：%w", id, err)
@@ -195,7 +195,7 @@ func (m *Memory) mutate(ctx context.Context, ns []string, expectScope string, fn
 	}
 	for attempt := 1; ; attempt++ {
 		s, h, err := m.mutateOnce(ctx, ns, expectScope, fn, o)
-		if errors.Is(err, agentErrors.ErrLeaseLost) && attempt < mutateRetries {
+		if errors.Is(err, durable.ErrLeaseLost) && attempt < mutateRetries {
 			continue
 		}
 		if err != nil {
@@ -286,8 +286,8 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 	nh.Seq, nh.CommitID = h.Seq+1, uuid.NewString()
 	nh.LogicalBytes = h.LogicalBytes + t.logical
 	if limit := m.cfg.MaxStateBytes; !o.shrinking && nh.LogicalBytes > limit && nh.LogicalBytes > h.LogicalBytes {
-		return state{}, head{}, agentErrors.Wrap(errStateFull, agentErrors.CodeStateSave,
-			fmt.Sprintf("长期记忆的数据量 %d 字节超过上限 %d：调小 Retention.MaxRecords 或缩短保留期", nh.LogicalBytes, limit)).WithComponent("memory").WithOperation("mutate")
+		return state{}, head{}, agentErrors.Wrap(errStateFull, agentErrors.KindInternal,
+			fmt.Sprintf("长期记忆的数据量 %d 字节超过上限 %d：调小 Retention.MaxRecords 或缩短保留期", nh.LogicalBytes, limit))
 	}
 	ov := v.ov.merge(t.overlay(nh.Seq))
 	if ov.erasing() && nh.ErasePending.IsZero() {
@@ -307,7 +307,7 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.commitTimeout)
 	defer cancel()
 	if err := m.commitHead(commitCtx, st, nh); err != nil {
-		if errors.Is(err, agentErrors.ErrMemoryCommitUnknown) {
+		if errors.Is(err, ErrMemoryCommitUnknown) {
 			m.cache.drop(key)
 		}
 		return state{}, head{}, err
@@ -381,7 +381,7 @@ func (m *Memory) readView(ctx context.Context, ns []string) (string, view, error
 			return meta.Current, v, nil
 		}
 	}
-	return "", view{}, agentErrors.Newf(agentErrors.CodeConflict, "长期记忆的作用域或基础快照在读取期间反复改变").WithComponent("memory").WithOperation("read")
+	return "", view{}, agentErrors.Newf(agentErrors.KindConflict, "长期记忆的作用域或基础快照在读取期间反复改变")
 }
 
 func (m *Memory) readScope(ctx context.Context, ns []string, scope string) (view, error) {
@@ -393,7 +393,7 @@ func (m *Memory) readScope(ctx context.Context, ns []string, scope string) (view
 			return v, nil
 		}
 	}
-	if errors.Is(err, agentErrors.ErrScopeRemoved) {
+	if errors.Is(err, durable.ErrScopeRemoved) {
 		return view{}, nil
 	}
 	return view{}, err

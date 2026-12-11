@@ -12,26 +12,9 @@
 
 检查器还约束 `constants/` 内的错误常量归属：`Err*`、`ErrorField*`、`Code*` 及已知 LLM 失败提示须移入 `errors/`；HTTP 状态码、错误字段和错误事件等协议约定可保留。
 
-## 错误构造与独立边界
+## 错误模型与行为接口
 
-框架生产代码的业务错误使用 `github.com/kart-io/goagent/errors` 的 `AgentError` 构造函数，提供错误码及组件、操作或参数信息。稳定控制信号由该包集中定义为不可变的 `SentinelError`，调用方直接引用中央哨兵并使用标准库 `errors.Is/As`；同码的不同哨兵仍保持独立身份。原错误入口迁移后删除，不保留兼容变量。
-
-检查器按实际导入路径识别标准库 `errors`，拒绝框架代码中的 `errors.New` 引用，包含显式导入别名及把构造函数赋给变量的写法；同时拒绝标准库 `errors` 的点导入。局部同名变量、框架包自己的 `errors.New`、标准库 `errors.Is/As/Join` 不受影响。
-
-无真实 `%w` 动词的业务 `fmt.Errorf` 使用框架 `Newf` 或专用构造器，补齐分类和组件/操作信息。标准 `fmt.Errorf` 只保留明确的错误链包装（包括给构造函数加括号的直接调用），支持索引参数和多个 `%w`；`%%w` 是文本转义，不算包装；超长宽度/精度按标准 fmt 的数字解析终止规则处理，不能把无实际包装的格式放行。检查器按实际 `fmt` 导入路径识别别名，拒绝点导入、构造函数间接引用和不能静态确认包装格式的写法。已有 `%w` 不额外改成新业务类别，保留错误链顺序、哨兵身份与等待叶子。
-
-以下目录保留独立错误模型，允许标准库错误构造：
-
-| 范围 | 原因 |
-|---|---|
-| `errors/` | 中央错误模型的实现位置 |
-| `codec/` | 独立格式转换入口，不反向依赖框架错误实现 |
-| `harness/env/` | 无框架内部依赖的通用环境接口 |
-| `examples/`、`scripts/`、顶层 `cmd/` | 示例和命令行的本地参数、运行错误 |
-| `evaluation/` 内含 `cmd/` 目录段的命令行 | 基准运行器的命令行错误；`evaluation/budget.go` 等框架源码仍检查 |
-| `testing/`、`core/durable/storetest/`、`*_test.go` | 独立测试工具和故障注入；测试文件继续执行格式库导入检查 |
-
-允许范围按目录段判断：`harness/env_extra/` 和 `core/cmd/` 不因名称相近而豁免。此规则不改变标准库 context、fs、io 错误的身份或错误链语义。
+框架业务错误通过 `github.com/kart-io/goagent/errors` 的行为接口（`Kinded`、`Fault`、`Public`、`Retryable`、`ModelVisible`）统一提取错误类别、是否为故障、对外消息、可重试性与模型可见消息，`*errors.Error` 是这些接口的通用实现。子包可自由使用标准库 `errors.New`、`fmt.Errorf` 与轻量领域错误类型，仅在需要统一分类或结构化元数据时实现行为接口或构造 `*errors.Error`。`errors` 包只依赖标准库（含 `log/slog`）与 `constants`，不耦合第三方日志库。
 
 ## 分层
 
@@ -44,7 +27,7 @@
 | 2 | `llm`、`store`、`revision`、`harness`、`core/durable`、`core/middleware`、`core/session`、`core/budget`、`core/observe` |
 | 3 | `core`（其余子包） |
 | 4 | `tools`、`workflow`、`memory`、`observability` |
-| 5 | `builder`、`a2a`、`mcp`、`middleware`、`devtools` |
+| 5 | `builder`、`a2a`、`mcp`、`devtools` |
 | 6 | `execution`、`multiagent`、`plugin`、`evaluation` |
 | 7 | `management`、`testing`、`scripts`、`cmd`、`examples` |
 
@@ -63,13 +46,11 @@
 | `cache/` | 除 `cache/...`、`codec/...`、`constants` 与根 `errors` 以外的内部包；不允许 `errors/...` 子包 |
 | `codec/` | 除 `codec/...` 以外的 GoAgent 内部包（统一格式转换入口，只依赖标准库、YAML 库、mapstructure 与彼此） |
 | 除 `codec/` 外的全部代码（含测试与 `examples/`） | `encoding/json`、`encoding/json/v2`、`encoding/json/jsontext`、`encoding/xml`、YAML 库（`go.yaml.in/yaml/...`、`gopkg.in/yaml.*`、`sigs.k8s.io/yaml`、`goccy/go-yaml`）、mapstructure，以及 sonic、json-iterator、go-json、easyjson、gjson、sjson、jsonparser、go-toml、BurntSushi/toml。数据格式转换统一用 `codec/json`、`codec/yaml` 的 `Marshal`/`Unmarshal`，`json.RawMessage`、`json.Number` 等类型与 `json.Strict`、`json.Indent` 等选项，格式运行时才确定时用 `codec`；测试文件只检查此条，其余分层规则只约束非测试代码 |
-| `core/` | `tools`、`middleware`、`parsers`、`builder`、`skills`、`revision`（顶层目录，`core/middleware` 不受影响） |
+| `core/` | `tools`、`parsers`、`builder`、`skills`、`revision`（顶层目录） |
 | `revision/` | 除 `revision/...`、`skills/...`、`codec/...`、`errors` 与 `constants` 以外的内部包 |
-| `builder/` | `middleware` |
-| `parsers/` | `middleware` |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`middleware`、`observability`、`devtools`、`harness`、`multiagent` | 顶层 `execution` |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`middleware`、`observability`、`multiagent` | 顶层 `plugin`（能力装配层） |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`middleware`、`observability`、`devtools`、`harness` | 顶层 `multiagent`（多 Agent 预置模式） |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness`、`multiagent` | 顶层 `execution` |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`multiagent` | 顶层 `plugin`（能力装配层） |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness` | 顶层 `multiagent`（多 Agent 预置模式） |
 | 非 `examples/` | `examples/...` |
 
 说明：

@@ -49,7 +49,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 ## Behavior Notes
 
 - `Parse` accepts only objects (`null` is rejected). Numbers outside the `float64` range, such as `1e400`, make it return `false`.
-- `Validate` checks `json.Number` values exactly for `integer`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf`. If the schema on such a value's path uses other keywords (`anyOf`, `patternProperties`, tuple items, non-local `$ref`, etc.), it returns an error. Some valid values are rejected conservatively because structural validation looks at the rounded value first; errors use code `errors.CodeToolValidation` and are meant to be handed back to the model.
+- `Validate` checks `json.Number` values exactly for `integer`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf`. If the schema on such a value's path uses other keywords (`anyOf`, `patternProperties`, tuple items, non-local `$ref`, etc.), it returns an error. Some valid values are rejected conservatively because structural validation looks at the rounded value first; errors use kind `errors.KindInvalidInput` and are meant to be handed back to the model.
 - `Float64` rounds a `json.Number` to the nearest `float64`.
 
 ## See Also

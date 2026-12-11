@@ -44,7 +44,7 @@ func run(dir string) error {
 	}
 	fmt.Println(loaded.Body)
 	fmt.Printf("资源：%v\n", loaded.Files)
-	// 同一个 Catalog 也能注册到 Builder.WithTools，生命周期由宿主维护。
+	// 同一个 Catalog 也能放入 builder.Spec.Tools，生命周期由宿主维护。
 	tool := skilltool.New(catalog)
 	out, err := tool.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"name": "faq", "file": "references/refunds.md"}})
 	if err != nil {

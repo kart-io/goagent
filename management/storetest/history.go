@@ -9,7 +9,6 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 )
 
@@ -104,6 +103,6 @@ func RunHistoryConformance(t *testing.T, newReader func(t *testing.T) (mg.Histor
 	})
 	t.Run("negative limit is invalid", func(t *testing.T) {
 		_, err := reader.History(ctx, id, 0, -1, nil)
-		require.ErrorIs(t, err, agentErrors.ErrManagementInvalid)
+		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	})
 }

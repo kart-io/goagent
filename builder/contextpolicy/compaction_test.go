@@ -2,28 +2,29 @@ package contextpolicy
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
-// summaryModel 记录收到的摘要请求，按 reply 返回摘要或错误。
+// summaryModel 记录收到的摘要请求，按 reply 返回摘要或错误；failures 大于 0 时只有前 failures 次返回 err。
 type summaryModel struct {
 	reply    string
 	err      error
+	failures int
 	requests []*llm.CompletionRequest
 }
 
 func (m *summaryModel) Provider() constants.Provider { return constants.Provider("fake") }
 func (m *summaryModel) CompleteStream(_ context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	m.requests = append(m.requests, req)
-	if m.err != nil {
+	if m.err != nil && (m.failures == 0 || len(m.requests) <= m.failures) {
 		return nil, m.err
 	}
 	ch := make(chan *llm.StreamChunk, 2)
@@ -80,12 +81,29 @@ func TestCompactionReduce(t *testing.T) {
 			},
 		},
 		{
-			name: "摘要失败退化为省略说明", model: &summaryModel{err: errors.New("模型不可用")}, max: 100,
-			check: func(t *testing.T, _, out []llm.Message, _ *summaryModel) {
+			name: "摘要失败退化为省略说明且只写错误类别", model: &summaryModel{err: agentErrors.New(agentErrors.KindInvalidInput, "模型不可用 https://api.example/v1 req-123")}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
 				body := SummaryBody(out[1].Content)
-				require.Contains(t, body, "模型不可用")
+				require.NotContains(t, body, "模型不可用")
+				require.NotContains(t, body, "req-123")
+				require.Contains(t, body, "摘要生成失败（"+string(agentErrors.KindInvalidInput)+"）")
 				require.Contains(t, body, "lookup 1 次")
 				require.Contains(t, body, constants.ToolRecallHistory)
+				require.Len(t, model.requests, 1, "不可重试的错误不重试")
+			},
+		},
+		{
+			name: "可重试错误重试一次后成功", model: &summaryModel{reply: "已查询订单", err: agentErrors.New(agentErrors.KindUnavailable, "限流"), failures: 1}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
+				require.Equal(t, "已查询订单", SummaryBody(out[1].Content))
+				require.Len(t, model.requests, 2)
+			},
+		},
+		{
+			name: "可重试错误只重试一次", model: &summaryModel{err: agentErrors.New(agentErrors.KindUnavailable, "限流")}, max: 100,
+			check: func(t *testing.T, _, out []llm.Message, model *summaryModel) {
+				require.Contains(t, SummaryBody(out[1].Content), "摘要生成失败（"+string(agentErrors.KindUnavailable)+"）")
+				require.Len(t, model.requests, 2)
 			},
 		},
 		{
@@ -237,7 +255,7 @@ func TestCustomImageTokens(t *testing.T) {
 
 func TestNegativeImageTokensRejected(t *testing.T) {
 	_, err := NewCompaction(CompactionConfig{MaxTokens: 100, ImageTokens: -1})
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestImageTokensChangeIdentity(t *testing.T) {
@@ -273,4 +291,103 @@ func TestSummaryRequestHasNoImages(t *testing.T) {
 			require.Empty(t, m.Images)
 		}
 	}
+}
+
+// 目标锚点不进入压缩区间：即使超出保留预算也原样留在压缩后的对话里，且不交给摘要模型。
+func TestCompactionKeepsGoalAnchor(t *testing.T) {
+	anchor, err := AnchorMessage(state.GoalAnchor{
+		GoalID:          "g1",
+		Objective:       strings.Repeat("迁移订单库", 20),
+		HardConstraints: []string{"不得停机"},
+	})
+	require.NoError(t, err)
+	require.True(t, IsAnchor(anchor))
+	_, err = AnchorMessage(state.GoalAnchor{GoalID: "g1"})
+	require.Error(t, err)
+
+	conv := longConversation()
+	in := append(append([]llm.Message{}, conv[:2]...), anchor)
+	in = append(in, conv[2:]...)
+	for _, tc := range []struct {
+		name  string
+		model *summaryModel
+	}{{"摘要模型", &summaryModel{reply: "摘要"}}, {"无模型", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate}
+			if tc.model != nil {
+				cfg.Model = tc.model
+			}
+			c, err := NewCompaction(cfg)
+			require.NoError(t, err)
+			out, err := c.Reduce(context.Background(), in, 1)
+			require.NoError(t, err)
+			require.True(t, IsSummary(out[1]))
+			require.Contains(t, out, anchor)
+			if tc.model != nil {
+				require.NotContains(t, tc.model.requests[0].Messages[1].Content, "迁移订单库")
+			}
+			out, changed, err := c.Recover(context.Background(), in)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Contains(t, out, anchor)
+		})
+	}
+}
+
+// 无摘要模型时，省略说明保留工具错误的错误码、调用参数键与错误信息（路径、行号、数值），相同错误合并计数。
+func TestOmittedKeepsErrorSignatures(t *testing.T) {
+	call := func(id string) llm.Message {
+		m := toolRound(id, "deploy")
+		m.ToolCalls[0].Function.Arguments = `{"replicas":3,"path":"/srv/app.yaml"}`
+		return m
+	}
+	bad := `{"error":"invalid_arguments","message":"config.go:42: replicas 3 超过上限 2"}`
+	span := []llm.Message{
+		llm.UserMessage("部署"),
+		call("c1"),
+		{Role: "tool", ToolCallID: "c1", Content: bad},
+		call("c2"),
+		{Role: "tool", ToolCallID: "c2", Content: bad},
+		toolRound("c3", "refund"),
+		{Role: "tool", ToolCallID: "c3", Content: `{"error":"rejected","message":"金额 900 超过审批额度"}`},
+		toolRound("c4", "lookup"),
+		{Role: "tool", ToolCallID: "c4", Content: `{"ok":true}`},
+	}
+	text := omitted(span, nil)
+	for _, want := range []string{"deploy", "invalid_arguments", "path、replicas", "config.go:42: replicas 3 超过上限 2", "2 次", "refund", "rejected", "金额 900 超过审批额度"} {
+		require.Contains(t, text, want)
+	}
+	require.Equal(t, 1, strings.Count(text, "config.go:42"), "相同错误只列一次")
+	require.Equal(t, text, omitted(span, nil))
+}
+
+func TestCompactionCustomPrompts(t *testing.T) {
+	defaultCompaction, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate})
+	require.NoError(t, err)
+
+	model := &summaryModel{reply: "Order checked"}
+	custom, err := NewCompaction(CompactionConfig{
+		MaxTokens:  100,
+		KeepTokens: 20,
+		Model:      model,
+		Estimate:   lengthEstimate,
+		Annotate:   func([]llm.Message) string { return "TODO: ship" },
+		Prompts: &CompactionPrompts{
+			SystemPrompt:    "Summarize conversation.",
+			TranscriptOpen:  "<transcript>\n",
+			TranscriptClose: "</transcript>\n",
+			SummaryPrefix:   "[Summary]\n",
+			AnnotationMark:  "\n\n[Notes]\n",
+		},
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, defaultCompaction.Identity(), custom.Identity(), "自定义提示词配置应改变指纹")
+
+	out, err := custom.Reduce(context.Background(), longConversation(), 1)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(out[1].Content, "[Summary]\nOrder checked\n\n[Notes]\nTODO: ship"))
+	require.Len(t, model.requests, 1)
+	require.Equal(t, "Summarize conversation.", model.requests[0].Messages[0].Content)
+	require.Contains(t, model.requests[0].Messages[1].Content, "<transcript>\n")
+	require.Contains(t, model.requests[0].Messages[1].Content, "</transcript>\n")
 }

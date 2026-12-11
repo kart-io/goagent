@@ -2,7 +2,11 @@ package memory
 
 import (
 	"context"
+	"math"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -15,8 +19,8 @@ import (
 func (m *Memory) Tools() []interfaces.Tool {
 	return []interfaces.Tool{
 		&memoryTool{
-			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。",
-			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
+			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。结果有字符上限，omitted 是因此没有返回的条数，需要时换更具体的 query。",
+			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":2000},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
 			run: func(ctx context.Context, args map[string]any) (any, error) {
 				query, _ := args["query"].(string)
 				found, err := m.Recall(ctx, Query{Text: query, K: int(number(args["k"]))})
@@ -26,7 +30,7 @@ func (m *Memory) Tools() []interfaces.Tool {
 				items := make([]map[string]any, len(found))
 				var names []string
 				for i, r := range found {
-					items[i] = map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": r.Score}
+					items[i] = searchItem(r.Record, r.Score)
 					names = append(names, r.Entities...)
 				}
 				graph, err := m.Related(ctx, query, names, m.cfg.GraphHops, m.cfg.GraphRelations)
@@ -41,7 +45,39 @@ func (m *Memory) Tools() []interfaces.Tool {
 				for i, c := range graph.Communities {
 					topics[i] = map[string]any{"name": c.Name, "summary": c.Summary}
 				}
-				return map[string]any{"memories": items, "relations": facts, "topics": topics}, nil
+				// 与召回块共用 RecallRunes：按排序依次放入，放不下的跳过，后面更短的仍可放入。
+				budget, omitted := m.cfg.RecallRunes, 0
+				fit := func(in []map[string]any) ([]map[string]any, error) {
+					kept := make([]map[string]any, 0, len(in))
+					for _, it := range in {
+						b, err := json.Marshal(it)
+						if err != nil {
+							return nil, err
+						}
+						if n := utf8.RuneCount(b); n <= budget {
+							budget -= n
+							kept = append(kept, it)
+							continue
+						}
+						omitted++
+					}
+					return kept, nil
+				}
+				out := map[string]any{}
+				for _, g := range []struct {
+					key   string
+					items []map[string]any
+				}{{"memories", items}, {"relations", facts}, {"topics", topics}} {
+					kept, err := fit(g.items)
+					if err != nil {
+						return nil, err
+					}
+					out[g.key] = kept
+				}
+				if omitted > 0 {
+					out["omitted"] = omitted
+				}
+				return out, nil
 			},
 		},
 		&memoryTool{
@@ -63,7 +99,7 @@ func (m *Memory) Tools() []interfaces.Tool {
 			run: func(ctx context.Context, args map[string]any) (any, error) {
 				id, _ := args["id"].(string)
 				if id == "" {
-					return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "%s 需要 id", constants.ToolMemoryReplace).WithComponent("memory").WithOperation("tool")
+					return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s 需要 id", constants.ToolMemoryReplace)
 				}
 				r, err := m.saveFromArgs(ctx, args, id)
 				if err != nil {
@@ -96,11 +132,37 @@ func (m *Memory) saveFromArgs(ctx context.Context, args map[string]any, replaces
 	if v, ok := args["importance"]; ok {
 		importance = number(v)
 	}
+	r := Record{ID: uuid.NewString(), Kind: Kind(kind), Content: content, Importance: importance, Pinned: pinned}
+	if err := m.checkRecallable(r); err != nil {
+		return Record{}, err
+	}
 	scope, err := m.saveScope(ctx)
 	if err != nil {
 		return Record{}, err
 	}
-	return m.remember(ctx, Record{Kind: Kind(kind), Content: content, Importance: importance, Pinned: pinned}, scope, replaces)
+	return m.remember(ctx, r, scope, replaces)
+}
+
+func searchItem(r Record, score float64) map[string]any {
+	return map[string]any{"id": r.ID, "kind": r.Kind, "content": r.Content, "valid_from": r.ValidFrom.Format(time.DateTime), "score": score}
+}
+
+// checkRecallable 拒绝模型写入的、按当前 RecallRunes 放不进召回块或单条 memory_search 结果的正文：
+// 这样的记录模型永远读不到。召回行按未钉住的类别标签计算（钉住后标签更短），分数按编码最长的值计算。
+func (m *Memory) checkRecallable(r Record) error {
+	r.Pinned = false
+	if r.Kind == "" {
+		r.Kind = KindFact
+	}
+	b, err := json.Marshal(searchItem(r, -math.MaxFloat64))
+	if err != nil {
+		return err
+	}
+	over := max(utf8.RuneCountInString(recordItem(nil, "", r).line)-(m.cfg.RecallRunes-recallHeaderRunes), utf8.RuneCount(b)-m.cfg.RecallRunes)
+	if over > 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记忆正文 %d 个字符，超出召回上限 %d 个字符，写入后无法被检索到；请缩短或拆成多条", utf8.RuneCountInString(r.Content), over)
+	}
+	return nil
 }
 
 type memoryTool struct {
@@ -124,7 +186,7 @@ func (t *memoryTool) Description() string { return t.desc }
 func (t *memoryTool) ArgsSchema() string  { return t.schema }
 func (t *memoryTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if in == nil || in.Args == nil {
-		return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "%s 需要参数", t.name).WithComponent("memory").WithOperation("tool")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s 需要参数", t.name)
 	}
 	result, err := t.run(ctx, in.Args)
 	if err != nil {

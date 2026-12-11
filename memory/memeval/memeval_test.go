@@ -281,7 +281,7 @@ func TestChatRetriesTransientErrors(t *testing.T) {
 	t.Cleanup(func() {
 		chatBackoff = func(attempt int) time.Duration { return time.Duration(1<<attempt) * time.Second }
 	})
-	transient := agentErrors.New(agentErrors.CodeLLMRequest, "500")
+	transient := agentErrors.New(agentErrors.KindUnavailable, "500")
 	tests := []struct {
 		name      string
 		err       error
@@ -291,7 +291,7 @@ func TestChatRetriesTransientErrors(t *testing.T) {
 	}{
 		{"临时错误后成功", transient, chatAttempts - 1, false, chatAttempts},
 		{"临时错误超过次数", transient, chatAttempts, true, chatAttempts},
-		{"不可重试的错误", agentErrors.New(agentErrors.CodeInvalidInput, "bad"), 1, true, 1},
+		{"不可重试的错误", agentErrors.New(agentErrors.KindInvalidInput, "bad"), 1, true, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -316,7 +316,7 @@ func (s *flakySystem) Ingest(context.Context, Case) (Retriever, error) { return 
 func (s *flakySystem) Context(context.Context, Question) (Retrieved, error) {
 	s.calls++
 	if s.calls == 1 {
-		return Retrieved{}, agentErrors.New(agentErrors.CodeLLMRequest, "嵌入服务 503")
+		return Retrieved{}, agentErrors.New(agentErrors.KindUnavailable, "嵌入服务 503")
 	}
 	return Retrieved{Text: "Beijing"}, nil
 }

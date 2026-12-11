@@ -7,9 +7,9 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -17,59 +17,20 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
-// WithSessionLog records the session in store (the session ID is the same one
-// tool calls see): model history is derived from the log and memory is no
-// longer read. Before each model request, conversation that differs from the
-// log is recorded (new messages one by one; history rewritten by PreStep and
-// similar is recorded as history/rewrite), and the start and end of each turn
-// are recorded. It supports both plain streaming chat and the native tool loop.
-//
-// When the previous turn did not end (the process was interrupted): if a
-// durable run resumes with the same execution key, it continues writing that
-// turn; otherwise the turn is recorded as aborted and its messages do not enter
-// history. Durable runs can use session.DurableStore(store, id) as the durable
-// journal, so operation snapshots and the conversation live in the same log.
-func (b *AgentBuilder[S]) WithSessionLog(store session.Store) *AgentBuilder[S] {
-	b.config.SessionLog = store
-	return b
-}
-
-// WithSessionState makes state recoverable across processes along with the
-// session log; it requires WithSessionLog. At the end of each turn the state is
-// recorded as JSON in that turn's turn/end; when a turn starts, if the state in
-// the log is not the entry corresponding to the current state, it replaces the
-// current state first; sessions with no record start from the state at build
-// time. Rewinding the session rewinds the state with it. The state type must
-// implement MarshalJSON and UnmarshalJSON, and the encoding is up to the state
-// type; *core.AgentState encodes as a JSON object, and restored values are
-// generic JSON types.
-func (b *AgentBuilder[S]) WithSessionState() *AgentBuilder[S] {
-	b.config.SessionState = true
-	return b
-}
-
-type stateCodec interface {
-	MarshalJSON() ([]byte, error)
-	UnmarshalJSON([]byte) error
-}
-
-// encodeSessionState 校验 WithSessionState 的前提并编码构建时的状态。
-func encodeSessionState(log session.Store, state core.State) (json.RawMessage, error) {
+// encodeSessionState 校验 Spec.Context.SessionState 的前提并编码构建时的状态。
+func encodeSessionState(log session.Store, st *state.UnifiedState) (json.RawMessage, error) {
 	if log == nil {
-		return nil, agentErrors.NewInvalidConfigError("builder", "session_state", "WithSessionState 需要 WithSessionLog")
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_state", "Spec.Context.SessionState 需要配置 Spec.Context.SessionLog")
 	}
-	if _, ok := state.(stateCodec); !ok {
-		return nil, agentErrors.NewInvalidConfigError("builder", "session_state", fmt.Sprintf("WithSessionState 要求状态类型 %T 实现 MarshalJSON 与 UnmarshalJSON", state))
-	}
-	data, err := json.Marshal(state)
+	data, err := json.Marshal(st)
 	if err != nil {
-		return nil, agentErrors.Wrap(err, agentErrors.CodeInvalidConfig, "编码初始状态失败")
+		return nil, agentErrors.Wrap(err, agentErrors.KindInvalidConfig, "编码初始状态失败")
 	}
 	return data, nil
 }
 
 // restoreSessionState 让当前状态与会话 id 在 events 中的最后状态一致。
-func (a *ConfigurableAgent[S]) restoreSessionState(id string, events []session.Event) error {
+func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, events []session.Event) error {
 	if !a.config.SessionState {
 		return nil
 	}
@@ -95,12 +56,15 @@ func (a *ConfigurableAgent[S]) restoreSessionState(id string, events []session.E
 	if err := json.Unmarshal(data, a.state); err != nil {
 		return fmt.Errorf("恢复会话状态：%w", err)
 	}
+	if outer, _ := ctx.Value(outerTaintKey{}).(*state.UnifiedState); outer != nil && outer != a.state {
+		a.state.AddTaint(outer.TaintedBy()...)
+	}
 	a.stateSession, a.stateSeq, a.stateBase = id, seq, nil
 	return nil
 }
 
 // bindSessionTurn 记录轮次结束时编码状态，写入后把当前状态绑定到该条 turn/end。
-func (a *ConfigurableAgent[S]) bindSessionTurn(turn *sessionTurn, id string) {
+func (a *ConfigurableAgent) bindSessionTurn(turn *sessionTurn, id string) {
 	if !a.config.SessionState {
 		return
 	}
@@ -140,25 +104,25 @@ const (
 	plainNoneMode   = "plain-none/1"
 )
 
-func (a *ConfigurableAgent[S]) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) error {
+func (a *ConfigurableAgent) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) error {
 	turn.recallMode = start.RecallMode
 	native := nativeToolLoop(a.llmClient, len(a.tools)) != nil
 	if start.RecallMode != "" && native {
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "已开始的纯聊天轮次不能切换为原生工具循环")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "已开始的纯聊天轮次不能切换为原生工具循环")
 	}
 	switch start.RecallMode {
 	case plainNoneMode:
 		return nil
 	case plainMemoryMode:
 		if a.config.LongTermMemory == nil || len(start.Memory) == 0 {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "纯聊天轮次缺少长期记忆配置或绑定")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次缺少长期记忆配置或绑定")
 		}
 	case "":
 		if len(start.Memory) == 0 && !native {
 			return nil
 		}
 	default:
-		return agentErrors.Newf(agentErrors.CodeStateValidation, "未知的纯聊天召回模式 %q", start.RecallMode)
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "未知的纯聊天召回模式 %q", start.RecallMode)
 	}
 	var err error
 	turn.memory, err = a.turnMemory(ctx, start.Memory)
@@ -170,7 +134,7 @@ func sessionTurnFrom(ctx context.Context) *sessionTurn {
 	return t
 }
 
-func (a *ConfigurableAgent[S]) sessionLogID(ctx context.Context) string {
+func (a *ConfigurableAgent) sessionLogID(ctx context.Context) string {
 	if id := tools.SessionIDFrom(ctx); id != "" {
 		return id
 	}
@@ -178,10 +142,10 @@ func (a *ConfigurableAgent[S]) sessionLogID(ctx context.Context) string {
 }
 
 // openSessionTurn 读取日志、处理未结束的轮次并开始本轮，返回日志推导的历史。
-func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (*sessionTurn, []llm.Message, error) {
+func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (*sessionTurn, []llm.Message, error) {
 	id := a.sessionLogID(ctx)
 	if id == "" {
-		return nil, nil, agentErrors.NewInvalidConfigError("builder", "session_id", "会话日志需要会话 ID")
+		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_id", "会话日志需要会话 ID")
 	}
 	rec, _, err := session.OpenRecorder(ctx, a.config.SessionLog, id)
 	if err != nil {
@@ -208,11 +172,11 @@ func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string
 				return nil, nil, err
 			}
 			turn.ended = a.memoryJob(id, turn.start, false, turn.memory)
-			if err := a.restoreSessionState(id, events[:start]); err != nil {
+			if err := a.restoreSessionState(ctx, id, events[:start]); err != nil {
 				return nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
-			turn.replayed = func() error { return a.restoreSessionState(id, events) }
+			turn.replayed = func() error { return a.restoreSessionState(ctx, id, events) }
 			history, err := turn.deriveHistory(events[:start])
 			return turn, history, err
 		}
@@ -224,7 +188,7 @@ func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string
 		}
 		if key != "" && d.ExecutionKey == key {
 			if d.Input != input || !slices.Equal(d.Images, images) {
-				return nil, nil, agentErrors.Newf(agentErrors.CodeConflict, "同一执行键的原始输入不能改变").WithComponent("builder").WithOperation("open_session_turn")
+				return nil, nil, agentErrors.Newf(agentErrors.KindConflict, "同一执行键的原始输入不能改变")
 			}
 			// 恢复中的持久运行：历史是本轮之前的对话，本轮已记录的部分在同步时与回放的消息一致。
 			var before []session.Event
@@ -236,7 +200,7 @@ func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string
 			if err = a.restoreTurnMemory(ctx, turn, d); err != nil {
 				return nil, nil, err
 			}
-			if err := a.restoreSessionState(id, before); err != nil {
+			if err := a.restoreSessionState(ctx, id, before); err != nil {
 				return nil, nil, err
 			}
 			a.bindSessionTurn(turn, id)
@@ -267,7 +231,7 @@ func (a *ConfigurableAgent[S]) openSessionTurn(ctx context.Context, input string
 			}
 		}
 	}
-	if err := a.restoreSessionState(id, rec.Events()); err != nil {
+	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return nil, nil, err
 	}
 	if turn.memory, err = a.turnMemory(ctx, nil); err != nil {
@@ -318,11 +282,11 @@ func completedSessionTurn(events []session.Event, key, input string, images []ll
 			continue
 		}
 		if start.Input != input || !slices.Equal(start.Images, images) || laterTurn {
-			return -1, agentErrors.Newf(agentErrors.CodeConflict, "执行键已绑定其他输入或历史轮次，须使用新的执行键").WithComponent("builder").WithOperation("completed_session_turn")
+			return -1, agentErrors.Newf(agentErrors.KindConflict, "执行键已绑定其他输入或历史轮次，须使用新的执行键")
 		}
 		for _, ev := range events[i+1:] {
 			if ev.Type == constants.SessionEventRewind {
-				return -1, agentErrors.Newf(agentErrors.CodeConflict, "退回后的会话须使用新的执行键").WithComponent("builder").WithOperation("completed_session_turn")
+				return -1, agentErrors.Newf(agentErrors.KindConflict, "退回后的会话须使用新的执行键")
 			}
 		}
 		for _, ev := range events[i+1:] {
@@ -334,7 +298,7 @@ func completedSessionTurn(events []session.Event, key, input string, images []ll
 				return -1, err
 			}
 			if end.Aborted {
-				return -1, agentErrors.Newf(agentErrors.CodeConflict, "已中止的会话轮次须使用新的执行键").WithComponent("builder").WithOperation("completed_session_turn")
+				return -1, agentErrors.Newf(agentErrors.KindConflict, "已中止的会话轮次须使用新的执行键")
 			}
 			return i, nil
 		}
@@ -349,7 +313,7 @@ func (t *sessionTurn) begin(ctx context.Context, messages []llm.Message, offered
 		return nil
 	}
 	system := ""
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		system = messages[0].Content
 	}
 	if err := t.rec.SyncSystem(ctx, system); err != nil {
@@ -367,7 +331,7 @@ func (t *sessionTurn) sync(ctx context.Context, messages []llm.Message) error {
 	if t == nil {
 		return nil
 	}
-	if len(messages) > 0 && messages[0].Role == "system" {
+	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		messages = messages[1:]
 	}
 	if t.resumed > 0 {
@@ -376,7 +340,7 @@ func (t *sessionTurn) sync(ctx context.Context, messages []llm.Message) error {
 			return err
 		}
 		if t.completed {
-			return agentErrors.Newf(agentErrors.CodeStateValidation, "已完成轮次的重放对话与会话日志不一致").WithComponent("builder").WithOperation("sync")
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "已完成轮次的重放对话与会话日志不一致")
 		}
 		t.resumed = 0
 	}

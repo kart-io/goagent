@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/store"
 )
 
@@ -98,7 +97,7 @@ func (m *Memory) Turn(ctx context.Context) (TurnMemory, error) {
 // 继续执行会把原命名空间的引用解析成另一个命名空间里同 ID 的记录。
 func CheckTurn(ctx context.Context, t TurnMemory) error {
 	if !slices.Equal(NamespaceFrom(ctx), t.Write) {
-		return agentErrors.ErrMemoryNamespaceChanged
+		return ErrMemoryNamespaceChanged
 	}
 	return nil
 }

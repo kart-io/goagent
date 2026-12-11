@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kart-io/goagent/core/durable"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/core/durable"
 )
 
 func TestStateV2AndV3MigrateToV4(t *testing.T) {

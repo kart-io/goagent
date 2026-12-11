@@ -8,24 +8,23 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core"
-	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 )
 
 // ConfigurableAgent is a built agent with its full configuration.
-type ConfigurableAgent[S core.State] struct {
+type ConfigurableAgent struct {
 	llmClient       llm.Client
 	tools           []interfaces.Tool
 	systemPrompt    string
-	state           S
+	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
-	config          *AgentConfig
-	callbacks       []core.Callback
+	config          *agentConfig
 	errorHandler    func(error) error
 	metadata        map[string]interface{}
 	inputSerializer InputSerializer
@@ -45,37 +44,45 @@ type ConfigurableAgent[S core.State] struct {
 }
 
 // Initialize prepares the agent for execution.
-func (a *ConfigurableAgent[S]) Initialize(ctx context.Context) (err error) {
+func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 初始化", &err)
 	if ctx == nil {
-		return agentErrors.Newf(agentErrors.CodeInvalidInput, "初始化 Agent 的 context 不能为空").WithComponent("builder").WithOperation("initialize")
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "初始化 Agent 的 context 不能为空")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// 通知回调
-	for _, cb := range a.callbacks {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		callbackErr := cb.OnStart(ctx, a.metadata)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if callbackErr != nil {
-			return callbackErr
-		}
-	}
-
 	return nil
 }
 
-func (a *ConfigurableAgent[S]) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
+// agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。
+type (
+	agentStateKey struct{}
+	outerTaintKey struct{}
+)
+
+func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chain *middleware.MiddlewareChain) (*AgentOutput, error) {
 	// 如果配置了超时则应用
 	if a.config.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.config.Timeout)
 		defer cancel()
+	}
+
+	// 工具参数绑定与污点检查读写本 Agent 的状态。外层 Agent 绑定的状态由嵌套 Agent 遮蔽；
+	// 宿主自行绑定的状态不能被静默替换。
+	outer, _ := ctx.Value(agentStateKey{}).(*state.UnifiedState)
+	mechanical, mechanicalBound := state.MechanicalStateFrom(ctx)
+	unified, unifiedBound := state.UnifiedStateFrom(ctx)
+	if (mechanicalBound && (outer == nil || mechanical != outer.Mechanical)) || (unifiedBound && unified != outer) {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "context 已绑定状态，Agent 使用 Spec.State 提供的状态")
+	}
+	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
+	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回。
+	if outer != nil && outer != a.state {
+		ctx = context.WithValue(ctx, outerTaintKey{}, outer)
+		a.state.AddTaint(outer.TaintedBy()...)
+		defer func() { outer.AddTaint(a.state.TaintedBy()...) }()
 	}
 
 	// 创建请求
@@ -84,7 +91,7 @@ func (a *ConfigurableAgent[S]) execute(ctx context.Context, input interface{}, c
 		State:     a.state,
 		Metadata:  make(map[string]interface{}),
 		Headers:   make(map[string]string),
-		Timestamp: time.Now(),
+		Timestamp: execscope.Now(ctx),
 	}
 
 	// 添加元数据
@@ -108,53 +115,28 @@ func (a *ConfigurableAgent[S]) execute(ctx context.Context, input interface{}, c
 		State:      response.State,
 		Metadata:   response.Metadata,
 		Duration:   response.Duration,
-		Timestamp:  time.Now(),
+		Timestamp:  execscope.Now(ctx),
 		TokenUsage: response.TokenUsage,
 	}
 
 	if err := a.validateOutput(ctx, output); err != nil {
 		return nil, a.outputValidationError(ctx, err)
 	}
-	if err := a.notifyEnd(ctx, output); err != nil {
-		return nil, err
-	}
-	if err := a.validateOutput(ctx, output); err != nil {
-		return nil, a.outputValidationError(ctx, err)
-	}
 	return output, nil
 }
 
-// handleError 让错误依次经过 errorHandler 与各回调的 OnError。
-// errorHandler 或 OnError 自身 panic 时直接返回 *PanicError，不再调用剩余回调，
-// 也不把这个 panic 再交给 errorHandler 或 OnError，避免回调处理自身 panic 形成递归。
-func (a *ConfigurableAgent[S]) handleError(ctx context.Context, err error) (handled error) {
+// handleError 让错误经过 errorHandler。
+// errorHandler 自身 panic 时直接返回 *PanicError，避免递归。
+func (a *ConfigurableAgent) handleError(ctx context.Context, err error) (handled error) {
 	defer recoverPanic("Agent 错误处理回调", &handled)
 	if a.errorHandler != nil {
 		err = a.errorHandler(err)
 	}
-	for _, cb := range a.callbacks {
-		if cbErr := cb.OnError(ctx, err); cbErr != nil {
-			// 记录回调错误但不覆盖原始错误
-			logging.OrDefault(a.config.Logger).ErrorContext(ctx, "回调 OnError 失败", "error", cbErr)
-		}
-	}
 	return err
 }
 
-// notifyEnd 通知各回调的 OnEnd。OnEnd 自身 panic 时直接返回 *PanicError，
-// 不再调用剩余回调，也不交给 errorHandler 或 OnError（同 handleError，避免回调递归）。
-func (a *ConfigurableAgent[S]) notifyEnd(ctx context.Context, output *AgentOutput) (err error) {
-	defer recoverPanic("Agent 完成回调", &err)
-	for _, cb := range a.callbacks {
-		if err := cb.OnEnd(ctx, output); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // buildSystemPromptContent 构建完整的系统提示内容（包含输出格式指示）
-func (a *ConfigurableAgent[S]) buildSystemPromptContent() string {
+func (a *ConfigurableAgent) buildSystemPromptContent() string {
 	if a.systemPrompt == "" && a.config.OutputFormat == OutputFormatDefault {
 		return ""
 	}
@@ -182,8 +164,8 @@ func (a *ConfigurableAgent[S]) buildSystemPromptContent() string {
 	return sb.String()
 }
 
-// invokeToolCall 为未声明 ObservedCallTool 的工具发出 tool 生命周期事件；Dispatcher 派发的工具自己发出，不重复。
-func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall) (out *interfaces.ToolOutput, err error) {
+// invokeToolCall 为未声明 ToolMetadata.EmitsEvents 的工具发出 tool 生命周期事件；Dispatcher 派发的工具自己发出，不重复。
+func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (out *interfaces.ToolOutput, err error) {
 	if a.emitsToolEvents(call.Name) {
 		return a.callTool(ctx, call)
 	}
@@ -201,18 +183,17 @@ func (a *ConfigurableAgent[S]) invokeToolCall(ctx context.Context, call ToolCall
 	return out, err
 }
 
-func (a *ConfigurableAgent[S]) emitsToolEvents(name string) bool {
+func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	for _, tool := range a.tools {
 		if tool.Name() == name {
-			o, ok := tool.(interfaces.ObservedCallTool)
-			return ok && o.EmitsToolEvents()
+			return interfaces.DescribeTool(tool).EmitsEvents
 		}
 	}
 	return false
 }
 
 // callTool 保留工具状态，供直接返回路径校验成功标志。
-func (a *ConfigurableAgent[S]) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
+func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
@@ -228,52 +209,40 @@ func (a *ConfigurableAgent[S]) callTool(ctx context.Context, call ToolCall) (*in
 				return nil, err
 			}
 			if output == nil {
-				return nil, agentErrors.Newf(agentErrors.CodeInvalidOutput, "tool %s returned nil output", call.Name).WithComponent("builder").WithOperation("invoke_tool_call")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %s returned nil output", call.Name)
 			}
 			if output.Error != "" {
-				return nil, agentErrors.Newf(agentErrors.CodeToolExecution, "tool %s: %s", call.Name, output.Error).WithComponent("builder").WithOperation("invoke_tool_call")
+				return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %s: %s", call.Name, output.Error)
 			}
 			return output, nil
 		}
 	}
-	return nil, agentErrors.NewToolNotFoundError(call.Name)
+	return nil, agentErrors.Newf(agentErrors.KindNotFound, "tool not found: %s", call.Name)
 }
 
 // GetState returns the current state.
-func (a *ConfigurableAgent[S]) GetState() S {
+func (a *ConfigurableAgent) GetState() *state.UnifiedState {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.state
 }
 
 // GetMetrics returns agent metrics.
-func (a *ConfigurableAgent[S]) GetMetrics() map[string]interface{} {
+func (a *ConfigurableAgent) GetMetrics() map[string]interface{} {
 	metrics := make(map[string]interface{})
 
 	// 添加基本指标
 	metrics["session_id"] = a.config.SessionID
 	metrics["tools_count"] = len(a.tools)
 
-	// 如果可用则添加状态大小
-	if state, ok := any(a.state).(*core.AgentState); ok {
-		metrics["state_size"] = state.Size()
-	}
+	metrics["mechanical_cells"] = len(a.state.Mechanical.Snapshot())
 
 	return metrics
 }
 
 // Shutdown gracefully shuts down the agent.
-func (a *ConfigurableAgent[S]) Shutdown(ctx context.Context) (err error) {
+func (a *ConfigurableAgent) Shutdown(ctx context.Context) (err error) {
 	defer recoverPanic("Agent 关闭", &err)
-	// 通知回调
-	for _, cb := range a.callbacks {
-		if shutdown, ok := cb.(interface{ OnShutdown(context.Context) error }); ok {
-			if err := shutdown.OnShutdown(ctx); err != nil {
-				return err
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -287,7 +256,7 @@ type ToolCall struct {
 // AgentOutput represents the result of an agent execution.
 type AgentOutput struct {
 	Result     interface{}
-	State      core.State
+	State      *state.UnifiedState
 	Metadata   map[string]interface{}
 	Duration   time.Duration
 	Timestamp  time.Time

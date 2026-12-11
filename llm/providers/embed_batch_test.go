@@ -77,7 +77,7 @@ func TestEmbedBatchRejectsBadResponses(t *testing.T) {
 			p := newEmbedOpenAI(t, s)
 			_, err := p.EmbedBatch(context.Background(), []string{"a", "b"})
 			require.Error(t, err)
-			require.Equal(t, agentErrors.CodeLLMResponse, agentErrors.GetCode(err))
+			require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 		})
 	}
 }
@@ -88,7 +88,7 @@ func TestEmbedBatchRejectsEmptyInput(t *testing.T) {
 	for _, in := range [][]string{nil, {}} {
 		_, err := p.EmbedBatch(context.Background(), in)
 		require.Error(t, err)
-		require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	}
 	require.Empty(t, s.requests())
 }
@@ -129,7 +129,7 @@ func TestGeminiEmbedBatch(t *testing.T) {
 	require.Contains(t, reqs[0], `"text":"b"`)
 
 	_, err = p.EmbedBatch(context.Background(), nil)
-	require.Equal(t, agentErrors.CodeInvalidInput, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	require.Len(t, s.requests(), 1)
 }
 
@@ -174,9 +174,9 @@ func TestEmbeddingDimensionsSent(t *testing.T) {
 func TestEmbeddingDimensionsRejectsNegative(t *testing.T) {
 	opts := []agentllm.ClientOption{agentllm.WithAPIKey("k"), agentllm.WithEmbeddingDimensions(-1)}
 	_, err := NewOpenAIWithOptions(opts...)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 	_, err = NewGeminiWithOptions(opts...)
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestEmbeddingDimensionsThroughLLMOptions(t *testing.T) {
@@ -188,7 +188,7 @@ func TestEmbeddingDimensionsThroughLLMOptions(t *testing.T) {
 	require.Contains(t, s.requests()[0], `"outputDimensionality":1024`)
 
 	_, err = NewGeminiStreaming(&agentllm.LLMOptions{APIKey: "k", BaseURL: s.URL, EmbeddingDimensions: -1})
-	require.Equal(t, agentErrors.CodeInvalidConfig, agentErrors.GetCode(err))
+	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
 func TestLLMOptionsConstructorsRouteThroughInjectedHTTPClient(t *testing.T) {

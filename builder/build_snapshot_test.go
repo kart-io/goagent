@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -16,13 +16,18 @@ func TestBuiltAgentKeepsItsConfigurationAndSession(t *testing.T) {
 	ctx := context.Background()
 	model := newScriptModel(answer("原会话回答"), answer("新会话回答"))
 	log := session.NewMemoryStore()
-	b := NewSimpleBuilder(model).WithTools(plainTool()).WithSessionID("original").
-		WithMaxTokens(10).WithMetadata("owner", "original").WithSessionLog(log)
-	original, err := b.Build()
+	spec := Spec{
+		Client:   model,
+		Tools:    []interfaces.Tool{plainTool()},
+		Metadata: map[string]any{"owner": "original"}, Identity: IdentityConfig{SessionID: "original"}, Model: ModelConfig{MaxTokens: 10}, Context: ContextConfig{SessionLog: log},
+	}
+	original, err := Build(ctx, spec)
 	require.NoError(t, err)
 
-	b.WithSessionID("next").WithMaxTokens(20).WithMetadata("owner", "next")
-	next, err := b.Build()
+	spec.Identity.SessionID = "next"
+	spec.Model.MaxTokens = 20
+	spec.Metadata["owner"] = "next"
+	next, err := Build(ctx, spec)
 	require.NoError(t, err)
 	out, err := original.AsRunnable().Invoke(ctx, "原会话输入")
 	require.NoError(t, err)
@@ -31,7 +36,7 @@ func TestBuiltAgentKeepsItsConfigurationAndSession(t *testing.T) {
 	require.Equal(t, "original", original.GetMetrics()["session_id"])
 	require.Len(t, sessionMessages(t, log, "original"), 2, "会话日志应使用构建时的会话身份")
 	_, err = log.Read(ctx, "next", 0)
-	require.ErrorIs(t, err, agentErrors.ErrSessionNotFound, "尚未执行的会话没有日志")
+	require.ErrorIs(t, err, session.ErrSessionNotFound, "尚未执行的会话没有日志")
 
 	out, err = next.AsRunnable().Invoke(ctx, "新会话输入")
 	require.NoError(t, err)
@@ -52,16 +57,19 @@ func sessionMessages(t *testing.T, log session.Store, id string) []llm.Message {
 
 func TestBuiltAgentDoesNotAcquireLaterBuilderHooks(t *testing.T) {
 	model := newScriptModel(answer("正常回答"))
-	b := NewSimpleBuilder(model).WithTools(plainTool())
-	agent, err := b.Build()
+	spec := Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}
+	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	later := errors.New("后续构建专用钩子")
-	b.WithRequestHook(func(context.Context, *ModelRequest) error { return later })
+	spec.Hooks.RequestHooks = append(spec.Hooks.RequestHooks, HookRule[RequestHook]{
+		Spec: testSpec("request", ""),
+		Hook: func(context.Context, *ModelRequest) error { return later },
+	})
 	out, err := agent.AsRunnable().Invoke(context.Background(), "原配置输入")
 	require.NoError(t, err, "已构建 Agent 不应获取后加的钩子")
 	require.Equal(t, "正常回答", out.Result)
 
-	next, err := b.Build()
+	next, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = next.AsRunnable().Invoke(context.Background(), "新配置输入")
 	require.ErrorIs(t, err, later)

@@ -112,7 +112,7 @@ func (m *measurements) sample(directory string, cfg config) error {
 		if e != nil {
 			return e
 		}
-		disk += uint64(info.Size())
+		disk += uint64(info.Size()) // #nosec G115 -- 普通文件大小非负
 		return nil
 	})
 	if err != nil {

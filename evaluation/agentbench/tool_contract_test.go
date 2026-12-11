@@ -39,9 +39,12 @@ func TestToolContractRejectsRoundedAndWrongArguments(t *testing.T) {
 				effects++
 				return &interfaces.ToolOutput{Success: true, Result: contract.Receipt}, nil
 			})))
-			dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorize: func(_ context.Context, _ string, input *interfaces.ToolInput) error {
-				return contract.CheckArguments(input)
-			}})
+			dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+					return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+				}
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			})})
 			require.NoError(t, err)
 			args, ok := toolargs.Parse(tc.raw)
 			require.True(t, ok)
@@ -73,12 +76,20 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 			effects++
 			return &interfaces.ToolOutput{Success: true, Result: map[string]string{"receipt": contract.Receipt}}, nil
 		})))
-		d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorize: func(_ context.Context, _ string, in *interfaces.ToolInput) error { return contract.CheckArguments(in) }})
+		d, err := tools.NewDispatcher(registry, tools.DispatchConfig{Authorization: interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+			if req.Args == nil {
+				return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+			}
+			if err := contract.CheckArguments(&interfaces.ToolInput{Args: req.Args}); err != nil {
+				return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: err.Error()}, nil
+			}
+			return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+		})})
 		require.NoError(t, err)
 		ctrl, err := budget.NewDurable(budget.Config{RootKey: "receipt", Version: "v2", MaxModelRequests: 3, MaxToolCalls: 1}, store)
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(budget.WithController(context.Background(), ctrl), "receipt"), store)
-		a, err := builder.NewSimpleBuilder(model).WithDurableScope("strict-v2").WithTools(d.Tools()...).WithMaxIterations(5).WithTurnStopping(contract.Stop).Build()
+		a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: d.Tools(), Identity: builder.IdentityConfig{DurableScope: "strict-v2"}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 		require.NoError(t, err)
 		out, err := a.AsRunnable().Invoke(ctx, "核验后只输出回执")
 		require.NoError(t, err)
@@ -94,10 +105,10 @@ func TestToolContractCorrectsOnceAndReplaysWithoutEffects(t *testing.T) {
 func TestToolContractFailsAfterOneCorrection(t *testing.T) {
 	contract := receiptContract(true)
 	model := mocks.NewScriptedClient(mocks.TextReply("错误答案", `{"receipt":"receipt-test-91"}`), mocks.TextReply("仍是错误格式", `{"receipt":"receipt-test-91"}`))
-	a, err := builder.NewSimpleBuilder(model).WithTools(tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		t.Fatal("不应执行工具")
 		return nil, nil
-	})).WithMaxIterations(5).WithTurnStopping(contract.Stop).Build()
+	})}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "只输出回执")
 	require.Error(t, err)

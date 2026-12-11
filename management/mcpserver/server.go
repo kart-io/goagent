@@ -14,6 +14,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/protocol"
 )
@@ -30,6 +31,7 @@ type (
 		MaxInputBytes int64
 	}
 )
+
 type server struct {
 	service  *protocol.Service
 	cfg      Config
@@ -55,7 +57,7 @@ func NewHTTPHandler(s *mg.Service, c Config) (http.Handler, error) {
 // New 不启动 Worker 或监听端口；同一个管理服务可同时交给 HTTP/A2A 适配器。
 func New(s *mg.Service, c Config) (*mcp.Server, error) {
 	if c.ActorFromRequest == nil || len(c.Agents) == 0 {
-		return nil, agentErrors.ErrManagementInvalid
+		return nil, mg.ErrManagementInvalid
 	}
 	argBytes, err := mg.RequestBytes(c.MaxInputBytes)
 	if err != nil {
@@ -70,12 +72,12 @@ func New(s *mg.Service, c Config) (*mcp.Server, error) {
 	validName := regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	for _, a := range c.Agents {
 		if a.ID == "" || !validName.MatchString(a.Name) || names[a.Name] || h.agents[a.ID] {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, mg.ErrManagementInvalid
 		}
 		names[a.Name] = true
 		h.agents[a.ID] = true
 	}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "goagent", Version: "1.0.0"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "goagent", Version: execscope.BuildVersion()}, nil)
 	for _, a := range c.Agents {
 		srv.AddTool(&mcp.Tool{Name: a.Name, Description: a.Description, InputSchema: schema(map[string]any{"message_id": textSchema(), "session_id": textSchema(), "input": map[string]any{}}, "message_id", "input")}, h.handle(func(ctx context.Context, actor mg.Actor, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var in struct {
@@ -124,7 +126,7 @@ func New(s *mg.Service, c Config) (*mcp.Server, error) {
 			return nil, err
 		}
 		if in.MessageID == "" || len(in.MessageID) > 256 {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, mg.ErrManagementInvalid
 		}
 		t, err = p.Management.CancelTask(ctx, a, mg.CancelTaskRequest{TaskID: t.ID, IdempotencyKey: protocol.Key(a, t.AgentID, in.MessageID), ExpectedRevision: in.ExpectedRevision, Reason: in.Reason})
 		if err != nil {
@@ -162,7 +164,7 @@ func (h *server) handle(fn action) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		a, err := h.cfg.ActorFromRequest(ctx, req)
 		if err != nil || mg.ValidateActor(a) != nil {
-			return toolError(agentErrors.ErrManagementUnauthenticated), nil
+			return toolError(mg.ErrManagementUnauthenticated), nil
 		}
 		out, err := h.invoke(ctx, a, req, fn)
 		if err != nil {
@@ -185,13 +187,13 @@ func (h *server) invoke(ctx context.Context, a mg.Actor, req *mcp.CallToolReques
 			return out, err
 		}
 		if round >= 64 {
-			return nil, agentErrors.Newf(agentErrors.CodeInvalidInput, "人工输入轮数超限，请通过 task_get 查询并继续任务")
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "人工输入轮数超限，请通过 task_get 查询并继续任务")
 		}
 		responses := mcp.InputResponseMap{}
 		for id, request := range out.InputRequests {
 			params, ok := request.(*mcp.ElicitParams)
 			if !ok {
-				return nil, agentErrors.ErrManagementUnsupported
+				return nil, mg.ErrManagementUnsupported
 			}
 			answer, err := req.Session.Elicit(ctx, params)
 			if err != nil {
@@ -209,10 +211,10 @@ func (h *server) invoke(ctx context.Context, a mg.Actor, req *mcp.CallToolReques
 
 func (h *server) decode(req *mcp.CallToolRequest, out any) error {
 	if req == nil || req.Params == nil || (h.argBytes != mg.UnlimitedRequestBytes && int64(len(req.Params.Arguments)) > h.argBytes) {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	if err := json.Unmarshal(req.Params.Arguments, out, json.Strict, json.UseNumber); err != nil {
-		return agentErrors.ErrManagementInvalid
+		return mg.ErrManagementInvalid
 	}
 	return nil
 }
@@ -223,7 +225,7 @@ func (h *server) get(ctx context.Context, a mg.Actor, id string) (mg.Task, error
 		return t, err
 	}
 	if !h.agents[t.AgentID] {
-		return mg.Task{}, agentErrors.ErrManagementNotFound
+		return mg.Task{}, mg.ErrManagementNotFound
 	}
 	return t, nil
 }
@@ -247,17 +249,17 @@ func complete(v any) (*mcp.CallToolResult, error) {
 func toolError(err error) *mcp.CallToolResult {
 	msg := "依赖暂不可用"
 	switch {
-	case errors.Is(err, agentErrors.ErrManagementUnauthenticated):
+	case errors.Is(err, mg.ErrManagementUnauthenticated):
 		msg = "需要认证"
-	case errors.Is(err, agentErrors.ErrManagementForbidden):
+	case errors.Is(err, mg.ErrManagementForbidden):
 		msg = "没有操作权限"
-	case errors.Is(err, agentErrors.ErrManagementNotFound):
+	case errors.Is(err, mg.ErrManagementNotFound):
 		msg = "任务或审批不存在"
-	case errors.Is(err, agentErrors.ErrManagementInvalid):
+	case errors.Is(err, mg.ErrManagementInvalid):
 		msg = "请求参数无效"
-	case errors.Is(err, agentErrors.ErrManagementConflict):
+	case errors.Is(err, mg.ErrManagementConflict):
 		msg = "状态、修订或幂等内容冲突"
-	case errors.Is(err, agentErrors.ErrManagementApprovalRequired):
+	case errors.Is(err, mg.ErrManagementApprovalRequired):
 		msg = "必须提交审批决定"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		msg = "请求已取消或超时，任务状态请另行查询"
@@ -286,11 +288,11 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 		}
 		var state continuation
 		if json.Unmarshal([]byte(req.Params.RequestState), &state, json.Strict) != nil || state.TaskID != t.ID || state.WaitID == "" || len(req.Params.InputResponses) != 1 {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, mg.ErrManagementInvalid
 		}
 		answer, ok := req.Params.InputResponses[state.WaitID].(*mcp.ElicitResult)
 		if !ok || answer == nil {
-			return nil, agentErrors.ErrManagementInvalid
+			return nil, mg.ErrManagementInvalid
 		}
 		if answer.Action == "cancel" || (answer.Action == "decline" && state.ApprovalID == "") {
 			return h.result(ctx, a, t)
@@ -305,16 +307,16 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 			case "accept":
 				response.Decision, _ = answer.Content["decision"].(string)
 			default:
-				return nil, agentErrors.ErrManagementInvalid
+				return nil, mg.ErrManagementInvalid
 			}
 			response.Reason, _ = answer.Content["reason"].(string)
 		} else {
 			if answer.Action != "accept" {
-				return nil, agentErrors.ErrManagementInvalid
+				return nil, mg.ErrManagementInvalid
 			}
 			value, ok := answer.Content["input"].(string)
 			if !ok {
-				return nil, agentErrors.ErrManagementInvalid
+				return nil, mg.ErrManagementInvalid
 			}
 			raw, err := mg.CanonicalJSON([]byte(value))
 			if err != nil {
@@ -346,7 +348,7 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 		return nil, err
 	}
 	if len(t.Waits) == 0 {
-		return nil, agentErrors.ErrManagementConflict
+		return nil, mg.ErrManagementConflict
 	}
 	w := t.Waits[0]
 	state := continuation{TaskID: t.ID, WaitID: w.ID, Revision: t.Revision}
@@ -360,7 +362,7 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 			}
 		}
 		if state.ApprovalID == "" {
-			return nil, agentErrors.ErrManagementConflict
+			return nil, mg.ErrManagementConflict
 		}
 		params.Message = "请决定是否批准任务操作：" + string(w.Info)
 		params.RequestedSchema = schema(map[string]any{"decision": map[string]any{"type": "string", "enum": []string{"approve", "reject"}}, "reason": textSchema()}, "decision")

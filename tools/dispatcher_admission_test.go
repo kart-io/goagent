@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -42,12 +41,12 @@ func TestDispatcherApprovalDoesNotOccupyExecutionSlot(t *testing.T) {
 	defer cancel()
 	approval := make(chan struct{})
 	release := make(chan struct{})
-	p := &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 		if c.Tool == "approve" {
 			return PreDecision{Kind: PreAsk}, nil
 		}
 		return PreDecision{}, nil
-	}}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
+	}}}, Approver: ApproverFunc(func(ctx context.Context, _ ApprovalRequest) (ApprovalResult, error) {
 		close(approval)
 		select {
 		case <-release:
@@ -88,7 +87,7 @@ func TestDispatcherExecutionQueuePausesTimeoutAfterAdmission(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}), timeout: 2 * time.Second}
-	p := &Pipeline{Pre: []PreHook{func(ctx context.Context, c *Call) (PreDecision, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(ctx context.Context, c *Call) (PreDecision, error) {
 		if c.Tool == "quick" {
 			close(approveEntered)
 			select {
@@ -98,7 +97,7 @@ func TestDispatcherExecutionQueuePausesTimeoutAfterAdmission(t *testing.T) {
 			}
 		}
 		return PreDecision{}, nil
-	}}}
+	}}}}
 	quick := remainingTool("quick", 80*time.Millisecond, nil)
 	d := argDispatcher(t, DispatchConfig{MaxConcurrency: 1, Pipeline: p}, hold, quick)
 	held := admissionStart(ctx, d, "hold")
@@ -153,7 +152,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 		calls.Add(1)
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	p := &Pipeline{Pre: []PreHook{func(ctx context.Context, c *Call) (PreDecision, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(ctx context.Context, c *Call) (PreDecision, error) {
 		if c.Tool == "gate" {
 			close(gateEntered)
 			select {
@@ -164,7 +163,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 			return PreDecision{Kind: PreDeny, Feedback: "denied"}, nil
 		}
 		return PreDecision{}, nil
-	}}}
+	}}}}
 	d := argDispatcher(t, DispatchConfig{MaxConcurrency: 1, MaxAdmissionConcurrency: 1, MaxQueued: 1, Pipeline: p}, hold, quick, gate)
 	held := admissionStart(ctx, d, "hold")
 	admissionWait(t, ctx, holdEntered)
@@ -174,7 +173,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 	gated := admissionStart(ctx, d, "gate")
 	admissionWait(t, ctx, gateEntered)
 	_, err := d.Invoke(ctx, admissionRequest("quick"))
-	require.ErrorIs(t, err, agentErrors.ErrDispatcherBusy)
+	require.ErrorIs(t, err, ErrDispatcherBusy)
 	stopWait()
 	require.ErrorIs(t, <-waiting, context.Canceled)
 	admissionQueued(t, d, 0)
@@ -182,7 +181,7 @@ func TestDispatcherBothQueuesShareLimitAndCancellationDoesNotExecute(t *testing.
 	waiting2 := admissionStart(waitCtx2, d, "quick")
 	admissionQueued(t, d, 1)
 	_, err = d.Invoke(ctx, admissionRequest("quick"))
-	require.ErrorIs(t, err, agentErrors.ErrDispatcherBusy)
+	require.ErrorIs(t, err, ErrDispatcherBusy)
 	stopWait2()
 	require.ErrorIs(t, <-waiting2, context.Canceled)
 	close(releaseGate)
@@ -204,25 +203,26 @@ func TestDispatcherSubstituteAuthorizationConsumesOriginalTimeout(t *testing.T) 
 		calls.Add(1)
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	p := &Pipeline{Pre: []PreHook{func(_ context.Context, c *Call) (PreDecision, error) {
+	p := &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "pre-0"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
 		if c.Tool == "source" {
 			return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "target", Args: map[string]any{}}}, nil
 		}
 		return PreDecision{}, nil
-	}}}
-	d := argDispatcher(t, DispatchConfig{Timeout: 40 * time.Millisecond, Pipeline: p, Authorize: func(ctx context.Context, name string, _ *interfaces.ToolInput) error {
-		if name != "target" {
-			return nil
+	}}}}
+	d := argDispatcher(t, DispatchConfig{Timeout: 40 * time.Millisecond, Pipeline: p, Authorization: interfaces.AuthorizationFunc(func(ctx context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+		allow := interfaces.AuthResult{Decision: interfaces.AuthAllow}
+		if req.Tool != "target" {
+			return allow, nil
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
-			return nil
+			return allow, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return interfaces.AuthResult{}, ctx.Err()
 		}
-	}}, source, target)
+	})}, source, target)
 	_, err := d.Invoke(ctx, admissionRequest("source"))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Zero(t, calls.Load())

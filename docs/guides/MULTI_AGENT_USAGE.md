@@ -14,11 +14,15 @@ controller, err := budget.New(budget.Config{
 })
 // Check err; use NewDurable(config, hostStore) when cross-process recovery is needed.
 ctx := budget.WithController(hostCtx, controller)
-agent, err := builder.NewSimpleBuilder(client).
-    WithAgentID("coordinator").BuildContext(ctx)
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        AgentID: "coordinator",
+    },
+})
 ```
 
-Each agent automatically establishes a call identity; WithAgentID names the role explicitly, and when it is not set the role is anonymous. A child agent uses its own instance/session and the passed-in context, and inherits the root budget and Observer. Durable calls still need WithDurableScope; AgentID does not replace it. `execution.ConfigureBuilder` sets SessionID, DurableScope, and AgentID.
+Each agent automatically establishes a call identity; `IdentityConfig.AgentID` names the role explicitly, and when it is not set the role is anonymous. A child agent uses its own instance/session and the passed-in context, and inherits the root budget and Observer. Durable calls still need `IdentityConfig.DurableScope`; `AgentID` does not replace it. `execution.ConfigureSpec` sets `SessionID`, `DurableScope`, and `AgentID`.
 
 MaxAgentCalls limits the number of saved call nodes, including intermediate agents that make zero model calls; 0 means no limit and negative values are rejected; in-flight ledgers written with DefaultMaxAgentCalls=1000 must keep passing 1000 explicitly, otherwise the configuration change is rejected. Recovering the same logical call does not take an extra slot. A role with the same name can have several different call keys. The root RunID is determined by the Scope or Controller.RootKey; if an existing parent identity or observation root does not match, the call is rejected before the request is sent.
 
@@ -29,20 +33,24 @@ Hidden SDK requests that bypass the unified entry point are not metered automati
 To get tokens and cumulative statistics directly, use the dedicated hook; there is no need to implement an Observer or filter events:
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithUsageHook(func(ctx context.Context, e budget.UsageEvent) {
-        // e.Model.Tokens: this attempt; KnownFields marks which fields were reported.
-        // e.Model.AgentID / AgentCallKey: agent attribution.
-        if e.HasStatistics {
-            total := e.Statistics.Root.KnownTokens.TotalTokens
-            _ = total // Point-in-time cumulative value; do not add up cumulative values from several callbacks.
-            // Look up Self / Inclusive in e.Statistics.Calls by AgentCallKey.
-        }
-        // Replay flag e.Model.Replayed; the attempt key and Revision can be used to deduplicate projections.
-    }).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        UsageHook: func(ctx context.Context, e budget.UsageEvent) {
+            // e.Model.Tokens: this attempt; KnownFields marks which fields were reported.
+            // e.Model.AgentID / AgentCallKey: agent attribution.
+            if e.HasStatistics {
+                total := e.Statistics.Root.KnownTokens.TotalTokens
+                _ = total // Point-in-time cumulative value; do not add up cumulative values from several callbacks.
+                // Look up Self / Inclusive in e.Statistics.Calls by AgentCallKey.
+            }
+            // Replay flag e.Model.Replayed; the attempt key and Revision can be used to deduplicate projections.
+        },
+    },
+})
 ```
 
-You can also bind parent and child calls together with `budget.WithUsageHook(ctx, hook)`. The parent hook is inherited by child agents by default; a non-nil hook set on a child Builder replaces the inherited one, and a nil configuration keeps the inherited one. Calling WithUsageHook(ctx,nil) directly clears it. An Observer can work at the same time; when you need several targets, dispatch from a single hook.
+You can also bind parent and child calls together with `budget.WithUsageHook(ctx, hook)`. The parent hook is inherited by child agents by default; a non-nil `IdentityConfig.UsageHook` set on a child `builder.Spec` replaces the inherited one, and a nil configuration keeps the inherited one. Calling `budget.WithUsageHook(ctx, nil)` directly clears it. An Observer can work at the same time; when you need several targets, dispatch from a single hook.
 
 Without a budget, per-call usage is still notified, with HasStatistics=false; no ledger is created implicitly. When the query fails, StatisticsError is non-nil and the per-call Model evidence is still kept; when accounting fails, AccountingCommitted=false and the usage must not be treated as reliably recorded. Callback and query failures do not change the business result.
 
@@ -134,25 +142,31 @@ go run ./agent-usage
 
 The example includes two parallel child agents, one failed retry, and a durable replay. Both outputs show Root=18, parent Self=9, parent Inclusive=18; there are 5 requests, one of which lacks usage, so unknown=1. The example creates and cleans up its own temporary directory and needs no model credentials.
 
-The example receives all descendant notifications through the parent Builder.WithUsageHook and prints hook: live=5 replay=2; the number of notifications is not the same as new cost, and the root total after replay is still 18.
+The example receives all descendant notifications through the parent `IdentityConfig.UsageHook` and prints hook: live=5 replay=2; the number of notifications is not the same as new cost, and the root total after replay is still 18.
 
 See the [design](../design/MULTI_AGENT_HOOKS_AND_USAGE.md) for the implementation basis and the delivery report for verification.
 
 ## Reasoning Breakdown, Actual Model, and Configuration
 
 ```go
-agent, err := builder.NewSimpleBuilder(client).
-    WithReasoning(usage.ReasoningConfig{Effort: "low"}). // OpenAI-compatible/DeepSeek; the model must support it
-    WithUsageHook(func(ctx context.Context, e budget.UsageEvent) {
-        fmt.Println(e.Model.Model, e.Model.ResponseModel) // Requested name and actual name from the response
-        if e.Model.KnownFields&usage.Reasoning != 0 {
-            fmt.Println("已知推理 Token", e.Model.Tokens.ReasoningTokens)
-        }
-        if e.Model.KnownFields&usage.ToolUsePrompt != 0 {
-            fmt.Println("工具相关输入", e.Model.Tokens.ToolUsePromptTokens)
-        }
-        // ReasoningConfigured/Reasoning record the explicitly requested settings and do not infer upstream defaults.
-    }).Build()
+agent, err := builder.Build(ctx, builder.Spec{
+    Client: client,
+    Identity: builder.IdentityConfig{
+        UsageHook: func(ctx context.Context, e budget.UsageEvent) {
+            fmt.Println(e.Model.Model, e.Model.ResponseModel) // Requested name and actual name from the response
+            if e.Model.KnownFields&usage.Reasoning != 0 {
+                fmt.Println("Known reasoning tokens", e.Model.Tokens.ReasoningTokens)
+            }
+            if e.Model.KnownFields&usage.ToolUsePrompt != 0 {
+                fmt.Println("Tool-use prompt tokens", e.Model.Tokens.ToolUsePromptTokens)
+            }
+            // ReasoningConfigured/Reasoning record the explicitly requested settings and do not infer upstream defaults.
+        },
+    },
+    Model: builder.ModelConfig{
+        Reasoning: &usage.ReasoningConfig{Effort: "low"}, // OpenAI-compatible/DeepSeek; the model must support it
+    },
+})
 ```
 
 Gemini 2.5 can request a per-call thinking budget with `usage.ReasoningConfig{BudgetSet: true, BudgetTokens: 128}`; when the model supports a zero budget, an explicit 0 can still be distinguished from unset. Client defaults are set with `llm.WithReasoning(config)`. Providers without an implementation reject it explicitly; a custom client accepts the Builder's explicit setting only after implementing `llm.ReasoningRequestValidator`.

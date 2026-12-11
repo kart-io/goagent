@@ -88,7 +88,7 @@ type OutputParser[T any] interface {
 }
 ```
 
-`BaseOutputParser[T]` 供嵌入：提供 `GetType`，其 `Parse` 返回 `CodeNotImplemented`、`GetFormatInstructions` 返回空串，需由嵌入方重写。
+`BaseOutputParser[T]` 供嵌入：提供 `GetType`，其 `Parse` 返回 `KindInternal` 错误、`GetFormatInstructions` 返回空串，需由嵌入方重写。
 
 ## 解析器类型
 
@@ -110,9 +110,9 @@ type JSONOutputParser[T any] struct {
 
 **提取策略**：
 1. 尝试提取 ```json ... ``` 代码块
-2. 查找第一个 `{` 或 `[`
-3. 严格模式：括号必须配对
-4. 宽松模式：从起始位置到文件末尾
+2. 依次尝试每个 `{` 或 `[`，取第一段配平且合法的顶层 JSON；前置文本里的 `{name}`、未闭合的 `[` 会被跳过（未能取出合法 JSON 的起点最多尝试 16 个）
+3. 片段解码不进目标类型时（如引用标记 `[1]`），继续尝试后面的顶层片段，不会拆出片段内部的子对象；目标类型为 `any`、`[]any` 时 `[1]` 本身就能解码，会被直接返回
+4. 没有合法片段时：严格模式要求括号配对，宽松模式从第一个括号取到文本末尾
 
 ```go
 // 创建严格模式解析器
@@ -139,6 +139,8 @@ type FieldSchema struct {
 - `field_name: value`
 - `field_name:value`
 - `**field_name**: value` (markdown 加粗)
+
+字段名须位于行首，允许缩进、列表或引用前缀（`- `、`* `、`1. `、`2) `、`> `）以及 `**field_name:**` 写法，`id` 不会命中 `paid: ...`。同一行并列多个字段（`a: 1, b: 2`）不支持。
 
 ```go
 schema := map[string]FieldSchema{
@@ -240,6 +242,8 @@ Observation: <工具执行结果>
 ...循环...
 Final Answer: <最终答案>
 ```
+
+`Action Input` 的 JSON 可以跨多行，解析器按括号配平取完整对象；不是合法 JSON 时取该行文本，放入 `{"input": ...}`。
 
 **特殊方法**：
 
@@ -373,7 +377,9 @@ Validate(parsed *ReActOutput) error
 
 ### 错误变量
 
-解析错误是 `github.com/kart-io/goagent/errors` 包中的哨兵，用 `errors.Is` 判断：`ErrParseFailed`、`ErrInvalidFormat`、`ErrTypeConversion`（错误码 `CodeParserFailed`）、`ErrMissingField`（`CodeParserMissingField`）、`ErrNoParsers`（`CodeInvalidConfig`）。
+解析错误是本包 `parsers` 中的哨兵，用 `errors.Is` 判断：`ErrParseFailed`（`KindInternal`）、`ErrInvalidFormat`、`ErrMissingField`、`ErrTypeConversion`（均为 `KindInvalidInput`）、`ErrNoParsers`（`KindInvalidConfig`）。
+
+返回的错误常把哨兵包在另一个 Kind 的外层错误里（例如 `ErrInvalidFormat` 包在 `KindInternal` 中），`errors.KindOf` 读到的是外层 Kind。判断具体原因用 `errors.Is`，不要按 Kind 判断。
 
 ## 代码结构
 

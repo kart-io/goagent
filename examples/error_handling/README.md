@@ -1,66 +1,21 @@
 # 错误处理示例
 
-本示例演示了 GoAgent 中正确的错误处理模式，涵盖从基础到高级的各种场景。
+本示例演示 GoAgent 零依赖错误内核（`github.com/kart-io/goagent/errors`）的惯用错误处理模式：基于行为接口的领域错误、错误分类与系统故障判定。
 
 ## 运行示例
 
 ```bash
-cd examples/error_handling
-go run main.go
+go run ./examples/error_handling
 ```
 
-## 包含的示例
+## 示例内容
 
-### 示例 1: 创建不同类型的错误
-
-演示如何使用辅助函数创建各种类型的错误：
-
-- LLM 请求错误
-- 工具执行错误
-- 文档未找到错误
-- 解析错误（缺失字段）
-
-### 示例 2: 链式添加上下文
-
-演示如何使用方法链为错误添加丰富的上下文信息。
-
-### 示例 3: 错误包装
-
-演示如何正确包装错误以保持错误链，以及如何遍历错误链和获取根因。
-
-### 示例 4: 错误检查和分支处理
-
-演示如何使用 `errors.IsCode()` 进行类型安全的错误检查，以及如何根据不同错误类型实现不同的处理逻辑。
-
-### 示例 5: 重试逻辑
-
-演示在实际场景中如何实现智能重试逻辑，特别是处理 LLM 速率限制错误。
-
-### 示例 6: 降级处理
-
-演示当主服务不可用时如何降级到备份服务，展示了基于错误类型的服务降级模式。
-
-### 示例 7: 错误转换
-
-演示如何将内部错误代码转换为 HTTP 状态码，适用于 API 层。
-
-### 示例 8: 结构化日志
-
-演示如何提取 AgentError 的所有字段用于结构化日志记录，包括堆栈跟踪。
-
-### 示例 9: 批处理错误聚合
-
-演示在批处理场景中如何收集和聚合多个错误，提供完整的批次处理报告。
-
-### 示例 10: 错误链分析
-
-演示如何分析和展示多层嵌套的错误链，对调试复杂错误场景很有帮助。
+1. **预期业务拒绝（非系统故障）**：自定义 `DomainError` 实现 `ErrorKind() errors.Kind`（返回 `errors.KindRejected`）、`IsFault() bool`（返回 `false`）与 `PublicMessage() string`，外层用标准库 `fmt.Errorf("...: %w", err)` 附带调试上下文；`errors.IsFault` 返回 `false`，`errors.PublicMessage` 仅暴露对外安全文案，剥离内部上下文。
+2. **系统故障（Fault）**：普通底层错误（如数据库连接失败）经 `fmt.Errorf("%w", ...)` 包装后，`errors.IsFault` 自动判定为 `true`，`errors.KindOf` 返回 `errors.KindInternal`，`errors.ErrorType` 提取具体错误类型，`errors.PublicMessage` 屏蔽内部连接细节。
 
 ## 关键要点
 
-1. **使用辅助函数**: 优先使用 `errors.NewXxxError()` 辅助函数而非手动构造
-2. **类型检查**: 使用 `errors.IsCode()` 而非字符串比较
-3. **保持错误链**: 使用 `errors.Wrap()` 包装已有错误
-4. **添加上下文**: 使用 `WithContext()` 添加调试所需的关键信息
-5. **智能重试**: 只对可重试的错误（如速率限制、超时）进行重试
-6. **降级策略**: 基于错误类型实现服务降级
+1. **行为接口优先**：领域错误无需依赖 `*errors.Error`，直接实现 `ErrorKind()`、`IsFault()`、`IsRetryable()`、`PublicMessage()` 即可融入统一分类体系。
+2. **类型与分类检查**：使用 `errors.KindOf(err)` / `errors.IsKind(err, errors.Kind*)` 检查分类，使用标准库 `errors.Is` / `errors.As` 匹配领域哨兵错误或具体类型。
+3. **保持错误链**：使用标准库 `fmt.Errorf("...: %w", err)` 或 `errors.Wrap(err, kind, msg)` 保留完整错误链。
+4. **故障与重试判定**：使用 `errors.IsFault(err)` 区分系统故障与预期业务结果，使用 `errors.IsRetryable(err)` 决定是否重试。

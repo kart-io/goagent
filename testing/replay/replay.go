@@ -6,6 +6,7 @@ package replay
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"os"
 	"strings"
 	"sync"
@@ -135,7 +136,7 @@ func (rp *Replayer) Turns(ctx context.Context) ([]Turn, error) {
 }
 
 // Prepare 为重放一轮做准备，返回：带该轮执行键与重放用 durable 日志的 ctx；该轮开始前的会话（内存副本，交给
-// builder.WithSessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
+// builder.ContextConfig.SessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
 // 用同一 DurableScope、同一会话 ID 构造 Agent，以 turn.Input 调用。
 func (rp *Replayer) Prepare(ctx context.Context, turn Turn) (context.Context, session.Store, *Report, error) {
 	events, err := rp.Source.Read(ctx, rp.SessionID, 0)
@@ -248,30 +249,23 @@ func (o *overlay) Load(ctx context.Context, id string) (*durable.Snapshot, error
 	return snap, nil
 }
 
-// SaveAll 依次记下写入；重放只在内存中进行，失败时恢复已记下的快照。
+// SaveAll 先逐个检查全部写入，全部通过后才记下；任一失败时快照、报告与切换状态都不变。
 func (o *overlay) SaveAll(ctx context.Context, writes ...durable.Write) error {
 	if err := durable.ValidateWrites(writes); err != nil {
 		return err
 	}
 	o.mu.Lock()
-	previous := make(map[string]*durable.Snapshot, len(writes))
+	defer o.mu.Unlock()
+	applies := make([]func(), 0, len(writes))
 	for _, write := range writes {
-		previous[write.ID] = o.saved[write.ID]
-	}
-	o.mu.Unlock()
-	for _, write := range writes {
-		if err := o.Save(ctx, write.ID, write.Snapshot); err != nil {
-			o.mu.Lock()
-			defer o.mu.Unlock()
-			for id, snap := range previous {
-				if snap == nil {
-					delete(o.saved, id)
-				} else {
-					o.saved[id] = snap
-				}
-			}
+		apply, err := o.prepareSave(write.ID, write.Snapshot)
+		if err != nil {
 			return err
 		}
+		applies = append(applies, apply)
+	}
+	for _, apply := range applies {
+		apply()
 	}
 	return nil
 }
@@ -280,31 +274,44 @@ func (o *overlay) SaveAll(ctx context.Context, writes ...durable.Write) error {
 func (o *overlay) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	apply, err := o.prepareSave(id, snap)
+	if err != nil {
+		return err
+	}
+	apply()
+	return nil
+}
+
+// prepareSave 只做可能失败的解析与比较，返回不会失败的写入动作；调用方持有 o.mu。
+func (o *overlay) prepareSave(id string, snap *durable.Snapshot) (func(), error) {
 	cp := *snap
-	o.saved[id] = &cp
+	save := func() { o.saved[id] = &cp }
 	var rec durable.OperationRecord
 	if !strings.HasPrefix(id, "goagent/operation/") || json.Unmarshal(snap.Data, &rec) != nil || (rec.Status != "completed" && rec.Status != "failed") {
-		return nil
+		return save, nil
 	}
 	b := Boundary{ID: rec.ID, Key: rec.Key, Kind: "other"}
 	if raw, ok := o.recorded[id]; ok {
 		var err error
 		if b, _, err = boundary(id, raw); err != nil {
-			return err
+			return nil, err
 		}
 	} else if parsed, _, err := boundary(id, mustJSON(snap)); err == nil {
 		b.Kind = parsed.Kind
 	}
-	o.report.mu.Lock()
-	defer o.report.mu.Unlock()
-	res := o.report.entry(id, b, Live)
-	res.Value = rec.Value
 	_, had := o.recorded[id]
-	res.Diverged = !had || rec.Status != "completed" || !sameJSON(rec.Value, b.Recorded)
-	if res.Diverged {
-		o.cut = true
-	}
-	return nil
+	diverged := !had || rec.Status != "completed" || !sameJSON(rec.Value, b.Recorded)
+	return func() {
+		save()
+		o.report.mu.Lock()
+		defer o.report.mu.Unlock()
+		res := o.report.entry(id, b, Live)
+		res.Value = rec.Value
+		res.Diverged = diverged
+		if diverged {
+			o.cut = true
+		}
+	}, nil
 }
 
 func mustJSON(v any) json.RawMessage {
@@ -312,13 +319,54 @@ func mustJSON(v any) json.RawMessage {
 	return data
 }
 
-// sameJSON 按值比较两段 JSON，与键序、空白无关。
+// sameJSON 按值比较两段 JSON，与键序、空白及数字写法无关；数字按精确值比较，超过 2^53 的整数不丢精度。
 func sameJSON(a, b json.RawMessage) bool {
 	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+	if json.Unmarshal(a, &x, json.UseNumber) != nil || json.Unmarshal(b, &y, json.UseNumber) != nil {
 		return false
 	}
-	return string(mustJSON(x)) == string(mustJSON(y))
+	return equalJSON(x, y)
+}
+
+func equalJSON(x, y any) bool {
+	switch xv := x.(type) {
+	case json.Number:
+		yv, ok := y.(json.Number)
+		if !ok {
+			return false
+		}
+		if xv == yv {
+			return true
+		}
+		xr, okx := new(big.Rat).SetString(string(xv))
+		yr, oky := new(big.Rat).SetString(string(yv))
+		return okx && oky && xr.Cmp(yr) == 0
+	case map[string]any:
+		yv, ok := y.(map[string]any)
+		if !ok || len(xv) != len(yv) {
+			return false
+		}
+		for k, e := range xv {
+			f, ok := yv[k]
+			if !ok || !equalJSON(e, f) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		yv, ok := y.([]any)
+		if !ok || len(xv) != len(yv) {
+			return false
+		}
+		for i := range xv {
+			if !equalJSON(xv[i], yv[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return x == y
+	}
 }
 
 // ModelTurn 选中第 n 次模型请求（model/turn/n）。

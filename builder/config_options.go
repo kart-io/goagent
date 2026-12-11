@@ -1,8 +1,11 @@
 package builder
 
 import (
-	"fmt"
+	"errors"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	shared "github.com/kart-io/goagent/constants"
@@ -14,13 +17,7 @@ import (
 	"github.com/kart-io/goagent/memory"
 )
 
-// Runtime 配置方法
-// 本文件包含 AgentBuilder 的运行时配置方法
-//
-// API 分层说明：
-// - [Simple]: 日常 API，覆盖 80% 使用场景（常用配置）
-// - [Core]: 标准 API，覆盖 95% 使用场景（性能调优）
-// - [Advanced]: 完整 API，覆盖所有场景（细粒度控制）
+// 本文件定义 Spec 的配置分组（Identity、Loop、Model、Context、Hooks、Output）与输出格式。
 
 // OutputFormat defines the LLM output format type.
 type OutputFormat string
@@ -49,146 +46,139 @@ var outputFormatPrompts = map[OutputFormat]string{
 	OutputFormatJSON:      "请使用 JSON 格式回复。",
 }
 
-// AgentConfig holds agent configuration options.
-type AgentConfig struct {
-	OutputValidators []OutputValidator      `json:"-"`
-	Reasoning        *usage.ReasoningConfig `json:"reasoning,omitzero"`
-	UsageHook        budget.UsageHook       `json:"-"`
-	AgentID          string                 `json:",omitempty"`
-	// TokenEstimator is the host's conservative token estimator; it is not
-	// written to the durable configuration.
-	TokenEstimator TokenEstimator `json:"-"`
-	// Logger receives run lifecycle records and the Builder's own warnings;
-	// see WithLogger. It is not written to the durable configuration.
-	Logger logging.Logger `json:"-"`
-
+// IdentityConfig holds agent identity, durable scope, and lightweight runtime
+// logging/usage overrides when no execution.Scope is bound.
+type IdentityConfig struct {
+	AgentID string `json:",omitempty"`
+	// SessionID is the default session ID for the session log; a session ID
+	// supplied in the request context via execution.Scope or tools.WithSessionID takes precedence.
+	SessionID string
 	// DurableScope identifies one logical Agent invocation within a durable node.
 	// It must be unique among siblings and stable across restarts.
 	DurableScope string
+	// TurnMigration declares which non-structural intent differences are
+	// accepted when replaying already-completed durable model turns.
+	TurnMigration *TurnMigrationPolicy `json:"-"`
+	// Logger receives run lifecycle records and build warnings.
+	// It is not written to the durable configuration.
+	Logger logging.Logger `json:"-"`
+	// UsageHook receives read-only per-attempt model usage notifications.
+	UsageHook budget.UsageHook `json:"-"`
+	// Verbose enables verbose logging.
+	Verbose bool
+}
 
-	// Offloads are the result offloads installed by WithOffload; they apply
-	// only to the native tool stream.
-	Offloads []*contextpolicy.Offload `json:"-"`
-
-	// LongTermMemory is the long-term memory attached by WithLongTermMemory.
-	LongTermMemory *memory.Memory `json:"-"`
-
-	// ModelCache is the model call cache configured by WithModelCache.
-	ModelCache *ModelCache `json:"-"`
-
-	// images 是 WithImageResolver 配置的解析器与策略。
-	images *imageConfig
-
+// LoopConfig holds turn loop bounds, timeouts, tool concurrency, and recovery policies.
+type LoopConfig struct {
+	// MaxIterations limits the number of model rounds per turn, including the
+	// final answer request. 0 means unlimited; negative values are rejected.
+	MaxIterations int
+	// Timeout bounds one turn, including the wait for the execution gate.
+	// 0 means no turn timeout; negative values are rejected.
+	Timeout time.Duration
+	// PersistTimeout bounds persistence operations at turn boundaries.
+	PersistTimeout time.Duration
+	// ParallelToolCalls is the maximum number of tool calls in one round that
+	// may run concurrently; below 2 (default 0) they run sequentially.
+	ParallelToolCalls int
 	// ReturnDirectTools lets a single tool call provide the final answer
 	// directly; it applies only to the native tool stream.
 	ReturnDirectTools []string
-
 	// EmptyAnswerRetries is the number of times to re-ask when the model
 	// finishes normally but returns an empty answer; it applies only to the
 	// native tool stream. 0 means no re-asking.
 	EmptyAnswerRetries int
-
-	// ParallelToolCalls is the maximum number of tool calls in one round that
-	// may run concurrently; below 2 (default 0) they run sequentially.
-	ParallelToolCalls int
-
 	// ToolErrorFeedback hands recoverable tool failures to the model as tool
-	// results; it applies only to the native tool stream. See
-	// WithToolErrorFeedback.
+	// results; it applies only to the native tool stream. The result carries
+	// the error's Kind, a retry hint and errors.PublicMessage, never err.Error().
 	ToolErrorFeedback bool
 	// ReplayablePartialOutput declares that the caller can discard deltas
-	// already emitted by a failed request; see WithReplayablePartialOutput.
+	// already emitted by a failed request.
 	ReplayablePartialOutput bool
-
-	// Loop extension points and prompt assembly; see loop_hooks.go. They apply
-	// only to the native tool stream.
-	PreStep              []preStep          `json:"-"`
-	RequestHooks         []RequestHook      `json:"-"`
-	RequestErrorHooks    []RequestErrorHook `json:"-"`
-	MaxRequestRecoveries int
-	TurnStopping         []TurnStoppingHook `json:"-"`
-	PromptSections       []PromptSection    `json:"-"`
-	PromptContexts       []PromptContext    `json:"-"`
-	SessionLog           session.Store      `json:"-"`
-	// SessionState: see WithSessionState.
-	SessionState bool
-
-	// InterruptedModelResends: see WithInterruptedModelResends.
+	// InterruptedModelResends bounds automatic resends for interrupted model turns.
+	// A resend happens only when a later invocation resumes the run, and it
+	// streams the turn again from the start: hosts that join event streams
+	// across invocations must drop fragments from the interrupted one.
 	InterruptedModelResends int
+	// MaxRequestRecoveries limits automatic retries performed by RequestErrorHooks.
+	MaxRequestRecoveries int
+}
 
-	// MaxIterations limits the number of model rounds per turn, including the
-	// final answer request. 0 means unlimited; negative values are rejected.
-	MaxIterations int
-
-	// Timeout bounds one turn, including the wait for the execution gate.
-	// 0 means no turn timeout; negative values are rejected.
-	Timeout time.Duration
-
-	// PersistTimeout: see WithPersistTimeout.
-	PersistTimeout time.Duration
-
+// ModelConfig holds model sampling, reasoning, caching, and token estimation settings.
+type ModelConfig struct {
 	// MaxTokens limits the maximum number of tokens in the LLM response; 0
 	// means it is not sent and the LLM client configuration decides.
 	MaxTokens int
-
 	// Temperature controls the randomness of LLM sampling; it is sent only when
 	// TemperatureSet is true.
 	Temperature float64
-
 	// TemperatureSet reports whether Temperature was set explicitly; when
 	// false, the LLM client configuration decides.
 	TemperatureSet bool
+	// Reasoning configures optional model reasoning settings.
+	Reasoning *usage.ReasoningConfig `json:"reasoning,omitzero"`
+	// ModelCache is the model call cache configuration.
+	ModelCache *ModelCache `json:"-"`
+	// TokenEstimator is the host's conservative token estimator; it is not
+	// written to the durable configuration.
+	TokenEstimator TokenEstimator `json:"-"`
+}
 
-	// SessionID is the default session ID for the session log; a session ID
-	// supplied in the request context via tools.WithSessionID takes precedence.
-	SessionID string
+// ContextConfig holds session log, memory, result offload, and prompt assembly settings.
+type ContextConfig struct {
+	// SessionLog is the optional session store fallback when no execution.Scope is bound.
+	SessionLog session.Store `json:"-"`
+	// SessionState enables persisting and restoring agent state in SessionLog.
+	SessionState bool
+	// Offloads are the result offloads installed on the native tool stream.
+	Offloads []*contextpolicy.Offload `json:"-"`
+	// LongTermMemory is the long-term memory attached to the agent.
+	LongTermMemory *memory.Memory `json:"-"`
+	// PromptSections appends static/scoped sections to the system prompt.
+	PromptSections []PromptSection `json:"-"`
+	// PromptContexts appends dynamic turn contexts to the prompt.
+	PromptContexts []PromptContext `json:"-"`
+}
 
-	// Verbose enables verbose logging.
-	Verbose bool
+// HooksConfig holds native tool-loop extension hooks.
+type HooksConfig struct {
+	PreStep           []HookRule[PreStepHook]      `json:"-"`
+	ToolFilters       []HookRule[ToolFilterHook]   `json:"-"`
+	RequestHooks      []HookRule[RequestHook]      `json:"-"`
+	RequestErrorHooks []HookRule[RequestErrorHook] `json:"-"`
+	ResponseHooks     []HookRule[ResponseHook]     `json:"-"`
+	TurnStopping      []HookRule[TurnStoppingHook] `json:"-"`
+}
 
+// OutputConfig holds output format instructions and final output validators.
+type OutputConfig struct {
 	// OutputFormat specifies the LLM output format. Supported values:
 	// OutputFormatDefault (default), OutputFormatPlainText,
-	// OutputFormatMarkdown, OutputFormatJSON, and OutputFormatCustom.
+	// OutputFormatMarkdown, OutputFormatJSON, and OutputFormatCustom; Build
+	// rejects any other value.
 	OutputFormat OutputFormat
-
 	// CustomOutputPrompt is the custom output format prompt. It takes effect
-	// only when OutputFormat is OutputFormatCustom.
+	// only when OutputFormat is OutputFormatCustom, which requires it to be
+	// non-blank.
 	CustomOutputPrompt string
+	// OutputValidators validates final agent outputs before returning or streaming Done.
+	OutputValidators []OutputValidator `json:"-"`
 }
 
-// WithDurableScope sets a host-owned stable invocation name. Durable execution
-// requires it; different agents/calls in the same node must use different scopes.
-// Reusing the same scope means replaying the same logical invocation.
-func (b *AgentBuilder[S]) WithDurableScope(scope string) *AgentBuilder[S] {
-	b.config.DurableScope = scope
-	return b
+// agentConfig 是 builder 内部统一持有的只读配置快照，匿名嵌入 6 个语义配置组以保持字段单一真相源。
+type agentConfig struct {
+	IdentityConfig
+	LoopConfig
+	ModelConfig
+	ContextConfig
+	HooksConfig
+	OutputConfig
+
+	// images 是 Spec.Images 配置的解析器与策略。
+	images *imageConfig
 }
 
-// WithInterruptedModelResends makes a resumed durable run resend a model
-// request that was interrupted by a process stop, crash, or deadline, at most n
-// times per turn (n+1 sends in total). 0, the default, never resends; negative
-// values are rejected by Build. Resending is off by default because an
-// interrupted request may already have been billed: each resend may cause a
-// duplicate charge and takes its own budget share, and nothing is sent when the
-// quota is insufficient. Committed turns, requests the model explicitly failed,
-// and tool calls are unaffected. n must stay the same for the entire lifetime
-// of a run; otherwise resuming reports a policy change.
-func (b *AgentBuilder[S]) WithInterruptedModelResends(n int) *AgentBuilder[S] {
-	b.config.InterruptedModelResends = n
-	return b
-}
-
-// WithPersistTimeout bounds each background write the agent makes on a context
-// detached from cancellation: inbox entries, tool-result offloads and usage
-// records. 0 selects shared.DefaultInboxWriteTimeout (5s) and negative values
-// are rejected by Build. It cannot mean unlimited: these writes outlive the
-// caller's context, so a hung store would hold the goroutine forever.
-func (b *AgentBuilder[S]) WithPersistTimeout(d time.Duration) *AgentBuilder[S] {
-	b.config.PersistTimeout = d
-	return b
-}
-
-func (c *AgentConfig) persistTimeout() time.Duration {
+func (c *agentConfig) persistTimeout() time.Duration {
 	if c.PersistTimeout > 0 {
 		return c.PersistTimeout
 	}
@@ -197,12 +187,13 @@ func (c *AgentConfig) persistTimeout() time.Duration {
 
 // reachedIterations reports whether rounds model rounds use up MaxIterations;
 // it is never true when MaxIterations is 0 (unlimited).
-func (c *AgentConfig) reachedIterations(rounds int) bool {
+func (c *agentConfig) reachedIterations(rounds int) bool {
 	return c.MaxIterations > 0 && rounds >= c.MaxIterations
 }
 
-// validateLimits rejects negative caller-owned limits.
-func (c *AgentConfig) validateLimits() error {
+// validateLimits rejects out-of-range caller-owned limits and unknown output formats.
+func (c *agentConfig) validateLimits() error {
+	var errs []error
 	for _, v := range []struct {
 		name string
 		bad  bool
@@ -210,216 +201,38 @@ func (c *AgentConfig) validateLimits() error {
 		{"max_iterations", c.MaxIterations < 0},
 		{"timeout", c.Timeout < 0},
 		{"persist_timeout", c.PersistTimeout < 0},
+		{"parallel_tool_calls", c.ParallelToolCalls < 0},
+		{"empty_answer_retries", c.EmptyAnswerRetries < 0},
 		{"interrupted_model_resends", c.InterruptedModelResends < 0},
 		{"max_request_recoveries", c.MaxRequestRecoveries < 0},
+		{"max_tokens", c.MaxTokens < 0},
 	} {
 		if v.bad {
-			return agentErrors.NewInvalidConfigError("builder", v.name, "must not be negative")
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", v.name, "must not be negative"))
 		}
 	}
-	return nil
-}
-
-// WithReturnDirectTools names terminal tools whose results can be shown
-// directly, skipping the model's summarization request. It takes effect in
-// ExecuteStream/AsRunnable and requires a ToolStreamClient. Each call replaces
-// the list. When a round has multiple tool calls, the full model loop still
-// runs; string results are output as-is and other results are encoded as JSON.
-// Whoever enables it is responsible for the format, completeness, and
-// suitability of the tool results; model output format instructions are no
-// longer applied.
-func (b *AgentBuilder[S]) WithReturnDirectTools(names ...string) *AgentBuilder[S] {
-	b.config.ReturnDirectTools = append([]string(nil), names...)
-	return b
-}
-
-// WithEmptyAnswerRetries sets how many times to re-ask after an empty answer.
-// n counts re-asks, not the first request: 0, the default, never re-asks.
-//
-// [Advanced] When the model stops with neither content nor tool calls, no empty
-// assistant message is appended; instead a fixed user message asking it to
-// answer directly or call a tool is appended and the next round is requested.
-// Each re-ask uses one MaxIterations slot and consumes one budget share; after
-// n re-asks, or on the last round, it errors as before. In durable mode an
-// empty turn is recorded as completed and replayed on resume. Negative values
-// are treated as 0.
-func (b *AgentBuilder[S]) WithEmptyAnswerRetries(n int) *AgentBuilder[S] {
-	b.config.EmptyAnswerRetries = max(n, 0)
-	return b
-}
-
-// WithParallelToolCalls sets the concurrency limit for tool calls within one
-// round. Unlike limit options, 0 (the default) does not mean unlimited: it
-// keeps tool calls sequential, which is the behaviour with no extra feature.
-//
-// [Advanced] It applies only to the native tool stream. With n>=2, when a round
-// has multiple calls and every called tool implements
-// interfaces.ConcurrentCallTool and returns true (Dispatcher.Tools forwards the
-// registered tool's declaration and is false when it has none), up to n calls run
-// concurrently; the actual peak is also bounded by the tool's own throttling
-// (Dispatcher.MaxConcurrency). Pass math.MaxInt for no extra limit. n<2 runs
-// sequentially and negative values are treated as 0; if any tool does not
-// declare concurrency support, the whole round runs sequentially.
-//
-// With concurrency, execution order is not guaranteed to match the order the
-// model gave, even with Dispatcher.MaxConcurrency=1; tools must not assign
-// numbers by execution order or depend on the ordering of calls within the same
-// round. Results are still returned to the model in the model's order:
-// tool_start is emitted before dispatch and tool_end after all calls finish,
-// both in that order, and the Dispatcher's OnResult also fires in that order
-// after all calls finish. A failed call does not cancel the others; after all
-// finish, the earliest error in order is returned.
-func (b *AgentBuilder[S]) WithParallelToolCalls(n int) *AgentBuilder[S] {
-	b.config.ParallelToolCalls = max(n, 0)
-	return b
-}
-
-// WithToolErrorFeedback lets the model see recoverable tool failures and
-// correct itself instead of aborting the run (off by default).
-//
-// [Advanced] It applies only to the native tool stream. When enabled, the
-// following are handed to the model as business rejections (tools.Rejected) and
-// use the normal iteration quota:
-//   - Calls to tools not offered this round, or arguments that are not a JSON
-//     object: these depend on model output and also apply in durable runs.
-//   - Tools returning an error: non-durable runs only. Durable runs cannot
-//     record a failed result and would re-execute on resume, so they still
-//     abort as before.
-//
-// A finished run ctx, budget exhaustion, panics, and durable waits always abort
-// the run.
-func (b *AgentBuilder[S]) WithToolErrorFeedback() *AgentBuilder[S] {
-	b.config.ToolErrorFeedback = true
-	return b
-}
-
-// WithReplayablePartialOutput declares that the caller uses only the final
-// result, or can discard deltas already emitted by a failed request (off by
-// default). When enabled and a model request fails midway, the RequestError
-// hook always sees Emitted as false, and RetryTransient resends as usual. It
-// suits callers that only take the final reply, such as AsRunnable().Invoke:
-// when the server is overloaded, the stream often emits a few bytes and then
-// stalls, and under the default rule such a failure is not retried. For callers
-// that display output incrementally through ExecuteStream or Stream, enabling
-// it makes retries show already-displayed fragments a second time.
-func (b *AgentBuilder[S]) WithReplayablePartialOutput() *AgentBuilder[S] {
-	b.config.ReplayablePartialOutput = true
-	return b
-}
-
-// DefaultAgentConfig returns the default configuration.
-func DefaultAgentConfig() *AgentConfig {
-	return &AgentConfig{
-		SessionID: fmt.Sprintf("session-%d", time.Now().UnixNano()),
-		Verbose:   false,
+	// 各厂商取值上限不同（Anthropic 为 1），这里只拦明显越界值，细分范围由客户端校验。
+	if c.TemperatureSet && !(c.Temperature >= 0 && c.Temperature <= 2) {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "temperature", "must be within [0, 2]"))
 	}
-}
-
-// WithMaxIterations sets the maximum number of model rounds per turn,
-// including the final answer request.
-//
-// [Simple] 0, the default, means unlimited; negative values are rejected by
-// Build. The last round is sent without tools only when a limit is set, so the
-// model still answers instead of hitting the limit mid tool call. The previous
-// default was shared.DefaultAgentMaxIterations (10).
-func (b *AgentBuilder[S]) WithMaxIterations(max int) *AgentBuilder[S] {
-	b.config.MaxIterations = max
-	return b
-}
-
-// WithTimeout bounds one turn, including the wait for the execution gate.
-//
-// [Core] 0, the default, means no turn timeout (the caller's context still
-// applies); negative values are rejected by Build. The previous default was
-// shared.DefaultAgentExecutionTimeout (5 minutes).
-func (b *AgentBuilder[S]) WithTimeout(timeout time.Duration) *AgentBuilder[S] {
-	b.config.Timeout = timeout
-	return b
-}
-
-// WithMaxTokens sets the maximum number of tokens.
-//
-// [Core] Standard option that limits the maximum number of tokens in the LLM
-// response (unset by default, deferring to the LLM client configuration). Use
-// it to control cost and response length.
-func (b *AgentBuilder[S]) WithMaxTokens(max int) *AgentBuilder[S] {
-	if max > 0 {
-		b.config.MaxTokens = max
+	switch {
+	case c.OutputFormat == OutputFormatCustom:
+		if strings.TrimSpace(c.CustomOutputPrompt) == "" {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "OutputFormatCustom 需要非空的 CustomOutputPrompt"))
+		}
+	case c.OutputFormat != OutputFormatDefault && outputFormatPrompts[c.OutputFormat] == "":
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "未知输出格式 %q", c.OutputFormat))
 	}
-	return b
+	return errors.Join(errs...)
 }
 
-// WithTemperature sets the temperature (controls randomness).
-//
-// [Simple] Common option that controls the creativity of LLM output (unset by
-// default, deferring to the LLM client configuration).
-// - 0.0-0.3: precise, deterministic (fact lookup, code generation)
-// - 0.4-0.7: balanced (general conversation)
-// - 0.8-1.0: creative (writing, brainstorming)
-func (b *AgentBuilder[S]) WithTemperature(temp float64) *AgentBuilder[S] {
-	if temp >= 0 && temp <= 2.0 {
-		b.config.Temperature, b.config.TemperatureSet = temp, true
+func defaultAgentConfig() *agentConfig {
+	return &agentConfig{
+		IdentityConfig: IdentityConfig{
+			SessionID: "session-" + uuid.NewString(),
+			Verbose:   false,
+		},
 	}
-	return b
-}
-
-// WithSessionID sets the session ID.
-//
-// [Advanced] Used for checkpointing and session recovery (auto-generated by
-// default).
-func (b *AgentBuilder[S]) WithSessionID(sessionID string) *AgentBuilder[S] {
-	if sessionID != "" {
-		b.config.SessionID = sessionID
-	}
-	return b
-}
-
-// WithVerbose sets whether verbose logging is enabled.
-//
-// [Core] Standard option for debugging and development (default false).
-func (b *AgentBuilder[S]) WithVerbose(verbose bool) *AgentBuilder[S] {
-	b.config.Verbose = verbose
-	return b
-}
-
-// WithOutputFormat sets the LLM output format.
-//
-// [Simple] Common option that controls the output format of LLM responses.
-// Supported formats:
-//   - OutputFormatDefault: no format specified; the LLM decides
-//   - OutputFormatPlainText: plain text without Markdown syntax (suits terminal
-//     display)
-//   - OutputFormatMarkdown: Markdown (suits rich text display)
-//   - OutputFormatJSON: JSON (suits programmatic parsing)
-//
-// Example:
-//
-//	agent, err := builder.NewSimpleBuilder(llmClient).
-//	    WithSystemPrompt("You are an assistant").
-//	    WithOutputFormat(builder.OutputFormatPlainText).
-//	    Build()
-func (b *AgentBuilder[S]) WithOutputFormat(format OutputFormat) *AgentBuilder[S] {
-	b.config.OutputFormat = format
-	return b
-}
-
-// WithCustomOutputFormat sets a custom output format prompt.
-//
-// [Simple] Common option that lets the user specify an arbitrary format prompt.
-// It automatically sets OutputFormat to OutputFormatCustom.
-//
-// Example:
-//
-//	agent, err := builder.NewSimpleBuilder(llmClient).
-//	    WithSystemPrompt("You are an assistant").
-//	    WithCustomOutputFormat("Reply in a table, one item per row").
-//	    Build()
-func (b *AgentBuilder[S]) WithCustomOutputFormat(prompt string) *AgentBuilder[S] {
-	if prompt != "" {
-		b.config.OutputFormat = OutputFormatCustom
-		b.config.CustomOutputPrompt = prompt
-	}
-	return b
 }
 
 // GetOutputFormatPrompt returns the prompt for the given output format. It
