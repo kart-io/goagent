@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"regexp"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/logging"
@@ -118,7 +119,7 @@ func (m *LoggingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		output, err := next(ctx, input)
 		duration := execscope.Now(ctx).Sub(started).Milliseconds()
 		if err != nil {
-			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", agentErrors.RedactURLError(err).Error(), "duration_ms", duration)
+			m.logger.ErrorContext(ctx, "Tool invocation error", "tool", tool.Name(), "error", redactURLsInText(agentErrors.RedactURLError(err).Error()), "duration_ms", duration)
 			return output, err
 		}
 		fields = []interface{}{"tool", tool.Name(), "duration_ms", duration}
@@ -137,7 +138,7 @@ func (m *LoggingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		if output.Success {
 			m.logger.InfoContext(ctx, "Tool invocation completed", fields...)
 		} else {
-			fields = append(fields, "error", output.Error)
+			fields = append(fields, "error", redactURLsInText(output.Error))
 			m.logger.ErrorContext(ctx, "Tool invocation failed", fields...)
 		}
 		return output, nil
@@ -194,4 +195,14 @@ func (m *LoggingMiddleware) serializeResult(result interface{}) string {
 	}
 
 	return string(data)
+}
+
+// urlInText 匹配错误文本中的绝对 URL，交由 agentErrors.RedactURL 去除凭据、query 与 fragment。
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+func redactURLsInText(s string) string {
+	if s == "" {
+		return s
+	}
+	return urlInText.ReplaceAllStringFunc(s, agentErrors.RedactURL)
 }

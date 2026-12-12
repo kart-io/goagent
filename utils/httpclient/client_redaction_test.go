@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,7 @@ import (
 func TestRestyRetryLogRedactsURL(t *testing.T) {
 	c := NewClient(&Config{Timeout: 2 * time.Second, RetryCount: 1, RetryWaitTime: time.Millisecond, RetryMaxWaitTime: time.Millisecond})
 	var buf bytes.Buffer
-	c.resty.SetLogger(newRestyLogger(&buf))
+	c.resty.SetLogger(newSlogRestyLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 
 	_, err := c.R().Get("http://user:pw@127.0.0.1:1/v1?key=APIKEYSECRET")
 	if err == nil {
@@ -34,7 +35,7 @@ func TestRestyDebugLogRedactsRequestURI(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(&Config{Timeout: 2 * time.Second, Debug: true})
 	var buf bytes.Buffer
-	c.resty.SetLogger(newRestyLogger(&buf))
+	c.resty.SetLogger(newSlogRestyLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 
 	req := c.R().SetHeader("Authorization", "Bearer BEARERSECRET").SetHeader("X-Goog-Api-Key", "HEADERKEYSECRET")
 	if _, err := req.Get(srv.URL + "/v1/models?key=APIKEYSECRET&alt=sse"); err != nil {
@@ -47,6 +48,28 @@ func TestRestyDebugLogRedactsRequestURI(t *testing.T) {
 	for _, secret := range []string{"APIKEYSECRET", "BEARERSECRET", "HEADERKEYSECRET"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("调试日志泄漏 %q：%s", secret, out)
+		}
+	}
+}
+
+func TestDefaultRestyLoggerUsesSlogAndRedactsURL(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var buf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	c := NewClient(&Config{Timeout: 2 * time.Second, RetryCount: 1, RetryWaitTime: time.Millisecond, RetryMaxWaitTime: time.Millisecond})
+	_, err := c.R().Get("http://user:pw@127.0.0.1:1/v1?key=APIKEYSECRET")
+	if err == nil {
+		t.Fatal("期望连接失败")
+	}
+	out := buf.String()
+	if !strings.Contains(out, "component=httpclient") || !strings.Contains(out, "Attempt") {
+		t.Fatalf("期望经 slog.Default() 输出重试日志，实际：%q", out)
+	}
+	for _, secret := range []string{"APIKEYSECRET", "pw@"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("默认 slog 日志泄漏 %q：%s", secret, out)
 		}
 	}
 }

@@ -140,7 +140,7 @@ func firstConfigError(rules []configRule) error {
 	return nil
 }
 
-func (b *specBuilder) validateModelCache() error {
+func (b *specBuilder) validateModelCache(ctx context.Context) error {
 	mc := b.config.ModelCache
 	if mc == nil {
 		return nil
@@ -160,7 +160,7 @@ func (b *specBuilder) validateModelCache() error {
 	}
 	for _, r := range rules {
 		if r.warn != "" && r.bad() {
-			logging.OrDefault(b.config.Logger).WarnContext(context.Background(), "模型调用缓存："+r.warn)
+			logging.OrDefault(b.config.Logger).WarnContext(ctx, "模型调用缓存："+r.warn)
 		}
 	}
 	return nil

@@ -314,6 +314,9 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	if s.config.Tracer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithTracer(ctx, s.config.Tracer)
 	}
+	if s.config.Logger != nil {
+		ctx = observe.AddLogObserver(ctx, s.config.Logger)
+	}
 	var timeoutCancel context.CancelFunc
 	if s.config.Timeout > 0 {
 		ctx, timeoutCancel = context.WithTimeout(ctx, s.config.Timeout)

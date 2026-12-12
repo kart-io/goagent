@@ -177,7 +177,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	if err := b.validateLongTermMemory(); err != nil {
 		errs = append(errs, err)
 	}
-	if err := b.validateModelCache(); err != nil {
+	if err := b.validateModelCache(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := b.validateImages(); err != nil {
@@ -207,7 +207,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 
 	// 如果 verbose,添加默认中间件
 	if b.config.Verbose {
-		chain.Use(middleware.NewLoggingMiddleware(verboseLog(b.config.Logger)))
+		chain.Use(middleware.NewStructuredLoggingMiddleware(b.config.Logger))
 		chain.Use(middleware.NewTimingMiddleware())
 	}
 

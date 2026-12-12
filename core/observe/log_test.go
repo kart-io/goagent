@@ -168,3 +168,55 @@ func TestLogObserverLoggerShapes(t *testing.T) {
 		require.Contains(t, buf.String(), "level=ERROR msg=model_error")
 	})
 }
+
+func TestLogObserverWritesGovernanceAndTraceMetadata(t *testing.T) {
+	var buf bytes.Buffer
+	NewLogObserver(textLogger(&buf)).Observe(context.Background(), Event{
+		Type:         "tool_waiting",
+		ErrorKind:    ErrorKindWaiting,
+		ParentSpanID: "pspan-1",
+		IntentID:     "intent-1",
+		ApprovalID:   "appr-1",
+		OutcomeKey:   "order-42",
+	})
+	got := buf.String()
+	require.Contains(t, got, "parent_span_id=pspan-1")
+	require.Contains(t, got, "intent_id=intent-1")
+	require.Contains(t, got, "approval_id=appr-1")
+	require.Contains(t, got, "outcome_key=order-42")
+}
+
+func TestAddLogObserverDeduplicatesAndSurvivesWithObserverOverride(t *testing.T) {
+	t.Run("已通过 WithObserver 绑定 NewLogObserver 时不重复附加", func(t *testing.T) {
+		var first, second bytes.Buffer
+		ctx := WithObserver(context.Background(), NewLogObserver(textLogger(&first)))
+		ctx = AddLogObserver(ctx, textLogger(&second))
+		Emit(ctx, Event{Type: "model_usage"})
+		require.Equal(t, 1, strings.Count(first.String(), "msg=model_usage"))
+		require.Empty(t, second.String())
+	})
+
+	t.Run("外层 AddLogObserver 被 WithObserver 覆盖后内层 AddLogObserver 仍能生效", func(t *testing.T) {
+		var outer, inner bytes.Buffer
+		sink := &collector{}
+		ctx := AddLogObserver(context.Background(), textLogger(&outer))
+		ctx = WithObserver(ctx, sink)
+		ctx = AddLogObserver(ctx, textLogger(&inner))
+		Emit(ctx, Event{Type: "model_usage"})
+		require.Len(t, sink.events, 1)
+		require.Empty(t, outer.String())
+		require.Equal(t, 1, strings.Count(inner.String(), "msg=model_usage"))
+	})
+
+	t.Run("经 AsyncObserver 包装的 NewLogObserver 不重复附加", func(t *testing.T) {
+		var asyncBuf, second bytes.Buffer
+		asyncObs, err := NewAsyncObserver(NewLogObserver(textLogger(&asyncBuf)), 4, 1)
+		require.NoError(t, err)
+		ctx := WithObserver(context.Background(), asyncObs)
+		ctx = AddLogObserver(ctx, textLogger(&second))
+		Emit(ctx, Event{Type: "model_usage"})
+		require.NoError(t, asyncObs.Close(context.Background()))
+		require.Equal(t, 1, strings.Count(asyncBuf.String(), "msg=model_usage"))
+		require.Empty(t, second.String())
+	})
+}

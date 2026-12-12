@@ -222,6 +222,36 @@ func TestLoggingMiddleware_DefaultLogger(t *testing.T) {
 	_, err := mw.OnBefore(context.Background(), req)
 	assert.NoError(t, err)
 	assert.Contains(t, buf.String(), `level=INFO msg="[logging] Request: string(len=4)`)
+
+	buf.Reset()
+	_ = mw.OnError(context.Background(), errors.New("boom"))
+	assert.Contains(t, buf.String(), `level=ERROR msg="[logging] Error: boom"`)
+}
+
+func TestStructuredLoggingMiddleware(t *testing.T) {
+	var buf bytes.Buffer
+	l := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	mw := NewStructuredLoggingMiddleware(l)
+
+	_, err := mw.OnBefore(context.Background(), &MiddlewareRequest{
+		Input:    "hello",
+		Metadata: map[string]interface{}{"b": "secret-val", "a": 1},
+	})
+	assert.NoError(t, err)
+	assert.Contains(t, buf.String(), `level=INFO msg="middleware request" middleware=logging input="string(len=5)"`)
+	assert.NotContains(t, buf.String(), "secret-val")
+
+	buf.Reset()
+	_, err = mw.OnAfter(context.Background(), &MiddlewareResponse{
+		Output:   "world",
+		Duration: 15 * time.Millisecond,
+	})
+	assert.NoError(t, err)
+	assert.Contains(t, buf.String(), `level=INFO msg="middleware response" middleware=logging output="string(len=5)" duration=15ms`)
+
+	buf.Reset()
+	_ = mw.OnError(context.Background(), errors.New("request failed"))
+	assert.Contains(t, buf.String(), `level=ERROR msg="middleware error" middleware=logging error="request failed"`)
 }
 
 func TestLoggingMiddleware_LogsComplexMetadata(t *testing.T) {

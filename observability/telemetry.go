@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	stderrors "errors"
-	"log"
 	"sync"
 
 	"go.opentelemetry.io/otel"
@@ -16,6 +15,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -27,7 +27,6 @@ import (
 // TelemetryProvider OpenTelemetry 提供者
 type TelemetryProvider struct {
 	tracerProvider *sdktrace.TracerProvider
-	logger         *log.Logger
 	config         *TelemetryConfig
 	resource       *resource.Resource
 	// grpcConn 是 OTLP 导出器使用的连接。WithGRPCConn 传入的连接不归导出器所有，由 Shutdown 关闭。
@@ -79,7 +78,6 @@ func NewTelemetryProvider(config *TelemetryConfig) (*TelemetryProvider, error) {
 
 	provider := &TelemetryProvider{
 		config: config,
-		logger: log.Default(),
 	}
 
 	// 创建资源
@@ -199,7 +197,7 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 // GetTracer 获取 Tracer
 func (p *TelemetryProvider) GetTracer(name string) trace.Tracer {
 	if p.tracerProvider == nil {
-		return trace.NewNoopTracerProvider().Tracer(name)
+		return noop.NewTracerProvider().Tracer(name)
 	}
 	return p.tracerProvider.Tracer(name)
 }

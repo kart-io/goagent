@@ -312,18 +312,33 @@ func (m *MiddlewareFunc) OnError(ctx context.Context, err error) error {
 // metadata values.
 type LoggingMiddleware struct {
 	*BaseMiddleware
-	logger func(string)
+	logger     func(string)
+	slogLogger logging.Logger
+	structured bool
 }
 
 // NewLoggingMiddleware creates a logging middleware. A nil logger writes each
-// line at info level through logging.Default(), that is slog.Default().
+// line through logging.Default() (that is slog.Default()) with ctx propagated:
+// Info for requests/responses and Error for errors.
 func NewLoggingMiddleware(logger func(string)) *LoggingMiddleware {
-	if logger == nil {
-		logger = func(msg string) { logging.Default().InfoContext(context.Background(), msg) }
-	}
-	return &LoggingMiddleware{
+	mw := &LoggingMiddleware{
 		BaseMiddleware: NewBaseMiddleware("logging"),
 		logger:         logger,
+	}
+	if logger == nil {
+		mw.slogLogger = logging.Default()
+	}
+	return mw
+}
+
+// NewStructuredLoggingMiddleware creates a logging middleware that writes
+// structured records through logger (or logging.Default() when nil) with ctx
+// propagated, using Info level for requests/responses and Error level for errors.
+func NewStructuredLoggingMiddleware(logger logging.Logger) *LoggingMiddleware {
+	return &LoggingMiddleware{
+		BaseMiddleware: NewBaseMiddleware("logging"),
+		slogLogger:     logging.OrDefault(logger),
+		structured:     true,
 	}
 }
 
@@ -332,15 +347,29 @@ func NewLoggingMiddleware(logger func(string)) *LoggingMiddleware {
 // data.
 func (m *LoggingMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
 	keys := slices.Sorted(maps.Keys(request.Metadata))
-	m.logger(fmt.Sprintf("[%s] Request: %s (metadata_keys=%v)",
-		m.Name(), payloadSummary(request.Input), keys))
+	summary := payloadSummary(request.Input)
+	switch {
+	case m.structured:
+		m.slogLogger.InfoContext(ctx, "middleware request", "middleware", m.Name(), "input", summary, "metadata_keys", keys)
+	case m.slogLogger != nil:
+		m.slogLogger.InfoContext(ctx, fmt.Sprintf("[%s] Request: %s (metadata_keys=%v)", m.Name(), summary, keys))
+	default:
+		m.logger(fmt.Sprintf("[%s] Request: %s (metadata_keys=%v)", m.Name(), summary, keys))
+	}
 	return request, nil
 }
 
 // OnAfter logs the type and size of the response output and the duration.
 func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResponse) (*MiddlewareResponse, error) {
-	m.logger(fmt.Sprintf("[%s] Response: %s (duration: %v)",
-		m.Name(), payloadSummary(response.Output), response.Duration))
+	summary := payloadSummary(response.Output)
+	switch {
+	case m.structured:
+		m.slogLogger.InfoContext(ctx, "middleware response", "middleware", m.Name(), "output", summary, "duration", response.Duration)
+	case m.slogLogger != nil:
+		m.slogLogger.InfoContext(ctx, fmt.Sprintf("[%s] Response: %s (duration: %v)", m.Name(), summary, response.Duration))
+	default:
+		m.logger(fmt.Sprintf("[%s] Response: %s (duration: %v)", m.Name(), summary, response.Duration))
+	}
 	return response, nil
 }
 
@@ -348,7 +377,15 @@ func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareRes
 // errors.RedactURLError, and returns the original error unchanged. Only URLs
 // are redacted: other error text is logged as is.
 func (m *LoggingMiddleware) OnError(ctx context.Context, err error) error {
-	m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), agentErrors.RedactURLError(err)))
+	redacted := agentErrors.RedactURLError(err)
+	switch {
+	case m.structured:
+		m.slogLogger.ErrorContext(ctx, "middleware error", "middleware", m.Name(), "error", redacted)
+	case m.slogLogger != nil:
+		m.slogLogger.ErrorContext(ctx, fmt.Sprintf("[%s] Error: %v", m.Name(), redacted))
+	default:
+		m.logger(fmt.Sprintf("[%s] Error: %v", m.Name(), redacted))
+	}
 	return err
 }
 

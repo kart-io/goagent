@@ -1,7 +1,10 @@
 package execution_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,4 +380,29 @@ func TestNewScopeJoinsAllValidationErrors(t *testing.T) {
 	require.Contains(t, err.Error(), "RunID")
 	require.Contains(t, err.Error(), "Timeout")
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
+}
+
+func TestScopeBindAttachesLogObserverWithoutDuplicates(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	obs := &sink{}
+
+	scope, err := execution.NewScope(execution.Config{
+		RunID:    "run-log-bind",
+		Observer: obs,
+		Logger:   logger,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel, err := scope.Bind(context.Background())
+	require.NoError(t, err)
+	defer cancel()
+
+	// 再次调用 AddLogObserver 应幂等去重（例如内层 Builder 再次绑定时）
+	ctx = observe.AddLogObserver(ctx, logger)
+	observe.Emit(ctx, observe.Event{Type: "node_end", Path: "step-1"})
+
+	require.Len(t, obs.events, 1)
+	require.Equal(t, 1, strings.Count(buf.String(), "msg=node_end"))
+	require.Contains(t, buf.String(), "run_id=run-log-bind")
 }

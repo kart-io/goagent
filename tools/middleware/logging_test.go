@@ -418,3 +418,25 @@ func TestLoggingMiddleware_NilOutput(t *testing.T) {
 	afterLog := logger.infoLogs[1]
 	assert.NotContains(t, afterLog.fields, "result", "Nil result should not be logged")
 }
+
+func TestLoggingMiddleware_RedactsURLInOutputError(t *testing.T) {
+	logger := newMockLogger()
+	mw := NewLoggingMiddleware(WithContextLogger(logger))
+
+	wrapped := mw.Wrap(newMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return &interfaces.ToolOutput{
+			Success: false,
+			Error:   `request failed: Get "https://user:pass@api.example.com/v1/items?api_key=SECRET#frag": timeout`,
+		}, nil
+	})
+
+	_, err := wrapped(context.Background(), &interfaces.ToolInput{Args: map[string]interface{}{}})
+	require.NoError(t, err)
+	require.Len(t, logger.errorLogs, 1)
+
+	gotErr, _ := logger.errorLogs[0].fields["error"].(string)
+	assert.Contains(t, gotErr, "https://api.example.com/v1/items")
+	assert.NotContains(t, gotErr, "SECRET")
+	assert.NotContains(t, gotErr, "pass@")
+	assert.NotContains(t, gotErr, "#frag")
+}

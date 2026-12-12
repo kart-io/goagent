@@ -2,13 +2,12 @@
 package httpclient
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -92,7 +91,7 @@ func NewClient(config *Config) *Client {
 		SetRetryWaitTime(config.RetryWaitTime).
 		SetRetryMaxWaitTime(config.RetryMaxWaitTime).
 		SetHeaders(config.Headers).
-		SetLogger(newRestyLogger(os.Stderr)).
+		SetLogger(newDefaultRestyLogger()).
 		OnRequestLog(func(l *resty.RequestLog) error { maskSecretHeaders(l.Header); return nil }).
 		OnResponseLog(func(l *resty.ResponseLog) error { maskSecretHeaders(l.Header); return nil }).
 		AddRetryCondition(retryIdempotentOnError)
@@ -154,20 +153,37 @@ func NewClient(config *Config) *Client {
 	}
 }
 
-// restyLogger 与 resty 默认 logger 格式一致，但对参数中的错误和文本做 URL 脱敏：
-// resty 重试时会以 Warnf("%v, Attempt %v", err, ...) 打印原始 *url.Error，Debug 模式下以 Debugf("%s", log)
-// 打印含 query 的请求 URI，其中都可能含 API key。请求头与响应头由 maskSecretHeaders 处理。
-type restyLogger struct{ l *log.Logger }
-
-func newRestyLogger(w io.Writer) resty.Logger {
-	return restyLogger{l: log.New(w, "", log.Ldate|log.Lmicroseconds)}
+// slogRestyLogger 将 resty 内部日志（重试告警、Debug 调试）经 slog 输出，
+// 并对参数及最终日志文本中的 URL 凭据、query 与 fragment 做脱敏。请求头与响应头由 maskSecretHeaders 处理。
+type slogRestyLogger struct {
+	l *slog.Logger // 为 nil 时每次动态读取 slog.Default()
 }
 
-func (r restyLogger) Errorf(format string, v ...interface{}) { r.output("ERROR RESTY "+format, v) }
-func (r restyLogger) Warnf(format string, v ...interface{})  { r.output("WARN RESTY "+format, v) }
-func (r restyLogger) Debugf(format string, v ...interface{}) { r.output("DEBUG RESTY "+format, v) }
+func newDefaultRestyLogger() resty.Logger { return slogRestyLogger{} }
 
-func (r restyLogger) output(format string, v []interface{}) {
+func newSlogRestyLogger(l *slog.Logger) resty.Logger { return slogRestyLogger{l: l} }
+
+func (s slogRestyLogger) Errorf(format string, v ...interface{}) { s.log(slog.LevelError, format, v) }
+
+func (s slogRestyLogger) Warnf(format string, v ...interface{}) { s.log(slog.LevelWarn, format, v) }
+
+func (s slogRestyLogger) Debugf(format string, v ...interface{}) { s.log(slog.LevelDebug, format, v) }
+
+func (s slogRestyLogger) log(level slog.Level, format string, v []interface{}) {
+	ctx := context.Background()
+	logger := s.l
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if !logger.Enabled(ctx, level) {
+		return
+	}
+	redactRestyArgs(v)
+	msg := urlToken.ReplaceAllStringFunc(fmt.Sprintf(format, v...), agentErrors.RedactURL)
+	logger.Log(ctx, level, msg, "component", "httpclient")
+}
+
+func redactRestyArgs(v []interface{}) {
 	for i, arg := range v {
 		switch a := arg.(type) {
 		case error:
@@ -176,7 +192,6 @@ func (r restyLogger) output(format string, v []interface{}) {
 			v[i] = urlToken.ReplaceAllStringFunc(a, agentErrors.RedactURL)
 		}
 	}
-	r.l.Printf(format, v...)
 }
 
 // maskSecretHeaders 遮蔽 Debug 日志中的凭据头；resty 传入的是请求/响应头的副本，不影响实际请求。
@@ -192,7 +207,7 @@ func maskSecretHeaders(h http.Header) {
 }
 
 // urlToken 匹配文本中的绝对 URL 与带 query 或 fragment 的请求 URI（如 resty 调试日志的 "GET  /v1?key=x  HTTP/1.1"）。
-var urlToken = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+|/\S*[?#]\S*`)
+var urlToken = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+|/[^\s"'<>]*[?#][^\s"'<>]*`)
 
 // R 返回一个新的请求
 //

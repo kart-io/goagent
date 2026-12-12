@@ -22,6 +22,30 @@ func NewLogObserver(l logging.Logger) Observer {
 	return logObserver{logging.OrDefault(l)}
 }
 
+// AddLogObserver binds NewLogObserver(l) to ctx in addition to any existing
+// observer, ensuring at most one log observer is attached to the active
+// observer chain so nested scopes or agents do not emit duplicate records.
+// A nil l or nil ctx is a no-op.
+func AddLogObserver(ctx context.Context, l logging.Logger) context.Context {
+	if l == nil || ctx == nil || hasLogObserver(observerFrom(ctx)) {
+		return ctx
+	}
+	return AddObserver(ctx, NewLogObserver(l))
+}
+
+func hasLogObserver(o Observer) bool {
+	switch x := o.(type) {
+	case logObserver:
+		return true
+	case *AsyncObserver:
+		return x != nil && hasLogObserver(x.sink)
+	case tee:
+		return hasLogObserver(x[0]) || hasLogObserver(x[1])
+	default:
+		return false
+	}
+}
+
 // AddObserver binds o in addition to the observer already bound to ctx, so
 // both receive every event; without one it is the same as WithObserver.
 func AddObserver(ctx context.Context, o Observer) context.Context {
@@ -109,7 +133,7 @@ func (o logObserver) Observe(ctx context.Context, e Event) {
 
 // eventAttrs 只输出非零字段，避免每条记录带一串空值。
 func eventAttrs(e Event) []any {
-	attrs := make([]any, 0, 12)
+	attrs := make([]any, 0, 16)
 	add := func(a slog.Attr, set bool) {
 		if set {
 			attrs = append(attrs, a)
@@ -125,6 +149,10 @@ func eventAttrs(e Event) []any {
 	add(slog.Uint64("dropped", e.Dropped), e.Dropped > 0)
 	add(slog.String("trace_id", e.TraceID), e.TraceID != "")
 	add(slog.String("span_id", e.SpanID), e.SpanID != "")
+	add(slog.String("parent_span_id", e.ParentSpanID), e.ParentSpanID != "")
+	add(slog.String("intent_id", e.IntentID), e.IntentID != "")
+	add(slog.String("approval_id", e.ApprovalID), e.ApprovalID != "")
+	add(slog.String("outcome_key", e.OutcomeKey), e.OutcomeKey != "")
 	if a := e.Agent; a != nil {
 		add(slog.String("agent_id", a.AgentID), a.AgentID != "")
 		add(slog.String("agent_call_key", a.AgentCallKey), a.AgentCallKey != "")
