@@ -98,7 +98,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 1. 轮次结束（含中止）后 Builder 登记任务，Key 为 `会话 ID/轮次起始序号`（如 `s1/1`；回退切开一轮时补登的任务为 `会话 ID/起始/截止`），重复登记不产生新任务。
 2. Worker 从会话日志读该轮的消息（跳过召回块，以及 `memory_search`、`memory_save`、`memory_replace`、`memory_forget` 的调用与结果）。轮次已被退回时跳过；中止的轮次只写一条教训。
-3. 抽取模型输出候选；每个候选与同类最相似的 `ReconcileCandidates` 条旧记录比较，判定新增、合并更新、否定旧记录或忽略。相关性大于 0 即入选，没有更高的下限；没有入选记录时直接新增，不请求模型。
+3. 抽取模型输出候选；每个候选与同类最相似的 `ReconcileCandidates` 条旧记录比较，判定新增、合并更新、否定旧记录或忽略。相关性大于 0 即入选，没有更高的下限；没有入选记录时直接新增，不请求模型。候选可带事件时间，Worker 按对话时间的时区解析成 `Occurred`：fact、skill 没有结束时间表示持续至今，结束时间与开始不在同一天的也按持续至今处理；episode、reflection 只有日期时取整天，带时分时取时间点；只有结束时间、结束早于开始或格式不对的不记事件时间。合并更新时候选没给事件时间，新记录照抄被合并记录写明的 `Occurred`；否定旧记录时不继承。
 4. 未参与反思的情景累计重要度达到 `ReflectionThreshold` 时提炼结论。
 5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；失败按 `JobAttempts` 重试后标记 failed；业务拒绝（`KindRejected`，如模型按内容策略拒答）不重试，直接标记 failed。回复不是合法 JSON 时，同一次尝试内把原回复交回模型修正一次，所以每个请求在一次尝试内至多发两次；因截断（`finish_reason` 不是 `stop`）的回复不修正。
 6. 任务存于命名空间的 state，与登记它的作用域绑定：Purge 之后旧作用域的任务随之消失，处理中的任务写回时发现作用域已切换即丢弃；登记之后该命名空间发生过 Forget 的任务也丢弃，不让遗忘的内容被重新抽取。丢弃计入 `DroppedJobs`。
@@ -111,7 +111,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 | 请求 | 回复 |
 |---|---|
-| 抽取 | `{"memories":[{"kind":"fact\|episode\|skill","content":"…","keywords":[],"entities":[],"importance":0.0}]}`；`Graph` 为真时同一对象另含 `"relations":[{"from":0,"subject":{"name":"…","type":"…","aliases":[]},"predicate":"…","object":{…},"fact":"…","exclusive":true}]`，`from` 是 `memories` 的下标 |
+| 抽取 | `{"memories":[{"kind":"fact\|episode\|skill","content":"…","keywords":[],"entities":[],"importance":0.0,"occurred_from":"","occurred_to":""}]}`，两个时间字段写成 `2006-01-02` 或 `2006-01-02 15:04`，可留空；`Graph` 为真时同一对象另含 `"relations":[{"from":0,"subject":{"name":"…","type":"…","aliases":[]},"predicate":"…","object":{…},"fact":"…","exclusive":true}]`，`from` 是 `memories` 的下标 |
 | 整理 | `{"op":"add\|update\|invalidate\|noop","target":"已有记忆的 id","content":"update 时合并后的完整内容"}` |
 | 教训（中止的轮次） | `{"lesson":"…","keywords":[],"importance":0.0}`，`lesson` 为空时不写 |
 | 反思 | `{"insights":[{"content":"…","keywords":[],"importance":0.0}]}` |

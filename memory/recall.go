@@ -189,6 +189,9 @@ func recordItem(ns []string, scope string, r Record) recallItem {
 	}
 }
 
+// minuteLayout 是事件时间带时分的写法，展示与抽取共用。
+const minuteLayout = "2006-01-02 15:04"
+
 func dayStart(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
@@ -199,7 +202,7 @@ func dayEnd(t time.Time) bool {
 
 // occurredText 展示非零的事件时间：整天的区间写日期，否则写到分钟；时间点与同一天只写一个值，没有终点写成"起点~"。
 func occurredText(iv Interval) string {
-	layout := "2006-01-02 15:04"
+	layout := minuteLayout
 	if iv.From.Equal(dayStart(iv.From)) && (iv.To.IsZero() || dayEnd(iv.To)) {
 		layout = time.DateOnly
 	}

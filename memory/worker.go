@@ -256,12 +256,84 @@ type candidate struct {
 	Keywords   []string `json:"keywords"`
 	Entities   []string `json:"entities"`
 	Importance float64  `json:"importance"`
+	// 事件时间，写成 2006-01-02 或 2006-01-02 15:04；occurred 是 planMemories 解析出的区间。
+	OccurredFrom occurredField `json:"occurred_from"`
+	OccurredTo   occurredField `json:"occurred_to"`
+	occurred     Interval
+}
+
+// occurredField 把不是字符串的值当作没填：不让整次抽取因为一个可选字段的类型不对而失败。
+type occurredField string
+
+func (f *occurredField) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*f = occurredField(s)
+	}
+	return nil
+}
+
+// occurredLayouts 是抽取 JSON 中事件时间可用的格式。
+var occurredLayouts = []struct {
+	layout   string
+	dateOnly bool
+}{{time.DateOnly, true}, {minuteLayout, false}}
+
+func parseOccurredAt(s string, loc *time.Location) (at time.Time, dateOnly, ok bool) {
+	for _, l := range occurredLayouts {
+		if at, err := time.ParseInLocation(l.layout, strings.TrimSpace(s), loc); err == nil {
+			return at, l.dateOnly, true
+		}
+	}
+	return time.Time{}, false, false
+}
+
+// parseOccurred 把候选的事件时间解析成完整区间，时区取对话时间的时区。
+// 只有日期的终点取当天最后一刻；没有终点时 fact、skill 持续至今，其余类型只有日期的取整天、带时分的取时间点。
+// fact、skill 的终点只在与起点同一天时保留（一次性的事），跨天的终点丢弃、按持续至今处理。
+// 缺起点、格式不对或区间不合法时返回零值：候选照常写入，只是没有事件时间。
+func parseOccurred(k Kind, from, to string, loc *time.Location) Interval {
+	start, startDate, ok := parseOccurredAt(from, loc)
+	if !ok {
+		return Interval{}
+	}
+	iv := Interval{From: start}
+	// 直接构造而不是次日零点减一纳秒：零点因夏令时不存在的时区里，后者会少一小时。
+	lastMoment := func(day time.Time) time.Time {
+		return time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 59, 999999999, day.Location())
+	}
+	switch {
+	case strings.TrimSpace(to) != "":
+		end, endDate, ok := parseOccurredAt(to, loc)
+		if !ok {
+			return Interval{}
+		}
+		if endDate {
+			end = lastMoment(end)
+		}
+		iv.To = end
+		// 模型常给持续状态填上所在那一周的起止，合并后的事实会被这段时间以外的窗口排除；跨天的终点不采信。
+		if ongoing[k] && end.After(lastMoment(start)) {
+			iv.To = time.Time{}
+		}
+	case ongoing[k]:
+	case startDate:
+		iv.To = lastMoment(start)
+	default:
+		iv.To = start
+	}
+	if iv.validate() != nil {
+		return Interval{}
+	}
+	return iv
 }
 
 const extractPrompt = "你从一轮对话中抽取值得跨会话长期记住的信息，输出 JSON：" +
-	`{"memories":[{"kind":"fact|episode|skill","content":"…","keywords":["…"],"entities":["…"],"importance":0.0}]}。` +
+	`{"memories":[{"kind":"fact|episode|skill","content":"…","keywords":["…"],"entities":["…"],"importance":0.0,"occurred_from":"","occurred_to":""}]}。` +
 	"fact 是关于用户或业务的稳定事实、偏好与决定；episode 是本轮做了什么、结果如何（至多一条）；skill 是本轮验证有效、可复用的做法。" +
-	"content 写成脱离上下文也能看懂的完整陈述，对话中的相对时间（昨天、上周、下个月）按对话时间换算成具体日期写入；importance 取 0 到 1，琐碎信息不要记；不要记录密码、密钥、令牌等凭证；" +
+	"content 写成脱离上下文也能看懂的完整陈述，对话中的相对时间（昨天、上周、下个月）按对话时间换算成具体日期写入；importance 取 0 到 1，琐碎信息不要记；" +
+	"occurred_from、occurred_to 是内容所述事情发生的时间，写成 2006-01-02 或 2006-01-02 15:04，只在对话明确给出或可由对话时间换算时填写，不确定就留空：" +
+	"fact、skill 是持续的状态，只填开始时间，一次性的事把结束时间填成与开始相同；episode 只填开始时间即可；不要记录密码、密钥、令牌等凭证；" +
 	"标注为[相关长期记忆]的内容是已有记忆，不要重复抽取。没有值得记的内容时输出 {\"memories\":[]}。只输出 JSON。"
 
 // relationPrompt 在启用图谱时附在抽取提示词后。关系必须以 from 指出依据的记忆：遗忘或回退那条记忆时，关系随之失效。
@@ -336,6 +408,7 @@ func (m *Memory) planMemories(ctx context.Context, j Job, cands []candidate, p *
 			continue
 		}
 		c.Importance = min(max(c.Importance, 0), 1)
+		c.occurred = parseOccurred(c.Kind, string(c.OccurredFrom), string(c.OccurredTo), p.at.Location())
 		vec, err := m.vector(ctx, p, c.Content)
 		if err != nil {
 			return err
@@ -557,7 +630,7 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 		r := &pendingRecord{r: Record{
 			ID: d.id, Namespace: slices.Clone(t.ns), Kind: d.c.Kind, Content: content,
 			Keywords: slices.Clone(d.c.Keywords), Entities: slices.Clone(d.c.Entities), Importance: d.c.Importance,
-			CreatedAt: now, ValidFrom: p.at, Sources: []Source{j.source()},
+			CreatedAt: now, ValidFrom: p.at, Occurred: d.c.occurred, Sources: []Source{j.source()},
 		}}
 		built[d.index], owner[d.index] = r, d.index
 		return r
@@ -593,6 +666,9 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 		case d.op == opUpdate && d.planned >= 0:
 			r := built[d.planned]
 			r.r.Content = d.content
+			if !d.c.occurred.IsZero() {
+				r.r.Occurred = d.c.occurred
+			}
 			mergeInto(t, &r.r, d.shown)
 			r.mergedPlanned = append(r.mergedPlanned, slices.DeleteFunc(slices.Clone(d.shownPlanned), func(k int) bool { return k == d.planned })...)
 			owner[d.index] = d.planned
@@ -601,6 +677,10 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 			mergeInto(t, &r.r, d.shown)
 			r.mergedPlanned = slices.Clone(d.shownPlanned)
 			r.r.Pinned = t.Records.m[d.target].Pinned
+			// 候选没给事件时间时照抄目标写明的值，不取回落值：目标没写明的，合并后仍按新记录的 ValidFrom 回落。
+			if r.r.Occurred.IsZero() {
+				r.r.Occurred = t.Records.m[d.target].Occurred
+			}
 			taken[d.target] = true
 			supersedes = append(supersedes, supersede{d.target, d.index, true})
 		case d.op == opInvalidate && d.planned >= 0:

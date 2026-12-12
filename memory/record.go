@@ -40,6 +40,19 @@ type Interval struct {
 // IsZero reports whether the interval is unknown.
 func (iv Interval) IsZero() bool { return iv.From.IsZero() }
 
+func (iv Interval) validate() error {
+	if !iv.To.IsZero() && (iv.From.IsZero() || iv.To.Before(iv.From)) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间须有起点，且终点不早于起点")
+	}
+	// 展示与正文上限的估算都按四位年份。
+	for _, at := range []time.Time{iv.From, iv.To} {
+		if !at.IsZero() && (at.Year() < 1 || at.Year() > 9999) {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间年份须在 1 到 9999 之间：%d", at.Year())
+		}
+	}
+	return nil
+}
+
 // normalizeOccurred 补全外部输入的区间：类型按时间点处理而 To 为零时，To 取 From。
 func normalizeOccurred(k Kind, iv Interval) Interval {
 	if !iv.From.IsZero() && iv.To.IsZero() && !ongoing[k] {
@@ -135,14 +148,8 @@ func (r Record) validate() error {
 	if r.InvalidAt.IsZero() != (r.InvalidReason == "") {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的失效时间与失效原因须同时设置")
 	}
-	if o := r.Occurred; !o.To.IsZero() && (o.From.IsZero() || o.To.Before(o.From)) {
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间须有起点，且终点不早于起点")
-	}
-	// 展示与正文上限的估算都按四位年份。
-	for _, at := range []time.Time{r.Occurred.From, r.Occurred.To} {
-		if !at.IsZero() && (at.Year() < 1 || at.Year() > 9999) {
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "记录的事件时间年份须在 1 到 9999 之间：%d", at.Year())
-		}
+	if err := r.Occurred.validate(); err != nil {
+		return err
 	}
 	return ValidateNamespace(r.Namespace)
 }
