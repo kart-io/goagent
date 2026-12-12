@@ -86,7 +86,7 @@ If a panic occurs before `Build` returns, the host must clean up resources it ha
 | `executable` | `Artifact` points to the program bytes in the archive, and SHA-256 is checked at sealing; the host explicitly authorizes and starts the materialized program |
 | `oci` | `Image` must be pinned as `image@sha256:...`; the host keeps the image layers and is responsible for pulling and the container lifecycle |
 
-The [runnable example](../../examples/agent-revisions/README.md) actually compiles two versions of a Go program, archives the programs and prompts, deletes the original build output, closes and reopens the archive, and then runs v1 and v2 separately.
+The [runnable example](https://github.com/kart-io/goagent-examples/tree/main/agent-revisions) actually compiles two versions of a Go program, archives the programs and prompts, deletes the original build output, closes and reopens the archive, and then runs v1 and v2 separately.
 It needs neither a model nor Docker. A deployment simulation across sessions, approvals, and input resumption is in `management/revision_test.go`: it really reopens the archive and rebuilds the Service/Worker, while the management and session Stores use in-memory fixtures, which is not equivalent to full storage recovery after a process exit.
 
 When a loader is missing or an archive is corrupted, the latest version is not selected. A pre-execution check failure blocks the durable command and keeps the original task; once the host restores the exact dependencies, the Worker can continue processing.

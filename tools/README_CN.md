@@ -157,9 +157,8 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 
 ## 示例与测试
 
-示例见 [examples/tools](../examples/tools/README.md)：
+示例见 [goagent-examples/tools](https://github.com/kart-io/goagent-examples/tree/main/tools)：
 
 ```bash
-go run ./examples/tools/01-calculator
 go test ./tools/...
 ```

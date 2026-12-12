@@ -157,9 +157,8 @@ For the error and recovery semantics of the extension points see the [Extension 
 
 ## Examples and Tests
 
-For examples see [examples/tools](../examples/tools/README.md):
+For examples see [goagent-examples/tools](https://github.com/kart-io/goagent-examples/tree/main/tools):
 
 ```bash
-go run ./examples/tools/01-calculator
 go test ./tools/...
 ```

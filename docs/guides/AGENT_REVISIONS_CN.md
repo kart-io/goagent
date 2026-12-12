@@ -86,7 +86,7 @@ return err
 | `executable` | `Artifact` 指向归档中的程序字节，封存时校验 SHA-256；宿主明确授权并启动物化后的程序 |
 | `oci` | `Image` 必须固定为 `image@sha256:...`；宿主保留镜像层并负责拉取和容器生命周期 |
 
-[可运行示例](../../examples/agent-revisions/README.md) 实际编译两个 Go 程序版本，归档程序与提示词，删除原构建产物，关闭并重开归档后分别执行 v1 和 v2。
+[可运行示例](https://github.com/kart-io/goagent-examples/tree/main/agent-revisions) 实际编译两个 Go 程序版本，归档程序与提示词，删除原构建产物，关闭并重开归档后分别执行 v1 和 v2。
 它不需要模型或 Docker。跨会话、审批和输入续接的部署模拟位于 `management/revision_test.go`：真实重开归档并重建 Service/Worker，管理与会话 Store 使用内存夹具，不等同于进程退出后的全存储恢复。
 
 加载器缺失或归档损坏时不选择最新版本。执行前校验失败会阻塞持久命令并保留原任务；宿主恢复精确依赖后，Worker 可继续处理。
