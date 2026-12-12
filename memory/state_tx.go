@@ -216,6 +216,14 @@ func sourcesLen(ss []Source) int {
 	return n
 }
 
+func evidenceLen(es []Evidence) int {
+	n := 0
+	for _, e := range es {
+		n += 16 + len(e.Ref.ID) + len(e.Polarity)
+	}
+	return n
+}
+
 func refsLen(rs []RecordRef) int {
 	n := 0
 	for _, r := range rs {
@@ -229,17 +237,17 @@ func originLen(o Origin) int { return 16 + len(o.Record.ID) + sourcesLen([]Sourc
 var recordKind = kind[Record]{
 	clone: func(r Record) Record {
 		r.Keywords, r.Entities, r.Sources = slices.Clone(r.Keywords), slices.Clone(r.Entities), slices.Clone(r.Sources)
-		r.MergedFrom, r.ReflectedFrom = slices.Clone(r.MergedFrom), slices.Clone(r.ReflectedFrom)
+		r.MergedFrom, r.ReflectedFrom, r.Evidence = slices.Clone(r.MergedFrom), slices.Clone(r.ReflectedFrom), slices.Clone(r.Evidence)
 		return r
 	},
 	normalize: func(r *Record, ns []string) bool {
 		r.Keywords, r.Entities, r.Sources = nilIfEmpty(r.Keywords), nilIfEmpty(r.Entities), nilIfEmpty(r.Sources)
-		r.MergedFrom, r.ReflectedFrom = nilIfEmpty(r.MergedFrom), nilIfEmpty(r.ReflectedFrom)
+		r.MergedFrom, r.ReflectedFrom, r.Evidence = nilIfEmpty(r.MergedFrom), nilIfEmpty(r.ReflectedFrom), nilIfEmpty(r.Evidence)
 		return normNS(&r.Namespace, ns)
 	},
 	size: func(_ string, r Record) int {
 		return 160 + len(r.ID) + len(r.Kind) + len(r.Content) + strLen(r.Keywords) + strLen(r.Entities) + len(r.SupersededBy) + len(r.InvalidReason) +
-			sourcesLen(r.Sources) + refsLen(r.MergedFrom) + refsLen(r.ReflectedFrom)
+			sourcesLen(r.Sources) + refsLen(r.MergedFrom) + refsLen(r.ReflectedFrom) + evidenceLen(r.Evidence)
 	},
 }
 

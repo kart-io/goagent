@@ -12,8 +12,11 @@
 | `episode` | 某一轮做了什么、结果如何 | 抽取 |
 | `reflection` | 从多次经历提炼的结论；失败轮次的教训 | 反思、中止的轮次 |
 | `skill` | 验证有效、可复用的做法 | 抽取、`memory_save` |
+| `observation` | 由多条记录巩固出的结论，`Evidence` 列出依据 | 宿主调用 `Remember` |
 
-`Record` 带有命名空间、关键词、实体、重要度（0 到 1）、来源与有效期。`Occurred` 是内容所述事情发生的时间（闭区间；起点为零表示未知，终点为零表示持续至今，时间点写成终点等于起点），与说话时间 `ValidFrom`、获知时间 `CreatedAt` 分开；episode、reflection 只给起点时存为时间点。没有写 `Occurred` 的记录在按时间过滤时回落：episode、reflection 视为发生在 `ValidFrom` 那一刻，fact、skill 视为从 `ValidFrom` 起持续至今。`Update` 的 `Patch.Occurred` 可改写或清除它。`Sources` 是内容依据的全部轮次（会话与事件序号区间），合并更新时继承旧记录的来源。被新事实否定或合并、被遗忘或来源轮次被退回的记录写入 `InvalidAt`（被否定或合并时 `SupersededBy` 指向新记录），不再召回，保留期后删除。`Pinned` 的记录是核心记忆，每轮都放入召回块；整理合并或否定它、或模型以 `memory_replace` 取代它时，取代者继承钉住。
+`Record` 带有命名空间、关键词、实体、重要度（0 到 1）、来源与有效期。`Occurred` 是内容所述事情发生的时间（闭区间；起点为零表示未知，终点为零表示持续至今，时间点写成终点等于起点），与说话时间 `ValidFrom`、获知时间 `CreatedAt` 分开；episode、reflection 只给起点时存为时间点。没有写 `Occurred` 的记录在按时间过滤时回落：episode、reflection 视为发生在 `ValidFrom` 那一刻，fact、skill 视为从 `ValidFrom` 起持续至今。`Update` 的 `Patch.Occurred` 可改写或清除它。observation 没有写 `Occurred` 时与 fact 一样回落。`Sources` 是内容依据的全部轮次（会话与事件序号区间），合并更新时继承旧记录的来源。被新事实否定或合并、被遗忘或来源轮次被退回的记录写入 `InvalidAt`（被否定或合并时 `SupersededBy` 指向新记录），不再召回，保留期后删除。`Pinned` 的记录是核心记忆，每轮都放入召回块；整理合并或否定它、或模型以 `memory_replace` 取代它时，取代者继承钉住。
+
+`Evidence` 只能写在 observation 上，至少一条；每条是一个 `RecordRef`（记录的 ID、实例号与正文版本）加极性 `Supports` 或 `Contradicts`。`Remember` 校验 `MergedFrom`、`ReflectedFrom`、`Evidence` 的每个引用：所指记录须在本命名空间内、版本与引用一致且未被擦除，否则返回 `KindInvalidInput`；已失效但未擦除的记录可以引用。证据被遗忘（或因自己的依据被遗忘而擦除）时，observation 清空正文并失效，向量删除；证据所在轮次被退回时，observation 失效、保留正文；两种情况都不分极性。证据被 `Update` 改了正文、过期或被取代时，observation 保持有效。抽取不产出 observation，`memory_save`、`memory_replace` 也不能写它。
 
 ## 命名空间
 

@@ -145,8 +145,8 @@ func (m *Memory) syncGraph(t *tx, c cascaded) {
 	}
 }
 
-// cascadeRecords：MergedFrom 或 ReflectedFrom 含擦除过的记录时，清空正文并擦除（underived）；
-// 有效的反思所依据的情景被回退时失效（underived），保留正文。反思由有效变为无效时，其余仍有效的依据情景的 Reflected 复位。
+// cascadeRecords：MergedFrom、ReflectedFrom 或 Evidence 含擦除过的记录时，清空正文并擦除（underived）；
+// 有效的反思所依据的情景、有效的 observation 的证据被回退时失效（underived），保留正文。反思由有效变为无效时，其余仍有效的依据情景的 Reflected 复位。
 func cascadeRecords(t *tx, now time.Time, all bool, out *cascaded) {
 	erasedRef := func(ref RecordRef) bool { r, ok := t.Records.m[ref.ID]; return ok && erased(r) }
 	rewoundRef := func(ref RecordRef) bool { r, ok := t.Records.m[ref.ID]; return ok && r.InvalidReason == ReasonRewound }
@@ -162,14 +162,14 @@ func cascadeRecords(t *tx, now time.Time, all bool, out *cascaded) {
 			}
 		})
 		derived := keysWhere(t.Records.m, only, func(r Record) bool {
-			return r.InvalidReason != ReasonForgotten && !erased(r) && len(r.MergedFrom)+len(r.ReflectedFrom) > 0 &&
-				(all || dirty.has(r.ID) || dirty.hasRef(r.MergedFrom) || dirty.hasRef(r.ReflectedFrom))
+			return r.InvalidReason != ReasonForgotten && !erased(r) && len(r.MergedFrom)+len(r.ReflectedFrom)+len(r.Evidence) > 0 &&
+				(all || dirty.has(r.ID) || dirty.hasRef(r.MergedFrom) || dirty.hasRef(r.ReflectedFrom) || dirty.hasRef(r.evidenceRefs()))
 		})
 		for _, id := range derived {
 			old := t.Records.m[id]
 			r, _ := t.Records.Get(id)
 			switch {
-			case slices.ContainsFunc(r.MergedFrom, erasedRef) || slices.ContainsFunc(r.ReflectedFrom, erasedRef):
+			case slices.ContainsFunc(slices.Concat(r.MergedFrom, r.ReflectedFrom, r.evidenceRefs()), erasedRef):
 				if r.Valid() {
 					r = r.invalidated(now, ReasonUnderived, "")
 				} else {
@@ -179,7 +179,7 @@ func cascadeRecords(t *tx, now time.Time, all bool, out *cascaded) {
 				r.ContentRev++
 				t.Records.Put(id, r)
 				t.Records.MarkErasure(id)
-			case r.Valid() && slices.ContainsFunc(r.ReflectedFrom, rewoundRef):
+			case r.Valid() && slices.ContainsFunc(slices.Concat(r.ReflectedFrom, r.evidenceRefs()), rewoundRef):
 				t.Records.Put(id, r.invalidated(now, ReasonUnderived, ""))
 			default:
 				continue
@@ -486,7 +486,7 @@ func (d *depIndex) get() *depIndex {
 	d.once.Do(func() {
 		d.records, d.entities, d.edges, d.endpoints = map[string][]string{}, map[string][]string{}, map[string][]string{}, map[string][]string{}
 		for id, r := range d.base.Records {
-			for _, ref := range slices.Concat(r.MergedFrom, r.ReflectedFrom) {
+			for _, ref := range slices.Concat(r.MergedFrom, r.ReflectedFrom, r.evidenceRefs()) {
 				d.records[ref.ID] = append(d.records[ref.ID], id)
 			}
 		}

@@ -279,6 +279,7 @@ func (m *Memory) prepare(r Record, ns []string) (Record, error) {
 	}
 	r.Occurred = normalizeOccurred(r.Kind, r.Occurred)
 	r.Keywords, r.Entities, r.Sources = slices.Clone(r.Keywords), slices.Clone(r.Entities), slices.Clone(r.Sources)
+	r.MergedFrom, r.ReflectedFrom, r.Evidence = slices.Clone(r.MergedFrom), slices.Clone(r.ReflectedFrom), slices.Clone(r.Evidence)
 	return r, r.validate()
 }
 
@@ -290,6 +291,16 @@ func createRecord(t *tx, r Record) bool {
 	r.Incarnation, r.Revision, r.ContentRev = t.incarnation(), 1, 1
 	t.Records.Put(r.ID, r)
 	return true
+}
+
+// checkRefs 校验调用方给出的依赖引用：所指记录须在本命名空间内、版本与引用一致且未被擦除。已失效的记录可以引用。
+func checkRefs(t *tx, r Record) error {
+	for _, ref := range slices.Concat(r.MergedFrom, r.ReflectedFrom, r.evidenceRefs()) {
+		if cur, ok := t.Records.Get(ref.ID); !ok || refOf(cur) != ref || erased(cur) {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "长期记忆记录 %q 引用的记录 %q 不存在、版本不符或已被擦除", r.ID, ref.ID)
+		}
+	}
+	return nil
 }
 
 // Remember 写入一条新记录（命名空间取自上下文），返回补齐后的记录。ID 为空时生成；ID 已存在时返回 KindConflict，修改用 Update。
@@ -342,9 +353,14 @@ func (m *Memory) remember(ctx context.Context, r Record, expect, replaces string
 			}
 			replaced = old
 		}
-		if !createRecord(t, r) {
+		// 判重先于引用校验：结果未知后用同一 ID 重试，要得到冲突而不是输入错误。
+		if _, ok := t.Records.Get(r.ID); ok {
 			return conflict("长期记忆记录 %q 已存在：修改用 Update", r.ID)
 		}
+		if err := checkRefs(t, r); err != nil {
+			return err
+		}
+		createRecord(t, r)
 		if replaces != "" {
 			t.Records.Put(replaces, replaced.invalidated(r.CreatedAt, ReasonSuperseded, r.ID))
 		}
