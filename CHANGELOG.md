@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-12
+
 ### 破坏性变更：`memory` 新增 observation 与带极性的证据，`Remember` 校验依赖引用
 
 新增记录类型 `KindObservation`（由多条记录巩固出的结论）与 `Record.Evidence`（`[]Evidence`，每条是一个 `RecordRef` 加极性 `Supports` 或 `Contradicts`）。本版本只有数据模型与级联，observation 由宿主经 `Remember` 写入；Worker 的抽取不产出它，记忆工具不能写它。设计见 [docs/design/MEMORY_G3_TIME_EVIDENCE.md](docs/design/MEMORY_G3_TIME_EVIDENCE.md) 第 6 节。
@@ -2519,7 +2521,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.69.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/kart-io/goagent/compare/v0.70.1...v0.71.0
 [0.69.0]: https://github.com/kart-io/goagent/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/kart-io/goagent/compare/v0.67.2...v0.68.0
 [0.65.0]: https://github.com/kart-io/goagent/compare/v0.64.1...v0.65.0
