@@ -25,6 +25,7 @@ type InputSerializer interface {
 // DefaultInputSerializer is the default input serializer (uses fmt.Sprintf).
 type DefaultInputSerializer struct{}
 
+// Serialize formats input with fmt.Sprintf("%v", input).
 func (s *DefaultInputSerializer) Serialize(input interface{}) (string, error) {
 	return fmt.Sprintf("%v", input), nil
 }

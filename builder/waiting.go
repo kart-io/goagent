@@ -29,12 +29,15 @@ func (e *WaitingError) ErrorKind() agentErrors.Kind {
 	return agentErrors.KindRejected
 }
 
+// Error implements the error interface.
 func (e *WaitingError) Error() string {
 	return fmt.Sprintf("%v: %d pending wait(s)", ErrAgentWaiting, len(e.Waits))
 }
 
+// Is reports whether target matches ErrAgentWaiting.
 func (e *WaitingError) Is(target error) bool { return target == ErrAgentWaiting }
 
+// Unwrap returns the underlying pending wait errors for errors.Is and errors.As.
 func (e *WaitingError) Unwrap() []error {
 	errs := make([]error, len(e.Waits))
 	for i, w := range e.Waits {

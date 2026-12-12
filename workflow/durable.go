@@ -70,7 +70,10 @@ func WithBeforeApprove[T any](fn func(ctx context.Context, id string, snap *Grap
 // rejection.
 type ApprovalRejectedError struct{ Err error }
 
+// Error implements the error interface.
 func (e *ApprovalRejectedError) Error() string { return "批准前置校验拒绝: " + e.Err.Error() }
+
+// Unwrap returns the underlying rejection error.
 func (e *ApprovalRejectedError) Unwrap() error { return e.Err }
 
 // GraphSnapshot exposes continuation and business state without the storage envelope.
@@ -114,6 +117,7 @@ func graphDigest(value any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CompileDurable validates cfg and compiles the graph into a recoverable DurableGraph.
 func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts ...DurableOption[T]) (*DurableGraph[T], error) {
 	if cfg.Store == nil || cfg.Version == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable graph requires store and version")

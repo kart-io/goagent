@@ -33,10 +33,12 @@ type InputRequiredError struct {
 	filter principalFilter
 }
 
+// Error implements the error interface.
 func (e *InputRequiredError) Error() string {
 	return fmt.Sprintf("MCP 工具 %s 等待宿主输入", e.Name)
 }
 
+// Unwrap returns an internal sentinel error classifying this failure.
 func (e *InputRequiredError) Unwrap() error {
 	return agentErrors.Newf(agentErrors.KindInternal, "MCP 需要输入续接")
 }

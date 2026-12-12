@@ -19,7 +19,10 @@ type ArgumentError struct {
 	Err     error
 }
 
+// Error implements the error interface.
 func (e *ArgumentError) Error() string { return e.Message }
+
+// Unwrap returns the underlying argument validation error, if any.
 func (e *ArgumentError) Unwrap() error { return e.Err }
 
 // ErrorKind lets argument errors without an underlying cause keep their

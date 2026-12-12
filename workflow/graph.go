@@ -45,6 +45,7 @@ type Graph[T any] struct {
 	parallel  map[string]ParallelConfig[T]
 }
 
+// NewGraph creates a typed workflow Graph with optional execution Config defaults.
 func NewGraph[T any](configs ...Config) *Graph[T] {
 	config := Config{}
 	if len(configs) > 0 {

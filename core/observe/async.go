@@ -51,6 +51,7 @@ func NewAsyncObserver(sink Observer, capacity, workers int) (*AsyncObserver, err
 	return a, nil
 }
 
+// Observe enqueues event for asynchronous delivery or increments Dropped when full or closed.
 func (a *AsyncObserver) Observe(ctx context.Context, event Event) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

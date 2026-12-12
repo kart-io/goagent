@@ -9,7 +9,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 [`scripts/stable-packages.txt`](../scripts/stable-packages.txt) 所列的包为**稳定包**，以该文件为唯一来源。概括来说覆盖执行主路径：
 
 - `builder`、`builder/contextpolicy`
-- `core` 及其执行子包（`durable`、`budget`、`session`、`observe`、`middleware`、`state`、`usage`）
+- `core` 及其执行子包（`durable`、`budget`、`session`、`observe`、`logging`、`middleware`、`state`、`usage`）
 - `workflow`
 - `llm`、`llm/common`、`llm/providers`
 - `tools` 及其治理子包（`policy`、`spill`、`toolargs`、`middleware`）
@@ -69,6 +69,6 @@ bash scripts/check_api_compat.sh v0.55.0    # 与指定版本比较
 同时满足以下条件时发布 v1.0：
 
 - [ ] 连续两个次版本对稳定包没有不兼容变更。
-- [ ] 稳定包的包注释与导出标识符有英文 godoc。
-- [ ] 面向用户的指南有英文版。
-- [ ] 稳定包覆盖率持续满足 `scripts/check_coverage.sh` 的门槛。
+- [x] 稳定包的包注释与导出标识符有英文 godoc。
+- [x] 面向用户的指南有英文版。
+- [x] 稳定包覆盖率持续满足 `scripts/check_coverage.sh` 的门槛。

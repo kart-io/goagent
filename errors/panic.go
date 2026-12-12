@@ -14,6 +14,7 @@ type PanicError struct {
 	Stack []byte
 }
 
+// Error implements the error interface without embedding the recovered panic value or stack.
 func (e *PanicError) Error() string { return e.Op + " 发生 panic" }
 
 // Unwrap returns e.Value when the recovered panic value implements error.

@@ -53,7 +53,10 @@ type DiagnosticError struct {
 	Cause error `json:"-"`
 }
 
+// Error returns a safe summary message without exposing the underlying cause.
 func (e *DiagnosticError) Error() string { return "诊断读取失败" }
+
+// Unwrap returns the underlying diagnostic cause.
 func (e *DiagnosticError) Unwrap() error { return e.Cause }
 
 // DiagnoseOperations only reads the explicitly specified operation records. It

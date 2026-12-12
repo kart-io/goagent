@@ -184,6 +184,7 @@ type Dispatcher struct {
 	writebackLocks keyedLock
 }
 
+// NewDispatcher validates cfg and creates a Dispatcher over registry.
 func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatcher, err error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -579,6 +580,7 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 	return releaseExecution, releaseWriteback, nil
 }
 
+// AsRunnable adapts the Dispatcher as a core.StreamRunnable that emits tool execution events.
 func (d *Dispatcher) AsRunnable() *core.StreamRunnable[ToolRequest, *interfaces.ToolOutput] {
 	return core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, req ToolRequest, emit func(core.StreamChunk[*interfaces.ToolOutput]) error) error {
 		// runnable 返回后流已结束、内部 ctx 已取消，推迟的 tool_end 无处可发，因此不推迟。

@@ -33,7 +33,10 @@ type ProviderError struct {
 	Err            error
 }
 
+// Error implements the error interface.
 func (e *ProviderError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the underlying provider error.
 func (e *ProviderError) Unwrap() error { return e.Err }
 
 // statusKinds is the only HTTP status to Kind mapping; 5xx is KindUnavailable

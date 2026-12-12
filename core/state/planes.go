@@ -1,3 +1,5 @@
+// Package state provides unified mechanical and workspace state planes,
+// goal anchoring, and copy-on-write state snapshots for agent runs.
 package state
 
 import (
@@ -79,6 +81,7 @@ type CellRef struct {
 	Key   string `json:"key"`
 }
 
+// String returns the canonical "scope/key" representation of the cell reference.
 func (r CellRef) String() string { return r.Scope + "/" + r.Key }
 
 // WritebackScope is the scope of the receipt cells the tool Dispatcher's

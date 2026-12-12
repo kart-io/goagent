@@ -171,9 +171,12 @@ type OperationError struct {
 	ParentKey string `json:"parent_key,omitempty"`
 }
 
+// Error implements the error interface.
 func (e *OperationError) Error() string {
 	return fmt.Sprintf("operation %q needs host attention (%s)", e.ID, e.Kind)
 }
+
+// Unwrap returns ErrOperationAttention so callers can match it with errors.Is.
 func (e *OperationError) Unwrap() error { return ErrOperationAttention }
 
 // WaitStep locates one journaled operation on the path to a wait, outermost first.
@@ -205,6 +208,7 @@ func (e *WaitError) ErrorKind() agentErrors.Kind {
 	return agentErrors.KindRejected
 }
 
+// Error implements the error interface.
 func (e *WaitError) Error() string {
 	ids := make([]string, len(e.Path))
 	for i, step := range e.Path {

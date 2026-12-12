@@ -44,6 +44,7 @@ func (r CompletionRequest) MarshalJSON() ([]byte, error) {
 	}{(*plain)(&r), temperatureField(r.Temperature, r.TemperatureSet)})
 }
 
+// UnmarshalJSON decodes CompletionRequest while preserving whether temperature was explicitly set.
 func (r *CompletionRequest) UnmarshalJSON(data []byte) error {
 	type plain CompletionRequest
 	next := plain(*r)
@@ -74,6 +75,7 @@ func (c LLMOptions) MarshalJSON() ([]byte, error) {
 	}{(*plain)(&c), temperatureField(c.Temperature, c.TemperatureSet)})
 }
 
+// UnmarshalJSON decodes LLMOptions while preserving whether temperature was explicitly set.
 func (c *LLMOptions) UnmarshalJSON(data []byte) error {
 	return c.UnmarshalJSONFrom(json.NewDecoder(bytes.NewReader(data)))
 }

@@ -60,6 +60,7 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 | `NewMiddlewareFunc(name, before, after, onError)` | Middleware built from functions |
 | `RequestFromContext(ctx)` | Request whose execution failed, for use in `OnError` |
 | `NewLoggingMiddleware(logger)` | Logs request, response and error lines: payload type and length, metadata keys and duration, never input, output or metadata values; only URLs in error text are redacted, the rest is logged as is; metadata keys must not carry sensitive data |
+| `NewStructuredLoggingMiddleware(logger)` | Writes structured records via `logging.Logger` (or `logging.Default()` when nil) with `ctx` propagated: Info for requests/responses, Error for errors; applies the same payload summary and URL redaction rules |
 | `NewTimingMiddleware()` | Records durations; `GetTimings`, `GetAverageLatency` |
 | `NewRateLimiterMiddleware(max, window)` | Fixed-window limit per user ID |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open breaker |
@@ -74,7 +75,7 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 - Returning a nil request or response without an error fails the chain with `errors.KindInternal`.
 - `Execute` fills `Duration` with the handler time when the handler left it zero.
 - `MiddlewareChain.Use` is copy-on-write; `Execute` reads the middleware list without locking. Middleware instances are shared across executions (including `WithHandler` clones), so their own state must be concurrency-safe.
-- `NewLoggingMiddleware(nil)` writes each line at info level through `logging.Default()`, that is `slog.Default()`.
+- `NewLoggingMiddleware(nil)` writes through `logging.Default()` (that is `slog.Default()`) with `ctx` propagated: Info level for requests/responses and Error level for errors. Use `NewStructuredLoggingMiddleware(logger)` for structured key-value fields.
 - `TimingMiddleware` keeps only the most recent `constants.DefaultTimingWindow` records; the average covers all records.
 - `RateLimiterMiddleware` keys requests by `State["user_id"]`, then `Metadata["user_id"]`, else `"default"`, and writes `rate_limit_remaining` and `rate_limit_reset` into `Metadata`.
 - `CircuitBreakerMiddleware` opens after `maxFailures` errors seen in `OnError`, allows a trial request after `resetTimeout`, and closes on a successful response.

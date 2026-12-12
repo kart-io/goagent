@@ -21,6 +21,13 @@ GoAgent 是嵌入 Go 业务服务的可恢复、可计量、可观测 Agent 执�
 - [goagent-examples](https://github.com/kart-io/goagent-examples)：业务案例（DevOps、文章审核、自动回复、退款恢复、真实模型编排）。
 - [goagent-harness](https://github.com/kart-io/goagent-harness)：Preset、计划模式、压缩、技能装配、子 Agent 组件与编码工具，见 [Harness 迁移指南](docs/guides/HARNESS_MIGRATION_CN.md)。
 
+| 仓库 | 定位 | 兼容说明 |
+| --- | --- | --- |
+| `goagent`（`v0.71+`） | 执行内核（26 个[稳定包](docs/API_STABILITY_CN.md)） | 正向 `v1.0.0` 收敛；`memory`、`management`、`harness/env` 仍属实验面 |
+| `goagent-contrib` | 外部存储与后端适配（Postgres `durable.Store`、Redis、Qdrant、检索器） | 升级时与 `goagent` 对应次版本对齐 |
+| `goagent-harness` | Preset 装配、沙箱策略、权限模板与编码工具 | 固定至已验证的 `goagent` 版本；本地联调用 `go.work` |
+| `goagent-examples` | 端到端业务场景与实模评测 | 消费上述仓库的独立业务示范 |
+
 ## 为什么选 GoAgent
 
 在生产服务里跑 Agent，每次执行都需要**能扛住重启、能等人审批、不超预算**。GoAgent 把这些放进执行内核，而不是留给宿主自己拼：
@@ -57,7 +64,15 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 # -> "Node": "__end__", "Done": true, "status": "accepted", "text": "人工修订后的草稿"
 ```
 
-> **项目状态**：GoAgent 尚未发布 1.0，次版本之间 API 仍会变化。破坏性变更与迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
+> **项目状态**：GoAgent 正在向 `v1.0.0` 收敛。26 个执行路径稳定包遵循 [API 稳定性策略](docs/API_STABILITY_CN.md)，破坏性变更与迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 渐进式接入路径
+
+| 阶段 | 目标 | 核心组件 | 离线示例 / 指南 |
+| --- | --- | --- | --- |
+| **L1 · 原生工具循环** | 15 行代码跑通带上限的工具循环 | `builder.Build(ctx, builder.Spec{...})` + `AsRunnable()` | [快速开始](docs/guides/QUICKSTART_CN.md) |
+| **L2 · 持久化与人工审批** | 进程重启不重放副作用、支持跨进程审批暂停 | `core/durable`（`FileStore`）+ `durable.Await[T]` / `workflow.DurableGraph` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md) |
+| **L3 · 生产级受控运行** | 根预算、工具准入审批、主体收窄、结构化日志与 OTel | `execution.NewScope` + `tools.Dispatcher`/`Pipeline` + `slogx` + `goagent-contrib` PG 存储 | [execution-governed](examples/execution-governed/) · [宿主接入](docs/guides/HOST_INTEGRATION_CN.md) |
 
 ## 特性
 

@@ -60,6 +60,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 | `NewMiddlewareFunc(name, before, after, onError)` | 由函数构造的中间件 |
 | `RequestFromContext(ctx)` | 取得执行失败的请求，供 `OnError` 使用 |
 | `NewLoggingMiddleware(logger)` | 记录请求、响应与错误行：只写载荷类型与长度、元数据键和耗时，不写输入、输出与元数据的值；错误文本只脱敏其中的 URL，其余原样记录；元数据键不应携带敏感信息 |
+| `NewStructuredLoggingMiddleware(logger)` | 经 `logging.Logger`（nil 时回退 `logging.Default()`）透传 `ctx` 写入结构化记录：请求/响应为 Info 级别，错误为 Error 级别；遵循同样的载荷摘要与 URL 脱敏规则 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings`、`GetAverageLatency` |
 | `NewRateLimiterMiddleware(max, window)` | 按用户 ID 的固定窗口限流 |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open 熔断器 |
@@ -74,7 +75,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 - 无错误却返回 nil 请求或响应时，链以 `errors.KindInternal` 失败。
 - handler 未设置 `Duration` 时，`Execute` 用 handler 耗时填充。
 - `MiddlewareChain.Use` 采用写时复制，`Execute` 无锁读取中间件列表。中间件实例在多次执行间共享（包括 `WithHandler` 的副本），其自身状态必须并发安全。
-- `NewLoggingMiddleware(nil)` 以 info 级别经 `logging.Default()`（即 `slog.Default()`）写出每一行。
+- `NewLoggingMiddleware(nil)` 经 `logging.Default()`（即 `slog.Default()`）透传 `ctx` 写出：请求/响应为 Info 级别，错误为 Error 级别。需要结构化字段时使用 `NewStructuredLoggingMiddleware(logger)`。
 - `TimingMiddleware` 只保留最近 `constants.DefaultTimingWindow` 条记录；平均值按全部记录累计。
 - `RateLimiterMiddleware` 依次以 `State["user_id"]`、`Metadata["user_id"]` 作为键，均无时用 `"default"`，并在 `Metadata` 中写入 `rate_limit_remaining` 与 `rate_limit_reset`。
 - `CircuitBreakerMiddleware` 在 `OnError` 累计 `maxFailures` 次错误后打开，`resetTimeout` 后放行一次试探请求，收到成功响应后关闭。

@@ -52,6 +52,7 @@ type ImagePart struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
+// ProviderState holds opaque provider-specific continuation state attached to a message.
 type ProviderState struct {
 	Provider shared.Provider `json:"provider"`
 	Data     json.RawMessage `json:"data"`

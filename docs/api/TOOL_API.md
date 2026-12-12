@@ -289,11 +289,14 @@ Config 必填 Name、Version、对象 ArgsSchema、Decode、Encode，Description
 
 ## 其他入口与工具位置
 
-| 核心子包 | 当前构造器 |
-| --- | --- |
-| tools/compute | NewCalculatorTool() *CalculatorTool |
-| tools/http | NewAPITool(baseURL string, timeout time.Duration, headers map[string]string) *APITool |
-| tools/search | NewSearchTool(engine SearchEngine) *SearchTool |
-| tools/shell | NewShellTool(allowedCommands []string, timeout time.Duration) *ShellTool |
+| 核心子包 | 当前构造器 | 说明 |
+| --- | --- | --- |
+| `tools/compute` | `NewCalculatorTool() *CalculatorTool`<br>`NewAdvancedCalculatorTool(operations CalculatorOperations) *AdvancedCalculatorTool` | 基础数学表达式计算与可配置的高级运算 |
+| `tools/http` | `NewAPITool(baseURL string, timeout time.Duration, headers map[string]string) *APITool`<br>`NewAPIToolBuilder() *APIToolBuilder` | HTTP API 调用工具（含公网访问限制与便捷方法） |
+| `tools/search` | `NewSearchTool(engine SearchEngine) *SearchTool` | 搜索工具封装（内置 `MockSearchEngine`、`AggregatedSearchEngine`） |
+| `tools/shell` | `NewShellTool(allowedCommands []string, timeout time.Duration) *ShellTool` | 基于命令白名单的 Shell 执行工具 |
+| `tools/spill` | `New(dir string, maxBytes int)` / `NewWithConfig(dir string, cfg Config)` → `(*Store).ReadTool() interfaces.Tool` | 配合 PostHook 将超长结果落盘并提供 `read_spill` 分段读取工具 |
+| `tools/skill` | `New(catalog *skills.Catalog) interfaces.Tool` | 将只读 `skills.Catalog` 适配为 `load_skill` 工具 |
+| `memory` | `(*Memory).Tools() []interfaces.Tool` | 提供长期记忆 `memory_search`、`memory_save`、`memory_replace`、`memory_forget` 工具 |
 
-编码工具已移至 github.com/kart-io/goagent-harness/tools/coding，不再从核心导入。参见 [Harness 迁移](../guides/HARNESS_MIGRATION_CN.md)。外部模块、示例层业务集成与核心工具应分别说明。
+编码工具已移至 `github.com/kart-io/goagent-harness/tools/coding`，实用与数据库工具位于 `github.com/kart-io/goagent-contrib`，均不再从核心导入。参见 [Harness 迁移](../guides/HARNESS_MIGRATION_CN.md)。外部模块、示例层业务集成与核心工具应分别说明。

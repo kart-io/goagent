@@ -136,6 +136,7 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{sessions: map[string][]Event{}, locks: map[string]chan struct{}{}}
 }
 
+// Append implements Store.
 func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, events ...Event) (int64, error) {
 	if err := validID(id); err != nil {
 		return 0, err
@@ -181,6 +182,7 @@ func (s *MemoryStore) AppendAll(ctx context.Context, batches ...AppendBatch) ([]
 	return lasts, nil
 }
 
+// Read implements Store.
 func (s *MemoryStore) Read(ctx context.Context, id string, after int64) ([]Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -209,6 +211,7 @@ func (s *MemoryStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// List implements Store.
 func (s *MemoryStore) List(context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,6 +223,7 @@ func (s *MemoryStore) List(context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// Fork implements Store.
 func (s *MemoryStore) Fork(ctx context.Context, src, dst string, upTo int64) error {
 	if err := validID(dst); err != nil {
 		return err
@@ -240,6 +244,7 @@ func (s *MemoryStore) Fork(ctx context.Context, src, dst string, upTo int64) err
 	return nil
 }
 
+// Lock implements Store.
 func (s *MemoryStore) Lock(ctx context.Context, id, name string) (func() error, error) {
 	key := id + "\x00" + name
 	for {

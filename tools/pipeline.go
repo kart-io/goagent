@@ -246,6 +246,7 @@ type StopError struct {
 	Reason string
 }
 
+// Error implements the error interface.
 func (e *StopError) Error() string {
 	return fmt.Sprintf("tool %q stopped the run: %s", e.Tool, e.Reason)
 }

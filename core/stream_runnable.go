@@ -54,10 +54,12 @@ type StreamRunnable[I, O any] struct {
 	finalValidators []func(context.Context, O) error
 }
 
+// NewStreamRunnable creates a StreamRunnable backed by source with the given StreamMode.
 func NewStreamRunnable[I, O any](mode StreamMode, source StreamSource[I, O]) *StreamRunnable[I, O] {
 	return &StreamRunnable[I, O]{BaseRunnable: NewBaseRunnable[I, O](), source: source, mode: mode}
 }
 
+// StreamMode returns the streaming granularity declared by this runnable.
 func (r *StreamRunnable[I, O]) StreamMode() StreamMode { return r.mode }
 
 func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(StreamChunk[O]) error) (result O, err error) {
@@ -128,12 +130,14 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 	return result, err
 }
 
+// Invoke executes the stream source to completion and returns the final output.
 func (r *StreamRunnable[I, O]) Invoke(ctx context.Context, input I) (O, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return r.run(ctx, input, func(StreamChunk[O]) error { return nil })
 }
 
+// Stream starts the stream source asynchronously and emits incremental chunks until completion or error.
 func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan StreamChunk[O], error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -161,14 +165,17 @@ func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan Stre
 	return output, nil
 }
 
+// Batch invokes the runnable across inputs using BaseRunnable's concurrency configuration.
 func (r *StreamRunnable[I, O]) Batch(ctx context.Context, inputs []I) ([]O, error) {
 	return r.BaseRunnable.Batch(ctx, inputs, r.Invoke)
 }
 
+// Pipe chains this runnable into next.
 func (r *StreamRunnable[I, O]) Pipe(next Runnable[O, any]) Runnable[I, any] {
 	return NewRunnablePipe[I, O, any](r, next)
 }
 
+// WithConfig returns a shallow copy of the runnable with the given RunnableConfig applied.
 func (r *StreamRunnable[I, O]) WithConfig(config RunnableConfig) Runnable[I, O] {
 	clone := *r
 	clone.BaseRunnable = r.BaseRunnable.WithConfig(config)

@@ -44,7 +44,7 @@ func run(ctx context.Context, logger logging.Logger) error {
 | `Event` | 身份（`RunID`、`OperationKey`、`VisitID`、`EventID`、trace/span ID）、`Type`、`Path`、`ErrorKind`、时间、`Replayed`、`Cached`，以及可选的 `Agent` 与 `Usage` |
 | `WithObserver(ctx, o)` / `AddObserver(ctx, o)` | 绑定一个 sink / 在已有 sink 之外再绑定一个 |
 | `NewAsyncObserver(sink, capacity, workers)` | 有界队列适配器，不阻塞生产方 |
-| `NewLogObserver(l)` | 把每个事件作为一条结构化记录写入 `logging.Logger` |
+| `NewLogObserver(l)` / `AddLogObserver(ctx, l)` | 把每个事件作为一条结构化记录写入 `logging.Logger` / 幂等追加日志观察者并与既有观察者并存，嵌套 Scope 或 Agent 不会重复记录 |
 | `WithTracer(ctx, t)` / `TracerFromContext(ctx)` | 注入已有 tracer 而不设置全局 Provider / 读取它（默认 noop） |
 | `WithRunID(ctx, id)` / `RunIDFromContext(ctx)` | 绑定 / 读取业务运行身份 |
 | `Start(ctx, e)` | 开始一个生命周期及其 span；返回子 context 与 `end(err, replayed)` 函数 |

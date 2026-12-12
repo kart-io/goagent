@@ -66,7 +66,8 @@ func (c *MiddlewareChain) Size() int
 
 | 构造函数 | 行为 |
 |---|---|
-| `NewLoggingMiddleware(logger func(string))` | 记录请求、响应与错误；logger 为 nil 时经 `logging.Default()`（即 `slog.Default()`）以 info 级别输出 |
+| `NewLoggingMiddleware(logger func(string))` | 记录请求、响应与错误；logger 为 nil 时经 `logging.Default()`（即 `slog.Default()`）透传 `ctx` 输出，请求/响应为 Info 级别，错误为 Error 级别 |
+| `NewStructuredLoggingMiddleware(logger logging.Logger)` | 经 `logging.Logger`（nil 时回退 `logging.Default()`）透传 `ctx` 输出结构化字段，请求/响应为 Info 级别，错误为 Error 级别 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings()`、`GetAverageLatency()` |
 | `NewRateLimiterMiddleware(maxRequests, window)` | 固定窗口计数，按 `State` 或 `Metadata` 中的 `user_id` 分组，超限时 `OnBefore` 返回错误；`Reset()` |
 | `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | 连续失败达到阈值后打开并拒绝请求（成功清零计数，自身的拒绝不计为失败）；超过 resetTimeout 后半开，半开时成功则关闭、失败则重新打开 |

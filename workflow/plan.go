@@ -135,6 +135,7 @@ type PlanStoppedError struct {
 	Err    error
 }
 
+// Error implements the error interface.
 func (e *PlanStoppedError) Error() string {
 	if e.StepID == "" {
 		if e.Err == nil {
@@ -148,6 +149,7 @@ func (e *PlanStoppedError) Error() string {
 	return fmt.Sprintf("计划在步骤 %q 处停止（%s）：%v", e.StepID, e.Reason, e.Err)
 }
 
+// Unwrap returns the underlying error that caused the plan to stop, if any.
 func (e *PlanStoppedError) Unwrap() error { return e.Err }
 
 // PlanExecutor runs a plan DAG: each round it runs the ready steps, records

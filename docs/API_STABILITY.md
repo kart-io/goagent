@@ -9,7 +9,7 @@ GoAgent is heading to v1.0. This page states which packages carry a compatibilit
 The packages listed in [`scripts/stable-packages.txt`](../scripts/stable-packages.txt) are **stable**. That file is the single source of truth; in short it covers the execution path:
 
 - `builder`, `builder/contextpolicy`
-- `core` and its execution subpackages (`durable`, `budget`, `session`, `observe`, `middleware`, `state`, `usage`)
+- `core` and its execution subpackages (`durable`, `budget`, `session`, `observe`, `logging`, `middleware`, `state`, `usage`)
 - `workflow`
 - `llm`, `llm/common`, `llm/providers`
 - `tools` and its governance subpackages (`policy`, `spill`, `toolargs`, `middleware`)
@@ -69,6 +69,6 @@ bash scripts/check_api_compat.sh v0.55.0    # compare with a given version
 v1.0 is tagged when all of the following hold:
 
 - [ ] Two consecutive minor releases ship with no incompatible change to stable packages.
-- [ ] Package docs and exported identifiers of stable packages have English godoc.
-- [ ] User-facing guides have English versions.
-- [ ] Stable package coverage stays at or above the thresholds enforced by `scripts/check_coverage.sh`.
+- [x] Package docs and exported identifiers of stable packages have English godoc.
+- [x] User-facing guides have English versions.
+- [x] Stable package coverage stays at or above the thresholds enforced by `scripts/check_coverage.sh`.

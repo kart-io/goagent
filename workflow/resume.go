@@ -26,7 +26,10 @@ type ResumeRequest struct {
 // cancellation, and other panics are not input rejections.
 type ResumeRejectedError struct{ Err error }
 
+// Error implements the error interface.
 func (e *ResumeRejectedError) Error() string { return "resume input rejected: " + e.Err.Error() }
+
+// Unwrap returns the underlying resume validation error.
 func (e *ResumeRejectedError) Unwrap() error { return e.Err }
 
 // WithResumeHandler validates human input and produces the next business state

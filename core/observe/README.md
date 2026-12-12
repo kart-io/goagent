@@ -44,7 +44,7 @@ func run(ctx context.Context, logger logging.Logger) error {
 | `Event` | Identities (`RunID`, `OperationKey`, `VisitID`, `EventID`, trace/span IDs), `Type`, `Path`, `ErrorKind`, timing, `Replayed`, `Cached`, optional `Agent` and `Usage` |
 | `WithObserver(ctx, o)` / `AddObserver(ctx, o)` | Binds a sink / binds one in addition to the existing sink |
 | `NewAsyncObserver(sink, capacity, workers)` | Bounded-queue adapter that never blocks the producer |
-| `NewLogObserver(l)` | Writes each event to a `logging.Logger` as one structured record |
+| `NewLogObserver(l)` / `AddLogObserver(ctx, l)` | Writes each event to a `logging.Logger` as one structured record / idempotently binds one in addition to existing observers without duplicating across nested scopes or agents |
 | `WithTracer(ctx, t)` / `TracerFromContext(ctx)` | Injects an existing tracer without setting a global provider / reads it (noop by default) |
 | `WithRunID(ctx, id)` / `RunIDFromContext(ctx)` | Binds / reads the business run identity |
 | `Start(ctx, e)` | Starts a lifecycle and its span; returns the child context and an `end(err, replayed)` function |

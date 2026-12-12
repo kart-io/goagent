@@ -21,6 +21,13 @@ Related repositories:
 - [goagent-examples](https://github.com/kart-io/goagent-examples) - business cases (DevOps, content review, auto-reply, refund recovery, live-model orchestration).
 - [goagent-harness](https://github.com/kart-io/goagent-harness) - presets, plan mode, compaction, Skills assembly, sub-agent components and coding tools. See the [Harness migration guide](docs/guides/HARNESS_MIGRATION.md).
 
+| Repository | Role | Compatibility Notes |
+| --- | --- | --- |
+| `goagent` (`v0.71+`) | Execution kernel (26 [stable packages](docs/API_STABILITY.md)) | Heading to `v1.0.0`; `memory`, `management`, `harness/env` remain experimental |
+| `goagent-contrib` | External backends (Postgres `durable.Store`, Redis, Qdrant, retrievers) | Match minor version to `goagent` when upgrading |
+| `goagent-harness` | Product presets, sandbox policies, permissions, coding tools | Pin to a tested `goagent` release; verify locally via `go.work` |
+| `goagent-examples` | End-to-end business cases & live-model benchmarks | Standalone scenarios consuming the above repos |
+
 ## Why GoAgent
 
 Services that run agents in production need each run to **survive a restart, wait for a human, and stay within a budget**. GoAgent builds these into the execution kernel instead of leaving them to the host:
@@ -57,7 +64,15 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 # -> "Node": "__end__", "Done": true, "status": "accepted", "text": "Edited reply"
 ```
 
-> **Status:** GoAgent is pre-1.0 and its API still changes between minor versions. Breaking changes and migration notes are listed in [CHANGELOG.md](CHANGELOG.md).
+> **Status:** GoAgent is converging toward `v1.0.0`. The 26 execution-path packages follow the [API Stability Policy](docs/API_STABILITY.md); breaking changes and migration notes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Progressive Adoption Path
+
+| Level | Goal | Building Blocks | Offline Example / Guide |
+| --- | --- | --- | --- |
+| **L1 · Tool Loop** | Run a bounded native tool loop in 15 lines | `builder.Build(ctx, builder.Spec{...})` + `AsRunnable()` | [Quick Start](docs/guides/QUICKSTART.md) |
+| **L2 · Durable & HITL** | Survive restarts and pause for human approval | `core/durable` (`FileStore`) + `durable.Await[T]` / `workflow.DurableGraph` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL Guide](docs/guides/HUMAN_IN_THE_LOOP.md) |
+| **L3 · Production Governed** | Enforce budgets, approvals, principal scoping, logging & OTel | `execution.NewScope` + `tools.Dispatcher`/`Pipeline` + `slogx` + `goagent-contrib` Postgres store | [execution-governed](examples/execution-governed/) · [Host Integration](docs/guides/HOST_INTEGRATION.md) |
 
 ## Features
 
