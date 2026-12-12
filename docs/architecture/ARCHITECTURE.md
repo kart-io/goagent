@@ -11,7 +11,7 @@ GoAgent（`github.com/kart-io/goagent`）是 Go 的 Agent 执行内核：Builder
 
 ## 技术栈
 
-- 最低 Go 1.27.0，开发工具链 Go 1.27.4（以 `go.mod` 声明为准）
+- 最低 Go 1.27.0，开发工具链 Go 1.27.5（以 `go.mod` 声明为准）
 - 模型：`github.com/sashabaranov/go-openai`（OpenAI 兼容协议）、`google.golang.org/genai`（Gemini）、`github.com/anthropics/anthropic-sdk-go/v2`（Anthropic）；Ollama、Kimi、SiliconFlow 是 OpenAI 兼容预设，见 `llm/providers`
 - MCP：官方 `github.com/modelcontextprotocol/go-sdk`
 - 观测：OpenTelemetry（trace/metric/OTLP gRPC 导出）、Prometheus client
@@ -102,7 +102,8 @@ graph TD
 | `core/durable` | 显式、带版本的持久操作：`Do`、`Runner`、`Store`（`FileStore`）、等待与审批 |
 | `core/session` | 追加写会话事件日志：`Store`（`MemoryStore`/`FileStore`）、`DeriveMessages`、`DurableStore` |
 | `core/budget` | 根执行的模型请求、预留 Token、工具次数与期限预算，`New` 与 `NewDurable` |
-| `core/observe` | 只读执行事件与 OTel 上下文传递，`Observer`、`AsyncObserver` |
+| `core/observe` | 只读执行事件与 OTel 上下文传递，`Observer`、`AsyncObserver`、`NewLogObserver`、`AddLogObserver` |
+| `core/logging` | 第 0 层结构化日志接口 `logging.Logger`（与 `*slog.Logger` / `*slogx.Logger` 直接兼容）、`Default`、`OrDefault`、`Discard` |
 | `core/middleware` | Agent 级请求/响应中间件链（`Middleware`、`MiddlewareChain`） |
 | `core/flow` | 实验性的同步只读增量管道 |
 | `builder` | `Build(ctx, Spec)` / `ConfigurableAgent`：原生工具循环、循环钩子、会话日志、持久回合、`Handle` |
@@ -126,6 +127,8 @@ graph TD
 | `observability` | OTel 遥测提供者、指标与跨服务追踪 |
 | `parsers` | 输出解析器（JSON、结构化、列表、枚举等） |
 | `codec` | 统一的数据格式编解码入口，与 Kubernetes 一样一种格式一个子包：`codec/json`（`Marshal`、`Unmarshal`、`Encode`、`Strict` 等）、`codec/yaml`（经 JSON 转换，结构体只需 json 标签）；`codec` 提供按名称或扩展名选择的 `Codec` 接口、`ReadFile` 读取配置文件、`Convert` 按 json 标签转换通用值；其余代码不直接使用 JSON/YAML/TOML/XML 库与 mapstructure |
+| `utils`（含 `utils/httpclient`） | 第 1 层通用辅助包：`utils/httpclient` 封装带连接池缓存、幂等重试与 URL/Header 脱敏（经 `slog.Default()`）的 HTTP 客户端 |
+| `internal`（`execscope`、`processgroup`、`snapshot`） | 仅模块内部使用的第 1 层基础设施：低层只读运行视图与确定性时钟（`execscope`）、Unix 进程组隔离清理（`processgroup`）、状态快照辅助（`snapshot`） |
 | `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装） |
 | `devtools` | 观察事件记录与图报告 |
 | `evaluation/...` | 离线评测：`agentbench`、`executionbench` |
