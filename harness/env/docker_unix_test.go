@@ -27,6 +27,7 @@ func fakeDocker(t *testing.T, createDelay string) (docker, state string) {
 	script := `#!/bin/bash
 state=` + state + `
 echo "$1" >> ` + dir + `/calls
+if [ "$1" = create ]; then printf '%s\n' "$@" > ` + dir + `/create_args; fi
 name=""; prev=""
 for a in "$@"; do [ "$prev" = --name ] && name=$a; prev=$a; done
 case "$1" in
@@ -43,6 +44,7 @@ start)
   missing) echo 'Error response from daemon: failed to create task for container: exec: "x": executable file not found in $PATH' >&2; rm -f "$state/$name"; exit 1 ;;
   denied) echo 'Error response from daemon: failed to create task for container: exec: "/etc/passwd": permission denied' >&2; rm -f "$state/$name"; exit 1 ;;
   exit7) echo out; rm -f "$state/$name"; exit 7 ;;
+  flood) printf '0123456789%.0s' {1..20}; rm -f "$state/$name"; exit 0 ;;
   *) sleep 30 ;;
   esac ;;
 rm) rm -f "$state/$3" ;;
@@ -116,4 +118,121 @@ func TestDockerExecutorPullsMissingImage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "create\nimage\npull\ncreate\nstart\nrm\n", string(calls))
 	require.Empty(t, remaining(t, state))
+}
+
+// 默认必须丢弃全部 capabilities 并禁止提权；配置资源配额、只读根文件系统与运行时（如 runsc）时精确传递参数。
+func TestDockerExecutorHardeningArgs(t *testing.T) {
+	docker, state := fakeDocker(t, "0")
+	t.Setenv("FAKE_START", "exit7")
+	e := DockerExecutor{
+		Root:           t.TempDir(),
+		Image:          "alpine:3",
+		Docker:         docker,
+		ReadOnly:       true,
+		ReadOnlyRootFS: true,
+		TmpfsSize:      "64m",
+		Runtime:        "runsc",
+		Memory:         "512m",
+		CPUs:           "1",
+		PIDsLimit:      64,
+	}
+	res, err := e.Run(context.Background(), Command{Argv: []string{"echo", "hi"}})
+	require.NoError(t, err)
+	require.Equal(t, 7, res.ExitCode)
+	require.Empty(t, remaining(t, state))
+
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(docker), "create_args"))
+	require.NoError(t, err)
+	args := string(raw)
+	for _, want := range []string{
+		"--cap-drop\nALL\n",
+		"--security-opt\nno-new-privileges\n",
+		"--network\nnone\n",
+		"--read-only\n",
+		"--tmpfs\n/tmp:rw,noexec,nosuid,size=64m\n",
+		"--runtime\nrunsc\n",
+		"--memory\n512m\n",
+		"--cpus\n1\n",
+		"--pids-limit\n64\n",
+	} {
+		require.Contains(t, args, want)
+	}
+
+	// 默认不开启 ReadOnlyRootFS 时不应传 --read-only / --tmpfs，但仍保留默认安全加固参数。
+	docker2, state2 := fakeDocker(t, "0")
+	e2 := DockerExecutor{Root: t.TempDir(), Image: "alpine:3", Docker: docker2}
+	_, err = e2.Run(context.Background(), Command{Argv: []string{"echo", "hi"}})
+	require.NoError(t, err)
+	require.Empty(t, remaining(t, state2))
+	raw2, err := os.ReadFile(filepath.Join(filepath.Dir(docker2), "create_args"))
+	require.NoError(t, err)
+	args2 := string(raw2)
+	require.Contains(t, args2, "--cap-drop\nALL\n")
+	require.Contains(t, args2, "--security-opt\nno-new-privileges\n")
+	require.NotContains(t, args2, "--read-only\n")
+	require.NotContains(t, args2, "--tmpfs\n")
+}
+
+func TestDockerExecutorRejectsInvalidOptions(t *testing.T) {
+	root := t.TempDir()
+	for name, e := range map[string]DockerExecutor{
+		"negative pids":    {Root: root, Image: "alpine:3", PIDsLimit: -1},
+		"negative output":  {Root: root, Image: "alpine:3", MaxOutputBytes: -1},
+		"dash runtime":     {Root: root, Image: "alpine:3", Runtime: "--privileged"},
+		"dash memory":      {Root: root, Image: "alpine:3", Memory: "-1g"},
+		"dash cpus":        {Root: root, Image: "alpine:3", CPUs: "-1"},
+		"dash network":     {Root: root, Image: "alpine:3", Network: "--host"},
+		"comma tmpfs size": {Root: root, Image: "alpine:3", ReadOnlyRootFS: true, TmpfsSize: "64m,exec"},
+		"dash tmpfs size":  {Root: root, Image: "alpine:3", ReadOnlyRootFS: true, TmpfsSize: "-64m"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := e.Run(context.Background(), Command{Argv: []string{"true"}})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestExecutorBoundedOutput(t *testing.T) {
+	t.Run("LocalExecutor truncates oversized output", func(t *testing.T) {
+		e := LocalExecutor{Root: t.TempDir(), MaxOutputBytes: 16}
+		res, err := e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "printf '012345678901234567890123456789'"}})
+		require.NoError(t, err)
+		require.Equal(t, 0, res.ExitCode)
+		require.True(t, res.Truncated)
+		require.Equal(t, "0123456789012345", string(res.Output))
+	})
+
+	t.Run("LocalExecutor keeps exact limit output untruncated", func(t *testing.T) {
+		e := LocalExecutor{Root: t.TempDir(), MaxOutputBytes: 5}
+		res, err := e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "printf 'hello'"}})
+		require.NoError(t, err)
+		require.False(t, res.Truncated)
+		require.Equal(t, "hello", string(res.Output))
+	})
+
+	t.Run("LocalExecutor keeps small output untruncated", func(t *testing.T) {
+		e := LocalExecutor{Root: t.TempDir(), MaxOutputBytes: 64}
+		res, err := e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "printf 'hello'"}})
+		require.NoError(t, err)
+		require.False(t, res.Truncated)
+		require.Equal(t, "hello", string(res.Output))
+	})
+
+	t.Run("LocalExecutor rejects negative MaxOutputBytes", func(t *testing.T) {
+		e := LocalExecutor{Root: t.TempDir(), MaxOutputBytes: -1}
+		_, err := e.Run(context.Background(), Command{Argv: []string{"true"}})
+		require.Error(t, err)
+	})
+
+	t.Run("DockerExecutor truncates oversized output", func(t *testing.T) {
+		docker, state := fakeDocker(t, "0")
+		t.Setenv("FAKE_START", "flood")
+		e := DockerExecutor{Root: t.TempDir(), Image: "fake", Docker: docker, MaxOutputBytes: 25}
+		res, err := e.Run(context.Background(), Command{Argv: []string{"x"}})
+		require.NoError(t, err)
+		require.Equal(t, 0, res.ExitCode)
+		require.True(t, res.Truncated)
+		require.Len(t, res.Output, 25)
+		require.Empty(t, remaining(t, state))
+	})
 }

@@ -23,9 +23,9 @@ Agent 工具访问文件与执行命令的统一接口。工具只依赖接口�
 - **替换语义**：保留或显式设置权限位（`Perm` 为 0 时保留原权限，新文件为 0644），符号链接仍写入解析后的目标；替换更换 inode，其他硬链接仍指向旧内容，不保留原文件的所有者、ACL 与扩展属性。
 - **读取**：`LocalFS.ReadFile` 只读普通文件，目录、FIFO、设备等返回 error，不会阻塞在无写端的 FIFO 上；单个文件默认上限 256 MiB，可用 `NewLocalFS(root, env.WithReadLimit(n))` 调整（须为正数），超出返回 error。`IfVersion` 写入读取旧版本时同样受此限制。
 - **版本**：内容的 SHA-256，内容相同则版本相同。
-- **命令**：非零退出返回 `Result` 与 nil；未能启动或 ctx 结束才返回 error，`Result` 可带已产生的输出。
+- **命令**：非零退出返回 `Result` 与 nil；未能启动或 ctx 结束才返回 error，`Result` 可带已产生的输出。默认采集最多 4 MiB 合并输出（可通过 `MaxOutputBytes` 调整），超出后继续排空管道以免阻塞子进程，同时将 `Result.Truncated` 置为 true。
   - `LocalExecutor`：Unix 上命令在独立进程组运行，结束或超时后结束整个进程组（`setsid` 脱离进程组的进程除外）；命令退出后遗留的后台进程最多再等 1 秒输出。
-  - `DockerExecutor`：一次性容器，工作区挂载到 `/workspace`，默认 `--network none`，以宿主机 uid:gid 运行并设 `HOME=/tmp`，每次执行后删除容器。容器先创建再启动，创建不随 ctx 取消（上限 1 分钟），所以取消最多晚一次创建的时间返回；镜像不在本地时先拉取，拉取可以取消。`Image` 以 `-` 开头时直接报错，不调用 docker。
+  - `DockerExecutor`：一次性容器，工作区挂载到 `/workspace`，默认 `--network none`、`--cap-drop ALL`、`--security-opt no-new-privileges`，以宿主机 uid:gid 运行并设 `HOME=/tmp`，每次执行后删除容器；可选启用 `ReadOnlyRootFS`（`--read-only` + 有界 `--tmpfs /tmp:rw,noexec,nosuid`，注意 `noexec` 会阻止 `go test`/`go run` 等在 `/tmp` 直接执行临时二进制，需配合可执行临时目录或关闭该项）、`Runtime`（如 gVisor `runsc`）及 `Memory`/`CPUs`/`PIDsLimit` 配额。容器先创建再启动，创建不随 ctx 取消（上限 1 分钟），所以取消最多晚一次创建的时间返回；镜像不在本地时先拉取，拉取可以取消。`Image` 或选项值以 `-` 开头时直接报错，不调用 docker。
 - **回滚**：`Checkpointed` 只记录经它写入的改动；写入失败不留记录；新建后又删除的文件不再列入改动；回滚经底层 `FileSystem`，因此同样受路径限定，文件被换成指向工作区外的链接时该文件回滚失败，其余文件照常。
 
 ## 测试

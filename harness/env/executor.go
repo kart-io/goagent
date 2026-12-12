@@ -1,6 +1,7 @@
 package env
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,7 +13,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+)
+
+// defaultMaxOutputBytes 是未显式指定 MaxOutputBytes 时单次命令采集的默认输出上限（4 MiB），
+// 防止子进程持续写入 stdout/stderr 耗尽宿主机内存。
+const (
+	defaultMaxOutputBytes = 4 << 20
+	defaultTmpfsSize      = "128m"
 )
 
 // LocalExecutor 在宿主机工作区目录中直接执行命令，不做文件系统与网络隔离。
@@ -20,6 +29,8 @@ import (
 type LocalExecutor struct {
 	// Root 是工作区根目录，与 FileSystem 的根目录一致。
 	Root string
+	// MaxOutputBytes 限制合并后的 stdout/stderr 采集字节数；0 表示使用默认 4 MiB，负数报错。
+	MaxOutputBytes int
 }
 
 // Capabilities 实现 Executor。
@@ -30,6 +41,10 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if len(cmd.Argv) == 0 {
 		return Result{}, errors.New("empty command")
 	}
+	maxOutput, err := resolveMaxOutputBytes(e.MaxOutputBytes)
+	if err != nil {
+		return Result{}, err
+	}
 	root, rel, err := workDir(e.Root, cmd.Dir)
 	if err != nil {
 		return Result{}, err
@@ -39,12 +54,13 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	// 后台子进程可能一直持有输出管道，命令退出或超时后最多再等 1 秒。
 	c.WaitDelay = time.Second
 	isolateProcessGroup(c)
-	res, err := runExec(ctx, c)
+	res, err := runExec(ctx, c, maxOutput)
 	_ = killProcessGroup(c)
 	return res, err
 }
 
-// DockerExecutor 在一次性容器中执行命令：工作区挂载到 /workspace，默认断网，
+// DockerExecutor 在一次性容器中执行命令：工作区挂载到 /workspace，默认断网、
+// 丢弃全部 Linux capabilities 并禁止提权（--cap-drop ALL --security-opt no-new-privileges），
 // 在宿主机上以当前用户的 uid:gid 运行以免生成 root 所有的文件，HOME 设为 /tmp。
 type DockerExecutor struct {
 	// Root 是挂载进容器的宿主机工作区目录。
@@ -55,6 +71,22 @@ type DockerExecutor struct {
 	Network string
 	// ReadOnly 以只读方式挂载工作区。
 	ReadOnly bool
+	// ReadOnlyRootFS 为 true 时启用 --read-only 并挂载有界 --tmpfs /tmp:rw,noexec,nosuid。
+	// 注意：noexec 会阻止在 /tmp 下直接执行临时二进制（如默认 GOTMPDIR=/tmp 的 go test / go run），
+	// 此类工作负载需设置可执行的临时目录或保持 ReadOnlyRootFS 为 false。
+	ReadOnlyRootFS bool
+	// TmpfsSize 配合 ReadOnlyRootFS 控制 /tmp tmpfs 大小（如 "128m"）；空串表示默认 "128m"。
+	TmpfsSize string
+	// Runtime 是 docker --runtime 的取值（如 "runsc" 用于 gVisor）；空串使用守护进程默认运行时。
+	Runtime string
+	// Memory 是 docker --memory 的取值（如 "512m"、"1g"）；空串不设上限。
+	Memory string
+	// CPUs 是 docker --cpus 的取值（如 "1"、"0.5"）；空串不设上限。
+	CPUs string
+	// PIDsLimit 是 docker --pids-limit 的取值（如 128）；0 不设上限，负数报错。
+	PIDsLimit int
+	// MaxOutputBytes 限制合并后的 stdout/stderr 采集字节数；0 表示使用默认 4 MiB，负数报错。
+	MaxOutputBytes int
 	// Docker 是 docker 可执行文件，空串表示 "docker"。
 	Docker string
 }
@@ -75,6 +107,13 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	// 镜像名作为位置参数传给 docker，以 - 开头时会被当作选项解析。
 	if strings.HasPrefix(e.Image, "-") {
 		return Result{}, fmt.Errorf("docker executor image %q must not start with '-'", e.Image)
+	}
+	maxOutput, err := resolveMaxOutputBytes(e.MaxOutputBytes)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := validateDockerOptions(e); err != nil {
+		return Result{}, err
 	}
 	docker := e.Docker
 	if docker == "" {
@@ -102,9 +141,30 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	}
 	args := []string{
 		"--rm", "--name", name, "--network", network,
+		"--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges",
 		"-v", mount, "-w", path.Join("/workspace", rel),
 		// 以宿主机 uid 运行时镜像里没有对应用户，HOME 默认为不可写的 /，工具链缓存会写失败。
 		"-e", "HOME=/tmp",
+	}
+	if e.ReadOnlyRootFS {
+		tmpfsSize := e.TmpfsSize
+		if tmpfsSize == "" {
+			tmpfsSize = defaultTmpfsSize
+		}
+		args = append(args, "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size="+tmpfsSize)
+	}
+	if e.Runtime != "" {
+		args = append(args, "--runtime", e.Runtime)
+	}
+	if e.Memory != "" {
+		args = append(args, "--memory", e.Memory)
+	}
+	if e.CPUs != "" {
+		args = append(args, "--cpus", e.CPUs)
+	}
+	if e.PIDsLimit > 0 {
+		args = append(args, "--pids-limit", strconv.Itoa(e.PIDsLimit))
 	}
 	if uid, gid := os.Getuid(), os.Getgid(); uid >= 0 && gid >= 0 {
 		args = append(args, "--user", strconv.Itoa(uid)+":"+strconv.Itoa(gid))
@@ -122,13 +182,48 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	}
 	c := exec.CommandContext(ctx, docker, "start", "-a", name) // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	c.WaitDelay = time.Second
-	res, err := runExec(ctx, c)
+	res, err := runExec(ctx, c, maxOutput)
 	if err == nil && res.ExitCode != 0 {
 		if code, ok := startFailureCode(res.Output); ok {
 			res.ExitCode = code
 		}
 	}
 	return res, err
+}
+
+func resolveMaxOutputBytes(n int) (int, error) {
+	if n < 0 {
+		return 0, fmt.Errorf("executor max output bytes must not be negative, got %d", n)
+	}
+	if n == 0 {
+		return defaultMaxOutputBytes, nil
+	}
+	return n, nil
+}
+
+func validateDockerOptions(e DockerExecutor) error {
+	if e.PIDsLimit < 0 {
+		return fmt.Errorf("docker executor pids limit must not be negative, got %d", e.PIDsLimit)
+	}
+	for _, opt := range []struct {
+		name string
+		val  string
+	}{
+		{"runtime", e.Runtime},
+		{"memory", e.Memory},
+		{"cpus", e.CPUs},
+		{"network", e.Network},
+	} {
+		if strings.HasPrefix(opt.val, "-") {
+			return fmt.Errorf("docker executor %s %q must not start with '-'", opt.name, opt.val)
+		}
+	}
+	if e.TmpfsSize != "" {
+		if strings.HasPrefix(e.TmpfsSize, "-") || strings.ContainsAny(e.TmpfsSize, ", \t\r\n") {
+			return fmt.Errorf("docker executor tmpfs size %q is invalid", e.TmpfsSize)
+		}
+	}
+	return nil
 }
 
 // workDir 解析工作区根目录与 Command.Dir 的符号链接，返回真实根目录和其下的相对目录；
@@ -159,7 +254,7 @@ func createContainer(ctx context.Context, docker, image string, args []string) (
 		createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 		c := exec.CommandContext(createCtx, docker, append([]string{"create", "--pull", "never"}, args...)...) // #nosec G204 -- docker 与镜像由宿主配置且镜像名不以 - 开头，命令按 argv 传给容器，不经 shell
 		c.WaitDelay = time.Second
-		res, err := runExec(createCtx, c)
+		res, err := runExec(createCtx, c, defaultMaxOutputBytes)
 		cancel()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return res, ctxErr
@@ -174,9 +269,10 @@ func createContainer(ctx context.Context, docker, image string, args []string) (
 		}
 		pull := exec.CommandContext(ctx, docker, "pull", "-q", image) // #nosec G204 -- docker 与镜像由宿主配置，镜像名不以 - 开头
 		pull.WaitDelay = time.Second
-		pullRes, pullErr := runExec(ctx, pull)
+		pullRes, pullErr := runExec(ctx, pull, defaultMaxOutputBytes)
 		if pullErr != nil || pullRes.ExitCode != 0 {
 			pullRes.Output = append(res.Output, pullRes.Output...)
+			pullRes.Truncated = res.Truncated || pullRes.Truncated
 			return pullRes, pullErr
 		}
 	}
@@ -206,9 +302,44 @@ func containerName() (string, error) {
 	return "goagent-env-" + hex.EncodeToString(b), nil
 }
 
-func runExec(ctx context.Context, c *exec.Cmd) (Result, error) {
-	out, err := c.CombinedOutput()
-	res := Result{Output: out}
+// limitedBuffer 在不超过 limit 的前提下收集 stdout/stderr；超出后继续丢弃数据并返回 len(p), nil，
+// 防止子进程因输出管道写满阻塞或因无限输出耗尽宿主机内存。
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) snapshot() ([]byte, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes()), b.truncated
+}
+
+func runExec(ctx context.Context, c *exec.Cmd, maxOutputBytes int) (Result, error) {
+	buf := &limitedBuffer{limit: maxOutputBytes}
+	c.Stdout = buf
+	c.Stderr = buf
+	err := c.Run()
+	out, truncated := buf.snapshot()
+	res := Result{Output: out, Truncated: truncated}
 	if err == nil {
 		return res, nil
 	}

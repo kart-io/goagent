@@ -86,9 +86,11 @@ type Command struct {
 }
 
 // Result 是命令执行结果，Output 合并了 stdout 与 stderr。
+// 当命令输出超过执行器的 MaxOutputBytes 上限时，Output 仅保留前段，Truncated 为 true。
 type Result struct {
-	Output   []byte
-	ExitCode int
+	Output    []byte
+	ExitCode  int
+	Truncated bool
 }
 
 // Executor 在工作区内执行命令。命令以非零码退出时返回 Result 与 nil error；
