@@ -467,7 +467,7 @@ func TestReadsG1StateFormat(t *testing.T) {
 	require.Equal(t, headVersion, snap.Version, "新的写入只用当前格式")
 }
 
-// 性质测试：随机交替写入、派生、合并、遗忘、修改正文、回退与 Prune，每步之后不变量成立（含级联重算已收敛）。
+// 性质测试：随机交替写入、派生、合并、遗忘、修改正文、回退、Prune 与 Purge，每步之后不变量成立（含级联重算已收敛）。
 func TestCascadeProperty(t *testing.T) {
 	for seed := range uint64(6) {
 		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
@@ -497,6 +497,9 @@ func TestCascadeProperty(t *testing.T) {
 					if len(rs) > 0 && rng.IntN(4) == 0 {
 						r.Kind, r.ReflectedFrom = KindReflection, []RecordRef{refOf(pick(rs)), refOf(pick(rs))}
 					}
+					if len(rs) > 0 && rng.IntN(4) == 0 {
+						r.Kind, r.Evidence = KindObservation, []Evidence{{Ref: refOf(pick(rs)), Polarity: Supports}, {Ref: refOf(pick(rs)), Polarity: Contradicts}}
+					}
 					g.record(r)
 				case op < 6:
 					s, o := names[rng.IntN(len(names))], names[rng.IntN(len(names))]
@@ -517,6 +520,9 @@ func TestCascadeProperty(t *testing.T) {
 					require.NoError(t, g.m.Prune(g.ctx))
 				}
 				// 压缩之后级联从基础快照的反向依赖找候选，不压缩时全部对象都在覆盖层中。
+				if rng.IntN(30) == 0 {
+					require.NoError(t, g.m.Purge(g.ctx))
+				}
 				if rng.IntN(4) == 0 {
 					require.NoError(t, g.m.compact(g.ctx, []string{"u"}, true, true))
 				}

@@ -36,7 +36,7 @@ func checkInvariants(t *testing.T, ns []string, s state) {
 	}
 	erasedRef := func(ref RecordRef) bool { r, ok := s.Records[ref.ID]; return ok && erased(r) }
 	for id, r := range s.Records {
-		if slices.ContainsFunc(r.MergedFrom, erasedRef) || slices.ContainsFunc(r.ReflectedFrom, erasedRef) {
+		if slices.ContainsFunc(slices.Concat(r.MergedFrom, r.ReflectedFrom, r.evidenceRefs()), erasedRef) {
 			require.Empty(t, r.Content, "依据被擦除的记录 %s 不保留正文", id)
 		}
 	}

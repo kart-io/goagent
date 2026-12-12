@@ -411,13 +411,16 @@ type shownItem struct {
 	planned     int
 }
 
+// extractKinds 是抽取可以产出的类型：observation 要带证据，只由巩固流程写入。
+var extractKinds = []Kind{KindFact, KindEpisode, KindReflection, KindSkill}
+
 // planMemories 把各候选与相似的已有记忆以及本任务已计划的记录比较（Mem0），得到整理决定：新增、合并更新、否定旧记忆或已包含。
 // 已被本任务前面的决定合并或否定的已有记录不再展示。决定的目标是计划记录时直接改写计划（设计 6.2 任务内去重）。
 func (m *Memory) planMemories(ctx context.Context, j Job, cands []candidate, p *jobPlan) error {
 	var planned []*plannedRecord
 	superseded := map[string]bool{}
 	for i, c := range cands {
-		if strings.TrimSpace(c.Content) == "" || !slices.Contains(kinds, c.Kind) {
+		if strings.TrimSpace(c.Content) == "" || !slices.Contains(extractKinds, c.Kind) {
 			continue
 		}
 		c.Importance = min(max(c.Importance, 0), 1)

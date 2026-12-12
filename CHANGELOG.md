@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更：`memory` 新增 observation 与带极性的证据，`Remember` 校验依赖引用
+
+新增记录类型 `KindObservation`（由多条记录巩固出的结论）与 `Record.Evidence`（`[]Evidence`，每条是一个 `RecordRef` 加极性 `Supports` 或 `Contradicts`）。本版本只有数据模型与级联，observation 由宿主经 `Remember` 写入；Worker 的抽取不产出它，记忆工具不能写它。设计见 [docs/design/MEMORY_G3_TIME_EVIDENCE.md](docs/design/MEMORY_G3_TIME_EVIDENCE.md) 第 6 节。
+
+| 变更 | 影响 |
+|---|---|
+| 新增 `KindObservation` | 按 `Kind` 分支的调用方需处理新值；没有默认 TTL；没有写事件时间时按从 `ValidFrom` 起持续至今回落 |
+| `Remember` 校验证据 | `Evidence` 只能写在 observation 上，observation 至少要有一条证据，极性须为 `supports` 或 `contradicts`，否则返回 `KindInvalidInput` |
+| `Remember` 校验依赖引用 | `MergedFrom`、`ReflectedFrom`、`Evidence` 的每个引用都要指向本命名空间内的记录，实例号与正文版本一致，且记录未被擦除，否则返回 `KindInvalidInput`。已失效但未擦除的记录可以引用。此前悬空或过期的 `MergedFrom`、`ReflectedFrom` 会被原样写入 |
+| `Remember` 拷贝 `MergedFrom`、`ReflectedFrom`、`Evidence` | 调用方在 `Remember` 返回后修改自己的切片，不再影响已写入的记录 |
+| 证据被擦除时 observation 一并擦除 | 证据被 `Forget`，或因自己的依据被遗忘而级联擦除时，observation 清空正文并以 `underived` 失效，向量删除。不分极性 |
+| 证据被回退时 observation 失效 | 证据因 `Rewound` 失效时，有效的 observation 以 `underived` 失效，保留正文 |
+
+证据被 `Update` 改了正文、因 TTL 或容量淘汰过期、或被新记录取代时，observation 保持有效，引用仍指向写入时的版本。
+
+**升级后不得回滚到旧版本。** 状态编码不升版本号，旧程序可以读到新数据，但它的级联不认 `Evidence`：在旧程序下遗忘一条证据，依赖它的 observation 正文会残留；旧程序也不认 `KindObservation`，涉及该记录的 `Update`、`Prune` 会报错。需要回滚时，先从升级前的备份恢复状态。
+
 ## [0.70.0] - 2026-12-12
 
 ### `memory`：Worker 自动抽取事件时间

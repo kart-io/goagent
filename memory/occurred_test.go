@@ -85,7 +85,13 @@ func TestOccurredNormalizedOnWrite(t *testing.T) {
 				}
 				return Interval{From: from, To: from}
 			}
-			r, err := m.Remember(ctx, Record{Kind: k, Content: "内容", Importance: 0.5, Occurred: Interval{From: day(1)}})
+			in := Record{Kind: k, Content: "内容", Importance: 0.5, Occurred: Interval{From: day(1)}}
+			if k == KindObservation {
+				basis, err := m.Remember(ctx, Record{Content: "依据", Importance: 0.5})
+				require.NoError(t, err)
+				in.Evidence = []Evidence{{Ref: refOf(basis), Polarity: Supports}}
+			}
+			r, err := m.Remember(ctx, in)
 			require.NoError(t, err)
 			require.Equal(t, want(day(1)), r.Occurred)
 

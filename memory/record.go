@@ -23,12 +23,14 @@ const (
 	KindReflection Kind = "reflection"
 	// KindSkill 是可复用的做法（程序记忆）。
 	KindSkill Kind = "skill"
+	// KindObservation is a conclusion consolidated from several records; Evidence lists what it rests on.
+	KindObservation Kind = "observation"
 )
 
-var kinds = []Kind{KindFact, KindEpisode, KindReflection, KindSkill}
+var kinds = []Kind{KindFact, KindEpisode, KindReflection, KindSkill, KindObservation}
 
 // ongoing 标出没有终点时按持续至今处理的类型；其余类型按时间点处理。kinds 中每个类型都要有一行。
-var ongoing = map[Kind]bool{KindFact: true, KindSkill: true, KindEpisode: false, KindReflection: false}
+var ongoing = map[Kind]bool{KindFact: true, KindSkill: true, KindObservation: true, KindEpisode: false, KindReflection: false}
 
 // Interval is the closed time range [From, To]. A zero From means unknown, and To must then be zero too.
 // A non-zero From with a zero To means ongoing since From; a point in time has To equal to From.
@@ -59,6 +61,22 @@ func normalizeOccurred(k Kind, iv Interval) Interval {
 		iv.To = iv.From
 	}
 	return iv
+}
+
+// Polarity says whether a piece of evidence supports or contradicts the observation that cites it.
+type Polarity string
+
+const (
+	// Supports marks evidence the observation agrees with.
+	Supports Polarity = "supports"
+	// Contradicts marks evidence the observation was drawn in spite of.
+	Contradicts Polarity = "contradicts"
+)
+
+// Evidence is one record an observation rests on, pinned to the version that was read.
+type Evidence struct {
+	Ref      RecordRef `json:"ref"`
+	Polarity Polarity  `json:"polarity"`
 }
 
 // Source 是记录或关系的一个来源：会话、事件序号区间与生成它的抽取任务。
@@ -106,10 +124,13 @@ type Record struct {
 	MergedFrom []RecordRef `json:"merged_from,omitempty"`
 	// ReflectedFrom 是反思所依据的情景；其中任一条被擦除，本记录随之擦除，被回退时本记录失效（underived）。
 	ReflectedFrom []RecordRef `json:"reflected_from,omitempty"`
-	CreatedAt     time.Time   `json:"created_at"`
-	Incarnation   int64       `json:"incarnation,omitzero"`
-	Revision      int64       `json:"revision,omitzero"`
-	ContentRev    int64       `json:"content_rev,omitzero"`
+	// Evidence is what an observation rests on, and is only allowed on KindObservation, which needs at least one.
+	// When any of it is erased the observation is erased too; when any of it is rewound the observation becomes invalid (underived).
+	Evidence    []Evidence `json:"evidence,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	Incarnation int64      `json:"incarnation,omitzero"`
+	Revision    int64      `json:"revision,omitzero"`
+	ContentRev  int64      `json:"content_rev,omitzero"`
 	// Reflected 表示该情景已参与过反思。
 	Reflected bool `json:"reflected,omitzero"`
 	// Occurred is when the thing the content describes happened, as opposed to when it was said (ValidFrom) or learned (CreatedAt).
@@ -124,6 +145,18 @@ func (r Record) occurred() Interval {
 		return r.Occurred
 	}
 	return normalizeOccurred(r.Kind, Interval{From: r.ValidFrom})
+}
+
+// evidenceRefs 返回证据所指的记录。
+func (r Record) evidenceRefs() []RecordRef {
+	if len(r.Evidence) == 0 {
+		return nil
+	}
+	refs := make([]RecordRef, len(r.Evidence))
+	for i, e := range r.Evidence {
+		refs[i] = e.Ref
+	}
+	return refs
 }
 
 // erase 清空正文与从正文派生的字段。依赖引用保留，级联反查还要用。
@@ -150,6 +183,17 @@ func (r Record) validate() error {
 	}
 	if err := r.Occurred.validate(); err != nil {
 		return err
+	}
+	if r.Kind != KindObservation && len(r.Evidence) > 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "证据只能写在 observation 上：%q", r.Kind)
+	}
+	if r.Kind == KindObservation && len(r.Evidence) == 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "observation 至少要有一条证据")
+	}
+	for _, e := range r.Evidence {
+		if e.Polarity != Supports && e.Polarity != Contradicts {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "证据的极性须为 supports 或 contradicts：%q", e.Polarity)
+		}
 	}
 	return ValidateNamespace(r.Namespace)
 }
