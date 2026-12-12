@@ -192,7 +192,7 @@ func extractReply(name string, contents ...string) mocks.ScriptedRule {
 func extractJSON(contents ...string) string {
 	items := make([]string, len(contents))
 	for i, c := range contents {
-		items[i] = fmt.Sprintf(`{"kind":"fact","content":%q,"keywords":[],"entities":[],"importance":0.8}`, c)
+		items[i] = fmt.Sprintf(`{"kind":"fact","content":%q,"keywords":[],"entities":[],"importance":0.8,"occurred_from":"","occurred_to":""}`, c)
 	}
 	return `{"memories":[` + strings.Join(items, ",") + `]}`
 }
