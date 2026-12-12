@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-12
+
+### `memory`：Worker 自动抽取事件时间
+
+| 变更 | 影响 |
+|---|---|
+| 抽取 JSON 的每条记忆新增 `occurred_from`、`occurred_to` | Worker 把它们解析为 `Occurred`（格式 `2006-01-02` 或 `2006-01-02 15:04`，按对话时间的时区）；格式或类型不对（`null` 视作未填）的只丢事件时间，记录照常写入；fact、skill 的结束时间只在与开始同一天时保留。`Config.Instructions` 里给了记忆示例的，可同步补上这两个字段 |
+| 整理的合并更新继承事件时间 | 候选没有给事件时间时，新记录照抄被合并记录写明的 `Occurred`；被合并记录没有写明时不继承，新记录按自己的 `ValidFrom` 回落。合并进本任务的计划记录时，若计划记录已是持续状态（无终点），候选给出的单日闭区间不会覆盖它。否定旧记录时不继承 |
+
 ## [0.69.0] - 2026-12-11
 
 ### 破坏性变更：`memory` 记录带事件时间，召回可按时间过滤
@@ -23,8 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `Patch.Occurred` 只增 `Revision`，不增 `ContentRev` | 已被引用的记录改事件时间后，`Hydrate` 仍采用原引用，召回行按当前事件时间展示 |
 | `Forget` 的擦除清空 `Occurred` | 被擦除的记录不再保留事件时间 |
 | 反思记录的 `Occurred` 取依据情景事件时间的并集 | 依据的情景改了事件时间后，进行中的反思作废重做 |
-| 抽取 JSON 的每条记忆新增 `occurred_from`、`occurred_to` | Worker 把它们解析为 `Occurred`（格式 `2006-01-02` 或 `2006-01-02 15:04`，按对话时间的时区）；写不对的只丢事件时间，记录照常写入；fact、skill 的结束时间只在与开始同一天时保留。`Config.Instructions` 里给了记忆示例的，可同步补上这两个字段 |
-| 整理的合并更新继承事件时间 | 候选没有给事件时间时，新记录照抄被合并记录写明的 `Occurred`；被合并记录没有写明时不继承，新记录按自己的 `ValidFrom` 回落。否定旧记录时不继承 |
 | 带 `Time` 的召回，向量候选数由 `K*4` 增至 `K*16` | 向量后端的单次查询量增大；窗口外更相似的记录多于候选数时，窗口内的记录仍可能漏掉 |
 
 没有写 `Occurred` 的记录（含升级前的全部数据）按类型回落：episode、reflection 视为发生在 `ValidFrom` 那一刻，fact、skill 视为从 `ValidFrom` 起持续至今。

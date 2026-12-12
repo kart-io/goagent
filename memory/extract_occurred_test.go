@@ -105,23 +105,25 @@ func TestExtractParsesOccurred(t *testing.T) {
 	}
 }
 
-// 事件时间字段的类型不对时当作没填，这一轮的其他内容照常抽取。
+// 事件时间字段的类型不对时与格式错误同样丢弃该候选的事件时间（null 视作未填），这一轮的其他内容照常抽取。
 func TestExtractOccurredWrongTypeIgnored(t *testing.T) {
 	f := newCommitFixture(t, Config{})
 	f.extract = `{"memories":[
 		{"kind":"fact","content":"用户住在上海","importance":0.5,"occurred_from":20260305,"occurred_to":["2026-03-06"]},
 		{"kind":"fact","content":"用户养了一只猫","importance":0.5,"occurred_from":null,"occurred_to":{"date":"2026-03-06"}},
-		{"kind":"fact","content":"用户喜欢咖啡","importance":0.5,"occurred_from":"2026-03-05","occurred_to":true}]}`
+		{"kind":"fact","content":"用户喜欢咖啡","importance":0.5,"occurred_from":"2026-03-05","occurred_to":true},
+		{"kind":"fact","content":"用户喝乌龙茶","importance":0.5,"occurred_from":"2026-03-05","occurred_to":null}]}`
 	f.enqueueAt("k", cstAt(10, 9, 0))
 	_, err := f.m.ProcessPending(f.ctx)
 	require.NoError(t, err)
 	j := f.job("k")
 	require.Equal(t, JobDone, j.Status, j.Error)
 	s := f.state()
-	require.Equal(t, []string{"用户住在上海", "用户养了一只猫", "用户喜欢咖啡"}, validContents(s))
+	require.Equal(t, []string{"用户住在上海", "用户养了一只猫", "用户喜欢咖啡", "用户喝乌龙茶"}, validContents(s))
 	require.True(t, s.Records[stableID("k", "0")].Occurred.IsZero())
 	require.True(t, s.Records[stableID("k", "1")].Occurred.IsZero())
-	requireInterval(t, Interval{From: cstAt(5, 0, 0)}, s.Records[stableID("k", "2")].Occurred, "类型不对的终点当作没填")
+	require.True(t, s.Records[stableID("k", "2")].Occurred.IsZero(), "类型不对的终点丢弃整条事件时间")
+	requireInterval(t, Interval{From: cstAt(5, 0, 0)}, s.Records[stableID("k", "3")].Occurred, "null 视作未填")
 }
 
 // 次日零点因夏令时不存在时，只有日期的事件时间仍是整天，展示为日期。
@@ -223,6 +225,26 @@ func TestCommitJobOccurred(t *testing.T) {
 				return []decision{
 					{index: 0, op: opAdd, planned: -1, c: fact("用户养了一只猫", given)},
 					{index: 1, op: opUpdate, planned: 0, c: fact("猫叫年糕", other), content: "用户养了一只猫，叫年糕", shownPlanned: []int{0}},
+				}
+			},
+			want: map[string]Interval{"0": other},
+		},
+		{
+			name: "合并进持续中的计划记录，候选带单日区间时不覆盖",
+			decisions: func(RecordRef) []decision {
+				return []decision{
+					{index: 0, op: opAdd, planned: -1, c: fact("用户养了一只猫", other)},
+					{index: 1, op: opUpdate, planned: 0, c: fact("今天给猫买了猫粮", given), content: "用户养了一只猫，并给猫买了猫粮", shownPlanned: []int{0}},
+				}
+			},
+			want: map[string]Interval{"0": other},
+		},
+		{
+			name: "合并进持续中的计划记录，候选也带持续区间则替换",
+			decisions: func(RecordRef) []decision {
+				return []decision{
+					{index: 0, op: opAdd, planned: -1, c: fact("用户住在上海", old)},
+					{index: 1, op: opUpdate, planned: 0, c: fact("用户搬到上海浦东", other), content: "用户住在上海浦东", shownPlanned: []int{0}},
 				}
 			},
 			want: map[string]Interval{"0": other},

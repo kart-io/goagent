@@ -178,7 +178,7 @@ func (r Record) occurred() Interval
 | Worker 新增（`opAdd`） | `record()`，`memory/worker.go:556` | G3a 为零；G3b 取候选给出的值 |
 | 复核不通过降级为新增 | `record(d, d.c.Content)`，`:576` | 只用候选自己的值，不继承目标 |
 | 合并更新已有记录（`opUpdate`） | `:599` 分支，与继承 `Pinned` 同处 | 候选给出时间就用候选的；没给就照抄**提交时**目标 `t.Records.m[d.target]` 的 `Occurred`：非零带走，为零保持零，新记录按自己的 `ValidFrom` 回落。不取 `occurred()`，理由见表后。只继承目标，不看其余展示记录 |
-| 合并进本任务的计划记录（`opUpdate`，`planned >= 0`） | `:593` 分支 | 候选给出时间就替换计划记录的值；没给保持计划记录原值 |
+| 合并进本任务的计划记录（`opUpdate`，`planned >= 0`） | `:593` 分支 | 候选给出时间就替换计划记录的值；没给保持计划记录原值；若计划记录是持续类型（`fact`/`skill`）且已无终点，候选给出的有终点区间不覆盖它 |
 | 否定旧记忆（`opInvalidate`，两个分支） | `:606`、`:619` | 只用候选自己的值。否定是一条新陈述，不继承被否定记录的时间 |
 | 已包含（`opNoop`） | — | 不产生记录 |
 | `mergeInto` | `memory/worker.go:668` | 不改。它只合并 `MergedFrom` 与来源 |
@@ -241,7 +241,7 @@ type Query struct {
 - 解析函数产出完整区间或零值，不经过 `normalizeOccurred`。缺 `occurred_to` 时查 4.1 的 `ongoing` 表：fact、skill 保持没有终点；episode、reflection 由解析函数补终点，`occurred_from` 只有日期补成当天最后一刻，带时分取与起点相同。
 - fact、skill 的 `occurred_to` 只在与 `occurred_from` 同一天时保留，跨天的终点丢弃、按没有终点处理。评测里模型常给持续状态填上所在那一周的起止（11.1），合并后的长记录会被那一周以外的窗口排除；真正有起止的状态因此只留下起点，结束要靠后续的否定或更新表达。episode、reflection 的终点照常保留。
 - 解析用 `p.at.Location()`，不转 UTC。`p.at` 是会话事件的 `Time`（`turnTime`，`memory/worker.go:883`），提示里展示给模型的对话时间就是它（`:241`），模型按它换算相对时间，解析用同一时区才对得上。宿主写事件时用什么时区，日期就按什么时区解释。只有日期的 `occurred_to` 存为当天最后一刻，所以起止写同一个日期得到的是当天的整天区间。
-- 解析失败、只有 `to` 没有 `from`、`to` 早于 `from`：该候选的 `Occurred` 置零，候选照常写入。解析函数因此只产出合法区间或零值。
+- 解析失败、非字符串类型（`null` 视作未填）、只有 `to` 没有 `from`、`to` 早于 `from`：该候选的 `Occurred` 置零，候选照常写入。解析函数因此只产出合法区间或零值。
 - 各整理分支的取舍见 4.3。
 
 ## 6. G3d：带极性的证据与 observation 的数据模型

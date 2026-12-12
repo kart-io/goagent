@@ -262,14 +262,24 @@ type candidate struct {
 	occurred     Interval
 }
 
-// occurredField 把不是字符串的值当作没填：不让整次抽取因为一个可选字段的类型不对而失败。
-type occurredField string
+// occurredField 把 null 当作没填，其他非字符串值记为非法：不让整次抽取因为一个可选字段的类型不对而失败，
+// 交由 parseOccurred 与格式错误同样丢弃该候选的事件时间。
+type occurredField struct {
+	raw     string
+	invalid bool
+}
 
 func (f *occurredField) UnmarshalJSON(b []byte) error {
-	var s string
-	if json.Unmarshal(b, &s) == nil {
-		*f = occurredField(s)
+	*f = occurredField{}
+	if strings.TrimSpace(string(b)) == "null" {
+		return nil
 	}
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		f.invalid = true
+		return nil
+	}
+	f.raw = s
 	return nil
 }
 
@@ -291,9 +301,12 @@ func parseOccurredAt(s string, loc *time.Location) (at time.Time, dateOnly, ok b
 // parseOccurred 把候选的事件时间解析成完整区间，时区取对话时间的时区。
 // 只有日期的终点取当天最后一刻；没有终点时 fact、skill 持续至今，其余类型只有日期的取整天、带时分的取时间点。
 // fact、skill 的终点只在与起点同一天时保留（一次性的事），跨天的终点丢弃、按持续至今处理。
-// 缺起点、格式不对或区间不合法时返回零值：候选照常写入，只是没有事件时间。
-func parseOccurred(k Kind, from, to string, loc *time.Location) Interval {
-	start, startDate, ok := parseOccurredAt(from, loc)
+// 缺起点、类型或格式不对、区间不合法时返回零值：候选照常写入，只是没有事件时间。
+func parseOccurred(k Kind, from, to occurredField, loc *time.Location) Interval {
+	if from.invalid || to.invalid {
+		return Interval{}
+	}
+	start, startDate, ok := parseOccurredAt(from.raw, loc)
 	if !ok {
 		return Interval{}
 	}
@@ -303,8 +316,8 @@ func parseOccurred(k Kind, from, to string, loc *time.Location) Interval {
 		return time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 59, 999999999, day.Location())
 	}
 	switch {
-	case strings.TrimSpace(to) != "":
-		end, endDate, ok := parseOccurredAt(to, loc)
+	case strings.TrimSpace(to.raw) != "":
+		end, endDate, ok := parseOccurredAt(to.raw, loc)
 		if !ok {
 			return Interval{}
 		}
@@ -408,7 +421,7 @@ func (m *Memory) planMemories(ctx context.Context, j Job, cands []candidate, p *
 			continue
 		}
 		c.Importance = min(max(c.Importance, 0), 1)
-		c.occurred = parseOccurred(c.Kind, string(c.OccurredFrom), string(c.OccurredTo), p.at.Location())
+		c.occurred = parseOccurred(c.Kind, c.OccurredFrom, c.OccurredTo, p.at.Location())
 		vec, err := m.vector(ctx, p, c.Content)
 		if err != nil {
 			return err
@@ -666,7 +679,9 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 		case d.op == opUpdate && d.planned >= 0:
 			r := built[d.planned]
 			r.r.Content = d.content
-			if !d.c.occurred.IsZero() {
+			// 持续中的计划记录（fact/skill 且无终点）不被后续补充的单日闭区间降格覆盖。
+			keepOngoing := ongoing[r.r.Kind] && !r.r.Occurred.IsZero() && r.r.Occurred.To.IsZero() && !d.c.occurred.To.IsZero()
+			if !d.c.occurred.IsZero() && !keepOngoing {
 				r.r.Occurred = d.c.occurred
 			}
 			mergeInto(t, &r.r, d.shown)
