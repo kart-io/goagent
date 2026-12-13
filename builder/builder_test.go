@@ -351,7 +351,7 @@ func TestConfigurableAgent_Shutdown(t *testing.T) {
 func TestQuickAgent(t *testing.T) {
 	llmClient := NewMockLLMClient("Quick response")
 
-	agent, err := QuickAgent(llmClient, "Quick prompt")
+	agent, err := QuickAgent(context.Background(), llmClient, "Quick prompt")
 	require.NoError(t, err)
 	require.NotNil(t, agent)
 
@@ -362,7 +362,7 @@ func TestQuickAgent(t *testing.T) {
 func TestRAGAgent(t *testing.T) {
 	llmClient := NewMockLLMClient("RAG response")
 
-	agent, err := RAGAgent(llmClient, nil)
+	agent, err := RAGAgent(context.Background(), llmClient, nil)
 	require.NoError(t, err)
 	require.NotNil(t, agent)
 
@@ -375,7 +375,7 @@ func TestRAGAgent(t *testing.T) {
 func TestChatAgent(t *testing.T) {
 	llmClient := NewMockLLMClient("Chat response")
 
-	agent, err := ChatAgent(llmClient, "Bob")
+	agent, err := ChatAgent(context.Background(), llmClient, "Bob")
 	require.NoError(t, err)
 	require.NotNil(t, agent)
 
@@ -383,119 +383,6 @@ func TestChatAgent(t *testing.T) {
 	assert.Equal(t, "chatbot", agent.metadata["type"])
 
 	assert.Equal(t, "Bob", agent.metadata["user_name"])
-}
-
-func TestAnalysisAgent(t *testing.T) {
-	llmClient := NewMockLLMClient("Analysis response")
-
-	dataSource := map[string]interface{}{
-		"type": "csv",
-		"path": "/data/sales.csv",
-	}
-
-	agent, err := AnalysisAgent(llmClient, dataSource)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	assert.Contains(t, agent.systemPrompt, "data analysis")
-	assert.Equal(t, "analysis", agent.metadata["type"])
-	assert.Equal(t, 0.1, agent.config.Temperature)
-	assert.Equal(t, 20, agent.config.MaxIterations)
-
-	assert.Equal(t, dataSource, agent.metadata["data_source"])
-}
-
-func TestWorkflowAgent(t *testing.T) {
-	llmClient := NewMockLLMClient("Workflow response")
-
-	workflows := map[string]interface{}{
-		"deploy":   []string{"build", "test", "deploy"},
-		"rollback": []string{"stop", "restore", "restart"},
-	}
-
-	agent, err := WorkflowAgent(llmClient, workflows)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	assert.Contains(t, agent.systemPrompt, "workflow orchestrator")
-	assert.Equal(t, "workflow", agent.metadata["type"])
-	assert.Equal(t, 15, agent.config.MaxIterations)
-
-	assert.Equal(t, workflows, agent.metadata["workflows"])
-}
-
-func TestMonitoringAgent(t *testing.T) {
-	llmClient := NewMockLLMClient("Monitoring response")
-
-	checkInterval := 30 * time.Second
-
-	agent, err := MonitoringAgent(llmClient, checkInterval)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	assert.Contains(t, agent.systemPrompt, "monitoring")
-	assert.Equal(t, "monitoring", agent.metadata["type"])
-	assert.Equal(t, 100, agent.config.MaxIterations) // Long-running
-	assert.Equal(t, 0.3, agent.config.Temperature)
-
-	assert.Equal(t, checkInterval.String(), agent.metadata["check_interval"])
-}
-
-func TestResearchAgent(t *testing.T) {
-	llmClient := NewMockLLMClient("Research response")
-
-	sources := []string{
-		"https://arxiv.org",
-		"https://scholar.google.com",
-		"https://pubmed.ncbi.nlm.nih.gov",
-	}
-
-	agent, err := ResearchAgent(llmClient, sources)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	assert.Contains(t, agent.systemPrompt, "research")
-	assert.Equal(t, "research", agent.metadata["type"])
-	assert.Equal(t, 4000, agent.config.MaxTokens)
-	assert.Equal(t, 0.5, agent.config.Temperature)
-	assert.Equal(t, 15, agent.config.MaxIterations)
-
-	assert.Equal(t, sources, agent.metadata["sources"])
-	assert.Equal(t, 3, agent.metadata["sources_count"])
-}
-
-func TestAnalysisAgent_NilDataSource(t *testing.T) {
-	llmClient := NewMockLLMClient()
-
-	agent, err := AnalysisAgent(llmClient, nil)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	// Should still work with nil data source
-	assert.Equal(t, "analysis", agent.metadata["type"])
-}
-
-func TestWorkflowAgent_NilWorkflows(t *testing.T) {
-	llmClient := NewMockLLMClient()
-
-	agent, err := WorkflowAgent(llmClient, nil)
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	// Should still work with nil workflows
-	assert.Equal(t, "workflow", agent.metadata["type"])
-}
-
-func TestResearchAgent_EmptySources(t *testing.T) {
-	llmClient := NewMockLLMClient()
-
-	agent, err := ResearchAgent(llmClient, []string{})
-	require.NoError(t, err)
-	require.NotNil(t, agent)
-
-	// Should still work with empty sources
-	assert.Equal(t, "research", agent.metadata["type"])
-	assert.Equal(t, 0, agent.metadata["sources_count"])
 }
 
 func TestAgentBuilder_ErrorHandling(t *testing.T) {
@@ -709,22 +596,6 @@ func TestAgentBuilder_ConfigureForAnalysis_FullCoverage(t *testing.T) {
 
 	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
-	assert.NotNil(t, agent)
-}
-
-// TestWorkflowAgent_WithValidation tests workflow agent validation middleware
-func TestWorkflowAgent_WithValidation(t *testing.T) {
-	llmClient := NewMockLLMClient("response")
-
-	workflows := map[string]interface{}{
-		"deploy": []string{"build", "test"},
-	}
-
-	agent, err := WorkflowAgent(llmClient, workflows)
-	require.NoError(t, err)
-
-	// Verify validation middleware is installed
-	assert.Equal(t, 15, agent.config.MaxIterations)
 	assert.NotNil(t, agent)
 }
 

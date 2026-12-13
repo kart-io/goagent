@@ -80,8 +80,9 @@ func NewPool(config PoolConfig) (*Pool, error) {
 	return &Pool{config: config, memory: poolRecord{Key: config.Key}}, nil
 }
 
-// NewDurablePool creates a pool persisted in store; only durable controllers
-// can attach to it.
+// NewDurablePool creates a pool persisted in store without accessing the store;
+// persistence and validation run under the caller's context on the first pool
+// operation. Only durable controllers can attach to it.
 func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池需要 Store")
@@ -91,9 +92,6 @@ func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 		return nil, err
 	}
 	p.store = store
-	if err = p.transaction(context.Background(), func(*poolRecord) (bool, error) { return false, nil }); err != nil {
-		return nil, err
-	}
 	return p, nil
 }
 

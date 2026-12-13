@@ -2,8 +2,12 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrCacheMiss reports that the requested key is not present in a ByteCache.
+var ErrCacheMiss = errors.New("cache miss")
 
 // ByteCache is a cache that stores only bytes. External backends such as Redis
 // cannot hold arbitrary Go values, so the narrow contract exposes misuse at
@@ -11,7 +15,7 @@ import (
 //
 // Implementations: cache.SimpleCache and cache/redis in goagent-contrib.
 type ByteCache interface {
-	// GetBytes returns cache.ErrCacheMiss when the key is absent.
+	// GetBytes returns ErrCacheMiss when the key is absent.
 	GetBytes(ctx context.Context, key string) ([]byte, error)
 	SetBytes(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Delete(ctx context.Context, key string) error

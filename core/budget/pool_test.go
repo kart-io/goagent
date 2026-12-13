@@ -357,12 +357,14 @@ func TestDurableRunMustReopenWithSamePool(t *testing.T) {
 	require.NoError(t, err)
 	poolB, err := NewDurablePool(PoolConfig{Key: "b"}, store)
 	require.NoError(t, err)
-	_, err = NewDurable(rc, store, WithParent(poolA))
+	cA, err := NewDurable(rc, store, WithParent(poolA))
 	require.NoError(t, err)
+	require.NoError(t, cA.Reserve(context.Background(), "init"))
 	bare := rc
 	bare.RootKey = "bare"
-	_, err = NewDurable(bare, store)
+	cBare, err := NewDurable(bare, store)
 	require.NoError(t, err)
+	require.NoError(t, cBare.Reserve(context.Background(), "init"))
 	for _, tc := range []struct {
 		name string
 		rc   Config
@@ -373,7 +375,9 @@ func TestDurableRunMustReopenWithSamePool(t *testing.T) {
 		{"无池账本挂池", bare, []Option{WithParent(poolA)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewDurable(tc.rc, store, tc.opts...)
+			c, err := NewDurable(tc.rc, store, tc.opts...)
+			require.NoError(t, err)
+			_, err = c.Snapshot(context.Background())
 			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 		})
 	}

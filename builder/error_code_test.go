@@ -15,7 +15,7 @@ func TestBuilderConfigurationErrorsExposeCodeAndContext(t *testing.T) {
 	_, err := a.Start(context.Background(), "run").Wait(context.Background())
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 	require.Contains(t, err.Error(), "native_tool_stream")
-	_, _, err = a.openSessionTurn(context.Background(), "run", nil)
+	_, _, _, err = a.openSessionTurn(context.Background(), "run", nil)
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 	require.Contains(t, err.Error(), "session_id")
 }

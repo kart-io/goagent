@@ -108,7 +108,7 @@ type usageSaveFailure struct {
 func (s *usageSaveFailure) Save(ctx context.Context, id string, snapshot *durable.Snapshot) error {
 	if strings.HasPrefix(id, "goagent/budget/") {
 		s.budgetSaves++
-		if s.budgetSaves == 3 {
+		if s.budgetSaves == 2 {
 			return errors.New("usage save failed")
 		}
 	}

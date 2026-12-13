@@ -280,7 +280,9 @@ func TestDurableBudgetConfiguration(t *testing.T) {
 		require.NoError(t, err)
 		changed := e.budget
 		changed.DeadlineUnixMilli = 4102444800000 // 重启时重新计算截止时间
-		_, err = budget.NewDurable(changed, budgetStore)
+		c, err := budget.NewDurable(changed, budgetStore)
+		require.NoError(t, err)
+		_, err = c.Snapshot(context.Background())
 		require.ErrorContains(t, err, "budget configuration or record changed")
 	})
 	t.Run("新预算存储且配置变化", func(t *testing.T) {

@@ -5,8 +5,6 @@
 #   alias    类型别名：冻结指向
 # 新增暴露必须在此登记；已不再暴露的条目必须删除。
 
-memory.Memory          identity  # builder.ContextConfig.LongTermMemory：由 memory.New 构造后透传
-
 codec/json.RawMessage  alias     # core/durable、core/session、workflow、mcp/remote、llm 的签名
 codec/json.Number      alias     # tools/toolargs.Compare、IsInteger
 codec/json.Decoder     alias     # llm.LLMOptions.UnmarshalJSONFrom

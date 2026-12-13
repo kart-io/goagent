@@ -303,10 +303,13 @@ func ExecuteWithRetry[T any](ctx context.Context, cfg RetryConfig, providerName 
 		// Last attempt failed
 		if attempt == maxAttempts {
 			// 外层错误先于原因被 errors.As 命中，须带上本函数已判定的可重试结论，供外层重试循环使用。
-			exhausted := agentErrors.Wrapf(err, agentErrors.KindOf(err), "attempt %d/%d failed", attempt, maxAttempts)
 			retry := true
-			exhausted.Retry = &retry
-			return zero, exhausted
+			return zero, &agentErrors.Error{
+				Kind:    agentErrors.KindOf(err),
+				Message: fmt.Sprintf("attempt %d/%d failed", attempt, maxAttempts),
+				Err:     err,
+				Retry:   &retry,
+			}
 		}
 
 		// 纳秒级或零延迟不需要随机抖动；饱和运算避免大退避值溢出。

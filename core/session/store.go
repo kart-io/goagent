@@ -43,11 +43,17 @@ import (
 //     implement the durable.Store lock.
 type Store interface {
 	Append(ctx context.Context, id string, expected int64, events ...Event) (last int64, err error)
-	AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error)
 	Read(ctx context.Context, id string, after int64) ([]Event, error)
 	List(ctx context.Context) ([]string, error)
 	Fork(ctx context.Context, src, dst string, upTo int64) error
 	Lock(ctx context.Context, id, name string) (unlock func() error, err error)
+}
+
+// BatchAppender is an optional Store capability: AppendAll commits appends to
+// several sessions atomically, writing only when every session's expected
+// sequence matches.
+type BatchAppender interface {
+	AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error)
 }
 
 // Deleter is an optional Store capability: Delete removes a session and all of

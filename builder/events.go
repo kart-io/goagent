@@ -15,7 +15,6 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -203,7 +202,10 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	}
 	var turns [][]llm.ImagePart
 	if a.config.SessionLog != nil {
-		turn, history, err := a.openSessionTurn(ctx, input, images)
+		var turn *sessionTurn
+		var history []llm.Message
+		var err error
+		ctx, turn, history, err = a.openSessionTurn(ctx, input, images)
 		if err != nil {
 			return nil, fmt.Errorf("会话日志: %w", err)
 		}
@@ -212,9 +214,6 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 		}
 		turns = turn.turnImages
 		ctx = context.WithValue(context.WithValue(ctx, historyKey{}, history), sessionLogKey{}, turn)
-		if turn.memory != nil {
-			ctx = memory.WithTurn(ctx, *turn.memory)
-		}
 	}
 	ctx = withImageConfig(ctx, a.config.images, append(turns, images))
 	ctx = withModelCacheScope(ctx, a.modelCacheScope(ctx))
@@ -254,12 +253,12 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 		intentReq.Messages = recallIntent(messages, recallSlot{index: slot.index, placeholder: slot.placeholder})
 		// 每次实际发送重新核对已采用的引用，RequestError 重试期间可发生删除。
 		currentRequest := func(callCtx context.Context) (*llm.CompletionRequest, error) {
-			r, _, err := a.config.LongTermMemory.Hydrate(callCtx, *slot.snapshot, slot.refs)
+			text, _, _, err := a.config.LongTermMemory.HydrateRecall(callCtx, slot.snapshot, slot.refs)
 			if err != nil {
 				return nil, fmt.Errorf("还原长期记忆: %w", err)
 			}
 			current := *req
-			current.Messages = withPlainRecall(messages, r.Text)
+			current.Messages = withPlainRecall(messages, text)
 			return &current, nil
 		}
 		turn, err = readPlainModelTurnWithIntent(ctx, "model/answer/0", client, req, &intentReq, currentRequest, emit)

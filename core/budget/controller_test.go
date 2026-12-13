@@ -95,11 +95,15 @@ func TestBudgetSurvivesProcessExit(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, c.Reserve(context.Background(), "new"), ErrModelBudgetExceeded)
 	cfg.Version = "v2"
-	_, err = NewDurable(cfg, store)
+	c2, err := NewDurable(cfg, store)
+	require.NoError(t, err)
+	_, err = c2.Snapshot(context.Background())
 	require.Error(t, err)
 	cfg.Version = "v1"
 	cfg.MaxModelRequests = 2
-	_, err = NewDurable(cfg, store)
+	c3, err := NewDurable(cfg, store)
+	require.NoError(t, err)
+	_, err = c3.Snapshot(context.Background())
 	require.Error(t, err)
 }
 
@@ -112,8 +116,9 @@ func (f failingStore) Save(context.Context, string, *durable.Snapshot) error {
 func TestBudgetSaveFailureDoesNotAdmit(t *testing.T) {
 	s, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	_, err = NewDurable(Config{RootKey: "x", Version: "v1", MaxModelRequests: 2}, failingStore{s})
-	require.ErrorContains(t, err, "save failed")
+	c, err := NewDurable(Config{RootKey: "x", Version: "v1", MaxModelRequests: 2}, failingStore{s})
+	require.NoError(t, err, "NewDurable 不在构造期访问存储")
+	require.ErrorContains(t, c.Reserve(context.Background(), "req-1"), "save failed")
 }
 
 func TestRemainingDecreasesAfterReserve(t *testing.T) {

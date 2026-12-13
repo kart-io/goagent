@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 安全、持久化与并发加固（Batch 1）
+
+- **`tools.Dispatcher` 与 `tools.AuthorizeExposure` 内核级强制执行 `interfaces.AuthorityScope`**：无论是否配置外部 `DispatchConfig.Authorization`，均强制校验 `ExpiresAtUnix`（按 `execscope.Now(ctx)`）、`AllowsTool` 与 `AllowsDanger`，消除多租户与多 Agent 隔离链的 Fail-Open 绕过。
+- **`tools/policy.Policy.Decide` 禁止将 `Deny` 降级为 `Ask`**：命中 `Deny` 规则限制前缀的命令即使含 shell 元字符或引号（如 `git push && true`、`git push "origin" main`），仍保持 `Deny`。
+- **`tools.Dispatcher` / `tools.InputValidator` 沿 `Unwrap()` 链解包**：经 `tools/middleware.Wrap` 包装的工具不再静默丢失 `DurablePolicyProvider`、`DurableCallPolicyProvider`、`ReconcilableTool` 与 `ValidatableTool`。
+- **`builder.ConfigurableAgent` 预算扣减防伪造**：通过内部不可伪造标记识别 `Dispatcher` 包装工具（兼容 `Unwrap()`），不再信任工具自报的 `ToolMetadata.DurableCalls` 跳过 `ReserveTool`。
+- **`core/durable.Do`、`core/durable/leasestore` 与 `management/adapters`**：`Reconcile` / `MigrateIntent` 落盘前克隆副本并使用 `WithoutCancel` 保护；`leasestore.Close` 新增 `closing` 通道立即唤醒轮询 `acquire()` 并等待并发 `Close` 完成；`management/adapters` 的 `graph.Inspect` 将节点中断快照报告为 `"interrupted"` 以进入 `Attention` 核对。
+- **后台协程 panic 恢复与 `harness/env.LocalExecutor` 隔离**：`builder.Handle.run` 与 `memory.Memory.flushAccess` 补齐宿主存储 panic 恢复；`LocalExecutor` 默认仅继承最小环境变量白名单（`PATH`/`LANG`/`LC_ALL`/`TZ`/`TMPDIR`），额外变量通过 `LocalExecutor.Env` 显式声明。
+
+### 破坏性变更（Batch 2：v1.0.0 稳定包 API 冻结前清零）
+
+- **`tools/toolargs` 隐藏 pre-v1.0 第三方类型 `*jsonschema.Resolved`**：移除 `toolargs.Validate(r *jsonschema.Resolved, args map[string]any)`，改为不透明类型 `toolargs.Schema`（`toolargs.Compile(raw)`、`(*Schema).Type()`、`(*Schema).Validate(args)`）；`scripts/exposurecheck` 同步扩展为拦截稳定包导出签名中的外部 `v0.x` 第三方依赖。
+- **解除稳定包 `builder` 对实验包 `*memory.Memory` 的硬绑定**：`interfaces` 新增窄契约 `interfaces.LongTermMemory`（含 `MemoryTurnJob`、`MemoryNamespaceVersion`），`builder.ContextConfig.LongTermMemory` 类型由 `*memory.Memory` 改为 `interfaces.LongTermMemory`；`*memory.Memory` 直接实现该接口（现有传 `*memory.Memory` 的调用方无需改动），`scripts/api-exposure.txt` 移除 `memory.Memory` 冻结项。
+- **`interfaces.ByteCache` 未命中哨兵迁入稳定包**：`interfaces` 新增 `interfaces.ErrCacheMiss`，`cache.ErrCacheMiss` 包装该哨兵，`builder/model_cache.go` 改用 `interfaces.ErrCacheMiss` 并移除对实验包 `cache` 的依赖。
+- **`builder` 清理空壳预设并修复多 `Offloads` 钩子命名**：移除仅将参数写入 `Metadata` 的 `AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent`；`QuickAgent`、`RAGAgent`、`ChatAgent` 新增 `ctx context.Context` 首参，`RAGAgent` 的 `retriever` 收敛为强类型 `interfaces.DocumentRetriever`；配置多个 `ContextConfig.Offloads` 时按 `offload`、`offload/1`... 派生唯一钩子名。
+- **`errors.Wrap` / `errors.Wrapf` 返回 `error` 消除 typed-nil 陷阱**：新增包级 `errors.MarkModelArgument(err error) error`；需要直接设置 `*errors.Error` 字段（如 `Retry`）时构造 `&errors.Error{...}`。
+- **`core/session.Store` 拆分可选 `BatchAppender`**：将零生产调用的 `AppendAll` 移出 `session.Store` 拆分为可选能力接口 `session.BatchAppender`（`MemoryStore` 与 `FileStore` 仍实现它）。
+- **`core/budget.NewDurable` / `NewDurablePool` 延迟首次存储 I/O**：构造函数不再用不可取消的 `context.Background()` 访问存储，使 `execution.NewScope` 真正兑现纯内存构造契约；账本校验与落盘在首次带 `ctx` 的预算操作时执行。
+
 ## [0.74.0] - 2026-12-13
 
 ### 新增与优化

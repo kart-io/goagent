@@ -76,9 +76,11 @@ func TestPanicErrorAndModelMessage(t *testing.T) {
 
 func TestNewfAndWrapfFormatMessage(t *testing.T) {
 	cause := stderrors.New("disk full")
+	require.NoError(t, errors.Wrap(nil, errors.KindInvalidInput, "nil"))
+	require.NoError(t, errors.Wrapf(nil, errors.KindInvalidInput, "%s", "nil"))
 	tests := []struct {
 		name    string
-		err     *errors.Error
+		err     error
 		kind    errors.Kind
 		message string
 		cause   error
@@ -90,7 +92,9 @@ func TestNewfAndWrapfFormatMessage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require.NotNil(t, tt.err)
 			require.Equal(t, tt.kind, errors.KindOf(tt.err))
-			require.Equal(t, tt.message, tt.err.Message)
+			var ae *errors.Error
+			require.ErrorAs(t, tt.err, &ae)
+			require.Equal(t, tt.message, ae.Message)
 			if tt.cause == nil {
 				require.Equal(t, tt.message, tt.err.Error())
 				return

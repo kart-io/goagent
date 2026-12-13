@@ -12,7 +12,6 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
-	"github.com/kart-io/goagent/tools/toolargs"
 )
 
 const (
@@ -152,14 +151,14 @@ func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := toolargs.Validate(target.resolved, input.Args); err != nil {
+	if err := target.resolved.Validate(input.Args); err != nil {
 		return nil, nil, err
 	}
 	if custom, ok := unwrapToolAs[interfaces.ValidatableTool](target.tool); ok {
 		if err := custom.Validate(vctx, input); err != nil {
 			return nil, nil, err
 		}
-		if err := toolargs.Validate(target.resolved, input.Args); err != nil {
+		if err := target.resolved.Validate(input.Args); err != nil {
 			return nil, nil, err
 		}
 	}

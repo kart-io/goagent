@@ -11,11 +11,20 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 )
 
+type turnMemoryBinding struct {
+	raw          json.RawMessage
+	read         [][]string
+	recallPrefix string
+}
+
 func (b *specBuilder) validateLongTermMemory() error {
+	if isNilValue(b.config.LongTermMemory) {
+		b.config.LongTermMemory = nil
+	}
 	if b.config.LongTermMemory == nil {
 		return nil
 	}
@@ -25,28 +34,18 @@ func (b *specBuilder) validateLongTermMemory() error {
 	return nil
 }
 
-// turnMemory 返回本轮的记忆绑定：stored 非空时是已记录的绑定（恢复的轮次），核对宿主的命名空间未变；
-// 否则按宿主当前的绑定生成。未配置长期记忆时为 nil。
-func (a *ConfigurableAgent) turnMemory(ctx context.Context, stored json.RawMessage) (*memory.TurnMemory, error) {
+// turnMemory 返回本轮的记忆绑定与派生上下文：stored 非空时是已记录的绑定（恢复的轮次），核对宿主的命名空间未变；
+// 否则按宿主当前的绑定生成。未配置长期记忆时返回原 ctx 与 nil。
+func (a *ConfigurableAgent) turnMemory(ctx context.Context, stored json.RawMessage) (context.Context, *turnMemoryBinding, error) {
 	m := a.config.LongTermMemory
 	if m == nil {
-		return nil, nil
+		return ctx, nil, nil
 	}
-	if len(stored) > 0 {
-		var t memory.TurnMemory
-		if err := json.Unmarshal(stored, &t); err != nil {
-			return nil, fmt.Errorf("轮次的记忆绑定：%w", err)
-		}
-		if err := memory.CheckTurn(ctx, t); err != nil {
-			return nil, err
-		}
-		return &t, nil
-	}
-	t, err := m.Turn(ctx)
+	boundCtx, raw, read, err := m.BindTurn(ctx, stored)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return &t, nil
+	return boundCtx, &turnMemoryBinding{raw: raw, read: read, recallPrefix: m.RecallPrefix()}, nil
 }
 
 // deriveHistory 从会话日志推导历史；配置长期记忆时去掉升级前写入历史的召回块。
@@ -55,24 +54,29 @@ func (t *sessionTurn) deriveHistory(events []session.Event) ([]llm.Message, erro
 	if err != nil {
 		return nil, err
 	}
-	if t.turnImages, err = sessionTurnImages(events); err != nil || t.memory == nil {
+	if t.turnImages, err = sessionTurnImages(events); err != nil || t.memory == nil || t.memory.recallPrefix == "" {
 		return history, err
 	}
 	return slices.DeleteFunc(history, func(msg llm.Message) bool {
-		return msg.Role == constants.RoleUser && strings.HasPrefix(msg.Content, memory.RecallPrefix)
+		return msg.Role == constants.RoleUser && strings.HasPrefix(msg.Content, t.memory.recallPrefix)
 	}), nil
 }
 
-// memoryJob 返回在轮次结束后按绑定 t 登记抽取任务的回调；未配置长期记忆或没有绑定时为 nil。
-func (a *ConfigurableAgent) memoryJob(session string, start int64, aborted bool, t *memory.TurnMemory) func(context.Context, int64) error {
+// memoryJob 返回在轮次结束后按绑定 raw 登记抽取任务的回调；未配置长期记忆或没有绑定时为 nil。
+func (a *ConfigurableAgent) memoryJob(sessionID string, start int64, aborted bool, raw json.RawMessage) func(context.Context, int64) error {
 	m := a.config.LongTermMemory
-	if m == nil || t == nil {
+	if m == nil || len(raw) == 0 {
 		return nil
 	}
+	binding := slices.Clone(raw)
 	return func(ctx context.Context, end int64) error {
-		err := m.Enqueue(ctx, memory.Job{
-			Key: session + "/" + strconv.FormatInt(start, 10), Namespace: slices.Clone(t.Write),
-			Session: session, From: start, To: end, Aborted: aborted, Scope: t.Scope, TurnSeq: t.Seq,
+		err := m.EnqueueTurn(ctx, interfaces.MemoryTurnJob{
+			Key:     sessionID + "/" + strconv.FormatInt(start, 10),
+			Session: sessionID,
+			From:    start,
+			To:      end,
+			Aborted: aborted,
+			Turn:    binding,
 		})
 		if err != nil {
 			return fmt.Errorf("登记长期记忆任务: %w", err)

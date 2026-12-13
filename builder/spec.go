@@ -117,22 +117,31 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 			},
 		})
 	}
-	for _, o := range cfg.Offloads {
-		if o == nil {
-			continue
+	if len(cfg.Offloads) > 0 {
+		cfg.PreStep = slices.Clone(cfg.PreStep)
+		offloadIndex := 0
+		for _, o := range cfg.Offloads {
+			if o == nil {
+				continue
+			}
+			offload := o
+			name := HookOffload
+			if offloadIndex > 0 {
+				name = fmt.Sprintf("%s/%d", HookOffload, offloadIndex)
+			}
+			offloadIndex++
+			cfg.PreStep = append(cfg.PreStep, HookRule[PreStepHook]{
+				Spec: tools.HookSpec{Name: name, Version: offload.Identity(), Owner: OwnerGoAgent},
+				Hook: func(ctx context.Context, step *Step) (PreStepResult, error) {
+					messages, err := offload.Reduce(ctx, step.Messages, step.Final)
+					if err != nil {
+						return PreStepResult{}, err
+					}
+					step.Messages = messages
+					return PreStepResult{}, nil
+				},
+			})
 		}
-		offload := o
-		cfg.PreStep = append(slices.Clone(cfg.PreStep), HookRule[PreStepHook]{
-			Spec: tools.HookSpec{Name: HookOffload, Version: offload.Identity(), Owner: OwnerGoAgent},
-			Hook: func(ctx context.Context, step *Step) (PreStepResult, error) {
-				messages, err := offload.Reduce(ctx, step.Messages, step.Final)
-				if err != nil {
-					return PreStepResult{}, err
-				}
-				step.Messages = messages
-				return PreStepResult{}, nil
-			},
-		})
 	}
 	serializer := spec.InputSerializer
 	if serializer == nil {
