@@ -387,7 +387,7 @@ func (w *Worker) forget(cs []Command) {
 }
 
 func (w *Worker) requireOwnerTx(ctx context.Context, tx Tx) error {
-	owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
+	owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
 	if e != nil || owner.OwnerID != w.id {
 		return ErrManagementOwner
 	}
@@ -1043,7 +1043,7 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
-		owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
+		owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
 		if e != nil || owner.OwnerID != w.id {
 			return ErrManagementOwner
 		}
