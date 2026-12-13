@@ -3,7 +3,9 @@ package memeval
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,7 +96,8 @@ type Memory struct {
 	Configure func(sessions session.Store) memory.Config
 	Dir       string
 	// Stores 非空时每个 Case 的存储固定在 Stores/Label/Case ID，评测结束后保留；灌完的 Case 再次运行时不重新灌入，
-	// 中断后可以接着跑。同一 Case 只灌入一次，所以不能与多轮重复同用。
+	// 灌入失败或被取消的 Case 目录随即删除，所以中断后可以接着跑。同一 Case 只灌入一次，不能与多轮重复同用。
+	// 存储由 Memory 自己建，Configure 不能再给 Durable。
 	Stores string
 	// Reuse 为真时只打开 Stores 下灌完的存储，没有灌完的报错。
 	Reuse bool
@@ -102,7 +105,7 @@ type Memory struct {
 
 func (m *Memory) Name() string { return m.Label }
 
-func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
+func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 	sessions := session.NewMemoryStore()
 	cfg := m.Configure(sessions)
 	if cfg.Now == nil {
@@ -116,17 +119,30 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
 		cfg.Now = func() time.Time { return last }
 	}
 	ingested, done := false, ""
-	if cfg.Durable == nil {
-		dir, complete, err := m.storeDir(c)
-		if err != nil {
-			return nil, err
-		}
-		if cfg.Durable, err = durable.NewFileStore(dir); err != nil {
+	switch {
+	case cfg.Durable == nil:
+		var dir string
+		var complete bool
+		if dir, complete, err = m.storeDir(c); err != nil {
 			return nil, err
 		}
 		if m.Stores != "" {
 			ingested, done = complete, dir+completeSuffix
+			if !complete {
+				// 目录是这次新建的：灌入没有完成就删掉，下次运行从头灌这个 Case。
+				defer func() {
+					if err != nil {
+						_ = os.RemoveAll(dir)
+						_ = os.Remove(done)
+					}
+				}()
+			}
 		}
+		if cfg.Durable, err = durable.NewFileStore(dir); err != nil {
+			return nil, err
+		}
+	case m.Stores != "" || m.Reuse:
+		return nil, invalid("Stores 与 Reuse 不能和 Configure 给出的 Durable 同用")
 	}
 	mem, err := memory.New(cfg)
 	if err != nil {
@@ -193,12 +209,15 @@ func (m *Memory) storeDir(c Case) (dir string, complete bool, err error) {
 		dir, err = os.MkdirTemp(m.Dir, "memeval-")
 		return dir, false, err
 	}
-	if !filepath.IsLocal(m.Label) || !filepath.IsLocal(c.ID) {
+	if !dirName(m.Label) || !dirName(c.ID) {
 		return "", false, invalid("方案名 %q 与对话 ID %q 不能用作目录名", m.Label, c.ID)
 	}
 	dir = filepath.Join(m.Stores, m.Label, c.ID)
-	if _, err := os.Stat(dir + completeSuffix); err == nil {
+	switch _, err := os.Stat(dir + completeSuffix); {
+	case err == nil:
 		return dir, true, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", false, err
 	}
 	if m.Reuse {
 		return "", false, invalid("存储 %s 不存在或没有灌完，须先用保留模式灌入", dir)
@@ -213,6 +232,11 @@ func (m *Memory) storeDir(c Case) (dir string, complete bool, err error) {
 		return "", false, err
 	}
 	return dir, false, nil
+}
+
+// dirName 报告 name 能否作为单独一级目录名；以标记后缀结尾的名字会和别的目录的标记文件重名。
+func dirName(name string) bool {
+	return name != "." && filepath.IsLocal(name) && filepath.Base(name) == name && !strings.HasSuffix(name, completeSuffix)
 }
 
 type memoryCase struct {

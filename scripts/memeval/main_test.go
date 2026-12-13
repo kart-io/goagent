@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/memory"
 )
 
 func TestRunRejectsBadInput(t *testing.T) {
@@ -62,6 +70,13 @@ func TestRunRejectsBadStoreOptions(t *testing.T) {
 		{"系数带尾巴", func(o *options) { o.weights = "1,0,0abc" }, "-weights"},
 		{"系数为负", func(o *options) { o.weights = "1,-1,0" }, "-weights"},
 		{"系数全为 0", func(o *options) { o.weights = "0,0,0" }, "不能全为 0"},
+		{"系数不是有限数", func(o *options) { o.weights = "NaN,0,0" }, "-weights"},
+		{"系数为无穷", func(o *options) { o.weights = "Inf,0,0" }, "-weights"},
+		{"系数溢出", func(o *options) { o.weights = "1e999,0,0" }, "-weights"},
+		{"系数有空段", func(o *options) { o.weights = "1,,0" }, "-weights"},
+		{"条数为负", func(o *options) { o.recallK = -5 }, "-recall-k"},
+		{"条数超过上限", func(o *options) { o.recallK = constants.MaxMemoryRecallK + 1 }, "-recall-k"},
+		{"预算为负", func(o *options) { o.recallRunes = -1 }, "-recall-runes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -107,4 +122,78 @@ func TestCachedEmbedderReusesVectors(t *testing.T) {
 		}
 	}
 	require.Equal(t, 2, calls, "每段文本只嵌入一次")
+}
+
+func TestRecallConfigCarriesOptions(t *testing.T) {
+	cfg, err := recallConfig(options{recallK: constants.MaxMemoryRecallK, recallRunes: 8000, weights: " 1, 0,0.5"})
+	require.NoError(t, err)
+	require.Equal(t, memory.Config{
+		RecallK: constants.MaxMemoryRecallK, RecallRunes: 8000,
+		Weights: memory.Weights{Relevance: 1, Importance: 0.5},
+	}, cfg)
+	cfg, err = recallConfig(options{})
+	require.NoError(t, err)
+	require.Equal(t, memory.Config{}, cfg, "不给参数时留给 memory 用默认值")
+}
+
+type failingEmbedder struct{}
+
+func (failingEmbedder) Embed(context.Context, string) ([]float32, error) {
+	return nil, errors.New("嵌入失败")
+}
+
+func TestCachedEmbedderIgnoresBadFiles(t *testing.T) {
+	dir := t.TempDir()
+	sum := sha256.Sum256([]byte("a"))
+	path := filepath.Join(dir, hex.EncodeToString(sum[:])+".json")
+	for _, content := range []string{"", "[", "[]", `{"x":1}`} {
+		t.Run(content, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			calls := 0
+			emb := cachedEmbedder{EmbeddingClient: countingEmbedder{&calls}, dir: dir}
+			for range 2 {
+				vector, err := emb.Embed(context.Background(), "a")
+				require.NoError(t, err)
+				require.Equal(t, []float32{0.5, 0.25}, vector)
+			}
+			require.Equal(t, 1, calls, "坏文件重新嵌入一次并覆盖")
+		})
+	}
+}
+
+func TestCachedEmbedderDoesNotCacheFailures(t *testing.T) {
+	dir := t.TempDir()
+	_, err := cachedEmbedder{EmbeddingClient: failingEmbedder{}, dir: dir}.Embed(context.Background(), "a")
+	require.Error(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	calls := 0
+	_, err = cachedEmbedder{EmbeddingClient: countingEmbedder{&calls}, dir: dir}.Embed(context.Background(), "a")
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+}
+
+type fixedEmbedder struct{}
+
+func (fixedEmbedder) Embed(context.Context, string) ([]float32, error) {
+	return []float32{0.5, 0.25}, nil
+}
+
+// 只验证并发写同一文本时结果正确、不留下临时文件；读到半个文件会回源重嵌，这里区分不出来。
+func TestCachedEmbedderConcurrentSameText(t *testing.T) {
+	dir := t.TempDir()
+	emb := cachedEmbedder{EmbeddingClient: fixedEmbedder{}, dir: dir}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			vector, err := emb.Embed(context.Background(), "a")
+			assert.NoError(t, err)
+			assert.Equal(t, []float32{0.5, 0.25}, vector)
+		})
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "不留下临时文件")
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
@@ -575,6 +576,9 @@ func testMemoryKeepAndReuse(t *testing.T, indexed bool) {
 		{"复用的目录不存在", &Memory{Label: "other", Configure: configure(extractor), Stores: stores, Reuse: true}},
 		{"复用需要目录", &Memory{Label: "memory", Configure: configure(extractor), Reuse: true}},
 		{"方案名越出目录", &Memory{Label: "../memory", Configure: configure(extractor), Stores: stores}},
+		{"方案名是当前目录", &Memory{Label: ".", Configure: configure(extractor), Stores: stores}},
+		{"方案名带子目录", &Memory{Label: "a/b", Configure: configure(extractor), Stores: stores}},
+		{"方案名与标记文件重名", &Memory{Label: "memory" + completeSuffix, Configure: configure(extractor), Stores: stores}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -582,4 +586,40 @@ func testMemoryKeepAndReuse(t *testing.T, indexed bool) {
 			require.Error(t, err)
 		})
 	}
+
+	withDurable := func(sessions session.Store) memory.Config {
+		cfg := configure(forbidden)(sessions)
+		store, err := durable.NewFileStore(t.TempDir())
+		require.NoError(t, err)
+		cfg.Durable = store
+		return cfg
+	}
+	for _, sys := range []*Memory{
+		{Label: "memory", Configure: withDurable, Stores: stores},
+		{Label: "memory", Configure: withDurable, Reuse: true},
+	} {
+		_, err := sys.Ingest(context.Background(), cases[0])
+		require.ErrorContains(t, err, "Durable")
+	}
+}
+
+// 灌入被取消后不留下半截目录，同一个目录下可以直接重跑。
+func TestMemoryKeepCleansUpFailedIngest(t *testing.T) {
+	cases, err := LoadLongMemEval(strings.NewReader(longMemEvalFixture))
+	require.NoError(t, err)
+	stores := t.TempDir()
+	sys := &Memory{Label: "memory", Stores: stores, Configure: func(sessions session.Store) memory.Config {
+		return memory.Config{Sessions: sessions, Model: fakeModel{reply: func(string, string) string { return `{"memories":[]}` }}}
+	}}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = sys.Ingest(canceled, cases[0])
+	require.Error(t, err)
+	dir := filepath.Join(stores, "memory", cases[0].ID)
+	require.NoDirExists(t, dir)
+	require.NoFileExists(t, dir+completeSuffix)
+
+	_, err = sys.Ingest(context.Background(), cases[0])
+	require.NoError(t, err)
+	require.FileExists(t, dir+completeSuffix)
 }

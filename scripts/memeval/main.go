@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
@@ -131,26 +133,12 @@ func run(ctx context.Context, o options) error {
 		return fmt.Errorf("-reuse 只输出逐题结果，需要 -results")
 	}
 	if embedder != nil && stores != "" {
-		embedder = cachedEmbedder{EmbeddingClient: embedder, dir: filepath.Join(stores, "embeddings", embedModel)}
+		// 目录名带提供商：不同提供商的同名模型不共用向量。
+		embedder = cachedEmbedder{EmbeddingClient: embedder, dir: filepath.Join(stores, "embeddings", url.PathEscape(embedSpec))}
 	}
-	var weights memory.Weights
-	if o.weights != "" {
-		parts := strings.Split(o.weights, ",")
-		fields := []*float64{&weights.Relevance, &weights.Recency, &weights.Importance}
-		if len(parts) != len(fields) {
-			return fmt.Errorf("-weights 需要三个逗号分隔的数，当前为 %q", o.weights)
-		}
-		for i, part := range parts {
-			v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-			if err != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
-				return fmt.Errorf("-weights 需要三个逗号分隔的非负数，当前为 %q", o.weights)
-			}
-			*fields[i] = v
-		}
-		// 全 0 会被 memory 当作未设置而换成默认值。
-		if weights == (memory.Weights{}) {
-			return fmt.Errorf("-weights 不能全为 0")
-		}
+	recall, err := recallConfig(o)
+	if err != nil {
+		return err
 	}
 	dir, err := os.MkdirTemp("", "memeval-")
 	if err != nil {
@@ -159,10 +147,8 @@ func run(ctx context.Context, o options) error {
 	defer func() { _ = os.RemoveAll(dir) }()
 	configure := func(graph, communities bool) func(session.Store) memory.Config {
 		return func(sessions session.Store) memory.Config {
-			cfg := memory.Config{
-				Sessions: sessions, Model: model, Graph: graph, Communities: communities,
-				RecallK: o.recallK, RecallRunes: o.recallRunes, Weights: weights,
-			}
+			cfg := recall
+			cfg.Sessions, cfg.Model, cfg.Graph, cfg.Communities = sessions, model, graph, communities
 			if embedder != nil {
 				cfg.Index, cfg.Embedder, cfg.EmbedModel = memory.NewMemoryIndex(), embedder, embedModel
 			}
@@ -254,6 +240,38 @@ func newClient(spec string, opts ...llm.ClientOption) (llm.Client, error) {
 		base = append(base, llm.WithModel(model))
 	}
 	return build(append(base, opts...)...)
+}
+
+// recallConfig 把召回相关的参数解析成配置。memory 会把非正数换成默认值、把过大的 RecallK 截到上限，
+// 诊断时参数不能被悄悄改掉，所以这里直接拒绝。
+func recallConfig(o options) (memory.Config, error) {
+	cfg := memory.Config{RecallK: o.recallK, RecallRunes: o.recallRunes}
+	if o.recallK < 0 || o.recallK > constants.MaxMemoryRecallK {
+		return cfg, fmt.Errorf("-recall-k 需要在 0 到 %d 之间，当前为 %d", constants.MaxMemoryRecallK, o.recallK)
+	}
+	if o.recallRunes < 0 {
+		return cfg, fmt.Errorf("-recall-runes 不能为负，当前为 %d", o.recallRunes)
+	}
+	if o.weights == "" {
+		return cfg, nil
+	}
+	parts := strings.Split(o.weights, ",")
+	fields := []*float64{&cfg.Weights.Relevance, &cfg.Weights.Recency, &cfg.Weights.Importance}
+	if len(parts) != len(fields) {
+		return cfg, fmt.Errorf("-weights 需要三个逗号分隔的数，当前为 %q", o.weights)
+	}
+	for i, part := range parts {
+		v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
+			return cfg, fmt.Errorf("-weights 需要三个逗号分隔的非负数，当前为 %q", o.weights)
+		}
+		*fields[i] = v
+	}
+	// 全 0 会被 memory 当作未设置而换成默认值。
+	if cfg.Weights == (memory.Weights{}) {
+		return cfg, fmt.Errorf("-weights 不能全为 0")
+	}
+	return cfg, nil
 }
 
 // cachedEmbedder 把向量按文本存到 dir 下：-reuse 重建索引和换参数重跑同一批题目时不再请求嵌入服务。
