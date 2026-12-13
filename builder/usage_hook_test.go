@@ -122,8 +122,10 @@ func TestUsageHookInheritedChildrenTotalsAndReplay(t *testing.T) {
 			childModel := nativeModel(answerTurn("child", 5))
 			childSpec := Spec{
 				Client: childModel,
-				Tools:  dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{AgentID: "child",
-					DurableScope: "child"},
+				Tools:  dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{
+					AgentID:      "child",
+					DurableScope: "child",
+				},
 			}
 			if override {
 				childSpec.Identity.UsageHook = func(_ context.Context, e budget.UsageEvent) { childEvents = append(childEvents, e) }

@@ -347,6 +347,14 @@ func invokeEventCallback(onEvent func(AgentEvent), ev AgentEvent) (err error) {
 func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (*AgentOutput, error), input string) {
 	defer close(h.done)
 	defer h.cancel(nil)
+	defer func() {
+		if p := recover(); p != nil {
+			h.inbox.mu.Lock()
+			h.out, h.err = nil, agentErrors.NewPanicError("builder.Handle.run", p)
+			h.inbox.done = true
+			h.inbox.mu.Unlock()
+		}
+	}()
 	parentKey := durable.ExecutionKey(ctx)
 	var history []llm.Message
 	for turn := 0; ; turn++ {

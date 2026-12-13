@@ -41,11 +41,15 @@ func checkNative(ctx context.Context, p *providers.GeminiProvider, method string
 	var expectedOrders []string
 	spec := builder.Spec{
 		Client:       p,
-		SystemPrompt: "完成用户任务。存在 lookup 工具时必须先调用工具。依据结果回答，最终只输出答案，不加解释。", Loop: builder.LoopConfig{MaxIterations: requestBudget(method),
+		SystemPrompt: "完成用户任务。存在 lookup 工具时必须先调用工具。依据结果回答，最终只输出答案，不加解释。", Loop: builder.LoopConfig{
+			MaxIterations: requestBudget(method),
 
-			Timeout: 90 * time.Second}, Model: builder.ModelConfig{MaxTokens: 2048,
+			Timeout: 90 * time.Second,
+		}, Model: builder.ModelConfig{
+			MaxTokens:      2048,
 			Temperature:    0.2,
-			TemperatureSet: true},
+			TemperatureSet: true,
+		},
 	}
 	if method == "RunnableToolLoop" || method == "RunnableDirectTool" || method == "RunnableSequentialTools" {
 		prompt = "查询订单 SHARED-1 的退款期限，只输出天数数字。"

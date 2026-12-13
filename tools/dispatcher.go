@@ -22,6 +22,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -251,7 +252,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q timeout must not be negative", name)
 		}
 		entry.version = meta.IntentVersion
-		if v, ok := tool.(DurablePolicyProvider); ok {
+		if v, ok := unwrapToolAs[DurablePolicyProvider](tool); ok {
 			policy := v.DurableOperationPolicy()
 			if policy.MaxAttempts < 1 {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
@@ -529,7 +530,7 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 				message = detail.Message
 			}
 			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", entry.name, message), Err: err}
-		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
+		} else if custom, ok := unwrapToolAs[interfaces.ValidatableTool](entry.tool); ok {
 			if err = custom.Validate(vctx, input); err == nil {
 				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
 					return nil, nil, err
@@ -627,6 +628,9 @@ type dispatchedTool struct {
 func (t *dispatchedTool) Name() string        { return t.entry.name }
 func (t *dispatchedTool) Description() string { return t.entry.description }
 func (t *dispatchedTool) ArgsSchema() string  { return t.entry.modelSchema }
+func (t *dispatchedTool) GoAgentDispatchedTool(execscope.DispatchedToken) {
+}
+
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	return t.d.invoke(ctx, ToolRequest{Name: t.entry.name, Input: in}, func(*core.StreamEvent) error { return nil }, t.d.config.ReturnArgumentErrors)
 }

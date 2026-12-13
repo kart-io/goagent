@@ -136,5 +136,8 @@ func (g *graph[T]) Inspect(ctx context.Context, spec mg.RunSpec) (mg.RunEvidence
 		result, e := g.result(snap)
 		return mg.RunEvidence{State: "completed", Result: result}, e
 	}
+	if !snap.Waiting && snap.Key != "" {
+		return mg.RunEvidence{State: "interrupted"}, nil
+	}
 	return mg.RunEvidence{State: "waiting"}, nil
 }

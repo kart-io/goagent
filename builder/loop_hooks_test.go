@@ -428,14 +428,15 @@ func TestLoopHooksDurableReplay(t *testing.T) {
 	build := func(model *scriptModel) *ConfigurableAgent {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{DurableScope: "hooks"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "n", Text: func(PromptScope) string {
-			return "第 " + string(rune('0'+contexts.Add(1))) + " 次计算"
-		}}}}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
-			if stops.Add(1) == 1 {
-				return "再想想", nil
-			}
-			return "", nil
-		}}}},
+		agent, err := Build(context.Background(), Spec{
+			Client: model, Tools: dispatched, Identity: IdentityConfig{DurableScope: "hooks"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "n", Text: func(PromptScope) string {
+				return "第 " + string(rune('0'+contexts.Add(1))) + " 次计算"
+			}}}}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
+				if stops.Add(1) == 1 {
+					return "再想想", nil
+				}
+				return "", nil
+			}}}},
 		})
 		require.NoError(t, err)
 		return agent
@@ -460,16 +461,17 @@ func TestPromptScopeFinalAndDeadline(t *testing.T) {
 	model := newScriptModel(callTool("c1", "lookup"), answer("答"))
 	var scopes []PromptScope
 	var finals []bool
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2, Timeout: time.Minute}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "budget", Text: func(s PromptScope) string {
-		scopes = append(scopes, s)
-		if s.Final {
-			return "最后一步"
-		}
-		return ""
-	}}}}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, r *ModelRequest) error {
-		finals = append(finals, r.Final)
-		return nil
-	}}}},
+	agent, err := Build(context.Background(), Spec{
+		Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2, Timeout: time.Minute}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "budget", Text: func(s PromptScope) string {
+			scopes = append(scopes, s)
+			if s.Final {
+				return "最后一步"
+			}
+			return ""
+		}}}}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(_ context.Context, r *ModelRequest) error {
+			finals = append(finals, r.Final)
+			return nil
+		}}}},
 	})
 	require.NoError(t, err)
 	before := time.Now()

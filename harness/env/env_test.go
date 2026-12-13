@@ -276,7 +276,8 @@ func TestObservedOverCheckpointed(t *testing.T) {
 }
 
 func TestLocalExecutor(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sub"), 0o755))
 	e := LocalExecutor{Root: root}
 	res, err := e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "pwd; exit 3"}, Dir: "sub"})
@@ -293,6 +294,23 @@ func TestLocalExecutor(t *testing.T) {
 	_, err = e.Run(context.Background(), Command{Argv: []string{"definitely-not-a-command-xyz"}})
 	require.Error(t, err)
 	require.False(t, e.Capabilities().Container)
+}
+
+func TestLocalExecutorEnvIsolation(t *testing.T) {
+	t.Setenv("GOAGENT_SECRET_TEST", "top-secret-value")
+	root := t.TempDir()
+
+	// 默认不继承宿主敏感环境变量。
+	res, err := (LocalExecutor{Root: root}).Run(context.Background(), Command{Argv: []string{"sh", "-c", "env"}})
+	require.NoError(t, err)
+	require.NotContains(t, string(res.Output), "GOAGENT_SECRET_TEST")
+	require.NotContains(t, string(res.Output), "top-secret-value")
+
+	// 显式通过 Env 透传变量名与 KEY=VALUE。
+	res, err = (LocalExecutor{Root: root, Env: []string{"GOAGENT_SECRET_TEST", "EXPLICIT_KEY=explicit_val"}}).Run(context.Background(), Command{Argv: []string{"sh", "-c", "env"}})
+	require.NoError(t, err)
+	require.Contains(t, string(res.Output), "GOAGENT_SECRET_TEST=top-secret-value")
+	require.Contains(t, string(res.Output), "EXPLICIT_KEY=explicit_val")
 }
 
 // 设置 GOAGENT_ENV_DOCKER_IMAGE 为含 sh 的本地镜像时运行，如 alpine:3。

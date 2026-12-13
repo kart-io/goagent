@@ -145,9 +145,16 @@ func TestToolDerivesIdentifiersFromSession(t *testing.T) {
 		ctx         context.Context
 		key, callID string
 	}{
-		{s1, "run-1", "call_0"}, {s1, "run-1", "call_0"}, {s1, "run-2", "call_0"}, {s1, "run-1", "call_1"},
-		{s2, "run-1", "call_0"}, {s1, "", "call_0"}, {s1, "", "call_0"}, {s1, "run-1", ""},
-		{noJournal, "run-1", "call_0"}, {noJournal, "run-1", "call_0"},
+		{s1, "run-1", "call_0"},
+		{s1, "run-1", "call_0"},
+		{s1, "run-2", "call_0"},
+		{s1, "run-1", "call_1"},
+		{s2, "run-1", "call_0"},
+		{s1, "", "call_0"},
+		{s1, "", "call_0"},
+		{s1, "run-1", ""},
+		{noJournal, "run-1", "call_0"},
+		{noJournal, "run-1", "call_0"},
 	}
 	for _, step := range steps {
 		_, err := tool.Invoke(step.ctx, &interfaces.ToolInput{CallID: step.callID, ExecutionKey: step.key, Args: map[string]any{"action": "send", "input": "hi"}})

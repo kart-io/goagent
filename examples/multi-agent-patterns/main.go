@@ -82,8 +82,10 @@ func (k *kit) agent(client *mocks.ScriptedClient, scope string, list ...interfac
 	}
 	return func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		spec := builder.Spec{
-			Client: client, Identity: builder.IdentityConfig{DurableScope: scope}, Loop: builder.LoopConfig{MaxIterations: 10,
-				Timeout: 5 * time.Minute},
+			Client: client, Identity: builder.IdentityConfig{DurableScope: scope}, Loop: builder.LoopConfig{
+				MaxIterations: 10,
+				Timeout:       5 * time.Minute,
+			},
 		}
 		if len(wrapped) > 0 {
 			spec.Tools = wrapped

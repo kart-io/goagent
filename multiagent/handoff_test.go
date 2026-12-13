@@ -117,7 +117,7 @@ func TestHandoffPacketFromLoopExhausted(t *testing.T) {
 func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
 	parentPrincipal := interfaces.Principal{Subject: "alice", TenantID: "t1"}
 	parentScope := interfaces.AuthorityScope{
-		AllowedTools:   []string{"read", "write", "admin"},
+		AllowedTools:   []string{"worker", "read", "write", "admin"},
 		ResourceScopes: map[string]string{"tenant": "t1"},
 		MaxRiskLevel:   interfaces.DangerHigh,
 	}

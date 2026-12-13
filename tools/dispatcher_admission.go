@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -154,7 +155,7 @@ func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, 
 	if err := toolargs.Validate(target.resolved, input.Args); err != nil {
 		return nil, nil, err
 	}
-	if custom, ok := target.tool.(interfaces.ValidatableTool); ok {
+	if custom, ok := unwrapToolAs[interfaces.ValidatableTool](target.tool); ok {
 		if err := custom.Validate(vctx, input); err != nil {
 			return nil, nil, err
 		}
@@ -166,9 +167,31 @@ func (d *Dispatcher) checkSubstitute(ctx context.Context, target dispatchEntry, 
 	return asks, pinned, err
 }
 
+// checkAuthorityScope 在内核层强制执行 ctx 上绑定的 AuthorityScope 硬边界
+// （过期时间、工具黑白名单、风险等级上限），不受外部 Authorization 是否配置的影响。
+func checkAuthorityScope(ctx context.Context, toolName string, meta interfaces.ToolMetadata) (bool, string) {
+	scope, ok := interfaces.AuthorityScopeFrom(ctx)
+	if !ok {
+		return false, ""
+	}
+	if scope.ExpiresAtUnix > 0 && execscope.Now(ctx).Unix() >= scope.ExpiresAtUnix {
+		return true, "授权作用域已过期"
+	}
+	if !scope.AllowsTool(toolName) {
+		return true, fmt.Sprintf("授权作用域不允许调用工具 %q", toolName)
+	}
+	if !scope.AllowsDanger(meta.Danger) {
+		return true, fmt.Sprintf("工具 %q 风险等级 %q 超出授权上限 %q", toolName, meta.Danger, scope.MaxRiskLevel)
+	}
+	return false, ""
+}
+
 // authorize 是 Layer 2：按调用参数裁决，拒绝中止调用。返回的 Ask 都不带 Grant，审批人不会看到"本会话允许"。
 // 读过不可信来源后，非只读工具另有一个污点 Ask，授权提供方放行也不能取消它。
 func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *interfaces.ToolInput) ([]hookAsk, error) {
+	if denied, reason := checkAuthorityScope(ctx, entry.name, entry.metadata); denied {
+		return nil, authDenied(entry.name, "工具 %q 被授权作用域拒绝：%s", entry.name, reason)
+	}
 	var asks []hookAsk
 	taint := runTaint(ctx)
 	if len(taint) > 0 && !entry.metadata.ReadOnly {

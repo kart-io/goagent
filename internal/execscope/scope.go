@@ -46,3 +46,14 @@ func Clock(ctx context.Context) interfaces.Clock {
 func Now(ctx context.Context) time.Time {
 	return Clock(ctx).Now()
 }
+
+// DispatchedToken is an internal-only token preventing external packages from
+// forging DispatchedTool implementations.
+type DispatchedToken struct{}
+
+// DispatchedTool is implemented exclusively by tools.Dispatcher tool wrappers
+// so builder can distinguish Dispatcher-managed tools (which reserve budget
+// internally) from direct Spec.Tools without trusting public ToolMetadata.
+type DispatchedTool interface {
+	GoAgentDispatchedTool(DispatchedToken)
+}

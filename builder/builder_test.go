@@ -870,10 +870,14 @@ func TestAgentBuilder_FineGrainedOptions(t *testing.T) {
 
 	t.Run("multiple options", func(t *testing.T) {
 		agent, err := Build(context.Background(), Spec{
-			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 15,
-				Timeout: 45 * time.Second}, Model: ModelConfig{Temperature: 0.8,
+			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{
+				MaxIterations: 15,
+				Timeout:       45 * time.Second,
+			}, Model: ModelConfig{
+				Temperature:    0.8,
 				TemperatureSet: true,
-				MaxTokens:      3000},
+				MaxTokens:      3000,
+			},
 		})
 		require.NoError(t, err)
 
@@ -917,9 +921,11 @@ func TestAgentBuilder_FineGrainedMethods(t *testing.T) {
 
 	t.Run("mixing options", func(t *testing.T) {
 		agent, err := Build(context.Background(), Spec{
-			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 20}, Model: ModelConfig{Temperature: 0.5,
+			Client: mockClient, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 20}, Model: ModelConfig{
+				Temperature:    0.5,
 				TemperatureSet: true,
-				MaxTokens:      3500},
+				MaxTokens:      3500,
+			},
 		})
 		require.NoError(t, err)
 

@@ -398,14 +398,15 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 			if !accept {
 				return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
 			}
-			record.InputHash = inputHash
+			next := *record
+			next.InputHash = inputHash
 			if !replayOnly {
-				if err = saveOperation(ctx, store, storageID, record); err != nil {
+				if err = saveOperation(ctx, store, storageID, &next); err != nil {
 					return record, err
 				}
 			}
-			record.Replayed = true
-			return record, nil
+			next.Replayed = true
+			return &next, nil
 		}
 		if record.Status == "completed" {
 			record.Replayed = true
@@ -421,8 +422,15 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				return record, e
 			}
 			if found {
-				record.Status, record.FailureKind, record.Value, record.Reconciled, record.Replayed = "completed", "", value, true, true
-				return record, saveOperation(ctx, store, storageID, record)
+				next := *record
+				next.Status, next.FailureKind, next.Value, next.Reconciled, next.Replayed = "completed", "", value, true, true
+				saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+				err := saveOperation(saveCtx, store, storageID, &next)
+				cancelSave()
+				if err != nil {
+					return record, err
+				}
+				return &next, nil
 			}
 			absent = true
 		}

@@ -47,8 +47,10 @@ func TestAnthropicStreamErrorEventClassifiedByType(t *testing.T) {
 	for _, pos := range positions {
 		for _, c := range cases {
 			t.Run(pos.name+"/"+c.errType, func(t *testing.T) {
-				events := append(append([]anthropicEvent{}, pos.before...), anthropicEvent{"error",
-					fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"stream failed"}}`, c.errType)})
+				events := append(append([]anthropicEvent{}, pos.before...), anthropicEvent{
+					"error",
+					fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"stream failed"}}`, c.errType),
+				})
 				server := anthropicServer(t, events, nil)
 				defer server.Close()
 				stream, err := newTestAnthropic(t, server.URL).CompleteStream(context.Background(),
