@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-13
+
 ### `memory/memeval`：召回诊断
 
 | 变更 | 影响 |
@@ -2554,7 +2556,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.72.3...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.73.0...HEAD
+[0.73.0]: https://github.com/kart-io/goagent/compare/v0.72.3...v0.73.0
 [0.72.3]: https://github.com/kart-io/goagent/compare/v0.72.2...v0.72.3
 [0.72.2]: https://github.com/kart-io/goagent/compare/v0.72.1...v0.72.2
 [0.71.0]: https://github.com/kart-io/goagent/compare/v0.70.1...v0.71.0
