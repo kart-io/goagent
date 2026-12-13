@@ -300,7 +300,8 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 // RevokeGrants clears session-level grants of the session, in memory and
 // in GrantStore. When ctx carries a Principal, revocation is scoped to that
 // principal's tenant, subject, and delegation chain; otherwise only un-tenanted
-// grants of the session are cleared.
+// grants of the session are cleared. A stored record that cannot be read is
+// cleared whole: none of its grants could be honored anyway.
 func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err error) {
 	principal, ok := interfaces.PrincipalFrom(ctx)
 	hasFilter := ok && (principal.TenantID != "" || principal.Subject != "" || len(principal.DelegationChain) > 0)
