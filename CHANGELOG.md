@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.2] - 2026-12-13
+
 ### 破坏性变更（实验性包）：`workflow/refund` 迁出至 `goagent-examples`
 
 - 业务示范包 `github.com/kart-io/goagent/workflow/refund`（原属实验性包）已迁出至 [`github.com/kart-io/goagent-examples/workflow/refund`](https://github.com/kart-io/goagent-examples/tree/main/workflow/refund)。迁移时直接替换导入路径即可，导出 API 无变更。
@@ -2535,7 +2537,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.71.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.72.2...HEAD
+[0.72.2]: https://github.com/kart-io/goagent/compare/v0.72.1...v0.72.2
 [0.71.0]: https://github.com/kart-io/goagent/compare/v0.70.1...v0.71.0
 [0.69.0]: https://github.com/kart-io/goagent/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/kart-io/goagent/compare/v0.67.2...v0.68.0
