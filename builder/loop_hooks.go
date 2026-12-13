@@ -467,34 +467,41 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 		return append(out, stepContextMessage(text)), nil
 	}
-	reqMessages, err := withContext(messages)
-	if err != nil {
-		return nil, nil, messages, err
-	}
 	var temp float64
 	if a.config.TemperatureSet {
 		temp = a.config.Temperature
 	}
-	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
-	for _, rule := range a.config.RequestHooks {
-		saved := *req
-		var savedReq llm.CompletionRequest
-		if req.Request != nil {
-			savedReq = *req.Request
-			savedReq.Messages = slices.Clone(req.Request.Messages)
-			savedReq.Reasoning = req.Request.Reasoning.Clone()
-			saved.Request = &savedReq
-		}
-		ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
+	buildModelReq := func(curClient llm.ToolStreamClient, curMsgs []llm.Message) (*ModelRequest, error) {
+		reqMessages, err := withContext(curMsgs)
 		if err != nil {
-			return nil, nil, messages, err
+			return nil, err
 		}
-		if !ok {
-			*req = saved
+		req := &ModelRequest{Step: round, Final: final, Client: curClient, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
+		for _, rule := range a.config.RequestHooks {
+			saved := *req
+			var savedReq llm.CompletionRequest
+			if req.Request != nil {
+				savedReq = *req.Request
+				savedReq.Messages = slices.Clone(req.Request.Messages)
+				savedReq.Reasoning = req.Request.Reasoning.Clone()
+				saved.Request = &savedReq
+			}
+			ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				*req = saved
+			}
 		}
+		if req.Client == nil || req.Request == nil {
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
+		}
+		return req, nil
 	}
-	if req.Client == nil || req.Request == nil {
-		return nil, nil, messages, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
+	req, err := buildModelReq(client, messages)
+	if err != nil {
+		return nil, nil, messages, err
 	}
 	var check func(*llm.StreamChunk) error
 	if len(a.config.ResponseHooks) > 0 {
@@ -536,14 +543,17 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			return nil, nil, messages, err
 		}
 		decision := replan.decision
+		nextClient := req.Client
 		if decision.Messages != nil {
 			messages = decision.Messages
-			if req.Request.Messages, err = withContext(messages); err != nil {
-				return nil, nil, messages, err
-			}
 		}
 		if decision.Client != nil {
-			req.Client = decision.Client
+			nextClient = decision.Client
+		}
+		if decision.Messages != nil || decision.Client != nil {
+			if req, err = buildModelReq(nextClient, messages); err != nil {
+				return nil, nil, messages, err
+			}
 		}
 		if decision.Delay > 0 {
 			timer := time.NewTimer(decision.Delay)

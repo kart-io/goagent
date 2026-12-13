@@ -47,12 +47,27 @@ type FileStore struct {
 	cache map[string]readPos
 }
 
+const maxReadPosCacheEntries = 4096
+
 // readPos 记录上次读到的文件末尾，使"读取上次之后的事件"只读新增部分。
 // tail 是末尾前最后一个完整行的起点，续读前据此核对文件未被删除重建（可能由别的实例或进程完成）。
 type readPos struct {
 	offset int64
 	tail   int64
 	seq    int64
+}
+
+func (s *FileStore) putReadPos(id string, pos readPos) {
+	s.mu.Lock()
+	if _, exists := s.cache[id]; !exists && len(s.cache) >= maxReadPosCacheEntries {
+		// 有界缓存防止长生命周期进程因归档不删除会话导致内存单调增长；淘汰后仅回退全量重读，不影响正确性。
+		for k := range s.cache {
+			delete(s.cache, k)
+			break
+		}
+	}
+	s.cache[id] = pos
+	s.mu.Unlock()
 }
 
 // NewFileStore stores sessions under dir, creating the directory if it does not
@@ -169,9 +184,7 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 			tail = 0
 		}
 	}
-	s.mu.Lock()
-	s.cache[id] = readPos{offset: end, tail: tail, seq: last}
-	s.mu.Unlock()
+	s.putReadPos(id, readPos{offset: end, tail: tail, seq: last})
 	n := sort.Search(len(all), func(i int) bool { return all[i].Seq > after })
 	return all[n:], last, end, nil
 }
@@ -281,9 +294,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		}
 	}
 	last = expected + int64(len(events))
-	s.mu.Lock()
-	s.cache[id] = readPos{offset: end + int64(buf.Len()), tail: tail, seq: last}
-	s.mu.Unlock()
+	s.putReadPos(id, readPos{offset: end + int64(buf.Len()), tail: tail, seq: last})
 	return last, nil
 }
 

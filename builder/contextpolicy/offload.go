@@ -351,7 +351,12 @@ func (p *Offload) Name() string { return constants.ToolReadContextResult }
 // because the reader only reads stored evidence and the reference table is
 // guarded by a mutex.
 func (p *Offload) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{IntentVersion: p.identity, ConcurrentSafe: true}
+	return interfaces.ToolMetadata{
+		IntentVersion:   p.identity,
+		ConcurrentSafe:  true,
+		ReadOnly:        true,
+		UntrustedOutput: true,
+	}
 }
 
 // Description returns the model-facing description of the evidence reader.

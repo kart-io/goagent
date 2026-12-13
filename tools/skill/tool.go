@@ -83,7 +83,7 @@ func New(catalog *skills.Catalog) interfaces.Tool {
 type loadTool struct{ *tools.BaseTool }
 
 func (loadTool) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{ConcurrentSafe: true}
+	return interfaces.ToolMetadata{ConcurrentSafe: true, ReadOnly: true}
 }
 
 func loadError(ctx context.Context, catalog *skills.Catalog, resp *tools.ToolErrorResponse, name, file string, err error) (*interfaces.ToolOutput, error) {

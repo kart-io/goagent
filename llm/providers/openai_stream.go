@@ -85,6 +85,9 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		maxTokens, maxCompletionTokens = 0, maxTokens
 	}
 	temperature, topP := p.ResolveTemperature(req), req.TopP
+	if topP == 0 && p.Config.TopP > 0 {
+		topP = p.Config.TopP
+	}
 	if limits.omitSampling {
 		temperature, topP = 0, 0
 	} else {
@@ -121,6 +124,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		var finishReason string
 		var responseModel string
 		calls := map[int]*agentllm.ToolCall{}
+		callArgs := map[int]*strings.Builder{}
 		declared := make(map[string]bool, len(tools))
 		for _, tool := range tools {
 			declared[tool.Name()] = true
@@ -164,6 +168,9 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				} else {
 					for _, index := range order {
 						call := calls[index]
+						if b := callArgs[index]; b != nil {
+							call.Function.Arguments = b.String()
+						}
 						if call.ID == "" || call.Function.Name == "" {
 							terminal.Error = agentErrors.Newf(agentErrors.KindInternal, "工具调用缺少 ID 或名称")
 							terminal.ToolCalls = nil
@@ -214,13 +221,14 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				if call == nil {
 					call = &agentllm.ToolCall{Type: shared.ToolTypeFunction}
 					calls[i] = call
+					callArgs[i] = &strings.Builder{}
 					order = append(order, i)
 				}
 				if delta.ID != "" {
 					call.ID = delta.ID
 				}
 				call.Function.Name = appendToolName(call.Function.Name, delta.Function.Name, declared)
-				call.Function.Arguments += delta.Function.Arguments
+				callArgs[i].WriteString(delta.Function.Arguments)
 			}
 			content.WriteString(choice.Delta.Content)
 			if choice.FinishReason != "" {

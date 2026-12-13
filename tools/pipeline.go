@@ -251,6 +251,12 @@ func (e *StopError) Error() string {
 	return fmt.Sprintf("tool %q stopped the run: %s", e.Tool, e.Reason)
 }
 
+// ErrorKind implements errors.Kinded, classifying PreStop as a policy rejection.
+func (*StopError) ErrorKind() agentErrors.Kind { return agentErrors.KindRejected }
+
+// Retryable implements errors.RetryClassifier; a policy stop is never retried.
+func (*StopError) Retryable() bool { return false }
+
 // authorizationAsk 是授权提供方给出的 Ask 所用的钩子名；HookSpec.Name 不能为空，不会与钩子重合。
 const authorizationAsk = ""
 

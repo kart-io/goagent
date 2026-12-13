@@ -133,3 +133,57 @@ func TestGeminiProviderLLMTestContractAndStreamTimeoutSemantics(t *testing.T) {
 		require.Equal(t, "part1 part2", got)
 	})
 }
+
+func TestAnthropicProviderLLMTestContract(t *testing.T) {
+	textSSE := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-sonnet-20241022\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello claude\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	toolSSE := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-sonnet-20241022\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"lookup\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"id\\\":\\\"1\\\"}\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":4}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	llmtest.RunToolStreamClientContract(t, llmtest.ToolStreamFixtures{
+		TextClient: func(t *testing.T) llm.ToolStreamClient {
+			srv := openAICompatSSEServer(t, textSSE)
+			c, err := providers.NewAnthropicWithOptions(llm.WithAPIKey("test-key"), llm.WithBaseURL(srv.URL), llm.WithModel("claude-3-5-sonnet-20241022"))
+			require.NoError(t, err)
+			return c
+		},
+		ToolCallClient: func(t *testing.T) llm.ToolStreamClient {
+			srv := openAICompatSSEServer(t, toolSSE)
+			c, err := providers.NewAnthropicWithOptions(llm.WithAPIKey("test-key"), llm.WithBaseURL(srv.URL), llm.WithModel("claude-3-5-sonnet-20241022"))
+			require.NoError(t, err)
+			return c
+		},
+	})
+}
+
+func TestMiniMaxProviderLLMTestContract(t *testing.T) {
+	textSSE := "data: {\"id\":\"o1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello minimax\"}}]}\n\n" +
+		"data: {\"id\":\"o1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	toolSSE := "data: {\"id\":\"o2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_c1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"k\\\":1}\"}}]}}]}\n\n" +
+		"data: {\"id\":\"o2\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+		"data: [DONE]\n\n"
+
+	llmtest.RunToolStreamClientContract(t, llmtest.ToolStreamFixtures{
+		TextClient: func(t *testing.T) llm.ToolStreamClient {
+			srv := openAICompatSSEServer(t, textSSE)
+			c, err := providers.NewMiniMaxWithOptions(llm.WithAPIKey("test-key"), llm.WithBaseURL(srv.URL+"/v1"), llm.WithModel("MiniMax-M2.7"))
+			require.NoError(t, err)
+			return c
+		},
+		ToolCallClient: func(t *testing.T) llm.ToolStreamClient {
+			srv := openAICompatSSEServer(t, toolSSE)
+			c, err := providers.NewMiniMaxWithOptions(llm.WithAPIKey("test-key"), llm.WithBaseURL(srv.URL+"/v1"), llm.WithModel("MiniMax-M2.7"))
+			require.NoError(t, err)
+			return c
+		},
+	})
+}

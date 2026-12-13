@@ -25,7 +25,7 @@ type CalculatorTool struct {
 // Descriptor implements interfaces.DescribedTool: evaluating an expression has
 // no side effects and shares no mutable state, so calls may run concurrently.
 func (c *CalculatorTool) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{ConcurrentSafe: true}
+	return interfaces.ToolMetadata{ConcurrentSafe: true, ReadOnly: true}
 }
 
 // NewCalculatorTool 创建计算器工具

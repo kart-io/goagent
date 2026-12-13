@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 框架对齐、性能与测试基础设施加固（Batch 3）
+
+- **内置只读工具补全元数据**：`builder/contextpolicy.Offload`（`read_context_result`）补齐 `ReadOnly: true` 与 `UntrustedOutput: true`；`tools/skill`（`load_skill`）与 `tools/compute`（`calculator`）补齐 `ReadOnly: true`，避免污点模式下误拦截。
+- **`tools.FunctionTool` 与 `tools.StopError` 修复**：`WithArgsSchemaFromStruct` 递归生成数组 `items` 与嵌套结构体 `properties` 并修复 `json:",omitempty"` 空键名；`NewTypedFunctionTool` 参数解包失败返回 `*tools.ArgumentError`（`KindInvalidInput`）；`*tools.StopError` 实现 `ErrorKind() = KindRejected` 与 `Retryable() = false`。
+- **`builder` 循环钩子**：`RequestErrorHook` 替换 `Messages` 或切换降级 `Client` 时重新执行 `RequestHooks`。
+- **多 Provider 对齐与流式热路径优化**：`OpenAIProvider` 流式请求补齐 `WithTopP` 配置回退，工具调用参数拼接改用 `strings.Builder` 消除 $O(N^2)$ 分配；`GeminiProvider` 保留 `part.Thought` 到 `ReasoningContent` 并改用 `strings.Builder` 累积正文；`llm.StreamWriter.Close` 幂等且并发安全，`StreamReader.ReadAll` 在仅发 `Delta` 时正确累加内容；`AnthropicProvider` 与 `MiniMaxProvider` 挂载 `testing/llmtest` 契约套件。
+- **内存边界、测试替身与时钟守卫**：`core/session.FileStore` 读位置缓存增加 4096 条有界上限；修复 `testing/mocks` 中 `MockStore.Get`、`MockStreamingLLMClient` 与 `MockTool.Invoke` 的并发竞争与死锁风险；`scripts/apicheck` 时钟守卫覆盖扩展至稳定包 `execution` 与 `mcp`。
+
 ### 安全、持久化与并发加固（Batch 1）
 
 - **`tools.Dispatcher` 与 `tools.AuthorizeExposure` 内核级强制执行 `interfaces.AuthorityScope`**：无论是否配置外部 `DispatchConfig.Authorization`，均强制校验 `ExpiresAtUnix`（按 `execscope.Now(ctx)`）、`AllowsTool` 与 `AllowsDanger`，消除多租户与多 Agent 隔离链的 Fail-Open 绕过。
