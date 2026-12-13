@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### `memory/memeval`：召回诊断
+
+| 变更 | 影响 |
+|---|---|
+| 逐题结果新增 `selection` | 长期记忆方案的每道题带出召回块的选择明细：每个候选的类型、字符数、是否入选与未入选原因，入选的记录另带来源会话数。召回正文与此前相同 |
+| `Memory` 新增 `Stores`、`Reuse`，`Runner` 新增 `RecallOnly`；`scripts/memeval` 新增 `-keep`、`-reuse` | 灌入后的存储可以保留，之后换召回参数只跑召回，不再调用对话模型。灌完的对话再次运行时不重新灌入，灌入失败或被取消的对话目录随即删除、可以直接重跑。保留目录下另存一份按文本的嵌入缓存 |
+| `scripts/memeval` 新增 `-dump-context`、`-recall-k`、`-recall-runes`、`-weights` | 把每题的上下文正文另存为 JSONL；召回条数、字符预算与打分系数可以从命令行指定 |
+
 ## [0.72.3] - 2026-12-13
 
 ### `memory`：抽取与社区摘要沿用输入的语言

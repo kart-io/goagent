@@ -23,6 +23,8 @@ type Runner struct {
 	Repeats int
 	// Concurrency 是同时处理的（轮次、System、Case）组合数，至少 1。
 	Concurrency int
+	// RecallOnly 为真时只取上下文，不作答也不判定：结果的 Hypothesis 为空、Correct 为假，只有召回相关的字段有意义。
+	RecallOnly bool
 	// Progress 接收每道题的结果，可为 nil；并发运行时调用是串行的。
 	Progress func(Result)
 }
@@ -45,6 +47,10 @@ type Result struct {
 	// EvidenceHit 表示上下文所依据的会话中至少有一个证据会话；没有证据会话的题不计入召回率。
 	EvidenceHit  bool `json:"evidence_hit"`
 	ContextRunes int  `json:"context_runes"`
+	// Selection 是召回块的选择明细，只有长期记忆方案给出。
+	Selection []Selection `json:"selection,omitzero"`
+	// Context 是放入请求的上下文正文；不写入逐题结果，由调用方按需另存。
+	Context string `json:"-"`
 
 	order [3]int
 }
@@ -126,17 +132,21 @@ func (r Runner) ask(ctx context.Context, system string, retriever Retriever, c C
 	if err != nil {
 		return Result{}, err
 	}
+	res := Result{
+		System: system, CaseID: c.ID, QuestionID: q.ID, Type: q.Type, Abstain: q.Abstain, Question: q.Text, Answer: q.Answer,
+		Evidence: q.Evidence, Retrieved: got.Sessions, ContextRunes: len([]rune(got.Text)), Selection: got.Selection, Context: got.Text,
+	}
+	res.EvidenceHit = slices.ContainsFunc(got.Sessions, func(s string) bool { return slices.Contains(q.Evidence, s) })
+	if r.RecallOnly {
+		return res, nil
+	}
 	user := fmt.Sprintf("上下文：\n%s\n\n当前日期：%s\n问题：%s", got.Text, q.Date.Format(time.DateTime), q.Text)
 	resp, err := chat(ctx, r.Answerer, []llm.Message{llm.SystemMessage(answerPrompt), llm.UserMessage(user)})
 	if err != nil {
 		return Result{}, err
 	}
 	hyp := strings.TrimSpace(resp.Content)
-	res := Result{
-		System: system, CaseID: c.ID, QuestionID: q.ID, Type: q.Type, Abstain: q.Abstain, Question: q.Text, Answer: q.Answer,
-		Hypothesis: hyp, Evidence: q.Evidence, Retrieved: got.Sessions, ContextRunes: len([]rune(got.Text)), F1: AnswerF1(q, hyp),
-	}
-	res.EvidenceHit = slices.ContainsFunc(got.Sessions, func(s string) bool { return slices.Contains(q.Evidence, s) })
+	res.Hypothesis, res.F1 = hyp, AnswerF1(q, hyp)
 	verdict, err := chat(ctx, r.Judge, []llm.Message{llm.UserMessage(JudgePrompt(q, hyp))})
 	if err != nil {
 		return Result{}, err
