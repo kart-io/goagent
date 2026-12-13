@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,17 @@ type Retriever interface {
 type Retrieved struct {
 	Text     string
 	Sessions []string
+	// Selection 是召回块的选择明细（入选在前），只有长期记忆方案给出。
+	Selection []Selection
+}
+
+// Selection 是召回块的一个候选条目。Kind 为 record、relation 或 community；Reason 为 selected 或未入选的原因
+// （见 memory.Selection）；Runes 含与前一行之间的分隔；Sources 是入选记录的来源会话数。
+type Selection struct {
+	Kind    string `json:"kind"`
+	Reason  string `json:"reason"`
+	Runes   int    `json:"runes"`
+	Sources int    `json:"sources,omitzero"`
 }
 
 // Recent 是没有长期记忆的基线：从最近的会话往前取原文，直到 Runes 个字符，相当于只靠会话日志与上下文窗口。
@@ -81,6 +93,11 @@ type Memory struct {
 	Label     string
 	Configure func(sessions session.Store) memory.Config
 	Dir       string
+	// Stores 非空时每个 Case 的存储固定在 Stores/Label/Case ID，评测结束后保留；灌完的 Case 再次运行时不重新灌入，
+	// 中断后可以接着跑。同一 Case 只灌入一次，所以不能与多轮重复同用。
+	Stores string
+	// Reuse 为真时只打开 Stores 下灌完的存储，没有灌完的报错。
+	Reuse bool
 }
 
 func (m *Memory) Name() string { return m.Label }
@@ -98,13 +115,17 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
 		}
 		cfg.Now = func() time.Time { return last }
 	}
+	ingested, done := false, ""
 	if cfg.Durable == nil {
-		dir, err := os.MkdirTemp(m.Dir, "memeval-")
+		dir, complete, err := m.storeDir(c)
 		if err != nil {
 			return nil, err
 		}
 		if cfg.Durable, err = durable.NewFileStore(dir); err != nil {
 			return nil, err
+		}
+		if m.Stores != "" {
+			ingested, done = complete, dir+completeSuffix
 		}
 	}
 	mem, err := memory.New(cfg)
@@ -112,6 +133,14 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
 		return nil, err
 	}
 	ns := []string{c.ID}
+	if ingested {
+		if cfg.Index != nil {
+			if err := mem.Reindex(memory.WithNamespace(ctx, ns...), false); err != nil {
+				return nil, err
+			}
+		}
+		return memoryCase{mem: mem, ns: ns}, nil
+	}
 	for _, s := range c.Sessions {
 		from, to, err := appendSession(ctx, sessions, s)
 		if err != nil {
@@ -143,7 +172,47 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (Retriever, error) {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "会话 %s 抽取失败：%s", s.ID, j.Error)
 		}
 	}
+	if done != "" {
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			return nil, err
+		}
+	}
 	return memoryCase{mem: mem, ns: ns}, nil
+}
+
+// completeSuffix 接在存储目录名后，是灌入完成的标记文件：灌到一半的存储不能拿来召回。
+const completeSuffix = ".complete"
+
+// storeDir 返回 c 的存储目录，以及其中是否已经灌完。Stores 为空时是 Dir 下的新临时目录；
+// 否则是 Stores 下的固定目录：灌到一半的目录不接着灌（会在旧记忆上重复抽取），报错让调用方删除。
+func (m *Memory) storeDir(c Case) (dir string, complete bool, err error) {
+	if m.Stores == "" {
+		if m.Reuse {
+			return "", false, invalid("Reuse 需要 Stores")
+		}
+		dir, err = os.MkdirTemp(m.Dir, "memeval-")
+		return dir, false, err
+	}
+	if !filepath.IsLocal(m.Label) || !filepath.IsLocal(c.ID) {
+		return "", false, invalid("方案名 %q 与对话 ID %q 不能用作目录名", m.Label, c.ID)
+	}
+	dir = filepath.Join(m.Stores, m.Label, c.ID)
+	if _, err := os.Stat(dir + completeSuffix); err == nil {
+		return dir, true, nil
+	}
+	if m.Reuse {
+		return "", false, invalid("存储 %s 不存在或没有灌完，须先用保留模式灌入", dir)
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		return "", false, err
+	}
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		if os.IsExist(err) {
+			return "", false, invalid("存储 %s 灌到一半，删除该目录后重跑", dir)
+		}
+		return "", false, err
+	}
+	return dir, false, nil
 }
 
 type memoryCase struct {
@@ -151,12 +220,38 @@ type memoryCase struct {
 	ns  []string
 }
 
+// Context 与 Memory.Retrieve 走同一条路径（快照后水合），另外带出选择明细。
 func (m memoryCase) Context(ctx context.Context, q Question) (Retrieved, error) {
-	got, err := m.mem.Retrieve(memory.WithNamespace(ctx, m.ns...), q.Text)
+	ctx = memory.WithNamespace(ctx, m.ns...)
+	snap, ex, err := m.mem.ExplainSnapshot(ctx, q.Text)
 	if err != nil {
 		return Retrieved{}, err
 	}
-	return Retrieved{Text: got.Text, Sessions: got.Sessions()}, nil
+	got, _, err := m.mem.Hydrate(ctx, snap, snap.Refs)
+	if err != nil {
+		return Retrieved{}, err
+	}
+	sources := map[string]int{}
+	for _, r := range got.Records {
+		var seen []string
+		for _, s := range r.Sources {
+			if s.Session != "" && !slices.Contains(seen, s.Session) {
+				seen = append(seen, s.Session)
+			}
+		}
+		sources[r.ID] = len(seen)
+	}
+	out := Retrieved{Text: got.Text, Sessions: got.Sessions()}
+	for _, group := range [][]memory.Selection{ex.Selected, ex.Omitted} {
+		for _, s := range group {
+			sel := Selection{Kind: string(s.Ref.Kind), Reason: s.Reason, Runes: s.Runes}
+			if s.Ref.Kind == memory.RefRecord && s.Reason == "selected" {
+				sel.Sources = sources[s.Ref.ID]
+			}
+			out.Selection = append(out.Selection, sel)
+		}
+	}
+	return out, nil
 }
 
 // appendSession 把一个会话作为一轮写入会话日志，轮次开始事件的时间取会话日期，使记忆的生效时间与对话发生时间一致。

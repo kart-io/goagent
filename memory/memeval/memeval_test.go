@@ -3,6 +3,9 @@ package memeval
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -449,5 +452,134 @@ func TestRunnerContinuesAfterCaseError(t *testing.T) {
 	require.Len(t, results, 2, "recent 的两道题都有结果")
 	for _, r := range results {
 		require.Equal(t, "recent", r.System)
+	}
+}
+
+type lengthEmbedder struct{ seen *[]string }
+
+func (e lengthEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	*e.seen = append(*e.seen, text)
+	return []float32{1, float32(len(text)%7) / 7}, nil
+}
+
+// 灌入后保留的存储可以在新进程里只跑召回：结果与灌入那次一致，且不请求任何模型。
+func TestMemoryKeepAndReuse(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("indexed=%v", indexed), func(t *testing.T) { testMemoryKeepAndReuse(t, indexed) })
+	}
+}
+
+func testMemoryKeepAndReuse(t *testing.T, indexed bool) {
+	cases, err := LoadLongMemEval(strings.NewReader(longMemEvalFixture))
+	require.NoError(t, err)
+	extractor := fakeModel{reply: func(system, user string) string {
+		if !strings.Contains(system, "抽取") {
+			return `{"op":"invalidate","target":""}`
+		}
+		switch {
+		case strings.Contains(user, "Beijing"):
+			return `{"memories":[{"kind":"fact","content":"User lives in Beijing","importance":0.9}]}`
+		case strings.Contains(user, "Shanghai"):
+			return `{"memories":[{"kind":"fact","content":"User lives in Shanghai","importance":0.9}]}`
+		}
+		return `{"memories":[]}`
+	}}
+	chatModel := fakeModel{reply: func(string, string) string { return "yes" }}
+	stores := t.TempDir()
+	var embedded []string
+	configure := func(model llm.Client) func(session.Store) memory.Config {
+		return func(sessions session.Store) memory.Config {
+			cfg := memory.Config{Sessions: sessions, Model: model}
+			if indexed {
+				// 索引只在内存里，复用时是空的，要靠重建。
+				cfg.Index, cfg.Embedder, cfg.EmbedModel = memory.NewMemoryIndex(), lengthEmbedder{&embedded}, "length"
+			}
+			return cfg
+		}
+	}
+	kept, err := Runner{
+		Systems:  []System{&Memory{Label: "memory", Configure: configure(extractor), Stores: stores}},
+		Answerer: chatModel, Judge: chatModel,
+	}.Run(context.Background(), cases)
+	require.NoError(t, err)
+	require.NotEmpty(t, kept)
+
+	embedded = nil
+	forbidden := fakeModel{reply: func(string, string) string {
+		t.Error("只跑召回时不应请求模型")
+		return ""
+	}}
+	reused, err := Runner{
+		Systems:  []System{&Memory{Label: "memory", Configure: configure(forbidden), Stores: stores, Reuse: true}},
+		Answerer: forbidden, Judge: forbidden, RecallOnly: true,
+	}.Run(context.Background(), cases)
+	require.NoError(t, err)
+	require.Len(t, reused, len(kept))
+	if indexed {
+		require.True(t, slices.ContainsFunc(embedded, func(s string) bool { return strings.Contains(s, "Beijing") && !strings.Contains(s, "?") }),
+			"复用时按记录正文重建索引：%q", embedded)
+	}
+	for i, r := range reused {
+		require.Equal(t, kept[i].Context, r.Context, r.QuestionID)
+		require.Equal(t, kept[i].Selection, r.Selection, r.QuestionID)
+		require.Equal(t, kept[i].Retrieved, r.Retrieved, r.QuestionID)
+		require.Empty(t, r.Hypothesis)
+	}
+	var q1 Result
+	for _, r := range reused {
+		if r.QuestionID == "q1" {
+			q1 = r
+		}
+	}
+	require.Contains(t, q1.Context, "Beijing")
+	require.Len(t, q1.Selection, 2)
+	total := 0
+	for _, s := range q1.Selection {
+		require.Equal(t, Selection{Kind: "record", Reason: "selected", Runes: s.Runes, Sources: 1}, s)
+		require.Positive(t, s.Runes)
+		total += s.Runes
+	}
+	require.Less(t, total, q1.ContextRunes, "条目之外还有块头")
+
+	// 换一个只放得下一条记录的预算复用同一份存储：另一条因总预算未入选。
+	tight := &Memory{Label: "memory", Stores: stores, Reuse: true, Configure: func(sessions session.Store) memory.Config {
+		cfg := configure(forbidden)(sessions)
+		cfg.RecallRunes = q1.ContextRunes - 1
+		return cfg
+	}}
+	narrowed, err := Runner{Systems: []System{tight}, Answerer: forbidden, Judge: forbidden, RecallOnly: true}.Run(context.Background(), cases)
+	require.NoError(t, err)
+	var reasons []string
+	for _, r := range narrowed {
+		if r.QuestionID == "q1" {
+			require.Less(t, r.ContextRunes, q1.ContextRunes)
+			for _, s := range r.Selection {
+				reasons = append(reasons, s.Reason)
+				require.Equal(t, s.Reason == "selected", s.Sources == 1, "只有入选的记录带来源会话数")
+			}
+		}
+	}
+	require.Equal(t, []string{"selected", "total_budget"}, reasons)
+
+	// 灌完的存储在保留模式下再次运行时不重新抽取。
+	_, err = (&Memory{Label: "memory", Configure: configure(forbidden), Stores: stores}).Ingest(context.Background(), cases[0])
+	require.NoError(t, err)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(stores, "half", cases[0].ID), 0o750))
+	tests := []struct {
+		name string
+		sys  *Memory
+	}{
+		{"灌到一半的目录不接着灌", &Memory{Label: "half", Configure: configure(extractor), Stores: stores}},
+		{"灌到一半的目录不能复用", &Memory{Label: "half", Configure: configure(extractor), Stores: stores, Reuse: true}},
+		{"复用的目录不存在", &Memory{Label: "other", Configure: configure(extractor), Stores: stores, Reuse: true}},
+		{"复用需要目录", &Memory{Label: "memory", Configure: configure(extractor), Reuse: true}},
+		{"方案名越出目录", &Memory{Label: "../memory", Configure: configure(extractor), Stores: stores}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.sys.Ingest(context.Background(), cases[0])
+			require.Error(t, err)
+		})
 	}
 }

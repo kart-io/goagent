@@ -5,12 +5,16 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -43,6 +47,9 @@ type options struct {
 	chat, judge, embed, systems  string
 	recentRunes, maxTokens       int
 	out, results                 string
+	keep, reuse, dumpContext     string
+	recallK, recallRunes         int
+	weights                      string
 }
 
 func main() {
@@ -60,6 +67,12 @@ func main() {
 	flag.IntVar(&o.maxTokens, "max-tokens", 8000, "抽取与作答模型的最大输出 token；长会话的抽取结果（含关系）会超过提供商的默认值而被截断")
 	flag.StringVar(&o.out, "out", "", "Markdown 汇总写入的文件，为空时打印")
 	flag.StringVar(&o.results, "results", "", "逐题结果写入的 JSONL 文件")
+	flag.StringVar(&o.keep, "keep", "", "把每段对话灌入后的存储保留在这个目录下（按方案与对话分子目录），供 -reuse 使用；灌完的对话再次运行时不重新灌入；只能跑 1 轮")
+	flag.StringVar(&o.reuse, "reuse", "", "不灌入、不作答也不判定：打开 -keep 留下的目录，只跑召回，逐题结果里只有召回相关的字段")
+	flag.StringVar(&o.dumpContext, "dump-context", "", "把每道题的上下文正文写入这个 JSONL 文件")
+	flag.IntVar(&o.recallK, "recall-k", 0, "长期记忆方案的 RecallK，0 表示默认值")
+	flag.IntVar(&o.recallRunes, "recall-runes", 0, "长期记忆方案的 RecallRunes，0 表示默认值")
+	flag.StringVar(&o.weights, "weights", "", "召回打分的系数 相关性,新近性,重要性，如 1,0,0；为空时用默认值")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -108,6 +121,37 @@ func run(ctx context.Context, o options) error {
 		}
 		embedModel = name
 	}
+	stores := cmp.Or(o.reuse, o.keep)
+	switch {
+	case o.keep != "" && o.reuse != "":
+		return fmt.Errorf("-keep 与 -reuse 不能同时使用")
+	case stores != "" && o.repeats > 1:
+		return fmt.Errorf("-keep 与 -reuse 只能跑 1 轮，当前 -repeats 为 %d", o.repeats)
+	case o.reuse != "" && o.results == "":
+		return fmt.Errorf("-reuse 只输出逐题结果，需要 -results")
+	}
+	if embedder != nil && stores != "" {
+		embedder = cachedEmbedder{EmbeddingClient: embedder, dir: filepath.Join(stores, "embeddings", embedModel)}
+	}
+	var weights memory.Weights
+	if o.weights != "" {
+		parts := strings.Split(o.weights, ",")
+		fields := []*float64{&weights.Relevance, &weights.Recency, &weights.Importance}
+		if len(parts) != len(fields) {
+			return fmt.Errorf("-weights 需要三个逗号分隔的数，当前为 %q", o.weights)
+		}
+		for i, part := range parts {
+			v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+			if err != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
+				return fmt.Errorf("-weights 需要三个逗号分隔的非负数，当前为 %q", o.weights)
+			}
+			*fields[i] = v
+		}
+		// 全 0 会被 memory 当作未设置而换成默认值。
+		if weights == (memory.Weights{}) {
+			return fmt.Errorf("-weights 不能全为 0")
+		}
+	}
 	dir, err := os.MkdirTemp("", "memeval-")
 	if err != nil {
 		return err
@@ -115,7 +159,10 @@ func run(ctx context.Context, o options) error {
 	defer func() { _ = os.RemoveAll(dir) }()
 	configure := func(graph, communities bool) func(session.Store) memory.Config {
 		return func(sessions session.Store) memory.Config {
-			cfg := memory.Config{Sessions: sessions, Model: model, Graph: graph, Communities: communities}
+			cfg := memory.Config{
+				Sessions: sessions, Model: model, Graph: graph, Communities: communities,
+				RecallK: o.recallK, RecallRunes: o.recallRunes, Weights: weights,
+			}
 			if embedder != nil {
 				cfg.Index, cfg.Embedder, cfg.EmbedModel = memory.NewMemoryIndex(), embedder, embedModel
 			}
@@ -124,9 +171,9 @@ func run(ctx context.Context, o options) error {
 	}
 	available := map[string]memeval.System{
 		"recent":    memeval.Recent{Runes: o.recentRunes},
-		"memory":    &memeval.Memory{Label: "memory", Configure: configure(false, false), Dir: dir},
-		"graph":     &memeval.Memory{Label: "graph", Configure: configure(true, false), Dir: dir},
-		"community": &memeval.Memory{Label: "community", Configure: configure(true, true), Dir: dir},
+		"memory":    &memeval.Memory{Label: "memory", Configure: configure(false, false), Dir: dir, Stores: stores, Reuse: o.reuse != ""},
+		"graph":     &memeval.Memory{Label: "graph", Configure: configure(true, false), Dir: dir, Stores: stores, Reuse: o.reuse != ""},
+		"community": &memeval.Memory{Label: "community", Configure: configure(true, true), Dir: dir, Stores: stores, Reuse: o.reuse != ""},
 	}
 	var selected []memeval.System
 	for _, name := range strings.Split(o.systems, ",") {
@@ -136,7 +183,7 @@ func run(ctx context.Context, o options) error {
 		}
 		selected = append(selected, sys)
 	}
-	runner := memeval.Runner{Systems: selected, Answerer: model, Judge: judgeModel, Repeats: o.repeats, Concurrency: o.concurrency, Progress: func(r memeval.Result) {
+	runner := memeval.Runner{Systems: selected, Answerer: model, Judge: judgeModel, Repeats: o.repeats, Concurrency: o.concurrency, RecallOnly: o.reuse != "", Progress: func(r memeval.Result) {
 		fmt.Fprintf(os.Stderr, "run=%d %s %s correct=%v evidence=%v\n", r.Run, r.System, r.QuestionID, r.Correct, r.EvidenceHit)
 	}}
 	res, runErr := runner.Run(ctx, cases)
@@ -151,6 +198,27 @@ func run(ctx context.Context, o options) error {
 		if err := os.WriteFile(o.results, []byte(sb.String()), 0o644); err != nil { // #nosec G306 -- 评测结果供人阅读，权限有意为 0644
 			return err
 		}
+	}
+	if o.dumpContext != "" {
+		var sb strings.Builder
+		for _, r := range res {
+			line := struct {
+				Run        int    `json:"run"`
+				System     string `json:"system"`
+				QuestionID string `json:"question_id"`
+				Context    string `json:"context"`
+			}{r.Run, r.System, r.QuestionID, r.Context}
+			if err := json.Encode(&sb, line); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(o.dumpContext, []byte(sb.String()), 0o644); err != nil { // #nosec G306 -- 评测结果供人阅读，权限有意为 0644
+			return err
+		}
+	}
+	if o.reuse != "" {
+		// 只跑召回时没有作答，准确率汇总没有意义。
+		return runErr
 	}
 	questions := 0
 	for _, c := range cases {
@@ -186,4 +254,49 @@ func newClient(spec string, opts ...llm.ClientOption) (llm.Client, error) {
 		base = append(base, llm.WithModel(model))
 	}
 	return build(append(base, opts...)...)
+}
+
+// cachedEmbedder 把向量按文本存到 dir 下：-reuse 重建索引和换参数重跑同一批题目时不再请求嵌入服务。
+type cachedEmbedder struct {
+	llm.EmbeddingClient
+	dir string
+}
+
+func (c cachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	sum := sha256.Sum256([]byte(text))
+	path := filepath.Join(c.dir, hex.EncodeToString(sum[:])+".json")
+	if data, err := os.ReadFile(path); err == nil { // #nosec G304 -- 路径由调用方给的目录与哈希拼成
+		var vector []float32
+		if err := json.Unmarshal(data, &vector); err == nil && len(vector) > 0 {
+			return vector, nil
+		}
+	}
+	vector, err := c.EmbeddingClient.Embed(ctx, text)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(vector)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(c.dir, 0o750); err != nil {
+		return nil, err
+	}
+	// 先写临时文件再改名：并发写同一文本时读者不会读到半个文件。
+	tmp, err := os.CreateTemp(c.dir, "tmp-")
+	if err != nil {
+		return nil, err
+	}
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return nil, err
+	}
+	return vector, nil
 }
