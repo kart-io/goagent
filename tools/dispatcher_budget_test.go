@@ -67,7 +67,7 @@ func TestDispatcherToolBudgetBoundsExecutionsAcrossRestart(t *testing.T) {
 					return nil, ctx.Err()
 				}
 				return &interfaces.ToolOutput{Success: true, Result: "已发送"}, nil
-			})))
+			}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})))
 			// 每次运行新建控制器与调度器，模拟进程重启后只剩持久存储。
 			run := func(ctx context.Context) error {
 				controller, err := budget.NewDurable(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 1, MaxToolCalls: tc.max}, store)

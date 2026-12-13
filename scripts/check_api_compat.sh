@@ -16,7 +16,7 @@ trap 'git worktree remove --force "$work/base" >/dev/null 2>&1 || true; rm -rf "
 git worktree add --quiet --detach "$work/base" "$BASE"
 (cd "$work/base" && go run "$APIDIFF" -m -w "$work/base.exp" "$MODULE")
 go run "$APIDIFF" -m -w "$work/head.exp" "$MODULE"
-go run "$APIDIFF" -m -incompatible "$work/base.exp" "$work/head.exp" 2>/dev/null >"$work/diff.txt" || true
+go run "$APIDIFF" -m -incompatible "$work/base.exp" "$work/head.exp" >"$work/diff.txt"
 
 # 行格式：- ./<包路径>.<标识符>: <变更>；根包为 - ./.<标识符>
 grep -v '^\s*#' "$STABLE" | sed '/^\s*$/d' >"$work/stable.txt"

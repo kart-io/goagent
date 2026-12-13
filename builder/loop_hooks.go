@@ -472,7 +472,11 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	if err != nil {
 		return nil, nil, messages, err
 	}
-	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
+	var temp float64
+	if a.config.TemperatureSet {
+		temp = a.config.Temperature
+	}
+	req := &ModelRequest{Step: round, Final: final, Client: client, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
 	for _, rule := range a.config.RequestHooks {
 		saved := *req
 		var savedReq llm.CompletionRequest

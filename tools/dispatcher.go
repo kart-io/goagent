@@ -551,24 +551,23 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 	if err != nil {
 		return nil, nil, err
 	}
-	releaseExecution, err := d.acquireSlot(ctx, d.slots)
-	if err != nil {
-		return nil, nil, err
-	}
-	// 同一幂等键或写回目标的调用串行，后到者在锁内看到先到者写入的回执与目标单元。
+	// 先获取热点写回锁、再占用全局执行槽位，避免等待同一写回键的调用占满并发槽位引发队头阻塞。
 	w, err := prepareWriteback(admitted)
 	if err != nil {
-		releaseExecution()
 		return nil, nil, err
 	}
 	releaseWriteback := func() {}
 	if w != nil {
 		unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
 		if lockErr != nil {
-			releaseExecution()
 			return nil, nil, lockErr
 		}
 		releaseWriteback = unlock
+	}
+	releaseExecution, err := d.acquireSlot(ctx, d.slots)
+	if err != nil {
+		releaseWriteback()
+		return nil, nil, err
 	}
 	resume()
 	// 复核在日志之外：状态失效即中止，不留 pending 记录，恢复后重新绑定与审批。

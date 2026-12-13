@@ -36,7 +36,7 @@ func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks strin
 		return ApprovalResult{}, err
 	}
 	principal, _ := interfaces.PrincipalFrom(ctx)
-	data, err := json.Marshal([]any{principal.TenantID, principal.Subject, req.Call.SessionID, req.Call.Tool, hooks, json.RawMessage(args)})
+	data, err := json.Marshal([]any{principal.TenantID, principal.Subject, principal.DelegationChain, req.Call.SessionID, req.Call.Tool, hooks, json.RawMessage(args)})
 	if err != nil {
 		return ApprovalResult{}, err
 	}

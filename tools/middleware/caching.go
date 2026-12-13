@@ -286,15 +286,23 @@ func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	return "tool:" + toolName + ":" + hashStr
 }
 
-// scopedKey 把会话与调用者并入缓存键：工具结果可能依赖调用者身份，不同会话或调用者以相同参数调用不共享结果。
-// 自定义 KeyFunc 同样经过它，KeyFunc 只决定作用域内的键。两者都为空时无法区分调用方，返回 false，不缓存。
+// scopedKey 把租户、主体、会话与调用者并入缓存键：工具结果可能依赖调用者身份，不同租户/会话或调用者以相同参数调用不共享结果。
+// 自定义 KeyFunc 同样经过它，KeyFunc 只决定作用域内的键。全部作用域字段为空时无法区分调用方，返回 false，不缓存。
 func scopedKey(ctx context.Context, input *interfaces.ToolInput, key string) (string, bool) {
 	session := tools.SessionIDFrom(ctx)
-	if session == "" && input.CallerID == "" {
+	principal, _ := interfaces.PrincipalFrom(ctx)
+	if session == "" && input.CallerID == "" && principal.Subject == "" {
 		return "", false
 	}
-	scope := sha256.Sum256([]byte(session + "\x00" + input.CallerID))
-	return hex.EncodeToString(scope[:8]) + ":" + key, true
+	material := fmt.Sprintf("%d:%s\x00%d:%s\x00%d:%s\x00%d:%s\x00%s",
+		len(principal.TenantID), principal.TenantID,
+		len(principal.Subject), principal.Subject,
+		len(principal.DelegationChain), strings.Join(principal.DelegationChain, "\x00"),
+		len(session), session,
+		input.CallerID,
+	)
+	scope := sha256.Sum256([]byte(material))
+	return hex.EncodeToString(scope[:16]) + ":" + key, true
 }
 
 // cloneToolOutput 隔离所有业务字段，保留具体 Go 类型。

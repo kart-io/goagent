@@ -125,7 +125,9 @@ func newController(config Config, opts []Option) (*Controller, error) {
 	}
 	var o options
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	if o.parentSet && o.parent == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "预算池不能为 nil")
@@ -156,8 +158,10 @@ func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算须挂接持久预算池")
 	}
 	c.store = store
-	err = c.transaction(context.Background(), true, func(*ledger) error { return nil })
-	return c, err
+	if err = c.transaction(context.Background(), true, func(*ledger) error { return nil }); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // IsDurable reports whether admission is persisted across processes.

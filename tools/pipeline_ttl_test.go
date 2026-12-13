@@ -24,7 +24,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	}
 	require.EqualValues(t, 1, approvals.Load())
 	// Set an already expired deadline rather than waiting for wall-clock expiry.
-	v, _ := p.grants.Load("s")
+	v, _ := p.grants.Load(grantStorageID("", "s"))
 	set := v.(*grantSet)
 	set.mu.Lock()
 	for i := range set.grants {
@@ -33,7 +33,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	set.mu.Unlock()
 	require.Empty(t, listGrants(t, p, "s"))
 	require.Equal(t, 1, p.PruneGrants())
-	_, ok := p.grants.Load("s")
+	_, ok := p.grants.Load(grantStorageID("", "s"))
 	require.False(t, ok)
 	out, _, err := p.gate(context.Background(), call, true, nil, nil)
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func TestPipelineExpiredGrantRequiresApprovalBeforePrune(t *testing.T) {
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	_, _, err := p.gate(context.Background(), call, true, nil, nil)
 	require.NoError(t, err)
-	v, _ := p.grants.Load("s")
+	v, _ := p.grants.Load(grantStorageID("", "s"))
 	set := v.(*grantSet)
 	set.mu.Lock()
 	set.grants[0].expiresAt = time.Now().Add(-time.Second)

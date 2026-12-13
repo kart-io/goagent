@@ -9,12 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-resty/resty/v2"
-
 	shared2 "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/utils/httpclient"
 )
 
 // BaseProvider encapsulates common configuration and logic for all LLM providers.
@@ -82,6 +79,15 @@ func ConfigToOptions(config *agentllm.LLMOptions) []agentllm.ClientOption {
 	}
 	if config.Timeout > 0 {
 		opts = append(opts, agentllm.WithTimeout(time.Duration(config.Timeout)*time.Second))
+	}
+	if config.StreamIdleTimeout > 0 {
+		opts = append(opts, agentllm.WithStreamIdleTimeout(config.StreamIdleTimeout))
+	}
+	if config.StreamTimeout > 0 {
+		opts = append(opts, agentllm.WithStreamTimeout(config.StreamTimeout))
+	}
+	if config.ResponseFormat != nil {
+		opts = append(opts, agentllm.WithResponseFormat(config.ResponseFormat))
 	}
 	if config.Reasoning != nil {
 		opts = append(opts, agentllm.WithReasoning(*config.Reasoning))
@@ -226,48 +232,6 @@ func (b *BaseProvider) CacheIdentity() string {
 // ProviderName returns the provider name as a string.
 func (b *BaseProvider) ProviderName() string {
 	return string(b.Config.Provider)
-}
-
-// HTTPClientConfig holds configuration for creating HTTP clients.
-type HTTPClientConfig struct {
-	// Timeout is the request timeout duration
-	Timeout time.Duration `json:"timeout"`
-	// Headers contains default HTTP headers to include in requests
-	Headers map[string]string `json:"headers"`
-	// BaseURL is the base URL for API requests
-	BaseURL string `json:"base_url"`
-}
-
-// NewHTTPClient creates a configured HTTP client using the provider's settings.
-// It merges the provided headers with any custom headers from the config.
-//
-// For performance, it uses a global client cache to reduce connection setup
-// overhead (10-20ms each); clients with the same configuration (BaseURL,
-// headers, timeouts, etc.) are reused.
-func (b *BaseProvider) NewHTTPClient(cfg HTTPClientConfig) *httpclient.Client {
-	timeout := cfg.Timeout
-	if timeout == 0 {
-		timeout = b.GetTimeout()
-	}
-
-	headers := make(map[string]string)
-	// Apply provided headers first
-	for k, v := range cfg.Headers {
-		headers[k] = v
-	}
-	// Merge with custom headers from config (config headers take precedence)
-	for k, v := range b.Config.CustomHeaders {
-		headers[k] = v
-	}
-
-	// 使用缓存机制创建或获取客户端
-	// 相同配置的客户端将被复用，显著提升并发场景性能
-	return httpclient.GetOrCreateClient(&httpclient.Config{
-		Timeout:    timeout,
-		Headers:    headers,
-		BaseURL:    cfg.BaseURL,
-		HTTPClient: b.Config.HTTPClient,
-	})
 }
 
 // RetryConfig holds configuration for retry behavior.
@@ -470,21 +434,6 @@ func httpErrorMessage(err HTTPError, providerName, model string, parseError func
 		return fmt.Sprintf("LLM request failed (%s/%s)", providerName, model)
 	}
 	return fmt.Sprintf("LLM request failed (%s/%s): %s", providerName, model, detail)
-}
-
-// RestyResponseToHTTPError converts a resty.Response to an HTTPError.
-func RestyResponseToHTTPError(resp *resty.Response) HTTPError {
-	headers := make(map[string]string)
-	for k, v := range resp.Header() {
-		if len(v) > 0 {
-			headers[k] = v[0]
-		}
-	}
-	return HTTPError{
-		StatusCode: resp.StatusCode(),
-		Body:       resp.String(),
-		Headers:    headers,
-	}
 }
 
 // ============================================================================

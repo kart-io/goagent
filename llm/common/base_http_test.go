@@ -254,9 +254,3 @@ func TestMapHTTPError_UnexpectedStatus(t *testing.T) {
 	assert.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
 	assert.Contains(t, err.Error(), "418")
 }
-
-func TestRestyResponseToHTTPError(t *testing.T) {
-	// This is tested indirectly through other provider tests
-	// We just verify the function signature here
-	assert.NotNil(t, common.RestyResponseToHTTPError)
-}

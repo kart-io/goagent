@@ -336,8 +336,9 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 }
 
 // ConfigureSpec sets stable session and agent identities on spec; it neither
-// builds nor closes the agent. Callers should keep both settings afterwards
-// and use the same agentID when rebuilding.
+// builds nor closes the agent. When spec.Identity.DurableScope is empty it
+// defaults to agentID; an already populated DurableScope is preserved so hosts
+// with versioned scopes can keep their own durable namespace.
 func ConfigureSpec(spec builder.Spec, s *Scope, agentID string) (builder.Spec, error) {
 	if s == nil || !s.valid {
 		return builder.Spec{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: Scope 尚未初始化")
@@ -346,7 +347,9 @@ func ConfigureSpec(spec builder.Spec, s *Scope, agentID string) (builder.Spec, e
 		return builder.Spec{}, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: agentID 必须非空且无首尾空白")
 	}
 	spec.Identity.SessionID = s.config.SessionID
-	spec.Identity.DurableScope = agentID
+	if spec.Identity.DurableScope == "" {
+		spec.Identity.DurableScope = agentID
+	}
 	spec.Identity.AgentID = agentID
 	return spec, nil
 }

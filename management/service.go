@@ -231,6 +231,22 @@ func mutate[T any](s *Service, ctx context.Context, a Actor, key, op string, req
 		}
 		return insert(ctx, tx, "idempotency", Idempotency{Meta: m, Operation: op, Key: key, Hash: hash, Response: response, ExpiresAt: expires})
 	})
+	if errors.Is(err, ErrManagementConflict) {
+		// 并发同 IdempotencyKey + 同请求体重试可能撞上 insert 冲突：重读已提交记录以实现透明幂等。
+		var replay T
+		if rerr := s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+			old, e := read[Idempotency](ctx, tx, "idempotency", a.TenantID, id)
+			if e != nil {
+				return e
+			}
+			if (!old.ExpiresAt.IsZero() && !old.ExpiresAt.After(s.cfg.Now())) || old.Hash != hash {
+				return ErrManagementConflict
+			}
+			return json.Unmarshal(old.Response, &replay)
+		}); rerr == nil {
+			return replay, nil
+		}
+	}
 	return
 }
 

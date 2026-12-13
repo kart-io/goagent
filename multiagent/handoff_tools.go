@@ -72,7 +72,8 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	// 链按工具集隔离：成员名只在本集合内有意义，嵌套的另一套 HandoffTools 从顶层起算。
 	chainKey := &handoffChainKey{}
 	for _, m := range members {
-		if len(m.CanHandoffTo) > 0 {
+		// 非 nil 空切片（[]string{}）显式表示禁止所有下游交接（Fail-Closed），与 nil（未配置策略）区分。
+		if m.CanHandoffTo != nil {
 			canHandoff[m.Name] = slices.Clone(m.CanHandoffTo)
 		}
 	}
@@ -151,7 +152,8 @@ var propagatedSentinels = []error{
 
 func propagates(ctx context.Context, err error) bool {
 	var panicErr *agentErrors.PanicError
-	if ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) || budget.IsBudgetStop(err) {
+	var stopErr *tools.StopError
+	if ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) || errors.As(err, &stopErr) || budget.IsBudgetStop(err) {
 		return true
 	}
 	for _, sentinel := range propagatedSentinels {

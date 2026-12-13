@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 )
 
 // Runnable defines a unified executable interface.
@@ -152,9 +153,15 @@ func (r *BaseRunnable[I, O]) Batch(ctx context.Context, inputs []I, invoker func
 	jobs := make(chan int)
 	results := make(chan result, maxConcurrency)
 	workerCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 	for worker := 0; worker < maxConcurrency; worker++ {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			for index := range jobs {
 				if workerCtx.Err() != nil {
 					return
@@ -168,7 +175,9 @@ func (r *BaseRunnable[I, O]) Batch(ctx context.Context, inputs []I, invoker func
 			}
 		}()
 	}
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer close(jobs)
 		for index := range inputs {
 			select {
@@ -212,9 +221,9 @@ func cloneRunnableConfig(config RunnableConfig) RunnableConfig {
 	return config
 }
 
-// GetConfig returns the configuration.
+// GetConfig returns a defensive copy of the configuration.
 func (r *BaseRunnable[I, O]) GetConfig() RunnableConfig {
-	return r.config
+	return cloneRunnableConfig(r.config)
 }
 
 // RunnablePipe is a pipeline Runnable that connects two Runnables.
@@ -234,14 +243,11 @@ func NewRunnablePipe[I, M, O any](first Runnable[I, M], second Runnable[M, O]) *
 
 // Invoke executes the pipeline.
 func (p *RunnablePipe[I, M, O]) Invoke(ctx context.Context, input I) (O, error) {
-	runner := NewStreamRunnable(StreamModeFinal, func(ctx context.Context, input I, emit func(StreamChunk[O]) error) error {
-		output, err := p.invoke(ctx, input)
-		if err != nil {
-			return err
-		}
-		return emit(StreamChunk[O]{Data: output, Done: true})
-	})
-	return runner.WithConfig(p.config).Invoke(ctx, input)
+	if err := ctx.Err(); err != nil {
+		var zero O
+		return zero, err
+	}
+	return p.invoke(ctx, input)
 }
 
 func (p *RunnablePipe[I, M, O]) invoke(ctx context.Context, input I) (O, error) {

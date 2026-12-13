@@ -224,6 +224,9 @@ func Waits(err error) []*WaitError {
 	var walk func(error) bool
 	walk = func(e error) bool {
 		if w, ok := e.(*WaitError); ok {
+			if w == nil {
+				return false
+			}
 			waits = append(waits, w)
 			return true
 		}
@@ -459,17 +462,18 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		value = json.RawMessage(`null`)
 		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON"))
 	}
-	record.Value, record.Status, record.FailureKind = value, "completed", ""
+	next := *record
+	next.Value, next.Status, next.FailureKind = value, "completed", ""
 	if waits := Waits(callErr); waits != nil && !policy.Resumable {
-		record.Status, record.FailureKind = "failed", "not_resumable"
+		next.Status, next.FailureKind = "failed", "not_resumable"
 		callErr = fmt.Errorf("%w：操作 %q 收到 %v", ErrWaitNotResumable, id, callErr)
 	} else if waits != nil {
-		record.Status = "waiting"
-		if record.Continuation, err = json.Marshal(waits); err != nil {
-			record.Status, record.FailureKind, record.Continuation = "failed", "execution", nil
+		next.Status = "waiting"
+		if next.Continuation, err = json.Marshal(waits); err != nil {
+			next.Status, next.FailureKind, next.Continuation = "failed", "execution", nil
 			callErr = errors.Join(callErr, err)
 		} else {
-			callErr = storedWaits(record)
+			callErr = storedWaits(&next)
 			// Cause 不持久化，重建的等待与 waits 同序，从本次执行带回。
 			for i, w := range Waits(callErr) {
 				if i < len(waits) {
@@ -479,18 +483,18 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		}
 	} else if errors.Is(callErr, ErrOperationAttention) && !errors.Is(callErr, ErrEffectUnknown) {
 		// 内层操作需要宿主处理：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
-		record.Status, record.FailureKind = "pending", nestedAttentionKind
+		next.Status, next.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
-		record.Status, record.FailureKind = "failed", "execution"
+		next.Status, next.FailureKind = "failed", "execution"
 		// ctx 结束后供应方可能只返回“连接已关闭”，错误链里没有 ctx 错误，所以同时看 ctx.Err()。
 		for _, c := range interruptKinds {
 			if errors.Is(callErr, c.cause) || errors.Is(ctx.Err(), c.cause) {
-				record.FailureKind = c.kind
+				next.FailureKind = c.kind
 				break
 			}
 		}
 		if errors.Is(callErr, ErrEffectUnknown) {
-			record.FailureKind = "effect_unknown"
+			next.FailureKind = "effect_unknown"
 			// 只返回分类错误：外层据此判断是内层待处理，而不是把结果未知记到自己身上。
 			callErr = &OperationError{ID: id, Kind: "effect_unknown", ParentKey: parentKey}
 		}
@@ -501,7 +505,11 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if late {
 		callErr = errors.Join(callErr, ctx.Err())
 	}
-	return record, errors.Join(callErr, save(saveCtx))
+	if saveErr := saveOperation(saveCtx, store, storageID, &next); saveErr != nil {
+		// 终态落盘失败时保留此前已持久化的 pending 记录，避免调用方误认为已完成。
+		return record, errors.Join(callErr, saveErr)
+	}
+	return &next, callErr
 }
 
 // interruptKinds maps context errors to interrupted failure kinds; the first

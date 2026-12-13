@@ -132,7 +132,7 @@ func NewMyWithOptions(opts ...llm.ClientOption) (*MyClient, error) {
 }
 
 func (c *MyClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
-	// 用 c.NewHTTPClient(...) 发请求，模型、温度等取 c.GetModel(req.Model)、c.ResolveTemperature(req)
+	// 用标准库 net/http 或自定义客户端发请求，模型、温度等取 c.GetModel(req.Model)、c.ResolveTemperature(req)
 	// 只有同步接口时，把完整结果作为一个终止块返回。
 	content := "..."
 	out := make(chan *llm.StreamChunk, 1)

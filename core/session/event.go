@@ -142,43 +142,53 @@ func DeriveMessages(events []Event) ([]llm.Message, error) {
 // Derive is the same as DeriveMessages but also returns the source event
 // sequence number of each message. session/rewind and aborted turn/end events
 // undo all events within their interval (including rewrites in it);
-// history/rewrite replaces messages on the remaining events.
+// Derive replays events and returns the current conversation entries in order.
+// Rewind events mask the covered earlier events, and history/rewrite replaces
+// messages on the remaining events.
 func Derive(events []Event) ([]Entry, error) {
 	var entries []Entry
 	for _, ev := range activeEvents(events) {
-		var added []Entry
-		switch ev.Type {
-		case constants.SessionEventUserMessage, constants.SessionEventAssistantMessage, constants.SessionEventToolResult:
-			var d MessageData
-			if err := json.Unmarshal(ev.Data, &d); err != nil {
-				return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
-			}
-			added = []Entry{{Seq: ev.Seq, Message: d.Message, Tool: d.Tool}}
-		case constants.SessionEventHistoryRewrite:
-			var d RewriteData
-			if err := json.Unmarshal(ev.Data, &d); err != nil {
-				return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
-			}
-			for _, m := range d.Messages {
-				added = append(added, Entry{Seq: ev.Seq, Message: m.Message, Tool: m.Tool})
-			}
+		var err error
+		entries, err = applyDerivedEvent(entries, ev)
+		if err != nil {
+			return nil, err
 		}
-		if ev.Surface != nil {
-			at := len(entries)
-			kept := entries[:0:0]
-			for _, e := range entries {
-				if ev.Surface.covers(e.Seq) {
-					at = min(at, len(kept))
-					continue
-				}
-				kept = append(kept, e)
-			}
-			entries = append(kept[:at:at], append(added, kept[at:]...)...)
-			continue
-		}
-		entries = append(entries, added...)
 	}
 	return entries, nil
+}
+
+// applyDerivedEvent 将单个非 rewind 活跃事件增量应用到派生消息视图。
+func applyDerivedEvent(entries []Entry, ev Event) ([]Entry, error) {
+	var added []Entry
+	switch ev.Type {
+	case constants.SessionEventUserMessage, constants.SessionEventAssistantMessage, constants.SessionEventToolResult:
+		var d MessageData
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
+		}
+		added = []Entry{{Seq: ev.Seq, Message: d.Message, Tool: d.Tool}}
+	case constants.SessionEventHistoryRewrite:
+		var d RewriteData
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
+		}
+		for _, m := range d.Messages {
+			added = append(added, Entry{Seq: ev.Seq, Message: m.Message, Tool: m.Tool})
+		}
+	}
+	if ev.Surface != nil {
+		at := len(entries)
+		kept := entries[:0:0]
+		for _, e := range entries {
+			if ev.Surface.covers(e.Seq) {
+				at = min(at, len(kept))
+				continue
+			}
+			kept = append(kept, e)
+		}
+		return append(kept[:at:at], append(added, kept[at:]...)...), nil
+	}
+	return append(entries, added...), nil
 }
 
 // Archived returns the original messages that history/rewrite replaced and that

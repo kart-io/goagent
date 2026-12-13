@@ -9,6 +9,7 @@ import (
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -114,10 +115,18 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		verdict    ReviewVerdict
 		rounds     int
 	)
+	parentKey := durable.ExecutionKey(ctx)
+	hasJournal := durable.HasJournal(ctx)
 	for round := 1; round <= r.cfg.MaxRounds; round++ {
 		rounds = round
+		genCtx := ctx
+		criticBaseCtx := ctx
+		if hasJournal {
+			genCtx = durable.WithExecutionKey(ctx, durable.ChildKey(parentKey, fmt.Sprintf("round/%d/generator", round)))
+			criticBaseCtx = durable.WithExecutionKey(ctx, durable.ChildKey(parentKey, fmt.Sprintf("round/%d/critic", round)))
+		}
 		var err error
-		genOut, err = runIsolatedFactory(ctx, r.cfg.Generator, genPkt)
+		genOut, err = runIsolatedFactory(genCtx, r.cfg.Generator, genPkt)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +135,7 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		criticPkt.ToRole = "critic"
 		criticPkt.DelegatedScope = criticPkt.DelegatedScope.Narrow(r.cfg.CriticScope)
 
-		criticCtx, cleanup, isoErr := IsolateMember(ctx, criticMember, criticPkt)
+		criticCtx, cleanup, isoErr := IsolateMember(criticBaseCtx, criticMember, criticPkt)
 		if isoErr != nil {
 			return nil, isoErr
 		}

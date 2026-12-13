@@ -378,9 +378,10 @@ func TestStreamWriter(t *testing.T) {
 		writer := NewStreamWriter(stream)
 
 		go func() {
-			_ = writer.Write("Hello")
-			_ = writer.Write(" ")
-			_ = writer.Write("world")
+			ctx := context.Background()
+			_ = writer.Write(ctx, "Hello")
+			_ = writer.Write(ctx, " ")
+			_ = writer.Write(ctx, "world")
 			_ = writer.Close()
 		}()
 
@@ -397,6 +398,19 @@ func TestStreamWriter(t *testing.T) {
 			if chunk.Delta == "" {
 				t.Errorf("Chunk %d has empty delta", i)
 			}
+		}
+	})
+
+	t.Run("Write and WriteChunk respect context cancellation", func(t *testing.T) {
+		stream := make(chan *StreamChunk) // unbuffered, no reader
+		writer := NewStreamWriter(stream)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := writer.Write(ctx, "blocked"); err == nil {
+			t.Fatal("expected canceled error from Write on unbuffered channel")
+		}
+		if err := writer.WriteChunk(ctx, &StreamChunk{Delta: "blocked"}); err == nil {
+			t.Fatal("expected canceled error from WriteChunk on unbuffered channel")
 		}
 	})
 }

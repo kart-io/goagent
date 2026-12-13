@@ -18,6 +18,9 @@ func (w *Worker) retryUnconfirmed(ctx context.Context) error {
 			continue
 		}
 		if e = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+			if e := w.requireOwnerTx(ctx, tx); e != nil {
+				return e
+			}
 			cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
 			if e != nil {
 				return e

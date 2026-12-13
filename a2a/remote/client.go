@@ -277,9 +277,12 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		if sessionID == "" {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 工具需要会话 ID 才能界定任务归属")
 		}
-		contextID := derivedID("goagent-ctx-", name, sessionID)
 		var result any
 		principal, hasPrincipal := interfaces.PrincipalFrom(ctx)
+		contextID := derivedID("goagent-ctx-", name, sessionID)
+		if hasPrincipal && (principal.TenantID != "" || principal.Subject != "") {
+			contextID = derivedID("goagent-ctx-", principal.TenantID, principal.Subject, name, sessionID)
+		}
 		if hasPrincipal && principal.Valid() {
 			if o.delegationRole != "" {
 				principal = principal.Delegate(o.delegationRole)

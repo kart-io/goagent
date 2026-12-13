@@ -91,7 +91,10 @@ func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 		return nil, err
 	}
 	p.store = store
-	return p, p.transaction(context.Background(), func(*poolRecord) (bool, error) { return false, nil })
+	if err = p.transaction(context.Background(), func(*poolRecord) (bool, error) { return false, nil }); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Freeze stops admission: every later reservation of every attached run

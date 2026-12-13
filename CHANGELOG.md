@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增与优化
+
+- **`builder.ConfigurableAgent.StartWithEvents`**：在保持 `Handle`（`Steer`/`Inject`/`Redirect`/`Followup`）在线控制的同时，通过回调函数接收全部实时流式 `AgentEvent`（内置回调 panic 保护）。
+- **`core/session.Recorder` 增量派生与零分配比对**：长会话 `Sync` 提速 76x–106x，`Replayed` 降至单趟 $O(N)$。
+- **跨 Provider 契约与安全/并发加固**：统一 `GeminiProvider` 响应头超时语义并挂载 `testing/llmtest` 契约套件；加固 `core/durable.Do` 落盘失败隔离、`PreStop` 急停豁免、`Pipeline`/`spill`/`Caching`/`a2a` 多租户与委托链隔离、`Spec.Tools` 预算扣减、`ShellTool` 输出缓冲锁、`Handle` 无锁 I/O、`core/middleware` 懒清理与熔断双检、`contextpolicy.Offload` 分片锁、`management` 属主围栏与锁序、`scripts/check_api_compat.sh` fail-closed。
+
+### 破坏性变更（稳定包与实验包 v1.0.0 冻结前清理）
+
+- **解除稳定包对 `resty/v2` 与 `utils/httpclient` 的传递暴露**：从 `llm/common` 移除 `BaseProvider.NewHTTPClient`、`HTTPClientConfig` 与 `RestyResponseToHTTPError`（由 `llm/providers` 内部按需构造 HTTP 客户端），`llm/common` 不再依赖 `resty/v2` 或 `utils/httpclient`，`scripts/api-exposure.txt` 全部 `full` 冻结项清零。
+- **`builder.ModelCache.Eraser()`**：返回类型由具名 `memory.EraseFunc` 改为等价标准函数签名 `func(ctx context.Context, ns []string, scope string) error`，解除 `scripts/api-exposure.txt` 对 `memory.EraseFunc` 的 `full` 冻结（可直接赋值给 `memory.Config.OnErase`，调用方无需改动）。
+- **`llm` 清理**：删除零消费的 `llm.StreamOptions` 与 `llm.DefaultStreamOptions`；`llm.StreamWriter.Write` / `WriteChunk` 新增 `ctx context.Context` 首参以避免消费者取消后发送阻塞。
+- **`tools.Dispatcher` 写工具默认中断策略收紧为 Fail-Closed**：未实现 `DurablePolicyProvider` 的工具默认 `RetryInterrupted` 改为按 `ToolMetadata.ReadOnly` 决定；非只读工具崩溃恢复不再自动重跑外部副作用，需显式声明 `ReadOnly: true`、`DurablePolicyProvider` 或 `ReconcilableTool`。
+
 ## [0.73.0] - 2026-12-13
 
 ### `memory/memeval`：召回诊断

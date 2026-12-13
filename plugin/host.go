@@ -194,10 +194,19 @@ func startPlugin(ctx context.Context, s Starter, env *Env) (err error) {
 	return s.Start(ctx, env)
 }
 
+func stopPlugin(ctx context.Context, s Starter) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = agentErrors.NewPanicError("plugin.Stop", p)
+		}
+	}()
+	return s.Stop(ctx)
+}
+
 func (h *Host) stopStarted(ctx context.Context) error {
 	var errs []error
 	for i := len(h.started) - 1; i >= 0; i-- {
-		if err := h.started[i].Stop(ctx); err != nil {
+		if err := stopPlugin(ctx, h.started[i]); err != nil {
 			errs = append(errs, fmt.Errorf("插件 %q 停止失败：%w", h.names[i], err))
 		}
 	}

@@ -70,8 +70,8 @@ type Offload struct {
 
 	mu     sync.Mutex
 	tables map[string]map[string]Ref
-	// runs 按作用域排序 Reduce（读）与 Release（写）：存储 I/O 不持 mu，同一作用域的 Release 仍要等进行中的 Reduce 写完。
-	runs      map[string]*sync.RWMutex
+	// runLocks 以固定 256 分片锁按作用域排序 Reduce（读）与 Release（写），避免按 run 键建锁导致无界内存增长。
+	runLocks  [256]sync.RWMutex
 	offloaded int64
 }
 
@@ -111,7 +111,7 @@ func NewOffload(cfg OffloadConfig) (*Offload, error) {
 		Exclude                []string
 		Restore                int `json:",omitzero"`
 	}{cfg.ID, cfg.Version, cfg.Namespace, cfg.MaxToolResultRunes, cfg.KeepRecentToolRounds, cfg.ReadPageRunes, cfg.ExcludeTools, cfg.MaxFinalRestoreTokens})
-	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}, runs: map[string]*sync.RWMutex{}}
+	p := &Offload{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint), persistent: persistent, tables: map[string]map[string]Ref{}}
 	if !persistent {
 		p.nonce = uuid.NewString()
 	}
@@ -143,22 +143,19 @@ func (p *Offload) Release(ctx context.Context) error {
 	lock.Lock()
 	defer lock.Unlock()
 	p.mu.Lock()
-	// runs[run] 不删：排队中的调用已拿到这把锁，删掉后新调用会建另一把，同一作用域的互斥随之失效。
 	delete(p.tables, run)
 	p.mu.Unlock()
 	return p.config.Store.Release(ctx, run)
 }
 
-// runLock 返回作用域 run 的读写锁，不存在时创建。
+// runLock 返回作用域 run 对应的分片读写锁（固定 256 分片，零堆分配、无内存泄漏）。
 func (p *Offload) runLock(run string) *sync.RWMutex {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	lock := p.runs[run]
-	if lock == nil {
-		lock = &sync.RWMutex{}
-		p.runs[run] = lock
+	var h uint32 = 2166136261
+	for i := 0; i < len(run); i++ {
+		h ^= uint32(run[i])
+		h *= 16777619
 	}
-	return lock
+	return &p.runLocks[h&255]
 }
 
 // parse 识别引用，返回其别名与证据的 Ref。

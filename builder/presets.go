@@ -2,6 +2,7 @@ package builder
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kart-io/goagent/core/middleware"
@@ -13,7 +14,7 @@ import (
 
 // ConfigureForRAG adds common RAG (retrieval-augmented generation) components to spec.
 func ConfigureForRAG(spec Spec) Spec {
-	spec.Middleware = append(spec.Middleware, middleware.NewTimingMiddleware())
+	spec.Middleware = append(slices.Clone(spec.Middleware), middleware.NewTimingMiddleware())
 	spec.Model.MaxTokens = 3000
 	spec.Model.Temperature = 0.3
 	spec.Model.TemperatureSet = true
@@ -22,7 +23,7 @@ func ConfigureForRAG(spec Spec) Spec {
 
 // ConfigureForChatbot adds common chatbot components to spec.
 func ConfigureForChatbot(spec Spec) Spec {
-	spec.Middleware = append(spec.Middleware,
+	spec.Middleware = append(slices.Clone(spec.Middleware),
 		middleware.NewRateLimiterMiddleware(20, time.Minute),
 		middleware.NewValidationMiddleware(
 			func(req *middleware.MiddlewareRequest) error {
@@ -40,7 +41,7 @@ func ConfigureForChatbot(spec Spec) Spec {
 
 // ConfigureForAnalysis adds components for data analysis tasks to spec.
 func ConfigureForAnalysis(spec Spec) Spec {
-	spec.Middleware = append(spec.Middleware,
+	spec.Middleware = append(slices.Clone(spec.Middleware),
 		middleware.NewTimingMiddleware(),
 		middleware.NewTransformMiddleware(
 			nil,

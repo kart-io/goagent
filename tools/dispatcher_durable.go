@@ -17,7 +17,13 @@ import (
 )
 
 func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, admitted *admission, argResult *interfaces.ToolOutput) (durable.OperationPolicy, error) {
-	policy := durable.OperationPolicy{MaxAttempts: d.config.MaxAttempts, RetryFailed: true, RetryInterrupted: true}
+	// 仅显式声明 ReadOnly 的工具默认允许中断后自动重跑；可变/写工具默认 Fail-Closed，
+	// 需通过 DurablePolicyProvider 显式声明幂等重试或通过 ReconcilableTool 核对副作用。
+	policy := durable.OperationPolicy{
+		MaxAttempts:      d.config.MaxAttempts,
+		RetryFailed:      true,
+		RetryInterrupted: d.describe(entry).ReadOnly,
+	}
 	if entry.policy != nil {
 		policy = *entry.policy
 	}
@@ -226,7 +232,8 @@ func approvalIntent(ctx context.Context, entry dispatchEntry, input interfaces.T
 		Tool            json.RawMessage
 		Pinned          []pin
 		Subject, Tenant string
-	}{tool, pins, principal.Subject, principal.TenantID})
+		Delegation      []string `json:"delegation,omitempty"`
+	}{tool, pins, principal.Subject, principal.TenantID, principal.DelegationChain})
 }
 
 // journalCompleted 报告 CallID 在日志中是否已有完成记录。

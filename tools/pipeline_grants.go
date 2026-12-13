@@ -26,27 +26,35 @@ type grantSet struct {
 }
 
 type hookGrant struct {
-	hook      string
-	grant     SessionGrant
-	digest    string // 空表示 Grant 无法持久化
-	subject   string
-	tenant    string
-	expiresAt time.Time
+	hook       string
+	grant      SessionGrant
+	digest     string // 空表示 Grant 无法持久化
+	subject    string
+	tenant     string
+	delegation []string
+	expiresAt  time.Time
 }
 
 // storedGrant 是持久化的会话授权。恢复后不调用 Matches：只有钩子新提出的 Grant 摘要相同才放行。
 type storedGrant struct {
-	Hook      string    `json:"hook"`
-	Digest    string    `json:"digest"`
-	Describe  string    `json:"describe"`
-	Subject   string    `json:"subject"`
-	Tenant    string    `json:"tenant,omitempty"`
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Hook       string    `json:"hook"`
+	Digest     string    `json:"digest"`
+	Describe   string    `json:"describe"`
+	Subject    string    `json:"subject"`
+	Tenant     string    `json:"tenant,omitempty"`
+	Delegation []string  `json:"delegation,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at,omitzero"`
 }
 
 const grantStoreVersion = "goagent-grants-v1"
 
-func grantStorageID(sessionID string) string { return "goagent/grants/" + sessionID }
+func grantStorageID(tenantID, sessionID string) string {
+	if tenantID == "" {
+		return "goagent/grants/default/" + sessionID
+	}
+	sum := sha256.Sum256([]byte(tenantID))
+	return "goagent/grants/tenant/" + hex.EncodeToString(sum[:16]) + "/" + sessionID
+}
 
 // grantDigest 对 Grant 的类型、JSON 与描述取摘要；无法序列化或序列化后不含内容的 Grant 返回空串，只留在内存。
 func grantDigest(g SessionGrant) string {
@@ -71,14 +79,14 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 	if call.SessionID == "" {
 		return false, nil
 	}
-	grants := p.grantSnapshot(call.SessionID)
-	now := execscope.Now(ctx)
 	principal, ok := grantPrincipal(ctx)
+	grants := p.grantSnapshot(principal.TenantID, call.SessionID)
+	now := execscope.Now(ctx)
 	var stored []storedGrant
 	loaded := false
 	for _, a := range asks {
 		if slices.ContainsFunc(grants, func(g hookGrant) bool {
-			return !g.expired(now) && g.hook == a.hook && g.subject == principal.Subject && g.tenant == principal.TenantID && g.grant.Matches(call)
+			return !g.expired(now) && g.hook == a.hook && g.subject == principal.Subject && g.tenant == principal.TenantID && slices.Equal(g.delegation, principal.DelegationChain) && g.grant.Matches(call)
 		}) {
 			continue
 		}
@@ -91,13 +99,13 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 		}
 		if !loaded {
 			var err error
-			if stored, err = p.loadGrants(ctx, call.SessionID); err != nil {
+			if stored, err = p.loadGrants(ctx, principal.TenantID, call.SessionID); err != nil {
 				return false, err
 			}
 			loaded = true
 		}
 		if !slices.ContainsFunc(stored, func(g storedGrant) bool {
-			return !g.expired(now) && g.Hook == a.hook && g.Digest == digest && g.Subject == principal.Subject && g.Tenant == principal.TenantID
+			return !g.expired(now) && g.Hook == a.hook && g.Digest == digest && g.Subject == principal.Subject && g.Tenant == principal.TenantID && slices.Equal(g.Delegation, principal.DelegationChain)
 		}) {
 			return false, nil
 		}
@@ -111,8 +119,8 @@ func grantPrincipal(ctx context.Context) (interfaces.Principal, bool) {
 	return principal, ok && principal.Subject != ""
 }
 
-func (p *Pipeline) loadGrants(ctx context.Context, sessionID string) ([]storedGrant, error) {
-	snap, err := p.GrantStore.Load(ctx, grantStorageID(sessionID))
+func (p *Pipeline) loadGrants(ctx context.Context, tenantID, sessionID string) ([]storedGrant, error) {
+	snap, err := p.GrantStore.Load(ctx, grantStorageID(tenantID, sessionID))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -130,14 +138,14 @@ func (p *Pipeline) loadGrants(ctx context.Context, sessionID string) ([]storedGr
 }
 
 // updateGrants 在存储锁内读取、改写并保存会话的持久授权。
-func (p *Pipeline) updateGrants(ctx context.Context, sessionID string, update func([]storedGrant) []storedGrant) (err error) {
-	id := grantStorageID(sessionID)
+func (p *Pipeline) updateGrants(ctx context.Context, tenantID, sessionID string, update func([]storedGrant) []storedGrant) (err error) {
+	id := grantStorageID(tenantID, sessionID)
 	unlock, err := p.GrantStore.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
-	grants, err := p.loadGrants(ctx, sessionID)
+	grants, err := p.loadGrants(ctx, tenantID, sessionID)
 	if err != nil {
 		return err
 	}
@@ -149,10 +157,10 @@ func (p *Pipeline) updateGrants(ctx context.Context, sessionID string, update fu
 }
 
 // 调用宿主 Matches/Describe 前取得快照，避免持锁执行宿主回调。
-func (p *Pipeline) grantSnapshot(sessionID string) []hookGrant {
+func (p *Pipeline) grantSnapshot(tenantID, sessionID string) []hookGrant {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
-	v, ok := p.grants.Load(sessionID)
+	v, ok := p.grants.Load(grantStorageID(tenantID, sessionID))
 	if !ok {
 		return nil
 	}
@@ -169,49 +177,51 @@ func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookA
 		expiresAt = execscope.Now(ctx).Add(p.GrantTTL)
 	}
 	principal, ok := grantPrincipal(ctx)
+	delegation := slices.Clone(principal.DelegationChain)
 	added := make([]hookGrant, len(asks))
 	for i, a := range asks {
 		added[i] = hookGrant{
-			hook:      a.hook,
-			grant:     a.decision.Grant,
-			digest:    grantDigest(a.decision.Grant),
-			subject:   principal.Subject,
-			tenant:    principal.TenantID,
-			expiresAt: expiresAt,
+			hook:       a.hook,
+			grant:      a.decision.Grant,
+			digest:     grantDigest(a.decision.Grant),
+			subject:    principal.Subject,
+			tenant:     principal.TenantID,
+			delegation: delegation,
+			expiresAt:  expiresAt,
 		}
 	}
 	if ok && p.GrantStore != nil {
 		now := execscope.Now(ctx)
-		if err := p.updateGrants(ctx, sessionID, func(grants []storedGrant) []storedGrant {
+		if err := p.updateGrants(ctx, principal.TenantID, sessionID, func(grants []storedGrant) []storedGrant {
 			grants = slices.DeleteFunc(grants, func(g storedGrant) bool { return g.expired(now) })
 			for _, g := range added {
 				if g.digest == "" || slices.ContainsFunc(grants, func(s storedGrant) bool {
-					return s.Hook == g.hook && s.Digest == g.digest && s.Subject == principal.Subject && s.Tenant == principal.TenantID
+					return s.Hook == g.hook && s.Digest == g.digest && s.Subject == principal.Subject && s.Tenant == principal.TenantID && slices.Equal(s.Delegation, delegation)
 				}) {
 					continue
 				}
-				grants = append(grants, storedGrant{Hook: g.hook, Digest: g.digest, Describe: g.grant.Describe(), Subject: principal.Subject, Tenant: principal.TenantID, ExpiresAt: g.expiresAt})
+				grants = append(grants, storedGrant{Hook: g.hook, Digest: g.digest, Describe: g.grant.Describe(), Subject: principal.Subject, Tenant: principal.TenantID, Delegation: delegation, ExpiresAt: g.expiresAt})
 			}
 			return grants
 		}); err != nil {
 			return err
 		}
 	}
-	p.addMemoryGrants(ctx, sessionID, added)
+	p.addMemoryGrants(ctx, principal.TenantID, sessionID, added)
 	return nil
 }
 
-func (p *Pipeline) addMemoryGrants(ctx context.Context, sessionID string, added []hookGrant) {
+func (p *Pipeline) addMemoryGrants(ctx context.Context, tenantID, sessionID string, added []hookGrant) {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
-	v, _ := p.grants.LoadOrStore(sessionID, &grantSet{})
+	v, _ := p.grants.LoadOrStore(grantStorageID(tenantID, sessionID), &grantSet{})
 	set := v.(*grantSet)
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	now := execscope.Now(ctx)
 	for _, g := range added {
 		if g.digest != "" && slices.ContainsFunc(set.grants, func(old hookGrant) bool {
-			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest && old.subject == g.subject && old.tenant == g.tenant
+			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest && old.subject == g.subject && old.tenant == g.tenant && slices.Equal(old.delegation, g.delegation)
 		}) {
 			continue
 		}
@@ -219,31 +229,66 @@ func (p *Pipeline) addMemoryGrants(ctx context.Context, sessionID string, added 
 	}
 }
 
+func grantMatchesFilter(filter interfaces.Principal, hasFilter bool, tenant, subject string, delegation []string) bool {
+	if !hasFilter {
+		return tenant == ""
+	}
+	if tenant != filter.TenantID {
+		return false
+	}
+	if filter.Subject != "" {
+		return subject == filter.Subject && slices.Equal(delegation, filter.DelegationChain)
+	}
+	if len(filter.DelegationChain) > 0 && !slices.Equal(delegation, filter.DelegationChain) {
+		return false
+	}
+	return true
+}
+
+func isCorruptGrantError(err error) bool {
+	if agentErrors.KindOf(err) == agentErrors.KindInvalidInput {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
 // Grants returns descriptions of the unexpired session-level grants of the
 // session, from memory and from GrantStore, for the host to display or check
-// before revoking.
+// before revoking. When ctx carries a Principal, results are scoped to that
+// principal's tenant, subject, and delegation chain; otherwise only un-tenanted
+// grants of the session are returned.
 func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, error) {
 	now := execscope.Now(ctx)
+	principal, ok := interfaces.PrincipalFrom(ctx)
+	hasFilter := ok && (principal.TenantID != "" || principal.Subject != "" || len(principal.DelegationChain) > 0)
 	var out []string
-	seen := map[[2]string]bool{}
-	for _, g := range p.grantSnapshot(sessionID) {
-		if g.expired(now) {
+	seen := map[[4]string]bool{}
+	dedupKey := func(hook, digest, subject string, delegation []string) [4]string {
+		return [4]string{hook, digest, subject, strings.Join(delegation, "\x00")}
+	}
+	for _, g := range p.grantSnapshot(principal.TenantID, sessionID) {
+		if g.expired(now) || !grantMatchesFilter(principal, hasFilter, g.tenant, g.subject, g.delegation) {
 			continue
 		}
 		if g.digest != "" {
-			seen[[2]string{g.hook, g.digest}] = true
+			seen[dedupKey(g.hook, g.digest, g.subject, g.delegation)] = true
 		}
 		out = append(out, g.grant.Describe())
 	}
 	if p.GrantStore == nil {
 		return out, nil
 	}
-	stored, err := p.loadGrants(ctx, sessionID)
+	stored, err := p.loadGrants(ctx, principal.TenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	for _, g := range stored {
-		key := [2]string{g.Hook, g.Digest}
+		if !grantMatchesFilter(principal, hasFilter, g.Tenant, g.Subject, g.Delegation) {
+			continue
+		}
+		key := dedupKey(g.Hook, g.Digest, g.Subject, g.Delegation)
 		if !g.expired(now) && !seen[key] {
 			seen[key] = true
 			out = append(out, g.Describe)
@@ -252,20 +297,59 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 	return out, nil
 }
 
-// RevokeGrants clears all session-level grants of the session, in memory and
-// in GrantStore. It overwrites the stored record without reading it, so it
-// also clears a record that can no longer be decoded. A grant recorded
-// concurrently with the revocation counts as recorded after it and survives.
+// RevokeGrants clears session-level grants of the session, in memory and
+// in GrantStore. When ctx carries a Principal, revocation is scoped to that
+// principal's tenant, subject, and delegation chain; otherwise only un-tenanted
+// grants of the session are cleared.
 func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err error) {
+	principal, ok := interfaces.PrincipalFrom(ctx)
+	hasFilter := ok && (principal.TenantID != "" || principal.Subject != "" || len(principal.DelegationChain) > 0)
+	id := grantStorageID(principal.TenantID, sessionID)
 	p.grantsMu.Lock()
-	p.grants.Delete(sessionID)
+	if !hasFilter {
+		p.grants.Delete(id)
+	} else if v, exists := p.grants.Load(id); exists {
+		set := v.(*grantSet)
+		set.mu.Lock()
+		set.grants = slices.DeleteFunc(set.grants, func(g hookGrant) bool {
+			return grantMatchesFilter(principal, true, g.tenant, g.subject, g.delegation)
+		})
+		empty := len(set.grants) == 0
+		set.mu.Unlock()
+		if empty {
+			p.grants.Delete(id)
+		}
+	}
 	p.grantsMu.Unlock()
 	if p.GrantStore == nil {
 		return nil
 	}
-	id := grantStorageID(sessionID)
 	if _, err := p.GrantStore.Load(ctx, id); errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if hasFilter && (principal.Subject != "" || len(principal.DelegationChain) > 0) {
+		unlock, err := p.GrantStore.Lock(ctx, id)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, unlock()) }()
+		grants, loadErr := p.loadGrants(ctx, principal.TenantID, sessionID)
+		if loadErr != nil {
+			if !isCorruptGrantError(loadErr) {
+				// 瞬态存储 I/O 错误直接向上返回，避免误清整租户持久授权。
+				return loadErr
+			}
+			// 版本不符或已损坏的记录无法按主体局部过滤，直接清空该租户会话记录。
+			return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: []byte("[]")})
+		}
+		filtered := slices.DeleteFunc(grants, func(g storedGrant) bool {
+			return grantMatchesFilter(principal, true, g.Tenant, g.Subject, g.Delegation)
+		})
+		data, err := json.Marshal(filtered)
+		if err != nil {
+			return err
+		}
+		return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: data})
 	}
 	// 不解析旧记录：版本不符或已损坏的记录也能被清除，否则该会话会一直报错。
 	unlock, err := p.GrantStore.Lock(ctx, id)

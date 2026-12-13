@@ -236,7 +236,11 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	attempt := 0
 	ctx = withTurnMigration(withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration)
 	before, counted := modelCacheCounts(ctx)
-	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: messages, MaxTokens: a.config.MaxTokens, Temperature: a.config.Temperature, TemperatureSet: a.config.TemperatureSet}
+	var temp float64
+	if a.config.TemperatureSet {
+		temp = a.config.Temperature
+	}
+	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: messages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
 	var turn *llm.StreamChunk
 	if slog != nil && slog.recallMode == plainMemoryMode {
 		slot, e := a.plainRecallSlot(ctx, messages)

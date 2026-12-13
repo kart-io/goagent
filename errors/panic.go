@@ -15,7 +15,12 @@ type PanicError struct {
 }
 
 // Error implements the error interface without embedding the recovered panic value or stack.
-func (e *PanicError) Error() string { return e.Op + " 发生 panic" }
+func (e *PanicError) Error() string {
+	if e == nil {
+		return "发生 panic"
+	}
+	return e.Op + " 发生 panic"
+}
 
 // Unwrap returns e.Value when the recovered panic value implements error.
 func (e *PanicError) Unwrap() error {
@@ -38,7 +43,7 @@ func (e *PanicError) IsFault() bool { return true }
 // after an inner recovery) it is returned as is, preserving the original
 // location and call stack.
 func NewPanicError(op string, value any) *PanicError {
-	if p, ok := value.(*PanicError); ok {
+	if p, ok := value.(*PanicError); ok && p != nil {
 		return p
 	}
 	return &PanicError{Op: op, Value: value, Stack: debug.Stack()}

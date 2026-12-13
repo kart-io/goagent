@@ -45,7 +45,7 @@ Experimental packages may change in any minor release. Breaking changes are stil
 
 ## Transitive exposure
 
-A stable package's exported API sometimes names a type from an experimental package, for example `builder.ContextConfig.LongTermMemory` (`*memory.Memory`) or `llm/common.BaseProvider.NewHTTPClient` (`*httpclient.Client`). Such a type is covered by the stable promise to the extent callers depend on it through the stable package, in one of three modes:
+A stable package's exported API sometimes names a type from an experimental package, for example `builder.ContextConfig.LongTermMemory` (`*memory.Memory`) or `codec/json.RawMessage`. Such a type is covered by the stable promise to the extent callers depend on it through the stable package, in one of three modes:
 
 | Mode | Applies to | Frozen |
 |---|---|---|
