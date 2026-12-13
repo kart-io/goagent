@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **持久授权换了存储键，旧授权不迁移**：`GrantStore` 里的会话授权由 `goagent/grants/<session>` 改存到 `goagent/grants/default/<session>`（无租户）或 `goagent/grants/tenant/<租户哈希>/<session>`。升级后旧记录不再命中，用户需要重新审批；旧记录也不会被 `RevokeGrants` 清理，需要宿主自行删除。
 - **`Pipeline.Grants` / `RevokeGrants` 按 ctx 里的 `Principal` 限域**：只处理该租户、主体与委托链下的授权；ctx 不带 `Principal` 时只处理无租户授权。宿主若用 `context.Background()` 在会话结束时吊销，租户下的授权不会被清除且不报错，须改为传入带 `Principal` 的 ctx。
-- **授权、审批合并、工具缓存与 spill 目录都并入委托链或主体**：子 Agent 不再复用父 Agent 的会话授权；`tools/middleware` 缓存不再跨租户、主体、委托链共享；带 `Principal` 的调用把溢出结果写到新的 `v2.` 会话目录，升级前落盘的溢出文件对这些调用不可读。`a2a/remote` 的 `contextID` 同样随租户与主体变化。
+- **授权、审批合并、工具缓存与 spill 目录都并入委托链或主体**：子 Agent 不再复用父 Agent 的会话授权；`tools/middleware` 缓存不再跨租户、主体、委托链共享；带 `Principal` 的调用把溢出结果写到新的 `v2.` 会话目录，升级前落盘的溢出文件对这些调用不可读。`a2a/remote` 工具派生的 `contextId` 与消息 ID 同样随租户与主体变化，升级前带 `Principal` 发起的远端任务升级后按不属于当前会话拒绝。
 - **`multiagent.Member.CanHandoffTo` 区分 nil 与空切片**：nil 表示不限制，非 nil 的空切片（例如配置里的 `can_handoff_to: []`）表示禁止全部交接，嵌套交接返回 `ErrHandoffDenied`。此前两者都按不限制处理。
 - **`AdversarialReviewer` 的持久执行键按轮次派生**：生成器与评审者改用 `round/<n>/generator|critic` 子键。升级前跑到一半的评审在升级后恢复时，已完成的轮次会重跑。
 - **`tools.Dispatcher` 默认中断策略的迁移办法**：没有声明 `ReadOnly: true` 的只读工具在崩溃恢复后返回 `durable.ErrOperationAttention`（`management` 记为 `unknown_effect`）等待人工核对，不再自动续跑；给这类工具的 `ToolMetadata` 补上 `ReadOnly: true` 即可恢复原行为。只给确实没有副作用的工具加：这个标记同时让工具免于污点审批、可被缓存，且不能再声明写回门禁。

@@ -323,3 +323,103 @@ func TestDurableResumeRequiresStableSession(t *testing.T) {
 	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
 	require.Len(t, p.sent(), 1, "会话变化后不能再发出消息")
 }
+
+func principalCtx(t *testing.T, base context.Context, p *interfaces.Principal) context.Context {
+	t.Helper()
+	if p == nil {
+		return base
+	}
+	ctx, err := interfaces.BindAuthority(base, *p, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	return ctx
+}
+
+// contextId 与 messageId 并入入站主体的租户与主体：同一主体重试不变，租户或主体不同则不同；没有主体时只由工具名与会话派生。
+func TestToolIdentifiersVaryWithPrincipal(t *testing.T) {
+	const name, session, key, callID = "remote_agent", "s1", "run-1", "call_0"
+	alice := &interfaces.Principal{TenantID: "t1", Subject: "alice"}
+	steps := []struct {
+		name      string
+		principal *interfaces.Principal
+		sameAs    int // 期望与第几步的两个 ID 相同，-1 表示与此前所有步骤都不同
+	}{
+		{"租户一的 alice", alice, -1},
+		{"同一主体重试", &interfaces.Principal{TenantID: "t1", Subject: "alice"}, 0},
+		{"同主体名不同租户", &interfaces.Principal{TenantID: "t2", Subject: "alice"}, -1},
+		{"同租户不同主体", &interfaces.Principal{TenantID: "t1", Subject: "bob"}, -1},
+		{"无主体", nil, -1},
+		{"无主体重试", nil, 4},
+	}
+	p, tool := newOwnershipTool(t)
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	base := durable.WithJournal(durable.WithExecutionKey(tools.WithSessionID(context.Background(), session), "parent"), store)
+	for _, s := range steps {
+		_, err := tool.Invoke(principalCtx(t, base, s.principal), &interfaces.ToolInput{CallID: callID, ExecutionKey: key, Args: map[string]any{"action": "send", "input": "hi"}})
+		require.NoError(t, err, s.name)
+	}
+	msgs := p.sent()
+	require.Len(t, msgs, len(steps))
+	for i, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			ctxID, msgID := msgs[i]["contextId"], msgs[i]["messageId"]
+			if s.sameAs >= 0 {
+				require.Equal(t, msgs[s.sameAs]["contextId"], ctxID)
+				require.Equal(t, msgs[s.sameAs]["messageId"], msgID)
+				return
+			}
+			for j := 0; j < i; j++ {
+				require.NotEqual(t, msgs[j]["contextId"], ctxID, "与第 %d 步的 contextId 不得相同", j)
+				require.NotEqual(t, msgs[j]["messageId"], msgID, "与第 %d 步的 messageId 不得相同", j)
+			}
+		})
+	}
+	t.Run("无主体时只由工具名与会话派生", func(t *testing.T) {
+		require.Equal(t, derivedID("goagent-ctx-", name, session), msgs[4]["contextId"])
+		require.Equal(t, derivedID("goagent-msg-", name, session, key, callID), msgs[4]["messageId"])
+	})
+}
+
+// 同一会话 ID 下，其他主体（不同主体、不同租户或无主体）不能经 get、cancel 与带 task_id 的 send 触达他人创建的任务。
+func TestToolRejectsTasksOfOtherPrincipalsInSameSession(t *testing.T) {
+	owner := &interfaces.Principal{TenantID: "t1", Subject: "alice"}
+	others := []struct {
+		name      string
+		principal *interfaces.Principal
+	}{
+		{"同租户其他主体", &interfaces.Principal{TenantID: "t1", Subject: "bob"}},
+		{"其他租户同主体名", &interfaces.Principal{TenantID: "t2", Subject: "alice"}},
+		{"无主体", nil},
+	}
+	actions := []struct {
+		name string
+		args func(taskID string) map[string]any
+	}{
+		{"get", func(id string) map[string]any { return map[string]any{"action": "get", "task_id": id} }},
+		{"cancel", func(id string) map[string]any { return map[string]any{"action": "cancel", "task_id": id} }},
+		{"接续 send", func(id string) map[string]any {
+			return map[string]any{"action": "send", "task_id": id, "input": "approve"}
+		}},
+	}
+	for _, o := range others {
+		for _, a := range actions {
+			t.Run(o.name+"/"+a.name, func(t *testing.T) {
+				p, tool := newOwnershipTool(t)
+				base := tools.WithSessionID(context.Background(), "s1")
+				out, err := invoke(principalCtx(t, base, owner), tool, "c1", map[string]any{"action": "send", "input": "hi"})
+				require.NoError(t, err)
+				taskID := string(out.Result.(*a2a.Task).ID)
+				before := len(p.methods())
+
+				_, err = invoke(principalCtx(t, base, o.principal), tool, "c2", a.args(taskID))
+
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "%v", err)
+				for _, m := range p.methods()[before:] {
+					require.Equal(t, "GetTask", m, "归属校验失败后不能再发出 %s", m)
+				}
+				_, err = invoke(principalCtx(t, base, owner), tool, "c3", map[string]any{"action": "get", "task_id": taskID})
+				require.NoError(t, err, "创建者仍可访问自己的任务")
+			})
+		}
+	}
+}
