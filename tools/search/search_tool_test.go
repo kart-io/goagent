@@ -386,3 +386,123 @@ func TestSearchTool_Metadata(t *testing.T) {
 		t.Error("Expected max_results in metadata")
 	}
 }
+
+func TestSearchTool_NilEngine(t *testing.T) {
+	tool := NewSearchTool(nil)
+	output, err := tool.Invoke(context.Background(), &interfaces.ToolInput{
+		Args: map[string]interface{}{"query": "golang"},
+	})
+	if err == nil {
+		t.Fatal("Expected error when search engine is nil")
+	}
+	if output == nil || output.Success {
+		t.Fatalf("Expected unsuccessful output, got %+v", output)
+	}
+}
+
+func TestSearchTool_InvalidMaxResults(t *testing.T) {
+	tool := NewSearchTool(NewMockSearchEngine())
+	cases := []struct {
+		name string
+		val  interface{}
+	}{
+		{name: "zero", val: float64(0)},
+		{name: "negative", val: float64(-3)},
+		{name: "fraction", val: 2.5},
+		{name: "string", val: "5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := tool.Invoke(context.Background(), &interfaces.ToolInput{
+				Args: map[string]interface{}{
+					"query":       "golang",
+					"max_results": tc.val,
+				},
+			})
+			if err == nil {
+				t.Fatalf("Expected validation error for max_results=%v", tc.val)
+			}
+			if output == nil || output.Success {
+				t.Fatalf("Expected unsuccessful output, got %+v", output)
+			}
+		})
+	}
+}
+
+func TestSearchTool_WhitespaceQuery(t *testing.T) {
+	tool := NewSearchTool(NewMockSearchEngine())
+	output, err := tool.Invoke(context.Background(), &interfaces.ToolInput{
+		Args: map[string]interface{}{"query": "   \t\n "},
+	})
+	if err == nil {
+		t.Fatal("Expected validation error for whitespace-only query")
+	}
+	if output == nil || output.Success {
+		t.Fatalf("Expected unsuccessful output, got %+v", output)
+	}
+}
+
+func TestMockSearchEngine_BoundsAndDefaults(t *testing.T) {
+	engine := NewMockSearchEngine()
+
+	// maxResults <= 0 返回空切片且不 panic
+	for _, n := range []int{0, -1} {
+		results, err := engine.Search(context.Background(), "anything", n)
+		if err != nil {
+			t.Fatalf("Unexpected error for maxResults=%d: %v", n, err)
+		}
+		if len(results) != 0 {
+			t.Fatalf("Expected 0 results for maxResults=%d, got %d", n, len(results))
+		}
+	}
+
+	// 默认结果也受 maxResults 截断
+	results, err := engine.Search(context.Background(), "unmatched", 1)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("Expected 1 default result, got %d", len(results))
+	}
+}
+
+func TestAggregatedSearchEngine_NilEnginesAndBounds(t *testing.T) {
+	// 全部为 nil 引擎时等同无引擎
+	emptyAgg := NewAggregatedSearchEngine(nil, nil)
+	if _, err := emptyAgg.Search(context.Background(), "test", 5); err == nil {
+		t.Fatal("Expected error when all engines are nil")
+	}
+
+	// 混入 nil 引擎时过滤并正常工作；timeout <= 0 回退默认值
+	e1 := NewMockSearchEngine()
+	e1.AddResponse("test", []SearchResult{
+		{Title: "Low", URL: "https://dup.example.com", Score: 0.4},
+	})
+	e2 := NewMockSearchEngine()
+	e2.AddResponse("test", []SearchResult{
+		{Title: "High", URL: "https://dup.example.com", Score: 0.95},
+	})
+
+	agg := NewAggregatedSearchEngineWithTimeout(0, nil, e1, nil, e2)
+	if agg.engineTimeout <= 0 {
+		t.Fatalf("Expected positive fallback timeout, got %v", agg.engineTimeout)
+	}
+
+	// maxResults <= 0 返回空切片且不 panic
+	emptyRes, err := agg.Search(context.Background(), "test", 0)
+	if err != nil {
+		t.Fatalf("Unexpected error for maxResults=0: %v", err)
+	}
+	if len(emptyRes) != 0 {
+		t.Fatalf("Expected 0 results for maxResults=0, got %d", len(emptyRes))
+	}
+
+	// 相同 URL 应保留更高分结果
+	res, err := agg.Search(context.Background(), "test", 5)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(res) != 1 || res[0].Score != 0.95 || res[0].Title != "High" {
+		t.Fatalf("Expected highest-score deduplicated result, got %+v", res)
+	}
+}

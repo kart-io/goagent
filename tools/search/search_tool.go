@@ -3,9 +3,11 @@ package search
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	shared "github.com/kart-io/goagent/constants"
@@ -74,13 +76,21 @@ func NewSearchTool(engine SearchEngine) *SearchTool {
 func (s *SearchTool) run(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	resp := tools.NewToolErrorResponse(s.Name())
 
+	if s.searchEngine == nil {
+		return resp.ExecutionError("search engine is not configured", nil, agentErrors.New(agentErrors.KindInvalidInput, "search engine is nil"))
+	}
+
 	query, ok := input.Args["query"].(string)
-	if !ok || query == "" {
+	if !ok || strings.TrimSpace(query) == "" {
 		return resp.ValidationError("query is required and must be a non-empty string", "field", "query")
 	}
 
 	maxResults := 5
-	if mr, ok := toolargs.Float64(input.Args["max_results"]); ok {
+	if raw, exists := input.Args["max_results"]; exists && raw != nil {
+		mr, ok := toolargs.Float64(raw)
+		if !ok || math.IsNaN(mr) || math.IsInf(mr, 0) || mr < 1 || mr != math.Trunc(mr) {
+			return resp.ValidationError("max_results must be a positive integer", "field", "max_results")
+		}
 		maxResults = int(mr)
 	}
 
@@ -101,6 +111,7 @@ func (s *SearchTool) run(ctx context.Context, input *interfaces.ToolInput) (*int
 //
 // 用于测试和演示
 type MockSearchEngine struct {
+	mu        sync.RWMutex
 	responses map[string][]SearchResult
 }
 
@@ -113,15 +124,27 @@ func NewMockSearchEngine() *MockSearchEngine {
 
 // AddResponse 添加模拟响应
 func (m *MockSearchEngine) AddResponse(query string, results []SearchResult) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.responses[strings.ToLower(query)] = results
 }
 
 // Search 执行模拟搜索
 func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if maxResults <= 0 {
+		return []SearchResult{}, nil
+	}
+
 	query = strings.ToLower(query)
 
 	// 检查是否有预设响应
-	if results, ok := m.responses[query]; ok {
+	m.mu.RLock()
+	results, ok := m.responses[query]
+	m.mu.RUnlock()
+	if ok {
 		if len(results) > maxResults {
 			return results[:maxResults], nil
 		}
@@ -129,7 +152,7 @@ func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults 
 	}
 
 	// 返回通用模拟结果
-	return []SearchResult{
+	defaults := []SearchResult{
 		{
 			Title:   fmt.Sprintf("Result for '%s' - Article 1", query),
 			URL:     fmt.Sprintf("https://example.com/article1?q=%s", url.QueryEscape(query)),
@@ -148,7 +171,11 @@ func (m *MockSearchEngine) Search(ctx context.Context, query string, maxResults 
 			PublishDate: time.Now().AddDate(0, -2, 0),
 			Score:       0.87,
 		},
-	}, nil
+	}
+	if len(defaults) > maxResults {
+		return defaults[:maxResults], nil
+	}
+	return defaults, nil
 }
 
 // AggregatedSearchEngine 聚合搜索引擎
@@ -161,18 +188,26 @@ type AggregatedSearchEngine struct {
 
 // NewAggregatedSearchEngine 创建聚合搜索引擎
 //
-// 使用默认超时时间（5秒）
+// 使用默认超时时间（5秒）；会自动忽略 nil 引擎。
 func NewAggregatedSearchEngine(engines ...SearchEngine) *AggregatedSearchEngine {
-	return &AggregatedSearchEngine{
-		engines:       engines,
-		engineTimeout: 5 * time.Second,
-	}
+	return NewAggregatedSearchEngineWithTimeout(5*time.Second, engines...)
 }
 
 // NewAggregatedSearchEngineWithTimeout 创建带自定义超时的聚合搜索引擎
+//
+// 当 timeout <= 0 时回退至默认 5 秒；会自动忽略 nil 引擎。
 func NewAggregatedSearchEngineWithTimeout(timeout time.Duration, engines ...SearchEngine) *AggregatedSearchEngine {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	filtered := make([]SearchEngine, 0, len(engines))
+	for _, e := range engines {
+		if e != nil {
+			filtered = append(filtered, e)
+		}
+	}
 	return &AggregatedSearchEngine{
-		engines:       engines,
+		engines:       filtered,
 		engineTimeout: timeout,
 	}
 }
@@ -184,6 +219,9 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if maxResults <= 0 {
+		return []SearchResult{}, nil
 	}
 
 	resultsChan := make(chan []SearchResult, len(a.engines))
@@ -235,9 +273,9 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 		return nil, agentErrors.New(agentErrors.KindInternal, "all search engines failed")
 	}
 
-	// 去重和排序
-	allResults = deduplicateResults(allResults)
+	// 先按分数降序排序再去重，确保相同 URL 保留更高分结果
 	allResults = sortResultsByScore(allResults)
+	allResults = deduplicateResults(allResults)
 
 	// 限制结果数量
 	if len(allResults) > maxResults {
