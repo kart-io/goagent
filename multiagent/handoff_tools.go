@@ -27,7 +27,8 @@ type Member struct {
 	// intersected with the parent scope and HandoffPacket.DelegatedScope (C5).
 	RoleScope interfaces.AuthorityScope
 	// CanHandoffTo lists downstream roles this member is permitted to hand off to.
-	// Every entry must name a member passed to the same HandoffTools call.
+	// Every entry must name a member passed to the same HandoffTools call. Nil
+	// leaves the member unrestricted; a non-nil empty slice forbids every handoff.
 	CanHandoffTo []string
 	// RevokeGrants is called on member exit or failure to revoke temporary
 	// SessionGrants or handles created for this subagent invocation.
