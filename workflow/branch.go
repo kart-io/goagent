@@ -127,7 +127,14 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 		go func() {
 			defer workers.Done()
 			for i := range jobs {
-				out, err := run(workCtx, i)
+				out, err := func() (res R, runErr error) {
+					defer func() {
+						if p := recover(); p != nil {
+							runErr = agentErrors.NewPanicError("workflow.branch", p)
+						}
+					}()
+					return run(workCtx, i)
+				}()
 				results <- done{index: i, out: out, err: err}
 			}
 		}()

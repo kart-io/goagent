@@ -27,7 +27,8 @@ type Member struct {
 	// intersected with the parent scope and HandoffPacket.DelegatedScope (C5).
 	RoleScope interfaces.AuthorityScope
 	// CanHandoffTo lists downstream roles this member is permitted to hand off to.
-	// Every entry must name a member passed to the same HandoffTools call.
+	// Every entry must name a member passed to the same HandoffTools call. Nil
+	// leaves the member unrestricted; a non-nil empty slice forbids every handoff.
 	CanHandoffTo []string
 	// RevokeGrants is called on member exit or failure to revoke temporary
 	// SessionGrants or handles created for this subagent invocation.
@@ -72,7 +73,8 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	// 链按工具集隔离：成员名只在本集合内有意义，嵌套的另一套 HandoffTools 从顶层起算。
 	chainKey := &handoffChainKey{}
 	for _, m := range members {
-		if len(m.CanHandoffTo) > 0 {
+		// 非 nil 空切片（[]string{}）显式表示禁止所有下游交接（Fail-Closed），与 nil（未配置策略）区分。
+		if m.CanHandoffTo != nil {
 			canHandoff[m.Name] = slices.Clone(m.CanHandoffTo)
 		}
 	}
@@ -151,7 +153,8 @@ var propagatedSentinels = []error{
 
 func propagates(ctx context.Context, err error) bool {
 	var panicErr *agentErrors.PanicError
-	if ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) || budget.IsBudgetStop(err) {
+	var stopErr *tools.StopError
+	if ctx.Err() != nil || durable.Waits(err) != nil || errors.As(err, &panicErr) || errors.As(err, &stopErr) || budget.IsBudgetStop(err) {
 		return true
 	}
 	for _, sentinel := range propagatedSentinels {

@@ -44,7 +44,7 @@ type fakeTool struct {
 	*tools.BaseTool
 	calls atomic.Int32
 	run   func(ctx context.Context, n int) (*interfaces.ToolOutput, error)
-	// single 为 true 时声明只执行一次（写工具）；concurrent 为 true 时声明可并发。
+	// single 为 true 时是写工具，否则声明只读（中断后自动重跑）；concurrent 为 true 时声明可并发。
 	single, concurrent bool
 }
 
@@ -57,7 +57,7 @@ func newFakeTool(name string, single, concurrent bool, run func(ctx context.Cont
 }
 
 func (f *fakeTool) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{ConcurrentSafe: f.concurrent}
+	return interfaces.ToolMetadata{ConcurrentSafe: f.concurrent, ReadOnly: !f.single}
 }
 
 // writeTool 声明 MaxAttempts 1：崩溃后不自动重跑。

@@ -127,7 +127,7 @@ func TestSessionLogDurableResume(t *testing.T) {
 			return nil, ctx.Err()
 		}
 		return &interfaces.ToolOutput{Success: true, Result: "found"}, nil
-	})
+	}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
 	build := func(model *scriptModel, st session.Store) *ConfigurableAgent {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, tool)
 		require.NoError(t, err)

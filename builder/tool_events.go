@@ -578,7 +578,8 @@ func (a *ConfigurableAgent) errorFeedback(ctx context.Context, err error) (*inte
 		return nil, false
 	}
 	var panicErr *agentErrors.PanicError
-	if durable.Waits(err) != nil || budget.IsBudgetStop(err) || errors.As(err, &panicErr) {
+	var stopErr *tools.StopError
+	if durable.Waits(err) != nil || budget.IsBudgetStop(err) || errors.As(err, &panicErr) || errors.As(err, &stopErr) {
 		return nil, false
 	}
 	return tools.Rejected(feedbackMessage(err), nil), true

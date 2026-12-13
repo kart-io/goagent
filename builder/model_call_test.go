@@ -185,3 +185,34 @@ func TestScopedPlainAgentsShareBudgetAndReplay(t *testing.T) {
 		require.Equal(t, 14, ledger.KnownTokens.TotalTokens)
 	}
 }
+
+type completionSaveFailure struct {
+	durable.Store
+	operationSaves int
+}
+
+func (s *completionSaveFailure) Save(ctx context.Context, id string, snapshot *durable.Snapshot) error {
+	if !strings.HasPrefix(id, "goagent/budget/") {
+		s.operationSaves++
+		if s.operationSaves == 2 {
+			return durable.ErrLeaseLost
+		}
+	}
+	return s.Store.Save(ctx, id, snapshot)
+}
+
+func TestModelUsageSurvivesCompletionSaveFailure(t *testing.T) {
+	file, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	store := &completionSaveFailure{Store: file}
+	c, err := budget.NewDurable(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 2}, store)
+	require.NoError(t, err)
+	ctx := budget.WithController(durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store), c)
+	m := nativeModel([]*llm.StreamChunk{{Delta: "answer"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 8}}})
+	_, err = readJournaledTurn(ctx, 0, m, &llm.CompletionRequest{}, nil, false, false, recallSlot{}, nil, func(AgentEvent) error { return nil })
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
+	require.Len(t, m.requests, 1)
+	s, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 8, s.KnownTokens.TotalTokens, "模型已返回的用量在完成态落盘失败后仍须入账")
+}

@@ -58,12 +58,15 @@ func (m *DynamicPromptMiddleware) OnBefore(ctx context.Context, request *Middlew
 	return request, nil
 }
 
+const minRateLimitSweepBuckets = 1024
+
 // RateLimiterMiddleware implements rate limiting
 type RateLimiterMiddleware struct {
 	*BaseMiddleware
 	maxRequests   int
 	windowSize    time.Duration
 	requestCounts map[string]*rateLimitWindow
+	sweepAt       int
 	mu            sync.RWMutex
 }
 
@@ -80,6 +83,7 @@ func NewRateLimiterMiddleware(maxRequests int, windowSize time.Duration) *RateLi
 		maxRequests:    maxRequests,
 		windowSize:     windowSize,
 		requestCounts:  make(map[string]*rateLimitWindow),
+		sweepAt:        minRateLimitSweepBuckets,
 	}
 }
 
@@ -92,6 +96,17 @@ func (m *RateLimiterMiddleware) OnBefore(ctx context.Context, request *Middlewar
 	defer m.mu.Unlock()
 
 	now := execscope.Now(ctx)
+	if m.sweepAt <= 0 {
+		m.sweepAt = minRateLimitSweepBuckets
+	}
+	if len(m.requestCounts) >= m.sweepAt {
+		for id, w := range m.requestCounts {
+			if now.Sub(w.windowStart) > m.windowSize {
+				delete(m.requestCounts, id)
+			}
+		}
+		m.sweepAt = max(minRateLimitSweepBuckets, len(m.requestCounts)*2)
+	}
 	window, exists := m.requestCounts[userID]
 
 	if !exists || now.Sub(window.windowStart) > m.windowSize {
@@ -247,12 +262,14 @@ func (m *TransformMiddleware) OnAfter(ctx context.Context, response *MiddlewareR
 // CircuitBreakerMiddleware implements circuit breaker pattern
 type CircuitBreakerMiddleware struct {
 	*BaseMiddleware
-	maxFailures     int
-	resetTimeout    time.Duration
-	failureCount    int
-	lastFailureTime time.Time
-	state           string // "closed", "open", "half-open"
-	mu              sync.RWMutex
+	maxFailures      int
+	resetTimeout     time.Duration
+	failureCount     int
+	lastFailureTime  time.Time
+	state            string // "closed", "open", "half-open"
+	halfOpenInFlight bool
+	halfOpenSince    time.Time
+	mu               sync.RWMutex
 }
 
 // NewCircuitBreakerMiddleware creates a circuit breaker middleware
@@ -267,26 +284,50 @@ func NewCircuitBreakerMiddleware(maxFailures int, resetTimeout time.Duration) *C
 
 // OnBefore checks if circuit is open
 func (m *CircuitBreakerMiddleware) OnBefore(ctx context.Context, request *MiddlewareRequest) (*MiddlewareRequest, error) {
+	now := execscope.Now(ctx)
+
 	m.mu.RLock()
 	state := m.state
 	lastFailure := m.lastFailureTime
+	inFlight := m.halfOpenInFlight
+	halfOpenSince := m.halfOpenSince
 	m.mu.RUnlock()
 
-	// Check circuit state
 	switch state {
+	case "closed":
+		return request, nil
 	case "open":
-		// Check if we should transition to half-open
-		if execscope.Now(ctx).Sub(lastFailure) > m.resetTimeout {
-			m.mu.Lock()
-			m.state = "half-open"
-			m.mu.Unlock()
-		} else {
+		if now.Sub(lastFailure) <= m.resetTimeout {
 			return nil, ErrCircuitOpen
 		}
 	case "half-open":
-		// Allow request to proceed (testing)
+		if inFlight && now.Sub(halfOpenSince) <= m.resetTimeout {
+			return nil, ErrCircuitOpen
+		}
+	}
+
+	// 写锁内双检，避免多个并发请求同时穿过 open->half-open 边界或覆盖最新 open 状态；
+	// 探针超过 resetTimeout 未回写（如下游 panic/提前中止）时回收槽位，防止永久锁死在 half-open。
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch m.state {
 	case "closed":
-		// Normal operation
+		return request, nil
+	case "open":
+		if now.Sub(m.lastFailureTime) > m.resetTimeout {
+			m.state = "half-open"
+			m.halfOpenInFlight = true
+			m.halfOpenSince = now
+			return request, nil
+		}
+		return nil, ErrCircuitOpen
+	case "half-open":
+		if m.halfOpenInFlight && now.Sub(m.halfOpenSince) <= m.resetTimeout {
+			return nil, ErrCircuitOpen
+		}
+		m.halfOpenInFlight = true
+		m.halfOpenSince = now
+		return request, nil
 	}
 
 	return request, nil
@@ -300,6 +341,7 @@ func (m *CircuitBreakerMiddleware) OnError(ctx context.Context, err error) error
 
 		m.failureCount++
 		m.lastFailureTime = execscope.Now(ctx)
+		m.halfOpenInFlight = false
 
 		if m.state == "half-open" {
 			// Failed in half-open state, go back to open
@@ -316,14 +358,25 @@ func (m *CircuitBreakerMiddleware) OnError(ctx context.Context, err error) error
 
 // OnAfter handles successful responses
 func (m *CircuitBreakerMiddleware) OnAfter(ctx context.Context, response *MiddlewareResponse) (*MiddlewareResponse, error) {
-	if response.Error == nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if response == nil || response.Error == nil {
 		// 成功关闭半开的熔断器，并清零连续失败计数
-		m.mu.Lock()
 		m.state = "closed"
 		m.failureCount = 0
-		m.mu.Unlock()
+		m.halfOpenInFlight = false
+		return response, nil
 	}
-
+	// 响应携带错误时释放半开探针槽位并按失败回退，防止 halfOpenInFlight 残留。
+	m.halfOpenInFlight = false
+	m.failureCount++
+	m.lastFailureTime = execscope.Now(ctx)
+	if m.state == "half-open" {
+		m.state = "open"
+		m.failureCount = m.maxFailures
+	} else if m.failureCount >= m.maxFailures {
+		m.state = "open"
+	}
 	return response, nil
 }
 

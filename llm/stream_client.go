@@ -87,35 +87,6 @@ func (u *Usage) Fields() usage.Fields {
 	return *u.KnownFields
 }
 
-// StreamOptions holds streaming options.
-type StreamOptions struct {
-	// BufferSize is the buffer size.
-	BufferSize int `json:"buffer_size"`
-
-	// IncludeUsage reports whether to include usage information.
-	IncludeUsage bool `json:"include_usage"`
-
-	// OnChunk is the chunk handling callback.
-	OnChunk func(*StreamChunk) error `json:"-"`
-
-	// OnComplete is the completion callback.
-	OnComplete func(string) error `json:"-"`
-
-	// OnError is the error callback.
-	OnError func(error) error `json:"-"`
-}
-
-// DefaultStreamOptions returns the default streaming options.
-func DefaultStreamOptions() *StreamOptions {
-	return &StreamOptions{
-		BufferSize:   100,
-		IncludeUsage: true,
-		OnChunk:      nil,
-		OnComplete:   nil,
-		OnError:      nil,
-	}
-}
-
 // StreamReader is a stream reader.
 //
 // It provides convenience methods for reading a stream.
@@ -228,23 +199,32 @@ func NewStreamWriter(out chan<- *StreamChunk) *StreamWriter {
 	}
 }
 
-// Write writes incremental content.
-func (w *StreamWriter) Write(delta string) error {
+// Write writes incremental content, returning ctx.Err() if ctx is canceled
+// before the consumer reads from the channel.
+func (w *StreamWriter) Write(ctx context.Context, delta string) error {
 	chunk := &StreamChunk{
 		Delta:     delta,
 		Index:     0,
-		Timestamp: time.Now(), // wallclock: StreamWriter 不持有 ctx，宿主自写的流按真实时间打戳。
+		Timestamp: time.Now(), // wallclock: StreamWriter 面向宿主自定义流按真实时间打戳。
 		Done:      false,
 	}
-
-	w.out <- chunk
-	return nil
+	select {
+	case w.out <- chunk:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-// WriteChunk writes a complete chunk.
-func (w *StreamWriter) WriteChunk(chunk *StreamChunk) error {
-	w.out <- chunk
-	return nil
+// WriteChunk writes a complete chunk, returning ctx.Err() if ctx is canceled
+// before the consumer reads from the channel.
+func (w *StreamWriter) WriteChunk(ctx context.Context, chunk *StreamChunk) error {
+	select {
+	case w.out <- chunk:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Close closes the stream.

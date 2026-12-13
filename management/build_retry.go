@@ -62,7 +62,7 @@ func nextAttemptNumber(ctx context.Context, reader Reader, task Task) (int, erro
 // kind 区分阻塞原因：build_unavailable 为可重试构建失败，session_locked 为执行锁仍被旧租约占用。
 func (w *Worker) blockBuild(ctx context.Context, c Command, original Task, attempt Attempt, claim buildClaim, kind string) error {
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
-		owner, err := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
+		owner, err := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
 		if err != nil || owner.OwnerID != w.id {
 			return ErrManagementOwner
 		}

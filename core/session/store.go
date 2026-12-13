@@ -25,17 +25,17 @@ import (
 //     if every Expected matches, and either all are visible or none are,
 //     including after a crash. The return values correspond one-to-one with
 //     batches and are each session's last sequence number after the append. If
-//     any Expected does not match it returns ErrConflict without writing.
+//     any Expected does not match it returns ErrSessionConflict without writing.
 //     Duplicate IDs are rejected without writing; empty batches do nothing; a
 //     batch with empty Events only takes part in the comparison. On errors with
 //     an unknown commit outcome (such as a dropped connection), the caller must
 //     Read again to find out.
 //   - Read returns events with sequence numbers greater than after, reading
 //     complete events of successful Appends; when the session does not exist it
-//     returns ErrNotFound.
+//     returns ErrSessionNotFound.
 //   - Fork copies the events in src with sequence numbers not greater than upTo
 //     verbatim into a new session dst (all events when upTo is 0); if dst
-//     already exists it returns ErrExists.
+//     already exists it returns ErrSessionExists.
 //   - Lock locks a name within a session with the same semantics as
 //     durable.Store.Lock (waits until acquired, is not reentrant, is released
 //     within bounded time after the holder exits, and returns an error wrapping

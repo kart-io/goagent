@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
@@ -197,6 +200,14 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
+			// 未经 Dispatcher 包装的直连工具仍须扣减根预算中的工具调用额度。
+			if !interfaces.DescribeTool(tool).DurableCalls {
+				if controller, ok := budget.FromContext(ctx); ok {
+					if err := controller.ReserveTool(ctx, uuid.NewString()); err != nil {
+						return nil, err
+					}
+				}
+			}
 			// 创建工具输入
 			toolInput := &interfaces.ToolInput{
 				CallID: call.ID,

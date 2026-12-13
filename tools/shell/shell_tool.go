@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	shared "github.com/kart-io/goagent/constants"
@@ -121,13 +122,17 @@ func (s *ShellTool) DurableOperationPolicy() durable.OperationPolicy {
 const UnlimitedOutput = -1
 
 // limitedBuffer 只保留前 limit 字节（0 表示不限），其余照常消费，避免子进程因管道写满而阻塞。
+// os/exec 的拷贝协程在 WaitDelay 返回后仍可能并发写入，因此以互斥锁保护并通过 snapshot 读取。
 type limitedBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	limit     int
 	truncated bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.limit <= 0 {
 		return b.buf.Write(p)
 	}
@@ -137,6 +142,12 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) snapshot() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String(), b.truncated
 }
 
 // run 执行 shell 命令
@@ -235,7 +246,9 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 		err = errors.Join(err, ctxErr)
 	}
 
-	outputStr := output.buf.String()
+	// 先清理进程组，再对输出缓冲做持锁快照，避免 WaitDelay 返回后后台拷贝协程与读取并发竞争。
+	_ = processgroup.Kill(cmd)
+	outputStr, truncated := output.snapshot()
 	success := err == nil && exitCode == 0
 
 	result := map[string]interface{}{
@@ -244,7 +257,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 		"output":    outputStr,
 		"exit_code": exitCode,
 		"duration":  duration.String(),
-		"truncated": output.truncated,
+		"truncated": truncated,
 	}
 
 	if !success {
@@ -315,9 +328,13 @@ func (s *ShellTool) ExecuteScript(ctx context.Context, scriptPath string, args [
 		return output, err
 	}
 
+	shellCmd := "bash"
+	if !s.allowedCommands["bash"] {
+		shellCmd = "sh"
+	}
 	return s.Invoke(ctx, &interfaces.ToolInput{
 		Args: map[string]interface{}{
-			"command": "bash",
+			"command": shellCmd,
 			"args":    append([]string{scriptPath}, args...),
 		},
 	})

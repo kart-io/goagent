@@ -10,6 +10,7 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -374,6 +375,67 @@ func TestRunIsolatedFactoryErrorPaths(t *testing.T) {
 			if tt.wantKind != "" {
 				require.Equal(t, tt.wantKind, agentErrors.KindOf(err))
 			}
+		})
+	}
+}
+
+// 有 durable journal 时，生成器与评审者的执行键按轮次派生为 round/<n>/generator 与 round/<n>/critic；
+// 没有 journal 时沿用调用方的执行键。
+func TestAdversarialReviewDerivesRoundExecutionKeys(t *testing.T) {
+	const parent = "review-parent"
+	tests := []struct {
+		name    string
+		journal bool
+	}{
+		{"有 journal 按轮次派生子键", true},
+		{"无 journal 沿用调用方执行键", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var genKeys, criticKeys []string
+			var s sessions
+			gen := s.fake(func(ctx context.Context, _ any) (any, error) {
+				genKeys = append(genKeys, durable.ExecutionKey(ctx))
+				return "draft", nil
+			})
+			critic := s.fake(func(ctx context.Context, _ any) (any, error) {
+				criticKeys = append(criticKeys, durable.ExecutionKey(ctx))
+				// 第一轮阻塞以触发第二轮。
+				if len(criticKeys) == 1 {
+					return `{"issues":[{"severity":"high","description":"fix","blocking":true}]}`, nil
+				}
+				return `{"issues":[{"severity":"low","description":"nit"}]}`, nil
+			})
+			rev, err := NewAdversarialReview(AdversarialReviewConfig{
+				Generator: gen, Critic: critic, GeneratorClientID: "gen-model", CriticClientID: "critic-model", MaxRounds: 2,
+			})
+			require.NoError(t, err)
+
+			ctx := durable.WithExecutionKey(context.Background(), parent)
+			if tt.journal {
+				store, err := durable.NewFileStore(t.TempDir())
+				require.NoError(t, err)
+				ctx = durable.WithJournal(ctx, store)
+			}
+			res, err := rev.Run(ctx, HandoffPacket{Goal: state.GoalAnchor{Objective: "draft"}})
+			require.NoError(t, err)
+			require.Equal(t, 2, res.Rounds)
+
+			if !tt.journal {
+				require.Equal(t, []string{parent, parent}, genKeys)
+				require.Equal(t, []string{parent, parent}, criticKeys)
+				return
+			}
+			require.Equal(t, []string{
+				durable.ChildKey(parent, "round/1/generator"),
+				durable.ChildKey(parent, "round/2/generator"),
+			}, genKeys)
+			require.Equal(t, []string{
+				durable.ChildKey(parent, "round/1/critic"),
+				durable.ChildKey(parent, "round/2/critic"),
+			}, criticKeys)
+			require.NotEqual(t, genKeys[0], genKeys[1])
+			require.NotEqual(t, genKeys[0], criticKeys[0])
 		})
 	}
 }

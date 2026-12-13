@@ -1,9 +1,11 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -16,14 +18,17 @@ import (
 // one by one, and rewritten history is recorded as one history/rewrite. Only
 // one Recorder should write messages to a session at a time; boundary/snapshot
 // events appended by other writers in the meantime are skipped, and events of
-// other types make writes return ErrConflict.
+// other types make writes return ErrSessionConflict.
 type Recorder struct {
-	store  Store
-	id     string
-	seq    int64
-	events []Event // 不含 boundary/snapshot
-	system string
-	tools  string
+	store        Store
+	id           string
+	seq          int64
+	events       []Event // 不含 boundary/snapshot
+	system       string
+	tools        string
+	derived      []Entry
+	derivedValid bool
+	deriveErr    error
 }
 
 // OpenRecorder reads all events of a session (empty if the session does not
@@ -56,7 +61,33 @@ func (r *Recorder) absorb(events []Event) {
 			r.tools = string(ev.Data)
 		}
 		r.events = append(r.events, ev)
+		// session/rewind 与中止轮次的 turn/end（Aborted: true）均会撤销此前区间，必须使增量缓存失效。
+		if undoes(ev) {
+			r.derivedValid = false
+			r.derived = nil
+			r.deriveErr = nil
+			continue
+		}
+		if r.derivedValid && r.deriveErr == nil {
+			next, err := applyDerivedEvent(r.derived, ev)
+			if err != nil {
+				r.deriveErr = err
+				r.derived = nil
+			} else {
+				r.derived = next
+			}
+		}
 	}
+}
+
+func (r *Recorder) currentEntries() ([]Entry, error) {
+	if !r.derivedValid {
+		entries, err := Derive(r.events)
+		r.derived = entries
+		r.deriveErr = err
+		r.derivedValid = true
+	}
+	return r.derived, r.deriveErr
 }
 
 // Seq returns the last known sequence number.
@@ -132,7 +163,7 @@ func (r *Recorder) SyncTools(ctx context.Context, tools []ToolDefinition) error 
 // (excluding system). tools gives tool result information keyed by tool call
 // ID.
 func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[string]ToolMeta) error {
-	entries, err := Derive(r.events)
+	entries, err := r.currentEntries()
 	if err != nil {
 		return err
 	}
@@ -189,40 +220,90 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 // recovering durable run that has replayed up to a previously recorded position
 // does not need to record again.
 func (r *Recorder) Replayed(from int64, messages []llm.Message) (bool, error) {
+	var entries []Entry
+	var applyErr error
 	for i, ev := range r.events {
+		if undoes(ev) {
+			// Rewind 与中止轮次的 turn/end 会撤销此前区间，按前缀重算以保持精确语义（同时可清除被撤销的损坏事件错误）。
+			entries, applyErr = Derive(r.events[:i+1])
+		} else if applyErr == nil {
+			entries, applyErr = applyDerivedEvent(entries, ev)
+		}
 		if ev.Seq < from {
 			continue
 		}
-		derived, err := DeriveMessages(r.events[:i+1])
-		if err != nil {
-			return false, err
+		if applyErr != nil {
+			return false, applyErr
 		}
-		if len(derived) == len(messages) && sameMessages(derived, messages) {
+		if len(entries) == len(messages) && sameEntryMessages(entries, messages) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func sameMessages(a, b []llm.Message) bool {
-	for i := range a {
-		if !sameMessage(a[i], b[i]) {
+func sameEntryMessages(entries []Entry, messages []llm.Message) bool {
+	for i := range entries {
+		if !sameMessage(entries[i].Message, messages[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-// sameMessage 按 JSON 编码比较：日志中的消息经过编解码，空切片与 nil 等差异不算改写。
+// sameMessage 比较日志里的消息与内存里的消息。日志消息经过 JSON 编码，非法 UTF-8 已被替换，
+// 所以字段不等时再按编码后的形态比一次；只有含非法 UTF-8 的消息会在每次比对时走到编码。
 func sameMessage(a, b llm.Message) bool {
+	if sameMessageFields(a, b) {
+		return true
+	}
 	x, err1 := json.Marshal(a)
 	y, err2 := json.Marshal(b)
-	return err1 == nil && err2 == nil && string(x) == string(y)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// sameMessageFields 逐字段比较（忽略 nil 切片与空切片差异），不做 JSON 编解码。
+func sameMessageFields(a, b llm.Message) bool {
+	if a.Role != b.Role ||
+		a.Content != b.Content ||
+		a.Name != b.Name ||
+		a.ReasoningContent != b.ReasoningContent ||
+		a.ToolCallID != b.ToolCallID {
+		return false
+	}
+	if len(a.ToolCalls) != len(b.ToolCalls) || !slices.Equal(a.ToolCalls, b.ToolCalls) {
+		return false
+	}
+	if len(a.Images) != len(b.Images) || !slices.Equal(a.Images, b.Images) {
+		return false
+	}
+	return sameProviderState(a.ProviderState, b.ProviderState)
+}
+
+func sameProviderState(a, b *llm.ProviderState) bool {
+	aEmpty := a == nil || (a.Provider == "" && len(a.Data) == 0)
+	bEmpty := b == nil || (b.Provider == "" && len(b.Data) == 0)
+	if aEmpty && bEmpty {
+		return true
+	}
+	if aEmpty != bEmpty {
+		return false
+	}
+	if a.Provider != b.Provider {
+		return false
+	}
+	if bytes.Equal(a.Data, b.Data) {
+		return true
+	}
+	// JSON 原始字节格式不同（如空格/键序）时回退规范化编码比对。
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
 // Rewind rewinds the session to the state where messages after sequence number
 // to are masked. expected is the last sequence number the caller saw (CAS): if
-// new writes happened in between it returns ErrConflict, and the caller should
+// new writes happened in between it returns ErrSessionConflict, and the caller should
 // look again before deciding. Masked events remain in the journal, and durable
 // operation snapshots are unaffected.
 func Rewind(ctx context.Context, store Store, id string, to, expected int64) (int64, error) {

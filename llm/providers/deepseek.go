@@ -15,6 +15,20 @@ import (
 	"github.com/kart-io/goagent/utils/httpclient"
 )
 
+func restyResponseToHTTPError(resp *resty.Response) common.HTTPError {
+	headers := make(map[string]string)
+	for k, v := range resp.Header() {
+		if len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+	return common.HTTPError{
+		StatusCode: resp.StatusCode(),
+		Body:       resp.String(),
+		Headers:    headers,
+	}
+}
+
 // DeepSeekProvider implements LLM interface for DeepSeek
 type DeepSeekProvider struct {
 	*common.BaseProvider
@@ -46,15 +60,19 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 		return nil, err
 	}
 
-	// Use the common.BaseProvider's NewHTTPClient method
-	client := base.NewHTTPClient(common.HTTPClientConfig{
-		Timeout: base.GetTimeout(),
-		Headers: map[string]string{
-			"Content-Type":  "application/json",
-			"Accept":        "application/json",
-			"Authorization": "Bearer " + base.Config.APIKey,
-		},
-		BaseURL: base.Config.BaseURL,
+	headers := map[string]string{
+		"Content-Type":  "application/json",
+		"Accept":        "application/json",
+		"Authorization": "Bearer " + base.Config.APIKey,
+	}
+	for k, v := range base.Config.CustomHeaders {
+		headers[k] = v
+	}
+	client := httpclient.GetOrCreateClient(&httpclient.Config{
+		Timeout:    base.GetTimeout(),
+		Headers:    headers,
+		BaseURL:    base.Config.BaseURL,
+		HTTPClient: base.Config.HTTPClient,
 	})
 
 	provider := &DeepSeekProvider{
@@ -159,7 +177,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint, model string, 
 
 		if !resp.IsSuccess() {
 			// Use shared HTTP error mapping
-			httpErr := common.RestyResponseToHTTPError(resp)
+			httpErr := restyResponseToHTTPError(resp)
 			return nil, common.MapHTTPError(httpErr, p.ProviderName(), model, func(body string) string {
 				// Extract error message from DeepSeek response if possible
 				var errorResp struct {

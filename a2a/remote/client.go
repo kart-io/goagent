@@ -277,9 +277,14 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 		if sessionID == "" {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 工具需要会话 ID 才能界定任务归属")
 		}
-		contextID := derivedID("goagent-ctx-", name, sessionID)
 		var result any
 		principal, hasPrincipal := interfaces.PrincipalFrom(ctx)
+		// 归属按入站主体界定，同名会话在不同租户或主体下不共用 contextId 与消息 ID。
+		owner := []string{name, sessionID}
+		if hasPrincipal && (principal.TenantID != "" || principal.Subject != "") {
+			owner = []string{principal.TenantID, principal.Subject, name, sessionID}
+		}
+		contextID := derivedID("goagent-ctx-", owner...)
 		if hasPrincipal && principal.Valid() {
 			if o.delegationRole != "" {
 				principal = principal.Delegate(o.delegationRole)
@@ -336,7 +341,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			durableSend := o.durableInput != nil && durable.CanWait(ctx)
 			// 供应方 CallID 可能跨轮复用（如每轮都从 call_0 开始）；Builder 只在有日志时给 CallID 加轮次，
 			// 所以只有日志、执行键与 CallID 齐备时才能唯一标识一次调用。
-			messageID := derivedID("goagent-msg-", name, sessionID, in.ExecutionKey, in.CallID)
+			messageID := derivedID("goagent-msg-", append(slices.Clip(owner), in.ExecutionKey, in.CallID)...)
 			if in.CallID == "" || in.ExecutionKey == "" || !durable.HasJournal(ctx) {
 				if durableSend {
 					return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 持久发送需要 CallID 与执行键")

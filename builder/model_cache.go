@@ -64,9 +64,9 @@ func (mc ModelCache) tagged() (interfaces.TaggedCache, bool) {
 	return t, ok
 }
 
-// Eraser returns the callback for memory.Config.OnErase; it is nil when Erase
-// is EraseOff or the cache does not support deletion by tag.
-func (mc ModelCache) Eraser() memory.EraseFunc {
+// Eraser returns a tag-deletion callback compatible with memory.Config.OnErase;
+// it is nil when Erase is EraseOff or the cache does not support deletion by tag.
+func (mc ModelCache) Eraser() func(ctx context.Context, ns []string, scope string) error {
 	t, ok := mc.tagged()
 	if !ok || mc.Erase == EraseOff {
 		return nil

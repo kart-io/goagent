@@ -44,18 +44,15 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 	// Explicit backend prevents ambient Vertex settings from changing authentication.
 	// No implicit SDK retries: one provider invocation is one upstream request.
 	attempts := int32(1)
-	timeout := base.GetTimeout()
 	headers := http.Header{}
 	for key, value := range base.Config.CustomHeaders {
 		headers.Set(key, value)
 	}
-	var httpClient *http.Client
-	if injected := base.Config.HTTPClient; injected != nil {
-		httpClient = &http.Client{Transport: injected.Transport, CheckRedirect: injected.CheckRedirect}
-	}
+	// 与 OpenAI/Anthropic/DeepSeek 对齐：WithTimeout 仅限制响应头等待，流式生命周期由 StreamIdleTimeout/StreamTimeout 控制。
+	httpClient := responseHeaderTimeoutClient(base.GetTimeout(), nil, base.Config.HTTPClient)
 	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey: base.Config.APIKey, Backend: genai.BackendGeminiAPI, HTTPClient: httpClient,
-		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, Timeout: &timeout, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
+		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
 	})
 	if err != nil {
 		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "gemini_provider")
@@ -236,7 +233,6 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := p.WithTimeout(ctx)
 	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
 	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(watch.ctx, p.GetModel(req.Model), contents, cfg))
 	first, err, ok := geminiSDKNext(next)
@@ -246,7 +242,6 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			err = stall
 		}
 		watch.stop()
-		cancel()
 		if err == nil {
 			return nil, io.ErrUnexpectedEOF
 		}
@@ -258,7 +253,6 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 	out := make(chan *agentllm.StreamChunk, 1)
 	go func() {
 		defer close(out)
-		defer cancel()
 		defer watch.stop()
 		defer stop()
 		index := 0

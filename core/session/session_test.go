@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -438,6 +439,47 @@ func TestArchived(t *testing.T) {
 				got = append(got, e.Message.Content)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// 日志里的消息经过 JSON 编码，非法 UTF-8 已被替换；未改动的会话不应因此被判成改写。
+func TestSyncInvalidUTF8IsNotARewrite(t *testing.T) {
+	ctx := context.Background()
+	call := llm.ToolCall{ID: "c1", Type: "function"}
+	call.Function.Name, call.Function.Arguments = "lookup", "{\"q\":\"\xe4\xb8\"}"
+	convo := []llm.Message{
+		llm.UserMessage("截断\xe4\xb8"),
+		{Role: "assistant", ReasoningContent: "\xff", ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolCallID: "c1", Content: "二进制\xff\xfe输出"},
+	}
+	for name, open := range map[string]func(Store) *Recorder{
+		"同一 Recorder": nil,
+		"重新打开": func(s Store) *Recorder {
+			r, _, err := OpenRecorder(ctx, s, "s")
+			require.NoError(t, err)
+			return r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewMemoryStore()
+			r, _, err := OpenRecorder(ctx, s, "s")
+			require.NoError(t, err)
+			require.NoError(t, r.Sync(ctx, convo, nil))
+			seq := r.Seq()
+			if open != nil {
+				r = open(s)
+			}
+			require.NoError(t, r.Sync(ctx, convo, nil))
+			require.Equal(t, seq, r.Seq(), "未改动的会话不追加事件")
+			ok, err := r.Replayed(0, convo)
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			changed := slices.Clone(convo)
+			changed[2].Content = "二进制\xff输出"
+			require.NoError(t, r.Sync(ctx, changed, nil))
+			require.Greater(t, r.Seq(), seq, "真实改动仍记为改写")
 		})
 	}
 }

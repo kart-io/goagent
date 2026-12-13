@@ -53,8 +53,9 @@ func IsolateMember(ctx context.Context, member Member, pkt HandoffPacket) (child
 		}
 	}
 
-	cleanup = func(cctx context.Context) error {
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(cctx), shared.DefaultSessionCleanupTimeout)
+	cleanup = func(_ context.Context) error {
+		// 基于 childCtx 派生清理上下文，保留子 Agent 的 DelegationChain，避免吊销时误伤父 Agent 授权。
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(childCtx), shared.DefaultSessionCleanupTimeout)
 		defer cancel()
 		var errs error
 		if member.RevokeGrants != nil {

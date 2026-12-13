@@ -136,7 +136,7 @@ func (s *Store) write(ctx context.Context, call *tools.Call, data []byte) (strin
 	// 文件名映射有损且 CallID 可能跨轮复用，只创建不覆盖：同名时换带随机后缀的名字，
 	// 已交给模型的 spill_path 始终指向自己的内容。
 	stem := fitName(sanitize(call.Tool)+"-"+sanitize(id), maxNameBytes-suffixBytes-len(".txt"))
-	dir := sessionDir(call.SessionID)
+	dir := sessionDirFor(ctx, call.SessionID)
 	// 先以 0o700 建会话目录，LocalFS 按工作区惯例建的目录对其他用户可读。
 	if err := os.MkdirAll(filepath.Join(s.Dir(), dir), 0o700); err != nil {
 		return "", err
@@ -177,13 +177,27 @@ func fitName(s string, limit int) string {
 
 // sessionDirVersion 是会话目录名的版本段。升级前的目录名不含 "."，带版本段的目录名不会与之相同，
 // 旧版留下的文件不会被新版会话读到；目录规则再变时换版本段。
-const sessionDirVersion = "v1."
+const (
+	sessionDirVersion       = "v1."
+	scopedSessionDirVersion = "v2."
+)
 
-// sessionDir 把会话 ID 映射为会话目录名，read_spill 据此只放行本会话的文件。目录名为版本段、可读前缀、"." 与原 ID
-// 哈希的 32 位十六进制，只含小写 ASCII 字母、数字与 "_-."：大小写折叠与 Unicode 规范化对它都不起作用，
-// 不同 ID 在大小写或规范化不敏感的文件系统上也落到不同目录。前缀只为便于排查，区分会话靠哈希。
-func sessionDir(id string) string {
-	prefix := strings.Map(func(r rune) rune {
+// sessionDirFor 在 ctx 带有 Principal（TenantID 或 Subject）时按租户+主体+会话隔离目录（v2.），
+// 防止多租户共享同一 spill.Store 且 SessionID 碰撞时跨租户读取；无 Principal 时沿用 v1. 规则。
+func sessionDirFor(ctx context.Context, id string) string {
+	p, ok := interfaces.PrincipalFrom(ctx)
+	if !ok || (p.TenantID == "" && p.Subject == "") {
+		return sessionDir(id)
+	}
+	prefix := sanitizeSessionPrefix(id)
+	material := fmt.Sprintf("%d:%s\x00%d:%s\x00%s", len(p.TenantID), p.TenantID, len(p.Subject), p.Subject, id)
+	sum := sha256.Sum256([]byte(material))
+	tag := "." + hex.EncodeToString(sum[:16])
+	return scopedSessionDirVersion + truncate(prefix, maxNameBytes-len(scopedSessionDirVersion)-len(tag)) + tag
+}
+
+func sanitizeSessionPrefix(id string) string {
+	return strings.Map(func(r rune) rune {
 		switch {
 		case 'a' <= r && r <= 'z', '0' <= r && r <= '9', r == '_', r == '-':
 			return r
@@ -193,6 +207,13 @@ func sessionDir(id string) string {
 			return '_'
 		}
 	}, id)
+}
+
+// sessionDir 把会话 ID 映射为会话目录名，read_spill 据此只放行本会话的文件。目录名为版本段、可读前缀、"." 与原 ID
+// 哈希的 32 位十六进制，只含小写 ASCII 字母、数字与 "_-."：大小写折叠与 Unicode 规范化对它都不起作用，
+// 不同 ID 在大小写或规范化不敏感的文件系统上也落到不同目录。前缀只为便于排查，区分会话靠哈希。
+func sessionDir(id string) string {
+	prefix := sanitizeSessionPrefix(id)
 	sum := sha256.Sum256([]byte(id))
 	tag := "." + hex.EncodeToString(sum[:16])
 	return sessionDirVersion + truncate(prefix, maxNameBytes-len(sessionDirVersion)-len(tag)) + tag
@@ -292,7 +313,7 @@ func (s *Store) ReadTool() interfaces.Tool {
 			// 只接受本会话目录下 write 能写出的单个文件名，不做路径归一化：".."、多余路径段与绝对路径都可能绕回其他会话目录；
 			// 含 NUL 或超长的名字会让系统调用报错并带出宿主绝对路径；写入中途的临时文件不以 .txt 结尾。
 			// 拒绝与文件不存在同文，模型无法借此探测其他会话的文件。
-			file, ok := strings.CutPrefix(name, sessionDir(tools.SessionIDFrom(ctx))+"/")
+			file, ok := strings.CutPrefix(name, sessionDirFor(ctx, tools.SessionIDFrom(ctx))+"/")
 			if !ok || len(file) > maxNameBytes || !strings.HasSuffix(file, ".txt") || strings.ContainsAny(file, "/\\\x00") {
 				return notExist, nil
 			}
@@ -319,7 +340,10 @@ func (s *Store) ReadTool() interfaces.Tool {
 				result["note"] = res.note
 			}
 			return &interfaces.ToolOutput{Success: true, Result: result}, nil
-		})
+		}).WithMetadata(interfaces.ToolMetadata{
+		ReadOnly:        true,
+		UntrustedOutput: true,
+	})
 }
 
 type page struct {

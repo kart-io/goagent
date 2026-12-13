@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增与优化
+
+- **`builder.ConfigurableAgent.StartWithEvents`**：在保持 `Handle`（`Steer`/`Inject`/`Redirect`/`Followup`）在线控制的同时，通过回调函数接收全部实时流式 `AgentEvent`（内置回调 panic 保护）。
+- **`core/session.Recorder` 增量派生与零分配比对**：历史未变时 `Sync` 不再分配内存（历史里有含非法 UTF-8 的消息时，这些消息每次比对仍要编码），`BenchmarkSessionHistory` 的“不变同步”在 100–10000 条消息下快约 70x–110x（追加与重写同步约 2x–70x，视存储而定）；`Replayed` 降至单趟 $O(N)$。
+- **跨 Provider 契约与安全/并发加固**：统一 `GeminiProvider` 响应头超时语义并挂载 `testing/llmtest` 契约套件；加固 `core/durable.Do` 落盘失败隔离、`PreStop` 急停豁免、`Pipeline`/`spill`/`Caching`/`a2a` 多租户与委托链隔离、`Spec.Tools` 预算扣减、`ShellTool` 输出缓冲锁、`Handle` 无锁 I/O、`core/middleware` 懒清理与熔断双检、`contextpolicy.Offload` 分片锁、`management` 属主围栏与锁序、`scripts/check_api_compat.sh` fail-closed。
+
+### 破坏性变更（稳定包与实验包 v1.0.0 冻结前清理）
+
+- **解除稳定包对 `resty/v2` 与 `utils/httpclient` 的传递暴露**：从 `llm/common` 移除 `BaseProvider.NewHTTPClient`、`HTTPClientConfig` 与 `RestyResponseToHTTPError`（由 `llm/providers` 内部按需构造 HTTP 客户端），`llm/common` 不再依赖 `resty/v2` 或 `utils/httpclient`，`scripts/api-exposure.txt` 全部 `full` 冻结项清零。
+- **`builder.ModelCache.Eraser()`**：返回类型由具名 `memory.EraseFunc` 改为等价标准函数签名 `func(ctx context.Context, ns []string, scope string) error`，解除 `scripts/api-exposure.txt` 对 `memory.EraseFunc` 的 `full` 冻结（可直接赋值给 `memory.Config.OnErase`，调用方无需改动）。
+- **`llm` 清理**：删除零消费的 `llm.StreamOptions` 与 `llm.DefaultStreamOptions`；`llm.StreamWriter.Write` / `WriteChunk` 新增 `ctx context.Context` 首参以避免消费者取消后发送阻塞。
+- **`tools.Dispatcher` 写工具默认中断策略收紧为 Fail-Closed**：未实现 `DurablePolicyProvider` 的工具默认 `RetryInterrupted` 改为按 `ToolMetadata.ReadOnly` 决定；非只读工具崩溃恢复不再自动重跑外部副作用，需显式声明 `ReadOnly: true`、`DurablePolicyProvider` 或 `ReconcilableTool`。
+
+### 行为变更（签名不变，升级前须核对）
+
+- **持久授权换了存储键，旧授权不迁移**：`GrantStore` 里的会话授权由 `goagent/grants/<session>` 改存到 `goagent/grants/default/<session>`（无租户）或 `goagent/grants/tenant/<租户哈希>/<session>`。升级后旧记录不再命中，用户需要重新审批；旧记录也不会被 `RevokeGrants` 清理，需要宿主自行删除。
+- **`Pipeline.Grants` / `RevokeGrants` 按 ctx 里的 `Principal` 限域**：只处理该租户、主体与委托链下的授权；ctx 不带 `Principal` 时只处理无租户授权。宿主若用 `context.Background()` 在会话结束时吊销，租户下的授权不会被清除且不报错，须改为传入带 `Principal` 的 ctx。
+- **授权、审批合并、工具缓存与 spill 目录都并入委托链或主体**：子 Agent 不再复用父 Agent 的会话授权；`tools/middleware` 缓存不再跨租户、主体、委托链共享；带 `Principal` 的调用把溢出结果写到新的 `v2.` 会话目录，升级前落盘的溢出文件对这些调用不可读。`a2a/remote` 工具派生的 `contextId` 与消息 ID 同样随租户与主体变化，升级前带 `Principal` 发起的远端任务升级后按不属于当前会话拒绝。
+- **`multiagent.Member.CanHandoffTo` 区分 nil 与空切片**：nil 表示不限制，非 nil 的空切片（例如配置里的 `can_handoff_to: []`）表示禁止全部交接，嵌套交接返回 `ErrHandoffDenied`。此前两者都按不限制处理。
+- **`AdversarialReviewer` 的持久执行键按轮次派生**：生成器与评审者改用 `round/<n>/generator|critic` 子键。升级前跑到一半的评审在升级后恢复时，已完成的轮次会重跑。
+- **`tools.Dispatcher` 默认中断策略的迁移办法**：没有声明 `ReadOnly: true` 的只读工具在崩溃恢复后返回 `durable.ErrOperationAttention`（`management` 记为 `unknown_effect`）等待人工核对，不再自动续跑；给这类工具的 `ToolMetadata` 补上 `ReadOnly: true` 即可恢复原行为。只给确实没有副作用的工具加：这个标记同时让工具免于污点审批、可被缓存，且不能再声明写回门禁。
+- **`GeminiProvider` 的调用不再有整体超时**：`Timeout` 只限制等待响应头的时间；非流式调用的响应体停滞时靠 ctx 取消，流式调用由 `StreamIdleTimeout` / `StreamTimeout` 限制。`llm/common.ConfigToOptions` 开始透传此前被丢弃的 `StreamIdleTimeout`、`StreamTimeout` 与 `ResponseFormat`。
+- **其余**：未设置 `TemperatureSet` 时请求里的 `Temperature` 固定为 0，不再带上配置值；`execution.ConfigureSpec` 不再覆盖已设置的 `DurableScope`；`*tools.StopError` 不再作为工具错误反馈给模型，`HandoffTools` 会向上传播它；`ShellTool.ExecuteScript` 在白名单没有 `bash` 时改用 `sh`，命令结束后总会清理整个进程组；`core.Batch` 返回前等待全部 worker 结束，调用函数忽略 ctx 时取消后不再立即返回；`GetConfig` 返回副本；`budget.NewDurable` / `NewDurablePool` 出错时返回 nil；`workflow` 的 `CompleteAll` 并行里，已返回结果的分支不再因兄弟失败触发的取消而丢弃结果；`RunnablePipe.Invoke` 在两段都成功后 ctx 才取消时返回结果，不再返回取消错误；`spill.ReadTool` 声明 `ReadOnly` 与 `UntrustedOutput`，读回的溢出内容计入污点；熔断器半开状态只放行一个探测请求，`OnAfter` 收到带 `Error` 的响应时计为一次失败。
+
 ## [0.73.0] - 2026-12-13
 
 ### `memory/memeval`：召回诊断

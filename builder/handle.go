@@ -141,28 +141,43 @@ func (b *inbox) restore(entries []durable.InboxEntry) {
 	}
 }
 
-// claimFollowups 领取下一轮的 Followup 批次，返回输入文本；没有批次时 ok 为假。调用方持有 b.mu。
-// 持久运行中批次先记入日志，恢复时按记录继续同一轮；已有记录时优先使用记录。
-func (b *inbox) claimFollowups(ctx context.Context, turn int) (batch followupBatch, ok bool, err error) {
-	take := func() followupBatch {
-		var claimed followupBatch
-		for _, item := range b.followups {
-			claimed.Texts = append(claimed.Texts, item.Text)
-			if item.Seq != 0 {
-				claimed.Seqs = append(claimed.Seqs, item.Seq)
-			}
+// snapshotFollowups 复制当前排队的 Followup 批次（调用方持有 b.mu）。
+func (b *inbox) snapshotFollowups() followupBatch {
+	var claimed followupBatch
+	for _, item := range b.followups {
+		claimed.Texts = append(claimed.Texts, item.Text)
+		if item.Seq != 0 {
+			claimed.Seqs = append(claimed.Seqs, item.Seq)
 		}
-		return claimed
 	}
+	return claimed
+}
+
+// claimFollowups 领取下一轮的 Followup 批次，返回输入文本；没有批次时 ok 为假。
+// 调用方在调用前不持有 b.mu：持久存储 I/O 在无锁状态下以 writeTimeout 有界执行，
+// 避免阻塞并发 Steer/Inject/Followup/Redirect/PendingInputs。
+func (b *inbox) claimFollowups(ctx context.Context, turn int) (batch followupBatch, ok bool, err error) {
 	if !durable.HasJournal(ctx) {
-		batch = take()
+		b.mu.Lock()
+		batch = b.snapshotFollowups()
 		b.followups = nil
+		b.mu.Unlock()
 		return batch, len(batch.Texts) > 0, nil
 	}
 	id := fmt.Sprintf("followup-batch/%d", turn)
-	record, err := durable.InspectOperation(ctx, id)
+	b.mu.Lock()
+	snapshot := b.snapshotFollowups()
+	b.mu.Unlock()
+
+	ioCtx := ctx
+	if b.writeTimeout > 0 {
+		var cancel context.CancelFunc
+		ioCtx, cancel = context.WithTimeout(ctx, b.writeTimeout)
+		defer cancel()
+	}
+	record, err := durable.InspectOperation(ioCtx, id)
 	if errors.Is(err, os.ErrNotExist) {
-		if len(b.followups) == 0 {
+		if len(snapshot.Texts) == 0 {
 			return batch, false, nil
 		}
 	} else if err != nil {
@@ -174,7 +189,15 @@ func (b *inbox) claimFollowups(ctx context.Context, turn int) (batch followupBat
 		return batch, true, nil
 	}
 	// 记录停在 pending 时重新领取：确认在记录完成之后才发生，这些输入还在收件箱里。
-	batch, err = journaled(ctx, id, func(context.Context) (followupBatch, error) { return take(), nil })
+	batch, err = journaled(ioCtx, id, func(context.Context) (followupBatch, error) {
+		b.mu.Lock()
+		latest := b.snapshotFollowups()
+		b.mu.Unlock()
+		if len(latest.Texts) > 0 {
+			return latest, nil
+		}
+		return snapshot, nil
+	})
 	return batch, err == nil, err
 }
 
@@ -241,6 +264,14 @@ type Handle struct {
 // execution key restores unclaimed input and continues Followup rounds by the
 // recorded batches; the host need not rebuild it and should not resubmit.
 func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
+	return a.StartWithEvents(ctx, input, nil)
+}
+
+// StartWithEvents behaves like Start and additionally delivers every streaming
+// AgentEvent (text deltas, tool steps, sources, usage) synchronously to onEvent
+// across the initial turn and any Followup turns. onEvent may be nil and must
+// not block indefinitely so the underlying stream can drain cleanly on cancel.
+func (a *ConfigurableAgent) StartWithEvents(ctx context.Context, input string, onEvent func(AgentEvent)) *Handle {
 	ctx, cancel := context.WithCancelCause(ctx)
 	h := &Handle{inbox: &inbox{writeTimeout: a.config.persistTimeout()}, cancel: cancel, done: make(chan struct{})}
 	fail := func(err error) *Handle {
@@ -259,7 +290,9 @@ func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
 	}
 	h.inbox.durable = box
 	h.inbox.restore(entries)
-	go h.run(ctx, a.invokeHandleTurn, input)
+	go h.run(ctx, func(turnCtx context.Context, turnInput string) (*AgentOutput, error) {
+		return a.invokeHandleTurn(turnCtx, turnInput, onEvent)
+	}, input)
 	return h
 }
 
@@ -267,13 +300,25 @@ func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
 // waits for its producer to close even on cancellation. Handle owns this turn:
 // reporting completion while its tools/cleanup still use the inbox or execution
 // scope would make Wait and a terminal PendingInputs snapshot premature.
-func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string) (*AgentOutput, error) {
+func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string, onEvent func(AgentEvent)) (*AgentOutput, error) {
+	turnCtx, cancelTurn := context.WithCancelCause(ctx)
+	defer cancelTurn(nil)
 	var result streamResult
-	events, err := a.executeStream(ctx, input, &result)
+	events, err := a.executeStream(turnCtx, input, &result)
 	if err != nil {
 		return nil, err
 	}
-	for range events {
+	var callbackErr error
+	for ev := range events {
+		if onEvent != nil && callbackErr == nil {
+			if pErr := invokeEventCallback(onEvent, ev); pErr != nil {
+				callbackErr = pErr
+				cancelTurn(pErr)
+			}
+		}
+	}
+	if callbackErr != nil {
+		return nil, callbackErr
 	}
 	// Closing events synchronizes result publication, including errors which
 	// could not be sent as public events after ctx was canceled.
@@ -287,6 +332,16 @@ func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string) 
 		return nil, io.ErrUnexpectedEOF
 	}
 	return result.output, nil
+}
+
+func invokeEventCallback(onEvent func(AgentEvent), ev AgentEvent) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = agentErrors.NewPanicError("builder.StartWithEvents.onEvent", p)
+		}
+	}()
+	onEvent(ev)
+	return nil
 }
 
 func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (*AgentOutput, error), input string) {
@@ -317,18 +372,34 @@ func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (
 			h.inbox.mu.Unlock()
 			return
 		}
-		batch, ok, err := h.inbox.claimFollowups(ctx, turn+1)
-		if err != nil || !ok {
-			h.err = err
-			if err != nil {
-				h.out = nil
-			}
-			h.inbox.done = true
-			h.inbox.mu.Unlock()
-			return
-		}
-		history = h.inbox.transcript
 		h.inbox.mu.Unlock()
+
+		var batch followupBatch
+		var ok bool
+		for {
+			batch, ok, err = h.inbox.claimFollowups(ctx, turn+1)
+			if err != nil {
+				h.inbox.mu.Lock()
+				h.out, h.err = nil, err
+				h.inbox.done = true
+				h.inbox.mu.Unlock()
+				return
+			}
+			if ok {
+				h.inbox.mu.Lock()
+				history = h.inbox.transcript
+				h.inbox.mu.Unlock()
+				break
+			}
+			// 复检期间是否有并发 Followup 到达，避免无锁检查与置 done 之间丢失输入。
+			h.inbox.mu.Lock()
+			if len(h.inbox.followups) == 0 {
+				h.inbox.done = true
+				h.inbox.mu.Unlock()
+				return
+			}
+			h.inbox.mu.Unlock()
+		}
 		if err := h.inbox.ack(batch.Seqs); err != nil {
 			h.inbox.mu.Lock()
 			h.out, h.err = nil, fmt.Errorf("确认 Followup: %w", err)

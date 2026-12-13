@@ -386,9 +386,20 @@ func (w *Worker) forget(cs []Command) {
 	}
 }
 
+func (w *Worker) requireOwnerTx(ctx context.Context, tx Tx) error {
+	owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
+	if e != nil || owner.OwnerID != w.id {
+		return ErrManagementOwner
+	}
+	return nil
+}
+
 // retrySession 让会话命令按 BuildRetryDelay 稍后重试，返回 ErrorKind 是否因此改变。
 func (w *Worker) retrySession(ctx context.Context, c Command, kind string) (changed bool, err error) {
 	err = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		if e := w.requireOwnerTx(ctx, tx); e != nil {
+			return e
+		}
 		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
 		if e != nil || cur.State != "pending" {
 			return e
@@ -405,6 +416,9 @@ func (w *Worker) retrySession(ctx context.Context, c Command, kind string) (chan
 
 func (w *Worker) commandState(ctx context.Context, c Command, state string, cause error) error {
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		if e := w.requireOwnerTx(ctx, tx); e != nil {
+			return e
+		}
 		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
 		if e != nil {
 			return e
@@ -529,6 +543,9 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 	var claim buildClaim
 	var inputs map[string]string
 	err = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+		if e := w.requireOwnerTx(ctx, tx); e != nil {
+			return e
+		}
 		cur, e := read[Command](ctx, tx, "commands", c.TenantID, c.ID)
 		if e != nil {
 			return e
@@ -678,6 +695,11 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		defer w.wg.Done()
 		defer cancel()
 		defer func() { w.mu.Lock(); delete(w.live, task.ID); delete(w.held, task.ID); w.mu.Unlock() }()
+		defer func() {
+			if p := recover(); p != nil {
+				w.report("task_panic", agentErrors.NewPanicError("management.task", p))
+			}
+		}()
 		tracer := w.s.cfg.Tracer
 		if tracer == nil {
 			tracer = observe.TracerFromContext(runCtx)
@@ -738,6 +760,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	result := RunResult{}
 	var runErr error
 	blockKind := ""
+	var unlock func() error
 	j := session.DurableStore(w.s.cfg.Sessions, se.LogID)
 	defer func() {
 		if p := recover(); p != nil {
@@ -745,6 +768,12 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			runErr = agentErrors.Newf(agentErrors.KindInternal, "运行回调发生 panic")
 			result = RunResult{Outcome: "attention", ErrorKind: "panic"}
 		}
+		// 先完成任务终态/阻塞提交，再释放跨进程会话锁，避免解锁后、提交前出现并发竞争窗口。
+		defer func() {
+			if unlock != nil {
+				w.report("session_unlock", unlock())
+			}
+		}()
 		doneCtx, cancel := w.persistCtx(ctx)
 		defer cancel()
 		if blockKind != "" {
@@ -759,7 +788,8 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	}()
 	inspectionCtx, inspectionCancel := w.persistCtx(ctx)
 	defer inspectionCancel()
-	unlock, err := w.s.cfg.Sessions.Lock(inspectionCtx, se.LogID, "management/execution")
+	var err error
+	unlock, err = w.s.cfg.Sessions.Lock(inspectionCtx, se.LogID, "management/execution")
 	if err != nil {
 		runErr = err
 		// 崩溃进程的租约过期前锁不可用；此时尚未执行任何步骤，按阻塞重排而非终结任务。
@@ -768,7 +798,6 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		}
 		return
 	}
-	defer func() { w.report("session_unlock", unlock()) }()
 	cached, err := loadOutcome(inspectionCtx, j, t, v.ConfigHash)
 	if err == nil && (cached.Outcome == "completed" || cached.Outcome == "failed" || cached.Outcome == "canceled") {
 		result = cached
@@ -1014,7 +1043,7 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
 	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
-		owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", "default")
+		owner, e := read[WorkerOwner](ctx, tx, "workers", "__system", w.slot)
 		if e != nil || owner.OwnerID != w.id {
 			return ErrManagementOwner
 		}

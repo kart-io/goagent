@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -100,7 +101,7 @@ func (m *Memory) touch(ns []string, scope string, out []Scored) {
 	}
 	p := b.pending[key]
 	if p == nil {
-		p = &accessBatch{ns: ns, scope: scope}
+		p = &accessBatch{ns: slices.Clone(ns), scope: scope}
 		b.pending[key] = p
 	}
 	if p.hits == nil {

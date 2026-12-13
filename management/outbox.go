@@ -96,6 +96,10 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 				if e != nil {
 					return e
 				}
+				// 校验修订号与状态，避免失去槽位后的旧投递器覆盖新属主已推进或完成的投递。
+				if cur.Revision != item.Revision || cur.State != "applying" {
+					return ErrManagementConflict
+				}
 				old := cur.Revision
 				cur.Revision++
 				switch limit := d.s.cfg.Limits.DeliveryMaxAttempts; {

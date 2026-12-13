@@ -94,3 +94,108 @@ func TestOutboxRunStopsDeliveringAfterLosingSlot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "other", o.OwnerID, "退出时不得释放新属主的槽位")
 }
+
+// 投递期间记录被新属主推进或终结时，旧投递器的保存必须以冲突失败，不得覆盖新状态。
+func TestOutboxSaveDoesNotOverwriteAdvancedDelivery(t *testing.T) {
+	cases := []struct {
+		name string
+		// rival 在投递进行中改写记录；cur 是投递器标记 applying 后的记录
+		rival     func(cur Delivery) Delivery
+		wantState string
+		wantRev   int64
+		fenced    bool
+	}{
+		{
+			name:      "无人干预时正常完成",
+			rival:     func(cur Delivery) Delivery { return cur },
+			wantState: "done", wantRev: 3,
+		},
+		{
+			name:      "修订号被推进且状态仍是 applying",
+			rival:     func(cur Delivery) Delivery { cur.Revision++; cur.Attempts++; return cur },
+			wantState: "applying", wantRev: 3, fenced: true,
+		},
+		{
+			name:      "同一修订号下被他人终结为 done",
+			rival:     func(cur Delivery) Delivery { cur.State = "done"; return cur },
+			wantState: "done", wantRev: 2, fenced: true,
+		},
+		{
+			name:      "同一修订号下被他人判为 dead",
+			rival:     func(cur Delivery) Delivery { cur.State = "dead"; return cur },
+			wantState: "dead", wantRev: 2, fenced: true,
+		},
+		{
+			name:      "同一修订号下被他人放回 pending",
+			rival:     func(cur Delivery) Delivery { cur.State = "pending"; return cur },
+			wantState: "pending", wantRev: 2, fenced: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := &lockedStore{reviewStore: reviewStore{}}
+			require.NoError(t, insert(ctx, st, "outbox", Delivery{Meta: Meta{ID: "d1", TenantID: "t1", Revision: 1, CreatedAt: time.Now().UTC()}, Kind: "task", State: "pending"}))
+
+			var once sync.Once
+			sink := acceptFunc(func(ctx context.Context, d Delivery) error {
+				var err error
+				once.Do(func() {
+					err = st.WithinTx(ctx, func(tx Tx) error {
+						cur, e := read[Delivery](ctx, tx, "outbox", d.TenantID, d.ID)
+						if e != nil {
+							return e
+						}
+						old := cur.Revision
+						return update(ctx, tx, "outbox", tc.rival(cur), old)
+					})
+				})
+				return err
+			})
+			limits := DefaultLimits()
+			limits.OutboxPollInterval = 5 * time.Millisecond
+			reported := make(chan error, 1)
+			report := func(kind string, err error) {
+				if kind == "outbox_save" {
+					select {
+					case reported <- err:
+					default:
+					}
+				}
+			}
+			d := NewOutboxDispatcher(&Service{cfg: Config{Store: st, Now: time.Now, Limits: limits, Delivery: sink, Report: report}})
+			done := make(chan error, 1)
+			go func() { done <- d.Run(ctx) }()
+
+			if tc.fenced {
+				select {
+				case err := <-reported:
+					require.ErrorIs(t, err, ErrManagementConflict)
+				case <-time.After(5 * time.Second):
+					t.Fatal("旧投递器的保存应以冲突失败并上报")
+				}
+			} else {
+				require.Eventually(t, func() bool {
+					cur, err := read[Delivery](ctx, st, "outbox", "t1", "d1")
+					return err == nil && cur.State == "done"
+				}, 5*time.Second, time.Millisecond)
+			}
+			// 保存冲突后投递器退避至少 1 秒才重新认领，须在退避期内停掉它，下面读到的才是冲突当时的记录。
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("取消后投递器未退出")
+			}
+
+			got, err := read[Delivery](context.Background(), st, "outbox", "t1", "d1")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantState, got.State)
+			require.Equal(t, tc.wantRev, got.Revision, "记录应保持他人写入时的修订号")
+			if !tc.fenced {
+				require.Empty(t, reported, "无冲突时不应上报保存失败")
+			}
+		})
+	}
+}

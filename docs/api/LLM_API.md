@@ -125,7 +125,7 @@ type StreamChunk struct {
 - 不能执行尚未完成的工具参数分片，只使用无错误的 `Done` 块里的 `ToolCalls`。
 - 提前停止读取时必须取消 ctx，否则 goroutine 与连接不会释放。
 
-辅助类型：`StreamReader`（`NewStreamReader`，提供 `ReadAll`、`ReadChunks`、`CollectDeltas`）、`StreamWriter`（`NewStreamWriter`）、`StreamOptions` / `DefaultStreamOptions`。测试替身见 `testing/mocks`（`MockLLMClient`、`ScriptedClient`）。
+辅助类型：`StreamReader`（`NewStreamReader`，提供 `ReadAll`、`ReadChunks`、`CollectDeltas`）、`StreamWriter`（`NewStreamWriter`）。测试替身见 `testing/mocks`（`MockLLMClient`、`ScriptedClient`）。
 
 ```go
 func streamAnswer(ctx context.Context, client llm.Client, prompt string) error {
@@ -210,7 +210,7 @@ type ClassifiedError struct {
 
 ## llm/common
 
-供 Provider 实现复用：`BaseProvider`（`NewBaseProvider`、`ApplyProviderDefaults`、`EnsureAPIKey`、`NewHTTPClient` 等）、`ProviderCapabilities`、`ExecuteWithRetry` / `RetryConfig`、`MapHTTPError`、`ConfigToOptions`，以及消息转换函数。自定义 Provider 可以参考 `llm/providers` 中任一实现。
+供 Provider 实现复用：`BaseProvider`（`NewBaseProvider`、`ApplyProviderDefaults`、`EnsureAPIKey` 等）、`ProviderCapabilities`、`ExecuteWithRetry` / `RetryConfig`、`MapHTTPError`、`ConfigToOptions`，以及消息转换函数。自定义 Provider 可以参考 `llm/providers` 中任一实现。
 
 以下完整程序使用OpenAI Provider，需要配置OPENAI_API_KEY，运行时会实际调用模型。文档校验脚本只编译该程序，不执行模型请求。
 

@@ -71,7 +71,12 @@ func WithBeforeApprove[T any](fn func(ctx context.Context, id string, snap *Grap
 type ApprovalRejectedError struct{ Err error }
 
 // Error implements the error interface.
-func (e *ApprovalRejectedError) Error() string { return "批准前置校验拒绝: " + e.Err.Error() }
+func (e *ApprovalRejectedError) Error() string {
+	if e == nil || e.Err == nil {
+		return "批准前置校验拒绝"
+	}
+	return "批准前置校验拒绝: " + e.Err.Error()
+}
 
 // Unwrap returns the underlying rejection error.
 func (e *ApprovalRejectedError) Unwrap() error { return e.Err }
@@ -166,7 +171,9 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 	}{GraphFormatVersion, cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, cfg.StateVersion, components}
 	d := &DurableGraph[T]{graph: graph, store: cfg.Store, version: cfg.Version, plan: graphDigest(descriptor), stateVersion: cfg.StateVersion, components: components, approvals: approvals}
 	for _, opt := range opts {
-		opt(d)
+		if opt != nil {
+			opt(d)
+		}
 	}
 	if err := d.validateMigrationPolicy(); err != nil {
 		return nil, err

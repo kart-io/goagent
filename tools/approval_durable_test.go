@@ -81,7 +81,9 @@ func TestApprovalSurvivesCrash(t *testing.T) {
 			require.NoError(t, err)
 			ctx := approvalJournalCtx(t, &failingSaveStore{Store: base, id: toolID, failAt: tc.failAt})
 			approver := &approvalCounter{answer: ApprovalResult{Outcome: ApprovalAllowedOnce}}
-			f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "ask"}, Hook: decide(PreAsk, "")}}, Approver: approver}, DispatchConfig{})
+			f := newPipelineFixture(t, &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "ask"}, Hook: decide(PreAsk, "")}}, Approver: approver}, DispatchConfig{
+				MetadataOverrides: map[string]MetadataOverride{"run": {Danger: interfaces.DangerLow, ReadOnly: true}},
+			})
 
 			_, err = f.d.Invoke(ctx, runCall("c1", "ls"))
 			require.Error(t, err)
@@ -494,8 +496,8 @@ func TestCorruptGrantRecordIsRevocable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := session.DurableStore(session.NewMemoryStore(), "grants")
 			ctx := principalCtx("alice", "t1")
-			tc.snap.RunID = grantStorageID("s1")
-			require.NoError(t, store.Save(ctx, grantStorageID("s1"), &tc.snap))
+			tc.snap.RunID = grantStorageID("t1", "s1")
+			require.NoError(t, store.Save(ctx, grantStorageID("t1", "s1"), &tc.snap))
 			p, f, approver := grantProcess(t, store, 0, PreRule{Spec: HookSpec{Name: "a"}, Hook: askGrant(prefixGrant("go "))})
 			_, err := f.call(ctx, "go test")
 			require.Error(t, err)
@@ -506,7 +508,9 @@ func TestCorruptGrantRecordIsRevocable(t *testing.T) {
 			_, err = f.call(ctx, "go test")
 			require.NoError(t, err)
 			require.EqualValues(t, 1, approver.asked.Load())
-			require.Equal(t, []string{"run commands starting with go "}, listGrants(t, p, "s1"))
+			grants, err := p.Grants(ctx, "s1")
+			require.NoError(t, err)
+			require.Equal(t, []string{"run commands starting with go "}, grants)
 		})
 	}
 }
@@ -526,7 +530,7 @@ func TestGrantStoreFailureFailsClosed(t *testing.T) {
 	}{
 		{"读取失败", func(s durable.Store) durable.Store { return failingLoadStore{s} }, 0},
 		{"写入失败", func(s durable.Store) durable.Store {
-			return &failingSaveStore{Store: s, id: grantStorageID("s1"), failAt: 1}
+			return &failingSaveStore{Store: s, id: grantStorageID("t1", "s1"), failAt: 1}
 		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,7 +553,7 @@ func TestAddGrantsIdempotentAndPrunesExpired(t *testing.T) {
 			return []hookAsk{{hook: "a", decision: PreDecision{Kind: PreAsk, Grant: g}}}
 		}
 		stored := func() []storedGrant {
-			grants, err := p.loadGrants(ctx, "s1")
+			grants, err := p.loadGrants(ctx, "t1", "s1")
 			require.NoError(t, err)
 			return grants
 		}
