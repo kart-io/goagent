@@ -74,7 +74,7 @@ func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 			ch, err := client.CompleteToolsStream(ctx, req, nil)
 			if err != nil {
 				cancel()
-				return
+				t.Fatalf("CompleteToolsStream failed: %v", err)
 			}
 			cancel()
 			closed := make(chan struct{})
