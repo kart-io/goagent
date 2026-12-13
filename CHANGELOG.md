@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-13
+
 ### 新增与优化
 
 - **`builder.ConfigurableAgent.StartWithEvents`**：在保持 `Handle`（`Steer`/`Inject`/`Redirect`/`Followup`）在线控制的同时，通过回调函数接收全部实时流式 `AgentEvent`（内置回调 panic 保护）。
@@ -2580,7 +2582,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.73.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.74.0...HEAD
+[0.74.0]: https://github.com/kart-io/goagent/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/kart-io/goagent/compare/v0.72.3...v0.73.0
 [0.72.3]: https://github.com/kart-io/goagent/compare/v0.72.2...v0.72.3
 [0.72.2]: https://github.com/kart-io/goagent/compare/v0.72.1...v0.72.2
