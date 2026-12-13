@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### `memory`：抽取与社区摘要沿用输入的语言
+
+| 变更 | 影响 |
+|---|---|
+| 抽取提示词以语言规则开头，JSON 新增 `language`（模型先写出对话所用的语言） | 记忆的 `content`、`keywords` 与关系的 `predicate`、`fact` 用对话原文的语言书写。此前提示词是中文且没规定输出语言，英文对话的记忆会被整次写成中文，用英文提问时难以召回。`predicate`、`fact` 只在 `Graph` 为真时输出。`language` 只用于约束模型，不落库；已有记录不重写。合并提示词未改，实测合并后的内容跟随输入的语言。`Config.Instructions` 排在提示词之后，其中的语言要求或其他语言的记忆示例可能盖过这条规则。同一用户换语言对话时，谓词会有两种语言的说法，排他关系不会跨语言互相失效 |
+| 社区摘要的 JSON 新增 `language` | `name`、`summary` 用关系原文的语言书写。实测约 7% 的摘要回复不是合法 JSON，由已有的一次修正重试处理，多一次模型调用 |
+
 ## [0.72.2] - 2026-12-13
 
 ### 破坏性变更（实验性包）：`workflow/refund` 迁出至 `goagent-examples`

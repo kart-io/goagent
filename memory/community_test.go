@@ -24,7 +24,7 @@ func TestCommunitiesLifecycle(t *testing.T) {
 		if strings.Contains(user, "Acme") {
 			name = "工作"
 		}
-		return `{"name":"` + name + `","summary":"摘要：` + strings.ReplaceAll(strings.TrimSpace(user), "\n", "；") + `"}`, nil
+		return `{"language":"中文","name":"` + name + `","summary":"摘要：` + strings.ReplaceAll(strings.TrimSpace(user), "\n", "；") + `"}`, nil
 	}}
 	m := newMemory(t, Config{Graph: true, Model: model, Communities: true})
 	g := graphOf(m)

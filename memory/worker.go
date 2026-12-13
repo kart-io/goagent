@@ -341,10 +341,11 @@ func parseOccurred(k Kind, from, to occurredField, loc *time.Location) Interval 
 	return iv
 }
 
-const extractPrompt = "你从一轮对话中抽取值得跨会话长期记住的信息，输出 JSON：" +
-	`{"memories":[{"kind":"fact|episode|skill","content":"…","keywords":["…"],"entities":["…"],"importance":0.0,"occurred_from":"","occurred_to":""}]}。` +
+const extractPrompt = "输出语言规则：JSON 中的自然语言文本（content、keywords，以及关系的 predicate、fact）一律使用对话原文所用的语言，不要翻译。\n" +
+	"你从一轮对话中抽取值得跨会话长期记住的信息，输出 JSON：" +
+	`{"language":"对话所用的语言","memories":[{"kind":"fact|episode|skill","content":"…","keywords":["…"],"entities":["…"],"importance":0.0,"occurred_from":"","occurred_to":""}]}。` +
 	"fact 是关于用户或业务的稳定事实、偏好与决定；episode 是本轮做了什么、结果如何（至多一条）；skill 是本轮验证有效、可复用的做法。" +
-	"content 写成脱离上下文也能看懂的完整陈述，对话中的相对时间（昨天、上周、下个月）按对话时间换算成具体日期写入；importance 取 0 到 1，琐碎信息不要记；" +
+	"language 先写出对话所用的语言，content 与 keywords 都用这种语言书写、不要翻译；content 写成脱离上下文也能看懂的完整陈述，对话中的相对时间（昨天、上周、下个月）按对话时间换算成具体日期写入；importance 取 0 到 1，琐碎信息不要记；" +
 	"occurred_from、occurred_to 是内容所述事情发生的时间，写成 2006-01-02 或 2006-01-02 15:04，只在对话明确给出或可由对话时间换算时填写，不确定就留空：" +
 	"fact、skill 是持续的状态，只填开始时间，一次性的事把结束时间填成与开始相同；episode 只填开始时间即可；不要记录密码、密钥、令牌等凭证；" +
 	"标注为[相关长期记忆]的内容是已有记忆，不要重复抽取。没有值得记的内容时输出 {\"memories\":[]}。只输出 JSON。"

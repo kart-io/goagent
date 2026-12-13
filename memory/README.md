@@ -114,12 +114,12 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 | 请求 | 回复 |
 |---|---|
-| 抽取 | `{"memories":[{"kind":"fact\|episode\|skill","content":"…","keywords":[],"entities":[],"importance":0.0,"occurred_from":"","occurred_to":""}]}`，两个时间字段写成 `2006-01-02` 或 `2006-01-02 15:04`，可留空；`Graph` 为真时同一对象另含 `"relations":[{"from":0,"subject":{"name":"…","type":"…","aliases":[]},"predicate":"…","object":{…},"fact":"…","exclusive":true}]`，`from` 是 `memories` 的下标 |
+| 抽取 | `{"language":"…","memories":[{"kind":"fact\|episode\|skill","content":"…","keywords":[],"entities":[],"importance":0.0,"occurred_from":"","occurred_to":""}]}`，两个时间字段写成 `2006-01-02` 或 `2006-01-02 15:04`，可留空；`Graph` 为真时同一对象另含 `"relations":[{"from":0,"subject":{"name":"…","type":"…","aliases":[]},"predicate":"…","object":{…},"fact":"…","exclusive":true}]`，`from` 是 `memories` 的下标；`language` 是模型先写出的对话语言，解析时忽略 |
 | 整理 | `{"op":"add\|update\|invalidate\|noop","target":"已有记忆的 id","content":"update 时合并后的完整内容"}` |
 | 教训（中止的轮次） | `{"lesson":"…","keywords":[],"importance":0.0}`，`lesson` 为空时不写 |
 | 反思 | `{"insights":[{"content":"…","keywords":[],"importance":0.0}]}` |
 | 实体判重 | `{"resolutions":[{"index":0,"duplicate_of":"候选实体的 id，不是同一对象时为空串"}]}` |
-| 社区摘要 | `{"name":"…","summary":"…"}` |
+| 社区摘要 | `{"language":"…","name":"…","summary":"…"}` |
 
 ## 从 G0 迁移
 

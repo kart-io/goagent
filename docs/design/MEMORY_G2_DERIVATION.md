@@ -280,9 +280,10 @@ flowchart TB
 ### 6.1 抽取格式
 
 ```json
-{"memories":[...], "relations":[{"from":0, "subject":{...}, "predicate":"…", "object":{...}, "fact":"…", "exclusive":true}]}
+{"language":"…", "memories":[...], "relations":[{"from":0, "subject":{...}, "predicate":"…", "object":{...}, "fact":"…", "exclusive":true}]}
 ```
 
+- `language` 是模型先写出的对话语言，用来让正文沿用对话原文的语言，解析时忽略。
 - `relation.From` 的类型是 `*int`（S4）。
 - 缺少 `from`、`from` 越界，或 `from` 映射不到 `RecordRef` 的关系一律丢弃，计入 `jobStats.Dropped`。
 

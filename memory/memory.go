@@ -85,7 +85,8 @@ type Config struct {
 	// 召回时附上至多 GraphCommunities 个相关社区的摘要。需要 Graph。
 	Communities      bool `json:"communities"`
 	GraphCommunities int  `json:"graph_communities"`
-	// Instructions 是对抽取的补充要求，如需要记住或不得记住的内容。
+	// Instructions 是对抽取的补充要求，如需要记住或不得记住的内容。它排在抽取提示词之后，
+	// 其中的语言要求或其他语言的记忆示例可能盖过“沿用对话原文语言”的规则。
 	Instructions string `json:"instructions"`
 	// TrackAccess 为真时记录召回的访问时间：召回后异步批量写入，失败忽略；新近性与容量淘汰按最近访问计。
 	// 默认关闭，此时新近性按创建时间计，召回不产生写入。

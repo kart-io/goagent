@@ -384,3 +384,36 @@ func TestExtractPromptAsksForOccurred(t *testing.T) {
 		require.Contains(t, extractPrompt, want)
 	}
 }
+
+// 英文对话曾被按提示词的语言写成中文记忆：抽取与社区摘要让模型先写出输入的语言，再用它书写正文。
+func TestPromptsKeepInputLanguage(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt string
+		want   []string
+	}{
+		{name: "抽取", prompt: extractPrompt, want: []string{"一律使用对话原文所用的语言，不要翻译", `{"language":"对话所用的语言","memories":[`, "content 与 keywords 都用这种语言书写"}},
+		{name: "社区", prompt: communityPrompt, want: []string{`{"language":"这些关系所用的语言","name":`, "name 与 summary 都用这种语言书写"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, want := range tt.want {
+				require.Contains(t, tt.prompt, want)
+			}
+		})
+	}
+}
+
+// 模型按提示词在回复里带上 language：它只约束模型，抽取照常写入，记录里没有它。
+func TestExtractIgnoresLanguageField(t *testing.T) {
+	f := newCommitFixture(t, Config{})
+	f.extract = `{"language":"English","memories":[{"kind":"fact","content":"The user lives in Shanghai","keywords":["Shanghai"],"importance":0.8}]}`
+	f.enqueueAt("k", day(10))
+	_, err := f.m.ProcessPending(f.ctx)
+	require.NoError(t, err)
+	require.Equal(t, JobDone, f.job("k").Status)
+	r, ok := f.state().Records[stableID("k", "0")]
+	require.True(t, ok)
+	require.Equal(t, "The user lives in Shanghai", r.Content)
+	require.Equal(t, []string{"Shanghai"}, r.Keywords)
+}

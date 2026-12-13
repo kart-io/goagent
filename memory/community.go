@@ -29,7 +29,7 @@ type Community struct {
 
 const communityPrompt = "以下是知识图谱中一组相互关联的实体之间的关系，每行一条，带生效日期。" +
 	"写一段信息密集的摘要，保留重要的名称、角色、地点、日期与数量，不超过 300 字；再给出一个说明这组信息是关于什么的简短标题。" +
-	`输出 JSON：{"name":"…","summary":"…"}。只输出 JSON。`
+	`输出 JSON：{"language":"这些关系所用的语言","name":"…","summary":"…"}。language 先写出这些关系所用的语言，name 与 summary 都用这种语言书写、不要翻译。只输出 JSON。`
 
 // detectCommunities 用标签传播（Graphiti）在有效关系上划分社区，返回成员不少于 CommunityMinSize 的社区（不含摘要）。
 // 有效关系数超过 CommunityHubDegree 的枢纽实体（如"用户"）不参与传播，否则所有实体都会被它连成一个社区；
