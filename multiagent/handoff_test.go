@@ -498,3 +498,61 @@ func TestResultTextAndEncodeOutcome(t *testing.T) {
 		}
 	})
 }
+
+// CanHandoffTo 三态：nil 不限制，非 nil 空切片禁止全部下游交接，非空只放行列表内目标。
+func TestHandoffToolsCanHandoffToPolicy(t *testing.T) {
+	tests := []struct {
+		name   string
+		policy []string
+		denied map[string]bool
+	}{
+		{"nil 不限制", nil, map[string]bool{"b": false, "c": false}},
+		{"空切片禁止全部交接", []string{}, map[string]bool{"b": true, "c": true}},
+		{"非空只放行列表内目标", []string{"b"}, map[string]bool{"b": false, "c": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			byName := map[string]interfaces.Tool{}
+			nested := map[string]error{}
+			factory := func(name string) AgentFactory {
+				return func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+					return tools.OwnedRunnable[any, *builder.AgentOutput]{
+						Runnable: core.NewRunnableFunc(func(ctx context.Context, _ any) (*builder.AgentOutput, error) {
+							if name == "a" {
+								for target := range tt.denied {
+									_, nested[target] = byName[target].Invoke(ctx, &interfaces.ToolInput{
+										Args: map[string]any{"goal": map[string]any{"objective": "next"}},
+									})
+								}
+							}
+							return &builder.AgentOutput{Result: "done"}, nil
+						}),
+					}, nil
+				}
+			}
+			ht, err := HandoffTools(
+				Member{Name: "a", Description: "a", Version: "1", CanHandoffTo: tt.policy, Factory: factory("a")},
+				Member{Name: "b", Description: "b", Version: "1", Factory: factory("b")},
+				Member{Name: "c", Description: "c", Version: "1", Factory: factory("c")},
+			)
+			require.NoError(t, err)
+			for _, tool := range ht {
+				byName[tool.Name()] = tool
+			}
+			ctrl, err := budget.New(budget.Config{RootKey: "handoff-policy", Version: "v1", MaxModelRequests: 10, MaxToolCalls: 10, MaxAgentCalls: 10})
+			require.NoError(t, err)
+
+			_, err = byName["a"].Invoke(budget.WithController(context.Background(), ctrl), &interfaces.ToolInput{
+				Args: map[string]any{"goal": map[string]any{"objective": "start"}},
+			})
+			require.NoError(t, err)
+			for target, denied := range tt.denied {
+				if denied {
+					require.ErrorIs(t, nested[target], ErrHandoffDenied, target)
+				} else {
+					require.NoError(t, nested[target], target)
+				}
+			}
+		})
+	}
+}

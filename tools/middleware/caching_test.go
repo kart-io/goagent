@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -480,4 +481,42 @@ func TestCachingIsolatesSessionsAndCallers(t *testing.T) {
 	require.Equal(t, 2, calls, "不同会话不共享")
 	run("s1", "bob")
 	require.Equal(t, 3, calls, "不同调用者不共享")
+}
+
+// 缓存键并入租户、主体与委托链：同一会话、同一参数下，身份不同的调用方不能读到彼此的缓存结果。
+func TestCachingIsolatesTenantsSubjectsAndDelegationChains(t *testing.T) {
+	tool := &describedMockTool{mockTool: mockTool{name: "lookup"}, meta: interfaces.ToolMetadata{ReadOnly: true}}
+	calls := 0
+	next := func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		calls++
+		p, _ := interfaces.PrincipalFrom(ctx)
+		return &interfaces.ToolOutput{Success: true, Result: p.TenantID + "/" + p.Subject + "/" + strings.Join(p.DelegationChain, ">")}, nil
+	}
+	invoke := NewCachingMiddleware().Wrap(tool, next)
+
+	alice := interfaces.Principal{TenantID: "t1", Subject: "alice"}
+	steps := []struct {
+		name      string
+		principal interfaces.Principal
+		wantCalls int
+	}{
+		{"首次调用执行工具", alice, 1},
+		{"完全相同的主体命中缓存", alice, 1},
+		{"不同租户不命中", interfaces.Principal{TenantID: "t2", Subject: "alice"}, 2},
+		{"同租户不同主体不命中", interfaces.Principal{TenantID: "t1", Subject: "bob"}, 3},
+		{"委托一跳不命中", alice.Delegate("sub-a"), 4},
+		{"委托两跳不命中一跳", alice.Delegate("sub-a").Delegate("sub-b"), 5},
+		{"相同委托链命中", alice.Delegate("sub-a"), 5},
+		{"无委托的原主体仍命中", alice, 5},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			ctx, err := interfaces.BindAuthority(cacheCtx(), s.principal, interfaces.AuthorityScope{})
+			require.NoError(t, err)
+			out, err := invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"q": "同一参数"}})
+			require.NoError(t, err)
+			require.Equal(t, s.wantCalls, calls)
+			require.Equal(t, s.principal.TenantID+"/"+s.principal.Subject+"/"+strings.Join(s.principal.DelegationChain, ">"), out.Result, "结果必须属于调用方自己的身份")
+		})
+	}
 }
