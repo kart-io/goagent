@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.3] - 2026-12-13
+
 ### `memory`：抽取与社区摘要沿用输入的语言
 
 | 变更 | 影响 |
@@ -2544,7 +2546,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.72.2...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.72.3...HEAD
+[0.72.3]: https://github.com/kart-io/goagent/compare/v0.72.2...v0.72.3
 [0.72.2]: https://github.com/kart-io/goagent/compare/v0.72.1...v0.72.2
 [0.71.0]: https://github.com/kart-io/goagent/compare/v0.70.1...v0.71.0
 [0.69.0]: https://github.com/kart-io/goagent/compare/v0.68.0...v0.69.0
