@@ -43,7 +43,7 @@
 | 不做 | 归属 |
 | --- | --- |
 | 开箱即用的编码 Agent、角色模板、默认策略 | harness |
-| 沙箱进程隔离、容器执行 | harness `sandbox` |
+| 策略驱动的持久沙箱生命周期、Landlock/SSH/OpenSandbox 隔离与托管 | harness `sandbox`（基础单次执行环境抽象与实现 `FileSystem`/`LocalFS`、`Executor`/`LocalExecutor` 与一次性 `DockerExecutor` 留在内核 `harness/env`） |
 | 第三方存储与协议后端（PG、Redis、Qdrant、ACP…） | contrib |
 | 评测运行器、任务集、发布门 | harness `eval` + examples（见 4.1） |
 | 提示词库与提示词版本管理 | 宿主；内核只在事件里记录 `PromptVersion` |
@@ -83,16 +83,18 @@ flowchart LR
 
 | 仓库 | 负责 | 不负责 |
 | --- | --- | --- |
-| goagent | 第 1 节所列机制；`interfaces`、`core/*`、`builder`、`tools`、`workflow`、`multiagent`、`memory`、`a2a`、`mcp` | 默认策略、产品装配、第三方后端 |
+| goagent | 第 1 节所列机制：26 个稳定执行内核包（`interfaces`、`core/*`、`builder`、`tools`、`workflow`、`llm/*`、`execution`、`mcp/remote`、`errors`、`constants`）以及仍在主仓孵化的实验性模块（`memory`、`management`、`multiagent`、`harness/env`、`a2a`、`skills`、`plugin` 等） | 默认策略、产品装配、第三方后端、业务示范包（如 `workflow/refund`） |
 | goagent-harness | `preset` 组件化装配（plan-mode、subagent、loop-detect、verify-before-stop、compaction、skills、MCP）、`sandbox`、`permissions`（会话策略与单次提权）、`effects`（持久外部副作用队列）、`eval/swebench`、`tools/coding`、`TrustStore` | 内核语义；不另起与内核并行的状态、审批或预算机制 |
 | goagent-contrib | management/pg、durable/pgstore 与 gormstore、memory/pgvector 与 qdrant、cache/redis、httpagent、acp、retrieval、document、tools/practical 与 database | 业务逻辑与策略 |
-| goagent-examples | 业务场景（refund-recovery、customer-service、flight-booking…）、实模评测脚本、评测基线记录 | 可复用库代码 |
+| goagent-examples | 业务场景（refund-recovery、customer-service、flight-booking…）、业务示范保护组件（`workflow/refund`）、实模评测脚本、评测基线记录 | 通用执行内核机制 |
 
-### 2.1 当前需要处理的偏差
+### 2.1 主仓双轨边界与当前偏差
 
-- **harness 落后内核 7 个次版本**：harness 的 `go.mod` 依赖 goagent `v0.60.0`，内核已到 `v0.67.x`。
-  - 本方案每个破坏性 PR 用临时 `go.work` 编译 harness 与 examples，在 PR 描述中列出下游受影响的符号。
-  - harness 的升级单独排期，不阻塞内核合入。
+- **主仓双轨边界（稳定执行内核 + 实验孵化区）**：
+  - `goagent` 的 26 个稳定包（见 `scripts/stable-packages.txt`）构成 v1.0 兼容承诺的执行内核；
+  - `memory` 与 `management` 是仍在主仓孵化的大型实验性模块，在 v1.0 周期明确保持 `experimental`（不仓促纳入稳定承诺），待 API 收敛后再决定在主仓升稳或拆分为独立模块/仓库；
+  - `harness/env` 留在主仓为内核及下游提供基础单次执行环境抽象与实现（`LocalFS`、`LocalExecutor`、一次性 `DockerExecutor`），与 `goagent-harness/sandbox` 的持久托管沙箱、策略和远程/Landlock 隔离分层解耦。
+- **harness 落后内核**：harness 的 `go.mod` 升级单独排期，每个破坏性 PR 用临时 `go.work` 编译验证并列出下游受影响符号，不阻塞内核合入。
 - **harness 与 ADPS 方案的重叠**，处理见第 4 节。
 
 ## 3. ADPS 模式归属

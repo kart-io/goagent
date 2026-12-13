@@ -150,7 +150,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 3. 有争议时 `durable.Await(ctx, durable.WaitToken[ReviewDecision]("refund-review"), info, validate)`。info 含订单号、金额、判定理由与解析审核人所需的提交人；输入为 `{"approved": bool, "note": string, "approver": string, "reason": string}`，`approver` 由宿主认证后填入，批准时必须非空；`reason` 可选，超时输入为 `{"approved": false, "reason": "timeout"}`，validate 严格解码、拒绝未知字段。拒绝时不执行退款，把“人工拒绝”写回状态。
 4. `durable.Do(ctx, "refund/execute", ...)` 的策略设 `MaxAttempts: 3, RetryFailed: true`，并提供按回执核对的 `Reconcile`。`Reconcile` 在记录被中断（停在 pending 或因取消、超时而失败）时先行核对，查到回执即补记完成、不再执行 run；退款已提交而调用返回其他错误时记录为 failed，默认策略下 failed 是终态，续跑只会得到操作错误，`RetryFailed` 才让续跑在尝试次数内重跑 run。run 先按申请 ID 查回执，已有回执直接返回；否则批准并退款。`refund.Service.Approve` 校验有效期与订单事实，重跑时若先比对订单或 `Approve`，退款后订单变化或审批过期会把已完成的退款误报为失败。`refund.Service.Refund` 自身也先返回已提交回执，再在同一事务内检查累计额度，是第二道防线。审核期间订单事实变化时，把“订单已变化，需重新申请”作为业务结果写回状态，而不是节点错误。执行操作也提供按回执核对的 `Reconcile`。
 
-不要把退款放进可中断工具：可中断工具只允许一次尝试且没有对账钩子，“退款已生效、记录未落盘”时崩溃会留下 pending，恢复被拒；续跑还会整体重跑工具，审核人已拒绝的申请可能被重新判为无争议直接退款。业务实现复用 `workflow/refund.Service`，审核人解析与转人工交接由[客服编排案例](https://github.com/kart-io/goagent-examples/blob/main/docs/superpowers/specs/2026-11-05-customer-service-design.md)定义。
+不要把退款放进可中断工具：可中断工具只允许一次尝试且没有对账钩子，“退款已生效、记录未落盘”时崩溃会留下 pending，恢复被拒；续跑还会整体重跑工具，审核人已拒绝的申请可能被重新判为无争议直接退款。业务实现复用 `goagent-examples/workflow/refund.Service`，审核人解析与转人工交接由[客服编排案例](https://github.com/kart-io/goagent-examples/blob/main/docs/superpowers/specs/2026-11-05-customer-service-design.md)定义。
 
 ### 等待时限与预算截止时间
 

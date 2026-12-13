@@ -19,7 +19,9 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 实验性包
 
-其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness`、`cache`、`codec`、`parsers`、`store`、`skills`、`plugin`、`revision`、`observability`、`utils`、`testing`、`core/flow`、`tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）以及 `workflow/refund`。
+其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness/env`、`cache`、`codec`、`parsers`、`store`、`skills`、`plugin`、`revision`、`observability`、`utils`、`testing`、`core/flow` 以及 `tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）。
+
+其中 `memory` 与 `management` 作为主仓孵化中的大型实验性模块，在 v1.0 周期明确保持实验性（不纳入 v1 兼容承诺），待 API 收敛后再决定升稳或独立分仓。
 
 实验性包可在任意次版本中变化，破坏性变更仍须在 [CHANGELOG.md](../CHANGELOG.md) 中写明迁移步骤。
 
@@ -68,7 +70,7 @@ bash scripts/check_api_compat.sh v0.55.0    # 与指定版本比较
 
 同时满足以下条件时发布 v1.0：
 
-- [ ] 连续两个次版本对稳定包没有不兼容变更。
+- [x] 连续两个次版本对稳定包没有不兼容变更（`v0.70.0` → `v0.71.0` → `v0.72.0` 已通过 `scripts/check_api_compat.sh` 校验）。
 - [x] 稳定包的包注释与导出标识符有英文 godoc。
 - [x] 面向用户的指南有英文版。
 - [x] 稳定包覆盖率持续满足 `scripts/check_coverage.sh` 的门槛。

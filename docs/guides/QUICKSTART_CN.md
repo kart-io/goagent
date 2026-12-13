@@ -116,6 +116,6 @@ bash scripts/verify_imports.sh
 
 旧入口与旧接口已经删除，残留调用会直接编译失败。逐项迁移时确认 Provider 的 ToolStreamClient、自动工具执行、预算和钩子语义，不要批量替换。
 
-[Provider 持续回归](PROVIDER_REGRESSION_CN.md)提供离线门禁与有界真实测试。退款应用可复用 [refund.Service](../../workflow/refund/README.md)；串行图恢复使用 [CompileDurable](../../workflow/README_CN.md#节点边界的持久化恢复)。
+[Provider 持续回归](PROVIDER_REGRESSION_CN.md)提供离线门禁与有界真实测试。退款应用可复用 `goagent-examples` 中的 [refund.Service](https://github.com/kart-io/goagent-examples/blob/main/workflow/refund/README.md)；串行图恢复使用 [CompileDurable](../../workflow/README_CN.md#节点边界的持久化恢复)。
 
 复杂业务可以完全采用 [GoAgent 原生编排与工具体系](NATIVE_ORCHESTRATION_CN.md)：Dispatcher 同时服务图节点与 Builder，持久图 AsRunnable 提供统一调用、步骤事件和审批恢复。无需引入其他编排框架。

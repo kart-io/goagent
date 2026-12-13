@@ -23,7 +23,7 @@ GoAgent 是嵌入 Go 业务服务的可恢复、可计量、可观测 Agent 执�
 
 | 仓库 | 定位 | 兼容说明 |
 | --- | --- | --- |
-| `goagent`（`v0.71+`） | 执行内核（26 个[稳定包](docs/API_STABILITY_CN.md)） | 正向 `v1.0.0` 收敛；`memory`、`management`、`harness/env` 仍属实验面 |
+| `goagent`（`v0.72+`） | 执行内核（26 个[稳定包](docs/API_STABILITY_CN.md)） | 正向 `v1.0.0` 收敛；`memory`、`management`、`harness/env` 仍属实验面 |
 | `goagent-contrib` | 外部存储与后端适配（Postgres `durable.Store`、Redis、Qdrant、检索器） | 升级时与 `goagent` 对应次版本对齐 |
 | `goagent-harness` | Preset 装配、沙箱策略、权限模板与编码工具 | 固定至已验证的 `goagent` 版本；本地联调用 `go.work` |
 | `goagent-examples` | 端到端业务场景与实模评测 | 消费上述仓库的独立业务示范 |
@@ -68,11 +68,13 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 
 ## 渐进式接入路径
 
-| 阶段 | 目标 | 核心组件 | 离线示例 / 指南 |
+复杂度按需引入——每一层都是可选的，在你主动接入前不强制依赖任何外部服务：
+
+| 阶段 | 目标 | 最小引入包 | 离线示例 / 指南 |
 | --- | --- | --- | --- |
-| **L1 · 原生工具循环** | 15 行代码跑通带上限的工具循环 | `builder.Build(ctx, builder.Spec{...})` + `AsRunnable()` | [快速开始](docs/guides/QUICKSTART_CN.md) |
-| **L2 · 持久化与人工审批** | 进程重启不重放副作用、支持跨进程审批暂停 | `core/durable`（`FileStore`）+ `durable.Await[T]` / `workflow.DurableGraph` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md) |
-| **L3 · 生产级受控运行** | 根预算、工具准入审批、主体收窄、结构化日志与 OTel | `execution.NewScope` + `tools.Dispatcher`/`Pipeline` + `slogx` + `goagent-contrib` PG 存储 | [execution-governed](examples/execution-governed/) · [宿主接入](docs/guides/HOST_INTEGRATION_CN.md) |
+| **L1 · 原生工具循环** | 15 行代码跑通带上限的工具循环（无需存储、工作流或 OTel） | `builder` + `llm/providers`（按需加 `tools`） | [快速开始](docs/guides/QUICKSTART_CN.md) |
+| **L2 · 持久化与人工审批** | 进程重启不重放副作用、支持跨进程审批暂停 | + `core/durable`（内置 `FileStore`）+ `workflow` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL 指南](docs/guides/HUMAN_IN_THE_LOOP_CN.md) |
+| **L3 · 生产级受控运行** | 根预算、工具准入审批、主体收窄、结构化日志与 OTel | + `execution` + `tools.Dispatcher`/`Pipeline` + `core/budget` + `core/observe`（多实例配 `goagent-contrib` PG 存储） | [execution-governed](examples/execution-governed/) · [宿主接入](docs/guides/HOST_INTEGRATION_CN.md) |
 
 ## 特性
 
@@ -232,23 +234,36 @@ rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retri
 
 ## 包一览
 
+按接入阶段按需引入——大多数业务服务只需引入下方“核心执行路径”中的稳定包，其余扩展与实验模块在需要时再接入。26 个稳定包的精确清单见 [API 稳定性策略](docs/API_STABILITY_CN.md)。
+
+### 核心执行路径（稳定包）
+
+| 阶段 | 包 | 说明 |
+|------|----|------|
+| **L1** | [builder](builder/) | 声明式 `Spec` 构建 Agent、原生工具循环、钩子、`Handle` |
+| **L1** | [llm](llm/) | 客户端接口与选项；`llm/providers` 为各提供商实现 |
+| **L1** | [tools](tools/) | 工具注册表、函数工具、`Dispatcher`、`Pipeline`；`tools/policy`、`tools/spill`、`tools/toolargs` |
+| **L2** | [core](core/) | `Runnable`/`StreamRunnable`、panic 处理、状态；子包 `durable`、`budget`、`session`、`observe`、`logging`、`middleware` |
+| **L2** | [workflow](workflow/) | 类型化图编译与持久图 |
+| **L3** | [execution](execution/) | 宿主作用域：运行与会话身份、日志、预算、期限、观察者 |
+| **L3** | [builder/contextpolicy](builder/contextpolicy/) | 工具结果卸载（`Offload`）与上下文压缩 |
+| **L3** | [mcp](mcp/) | 基于官方 SDK 的 MCP 客户端适配（`mcp/remote`） |
+
+基础契约包：`interfaces`、`errors`、`constants`。
+
+### 按需引入的扩展与实验模块
+
 | 包 | 说明 |
 |----|------|
-| [builder](builder/) | 声明式 `Spec` 构建 Agent、原生工具循环、钩子、`Handle` |
-| [builder/contextpolicy](builder/contextpolicy/) | 工具结果卸载（`Offload`） |
-| [core](core/) | `Runnable`/`StreamRunnable`、panic 处理、状态；子包 `durable`、`budget`、`session`、`observe`、`middleware` |
-| [execution](execution/) | 宿主作用域：运行与会话身份、日志、预算、期限、观察者 |
-| [workflow](workflow/) | 类型化图编译与持久图 |
-| [llm](llm/) | 客户端接口与选项；`llm/providers` 为各提供商实现 |
-| [tools](tools/) | 工具注册表、函数工具、`Dispatcher`、`Pipeline`；`tools/policy`、`tools/spill` 与内置工具 |
-| [mcp](mcp/) | 基于官方 SDK 的 MCP 客户端适配 |
-| [memory](memory/) | 长期记忆、时序图谱、派生级联与索引；[当前能力与迁移边界](docs/guides/RUNTIME_READINESS_CN.md)、[运行与恢复](docs/guides/MEMORY_RUNTIME_CN.md) |
-| [harness/env](harness/env/) | 供工具使用的文件系统与命令执行接口 |
+| [multiagent](multiagent/) | 多 Agent 预置模式（`Sequential`、`Loop`、`RouterSupervisor`、`HandoffTools`、`AdversarialReview`） |
+| [memory](memory/) | 长期记忆、时序图谱、派生级联与索引；[能力与迁移边界](docs/guides/RUNTIME_READINESS_CN.md)、[运行与恢复](docs/guides/MEMORY_RUNTIME_CN.md) |
+| [management](management/README.md) | 可嵌入宿主的 Agent、Session、Task、Approval 与运行观测服务（HTTP / MCP / A2A） |
+| [harness/env](harness/env/) | 文件系统与命令执行基础接口与实现（`LocalFS`、`LocalExecutor`、一次性 `DockerExecutor`） |
 | [observability](observability/) | OpenTelemetry 追踪与指标 |
-| [evaluation/agentbench](evaluation/agentbench/README.md) | 可复现的任务评测 |
-| [testing](testing/) | Mock、测试工具与会话日志回放 |
+| [evaluation/agentbench](evaluation/agentbench/README.md) | 可复现的内核回归评测 |
+| [testing](testing/) | Mock（`ScriptedClient`）、测试工具（`agenttest`）与会话日志回放 |
 
-其他包：`cache`、`errors`、`interfaces`、`parsers`、`store`、`devtools`、`utils`。
+其他可选辅助包：`a2a/remote`、`cache`、`codec`、`devtools`、`parsers`、`plugin`、`revision`、`skills`、`store`、`utils`。
 
 ## 文档
 

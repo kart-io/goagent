@@ -4,14 +4,22 @@
 
 GoAgent 是嵌入 Go 服务的 Agent 执行内核：原生工具循环、类型化工作流图、持久执行与审批恢复、请求预算、会话日志、只读观察与 MCP。Preset、编码工具等装配能力位于独立项目 goagent-harness（见[迁移指南](guides/HARNESS_MIGRATION_CN.md)），检索器与多实例持久存储位于 [goagent-contrib](https://github.com/kart-io/goagent-contrib)，业务案例位于 [goagent-examples](https://github.com/kart-io/goagent-examples)。两个仓库按第三方依赖划分：接口、不带第三方依赖的通用逻辑、内存实现与一致性测试套件留在本仓库，goagent-contrib 只放绑定具体驱动或服务的实现（判断规则见其 README 的"模块边界"）。
 
+## 按阶段阅读（L1 → L2 → L3）
+
+按当前接入深度按需阅读，不必一次了解全部模块：
+
+| 阶段 | 目标 | 推荐入口 |
+| --- | --- | --- |
+| **L1 · 原生工具循环** | 15 行代码跑通带上限的原生工具循环 | [快速入门](guides/QUICKSTART_CN.md) · [Builder API 参考](guides/BUILDER_API_REFERENCE_CN.md) · [执行契约](guides/EXECUTION_CONTRACT_CN.md) |
+| **L2 · 持久化与人工审批** | 崩溃恢复、断点续跑与跨进程审批 | [人工介入](guides/HUMAN_IN_THE_LOOP_CN.md) · [原生编排与工具体系](guides/NATIVE_ORCHESTRATION_CN.md) · [通用流程编排](../workflow/README_CN.md) |
+| **L3 · 生产级受控运行** | 根预算、工具准入、主体收窄与可观测 | [宿主标准接入](guides/HOST_INTEGRATION_CN.md) · [执行治理](guides/EXECUTION_GOVERNANCE_CN.md) · [API 稳定性政策](API_STABILITY_CN.md) |
+
 ## 入门
 
 - [快速入门](guides/QUICKSTART_CN.md)：`AsRunnable` 入口、工具、RAG、流式调用与旧接口迁移
 - [使用指南](guides/USER_GUIDE_CN.md)：工具、记忆、中间件、错误处理
 - [Builder API 参考](guides/BUILDER_API_REFERENCE_CN.md)：Builder 方法、默认值与循环扩展点
 - [执行契约](guides/EXECUTION_CONTRACT_CN.md)：各执行入口的能力与边界
-
-- [统一运行管理](../management/README.md)：Agent、Session、Task、Approval、Worker 与只读运行观测；[迁移指南](guides/MANAGEMENT_MIGRATION_CN.md)
 
 ## 编排与持久执行
 
@@ -30,6 +38,7 @@ GoAgent 是嵌入 Go 服务的 Agent 执行内核：原生工具循环、类型�
 
 - [Skills 加载](guides/SKILLS_CN.md)：可复用 Catalog、按需正文与资源读取、可选工具适配及宿主边界
 - [宿主标准接入](guides/HOST_INTEGRATION_CN.md)：Scope、BuildContext、恢复身份与资源生命周期
+- [统一运行管理](../management/README.md)（实验性）：Agent、Session、Task、Approval、Worker 与只读运行观测；[迁移指南](guides/MANAGEMENT_MIGRATION_CN.md)
 - [HTTP/SSE/WebSocket、Webhook与Hooks](guides/HTTP_AGENT_CN.md)：安装、页面/客户端案例、宿主装配、可替换连接接口与正式文档入口
 - [扩展契约](guides/EXTENSION_CONTRACT_CN.md)
 - [执行治理](guides/EXECUTION_GOVERNANCE_CN.md)：预算、诊断与资源治理
@@ -58,6 +67,7 @@ GoAgent 是嵌入 Go 服务的 Agent 执行内核：原生工具循环、类型�
 
 ## 架构与设计
 
+- [定位与四仓库边界](design/GOAGENT_POSITIONING.md)：执行内核范围、主仓双轨实验模块与仓库职责划分
 - [代码设计与功能思维导读](architecture/CODE_READING_GUIDE_CN.md)：全局 8 层分层、功能模块树、3 条核心执行链路与源码阅读路线
 - [架构概述](architecture/ARCHITECTURE.md)、[组件关系图](architecture/COMPONENT_DIAGRAM.md)、[导入层级](architecture/IMPORT_LAYERING.md)
 - [设计概述](design/DESIGN_OVERVIEW.md)、[时序图](design/SEQUENCE_DIAGRAMS.md)、[流程图](design/FLOW_DIAGRAMS.md)

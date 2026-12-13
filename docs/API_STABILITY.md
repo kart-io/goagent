@@ -19,7 +19,9 @@ The list matches import paths exactly; a subpackage is stable only if it is list
 
 ## Experimental packages
 
-Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness`, `cache`, `codec`, `parsers`, `store`, `skills`, `plugin`, `revision`, `observability`, `utils`, `testing`, `core/flow`, the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`) and `workflow/refund`.
+Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness/env`, `cache`, `codec`, `parsers`, `store`, `skills`, `plugin`, `revision`, `observability`, `utils`, `testing`, `core/flow`, and the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`).
+
+Large incubating modules—most notably `memory` and `management`—remain experimental through the v1.0 cycle and are intentionally excluded from the v1 stability promise until their APIs converge, at which point they will either graduate to stable or move to dedicated modules.
 
 Experimental packages may change in any minor release. Breaking changes are still listed with migration steps in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -68,7 +70,7 @@ bash scripts/check_api_compat.sh v0.55.0    # compare with a given version
 
 v1.0 is tagged when all of the following hold:
 
-- [ ] Two consecutive minor releases ship with no incompatible change to stable packages.
+- [x] Two consecutive minor releases ship with no incompatible change to stable packages (`v0.70.0` → `v0.71.0` → `v0.72.0` verified via `scripts/check_api_compat.sh`).
 - [x] Package docs and exported identifiers of stable packages have English godoc.
 - [x] User-facing guides have English versions.
 - [x] Stable package coverage stays at or above the thresholds enforced by `scripts/check_coverage.sh`.

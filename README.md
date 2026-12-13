@@ -23,7 +23,7 @@ Related repositories:
 
 | Repository | Role | Compatibility Notes |
 | --- | --- | --- |
-| `goagent` (`v0.71+`) | Execution kernel (26 [stable packages](docs/API_STABILITY.md)) | Heading to `v1.0.0`; `memory`, `management`, `harness/env` remain experimental |
+| `goagent` (`v0.72+`) | Execution kernel (26 [stable packages](docs/API_STABILITY.md)) | Heading to `v1.0.0`; `memory`, `management`, `harness/env` remain experimental |
 | `goagent-contrib` | External backends (Postgres `durable.Store`, Redis, Qdrant, retrievers) | Match minor version to `goagent` when upgrading |
 | `goagent-harness` | Product presets, sandbox policies, permissions, coding tools | Pin to a tested `goagent` release; verify locally via `go.work` |
 | `goagent-examples` | End-to-end business cases & live-model benchmarks | Standalone scenarios consuming the above repos |
@@ -68,11 +68,13 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 
 ## Progressive Adoption Path
 
-| Level | Goal | Building Blocks | Offline Example / Guide |
+Start with only the packages you need—every layer is opt-in and adds no external service dependency until you choose one:
+
+| Level | Goal | Minimal Imports | Offline Example / Guide |
 | --- | --- | --- | --- |
-| **L1 · Tool Loop** | Run a bounded native tool loop in 15 lines | `builder.Build(ctx, builder.Spec{...})` + `AsRunnable()` | [Quick Start](docs/guides/QUICKSTART.md) |
-| **L2 · Durable & HITL** | Survive restarts and pause for human approval | `core/durable` (`FileStore`) + `durable.Await[T]` / `workflow.DurableGraph` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL Guide](docs/guides/HUMAN_IN_THE_LOOP.md) |
-| **L3 · Production Governed** | Enforce budgets, approvals, principal scoping, logging & OTel | `execution.NewScope` + `tools.Dispatcher`/`Pipeline` + `slogx` + `goagent-contrib` Postgres store | [execution-governed](examples/execution-governed/) · [Host Integration](docs/guides/HOST_INTEGRATION.md) |
+| **L1 · Tool Loop** | Run a bounded native tool loop in 15 lines (no store, no workflow, no OTel) | `builder` + `llm/providers` (+ `tools` when needed) | [Quick Start](docs/guides/QUICKSTART.md) |
+| **L2 · Durable & HITL** | Survive restarts without replaying side effects; pause for human approval | + `core/durable` (`FileStore`) + `workflow` | [human-in-the-loop](examples/human-in-the-loop/) · [HITL Guide](docs/guides/HUMAN_IN_THE_LOOP.md) |
+| **L3 · Production Governed** | Enforce root budgets, tool admission/approvals, principal scoping, logging & OTel | + `execution` + `tools.Dispatcher`/`Pipeline` + `core/budget` + `core/observe` (+ `goagent-contrib` Postgres store) | [execution-governed](examples/execution-governed/) · [Host Integration](docs/guides/HOST_INTEGRATION.md) |
 
 ## Features
 
@@ -234,23 +236,36 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 
 ## Packages
 
+Adopt packages by layer—most services only import the stable execution path below and ignore everything else until needed. See [API Stability Policy](docs/API_STABILITY.md) for the exact 26-package stability list.
+
+### Core Execution Path (Stable)
+
+| Level | Package | Description |
+|-------|---------|-------------|
+| **L1** | [builder](builder/) | Declarative `Spec` agent construction, native tool loop, hooks, `Handle` |
+| **L1** | [llm](llm/) | Client interfaces and options; `llm/providers` implementations |
+| **L1** | [tools](tools/) | Tool registry, function tools, `Dispatcher`, `Pipeline`; `tools/policy`, `tools/spill`, `tools/toolargs` |
+| **L2** | [core](core/) | `Runnable`/`StreamRunnable`, panic handling, state; subpackages `durable`, `budget`, `session`, `observe`, `logging`, `middleware` |
+| **L2** | [workflow](workflow/) | Typed graph compilation and durable graphs |
+| **L3** | [execution](execution/) | Host scope: run/session identity, journal, budget, deadline, observer |
+| **L3** | [builder/contextpolicy](builder/contextpolicy/) | Tool-result offloading (`Offload`) and context compaction |
+| **L3** | [mcp](mcp/) | MCP client adapter (`mcp/remote`) on the official SDK |
+
+Core foundation packages: `interfaces`, `errors`, `constants`.
+
+### Optional & Experimental Modules (Opt-in)
+
 | Package | Description |
 |---------|-------------|
-| [builder](builder/) | Declarative `Spec` agent construction, native tool loop, hooks, `Handle` |
-| [builder/contextpolicy](builder/contextpolicy/) | Tool-result offloading (`Offload`) |
-| [core](core/) | `Runnable`/`StreamRunnable`, panic handling, state; subpackages `durable`, `budget`, `session`, `observe`, `middleware` |
-| [execution](execution/) | Host scope: run/session identity, journal, budget, deadline, observer |
-| [workflow](workflow/) | Typed graph compilation and durable graphs |
-| [llm](llm/) | Client interfaces, options; `llm/providers` implementations |
-| [tools](tools/) | Tool registry, function tools, `Dispatcher`, `Pipeline`; `tools/policy`, `tools/spill` and built-in tools |
-| [mcp](mcp/) | MCP client adapter on the official SDK |
-| [memory](memory/) | Long-term memory, temporal knowledge graphs, cascading invalidation and indexes; [capabilities and migration boundaries](docs/guides/RUNTIME_READINESS.md), [runtime and recovery](docs/guides/MEMORY_RUNTIME.md) |
-| [harness/env](harness/env/) | File system and command execution interfaces for tools |
+| [multiagent](multiagent/) | Multi-agent presets (`Sequential`, `Loop`, `RouterSupervisor`, `HandoffTools`, `AdversarialReview`) |
+| [memory](memory/) | Long-term memory, temporal knowledge graphs, cascading invalidation and indexes; [readiness](docs/guides/RUNTIME_READINESS.md), [runtime](docs/guides/MEMORY_RUNTIME.md) |
+| [management](management/README.md) | Embeddable Agent, Session, Task, Approval and run-observation service (HTTP / MCP / A2A) |
+| [harness/env](harness/env/) | File system and command execution interfaces (`LocalFS`, `LocalExecutor`, one-shot `DockerExecutor`) |
 | [observability](observability/) | OpenTelemetry tracing and metrics |
-| [evaluation/agentbench](evaluation/agentbench/README.md) | Reproducible task evaluation |
-| [testing](testing/) | Mocks, test utilities and session-log replay |
+| [evaluation/agentbench](evaluation/agentbench/README.md) | Reproducible kernel regression benchmarks |
+| [testing](testing/) | Mocks (`ScriptedClient`), test utilities (`agenttest`) and session-log replay |
 
-Other packages: `cache`, `errors`, `interfaces`, `parsers`, `store`, `devtools`, `utils`.
+Other optional utilities: `a2a/remote`, `cache`, `codec`, `devtools`, `parsers`, `plugin`, `revision`, `skills`, `store`, `utils`.
 
 ## Documentation
 

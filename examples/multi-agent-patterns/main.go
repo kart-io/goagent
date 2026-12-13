@@ -308,7 +308,7 @@ func parallelLookup(ctx context.Context, w io.Writer, k *kit) error {
 }
 
 // refundBook 是演示用的退款账本：登记与判定同一次写入，回执按申请 ID 去重。
-// 真实业务使用 workflow/refund.Service 与带事务的存储，见客服编排案例。
+// 真实业务使用 goagent-examples/workflow/refund.Service 与带事务的存储，见客服编排案例。
 type refundBook struct {
 	mu       sync.Mutex
 	verdicts map[string]bool

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（实验性包）：`workflow/refund` 迁出至 `goagent-examples`
+
+- 业务示范包 `github.com/kart-io/goagent/workflow/refund`（原属实验性包）已迁出至 [`github.com/kart-io/goagent-examples/workflow/refund`](https://github.com/kart-io/goagent-examples/tree/main/workflow/refund)。迁移时直接替换导入路径即可，导出 API 无变更。
+- 文档同步：在 `docs/design/GOAGENT_POSITIONING.md` 与 `docs/API_STABILITY*.md` 中明确 `harness/env`（含一次性 `DockerExecutor`）与 `goagent-harness/sandbox` 的边界，以及 `memory`/`management` 在 v1.0 周期的双轨实验定位；按 L1 → L2 → L3 渐进路径重组 `README*.md` 与 `docs/README*.md`。
+
+## [0.72.0] - 2026-12-12
+
+本版本对 26 个稳定包无不兼容 API 变更。
+
+### 新增与加固
+
+- **统一结构化日志管线与 URL 脱敏**：`core/observe` 新增日志观察者绑定支持，`execution.Scope` 自动关联日志观察者；`core/middleware`、`tools/middleware`、`builder`、`observability` 与 `utils/httpclient` 统一结构化日志输出并补齐 URL 凭据脱敏。
+- **`harness/env`（实验性包）`DockerExecutor` 容器安全加固与有界输出**：默认启用 `--network none`、`--cap-drop ALL`、`--security-opt no-new-privileges`，支持 `ReadOnlyRootFS`、`Runtime` 及 `Memory`/`CPUs`/`PIDsLimit` 配额，并实现默认 4 MiB 有界输出采集与截断标记（`Result.Truncated`）。
+
 ## [0.71.0] - 2026-12-12
 
 ### 破坏性变更：`memory` 新增 observation 与带极性的证据，`Remember` 校验依赖引用

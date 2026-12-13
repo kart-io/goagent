@@ -6,14 +6,22 @@ GoAgent is an agent execution kernel embedded in Go services: a native tool loop
 
 Pages marked *(Chinese)* are not translated yet.
 
+## Reading path (L1 → L2 → L3)
+
+Read only what matches your adoption stage:
+
+| Stage | Goal | Start Here |
+| --- | --- | --- |
+| **L1 · Tool Loop** | Build a bounded native tool loop in 15 lines | [Quick start](guides/QUICKSTART.md) · [Builder API reference](guides/BUILDER_API_REFERENCE.md) · [Execution contract](guides/EXECUTION_CONTRACT.md) |
+| **L2 · Durable & HITL** | Survive restarts and pause for human approval | [Human in the loop](guides/HUMAN_IN_THE_LOOP.md) · [Native orchestration](guides/NATIVE_ORCHESTRATION.md) · [Workflow](../workflow/README.md) |
+| **L3 · Production Governed** | Budgets, tool admission, principal scoping, logging & OTel | [Host integration](guides/HOST_INTEGRATION.md) · [Execution governance](guides/EXECUTION_GOVERNANCE.md) · [API stability policy](API_STABILITY.md) |
+
 ## Getting started
 
 - [Quick start](guides/QUICKSTART.md): the `AsRunnable` entry point, tools, RAG, streaming and migrating from older interfaces
 - [User guide](guides/USER_GUIDE.md): tools, memory, middleware, error handling
 - [Builder API reference](guides/BUILDER_API_REFERENCE.md): Builder methods, defaults and loop extension points
 - [Execution contract](guides/EXECUTION_CONTRACT.md): what each execution entry point can and cannot do
-
-- [Unified run management](../management/README.md) *(Chinese)*: Agent, Session, Task, Approval, Worker and read-only run observation; [migration guide](guides/MANAGEMENT_MIGRATION.md)
 
 ## Orchestration and durable execution
 
@@ -32,6 +40,7 @@ Pages marked *(Chinese)* are not translated yet.
 
 - [Skills loading](guides/SKILLS.md): reusable Catalog, on-demand bodies and resources, optional tool adapter and host boundaries
 - [Host integration](guides/HOST_INTEGRATION.md): Scope, BuildContext, resume identity and resource lifecycle
+- [Unified run management](../management/README.md) *(Chinese, experimental)*: Agent, Session, Task, Approval, Worker and read-only run observation; [migration guide](guides/MANAGEMENT_MIGRATION.md)
 - [HTTP/SSE/WebSocket, webhooks and hooks](guides/HTTP_AGENT.md): installation, page and client examples, host assembly, replaceable connection interfaces
 - [Extension contract](guides/EXTENSION_CONTRACT.md)
 - [Execution governance](guides/EXECUTION_GOVERNANCE.md): budgets, diagnostics and resource governance
@@ -60,6 +69,7 @@ Pages marked *(Chinese)* are not translated yet.
 
 ## Architecture and design *(Chinese)*
 
+- [Positioning and 4-repo boundaries](design/GOAGENT_POSITIONING.md): execution kernel scope, dual-track experimental modules and repo split
 - [Architecture overview](architecture/ARCHITECTURE.md), [component diagram](architecture/COMPONENT_DIAGRAM.md), [import layering](architecture/IMPORT_LAYERING.md)
 - [Design overview](design/DESIGN_OVERVIEW.md), [sequence diagrams](design/SEQUENCE_DIAGRAMS.md), [flow diagrams](design/FLOW_DIAGRAMS.md)
 - [Harness core design](design/HARNESS_CORE_DESIGN.md)

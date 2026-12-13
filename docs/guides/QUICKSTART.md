@@ -116,6 +116,6 @@ bash scripts/verify_imports.sh
 
 Legacy entry points and interfaces have been removed, and leftover calls fail to compile. When migrating item by item, confirm the provider's ToolStreamClient support, automatic tool execution, budgets, and hook semantics; do not bulk-replace.
 
-[Provider Continuous Regression](PROVIDER_REGRESSION.md) provides offline gates and bounded real tests. Refund applications can reuse [refund.Service](../../workflow/refund/README.md); serial graph recovery uses [CompileDurable](../../workflow/README.md#durable-recovery-at-node-boundaries).
+[Provider Continuous Regression](PROVIDER_REGRESSION.md) provides offline gates and bounded real tests. Refund applications can reuse [refund.Service](https://github.com/kart-io/goagent-examples/blob/main/workflow/refund/README.md) in `goagent-examples`; serial graph recovery uses [CompileDurable](../../workflow/README.md#durable-recovery-at-node-boundaries).
 
 Complex business logic can be built entirely on [GoAgent Native Orchestration and Tooling](NATIVE_ORCHESTRATION.md): the Dispatcher serves both graph nodes and the Builder, and the durable graph's AsRunnable provides unified invocation, step events, and approval resumption. No other orchestration framework is needed.
