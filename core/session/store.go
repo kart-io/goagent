@@ -64,7 +64,7 @@ type Deleter interface {
 	Delete(ctx context.Context, id string) error
 }
 
-// AppendBatch is one session's append in Store.AppendAll.
+// AppendBatch is one session's append in BatchAppender.AppendAll.
 type AppendBatch struct {
 	ID       string
 	Expected int64
@@ -163,7 +163,7 @@ func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, eve
 	return expected + int64(len(events)), nil
 }
 
-// AppendAll implements Store.
+// AppendAll implements BatchAppender.
 func (s *MemoryStore) AppendAll(ctx context.Context, batches ...AppendBatch) ([]int64, error) {
 	if err := ValidateBatches(batches); err != nil {
 		return nil, err

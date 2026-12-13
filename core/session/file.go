@@ -317,7 +317,7 @@ func (s *FileStore) applyTxn(payload []byte) error {
 	return nil
 }
 
-// AppendAll implements Store: it takes the session locks in byte order and
+// AppendAll implements BatchAppender: it takes the session locks in byte order and
 // compares all sequence numbers; the batch commits once the commit file is
 // renamed into place.
 func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error) {

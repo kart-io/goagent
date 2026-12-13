@@ -206,12 +206,10 @@ Other event types are `sources`, `step` (e.g. `tool_start`/`tool_end`) and `usag
 ### Pre-configured Agents
 
 ```go
-agent, err := builder.QuickAgent(client, "You are a helpful assistant.")
-chat, err := builder.ChatAgent(client, "Alice")
-rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever, a Retrieve method, or VectorStore
+agent, err := builder.QuickAgent(ctx, client, "You are a helpful assistant.")
+chat, err := builder.ChatAgent(ctx, client, "Alice")
+rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetriever
 ```
-
-`AnalysisAgent`, `WorkflowAgent`, `MonitoringAgent` and `ResearchAgent` preset prompts, state and middleware the same way.
 
 ### Grounded RAG
 

@@ -168,6 +168,9 @@ func (t *tree) lookup(ident string) *types.TypeName {
 	}
 	p := t.all[path]
 	if p == nil {
+		p = t.all[ident[:dot]]
+	}
+	if p == nil {
 		return nil
 	}
 	tn, _ := p.Scope().Lookup(ident[dot+1:]).(*types.TypeName)
@@ -581,7 +584,12 @@ func validate(t *tree, reg map[string]mode) error {
 			errs = append(errs, fmt.Sprintf("登记已过期: %s 不再被稳定包导出 API 引用", id))
 			continue
 		}
-		_, isAlias := t.lookup(id).Type().(*types.Alias)
+		obj := t.lookup(id)
+		if obj == nil {
+			errs = append(errs, fmt.Sprintf("登记类型无法解析: %s", id))
+			continue
+		}
+		_, isAlias := obj.Type().(*types.Alias)
 		if isAlias != (m == modeAlias) {
 			errs = append(errs, fmt.Sprintf("登记模式不符: %s 登记为 %s，但%s类型别名", id, m, map[bool]string{true: "是", false: "不是"}[isAlias]))
 		}

@@ -90,7 +90,10 @@ func MarkModelArgument(err error) error {
 	if err == nil {
 		return nil
 	}
-	if e, ok := err.(*Error); ok && e != nil {
+	if e, ok := err.(*Error); ok {
+		if e == nil {
+			return nil
+		}
 		e.ModelVisible = true
 	}
 	return err
