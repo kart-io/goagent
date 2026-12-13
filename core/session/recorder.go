@@ -18,7 +18,7 @@ import (
 // one by one, and rewritten history is recorded as one history/rewrite. Only
 // one Recorder should write messages to a session at a time; boundary/snapshot
 // events appended by other writers in the meantime are skipped, and events of
-// other types make writes return ErrConflict.
+// other types make writes return ErrSessionConflict.
 type Recorder struct {
 	store        Store
 	id           string
@@ -251,8 +251,19 @@ func sameEntryMessages(entries []Entry, messages []llm.Message) bool {
 	return true
 }
 
-// sameMessage 按结构化值语义比较两条消息（忽略 nil 切片与空切片差异），避免热路径反复 JSON 编解码。
+// sameMessage 比较日志里的消息与内存里的消息。日志消息经过 JSON 编码，非法 UTF-8 已被替换，
+// 所以字段不等时再按编码后的形态比一次；只有含非法 UTF-8 的消息会在每次比对时走到编码。
 func sameMessage(a, b llm.Message) bool {
+	if sameMessageFields(a, b) {
+		return true
+	}
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// sameMessageFields 逐字段比较（忽略 nil 切片与空切片差异），不做 JSON 编解码。
+func sameMessageFields(a, b llm.Message) bool {
 	if a.Role != b.Role ||
 		a.Content != b.Content ||
 		a.Name != b.Name ||
@@ -292,7 +303,7 @@ func sameProviderState(a, b *llm.ProviderState) bool {
 
 // Rewind rewinds the session to the state where messages after sequence number
 // to are masked. expected is the last sequence number the caller saw (CAS): if
-// new writes happened in between it returns ErrConflict, and the caller should
+// new writes happened in between it returns ErrSessionConflict, and the caller should
 // look again before deciding. Masked events remain in the journal, and durable
 // operation snapshots are unaffected.
 func Rewind(ctx context.Context, store Store, id string, to, expected int64) (int64, error) {

@@ -142,9 +142,7 @@ func DeriveMessages(events []Event) ([]llm.Message, error) {
 // Derive is the same as DeriveMessages but also returns the source event
 // sequence number of each message. session/rewind and aborted turn/end events
 // undo all events within their interval (including rewrites in it);
-// Derive replays events and returns the current conversation entries in order.
-// Rewind events mask the covered earlier events, and history/rewrite replaces
-// messages on the remaining events.
+// history/rewrite replaces messages on the remaining events.
 func Derive(events []Event) ([]Entry, error) {
 	var entries []Entry
 	for _, ev := range activeEvents(events) {
