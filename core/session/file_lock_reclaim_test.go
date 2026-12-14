@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,9 @@ import (
 )
 
 func TestFileStoreDeleteRemovesLockFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不能删除仍被打开的锁文件，Delete 保留它")
+	}
 	ctx := context.Background()
 	s, err := NewFileStore(t.TempDir())
 	require.NoError(t, err)
@@ -152,6 +156,8 @@ func TestFileStoreConcurrentDeleteAppend(t *testing.T) {
 
 	require.Positive(t, ok.Load(), "没有任何追加成功")
 	require.NoError(t, s.Delete(ctx, "a"))
-	require.NoFileExists(t, s.path("a")+".lock")
 	require.NoFileExists(t, s.path("a"))
+	if runtime.GOOS != "windows" {
+		require.NoFileExists(t, s.path("a")+".lock")
+	}
 }
