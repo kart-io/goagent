@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tools.Dispatcher` / `tools.InputValidator` 沿 `Unwrap()` 链解包**：经 `tools/middleware.Wrap` 包装的工具不再静默丢失 `DurablePolicyProvider`、`DurableCallPolicyProvider`、`ReconcilableTool` 与 `ValidatableTool`。
 - **`builder.ConfigurableAgent` 预算扣减防伪造**：通过内部不可伪造标记识别 `Dispatcher` 包装工具（兼容 `Unwrap()`），不再信任工具自报的 `ToolMetadata.DurableCalls` 跳过 `ReserveTool`。
 - **`core/durable.Do`、`core/durable/leasestore` 与 `management/adapters`**：`Reconcile` / `MigrateIntent` 落盘前克隆副本并使用 `WithoutCancel` 保护；`leasestore.Close` 新增 `closing` 通道立即唤醒轮询 `acquire()` 并等待并发 `Close` 完成；`management/adapters` 的 `graph.Inspect` 将节点中断快照报告为 `"interrupted"` 以进入 `Attention` 核对。
-- **后台协程 panic 恢复与 `harness/env.LocalExecutor` 隔离**：`builder.Handle.run` 与 `memory.Memory.flushAccess` 补齐宿主存储 panic 恢复；`LocalExecutor` 默认仅继承最小环境变量白名单（`PATH`/`LANG`/`LC_ALL`/`TZ`/`TMPDIR`），额外变量通过 `LocalExecutor.Env` 显式声明。
+- **后台协程 panic 恢复与 `harness/env.LocalExecutor` 隔离**：`builder.Handle.run` 与 `memory.Memory.flushAccess` 补齐宿主存储 panic 恢复；`LocalExecutor` 默认仅继承最小环境变量白名单（`PATH`/`LANG`/`LC_ALL`/`TZ`/`TMPDIR`），额外变量通过 `LocalExecutor.Env` 显式声明。依赖其他宿主变量的命令需要显式透传，例如 `git commit` 要 `HOME`（全局配置）或 `GIT_AUTHOR_*`/`GIT_COMMITTER_*`。
 
 ### 破坏性变更（Batch 2：v1.0.0 稳定包 API 冻结前清零）
 

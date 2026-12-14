@@ -249,7 +249,9 @@ func (w *StreamWriter) WriteChunk(ctx context.Context, chunk *StreamChunk) error
 	}
 }
 
-// Close closes the stream idempotently.
+// Close closes the stream idempotently. It waits for an in-flight WriteChunk to
+// return, so to abort a writer blocked on a reader that stopped, cancel that
+// writer's ctx first.
 func (w *StreamWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -481,7 +481,9 @@ func (s *Store) renew() {
 // then stops renewal and releases the remaining leases. It does not close the
 // Backend. On timeout it returns the ctx error, and later writes of holders
 // still running may fail because their lease was taken over; a goroutine keeps
-// waiting for them until they all unlock.
+// waiting for them until they all unlock. A concurrent or later Close only waits
+// for that first Close to finish its cleanup: it returns nil even if the first
+// one timed out, so nil from it does not mean every holder has unlocked.
 func (s *Store) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
