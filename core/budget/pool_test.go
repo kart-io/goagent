@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -443,4 +444,58 @@ func TestControllerFrozen(t *testing.T) {
 	cancel()
 	_, err = pooled.Frozen(canceled)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// toggleRunSaveFails 可开关地让运行账本写入失败，池记录照常写入。
+type toggleRunSaveFails struct {
+	durable.Store
+	fail *atomic.Bool
+}
+
+func (s toggleRunSaveFails) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
+	if s.fail.Load() && strings.HasPrefix(id, "goagent/budget/") {
+		return errors.New("run save failed")
+	}
+	return s.Store.Save(ctx, id, snap)
+}
+
+// 池结算成功而运行账本保存失败：池计数偏高并占用其他运行的额度，直到该运行下一次成功的写事务把它覆盖回真实值。
+func TestPoolOverCountPersistsUntilNextSuccessfulWrite(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	pool, err := NewDurablePool(PoolConfig{Key: "tenant", MaxModelRequests: 2}, store)
+	require.NoError(t, err)
+	var fail atomic.Bool
+	a, err := NewDurable(Config{RootKey: "run-a", Version: "v1", MaxModelRequests: 2}, toggleRunSaveFails{store, &fail}, WithParent(pool))
+	require.NoError(t, err)
+	c, err := NewDurable(Config{RootKey: "run-c", Version: "v1", MaxModelRequests: 2}, store, WithParent(pool))
+	require.NoError(t, err)
+
+	fail.Store(true)
+	require.ErrorContains(t, a.Reserve(ctx, "a1"), "run save failed")
+	ps, err := pool.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, ps.ModelRequests, "池结算已落盘，计数偏高")
+	as, err := a.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Zero(t, as.ReservedRequests, "运行账本没有这次预留")
+
+	// 偏高会持续：只要 a 不再成功写入，c 就只剩 1 个额度。
+	require.NoError(t, c.Reserve(ctx, "c1"))
+	require.ErrorIs(t, c.Reserve(ctx, "c2"), ErrPoolBudgetExceeded)
+	ps, err = pool.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, ps.ModelRequests)
+
+	// a 的下一次成功写事务按账本覆盖：池计数 = a 的 1 + c 的 1。
+	fail.Store(false)
+	require.NoError(t, a.Reserve(ctx, "a2"))
+	ps, err = pool.Snapshot(ctx)
+	require.NoError(t, err)
+	as, err = a.Snapshot(ctx)
+	require.NoError(t, err)
+	cs, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, as.ReservedRequests+cs.ReservedRequests, ps.ModelRequests)
+	require.Equal(t, 2, ps.ModelRequests)
 }

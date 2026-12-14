@@ -199,8 +199,9 @@ type Pipeline struct {
 	Pre []PreRule
 	// Approver answers Ask verdicts. With a journal and a CallID it runs inside
 	// a resumable durable operation, so it may call durable.Await to wait
-	// for the answer asynchronously; the wait Info is persisted and must not
-	// contain secrets or tool arguments.
+	// for the answer asynchronously; the wait Info is persisted and shown to
+	// the approver, so it may carry the tool arguments under review but must
+	// not contain secrets.
 	Approver Approver
 	// ApprovalTimeout bounds a single synchronous wait for approval; after it
 	// expires, a late approval is still treated as denied. It does not bound an
