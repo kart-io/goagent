@@ -18,7 +18,6 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
@@ -72,7 +71,7 @@ type toolLoopState struct {
 	emptyRetries int
 	cachedRounds int
 	inputs       int
-	recall       *memory.Snapshot
+	recall       json.RawMessage
 }
 
 // finish 结束本轮：记下对话供 Handle 的 Followup 续接。

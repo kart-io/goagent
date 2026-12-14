@@ -8,19 +8,19 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 )
 
 // recallSlot 是一步请求中的召回消息：实际请求带正文，持久意图中换成由日志子集决定的占位消息，
 // 使意图只由日志决定，恢复时引用被删除、召回消息消失也不改变意图。
 type recallSlot struct {
 	// snapshot 与 refs 固定本步采用的引用，纯聊天实际发送前按它们重新还原。
-	snapshot *memory.Snapshot
-	refs     []memory.Ref
+	snapshot json.RawMessage
+	refs     json.RawMessage
 	// text 是插入请求的召回消息正文，为空时请求中没有召回消息。
 	text string
 	// placeholder 是意图中代替召回消息的内容；日志中本步的引用子集为空时为空。
@@ -30,7 +30,7 @@ type recallSlot struct {
 }
 
 // snapshotRecall 在 PreStep 之前以本轮输入（末尾 inputs 条消息）召回；持久运行中只把引用记入 memory/recall。
-func (a *ConfigurableAgent) snapshotRecall(ctx context.Context, messages []llm.Message, inputs int) (*memory.Snapshot, error) {
+func (a *ConfigurableAgent) snapshotRecall(ctx context.Context, messages []llm.Message, inputs int) (json.RawMessage, error) {
 	m := a.config.LongTermMemory
 	if m == nil || inputs <= 0 {
 		return nil, nil
@@ -39,45 +39,47 @@ func (a *ConfigurableAgent) snapshotRecall(ctx context.Context, messages []llm.M
 	for _, msg := range messages[max(len(messages)-inputs, 0):] {
 		query = append(query, msg.Content)
 	}
-	s, err := journaled(ctx, "memory/recall", func(context.Context) (memory.Snapshot, error) {
-		return m.Snapshot(ctx, strings.Join(query, "\n"))
+	s, err := journaled(ctx, "memory/recall", func(context.Context) (json.RawMessage, error) {
+		raw, err := m.SnapshotRecall(ctx, strings.Join(query, "\n"))
+		return json.RawMessage(raw), err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("召回长期记忆: %w", err)
 	}
-	return &s, nil
+	return s, nil
 }
 
 // hydrateRecall 还原第 round 步的召回块，持久运行中把采用的引用子集记入 memory/use/<round>。
 // 回放时按日志中的子集宽松还原：已删除的项不再发送。
-func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s *memory.Snapshot, round int) (recallSlot, error) {
-	if s == nil {
+func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s json.RawMessage, round int) (recallSlot, error) {
+	if len(s) == 0 {
 		return recallSlot{}, nil
 	}
 	m := a.config.LongTermMemory
-	var fresh *memory.Retrieval
-	refs, err := journaled(ctx, fmt.Sprintf("memory/use/%d", round), func(context.Context) ([]memory.Ref, error) {
-		r, adopted, err := m.Hydrate(ctx, *s, s.Refs)
-		fresh = &r
-		return adopted, err
+	var freshText string
+	var freshDigest string
+	freshReady := false
+	refs, err := journaled(ctx, fmt.Sprintf("memory/use/%d", round), func(context.Context) (json.RawMessage, error) {
+		text, adopted, digest, err := m.HydrateRecall(ctx, s, nil)
+		if err != nil {
+			return nil, err
+		}
+		freshText, freshDigest, freshReady = text, digest, true
+		return json.RawMessage(adopted), nil
 	})
 	if err != nil {
 		return recallSlot{}, fmt.Errorf("还原长期记忆: %w", err)
 	}
-	if fresh == nil {
-		r, _, err := m.Hydrate(ctx, *s, refs)
+	if !freshReady {
+		text, _, digest, err := m.HydrateRecall(ctx, s, refs)
 		if err != nil {
 			return recallSlot{}, fmt.Errorf("还原长期记忆: %w", err)
 		}
-		fresh = &r
+		freshText, freshDigest = text, digest
 	}
-	slot := recallSlot{text: fresh.Text, snapshot: s, refs: refs}
-	if len(refs) > 0 {
-		digest, err := s.Digest(refs)
-		if err != nil {
-			return recallSlot{}, err
-		}
-		slot.placeholder = memory.RecallPrefix + digest
+	slot := recallSlot{text: freshText, snapshot: s, refs: refs}
+	if freshDigest != "" {
+		slot.placeholder = m.RecallPrefix() + freshDigest
 	}
 	return slot, nil
 }

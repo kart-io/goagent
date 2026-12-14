@@ -90,8 +90,8 @@ func TestArgumentErrorClassification(t *testing.T) {
 		"未标记的 KindInvalidInput": {agentErrors.New(agentErrors.KindInvalidInput, "access to namespace is not allowed"), "", false},
 		"已标记与未标记并列":             {errors.Join(marked("url 必填"), agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "llm", "request", "400")), "", false},
 		"已标记但内层已定性":             {innerMarked, "", false},
-		"重新标记内层错误视为本层定性":        {agentErrors.Wrap(innerArg, agentErrors.KindInvalidInput, "重新定性").MarkModelArgument(), "重新定性", true},
-		"已标记但原因为取消":             {agentErrors.Wrap(context.Canceled, agentErrors.KindInvalidInput, "x").MarkModelArgument(), "", false},
+		"重新标记内层错误视为本层定性":        {agentErrors.MarkModelArgument(agentErrors.Wrap(innerArg, agentErrors.KindInvalidInput, "重新定性")), "重新定性", true},
+		"已标记但原因为取消":             {agentErrors.MarkModelArgument(agentErrors.Wrap(context.Canceled, agentErrors.KindInvalidInput, "x")), "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			message, ok := argumentErrorMessage(c.err, settled)
@@ -372,7 +372,7 @@ func TestValidationErrorIsModelArgument(t *testing.T) {
 	require.Equal(t, "url 必填", verr.Error())
 	require.Equal(t, agentErrors.KindInvalidInput, agentErr.Kind)
 	require.Nil(t, agentErr.Err)
-	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.Wrapf(verr, agentErrors.KindOf(verr), "attempt %d/%d failed", 1, 3).Kind)
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(agentErrors.Wrapf(verr, agentErrors.KindOf(verr), "attempt %d/%d failed", 1, 3)))
 
 	tool := NewBaseTool("fetch", "test", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return resp.ValidationError("url 必填", "field", "url")

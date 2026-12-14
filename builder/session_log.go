@@ -13,7 +13,6 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -93,7 +92,7 @@ type sessionTurn struct {
 	start int64
 	ended func(ctx context.Context, end int64) error
 	// memory 是本轮的长期记忆绑定；未配置长期记忆时为 nil。
-	memory     *memory.TurnMemory
+	memory     *turnMemoryBinding
 	recallMode string
 	// turnImages 是本轮之前各轮输入的图片，给出 TurnAge 的轮次边界。
 	turnImages [][]llm.ImagePart
@@ -104,29 +103,32 @@ const (
 	plainNoneMode   = "plain-none/1"
 )
 
-func (a *ConfigurableAgent) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) error {
+func (a *ConfigurableAgent) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) (context.Context, error) {
 	turn.recallMode = start.RecallMode
 	native := nativeToolLoop(a.llmClient, len(a.tools)) != nil
 	if start.RecallMode != "" && native {
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "已开始的纯聊天轮次不能切换为原生工具循环")
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "已开始的纯聊天轮次不能切换为原生工具循环")
 	}
 	switch start.RecallMode {
 	case plainNoneMode:
-		return nil
+		return ctx, nil
 	case plainMemoryMode:
 		if a.config.LongTermMemory == nil || len(start.Memory) == 0 {
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次缺少长期记忆配置或绑定")
+			return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次缺少长期记忆配置或绑定")
 		}
 	case "":
 		if len(start.Memory) == 0 && !native {
-			return nil
+			return ctx, nil
 		}
 	default:
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "未知的纯聊天召回模式 %q", start.RecallMode)
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "未知的纯聊天召回模式 %q", start.RecallMode)
 	}
-	var err error
-	turn.memory, err = a.turnMemory(ctx, start.Memory)
-	return err
+	boundCtx, binding, err := a.turnMemory(ctx, start.Memory)
+	if err != nil {
+		return ctx, err
+	}
+	turn.memory = binding
+	return boundCtx, nil
 }
 
 func sessionTurnFrom(ctx context.Context) *sessionTurn {
@@ -141,15 +143,15 @@ func (a *ConfigurableAgent) sessionLogID(ctx context.Context) string {
 	return a.config.SessionID
 }
 
-// openSessionTurn 读取日志、处理未结束的轮次并开始本轮，返回日志推导的历史。
-func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (*sessionTurn, []llm.Message, error) {
+// openSessionTurn 读取日志、处理未结束的轮次并开始本轮，返回派生上下文、轮次与日志推导的历史。
+func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, images []llm.ImagePart) (context.Context, *sessionTurn, []llm.Message, error) {
 	id := a.sessionLogID(ctx)
 	if id == "" {
-		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_id", "会话日志需要会话 ID")
+		return ctx, nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_id", "会话日志需要会话 ID")
 	}
 	rec, _, err := session.OpenRecorder(ctx, a.config.SessionLog, id)
 	if err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
 	key := ""
 	if durable.HasJournal(ctx) {
@@ -160,35 +162,37 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if key != "" {
 		start, err := completedSessionTurn(events, key, input, images)
 		if err != nil {
-			return nil, nil, err
+			return ctx, nil, nil, err
 		}
 		if start >= 0 {
 			turn.resumed, turn.completed, turn.start = events[start].Seq, true, events[start].Seq
 			var d session.TurnStart
 			if err := json.Unmarshal(events[start].Data, &d); err != nil {
-				return nil, nil, err
+				return ctx, nil, nil, err
 			}
-			if err = a.restoreTurnMemory(ctx, turn, d); err != nil {
-				return nil, nil, err
+			if ctx, err = a.restoreTurnMemory(ctx, turn, d); err != nil {
+				return ctx, nil, nil, err
 			}
-			turn.ended = a.memoryJob(id, turn.start, false, turn.memory)
+			if turn.memory != nil {
+				turn.ended = a.memoryJob(id, turn.start, false, turn.memory.raw)
+			}
 			if err := a.restoreSessionState(ctx, id, events[:start]); err != nil {
-				return nil, nil, err
+				return ctx, nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
 			turn.replayed = func() error { return a.restoreSessionState(ctx, id, events) }
 			history, err := turn.deriveHistory(events[:start])
-			return turn, history, err
+			return ctx, turn, history, err
 		}
 	}
 	if open, ok := session.OpenTurn(events); ok {
 		var d session.TurnStart
 		if err := json.Unmarshal(open.Data, &d); err != nil {
-			return nil, nil, fmt.Errorf("会话日志事件 %d：%w", open.Seq, err)
+			return ctx, nil, nil, fmt.Errorf("会话日志事件 %d：%w", open.Seq, err)
 		}
 		if key != "" && d.ExecutionKey == key {
 			if d.Input != input || !slices.Equal(d.Images, images) {
-				return nil, nil, agentErrors.Newf(agentErrors.KindConflict, "同一执行键的原始输入不能改变")
+				return ctx, nil, nil, agentErrors.Newf(agentErrors.KindConflict, "同一执行键的原始输入不能改变")
 			}
 			// 恢复中的持久运行：历史是本轮之前的对话，本轮已记录的部分在同步时与回放的消息一致。
 			var before []session.Event
@@ -197,56 +201,49 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 					before = append(before, ev)
 				}
 			}
-			if err = a.restoreTurnMemory(ctx, turn, d); err != nil {
-				return nil, nil, err
+			if ctx, err = a.restoreTurnMemory(ctx, turn, d); err != nil {
+				return ctx, nil, nil, err
 			}
 			if err := a.restoreSessionState(ctx, id, before); err != nil {
-				return nil, nil, err
+				return ctx, nil, nil, err
 			}
 			a.bindSessionTurn(turn, id)
 			history, err := turn.deriveHistory(before)
 			turn.resumed, turn.start = open.Seq, open.Seq
-			turn.ended = a.memoryJob(id, turn.start, false, turn.memory)
-			return turn, history, err
+			if turn.memory != nil {
+				turn.ended = a.memoryJob(id, turn.start, false, turn.memory.raw)
+			}
+			return ctx, turn, history, err
 		}
 		end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Aborted: true})
 		if err != nil {
-			return nil, nil, err
+			return ctx, nil, nil, err
 		}
 		end.Surface = &session.Surface{Start: open.Seq, End: rec.Seq()}
 		if _, err := rec.Append(ctx, end); err != nil {
-			return nil, nil, err
+			return ctx, nil, nil, err
 		}
 		// 中止轮次的任务按它开始时的绑定登记；升级前的轮次没有绑定，不登记。
-		var binding *memory.TurnMemory
-		if len(d.Memory) > 0 {
-			binding = new(memory.TurnMemory)
-			if err := json.Unmarshal(d.Memory, binding); err != nil {
-				return nil, nil, fmt.Errorf("会话日志事件 %d：%w", open.Seq, err)
-			}
-		}
-		if learn := a.memoryJob(id, open.Seq, true, binding); learn != nil {
+		if learn := a.memoryJob(id, open.Seq, true, d.Memory); learn != nil {
 			if err := learn(ctx, rec.Seq()); err != nil {
-				return nil, nil, err
+				return ctx, nil, nil, err
 			}
 		}
 	}
 	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
-	if turn.memory, err = a.turnMemory(ctx, nil); err != nil {
-		return nil, nil, err
+	if ctx, turn.memory, err = a.turnMemory(ctx, nil); err != nil {
+		return ctx, nil, nil, err
 	}
 	var binding json.RawMessage
 	if turn.memory != nil {
-		if binding, err = json.Marshal(turn.memory); err != nil {
-			return nil, nil, err
-		}
+		binding = turn.memory.raw
 	}
 	a.bindSessionTurn(turn, id)
 	history, err := turn.deriveHistory(rec.Events())
 	if err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
 	if nativeToolLoop(a.llmClient, len(a.tools)) == nil {
 		turn.recallMode = plainNoneMode
@@ -256,14 +253,16 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	}
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, RecallMode: turn.recallMode})
 	if err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
 	if _, err = rec.Append(ctx, start); err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
 	turn.start = rec.Seq()
-	turn.ended = a.memoryJob(id, turn.start, false, turn.memory)
-	return turn, history, nil
+	if turn.memory != nil {
+		turn.ended = a.memoryJob(id, turn.start, false, turn.memory.raw)
+	}
+	return ctx, turn, history, nil
 }
 
 // completedSessionTurn 仅恢复当前最后一轮；退回或后续新轮次之后须使用新的执行键。

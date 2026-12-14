@@ -38,9 +38,6 @@ const (
 	overlayMaxItems  = 2000
 	// baseShareDiv：覆盖层达到基础快照解压后大小的 1/20（5%）时压缩。
 	baseShareDiv = 20
-	// opsKeep、opsTTL 是幂等键的保留条数与时长。
-	opsKeep = 256
-	opsTTL  = 24 * time.Hour
 )
 
 // overlay 是自基础快照以来的变更，按 (类型, 键) 合并。
@@ -225,23 +222,16 @@ type baseRef struct {
 	RawBytes int    `json:"raw_bytes"`
 }
 
-// opMark 记录一个幂等键提交时的 Seq 与时间。
-type opMark struct {
-	Seq int64     `json:"seq"`
-	At  time.Time `json:"at"`
-}
-
 // head 是提交点（增量提交 2.1）。字段顺序即 JSON 顺序：小字段在前，覆盖层在最后。
 type head struct {
 	stateScalars
-	Base         baseRef           `json:"base"`
-	LogicalBytes int               `json:"logical_bytes"`
-	OverlayBytes int               `json:"overlay_bytes"`
-	OverlayItems int               `json:"overlay_items"`
-	ErasePending time.Time         `json:"erase_pending_since,omitzero"`
-	StaleSlot    *int              `json:"stale_slot,omitempty"` // 已切换走、尚未擦除的旧槽位
-	Ops          map[string]opMark `json:"ops,omitempty"`
-	Overlay      string            `json:"overlay,omitempty"`
+	Base         baseRef   `json:"base"`
+	LogicalBytes int       `json:"logical_bytes"`
+	OverlayBytes int       `json:"overlay_bytes"`
+	OverlayItems int       `json:"overlay_items"`
+	ErasePending time.Time `json:"erase_pending_since,omitzero"`
+	StaleSlot    *int      `json:"stale_slot,omitempty"` // 已切换走、尚未擦除的旧槽位
+	Overlay      string    `json:"overlay,omitempty"`
 }
 
 // loadHead 读取 head；不存在时为空 head。

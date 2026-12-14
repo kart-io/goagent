@@ -8,9 +8,6 @@
 
 ```go
 import (
-    "github.com/google/jsonschema-go/jsonschema"
-
-    "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -19,15 +16,11 @@ if !ok {
     return nil // 不是 JSON 对象，或数字超出 float64 范围
 }
 
-var s jsonschema.Schema
-if err := json.Unmarshal([]byte(schemaText), &s); err != nil {
-    return err
-}
-r, err := s.Resolve(nil)
+schema, err := toolargs.Compile(schemaText)
 if err != nil {
     return err
 }
-if err := toolargs.Validate(r, args); err != nil {
+if err := schema.Validate(args); err != nil {
     return err
 }
 
@@ -41,7 +34,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 | 标识符 | 说明 |
 |---|---|
 | `Parse(raw)` | 解析 JSON 对象，丢精度的数字保留为 `json.Number` |
-| `Validate(r, args)` | 按已解析的 schema 校验，`json.Number` 按原文精确检查 |
+| `Compile(raw)` / `(*Schema).Validate(args)` | 编译 JSON Schema 并校验参数，`json.Number` 按原文精确检查 |
 | `Float64(v)` | 把 `float64` 或 `json.Number` 参数读为 `float64` |
 | `Compare(n, f)` | 按原文比较 `json.Number` 与 schema 边界 |
 | `IsInteger(n)` | 按原文判断 `json.Number` 是否为整数 |

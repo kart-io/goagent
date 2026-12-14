@@ -27,7 +27,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 	if entry.policy != nil {
 		policy = *entry.policy
 	}
-	if p, ok := entry.tool.(DurableCallPolicyProvider); ok && argResult == nil {
+	if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
 		if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
 			if callPolicy.MaxAttempts < 1 {
 				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
@@ -45,7 +45,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		reconcileEntry = admitted.entry
 		reconcileInput = admitted.input
 	}
-	if r, ok := reconcileEntry.tool.(ReconcilableTool); ok {
+	if r, ok := unwrapToolAs[ReconcilableTool](reconcileEntry.tool); ok {
 		toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
 			lookup := reconcileInput
 			result, found, e := r.Reconcile(callCtx, &lookup)

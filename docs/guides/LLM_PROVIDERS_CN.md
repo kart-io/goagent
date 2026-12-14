@@ -128,6 +128,8 @@ if err != nil {
 
 分类依赖 `*llm.ProviderError`，各 Provider 的流式与非流式请求失败都会构造它。在 `builder.Spec` 中重试模型请求时，配置 `LoopConfig.MaxRequestRecoveries` 与 `HooksConfig.RequestErrorHooks`（配合 `tools.HookSpec{Name: "retry-transient"}` 和 `builder.RetryTransient(n, nil)`），见 [核心 API](../api/CORE_API.md#模型请求恢复)。
 
+各层重试次数相乘。Provider 内层重试（`common.ExecuteWithRetry`）需主动开启，目前只覆盖 DeepSeek `Embed`，由 `llm.WithEmbeddingRetries(n)` 设置（默认 0，即只发一次请求），最后一次重试后的错误仍标为可重试。调用方若对 `Embed` 按 `errors.IsRetryable` 再重试，总请求数上限为 `(n+1) × 外层次数`。对话请求不在 Provider 内部重试，外层是 `LoopConfig.MaxRequestRecoveries`（默认 0）、`LoopConfig.InterruptedModelResends`（默认 0，每次重发多允许一次 durable 尝试）与 durable 的 `OperationPolicy.MaxAttempts`（默认 1）。全部取默认值时请求数上限为 1；同时调高多项时，总数为各项次数之积。
+
 ## 超时
 
 `llm.WithTimeout` 与请求 ctx 的关系见 [Provider 最佳实践](PROVIDER_BEST_PRACTICES_CN.md#超时配置)。调用级期限用 ctx 控制：

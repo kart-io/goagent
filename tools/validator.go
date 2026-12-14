@@ -47,6 +47,31 @@ func NewStrictInputValidator() *InputValidator {
 	}
 }
 
+// toolUnwrapper 是可选的工具解包接口（如 tools/middleware.WrappedTool）。
+type toolUnwrapper interface {
+	Unwrap() interfaces.Tool
+}
+
+// unwrapToolAs 沿 Unwrap() 链查找实现了目标能力接口的内层工具。
+func unwrapToolAs[T any](tool interfaces.Tool) (T, bool) {
+	var zero T
+	cur := tool
+	for range 16 {
+		if cur == nil {
+			return zero, false
+		}
+		if matched, ok := cur.(T); ok {
+			return matched, true
+		}
+		u, ok := cur.(toolUnwrapper)
+		if !ok {
+			return zero, false
+		}
+		cur = u.Unwrap()
+	}
+	return zero, false
+}
+
 // Validate validates tool input.
 //
 // Validation steps:
@@ -64,8 +89,8 @@ func (v *InputValidator) Validate(ctx context.Context, tool interfaces.Tool, inp
 		return agentErrors.New(agentErrors.KindInvalidInput, "input cannot be nil")
 	}
 
-	// 1. 如果工具实现了 ValidatableTool，调用自定义验证
-	if validatable, ok := tool.(interfaces.ValidatableTool); ok {
+	// 1. 如果工具（或其 Unwrap 链内层工具）实现了 ValidatableTool，调用自定义验证
+	if validatable, ok := unwrapToolAs[interfaces.ValidatableTool](tool); ok {
 		if err := validatable.Validate(ctx, input); err != nil {
 			return agentErrors.New(agentErrors.KindInvalidInput, "tool custom validation failed: "+validationReason(err))
 		}

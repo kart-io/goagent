@@ -83,10 +83,13 @@ func TestAttributionConfigAndDurableVersionIsolation(t *testing.T) {
 	store, e := durable.NewFileStore(t.TempDir())
 	require.NoError(t, e)
 	cfg := Config{RootKey: "r", Version: "v1", MaxModelRequests: 3}
-	_, e = NewDurable(cfg, store)
+	c0, e := NewDurable(cfg, store)
 	require.NoError(t, e)
+	require.NoError(t, c0.Reserve(ctx, "init"))
 	cfg.MaxAgentCalls = 3
-	_, e = NewDurable(cfg, store)
+	c1, e := NewDurable(cfg, store)
+	require.NoError(t, e)
+	_, e = c1.Snapshot(ctx)
 	require.Error(t, e)
 	store, e = durable.NewFileStore(t.TempDir())
 	require.NoError(t, e)
@@ -103,7 +106,9 @@ func TestAttributionConfigAndDurableVersionIsolation(t *testing.T) {
 	require.Equal(t, 7, report.Root.KnownTokens.TotalTokens)
 	require.Equal(t, "root", report.Calls[0].AgentID)
 	cfg.MaxAgentCalls = 0
-	_, e = NewDurable(cfg, store)
+	c2, e := NewDurable(cfg, store)
+	require.NoError(t, e)
+	_, e = c2.Snapshot(ctx)
 	require.Error(t, e)
 }
 

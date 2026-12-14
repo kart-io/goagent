@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/jsonschema-go/jsonschema"
-
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
@@ -248,16 +246,12 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 		}
 		return nil
 	}
-	known, ids, byName := map[string]*jsonschema.Resolved{}, map[string]bool{}, map[string]interfaces.Tool{}
+	known, ids, byName := map[string]*toolargs.Schema{}, map[string]bool{}, map[string]interfaces.Tool{}
 	for _, t := range tools {
 		byName[t.Name()] = t
-		var schema jsonschema.Schema
-		if err := json.Unmarshal([]byte(t.ArgsSchema()), &schema); err != nil {
-			return agentErrors.Newf(agentErrors.KindInvalidConfig, "invalid tool schema %q", t.Name())
-		}
-		resolved, err := schema.Resolve(nil)
+		resolved, err := toolargs.Compile(t.ArgsSchema())
 		if err != nil {
-			return fmt.Errorf("invalid tool schema %q: %w", t.Name(), err)
+			return agentErrors.Wrapf(err, agentErrors.KindInvalidConfig, "invalid tool schema %q", t.Name())
 		}
 		known[t.Name()] = resolved
 	}
@@ -286,7 +280,7 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 		}
 		// 工具会把参数错误作为结果交还模型时，回合照常提交。
 		if !interfaces.DescribeTool(byName[call.Function.Name]).ReturnArgErrors {
-			if err := toolargs.Validate(known[call.Function.Name], args); err != nil {
+			if err := known[call.Function.Name].Validate(args); err != nil {
 				return fmt.Errorf("model returned invalid arguments for %q: %w", call.Function.Name, err)
 			}
 		}

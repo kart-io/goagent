@@ -124,8 +124,10 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := Spec{
 				Client: nativeModel(tt.turns...),
-				Tools:  attemptTools(t, tt.concurrent), Loop: LoopConfig{ToolErrorFeedback: true,
-					MaxIterations: tt.max},
+				Tools:  attemptTools(t, tt.concurrent), Loop: LoopConfig{
+					ToolErrorFeedback: true,
+					MaxIterations:     tt.max,
+				},
 			}
 			if tt.concurrent {
 				spec.Loop.ParallelToolCalls = 4

@@ -120,9 +120,11 @@ func (p *Policy) Decide(call *tools.Call) Decision {
 				if unsafe || !wordsHavePrefix(words, r.Command) {
 					continue
 				}
+			case restrictedPrefix(words, r.Command):
+				// 已命中限制前缀的规则（尤其是 Deny）即使含元字符也保留原裁决，不得降级为 Ask。
 			case unsafe:
 				d = Ask
-			case !restrictedPrefix(words, r.Command):
+			default:
 				continue
 			}
 		}

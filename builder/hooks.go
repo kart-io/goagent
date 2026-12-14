@@ -170,10 +170,15 @@ type toolSelection struct {
 	Filters []toolFilterOutcome    `json:"filters"`
 }
 
+func hasAuthorityConstraints(scope interfaces.AuthorityScope) bool {
+	return len(scope.AllowedTools) > 0 || len(scope.DeniedTools) > 0 || scope.MaxRiskLevel != "" || scope.ExpiresAtUnix > 0
+}
+
 // filterTools 先按 Layer 1 授权去掉被拒绝的工具，再依次执行工具过滤器，返回本步提供给模型的工具。
 // 持久运行中两者的结果写在同一条记录里：模型轮意图包含工具定义，策略在恢复时变化不能改变已完成轮次的工具集。
 func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
-	authorize := tools.ExposureAuthorized(a.tools)
+	scope, hasScope := interfaces.AuthorityScopeFrom(ctx)
+	authorize := tools.ExposureAuthorized(a.tools) || (hasScope && hasAuthorityConstraints(scope))
 	allowed, scoped := stepToolsFrom(ctx, a)
 	if len(a.config.ToolFilters) == 0 && !authorize && !scoped {
 		return a.tools, nil

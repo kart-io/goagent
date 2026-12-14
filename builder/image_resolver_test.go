@@ -75,9 +75,11 @@ func lastUser(t *testing.T, req llm.CompletionRequest) llm.Message {
 func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageResolverStub, p ImagePolicy, configure ...func(*Spec)) *ConfigurableAgent {
 	t.Helper()
 	spec := Spec{
-		Client: model, Identity: IdentityConfig{SessionID: "s",
+		Client: model, Identity: IdentityConfig{
+			SessionID: "s",
 
-			DurableScope: "img"}, Context: ContextConfig{SessionLog: store},
+			DurableScope: "img",
+		}, Context: ContextConfig{SessionLog: store},
 	}
 	if r != nil {
 		spec.Images = &ImageConfig{Resolve: r.resolve, Policy: p}

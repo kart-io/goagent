@@ -2,9 +2,12 @@ package llm
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/kart-io/goagent/core/usage"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -106,24 +109,41 @@ func NewStreamReader(stream <-chan *StreamChunk) *StreamReader {
 // ReadAll reads all content.
 func (r *StreamReader) ReadAll(ctx context.Context) (string, error) {
 	var content string
+	var deltaBuf strings.Builder
 
 	for {
 		select {
 		case <-ctx.Done():
+			if content == "" {
+				return deltaBuf.String(), ctx.Err()
+			}
 			return content, ctx.Err()
 		case chunk, ok := <-r.stream:
 			if !ok {
 				// 流已关闭
+				if content == "" {
+					return deltaBuf.String(), nil
+				}
 				return content, nil
 			}
 
 			if chunk.Error != nil {
+				if content == "" {
+					return deltaBuf.String(), chunk.Error
+				}
 				return content, chunk.Error
 			}
 
-			content = chunk.Content
+			if chunk.Content != "" {
+				content = chunk.Content
+			} else if chunk.Delta != "" {
+				deltaBuf.WriteString(chunk.Delta)
+			}
 
 			if chunk.Done {
+				if content == "" {
+					return deltaBuf.String(), nil
+				}
 				return content, nil
 			}
 		}
@@ -187,9 +207,12 @@ func (r *StreamReader) CollectDeltas(ctx context.Context) ([]string, error) {
 
 // StreamWriter is a stream writer.
 //
-// It converts written content into stream chunks.
+// It converts written content into stream chunks. Close is idempotent and safe
+// with concurrent Write/WriteChunk calls.
 type StreamWriter struct {
-	out chan<- *StreamChunk
+	mu     sync.RWMutex
+	closed bool
+	out    chan<- *StreamChunk
 }
 
 // NewStreamWriter creates a stream writer.
@@ -202,23 +225,22 @@ func NewStreamWriter(out chan<- *StreamChunk) *StreamWriter {
 // Write writes incremental content, returning ctx.Err() if ctx is canceled
 // before the consumer reads from the channel.
 func (w *StreamWriter) Write(ctx context.Context, delta string) error {
-	chunk := &StreamChunk{
+	return w.WriteChunk(ctx, &StreamChunk{
 		Delta:     delta,
 		Index:     0,
 		Timestamp: time.Now(), // wallclock: StreamWriter 面向宿主自定义流按真实时间打戳。
 		Done:      false,
-	}
-	select {
-	case w.out <- chunk:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	})
 }
 
 // WriteChunk writes a complete chunk, returning ctx.Err() if ctx is canceled
 // before the consumer reads from the channel.
 func (w *StreamWriter) WriteChunk(ctx context.Context, chunk *StreamChunk) error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.closed {
+		return agentErrors.New(agentErrors.KindInternal, "stream writer closed")
+	}
 	select {
 	case w.out <- chunk:
 		return nil
@@ -227,8 +249,16 @@ func (w *StreamWriter) WriteChunk(ctx context.Context, chunk *StreamChunk) error
 	}
 }
 
-// Close closes the stream.
+// Close closes the stream idempotently. It waits for an in-flight WriteChunk to
+// return, so to abort a writer blocked on a reader that stopped, cancel that
+// writer's ctx first.
 func (w *StreamWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	w.closed = true
 	close(w.out)
 	return nil
 }

@@ -7,13 +7,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 )
 
 // EraseMode determines how erased content is physically deleted from the cache.
@@ -116,7 +114,7 @@ func (mc ModelCache) rules() []configRule {
 	_, tagged := mc.tagged()
 	return []configRule{
 		{bad: func() bool { return mc.Cache == nil || mc.TTL <= 0 }, err: "Cache 不能为空且 TTL 必须大于 0"},
-		{bad: func() bool { return mc.Erase == EraseRequired && !tagged }, err: "EraseRequired 要求缓存实现 cache.Tagged"},
+		{bad: func() bool { return mc.Erase == EraseRequired && !tagged }, err: "EraseRequired 要求缓存实现 interfaces.TaggedCache"},
 		{bad: func() bool { return tagged && mc.Erase != EraseOff && len(mc.TagKey) < minTagKeyLen }, err: shortTagKey},
 	}
 }
@@ -173,10 +171,10 @@ type modelCacheScope struct {
 	cfg       ModelCache
 	identity  string
 	sessionID string
-	ltm       *memory.Memory // 可为 nil
-	read      [][]string     // 本轮 TurnMemory.Read
-	hits      *atomic.Int64  // 本次执行的命中计数
-	sent      *atomic.Int64  // 本次执行实际发出的模型请求数，含失败的请求
+	ltm       interfaces.LongTermMemory // 可为 nil
+	read      [][]string                // 本轮 TurnMemory.Read
+	hits      *atomic.Int64             // 本次执行的命中计数
+	sent      *atomic.Int64             // 本次执行实际发出的模型请求数，含失败的请求
 }
 
 // withModelCacheScope 总是覆盖上层的值：工具里运行的子 Agent 不能沿用父 Agent 的范围与计数。
@@ -191,7 +189,7 @@ func (a *ConfigurableAgent) modelCacheScope(ctx context.Context) *modelCacheScop
 		return nil
 	}
 	m := a.config.LongTermMemory
-	id, ok := mc.identity(ctx, m != nil)
+	id, ok := mc.identity(ctx, m)
 	if !ok {
 		return nil
 	}
@@ -202,7 +200,7 @@ func (a *ConfigurableAgent) modelCacheScope(ctx context.Context) *modelCacheScop
 		if turn == nil || turn.memory == nil {
 			return nil
 		}
-		s.ltm, s.read = m, turn.memory.Read
+		s.ltm, s.read = m, turn.memory.read
 	}
 	return s
 }
@@ -238,7 +236,7 @@ type cacheRequest struct {
 type modelCacheEntry struct {
 	scope   *modelCacheScope
 	key     string
-	version []memory.NamespaceVersion
+	version []interfaces.MemoryNamespaceVersion
 }
 
 // resolveModelCache 计算本次调用的条目；不满足缓存条件或读取记忆版本失败时返回 nil，本次既不查也不写。
@@ -263,11 +261,11 @@ func resolveModelCache(ctx context.Context, cr cacheRequest) *modelCacheEntry {
 	return &modelCacheEntry{scope: s, key: key, version: version}
 }
 
-func (s *modelCacheScope) memoryVersion(ctx context.Context) ([]memory.NamespaceVersion, error) {
+func (s *modelCacheScope) memoryVersion(ctx context.Context) ([]interfaces.MemoryNamespaceVersion, error) {
 	if s.ltm == nil || len(s.read) == 0 {
 		return nil, nil
 	}
-	return s.ltm.CacheVersion(ctx, s.read)
+	return s.ltm.NamespaceCacheVersions(ctx, s.read)
 }
 
 // cacheableTurn 是写入与命中共用的条件：正常结束、通过 cacheable 校验且不含 ProviderState。
@@ -285,7 +283,7 @@ func cacheableTurn(turn *llm.StreamChunk, cacheable func(*llm.StreamChunk) error
 // 但 ctx 已结束时的失败不代表条目无效，不删除。
 func (e *modelCacheEntry) lookup(ctx context.Context, cacheable func(*llm.StreamChunk) error) *llm.StreamChunk {
 	b, err := e.scope.cfg.Cache.GetBytes(ctx, e.key)
-	if errors.Is(err, cache.ErrCacheMiss) {
+	if errors.Is(err, interfaces.ErrCacheMiss) {
 		observe.Emit(ctx, observe.Event{Type: "model_cache_miss", Path: "cache"})
 		return nil
 	}
@@ -358,7 +356,7 @@ func (e *modelCacheEntry) recheck(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.EqualFunc(now, e.version, func(a, b memory.NamespaceVersion) bool {
+	return slices.EqualFunc(now, e.version, func(a, b interfaces.MemoryNamespaceVersion) bool {
 		return slices.Equal(a.Namespace, b.Namespace) && a.Scope == b.Scope && a.LastForgetSeq == b.LastForgetSeq && a.LastRewindSeq == b.LastRewindSeq
 	}), nil
 }

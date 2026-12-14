@@ -505,28 +505,6 @@ func TestErasureWithinDeadline(t *testing.T) {
 	}
 }
 
-// 幂等键：同一个键重试不再修改；只保留最近 opsKeep 个。
-func TestMutateIdempotencyKey(t *testing.T) {
-	ctx := context.Background()
-	m := durableMemory(t, newHookStore(t), Config{})
-	first, err := m.mutate(ctx, testNS, "", addRecord("a"), withOpKey("turn-1/save-1"))
-	require.NoError(t, err)
-	again, err := m.mutate(ctx, testNS, "", func(t *tx) error {
-		t.Records.Put("dup", Record{ID: "dup"})
-		return nil
-	}, withOpKey("turn-1/save-1"))
-	require.NoError(t, err)
-	require.Equal(t, first.Seq, again.Seq, "重试不产生新提交")
-	require.NotContains(t, again.Records, "dup")
-	for i := range opsKeep + 5 {
-		_, err := m.mutate(ctx, testNS, "", addRecord(fmt.Sprint("r", i)), withOpKey(fmt.Sprint("op-", i)))
-		require.NoError(t, err)
-	}
-	h := headOf(t, m)
-	require.Len(t, h.Ops, opsKeep)
-	require.NotContains(t, h.Ops, "turn-1/save-1", "最早的键被裁剪")
-}
-
 // 覆盖层达到硬上限：写入方在释放 head 锁后同步压缩，head 的覆盖层清空。
 func TestOverlayHardLimitCompactsSynchronously(t *testing.T) {
 	ctx := context.Background()

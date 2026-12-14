@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
@@ -74,6 +76,33 @@ func TestImageDataURINonCanonicalPayload(t *testing.T) {
 			require.NoError(t, derr)
 			require.Equal(t, "data:image/jpeg;base64,"+block.OfImage.Source.OfBase64.Data, url)
 			require.Equal(t, block.OfImage.Source.OfBase64.Data, base64.StdEncoding.EncodeToString(want), "转发的是标准编码")
+		})
+	}
+}
+
+func TestImageDataURILimit(t *testing.T) {
+	const limit = 64
+	header := "data:image/png;base64,"
+	tests := []struct {
+		name    string
+		url     string
+		wantErr bool
+	}{
+		{"恰好等于上限", header + strings.Repeat("A", limit-len(header)), false},
+		{"超出一字节", header + strings.Repeat("A", limit-len(header)+1), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, isData, err := imageDataURIWithLimit("openai", agentllm.ImagePart{URL: tt.url}, openAIImageMIMEs, limit)
+			if !isData {
+				t.Fatal("应识别为 data URI")
+			}
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil && agentErrors.KindOf(err) != agentErrors.KindInvalidInput {
+				t.Fatalf("错误类型 = %v, 期望 KindInvalidInput", agentErrors.KindOf(err))
+			}
 		})
 	}
 }

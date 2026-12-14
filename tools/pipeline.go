@@ -199,8 +199,9 @@ type Pipeline struct {
 	Pre []PreRule
 	// Approver answers Ask verdicts. With a journal and a CallID it runs inside
 	// a resumable durable operation, so it may call durable.Await to wait
-	// for the answer asynchronously; the wait Info is persisted and must not
-	// contain secrets or tool arguments.
+	// for the answer asynchronously; the wait Info is persisted and shown to
+	// the approver, so it may carry the tool arguments under review but must
+	// not contain secrets.
 	Approver Approver
 	// ApprovalTimeout bounds a single synchronous wait for approval; after it
 	// expires, a late approval is still treated as denied. It does not bound an
@@ -250,6 +251,12 @@ type StopError struct {
 func (e *StopError) Error() string {
 	return fmt.Sprintf("tool %q stopped the run: %s", e.Tool, e.Reason)
 }
+
+// ErrorKind implements errors.Kinded, classifying PreStop as a policy rejection.
+func (*StopError) ErrorKind() agentErrors.Kind { return agentErrors.KindRejected }
+
+// Retryable implements errors.RetryClassifier; a policy stop is never retried.
+func (*StopError) Retryable() bool { return false }
 
 // authorizationAsk 是授权提供方给出的 Ask 所用的钩子名；HookSpec.Name 不能为空，不会与钩子重合。
 const authorizationAsk = ""

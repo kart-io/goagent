@@ -7,9 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
-
-	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
@@ -75,7 +72,7 @@ type RunnableToolConfig[I, O any] struct {
 type runnableTool[I, O any] struct {
 	config  RunnableToolConfig[I, O]
 	run     core.Runnable[I, O]
-	schema  *jsonschema.Resolved
+	schema  *toolargs.Schema
 	factory func(context.Context) (OwnedRunnable[I, O], error)
 }
 
@@ -130,16 +127,12 @@ func newRunnableTool[I, O any](cfg RunnableToolConfig[I, O]) (*runnableTool[I, O
 	if cfg.Name == "" || strings.TrimSpace(cfg.Name) != cfg.Name || cfg.Version == "" || cfg.Decode == nil || cfg.Encode == nil || cfg.MaxAttempts < 0 || cfg.MaxDepth < UnlimitedRunnableDepth || cfg.CleanupTimeout < 0 || cfg.Timeout < 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool requires name, version, codecs, valid attempts, depth, cleanup timeout and timeout")
 	}
-	var schema jsonschema.Schema
-	if err := json.Unmarshal([]byte(cfg.ArgsSchema), &schema); err != nil {
-		return nil, err
-	}
-	if schema.Type != "object" {
-		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool schema must be object")
-	}
-	resolved, err := schema.Resolve(nil)
+	resolved, err := toolargs.Compile(cfg.ArgsSchema)
 	if err != nil {
 		return nil, err
+	}
+	if resolved.Type() != "object" {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool schema must be object")
 	}
 	if cfg.MaxDepth == 0 {
 		cfg.MaxDepth = shared.DefaultRunnableToolMaxDepth
@@ -190,7 +183,7 @@ func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolI
 	}
 	// 参数问题在启动子会话之前发现，可交还模型改正；Decode 只有返回 *ArgumentError 才可恢复。
 	// 子会话及其内层工具的错误一律定性为本工具的执行失败，不能被外层当作参数错误。
-	if err = toolargs.Validate(t.schema, input.Args); err != nil {
+	if err = t.schema.Validate(input.Args); err != nil {
 		message := err.Error()
 		if detail, ok := err.(*agentErrors.Error); ok {
 			message = detail.Message

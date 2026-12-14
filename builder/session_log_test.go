@@ -44,9 +44,11 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := newScriptModel(callTool("c1", "lookup"), callTool("c2", "lookup"), answer("答"), answer("第二轮"))
 	rebuilt := 0
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{SessionLog: store,
+	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{
+		SessionLog: store,
 
-		PromptContexts: []PromptContext{{Name: "n", Text: func(p PromptScope) string { return "步骤上下文" }}}}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+		PromptContexts: []PromptContext{{Name: "n", Text: func(p PromptScope) string { return "步骤上下文" }}},
+	}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 		if s.Index == 2 {
 			n := len(s.Messages)
 			s.Messages = []llm.Message{s.Messages[0], llm.UserMessage("[摘要] 已查询一次"), s.Messages[n-2], s.Messages[n-1]}
@@ -284,9 +286,11 @@ func TestSessionLogCompletedDurableTurnReplaysWithoutNewEvents(t *testing.T) {
 				require.NoError(t, err)
 				spec := Spec{
 					Client: model,
-					Tools:  dispatched, Identity: IdentityConfig{SessionID: "s",
+					Tools:  dispatched, Identity: IdentityConfig{
+						SessionID: "s",
 
-						DurableScope: "completed"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store},
+						DurableScope: "completed",
+					}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store},
 				}
 				if reject {
 					spec.Output.OutputValidators = []OutputValidator{

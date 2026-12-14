@@ -11,9 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
-
-	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
@@ -22,6 +19,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -161,7 +159,7 @@ type dispatchEntry struct {
 	name, description, schema string
 	// modelSchema 是模型可见的 schema：去掉了输入绑定字段；日志意图与参数校验仍用 schema。
 	modelSchema string
-	resolved    *jsonschema.Resolved
+	resolved    *toolargs.Schema
 	version     string
 	policy      *durable.OperationPolicy
 	timeout     time.Duration
@@ -232,16 +230,12 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "duplicate tool %q", name)
 		}
 		raw := tool.ArgsSchema()
-		var schema jsonschema.Schema
-		if e := json.Unmarshal([]byte(raw), &schema); e != nil {
-			return nil, fmt.Errorf("tool %q schema: %w", name, e)
-		}
-		if schema.Type != "object" {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q schema must have type object", name)
-		}
-		resolved, e := schema.Resolve(nil) // external references have no loader and fail closed
+		resolved, e := toolargs.Compile(raw)
 		if e != nil {
 			return nil, fmt.Errorf("tool %q schema: %w", name, e)
+		}
+		if resolved.Type() != "object" {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q schema must have type object", name)
 		}
 		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
 		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
@@ -251,7 +245,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool %q timeout must not be negative", name)
 		}
 		entry.version = meta.IntentVersion
-		if v, ok := tool.(DurablePolicyProvider); ok {
+		if v, ok := unwrapToolAs[DurablePolicyProvider](tool); ok {
 			policy := v.DurableOperationPolicy()
 			if policy.MaxAttempts < 1 {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
@@ -523,15 +517,15 @@ func (d *Dispatcher) prepareCallInput(ctx context.Context, req ToolRequest) (con
 func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input *interfaces.ToolInput, settled *settledSet) ([]state.StateCell, *interfaces.ToolOutput, error) {
 	pinned, err := bindInputs(vctx, ms, entry, input)
 	if err == nil {
-		if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+		if err = entry.resolved.Validate(input.Args); err != nil {
 			message := err.Error()
 			if detail, ok := err.(*agentErrors.Error); ok {
 				message = detail.Message
 			}
 			err = &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %s", entry.name, message), Err: err}
-		} else if custom, ok := entry.tool.(interfaces.ValidatableTool); ok {
+		} else if custom, ok := unwrapToolAs[interfaces.ValidatableTool](entry.tool); ok {
 			if err = custom.Validate(vctx, input); err == nil {
-				if err = toolargs.Validate(entry.resolved, input.Args); err != nil {
+				if err = entry.resolved.Validate(input.Args); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -627,6 +621,9 @@ type dispatchedTool struct {
 func (t *dispatchedTool) Name() string        { return t.entry.name }
 func (t *dispatchedTool) Description() string { return t.entry.description }
 func (t *dispatchedTool) ArgsSchema() string  { return t.entry.modelSchema }
+func (t *dispatchedTool) GoAgentDispatchedTool(execscope.DispatchedToken) {
+}
+
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	return t.d.invoke(ctx, ToolRequest{Name: t.entry.name, Input: in}, func(*core.StreamEvent) error { return nil }, t.d.config.ReturnArgumentErrors)
 }

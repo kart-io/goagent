@@ -85,6 +85,9 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		maxTokens, maxCompletionTokens = 0, maxTokens
 	}
 	temperature, topP := p.ResolveTemperature(req), req.TopP
+	if topP == 0 && p.Config.TopP > 0 {
+		topP = p.Config.TopP
+	}
 	if limits.omitSampling {
 		temperature, topP = 0, 0
 	} else {
@@ -121,6 +124,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		var finishReason string
 		var responseModel string
 		calls := map[int]*agentllm.ToolCall{}
+		callArgs := map[int]*strings.Builder{}
 		declared := make(map[string]bool, len(tools))
 		for _, tool := range tools {
 			declared[tool.Name()] = true
@@ -164,6 +168,9 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				} else {
 					for _, index := range order {
 						call := calls[index]
+						if b := callArgs[index]; b != nil {
+							call.Function.Arguments = b.String()
+						}
 						if call.ID == "" || call.Function.Name == "" {
 							terminal.Error = agentErrors.Newf(agentErrors.KindInternal, "工具调用缺少 ID 或名称")
 							terminal.ToolCalls = nil
@@ -187,6 +194,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				continue
 			}
 			choice := response.Choices[0]
+			choice.FinishReason = openai.FinishReason(normalizeFinishReason(string(choice.FinishReason)))
 			reasoning.WriteString(choice.Delta.ReasoningContent)
 			if choice.Delta.FunctionCall != nil {
 				fail(agentErrors.Newf(agentErrors.KindInternal, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议"))
@@ -214,13 +222,14 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				if call == nil {
 					call = &agentllm.ToolCall{Type: shared.ToolTypeFunction}
 					calls[i] = call
+					callArgs[i] = &strings.Builder{}
 					order = append(order, i)
 				}
 				if delta.ID != "" {
 					call.ID = delta.ID
 				}
 				call.Function.Name = appendToolName(call.Function.Name, delta.Function.Name, declared)
-				call.Function.Arguments += delta.Function.Arguments
+				callArgs[i].WriteString(delta.Function.Arguments)
 			}
 			content.WriteString(choice.Delta.Content)
 			if choice.FinishReason != "" {
@@ -235,6 +244,27 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		}
 	}()
 	return out, nil
+}
+
+// finishReasonAliases 把兼容服务常见的非标准结束原因归一到 OpenAI 取值；表外取值原样透传。
+var finishReasonAliases = map[string]string{
+	"stop":           "stop",
+	"length":         "length",
+	"tool_calls":     "tool_calls",
+	"content_filter": "content_filter",
+	"end_turn":       "stop",
+	"stop_sequence":  "stop",
+	"eos":            "stop",
+	"max_tokens":     "length",
+	"tool_use":       "tool_calls",
+}
+
+func normalizeFinishReason(reason string) string {
+	key := strings.ToLower(strings.TrimSpace(reason))
+	if mapped, ok := finishReasonAliases[key]; ok {
+		return mapped
+	}
+	return reason
 }
 
 // appendToolName 拼接函数名分片；部分兼容网关在每个分片里重复完整名称，

@@ -54,7 +54,8 @@ type Config struct {
 	// hostname:pid.
 	Owner string
 	// OnError receives errors swallowed in the background and on unlock
-	// (renew, cleanup, release); it may be nil.
+	// (renew, cleanup, release), and, with op "close", a Close that timed out
+	// while holders were still locked; it may be nil.
 	OnError func(op string, err error)
 	// Clock supplies the instance-level clock for cleanup intervals and session
 	// timestamps. Nil uses interfaces.SystemClock().
@@ -78,8 +79,10 @@ type Store struct {
 	owners  map[string]*hold
 	holders sync.WaitGroup
 
+	closing   chan struct{}
 	stop      chan struct{}
 	renewDone chan struct{}
+	closeDone chan struct{}
 }
 
 // gate 是进程内某个 (ns, id) 的闸门，refs 计数等待者与持有者，归零时从表中删除。
@@ -129,7 +132,7 @@ func New(cfg Config) (*Store, error) {
 		host, _ := os.Hostname()
 		cfg.Owner = fmt.Sprintf("%s:%d", host, os.Getpid())
 	}
-	s := &Store{cfg: cfg, gates: map[string]*gate{}, owners: map[string]*hold{}, stop: make(chan struct{}), renewDone: make(chan struct{})}
+	s := &Store{cfg: cfg, gates: map[string]*gate{}, owners: map[string]*hold{}, closing: make(chan struct{}), stop: make(chan struct{}), renewDone: make(chan struct{}), closeDone: make(chan struct{})}
 	go s.background()
 	return s, nil
 }
@@ -225,11 +228,20 @@ func (s *Store) acquire(ctx context.Context, ns, id string) (func() error, error
 	g := s.enterGate(k)
 	select {
 	case g.sem <- struct{}{}:
+	case <-s.closing:
+		s.leaveGate(k, g, false)
+		return nil, ErrClosed
 	case <-ctx.Done():
 		s.leaveGate(k, g, false)
 		return nil, lockUnavailable(ctx)
 	}
 	for {
+		select {
+		case <-s.closing:
+			s.leaveGate(k, g, true)
+			return nil, ErrClosed
+		default:
+		}
 		if ctx.Err() != nil {
 			s.leaveGate(k, g, true)
 			return nil, lockUnavailable(ctx)
@@ -246,11 +258,15 @@ func (s *Store) acquire(ctx context.Context, ns, id string) (func() error, error
 		if ok {
 			h := &hold{lease: l, renew: true}
 			s.mu.Lock()
-			if ctx.Err() != nil {
+			if s.closed || ctx.Err() != nil {
+				closed := s.closed
 				s.mu.Unlock()
 				// 已提交但尚未交给调用方，按自身令牌清理，不能登记为活跃持有者。
 				s.release(l)
 				s.leaveGate(k, g, true)
+				if closed {
+					return nil, ErrClosed
+				}
 				return nil, lockUnavailable(ctx)
 			}
 			s.owners[k] = h
@@ -261,6 +277,9 @@ func (s *Store) acquire(ctx context.Context, ns, id string) (func() error, error
 		wait := s.cfg.PollInterval + rand.N(s.cfg.PollInterval+1)
 		select {
 		case <-time.After(wait):
+		case <-s.closing:
+			s.leaveGate(k, g, true)
+			return nil, ErrClosed
 		case <-ctx.Done():
 			s.leaveGate(k, g, true)
 			return nil, lockUnavailable(ctx)
@@ -463,15 +482,24 @@ func (s *Store) renew() {
 // then stops renewal and releases the remaining leases. It does not close the
 // Backend. On timeout it returns the ctx error, and later writes of holders
 // still running may fail because their lease was taken over; a goroutine keeps
-// waiting for them until they all unlock.
+// waiting for them until they all unlock. A concurrent or later Close only waits
+// for that first Close to finish its cleanup: it returns nil even if the first
+// one timed out, so nil from it does not mean every holder has unlocked.
 func (s *Store) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil
+		select {
+		case <-s.closeDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	s.closed = true
+	close(s.closing)
 	s.mu.Unlock()
+	defer close(s.closeDone)
 	done := make(chan struct{})
 	go func() {
 		s.holders.Wait()
@@ -482,6 +510,7 @@ func (s *Store) Close(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 		err = ctx.Err()
+		s.report("close", fmt.Errorf("关闭超时，仍有持有者未解锁，其租约将被强制释放: %w", err))
 	}
 	close(s.stop)
 	<-s.renewDone

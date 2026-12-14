@@ -43,11 +43,17 @@ import (
 //     implement the durable.Store lock.
 type Store interface {
 	Append(ctx context.Context, id string, expected int64, events ...Event) (last int64, err error)
-	AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error)
 	Read(ctx context.Context, id string, after int64) ([]Event, error)
 	List(ctx context.Context) ([]string, error)
 	Fork(ctx context.Context, src, dst string, upTo int64) error
 	Lock(ctx context.Context, id, name string) (unlock func() error, err error)
+}
+
+// BatchAppender is an optional Store capability: AppendAll commits appends to
+// several sessions atomically, writing only when every session's expected
+// sequence matches.
+type BatchAppender interface {
+	AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error)
 }
 
 // Deleter is an optional Store capability: Delete removes a session and all of
@@ -58,7 +64,7 @@ type Deleter interface {
 	Delete(ctx context.Context, id string) error
 }
 
-// AppendBatch is one session's append in Store.AppendAll.
+// AppendBatch is one session's append in BatchAppender.AppendAll.
 type AppendBatch struct {
 	ID       string
 	Expected int64
@@ -157,7 +163,7 @@ func (s *MemoryStore) Append(ctx context.Context, id string, expected int64, eve
 	return expected + int64(len(events)), nil
 }
 
-// AppendAll implements Store.
+// AppendAll implements BatchAppender.
 func (s *MemoryStore) AppendAll(ctx context.Context, batches ...AppendBatch) ([]int64, error) {
 	if err := ValidateBatches(batches); err != nil {
 		return nil, err

@@ -145,7 +145,9 @@ func newController(config Config, opts []Option) (*Controller, error) {
 	return c, nil
 }
 
-// NewDurable binds an immutable budget policy to a stable root record.
+// NewDurable binds an immutable budget policy to a stable root record without
+// accessing the store; store validation and persistence run under the caller's
+// context on the first budget operation (such as Reserve, Snapshot, or Attribution).
 func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "budget store required")
@@ -158,9 +160,6 @@ func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算须挂接持久预算池")
 	}
 	c.store = store
-	if err = c.transaction(context.Background(), true, func(*ledger) error { return nil }); err != nil {
-		return nil, err
-	}
 	return c, nil
 }
 

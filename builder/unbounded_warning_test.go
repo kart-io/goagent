@@ -47,8 +47,11 @@ func TestUnboundedTurnWarning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			spec := Spec{Identity: IdentityConfig{Logger: debugLogger(&buf)}, Loop: LoopConfig{MaxIterations: tc.maxIter,
-				Timeout: tc.timeout},
+			spec := Spec{
+				Identity: IdentityConfig{Logger: debugLogger(&buf)}, Loop: LoopConfig{
+					MaxIterations: tc.maxIter,
+					Timeout:       tc.timeout,
+				},
 			}
 			if tc.tools {
 				spec.Client = newScriptModel(answer("完成"), answer("完成"))

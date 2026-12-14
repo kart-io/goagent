@@ -235,11 +235,15 @@ func runGoAgent(ctx context.Context, baseURL string, cfg Config, c Case, t *look
 	}
 	spec := builder.Spec{
 		Client:       client,
-		SystemPrompt: instruction, Loop: builder.LoopConfig{MaxIterations: cfg.Budget.MaxCalls,
+		SystemPrompt: instruction, Loop: builder.LoopConfig{
+			MaxIterations: cfg.Budget.MaxCalls,
 
-			Timeout: cfg.Timeout}, Model: builder.ModelConfig{MaxTokens: cfg.Budget.MaxOutputTokens,
+			Timeout: cfg.Timeout,
+		}, Model: builder.ModelConfig{
+			MaxTokens:      cfg.Budget.MaxOutputTokens,
 			Temperature:    cfg.Budget.Temperature,
-			TemperatureSet: true},
+			TemperatureSet: true,
+		},
 	}
 	if hasLookupTool(c) {
 		spec.Tools = []interfaces.Tool{t}

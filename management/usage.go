@@ -86,6 +86,9 @@ func readUsage(ctx context.Context, config budget.Config, source durable.Store) 
 		if ctx.Err() != nil {
 			return nil, "unavailable", ctx.Err()
 		}
+		if errors.Is(err, ErrManagementUsageMissing) {
+			return nil, "missing", nil
+		}
 		return nil, "unavailable", nil
 	}
 	status := "partial"

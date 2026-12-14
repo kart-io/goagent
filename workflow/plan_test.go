@@ -854,3 +854,53 @@ func TestPlanExecutorRequiredWrites(t *testing.T) {
 		})
 	}
 }
+
+// 两个互相独立的失败步骤连续重规划：两次替换都生效、互不覆盖，旧步骤无重复替换或遗漏。
+func TestPlanExecutorConsecutiveReplansOfIndependentFailures(t *testing.T) {
+	s := newScripted()
+	s.fail["p"] = errors.New("p 失败")
+	s.fail["q"] = errors.New("q 失败")
+	plan := []state.PlanStep{
+		{ID: "a", Title: "a"},
+		{ID: "p", Title: "p", DependsOn: []string{"a"}},
+		{ID: "pc", Title: "pc", DependsOn: []string{"p"}},
+		{ID: "q", Title: "q", DependsOn: []string{"a"}},
+		{ID: "qc", Title: "qc", DependsOn: []string{"q"}},
+	}
+	var failed []string
+	var seen [][]string
+	replanner := func(_ context.Context, f StepFailure, steps []state.PlanStep) ([]state.PlanStep, error) {
+		failed = append(failed, f.Step.ID)
+		ids := make([]string, len(steps))
+		for i, st := range steps {
+			ids[i] = st.ID
+		}
+		seen = append(seen, ids)
+		id := f.Step.ID
+		return []state.PlanStep{
+			{ID: id + "2", Title: "替代", DependsOn: []string{"a"}},
+			{ID: id + "c2", Title: "替代下游", DependsOn: []string{id + "2"}},
+		}, nil
+	}
+	e, err := NewPlanExecutor(PlanConfig{Executor: s, MaxReplans: 2, Replanner: replanner}, plan)
+	require.NoError(t, err)
+	res, err := e.Run(context.Background())
+	require.NoError(t, err)
+
+	require.Equal(t, 2, res.Replans)
+	require.ElementsMatch(t, []string{"p", "q"}, failed, "每个失败步骤各重规划一次")
+	require.Contains(t, seen[1], failed[0]+"2", "第二次重规划看到的是第一次替换后的计划")
+	require.NotContains(t, seen[1], failed[0], "第二次重规划看到的计划不应含已被替换的旧步骤")
+
+	got := statuses(res.Steps)
+	for _, id := range []string{"a", "p2", "pc2", "q2", "qc2"} {
+		require.Equal(t, state.StepCompleted, got[id], id)
+	}
+	for _, id := range []string{"p", "pc", "q", "qc"} {
+		require.NotContains(t, got, id, "旧步骤应已被替换")
+	}
+	require.Len(t, got, 5)
+	for _, id := range []string{"p", "q"} {
+		require.Equal(t, 1, s.count(id), "失败步骤不重跑")
+	}
+}

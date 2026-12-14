@@ -195,13 +195,35 @@ func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	return false
 }
 
+// isDispatchedTool 判断工具（或其 Unwrap 链内层）是否由 tools.Dispatcher 包装，
+// 防止外部工具通过公开的 ToolMetadata.DurableCalls 绕过根预算扣减，同时兼容 middleware.Wrap 包装。
+func isDispatchedTool(tool interfaces.Tool) bool {
+	type unwrapper interface{ Unwrap() interfaces.Tool }
+	cur := tool
+	for range 16 {
+		if cur == nil {
+			return false
+		}
+		if _, ok := cur.(execscope.DispatchedTool); ok {
+			return true
+		}
+		u, ok := cur.(unwrapper)
+		if !ok {
+			return false
+		}
+		cur = u.Unwrap()
+	}
+	return false
+}
+
 // callTool 保留工具状态，供直接返回路径校验成功标志。
 func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
-			// 未经 Dispatcher 包装的直连工具仍须扣减根预算中的工具调用额度。
-			if !interfaces.DescribeTool(tool).DurableCalls {
+			// 未经 Dispatcher 包装的直连工具一律须扣减根预算中的工具调用额度，
+			// 不信任工具公开自报的 DurableCalls 标记。
+			if !isDispatchedTool(tool) {
 				if controller, ok := budget.FromContext(ctx); ok {
 					if err := controller.ReserveTool(ctx, uuid.NewString()); err != nil {
 						return nil, err

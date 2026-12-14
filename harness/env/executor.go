@@ -24,13 +24,39 @@ const (
 	defaultTmpfsSize      = "128m"
 )
 
+// localBaseEnv 是 LocalExecutor 子进程默认可见的最小宿主环境变量白名单，不含密钥与凭据。
+var localBaseEnv = []string{"PATH", "LANG", "LC_ALL", "TZ", "TMPDIR"}
+
 // LocalExecutor 在宿主机工作区目录中直接执行命令，不做文件系统与网络隔离。
+// 默认仅继承最小环境变量白名单（PATH、LANG、LC_ALL、TZ、TMPDIR），避免泄露宿主密钥；
+// 需透传额外变量时通过 Env 显式声明。
 // Unix 上命令在独立进程组中运行，命令结束或超时后结束整个进程组；用 setsid 等方式脱离进程组的子进程不在此列。
 type LocalExecutor struct {
 	// Root 是工作区根目录，与 FileSystem 的根目录一致。
 	Root string
 	// MaxOutputBytes 限制合并后的 stdout/stderr 采集字节数；0 表示使用默认 4 MiB，负数报错。
 	MaxOutputBytes int
+	// Env 显式追加给子进程的环境变量：含 "=" 的条目直接传入（KEY=VALUE），其余按变量名从宿主环境透传。
+	Env []string
+}
+
+func (e LocalExecutor) environ() []string {
+	out := make([]string, 0, len(localBaseEnv)+len(e.Env))
+	for _, name := range localBaseEnv {
+		if v, ok := os.LookupEnv(name); ok {
+			out = append(out, name+"="+v)
+		}
+	}
+	for _, item := range e.Env {
+		if strings.Contains(item, "=") {
+			out = append(out, item)
+			continue
+		}
+		if v, ok := os.LookupEnv(item); ok {
+			out = append(out, item+"="+v)
+		}
+	}
+	return out
 }
 
 // Capabilities 实现 Executor。
@@ -51,6 +77,7 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	}
 	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...) // #nosec G204 -- 执行调用方给出的命令正是 LocalExecutor 的职责；参数按 argv 传递，不经 shell
 	c.Dir = filepath.Join(root, filepath.FromSlash(rel))
+	c.Env = e.environ()
 	// 后台子进程可能一直持有输出管道，命令退出或超时后最多再等 1 秒。
 	c.WaitDelay = time.Second
 	isolateProcessGroup(c)

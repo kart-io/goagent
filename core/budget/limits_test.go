@@ -44,7 +44,9 @@ func TestTokenAndToolLimitsRemainConservativeAcrossRestart(t *testing.T) {
 	require.Equal(t, 1, snap.ReservedToolCalls)
 	require.Equal(t, 1, snap.UnknownUsageEntries)
 	cfg.TokenPolicyVersion = "tokens-v2"
-	_, err = NewDurable(cfg, store)
+	c2, err := NewDurable(cfg, store)
+	require.NoError(t, err)
+	_, err = c2.Snapshot(ctx)
 	require.Error(t, err)
 }
 
@@ -72,7 +74,9 @@ func TestBudgetRejectsOldStorageFormats(t *testing.T) {
 			data, e := json.Marshal(c.memory)
 			require.NoError(t, e)
 			require.NoError(t, store.Save(ctx, id, &durable.Snapshot{RunID: id, Version: version, Data: data}))
-			_, e = NewDurable(cfg, store)
+			c2, e := NewDurable(cfg, store)
+			require.NoError(t, e)
+			_, e = c2.Snapshot(ctx)
 			require.Error(t, e)
 			unchanged, e := store.Load(ctx, id)
 			require.NoError(t, e)
@@ -143,10 +147,13 @@ func TestLedgerRejectsChangedLimitConfiguration(t *testing.T) {
 			store, err := durable.NewFileStore(t.TempDir())
 			require.NoError(t, err)
 			cfg := Config{RootKey: "root", Version: "v1", MaxModelRequests: 3}
-			_, err = NewDurable(cfg, store)
+			c0, err := NewDurable(cfg, store)
 			require.NoError(t, err)
+			require.NoError(t, c0.Reserve(context.Background(), "init"))
 			change.apply(&cfg)
-			_, err = NewDurable(cfg, store)
+			c1, err := NewDurable(cfg, store)
+			require.NoError(t, err)
+			_, err = c1.Snapshot(context.Background())
 			require.Error(t, err, "旧运行不能被新的策略覆盖")
 		})
 	}
@@ -178,7 +185,9 @@ func TestTokenLimitedLedgerRejectsMissingOrZeroEstimate(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, store.Save(ctx, id, snap))
 			require.NoError(t, unlock())
-			_, err = NewDurable(cfg, store)
+			c2, err := NewDurable(cfg, store)
+			require.NoError(t, err)
+			_, err = c2.Snapshot(ctx)
 			require.Error(t, err, "损坏估计不能被视为零预留")
 		})
 	}

@@ -124,7 +124,7 @@ func (s *SessionStore) Append(ctx context.Context, id string, expected int64, ev
 	return expected + int64(len(events)), nil
 }
 
-// AppendAll implements session.Store: all batches are applied in one backend
+// AppendAll implements session.BatchAppender: all batches are applied in one backend
 // transaction.
 func (s *SessionStore) AppendAll(ctx context.Context, batches ...session.AppendBatch) ([]int64, error) {
 	if err := session.ValidateBatches(batches); err != nil {

@@ -3,7 +3,6 @@ package toolargs
 import (
 	"testing"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -62,15 +61,13 @@ func TestValidateRejectsOverflowingNumbers(t *testing.T) {
 		{"x": []any{json.Number("1e400")}},
 		{"o": map[string]any{"x": json.Number("-1e400")}},
 	} {
-		require.Error(t, Validate(r, args))
+		require.Error(t, r.Validate(args))
 	}
 }
 
-func resolve(t *testing.T, schema string) *jsonschema.Resolved {
+func resolve(t *testing.T, schema string) *Schema {
 	t.Helper()
-	var s jsonschema.Schema
-	require.NoError(t, json.Unmarshal([]byte(schema), &s))
-	r, err := s.Resolve(nil)
+	r, err := Compile(schema)
 	require.NoError(t, err)
 	return r
 }
@@ -114,7 +111,7 @@ func TestValidateChecksExactNumbers(t *testing.T) {
 	for _, c := range cases {
 		args, ok := Parse(c.args)
 		require.True(t, ok, c.args)
-		err := Validate(resolve(t, c.schema), args)
+		err := resolve(t, c.schema).Validate(args)
 		if c.ok {
 			require.NoError(t, err, "%s %s", c.schema, c.args)
 		} else {

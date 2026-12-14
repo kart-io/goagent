@@ -121,7 +121,17 @@ func (m *Memory) touch(ns []string, scope string, out []Scored) {
 // flushAccess 写入键 key 的待写访问，直到没有新的访问为止。
 func (m *Memory) flushAccess(key string, p *accessBatch) {
 	b := &m.access
-	defer b.wg.Done()
+	defer func() {
+		if recover() != nil {
+			b.mu.Lock()
+			p.running = false
+			if len(p.hits) == 0 {
+				delete(b.pending, key)
+			}
+			b.mu.Unlock()
+		}
+		b.wg.Done()
+	}()
 	for {
 		b.mu.Lock()
 		hits := p.hits
@@ -133,19 +143,23 @@ func (m *Memory) flushAccess(key string, p *accessBatch) {
 			return
 		}
 		b.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), m.commitTimeout)
-		_ = m.editAccess(ctx, p.ns, p.scope, func(a map[string]accessEntry) {
-			for id, at := range hits {
-				e := a[id]
-				e.N++
-				if at.After(e.At) {
-					e.At = at
-				}
-				a[id] = e
-			}
-		})
-		cancel()
+		m.flushAccessBatch(p, hits)
 	}
+}
+
+func (m *Memory) flushAccessBatch(p *accessBatch, hits map[string]time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), m.commitTimeout)
+	defer cancel()
+	_ = m.editAccess(ctx, p.ns, p.scope, func(a map[string]accessEntry) {
+		for id, at := range hits {
+			e := a[id]
+			e.N++
+			if at.After(e.At) {
+				e.At = at
+			}
+			a[id] = e
+		}
+	})
 }
 
 // waitAccess 等待已登记的访问写完（测试与关闭时使用）。

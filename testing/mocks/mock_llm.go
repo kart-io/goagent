@@ -3,6 +3,7 @@ package mocks
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -135,11 +136,11 @@ func (m *MockLLMClient) Provider() shared.Provider {
 	return shared.ProviderCustom
 }
 
-// GetRequestHistory returns the history of requests made
+// GetRequestHistory returns a copy of the history of requests made
 func (m *MockLLMClient) GetRequestHistory() []llm.CompletionRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.requestHistory
+	return slices.Clone(m.requestHistory)
 }
 
 // Reset resets the mock client state
@@ -172,7 +173,9 @@ func NewMockStreamingLLMClient() *MockStreamingLLMClient {
 
 // SetStreamChunks sets the chunks to stream
 func (m *MockStreamingLLMClient) SetStreamChunks(chunks ...string) {
-	m.streamChunks = chunks
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.streamChunks = slices.Clone(chunks)
 }
 
 // CompleteStream 依次返回 SetStreamChunks 设置的增量，最后一个块为终止块。
@@ -180,11 +183,12 @@ func (m *MockStreamingLLMClient) CompleteStream(ctx context.Context, req *llm.Co
 	m.mu.Lock()
 	m.requestHistory = append(m.requestHistory, *req)
 	shouldError, message := m.shouldError, m.errorMessage
+	chunks := slices.Clone(m.streamChunks)
 	m.mu.Unlock()
 	if shouldError {
 		return nil, fmt.Errorf("%s", message)
 	}
-	return streamChunks(ctx, m.streamChunks, 0), nil
+	return streamChunks(ctx, chunks, 0), nil
 }
 
 // CompleteToolsStream 不发起工具调用，直接流式回答。

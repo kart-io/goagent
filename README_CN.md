@@ -206,12 +206,10 @@ return ctx.Err()
 ### 预配置 Agent
 
 ```go
-agent, err := builder.QuickAgent(client, "你是一个有帮助的助手。")
-chat, err := builder.ChatAgent(client, "Alice")
-rag, err := builder.RAGAgent(client, retriever) // DocumentRetriever、带 Retrieve 方法的对象或 VectorStore
+agent, err := builder.QuickAgent(ctx, client, "你是一个有帮助的助手。")
+chat, err := builder.ChatAgent(ctx, client, "Alice")
+rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetriever
 ```
-
-`AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent` 以同样方式预设提示词、状态与中间件。
 
 ### 基于证据的 RAG
 

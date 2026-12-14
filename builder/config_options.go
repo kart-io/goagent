@@ -14,7 +14,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
-	"github.com/kart-io/goagent/memory"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // 本文件定义 Spec 的配置分组（Identity、Loop、Model、Context、Hooks、Output）与输出格式。
@@ -133,7 +133,7 @@ type ContextConfig struct {
 	// Offloads are the result offloads installed on the native tool stream.
 	Offloads []*contextpolicy.Offload `json:"-"`
 	// LongTermMemory is the long-term memory attached to the agent.
-	LongTermMemory *memory.Memory `json:"-"`
+	LongTermMemory interfaces.LongTermMemory `json:"-"`
 	// PromptSections appends static/scoped sections to the system prompt.
 	PromptSections []PromptSection `json:"-"`
 	// PromptContexts appends dynamic turn contexts to the prompt.

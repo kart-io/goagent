@@ -36,7 +36,7 @@ func TestRAGAgentRetrievesFreshEvidence(t *testing.T) {
 		queries = append(queries, query)
 		return []*interfaces.Document{{ID: "doc-1", PageContent: text, Score: 0.9, Metadata: map[string]interface{}{"source": "handbook"}}}, nil
 	})
-	agent, err := RAGAgent(client, retriever)
+	agent, err := RAGAgent(context.Background(), client, retriever)
 	require.NoError(t, err)
 	first, err := agent.AsRunnable().Invoke(context.Background(), "What is the policy?")
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestRetrievalFailureAndCancellationDoNotCallModel(t *testing.T) {
 			calls++
 			return nil, sentinel
 		})
-		agent, err := RAGAgent(client, retriever)
+		agent, err := RAGAgent(context.Background(), client, retriever)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(context.Background())
 		if canceled {
@@ -131,37 +131,24 @@ func TestRetrievalEmptyEvidenceAndTools(t *testing.T) {
 
 type retrieveAdapter struct{}
 
-func (*retrieveAdapter) Retrieve(context.Context, string) ([]*interfaces.Document, error) {
+func (*retrieveAdapter) GetRelevantDocuments(context.Context, string) ([]*interfaces.Document, error) {
 	return []*interfaces.Document{{PageContent: "retrieved"}}, nil
 }
 
-type vectorAdapter struct {
-	interfaces.VectorStore
-	topK int
-}
-
-func (v *vectorAdapter) SimilaritySearch(_ context.Context, _ string, topK int) ([]*interfaces.Document, error) {
-	v.topK = topK
-	return []*interfaces.Document{{PageContent: "vector evidence"}}, nil
-}
-
 func TestRAGAgentAdaptersAndValidation(t *testing.T) {
-	vector := &vectorAdapter{}
-	for _, backend := range []interface{}{&retrieveAdapter{}, vector} {
-		client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-		agent, err := RAGAgent(client, backend)
-		require.NoError(t, err)
-		out, err := agent.AsRunnable().Invoke(context.Background(), "question")
-		require.NoError(t, err)
-		require.Equal(t, 1, out.Metadata["retrieval_document_count"])
-	}
-	require.Equal(t, 4, vector.topK)
+	client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
+	agent, err := RAGAgent(context.Background(), client, &retrieveAdapter{})
+	require.NoError(t, err)
+	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
+	require.NoError(t, err)
+	require.Equal(t, 1, out.Metadata["retrieval_document_count"])
+
 	var typedNil *retrieveAdapter
-	for _, invalid := range []interface{}{typedNil, "invalid", documentRetrieverFunc(nil)} {
-		_, err := RAGAgent(NewMockLLMClient(), invalid)
+	for _, invalid := range []interfaces.DocumentRetriever{typedNil, documentRetrieverFunc(nil)} {
+		_, err := RAGAgent(context.Background(), NewMockLLMClient(), invalid)
 		require.Error(t, err)
 	}
-	_, err := Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: documentRetrieverFunc(nil)})
+	_, err = Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: documentRetrieverFunc(nil)})
 	require.Error(t, err)
 	_, err = Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: nil, Retrieval: RetrievalConfig{MaxContextRunes: -1}})
 	require.Error(t, err)

@@ -1135,7 +1135,7 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 | 方案 A 的数据回滚依赖删除日志 | 中 | 需要用户确认；默认关闭时文档写明后果 |
 | 全局 queue 的竞争 | 低 | 已分为 16 片，并在加锁前先检查登记 |
 | `DoneJobs` 过期之后，用同一执行键回放会重新登记任务 | 低 | 回放已完成轮次的窗口远短于 30 天；轮次被回退或遗忘时，`LastForgetSeq` 与 G2 的回退标记会挡住任务 |
-| `memory_save` 在"提交后、记录日志前"崩溃时，可能产生重复记录 | 低 | 后续可以用持久执行键派生记录 ID，不在 G1 范围内 |
+| `memory_save` 在"提交后、记录日志前"崩溃时，调用停在中断状态；宿主未核对就重新执行会产生重复记录 | 低 | 写工具单次尝试且不自动重试，是否重新执行由宿主核对后决定（见增量协议 5.3） |
 
 ## 11. 第 1 版评审意见的处理
 
@@ -1233,7 +1233,7 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 
 | 提案 | 文档 | 要点 |
 |---|---|---|
-| 增量提交与恢复协议 | [MEMORY_G1_INCREMENTAL.md](MEMORY_G1_INCREMENTAL.md) | head 为唯一提交点，内含按键合并的覆盖层；两个基础快照槽位轮换；后台压缩只在切换 head 时短暂持锁；遗忘在 `EraseWithin`（默认 5 分钟）内物理擦除；幂等键；确定性还原 |
+| 增量提交与恢复协议 | [MEMORY_G1_INCREMENTAL.md](MEMORY_G1_INCREMENTAL.md) | head 为唯一提交点，内含按键合并的覆盖层；两个基础快照槽位轮换；后台压缩只在切换 head 时短暂持锁；遗忘在 `EraseWithin`（默认 5 分钟）内物理擦除；确定性还原 |
 | bigram 索引 | [MEMORY_G1_BIGRAM_INDEX.md](MEMORY_G1_BIGRAM_INDEX.md) | 打包的字符对键加倒排表；基础快照索引随解码构建，与之同缓存；覆盖层索引加遮蔽集；结果逐项等价（2,000 个查询的等价测试） |
 | 快照列存储方式 | [PGSTORE_SNAPSHOT_STORAGE.md](PGSTORE_SNAPSHOT_STORAGE.md) | 建议 lz4；不升级 `SchemaVersion`（严格相等的校验会破坏滚动升级），作为可选的调优语句交付；只改元数据，可回滚 |
 

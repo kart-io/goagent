@@ -15,7 +15,6 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/memory"
 )
 
 const (
@@ -30,7 +29,7 @@ type cacheKeyInput struct {
 	Client    string
 	Request   *llm.CompletionRequest
 	Tools     []interfaces.Tool
-	Memory    []memory.NamespaceVersion
+	Memory    []interfaces.MemoryNamespaceVersion
 	// Images 是图片解析配置的身份，未配置解析器时为空。
 	Images string
 }
@@ -164,17 +163,17 @@ func decodeCachedTurn(b []byte) (*llm.StreamChunk, error) {
 }
 
 // identity 返回本次调用的隔离身份：Scope 优先；未配置 Scope 且有长期记忆时取绑定的命名空间。
-func (mc ModelCache) identity(ctx context.Context, ltm bool) (string, bool) {
+func (mc ModelCache) identity(ctx context.Context, ltm interfaces.LongTermMemory) (string, bool) {
 	if mc.Scope != nil {
 		if id, ok := mc.Scope(ctx); ok && id != "" {
 			return id, true
 		}
 		return "", false
 	}
-	if !ltm {
+	if ltm == nil {
 		return "", false
 	}
-	ns := memory.NamespaceFrom(ctx)
+	ns := ltm.NamespaceFrom(ctx)
 	if len(ns) == 0 {
 		return "", false
 	}

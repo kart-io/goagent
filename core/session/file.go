@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -47,12 +48,27 @@ type FileStore struct {
 	cache map[string]readPos
 }
 
+const maxReadPosCacheEntries = 4096
+
 // readPos 记录上次读到的文件末尾，使"读取上次之后的事件"只读新增部分。
 // tail 是末尾前最后一个完整行的起点，续读前据此核对文件未被删除重建（可能由别的实例或进程完成）。
 type readPos struct {
 	offset int64
 	tail   int64
 	seq    int64
+}
+
+func (s *FileStore) putReadPos(id string, pos readPos) {
+	s.mu.Lock()
+	if _, exists := s.cache[id]; !exists && len(s.cache) >= maxReadPosCacheEntries {
+		// 有界缓存防止长生命周期进程因归档不删除会话导致内存单调增长；淘汰后仅回退全量重读，不影响正确性。
+		for k := range s.cache {
+			delete(s.cache, k)
+			break
+		}
+	}
+	s.cache[id] = pos
+	s.mu.Unlock()
 }
 
 // NewFileStore stores sessions under dir, creating the directory if it does not
@@ -75,19 +91,49 @@ func digest(s string) string {
 
 func (s *FileStore) path(id string) string { return filepath.Join(s.dir, digest(id)+".jsonl") }
 
+// lockFile 加锁后复核路径上的文件仍是所持句柄的 inode：Delete 会在持锁时删除锁文件，
+// 锁在已删除旧文件上的等待者与新文件的持有者互不排斥，此时换新文件重试。
 func lockFile(ctx context.Context, path string) (func() error, error) {
-	lock := flock.New(path)
-	ok, err := lock.TryLockContext(ctx, 20*time.Millisecond)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
+	for {
+		lock := flock.New(path)
+		ok, err := lock.TryLockContext(ctx, 20*time.Millisecond)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
+			}
+			return nil, err
 		}
-		return nil, err
+		if !ok {
+			return nil, durable.ErrLockUnavailable
+		}
+		current, err := lockCurrent(lock, path)
+		if err == nil && current {
+			return lock.Close, nil
+		}
+		if err = errors.Join(err, lock.Close()); err != nil {
+			return nil, err
+		}
 	}
-	if !ok {
-		return nil, durable.ErrLockUnavailable
+}
+
+// lockCurrent 报告 path 上的文件是否仍是 lock 所持句柄对应的文件。
+func lockCurrent(lock *flock.Flock, path string) (bool, error) {
+	held, err := lock.Stat()
+	if err != nil {
+		return false, err
 	}
-	return lock.Close, nil
+	current, err := os.Stat(path)
+	if err != nil {
+		return false, ignoreNotExist(err)
+	}
+	return os.SameFile(held, current), nil
+}
+
+func ignoreNotExist(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Lock implements Store.
@@ -169,9 +215,7 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 			tail = 0
 		}
 	}
-	s.mu.Lock()
-	s.cache[id] = readPos{offset: end, tail: tail, seq: last}
-	s.mu.Unlock()
+	s.putReadPos(id, readPos{offset: end, tail: tail, seq: last})
 	n := sort.Search(len(all), func(i int) bool { return all[i].Seq > after })
 	return all[n:], last, end, nil
 }
@@ -281,9 +325,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		}
 	}
 	last = expected + int64(len(events))
-	s.mu.Lock()
-	s.cache[id] = readPos{offset: end + int64(buf.Len()), tail: tail, seq: last}
-	s.mu.Unlock()
+	s.putReadPos(id, readPos{offset: end + int64(buf.Len()), tail: tail, seq: last})
 	return last, nil
 }
 
@@ -317,7 +359,7 @@ func (s *FileStore) applyTxn(payload []byte) error {
 	return nil
 }
 
-// AppendAll implements Store: it takes the session locks in byte order and
+// AppendAll implements BatchAppender: it takes the session locks in byte order and
 // compares all sequence numbers; the batch commits once the commit file is
 // renamed into place.
 func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error) {
@@ -374,8 +416,9 @@ func syncDir(dir string) error {
 	return d.Sync()
 }
 
-// Delete implements Deleter. The session's lock file stays: removing it would
-// race with a writer waiting on it.
+// Delete implements Deleter. Except on Windows it also removes the session's
+// lock file while holding the lock; every locker re-checks the file identity after acquiring,
+// so a waiter on the removed file retries instead of sharing the lock.
 func (s *FileStore) Delete(ctx context.Context, id string) (err error) {
 	if err := validID(id); err != nil {
 		return err
@@ -394,7 +437,12 @@ func (s *FileStore) Delete(ctx context.Context, id string) (err error) {
 	s.mu.Lock()
 	delete(s.cache, id)
 	s.mu.Unlock()
-	return syncDir(s.dir)
+	// Windows 不能删除仍被本进程打开的文件，锁文件留在原地。
+	var removeErr error
+	if runtime.GOOS != "windows" {
+		removeErr = ignoreNotExist(os.Remove(s.path(id) + ".lock"))
+	}
+	return errors.Join(removeErr, syncDir(s.dir))
 }
 
 // List implements Store.

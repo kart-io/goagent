@@ -34,15 +34,31 @@ func ExposureAuthorized(ts []interfaces.Tool) bool {
 // the tool, to be approved when called. An error, a panic or an unknown
 // decision fails with ACCESS_DENIED.
 //
-// Only tools returned by Dispatcher.Tools are checked; other tools, including
-// Dispatcher tools wrapped by tools/middleware.Wrap, are kept unchanged. Layer
-// 2 still authorizes every call.
+// AuthorityScope constraints bound to ctx (AllowedTools, DeniedTools,
+// MaxRiskLevel, ExpiresAtUnix) are enforced for all tools. DispatchConfig's
+// Authorization provider is consulted only for tools returned by
+// Dispatcher.Tools; other tools, including Dispatcher tools wrapped by
+// tools/middleware.Wrap, skip provider consultation here. Layer 2 still
+// authorizes every call.
 func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool) ([]interfaces.Tool, []ExposureDenial, error) {
 	kept := make([]interfaces.Tool, 0, len(ts))
 	var denials []ExposureDenial
 	for _, t := range ts {
-		dt, ok := t.(*dispatchedTool)
-		if !ok || dt.d.config.Authorization == nil {
+		var name string
+		var meta interfaces.ToolMetadata
+		dt, isDispatched := t.(*dispatchedTool)
+		if isDispatched {
+			name = dt.entry.name
+			meta = dt.entry.metadata
+		} else {
+			name = t.Name()
+			meta = interfaces.DescribeTool(t)
+		}
+		if denied, reason := checkAuthorityScope(ctx, name, meta); denied {
+			denials = append(denials, ExposureDenial{Tool: name, Reason: reason, PolicyID: "authority_scope"})
+			continue
+		}
+		if !isDispatched || dt.d.config.Authorization == nil {
 			kept = append(kept, t)
 			continue
 		}

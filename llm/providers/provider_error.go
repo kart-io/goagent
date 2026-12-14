@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -18,9 +19,12 @@ import (
 // wrapProviderError 保留 SDK 原因与恢复提示；外层错误先于 cause 被 errors.As 命中，可重试判断须取自 cause。
 func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *agentErrors.Error {
 	retry := cause.Retryable()
-	err := agentErrors.Wrapf(cause, cause.ErrorKind(), "模型请求失败 (%s/%s)", provider, model)
-	err.Retry = &retry
-	return err
+	return &agentErrors.Error{
+		Kind:    cause.ErrorKind(),
+		Message: fmt.Sprintf("模型请求失败 (%s/%s)", provider, model),
+		Err:     cause,
+		Retry:   &retry,
+	}
 }
 
 type retryAfterKey struct{}

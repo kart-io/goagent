@@ -95,14 +95,15 @@ func inModule(p *types.Package) bool {
 }
 
 type tree struct {
-	stable map[string]bool
-	roots  []*types.Package
-	all    map[string]*types.Package
+	stable        map[string]bool
+	roots         []*types.Package
+	all           map[string]*types.Package
+	preV1External map[string]bool
 }
 
 // load 加载稳定包及其依赖的类型信息。基线中尚不存在的稳定包（allowMissing）跳过。
 func load(dir string, stable []string, allowMissing bool) (*tree, error) {
-	t := &tree{stable: map[string]bool{}, all: map[string]*types.Package{}}
+	t := &tree{stable: map[string]bool{}, all: map[string]*types.Package{}, preV1External: map[string]bool{}}
 	patterns := make([]string, 0, len(stable))
 	for _, p := range stable {
 		t.stable[p] = true
@@ -114,7 +115,7 @@ func load(dir string, stable []string, allowMissing bool) (*tree, error) {
 	}
 	cfg := &packages.Config{
 		Dir:  dir,
-		Mode: packages.NeedName | packages.NeedTypes | packages.NeedImports | packages.NeedDeps,
+		Mode: packages.NeedName | packages.NeedTypes | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
 		Env:  append(os.Environ(), "GOWORK=off"),
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
@@ -140,6 +141,9 @@ func load(dir string, stable []string, allowMissing bool) (*tree, error) {
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
 		if p.Types != nil {
 			t.all[p.PkgPath] = p.Types
+			if !inModule(p.Types) && p.Module != nil && strings.HasPrefix(p.Module.Version, "v0.") {
+				t.preV1External[p.PkgPath] = true
+			}
 		}
 	})
 	sort.Slice(t.roots, func(i, j int) bool { return t.roots[i].Path() < t.roots[j].Path() })
@@ -147,7 +151,10 @@ func load(dir string, stable []string, allowMissing bool) (*tree, error) {
 }
 
 func (t *tree) nonStable(p *types.Package) bool {
-	return inModule(p) && !t.stable[rel(p.Path())]
+	if p == nil {
+		return false
+	}
+	return (inModule(p) && !t.stable[rel(p.Path())]) || t.preV1External[p.Path()]
 }
 
 func (t *tree) lookup(ident string) *types.TypeName {
@@ -160,6 +167,9 @@ func (t *tree) lookup(ident string) *types.TypeName {
 		path = module
 	}
 	p := t.all[path]
+	if p == nil {
+		p = t.all[ident[:dot]]
+	}
 	if p == nil {
 		return nil
 	}
@@ -574,7 +584,12 @@ func validate(t *tree, reg map[string]mode) error {
 			errs = append(errs, fmt.Sprintf("登记已过期: %s 不再被稳定包导出 API 引用", id))
 			continue
 		}
-		_, isAlias := t.lookup(id).Type().(*types.Alias)
+		obj := t.lookup(id)
+		if obj == nil {
+			errs = append(errs, fmt.Sprintf("登记类型无法解析: %s", id))
+			continue
+		}
+		_, isAlias := obj.Type().(*types.Alias)
 		if isAlias != (m == modeAlias) {
 			errs = append(errs, fmt.Sprintf("登记模式不符: %s 登记为 %s，但%s类型别名", id, m, map[bool]string{true: "是", false: "不是"}[isAlias]))
 		}

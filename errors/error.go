@@ -68,7 +68,7 @@ func Newf(kind Kind, format string, args ...any) *Error {
 }
 
 // Wrap wraps err with kind and message. Returns nil when err is nil.
-func Wrap(err error, kind Kind, message string) *Error {
+func Wrap(err error, kind Kind, message string) error {
 	if err == nil {
 		return nil
 	}
@@ -76,11 +76,27 @@ func Wrap(err error, kind Kind, message string) *Error {
 }
 
 // Wrapf wraps err with kind and a formatted message. Returns nil when err is nil.
-func Wrapf(err error, kind Kind, format string, args ...any) *Error {
+func Wrapf(err error, kind Kind, format string, args ...any) error {
 	if err == nil {
 		return nil
 	}
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...), Err: err}
+}
+
+// MarkModelArgument marks an *Error returned as an error interface so its
+// Message can be returned verbatim to the model for argument correction.
+// Returns nil when err is nil.
+func MarkModelArgument(err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, ok := err.(*Error); ok {
+		if e == nil {
+			return nil
+		}
+		e.ModelVisible = true
+	}
+	return err
 }
 
 // MarkModelArgument marks e so its Message can be returned verbatim to the

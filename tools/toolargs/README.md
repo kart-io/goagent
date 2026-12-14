@@ -8,9 +8,6 @@ Parses tool arguments produced by the model. Numbers that `float64` cannot repre
 
 ```go
 import (
-    "github.com/google/jsonschema-go/jsonschema"
-
-    "github.com/kart-io/goagent/codec/json"
     "github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -19,15 +16,11 @@ if !ok {
     return nil // not a JSON object, or a number outside the float64 range
 }
 
-var s jsonschema.Schema
-if err := json.Unmarshal([]byte(schemaText), &s); err != nil {
-    return err
-}
-r, err := s.Resolve(nil)
+schema, err := toolargs.Compile(schemaText)
 if err != nil {
     return err
 }
-if err := toolargs.Validate(r, args); err != nil {
+if err := schema.Validate(args); err != nil {
     return err
 }
 
@@ -41,7 +34,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 | Identifier | Description |
 |---|---|
 | `Parse(raw)` | Parses a JSON object; keeps precision-losing numbers as `json.Number` |
-| `Validate(r, args)` | Validates against a resolved schema, checking `json.Number` values exactly |
+| `Compile(raw)` / `(*Schema).Validate(args)` | Compiles JSON Schema and validates args, checking `json.Number` values exactly |
 | `Float64(v)` | Reads a `float64` or `json.Number` argument as `float64` |
 | `Compare(n, f)` | Compares a `json.Number` with a schema bound by literal text |
 | `IsInteger(n)` | Reports whether a `json.Number` is an integer by literal text |

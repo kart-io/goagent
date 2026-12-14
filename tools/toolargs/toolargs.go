@@ -86,7 +86,35 @@ func IsInteger(n json.Number) bool {
 	return ok && x.IsInt()
 }
 
-// Validate validates args against the schema. jsonschema only understands
+// Schema is a compiled JSON Schema used for exact argument validation.
+type Schema struct {
+	resolved *jsonschema.Resolved
+}
+
+// Compile parses and resolves raw JSON Schema text into a reusable Schema.
+// External $ref loaders are intentionally omitted so remote references fail closed.
+func Compile(raw string) (*Schema, error) {
+	var s jsonschema.Schema
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return nil, err
+	}
+	r, err := s.Resolve(nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Schema{resolved: r}, nil
+}
+
+// Type returns the root JSON Schema "type" keyword (for example "object"), or ""
+// when unspecified.
+func (s *Schema) Type() string {
+	if s == nil || s.resolved == nil || s.resolved.Schema() == nil {
+		return ""
+	}
+	return s.resolved.Schema().Type
+}
+
+// Validate validates args against s. The underlying validator only understands
 // float64, so a json.Number is first converted to float64 to validate the
 // structure, then checked exactly by its literal text for type integer,
 // minimum, maximum, exclusiveMinimum, exclusiveMaximum and multipleOf, so that
@@ -99,18 +127,21 @@ func IsInteger(n json.Number) bool {
 // 9007199254740993 against multipleOf 3, or 1.0000000000000001 against
 // exclusiveMinimum 1) are conservatively rejected; such false rejections are
 // only handed back to the model and never execute an out-of-bounds value.
-func Validate(r *jsonschema.Resolved, args map[string]any) error {
+func (s *Schema) Validate(args map[string]any) error {
+	if s == nil || s.resolved == nil {
+		return agentErrors.New(agentErrors.KindInvalidConfig, "toolargs: nil schema")
+	}
 	view, err := floatView(args)
 	if err != nil {
 		return err
 	}
-	if err := r.Validate(view); err != nil {
+	if err := s.resolved.Validate(view); err != nil {
 		return err
 	}
 	if !hasNumber(args) {
 		return nil
 	}
-	root := r.Schema()
+	root := s.resolved.Schema()
 	return checkExact(root, root, args, "")
 }
 

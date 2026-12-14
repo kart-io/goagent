@@ -314,7 +314,7 @@ func TestAuthorizationLayersShareProvider(t *testing.T) {
 			calls.Add(1)
 			return &interfaces.ToolOutput{Success: true}, nil
 		}), meta: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow}})
-	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1"}, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerMedium})
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1"}, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerHigh})
 	require.NoError(t, err)
 
 	_, _, err = AuthorizeExposure(ctx, d.Tools())
@@ -325,7 +325,7 @@ func TestAuthorizationLayersShareProvider(t *testing.T) {
 	require.Len(t, reqs, 2)
 	for _, req := range reqs {
 		require.Equal(t, "u1", req.Principal.Subject)
-		require.Equal(t, interfaces.DangerMedium, req.Scope.MaxRiskLevel)
+		require.Equal(t, interfaces.DangerHigh, req.Scope.MaxRiskLevel)
 		require.Equal(t, interfaces.DangerHigh, req.Meta.Danger, "远程工具未登记按高危")
 	}
 	require.Nil(t, reqs[0].Args, "Layer 1")

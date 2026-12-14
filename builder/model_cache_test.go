@@ -76,7 +76,7 @@ func TestModelCacheValidation(t *testing.T) {
 		{name: "TTL 为负", mc: with(func(m *ModelCache) { m.TTL = -time.Second }), errContains: "TTL 必须大于 0"},
 		{name: "没有 Scope 也没有长期记忆", mc: with(func(m *ModelCache) { m.Scope = nil }), errContains: "没有可信的隔离身份"},
 		{name: "长期记忆下可省略 Scope", mc: with(func(m *ModelCache) { m.Scope = nil }), memory: noErase},
-		{name: "EraseRequired 缓存不支持 Tagged", mc: ModelCache{Cache: untaggedCache{sc}, TTL: time.Minute, Scope: fixedScope, Erase: EraseRequired}, errContains: "EraseRequired 要求缓存实现 cache.Tagged"},
+		{name: "EraseRequired 缓存不支持 Tagged", mc: ModelCache{Cache: untaggedCache{sc}, TTL: time.Minute, Scope: fixedScope, Erase: EraseRequired}, errContains: "EraseRequired 要求缓存实现 interfaces.TaggedCache"},
 		{name: "EraseRequired 记忆未配置 OnErase", mc: with(func(m *ModelCache) { m.Erase = EraseRequired }), memory: noErase, errContains: "EraseRequired 要求长期记忆配置 OnErase"},
 		{name: "EraseRequired 且 TTL 超过 EraseWithin", mc: with(func(m *ModelCache) { m.Erase = EraseRequired; m.TTL = 2 * time.Minute }), memory: withErase(time.Minute), errContains: "EraseRequired 要求 TTL 不超过"},
 		{name: "EraseRequired 满足全部条件", mc: with(func(m *ModelCache) { m.Erase = EraseRequired }), memory: withErase(time.Minute)},
@@ -128,7 +128,7 @@ func baseKeyInput() cacheKeyInput {
 		Identity: "u1", SessionID: "s1", Client: "openai\x00gpt",
 		Request: &llm.CompletionRequest{Model: "gpt", Messages: []llm.Message{{Role: constants.RoleUser, Content: "hi"}}},
 		Tools:   []interfaces.Tool{stubTool{"t1", "d", `{"a":1,"b":2}`}},
-		Memory:  []memory.NamespaceVersion{{Namespace: []string{"t", "u"}, Scope: "sc", LastForgetSeq: 1, LastRewindSeq: 2}},
+		Memory:  []interfaces.MemoryNamespaceVersion{{Namespace: []string{"t", "u"}, Scope: "sc", LastForgetSeq: 1, LastRewindSeq: 2}},
 	}
 }
 
@@ -266,16 +266,21 @@ func TestModelCacheScope(t *testing.T) {
 		{"无 Scope 命名空间为空", nil, true, context.Background(), false},
 		{"无 Scope 无长期记忆", nil, false, nsCtx, false},
 	}
+	var stubLTM interfaces.LongTermMemory = (*memory.Memory)(nil)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			id, ok := ModelCache{Scope: tt.scope}.identity(tt.ctx, tt.ltm)
+			var ltm interfaces.LongTermMemory
+			if tt.ltm {
+				ltm = stubLTM
+			}
+			id, ok := ModelCache{Scope: tt.scope}.identity(tt.ctx, ltm)
 			require.Equal(t, tt.wantOK, ok)
 			require.Equal(t, tt.wantOK, id != "")
 		})
 	}
 
-	a, _ := ModelCache{}.identity(memory.WithNamespace(context.Background(), "a:b", "c"), true)
-	b, _ := ModelCache{}.identity(memory.WithNamespace(context.Background(), "a", "b:c"), true)
+	a, _ := ModelCache{}.identity(memory.WithNamespace(context.Background(), "a:b", "c"), stubLTM)
+	b, _ := ModelCache{}.identity(memory.WithNamespace(context.Background(), "a", "b:c"), stubLTM)
 	require.NotEqual(t, a, b)
 }
 
@@ -390,7 +395,7 @@ func TestModelCacheValidate(t *testing.T) {
 		{name: "TagKey 不足 32 字节", mc: with(func(m *ModelCache) { m.TagKey = []byte("short") }), wantErr: "TagKey 至少 32 字节"},
 		{name: "EraseOff 不要求 TagKey", mc: with(func(m *ModelCache) { m.TagKey = nil; m.Erase = EraseOff })},
 		{name: "缓存不支持 Tagged 不要求 TagKey", mc: ModelCache{Cache: untaggedCache{sc}, TTL: time.Minute}},
-		{name: "EraseRequired 缓存不支持 Tagged", mc: ModelCache{Cache: untaggedCache{sc}, TTL: time.Minute, Erase: EraseRequired}, wantErr: "cache.Tagged"},
+		{name: "EraseRequired 缓存不支持 Tagged", mc: ModelCache{Cache: untaggedCache{sc}, TTL: time.Minute, Erase: EraseRequired}, wantErr: "interfaces.TaggedCache"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := tt.mc.Validate()

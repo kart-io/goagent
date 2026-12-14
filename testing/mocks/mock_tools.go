@@ -57,31 +57,30 @@ func (m *MockTool) ArgsSchema() string {
 // Invoke executes the tool
 func (m *MockTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	m.invokeCount++
 	m.lastInput = input
+	shouldError, errMsg := m.shouldError, m.errorMessage
+	invokeFn := m.invokeFunc
+	name := m.name
+	delay := m.delay
+	m.mu.Unlock()
 
-	if m.shouldError {
-		return nil, fmt.Errorf("%s", m.errorMessage)
+	if shouldError {
+		return nil, fmt.Errorf("%s", errMsg)
 	}
 
-	// Simulate delay if configured
-	if m.delay > 0 {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-			// In real implementation, would use time.Sleep
+	if delay > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 
-	if m.invokeFunc != nil {
-		return m.invokeFunc(ctx, input)
+	if invokeFn != nil {
+		return invokeFn(ctx, input)
 	}
 
 	return &interfaces.ToolOutput{
-		Result:  fmt.Sprintf("Mock result from %s", m.name),
+		Result:  fmt.Sprintf("Mock result from %s", name),
 		Success: true,
 	}, nil
 }

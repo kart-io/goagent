@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/store"
@@ -15,7 +16,7 @@ type MockStore struct {
 	data         map[string]map[string]*store.Value
 	namespaces   []string
 	putCount     int
-	getCount     int
+	getCount     atomic.Int64
 	shouldError  bool
 	errorMessage string
 }
@@ -71,7 +72,7 @@ func (s *MockStore) Get(ctx context.Context, namespace []string, key string) (*s
 		return nil, fmt.Errorf("%s", s.errorMessage)
 	}
 
-	s.getCount++
+	s.getCount.Add(1)
 	ns := joinNamespace(namespace)
 
 	if nsData, exists := s.data[ns]; exists {
@@ -225,7 +226,7 @@ func (s *MockStore) SetError(shouldError bool, message string) {
 func (s *MockStore) GetStats() (putCount, getCount int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.putCount, s.getCount
+	return s.putCount, int(s.getCount.Load())
 }
 
 // joinNamespace joins namespace components

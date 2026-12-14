@@ -12,14 +12,16 @@ import (
 // 业务/事件时间须经 internal/execscope.Now(ctx) 或显式注入的 Clock 获取；
 // 确属单调墙钟或租约过期判断的调用须使用 // wallclock: 注释或在白名单文件中声明。
 var wallClockGuardedRoots = map[string]bool{
-	"core":     true,
-	"builder":  true,
-	"tools":    true,
-	"workflow": true,
-	"cache":    true,
-	"llm":      true,
-	"store":    true,
-	"memory":   true,
+	"core":      true,
+	"builder":   true,
+	"tools":     true,
+	"workflow":  true,
+	"cache":     true,
+	"llm":       true,
+	"store":     true,
+	"memory":    true,
+	"execution": true,
+	"mcp":       true,
 }
 
 // wallClockReads 是读取系统时钟的 time 包函数。

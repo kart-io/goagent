@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -44,6 +46,10 @@ func (f *FunctionTool) run(ctx context.Context, input *interfaces.ToolInput) (*i
 
 	result, err := f.fn(ctx, input.Args)
 	if err != nil {
+		var argErr *ArgumentError
+		if errors.As(err, &argErr) {
+			return nil, err
+		}
 		return resp.ExecutionError("function execution failed", nil, err)
 	}
 
@@ -175,9 +181,8 @@ func generateJSONSchemaFromStruct(v interface{}) string {
 			continue
 		}
 
-		// 构建字段属性
-		prop := make(map[string]interface{})
-		prop["type"] = getTypeString(field.Type)
+		// 构建字段属性（递归生成切片 items 与嵌套结构体 properties）
+		prop := buildPropertySchema(field.Type, 0)
 
 		// 添加描述（如果有）
 		if desc := field.Tag.Get("description"); desc != "" {
@@ -219,8 +224,11 @@ func getJSONFieldName(field reflect.StructField) string {
 		return strings.ToLower(field.Name[:1]) + field.Name[1:]
 	}
 
-	// 解析 json tag，格式可能是 "name" 或 "name,omitempty"
+	// 解析 json tag，格式可能是 "name"、"name,omitempty" 或 ",omitempty"
 	parts := strings.Split(jsonTag, ",")
+	if parts[0] == "" {
+		return strings.ToLower(field.Name[:1]) + field.Name[1:]
+	}
 	return parts[0]
 }
 
@@ -233,6 +241,56 @@ func hasOmitEmpty(field reflect.StructField) bool {
 		}
 	}
 	return false
+}
+
+// buildPropertySchema 递归生成字段的 JSON Schema，避免数组缺 items 或嵌套结构体缺 properties。
+func buildPropertySchema(t reflect.Type, depth int) map[string]interface{} {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	prop := map[string]interface{}{
+		"type": getTypeString(t),
+	}
+	if depth >= 8 {
+		return prop
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		prop["items"] = buildPropertySchema(t.Elem(), depth+1)
+	case reflect.Struct:
+		// time.Time 等常见标量结构体保持 string/object 默认语义不展开内部未导出字段。
+		if t.PkgPath() == "time" && t.Name() == "Time" {
+			prop["type"] = "string"
+			return prop
+		}
+		nestedProps := make(map[string]interface{})
+		var nestedReq []string
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name := getJSONFieldName(f)
+			if name == "-" {
+				continue
+			}
+			fp := buildPropertySchema(f.Type, depth+1)
+			if desc := f.Tag.Get("description"); desc != "" {
+				fp["description"] = desc
+			}
+			nestedProps[name] = fp
+			if f.Tag.Get("required") == "true" || (f.Type.Kind() != reflect.Pointer && !hasOmitEmpty(f)) {
+				nestedReq = append(nestedReq, name)
+			}
+		}
+		if len(nestedProps) > 0 {
+			prop["properties"] = nestedProps
+		}
+		if len(nestedReq) > 0 {
+			prop["required"] = nestedReq
+		}
+	}
+	return prop
 }
 
 // getTypeString 将 Go 类型映射为 JSON Schema 类型
@@ -307,7 +365,7 @@ func NewTypedFunctionTool[I, O any](
 				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to marshal args")
 			}
 			if err := json.Unmarshal(data, &input); err != nil {
-				return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "failed to unmarshal args")
+				return nil, &ArgumentError{Message: fmt.Sprintf("tool %q arguments: %v", name, err), Err: err}
 			}
 
 			// 执行类型化函数

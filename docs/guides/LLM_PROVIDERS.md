@@ -128,6 +128,8 @@ if err != nil {
 
 Classification relies on `*llm.ProviderError`, which every Provider constructs for both streaming and non-streaming request failures. To retry model requests in `builder.Spec`, set `LoopConfig.MaxRequestRecoveries` and `HooksConfig.RequestErrorHooks` (with `tools.HookSpec{Name: "retry-transient"}` and `builder.RetryTransient(n, nil)`); see [Core API](../api/CORE_API.md#模型请求恢复).
 
+Retries at different layers multiply. Provider-internal retry (`common.ExecuteWithRetry`) is opt-in and currently covers only DeepSeek `Embed`, through `llm.WithEmbeddingRetries(n)` (default 0, so one request); the error after the last retry stays retryable. A caller that retries `Embed` on `errors.IsRetryable` therefore sends at most `(n+1) x outer attempts` requests. Chat requests are not retried inside providers: the outer layers are `LoopConfig.MaxRequestRecoveries` (default 0), `LoopConfig.InterruptedModelResends` (default 0, each resend allows one more durable attempt) and the durable `OperationPolicy.MaxAttempts` (default 1). With every default, the upper bound is 1 request; if you raise several of them, the total is their product.
+
 ## Timeouts
 
 For the relationship between `llm.WithTimeout` and the request ctx, see [Provider Best Practices](PROVIDER_BEST_PRACTICES.md#timeout-configuration). Control per-call deadlines with ctx:

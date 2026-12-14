@@ -191,11 +191,16 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		return chunk, err
 	}
 	chunk.ProviderState = &agentllm.ProviderState{Provider: shared.ProviderGemini, Data: data}
+	var textBuf, thoughtBuf strings.Builder
 	for _, part := range candidate.Content.Parts {
-		if part == nil || part.Thought {
+		if part == nil {
 			continue
 		}
-		chunk.Content += part.Text
+		if part.Thought {
+			thoughtBuf.WriteString(part.Text)
+			continue
+		}
+		textBuf.WriteString(part.Text)
 		if f := part.FunctionCall; f != nil {
 			if len(f.PartialArgs) > 0 || (f.WillContinue != nil && *f.WillContinue) {
 				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete function arguments")
@@ -219,6 +224,8 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 			chunk.ToolCalls = append(chunk.ToolCalls, call)
 		}
 	}
+	chunk.Content = textBuf.String()
+	chunk.ReasoningContent = thoughtBuf.String()
 	if chunk.FinishReason == "stop" && len(chunk.ToolCalls) > 0 {
 		chunk.FinishReason = "tool_calls"
 	}
@@ -281,7 +288,10 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			}
 		}
 		total := &agentllm.StreamChunk{Done: true}
+		var totalContent, totalReasoning strings.Builder
 		fail := func(err error) {
+			total.Content = totalContent.String()
+			total.ReasoningContent = totalReasoning.String()
 			total.Error = err
 			total.ToolCalls = nil
 			total.ProviderState = nil
@@ -309,12 +319,13 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 				}
 				nativeContent.Parts = append(nativeContent.Parts, geminiReplayableParts(content.Parts)...)
 			}
-			total.Content += chunk.Content
+			totalContent.WriteString(chunk.Content)
+			totalReasoning.WriteString(chunk.ReasoningContent)
 			if chunk.FinishReason != "" {
 				total.FinishReason = chunk.FinishReason
 			}
 			total.ToolCalls = append(total.ToolCalls, chunk.ToolCalls...)
-			if chunk.Delta != "" && !send(&agentllm.StreamChunk{Delta: chunk.Delta, Content: total.Content}) {
+			if chunk.Delta != "" && !send(&agentllm.StreamChunk{Delta: chunk.Delta, Content: totalContent.String()}) {
 				fail(ctx.Err())
 				return
 			}
@@ -331,6 +342,8 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			}
 			watch.touch()
 		}
+		total.Content = totalContent.String()
+		total.ReasoningContent = totalReasoning.String()
 		if total.FinishReason != "stop" && total.FinishReason != "tool_calls" {
 			total.ToolCalls = nil
 			total.Error = io.ErrUnexpectedEOF

@@ -47,9 +47,6 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 		{"不存在返回ErrNotFound", testNotFound},
 		{"追加按期望序号比较并交换", testAppendCAS},
 		{"空追加不创建会话", testEmptyAppend},
-		{"批量追加跨实例可见", testAppendAll},
-		{"批量追加任一冲突时不写入", testAppendAllConflict},
-		{"批量追加拒绝时不写入", testAppendAllRejected},
 		{"并发追加只有一个成功", testConcurrentAppend},
 		{"事件原样往返", testRoundTrip},
 		{"按序号读取", testReadAfter},
@@ -66,6 +63,25 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 			c.run(t, a, b)
 		})
 	}
+	t.Run("批量追加", func(t *testing.T) {
+		for _, sub := range []struct {
+			name string
+			run  func(*testing.T, session.BatchAppender, session.Store, session.Store)
+		}{
+			{"跨实例可见", testAppendAll},
+			{"任一冲突时不写入", testAppendAllConflict},
+			{"拒绝时不写入", testAppendAllRejected},
+		} {
+			t.Run(sub.name, func(t *testing.T) {
+				a, b := newPair(t)
+				ba, ok := a.(session.BatchAppender)
+				if !ok {
+					t.Skip("后端未实现 session.BatchAppender")
+				}
+				sub.run(t, ba, a, b)
+			})
+		}
+	})
 	t.Run("删除", func(t *testing.T) {
 		a, b := newPair(t)
 		d, ok := a.(session.Deleter)
@@ -408,14 +424,14 @@ func testLock(t *testing.T, a, b session.Store) {
 	lock(t, b, "s", "x")()
 }
 
-func testAppendAll(t *testing.T, a, b session.Store) {
+func testAppendAll(t *testing.T, ba session.BatchAppender, a, b session.Store) {
 	ctx := context.Background()
-	lasts, err := a.AppendAll(ctx)
+	lasts, err := ba.AppendAll(ctx)
 	require.NoError(t, err)
 	require.Empty(t, lasts)
 	_, err = a.Append(ctx, "s1", 0, user(t, "existing"))
 	require.NoError(t, err)
-	lasts, err = a.AppendAll(
+	lasts, err = ba.AppendAll(
 		ctx,
 		session.AppendBatch{ID: "s2", Events: []session.Event{user(t, "two-a"), user(t, "two-b")}},
 		session.AppendBatch{ID: "s1", Expected: 1, Events: []session.Event{user(t, "one")}},
@@ -433,11 +449,11 @@ func testAppendAll(t *testing.T, a, b session.Store) {
 	require.Equal(t, int64(3), last)
 }
 
-func testAppendAllConflict(t *testing.T, a, b session.Store) {
+func testAppendAllConflict(t *testing.T, ba session.BatchAppender, a, b session.Store) {
 	ctx := context.Background()
 	_, err := a.Append(ctx, "s1", 0, user(t, "existing"))
 	require.NoError(t, err)
-	_, err = a.AppendAll(
+	_, err = ba.AppendAll(
 		ctx,
 		session.AppendBatch{ID: "s2", Events: []session.Event{user(t, "new")}},
 		session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "stale")}},
@@ -447,7 +463,7 @@ func testAppendAllConflict(t *testing.T, a, b session.Store) {
 	require.ErrorIs(t, err, session.ErrSessionNotFound)
 	require.Len(t, read(t, b, "s1", 0), 1)
 	// 只比较的空批次同样参与判定。
-	_, err = a.AppendAll(
+	_, err = ba.AppendAll(
 		ctx,
 		session.AppendBatch{ID: "s2", Events: []session.Event{user(t, "new")}},
 		session.AppendBatch{ID: "s1", Expected: 9},
@@ -457,15 +473,15 @@ func testAppendAllConflict(t *testing.T, a, b session.Store) {
 	require.ErrorIs(t, err, session.ErrSessionNotFound)
 }
 
-func testAppendAllRejected(t *testing.T, a, b session.Store) {
+func testAppendAllRejected(t *testing.T, ba session.BatchAppender, a, b session.Store) {
 	ctx := context.Background()
-	_, err := a.AppendAll(
+	_, err := ba.AppendAll(
 		ctx,
 		session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "x")}},
 		session.AppendBatch{ID: "s1", Expected: 1, Events: []session.Event{user(t, "y")}},
 	)
 	require.Error(t, err)
-	_, err = a.AppendAll(ctx, session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "x")}}, session.AppendBatch{})
+	_, err = ba.AppendAll(ctx, session.AppendBatch{ID: "s1", Events: []session.Event{user(t, "x")}}, session.AppendBatch{})
 	require.Error(t, err)
 	_, err = b.Read(ctx, "s1", 0)
 	require.ErrorIs(t, err, session.ErrSessionNotFound)
