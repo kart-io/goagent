@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **OpenAI 兼容流式结束原因归一化**：`OpenAIProvider`（DeepSeek、MiniMax 复用同一流式路径）把兼容服务的非标准取值归一到 OpenAI 取值：`end_turn`/`stop_sequence`/`eos` → `stop`，`max_tokens` → `length`，`tool_use` → `tool_calls`，大小写与首尾空白差异一并消除；表外取值原样透传。
 - **内联图片 data URI 上限**：由字节内容编码出的 data URI 超过 28 MiB 时返回 `KindInvalidInput`，不再把超大请求发给服务端；未声明受支持 MIME 列表、URL 原样转发的 OpenAI 兼容服务不受此限。
+- **`memory` 移除未使用的幂等键机制**：head 不再记录 `ops`；记忆写工具单次尝试且不自动重试，提交结果未知时交由宿主核对。
 
 ### 框架对齐、性能与测试基础设施加固（Batch 3）
 

@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -164,8 +163,6 @@ type mutateOptions struct {
 	beforeSave func(ctx context.Context, t *tx) error
 	// shrinking 为真时不受 MaxStateBytes 限制：删除类操作必须总能提交。
 	shrinking bool
-	// opKey 是幂等键：已提交过同一个键时不再修改（增量提交 5.3）。
-	opKey string
 }
 
 type mutateOption func(*mutateOptions)
@@ -175,8 +172,6 @@ func withBeforeSave(fn func(context.Context, *tx) error) mutateOption {
 }
 
 func shrinking() mutateOption { return func(o *mutateOptions) { o.shrinking = true } }
-
-func withOpKey(key string) mutateOption { return func(o *mutateOptions) { o.opKey = key } }
 
 // mutateRetries 是锁丢失（ErrLeaseLost）后的总尝试次数（重做 2 次）。
 const mutateRetries = 3
@@ -251,11 +246,6 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 			return state{}, head{}, errJobStale
 		}
 	}
-	if o.opKey != "" {
-		if _, done := h.Ops[o.opKey]; done {
-			return v.cur, h, nil
-		}
-	}
 	t := newTx(v.cur, v.base, ns)
 	t.scope, t.deps, t.ov = scope, v.deps, v.ov
 	if o.beforeSave != nil {
@@ -293,9 +283,6 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 	if ov.erasing() && nh.ErasePending.IsZero() {
 		nh.ErasePending = m.now()
 	}
-	if o.opKey != "" {
-		nh.Ops = m.recordOp(h.Ops, o.opKey, nh.Seq)
-	}
 	if nh.Overlay, nh.OverlayBytes, err = encodeOverlay(ov); err != nil {
 		return state{}, head{}, err
 	}
@@ -315,25 +302,6 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 	nv := view{cur: cur, base: v.base, baseIdx: v.baseIdx, deps: v.deps, ov: ov, idx: newRecallIndex(v.baseIdx, ov)}
 	m.cache.put(nv.entry(key, scope, h.Base, nh.CommitID, nh.OverlayBytes))
 	return cur, nh, nil
-}
-
-// recordOp 返回加入幂等键 key 之后的集合：只保留 opsTTL 内的、最近 opsKeep 个。不修改 ops（它属于缓存中的 head）。
-func (m *Memory) recordOp(ops map[string]opMark, key string, seq int64) map[string]opMark {
-	now := m.now()
-	out := make(map[string]opMark, len(ops)+1)
-	for k, v := range ops {
-		if now.Sub(v.At) < opsTTL {
-			out[k] = v
-		}
-	}
-	out[key] = opMark{Seq: seq, At: now}
-	if len(out) > opsKeep {
-		keys := slices.SortedFunc(maps.Keys(out), func(a, b string) int { return cmp.Compare(out[a].Seq, out[b].Seq) })
-		for _, k := range keys[:len(out)-opsKeep] {
-			delete(out, k)
-		}
-	}
-	return out
 }
 
 // clone 复制各映射，值按结构体复制；值内的切片仍与原 state 共享（tx 的读写都经拷贝，修改函数改不到它们）。

@@ -52,7 +52,6 @@ G1a 的"整份重写"模型在两种存储上都达不到写吞吐阈值。原�
   "logical_bytes": …,            // 整个 state 的逻辑大小，MaxStateBytes 按它判断（第 7 节）
   "overlay_bytes": …,            // 覆盖层解压后的字节数，解码时限长
   "erase_pending_since": "…",    // 覆盖层中有删除、且基础快照里仍有旧内容时的最早时间；为空表示没有待擦除的内容
-  "ops": …,                      // 幂等键，见 5.3
   "overlay": "gob → zstd → base64"
 }
 ```
@@ -99,16 +98,15 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 ```text
 1. Load(meta)；expectScope 检查；Lock(memory/head)；再 Load(meta) 核对作用域（同 G1a）
 2. Load(head)；materialize（缓存命中时不解码，即"加锁后核对 CommitID"）
-3. 若提供了幂等键且已在 head.ops 中 → 不修改，返回当前 state（5.3）
-4. tx := 只读视图 + 变更集；fn(tx)。fn 只能经 tx.Put*/tx.Delete*/tx.Set* 修改，变更集即本次的增量
-5. 新 head = 旧 head 的覆盖层 ⊕ 变更集（按键合并，带 seq）；seq+1；新 commit_id；
+3. tx := 只读视图 + 变更集；fn(tx)。fn 只能经 tx.Put*/tx.Delete*/tx.Set* 修改，变更集即本次的增量
+4. 新 head = 旧 head 的覆盖层 ⊕ 变更集（按键合并，带 seq）；seq+1；新 commit_id；
    更新 logical_bytes（第 7 节）与 erase_pending_since（第 6 节）；normalize；检查 MaxStateBytes
-6. 覆盖层超过硬上限 → 在锁内同步压缩（4.3），否则 Save(head)
-7. Save 的错误分类与 G1a 相同：
+5. 覆盖层超过硬上限 → 在锁内同步压缩（4.3），否则 Save(head)
+6. Save 的错误分类与 G1a 相同：
    - ErrLeaseLost：整体重做
    - ErrScopeRemoved：转为作用域改变
    - 其他：Load(head) 并比较 commit_id，判定成功或返回 ErrMemoryCommitUnknown；有时间上限
-8. 成功后写入缓存：新 state 由旧 state ⊕ 变更集得到，与完整还原等价（测试强制）
+7. 成功后写入缓存：新 state 由旧 state ⊕ 变更集得到，与完整还原等价（测试强制）
 ```
 
 - **变更集 API**：修改函数不再直接改映射，而是通过 `tx` 的方法修改。G1a 评审 I2 指出"值内切片共享"只是约定，这样把它变成结构上的保证：
@@ -199,15 +197,11 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 - 压缩者在第 4 步加锁后核对作用域，Purge 期间的压缩被放弃。
 - 写入旧作用域会得到 `ErrScopeRemoved`，转为作用域改变（G1 3.6 第 5 条）。
 
-### 5.3 结果未知与幂等重试
+### 5.3 结果未知与重试
 
 - **判定**：同 G1a，`Load(head)` 比较 `commit_id`。head 很小，复查的成本可以忽略。
-- **幂等键**：`mutate` 可以带一个幂等键 `opKey`，例如持久执行键加操作序号。
-  - 提交时把它写入 head 的 `ops`（键 → seq）。
-  - 重试时，键已存在就不再修改，直接返回当前 state。
-  - `ops` 按条数（默认 1,000）与时间（默认 24 小时）裁剪，压缩时并入基础快照的同名字段。
-  - 这样 `memory_save` 在"提交后、写日志前"崩溃再重试，不会产生重复记录。这是 G1 第 10 节列出的已知风险，此方案一并解决。
-- 不带幂等键的操作沿用 G1 4.1 的约定：Update 依靠 `expect`，Forget 本身幂等，Remember 冲突即说明已提交。
+- **写工具的重试**：记忆写工具的持久调用策略为单次尝试且不自动重试。提交结果未知时记录停在中断状态并交宿主处理，不会自动再次执行，因此 `memory_save` 不会因重试产生重复记录。宿主处理后若要重新写入，按下一条的约定。
+- 其余操作沿用 G1 4.1 的约定：Update 依靠 `expect`，Forget 本身幂等，Remember 冲突即说明已提交。
 
 ## 6. 删除优先：物理擦除的时限
 
@@ -299,7 +293,6 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 | 硬上限时的同步压缩 | 写入方在持有 head 锁时压缩 | 写入方提交、释放 head 锁之后，同步执行一次完整压缩（等待压缩锁） | 写入方从不写槽位，槽位只由持压缩锁者写入，不需要为写入方另设锁顺序 |
 | 旧槽位的擦除 | 压缩第 5 步 | head 增加 `stale_slot` 标记。压缩切换后写占位快照，再在 head 锁内清除标记；标记存在时，任何一次写入之后都会触发压缩，由压缩先完成擦除 | 第 5 步之前崩溃也能在下一次写入时补做 |
 | 擦除标记 | `erase_pending_since` | 另外在覆盖层的每一项上记 `Erase`。删除基础快照中已有的键时自动置位；遗忘这类"保留记录、清空内容"的修改调用 `tx.<表>.MarkErasure(key)` | 压缩时据此重新计算剩余覆盖层是否仍需擦除 |
-| 幂等键 | 1,000 条、24 小时，压缩时并入基础快照 | 保留在 head 中：256 条、24 小时，按序号淘汰最旧的 | head 每次提交都整份重写，条数直接影响提交开销；不写入基础快照，压缩逻辑更简单 |
 | 修改接口 | `tx.Put*`/`Delete*`/`Set*` | 泛型的 `table[T]`：`Get`（返回拷贝，含切片）、`Keys`（按字典序）、`Len`、`Put`（整体替换并规范化）、`Delete`、`MarkErasure`；标量用 `Set*` | 一套实现覆盖六类对象；`Keys` 有序，修改函数的结果与映射遍历顺序无关 |
 | 逻辑大小 | 每个对象单独 gob 编码的长度 | 按字段长度加固定开销计算（`kind.size`），压缩时精确重算，每次提交按变更增减 | 单个对象的 gob 编码会带上类型描述，不能代表它在 state 中的占用，而且慢 |
 

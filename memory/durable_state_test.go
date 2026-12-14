@@ -409,31 +409,49 @@ func TestStateSnapshotVersionAndConfig(t *testing.T) {
 // notScoped 只暴露 durable.Store 的方法。
 type notScoped struct{ durable.Store }
 
-// 提交结果未知后，用同一个 ID 重试 Remember 是幂等的：得到 KindConflict，只有一条记录。
-func TestRememberRetryWithIDAfterUnknownCommit(t *testing.T) {
-	ctx := WithNamespace(context.Background(), testNS...)
-	st := newHookStore(t)
-	m := durableMemory(t, st, Config{})
-	st.h.afterSave = func(_, id string) error {
-		if id != headID {
-			return nil
-		}
-		st.h.afterSave = nil
-		st.h.before = func(op, _, id string) error {
-			if op == "load" && id == headID {
-				st.h.before = nil
-				return errors.New("读超时")
-			}
-			return nil
-		}
-		return errors.New("连接中断")
+// 提交结果未知后重试 Remember：指定 ID 时幂等（KindConflict，仅一条记录）；ID 留空时每次生成新 ID，会写出重复记录。
+func TestRememberRetryAfterUnknownCommit(t *testing.T) {
+	cases := []struct {
+		name         string
+		id           string
+		wantConflict bool
+		wantRecords  int
+	}{
+		{"同一 ID 重试幂等", "r1", true, 1},
+		{"ID 留空重试产生重复", "", false, 2},
 	}
-	_, err := m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
-	require.ErrorIs(t, err, ErrMemoryCommitUnknown, "写入已生效但无法确认")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := WithNamespace(context.Background(), testNS...)
+			st := newHookStore(t)
+			m := durableMemory(t, st, Config{})
+			st.h.afterSave = func(_, id string) error {
+				if id != headID {
+					return nil
+				}
+				st.h.afterSave = nil
+				st.h.before = func(op, _, id string) error {
+					if op == "load" && id == headID {
+						st.h.before = nil
+						return errors.New("读超时")
+					}
+					return nil
+				}
+				return errors.New("连接中断")
+			}
+			r := Record{ID: c.id, Content: "用户喜欢绿茶"}
+			_, err := m.Remember(ctx, r)
+			require.ErrorIs(t, err, ErrMemoryCommitUnknown, "写入已生效但无法确认")
 
-	_, err = m.Remember(ctx, Record{ID: "r1", Content: "用户喜欢绿茶"})
-	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "上一次其实已经提交：%v", err)
-	_, s, err := m.read(ctx, testNS)
-	require.NoError(t, err)
-	require.Len(t, s.Records, 1)
+			_, err = m.Remember(ctx, r)
+			if c.wantConflict {
+				require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "上一次其实已经提交：%v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			_, s, err := m.read(ctx, testNS)
+			require.NoError(t, err)
+			require.Len(t, s.Records, c.wantRecords)
+		})
+	}
 }
