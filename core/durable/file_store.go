@@ -32,6 +32,9 @@ func WithFileStoreClock(clock interfaces.Clock) FileStoreOption {
 // FileStore uses OS-backed per-run locks, fsync and same-directory atomic rename.
 // Use a local filesystem with reliable file locks/rename semantics. It is not a
 // distributed lease service; network filesystem guarantees must be verified.
+// Per-ID ".lock" files stay on disk on purpose: FileStore has no per-ID delete
+// to reclaim them under the lock, and lockers do not re-check the file
+// identity after acquiring, so unlinking one could give two holders a lock.
 type FileStore struct {
 	dir   string
 	clock interfaces.Clock

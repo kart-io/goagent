@@ -54,7 +54,8 @@ type Config struct {
 	// hostname:pid.
 	Owner string
 	// OnError receives errors swallowed in the background and on unlock
-	// (renew, cleanup, release); it may be nil.
+	// (renew, cleanup, release), and, with op "close", a Close that timed out
+	// while holders were still locked; it may be nil.
 	OnError func(op string, err error)
 	// Clock supplies the instance-level clock for cleanup intervals and session
 	// timestamps. Nil uses interfaces.SystemClock().
@@ -509,6 +510,7 @@ func (s *Store) Close(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 		err = ctx.Err()
+		s.report("close", fmt.Errorf("关闭超时，仍有持有者未解锁，其租约将被强制释放: %w", err))
 	}
 	close(s.stop)
 	<-s.renewDone

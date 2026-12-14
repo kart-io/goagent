@@ -111,3 +111,60 @@ func TestCloseBackgroundUnblocksPollingAcquireWithoutDeadlock(t *testing.T) {
 	}
 	require.ErrorIs(t, <-lockErr, ErrClosed)
 }
+
+func TestCloseTimeoutReportsOnceThroughOnError(t *testing.T) {
+	tests := []struct {
+		name       string
+		holdLock   bool
+		wantReport int
+	}{
+		{"仍有持有者时超时上报一次", true, 1},
+		{"无持有者时不上报", false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var ops []string
+			b := &stubBackend{acquire: func(context.Context, Lease) (bool, error) { return true, nil }}
+			s, err := New(Config{
+				Backend: b, LeaseTTL: time.Minute, PollInterval: time.Millisecond,
+				OnError: func(op string, err error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if op == "close" {
+						require.ErrorIs(t, err, context.DeadlineExceeded)
+					}
+					ops = append(ops, op)
+				},
+			})
+			require.NoError(t, err)
+
+			var unlock func() error
+			if tt.holdLock {
+				unlock, err = s.Lock(context.Background(), "id1")
+				require.NoError(t, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			err = s.Close(ctx)
+			if tt.holdLock {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NoError(t, unlock())
+			} else {
+				require.NoError(t, err)
+			}
+			// 后续 Close 不重复上报。
+			require.NoError(t, s.Close(context.Background()))
+
+			mu.Lock()
+			defer mu.Unlock()
+			n := 0
+			for _, op := range ops {
+				if op == "close" {
+					n++
+				}
+			}
+			require.Equal(t, tt.wantReport, n)
+		})
+	}
+}
