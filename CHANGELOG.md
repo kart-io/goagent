@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-14
+
 ### 审查报告遗留项收尾
 
 - **OpenAI 兼容流式结束原因归一化**：`OpenAIProvider`（DeepSeek、MiniMax 复用同一流式路径）把兼容服务的非标准取值归一到 OpenAI 取值：`end_turn`/`stop_sequence`/`eos` → `stop`，`max_tokens` → `length`，`tool_use` → `tool_calls`，大小写与首尾空白差异一并消除；表外取值原样透传。
@@ -2618,7 +2620,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.74.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.75.0...HEAD
+[0.75.0]: https://github.com/kart-io/goagent/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/kart-io/goagent/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/kart-io/goagent/compare/v0.72.3...v0.73.0
 [0.72.3]: https://github.com/kart-io/goagent/compare/v0.72.2...v0.72.3
