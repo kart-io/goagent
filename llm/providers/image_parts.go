@@ -83,8 +83,19 @@ var (
 	openAIImageMIMEs    = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true}
 )
 
+// maxImageDataURILen is the maximum accepted length in bytes of an inline image
+// data: URI (about 21 MiB of decoded image), checked before any decoding.
+const maxImageDataURILen = 28 << 20
+
 // imageDataURI 解析 base64 data: URI 并校验类型在 mimes 内；isData 为 false 表示不是 data: URI。
 func imageDataURI(provider string, img agentllm.ImagePart, mimes map[string]bool) (mediaType, payload string, isData bool, err error) {
+	return imageDataURIWithLimit(provider, img, mimes, maxImageDataURILen)
+}
+
+func imageDataURIWithLimit(provider string, img agentllm.ImagePart, mimes map[string]bool, limit int) (mediaType, payload string, isData bool, err error) {
+	if strings.HasPrefix(img.URL, "data:") && len(img.URL) > limit {
+		return "", "", true, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: image data URI too large (%d bytes, limit %d)", provider, len(img.URL), limit)
+	}
 	mediaType, payload, isData, err = parseBase64DataURI(img.URL, img.MIME)
 	if !isData {
 		return "", "", false, nil

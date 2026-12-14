@@ -194,6 +194,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				continue
 			}
 			choice := response.Choices[0]
+			choice.FinishReason = openai.FinishReason(normalizeFinishReason(string(choice.FinishReason)))
 			reasoning.WriteString(choice.Delta.ReasoningContent)
 			if choice.Delta.FunctionCall != nil {
 				fail(agentErrors.Newf(agentErrors.KindInternal, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议"))
@@ -243,6 +244,27 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		}
 	}()
 	return out, nil
+}
+
+// finishReasonAliases 把兼容服务常见的非标准结束原因归一到 OpenAI 取值；表外取值原样透传。
+var finishReasonAliases = map[string]string{
+	"stop":           "stop",
+	"length":         "length",
+	"tool_calls":     "tool_calls",
+	"content_filter": "content_filter",
+	"end_turn":       "stop",
+	"stop_sequence":  "stop",
+	"eos":            "stop",
+	"max_tokens":     "length",
+	"tool_use":       "tool_calls",
+}
+
+func normalizeFinishReason(reason string) string {
+	key := strings.ToLower(strings.TrimSpace(reason))
+	if mapped, ok := finishReasonAliases[key]; ok {
+		return mapped
+	}
+	return reason
 }
 
 // appendToolName 拼接函数名分片；部分兼容网关在每个分片里重复完整名称，

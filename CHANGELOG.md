@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 审查报告遗留项收尾
+
+- **OpenAI 兼容流式结束原因归一化**：`OpenAIProvider`（DeepSeek、MiniMax 复用同一流式路径）把兼容服务的非标准取值归一到 OpenAI 取值：`end_turn`/`stop_sequence`/`eos` → `stop`，`max_tokens` → `length`，`tool_use` → `tool_calls`，大小写与首尾空白差异一并消除；表外取值原样透传。
+- **内联图片 data URI 上限**：由字节内容编码出的 data URI 超过 28 MiB 时返回 `KindInvalidInput`，不再把超大请求发给服务端；未声明受支持 MIME 列表、URL 原样转发的 OpenAI 兼容服务不受此限。
+
 ### 框架对齐、性能与测试基础设施加固（Batch 3）
 
 - **内置只读工具补全元数据**：`builder/contextpolicy.Offload`（`read_context_result`）补齐 `ReadOnly: true` 与 `UntrustedOutput: true`；`tools/skill`（`load_skill`）与 `tools/compute`（`calculator`）补齐 `ReadOnly: true`，避免污点模式下误拦截。
