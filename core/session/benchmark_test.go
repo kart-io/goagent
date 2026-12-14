@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -88,5 +92,60 @@ func BenchmarkSessionHistory(b *testing.B) {
 				})
 			}
 		}
+	}
+}
+
+// BenchmarkDurableStoreFirstLoad 度量日志不压缩的代价：每个持久操作写待定与终态两份快照，
+// 新进程的首次 Load 要读完整个日志。每次迭代新建 FileStore，避开读位置缓存。
+func BenchmarkDurableStoreFirstLoad(b *testing.B) {
+	for _, tt := range []struct{ ops, valueBytes int }{
+		{100, 1 << 10},
+		{1000, 1 << 10},
+		{10000, 1 << 10},
+		{100, 16 << 10},
+		{1000, 16 << 10},
+		{10000, 16 << 10},
+	} {
+		b.Run(fmt.Sprintf("操作%d/值%dKiB", tt.ops, tt.valueBytes>>10), func(b *testing.B) {
+			ctx := context.Background()
+			dir := b.TempDir()
+			store, err := NewFileStore(dir)
+			if err != nil {
+				b.Fatal(err)
+			}
+			ds := DurableStore(store, "session")
+			// 取值用中文加 UUID，接近真实的模型输出与工具结果。
+			unit := "工具返回的中文结果片段，" + uuid.NewString() + "；"
+			value, err := json.Marshal(strings.Repeat(unit, tt.valueBytes/len(unit)+1)[:tt.valueBytes/len(unit)*len(unit)])
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := 0; i < tt.ops; i++ {
+				id := fmt.Sprintf("op/%d", i)
+				for _, data := range []json.RawMessage{json.RawMessage(`null`), value} {
+					if err := ds.Save(ctx, id, &durable.Snapshot{Version: "v", RunID: id, Data: data}); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			info, err := os.Stat(store.path("session"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			last := fmt.Sprintf("op/%d", tt.ops-1)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				fresh, err := NewFileStore(dir)
+				if err != nil {
+					b.Fatal(err)
+				}
+				snap, err := DurableStore(fresh, "session").Load(ctx, last)
+				if err != nil || len(snap.Data) != len(value) {
+					b.Fatal("首次读取结果不符", err)
+				}
+			}
+			b.ReportMetric(float64(info.Size())/(1<<20), "日志MiB")
+		})
 	}
 }
