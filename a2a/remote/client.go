@@ -17,6 +17,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -119,7 +120,7 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // Agent Card 请求不带 Principal；之后直接用返回客户端发出的请求带请求 ctx 中的 Principal。
 func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2aclient.Client, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+	if err != nil || u.Host == "" || (u.Scheme != constants.HTTPScheme && u.Scheme != constants.HTTPSScheme) || u.User != nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "A2A 发现地址必须是 HTTP(S) URL")
 	}
 	var httpClient http.Client
@@ -160,17 +161,29 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 const maxRedirects = 10
 
 func sameOrigin(a, b *url.URL) bool {
-	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && originPort(a) == originPort(b)
+	return a.Scheme == b.Scheme &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		originPort(a) == originPort(b)
 }
 
+// originPort returns the port used by u, defaulting to 80 for http and 443 for https.
 func originPort(u *url.URL) string {
 	if p := u.Port(); p != "" {
 		return p
 	}
-	if u.Scheme == "https" {
-		return "443"
+	return getProtByScheme(u.Scheme)
+}
+
+// getProtByScheme returns the default port for a given scheme, or "80" if the scheme is unrecognized.
+func getProtByScheme(scheme string) string {
+	var schemes = map[string]string{
+		constants.HTTPSScheme: constants.HTTPSSchemePort,
+		constants.HTTPScheme:  constants.HTTPSchemePort,
 	}
-	return "80"
+	if prot, ok := schemes[scheme]; ok {
+		return prot
+	}
+	return constants.HTTPSchemePort
 }
 
 type agentTool struct{ *tools.BaseTool }
@@ -316,12 +329,12 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			return task, nil
 		}
 		switch args.Action {
-		case "get":
+		case constants.A2AActionByGet:
 			if args.TaskID == "" {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
 			}
 			result, err = ownedTask()
-		case "cancel":
+		case constants.A2AActionByCancel:
 			if args.TaskID == "" {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 查询和取消需要 task_id")
 			}
@@ -334,7 +347,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				req.SetMeta(PrincipalMetaKey, principal)
 			}
 			result, err = client.CancelTask(ctx, req)
-		case "send":
+		case constants.A2AActionBySend:
 			if len(args.Input) == 0 {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要 input")
 			}
@@ -409,7 +422,12 @@ type sendFunc func(ctx context.Context, messageID, contextID string, taskID a2a.
 func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (json.RawMessage, error) {
 	base := messageID
 	for step := 0; ; step++ {
-		intentPayload := map[string]any{"message_id": messageID, "context_id": contextID, "task_id": taskID, "input": input}
+		intentPayload := map[string]any{
+			"message_id": messageID,
+			"context_id": contextID,
+			"task_id":    taskID,
+			"input":      input,
+		}
 		if p, ok := outboundPrincipal(ctx); ok {
 			intentPayload["principal"] = p
 		}
@@ -438,6 +456,7 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
 		if step >= maxInputRounds {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "A2A 输入轮数超过 %d", maxInputRounds)
 		}
+		// durable.Await 只返回最后一次发送结果的 JSON；宿主收到输入后继续发送，直到任务完成或不再等待输入。
 		if input, err = durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("a2a/input/%d", step)), record.Value, nil); err != nil {
 			return nil, err
 		}

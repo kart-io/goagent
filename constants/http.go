@@ -26,3 +26,15 @@ const (
 const (
 	Bearer = "Bearer"
 )
+
+// A2AActionByGet is the action name for querying a task.
+const (
+	HTTPSScheme = "https"
+	HTTPScheme  = "http"
+)
+
+// getProtByScheme returns the default port for a given scheme, or "80" if the scheme is unrecognized.
+const (
+	HTTPSSchemePort = "443"
+	HTTPSchemePort  = "80"
+)
