@@ -197,6 +197,7 @@ func run(ctx context.Context, client llm.Client, store session.Store, sessionID,
 ## 相关文档
 
 - [导入层级说明](IMPORT_LAYERING.md)
+- [能力模型与执行拓扑分离架构设计](CAPABILITY_TOPOLOGY_SEPARATION.md)
 - [组件关系图](COMPONENT_DIAGRAM.md)
 - [设计概述](../design/DESIGN_OVERVIEW.md)
 - [快速入门](../guides/QUICKSTART.md)
