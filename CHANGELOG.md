@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `IsolateMember(ctx, member, pkt)` 改为 `IsolateMember(ctx, name, policy, delegated)`，原来只用到 `pkt.DelegatedScope`，现在直接传入。
 - 原因：`HandoffTools` 成员与 `IsolatedStep` 节点各有一份相同的隔离字段，改一处容易漏另一处。
 
+### 破坏性变更（稳定包 `builder/contextpolicy`）：`CompactionConfig.Annotate` 增加 ctx
+
+- 签名由 `func(span []llm.Message) string` 改为 `func(ctx context.Context, span []llm.Message) string`，ctx 是本次运行的上下文。迁移：在函数参数前加 `ctx context.Context`（不用时写 `_ context.Context`）。
+- 原因：附注需要读取按运行区分的宿主状态（例如任务级工作区的条目索引），原签名拿不到运行身份。持久重放复用日志中记录的附注，不调用 `Annotate`，由 `TestCompactionAnnotateNotCalledOnDurableReplay` 固定。
+
 ### 新增
 
 - **`multiagent.IsolatedStep` 与 `IsolationPolicy`**：图节点可以单独收窄权限、追加委托链，并在节点的流关闭后吊销授权和拆除隔离环境，与 `HandoffTools` 成员一致。此前图拓扑的成员直接沿用调用方的全部权限；没有包装的 Step 行为不变。

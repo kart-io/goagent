@@ -54,7 +54,7 @@ type CompactionConfig struct {
     Model        llm.Client // 为 nil 时不调用模型，省略旧消息并写明省略了什么
     Estimate     func(llm.Message) int // 默认按 UTF-8 字节数/3
     Keep         func(span []llm.Message, limit int) []llm.Message // 被压缩区间中原样保留的消息，默认保留第一条与最近的用户原话
-    Annotate     func(span []llm.Message) string // 摘要附注，harness 用它附加空转提示与待办；不交给摘要模型
+    Annotate     func(ctx context.Context, span []llm.Message) string // 摘要附注，harness 用它附加空转提示与待办；不交给摘要模型
 }
 ```
 

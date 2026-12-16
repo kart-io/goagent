@@ -62,9 +62,12 @@ type CompactionConfig struct {
 	// original user messages.
 	Keep func(span []llm.Message, limit int) []llm.Message `json:"-"`
 	// Annotate returns a note appended after the summary (such as to-dos); an
-	// empty string means none. On later compactions the note is not passed to
-	// the summary model.
-	Annotate func(span []llm.Message) string `json:"-"`
+	// empty string means none. ctx is the run's context, so the note can read
+	// host state scoped to the run. On later compactions the note is not passed
+	// to the summary model. Once a durable run has recorded the compaction
+	// step, replay reuses the recorded note without calling Annotate; a step
+	// interrupted before it was recorded is computed again.
+	Annotate func(ctx context.Context, span []llm.Message) string `json:"-"`
 	// Prompts optionally overrides the default summarization prompt templates
 	// and summary markers. Unset fields fall back to package defaults.
 	Prompts *CompactionPrompts `json:"prompts,omitempty"`
@@ -298,7 +301,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		summary = omitted(span, err)
 	}
 	if c.config.Annotate != nil {
-		if note := c.config.Annotate(span); note != "" {
+		if note := c.config.Annotate(ctx, span); note != "" {
 			summary += c.annotationMark() + note
 		}
 	}
