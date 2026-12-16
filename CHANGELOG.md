@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 新增
 
 - **`multiagent.IsolatedStep` 与 `IsolationPolicy`**：图节点可以单独收窄权限、追加委托链，并在节点的流关闭后吊销授权和拆除隔离环境，与 `HandoffTools` 成员一致。此前图拓扑的成员直接沿用调用方的全部权限；没有包装的 Step 行为不变。
-- **任务级工作区 `core/taskspace` 与工具 `tools/taskspace`（实验性）**：按宿主给定的任务隔离 plan、note、finding、artifact 四类条目，存于宿主传入的 `durable.Store` 作用域；finding 与 artifact 写入后不可修改且须带引用。模型通过 `workspace_list`、`workspace_read`、`workspace_write` 访问（常量 `constants.ToolWorkspace*`；账本默认长度 `constants.DefaultTaskspaceLedgerSize`；note 正文上限 100000 字节；`taskspace.Config.MaxEntries` 限制单个任务的条目数，默认不限，超限新建返回 `KindRejected`，宿主写系统键不计入），持久执行下崩溃重跑不会重复写入。设计见 [TASK_WORKSPACE.md](docs/design/TASK_WORKSPACE.md)，离线示例见 `examples/task-workspace`。
+- **任务级工作区 `core/taskspace` 与工具 `tools/taskspace`（实验性）**：按宿主给定的任务隔离 plan、note、finding、artifact 四类条目，存于宿主传入的 `durable.Store` 作用域；finding 与 artifact 写入后不可修改且须带引用。模型通过 `workspace_list`、`workspace_read`、`workspace_write` 访问（常量 `constants.ToolWorkspace*`；账本默认长度 `constants.DefaultTaskspaceLedgerSize`；note 正文上限 100000 字节；`taskspace.Config.MaxEntries` 限制单个任务的条目数，默认不限，超限新建返回 `KindRejected`，宿主写系统键不计入），宿主可在审批等写入前的步骤里用 `taskspace.CheckKey` 校验键，持久执行下崩溃重跑不会重复写入。设计见 [TASK_WORKSPACE.md](docs/design/TASK_WORKSPACE.md)，离线示例见 `examples/task-workspace`。
 - **`tools.InvokeUngoverned`、`tools.UngovernedPolicy` 与 `builder.LoopConfig.AllowTaintedUngovernedCalls`**：不经 `Dispatcher` 的工具在调用时也做授权作用域复查和污点检查，设计见 [BARE_TOOL_CALL_GUARD.md](docs/design/BARE_TOOL_CALL_GUARD.md)。
 
 ### 行为变更（稳定包 `builder`，签名不变，升级前须核对）

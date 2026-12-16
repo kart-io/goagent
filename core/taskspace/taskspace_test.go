@@ -700,3 +700,28 @@ func TestMaxEntries(t *testing.T) {
 	_, err = s.Write(taskCtx("t-other"), taskspace.Put{Class: taskspace.ClassNote, Key: "c", Body: "x"})
 	require.NoError(t, err, "上限按任务计算")
 }
+
+func TestCheckKey(t *testing.T) {
+	for _, tc := range []struct {
+		key string
+		ok  bool
+	}{
+		{"todos", true},
+		{"agents/a/1/approved", true},
+		{strings.Repeat("k", 256), true},
+		{strings.Repeat("k", 257), false},
+		{"", false},
+		{"/a", false},
+		{"a/", false},
+		{"a//b", false},
+		{"a\nb", false},
+		{"\xff", false},
+	} {
+		err := taskspace.CheckKey(tc.key)
+		if tc.ok {
+			require.NoError(t, err, tc.key)
+			continue
+		}
+		requireKind(t, err, agentErrors.KindInvalidInput)
+	}
+}

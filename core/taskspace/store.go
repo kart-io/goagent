@@ -113,7 +113,7 @@ func (s *space) Read(ctx context.Context, c Class, key string) (Entry, error) {
 	if _, ok := classes[c]; !ok {
 		return Entry{}, agentErrors.Newf(agentErrors.KindInvalidInput, "未知分类 %q", c)
 	}
-	if err := checkKey(key); err != nil {
+	if err := CheckKey(key); err != nil {
 		return Entry{}, err
 	}
 	st, err := s.scope(ctx)
@@ -166,7 +166,7 @@ func (s *space) Recall(ctx context.Context, c Class, key, writeKey string) (Resu
 	if _, ok := classes[c]; !ok {
 		return Result{}, false, agentErrors.Newf(agentErrors.KindInvalidInput, "未知分类 %q", c)
 	}
-	if err := checkKey(key); err != nil {
+	if err := CheckKey(key); err != nil {
 		return Result{}, false, err
 	}
 	st, err := s.scope(ctx)

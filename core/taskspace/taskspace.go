@@ -293,7 +293,11 @@ const (
 	maxLocatorBytes = 1024
 )
 
-func checkKey(key string) error {
+// CheckKey reports whether key is a valid entry key: 1 to 256 bytes of UTF-8
+// without control characters, not starting or ending with "/" and without
+// "//". Hosts call it to reject a key before an approval or other step that
+// precedes the write. The error is of kind KindInvalidInput.
+func CheckKey(key string) error {
 	bad := key == "" || len(key) > maxKeyBytes || !utf8.ValidString(key) ||
 		strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || strings.Contains(key, "//") ||
 		strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
@@ -308,7 +312,7 @@ func checkPut(p Put) (ClassSpec, error) {
 	if !ok {
 		return spec, agentErrors.Newf(agentErrors.KindInvalidInput, "未知分类 %q", p.Class)
 	}
-	if err := checkKey(p.Key); err != nil {
+	if err := CheckKey(p.Key); err != nil {
 		return spec, err
 	}
 	if !utf8.ValidString(p.Body) {
@@ -334,7 +338,7 @@ func checkPut(p Put) (ClassSpec, error) {
 	if p.Supersedes != "" {
 		key, _, err := splitVersion(p.Supersedes)
 		if err == nil {
-			err = checkKey(key)
+			err = CheckKey(key)
 		}
 		if err != nil {
 			return spec, err
@@ -381,7 +385,7 @@ func parseEntryLocator(loc string) (Class, string, int64, error) {
 		return "", "", 0, err
 	}
 	c, key, ok := strings.Cut(classKey, "/")
-	if _, known := classes[Class(c)]; !ok || !known || checkKey(key) != nil {
+	if _, known := classes[Class(c)]; !ok || !known || CheckKey(key) != nil {
 		return "", "", 0, agentErrors.Newf(agentErrors.KindInvalidInput, "条目引用 %q 须为 class/key@version", loc)
 	}
 	return Class(c), key, version, nil
