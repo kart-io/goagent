@@ -54,9 +54,11 @@ type CompactionConfig struct {
 	// Estimate estimates the token count of one message; by default it is one
 	// third of the UTF-8 byte count, which is conservative for English.
 	Estimate func(llm.Message) int `json:"-"`
-	// Keep selects messages to keep verbatim from the compacted span (in
-	// original order); limit is the available estimated token count
-	// (KeepTokens/2). By default it keeps the first and the most recent
+	// Keep returns the messages to keep from the compacted span, in original
+	// order; limit is the available estimated token count (KeepTokens/2).
+	// It may return messages derived from the span, such as an assistant
+	// message trimmed to one of its tool calls, and should stay within limit.
+	// By default it keeps the first and the most recent
 	// original user messages.
 	Keep func(span []llm.Message, limit int) []llm.Message `json:"-"`
 	// Annotate returns a note appended after the summary (such as to-dos); an

@@ -51,6 +51,6 @@
 
 - 图拓扑的成员默认不收窄权限；需要时用 `multiagent.IsolatedStep` 包装（审计之后新增）。
 - 裸工具绕过 Dispatcher 的审批、吊销和依赖参数的授权（调用时的作用域复查和污点检查已在审计后补上）。
-- 计划执行和压缩同时存在于 goagent 与 goagent-harness，没有说明何时用哪一套。
+- 计划执行同时存在于 goagent 与 goagent-harness，没有说明何时用哪一套（压缩已在审计后合并到 `contextpolicy`）。
 
 详情见 [current-state.md](current-state.md)。

@@ -6,7 +6,7 @@ Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1a
 
 1. 计划要求的能力大多已经存在。编排、持久执行、工具治理、HITL、记忆的主体都有实现和测试，后续工作以补缺口和合并重复为主，不需要新建一套运行时。
 2. 最大的风险是治理覆盖不一致：同一个 Agent 走工具委派会收窄权限，放进图拓扑就不会；没有经过 Dispatcher 的工具在调用时不做检查。
-3. 最大的浪费是重复：计划执行、窗口压缩、大结果落盘、权限收窄各有两套。其中 `workflow.PlanExecutor` 在四个仓库里没有生产调用方。
+3. 最大的浪费是重复：计划执行、窗口压缩、大结果落盘、权限收窄各有两套（窗口压缩已在审计后合并，见 [COMPACTION_MERGE](../design/COMPACTION_MERGE.md)）。其中 `workflow.PlanExecutor` 在四个仓库里没有生产调用方。
 4. 计划里真正缺失、又有明确用途的是：任务级工作区、Skills 权限生效、工具决定的审计记录。
 5. 没有包级循环依赖，导入分层检查 0 违规。
 
@@ -85,7 +85,7 @@ flowchart TD
 | 内容 | 实现一 | 实现二 | 差别 |
 |------|--------|--------|------|
 | 计划 DAG 与执行 | `workflow/plan.go:195`、`core/state/planes.go:341` | `H:planning/` | harness 能生成计划、校验更多、有 Revision；`PlanExecutor` 有按步骤收窄工具和写回完整性检查，但没有生产调用方。两边互不衔接 |
-| 窗口压缩 | `builder/contextpolicy/compaction.go:90` | `H:preset/compaction.go:74` | harness 附带待办、已批准计划、停滞提示，且没有引用 `contextpolicy` |
+| 窗口压缩 | `builder/contextpolicy/compaction.go:90` | `H:preset/compaction.go:74` | 审计时 harness 附带待办、已批准计划、停滞提示，且没有引用 `contextpolicy`。审计后已合并：harness 只经 `Keep` 与 `Annotate` 定制 `contextpolicy.Compaction` |
 | 大结果落盘 | `builder/contextpolicy/offload.go:64` | `tools/spill/spill.go:38` | 存储位置、读取工具、恢复方式不同 |
 | 子 Agent 权限收窄 | `interfaces/authority.go:44`、`multiagent/isolation.go:30` | `H:preset/build.go:80`、`H:preset/child.go:10` | harness 让子 Agent 的调用重新经过父级规则，另外收窄沙箱和网络，但不写委托链 |
 | 钩子机制 | `core/middleware`、`tools/middleware` | Builder 循环钩子、`tools.Pipeline` | 共四套；只有后两套共用 `HookSpec` 和冲突校验 |

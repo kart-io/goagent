@@ -59,7 +59,7 @@
 | BeforeTool | Implemented | 稳定 | `tools/pipeline.go`、`tools/hookspec.go:68` | `tools/pipeline_hookspec_test.go:43` | — |
 | AfterTool | Implemented | 稳定 | `tools/pipeline.go` | `tools/pipeline_hookspec_test.go:166` | 不能 FailClosed |
 | 按步骤过滤工具 | Implemented | 稳定 | `builder/hooks.go:179` | `builder/tool_filter_test.go:46`、`builder/tool_filter_test.go:122` | 零工具 Agent 不可用 |
-| 窗口压缩 | Implemented | 稳定 / H | `builder/contextpolicy/compaction.go:90`、`H:preset/compaction.go:74` | `builder/compaction_test.go:27`、`H:preset/c_test.go:261` | 两套实现；零工具 Agent 不可用 |
+| 窗口压缩 | Implemented | 稳定 / H | `builder/contextpolicy/compaction.go:90`、`H:preset/compaction.go:74` | `builder/compaction_test.go:27`、`H:preset/c_test.go:261` | harness 经 `Keep`、`Annotate` 定制同一实现（审计后合并）；零工具 Agent 不可用 |
 | 按消息数裁剪历史 | Not Needed | — | — | — | 已由压缩覆盖 |
 | 大结果落盘 | Implemented | 稳定 | `builder/contextpolicy/offload.go:64`、`tools/spill/spill.go:38` | `builder/offload_test.go:65`、`tools/spill/spill_test.go:78` | 两套实现 |
 | 工具输出语义压缩 | Missing | — | — | — | 只有落盘和截断；没有已知需求 |
