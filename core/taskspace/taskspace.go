@@ -46,7 +46,7 @@ const KeyApproved = "approved"
 
 var classes = map[Class]ClassSpec{
 	ClassPlan:     {Mutable: true, SystemKeys: []string{KeyApproved}, MaxBody: 64 << 10},
-	ClassNote:     {Mutable: true, MaxBody: 64 << 10},
+	ClassNote:     {Mutable: true, MaxBody: 100000},
 	ClassFinding:  {RequireRefs: true, MaxBody: 16 << 10},
 	ClassArtifact: {RequireRefs: true, MaxBody: 4 << 10},
 }

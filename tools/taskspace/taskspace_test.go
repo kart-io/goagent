@@ -341,3 +341,15 @@ func TestDispatcherRecoversInterruptedWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestEntryLimitIsRejection(t *testing.T) {
+	fs, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	sp, err := taskspace.New(fs, taskspace.Config{MaxEntries: 1})
+	require.NoError(t, err)
+	ctx := taskCtx(context.Background())
+	w := tstools.WriteTool(sp)
+	call(t, w, ctx, &interfaces.ToolInput{Args: map[string]any{"class": "note", "key": "a", "body": "1"}})
+	msg, _ := rejected(t, w, ctx, map[string]any{"class": "note", "key": "b", "body": "2"})
+	require.Contains(t, msg, "达到上限")
+}

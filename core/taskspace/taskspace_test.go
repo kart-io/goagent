@@ -117,6 +117,8 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 	requireKind(t, err, agentErrors.KindInvalidConfig)
 	_, err = taskspace.New(newChecked(t), taskspace.Config{LedgerSize: -1})
 	requireKind(t, err, agentErrors.KindInvalidConfig)
+	_, err = taskspace.New(newChecked(t), taskspace.Config{MaxEntries: -1})
+	requireKind(t, err, agentErrors.KindInvalidConfig)
 	_, err = taskspace.New(nil, taskspace.Config{})
 	requireKind(t, err, agentErrors.KindInvalidConfig)
 }
@@ -139,7 +141,8 @@ func TestClassRules(t *testing.T) {
 		{"控制字符", taskspace.Put{Class: taskspace.ClassNote, Key: "a\nb"}, agentErrors.KindInvalidInput},
 		{"键超长", taskspace.Put{Class: taskspace.ClassNote, Key: strings.Repeat("k", 257)}, agentErrors.KindInvalidInput},
 		{"正文非 UTF-8", taskspace.Put{Class: taskspace.ClassNote, Key: "a", Body: "\xff"}, agentErrors.KindInvalidInput},
-		{"note 超出上限", taskspace.Put{Class: taskspace.ClassNote, Key: "a", Body: strings.Repeat("x", 64<<10+1)}, agentErrors.KindInvalidInput},
+		{"note 超出上限", taskspace.Put{Class: taskspace.ClassNote, Key: "a", Body: strings.Repeat("x", 100000+1)}, agentErrors.KindInvalidInput},
+		{"plan 超出上限", taskspace.Put{Class: taskspace.ClassPlan, Key: "a", Body: strings.Repeat("x", 64<<10+1)}, agentErrors.KindInvalidInput},
 		{"finding 超出上限", taskspace.Put{Class: taskspace.ClassFinding, Key: "a", Body: strings.Repeat("x", 16<<10+1), Refs: fileRef}, agentErrors.KindInvalidInput},
 		{"artifact 超出上限", taskspace.Put{Class: taskspace.ClassArtifact, Key: "a", Body: strings.Repeat("x", 4<<10+1), Refs: fileRef}, agentErrors.KindInvalidInput},
 		{"finding 缺引用", taskspace.Put{Class: taskspace.ClassFinding, Key: "a"}, agentErrors.KindInvalidInput},
@@ -165,7 +168,8 @@ func TestClassRules(t *testing.T) {
 
 	t.Run("边界内的正文与各类引用通过", func(t *testing.T) {
 		for _, p := range []taskspace.Put{
-			{Class: taskspace.ClassNote, Key: "n", Body: strings.Repeat("x", 64<<10)},
+			{Class: taskspace.ClassNote, Key: "n", Body: strings.Repeat("x", 100000)},
+			{Class: taskspace.ClassPlan, Key: "p", Body: strings.Repeat("x", 64<<10)},
 			{Class: taskspace.ClassArtifact, Key: "a", Body: strings.Repeat("x", 4<<10), Refs: fileRef},
 			{Class: taskspace.ClassFinding, Key: "f", Refs: []taskspace.Ref{entryRef, {Kind: taskspace.RefURL, Locator: "https://example.com"}, {Kind: taskspace.RefSpill, Locator: "s"}, {Kind: taskspace.RefContextResult, Locator: "c"}}},
 			{Class: taskspace.ClassNote, Key: strings.Repeat("k", 256)},
@@ -663,4 +667,36 @@ func TestListFiltersAndOrder(t *testing.T) {
 	require.Equal(t, []string{"plan:b/2", "note:a/1", "note:b/1"}, keys)
 	_, err = s.List(ctx, "bogus", "")
 	requireKind(t, err, agentErrors.KindInvalidInput)
+}
+
+func TestMaxEntries(t *testing.T) {
+	s := newSpace(t, newChecked(t), taskspace.Config{MaxEntries: 2})
+	ctx := taskCtx("t-max")
+	note := taskspace.Put{Class: taskspace.ClassNote, Key: "a", Body: "1", WriteKey: "call-a"}
+	finding := taskspace.Put{Class: taskspace.ClassFinding, Key: "b", Body: "f", Refs: fileRef}
+	for _, p := range []taskspace.Put{note, finding} {
+		_, err := s.Write(ctx, p)
+		require.NoError(t, err)
+	}
+	_, err := s.Write(ctx, taskspace.Put{Class: taskspace.ClassNote, Key: "c", Body: "x"})
+	requireKind(t, err, agentErrors.KindRejected)
+	_, err = s.Write(ctx, taskspace.Put{Class: taskspace.ClassPlan, Key: "a", Body: "x"})
+	requireKind(t, err, agentErrors.KindRejected) // 同名不同类也是新条目
+
+	replay, err := s.Write(ctx, note)
+	require.NoError(t, err, "写满后按原执行键重放应命中账本")
+	require.Equal(t, int64(1), replay.Version)
+
+	note.Body, note.WriteKey = "2", ""
+	res, err := s.Write(ctx, note)
+	require.NoError(t, err, "已有条目可覆盖")
+	require.Equal(t, int64(2), res.Version)
+	_, err = s.Write(ctx, finding)
+	require.NoError(t, err, "不可变条目相同内容重写不受上限影响")
+
+	_, err = s.Write(ctx, taskspace.Put{Class: taskspace.ClassPlan, Key: taskspace.KeyApproved, Body: "p", System: true})
+	require.NoError(t, err, "宿主写系统键不受上限限制")
+
+	_, err = s.Write(taskCtx("t-other"), taskspace.Put{Class: taskspace.ClassNote, Key: "c", Body: "x"})
+	require.NoError(t, err, "上限按任务计算")
 }

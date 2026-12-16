@@ -270,7 +270,7 @@ func intArg(args map[string]any, name string, def int) (int, bool) {
 // reject 把模型可纠正的错误转成拒绝结果，其余错误原样返回由 Dispatcher 处理。
 func reject(err error) (*interfaces.ToolOutput, error) {
 	switch agentErrors.KindOf(err) {
-	case agentErrors.KindInvalidInput, agentErrors.KindPermissionDenied, agentErrors.KindNotFound:
+	case agentErrors.KindInvalidInput, agentErrors.KindPermissionDenied, agentErrors.KindNotFound, agentErrors.KindRejected:
 		return tools.Rejected(message(err), nil), nil
 	case agentErrors.KindConflict:
 		var data map[string]any

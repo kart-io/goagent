@@ -26,8 +26,13 @@ import (
 // as a fresh write: mutable classes are overwritten, immutable ones succeed
 // when the content is unchanged, and a write with ExpectVersion fails with
 // KindConflict.
+//
+// MaxEntries bounds the entries of one task; 0 means unlimited. A write that
+// would create an entry past the bound fails with KindRejected; rewrites of
+// existing entries and host writes with Put.System set are not affected.
 type Config struct {
 	LedgerSize int
+	MaxEntries int
 }
 
 // ScopePrefix prefixes the durable.Scoped namespace of each task.
@@ -52,8 +57,8 @@ func New(store durable.Store, cfg Config) (Space, error) {
 	if !ok || store == nil {
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "任务工作区需要实现 durable.Scoped 的存储")
 	}
-	if cfg.LedgerSize < 0 {
-		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "LedgerSize 不能为负：%d", cfg.LedgerSize)
+	if cfg.LedgerSize < 0 || cfg.MaxEntries < 0 {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "LedgerSize 与 MaxEntries 不能为负：%d、%d", cfg.LedgerSize, cfg.MaxEntries)
 	}
 	if cfg.LedgerSize == 0 {
 		cfg.LedgerSize = constants.DefaultTaskspaceLedgerSize
@@ -241,6 +246,9 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 	}
 	if isSystemKey(spec, p.Key) && !p.System {
 		return Result{}, agentErrors.Newf(agentErrors.KindPermissionDenied, "%s/%s 只能由宿主写入", p.Class, p.Key)
+	}
+	if !exists && !p.System && s.cfg.MaxEntries > 0 && len(m.Entries) >= s.cfg.MaxEntries {
+		return Result{}, agentErrors.Newf(agentErrors.KindRejected, "任务工作区已有 %d 个条目，达到上限，不能再新建 %s/%s", len(m.Entries), p.Class, p.Key)
 	}
 	digest, err := digestOf(p)
 	if err != nil {
