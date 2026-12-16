@@ -221,14 +221,14 @@ flowchart TD
 - **View 与保留前缀**：读写范围由 View 表达，不复用 `ResourceScopes`（F13）。保留前缀相对各级可写前缀：对 View 中的每个可写前缀 W，`W + "agents/"` 都是保留前缀，除非 View 中另有更长的前缀显式授权，否则一律拒绝写入。根 Agent 的 W 为空，所以它不能写 `agents/`；子 Agent 也不能写自己下面孙级的 `agents/`。前缀必须以 `/` 结尾，所以 `agents/A/` 不会命中 `agents/AB/`。
 - **实例前缀**：子级可写前缀 = 父级可写前缀 + `agents/<名>/<实例>/`。根 Agent 的父级可写前缀为空，因此嵌套子 Agent 的视图总在父级视图内，`WithView` 只做收窄。实例的取值由 H 决定，G 不生成：
   - 前台：满足可重放条件时，取 `input.ExecutionKey` 的 SHA256 前 16 个十六进制字符；其余情况（包括持久运行但 CallID 为空）用随机 ID，因为这些调用不会被重放。
-  - 后台：在 spawn 时按与前台相同的规则算出实例，与 `SpaceTask`、父级可写前缀一起持久化到 `background.Task`。恢复时直接读取，不从 `task.ID` 重新推导（CallID 为空时 `task.ID` 就是运行键），也不取 Runner ctx 中的执行键 `KeyOf(Name, task.ID)`。
-  - planning 成员：取“行 ID/成员 ID”。
+  - 后台：要求 CallID 与 `input.ExecutionKey` 都非空，否则拒绝 spawn（CallID 为空时调用级键就是运行键，同一运行里的第二次 spawn 会撞上第一次的记录）。实例取 `input.ExecutionKey` 的 SHA256 前 16 个十六进制字符，spawn 时算出子级的最终视图，持久化到 `background.Task`。恢复时直接读取，不重新推导。
+  - planning 成员：名取 `planning-members` 组件的行 ID，实例取 `AttemptKey` 的 SHA256 前 16 个十六进制字符。只读成员同一批次可领到多个任务，按成员分前缀会互相覆盖，所以每次尝试一个前缀；同一尝试重放时不变。行 ID 不能含 `/`，装配时拒绝。
   - 同名子 Agent 的多次调用各有前缀，单写者由结构保证。
 - **结果引用**：子 Agent 完成时返回 entry 引用，父级决定是否整理进自己的条目，不修改子级的条目。
 - **H 接入点**：View 不能在 `childSettings` 里派生，那是构建期装配。按三条路径处理：
   - 前台：在 `subagentTool.Invoke` 中，对本次调用的 ctx 调用 `WithView`。
-  - 后台：`background.Task` 与 Session 并列持久化 `SpaceTask`、父级可写前缀和实例。Runner 恢复时还原这三项，再派生子级 View。Runner 的 ctx 不带父级 View，所以父级可写前缀必须持久化，不能从根重新派生。
-  - planning 成员：在成员运行处按成员身份派生。
+  - 后台：`background.Task` 与 Session 并列持久化 `SpaceTask`、子级读前缀列表（JSON）与子级写前缀（只读时为空）。Runner 的 ctx 不带父级 View，所以子级视图必须持久化，不能从根重新派生。`WithView` 一次只能进入一层 `agents/<名>/<实例>/`，Runner 按写前缀中的这些段逐层收窄，最后设为持久化的视图。
+  - planning 成员：在成员执行器调用成员工具前派生。
 - **内核接入点**：宿主在 `IsolationPolicy.IsolateEnv` 中调用 `WithView`，不改 `IsolationPolicy` 的定义。只读子 Agent 还可以设 `RoleScope.DeniedTools=[workspace_write]`。
 - **子 Agent 的 `todo_write`**：写到自己前缀下的 `todos`。压缩附注读取当前 ctx 前缀下的 todos。
 
@@ -286,7 +286,7 @@ flowchart TD
 | T16 | H 压缩：重启后首次压缩的附注含当前前缀的 todos 与条目索引 | H preset |
 | T17 | 计划模式：获批后 `plan/approved` 存在，模型写该键被拒；同一 SpaceTask 的两个 session 先后获批，读到最新一版；exit 崩溃重试不重复写 | H preset |
 | T18 | `todo_write`：重启后 todos 仍在；至多一项 in_progress 的校验不变；子 Agent 写入自己的前缀；没有 taskspace 组件时不注册 | H |
-| T19 | 子 Agent 路径：前台、后台、planning 成员三条路径各一例，重启恢复后仍是同一个 SpaceTask 和同一个前缀；持久运行但 CallID 为空的两次并行调用前缀不同；嵌套子 Agent 的前缀在父级前缀之内，后台嵌套恢复后也不越出；持久运行但 CallID 为空的两次后台 spawn 前缀不同 | H |
+| T19 | 子 Agent 路径：前台、后台、planning 成员三条路径各一例，重启恢复后仍是同一个 SpaceTask 和同一个前缀；持久运行但 CallID 为空的两次前台调用前缀不同；嵌套子 Agent 的前缀在父级前缀之内，后台嵌套恢复后也不越出；CallID 为空的后台 spawn 被拒；planning 同一尝试前缀不变、不同尝试前缀不同 | H |
 
 变异检查：去掉账本判重、去掉 CAS、放宽 View、去掉保留前缀、Release 后仍可读、只锁 manifest、去掉 `HasJournal` 条件，七个变异都须被测试杀死。
 
@@ -313,3 +313,4 @@ flowchart TD
 8. 子 Agent 可读父任务全部内容，只写自己的前缀。按复审定稿，前缀为“父级可写前缀 + `agents/<名>/<实例>/`”（§6）。
 9. note 的 MaxBody 默认 100000 字节；每个任务的条目数由宿主配置，默认不限。账本已移入条目并有上限，manifest 只随条目数增长。
 10. H 直接替换 `coding.Workspace.Todos()` 与 `todo_write`，不留过渡。
+11. 实现 3b 时补充裁决：后台子 Agent 缺 CallID 时拒绝 spawn（H 行为变更，记为破坏性）；planning 成员的实例取 `AttemptKey` 哈希，名取行 ID（§6）。
