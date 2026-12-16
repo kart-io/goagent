@@ -29,15 +29,15 @@ Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1a
 ```mermaid
 flowchart TD
     Build["builder.Build<br/>spec.go:58"] --> Check["校验能力与钩子<br/>capabilities.go:20、hooks.go:74"]
-    Check --> Init["Initialize<br/>configurable_agent.go:50"]
+    Check --> Init["Initialize<br/>configurable_agent.go:48"]
     Init --> Run["AsRunnable / ExecuteStream / Start"]
     Run --> Gate["beginExecution<br/>execution_gate.go:24"]
-    Gate --> Exec["execute：超时、状态、污点、中间件<br/>configurable_agent.go:67"]
+    Gate --> Exec["execute：超时、状态、污点、中间件<br/>configurable_agent.go:65"]
     Exec -->|有工具| Loop["runToolEvents 工具循环<br/>tool_events.go:359"]
     Exec -->|无工具| Plain["runEvents<br/>events.go:174"]
     Loop --> Out["校验输出"]
     Plain --> Out
-    Out --> Down["Shutdown<br/>configurable_agent.go:277"]
+    Out --> Down["Shutdown<br/>configurable_agent.go:274"]
 ```
 
 两条分支使用不同的 durable 记录格式（无工具为 `model/answer/0`，有工具为 `model/turn/N`）。无工具的 Agent 在构建时会拒绝 PreStep、工具过滤、请求与响应钩子、Prompt 分段和压缩（`builder/capabilities.go:20`）。因此，一个只对话、不用工具的 Agent 目前不能使用窗口压缩。
@@ -49,9 +49,9 @@ flowchart TD
 | 执行路径 | 授权 | 预算 | 审批 | 污点 | 观察 |
 |----------|------|------|------|------|------|
 | Builder 循环 + Dispatcher 工具 | 是 | 是 | 是 | 是 | 是 |
-| Builder 循环 + 裸工具 | 仅在交给模型前检查 `AuthorityScope` | 是 | 否 | 否 | 是 |
+| Builder 循环 + 裸工具 | 交给模型前和调用时检查 `AuthorityScope`（调用时检查为审计后新增） | 是 | 否 | 是（审计后新增） | 是 |
 | `HandoffTools`，注册到 Dispatcher | 是，并收窄成员权限 | 是 | 是 | 是 | 是 |
-| `HandoffTools`，直接交给 Agent | 同裸工具，但仍收窄成员权限 | 是 | 否 | 否 | 是 |
+| `HandoffTools`，直接交给 Agent | 同裸工具，但仍收窄成员权限 | 是 | 否 | 是（审计后新增） | 是 |
 | Graph / DurableGraph 节点 | 看宿主 | 看宿主 | 仅 DurableGraph 的 `ApprovalNodes` | 看宿主 | 是 |
 | `PlanExecutor` | 看步骤执行者 | 看步骤执行者 | 看步骤执行者 | 看步骤执行者 | 自身无事件 |
 | `Sequential` / `Loop` / `RouterSupervisor` / `ParallelStep` | 不收窄 | 看成员 | 仅用 DurableGraph 运行时的 `ApprovalNodes` | 看成员 | 底层图有事件 |
@@ -64,11 +64,13 @@ flowchart TD
 
 ### 裸工具
 
-裸工具指没有注册到 `tools.Dispatcher`、直接交给 Agent 的工具。`builder/configurable_agent.go:220` 扣除工具预算后直接调用它。
+裸工具指没有注册到 `tools.Dispatcher`、直接交给 Agent 的工具。审计时，`builder/configurable_agent.go:220` 扣除工具预算后直接调用它。下面三条是审计时的状态，审计之后的变化见本节末段。
 
 - **有的**：每轮把工具交给模型之前，`tools/exposure.go:43` 会按 `AuthorityScope` 过滤所有工具，裸工具也不例外；模型请求未提供的工具会被拒绝。持久执行时，没有声明 `DurableCalls` 的工具会在请求模型之前被拒绝（`builder/durable_turn.go:303`，测试 `builder/durable_turn_test.go:71`），所以下面的缺口主要出现在非持久执行中。
 - **没有的**：依赖参数的授权、审批、写回核验，以及“给出工具之后、真正调用之前”权限过期或被吊销的复查。
 - **污点不生效**：只有 Dispatcher 会记录污点，裸工具声明的 `UntrustedOutput` 会被忽略，后续高风险操作也就不会因为它的输出而要求审批。
+
+审计之后，`callTool` 改为经 `tools.InvokeUngoverned` 调用裸工具，补上了调用时的 `AuthorityScope` 复查（含过期）和污点：不可信结果留下污点，有污点后非只读裸工具默认被拒，宿主可用 `Loop.AllowTaintedUngovernedCalls` 放行。吊销、依赖参数的授权、审批和写回核验仍只有 Dispatcher 提供。设计见 [BARE_TOOL_CALL_GUARD.md](../design/BARE_TOOL_CALL_GUARD.md)。
 
 另外，交给模型之前的检查分两种：`AuthorityScope` 约束对所有工具生效；授权 Provider 只对 `Dispatcher.Tools()` 直接返回的工具生效，被 `middleware.Wrap` 包装过的会跳过，留到调用时再查。
 
@@ -120,12 +122,12 @@ flowchart TD
 | P2 Cognitive | 提取、检索、更新、遗忘、时间、关系、反思 | 可观察；跨记录整理；私有 + 共享命名空间 | 把各认知能力做成 Engine |
 | P3 Orchestration | 生成、校验、调度、重规划、恢复 | 先决定两套计划实现的取舍；再补风险等级、步骤预算、退避、旧版计划留存 | 在内核新增 Planner / Scheduler 接口；第二套 Graph |
 | P4 Multi-Agent | 委派、主管、防环、后台任务 | 图拓扑成员隔离；按能力发现；子 Agent 配额 | 多模态 |
-| Governance | Policy、Authority、预算、审批 | 工具决定与计划修订的审计；裸工具的调用时检查 | — |
+| Governance | Policy、Authority、预算、审批 | 工具决定与计划修订的审计；裸工具的调用时检查（审计后已补作用域复查与污点，审批与吊销仍缺） | — |
 
 ### 建议顺序
 
 1. 图拓扑成员隔离（`IsolatedStep` 已实现，见 `CHANGELOG.md`）。这是权限问题，已有设计，改动局限在实验包 `multiagent`。
-2. 裸工具。先用测试固定当前行为（调用时不查权限、污点声明被忽略），再决定补检查还是在文档中要求使用 Dispatcher。
+2. 裸工具。先用测试固定当前行为（调用时不查权限、污点声明被忽略），再决定补检查还是在文档中要求使用 Dispatcher。审计之后已补调用时的作用域复查和污点检查（`tools.InvokeUngoverned`）；禁止裸工具登记为后续破坏性变更。
 3. 决定计划执行和压缩各保留哪一套，之后再加新功能。
 4. 任务级工作区，先写设计文档。
 

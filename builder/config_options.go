@@ -92,6 +92,10 @@ type LoopConfig struct {
 	// results; it applies only to the native tool stream. The result carries
 	// the error's Kind, a retry hint and errors.PublicMessage, never err.Error().
 	ToolErrorFeedback bool
+	// AllowTaintedUngovernedCalls lets tools that are not behind a Dispatcher
+	// and not ReadOnly run after the run has been tainted by an untrusted
+	// result; by default they are denied. See tools.InvokeUngoverned.
+	AllowTaintedUngovernedCalls bool
 	// ReplayablePartialOutput declares that the caller can discard deltas
 	// already emitted by a failed request.
 	ReplayablePartialOutput bool

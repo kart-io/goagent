@@ -1,10 +1,10 @@
 # 裸工具的调用时检查
 
-状态：已裁决（2026-12-16，Q1 选 3、Q2 选 1、Q3 选 1、Q4 选 2，见第 6 节），实施中。依据 [ADR 0001](../architecture/adr/0001-agent-architecture-evolution.md) 第 5 项（5A 第二项），缺口记录见 [current-state.md](../architecture/current-state.md#裸工具)。
+状态：已裁决（2026-12-16，Q1 选 3、Q2 选 1、Q3 选 1、Q4 选 2，见第 6 节），已实现，与本文设计的差异见第 8 节。依据 [ADR 0001](../architecture/adr/0001-agent-architecture-evolution.md) 第 5 项（5A 第二项），缺口记录见 [current-state.md](../architecture/current-state.md#裸工具)。
 
 ## 1. 问题
 
-裸工具指没有注册到 `tools.Dispatcher`、直接交给 builder Agent 的工具。它在 `builder/configurable_agent.go:220` 的 `callTool` 里只扣根预算，然后直接 `Invoke`。
+裸工具指没有注册到 `tools.Dispatcher`、直接交给 builder Agent 的工具。审计时，它在 `builder/configurable_agent.go:220` 的 `callTool` 里只扣根预算，然后直接 `Invoke`；现在的行为见第 8 节。
 
 和 Dispatcher 工具相比，它在调用时少了三项检查：
 
@@ -69,13 +69,13 @@ builder 在 `LoopConfig` 新增 `AllowTaintedUngovernedCalls bool`，原样传�
 flowchart TD
     A[callTool] --> B{isDispatchedTool?}
     B -- 是 --> C[tool.Invoke，Dispatcher 自己检查]
-    B -- 否 --> D[ReserveTool 扣根预算]
-    D --> E[InvokeUngoverned]
+    B -- 否 --> E[InvokeUngoverned]
     E --> F{checkAuthorityScope 拒绝?}
     F -- 是 --> X[PermissionDenied]
     F -- 否 --> G{已有污点 且 工具非只读 且 未开 AllowAfterTaint?}
     G -- 是 --> X
-    G -- 否 --> H[t.Invoke]
+    G -- 否 --> D[ReserveTool 扣根预算]
+    D --> H[t.Invoke]
     H --> I{成功 且 UntrustedOutput 或 trust=untrusted?}
     I -- 是 --> J[AddTaint tool:名称 / source:来源]
     I -- 否 --> K[返回结果]
@@ -84,18 +84,18 @@ flowchart TD
 
 要点：
 
-- 元数据取 `interfaces.DescribeTool(t)`，与 `AuthorizeExposure` 对裸工具的取法一致。
+- 元数据取 `interfaces.DescribeTool(t)` 再经 `governedMetadata`。`AuthorizeExposure` 对裸工具只取 `DescribeTool`，两者对 `Remote` 工具的风险等级不同，见第 8 节。
 - `Remote` 工具按 Dispatcher 的默认规则处理：直接调用现有的 `governedMetadata(meta, nil, name)`（`tools/dispatcher.go:290`），视为 `DangerHigh`、非只读、`UntrustedOutput`。
 - 拒绝返回 `KindPermissionDenied`，与 Dispatcher 的 `authDenied` 相同。之后的处理沿用现有路径：开了 `ToolErrorFeedback` 就作为拒绝结果喂回模型（`builder/tool_events.go:575`），否则中止本轮。
 - 污点只记在 ctx 绑定的 `UnifiedState` 上；没有绑定就不跟踪，与 `runTaint` 相同。
 - 并发批次中多个裸工具同时写污点，`UnifiedState.AddTaint` 自带锁，不需要额外同步（实现时用 `-race` 确认）。
-- 预算仍在 builder 里扣，`InvokeUngoverned` 不碰预算，职责与现在一致。
+- 预算改由 `InvokeUngoverned` 在两项检查通过之后扣，与 Dispatcher 先授权再预留的顺序一致，被拒的调用不消耗工具额度。builder 不再自己扣。
 
 ### 3.3 不做的事
 
 - 不给裸工具加审批通道。裸工具没有审批所需的执行键和日志；需要审批就注册到 Dispatcher。
 - 不做带参数的授权 Provider 裁决。Provider 属于 `DispatchConfig`，裸工具没有。
-- “裸工具自报 `DurableCalls` 时预算键每次随机，崩溃重放会重复扣额度”（`configurable_agent.go:228`）是另一个问题，单独登记，不在本次范围内。
+- “裸工具自报 `DurableCalls` 时预算键每次随机，崩溃重放会重复扣额度”（现位于 `tools/ungoverned.go` 的 `ReserveTool`）是另一个问题，单独登记，不在本次范围内。
 
 ## 4. 影响
 
@@ -144,4 +144,13 @@ flowchart TD
 ## 7. 后续工作（已登记，不在本次范围）
 
 1. **禁止裸工具**（破坏性，实施前另写设计并报批）：`Spec.Tools` 只接受 Dispatcher 工具，`multiagent.HandoffTools` 改为经 Dispatcher 注册，示例同步改写。届时 `InvokeUngoverned` 与 `AllowTaintedUngovernedCalls` 随裸工具一起删除。
-2. **裸工具自报 `DurableCalls` 时预算键随机**（`builder/configurable_agent.go:228`）：崩溃重放可能重复扣工具额度。目前是读代码的推断，先写复现测试确认。若第 1 项先落地，这个问题随裸工具一起消失。
+2. **裸工具自报 `DurableCalls` 时预算键随机**（`tools/ungoverned.go` 的 `ReserveTool`）：崩溃重放可能重复扣工具额度。目前是读代码的推断，先写复现测试确认。若第 1 项先落地，这个问题随裸工具一起消失。
+
+## 8. 实现与设计的差异
+
+1. **失败结果不吸收工具自带的 `trust` 标签**：Dispatcher 会把 `Success=false` 的结果转成错误，不会走到污点吸收；裸工具的失败结果原样交给模型。实现只在 `labelUntrusted` 真正打过标签时才吸收污点，否则失败结果自带的 `trust=untrusted` 也会留下污点。
+2. **不可信结果返回打过标签的副本**：与 Dispatcher 一致，加 `trust=untrusted`、`tool=名称`，工具返回的原始对象不修改。
+3. **预算移到检查之后扣**：原设计让 builder 先扣预算再调用 `InvokeUngoverned`，复审发现被拒的调用也会消耗额度，开了 `ToolErrorFeedback` 时模型反复重试会耗尽工具配额。改为 `InvokeUngoverned` 在检查通过后自己扣，builder 删掉原来的预留。
+4. **交给模型前与调用时的元数据不同**：`AuthorizeExposure` 对裸工具只用 `DescribeTool`，没有套 `governedMetadata`，因为它同样处理被 `middleware.Wrap` 包装的 Dispatcher 工具，再套一次会让 `MetadataOverride` 失效。结果是作用域设了 `MaxRiskLevel` 时，自报低风险的 `Remote` 裸工具仍会展示给模型，调用时才被拒。这是从严方向的不一致，不影响安全。
+5. **自定义包装须实现 `Unwrap`**：`isDispatchedTool` 沿 `Unwrap` 链识别 Dispatcher 工具。宿主自写的包装如果不实现 `Unwrap`，里面的 Dispatcher 工具会被当成裸工具：多扣一次预算，元数据为零值（非只读），有污点后被直接拒绝而不是进入审批。`middleware.Wrap` 实现了 `Unwrap`。另外，`middleware.Wrap` 不带中间件时原样返回工具，测试里的包装须至少给一个中间件。
+6. **同一批并行调用受执行顺序影响**：先执行完的不可信工具留下污点后，同批后执行的非只读裸工具会被拒。这与 Dispatcher 在调用时检查污点的语义一致，第 5 节“多个裸工具并发”的测试因此只用只读工具。需要稳定结果的宿主应改用 Dispatcher。

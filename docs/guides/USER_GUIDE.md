@@ -26,7 +26,7 @@ To connect a real model see the [Quickstart](QUICKSTART.md), [LLM API](../api/LL
 
 ## Tools and Business Effects
 
-Tools implement interfaces.Tool; their Invoke input is *interfaces.ToolInput, not a bare map. Arguments are declared by ArgsSchema and the result is *interfaces.ToolOutput. Register tools with the Builder via Dispatcher.Tools() to get validation, call identity, and the durable replay path; bare tool calls are not written to the operation log automatically.
+Tools implement interfaces.Tool; their Invoke input is *interfaces.ToolInput, not a bare map. Arguments are declared by ArgsSchema and the result is *interfaces.ToolOutput. Register tools with the Builder via Dispatcher.Tools() to get validation, call identity, and the durable replay path; bare tool calls are not written to the operation log automatically. Bare tools still get a call-time AuthorityScope check and taint tracking: once the run has read an untrusted result, a bare tool that is not ReadOnly is denied unless Loop.AllowTaintedUngovernedCalls is set.
 
 Tool failures, argument rejections the model can revise, approval waits, and unsupported business cases must be handled separately. ReturnArgumentErrors applies only to a specific path of model-issued calls; it is not a dialog-management feature that automatically asks the user. See [Tool API](../api/TOOL_API.md).
 

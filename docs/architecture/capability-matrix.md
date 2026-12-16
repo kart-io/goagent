@@ -53,7 +53,7 @@
 
 | 能力 | 状态 | 包级别 | 源码 | 测试 | 缺口 |
 |------|------|--------|------|------|------|
-| BeforeRun / AfterRun | Partial | 稳定 | `core/middleware`、`builder/configurable_agent.go:67` | `builder/panic_test.go:248`（前）、`builder/output_validation_test.go:25`（后） | 不受 HookSpec 冲突校验；durable 恢复时会重跑，没有测试断言这一点 |
+| BeforeRun / AfterRun | Partial | 稳定 | `core/middleware`、`builder/configurable_agent.go:65` | `builder/panic_test.go:248`（前）、`builder/output_validation_test.go:25`（后） | 不受 HookSpec 冲突校验；durable 恢复时会重跑，没有测试断言这一点 |
 | BeforeModel | Implemented | 稳定 | `builder/loop_hooks.go` | `builder/loop_hooks_test.go:322`、`builder/loop_hooks_test.go:345` | — |
 | AfterModel | Implemented | 稳定 | `builder/loop_hooks.go` | `builder/response_hooks_test.go:256` | 只读 |
 | BeforeTool | Implemented | 稳定 | `tools/pipeline.go`、`tools/hookspec.go:68` | `tools/pipeline_hookspec_test.go:43` | — |
@@ -126,7 +126,7 @@
 | 能力 | 状态 | 包级别 | 源码 | 测试 | 缺口 |
 |------|------|--------|------|------|------|
 | Policy | Implemented | 稳定 / H | `tools/policy/policy.go:107`、`H:permissions/controller.go:160` | `tools/policy/policy_test.go:54`、`H:permissions/controller_test.go:30` | 按工具名和命令前缀匹配，不能当作安全边界 |
-| Authority | Implemented | 稳定 | `interfaces/authority.go:44`、`tools/dispatcher_admission.go:171`、`tools/exposure.go:43` | `tools/authority_scope_test.go:26` | 裸工具只在交给模型前检查 `AuthorityScope` |
+| Authority | Implemented | 稳定 | `interfaces/authority.go:44`、`tools/dispatcher_admission.go:171`、`tools/exposure.go:43` | `tools/authority_scope_test.go:26` | 审计时裸工具只在交给模型前检查 `AuthorityScope`；审计后 `tools.InvokeUngoverned` 补了调用时复查，吊销与依赖参数的授权仍只在 Dispatcher |
 | 预算：token、请求、工具调用、期限 | Implemented | 稳定 | `core/budget/controller.go:35`、`core/budget/pool.go:27` | `core/budget/controller_test.go:69`、`core/budget/pool_test.go:218` | — |
 | 预算：按子 Agent 归因 | Implemented | 稳定 | `core/budget/attribution.go:51` | `core/budget/attribution_test.go:17` | 只归因，不限额 |
 | 预算：金额、按子 Agent 配额 | Missing | — | — | — | — |

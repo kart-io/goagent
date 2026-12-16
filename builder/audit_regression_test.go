@@ -90,6 +90,7 @@ func TestToolErrorFeedbackRecoversOnNonFinalTurnWithoutTools(t *testing.T) {
 }
 
 // 嵌套 Agent 从会话日志恢复状态会覆盖整个状态对象；外层已有的污点必须在恢复后保留。
+// delegate 是非只读的裸工具，外层须显式放行污点后的调用。
 func TestSessionStateRestoreKeepsOuterTaint(t *testing.T) {
 	store := session.NewMemoryStore()
 	newInner := func(answer string) *ConfigurableAgent {
@@ -107,7 +108,7 @@ func TestSessionStateRestoreKeepsOuterTaint(t *testing.T) {
 	outer, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 		mocks.TextReply("o2", "外层完成"),
-	), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: second}}})
+	), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: second}}, Loop: LoopConfig{AllowTaintedUngovernedCalls: true}})
 	require.NoError(t, err)
 	outer.GetState().AddTaint("source:mail")
 
