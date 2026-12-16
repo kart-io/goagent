@@ -256,6 +256,11 @@ func TestLayerTableForbidsUpwardImports(t *testing.T) {
 		{"multiagent/x.go", "builder", false},
 		{"management/x.go", "multiagent", false},
 		{"tools/x_test.go", "builder", false},
+		{"core/taskspace/x.go", "core/durable", false},
+		{"core/taskspace/x.go", "core", true},
+		{"core/taskspace/x.go", "tools", true},
+		{"tools/taskspace/x.go", "core/taskspace", false},
+		{"core/taskspace/x.go", "memory", true},
 	} {
 		require.Equal(t, tc.bad, forbidden(tc.file, module+tc.dep), tc.file+" -> "+tc.dep)
 	}

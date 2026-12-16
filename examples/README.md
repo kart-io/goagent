@@ -14,6 +14,7 @@ Examples that call a real LLM read the provider's API key from the environment (
 | --- | --- |
 | [execution-scope/](execution-scope/) | `execution.NewScope` + `execution.ConfigureSpec`: shared run/session ID, request budget and timeout, with a built-in mock model, offline |
 | [execution-governed/](execution-governed/) | `execution.NewGovernedSpec` standard governance assembly, final acceptance and zero-request replay after rebuild, offline |
+| [task-workspace/](task-workspace/) | `core/taskspace` + `tools/taskspace`: the model writes a note, a finding and an artifact, and a restarted process reads the finding back and cites it, offline |
 | [human-in-the-loop/](human-in-the-loop/) | Persisted review gates: inspect checkpoints, approve/reject, edit state and resume in another process, offline |
 | [human-in-the-loop-interrupt/](human-in-the-loop-interrupt/) | Node pauses mid-execution for human input and resumes across processes, offline |
 | [workflow/](workflow/) | `workflow` graph with branching and streaming events, offline (`go run ./examples/workflow [-stream]`) |

@@ -24,7 +24,7 @@
 |---|---|
 | 0 | `constants`、`errors`、`interfaces`、`codec`、`core/logging` |
 | 1 | `internal`、`utils`、`cache`、`parsers`、`skills`、`core/usage`、`core/state`、`core/internal`、`tools/toolargs` |
-| 2 | `llm`、`store`、`revision`、`harness`、`core/durable`、`core/middleware`、`core/session`、`core/budget`、`core/observe` |
+| 2 | `llm`、`store`、`revision`、`harness`、`core/durable`、`core/middleware`、`core/session`、`core/budget`、`core/observe`、`core/taskspace` |
 | 3 | `core`（其余子包） |
 | 4 | `tools`、`workflow`、`memory`、`observability` |
 | 5 | `builder`、`a2a`、`mcp`、`devtools` |
