@@ -247,6 +247,7 @@ func TestExecuteRejectsHostBoundState(t *testing.T) {
 }
 
 // 嵌套 Agent 开始时继承外层污点（fetch 只读，不受污点审批影响），读到的不可信内容在返回时（含失败）交回外层。
+// delegate 是非只读的裸工具，外层须显式放行污点后的调用。
 func TestNestedAgentPropagatesTaint(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -272,7 +273,7 @@ func TestNestedAgentPropagatesTaint(t *testing.T) {
 			outer, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
 				mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 				mocks.TextReply("o2", "外层完成"),
-			), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: inner}}})
+			), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: inner}}, Loop: LoopConfig{AllowTaintedUngovernedCalls: true}})
 			require.NoError(t, err)
 			outer.GetState().AddTaint("source:mail")
 

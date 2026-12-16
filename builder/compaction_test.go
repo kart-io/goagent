@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
@@ -162,4 +163,40 @@ func TestCompactionRecoverRespectsEmittedOutput(t *testing.T) {
 			require.True(t, slicesContainSummary(model.requests[2].Messages), "重试请求应已压缩")
 		})
 	}
+}
+
+// 持久重放直接取日志里的 PreStep 结果：Annotate 不再被调用，宿主不会因重放读到已变化的外部状态。
+func TestCompactionAnnotateNotCalledOnDurableReplay(t *testing.T) {
+	annotations := 0
+	c, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
+		MaxTokens: 60, KeepTokens: 20,
+		Estimate: func(m llm.Message) int { return len([]rune(m.Content)) },
+		Keep:     func([]llm.Message, int) []llm.Message { return nil },
+		Annotate: func(context.Context, []llm.Message) string { annotations++; return "待办：收尾" },
+	})
+	require.NoError(t, err)
+	build := func(model *scriptModel) *ConfigurableAgent {
+		agent, err := Build(context.Background(), Spec{Client: model, Compaction: c, Tools: dispatcherFor(t, plainTool()).Tools(), Identity: IdentityConfig{DurableScope: "compact"}, Loop: LoopConfig{MaxIterations: 3}})
+		require.NoError(t, err)
+		return agent
+	}
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "compact-replay"), store)
+	input := "问题：" + strings.Repeat("长", 80)
+
+	model := newScriptModel(callTool("c1", "lookup"), answer("完成"))
+	out, err := build(model).AsRunnable().Invoke(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, "完成", out.Result)
+	require.Equal(t, 1, annotations, "首次执行压缩一次")
+	require.True(t, slicesContainSummary(model.request(1).Messages), "第二步请求应含摘要")
+	require.Contains(t, requestText(model.request(1)), "待办：收尾")
+
+	replayed := newScriptModel()
+	out, err = build(replayed).AsRunnable().Invoke(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, "完成", out.Result)
+	require.Zero(t, replayed.count(), "重放不请求模型")
+	require.Equal(t, 1, annotations, "重放不调用 Annotate")
 }

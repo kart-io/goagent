@@ -24,7 +24,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 |---|---|
 | 顶层 | `Client`（必填）、`SystemPrompt`、`Tools` / `Dispatcher`（二选一）、`State`、`Middleware`、`Retriever` + `Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata` |
 | `Identity`（`IdentityConfig`） | `AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose` |
-| `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
+| `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`AllowTaintedUngovernedCalls`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
 | `Model`（`ModelConfig`） | `MaxTokens`、`Temperature` + `TemperatureSet`、`Reasoning`、`ModelCache`、`TokenEstimator` |
 | `Context`（`ContextConfig`） | `SessionLog`、`SessionState`、`Offloads`、`LongTermMemory`、`PromptSections`、`PromptContexts` |
 | `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`ResponseHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |

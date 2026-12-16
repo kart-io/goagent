@@ -26,7 +26,7 @@ go run ./examples/workflow
 
 ## 工具与业务效果
 
-工具实现 interfaces.Tool，其 Invoke 输入是 *interfaces.ToolInput，不是裸 map。参数由 ArgsSchema 声明，结果为 *interfaces.ToolOutput。使用 Dispatcher.Tools() 注册到 Builder，获得校验、调用身份和持久回放路径；裸工具调用不会自动写入操作日志。
+工具实现 interfaces.Tool，其 Invoke 输入是 *interfaces.ToolInput，不是裸 map。参数由 ArgsSchema 声明，结果为 *interfaces.ToolOutput。使用 Dispatcher.Tools() 注册到 Builder，获得校验、调用身份和持久回放路径；裸工具调用不会自动写入操作日志。裸工具在调用时仍会复查 AuthorityScope 并跟踪污点：本次运行读到过不可信结果后，非 ReadOnly 的裸工具会被拒绝，除非设置 Loop.AllowTaintedUngovernedCalls。
 
 工具失败、模型可修订的参数拒绝、审批等待和业务不支持要分别处理。ReturnArgumentErrors 只作用于模型调用的特定路径，不是自动询问用户的对话管理功能。详见 [Tool API](../api/TOOL_API.md)。
 

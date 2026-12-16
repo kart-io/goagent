@@ -108,7 +108,6 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "adversarial_review", "AdversarialReviewer 不能为空")
 	}
 	genPkt := pkt.Clone()
-	criticMember := Member{Name: "critic", RoleScope: r.cfg.CriticScope}
 	var (
 		genOut     *builder.AgentOutput
 		lastIssues []ReviewIssue
@@ -135,7 +134,7 @@ func (r *AdversarialReviewer) Run(ctx context.Context, pkt HandoffPacket) (*Revi
 		criticPkt.ToRole = "critic"
 		criticPkt.DelegatedScope = criticPkt.DelegatedScope.Narrow(r.cfg.CriticScope)
 
-		criticCtx, cleanup, isoErr := IsolateMember(criticBaseCtx, criticMember, criticPkt)
+		criticCtx, cleanup, isoErr := IsolateMember(criticBaseCtx, "critic", IsolationPolicy{RoleScope: r.cfg.CriticScope}, criticPkt.DelegatedScope)
 		if isoErr != nil {
 			return nil, isoErr
 		}

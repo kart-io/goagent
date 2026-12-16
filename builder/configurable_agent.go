@@ -7,10 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
@@ -18,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/tools"
 )
 
 // ConfigurableAgent is a built agent with its full configuration.
@@ -221,23 +219,22 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
-			// 未经 Dispatcher 包装的直连工具一律须扣减根预算中的工具调用额度，
+			// 未经 Dispatcher 包装的直连工具一律经 InvokeUngoverned 检查并扣减根预算，
 			// 不信任工具公开自报的 DurableCalls 标记。
-			if !isDispatchedTool(tool) {
-				if controller, ok := budget.FromContext(ctx); ok {
-					if err := controller.ReserveTool(ctx, uuid.NewString()); err != nil {
-						return nil, err
-					}
-				}
-			}
+			dispatched := isDispatchedTool(tool)
 			// 创建工具输入
 			toolInput := &interfaces.ToolInput{
 				CallID: call.ID,
 				Args:   call.Input,
 			}
 
-			// 执行工具
-			output, err := tool.Invoke(ctx, toolInput)
+			var output *interfaces.ToolOutput
+			var err error
+			if dispatched {
+				output, err = tool.Invoke(ctx, toolInput)
+			} else {
+				output, err = tools.InvokeUngoverned(ctx, tool, toolInput, tools.UngovernedPolicy{AllowAfterTaint: a.config.AllowTaintedUngovernedCalls})
+			}
 			if err != nil {
 				return nil, err
 			}

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（实验性包）：`multiagent` 隔离配置只保留一份定义
+
+- `Member` 的 `RoleScope`、`IsolateEnv`、`RevokeGrants` 三个字段改为内嵌 `IsolationPolicy`。读写 `m.RoleScope` 不变；字面量要改为 `Member{..., IsolationPolicy: multiagent.IsolationPolicy{RoleScope: ...}}`。
+- `IsolateMember(ctx, member, pkt)` 改为 `IsolateMember(ctx, name, policy, delegated)`，原来只用到 `pkt.DelegatedScope`，现在直接传入。
+- 原因：`HandoffTools` 成员与 `IsolatedStep` 节点各有一份相同的隔离字段，改一处容易漏另一处。
+
+### 破坏性变更（稳定包 `builder/contextpolicy`）：`CompactionConfig.Annotate` 增加 ctx
+
+- 签名由 `func(span []llm.Message) string` 改为 `func(ctx context.Context, span []llm.Message) string`，ctx 是本次运行的上下文。迁移：在函数参数前加 `ctx context.Context`（不用时写 `_ context.Context`）。
+- 原因：附注需要读取按运行区分的宿主状态（例如任务级工作区的条目索引），原签名拿不到运行身份。持久重放复用日志中记录的附注，不调用 `Annotate`，由 `TestCompactionAnnotateNotCalledOnDurableReplay` 固定。
+
+### 新增
+
+- **`multiagent.IsolatedStep` 与 `IsolationPolicy`**：图节点可以单独收窄权限、追加委托链，并在节点的流关闭后吊销授权和拆除隔离环境，与 `HandoffTools` 成员一致。此前图拓扑的成员直接沿用调用方的全部权限；没有包装的 Step 行为不变。
+- **任务级工作区 `core/taskspace` 与工具 `tools/taskspace`（实验性）**：按宿主给定的任务隔离 plan、note、finding、artifact 四类条目，存于宿主传入的 `durable.Store` 作用域；finding 与 artifact 写入后不可修改且须带引用。模型通过 `workspace_list`、`workspace_read`、`workspace_write` 访问（常量 `constants.ToolWorkspace*`；账本默认长度 `constants.DefaultTaskspaceLedgerSize`；note 正文上限 100000 字节；`taskspace.Config.MaxEntries` 限制单个任务的条目数，默认不限，超限新建返回 `KindRejected`，宿主写系统键不计入），宿主可在审批等写入前的步骤里用 `taskspace.CheckKey` 校验键，持久执行下崩溃重跑不会重复写入。设计见 [TASK_WORKSPACE.md](docs/design/TASK_WORKSPACE.md)，离线示例见 `examples/task-workspace`。
+- **`tools.InvokeUngoverned`、`tools.UngovernedPolicy` 与 `builder.LoopConfig.AllowTaintedUngovernedCalls`**：不经 `Dispatcher` 的工具在调用时也做授权作用域复查和污点检查，设计见 [BARE_TOOL_CALL_GUARD.md](docs/design/BARE_TOOL_CALL_GUARD.md)。
+
+### 行为变更（稳定包 `builder`，签名不变，升级前须核对）
+
+以下变化只影响直接放进 `Spec.Tools`、没有注册到 `Dispatcher` 的裸工具：
+
+- 调用前按 `AuthorityScope` 复查一次，含过期。工具交给模型之后作用域过期或收窄的，调用返回 `KindPermissionDenied`。
+- 声明 `UntrustedOutput` 或结果带 `trust=untrusted` 标签的裸工具，成功结果会留下污点，并打上与 `Dispatcher` 相同的 `trust`、`tool` 标签（返回副本，不改工具原始结果）。此后 `Dispatcher` 里的高风险工具会进入审批。失败结果不留污点。
+- 有污点后，不是只读的裸工具默认被拒绝，包括直接交给 Agent 的 `HandoffTools` 和作为工具嵌套的子 Agent。需要放行的宿主设置 `Loop.AllowTaintedUngovernedCalls`，污点照常记录。
+- 声明 `Remote` 的裸工具按不可信、非只读处理，自报的 `ReadOnly` 不被采信。
+- 裸工具的工具预算改在上述检查通过之后扣，被拒的调用不再消耗额度。
+- builder 沿 `Unwrap` 链识别 `Dispatcher` 工具。宿主自写的工具包装须实现 `Unwrap() interfaces.Tool`（`middleware.Wrap` 已实现），否则里面的 `Dispatcher` 工具会按裸工具处理：多扣一次预算，有污点后被直接拒绝而不是进入审批。
+- 并行执行同一批工具调用时，前一个不可信结果留下的污点会让同批后执行的非只读裸工具被拒，结果取决于执行顺序。需要稳定结果的宿主应把这类工具注册到 `Dispatcher`。
+
 ## [0.75.0] - 2026-12-14
 
 ### 审查报告遗留项收尾

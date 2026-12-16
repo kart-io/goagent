@@ -27,7 +27,7 @@ type finding struct {
 var layers = [][]string{
 	{"constants", "errors", "interfaces", "codec", "core/logging"},
 	{"internal", "utils", "cache", "parsers", "skills", "core/usage", "core/state", "core/internal", "tools/toolargs"},
-	{"llm", "store", "revision", "harness", "core/durable", "core/middleware", "core/session", "core/budget", "core/observe"},
+	{"llm", "store", "revision", "harness", "core/durable", "core/middleware", "core/session", "core/budget", "core/observe", "core/taskspace"},
 	{"core"},
 	{"tools", "workflow", "memory", "observability"},
 	{"builder", "a2a", "mcp", "devtools"},

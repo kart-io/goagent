@@ -31,6 +31,9 @@ const (
 	SpillMaxLineRunes            = 2000
 	ToolReadContextResult        = "read_context_result"
 	ToolRecallHistory            = "recall_history"
+	ToolWorkspaceList            = "workspace_list"
+	ToolWorkspaceRead            = "workspace_read"
+	ToolWorkspaceWrite           = "workspace_write"
 	// DefaultRecallHistoryLimit and MaxRecallHistoryLimit bound the messages
 	// recall_history returns per call; MaxRecallHistoryRunes caps one message,
 	// longer ones are truncated and marked.

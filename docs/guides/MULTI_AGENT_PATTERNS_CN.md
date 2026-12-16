@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、结构化交接与子代理隔离（`HandoffPacket`、`RouteHandoff`、`IsolateMember`、`HandoffTools`）以及独立对抗评审（`NewAdversarialReview`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
+`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、结构化交接与子代理隔离（`HandoffPacket`、`RouteHandoff`、`IsolateMember`、`IsolatedStep`、`HandoffTools`）以及独立对抗评审（`NewAdversarialReview`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
 
 图起止和路由完成标识统一导入 `github.com/kart-io/goagent/constants`，使用 `WorkflowStart`、`WorkflowEnd` 和 `MultiagentFinish`；原 `workflow.START/END` 与 `multiagent.Finish` 入口已删除。
 
@@ -70,8 +70,24 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 ## 结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
 
 - **`HandoffPacket` 与 `RouteHandoff`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`RouteHandoff` 校验 `RolePolicy.CanHandoffTo` 白名单（不通过返 `ErrHandoffDenied`），遇回环或超出 `MaxHops` 标为 `HandoffEscalated` 并返回 `ErrHandoffEscalated`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
-- **`IsolateMember`**：权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
+- **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`IsolatedStep` 也使用同一类型。`IsolateMember(ctx, name, policy, delegated)` 把权限按 `ParentScope ∩ RoleScope ∩ delegated` 收缩，并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
+- **`IsolatedStep`**：对图节点做同样的隔离。没有包装的 Step 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
 - **`NewAdversarialReview`**：构造时强校验独立性来源（不同 `GeneratorClientID`/`CriticClientID`，或声明 `IndependentDataSource`/`IndependentRuleSet`）。非平凡产出零问题标为 `VerdictSuspicious`；阻断问题写入 `RejectedPaths` 交 Generator 修订后复审；每轮向 `observe` 写 `adversarial_review` 事件（`issues_per_turn=<n>`）。
+
+### 隔离图节点
+
+```go
+review, err := multiagent.IsolatedStep(reviewStep, multiagent.IsolationPolicy{
+    RoleScope:    interfaces.AuthorityScope{AllowedTools: []string{"order_query"}},
+    RevokeGrants: revokeSessionGrants, // 可选
+}, func(c Case) (interfaces.AuthorityScope, error) { return c.ReviewScope, nil }) // 可为 nil
+```
+
+- 节点的权限是 `ParentScope ∩ RoleScope ∩ scopeOf(state)`，调用方有 Principal 时，`Step.Name` 追加到 `Principal.DelegationChain`。兄弟节点互不继承权限与委托链，循环中重复访问也不累积。`scopeOf` 必须是纯函数，返回空范围表示不额外限制。
+- `AuthorityScope` 由 `tools.Dispatcher` 检查，所以节点内 Agent 的工具必须来自 `Dispatcher.Tools()`。
+- 节点的流关闭之后才执行清理，成功、失败、取消和 panic 时都会执行。清理出错时节点失败。
+- 节点因 `durable.Await` 暂停时也会退出：环境被释放，恢复时重新调用 `IsolateEnv`。环境要跨暂停保留时，用 `workflow.DurableKey(ctx)` 作键，它在同一次节点访问内不变。暂停时清理失败，运行返回该错误而不是暂停；用同一运行 ID 重跑可回到暂停。
+- 不能包装 `ParallelStep`，请分别包装各分支。图状态不会被复制，分支之间的状态隔离仍由 `ParallelConfig.Clone` 负责。
 
 ## 持久接入契约
 
@@ -177,6 +193,8 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 | 持久图经 `AsChildRunnable` 包装成 `Resumable` 工具交给 Agent | 支持 |
 | 构造器之间嵌套（如 Sequential 的一步是 Loop） | 不提供，手写图 |
 | 已编译的图作为节点放进持久图 | 不支持 |
+| `IsolatedStep` 作为一步、Router 成员或 `ParallelStep` 的分支 | 支持 |
+| 用 `IsolatedStep` 包装 `ParallelStep` | 不支持，构造报错 |
 | `ParallelStep` 的分支再是 `ParallelStep` | 不支持，构造报错 |
 
 “抽取 → 写作⇄评审循环 → 合规”这类组合用 `workflow.NewGraph` 手写拓扑，用 `AddStep` 加入本包的 Step，用 `GuardRoute` 包装自己的路由以复用兜底，并自行设置 `MaxSteps`。循环后面还有节点时，总步数不能约束中间的循环（第 N 轮评审不通过后，留给合规的那一步会被第 N+1 次写作用掉），所以评审出口路由从状态推出轮数：

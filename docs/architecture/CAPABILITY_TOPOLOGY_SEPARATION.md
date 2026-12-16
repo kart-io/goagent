@@ -3,6 +3,8 @@
 > 适用版本：GoAgent v0.75.0 及后续演进
 > 相关文档：[架构概述](ARCHITECTURE.md) · [导入层级说明](IMPORT_LAYERING.md) · [组件关系图](COMPONENT_DIAGRAM.md) · [内核定位](../design/GOAGENT_POSITIONING.md) · [API 稳定性策略](../API_STABILITY_CN.md)
 
+> **计划执行以 [ADR 0001](adr/0001-agent-architecture-evolution.md) 为准**：owner 已裁决 2D，`workflow.PlanExecutor` 的三项独有能力拆成独立接口并由 harness 接入后，`PlanExecutor` 会被移除。下文关于它的描述是移除前的现状，不再是长期设计。
+
 ## 1. 背景与核心原则
 
 在构建复杂 AI Agent 系统时，最常见的架构退化是将**认知能力（What & Why）**、**执行拓扑（How）**与**组织治理边界（Boundaries）**耦合在同一抽象中——例如在业务 Agent 内硬编码状态机循环、或让某种工作流拓扑隐式决定权限隔离是否生效。
@@ -129,10 +131,12 @@ flowchart TB
 
 ### 方案 1（P0）：为 `multiagent` 提供正交隔离原语 `IsolationPolicy` + `IsolatedStep`
 
+> 状态：已实现。第 2 项在 `multiagent/isolated_step.go`；第 1 项经 owner 批准后按破坏性变更实施，`IsolationPolicy` 定义在 `multiagent/isolation.go`，见 `CHANGELOG.md`。
+
 - **目标**：让权限收窄、委托链、环境隔离与退出清理不再绑定在 `HandoffTools` 上，而是可正交组合到任意图节点。
 - **设计**：
   1. **提取窄隔离策略结构体**：从 `Member` 中拆出 `IsolationPolicy`（仅含 `RoleScope interfaces.AuthorityScope`、`IsolateEnv`、`RevokeGrants`），避免把 `HandoffTools` 专属的 `Factory`、`Description`、`Version`、`CanHandoffTo`、`Timeout` 等字段泄漏给图节点。`Member` 内嵌或复用 `IsolationPolicy`，`IsolateMember` 同步收敛为接收 `(ctx, name string, policy IsolationPolicy, delegated interfaces.AuthorityScope)`。
-  2. **新增 `IsolatedStep` 包装器**（`multiagent/step.go`）：
+  2. **新增 `IsolatedStep` 包装器**（`multiagent/isolated_step.go`）：
      ```go
      // IsolatedStep 为单个图节点叠加与 HandoffTools 等价的权限收窄、
      // Principal.DelegationChain、隔离环境与退出清理契约。
@@ -175,7 +179,7 @@ flowchart TB
 
 ### 明确不做项
 
-- **不在内核新增 `Planner` / `PlanValidator` 接口**：保持 `core/state.PlanWorkspace` + `workflow.NewPlanExecutor` + `workflow.Replanner` 的简洁边界，初始计划生成与提示词策略归宿主或 `goagent-harness`。
+- **不在内核新增 `Planner` / `PlanValidator` 接口**：计划执行按 ADR 0001 裁决 2D 处理，初始计划生成与提示词策略归宿主或 `goagent-harness`。
 
 ---
 
@@ -188,7 +192,7 @@ flowchart TB
 | **P0** | `multiagent` 正交隔离原语：`IsolationPolicy` + `IsolatedStep`（方案 1） | `multiagent/` | 实验包 | 无稳定包冻结负担；消除图拓扑与 `HandoffTools` 的权限/环境隔离漂移，为 P1 奠基 |
 | **P1** | `AdversarialReview` 迁移至显式 `workflow.Graph`（方案 2） | `multiagent/` | 实验包 | 复用 P0 隔离原语；消除手写循环，统一持久恢复、图诊断与评审组件复用 |
 | **P1（先出 RFC）** | `builder` 0 工具能力解耦（方案 3） | `builder/` | **稳定包** | 须先完成 Durable Replay 兼容与 `ModelRequest.Client` 边界 RFC 评审，再解锁 0 工具 `Compaction`/`PromptSections`/`PreStep` |
-| **取消改造（仅文档）** | `PlanExecutor` 与规划职责边界 | 文档 | — | 已在本文档第 3/4 节明确机制与策略边界，不新增内核空壳接口 |
+| **取消改造（仅文档）** | `PlanExecutor` 与规划职责边界 | 文档 | — | 已被 ADR 0001 裁决 2D 取代：拆出三个接口后移除 `PlanExecutor` |
 
 ### 5.2 架构验收门禁
 
@@ -210,4 +214,4 @@ bash scripts/check_api_compat.sh    # 稳定包（含 builder）API 兼容性检
 1. **能力是否独立于拓扑？** —— 如果把该能力从单 Agent 循环移到 `workflow.Graph` 的某个节点，是否无需改写核心逻辑？
 2. **拓扑是否独立于模型？** —— 如果把图中的 LLM 节点替换成纯函数或 Mock `Runnable`，拓扑与恢复语义是否完全不变？
 3. **治理是否独立于拓扑？** —— 从 `HandoffTools` 切换到 `RouterSupervisor`、`Sequential` 或 `ParallelStep` 时，权限收窄、预算与持久日志是否可通过正交包装保持一致？
-4. **是否引入了新的隐式循环或空壳策略接口？** —— 除 `builder` 原生工具循环外，多步迭代控制流是否统一收口在 `workflow.Graph` / `workflow.PlanExecutor`？是否遵守内核只供机制、不设策略空壳的原则？
+4. **是否引入了新的隐式循环或空壳策略接口？** —— 除 `builder` 原生工具循环外，多步迭代控制流是否统一收口在 `workflow.Graph`（`PlanExecutor` 移除前也算）？是否遵守内核只供机制、不设策略空壳的原则？

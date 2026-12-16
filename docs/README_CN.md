@@ -70,6 +70,8 @@ GoAgent 是嵌入 Go 服务的 Agent 执行内核：原生工具循环、类型�
 - [定位与四仓库边界](design/GOAGENT_POSITIONING.md)：执行内核范围、主仓双轨实验模块与仓库职责划分
 - [代码设计与功能思维导读](architecture/CODE_READING_GUIDE_CN.md)：全局 8 层分层、功能模块树、3 条核心执行链路与源码阅读路线
 - [架构概述](architecture/ARCHITECTURE.md)、[组件关系图](architecture/COMPONENT_DIAGRAM.md)、[导入层级](architecture/IMPORT_LAYERING.md)
+- [能力模型与执行拓扑分离](architecture/CAPABILITY_TOPOLOGY_SEPARATION.md)
+- 架构演进 Phase 0 审计：[总览](architecture/overview.md)、[现状与差距](architecture/current-state.md)、[能力矩阵](architecture/capability-matrix.md)、[模块边界](architecture/module-boundaries.md)、[依赖图](architecture/dependency-graph.md)、[ADR 0001](architecture/adr/0001-agent-architecture-evolution.md)
 - [设计概述](design/DESIGN_OVERVIEW.md)、[时序图](design/SEQUENCE_DIAGRAMS.md)、[流程图](design/FLOW_DIAGRAMS.md)
 - [Harness 核心设计](design/HARNESS_CORE_DESIGN.md)
 - [错误语义](design/ERROR_SEMANTICS.md)：故障、Kind 与可重试的唯一分类器，公开文本边界，失败工件往返

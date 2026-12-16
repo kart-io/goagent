@@ -54,7 +54,7 @@ func TestCompactionReduce(t *testing.T) {
 		name     string
 		model    *summaryModel
 		max      int
-		annotate func([]llm.Message) string
+		annotate func(context.Context, []llm.Message) string
 		check    func(t *testing.T, in, out []llm.Message, model *summaryModel)
 	}{
 		{
@@ -108,9 +108,11 @@ func TestCompactionReduce(t *testing.T) {
 		},
 		{
 			name: "附注附在摘要后且不进入正文", model: &summaryModel{reply: "摘要"}, max: 100,
-			annotate: func([]llm.Message) string { return "待办：发货" },
+			annotate: func(ctx context.Context, _ []llm.Message) string {
+				return "待办：" + ctx.Value(annotateKey{}).(string)
+			},
 			check: func(t *testing.T, _, out []llm.Message, _ *summaryModel) {
-				require.Contains(t, out[1].Content, "待办：发货")
+				require.Contains(t, out[1].Content, "待办：发货", "附注应读到运行的 ctx")
 				require.Equal(t, "摘要", SummaryBody(out[1].Content))
 			},
 		},
@@ -120,7 +122,7 @@ func TestCompactionReduce(t *testing.T) {
 			c, err := NewCompaction(CompactionConfig{MaxTokens: tc.max, KeepTokens: 20, Model: tc.model, Estimate: lengthEstimate, Annotate: tc.annotate})
 			require.NoError(t, err)
 			in := longConversation()
-			out, err := c.Reduce(context.Background(), in, 1)
+			out, err := c.Reduce(context.WithValue(context.Background(), annotateKey{}, "发货"), in, 1)
 			require.NoError(t, err)
 			tc.check(t, in, out, tc.model)
 		})
@@ -371,7 +373,7 @@ func TestCompactionCustomPrompts(t *testing.T) {
 		KeepTokens: 20,
 		Model:      model,
 		Estimate:   lengthEstimate,
-		Annotate:   func([]llm.Message) string { return "TODO: ship" },
+		Annotate:   func(context.Context, []llm.Message) string { return "TODO: ship" },
 		Prompts: &CompactionPrompts{
 			SystemPrompt:    "Summarize conversation.",
 			TranscriptOpen:  "<transcript>\n",
@@ -391,3 +393,5 @@ func TestCompactionCustomPrompts(t *testing.T) {
 	require.Contains(t, model.requests[0].Messages[1].Content, "<transcript>\n")
 	require.Contains(t, model.requests[0].Messages[1].Content, "</transcript>\n")
 }
+
+type annotateKey struct{}
