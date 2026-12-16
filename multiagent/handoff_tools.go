@@ -23,19 +23,13 @@ import (
 type Member struct {
 	Name, Description, Version string
 	Factory                    AgentFactory
-	// RoleScope is this member's permission envelope; at invocation time it is
-	// intersected with the parent scope and HandoffPacket.DelegatedScope (C5).
-	RoleScope interfaces.AuthorityScope
+	// IsolationPolicy is applied on every invocation; its RoleScope is also
+	// intersected with HandoffPacket.DelegatedScope (C5).
+	IsolationPolicy
 	// CanHandoffTo lists downstream roles this member is permitted to hand off to.
 	// Every entry must name a member passed to the same HandoffTools call. Nil
 	// leaves the member unrestricted; a non-nil empty slice forbids every handoff.
-	CanHandoffTo []string
-	// RevokeGrants is called on member exit or failure to revoke temporary
-	// SessionGrants or handles created for this subagent invocation.
-	RevokeGrants func(context.Context) error
-	// IsolateEnv optionally creates an isolated workspace/environment view for
-	// the subagent and returns a cleanup callback.
-	IsolateEnv      func(context.Context) (context.Context, func(context.Context) error, error)
+	CanHandoffTo    []string
 	Resumable       bool
 	MaxAttempts     int           // 见 tools.RunnableToolConfig.MaxAttempts：0 = 默认 3 次，1 = 中断后不重入
 	Timeout         time.Duration // 0 继承 Dispatcher 默认；< 0 构造报错
@@ -181,7 +175,7 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				childCtx, cleanup, isoErr := IsolateMember(callCtx, member, pkt)
+				childCtx, cleanup, isoErr := IsolateMember(callCtx, member.Name, member.IsolationPolicy, pkt.DelegatedScope)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
 				}

@@ -131,7 +131,7 @@ flowchart TB
 
 ### 方案 1（P0）：为 `multiagent` 提供正交隔离原语 `IsolationPolicy` + `IsolatedStep`
 
-> 状态：第 2 项已实现，代码在 `multiagent/isolated_step.go`。第 1 项中 `Member` 与 `IsolateMember` 的改动是破坏性变更，尚未批准，未实施。
+> 状态：已实现。第 2 项在 `multiagent/isolated_step.go`；第 1 项经 owner 批准后按破坏性变更实施，`IsolationPolicy` 定义在 `multiagent/isolation.go`，见 `CHANGELOG.md`。
 
 - **目标**：让权限收窄、委托链、环境隔离与退出清理不再绑定在 `HandoffTools` 上，而是可正交组合到任意图节点。
 - **设计**：

@@ -253,15 +253,17 @@ func TestHandoffToolsCleanupRunsAfterCallerCanceled(t *testing.T) {
 	defer cancel()
 	ht, err := HandoffTools(Member{
 		Name: "b", Description: "b", Version: "1",
-		RevokeGrants: func(ctx context.Context) error {
-			revoked, revokeErr = true, ctx.Err()
-			return nil
-		},
-		IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
-			return ctx, func(c context.Context) error {
-				envCleaned, envErr = true, c.Err()
+		IsolationPolicy: IsolationPolicy{
+			RevokeGrants: func(ctx context.Context) error {
+				revoked, revokeErr = true, ctx.Err()
 				return nil
-			}, nil
+			},
+			IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+				return ctx, func(c context.Context) error {
+					envCleaned, envErr = true, c.Err()
+					return nil
+				}, nil
+			},
 		},
 		Factory: func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{
@@ -343,8 +345,7 @@ func TestIsolateMemberCleansEnvWhenIsolateEnvFails(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
 			var ctxErr error
-			member := Member{
-				Name: "b",
+			policy := IsolationPolicy{
 				IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
 					return ctx, tt.cleanup(&calls, &ctxErr), isolateErr
 				},
@@ -355,7 +356,7 @@ func TestIsolateMemberCleansEnvWhenIsolateEnvFails(t *testing.T) {
 			}
 			defer cancel()
 
-			childCtx, cleanup, err := IsolateMember(ctx, member, HandoffPacket{})
+			childCtx, cleanup, err := IsolateMember(ctx, "b", policy, interfaces.AuthorityScope{})
 
 			require.Nil(t, childCtx)
 			require.Nil(t, cleanup)

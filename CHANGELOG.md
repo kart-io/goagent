@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（实验性包）：`multiagent` 隔离配置只保留一份定义
+
+- `Member` 的 `RoleScope`、`IsolateEnv`、`RevokeGrants` 三个字段改为内嵌 `IsolationPolicy`。读写 `m.RoleScope` 不变；字面量要改为 `Member{..., IsolationPolicy: multiagent.IsolationPolicy{RoleScope: ...}}`。
+- `IsolateMember(ctx, member, pkt)` 改为 `IsolateMember(ctx, name, policy, delegated)`，原来只用到 `pkt.DelegatedScope`，现在直接传入。
+- 原因：`HandoffTools` 成员与 `IsolatedStep` 节点各有一份相同的隔离字段，改一处容易漏另一处。
+
+### 新增
+
 - **`multiagent.IsolatedStep` 与 `IsolationPolicy`**：图节点可以单独收窄权限、追加委托链，并在节点的流关闭后吊销授权和拆除隔离环境，与 `HandoffTools` 成员一致。此前图拓扑的成员直接沿用调用方的全部权限；没有包装的 Step 行为不变。
 
 ## [0.75.0] - 2026-12-14

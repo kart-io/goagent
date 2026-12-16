@@ -1,6 +1,6 @@
 # 现状与差距
 
-Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1aaa`（最近发布 v0.75.1）。逐项证据见 [capability-matrix.md](capability-matrix.md)，裁决结果见 [ADR 0001](adr/0001-agent-architecture-evolution.md)。`H:` 前缀表示 goagent-harness 仓库。
+Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1aaa`（最近发布 v0.75.1）。逐项证据见 [capability-matrix.md](capability-matrix.md)，裁决结果见 [ADR 0001](adr/0001-agent-architecture-evolution.md)。`H:` 前缀表示 goagent-harness 仓库。`multiagent/` 下的行号对应隔离改动之后的代码，其余对应基线。
 
 ## 结论
 
@@ -60,7 +60,7 @@ flowchart TD
 
 `multiagent.HandoffTools` 返回的是普通工具，不会自动进入 Dispatcher，要由宿主注册。四个仓库里只有 `examples/multi-agent-patterns/main.go` 这样用，它做了注册。
 
-`IsolateMember`（`multiagent/isolation.go:17`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:184` 和 `multiagent/adversarial.go:138` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，图节点可以按需包装；没有包装的节点仍沿用调用方的全部权限。
+`IsolateMember`（`multiagent/isolation.go:30`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:178` 和 `multiagent/adversarial.go:137` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，图节点可以按需包装；没有包装的节点仍沿用调用方的全部权限。
 
 ### 裸工具
 
@@ -85,7 +85,7 @@ flowchart TD
 | 计划 DAG 与执行 | `workflow/plan.go:195`、`core/state/planes.go:341` | `H:planning/` | harness 能生成计划、校验更多、有 Revision；`PlanExecutor` 有按步骤收窄工具和写回完整性检查，但没有生产调用方。两边互不衔接 |
 | 窗口压缩 | `builder/contextpolicy/compaction.go:90` | `H:preset/compaction.go:74` | harness 附带待办、已批准计划、停滞提示，且没有引用 `contextpolicy` |
 | 大结果落盘 | `builder/contextpolicy/offload.go:64` | `tools/spill/spill.go:38` | 存储位置、读取工具、恢复方式不同 |
-| 子 Agent 权限收窄 | `interfaces/authority.go:44`、`multiagent/isolation.go:17` | `H:preset/build.go:80`、`H:preset/child.go:10` | harness 让子 Agent 的调用重新经过父级规则，另外收窄沙箱和网络，但不写委托链 |
+| 子 Agent 权限收窄 | `interfaces/authority.go:44`、`multiagent/isolation.go:30` | `H:preset/build.go:80`、`H:preset/child.go:10` | harness 让子 Agent 的调用重新经过父级规则，另外收窄沙箱和网络，但不写委托链 |
 | 钩子机制 | `core/middleware`、`tools/middleware` | Builder 循环钩子、`tools.Pipeline` | 共四套；只有后两套共用 `HookSpec` 和冲突校验 |
 | 任务状态 | `management/types.go:21` | `H:background/background.go:50` | 前者是服务端任务，后者是进程内后台子 Agent |
 | 失败退避 | `management/outbox.go:173` | `H:effects/effects.go:627` | 都是翻倍封顶，代码很短，合并收益低 |
@@ -96,7 +96,7 @@ flowchart TD
 
 - `state.PlanWorkspace`（`core/state/planes.go:341`）只保存计划步骤，不是计划文档所说的任务工作区。新增工作区时需要避开这个名字。
 - `management.Worker` 的槽位不会自动过期，要靠宿主确认旧 Worker 已停止再回收。`core/durable/leasestore` 已有带续租的实现，两者没有关联。
-- `multiagent/adversarial.go:120` 手写循环和 durable 键，与同包其他拓扑基于 `workflow.Graph` 的做法不一致。
+- `multiagent/adversarial.go:119` 手写循环和 durable 键，与同包其他拓扑基于 `workflow.Graph` 的做法不一致。
 
 没有生产调用方的导出 API：`workflow.NewPlanExecutor`、`multiagent.RouteHandoff`、`multiagent.HandoffPacketFromLoopExhausted`、`multiagent.NewAdversarialReview`。只有示例使用：`HandoffTools`、`Sequential`、`Loop`、`RouterSupervisor`。这只说明四个仓库内没有调用，不代表外部没有用户；`workflow` 是稳定包，删除前需要走 API 稳定性流程。
 
@@ -109,7 +109,7 @@ flowchart TD
 | Workspace 的存储与恢复 | `core/durable`、`builder/contextpolicy/store.go` |
 | 动态规划 | `H:planning`，运行在 `workflow.DurableGraph` 上 |
 | 定时重扫与任务认领 | `core/durable/leasestore`、`management/outbox.go` |
-| 子 Agent 隔离 | `multiagent/isolation.go:17` |
+| 子 Agent 隔离 | `multiagent/isolation.go:30` |
 | 记忆 | `memory` 现有实现，缺整理和可观察 |
 
 ## 差距分析

@@ -70,7 +70,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 ## 结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
 
 - **`HandoffPacket` 与 `RouteHandoff`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`RouteHandoff` 校验 `RolePolicy.CanHandoffTo` 白名单（不通过返 `ErrHandoffDenied`），遇回环或超出 `MaxHops` 标为 `HandoffEscalated` 并返回 `ErrHandoffEscalated`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
-- **`IsolateMember`**：权限按 `ParentScope ∩ Member.RoleScope ∩ DelegatedScope` 收缩并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
+- **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`IsolatedStep` 也使用同一类型。`IsolateMember(ctx, name, policy, delegated)` 把权限按 `ParentScope ∩ RoleScope ∩ delegated` 收缩，并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
 - **`IsolatedStep`**：对图节点做同样的隔离。没有包装的 Step 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
 - **`NewAdversarialReview`**：构造时强校验独立性来源（不同 `GeneratorClientID`/`CriticClientID`，或声明 `IndependentDataSource`/`IndependentRuleSet`）。非平凡产出零问题标为 `VerdictSuspicious`；阻断问题写入 `RejectedPaths` 交 Generator 修订后复审；每轮向 `observe` 写 `adversarial_review` 事件（`issues_per_turn=<n>`）。
 

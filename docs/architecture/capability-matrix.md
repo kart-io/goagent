@@ -82,7 +82,7 @@
 | 计划校验：能力、权限、预算、风险 | Partial | H | `H:planning/validate.go` | `H:planning/validate_test.go:15` | harness 校验成员、能力、输入引用、输出契约、验收覆盖；两套都没有风险等级和按步骤预算 |
 | 就绪调度与并发上限 | Implemented | 稳定 / H | `workflow/plan.go:385`、`H:planning/ready.go:251` | `workflow/plan_test.go:436`、`H:planning/ready_test.go:92` | 两套实现 |
 | 步骤自动重试与退避 | Partial | 稳定 / H | `builder/loop_hooks.go:158` | `H:planning/ready_test.go:92` | 模型请求能退避重试；计划步骤只有 harness 的尝试次数上限，没有退避 |
-| 单步超时 | Partial | 稳定 | `builder/config_options.go:78`、`multiagent/handoff_tools.go:41` | `workflow/plan_test.go:608` | 计划执行器没有超时字段，由步骤自己的 Agent 配置 |
+| 单步超时 | Partial | 稳定 | `builder/config_options.go:78`、`multiagent/handoff_tools.go:35` | `workflow/plan_test.go:608` | 计划执行器没有超时字段，由步骤自己的 Agent 配置 |
 | 取消 | Implemented | 稳定 | `workflow/execute.go`、`workflow/plan.go:385` | `workflow/parallel_test.go:175`、`workflow/durable_test.go:378` | 只能取消整个 Run，没有单步取消 API |
 | 重规划 | Implemented | 稳定 / H | `workflow/plan.go:559`、`H:planning/replan.go:16` | `core/state/planes_test.go:128`、`H:planning/replan_test.go:22` | 两套实现 |
 | 计划 Revision | Partial | H | `H:planning/replan.go:16` | `H:planning/replan_test.go:22` | 旧版任务清单不留存；`PlanExecutor` 没有 Revision |
@@ -96,13 +96,13 @@
 
 | 能力 | 状态 | 源码 | 测试 | 缺口 |
 |------|------|------|------|------|
-| 同步委派 | Implemented | `multiagent/handoff_tools.go:67` | `multiagent/handoff_test.go:117` | — |
+| 同步委派 | Implemented | `multiagent/handoff_tools.go:61` | `multiagent/handoff_test.go:117` | — |
 | 后台委派 | Implemented（H） | `H:background/background.go:430` | `H:preset/background_test.go:139` | — |
 | 顺序、循环、主管路由 | Implemented | `multiagent/sequential.go:36`、`multiagent/loop.go:23`、`multiagent/router.go:24` | `multiagent/loop_test.go:20`、`multiagent/router_test.go:29` | 默认不做成员隔离，可用审计后新增的 `IsolatedStep` 包装，见 [current-state.md](current-state.md#各执行路径的治理覆盖) |
 | 防环与跳数上限 | Implemented | `multiagent/handoff.go:110` | `multiagent/handoff_test.go:62` | — |
-| 成员失败传递与清理 | Implemented | `multiagent/handoff_tools.go:184` | `multiagent/handoff_test.go:410`、`multiagent/audit_regression_test.go:249` | — |
-| 子 Agent 权限收窄 | Implemented | `multiagent/isolation.go:17`、`H:preset/child.go:10` | `multiagent/handoff_test.go:117`、`H:preset/b_test.go:238` | 两套机制；harness 一侧没有委托链记录 |
-| 上下文隔离 | Partial | `multiagent/isolation.go:17` | `multiagent/step_test.go:42` | 每次执行新开会话，历史由此隔离；环境只有配置了 `IsolateEnv` 才隔离 |
+| 成员失败传递与清理 | Implemented | `multiagent/handoff_tools.go:178` | `multiagent/handoff_test.go:412`、`multiagent/audit_regression_test.go:249` | — |
+| 子 Agent 权限收窄 | Implemented | `multiagent/isolation.go:30`、`H:preset/child.go:10` | `multiagent/handoff_test.go:117`、`H:preset/b_test.go:238` | 两套机制；harness 一侧没有委托链记录 |
+| 上下文隔离 | Partial | `multiagent/isolation.go:30` | `multiagent/step_test.go:42` | 每次执行新开会话，历史由此隔离；环境只有配置了 `IsolateEnv` 才隔离 |
 | 注册与能力发现 | Partial | `management/agent.go:21`、`management/a2a/handler.go:121` | — | 按名字注册；AgentCard 只有一项 skill；不能按能力匹配 |
 | 远程 Agent | Implemented（`a2a` 为实验包） | `a2a/remote/client.go:261` | `a2a/remote/client_test.go:59` | — |
 

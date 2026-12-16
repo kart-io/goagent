@@ -10,17 +10,6 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 )
 
-// IsolationPolicy describes how a graph node is isolated from its caller. The
-// zero value adds no restriction and no environment.
-type IsolationPolicy struct {
-	// RoleScope is the most the node may do; it is intersected with the caller's scope.
-	RoleScope interfaces.AuthorityScope
-	// IsolateEnv follows Member.IsolateEnv: it returns the node's context and an optional cleanup.
-	IsolateEnv func(ctx context.Context) (context.Context, func(context.Context) error, error)
-	// RevokeGrants revokes temporary grants when the node exits.
-	RevokeGrants func(ctx context.Context) error
-}
-
 // IsolatedStep wraps step so that each visit runs through IsolateMember: the
 // authority is ParentScope ∩ policy.RoleScope ∩ scopeOf(state), step.Name is
 // appended to the delegation chain of the caller's Principal if there is one,
@@ -40,19 +29,20 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 	if step.parallel != nil {
 		return Step[T]{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "IsolatedStep 不能包装 ParallelStep %q，请分别包装各分支", step.Name)
 	}
-	member := Member{Name: step.Name, RoleScope: policy.RoleScope.Clone(), IsolateEnv: policy.IsolateEnv, RevokeGrants: policy.RevokeGrants}
+	name := step.Name
+	policy.RoleScope = policy.RoleScope.Clone()
 	run, mode := step.Run, core.StreamModeSteps
 	if capability, ok := run.(core.StreamCapability); ok {
 		mode = capability.StreamMode()
 	}
 	step.Run = core.NewStreamRunnable(mode, func(ctx context.Context, in T, emit func(core.StreamChunk[T]) error) (err error) {
-		var pkt HandoffPacket
+		var delegated interfaces.AuthorityScope
 		if scopeOf != nil {
-			if pkt.DelegatedScope, err = scopeOf(in); err != nil {
+			if delegated, err = scopeOf(in); err != nil {
 				return fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
 			}
 		}
-		childCtx, cleanup, err := IsolateMember(ctx, member, pkt)
+		childCtx, cleanup, err := IsolateMember(ctx, name, policy, delegated)
 		if err != nil {
 			return err
 		}

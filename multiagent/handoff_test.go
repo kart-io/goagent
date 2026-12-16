@@ -137,19 +137,21 @@ func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
 		Name:        "worker",
 		Description: "isolated worker",
 		Version:     "v1",
-		RoleScope: interfaces.AuthorityScope{
-			AllowedTools: []string{"read", "write"},
-			MaxRiskLevel: interfaces.DangerMedium,
-		},
-		RevokeGrants: func(context.Context) error {
-			revoked.Add(1)
-			return nil
-		},
-		IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
-			return context.WithValue(ctx, envKey{}, "sandbox-1"), func(context.Context) error {
-				envCleaned.Add(1)
+		IsolationPolicy: IsolationPolicy{
+			RoleScope: interfaces.AuthorityScope{
+				AllowedTools: []string{"read", "write"},
+				MaxRiskLevel: interfaces.DangerMedium,
+			},
+			RevokeGrants: func(context.Context) error {
+				revoked.Add(1)
 				return nil
-			}, nil
+			},
+			IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+				return context.WithValue(ctx, envKey{}, "sandbox-1"), func(context.Context) error {
+					envCleaned.Add(1)
+					return nil
+				}, nil
+			},
 		},
 		Factory: func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{
