@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-16
+
 ### 破坏性变更（实验性包）：`multiagent` 隔离配置只保留一份定义
 
 - `Member` 的 `RoleScope`、`IsolateEnv`、`RevokeGrants` 三个字段改为内嵌 `IsolationPolicy`。读写 `m.RoleScope` 不变；字面量要改为 `Member{..., IsolationPolicy: multiagent.IsolationPolicy{RoleScope: ...}}`。
@@ -2649,7 +2651,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.75.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.76.0...HEAD
+[0.76.0]: https://github.com/kart-io/goagent/compare/v0.75.1...v0.76.0
 [0.75.0]: https://github.com/kart-io/goagent/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/kart-io/goagent/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/kart-io/goagent/compare/v0.72.3...v0.73.0
