@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, structured handoff and subagent isolation (`HandoffPacket`, `RouteHandoff`, `IsolateMember`, `HandoffTools`), and independent adversarial review (`NewAdversarialReview`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
+The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, structured handoff and subagent isolation (`HandoffPacket`, `RouteHandoff`, `IsolateMember`, `IsolatedStep`, `HandoffTools`), and independent adversarial review (`NewAdversarialReview`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
 
 Graph start/end and the route-finish marker are all imported from `github.com/kart-io/goagent/constants`, as `WorkflowStart`, `WorkflowEnd`, and `MultiagentFinish`; the old `workflow.START/END` and `multiagent.Finish` entry points have been removed.
 
@@ -71,7 +71,23 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 
 - **`HandoffPacket` & `RouteHandoff`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `RouteHandoff` enforces `RolePolicy.CanHandoffTo` (returning `ErrHandoffDenied`) and escalates cycles (`ToRole` in `Visited`) or `MaxHops` exhaustion with `Status=HandoffEscalated` and `ErrHandoffEscalated`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
 - **`IsolateMember`**: narrows authority to `ParentScope ∩ Member.RoleScope ∩ DelegatedScope`, appends `Member.Name` to `Principal.DelegationChain`, runs optional `IsolateEnv`, and revokes temporary grants (`RevokeGrants`) on exit or failure.
+- **`IsolatedStep`**: applies the same isolation to a graph node. Steps otherwise run with the caller's full authority. See [Isolating graph nodes](#isolating-graph-nodes).
 - **`NewAdversarialReview`**: enforces declared independence between Generator and Critic (distinct `GeneratorClientID`/`CriticClientID`, or `IndependentDataSource` / `IndependentRuleSet`). Non-trivial outputs receiving zero issues are flagged `VerdictSuspicious`; blocking issues feed back into `RejectedPaths` for subsequent rounds (`MaxRounds > 1`); every round emits an `observe` event (`adversarial_review`, `issues_per_turn=<n>`).
+
+### Isolating graph nodes
+
+```go
+review, err := multiagent.IsolatedStep(reviewStep, multiagent.IsolationPolicy{
+    RoleScope:    interfaces.AuthorityScope{AllowedTools: []string{"order_query"}},
+    RevokeGrants: revokeSessionGrants, // optional
+}, func(c Case) (interfaces.AuthorityScope, error) { return c.ReviewScope, nil }) // may be nil
+```
+
+- The node runs with `ParentScope ∩ RoleScope ∩ scopeOf(state)`, and `Step.Name` is appended to `Principal.DelegationChain` when the caller has a Principal. Sibling nodes do not inherit each other's scope or chain, and repeated visits in a loop do not accumulate. `scopeOf` must be pure; an empty scope adds no restriction.
+- `AuthorityScope` is checked by `tools.Dispatcher`, so the node's Agent must get its tools from `Dispatcher.Tools()`.
+- Cleanup runs after the node's stream has closed, on success, failure, cancellation, and panic. A cleanup error fails the node.
+- A node paused by `durable.Await` exits too: the environment is released, and `IsolateEnv` runs again on resume. To keep an environment across the pause, key it by `workflow.DurableKey(ctx)`, which is stable within one node visit. If cleanup fails while pausing, the run returns that error instead of a pause; running the same run ID again returns to the pause.
+- `ParallelStep` is rejected; wrap each branch instead. The graph state is not copied; branch isolation of state is still `ParallelConfig.Clone`.
 
 ## Durable Integration Contract
 
@@ -177,6 +193,8 @@ Neither compilation mode forwards intermediate events from Agents inside paralle
 | A durable graph wrapped via `AsChildRunnable` into a `Resumable` tool and given to an Agent | Yes |
 | Nesting constructors (for example, a step of Sequential being a Loop) | Not provided; write the graph by hand |
 | A compiled graph placed as a node in a durable graph | No |
+| `IsolatedStep` as a step, a Router member, or a `ParallelStep` branch | Yes |
+| `IsolatedStep` around a `ParallelStep` | No; construction errors |
 | A branch of `ParallelStep` that is itself a `ParallelStep` | No; construction errors |
 
 For combinations such as "extract → write⇄review loop → compliance", write the topology by hand with `workflow.NewGraph`, add this package's Steps with `AddStep`, wrap your own routing with `GuardRoute` to reuse fallback, and set `MaxSteps` yourself. When there are nodes after the loop, the total step count cannot bound the loop in the middle (after the N-th review fails, the step left for compliance would be used up by the (N+1)-th write), so the review exit route derives the round count from the state:
