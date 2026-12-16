@@ -71,6 +71,8 @@ Read only what matches your adoption stage:
 
 - [Positioning and 4-repo boundaries](design/GOAGENT_POSITIONING.md): execution kernel scope, dual-track experimental modules and repo split
 - [Architecture overview](architecture/ARCHITECTURE.md), [component diagram](architecture/COMPONENT_DIAGRAM.md), [import layering](architecture/IMPORT_LAYERING.md)
+- [Capability and topology separation](architecture/CAPABILITY_TOPOLOGY_SEPARATION.md)
+- Architecture evolution, Phase 0 audit: [overview](architecture/overview.md), [current state and gaps](architecture/current-state.md), [capability matrix](architecture/capability-matrix.md), [module boundaries](architecture/module-boundaries.md), [dependency graph](architecture/dependency-graph.md), [ADR 0001](architecture/adr/0001-agent-architecture-evolution.md)
 - [Design overview](design/DESIGN_OVERVIEW.md), [sequence diagrams](design/SEQUENCE_DIAGRAMS.md), [flow diagrams](design/FLOW_DIAGRAMS.md)
 - [Harness core design](design/HARNESS_CORE_DESIGN.md)
 - [Error semantics](design/ERROR_SEMANTICS.md): one classifier for fault, kind and retry; public text boundary; failure artifact round trip
