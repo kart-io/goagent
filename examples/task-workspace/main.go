@@ -61,7 +61,9 @@ func run(ctx context.Context, out io.Writer) (err error) {
 	if _, err := ask(ctx, directory, first, "审查 auth 模块并记录发现"); err != nil {
 		return fmt.Errorf("第一个进程：%w", err)
 	}
-	fmt.Fprintln(out, "进程 1：写入 note/progress、finding/api/auth、artifact/report")
+	if _, err := fmt.Fprintln(out, "进程 1：写入 note/progress、finding/api/auth、artifact/report"); err != nil {
+		return err
+	}
 
 	second := mocks.NewScriptedClient(
 		mocks.ToolCallReply("查看", mocks.ToolCall("r1", "workspace_list", `{}`)),
@@ -75,8 +77,8 @@ func run(ctx context.Context, out io.Writer) (err error) {
 	if err != nil {
 		return fmt.Errorf("重启后的进程：%w", err)
 	}
-	fmt.Fprintf(out, "进程 2：%s\n", answer)
-	return nil
+	_, err = fmt.Fprintf(out, "进程 2：%s\n", answer)
+	return err
 }
 
 // ask 模拟一个进程：自建存储和 Agent，结束时丢弃，只有目录留存。
