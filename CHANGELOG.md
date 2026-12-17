@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.1] - 2026-12-17
+
 ### 修复（稳定包 `llm/providers`）：provider 导出 `ResolveReasoning`
 
 v0.77.0 收口 provider 内部成员时删除了经嵌入提升的 `ResolveReasoning`，但 Agent 用量记录与 `llm.ValidateReasoningRequest` 仍按接口断言读取它：经 `WithReasoning` 配置的客户端默认推理参数不再进入用量记录的 `Reasoning`/`ReasoningConfigured`，请求前预检也看不到它（provider 发请求时仍会校验）。`OpenAIProvider`（含 MiniMax 等 OpenAI 兼容构造器）、`DeepSeekProvider`、`GeminiProvider`、`AnthropicProvider` 及 `DeepSeekStreamingProvider`、`GeminiStreamingProvider` 现在直接提供 `ResolveReasoning`：请求带推理配置时用请求的，否则返回客户端默认值的副本。
@@ -2731,7 +2733,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.77.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.77.1...HEAD
+[0.77.1]: https://github.com/kart-io/goagent/compare/v0.77.0...v0.77.1
 [0.77.0]: https://github.com/kart-io/goagent/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/kart-io/goagent/compare/v0.75.1...v0.76.0
 [0.75.0]: https://github.com/kart-io/goagent/compare/v0.74.0...v0.75.0
