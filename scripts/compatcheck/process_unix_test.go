@@ -47,11 +47,23 @@ func TestDelayedEffect(t *testing.T) {
 	return
 }
 
+// warmTestBuild 先不设期限编好测试二进制所需的包，让被测期限只覆盖运行阶段；
+// 冷缓存或 CI 高负载下编译可能超过期限，导致命令尚未启动就被杀。
+func warmTestBuild(t *testing.T, dir string, flags ...string) {
+	t.Helper()
+	args := append([]string{"test", "-mod=mod", "-count=1", "-run=^$"}, flags...)
+	cmd := goCommand(context.Background(), dir, append(args, "./...")...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("预热测试构建失败: %v\n%s", err, out)
+	}
+}
+
 func TestRunningCancellationStopsDescendantsAndKeepsEvidence(t *testing.T) {
 	for _, mode := range []string{"interrupt", "terminate", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			root := compatibilityFixture(t)
 			started, allow, effect := delayedEffectFixture(t, root)
+			warmTestBuild(t, filepath.Join(root, "goagent-contrib/retrieval"), "-race")
 			out := filepath.Join(t.TempDir(), "report")
 			tmp := filepath.Join(t.TempDir(), "temporary modfiles")
 			if err := os.Mkdir(tmp, 0o700); err != nil {
@@ -124,6 +136,7 @@ func TestRunningCancellationStopsDescendantsAndKeepsEvidence(t *testing.T) {
 func TestGoCommandDeadlineStopsDescendantBeforeItsOwnTimeout(t *testing.T) {
 	root := compatibilityFixture(t)
 	started, allow, effect := delayedEffectFixture(t, root)
+	warmTestBuild(t, filepath.Join(root, "goagent-contrib/retrieval"))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := goCommand(ctx, filepath.Join(root, "goagent-contrib/retrieval"), "test", "-mod=mod", "-timeout=20s", "./...")
