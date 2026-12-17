@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-17
+
 ### 破坏性变更（稳定包 `tools`）：`Pipeline.PruneGrants` 增加 ctx
 
 - 签名由 `PruneGrants() int` 改为 `PruneGrants(ctx context.Context) int`。迁移：调用处传入 ctx（如 `p.PruneGrants(ctx)`）；回放或注入时钟时传入携带执行域时钟的 ctx。
@@ -2725,7 +2727,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.76.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.77.0...HEAD
+[0.77.0]: https://github.com/kart-io/goagent/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/kart-io/goagent/compare/v0.75.1...v0.76.0
 [0.75.0]: https://github.com/kart-io/goagent/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/kart-io/goagent/compare/v0.73.0...v0.74.0
