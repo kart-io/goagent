@@ -16,8 +16,6 @@ func TestImportRulesUseCurrentModuleAndLayeredExceptions(t *testing.T) {
 		bad       bool
 	}{
 		{"core/sub/x.go", "tools/compute", true},
-		{"core/x.go", "parsers", true},
-		{"parsers/x.go", "builder", true},
 		{"tools/x.go", "core", false},
 		{"tools/x.go", "tools/middleware", true},
 		{"tools/x_test.go", "tools/middleware", false},
@@ -74,7 +72,7 @@ func TestCoreDoesNotDependOnHarness(t *testing.T) {
 
 // 共享常量只依赖标准库，基础层可导入它，不能经常量包反向依赖实现。
 func TestConstantsAreAnIndependentLeaf(t *testing.T) {
-	for _, source := range []string{"interfaces", "errors", "utils", "cache", "core", "builder", "llm", "tools", "store", "parsers"} {
+	for _, source := range []string{"interfaces", "errors", "utils", "cache", "core", "builder", "llm", "tools", "store"} {
 		require.False(t, forbidden(source+"/x.go", module+"constants"), source)
 	}
 	for _, dep := range []string{"interfaces", "errors", "core", "builder", "llm/constants", "tools", "codec", "constants"} {
@@ -117,12 +115,12 @@ func TestCanonicalConstantsDoNotGainForwardingEntrypoints(t *testing.T) {
 		bad       bool
 	}{
 		{"interfaces/roles.go", `package interfaces; import c "github.com/kart-io/goagent/constants"; const RoleUser = c.RoleUser`, true},
-		{"core/timeout.go", `package core; import c "github.com/kart-io/goagent/constants"; const timeout = (c.DefaultToolTimeout)`, true},
+		{"core/timeout.go", `package core; import c "github.com/kart-io/goagent/constants"; const timeout = (c.DefaultSessionCleanupTimeout)`, true},
 		{"tools/codes.go", `package tools; import e "github.com/kart-io/goagent/errors"; const CodeToolFailure = e.KindInternal`, true},
 		{"constants/defaults.go", `package constants; import "time"; const Timeout = 5*time.Second`, false},
 		{"tools/policy/policy.go", `package policy; type Decision string; const Allow Decision="allow"`, false},
 		{"llm/custom.go", `package llm; import c "github.com/kart-io/goagent/constants"; const Custom c.Provider = "minimax"`, false},
-		{"core/options.go", `package core; import c "github.com/kart-io/goagent/constants"; const Extra = c.DefaultToolTimeout * 2`, false},
+		{"core/options.go", `package core; import c "github.com/kart-io/goagent/constants"; const Extra = c.DefaultSessionCleanupTimeout * 2`, false},
 	} {
 		fset := token.NewFileSet()
 		node, err := parser.ParseFile(fset, tc.file, tc.src, 0)
@@ -144,7 +142,7 @@ func TestCacheCanImportOnlyRootInterfaces(t *testing.T) {
 }
 
 func TestExecutionFacadeCannotBeImportedByLowerLayers(t *testing.T) {
-	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "parsers/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"core/x.go", "builder/x.go", "tools/x.go", "workflow/x.go", "interfaces/x.go", "llm/x.go", "memory/x.go", "store/x.go", "cache/x.go", "utils/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"execution"), file)
 	}
 	for _, file := range []string{"execution/scope.go", "examples/host/main.go", "evaluation/executionbench/probe.go", "cmd/host/main.go"} {
@@ -162,7 +160,7 @@ func TestPluginIsTopLevel(t *testing.T) {
 }
 
 func TestMultiagentIsAboveMechanismLayers(t *testing.T) {
-	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "parsers/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
+	for _, file := range []string{"interfaces/x.go", "errors/x.go", "utils/x.go", "cache/x.go", "core/x.go", "builder/x.go", "tools/x.go", "llm/x.go", "workflow/x.go", "memory/x.go", "store/x.go", "observability/x.go", "devtools/x.go", "harness/env/x.go"} {
 		require.True(t, forbidden(file, module+"multiagent"), file)
 	}
 	for _, file := range []string{"examples/multi-agent-patterns/main.go", "execution/scope.go", "plugin/install.go", "evaluation/bench/x.go", "testing/mocks/x.go"} {
@@ -252,6 +250,8 @@ func TestLayerTableForbidsUpwardImports(t *testing.T) {
 		{"store/x.go", "workflow", true},
 		{"workflow/x.go", "builder", true},
 		{"memory/x.go", "llm", false},
+		{"llm/internal/common/x.go", "llm", false},
+		{"llm/internal/common/x.go", "core", true},
 		{"builder/x.go", "workflow", false},
 		{"multiagent/x.go", "builder", false},
 		{"management/x.go", "multiagent", false},

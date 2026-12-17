@@ -457,16 +457,15 @@ if res, ok := report.Diverged(); ok {
 
 ## 子进程 panic 测试（testing/panictest）
 
-`panictest.Run(t, fn)` 在子进程中重新执行当前顶层测试并运行 `fn`，父进程断言子进程正常退出且没有未恢复的 panic，用于回归时可能让进程崩溃的场景。`Recorder` 实现全局 panic 指标收集器的 `RecordPanic`，传给 `core.SetGlobalMetricsCollector` 后可用 `Wait(n, timeout)` 取得收到的 panic。`CombinedOutput(cmd, timeout)` 与 `ChildTimeout(t, limit)` 用于自行管理带时限的子进程。
+`panictest.Run(t, fn)` 在子进程中重新执行当前顶层测试并运行 `fn`，父进程断言子进程正常退出且没有未恢复的 panic，用于回归时可能让进程崩溃的场景。`CombinedOutput(cmd, timeout)` 与 `ChildTimeout(t, limit)` 用于自行管理带时限的子进程。
 
 ```go
 func TestNoCrash(t *testing.T) {
     panictest.Run(t, func(t *testing.T) {
-        rec := &panictest.Recorder{}
-        core.SetGlobalMetricsCollector(rec)
-        // 触发可能 panic 的代码……
-        if events := rec.Wait(1, time.Second); len(events) != 1 {
-            t.Fatalf("panic 未被恢复上报: %v", events)
+        // 触发可能 panic 的代码；子进程崩溃时父测试失败
+        _, err := core.CallSafely(context.Background(), "demo", "run", func() error { panic("boom") })
+        if err == nil {
+            t.Fatal("panic 未被恢复")
         }
     })
 }

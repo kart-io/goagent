@@ -9,7 +9,7 @@ go mod download
 go build ./...
 ```
 
-`make lint` 需要 golangci-lint v2（`.golangci.yml` 为 `version: "2"`），未安装或主版本不符时会自动安装 v2.15.0；`make fmt` 会按需安装 `gofumpt` 与 `gci`。
+`make lint` 需要 golangci-lint v2（`.golangci.yml` 为 `version: "2"`），未安装或主版本不符时会自动安装 v2.15.0；`make fmt` 只需要 Go 自带的 `gofmt`。
 
 Makefile 从 `go.mod` 的 `toolchain` 声明选择开发工具链，并清除传给子命令的 `GOROOT`，避免 Homebrew 的 `go` 与旧 GVM 标准库混用。首次运行可能下载工具链；不改 shell 配置。直接运行 Go 命令时，若遇到 `compile: version ... does not match go tool version ...`，使用 `env -u GOROOT GOTOOLCHAIN=go1.27.5 go ...`，或修正自己的 Go 环境。可通过显式设置 `GOTOOLCHAIN` 验证其他受支持版本。
 
@@ -26,16 +26,18 @@ Makefile 从 `go.mod` 的 `toolchain` 声明选择开发工具链，并清除传
 | `make test-frameworkbench` | 使用只读依赖运行独立性能评测模块的竞态契约测试；不执行计时基准 |
 | `make test-contracts` | 执行、模型流、持久恢复、审批、预算与工具的完整竞态契约测试 |
 | `make compatibility` | 用当前源码验证相邻关联仓库；可设置 `COMPAT_ROOT` 与新的 `COMPAT_OUT` |
-| `make test-integration` | `-tags=integration` 的测试 |
+| `make test-docker` | 拉取 `alpine:3.21` 并运行 `harness/env` 的 `TestDockerExecutor`（需要本机 Docker；夜间流水线也会运行）。仓库没有 `integration` 构建标签的测试 |
 | `make coverage` | 生成 `coverage/coverage.out`、执行覆盖率门禁并生成 `coverage/coverage.html` |
 | `make bench` | `go test -bench=. -benchmem ./...` |
-| `make fmt` | `gofumpt -w .`，`gci` 按标准库 → 第三方 → `github.com/kart-io/goagent` 分组 |
+| `make fmt` | `gofmt -w .`，与 CI 的 `gofmt -l .` 同一标准 |
+| `make fmt-check` | `gofmt -l .`，有未格式化文件即失败，不改文件 |
+| `make check` | `fmt-check` + `vet` + `lint`，只读，任一失败即非零退出 |
 | `make vet` / `make lint` | `go vet ./...` / `golangci-lint run ./...` |
 | `bash scripts/verify_imports.sh` | 导入层级检查，见 [导入层级说明](../architecture/IMPORT_LAYERING.md) |
 | `./scripts/check_coverage.sh` | 默认读取 `coverage/coverage.out`，可传入文件路径；按语句数检查整体、执行核心模块及关键文件，详见[测试规范](TESTING_BEST_PRACTICES.md) |
 | `bash scripts/provider_regression.sh [REPORT.jsonl]` | 离线 Provider/Builder 契约与竞态回归，见 [持续回归](../guides/PROVIDER_REGRESSION_CN.md) |
 
-CI（`.github/workflows/`）运行带 `-race` 的全量测试、导入检查与 golangci-lint；PR 流程另跑覆盖率门禁。
+CI（`.github/workflows/`）运行带 `-race` 的全量测试、导入检查与 golangci-lint；PR 流程另跑覆盖率门禁。发布由 CI 通过后的 `workflow_run` 触发，门禁与必选检查名见 [.github/workflows/README.md](../../.github/workflows/README.md) 的 “Release gating”。
 
 公共契约改动还须执行 `make test-frameworkbench` 与 `make compatibility`。后者要求三个关联仓库位于同一个父目录，自动包含嵌套模块；使用临时 modfile，不修改关联仓库的 `go.mod`、`go.sum` 或 `go.work`。报告中必须核对 `core_directory` 指向本次源码，并逐项检查 `skipped_tests`：没有配置 Postgres 等测试服务时，编译和离线测试通过不能代替实库验收。报告目录必须新建，避免覆盖历史证据。
 
@@ -108,15 +110,14 @@ func weatherDispatcher() (*tools.Dispatcher, error) {
 
 ### 新 LLM Provider
 
-在 `llm/providers` 中实现 `llm.Client`（`CompleteStream` 与 `Provider`）；要用于原生工具循环还须实现 `llm.ToolStreamClient`（参考 `openai_stream.go`、`deepseek_stream.go`、`gemini_native.go`）。构造函数沿用 `NewXxxWithOptions(opts ...llm.ClientOption)` 并复用 `common.BaseProvider`：
+在 `llm/providers` 中实现 `llm.Client`（`CompleteStream` 与 `Provider`）；要用于原生工具循环还须实现 `llm.ToolStreamClient`（参考 `openai_stream.go`、`deepseek_stream.go`、`gemini_native.go`）。构造函数沿用 `NewXxxWithOptions(opts ...llm.ClientOption)`，配置与能力集放进包内的 `providerCore`（`llm/internal/common` 的 `BaseProvider` 与 `ProviderCapabilities` 以具名字段持有）。不要直接嵌入这两个内部类型，否则它们的方法会提升为稳定包的导出 API：
 
 ```go
 // constants 指 github.com/kart-io/goagent/constants；正式接入时在该包维护提供商与环境变量。
 const ProviderMy constants.Provider = "myprovider"
 
 type MyClient struct {
-	*common.BaseProvider
-	*common.ProviderCapabilities
+	providerCore
 }
 
 func NewMyWithOptions(opts ...llm.ClientOption) (*MyClient, error) {
@@ -125,14 +126,14 @@ func NewMyWithOptions(opts ...llm.ClientOption) (*MyClient, error) {
 	if err := base.EnsureAPIKey("MY_API_KEY", ProviderMy); err != nil {
 		return nil, err
 	}
-	return &MyClient{
-		BaseProvider:         base,
-		ProviderCapabilities: common.NewProviderCapabilities(llm.CapabilityCompletion, llm.CapabilityChat),
-	}, nil
+	return &MyClient{providerCore: providerCore{
+		base: base,
+		caps: common.NewProviderCapabilities(llm.CapabilityCompletion, llm.CapabilityChat),
+	}}, nil
 }
 
 func (c *MyClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
-	// 用标准库 net/http 或自定义客户端发请求，模型、温度等取 c.GetModel(req.Model)、c.ResolveTemperature(req)
+	// 用标准库 net/http 或自定义客户端发请求，模型、温度等取 c.base.GetModel(req.Model)、c.base.ResolveTemperature(req)
 	// 只有同步接口时，把完整结果作为一个终止块返回。
 	content := "..."
 	out := make(chan *llm.StreamChunk, 1)
@@ -186,7 +187,7 @@ func useMiddleware(ctx context.Context, client llm.Client) (*builder.Configurabl
 ## 提交
 
 - 提交信息使用约定式格式（`feat`、`fix`、`docs`、`refactor`、`test`、`chore` 等），正文用中文说明原因。
-- 提交前运行 `make fmt`、`make vet`、`make lint`、`bash scripts/verify_imports.sh`、`make test`；破坏性变更在 CHANGELOG 中写明迁移方式。
+- 提交前运行 `make fmt`、`make check`（含 vet 与 lint）、`bash scripts/verify_imports.sh`、`make test`；破坏性变更在 CHANGELOG 中写明迁移方式。
 
 ## 相关文档
 

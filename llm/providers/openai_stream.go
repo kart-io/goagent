@@ -44,16 +44,16 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 	}
 	if effort == "none" && (p.thinkingSwitch || p.thinkingNoneOnly) {
 		effort = ""
-		if p.thinkingNoneOnly || (p.disableThinkingForModel != nil && p.disableThinkingForModel(p.GetModel(req.Model))) {
+		if p.thinkingNoneOnly || (p.disableThinkingForModel != nil && p.disableThinkingForModel(p.base.GetModel(req.Model))) {
 			ctx = withThinkingDisabled(ctx)
 		}
 	}
-	model := p.GetModel(req.Model)
+	model := p.base.GetModel(req.Model)
 	limits := openAIModelLimitsFor(model, effort)
 	completionTokens := limits.completionTokens
 	messages := make([]openai.ChatCompletionMessage, 0, len(req.Messages)+1)
-	if p.Config.SystemPrompt != "" {
-		messages = append(messages, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleSystem, Content: p.Config.SystemPrompt})
+	if p.base.Config.SystemPrompt != "" {
+		messages = append(messages, openai.ChatCompletionMessage{Role: openai.ChatMessageRoleSystem, Content: p.base.Config.SystemPrompt})
 	}
 	for _, msg := range req.Messages {
 		message := openai.ChatCompletionMessage{Role: msg.Role, Content: msg.Content, Name: msg.Name, ToolCallID: msg.ToolCallID, ReasoningContent: msg.ReasoningContent}
@@ -77,32 +77,36 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		messages = append(messages, message)
 	}
 	var responseFormat *openai.ChatCompletionResponseFormat
-	if format := p.Config.ResponseFormat; format != nil {
+	if format := p.base.Config.ResponseFormat; format != nil {
 		responseFormat = &openai.ChatCompletionResponseFormat{Type: openai.ChatCompletionResponseFormatType(format.Type)}
 	}
-	maxTokens, maxCompletionTokens := p.GetMaxTokens(req.MaxTokens), 0
+	maxTokens, maxCompletionTokens := p.base.GetMaxTokens(req.MaxTokens), 0
 	if completionTokens {
 		maxTokens, maxCompletionTokens = 0, maxTokens
 	}
-	temperature, topP := p.ResolveTemperature(req), req.TopP
-	if topP == 0 && p.Config.TopP > 0 {
-		topP = p.Config.TopP
+	temperature, topP := p.base.ResolveTemperature(req), req.TopP
+	if topP == 0 && p.base.Config.TopP > 0 {
+		topP = p.base.Config.TopP
 	}
 	if limits.omitSampling {
 		temperature, topP = 0, 0
 	} else {
 		ctx = withOpenAITemperature(ctx, temperature)
 	}
+	openaiTools, err := p.convertTools(tools)
+	if err != nil {
+		return nil, err
+	}
 	var streamOptions *openai.StreamOptions
-	if !p.Config.DisableStreamUsage {
+	if !p.base.Config.DisableStreamUsage {
 		streamOptions = &openai.StreamOptions{IncludeUsage: true}
 	}
 	ctx, retryAfter := withRetryAfterSlot(ctx)
 	ctx, nonSSE := withNonSSESlot(ctx)
-	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
+	watch := newStreamWatchdog(ctx, p.base.Config.StreamIdleTimeout, p.base.Config.StreamTimeout)
 	//nolint:staticcheck // 兼容服务多数只认 max_tokens；推理模型与只读 max_completion_tokens 的视觉接口才改发后者。
 	stream, err := p.client.CreateChatCompletionStream(watch.ctx, openai.ChatCompletionRequest{
-		ReasoningEffort: effort, Model: model, Messages: messages, Tools: p.convertTools(tools), MaxTokens: maxTokens, MaxCompletionTokens: maxCompletionTokens,
+		ReasoningEffort: effort, Model: model, Messages: messages, Tools: openaiTools, MaxTokens: maxTokens, MaxCompletionTokens: maxCompletionTokens,
 		Temperature: float32(temperature), TopP: float32(topP),
 		Stop: req.Stop, ResponseFormat: responseFormat, Stream: true, StreamOptions: streamOptions,
 	})

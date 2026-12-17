@@ -43,7 +43,6 @@ models, err := client.ListModels(ctx) // reads /models
 |---|---|
 | `NewOpenAIWithOptions` → `*OpenAIProvider` | OpenAI Chat Completions; `WithBaseURL` can point to any compatible endpoint |
 | `NewKimiWithOptions`, `NewSiliconFlowWithOptions`, `NewOllamaWithOptions`, `NewMiniMaxWithOptions` | OpenAI-compatible presets returning `*OpenAIProvider` |
-| `NewOllamaClientSimple(model)` | Ollama client with only the model set |
 | `NewDeepSeekWithOptions` → `*DeepSeekProvider` | DeepSeek; streams through the same SSE decoder as OpenAI |
 | `NewGeminiWithOptions` → `*GeminiProvider` | Native Gemini API through the Google GenAI SDK |
 | `NewAnthropicWithOptions` → `*AnthropicProvider` | Messages API through the official Anthropic SDK |
@@ -70,4 +69,4 @@ models, err := client.ListModels(ctx) // reads /models
 - [Provider Capability Boundaries](../../docs/guides/PROVIDER_CAPABILITIES.md)
 - [Provider Best Practices](../../docs/guides/PROVIDER_BEST_PRACTICES.md)
 - [MiniMax over the Anthropic protocol](../../docs/guides/MINIMAX_ANTHROPIC.md)
-- [llm](../README.md), [llm/common](../common/README.md)
+- [llm](../README.md)

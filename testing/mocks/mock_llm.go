@@ -160,7 +160,6 @@ func (m *MockLLMClient) Reset() {
 type MockStreamingLLMClient struct {
 	*MockLLMClient
 	streamChunks []string
-	streamDelay  int // milliseconds between chunks
 }
 
 // NewMockStreamingLLMClient creates a new streaming mock client

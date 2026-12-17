@@ -16,11 +16,10 @@ All executable components implement `Runnable[I, O]`:
 |------|------|
 | `Invoke(ctx, input)` | Single execution |
 | `Stream(ctx, input)` | Streaming execution, returns `<-chan StreamChunk[O]` |
-| `Batch(ctx, inputs)` | Batch execution |
-| `Pipe(next)` | Pipe connection, returns `Runnable[I, any]` |
-| `WithConfig(config)` | Returns a new `Runnable[I, O]` with configuration |
 
-Implementations: `RunnableFunc` (wraps a function), `RunnablePipe`, `RunnableSequence`, `StreamRunnable` (uses a `StreamSource` as its single execution source, and `Invoke` consumes the same data stream; the builder's `Agent.AsRunnable()` and workflow compiled results both return it). `BaseRunnable` provides configuration and `Batch` helpers for concrete types to embed.
+Implementations: `RunnableFunc` (wraps a function), `StreamRunnable` (uses a `StreamSource` as its single execution source, and `Invoke` consumes the same data stream; the builder's `Agent.AsRunnable()` and workflow compiled results both return it). For composition use `workflow.Graph`; there are no `Batch`, `Pipe` or `WithConfig` methods.
+
+A recovered panic returns an error wrapping `*errors.PanicError`; to observe it for metrics or logs, attach a hook with `core.WithPanicHook(ctx, hook)`. See the [panic handling guide](../docs/development/PANIC_HANDLING.md).
 
 ### State
 
@@ -32,18 +31,13 @@ Session persistence and recovery use the session log of [core/session](session/R
 
 Cross-process pause and resume for human-in-the-loop uses the checkpoints and `Resume` of `workflow.CompileDurable`; see the [HITL guide](../docs/guides/HUMAN_IN_THE_LOOP.md).
 
-### Function Runnables and Pipes
+### Function Runnables
 
 ```go
 upper := core.NewRunnableFunc(func(ctx context.Context, s string) (string, error) {
     return strings.ToUpper(s), nil
 })
-length := core.NewRunnableFunc(func(ctx context.Context, s string) (int, error) {
-    return len(s), nil
-})
-
-pipe := core.NewRunnablePipe[string, string, int](upper, length)
-n, err := pipe.Invoke(ctx, "hello") // 5
+out, err := upper.Invoke(ctx, "hello") // "HELLO"
 ```
 
 ### Generator

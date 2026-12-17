@@ -8,26 +8,18 @@
 
 ## 导入与名称
 
-按旧符号所属包逐项迁移，不能只按名字替换。大部分常量在中央保持原名称，以下默认策略需要特别区分：
+按旧符号所属包逐项迁移，不能只按名字替换。大部分常量在中央保持原名称；无人使用的默认策略已删除：
 
-| 旧入口 | 新入口 |
-|---|---|
-| `llm/constants.DefaultMaxTokens` | `constants.DefaultProviderMaxTokens`（1000） |
-| `llm.DefaultMaxTokens`、`llm/common.DefaultMaxTokens` | `constants.DefaultCompletionMaxTokens`（2048） |
-| `tools.DefaultToolTimeout` | `constants.DefaultToolTimeoutSeconds`（整数秒） |
-| `tools.MaxConcurrentToolCalls` | `constants.DefaultToolConcurrency` |
-| `tools.MaxRetries` | `constants.DefaultToolRetries` |
-| `core.DefaultAgentExecutionTimeout` 等8个默认超时 | `constants` 中同名常量 |
+原先的默认超时、token 上限与并发、重试上限（`DefaultMaxTokens`、`DefaultToolTimeout`、`MaxConcurrentToolCalls`、`MaxRetries`、`DefaultAgentExecutionTimeout` 等）已从 `constants` 删除：框架不再套用，也没有任何引用。需要上限的调用方显式传值。
 
-Client/Agent 的2000 token默认策略仍独立管理。`constants.DefaultToolTimeout` 是 `time.Duration`，与整数秒的 `DefaultToolTimeoutSeconds` 不可互换。不能因为字面值相同而合并不同协议字段、状态或默认策略。
+Client/Agent 的2000 token默认策略仍以 `constants.DefaultClientMaxTokens` 独立管理。不能因为字面值相同而合并不同协议字段、状态或默认策略。
 
 ```go
 import shared "github.com/kart-io/goagent/constants"
 
 method := shared.MethodGet
 contentType := shared.ContentTypeJSON
-providerTokens := shared.DefaultProviderMaxTokens
-timeout := shared.DefaultToolTimeout
+clientTokens := shared.DefaultClientMaxTokens
 ```
 
 ## Provider 的具名类型
@@ -60,7 +52,6 @@ custom := shared.Provider("offline-demo")
 
 | 原入口 | 中央入口 |
 |---|---|
-| `tools.defaultApprovalTimeout` | `constants.DefaultApprovalTimeout` |
 | `builder.modelResendAttempts` | `constants.DefaultModelResendAttempts` |
 | `builder.inboxWriteTimeout` | `constants.DefaultInboxWriteTimeout` |
 | `builder.maxRetryAfter` | `constants.MaxModelRetryAfter` |

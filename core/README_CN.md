@@ -16,11 +16,10 @@
 |------|------|
 | `Invoke(ctx, input)` | 单次执行 |
 | `Stream(ctx, input)` | 流式执行，返回 `<-chan StreamChunk[O]` |
-| `Batch(ctx, inputs)` | 批量执行 |
-| `Pipe(next)` | 管道连接，返回 `Runnable[I, any]` |
-| `WithConfig(config)` | 返回带配置的新 `Runnable[I, O]` |
 
-实现：`RunnableFunc`（包装函数）、`RunnablePipe`、`RunnableSequence`、`StreamRunnable`（以 `StreamSource` 为唯一执行源，`Invoke` 消费同一数据流；builder 的 `Agent.AsRunnable()` 与 workflow 编译结果均返回它）。`BaseRunnable` 提供配置与 `Batch` 辅助，供具体类型嵌入。
+实现：`RunnableFunc`（包装函数）、`StreamRunnable`（以 `StreamSource` 为唯一执行源，`Invoke` 消费同一数据流；builder 的 `Agent.AsRunnable()` 与 workflow 编译结果均返回它）。组合编排使用 `workflow.Graph`，不再提供 `Batch`、`Pipe`、`WithConfig` 方法。
+
+恢复的 panic 以包装 `*errors.PanicError` 的错误返回；需要为指标或日志观察它时，用 `core.WithPanicHook(ctx, hook)` 挂钩子，见 [Panic 处理指南](../docs/development/PANIC_HANDLING.md)。
 
 ### State
 
@@ -32,18 +31,13 @@ Agent 状态是 `core/state.UnifiedState`：目标锚点、带来源的机械参
 
 人工介入的跨进程暂停和恢复使用 `workflow.CompileDurable` 的检查点与 `Resume`，见 [HITL 指南](../docs/guides/HUMAN_IN_THE_LOOP_CN.md)。
 
-### 函数式 Runnable 与管道
+### 函数式 Runnable
 
 ```go
 upper := core.NewRunnableFunc(func(ctx context.Context, s string) (string, error) {
     return strings.ToUpper(s), nil
 })
-length := core.NewRunnableFunc(func(ctx context.Context, s string) (int, error) {
-    return len(s), nil
-})
-
-pipe := core.NewRunnablePipe[string, string, int](upper, length)
-n, err := pipe.Invoke(ctx, "hello") // 5
+out, err := upper.Invoke(ctx, "hello") // "HELLO"
 ```
 
 ### Generator

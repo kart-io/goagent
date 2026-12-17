@@ -64,7 +64,7 @@ err := graph.AddParallel("lookup", workflow.ParallelConfig[State]{
 
 Clone 和 Merge 均为必填。框架在启动 worker 前串行调用 Clone 为每个分支准备输入。T 包含 map、slice、pointer 时，调用方需深复制分支可能修改的内容；标量或不可变状态可原样返回。Merge 获得原始输入和每个分支一个 `BranchResult`，按注册顺序排列；分支完成顺序不改变结果顺序。结果要么有 `Value`（成功），要么有 `Err` 和 `Failure`（`core.FailureArtifact`，含分支名、错误码、公开文本、尝试次数，以及是否预期、可否重试、是否公开文本三个标记；没有公开文本标记的工件，例如升级前写入的检查点，解码时公开文本即被替换为 "internal error"）。持久图中失败分支的 `Err` 一律由 `Failure` 重建，首次运行与恢复后 Merge 看到的错误一致：保留 Kind、是否故障、可否重试与公开文本，不保留错误原文和哨兵身份。节点整体失败时返回的错误仍包装本进程内分支的原始错误，其 `Error()` 含原文，对外传递前须经 `errors.PublicMessage`。Merge 只在节点成功时执行，`CompleteAny` 或 `CompleteQuorum` 下仍可能收到失败或被取消的分支，必须把部分失败写进输出，否则下游无从得知。
 
-MaxConcurrency 默认 4，限制每个并行节点的 worker 数量。Batch 并发与此限制相互独立；多个图执行或嵌套并行不会共享全局并发额度。
+MaxConcurrency 默认 4，限制每个并行节点的 worker 数量。多个图执行或嵌套并行不会共享全局并发额度。
 
 `Completion` 决定节点何时成功：`CompleteAll`（零值）要求全部分支成功，`CompleteAny` 要求一个，`CompleteQuorum` 要求至少 `N` 个。`OnBranchError` 决定失败的影响：`BranchFailFast`（零值）在已不可能成功时取消其余分支，`BranchIsolate` 让其余分支继续跑。任何策略下，成功数一旦足够就取消其余分支，其结果 `Err` 匹配 `workflow.ErrBranchCanceled`，错误类型 `errors.KindCanceled`。从未派发的分支同样得到该结果，但不发 `branch_start`/`branch_end`。在持久等待上暂停的分支也不发 `branch_end`，暂停不是结束。失败或被取消分支的 `branch_end` 带 `Event.Failure`。节点失败时 Merge 不执行，错误汇总真实失败的分支（不含被取消的）。返回前始终等待已启动的 worker 退出。业务函数必须遵守 context；不响应取消的函数会阻止该并行节点结束。Clone/路由/Merge 的 panic 也会转为整个图的错误。这里没有事务或副作用补偿。
 
@@ -107,7 +107,7 @@ res, err := plan.Run(ctx)     // 仍有步骤未完成时返回 *workflow.PlanSt
 
 ## 执行与事件
 
-编译结果支持 Invoke、Stream、Batch、Pipe、WithConfig。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。
+编译结果支持 Invoke 与 Stream。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。
 
 | Event.Type | Event.Step |
 |---|---|
@@ -172,7 +172,7 @@ if errors.Is(err, durable.ErrApprovalRequired) {
 
 其他入口：`Graph.Describe()` 校验并返回确定排序的拓扑描述；`DurableGraph.Snapshot(ctx, id)` 读取最近提交的检查点；`Diagnose(ctx, id, refs...)` 只读诊断续跑元数据；`AsChildRunnable()` 让持久图作为子流程嵌套（如经 `tools.NewRunnableToolFactory` 包成可续跑工具），检查点写在父操作日志的 Store 中，审批暂停返回 `*durable.WaitError`，其中的 `ChildContinuation` 给出续跑所需的审批键，审批键不符时为 `ErrApprovalMismatch`。
 
-节点通过 `workflow.DurableKey(ctx)` 读取稳定执行键。效果提交后、检查点保存前发生崩溃时节点仍可能重跑，外部服务必须用该键或更强的业务请求 ID 去重。节点函数仍从入口重新执行；使用 Dispatcher.Tools 的 Builder 原生工具循环会按模型回合和工具调用恢复，详见下文。它不恢复任意 Go 调用栈。`AsRunnable` 为持久图提供 Invoke/Stream/Batch；审批暂停返回 Waiting=true、Done=false 的状态。兼容 `Run` 仍返回审批哨兵错误。实时事件不承诺持久化重放。FileStore 只提供本地锁与原子文件保存，不提供跨主机租约或接管。Merge 必须无副作用；效果完成后但分支检查点保存前仍可能重跑，业务服务须执行幂等。
+节点通过 `workflow.DurableKey(ctx)` 读取稳定执行键。效果提交后、检查点保存前发生崩溃时节点仍可能重跑，外部服务必须用该键或更强的业务请求 ID 去重。节点函数仍从入口重新执行；使用 Dispatcher.Tools 的 Builder 原生工具循环会按模型回合和工具调用恢复，详见下文。它不恢复任意 Go 调用栈。`AsRunnable` 为持久图提供 Invoke/Stream；审批暂停返回 Waiting=true、Done=false 的状态。兼容 `Run` 仍返回审批哨兵错误。实时事件不承诺持久化重放。FileStore 只提供本地锁与原子文件保存，不提供跨主机租约或接管。Merge 必须无副作用；效果完成后但分支检查点保存前仍可能重跑，业务服务须执行幂等。
 
 ```sh
 go test -race ./workflow -run DurableGraph

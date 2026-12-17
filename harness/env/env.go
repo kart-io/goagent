@@ -1,5 +1,8 @@
-// Package env 定义 Agent 执行环境的能力接口：文件系统与命令执行。工具只依赖这些接口，
-// 替换实现（本地、容器、远程沙箱）即可整体迁移执行位置而不改工具。
+// Package env defines the execution environment capabilities of an agent: a
+// file system and command execution, with local and Docker implementations.
+// Some callers depend on the concrete types: tools/spill uses *LocalFS, and the
+// harness and contrib modules use the concrete executors. The package imports
+// internal/processgroup.
 //
 // 路径一律是相对工作区根目录、以 / 分隔的路径；实现负责把它限定在工作区内。
 package env

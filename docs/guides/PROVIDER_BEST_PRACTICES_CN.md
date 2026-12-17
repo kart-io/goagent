@@ -84,7 +84,7 @@ client.SetResponses(llm.CompletionResponse{Content: "预设回答"})
 
 ## 超时配置
 
-`llm.WithTimeout` 的参数是 `time.Duration`，按整秒保存，正数向上取整；未设置时不设超时，Ollama 同样如此；需要上限时显式传入，Ollama 可用 `constants.DefaultOllamaTimeout`：
+`llm.WithTimeout` 的参数是 `time.Duration`，按整秒保存，正数向上取整；未设置时不设超时，Ollama 同样如此；需要上限时显式传入：
 
 ```go
 llm.WithTimeout(30 * time.Second) // 30 秒

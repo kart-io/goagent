@@ -29,6 +29,9 @@ type MemoryTurnJob struct {
 // backend (such as *memory.Memory). Turn bindings, recall snapshots, and
 // adopted reference sets are carried as opaque JSON bytes owned by the backend
 // so builder stays decoupled from any concrete memory implementation.
+//
+// LongTermMemory is experimental: *memory.Memory is its only implementation,
+// and the method set is frozen only once a second implementation exists.
 type LongTermMemory interface {
 	// RecallPrefix returns the message prefix marking recalled memory blocks.
 	RecallPrefix() string

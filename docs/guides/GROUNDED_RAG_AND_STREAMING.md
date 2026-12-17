@@ -7,7 +7,7 @@ goagent can plug retrieval components (the keyword, vector, hybrid, and rerankin
 ## Retrieval-Augmented Generation
 
 ```go
-spec := builder.ConfigureForRAG(builder.Spec{
+spec := builder.Spec{
     Client:       client,
     SystemPrompt: "根据参考文档回答问题。",
     Retriever:    retriever,
@@ -15,7 +15,7 @@ spec := builder.ConfigureForRAG(builder.Spec{
         MaxDocuments:    4,
         MaxContextRunes: 12000,
     },
-})
+}
 agent, err := builder.Build(ctx, spec)
 if err != nil {
     return err
@@ -25,8 +25,6 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 
 `retriever` only needs to implement `interfaces.DocumentRetriever.GetRelevantDocuments(ctx, query)`. `retrieval.KeywordRetriever`, `VectorStoreRetriever`, `HybridRetriever`, and `RerankingRetriever` from `github.com/kart-io/goagent-contrib/retrieval` in goagent-contrib can all be plugged in directly, without depending on any particular vector database.
 
-The convenience function `builder.RAGAgent(client, retriever)` also accepts objects with a `Retrieve(ctx, query)` method, as well as `interfaces.VectorStore`. When a vector store is passed directly, the top 4 results are retrieved by default. Passing `nil` applies only the prompt preset and performs no retrieval; unsupported objects or a typed nil return a configuration error.
-
 Behavior:
 
 - Each execution retrieves first and then calls the model. A retrieval failure returns an error directly instead of silently degrading to an ungrounded answer.
@@ -35,7 +33,7 @@ Behavior:
 - `MaxContextRunes` limits the number of Unicode characters in the document bodies, excluding the fixed prompt and citation numbers; it is not a token count. Truncation past the limit does not break Chinese UTF-8; the original documents stay unchanged.
 - Retrieved content and the original question are passed to the model separately; conversation memory stores the original question, not the augmented reference material.
 - All execution entry points (`AsRunnable`, `ExecuteStream`, `Start`) retrieve first.
-- `builder.ConfigureForRAG(spec)` only adds the timing middleware, `MaxTokens=3000`, and `Temperature=0.3`; it does not cache answers, so that identical questions do not hit stale evidence. When caching is needed, explicitly configure a cache policy that distinguishes users, sessions, and knowledge versions.
+- `Build` does not cache answers, so identical questions do not hit stale evidence. When caching is needed, explicitly configure a cache policy that distinguishes users, sessions, and knowledge versions.
 
 ### Filtering by Tenant or Permission
 
@@ -71,7 +69,7 @@ Output metadata:
 | `retrieval_context_runes` | Number of body characters actually used |
 | `retrieval_truncated` | Whether evidence was omitted because of the document count or character budget |
 
-Retriever implementations (BM25, hybrid retrieval, reranking, Qdrant, etc.) live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); all satisfy `interfaces.DocumentRetriever` and can be passed directly to `RAGAgent` or `builder.Spec.Retriever`.
+Retriever implementations (BM25, hybrid retrieval, reranking, Qdrant, etc.) live in [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval); all satisfy `interfaces.DocumentRetriever` and can be passed directly to `builder.Spec.Retriever`.
 
 ## Real Model Token Streaming
 

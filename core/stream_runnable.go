@@ -42,12 +42,10 @@ type StreamCapability interface{ StreamMode() StreamMode }
 // return value. Errors from emit must be returned.
 type StreamSource[I, O any] func(context.Context, I, func(StreamChunk[O]) error) error
 
-// StreamRunnable provides Invoke, Stream, Batch, and Pipe from a single
-// execution source. The final chunk is emitted only after both the source and
+// StreamRunnable provides Invoke and Stream from a single execution source. The final chunk is emitted only after both the source and
 // the final validators succeed, so no successful terminal chunk appears after
 // an error.
 type StreamRunnable[I, O any] struct {
-	*BaseRunnable[I, O]
 	source          StreamSource[I, O]
 	mode            StreamMode
 	description     func() any
@@ -56,7 +54,7 @@ type StreamRunnable[I, O any] struct {
 
 // NewStreamRunnable creates a StreamRunnable backed by source with the given StreamMode.
 func NewStreamRunnable[I, O any](mode StreamMode, source StreamSource[I, O]) *StreamRunnable[I, O] {
-	return &StreamRunnable[I, O]{BaseRunnable: NewBaseRunnable[I, O](), source: source, mode: mode}
+	return &StreamRunnable[I, O]{source: source, mode: mode}
 }
 
 // StreamMode returns the streaming granularity declared by this runnable.
@@ -165,23 +163,6 @@ func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan Stre
 	return output, nil
 }
 
-// Batch invokes the runnable across inputs using BaseRunnable's concurrency configuration.
-func (r *StreamRunnable[I, O]) Batch(ctx context.Context, inputs []I) ([]O, error) {
-	return r.BaseRunnable.Batch(ctx, inputs, r.Invoke)
-}
-
-// Pipe chains this runnable into next.
-func (r *StreamRunnable[I, O]) Pipe(next Runnable[O, any]) Runnable[I, any] {
-	return NewRunnablePipe[I, O, any](r, next)
-}
-
-// WithConfig returns a shallow copy of the runnable with the given RunnableConfig applied.
-func (r *StreamRunnable[I, O]) WithConfig(config RunnableConfig) Runnable[I, O] {
-	clone := *r
-	clone.BaseRunnable = r.BaseRunnable.WithConfig(config)
-	return &clone
-}
-
 // WithDescription attaches an optional read-only description factory without changing Runnable.
 func (r *StreamRunnable[I, O]) WithDescription(describe func() any) *StreamRunnable[I, O] {
 	copy := *r
@@ -197,28 +178,8 @@ func (r *StreamRunnable[I, O]) Description() any {
 	return r.description()
 }
 
-// forwardRunnableStream 收到 Done 后仍等待通道关闭，由共同执行源检查
-// 缺失或重复终态，以及最终块之后的错误。
-// 取消会解除本适配器的接收和发送阻塞。忽略 ctx 的第三方 Invoke、Stream
-// 或生产者函数无法被强制停止；生产者发送时必须同时监听 ctx.Done，退出时关闭通道。
-func forwardRunnableStream[T any](ctx context.Context, stream <-chan StreamChunk[T], emit func(StreamChunk[T]) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case chunk, ok := <-stream:
-			if !ok {
-				return nil
-			}
-			if err := emit(chunk); err != nil {
-				return err
-			}
-		}
-	}
-}
-
 // WithFinalValidator appends validators that run before a successful terminal
-// result is published; WithConfig keeps these validators.
+// result is published.
 // Validation must be read-only and safe to call repeatedly; it does not roll
 // back external effects that have already run.
 func (r *StreamRunnable[I, O]) WithFinalValidator(validators ...func(context.Context, O) error) *StreamRunnable[I, O] {

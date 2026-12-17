@@ -26,7 +26,7 @@ type finding struct {
 // 下面 forbidden 中的专门规则在分层之外进一步收紧个别包。
 var layers = [][]string{
 	{"constants", "errors", "interfaces", "codec", "core/logging"},
-	{"internal", "utils", "cache", "parsers", "skills", "core/usage", "core/state", "core/internal", "tools/toolargs"},
+	{"internal", "utils", "cache", "skills", "core/usage", "core/state", "core/internal", "tools/toolargs"},
 	{"llm", "store", "revision", "harness", "core/durable", "core/middleware", "core/session", "core/budget", "core/observe", "core/taskspace"},
 	{"core"},
 	{"tools", "workflow", "memory", "observability"},
@@ -89,21 +89,21 @@ func forbidden(file, path string) bool {
 	// execution 是宿主装配薄层，基础和执行机制不得反向依赖它。
 	if dest == "execution" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "llm", "workflow", "memory", "store", "observability", "devtools", "harness", "multiagent":
 			return true
 		}
 	}
 	// multiagent 组合 workflow、builder 与 tools 的预置模式，基础与执行机制不得反向依赖它。
 	if dest == "multiagent" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "devtools", "harness":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "llm", "workflow", "memory", "store", "observability", "devtools", "harness":
 			return true
 		}
 	}
 	// plugin 在 builder 之上组合能力，执行机制不得反向依赖它。
 	if dest == "plugin" {
 		switch source {
-		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "parsers", "llm", "workflow", "memory", "store", "observability", "multiagent":
+		case "interfaces", "errors", "utils", "cache", "core", "builder", "tools", "llm", "workflow", "memory", "store", "observability", "multiagent":
 			return true
 		}
 	}
@@ -128,7 +128,7 @@ func forbidden(file, path string) bool {
 		// interfaces 根包只依赖 constants，cache 的契约以别名指向它不会成环。
 		return dest != "cache" && dest != "codec" && dep != "constants" && dep != "errors" && dep != "interfaces"
 	case "core":
-		return dest == "tools" || dest == "parsers" || dest == "builder" || dest == "skills" || dest == "revision"
+		return dest == "tools" || dest == "builder" || dest == "skills" || dest == "revision"
 	}
 	return false
 }

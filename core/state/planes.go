@@ -54,10 +54,10 @@ func (g GoalAnchor) Clone() GoalAnchor {
 	return g
 }
 
-// SessionNarrative is the narrative plane: the goal anchor plus a cursor into
+// narrativePlane is the narrative plane: the goal anchor plus a cursor into
 // the core/session event ledger. LedgerSeq is the Seq of the last ledger event
 // already projected into the context; the ledger itself stays in core/session.
-type SessionNarrative struct {
+type narrativePlane struct {
 	Anchor    GoalAnchor `json:"anchor"`
 	LedgerSeq int64      `json:"ledger_seq,omitzero"`
 }
@@ -776,7 +776,7 @@ type UnifiedState struct {
 	Mechanical *MechanicalState
 	Workspace  *PlanWorkspace
 	mu         sync.RWMutex
-	narrative  SessionNarrative
+	narrative  narrativePlane
 	taintedBy  []string
 }
 
@@ -785,21 +785,16 @@ func NewUnifiedState(anchor GoalAnchor) *UnifiedState {
 	return &UnifiedState{
 		Mechanical: NewMechanicalState(),
 		Workspace:  NewPlanWorkspace(),
-		narrative:  SessionNarrative{Anchor: anchor.Clone()},
+		narrative:  narrativePlane{Anchor: anchor.Clone()},
 	}
 }
 
-// Narrative returns a copy of the narrative plane.
-func (u *UnifiedState) Narrative() SessionNarrative {
+// Anchor returns a copy of the goal anchor.
+func (u *UnifiedState) Anchor() GoalAnchor {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	n := u.narrative
-	n.Anchor = n.Anchor.Clone()
-	return n
+	return u.narrative.Anchor.Clone()
 }
-
-// Anchor returns a copy of the goal anchor.
-func (u *UnifiedState) Anchor() GoalAnchor { return u.Narrative().Anchor }
 
 // AdvanceLedger moves the ledger cursor to seq; the cursor never moves back.
 func (u *UnifiedState) AdvanceLedger(seq int64) error {
@@ -866,10 +861,10 @@ func (u *UnifiedState) Clone() *UnifiedState {
 }
 
 type unifiedStateWire struct {
-	Narrative  SessionNarrative `json:"narrative"`
-	Mechanical []StateCell      `json:"mechanical,omitempty"`
-	Workspace  []PlanStep       `json:"workspace,omitempty"`
-	TaintedBy  []string         `json:"tainted_by,omitempty"`
+	Narrative  narrativePlane `json:"narrative"`
+	Mechanical []StateCell    `json:"mechanical,omitempty"`
+	Workspace  []PlanStep     `json:"workspace,omitempty"`
+	TaintedBy  []string       `json:"tainted_by,omitempty"`
 }
 
 // MarshalJSON encodes all planes and the taint set into JSON.

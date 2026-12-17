@@ -1,6 +1,6 @@
 # 依赖图
 
-由 `go list` 从基线 `3a8a1aaa` 的非测试代码得到，不含第三方依赖，也不含 `testing`、`scripts`、`cmd`、`examples`。[ARCHITECTURE.md](ARCHITECTURE.md) 中的依赖图与代码有出入，以本文为准。
+由 `go list` 从基线 `2e565b2c`（v0.76.0） 的非测试代码得到，不含第三方依赖，也不含 `testing`、`scripts`、`cmd`、`examples`。[ARCHITECTURE.md](ARCHITECTURE.md) 的依赖图已按同一份 `go list` 输出重绘，二者一致。
 
 ## 主要依赖
 
@@ -127,23 +127,23 @@ flowchart TD
 | 1 | `core/state` | `codec`、`errors` |
 | 1 | `core/usage` | `errors`、`interfaces` |
 | 1 | `internal` | `errors`、`interfaces` |
-| 1 | `parsers` | `codec`、`constants`、`errors` |
 | 1 | `skills` | `codec`、`constants`、`errors` |
 | 1 | `tools/toolargs` | `codec`、`errors` |
-| 1 | `utils` | `codec`、`errors` |
+| 1 | `utils` | `errors` |
 | 2 | `core/budget` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`internal`、`core/durable` |
 | 2 | `core/durable` | `codec`、`constants`、`errors`、`interfaces`、`core/internal`、`internal`、`core/session` |
 | 2 | `core/middleware` | `constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`internal` |
 | 2 | `core/observe` | `core/logging`、`errors`、`interfaces`、`core/usage`、`internal`、`core/durable` |
 | 2 | `core/session` | `codec`、`constants`、`errors`、`interfaces`、`core/internal`、`internal`、`core/durable`、`llm` |
-| 2 | `harness` | `internal` |
+| 2 | `core/taskspace` | `codec`、`constants`、`errors`、`interfaces`、`core/durable` |
+| 2 | `harness` | `errors`、`internal` |
 | 2 | `llm` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`internal`、`utils` |
 | 2 | `revision` | `codec`、`constants`、`skills` |
 | 2 | `store` | `errors`、`interfaces`、`internal` |
 | 3 | `core` | `codec`、`errors`、`interfaces` |
 | 4 | `memory` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`core/budget`、`core/durable`、`core/session`、`llm`、`store` |
 | 4 | `observability` | `errors`、`internal`、`core/observe` |
-| 4 | `tools` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`cache`、`core/state`、`internal`、`skills`、`tools/toolargs`、`utils`、`core/budget`、`core/durable`、`core/observe`、`harness`、`core` |
+| 4 | `tools` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`cache`、`core/state`、`internal`、`skills`、`tools/toolargs`、`utils`、`core/budget`、`core/durable`、`core/observe`、`core/taskspace`、`harness`、`core` |
 | 4 | `workflow` | `codec`、`constants`、`errors`、`interfaces`、`core/state`、`core/budget`、`core/durable`、`core/observe`、`core` |
 | 5 | `a2a` | `codec`、`constants`、`errors`、`interfaces`、`core/durable`、`tools` |
 | 5 | `builder` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`core/usage`、`internal`、`tools/toolargs`、`core/budget`、`core/durable`、`core/middleware`、`core/observe`、`core/session`、`llm`、`core`、`tools`、`workflow` |
@@ -160,14 +160,16 @@ flowchart TD
 - `builder → workflow` 只来自 `builder/plan_step.go:11`，用于把 Agent 适配成计划步骤。
 - `workflow` 不依赖 `tools`，所以图节点不会自动获得工具治理。
 - `tools → skills` 来自子包 `tools/skill`。
+- `tools → core/taskspace` 来自子包 `tools/taskspace`；`core/taskspace` 只依赖 `core/durable`，不依赖 `core/state`，与 `PlanWorkspace` 没有导入关系（见 [ARCHITECTURE.md](ARCHITECTURE.md#计划状态与任务工作区的边界)）。
+- `harness/env` 导入 `internal/processgroup`，不是无内部依赖的叶子包。
 - `builder` 的非测试代码不依赖 `memory`，长期记忆由宿主接入。
 
 ## 仓库之间
 
 | 仓库 | 依赖 goagent 的方式 |
 |------|---------------------|
-| goagent-harness | `go.mod` 锁定 v0.75.0，比最近发布的 v0.75.1 低一个补丁版本 |
-| goagent-contrib | 每个模块各自声明版本 |
+| goagent-harness | `go.mod` 锁定 v0.76.0，与基线一致 |
+| goagent-contrib | 每个模块各自声明版本，基线时点均锁定 v0.75.0，仓库内没有 go.work |
 | goagent-examples | `go.mod` 锁定 v0.60.1 |
 
 goagent 不能反向导入前两者，由 `scripts/apicheck` 检查。

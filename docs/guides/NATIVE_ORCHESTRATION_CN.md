@@ -7,9 +7,9 @@
 | 组件 | 职责 |
 |---|---|
 | `workflow.Graph[T]` | 条件路由、并行分支、确定顺序的汇合、有界循环 |
-| `Compile` | 内存执行，Invoke/Stream/Batch 与节点事件 |
+| `Compile` | 内存执行，Invoke/Stream 与节点事件 |
 | `CompileDurable` | 节点及并行分支检查点、审批、重启恢复 |
-| `DurableGraph.AsRunnable` | 持久流程的 Invoke/Stream/Batch，统一事件入口 |
+| `DurableGraph.AsRunnable` | 持久流程的 Invoke/Stream，统一事件入口 |
 | `tools.Registry` | 工具注册与查找 |
 | `tools.Dispatcher` | Schema/自定义校验、授权钩子、`Pipeline` 准入与审批、超时、并发限制、调用日志、失败传播 |
 | `goagent-examples/workflow/refund.Service` | 业务幂等、审批时效、订单事实与累计金额保护 |

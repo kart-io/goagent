@@ -37,6 +37,7 @@ Before creating a release, ensure:
 3. Code is properly formatted:
    ```bash
    make fmt
+   make check   # read-only: gofmt -l, vet, lint
    ```
 
 4. Linter passes:
@@ -48,6 +49,8 @@ Before creating a release, ensure:
 6. Update version references in documentation
 
 ### 2. Create a Release Tag
+
+> Normal releases are created by `auto-tag.yml` after CI passes on the master tip; see "Release gating" in [workflows/README.md](workflows/README.md). The steps below are the manual path.
 
 #### For a Standard Release
 
@@ -170,10 +173,10 @@ We officially support the **last 3 major Go versions**. For example, if the late
 
 When introducing breaking changes:
 
-1. **Deprecation Period**: Mark features as deprecated in a minor release
-2. **Documentation**: Clearly document migration path
+1. **Clean Break**: Replace the old API directly and update every caller in the same change; no deprecated aliases or shims (see [API stability policy](../docs/API_STABILITY.md))
+2. **Documentation**: Clearly document the migration path in `CHANGELOG.md`
 3. **Examples**: Provide before/after code examples
-4. **Major Version**: Remove deprecated features in next major version
+4. **Registry**: Register removed names in `scripts/apicheck/retired_api.go`
 
 ### API Stability
 

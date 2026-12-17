@@ -7,8 +7,8 @@
 ## Core Types
 
 - `Spec` / `Build(ctx, spec)`: declarative agent specification (`Client`, `SystemPrompt`, `Tools`, `Dispatcher`, `State`, `Middleware`, `Retriever`, `Retrieval`, `Compaction`, `Images`, `ErrorHandler`, `InputSerializer`, `Metadata`, plus six grouped config structs: `Identity`, `Loop`, `Model`, `Context`, `Hooks`, `Output`). Agent state is `*state.UnifiedState` (`Spec.State`); see [core/state](../core/state/README.md).
-- `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), assembles the middleware chain, and calls `Initialize`. Session persistence and recovery use `Context.SessionLog` and `Identity.DurableScope`; long-term memory uses `Context.LongTermMemory`.
-- Grouped config structs (`IdentityConfig`, `LoopConfig`, `ModelConfig`, `ContextConfig`, `HooksConfig`, `OutputConfig`): zero values impose no limits (`Loop.MaxIterations` 0 and `Loop.Timeout` 0 mean unlimited; `Model.MaxTokens` and `Model.Temperature` are not sent unless set explicitly via `Model.TemperatureSet: true`, so the LLM client configuration decides). Limits are caller policy; set `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60. The quick constructors (`RAGAgent`, `ChatAgent`, ...) still apply those values.
+- `ConfigurableAgent`: the result of `Build(ctx, spec)`. `Build` validates the complete `Spec` at once (returning all configuration errors joined together), and assembles the middleware chain. Session persistence and recovery use `Context.SessionLog` and `Identity.DurableScope`; long-term memory uses `Context.LongTermMemory`.
+- Grouped config structs (`IdentityConfig`, `LoopConfig`, `ModelConfig`, `ContextConfig`, `HooksConfig`, `OutputConfig`): zero values impose no limits (`Loop.MaxIterations` 0 and `Loop.Timeout` 0 mean unlimited; `Model.MaxTokens` and `Model.Temperature` are not sent unless set explicitly via `Model.TemperatureSet: true`, so the LLM client configuration decides). Limits are caller policy; set `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}` to keep the values used before v0.60.
 
 ## Usage
 
@@ -44,13 +44,11 @@ output, err := agent.AsRunnable().Invoke(ctx, "Analyze this data...")
 
 Output formats: `OutputFormatPlainText`, `OutputFormatMarkdown`, and `OutputFormatJSON` append the corresponding instruction after the system prompt; setting `Output.OutputFormat: builder.OutputFormatCustom` with `Output.CustomOutputPrompt: "Output the result in YAML format"` uses a custom instruction.
 
-For the exact configuration of the scenario presets `ConfigureForRAG`, `ConfigureForChatbot`, `ConfigureForAnalysis` and the quick functions `QuickAgent`, `ChatAgent`, `RAGAgent`, `AnalysisAgent`, `WorkflowAgent`, `MonitoringAgent`, `ResearchAgent`, see the [API Reference](../docs/guides/BUILDER_API_REFERENCE.md#scenario-presets-and-quick-functions).
-
 ## Execution Entry Points
 
 | Entry point | Client requirement | Behavior |
 |---|---|---|
-| `AsRunnable().Invoke/Stream/Batch/Pipe` | `llm.Client` | Recommended entry point; uses the native tool loop when tools are configured and the client implements `llm.ToolStreamClient` |
+| `AsRunnable().Invoke/Stream` | `llm.Client` | Recommended entry point; uses the native tool loop when tools are configured and the client implements `llm.ToolStreamClient` |
 | `ExecuteStream` | `llm.Client` | Channel form of the same event source (`sources`, `step`, `text`, `usage`, `error`, `done`) |
 | `Start` | `llm.ToolStreamClient` with tools configured | Runs in the background and returns a `*Handle` |
 
@@ -126,8 +124,6 @@ builder/
 ├── image_resolver.go       # Spec.Images (ImageConfig)
 ├── waiting.go              # WaitingError
 ├── errors.go               # domain sentinels (ErrAgentHandleDone, ErrModelRedirected, ErrAgentWaiting, ErrImageUnavailable)
-├── presets.go              # ConfigureFor* scenario presets
-├── quick_builders.go       # quick creation functions
 └── contextpolicy/          # Offload, Compaction, recall_history, and the result store
 ```
 

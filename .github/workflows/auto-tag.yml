@@ -1,13 +1,17 @@
 name: Auto Tag and Release
 
+# 发版只发生在 CI 已通过的提交上：
+#   master push -> CI(conclusion=success) -> 本工作流(workflow_run) -> tag -> 派发 release.yml
+# 设计与场景推演见 .github/workflows/README.md 的 “Release gating”。
 on:
-  push:
-    branches:
-      - master
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
     inputs:
       version_bump:
-        description: 'Version bump type (major, minor, patch, or specific version like v1.2.3)'
+        description: '版本升级方式：auto 按提交类型推断，其余强制指定'
         required: true
         default: 'auto'
         type: choice
@@ -16,21 +20,111 @@ on:
           - major
           - minor
           - patch
+      sha:
+        description: '要发版的 master 提交；留空取 CI 最近一次通过的 master push。该提交必须已有 CI 通过记录'
+        required: false
+        default: ''
+        type: string
+
+# 同一时刻只允许一个发版流程，运行中的不取消，避免打断正在推送的 tag。
+# 排队中的旧运行会被新运行顶替，被顶替无害：每次运行都重新取 master 最新提交判断是否发版。
+concurrency:
+  group: auto-tag
+  cancel-in-progress: false
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
-  auto-tag:
-    name: Auto Tag and Release
+  gate:
+    name: Gate
+    # workflow_run 只接受 master 的 push 且 CI 成功；failure/cancelled/skipped 与 PR、fork 的运行一律不发版。
+    # 手动派发必须在 master 上运行，保证使用的是 master 上的工作流定义。
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proceed: ${{ steps.gate.outputs.proceed }}
+      sha: ${{ steps.gate.outputs.sha }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Resolve and verify release commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          skip() {
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "## Auto Tag skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::$1"
+            exit 0
+          }
+
+          git fetch --no-tags origin master
+          tip=$(git rev-parse FETCH_HEAD)
+
+          if [ "$EVENT" = "workflow_run" ]; then
+            sha="$RUN_HEAD_SHA"
+            # 迟到的旧提交 CI：更新的提交会有自己的 CI 与本工作流，且发版范围是“上个 tag 到该提交”，
+            # 旧提交的 tag 不会丢失任何变更，跳过即可。
+            if [ "$sha" != "$tip" ]; then
+              skip "CI 通过的提交 ${sha:0:8} 不是 master 当前提示 ${tip:0:8}，由更新提交的 CI 触发发版。"
+            fi
+          else
+            sha="$INPUT_SHA"
+            if [ -z "$sha" ]; then
+              sha=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty')
+              [ -n "$sha" ] || { echo "::error::找不到 master 上 CI 通过的 push 运行"; exit 1; }
+            fi
+            sha=$(git rev-parse --verify "${sha}^{commit}")
+            git merge-base --is-ancestor "$sha" "$tip" || { echo "::error::$sha 不在 master 上"; exit 1; }
+            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success&per_page=1" --jq '.total_count')
+            [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 CI 通过的 push 运行，拒绝发版"; exit 1; }
+          fi
+
+          # 已有 tag 包含该提交即视为已发版（覆盖重复触发、CI 重跑，以及 tag 打在其后的 changelog 提交上的情况）。
+          if [ -n "$(git tag --contains "$sha")" ]; then
+            skip "提交 ${sha:0:8} 已被 tag $(git tag --contains "$sha" | head -1) 包含，无需重复发版。"
+          fi
+
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "发版提交：$sha"
+
+  auto-tag:
+    name: Auto Tag and Release
+    needs: gate
+    if: needs.gate.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Checkout CI-verified commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.gate.outputs.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Configure Git
@@ -48,8 +142,10 @@ jobs:
 
       - name: Analyze commits since last tag
         id: analyze-commits
+        env:
+          LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
         run: |
-          latest_tag="${{ steps.get-latest-tag.outputs.latest_tag }}"
+          latest_tag="$LATEST_TAG"
 
           # Get commits since last tag
           if [ "$latest_tag" = "v0.0.0" ]; then
@@ -87,19 +183,23 @@ jobs:
 
       - name: Calculate new version
         id: calc-version
+        env:
+          LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
+          AUTO_BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
+          MANUAL_BUMP: ${{ inputs.version_bump }}
         run: |
-          latest_tag="${{ steps.get-latest-tag.outputs.latest_tag }}"
-          bump_type="${{ steps.analyze-commits.outputs.bump_type }}"
-          manual_bump="${{ github.event.inputs.version_bump }}"
+          latest_tag="$LATEST_TAG"
+          bump_type="$AUTO_BUMP"
+          manual_bump="$MANUAL_BUMP"
+          [ "$manual_bump" = "auto" ] && manual_bump=""
 
           # Use manual bump type if workflow_dispatch was used
-          if [ "$manual_bump" != "" ] && [ "$manual_bump" != "auto" ]; then
+          if [ -n "$manual_bump" ]; then
             bump_type="$manual_bump"
             echo "Using manual bump type: $bump_type"
           fi
 
-          # If no bump needed and not manual trigger, skip
-          if [ "$bump_type" = "none" ] && [ "$manual_bump" = "" ]; then
+          if [ "$bump_type" = "none" ]; then
             echo "No version bump needed"
             echo "new_tag=" >> $GITHUB_OUTPUT
             echo "should_release=false" >> $GITHUB_OUTPUT
@@ -142,6 +242,13 @@ jobs:
           esac
 
           new_tag="v${major}.${minor}.${patch}"
+
+          # gate 已确认没有 tag 包含该提交；新版本号仍已存在说明 tag 落在别的分支上，须人工处理，不覆盖也不静默跳过。
+          if git rev-parse -q --verify "refs/tags/$new_tag" >/dev/null; then
+            echo "::error::Tag $new_tag 已存在但不包含 $(git rev-parse --short HEAD)，请人工核查"
+            exit 1
+          fi
+
           echo "New version: $new_tag"
           echo "new_tag=$new_tag" >> $GITHUB_OUTPUT
           echo "should_release=true" >> $GITHUB_OUTPUT
@@ -149,9 +256,13 @@ jobs:
       - name: Generate changelog
         id: changelog
         if: steps.calc-version.outputs.should_release == 'true'
+        env:
+          LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
+          NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
+          REPO: ${{ github.repository }}
         run: |
-          latest_tag="${{ steps.get-latest-tag.outputs.latest_tag }}"
-          new_tag="${{ steps.calc-version.outputs.new_tag }}"
+          latest_tag="$LATEST_TAG"
+          new_tag="$NEW_TAG"
 
           echo "# Release Notes for $new_tag" > changelog.md
           echo "" >> changelog.md
@@ -167,23 +278,23 @@ jobs:
 
           # Categorize commits
           echo "## 🚀 Features" >> changelog.md
-          echo "$commits" | grep "^- feat" || echo "_No new features_" >> changelog.md
+          { echo "$commits" | grep "^- feat" || echo "_No new features_"; } >> changelog.md
           echo "" >> changelog.md
 
           echo "## 🐛 Bug Fixes" >> changelog.md
-          echo "$commits" | grep "^- fix" || echo "_No bug fixes_" >> changelog.md
+          { echo "$commits" | grep "^- fix" || echo "_No bug fixes_"; } >> changelog.md
           echo "" >> changelog.md
 
           echo "## 📚 Documentation" >> changelog.md
-          echo "$commits" | grep "^- docs" || echo "_No documentation changes_" >> changelog.md
+          { echo "$commits" | grep "^- docs" || echo "_No documentation changes_"; } >> changelog.md
           echo "" >> changelog.md
 
           echo "## 🧪 Tests" >> changelog.md
-          echo "$commits" | grep "^- test" || echo "_No test changes_" >> changelog.md
+          { echo "$commits" | grep "^- test" || echo "_No test changes_"; } >> changelog.md
           echo "" >> changelog.md
 
           echo "## 🔧 Maintenance" >> changelog.md
-          echo "$commits" | grep -E "^- (chore|refactor|perf|style|ci|build)" || echo "_No maintenance changes_" >> changelog.md
+          { echo "$commits" | grep -E "^- (chore|refactor|perf|style|ci|build)" || echo "_No maintenance changes_"; } >> changelog.md
           echo "" >> changelog.md
 
           echo "## 📊 Statistics" >> changelog.md
@@ -197,73 +308,94 @@ jobs:
           echo "" >> changelog.md
           echo "🤖 Generated with [Claude Code](https://claude.com/claude-code)" >> changelog.md
           echo "" >> changelog.md
-          echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${latest_tag}...${new_tag}" >> changelog.md
+          echo "**Full Changelog**: https://github.com/${REPO}/compare/${latest_tag}...${new_tag}" >> changelog.md
 
           # Show the changelog
           cat changelog.md
 
-      # 把 Unreleased 归入新版本段并提交到 master，tag 打在这个提交上，release.yml 才能抽到本版本说明。
-      # GITHUB_TOKEN 的推送不会再触发本工作流；master 期间已前进导致推送失败时，退回为在原提交上打 tag。
+      # 把 Unreleased 归入新版本段，作为 CI 通过提交的子提交推送到 master，release.yml 才能抽到本版本说明。
+      # 该提交只允许改 CHANGELOG.md（下面逐文件校验），因此代码树与通过 CI 的提交一致；
+      # GITHUB_TOKEN 的推送不会触发 CI/本工作流。master 已前进导致推送失败时，退回为在 CI 通过的提交上打 tag。
       - name: Finalize CHANGELOG
         if: steps.calc-version.outputs.should_release == 'true'
+        env:
+          NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
+          LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
         run: |
-          new_tag="${{ steps.calc-version.outputs.new_tag }}"
-          latest_tag="${{ steps.get-latest-tag.outputs.latest_tag }}"
+          new_tag="$NEW_TAG"
+          latest_tag="$LATEST_TAG"
           rc=0
           bash scripts/finalize_changelog.sh "$new_tag" "$latest_tag" || rc=$?
           if [ "$rc" -eq 0 ]; then
             git add CHANGELOG.md
+            changed=$(git diff --cached --name-only)
+            if [ "$changed" != "CHANGELOG.md" ]; then
+              echo "::error::changelog 提交含 CHANGELOG.md 以外的改动：$changed"
+              exit 1
+            fi
             git commit -m "docs(changelog): 发布 $new_tag"
             if git push origin HEAD:master; then
               echo "CHANGELOG 已归档并推送"
             else
-              echo "::warning::master 已前进，CHANGELOG 未归档，$new_tag 打在原提交上"
+              echo "::warning::master 已前进或受保护，CHANGELOG 未归档，$new_tag 打在 CI 通过的提交上"
               git reset --hard HEAD~1
             fi
           elif [ "$rc" -ne 3 ]; then
-            echo "::warning::CHANGELOG 归档失败（退出码 $rc），$new_tag 打在原提交上"
+            echo "::warning::CHANGELOG 归档失败（退出码 $rc），$new_tag 打在 CI 通过的提交上"
             git checkout -- CHANGELOG.md
           fi
 
       - name: Create and push tag
         if: steps.calc-version.outputs.should_release == 'true'
+        env:
+          NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
+          CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          new_tag="${{ steps.calc-version.outputs.new_tag }}"
+          new_tag="$NEW_TAG"
 
-          # Check if tag already exists
-          if git rev-parse "$new_tag" >/dev/null 2>&1; then
-            echo "Tag $new_tag already exists, skipping..."
-            exit 0
+          # tag 只能指向 CI 通过的提交，或其下只改 CHANGELOG.md 的子提交。
+          extra=$(git diff --name-only "$CI_SHA" HEAD | grep -vx 'CHANGELOG.md' || true)
+          if [ -n "$extra" ]; then
+            echo "::error::HEAD 与 CI 通过的提交 $CI_SHA 之间有 CHANGELOG.md 以外的差异：$extra"
+            exit 1
           fi
 
           # Create annotated tag with changelog
           git tag -a "$new_tag" -F changelog.md
 
-          git push origin "$new_tag"
+          git push origin "refs/tags/$new_tag"
 
-          echo "✅ Created and pushed tag: $new_tag"
+          echo "✅ Created and pushed tag: $new_tag at $(git rev-parse HEAD)"
 
       # GITHUB_TOKEN 推送的 tag 不会触发 release.yml 的 push 事件（workflow_dispatch 除外），须显式派发。
       - name: Dispatch release workflow
         if: steps.calc-version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run release.yml --repo "${{ github.repository }}" --ref "${{ steps.calc-version.outputs.new_tag }}"
+          REPO: ${{ github.repository }}
+          NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
+        run: gh workflow run release.yml --repo "$REPO" --ref "$NEW_TAG"
 
       - name: Summary
         if: steps.calc-version.outputs.should_release == 'true'
+        env:
+          NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
+          LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
+          BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
+          REPO: ${{ github.repository }}
+          CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          new_tag="${{ steps.calc-version.outputs.new_tag }}"
           echo "## 🎉 Auto Tag Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **New Tag:** $new_tag" >> $GITHUB_STEP_SUMMARY
-          echo "- **Previous Tag:** ${{ steps.get-latest-tag.outputs.latest_tag }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Bump Type:** ${{ steps.analyze-commits.outputs.bump_type }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **New Tag:** $NEW_TAG" >> $GITHUB_STEP_SUMMARY
+          echo "- **Previous Tag:** $LATEST_TAG" >> $GITHUB_STEP_SUMMARY
+          echo "- **Bump Type:** $BUMP" >> $GITHUB_STEP_SUMMARY
+          echo "- **CI-verified commit:** $CI_SHA" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "The release workflow will be triggered automatically." >> $GITHUB_STEP_SUMMARY
+          echo "The release workflow has been dispatched." >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "📦 **Release will be available at:**" >> $GITHUB_STEP_SUMMARY
-          echo "https://github.com/${{ github.repository }}/releases/tag/$new_tag" >> $GITHUB_STEP_SUMMARY
+          echo "https://github.com/$REPO/releases/tag/$NEW_TAG" >> $GITHUB_STEP_SUMMARY
 
       - name: No release needed
         if: steps.calc-version.outputs.should_release == 'false'

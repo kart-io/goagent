@@ -17,7 +17,7 @@
 | 记忆 Worker | 同一存储上的 `memory/worker` 锁互斥 | 不能靠增加相同存储上的 Worker 实例提升抽取并行度；监测积压与处理时长 |
 | 记忆管理扩展 | 分页列表与共享命名空间仍是设计 | 当前不要调用设计中的 `Memory.List` 或 `WithSharedNamespaces`；详见 [MEMORY_ADMIN](../design/MEMORY_ADMIN.md) |
 
-`ConfigurableAgent` 的执行门保护整个会话轮次，同一实例串行执行。宿主按会话建立实例，跨会话并发能力需要结合共享资源限制验证，不能从 `Batch` 或多 Agent API 的存在推断吞吐。
+`ConfigurableAgent` 的执行门保护整个会话轮次，同一实例串行执行。宿主按会话建立实例，跨会话并发能力需要结合共享资源限制验证，不能从多 Agent API 的存在推断吞吐。
 
 长期记忆的 `Durable` 必须同时实现 `durable.Scoped`。没有运行抽取 Worker（`Run`/`ProcessPending`）的部署仍需运行 `RunMaintenance` 或定期调用 `Maintain`，以处理遗忘、Purge 与迟到向量的清理。当前默认每个命名空间 state 上限为 8 MiB；删除类操作不受此上限阻止。
 

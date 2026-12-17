@@ -109,7 +109,7 @@ The following packages and interfaces have been removed; state persistence, huma
 
 | Removed | Migration |
 |---|---|
-| Fluent builder (`NewSimpleBuilder`, `AgentBuilder`, all `With*` builder methods); `execution.ConfigureBuilder`, `execution.NewGovernedBuilder`; `errors.AgentError`, `errors.Code*`, centralized `errors.Err*` | Declarative `builder.Build(ctx, builder.Spec{...})` and presets (`builder.ConfigureForRAG`/`ConfigureForChatbot`/`ConfigureForAnalysis`); `execution.ConfigureSpec` and `execution.NewGovernedSpec`; `plugin.Compose(ctx, host, hostSpec, opts...)`; 4-file stdlib-only Error Kernel (`errors.Kind*`, `*errors.Error`) with domain sentinels in their owning packages |
+| Fluent builder (`NewSimpleBuilder`, `AgentBuilder`, all `With*` builder methods); `execution.ConfigureBuilder`, `execution.NewGovernedBuilder`; `errors.AgentError`, `errors.Code*`, centralized `errors.Err*` | Declarative `builder.Build(ctx, builder.Spec{...})`; `execution.ConfigureSpec` and `execution.NewGovernedSpec`; `plugin.Compose(ctx, host, hostSpec, opts...)`; 4-file stdlib-only Error Kernel (`errors.Kind*`, `*errors.Error`) with domain sentinels in their owning packages |
 | The entire `core/checkpoint` package (`Checkpointer`, `NewInMemorySaver`, `DistributedCheckpointer`, etc.); `WithCheckpointer`, `WithAutoSaveEnabled`, `AgentConfig.EnableAutoSave`; `errors.NewStateCheckpointError` | `Shutdown` no longer saves state. For cross-process state recovery set `Context.SessionLog` + `Context.SessionState: true`; the state type must implement `MarshalJSON`/`UnmarshalJSON`; for session history set `Context.SessionLog`, for crash recovery use `core/durable` (`durable.NewRun`) and `Identity.DurableScope`, and for graph-level pause and resume use `workflow.CompileDurable` |
 | The entire `core/execution` package (`Runtime`, `NewRuntime`, `RuntimeManager`, `ToolWithRuntime`, etc.); `core/middleware.MiddlewareRequest.Runtime` | Middleware reads `State` and `Metadata`; host assembly uses the top-level `execution.Scope`; see [Host Integration](HOST_INTEGRATION.md) |
 | `core.InterruptManager`, `InterruptableExecutor`, `InterruptConfig`, etc. | `ApprovalNodes` of a durable graph or `durable.Await[T]`; see [Human-in-the-Loop](HUMAN_IN_THE_LOOP.md) and `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt` |
@@ -127,9 +127,18 @@ The following packages and interfaces have been removed; state persistence, huma
 | `tools/middleware.WithoutInputLogging`, `WithoutOutputLogging` | Arguments and results are no longer logged by default; use `WithInputLogging`, `WithOutputLogging` when logging is needed |
 | Unreferenced constants in `constants` (including all constants in `store.go`) | Define them in the caller's own package |
 | `testing/testutil` | Use standard library `testing` assertions, or `testing/mocks` |
-| `Chain`, `BaseChain`, `ChainableAgent`, `Orchestrator`, `PluginRegistry`, `LifecycleManager`, `TimeoutConfig` in `core` | Use `core.RunnablePipe`/`RunnableSequence` or `workflow` for composition; use `multiagent` for multiple Agents |
+| `Chain`, `BaseChain`, `ChainableAgent`, `Orchestrator`, `PluginRegistry`, `LifecycleManager`, `TimeoutConfig` in `core` | Use `workflow` for composition; use `multiagent` for multiple Agents |
 | `ToolRuntime`, `RuntimeToolAdapter`, `UserInfoTool`, `SavePreferenceTool`, `UpdateStateTool` in `tools` | Data a tool needs is injected via `context.Context` or at construction; `StreamWriter` progress pushing has no replacement |
 | Examples `examples/integration/{human-in-loop,langchain-phase1,langchain-complete}`, `examples/advanced/tool-runtime` | For human-in-the-loop, see the HITL examples above |
+
+## Builder Presets, Built-in Middleware, and Lifecycle Methods
+
+| Removed | Migration |
+|---|---|
+| `builder.ConfigureForRAG`, `ConfigureForChatbot`, `ConfigureForAnalysis`; `QuickAgent`, `RAGAgent`, `ChatAgent` | Write an explicit `builder.Spec` and call `builder.Build`; for retrieval set `Spec.Retriever` and `Spec.Retrieval` (see the [RAG guide](GROUNDED_RAG_AND_STREAMING.md)) |
+| `core/middleware` `NewRateLimiterMiddleware`, `NewCircuitBreakerMiddleware`, `NewValidationMiddleware`, `NewTransformMiddleware`, `NewAuthenticationMiddleware`, `NewDynamicPromptMiddleware`, `NewRandomDelayMiddleware` and `ErrCircuitOpen` | Keep `NewLoggingMiddleware` and `NewTimingMiddleware`; implement other policies as a host-owned `middleware.Middleware`; limit tool calls with `tools/middleware.RateLimit` |
+| `ConfigurableAgent.Initialize`, `Shutdown` | `Build` returns a ready agent and the agent holds no closable resource; the host closes the `Store`, `Budget` and `Scope` it created |
+| `state.SessionNarrative`, `UnifiedState.Narrative()` | The narrative plane is internal; read the anchor with `UnifiedState.Anchor()` |
 
 ## Current Contracts That Are Kept
 

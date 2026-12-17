@@ -19,7 +19,7 @@ import (
 
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 	"github.com/kart-io/goagent/llm/providers"
 )
 

@@ -29,46 +29,62 @@ graph TD
     execution --> budget[core/budget]
     execution --> durable[core/durable]
     execution --> observe[core/observe]
+    execution --> session[core/session]
+    execution --> llm
 
     builder --> contextpolicy[builder/contextpolicy]
     builder --> core
-    builder --> session[core/session]
+    builder --> session
     builder --> budget
     builder --> durable
     builder --> observe
     builder --> coremw[core/middleware]
+    builder --> state[core/state]
     builder --> llm
     builder --> tools
-    builder --> memory
+    builder --> workflow
 
     contextpolicy --> durable
     contextpolicy --> llm
+    contextpolicy --> tools
+    contextpolicy --> state
 
     tools --> core
     tools --> budget
     tools --> durable
     tools --> observe
+    tools --> state
+    tools --> taskspace[core/taskspace]
 
     memory --> durable
     memory --> session
     memory --> llm
+    memory --> budget
 
     management --> execution
     management --> session
     management --> budget
     management --> observe
     management --> revision
+    management --> builder
+    management --> tools
+    management --> workflow
+    management --> llm
 
     workflow --> core
     workflow --> durable
     workflow --> observe
+    workflow --> state
+    workflow --> budget
 
     multiagent --> workflow
     multiagent --> builder
     multiagent --> tools
     multiagent --> core
+    multiagent --> state
 
-    core --> state[core/state]
+    coremw --> state
+    taskspace --> durable
 
     session --> durable
     session --> llm
@@ -76,17 +92,35 @@ graph TD
     observe --> durable
 
     providers[llm/providers] --> llm
-    providers --> common[llm/common]
+    providers --> common[llm/internal/common]
     mcpremote[mcp/remote] --> tools
     mcpremote --> durable
+    a2aremote[a2a/remote] --> tools
     observability --> observe
     devtools --> workflow
     devtools --> observe
     replay[testing/replay] --> session
     spill[tools/spill] --> tools
     spill --> env[harness/env]
+    tooltask[tools/taskspace] --> taskspace
+    tooltask --> tools
     toolmw[tools/middleware] --> cache
 ```
+
+该图由 `go list` 在基线 `2e565b2c` 得到，仅列非测试代码的直接依赖，节点按 `scripts/apicheck` 的分层前缀合并，完整清单见 [依赖图](dependency-graph.md)。`builder` 不依赖 `memory`，`core` 根包不依赖 `core/state`（唯一来源是 `core/middleware`），`execution` 不导入根 `core`。
+
+### 计划状态与任务工作区的边界
+
+两处都叫“计划”，职责不同，不合并：
+
+| | `core/state` 的 `PlanWorkspace` / `PlanStep` | `core/taskspace` 的 `ClassPlan` |
+|---|---|---|
+| 内容 | 带依赖的类型化步骤 DAG，含账本不变量（已完成或待评审的步骤不能被重规划重置或移除） | 模型或宿主写入的自由文本条目，如 `plan/todos`、`plan/approved` |
+| 所有者 | `workflow.PlanExecutor`（`builder/plan_step.go` 适配） | 宿主持有的 `durable.Store` 命名空间，按任务划分 |
+| 持久化 | 有持久日志时随 `planState` 快照落盘；步骤执行是持久操作 | 条目本身即存储，`Space.Release` 释放 |
+| 读者 | 执行器按依赖调度 | 模型通过 `tools/taskspace` 读写，审批文本由 System 键保护 |
+
+`core/taskspace` 与 `PlanWorkspace` 之间没有导入关系，也不共享状态。让执行器消费 taskspace 里的待办会引入第二份真相，因此 `planning.Plan` 不进 Space，见 [任务工作区设计](../design/TASK_WORKSPACE.md)。
 
 `scripts/apicheck` 强制执行的导入边界见 [导入层级说明](IMPORT_LAYERING.md)。
 
@@ -97,8 +131,9 @@ graph TD
 | `constants` | 共享协议值、字段、状态、默认参数及 Provider 类型的唯一公开入口；只依赖标准库，不保留旧包转发 |
 | `interfaces` | 共享接口：`Tool`、`ToolInput/ToolOutput`、`DocumentRetriever` 等 |
 | `errors` | 统一错误码、不可变固定哨兵、文案、上下文字段及业务错误构造函数（含 panic 错误） |
-| `core` | `Runnable[I,O]`、`StreamRunnable`、`RunnablePipe/Sequence`、panic 处理注册表 |
-| `core/state` | Agent 状态 |
+| `core` | `Runnable[I,O]`、`StreamRunnable`、`RunnableFunc`、ctx 上的 panic 钩子（`WithPanicHook`） |
+| `core/state` | 共享状态类型与 `PlanWorkspace` / `PlanStep`（由 `workflow` 的计划执行器使用） |
+| `core/taskspace`、`tools/taskspace` | 按任务隔离的工作区（plan、notes 等分类），由宿主的 `durable.Store` 承载，`tools/taskspace` 提供模型侧工具 |
 | `core/durable` | 显式、带版本的持久操作：`Do`、`Runner`、`Store`（`FileStore`）、等待与审批 |
 | `core/session` | 追加写会话事件日志：`Store`（`MemoryStore`/`FileStore`）、`DeriveMessages`、`DurableStore` |
 | `core/budget` | 根执行的模型请求、预留 Token、工具次数与期限预算，`New` 与 `NewDurable` |
@@ -113,7 +148,7 @@ graph TD
 | `tools/compute`、`tools/http`、`tools/search`、`tools/shell` | 内置工具 |
 | `tools/middleware` | 工具级中间件（日志、缓存、限流） |
 | `tools/policy`、`tools/spill` | 按工具名/命令前缀的权限规则；超长结果落盘与 `read_spill` |
-| `llm`、`llm/providers`、`llm/common` | 模型客户端接口与能力接口（`Client`、`ToolStreamClient` 等）、各提供方实现 |
+| `llm`、`llm/providers` | 模型客户端接口与能力接口（`Client`、`ToolStreamClient` 等）、各提供方实现；`llm/internal/common` 是仅供 `llm/...` 使用的内部共享实现 |
 | `workflow` | 类型化有界控制流图 `Graph[T]`，`Compile` / `CompileDurable` |
 | `multiagent` | 多 Agent 预置模式与隔离契约：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，结构化交接（`HandoffPacket` / `RouteHandoff`）、子代理隔离与 `HandoffTools`，以及独立对抗评审 `AdversarialReview` |
 | `execution` | 宿主装配：`Scope` 组合 RunID、会话、日志、预算、期限与观察者 |
@@ -124,11 +159,10 @@ graph TD
 | `revision`、`management/adapters` | 宿主层不可变配置与工件归档、精确程序加载；management 的 Version、Session、Task 固定归档身份，不向执行内核引入版本发布逻辑 |
 | `skills`、`tools/skill` | 与内核无关的本地技能目录、格式解析和受限资源读取；可选 `load_skill` 工具。Harness 保留来源配置、授权、提示词与 Manifest 装配 |
 | `observability` | OTel 遥测提供者、指标与跨服务追踪 |
-| `parsers` | 输出解析器（JSON、结构化、列表、枚举等） |
 | `codec` | 统一的数据格式编解码入口，与 Kubernetes 一样一种格式一个子包：`codec/json`（`Marshal`、`Unmarshal`、`Encode`、`Strict` 等）、`codec/yaml`（经 JSON 转换，结构体只需 json 标签）；`codec` 提供按名称或扩展名选择的 `Codec` 接口、`ReadFile` 读取配置文件、`Convert` 按 json 标签转换通用值；其余代码不直接使用 JSON/YAML/TOML/XML 库与 mapstructure |
 | `utils`（含 `utils/httpclient`） | 第 1 层通用辅助包：`utils/httpclient` 封装带连接池缓存、幂等重试与 URL/Header 脱敏（经 `slog.Default()`）的 HTTP 客户端 |
 | `internal`（`execscope`、`processgroup`、`snapshot`） | 仅模块内部使用的第 1 层基础设施：低层只读运行视图与确定性时钟（`execscope`）、Unix 进程组隔离清理（`processgroup`）、状态快照辅助（`snapshot`） |
-| `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装） |
+| `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装）。`LocalExecutor` / `DockerExecutor` 被 goagent-harness 与 goagent-contrib 使用，`tools/spill` 依赖 `LocalFS`；导入 `internal/processgroup` |
 | `devtools` | 观察事件记录与图报告 |
 | `evaluation/...` | 离线评测：`agentbench`、`executionbench` |
 | `testing/...` | `mocks`、`replay`（会话日志回放回归）、`panictest` |

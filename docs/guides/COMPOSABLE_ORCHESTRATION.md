@@ -2,7 +2,7 @@
 
 [English](COMPOSABLE_ORCHESTRATION.md) | [中文](COMPOSABLE_ORCHESTRATION_CN.md)
 
-This round implements a root model-request budget, controlled Runnable tools, correlated OTel observation, immutable result references and context result offloading. `core/flow` is an experimental synchronous incremental prototype. The required contracts of the existing Runnable interface, Pipe, Graph and Adapt are unchanged.
+This round implements a root model-request budget, controlled Runnable tools, correlated OTel observation, immutable result references and context result offloading. `core/flow` is an experimental synchronous incremental prototype. The required contracts of the existing Runnable interface, Graph and Adapt are unchanged.
 
 ## Running Offline
 

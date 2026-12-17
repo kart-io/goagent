@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
 )
 
 // Runner 对每个 System 灌入每个 Case 的历史，再逐题取上下文、作答与评分；整个过程重复 Repeats 次。
@@ -182,11 +182,11 @@ func chat(ctx context.Context, c llm.Client, msgs []llm.Message) (*llm.Completio
 	return retry(ctx, func() (*llm.CompletionResponse, error) { return llm.Chat(ctx, c, msgs) })
 }
 
-// retry 对可重试的错误（llm/common.IsRetryable）退避后重试。
+// retry 对可重试的错误（见 retryable）退避后重试。
 func retry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	for attempt := 1; ; attempt++ {
 		v, err := fn()
-		if err == nil || attempt == chatAttempts || !common.IsRetryable(err) {
+		if err == nil || attempt == chatAttempts || !retryable(err) {
 			return v, err
 		}
 		if err := sleep(ctx, chatBackoff(attempt)); err != nil {
@@ -194,6 +194,18 @@ func retry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 			return zero, err
 		}
 	}
+}
+
+// retryable 优先采用提供方给出的恢复信息，缺失时回落到框架错误码；上下文取消与超时不重试。
+func retryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var pe *llm.ProviderError
+	if errors.As(err, &pe) {
+		return llm.ClassifyError(err).Retryable
+	}
+	return agentErrors.IsRetryable(err)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

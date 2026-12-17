@@ -13,7 +13,7 @@ import (
 
 	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // wrapProviderError 保留 SDK 原因与恢复提示；外层错误先于 cause 被 errors.As 命中，可重试判断须取自 cause。

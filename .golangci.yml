@@ -33,34 +33,33 @@ linters:
         - structtag   # 检查结构体标签的正确性
 
   # 排除规则
-  # 为特定路径或文件禁用某些 linter 检查
-  # Exclusion rules for test files and specific paths
+  # 豁免按"检查项 + 原因"逐条登记；新增豁免须写明为什么，且不得整目录豁免
   exclusions:
     rules:
-      # 对测试文件禁用部分检查
-      # 测试代码通常有不同的质量标准
+      # 测试里对 Close/Write 等清理调用不检查返回值是惯用写法，全仓约 370 处
       - path: _test\.go
         linters:
           - errcheck
-          - govet
-          - staticcheck
 
-      # 对 mock 代码禁用检查
-      # Mock 代码是自动生成或测试辅助代码
+      # 测试文件的 staticcheck 存量问题（风格类与已弃用 API），逐项清零后删除对应编号。
+      # SA1012 等其余检查项不在此列，新增会直接失败。
+      - path: _test\.go
+        linters:
+          - staticcheck
+        text: '^(ST1019|ST1013|QF1002|QF1003|QF1008|QF1011|QF1012|SA1019|SA1029|SA4026|SA5008)(\(related information\))?:'
+
+      # 存量，待清理：tools 包测试里刻意传 nil context
+      - path: tools/argument_error_test\.go
+        linters:
+          - staticcheck
+        text: '^SA1012:'
+
+      # mock 为测试辅助代码，字段与返回值按需保留
       - path: testing/mocks/
         linters:
           - errcheck
-          - govet
           - staticcheck
           - unused
-
-      # 对可观测性相关代码禁用检查
-      # 监控和日志代码可能有特殊的模式
-      - path: observability/
-        linters:
-          - errcheck
-          - govet
-          - staticcheck
 
 # 运行配置
 # 控制 linter 的运行行为

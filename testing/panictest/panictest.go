@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -77,38 +76,5 @@ func CombinedOutput(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
 		_ = cmd.Process.Kill()
 		err := <-done
 		return out.Bytes(), fmt.Errorf("子进程 %v 运行超过 %v，已杀掉并回收（%v）：%w", cmd.Args, timeout, err, context.DeadlineExceeded)
-	}
-}
-
-// Event 是全局 PanicHandler 收到的一次 panic。
-type Event struct {
-	Component, Operation string
-	Value                any
-}
-
-// Recorder 记录全局 PanicHandler 收到的 panic，传给 core.SetGlobalMetricsCollector 使用。
-// 方法签名只用标准库类型，本包因此不依赖 core，core 自身的测试也能使用。
-type Recorder struct {
-	mu     sync.Mutex
-	events []Event
-}
-
-func (r *Recorder) RecordPanic(_ context.Context, component, operation string, value any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.events = append(r.events, Event{Component: component, Operation: operation, Value: value})
-}
-
-// Wait 等到至少收到 n 次 panic 或超时，返回已收到的副本。
-func (r *Recorder) Wait(n int, timeout time.Duration) []Event {
-	deadline := time.Now().Add(timeout)
-	for {
-		r.mu.Lock()
-		events := append([]Event(nil), r.events...)
-		r.mu.Unlock()
-		if len(events) >= n || time.Now().After(deadline) {
-			return events
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }

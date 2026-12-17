@@ -39,12 +39,6 @@ func TestBuilderRunnableUsesEventExecution(t *testing.T) {
 	require.NotNil(t, final)
 	require.Equal(t, output.Result, final.Result)
 	require.Equal(t, "答案", text)
-	results, err := r.WithConfig(core.RunnableConfig{MaxConcurrency: 3}).Batch(context.Background(), []any{"一", "二", "三"})
-	require.NoError(t, err)
-	require.Len(t, results, 3)
-	value, err := r.Pipe(core.NewRunnableFunc(func(ctx context.Context, o *AgentOutput) (any, error) { return o.Result, nil })).Invoke(context.Background(), "问题")
-	require.NoError(t, err)
-	require.Equal(t, "答案", value)
 }
 
 func TestBuilderRunnableErrorsAndSharedGate(t *testing.T) {

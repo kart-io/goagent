@@ -10,7 +10,7 @@
 | `StreamRunnable` 的 `OnEnd` | `StreamRunnable.WithFinalValidator` | 能 |
 | `OnToolEnd` | `tools.Pipeline.Post`，`PostDecision.Replace` 可替换结果 | 能 |
 | `OnLLMEnd` | 没有统一入口：工具调用回合只能逐个调用地走 `Pipeline.Pre`，最终回答走 `TurnStopping` | 部分 |
-| `Runnable.WithCallbacks` | 用 `Pipe` 接一个返回 error 的 `RunnableFunc` | 能 |
+| `Runnable.WithCallbacks` | 在 `workflow.Graph` 中接一个返回 error 的 `RunnableFunc` 节点 | 能 |
 
 缺口在 `OnLLMEnd` 原来的位置：模型每次成功响应后，宿主找不到一个统一的地方查看整个响应并拒绝它。下面这些检查目前要么做不到，要么得分两处写：
 

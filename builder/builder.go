@@ -232,11 +232,6 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		retrievalConfig: b.retrievalConfig,
 	}
 
-	// 如果需要则初始化
-	if err := agent.Initialize(ctx); err != nil {
-		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
-	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("agent configurable_agent initialization failed: %w", err)
 	}

@@ -15,7 +15,6 @@ constants                -    # 只有常量声明
 core                     84
 core/budget              87
 core/durable             82
-core/durable/migrate     85
 core/logging             65
 core/middleware          89
 core/observe             94
@@ -26,7 +25,6 @@ errors                   83
 execution                89
 interfaces               90
 llm                      86
-llm/common               83
 llm/providers            88
 mcp/remote               85
 tools                    86
@@ -41,11 +39,13 @@ multiagent               91
 management               80
 management/adapters      84
 management/httpapi       94
+core/durable/migrate     85
+llm/internal/common      83
 
 # 既有单文件门槛
 llm/providers/openai.go  88
 llm/providers/gemini.go  88
-llm/common/base.go       83
+llm/internal/common/base.go 83
 
 # 不计入整体：契约测试套件与 mock 由其他包的测试调用，按包统计恒为低值；scripts 不随库发布
 cache/cachetest                    不计

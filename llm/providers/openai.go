@@ -6,22 +6,21 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/sashabaranov/go-openai"
 
-	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // OpenAIProvider implements LLM interface for OpenAI
 type OpenAIProvider struct {
-	*common.BaseProvider
-	*common.ProviderCapabilities
+	providerCore
 	client *openai.Client
 	// reasoning 表示服务接受 reasoning_effort；不接受时显式推理配置在请求前报错。
 	reasoning bool
@@ -136,8 +135,7 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 	clientConfig.HTTPClient = zeroTemperatureDoer{next: doer}
 
 	return &OpenAIProvider{
-		BaseProvider:            base,
-		ProviderCapabilities:    common.NewProviderCapabilities(spec.capabilities...),
+		providerCore:            providerCore{base: base, caps: common.NewProviderCapabilities(spec.capabilities...)},
 		client:                  openai.NewClientWithConfig(clientConfig),
 		reasoning:               spec.reasoning,
 		thinkingSwitch:          spec.thinkingSwitch,
@@ -227,13 +225,16 @@ func (responseHeaderTimeoutError) Timeout() bool   { return true }
 func (responseHeaderTimeoutError) Temporary() bool { return true }
 
 // convertTools 复用现有 JSON Schema 转换，并采用现代工具协议。
-func (p *OpenAIProvider) convertTools(tools []interfaces.Tool) []openai.Tool {
-	functions := p.convertToolsToFunctions(tools)
+func (p *OpenAIProvider) convertTools(tools []interfaces.Tool) ([]openai.Tool, error) {
+	functions, err := p.convertToolsToFunctions(tools)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]openai.Tool, len(functions))
 	for i := range functions {
 		result[i] = openai.Tool{Type: openai.ToolTypeFunction, Function: &functions[i]}
 	}
-	return result
+	return result, nil
 }
 
 // Embed embeds one text through EmbedBatch.
@@ -251,7 +252,7 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 	if len(texts) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: embedding input is required", p.ProviderName())
 	}
-	model := openai.EmbeddingModel(p.Config.EmbeddingModel)
+	model := openai.EmbeddingModel(p.base.Config.EmbeddingModel)
 	if model == "" {
 		model = openai.AdaEmbeddingV2
 	}
@@ -260,7 +261,7 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 	resp, err := p.client.CreateEmbeddings(ctx, openai.EmbeddingRequest{
 		Input:      texts,
 		Model:      model,
-		Dimensions: p.Config.EmbeddingDimensions,
+		Dimensions: p.base.Config.EmbeddingDimensions,
 	})
 	if err != nil {
 		return nil, wrapProviderError(p.ProviderName(), string(model), openAIProviderError(err, *retryAfter, p.quotaMarkers))
@@ -288,56 +289,35 @@ func validateEmbeddingDimensions(provider shared.Provider, n int) error {
 
 // Provider returns the provider type
 func (p *OpenAIProvider) Provider() shared.Provider {
-	return p.Config.Provider
+	return p.base.Config.Provider
 }
 
 // ModelName returns the model name
 func (p *OpenAIProvider) ModelName() string {
-	return p.GetModel("")
+	return p.base.GetModel("")
 }
 
 // MaxTokens returns the max tokens setting
 func (p *OpenAIProvider) MaxTokens() int {
-	return p.GetMaxTokens(0)
+	return p.base.GetMaxTokens(0)
 }
 
-// convertToolsToFunctions converts our tools to OpenAI function format
-func (p *OpenAIProvider) convertToolsToFunctions(tools []interfaces.Tool) []openai.FunctionDefinition {
+// convertToolsToFunctions converts our tools to OpenAI function format.
+// It returns an error when a tool schema is not a valid JSON object.
+func (p *OpenAIProvider) convertToolsToFunctions(tools []interfaces.Tool) ([]openai.FunctionDefinition, error) {
 	functions := make([]openai.FunctionDefinition, len(tools))
-
 	for i, tool := range tools {
-		functions[i] = openai.FunctionDefinition{
-			Name:        tool.Name(),
-			Description: tool.Description(),
-			Parameters:  p.toolSchemaToJSON(tool.ArgsSchema()),
+		raw := tool.ArgsSchema()
+		schema, err := parseToolSchema(p.ProviderName(), tool.Name(), raw)
+		if err != nil {
+			return nil, err
 		}
-	}
-
-	return functions
-}
-
-// toolSchemaToJSON converts tool schema to JSON schema
-func (p *OpenAIProvider) toolSchemaToJSON(schema interface{}) interface{} {
-	// 处理不同类型的 schema 输入
-	switch s := schema.(type) {
-	case string:
-		// JSON 字符串格式的 schema
-		if s != "" {
-			var result map[string]interface{}
-			if err := json.Unmarshal([]byte(s), &result); err == nil {
-				return result
-			}
+		if strings.TrimSpace(raw) == "" {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
-	case map[string]interface{}:
-		// 已经是 map 格式
-		return s
+		functions[i] = openai.FunctionDefinition{Name: tool.Name(), Description: tool.Description(), Parameters: schema}
 	}
-
-	// 默认返回空 schema
-	return map[string]interface{}{
-		"type":       "object",
-		"properties": map[string]interface{}{},
-	}
+	return functions, nil
 }
 
 // TokenWithMetadata represents a streaming token with additional info

@@ -21,7 +21,7 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -201,7 +201,7 @@ func TestGeminiEmbeddingRealProtocol(t *testing.T) {
 	require.EqualValues(t, 1, requests.Load())
 	env, err := NewGeminiWithOptions(llm.WithAPIKey("test"))
 	require.NoError(t, err)
-	require.Equal(t, "env-embed", env.Config.EmbeddingModel)
+	require.Equal(t, "env-embed", env.EmbeddingModel())
 }
 
 func TestGeminiEmbeddingInvalidResponses(t *testing.T) {
@@ -233,7 +233,7 @@ func TestGeminiEmbeddingDimensionsOverflowRejected(t *testing.T) {
 	defer server.Close()
 	p, err := NewGeminiWithOptions(llm.WithAPIKey("test"), llm.WithBaseURL(server.URL))
 	require.NoError(t, err)
-	p.Config.EmbeddingDimensions = math.MaxInt32 + 1
+	p.base.Config.EmbeddingDimensions = math.MaxInt32 + 1
 	_, err = p.Embed(context.Background(), "sample")
 	require.Error(t, err)
 	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))

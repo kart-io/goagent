@@ -7,7 +7,7 @@ goagent 可以将检索组件（goagent-contrib 中的关键词、向量、混�
 ## 检索增强生成
 
 ```go
-spec := builder.ConfigureForRAG(builder.Spec{
+spec := builder.Spec{
     Client:       client,
     SystemPrompt: "根据参考文档回答问题。",
     Retriever:    retriever,
@@ -15,7 +15,7 @@ spec := builder.ConfigureForRAG(builder.Spec{
         MaxDocuments:    4,
         MaxContextRunes: 12000,
     },
-})
+}
 agent, err := builder.Build(ctx, spec)
 if err != nil {
     return err
@@ -25,7 +25,6 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 
 `retriever` 只需实现 `interfaces.DocumentRetriever.GetRelevantDocuments(ctx, query)`。goagent-contrib 中 `github.com/kart-io/goagent-contrib/retrieval` 的 `retrieval.KeywordRetriever`、`VectorStoreRetriever`、`HybridRetriever` 和 `RerankingRetriever` 都可直接接入，无需依赖某种向量数据库。
 
-便捷函数 `builder.RAGAgent(client, retriever)` 还接受具有 `Retrieve(ctx, query)` 方法的对象，以及 `interfaces.VectorStore`。直接传入向量存储时默认检索前 4 个结果。传入 `nil` 只应用提示词预设，不执行检索；不支持的对象或带类型的 nil 返回配置错误。
 
 行为约定：
 
@@ -35,7 +34,7 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 - `MaxContextRunes` 限制文档正文的 Unicode 字符数，不包括固定提示词与引用编号，也不是 Token 数。超限截断不会破坏中文 UTF-8；原文档保持不变。
 - 检索内容和原始问题分开传给模型；对话记忆保存原问题，不保存扩充后的参考材料。
 - 所有执行入口（`AsRunnable`、`ExecuteStream`、`Start`）都先检索。
-- `builder.ConfigureForRAG(spec)` 只追加计时中间件、设置 `MaxTokens=3000` 与 `Temperature=0.3`，不缓存答案，以免相同问题命中已过期证据。需要缓存时，显式配置能区分用户、会话和知识版本的缓存策略。
+- `Build` 不缓存答案，避免相同问题命中过期证据。需要缓存时，请显式配置区分用户、会话与知识版本的缓存策略。
 
 ### 按租户或权限过滤
 
@@ -71,7 +70,7 @@ spec := builder.Spec{
 | `retrieval_context_runes` | 实际采用的正文字符数 |
 | `retrieval_truncated` | 是否因文档数或字符预算省略了证据 |
 
-检索器实现（BM25、混合检索、重排、Qdrant 等）位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)，均满足 `interfaces.DocumentRetriever`，可直接传给 `RAGAgent` 或 `builder.Spec.Retriever`。
+检索器实现（BM25、混合检索、重排、Qdrant 等）位于 [goagent-contrib/retrieval](https://github.com/kart-io/goagent-contrib/tree/master/retrieval)，均满足 `interfaces.DocumentRetriever`，可直接传给 `builder.Spec.Retriever`。
 
 ## 真实模型 Token 流
 

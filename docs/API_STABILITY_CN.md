@@ -11,7 +11,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 - `builder`、`builder/contextpolicy`
 - `core` 及其执行子包（`durable`、`budget`、`session`、`observe`、`logging`、`middleware`、`state`、`usage`）
 - `workflow`
-- `llm`、`llm/common`、`llm/providers`
+- `llm`、`llm/providers`
 - `tools` 及其治理子包（`policy`、`spill`、`toolargs`、`middleware`）
 - `interfaces`、`errors`、`execution`、`mcp/remote`、`constants`
 
@@ -19,7 +19,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 实验性包
 
-其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness/env`、`cache`、`codec`、`parsers`、`store`、`skills`、`plugin`、`revision`、`observability`、`utils`、`testing`、`core/flow` 以及 `tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）。
+其余公开包均为**实验性**，包括 `memory`、`management`、`multiagent`、`a2a`、`harness/env`、`cache`、`codec`、`store`、`skills`、`plugin`、`revision`、`observability`、`utils`、`testing`、`core/flow`、`core/durable/migrate`（一次性迁移工具）以及 `tools/` 下的内置工具实现（`compute`、`http`、`search`、`shell`、`skill`）。
 
 其中 `memory` 与 `management` 作为主仓孵化中的大型实验性模块，在 v1.0 周期明确保持实验性（不纳入 v1 兼容承诺），待 API 收敛后再决定升稳或独立分仓。
 
@@ -27,15 +27,16 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 稳定包的规则
 
-**v1.0 之前**
+**v1.0 之前（Clean Break）**
 
-1. 导出 API 不能一步删除或不兼容地修改。先标注 `// Deprecated: use X instead.`，并**至少保留一个次版本**后再删除。
-2. 确实无法走弃用期的破坏性变更（如安全修复），PR 须加 `breaking-change` 标签，并在 CHANGELOG“破坏性变更”下写迁移步骤。
+1. 删除或不兼容修改一步到位：同一提交更新仓库内全部调用方、测试与文档。不加 `// Deprecated:` 标记、包装或别名，也没有缓冲期。
+2. PR 加 `breaking-change` 标签，CHANGELOG 写“破坏性变更（稳定包 X）”，含迁移步骤与原因。
+3. 稳定包被删除的导出名登记到 `scripts/apicheck/retired_api.go`，防止回流。
 
 **v1.0 起**
 
-1. v1 内稳定包的导出 API 不做不兼容变更，删除只在新主版本（`/v2`）中进行。
-2. 已弃用的 API 保留到下一个主版本。
+1. v1 内稳定包的导出 API 不得删除或改签名。确需破坏时发布新主版本（`/v2`），v1 内不使用 `Deprecated` 标记。
+2. 新导出符号进入稳定包前须通过[v1 后新增导出符号](#v1-后新增导出符号)的检查。
 
 **始终适用**
 
@@ -54,6 +55,22 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 | `alias` | 类型别名，如 `codec/json.RawMessage` | 别名指向，永不改变 |
 
 所有此类暴露都登记在 [`scripts/api-exposure.txt`](../scripts/api-exposure.txt)。新增暴露未登记、或已登记条目不再被暴露，检查都会失败。
+
+## 第三方类型暴露
+
+部分稳定签名直接使用第三方模块的类型。这些类型原样保留，不做 goagent 包装，调用方可直接传入。goagent 跟随上游主版本：下表依赖的 major 升级视同 goagent 的 major 决策。`scripts/exposurecheck` 与 `scripts/api-exposure.txt` 只覆盖 goagent 自身模块内的类型，因此本表是第三方暴露的登记处。
+
+| 包 | 符号 | 第三方类型 | 模块（go.mod） |
+|---|---|---|---|
+| `mcp/remote` | `Connect`、`ConnectWithOptions`、`Tools`、`PrincipalFromMeta`、`InputHandler`、`InputRequiredError.Continue` | `mcp.Transport`、`*mcp.ClientSession`、`*mcp.ClientOptions`、`mcp.Meta`、`mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
+| `execution` | `Config.Tracer`、`Scope.Tracer` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
+| `core/observe` | `WithTracer`、`TracerFromContext` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
+
+稳定签名新增第三方类型，或所列类型的模块变化时，须在同一 PR 更新本表。
+
+## v1 后新增导出符号
+
+新导出符号默认放入实验性包，只有存在下游使用方或本仓库生产使用方时才进入稳定包。给稳定接口加方法属于破坏性变更，因此只有一个实现方的接口，须在冻结前确认方法集。
 
 ## 强制执行
 
@@ -74,3 +91,6 @@ bash scripts/check_api_compat.sh v0.55.0    # 与指定版本比较
 - [x] 稳定包的包注释与导出标识符有英文 godoc。
 - [x] 面向用户的指南有英文版。
 - [x] 稳定包覆盖率持续满足 `scripts/check_coverage.sh` 的门槛。
+- [x] 第三方类型暴露已登记（见上表）。
+- [x] 只有单一实现的稳定接口已在 godoc 标注（`interfaces.LongTermMemory`、`interfaces.VectorStore`）。
+- [x] [v1.0 收缩方案](design/V1_API_CONTRACTION_PLAN.md)中的稳定包清单变化已落地（`llm/common` 移入 `llm/internal/common`，`core/durable/migrate` 降为实验性；共 24 个稳定包）。

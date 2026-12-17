@@ -37,8 +37,8 @@ func TestOpenAICompatiblePresetsDefaults(t *testing.T) {
 			p, err := tc.new(agentllm.WithAPIKey("key"))
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, p.Provider())
-			require.Equal(t, tc.baseURL, p.Config.BaseURL)
-			require.Equal(t, tc.model, p.Config.Model)
+			require.Equal(t, tc.baseURL, p.base.Config.BaseURL)
+			require.Equal(t, tc.model, p.base.Config.Model)
 			require.True(t, agentllm.HasToolStreaming(p))
 			require.True(t, p.HasCapability(agentllm.CapabilityToolStreaming))
 			// Embed 固定使用 OpenAI 的向量模型，兼容服务不声明该能力。
@@ -57,10 +57,10 @@ func TestOpenAICompatiblePresetsRequireAPIKey(t *testing.T) {
 }
 
 func TestOllamaPresetWithoutAPIKey(t *testing.T) {
-	p, err := NewOllamaClientSimple("qwen3")
+	p, err := NewOllamaWithOptions(agentllm.WithModel("qwen3"))
 	require.NoError(t, err)
-	require.Equal(t, "qwen3", p.Config.Model)
-	require.NotEmpty(t, p.Config.APIKey)
+	require.Equal(t, "qwen3", p.base.Config.Model)
+	require.NotEmpty(t, p.base.Config.APIKey)
 }
 
 // 兼容服务不接受 reasoning_effort：构造与单次请求中的显式推理配置都在发出请求前报错。

@@ -79,6 +79,10 @@ type Store struct {
 	owners  map[string]*hold
 	holders sync.WaitGroup
 
+	// bgCtx 约束后台续约与清理的在途调用，Close 停止后台时取消，避免慢后端拖住关停。
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+
 	closing   chan struct{}
 	stop      chan struct{}
 	renewDone chan struct{}
@@ -132,7 +136,8 @@ func New(cfg Config) (*Store, error) {
 		host, _ := os.Hostname()
 		cfg.Owner = fmt.Sprintf("%s:%d", host, os.Getpid())
 	}
-	s := &Store{cfg: cfg, gates: map[string]*gate{}, owners: map[string]*hold{}, closing: make(chan struct{}), stop: make(chan struct{}), renewDone: make(chan struct{}), closeDone: make(chan struct{})}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	s := &Store{cfg: cfg, bgCtx: bgCtx, bgCancel: bgCancel, gates: map[string]*gate{}, owners: map[string]*hold{}, closing: make(chan struct{}), stop: make(chan struct{}), renewDone: make(chan struct{}), closeDone: make(chan struct{})}
 	go s.background()
 	return s, nil
 }
@@ -154,6 +159,18 @@ func (s *Store) report(op string, err error) {
 
 func (s *Store) opContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), s.cfg.OpTimeout)
+}
+
+// bgOpContext 给后台续约与清理使用，Close 取消 bgCtx 后在途调用随之结束。
+func (s *Store) bgOpContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(s.bgCtx, s.cfg.OpTimeout)
+}
+
+// reportBackground 在后台被 Close 取消后不再上报，避免关停时产生伪错误。
+func (s *Store) reportBackground(op string, err error) {
+	if s.bgCtx.Err() == nil {
+		s.report(op, err)
+	}
 }
 
 func lockUnavailable(ctx context.Context) error {
@@ -304,6 +321,10 @@ func (s *Store) tryAcquire(caller context.Context, l Lease) (bool, error) {
 func (s *Store) release(l Lease) {
 	ctx, cancel := s.opContext()
 	defer cancel()
+	s.releaseWith(ctx, l)
+}
+
+func (s *Store) releaseWith(ctx context.Context, l Lease) {
 	s.report("delete_lease", s.cfg.Backend.ReleaseLease(ctx, l))
 }
 
@@ -454,8 +475,8 @@ func (s *Store) background() {
 			lastCleanup = s.now()
 			// 持久操作 ID 由执行键派生，崩溃留下的租约可能永远不会再被获取；
 			// 删除是安全的，旧持有者写入时因令牌不存在而被拒。
-			ctx, cancel := s.opContext()
-			s.report("cleanup", s.cfg.RenewBackend.DeleteExpiredLeases(ctx, s.cfg.ExpiredGrace))
+			ctx, cancel := s.bgOpContext()
+			s.reportBackground("cleanup", s.cfg.RenewBackend.DeleteExpiredLeases(ctx, s.cfg.ExpiredGrace))
 			cancel()
 		}
 	}
@@ -473,16 +494,19 @@ func (s *Store) renew() {
 	if len(leases) == 0 {
 		return
 	}
-	ctx, cancel := s.opContext()
+	ctx, cancel := s.bgOpContext()
 	defer cancel()
-	s.report("renew", s.cfg.RenewBackend.RenewLeases(ctx, leases, s.cfg.LeaseTTL))
+	s.reportBackground("renew", s.cfg.RenewBackend.RenewLeases(ctx, leases, s.cfg.LeaseTTL))
 }
 
 // Close rejects new Locks, waits until ctx ends for current holders to unlock,
-// then stops renewal and releases the remaining leases. It does not close the
-// Backend. On timeout it returns the ctx error, and later writes of holders
-// still running may fail because their lease was taken over; a goroutine keeps
-// waiting for them until they all unlock. A concurrent or later Close only waits
+// then stops renewal and releases the remaining leases within one shared budget
+// of OpTimeout, so Close takes at most about the wait ctx allows plus OpTimeout
+// however many leases remain. Leases not released in time expire after
+// LeaseTTL. It does not close the Backend. On timeout it returns the ctx
+// error, and later writes of holders still running may fail because their
+// lease was taken over; a goroutine keeps waiting for them until they all
+// unlock. A concurrent or later Close only waits
 // for that first Close to finish its cleanup: it returns nil even if the first
 // one timed out, so nil from it does not mean every holder has unlocked.
 func (s *Store) Close(ctx context.Context) error {
@@ -513,6 +537,7 @@ func (s *Store) Close(ctx context.Context) error {
 		s.report("close", fmt.Errorf("关闭超时，仍有持有者未解锁，其租约将被强制释放: %w", err))
 	}
 	close(s.stop)
+	s.bgCancel()
 	<-s.renewDone
 	s.mu.Lock()
 	remaining := make([]Lease, 0, len(s.owners))
@@ -521,8 +546,14 @@ func (s *Store) Close(ctx context.Context) error {
 		remaining = append(remaining, h.lease)
 	}
 	s.mu.Unlock()
-	for _, l := range remaining {
-		s.release(l)
+	releaseCtx, cancel := s.opContext()
+	defer cancel()
+	for i, l := range remaining {
+		if releaseCtx.Err() != nil {
+			s.report("close", fmt.Errorf("释放预算用尽，%d 个租约未释放，将在 LeaseTTL 后过期: %w", len(remaining)-i, releaseCtx.Err()))
+			break
+		}
+		s.releaseWith(releaseCtx, l)
 	}
 	return err
 }

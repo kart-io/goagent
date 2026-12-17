@@ -11,12 +11,12 @@ import (
 
 func (p *OpenAIProvider) reasoningEffort(req *llm.CompletionRequest) (string, error) {
 	if !p.reasoning {
-		if c := p.ResolveReasoning(req); p.thinkingNoneOnly && c != nil && c.Effort == "none" && !c.BudgetSet {
+		if c := p.base.ResolveReasoning(req); p.thinkingNoneOnly && c != nil && c.Effort == "none" && !c.BudgetSet {
 			return c.Effort, nil
 		}
-		return "", p.RejectReasoning(req)
+		return "", p.base.RejectReasoning(req)
 	}
-	c := p.ResolveReasoning(req)
+	c := p.base.ResolveReasoning(req)
 	if c == nil {
 		return "", nil
 	}
@@ -30,7 +30,7 @@ func (p *OpenAIProvider) reasoningEffort(req *llm.CompletionRequest) (string, er
 }
 
 func (p *GeminiProvider) thinkingConfig(req *llm.CompletionRequest) (*genai.ThinkingConfig, error) {
-	c := p.ResolveReasoning(req)
+	c := p.base.ResolveReasoning(req)
 	if c == nil {
 		return nil, nil
 	}

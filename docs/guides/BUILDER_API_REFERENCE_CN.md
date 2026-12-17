@@ -2,7 +2,7 @@
 
 [English](BUILDER_API_REFERENCE.md) | [中文](BUILDER_API_REFERENCE_CN.md)
 
-`builder` 包的声明式 `Spec` 及其配置分组、预设函数与 `ConfigurableAgent` 速查，按用途分组。签名以 `go doc github.com/kart-io/goagent/builder` 为准；设计说明见 [builder README](../../builder/README_CN.md)，入门见[快速入门](QUICKSTART_CN.md)。
+`builder` 包的声明式 `Spec` 及其配置分组与 `ConfigurableAgent` 速查，按用途分组。签名以 `go doc github.com/kart-io/goagent/builder` 为准；设计说明见 [builder README](../../builder/README_CN.md)，入门见[快速入门](QUICKSTART_CN.md)。
 
 ## 创建
 
@@ -20,8 +20,8 @@
 | `Spec.SystemPrompt`（`string`） | 空 | 系统提示词 |
 | `Spec.Tools`（`[]interfaces.Tool`） | 无 | 提供给模型的工具（与 `Spec.Dispatcher` 互斥）；nil 工具、空白工具名与重名会被拒绝 |
 | `Spec.Dispatcher`（`*tools.Dispatcher`） | 无 | 统一工具派发器（与 `Spec.Tools` 互斥） |
-| `Loop.MaxIterations`（`int`） | 0（不限；快捷构造函数与预设用 10） | 模型请求上限，包含最终回答；0 表示不限，负数被拒绝。用尽时返回 `*builder.LoopExhaustedError`（`errors.KindRateLimited`） |
-| `Loop.Timeout`（`time.Duration`） | 0（不限；快捷构造函数与预设用 5 分钟） | 单次执行超时，排队等待会话串行锁也计入 |
+| `Loop.MaxIterations`（`int`） | 0（不限） | 模型请求上限，包含最终回答；0 表示不限，负数被拒绝。用尽时返回 `*builder.LoopExhaustedError`（`errors.KindRateLimited`） |
+| `Loop.Timeout`（`time.Duration`） | 0（不限） | 单次执行超时，排队等待会话串行锁也计入 |
 | `Model.MaxTokens`（`int`） | 未设置，沿用客户端配置 | 模型最大输出 Token；负数被拒绝 |
 | `Model.Temperature`（`float64`）+ `Model.TemperatureSet`（`bool`） | 未设置，沿用客户端配置 | 采样温度，设置 `TemperatureSet: true` 显式发送（支持 `0`）；Spec 中的值优先于客户端配置；超出 [0, 2] 被拒绝 |
 | `Output.OutputFormat`（`OutputFormat`） | `OutputFormatDefault` | 在系统提示词后追加格式说明：`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`；其他值被拒绝 |
@@ -195,36 +195,18 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 
 | 字段（`Spec`） | 说明 |
 |---|---|
-| `Spec.Middleware`（`[]middleware.Middleware`） | `core/middleware` 中间件链，如 `NewLoggingMiddleware`、`NewTimingMiddleware`、`NewRateLimiterMiddleware` |
+| `Spec.Middleware`（`[]middleware.Middleware`） | `core/middleware` 中间件链，如 `NewLoggingMiddleware`、`NewTimingMiddleware` |
 | `Identity.UsageHook`（`budget.UsageHook`） | 按次只读接收模型用量；只读执行事件经调用 ctx 上的 `observe.WithObserver(ctx, observer)` 获取 |
 | `Spec.ErrorHandler`（`func(error) error`） | 包装或替换执行错误 |
 | `Spec.Metadata`（`map[string]any`） | Agent 元数据 |
-
-## 场景预设与快速函数
-
-| 函数 | 配置内容 |
-|---|---|
-| `ConfigureForRAG(spec Spec) Spec` | 计时中间件，MaxTokens 3000，Temperature 0.3 |
-| `ConfigureForChatbot(spec Spec) Spec` | 限流（每分钟 20 次）与输入长度校验，Temperature 0.8 |
-| `ConfigureForAnalysis(spec Spec) Spec` | 计时与输出结构化中间件，Temperature 0.1，MaxIterations 20 |
-| `QuickAgent(client, systemPrompt)` | 仅系统提示词 |
-| `ChatAgent(client, userName)` | 聊天提示词 + `ConfigureForChatbot` |
-| `RAGAgent(client, retriever)` | `ConfigureForRAG` + 检索；`retriever` 可为 `DocumentRetriever`、带 `Retrieve` 方法的对象或 `VectorStore`（取前 4 条），nil 时只有提示词 |
-| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`，数据源写入元数据 `data_source` |
-| `WorkflowAgent(client, workflows)` | 日志、熔断与校验中间件，MaxIterations 15 |
-| `MonitoringAgent(client, checkInterval)` | 限流与计时中间件，MaxIterations 100，Temperature 0.3 |
-| `ResearchAgent(client, sources)` | 计时中间件，MaxTokens 4000，Temperature 0.5，MaxIterations 15 |
-
-快速函数返回 `*ConfigurableAgent`，参数写入元数据（`user_name`、`data_source`、`workflows`、`check_interval`、`sources`）。
 
 ## ConfigurableAgent
 
 | 方法 | 说明 |
 |---|---|
-| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | 推荐入口：`Invoke`、`Stream`、`Batch`、`Pipe`；接受任意 `llm.Client` |
+| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | 推荐入口：`Invoke`、`Stream`；接受任意 `llm.Client` |
 | `ExecuteStream(ctx, input) (<-chan AgentEvent, error)` | 同一事件源的通道形式 |
 | `Start(ctx, input) *Handle` | 进程内后台运行；`Handle` 提供 `Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`、`PendingInputs`。只支持原生工具流，不是持久后台调度服务 |
-| `Initialize(ctx)`、`Shutdown(ctx)` | 生命周期；Build 已调用 Initialize |
 | `GetState()`、`GetMetrics()` | 当前 `*state.UnifiedState` 与指标（`mechanical_cells` 为机械单元数） |
 
 同一 Agent 的所有执行入口按会话串行；跨会话并发应创建独立 Agent。入口行为对照见[执行契约](EXECUTION_CONTRACT_CN.md)。

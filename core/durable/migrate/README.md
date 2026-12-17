@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-Online `durable.Do/InspectOperation` accepts only `goagent-operation-v2`. This package is a one-off conversion tool that the host calls explicitly. The executor never calls it automatically; it runs no business callbacks, does not clear logs, and does not change JSON encoding rules.
+Online `durable.Do/InspectOperation` accepts only `goagent-operation-v2`. This package is an experimental one-off conversion tool, outside the stable API promise, that the host calls explicitly. The executor never calls it automatically; it runs no business callbacks, does not clear logs, and does not change JSON encoding rules.
 
 Migration steps:
 

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,48 +24,5 @@ func TestToChannelGeneratorPanicDoesNotKillProcess(t *testing.T) {
 		require.Len(t, chunks, 2)
 		require.Equal(t, 1, chunks[0].Data)
 		requirePanicError(t, chunks[1].Error, "generator boom", "TestToChannelGeneratorPanicDoesNotKillProcess")
-	})
-}
-
-// Batch 的 worker goroutine 中 invoker panic 时进程不得退出：该输入得到 PanicError，其他输入照常完成。
-func TestBatchInvokerPanicDoesNotKillProcess(t *testing.T) {
-	panictest.Run(t, func(t *testing.T) {
-		outputs, err := NewBaseRunnable[int, int]().Batch(context.Background(), []int{1, 2, 3}, func(_ context.Context, in int) (int, error) {
-			if in == 2 {
-				panic("batch boom")
-			}
-			return in * 10, nil
-		})
-		requirePanicError(t, err, "batch boom", "TestBatchInvokerPanicDoesNotKillProcess")
-		require.Equal(t, 10, outputs[0])
-		require.Equal(t, 30, outputs[2])
-	})
-}
-
-// panicStreamRunnable 的 Stream 同步 panic，模拟宿主实现的 Runnable。
-type panicStreamRunnable struct{ *RunnableFunc[any, any] }
-
-func (panicStreamRunnable) Stream(context.Context, any) (<-chan StreamChunk[any], error) {
-	panic("stream boom")
-}
-
-// Pipe 与 Sequence 在 goroutine 中调用下游 Stream：panic 转为流错误，进程不得退出。
-func TestPipeAndSequenceStreamPanicDoesNotKillProcess(t *testing.T) {
-	panictest.Run(t, func(t *testing.T) {
-		identity := NewRunnableFunc(func(_ context.Context, in any) (any, error) { return in, nil })
-		bad := panicStreamRunnable{RunnableFunc: identity}
-		for name, r := range map[string]Runnable[any, any]{
-			"pipe":     NewRunnablePipe[any, any, any](identity, bad),
-			"sequence": NewRunnableSequence(identity, bad),
-		} {
-			stream, err := r.Stream(context.Background(), 1)
-			require.NoError(t, err, name)
-			var last StreamChunk[any]
-			for chunk := range stream {
-				last = chunk
-			}
-			requirePanicError(t, last.Error, "stream boom", "panicStreamRunnable.Stream")
-			require.False(t, errors.Is(last.Error, context.Canceled), name)
-		}
 	})
 }

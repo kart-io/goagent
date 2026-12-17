@@ -109,7 +109,7 @@ found, err := mem.Recall(ctx, memory.Query{Text: query, K: 5})
 
 | 已删除 | 迁移方式 |
 |---|---|
-| 链式 Builder（`NewSimpleBuilder`、`AgentBuilder`、全部 `With*` 构建方法）；`execution.ConfigureBuilder`、`execution.NewGovernedBuilder`；`errors.AgentError`、`errors.Code*` 与集中式 `errors.Err*` | 声明式 `builder.Build(ctx, builder.Spec{...})` 及预设（`builder.ConfigureForRAG`/`ConfigureForChatbot`/`ConfigureForAnalysis`）；`execution.ConfigureSpec` 与 `execution.NewGovernedSpec`；`plugin.Compose(ctx, host, hostSpec, opts...)`；4 文件零依赖错误内核（`errors.Kind*`、`*errors.Error`），领域哨兵归属各自所属包 |
+| 链式 Builder（`NewSimpleBuilder`、`AgentBuilder`、全部 `With*` 构建方法）；`execution.ConfigureBuilder`、`execution.NewGovernedBuilder`；`errors.AgentError`、`errors.Code*` 与集中式 `errors.Err*` | 声明式 `builder.Build(ctx, builder.Spec{...})` ；`execution.ConfigureSpec` 与 `execution.NewGovernedSpec`；`plugin.Compose(ctx, host, hostSpec, opts...)`；4 文件零依赖错误内核（`errors.Kind*`、`*errors.Error`），领域哨兵归属各自所属包 |
 | `core/checkpoint` 整包（`Checkpointer`、`NewInMemorySaver`、`DistributedCheckpointer` 等）；`WithCheckpointer`、`WithAutoSaveEnabled`、`AgentConfig.EnableAutoSave`；`errors.NewStateCheckpointError` | `Shutdown` 不再保存状态。状态跨进程恢复设置 `Context.SessionLog` + `Context.SessionState: true`，状态类型须实现 `MarshalJSON`/`UnmarshalJSON`；会话历史设置 `Context.SessionLog`，崩溃恢复用 `core/durable`（`durable.NewRun`）与 `Identity.DurableScope`，图级暂停与恢复用 `workflow.CompileDurable` |
 | `core/execution` 整包（`Runtime`、`NewRuntime`、`RuntimeManager`、`ToolWithRuntime` 等）；`core/middleware.MiddlewareRequest.Runtime` | 中间件读取 `State` 与 `Metadata`；宿主装配用顶层 `execution.Scope`，见[宿主接入](HOST_INTEGRATION_CN.md) |
 | `core.InterruptManager`、`InterruptableExecutor`、`InterruptConfig` 等 | 持久图的 `ApprovalNodes` 或 `durable.Await[T]`，见[人工介入](HUMAN_IN_THE_LOOP_CN.md)及 `examples/human-in-the-loop`、`examples/human-in-the-loop-interrupt` |
@@ -127,9 +127,18 @@ found, err := mem.Recall(ctx, memory.Query{Text: query, K: 5})
 | `tools/middleware.WithoutInputLogging`、`WithoutOutputLogging` | 默认已不记录参数与结果；需要记录时用 `WithInputLogging`、`WithOutputLogging` |
 | `constants` 中无引用的常量（含 `store.go` 全部常量） | 在调用方所属包内定义 |
 | `testing/testutil` | 使用标准库 `testing` 断言，或 `testing/mocks` |
-| `core` 的 `Chain`、`BaseChain`、`ChainableAgent`、`Orchestrator`、`PluginRegistry`、`LifecycleManager`、`TimeoutConfig` | 组合用 `core.RunnablePipe`/`RunnableSequence` 或 `workflow`；多 Agent 用 `multiagent` |
+| `core` 的 `Chain`、`BaseChain`、`ChainableAgent`、`Orchestrator`、`PluginRegistry`、`LifecycleManager`、`TimeoutConfig` | 组合用 `workflow`；多 Agent 用 `multiagent` |
 | `tools` 的 `ToolRuntime`、`RuntimeToolAdapter`、`UserInfoTool`、`SavePreferenceTool`、`UpdateStateTool` | 工具所需数据经 `context.Context` 或构造时注入；`StreamWriter` 进度推送没有替代 |
 | 示例 `examples/integration/{human-in-loop,langchain-phase1,langchain-complete}`、`examples/advanced/tool-runtime` | 人工介入见上述 HITL 示例 |
+
+## Builder 预设、内置中间件与生命周期方法
+
+| 已删除 | 迁移方式 |
+|---|---|
+| `builder.ConfigureForRAG`、`ConfigureForChatbot`、`ConfigureForAnalysis`；`QuickAgent`、`RAGAgent`、`ChatAgent` | 直接写显式的 `builder.Spec` 并调用 `builder.Build`；检索设置 `Spec.Retriever` 与 `Spec.Retrieval`（见 [RAG 指南](GROUNDED_RAG_AND_STREAMING_CN.md)） |
+| `core/middleware` 的 `NewRateLimiterMiddleware`、`NewCircuitBreakerMiddleware`、`NewValidationMiddleware`、`NewTransformMiddleware`、`NewAuthenticationMiddleware`、`NewDynamicPromptMiddleware`、`NewRandomDelayMiddleware` 与 `ErrCircuitOpen` | 保留 `NewLoggingMiddleware`、`NewTimingMiddleware`；其他策略由宿主自行实现 `middleware.Middleware`；工具调用限流用 `tools/middleware.RateLimit` |
+| `ConfigurableAgent.Initialize`、`Shutdown` | `Build` 返回即可用的 Agent，Agent 不持有需要关闭的资源；宿主自行关闭其创建的 `Store`、`Budget` 与 `Scope` |
+| `state.SessionNarrative`、`UnifiedState.Narrative()` | 叙事平面改为内部实现；用 `UnifiedState.Anchor()` 读取锚点 |
 
 ## 保留的现行契约
 

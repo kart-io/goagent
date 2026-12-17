@@ -35,7 +35,6 @@ var migratedConstantOwners = map[string]string{
 	"core/session/TypeUserMessage":           "constants.SessionEventUserMessage",
 	"llm/providers/OllamaBaseURL":            "constants.OllamaBaseURL",
 	"multiagent/Finish":                      "constants.MultiagentFinish",
-	"tools/defaultApprovalTimeout":           "constants.DefaultApprovalTimeout",
 	"tools/resumableAttempts":                "constants.DefaultResumableToolAttempts",
 	"tools/spill/ToolReadSpill":              "constants.ToolReadSpill",
 	"tools/spill/defaultReadLimit":           "constants.DefaultSpillReadLimitLines",

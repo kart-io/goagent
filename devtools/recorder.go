@@ -98,7 +98,7 @@ func (r *Recorder) write() {
 			r.err = errors.Join(r.err, r.owned.Close())
 		}
 	}()
-	// 宿主提供的 Writer 在本 goroutine 中 panic 时，经全局 PanicHandler 转换后由 Close 返回；之后的事件不再写出。
+	// 宿主提供的 Writer 在本 goroutine 中 panic 时，转为错误后由 Close 返回；之后的事件不再写出。
 	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &r.err)
 	for e := range r.queue {
 		if r.err != nil {

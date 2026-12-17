@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,28 +37,4 @@ func TestSimplifiedAPI(t *testing.T) {
 		var _ *ConfigurableAgent = agent
 	})
 
-	t.Run("Quick builders 使用简化类型", func(t *testing.T) {
-		client := NewMockLLMClient("test response")
-
-		// 所有 quick builders 现在应该返回 ConfigurableAgent
-		agents := make([]*ConfigurableAgent, 0)
-
-		agent1, err := QuickAgent(context.Background(), client, "quick prompt")
-		require.NoError(t, err)
-		agents = append(agents, agent1)
-
-		agent2, err := RAGAgent(context.Background(), client, nil)
-		require.NoError(t, err)
-		agents = append(agents, agent2)
-
-		agent3, err := ChatAgent(context.Background(), client, "Alice")
-		require.NoError(t, err)
-		agents = append(agents, agent3)
-
-		// 验证所有 agents 都创建成功
-		assert.Equal(t, 3, len(agents))
-		for i, agent := range agents {
-			assert.NotNil(t, agent, "Agent %d should not be nil", i)
-		}
-	})
 }

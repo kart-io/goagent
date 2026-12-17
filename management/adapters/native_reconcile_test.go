@@ -602,7 +602,7 @@ func TestNestedMemberReconcileReachesInnerWrite(t *testing.T) {
 				if err != nil {
 					return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 				}
-				return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: agent.AsRunnable(), Close: agent.Shutdown}, nil
+				return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: agent.AsRunnable(), Close: func(context.Context) error { return nil }}, nil
 			}}
 			members, err := multiagent.HandoffTools(member)
 			require.NoError(t, err)

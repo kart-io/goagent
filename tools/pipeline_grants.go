@@ -172,11 +172,12 @@ func (p *Pipeline) grantSnapshot(tenantID, sessionID string) []hookGrant {
 
 // addGrants 登记会话授权。按（钩子名, 摘要）幂等，先登记者为准、不延长有效期，回放的审批可以重复登记。
 func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookAsk) error {
+	principal, ok := grantPrincipal(ctx)
+	gen := p.revokeGeneration()
 	var expiresAt time.Time
 	if p.GrantTTL > 0 {
 		expiresAt = execscope.Now(ctx).Add(p.GrantTTL)
 	}
-	principal, ok := grantPrincipal(ctx)
 	delegation := slices.Clone(principal.DelegationChain)
 	added := make([]hookGrant, len(asks))
 	for i, a := range asks {
@@ -207,13 +208,24 @@ func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookA
 			return err
 		}
 	}
-	p.addMemoryGrants(ctx, principal.TenantID, sessionID, added)
+	p.addMemoryGrants(ctx, principal.TenantID, sessionID, added, gen)
 	return nil
 }
 
-func (p *Pipeline) addMemoryGrants(ctx context.Context, tenantID, sessionID string, added []hookGrant) {
+func (p *Pipeline) revokeGeneration() uint64 {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
+	return p.revokeGen
+}
+
+// addMemoryGrants 登记内存授权。gen 是 addGrants 开始时的撤销代际：写存储期间发生过撤销则放弃登记，
+// 否则会留下已被撤销的内存授权；存储中的记录由撤销方的存储清理或之后的写入决定。
+func (p *Pipeline) addMemoryGrants(ctx context.Context, tenantID, sessionID string, added []hookGrant, gen uint64) {
+	p.grantsMu.Lock()
+	defer p.grantsMu.Unlock()
+	if p.revokeGen != gen {
+		return
+	}
 	v, _ := p.grants.LoadOrStore(grantStorageID(tenantID, sessionID), &grantSet{})
 	set := v.(*grantSet)
 	set.mu.Lock()
@@ -307,6 +319,7 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 	hasFilter := ok && (principal.TenantID != "" || principal.Subject != "" || len(principal.DelegationChain) > 0)
 	id := grantStorageID(principal.TenantID, sessionID)
 	p.grantsMu.Lock()
+	p.revokeGen++
 	if !hasFilter {
 		p.grants.Delete(id)
 	} else if v, exists := p.grants.Load(id); exists {
@@ -365,10 +378,11 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 // returns the number of grant entries removed; GrantStore drops expired
 // entries whenever it is written. It does not modify or cancel in-flight
 // approvals; expired grants cannot allow calls even before they are pruned.
-func (p *Pipeline) PruneGrants() int {
+// Expiry is judged by the execution-scope clock of ctx, as on the grant paths.
+func (p *Pipeline) PruneGrants(ctx context.Context) int {
 	p.grantsMu.Lock()
 	defer p.grantsMu.Unlock()
-	now := interfaces.SystemClock().Now()
+	now := execscope.Now(ctx)
 	removed := 0
 	p.grants.Range(func(key, value any) bool {
 		set := value.(*grantSet)

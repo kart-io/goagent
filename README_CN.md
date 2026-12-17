@@ -23,7 +23,7 @@ GoAgent 是嵌入 Go 业务服务的可恢复、可计量、可观测 Agent 执�
 
 | 仓库 | 定位 | 兼容说明 |
 | --- | --- | --- |
-| `goagent`（`v0.72+`） | 执行内核（26 个[稳定包](docs/API_STABILITY_CN.md)） | 正向 `v1.0.0` 收敛；`memory`、`management`、`harness/env` 仍属实验面 |
+| `goagent`（`v0.72+`） | 执行内核（24 个[稳定包](docs/API_STABILITY_CN.md)） | 正向 `v1.0.0` 收敛；`memory`、`management`、`harness/env` 仍属实验面 |
 | `goagent-contrib` | 外部存储与后端适配（Postgres `durable.Store`、Redis、Qdrant、检索器） | 升级时与 `goagent` 对应次版本对齐 |
 | `goagent-harness` | Preset 装配、沙箱策略、权限模板与编码工具 | 固定至已验证的 `goagent` 版本；本地联调用 `go.work` |
 | `goagent-examples` | 端到端业务场景与实模评测 | 消费上述仓库的独立业务示范 |
@@ -64,7 +64,7 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 # -> "Node": "__end__", "Done": true, "status": "accepted", "text": "人工修订后的草稿"
 ```
 
-> **项目状态**：GoAgent 正在向 `v1.0.0` 收敛。26 个执行路径稳定包遵循 [API 稳定性策略](docs/API_STABILITY_CN.md)，破坏性变更与迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
+> **项目状态**：GoAgent 正在向 `v1.0.0` 收敛。24 个执行路径稳定包遵循 [API 稳定性策略](docs/API_STABILITY_CN.md)，破坏性变更与迁移说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 渐进式接入路径
 
@@ -79,7 +79,7 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 ## 特性
 
 - **Skills 加载**：独立的只读 `skills.Catalog` 提供元数据、正文和附属资源读取，可选 `load_skill` 工具适配。见 [Skills 指南](docs/guides/SKILLS_CN.md)。
-- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream`、`Batch`、`Pipe` 共用同一执行源，工具、检索、中间件与钩子走同一路径。
+- **统一执行入口**：`agent.AsRunnable()` 的 `Invoke`、`Stream` 共用同一执行源，工具、检索、中间件与钩子走同一路径。
 - **原生工具循环**：模型在一次流式请求中选择工具或直接回答（OpenAI、DeepSeek、Gemini、Anthropic Provider 及 Kimi、SiliconFlow、Ollama 预设）；可选并发工具调用与直接返回工具。
 - **循环扩展点**：PreStep、Request、RequestError、Response、TurnStopping 钩子，提示词段落与上下文，以及接受 Steer/Inject/Redirect/Followup 的运行句柄 `Handle`。
 - **持久执行**：`core/durable` 记录模型回合与工具调用；`workflow.Graph` 编译带分支、并行汇合、有界循环与审批恢复的类型化图。
@@ -203,12 +203,21 @@ return ctx.Err()
 
 其他事件类型有 `sources`、`step`（如 `tool_start`/`tool_end`）与 `usage`；`usage` 是累计快照。参见[快速入门](docs/guides/QUICKSTART_CN.md)与[执行契约](docs/guides/EXECUTION_CONTRACT_CN.md)。
 
-### 预配置 Agent
+### 常用配置
+
+所有 Agent 都是显式的 `builder.Spec`，没有预设或快捷构造函数。
 
 ```go
-agent, err := builder.QuickAgent(ctx, client, "你是一个有帮助的助手。")
-chat, err := builder.ChatAgent(ctx, client, "Alice")
-rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetriever
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "你是一个有帮助的助手。",
+    Loop:         builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+})
+rag, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Retriever: retriever, // interfaces.DocumentRetriever
+    Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+})
 ```
 
 ### 基于证据的 RAG
@@ -232,7 +241,7 @@ rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetri
 
 ## 包一览
 
-按接入阶段按需引入——大多数业务服务只需引入下方“核心执行路径”中的稳定包，其余扩展与实验模块在需要时再接入。26 个稳定包的精确清单见 [API 稳定性策略](docs/API_STABILITY_CN.md)。
+按接入阶段按需引入——大多数业务服务只需引入下方“核心执行路径”中的稳定包，其余扩展与实验模块在需要时再接入。24 个稳定包的精确清单见 [API 稳定性策略](docs/API_STABILITY_CN.md)。
 
 ### 核心执行路径（稳定包）
 
@@ -261,7 +270,7 @@ rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetri
 | [evaluation/agentbench](evaluation/agentbench/README.md) | 可复现的内核回归评测 |
 | [testing](testing/) | Mock（`ScriptedClient`）、测试工具（`agenttest`）与会话日志回放 |
 
-其他可选辅助包：`a2a/remote`、`cache`、`codec`、`devtools`、`parsers`、`plugin`、`revision`、`skills`、`store`、`utils`。
+其他可选辅助包：`a2a/remote`、`cache`、`codec`、`devtools`、`plugin`、`revision`、`skills`、`store`、`utils`。
 
 ## 文档
 

@@ -161,7 +161,8 @@ func TestOpenAI_ConvertToolsToFunctions(t *testing.T) {
 		},
 	}
 
-	functions := provider.convertToolsToFunctions(tools)
+	functions, err := provider.convertToolsToFunctions(tools)
+	require.NoError(t, err)
 
 	assert.Len(t, functions, 1)
 	assert.Equal(t, "calculator", functions[0].Name)

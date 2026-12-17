@@ -1,29 +1,21 @@
 package constants
 
-import "time"
-
 // Built-in tool names, descriptions and execution defaults.
 const (
-	ToolCalculator            = "calculator"
-	ToolAPI                   = "api"
-	ToolSearch                = "search"
-	ToolShell                 = "shell"
-	DescCalculator            = "计算器工具，支持基本数学运算（加减乘除、幂运算、括号）"
-	DescAPI                   = "HTTP API 调用工具，支持 GET、POST、PUT、DELETE、PATCH 等方法"
-	DescSearch                = "搜索工具，提供网络搜索功能"
-	DescShell                 = "Shell 命令执行工具，安全地执行白名单中的系统命令"
-	DefaultToolTimeoutSeconds = 30
-	DefaultToolConcurrency    = 10
-	DefaultToolRetries        = 3
+	ToolCalculator = "calculator"
+	ToolAPI        = "api"
+	ToolSearch     = "search"
+	ToolShell      = "shell"
+	DescCalculator = "计算器工具，支持基本数学运算（加减乘除、幂运算、括号）"
+	DescAPI        = "HTTP API 调用工具，支持 GET、POST、PUT、DELETE、PATCH 等方法"
+	DescSearch     = "搜索工具，提供网络搜索功能"
+	DescShell      = "Shell 命令执行工具，安全地执行白名单中的系统命令"
 )
 
 // Tool runtime defaults.
 const (
-	// DefaultApprovalTimeout is a former default that tools no longer apply;
-	// pass it to Pipeline.ApprovalTimeout to keep the old behavior.
 	// DefaultResumableToolAttempts is written to the durable log and is still
 	// the default when RunnableToolConfig.MaxAttempts is 0.
-	DefaultApprovalTimeout       = 10 * time.Minute
 	DefaultResumableToolAttempts = 3
 	ToolReadSpill                = "read_spill"
 	SpillPreviewRunes            = 1500

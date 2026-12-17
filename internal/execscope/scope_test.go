@@ -34,8 +34,11 @@ func TestWithFindAndClock(t *testing.T) {
 	}
 }
 
+// nilContext 用变量传入而非字面量 nil，刻意验证对 nil context 的容错。
+var nilContext context.Context
+
 func TestFallbackSystemClock(t *testing.T) {
-	if _, ok := Find[interface{ RunID() string }](nil); ok {
+	if _, ok := Find[interface{ RunID() string }](nilContext); ok {
 		t.Fatal("nil context should not match")
 	}
 	before := time.Now().Add(-time.Second)

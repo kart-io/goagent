@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-本包提供 Agent 请求的中间件链，以及日志、计时、限流、校验、转换、认证与熔断等内置中间件。每个中间件有 `OnBefore`（检查或替换请求，或中止链）、`OnAfter`（检查或替换响应）与 `OnError`（处理、包装或吞掉错误）三个钩子。Builder 通过 `Spec.Middleware` 接收它们；包装自己的 `Handler` 时直接使用链类型。工具准入与 Around/Post 钩子是 `tools.Pipeline` 中的另一套机制。
+本包提供 Agent 请求的中间件链，以及内置的日志与计时中间件。每个中间件有 `OnBefore`（检查或替换请求，或中止链）、`OnAfter`（检查或替换响应）与 `OnError`（处理、包装或吞掉错误）三个钩子。Builder 通过 `Spec.Middleware` 接收它们；包装自己的 `Handler` 时直接使用链类型。工具准入与 Around/Post 钩子是 `tools.Pipeline` 中的另一套机制。
 
 ## 用法
 
@@ -62,10 +62,6 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 | `NewLoggingMiddleware(logger)` | 记录请求、响应与错误行：只写载荷类型与长度、元数据键和耗时，不写输入、输出与元数据的值；错误文本只脱敏其中的 URL，其余原样记录；元数据键不应携带敏感信息 |
 | `NewStructuredLoggingMiddleware(logger)` | 经 `logging.Logger`（nil 时回退 `logging.Default()`）透传 `ctx` 写入结构化记录：请求/响应为 Info 级别，错误为 Error 级别；遵循同样的载荷摘要与 URL 脱敏规则 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings`、`GetAverageLatency` |
-| `NewRateLimiterMiddleware(max, window)` | 按用户 ID 的固定窗口限流 |
-| `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | closed / open / half-open 熔断器 |
-| `NewValidationMiddleware`、`NewAuthenticationMiddleware`、`NewTransformMiddleware` | 请求校验、认证检查、输入/输出转换 |
-| `NewDynamicPromptMiddleware` | 改写提示词 |
 
 ## 行为说明
 
@@ -77,8 +73,6 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 - `MiddlewareChain.Use` 采用写时复制，`Execute` 无锁读取中间件列表。中间件实例在多次执行间共享（包括 `WithHandler` 的副本），其自身状态必须并发安全。
 - `NewLoggingMiddleware(nil)` 经 `logging.Default()`（即 `slog.Default()`）透传 `ctx` 写出：请求/响应为 Info 级别，错误为 Error 级别。需要结构化字段时使用 `NewStructuredLoggingMiddleware(logger)`。
 - `TimingMiddleware` 只保留最近 `constants.DefaultTimingWindow` 条记录；平均值按全部记录累计。
-- `RateLimiterMiddleware` 依次以 `State["user_id"]`、`Metadata["user_id"]` 作为键，均无时用 `"default"`，并在 `Metadata` 中写入 `rate_limit_remaining` 与 `rate_limit_reset`。
-- `CircuitBreakerMiddleware` 在 `OnError` 累计 `maxFailures` 次错误后打开，`resetTimeout` 后放行一次试探请求，收到成功响应后关闭。
 - 中间件的副作用不会自动幂等。
 
 ## 另见

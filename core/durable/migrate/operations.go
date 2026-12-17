@@ -1,5 +1,6 @@
 // Package migrate provides explicit offline journal conversions and takes no
-// part in online execution or automatic recovery.
+// part in online execution or automatic recovery. It is experimental and
+// outside the stable API promise; hosts run it once and then stop using it.
 package migrate
 
 import (

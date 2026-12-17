@@ -6,8 +6,8 @@ GoAgent 在调用宿主代码的边界恢复 panic，把它变成错误返回，
 
 | 路径 | 使用位置 | 结果 |
 |------|----------|------|
-| 全局 `core.PanicHandlerRegistry` | `core` 中的 Runnable（`RunnableFunc` 组件名 `runnable`，`StreamRunnable` 组件名 `stream_runnable`）、`core.CallSafely` / `RecoverPanic` / `ReportPanic` 的调用点（生成器、`tools/search`、`devtools`、`core/middleware` 等） | 经可替换的 `PanicHandler` 转换，并调用 `PanicMetricsCollector`、`PanicLogger` |
-| 直接构造 `*agentErrors.PanicError` | Builder 执行入口与宿主回调（`builder/panic.go` 的 `recoverPanic`）、`tools.Dispatcher` | 不经全局 registry，不触发自定义 handler、指标与日志 |
+| `core` 恢复入口 | `core` 中的 Runnable（`RunnableFunc` 组件名 `runnable`，`StreamRunnable` 组件名 `stream_runnable`）、`core.CallSafely` / `RecoverPanic` / `ReportPanic` 的调用点（生成器、`tools/search`、`devtools` 等） | 错误包装 `*agentErrors.PanicError`；若 ctx 上挂了 `PanicHook`，同时把 `PanicReport` 交给它 |
+| 直接构造 `*agentErrors.PanicError` | Builder 执行入口与宿主回调（`builder/panic.go` 的 `recoverPanic`）、`tools.Dispatcher` | 不经 `PanicHook` |
 
 两条路径的错误链中都能用 `errors.As` 取到 `*agentErrors.PanicError`（字段 `Op`、`Value`、`Stack`）。`PanicError.Error()` 只含位置，不含 panic 值与调用栈：错误文本可能进入日志、事件甚至交给模型。
 
@@ -16,28 +16,28 @@ GoAgent 在调用宿主代码的边界恢复 panic，把它变成错误返回，
 定义见 `core/panic_handler.go`：
 
 ```go
-type PanicHandler interface {
-	HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error
+type PanicReport struct {
+	Component, Operation string
+	Value                any    // panic() 的参数
+	Stack                []byte // 恢复处捕获的调用栈
 }
 
-type PanicMetricsCollector interface {
-	RecordPanic(ctx context.Context, component, operation string, panicValue interface{})
-}
+type PanicHook func(ctx context.Context, r PanicReport)
 
-type PanicLogger interface {
-	LogPanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string, recoveredError error)
-}
+func WithPanicHook(ctx context.Context, h PanicHook) context.Context
 ```
 
-约定：`HandlePanic` 返回的错误文本（`*errors.Error` 的 Message 与 cause 都会进入 `Error()`，`Attrs` 不会）不应包含 `panicValue` 与 `stackTrace`；registry 不改写 handler 的文本，handler 结果中没有 `*PanicError` 时由 registry 补到错误链上，handler 返回 nil 时直接返回 `*PanicError`。
+约定：
 
-默认实现：`DefaultPanicHandler` 返回 Kind 为 `KindInternal`、Message 为 `panic 已恢复` 的 `*errors.Error`，cause 为 `*PanicError`；`NoOpMetricsCollector`、`NoOpPanicLogger` 不做任何事。
-
-registry 用原子指针保存三个实现，`core.SetGlobalPanicHandler`、`SetGlobalMetricsCollector`、`SetGlobalPanicLogger` 可在运行时替换，`GlobalPanicHandlerRegistry().GetHandler()` 等读取当前实现。
+- 钩子只观察，不能替换返回的错误；错误始终是 Kind 为 `KindInternal`、Message 为 `panic 已恢复`、cause 为 `*PanicError` 的 `*errors.Error`。
+- 钩子随 ctx 传递，没有进程级可变状态：不同 ctx 上的钩子互不影响，子 ctx 上再次调用 `WithPanicHook` 会覆盖父钩子，传 nil 则清除。
+- ctx 上没有钩子时只返回错误，不会崩溃。
+- 每次恢复恰好调用钩子一次。
+- 钩子自身不应 panic，它的 panic 不会被恢复。
 
 ## 使用
 
-### 默认行为
+### 读取 panic 详情
 
 ```go
 r := core.NewRunnableFunc(func(ctx context.Context, input string) (string, error) {
@@ -56,119 +56,56 @@ if err != nil {
 }
 ```
 
-### Prometheus 指标
+### 指标与日志
+
+指标和结构化日志都在钩子里完成，钩子随请求 ctx 注入，由宿主在入口处装配一次：
 
 ```go
-type PrometheusMetricsCollector struct {
-	panicCounter *prometheus.CounterVec
+func withPanicObservation(ctx context.Context, counter *prometheus.CounterVec, logger *slog.Logger) context.Context {
+	return core.WithPanicHook(ctx, func(ctx context.Context, r core.PanicReport) {
+		counter.WithLabelValues(r.Component, r.Operation).Inc()
+		logger.LogAttrs(ctx, slog.LevelError, "panic recovered",
+			slog.String("component", r.Component),
+			slog.String("operation", r.Operation),
+			slog.Any("panic_value", r.Value),
+			slog.String("stack_trace", string(r.Stack)),
+		)
+	})
 }
-
-func NewPrometheusMetricsCollector(reg prometheus.Registerer) *PrometheusMetricsCollector {
-	return &PrometheusMetricsCollector{
-		panicCounter: promauto.With(reg).NewCounterVec(
-			prometheus.CounterOpts{Name: "goagent_panic_total", Help: "Total number of panics recovered"},
-			[]string{"component", "operation"},
-		),
-	}
-}
-
-func (c *PrometheusMetricsCollector) RecordPanic(ctx context.Context, component, operation string, panicValue interface{}) {
-	c.panicCounter.WithLabelValues(component, operation).Inc()
-}
-
-func setupMetrics() {
-	core.SetGlobalMetricsCollector(NewPrometheusMetricsCollector(prometheus.NewRegistry()))
-}
-```
-
-### 结构化日志
-
-```go
-type StructuredPanicLogger struct {
-	logger *slog.Logger
-}
-
-func NewStructuredPanicLogger() *StructuredPanicLogger {
-	return &StructuredPanicLogger{logger: slog.New(slog.NewJSONHandler(os.Stderr, nil))}
-}
-
-func (l *StructuredPanicLogger) LogPanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string, recoveredError error) {
-	l.logger.LogAttrs(ctx, slog.LevelError, "panic recovered",
-		slog.String("component", component),
-		slog.String("operation", operation),
-		slog.Any("panic_value", panicValue),
-		slog.String("error", recoveredError.Error()),
-		slog.String("stack_trace", stackTrace),
-	)
-}
-
-func setupLogger() { core.SetGlobalPanicLogger(NewStructuredPanicLogger()) }
-```
-
-### 自定义错误转换
-
-```go
-type CustomPanicHandler struct {
-	serviceName string
-}
-
-func (h *CustomPanicHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
-	// Message 会出现在 Error() 文本中，不写入 panicValue、stackTrace；Attrs 只进日志。
-	return &agentErrors.Error{
-		Kind:    agentErrors.KindInternal,
-		Message: "panic 已恢复",
-		Attrs: []slog.Attr{
-			slog.String("component", component),
-			slog.String("operation", operation),
-			slog.String("service", h.serviceName),
-		},
-	}
-}
-
-func setupHandler() { core.SetGlobalPanicHandler(&CustomPanicHandler{serviceName: "my-service"}) }
 ```
 
 ### 在新代码中恢复 panic
 
 - 有错误出口的 goroutine：`defer core.RecoverPanic(ctx, "my_component", "run", &err)`。
-- 没有调用方接收错误的 goroutine：`defer core.ReportPanic(ctx, "my_component", "loop")`，只记录指标与日志。
+- 没有调用方接收错误的 goroutine：`defer core.ReportPanic(ctx, "my_component", "loop")`，panic 只交给 ctx 上的 `PanicHook`。
 - 单次调用宿主代码：`panicked, err := core.CallSafely(ctx, "my_component", "callback", fn)`。
 
 `RecoverPanic` 与 `ReportPanic` 必须直接 `defer`，`recover` 才生效、调用栈才指向 panic 发生处。
 
 ## 实现要求
 
-- 实现必须并发安全：panic 可能在多个 goroutine 同时发生。
-- `RecordPanic`、`LogPanic` 应尽快返回，需要远程发送时自行缓冲并在满时丢弃。
-- `HandlePanic` 自身不应 panic；需要时在内部 `recover` 并返回不含 panic 值的错误。
+- 钩子必须并发安全：panic 可能在多个 goroutine 同时发生。
+- 钩子应尽快返回，需要远程发送时自行缓冲并在满时丢弃。
+- `devtools` 记录器的写出 goroutine 使用 `context.Background()` 恢复，不会触发钩子；它的 panic 只通过 `Close` 返回的错误体现。
 
 ## 测试
 
-替换全局 handler 后用 `t.Cleanup` 恢复，避免影响其他测试：
+钩子挂在测试自己的 ctx 上，不影响其他测试，无需恢复全局状态：
 
 ```go
-type recordingHandler struct{ components []string }
-
-func (h *recordingHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
-	h.components = append(h.components, component)
-	return errors.New("mock panic")
-}
-
-func TestRunnablePanicUsesHandler(t *testing.T) {
-	registry := core.GlobalPanicHandlerRegistry()
-	original := registry.GetHandler()
-	t.Cleanup(func() { registry.SetHandler(original) })
-
-	h := &recordingHandler{}
-	core.SetGlobalPanicHandler(h)
+func TestRunnablePanicNotifiesHook(t *testing.T) {
+	var got []core.PanicReport
+	ctx := core.WithPanicHook(context.Background(), func(_ context.Context, r core.PanicReport) {
+		got = append(got, r)
+	})
 
 	r := core.NewRunnableFunc(func(context.Context, string) (string, error) { panic("boom") })
-	_, err := r.Invoke(context.Background(), "x")
+	_, err := r.Invoke(ctx, "x")
 
-	require.Error(t, err)
 	var p *agentErrors.PanicError
-	require.ErrorAs(t, err, &p) // registry 在 handler 的错误之外补上 *PanicError
-	require.Equal(t, []string{"runnable"}, h.components)
+	require.ErrorAs(t, err, &p)
+	require.Len(t, got, 1)
+	require.Equal(t, "runnable", got[0].Component)
 }
 ```
 

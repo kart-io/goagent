@@ -75,7 +75,7 @@ func (s *sessions) scripted(client llm.Client, scope string, configure func(*bui
 		s.opened.Add(1)
 		return tools.OwnedRunnable[any, *builder.AgentOutput]{
 			Runnable: agent.AsRunnable(),
-			Close:    func(ctx context.Context) error { s.closed.Add(1); return agent.Shutdown(ctx) },
+			Close:    func(context.Context) error { s.closed.Add(1); return nil },
 		}, nil
 	}
 }

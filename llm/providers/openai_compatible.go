@@ -39,7 +39,7 @@ func NewSiliconFlowWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, 
 // BaseURL must point to the /v1 compatible endpoint. Like other clients it
 // sets no timeout unless llm.WithTimeout is passed (it previously used 120
 // seconds); local models are slow to produce the first chunk, so pass a
-// generous value such as constants.DefaultOllamaTimeout when a bound is needed.
+// generous value when a bound is needed.
 func NewOllamaWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error) {
 	return newOpenAICompatible(openAICompatibleSpec{
 		provider:       shared.ProviderOllama,
@@ -50,14 +50,6 @@ func NewOllamaWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error
 		apiKeyOptional: true,
 		capabilities:   openAICompatibleCapabilities,
 	}, opts...)
-}
-
-// NewOllamaClientSimple creates an Ollama client for the given model with the
-// default configuration, which sets no timeout and no max_tokens. Callers that
-// need either use NewOllamaWithOptions with llm.WithTimeout and
-// llm.WithMaxTokens.
-func NewOllamaClientSimple(model string) (*OpenAIProvider, error) {
-	return NewOllamaWithOptions(agentllm.WithModel(model))
 }
 
 // ListModels returns the model IDs listed by the /models endpoint.

@@ -30,13 +30,9 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 | `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`ResponseHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |
 | `Output`（`OutputConfig`） | `OutputFormat`、`CustomOutputPrompt`、`OutputValidators` |
 
-预设 `ConfigureForChatbot`、`ConfigureForRAG`、`ConfigureForAnalysis` 接收并返回 `Spec`。
-
 所有循环钩子以 `HookRule{Spec: tools.HookSpec{...}, Hook: ...}` 声明；`HookSpec.Name` 在整个 Agent（含 Dispatcher 管道）内唯一，`Mode`、`FailurePolicy`、`Priority` 生效，声明冲突时 `Build` 失败。循环钩子、`Loop.ReturnDirectTools`、`Loop.EmptyAnswerRetries`、`Context.Offloads` 只作用于原生工具流，要求客户端实现 `llm.ToolStreamClient`。`Loop.ParallelToolCalls >= 2` 只对声明 `ToolMetadata.ConcurrentSafe` 的工具并发执行。`Spec.Middleware` 的中间件见 [Middleware API](MIDDLEWARE_API.md)。
 
 `OutputFormat` 取值：`OutputFormatDefault`（空字符串）、`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`、`OutputFormatCustom`。各字段默认值与说明见 [Builder API 参考](../guides/BUILDER_API_REFERENCE_CN.md)。
-
-快捷构造函数返回 `*ConfigurableAgent`：`QuickAgent(client, systemPrompt)`、`ChatAgent`、`RAGAgent`、`AnalysisAgent`、`ResearchAgent`、`MonitoringAgent`、`WorkflowAgent`。
 
 ### 模型请求恢复
 
@@ -66,10 +62,10 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 | 方法 | 说明 |
 |---|---|
-| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | 推荐入口；`Invoke` / `Stream` / `Batch` 共享执行源，接受任意 `llm.Client` |
+| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | 推荐入口；`Invoke` / `Stream` 共享执行源，接受任意 `llm.Client` |
 | `ExecuteStream(ctx, input) (<-chan AgentEvent, error)` | 事件流；只有 `done` 事件的 `Output` 是最终结果 |
 | `Start(ctx, input string) *Handle` | 后台运行；`Handle` 提供 `Steer`、`Inject`、`Redirect`、`Followup`、`Interrupt`、`Wait`，只支持原生工具流 |
-| `Initialize`、`Shutdown`、`GetState`、`GetMetrics` | 生命周期与诊断 |
+| `GetState`、`GetMetrics` | 状态与诊断 |
 
 `AgentOutput` 字段：`Result`、`State`、`Metadata`、`Duration`、`Timestamp`、`TokenUsage`。`AgentEvent.Type` 为 `sources`、`step`、`text`、`usage`、`error` 或 `done`；持久运行暂停时返回 `*WaitingError`（`errors.Is(err, agentErrors.ErrAgentWaiting)`，`agentErrors` 即 `github.com/kart-io/goagent/errors`）。
 
@@ -130,9 +126,6 @@ for chunk := range chunks {
 type Runnable[I, O any] interface {
     Invoke(ctx context.Context, input I) (O, error)
     Stream(ctx context.Context, input I) (<-chan StreamChunk[O], error)
-    Batch(ctx context.Context, inputs []I) ([]O, error)
-    Pipe(next Runnable[O, any]) Runnable[I, any]
-    WithConfig(config RunnableConfig) Runnable[I, O]
 }
 
 type StreamChunk[T any] struct {
@@ -143,8 +136,9 @@ type StreamChunk[T any] struct {
 }
 ```
 
-- `StreamRunnable[I, O]`（`NewStreamRunnable(mode, source)`）从同一执行源提供 `Invoke`、`Stream`、`Batch`、`Pipe`；`StreamMode()` 说明实际输出能力。
-- `RunnableFunc`（`NewRunnableFunc`）、`RunnablePipe`（`NewRunnablePipe`）、`RunnableSequence` 用于组合；组合语义见 [扩展契约](../guides/EXTENSION_CONTRACT_CN.md#pipe-与-sequence-的一致性修复)。
+- `StreamRunnable[I, O]`（`NewStreamRunnable(mode, source)`）从同一执行源提供 `Invoke`、`Stream`；`StreamMode()` 说明实际输出能力。
+- `RunnableFunc`（`NewRunnableFunc`）包装普通函数；组合编排使用 `workflow.Graph`。
+- panic 观察：`core.WithPanicHook(ctx, hook)` 把恢复到的 panic（`PanicReport`）交给钩子，错误始终包装 `*errors.PanicError`；见 [Panic 处理指南](../development/PANIC_HANDLING.md)。
 - 生命周期观察用 `core/observe`：`observe.WithObserver(ctx, o)` 注入只读观察器；token 用量用 `Spec.Identity.UsageHook` 或 `budget.WithUsageHook`。
 
 ## State

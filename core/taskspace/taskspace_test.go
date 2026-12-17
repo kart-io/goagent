@@ -33,6 +33,8 @@ type checkedStore struct {
 	failAt   int  // 第 failAt 次 SaveAll 失败，0 表示不注入
 	commit   bool // 注入失败前先真正写入，模拟结果未知
 	unlocked int
+	onSave   func(ctx context.Context) // SaveAll 入口回调，用于观察传入的 ctx 或在提交期间取消调用方
+	onLoad   func(ctx context.Context) // Load 入口回调
 }
 
 func newChecked(t *testing.T) *checkedStore {
@@ -69,7 +71,17 @@ func (s *checkedScope) Lock(ctx context.Context, id string) (func() error, error
 	}, nil
 }
 
+func (s *checkedScope) Load(ctx context.Context, id string) (*durable.Snapshot, error) {
+	if s.owner.onLoad != nil {
+		s.owner.onLoad(ctx)
+	}
+	return s.Store.Load(ctx, id)
+}
+
 func (s *checkedScope) SaveAll(ctx context.Context, writes ...durable.Write) error {
+	if s.owner.onSave != nil {
+		s.owner.onSave(ctx)
+	}
 	s.owner.mu.Lock()
 	for _, w := range writes {
 		if s.owner.held[s.ns+"|"+w.ID] == 0 {

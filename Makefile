@@ -13,8 +13,12 @@ GOPATH=$(shell go env GOPATH)
 GOLINT=$(GOPATH)/bin/golangci-lint
 GOVET=$(GOCMD) vet
 
-# module name
-GO_MOD_NAME := github.com/kart-io/goagent
+# 开发工具版本固定，与 CI 一致；升级时同步 .github/workflows/ci.yml 与 pr.yml。
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOSEC_VERSION ?= v2.30.0
+
+# TestDockerExecutor 使用的镜像，需含 sh；nightly.yml 同样通过 make test-docker 运行。
+DOCKER_TEST_IMAGE ?= alpine:3.21
 
 # Library checks compile packages; run selects one example main package.
 EXAMPLE ?= ./examples/execution-scope
@@ -34,7 +38,12 @@ GREEN=\033[0;32m
 YELLOW=\033[1;33m
 NC=\033[0m # No Color
 
-.PHONY: all build build-all build-linux build-windows build-darwin run clean test test-management test-frameworkbench test-agent-acceptance test-example-slogx test-exposurecheck test-contracts compatibility compatibility-postgres coverage coverage-check deps help version
+.PHONY: all build build-all build-linux build-windows build-darwin run clean \
+	test test-short test-docker test-management test-frameworkbench test-agent-acceptance \
+	test-example-slogx test-exposurecheck test-contracts compatibility compatibility-postgres \
+	coverage coverage-check coverage-view bench \
+	lint lint-fix lint-clean lint-version fmt fmt-check vet check security \
+	deps-update mod-tidy mod-download proto mock help version
 
 ## help: Display this help message
 help:
@@ -114,10 +123,11 @@ compatibility-postgres: COMPAT_TIMEOUT = 15m
 compatibility-postgres:
 	$(GOCMD) run ./scripts/compatcheck -root "$(COMPAT_ROOT)" -core-dir "$(COMPAT_CORE)" -out "$(COMPAT_OUT)" -timeout "$(COMPAT_TIMEOUT)" -require-postgres
 
-## test-integration: Run integration tests
-test-integration:
-	@echo "$(YELLOW)Running integration tests...$(NC)"
-	$(GOTEST) $(TEST_FLAGS) -v -tags=integration ./...
+## test-docker: Run the Docker executor test (needs a running Docker daemon; DOCKER_TEST_IMAGE overrides the image)
+test-docker:
+	@echo "$(YELLOW)Running Docker executor test with $(DOCKER_TEST_IMAGE)...$(NC)"
+	docker pull $(DOCKER_TEST_IMAGE)
+	GOAGENT_ENV_DOCKER_IMAGE=$(DOCKER_TEST_IMAGE) $(GOTEST) $(TEST_FLAGS) -v -race -run '^TestDockerExecutor$$' ./harness/env
 
 ## coverage: Generate test coverage report
 coverage:
@@ -148,7 +158,7 @@ lint:
 	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)" != "2" ]; then \
 		echo "$(RED)golangci-lint v2.x not found. Installing...$(NC)"; \
 		rm -f $(GOLINT); \
-		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(GOPATH)/bin v2.15.0; \
+		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh | sh -s -- -b $(GOPATH)/bin $(GOLANGCI_LINT_VERSION); \
 	fi
 	@echo "$(GREEN)Using golangci-lint from: $(GOLINT)$(NC)"
 	$(GOLINT) run ./...
@@ -159,20 +169,9 @@ lint-fix:
 	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)" != "2" ]; then \
 		echo "$(RED)golangci-lint v2.x not found. Installing...$(NC)"; \
 		rm -f $(GOLINT); \
-		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(GOPATH)/bin v2.15.0; \
+		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh | sh -s -- -b $(GOPATH)/bin $(GOLANGCI_LINT_VERSION); \
 	fi
 	$(GOLINT) run --fix ./...
-
-## lint-basic: Run basic linting (skip compile errors)
-lint-basic:
-	@echo "$(YELLOW)Running basic linter checks...$(NC)"
-	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)" != "2" ]; then \
-		echo "$(RED)golangci-lint v2.x not found. Installing...$(NC)"; \
-		rm -f $(GOLINT); \
-		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(GOPATH)/bin v2.15.0; \
-	fi
-	@echo "$(GREEN)Checking code formatting and basic issues...$(NC)"
-	-$(GOLINT) run --disable-all --enable=gofmt --enable=goimports --enable=misspell --enable=whitespace --enable=unconvert --enable=predeclared --enable=nakedret --enable=prealloc --enable=nilerr ./... 2>/dev/null || echo "$(YELLOW)Some linting issues found (non-critical)$(NC)"
 
 ## lint-clean: Clean and reinstall golangci-lint
 lint-clean:
@@ -188,26 +187,25 @@ lint-version:
 		echo "$(RED)golangci-lint not installed$(NC)"; \
 	fi
 
-## fmt: Format code
+## fmt: Format code with gofmt (the same standard CI enforces with gofmt -l)
 fmt:
 	@echo "$(YELLOW)Formatting code...$(NC)"
-	@gofumpt -version || go install mvdan.cc/gofumpt@latest
-	gofumpt -w .
-	@gci -v || go install github.com/daixiang0/gci@latest
-	gci write -s standard -s default -s 'Prefix($(GO_MOD_NAME))' --skip-generated .
+	$(GOFMT) -w .
+
+## fmt-check: Fail if any file is not gofmt-formatted (read-only, same check as CI)
+fmt-check:
+	@unformatted=$$($(GOFMT) -l .); \
+	if [ -n "$$unformatted" ]; then \
+		echo "$(RED)Not formatted, run 'make fmt':$(NC)"; echo "$$unformatted"; exit 1; \
+	fi
 
 ## vet: Run go vet
 vet:
 	@echo "$(YELLOW)Running go vet...$(NC)"
 	$(GOVET) ./...
 
-## check: Run fmt, vet, and lint
-check: fmt vet lint-basic
-
-## deps: Download dependencies
-deps:
-	@echo "$(GREEN)Downloading dependencies...$(NC)"
-	$(GOGET) -v -d ./...
+## check: Read-only checks (fmt-check, vet, lint) with the same standards as CI
+check: fmt-check vet lint
 
 ## deps-update: Update dependencies
 deps-update:
@@ -256,7 +254,7 @@ security:
 	@echo "$(YELLOW)Running security checks...$(NC)"
 	@if ! command -v gosec &> /dev/null; then \
 		echo "$(RED)gosec not found. Installing...$(NC)"; \
-		go install github.com/securego/gosec/v2/cmd/gosec@latest; \
+		go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); \
 	fi
 	gosec ./...
 

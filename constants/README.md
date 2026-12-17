@@ -11,7 +11,6 @@
 | `http.go` | HTTP methods, headers and content types |
 | `llm.go` | Provider identifiers, environment variables, model parameters and protocol fields |
 | `tools.go` | Tool names, descriptions and execution defaults |
-| `parsers.go` | ReAct output markers |
 | `defaults.go` | Shared timeouts, cleanup deadlines and per-layer defaults |
 | `cache.go` | Middleware cache defaults |
 | `execution.go` | Model resend, inbox write and transient retry policy |
@@ -28,7 +27,7 @@
 ```go
 import shared "github.com/kart-io/goagent/constants"
 
-requestTimeout := shared.DefaultToolTimeout // time.Duration
+cleanupTimeout := shared.DefaultSessionCleanupTimeout // time.Duration
 role := shared.RoleAssistant
 ```
 
@@ -40,12 +39,11 @@ The former forwarding entries in `interfaces`, `llm/constants`, `llm/common`, `l
 
 Rules:
 
-- This is a stable package (see the [API stability policy](../docs/API_STABILITY.md)): removing a constant or changing its value goes through a deprecation period.
+- This is a stable package (see the [API stability policy](../docs/API_STABILITY.md)): removing a constant or changing its value is a breaking change recorded in `CHANGELOG.md`, with all callers updated in the same change and the removed name registered in `scripts/apicheck/retired_api.go`.
 - Depend only on the standard library; never import framework implementations or third-party SDKs. `scripts/apicheck` enforces this.
 - Shared protocol values, public extension conventions and default policies belong here. Module-specific enums, internal state machine markers, persisted format versions and test fixtures stay in their own packages.
-- Equal numbers do not mean equal meaning. The legacy completion API `DefaultCompletionMaxTokens=2048` and the Anthropic `max_tokens` default `DefaultClientMaxTokens=2000` are managed separately; `DefaultProviderMaxTokens=1000` is kept only as the old value and providers no longer apply it. Limit constants such as `DefaultAgentMaxIterations`, `DefaultDispatcherConcurrency` and `DefaultMaxAgentCalls` record pre-v0.60 defaults; the framework no longer fills them in, so callers pass them explicitly when needed.
-- Units are explicit: `DefaultToolTimeoutSeconds` is whole seconds, `DefaultToolTimeout` is a `time.Duration`, and existing API types are unchanged.
+- Equal numbers do not mean equal meaning. The Anthropic `max_tokens` default `DefaultClientMaxTokens=2000` is managed on its own. Former limit defaults that nothing referenced (agent iterations and timeouts, dispatcher and tool concurrency, tool retries, provider token and timeout fallbacks) were removed; callers pass explicit values when they need a bound.
 - Do not create a constant for every literal, and do not merge different domain concepts because their strings match.
-- `BudgetUnlimited` stays `math.MaxInt` so its bound follows the target architecture; never hard-code a 64-bit literal. `DefaultApprovalTimeout`, `DefaultInboxWriteTimeout`, `MaxModelRetryAfter` and similar values remain `time.Duration`.
+- `BudgetUnlimited` stays `math.MaxInt` so its bound follows the target architecture; never hard-code a 64-bit literal. `DefaultInboxWriteTimeout`, `MaxModelRetryAfter` and similar values remain `time.Duration`.
 - `DefaultTransientRetryBaseDelay=500ms` and `DefaultTransientRetryMaxDelay=8s` belong to `builder.RetryTransient`; the provider-level `DefaultBaseDelay=1s` and `DefaultMaxDelay=30s` are a separate policy.
 - Do not add constants without callers: a new constant arrives with a reference.

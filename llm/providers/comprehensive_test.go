@@ -17,7 +17,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // ==============================================================================
@@ -102,8 +102,8 @@ func TestDeepSeekProvider_Initialization(t *testing.T) {
 				assert.NoError(t, err)
 				assert.NotNil(t, provider)
 				assert.Equal(t, shared.ProviderDeepSeek, provider.Provider())
-				assert.Equal(t, tt.config.MaxTokens, provider.GetMaxTokens(0), "未设置时不发送 max_tokens")
-				assert.NotZero(t, provider.GetTemperature(0))
+				assert.Equal(t, tt.config.MaxTokens, provider.base.GetMaxTokens(0), "未设置时不发送 max_tokens")
+				assert.NotZero(t, provider.base.GetTemperature(0))
 			}
 		})
 	}
@@ -119,9 +119,9 @@ func TestDeepSeekProvider_DefaultValues(t *testing.T) {
 	provider, err := NewDeepSeekWithOptions(common.ConfigToOptions(config)...)
 	require.NoError(t, err)
 
-	assert.Equal(t, "deepseek-chat", provider.GetModel(""))
-	assert.Zero(t, provider.GetMaxTokens(0))
-	assert.Equal(t, 0.7, provider.GetTemperature(0))
+	assert.Equal(t, "deepseek-chat", provider.base.GetModel(""))
+	assert.Zero(t, provider.base.GetMaxTokens(0))
+	assert.Equal(t, 0.7, provider.base.GetTemperature(0))
 	assert.Equal(t, "https://api.deepseek.com/v1", provider.baseURL)
 }
 
@@ -421,7 +421,7 @@ func TestOpenAIProvider_DefaultModelComprehensive(t *testing.T) {
 	require.NoError(t, err)
 
 	// Should have a non-empty default model
-	assert.NotEmpty(t, provider.GetModel(""))
+	assert.NotEmpty(t, provider.base.GetModel(""))
 }
 
 // TestOpenAIProvider_ModelNameComprehensive tests model name retrieval
@@ -469,26 +469,13 @@ func TestOpenAIProvider_ConvertToolsToFunctionsComprehensive(t *testing.T) {
 	mockTool := &MockTool{}
 	tools := []interfaces.Tool{mockTool}
 
-	functions := provider.convertToolsToFunctions(tools)
+	functions, err := provider.convertToolsToFunctions(tools)
+	require.NoError(t, err)
 
 	assert.Len(t, functions, 1)
 	assert.Equal(t, "mock_tool", functions[0].Name)
 	assert.Equal(t, "A mock tool for testing", functions[0].Description)
 	assert.NotNil(t, functions[0].Parameters)
-}
-
-// TestOpenAIProvider_ToolSchemaToJSONComprehensive tests schema conversion
-func TestOpenAIProvider_ToolSchemaToJSONComprehensive(t *testing.T) {
-	provider, err := NewOpenAIWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL("https://api.openai.com/v1"), agentllm.WithTimeout(5*time.Second), agentllm.WithModel("gpt-4"), agentllm.WithTemperature(0.7), agentllm.WithMaxTokens(4000))
-	require.NoError(t, err)
-
-	schema := provider.toolSchemaToJSON(nil)
-	assert.NotNil(t, schema)
-
-	// Convert to map to verify structure
-	schemaMap := schema.(map[string]interface{})
-	assert.Equal(t, "object", schemaMap["type"])
-	assert.NotNil(t, schemaMap["properties"])
 }
 
 // ==============================================================================
@@ -652,16 +639,16 @@ func TestDeepSeekProvider_GetterMethods(t *testing.T) {
 	require.NoError(t, err)
 
 	// Test GetModel
-	assert.Equal(t, "custom-model", provider.GetModel("custom-model"))
-	assert.Equal(t, "deepseek-chat", provider.GetModel(""))
+	assert.Equal(t, "custom-model", provider.base.GetModel("custom-model"))
+	assert.Equal(t, "deepseek-chat", provider.base.GetModel(""))
 
 	// Test GetTemperature
-	assert.Equal(t, 0.9, provider.GetTemperature(0.9))
-	assert.Equal(t, 0.8, provider.GetTemperature(0))
+	assert.Equal(t, 0.9, provider.base.GetTemperature(0.9))
+	assert.Equal(t, 0.8, provider.base.GetTemperature(0))
 
 	// Test GetMaxTokens
-	assert.Equal(t, 5000, provider.GetMaxTokens(5000))
-	assert.Equal(t, 3000, provider.GetMaxTokens(0))
+	assert.Equal(t, 5000, provider.base.GetMaxTokens(5000))
+	assert.Equal(t, 3000, provider.base.GetMaxTokens(0))
 }
 
 // TestEmbeddingEmptyResponse tests embedding with no embeddings in response

@@ -25,18 +25,14 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 ### 🏷️ Auto Tag (`auto-tag.yml`)
 
 **Trigger**:
-- Push to `master` branch (automatic)
-- Manual dispatch via GitHub Actions UI
+- `workflow_run`: workflow "CI" completed (only `push` to `master`, conclusion `success`, same repository)
+- Manual dispatch (`master` only), see "Release gating" below
 
-**Purpose**: Automatic version tagging based on conventional commits
+**Purpose**: Tag a commit that CI has already verified. A release never depends on CI results arriving afterwards.
 
 **Actions**:
-- Analyze commits since last tag
-- Determine version bump type (major, minor, patch) based on commit messages
-- Calculate new version number
-- Generate comprehensive changelog
-- Create and push new tag
-- Trigger release workflow
+- `gate` job: decide whether to release and which SHA (see "Release gating")
+- `auto-tag` job: analyze commits since last tag, calculate the bump, generate the changelog, finalize `CHANGELOG.md`, create and push the tag, dispatch the release workflow
 
 **Supported Commit Types**:
 - `feat:` → MINOR version bump (v1.0.0 → v1.1.0)
@@ -48,13 +44,14 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 # Commits following conventional commit format automatically trigger releases
 git commit -m "feat(llm): add Claude 3.5 Sonnet support"
 git push origin master
-# → Auto creates tag v1.1.0 (if current version is v1.0.0)
+# → CI runs; once it succeeds on that commit, auto-tag creates v1.1.0 (if current version is v1.0.0)
 ```
 
 **Usage (Manual)**:
 ```bash
 # Navigate to Actions → Auto Tag and Release → Run workflow
 # Select version bump type: auto, major, minor, or patch
+# Optional `sha`: a master commit whose CI push run succeeded (default: latest such commit)
 ```
 
 ---
@@ -74,10 +71,10 @@ git push origin master
   - Windows (AMD64)
 - Generate SHA256 checksums
 - Create GitHub Release with binaries and release notes
-- Publish to pkg.go.dev
+- Ask proxy.golang.org to fetch the module (best effort, `continue-on-error`)
 
 **Usage (Automatic)**:
-The auto-tag workflow automatically triggers this when it creates a new tag.
+The auto-tag workflow dispatches this for the new tag (pushes made with `GITHUB_TOKEN` do not trigger it by themselves). The job only runs on a tag ref and re-runs the full test suite with `-race` as a second gate.
 
 **Usage (Manual - Advanced)**:
 ```bash
@@ -228,12 +225,70 @@ The following secrets should be configured in repository settings:
 
 ---
 
+## Release gating
+
+```
+push master ──> CI (Test / Lint / Build)
+                   │ completed
+                   ▼
+        auto-tag (workflow_run, concurrency group "auto-tag", no cancel)
+                   │
+         gate job: success? push? master? same repo?   ── no ──> end (nothing released)
+                   │ yes
+         head_sha == current master tip?               ── no ──> end (stale; newer commit's CI will release)
+                   │ yes
+         tag already contains head_sha?                ── yes ─> end (idempotent)
+                   │ no
+         auto-tag job (checkout head_sha): bump? ── none ──> end
+                   │
+         finalize CHANGELOG (docs-only child commit), tag, push tag
+                   │
+         gh workflow run release.yml --ref <tag>  (-race tests, build, GitHub Release)
+```
+
+Design decisions:
+
+- The tag is bound to `workflow_run.head_sha`, the commit CI actually tested, never to "whatever master is now".
+- Stale SHA strategy: skip when `head_sha` is not the master tip. The newer commit has its own CI run, whose success triggers a release covering `last tag..that commit`, so no change is lost and no untested range is tagged.
+- Changelog commit: `CHANGELOG.md` is finalized in a child commit of the CI-verified commit. The job asserts that the diff between the two is exactly `CHANGELOG.md`, so the code tree equals the tested tree. If pushing it to master is rejected (for example by branch protection), the job drops it and tags the CI-verified commit itself; release notes then use the default text.
+- No loops: pushes made with `GITHUB_TOKEN` trigger no CI and no `workflow_run`. Even with a PAT, a run whose `head_sha` is already contained in a tag is skipped.
+- `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run, otherwise the job fails.
+
+| Scenario | Result |
+|----------|--------|
+| CI succeeds on the master tip | gate passes, tag created for that SHA, release dispatched |
+| CI fails | `workflow_run` condition not met, no tag |
+| CI cancelled | same, no tag |
+| Old commit's CI finishes after a newer push | `head_sha != tip`, skipped; the newer commit's CI releases the whole range |
+| Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs; the second sees the tag containing the SHA and skips |
+| Tag for the calculated version already exists on another commit | job fails with an error, needs manual handling |
+| Manual dispatch | needs master, an ancestor SHA with a successful CI push run; otherwise fails. Bump `none` skips |
+| Calculated bump is `none` (no releasable commits) | skipped, no tag |
+
+### Required checks and branch protection (configure by hand)
+
+Repository settings cannot be changed from the workflows. Recommended rule for `master` (Settings > Branches > Branch protection rules, or a ruleset):
+
+- Require a pull request before merging
+- Require status checks to pass before merging, and require branches to be up to date. Required check names (job names of workflow `CI`, `.github/workflows/ci.yml`): `Test`, `Lint`, `Build`
+- Block force pushes and deletion
+- If the rule also applies to administrators or blocks direct pushes, the changelog bot commit is rejected by design and the release falls back to tagging the CI-verified commit; add the Actions bot to the bypass list if the changelog commit is wanted
+- Set "Workflow permissions" to read-only by default (each workflow declares what it needs)
+- Remove the stale workflow registration "Fix release notes" (`fix-release-notes.yml`, no such file on master) from the Actions list
+
+### Notes on other gates
+
+- `pr.yml` gosec runs with `-no-fail` and a pinned version: findings are uploaded as SARIF but do not block. Turn it into a blocking gate once the existing finding is fixed.
+- `nightly.yml` runs `gotestsum --rerun-fails`; tests that only pass after a rerun are listed in the step summary and `rerun-report.txt`, and a data race aborts the rerun. It also runs `make test-docker`.
+
+---
+
 ## Workflow Files
 
 | File | Description | Triggers |
 |------|-------------|----------|
 | `ci.yml` | Main CI pipeline | Push, PR |
-| `auto-tag.yml` | Automatic version tagging | Push to master, manual |
+| `auto-tag.yml` | Version tagging after CI passes | `workflow_run` of CI on master, manual |
 | `release.yml` | Automated releases | Tag push (v*.*.*) |
 | `pr.yml` | PR validation | PR events |
 | `nightly.yml` | Nightly builds | Schedule, manual |
@@ -245,7 +300,7 @@ The following secrets should be configured in repository settings:
 ### Before Creating a PR
 
 ```bash
-# Format code
+# Format code (gofmt -w .; CI checks gofmt -l .)
 make fmt
 
 # Run tests locally
@@ -254,8 +309,9 @@ make test
 # Verify imports
 ./verify_imports.sh
 
-# Run linter
+# Run linter, or the read-only combined check (gofmt -l, vet, lint)
 make lint
+make check
 ```
 
 ### Before Creating a Release

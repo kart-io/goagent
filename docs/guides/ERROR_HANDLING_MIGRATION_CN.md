@@ -29,7 +29,7 @@ return err
 
 ## 领域哨兵与行为接口
 
-领域哨兵归属各自所属包（`core/budget`、`core/durable`、`core/session`、`cache`、`tools`、`workflow`、`memory`、`builder`、`management`、`parsers`、`multiagent`、`evaluation`）。任意领域错误实现内核的可选行为接口即可参与统一分类：
+领域哨兵归属各自所属包（`core/budget`、`core/durable`、`core/session`、`cache`、`tools`、`workflow`、`memory`、`builder`、`management`、`multiagent`、`evaluation`）。任意领域错误实现内核的可选行为接口即可参与统一分类：
 
 - `ErrorKind() errors.Kind`（`errors.Kinded`）
 - `IsFault() bool`（`errors.Fault`）
@@ -64,7 +64,7 @@ if agentErrors.IsFault(err) {
 |---|---|
 | `errors.AgentError`、`errors.SentinelError` | `*errors.Error` 或实现 `ErrorKind() errors.Kind` 的领域错误 |
 | `errors.Code*` / `errors.GetCode(err)` | `errors.Kind*`（12 类）/ `errors.KindOf(err)` / `errors.IsKind(err, kind)` |
-| `errors.Err*` 集中式领域哨兵 | 归属各自领域包（`durable.Err*`、`session.Err*`、`budget.Err*`、`builder.Err*`、`tools.Err*`、`workflow.Err*`、`cache.Err*`、`memory.Err*`、`management.Err*`、`parsers.Err*`、`multiagent.Err*`、`evaluation.Err*`） |
+| `errors.Err*` 集中式领域哨兵 | 归属各自领域包（`durable.Err*`、`session.Err*`、`budget.Err*`、`builder.Err*`、`tools.Err*`、`workflow.Err*`、`cache.Err*`、`memory.Err*`、`management.Err*`、`multiagent.Err*`、`evaluation.Err*`） |
 | `WithComponent(...)` / `WithOperation(...)` | 通过 `Error.Attrs` 挂载 `slog.Attr` 或在边界结构化记录 |
 | `errors.IsRetryableError(err)` | `errors.IsRetryable(err)` |
 | 临时拼接给模型的错误字符串 | `err.MarkModelArgument()` + `errors.ModelMessage(err)` |

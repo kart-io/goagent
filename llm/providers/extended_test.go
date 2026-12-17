@@ -14,7 +14,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/interfaces"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // ==============================================================================
@@ -108,7 +108,8 @@ func TestOpenAIProvider_ConvertToolsLarge(t *testing.T) {
 		mockTools[i] = &MockTool{}
 	}
 
-	functions := provider.convertToolsToFunctions(mockTools)
+	functions, err := provider.convertToolsToFunctions(mockTools)
+	require.NoError(t, err)
 	assert.Len(t, functions, 5)
 
 	for i, fn := range functions {
@@ -157,7 +158,7 @@ func TestGeminiProvider_DefaultModel(t *testing.T) {
 
 	provider, err := NewGeminiWithOptions(common.ConfigToOptions(config)...)
 	require.NoError(t, err)
-	assert.Equal(t, "gemini-2.5-flash", provider.GetModel(""))
+	assert.Equal(t, "gemini-2.5-flash", provider.base.GetModel(""))
 }
 
 // TestGeminiProvider_ConvertToolsToFunctions tests tool conversion

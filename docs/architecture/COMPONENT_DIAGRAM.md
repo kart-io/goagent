@@ -27,7 +27,6 @@ classDiagram
         +AsRunnable() *core.StreamRunnable[any, *AgentOutput]
         +ExecuteStream(ctx, input) (<-chan AgentEvent, error)
         +Start(ctx, input string) *Handle
-        +Initialize(ctx) / Shutdown(ctx)
     }
     class Handle {
         <<builder>>
@@ -69,17 +68,12 @@ classDiagram
         <<interface core>>
         +Invoke(ctx, I) (O, error)
         +Stream(ctx, I) (<-chan StreamChunk[O], error)
-        +Batch(ctx, []I) ([]O, error)
-        +Pipe(Runnable[O, any]) Runnable[I, any]
-        +WithConfig(RunnableConfig) Runnable[I, O]
     }
     class StreamRunnable~I,O~ {
         <<core>>
         NewStreamRunnable(mode, StreamSource)
     }
     class RunnableFunc~I,O~
-    class RunnablePipe~I,M,O~
-    class RunnableSequence
     class Graph~T~ {
         <<workflow>>
         +AddNode / AddRunnable / AddEdge / AddBranch / AddParallel
@@ -95,8 +89,6 @@ classDiagram
     }
     Runnable <|.. StreamRunnable
     Runnable <|.. RunnableFunc
-    Runnable <|.. RunnablePipe
-    Runnable <|.. RunnableSequence
     Graph --> StreamRunnable : Compile
     Graph --> DurableGraph : CompileDurable
 ```

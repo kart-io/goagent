@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # GoAgent LLM API 参考
 
-本文概述 `llm`、`llm/providers`、`llm/common` 以及顶层 `constants` 的公开 API。`Provider` 类型与共享值统一来自 `github.com/kart-io/goagent/constants`，旧 `llm/constants` 包已删除。完整签名以 Go 文档为准：
+本文概述 `llm`、`llm/providers` 以及顶层 `constants` 的公开 API。`Provider` 类型与共享值统一来自 `github.com/kart-io/goagent/constants`，旧 `llm/constants` 包已删除。完整签名以 Go 文档为准：
 
 ```bash
 go doc -all github.com/kart-io/goagent/llm
@@ -97,7 +97,7 @@ type CompletionResponse struct {
 
 温度的优先级为请求、客户端配置、默认值 `0.7`。`llm.WithTemperature(0)` 和 Builder 的 `Model.Temperature: 0, TemperatureSet: true` 均保留显式零。直接构造请求时使用 `CompletionRequest{Temperature: 0, TemperatureSet: true}`；直接构造客户端配置时也需设置 `LLMOptions.TemperatureSet`。JSON 中 `"temperature":0` 自动标记为显式设置，缺省字段保持原值，`null` 清除设置。旧的零值请求继续回落到客户端配置。Builder 未设置 `Model.TemperatureSet` 时不下发温度，由客户端配置决定；需要零温时在 Builder 上设置 `Model.TemperatureSet: true`。
 
-自定义 Provider 可调用 `BaseProvider.ResolveTemperature(req)` 保留请求的显式零；旧的 `GetTemperature(float64)` 接口无法区分零与缺省。
+自定义 Provider 以 `req.TemperatureSet` 判断请求是否显式设置温度（含零），不要用温度是否为零来判断。
 
 `ToolCall` 的结构为 `ID`、`Type`（`"function"`）和 `Function{Name, Arguments}`，`Arguments` 是 JSON 字符串。
 
@@ -199,18 +199,18 @@ type ClassifiedError struct {
 | `NewAnthropicWithOptions` | `*AnthropicProvider` | `ProviderAnthropic` |
 | `NewGeminiWithOptions` | `*GeminiProvider` | `ProviderGemini` |
 | `NewDeepSeekWithOptions` | `*DeepSeekProvider` | `ProviderDeepSeek` |
-| `NewOllamaWithOptions`、`NewOllamaClientSimple(model)` | `*OpenAIProvider` | `ProviderOllama` |
+| `NewOllamaWithOptions` | `*OpenAIProvider` | `ProviderOllama` |
 | `NewKimiWithOptions` | `*OpenAIProvider` | `ProviderKimi` |
 | `NewSiliconFlowWithOptions` | `*OpenAIProvider` | `ProviderSiliconFlow` |
 | `NewMiniMaxWithOptions` | `*OpenAIProvider` | `ProviderMiniMax` |
 
-`NewDeepSeekStreamingWithOptions` / `NewDeepSeekStreaming(*LLMOptions)` 与 `NewGeminiStreamingWithOptions` / `NewGeminiStreaming(*LLMOptions)` 返回嵌入基础 Provider 的包装类型，能力与基础 Provider 相同。
+`NewDeepSeekStreamingWithOptions` 与 `NewGeminiStreamingWithOptions` 返回嵌入基础 Provider 的包装类型，能力与基础 Provider 相同。
 
 `constants.ProviderCustom` 没有对应的构造函数。
 
-## llm/common
+## 自定义 Provider
 
-供 Provider 实现复用：`BaseProvider`（`NewBaseProvider`、`ApplyProviderDefaults`、`EnsureAPIKey` 等）、`ProviderCapabilities`、`ExecuteWithRetry` / `RetryConfig`、`MapHTTPError`、`ConfigToOptions`，以及消息转换函数。自定义 Provider 可以参考 `llm/providers` 中任一实现。
+Provider 共享的重试、HTTP 错误映射与消息转换位于内部包 `llm/internal/common`，不属于公开 API。自定义 Provider 直接实现 `llm.Client`，可参考 `llm/providers` 中任一实现。
 
 以下完整程序使用OpenAI Provider，需要配置OPENAI_API_KEY，运行时会实际调用模型。文档校验脚本只编译该程序，不执行模型请求。
 
