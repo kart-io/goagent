@@ -21,7 +21,7 @@ func TestProviderExportedMethodsExcludeInternalHelpers(t *testing.T) {
 	}
 	hidden := []string{"Config", "BaseProvider", "ProviderCapabilities", "GetModel", "GetMaxTokens", "GetTemperature", "ResolveTemperature",
 		"GetTimeout", "WithTimeout", "GetTopP", "MaxTokensValue", "ApplyProviderDefaults", "EnsureAPIKey", "EnsureBaseURL", "EnsureModel",
-		"ResolveReasoning", "RejectReasoning", "AddCapability"}
+		"RejectReasoning", "AddCapability"}
 	for name, newProvider := range newProviders {
 		t.Run(name, func(t *testing.T) {
 			p, err := newProvider()

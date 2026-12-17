@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"github.com/kart-io/goagent/core/usage"
 	agentllm "github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/internal/common"
 )
@@ -30,3 +31,9 @@ func (c providerCore) HasCapability(capability agentllm.Capability) bool {
 
 // Capabilities returns all capabilities the provider supports.
 func (c providerCore) Capabilities() []agentllm.Capability { return c.caps.Capabilities() }
+
+// ResolveReasoning returns the reasoning settings for req: the request's own
+// settings when present, otherwise a copy of the client default.
+func (c providerCore) ResolveReasoning(req *agentllm.CompletionRequest) *usage.ReasoningConfig {
+	return c.base.ResolveReasoning(req)
+}
