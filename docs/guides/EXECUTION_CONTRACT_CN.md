@@ -53,11 +53,11 @@ if err := ctx.Err(); err != nil { return err }
 
 标准流以一个 `Done=true` 块终止：`Error != nil` 表示失败，只有无错误才表示成功。取消时通道关闭，终止块尽力发送，以 `ctx.Err()` 为准。提前停止读取必须取消 context。
 
-`NewStreamRunnable` 显式绑定执行源，统一支持 Batch、Pipe、WithConfig。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止和终止后出错都不会产生成功块。
+`NewStreamRunnable` 显式绑定执行源，从该执行源提供 Invoke 与 Stream。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止和终止后出错都不会产生成功块。
 
-同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享可取消的串行执行门，配置的 Timeout 包含排队时间，Batch 保持输入顺序。跨会话并发应创建独立 Builder。工具或 Builder 钩子不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。Initialize、Shutdown 及配置变更仍应由调用方安排在执行前后。
+同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享可取消的串行执行门，配置的 Timeout 包含排队时间。跨会话并发应创建独立 Builder。工具或 Builder 钩子不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。配置变更仍应由调用方安排在执行前后。
 
-`Pipe` 的现有语义是等待上游最终输出，再执行下游；不会逐 Token 变换上游流。通用编排使用新的 [workflow.Graph[T]](../../workflow/README_CN.md)，支持条件分支、显式并行 Clone/Merge 和有界循环；仍不提供跨节点逐块 Transform。
+`Runnable` 只有 `Invoke` 与 `Stream`，没有 `Pipe`。通用编排使用新的 [workflow.Graph[T]](../../workflow/README_CN.md)，支持条件分支、显式并行 Clone/Merge 和有界循环；仍不提供跨节点逐块 Transform。
 
 编排与恢复按入口区分：
 
@@ -103,7 +103,7 @@ OpenAI 和 DeepSeek 专用 Provider 共用原生 SSE 解码与完成状态检查
 | workflow.Graph.Compile | steps | 节点事件与最终状态，不代表跨节点逐Token变换 |
 | DurableGraph.AsRunnable | steps | 本次调用的等待或完成快照，业务终态检查Data.Done |
 
-ReAct、ToT、自反思等已删除模块不再列入当前能力矩阵。Pipe/Sequence仍按阶段执行，最后阶段保留实际事件；没有跨节点逐Token转换。
+ReAct、ToT、自反思等已删除模块不再列入当前能力矩阵。
 
 ## 能力状态
 
@@ -172,7 +172,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 ## 执行可靠性与治理更新
 
-Pipe/Sequence复用共同流终态与取消规则，父Batch并发配置生效。新增预算限制、只读运行诊断、两阶段工具准入及有界异步观察。
+新增预算限制、只读运行诊断、两阶段工具准入及有界异步观察。
 
 接口与迁移细节见 [扩展契约](EXTENSION_CONTRACT_CN.md) 和 [执行治理指南](EXECUTION_GOVERNANCE_CN.md)。旧同步入口已删除，完整结果统一通过 `AsRunnable().Invoke` 收集，迁移见[快速入门](QUICKSTART_CN.md#旧接口迁移)。
 

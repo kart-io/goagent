@@ -95,7 +95,7 @@ Events also include sources, step, and usage. usage is a cumulative snapshot; do
 | `agent.ExecuteWithTools(ctx, input)` (removed) | `agent.AsRunnable().Invoke(ctx, input)` | Requires `llm.ToolStreamClient`; the budget includes the final answer |
 | `agent.ExecuteStream(ctx, input)` | `agent.AsRunnable().Stream(ctx, input)` | Keeps the same event source and adds Runnable composition |
 
-The Builder accepts any `llm.Client`; when tools are configured it also requires `llm.ToolStreamClient`, checked at Build time. The old `Execute` did not run tools; after migration, configured tools will be called, so confirm tool side effects and budgets. `Pipe` waits for the upstream final result before calling downstream; for complex branching, parallel joins, and bounded loops use [workflow.Graph](../../workflow/README.md) and plug in existing Agents via Adapt. See the [Execution Contract](EXECUTION_CONTRACT.md) for detailed boundaries.
+The Builder accepts any `llm.Client`; when tools are configured it also requires `llm.ToolStreamClient`, checked at Build time. The old `Execute` did not run tools; after migration, configured tools will be called, so confirm tool side effects and budgets. For complex branching, parallel joins, and bounded loops use [workflow.Graph](../../workflow/README.md) and plug in existing Agents via Adapt. See the [Execution Contract](EXECUTION_CONTRACT.md) for detailed boundaries.
 
 ## Migration Checks and Continuous Verification
 

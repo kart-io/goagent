@@ -17,7 +17,7 @@ Checked on: 2026-11-14. Implementation baseline: `54c308f` on master (v0.53.0). 
 | Memory Worker | Mutual exclusion via the `memory/worker` lock on the same storage | Extraction parallelism cannot be increased by adding Worker instances on the same storage; monitor backlog and processing time |
 | Memory management extensions | Paginated listing and shared namespaces are still designs | Do not currently call the designed `Memory.List` or `WithSharedNamespaces`; see [MEMORY_ADMIN](../design/MEMORY_ADMIN.md) |
 
-The execution gate of `ConfigurableAgent` protects the whole session round, and a single instance executes serially. The host creates instances per session; cross-session concurrency must be verified together with shared resource limits, and throughput cannot be inferred from the existence of `Batch` or the multi-Agent APIs.
+The execution gate of `ConfigurableAgent` protects the whole session round, and a single instance executes serially. The host creates instances per session; cross-session concurrency must be verified together with shared resource limits, and throughput cannot be inferred from the existence of the multi-Agent APIs.
 
 The `Durable` of long-term memory must also implement `durable.Scoped`. Deployments that do not run the extraction Worker (`Run`/`ProcessPending`) still need to run `RunMaintenance` or call `Maintain` periodically to handle forgetting, Purge, and cleanup of late vectors. The current default state limit per namespace is 8 MiB; deletion operations are not blocked by this limit.
 

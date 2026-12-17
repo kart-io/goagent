@@ -179,30 +179,30 @@ func TestEmbeddingDimensionsRejectsNegative(t *testing.T) {
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
-func TestEmbeddingDimensionsThroughLLMOptions(t *testing.T) {
+func TestEmbeddingDimensionsThroughStreamingOptions(t *testing.T) {
 	s := newEmbedServer(t, `{"embeddings":[{"values":[0.1]}]}`)
-	p, err := NewGeminiStreaming(&agentllm.LLMOptions{APIKey: "k", BaseURL: s.URL, EmbeddingDimensions: 1024})
+	p, err := NewGeminiStreamingWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(s.URL), agentllm.WithEmbeddingDimensions(1024))
 	require.NoError(t, err)
 	_, err = p.Embed(context.Background(), "x")
 	require.NoError(t, err)
 	require.Contains(t, s.requests()[0], `"outputDimensionality":1024`)
 
-	_, err = NewGeminiStreaming(&agentllm.LLMOptions{APIKey: "k", BaseURL: s.URL, EmbeddingDimensions: -1})
+	_, err = NewGeminiStreamingWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(s.URL), agentllm.WithEmbeddingDimensions(-1))
 	require.Equal(t, agentErrors.KindInvalidConfig, agentErrors.KindOf(err))
 }
 
-func TestLLMOptionsConstructorsRouteThroughInjectedHTTPClient(t *testing.T) {
-	constructors := map[string]func(*agentllm.LLMOptions) (agentllm.Client, error){
-		"gemini-streaming":   func(c *agentllm.LLMOptions) (agentllm.Client, error) { return NewGeminiStreaming(c) },
-		"deepseek-streaming": func(c *agentllm.LLMOptions) (agentllm.Client, error) { return NewDeepSeekStreaming(c) },
+func TestStreamingConstructorsRouteThroughInjectedHTTPClient(t *testing.T) {
+	constructors := map[string]func(...agentllm.ClientOption) (agentllm.Client, error){
+		"gemini-streaming": func(o ...agentllm.ClientOption) (agentllm.Client, error) { return NewGeminiStreamingWithOptions(o...) },
+		"deepseek-streaming": func(o ...agentllm.ClientOption) (agentllm.Client, error) {
+			return NewDeepSeekStreamingWithOptions(o...)
+		},
 	}
 	for name, newClient := range constructors {
 		t.Run(name, func(t *testing.T) {
 			tripper := &recordingTripper{}
-			client, err := newClient(&agentllm.LLMOptions{
-				APIKey: "k", BaseURL: "http://injected.invalid", Model: "m",
-				HTTPClient: &http.Client{Transport: tripper},
-			})
+			client, err := newClient(agentllm.WithAPIKey("k"), agentllm.WithBaseURL("http://injected.invalid"), agentllm.WithModel("m"),
+				agentllm.WithHTTPClient(&http.Client{Transport: tripper}))
 			require.NoError(t, err)
 			completeOnce(client)
 			require.GreaterOrEqual(t, tripper.count(), 1)

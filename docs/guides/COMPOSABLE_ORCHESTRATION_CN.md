@@ -2,7 +2,7 @@
 
 [English](COMPOSABLE_ORCHESTRATION.md) | [中文](COMPOSABLE_ORCHESTRATION_CN.md)
 
-本轮已实现根模型请求预算、受控 Runnable 工具、OTel 关联观察、不可变结果引用与上下文结果卸载。`core/flow` 为实验性同步增量原型。现有 Runnable 接口、Pipe、Graph 和 Adapt 的必需契约保持不变。
+本轮已实现根模型请求预算、受控 Runnable 工具、OTel 关联观察、不可变结果引用与上下文结果卸载。`core/flow` 为实验性同步增量原型。现有 Runnable 接口、Graph 和 Adapt 的必需契约保持不变。
 
 ## 离线运行
 

@@ -37,14 +37,6 @@ Run `make test-contracts` to verify these boundaries, `make test-frameworkbench`
 
 Full signatures are defined by the Go documentation in the source; the final business result must come from a successful terminal state, and preview text does not prove the task is complete.
 
-## Consistency Fixes for Pipe and Sequence
-
-Combinators still wait for the previous stage's final output before running the next stage; there is no per-token transformation across nodes. The last stage's stream is validated through the shared execution source: it must have exactly one terminal state and close the channel after it. A missing/duplicate terminal state, events after the terminal state, or a late error all fail; an empty Sequence acts as the identity transformation.
-
-Batch now invokes per input, respects the parent's MaxConcurrency, and keeps result indexes; after one input fails it still processes the other inputs, returns ordered partial results and the first observed error, and no longer calls the child's custom Batch. Error output is for diagnostics only and is not treated as a successful business result.
-
-Consumers that stop reading early must cancel the ctx. The combinators' own sends and waits support cancellation, but they cannot forcibly stop third-party synchronous functions or producers that ignore the context; a third party that does not close the channel after delivering the terminal state is waited on until the ctx is canceled. Hosts that do not set a ctx deadline should manage the lifecycle themselves.
-
 ## Initialization and Memory
 
 Hosts build agents with `builder.Build(ctx, spec)`, which rejects nil, canceled, and timed-out contexts and checks for cancellation again before returning. Cancellation does not roll back external effects and cannot forcibly stop implementations that ignore the ctx. For standard identity, budget, and observation assembly, see the [Host Integration Guide](HOST_INTEGRATION.md).

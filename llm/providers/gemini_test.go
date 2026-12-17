@@ -10,7 +10,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/interfaces"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // TestGemini_NewGeminiWithOptions_Success 测试成功创建 Gemini provider
@@ -24,8 +24,8 @@ func TestGemini_NewGeminiWithOptions_Success(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, provider)
-	assert.NotNil(t, provider.BaseProvider)
-	assert.NotNil(t, provider.ProviderCapabilities)
+	assert.NotNil(t, provider.base)
+	assert.NotNil(t, provider.caps)
 	assert.NotNil(t, provider.client)
 	assert.Equal(t, "gemini-pro", provider.ModelName())
 }
@@ -391,35 +391,6 @@ func TestGeminiStreaming_DefaultValues(t *testing.T) {
 	assert.Zero(t, provider.MaxTokens(), "默认不发送 max_tokens")
 }
 
-// TestGeminiStreaming_NewGeminiStreaming 测试基于 LLMOptions 的构造函数
-func TestGeminiStreaming_NewGeminiStreaming(t *testing.T) {
-	config := &agentllm.LLMOptions{
-		Provider: shared.ProviderGemini,
-		APIKey:   "test-api-key",
-		Model:    "gemini-pro",
-	}
-
-	provider, err := NewGeminiStreaming(config)
-	require.NoError(t, err)
-	require.NotNil(t, provider)
-	assert.Equal(t, "gemini-pro", provider.ModelName())
-}
-
-// TestGeminiStreaming_NewGeminiStreaming_MissingAPIKey 测试基于 LLMOptions 构造函数缺少 API key
-func TestGeminiStreaming_NewGeminiStreaming_MissingAPIKey(t *testing.T) {
-	// Ensure environment variable doesn't interfere with test
-	t.Setenv(shared.EnvGeminiAPIKey, "")
-
-	config := &agentllm.LLMOptions{
-		Provider: shared.ProviderGemini,
-		Model:    "gemini-pro",
-	}
-
-	provider, err := NewGeminiStreaming(config)
-	assert.Error(t, err)
-	assert.Nil(t, provider)
-}
-
 // TestGemini_GetModel 测试 GetModel 方法
 func TestGemini_GetModel(t *testing.T) {
 	provider, err := NewGeminiWithOptions(
@@ -429,10 +400,10 @@ func TestGemini_GetModel(t *testing.T) {
 	require.NoError(t, err)
 
 	// 测试返回配置的模型
-	assert.Equal(t, "gemini-1.5-pro", provider.GetModel(""))
+	assert.Equal(t, "gemini-1.5-pro", provider.base.GetModel(""))
 
 	// 测试使用默认模型
-	assert.Equal(t, "default-model", provider.GetModel("default-model"))
+	assert.Equal(t, "default-model", provider.base.GetModel("default-model"))
 }
 
 // TestGemini_GetMaxTokens 测试 GetMaxTokens 方法
@@ -444,10 +415,10 @@ func TestGemini_GetMaxTokens(t *testing.T) {
 	require.NoError(t, err)
 
 	// 测试返回配置的 MaxTokens
-	assert.Equal(t, 2000, provider.GetMaxTokens(0))
+	assert.Equal(t, 2000, provider.base.GetMaxTokens(0))
 
 	// 测试使用默认值
-	assert.Equal(t, 1000, provider.GetMaxTokens(1000))
+	assert.Equal(t, 1000, provider.base.GetMaxTokens(1000))
 }
 
 // TestGemini_GetTemperature 测试 GetTemperature 方法
@@ -459,10 +430,10 @@ func TestGemini_GetTemperature(t *testing.T) {
 	require.NoError(t, err)
 
 	// 测试返回配置的 Temperature
-	assert.InDelta(t, 0.9, provider.GetTemperature(0), 0.01)
+	assert.InDelta(t, 0.9, provider.base.GetTemperature(0), 0.01)
 
 	// 测试使用默认值
-	assert.InDelta(t, 0.5, provider.GetTemperature(0.5), 0.01)
+	assert.InDelta(t, 0.5, provider.base.GetTemperature(0.5), 0.01)
 }
 
 // TestGemini_Configuration_Comprehensive 综合配置测试

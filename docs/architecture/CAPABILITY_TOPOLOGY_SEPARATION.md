@@ -33,7 +33,7 @@ flowchart TB
 
     subgraph Topo["拓扑轴（How：执行模型）"]
         direction LR
-        Seq["链式\nRunnablePipe / Sequential"]
+        Seq["链式\nworkflow.AddEdge / Sequential"]
         Rt["路由\nGraph.AddBranch"]
         Par["并行\nGraph.AddParallel"]
         Lp["循环\nBounded Graph / Loop"]
@@ -75,7 +75,7 @@ flowchart TB
 
 | 执行拓扑 | 当前包与核心抽象 | 边界约束机制 |
 | --- | --- | --- |
-| **链式（Chain）** | `core.RunnablePipe`、`workflow.Graph.AddEdge`、`multiagent.Sequential` | `MaxSteps = len(steps)` |
+| **链式（Chain）** | `workflow.Graph.AddEdge`、`multiagent.Sequential` | `MaxSteps = len(steps)` |
 | **路由（Routing）** | `workflow.Graph.AddBranch`（`Router[T]`）、`multiagent.GuardRoute`、`multiagent.RouterSupervisor` | 目标白名单 + `Fallback` 兜底 |
 | **并行（Parallel）** | `workflow.Graph.AddParallel`、`multiagent.ParallelStep`、`builder.LoopConfig.ParallelToolCalls` | 显式 `Clone`/`Merge` + `MaxConcurrency` |
 | **循环（Loop）** | 宏观：`workflow.Graph` 有界环、`multiagent.Loop`；微观：`builder` 原生工具循环 | `MaxSteps` / `MaxIterations` 硬上限 |

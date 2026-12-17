@@ -11,7 +11,7 @@
 ```bash
 make test                                   # go test -p 1 -timeout 10m -count=1 -v -race ./...
 make test-short                             # -short
-make test-integration                       # -tags=integration
+make test-docker                            # 需要 Docker，运行 harness/env 的 TestDockerExecutor
 go test -race -run TestName ./builder/      # 单个包或用例
 make coverage                               # 生成 coverage/coverage.out，执行门禁并生成 HTML
 go test -p 1 -timeout 10m -count=1 -race -coverprofile=coverage.out ./... && bash scripts/check_coverage.sh coverage.out
@@ -144,12 +144,12 @@ func TestDurableRunReplays(t *testing.T) {
 ## 约定
 
 - 表驱动测试 + `t.Run` 子测试；断言用 `testify` 的 `require`（失败即停）与 `assert`。
-- 修改全局状态（如 `core.SetGlobalPanicHandler`）后用 `t.Cleanup` 恢复。
+- 修改进程级全局状态后用 `t.Cleanup` 恢复；panic 观察用 `core.WithPanicHook` 挂在测试自己的 ctx 上，不需要全局状态。
 - 等待异步结果用通道或 `require.Eventually` 加超时，不用固定 `time.Sleep`。
 - 只验证取消、截止时间或恢复协议时，优先在 `testing/synctest.Test` 中使用现有 `session.DurableStore(session.NewMemoryStore(), id)`；虚拟时间推进前要确认目标操作已启动，等待同时检查调用提前结束。泡内的 `time.Sleep` 用于推进虚拟时间，不等待真实磁盘或网络。磁盘原子提交与进程恢复继续由 FileStore/后端一致性测试覆盖。
 - 并发相关改动必须在 `-race` 下通过；取消与超时路径要单独覆盖。
 - 自定义 `durable.Store` / `session.Store` 后端在自己的测试中调用 `storetest.Run` / `sessiontest.Run`。
-- 真实模型或外部服务的测试用 `-tags=integration` 或环境变量控制，缺少凭据时 `t.Skip`。
+- 真实模型或外部服务的测试用环境变量控制（如 `GOAGENT_ENV_DOCKER_IMAGE`），缺少条件时 `t.Skip`；仓库没有 `integration` 构建标签。夜间流水线用 `gotestsum --rerun-fails` 重跑失败用例并在摘要与 `rerun-report.txt` 中列出，被重跑才通过的用例按 flaky 处理，不视为稳定。
 
 ## 相关文档
 

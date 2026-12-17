@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（稳定包 `tools`）：`Pipeline.PruneGrants` 增加 ctx
+
+- 签名由 `PruneGrants() int` 改为 `PruneGrants(ctx context.Context) int`。迁移：调用处传入 ctx（如 `p.PruneGrants(ctx)`）；回放或注入时钟时传入携带执行域时钟的 ctx。
+- 原因：授权的签发与校验按执行域时钟（`execscope.Now`）计算，原实现用墙钟清理，回放或注入时钟时会提前清除仍有效的授权。由 `TestPipelinePruneGrantsUsesExecutionClock` 固定。
+
+### 破坏性变更（稳定包 `llm/common`）：整包移入 `llm/internal/common`
+
+- 迁移：外部不再导入 `github.com/kart-io/goagent/llm/common`。自定义 Provider 直接实现 `llm.Client`；判断错误能否重试用 `errors.IsRetryable` 与 `llm.ClassifyError`。各 Provider 不再导出这两个内部类型的字段与方法，见下一条。
+- 原因：该包只被 `llm/providers` 使用，下游零引用；公开它会把 BaseProvider、重试与 HTTP 错误映射的实现细节冻结进 v1。
+
+### 破坏性变更（稳定包 `llm/providers`）：provider 不再经嵌入导出内部类型的成员
+
+- `OpenAIProvider`、`DeepSeekProvider`、`AnthropicProvider`、`GeminiProvider` 及其 Streaming 包装不再嵌入 `BaseProvider`、`ProviderCapabilities`，删除导出字段 `Config`、`BaseProvider`、`ProviderCapabilities` 与提升而来的 `GetModel`、`GetMaxTokens`、`GetTemperature`、`ResolveTemperature`、`GetTimeout`、`WithTimeout`、`GetTopP`、`MaxTokensValue`、`ApplyProviderDefaults`、`EnsureAPIKey`、`EnsureBaseURL`、`EnsureModel`、`ResolveReasoning`、`RejectReasoning`、`AddCapability`。保留 `ModelName`、`ProviderName`、`CacheIdentity`、`HasCapability`、`Capabilities`（`llm.CapabilityChecker` 与 Builder 缓存身份依赖）及各自原有的 `Provider`、`MaxTokens`。
+- 迁移：`GeminiProvider` 新增 `EmbeddingModel()`，替代 `p.Config.EmbeddingModel`；其余配置由调用方在构造时自行持有。
+- 原因：上一条内部化后，这些成员的类型无法在包外命名，却仍被提升到稳定类型上，内部实现的任何改动都会变成稳定 API 的破坏性变更。由 `TestProviderExportedMethodsExcludeInternalHelpers` 固定；`scripts/api-exposure.txt` 删除对应的两条 `identity` 登记。
+
+### 破坏性变更（稳定包 `llm/providers`）：删除以配置结构为参数的构造器
+
+- 迁移：`NewDeepSeekStreaming(config)` 改为 `NewDeepSeekStreamingWithOptions(opts...)`，`NewGeminiStreaming(config)` 改为 `NewGeminiStreamingWithOptions(opts...)`，`NewOllamaClientSimple(model)` 改为 `NewOllamaWithOptions(llm.WithModel(model))`。
+- 原因：构造入口统一为 `*WithOptions` 一族，不再保留以 `*llm.LLMOptions` 为参数的第二套入口。
+
+### 破坏性变更（稳定包 `core`）：Runnable 收缩与全局 panic 注册表改为 ctx 钩子
+- 迁移：
+  - `Runnable` 只保留 `Invoke` 和 `Stream`。`Batch`、`Pipe`、`WithConfig` 方法已删除，组合编排改用 `workflow.Graph`；批量调用由调用方自行循环。
+  - 删除 `RunnableConfig`、`BaseRunnable`/`NewBaseRunnable`、`RunnablePipe`/`NewRunnablePipe`、`RunnableSequence`/`NewRunnableSequence`。自定义 Runnable 不再嵌入 `BaseRunnable`，直接实现 `Invoke` 和 `Stream`。
+  - 删除 `PanicHandler`、`PanicMetricsCollector`、`PanicLogger`、`PanicHandlerRegistry`、`GlobalPanicHandlerRegistry`、`SetGlobalPanicHandler`、`SetGlobalMetricsCollector`、`SetGlobalPanicLogger`、`DefaultPanicHandler`、`NoOpMetricsCollector`、`NoOpPanicLogger`。需要指标或日志时，用 `core.WithPanicHook(ctx, func(ctx, core.PanicReport){...})` 在入口处挂钩子。
+  - 恢复后的错误仍包装 `*errors.PanicError`，用 `errors.As` 读取 panic 值与调用栈。
+  - `testing/panictest` 删除 `Recorder` 和 `Event`。
+- 原因：
+  - 全局注册表是进程级可变状态，违反“宿主拥有资源”，并发测试互相污染。钩子随 ctx 传递，不同 ctx 互不影响，ctx 上没有钩子时不会崩溃。
+  - `Pipe` 把输出类型擦成 `any`，`Batch` 和 `WithConfig` 与 `workflow` 的编排能力重复。收缩后 `Runnable` 契约只剩执行与流式两个方法。
+
+### 破坏性变更（稳定包 `core/middleware`）：删除七个内置中间件
+- 迁移：删除 `NewRateLimiterMiddleware`、`NewCircuitBreakerMiddleware`、`NewValidationMiddleware`、`NewTransformMiddleware`、`NewAuthenticationMiddleware`、`NewDynamicPromptMiddleware`、`NewRandomDelayMiddleware` 及对应类型与 `ErrCircuitOpen`；保留 `NewLoggingMiddleware`、`NewStructuredLoggingMiddleware`、`NewTimingMiddleware`；其他策略由宿主自行实现 `middleware.Middleware`，工具调用限流用 `tools/middleware.RateLimit`。
+- 原因：这些中间件没有下游使用方，稳定包只保留核心契约与日志、计时。
+
+### 破坏性变更（稳定包 `builder`）：删除场景预设、快捷构造函数与 Initialize/Shutdown
+- 迁移：`ConfigureForRAG`/`ConfigureForChatbot`/`ConfigureForAnalysis` 与 `QuickAgent`/`RAGAgent`/`ChatAgent` 改为显式 `builder.Spec` 加 `builder.Build`；检索设置 `Spec.Retriever` 与 `Spec.Retrieval`。`ConfigurableAgent.Initialize` 和 `Shutdown`（原本为空实现）已删除，`Build` 不再调用 Initialize，调用方去掉 `agent.Shutdown(ctx)`。
+- 原因：预设把魔法参数写死在稳定 API 里；空生命周期方法暗示了不存在的资源。
+
+### 破坏性变更（稳定包 `core/state`）：叙事平面改为内部实现
+- 迁移：删除导出类型 `SessionNarrative` 与 `UnifiedState.Narrative()`；序列化格式不变；用 `UnifiedState.Anchor()` 读取锚点。
+- 原因：该类型只被 `UnifiedState` 内部使用，没有外部调用方。
+
+### 破坏性变更（稳定包规则）：API 稳定性政策改为 Clean Break
+- 迁移：`docs/API_STABILITY.md` 与 `_CN` 删除“先 Deprecated 并保留一个次版本”，改为同一提交更新全部调用方、不留标记；新增第三方类型暴露表与 v1 后新增导出符号检查。
+- 原因：与项目 Clean Break 原则统一，避免维护双轨。
+
+### 破坏性变更（稳定包 `constants`）：删除 19 个无引用的常量
+- 迁移：`DefaultAgentExecutionTimeout`、`DefaultAgentMaxIterations`、`DefaultApprovalTimeout`、`DefaultCompletionMaxTokens`、`DefaultDispatcherConcurrency`、`DefaultLLMTimeoutSeconds`、`DefaultOllamaTimeout`、`DefaultProviderMaxTokens`、`DefaultProviderTimeout`、`DefaultToolConcurrency`、`DefaultToolRetries`、`DefaultToolTimeout`、`DefaultToolTimeoutSeconds`、`MaxIdleConnsPerHost` 以及 `MarkerThought`、`MarkerAction`、`MarkerActionInput`、`MarkerObservation`、`MarkerFinalAnswer` 已删除，需要上限的调用方自行传显式值。
+- 原因：框架已不再套用这些默认值，主仓与下游仓库均无引用；被删名字已登记到 `scripts/apicheck/retired_api.go`，不得重建。
+
+### 变更（稳定包清单）：`llm/common` 与 `core/durable/migrate` 移出稳定清单
+- 迁移：`llm/common` 已整包移至 `llm/internal/common`，外部不可再导入；`core/durable/migrate` 保留代码，改为实验性的一次性迁移工具，不再享有兼容承诺。稳定包由 26 个减为 24 个。
+- 原因：前者是 provider 的内部实现，后者只用于一次性历史账本转换，均无下游使用，不应进入 v1 兼容承诺。
+
+### 移除（非稳定包 `parsers`、`utils`、`store`）：零引用的存量代码
+
+- `parsers` 整包删除。迁移：需要解析模型输出时自行实现，结构化输出用 `codec/json`。
+- `utils/parser.go`（`ResponseParser*`）与 `utils/prompt.go`（`PromptBuilder`、`CommonPrompts`）删除；`utils/closer.go` 与 `utils/httpclient` 保留（goagent-contrib 仍在使用）。
+- `store` 的 LangGraphStore 家族删除：`StoreValue`、`Option`、`WithClock`、`WithMaxEntries`、`LangGraphStore`、`StoreEvent`、`InMemoryLangGraphStore`、`StoreWithCache`。迁移：改用 `store.Value`、`store.Store`，内存实现用 `store/memory`（时钟注入用 `memory.WithClock`）。
+- 原因：本仓与 goagent-contrib、goagent-harness、goagent-examples 均无使用者。
+
+### 行为变更（稳定包 `llm/providers`，签名不变，升级前须核对）
+
+- 工具的参数 schema 不是合法 JSON 对象时，Anthropic、OpenAI、Gemini 三个提供方统一返回 `KindInvalidInput` 错误。此前 Anthropic 与 OpenAI 会静默回落为空 schema，模型拿到的是与声明不符的工具。空 schema 与 `{}` 行为不变。
+
+### 修复
+
+- **`leasestore.Close`**：释放租约共用一份 `OpTimeout` 预算，并取消进行中的后台续租；此前对慢后端会按租约数累加而超出期限。预算用尽时未释放的租约靠 `LeaseTTL` 到期。
+- **`tools.Pipeline` 会话授权**：`addGrants` 与 `RevokeGrants` 并发时，撤销之后内存里可能残留刚写入的授权，现按撤销计数丢弃。
+- **`tools/middleware` 缓存**：`KeyFunc` 返回空键时本次调用不缓存。默认键函数在参数无法序列化时返回空键，此前会生成带时间戳、永远不会命中的键，缓存随调用次数增长；自定义 `KeyFunc` 返回空串时，不同参数此前会共用同一个缓存键。
+- **`core/taskspace`**：补充提交阶段与取消的注释、取消场景测试与设计说明；行为不变。
+
 ## [0.76.0] - 2026-12-16
 
 ### 破坏性变更（实验性包）：`multiagent` 隔离配置只保留一份定义

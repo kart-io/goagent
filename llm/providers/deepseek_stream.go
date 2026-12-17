@@ -21,10 +21,10 @@ var _ agentllm.ToolStreamClient = (*DeepSeekProvider)(nil)
 // The resty client's overall Timeout would cut long SSE bodies, so the timeout
 // only bounds the wait for response headers here.
 func (p *DeepSeekProvider) nativeStreamProvider() *OpenAIProvider {
-	config := openai.DefaultConfig(p.Config.APIKey)
-	config.BaseURL = strings.TrimRight(p.Config.BaseURL, "/")
-	config.HTTPClient = zeroTemperatureDoer{next: thinkingDisabledDoer{next: retryAfterDoer{next: responseHeaderTimeoutClient(p.GetTimeout(), p.Config.CustomHeaders, p.Config.HTTPClient)}}}
-	return &OpenAIProvider{BaseProvider: p.BaseProvider, client: openai.NewClientWithConfig(config), thinkingNoneOnly: true}
+	config := openai.DefaultConfig(p.base.Config.APIKey)
+	config.BaseURL = strings.TrimRight(p.base.Config.BaseURL, "/")
+	config.HTTPClient = zeroTemperatureDoer{next: thinkingDisabledDoer{next: retryAfterDoer{next: responseHeaderTimeoutClient(p.base.GetTimeout(), p.base.Config.CustomHeaders, p.base.Config.HTTPClient)}}}
+	return &OpenAIProvider{providerCore: providerCore{base: p.base}, client: openai.NewClientWithConfig(config), thinkingNoneOnly: true}
 }
 
 // rejectImages refuses image input before any request is built: DeepSeek does

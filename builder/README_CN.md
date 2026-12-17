@@ -7,8 +7,8 @@
 ## 核心类型
 
 - `Spec` / `Build(ctx, spec)`：声明式 Agent 规格（包含 `Client`、`SystemPrompt`、`Tools`、`Dispatcher`、`State`、`Middleware`、`Retriever`、`Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata`，以及 6 个语义配置分组 `Identity`、`Loop`、`Model`、`Context`、`Hooks`、`Output`）。Agent 状态是 `*state.UnifiedState`（`Spec.State`），见 [core/state](../core/state/README_CN.md)。
-- `ConfigurableAgent`：`Build(ctx, spec)` 的结果。`Build` 一次性校验完整 `Spec`（汇总返回所有配置问题），组装中间件链并调用 `Initialize`。会话持久化与恢复使用 `Context.SessionLog`、`Identity.DurableScope`，长期记忆使用 `Context.LongTermMemory`。
-- 分组配置结构体（`IdentityConfig`、`LoopConfig`、`ModelConfig`、`ContextConfig`、`HooksConfig`、`OutputConfig`）：零值不设任何限额，`Loop.MaxIterations` 与 `Loop.Timeout` 为 0 表示不限；`Model.MaxTokens` 与 `Model.Temperature` 未显式设置时（`Model.TemperatureSet: true`）不下发，由 LLM 客户端配置决定。限额属于调用方策略，要保持 v0.60 之前的行为请设置 `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}`；快捷构造函数（`RAGAgent`、`ChatAgent` 等）仍沿用这两个值。
+- `ConfigurableAgent`：`Build(ctx, spec)` 的结果。`Build` 一次性校验完整 `Spec`（汇总返回所有配置问题），并组装中间件链。会话持久化与恢复使用 `Context.SessionLog`、`Identity.DurableScope`，长期记忆使用 `Context.LongTermMemory`。
+- 分组配置结构体（`IdentityConfig`、`LoopConfig`、`ModelConfig`、`ContextConfig`、`HooksConfig`、`OutputConfig`）：零值不设任何限额，`Loop.MaxIterations` 与 `Loop.Timeout` 为 0 表示不限；`Model.MaxTokens` 与 `Model.Temperature` 未显式设置时（`Model.TemperatureSet: true`）不下发，由 LLM 客户端配置决定。限额属于调用方策略，要保持 v0.60 之前的行为请设置 `Loop: builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute}`。
 
 ## 使用
 
@@ -44,13 +44,11 @@ output, err := agent.AsRunnable().Invoke(ctx, "分析这些数据……")
 
 输出格式：`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON` 在系统提示词后追加对应说明；设置 `Output.OutputFormat: builder.OutputFormatCustom` 与 `Output.CustomOutputPrompt: "请以 YAML 格式输出结果"` 使用自定义说明。
 
-场景预设 `ConfigureForRAG`、`ConfigureForChatbot`、`ConfigureForAnalysis` 与快速函数 `QuickAgent`、`ChatAgent`、`RAGAgent`、`AnalysisAgent`、`WorkflowAgent`、`MonitoringAgent`、`ResearchAgent` 的具体配置见 [API 参考](../docs/guides/BUILDER_API_REFERENCE_CN.md#场景预设与快速函数)。
-
 ## 执行入口
 
 | 入口 | 客户端要求 | 行为 |
 |---|---|---|
-| `AsRunnable().Invoke/Stream/Batch/Pipe` | `llm.Client` | 推荐入口；配置了工具且实现 `llm.ToolStreamClient` 时走原生工具循环 |
+| `AsRunnable().Invoke/Stream` | `llm.Client` | 推荐入口；配置了工具且实现 `llm.ToolStreamClient` 时走原生工具循环 |
 | `ExecuteStream` | `llm.Client` | 同一事件源的通道形式（`sources`、`step`、`text`、`usage`、`error`、`done`） |
 | `Start` | `llm.ToolStreamClient` 且配置了工具 | 后台运行，返回 `*Handle` |
 
@@ -126,8 +124,6 @@ builder/
 ├── image_resolver.go       # Spec.Images（ImageConfig）
 ├── waiting.go              # WaitingError
 ├── errors.go               # 领域哨兵错误（ErrAgentHandleDone、ErrModelRedirected、ErrAgentWaiting、ErrImageUnavailable）
-├── presets.go              # ConfigureFor* 场景预设
-├── quick_builders.go       # 快速创建函数
 └── contextpolicy/          # Offload、Compaction、recall_history 与结果存储
 ```
 

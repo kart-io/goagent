@@ -23,7 +23,7 @@ Related repositories:
 
 | Repository | Role | Compatibility Notes |
 | --- | --- | --- |
-| `goagent` (`v0.72+`) | Execution kernel (26 [stable packages](docs/API_STABILITY.md)) | Heading to `v1.0.0`; `memory`, `management`, `harness/env` remain experimental |
+| `goagent` (`v0.72+`) | Execution kernel (24 [stable packages](docs/API_STABILITY.md)) | Heading to `v1.0.0`; `memory`, `management`, `harness/env` remain experimental |
 | `goagent-contrib` | External backends (Postgres `durable.Store`, Redis, Qdrant, retrievers) | Match minor version to `goagent` when upgrading |
 | `goagent-harness` | Product presets, sandbox policies, permissions, coding tools | Pin to a tested `goagent` release; verify locally via `go.work` |
 | `goagent-examples` | End-to-end business cases & live-model benchmarks | Standalone scenarios consuming the above repos |
@@ -64,7 +64,7 @@ go run ./examples/human-in-the-loop -dir "$DIR" -action resume -key '<Key>' \
 # -> "Node": "__end__", "Done": true, "status": "accepted", "text": "Edited reply"
 ```
 
-> **Status:** GoAgent is converging toward `v1.0.0`. The 26 execution-path packages follow the [API Stability Policy](docs/API_STABILITY.md); breaking changes and migration notes are listed in [CHANGELOG.md](CHANGELOG.md).
+> **Status:** GoAgent is converging toward `v1.0.0`. The 24 execution-path packages follow the [API Stability Policy](docs/API_STABILITY.md); breaking changes and migration notes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Progressive Adoption Path
 
@@ -79,7 +79,7 @@ Start with only the packages you need—every layer is opt-in and adds no extern
 ## Features
 
 - **Skills loading** - standalone read-only `skills.Catalog` for metadata, instructions and resources, with an optional `load_skill` tool. See the [Skills guide](docs/guides/SKILLS.md).
-- **One execution entry** - `agent.AsRunnable()` serves `Invoke`, `Stream`, `Batch` and `Pipe` from the same stream source, so tools, retrieval, middleware and hooks run on one path.
+- **One execution entry** - `agent.AsRunnable()` serves `Invoke` and `Stream` from the same stream source, so tools, retrieval, middleware and hooks run on one path.
 - **Native tool loop** - the model picks tools or answers in a single streaming request (OpenAI, DeepSeek, Gemini and Anthropic providers, plus the Kimi, SiliconFlow and Ollama presets); optional parallel tool calls and direct-return tools.
 - **Loop extension points** - PreStep, Request, RequestError, Response, TurnStopping hooks, prompt sections/contexts, and a running `Handle` that accepts Steer/Inject/Redirect/Followup.
 - **Durable execution** - `core/durable` journals model turns and tool calls; `workflow.Graph` compiles typed graphs with branches, parallel joins, bounded loops and approval resume.
@@ -203,12 +203,21 @@ return ctx.Err()
 
 Other event types are `sources`, `step` (e.g. `tool_start`/`tool_end`) and `usage`; `usage` is a cumulative snapshot. See the [Quick Start guide](docs/guides/QUICKSTART.md) and the [execution contract](docs/guides/EXECUTION_CONTRACT.md).
 
-### Pre-configured Agents
+### Common Configurations
+
+Every agent is an explicit `builder.Spec`; there are no preset or quick constructors.
 
 ```go
-agent, err := builder.QuickAgent(ctx, client, "You are a helpful assistant.")
-chat, err := builder.ChatAgent(ctx, client, "Alice")
-rag, err := builder.RAGAgent(ctx, client, retriever) // interfaces.DocumentRetriever
+agent, err := builder.Build(ctx, builder.Spec{
+    Client:       client,
+    SystemPrompt: "You are a helpful assistant.",
+    Loop:         builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
+})
+rag, err := builder.Build(ctx, builder.Spec{
+    Client:    client,
+    Retriever: retriever, // interfaces.DocumentRetriever
+    Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+})
 ```
 
 ### Grounded RAG
@@ -234,7 +243,7 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 
 ## Packages
 
-Adopt packages by layer—most services only import the stable execution path below and ignore everything else until needed. See [API Stability Policy](docs/API_STABILITY.md) for the exact 26-package stability list.
+Adopt packages by layer—most services only import the stable execution path below and ignore everything else until needed. See [API Stability Policy](docs/API_STABILITY.md) for the exact 24-package stability list.
 
 ### Core Execution Path (Stable)
 
@@ -263,7 +272,7 @@ Core foundation packages: `interfaces`, `errors`, `constants`.
 | [evaluation/agentbench](evaluation/agentbench/README.md) | Reproducible kernel regression benchmarks |
 | [testing](testing/) | Mocks (`ScriptedClient`), test utilities (`agenttest`) and session-log replay |
 
-Other optional utilities: `a2a/remote`, `cache`, `codec`, `devtools`, `parsers`, `plugin`, `revision`, `skills`, `store`, `utils`.
+Other optional utilities: `a2a/remote`, `cache`, `codec`, `devtools`, `plugin`, `revision`, `skills`, `store`, `utils`.
 
 ## Documentation
 

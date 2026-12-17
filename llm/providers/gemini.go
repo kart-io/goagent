@@ -2,7 +2,6 @@ package providers
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"iter"
 	"net/http"
@@ -18,14 +17,13 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 // GeminiProvider retains the legacy public API and uses Google's native Gemini API.
 // Native structured streams retain Gemini content parts for tool continuation.
 type GeminiProvider struct {
-	*common.BaseProvider
-	*common.ProviderCapabilities
+	providerCore
 	client *genai.Client
 }
 
@@ -63,7 +61,7 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 	if base.Config.EmbeddingModel == "" {
 		base.Config.EmbeddingModel = shared.GeminiDefaultEmbeddingModel
 	}
-	return &GeminiProvider{BaseProvider: base, client: client, ProviderCapabilities: common.NewProviderCapabilities(agentllm.CapabilityCompletion, agentllm.CapabilityChat, agentllm.CapabilityStreaming, agentllm.CapabilityToolCalling, agentllm.CapabilityStructuredStreaming, agentllm.CapabilityToolStreaming, agentllm.CapabilityEmbedding)}, nil
+	return &GeminiProvider{providerCore: providerCore{base: base, caps: common.NewProviderCapabilities(agentllm.CapabilityCompletion, agentllm.CapabilityChat, agentllm.CapabilityStreaming, agentllm.CapabilityToolCalling, agentllm.CapabilityStructuredStreaming, agentllm.CapabilityToolStreaming, agentllm.CapabilityEmbedding)}, client: client}, nil
 }
 
 // request builds fresh configuration for every invocation; concurrent requests
@@ -72,17 +70,17 @@ func (p *GeminiProvider) request(req *agentllm.CompletionRequest, tools []interf
 	if req == nil || len(req.Messages) == 0 {
 		return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: messages are required")
 	}
-	contents, system, err := geminiMessages(req.Messages, p.Config.SystemPrompt)
+	contents, system, err := geminiMessages(req.Messages, p.base.Config.SystemPrompt)
 	if err != nil {
 		return nil, nil, err
 	}
-	maxTokens := min(p.GetMaxTokens(req.MaxTokens), 0x7fffffff)
-	temperature, topP := float32(p.ResolveTemperature(req)), float32(p.GetTopP(req.TopP))
+	maxTokens := min(p.base.GetMaxTokens(req.MaxTokens), 0x7fffffff)
+	temperature, topP := float32(p.base.ResolveTemperature(req)), float32(p.base.GetTopP(req.TopP))
 	thinking, err := p.thinkingConfig(req)
 	if err != nil {
 		return nil, nil, err
 	}
-	mimeType, err := geminiResponseMIMEType(p.Config.ResponseFormat)
+	mimeType, err := geminiResponseMIMEType(p.base.Config.ResponseFormat)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,8 +238,8 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 	if err != nil {
 		return nil, err
 	}
-	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
-	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(watch.ctx, p.GetModel(req.Model), contents, cfg))
+	watch := newStreamWatchdog(ctx, p.base.Config.StreamIdleTimeout, p.base.Config.StreamTimeout)
+	next, stop := iter.Pull2(p.client.Models.GenerateContentStream(watch.ctx, p.base.GetModel(req.Model), contents, cfg))
 	first, err, ok := geminiSDKNext(next)
 	if err != nil || !ok {
 		stop()
@@ -382,7 +380,7 @@ func (p *GeminiProvider) convertToolsToFunctions(tools []interfaces.Tool) ([]*ge
 		}
 		schema, err := p.toolSchemaToGeminiSchema(tool.ArgsSchema())
 		if err != nil {
-			return nil, fmt.Errorf("gemini: tool %s schema: %w", tool.Name(), err)
+			return nil, agentErrors.Wrapf(err, agentErrors.KindInvalidInput, "gemini: tool %s schema", tool.Name())
 		}
 		functions = append(functions, &genai.FunctionDeclaration{Name: tool.Name(), Description: tool.Description(), ParametersJsonSchema: schema})
 	}
@@ -429,10 +427,14 @@ func (p *GeminiProvider) Provider() shared.Provider { return shared.ProviderGemi
 func (p *GeminiProvider) ProviderName() string { return string(shared.ProviderGemini) }
 
 // ModelName returns the configured chat model.
-func (p *GeminiProvider) ModelName() string { return p.GetModel("") }
+func (p *GeminiProvider) ModelName() string { return p.base.GetModel("") }
 
 // MaxTokens returns the configured output token limit.
-func (p *GeminiProvider) MaxTokens() int { return p.GetMaxTokens(0) }
+func (p *GeminiProvider) MaxTokens() int { return p.base.GetMaxTokens(0) }
+
+// EmbeddingModel returns the model Embed uses, resolved at construction from
+// WithEmbeddingModel, GEMINI_EMBEDDING_MODEL or the default.
+func (p *GeminiProvider) EmbeddingModel() string { return p.base.Config.EmbeddingModel }
 
 // GeminiStreamingProvider adds StreamWithContext, an event-channel streaming
 // API, to GeminiProvider.
@@ -446,11 +448,6 @@ func NewGeminiStreamingWithOptions(opts ...agentllm.ClientOption) (*GeminiStream
 		return nil, err
 	}
 	return &GeminiStreamingProvider{p}, nil
-}
-
-// NewGeminiStreaming creates a GeminiStreamingProvider from LLMOptions.
-func NewGeminiStreaming(config *agentllm.LLMOptions) (*GeminiStreamingProvider, error) {
-	return NewGeminiStreamingWithOptions(common.ConfigToOptions(config)...)
 }
 
 // StreamWithContext streams a single user prompt as StreamEvents: "start",

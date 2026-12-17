@@ -18,9 +18,9 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 校验器须只读、可重复调用，不应计费、写数据库或修改结果。返回错误或取消时不发布成功终态，Builder 的错误处理器不能把校验错误清除；panic 转为可识别的错误。流式错误块可以同时带 `Done=true`，成功必须满足 `Done && Error == nil`。
 
-`TurnStopping` 负责可选纠正，`OutputValidator` 负责必须通过的验收。迭代额度不足会跳过前者，但不能跳过后者。校验器不发起重试，也不回滚已经发生的模型调用、工具效果、会话日志或检查点。中间文本可能已经发出。下游 `Pipe` 主动变换出的其他结果应由该阶段另行验收。
+`TurnStopping` 负责可选纠正，`OutputValidator` 负责必须通过的验收。迭代额度不足会跳过前者，但不能跳过后者。校验器不发起重试，也不回滚已经发生的模型调用、工具效果、会话日志或检查点。中间文本可能已经发出。下游阶段主动变换出的其他结果应由该阶段另行验收。
 
-纯通用 `StreamRunnable` 可用 `WithFinalValidator(func(context.Context, O) error)` 在发布终态块之前检查结果，多个验收器顺序执行。`WithConfig` 保留验收器；没有配置验收时不增加模型请求。
+纯通用 `StreamRunnable` 可用 `WithFinalValidator(func(context.Context, O) error)` 在发布终态块之前检查结果，多个验收器顺序执行。没有配置验收时不增加模型请求。
 
 ## 标准治理装配
 

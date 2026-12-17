@@ -13,13 +13,16 @@ import (
 	"github.com/kart-io/goagent/evaluation/executionbench"
 )
 
+// nilContext 用变量传入而非字面量 nil，刻意验证对 nil context 的容错。
+var nilContext context.Context
+
 func TestInvalidConfiguration(t *testing.T) {
 	for _, cfg := range []executionbench.Config{{}, {Mode: "other", Operations: 1}, {Mode: "none", Operations: -1}, {Mode: "none", Operations: 1, TempDir: t.TempDir()}} {
 		if _, err := executionbench.Run(context.Background(), cfg); err == nil {
 			t.Fatalf("配置应失败: %+v", cfg)
 		}
 	}
-	if _, err := executionbench.Run(nil, executionbench.Config{Mode: "none", Operations: 1}); err == nil {
+	if _, err := executionbench.Run(nilContext, executionbench.Config{Mode: "none", Operations: 1}); err == nil {
 		t.Fatal("nil ctx应失败")
 	}
 }

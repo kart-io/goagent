@@ -11,7 +11,7 @@ The packages listed in [`scripts/stable-packages.txt`](../scripts/stable-package
 - `builder`, `builder/contextpolicy`
 - `core` and its execution subpackages (`durable`, `budget`, `session`, `observe`, `logging`, `middleware`, `state`, `usage`)
 - `workflow`
-- `llm`, `llm/common`, `llm/providers`
+- `llm`, `llm/providers`
 - `tools` and its governance subpackages (`policy`, `spill`, `toolargs`, `middleware`)
 - `interfaces`, `errors`, `execution`, `mcp/remote`, `constants`
 
@@ -19,7 +19,7 @@ The list matches import paths exactly; a subpackage is stable only if it is list
 
 ## Experimental packages
 
-Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness/env`, `cache`, `codec`, `parsers`, `store`, `skills`, `plugin`, `revision`, `observability`, `utils`, `testing`, `core/flow`, and the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`).
+Every other public package is **experimental**, including `memory`, `management`, `multiagent`, `a2a`, `harness/env`, `cache`, `codec`, `store`, `skills`, `plugin`, `revision`, `observability`, `utils`, `testing`, `core/flow`, `core/durable/migrate` (a one-off migration tool), and the built-in tool implementations under `tools/` (`compute`, `http`, `search`, `shell`, `skill`).
 
 Large incubating modules—most notably `memory` and `management`—remain experimental through the v1.0 cycle and are intentionally excluded from the v1 stability promise until their APIs converge, at which point they will either graduate to stable or move to dedicated modules.
 
@@ -27,15 +27,16 @@ Experimental packages may change in any minor release. Breaking changes are stil
 
 ## Rules for stable packages
 
-**Before v1.0**
+**Before v1.0 (Clean Break)**
 
-1. Exported API is not removed or changed incompatibly in a single step. Mark it `// Deprecated: use X instead.` and keep it for **at least one minor release** before removing it.
-2. If a breaking change cannot go through deprecation (for example, a security fix), the PR carries the `breaking-change` label and the CHANGELOG entry under "Breaking changes" includes migration steps.
+1. A removal or incompatible change lands in one step: the same commit updates every caller, test and doc in the repository. There is no `// Deprecated:` marker, wrapper or alias, and no grace period.
+2. The PR carries the `breaking-change` label, and the CHANGELOG entry reads "Breaking change (stable package X)" with the migration and the reason.
+3. Every removed exported name of a stable package is registered in `scripts/apicheck/retired_api.go` so it cannot return.
 
 **From v1.0**
 
-1. No incompatible change to the exported API of stable packages within v1. Removals happen only in a new major version (`/v2`).
-2. Deprecated API stays until the next major version.
+1. No removal or signature change in the exported API of stable packages within v1. A required break ships as a new major version (`/v2`); `Deprecated` markers are not used inside v1.
+2. Before a new exported symbol enters a stable package it must pass the check in [New exported symbols after v1](#new-exported-symbols-after-v1).
 
 **Always**
 
@@ -54,6 +55,22 @@ A stable package's exported API sometimes names a type from an experimental pack
 | `alias` | Type aliases, such as `codec/json.RawMessage` | The alias target; it never changes |
 
 Every such exposure is listed in [`scripts/api-exposure.txt`](../scripts/api-exposure.txt). Adding a new exposure without listing it fails the check, and so does a listed entry that is no longer exposed.
+
+## Third-party type exposure
+
+Some stable signatures name a type from a third-party module. These types are kept as they are, without goagent wrappers, so callers can pass them straight through. goagent follows the upstream major version: a major upgrade of the dependency below is treated as a goagent major decision. `scripts/exposurecheck` and `scripts/api-exposure.txt` only cover types inside the goagent module, so this table is the registry for third-party exposure.
+
+| Package | Symbols | Third-party type | Module (go.mod) |
+|---|---|---|---|
+| `mcp/remote` | `Connect`, `ConnectWithOptions`, `Tools`, `PrincipalFromMeta`, `InputHandler`, `InputRequiredError.Continue` | `mcp.Transport`, `*mcp.ClientSession`, `*mcp.ClientOptions`, `mcp.Meta`, `mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
+| `execution` | `Config.Tracer`, `Scope.Tracer` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
+| `core/observe` | `WithTracer`, `TracerFromContext` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
+
+Adding a third-party type to a stable signature, or changing the module of a listed one, updates this table in the same pull request.
+
+## New exported symbols after v1
+
+A new exported symbol is added to an experimental package by default. It enters a stable package only when it has a downstream user or a production user in this repository. Adding a method to a stable interface is a breaking change, so the method set of an interface with a single implementation is confirmed before it is frozen.
 
 ## Enforcement
 
@@ -74,3 +91,6 @@ v1.0 is tagged when all of the following hold:
 - [x] Package docs and exported identifiers of stable packages have English godoc.
 - [x] User-facing guides have English versions.
 - [x] Stable package coverage stays at or above the thresholds enforced by `scripts/check_coverage.sh`.
+- [x] Third-party type exposure is registered (see above).
+- [x] Stable interfaces with a single implementation are annotated in their godoc (`interfaces.LongTermMemory`, `interfaces.VectorStore`).
+- [x] The stable package list changes in the [v1.0 contraction plan](design/V1_API_CONTRACTION_PLAN.md) have landed (`llm/common` moved to `llm/internal/common`, `core/durable/migrate` made experimental; 24 stable packages).

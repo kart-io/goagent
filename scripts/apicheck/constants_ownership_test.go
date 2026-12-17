@@ -72,7 +72,6 @@ func TestApprovedConstantEntrypointsCannotReturn(t *testing.T) {
 		"core/session/TypeUserMessage":           "constants.SessionEventUserMessage",
 		"llm/providers/OllamaBaseURL":            "constants.OllamaBaseURL",
 		"multiagent/Finish":                      "constants.MultiagentFinish",
-		"tools/defaultApprovalTimeout":           "constants.DefaultApprovalTimeout",
 		"tools/resumableAttempts":                "constants.DefaultResumableToolAttempts",
 		"tools/spill/ToolReadSpill":              "constants.ToolReadSpill",
 		"tools/spill/defaultReadLimit":           "constants.DefaultSpillReadLimitLines",
@@ -84,7 +83,7 @@ func TestApprovedConstantEntrypointsCannotReturn(t *testing.T) {
 		"workflow/RejectResumeInput":             "constants.WorkflowRejectResumeInput",
 		"workflow/START":                         "constants.WorkflowStart",
 	}
-	require.Len(t, approved, 36)
+	require.Len(t, approved, 35)
 	require.Equal(t, approved, migratedConstantOwners)
 	for old, target := range approved {
 		t.Run(old, func(t *testing.T) {

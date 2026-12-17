@@ -53,11 +53,11 @@ if err := ctx.Err(); err != nil { return err }
 
 A standard stream ends with one `Done=true` chunk: `Error != nil` means failure, and only a chunk without an error means success. On cancellation the channel closes and the terminal chunk is sent on a best-effort basis; `ctx.Err()` is authoritative. If you stop reading early, you must cancel the context.
 
-`NewStreamRunnable` binds an execution source explicitly and uniformly supports Batch, Pipe and WithConfig. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
+`NewStreamRunnable` binds an execution source explicitly and provides Invoke and Stream from that one source. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
 
-The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time, and Batch preserves input order. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Initialize, Shutdown and configuration changes must still be scheduled by the caller before or after execution.
+The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
 
-The current semantics of `Pipe` are to wait for the upstream final output and then run the downstream; it does not transform the upstream stream token by token. For general orchestration use the new [workflow.Graph[T]](../../workflow/README.md), which supports conditional branches, explicit parallel Clone/Merge and bounded loops; it still does not provide cross-node chunk-by-chunk Transform.
+`Runnable` has only `Invoke` and `Stream`; there is no `Pipe`. For general orchestration use the new [workflow.Graph[T]](../../workflow/README.md), which supports conditional branches, explicit parallel Clone/Merge and bounded loops; it still does not provide cross-node chunk-by-chunk Transform.
 
 Orchestration and recovery by entry point:
 
@@ -103,7 +103,7 @@ Query via the optional `core.StreamCapability.StreamMode()`:
 | workflow.Graph.Compile | steps | Node events and final state; does not mean cross-node token-by-token transforms |
 | DurableGraph.AsRunnable | steps | Waiting or completed snapshot of this call; check Data.Done for business terminal state |
 
-Removed modules such as ReAct, ToT and self-reflection are no longer listed in the current capability matrix. Pipe/Sequence still execute stage by stage, and the last stage keeps its actual events; there is no cross-node token-by-token transform.
+Removed modules such as ReAct, ToT and self-reflection are no longer listed in the current capability matrix.
 
 ## Capability Status
 
@@ -172,7 +172,7 @@ The root budget applies to all execution entries of the Builder.
 
 ## Execution Reliability and Governance Updates
 
-Pipe/Sequence reuse the common stream terminal and cancellation rules, and the parent Batch concurrency configuration takes effect. Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
+Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
 
 For interfaces and migration details see the [Extension Contract](EXTENSION_CONTRACT.md) and the [Execution Governance guide](EXECUTION_GOVERNANCE.md). The old synchronous entry has been removed; full results are collected uniformly through `AsRunnable().Invoke`; for migration see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
 

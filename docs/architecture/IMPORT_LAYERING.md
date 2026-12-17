@@ -23,7 +23,7 @@
 | 层 | 路径前缀 |
 |---|---|
 | 0 | `constants`、`errors`、`interfaces`、`codec`、`core/logging` |
-| 1 | `internal`、`utils`、`cache`、`parsers`、`skills`、`core/usage`、`core/state`、`core/internal`、`tools/toolargs` |
+| 1 | `internal`、`utils`、`cache`、`skills`、`core/usage`、`core/state`、`core/internal`、`tools/toolargs` |
 | 2 | `llm`、`store`、`revision`、`harness`、`core/durable`、`core/middleware`、`core/session`、`core/budget`、`core/observe`、`core/taskspace` |
 | 3 | `core`（其余子包） |
 | 4 | `tools`、`workflow`、`memory`、`observability` |
@@ -46,21 +46,21 @@
 | `cache/` | 除 `cache/...`、`codec/...`、`constants`、`interfaces` 与根 `errors` 以外的内部包；不允许 `errors/...` 子包 |
 | `codec/` | 除 `codec/...` 以外的 GoAgent 内部包（统一格式转换入口，只依赖标准库、YAML 库、mapstructure 与彼此） |
 | 除 `codec/` 外的全部代码（含测试与 `examples/`） | `encoding/json`、`encoding/json/v2`、`encoding/json/jsontext`、`encoding/xml`、YAML 库（`go.yaml.in/yaml/...`、`gopkg.in/yaml.*`、`sigs.k8s.io/yaml`、`goccy/go-yaml`）、mapstructure，以及 sonic、json-iterator、go-json、easyjson、gjson、sjson、jsonparser、go-toml、BurntSushi/toml。数据格式转换统一用 `codec/json`、`codec/yaml` 的 `Marshal`/`Unmarshal`，`json.RawMessage`、`json.Number` 等类型与 `json.Strict`、`json.Indent` 等选项，格式运行时才确定时用 `codec`；测试文件只检查此条，其余分层规则只约束非测试代码 |
-| `core/` | `tools`、`parsers`、`builder`、`skills`、`revision`（顶层目录） |
+| `core/` | `tools`、`builder`、`skills`、`revision`（顶层目录） |
 | `revision/` | 除 `revision/...`、`skills/...`、`codec/...`、`errors` 与 `constants` 以外的内部包 |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness`、`multiagent` | 顶层 `execution` |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`multiagent` | 顶层 `plugin`（能力装配层） |
-| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`parsers`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness` | 顶层 `multiagent`（多 Agent 预置模式） |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness`、`multiagent` | 顶层 `execution` |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`llm`、`workflow`、`memory`、`store`、`observability`、`multiagent` | 顶层 `plugin`（能力装配层） |
+| `interfaces`、`errors`、`utils`、`cache`、`core`、`builder`、`tools`、`llm`、`workflow`、`memory`、`store`、`observability`、`devtools`、`harness` | 顶层 `multiagent`（多 Agent 预置模式） |
 | 非 `examples/` | `examples/...` |
 
 说明：
 
-- 顶层 `execution/` 是宿主装配薄层（依赖 `builder`、`core`、`core/budget`、`core/durable`、`core/observe`、`tools`），只有第 6 层及以上的包（如 `evaluation`、`management`、`testing`、`examples`）可以导入。
-- Harness 已迁到独立仓库 `github.com/kart-io/goagent-harness`，它依赖 GoAgent，反向导入被禁止。本仓库的 `harness/env` 是不依赖内部包的通用环境接口。迁移见 [Harness 迁移指南](../guides/HARNESS_MIGRATION_CN.md)。
+- 顶层 `execution/` 是宿主装配薄层（依赖 `builder`、`core/budget`、`core/durable`、`core/logging`、`core/observe`、`core/session`、`llm`、`tools`，不导入根 `core`），只有第 6 层及以上的包（如 `evaluation`、`management`、`testing`、`examples`）可以导入。
+- Harness 已迁到独立仓库 `github.com/kart-io/goagent-harness`，它依赖 GoAgent，反向导入被禁止。本仓库的 `harness/env` 是通用环境接口与本地实现，仅依赖 `errors` 与 `internal/processgroup`。迁移见 [Harness 迁移指南](../guides/HARNESS_MIGRATION_CN.md)。
 
 ## 当前依赖图
 
-`go list` 得到的实际内部依赖（不含 `examples/`、测试与 `cmd/`）见 [架构概述](ARCHITECTURE.md#包依赖)。基础常量叶子层为 `constants`，它是共享协议值、默认参数和 Provider 类型的唯一入口；原包转发声明及 `llm/constants` 包已删除，不保留兼容别名。其他领域内部类型仍在所属包。迁移方式见[常量迁移指南](../guides/CONSTANTS_MIGRATION_CN.md)。错误码、分类、提示、上下文字段及框架哨兵由 `errors` 统一维护，调用方直接导入该包；`constants` 不导入 `errors`。`cache` 可依赖根 `errors`，`errors` 不反向依赖 `cache` 或其他框架实现；`harness/env` 保持无内部依赖的独立接口。
+`go list` 得到的实际内部依赖（不含 `examples/`、测试与 `cmd/`）见 [架构概述](ARCHITECTURE.md#包依赖)。基础常量叶子层为 `constants`，它是共享协议值、默认参数和 Provider 类型的唯一入口；原包转发声明及 `llm/constants` 包已删除，不保留兼容别名。其他领域内部类型仍在所属包。迁移方式见[常量迁移指南](../guides/CONSTANTS_MIGRATION_CN.md)。错误码、分类、提示、上下文字段及框架哨兵由 `errors` 统一维护，调用方直接导入该包；`constants` 不导入 `errors`。`cache` 可依赖根 `errors`，`errors` 不反向依赖 `cache` 或其他框架实现；`harness/env` 只依赖 `errors` 与 `internal/processgroup`，不依赖其他框架包。
 
 ## 运行
 
@@ -81,7 +81,7 @@ go test ./scripts/apicheck/         # 规则回归测试
 
 ## 导入顺序
 
-`make fmt` 用 `gofumpt` 格式化，并用 `gci` 按“标准库 → 第三方 → `github.com/kart-io/goagent`”分组排序。
+`make fmt` 只运行 `gofmt -w .`，与 CI 的 `gofmt -l .` 同一标准，不再引入 gofumpt 或 gci。导入分组按“标准库 → 第三方 → `github.com/kart-io/goagent`”书写，由评审把关，分层合法性以 `scripts/verify_imports.sh` 为准。
 
 ## 相关文档
 

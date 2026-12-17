@@ -2,7 +2,7 @@
 
 [English](BUILDER_API_REFERENCE.md) | [中文](BUILDER_API_REFERENCE_CN.md)
 
-Quick reference for the `builder` package's declarative `Spec` and its config groups, presets, and `ConfigurableAgent` methods, grouped by purpose. `go doc github.com/kart-io/goagent/builder` is authoritative for signatures; for design notes see the [builder README](../../builder/README.md), and to get started see the [Quickstart](QUICKSTART.md).
+Quick reference for the `builder` package's declarative `Spec` and its config groups, and `ConfigurableAgent` methods, grouped by purpose. `go doc github.com/kart-io/goagent/builder` is authoritative for signatures; for design notes see the [builder README](../../builder/README.md), and to get started see the [Quickstart](QUICKSTART.md).
 
 ## Creation
 
@@ -20,8 +20,8 @@ State is kept in process only; `Build` neither loads nor saves state. For sessio
 | `Spec.SystemPrompt` (`string`) | empty | System prompt |
 | `Spec.Tools` (`[]interfaces.Tool`) | none | Tools offered to the model (mutually exclusive with `Spec.Dispatcher`); nil tools, blank names, and duplicate names are rejected |
 | `Spec.Dispatcher` (`*tools.Dispatcher`) | none | Unified tool dispatcher (mutually exclusive with `Spec.Tools`) |
-| `Loop.MaxIterations` (`int`) | 0 (unlimited; quick constructors and presets use 10) | Upper bound on model requests, including the final answer; 0 means unlimited, negative values are rejected. Running out returns `*builder.LoopExhaustedError` (`errors.KindRateLimited`) |
-| `Loop.Timeout` (`time.Duration`) | 0 (unlimited; quick constructors and presets use 5 minutes) | Timeout per execution; time spent waiting for the session serialization lock also counts |
+| `Loop.MaxIterations` (`int`) | 0 (unlimited) | Upper bound on model requests, including the final answer; 0 means unlimited, negative values are rejected. Running out returns `*builder.LoopExhaustedError` (`errors.KindRateLimited`) |
+| `Loop.Timeout` (`time.Duration`) | 0 (unlimited) | Timeout per execution; time spent waiting for the session serialization lock also counts |
 | `Model.MaxTokens` (`int`) | unset, uses client config | Maximum model output tokens; negative values are rejected |
 | `Model.Temperature` (`float64`) + `Model.TemperatureSet` (`bool`) | unset, uses client config | Sampling temperature; set `TemperatureSet: true` to send explicitly (supports `0`); the Spec value takes precedence over the client config; values outside [0, 2] are rejected |
 | `Output.OutputFormat` (`OutputFormat`) | `OutputFormatDefault` | Appends format instructions after the system prompt: `OutputFormatPlainText`, `OutputFormatMarkdown`, `OutputFormatJSON`; other values are rejected |
@@ -195,36 +195,18 @@ Every provider rejects an image without a URL (for example, a `Ref` the resolver
 
 | Field (`Spec`) | Description |
 |---|---|
-| `Spec.Middleware` (`[]middleware.Middleware`) | `core/middleware` middleware chain, e.g. `NewLoggingMiddleware`, `NewTimingMiddleware`, `NewRateLimiterMiddleware` |
+| `Spec.Middleware` (`[]middleware.Middleware`) | `core/middleware` middleware chain, e.g. `NewLoggingMiddleware`, `NewTimingMiddleware` |
 | `Identity.UsageHook` (`budget.UsageHook`) | Read-only per-attempt model usage notifications; read-only execution events come from `observe.WithObserver(ctx, observer)` on the call context |
 | `Spec.ErrorHandler` (`func(error) error`) | Wraps or replaces execution errors |
 | `Spec.Metadata` (`map[string]any`) | Agent metadata |
-
-## Scenario Presets and Quick Functions
-
-| Function | Configuration |
-|---|---|
-| `ConfigureForRAG(spec Spec) Spec` | Timing middleware, MaxTokens 3000, Temperature 0.3 |
-| `ConfigureForChatbot(spec Spec) Spec` | Rate limiting (20 per minute) and input length validation, Temperature 0.8 |
-| `ConfigureForAnalysis(spec Spec) Spec` | Timing and output structuring middleware, Temperature 0.1, MaxIterations 20 |
-| `QuickAgent(client, systemPrompt)` | System prompt only |
-| `ChatAgent(client, userName)` | Chat prompt + `ConfigureForChatbot` |
-| `RAGAgent(client, retriever)` | `ConfigureForRAG` + retrieval; `retriever` may be a `DocumentRetriever`, an object with a `Retrieve` method, or a `VectorStore` (top 4); with nil only the prompt is set |
-| `AnalysisAgent(client, dataSource)` | `ConfigureForAnalysis`, data source written to metadata `data_source` |
-| `WorkflowAgent(client, workflows)` | Logging, circuit breaker, and validation middleware, MaxIterations 15 |
-| `MonitoringAgent(client, checkInterval)` | Rate limiting and timing middleware, MaxIterations 100, Temperature 0.3 |
-| `ResearchAgent(client, sources)` | Timing middleware, MaxTokens 4000, Temperature 0.5, MaxIterations 15 |
-
-Quick functions return `*ConfigurableAgent` and put their parameters in metadata (`user_name`, `data_source`, `workflows`, `check_interval`, `sources`).
 
 ## ConfigurableAgent
 
 | Method | Description |
 |---|---|
-| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | Recommended entry point: `Invoke`, `Stream`, `Batch`, `Pipe`; accepts any `llm.Client` |
+| `AsRunnable() *core.StreamRunnable[any, *AgentOutput]` | Recommended entry point: `Invoke`, `Stream`; accepts any `llm.Client` |
 | `ExecuteStream(ctx, input) (<-chan AgentEvent, error)` | Channel form of the same event source |
 | `Start(ctx, input) *Handle` | In-process background run; `Handle` provides `Steer`, `Inject`, `Redirect`, `Followup`, `Interrupt`, `Wait`, `PendingInputs`. Supports native tool streaming only; it is not a durable background scheduling service |
-| `Initialize(ctx)`, `Shutdown(ctx)` | Lifecycle; Build has already called Initialize |
 | `GetState()`, `GetMetrics()` | Current `*state.UnifiedState` and metrics (`mechanical_cells` is the mechanical cell count) |
 
 All execution entry points of the same agent are serialized per session; for cross-session concurrency create separate agents. For an entry point behavior comparison see the [Execution Contract](EXECUTION_CONTRACT.md).

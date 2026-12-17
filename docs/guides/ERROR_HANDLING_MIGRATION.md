@@ -29,7 +29,7 @@ When you need to preserve an underlying cause, use `agentErrors.Wrap(err, kind, 
 
 ## Domain Sentinels and Behavioral Interfaces
 
-Domain-specific sentinels live in their owning packages (`core/budget`, `core/durable`, `core/session`, `cache`, `tools`, `workflow`, `memory`, `builder`, `management`, `parsers`, `multiagent`, `evaluation`). Any domain error can participate in unified classification by implementing the kernel's optional behavioral interfaces:
+Domain-specific sentinels live in their owning packages (`core/budget`, `core/durable`, `core/session`, `cache`, `tools`, `workflow`, `memory`, `builder`, `management`, `multiagent`, `evaluation`). Any domain error can participate in unified classification by implementing the kernel's optional behavioral interfaces:
 
 - `ErrorKind() errors.Kind` (`errors.Kinded`)
 - `IsFault() bool` (`errors.Fault`)
@@ -64,7 +64,7 @@ Each `*errors.Error` value has unique pointer identity under `errors.Is`, making
 |---|---|
 | `errors.AgentError`, `errors.SentinelError` | `*errors.Error` or domain error implementing `ErrorKind() errors.Kind` |
 | `errors.Code*` / `errors.GetCode(err)` | `errors.Kind*` (12 kinds) / `errors.KindOf(err)` / `errors.IsKind(err, kind)` |
-| `errors.Err*` centralized domain sentinels | Owning package sentinels (`durable.Err*`, `session.Err*`, `budget.Err*`, `builder.Err*`, `tools.Err*`, `workflow.Err*`, `cache.Err*`, `memory.Err*`, `management.Err*`, `parsers.Err*`, `multiagent.Err*`, `evaluation.Err*`) |
+| `errors.Err*` centralized domain sentinels | Owning package sentinels (`durable.Err*`, `session.Err*`, `budget.Err*`, `builder.Err*`, `tools.Err*`, `workflow.Err*`, `cache.Err*`, `memory.Err*`, `management.Err*`, `multiagent.Err*`, `evaluation.Err*`) |
 | `WithComponent(...)` / `WithOperation(...)` | `slog.Attr` via `Error.Attrs` or structured logging at the boundary |
 | `errors.IsRetryableError(err)` | `errors.IsRetryable(err)` |
 | Ad-hoc model error strings | `err.MarkModelArgument()` + `errors.ModelMessage(err)` |

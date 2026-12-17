@@ -23,5 +23,5 @@
 - `check_api_compat.sh [BASE_REF]`：用固定版本的 `golang.org/x/exp/cmd/apidiff` 比较 BASE_REF（默认最近 tag）与工作区的导出 API，`stable-packages.txt` 所列稳定包出现不兼容变更即失败；`ALLOW_BREAKING=1` 只报告。PR 流水线中由 `breaking-change` 标签设置。同一脚本还运行 `exposurecheck`，按 `api-exposure.txt` 检查稳定包导出 API 传递暴露的非稳定类型：未登记或登记过期即失败（不受 `ALLOW_BREAKING` 影响），并报告 apidiff 看不到的实验接口新增方法、实验函数类型改签名、别名改指向与标准库类型互换。见 [API 稳定性政策](../docs/API_STABILITY_CN.md)。
 - `exposurecheck/`：上述检查的实现，独立模块（依赖 `golang.org/x/tools/go/packages`，不进入主模块依赖图）；`make test-exposurecheck` 运行其测试并校验仓库登记表。
 - `create_release.sh <version> [alpha|beta|rc]`：创建并推送发布 tag。
-- `finalize_changelog.sh NEW_TAG PREV_TAG [DATE]`：把 `CHANGELOG.md` 的 `[Unreleased]` 条目归入 `## [x.y.z] - 日期` 并补比较链接；版本段已存在或 Unreleased 为空时不改文件（退出码 3）。`auto-tag.yml` 发版时自动调用并提交，平时只需往 Unreleased 写条目。
+- `finalize_changelog.sh NEW_TAG PREV_TAG [DATE]`：把 `CHANGELOG.md` 的 `[Unreleased]` 条目归入 `## [x.y.z] - 日期` 并补比较链接；版本段已存在或 Unreleased 为空时不改文件（退出码 3）。`auto-tag.yml` 在 CI 通过后发版时调用：改动只含 `CHANGELOG.md`，提交落在已通过 CI 的提交之后，平时只需往 Unreleased 写条目。
 - `verify_all_examples.sh`：以 5 秒超时逐个运行 `examples/` 下的 `package main` 程序并写出结果日志。

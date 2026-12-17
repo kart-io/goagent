@@ -197,17 +197,17 @@ func (p *GeminiProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
 	}
 	var config *genai.EmbedContentConfig
-	if n := p.Config.EmbeddingDimensions; n > 0 {
+	if n := p.base.Config.EmbeddingDimensions; n > 0 {
 		if n > math.MaxInt32 {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "gemini: embedding dimensions %d exceed int32", n)
 		}
 		dims := int32(n)
 		config = &genai.EmbedContentConfig{OutputDimensionality: &dims}
 	}
-	ctx, cancel := p.WithTimeout(ctx)
+	ctx, cancel := p.base.WithTimeout(ctx)
 	defer cancel()
 	response, err := geminiSDKEmbed(func() (*genai.EmbedContentResponse, error) {
-		return p.client.Models.EmbedContent(ctx, p.Config.EmbeddingModel, contents, config)
+		return p.client.Models.EmbedContent(ctx, p.base.Config.EmbeddingModel, contents, config)
 	})
 	if err != nil {
 		return nil, geminiProviderError(err)

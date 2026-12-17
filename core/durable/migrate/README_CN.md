@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_CN.md)
 
-在线 `durable.Do/InspectOperation` 只接受 `goagent-operation-v2`。本包是宿主显式调用的一次性转换工具，不被执行器自动调用，不执行任何业务回调，不清空日志，也不改变 JSON 编码规则。
+在线 `durable.Do/InspectOperation` 只接受 `goagent-operation-v2`。本包是宿主显式调用的一次性转换工具，属于实验包，不在稳定 API 承诺内；它不被执行器自动调用，不执行任何业务回调，不清空日志，也不改变 JSON 编码规则。
 
 迁移步骤：
 

@@ -11,7 +11,7 @@ import (
 	shared "github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 	"github.com/kart-io/goagent/utils/httpclient"
 )
 
@@ -31,8 +31,7 @@ func restyResponseToHTTPError(resp *resty.Response) common.HTTPError {
 
 // DeepSeekProvider implements LLM interface for DeepSeek
 type DeepSeekProvider struct {
-	*common.BaseProvider
-	*common.ProviderCapabilities
+	providerCore
 	client  *httpclient.Client
 	apiKey  string
 	baseURL string
@@ -76,15 +75,14 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 	})
 
 	provider := &DeepSeekProvider{
-		BaseProvider: base,
-		ProviderCapabilities: common.NewProviderCapabilities(
+		providerCore: providerCore{base: base, caps: common.NewProviderCapabilities(
 			agentllm.CapabilityCompletion,
 			agentllm.CapabilityChat,
 			agentllm.CapabilityStreaming,
 			agentllm.CapabilityStructuredStreaming,
 			agentllm.CapabilityToolStreaming,
 			agentllm.CapabilityToolCalling,
-		),
+		)},
 		client:  client,
 		apiKey:  base.Config.APIKey,
 		baseURL: base.Config.BaseURL,
@@ -116,7 +114,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 		} `json:"usage"`
 	}
 
-	embedModel := p.Config.EmbeddingModel
+	embedModel := p.base.Config.EmbeddingModel
 	if embedModel == "" {
 		embedModel = shared.DeepSeekDefaultEmbeddingModel
 	}
@@ -149,7 +147,7 @@ func (p *DeepSeekProvider) Provider() shared.Provider {
 
 // MaxTokens returns the max tokens setting
 func (p *DeepSeekProvider) MaxTokens() int {
-	return p.MaxTokensValue()
+	return p.base.MaxTokensValue()
 }
 
 // Helper methods
@@ -161,7 +159,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint, model string, 
 
 	// Use the shared retry logic from common.BaseProvider
 	retryConfig := common.RetryConfig{
-		Retries:   p.Config.EmbeddingRetries,
+		Retries:   p.base.Config.EmbeddingRetries,
 		BaseDelay: 1 * time.Second,
 		MaxDelay:  10 * time.Second,
 	}
@@ -214,25 +212,13 @@ func NewDeepSeekStreamingWithOptions(opts ...agentllm.ClientOption) (*DeepSeekSt
 	}, nil
 }
 
-// NewDeepSeekStreaming creates a streaming-optimized provider
-func NewDeepSeekStreaming(config *agentllm.LLMOptions) (*DeepSeekStreamingProvider, error) {
-	base, err := NewDeepSeekWithOptions(common.ConfigToOptions(config)...)
-	if err != nil {
-		return nil, err
-	}
-
-	return &DeepSeekStreamingProvider{
-		DeepSeekProvider: base,
-	}, nil
-}
-
 // StreamWithMetadata streams tokens with additional metadata over the native SSE path.
 // "finish" is sent only after a complete stream; a truncated stream ends with "error".
 // The timeout only bounds receiving the response headers and stops once the
 // stream starts; consumers must cancel ctx when they stop reading, otherwise
 // the goroutine and connection are not released.
 func (p *DeepSeekStreamingProvider) StreamWithMetadata(ctx context.Context, prompt string) (<-chan TokenWithMetadata, error) {
-	model := p.GetModel("")
+	model := p.base.GetModel("")
 	chunks, err := p.nativeStreamProvider().CompleteStream(ctx, &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage(prompt)}})
 	if err != nil {
 		return nil, err

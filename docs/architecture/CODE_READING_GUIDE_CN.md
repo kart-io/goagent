@@ -15,7 +15,7 @@ GoAgent 是一个嵌入 Go 业务服务的 **生产级 Agent 执行内核**，�
 2. **宿主拥有资源（Host Owns Resources）**  
    内核绝不隐式创建持久化文件或全局单例；`Store`、`Budget`、`Clock`、`Logger`、`Observer` 均由宿主通过 `execution.Scope` 创建、注入并负责生命周期关闭。
 3. **单一执行源（Single Execution Path）**  
-   - Agent 的 `Invoke` / `Stream` / `Batch` / `Pipe` 统一经 `AsRunnable()` → `ExecuteStream` 执行。
+   - Agent 的 `Invoke` / `Stream` 统一经 `AsRunnable()` → `ExecuteStream` 执行。
    - 所有工具调用（无论是 Agent 循环还是工作流节点）统一经 `tools.Dispatcher` → `tools.Pipeline` → `durable.Do` 执行。
 4. **确定性与干净边界**  
    - 核心包（`core/`、`builder/`、`tools/`、`workflow/`、`cache/`）禁止裸调 `time.Now()`，统一经 `internal/execscope.Now(ctx)` 或注入 `Clock` 获取时间。
@@ -34,7 +34,7 @@ flowchart TD
     L4["L4 能力执行与状态编排<br/>tools(Dispatcher/Pipeline) · workflow(Graph) · memory · observability"]
     L3["L3 执行抽象<br/>core(Runnable/StreamRunnable/Panic)"]
     L2["L2 核心基础设施<br/>llm(providers) · core/durable · core/session · core/budget · core/observe · core/middleware · store · revision · harness/env"]
-    L1["L1 轻量工具与支撑<br/>internal/execscope · cache · parsers · skills · core/state · core/usage · utils · tools/toolargs"]
+    L1["L1 轻量工具与支撑<br/>internal/execscope · cache · skills · core/state · core/usage · utils · tools/toolargs"]
     L0["L0 零依赖基础契约<br/>constants · errors · interfaces · codec(json/yaml)"]
 
     L7 --> L6 --> L5 --> L4 --> L3 --> L2 --> L1 --> L0
@@ -57,7 +57,7 @@ GoAgent
 ├── 2. Agent 执行内核（原生工具循环）
 │   ├── 声明式配置 Spec          ── 6 大语义分组: Identity / Loop / Model / Context / Hooks / Output
 │   │                               入口: builder/spec.go · builder/builder.go
-│   ├── 统一执行入口             ── ConfigurableAgent.AsRunnable() 统一 Invoke / Stream / Batch / Pipe
+│   ├── 统一执行入口             ── ConfigurableAgent.AsRunnable() 统一 Invoke / Stream
 │   │                               入口: builder/runnable.go · builder/configurable_agent.go
 │   ├── 原生工具循环 & 钩子      ── 流式模型回合 + 并发工具调用 + PreStep/Request/Error/Response/TurnStopping
 │   │                               入口: builder/events.go · builder/loop_hooks.go · builder/durable_turn.go
@@ -219,7 +219,7 @@ flowchart LR
 | `core/durable.Store`（`FileStore` / `LeaseStore` / contrib Postgres） | 持久操作记录（模型回合、工具调用）与工作流检查点 | 崩溃恢复、幂等回放、跨进程 HITL 审批恢复 |
 | `core/session.Store`（`MemoryStore` / `FileStore`） | 追加写会话事件流（消息、分叉、轨迹） | 对话历史重建（`DeriveMessages`）；可通过 `session.DurableStore` 与 durable 合一存储 |
 | `memory`（`Memory` + 索引/图谱） | 长期事实记忆、时序关系图、派生摘要 | 跨会话长期记忆检索、召回与可审计擦除 |
-| `store`（`store/memory`、`langgraph_store.go`） | 通用键值 / 命名空间数据 | 宿主或组件级轻量 KV 状态持久化 |
+| `store`（`store/memory`） | 通用键值 / 命名空间数据 | 宿主或组件级轻量 KV 状态持久化 |
 | `management/memstore` | Agent 注册信息、发布版本、Session/Task/Approval 记录 | 嵌入宿主的管理面控制平面状态存储 |
 
 ### 3. 4 套扩展 / 拦截机制怎么选

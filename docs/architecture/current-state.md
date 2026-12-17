@@ -29,15 +29,13 @@ Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1a
 ```mermaid
 flowchart TD
     Build["builder.Build<br/>spec.go:58"] --> Check["校验能力与钩子<br/>capabilities.go:20、hooks.go:74"]
-    Check --> Init["Initialize<br/>configurable_agent.go:48"]
-    Init --> Run["AsRunnable / ExecuteStream / Start"]
+    Check --> Run["AsRunnable / ExecuteStream / Start"]
     Run --> Gate["beginExecution<br/>execution_gate.go:24"]
     Gate --> Exec["execute：超时、状态、污点、中间件<br/>configurable_agent.go:65"]
     Exec -->|有工具| Loop["runToolEvents 工具循环<br/>tool_events.go:359"]
     Exec -->|无工具| Plain["runEvents<br/>events.go:174"]
     Loop --> Out["校验输出"]
     Plain --> Out
-    Out --> Down["Shutdown<br/>configurable_agent.go:274"]
 ```
 
 两条分支使用不同的 durable 记录格式（无工具为 `model/answer/0`，有工具为 `model/turn/N`）。无工具的 Agent 在构建时会拒绝 PreStep、工具过滤、请求与响应钩子、Prompt 分段和压缩（`builder/capabilities.go:20`）。因此，一个只对话、不用工具的 Agent 目前不能使用窗口压缩。
@@ -137,8 +135,6 @@ flowchart TD
 
 | 文档 | 写法 | 实际 |
 |------|------|------|
-| `ARCHITECTURE.md` 依赖图 | `builder → memory`、`core → core/state` | 非测试代码没有这两条依赖 |
-| `ARCHITECTURE.md` 依赖图 | 未画 `builder → workflow` 等多条边 | 见 [dependency-graph.md](dependency-graph.md) |
 | `CAPABILITY_TOPOLOGY_SEPARATION.md` 治理原则 | 治理“不随执行拓扑切换而失效” | 同一文档的问题 1 说明图拓扑不做成员隔离；这句话是目标，不是现状 |
 | `CAPABILITY_TOPOLOGY_SEPARATION.md` | `builder` 与 `workflow` 共享同一 Dispatcher 执行路径 | `workflow` 的代码不引用 Dispatcher；宿主用 `Dispatcher.AsRunnable()` 包装成节点时才成立 |
 | `docs/README.md`、`docs/README_CN.md` | — | 原先没有收录 `CAPABILITY_TOPOLOGY_SEPARATION.md`，本次已补 |

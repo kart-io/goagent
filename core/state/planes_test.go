@@ -232,7 +232,7 @@ func TestUnifiedStateLedgerAndTaint(t *testing.T) {
 	u := NewUnifiedState(GoalAnchor{GoalID: "g", Objective: "o"})
 	require.NoError(t, u.AdvanceLedger(5))
 	require.True(t, agentErrors.IsKind(u.AdvanceLedger(4), agentErrors.KindConflict), "游标不回退")
-	require.Equal(t, int64(5), u.Narrative().LedgerSeq)
+	require.Equal(t, int64(5), u.narrative.LedgerSeq)
 
 	u.AddTaint("web:example.com", "", "mcp:search", "web:example.com")
 	require.Equal(t, []string{"mcp:search", "web:example.com"}, u.TaintedBy())
@@ -242,22 +242,22 @@ func TestUnifiedStateLedgerAndTaint(t *testing.T) {
 }
 
 // 叙事面是持久化格式的一部分：字段名固定，游标为 0 时省略，解码后原样还原。
-func TestSessionNarrativeWire(t *testing.T) {
+func TestNarrativePlaneWire(t *testing.T) {
 	anchor := GoalAnchor{GoalID: "g", Objective: "o"}
 	cases := []struct {
 		name string
-		n    SessionNarrative
+		n    narrativePlane
 		want string
 	}{
-		{name: "游标为零时省略", n: SessionNarrative{Anchor: anchor}, want: `{"anchor":{"goal_id":"g","objective":"o"}}`},
-		{name: "游标非零", n: SessionNarrative{Anchor: anchor, LedgerSeq: 7}, want: `{"anchor":{"goal_id":"g","objective":"o"},"ledger_seq":7}`},
+		{name: "游标为零时省略", n: narrativePlane{Anchor: anchor}, want: `{"anchor":{"goal_id":"g","objective":"o"}}`},
+		{name: "游标非零", n: narrativePlane{Anchor: anchor, LedgerSeq: 7}, want: `{"anchor":{"goal_id":"g","objective":"o"},"ledger_seq":7}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := json.Marshal(tc.n)
 			require.NoError(t, err)
 			require.JSONEq(t, tc.want, string(raw))
-			var got SessionNarrative
+			var got narrativePlane
 			require.NoError(t, json.Unmarshal(raw, &got))
 			require.Equal(t, tc.n, got)
 		})
@@ -319,7 +319,7 @@ func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 	var restored UnifiedState
 	require.NoError(t, json.Unmarshal(raw, &restored))
 
-	require.Equal(t, u.Narrative(), restored.Narrative())
+	require.Equal(t, u.narrative, restored.narrative)
 	require.Equal(t, u.Mechanical.Snapshot(), restored.Mechanical.Snapshot())
 	require.Equal(t, u.Workspace.Steps(), restored.Workspace.Steps())
 	require.Equal(t, []string{"web:example.com"}, restored.TaintedBy())
@@ -332,7 +332,7 @@ func TestUnifiedStateJSONRoundTripAndClone(t *testing.T) {
 	require.NoError(t, cloned.AdvanceLedger(9))
 	require.NoError(t, cloned.Mechanical.SetCell(cellAt("agent/a", "employee_id", "changed", "c9")))
 	require.Equal(t, []string{"web:example.com"}, u.TaintedBy())
-	require.Equal(t, int64(7), u.Narrative().LedgerSeq)
+	require.Equal(t, int64(7), u.narrative.LedgerSeq)
 	cell, _ := u.Mechanical.GetCell(CellRef{Scope: "agent/a", Key: "employee_id"})
 	require.Equal(t, "E-agent/a", cell.Value)
 }

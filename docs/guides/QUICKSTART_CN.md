@@ -95,7 +95,7 @@ if err := ctx.Err(); err != nil { return err }
 | `agent.ExecuteWithTools(ctx, input)`（已删除） | `agent.AsRunnable().Invoke(ctx, input)` | 需要 `llm.ToolStreamClient`，预算包含最终回答 |
 | `agent.ExecuteStream(ctx, input)` | `agent.AsRunnable().Stream(ctx, input)` | 保留同一事件源，增加 Runnable 的组合能力 |
 
-Builder 接受任意 `llm.Client`，配置工具时还要求 `llm.ToolStreamClient`，Build 阶段校验。旧 `Execute` 不执行工具，迁移后已配置的工具会被调用，需要确认工具副作用与预算。`Pipe` 等待上游最终结果后再调用下游；复杂分支、并行汇合和有界循环使用 [workflow.Graph](../../workflow/README_CN.md)，通过 Adapt 接入现有 Agent。详细边界见[执行契约](EXECUTION_CONTRACT_CN.md)。
+Builder 接受任意 `llm.Client`，配置工具时还要求 `llm.ToolStreamClient`，Build 阶段校验。旧 `Execute` 不执行工具，迁移后已配置的工具会被调用，需要确认工具副作用与预算。复杂分支、并行汇合和有界循环使用 [workflow.Graph](../../workflow/README_CN.md)，通过 Adapt 接入现有 Agent。详细边界见[执行契约](EXECUTION_CONTRACT_CN.md)。
 
 ## 迁移检查与持续验证
 

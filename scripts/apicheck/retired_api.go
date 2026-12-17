@@ -14,15 +14,17 @@ var retiredAPIEntries = func() map[string]bool {
 		"tools":            {"ToolCall", "WithMiddleware", "MiddlewareTool", "InterruptibleTool", "DispatchTimeoutProvider", "DurableIntentVersioner"},
 		"cache":            {"CacheEntry", "InMemoryCache", "NewInMemoryCache", "LRUCache", "NewLRUCache", "MultiTierCache", "NewMultiTierCache"},
 		"tools/middleware": {"ToolMiddleware", "BaseToolMiddleware", "NewBaseToolMiddleware", "Chain", "createMiddlewareInvoker"},
-		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState", "Callback", "BaseCallback", "CallbackManager", "NotifyCallbacks", "CostTrackingCallback", "StdoutCallback", "LoggingCallback", "MetricsCallback", "TracingCallback"},
-		"core/state":       {"State", "AgentState", "NewAgentState", "TypedState", "NewTypedState", "StateSchema"},
-		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware", "GetMiddlewareRequest", "PutMiddlewareRequest", "GetMiddlewareResponse", "PutMiddlewareResponse", "ImmutableMiddlewareChain", "NewImmutableMiddlewareChain", "FastMiddlewareChain", "NewFastMiddlewareChain"},
+		"core":             {"RetryPolicy", "BackoffPolicy", "State", "AgentState", "NewAgentState", "Callback", "BaseCallback", "CallbackManager", "NotifyCallbacks", "CostTrackingCallback", "StdoutCallback", "LoggingCallback", "MetricsCallback", "TracingCallback", "RunnableConfig", "BaseRunnable", "NewBaseRunnable", "RunnablePipe", "NewRunnablePipe", "RunnableSequence", "NewRunnableSequence", "PanicHandler", "PanicMetricsCollector", "PanicLogger", "PanicHandlerRegistry", "NewPanicHandlerRegistry", "GlobalPanicHandlerRegistry", "SetGlobalPanicHandler", "SetGlobalMetricsCollector", "SetGlobalPanicLogger", "DefaultPanicHandler", "NoOpMetricsCollector", "NoOpPanicLogger"},
+		"core/state":       {"State", "AgentState", "NewAgentState", "TypedState", "NewTypedState", "StateSchema", "SessionNarrative"},
+		"core/middleware":  {"CacheMiddleware", "CacheEntry", "cacheShard", "NewCacheMiddleware", "NewCacheMiddlewareWithShards", "ToolSelectorMiddleware", "NewToolSelectorMiddleware", "GetMiddlewareRequest", "PutMiddlewareRequest", "GetMiddlewareResponse", "PutMiddlewareResponse", "ImmutableMiddlewareChain", "NewImmutableMiddlewareChain", "FastMiddlewareChain", "NewFastMiddlewareChain", "DynamicPromptMiddleware", "NewDynamicPromptMiddleware", "RateLimiterMiddleware", "NewRateLimiterMiddleware", "AuthenticationMiddleware", "NewAuthenticationMiddleware", "ValidationMiddleware", "NewValidationMiddleware", "TransformMiddleware", "NewTransformMiddleware", "CircuitBreakerMiddleware", "NewCircuitBreakerMiddleware", "RandomDelayMiddleware", "NewRandomDelayMiddleware", "ErrCircuitOpen"},
 		"core/execution":   {"RuntimeConfig", "DefaultRuntimeConfig", "RuntimeMetrics", "NewRuntimeMetrics"},
 		"core/durable":     {"operationVersionV1"},
-		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent", "AgentConfig", "DefaultAgentConfig"},
+		"builder":          {"NewAgentBuilder", "SimpleAgentBuilder", "SimpleAgent", "AgentConfig", "DefaultAgentConfig", "ConfigureForRAG", "ConfigureForChatbot", "ConfigureForAnalysis", "QuickAgent", "RAGAgent", "ChatAgent"},
 		"llm":              {"MockStreamClient", "NewMockStreamClient"},
+		"llm/providers":    {"NewDeepSeekStreaming", "NewGeminiStreaming", "NewOllamaClientSimple"},
+		"llm/common":       {"BaseProvider", "NewBaseProvider", "ProviderCapabilities", "NewProviderCapabilities", "RetryConfig", "DefaultRetryConfig", "ExecuteFunc", "ExecuteWithRetry", "HTTPError", "MapHTTPError", "IsRetryable", "RetryAfterDuration", "ConfigToOptions", "ConvertMessages", "ConvertMessagesWithRoleMapping", "MessageConverter", "RoleMapper", "DefaultRoleMapper", "StandardMessage", "ToStandardMessage", "ConvertToStandardMessages", "GenerateCallID"},
 		"multiagent":       {"TextStep", "TextNext", "Conversation", "Turn", "CloneConversation", "MergeTurns", "SupervisorTools", "TextOption", "WithRender", "WithLastTurns"},
-		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards"},
+		"constants":        {"DefaultMiddlewareCacheShards", "MaxCacheShards", "DefaultAgentExecutionTimeout", "DefaultAgentMaxIterations", "DefaultApprovalTimeout", "DefaultCompletionMaxTokens", "DefaultDispatcherConcurrency", "DefaultLLMTimeoutSeconds", "DefaultOllamaTimeout", "DefaultProviderMaxTokens", "DefaultProviderTimeout", "DefaultToolConcurrency", "DefaultToolRetries", "DefaultToolTimeout", "DefaultToolTimeoutSeconds", "MarkerAction", "MarkerActionInput", "MarkerFinalAnswer", "MarkerObservation", "MarkerThought", "MaxIdleConnsPerHost"},
 	}
 	streams := []string{"StreamingAgent", "StreamOutput", "LegacyStreamChunk", "ChunkType", "ChunkMetadata", "StreamOptions", "ChunkTransformFunc", "DefaultStreamOptions", "StreamStatus", "StreamState", "StreamWriter", "StreamController", "StreamConsumer", "StreamMultiplexer", "NewStreamChunk", "NewTextChunk", "NewProgressChunk", "NewErrorChunk"}
 	entries["core"] = append(entries["core"], streams...)
@@ -41,7 +43,6 @@ var retiredAPIEntries = func() map[string]bool {
 }()
 
 var retiredConfigFields = map[string]map[string]bool{
-	"core/RunnableConfig": {"RetryPolicy": true, "Callbacks": true},
 	"builder/Spec":        {"Callbacks": true, "Config": true},
 	"plugin/Contribution": {"Callbacks": true},
 	"cache/CacheConfig":   {"Type": true, "MaxSize": true, "CleanupInterval": true},

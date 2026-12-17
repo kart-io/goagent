@@ -18,9 +18,9 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 Validators must be read-only and safe to call repeatedly; they should not bill, write to a database, or modify the result. On an error or cancellation, no successful terminal state is published, and the Builder's error handler cannot clear the validation error; a panic is converted into a recognizable error. A streaming error chunk may also carry `Done=true`; success requires `Done && Error == nil`.
 
-`TurnStopping` handles optional correction, while `OutputValidator` handles mandatory acceptance. Insufficient iteration quota skips the former but cannot skip the latter. Validators do not trigger retries and do not roll back model calls, tool effects, session logs, or checkpoints that have already happened. Intermediate text may already have been emitted. Other results actively transformed by a downstream `Pipe` should be accepted separately by that stage.
+`TurnStopping` handles optional correction, while `OutputValidator` handles mandatory acceptance. Insufficient iteration quota skips the former but cannot skip the latter. Validators do not trigger retries and do not roll back model calls, tool effects, session logs, or checkpoints that have already happened. Intermediate text may already have been emitted. Other results actively transformed by a downstream stage should be accepted separately by that stage.
 
-A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Context, O) error)` to check the result before its terminal chunk is published; multiple validators run in order, and `WithConfig` keeps the validators; when no validator is configured, no model requests are added.
+A plain generic `StreamRunnable` can use `WithFinalValidator(func(context.Context, O) error)` to check the result before its terminal chunk is published; multiple validators run in order; when no validator is configured, no model requests are added.
 
 ## Standard Governance Assembly
 

@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -23,20 +22,6 @@ func (s manualClockScope) Clock() interfaces.Clock {
 func newManualClockCtx() (context.Context, *time.Time) {
 	now := time.Now().Add(-time.Hour)
 	return execscope.With(context.Background(), manualClockScope{now: &now}), &now
-}
-
-func TestCircuitBreakerUsesScopeClockForReset(t *testing.T) {
-	ctx, now := newManualClockCtx()
-	mw := NewCircuitBreakerMiddleware(1, time.Minute)
-	_ = mw.OnError(ctx, errors.New("失败"))
-
-	_, err := mw.OnBefore(ctx, &MiddlewareRequest{Input: "x"})
-	require.ErrorIs(t, err, ErrCircuitOpen, "Scope 时钟未走过 resetTimeout，熔断须保持打开")
-
-	*now = now.Add(time.Minute + time.Second)
-	_, err = mw.OnBefore(ctx, &MiddlewareRequest{Input: "x"})
-	require.NoError(t, err, "Scope 时钟走过 resetTimeout 后应进入半开")
-	assert.Equal(t, "half-open", mw.state)
 }
 
 func TestTimingFallbackUsesScopeClock(t *testing.T) {

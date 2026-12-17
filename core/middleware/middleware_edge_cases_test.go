@@ -440,40 +440,6 @@ func TestMiddlewareChain_RaceCondition_UseAndExecute(t *testing.T) {
 	<-done
 }
 
-func TestRateLimiterMiddleware_RaceCondition_ConcurrentRequests(t *testing.T) {
-	mw := NewRateLimiterMiddleware(100, 1*time.Second)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req := &MiddlewareRequest{
-				Input:    fmt.Sprintf("request-%d", idx),
-				Metadata: make(map[string]interface{}),
-			}
-			mw.OnBefore(context.Background(), req)
-		}(i)
-	}
-
-	wg.Wait()
-}
-
-func TestCircuitBreakerMiddleware_RaceCondition_ConcurrentErrors(t *testing.T) {
-	mw := NewCircuitBreakerMiddleware(10, 1*time.Second)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			mw.OnError(context.Background(), errors.New("test error"))
-		}()
-	}
-
-	wg.Wait()
-}
-
 // ===== Context Handling Tests =====
 
 func TestMiddlewareChain_Execute_WithCancelledContext(t *testing.T) {
@@ -491,19 +457,6 @@ func TestMiddlewareChain_Execute_WithCancelledContext(t *testing.T) {
 	// Should still execute because middleware doesn't check context
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
-}
-
-func TestRandomDelayMiddleware_OnBefore_ImmediateCancel(t *testing.T) {
-	mw := NewRandomDelayMiddleware(100*time.Millisecond, 500*time.Millisecond)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	req := &MiddlewareRequest{Input: "test"}
-	_, err := mw.OnBefore(ctx, req)
-
-	assert.Error(t, err)
-	assert.Equal(t, context.Canceled, err)
 }
 
 // ===== Type Assertion Edge Cases =====

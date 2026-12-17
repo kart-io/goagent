@@ -7,7 +7,6 @@ constants
 core
 core/budget
 core/durable
-core/durable/migrate
 core/logging
 core/middleware
 core/observe
@@ -18,7 +17,6 @@ errors
 execution
 interfaces
 llm
-llm/common
 llm/providers
 mcp/remote
 tools

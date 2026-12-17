@@ -26,17 +26,15 @@ func (c *expiringCtx) Err() error {
 	return context.DeadlineExceeded
 }
 
-func TestBuildDeadlineDuringInitializeStaysTimeout(t *testing.T) {
-	// live=1 在 Initialize 内到期，live=2 在 Initialize 之后的复查处到期。
-	for _, live := range []int32{1, 2} {
-		ctx := &expiringCtx{Context: context.Background(), live: live}
-		_, err := Build(ctx, Spec{Client: NewMockLLMClient("ok"), Identity: IdentityConfig{AgentID: "root"}})
-		require.Error(t, err, "live=%d", live)
-		assert.Equal(t, live+1, ctx.checks.Load(), "到期点应落在预期的检查处")
-		assert.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, agentErrors.KindTimeout, agentErrors.KindOf(err))
-		assert.True(t, agentErrors.IsRetryable(err))
-	}
+func TestBuildDeadlineAfterAssemblyStaysTimeout(t *testing.T) {
+	// live=1 让构建入口检查通过，装配完成后的复查处到期。
+	ctx := &expiringCtx{Context: context.Background(), live: 1}
+	_, err := Build(ctx, Spec{Client: NewMockLLMClient("ok"), Identity: IdentityConfig{AgentID: "root"}})
+	require.Error(t, err)
+	assert.Equal(t, int32(2), ctx.checks.Load(), "到期点应落在预期的检查处")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, agentErrors.KindTimeout, agentErrors.KindOf(err))
+	assert.True(t, agentErrors.IsRetryable(err))
 }
 
 func TestRetrieveContextPreservesRetrieverErrorClassification(t *testing.T) {

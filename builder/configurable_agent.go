@@ -44,18 +44,6 @@ type ConfigurableAgent struct {
 	stateBaseSeq int64
 }
 
-// Initialize prepares the agent for execution.
-func (a *ConfigurableAgent) Initialize(ctx context.Context) (err error) {
-	defer recoverPanic("Agent 初始化", &err)
-	if ctx == nil {
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "初始化 Agent 的 context 不能为空")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return nil
-}
-
 // agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。
 type (
 	agentStateKey struct{}
@@ -268,12 +256,6 @@ func (a *ConfigurableAgent) GetMetrics() map[string]interface{} {
 	metrics["mechanical_cells"] = len(a.state.Mechanical.Snapshot())
 
 	return metrics
-}
-
-// Shutdown gracefully shuts down the agent.
-func (a *ConfigurableAgent) Shutdown(ctx context.Context) (err error) {
-	defer recoverPanic("Agent 关闭", &err)
-	return nil
 }
 
 // ToolCall represents a tool call request.

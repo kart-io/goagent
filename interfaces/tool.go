@@ -51,7 +51,9 @@ type ToolMetadata struct {
 	DurableCalls bool `json:"durable_calls,omitzero"`
 	// ReturnArgErrors declares that Invoke returns invalid model-supplied
 	// arguments to the model as a result for correction, so the host does not
-	// validate them beforehand.
+	// validate them beforehand. It is a derived projection of
+	// tools.DispatchConfig.ReturnArgumentErrors, which is its single source;
+	// Dispatcher.Tools sets it and callers should not configure it separately.
 	ReturnArgErrors bool `json:"return_arg_errors,omitzero"`
 	// Interruptible declares that Invoke may call durable.Await
 	// mid-execution. It requires IntentVersion and excludes an explicit

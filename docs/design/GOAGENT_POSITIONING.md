@@ -83,7 +83,7 @@ flowchart LR
 
 | 仓库 | 负责 | 不负责 |
 | --- | --- | --- |
-| goagent | 第 1 节所列机制：26 个稳定执行内核包（`interfaces`、`core/*`、`builder`、`tools`、`workflow`、`llm/*`、`execution`、`mcp/remote`、`errors`、`constants`）以及仍在主仓孵化的实验性模块（`memory`、`management`、`multiagent`、`harness/env`、`a2a`、`skills`、`plugin` 等） | 默认策略、产品装配、第三方后端、业务示范包（如 `workflow/refund`） |
+| goagent | 第 1 节所列机制：24 个稳定执行内核包（`interfaces`、`core/*`、`builder`、`tools`、`workflow`、`llm/*`、`execution`、`mcp/remote`、`errors`、`constants`）以及仍在主仓孵化的实验性模块（`memory`、`management`、`multiagent`、`harness/env`、`a2a`、`skills`、`plugin` 等） | 默认策略、产品装配、第三方后端、业务示范包（如 `workflow/refund`） |
 | goagent-harness | `preset` 组件化装配（plan-mode、subagent、loop-detect、verify-before-stop、compaction、skills、MCP）、`sandbox`、`permissions`（会话策略与单次提权）、`effects`（持久外部副作用队列）、`eval/swebench`、`tools/coding`、`TrustStore` | 内核语义；不另起与内核并行的状态、审批或预算机制 |
 | goagent-contrib | management/pg、durable/pgstore 与 gormstore、memory/pgvector 与 qdrant、cache/redis、httpagent、acp、retrieval、document、tools/practical 与 database | 业务逻辑与策略 |
 | goagent-examples | 业务场景（refund-recovery、customer-service、flight-booking…）、业务示范保护组件（`workflow/refund`）、实模评测脚本、评测基线记录 | 通用执行内核机制 |
@@ -91,7 +91,7 @@ flowchart LR
 ### 2.1 主仓双轨边界与当前偏差
 
 - **主仓双轨边界（稳定执行内核 + 实验孵化区）**：
-  - `goagent` 的 26 个稳定包（见 `scripts/stable-packages.txt`）构成 v1.0 兼容承诺的执行内核；
+  - `goagent` 的 24 个稳定包（见 `scripts/stable-packages.txt`）构成 v1.0 兼容承诺的执行内核；
   - `memory` 与 `management` 是仍在主仓孵化的大型实验性模块，在 v1.0 周期明确保持 `experimental`（不仓促纳入稳定承诺），待 API 收敛后再决定在主仓升稳或拆分为独立模块/仓库；
   - `harness/env` 留在主仓为内核及下游提供基础单次执行环境抽象与实现（`LocalFS`、`LocalExecutor`、一次性 `DockerExecutor`），与 `goagent-harness/sandbox` 的持久托管沙箱、策略和远程/Landlock 隔离分层解耦。
 - **harness 落后内核**：harness 的 `go.mod` 升级单独排期，每个破坏性 PR 用临时 `go.work` 编译验证并列出下游受影响符号，不阻塞内核合入。

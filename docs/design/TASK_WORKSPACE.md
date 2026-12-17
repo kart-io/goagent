@@ -192,6 +192,7 @@ sequenceDiagram
 - **加锁**：所有写者都先锁 manifest，再锁 entry，顺序固定，不会死锁。`SaveAll` 涉及的每个 ID 都持有锁（F9）。`Lock` 不可重入，`Write` 持锁期间不调用其他会加锁的方法。manifest 锁是任务级的，同一任务下各实例的写入因此串行执行，这只影响吞吐，不影响正确性。
 - **WriteKey**：只在 `durable.HasJournal(ctx)` 为真、`CallID` 非空且工具输入的 `input.ExecutionKey` 非空时使用 `input.ExecutionKey`，其余情况为空、不登记账本（F7）。下文称这三个条件为“可重放条件”。ctx 中的执行键是运行键（dispatcher.go:489-491），不能代替 `input.ExecutionKey`。前台子 Agent 去掉了日志，它的写入不登记；父级崩溃恢复后子 Agent 会重跑，模型生成新的 CallID，带 `expect_version` 的写入得到 Conflict 是预期行为。
 - **SaveAll 结果未知**：重新 `Load` manifest 与 entry，比对 Digest 和版本，判断是否已写入，再决定是否重试。
+- **取消与超时**：调用方 ctx 只约束获取锁和加载阶段，取消后 `Write` 不再开始提交，条目与清单都不变。进入 `SaveAll` 后，提交与结果未知时的重读都使用 `context.WithoutCancel(ctx)`：文件后端（`txnlog.Commit`）在 rename 前检查 ctx，若让取消落在提交与应用之间，调用方将无法判断是否已写入。因此“取消”之后返回的结果只有两种，已写入并返回成功，或确认未写入并返回原错误，重试按账本与 `expect_version` 判重。不另设提交超时：超时会把“仍在途的提交”变成调用方看到的失败，重读可能读到旧状态，造成重复写入；提交的耗时上限由后端自身的操作超时负责（如 `leasestore.Config.OpTimeout`）。Write 持锁期间若后端卡住，持锁时间随之延长，由宿主为后端配置超时。测试见 `TestWriteCancellation`。
 - **`expect_version`**：可省略，省略时直接覆盖。每个前缀只有一个写者（§6）；工具不声明 `ConcurrentSafe`，同一轮的并行调用由 Dispatcher 串行执行。提供时做 CAS。账本命中的判断先于 CAS。
 - **重试门槛**：工具实现 `ReconcilableTool`（F8），不靠 `Idempotent` 元数据。
 

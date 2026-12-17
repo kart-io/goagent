@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,659 +12,178 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
-// =============================================================================
-// Custom Implementations for Testing
-// =============================================================================
-
-// MockPanicHandler is a mock implementation for testing
-type MockPanicHandler struct {
-	calls         []PanicCall
-	mu            sync.Mutex
-	errorToReturn error
+// hookRecorder 收集 hook 收到的报告，供并发场景安全读取。
+type hookRecorder struct {
+	mu      sync.Mutex
+	reports []PanicReport
 }
 
-type PanicCall struct {
-	Component  string
-	Operation  string
-	PanicValue interface{}
-	StackTrace string
+func (r *hookRecorder) hook(_ context.Context, report PanicReport) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reports = append(r.reports, report)
 }
 
-func NewMockPanicHandler() *MockPanicHandler {
-	return &MockPanicHandler{
-		calls: make([]PanicCall, 0),
-	}
+func (r *hookRecorder) snapshot() []PanicReport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]PanicReport(nil), r.reports...)
 }
 
-func (m *MockPanicHandler) HandlePanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.calls = append(m.calls, PanicCall{
-		Component:  component,
-		Operation:  operation,
-		PanicValue: panicValue,
-		StackTrace: stackTrace,
-	})
-
-	if m.errorToReturn != nil {
-		return m.errorToReturn
-	}
-
-	return fmt.Errorf("mock panic: %v", panicValue)
-}
-
-func (m *MockPanicHandler) GetCalls() []PanicCall {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]PanicCall{}, m.calls...)
-}
-
-func (m *MockPanicHandler) CallCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.calls)
-}
-
-// MockMetricsCollector is a mock metrics collector
-type MockMetricsCollector struct {
-	count atomic.Int64
-	calls []MetricsCall
-	mu    sync.Mutex
-}
-
-type MetricsCall struct {
-	Component  string
-	Operation  string
-	PanicValue interface{}
-}
-
-func NewMockMetricsCollector() *MockMetricsCollector {
-	return &MockMetricsCollector{
-		calls: make([]MetricsCall, 0),
-	}
-}
-
-func (m *MockMetricsCollector) RecordPanic(ctx context.Context, component, operation string, panicValue interface{}) {
-	m.count.Add(1)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.calls = append(m.calls, MetricsCall{
-		Component:  component,
-		Operation:  operation,
-		PanicValue: panicValue,
-	})
-}
-
-func (m *MockMetricsCollector) Count() int64 {
-	return m.count.Load()
-}
-
-func (m *MockMetricsCollector) GetCalls() []MetricsCall {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]MetricsCall{}, m.calls...)
-}
-
-// MockPanicLogger is a mock logger
-type MockPanicLogger struct {
-	logs []LogEntry
-	mu   sync.Mutex
-}
-
-type LogEntry struct {
-	Component      string
-	Operation      string
-	PanicValue     interface{}
-	StackTrace     string
-	RecoveredError error
-}
-
-func NewMockPanicLogger() *MockPanicLogger {
-	return &MockPanicLogger{
-		logs: make([]LogEntry, 0),
-	}
-}
-
-func (m *MockPanicLogger) LogPanic(ctx context.Context, component, operation string, panicValue interface{}, stackTrace string, recoveredError error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.logs = append(m.logs, LogEntry{
-		Component:      component,
-		Operation:      operation,
-		PanicValue:     panicValue,
-		StackTrace:     stackTrace,
-		RecoveredError: recoveredError,
-	})
-}
-
-func (m *MockPanicLogger) LogCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.logs)
-}
-
-func (m *MockPanicLogger) GetLogs() []LogEntry {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]LogEntry{}, m.logs...)
-}
-
-// =============================================================================
-// Default Implementations Tests
-// =============================================================================
-
-func TestDefaultPanicHandler(t *testing.T) {
-	handler := &DefaultPanicHandler{}
-	ctx := context.Background()
-
-	t.Run("Converts panic to *errors.Error", func(t *testing.T) {
-		err := handler.HandlePanic(ctx, "test_component", "test_op", "test panic", "stack trace here")
-
-		require.Error(t, err)
-		agentErr, ok := err.(*agentErrors.Error)
-		require.True(t, ok, "Should return *errors.Error")
-
-		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
-		assert.Empty(t, agentErr.Attrs, "panic 值与调用栈不进入 Attrs")
-		assert.Equal(t, "panic 已恢复", agentErr.Message)
-		assert.Contains(t, err.Error(), "test_component.test_op 发生 panic")
-		assert.NotContains(t, err.Error(), "test panic")
-		assert.NotContains(t, err.Error(), "stack trace here")
-
-		var panicErr *agentErrors.PanicError
-		require.ErrorAs(t, err, &panicErr)
-		assert.Equal(t, "test panic", panicErr.Value)
-		assert.Equal(t, "stack trace here", string(panicErr.Stack))
-	})
-
-	t.Run("Handles nil panic value", func(t *testing.T) {
-		err := handler.HandlePanic(ctx, "comp", "op", nil, "")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "comp.op 发生 panic")
-		var panicErr *agentErrors.PanicError
-		require.ErrorAs(t, err, &panicErr)
-		assert.Nil(t, panicErr.Value)
-	})
-
-	t.Run("Handles complex panic value", func(t *testing.T) {
-		complexValue := map[string]interface{}{
-			"error": "detailed error",
-			"code":  500,
+// panicEntries 列出所有经 panicToError 恢复 panic 的入口；每个入口在 ctx 上执行一个会 panic 的调用并返回结果错误。
+var panicEntries = []struct {
+	name, component, operation string
+	run                        func(ctx context.Context, boom func()) error
+}{
+	{"safeInvoke", "runnable", "invoke", func(ctx context.Context, boom func()) error {
+		_, err := safeInvoke(func(context.Context, int) (int, error) { boom(); return 0, nil }, ctx, 1)
+		return err
+	}},
+	{"RunnableFunc.Invoke", "runnable", "invoke", func(ctx context.Context, boom func()) error {
+		_, err := NewRunnableFunc(func(context.Context, int) (int, error) { boom(); return 0, nil }).Invoke(ctx, 1)
+		return err
+	}},
+	{"StreamRunnable.Invoke", "stream_runnable", "run", func(ctx context.Context, boom func()) error {
+		_, err := NewStreamRunnable(StreamModeFinal, func(context.Context, int, func(StreamChunk[int]) error) error {
+			boom()
+			return nil
+		}).Invoke(ctx, 1)
+		return err
+	}},
+	{"CallSafely", "comp", "op", func(ctx context.Context, boom func()) error {
+		panicked, err := CallSafely(ctx, "comp", "op", func() error { boom(); return nil })
+		if !panicked {
+			return fmt.Errorf("CallSafely 未报告 panic")
 		}
-		err := handler.HandlePanic(ctx, "comp", "op", complexValue, "")
-		require.Error(t, err)
-
-		assert.NotContains(t, err.Error(), "detailed error")
-		var panicErr *agentErrors.PanicError
-		require.ErrorAs(t, err, &panicErr)
-		assert.Equal(t, complexValue, panicErr.Value)
-	})
+		return err
+	}},
+	{"RecoverPanic", "comp", "op", func(ctx context.Context, boom func()) (err error) {
+		defer RecoverPanic(ctx, "comp", "op", &err)
+		boom()
+		return nil
+	}},
 }
 
-func TestNoOpMetricsCollector(t *testing.T) {
-	collector := &NoOpMetricsCollector{}
-	ctx := context.Background()
+func TestPanicHookObservesEachRecoveryOnce(t *testing.T) {
+	for _, e := range panicEntries {
+		t.Run(e.name, func(t *testing.T) {
+			rec := &hookRecorder{}
+			err := e.run(WithPanicHook(context.Background(), rec.hook), sourcePanicSite)
 
-	// Should not panic and do nothing
-	collector.RecordPanic(ctx, "test", "op", "panic value")
-	collector.RecordPanic(ctx, "test2", "op2", 123)
+			requirePanicError(t, err, "源 panic", "core.sourcePanicSite")
+			var agentErr *agentErrors.Error
+			require.ErrorAs(t, err, &agentErr)
+			assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
 
-	// No assertions - just verify it doesn't crash
+			reports := rec.snapshot()
+			require.Len(t, reports, 1, "hook 应恰好收到一次")
+			assert.Equal(t, e.component, reports[0].Component)
+			assert.Equal(t, e.operation, reports[0].Operation)
+			assert.Equal(t, "源 panic", reports[0].Value)
+			assert.Contains(t, string(reports[0].Stack), "core.sourcePanicSite")
+		})
+	}
 }
 
-func TestNoOpPanicLogger(t *testing.T) {
-	logger := &NoOpPanicLogger{}
-	ctx := context.Background()
-
-	// Should not panic and do nothing
-	logger.LogPanic(ctx, "test", "op", "panic", "stack", fmt.Errorf("error"))
-	logger.LogPanic(ctx, "test2", "op2", 123, "", nil)
-
-	// No assertions - just verify it doesn't crash
+func TestReportPanicOnlyNotifiesHook(t *testing.T) {
+	rec := &hookRecorder{}
+	ctx := WithPanicHook(context.Background(), rec.hook)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer ReportPanic(ctx, "comp", "op")
+		sourcePanicSite()
+	}()
+	<-done
+	reports := rec.snapshot()
+	require.Len(t, reports, 1)
+	assert.Equal(t, "源 panic", reports[0].Value)
 }
 
-// =============================================================================
-// Registry Tests
-// =============================================================================
-
-func TestPanicHandlerRegistry_Creation(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-
-	t.Run("Has default handler", func(t *testing.T) {
-		handler := registry.GetHandler()
-		assert.NotNil(t, handler)
-		assert.IsType(t, &DefaultPanicHandler{}, handler)
-	})
-
-	t.Run("Has default metrics collector", func(t *testing.T) {
-		collector := registry.GetMetricsCollector()
-		assert.NotNil(t, collector)
-		assert.IsType(t, &NoOpMetricsCollector{}, collector)
-	})
-
-	t.Run("Has default logger", func(t *testing.T) {
-		logger := registry.GetLogger()
-		assert.NotNil(t, logger)
-		assert.IsType(t, &NoOpPanicLogger{}, logger)
-	})
+func TestPanicRecoveryWithoutOrClearedHook(t *testing.T) {
+	rec := &hookRecorder{}
+	ctxs := map[string]context.Context{
+		"无 hook":        context.Background(),
+		"nil hook 清除继承": WithPanicHook(WithPanicHook(context.Background(), rec.hook), nil),
+	}
+	for name, ctx := range ctxs {
+		for _, e := range panicEntries {
+			t.Run(name+"/"+e.name, func(t *testing.T) {
+				requirePanicError(t, e.run(ctx, sourcePanicSite), "源 panic", "core.sourcePanicSite")
+			})
+		}
+	}
+	assert.Empty(t, rec.snapshot())
 }
 
-func TestPanicHandlerRegistry_SetHandler(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	mockHandler := NewMockPanicHandler()
-
-	registry.SetHandler(mockHandler)
-
-	handler := registry.GetHandler()
-	assert.Same(t, mockHandler, handler)
+func TestPanicHookInnermostOverridesParent(t *testing.T) {
+	outer, inner := &hookRecorder{}, &hookRecorder{}
+	ctx := WithPanicHook(WithPanicHook(context.Background(), outer.hook), inner.hook)
+	require.Error(t, panicEntries[0].run(ctx, sourcePanicSite))
+	assert.Empty(t, outer.snapshot())
+	assert.Len(t, inner.snapshot(), 1)
 }
 
-func TestPanicHandlerRegistry_SetMetricsCollector(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	mockCollector := NewMockMetricsCollector()
-
-	registry.SetMetricsCollector(mockCollector)
-
-	collector := registry.GetMetricsCollector()
-	assert.Same(t, mockCollector, collector)
-}
-
-func TestPanicHandlerRegistry_SetLogger(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	mockLogger := NewMockPanicLogger()
-
-	registry.SetLogger(mockLogger)
-
-	logger := registry.GetLogger()
-	assert.Same(t, mockLogger, logger)
-}
-
-func TestPanicHandlerRegistry_HandlePanic(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	mockHandler := NewMockPanicHandler()
-	mockMetrics := NewMockMetricsCollector()
-	mockLogger := NewMockPanicLogger()
-
-	registry.SetHandler(mockHandler)
-	registry.SetMetricsCollector(mockMetrics)
-	registry.SetLogger(mockLogger)
-
-	ctx := context.Background()
-	err := registry.HandlePanic(ctx, "test_comp", "test_op", "test panic")
-
-	t.Run("Handler is called", func(t *testing.T) {
-		assert.Equal(t, 1, mockHandler.CallCount())
-		calls := mockHandler.GetCalls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, "test_comp", calls[0].Component)
-		assert.Equal(t, "test_op", calls[0].Operation)
-		assert.Equal(t, "test panic", calls[0].PanicValue)
-		assert.NotEmpty(t, calls[0].StackTrace) // Stack trace should be captured
-	})
-
-	t.Run("Metrics are recorded", func(t *testing.T) {
-		assert.Equal(t, int64(1), mockMetrics.Count())
-		calls := mockMetrics.GetCalls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, "test_comp", calls[0].Component)
-		assert.Equal(t, "test_op", calls[0].Operation)
-		assert.Equal(t, "test panic", calls[0].PanicValue)
-	})
-
-	t.Run("Logs are written", func(t *testing.T) {
-		assert.Equal(t, 1, mockLogger.LogCount())
-		logs := mockLogger.GetLogs()
-		require.Len(t, logs, 1)
-		assert.Equal(t, "test_comp", logs[0].Component)
-		assert.Equal(t, "test_op", logs[0].Operation)
-		assert.Equal(t, "test panic", logs[0].PanicValue)
-		assert.NotEmpty(t, logs[0].StackTrace)
-		assert.Equal(t, err, logs[0].RecoveredError)
-	})
-
-	t.Run("Returns error from handler", func(t *testing.T) {
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "mock panic")
-
-		var panicErr *agentErrors.PanicError
-		require.ErrorAs(t, err, &panicErr)
-		assert.Equal(t, "test panic", panicErr.Value)
-		assert.Equal(t, mockHandler.GetCalls()[0].StackTrace, string(panicErr.Stack))
-	})
-}
-
-func TestPanicHandlerRegistry_ThreadSafety(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	ctx := context.Background()
-
+// 并发使用不同 ctx 的调用只通知各自的 hook。
+func TestPanicHooksDoNotCrossContexts(t *testing.T) {
+	const workers = 16
+	recs := make([]*hookRecorder, workers)
 	var wg sync.WaitGroup
-	concurrency := 100
-
-	// Concurrent reads
-	wg.Add(concurrency)
-	for i := 0; i < concurrency; i++ {
+	for i := range workers {
+		recs[i] = &hookRecorder{}
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = registry.GetHandler()
-			_ = registry.GetMetricsCollector()
-			_ = registry.GetLogger()
+			ctx := WithPanicHook(context.Background(), recs[i].hook)
+			for range 20 {
+				_, _ = safeInvoke(func(context.Context, int) (int, error) { panic(i) }, ctx, 0)
+			}
 		}()
 	}
-
-	// Concurrent writes
-	wg.Add(concurrency)
-	for i := 0; i < concurrency; i++ {
-		go func(idx int) {
-			defer wg.Done()
-			if idx%3 == 0 {
-				registry.SetHandler(NewMockPanicHandler())
-			} else if idx%3 == 1 {
-				registry.SetMetricsCollector(NewMockMetricsCollector())
-			} else {
-				registry.SetLogger(NewMockPanicLogger())
-			}
-		}(i)
-	}
-
-	// Concurrent HandlePanic calls
-	wg.Add(concurrency)
-	for i := 0; i < concurrency; i++ {
-		go func(idx int) {
-			defer wg.Done()
-			_ = registry.HandlePanic(ctx, "test", "op", fmt.Sprintf("panic %d", idx))
-		}(i)
-	}
-
 	wg.Wait()
-
-	// Verify registry is still functional
-	handler := registry.GetHandler()
-	assert.NotNil(t, handler)
-}
-
-// =============================================================================
-// Global Registry Tests
-// =============================================================================
-
-func TestGlobalPanicHandlerRegistry(t *testing.T) {
-	registry1 := GlobalPanicHandlerRegistry()
-	registry2 := GlobalPanicHandlerRegistry()
-
-	assert.Same(t, registry1, registry2, "Should return same singleton instance")
-}
-
-func TestSetGlobalPanicHandler(t *testing.T) {
-	// Save original
-	originalHandler := GlobalPanicHandlerRegistry().GetHandler()
-	defer GlobalPanicHandlerRegistry().SetHandler(originalHandler)
-
-	mockHandler := NewMockPanicHandler()
-	SetGlobalPanicHandler(mockHandler)
-
-	handler := GlobalPanicHandlerRegistry().GetHandler()
-	assert.Same(t, mockHandler, handler)
-}
-
-func TestSetGlobalMetricsCollector(t *testing.T) {
-	// Save original
-	originalCollector := GlobalPanicHandlerRegistry().GetMetricsCollector()
-	defer GlobalPanicHandlerRegistry().SetMetricsCollector(originalCollector)
-
-	mockCollector := NewMockMetricsCollector()
-	SetGlobalMetricsCollector(mockCollector)
-
-	collector := GlobalPanicHandlerRegistry().GetMetricsCollector()
-	assert.Same(t, mockCollector, collector)
-}
-
-func TestSetGlobalPanicLogger(t *testing.T) {
-	// Save original
-	originalLogger := GlobalPanicHandlerRegistry().GetLogger()
-	defer GlobalPanicHandlerRegistry().SetLogger(originalLogger)
-
-	mockLogger := NewMockPanicLogger()
-	SetGlobalPanicLogger(mockLogger)
-
-	logger := GlobalPanicHandlerRegistry().GetLogger()
-	assert.Same(t, mockLogger, logger)
-}
-
-// =============================================================================
-// Integration Tests with panicToError
-// =============================================================================
-
-func TestPanicToError_UsesGlobalRegistry(t *testing.T) {
-	// Save originals
-	originalHandler := GlobalPanicHandlerRegistry().GetHandler()
-	originalMetrics := GlobalPanicHandlerRegistry().GetMetricsCollector()
-	originalLogger := GlobalPanicHandlerRegistry().GetLogger()
-	defer func() {
-		GlobalPanicHandlerRegistry().SetHandler(originalHandler)
-		GlobalPanicHandlerRegistry().SetMetricsCollector(originalMetrics)
-		GlobalPanicHandlerRegistry().SetLogger(originalLogger)
-	}()
-
-	// Set mocks
-	mockHandler := NewMockPanicHandler()
-	mockMetrics := NewMockMetricsCollector()
-	mockLogger := NewMockPanicLogger()
-
-	SetGlobalPanicHandler(mockHandler)
-	SetGlobalMetricsCollector(mockMetrics)
-	SetGlobalPanicLogger(mockLogger)
-
-	// Call panicToError
-	ctx := context.Background()
-	err := panicToError(ctx, "test_component", "test_operation", "test panic value")
-
-	// Verify handler was called
-	assert.Equal(t, 1, mockHandler.CallCount())
-	calls := mockHandler.GetCalls()
-	require.Len(t, calls, 1)
-	assert.Equal(t, "test_component", calls[0].Component)
-	assert.Equal(t, "test_operation", calls[0].Operation)
-	assert.Equal(t, "test panic value", calls[0].PanicValue)
-
-	// Verify metrics were recorded
-	assert.Equal(t, int64(1), mockMetrics.Count())
-
-	// Verify logs were written
-	assert.Equal(t, 1, mockLogger.LogCount())
-
-	// Verify error is returned
-	require.Error(t, err)
-}
-
-func TestSafeInvoke_UsesGlobalRegistry(t *testing.T) {
-	// Save originals
-	originalHandler := GlobalPanicHandlerRegistry().GetHandler()
-	originalMetrics := GlobalPanicHandlerRegistry().GetMetricsCollector()
-	originalLogger := GlobalPanicHandlerRegistry().GetLogger()
-	defer func() {
-		GlobalPanicHandlerRegistry().SetHandler(originalHandler)
-		GlobalPanicHandlerRegistry().SetMetricsCollector(originalMetrics)
-		GlobalPanicHandlerRegistry().SetLogger(originalLogger)
-	}()
-
-	// Set mocks
-	mockHandler := NewMockPanicHandler()
-	mockMetrics := NewMockMetricsCollector()
-	mockLogger := NewMockPanicLogger()
-
-	SetGlobalPanicHandler(mockHandler)
-	SetGlobalMetricsCollector(mockMetrics)
-	SetGlobalPanicLogger(mockLogger)
-
-	// Function that panics
-	panicFunc := func(ctx context.Context, input string) (string, error) {
-		panic("intentional panic")
+	for i, rec := range recs {
+		reports := rec.snapshot()
+		require.Len(t, reports, 20, "worker %d", i)
+		for _, r := range reports {
+			require.Equal(t, i, r.Value, "worker %d 收到了其他 ctx 的 panic", i)
+		}
 	}
-
-	// Call safeInvoke
-	ctx := context.Background()
-	result, err := safeInvoke(panicFunc, ctx, "test input")
-
-	// Verify panic was handled
-	assert.Empty(t, result, "Should return zero value")
-	require.Error(t, err)
-
-	// Verify handler was called with correct component
-	assert.Equal(t, 1, mockHandler.CallCount())
-	calls := mockHandler.GetCalls()
-	require.Len(t, calls, 1)
-	assert.Equal(t, "runnable", calls[0].Component)
-	assert.Equal(t, "invoke", calls[0].Operation)
-	assert.Equal(t, "intentional panic", calls[0].PanicValue)
-
-	// Verify metrics and logs
-	assert.Equal(t, int64(1), mockMetrics.Count())
-	assert.Equal(t, 1, mockLogger.LogCount())
 }
 
-// =============================================================================
-// Hot-Swapping Tests
-// =============================================================================
+func TestRepanickedPanicErrorKeepsOriginalSite(t *testing.T) {
+	_, innerErr := safeInvoke(func(context.Context, int) (int, error) { sourcePanicSite(); return 0, nil }, context.Background(), 0)
+	var inner *agentErrors.PanicError
+	require.ErrorAs(t, innerErr, &inner)
 
-func TestHotSwapping_DuringExecution(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	ctx := context.Background()
-
-	// Initial handler
-	handler1 := NewMockPanicHandler()
-	registry.SetHandler(handler1)
-
-	// First panic
-	err1 := registry.HandlePanic(ctx, "comp1", "op1", "panic1")
-	require.Error(t, err1)
-	assert.Equal(t, 1, handler1.CallCount())
-
-	// Hot-swap handler
-	handler2 := NewMockPanicHandler()
-	registry.SetHandler(handler2)
-
-	// Second panic - should use new handler
-	err2 := registry.HandlePanic(ctx, "comp2", "op2", "panic2")
-	require.Error(t, err2)
-
-	// Verify handler1 still has 1 call, handler2 has 1 call
-	assert.Equal(t, 1, handler1.CallCount())
-	assert.Equal(t, 1, handler2.CallCount())
+	outer := func() (err error) {
+		defer RecoverPanic(context.Background(), "outer", "op", &err)
+		panic(inner)
+	}()
+	var got *agentErrors.PanicError
+	require.ErrorAs(t, outer, &got)
+	assert.Same(t, inner, got)
 }
 
-func TestHotSwapping_ConcurrentWithUsage(t *testing.T) {
-	registry := NewPanicHandlerRegistry()
-	ctx := context.Background()
-
-	var wg sync.WaitGroup
-	duration := 100 * time.Millisecond
-	stopTime := time.Now().Add(duration)
-
-	// Goroutine 1: Continuously handle panics
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		counter := 0
-		for time.Now().Before(stopTime) {
-			_ = registry.HandlePanic(ctx, "test", "op", counter)
-			counter++
-			time.Sleep(1 * time.Millisecond)
-		}
-	}()
-
-	// Goroutine 2: Hot-swap handlers
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for time.Now().Before(stopTime) {
-			registry.SetHandler(NewMockPanicHandler())
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
-
-	// Goroutine 3: Hot-swap metrics collectors
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for time.Now().Before(stopTime) {
-			registry.SetMetricsCollector(NewMockMetricsCollector())
-			time.Sleep(7 * time.Millisecond)
-		}
-	}()
-
-	// Goroutine 4: Hot-swap loggers
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for time.Now().Before(stopTime) {
-			registry.SetLogger(NewMockPanicLogger())
-			time.Sleep(3 * time.Millisecond)
-		}
-	}()
-
-	wg.Wait()
-
-	// Verify registry is still functional
-	err := registry.HandlePanic(ctx, "final", "test", "final panic")
-	require.Error(t, err)
-}
-
-// panic 值与调用栈只能经 errors.As 取 *PanicError 读取，任何 handler 下错误文本都不含二者。
 func TestPanicErrorTextRedactsValueAndStack(t *testing.T) {
 	const secret = "secret-panic-value-42"
-	ctx := context.Background()
-
-	assertRedacted := func(t *testing.T, err error) {
-		t.Helper()
-		require.Error(t, err)
-		text := err.Error()
-		assert.NotContains(t, text, secret)
-		assert.NotContains(t, text, "goroutine ")
-		assert.NotContains(t, text, "panic_handler_test.go")
-		var p *agentErrors.PanicError
-		require.ErrorAs(t, err, &p)
-		assert.Equal(t, secret, p.Value)
-		assert.Contains(t, string(p.Stack), "goroutine ")
+	for _, e := range panicEntries {
+		t.Run(e.name, func(t *testing.T) {
+			err := e.run(context.Background(), func() { panic(secret) })
+			require.Error(t, err)
+			text := err.Error()
+			assert.NotContains(t, text, secret)
+			assert.NotContains(t, text, "goroutine ")
+			assert.NotContains(t, text, "panic_handler_test.go")
+			assert.Contains(t, text, "发生 panic")
+			var p *agentErrors.PanicError
+			require.ErrorAs(t, err, &p)
+			assert.Equal(t, secret, p.Value)
+			assert.Contains(t, string(p.Stack), "goroutine ")
+			var agentErr *agentErrors.Error
+			require.ErrorAs(t, err, &agentErr)
+			assert.NotContains(t, fmt.Sprint(agentErr.Attrs), secret)
+		})
 	}
-
-	t.Run("默认 handler", func(t *testing.T) {
-		err := NewPanicHandlerRegistry().HandlePanic(ctx, "comp", "op", secret)
-		assertRedacted(t, err)
-		assert.Contains(t, err.Error(), "comp.op 发生 panic")
-		var agentErr *agentErrors.Error
-		require.ErrorAs(t, err, &agentErr)
-		assert.Equal(t, agentErrors.KindInternal, agentErr.Kind)
-		assert.NotContains(t, fmt.Sprint(agentErr.Attrs), secret)
-	})
-
-	t.Run("直接调用默认 handler", func(t *testing.T) {
-		err := (&DefaultPanicHandler{}).HandlePanic(ctx, "comp", "op", secret, "goroutine 1 [running]:\npanic_handler_test.go:1")
-		assertRedacted(t, err)
-	})
-
-	t.Run("自定义 handler", func(t *testing.T) {
-		r := NewPanicHandlerRegistry()
-		h := NewMockPanicHandler()
-		h.errorToReturn = agentErrors.New(agentErrors.KindInternal, "自定义处理")
-		r.SetHandler(h)
-		err := r.HandlePanic(ctx, "comp", "op", secret)
-		assertRedacted(t, err)
-		assert.Contains(t, err.Error(), "自定义处理")
-	})
-
-	t.Run("裸 PanicError", func(t *testing.T) {
-		r := NewPanicHandlerRegistry()
-		r.SetHandler(nilPanicHandler{})
-		err := r.HandlePanic(ctx, "comp", "op", secret)
-		assertRedacted(t, err)
-		assert.Equal(t, "comp.op 发生 panic", err.Error())
-	})
-
-	t.Run("recover 路径", func(t *testing.T) {
-		panicked, err := CallSafely(ctx, "comp", "op", func() error { panic(secret) })
-		require.True(t, panicked)
-		assertRedacted(t, err)
-	})
 }
 
 // requireRedactedPanic 断言 err 是脱敏后的 panic 错误：文本含“发生 panic”而不含 panic 值，panic 值只能经 errors.As 读取。

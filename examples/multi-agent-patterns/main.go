@@ -95,7 +95,7 @@ func (k *kit) agent(client *mocks.ScriptedClient, scope string, list ...interfac
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 		}
-		return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: a.AsRunnable(), Close: a.Shutdown}, nil
+		return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: a.AsRunnable(), Close: func(context.Context) error { return nil }}, nil
 	}, nil
 }
 

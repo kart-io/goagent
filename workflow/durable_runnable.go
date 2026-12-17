@@ -23,7 +23,7 @@ type RunRequest[T any] struct {
 	Resume *ResumeRequest
 }
 
-// AsRunnable exposes Invoke/Stream/Batch through the same durable execution
+// AsRunnable exposes Invoke/Stream through the same durable execution
 // source as Run. An approval pause returns a successful invocation with
 // Snapshot.Waiting=true and Snapshot.Done=false. Stream Done terminates this
 // invocation, not necessarily the business process. Run retains ErrApprovalRequired

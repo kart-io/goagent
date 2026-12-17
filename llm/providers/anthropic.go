@@ -17,7 +17,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
 	agentllm "github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
+	"github.com/kart-io/goagent/llm/internal/common"
 )
 
 var _ agentllm.ToolStreamClient = (*AnthropicProvider)(nil)
@@ -27,8 +27,7 @@ var _ agentllm.ToolStreamClient = (*AnthropicProvider)(nil)
 // and top_p are not sent with requests; thinking blocks are replayed verbatim
 // through ProviderState.
 type AnthropicProvider struct {
-	*common.BaseProvider
-	*common.ProviderCapabilities
+	providerCore
 	client anthropic.Client
 }
 
@@ -56,15 +55,14 @@ func NewAnthropicWithOptions(opts ...agentllm.ClientOption) (*AnthropicProvider,
 		option.WithHTTPClient(responseHeaderTimeoutClient(base.GetTimeout(), base.Config.CustomHeaders, base.Config.HTTPClient)),
 	)
 	return &AnthropicProvider{
-		BaseProvider: base,
-		ProviderCapabilities: common.NewProviderCapabilities(
+		providerCore: providerCore{base: base, caps: common.NewProviderCapabilities(
 			agentllm.CapabilityCompletion,
 			agentllm.CapabilityChat,
 			agentllm.CapabilityStreaming,
 			agentllm.CapabilityStructuredStreaming,
 			agentllm.CapabilityToolStreaming,
 			agentllm.CapabilityToolCalling,
-		),
+		)},
 		client: client,
 	}, nil
 }
@@ -73,16 +71,16 @@ func (p *AnthropicProvider) params(req *agentllm.CompletionRequest, tools []inte
 	if req == nil || len(req.Messages) == 0 {
 		return anthropic.MessageNewParams{}, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: messages are required")
 	}
-	if err := p.RejectReasoning(req); err != nil {
+	if err := p.base.RejectReasoning(req); err != nil {
 		return anthropic.MessageNewParams{}, err
 	}
-	messages, system, err := anthropicMessages(req.Messages, p.Config.SystemPrompt)
+	messages, system, err := anthropicMessages(req.Messages, p.base.Config.SystemPrompt)
 	if err != nil {
 		return anthropic.MessageNewParams{}, err
 	}
 	params := anthropic.MessageNewParams{
-		Model:         p.GetModel(req.Model),
-		MaxTokens:     int64(cmp.Or(p.GetMaxTokens(req.MaxTokens), shared.DefaultClientMaxTokens)),
+		Model:         p.base.GetModel(req.Model),
+		MaxTokens:     int64(cmp.Or(p.base.GetMaxTokens(req.MaxTokens), shared.DefaultClientMaxTokens)),
 		Messages:      messages,
 		StopSequences: append([]string(nil), req.Stop...),
 	}
@@ -90,16 +88,20 @@ func (p *AnthropicProvider) params(req *agentllm.CompletionRequest, tools []inte
 		params.System = []anthropic.TextBlockParam{{Text: system}}
 	}
 	for _, tool := range tools {
-		params.Tools = append(params.Tools, anthropicTool(tool))
+		param, err := anthropicTool(tool)
+		if err != nil {
+			return anthropic.MessageNewParams{}, err
+		}
+		params.Tools = append(params.Tools, param)
 	}
 	return params, nil
 }
 
 // anthropicTool 把 JSON Schema 拆成 SDK 的 properties/required，其余关键字（如 additionalProperties）原样附加。
-func anthropicTool(tool interfaces.Tool) anthropic.ToolUnionParam {
-	schema := map[string]any{}
-	if raw := tool.ArgsSchema(); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &schema)
+func anthropicTool(tool interfaces.Tool) (anthropic.ToolUnionParam, error) {
+	schema, err := parseToolSchema("anthropic", tool.Name(), tool.ArgsSchema())
+	if err != nil {
+		return anthropic.ToolUnionParam{}, err
 	}
 	input := anthropic.ToolInputSchemaParam{Properties: schema["properties"], ExtraFields: map[string]any{}}
 	if input.Properties == nil {
@@ -121,7 +123,7 @@ func anthropicTool(tool interfaces.Tool) anthropic.ToolUnionParam {
 	if desc := tool.Description(); desc != "" {
 		param.Description = anthropic.String(desc)
 	}
-	return anthropic.ToolUnionParam{OfTool: &param}
+	return anthropic.ToolUnionParam{OfTool: &param}, nil
 }
 
 // anthropicMessages 合并 system 消息；连续的工具结果合并为一条 user 消息，满足并行工具调用的回传要求。
@@ -353,7 +355,7 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 	if err != nil {
 		return nil, err
 	}
-	watch := newStreamWatchdog(ctx, p.Config.StreamIdleTimeout, p.Config.StreamTimeout)
+	watch := newStreamWatchdog(ctx, p.base.Config.StreamIdleTimeout, p.base.Config.StreamTimeout)
 	wrap := func(err error) error {
 		if stall := watch.stalled(); stall != nil {
 			err = stall

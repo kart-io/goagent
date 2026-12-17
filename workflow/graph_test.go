@@ -48,9 +48,6 @@ func TestGraphBranchRunsOnlySelectedPathAndMerges(t *testing.T) {
 	out, err = r.Invoke(context.Background(), -3)
 	require.NoError(t, err)
 	require.Equal(t, 4, out)
-	batch, err := r.WithConfig(core.RunnableConfig{MaxConcurrency: 2}).Batch(context.Background(), []int{2, -2, 0})
-	require.NoError(t, err)
-	require.Equal(t, []int{5, 3, 1}, batch)
 }
 
 func TestGraphLoopUsesUpdatedStateAndEnforcesBudget(t *testing.T) {
@@ -183,15 +180,11 @@ func TestGraphRejectsUndeclaredBranchAndPropagatesFailure(t *testing.T) {
 	}
 }
 
-func TestGraphRunnablePipeAndCanceledContext(t *testing.T) {
+func TestGraphRunnableCanceledContext(t *testing.T) {
 	r := compileLinear(t)
-	pipe := r.Pipe(core.NewRunnableFunc(func(_ context.Context, in int) (any, error) { return in * 2, nil }))
-	out, err := pipe.Invoke(context.Background(), 2)
-	require.NoError(t, err)
-	require.Equal(t, 6, out)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = r.Invoke(ctx, 0)
+	_, err := r.Invoke(ctx, 0)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = r.Stream(ctx, 0)
 	require.ErrorIs(t, err, context.Canceled)

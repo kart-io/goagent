@@ -20,7 +20,7 @@ func TestStreamRunnableExecutionContract(t *testing.T) {
 		}
 		return emit(StreamChunk[int]{Done: true, Data: input * 2})
 	})
-	r := source.WithConfig(RunnableConfig{MaxConcurrency: 2})
+	r := source
 	output, err := r.Invoke(context.Background(), 3)
 	require.NoError(t, err)
 	require.Equal(t, 6, output)
@@ -34,15 +34,8 @@ func TestStreamRunnableExecutionContract(t *testing.T) {
 	require.Equal(t, "片段", chunks[0].Event.Delta)
 	require.True(t, chunks[1].Done)
 	require.Equal(t, 8, chunks[1].Data)
-	batch, err := r.Batch(context.Background(), []int{1, 2, 3})
-	require.NoError(t, err)
-	require.Equal(t, []int{2, 4, 6}, batch)
-	pipe := r.Pipe(NewRunnableFunc(func(ctx context.Context, input int) (any, error) { return input + 1, nil }))
-	outputAny, err := pipe.Invoke(context.Background(), 5)
-	require.NoError(t, err)
-	require.Equal(t, 11, outputAny)
-	require.EqualValues(t, 6, calls.Load())
-	require.Equal(t, StreamModeTokens, r.(StreamCapability).StreamMode())
+	require.EqualValues(t, 2, calls.Load())
+	require.Equal(t, StreamModeTokens, r.StreamMode())
 }
 
 func TestStreamRunnableRejectsFalseSuccess(t *testing.T) {
@@ -111,7 +104,7 @@ func TestStreamRunnableCancellationStopsProducer(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestFinalValidatorSurvivesConfiguration(t *testing.T) {
+func TestFinalValidatorRejectsInvalidResult(t *testing.T) {
 	reject := errors.New("最终值不满足验收条件")
 	source := NewStreamRunnable(StreamModeFinal, func(_ context.Context, in int, emit func(StreamChunk[int]) error) error {
 		return emit(StreamChunk[int]{Done: true, Data: in})
@@ -122,8 +115,7 @@ func TestFinalValidatorSurvivesConfiguration(t *testing.T) {
 		}
 		return nil
 	})
-	r := checked.WithConfig(RunnableConfig{MaxConcurrency: 2})
-	stream, err := r.Stream(context.Background(), 2)
+	stream, err := checked.Stream(context.Background(), 2)
 	require.NoError(t, err)
 	failed := false
 	for chunk := range stream {

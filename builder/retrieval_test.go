@@ -28,7 +28,16 @@ func (m *evidenceLLM) CompleteToolsStream(ctx context.Context, req *llm.Completi
 	return m.CompleteStream(ctx, req)
 }
 
-func TestRAGAgentRetrievesFreshEvidence(t *testing.T) {
+// buildRetrievalAgent 以显式 Spec 装配检索型 Agent，检索上限取常见的 4 篇 / 12000 字。
+func buildRetrievalAgent(client llm.Client, retriever interfaces.DocumentRetriever) (*ConfigurableAgent, error) {
+	return Build(context.Background(), Spec{
+		Client:    client,
+		Retriever: retriever,
+		Retrieval: RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
+	})
+}
+
+func TestRetrievalAgentRetrievesFreshEvidence(t *testing.T) {
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient("Answer [1]")}
 	text := "Original evidence"
 	var queries []string
@@ -36,7 +45,7 @@ func TestRAGAgentRetrievesFreshEvidence(t *testing.T) {
 		queries = append(queries, query)
 		return []*interfaces.Document{{ID: "doc-1", PageContent: text, Score: 0.9, Metadata: map[string]interface{}{"source": "handbook"}}}, nil
 	})
-	agent, err := RAGAgent(context.Background(), client, retriever)
+	agent, err := buildRetrievalAgent(client, retriever)
 	require.NoError(t, err)
 	first, err := agent.AsRunnable().Invoke(context.Background(), "What is the policy?")
 	require.NoError(t, err)
@@ -85,7 +94,7 @@ func TestRetrievalFailureAndCancellationDoNotCallModel(t *testing.T) {
 			calls++
 			return nil, sentinel
 		})
-		agent, err := RAGAgent(context.Background(), client, retriever)
+		agent, err := buildRetrievalAgent(client, retriever)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(context.Background())
 		if canceled {
@@ -135,9 +144,9 @@ func (*retrieveAdapter) GetRelevantDocuments(context.Context, string) ([]*interf
 	return []*interfaces.Document{{PageContent: "retrieved"}}, nil
 }
 
-func TestRAGAgentAdaptersAndValidation(t *testing.T) {
+func TestRetrievalAgentAdaptersAndValidation(t *testing.T) {
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-	agent, err := RAGAgent(context.Background(), client, &retrieveAdapter{})
+	agent, err := buildRetrievalAgent(client, &retrieveAdapter{})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -145,7 +154,7 @@ func TestRAGAgentAdaptersAndValidation(t *testing.T) {
 
 	var typedNil *retrieveAdapter
 	for _, invalid := range []interfaces.DocumentRetriever{typedNil, documentRetrieverFunc(nil)} {
-		_, err := RAGAgent(context.Background(), NewMockLLMClient(), invalid)
+		_, err := buildRetrievalAgent(NewMockLLMClient(), invalid)
 		require.Error(t, err)
 	}
 	_, err = Build(context.Background(), Spec{Client: NewMockLLMClient(), Retriever: documentRetrieverFunc(nil)})

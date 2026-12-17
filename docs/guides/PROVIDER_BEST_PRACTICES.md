@@ -84,7 +84,7 @@ client.SetResponses(llm.CompletionResponse{Content: "预设回答"})
 
 ## Timeout Configuration
 
-The argument to `llm.WithTimeout` is a `time.Duration`, stored in whole seconds with positive values rounded up; when unset there is no timeout, and the same holds for Ollama; pass one explicitly when you need a bound, for Ollama for example `constants.DefaultOllamaTimeout`:
+The argument to `llm.WithTimeout` is a `time.Duration`, stored in whole seconds with positive values rounded up; when unset there is no timeout, and the same holds for Ollama; pass one explicitly when you need a bound:
 
 ```go
 llm.WithTimeout(30 * time.Second) // 30 seconds

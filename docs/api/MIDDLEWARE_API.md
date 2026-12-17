@@ -69,15 +69,8 @@ func (c *MiddlewareChain) Size() int
 | `NewLoggingMiddleware(logger func(string))` | 记录请求、响应与错误；logger 为 nil 时经 `logging.Default()`（即 `slog.Default()`）透传 `ctx` 输出，请求/响应为 Info 级别，错误为 Error 级别 |
 | `NewStructuredLoggingMiddleware(logger logging.Logger)` | 经 `logging.Logger`（nil 时回退 `logging.Default()`）透传 `ctx` 输出结构化字段，请求/响应为 Info 级别，错误为 Error 级别 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings()`、`GetAverageLatency()` |
-| `NewRateLimiterMiddleware(maxRequests, window)` | 固定窗口计数，按 `State` 或 `Metadata` 中的 `user_id` 分组，超限时 `OnBefore` 返回错误；`Reset()` |
-| `NewCircuitBreakerMiddleware(maxFailures, resetTimeout)` | 连续失败达到阈值后打开并拒绝请求（成功清零计数，自身的拒绝不计为失败）；超过 resetTimeout 后半开，半开时成功则关闭、失败则重新打开 |
-| `NewValidationMiddleware(validators...)` | `OnBefore` 中依次执行校验函数 |
-| `NewTransformMiddleware(inputFn, outputFn)` | 转换 `Input` 与 `Output` |
-| `NewAuthenticationMiddleware(authFunc)` | `authFunc` 返回 false 或错误时拒绝请求 |
-| `NewDynamicPromptMiddleware(modifier)` | `Input` 为字符串时，用 modifier 的结果并附加 `State` 中的 `user_name`、`conversation_history` |
-| `NewRandomDelayMiddleware(min, max)` | 随机延迟，用于测试 |
 
-整轮响应缓存中间件已删除。缓存模型答案用 `builder.ModelConfig.ModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。
+限流、熔断、校验、转换、认证、动态提示词与随机延迟中间件已删除；工具调用限流用 `tools/middleware.RateLimit`。整轮响应缓存中间件已删除。缓存模型答案用 `builder.ModelConfig.ModelCache`，见[缓存指南](../guides/CACHING_GUIDE_CN.md#模型调用缓存)。
 
 ### 自定义中间件示例
 

@@ -13,7 +13,8 @@ import (
 //   - retrieval/vector_store.go (Document-based vector search)
 //   - memory/manager.go (Embedding-based vector search)
 //
-// Implementations: the vector store adapters in goagent-contrib/retrieval.
+// Implementations live in goagent-contrib/retrieval: MemoryVectorStore and the
+// qdrant sub-package's QdrantVectorStore.
 //
 // The interface provides document-oriented vector operations, which is the most
 // common use case for RAG and retrieval systems.

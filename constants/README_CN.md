@@ -11,7 +11,6 @@
 | `http.go` | HTTP 方法、头和内容类型 |
 | `llm.go` | 提供商标识、环境变量、模型参数和协议字段 |
 | `tools.go` | 工具名称、描述与执行默认值 |
-| `parsers.go` | 解析字段、标记和模式 |
 | `defaults.go` | 共享超时、清理期限及各调用层默认策略 |
 | `cache.go` | 中间件缓存默认值 |
 | `execution.go` | 模型重发、收件箱写入和暂时性请求重试策略 |
@@ -28,7 +27,7 @@
 ```go
 import shared "github.com/kart-io/goagent/constants"
 
-requestTimeout := shared.DefaultToolTimeout // time.Duration
+cleanupTimeout := shared.DefaultSessionCleanupTimeout // time.Duration
 role := shared.RoleAssistant
 ```
 
@@ -40,12 +39,11 @@ role := shared.RoleAssistant
 
 管理规则：
 
-- 本包是稳定包（见 [API 稳定性政策](../docs/API_STABILITY_CN.md)），删除或改值须走弃用期。
+- 本包是稳定包（见 [API 稳定性政策](../docs/API_STABILITY_CN.md)），删除或改值属于破坏性变更：在同一改动中更新全部调用方，写入 `CHANGELOG.md`，并把删除的名字登记到 `scripts/apicheck/retired_api.go`。
 - 只依赖标准库，禁止导入框架实现或第三方 SDK；由 `scripts/apicheck` 检查。
 - 共享协议值、公开扩展约定和默认策略放在本目录。模块专用枚举、状态机内部标记、持久格式版本与测试夹具留在所属包。
-- 数字相同不代表语义相同。旧补全接口 `DefaultCompletionMaxTokens=2048` 与 Anthropic 必填 `max_tokens` 的默认 `DefaultClientMaxTokens=2000` 分别管理；`DefaultProviderMaxTokens=1000` 只为旧值保留，provider 不再套用。限额类常量（如 `DefaultAgentMaxIterations`、`DefaultDispatcherConcurrency`、`DefaultMaxAgentCalls`）记录 v0.60 之前的默认值，框架不再自动填入，调用方需要时显式传。
-- 显式区分单位：`DefaultToolTimeoutSeconds` 是整数秒，`DefaultToolTimeout` 是 `time.Duration`，原接口类型不变。
+- 数字相同不代表语义相同。Anthropic 必填 `max_tokens` 的默认 `DefaultClientMaxTokens=2000` 独立管理。无人引用的旧限额默认值（Agent 迭代与超时、Dispatcher 与工具并发、工具重试、provider 的 token 与超时兜底）已删除，调用方需要上限时显式传值。
 - 不为每个字面量创建通用常量，也不按相同字符串强行合并不同领域概念。迁移验证保留精确值、单位与调用行为，并单独检查 Provider 具名类型位置的有意变化。
-- `BudgetUnlimited` 保留 `math.MaxInt`，随目标架构确定上限；不得固化为 64 位十进制字面量。`DefaultApprovalTimeout`、`DefaultInboxWriteTimeout`、`MaxModelRetryAfter` 等仍为 `time.Duration`。
+- `BudgetUnlimited` 保留 `math.MaxInt`，随目标架构确定上限；不得固化为 64 位十进制字面量。`DefaultInboxWriteTimeout`、`MaxModelRetryAfter` 等仍为 `time.Duration`。
 - `DefaultTransientRetryBaseDelay=500ms`、`DefaultTransientRetryMaxDelay=8s` 专属于 `builder.RetryTransient`；提供商层 `DefaultBaseDelay=1s`、`DefaultMaxDelay=30s` 是另一策略。
 - 不预留没有调用方的常量：新增常量须同时有引用。

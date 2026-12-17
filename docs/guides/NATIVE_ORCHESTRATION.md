@@ -7,9 +7,9 @@ Graph orchestration, tool execution, approval and recovery are all implemented b
 | Component | Responsibility |
 |---|---|
 | `workflow.Graph[T]` | Conditional routing, parallel branches, deterministically ordered joins, bounded loops |
-| `Compile` | In-memory execution, Invoke/Stream/Batch and node events |
+| `Compile` | In-memory execution, Invoke/Stream and node events |
 | `CompileDurable` | Node and parallel-branch checkpoints, approval, restart recovery |
-| `DurableGraph.AsRunnable` | Invoke/Stream/Batch for durable flows, unified event entry |
+| `DurableGraph.AsRunnable` | Invoke/Stream for durable flows, unified event entry |
 | `tools.Registry` | Tool registration and lookup |
 | `tools.Dispatcher` | Schema/custom validation, authorization hook, `Pipeline` admission and approval, timeout, concurrency limit, call journal, failure propagation |
 | `goagent-examples/workflow/refund.Service` | Business idempotency, approval expiry, order-fact and cumulative-amount protection |

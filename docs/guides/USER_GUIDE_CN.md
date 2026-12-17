@@ -232,7 +232,6 @@ agent, err := builder.Build(ctx, builder.Spec{
     Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
         middleware.NewTimingMiddleware(),
-        middleware.NewRateLimiterMiddleware(10, time.Second),
     },
 })
 ```
@@ -384,15 +383,7 @@ defer cancel()
 output, err := agent.AsRunnable().Invoke(ctx, "你好")
 ```
 
-### 2. 关闭时释放资源
-
-```go
-if err := agent.Shutdown(ctx); err != nil {
-    log.Printf("关闭 Agent 失败: %v", err)
-}
-```
-
-### 3. 测试中使用 Mock 客户端
+### 2. 测试中使用 Mock 客户端
 
 ```go
 import "github.com/kart-io/goagent/testing/mocks"

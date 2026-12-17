@@ -232,7 +232,6 @@ agent, err := builder.Build(ctx, builder.Spec{
     Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
         middleware.NewTimingMiddleware(),
-        middleware.NewRateLimiterMiddleware(10, time.Second),
     },
 })
 ```
@@ -384,15 +383,7 @@ defer cancel()
 output, err := agent.AsRunnable().Invoke(ctx, "Hello")
 ```
 
-### 2. Release Resources on Shutdown
-
-```go
-if err := agent.Shutdown(ctx); err != nil {
-    log.Printf("Failed to shut down agent: %v", err)
-}
-```
-
-### 3. Use a Mock Client in Tests
+### 2. Use a Mock Client in Tests
 
 ```go
 import "github.com/kart-io/goagent/testing/mocks"

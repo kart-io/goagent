@@ -43,7 +43,6 @@ models, err := client.ListModels(ctx) // 读取 /models
 |---|---|
 | `NewOpenAIWithOptions` → `*OpenAIProvider` | OpenAI Chat Completions；`WithBaseURL` 可指向任意兼容端点 |
 | `NewKimiWithOptions`、`NewSiliconFlowWithOptions`、`NewOllamaWithOptions`、`NewMiniMaxWithOptions` | OpenAI 兼容预设，返回 `*OpenAIProvider` |
-| `NewOllamaClientSimple(model)` | 只设置模型的 Ollama 客户端 |
 | `NewDeepSeekWithOptions` → `*DeepSeekProvider` | DeepSeek；流式与 OpenAI 共用同一 SSE 解码器 |
 | `NewGeminiWithOptions` → `*GeminiProvider` | 通过 Google GenAI SDK 调用 Gemini 原生 API |
 | `NewAnthropicWithOptions` → `*AnthropicProvider` | 通过 Anthropic 官方 SDK 调用 Messages API |
@@ -70,4 +69,4 @@ models, err := client.ListModels(ctx) // 读取 /models
 - [Provider 能力边界](../../docs/guides/PROVIDER_CAPABILITIES_CN.md)
 - [Provider 最佳实践](../../docs/guides/PROVIDER_BEST_PRACTICES_CN.md)
 - [使用 Anthropic 协议调用 MiniMax](../../docs/guides/MINIMAX_ANTHROPIC_CN.md)
-- [llm](../README_CN.md)、[llm/common](../common/README_CN.md)
+- [llm](../README_CN.md)

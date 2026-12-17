@@ -12,11 +12,9 @@ import (
 	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/codec/yaml"
-	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/devtools"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/llm/common"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/observability"
 	"github.com/kart-io/goagent/tools"
@@ -32,9 +30,7 @@ func TestConfigTypesTagEveryField(t *testing.T) {
 		reflect.TypeFor[builder.RetrievalConfig](),
 		reflect.TypeFor[cache.CacheConfig](),
 		reflect.TypeFor[durable.OperationPolicy](),
-		reflect.TypeFor[core.RunnableConfig](),
 		reflect.TypeFor[devtools.RecorderConfig](),
-		reflect.TypeFor[common.RetryConfig](),
 		reflect.TypeFor[llm.LLMOptions](),
 		reflect.TypeFor[memory.Config](),
 		reflect.TypeFor[memory.Retention](),

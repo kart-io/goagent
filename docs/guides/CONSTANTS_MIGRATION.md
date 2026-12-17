@@ -8,26 +8,18 @@ Domain interfaces such as `interfaces.Tool`, as well as `llm.ToolCall` and its m
 
 ## Imports and Names
 
-Migrate each old symbol according to the package it belonged to; do not replace by name alone. Most constants keep their original names in the central package, but the following default policies need to be distinguished:
+Migrate each old symbol according to the package it belonged to; do not replace by name alone. Most constants keep their original names in the central package. Default policies that nothing used have been removed:
 
-| Old entry | New entry |
-|---|---|
-| `llm/constants.DefaultMaxTokens` | `constants.DefaultProviderMaxTokens` (1000) |
-| `llm.DefaultMaxTokens`, `llm/common.DefaultMaxTokens` | `constants.DefaultCompletionMaxTokens` (2048) |
-| `tools.DefaultToolTimeout` | `constants.DefaultToolTimeoutSeconds` (integer seconds) |
-| `tools.MaxConcurrentToolCalls` | `constants.DefaultToolConcurrency` |
-| `tools.MaxRetries` | `constants.DefaultToolRetries` |
-| `core.DefaultAgentExecutionTimeout` and the other 8 default timeouts | Constants of the same name in `constants` |
+The old default timeouts, token limits and concurrency or retry limits (`DefaultMaxTokens`, `DefaultToolTimeout`, `MaxConcurrentToolCalls`, `MaxRetries`, `DefaultAgentExecutionTimeout` and similar) no longer exist in `constants`: the framework stopped applying them and nothing referenced them. Callers that need a bound pass an explicit value.
 
-The 2000-token default policy of the Client/Agent is still managed separately. `constants.DefaultToolTimeout` is a `time.Duration` and is not interchangeable with the integer-seconds `DefaultToolTimeoutSeconds`. Do not merge different protocol fields, states, or default policies just because their literal values are the same.
+The 2000-token default policy of the Client/Agent is still managed separately as `constants.DefaultClientMaxTokens`. Do not merge different protocol fields, states, or default policies just because their literal values are the same.
 
 ```go
 import shared "github.com/kart-io/goagent/constants"
 
 method := shared.MethodGet
 contentType := shared.ContentTypeJSON
-providerTokens := shared.DefaultProviderMaxTokens
-timeout := shared.DefaultToolTimeout
+clientTokens := shared.DefaultClientMaxTokens
 ```
 
 ## The Named Provider Type
@@ -60,7 +52,6 @@ The 47 original declarations and compatibility aliases below have all been remov
 
 | Original entry | Central entry |
 |---|---|
-| `tools.defaultApprovalTimeout` | `constants.DefaultApprovalTimeout` |
 | `builder.modelResendAttempts` | `constants.DefaultModelResendAttempts` |
 | `builder.inboxWriteTimeout` | `constants.DefaultInboxWriteTimeout` |
 | `builder.maxRetryAfter` | `constants.MaxModelRetryAfter` |
