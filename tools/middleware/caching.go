@@ -37,8 +37,10 @@ type CachingConfig struct {
 	// MaxEntries caps the built-in cache used when Store is nil; 0 means no
 	// cap (it previously meant 10000). Set it when keys come from model input,
 	// otherwise memory grows with every distinct argument set.
-	MaxEntries int                                         `json:"max_entries,omitzero"`
-	KeyFunc    func(string, map[string]interface{}) string `json:"-"`
+	MaxEntries int `json:"max_entries,omitzero"`
+	// KeyFunc derives the cache key from the tool name and arguments; an empty
+	// key means the call is not cached.
+	KeyFunc func(string, map[string]interface{}) string `json:"-"`
 	// ContextLogger receives cache hits, misses and write failures; nil
 	// disables logging.
 	ContextLogger logging.Logger `json:"-"`
@@ -151,7 +153,11 @@ func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		return next
 	}
 	return func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-		cacheKey, scoped := scopedKey(ctx, input, m.config.KeyFunc(tool.Name(), input.Args))
+		key := m.config.KeyFunc(tool.Name(), input.Args)
+		if key == "" {
+			return next(ctx, input)
+		}
+		cacheKey, scoped := scopedKey(ctx, input, key)
 		if !scoped {
 			return next(ctx, input)
 		}
@@ -261,6 +267,7 @@ func Caching(opts ...CachingOption) ToolMiddlewareFunc {
 // 格式: tool:<tool_name>:<完整 sha256(args)>
 //
 // 示例格式: tool:calculator:<64个十六进制字符>
+// 参数无法序列化时返回空键，本次调用不缓存。
 func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	// 过滤掉内部元数据
 	filtered := make(map[string]interface{})
@@ -273,9 +280,7 @@ func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	// 序列化参数
 	data, err := json.Marshal(filtered)
 	if err != nil {
-		// 序列化失败，使用时间戳作为键（确保不会缓存）
-		// wallclock: 序列化失败时生成唯一非缓存键。
-		return fmt.Sprintf("tool:%s:error:%d", toolName, time.Now().UnixNano())
+		return ""
 	}
 
 	// 计算 SHA256 哈希

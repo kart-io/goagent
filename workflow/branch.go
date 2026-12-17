@@ -128,6 +128,7 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 			defer workers.Done()
 			for i := range jobs {
 				out, err := func() (res R, runErr error) {
+					// 只负责把分支 panic 转成该分支的错误，使 worker 存活并继续排空 jobs；调用方不再各自兜底。
 					defer func() {
 						if p := recover(); p != nil {
 							runErr = agentErrors.NewPanicError("workflow.branch", p)

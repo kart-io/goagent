@@ -295,6 +295,8 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 		}
 		writes = append(writes, durable.Write{ID: w.id, Snapshot: snap})
 	}
+	// 开始提交后不再受调用方取消影响：文件后端在 rename 前才检查 ctx，取消落在提交与应用之间会让调用方无法判断是否已写入。
+	// 因此提交与重读都脱离取消；取消只在获取锁与加载阶段生效。
 	if err := st.SaveAll(context.WithoutCancel(ctx), writes...); err != nil {
 		// 提交结果可能未知（如连接中断）：重读条目，已写入则视为成功，否则把原错误交给调用方重试。
 		var again entryRecord

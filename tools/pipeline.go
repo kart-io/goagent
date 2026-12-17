@@ -236,9 +236,10 @@ type Pipeline struct {
 	specs     []HookSpec
 	initErr   error
 
-	grantsMu sync.Mutex // 串行协调授权映射的清理、新增和撤销
-	grants   sync.Map   // SessionID -> *grantSet
-	inflight sync.Map   // 审批合并键 -> *pendingApproval
+	grantsMu  sync.Mutex // 串行协调授权映射的清理、新增和撤销
+	grants    sync.Map   // SessionID -> *grantSet
+	revokeGen uint64     // 撤销代际，由 grantsMu 保护；不按会话分键以免随会话数增长，代价是并发撤销会让无关会话的内存登记被丢弃
+	inflight  sync.Map   // 审批合并键 -> *pendingApproval
 }
 
 // StopError reports that PreStop terminated the run.
