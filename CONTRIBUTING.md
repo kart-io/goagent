@@ -29,7 +29,7 @@ Most tests and examples run offline with mock models; examples that call a real 
 These match what the PR workflow runs:
 
 ```bash
-make fmt                          # gofumpt + gci (CI checks gofmt -l)
+make fmt                          # gofmt -w . (same standard as CI gofmt -l; make check is read-only)
 bash scripts/verify_imports.sh    # import layering rules
 go vet ./...
 go test -race -coverprofile=coverage.out ./...

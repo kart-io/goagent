@@ -10,6 +10,10 @@ on:
       - master
       - develop
 
+# 未声明权限的作业（lint、build）只拿只读令牌，不依赖仓库默认权限设置。
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test

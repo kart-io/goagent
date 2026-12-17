@@ -32,6 +32,6 @@
 bash scripts/verify_imports.sh          # 导入分层与边界检查（须 0 findings）
 go vet ./...                            # 静态分析
 go test -race ./...                     # 并发与回归测试
-make fmt                                # gofumpt + gci 格式化与导入排序
+make fmt                                # gofmt -w .（与 CI 的 gofmt -l 同一标准；只读检查用 make fmt-check，提交前总检用 make check）
 bash scripts/check_api_compat.sh        # 稳定包 API 兼容检查（破坏性重构使用 ALLOW_BREAKING=1）
 ```
