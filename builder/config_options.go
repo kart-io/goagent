@@ -158,9 +158,12 @@ const (
 	ContextSourceRetrieval ContextSource = "retrieval"
 	// ContextSourceMemory is long-term memory recall.
 	ContextSourceMemory ContextSource = "memory"
+	// ContextSourceToolContext is AdditionalContext appended to tool results by
+	// post-call hooks.
+	ContextSourceToolContext ContextSource = "tool-context"
 )
 
-var contextSources = []ContextSource{ContextSourceRetrieval, ContextSourceMemory}
+var contextSources = []ContextSource{ContextSourceRetrieval, ContextSourceMemory, ContextSourceToolContext}
 
 // HooksConfig holds native tool-loop extension hooks.
 type HooksConfig struct {

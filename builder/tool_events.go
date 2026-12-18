@@ -273,7 +273,6 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			return nil, false, err
 		}
 	}
-	var additional []string
 	for i, call := range calls {
 		var output *interfaces.ToolOutput
 		var callErr error
@@ -320,9 +319,14 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
 		s.recordLastFailure(output, text)
 		// 字符串已是工具正文，不再包一层 JSON 引号或转义。
-		s.messages = append(s.messages, llm.Message{Role: "tool", Content: text, ToolCallID: turn.ToolCalls[i].ID})
+		content := text
+		// 附加上下文与工具结果同属一条 tool 消息、同等信任，offload 时一起落盘。
+		if len(output.AdditionalContext) > 0 {
+			content += "\n\n" + additionalContextMessage(output.AdditionalContext)
+			s.agent.taintContext(ContextSourceToolContext)
+		}
+		s.messages = append(s.messages, llm.Message{Role: "tool", Content: content, ToolCallID: turn.ToolCalls[i].ID})
 		s.slog.toolResult(turn.ToolCalls[i].ID, call.Name, output.Success)
-		additional = append(additional, output.AdditionalContext...)
 		if err := s.emit(AgentEvent{Type: "step", Step: "tool_end", Tool: call.Name}); err != nil {
 			return nil, false, err
 		}
@@ -346,10 +350,6 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			resp, err := s.finish(ctx, answer, llm.Message{Role: constants.RoleAssistant, Content: answer})
 			return resp, true, err
 		}
-	}
-	// 调用后钩子追加的上下文在本批工具结果之后作为一条 user 消息注入；assistant(tool_calls)→tool→user 在各 provider 上都合法。
-	if len(additional) > 0 {
-		s.messages = append(s.messages, llm.Message{Role: constants.RoleUser, Content: additionalContextMessage(additional)})
 	}
 	return nil, false, nil
 }

@@ -86,7 +86,7 @@ type PostHook func(ctx context.Context, call *Call, out *interfaces.ToolOutput) 
 
 type PostDecision struct {
 	Replace           *interfaces.ToolOutput // nil 表示接受
-	AdditionalContext []string               // 本批工具结果之后作为 user 消息注入
+	AdditionalContext []string               // 并入该调用的 tool 消息
 }
 
 // ResultObserver 在结果冻结后同步通知，只读。

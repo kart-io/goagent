@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`builder`）：工具附加上下文并入 tool 消息并打污点
+
+- 调用后钩子给结果追加的 `ToolOutput.AdditionalContext` 不再在一批工具结果之后作为 user 消息注入，改为以 `\n\n[工具附加上下文]\n- ...` 追加到产生它的那次调用的 tool 消息正文之后。offload 按含附加段的总长度判断，超限时附加段随结果一起落盘；`return_direct` 的答案只取工具正文。
+- 附加上下文非空时运行带上污点 `source:tool-context`，此后调用非只读工具需要审批（顺序执行时包括同一批中之后的调用）。新增 `ContextSourceToolContext`，可列入 `ContextConfig.TrustedSources` 豁免。
+- 迁移：依赖 user 角色附加消息的提示词或测试，改为读取对应 tool 消息；附加上下文来自宿主自有钩子且可信时，把 `ContextSourceToolContext` 列入 `TrustedSources`。带附加上下文的旧轮次请求内容变了：它们的持久执行记录不能按原请求重放，会话日志重放会报与记录不一致；没有附加上下文的记录不受影响。钩子给被拒或错误结果追加附加上下文时，tool 消息不再是纯 JSON，压缩不再为它生成错误签名。
+- 原因：user 角色让钩子写入的内容与用户原话同权，钩子转述的工具内容可借此冒充用户指令。由 `TestToolAdditionalContext`、`TestReturnDirectExcludesAdditionalContext`、`TestOffloadIncludesAdditionalContext`、`TestReplayedToolKeepsAdditionalContextTaint` 固定。
+
 ### 破坏性变更（`builder`）：检索证据与长期记忆召回给运行打污点
 
 - 检索证据非空时运行带上污点 `source:retrieval`，长期记忆召回正文非空时带上 `source:memory`；重放已完成轮次时按原执行判断（召回的记忆条目此后被删除也照样打），空结果不打。此后调用非 `ReadOnly` 工具：经 Dispatcher 的进入审批，没有 Approver 时被拒并退回模型；裸工具被拒，除非设置 `Loop.AllowTaintedUngovernedCalls`。

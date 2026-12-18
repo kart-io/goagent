@@ -47,7 +47,7 @@ type ToolOutput struct {
     Success           bool
     Error             string
     Metadata          map[string]interface{}
-    AdditionalContext []string          // injected by Builder as a user message after this batch of tool results
+    AdditionalContext []string          // appended by Builder to this call's tool message; taints with source:tool-context
     Labels            map[string]string // reserved, not propagated yet
 }
 ```
