@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`builder`）：检索证据改为请求期消息，并以 durable 操作记录
+
+- 证据不再拼进用户消息，改为每次模型请求末尾一条单独的 user 角色消息：首行标明是不可信的文档内容，其后是 `{ref, id, source, content}` 的 JSON 数组。用户消息、对话历史和会话日志只保存原问题，后续轮次看不到之前的证据；工具循环的每一步都带同一份证据。
+- 没有命中时不再发送「No relevant documents」文本，不发证据消息；`retrieval_sources` 等元数据和 `sources` 事件照常返回。
+- 检索移到会话轮次打开之后执行。开启会话日志时检索失败会留下未结束的轮次，下一轮打开时补写中止，不进入历史。
+- 配置 durable 日志时，检索结果记为操作 `retrieval/context`，意图为问题摘要与 `MaxDocuments`、`MaxContextRunes`：重放直接使用快照，不再调用检索器；同一执行键换了问题时，未开会话日志返回 `durable.ErrOperationIntentChanged`，开了会话日志则由会话日志先以冲突拒绝。证据全文随记录写入宿主的 durable store，保留期与隐私处理跟随该 store。
+- 迁移：依赖证据出现在用户消息里的提示词或测试，改为读取请求末尾的证据消息。旧版本已完成的执行没有 `retrieval/context` 记录，在只读重放（`WithReplayOnly`）下返回 `durable.ErrReplayOnly`，不做兼容；模型请求意图随证据位置变化，旧记录同样不能重放。
+- 原因：证据混在用户消息里，模型和下游都无法区分用户原话与文档内容，证据还会随历史进入后续轮次；检索结果不入日志时，重放会拿到与首次不同的证据。由 `TestRetrievedDocumentCannotForgeRequestStructure`、`TestRetrievedEvidenceStaysInItsTurn`、`TestRetrievalEvidenceDurableReplay`、`TestRetrievalFailureLeavesSessionUsable` 固定。
+
 ## [0.77.1] - 2026-12-17
 
 ### 修复（稳定包 `llm/providers`）：provider 导出 `ResolveReasoning`

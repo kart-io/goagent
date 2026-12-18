@@ -182,23 +182,9 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	if err := a.checkImageInput(images); err != nil {
 		return nil, err
 	}
-	evidence := ""
 	metadata := make(map[string]interface{}, len(request.Metadata))
 	for k, v := range request.Metadata {
 		metadata[k] = v
-	}
-	if a.retriever != nil {
-		retrieved, details, err := retrieveContext(ctx, a.retriever, a.retrievalConfig, input)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range details {
-			metadata[k] = v
-		}
-		evidence = retrieved
-		if err := emit(AgentEvent{Type: "sources", Sources: details["retrieval_sources"].([]RetrievalSource)}); err != nil {
-			return nil, err
-		}
 	}
 	var turns [][]llm.ImagePart
 	if a.config.SessionLog != nil {
@@ -217,12 +203,29 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	}
 	ctx = withImageConfig(ctx, a.config.images, append(turns, images))
 	ctx = withModelCacheScope(ctx, a.modelCacheScope(ctx))
-	messages, err := a.streamMessages(ctx, input, images, evidence)
+	// 检索在会话轮次打开之后：已完成轮次重放时从 retrieval/context 记录还原，不调用检索器。
+	var evidence []llm.Message
+	if a.retriever != nil {
+		retrieved, err := a.retrieve(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range retrieved.metadata() {
+			metadata[k] = v
+		}
+		if err := emit(AgentEvent{Type: "sources", Sources: retrieved.sources()}); err != nil {
+			return nil, err
+		}
+		if evidence, err = retrieved.messages(); err != nil {
+			return nil, err
+		}
+	}
+	messages, err := a.streamMessages(ctx, input, images)
 	if err != nil {
 		return nil, err
 	}
 	if native := nativeToolLoop(client, len(a.tools)); native != nil {
-		return a.runToolEvents(ctx, request, input, native, messages, metadata, emit)
+		return a.runToolEvents(ctx, request, input, native, messages, evidence, metadata, emit)
 	}
 	// 纯聊天沿用原模型操作键；日志与工具循环共用轮次协议，不添加占位工具。
 	slog := sessionTurnFrom(ctx)
@@ -239,7 +242,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	if a.config.TemperatureSet {
 		temp = a.config.Temperature
 	}
-	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: messages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
+	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: slices.Concat(messages, evidence), MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
 	var turn *llm.StreamChunk
 	if slog != nil && slog.recallMode == plainMemoryMode {
 		slot, e := a.plainRecallSlot(ctx, messages)
@@ -247,10 +250,10 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 			return nil, e
 		}
 		slot.index = len(messages)
-		req.Messages = withPlainRecall(messages, slot.text)
+		req.Messages = slices.Concat(withPlainRecall(messages, slot.text), evidence)
 		intentReq := *req
-		// 从未注入正文的会话消息组成意图，保留用户自己发送的同文消息。
-		intentReq.Messages = recallIntent(messages, recallSlot{index: slot.index, placeholder: slot.placeholder})
+		// 从未注入正文的会话消息组成意图，保留用户自己发送的同文消息；证据来自记录，照常进入意图。
+		intentReq.Messages = slices.Concat(recallIntent(messages, recallSlot{index: slot.index, placeholder: slot.placeholder}), evidence)
 		// 每次实际发送重新核对已采用的引用，RequestError 重试期间可发生删除。
 		currentRequest := func(callCtx context.Context) (*llm.CompletionRequest, error) {
 			text, _, _, err := a.config.LongTermMemory.HydrateRecall(callCtx, slot.snapshot, slot.refs)
@@ -258,7 +261,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 				return nil, fmt.Errorf("还原长期记忆: %w", err)
 			}
 			current := *req
-			current.Messages = withPlainRecall(messages, text)
+			current.Messages = slices.Concat(withPlainRecall(messages, text), evidence)
 			return &current, nil
 		}
 		turn, err = readPlainModelTurnWithIntent(ctx, "model/answer/0", client, req, &intentReq, currentRequest, emit)

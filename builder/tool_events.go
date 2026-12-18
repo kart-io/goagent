@@ -33,8 +33,8 @@ func isEmptyAnswer(turn *llm.StreamChunk) bool {
 	return turn.FinishReason == constants.FinishReasonStop && len(turn.ToolCalls) == 0 && strings.TrimSpace(turn.Content) == ""
 }
 
-// streamMessages 保留消息角色，系统指令与证据各发送一次，避免重复包装。
-func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, images []llm.ImagePart, evidence string) ([]llm.Message, error) {
+// streamMessages 组装进入历史的消息：系统指令、历史与用户原话；检索证据只进请求，不在这里。
+func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, images []llm.ImagePart) ([]llm.Message, error) {
 	system := a.buildSystemPromptContent()
 	if a.retriever != nil {
 		system += "\n" + retrievalInstruction
@@ -47,19 +47,18 @@ func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, im
 	if history, ok := ctx.Value(historyKey{}).([]llm.Message); ok {
 		messages = append(messages, history...)
 	}
-	if evidence != "" {
-		input = evidence + "\n用户请求：" + input
-	}
 	user := llm.UserMessage(input)
 	user.Images = images
 	return append(messages, user), nil
 }
 
 type toolLoopState struct {
-	agent        *ConfigurableAgent
-	request      *middleware.MiddlewareRequest
-	input        string
-	messages     []llm.Message
+	agent    *ConfigurableAgent
+	request  *middleware.MiddlewareRequest
+	input    string
+	messages []llm.Message
+	// evidence 是本轮检索证据消息，每步请求追加在召回之后，不进入历史。
+	evidence     []llm.Message
 	metadata     map[string]interface{}
 	emit         func(AgentEvent) error
 	box          *inbox
@@ -356,7 +355,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 }
 
 // runToolEvents 每轮直接选择工具或输出答案，MaxIterations 包含最终答案请求。
-func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
+func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages, evidence []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
 	// 会话级审批授权按会话隔离；宿主已声明会话时沿用宿主的值。
 	if tools.SessionIDFrom(ctx) == "" && a.config.SessionID != "" {
 		ctx = tools.WithSessionID(ctx, a.config.SessionID)
@@ -376,6 +375,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		request:  request,
 		input:    input,
 		messages: messages,
+		evidence: evidence,
 		metadata: metadata,
 		emit:     emit,
 		box:      inboxFrom(ctx),
@@ -439,7 +439,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
 		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, emit)
+		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
 		if err != nil {
 			return nil, err
 		}

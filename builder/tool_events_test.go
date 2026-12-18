@@ -90,14 +90,16 @@ func TestNativeToolLoopUsesTwoRequests(t *testing.T) {
 	require.Equal(t, 1, output.Metadata["retrieval_document_count"])
 	first := model.requests[0]
 	second := model.requests[1]
-	require.Len(t, first.Messages, 2)
+	wantEvidence := []evidenceItem{{Ref: 1, ID: "policy", Content: "参考原文"}}
+	require.Len(t, first.Messages, 3)
 	require.Equal(t, "system", first.Messages[0].Role)
 	require.Equal(t, 1, strings.Count(first.Messages[0].Content, "唯一指令"))
-	require.NotContains(t, first.Messages[1].Content, "唯一指令")
 	require.Equal(t, 1, strings.Count(first.Messages[0].Content, retrievalInstruction))
-	require.NotContains(t, first.Messages[1].Content, retrievalInstruction)
-	require.Contains(t, first.Messages[1].Content, "参考原文")
-	require.Len(t, second.Messages, 4)
+	require.Equal(t, llm.UserMessage("期限？"), first.Messages[1])
+	require.Equal(t, wantEvidence, requestEvidence(t, first.Messages[2:]))
+	// 每一步请求都在末尾带同一份证据，证据不进入工具循环累积的消息。
+	require.Len(t, second.Messages, 5)
+	require.Equal(t, wantEvidence, requestEvidence(t, second.Messages[4:]))
 	require.Equal(t, "assistant", second.Messages[2].Role)
 	require.Equal(t, "先查询资料", second.Messages[2].Content)
 	require.Equal(t, "id-1", second.Messages[2].ToolCalls[0].ID)
@@ -237,14 +239,14 @@ func TestCompactStreamPreservesHistoryAndOriginalQuestion(t *testing.T) {
 	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
 	require.NoError(t, err)
 	messages := model.request.Messages
-	require.Len(t, messages, 4)
+	require.Len(t, messages, 5)
 	require.Equal(t, "旧问题", messages[1].Content)
 	require.Equal(t, "旧答案", messages[2].Content)
-	require.Contains(t, messages[3].Content, "检索证据")
-	require.NotContains(t, messages[3].Content, "旧问题")
+	require.Equal(t, llm.UserMessage("新问题"), messages[3])
+	require.Equal(t, []evidenceItem{{Ref: 1, ID: "ref", Content: "检索证据"}}, requestEvidence(t, messages[4:]))
 	history := sessionMessages(t, log, "history")
 	require.Len(t, history, 4)
-	require.Contains(t, history[2].Content, "新问题")
+	require.Equal(t, "新问题", history[2].Content, "会话日志只记录用户原话，不含证据")
 	require.Equal(t, "新答案", history[3].Content)
 }
 

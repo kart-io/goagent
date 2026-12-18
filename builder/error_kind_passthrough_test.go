@@ -45,7 +45,7 @@ func TestRetrieveContextPreservesRetrieverErrorClassification(t *testing.T) {
 	} {
 		t.Run(string(agentErrors.KindOf(inner)), func(t *testing.T) {
 			retriever := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) { return nil, inner })
-			_, _, err := retrieveContext(context.Background(), retriever, RetrievalConfig{}, "q")
+			_, err := retrieveContext(context.Background(), retriever, RetrievalConfig{}, "q")
 			require.ErrorIs(t, err, inner)
 			assert.Equal(t, agentErrors.KindOf(inner), agentErrors.KindOf(err))
 			assert.Equal(t, agentErrors.IsRetryable(inner), agentErrors.IsRetryable(err))

@@ -79,7 +79,7 @@ if err := ctx.Err(); err != nil { return err }
 
 OpenAI、DeepSeek、Gemini 与 Anthropic Provider 实现可选 `llm.ToolStreamClient`：模型每轮可以选择工具或直接流式回答。典型一次工具任务从三次请求（调用工具、确认 READY、生成答案）减少到两次；不需要工具时只请求一次。Builder 配置工具时只走该能力，`AsRunnable().Invoke` 与 `ExecuteStream` 共用同一路径。
 
-新路径将系统指令只放在 system 消息中，将历史保留为原生角色消息，工具结果通过 tool_call_id 关联到 assistant.tool_calls。检索指令和参考资料各发送一次。保留模型要求的 reasoning_content 用于工具续接，但不会作为答案文本展示。未静默截断历史或工具结果，也没有引入答案缓存。
+新路径将系统指令只放在 system 消息中，将历史保留为原生角色消息，工具结果通过 tool_call_id 关联到 assistant.tool_calls。检索指令只在 system 消息中发送一次；参考资料每次请求发送一次，作为末尾单独的 user 角色消息，不进入历史。保留模型要求的 reasoning_content 用于工具续接，但不会作为答案文本展示。未静默截断历史或工具结果，也没有引入答案缓存。
 
 `MaxIterations` 在原生工具流中限制全部模型请求（包含最终答案）；额度耗尽时明确失败，不再执行无法供下一轮使用的额外工具。显式开启的单工具直接返回无需下一轮，因此允许在最后一次请求后执行。累计用量包含全部回合，元数据 `model_calls`、`usage_reports`、`usage_complete` 标识调用次数和用量是否完整；未知用量不伪造。
 

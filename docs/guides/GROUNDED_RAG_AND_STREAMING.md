@@ -28,10 +28,11 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 Behavior:
 
 - Each execution retrieves first and then calls the model. A retrieval failure returns an error directly instead of silently degrading to an ungrounded answer.
-- Documents are numbered `[1]`, `[2]`, and the model is prompted to cite the corresponding numbers; source information is for verifying citations and does not mean the correctness of the model's citations has been verified automatically.
-- An empty result explicitly tells the model that evidence is insufficient. nil documents and empty text are skipped.
+- Evidence is sent as one user-role message at the end of each model request: a fixed header marking it as untrusted document content, followed by a JSON array of `{ref, id, source, content}`. The `ref` numbers `1`, `2` match the `[1]`, `[2]` citations the model is prompted to use; source information is for verifying citations and does not mean the correctness of the model's citations has been verified automatically.
+- An empty result sends no evidence message; the system instruction still tells the model to say when evidence is insufficient, and the metadata below is still returned. nil documents and empty text are skipped.
 - `MaxContextRunes` limits the number of Unicode characters in the document bodies, excluding the fixed prompt and citation numbers; it is not a token count. Truncation past the limit does not break Chinese UTF-8; the original documents stay unchanged.
-- Retrieved content and the original question are passed to the model separately; conversation memory stores the original question, not the augmented reference material.
+- Evidence belongs to the current request only: the user message, conversation history and session log keep the original question, and later turns do not see earlier evidence. Every step of a tool loop carries the same evidence at the end of its request.
+- With a durable journal, the retrieved evidence is recorded as operation `retrieval/context`, keyed by a digest of the question and the limits; replay reuses the snapshot without retrieving again, and a different question under the same execution key fails with `durable.ErrOperationIntentChanged` when no session log is configured; with a session log, the session log rejects it first as a conflict. The full evidence text is stored in the host's durable store, so retention and privacy follow that store.
 - All execution entry points (`AsRunnable`, `ExecuteStream`, `Start`) retrieve first.
 - `Build` does not cache answers, so identical questions do not hit stale evidence. When caching is needed, explicitly configure a cache policy that distinguishes users, sessions, and knowledge versions.
 
