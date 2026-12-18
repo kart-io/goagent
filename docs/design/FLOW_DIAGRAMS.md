@@ -62,12 +62,11 @@ flowchart TB
     CHECK --> EXEC{Loop.ParallelToolCalls 且<br/>工具支持并发?}
     EXEC -->|是| PAR[invokeConcurrently]
     EXEC -->|否| SEQ[逐个 invokeToolCall]
-    PAR --> RES[按模型顺序追加 tool 消息，发出 tool_end]
+    PAR --> RES[按模型顺序追加 tool 消息，AdditionalContext 并入该调用的消息，发出 tool_end]
     SEQ --> RES
     RES -->|WaitError| WAIT([WaitingError：等待宿主继续])
     RES -->|单个直接返回工具成功| ANSWER
-    RES --> ADD[AdditionalContext 追加为 user 消息]
-    ADD --> S
+    RES --> S
 ```
 
 额度用尽时返回 `*LoopExhaustedError`（`KindRateLimited`），带最近一次工具失败与本次运行的全部工具调用；PreStep 返回 `Stop` 时以同一类型（`KindRejected`）结束。

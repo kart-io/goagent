@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`builder`）：工具附加上下文并入 tool 消息并打污点
+
+- 调用后钩子给结果追加的 `ToolOutput.AdditionalContext` 不再在一批工具结果之后作为 user 消息注入，改为以 `\n\n[工具附加上下文]\n- ...` 追加到产生它的那次调用的 tool 消息正文之后。offload 按含附加段的总长度判断，超限时附加段随结果一起落盘；`return_direct` 的答案只取工具正文。
+- 附加上下文非空时运行带上污点 `source:tool-context`，此后调用非只读工具需要审批（顺序执行时包括同一批中之后的调用）。新增 `ContextSourceToolContext`，可列入 `ContextConfig.TrustedSources` 豁免。
+- 迁移：依赖 user 角色附加消息的提示词或测试，改为读取对应 tool 消息；附加上下文来自宿主自有钩子且可信时，把 `ContextSourceToolContext` 列入 `TrustedSources`。带附加上下文的旧轮次请求内容变了：它们的持久执行记录不能按原请求重放，会话日志重放会报与记录不一致；没有附加上下文的记录不受影响。钩子给被拒或错误结果追加附加上下文时，tool 消息不再是纯 JSON，压缩不再为它生成错误签名。
+- 原因：user 角色让钩子写入的内容与用户原话同权，钩子转述的工具内容可借此冒充用户指令。由 `TestToolAdditionalContext`、`TestReturnDirectExcludesAdditionalContext`、`TestOffloadIncludesAdditionalContext`、`TestReplayedToolKeepsAdditionalContextTaint` 固定。
+
+### 破坏性变更（`builder`）：检索证据与长期记忆召回给运行打污点
+
+- 检索证据非空时运行带上污点 `source:retrieval`，长期记忆召回正文非空时带上 `source:memory`；重放已完成轮次时按原执行判断（召回的记忆条目此后被删除也照样打），空结果不打。此后调用非 `ReadOnly` 工具：经 Dispatcher 的进入审批，没有 Approver 时被拒并退回模型；裸工具被拒，除非设置 `Loop.AllowTaintedUngovernedCalls`。
+- 新增 `ContextConfig.TrustedSources []ContextSource`（`ContextSourceRetrieval`、`ContextSourceMemory`）：宿主列出信任的来源，这些来源不打污点；零值表示全部来源都打污点，`Build` 以 `KindInvalidConfig` 拒绝未知来源。
+- 迁移：配置了检索或长期记忆、且模型会调用非只读工具的 Agent，要么为写工具配置 Approver，要么把确认可信的来源列入 `TrustedSources`。污点跨轮保留：开启 `SessionState` 时随会话状态持久化，失败轮次回滚时一并撤回；未开启时记在实例状态上，同一实例服务的后续会话都会带着它，每个会话应使用各自的 Agent。
+- 原因：检索文档和记忆条目可能来自外部或用户输入，里面的指令能诱导模型调用写工具，而原实现只对工具输出打污点。由 `TestUntrustedContextGatesWriteTool`、`TestContextSourceTaint`、`TestContextTaintPersistsAcrossTurns`、`TestReplayedTurnKeepsContextTaint`、`TestTaintedRunAllowsReadOnlyTool`、`TestTrustedSourcesRejectsUnknownSource` 固定。
+
+### 破坏性变更（`builder`）：检索证据改为请求期消息，并以 durable 操作记录
+
+- 证据不再拼进用户消息，改为每次模型请求末尾一条单独的 user 角色消息：首行标明是不可信的文档内容，其后是 `{ref, id, source, content}` 的 JSON 数组。用户消息、对话历史和会话日志只保存原问题，后续轮次看不到之前的证据；工具循环的每一步都带同一份证据。
+- 没有命中时不再发送「No relevant documents」文本，不发证据消息；`retrieval_sources` 等元数据和 `sources` 事件照常返回。
+- 检索移到会话轮次打开之后执行。开启会话日志时检索失败会留下未结束的轮次，下一轮打开时补写中止，不进入历史。
+- 配置 durable 日志时，检索结果记为操作 `retrieval/context`，意图为问题摘要与 `MaxDocuments`、`MaxContextRunes`：重放直接使用快照，不再调用检索器；同一执行键换了问题时，未开会话日志返回 `durable.ErrOperationIntentChanged`，开了会话日志则由会话日志先以冲突拒绝。证据全文随记录写入宿主的 durable store，保留期与隐私处理跟随该 store。
+- 迁移：依赖证据出现在用户消息里的提示词或测试，改为读取请求末尾的证据消息。旧版本已完成的执行没有 `retrieval/context` 记录，在只读重放（`WithReplayOnly`）下返回 `durable.ErrReplayOnly`，不做兼容；模型请求意图随证据位置变化，旧记录同样不能重放。
+- 原因：证据混在用户消息里，模型和下游都无法区分用户原话与文档内容，证据还会随历史进入后续轮次；检索结果不入日志时，重放会拿到与首次不同的证据。由 `TestRetrievedDocumentCannotForgeRequestStructure`、`TestRetrievedEvidenceStaysInItsTurn`、`TestRetrievalEvidenceDurableReplay`、`TestRetrievalFailureLeavesSessionUsable` 固定。
+
 ## [0.77.1] - 2026-12-17
 
 ### 修复（稳定包 `llm/providers`）：provider 导出 `ResolveReasoning`

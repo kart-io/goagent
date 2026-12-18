@@ -120,12 +120,13 @@ func TestRetrievalZeroLimitsAreUnlimited(t *testing.T) {
 	for i := range docs {
 		docs[i] = fmt.Sprintf("%06d", i)
 	}
-	evidence, metadata, err := retrieveContext(context.Background(), staticRetriever(docs...), RetrievalConfig{}, "q")
+	evidence, err := retrieveContext(context.Background(), staticRetriever(docs...), RetrievalConfig{}, "q")
 	require.NoError(t, err)
+	metadata := evidence.metadata()
 	require.Equal(t, 6, metadata["retrieval_document_count"], "旧默认只取 4 篇")
 	require.Equal(t, 36, metadata["retrieval_context_runes"])
 	require.Equal(t, false, metadata["retrieval_truncated"])
-	require.Contains(t, evidence, "000005")
+	require.Equal(t, "000005", evidence.Documents[5].Content)
 }
 
 func TestInterruptedModelResendsZeroMeansOneSend(t *testing.T) {

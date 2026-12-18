@@ -2,6 +2,7 @@ package builder
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,7 +143,27 @@ type ContextConfig struct {
 	PromptSections []PromptSection `json:"-"`
 	// PromptContexts appends dynamic turn contexts to the prompt.
 	PromptContexts []PromptContext `json:"-"`
+	// TrustedSources lists context sources whose content does not taint the
+	// run. Empty means every source taints; Build rejects unknown sources.
+	TrustedSources []ContextSource
 }
+
+// ContextSource names a context source that taints the run when it supplies
+// content, unless listed in ContextConfig.TrustedSources; a tainted run needs
+// approval for later calls to non-read-only tools.
+type ContextSource string
+
+const (
+	// ContextSourceRetrieval is retrieval evidence.
+	ContextSourceRetrieval ContextSource = "retrieval"
+	// ContextSourceMemory is long-term memory recall.
+	ContextSourceMemory ContextSource = "memory"
+	// ContextSourceToolContext is AdditionalContext appended to tool results by
+	// post-call hooks.
+	ContextSourceToolContext ContextSource = "tool-context"
+)
+
+var contextSources = []ContextSource{ContextSourceRetrieval, ContextSourceMemory, ContextSourceToolContext}
 
 // HooksConfig holds native tool-loop extension hooks.
 type HooksConfig struct {
@@ -226,6 +247,11 @@ func (c *agentConfig) validateLimits() error {
 		}
 	case c.OutputFormat != OutputFormatDefault && outputFormatPrompts[c.OutputFormat] == "":
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "未知输出格式 %q", c.OutputFormat))
+	}
+	for _, src := range c.TrustedSources {
+		if !slices.Contains(contextSources, src) {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "未知上下文来源 %q", src))
+		}
 	}
 	return errors.Join(errs...)
 }

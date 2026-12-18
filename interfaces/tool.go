@@ -232,8 +232,9 @@ type ToolOutput struct {
 	//   - cost: API call cost (for external services)
 	Metadata map[string]interface{} `json:"metadata,omitempty"`
 
-	// AdditionalContext is appended by post-call hooks; Builder injects it into the
-	// model context as a user message after this batch of tool results.
+	// AdditionalContext is appended by post-call hooks; Builder appends it to this
+	// call's tool message and, unless builder.ContextSourceToolContext is trusted, taints
+	// the run. A return_direct answer excludes it.
 	AdditionalContext []string `json:"additional_context,omitempty"`
 
 	// Labels carries data source and trust labels. A result labeled

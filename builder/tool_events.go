@@ -33,8 +33,8 @@ func isEmptyAnswer(turn *llm.StreamChunk) bool {
 	return turn.FinishReason == constants.FinishReasonStop && len(turn.ToolCalls) == 0 && strings.TrimSpace(turn.Content) == ""
 }
 
-// streamMessages 保留消息角色，系统指令与证据各发送一次，避免重复包装。
-func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, images []llm.ImagePart, evidence string) ([]llm.Message, error) {
+// streamMessages 组装进入历史的消息：系统指令、历史与用户原话；检索证据只进请求，不在这里。
+func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, images []llm.ImagePart) ([]llm.Message, error) {
 	system := a.buildSystemPromptContent()
 	if a.retriever != nil {
 		system += "\n" + retrievalInstruction
@@ -47,19 +47,18 @@ func (a *ConfigurableAgent) streamMessages(ctx context.Context, input string, im
 	if history, ok := ctx.Value(historyKey{}).([]llm.Message); ok {
 		messages = append(messages, history...)
 	}
-	if evidence != "" {
-		input = evidence + "\n用户请求：" + input
-	}
 	user := llm.UserMessage(input)
 	user.Images = images
 	return append(messages, user), nil
 }
 
 type toolLoopState struct {
-	agent        *ConfigurableAgent
-	request      *middleware.MiddlewareRequest
-	input        string
-	messages     []llm.Message
+	agent    *ConfigurableAgent
+	request  *middleware.MiddlewareRequest
+	input    string
+	messages []llm.Message
+	// evidence 是本轮检索证据消息，每步请求追加在召回之后，不进入历史。
+	evidence     []llm.Message
 	metadata     map[string]interface{}
 	emit         func(AgentEvent) error
 	box          *inbox
@@ -274,7 +273,6 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			return nil, false, err
 		}
 	}
-	var additional []string
 	for i, call := range calls {
 		var output *interfaces.ToolOutput
 		var callErr error
@@ -321,9 +319,14 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
 		s.recordLastFailure(output, text)
 		// 字符串已是工具正文，不再包一层 JSON 引号或转义。
-		s.messages = append(s.messages, llm.Message{Role: "tool", Content: text, ToolCallID: turn.ToolCalls[i].ID})
+		content := text
+		// 附加上下文与工具结果同属一条 tool 消息、同等信任，offload 时一起落盘。
+		if len(output.AdditionalContext) > 0 {
+			content += "\n\n" + additionalContextMessage(output.AdditionalContext)
+			s.agent.taintContext(ContextSourceToolContext)
+		}
+		s.messages = append(s.messages, llm.Message{Role: "tool", Content: content, ToolCallID: turn.ToolCalls[i].ID})
 		s.slog.toolResult(turn.ToolCalls[i].ID, call.Name, output.Success)
-		additional = append(additional, output.AdditionalContext...)
 		if err := s.emit(AgentEvent{Type: "step", Step: "tool_end", Tool: call.Name}); err != nil {
 			return nil, false, err
 		}
@@ -348,15 +351,11 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			return resp, true, err
 		}
 	}
-	// 调用后钩子追加的上下文在本批工具结果之后作为一条 user 消息注入；assistant(tool_calls)→tool→user 在各 provider 上都合法。
-	if len(additional) > 0 {
-		s.messages = append(s.messages, llm.Message{Role: constants.RoleUser, Content: additionalContextMessage(additional)})
-	}
 	return nil, false, nil
 }
 
 // runToolEvents 每轮直接选择工具或输出答案，MaxIterations 包含最终答案请求。
-func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
+func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages, evidence []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
 	// 会话级审批授权按会话隔离；宿主已声明会话时沿用宿主的值。
 	if tools.SessionIDFrom(ctx) == "" && a.config.SessionID != "" {
 		ctx = tools.WithSessionID(ctx, a.config.SessionID)
@@ -376,6 +375,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		request:  request,
 		input:    input,
 		messages: messages,
+		evidence: evidence,
 		metadata: metadata,
 		emit:     emit,
 		box:      inboxFrom(ctx),
@@ -439,7 +439,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
 		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, emit)
+		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
 		if err != nil {
 			return nil, err
 		}

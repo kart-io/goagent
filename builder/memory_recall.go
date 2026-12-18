@@ -78,6 +78,10 @@ func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s json.RawMessage
 		freshText, freshDigest = text, digest
 	}
 	slot := recallSlot{text: freshText, snapshot: s, refs: refs}
+	// 重放时 digest 按记录的引用计算：原执行采用过条目，即使条目已删除也照样打污点。
+	if freshText != "" || freshDigest != "" {
+		a.taintContext(ContextSourceMemory)
+	}
 	if freshDigest != "" {
 		slot.placeholder = m.RecallPrefix() + freshDigest
 	}
@@ -130,4 +134,11 @@ func withPlainRecall(messages []llm.Message, text string) []llm.Message {
 		return messages
 	}
 	return append(slices.Clone(messages), llm.UserMessage(text))
+}
+
+// taintContext 把非可信来源记为本次运行的污点：之后调用非只读工具需要审批。
+func (a *ConfigurableAgent) taintContext(src ContextSource) {
+	if !slices.Contains(a.config.TrustedSources, src) {
+		a.state.AddTaint("source:" + string(src))
+	}
 }

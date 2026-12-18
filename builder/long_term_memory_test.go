@@ -54,7 +54,7 @@ func TestLongTermMemoryRecallsAndEnqueues(t *testing.T) {
 	require.Error(t, err, "长期记忆需要会话日志")
 
 	model := newScriptModel(callTool("c1", "lookup"), answer("推荐美式"), failing(errors.New("模型不可用")), answer("好的"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
+	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{SessionLog: log, LongTermMemory: m, TrustedSources: []ContextSource{ContextSourceMemory}}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")

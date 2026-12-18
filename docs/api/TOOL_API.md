@@ -57,7 +57,7 @@ type ToolOutput struct {
     Success           bool
     Error             string
     Metadata          map[string]interface{}
-    AdditionalContext []string          // 调用后钩子追加，Builder 在本批工具结果后作为 user 消息注入
+    AdditionalContext []string          // 调用后钩子追加，Builder 并入该调用的 tool 消息并打 source:tool-context 污点
     Labels            map[string]string // 预留的来源/可信度标签，目前不传播
 }
 ```
