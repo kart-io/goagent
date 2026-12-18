@@ -73,7 +73,7 @@ func TestNativeToolLoopUsesTwoRequests(t *testing.T) {
 	r := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{{ID: "policy", PageContent: "参考原文"}}, nil
 	})
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "唯一指令", Retriever: r, Tools: []interfaces.Tool{lookup}, Loop: LoopConfig{MaxIterations: 2}})
+	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "唯一指令", Retriever: r, Tools: []interfaces.Tool{lookup}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{TrustedSources: []ContextSource{ContextSourceRetrieval}}})
 	require.NoError(t, err)
 	output, err := agent.AsRunnable().Invoke(context.Background(), "期限？")
 	require.NoError(t, err)

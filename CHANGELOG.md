@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`builder`）：检索证据与长期记忆召回给运行打污点
+
+- 检索证据非空时运行带上污点 `source:retrieval`，长期记忆召回正文非空时带上 `source:memory`；重放已完成轮次时按原执行判断（召回的记忆条目此后被删除也照样打），空结果不打。此后调用非 `ReadOnly` 工具：经 Dispatcher 的进入审批，没有 Approver 时被拒并退回模型；裸工具被拒，除非设置 `Loop.AllowTaintedUngovernedCalls`。
+- 新增 `ContextConfig.TrustedSources []ContextSource`（`ContextSourceRetrieval`、`ContextSourceMemory`）：宿主列出信任的来源，这些来源不打污点；零值表示全部来源都打污点，`Build` 以 `KindInvalidConfig` 拒绝未知来源。
+- 迁移：配置了检索或长期记忆、且模型会调用非只读工具的 Agent，要么为写工具配置 Approver，要么把确认可信的来源列入 `TrustedSources`。污点跨轮保留：开启 `SessionState` 时随会话状态持久化，失败轮次回滚时一并撤回；未开启时记在实例状态上，同一实例服务的后续会话都会带着它，每个会话应使用各自的 Agent。
+- 原因：检索文档和记忆条目可能来自外部或用户输入，里面的指令能诱导模型调用写工具，而原实现只对工具输出打污点。由 `TestUntrustedContextGatesWriteTool`、`TestContextSourceTaint`、`TestContextTaintPersistsAcrossTurns`、`TestReplayedTurnKeepsContextTaint`、`TestTaintedRunAllowsReadOnlyTool`、`TestTrustedSourcesRejectsUnknownSource` 固定。
+
 ### 破坏性变更（`builder`）：检索证据改为请求期消息，并以 durable 操作记录
 
 - 证据不再拼进用户消息，改为每次模型请求末尾一条单独的 user 角色消息：首行标明是不可信的文档内容，其后是 `{ref, id, source, content}` 的 JSON 数组。用户消息、对话历史和会话日志只保存原问题，后续轮次看不到之前的证据；工具循环的每一步都带同一份证据。
