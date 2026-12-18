@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-18
+
 ### 破坏性变更（`builder`）：工具附加上下文并入 tool 消息并打污点
 
 - 调用后钩子给结果追加的 `ToolOutput.AdditionalContext` 不再在一批工具结果之后作为 user 消息注入，改为以 `\n\n[工具附加上下文]\n- ...` 追加到产生它的那次调用的 tool 消息正文之后。offload 按含附加段的总长度判断，超限时附加段随结果一起落盘；`return_direct` 的答案只取工具正文。
@@ -2756,7 +2758,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.77.1...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.78.0...HEAD
+[0.78.0]: https://github.com/kart-io/goagent/compare/v0.77.1...v0.78.0
 [0.77.1]: https://github.com/kart-io/goagent/compare/v0.77.0...v0.77.1
 [0.77.0]: https://github.com/kart-io/goagent/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/kart-io/goagent/compare/v0.75.1...v0.76.0
