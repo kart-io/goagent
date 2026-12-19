@@ -58,7 +58,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 
 工具从系统外取回的内容（网页、搜索结果、HTTP 响应、邮件）可能夹带写给模型的指令。Dispatcher 按运行记录这类来源，并在据此行动前先要求审批：
 
-- 以下工具的输出视为不可信：`ToolMetadata.UntrustedOutput` 为真；`DispatchConfig.MetadataOverrides` 为它设置了 `UntrustedOutput`；没有覆盖项的 `Remote` 工具；结果带 `Labels["trust"] == "untrusted"`。覆盖项整体替换工具自报的元数据，是把不可信工具改回可信的唯一途径；标签只能增加污点。内置的搜索工具与 HTTP API 工具声明了 `UntrustedOutput`；搜索工具同时是 `ReadOnly`，连续检索不会被自己带来的污点拦住。
+- 以下工具的输出视为不可信：`ToolMetadata.UntrustedOutput` 为真；`DispatchConfig.MetadataOverrides` 为它设置了 `UntrustedOutput`；没有覆盖项的 `Remote` 工具；结果带 `Labels["trust"] == "untrusted"`。覆盖项整体替换工具自报的元数据，是把不可信工具改回可信的唯一途径；标签只能增加污点。内置的搜索工具、HTTP API 工具与 `memory_search` 声明了 `UntrustedOutput`；搜索工具与 `memory_search` 同时是 `ReadOnly`，连续检索不会被自己带来的污点或记忆召回的污点拦住。写记忆的三个工具不是 `ReadOnly`。`recall_history` 是 `ReadOnly`，不声明 `UntrustedOutput`：它读回本会话的历史，其中不可信的内容首次进入上下文时已经打过污点。
 - Dispatcher 在这类结果的副本上设置 `trust=untrusted` 与 `tool=<名称>`（不改工具返回的对象），并把 `tool:<名称>` 写入 ctx 中绑定的 `*state.UnifiedState` 的污点集合；结果带 `source` 标签时另加 `source:<值>`。标签随结果写入操作日志，崩溃后回放已完成的调用即恢复污点，工具不再执行。
 - 污点集合非空时，调用非 `ReadOnly` 工具都会单独发起一次审批，与 `Authorization` 的裁决无关：Allow 不能取消它，Deny 照常中止。这次审批不带 Grant，此前的“本会话允许”覆盖不到它；污点前后的调用也不会合并为同一次审批。没有 Approver 时调用被拒绝并退回模型。替代调用的目标同样检查。
 - 不可信上下文进入请求时，Builder 同样给运行打污点：检索证据非空时加 `source:retrieval`，长期记忆召回正文非空时加 `source:memory`，调用后钩子给工具结果追加 `AdditionalContext` 时加 `source:tool-context`（附加段并入该调用的 tool 消息，`return_direct` 的答案不含它）。检索和记忆从记录重放已完成轮次时也一样，召回的记忆条目此后被删除也照打；结果为空不加。宿主信任的来源列在 `Context.TrustedSources` 中，不打污点。

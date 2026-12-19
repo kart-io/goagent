@@ -9,6 +9,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -117,4 +118,19 @@ func TestIntArg(t *testing.T) {
 	}{{int64(3), 3}, {5, 5}, {float64(7.9), 7}, {"8", 0}, {nil, 0}} {
 		require.Equal(t, c.want, intArg(c.in), "%#v", c.in)
 	}
+}
+
+// 运行读过不可信来源后，recall_history 仍可不经审批直接调用，且不新增污点。
+func TestRecallToolRunsAfterTaint(t *testing.T) {
+	store := session.NewMemoryStore()
+	archivedSession(t, store, "s1")
+	r, err := NewRecallTool(store)
+	require.NoError(t, err)
+	u := state.NewUnifiedState(state.GoalAnchor{})
+	u.AddTaint("source:memory")
+	ctx := state.WithUnifiedState(tools.WithSessionID(context.Background(), "s1"), u)
+	out, err := tools.InvokeUngoverned(ctx, r, &interfaces.ToolInput{Args: map[string]any{"query": "苹果"}}, tools.UngovernedPolicy{})
+	require.NoError(t, err)
+	require.True(t, out.Success)
+	require.Equal(t, []string{"source:memory"}, u.TaintedBy())
 }
