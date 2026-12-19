@@ -185,6 +185,12 @@ func (t *memoryTool) DurableCallPolicy(map[string]any) (durable.OperationPolicy,
 	return durable.OperationPolicy{MaxAttempts: 1}, true
 }
 
+// Descriptor implements interfaces.DescribedTool: memory_search reads, and its
+// results are untrusted like default memory recall.
+func (t *memoryTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ReadOnly: !t.writes, UntrustedOutput: !t.writes}
+}
+
 func (t *memoryTool) Name() string        { return t.name }
 func (t *memoryTool) Description() string { return t.desc }
 func (t *memoryTool) ArgsSchema() string  { return t.schema }

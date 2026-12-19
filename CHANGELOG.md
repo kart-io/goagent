@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`memory`、`builder/contextpolicy`）：`memory_search` 与 `recall_history` 声明只读，运行有污点后不再被拦截
+
+- 问题：v0.78.0 起，记忆召回正文非空时给运行打 `source:memory` 污点（`TrustedSources` 默认为空），之后非只读工具需要审批。`memoryTool` 没有实现 `Descriptor`，`memory_search` 被当作非只读：经 Dispatcher 时没有审批人就退回模型，作为裸工具调用时直接报 `KindPermissionDenied`，配置了召回的 Agent 无法再检索记忆。
+- 修复：`memory_search` 声明 `ReadOnly` 与 `UntrustedOutput`。它的结果与召回同样来自过去的对话，调用后运行带 `tool:memory_search` 污点；只用 `memory_search`、不配召回的宿主，此后调用写工具也需要审批。信任记忆的宿主用 `DispatchConfig.MetadataOverrides` 为 `memory_search` 登记覆盖项清除它。`memory_save`、`memory_replace`、`memory_forget` 仍不是只读。
+- 同类问题：`recall_history`（`contextpolicy.RecallTool`）只读本会话日志，同样未声明只读，运行有污点后被拦截；现在声明 `ReadOnly`。它读回的是本会话历史，其中不可信的内容进入上下文时已经打过污点，不再声明 `UntrustedOutput`。
+- 测试：`TestMemoryToolsTaintGovernance`、`TestRecallToolRunsAfterTaint`。
+
 ## [0.79.0] - 2026-12-19
 
 ### 破坏性变更（`workflow`、`builder`、`multiagent`、`core/state`、`interfaces`）：删除无调用方的导出 API
