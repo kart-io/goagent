@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.2] - 2026-12-19
+
 ### 修复（`builder`）：Request 钩子增删或移动消息时，召回记录被遗忘后的持久恢复不再误报意图冲突
 
 - 问题：工具循环中，一步请求采用的召回记录在恢复前全部被删除时，请求里不再有召回消息，意图中的召回占位只能按钩子执行前的位置插入。Request 钩子在召回前插入消息或移动召回消息后，位置对不上（召回正文仍有记录时意图按正文定位，不受影响），已完成的步骤恢复时报 `replay refused: operation intent or attempt policy changed`。
@@ -2816,7 +2818,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.1...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.2...HEAD
+[0.79.2]: https://github.com/kart-io/goagent/compare/v0.79.1...v0.79.2
 [0.79.1]: https://github.com/kart-io/goagent/compare/v0.79.0...v0.79.1
 [0.79.0]: https://github.com/kart-io/goagent/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/kart-io/goagent/compare/v0.77.1...v0.78.0
