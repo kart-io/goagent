@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`builder`）：Request 钩子增删或移动消息时，召回记录被遗忘后的持久恢复不再误报意图冲突
+
+- 问题：工具循环中，一步请求采用的召回记录在恢复前全部被删除时，请求里不再有召回消息，意图中的召回占位只能按钩子执行前的位置插入。Request 钩子在召回前插入消息或移动召回消息后，位置对不上（召回正文仍有记录时意图按正文定位，不受影响），已完成的步骤恢复时报 `replay refused: operation intent or attempt policy changed`。
+- 修复：这种情况下请求里仍发一条只有召回标题（`RecallPrefix()`）的消息，意图按正文找回它的位置。被删除的记录内容仍不发给模型；钩子改写召回正文时照旧报意图冲突。纯聊天路径不执行 Request 钩子，行为不变。
+- 测试：`TestLongTermMemoryRequestHookOnRecallResume`（新增「开头插入消息」，「移到开头」改为恢复成功）、`TestLongTermMemoryDurableResumeDropsForgotten`。
+
 ## [0.79.1] - 2026-12-19
 
 ### 修复（`memory`、`builder/contextpolicy`）：`memory_search` 与 `recall_history` 声明只读，运行有污点后不再被拦截

@@ -127,7 +127,7 @@ if errors.As(err, &ex) {
 | `Spec.Retriever`（`interfaces.DocumentRetriever`）+ `Spec.Retrieval`（`RetrievalConfig`） | 4 篇、12000 字符 | 每次请求检索证据，来源写入输出元数据 `retrieval_sources`；`RetrievalConfig.Filter` 按请求生成元数据过滤条件，需检索器实现 `interfaces.RequestRetriever` |
 | `Context.SessionLog`（`session.Store`） | 无 | 多轮历史来自会话日志；不配置时每次调用没有历史 |
 | `Spec.Compaction`（`*contextpolicy.Compaction`） | 无 | 对话超过阈值时压缩较早的消息；仅作用于原生工具流 |
-| `Context.LongTermMemory`（`*memory.Memory`） | 无 | 跨会话长期记忆：每轮召回、轮末登记抽取任务；需要 `Context.SessionLog` 与请求上下文中的 `memory.WithNamespace`；召回仅作用于原生工具流；Request 钩子不得改写或移动召回消息 |
+| `Context.LongTermMemory`（`*memory.Memory`） | 无 | 跨会话长期记忆：每轮召回、轮末登记抽取任务；需要 `Context.SessionLog` 与请求上下文中的 `memory.WithNamespace`；召回仅作用于原生工具流；Request 钩子不得改写召回消息 |
 | `Context.TrustedSources`（`[]ContextSource`） | 无（所有来源都打污点） | 非空内容不给运行打污点的上下文来源：`ContextSourceRetrieval`、`ContextSourceMemory`、`ContextSourceToolContext`；`Build` 拒绝未知值。见[不可信输出与污点](EXECUTION_GOVERNANCE_CN.md#不可信输出与污点) |
 | `Model.ModelCache`（`*builder.ModelCache`） | 无 | 模型调用缓存：以完整请求为键，`Scope` 声明可信的隔离身份（配置了长期记忆时默认取其命名空间）；`Erase` 为 `EraseOff` / `EraseAuto`（默认）/ `EraseRequired`；使用标签删除时 `TagKey` 至少 32 字节；`Build` 校验配置，见[缓存指南](CACHING_GUIDE_CN.md#模型调用缓存) |
 | `Identity.SessionID`（`string`） | `session-<UUID>` | 会话日志的缺省会话 ID；请求上下文中的 `tools.WithSessionID` 优先 |
