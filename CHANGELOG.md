@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.1] - 2026-12-19
+
 ### 修复（`memory`、`builder/contextpolicy`）：`memory_search` 与 `recall_history` 声明只读，运行有污点后不再被拦截
 
 - 问题：v0.78.0 起，记忆召回正文非空时给运行打 `source:memory` 污点（`TrustedSources` 默认为空），之后非只读工具需要审批。`memoryTool` 没有实现 `Descriptor`，`memory_search` 被当作非只读：经 Dispatcher 时没有审批人就退回模型，作为裸工具调用时直接报 `KindPermissionDenied`，配置了召回的 Agent 无法再检索记忆。
@@ -2808,7 +2810,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.1...HEAD
+[0.79.1]: https://github.com/kart-io/goagent/compare/v0.79.0...v0.79.1
 [0.79.0]: https://github.com/kart-io/goagent/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/kart-io/goagent/compare/v0.77.1...v0.78.0
 [0.77.1]: https://github.com/kart-io/goagent/compare/v0.77.0...v0.77.1
