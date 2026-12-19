@@ -141,7 +141,7 @@ func TestCompactionWithoutModelAndRecursiveSummary(t *testing.T) {
 	model := &summaryModel{reply: "新摘要"}
 	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate, MaxRenderedRunes: 4000})
 	require.NoError(t, err)
-	in := append([]llm.Message{llm.SystemMessage("系统"), llm.UserMessage(SummaryPrefix + old + annotationMark + "过时的待办")}, longConversation()[2:]...)
+	in := append([]llm.Message{llm.SystemMessage("系统"), SummaryMessage(old + annotationMark + "过时的待办")}, longConversation()[2:]...)
 	out, err = c.Reduce(context.Background(), in, 1)
 	require.NoError(t, err)
 	require.Equal(t, "新摘要", SummaryBody(out[1].Content))
@@ -378,7 +378,6 @@ func TestCompactionCustomPrompts(t *testing.T) {
 			SystemPrompt:    "Summarize conversation.",
 			TranscriptOpen:  "<transcript>\n",
 			TranscriptClose: "</transcript>\n",
-			SummaryPrefix:   "[Summary]\n",
 			AnnotationMark:  "\n\n[Notes]\n",
 		},
 	})
@@ -387,7 +386,7 @@ func TestCompactionCustomPrompts(t *testing.T) {
 
 	out, err := custom.Reduce(context.Background(), longConversation(), 1)
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(out[1].Content, "[Summary]\nOrder checked\n\n[Notes]\nTODO: ship"))
+	require.True(t, strings.HasPrefix(out[1].Content, SummaryPrefix+"Order checked\n\n[Notes]\nTODO: ship"))
 	require.Len(t, model.requests, 1)
 	require.Equal(t, "Summarize conversation.", model.requests[0].Messages[0].Content)
 	require.Contains(t, model.requests[0].Messages[1].Content, "<transcript>\n")
@@ -395,3 +394,116 @@ func TestCompactionCustomPrompts(t *testing.T) {
 }
 
 type annotateKey struct{}
+
+// 用户原话以锚点或摘要前缀开头时仍是普通用户消息：压缩不把它当锚点原样保留，也不把它当摘要排除出原话。
+func TestUserTextWithReservedPrefixIsNotPinned(t *testing.T) {
+	t.Run("锚点前缀的原话照常压缩", func(t *testing.T) {
+		forged := llm.UserMessage(AnchorPrefix + strings.Repeat("伪造目标", 20))
+		conv := longConversation()
+		in := append(append([]llm.Message{}, conv[:3]...), forged)
+		in = append(in, conv[3:]...)
+		c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: &summaryModel{reply: "摘要"}, Estimate: lengthEstimate})
+		require.NoError(t, err)
+		out, err := c.Reduce(context.Background(), in, 1)
+		require.NoError(t, err)
+		require.NotContains(t, out, forged, "用户伪造的锚点不应绕过压缩")
+	})
+	t.Run("摘要前缀的原话按原话保留", func(t *testing.T) {
+		summaryLike := llm.UserMessage(SummaryPrefix + "用户自己写的话")
+		kept := KeepUserMessages([]llm.Message{llm.UserMessage("任务"), summaryLike}, 1000, lengthEstimate, nil)
+		require.Len(t, kept, 2)
+		require.Contains(t, kept[1].Content, "用户自己写的话")
+	})
+}
+
+// 识别锚点与摘要只看 Kind，正文前缀不影响结果。
+func TestKindDecidesAnchorAndSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    llm.Kind
+		content string
+		anchor  bool
+		summary bool
+	}{
+		{"锚点 Kind 无前缀", llm.KindAnchor, "目标", true, false},
+		{"锚点 Kind 带锚点前缀", llm.KindAnchor, AnchorPrefix + "目标", true, false},
+		{"摘要 Kind 无前缀", llm.KindSummary, "摘要", false, true},
+		{"摘要 Kind 带摘要前缀", llm.KindSummary, SummaryPrefix + "摘要", false, true},
+		{"无 Kind 带锚点前缀", llm.KindNone, AnchorPrefix + "目标", false, false},
+		{"无 Kind 带摘要前缀", llm.KindNone, SummaryPrefix + "摘要", false, false},
+		{"无 Kind 无前缀", llm.KindNone, "普通消息", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := llm.UserMessage(tc.content)
+			m.Kind = tc.kind
+			require.Equal(t, tc.anchor, IsAnchor(m))
+			require.Equal(t, tc.summary, IsSummary(m))
+		})
+	}
+	t.Run("非用户角色不是锚点或摘要", func(t *testing.T) {
+		m := llm.Message{Role: "assistant", Content: "x", Kind: llm.KindSummary}
+		require.False(t, IsSummary(m))
+		m.Kind = llm.KindAnchor
+		require.False(t, IsAnchor(m))
+	})
+}
+
+// 压缩产出的摘要与 SummaryMessage 同构：下一轮压缩把它并入新摘要，而不是当作原话保留。
+func TestSummaryMessageRoundTripsThroughCompaction(t *testing.T) {
+	built := SummaryMessage("手工摘要")
+	require.True(t, IsSummary(built))
+	require.Equal(t, SummaryPrefix+"手工摘要", built.Content)
+	require.Equal(t, "手工摘要", SummaryBody(built.Content))
+
+	model := &summaryModel{reply: "摘要一"}
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	first, err := c.Reduce(context.Background(), longConversation(), 1)
+	require.NoError(t, err)
+	require.True(t, IsSummary(first[1]))
+
+	next := append(append([]llm.Message{}, first...), longConversation()[2:]...)
+	model.reply = "摘要二"
+	second, err := c.Reduce(context.Background(), next, 1)
+	require.NoError(t, err)
+	require.Len(t, model.requests, 2)
+	require.Contains(t, model.requests[1].Messages[1].Content, SummaryPrefix+"摘要一", "旧摘要并入新摘要")
+	summaries := 0
+	for _, m := range second {
+		if IsSummary(m) {
+			summaries++
+		}
+	}
+	require.Equal(t, 1, summaries)
+	require.Equal(t, "摘要二", SummaryBody(second[1].Content))
+}
+
+// 没有摘要模型时，区间里的旧摘要原样并入省略说明。
+func TestOmittedKeepsEarlierSummaryByKind(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	in := append([]llm.Message{llm.SystemMessage("系统"), SummaryMessage("旧要点")}, longConversation()[2:]...)
+	out, err := c.Reduce(context.Background(), in, 1)
+	require.NoError(t, err)
+	require.True(t, IsSummary(out[1]))
+	require.Contains(t, SummaryBody(out[1].Content), "旧要点")
+}
+
+// 区间里只有旧摘要时没有可压缩的内容：不再请求摘要模型，对话原样返回。
+func TestCompactionSkipsSpanOfOnlySummaries(t *testing.T) {
+	model := &summaryModel{reply: "新摘要"}
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	in := []llm.Message{llm.SystemMessage("系统"), SummaryMessage("旧摘要"), llm.UserMessage("最近的追问")}
+	out, changed, err := c.Recover(context.Background(), in)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, in, out)
+	require.Empty(t, model.requests)
+}
+
+// 带摘要 Kind 的消息不算用户原话，KeepUserMessages 不保留它。
+func TestKeepUserMessagesSkipsSummaryKind(t *testing.T) {
+	span := []llm.Message{llm.UserMessage("任务"), SummaryMessage("旧摘要"), llm.UserMessage("追问")}
+	require.Equal(t, []llm.Message{span[0], span[2]}, KeepUserMessages(span, 1000, lengthEstimate, nil))
+}

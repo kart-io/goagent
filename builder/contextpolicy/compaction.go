@@ -80,7 +80,6 @@ type CompactionPrompts struct {
 	SystemPrompt    string `json:"system_prompt,omitempty"`
 	TranscriptOpen  string `json:"transcript_open,omitempty"`
 	TranscriptClose string `json:"transcript_close,omitempty"`
-	SummaryPrefix   string `json:"summary_prefix,omitempty"`
 	AnnotationMark  string `json:"annotation_mark,omitempty"`
 }
 
@@ -97,8 +96,9 @@ type Compaction struct {
 	identity string
 }
 
-// 摘要消息以 SummaryPrefix 开头；附注以 annotationMark 与正文分开。
+// SummaryPrefix 与 annotationMark 只用于渲染摘要正文，识别摘要看 Message.Kind。
 const (
+	// SummaryPrefix starts the rendered text of a summary message.
 	SummaryPrefix  = "[此前对话的摘要]\n"
 	annotationMark = "\n\n[附注]\n"
 	// AnchorPrefix starts a goal anchor message.
@@ -154,14 +154,8 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 	textEstimate, imageTokens := cfg.Estimate, cfg.ImageTokens
 	cfg.Estimate = func(m llm.Message) int { return textEstimate(m) + len(m.Images)*imageTokens }
 	if cfg.Keep == nil {
-		prefix := SummaryPrefix
-		if cfg.Prompts != nil && cfg.Prompts.SummaryPrefix != "" {
-			prefix = cfg.Prompts.SummaryPrefix
-		}
 		cfg.Keep = func(span []llm.Message, limit int) []llm.Message {
-			return KeepUserMessages(span, limit, cfg.Estimate, func(m llm.Message) bool {
-				return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, prefix)
-			})
+			return KeepUserMessages(span, limit, cfg.Estimate, nil)
 		}
 	}
 	fingerprint, _ := json.Marshal(struct {
@@ -173,13 +167,6 @@ func NewCompaction(cfg CompactionConfig) (*Compaction, error) {
 		Prompts                   *CompactionPrompts `json:",omitempty"`
 	}{cfg.ID, cfg.Version, cfg.Instructions, cfg.MaxTokens, cfg.KeepTokens, cfg.Model != nil, cfg.MaxRenderedRunes, explicitImageTokens, cfg.Prompts})
 	return &Compaction{config: cfg, identity: cfg.ID + ":" + cfg.Version + ":" + digest(fingerprint)}, nil
-}
-
-func (c *Compaction) summaryPrefix() string {
-	if c.config.Prompts != nil && c.config.Prompts.SummaryPrefix != "" {
-		return c.config.Prompts.SummaryPrefix
-	}
-	return SummaryPrefix
 }
 
 func (c *Compaction) annotationMark() string {
@@ -210,12 +197,8 @@ func (c *Compaction) transcriptClose() string {
 	return transcriptClose
 }
 
-func (c *Compaction) isSummary(m llm.Message) bool {
-	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, c.summaryPrefix())
-}
-
 func (c *Compaction) summaryBody(content string) string {
-	content = strings.TrimPrefix(content, c.summaryPrefix())
+	content = strings.TrimPrefix(content, SummaryPrefix)
 	if i := strings.Index(content, c.annotationMark()); i >= 0 {
 		content = content[:i]
 	}
@@ -282,7 +265,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	kept := c.config.Keep(span, c.config.KeepTokens/2)
 	summaries := 0
 	for _, m := range span {
-		if c.isSummary(m) {
+		if IsSummary(m) {
 			summaries++
 		}
 	}
@@ -306,7 +289,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		}
 	}
 	out := append([]llm.Message{}, messages[:head]...)
-	out = append(out, llm.UserMessage(c.summaryPrefix()+summary))
+	out = append(out, SummaryMessage(summary))
 	out = append(out, anchors...)
 	out = append(out, kept...)
 	return append(out, messages[cut:]...), true, nil
@@ -469,17 +452,32 @@ func AnchorMessage(a state.GoalAnchor) (llm.Message, error) {
 			}
 		}
 	}
-	return llm.UserMessage(b.String()), nil
+	msg := llm.UserMessage(b.String())
+	msg.Kind = llm.KindAnchor
+	return msg, nil
 }
 
 // IsAnchor reports whether m is a goal anchor message built by AnchorMessage.
+// Only the message Kind is checked, so user text that merely starts with
+// AnchorPrefix is not an anchor.
 func IsAnchor(m llm.Message) bool {
-	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, AnchorPrefix)
+	return m.Role == constants.RoleUser && m.Kind == llm.KindAnchor
 }
 
-// IsSummary reports whether m is a summary message produced by compaction.
+// IsSummary reports whether m is a summary message built by SummaryMessage.
+// Only the message Kind is checked, so user text that merely starts with
+// SummaryPrefix is not a summary.
 func IsSummary(m llm.Message) bool {
-	return m.Role == constants.RoleUser && strings.HasPrefix(m.Content, SummaryPrefix)
+	return m.Role == constants.RoleUser && m.Kind == llm.KindSummary
+}
+
+// SummaryMessage renders body as a summary user message of Kind
+// llm.KindSummary, which Compaction folds into the next summary instead of
+// treating it as original user text.
+func SummaryMessage(body string) llm.Message {
+	msg := llm.UserMessage(SummaryPrefix + body)
+	msg.Kind = llm.KindSummary
+	return msg
 }
 
 // SummaryBody returns the body of a summary message, without the prefix and
@@ -538,8 +536,8 @@ func (c *Compaction) renderTranscript(messages []llm.Message, limit int) string 
 	for _, m := range messages {
 		content := m.Content
 		// 旧摘要不截断，否则多次压缩逐级失真。
-		if c.isSummary(m) {
-			content = c.summaryPrefix() + c.summaryBody(content)
+		if IsSummary(m) {
+			content = SummaryPrefix + c.summaryBody(content)
 		} else {
 			content = clip(content)
 		}
