@@ -21,6 +21,12 @@ func validLog(t *testing.T) []Event {
 	rec, _, err := OpenRecorder(ctx, store, "s")
 	require.NoError(t, err)
 	turn := func(input string) {
+		if input == "一" {
+			schema, err := NewSchemaEvent()
+			require.NoError(t, err)
+			_, err = rec.Append(ctx, schema)
+			require.NoError(t, err)
+		}
 		ev, err := NewEvent(constants.SessionEventTurnStart, TurnStart{Input: input, ExecutionKey: input})
 		require.NoError(t, err)
 		_, err = rec.Append(ctx, ev)
@@ -72,7 +78,7 @@ func TestValidateAcceptsWriterOutput(t *testing.T) {
 		constants.SessionEventTurnStart, constants.SessionEventTurnEnd, constants.SessionEventSystemMessage,
 		constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
 		constants.SessionEventToolResult, constants.SessionEventHistoryRewrite, constants.SessionEventRewind,
-		constants.SessionEventBoundarySnapshot, "host/custom",
+		constants.SessionEventBoundarySnapshot, constants.SessionEventSchema, "host/custom",
 	} {
 		require.Contains(t, types, typ, "样例日志须覆盖全部类型")
 	}
@@ -140,6 +146,11 @@ func TestValidateRejectsCorruptLog(t *testing.T) {
 		{"中止轮漏掉本轮消息", at(constants.SessionEventTurnEnd, aborted, func(ev *Event) { ev.Surface.End = ev.Surface.Start }), "未撤销其后的消息"},
 		{"退回区间未到本事件前", at(constants.SessionEventRewind, nil, func(ev *Event) { ev.Surface.End-- }), "退回区间须止于"},
 		{"未知类型带 Surface", at("host/custom", nil, func(ev *Event) { ev.Surface = &Surface{Start: 1, End: 1} }), "不能带 Surface"},
+		{"版本为 0", at(constants.SessionEventSchema, nil, func(ev *Event) { ev.Data = json.RawMessage(`{"version":0}`) }), "不是正整数"},
+		{"版本为负数", at(constants.SessionEventSchema, nil, func(ev *Event) { ev.Data = json.RawMessage(`{"version":-1}`) }), "不是正整数"},
+		{"版本缺失", at(constants.SessionEventSchema, nil, func(ev *Event) { ev.Data = json.RawMessage(`{}`) }), "不是正整数"},
+		{"版本不是数字", at(constants.SessionEventSchema, nil, func(ev *Event) { ev.Data = json.RawMessage(`{"version":"一"}`) }), "version"},
+		{"版本带 Surface", at(constants.SessionEventSchema, nil, func(ev *Event) { ev.Surface = &Surface{Start: 1, End: 1} }), "不能带 Surface"},
 		{"退回起点为 0", at(constants.SessionEventRewind, nil, func(ev *Event) { ev.Surface.Start = 0 }), "之前的非空区间"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

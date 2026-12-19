@@ -283,7 +283,7 @@ func appendSession(ctx context.Context, sessions session.Store, s Session) (int6
 	if len(s.Turns) == 0 {
 		return 0, 0, invalid("会话 %s 没有消息", s.ID)
 	}
-	rec, _, err := session.OpenRecorder(ctx, sessions, s.ID)
+	rec, raw, err := session.OpenRecorder(ctx, sessions, s.ID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -292,7 +292,15 @@ func appendSession(ctx context.Context, sessions session.Store, s Session) (int6
 		return 0, 0, err
 	}
 	start.Time = s.Date
-	if _, err := rec.Append(ctx, start); err != nil {
+	batch := []session.Event{start}
+	if !slices.ContainsFunc(raw, func(ev session.Event) bool { return ev.Type == constants.SessionEventSchema }) {
+		schema, err := session.NewSchemaEvent()
+		if err != nil {
+			return 0, 0, err
+		}
+		batch = []session.Event{schema, start}
+	}
+	if _, err := rec.Append(ctx, batch...); err != nil {
 		return 0, 0, err
 	}
 	from := rec.Seq()

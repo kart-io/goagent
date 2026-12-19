@@ -20,10 +20,10 @@ import (
 // session without a log is an empty page and a negative limit is invalid.
 // newReader returns the reader and the session.Store it reads from.
 func RunHistoryConformance(t *testing.T, newReader func(t *testing.T) (mg.HistoryReader, session.Store)) {
-	// 序号 1..8；3 和 6 是业务历史不可见的类型，8 结尾也不可见。
+	// 序号 1..9；3、6 是业务历史不可见的类型，8、9 结尾也不可见。
 	types := []string{
 		"user/message", "assistant/message", mg.HistoryHiddenPrefix + "task", "turn/end",
-		"user/message", constants.SessionEventBoundarySnapshot, "assistant/message", mg.HistoryHiddenPrefix + "audit",
+		"user/message", constants.SessionEventBoundarySnapshot, "assistant/message", mg.HistoryHiddenPrefix + "audit", constants.SessionEventSchema,
 	}
 	cases := []struct {
 		name    string
@@ -40,6 +40,7 @@ func RunHistoryConformance(t *testing.T, newReader func(t *testing.T) (mg.Histor
 		{name: "types narrow the page", types: []string{"user/message"}, want: []int64{1, 5}, nextSeq: 5},
 		{name: "types and limit combine", types: []string{"assistant/message", "turn/end"}, limit: 2, want: []int64{2, 4}, nextSeq: 4},
 		{name: "nothing newer keeps after", after: 7, want: []int64{}, nextSeq: 7},
+		{name: "hidden type requested explicitly returns nothing", types: []string{constants.SessionEventSchema}, want: []int64{}, nextSeq: 0},
 		{name: "unmatched type keeps after", after: 1, types: []string{"tool/result"}, want: []int64{}, nextSeq: 1},
 	}
 	ctx := context.Background()

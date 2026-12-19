@@ -371,12 +371,18 @@ func appendTurn(t *testing.T, s session.Store, id string, aborted bool, msgs ...
 func appendTurnAt(t *testing.T, s session.Store, id string, at time.Time, aborted bool, msgs ...llm.Message) (int64, int64) {
 	t.Helper()
 	ctx := context.Background()
-	rec, _, err := session.OpenRecorder(ctx, s, id)
+	rec, raw, err := session.OpenRecorder(ctx, s, id)
 	require.NoError(t, err)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: msgs[0].Content})
 	require.NoError(t, err)
 	start.Time = at
-	_, err = rec.Append(ctx, start)
+	batch := []session.Event{start}
+	if !slices.ContainsFunc(raw, func(ev session.Event) bool { return ev.Type == constants.SessionEventSchema }) {
+		schema, err := session.NewSchemaEvent()
+		require.NoError(t, err)
+		batch = []session.Event{schema, start}
+	}
+	_, err = rec.Append(ctx, batch...)
 	require.NoError(t, err)
 	from := rec.Seq()
 	derived, err := session.DeriveMessages(rec.Events())

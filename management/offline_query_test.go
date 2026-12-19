@@ -243,7 +243,7 @@ func TestOfflineQueryHistoryFiltersAndAuthorization(t *testing.T) {
 	before, err := f.Sessions.Read(ctx, se.LogID, 0)
 	require.NoError(t, err)
 	seq := session.LastSeq(before)
-	for _, typ := range []string{"business/input", "management/private", constants.SessionEventBoundarySnapshot, "business/output", "business/input"} {
+	for _, typ := range []string{"business/input", "management/private", constants.SessionEventBoundarySnapshot, "business/output", "business/input", constants.SessionEventSchema} {
 		ev, e := session.NewEvent(typ, map[string]string{"内容": typ})
 		require.NoError(t, e)
 		seq, e = f.Sessions.Append(ctx, se.LogID, seq, ev)
@@ -271,7 +271,7 @@ func TestOfflineQueryHistoryFiltersAndAuthorization(t *testing.T) {
 		_, err = f.Service.History(ctx, f.Actor, req)
 		require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	}
-	for _, typ := range []string{constants.SessionEventBoundarySnapshot, "management/private"} {
+	for _, typ := range []string{constants.SessionEventBoundarySnapshot, constants.SessionEventSchema, "management/private"} {
 		_, err = f.Service.History(ctx, f.Actor, mg.HistoryRequest{SessionID: se.ID, Types: []string{typ}})
 		require.ErrorIs(t, err, mg.ErrManagementForbidden)
 	}

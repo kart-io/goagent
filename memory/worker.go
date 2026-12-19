@@ -28,7 +28,7 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
-// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
+// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -207,13 +207,16 @@ func (m *Memory) process(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
+	if err := session.CheckSchema(events); err != nil {
+		return err
+	}
 	source := events
 	if !j.Aborted {
 		source = session.Active(events)
 	}
 	transcript := renderTurn(source, j.From, j.To)
 	if transcript == "" {
-		// 轮次已被退回，或只有注入的召回块。
+		// 轮次已被退回。
 		return nil
 	}
 	p := &jobPlan{at: turnTime(events, j.From, m.now()), vectors: map[string][]float32{}}
@@ -1005,7 +1008,7 @@ func turnTime(events []session.Event, from int64, fallback time.Time) time.Time 
 // memoryTools 是长期记忆自身的工具：它们的调用与结果是记忆的副本，抽取时跳过，避免被遗忘的内容经此重新学回。
 var memoryTools = []string{constants.ToolMemorySearch, constants.ToolMemorySave, constants.ToolMemoryReplace, constants.ToolMemoryForget}
 
-// renderTurn 把序号区间内的消息事件写成纯文本；跳过注入的召回块与记忆工具的调用和结果。
+// renderTurn 把序号区间内的消息事件写成纯文本；跳过记忆工具的调用和结果。
 func renderTurn(events []session.Event, from, to int64) string {
 	var sb strings.Builder
 	skipped := map[string]bool{}
@@ -1019,7 +1022,7 @@ func renderTurn(events []session.Event, from, to int64) string {
 			continue
 		}
 		var d session.MessageData
-		if json.Unmarshal(ev.Data, &d) != nil || strings.HasPrefix(d.Message.Content, RecallPrefix) {
+		if json.Unmarshal(ev.Data, &d) != nil {
 			continue
 		}
 		if ev.Type == constants.SessionEventToolResult &&

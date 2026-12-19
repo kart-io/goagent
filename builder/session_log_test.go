@@ -71,7 +71,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 	require.Equal(t, 3, rebuilt)
 	events := sessionEvents(t, store, "s")
 	require.Equal(t, []string{
-		constants.SessionEventTurnStart, constants.SessionEventSystemMessage, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage,
+		constants.SessionEventSchema, constants.SessionEventTurnStart, constants.SessionEventSystemMessage, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage,
 		constants.SessionEventAssistantMessage, constants.SessionEventToolResult,
 		// 第三步前的压缩连同第二次调用及其结果一起记为改写。
 		constants.SessionEventHistoryRewrite, constants.SessionEventAssistantMessage, constants.SessionEventTurnEnd,
@@ -165,7 +165,7 @@ func TestSessionLogDurableResume(t *testing.T) {
 
 	events := sessionEvents(t, reopened, "s")
 	require.Equal(t, []string{
-		constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
+		constants.SessionEventSchema, constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
 		constants.SessionEventToolResult, constants.SessionEventAssistantMessage, constants.SessionEventTurnEnd,
 	}, eventTypes(events), "one turn, no duplicated messages")
 	require.True(t, slices.ContainsFunc(events, func(ev session.Event) bool { return ev.Type == constants.SessionEventBoundarySnapshot }),
@@ -210,7 +210,7 @@ func TestSessionLogForkContinuesDurableRun(t *testing.T) {
 
 	forked := sessionEvents(t, store, "f")
 	require.Equal(t, []string{
-		constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
+		constants.SessionEventSchema, constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
 		constants.SessionEventToolResult, constants.SessionEventAssistantMessage, constants.SessionEventTurnEnd,
 	}, eventTypes(forked), "续写分叉出的那一轮")
 	derived, err := session.DeriveMessages(forked)
@@ -259,7 +259,7 @@ func TestSessionLogDurableResumeAfterRecordedToolResult(t *testing.T) {
 	require.Equal(t, "答", out.Result)
 	require.Equal(t, 1, model.count())
 	require.Equal(t, []string{
-		constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
+		constants.SessionEventSchema, constants.SessionEventTurnStart, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage, constants.SessionEventAssistantMessage,
 		constants.SessionEventToolResult, constants.SessionEventAssistantMessage, constants.SessionEventTurnEnd,
 	}, eventTypes(sessionEvents(t, store, "s")))
 }

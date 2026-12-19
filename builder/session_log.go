@@ -149,8 +149,11 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if id == "" {
 		return ctx, nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "session_id", "会话日志需要会话 ID")
 	}
-	rec, _, err := session.OpenRecorder(ctx, a.config.SessionLog, id)
+	rec, raw, err := session.OpenRecorder(ctx, a.config.SessionLog, id)
 	if err != nil {
+		return ctx, nil, nil, err
+	}
+	if err := session.CheckSchema(raw); err != nil {
 		return ctx, nil, nil, err
 	}
 	key := ""
@@ -255,10 +258,19 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if err != nil {
 		return ctx, nil, nil, err
 	}
-	if _, err = rec.Append(ctx, start); err != nil {
+	batch := []session.Event{start}
+	if !slices.ContainsFunc(raw, func(ev session.Event) bool { return ev.Type == constants.SessionEventSchema }) {
+		schema, err := session.NewSchemaEvent()
+		if err != nil {
+			return ctx, nil, nil, err
+		}
+		batch = []session.Event{schema, start}
+	}
+	added, err := rec.Append(ctx, batch...)
+	if err != nil {
 		return ctx, nil, nil, err
 	}
-	turn.start = rec.Seq()
+	turn.start = added[len(added)-1].Seq
 	if turn.memory != nil {
 		turn.ended = a.memoryJob(id, turn.start, false, turn.memory.raw)
 	}

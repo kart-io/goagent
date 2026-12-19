@@ -120,37 +120,6 @@ func TestNewPlainRecallProtocolMissingRecordCannotFallback(t *testing.T) {
 	require.Len(t, model.Requests(), 1)
 }
 
-func legacyPlainReplay(t *testing.T, filename string, requests int) {
-	ctx := memory.WithNamespace(context.Background(), "t", "alice")
-	log := session.NewMemoryStore()
-	data, err := os.ReadFile("testdata/" + filename + ".json")
-	require.NoError(t, err)
-	var events []session.Event
-	require.NoError(t, json.Unmarshal(data, &events))
-	_, err = log.Append(ctx, "s", 0, events...)
-	require.NoError(t, err)
-	journal := session.DurableStore(log, "s")
-	m, _ := newTestMemory(t, ctx, "美式咖啡")
-	model := mocks.NewScriptedClient(mocks.TextReply("恢复", "好"))
-	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, model, m))
-	require.Len(t, model.Requests(), requests)
-	if requests > 0 {
-		require.Equal(t, []llm.Message{llm.UserMessage(plainQuery)}, model.Requests()[0].Messages)
-	}
-	for _, id := range []string{"memory/recall", "memory/use/0"} {
-		_, err = journal.Load(ctx, plainOp(id))
-		require.ErrorIs(t, err, os.ErrNotExist)
-	}
-}
-
-func TestLegacyPlainCompletedTurnReplaysWithoutMemoryOps(t *testing.T) {
-	legacyPlainReplay(t, "legacy_plain_completed", 0)
-}
-
-func TestLegacyPlainInterruptedTurnKeepsOriginalIntent(t *testing.T) {
-	legacyPlainReplay(t, "legacy_plain_interrupted", 1)
-}
-
 func TestPlainRecallInterruptedTurnHydratesRecordedRefs(t *testing.T) {
 	ns := memory.WithNamespace(context.Background(), "t", "alice")
 	m, ids := newTestMemory(t, ns, "用户喜欢喝美式咖啡")

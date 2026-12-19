@@ -3,7 +3,6 @@ package builder
 import (
 	"context"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,7 +131,13 @@ func TestLongTermMemoryAbortedTurnUsesStartBinding(t *testing.T) {
 	require.Error(t, err)
 	_, err = agent.AsRunnable().Invoke(bob, "第二轮")
 	require.NoError(t, err)
-	first := sessionEvents(t, log, "s")[0].Seq
+	var first int64
+	for _, ev := range sessionEvents(t, log, "s") {
+		if ev.Type == constants.SessionEventTurnStart {
+			first = ev.Seq
+			break
+		}
+	}
 	job, ok, err := m.Job(alice, "s/"+strconv.FormatInt(first, 10))
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -266,34 +271,6 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			require.Zero(t, resumed.count(), "意图不一致时不重发已完成的步骤")
 		})
 	}
-}
-
-// G0 写下的持久运行（召回快照为 memory-recall/1，轮次绑定没有作用域）在 G1 下恢复：意图不变，已完成的第 0 步从日志回放，
-// 召回为空。日志由 a4f09197 运行与上面相同的用例、在第 1 步崩溃后导出。
-func TestLongTermMemoryResumesG0Journal(t *testing.T) {
-	data, err := os.ReadFile("testdata/g0_durable_recall_session.json")
-	require.NoError(t, err)
-	var events []session.Event
-	require.NoError(t, json.Unmarshal(data, &events))
-	store := session.NewMemoryStore()
-	_, err = store.Append(context.Background(), "s", 0, events...)
-	require.NoError(t, err)
-	require.Equal(t, events, sessionEvents(t, store, "s"), "按原序号载入")
-
-	ns := memory.WithNamespace(context.Background(), "t1", "alice")
-	m, _ := newTestMemory(t, ns, "用户喜欢喝美式咖啡")
-	dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
-	require.NoError(t, err)
-	resumed := newScriptModel(answer("推荐美式"))
-	agent, err := Build(context.Background(), Spec{Client: resumed, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "memory"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store, LongTermMemory: m}})
-	require.NoError(t, err)
-	journal := session.DurableStore(store, "s")
-	out, err := agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), journal), "推荐一杯咖啡")
-	require.NoError(t, err, "G0 日志的意图在 G1 下不变")
-	require.Equal(t, "推荐美式", out.Result)
-	require.Equal(t, 1, resumed.count(), "第 0 步从日志回放")
-	_, found := recallIn(resumed.request(0).Messages)
-	require.False(t, found, "memory-recall/1 的快照恢复时召回为空")
 }
 
 func TestRecallIntentDependsOnlyOnJournal(t *testing.T) {

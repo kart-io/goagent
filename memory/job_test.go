@@ -54,7 +54,7 @@ func emptyJob(key string, ns []string, scope string) Job {
 	return Job{Key: key, Namespace: ns, Session: "none", From: 1, To: 1, Scope: scope}
 }
 
-// workerMemory 返回可以运行 Worker 的实例（模型对任何请求报错），会话 "none" 只有序号 1 的轮次开始事件，供 emptyJob 使用。
+// workerMemory 返回可以运行 Worker 的实例（模型对任何请求报错），会话 "none" 只有版本记录与序号 2 的轮次开始事件，供 emptyJob 使用。
 func workerMemory(t *testing.T, cfg Config) *Memory {
 	t.Helper()
 	if cfg.Model == nil {
@@ -64,9 +64,11 @@ func workerMemory(t *testing.T, cfg Config) *Memory {
 	ctx := context.Background()
 	rec, _, err := session.OpenRecorder(ctx, sessions, "none")
 	require.NoError(t, err)
+	schema, err := session.NewSchemaEvent()
+	require.NoError(t, err)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "-"})
 	require.NoError(t, err)
-	_, err = rec.Append(ctx, start)
+	_, err = rec.Append(ctx, schema, start)
 	require.NoError(t, err)
 	cfg.Sessions = sessions
 	return newMemory(t, cfg)

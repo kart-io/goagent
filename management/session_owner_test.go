@@ -39,11 +39,13 @@ func TestSessionOwnerIsolation(t *testing.T) {
 		se, err = f.Service.GetSession(ctx, owner, se.ID)
 		return err == nil && se.Status == "ready"
 	}, 5*time.Second, 5*time.Millisecond)
+	schema, err := session.NewSchemaEvent()
+	require.NoError(t, err)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "一"})
 	require.NoError(t, err)
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})
 	require.NoError(t, err)
-	_, err = f.Sessions.Append(ctx, se.LogID, 1, start, end)
+	_, err = f.Sessions.Append(ctx, se.LogID, 1, schema, start, end)
 	require.NoError(t, err)
 
 	sessionOps := []struct {

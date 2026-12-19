@@ -623,3 +623,28 @@ func TestMemoryKeepCleansUpFailedIngest(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, dir+completeSuffix)
 }
+
+// 同一会话追加多轮时，版本记录只随首轮写入一次。
+func TestAppendSessionWritesSchemaOnce(t *testing.T) {
+	ctx := context.Background()
+	store := session.NewMemoryStore()
+	for _, turn := range []string{"一", "二"} {
+		_, _, err := appendSession(ctx, store, Session{ID: "s", Turns: []llm.Message{llm.UserMessage(turn), {Role: constants.RoleAssistant, Content: "好"}}})
+		require.NoError(t, err)
+	}
+	events, err := store.Read(ctx, "s", 0)
+	require.NoError(t, err)
+	var schemas, starts int
+	for _, ev := range events {
+		switch ev.Type {
+		case constants.SessionEventSchema:
+			schemas++
+		case constants.SessionEventTurnStart:
+			starts++
+		}
+	}
+	require.Equal(t, 2, starts)
+	require.Equal(t, 1, schemas)
+	require.Equal(t, constants.SessionEventSchema, events[0].Type)
+	require.NoError(t, session.CheckSchema(events))
+}

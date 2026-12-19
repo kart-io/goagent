@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,14 @@ func (r *revisionRuntime) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResul
 	if err != nil {
 		return mg.RunResult{}, err
 	}
+	batch := []session.Event{start}
+	if !slices.ContainsFunc(events, func(ev session.Event) bool { return ev.Type == constants.SessionEventSchema }) {
+		schema, err := session.NewSchemaEvent()
+		if err != nil {
+			return mg.RunResult{}, err
+		}
+		batch = []session.Event{schema, start}
+	}
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})
 	if err != nil {
 		return mg.RunResult{}, err
@@ -67,7 +76,7 @@ func (r *revisionRuntime) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResul
 	if len(events) > 0 {
 		seq = events[len(events)-1].Seq
 	}
-	if _, err = r.r.Sessions.Append(ctx, r.r.Session.LogID, seq, start, end); err != nil {
+	if _, err = r.r.Sessions.Append(ctx, r.r.Session.LogID, seq, append(batch, end)...); err != nil {
 		return mg.RunResult{}, err
 	}
 	out, err := json.Marshal(r.values)

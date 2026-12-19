@@ -13,7 +13,7 @@ import (
 	"github.com/kart-io/goagent/store"
 )
 
-// RecallPrefix 标记注入请求的召回块；抽取时跳过这类消息，避免把记忆再次抽取成记忆。
+// RecallPrefix 标记注入请求的召回块。
 const RecallPrefix = "[相关长期记忆]\n"
 
 // RecallProtocol 标识召回块的渲染规则与引用格式，协议不同的快照恢复时视为空召回。

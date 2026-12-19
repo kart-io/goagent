@@ -123,13 +123,15 @@ func TestOfflineSessionHistoryAndForkRoutes(t *testing.T) {
 	require.Equal(t, "/v1/sessions/"+created.ID, w.Header().Get("Location"))
 	require.NotContains(t, offlineDecode[map[string]any](t, w), "log_id")
 
+	schema, err := session.NewSchemaEvent()
+	require.NoError(t, err)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "完整轮次"})
 	require.NoError(t, err)
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Answer: "已完成"})
 	require.NoError(t, err)
 	events, err := f.Sessions.Read(ctx, se.LogID, 0)
 	require.NoError(t, err)
-	last, err := f.Sessions.Append(ctx, se.LogID, session.LastSeq(events), start, end)
+	last, err := f.Sessions.Append(ctx, se.LogID, session.LastSeq(events), schema, start, end)
 	require.NoError(t, err)
 	base := "/v1/sessions/" + se.ID
 	w = offlineRequest(t, h, "GET", base, "", "", 200)
