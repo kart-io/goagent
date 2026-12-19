@@ -36,7 +36,24 @@ type Message struct {
 	// Images are sent with the message. OpenAI-compatible, Anthropic and native
 	// Gemini providers support them; DeepSeek rejects them.
 	Images []ImagePart `json:"images,omitempty"`
+	// Kind is the out-of-band identity of the message. It is never serialized
+	// to providers or hashed into request intents; session logs persist it
+	// separately.
+	Kind Kind `json:"-"`
 }
+
+// Kind identifies messages that context policies must recognize regardless of
+// their text.
+type Kind string
+
+const (
+	// KindNone is an ordinary message.
+	KindNone Kind = ""
+	// KindAnchor is a pinned goal anchor.
+	KindAnchor Kind = "anchor"
+	// KindSummary is a compaction summary.
+	KindSummary Kind = "summary"
+)
 
 // ImagePart is one image carried by a message.
 type ImagePart struct {

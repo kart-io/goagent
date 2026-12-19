@@ -41,7 +41,13 @@ func captureOpenAIMessages(t *testing.T, msg agentllm.Message) []any {
 	require.NoError(t, err)
 	for range chunks {
 	}
-	return (<-bodies)["messages"].([]any)
+	select {
+	case body := <-bodies:
+		return body["messages"].([]any)
+	case <-ctx.Done():
+		t.Fatal("服务端未收到请求体")
+		return nil
+	}
 }
 
 func TestOpenAISendsImagesAsContentParts(t *testing.T) {

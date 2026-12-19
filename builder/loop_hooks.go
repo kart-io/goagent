@@ -333,6 +333,8 @@ type preStepOutcome struct {
 	Messages []llm.Message `json:"messages"`
 	Result   PreStepResult `json:"result"`
 	Hook     string        `json:"hook,omitempty"`
+	// Kinds 与 Messages 按下标对齐：llm.Message.Kind 不参与 JSON，journal 往返后靠它还原。
+	Kinds []llm.Kind `json:"kinds,omitempty"`
 }
 
 func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, final bool, messages []llm.Message) (preStepOutcome, error) {
@@ -343,7 +345,7 @@ func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, f
 	if err != nil {
 		return preStepOutcome{}, err
 	}
-	return journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (preStepOutcome, error) {
+	out, err := journaledIntent(ctx, fmt.Sprintf("loop/pre/%d", round), intent, func(ctx context.Context) (preStepOutcome, error) {
 		step := &Step{Index: round, Messages: messages, Inputs: inputs, Final: final}
 		for _, p := range a.config.PreStep {
 			before := slices.Clone(step.Messages)
@@ -360,11 +362,35 @@ func (a *ConfigurableAgent) runPreStep(ctx context.Context, round, inputs int, f
 				return preStepOutcome{}, agentErrors.Newf(agentErrors.KindInternal, "PreStep 钩子 %q 不能同时返回 Halt 与 Stop", p.Spec.Name)
 			}
 			if r.Halt || r.Stop != "" {
-				return preStepOutcome{Messages: step.Messages, Result: r, Hook: p.Spec.Name}, nil
+				return withKinds(preStepOutcome{Messages: step.Messages, Result: r, Hook: p.Spec.Name}), nil
 			}
 		}
-		return preStepOutcome{Messages: step.Messages}, nil
+		return withKinds(preStepOutcome{Messages: step.Messages}), nil
 	})
+	if err != nil {
+		return preStepOutcome{}, err
+	}
+	// journal 往返会丢掉 Message.Kind，有无 journal 都从 Kinds 还原，保证两条路径一致。
+	if len(out.Kinds) == len(out.Messages) {
+		for i, k := range out.Kinds {
+			if out.Messages[i].Kind != k {
+				out.Messages[i].Kind = k
+			}
+		}
+	}
+	return out, nil
+}
+
+// withKinds 记下 Messages 的 Kind；全为 KindNone 时不写入，保持记录精简。
+func withKinds(o preStepOutcome) preStepOutcome {
+	if !slices.ContainsFunc(o.Messages, func(m llm.Message) bool { return m.Kind != llm.KindNone }) {
+		return o
+	}
+	o.Kinds = make([]llm.Kind, len(o.Messages))
+	for i, m := range o.Messages {
+		o.Kinds[i] = m.Kind
+	}
+	return o
 }
 
 func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopping) (string, error) {
