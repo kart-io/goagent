@@ -205,24 +205,30 @@ func TestLongTermMemoryDurableResumeDropsForgotten(t *testing.T) {
 	require.NoError(t, err, "第 0 步的意图不因召回内容被删除而改变")
 	require.Equal(t, "推荐美式", out.Result)
 	require.Equal(t, 1, resumed.count(), "第 0 步从日志回放")
-	_, found = recallIn(resumed.request(0).Messages)
-	require.False(t, found, "被遗忘的记录不再发给模型")
+	recall, found := recallIn(resumed.request(0).Messages)
+	require.True(t, found)
+	require.Equal(t, memory.RecallPrefix, recall.Content, "被遗忘的记录不再发给模型，只留召回标题")
 
 	for _, ev := range sessionEvents(t, store, "s") {
 		require.NotContains(t, string(ev.Data), "美式咖啡", "会话日志与持久日志都没有召回正文")
 	}
 }
 
-// Request 钩子改写或移动召回消息时，召回正文进入意图：恢复前遗忘了召回中的记录，已完成的第 0 步意图不一致，恢复失败。
-// 与 TestLongTermMemoryDurableResumeDropsForgotten 相同的场景，只多一个钩子。
-func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
+// 与 TestLongTermMemoryDurableResumeDropsForgotten 相同的场景，只多一个 Request 钩子：恢复前遗忘了召回中的记录。
+// 钩子只增删或移动消息时意图不变，恢复成功；改写召回正文时正文进入意图，恢复报意图冲突。
+func TestLongTermMemoryRequestHookOnRecallResume(t *testing.T) {
 	isRecall := func(msg llm.Message) bool {
 		return msg.Role == constants.RoleUser && strings.HasPrefix(msg.Content, memory.RecallPrefix)
 	}
 	for _, c := range []struct {
-		name string
-		hook RequestHook
+		name     string
+		hook     RequestHook
+		conflict bool
 	}{
+		{"开头插入消息", func(_ context.Context, req *ModelRequest) error {
+			req.Request.Messages = append([]llm.Message{llm.SystemMessage("审阅提示")}, req.Request.Messages...)
+			return nil
+		}, false},
 		{"改写", func(_ context.Context, req *ModelRequest) error {
 			for i, msg := range req.Request.Messages {
 				if isRecall(msg) {
@@ -230,7 +236,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 				}
 			}
 			return nil
-		}},
+		}, true},
 		{"移到开头", func(_ context.Context, req *ModelRequest) error {
 			var recall, rest []llm.Message
 			for _, msg := range req.Request.Messages {
@@ -242,7 +248,7 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			}
 			req.Request.Messages = append(recall, rest...)
 			return nil
-		}},
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := session.NewMemoryStore()
@@ -266,6 +272,11 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 			require.NoError(t, m.Forget(ns, ids[0]))
 			resumed := newScriptModel(answer("推荐美式"))
 			err := run(resumed)
+			if !c.conflict {
+				require.NoError(t, err, "钩子只造成位移，意图不变")
+				require.Equal(t, 1, resumed.count(), "第 0 步从日志回放")
+				return
+			}
 			require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "意图冲突：%v", err)
 			require.ErrorContains(t, err, "intent")
 			require.Zero(t, resumed.count(), "意图不一致时不重发已完成的步骤")

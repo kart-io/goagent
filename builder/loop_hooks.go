@@ -474,6 +474,11 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	if err != nil {
 		return nil, nil, messages, err
 	}
+	// 采用过的记录全被删除时只发召回标题、不发记录内容：Request 钩子增删消息造成位移后，
+	// 意图仍能按正文找回召回位置。
+	if slot.text == "" && slot.placeholder != "" {
+		slot.text = a.config.LongTermMemory.RecallPrefix()
+	}
 	// 召回、检索证据与运行上下文只进入本步请求，不进入历史：替换消息后重新组装时再次插入。
 	withContext := func(msgs []llm.Message) ([]llm.Message, error) {
 		out := slices.Clone(msgs)

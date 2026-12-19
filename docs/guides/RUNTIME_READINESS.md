@@ -39,7 +39,7 @@ Upgrading from G1 to G2:
 3. G1 relations lack derivation evidence and entities lack name sources, so they are no longer used directly; the graph is rebuilt from new conversations. Community summaries are rewritten on the first sync, which makes model calls.
 4. After a data rollback, replay Forget/Purge within the rollback window from the deletion log, then rebuild the index; without the deletion log enabled, a data rollback may bring back content that was later forgotten.
 
-Recovery must still bind to the namespace of the original round; a change returns `ErrMemoryNamespaceChanged`. Request hooks must not rewrite or move recall messages; changing the request intent during recovery causes a conflict. For more constraints, see [Deletion governance](../design/MEMORY_GOVERNANCE.md).
+Recovery must still bind to the namespace of the original round; a change returns `ErrMemoryNamespaceChanged`. Request hooks may add, remove, or reorder messages around the recall message, but must not rewrite it; a rewritten recall changes the request intent and recovery reports a conflict. For more constraints, see [Deletion governance](../design/MEMORY_GOVERNANCE.md).
 
 ## Next Round of Memory Effectiveness Acceptance
 
