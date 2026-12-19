@@ -450,7 +450,7 @@ sequenceDiagram
 | 日志中的 G0 快照（`/1`） | `Hydrate` 遇到 `/1` 时召回为空；意图按上一行计算，不变；已完成的步骤照常回放 |
 | G0 的 `TurnStart.Memory`，没有 `Scope` | `memory_save`：meta 的 `Purges == 0` 时使用 Current，否则返回工具错误，因为这一轮可能跨越了 Purge。Enqueue：**一律丢弃**并计数，不再按 `Purges` 判断。宿主漏列的命名空间 `LastForgetSeq` 为 0，处理这类任务可能重新抽取迁移前被遗忘的内容；而丢弃只影响升级过渡期内的一轮学习 |
 | `CheckTurn` 核对写命名空间 | 不变 |
-| `deriveHistory` 过滤遗留召回块 | 不变 |
+| `deriveHistory` 过滤遗留召回块 | R1-1 删除过滤，旧日志由会话 schema 检查拒绝 |
 | 记忆工具的说明与 Schema 进入意图 | G1 不修改 |
 
 宿主按迁移报告重新登记的旧任务，同样没有 `Scope`，也会被丢弃。如果宿主确实需要重新登记，可以先确认内容，再给任务设置当前作用域与 `TurnSeq`：迁移会把 `LastForgetSeq` 设为提交时的 `Seq`，所以 `TurnSeq` 必须不小于这个值。

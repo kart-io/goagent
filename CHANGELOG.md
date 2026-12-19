@@ -18,7 +18,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 迁移：内核不提供替代 API；动态规划改用 goagent-harness 的 `planning`，或由调用方自行实现。`UnifiedState` 序列化不再包含计划工作区。
 - 旧数据：`UnifiedState` 反序列化按默认宽松模式忽略未知成员，旧版本写下的 `workspace` 与 `goal.required_writes` 不报错、被静默丢弃，下次写入不再带出；会话日志恢复同样如此。
 - 原因：四个仓库（contrib、harness、examples、knowledge-assistant）核对结果为 0 处使用。测试：`TestUnifiedStateUnmarshalIgnoresLegacyWorkspace`。
-- 同版本的 R1-1 将引入会话 schema 版本，届时旧日志的处理以其为准。
+- 同版本的 R1-1 引入会话 schema 版本：不含 `session/schema` 事件的旧日志在 builder 打开会话时被 `session.ErrSessionSchema` 拒绝，见下方「会话日志加 schema 版本」。
+
+### 破坏性变更（`llm`、`core/session`、`builder`）：消息带外 Kind，锚点与摘要不再按正文前缀识别
+
+- 内容：新增 `llm.Kind`（`KindNone`、`KindAnchor`、`KindSummary`）与 `llm.Message.Kind`。`Kind` 标 `json:"-"`，不进入 provider 请求体，也不进入模型请求的意图哈希。新增 `session.MessageData.Kind`（`json:"kind,omitzero"`），Kind 随会话日志写入，`Derive`、`Archived` 与 `history/rewrite` 内的消息都带回；`Recorder.Sync` 在消息只有 Kind 不同时也会重写。持久执行下，PreStep 钩子的结果经 journal 往返后回写 Kind，重放前后一致。
+- 迁移：自行构造的锚点与摘要消息需要带 Kind 才会被识别，改用 `contextpolicy.AnchorMessage`、`contextpolicy.SummaryMessage`，见下一条。
+- 原因：锚点与摘要此前靠正文前缀识别，用户输入同样的前缀即可冒充。
+
+### 破坏性变更（`builder/contextpolicy`、`builder`）：`IsAnchor`、`IsSummary` 只认 Kind，删除 `CompactionPrompts.SummaryPrefix`
+
+- 内容：
+  - `IsAnchor`、`IsSummary` 要求 `user` 角色且 `Kind` 分别为 `KindAnchor`、`KindSummary`，不再检查前缀。用户原话以锚点或摘要前缀开头，不再被固定保留或排除在原话之外，压缩时按普通用户消息处理。
+  - 删除 `CompactionPrompts.SummaryPrefix`（JSON 字段 `summary_prefix`），摘要前缀固定为常量 `SummaryPrefix`，只用于渲染。`Prompts` 参与 `Compaction` 的配置指纹，该字段带 `omitempty`，只有设置过非空 `summary_prefix` 的配置指纹会变，已持久化的指纹与新值不再匹配；未设置的配置指纹不变。
+  - 新增 `SummaryMessage(body string) llm.Message`，生成带 `KindSummary` 的摘要消息；`AnchorMessage` 现在设置 `KindAnchor`。默认的 `KeepUserMessages` 不保留 `KindSummary` 的消息。
+  - `builder`：`deriveHistory` 不再过滤历史中以 `RecallPrefix` 开头的 user 消息。`recallIntent` 先认召回消息在请求中的原位置（`slot.index`）；Request 钩子增删消息使位置偏移时，按正文从后往前找；召回正文被钩子改写、两处都找不到时，保留正文进入意图，恢复时报意图冲突，不按位置误删用户消息。
+- 迁移：手写 `llm.UserMessage(contextpolicy.SummaryPrefix + ...)` 或 `llm.UserMessage(contextpolicy.AnchorPrefix + ...)` 的地方，改用 `SummaryMessage`、`AnchorMessage`；配置里设置了 `summary_prefix` 的删掉该字段。
+- 原因：用户文本不应因前缀获得锚点或摘要的待遇。由 `TestKindDecidesAnchorAndSummary`、`TestSummaryMessageRoundTripsThroughCompaction`、`TestUserTextWithReservedPrefixIsNotPinned`、`TestRecallIntentLocatesRecall` 固定。
+
+### 破坏性变更（`core/session`、`builder`、`memory`、`management`、`constants`）：会话日志加 schema 版本，旧格式日志被拒绝
+
+- 内容：
+  - 新增 `constants.SessionEventSchema`（`"session/schema"`，数据 `{"version":1}`）、`session.NewSchemaEvent`、`session.CheckSchema`、`session.ErrSessionSchema`。新会话首轮的 schema 事件与 `turn/start` 在同一次 `Append` 写入。
+  - `CheckSchema` 扫描原始事件：有 schema 事件时版本必须等于当前版本；没有 schema 事件但含 `turn/start` 的是旧格式日志；没有 `turn/start` 的（新会话，可能只有 `management/session` 或 `boundary/snapshot`）通过。不看事件位置。
+  - builder 打开会话的所有路径（含已完成轮次的重放与 durable 恢复）和 memory worker 读日志前都会检查，不通过返回 `ErrSessionSchema`。不迁移，不补写。
+  - memory worker 遇到该错误直接把任务记为 failed，不重试。`renderTurn` 不再跳过以 `RecallPrefix` 开头的消息。
+  - `management.HistoryVisible` 排除 schema 事件，按该类型查询历史返回 `ErrManagementForbidden`。`session.Validate` 要求 schema 数据的版本为正整数，且事件不带 `Surface`。
+- 迁移：升级前写下的、含轮次的会话日志无法继续使用，调用方换用新的会话 ID，或清理旧日志。直接向日志写 `turn/start` 的外部代码（测试夹具、导入工具）须在同一次写入里带上 `session.NewSchemaEvent()`。contrib 的 pgstore 中查询历史的 SQL 过滤需要同步排除 `session/schema`，随下游升级落地。
+- 旧数据：升级前入队、尚未处理的 memory 任务读到旧日志时记为 failed；旧日志里已经写入的召回块不再被过滤。
+- 原因：Kind 等新字段只在新格式日志里可靠，旧日志不推断。由 `TestCheckSchema`、`TestSessionSchemaRejectsUnsupportedLog`、`TestSessionSchemaWrittenWithFirstTurnOnly`、`TestWorkerRejectsOldFormatJournal` 固定。
 
 ## [0.78.0] - 2026-12-18
 

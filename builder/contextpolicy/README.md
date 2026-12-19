@@ -63,8 +63,8 @@ return offload.Release(ctx)
 | `NewDurableResultStore(durable.Store)` | `ResultStore` backed by a durable store |
 | `WithResultScope(ctx, runKey)` / `ResultScope(ctx)` | Supplies / reads the trusted run ownership for evidence |
 | `EstimateTokens(msg)` | Default estimate: one third of the UTF-8 byte count |
-| `IsSummary`, `SummaryBody`, `KeepUserMessages` | Helpers for summary messages and custom `Keep` functions |
-| `AnchorMessage(state.GoalAnchor)`, `IsAnchor` | Builds / detects a goal anchor message that compaction always keeps verbatim |
+| `SummaryMessage(body)`, `IsSummary`, `SummaryBody`, `KeepUserMessages` | Builds / detects summary messages (`llm.KindSummary`) and helpers for custom `Keep` functions |
+| `AnchorMessage(state.GoalAnchor)`, `IsAnchor` | Builds / detects a goal anchor message (`llm.KindAnchor`) that compaction always keeps verbatim |
 
 ## Behavior Notes
 
@@ -72,6 +72,7 @@ return offload.Release(ctx)
 - `OffloadConfig.MaxToolResultRunes` must be positive. `ReadPageRunes` 0 returns the rest of the result in one page. Empty `ID`, `Version`, and `Namespace` default to `offload`, `v3`, and `results`; change `Namespace` when switching storage backends.
 - `Offload.Reduce` depends only on the conversation and configuration, so repeated calls give byte-identical results. On the final request (`final` true) references are restored to the original text. `MaxFinalRestoreTokens` (0 = unlimited) caps the restored text: the most recent results are restored whole, older ones keep their head and tail with the middle replaced by an omission marker, because the model can no longer read references on that request. The budget must leave room for one marker per result.
 - When a request fails because it exceeds the context, the Builder forces one compaction (`Recover`, keeping only the most recent exchange) and retries.
+- Anchors and summaries are identified by `Message.Kind` (`llm.KindAnchor`, `llm.KindSummary`), not by text: `IsAnchor` and `IsSummary` accept only `user` messages with that Kind, so user text that starts with the anchor or summary prefix is treated as ordinary input. Build such messages with `AnchorMessage` and `SummaryMessage`; the prefix constants only render the text. `Kind` is stored in the session log and is not sent to providers. The default `Keep` skips `llm.KindSummary` messages when keeping user utterances.
 - Goal anchor messages never enter the compacted span: they are kept verbatim regardless of `KeepTokens` and are not sent to the summary model. Without a summary model, the omission note lists each distinct tool error (`{"error":...,"message":...}` results) with tool name, argument keys, error code, and the first 200 characters of the message.
 - `Identity()` of both components covers the ID, version, and limits and enters the durable journal; resuming an old run after a configuration change is rejected. Change `CompactionConfig.Version` when the behavior of `Keep` or `Annotate` changes.
 - One `Offload` is shared concurrently by multiple executions, with reference tables separated by result scope. Temporary scopes of non-durable executions are released when execution ends; scopes supplied via `WithResultScope` (including durable runs) are released by the host, and the run key must not be reused afterward.

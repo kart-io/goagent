@@ -63,8 +63,8 @@ return offload.Release(ctx)
 | `NewDurableResultStore(durable.Store)` | 基于持久存储的 `ResultStore` |
 | `WithResultScope(ctx, runKey)` / `ResultScope(ctx)` | 提供 / 读取证据的可信运行归属 |
 | `EstimateTokens(msg)` | 默认估算：UTF-8 字节数的三分之一 |
-| `IsSummary`、`SummaryBody`、`KeepUserMessages` | 处理摘要消息和编写自定义 `Keep` 函数的辅助函数 |
-| `AnchorMessage(state.GoalAnchor)`、`IsAnchor` | 构造 / 识别目标锚点消息，压缩时总是原样保留 |
+| `SummaryMessage(body)`、`IsSummary`、`SummaryBody`、`KeepUserMessages` | 构造 / 识别摘要消息（`llm.KindSummary`），以及编写自定义 `Keep` 函数的辅助函数 |
+| `AnchorMessage(state.GoalAnchor)`、`IsAnchor` | 构造 / 识别目标锚点消息（`llm.KindAnchor`），压缩时总是原样保留 |
 
 ## 行为说明
 
@@ -72,6 +72,7 @@ return offload.Release(ctx)
 - `OffloadConfig.MaxToolResultRunes` 必须为正数。`ReadPageRunes` 为 0 时一页返回剩余全部内容。`ID`、`Version`、`Namespace` 为空时分别默认为 `offload`、`v3`、`results`；切换存储后端时须更换 `Namespace`。
 - `Offload.Reduce` 的结果只取决于对话和配置，同一对话重复调用得到逐字节相同的结果。最后一次请求（`final` 为 true）时引用会还原为原文。`MaxFinalRestoreTokens`（0 表示不限）限制还原总量：最近的结果完整还原，较早的保留首尾、中间换成省略标记，因为这一轮模型已无法再读引用。预算须够每条结果留下一个省略标记。
 - 请求因超出上下文而失败时，Builder 强制压缩一次（`Recover`，只保留最近一次交互）后重试。
+- 锚点与摘要按 `Message.Kind`（`llm.KindAnchor`、`llm.KindSummary`）识别，不看正文：`IsAnchor`、`IsSummary` 只接受带该 Kind 的 `user` 消息，用户文本即使以锚点或摘要前缀开头也按普通输入处理。这两类消息用 `AnchorMessage`、`SummaryMessage` 构造，前缀常量只用于渲染正文。`Kind` 写入会话日志，不发给 provider。默认的 `Keep` 保留用户原话时跳过 `llm.KindSummary` 的消息。
 - 目标锚点消息不进入压缩区间：不受 `KeepTokens` 限制原样保留，也不交给摘要模型。没有摘要模型时，省略说明逐条列出不同的工具错误（`{"error":...,"message":...}` 形式的结果）：工具名、参数键、错误码与错误信息前 200 字。
 - 两个组件的 `Identity()` 都涵盖 ID、版本和各项限额，并写入持久 journal；配置变更后恢复旧运行会被拒绝。`Keep` 或 `Annotate` 的行为变化时须修改 `CompactionConfig.Version`。
 - 一个 `Offload` 由多个执行并发共享，引用表按结果作用域隔离。非持久执行的临时作用域在执行结束时释放；通过 `WithResultScope` 提供的作用域（包括持久运行）由宿主释放，释放后不得复用该运行键。

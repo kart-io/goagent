@@ -49,7 +49,7 @@ The following fields apply only to native tool streaming: the client implements 
 | `Hooks.TurnStopping` (`[]HookRule[TurnStoppingHook]`) | When the model gives its final reply, a non-empty returned string is sent as a user message to continue the run |
 | `Context.PromptSections` (`[]PromptSection`) | Computed once at the start of each turn and placed in system, keeping the prompt cache prefix stable |
 | `Context.PromptContexts` (`[]PromptContext`) | Recomputed every step and attached as one user message at the end of the current request; not added to history |
-| `Context.SessionLog` (`session.Store`) | Writes the session to the [core/session](../../core/session/README.md) event log; model history is derived from the log |
+| `Context.SessionLog` (`session.Store`) | Writes the session to the [core/session](../../core/session/README.md) event log; model history is derived from the log. Opening a session whose log has turns but no `session/schema` event, or a different version, returns `session.ErrSessionSchema`; use a new session ID or clear the old log |
 | `Model.TokenEstimator` (`TokenEstimator`) | Request token estimation when the root budget enables a token limit |
 | `Identity.DurableScope` (`string`) | Required for durable execution: a stable name for each logical call within the same durable node |
 

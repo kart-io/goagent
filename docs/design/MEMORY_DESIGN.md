@@ -60,7 +60,7 @@ type CompactionConfig struct {
 
 行为（自 harness 迁移，语义不变）：
 
-- 估算长度超过 `MaxTokens` 时，把 system 之后、保留区之前的消息换成一条以 `[此前对话的摘要]` 开头的用户消息。保留区从非 tool 消息开始，不拆开工具调用与结果；本步新输入总在保留区内。
+- 估算长度超过 `MaxTokens` 时，把 system 之后、保留区之前的消息换成一条 `Kind` 为 summary 的用户消息，正文以 `[此前对话的摘要]` 开头；摘要按 Kind 识别，不看前缀。保留区从非 tool 消息开始，不拆开工具调用与结果；本步新输入总在保留区内。
 - 摘要提示把旧摘要与新消息一起交给模型（递归摘要），旧摘要不截断；摘要长度要求不超过 `KeepTokens/2`。
 - 摘要遇到可重试错误时重试一次；仍失败时退化为省略说明（只写错误类别），旧摘要原样接在后面；取消与预算耗尽时返回错误。摘要调用计入根预算。
 - 请求因超出上下文失败时只保留最近一次交互强制压缩一次后重试（非持久运行）。
@@ -112,7 +112,7 @@ type Record struct {
 ### 3.2 异步形成与演化
 
 1. 轮次结束（`turn/end` 写入成功后，重放已完成的持久轮次时也登记）登记一条任务，Key 为"会话/turn/start 序号"，重复登记不产生新任务，存于 `store.Store` 的 `{"memory","jobs"}`（G1 起改为 `Config.Durable` 上的 `memory/queue/<n>` 分片，见 [G1 存储](MEMORY_G1_STORAGE.md) 4.3）。上一轮未结束、在下一轮开始时以中止结束的，登记 `Aborted` 任务。
-2. 宿主运行 `go mem.Run(ctx, onError)`；Worker 从会话日志读该轮的消息事件（跳过注入的召回块，已被退回的轮次跳过），请求抽取模型得到候选。同一任务存储只运行一个 Worker。
+2. 宿主运行 `go mem.Run(ctx, onError)`；Worker 读会话日志前先做 schema 检查（旧格式日志的任务记为 failed、不重试），再读该轮的消息事件（已被退回的轮次跳过；召回块不进日志，无需过滤），请求抽取模型得到候选。同一任务存储只运行一个 Worker。
 3. 每个候选检索同命名空间、同类别最相似的 `ReconcileCandidates` 条（不更新访问时间），由模型判定 add / update / invalidate / noop（Mem0）。update 与 invalidate 写入新记录，旧记录写 `InvalidAt` 与 `SupersededBy`（Zep），不物理删除。
 4. 中止的轮次只写一条 `reflection` 教训（Reflexion）；未参与反思的有效情景累计重要度达到 `ReflectionThreshold` 时提炼结论并标记这些情景（Generative Agents）。
 5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；任务失败按 `JobAttempts` 重试后标记 failed，业务拒绝（`KindRejected`，如模型按内容策略拒答）不重试、直接标记 failed，错误记在任务中。

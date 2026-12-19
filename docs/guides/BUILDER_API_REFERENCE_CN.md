@@ -49,7 +49,7 @@
 | `Hooks.TurnStopping`（`[]HookRule[TurnStoppingHook]`） | 模型给出最终答复时返回非空字符串，作为 user 消息续跑 |
 | `Context.PromptSections`（`[]PromptSection`） | 每轮开始时计算一次，进入 system，保持提示词缓存前缀稳定 |
 | `Context.PromptContexts`（`[]PromptContext`） | 每步重算，作为一条 user 消息附在本次请求末尾，不进入历史 |
-| `Context.SessionLog`（`session.Store`） | 会话写入 [core/session](../../core/session/README_CN.md) 事件日志，模型历史从日志推导 |
+| `Context.SessionLog`（`session.Store`） | 会话写入 [core/session](../../core/session/README_CN.md) 事件日志，模型历史从日志推导。日志含轮次却没有 `session/schema` 事件、或版本不符时，打开会话返回 `session.ErrSessionSchema`，须换新会话 ID 或清理旧日志 |
 | `Model.TokenEstimator`（`TokenEstimator`） | 根预算开启 Token 上限时的请求 Token 预估 |
 | `Identity.DurableScope`（`string`） | 持久执行必需：同一持久节点内每个逻辑调用的稳定名称 |
 
