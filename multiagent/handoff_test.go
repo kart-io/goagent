@@ -29,7 +29,6 @@ func TestHandoffPacketRoundTripPreservesGoalAnchor(t *testing.T) {
 		NonGoals:           []string{"modify shipping address"},
 		HardConstraints:    []string{"require human approval above 500"},
 		AcceptanceCriteria: []string{"ledger receipt matches order"},
-		RequiredWrites:     []state.CellRef{{Scope: "orders", Key: "ord-1"}},
 		CreatedAt:          createdAt,
 	}
 	pkt := HandoffPacket{
@@ -57,38 +56,6 @@ func TestHandoffPacketRoundTripPreservesGoalAnchor(t *testing.T) {
 	require.Equal(t, pkt.DelegatedScope, decoded.DelegatedScope)
 	require.Equal(t, pkt.Decisions, decoded.Decisions)
 	require.Equal(t, pkt.Visited, decoded.Visited)
-}
-
-func TestRouteHandoffWhitelistCycleAndMaxHops(t *testing.T) {
-	policies := map[string]RolePolicy{
-		"a": {Name: "a", CanHandoffTo: []string{"b"}},
-		"b": {Name: "b", CanHandoffTo: []string{"a", "c"}},
-		"c": {Name: "c", CanHandoffTo: []string{"d"}},
-	}
-
-	// Whitelist rejection.
-	_, err := RouteHandoff(HandoffPacket{FromRole: "a", ToRole: "c"}, policies)
-	require.ErrorIs(t, err, ErrHandoffDenied)
-
-	// Valid first hop a -> b.
-	hop1, err := RouteHandoff(HandoffPacket{FromRole: "a", ToRole: "b", MaxHops: 2}, policies)
-	require.NoError(t, err)
-	require.Equal(t, HandoffPending, hop1.Status)
-	require.Equal(t, []string{"a"}, hop1.Visited)
-
-	// Cycle b -> a escalates instead of looping.
-	hop1.FromRole, hop1.ToRole = "b", "a"
-	cycled, err := RouteHandoff(hop1, policies)
-	require.ErrorIs(t, err, ErrHandoffEscalated)
-	require.Equal(t, HandoffEscalated, cycled.Status)
-	require.Contains(t, cycled.EscalationReason, "cycle")
-
-	// MaxHops exceeded (Visited becomes [a, b], len == 2 >= MaxHops 2) escalates.
-	hop1.FromRole, hop1.ToRole = "b", "c"
-	exhausted, err := RouteHandoff(hop1, policies)
-	require.ErrorIs(t, err, ErrHandoffEscalated)
-	require.Equal(t, HandoffEscalated, exhausted.Status)
-	require.Contains(t, exhausted.EscalationReason, "max hops")
 }
 
 func TestHandoffPacketFromLoopExhausted(t *testing.T) {
@@ -213,18 +180,6 @@ func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
 	require.NotNil(t, resMap["failure"])
 	require.Equal(t, int32(2), revoked.Load())
 	require.Equal(t, int32(2), envCleaned.Load())
-
-	// HandoffTools accepts GoalAnchor.required_writes.
-	_, err = disp.Invoke(parentCtx, tools.ToolRequest{
-		Name: "worker",
-		Input: &interfaces.ToolInput{CallID: "c3", Args: map[string]any{
-			"goal": map[string]any{
-				"objective":       "writes check",
-				"required_writes": []any{map[string]any{"scope": "orders", "key": "o1"}},
-			},
-		}},
-	})
-	require.NoError(t, err)
 }
 
 func TestHandoffToolsRejectsUnknownHandoffTarget(t *testing.T) {

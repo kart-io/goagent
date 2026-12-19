@@ -8,7 +8,7 @@
 
 - `IsFault` 只要错误树中任意位置出现 `context.Canceled` 就判为非故障，`PublicMessage` 则逐分支判定；`Join(Canceled, 内部故障)`、`Join(not_found, 普通错误)` 两者结论相反。
 - `PanicError` 没有 Kind，`KindOf` 穿过 `Unwrap` 取到 panic 值的 Kind；panic 值为 `Canceled` 时 `IsFault` 返回 false。
-- `NewFailureArtifact` 把 `err.Error()` 原文写入 `Message`，该字段经 `StreamEvent`、交接工具结果、`PlanStep.Error` 交给外部和模型；恢复后的 `Err()` 又把原文当作 `*Error.Message`，丢失故障与可重试语义。
+- `NewFailureArtifact` 把 `err.Error()` 原文写入 `Message`，该字段经 `StreamEvent`、交接工具结果交给外部和模型；恢复后的 `Err()` 又把原文当作 `*Error.Message`，丢失故障与可重试语义。
 - durable 并行节点首次运行把 live 错误交给 `Merge`，恢复后交给重建错误，同一检查点上 `Merge` 看到的输入不同。
 - `ToolErrorFeedback` 与流式 `error` 事件直接使用 `err.Error()`。
 
@@ -93,13 +93,13 @@ flowchart TD
 - 整体故障：在故障分支的决策节点中取第一个 `Public` 文本，没有则返回 `"internal error"`。不取 `ModelVisible`（它只承诺对模型可见，用于参数纠错），也不从非故障分支取文本，避免故障被 "not found" 一类文案掩盖。
 - 整体非故障：在所有决策节点中依次取 `Public`、可见 `ModelVisible`、`*Error.Message`，都没有则返回 `KindOf(err)` 的名字。`*Error.Message` 只在该节点自身声明非故障时可取：`FaultFlag` 为 false，或无 `FaultFlag` 且自身 Kind 默认非故障。按第 3 条由取消降级的节点不取其任何文本（`Public`、`ModelVisible`、`Message` 都是作者为原 Kind 写的），只返回 `"canceled"`。
 
-离开进程的错误文本只有四类，全部由作者显式声明可公开：`Public` 文本、可见 `ModelVisible` 文本、非故障 Kind 的 `*Error.Message`、验收探针的 `AcceptanceResult.Reason`。这些文本不得拼接 DSN、文件路径、IP、凭据或上游原始响应；需要引用地址时用 `RedactURL`。
+离开进程的错误文本只有三类，全部由作者显式声明可公开：`Public` 文本、可见 `ModelVisible` 文本、非故障 Kind 的 `*Error.Message`。这些文本不得拼接 DSN、文件路径、IP、凭据或上游原始响应；需要引用地址时用 `RedactURL`。
 
 框架出口：
 
 | 出口 | 文本 |
 |---|---|
-| `FailureArtifact.Message`（流式 `branch_end`、检查点、交接工具结果、`PlanStep.Error`） | `PublicMessage(err)` |
+| `FailureArtifact.Message`（流式 `branch_end`、检查点、交接工具结果） | `PublicMessage(err)` |
 | `ToolErrorFeedback` 交给模型的工具结果 | `工具执行失败（<KindOf>[，可重试]）：<PublicMessage>` |
 | `builder.AgentEvent.Message`（JSON 字段 `error`） | `PublicMessage(err)`；`AgentEvent.Error` 仍是原错误，供本进程使用 |
 | `examples/multi-agent-patterns` 写入对话的成员失败 | `PublicMessage(r.Err)`（非 durable 并行拿到的是 live 错误） |
@@ -129,13 +129,12 @@ type FailureArtifact struct {
 - `err == nil` 是调用方错误：`Code` 为空串，durable 并行写入检查点前的 `Code` 校验会拒绝它。
 - 往返不变式：对任意非 nil 错误 `err`，`a := NewFailureArtifact(b, err, n)`，`a.Err()` 以及 `a` 经 JSON 编解码后的 `Err()`，其 `IsFault`、`KindOf`、`IsRetryable`、`PublicMessage` 都与 `err` 相同。
 - `Expected` 取反向语义：零值即故障。升级前写入的检查点没有该字段，恢复后一律按故障处理，旧的非故障失败（如取消、业务拒绝）因此被当作故障，CHANGELOG 记录这一点。
-- `Public` 标记 `Message` 来自 `PublicMessage`，只有构造函数会置真。升级前的检查点没有该字段，其 `Message` 是 `err.Error()` 原文，解码（`UnmarshalJSONFrom`）时即把它替换为 `"internal error"`，恢复出的 `BranchResult.Failure`、`StepFailure.Failure` 等字段因此不含原文；恢复错误对手工构造而未置 `Public` 的工件同样只给出 `"internal error"`。安全性由字段结构保证，不依赖排空在途运行。未置 `Public` 而 `Expected` 为真的工件（只可能手工构造）仍按非故障分类，公开文本为 `"internal error"`。
+- `Public` 标记 `Message` 来自 `PublicMessage`，只有构造函数会置真。升级前的检查点没有该字段，其 `Message` 是 `err.Error()` 原文，解码（`UnmarshalJSONFrom`）时即把它替换为 `"internal error"`，恢复出的 `BranchResult.Failure` 等字段因此不含原文；恢复错误对手工构造而未置 `Public` 的工件同样只给出 `"internal error"`。安全性由字段结构保证，不依赖排空在途运行。未置 `Public` 而 `Expected` 为真的工件（只可能手工构造）仍按非故障分类，公开文本为 `"internal error"`。
 
 使用点：
 
 - `workflow` durable 并行：`Merge` 收到的失败分支错误一律是 `branchError(name, failure.Err())`，首次运行与恢复后一致；节点整体失败时返回的错误（`failureError`）在同一进程内仍用 live 错误，保留 `errors.Is` 哨兵识别。`BranchResult` 只有一个 `Err` 字段，因此 `failureError` 改为另收按分支下标索引的 live 错误（`map[int]error`），有 live 错误的分支用它，恢复的分支用重建错误。非 durable 并行不变。
 - `workflow` 计划复核驳回：改为 `NewFailureArtifact(stepID, New(KindRejected, "复核未通过："+结论), attempt)`，属于非故障业务结论。
-- 计划步骤失败写入 `PlanStep.Error` 的是公开文本；缺少失败工件时的回退构造保持 `Expected` 与 `Public` 零值，即故障且只给出 `"internal error"`，不再引用 `PlanStep.Error`。
 - `multiagent` 交接工具把成员失败的 `PublicMessage(f.Err())` 交给监督模型；输出字段不变，不新增 `expected`/`retryable`。
 
 ## errors.Is / errors.As 的保留范围
@@ -161,7 +160,7 @@ type FailureArtifact struct {
 
 1. 分类器：上文典型结果表及多层 `%w`、自定义 `Unwrap() []error`、As 投影的 `FaultFlag=false`、Public 带 internal Kind、typed-nil、DeadlineExceeded 叶子、自引用 `Unwrap`、钻石形 `Join`（不死循环、不爆内存），逐项断言四个函数。
 2. FailureArtifact：对分类器表中每个错误验证往返不变式（`Err()` 与 JSON 往返），断言 JSON 不含 `Error()` 原文；旧格式 JSON 恢复为故障，且 `Error()`、`PublicMessage` 都不含旧 `message` 原文；带 `Public` 文案的故障往返后文案不变。
-3. workflow：durable `Merge` 首次运行与恢复收到的错误等价；节点整体失败错误仍匹配原哨兵；复核驳回为 rejected、非故障；`PlanStep.Error` 不含原文。
+3. workflow：durable `Merge` 首次运行与恢复收到的错误等价；节点整体失败错误仍匹配原哨兵；复核驳回为 rejected、非故障。
 4. multiagent：成员失败结果中只有公开文本。
 5. builder：`ToolErrorFeedback` 对未分类故障、带公开文案的非故障、可重试故障的输出；panic、预算停止、等待仍不反馈。流式 `error` 事件的 `Message` 为公开文本。
 6. 泄漏回归：错误树中放入 DSN、内网 IP、文件路径与 token，断言上述所有出口都不包含这些片段。

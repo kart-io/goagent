@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`workflow`、`builder`、`multiagent`、`core/state`、`interfaces`）：删除无调用方的导出 API
+
+- 内容：删除以下符号及其测试。
+  - `workflow`：`PlanExecutor`、`NewPlanExecutor`、`PlanConfig`、`Replanner`、`StepExecutor`、`StepExecutorFunc`、`StepOutput`、`StepFailure`、`PlanResult`、`PlanStopReason`（含 `PlanBudget`、`PlanNeedsReview`、`PlanReplanFailed`、`PlanStepFailed`、`PlanWritebackIncomplete`）、`PlanStoppedError`。
+  - `builder`：`NewPlanStepExecutor`（`plan_step.go`），随之删除按步骤收窄工具的钩子逻辑；`builder` 不再导入 `workflow`，`workflow` 不再导入 `core/state`。
+  - `multiagent`：`RouteHandoff`、`RolePolicy`，以及整个 `adversarial.go`（对抗评审：`AdversarialReviewer`、`AdversarialReviewConfig`、`NewAdversarialReview`、`ReviewVerdict` 及 `Verdict*` 常量、`ReviewIssue`、`ReviewResult`）；`HandoffPacket` 保留，交接工具参数 schema 不再含 `required_writes`。
+  - `core/state`：`PlanWorkspace`、`NewPlanWorkspace`（及其全部方法）、`PlanStep`、`ReviewRecord`、`StepStatus` 及全部 `Step*` 常量、`UnifiedState.Workspace`、`GoalAnchor.RequiredWrites`。`GoalAnchor`、`Mechanical`、`NewUnifiedState` 保留。
+  - `interfaces`：`ExternalAcceptanceProbe`，以及只为它服务的 `AcceptanceStatus`（含三个常量）、`AcceptanceRequest`、`AcceptanceResult`（整个 `probe.go`）。
+- 迁移：内核不提供替代 API；动态规划改用 goagent-harness 的 `planning`，或由调用方自行实现。`UnifiedState` 序列化不再包含计划工作区。
+- 旧数据：`UnifiedState` 反序列化按默认宽松模式忽略未知成员，旧版本写下的 `workspace` 与 `goal.required_writes` 不报错、被静默丢弃，下次写入不再带出；会话日志恢复同样如此。
+- 原因：四个仓库（contrib、harness、examples、knowledge-assistant）核对结果为 0 处使用。测试：`TestUnifiedStateUnmarshalIgnoresLegacyWorkspace`。
+- 同版本的 R1-1 将引入会话 schema 版本，届时旧日志的处理以其为准。
+
 ## [0.78.0] - 2026-12-18
 
 ### 破坏性变更（`builder`）：工具附加上下文并入 tool 消息并打污点

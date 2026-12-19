@@ -38,6 +38,6 @@ flowchart TD
 2. Agent 进入循环：准备上下文，过滤本轮可用工具，请求模型。
 3. 模型请求的工具交给 `tools.Dispatcher`，依次经过校验、授权、钩子、审批和执行。
 4. 绑定了 durable journal 时，模型回答和工具结果写入日志；崩溃后从日志继续，已完成的操作不会重复执行。
-5. 多步骤任务由 `workflow.Graph` 或 harness 的 planning 推进，每一步可以是一个 Agent。`workflow.PlanExecutor` 也能做这件事，但已决定移除，见 [ADR 0001](adr/0001-agent-architecture-evolution.md) 的裁决 2D。
+5. 多步骤任务由 `workflow.Graph` 或 harness 的 planning 推进，每一步可以是一个 Agent。
 
 第 3 步只对注册到 Dispatcher 的工具成立，例外见 [current-state.md](current-state.md#裸工具)。

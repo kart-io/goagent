@@ -90,8 +90,8 @@ GoAgent
 │   ├── workflow.DurableGraph[T] ── 节点级检查点、审批暂停（BeforeApprove/Await）、跨进程 Resume 恢复
 │   │                               入口: workflow/durable.go · resume.go · interrupt.go
 │   └── multiagent               ── 预置模式: Sequential / Loop / RouterSupervisor / ParallelStep /
-│                                   结构化交接 HandoffPacket / 子代理隔离 / 对抗评审 AdversarialReview
-│                                   入口: multiagent/sequential.go · router.go · handoff.go · adversarial.go
+│                                   结构化交接 HandoffPacket / 子代理隔离
+│                                   入口: multiagent/sequential.go · router.go · handoff.go
 │
 ├── 6. 长期记忆与技能系统
 │   ├── memory                   ── 长期记忆 CRUD、时序图谱、Bigram 召回索引、派生级联、后台预算与擦除
@@ -194,7 +194,7 @@ flowchart LR
 **关键实现要点**：
 - **强类型有界图**：`Graph[T]` 支持条件分支（`AddBranch`）、并行汇合（`AddParallel`）与有界循环；编译期校验拓扑合法性。
 - **嵌套暂停透传**：通过 `tools.NewRunnableToolFactory` 将子 Agent 或 `DurableGraph` 包装为工具时，若子流程等待审批，父流程会以 `builder.ErrAgentWaiting` 挂起并在恢复时逐层续接。
-- **多 Agent 预置模式**：`multiagent` 在 `workflow` 与 `builder` 之上封装了 `Sequential`、`Loop`、`RouterSupervisor`、`ParallelStep`、`HandoffPacket` 隔离交接与 `AdversarialReview` 对抗评审，天然继承持久检查点与审批恢复能力。
+- **多 Agent 预置模式**：`multiagent` 在 `workflow` 与 `builder` 之上封装了 `Sequential`、`Loop`、`RouterSupervisor`、`ParallelStep`、`HandoffPacket` 隔离交接，天然继承持久检查点与审批恢复能力。
 
 ---
 

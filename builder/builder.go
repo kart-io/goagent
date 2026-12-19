@@ -184,7 +184,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	if err := b.validateImages(); err != nil {
 		errs = append(errs, err)
 	}
-	if b.state != nil && (b.state.Mechanical == nil || b.state.Workspace == nil) {
+	if b.state != nil && b.state.Mechanical == nil {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "state", "state must be created with state.NewUnifiedState"))
 	}
 	if err := joinBuildErrors(errs); err != nil {

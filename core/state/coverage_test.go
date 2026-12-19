@@ -31,53 +31,6 @@ func TestMechanicalStateJSONRoundTrip(t *testing.T) {
 	require.Equal(t, src.Snapshot(), restored.Snapshot(), "解码失败不应改动已有单元")
 }
 
-func TestPlanWorkspaceJSONRoundTrip(t *testing.T) {
-	src := NewPlanWorkspace()
-	require.NoError(t, src.SetSteps([]PlanStep{
-		{ID: "fetch", Title: "取数", Status: StepCompleted, ArtifactRefs: []string{"a1"}},
-		{ID: "verify", Title: "校验", DependsOn: []string{"fetch"}, Verification: "金额一致", Status: StepNeedsReview},
-		{ID: "ship", Title: "发布", DependsOn: []string{"verify"}, Status: StepBlocked},
-	}))
-	require.NoError(t, src.Review("verify", ReviewRecord{
-		Reviewer: "ops", Conclusion: "人工核对通过", EvidenceRefs: []string{"ticket-1"},
-		Next: StepCompleted, ReviewedAt: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
-	}))
-
-	raw, err := json.Marshal(src)
-	require.NoError(t, err)
-	var restored PlanWorkspace
-	require.NoError(t, json.Unmarshal(raw, &restored))
-	require.Equal(t, src.Steps(), restored.Steps())
-	require.Len(t, restored.Steps()[1].Reviews, 1, "复核记录须随工作区恢复")
-
-	tests := []struct {
-		name string
-		raw  string
-	}{
-		{"非数组", `{"id":"a"}`},
-		{"未知依赖", `[{"id":"a","title":"a","status":"pending","depends_on":["missing"]}]`},
-		{"环", `[{"id":"a","title":"a","status":"pending","depends_on":["b"]},{"id":"b","title":"b","status":"pending","depends_on":["a"]}]`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Error(t, json.Unmarshal([]byte(tt.raw), &restored))
-			require.Equal(t, src.Steps(), restored.Steps(), "解码失败不应改动已有步骤")
-		})
-	}
-}
-
-func TestPlanWorkspaceCloneIsIndependent(t *testing.T) {
-	var nilWS *PlanWorkspace
-	require.Empty(t, nilWS.Clone().Steps())
-
-	src := NewPlanWorkspace()
-	require.NoError(t, src.SetSteps([]PlanStep{{ID: "a", Title: "a", Status: StepPending, DependsOn: nil, ArtifactRefs: []string{"r1"}}}))
-	clone := src.Clone()
-	require.NoError(t, clone.SetSteps([]PlanStep{{ID: "a", Title: "改", Status: StepPending}, {ID: "b", Title: "b", Status: StepPending}}))
-	require.Len(t, src.Steps(), 1)
-	require.Equal(t, "a", src.Steps()[0].Title)
-}
-
 type copyProbe struct {
 	Tags  []string          `json:"tags"`
 	Attrs map[string]string `json:"attrs"`

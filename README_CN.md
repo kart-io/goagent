@@ -234,7 +234,7 @@ rag, err := builder.Build(ctx, builder.Spec{
 - [原生编排](docs/guides/NATIVE_ORCHESTRATION_CN.md)：`workflow.Graph`、持久图 `AsRunnable`、分支级恢复与 `tools.Dispatcher`。
 - [工作流](workflow/README_CN.md)：类型化图、分支、并行汇合与有界循环。
 - [多 Agent 用量统计](docs/guides/MULTI_AGENT_USAGE_CN.md)：`Identity.UsageHook` 按次接收 token 并累计统计，Agent 身份与统一计费；示例：[goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage)。
-- [多 Agent 预置模式](docs/guides/MULTI_AGENT_PATTERNS_CN.md)：`multiagent` 包在 `workflow` 之上提供 Sequential、Loop、RouterSupervisor、`ParallelStep`、结构化交接与隔离（`HandoffPacket` / `HandoffTools`）及独立对抗评审（`AdversarialReview`）；离线示例：`go run ./examples/multi-agent-patterns`。
+- [多 Agent 预置模式](docs/guides/MULTI_AGENT_PATTERNS_CN.md)：`multiagent` 包在 `workflow` 之上提供 Sequential、Loop、RouterSupervisor、`ParallelStep`、结构化交接与隔离（`HandoffPacket` / `HandoffTools`）；离线示例：`go run ./examples/multi-agent-patterns`。
 - [可组合编排](docs/guides/COMPOSABLE_ORCHESTRATION_CN.md)：用 `tools.NewRunnableToolFactory` 把子 Agent 或 `workflow.DurableGraph` 包装为工具；子流程等待审批时，父流程以 `builder.ErrAgentWaiting` 挂起。
 - [宿主接入](docs/guides/HOST_INTEGRATION_CN.md)：`execution.NewScope` + `execution.ConfigureSpec` + `builder.Build`；离线示例：`go run ./examples/execution-scope`。
 - [扩展契约](docs/guides/EXTENSION_CONTRACT_CN.md)与[执行治理](docs/guides/EXECUTION_GOVERNANCE_CN.md)：预算、诊断与资源限制。
@@ -262,7 +262,7 @@ rag, err := builder.Build(ctx, builder.Spec{
 
 | 包 | 说明 |
 |----|------|
-| [multiagent](multiagent/) | 多 Agent 预置模式（`Sequential`、`Loop`、`RouterSupervisor`、`HandoffTools`、`AdversarialReview`） |
+| [multiagent](multiagent/) | 多 Agent 预置模式（`Sequential`、`Loop`、`RouterSupervisor`、`HandoffTools`） |
 | [memory](memory/) | 长期记忆、时序图谱、派生级联与索引；[能力与迁移边界](docs/guides/RUNTIME_READINESS_CN.md)、[运行与恢复](docs/guides/MEMORY_RUNTIME_CN.md) |
 | [management](management/README.md) | 可嵌入宿主的 Agent、Session、Task、Approval 与运行观测服务（HTTP / MCP / A2A） |
 | [harness/env](harness/env/) | 文件系统与命令执行基础接口与实现（`LocalFS`、`LocalExecutor`、一次性 `DockerExecutor`） |

@@ -15,44 +15,6 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
-func TestAdversarialCriticPreservesIncomingDelegatedScope(t *testing.T) {
-	var seenScope interfaces.AuthorityScope
-	reviewer, err := NewAdversarialReview(AdversarialReviewConfig{
-		Generator: func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-			return tools.OwnedRunnable[any, *builder.AgentOutput]{
-				Runnable: core.NewRunnableFunc(func(context.Context, any) (*builder.AgentOutput, error) {
-					return &builder.AgentOutput{Result: "ok"}, nil
-				}),
-			}, nil
-		},
-		Critic: func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-			return tools.OwnedRunnable[any, *builder.AgentOutput]{
-				Runnable: core.NewRunnableFunc(func(ctx context.Context, _ any) (*builder.AgentOutput, error) {
-					seenScope, _ = interfaces.AuthorityScopeFrom(ctx)
-					return &builder.AgentOutput{Result: `{"issues":[{"severity":"low","description":"minor"}]}`}, nil
-				}),
-			}, nil
-		},
-		GeneratorClientID: "gen-model",
-		CriticClientID:    "critic-model",
-		CriticScope:       interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerMedium},
-	})
-	require.NoError(t, err)
-
-	pkt := HandoffPacket{
-		Goal: state.GoalAnchor{Objective: "check scope"},
-		DelegatedScope: interfaces.AuthorityScope{
-			DeniedTools:  []string{"dangerous_tool"},
-			MaxRiskLevel: interfaces.DangerLow,
-		},
-	}
-	res, err := reviewer.Run(context.Background(), pkt)
-	require.NoError(t, err)
-	require.Equal(t, VerdictApproved, res.Verdict)
-	require.Contains(t, seenScope.DeniedTools, "dangerous_tool")
-	require.Equal(t, interfaces.DangerLow, seenScope.MaxRiskLevel)
-}
-
 func TestHandoffToolsDerivesCallerFromContextChain(t *testing.T) {
 	tests := []struct {
 		name        string

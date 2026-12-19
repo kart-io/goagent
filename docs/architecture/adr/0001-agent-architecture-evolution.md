@@ -2,6 +2,7 @@
 
 - 状态：Accepted（2026-12-16，owner 裁决 1A 2D 3A 4A 5A）
 - 日期：2026-12-16
+- 更新（2026-12-18）：裁决 2D 不再执行。`PlanExecutor` 及其适配器、`PlanWorkspace`、`ExternalAcceptanceProbe`、`GoalAnchor.RequiredWrites` 因无调用方直接删除，三个独立接口不提供；动态规划以 harness `planning` 为唯一入口，见 `CHANGELOG.md` 破坏性变更条目。
 - 依据：《GoAgent 架构演进与能力建设计划 v1.0》、[现状与差距](../current-state.md)、[能力矩阵](../capability-matrix.md)
 
 ## 背景
