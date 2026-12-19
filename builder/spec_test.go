@@ -20,7 +20,7 @@ func TestBuildSpecCollectsAllValidationProblems(t *testing.T) {
 
 	_, err := Build(context.Background(), Spec{
 		Client: nil,
-		State:  &state.UnifiedState{}, // 缺少 Mechanical/Workspace
+		State:  &state.UnifiedState{}, // 缺少 Mechanical
 		Retrieval: RetrievalConfig{
 			MaxDocuments: -1,
 		}, Loop: LoopConfig{MaxIterations: -2},

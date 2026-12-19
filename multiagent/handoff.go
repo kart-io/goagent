@@ -74,7 +74,6 @@ func (p HandoffPacket) Clone() HandoffPacket {
 	out.Goal.NonGoals = slices.Clone(p.Goal.NonGoals)
 	out.Goal.HardConstraints = slices.Clone(p.Goal.HardConstraints)
 	out.Goal.AcceptanceCriteria = slices.Clone(p.Goal.AcceptanceCriteria)
-	out.Goal.RequiredWrites = slices.Clone(p.Goal.RequiredWrites)
 	out.Artifacts = slices.Clone(p.Artifacts)
 	if len(p.Decisions) > 0 {
 		out.Decisions = make([]Decision, len(p.Decisions))
@@ -90,52 +89,6 @@ func (p HandoffPacket) Clone() HandoffPacket {
 	out.NextRequired = slices.Clone(p.NextRequired)
 	out.Visited = slices.Clone(p.Visited)
 	return out
-}
-
-// RolePolicy declares handoff routing permissions for one role. Authority is
-// narrowed by IsolateMember, not by RouteHandoff.
-type RolePolicy struct {
-	Name         string
-	CanHandoffTo []string
-}
-
-// RouteHandoff validates a handoff transition against role policies and hop
-// guards:
-//   - ToRole must be listed in FromRole's CanHandoffTo whitelist (otherwise ErrHandoffDenied).
-//   - If ToRole is already in Visited (cycle, e.g. A->B->A) or MaxHops > 0 and
-//     len(Visited) >= MaxHops, routing stops with Status=HandoffEscalated and
-//     ErrHandoffEscalated instead of forwarding.
-//   - Otherwise FromRole is recorded in Visited (if not already present),
-//     Status is set to HandoffPending, and the updated packet is returned.
-func RouteHandoff(pkt HandoffPacket, policies map[string]RolePolicy) (HandoffPacket, error) {
-	out := pkt.Clone()
-	if out.FromRole == "" || out.ToRole == "" {
-		return out, agentErrors.Newf(agentErrors.KindInvalidInput, "%s: %s: %s", "multiagent", "route_handoff", "HandoffPacket 需要非空的 FromRole 与 ToRole")
-	}
-	policy, ok := policies[out.FromRole]
-	if !ok || !slices.Contains(policy.CanHandoffTo, out.ToRole) {
-		return out, fmt.Errorf("%w: %s -> %s", ErrHandoffDenied, out.FromRole, out.ToRole)
-	}
-	visited := slices.Clone(out.Visited)
-	if !slices.Contains(visited, out.FromRole) {
-		visited = append(visited, out.FromRole)
-	}
-	if slices.Contains(visited, out.ToRole) {
-		out.Visited = visited
-		out.Status = HandoffEscalated
-		out.EscalationReason = fmt.Sprintf("handoff cycle detected: %s already visited", out.ToRole)
-		return out, fmt.Errorf("%w: %s", ErrHandoffEscalated, out.EscalationReason)
-	}
-	if out.MaxHops > 0 && len(visited) >= out.MaxHops {
-		out.Visited = visited
-		out.Status = HandoffEscalated
-		out.EscalationReason = fmt.Sprintf("max hops %d reached", out.MaxHops)
-		return out, fmt.Errorf("%w: %s", ErrHandoffEscalated, out.EscalationReason)
-	}
-	out.Visited = visited
-	out.Status = HandoffPending
-	out.EscalationReason = ""
-	return out, nil
 }
 
 // HandoffPacketFromLoopExhausted converts a builder.LoopExhaustedError into a

@@ -245,9 +245,9 @@ agent, err := builder.New().WithSpec(builder.Spec{
 
 ### 2.7 API-010：core/state
 
-**当前 API**：21 个导出：`CellRef`、`GoalAnchor`、`MechanicalState`（含 `NewMechanicalState/WithMechanicalState/MechanicalStateFrom`）、`PlanStep`、`PlanWorkspace`（含 `NewPlanWorkspace`）、`Provenance`、`ReviewRecord`、`SessionNarrative`、`StateCell`、`StepStatus`（及 Step* 常量）、`UnifiedState`（含 `NewUnifiedState/WithUnifiedState/UnifiedStateFrom`）、`WritebackReceipt`、`WritebackScope`。
+**当前 API**：21 个导出：`CellRef`、`GoalAnchor`、`MechanicalState`（含 `NewMechanicalState/WithMechanicalState/MechanicalStateFrom`）、`Provenance`、`SessionNarrative`、`StateCell`、`UnifiedState`（含 `NewUnifiedState/WithUnifiedState/UnifiedStateFrom`）、`WritebackReceipt`、`WritebackScope`。
 
-**使用方**：builder（5 处）、tools（6 处）、workflow（`workflow/plan.go` 大量使用 `PlanStep/PlanWorkspace/ReviewRecord/Replan`）、multiagent、core/middleware、builder/contextpolicy；`builder/plan_step.go:40` 使用 `PlanStep`。下游只有 `GoalAnchor/NewUnifiedState/WithUnifiedState` 出现在 harness 与 contrib 各一个测试文件。**`SessionNarrative` 全仓零非测试使用，只有 `planes_test.go:245` 的 `TestSessionNarrativeWire`**；`NewMechanicalState` 无非测试调用方；`WritebackReceipt`、`ReviewRecord` 各 1-2 处使用。
+**使用方**：builder（5 处）、tools（6 处）、multiagent、core/middleware、builder/contextpolicy。下游只有 `GoalAnchor/NewUnifiedState/WithUnifiedState` 出现在 harness 与 contrib 各一个测试文件。**`SessionNarrative` 全仓零非测试使用，只有 `planes_test.go:245` 的 `TestSessionNarrativeWire`**；`NewMechanicalState` 无非测试调用方；`WritebackReceipt` 1-2 处使用。
 
 **判断**：包因 workflow/builder 的计划编排而合理稳定，"整体过宽"不成立；零使用的类型才是需要收缩的部分。
 
@@ -403,7 +403,7 @@ ALLOW_BREAKING=1 bash scripts/check_api_compat.sh   # 输出核对 apidiff 报�
 7. `execution.Config.Services any` 是否删除？
    1. 保留（已有 `ServicesOf[T]`，推荐）。
    2. 删除（下游与生产代码零使用，测试需改写）。
-8. `NewMechanicalState`、`WritebackReceipt`、`ReviewRecord` 等低使用符号是否一并收缩？
+8. `NewMechanicalState`、`WritebackReceipt` 等低使用符号是否一并收缩？
    1. 本次只删除 `SessionNarrative`（推荐）。
    2. 一并删除无非测试调用方的符号。
 9. 下游是否与 goagent 锁步升级？

@@ -17,30 +17,19 @@ import (
 // GoalAnchor captures the immutable mission goal, non-goals, hard constraints,
 // and acceptance criteria across long-horizon turns.
 type GoalAnchor struct {
-	GoalID             string   `json:"goal_id"`
-	Objective          string   `json:"objective"`
-	NonGoals           []string `json:"non_goals,omitempty"`
-	HardConstraints    []string `json:"hard_constraints,omitempty"`
-	AcceptanceCriteria []string `json:"acceptance_criteria,omitempty"`
-	// RequiredWrites are the cells the mission must write through the tool
-	// Dispatcher's writeback gate. workflow.PlanExecutor stops with
-	// writeback_incomplete when the plan finishes while one of them has no
-	// receipt in WritebackScope naming it. Validate rejects entries with an
-	// empty Scope or Key.
-	RequiredWrites []CellRef `json:"required_writes,omitempty"`
-	Version        int64     `json:"version,omitzero"`
-	CreatedAt      time.Time `json:"created_at,omitzero"`
+	GoalID             string    `json:"goal_id"`
+	Objective          string    `json:"objective"`
+	NonGoals           []string  `json:"non_goals,omitempty"`
+	HardConstraints    []string  `json:"hard_constraints,omitempty"`
+	AcceptanceCriteria []string  `json:"acceptance_criteria,omitempty"`
+	Version            int64     `json:"version,omitzero"`
+	CreatedAt          time.Time `json:"created_at,omitzero"`
 }
 
 // Validate checks that the anchor carries a valid goal ID and objective.
 func (g GoalAnchor) Validate() error {
 	if strings.TrimSpace(g.GoalID) == "" || strings.TrimSpace(g.Objective) == "" {
 		return agentErrors.New(agentErrors.KindInvalidInput, "目标锚点需要非空的 GoalID 与 Objective")
-	}
-	for _, ref := range g.RequiredWrites {
-		if !ref.valid() {
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "目标锚点的 RequiredWrites 含空的 Scope 或 Key：%q", ref.String())
-		}
 	}
 	return nil
 }
@@ -50,7 +39,6 @@ func (g GoalAnchor) Clone() GoalAnchor {
 	g.NonGoals = slices.Clone(g.NonGoals)
 	g.HardConstraints = slices.Clone(g.HardConstraints)
 	g.AcceptanceCriteria = slices.Clone(g.AcceptanceCriteria)
-	g.RequiredWrites = slices.Clone(g.RequiredWrites)
 	return g
 }
 
@@ -279,502 +267,11 @@ func indexCells(list []StateCell) (map[CellRef]StateCell, error) {
 	return cells, nil
 }
 
-// StepStatus describes the execution lifecycle state of one PlanStep.
-type StepStatus string
-
-const (
-	StepPending          StepStatus = "pending"
-	StepReady            StepStatus = "ready"
-	StepRunning          StepStatus = "running"
-	StepAwaitingApproval StepStatus = "awaiting_approval"
-	StepCompleted        StepStatus = "completed"
-	StepBlocked          StepStatus = "blocked"
-	StepFailed           StepStatus = "failed"
-	// StepNeedsReview marks a step whose Verification failed. It is not
-	// retried automatically, a replan cannot reset it, and it can only be
-	// left through PlanWorkspace.Review. Dependent steps stay blocked.
-	StepNeedsReview StepStatus = "needs_review"
-)
-
-// ReviewRecord is the review that lets a step leave StepNeedsReview.
-type ReviewRecord struct {
-	Reviewer     string     `json:"reviewer"`
-	Conclusion   string     `json:"conclusion"`
-	EvidenceRefs []string   `json:"evidence_refs"`
-	Next         StepStatus `json:"next"`
-	ReviewedAt   time.Time  `json:"reviewed_at"`
-}
-
-// PlanStep represents a typed unit of work in the execution workspace DAG.
-type PlanStep struct {
-	ID              string         `json:"id"`
-	Title           string         `json:"title"`
-	DependsOn       []string       `json:"depends_on,omitempty"`
-	AllowedTools    []string       `json:"allowed_tools,omitempty"`
-	ExpectedOutputs []string       `json:"expected_outputs,omitempty"`
-	Verification    string         `json:"verification,omitempty"`
-	RollbackHint    string         `json:"rollback_hint,omitempty"`
-	Status          StepStatus     `json:"status"`
-	ArtifactRefs    []string       `json:"artifact_refs,omitempty"`
-	Attempt         int            `json:"attempt,omitzero"`
-	Error           string         `json:"error,omitempty"`
-	Reviews         []ReviewRecord `json:"reviews,omitempty"`
-}
-
-// Clone returns an independent copy of the plan step.
-func (s PlanStep) Clone() PlanStep {
-	s.DependsOn = slices.Clone(s.DependsOn)
-	s.AllowedTools = slices.Clone(s.AllowedTools)
-	s.ExpectedOutputs = slices.Clone(s.ExpectedOutputs)
-	s.ArtifactRefs = slices.Clone(s.ArtifactRefs)
-	s.Reviews = slices.Clone(s.Reviews)
-	for i := range s.Reviews {
-		s.Reviews[i].EvidenceRefs = slices.Clone(s.Reviews[i].EvidenceRefs)
-	}
-	return s
-}
-
-// PlanWorkspace tracks the typed execution DAG and milestone progress. It
-// enforces the ledger invariants: completed and needs_review steps cannot be
-// reset or removed by a replan, and two steps related by dependency cannot
-// both be running.
-type PlanWorkspace struct {
-	mu    sync.RWMutex
-	steps []PlanStep
-}
-
-// NewPlanWorkspace creates an empty plan workspace.
-func NewPlanWorkspace() *PlanWorkspace {
-	return &PlanWorkspace{}
-}
-
-// SetSteps validates and installs a plan DAG (initial plan or replan). It
-// rejects unknown dependencies, cycles, concurrently running dependent steps,
-// and any change that resets or removes a completed or needs_review step.
-// Review records of existing steps are kept; the input cannot replace them.
-func (w *PlanWorkspace) SetSteps(steps []PlanStep) error {
-	cloned, err := normalizeSteps(steps)
-	if err != nil {
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	byID := make(map[string]int, len(cloned))
-	for i, s := range cloned {
-		byID[s.ID] = i
-	}
-	for _, old := range w.steps {
-		if old.Status != StepCompleted && old.Status != StepNeedsReview {
-			continue
-		}
-		i, ok := byID[old.ID]
-		if !ok {
-			return agentErrors.Newf(agentErrors.KindConflict, "%s 状态的步骤 %q 不能在重规划中被移除", old.Status, old.ID)
-		}
-		if cloned[i].Status != old.Status {
-			return agentErrors.Newf(agentErrors.KindConflict, "%s 状态的步骤 %q 不能在重规划中被改为 %q", old.Status, old.ID, cloned[i].Status)
-		}
-	}
-	prev := make(map[string]PlanStep, len(w.steps))
-	for _, s := range w.steps {
-		prev[s.ID] = s
-	}
-	for i := range cloned {
-		cloned[i].Reviews = prev[cloned[i].ID].Clone().Reviews
-	}
-	w.steps = cloned
-	return nil
-}
-
-// ReplanScope returns, in plan order, the IDs that Replan(failedID, ...)
-// would replace: the failed step and all of its descendants. It fails with
-// KindNotFound for an unknown step and with KindConflict when the step is not
-// failed or when any step in the scope is downstream of a needs_review step,
-// because a replan cannot reset what a pending review blocks.
-func (w *PlanWorkspace) ReplanScope(failedID string) ([]string, error) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	scope, err := replanScope(w.steps, failedID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, s := range w.steps {
-		if scope[s.ID] {
-			ids = append(ids, s.ID)
-		}
-	}
-	return ids, nil
-}
-
-// Replan replaces the failed step failedID and all of its descendants with
-// replacement and keeps every other step unchanged; the replacement takes the
-// failed step's position. Replacement steps start fresh: their status must be
-// empty, pending or ready, and their attempt, artifacts, error and reviews are
-// cleared. A replacement ID equal to a kept step's ID is rejected as a
-// duplicate, so steps outside the scope cannot be changed. The scope rules are
-// those of ReplanScope, and the result must pass the checks of SetSteps.
-func (w *PlanWorkspace) Replan(failedID string, replacement []PlanStep) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	scope, err := replanScope(w.steps, failedID)
-	if err != nil {
-		return err
-	}
-	fresh := make([]PlanStep, len(replacement))
-	for i, s := range replacement {
-		if s.Status != "" && s.Status != StepPending && s.Status != StepReady {
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "替换步骤 %q 的状态须为空、pending 或 ready，实际为 %q", s.ID, s.Status)
-		}
-		s = s.Clone()
-		s.Attempt, s.ArtifactRefs, s.Error, s.Reviews = 0, nil, "", nil
-		fresh[i] = s
-	}
-	next := make([]PlanStep, 0, len(w.steps)-len(scope)+len(fresh))
-	for _, s := range w.steps {
-		switch {
-		case s.ID == failedID:
-			next = append(next, fresh...)
-		case !scope[s.ID]:
-			next = append(next, s)
-		}
-	}
-	cloned, err := normalizeSteps(next)
-	if err != nil {
-		return err
-	}
-	w.steps = cloned
-	return nil
-}
-
-// SyncBlocked marks pending and ready steps that are downstream of a
-// needs_review step as blocked, and returns blocked steps that no longer are
-// to pending. Call it after a step enters or leaves needs_review.
-func (w *PlanWorkspace) SyncBlocked() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for i, s := range w.steps {
-		held := underReview(w.steps, s.ID)
-		switch {
-		case held && (s.Status == StepPending || s.Status == StepReady):
-			w.steps[i].Status = StepBlocked
-		case !held && s.Status == StepBlocked:
-			w.steps[i].Status = StepPending
-		}
-	}
-}
-
-// normalizeSteps 克隆并校验整份计划：ID 非空且唯一、依赖存在、无环、有依赖关系的步骤不同时运行；空状态补为 pending。
-func normalizeSteps(steps []PlanStep) ([]PlanStep, error) {
-	cloned := make([]PlanStep, len(steps))
-	byID := make(map[string]int, len(steps))
-	for i, s := range steps {
-		if strings.TrimSpace(s.ID) == "" {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "计划步骤需要非空 ID")
-		}
-		if _, dup := byID[s.ID]; dup {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "计划步骤 ID %q 重复", s.ID)
-		}
-		c := s.Clone()
-		if c.Status == "" {
-			c.Status = StepPending
-		}
-		byID[c.ID] = i
-		cloned[i] = c
-	}
-	for _, s := range cloned {
-		for _, dep := range s.DependsOn {
-			if _, ok := byID[dep]; !ok {
-				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "计划步骤 %q 依赖不存在的前置步骤 %q", s.ID, dep)
-			}
-		}
-	}
-	if err := detectPlanCycle(cloned, byID); err != nil {
-		return nil, err
-	}
-	if err := checkRunningPairs(cloned); err != nil {
-		return nil, err
-	}
-	return cloned, nil
-}
-
-// replanScope 返回失败步骤及其全部后代；范围内有步骤处于 needs_review 下游、或已 completed/needs_review 时拒绝。
-func replanScope(steps []PlanStep, failedID string) (map[string]bool, error) {
-	i := slices.IndexFunc(steps, func(s PlanStep) bool { return s.ID == failedID })
-	if i < 0 {
-		return nil, agentErrors.Newf(agentErrors.KindNotFound, "计划步骤 %q 不存在", failedID)
-	}
-	if steps[i].Status != StepFailed {
-		return nil, agentErrors.Newf(agentErrors.KindConflict, "只能重规划 failed 步骤，%q 当前为 %q", failedID, steps[i].Status)
-	}
-	scope := descendants(steps, failedID)
-	scope[failedID] = true
-	for _, s := range steps {
-		if !scope[s.ID] {
-			continue
-		}
-		if s.Status == StepCompleted || s.Status == StepNeedsReview {
-			return nil, agentErrors.Newf(agentErrors.KindConflict, "%s 状态的步骤 %q 不能在重规划中被替换", s.Status, s.ID)
-		}
-		if underReview(steps, s.ID) {
-			return nil, agentErrors.Newf(agentErrors.KindConflict, "步骤 %q 处于 needs_review 步骤下游，复核前不能重规划", s.ID)
-		}
-	}
-	return scope, nil
-}
-
-// underReview 报告 id 是否有处于 needs_review 的传递前置步骤。
-func underReview(steps []PlanStep, id string) bool {
-	for dep := range ancestors(steps, id) {
-		if i := slices.IndexFunc(steps, func(p PlanStep) bool { return p.ID == dep }); steps[i].Status == StepNeedsReview {
-			return true
-		}
-	}
-	return false
-}
-
-func detectPlanCycle(steps []PlanStep, byID map[string]int) error {
-	// 0 = 未访问, 1 = 访问中, 2 = 已完成
-	mark := make([]int, len(steps))
-	var visit func(int) error
-	visit = func(idx int) error {
-		switch mark[idx] {
-		case 1:
-			return agentErrors.Newf(agentErrors.KindInvalidInput, "计划 DAG 存在循环依赖（涉及步骤 %q）", steps[idx].ID)
-		case 2:
-			return nil
-		}
-		mark[idx] = 1
-		for _, dep := range steps[idx].DependsOn {
-			if err := visit(byID[dep]); err != nil {
-				return err
-			}
-		}
-		mark[idx] = 2
-		return nil
-	}
-	for i := range steps {
-		if mark[i] == 0 {
-			if err := visit(i); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// ancestors 返回 id 的全部传递前置步骤。
-func ancestors(steps []PlanStep, id string) map[string]bool {
-	deps := make(map[string][]string, len(steps))
-	for _, s := range steps {
-		deps[s.ID] = s.DependsOn
-	}
-	seen := map[string]bool{}
-	stack := slices.Clone(deps[id])
-	for len(stack) > 0 {
-		d := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if !seen[d] {
-			seen[d] = true
-			stack = append(stack, deps[d]...)
-		}
-	}
-	return seen
-}
-
-// descendants 返回依赖 id 的全部传递后续步骤。
-func descendants(steps []PlanStep, id string) map[string]bool {
-	seen := map[string]bool{}
-	for changed := true; changed; {
-		changed = false
-		for _, s := range steps {
-			if seen[s.ID] {
-				continue
-			}
-			if slices.ContainsFunc(s.DependsOn, func(d string) bool { return d == id || seen[d] }) {
-				seen[s.ID], changed = true, true
-			}
-		}
-	}
-	return seen
-}
-
-// checkRunningPairs 拒绝存在传递依赖关系的两个步骤同时 running。
-func checkRunningPairs(steps []PlanStep) error {
-	for _, s := range steps {
-		if s.Status != StepRunning {
-			continue
-		}
-		for dep := range ancestors(steps, s.ID) {
-			if i := slices.IndexFunc(steps, func(p PlanStep) bool { return p.ID == dep }); steps[i].Status == StepRunning {
-				return agentErrors.Newf(agentErrors.KindConflict, "步骤 %q 依赖 %q，二者不能同时运行", s.ID, dep)
-			}
-		}
-	}
-	return nil
-}
-
-// ReadySteps returns steps whose dependencies are all completed and whose
-// status is pending or ready.
-func (w *PlanWorkspace) ReadySteps() []PlanStep {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	statusByID := make(map[string]StepStatus, len(w.steps))
-	for _, s := range w.steps {
-		statusByID[s.ID] = s.Status
-	}
-	var ready []PlanStep
-	for _, s := range w.steps {
-		if s.Status != StepPending && s.Status != StepReady {
-			continue
-		}
-		allDone := true
-		for _, dep := range s.DependsOn {
-			if statusByID[dep] != StepCompleted {
-				allDone = false
-				break
-			}
-		}
-		if allDone {
-			ready = append(ready, s.Clone())
-		}
-	}
-	return ready
-}
-
-// MarkStatus updates the status, artifacts, and error message of step id.
-// A completed step cannot change status, a needs_review step can only be left
-// through Review, and a step cannot start running while a step it depends on,
-// or that depends on it, is running.
-func (w *PlanWorkspace) MarkStatus(id string, status StepStatus, artifacts []string, errMsg string) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
-	if i < 0 {
-		return agentErrors.Newf(agentErrors.KindNotFound, "计划步骤 %q 不存在", id)
-	}
-	switch cur := w.steps[i].Status; {
-	case cur == StepCompleted && status != StepCompleted:
-		return agentErrors.Newf(agentErrors.KindConflict, "已完成步骤 %q 状态不可变", id)
-	case cur == StepNeedsReview && status != StepNeedsReview:
-		return agentErrors.Newf(agentErrors.KindConflict, "待复核步骤 %q 只能经复核记录离开", id)
-	}
-	next := slices.Clone(w.steps)
-	next[i].Status = status
-	if status == StepRunning {
-		if err := checkRunningPairs(next); err != nil {
-			return err
-		}
-	}
-	s := &w.steps[i]
-	s.Status = status
-	if len(artifacts) > 0 {
-		s.ArtifactRefs = append(slices.Clone(s.ArtifactRefs), artifacts...)
-	}
-	s.Error = errMsg
-	if status == StepRunning {
-		s.Attempt++
-	}
-	return nil
-}
-
-// Review records a review of a needs_review step and moves it to rec.Next.
-// The record needs a reviewer, a conclusion, at least one evidence reference,
-// and a Next status other than needs_review.
-func (w *PlanWorkspace) Review(id string, rec ReviewRecord) error {
-	if strings.TrimSpace(rec.Reviewer) == "" || strings.TrimSpace(rec.Conclusion) == "" || len(rec.EvidenceRefs) == 0 {
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "复核记录需要复核者、结论与证据引用")
-	}
-	if rec.Next == "" || rec.Next == StepNeedsReview {
-		return agentErrors.Newf(agentErrors.KindInvalidInput, "复核记录需要指明离开 needs_review 后的状态")
-	}
-	if rec.ReviewedAt.IsZero() {
-		// wallclock: 无上下文复核记录默认取系统 UTC 时间。
-		rec.ReviewedAt = time.Now().UTC()
-	}
-	rec.EvidenceRefs = slices.Clone(rec.EvidenceRefs)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	i := slices.IndexFunc(w.steps, func(s PlanStep) bool { return s.ID == id })
-	if i < 0 {
-		return agentErrors.Newf(agentErrors.KindNotFound, "计划步骤 %q 不存在", id)
-	}
-	if w.steps[i].Status != StepNeedsReview {
-		return agentErrors.Newf(agentErrors.KindConflict, "步骤 %q 不处于 needs_review", id)
-	}
-	next := slices.Clone(w.steps)
-	next[i].Status = rec.Next
-	if err := checkRunningPairs(next); err != nil {
-		return err
-	}
-	w.steps[i].Status = rec.Next
-	w.steps[i].Reviews = append(slices.Clone(w.steps[i].Reviews), rec)
-	if rec.Next == StepRunning {
-		w.steps[i].Attempt++
-	}
-	return nil
-}
-
-// Steps returns a cloned slice of all steps in order.
-func (w *PlanWorkspace) Steps() []PlanStep {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	out := make([]PlanStep, len(w.steps))
-	for i, s := range w.steps {
-		out[i] = s.Clone()
-	}
-	return out
-}
-
-// Clone returns an independent copy of the plan workspace.
-func (w *PlanWorkspace) Clone() *PlanWorkspace {
-	if w == nil {
-		return NewPlanWorkspace()
-	}
-	return &PlanWorkspace{steps: w.Steps()}
-}
-
-// MarshalJSON serializes the workspace steps.
-func (w *PlanWorkspace) MarshalJSON() ([]byte, error) {
-	return json.Marshal(w.Steps())
-}
-
-// UnmarshalJSON restores workspace steps, including review records, and
-// validates DAG invariants.
-func (w *PlanWorkspace) UnmarshalJSON(data []byte) error {
-	var steps []PlanStep
-	if err := json.Unmarshal(data, &steps); err != nil {
-		return err
-	}
-	restored, err := restoreWorkspace(steps)
-	if err != nil {
-		return err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.steps = restored.steps
-	return nil
-}
-
-// restoreWorkspace 从持久化数据重建工作区：复核记录随数据恢复，而 SetSteps 会丢弃输入中的复核记录。
-func restoreWorkspace(steps []PlanStep) (*PlanWorkspace, error) {
-	ws := NewPlanWorkspace()
-	if err := ws.SetSteps(steps); err != nil {
-		return nil, err
-	}
-	for i := range ws.steps {
-		ws.steps[i].Reviews = steps[i].Clone().Reviews
-	}
-	return ws, nil
-}
-
-// UnifiedState separates agent runtime state into three orthogonal planes:
-// the narrative (goal anchor and ledger cursor), mechanical state with
-// provenance, and the task workspace DAG. It also carries the run-level taint
-// set, which only grows.
+// UnifiedState separates agent runtime state into two orthogonal planes:
+// the narrative (goal anchor and ledger cursor) and mechanical state with
+// provenance. It also carries the run-level taint set, which only grows.
 type UnifiedState struct {
 	Mechanical *MechanicalState
-	Workspace  *PlanWorkspace
 	mu         sync.RWMutex
 	narrative  narrativePlane
 	taintedBy  []string
@@ -784,7 +281,6 @@ type UnifiedState struct {
 func NewUnifiedState(anchor GoalAnchor) *UnifiedState {
 	return &UnifiedState{
 		Mechanical: NewMechanicalState(),
-		Workspace:  NewPlanWorkspace(),
 		narrative:  narrativePlane{Anchor: anchor.Clone()},
 	}
 }
@@ -854,7 +350,6 @@ func (u *UnifiedState) Clone() *UnifiedState {
 	n.Anchor = n.Anchor.Clone()
 	return &UnifiedState{
 		Mechanical: u.Mechanical.Clone(),
-		Workspace:  u.Workspace.Clone(),
 		narrative:  n,
 		taintedBy:  slices.Clone(u.taintedBy),
 	}
@@ -863,7 +358,6 @@ func (u *UnifiedState) Clone() *UnifiedState {
 type unifiedStateWire struct {
 	Narrative  narrativePlane `json:"narrative"`
 	Mechanical []StateCell    `json:"mechanical,omitempty"`
-	Workspace  []PlanStep     `json:"workspace,omitempty"`
 	TaintedBy  []string       `json:"tainted_by,omitempty"`
 }
 
@@ -873,13 +367,12 @@ func (u *UnifiedState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(unifiedStateWire{
 		Narrative:  c.narrative,
 		Mechanical: c.Mechanical.Snapshot(),
-		Workspace:  c.Workspace.Steps(),
 		TaintedBy:  c.taintedBy,
 	})
 }
 
 // UnmarshalJSON restores all planes and the taint set from JSON. Existing
-// Mechanical and Workspace planes are restored in place, so a context bound with
+// Mechanical plane is restored in place, so a context bound with
 // WithMechanicalState keeps seeing the restored cells.
 func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 	var wire unifiedStateWire
@@ -887,10 +380,6 @@ func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	cells, err := indexCells(wire.Mechanical)
-	if err != nil {
-		return err
-	}
-	ws, err := restoreWorkspace(wire.Workspace)
 	if err != nil {
 		return err
 	}
@@ -903,13 +392,6 @@ func (u *UnifiedState) UnmarshalJSON(data []byte) error {
 		u.Mechanical.mu.Lock()
 		u.Mechanical.cells = cells
 		u.Mechanical.mu.Unlock()
-	}
-	if u.Workspace == nil {
-		u.Workspace = ws
-	} else {
-		u.Workspace.mu.Lock()
-		u.Workspace.steps = ws.steps
-		u.Workspace.mu.Unlock()
 	}
 	taint := slices.Clone(wire.TaintedBy)
 	slices.Sort(taint)

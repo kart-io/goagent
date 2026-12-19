@@ -179,31 +179,16 @@ func hasAuthorityConstraints(scope interfaces.AuthorityScope) bool {
 func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bool, messages []llm.Message) ([]interfaces.Tool, error) {
 	scope, hasScope := interfaces.AuthorityScopeFrom(ctx)
 	authorize := tools.ExposureAuthorized(a.tools) || (hasScope && hasAuthorityConstraints(scope))
-	allowed, scoped := stepToolsFrom(ctx, a)
-	if len(a.config.ToolFilters) == 0 && !authorize && !scoped {
+	if len(a.config.ToolFilters) == 0 && !authorize {
 		return a.tools, nil
 	}
 	intent, err := hookIntent(a.config.ToolFilters, authorize)
-	if err == nil && scoped {
-		// 只有计划步骤收窄时才改变意图格式，既有日志不受影响。
-		intent, err = json.Marshal(struct {
-			Hooks        json.RawMessage `json:"hooks"`
-			AllowedTools []string        `json:"allowed_tools"`
-		}{intent, allowed})
-	}
 	if err != nil {
 		return nil, err
 	}
 	record, err := journaledIntent(ctx, fmt.Sprintf("loop/tools/%d", round), intent, func(ctx context.Context) (toolSelection, error) {
 		offered := a.tools
 		narrowed := false
-		if scoped {
-			kept, err := keepTools("plan_step", offered, allowed)
-			if err != nil {
-				return toolSelection{}, err
-			}
-			offered, narrowed = kept, true
-		}
 		var denied []tools.ExposureDenial
 		if authorize {
 			var err error

@@ -234,7 +234,7 @@ With a `llm.ToolStreamClient` and at least one tool, `agent.Start(ctx, input)` r
 - [Human in the loop](docs/guides/HUMAN_IN_THE_LOOP.md) - approval with human input, mid-execution interrupts, checkpoint and failure semantics; offline examples: `examples/human-in-the-loop`, `examples/human-in-the-loop-interrupt`.
 - [Workflow](workflow/README.md) - typed graphs, branches, parallel joins and bounded loops.
 - [Multi-agent usage](docs/guides/MULTI_AGENT_USAGE.md) - `Identity.UsageHook` for per-attempt tokens and cumulative statistics, agent identity and unified accounting; examples: [goagent-examples/agent-usage](https://github.com/kart-io/goagent-examples/tree/main/agent-usage).
-- [Multi-agent patterns](docs/guides/MULTI_AGENT_PATTERNS.md) - `multiagent`: Sequential, Loop, RouterSupervisor, `ParallelStep`, `HandoffPacket` / `HandoffTools` (C4/C5 isolation), and `AdversarialReview` (C3) on top of `workflow`; offline example: `go run ./examples/multi-agent-patterns`.
+- [Multi-agent patterns](docs/guides/MULTI_AGENT_PATTERNS.md) - `multiagent`: Sequential, Loop, RouterSupervisor, `ParallelStep`, and `HandoffPacket` / `HandoffTools` (C4/C5 isolation) on top of `workflow`; offline example: `go run ./examples/multi-agent-patterns`.
 - [Composable orchestration](docs/guides/COMPOSABLE_ORCHESTRATION.md) - wrap a child agent or `workflow.DurableGraph` as a tool with `tools.NewRunnableToolFactory`; a child waiting for approval suspends the parent with `builder.ErrAgentWaiting`.
 - [Agent composition and input boundaries](docs/guides/AGENT_COMPOSITION.md) - direct workflows, child-agent tools, pending input and completion scopes.
 - [Host integration](docs/guides/HOST_INTEGRATION.md) - `execution.NewScope` + `execution.ConfigureSpec` + `builder.Build`; offline example: `go run ./examples/execution-scope`.
@@ -264,7 +264,7 @@ Core foundation packages: `interfaces`, `errors`, `constants`.
 
 | Package | Description |
 |---------|-------------|
-| [multiagent](multiagent/) | Multi-agent presets (`Sequential`, `Loop`, `RouterSupervisor`, `HandoffTools`, `AdversarialReview`) |
+| [multiagent](multiagent/) | Multi-agent presets (`Sequential`, `Loop`, `RouterSupervisor`, `HandoffTools`) |
 | [memory](memory/) | Long-term memory, temporal knowledge graphs, cascading invalidation and indexes; [readiness](docs/guides/RUNTIME_READINESS.md), [runtime](docs/guides/MEMORY_RUNTIME.md) |
 | [management](management/README.md) | Embeddable Agent, Session, Task, Approval and run-observation service (HTTP / MCP / A2A) |
 | [harness/env](harness/env/) | File system and command execution interfaces (`LocalFS`, `LocalExecutor`, one-shot `DockerExecutor`) |

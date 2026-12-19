@@ -120,17 +120,17 @@ flowchart LR
 | R1/R3/R4 推理 | 不内置，属模型与提示词层；R3 的执行面由 `workflow` 并行承担 | — | 不做 / T2.9 |
 | R2/R5 路由 | `HookSpec` `PreModel` 阶段（T2.2） | 宿主 | 不做 |
 | A1 工具调度 | `tools` Dispatcher、`ToolMetadata` | — | 既有；T1.6 完成、T2.3 |
-| A2 规划执行 | `workflow` PlanDAG | harness plan-mode（只读阶段门，正交） | T3.1 |
+| A2 规划执行 | —（内核不提供计划执行器） | harness plan-mode（只读阶段门） | T3.1 |
 | A3 提示链 | `builder`/`workflow` 链式组合 | — | 既有 |
 | A4 护栏三明治 | `HookSpec` 前后置 | — | T2.2 |
 | A5 最小工具集 | `ToolFilterHook` | — | T2.2 |
-| F1 生成评审 | `multiagent` C3 | — | T3.3 |
+| F1 生成评审 | —（内核不提供对抗评审） | — | 不提供 |
 | F2 技能包 | `skills` | harness `skills` | 既有；固化另立 |
 | F3 经验回放 | `memory` | — | 另立 |
 | F4 自愈循环 | `LoopExhaustedError`、停止信号 | harness `loop-detect`、`verify-before-stop` | T2.10（见 4.2） |
 | C1 层级委派 | `RunnableTool` + 主体收窄 | harness `subagent` 组件 | 既有；T2.6、T3.3 |
 | C2 扇出聚合 | `workflow`/`multiagent` 并行 | — | T2.9 |
-| C3 对抗评审 | `multiagent` | — | T3.3 |
+| C3 对抗评审 | —（`multiagent` 对抗评审无调用方，已删除） | — | 不提供 |
 | C4 交接链 | `HandoffPacket` | — | T3.3 |
 | C5 子 Agent 隔离 | 主体只收窄（T2.6）、上下文/工具隔离（T3.3） | harness `permissions` 父子交集改用内核规则 | T2.6、T3.3 |
 | C6 编舞 | — | — | 不做（候选） |
@@ -139,7 +139,7 @@ flowchart LR
 | G3 渐进承诺 | `AuthorizationProvider` 判定点 | 档位记录与晋级策略 → harness；存储 → contrib | 另立 |
 | G4 钩子管线 | 统一 `HookSpec` | harness Claude Code 钩子适配 | T2.2 |
 | X1 可观测 | `core/observe` | — | T1.4、T1.7 |
-| X2 评测验证 | `ExternalAcceptanceProbe` 接口与调用点 | 评测运行器 → harness `eval`；任务集与基线 → examples | 见 4.1 |
+| X2 评测验证 | —（内核不提供验收探针接口） | 评测运行器 → harness `eval`；任务集与基线 → examples | 见 4.1 |
 | X3 安全身份 | `Principal`、`AuthorityScope`、污点 | harness `TrustStore`、`sandbox` | T2.6、T2.8；短时凭证另立 |
 
 ## 4. 与 harness 重叠项的裁定
@@ -150,9 +150,8 @@ flowchart LR
 | T2.10 重复调用停止 Hook | `preset/loopdetect.go`：同工具、同参数、同结果时干预 | 见 4.2 |
 | T3.3 C5 子 Agent 隔离 | `preset/subagent.go` 以工具形式委派、`MaxDepth` 默认 1；`permissions` 做父子权限交集 | 见 4.3 |
 | T3.1 `StructuralWritebackGate` 回执与撤销句柄 | `effects` 持久副作用队列：决定与待办同提交、`Reconcile`、attention 状态 | 见 4.4 |
-| T3.1 PlanDAG | `preset/plan.go` 计划模式：只读工具 + `exit_plan_mode` 审批 | 不重叠，见 4.5 |
 
-### 4.1 评测：运行器出内核，内核只给事实与探针
+### 4.1 评测：运行器出内核，内核只给事实
 
 依据 evaluation-as-engineering：
 
@@ -161,12 +160,10 @@ flowchart LR
 
 裁定：
 
-- **goagent** 提供 X1 观测事实（T1.4/T1.7），以及 `ExternalAcceptanceProbe` 接口和它在 `Builder` 终态、`Workflow` 提交门上的调用点。
+- **goagent** 提供 X1 观测事实（T1.4/T1.7）。内核不提供验收探针接口，验收由 harness 自行实现。
   - goagent 不实现 `EvalContract` 运行器；
   - 既有 `evaluation/`（agentbench、executionbench 等）只做内核自身的回归基准。
 - **harness** 把 `eval/` 从 swebench 推广为通用 `EvalContract` 运行器（trials 分布、forbidden outcomes、发布门）。
-  - `verify-before-stop` 改为实现 `ExternalAcceptanceProbe`，成为该接口的第一个真实调用方。
-  - 这也解决了 ADPS 方案 Phase 1 中 Probe 只有测试调用的发版风险。
 - **examples** 存放任务集与基线结果（第 3 步建立）。
 
 ### 4.2 循环停止：机制与规则拆开
@@ -194,11 +191,10 @@ flowchart LR
 - `StructuralWritebackGate` 的回执与撤销句柄类型在 goagent 定义，harness `effects` 的 `Reconcile` 结果映射到同一类型，不各自定义。
 - `effects` 的“决定与待办同提交、提交后执行”与内核 durable 意图日志语义是否重复，T3.1 动工前核对，列入 ADPS 方案 6.2。
 
-### 4.5 计划模式与 PlanDAG 正交
+### 4.5 计划模式
 
 - harness 计划模式是“只读探索 → 人工批准计划”的阶段门，不调度步骤。
-- PlanDAG 负责批准后计划的执行、局部 Replan 与写回门禁。
-- 两者可以串联（计划模式产出交给 PlanDAG 执行），但串联不在本方案范围。
+- 内核不提供批准后计划的执行器，执行由宿主或 harness `planning` 承担。
 
 ## 5. ADPS 立场专文的采纳
 
