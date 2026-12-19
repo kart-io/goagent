@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-19
+
 ### 破坏性变更（`workflow`、`builder`、`multiagent`、`core/state`、`interfaces`）：删除无调用方的导出 API
 
 - 内容：删除以下符号及其测试。
@@ -2799,7 +2801,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.78.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.0...HEAD
+[0.79.0]: https://github.com/kart-io/goagent/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/kart-io/goagent/compare/v0.77.1...v0.78.0
 [0.77.1]: https://github.com/kart-io/goagent/compare/v0.77.0...v0.77.1
 [0.77.0]: https://github.com/kart-io/goagent/compare/v0.76.0...v0.77.0
