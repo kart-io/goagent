@@ -22,6 +22,9 @@ const (
 	SessionEventHistoryRewrite = "history/rewrite"
 	// SessionEventRewind reverts every event in the Surface range.
 	SessionEventRewind = "session/rewind"
+	// SessionEventSchema records the session log schema version as a
+	// {"version": n} object. It is written together with the first turn/start.
+	SessionEventSchema = "session/schema"
 	// SessionEventBoundarySnapshot stores a durable operation snapshot in its
 	// BoundaryData.
 	SessionEventBoundarySnapshot = "boundary/snapshot"

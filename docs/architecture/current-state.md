@@ -6,7 +6,7 @@ Phase 0 代码审计的结论。审计日期 2026-12-16，基线 goagent `3a8a1a
 
 1. 计划要求的能力大多已经存在。编排、持久执行、工具治理、HITL、记忆的主体都有实现和测试，后续工作以补缺口和合并重复为主，不需要新建一套运行时。
 2. 最大的风险是治理覆盖不一致：同一个 Agent 走工具委派会收窄权限，放进图拓扑就不会；没有经过 Dispatcher 的工具在调用时不做检查。
-3. 最大的浪费是重复：计划执行、窗口压缩、大结果落盘、权限收窄各有两套（窗口压缩已在审计后合并，见 [COMPACTION_MERGE](../design/COMPACTION_MERGE.md)）。其中 `workflow.PlanExecutor` 在四个仓库里没有生产调用方。
+3. 最大的浪费是重复：窗口压缩、大结果落盘、权限收窄各有两套（窗口压缩已在审计后合并，见 [COMPACTION_MERGE](../design/COMPACTION_MERGE.md)；审计时计划执行也有两套，内核那套无调用方，已删除）。
 4. 计划里真正缺失、又有明确用途的是：任务级工作区、Skills 权限生效、工具决定的审计记录。
 5. 没有包级循环依赖，导入分层检查 0 违规。
 
@@ -51,14 +51,13 @@ flowchart TD
 | `HandoffTools`，注册到 Dispatcher | 是，并收窄成员权限 | 是 | 是 | 是 | 是 |
 | `HandoffTools`，直接交给 Agent | 同裸工具，但仍收窄成员权限 | 是 | 否 | 是（审计后新增） | 是 |
 | Graph / DurableGraph 节点 | 看宿主 | 看宿主 | 仅 DurableGraph 的 `ApprovalNodes` | 看宿主 | 是 |
-| `PlanExecutor` | 看步骤执行者 | 看步骤执行者 | 看步骤执行者 | 看步骤执行者 | 自身无事件 |
 | `Sequential` / `Loop` / `RouterSupervisor` / `ParallelStep` | 不收窄 | 看成员 | 仅用 DurableGraph 运行时的 `ApprovalNodes` | 看成员 | 底层图有事件 |
 
 “看宿主”表示框架不强制：节点里运行的如果是 builder 构建的 Agent，就带着它自己的治理；如果是普通函数，就没有。
 
 `multiagent.HandoffTools` 返回的是普通工具，不会自动进入 Dispatcher，要由宿主注册。四个仓库里只有 `examples/multi-agent-patterns/main.go` 这样用，它做了注册。
 
-`IsolateMember`（`multiagent/isolation.go:30`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:178` 和 `multiagent/adversarial.go:137` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，图节点可以按需包装；没有包装的节点仍沿用调用方的全部权限。
+`IsolateMember`（`multiagent/isolation.go:30`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:178` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，图节点可以按需包装；没有包装的节点仍沿用调用方的全部权限。
 
 ### 裸工具
 
@@ -82,7 +81,7 @@ flowchart TD
 
 | 内容 | 实现一 | 实现二 | 差别 |
 |------|--------|--------|------|
-| 计划 DAG 与执行 | `workflow/plan.go:195`、`core/state/planes.go:341` | `H:planning/` | harness 能生成计划、校验更多、有 Revision；`PlanExecutor` 有按步骤收窄工具和写回完整性检查，但没有生产调用方。两边互不衔接 |
+| 计划 DAG 与执行 | `H:planning/` | `H:planning/` | goagent 内的计划执行器无调用方，已删除，计划由 harness 的 planning 承担 |
 | 窗口压缩 | `builder/contextpolicy/compaction.go:90` | `H:preset/compaction.go:74` | 审计时 harness 附带待办、已批准计划、停滞提示，且没有引用 `contextpolicy`。审计后已合并：harness 只经 `Keep` 与 `Annotate` 定制 `contextpolicy.Compaction` |
 | 大结果落盘 | `builder/contextpolicy/offload.go:64` | `tools/spill/spill.go:38` | 存储位置、读取工具、恢复方式不同 |
 | 子 Agent 权限收窄 | `interfaces/authority.go:44`、`multiagent/isolation.go:30` | `H:preset/build.go:80`、`H:preset/child.go:10` | harness 让子 Agent 的调用重新经过父级规则，另外收窄沙箱和网络，但不写委托链 |
@@ -94,11 +93,9 @@ flowchart TD
 
 ## 职责与命名问题
 
-- `state.PlanWorkspace`（`core/state/planes.go:341`）只保存计划步骤，不是计划文档所说的任务工作区。新增工作区时需要避开这个名字。
 - `management.Worker` 的槽位不会自动过期，要靠宿主确认旧 Worker 已停止再回收。`core/durable/leasestore` 已有带续租的实现，两者没有关联。
-- `multiagent/adversarial.go:119` 手写循环和 durable 键，与同包其他拓扑基于 `workflow.Graph` 的做法不一致。
 
-没有生产调用方的导出 API：`workflow.NewPlanExecutor`、`multiagent.RouteHandoff`、`multiagent.HandoffPacketFromLoopExhausted`、`multiagent.NewAdversarialReview`。只有示例使用：`HandoffTools`、`Sequential`、`Loop`、`RouterSupervisor`。这只说明四个仓库内没有调用，不代表外部没有用户；`workflow` 是稳定包，删除前需要走 API 稳定性流程。
+没有生产调用方的导出 API：`multiagent.HandoffPacketFromLoopExhausted`（审计时还有计划执行器、交接路由和对抗评审，均已删除）。只有示例使用：`HandoffTools`、`Sequential`、`Loop`、`RouterSupervisor`。这只说明四个仓库内没有调用，不代表外部没有用户；`workflow` 是稳定包，删除前需要走 API 稳定性流程。
 
 ## 可直接复用的模块
 
@@ -118,7 +115,7 @@ flowchart TD
 |----------|------|--------|----------|
 | P1 Harness | 钩子节点、压缩、落盘、HITL、Skills 加载 | 任务级工作区；Skills 权限生效；零工具 Agent 支持压缩；压缩实现合并 | 新的 Middleware 框架；Skills 组合 |
 | P2 Cognitive | 提取、检索、更新、遗忘、时间、关系、反思 | 可观察；跨记录整理；私有 + 共享命名空间 | 把各认知能力做成 Engine |
-| P3 Orchestration | 生成、校验、调度、重规划、恢复 | 先决定两套计划实现的取舍；再补风险等级、步骤预算、退避、旧版计划留存 | 在内核新增 Planner / Scheduler 接口；第二套 Graph |
+| P3 Orchestration | 生成、校验、调度、重规划、恢复 | 在 harness `planning` 上补风险等级、步骤预算、退避、旧版计划留存 | 在内核新增 Planner / Scheduler 接口；第二套 Graph |
 | P4 Multi-Agent | 委派、主管、防环、后台任务 | 图拓扑成员隔离；按能力发现；子 Agent 配额 | 多模态 |
 | Governance | Policy、Authority、预算、审批 | 工具决定与计划修订的审计；裸工具的调用时检查（审计后已补作用域复查与污点，审批与吊销仍缺） | — |
 
@@ -126,8 +123,7 @@ flowchart TD
 
 1. 图拓扑成员隔离（`IsolatedStep` 已实现，见 `CHANGELOG.md`）。这是权限问题，已有设计，改动局限在实验包 `multiagent`。
 2. 裸工具。先用测试固定当前行为（调用时不查权限、污点声明被忽略），再决定补检查还是在文档中要求使用 Dispatcher。审计之后已补调用时的作用域复查和污点检查（`tools.InvokeUngoverned`）；禁止裸工具登记为后续破坏性变更。
-3. 决定计划执行和压缩各保留哪一套，之后再加新功能。
-4. 任务级工作区，先写设计文档。
+3. 任务级工作区，先写设计文档。（计划执行与压缩各保留哪一套已在审计后定下：计划执行只留 harness `planning`，压缩合并到 `contextpolicy`。）
 
 ## 文档与代码不符
 

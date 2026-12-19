@@ -33,6 +33,7 @@ ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.Durable
 | `user/message`、`assistant/message`、`tool/result` | 一条对话消息；`tool/result` 带工具名与是否成功 |
 | `history/rewrite` | 对已有历史的改写（压缩、钩子补充的上下文等），`Surface` 指出被替换的区间 |
 | `session/rewind` | 退回：撤销区间内的全部事件 |
+| `session/schema` | 会话日志的格式版本，`{"version":1}`；与会话首个 `turn/start` 在同一次 `Append` 写入；`management` 的历史查询不返回它 |
 | `boundary/snapshot` | `core/durable` 的一次快照写入，按执行键寻址 |
 
 `DeriveMessages(events)` 是模型历史的唯一来源：按顺序取消息，`session/rewind` 与中止的轮次撤销其区间内的事件，`history/rewrite` 在其余事件上替换消息。
@@ -65,9 +66,11 @@ Builder 在每次模型请求前把实际发送的对话（不含 system 与运�
 
 `Rewind(ctx, store, id, to, expected)` 以调用方看到的最后序号做比较并交换，其间有新写入时返回 `session.ErrSessionConflict`。被撤销的事件仍保留在日志中；持久操作的快照不受影响。`Fork` 把会话的前缀复制为新会话。
 
+`CheckSchema(events)` 按当前 schema 版本检查一份会话的原始事件（`OpenRecorder` 返回的，不是 `Active` 或 `Derive` 的结果）：`session/schema` 事件的版本不同，或日志含 `turn/start` 却没有 `session/schema` 事件（schema 版本出现之前的日志）时，返回 `session.ErrSessionSchema`。没有 `turn/start` 的日志通过，事件位置不限。Builder 打开会话的每条路径都会调用它，memory worker 读日志前也会调用；不迁移、不补写，调用方须换新会话 ID 或清理旧日志。自己追加 `turn/start` 的代码须在同一次 `Append` 里写入 `session.NewSchemaEvent()`。
+
 `Deleter` 是可选能力：`Delete(ctx, id)` 删除会话及其全部事件，会话不存在时同样成功，由它分叉出的会话是独立副本、不受影响。`MemoryStore` 与 `FileStore` 都实现了它（`FileStore` 保留锁文件）；调用方须确保没有写入方仍在追加。实现了 `Deleter` 的自定义 Store 由 `sessiontest.Run` 一并验证。
 
-`Validate(events)` 校验一份完整日志（即 `Read(ctx, id, 0)` 的结果），返回包装 `session.ErrSessionInvalidLog` 的第一处违例：序号从 1 起连续；已知事件类型能解码，消息角色与事件类型相符；`turn/start` 与 `turn/end` 交替，中止的 `turn/end` 恰好撤销本轮；`Surface` 只出现在 `history/rewrite`、`session/rewind` 与中止的 `turn/end` 上，且只覆盖之前的事件；中止的 `turn/end` 须覆盖本轮其后的全部消息，退回区间止于本事件之前。未知事件类型放行但不能带 `Surface`；止于轮次中途的前缀合法。Builder 不在每轮调用它：Builder 自己写出的日志由测试保证，而对存量日志校验失败会让会话无法使用且无修复手段。手写或导入事件的宿主应在该入口调用，如 `management.ForkSession` 在复制前缀前所做；`sessiontest.Run` 对自定义 Store 读回的每份完整日志执行校验。
+`Validate(events)` 校验一份完整日志（即 `Read(ctx, id, 0)` 的结果），返回包装 `session.ErrSessionInvalidLog` 的第一处违例：序号从 1 起连续；已知事件类型能解码，消息角色与事件类型相符；`turn/start` 与 `turn/end` 交替，中止的 `turn/end` 恰好撤销本轮；`Surface` 只出现在 `history/rewrite`、`session/rewind` 与中止的 `turn/end` 上，且只覆盖之前的事件；中止的 `turn/end` 须覆盖本轮其后的全部消息，退回区间止于本事件之前。`session/schema` 的版本须为正整数，且不能带 `Surface`。未知事件类型放行但不能带 `Surface`；止于轮次中途的前缀合法。Builder 不在每轮调用它：Builder 自己写出的日志由测试保证，而对存量日志校验失败会让会话无法使用且无修复手段。手写或导入事件的宿主应在该入口调用，如 `management.ForkSession` 在复制前缀前所做；`sessiontest.Run` 对自定义 Store 读回的每份完整日志执行校验。
 
 从持久运行的某一点分叉并继续：`store.Fork(ctx, src, dst, seq)` 之后，对 `dst` 以同一执行键恢复（`Identity.SessionID: dst`、`session.DurableStore(store, dst)`）。分叉点之前完成的操作回放，之后的实跑，原会话不变。分叉点应选在消息事件上（如某条 `tool/result` 的序号）；落在某个操作的开始与完成之间时，恢复该操作返回需宿主处理的错误，与进程在该处崩溃相同。
 

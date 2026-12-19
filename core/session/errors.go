@@ -11,4 +11,7 @@ var (
 	ErrSessionExists = agentErrors.New(agentErrors.KindAlreadyExists, "会话已存在")
 	// ErrSessionInvalidLog reports a session journal that violates session.Validate.
 	ErrSessionInvalidLog = agentErrors.New(agentErrors.KindInvalidInput, "会话日志结构无效")
+	// ErrSessionSchema reports a session journal whose schema version is missing
+	// or differs from the one this build reads and writes.
+	ErrSessionSchema = agentErrors.New(agentErrors.KindInvalidInput, "会话日志格式版本不受支持")
 )

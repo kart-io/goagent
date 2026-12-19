@@ -172,7 +172,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 		p++
 	}
 	data := func(m llm.Message) MessageData {
-		d := MessageData{Message: m}
+		d := MessageData{Message: m, Kind: m.Kind}
 		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
 			d.Tool = &meta
 		}
@@ -254,6 +254,10 @@ func sameEntryMessages(entries []Entry, messages []llm.Message) bool {
 // sameMessage 比较日志里的消息与内存里的消息。日志消息经过 JSON 编码，非法 UTF-8 已被替换，
 // 所以字段不等时再按编码后的形态比一次；只有含非法 UTF-8 的消息会在每次比对时走到编码。
 func sameMessage(a, b llm.Message) bool {
+	// Kind 不参与 JSON，必须在回退到编码比较之前单独比。
+	if a.Kind != b.Kind {
+		return false
+	}
 	if sameMessageFields(a, b) {
 		return true
 	}

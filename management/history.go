@@ -17,7 +17,7 @@ const HistoryHiddenPrefix = "management/"
 // HistoryVisible reports whether an event type belongs to business history.
 // A HistoryReader that filters in its own storage must apply the same rule.
 func HistoryVisible(typ string) bool {
-	return typ != constants.SessionEventBoundarySnapshot && !strings.HasPrefix(typ, HistoryHiddenPrefix)
+	return typ != constants.SessionEventBoundarySnapshot && typ != constants.SessionEventSchema && !strings.HasPrefix(typ, HistoryHiddenPrefix)
 }
 
 // FilterHistory builds a history page from events ordered by Seq. It keeps

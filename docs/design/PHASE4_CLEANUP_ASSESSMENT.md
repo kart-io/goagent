@@ -49,18 +49,9 @@ GH_TOKEN=$KART_GH_TOKEN gh search code --owner kart-io <symbol>   # 无 403，�
 - `IMPORT_LAYERING.md` 中"harness/env 无内部依赖"已在本轮更正。
 - `docs/architecture/current-state.md:140` 记录的"ARCHITECTURE 依赖图与代码不符"现已修复，该行不在本轮允许改动范围，需 owner 处理。
 
-## 2. ARCH-004：PlanWorkspace 与 taskspace ClassPlan
+## 2. ARCH-004：计划工作区与 taskspace ClassPlan
 
-结论：职责不同，不是重复，不需要迁移。
-
-| | `core/state` `PlanWorkspace` | `core/taskspace` `ClassPlan` |
-|---|---|---|
-| 形态 | 带依赖的类型化步骤 DAG | 自由文本条目（`plan/todos`、`plan/approved`），上限 64KB |
-| 不变量 | 已完成、待评审步骤不可被重规划重置或移除；依赖步骤不能同时运行 | 仅 `plan/approved` 为 System 键，模型不可写 |
-| 所有者 | `workflow.PlanExecutor`，经 `builder/plan_step.go` 适配 | 宿主的 `durable.Store` 命名空间，按任务划分 |
-| 持久化 | 有持久日志时存 `planState` 快照，步骤执行为持久操作 | 条目即存储，`Space.Release` 释放 |
-
-证据：`go list` 显示 `core/taskspace` 只依赖 `core/durable`，与 `core/state` 无导入关系；`PlanWorkspace` 的创建与使用只在 `workflow/plan.go` 与 `builder/plan_step.go`。`TASK_WORKSPACE.md` 已写明"`planning.Plan` 不进 Space，避免两份真相"。边界已写入 `ARCHITECTURE.md` 新增小节"计划状态与任务工作区的边界"。
+结论：`core/state` 的计划工作区已随无调用方的计划执行器一并删除，两者不再并存，不需要迁移。`core/taskspace` 的 `ClassPlan` 是唯一的计划条目存储。
 
 ## 3. ARCH-006：四套重试实现
 

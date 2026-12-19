@@ -73,7 +73,6 @@ flowchart TD
     builder --> llm
     builder --> core
     builder --> tools
-    builder --> workflow
     devtools --> core_observe
     devtools --> core
     devtools --> workflow
@@ -144,9 +143,9 @@ flowchart TD
 | 4 | `memory` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`core/budget`、`core/durable`、`core/session`、`llm`、`store` |
 | 4 | `observability` | `errors`、`internal`、`core/observe` |
 | 4 | `tools` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`cache`、`core/state`、`internal`、`skills`、`tools/toolargs`、`utils`、`core/budget`、`core/durable`、`core/observe`、`core/taskspace`、`harness`、`core` |
-| 4 | `workflow` | `codec`、`constants`、`errors`、`interfaces`、`core/state`、`core/budget`、`core/durable`、`core/observe`、`core` |
+| 4 | `workflow` | `codec`、`constants`、`errors`、`interfaces`、`core/budget`、`core/durable`、`core/observe`、`core` |
 | 5 | `a2a` | `codec`、`constants`、`errors`、`interfaces`、`core/durable`、`tools` |
-| 5 | `builder` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`core/usage`、`internal`、`tools/toolargs`、`core/budget`、`core/durable`、`core/middleware`、`core/observe`、`core/session`、`llm`、`core`、`tools`、`workflow` |
+| 5 | `builder` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`core/usage`、`internal`、`tools/toolargs`、`core/budget`、`core/durable`、`core/middleware`、`core/observe`、`core/session`、`llm`、`core`、`tools` |
 | 5 | `devtools` | `codec`、`errors`、`core/observe`、`core`、`workflow` |
 | 5 | `mcp` | `codec`、`errors`、`interfaces`、`internal`、`core/durable`、`tools` |
 | 6 | `evaluation` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`core/budget`、`core/durable`、`llm`、`tools`、`workflow`、`builder` |
@@ -157,10 +156,9 @@ flowchart TD
 
 ## 值得注意的依赖
 
-- `builder → workflow` 只来自 `builder/plan_step.go:11`，用于把 Agent 适配成计划步骤。
 - `workflow` 不依赖 `tools`，所以图节点不会自动获得工具治理。
 - `tools → skills` 来自子包 `tools/skill`。
-- `tools → core/taskspace` 来自子包 `tools/taskspace`；`core/taskspace` 只依赖 `core/durable`，不依赖 `core/state`，与 `PlanWorkspace` 没有导入关系（见 [ARCHITECTURE.md](ARCHITECTURE.md#计划状态与任务工作区的边界)）。
+- `tools → core/taskspace` 来自子包 `tools/taskspace`；`core/taskspace` 只依赖 `core/durable`，不依赖 `core/state`。
 - `harness/env` 导入 `internal/processgroup`，不是无内部依赖的叶子包。
 - `builder` 的非测试代码不依赖 `memory`，长期记忆由宿主接入。
 

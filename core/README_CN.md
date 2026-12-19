@@ -23,7 +23,7 @@
 
 ### State
 
-Agent 状态是 `core/state.UnifiedState`：目标锚点、带来源的机械参数与计划工作区，见 [core/state](state/README_CN.md)。
+Agent 状态是 `core/state.UnifiedState`：目标锚点、带来源的机械参数，见 [core/state](state/README_CN.md)。
 
 会话持久化与恢复使用 [core/session](session/README_CN.md) 的会话日志与 `core/durable`（builder 的 `Spec.Context.SessionLog`、`Spec.Identity.DurableScope`）。
 

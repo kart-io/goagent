@@ -72,7 +72,6 @@ agent, err := builder.Build(runCtx, builder.Spec{
 
 - 作用域：绑定的权限范围设置了 `ResourceScopes[ScopeKey]` 时，`ScopePath` 处的值必须与之相等，写回门禁沿用上文的权限绑定。
 - 已验收内容：`AcceptedPaths` 的字段必须由输入绑定从带 `Provenance.ReceiptRef` 的 Cell 注入；`ReceiptRef` 由宿主在验收通过后设置，或由门禁写在它写入的 Cell 上。模型自行给出的值会被拒绝。
-- 必需对象：`GoalAnchor.RequiredWrites` 列出目标必须写入的 Cell。设置了 `PlanConfig.State` 的 `workflow.PlanExecutor` 在计划完成时检查，有对象在 `state.WritebackScope` 中没有以它为目标的回执即以 `writeback_incomplete` 停止，手工填写的 `ReceiptRef` 不算；单次调用不要求覆盖整份清单。
 - 被阻断的调用以列出违规项的 `Rejected` 结果交还模型，模型可以修正重试；反复被拒由 `LoopExhaustedError` 或 `PreStep` 停止信号收尾。宿主要在首次阻断时中止，在 `OnResult` 中处理。
 - 门禁只在同一 Dispatcher 内串行化同幂等键或同目标的调用。多个进程写同一对象时，需要工具自身幂等，或经 harness `effects` 队列；回执中的幂等键摘要可供这些层共用。
 - 撤销句柄由工具返回，因为只有工具知道如何撤销外部副作用。工具没有返回时写入照常记录，裁决为 `applied_with_warnings`，而不是报失败引发重试。

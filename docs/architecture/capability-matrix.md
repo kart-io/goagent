@@ -28,7 +28,6 @@
 | 推理：生成计划 | Implemented | H | `H:planning/agent_planner.go:11` | `H:planning/graph_test.go:68` | 内核不提供，属既有决定 |
 | 行动：统一工具执行 | Implemented | 稳定 | `tools/dispatcher.go:337` | `tools/dispatcher_test.go:46`、`tools/dispatcher_test.go:100` | 裸工具不经过它，见 [current-state.md](current-state.md#裸工具) |
 | 反思：在线（工具错误反馈、输出校验） | Implemented | 稳定 | `builder/output_validation.go:12` | `builder/tool_error_feedback_test.go:51`、`builder/output_validation_test.go:25` | — |
-| 反思：对抗评审 | Implemented | 实验 | `multiagent/adversarial.go:84` | `multiagent/adversarial_test.go:165` | 手写循环，未用 `workflow.Graph` |
 | 反思：离线记忆反思 | Implemented | 实验 | `memory/worker.go:908` | `memory/memory_test.go:538` | — |
 
 ### 记忆
@@ -78,16 +77,15 @@
 |------|------|--------|------|------|------|
 | Chain / Branch / Loop | Implemented | 稳定 | `workflow/graph.go` | `workflow/graph_test.go:27`、`workflow/graph_test.go:56` | — |
 | Parallel | Implemented | 稳定 | `workflow/parallel.go:40` | `workflow/parallel_test.go:26` | — |
-| 计划 DAG 与环检测 | Implemented | 稳定 / H | `core/state/planes.go:536`、`H:planning/validate.go:220` | `core/state/planes_test.go:107`、`H:planning/validate_test.go:15` | 两套实现 |
+| 计划 DAG 与环检测 | Implemented | H | `H:planning/validate.go:220` | `H:planning/validate_test.go:15` | — |
 | 计划校验：能力、权限、预算、风险 | Partial | H | `H:planning/validate.go` | `H:planning/validate_test.go:15` | harness 校验成员、能力、输入引用、输出契约、验收覆盖；两套都没有风险等级和按步骤预算 |
-| 就绪调度与并发上限 | Implemented | 稳定 / H | `workflow/plan.go:385`、`H:planning/ready.go:251` | `workflow/plan_test.go:436`、`H:planning/ready_test.go:92` | 两套实现 |
+| 就绪调度与并发上限 | Implemented | H | `H:planning/ready.go:251` | `H:planning/ready_test.go:92` | — |
 | 步骤自动重试与退避 | Partial | 稳定 / H | `builder/loop_hooks.go:158` | `H:planning/ready_test.go:92` | 模型请求能退避重试；计划步骤只有 harness 的尝试次数上限，没有退避 |
-| 单步超时 | Partial | 稳定 | `builder/config_options.go:78`、`multiagent/handoff_tools.go:35` | `workflow/plan_test.go:608` | 计划执行器没有超时字段，由步骤自己的 Agent 配置 |
-| 取消 | Implemented | 稳定 | `workflow/execute.go`、`workflow/plan.go:385` | `workflow/parallel_test.go:175`、`workflow/durable_test.go:378` | 只能取消整个 Run，没有单步取消 API |
-| 重规划 | Implemented | 稳定 / H | `workflow/plan.go:559`、`H:planning/replan.go:16` | `core/state/planes_test.go:128`、`H:planning/replan_test.go:22` | 两套实现 |
-| 计划 Revision | Partial | H | `H:planning/replan.go:16` | `H:planning/replan_test.go:22` | 旧版任务清单不留存；`PlanExecutor` 没有 Revision |
-| 已完成步骤不重跑 | Implemented | 稳定 / H | `core/state/planes.go:417`、`H:planning/replan.go:198` | `core/state/planes_test.go:128`、`H:planning/replan_test.go:22` | — |
-| 步后验收 | Implemented | 稳定 | `interfaces/probe.go:48`、`workflow/plan.go:507` | `workflow/plan_test.go:456` | 四个仓库都没有 Probe 的生产实现 |
+| 单步超时 | Partial | 稳定 | `builder/config_options.go:78`、`multiagent/handoff_tools.go:35` | `H:planning/ready_test.go:92` | 由步骤自己的 Agent 配置 |
+| 取消 | Implemented | 稳定 | `workflow/execute.go` | `workflow/parallel_test.go:175`、`workflow/durable_test.go:378` | 只能取消整个 Run，没有单步取消 API |
+| 重规划 | Implemented | H | `H:planning/replan.go:16` | `H:planning/replan_test.go:22` | — |
+| 计划 Revision | Partial | H | `H:planning/replan.go:16` | `H:planning/replan_test.go:22` | 旧版任务清单不留存 |
+| 已完成步骤不重跑 | Implemented | H | `H:planning/replan.go:198` | `H:planning/replan_test.go:22` | — |
 | 任务实体与队列 | Partial | 实验 | `management/types.go:107`、`management/worker.go:185` | `management/worker_recovery_paging_test.go:84` | 没有计划执行时间；Worker 槽位不会自动过期；只接 DurableGraph |
 
 ## 多 Agent
@@ -113,13 +111,12 @@
 | 持久操作（重放、对账） | Implemented | 稳定 | `core/durable/operation.go:335`、`tools/dispatcher_durable.go:48` | `core/durable/operation_test.go:229`、`tools/rejected_test.go:96` | — |
 | 图的检查点、恢复、迁移 | Implemented | 稳定 | `workflow/durable.go:126`、`workflow/resume.go:53`、`workflow/migration.go:35` | `workflow/durable_test.go:38`、`workflow/resume_test.go:166`、`workflow/migration_test.go:17` | — |
 | 并行节点的持久恢复 | Implemented | 稳定 | `workflow/durable_parallel.go` | `workflow/durable_parallel_test.go:176` | — |
-| 计划的持久恢复 | Implemented | 稳定 | `workflow/plan.go:385` | `workflow/plan_test.go:514` | `PlanExecutor` 没有生产调用方 |
 | 会话日志与回退 | Implemented | 稳定 | `core/session/recorder.go:22`、`core/session/recorder.go:309` | `core/session/session_test.go:349`、`builder/session_state_test.go:72` | — |
 | 租约存储 | Implemented | 稳定 | `core/durable/leasestore` | `core/durable/leasestore/mem_test.go:247` | `management.Worker` 没有使用它 |
 | LLM 接口 | Implemented | 稳定 | `llm/client.go:18`、`llm/stream_client.go:18` | `llm/complete_test.go:32`、`llm/complete_test.go:58` | — |
 | MCP 客户端 | Implemented | 稳定 | `mcp/remote/client.go:79` | `mcp/remote/client_test.go:21` | — |
 | MCP 服务端 | Implemented | 实验 | `management/mcpserver/server.go:58` | `management/protocol/regression_test.go:51`、`management/protocol/integration_test.go:181` | — |
-| 可观测 | Implemented | 稳定 | `core/observe/event.go:43` | `core/observe/log_test.go:63` | `PlanExecutor` 自身不发事件 |
+| 可观测 | Implemented | 稳定 | `core/observe/event.go:43` | `core/observe/log_test.go:63` | — |
 
 ## 治理
 

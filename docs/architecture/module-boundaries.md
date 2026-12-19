@@ -42,7 +42,6 @@
 ## 必须保持的约束
 
 - 模型输出不能直接修改执行状态。计划变更要先通过校验，再写入状态。
-- 已完成的步骤不能被重规划改写（`core/state/planes.go:417`）。
 - 存储、预算和权限范围由宿主创建和关闭，框架不隐式创建。
 - goagent 不能导入 goagent-harness 和 goagent-contrib，由 `scripts/apicheck` 检查。
 - 新增顶层目录前，先在 `scripts/apicheck/main.go` 的 `layers` 中声明所在层。
@@ -51,6 +50,5 @@
 
 - 图拓扑的成员默认不收窄权限；需要时用 `multiagent.IsolatedStep` 包装（审计之后新增）。
 - 裸工具绕过 Dispatcher 的审批、吊销和依赖参数的授权（调用时的作用域复查和污点检查已在审计后补上）。
-- 计划执行同时存在于 goagent 与 goagent-harness，没有说明何时用哪一套（压缩已在审计后合并到 `contextpolicy`）。
 
 详情见 [current-state.md](current-state.md)。

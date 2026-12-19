@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, structured handoff and subagent isolation (`HandoffPacket`, `RouteHandoff`, `IsolateMember`, `IsolatedStep`, `HandoffTools`), and independent adversarial review (`NewAdversarialReview`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
+The `multiagent` package provides, on top of `workflow`, three graph constructors (`Sequential`, `Loop`, `RouterSupervisor`), a parallel combinator `ParallelStep`, structured handoff and subagent isolation (`HandoffPacket`, `IsolateMember`, `IsolatedStep`, `HandoffTools`). The constructors return an uncompiled `*workflow.Graph[T]`; the host chooses `Compile` or `CompileDurable` itself, and durable semantics are inherited directly from `workflow`. This package adds no runtime, scheduler, or message delivery.
 
 Graph start/end and the route-finish marker are all imported from `github.com/kart-io/goagent/constants`, as `WorkflowStart`, `WorkflowEnd`, and `MultiagentFinish`; the old `workflow.START/END` and `multiagent.Finish` entry points have been removed.
 
@@ -13,7 +13,6 @@ This package has the same name as the old `multiagent` removed in v0.17, but its
 | Scenario | Pattern | Key points |
 |---|---|---|
 | S1 Ticket triage | `RouterSupervisor` + typed `Next` | Host routing reads the structured route written by the triage Step; `MaxRounds` limits how many times members run |
-| S2 Reply writing and review | `Loop` or `NewAdversarialReview` | `Until` reads the review verdict; `MaxIterations` is a hard cap; C3 enforces declared Critic independence |
 | S3 Parallel multi-source lookup | `ParallelStep` inside `Sequential` | `Clone` deep-copies T, `Merge` receives all `[]workflow.BranchResult[T]` including failures |
 | S4 Fixed pipeline | `Sequential` + `AgentStep` | Typed state; an error returned by `out` fails the node |
 | S5 Approval of high-risk operations | `RouterSupervisor`, with the refund member as a custom `Step.Run` | Split into register → review → execute, each segment pinned by a durable operation |
@@ -67,12 +66,11 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 - The fallback Step ends the run after it executes. The state it receives includes the invalid output, which it can use to hand off to a human. Without a fallback, `ErrInvalidRoute` is terminal for that run ID; reprocess with a new run ID and a new root budget.
 - This package does not "ask once more": when needed, write that into the Supervisor Step itself.
 
-## Structured Handoff (C4), Isolation (C5), and Adversarial Review (C3)
+## Structured Handoff (C4) and Isolation (C5)
 
-- **`HandoffPacket` & `RouteHandoff`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `RouteHandoff` enforces `RolePolicy.CanHandoffTo` (returning `ErrHandoffDenied`) and escalates cycles (`ToRole` in `Visited`) or `MaxHops` exhaustion with `Status=HandoffEscalated` and `ErrHandoffEscalated`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
+- **`HandoffPacket`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
 - **`IsolationPolicy` and `IsolateMember`**: `Member` embeds `IsolationPolicy` (`RoleScope`, `IsolateEnv`, `RevokeGrants`), and `IsolatedStep` takes the same type. `IsolateMember(ctx, name, policy, delegated)` narrows authority to `ParentScope ∩ RoleScope ∩ delegated`, appends `name` to `Principal.DelegationChain`, runs optional `IsolateEnv`, and revokes temporary grants (`RevokeGrants`) on exit or failure.
 - **`IsolatedStep`**: applies the same isolation to a graph node. Steps otherwise run with the caller's full authority. See [Isolating graph nodes](#isolating-graph-nodes).
-- **`NewAdversarialReview`**: enforces declared independence between Generator and Critic (distinct `GeneratorClientID`/`CriticClientID`, or `IndependentDataSource` / `IndependentRuleSet`). Non-trivial outputs receiving zero issues are flagged `VerdictSuspicious`; blocking issues feed back into `RejectedPaths` for subsequent rounds (`MaxRounds > 1`); every round emits an `observe` event (`adversarial_review`, `issues_per_turn=<n>`).
 
 ### Isolating graph nodes
 

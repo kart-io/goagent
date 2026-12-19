@@ -2,7 +2,7 @@
 
 [English](MULTI_AGENT_PATTERNS.md) | [中文](MULTI_AGENT_PATTERNS_CN.md)
 
-`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、结构化交接与子代理隔离（`HandoffPacket`、`RouteHandoff`、`IsolateMember`、`IsolatedStep`、`HandoffTools`）以及独立对抗评审（`NewAdversarialReview`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
+`multiagent` 包在 `workflow` 之上提供三个图构造器（`Sequential`、`Loop`、`RouterSupervisor`）、并行组合件 `ParallelStep`、结构化交接与子代理隔离（`HandoffPacket`、`IsolateMember`、`IsolatedStep`、`HandoffTools`）。构造器返回未编译的 `*workflow.Graph[T]`，宿主自己选择 `Compile` 或 `CompileDurable`，持久语义直接继承 `workflow`。本包不新增运行时、调度器或消息投递。
 
 图起止和路由完成标识统一导入 `github.com/kart-io/goagent/constants`，使用 `WorkflowStart`、`WorkflowEnd` 和 `MultiagentFinish`；原 `workflow.START/END` 与 `multiagent.Finish` 入口已删除。
 
@@ -13,7 +13,6 @@
 | 场景 | 模式 | 要点 |
 |---|---|---|
 | S1 工单分流 | `RouterSupervisor` + 类型化 `Next` | 宿主路由读取分流 Step 写回的结构化路由结论；`MaxRounds` 限制成员执行次数 |
-| S2 回复写作与评审 | `Loop` 或 `NewAdversarialReview` | `Until` 读取评审结论；`MaxIterations` 是硬上限；C3 强校验独立性声明 |
 | S3 多源并行查询 | `Sequential` 中放 `ParallelStep` | `Clone` 深拷贝 T，`Merge` 接收含失败分支在内的全部 `[]workflow.BranchResult[T]` |
 | S4 固定流水线 | `Sequential` + `AgentStep` | 类型化状态；`out` 返回错误即节点失败 |
 | S5 高风险操作审批 | `RouterSupervisor`，退款成员为自定义 `Step.Run` | 登记 → 审核 → 执行分段，每段由持久操作固定 |
@@ -67,12 +66,11 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 - 兜底 Step 执行后结束，它收到的状态里有无效的那次输出，可据此转人工。没有配置兜底时，`ErrInvalidRoute` 对该运行 ID 是终态，换运行 ID 与新根预算重新处理。
 - 本包不做“重问一次”：需要时写进 Supervisor Step 自身。
 
-## 结构化交接（C4）、隔离（C5）与独立对抗评审（C3）
+## 结构化交接（C4）与隔离（C5）
 
-- **`HandoffPacket` 与 `RouteHandoff`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`RouteHandoff` 校验 `RolePolicy.CanHandoffTo` 白名单（不通过返 `ErrHandoffDenied`），遇回环或超出 `MaxHops` 标为 `HandoffEscalated` 并返回 `ErrHandoffEscalated`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
+- **`HandoffPacket`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
 - **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`IsolatedStep` 也使用同一类型。`IsolateMember(ctx, name, policy, delegated)` 把权限按 `ParentScope ∩ RoleScope ∩ delegated` 收缩，并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
 - **`IsolatedStep`**：对图节点做同样的隔离。没有包装的 Step 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
-- **`NewAdversarialReview`**：构造时强校验独立性来源（不同 `GeneratorClientID`/`CriticClientID`，或声明 `IndependentDataSource`/`IndependentRuleSet`）。非平凡产出零问题标为 `VerdictSuspicious`；阻断问题写入 `RejectedPaths` 交 Generator 修订后复审；每轮向 `observe` 写 `adversarial_review` 事件（`issues_per_turn=<n>`）。
 
 ### 隔离图节点
 

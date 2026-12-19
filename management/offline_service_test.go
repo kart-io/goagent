@@ -155,22 +155,24 @@ func TestOfflineSessionPreparationAndForkPrefix(t *testing.T) {
 	require.Equal(t, "management/session", events[0].Type)
 	_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "no-boundary", SessionID: se.ID, ExpectedRevision: se.Revision})
 	require.ErrorIs(t, err, mg.ErrManagementInvalid)
+	schema, err := session.NewSchemaEvent()
+	require.NoError(t, err)
 	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "一"})
 	require.NoError(t, err)
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})
 	require.NoError(t, err)
 	aborted, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Aborted: true})
 	require.NoError(t, err)
-	aborted.Surface = &session.Surface{Start: 4, End: 4}
-	_, err = f.Sessions.Append(ctx, se.LogID, 1, start, end, start, aborted)
+	aborted.Surface = &session.Surface{Start: 5, End: 5}
+	_, err = f.Sessions.Append(ctx, se.LogID, 1, schema, start, end, start, aborted)
 	require.NoError(t, err)
-	_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "aborted", SessionID: se.ID, UpTo: 5, ExpectedRevision: se.Revision})
+	_, err = f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "aborted", SessionID: se.ID, UpTo: 6, ExpectedRevision: se.Revision})
 	require.ErrorIs(t, err, mg.ErrManagementInvalid)
 	r := mg.ForkSessionRequest{IdempotencyKey: "fork", SessionID: se.ID, ExpectedRevision: se.Revision}
 	child, err := f.Service.ForkSession(ctx, f.Actor, r)
 	require.NoError(t, err)
 	require.Equal(t, "preparing", child.Status)
-	require.Equal(t, int64(3), child.ForkSeq)
+	require.Equal(t, int64(4), child.ForkSeq)
 	require.Equal(t, se.ID, child.ParentID)
 	require.Equal(t, se.Version, child.Version)
 	again, err := f.Service.ForkSession(ctx, f.Actor, r)
@@ -185,10 +187,10 @@ func TestOfflineSessionPreparationAndForkPrefix(t *testing.T) {
 	require.NoError(t, err)
 	branch, err := f.Sessions.Read(ctx, child.LogID, 0)
 	require.NoError(t, err)
-	require.Equal(t, source[:3], branch)
+	require.Equal(t, source[:4], branch)
 	extra, err := session.NewEvent("business/message", "独立分支")
 	require.NoError(t, err)
-	_, err = f.Sessions.Append(ctx, child.LogID, 3, extra)
+	_, err = f.Sessions.Append(ctx, child.LogID, 4, extra)
 	require.NoError(t, err)
 	sourceAfter, err := f.Sessions.Read(ctx, se.LogID, 0)
 	require.NoError(t, err)
@@ -330,13 +332,16 @@ func TestOfflineForkRejectsUnsafeSource(t *testing.T) {
 			ctx := context.Background()
 			f := mt.NewFixture(t)
 			se := f.ReadySession(t)
+			schema, err := session.NewSchemaEvent()
+			require.NoError(t, err)
 			start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: "一"})
 			require.NoError(t, err)
 			end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})
 			require.NoError(t, err)
-			turn := []session.Event{start, end}
+			turn := []session.Event{schema, start, end}
 			if mode == "日志结构无效" {
-				turn = turn[1:]
+				turn = turn[:1:1]
+				turn = append(turn, end)
 			}
 			_, err = f.Sessions.Append(ctx, se.LogID, 1, turn...)
 			require.NoError(t, err)

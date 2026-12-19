@@ -4,7 +4,7 @@
 
 术语：**工作区任务（SpaceTask）**指宿主给定、用于隔离 Space 的任务标识，与 `background.Task.ID`（调用级键）、planning 的 `Task.ID` 不是一回事。
 
-简称：G = goagent，H = goagent-harness。证据格式 `路径:行号`。新概念名为 **Space**（包 `taskspace`），以避开 `state.PlanWorkspace`（G:core/state/planes.go:341）与 `coding.Workspace`（H:tools/coding/workspace.go:28）。
+简称：G = goagent，H = goagent-harness。证据格式 `路径:行号`。新概念名为 **Space**（包 `taskspace`），以避开 `coding.Workspace`（H:tools/coding/workspace.go:28）。
 
 ## 1. 问题
 
@@ -265,7 +265,6 @@ flowchart TD
 | Space 内存放大对象或二进制 | 超限拒绝，大内容放文件，再登记为 artifact |
 | 条目物理删除 | finding、artifact 只追加；note、plan 覆盖；整体由 `Release` 清理 |
 | 订阅与事件推送 | 没有读者 |
-| 依赖 `PlanExecutor`、`state.PlanWorkspace` | ADR 2D 另行处理 |
 
 ## 9. 测试设计
 

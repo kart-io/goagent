@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
-	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -16,9 +14,8 @@ import (
 )
 
 type turnMemoryBinding struct {
-	raw          json.RawMessage
-	read         [][]string
-	recallPrefix string
+	raw  json.RawMessage
+	read [][]string
 }
 
 func (b *specBuilder) validateLongTermMemory() error {
@@ -45,21 +42,17 @@ func (a *ConfigurableAgent) turnMemory(ctx context.Context, stored json.RawMessa
 	if err != nil {
 		return ctx, nil, err
 	}
-	return boundCtx, &turnMemoryBinding{raw: raw, read: read, recallPrefix: m.RecallPrefix()}, nil
+	return boundCtx, &turnMemoryBinding{raw: raw, read: read}, nil
 }
 
-// deriveHistory 从会话日志推导历史；配置长期记忆时去掉升级前写入历史的召回块。
+// deriveHistory 从会话日志推导历史与本轮图片。
 func (t *sessionTurn) deriveHistory(events []session.Event) ([]llm.Message, error) {
 	history, err := session.DeriveMessages(events)
 	if err != nil {
 		return nil, err
 	}
-	if t.turnImages, err = sessionTurnImages(events); err != nil || t.memory == nil || t.memory.recallPrefix == "" {
-		return history, err
-	}
-	return slices.DeleteFunc(history, func(msg llm.Message) bool {
-		return msg.Role == constants.RoleUser && strings.HasPrefix(msg.Content, t.memory.recallPrefix)
-	}), nil
+	t.turnImages, err = sessionTurnImages(events)
+	return history, err
 }
 
 // memoryJob 返回在轮次结束后按绑定 raw 登记抽取任务的回调；未配置长期记忆或没有绑定时为 nil。

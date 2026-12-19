@@ -59,7 +59,7 @@ harness/env：工具使用的文件系统与命令执行能力接口
 
 ## 状态与持久化
 
-`core/state.UnifiedState` 是 Agent 状态（目标锚点、机械参数、计划工作区），只在进程内保留；开启 `Context.SessionState` 时随会话日志恢复。会话持久化与恢复使用 `core/session` 会话日志（`Context.SessionLog`）与 `core/durable` 持久操作（`Identity.DurableScope`）。
+`core/state.UnifiedState` 是 Agent 状态（目标锚点、机械参数），只在进程内保留；开启 `Context.SessionState` 时随会话日志恢复。会话持久化与恢复使用 `core/session` 会话日志（`Context.SessionLog`）与 `core/durable` 持久操作（`Identity.DurableScope`）。
 
 ## 扩展点
 

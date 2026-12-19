@@ -16,4 +16,4 @@ description: Designs recoverable durable operations (core/durable), append-only 
 
 - Build bounded graphs with `workflow.NewGraph[T]()` (`AddNode`, `AddRunnable`, `AddEdge`, `AddBranch`, `AddParallel`).
 - Use `Compile` for in-memory `*core.StreamRunnable[T, T]` and `CompileDurable` for resumable `DurableGraph`.
-- Reuse `multiagent` presets (`Sequential`, `Loop`, `RouterSupervisor`, `AdversarialReview`) before inventing ad-hoc orchestration loops.
+- Reuse `multiagent` presets (`Sequential`, `Loop`, `RouterSupervisor`) before inventing ad-hoc orchestration loops.

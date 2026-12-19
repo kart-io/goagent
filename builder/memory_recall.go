@@ -25,7 +25,7 @@ type recallSlot struct {
 	text string
 	// placeholder 是意图中代替召回消息的内容；日志中本步的引用子集为空时为空。
 	placeholder string
-	// index 是召回消息在组装后请求中的位置。
+	// index 是召回消息在组装后请求中的位置；Request 钩子之后可能偏移，只作首选位置。
 	index int
 }
 
@@ -88,7 +88,9 @@ func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s json.RawMessage
 	return slot, nil
 }
 
-// recallIntent 返回意图使用的消息：去掉召回消息（按正文相等认出），子集非空时在原位置放占位消息。
+// recallIntent 返回意图使用的消息：去掉召回消息，子集非空时在原位置放占位消息。
+// 先认 slot.index 处的召回正文，用户原文与召回同文时不误删；钩子增删消息使位置偏移时，退回按正文从后往前找（召回在本轮输入之后）。
+// 都找不到（钩子改写了召回）就保留正文，让意图不一致显式报冲突。
 func recallIntent(msgs []llm.Message, slot recallSlot) []llm.Message {
 	if slot.text == "" && slot.placeholder == "" {
 		return msgs
@@ -96,7 +98,13 @@ func recallIntent(msgs []llm.Message, slot recallSlot) []llm.Message {
 	out := slices.Clone(msgs)
 	at := min(slot.index, len(out))
 	if slot.text != "" {
-		if i := slices.IndexFunc(out, func(m llm.Message) bool { return m.Role == constants.RoleUser && m.Content == slot.text }); i >= 0 {
+		isRecall := func(m llm.Message) bool { return m.Role == constants.RoleUser && m.Content == slot.text }
+		i := at
+		if i == len(out) || !isRecall(out[i]) {
+			for i = len(out) - 1; i >= 0 && !isRecall(out[i]); i-- {
+			}
+		}
+		if i >= 0 {
 			at, out = i, slices.Delete(out, i, i+1)
 		}
 	}

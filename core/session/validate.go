@@ -20,7 +20,8 @@ import (
 //     Surface;
 //   - Surface appears only on history/rewrite, session/rewind and aborted
 //     turn/end, is required there, and covers earlier events only; a rewrite
-//     covers message events and a rewind ends right before itself.
+//     covers message events and a rewind ends right before itself;
+//   - session/schema carries a positive integer version.
 //
 // Event types it does not know are accepted with their data unchecked, but
 // they must not carry a Surface, since Derive would mask messages with it.
@@ -76,6 +77,7 @@ var eventRules = map[string]func(*validator, Event) string{
 	constants.SessionEventHistoryRewrite:   (*validator).rewrite,
 	constants.SessionEventRewind:           (*validator).rewind,
 	constants.SessionEventBoundarySnapshot: (*validator).boundary,
+	constants.SessionEventSchema:           (*validator).schema,
 }
 
 func (v *validator) check(seq int64, ev Event) string {

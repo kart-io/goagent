@@ -42,7 +42,6 @@ graph TD
     builder --> state[core/state]
     builder --> llm
     builder --> tools
-    builder --> workflow
 
     contextpolicy --> durable
     contextpolicy --> llm
@@ -74,7 +73,6 @@ graph TD
     workflow --> core
     workflow --> durable
     workflow --> observe
-    workflow --> state
     workflow --> budget
 
     multiagent --> workflow
@@ -109,19 +107,6 @@ graph TD
 
 该图由 `go list` 在基线 `2e565b2c` 得到，仅列非测试代码的直接依赖，节点按 `scripts/apicheck` 的分层前缀合并，完整清单见 [依赖图](dependency-graph.md)。`builder` 不依赖 `memory`，`core` 根包不依赖 `core/state`（唯一来源是 `core/middleware`），`execution` 不导入根 `core`。
 
-### 计划状态与任务工作区的边界
-
-两处都叫“计划”，职责不同，不合并：
-
-| | `core/state` 的 `PlanWorkspace` / `PlanStep` | `core/taskspace` 的 `ClassPlan` |
-|---|---|---|
-| 内容 | 带依赖的类型化步骤 DAG，含账本不变量（已完成或待评审的步骤不能被重规划重置或移除） | 模型或宿主写入的自由文本条目，如 `plan/todos`、`plan/approved` |
-| 所有者 | `workflow.PlanExecutor`（`builder/plan_step.go` 适配） | 宿主持有的 `durable.Store` 命名空间，按任务划分 |
-| 持久化 | 有持久日志时随 `planState` 快照落盘；步骤执行是持久操作 | 条目本身即存储，`Space.Release` 释放 |
-| 读者 | 执行器按依赖调度 | 模型通过 `tools/taskspace` 读写，审批文本由 System 键保护 |
-
-`core/taskspace` 与 `PlanWorkspace` 之间没有导入关系，也不共享状态。让执行器消费 taskspace 里的待办会引入第二份真相，因此 `planning.Plan` 不进 Space，见 [任务工作区设计](../design/TASK_WORKSPACE.md)。
-
 `scripts/apicheck` 强制执行的导入边界见 [导入层级说明](IMPORT_LAYERING.md)。
 
 ## 包职责
@@ -132,7 +117,7 @@ graph TD
 | `interfaces` | 共享接口：`Tool`、`ToolInput/ToolOutput`、`DocumentRetriever` 等 |
 | `errors` | 统一错误码、不可变固定哨兵、文案、上下文字段及业务错误构造函数（含 panic 错误） |
 | `core` | `Runnable[I,O]`、`StreamRunnable`、`RunnableFunc`、ctx 上的 panic 钩子（`WithPanicHook`） |
-| `core/state` | 共享状态类型与 `PlanWorkspace` / `PlanStep`（由 `workflow` 的计划执行器使用） |
+| `core/state` | 共享状态类型（`UnifiedState`、`GoalAnchor`、`MechanicalState`） |
 | `core/taskspace`、`tools/taskspace` | 按任务隔离的工作区（plan、notes 等分类），由宿主的 `durable.Store` 承载，`tools/taskspace` 提供模型侧工具 |
 | `core/durable` | 显式、带版本的持久操作：`Do`、`Runner`、`Store`（`FileStore`）、等待与审批 |
 | `core/session` | 追加写会话事件日志：`Store`（`MemoryStore`/`FileStore`）、`DeriveMessages`、`DurableStore` |
@@ -150,7 +135,7 @@ graph TD
 | `tools/policy`、`tools/spill` | 按工具名/命令前缀的权限规则；超长结果落盘与 `read_spill` |
 | `llm`、`llm/providers` | 模型客户端接口与能力接口（`Client`、`ToolStreamClient` 等）、各提供方实现；`llm/internal/common` 是仅供 `llm/...` 使用的内部共享实现 |
 | `workflow` | 类型化有界控制流图 `Graph[T]`，`Compile` / `CompileDurable` |
-| `multiagent` | 多 Agent 预置模式与隔离契约：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，结构化交接（`HandoffPacket` / `RouteHandoff`）、子代理隔离与 `HandoffTools`，以及独立对抗评审 `AdversarialReview` |
+| `multiagent` | 多 Agent 预置模式与隔离契约：`Sequential`、`Loop`、`RouterSupervisor` 构造器，`ParallelStep`、`AddStep`、`GuardRoute`，结构化交接（`HandoffPacket`）、子代理隔离与 `HandoffTools` |
 | `execution` | 宿主装配：`Scope` 组合 RunID、会话、日志、预算、期限与观察者 |
 | `management`（含 `httpapi`、`mcpserver`、`a2a`、`protocol`） | 可嵌入宿主的管理服务：Agent 注册与配置发布、Session/Fork、Task、审批与运行观测，及 HTTP/MCP/A2A 接入 |
 | `a2a/remote` | 远程 A2A Agent 客户端适配 |

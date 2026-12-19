@@ -3,7 +3,6 @@ package builder
 import (
 	"context"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,45 +131,18 @@ func TestLongTermMemoryAbortedTurnUsesStartBinding(t *testing.T) {
 	require.Error(t, err)
 	_, err = agent.AsRunnable().Invoke(bob, "第二轮")
 	require.NoError(t, err)
-	first := sessionEvents(t, log, "s")[0].Seq
+	var first int64
+	for _, ev := range sessionEvents(t, log, "s") {
+		if ev.Type == constants.SessionEventTurnStart {
+			first = ev.Seq
+			break
+		}
+	}
 	job, ok, err := m.Job(alice, "s/"+strconv.FormatInt(first, 10))
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []string{"t1", "alice"}, job.Namespace)
 	require.True(t, job.Aborted)
-}
-
-// 写入一条升级前的召回块：推导历史时被去掉。
-func TestLongTermMemoryFiltersLegacyRecallBlocks(t *testing.T) {
-	log := session.NewMemoryStore()
-	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
-	m, _ := newTestMemory(t, ctx)
-	var legacy []session.Event
-	for _, item := range []struct {
-		typ  string
-		data any
-	}{
-		{constants.SessionEventTurnStart, session.TurnStart{Input: "旧问题"}},
-		{constants.SessionEventUserMessage, session.MessageData{Message: llm.UserMessage(memory.RecallPrefix + "旧召回")}},
-		{constants.SessionEventUserMessage, session.MessageData{Message: llm.UserMessage("旧问题")}},
-		{constants.SessionEventAssistantMessage, session.MessageData{Message: llm.Message{Role: "assistant", Content: "旧回答"}}},
-		{constants.SessionEventTurnEnd, session.TurnEnd{Answer: "旧回答"}},
-	} {
-		ev, err := session.NewEvent(item.typ, item.data)
-		require.NoError(t, err)
-		legacy = append(legacy, ev)
-	}
-	_, err := log.Append(ctx, "s", 0, legacy...)
-	require.NoError(t, err)
-
-	model := newScriptModel(answer("好的"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log, LongTermMemory: m}})
-	require.NoError(t, err)
-	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
-	require.NoError(t, err)
-	for _, msg := range model.request(0).Messages {
-		require.NotContains(t, msg.Content, "旧召回")
-	}
 }
 
 // memory_save 写入轮次绑定的写命名空间。
@@ -301,34 +273,6 @@ func TestLongTermMemoryRequestHookChangingRecallBreaksResume(t *testing.T) {
 	}
 }
 
-// G0 写下的持久运行（召回快照为 memory-recall/1，轮次绑定没有作用域）在 G1 下恢复：意图不变，已完成的第 0 步从日志回放，
-// 召回为空。日志由 a4f09197 运行与上面相同的用例、在第 1 步崩溃后导出。
-func TestLongTermMemoryResumesG0Journal(t *testing.T) {
-	data, err := os.ReadFile("testdata/g0_durable_recall_session.json")
-	require.NoError(t, err)
-	var events []session.Event
-	require.NoError(t, json.Unmarshal(data, &events))
-	store := session.NewMemoryStore()
-	_, err = store.Append(context.Background(), "s", 0, events...)
-	require.NoError(t, err)
-	require.Equal(t, events, sessionEvents(t, store, "s"), "按原序号载入")
-
-	ns := memory.WithNamespace(context.Background(), "t1", "alice")
-	m, _ := newTestMemory(t, ns, "用户喜欢喝美式咖啡")
-	dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
-	require.NoError(t, err)
-	resumed := newScriptModel(answer("推荐美式"))
-	agent, err := Build(context.Background(), Spec{Client: resumed, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "memory"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store, LongTermMemory: m}})
-	require.NoError(t, err)
-	journal := session.DurableStore(store, "s")
-	out, err := agent.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ns, "run-1"), journal), "推荐一杯咖啡")
-	require.NoError(t, err, "G0 日志的意图在 G1 下不变")
-	require.Equal(t, "推荐美式", out.Result)
-	require.Equal(t, 1, resumed.count(), "第 0 步从日志回放")
-	_, found := recallIn(resumed.request(0).Messages)
-	require.False(t, found, "memory-recall/1 的快照恢复时召回为空")
-}
-
 func TestRecallIntentDependsOnlyOnJournal(t *testing.T) {
 	history := []llm.Message{llm.UserMessage("问题")}
 	ctxMsg := llm.SystemMessage("运行上下文")
@@ -346,4 +290,61 @@ func TestRecallIntentDependsOnlyOnJournal(t *testing.T) {
 	require.Equal(t, a, gone, "恢复时召回消息消失，意图不变")
 	require.Equal(t, []llm.Message{history[0], llm.UserMessage("P"), ctxMsg}, a)
 	require.Equal(t, with(""), recallIntent(with(""), recallSlot{index: 1}), "子集为空时没有占位消息")
+}
+
+// 召回消息先按位置、再按正文识别：同文用户原文不被误删，钩子造成的位移不导致误删，被改写的召回留在意图里。
+func TestRecallIntentLocatesRecall(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msgs []llm.Message
+		slot recallSlot
+		want []llm.Message
+	}{
+		{
+			"召回正文与用户原文相同",
+			[]llm.Message{llm.UserMessage("同文"), llm.UserMessage("同文"), llm.SystemMessage("上下文")},
+			recallSlot{text: "同文", placeholder: "P", index: 1},
+			[]llm.Message{llm.UserMessage("同文"), llm.UserMessage("P"), llm.SystemMessage("上下文")},
+		},
+		{
+			"召回消息在末尾",
+			[]llm.Message{llm.UserMessage("问题"), llm.UserMessage("召回")},
+			recallSlot{text: "召回", index: 1},
+			[]llm.Message{llm.UserMessage("问题")},
+		},
+		{
+			"无召回正文时保留同文用户消息",
+			[]llm.Message{llm.UserMessage("同文"), llm.UserMessage("同文")},
+			recallSlot{placeholder: "P", index: 1},
+			[]llm.Message{llm.UserMessage("同文"), llm.UserMessage("P"), llm.UserMessage("同文")},
+		},
+		{
+			"位置处是召回时优先按位置，不取靠后的同文消息",
+			[]llm.Message{llm.UserMessage("同文"), llm.UserMessage("同文")},
+			recallSlot{text: "同文", placeholder: "P", index: 0},
+			[]llm.Message{llm.UserMessage("P"), llm.UserMessage("同文")},
+		},
+		{
+			"钩子在召回前插入消息时按正文找回",
+			[]llm.Message{llm.SystemMessage("钩子"), llm.UserMessage("问题"), llm.UserMessage("召回"), llm.SystemMessage("上下文")},
+			recallSlot{text: "召回", placeholder: "P", index: 1},
+			[]llm.Message{llm.SystemMessage("钩子"), llm.UserMessage("问题"), llm.UserMessage("P"), llm.SystemMessage("上下文")},
+		},
+		{
+			"召回被改写时保留正文",
+			[]llm.Message{llm.UserMessage("问题"), llm.UserMessage("召回（已审阅）")},
+			recallSlot{text: "召回", placeholder: "P", index: 1},
+			[]llm.Message{llm.UserMessage("问题"), llm.UserMessage("P"), llm.UserMessage("召回（已审阅）")},
+		},
+		{
+			"位置越界时不删除",
+			[]llm.Message{llm.UserMessage("问题")},
+			recallSlot{text: "召回", index: 5},
+			[]llm.Message{llm.UserMessage("问题")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, recallIntent(tc.msgs, tc.slot))
+		})
+	}
 }

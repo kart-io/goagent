@@ -73,6 +73,14 @@ type TokenUsage = interfaces.TokenUsage
 type MessageData struct {
 	Message llm.Message `json:"message"`
 	Tool    *ToolMeta   `json:"tool,omitzero"`
+	// Kind is persisted here because llm.Message does not serialize it.
+	Kind llm.Kind `json:"kind,omitzero"`
+}
+
+// entry 把消息数据还原为带 Kind 的条目。
+func (d MessageData) entry(seq int64) Entry {
+	d.Message.Kind = d.Kind
+	return Entry{Seq: seq, Message: d.Message, Tool: d.Tool}
 }
 
 // ToolMeta is the result information of one tool call, used for export
@@ -164,14 +172,14 @@ func applyDerivedEvent(entries []Entry, ev Event) ([]Entry, error) {
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
 			return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
 		}
-		added = []Entry{{Seq: ev.Seq, Message: d.Message, Tool: d.Tool}}
+		added = []Entry{d.entry(ev.Seq)}
 	case constants.SessionEventHistoryRewrite:
 		var d RewriteData
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
 			return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
 		}
 		for _, m := range d.Messages {
-			added = append(added, Entry{Seq: ev.Seq, Message: m.Message, Tool: m.Tool})
+			added = append(added, m.entry(ev.Seq))
 		}
 	}
 	if ev.Surface != nil {
@@ -222,7 +230,7 @@ func Archived(events []Event) ([]Entry, error) {
 			return nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
 		}
 		if b, err := json.Marshal(d.Message); err != nil || !shown[string(b)] {
-			out = append(out, Entry{Seq: ev.Seq, Message: d.Message, Tool: d.Tool})
+			out = append(out, d.entry(ev.Seq))
 		}
 	}
 	return out, nil

@@ -19,7 +19,7 @@
    - 模型请求的意图用"本步引用"的摘要代替召回正文。
    - 引用绑定命名空间。
    - 抽取跳过记忆工具。
-   - 从历史中过滤掉升级前遗留的召回块。
+   - 升级前遗留的召回块不再过滤：这类日志没有 schema 事件，会话打开时被 `ErrSessionSchema` 拒绝（R1-1）。
 2. **G1 存储**
    - 只依赖 `durable.Store` 与 `durable.Scoped` 接口，每个命名空间一份快照，用 `Lock → Load → Save` 修改。
    - `Purge` 切换到随机生成的新作用域；旧作用域先进入待删除列表，再用 `RemoveScope` 删除，删除可以重复执行。
@@ -47,7 +47,7 @@
 | 由它派生的关系、实体名称与别名、合并记录、反思、社区摘要 | 失效、删除或重算，不再召回，也不再在实体判重时发给模型 | 同上 | G2 |
 | 抽取任务 | 在遗忘之前开始的轮次，其任务会被丢弃 | 旧作用域中的任务随之删除；`Purge` 之前开始的轮次，其任务会被丢弃 | G1、G2 |
 | 向量索引 | 只采用与当前版本一致的向量；过期的键会被清理 | 旧作用域的索引空间被清空；崩溃后可能残留孤儿向量，由 `Reindex` 清理 | G1 |
-| 自动召回块 | 不进入会话日志与持久日志；恢复时不会把它发给模型；历史中升级前遗留的召回块会被过滤 | 同左 | G0 |
+| 自动召回块 | 不进入会话日志与持久日志；恢复时不会把它发给模型；升级前遗留召回块的日志被 schema 门禁拒绝，不再过滤 | 同左 | G0 |
 | 已经进入对话的副本：模型回答、`memory_search` 等工具的输出 | **不在承诺范围内**。彻底删除需要宿主删除对应的会话与运行 | 同左 | 宿主 |
 | 删除提交前已组装好的模型请求，以及它的原样重试 | 不撤回。删除以提交为界，之后组装的请求不再包含被删内容 | 同左 | — |
 | 模型调用缓存 | `Forget`、`Rewound`、`Purge` 之后逻辑上不可达；物理删除按 `Erase` 模式执行，`EraseRequired` 下在 `EraseWithin` 内完成；失败时以 TTL 为上限 | 同左 | builder |
@@ -65,11 +65,11 @@
 
 结果是召回块成了历史的一部分，后续每次请求都会继续携带它。压缩之类的 PreStep 可能改写它，但不能保证删除。恢复运行时，旧召回块还会从持久日志里回放。
 
-Worker 抽取时会按 `RecallPrefix` 前缀跳过召回块（`memory/worker.go` 的 `renderTurn`），所以抽取本身不会重复记录。
+G0 之前，Worker 抽取时按 `RecallPrefix` 前缀跳过召回块（`memory/worker.go` 的 `renderTurn`）。召回块不再进入日志后，这个跳过已删除（R1-1）。
 
 ### 1.2 被删内容会经其他途径重新抽取
 
-- `renderTurn` 只过滤 `RecallPrefix`，`memory_search` 的工具结果照常进入抽取的对话记录。
+- G0 之前 `renderTurn` 只过滤 `RecallPrefix`，`memory_search` 的工具结果照常进入抽取的对话记录。
 - 模型回答中复述了召回的内容，这些内容也会被抽取。
 - 模型在 `Purge` 之后调用 `memory_save`，写入的是 `Purge` 之前看到的内容。
 - RequestError 钩子拿到的消息里含有召回块（`builder/loop_hooks.go` 的 `RequestFailure.Messages`）。压缩功能的 `Recover` 会把它写进摘要，作为替换消息返回（`builder/compaction.go`），召回内容由此进入后续消息。
@@ -170,7 +170,7 @@ type TurnMemory struct {
 7. **RequestError 钩子**：把消息交给钩子之前，先去掉召回消息；钩子返回替换消息后重新组装时，再把召回块插回去。这样压缩等恢复逻辑不会把召回内容写进摘要。
 8. **恢复时的重发**：沿用现有策略。已完成的模型操作按意图哈希回放；被中断的模型操作，只有 `InterruptedModelResends` 大于 0 才会重发（`builder/model_call.go`），否则仍按原样报错。删除不会带来新的恢复失败，但也不改变原有的恢复限制。
 9. **抽取跳过记忆工具**：`renderTurn` 按 assistant 消息的 `ToolCalls` 和 `MessageData.Tool.Name`，跳过记忆工具（`memory_search`、`memory_save`、`memory_forget`）的调用和结果。同一条 assistant 消息里的普通正文照常保留。
-10. **过滤遗留的召回块**：从会话日志推导历史时（`builder/session_log.go`），去掉以 `RecallPrefix` 开头的 user 消息，止住升级前已经写进历史的召回块。
+10. **遗留的召回块**：G0 起从会话日志推导历史时去掉以 `RecallPrefix` 开头的 user 消息；R1-1 引入会话 schema 版本后，升级前的日志在打开时被拒绝，该过滤已删除。
 11. **只作用于原生工具流**：与现状相同，没有注册工具时请求走 `readPlainModelTurn`，不召回。长期记忆需要召回时，宿主应注册工具（例如 `m.Tools()`）。
 12. **模型调用缓存**：可与长期记忆同时配置。键含各读命名空间的 `(作用域, LastForgetSeq, LastRewindSeq)`，`Forget`、`Rewound`、`Purge` 之后相同请求不命中；物理删除经 `memory.Config.OnErase`。宿主自定义的缓存需要遵守缓存指南写明的要求。
 
@@ -271,7 +271,7 @@ flowchart TB
   - RequestError 钩子拿到的消息里没有召回块，替换之后召回块仍在。
 - **抽取与历史**：
   - 记忆工具的调用和结果不进入抽取的对话记录，同一条消息里的普通正文照常保留。
-  - 历史中以 `RecallPrefix` 开头的遗留消息会被过滤。
+  - 没有 schema 事件的旧日志被 `ErrSessionSchema` 拒绝，不再过滤召回块。
 - **配置**：长期记忆与模型调用缓存可以同时配置；`EraseRequired` 要求记忆配置 `OnErase`，且 TTL 不超过 `EraseWithin`，否则 `Build` 返回配置错误。
 
 ## 3. G1：存储
@@ -647,7 +647,6 @@ flowchart TB
 | 旧的失效记录没有失效原因 | 影响仅限升级前的数据 |
 | 同一轮中调用 `memory_forget`，这一轮的其他内容也不会被抽取 | `LastForgetSeq` 规则的直接后果，有意保守 |
 | 召回块不在 RequestError 钩子的消息里，上下文溢出时压缩无法缩减它 | 召回块受 `RecallRunes` 限制；溢出主要来自历史 |
-| 遗留召回块的过滤作用于全部历史，用户自己输入的、以 `RecallPrefix` 开头的消息也会被去掉 | 前缀专用，影响可以忽略 |
 | 纯聊天路径（未注册工具）不召回 | 与现状相同；需要召回时注册工具 |
 | 冲突时整理决定降级为新增，不重新判断，可能留下与旧记录重复的新记录 | 由后续对话重新整理；冲突数计入 `Job.Stats.Conflicts` |
 | 同一份存储只能运行一个 Worker | 保留现有约束 |
