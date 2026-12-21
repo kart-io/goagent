@@ -1,0 +1,118 @@
+package image
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+const (
+	// DefaultOpenAIBase is the default OpenAI API root.
+	DefaultOpenAIBase = "https://api.openai.com"
+	// DefaultOpenAIModel is the default OpenAI image model.
+	DefaultOpenAIModel = "gpt-image-1"
+)
+
+type openAIRequest struct {
+	Model          string `json:"model"`
+	Prompt         string `json:"prompt"`
+	N              int    `json:"n"`
+	Size           string `json:"size"`
+	ResponseFormat string `json:"response_format,omitempty"`
+}
+
+type openAIResponse struct {
+	Data []struct {
+		B64JSON string `json:"b64_json"`
+	} `json:"data"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// OpenAIProvider implements OpenAI-compatible /v1/images/generations
+// (works with OpenAI, SiliconFlow, Volcengine Ark compatible endpoints, etc.).
+type OpenAIProvider struct{}
+
+func (OpenAIProvider) Name() string         { return "openai" }
+func (OpenAIProvider) DefaultBase() string  { return DefaultOpenAIBase }
+func (OpenAIProvider) DefaultModel() string { return DefaultOpenAIModel }
+
+func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([][]byte, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
+	if base == "" {
+		base = DefaultOpenAIBase
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = DefaultOpenAIModel
+	}
+	size := strings.TrimSpace(req.Size)
+	if size == "" {
+		size = "1024x1024"
+	}
+	count := req.Count
+	if count <= 0 {
+		count = 1
+	}
+
+	payload := openAIRequest{
+		Model:          model,
+		Prompt:         req.Prompt,
+		N:              count,
+		Size:           size,
+		ResponseFormat: "b64_json",
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/images/generations", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := cfg.client().Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("调用 OpenAI 兼容生图接口失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
+	}
+	var parsed openAIResponse
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil, fmt.Errorf("解析生图响应失败: %w", err)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return nil, fmt.Errorf("生图接口错误: %s", parsed.Error.Message)
+	}
+	if len(parsed.Data) == 0 {
+		return nil, fmt.Errorf("生图接口未返回图片数据")
+	}
+
+	images := make([][]byte, 0, len(parsed.Data))
+	for _, item := range parsed.Data {
+		if strings.TrimSpace(item.B64JSON) == "" {
+			return nil, fmt.Errorf("生图接口未返回 base64 图片数据")
+		}
+		decoded, err := DecodeBase64Image(item.B64JSON)
+		if err != nil {
+			return nil, fmt.Errorf("解码生成图片失败: %w", err)
+		}
+		images = append(images, decoded)
+	}
+	return images, nil
+}
