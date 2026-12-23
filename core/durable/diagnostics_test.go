@@ -57,7 +57,7 @@ func TestRunnerDiagnoseEvidenceAndReadOnly(t *testing.T) {
 
 type diagnosticReadOnlyStore struct{ Store }
 
-func (diagnosticReadOnlyStore) Lock(context.Context, string) (func() error, error) {
+func (diagnosticReadOnlyStore) Lock(context.Context, string) (context.Context, func() error, error) {
 	panic("diagnosis attempted lock")
 }
 

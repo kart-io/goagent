@@ -44,7 +44,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := newScriptModel(callTool("c1", "lookup"), callTool("c2", "lookup"), answer("答"), answer("第二轮"))
 	rebuilt := 0
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{
 		SessionLog: store,
 
 		PromptContexts: []PromptContext{{Name: "n", Text: func(p PromptScope) string { return "步骤上下文" }}},
@@ -62,7 +62,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 		require.Equal(t, expected, msgs, "request %d", req.Step)
 		rebuilt++
 		return nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 
 	out, err := agent.AsRunnable().Invoke(context.Background(), "查一下")
@@ -98,7 +98,7 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 func TestSessionLogAbortsInterruptedTurn(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := newScriptModel(callTool("c1", "lookup"), failing(errors.New("boom")), answer("好"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "第一次")
 	require.Error(t, err)
@@ -131,9 +131,9 @@ func TestSessionLogDurableResume(t *testing.T) {
 		return &interfaces.ToolOutput{Success: true, Result: "found"}, nil
 	}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
 	build := func(model *scriptModel, st session.Store) *ConfigurableAgent {
-		dispatched, err := dispatcherTools(tools.DispatchConfig{}, tool)
+		dispatched, err := dispatcherTools(tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{"lookup": selfReported(tool)}}, tool)
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "resume"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: st}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "resume"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: st}}))
 		require.NoError(t, err)
 		return agent
 	}
@@ -187,7 +187,7 @@ func TestSessionLogForkContinuesDurableRun(t *testing.T) {
 	run := func(model *scriptModel, id string) (*AgentOutput, error) {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, tool)
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: id, DurableScope: "fork"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: id, DurableScope: "fork"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}}))
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), session.DurableStore(store, id))
 		return agent.AsRunnable().Invoke(ctx, "查")
@@ -243,7 +243,7 @@ func TestSessionLogDurableResumeAfterRecordedToolResult(t *testing.T) {
 	run := func(model *scriptModel) (*AgentOutput, error) {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "resume"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "resume"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store}}))
 		require.NoError(t, err)
 		crash.Store = session.DurableStore(store, "s")
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), crash)
@@ -284,14 +284,14 @@ func TestSessionLogCompletedDurableTurnReplaysWithoutNewEvents(t *testing.T) {
 				})
 				dispatched, err := dispatcherTools(tools.DispatchConfig{}, tool)
 				require.NoError(t, err)
-				spec := Spec{
+				spec := allowBare(Spec{
 					Client: model,
 					Tools:  dispatched, Identity: IdentityConfig{
 						SessionID: "s",
 
 						DurableScope: "completed",
 					}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{SessionLog: store},
-				}
+				})
 				if reject {
 					spec.Output.OutputValidators = []OutputValidator{
 						func(context.Context, *AgentOutput) error { return errors.New("新的最终验收拒绝") },
@@ -358,7 +358,7 @@ func TestSessionLogCompletedReplayCannotCreateOperations(t *testing.T) {
 				})
 				dispatched, e := dispatcherTools(tools.DispatchConfig{}, tool)
 				require.NoError(t, e)
-				agent, e := Build(context.Background(), Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: scope}, Context: ContextConfig{SessionLog: sessions}})
+				agent, e := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: scope}, Context: ContextConfig{SessionLog: sessions}}))
 				require.NoError(t, e)
 				ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), journal)
 				_, e = agent.AsRunnable().Invoke(ctx, "查")

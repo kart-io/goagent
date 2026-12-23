@@ -70,9 +70,10 @@ func TestRawToolsEnforceMaxToolCallsBudget(t *testing.T) {
 		mocks.TextReply("done", "ok"),
 	)
 	agent, err := builder.Build(context.Background(), builder.Spec{
-		Client: client,
-		Tools:  []interfaces.Tool{raw},
-		Loop:   builder.LoopConfig{MaxIterations: 5},
+		Client:        client,
+		Tools:         []interfaces.Tool{raw},
+		ToolOverrides: map[string]tools.MetadataOverride{raw.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}},
+		Loop:          builder.LoopConfig{MaxIterations: 5},
 	})
 	require.NoError(t, err)
 
@@ -93,9 +94,10 @@ func TestStartWithEventsDeliversStreamAndRecoversCallbackPanic(t *testing.T) {
 	t.Run("receives events", func(t *testing.T) {
 		client := mocks.NewScriptedClient(mocks.TextReply("hi", "hello events"))
 		agent, err := builder.Build(context.Background(), builder.Spec{
-			Client: client,
-			Tools:  []interfaces.Tool{raw},
-			Loop:   builder.LoopConfig{MaxIterations: 3},
+			Client:        client,
+			Tools:         []interfaces.Tool{raw},
+			ToolOverrides: map[string]tools.MetadataOverride{raw.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}},
+			Loop:          builder.LoopConfig{MaxIterations: 3},
 		})
 		require.NoError(t, err)
 
@@ -114,9 +116,10 @@ func TestStartWithEventsDeliversStreamAndRecoversCallbackPanic(t *testing.T) {
 	t.Run("recovers callback panic", func(t *testing.T) {
 		client := mocks.NewScriptedClient(mocks.TextReply("hi", "boom"))
 		agent, err := builder.Build(context.Background(), builder.Spec{
-			Client: client,
-			Tools:  []interfaces.Tool{raw},
-			Loop:   builder.LoopConfig{MaxIterations: 3},
+			Client:        client,
+			Tools:         []interfaces.Tool{raw},
+			ToolOverrides: map[string]tools.MetadataOverride{raw.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}},
+			Loop:          builder.LoopConfig{MaxIterations: 3},
 		})
 		require.NoError(t, err)
 

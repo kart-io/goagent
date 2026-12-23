@@ -27,7 +27,7 @@ func TestToolErrorFeedbackPublicText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
 			model := nativeModel(feedbackTurns(nativeCall("c1", "flaky", `{}`))...)
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failingTool(tt.err, &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{failingTool(tt.err, &calls)}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}}))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "go")
 			require.NoError(t, err)
@@ -54,7 +54,7 @@ func TestStreamErrorEventMessageIsPublic(t *testing.T) {
 				return nil, tt.err
 			})
 			model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("c1", "lookup", `{}`)}}})
-			a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{failing}, Loop: LoopConfig{MaxIterations: 3}})
+			a, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{failing}, Loop: LoopConfig{MaxIterations: 3}}))
 			require.NoError(t, err)
 			events, err := a.ExecuteStream(context.Background(), "q")
 			require.NoError(t, err)

@@ -62,7 +62,7 @@ func (m *stallOnceModel) CompleteStream(ctx context.Context, r *llm.CompletionRe
 
 func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 	model := &stallOnceModel{eventModel: &eventModel{MockLLMClient: NewMockLLMClient("sync"), stall: true, started: make(chan struct{})}}
-	agent, err := Build(context.Background(), Spec{Client: model})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -87,7 +87,7 @@ func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 func TestAsRunnableUsesNativeDirectPipeline(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "lookup", "{}")}, Usage: &llm.Usage{TotalTokens: 3}}})
 	tool := &countingEventTool{MockTool: NewMockTool("lookup", "original")}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}}))
 	require.NoError(t, err)
 	agent.chain.Use(endingMiddleware{middleware.NewBaseMiddleware("test")})
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")

@@ -66,7 +66,7 @@ func TestSavedBudgetEvidenceErrorClassification(t *testing.T) {
 			data, err := json.Marshal(ledger{Config: c.config, Entries: map[string]entry{"saved": {Evidence: tc.evidence}}})
 			require.NoError(t, err)
 			corrupt := &durable.Snapshot{RunID: id, Version: ledgerFormat, Data: data}
-			unlock, err := store.Lock(ctx, id)
+			_, unlock, err := store.Lock(ctx, id)
 			require.NoError(t, err)
 			require.NoError(t, store.Save(ctx, id, corrupt))
 			require.NoError(t, unlock())

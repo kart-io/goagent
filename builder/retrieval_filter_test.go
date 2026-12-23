@@ -40,7 +40,7 @@ func tenantFilter(ctx context.Context, _ string) (map[string]any, error) {
 func TestRetrievalFilterPassedToRequestRetriever(t *testing.T) {
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient("Answer [1]")}
 	retriever := &filteringRetriever{}
-	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: tenantFilter}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: tenantFilter}})
 	require.NoError(t, err)
 
 	ctx := context.WithValue(context.Background(), tenantKey{}, "t1")
@@ -69,7 +69,7 @@ func TestRetrievalFilterFailuresDoNotCallModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
 			retriever := &filteringRetriever{}
-			agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: filter}})
+			agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Retriever: retriever, Retrieval: RetrievalConfig{Filter: filter}})
 			require.NoError(t, err)
 
 			_, err = agent.AsRunnable().Invoke(context.Background(), "question")

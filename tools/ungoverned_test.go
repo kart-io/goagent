@@ -25,7 +25,7 @@ func TestInvokeUngoverned(t *testing.T) {
 		err       error
 		taint     []string
 		noState   bool
-		policy    UngovernedPolicy
+		confirmed MetadataOverride
 		wantErr   error
 		denied    bool
 		wantLabel map[string]string
@@ -65,10 +65,10 @@ func TestInvokeUngoverned(t *testing.T) {
 			wantTaint: []string{"source:mail"},
 		},
 		{
-			name:      "污点后按策略放行",
+			name:      "污点后经确认只读放行",
 			out:       &interfaces.ToolOutput{Success: true},
 			taint:     []string{"source:mail"},
-			policy:    UngovernedPolicy{AllowAfterTaint: true},
+			confirmed: MetadataOverride{ReadOnly: true},
 			wantTaint: []string{"source:mail"},
 		},
 	}
@@ -87,7 +87,7 @@ func TestInvokeUngoverned(t *testing.T) {
 			if tt.noState {
 				ctx = context.Background()
 			}
-			out, err := InvokeUngoverned(ctx, tool, &interfaces.ToolInput{}, tt.policy)
+			out, err := InvokeUngoverned(ctx, tool, &interfaces.ToolInput{}, tt.confirmed)
 			switch {
 			case tt.denied:
 				require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), "期望 PermissionDenied，实际 %v", err)
@@ -110,11 +110,12 @@ func TestInvokeUngoverned(t *testing.T) {
 func TestInvokeUngovernedChecksBeforeBudget(t *testing.T) {
 	now := time.Unix(1000, 0)
 	tests := []struct {
-		name   string
-		meta   interfaces.ToolMetadata
-		scope  *interfaces.AuthorityScope
-		taint  []string
-		denied bool
+		name      string
+		meta      interfaces.ToolMetadata
+		confirmed MetadataOverride
+		scope     *interfaces.AuthorityScope
+		taint     []string
+		denied    bool
 	}{
 		{name: "作用域允许时执行并扣一次预算", scope: &interfaces.AuthorityScope{AllowedTools: []string{"t"}}},
 		{name: "黑名单拒绝", scope: &interfaces.AuthorityScope{DeniedTools: []string{"t"}}, denied: true},
@@ -122,7 +123,8 @@ func TestInvokeUngovernedChecksBeforeBudget(t *testing.T) {
 		{name: "风险超限", meta: interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, scope: &interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerLow}, denied: true},
 		{name: "Remote 自报低风险仍按高风险拒绝", meta: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow}, scope: &interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerLow}, denied: true},
 		{name: "污点后非只读拒绝", taint: []string{"source:mail"}, denied: true},
-		{name: "污点后只读照常执行", meta: interfaces.ToolMetadata{ReadOnly: true}, taint: []string{"source:mail"}},
+		{name: "污点后经确认只读照常执行", confirmed: MetadataOverride{ReadOnly: true}, taint: []string{"source:mail"}},
+		{name: "污点后自报只读未经确认被拒", meta: interfaces.ToolMetadata{ReadOnly: true}, taint: []string{"source:mail"}, denied: true},
 		{name: "污点后 Remote 自报只读不被采信", meta: interfaces.ToolMetadata{Remote: true, ReadOnly: true}, taint: []string{"source:mail"}, denied: true},
 	}
 	for _, tt := range tests {
@@ -143,7 +145,7 @@ func TestInvokeUngovernedChecksBeforeBudget(t *testing.T) {
 			require.NoError(t, err)
 			ctx = budget.WithController(ctx, c)
 
-			_, err = InvokeUngoverned(ctx, tool, &interfaces.ToolInput{}, UngovernedPolicy{})
+			_, err = InvokeUngoverned(ctx, tool, &interfaces.ToolInput{}, tt.confirmed)
 			snap, serr := c.Snapshot(ctx)
 			require.NoError(t, serr)
 			if tt.denied {

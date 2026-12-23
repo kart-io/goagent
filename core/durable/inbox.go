@@ -69,10 +69,11 @@ func (b *Inbox) load(ctx context.Context) (*inboxState, error) {
 
 // update 在该收件箱的锁内读取并修改状态；change 返回假时不写入。
 func (b *Inbox) update(ctx context.Context, change func(*inboxState) bool) (err error) {
-	unlock, err := b.store.Lock(ctx, b.id)
+	lockCtx, unlock, err := b.store.Lock(ctx, b.id)
 	if err != nil {
 		return err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	state, err := b.load(ctx)
 	if err != nil {

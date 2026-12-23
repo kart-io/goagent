@@ -24,7 +24,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error)
 |---|---|
 | 顶层 | `Client`（必填）、`SystemPrompt`、`Tools` / `Dispatcher`（二选一）、`State`、`Middleware`、`Retriever` + `Retrieval`、`Compaction`、`Images`、`ErrorHandler`、`InputSerializer`、`Metadata` |
 | `Identity`（`IdentityConfig`） | `AgentID`、`SessionID`、`DurableScope`、`TurnMigration`、`Logger`、`UsageHook`、`Verbose` |
-| `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`AllowTaintedUngovernedCalls`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
+| `Loop`（`LoopConfig`） | `MaxIterations`、`Timeout`、`PersistTimeout`、`ParallelToolCalls`、`ReturnDirectTools`、`EmptyAnswerRetries`、`ToolErrorFeedback`、`ReplayablePartialOutput`、`InterruptedModelResends`、`MaxRequestRecoveries` |
 | `Model`（`ModelConfig`） | `MaxTokens`、`Temperature` + `TemperatureSet`、`Reasoning`、`ModelCache`、`TokenEstimator` |
 | `Context`（`ContextConfig`） | `SessionLog`、`SessionState`、`Offloads`、`LongTermMemory`、`PromptSections`、`PromptContexts` |
 | `Hooks`（`HooksConfig`） | `PreStep`、`ToolFilters`、`RequestHooks`、`RequestErrorHooks`、`ResponseHooks`、`TurnStopping`，元素均为 `HookRule[H]{Spec, Hook}` |
@@ -46,7 +46,7 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Loop:   builder.LoopConfig{MaxRequestRecoveries: 3},
+    Loop:   builder.LoopConfig{MaxIterations: 10, MaxRequestRecoveries: 3},
     Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
             Spec: tools.HookSpec{Name: "retry-transient"},
@@ -84,6 +84,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你是一个有帮助的助手",
     Tools:        []interfaces.Tool{calculatorTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop:         builder.LoopConfig{MaxIterations: 5, MaxRequestRecoveries: 3},
     Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{

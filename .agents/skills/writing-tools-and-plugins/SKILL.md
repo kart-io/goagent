@@ -11,7 +11,7 @@ All tools execute through one governed path:
 `tools.Registry` -> `tools.NewDispatcher` -> Schema validation -> `Authorization` -> `tools.Pipeline` (Pre/Approval/Guard) -> `durable.Do` -> `OnResult`.
 
 - Prefer `tools.NewFunctionTool` or implementing `interfaces.Tool`.
-- Set `ToolMetadata.ConcurrentSafe = true` only when the tool is genuinely safe for concurrent calls under `ParallelToolCalls`.
+- Set `ToolMetadata.ConcurrentSafe = true` only when the tool is genuinely safe for concurrent calls under `ParallelToolCalls`. The host must confirm it (and `ReadOnly`, or a `Danger` below high) in `DispatchConfig.MetadataOverrides`; self-reported values are ignored.
 - Use `constants.ShellMetachars` for command-injection checks; never duplicate shell metacharacter lists.
 - Never import `tools/middleware` from the root `tools` package.
 

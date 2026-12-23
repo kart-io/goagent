@@ -88,6 +88,7 @@ func checkNative(ctx context.Context, p *providers.GeminiProvider, method string
 			return &interfaces.ToolOutput{Success: true, Result: text}, nil
 		})
 		spec.Tools = []interfaces.Tool{tool}
+		spec.ToolOverrides = map[string]tools.MetadataOverride{tool.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}}
 	}
 	a, err := builder.Build(ctx, spec)
 	if err != nil {

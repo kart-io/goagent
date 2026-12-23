@@ -142,7 +142,7 @@ func TestAgentBuilder_WithTools(t *testing.T) {
 	tool1 := NewMockTool("tool1", "result1")
 	tool2 := NewMockTool("tool2", "result2")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2}}))
 
 	require.NoError(t, err)
 	assert.Equal(t, 2, len(agent.tools))
@@ -230,7 +230,7 @@ func TestAgentBuilder_BuildWithoutLLMClient(t *testing.T) {
 func TestConfigurableAgent_Execute(t *testing.T) {
 	llmClient := NewMockLLMClient("Agent response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are helpful"})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "You are helpful"})
 	require.NoError(t, err)
 
 	output, err := agent.AsRunnable().Invoke(context.Background(), "Test input")
@@ -258,7 +258,7 @@ func TestConfigurableAgent_GetMetrics(t *testing.T) {
 	llmClient := MockToolLLMClient{NewMockLLMClient()}
 	tool := NewMockTool("test-tool", "result")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(nil)}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: llmClient, Tools: []interfaces.Tool{tool}, Middleware: []middleware.Middleware{middleware.NewLoggingMiddleware(nil)}}))
 	require.NoError(t, err)
 
 	metrics := agent.GetMetrics()
@@ -297,7 +297,7 @@ func TestAgentBuilder_CompleteFlow(t *testing.T) {
 	})
 
 	// Build agent with everything
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are a comprehensive assistant", Tools: []interfaces.Tool{calcTool, searchTool}, Middleware: []middleware.Middleware{loggingMW}, Metadata: map[string]any{"test": "complete"}, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 5, Timeout: 1 * time.Minute}, Model: ModelConfig{Temperature: 0.5, TemperatureSet: true}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: llmClient, SystemPrompt: "You are a comprehensive assistant", Tools: []interfaces.Tool{calcTool, searchTool}, Middleware: []middleware.Middleware{loggingMW}, Metadata: map[string]any{"test": "complete"}, Identity: IdentityConfig{Verbose: true}, Loop: LoopConfig{MaxIterations: 5, Timeout: 1 * time.Minute}, Model: ModelConfig{Temperature: 0.5, TemperatureSet: true}}))
 
 	require.NoError(t, err)
 	require.NotNil(t, agent)
@@ -364,7 +364,7 @@ func TestAgentBuilder_WithMetadata_Multiple(t *testing.T) {
 func TestAgentBuilder_ChainedConfiguration(t *testing.T) {
 	llmClient := MockToolLLMClient{NewMockLLMClient("response")}
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Tools: []interfaces.Tool{NewMockTool("tool1", "result")}, Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: llmClient, SystemPrompt: "Test", Tools: []interfaces.Tool{NewMockTool("tool1", "result")}, Metadata: map[string]any{"key1": "value1", "key2": "value2"}}))
 
 	require.NoError(t, err)
 	assert.Equal(t, "Test", agent.systemPrompt)
@@ -434,7 +434,7 @@ func TestAgentBuilder_MultipleTools(t *testing.T) {
 	tool2 := NewMockTool("tool2", "result2")
 	tool3 := NewMockTool("tool3", "result3")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2, tool3}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: llmClient, Tools: []interfaces.Tool{tool1, tool2, tool3}}))
 
 	require.NoError(t, err)
 	assert.Equal(t, 3, len(agent.tools))
@@ -484,7 +484,7 @@ func TestAgentBuilder_Build_WithVerboseConfig(t *testing.T) {
 func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 	llmClient := NewMockLLMClient("Test response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test"})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "Test"})
 
 	require.NoError(t, err)
 
@@ -498,7 +498,7 @@ func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 func TestConfigurableAgent_Execute_WithMetadata(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "Test", Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
 
 	require.NoError(t, err)
 

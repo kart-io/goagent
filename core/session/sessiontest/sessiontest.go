@@ -107,7 +107,8 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 				return st
 			}
 			leases = &storetest.Leases{
-				TTL: l.TTL,
+				NoLossCancel: true,
+				TTL:          l.TTL,
 				Expire: func(t *testing.T, s durable.Store, id string) {
 					l.Expire(t, find(t, s), durableSession, session.DurableLockName(id))
 				},

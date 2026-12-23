@@ -195,7 +195,7 @@ func TestDispatcherRemoteMetadataOverride(t *testing.T) {
 			name: "远程登记按登记值", meta: selfReported, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs"}},
 			want: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs", IntentVersion: "v1"},
 		},
-		{name: "本地工具保留自报值", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, want: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}},
+		{name: "本地工具不采信放宽性自报", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, want: interfaces.ToolMetadata{}, asked: 1},
 		{
 			name: "本地工具登记也替换", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerHigh}},
 			want: interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, asked: 1,
@@ -283,7 +283,7 @@ func TestAuthorizeExposure(t *testing.T) {
 			ts := append(d.Tools(), local)
 			require.Equal(t, tt.provider != nil, ExposureAuthorized(ts))
 
-			kept, denials, err := AuthorizeExposure(context.Background(), ts)
+			kept, denials, err := AuthorizeExposure(context.Background(), ts, nil)
 			if tt.err != "" {
 				require.Nil(t, kept)
 				require.ErrorContains(t, err, tt.err)
@@ -317,7 +317,7 @@ func TestAuthorizationLayersShareProvider(t *testing.T) {
 	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1"}, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerHigh})
 	require.NoError(t, err)
 
-	_, _, err = AuthorizeExposure(ctx, d.Tools())
+	_, _, err = AuthorizeExposure(ctx, d.Tools(), nil)
 	require.NoError(t, err)
 	_, err = modelCall(ctx, d, "remote", &interfaces.ToolInput{Args: map[string]any{}})
 	require.NoError(t, err)

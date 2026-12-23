@@ -19,12 +19,12 @@ type afterUnlockStore struct {
 	hook  func()
 }
 
-func (s *afterUnlockStore) Lock(ctx context.Context, id string) (func() error, error) {
-	unlock, err := s.Store.Lock(ctx, id)
+func (s *afterUnlockStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
+	ctx, unlock, err := s.Store.Lock(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() error {
+	return ctx, func() error {
 		err := unlock()
 		if s.fired.CompareAndSwap(false, true) {
 			s.hook()

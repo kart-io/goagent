@@ -52,6 +52,7 @@ func NewStore(t *testing.T, b leasestore.Backend) *leasestore.Store {
 // Run 对 newBackends 返回的后端运行全部用例；每个用例调用一次 newBackends。
 func Run(t *testing.T, newBackends func(t *testing.T) Backends) {
 	probe := newBackends(t)
+	t.Run("renew", func(t *testing.T) { testRenewReportsLost(t, newBackends(t).Backend) })
 	t.Run("durable", func(t *testing.T) {
 		expire := map[durable.Store]func(*testing.T, string, string){}
 		var leases *storetest.Leases
@@ -109,4 +110,21 @@ func Run(t *testing.T, newBackends func(t *testing.T) Backends) {
 // stopRenew 停止续约且不释放；id 为空时停止全部。
 func stopRenew(s *leasestore.Store, ns, id string) {
 	s.StopRenew(func(l leasestore.Lease) bool { return id == "" || (l.NS == ns && l.ID == id) })
+}
+
+// 续约只返回令牌已不匹配的租约。
+func testRenewReportsLost(t *testing.T, b leasestore.Backend) {
+	ctx := context.Background()
+	held := leasestore.Lease{ID: "held", Token: "t1"}
+	ok, err := b.AcquireLease(ctx, held, "owner", TTL)
+	require.NoError(t, err)
+	require.True(t, ok)
+	stale := leasestore.Lease{ID: "held", Token: "old"}
+	missing := leasestore.Lease{ID: "missing", Token: "t2"}
+	lost, err := b.RenewLeases(ctx, []leasestore.Lease{held}, TTL)
+	require.NoError(t, err)
+	require.Empty(t, lost)
+	lost, err = b.RenewLeases(ctx, []leasestore.Lease{stale, missing}, TTL)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []leasestore.Lease{stale, missing}, lost)
 }

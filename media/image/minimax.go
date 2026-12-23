@@ -3,19 +3,13 @@ package image
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-)
 
-const (
-	// DefaultMiniMaxBase is the international MiniMax API root.
-	// Mainland China accounts should use https://api.minimaxi.com or https://api.minimax.cn.
-	DefaultMiniMaxBase = "https://api.minimax.io"
-	// DefaultMiniMaxModel is the default MiniMax image model.
-	DefaultMiniMaxModel = "image-01"
+	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 )
 
 type miniMaxRequest struct {
@@ -40,17 +34,17 @@ type miniMaxResponse struct {
 type MiniMaxProvider struct{}
 
 func (MiniMaxProvider) Name() string         { return "minimax" }
-func (MiniMaxProvider) DefaultBase() string  { return DefaultMiniMaxBase }
-func (MiniMaxProvider) DefaultModel() string { return DefaultMiniMaxModel }
+func (MiniMaxProvider) DefaultBase() string  { return constants.MiniMaxImageBaseURL }
+func (MiniMaxProvider) DefaultModel() string { return constants.MiniMaxImageDefaultModel }
 
 func (MiniMaxProvider) Generate(ctx context.Context, cfg Config, req Request) ([][]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
 	if base == "" {
-		base = DefaultMiniMaxBase
+		base = constants.MiniMaxImageBaseURL
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = DefaultMiniMaxModel
+		model = constants.MiniMaxImageDefaultModel
 	}
 	ratio := strings.TrimSpace(req.AspectRatio)
 	if ratio == "" {
@@ -84,7 +78,7 @@ func (MiniMaxProvider) Generate(ctx context.Context, cfg Config, req Request) ([
 	if err != nil {
 		return nil, fmt.Errorf("调用 MiniMax 生图接口失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 	if err != nil {

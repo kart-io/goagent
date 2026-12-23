@@ -21,7 +21,7 @@ import (
 func TestUsageHookWithoutObserverOrBudget(t *testing.T) {
 	var events []budget.UsageEvent
 	model := nativeModel(answerTurn("ok", 7))
-	a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "solo", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }}})
+	a, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "solo", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }}}))
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "task")
 	require.NoError(t, err)
@@ -89,10 +89,10 @@ func TestUsageHookCoexistsWithObserverAndCannotModifyEvidence(t *testing.T) {
 	require.NoError(t, err)
 	sink := &agentUsageSink{}
 	ctx := observe.WithObserver(budget.WithController(context.Background(), c), sink)
-	a, err := Build(context.Background(), Spec{Client: nativeModel(answerTurn("ok", 7)), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{UsageHook: func(_ context.Context, e budget.UsageEvent) {
+	a, err := Build(context.Background(), allowBare(Spec{Client: nativeModel(answerTurn("ok", 7)), Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{UsageHook: func(_ context.Context, e budget.UsageEvent) {
 		e.Model.Tokens.TotalTokens = 999
 		e.Statistics.Calls[0].Self.KnownTokens.TotalTokens = 999
-	}}})
+	}}}))
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(ctx, "task")
 	require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestUsageHookReceivesFailedKnownAndInvalidEvidence(t *testing.T) {
 			var event budget.UsageEvent
 			called := 0
 			ctx := budget.WithUsageHook(budget.WithController(context.Background(), c), func(_ context.Context, e budget.UsageEvent) { called++; event = e })
-			a, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
+			a, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}))
 			require.NoError(t, err)
 			_, err = a.AsRunnable().Invoke(ctx, "task")
 			require.Error(t, err)

@@ -29,7 +29,7 @@ type Tool interface {
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验 |
 | `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力；经 `DescribeTool(tool)` 读取，未实现时为零值 |
 
-`ToolMetadata` 的能力字段包括 `ReturnArgErrors`（参数错误作为结果交还模型改正）、`ConcurrentSafe`（允许同一轮多个调用并发执行）、`DurableCalls`（按 `ToolInput.CallID` 记录并回放已完成结果）、`EmitsEvents`、`Interruptible`、`IntentVersion` 与 `Timeout`。
+`ToolMetadata` 的能力字段包括 `ReturnArgErrors`（参数错误作为结果交还模型改正）、`ConcurrentSafe`（允许同一轮多个调用并发执行）、`EmitsEvents`、`Interruptible`、`IntentVersion` 与 `Timeout`。
 
 包装工具时必须转发内层工具的 `Descriptor()` 及 `ValidatableTool` 等行为接口，否则视为未声明。
 

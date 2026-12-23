@@ -27,12 +27,12 @@ func TestCloseTimeoutRejectsInFlightAcquireAndConcurrentCloseWaits(t *testing.T)
 	require.NoError(t, err)
 
 	// 协程 A 持有租约，协程 B 进入 gate 等待。
-	unlockA, err := s.Lock(context.Background(), "id1")
+	_, unlockA, err := s.Lock(context.Background(), "id1")
 	require.NoError(t, err)
 
 	bDone := make(chan error, 1)
 	go func() {
-		unlockB, err := s.Lock(context.Background(), "id1")
+		_, unlockB, err := s.Lock(context.Background(), "id1")
 		if unlockB != nil {
 			_ = unlockB()
 		}
@@ -87,7 +87,7 @@ func TestCloseBackgroundUnblocksPollingAcquireWithoutDeadlock(t *testing.T) {
 
 	lockErr := make(chan error, 1)
 	go func() {
-		unlock, err := s.Lock(context.Background(), "remote-held")
+		_, unlock, err := s.Lock(context.Background(), "remote-held")
 		if unlock != nil {
 			_ = unlock()
 		}
@@ -141,7 +141,7 @@ func TestCloseTimeoutReportsOnceThroughOnError(t *testing.T) {
 
 			var unlock func() error
 			if tt.holdLock {
-				unlock, err = s.Lock(context.Background(), "id1")
+				_, unlock, err = s.Lock(context.Background(), "id1")
 				require.NoError(t, err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)

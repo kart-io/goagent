@@ -52,7 +52,7 @@ func TestAuthorityScopeEnforcedWithoutProvider(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	kept, denials, err := AuthorizeExposure(ctx, d.Tools())
+	kept, denials, err := AuthorizeExposure(ctx, d.Tools(), nil)
 	require.NoError(t, err)
 	require.Len(t, kept, 1)
 	require.Equal(t, "read", kept[0].Name())
@@ -82,7 +82,7 @@ func TestAuthorityScopeEnforcedWithoutProvider(t *testing.T) {
 		ExpiresAtUnix: now.Unix(),
 	})
 	require.NoError(t, err)
-	kept, denials, err = AuthorizeExposure(ctxExpired, d.Tools())
+	kept, denials, err = AuthorizeExposure(ctxExpired, d.Tools(), nil)
 	require.NoError(t, err)
 	require.Empty(t, kept)
 	require.Len(t, denials, 2)

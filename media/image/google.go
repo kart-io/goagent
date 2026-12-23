@@ -3,18 +3,13 @@ package image
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-)
 
-const (
-	// DefaultGoogleBase is the default Google Generative Language API root.
-	DefaultGoogleBase = "https://generativelanguage.googleapis.com"
-	// DefaultGoogleModel is the default Google Imagen model.
-	DefaultGoogleModel = "imagen-3.0-generate-002"
+	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 )
 
 type googleImagenRequest struct {
@@ -42,17 +37,17 @@ type googleImagenResponse struct {
 type GoogleProvider struct{}
 
 func (GoogleProvider) Name() string         { return "google" }
-func (GoogleProvider) DefaultBase() string  { return DefaultGoogleBase }
-func (GoogleProvider) DefaultModel() string { return DefaultGoogleModel }
+func (GoogleProvider) DefaultBase() string  { return constants.GeminiBaseURL }
+func (GoogleProvider) DefaultModel() string { return constants.ImagenDefaultModel }
 
 func (GoogleProvider) Generate(ctx context.Context, cfg Config, req Request) ([][]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
 	if base == "" {
-		base = DefaultGoogleBase
+		base = constants.GeminiBaseURL
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = DefaultGoogleModel
+		model = constants.ImagenDefaultModel
 	}
 	ratio := strings.TrimSpace(req.AspectRatio)
 	if ratio == "" {
@@ -87,30 +82,30 @@ func (GoogleProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	if err != nil {
 		return nil, fmt.Errorf("调用 Google 生图接口失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Google 生图返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
+		return nil, fmt.Errorf("调用 Google 生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
 	}
 	var parsed googleImagenResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 Google 生图响应失败: %w", err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return nil, fmt.Errorf("Google 生图错误 %d: %s", parsed.Error.Code, parsed.Error.Message)
+		return nil, fmt.Errorf("调用 Google 生图接口出错 %d: %s", parsed.Error.Code, parsed.Error.Message)
 	}
 	if len(parsed.Predictions) == 0 {
-		return nil, fmt.Errorf("Google 生图未返回图片数据")
+		return nil, fmt.Errorf("上游 Google 生图未返回图片数据")
 	}
 
 	images := make([][]byte, 0, len(parsed.Predictions))
 	for _, pred := range parsed.Predictions {
 		if strings.TrimSpace(pred.BytesBase64Encoded) == "" {
-			return nil, fmt.Errorf("Google 生图未返回 base64 图片数据")
+			return nil, fmt.Errorf("上游 Google 生图未返回 base64 图片数据")
 		}
 		decoded, err := DecodeBase64Image(pred.BytesBase64Encoded)
 		if err != nil {

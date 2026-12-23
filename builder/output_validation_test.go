@@ -66,7 +66,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 				return rejection
 			}}
 			spec.ErrorHandler = func(error) error { return nil }
-			a, err := Build(context.Background(), spec)
+			a, err := Build(context.Background(), allowBare(spec))
 			require.NoError(t, err)
 			stream, err := a.AsRunnable().Stream(context.Background(), "核验")
 			require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestOutputValidatorCancellationPanicAndNil(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			a, err := Build(context.Background(), Spec{Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
+			a, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "通过"}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 				if mode == "异常" {
 					panic("验收异常")
 				}
@@ -125,7 +125,7 @@ func TestOutputValidatorRechecksDurableReplay(t *testing.T) {
 		})))
 		d, e := tools.NewDispatcher(reg, tools.DispatchConfig{})
 		require.NoError(t, e)
-		a, e := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Identity: IdentityConfig{DurableScope: "验收v1"}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
+		a, e := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: d.Tools(), Identity: IdentityConfig{DurableScope: "验收v1"}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error {
 			checks++
 			if attempt == 1 {
 				return rejection

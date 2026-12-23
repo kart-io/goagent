@@ -56,6 +56,7 @@ func TestPluginContributionsDriveAgent(t *testing.T) {
 		Client: model, Loop: builder.LoopConfig{MaxIterations: 6},
 	})
 	require.NoError(t, err)
+	confirmBare(&spec)
 	agent, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "退款")
@@ -111,6 +112,8 @@ func TestPluginResponseHooksGuardAgent(t *testing.T) {
 				Hooks:  builder.HooksConfig{ResponseHooks: []builder.HookRule[builder.ResponseHook]{host}},
 			}, tt.opts...)
 			require.NoError(t, err)
+			confirmBare(&spec)
+			spec.Loop.Unbounded = true
 			agent, err := builder.Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")

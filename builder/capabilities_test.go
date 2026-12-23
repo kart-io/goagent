@@ -54,7 +54,7 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 					spec.Tools = []interfaces.Tool{NewMockTool("lookup", "合成查询")}
 				}
 				tc.configure(&spec)
-				_, err := Build(context.Background(), spec)
+				_, err := Build(context.Background(), allowBare(spec))
 				if mode == "完整工具流" {
 					require.NoError(t, err)
 				} else {
@@ -68,7 +68,7 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 func TestBuildAllowsPlainRetryAndFinalValidation(t *testing.T) {
 	checked := false
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, Content: "完成"}}}
-	a, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, nil)}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error { checked = true; return nil }}}})
+	a, err := Build(context.Background(), Spec{Client: model, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, nil)}}}, Output: OutputConfig{OutputValidators: []OutputValidator{func(context.Context, *AgentOutput) error { checked = true; return nil }}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "请求")
 	require.NoError(t, err)

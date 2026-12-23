@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 )
 
 // retryUnconfirmed 处理生产者已退出但管理确认失败的记录；已落盘的完成信封先于业务重入核对。
@@ -17,6 +18,7 @@ func (w *Worker) retryUnconfirmed(ctx context.Context) error {
 		if live {
 			continue
 		}
+		var orphan error
 		if e = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 			if e := w.requireOwnerTx(ctx, tx); e != nil {
 				return e
@@ -29,6 +31,15 @@ func (w *Worker) retryUnconfirmed(ctx context.Context) error {
 				return nil
 			}
 			t, e := read[Task](ctx, tx, "tasks", c.TenantID, c.TaskID)
+			// 任务记录已不存在时结掉命令；返回错误会让每轮 poll 停在这里。
+			if errors.Is(e, ErrManagementNotFound) {
+				orphan = e
+				rev := cur.Revision
+				cur.Revision++
+				cur.State = "conflict"
+				cur.ErrorKind = "application_failed"
+				return update(ctx, tx, "commands", cur, rev)
+			}
 			if e != nil {
 				return e
 			}
@@ -50,6 +61,7 @@ func (w *Worker) retryUnconfirmed(ctx context.Context) error {
 		}); e != nil {
 			return e
 		}
+		w.report("recover", orphan)
 	}
 	return nil
 }

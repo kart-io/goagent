@@ -1,0 +1,29 @@
+# 单人维护：只标记门禁与稳定包的归属，不设为必选评审。
+# 稳定包清单以 scripts/stable-packages.txt 为准，scripts/changelogcheck 校验两者一致。
+/.github/ @kart-io
+/scripts/ @kart-io
+
+/builder/* @kart-io
+/builder/contextpolicy/* @kart-io
+/constants/* @kart-io
+/core/* @kart-io
+/core/budget/* @kart-io
+/core/durable/* @kart-io
+/core/logging/* @kart-io
+/core/middleware/* @kart-io
+/core/observe/* @kart-io
+/core/session/* @kart-io
+/core/state/* @kart-io
+/core/usage/* @kart-io
+/errors/* @kart-io
+/execution/* @kart-io
+/interfaces/* @kart-io
+/llm/* @kart-io
+/llm/providers/* @kart-io
+/mcp/remote/* @kart-io
+/tools/* @kart-io
+/tools/middleware/* @kart-io
+/tools/policy/* @kart-io
+/tools/spill/* @kart-io
+/tools/toolargs/* @kart-io
+/workflow/* @kart-io

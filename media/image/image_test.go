@@ -3,11 +3,12 @@ package image
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kart-io/goagent/codec/json"
 )
 
 func TestMiniMaxAndOpenAIProviders(t *testing.T) {
@@ -19,7 +20,7 @@ func TestMiniMaxAndOpenAIProviders(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.Encode(w, map[string]any{
 			"data":      map[string]any{"image_base64": []string{encoded}},
 			"base_resp": map[string]any{"status_code": 0, "status_msg": "ok"},
 		})
@@ -36,7 +37,7 @@ func TestMiniMaxAndOpenAIProviders(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.Encode(w, map[string]any{
 			"data": []map[string]any{{"b64_json": "data:image/png;base64," + encoded}},
 		})
 	}))
@@ -52,7 +53,7 @@ func TestMiniMaxAndOpenAIProviders(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		_ = json.Encode(w, map[string]any{
 			"predictions": []map[string]any{{"bytesBase64Encoded": encoded, "mimeType": "image/png"}},
 		})
 	}))

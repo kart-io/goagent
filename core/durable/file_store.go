@@ -68,16 +68,17 @@ func (s *FileStore) path(id string) string { return filepath.Join(s.dir, digest(
 
 // Lock implements Store with an OS file lock, polling until it is acquired or
 // ctx ends; the returned function releases it.
-func (s *FileStore) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *FileStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	lock := flock.New(s.path(id) + ".lock")
 	ok, err := lock.TryLockContext(ctx, 20*time.Millisecond)
 	if err != nil {
-		return nil, lockError(ctx, err)
+		return nil, nil, lockError(ctx, err)
 	}
 	if !ok {
-		return nil, ErrLockUnavailable
+		return nil, nil, ErrLockUnavailable
 	}
-	return lock.Close, nil
+	// flock 不会丢失，原样返回 ctx：派生子 ctx 只会让自定义 Context 的取消变成异步传播。
+	return ctx, lock.Close, nil
 }
 
 // Load implements Store. It first rolls forward any SaveAll interrupted by a
@@ -464,16 +465,16 @@ func (s *fileScope) enter(ctx context.Context) (func() error, error) {
 
 // Lock also holds the gate's shared lock for as long as the lock is held, so
 // RemoveScope waits for it to be released.
-func (s *fileScope) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *fileScope) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	leave, err := s.enter(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	unlock, err := s.files.Lock(ctx, id)
+	lockCtx, unlock, err := s.files.Lock(ctx, id)
 	if err != nil {
-		return nil, errors.Join(err, leave())
+		return nil, nil, errors.Join(err, leave())
 	}
-	return func() error { return errors.Join(unlock(), leave()) }, nil
+	return lockCtx, func() error { return errors.Join(unlock(), leave()) }, nil
 }
 
 // Load does not lock: Save writes with an atomic rename, so reads always see a

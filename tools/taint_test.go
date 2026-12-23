@@ -42,6 +42,9 @@ func newTaintFixture(t *testing.T, cfg DispatchConfig, fetchMeta interfaces.Tool
 		return &interfaces.ToolOutput{Success: true, Result: "ran"}, nil
 	})
 	cfg.ReturnArgumentErrors = true
+	if cfg.MetadataOverrides == nil {
+		cfg.MetadataOverrides = map[string]MetadataOverride{"read": {ReadOnly: true, Danger: interfaces.DangerLow}}
+	}
 	f.d = argDispatcher(t, cfg, fetch, read, run)
 	return f
 }
@@ -294,7 +297,7 @@ func TestTaintReachesExposureAuthorization(t *testing.T) {
 	})
 	f := newTaintFixture(t, DispatchConfig{Authorization: provider}, interfaces.ToolMetadata{})
 	ctx, _ := taintedCtx("source:mail")
-	_, _, err := AuthorizeExposure(ctx, f.d.Tools())
+	_, _, err := AuthorizeExposure(ctx, f.d.Tools(), nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"source:mail"}, got)
 }

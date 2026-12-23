@@ -23,7 +23,7 @@ func TestStateV2AndV3MigrateToV4(t *testing.T) {
 			for _, f := range []struct{ name, id, version string }{{"head", headID, "memory-head/"}, {"base", baseID(0), "memory-state-blob/"}} {
 				data, err := os.ReadFile("testdata/state-v" + version + "/" + f.name + ".json")
 				require.NoError(t, err)
-				unlock, err := scope.Lock(ctx, f.id)
+				_, unlock, err := scope.Lock(ctx, f.id)
 				require.NoError(t, err)
 				require.NoError(t, scope.Save(ctx, f.id, &durable.Snapshot{Version: f.version + version, Plan: statePlan, RunID: f.id, Data: data}))
 				require.NoError(t, unlock())

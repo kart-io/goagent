@@ -8,6 +8,7 @@ An append-only session log: the conversation the model sees, turn boundaries, an
 store, _ := session.NewFileStore(dir) // or session.NewMemoryStore()
 
 agent, _ := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  tools,
     Identity: builder.IdentityConfig{

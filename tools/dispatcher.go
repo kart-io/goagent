@@ -67,9 +67,9 @@ type DispatchConfig struct {
 	// asked again. When ReturnArgumentErrors is enabled it also sees calls with
 	// invalid arguments, where only Deny takes effect.
 	Authorization interfaces.AuthorizationProvider `json:"-"`
-	// MetadataOverrides replaces, per tool name, the tool's self-reported
-	// Danger, ReadOnly and PermissionScope as a whole; it is the only way to
-	// lower the DangerHigh a Remote tool otherwise gets. An unknown tool name
+	// MetadataOverrides registers, per tool name, the host's governance
+	// metadata; see MetadataOverride. It is the only way to lower the
+	// DangerHigh a Remote tool otherwise gets. An unknown tool name
 	// or a missing or unknown Danger fails NewDispatcher. Authorization,
 	// Descriptor and Governance all see the merged metadata.
 	MetadataOverrides map[string]MetadataOverride `json:"metadata_overrides,omitempty"`
@@ -120,13 +120,25 @@ type DispatchConfig struct {
 }
 
 // MetadataOverride is the host's registered governance metadata for one tool.
-// It replaces the tool's self-reported values as a whole, so it is also the
-// only way to clear a self-reported UntrustedOutput.
+// It replaces the tool's self-reported values as a whole. ReadOnly,
+// ConcurrentSafe and a Danger below DangerHigh take effect only through an
+// override: a tool's own claim is ignored. An override is also the only way to
+// clear a self-reported UntrustedOutput, and leaving UntrustedOutput false
+// clears it, so keep it true when confirming a tool that reads untrusted data.
 type MetadataOverride struct {
 	Danger          interfaces.DangerLevel `json:"danger_level"`
 	ReadOnly        bool                   `json:"read_only,omitzero"`
 	PermissionScope string                 `json:"permission_scope,omitempty"`
 	UntrustedOutput bool                   `json:"untrusted_output,omitzero"`
+	ConcurrentSafe  bool                   `json:"concurrent_safe,omitzero"`
+}
+
+// Validate reports an invalid Danger level.
+func (o MetadataOverride) Validate() error {
+	if !slices.Contains(dangerLevels, o.Danger) {
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "覆盖风险等级 %q 无效", o.Danger)
+	}
+	return nil
 }
 
 // DispatchResult is the result of one call passed to OnResult. Args and Output
@@ -164,8 +176,10 @@ type dispatchEntry struct {
 	policy      *durable.OperationPolicy
 	timeout     time.Duration
 	metadata    interfaces.ToolMetadata
-	binding     ToolBinding
-	writeback   *writebackEntry
+	// hostConfirmed 在构造时与 metadata 一并固化，之后改宿主的覆盖表不影响它。
+	hostConfirmed bool
+	binding       ToolBinding
+	writeback     *writebackEntry
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -239,6 +253,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		}
 		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
 		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
+		_, entry.hostConfirmed = cfg.MetadataOverrides[name]
 		if meta.Timeout > 0 {
 			entry.timeout = meta.Timeout
 		} else if meta.Timeout < 0 {
@@ -286,12 +301,21 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 	return d, nil
 }
 
-// governedMetadata 用宿主登记值替换自报的治理元数据；远程工具的自报值不可信，未登记时按最严处理。
+// governedMetadata 合并宿主登记值与自报元数据：收紧治理的自报值保留，放宽的
+// （只读、可并发、低危的风险等级）只认登记值；远程工具未登记时按最严处理。
 func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
 	if o, ok := overrides[name]; ok {
 		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = o.Danger, o.ReadOnly, o.PermissionScope, o.UntrustedOutput
-	} else if meta.Remote {
-		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = interfaces.DangerHigh, false, "", true
+		meta.ConcurrentSafe = o.ConcurrentSafe
+		return meta
+	}
+	meta.ReadOnly, meta.ConcurrentSafe = false, false
+	// 未声明按低危处理，所以只有自报低危是放宽声明。
+	if meta.Danger == interfaces.DangerLow {
+		meta.Danger = ""
+	}
+	if meta.Remote {
+		meta.Danger, meta.PermissionScope, meta.UntrustedOutput = interfaces.DangerHigh, "", true
 	}
 	return meta
 }
@@ -304,7 +328,7 @@ func (d *Dispatcher) checkOverrides() error {
 		switch o := d.config.MetadataOverrides[name]; {
 		case d.entries[name].tool == nil:
 			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
-		case !slices.Contains(dangerLevels, o.Danger):
+		case o.Validate() != nil:
 			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
 		default:
 			continue
@@ -385,7 +409,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err != nil {
 		return nil, err
 	}
-	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey})
+	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey, HostConfirmed: entry.hostConfirmed})
 	releaseAdmission, err := d.acquireSlot(ctx, d.admissionSlots)
 	if err != nil {
 		return nil, err
@@ -600,8 +624,8 @@ func (d *Dispatcher) HookSpecs() []HookSpec {
 // Tools returns wrappers suitable for builder.Spec.Tools. They use the same
 // dispatcher limits, validation and authorization as AsRunnable, without retry.
 // A wrapper supports concurrent calls (builder.LoopConfig.ParallelToolCalls) only when
-// the registered tool declares ToolMetadata.ConcurrentSafe; one undeclared
-// tool in a round makes the whole round sequential.
+// DispatchConfig.MetadataOverrides confirms ConcurrentSafe for the tool; one
+// unconfirmed tool in a round makes the whole round sequential.
 func (d *Dispatcher) Tools() []interfaces.Tool {
 	if d == nil {
 		return nil
@@ -641,7 +665,6 @@ func (d *Dispatcher) describe(entry dispatchEntry) interfaces.ToolMetadata {
 	meta := entry.metadata
 	meta.IntentVersion = entry.version
 	meta.Timeout = entry.timeout
-	meta.DurableCalls = true
 	meta.EmitsEvents = true
 	meta.ReturnArgErrors = d.config.ReturnArgumentErrors
 	return meta

@@ -118,6 +118,7 @@ func TestGovernedBuilderRequiresBoundScopeAndEnforcesBudget(t *testing.T) {
 	require.True(t, report.Dispatch.AuthorizationConfigured)
 	require.Zero(t, report.Dispatch.MaxConcurrency, "并发与超时由调用方传入，未传即不限")
 	require.Zero(t, report.Dispatch.Timeout)
+	spec.Loop.Unbounded = true
 	a, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "没有绑定")

@@ -28,6 +28,7 @@ wrapped := middleware.Wrap(calculator,
     middleware.Caching(
         middleware.WithResultCache(ownedCache),
         middleware.WithTTL(10*time.Minute),
+        middleware.WithReadOnlyTools(calculator.Name()),
     ),
     middleware.RateLimit(middleware.WithQPS(10), middleware.WithBurst(5)), // innermost
 )
@@ -45,7 +46,7 @@ With no middleware, the original tool is returned. The wrapped result is a `*mid
 
 - The default cache is `cache.NewSimpleCache(TTL, cache.WithoutBackgroundCleanup(), cache.WithMaxEntries(MaxEntries))` (no background goroutine). TTL and MaxEntries are caller policy: 0 means entries never expire and the cache is unbounded; pass `WithTTL(5*time.Minute)` and `WithCacheMaxEntries(constants.DefaultMiddlewareCacheCapacity)` to keep the pre-v0.60 defaults. Keys are isolated by the session from `tools.WithSessionID` and by `ToolInput.CallerID`; `WithCacheKeyFunc` only determines the key within that scope. Options: `WithResultCache(middleware.ResultCache)`, `WithTTL`, `WithCacheMaxEntries`, `WithCacheKeyFunc(func(toolName string, args map[string]any) string)`, `WithCacheContextLogger`.
 - The default key is `tool:<name>:<full hex digest of sha256(args JSON)>`, ignoring arguments that start with `__`; the key is prefixed with a hash of the session and CallerID.
-- Only tools whose own `interfaces.DescribeTool` metadata declares `ReadOnly` are cached (read once in `Wrap`; Dispatcher registration overrides are not seen); for any other tool the middleware passes calls straight through. Calls with neither a session ID nor a `CallerID` also bypass the cache. Bypassed calls count neither hits nor misses.
+- Only tools the host lists in `WithReadOnlyTools` (by name) are cached; a tool's own `ReadOnly` metadata is not trusted, because a hit skips the tool. Calls to other tools pass straight through, as do calls with neither a session ID nor a `CallerID`. Bypassed calls count neither hits nor misses.
 - Only results with `err == nil` and `Success=true` are cached (excluding metadata starting with `__`). On a hit, the inner layer is not called; a copy is returned with `Metadata["cache_hit"]=true` and `Metadata["cached"]=true`. On a miss followed by a write, `cache_hit=false` and `cache_stored=true` are set.
 
 **RateLimit**: `RateLimit(opts...)`, a token bucket based on `golang.org/x/time/rate`. Defaults: 10 QPS, burst 20, globally shared, no waiting. Options: `WithQPS`, `WithBurst`, `WithPerToolRateLimit()` (independent limits per tool name), `WithWaitTimeout` (when greater than 0, wait up to that long for a token), `WithRateLimitContextLogger`. Rejections return a retryable error with kind `errors.KindRateLimited`, which can be checked with `errors.IsKind(err, errors.KindRateLimited)`. If the caller's context ends while waiting for a token, the caller's context error is returned and the call is not counted as rejected.

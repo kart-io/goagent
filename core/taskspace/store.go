@@ -221,10 +221,11 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 	id := entryID(p.Class, p.Key)
 	// 所有写者都先锁 manifest 再锁条目，顺序固定；SaveAll 写到的每个 ID 都持锁。
 	for _, lockID := range []string{manifestID, id} {
-		unlock, err := st.Lock(ctx, lockID)
+		lockCtx, unlock, err := st.Lock(ctx, lockID)
 		if err != nil {
 			return Result{}, err
 		}
+		ctx = lockCtx
 		defer func() { _ = unlock() }()
 	}
 	var m manifest

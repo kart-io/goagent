@@ -103,7 +103,7 @@ client, err := createClient(os.Getenv("LLM_PROVIDER"))
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client})
 ```
 
 In the example above, API keys are read from each provider's environment variable. The native tool loop requires the client to implement `ToolStreamClient`; check the [capability matrix](PROVIDER_CAPABILITIES.md) before choosing a provider.

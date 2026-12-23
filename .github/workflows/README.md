@@ -108,6 +108,7 @@ git push origin v1.3.0-rc.1
 
 **Actions**:
 - Check stable-package API compatibility; the `breaking-change` label turns failures into a report, and labeling re-runs only this check
+- Fail a `breaking-change`-labeled PR that adds no `破坏性变更` / `Breaking change` heading to `CHANGELOG.md`
 - Run security scanner (Gosec)
 
 Tests, coverage, import layering, formatting and lint run in `ci.yml`, which also triggers on PRs.

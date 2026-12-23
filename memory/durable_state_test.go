@@ -51,19 +51,19 @@ func (s *hookStore) call(op, id string) error {
 	return nil
 }
 
-func (s *hookStore) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *hookStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	if err := s.call("lock", id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	unlock, err := s.inner.Lock(ctx, id)
+	ctx, unlock, err := s.inner.Lock(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	key := s.scope + "\x00" + id
 	s.h.mu.Lock()
 	s.h.held[key]++
 	s.h.mu.Unlock()
-	return func() error {
+	return ctx, func() error {
 		s.h.mu.Lock()
 		s.h.held[key]--
 		s.h.mu.Unlock()
@@ -144,7 +144,7 @@ func setMeta(t *testing.T, st durable.Store, ns []string, meta metaState) {
 	t.Helper()
 	snap, err := encodeSnapshot(metaID(ns), meta)
 	require.NoError(t, err)
-	unlock, err := st.Lock(context.Background(), metaID(ns))
+	_, unlock, err := st.Lock(context.Background(), metaID(ns))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, unlock()) }()
 	require.NoError(t, st.Save(context.Background(), metaID(ns), snap))
@@ -393,7 +393,7 @@ func TestStateSnapshotVersionAndConfig(t *testing.T) {
 	ctx := context.Background()
 	st := newHookStore(t)
 	m := durableMemory(t, st, Config{})
-	unlock, err := st.Lock(ctx, metaID(testNS))
+	_, unlock, err := st.Lock(ctx, metaID(testNS))
 	require.NoError(t, err)
 	require.NoError(t, st.Save(ctx, metaID(testNS), &durable.Snapshot{Version: "memory-state/99", Plan: statePlan, Data: []byte(`{}`)}))
 	require.NoError(t, unlock())

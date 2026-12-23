@@ -22,6 +22,7 @@ import (
 type ConfigurableAgent struct {
 	llmClient       llm.Client
 	tools           []interfaces.Tool
+	toolOverrides   map[string]tools.MetadataOverride
 	systemPrompt    string
 	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
@@ -33,7 +34,6 @@ type ConfigurableAgent struct {
 	retrievalConfig RetrievalConfig
 	mu              sync.RWMutex
 	executionGate   chan struct{}
-	unboundedWarned sync.Once
 	// initialState 是构建时状态的编码；stateSession/stateSeq 是当前状态对应的会话与 turn/end 序号。
 	// 进行中的轮次 stateSeq 为 -1，stateBase/stateBaseSeq 是它开始前的状态与对应序号，用于撤回失败轮次的修改。
 	// 这些字段只在 executionGate 内读写。
@@ -158,7 +158,9 @@ func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (
 	if a.emitsToolEvents(call.Name) {
 		return a.callTool(ctx, call)
 	}
-	ctx, end := observe.Start(ctx, observe.Event{Type: "tool", Path: call.Name})
+	// Build 要求裸工具经宿主确认只读，且不接受已派发工具的覆盖项。
+	_, confirmed := a.toolOverrides[call.Name]
+	ctx, end := observe.Start(ctx, observe.Event{Type: "tool", Path: call.Name, HostConfirmed: confirmed})
 	// 不 recover：panic 照常上抛并保留原始调用栈，事件按 panic 类别结束。
 	returned := false
 	defer func() {
@@ -175,40 +177,23 @@ func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (
 func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	for _, tool := range a.tools {
 		if tool.Name() == name {
-			return interfaces.DescribeTool(tool).EmitsEvents
+			// 只信 Dispatcher 工具的声明：裸工具自称发事件会让这次调用没有任何记录。
+			return isDispatchedTool(tool) && interfaces.DescribeTool(tool).EmitsEvents
 		}
 	}
 	return false
 }
 
-// isDispatchedTool 判断工具（或其 Unwrap 链内层）是否由 tools.Dispatcher 包装，
-// 防止外部工具通过公开的 ToolMetadata.DurableCalls 绕过根预算扣减，同时兼容 middleware.Wrap 包装。
-func isDispatchedTool(tool interfaces.Tool) bool {
-	type unwrapper interface{ Unwrap() interfaces.Tool }
-	cur := tool
-	for range 16 {
-		if cur == nil {
-			return false
-		}
-		if _, ok := cur.(execscope.DispatchedTool); ok {
-			return true
-		}
-		u, ok := cur.(unwrapper)
-		if !ok {
-			return false
-		}
-		cur = u.Unwrap()
-	}
-	return false
-}
+// isDispatchedTool 判断工具是否由 tools.Dispatcher 治理。只穿透 middleware.Wrap：
+// 其他包装器可以在 Invoke 里绕过内层工具，Unwrap 不能证明调用会经过 Dispatcher。
+func isDispatchedTool(tool interfaces.Tool) bool { return execscope.IsDispatched(tool) }
 
 // callTool 保留工具状态，供直接返回路径校验成功标志。
 func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
-			// 未经 Dispatcher 包装的直连工具一律经 InvokeUngoverned 检查并扣减根预算，
-			// 不信任工具公开自报的 DurableCalls 标记。
+			// 未经 Dispatcher 包装的直连工具一律经 InvokeUngoverned 检查并扣减根预算。
 			dispatched := isDispatchedTool(tool)
 			// 创建工具输入
 			toolInput := &interfaces.ToolInput{
@@ -221,7 +206,7 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 			if dispatched {
 				output, err = tool.Invoke(ctx, toolInput)
 			} else {
-				output, err = tools.InvokeUngoverned(ctx, tool, toolInput, tools.UngovernedPolicy{AllowAfterTaint: a.config.AllowTaintedUngovernedCalls})
+				output, err = tools.InvokeUngoverned(ctx, tool, toolInput, a.toolOverrides[call.Name])
 			}
 			if err != nil {
 				return nil, err

@@ -108,7 +108,7 @@ func TestResponseHooks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var runs atomic.Int32
 			model := newScriptModel(tt.turns...)
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{countedTool("lookup", &runs)}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: responseRule(tt.spec, tt.hook)}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{countedTool("lookup", &runs)}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: responseRule(tt.spec, tt.hook)}}))
 			require.NoError(t, err)
 			sink := &filterSink{}
 			out, err := agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问")
@@ -148,10 +148,10 @@ func TestResponseHooksReadOnlyAndOrdered(t *testing.T) {
 		return nil
 	}
 	model := newScriptModel(callTool("c1", "lookup"), answer("答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{countedTool("lookup", &runs)}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{countedTool("lookup", &runs)}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{
 		{Spec: tools.HookSpec{Name: "record", Priority: 2}, Hook: record},
 		{Spec: tools.HookSpec{Name: "mutate", Priority: 1}, Hook: mutate},
-	}}})
+	}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -183,7 +183,7 @@ func TestResponseHooksCoverage(t *testing.T) {
 			return "", nil
 		}
 		model := newScriptModel(answer("草稿"), answer("定稿"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ResponseHooks: collect(&seen), TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: stopping}}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ResponseHooks: collect(&seen), TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: stopping}}}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(context.Background(), "写")
 		require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestResponseHooksCoverage(t *testing.T) {
 	t.Run("ToolErrorFeedback 下未提供的工具调用到达钩子", func(t *testing.T) {
 		var seen []ModelResponse
 		model := newScriptModel(callTool("c1", "ghost"), answer("答"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3, ToolErrorFeedback: true}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3, ToolErrorFeedback: true}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 		require.NoError(t, err)
@@ -208,7 +208,7 @@ func TestResponseHooksCoverage(t *testing.T) {
 		var seen []ModelResponse
 		var runs atomic.Int32
 		model := newScriptModel(callTool("c1", "other"), callTool("c2", "lookup"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool(), countedTool("other", &runs)}, Loop: LoopConfig{MaxIterations: 2, ReturnDirectTools: []string{"lookup"}}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool(), countedTool("other", &runs)}, Loop: LoopConfig{MaxIterations: 2, ReturnDirectTools: []string{"lookup"}}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 		require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestResponseHooksCoverage(t *testing.T) {
 	t.Run("可重问的空回答不到达钩子，额度用完后的空回答到达钩子", func(t *testing.T) {
 		var seen []ModelResponse
 		model := newScriptModel(answer(""), answer(""))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3, EmptyAnswerRetries: 1}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3, EmptyAnswerRetries: 1}, Hooks: HooksConfig{ResponseHooks: collect(&seen)}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 		require.ErrorContains(t, err, "模型未返回最终答案或完整工具调用")
@@ -239,10 +239,10 @@ func TestResponseHooksBuildValidation(t *testing.T) {
 		wantErr string
 	}{
 		{"纯文本路径不支持", Spec{Client: newScriptModel(), Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), ok)}}, "ResponseHook需要ToolStreamClient"},
-		{"钩子为 nil", Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), nil)}}, `post_model 阶段的钩子 "guard" 为 nil`},
-		{"不支持 monitor 模式", Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", Mode: tools.HookMonitor}, ok)}}, `stage post_model does not support mode "monitor"`},
-		{"不支持 FailClosed", Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", FailurePolicy: tools.FailClosed}, ok)}}, `stage post_model does not support failure policy "fail_closed"`},
-		{"与其他阶段的钩子重名", Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), ok), RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("guard", ""), Hook: func(context.Context, *ModelRequest) error { return nil }}}}}, `hook name "guard" is registered more than once`},
+		{"钩子为 nil", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), nil)}}), `post_model 阶段的钩子 "guard" 为 nil`},
+		{"不支持 monitor 模式", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", Mode: tools.HookMonitor}, ok)}}), `stage post_model does not support mode "monitor"`},
+		{"不支持 FailClosed", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", FailurePolicy: tools.FailClosed}, ok)}}), `stage post_model does not support failure policy "fail_closed"`},
+		{"与其他阶段的钩子重名", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), ok), RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("guard", ""), Hook: func(context.Context, *ModelRequest) error { return nil }}}}}), `hook name "guard" is registered more than once`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestResponseHooksRerunOnDurableResume(t *testing.T) {
 	dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 	require.NoError(t, err)
 	model := newScriptModel(answer("答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "agent"}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), hook)}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "agent"}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), hook)}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "问")
 	require.ErrorIs(t, err, rejected)
@@ -289,7 +289,7 @@ func TestResponseHooksRerunOnDurableResume(t *testing.T) {
 func TestResponseHooksModelCache(t *testing.T) {
 	newAgent := func(t *testing.T, c *countingCache, model *cacheModel, rule HookRule[ResponseHook]) *ConfigurableAgent {
 		t.Helper()
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rule}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rule}}}))
 		require.NoError(t, err)
 		return agent
 	}
@@ -408,12 +408,12 @@ func TestResponseHooksRejectedResponseLeavesNoTrace(t *testing.T) {
 		chunkTurn(&llm.StreamChunk{Delta: "违规内容"}, &llm.StreamChunk{Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 7}}),
 		answer("好"),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: store}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), func(_ context.Context, r *ModelResponse) error {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: store}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), func(_ context.Context, r *ModelResponse) error {
 		if r.Content == "违规内容" {
 			return rejected
 		}
 		return nil
-	})}})
+	})}}))
 	require.NoError(t, err)
 	ctx := budget.WithController(context.Background(), c)
 
@@ -436,10 +436,10 @@ func TestResponseHooksRejectedResponseLeavesNoTrace(t *testing.T) {
 func TestResponseHooksSeeReasoningAndModel(t *testing.T) {
 	var seen []ModelResponse
 	model := newScriptModel(chunkTurn(&llm.StreamChunk{Delta: "答"}, &llm.StreamChunk{Done: true, FinishReason: "stop", ReasoningContent: "先想一想", ResponseModel: "m-2026"}))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 3}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
 		seen = append(seen, *r)
 		return nil
-	})}})
+	})}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -453,10 +453,10 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	t.Run("钩子执行中 ctx 被取消", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(ctx context.Context, _ *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(ctx context.Context, _ *ModelResponse) error {
 			cancel()
 			return ctx.Err()
-		})}})
+		})}}))
 		require.NoError(t, err)
 		sink := &filterSink{}
 		_, err = agent.AsRunnable().Invoke(observe.WithObserver(ctx, sink), "问")
@@ -465,9 +465,9 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	})
 
 	t.Run("钩子返回包装的取消错误而 ctx 未结束", func(t *testing.T) {
-		agent, err := Build(context.Background(), Spec{Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
 			return fmt.Errorf("下游调用: %w", context.Canceled)
-		})}})
+		})}}))
 		require.NoError(t, err)
 		sink := &filterSink{}
 		_, err = agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问")
@@ -478,9 +478,9 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	t.Run("钩子自身超时而 ctx 未结束", func(t *testing.T) {
 		c := newCountingCache()
 		model := newCacheModel("dep", textTurn("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
 			return context.DeadlineExceeded
-		})}})
+		})}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -499,12 +499,12 @@ func TestResponseHooksSkipRedirectedRequest(t *testing.T) {
 	var mu sync.Mutex
 	var contents []string
 	model := newScriptModel(slow, answer("关于 B 的回答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
 		mu.Lock()
 		defer mu.Unlock()
 		contents = append(contents, r.Content)
 		return nil
-	})}})
+	})}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "介绍一下")
 	<-streamed
@@ -524,10 +524,10 @@ func TestResponseHooksCacheCheckSeesStep(t *testing.T) {
 	var seen []mark
 	c := newCountingCache()
 	model := newCacheModel("dep", toolTurn("c1", "lookup", "{}"), textTurn("答案"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("record", ""), func(_ context.Context, r *ModelResponse) error {
 		seen = append(seen, mark{r.Step, r.Final})
 		return nil
-	})}})
+	})}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -560,7 +560,7 @@ func TestResponseHooksConcurrentRuns(t *testing.T) {
 		}
 		return rejected
 	}}
-	agent, err := Build(context.Background(), Spec{Client: newCacheModel("", turns...), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rewrite, guard}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: newCacheModel("", turns...), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rewrite, guard}}}))
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	errs := make([]error, n)

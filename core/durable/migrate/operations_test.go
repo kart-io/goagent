@@ -39,7 +39,7 @@ func fixture(t *testing.T) (*durable.FileStore, context.Context, migrate.Operati
 
 func put(t *testing.T, store durable.Store, id string, snap *durable.Snapshot) {
 	t.Helper()
-	unlock, err := store.Lock(context.Background(), id)
+	_, unlock, err := store.Lock(context.Background(), id)
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), id, snap))
 	require.NoError(t, unlock())
@@ -119,16 +119,16 @@ type faultStore struct {
 	writes            int
 }
 
-func (s *faultStore) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *faultStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	if s.lockErrAt > 0 && len(s.locked)+1 == s.lockErrAt {
-		return nil, errors.New("锁失败")
+		return nil, nil, errors.New("锁失败")
 	}
-	u, err := s.Store.Lock(ctx, id)
+	ctx, u, err := s.Store.Lock(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.locked = append(s.locked, id)
-	return func() error { s.released = append(s.released, id); return u() }, nil
+	return ctx, func() error { s.released = append(s.released, id); return u() }, nil
 }
 
 func (s *faultStore) Load(ctx context.Context, id string) (*durable.Snapshot, error) {

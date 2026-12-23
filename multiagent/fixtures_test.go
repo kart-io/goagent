@@ -68,6 +68,7 @@ func (s *sessions) scripted(client llm.Client, scope string, configure func(*bui
 		if configure != nil {
 			configure(&spec)
 		}
+		spec.Loop.Unbounded = true
 		agent, err := builder.Build(ctx, spec)
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err

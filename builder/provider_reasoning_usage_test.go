@@ -38,7 +38,7 @@ func TestProviderDefaultReasoningInUsageEvents(t *testing.T) {
 		llm.WithReasoning(usage.ReasoningConfig{BudgetTokens: 512, BudgetSet: true}))
 	require.NoError(t, err)
 	var events []budget.UsageEvent
-	a, err := Build(context.Background(), Spec{Client: client, Tools: dispatcherFor(t, plainTool()).Tools(),
+	a, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Tools: dispatcherFor(t, plainTool()).Tools(),
 		Identity: IdentityConfig{AgentID: "writer", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e) }}})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "task")

@@ -21,6 +21,7 @@ State is kept in process only; `Build` neither loads nor saves state. For sessio
 | `Spec.Tools` (`[]interfaces.Tool`) | none | Tools offered to the model (mutually exclusive with `Spec.Dispatcher`); nil tools, blank names, and duplicate names are rejected |
 | `Spec.Dispatcher` (`*tools.Dispatcher`) | none | Unified tool dispatcher (mutually exclusive with `Spec.Tools`) |
 | `Loop.MaxIterations` (`int`) | 0 (unlimited) | Upper bound on model requests, including the final answer; 0 means unlimited, negative values are rejected. Running out returns `*builder.LoopExhaustedError` (`errors.KindRateLimited`) |
+| `Loop.Unbounded` (`bool`) | false | Must be true for an agent with tools to run a turn with no limit: `MaxIterations` and `Timeout` are 0 and the context has neither a deadline nor a budget with a limit (`Controller.Bounded`). Otherwise the turn fails with `errors.KindInvalidConfig` |
 | `Loop.Timeout` (`time.Duration`) | 0 (unlimited) | Timeout per execution; time spent waiting for the session serialization lock also counts |
 | `Model.MaxTokens` (`int`) | unset, uses client config | Maximum model output tokens; negative values are rejected |
 | `Model.Temperature` (`float64`) + `Model.TemperatureSet` (`bool`) | unset, uses client config | Sampling temperature; set `TemperatureSet: true` to send explicitly (supports `0`); the Spec value takes precedence over the client config; values outside [0, 2] are rejected |
@@ -35,7 +36,7 @@ The following fields apply only to native tool streaming: the client implements 
 
 | Field / Helper | Description |
 |---|---|
-| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential; negative values are rejected. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` (such as the `Dispatcher`'s tools) |
+| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential; negative values are rejected. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` as confirmed by the host (`DispatchConfig.MetadataOverrides` or `Spec.ToolOverrides`) |
 | `Loop.ReturnDirectTools` (`[]string`) | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
 | `Loop.EmptyAnswerRetries` (`int`) | Number of re-asks when the model returns an empty answer; default 0, negative values are rejected, and each re-ask consumes one iteration |
 | `Context.Offloads` (`[]*contextpolicy.Offload`) | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |
@@ -67,6 +68,8 @@ return builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "You are a customer support assistant",
     Tools:        []interfaces.Tool{searchTool, offload}, // offload is itself a read tool and must be registered too
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        12,
         ParallelToolCalls:    4,
@@ -141,6 +144,7 @@ Pass a `builder.UserInput` (or a pointer to it) as the input of `ExecuteStream` 
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Images: &builder.ImageConfig{
         Resolve: resolve,
@@ -222,6 +226,7 @@ Authoritative parameters go in the mechanical plane of the state; business conte
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     State:        state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "Handle tenant requests"}),
     Metadata:     map[string]any{"tenant_id": "t1"},

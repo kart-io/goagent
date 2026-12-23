@@ -170,7 +170,7 @@ func TestScopeUsageHookSingleCarrierAndExplicitClear(t *testing.T) {
 
 	require.True(t, budget.HasUsageHook(ctx))
 	client := mocks.NewScriptedClient(mocks.TextReply("ok", "done"))
-	agent, err := builder.Build(ctx, builder.Spec{Client: client})
+	agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{Unbounded: true}, Client: client})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "hi")
 	require.NoError(t, err)

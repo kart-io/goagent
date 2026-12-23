@@ -86,6 +86,23 @@ func TestLogObserverWritesUsage(t *testing.T) {
 	require.Equal(t, "level=DEBUG msg=model_usage usage.provider=deepseek usage.model=chat usage.attempt=1 usage.prompt_tokens=10 usage.completion_tokens=5 usage.total_tokens=15\n", buf.String())
 }
 
+func TestLogObserverWritesHostConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+		want      string
+	}{
+		{"宿主确认", true, "level=INFO msg=tool_end host_confirmed=true\n"},
+		{"未确认时省略字段", false, "level=INFO msg=tool_end\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			NewLogObserver(textLogger(&buf)).Observe(context.Background(), Event{Type: "tool_end", HostConfirmed: tc.confirmed})
+			require.Equal(t, tc.want, buf.String())
+		})
+	}
+}
+
 func TestAddObserverIsolatesPanics(t *testing.T) {
 	sink := &collector{}
 	ctx := AddObserver(WithObserver(context.Background(), panicObserver{}), sink)

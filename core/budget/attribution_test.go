@@ -242,3 +242,31 @@ func TestPartialUnknownTotalDoesNotClaimKnownDelta(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, -75, report.Root.KnownTokenDelta)
 }
+
+func TestAgentCallLimitIsBudgetStop(t *testing.T) {
+	root := usage.Owner{RunID: "r", AgentID: "root", AgentCallKey: "r"}
+	child := usage.Owner{RunID: "r", AgentID: "child", AgentCallKey: "c", ParentAgentCallKey: "r"}
+	sibling := usage.Owner{RunID: "r", AgentID: "other", AgentCallKey: "s"}
+	cases := []struct {
+		name  string
+		first []usage.Owner
+		over  []usage.Owner
+	}{
+		{"累计 Agent 调用数超限", []usage.Owner{root}, []usage.Owner{sibling}},
+		{"单条调用链深度超限", nil, []usage.Owner{root, child}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, err := New(Config{RootKey: "r", Version: "v1", MaxModelRequests: 5, MaxAgentCalls: 1})
+			require.NoError(t, err)
+			if tc.first != nil {
+				require.NoError(t, c.RegisterAgent(ctx, tc.first))
+			}
+			for _, err := range []error{c.RegisterAgent(ctx, tc.over), c.ReserveAttributed(ctx, "k", 0, tc.over)} {
+				require.ErrorIs(t, err, ErrAgentCallLimit)
+				require.True(t, IsBudgetStop(err))
+			}
+		})
+	}
+}

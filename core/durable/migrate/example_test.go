@@ -31,7 +31,7 @@ func ExampleOperationsV1() {
 	if err != nil {
 		panic(err)
 	}
-	unlock, err := store.Lock(ctx, storageID)
+	_, unlock, err := store.Lock(ctx, storageID)
 	if err != nil {
 		panic(err)
 	}

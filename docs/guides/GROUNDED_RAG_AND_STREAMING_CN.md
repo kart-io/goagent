@@ -8,6 +8,7 @@ goagent 可以将检索组件（goagent-contrib 中的关键词、向量、混�
 
 ```go
 spec := builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     SystemPrompt: "根据参考文档回答问题。",
     Retriever:    retriever,
@@ -43,6 +44,7 @@ output, err := agent.AsRunnable().Invoke(ctx, "退款政策是什么？")
 
 ```go
 spec := builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Retrieval: builder.RetrievalConfig{

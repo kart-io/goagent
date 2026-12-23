@@ -28,7 +28,7 @@ if err != nil {
 }
 defer cancel()
 
-spec, err := execution.ConfigureSpec(builder.Spec{Client: client}, scope, "assistant")
+spec, err := execution.ConfigureSpec(builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client}, scope, "assistant")
 if err != nil {
     return err
 }

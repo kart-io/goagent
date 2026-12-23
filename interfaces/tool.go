@@ -44,11 +44,6 @@ type ToolMetadata struct {
 	// (tool_start, tool_end, tool_error, tool_replayed) itself, so Builder
 	// does not record them a second time.
 	EmitsEvents bool `json:"emits_events,omitzero"`
-	// DurableCalls declares that Invoke journals ToolInput.CallID under the
-	// host execution key and store, preserving child keys and replaying
-	// completed results. Dispatcher.Tools sets it; a bare Tool implies no
-	// recovery.
-	DurableCalls bool `json:"durable_calls,omitzero"`
 	// ReturnArgErrors declares that Invoke returns invalid model-supplied
 	// arguments to the model as a result for correction, so the host does not
 	// validate them beforehand. It is a derived projection of
@@ -65,6 +60,10 @@ type ToolMetadata struct {
 	// PermissionScope are untrusted: a Dispatcher treats it as DangerHigh,
 	// not read-only, without a permission scope and with UntrustedOutput
 	// unless DispatchConfig.MetadataOverrides registers it.
+	//
+	// A local tool's self-reported values need host confirmation too: without
+	// an override ReadOnly and ConcurrentSafe are ignored and a Danger below
+	// DangerHigh is cleared.
 	Remote           bool        `json:"remote,omitzero"`
 	Danger           DangerLevel `json:"danger_level,omitempty"`
 	PermissionScope  string      `json:"permission_scope,omitempty"`

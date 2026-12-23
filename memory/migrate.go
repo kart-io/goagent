@@ -131,10 +131,11 @@ func (m *Memory) migrateNamespace(ctx context.Context, legacy MigrationSource, n
 // importLegacy 在 meta 锁内完成两阶段提交（加锁顺序 meta → state）。
 func (m *Memory) importLegacy(ctx context.Context, ns []string, records []Record) (MigrationStatus, error) {
 	st := m.cfg.Durable
-	unlock, err := st.Lock(ctx, metaID(ns))
+	lockCtx, unlock, err := st.Lock(ctx, metaID(ns))
 	if err != nil {
 		return MigrationFailed, err
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	meta, err := m.loadMeta(ctx, ns)
 	if err != nil {

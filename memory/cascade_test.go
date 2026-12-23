@@ -438,7 +438,7 @@ func TestReadsG1StateFormat(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, from, snap.Version)
 		snap.Version = to
-		unlock, err := sc.Lock(ctx, id)
+		_, unlock, err := sc.Lock(ctx, id)
 		require.NoError(t, err)
 		require.NoError(t, sc.Save(ctx, id, snap))
 		unlock()

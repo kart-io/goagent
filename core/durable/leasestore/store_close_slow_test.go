@@ -28,10 +28,10 @@ func (b *slowBackend) ReleaseLease(ctx context.Context, _ Lease) error {
 	return ctx.Err()
 }
 
-func (b *slowBackend) RenewLeases(ctx context.Context, _ []Lease, _ time.Duration) error {
+func (b *slowBackend) RenewLeases(ctx context.Context, _ []Lease, _ time.Duration) ([]Lease, error) {
 	b.renewing.Add(1)
 	<-ctx.Done()
-	return ctx.Err()
+	return nil, ctx.Err()
 }
 
 func (b *slowBackend) DeleteExpiredLeases(context.Context, time.Duration) error { return nil }
@@ -67,7 +67,7 @@ func TestCloseSlowBackendStaysWithinBudget(t *testing.T) {
 			})
 			require.NoError(t, err)
 			for i := range tt.leases {
-				_, err := s.Lock(context.Background(), string(rune('a'+i)))
+				_, _, err := s.Lock(context.Background(), string(rune('a'+i)))
 				require.NoError(t, err)
 			}
 
@@ -99,7 +99,7 @@ func TestCloseCancelsInFlightRenew(t *testing.T) {
 	b := &slowBackend{}
 	s, err := New(Config{Backend: b, LeaseTTL: time.Minute, RenewInterval: 10 * time.Millisecond, OpTimeout: opTimeout, PollInterval: time.Millisecond})
 	require.NoError(t, err)
-	_, err = s.Lock(context.Background(), "a")
+	_, _, err = s.Lock(context.Background(), "a")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return b.renewing.Load() > 0 }, time.Second, time.Millisecond)
 

@@ -23,10 +23,18 @@ mcpTools, err := remote.Tools(ctx, session,
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{
-    Client: client,
-    Tools:  mcpTools,
-})
+// remote tools have unknown side effects, so they go through a Dispatcher
+registry := tools.NewRegistry()
+for _, t := range mcpTools {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+if err != nil {
+    return err
+}
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 When a remote tool asks for input and no handler is configured, the call fails with a saveable checkpoint:

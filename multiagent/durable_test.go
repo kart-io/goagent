@@ -442,6 +442,7 @@ func TestDurableContractPreconditions(t *testing.T) {
 	raw := countingTool(t, "lookup", "x", &calls)
 	_, err = compile(t, e, agentGraph(t, s.scripted(client, "answer", func(spec *builder.Spec) {
 		spec.Tools = append(spec.Tools, raw)
+		spec.ToolOverrides = map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}
 	})), "v1").Run(e.ctx(), e.id, ticket{Text: "q"}, "")
 	require.ErrorContains(t, err, "Dispatcher.Tools")
 	require.Zero(t, client.Calls(), "在模型调用前失败")

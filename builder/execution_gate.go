@@ -6,7 +6,7 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
-	"github.com/kart-io/goagent/core/logging"
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 type persistTimeoutKey struct{}
@@ -35,8 +35,11 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 		ctx, rootCancel = budget.Bind(ctx, controller)
 		cancel = func() { rootCancel(); parentCancel() }
 	}
-	a.warnUnboundedTurn(ctx)
 	if err := ctx.Err(); err != nil {
+		cancel()
+		return ctx, nil, err
+	}
+	if err := a.checkBounded(ctx); err != nil {
 		cancel()
 		return ctx, nil, err
 	}
@@ -54,20 +57,17 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 	}
 }
 
-// warnUnboundedTurn 在带工具的 Agent 既无迭代上限、也无截止时间和预算时警告一次：
-// 限额改由调用方配置后，这种组合下模型反复调用工具不会被任何机制终止。
-func (a *ConfigurableAgent) warnUnboundedTurn(ctx context.Context) {
-	if len(a.tools) == 0 || a.config.MaxIterations > 0 {
-		return
+// checkBounded 要求无任何上限的回合显式声明：限额由调用方配置，三者皆缺时模型反复调用工具不会被任何机制终止。
+// 无工具的回合只发一次模型请求，不在此列。
+func (a *ConfigurableAgent) checkBounded(ctx context.Context) error {
+	if len(a.tools) == 0 || a.config.Unbounded || a.config.MaxIterations > 0 {
+		return nil
 	}
 	if _, ok := ctx.Deadline(); ok {
-		return
+		return nil
 	}
-	if _, ok := budget.FromContext(ctx); ok {
-		return
+	if c, ok := budget.FromContext(ctx); ok && c.Bounded() {
+		return nil
 	}
-	a.unboundedWarned.Do(func() {
-		logging.OrDefault(a.config.Logger).WarnContext(ctx, "Agent 回合没有任何上限：未设置 MaxIterations、Timeout，ctx 也没有截止时间或预算，模型持续调用工具时不会停止",
-			"agent", a.config.AgentID)
-	})
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, "Agent 回合没有任何上限：请设置 MaxIterations 或 Timeout，让 ctx 带截止时间或设了限额的预算，或显式设置 LoopConfig.Unbounded")
 }

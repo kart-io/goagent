@@ -415,7 +415,8 @@ func (w *Worker) retrySession(ctx context.Context, c Command, kind string) (chan
 }
 
 func (w *Worker) commandState(ctx context.Context, c Command, state string, cause error) error {
-	return w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
+	var orphan error
+	err := w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
 		if e := w.requireOwnerTx(ctx, tx); e != nil {
 			return e
 		}
@@ -445,19 +446,29 @@ func (w *Worker) commandState(ctx context.Context, c Command, state string, caus
 		if cause != nil {
 			if c.SessionID != "" && (c.Kind == "create_session" || c.Kind == "fork") {
 				se, err := read[Session](ctx, tx, "sessions", c.TenantID, c.SessionID)
-				if err != nil {
+				switch {
+				// 会话记录已不存在时只结掉命令；返回错误会让每轮 poll 停在这里，后面的命令永远轮不到。
+				case errors.Is(err, ErrManagementNotFound):
+					orphan = err
+				case err != nil:
 					return err
-				}
-				rev := se.Revision
-				se.Revision++
-				se.Status = "attention"
-				if err = update(ctx, tx, "sessions", se, rev); err != nil {
-					return err
+				default:
+					rev := se.Revision
+					se.Revision++
+					se.Status = "attention"
+					if err = update(ctx, tx, "sessions", se, rev); err != nil {
+						return err
+					}
 				}
 			}
 		}
 		return update(ctx, tx, "commands", cur, old)
 	})
+	// 孤儿命令结掉后不会再被取到，只在提交成功后告知宿主一次。
+	if err == nil {
+		w.report("session_apply", orphan)
+	}
+	return err
 }
 
 func (w *Worker) blockStart(ctx context.Context, c Command, err error) error {
@@ -741,10 +752,11 @@ func loadOutcome(ctx context.Context, j durable.Store, t Task, versionHash strin
 
 func saveOutcome(ctx context.Context, j durable.Store, t Task, v Version, result RunResult) (err error) {
 	id := outcomeID(t)
-	unlock, e := j.Lock(ctx, id)
+	lockCtx, unlock, e := j.Lock(ctx, id)
 	if e != nil {
 		return e
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	raw, e := encode(struct {
 		TaskID, VersionHash, InputHash string

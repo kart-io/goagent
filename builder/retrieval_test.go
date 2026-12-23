@@ -64,6 +64,7 @@ func requestEvidence(t *testing.T, msgs []llm.Message) []evidenceItem {
 // buildRetrievalAgent 以显式 Spec 装配检索型 Agent，检索上限取常见的 4 篇 / 12000 字。
 func buildRetrievalAgent(client llm.Client, retriever interfaces.DocumentRetriever) (*ConfigurableAgent, error) {
 	return Build(context.Background(), Spec{
+		Loop:      LoopConfig{Unbounded: true},
 		Client:    client,
 		Retriever: retriever,
 		Retrieval: RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
@@ -104,7 +105,7 @@ func TestRetrievalLimitsAndSourceAlignment(t *testing.T) {
 	retriever := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{nil, {PageContent: "  "}, doc, {ID: "excluded", PageContent: "secret"}}, nil
 	})
-	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Retrieval: RetrievalConfig{MaxDocuments: 1, MaxContextRunes: 3}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Retriever: retriever, Retrieval: RetrievalConfig{MaxDocuments: 1, MaxContextRunes: 3}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -157,7 +158,8 @@ func TestRetrievalEmptyEvidenceAndTools(t *testing.T) {
 		if withTools {
 			spec.Tools = []interfaces.Tool{NewMockTool("lookup", "result")}
 		}
-		agent, err := Build(context.Background(), spec)
+		spec.Loop.Unbounded = true
+		agent, err := Build(context.Background(), allowBare(spec))
 		require.NoError(t, err)
 		var out *AgentOutput
 		var prompt string
@@ -219,7 +221,7 @@ func TestRetrievalEvidenceDurableReplay(t *testing.T) {
 		return []*interfaces.Document{{ID: "doc", PageContent: "第" + strconv.Itoa(calls) + "次检索"}}, nil
 	})
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Identity: IdentityConfig{DurableScope: "retrieval"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Retriever: retriever, Identity: IdentityConfig{DurableScope: "retrieval"}})
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -258,7 +260,7 @@ func TestRetrievalFailureLeavesSessionUsable(t *testing.T) {
 		return []*interfaces.Document{{ID: "doc", PageContent: "证据"}}, nil
 	})
 	client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-	agent, err := Build(context.Background(), Spec{Client: client, Retriever: retriever, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Retriever: retriever, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 
 	_, err = agent.AsRunnable().Invoke(context.Background(), "失败的问题")
@@ -313,6 +315,7 @@ func TestRetrievalEvidenceFollowsRecall(t *testing.T) {
 				client = plainSessionClient{model}
 			}
 			spec.Client = client
+			spec.Loop.Unbounded = true
 			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			ctx := durable.WithJournal(durable.WithExecutionKey(ns, "one"), journal)
@@ -339,14 +342,14 @@ func TestRetrievalEvidenceSurvivesMessageReplacement(t *testing.T) {
 	replace := func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Messages: append(slices.Clone(f.Messages), llm.UserMessage("压缩后的补充"))}, nil
 	}
-	agent, err := Build(context.Background(), Spec{
+	agent, err := Build(context.Background(), allowBare(Spec{
 		Client: model, Tools: []interfaces.Tool{plainTool()},
 		Retriever: documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 			return []*interfaces.Document{{ID: "doc", PageContent: "证据"}}, nil
 		}),
-		Loop:  LoopConfig{MaxRequestRecoveries: 1},
+		Loop:  LoopConfig{Unbounded: true, MaxRequestRecoveries: 1},
 		Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("replace", ""), Hook: replace}}},
-	})
+	}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -377,7 +380,7 @@ func TestRetrievalEvidenceDurableEncoding(t *testing.T) {
 			ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), store)
 			calls := 0
 			client := &evidenceLLM{MockLLMClient: NewMockLLMClient()}
-			agent, err := Build(context.Background(), Spec{Client: client, Identity: IdentityConfig{DurableScope: "retrieval"},
+			agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Identity: IdentityConfig{DurableScope: "retrieval"},
 				Retriever: documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 					calls++
 					return tt.docs, nil

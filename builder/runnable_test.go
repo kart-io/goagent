@@ -15,7 +15,7 @@ import (
 
 func TestBuilderRunnableUsesEventExecution(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "答案"}, {Done: true, Usage: &llm.Usage{TotalTokens: 3}}}}
-	a, err := Build(context.Background(), Spec{Client: model})
+	a, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	r := a.AsRunnable()
 	var _ core.Runnable[any, *AgentOutput] = r
@@ -43,7 +43,7 @@ func TestBuilderRunnableUsesEventExecution(t *testing.T) {
 
 func TestBuilderRunnableErrorsAndSharedGate(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "未完成"}}}
-	a, err := Build(context.Background(), Spec{Client: model})
+	a, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(context.Background(), "问题")
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)

@@ -181,7 +181,7 @@ func TestTokenLimitedLedgerRejectsMissingOrZeroEstimate(t *testing.T) {
 			}
 			snap.Data, err = json.Marshal(data)
 			require.NoError(t, err)
-			unlock, err := store.Lock(ctx, id)
+			_, unlock, err := store.Lock(ctx, id)
 			require.NoError(t, err)
 			require.NoError(t, store.Save(ctx, id, snap))
 			require.NoError(t, unlock())

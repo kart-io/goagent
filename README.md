@@ -156,6 +156,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "You can look up the weather.",
     Tools:        []interfaces.Tool{weather},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{weather.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        6, // includes the final answer
         MaxRequestRecoveries: 3,
@@ -214,6 +216,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Loop:         builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
 })
 rag, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever, // interfaces.DocumentRetriever
     Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},

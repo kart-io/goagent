@@ -68,12 +68,12 @@ func TestToolErrorFeedbackRecoversOnNonFinalTurnWithoutTools(t *testing.T) {
 				}
 				return ToolFilterResult{Keep: []string{"search"}}, nil
 			}
-			agent, err := Build(context.Background(), Spec{
+			agent, err := Build(context.Background(), allowBare(Spec{
 				Client: model,
 				Tools:  []interfaces.Tool{NewMockTool("search", "结果")},
 				Loop:   LoopConfig{MaxIterations: 4, ToolErrorFeedback: tt.feedback},
 				Hooks:  HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("empty-first", ""), Hook: noTools}}},
-			})
+			}))
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "查")
 			if tt.wantErr {
@@ -94,7 +94,7 @@ func TestToolErrorFeedbackRecoversOnNonFinalTurnWithoutTools(t *testing.T) {
 func TestSessionStateRestoreKeepsOuterTaint(t *testing.T) {
 	store := session.NewMemoryStore()
 	newInner := func(answer string) *ConfigurableAgent {
-		agent, err := Build(context.Background(), Spec{Client: replies(answer), Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
+		agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: replies(answer), Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 		require.NoError(t, err)
 		return agent
 	}
@@ -105,10 +105,10 @@ func TestSessionStateRestoreKeepsOuterTaint(t *testing.T) {
 
 	// 新进程的内层 Agent 首次执行即需要从日志恢复。
 	second := newInner("二")
-	outer, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(
+	outer, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 		mocks.TextReply("o2", "外层完成"),
-	), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: second}}, Loop: LoopConfig{AllowTaintedUngovernedCalls: true}})
+	), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: second}}, ToolOverrides: map[string]tools.MetadataOverride{"delegate": {ReadOnly: true, Danger: interfaces.DangerLow}}}))
 	require.NoError(t, err)
 	outer.GetState().AddTaint("source:mail")
 
@@ -191,7 +191,7 @@ func TestFailOpenHookFailureRollsBackDeepCopy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := newScriptModel(answer("完成"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: tt.hooks})
+			agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: tt.hooks}))
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)

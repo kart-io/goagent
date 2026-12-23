@@ -123,7 +123,7 @@ func TestHandleInterruptWaitsForOwnedCleanup(t *testing.T) {
 	})
 	require.NoError(t, err)
 	model := newScriptModel(callTool("child-1", "lookup"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{child}, Loop: LoopConfig{MaxIterations: 2}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{child}, Loop: LoopConfig{MaxIterations: 2}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started

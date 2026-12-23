@@ -57,3 +57,25 @@ type DispatchedToken struct{}
 type DispatchedTool interface {
 	GoAgentDispatchedTool(DispatchedToken)
 }
+
+// TransparentWrapper marks wrappers whose Invoke always calls the wrapped tool,
+// so governance of the inner tool still applies. A plain Unwrap does not prove
+// that.
+type TransparentWrapper interface {
+	interfaces.Tool
+	GoAgentTransparentUnwrap(DispatchedToken) interfaces.Tool
+}
+
+// IsDispatched reports whether tool is a DispatchedTool, looking only through
+// TransparentWrapper layers.
+func IsDispatched(tool interfaces.Tool) bool {
+	for {
+		w, ok := tool.(TransparentWrapper)
+		if !ok {
+			break
+		}
+		tool = w.GoAgentTransparentUnwrap(DispatchedToken{})
+	}
+	_, ok := tool.(DispatchedTool)
+	return ok
+}

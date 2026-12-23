@@ -44,7 +44,7 @@ func TestArgumentErrorReturnedToModelWithinTurn(t *testing.T) {
 	calls := map[string]int{}
 	business := argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)
 	for range 2 {
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(ctx, "question")
 		require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestArgumentErrorNeverBecomesDirectAnswer(t *testing.T) {
 				runs = 2
 			}
 			for range runs {
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"lookup"}}})
+				agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: business, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"lookup"}}}))
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(ctx, "question")
 				require.NoError(t, err)
@@ -132,28 +132,22 @@ func TestDirectArgumentErrorOnLastRoundExhausts(t *testing.T) {
 func TestDirectToolNonArgumentFailureStillAborts(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("id", "status", "{}")}}})
 	tool := &directResultTool{MockTool: NewMockTool("status", ""), output: &interfaces.ToolOutput{Result: map[string]any{"error": "other", "message": "失败"}}}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"status"}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: LoopConfig{MaxIterations: 4, ReturnDirectTools: []string{"status"}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "状态")
 	require.ErrorContains(t, err, "未成功完成")
 	require.Len(t, model.requests, 1)
 }
 
-// 只声明持久调用、未转发 ReturnArgErrors 的包装器：持久回合仍在提交前校验参数。
-type durableOnlyTool struct{ interfaces.Tool }
-
-func (durableOnlyTool) Descriptor() interfaces.ToolMetadata {
-	return interfaces.ToolMetadata{DurableCalls: true}
-}
-
-func TestDurableTurnValidatesWhenArgumentErrorsNotForwarded(t *testing.T) {
+// Dispatcher 不交还参数错误时，持久回合在提交前校验参数。
+func TestDurableTurnValidatesWhenArgumentErrorsNotReturned(t *testing.T) {
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "arg-wrap"), store)
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: []llm.ToolCall{nativeCall("a", "lookup", `{"id":""}`)}}})
 	calls := map[string]int{}
-	wrapped := durableOnlyTool{argumentTools(t, tools.DispatchConfig{ReturnArgumentErrors: true}, calls)[0]}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{wrapped}, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}})
+	dispatched := argumentTools(t, tools.DispatchConfig{}, calls)[0]
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{dispatched}, Identity: IdentityConfig{DurableScope: "arg"}, Loop: LoopConfig{MaxIterations: 4}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "question")
 	require.ErrorContains(t, err, `model returned invalid arguments for "lookup"`)
@@ -183,7 +177,7 @@ func TestSubAgentArgumentErrorNotReturnedToOuterModel(t *testing.T) {
 	shell := tools.NewBaseTool("shell", "t", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return tools.NewToolErrorResponse("shell").ValidationError("command not allowed: rm")
 	})
-	sub, err := Build(context.Background(), Spec{Client: innerModel, Tools: []interfaces.Tool{shell}, Loop: LoopConfig{MaxIterations: 3}})
+	sub, err := Build(context.Background(), allowBare(Spec{Client: innerModel, Tools: []interfaces.Tool{shell}, Loop: LoopConfig{MaxIterations: 3}}))
 	require.NoError(t, err)
 	delegate := tools.NewBaseTool("delegate", "t", `{"type":"object","properties":{"task":{"type":"string"}}}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		out, err := sub.AsRunnable().Invoke(ctx, "do")

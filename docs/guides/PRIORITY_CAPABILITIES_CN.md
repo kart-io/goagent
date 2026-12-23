@@ -67,7 +67,7 @@ session, err := remote.Connect(ctx, &mcp.StreamableClientTransport{
 if err != nil { return err }
 defer session.Close()
 tools, err := remote.Tools(ctx, session)
-// builder.Build(ctx, builder.Spec{Client: client, Tools: tools})
+// 把 tools 注册进 tools.Dispatcher 后再交给 builder（远端工具的副作用未知，不能裸用）
 ```
 
 `remote` 为 `github.com/kart-io/goagent/mcp/remote`；`mcp` 为 `github.com/modelcontextprotocol/go-sdk/mcp`。官方 SDK v1.8.0 负责协议协商、传输、分页与取消；也可传入 `CommandTransport` 使用 stdio。HTTP 与真实子进程 stdio 均有互操作测试。工具保留完整 CallToolResult（含结构化内容与其他内容块），IsError 转为 Go error（`remote.WithToolErrorsAsRejected()` 改为交还模型的拒绝结果）。`remote.WithToolName` 重命名或过滤工具，`remote.WithDurablePolicy` 设置经 Dispatcher 持久调用时的操作策略。认证、请求大小限制与 HTTPClient 由 SDK transport 配置。需交互输入时，默认返回 `*remote.InputRequiredError`，可用其 `Continue` 在 SDK session 上续接；`remote.WithInputHandler` 由宿主收集输入，`remote.WithDurableInput` 在持久运行中以 `durable.Await` 暂停（见 [MCP README](../../mcp/README.md)）。适配层不自动批准输入请求。工具列表是本次发现的快照，变化后重新读取。

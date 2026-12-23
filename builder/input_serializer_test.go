@@ -25,7 +25,7 @@ func TestInputSerializerAppliesToStreamingEntries(t *testing.T) {
 	answer := []*llm.StreamChunk{{Delta: "ok"}, {Done: true, FinishReason: "stop"}}
 	t.Run("无工具", func(t *testing.T) {
 		model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: answer}
-		agent, err := Build(context.Background(), Spec{Client: model, InputSerializer: maskingSerializer{}})
+		agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, InputSerializer: maskingSerializer{}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "user@example.com")
 		require.NoError(t, err)
@@ -34,7 +34,7 @@ func TestInputSerializerAppliesToStreamingEntries(t *testing.T) {
 	})
 	t.Run("原生工具流", func(t *testing.T) {
 		model := nativeModel(answer)
-		agent, err := Build(context.Background(), Spec{Client: model, InputSerializer: maskingSerializer{}, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}})
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, InputSerializer: maskingSerializer{}, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "user@example.com")
 		require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestInputSerializerAppliesToStreamingEntries(t *testing.T) {
 	t.Run("序列化失败", func(t *testing.T) {
 		sentinel := errors.New("serialize failed")
 		model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: answer}
-		agent, err := Build(context.Background(), Spec{Client: model, InputSerializer: maskingSerializer{err: sentinel}})
+		agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, InputSerializer: maskingSerializer{err: sentinel}})
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "user@example.com")
 		require.ErrorIs(t, err, sentinel)

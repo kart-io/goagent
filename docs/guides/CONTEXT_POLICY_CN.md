@@ -17,6 +17,8 @@ offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{searchTool, offload}, // 读取工具即 offload 本身；持久运行与其他工具一起经 Dispatcher
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations: 12,
     },
@@ -58,8 +60,11 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Compaction: compaction,
     Context: builder.ContextConfig{
         SessionLog: sessions,
@@ -82,6 +87,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Hooks: builder.HooksConfig{
         PreStep: []builder.HookRule[builder.PreStepHook]{

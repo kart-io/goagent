@@ -19,7 +19,7 @@ func TestMaxIterationsZeroIsUnlimited(t *testing.T) {
 		steps = append(steps, callTool(fmt.Sprintf("c%d", i), "lookup"))
 	}
 	model := newScriptModel(append(steps, answer("完成"))...)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestToolsKeptOnLastRoundWhenUnlimited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := newScriptModel(callTool("c1", "lookup"), answer("完成"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: tc.max}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Unbounded: true, MaxIterations: tc.max}}))
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)
@@ -63,10 +63,11 @@ func TestBuilderTimeoutZeroIsUnlimited(t *testing.T) {
 				_, got = ctx.Deadline()
 				answer("好").run(ctx, send)
 			}})
-			spec := Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}
+			spec := allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 			if tc.timeout >= 0 {
 				spec.Loop.Timeout = tc.timeout
 			}
+			spec.Loop.Unbounded = true
 			agent, err := Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -108,7 +109,7 @@ func TestPersistTimeoutRequiredDefault(t *testing.T) {
 func TestRequestErrorZeroRecoveriesNeverRetries(t *testing.T) {
 	down := &llm.ProviderError{StatusCode: 503, Err: fmt.Errorf("unavailable")}
 	model := newScriptModel(failing(down), answer("不会到这里"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 0}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, func(int) time.Duration { return 0 })}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 0}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(5, func(int) time.Duration { return 0 })}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.Error(t, err)

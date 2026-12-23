@@ -5,6 +5,7 @@ import (
 
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // WrappedTool is a tool with middleware assembled by Wrap.
@@ -13,7 +14,7 @@ import (
 //
 //	wrapped := middleware.Wrap(tool,
 //	    middleware.Logging(),
-//	    middleware.Caching(middleware.WithTTL(5*time.Minute)),
+//	    middleware.Caching(middleware.WithTTL(5*time.Minute), middleware.WithReadOnlyTools(tool.Name())),
 //	    middleware.RateLimit(middleware.WithQPS(10)),
 //	)
 type WrappedTool struct {
@@ -85,5 +86,13 @@ func (w *WrappedTool) Descriptor() interfaces.ToolMetadata {
 //
 // This allows access to the original tool's methods or checking its type.
 func (w *WrappedTool) Unwrap() interfaces.Tool {
+	return w.tool
+}
+
+// GoAgentTransparentUnwrap marks WrappedTool as execscope.TransparentWrapper.
+func (w *WrappedTool) GoAgentTransparentUnwrap(execscope.DispatchedToken) interfaces.Tool {
+	if w == nil {
+		return nil
+	}
 	return w.tool
 }

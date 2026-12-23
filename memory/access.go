@@ -47,10 +47,11 @@ func (m *Memory) editAccess(ctx context.Context, ns []string, scope string, fn f
 
 // editJSON 锁住 id，读取、修改并保存；fn 返回 false 时不保存。
 func editJSON[T any](ctx context.Context, st durable.Store, id string, fn func(*T) bool) error {
-	unlock, err := st.Lock(ctx, id)
+	lockCtx, unlock, err := st.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	var v T
 	if _, _, err := loadJSON(ctx, st, id, &v); err != nil {

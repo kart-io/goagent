@@ -13,10 +13,13 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/taskspace"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/tools"
 	tstools "github.com/kart-io/goagent/tools/taskspace"
 )
 
@@ -91,9 +94,13 @@ func ask(ctx context.Context, directory string, model *mocks.ScriptedClient, pro
 	if err != nil {
 		return "", err
 	}
+	dispatcher, err := governed(tstools.Tools(space))
+	if err != nil {
+		return "", err
+	}
 	runCtx := taskspace.WithTask(ctx, task)
 	agent, err := builder.Build(runCtx, builder.Spec{
-		Client: model, Tools: tstools.Tools(space),
+		Client: model, Tools: dispatcher.Tools(),
 		Loop: builder.LoopConfig{MaxIterations: 5, Timeout: 30 * time.Second},
 	})
 	if err != nil {
@@ -107,6 +114,21 @@ func ask(ctx context.Context, directory string, model *mocks.ScriptedClient, pro
 		return "", fmt.Errorf("模型脚本还剩 %d 条未用", model.Remaining())
 	}
 	return fmt.Sprint(result.Result), nil
+}
+
+// governed 让工作区工具经 Dispatcher 治理。读工具返回模型写过的内容，确认只读时仍标记为不可信来源。
+func governed(list []interfaces.Tool) (*tools.Dispatcher, error) {
+	registry := tools.NewRegistry()
+	for _, t := range list {
+		if err := registry.Register(t); err != nil {
+			return nil, err
+		}
+	}
+	read := tools.MetadataOverride{ReadOnly: true, ConcurrentSafe: true, UntrustedOutput: true, Danger: interfaces.DangerLow}
+	return tools.NewDispatcher(registry, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
+		constants.ToolWorkspaceList: read,
+		constants.ToolWorkspaceRead: read,
+	}})
 }
 
 func lastDigest(req *llm.CompletionRequest) (string, bool) {

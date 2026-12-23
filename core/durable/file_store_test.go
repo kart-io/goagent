@@ -61,7 +61,7 @@ func TestRemoveScopeCrashAfterTombstoneProcess(t *testing.T) {
 	restarted, err := NewFileStore(dir)
 	require.NoError(t, err)
 	require.ErrorIs(t, saveScope(ctx, restarted, "run", "late"), ErrScopeRemoved)
-	_, err = restarted.Scope("run").Lock(ctx, "late")
+	_, _, err = restarted.Scope("run").Lock(ctx, "late")
 	require.ErrorIs(t, err, ErrScopeRemoved)
 
 	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -10,9 +10,12 @@ The Builder joins the same contract through `AsRunnable()`:
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -67,7 +70,7 @@ Orchestration and recovery by entry point:
 | `workflow.Graph[T].CompileDurable` | Node and parallel-branch checkpoints, conditional branches, loop budgets, approval and restart recovery; unified AsRunnable entry | Recovery of a node's internal call stack, replay of persisted stream events, automatic resume scheduling |
 | `core/durable` | Persistence, approval and process-restart recovery for registered sequential steps | Automatically saving an arbitrary Agent call stack, automatically recovering workflow graphs |
 
-`core/durable` persists through `durable.Store`: the main module's `durable.FileStore` targets a single-host local file system; for runs shared by multiple instances use goagent-contrib's [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) (lease locks; another instance can take over after the holder crashes). Steps execute with at-least-once semantics; external writes need server-side idempotency. `CompileDurable` saves state and node position through the same Store; topology changes reject old checkpoints, and function or state-structure changes require a version bump. Business writes must be deduplicated with `workflow.DurableKey(ctx)` or a business request ID; the host is responsible for approval authorization. See the [workflow recovery contract](../../workflow/README.md#durable-recovery-at-node-boundaries).
+`core/durable` persists through `durable.Store`: the main module's `durable.FileStore` targets a single-host local file system; for runs shared by multiple instances use goagent-contrib's [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) (lease locks; another instance can take over after the holder crashes). `Store.Lock` returns a context that is canceled with `durable.ErrLeaseLost` when the lease is lost; code that ignores the cancellation finishes its current step, but its writes are rejected. Steps execute with at-least-once semantics; external writes need server-side idempotency. `CompileDurable` saves state and node position through the same Store; topology changes reject old checkpoints, and function or state-structure changes require a version bump. Business writes must be deduplicated with `workflow.DurableKey(ctx)` or a business request ID; the host is responsible for approval authorization. See the [workflow recovery contract](../../workflow/README.md#durable-recovery-at-node-boundaries).
 
 ## Optional Context Governance
 
@@ -131,6 +134,8 @@ A terminal tool can use `Loop.ReturnDirectTools` to save one model request:
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
@@ -175,6 +180,12 @@ The root budget applies to all execution entries of the Builder.
 Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
 
 For interfaces and migration details see the [Extension Contract](EXTENSION_CONTRACT.md) and the [Execution Governance guide](EXECUTION_GOVERNANCE.md). The old synchronous entry has been removed; full results are collected uniformly through `AsRunnable().Invoke`; for migration see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
+
+## Unknown Effects and Fencing
+
+Lease fencing protects the stored durable records only: a holder that lost its lease cannot overwrite them. It does not stop an external side effect from happening twice, and durable execution is not exactly-once.
+
+Return `durable.ErrEffectUnknown` (wrapped) when a call may or may not have taken effect, for example a timeout after the request was sent. To resolve such a record, set `OperationPolicy.Reconcile` to look the effect up by the derived execution key: when it reports found, the record is completed without running again; when it returns an error, the record is unchanged. Set `RetryInterrupted` only if the effect is safe to repeat.
 
 ## Final Result Acceptance
 

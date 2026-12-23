@@ -181,10 +181,11 @@ func (s *resultStore) PutIfAbsent(ctx context.Context, ref Ref, data []byte) (er
 	// 持锁内先读后写，并发写同一引用时后到者读到已有证据并核对内容。
 	store := s.runStore(ref.RunKey)
 	defer func() { err = releasedError(err) }()
-	unlock, err := store.Lock(ctx, id)
+	lockCtx, unlock, err := store.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	old, found, err := load(ctx, store, id)
 	if err != nil {

@@ -88,3 +88,33 @@ func TestWorkerWritesFencedByOwnerSlot(t *testing.T) {
 		}
 	}
 }
+
+// 任务记录已不存在的 applying 命令要结掉，不能让同批其余命令和后续 poll 一起失败。
+func TestRetryUnconfirmedSkipsMissingTask(t *testing.T) {
+	ctx := context.Background()
+	st := reviewStore{}
+	var reported []string
+	w := NewWorker(&Service{cfg: Config{Store: st, Now: time.Now, Limits: DefaultLimits(), Report: func(op string, _ error) { reported = append(reported, op) }}})
+	docs := []struct {
+		kind string
+		doc  any
+	}{
+		{"workers", WorkerOwner{Meta: Meta{ID: w.slot, TenantID: "__system", Revision: 1}, OwnerID: w.id}},
+		{"commands", Command{Meta: Meta{ID: "orphan", TenantID: "tenant", Revision: 1}, TaskID: "gone", State: "applying"}},
+		{"commands", Command{Meta: Meta{ID: "live", TenantID: "tenant", Revision: 1}, TaskID: "task", State: "applying"}},
+		{"tasks", Task{Meta: Meta{ID: "task", TenantID: "tenant", Revision: 1}, State: Running}},
+	}
+	for _, d := range docs {
+		require.NoError(t, insert(ctx, st, d.kind, d.doc))
+	}
+
+	require.NoError(t, w.retryUnconfirmed(ctx))
+	require.NoError(t, w.retryUnconfirmed(ctx))
+
+	for id, want := range map[string]string{"orphan": "conflict", "live": "pending"} {
+		got, err := read[Command](ctx, st, "commands", "tenant", id)
+		require.NoError(t, err)
+		require.Equal(t, want, got.State, id)
+	}
+	require.Equal(t, []string{"recover"}, reported)
+}

@@ -92,34 +92,34 @@ func runPanicCase(name string) error {
 	var spec Spec
 	switch name {
 	case "pre_step":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client: answerModel(),
 			Tools:  []interfaces.Tool{lookup}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{
 				Spec: testSpec("pre", ""),
 				Hook: func(context.Context, *Step) (PreStepResult, error) { panic("pre_step boom") },
 			}}},
-		}
+		})
 	case "raw_tool":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}")),
 			Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
-		}
+		})
 	case "concurrent_tool":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}"), nativeCall("c2", "boom", "{}")),
 			Tools:  []interfaces.Tool{concurrentPanicTool{panicTool("boom")}}, Loop: LoopConfig{ParallelToolCalls: 2, MaxIterations: 3},
-		}
+		})
 	case "model":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client: &panicModel{answerModel()},
 			Tools:  []interfaces.Tool{lookup},
-		}
+		})
 	case "middleware_stream":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client:     answerModel(),
 			Tools:      []interfaces.Tool{lookup},
 			Middleware: []middleware.Middleware{panicMiddleware{}},
-		}
+		})
 	case "dispatcher_tool", "dispatcher_durable_tool", "dispatcher_on_result":
 		cfg, tool := tools.DispatchConfig{}, panicTool("boom")
 		if name == "dispatcher_on_result" {
@@ -130,10 +130,10 @@ func runPanicCase(name string) error {
 		if err != nil {
 			return err
 		}
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client: answerModel(nativeCall("c1", "boom", "{}")),
 			Tools:  ts, Loop: LoopConfig{MaxIterations: 3},
-		}
+		})
 		if name == "dispatcher_durable_tool" {
 			store, err := durable.NewFileStore(os.Getenv(panicCaseEnv + "_DIR"))
 			if err != nil {
@@ -143,13 +143,13 @@ func runPanicCase(name string) error {
 			spec.Identity.DurableScope = "panic"
 		}
 	case "stream_error_handler":
-		spec = Spec{
+		spec = allowBare(Spec{
 			Client:       answerModel(nativeCall("c1", "boom", "{}")),
 			Tools:        []interfaces.Tool{panicTool("boom")},
 			ErrorHandler: panicErrorHandler, Loop: LoopConfig{MaxIterations: 3},
-		}
+		})
 	case "execute_sync_middleware":
-		agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
+		agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
 		if err != nil {
 			return err
 		}
@@ -165,6 +165,7 @@ func runPanicCase(name string) error {
 	default:
 		return fmt.Errorf("unknown case %q", name)
 	}
+	spec.Loop.Unbounded = true
 	agent, err := Build(context.Background(), spec)
 	if err != nil {
 		return err
@@ -258,23 +259,24 @@ func TestExecutePanicReachesErrorHandler(t *testing.T) {
 			return Spec{Client: panicCompleteModel{NewMockLLMClient()}}
 		}},
 		{name: "stream_tool", wantValue: "boom boom", stream: true, spec: func() Spec {
-			return Spec{
+			return allowBare(Spec{
 				Client: answerModel(nativeCall("c1", "boom", "{}")),
 				Tools:  []interfaces.Tool{panicTool("boom")}, Loop: LoopConfig{MaxIterations: 3},
-			}
+			})
 		}},
 		{name: "stream_middleware", wantValue: "middleware boom", stream: true, spec: func() Spec {
-			return Spec{
+			return allowBare(Spec{
 				Client:     answerModel(),
 				Tools:      []interfaces.Tool{NewMockTool("lookup", "x")},
 				Middleware: []middleware.Middleware{panicMiddleware{}},
-			}
+			})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var handled []error
 			s := tc.spec()
 			s.ErrorHandler = func(err error) error { handled = append(handled, err); return err }
+			s.Loop.Unbounded = true
 			agent, err := Build(context.Background(), s)
 			if err != nil {
 				t.Fatal(err)
@@ -307,10 +309,12 @@ func (failingCompleteModel) CompleteStream(context.Context, *llm.CompletionReque
 	return nil, errors.New("complete failed")
 }
 
-// durablePanicTool 在 ExecuteStream 启动 goroutine 前读取元数据时 panic。
-type durablePanicTool struct{ interfaces.Tool }
+// panicLockStore 在持久回合取执行锁时 panic。
+type panicLockStore struct{ durable.Store }
 
-func (durablePanicTool) Descriptor() interfaces.ToolMetadata { panic("durable check boom") }
+func (panicLockStore) Lock(context.Context, string) (context.Context, func() error, error) {
+	panic("durable lock boom")
+}
 
 // 同步入口中宿主代码的 panic 发生在调用方 goroutine，回归时调用方能接住，因此直接在本进程测试。
 // frame 断言调用栈指向 panic 发生的函数，而不只是测试函数本身。
@@ -336,19 +340,16 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 			run: execute,
 		},
 		{
-			name: "stream_start", wantValue: "durable check boom", frame: "durablePanicTool.Descriptor",
+			name: "stream_start", wantValue: "durable lock boom", frame: "panicLockStore.Lock",
 			spec: func() Spec {
-				return Spec{
-					Client: answerModel(),
-					Tools:  []interfaces.Tool{durablePanicTool{NewMockTool("boom", "x")}}, Identity: IdentityConfig{DurableScope: "panic"},
-				}
+				return Spec{Client: answerModel(), Identity: IdentityConfig{DurableScope: "panic"}}
 			},
 			run: func(ctx context.Context, agent *agentT) error {
 				store, err := durable.NewFileStore(t.TempDir())
 				if err != nil {
 					return err
 				}
-				ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "node"), store)
+				ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "node"), panicLockStore{store})
 				// 连续两次：第一次 panic 后执行权必须已释放，第二次才不会卡在执行闸门上。
 				for i := 0; i < 2; i++ {
 					runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -363,7 +364,9 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agent, err := Build(context.Background(), tc.spec())
+			spec := tc.spec()
+			spec.Loop.Unbounded = true
+			agent, err := Build(context.Background(), spec)
 			if err != nil {
 				t.Fatal(err)
 			}

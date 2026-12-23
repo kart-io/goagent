@@ -373,6 +373,7 @@ func TestMemoryWriteToolsRejectUnrecallableContent(t *testing.T) {
 // memory_search 在污点后照常检索并给运行加污点，宿主覆盖可清除；写工具在污点后经 Dispatcher 被退回（无审批人），裸调用被拒绝。
 func TestMemoryToolsTaintGovernance(t *testing.T) {
 	trustMemory := map[string]tools.MetadataOverride{constants.ToolMemorySearch: {Danger: interfaces.DangerLow, ReadOnly: true}}
+	readMemory := map[string]tools.MetadataOverride{constants.ToolMemorySearch: {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}}
 	cases := []struct {
 		name      string
 		taint     []string
@@ -383,13 +384,14 @@ func TestMemoryToolsTaintGovernance(t *testing.T) {
 		ran       bool
 		want      []string
 	}{
-		{"召回污点后检索", []string{"source:memory"}, nil, false, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, []string{"source:memory", "tool:memory_search"}},
+		{"召回污点后检索", []string{"source:memory"}, readMemory, false, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, []string{"source:memory", "tool:memory_search"}},
+		{"未经确认只读的检索在污点后被退回", []string{"source:memory"}, nil, false, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, false, []string{"source:memory"}},
 		{"无污点检索留下污点", nil, nil, false, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, []string{"tool:memory_search"}},
 		{"宿主覆盖为可信", nil, trustMemory, false, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, nil},
 		{"污点后保存被退回", []string{"source:memory"}, nil, false, constants.ToolMemorySave, map[string]any{"content": "用户改用邮件联系"}, false, []string{"source:memory"}},
 		{"污点后遗忘被退回", []string{"source:memory"}, nil, false, constants.ToolMemoryForget, map[string]any{"id": "old"}, false, []string{"source:memory"}},
 		{"无污点保存照常", nil, nil, false, constants.ToolMemorySave, map[string]any{"content": "用户改用邮件联系"}, true, nil},
-		{"裸调用污点后检索", []string{"source:memory"}, nil, true, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, []string{"source:memory", "tool:memory_search"}},
+		{"裸调用污点后检索", []string{"source:memory"}, readMemory, true, constants.ToolMemorySearch, map[string]any{"query": "联系方式"}, true, []string{"source:memory", "tool:memory_search"}},
 		{"裸调用污点后保存被拒绝", []string{"source:memory"}, nil, true, constants.ToolMemorySave, map[string]any{"content": "用户改用邮件联系"}, false, []string{"source:memory"}},
 	}
 	for _, tc := range cases {
@@ -416,7 +418,7 @@ func TestMemoryToolsTaintGovernance(t *testing.T) {
 			require.NotNil(t, tool)
 			in := &interfaces.ToolInput{Args: tc.args}
 			if tc.bare {
-				_, err = tools.InvokeUngoverned(ctx, memoryToolNamed(m, tc.tool), in, tools.UngovernedPolicy{})
+				_, err = tools.InvokeUngoverned(ctx, memoryToolNamed(m, tc.tool), in, tc.overrides[tc.tool])
 				require.Equal(t, tc.ran, err == nil, "%v", err)
 				if !tc.ran {
 					require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), err)

@@ -66,11 +66,21 @@ func bareAnswerTurn() []*llm.StreamChunk {
 	return []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}}
 }
 
+func confirmed(o tools.MetadataOverride, names ...string) map[string]tools.MetadataOverride {
+	m := make(map[string]tools.MetadataOverride, len(names))
+	for _, name := range names {
+		m[name] = o
+	}
+	return m
+}
+
 // 裸工具（未经 Dispatcher）在调用时的治理行为。
 func TestUngovernedToolCallTimeChecks(t *testing.T) {
 	untrustedLabels := &interfaces.ToolOutput{Success: true, Result: "page", Labels: map[string]string{"trust": "untrusted", "source": "web"}}
 	failedUntrusted := &interfaces.ToolOutput{Success: false, Result: "page", Labels: map[string]string{"trust": "untrusted"}}
 	untrusted := interfaces.ToolMetadata{UntrustedOutput: true}
+	read := tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow}
+	untrustedRead := tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow, UntrustedOutput: true}
 	tests := []struct {
 		name string
 		// bare 是直接交给 Agent 的工具；dispatched 是经 Dispatcher 的工具名，wrapDispatched 时再套一层 middleware.Wrap。
@@ -82,15 +92,16 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 		// expiresAfter > 0 时绑定 AuthorityScope，期限为起始时间加该秒数。
 		expiresAfter int64
 		loop         LoopConfig
-		turns        [][]*llm.StreamChunk
-		wantRuns     map[string]int32
-		wantTaint    []string
-		denied       bool
-		// wantToolMsg 非空时断言最后一条工具消息包含该文本。
-		wantToolMsg string
+		// overrides 是宿主对裸工具的确认；装配只接受经确认只读的裸工具。
+		overrides map[string]tools.MetadataOverride
+		turns     [][]*llm.StreamChunk
+		wantRuns  map[string]int32
+		wantTaint []string
+		denied    bool
 	}{
 		{
-			name: "不可信输出留下污点",
+			name:      "不可信输出留下污点",
+			overrides: confirmed(untrustedRead, "fetch"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("fetch", untrusted, nil)}
 			},
@@ -99,7 +110,8 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantTaint: []string{"tool:fetch"},
 		},
 		{
-			name: "结果标签留下污点",
+			name:      "结果标签留下污点",
+			overrides: confirmed(read, "fetch"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("fetch", interfaces.ToolMetadata{}, untrustedLabels)}
 			},
@@ -108,7 +120,8 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantTaint: []string{"source:web", "tool:fetch"},
 		},
 		{
-			name: "失败结果不留污点",
+			name:      "失败结果不留污点",
+			overrides: confirmed(untrustedRead, "fetch"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("fetch", untrusted, failedUntrusted)}
 			},
@@ -116,39 +129,8 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantRuns: map[string]int32{"fetch": 1},
 		},
 		{
-			name: "污点后非只读裸工具被拒",
-			bare: func(f *ungovernedFixture) []interfaces.Tool {
-				return []interfaces.Tool{f.tool("run", interfaces.ToolMetadata{}, nil)}
-			},
-			taint:     []string{"source:mail"},
-			turns:     [][]*llm.StreamChunk{bareToolTurn("run"), bareAnswerTurn()},
-			wantTaint: []string{"source:mail"},
-			denied:    true,
-		},
-		{
-			name: "污点后非只读裸工具经配置放行且仍记污点",
-			bare: func(f *ungovernedFixture) []interfaces.Tool {
-				return []interfaces.Tool{f.tool("fetch", untrusted, nil)}
-			},
-			taint:     []string{"source:mail"},
-			loop:      LoopConfig{AllowTaintedUngovernedCalls: true},
-			turns:     [][]*llm.StreamChunk{bareToolTurn("fetch"), bareAnswerTurn()},
-			wantRuns:  map[string]int32{"fetch": 1},
-			wantTaint: []string{"source:mail", "tool:fetch"},
-		},
-		{
-			name: "污点后被拒的结果经 ToolErrorFeedback 交给模型",
-			bare: func(f *ungovernedFixture) []interfaces.Tool {
-				return []interfaces.Tool{f.tool("run", interfaces.ToolMetadata{}, nil)}
-			},
-			taint:       []string{"source:mail"},
-			loop:        LoopConfig{ToolErrorFeedback: true},
-			turns:       [][]*llm.StreamChunk{bareToolTurn("run"), bareAnswerTurn()},
-			wantTaint:   []string{"source:mail"},
-			wantToolMsg: "（permission_denied）：读取过不可信来源（source:mail）后不允许直接调用非只读工具",
-		},
-		{
-			name: "污点后只读裸工具照常执行",
+			name:      "污点后只读裸工具照常执行",
+			overrides: confirmed(read, "read"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("read", interfaces.ToolMetadata{ReadOnly: true}, nil)}
 			},
@@ -158,26 +140,8 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantTaint: []string{"source:mail"},
 		},
 		{
-			name: "污点后远端工具自报只读不被采信",
-			bare: func(f *ungovernedFixture) []interfaces.Tool {
-				return []interfaces.Tool{f.tool("remote", interfaces.ToolMetadata{ReadOnly: true, Remote: true}, nil)}
-			},
-			taint:     []string{"source:mail"},
-			turns:     [][]*llm.StreamChunk{bareToolTurn("remote"), bareAnswerTurn()},
-			wantTaint: []string{"source:mail"},
-			denied:    true,
-		},
-		{
-			name: "无污点时远端工具结果按不可信记录",
-			bare: func(f *ungovernedFixture) []interfaces.Tool {
-				return []interfaces.Tool{f.tool("remote", interfaces.ToolMetadata{Remote: true}, nil)}
-			},
-			turns:     [][]*llm.StreamChunk{bareToolTurn("remote"), bareAnswerTurn()},
-			wantRuns:  map[string]int32{"remote": 1},
-			wantTaint: []string{"tool:remote"},
-		},
-		{
-			name: "裸工具污点让 Dispatcher 写工具进入审批",
+			name:      "裸工具污点让 Dispatcher 写工具进入审批",
+			overrides: confirmed(untrustedRead, "fetch"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("fetch", untrusted, nil)}
 			},
@@ -197,7 +161,8 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantTaint:      []string{"tool:fetch"},
 		},
 		{
-			name: "交给模型后作用域过期",
+			name:      "交给模型后作用域过期",
+			overrides: confirmed(read, "tick", "run"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("tick", interfaces.ToolMetadata{}, nil), f.tool("run", interfaces.ToolMetadata{}, nil)}
 			},
@@ -213,12 +178,14 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 				return []interfaces.Tool{f.tool("a", fetch, nil), f.tool("b", fetch, nil), f.tool("c", fetch, nil)}
 			},
 			loop:      LoopConfig{ParallelToolCalls: 3},
+			overrides: confirmed(tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow, UntrustedOutput: true, ConcurrentSafe: true}, "a", "b", "c"),
 			turns:     [][]*llm.StreamChunk{bareToolTurn("a", "b", "c"), bareAnswerTurn()},
 			wantRuns:  map[string]int32{"a": 1, "b": 1, "c": 1},
 			wantTaint: []string{"tool:a", "tool:b", "tool:c"},
 		},
 		{
-			name: "无作用域无污点",
+			name:      "无作用域无污点",
+			overrides: confirmed(read, "run"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("run", interfaces.ToolMetadata{}, nil)}
 			},
@@ -257,7 +224,7 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			loop := tt.loop
 			loop.MaxIterations = 5
 			model := nativeModel(tt.turns...)
-			agent, err := Build(ctx, Spec{Client: model, Tools: all, Loop: loop})
+			agent, err := Build(ctx, Spec{Client: model, Tools: all, ToolOverrides: tt.overrides, Loop: loop})
 			require.NoError(t, err)
 			agent.GetState().AddTaint(tt.taint...)
 			_, err = agent.AsRunnable().Invoke(ctx, "go")
@@ -278,9 +245,6 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			taint := agent.GetState().TaintedBy()
 			slices.Sort(taint)
 			require.Equal(t, tt.wantTaint, taint)
-			if tt.wantToolMsg != "" {
-				require.Contains(t, lastToolMessage(t, model), tt.wantToolMsg)
-			}
 		})
 	}
 }
@@ -288,7 +252,7 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 // 绕过模型可见列表直接调用时，作用域白名单仍生效。
 func TestUngovernedToolScopeCheckedAtCall(t *testing.T) {
 	f := &ungovernedFixture{runs: map[string]*atomic.Int32{}}
-	agent, err := Build(context.Background(), Spec{Client: nativeModel(bareAnswerTurn()), Tools: []interfaces.Tool{f.tool("run", interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, nil)}})
+	agent, err := Build(context.Background(), Spec{Client: nativeModel(bareAnswerTurn()), Tools: []interfaces.Tool{f.tool("run", interfaces.ToolMetadata{}, nil)}, ToolOverrides: confirmed(tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerHigh}, "run")})
 	require.NoError(t, err)
 	tests := []struct {
 		name     string
@@ -337,6 +301,7 @@ func TestIsDispatchedTool(t *testing.T) {
 		{name: "Dispatcher 工具", tool: dispatched, want: true},
 		{name: "包装的 Dispatcher 工具", tool: toolmw.Wrap(toolmw.Wrap(dispatched, passThrough), passThrough), want: true},
 		{name: "包装的裸工具", tool: toolmw.Wrap(bare, passThrough), want: false},
+		{name: "外部包装器包住 Dispatcher 工具", tool: foreignWrapper{dispatched}, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -344,3 +309,8 @@ func TestIsDispatchedTool(t *testing.T) {
 		})
 	}
 }
+
+// foreignWrapper 模拟框架不认识的包装器：它可以在 Invoke 里绕过内层工具。
+type foreignWrapper struct{ interfaces.Tool }
+
+func (w foreignWrapper) Unwrap() interfaces.Tool { return w.Tool }

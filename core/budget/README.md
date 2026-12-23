@@ -53,12 +53,12 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 
 | Identifier | Description |
 |---|---|
-| `Config` | Host-supplied policy: `RootKey`, `Version`, `MaxModelRequests`, `MaxReservedTokens`, `TokenPolicyVersion`, `MaxToolCalls`, `MaxAgentCalls`, `DeadlineUnixMilli` |
+| `Config` | Host-supplied policy: `RootKey`, `Version`, `MaxModelRequests`, `MaxReservedTokens`, `TokenPolicyVersion`, `MaxToolCalls`, `MaxAgentCalls`, `LineageLimits`, `DeadlineUnixMilli` |
 | `New(Config, ...Option)` / `NewDurable(Config, durable.Store, ...Option)` | In-memory controller / controller persisted to a stable root record |
 | `WithParent(*Pool)` | Attaches the controller to a shared pool |
 | `PoolConfig` / `NewPool` / `NewDurablePool` | Budget shared by several runs (for example one tenant): `Key` plus cumulative request, token, tool-call and agent-call limits |
 | `Pool.Freeze(ctx, reason)` / `Unfreeze` / `Snapshot` | Kill switch / resume / usage summed over attached runs |
-| `IsBudgetStop(err)` | Reports run exhaustion, pool exhaustion or a frozen pool |
+| `IsBudgetStop(err)` | Reports run, lineage or pool exhaustion, or a frozen pool |
 | `Bind(ctx, c)` | Binds the root budget and its absolute deadline, propagating the deadline to graph nodes and subtasks |
 | `WithController(ctx, c)` / `FromContext(ctx)` | Shares a controller with child model and tool invocations / reads it back |
 | `Controller.Reserve`, `ReserveEstimated`, `ReserveAttributed` | Admit one model request before the network call; the estimated forms also reserve a host token estimate |
@@ -73,6 +73,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 ## Behavior Notes
 
 - Every limit is caller-owned: 0 means unlimited. `New` rejects an empty `RootKey` or `Version`, negative limits, and `MaxReservedTokens > 0` without `TokenPolicyVersion`.
+- Lineage limits bound one branch of a multi-agent run inside the same root ledger. `Config.LineageLimits` is a list of `budget.LineageLimit`: `Prefix` is a path of AgentIDs from the root, matched against `usage.Lineage(ctx)`, and `MaxModelRequests`, `MaxReservedTokens` and `MaxAgentCalls` apply to everything under that prefix (0 means unlimited). `MaxAgentCalls` counts the agent nodes in the subtree, the prefix node included. Sibling branches are independent, but the root limits still bound all of them. Exceeding a lineage limit returns `budget.ErrLineageBudgetExceeded` and records nothing. `MaxReservedTokens` on a lineage requires the root `MaxReservedTokens`. Tool calls have no lineage limit, calls without a lineage are not bound by one, and `Controller.Remaining` does not include lineage limits. An agent without `IdentityConfig.AgentID` appears in the path as `anonymous`; a prefix that matches nothing limits nothing.
 - The configuration is persisted with a durable ledger and must not change for the lifetime of `RootKey`.
 - Over a request or tool-call limit, admission returns `budget.ErrModelBudgetExceeded`; reusing a key returns `budget.ErrReservationExists`. Past `DeadlineUnixMilli`, admission returns an error wrapping `context.DeadlineExceeded`.
 - With `MaxReservedTokens` set, `Reserve` returns `budget.ErrTokenEstimateRequired`; use `ReserveEstimated`. Reservations are never refunded, whether actual usage is lower, the call is canceled, or the process crashes.

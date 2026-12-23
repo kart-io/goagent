@@ -115,10 +115,11 @@ func InterruptAnswer(ctx context.Context, store Store, key, id string) (answer j
 		return nil, false, agentErrors.Newf(agentErrors.KindInvalidInput, "查询中断需要 Store、键和 ID")
 	}
 	storageID := OperationStorageID(key)
-	unlock, err := store.Lock(ctx, storageID)
+	lockCtx, unlock, err := store.Lock(ctx, storageID)
 	if err != nil {
 		return nil, false, err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	record, err := loadOperation(ctx, store, key, interruptPrefix+id)
 	if errors.Is(err, os.ErrNotExist) {

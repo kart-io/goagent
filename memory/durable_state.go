@@ -216,10 +216,11 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 		return state{}, head{}, errScopeChanged
 	}
 	st := m.scoped(ns, scope)
-	unlock, err := st.Lock(ctx, headID)
+	lockCtx, unlock, err := st.Lock(ctx, headID)
 	if err != nil {
 		return state{}, head{}, scopeRemoved(err)
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	// 加锁之后再核对：锁住的作用域可能在加锁期间被 Purge 切走，不依赖墓碑保留多久。
 	if meta, err = m.loadMeta(ctx, ns); err != nil {

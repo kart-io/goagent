@@ -21,6 +21,7 @@
 | `Spec.Tools`（`[]interfaces.Tool`） | 无 | 提供给模型的工具（与 `Spec.Dispatcher` 互斥）；nil 工具、空白工具名与重名会被拒绝 |
 | `Spec.Dispatcher`（`*tools.Dispatcher`） | 无 | 统一工具派发器（与 `Spec.Tools` 互斥） |
 | `Loop.MaxIterations`（`int`） | 0（不限） | 模型请求上限，包含最终回答；0 表示不限，负数被拒绝。用尽时返回 `*builder.LoopExhaustedError`（`errors.KindRateLimited`） |
+| `Loop.Unbounded` (`bool`) | false | 带工具的 Agent 运行没有任何上限的回合（`MaxIterations` 与 `Timeout` 为 0，且 ctx 既无截止时间也无设了限额的预算，见 `Controller.Bounded`）时必须为 true，否则回合返回 `errors.KindInvalidConfig` |
 | `Loop.Timeout`（`time.Duration`） | 0（不限） | 单次执行超时，排队等待会话串行锁也计入 |
 | `Model.MaxTokens`（`int`） | 未设置，沿用客户端配置 | 模型最大输出 Token；负数被拒绝 |
 | `Model.Temperature`（`float64`）+ `Model.TemperatureSet`（`bool`） | 未设置，沿用客户端配置 | 采样温度，设置 `TemperatureSet: true` 显式发送（支持 `0`）；Spec 中的值优先于客户端配置；超出 [0, 2] 被拒绝 |
@@ -35,7 +36,7 @@
 
 | 字段 / 辅助函数 | 说明 |
 |---|---|
-| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序，负数被拒绝。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher` 的工具）时才并发 |
+| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序，负数被拒绝。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`且经宿主确认（`DispatchConfig.MetadataOverrides` 或 `Spec.ToolOverrides`）时才并发 |
 | `Loop.ReturnDirectTools`（`[]string`） | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
 | `Loop.EmptyAnswerRetries`（`int`） | 模型返回空回答时重问次数；默认 0，负数被拒绝，每次重问占用一次迭代额度 |
 | `Context.Offloads`（`[]*contextpolicy.Offload`） | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |
@@ -67,6 +68,8 @@ return builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你是一个客服助手",
     Tools:        []interfaces.Tool{searchTool, offload}, // offload 本身是读取工具，须一起注册
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        12,
         ParallelToolCalls:    4,
@@ -141,6 +144,7 @@ if errors.As(err, &ex) {
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Images: &builder.ImageConfig{
         Resolve: resolve,
@@ -222,6 +226,7 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     State:        state.NewUnifiedState(state.GoalAnchor{GoalID: "g1", Objective: "处理租户请求"}),
     Metadata:     map[string]any{"tenant_id": "t1"},

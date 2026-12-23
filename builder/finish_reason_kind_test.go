@@ -27,7 +27,7 @@ func TestUnfinishedModelOutputKind(t *testing.T) {
 			stop := step{run: func(_ context.Context, send func(*llm.StreamChunk) bool) {
 				send(&llm.StreamChunk{Delta: "部分", Done: true, FinishReason: tt.finish})
 			}}
-			agent, err := Build(context.Background(), Spec{Client: newScriptModel(stop), Tools: []interfaces.Tool{plainTool()}})
+			agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: newScriptModel(stop), Tools: []interfaces.Tool{plainTool()}}))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "q")
 			require.Equal(t, tt.kind, agentErrors.KindOf(err))

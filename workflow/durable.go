@@ -213,15 +213,18 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	unlock, err := store.Lock(ctx, id)
+	lockCtx, unlock, err := store.Lock(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	ctx = lockCtx
 	defer func() {
 		if e := unlock(); e != nil {
 			err = errors.Join(err, e)
 		}
 	}()
+	// 租约丢失时补上 ErrLeaseLost，调用方才能和自己取消区分开。
+	defer func() { err = durable.JoinLeaseLost(lockCtx, err) }()
 	checkpoint, err := store.Load(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		if approvalKey != "" {
@@ -508,10 +511,11 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 	if store == nil || id == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
 	}
-	unlock, err := store.Lock(ctx, id)
+	lockCtx, unlock, err := store.Lock(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	ctx = lockCtx
 	defer func() {
 		if e := unlock(); e != nil {
 			err = errors.Join(err, e)

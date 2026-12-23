@@ -13,7 +13,7 @@ Prefer `agenttest.New(t, ...)` over manual Store/Scope/Dispatcher boilerplate:
 h := agenttest.New(t, agenttest.WithDurable())
 h.Freeze()
 disp := h.NewDispatcher(tools.DispatchConfig{}, myTool)
-agent := h.BuildAgent(builder.Spec{Client: mocks.NewScriptedClient(...), Tools: disp.Tools()}, "my-agent")
+agent := h.BuildAgent(builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: mocks.NewScriptedClient(...), Tools: disp.Tools()}, "my-agent")
 out, err := agent.AsRunnable().Invoke(h.Context(), "prompt")
 ```
 

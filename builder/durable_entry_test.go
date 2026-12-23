@@ -28,7 +28,7 @@ func journalContextForTest(t *testing.T) context.Context {
 
 func TestDurableAgentRequiresExplicitScope(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "answer"}})
-	agent, err := Build(context.Background(), Spec{Client: model})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(journalContextForTest(t), "question")
 	require.ErrorContains(t, err, "DurableScope")
@@ -37,7 +37,7 @@ func TestDurableAgentRequiresExplicitScope(t *testing.T) {
 
 func TestDurableTextOnlyReplaysWithoutModelRequest(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "answer"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 11}}}}
-	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 	require.NoError(t, err)
 	ctx := journalContextForTest(t)
 	first, err := agent.AsRunnable().Invoke(ctx, "question")
@@ -53,7 +53,7 @@ func TestDurableTextOnlyReplaysWithoutModelRequest(t *testing.T) {
 // 配置工具时要求原生工具流，在构建期拒绝而不是执行时才失败。
 func TestBuildRejectsClientsWithoutRequiredStreaming(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient()}
-	_, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "value")}})
+	_, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "value")}}))
 	require.ErrorContains(t, err, "llm.ToolStreamClient")
 }
 
@@ -135,7 +135,7 @@ func TestDurableScopesIsolateAgentResultsToolsAndRecovery(t *testing.T) {
 
 func TestDurableTextFailureRetainsUsageAndStopsRetry(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, FinishReason: "length", Usage: &llm.Usage{TotalTokens: 17}}}}
-	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 	require.NoError(t, err)
 	ctx := journalContextForTest(t)
 	_, err = agent.AsRunnable().Invoke(ctx, "question")
@@ -161,7 +161,7 @@ func TestDurableScopeRejectsLegacyUnscopedCheckpoint(t *testing.T) {
 			_, err := durable.Do(ctx, id, json.RawMessage(`{}`), durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
 			require.NoError(t, err)
 			model := nativeModel()
-			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+			agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "question")
 			require.ErrorContains(t, err, "unscoped checkpoint")
@@ -172,9 +172,9 @@ func TestDurableScopeRejectsLegacyUnscopedCheckpoint(t *testing.T) {
 
 type blockedScopeStore struct{ durable.Store }
 
-func (s blockedScopeStore) Lock(ctx context.Context, _ string) (func() error, error) {
+func (s blockedScopeStore) Lock(ctx context.Context, _ string) (context.Context, func() error, error) {
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return nil, nil, ctx.Err()
 }
 
 func TestDurableScopeInspectionUsesAgentTimeout(t *testing.T) {

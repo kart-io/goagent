@@ -71,7 +71,7 @@ func TestOnResultReplayOrderAfterConcurrentRun(t *testing.T) {
 		ledger := &arrivalLedger{refs: map[string]string{}}
 		reg := tools.NewRegistry()
 		require.NoError(t, reg.Register(concurrentBase{tool}))
-		d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MaxConcurrency: 4, OnResult: ledger.record})
+		d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MaxConcurrency: 4, OnResult: ledger.record, MetadataOverrides: map[string]tools.MetadataOverride{tool.Name(): selfReported(concurrentBase{tool})}})
 		require.NoError(t, err)
 		agent, err := Build(context.Background(), Spec{Client: model, Tools: d.Tools(), Identity: IdentityConfig{DurableScope: "p"}, Loop: LoopConfig{ParallelToolCalls: 5, MaxIterations: 3}})
 		require.NoError(t, err)

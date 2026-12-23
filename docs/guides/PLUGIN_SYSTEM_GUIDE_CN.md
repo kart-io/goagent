@@ -29,6 +29,7 @@ if err := host.Start(ctx); err != nil { return err }
 defer host.Stop(context.Background())
 
 hostSpec := builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{DurableScope: "support"},
 }
@@ -36,6 +37,8 @@ spec, err := plugin.Compose(ctx, host, hostSpec, plugin.Dispatch(tools.DispatchC
 if err != nil { return err }
 agent, err := builder.Build(ctx, spec)
 ```
+
+插件贡献的裸工具不能自行授权：宿主在 `hostSpec.ToolOverrides` 中按工具名确认只读（例如 `lookup_order`），有副作用的工具改用 `plugin.Dispatch` 经 Dispatcher 接入。
 
 规则（以代码为准）：
 
@@ -69,7 +72,18 @@ mcpTools, err := remote.Tools(ctx, session)
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: mcpTools})
+// 远端工具的副作用未知，经 Dispatcher 接入
+registry := tools.NewRegistry()
+for _, t := range mcpTools {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+if err != nil {
+    return err
+}
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 HTTP 传输与行为说明见[官方 MCP 客户端适配](PRIORITY_CAPABILITIES_CN.md#官方-mcp-客户端适配)。

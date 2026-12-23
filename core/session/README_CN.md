@@ -8,6 +8,7 @@
 store, _ := session.NewFileStore(dir) // 或 session.NewMemoryStore()
 
 agent, _ := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  tools,
     Identity: builder.IdentityConfig{

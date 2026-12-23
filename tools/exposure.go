@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // ExposureDenial records a tool that AuthorizeExposure removed, with the
@@ -30,9 +31,14 @@ func ExposureAuthorized(ts []interfaces.Tool) bool {
 // AuthorizeExposure is Layer 1 authorization: before a model request, it asks
 // each Dispatcher tool's Authorization provider (the same one that authorizes
 // calls) with nil Args, the Principal and AuthorityScope bound to ctx, the
-// merged metadata and the taint of the UnifiedState bound to ctx. Tools denied are removed and reported in order; Ask keeps
-// the tool, to be approved when called. An error, a panic or an unknown
-// decision fails with ACCESS_DENIED.
+// merged metadata and the taint of the UnifiedState bound to ctx. Tools denied
+// are removed and reported in order; Ask keeps the tool, to be approved when
+// called. An error, a panic or an unknown decision fails with ACCESS_DENIED.
+//
+// confirmed holds the host's metadata for tools that do not come from a
+// Dispatcher, keyed by tool name and applied as InvokeUngoverned applies it: a
+// zero or missing entry means unconfirmed. Dispatcher tools, including those
+// wrapped by tools/middleware.Wrap, already carry DispatchConfig.MetadataOverrides and ignore it.
 //
 // AuthorityScope constraints bound to ctx (AllowedTools, DeniedTools,
 // MaxRiskLevel, ExpiresAtUnix) are enforced for all tools. DispatchConfig's
@@ -40,7 +46,7 @@ func ExposureAuthorized(ts []interfaces.Tool) bool {
 // Dispatcher.Tools; other tools, including Dispatcher tools wrapped by
 // tools/middleware.Wrap, skip provider consultation here. Layer 2 still
 // authorizes every call.
-func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool) ([]interfaces.Tool, []ExposureDenial, error) {
+func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool, confirmed map[string]MetadataOverride) ([]interfaces.Tool, []ExposureDenial, error) {
 	kept := make([]interfaces.Tool, 0, len(ts))
 	var denials []ExposureDenial
 	for _, t := range ts {
@@ -53,6 +59,10 @@ func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool) ([]interfaces.
 		} else {
 			name = t.Name()
 			meta = interfaces.DescribeTool(t)
+			// 包装过的 Dispatcher 工具已按 Dispatcher 的登记值治理，只有裸工具在此合并。
+			if !execscope.IsDispatched(t) {
+				meta = bareMetadata(meta, confirmed[name], name)
+			}
 		}
 		if denied, reason := checkAuthorityScope(ctx, name, meta); denied {
 			denials = append(denials, ExposureDenial{Tool: name, Reason: reason, PolicyID: "authority_scope"})

@@ -23,6 +23,7 @@ if err != nil { return err }
 runCtx, cancel := budget.Bind(ctx, controller)
 defer cancel()
 agent, err := builder.Build(runCtx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Dispatcher: dispatcher,
     Model:      builder.ModelConfig{TokenEstimator: hostEstimate},
@@ -35,7 +36,24 @@ For direct admission, call `ReserveEstimated(ctx,key,tokens)`; the old `Reserve`
 
 The root budget is shared across child calls. Independent per-subtask quotas and monetary pricing are allocated by the host based on business needs; this version introduces no price table and assumes no model rates. Tool counting is based on calls that actually cross the Dispatcher invocation boundary; nested tool boundaries each count separately, and functions that bypass the Dispatcher are not counted automatically.
 
-A quota that spans runs, such as a tenant's, is a `budget.Pool`: create it with `NewPool` or `NewDurablePool` and pass `budget.WithParent(pool)` to every run's `New`/`NewDurable`. A reservation is admitted only when both the run and the pool have room; over a pool limit it fails with `budget.ErrPoolBudgetExceeded`. `Pool.Freeze(ctx, reason)` is the kill switch: every later reservation that consumes anything fails with `budget.ErrBudgetFrozen`, so runs already in progress stop at their next model request or tool call; `Unfreeze` resumes admission. Pool limits are cumulative and never refunded; rotate `PoolConfig.Key` per time window for a daily or monthly quota. `budget.IsBudgetStop` covers all three budget stops; management task records report `budget_exhausted` or `budget_frozen` in `ErrorKind`.
+A quota that spans runs, such as a tenant's, is a `budget.Pool`: create it with `NewPool` or `NewDurablePool` and pass `budget.WithParent(pool)` to every run's `New`/`NewDurable`. A reservation is admitted only when both the run and the pool have room; over a pool limit it fails with `budget.ErrPoolBudgetExceeded`. `Pool.Freeze(ctx, reason)` is the kill switch: every later reservation that consumes anything fails with `budget.ErrBudgetFrozen`, so runs already in progress stop at their next model request or tool call; `Unfreeze` resumes admission. Pool limits are cumulative and never refunded; rotate `PoolConfig.Key` per time window for a daily or monthly quota. Exceeding `MaxAgentCalls` fails with `budget.ErrAgentCallLimit`. `budget.IsBudgetStop` covers all five budget stops; management task records report `budget_exhausted` or `budget_frozen` in `ErrorKind`.
+
+Lineage limits bound one branch of a multi-agent run inside the same root ledger. `Config.LineageLimits` is a list of `budget.LineageLimit`: `Prefix` is a path of AgentIDs from the root, matched against `usage.Lineage(ctx)`, and `MaxModelRequests`, `MaxReservedTokens` and `MaxAgentCalls` apply to everything under that prefix (0 means unlimited). `MaxAgentCalls` counts the agent nodes in the subtree, the prefix node included. Sibling branches are independent, but the root limits still bound all of them. Exceeding a lineage limit returns `budget.ErrLineageBudgetExceeded` and records nothing. `MaxReservedTokens` on a lineage requires the root `MaxReservedTokens`. Tool calls have no lineage limit, calls without a lineage are not bound by one, and `Controller.Remaining` does not include lineage limits. An agent without `IdentityConfig.AgentID` appears in the path as `anonymous`; a prefix that matches nothing limits nothing.
+
+### Suggested production limits
+
+Zero keeps meaning unlimited; GoAgent applies none of these values for you. Start from them and tune with `Controller.Attribution` data.
+
+| Field | Starting value |
+|---|---|
+| `Loop.MaxIterations` | 10 |
+| `Loop.Timeout` | 5 minutes |
+| `budget.Config.MaxModelRequests` | 50 |
+| `budget.Config.MaxToolCalls` | 100 |
+| `budget.Config.MaxAgentCalls` | `constants.DefaultMaxAgentCalls` |
+| `budget.LineageLimit.MaxModelRequests` | 15 per child agent |
+
+For an agent with tools, a turn with no limit at all (`MaxIterations` and `Timeout` are 0, and the context has neither a deadline nor a budget with a limit) fails with `errors.KindInvalidConfig` unless `Loop.Unbounded` is true. A turn timeout or a context deadline also counts as a limit. A budget counts when the run or its pool limits model requests or reserved tokens, or the run sets `DeadlineUnixMilli`; `MaxToolCalls` (rejected or invalid calls consume none), `MaxAgentCalls` and `LineageLimits` do not. An agent without tools has no tool loop, so it is not checked: its requests are limited by `MaxRequestRecoveries` and `InterruptedModelResends`. Each agent is checked on its own: a child agent inherits the context deadline and budget but not the parent's `MaxIterations`.
 
 `Bind` propagates the root deadline to the entire graph, host callback functions, and subtasks. With only `WithController`, the Builder and Dispatcher still bind the deadline for their own execution, but for arbitrary host graph nodes and external callbacks to get the same deadline, use Bind. Third parties must still honor the context.
 

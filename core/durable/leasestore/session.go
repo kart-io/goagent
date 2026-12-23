@@ -52,7 +52,8 @@ func (s *SessionStore) Lock(ctx context.Context, id, name string) (func() error,
 	if err := validSessionID(id); err != nil {
 		return nil, err
 	}
-	return s.root.lock(ctx, SessionNS(id), name)
+	_, unlock, err := s.root.lock(ctx, SessionNS(id), name, false)
+	return unlock, err
 }
 
 // fences 返回 events 中各持久快照对应的本进程租约，按名称排序去重；未持有时返回 ErrLeaseLost。

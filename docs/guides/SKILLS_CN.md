@@ -90,9 +90,12 @@ Load 会同时枚举资源，枚举失败时整体返回错误，不单独返回
 ```go
 tool := skilltool.New(catalog)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       model,
     SystemPrompt: promptSelectedByHost,
     Tools:        []interfaces.Tool{tool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{tool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 ```
 

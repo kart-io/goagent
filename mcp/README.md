@@ -1,6 +1,6 @@
 # MCP 工具
 
-`mcp/remote` 基于官方 SDK（`github.com/modelcontextprotocol/go-sdk/mcp`）连接远端 MCP 服务器，把其工具适配为 `interfaces.Tool`，可直接交给 builder。
+`mcp/remote` 基于官方 SDK（`github.com/modelcontextprotocol/go-sdk/mcp`）连接远端 MCP 服务器，把其工具适配为 `interfaces.Tool`，经 `tools.Dispatcher` 交给 builder。
 
 原进程内工具箱（`mcp/core`、`mcp/toolbox`、`mcp/tools`）不经 MCP 协议，也无法交给 Agent，已删除；迁移见 [CHANGELOG](../CHANGELOG.md)。
 
@@ -21,10 +21,18 @@ if err != nil {
     return err
 }
 
-agent, err := builder.Build(ctx, builder.Spec{
-    Client: client,
-    Tools:  mcpTools,
-})
+// 远端工具副作用未知，须经 Dispatcher 接入
+registry := tools.NewRegistry()
+for _, t := range mcpTools {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+if err != nil {
+    return err
+}
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 - `Connect` 通过任意 SDK `mcp.Transport`（如 `StreamableClientTransport`、`CommandTransport`）协商会话，调用方负责 `Close`；会话须在工具使用期间保持打开。认证与传输限制在 SDK transport 上配置。

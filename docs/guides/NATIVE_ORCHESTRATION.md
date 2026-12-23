@@ -208,12 +208,14 @@ Each logical Agent call in the same node must have a distinct scope that is stab
 
 ```go
 author, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "author"},
 })
 // After checking err, build the other component:
 reviewer, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "reviewer"},
@@ -222,9 +224,9 @@ reviewer, err := builder.Build(ctx, builder.Spec{
 
 The call key is derived as `durable.ChildKey(nodeKey, "agent/" + scope)`, and both model and tool journals live under this key. Reusing the same scope means resuming **the same logical call**, not starting new work; when the same Agent handles multiple business items within one node, the host should derive different parent keys from stable business IDs, or use different scopes/graph nodes. Do not use random IDs, process pointers or concurrent completion order. A missing scope, a blank scope or old unscoped journals all error before the model request.
 
-A tool-less `llm.Client` also runs through the same model operation journal: successful results can be replayed, and failures keep known usage and stop repeated requests. A durable Agent with tools must use `ToolStreamClient` and `Dispatcher.Tools()` (or an equivalent tool declaring `ToolMetadata.DurableCalls`); these checks complete before middleware, retrieval and the model request, and lock waits for journal checks count toward the Agent timeout.
+A tool-less `llm.Client` also runs through the same model operation journal: successful results can be replayed, and failures keep known usage and stop repeated requests. A durable Agent with tools must use `ToolStreamClient` and `Dispatcher.Tools()`; these checks complete before middleware, retrieval and the model request, and lock waits for journal checks count toward the Agent timeout.
 
-Multiple tool calls in the same turn run sequentially by default. When `LoopConfig.ParallelToolCalls` is set to n>=2 (pass `math.MaxInt` for no separate cap) and every tool declares `ToolMetadata.ConcurrentSafe` (`Dispatcher.Tools()` forwards the registered tool's declaration; wrappers must forward `Descriptor()`), they run concurrently with a peak of `min(n, MaxConcurrency)`; if any tool does not declare it, the whole turn runs sequentially. When concurrent, execution order is not guaranteed to match the order given by the model, even with `MaxConcurrency=1`. Tool messages and `tool_start`/`tool_end` events follow the order given by the model, regardless of completion order; `OnResult` is deferred until the whole turn ends and triggered in the same order. A failing call does not cancel the others; after all finish, the earliest error in order is returned, so sibling calls are not recorded as cancellation failures that the host would have to handle on recovery. Inside tools, do not assign numbers by execution order or depend on the order of calls in the same turn. A direct-return tool only takes effect when it is the only call in the turn, so it does not participate in concurrency.
+Multiple tool calls in the same turn run sequentially by default. When `LoopConfig.ParallelToolCalls` is set to n>=2 (pass `math.MaxInt` for no separate cap) and every tool declares `ToolMetadata.ConcurrentSafe` (for `Dispatcher.Tools()` the host must confirm it in `DispatchConfig.MetadataOverrides`, a tool's own declaration is ignored; bare tools are confirmed in `Spec.ToolOverrides`; wrappers must forward `Descriptor()`), they run concurrently with a peak of `min(n, MaxConcurrency)`; if any tool does not declare it, the whole turn runs sequentially. When concurrent, execution order is not guaranteed to match the order given by the model, even with `MaxConcurrency=1`. Tool messages and `tool_start`/`tool_end` events follow the order given by the model, regardless of completion order; `OnResult` is deferred until the whole turn ends and triggered in the same order. A failing call does not cancel the others; after all finish, the earliest error in order is returned, so sibling calls are not recorded as cancellation failures that the host would have to handle on recovery. Inside tools, do not assign numbers by execution order or depend on the order of calls in the same turn. A direct-return tool only takes effect when it is the only call in the turn, so it does not participate in concurrency.
 
 `LoopConfig.EmptyAnswerRetries` is off by default (0). When enabled, a turn in which the model ends with stop and has neither body text nor tool calls is written to the journal as completed; instead of appending an empty assistant message, a fixed user message is appended to ask again. Re-asks count toward MaxIterations and consume one unit of budget. Beyond n times, or on the last turn, it errors as before and the durable turn is recorded as failed.
 

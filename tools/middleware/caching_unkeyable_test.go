@@ -45,7 +45,7 @@ func TestCachingSkipsUnkeyableArgs(t *testing.T) {
 				opts = append(opts, WithCacheKeyFunc(tt.keyFunc))
 			}
 			calls := 0
-			wrapped := Caching(opts...)(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			wrapped := Caching(append(opts, WithReadOnlyTools("test_tool", "lookup"))...)(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				calls++
 				return &interfaces.ToolOutput{Success: true, Result: "结果"}, nil
 			})

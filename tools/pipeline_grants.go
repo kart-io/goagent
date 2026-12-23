@@ -140,10 +140,11 @@ func (p *Pipeline) loadGrants(ctx context.Context, tenantID, sessionID string) (
 // updateGrants 在存储锁内读取、改写并保存会话的持久授权。
 func (p *Pipeline) updateGrants(ctx context.Context, tenantID, sessionID string, update func([]storedGrant) []storedGrant) (err error) {
 	id := grantStorageID(tenantID, sessionID)
-	unlock, err := p.GrantStore.Lock(ctx, id)
+	lockCtx, unlock, err := p.GrantStore.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	grants, err := p.loadGrants(ctx, tenantID, sessionID)
 	if err != nil {
@@ -342,10 +343,11 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 		return nil
 	}
 	if hasFilter && (principal.Subject != "" || len(principal.DelegationChain) > 0) {
-		unlock, err := p.GrantStore.Lock(ctx, id)
+		lockCtx, unlock, err := p.GrantStore.Lock(ctx, id)
 		if err != nil {
 			return err
 		}
+		ctx = lockCtx
 		defer func() { err = errors.Join(err, unlock()) }()
 		grants, loadErr := p.loadGrants(ctx, principal.TenantID, sessionID)
 		if loadErr != nil {
@@ -366,10 +368,11 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 		return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: data})
 	}
 	// 不解析旧记录：版本不符或已损坏的记录也能被清除，否则该会话会一直报错。
-	unlock, err := p.GrantStore.Lock(ctx, id)
+	lockCtx, unlock, err := p.GrantStore.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	return p.GrantStore.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: []byte("[]")})
 }

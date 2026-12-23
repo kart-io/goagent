@@ -61,6 +61,8 @@ func TestBudgetStopErrorKind(t *testing.T) {
 	}{
 		{"池额度用完", budget.ErrPoolBudgetExceeded, "budget_exhausted"},
 		{"池已冻结", budget.ErrBudgetFrozen, "budget_frozen"},
+		{"Agent 调用数超限", budget.ErrAgentCallLimit, "budget_exhausted"},
+		{"分支预算超限", budget.ErrLineageBudgetExceeded, "budget_exhausted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := mt.NewFixture(t)

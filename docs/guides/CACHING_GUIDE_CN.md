@@ -42,12 +42,13 @@ stats := c.GetStats() // Hits、Misses、Size、HitRate
 cachedTool := middleware.Wrap(originalTool, middleware.Caching(
     middleware.WithResultCache(cache.NewSimpleCache(10*time.Minute)),
     middleware.WithTTL(10*time.Minute),
+    middleware.WithReadOnlyTools(originalTool.Name()),
 ))
 ```
 
 - 只缓存成功结果；键由工具名与参数的完整 SHA256 组成，并按会话（`tools.WithSessionID`，Builder 以 `SessionID` 设置）与 `ToolInput.CallerID` 隔离。租户、知识版本等其他影响结果的维度仍须用 `WithCacheKeyFunc` 放进键，或不缓存。
-- 只缓存自身元数据（经 `interfaces.DescribeTool`）声明 `ReadOnly` 的工具，且调用须带会话 ID 或 `CallerID`；其他调用直接透传，不计入命中或未命中。中间件在 `Wrap` 时读取一次元数据，之后经 Dispatcher 注册选项设置的 `ReadOnly` 看不到。
-- 有副作用的工具不要声明 `ReadOnly`：命中时工具不执行。
+- 只缓存宿主在 `WithReadOnlyTools` 中按名称列出的工具；工具自报的 `ReadOnly` 不采信，因为命中会跳过工具；调用还须带会话 ID 或 `CallerID`。其他调用直接透传，不计入命中或未命中。
+- 有副作用的工具不要列入 `WithReadOnlyTools`：命中时工具不执行。
 - 持久运行已由 Dispatcher 调用日志保证恢复时回放、不重复执行；工具缓存解决的是跨运行的重复计算，二者无关。包装后的工具转发 `ToolMetadata`，但不转发 `DurablePolicyProvider` 等行为接口，注意事项见[工具中间件](TOOL_MIDDLEWARE_CN.md#middlewarewrap)。
 
 ## 模型调用缓存
@@ -61,6 +62,7 @@ mc := builder.ModelCache{
     TagKey: tagKey,           // 标签摘要的 HMAC 密钥；使用标签时至少 32 字节
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Model: builder.ModelConfig{
         ModelCache: &mc,

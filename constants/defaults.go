@@ -8,6 +8,9 @@ const (
 	// DefaultUsageHookTimeout bounds one budget usage statistics query plus
 	// hook call when the caller does not choose a timeout.
 	DefaultUsageHookTimeout = 5 * time.Second
+	// DefaultImageGenerationTimeout bounds one image generation request when
+	// the caller does not supply an HTTP client.
+	DefaultImageGenerationTimeout = 60 * time.Second
 )
 
 // Per-layer defaults. Each layer has its own name even when values coincide.

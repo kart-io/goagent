@@ -30,7 +30,7 @@ Experimental packages may change in any minor release. Breaking changes are stil
 **Before v1.0 (Clean Break)**
 
 1. A removal or incompatible change lands in one step: the same commit updates every caller, test and doc in the repository. There is no `// Deprecated:` marker, wrapper or alias, and no grace period.
-2. The PR carries the `breaking-change` label, and the CHANGELOG entry reads "Breaking change (stable package X)" with the migration and the reason.
+2. The PR carries the `breaking-change` label, and the CHANGELOG entry reads "Breaking change (stable package X)" with the migration and the reason. CI fails a labeled PR that adds no heading starting with `Breaking change` or `破坏性变更`.
 3. Every removed exported name of a stable package is registered in `scripts/apicheck/retired_api.go` so it cannot return.
 
 **From v1.0**

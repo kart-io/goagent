@@ -30,8 +30,11 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload 本身也是 read_context_result 工具
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Compaction: compaction,
     Context: builder.ContextConfig{
         Offloads:   []*contextpolicy.Offload{offload},

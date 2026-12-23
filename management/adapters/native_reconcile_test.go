@@ -101,6 +101,17 @@ func effectUnknownOnce(ctx context.Context, n int) (*interfaces.ToolOutput, erro
 	return &interfaces.ToolOutput{Success: true, Result: "done"}, nil
 }
 
+// confirmDeclared 模拟宿主确认测试工具自报的只读与并发属性。
+func confirmDeclared(toolset []interfaces.Tool) map[string]tools.MetadataOverride {
+	overrides := map[string]tools.MetadataOverride{}
+	for _, tool := range toolset {
+		if md := interfaces.DescribeTool(tool); md.ReadOnly || md.ConcurrentSafe {
+			overrides[tool.Name()] = tools.MetadataOverride{ReadOnly: md.ReadOnly, ConcurrentSafe: md.ConcurrentSafe, Danger: interfaces.DangerLow}
+		}
+	}
+	return overrides
+}
+
 type nativeHarness struct {
 	t        *testing.T
 	ctx      context.Context
@@ -126,7 +137,7 @@ func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool,
 					return builder.Spec{}, nil, err
 				}
 			}
-			cfg := tools.DispatchConfig{}
+			cfg := tools.DispatchConfig{MetadataOverrides: confirmDeclared(toolset)}
 			if ask {
 				cfg.Pipeline = &tools.Pipeline{
 					Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "pre-0"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {

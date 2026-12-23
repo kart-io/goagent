@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -178,6 +179,14 @@ func toolNamed(name string, runs *atomic.Int32) interfaces.Tool {
 		}
 		return &interfaces.ToolOutput{Success: true, Result: name + " 的结果"}, nil
 	})
+}
+
+// confirmBare 模拟宿主在组装后逐个确认裸工具只读；插件不能替宿主授权。
+func confirmBare(spec *builder.Spec) {
+	spec.ToolOverrides = map[string]tools.MetadataOverride{}
+	for _, tool := range spec.Tools {
+		spec.ToolOverrides[tool.Name()] = tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow}
+	}
 }
 
 // startedHost 创建并启动 Host，测试结束时停止。

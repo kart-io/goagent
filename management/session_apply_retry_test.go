@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -279,4 +280,57 @@ func TestResetSessionWithoutCommandConflicts(t *testing.T) {
 	cur, err := f.Service.GetSession(ctx, f.Actor, se.ID)
 	require.NoError(t, err)
 	require.Equal(t, "attention", cur.Status, "拒绝时会话状态不变")
+}
+
+// 会话记录已不存在的遗留命令不能让工作器停在它上面，后面的命令要照常执行。
+func TestOrphanSessionCommandDoesNotBlockQueue(t *testing.T) {
+	ctx := context.Background()
+	create := func(t *testing.T, f *mt.Fixture, agentID, key string) mg.Session {
+		t.Helper()
+		se, err := f.Service.CreateSession(ctx, f.Actor, mg.CreateSessionRequest{IdempotencyKey: key, AgentID: agentID})
+		require.NoError(t, err)
+		return se
+	}
+	tests := []struct {
+		name string
+		// orphan 返回一个命令仍待处理的会话及其 Agent。
+		orphan func(t *testing.T, f *mt.Fixture) (mg.Session, string)
+	}{
+		{"create_session", func(t *testing.T, f *mt.Fixture) (mg.Session, string) {
+			a, _ := f.Register(t)
+			return create(t, f, a.ID, "orphan"), a.ID
+		}},
+		{"fork", func(t *testing.T, f *mt.Fixture) (mg.Session, string) {
+			se := forkableSession(t, f, f.Sessions)
+			child, err := f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "fork", SessionID: se.ID, ExpectedRevision: se.Revision})
+			require.NoError(t, err)
+			return child, se.AgentID
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := &reports{}
+			f := applyRetryFixture(t, nil, rep)
+			orphan, agentID := tt.orphan(t, f)
+			orphanCmd := sessionCommand(t, f, orphan.ID)
+			doc, err := f.Store.Get(ctx, "sessions", f.Actor.TenantID, orphan.ID)
+			require.NoError(t, err)
+			require.NoError(t, f.Store.WithinTx(ctx, func(tx mg.Tx) error {
+				return tx.Delete(ctx, "sessions", f.Actor.TenantID, orphan.ID, doc.Revision)
+			}))
+			next := create(t, f, agentID, "next")
+
+			f.StartWorker(t)
+			waitSessionStatus(t, f, next.ID, "ready")
+			// GetCommand 按所属会话鉴权，会话没了只能直接读 Store。
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				doc, err := f.Store.Get(ctx, "commands", f.Actor.TenantID, orphanCmd.ID)
+				require.NoError(c, err)
+				var cur mg.Command
+				require.NoError(c, json.Unmarshal(doc.Data, &cur))
+				require.Equal(c, "attention", cur.State)
+				require.Equal(c, 1, rep.count("session_apply"), "丢弃遗留命令要告知宿主")
+			}, 5*time.Second, 5*time.Millisecond)
+		})
+	}
 }

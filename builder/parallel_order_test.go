@@ -47,10 +47,10 @@ func runOrder(t *testing.T, parallel *int, viaDispatcher bool) ([]string, []stri
 		[]*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: probeCalls("0", "1", "2", "3", "4")}},
 		[]*llm.StreamChunk{{Delta: "汇总"}, {Done: true, FinishReason: "stop"}},
 	)
-	spec := Spec{
+	spec := allowBare(Spec{
 		Client: model,
 		Tools:  ts, Loop: LoopConfig{MaxIterations: 3},
-	}
+	})
 	if parallel != nil {
 		spec.Loop.ParallelToolCalls = *parallel
 	}

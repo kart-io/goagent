@@ -25,7 +25,7 @@ func Wrap(tool interfaces.Tool, middlewares ...ToolMiddlewareFunc) interfaces.To
 ```go
 wrapped := middleware.Wrap(tool,
     middleware.Logging(),
-    middleware.Caching(),
+    middleware.Caching(middleware.WithReadOnlyTools(tool.Name())),
     middleware.RateLimit(middleware.WithQPS(10)),
 )
 ```
@@ -53,6 +53,7 @@ wrapped := middleware.Wrap(tool, logging.Wrap)
 sessions := session.NewMemoryStore() // 或 session.NewFileStore(dir)
 compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 100000, Model: summaryClient})
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Compaction: compaction,
     Identity: builder.IdentityConfig{

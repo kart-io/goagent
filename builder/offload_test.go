@@ -30,10 +30,12 @@ func newOffload(t *testing.T, cfg contextpolicy.OffloadConfig) *contextpolicy.Of
 func dispatched(t *testing.T, ts ...interfaces.Tool) []interfaces.Tool {
 	t.Helper()
 	reg := tools.NewRegistry()
+	overrides := map[string]tools.MetadataOverride{}
 	for _, tool := range ts {
 		require.NoError(t, reg.Register(tool))
+		overrides[tool.Name()] = selfReported(tool)
 	}
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: overrides})
 	require.NoError(t, err)
 	return d.Tools()
 }
@@ -70,10 +72,10 @@ func TestOffloadThroughNativeLoop(t *testing.T) {
 	)}
 	offload := newOffload(t, contextpolicy.OffloadConfig{Store: contextpolicy.NewMemoryStore(), MaxToolResultRunes: 3, KeepRecentToolRounds: 1, ReadPageRunes: 2})
 	var finals []bool
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "instructions", Tools: []interfaces.Tool{NewMockTool("lookup", "甲乙丙丁戊"), offload}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, step *Step) (PreStepResult, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "instructions", Tools: []interfaces.Tool{NewMockTool("lookup", "甲乙丙丁戊"), offload}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, step *Step) (PreStepResult, error) {
 		finals = append(finals, step.Final)
 		return PreStepResult{}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "read evidence")
 	require.NoError(t, err)
@@ -104,11 +106,11 @@ func TestOffloadReadsAfterResume(t *testing.T) {
 	ctx, results := durableOffloadContext(t, "resume")
 	build := func(model llm.ToolStreamClient, hooks ...RequestHook) *ConfigurableAgent {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
-		spec := Spec{
+		spec := allowBare(Spec{
 			Client:       model,
 			SystemPrompt: "system",
 			Tools:        dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}},
-		}
+		})
 		for i, h := range hooks {
 			spec.Hooks.RequestHooks = append(spec.Hooks.RequestHooks, HookRule[RequestHook]{
 				Spec: testSpec(fmt.Sprintf("request-%d", i), ""),
@@ -143,7 +145,7 @@ func TestOffloadReadsAfterResume(t *testing.T) {
 	// 配置改变后，PreStep 记录的意图不同：恢复在请求模型前失败，不回放按旧配置算出的对话。
 	changed := nativeModel()
 	offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3, Namespace: "other"})
-	agent, err := Build(context.Background(), Spec{Client: changed, SystemPrompt: "system", Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: changed, SystemPrompt: "system", Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "question")
 	require.ErrorContains(t, err, "intent")
@@ -173,7 +175,7 @@ func TestOffloadSavesEvidenceBeforeRequest(t *testing.T) {
 	m := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("answer"))
 	build := func() *ConfigurableAgent {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
-		a, err := Build(context.Background(), Spec{Client: m, Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+		a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 		require.NoError(t, err)
 		return a
 	}
@@ -197,7 +199,7 @@ func TestOffloadWrongKeyReturnedToModel(t *testing.T) {
 	)
 	for range 2 {
 		offload := newOffload(t, contextpolicy.OffloadConfig{Store: results, MaxToolResultRunes: 3})
-		agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "system", Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "system", Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 5}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(ctx, "question")
 		require.NoError(t, err)
@@ -240,7 +242,7 @@ func TestOffloadEphemeralScopeReleased(t *testing.T) {
 			second = []*llm.StreamChunk{{Error: errors.New("模型失败")}}
 		}
 		model := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), toolCalls(nativeCall("b", "lookup", "{}")), second)
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "long evidence"), offload}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "long evidence"), offload}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "question")
 		return err
@@ -265,18 +267,18 @@ func TestOffloadEphemeralScopeReleased(t *testing.T) {
 func TestOffloadConfiguration(t *testing.T) {
 	offload := newOffload(t, contextpolicy.OffloadConfig{Store: contextpolicy.NewMemoryStore(), MaxToolResultRunes: 3})
 	lookup := NewMockTool("lookup", "x")
-	_, err := Build(context.Background(), Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+	_, err := Build(context.Background(), allowBare(Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 	require.ErrorContains(t, err, "读取工具")
-	_, err = Build(context.Background(), Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup, offload, NewMockTool(constants.ToolReadContextResult, "x")}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+	_, err = Build(context.Background(), allowBare(Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup, offload, NewMockTool(constants.ToolReadContextResult, "x")}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 	require.Error(t, err)
-	_, err = Build(context.Background(), Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup, offload}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload, offload}}})
+	_, err = Build(context.Background(), allowBare(Spec{Client: nativeModel(), Tools: []interfaces.Tool{lookup, offload}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload, offload}}}))
 	require.Error(t, err)
-	_, err = Build(context.Background(), Spec{Client: NewMockLLMClient(), Tools: []interfaces.Tool{lookup, offload}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+	_, err = Build(context.Background(), allowBare(Spec{Client: NewMockLLMClient(), Tools: []interfaces.Tool{lookup, offload}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 	require.Error(t, err, "需要原生工具流")
 
 	// 非持久的结果存储不能用于持久运行：恢复后证据已不存在。
 	ctx, _ := durableOffloadContext(t, "memory")
-	durableAgent, err := Build(context.Background(), Spec{Client: nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("answer")), Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}})
+	durableAgent, err := Build(context.Background(), allowBare(Spec{Client: nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("answer")), Tools: dispatched(t, NewMockTool("lookup", "long evidence"), offload), Identity: IdentityConfig{DurableScope: "offload"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}}))
 	require.NoError(t, err)
 	_, err = durableAgent.AsRunnable().Invoke(ctx, "question")
 	require.ErrorContains(t, err, "durable result store")
@@ -286,10 +288,11 @@ func TestOffloadConfiguration(t *testing.T) {
 func TestIdentifiedPreStepIntent(t *testing.T) {
 	ctx, _ := durableOffloadContext(t, "identity")
 	run := func(hooks ...HookRule[PreStepHook]) error {
-		agent, err := Build(context.Background(), Spec{
+		agent, err := Build(context.Background(), allowBare(Spec{
+			Loop:   LoopConfig{Unbounded: true},
 			Client: nativeModel(finalAnswer("answer")),
 			Tools:  dispatched(t, NewMockTool("lookup", "x")), Identity: IdentityConfig{DurableScope: "pre"}, Hooks: HooksConfig{PreStep: hooks},
-		})
+		}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "question")
 		return err

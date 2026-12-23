@@ -32,14 +32,13 @@ type Tool interface {
 | 字段 | 作用 |
 |---|---|
 | `ReturnArgErrors` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
-| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `Loop.ParallelToolCalls >= 2` |
-| `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `ConcurrentSafe` | 允许同一轮多个调用并发（须宿主在覆盖项中确认）；还需 Builder `Loop.ParallelToolCalls >= 2` |
 | `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
 | `Interruptible` | 可在执行中途调用 `durable.Await`，须同时声明 `IntentVersion` |
 | `IntentVersion` | 持久意图版本；改变会拒绝旧版本的日志记录 |
 | `Timeout` | 经 Dispatcher 调用时替代默认单次超时 |
 
-`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，并声明 `DurableCalls`、`EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
+`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，按 `ToolInput.CallID` 记日志并回放已完成结果，声明 `EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
 
 ### ToolInput / ToolOutput
 
@@ -129,7 +128,7 @@ searchTool := tools.NewFunctionToolBuilder("search").
     MustBuild()
 ```
 
-其他构造方式：`NewRunnableTool` / `NewRunnableToolFactory` 把 `core.Runnable[I, O]` 包装成工具；工具结果缓存用 `tools/middleware` 的 `Caching(...)` 经 `Wrap` 装配（见[工具中间件](#工具中间件)）。
+其他构造方式：`NewRunnableTool` / `NewRunnableToolFactory` 把 `core.Runnable[I, O]` 包装成工具；工具结果缓存用 `tools/middleware` 的 `Caching(...)` 经 `Wrap` 装配，只缓存 `WithReadOnlyTools` 列出的工具（见[工具中间件](#工具中间件)）。
 
 ## Registry
 
@@ -180,7 +179,7 @@ func Wrap(tool interfaces.Tool, middlewares ...ToolMiddlewareFunc) interfaces.To
 | 中间件 | 有状态对象 | 装配函数 |
 |---|---|---|
 | 日志 | `NewLoggingMiddleware(WithContextLogger, WithMaxArgBytes, WithInputLogging, WithOutputLogging)` | `Logging(...)` |
-| 缓存 | `NewCachingMiddleware(WithResultCache, WithTTL, WithCacheKeyFunc, WithCacheContextLogger)` | `Caching(...)` |
+| 缓存 | `NewCachingMiddleware(WithReadOnlyTools, WithResultCache, WithTTL, WithCacheKeyFunc, WithCacheContextLogger)` | `Caching(...)` |
 | 限流 | `NewRateLimitMiddleware(WithQPS, WithBurst, WithPerToolRateLimit, WithWaitTimeout, WithRateLimitContextLogger)` | `RateLimit(...)` |
 
 对象通过显式的 `.Wrap` 方法装配；函数按列表顺序从外向内调用，返回时反向经过各层。调用方自定义函数应保留结果与错误的组合。日志计时不写入输入参数。空函数或返回空调用器在装配时失败，其他类型不能通过编译。

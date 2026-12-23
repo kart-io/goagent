@@ -170,6 +170,7 @@ func (m *TenantMiddleware) OnBefore(ctx context.Context, req *middleware.Middlew
 
 func useMiddleware(ctx context.Context, client llm.Client) (*builder.ConfigurableAgent, error) {
 	return builder.Build(ctx, builder.Spec{
+		Loop:       builder.LoopConfig{MaxIterations: 10},
 		Client:     client,
 		Middleware: []middleware.Middleware{NewTenantMiddleware("acme")},
 	})

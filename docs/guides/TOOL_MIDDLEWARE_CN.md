@@ -28,6 +28,7 @@ wrapped := middleware.Wrap(calculator,
     middleware.Caching(
         middleware.WithResultCache(ownedCache),
         middleware.WithTTL(10*time.Minute),
+        middleware.WithReadOnlyTools(calculator.Name()),
     ),
     middleware.RateLimit(middleware.WithQPS(10), middleware.WithBurst(5)), // 最内层
 )
@@ -45,7 +46,7 @@ output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a
 
 - 默认缓存 `cache.NewSimpleCache(TTL, cache.WithoutBackgroundCleanup(), cache.WithMaxEntries(MaxEntries))`（无后台协程）。TTL 与容量属于调用方策略：0 表示不过期、不限条目；要保持 v0.60 之前的默认请传 `WithTTL(5*time.Minute)` 与 `WithCacheMaxEntries(constants.DefaultMiddlewareCacheCapacity)`；键按 `tools.WithSessionID` 的会话与 `ToolInput.CallerID` 隔离，`WithCacheKeyFunc` 只决定作用域内的键；选项 `WithResultCache(middleware.ResultCache)`、`WithTTL`、`WithCacheMaxEntries`、`WithCacheKeyFunc(func(toolName string, args map[string]any) string)`、`WithCacheContextLogger`。
 - 默认键 `tool:<name>:<sha256(参数JSON) 的完整十六进制摘要>`，忽略 `__` 开头的参数；键前自动加会话与 CallerID 的哈希前缀。
-- 只缓存自身 `interfaces.DescribeTool` 元数据声明 `ReadOnly` 的工具（`Wrap` 时读取一次，看不到 Dispatcher 注册时的覆盖），其他工具的调用直接透传；既无会话 ID 也无 `CallerID` 的调用同样不走缓存。透传的调用不计入命中或未命中。
+- 只缓存宿主在 `WithReadOnlyTools` 中按名称列出的工具；工具自报的 `ReadOnly` 不采信，因为命中会跳过工具。其他工具的调用直接透传；既无会话 ID 也无 `CallerID` 的调用同样不走缓存。透传的调用不计入命中或未命中。
 - 只缓存 `err == nil` 且 `Success=true` 的结果（不含 `__` 开头的元数据）。命中时不调用内层，返回副本并设置 `Metadata["cache_hit"]=true`、`Metadata["cached"]=true`；未命中且写入时设置 `cache_hit=false`、`cache_stored=true`。
 
 **RateLimit**：`RateLimit(opts...)`，基于 `golang.org/x/time/rate` 令牌桶。默认 10 QPS、突发 20、全局共享、不等待；选项 `WithQPS`、`WithBurst`、`WithPerToolRateLimit()`（按工具名独立限流）、`WithWaitTimeout`（大于 0 时最多等待这么久取令牌）、`WithRateLimitContextLogger`。拒绝时返回类型为 `errors.KindRateLimited` 的可重试错误，可用 `errors.IsKind(err, errors.KindRateLimited)` 判断；等待令牌期间调用方 context 结束时返回该 context 的错误，不计入拒绝数。

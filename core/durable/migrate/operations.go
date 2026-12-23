@@ -74,10 +74,11 @@ func OperationsV1(ctx context.Context, store durable.Store, refs []OperationRef,
 		}
 	}()
 	for _, ref := range ordered {
-		unlock, err := store.Lock(ctx, durable.OperationStorageID(ref.Key))
+		lockCtx, unlock, err := store.Lock(ctx, durable.OperationStorageID(ref.Key))
 		if err != nil {
 			return report, err
 		}
+		ctx = lockCtx
 		unlocks = append(unlocks, unlock)
 	}
 	var writes []durable.Write

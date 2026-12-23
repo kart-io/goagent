@@ -17,6 +17,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你是一个专业的数据分析师",
     Tools:        []interfaces.Tool{calculatorTool, searchTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}, searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Middleware:   []middleware.Middleware{middleware.NewTimingMiddleware()},
     Identity: builder.IdentityConfig{
         SessionID: "session-001",

@@ -15,6 +15,7 @@ controller, err := budget.New(budget.Config{
 // Check err; use NewDurable(config, hostStore) when cross-process recovery is needed.
 ctx := budget.WithController(hostCtx, controller)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         AgentID: "coordinator",
@@ -26,6 +27,8 @@ Each agent automatically establishes a call identity; `IdentityConfig.AgentID` n
 
 MaxAgentCalls limits the number of saved call nodes, including intermediate agents that make zero model calls; 0 means no limit and negative values are rejected; in-flight ledgers written with DefaultMaxAgentCalls=1000 must keep passing 1000 explicitly, otherwise the configuration change is rejected. Recovering the same logical call does not take an extra slot. A role with the same name can have several different call keys. The root RunID is determined by the Scope or Controller.RootKey; if an existing parent identity or observation root does not match, the call is rejected before the request is sent.
 
+To cap a single branch rather than the whole run, set `budget.Config.LineageLimits` with AgentID path prefixes; see [Execution Governance](EXECUTION_GOVERNANCE.md).
+
 Hidden SDK requests that bypass the unified entry point are not metered automatically. ModelInvoking=true is a trusted host declaration, not a model-call detector. Full hook coverage includes ExecuteStream, AsRunnable, and Start, that is, all execution entry points of the Builder.
 
 ## Observation Hooks
@@ -34,6 +37,7 @@ To get tokens and cumulative statistics directly, use the dedicated hook; there 
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {
@@ -150,6 +154,7 @@ See the [design](../design/MULTI_AGENT_HOOKS_AND_USAGE.md) for the implementatio
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {

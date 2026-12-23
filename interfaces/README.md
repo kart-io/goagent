@@ -29,7 +29,7 @@ type Tool interface {
 | `ValidatableTool` | `Validate(ctx, *ToolInput) error` | Custom validation before execution |
 | `DescribedTool` | `Descriptor() ToolMetadata` | Declares capabilities as data; read with `DescribeTool(tool)`, zero value when not implemented |
 
-Capability fields of `ToolMetadata` include `ReturnArgErrors` (argument errors are returned to the model as results so it can correct them), `ConcurrentSafe` (multiple calls in the same turn may run concurrently), `DurableCalls` (records completed results by `ToolInput.CallID` and replays them), `EmitsEvents`, `Interruptible`, `IntentVersion` and `Timeout`.
+Capability fields of `ToolMetadata` include `ReturnArgErrors` (argument errors are returned to the model as results so it can correct them), `ConcurrentSafe` (multiple calls in the same turn may run concurrently), `EmitsEvents`, `Interruptible`, `IntentVersion` and `Timeout`.
 
 A wrapping tool must forward the wrapped tool's `Descriptor()` and any behavioral interface such as `ValidatableTool`; otherwise they are treated as not declared.
 

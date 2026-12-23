@@ -74,6 +74,12 @@ type LoopConfig struct {
 	// MaxIterations limits the number of model rounds per turn, including the
 	// final answer request. 0 means unlimited; negative values are rejected.
 	MaxIterations int
+	// Unbounded declares that turns may run without any limit. It must be true
+	// for an agent with tools when MaxIterations and Timeout are 0 and the
+	// context carries neither a deadline nor a budget with a limit (see
+	// budget.Controller.Bounded); otherwise the turn fails before the first request.
+	// It is not written to the durable configuration.
+	Unbounded bool `json:"-"`
 	// Timeout bounds one turn, including the wait for the execution gate.
 	// 0 means no turn timeout; negative values are rejected.
 	Timeout time.Duration
@@ -93,10 +99,6 @@ type LoopConfig struct {
 	// results; it applies only to the native tool stream. The result carries
 	// the error's Kind, a retry hint and errors.PublicMessage, never err.Error().
 	ToolErrorFeedback bool
-	// AllowTaintedUngovernedCalls lets tools that are not behind a Dispatcher
-	// and not ReadOnly run after the run has been tainted by an untrusted
-	// result; by default they are denied. See tools.InvokeUngoverned.
-	AllowTaintedUngovernedCalls bool
 	// ReplayablePartialOutput declares that the caller can discard deltas
 	// already emitted by a failed request.
 	ReplayablePartialOutput bool

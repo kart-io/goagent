@@ -122,7 +122,7 @@ func TestLockFailureLeavesNoState(t *testing.T) {
 				b.acquire = c.acquire(cancel)
 			}
 			s := newTestStore(t, b)
-			unlock, err := s.Scope("tenant").Lock(ctx, "run")
+			_, unlock, err := s.Scope("tenant").Lock(ctx, "run")
 			require.Nil(t, unlock)
 			for _, want := range c.wantErr {
 				require.ErrorIs(t, err, want)
@@ -141,7 +141,7 @@ func TestLockFailureLeavesNoState(t *testing.T) {
 func TestUnlockReleasesOnceAndCloseRejectsLock(t *testing.T) {
 	b := &stubBackend{acquire: func(context.Context, Lease) (bool, error) { return true, nil }}
 	s := newTestStore(t, b)
-	unlock, err := s.Lock(context.Background(), "run")
+	_, unlock, err := s.Lock(context.Background(), "run")
 	require.NoError(t, err)
 	require.NoError(t, unlock())
 	require.NoError(t, unlock(), "重复解锁不报错")
@@ -149,7 +149,7 @@ func TestUnlockReleasesOnceAndCloseRejectsLock(t *testing.T) {
 	requireIdle(t, s)
 
 	require.NoError(t, s.Close(context.Background()))
-	_, err = s.Lock(context.Background(), "run")
+	_, _, err = s.Lock(context.Background(), "run")
 	require.ErrorIs(t, err, ErrClosed)
 }
 
@@ -168,6 +168,8 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{"缺少后端", Config{}},
 		{"续约间隔不小于租约时长", Config{Backend: &stubBackend{}, LeaseTTL: time.Second, RenewInterval: time.Second}},
 		{"负的租约时长", Config{Backend: &stubBackend{}, LeaseTTL: -time.Second}},
+		{"容不下一次续约失败", Config{Backend: &stubBackend{}, LeaseTTL: 30 * time.Second, RenewInterval: 15 * time.Second}},
+		{"后端超时吃掉全部有效期余量", Config{Backend: &stubBackend{}, LeaseTTL: time.Second, RenewInterval: 600 * time.Millisecond, OpTimeout: 400 * time.Millisecond}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

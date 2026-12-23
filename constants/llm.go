@@ -70,6 +70,17 @@ const (
 	DeepSeekBaseURL               = "https://api.deepseek.com/v1"
 )
 
+// Image generation endpoints and models. Base URLs exclude the API version path.
+const (
+	OpenAIImageBaseURL      = "https://api.openai.com"
+	OpenAIImageDefaultModel = "gpt-image-1"
+	// MiniMaxImageBaseURL is the international API root. Mainland China
+	// accounts use https://api.minimaxi.com or https://api.minimax.cn.
+	MiniMaxImageBaseURL      = "https://api.minimax.io"
+	MiniMaxImageDefaultModel = "image-01"
+	ImagenDefaultModel       = "imagen-3.0-generate-002"
+)
+
 // Common LLM finish reasons and tool call types.
 const (
 	FinishReasonStop          = "stop"

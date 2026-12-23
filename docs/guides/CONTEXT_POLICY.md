@@ -17,6 +17,8 @@ offload, err := contextpolicy.NewOffload(contextpolicy.OffloadConfig{
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{searchTool, offload}, // the read tool is offload itself; in durable runs it goes through the Dispatcher with the other tools
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations: 12,
     },
@@ -58,8 +60,11 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Compaction: compaction,
     Context: builder.ContextConfig{
         SessionLog: sessions,
@@ -82,6 +87,7 @@ Write other rewrites directly as a PreStep:
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Hooks: builder.HooksConfig{
         PreStep: []builder.HookRule[builder.PreStepHook]{

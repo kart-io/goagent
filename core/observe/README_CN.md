@@ -41,7 +41,7 @@ func run(ctx context.Context, logger logging.Logger) error {
 | 标识符 | 说明 |
 |---|---|
 | `Observer` | `Observe(context.Context, Event)`；必须支持并发调用并及时返回 |
-| `Event` | 身份（`RunID`、`OperationKey`、`VisitID`、`EventID`、trace/span ID）、`Type`、`Path`、`ErrorKind`、时间、`Replayed`、`Cached`，以及可选的 `Agent` 与 `Usage` |
+| `Event` | 身份（`RunID`、`OperationKey`、`VisitID`、`EventID`、trace/span ID）、`Type`、`Path`、`ErrorKind`、时间、`Replayed`、`Cached`、`HostConfirmed`（工具治理元数据来自宿主 `MetadataOverride`），以及可选的 `Agent` 与 `Usage` |
 | `WithObserver(ctx, o)` / `AddObserver(ctx, o)` | 绑定一个 sink / 在已有 sink 之外再绑定一个 |
 | `NewAsyncObserver(sink, capacity, workers)` | 有界队列适配器，不阻塞生产方 |
 | `NewLogObserver(l)` / `AddLogObserver(ctx, l)` | 把每个事件作为一条结构化记录写入 `logging.Logger` / 幂等追加日志观察者并与既有观察者并存，嵌套 Scope 或 Agent 不会重复记录 |

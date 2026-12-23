@@ -52,6 +52,8 @@ func main() {
 agent, err := builder.Build(ctx, builder.Spec{
     Client:    client,
     Tools:     []interfaces.Tool{lookupTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Retriever: retriever,
     Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
     Loop:      builder.LoopConfig{MaxIterations: 8},

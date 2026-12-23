@@ -394,18 +394,25 @@ func (m *Memory) compact(ctx context.Context, ns []string, force, wait bool) err
 	}
 	scope := meta.Current
 	st := m.scoped(ns, scope)
-	lockCtx, cancel := ctx, context.CancelFunc(func() {})
+	// 锁返回的 ctx 派生自等锁 ctx，所以等锁超时只能用定时器取消，拿到锁后停掉定时器。
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopWait := func() bool { return true }
 	if !wait {
-		lockCtx, cancel = context.WithTimeout(ctx, compactLockWait)
+		stopWait = time.AfterFunc(compactLockWait, cancel).Stop
 	}
-	unlockC, err := st.Lock(lockCtx, compactID)
-	cancel()
+	lockCtx, unlockC, err := st.Lock(waitCtx, compactID)
+	// 定时器可能在拿到锁之后才触发，此时锁 ctx 已取消，按没等到锁处理。
+	if !stopWait() && err == nil {
+		return unlockC()
+	}
 	if err != nil {
 		if errors.Is(err, durable.ErrLockUnavailable) && !wait {
 			return nil
 		}
 		return scopeRemoved(err)
 	}
+	ctx = lockCtx
 	defer func() { _ = unlockC() }()
 
 	h0, err := loadHead(ctx, st)
@@ -449,7 +456,7 @@ func (m *Memory) compact(ctx context.Context, ns []string, force, wait bool) err
 // saveSlot 持槽位自己的锁写入（存储契约：Save 只在持有该 ID 的锁时调用；pgstore 会校验）。
 // 加锁顺序：memory/compact → memory/base/N（写完即释放）→ memory/head；读者不加锁、写入方只持 head 锁，不会成环。
 func saveSlot(ctx, commitCtx context.Context, st durable.Store, slot int, snap *durable.Snapshot) error {
-	unlock, err := st.Lock(ctx, baseID(slot))
+	_, unlock, err := st.Lock(ctx, baseID(slot))
 	if err != nil {
 		return err
 	}
@@ -459,10 +466,11 @@ func saveSlot(ctx, commitCtx context.Context, st durable.Store, slot int, snap *
 
 // switchBase 在 head 锁内把 head 切到新基础快照，保留压缩期间新提交的变更。
 func (m *Memory) switchBase(ctx, commitCtx context.Context, st durable.Store, ns []string, scope string, h0 head, ref baseRef, nb state) error {
-	unlock, err := st.Lock(ctx, headID)
+	lockCtx, unlock, err := st.Lock(ctx, headID)
 	if err != nil {
 		return scopeRemoved(err)
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	if meta, err := m.loadMeta(ctx, ns); err != nil || meta.Current != scope {
 		return errors.Join(err, errScopeChanged)
@@ -526,10 +534,11 @@ func (m *Memory) scrubStale(ctx, commitCtx context.Context, st durable.Store, ns
 	if err := saveSlot(ctx, commitCtx, st, slot, placeholder); err != nil {
 		return scopeRemoved(err)
 	}
-	unlock, err := st.Lock(ctx, headID)
+	lockCtx, unlock, err := st.Lock(ctx, headID)
 	if err != nil {
 		return scopeRemoved(err)
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	if meta, err := m.loadMeta(ctx, ns); err != nil || meta.Current != scope {
 		return errors.Join(err, errScopeChanged)

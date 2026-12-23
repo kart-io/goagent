@@ -161,10 +161,11 @@ func (m *Memory) RefreshCommunities(ctx context.Context) error {
 		return err
 	}
 	if m.cfg.Background != nil {
-		unlock, err := m.cfg.Durable.Lock(ctx, workerID)
+		lockCtx, unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 		if err != nil {
 			return err
 		}
+		ctx = lockCtx
 		defer func() { _ = unlock() }()
 		scope, err := m.currentScope(ctx, ns)
 		if err != nil {

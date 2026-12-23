@@ -10,9 +10,12 @@ Builder 通过 `AsRunnable()` 接入相同契约：
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -67,7 +70,7 @@ if err := ctx.Err(); err != nil { return err }
 | `workflow.Graph[T].CompileDurable` | 节点及并行分支检查点、条件分支、循环预算、审批和重启恢复；AsRunnable 统一入口 | 节点内部调用栈恢复、持久化流事件重放、自动调度续跑 |
 | `core/durable` | 已注册顺序步骤的持久化、审批、进程重启恢复 | 自动保存任意 Agent 调用栈、自动恢复 workflow 图 |
 
-`core/durable` 经 `durable.Store` 持久化：主模块的 `durable.FileStore` 面向单机本地文件系统，多实例共享运行用 goagent-contrib 的 [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore)（租约锁，持有者崩溃后其他实例可接管）。步骤按至少一次语义执行；外部写操作需要服务端幂等。`CompileDurable` 通过同一 Store 保存状态和节点位置；拓扑变化拒绝旧检查点，函数或状态结构变化须提升版本。业务写入须使用 `workflow.DurableKey(ctx)` 或业务请求 ID 去重，宿主负责审批授权。详见 [workflow 恢复契约](../../workflow/README_CN.md#节点边界的持久化恢复)。
+`core/durable` 经 `durable.Store` 持久化：主模块的 `durable.FileStore` 面向单机本地文件系统，多实例共享运行用 goagent-contrib 的 [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore)（租约锁，持有者崩溃后其他实例可接管）。`Store.Lock` 返回的 ctx 在租约丢失时以 `durable.ErrLeaseLost` 取消；不响应取消的代码仍会跑完当前步骤，但写入会被拒绝。步骤按至少一次语义执行；外部写操作需要服务端幂等。`CompileDurable` 通过同一 Store 保存状态和节点位置；拓扑变化拒绝旧检查点，函数或状态结构变化须提升版本。业务写入须使用 `workflow.DurableKey(ctx)` 或业务请求 ID 去重，宿主负责审批授权。详见 [workflow 恢复契约](../../workflow/README_CN.md#节点边界的持久化恢复)。
 
 ## 可选上下文治理
 
@@ -131,6 +134,8 @@ OpenAI 兼容 Provider 改为发送 `tools` 并解析 `tool_calls`，保留旧 `
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
@@ -175,6 +180,12 @@ agent, err := builder.Build(ctx, builder.Spec{
 新增预算限制、只读运行诊断、两阶段工具准入及有界异步观察。
 
 接口与迁移细节见 [扩展契约](EXTENSION_CONTRACT_CN.md) 和 [执行治理指南](EXECUTION_GOVERNANCE_CN.md)。旧同步入口已删除，完整结果统一通过 `AsRunnable().Invoke` 收集，迁移见[快速入门](QUICKSTART_CN.md#旧接口迁移)。
+
+## 结果未知与租约隔离
+
+租约隔离只保护持久记录：丢失租约的一方不能覆盖它。它不能阻止外部副作用发生两次，持久执行也不是 exactly-once。
+
+调用可能生效也可能没生效时（如请求发出后超时），返回包装了 `durable.ErrEffectUnknown` 的错误。处理这类记录用 `OperationPolicy.Reconcile`：按派生的执行键查询副作用；查到则直接记为完成、不再执行，返回错误则记录不变。只有副作用可以安全重复时才设 `RetryInterrupted`。
 
 ## 最终结果验收
 

@@ -55,8 +55,12 @@ type Event struct {
 	Replayed                                    bool
 	// Cached reports that the result came from a cache rather than a real call;
 	// see MarkCached.
-	Cached  bool   `json:",omitzero"`
-	Dropped uint64 `json:",omitzero"`
+	Cached bool `json:",omitzero"`
+	// HostConfirmed reports, on tool events, that a host MetadataOverride
+	// supplied the tool's governance metadata instead of its self-declaration.
+	// Events a tool emits itself do not carry it.
+	HostConfirmed bool   `json:",omitzero"`
+	Dropped       uint64 `json:",omitzero"`
 }
 
 // Observer must support concurrent calls. Custom callbacks must return promptly.

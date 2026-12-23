@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`management`）：遗留的命令不再卡住整个命令队列
+
+命令指向的记录已不存在时（例如宿主直接改过存储），工作器每轮都停在这条命令上，之后的命令永远不执行。现在会话命令转入 `attention`、任务记录缺失的 `applying` 命令转为 `conflict`，队列继续处理，并通过 `Config.Report` 上报一次（`session_apply` / `recover`）。所属会话已删除的命令无法再重置，会保留在存储里。
+
+已知边界：`commands` 中无法解码的文档仍会让整轮 poll 失败。
+
+### 新增（`core/observe`）：tool 事件记录宿主确认
+
+- `Event.HostConfirmed`（日志字段 `host_confirmed`）表示该工具的治理元数据来自宿主 `MetadataOverride`（放宽或收紧均算），而非工具自报，供审计追溯治理依据。工具自行发出的事件不带该字段。
+
+### 修复（`builder`）：裸工具自称发事件不再关掉审计记录
+
+- 问题：裸工具在元数据里声明 `EmitsEvents` 时，builder 不为它发 tool 事件，而它并未经过 Dispatcher，这次调用没有任何记录。
+- 修复：只采信 Dispatcher 工具的 `EmitsEvents`。自行发事件的裸工具现在会多出一组 builder 事件。自写包装器包住 Dispatcher 工具而未实现 `TransparentWrapper` 时同样按裸工具处理，同一次调用会记两组事件；改用 `middleware.Wrap`。
+
+### 破坏性变更（`builder`）：没有任何上限的回合须显式声明
+
+- `MaxIterations` 与 `Timeout` 为 0、且 ctx 既无截止时间也无设了限额的预算时，带工具的 Agent 在回合入口返回 `errors.KindInvalidConfig`，不再只记告警。没有工具的 Agent 不进入工具循环，请求次数只受 `MaxRequestRecoveries` 与 `InterruptedModelResends` 限制，不受影响。
+- 预算算作上限的条件：本运行或所挂预算池的 `MaxModelRequests` 或 `MaxReservedTokens` 非零，或设了 `DeadlineUnixMilli`。`MaxToolCalls`（被拒或无效的调用不扣额度）、`MaxAgentCalls` 与 `LineageLimits` 不算。新增 `budget.Controller.Bounded()` 返回该判定。
+- 每个 Agent 单独判定：ctx 的截止时间和预算会传给子 Agent，父级的 `MaxIterations` 不继承。零值 `Loop` 的子 Agent 在只设了 `MaxIterations` 的父级下会在委派时失败。
+- 迁移：设置 `Loop.MaxIterations` 或 `Loop.Timeout`，传入带截止时间或设了限额预算的 ctx；确需不限时设 `Loop.Unbounded: true`。
+
+### 破坏性变更（`core/budget`）：按 Agent 分支限额
+
+- `Config.LineageLimits` 与 `LineageLimit` 在根账本内按 AgentID 路径前缀限制模型请求、预留 token 与 Agent 调用数；超限返回 `ErrLineageBudgetExceeded`，计入 `IsBudgetStop`：子 Agent 撞到分支限额会结束整个运行，不会交还模型。
+- `Controller.Configuration()` 返回的 `LineageLimits` 是副本，修改它不影响控制器。
+- 破坏性：`budget.Config` 含切片字段后不可比较，内嵌它的 `management.Task` 同样如此；用 `==` 或用作 map 键的代码改用 `reflect.DeepEqual` 或 `Config.RootKey`。
+- 分支 token 限额要求根 `MaxReservedTokens` 大于 0。首版不限制工具调用。
+- 配置了 `LineageLimits` 的运行无法打开旧账本；未配置的运行不受影响。
+
+### 破坏性变更（`tools`、`builder`、`interfaces`）：工具的只读与并发声明须经宿主确认
+
+- 裸工具（未经 `Dispatcher.Tools()`）必须在新增的 `builder.Spec.ToolOverrides` 中确认 `ReadOnly`，否则 `Build` 失败；有副作用的工具改经 Dispatcher 接入。内置的只读工具（`read_context_result`、召回与记忆工具等）裸用时同样需要确认。
+- 新增 `tools.MetadataOverride.Validate()`，拒绝无法识别的 `Danger`。
+- 覆盖值整体替换工具自报的 `Danger`、`ReadOnly`、`PermissionScope`、`UntrustedOutput`、`ConcurrentSafe`。`MetadataOverride` 新增 `ConcurrentSafe`，`Danger` 必填；返回外部内容的工具须设 `UntrustedOutput`。
+- Dispatcher 对没有覆盖项的本地工具不再采信自报的 `ReadOnly` 与 `ConcurrentSafe`。未确认时，污点后的调用转入审批，中断后的调用交宿主处理而不自动重试，同一轮不并发。迁移：在 `DispatchConfig.MetadataOverrides` 中确认。
+- `tools.InvokeUngoverned` 最后一个参数改为 `MetadataOverride`；删除 `tools.UngovernedPolicy`、`builder.LoopConfig.AllowTaintedUngovernedCalls`、`interfaces.ToolMetadata.DurableCalls`。
+- 持久 Agent 只接受 Dispatcher 返回的工具（可经 `middleware.Wrap` 包装）；自行声明日志能力的适配器与第三方包装器不再通过。
+- 插件贡献的工具不能自行授权，由宿主在组装后填写覆盖项或使用 `plugin.Dispatch`。
+- `tools.AuthorizeExposure` 新增第三个参数 `confirmed map[string]MetadataOverride`：裸工具在展示阶段与调用时按同一份元数据裁决，builder 传入 `Spec.ToolOverrides`。Dispatcher 工具（含经中间件包装的）不受它影响。迁移：直接调用方传入覆盖表或 `nil`。
+- 未确认的工具只有自报 `DangerLow` 视为放宽并清除（与未声明等价）；自报中危及以上、或无法识别的等级保留，仍受 `MaxRiskLevel` 约束。空值按 `low` 处理；要按更高等级限制某个工具，在覆盖项中确认。
+- `read_context_result`、召回与记忆检索等内置工具读取的是不可信内容，覆盖项须带 `UntrustedOutput: true`，否则污点会被清除。
+
+### 破坏性变更（`tools/middleware`）：结果缓存只用于宿主列出的工具
+
+- `Caching` 不再按工具自报的 `ReadOnly` 决定是否缓存；新增 `WithReadOnlyTools(names...)` 与 `CachingConfig.ReadOnlyTools`。未列出的工具每次都执行。
+- 迁移：把原先依赖缓存的只读工具名传给 `WithReadOnlyTools`。
+
+### 破坏性变更（`core/durable`）：租约丢失会取消持锁方的 context
+
+- `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 经新增的 `durable.JoinLeaseLost` 把它并入返回错误。
+- 一致性套件 `storetest.Leases` 新增 `NoLossCancel`，租约丢失时不取消 `Lock` 返回 ctx 的实现（锁来自会话锁）设为 true。
+- 迁移：实现方在锁不会丢失时原样返回传入的 ctx；调用方持锁期间改用返回的 ctx。完成记录仍须用 `context.WithoutCancel` 写入。
+- `leasestore.Backend.RenewLeases` 改为返回 `(lost []Lease, err error)`，自定义后端须报告已不归自己的租约。
+- `leasestore.Config.OpTimeout` 默认值改为 `min(3s, (LeaseTTL-2*RenewInterval)/2)`；`OpTimeout >= LeaseTTL-2*RenewInterval` 的配置（含 `RenewInterval >= LeaseTTL/2`）现在被 `New` 拒绝，以保证单次续租失败不会丢锁。
+- 下游：`goagent-contrib` 的 `durable/pgstore`、`durable/gormstore` 须随本版本一起迁移。
+- 范围：取消只传到配合 ctx 的执行体；忽略取消的代码仍会跑完当前步骤，其结果写入被 fencing 拒绝。`core/session` 的会话锁不在本次范围。
+
+### 修复（`core/budget`）：超过 `MaxAgentCalls` 按预算停止处理
+
+- 新增哨兵 `ErrAgentCallLimit`，并纳入 `IsBudgetStop`。
+- 行为变化（分支限额的 `ErrLineageBudgetExceeded` 同样适用）：此前 handoff 与工具循环可能把该错误当作普通失败交还模型，现在会结束运行；management 任务记为 `budget_exhausted`。
+- 单条调用链深度超过上限原先报 `KindInvalidInput`，现在同样返回该哨兵。
+
+### 新增（`media/image`）：内置 MiniMax、OpenAI 兼容与 Google Imagen 文生图提供方
+
+- 内容：`image.Generate` 按名称分发到已注册的提供方，可用 `image.Register` 增加或替换。默认端点、模型与超时在 `constants`（`OpenAIImageBaseURL`、`MiniMaxImageBaseURL`、各提供方默认模型与 `DefaultImageGenerationTimeout`），Google 端点复用 `GeminiBaseURL`。
+- 分层：`media` 位于导入分层第 2 层。
+
 ## [0.79.2] - 2026-12-19
 
 ### 修复（`builder`）：Request 钩子增删或移动消息时，召回记录被遗忘后的持久恢复不再误报意图冲突

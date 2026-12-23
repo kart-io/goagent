@@ -117,7 +117,7 @@ classDiagram
     class ToolMetadata {
         <<interfaces>>
         IntentVersion string
-        ConcurrentSafe, DurableCalls, EmitsEvents bool
+        ConcurrentSafe, EmitsEvents bool
         ReturnArgErrors, Interruptible bool
         Timeout time.Duration
     }
@@ -157,7 +157,7 @@ classDiagram
     Dispatcher --> Registry : NewDispatcher 快照
     Dispatcher --> DispatchConfig
     DispatchConfig --> Pipeline
-    Dispatcher ..> DescribedTool : Tools() 返回的工具声明 DurableCalls
+    Dispatcher ..> DescribedTool : Tools() 返回受治理、按 CallID 记日志的工具
 ```
 
 内置实现：`tools.FunctionTool`（`NewFunctionTool` / `NewTypedFunctionTool` / `NewFunctionToolBuilder`）、`tools/compute`、`tools/http`、`tools/search`、`tools/shell`、`tools/spill`、`contextpolicy.Offload`（读取工具）、`mcp/remote.Tools`（MCP 远程工具）。`tools/policy.Policy` 作为 `Pipeline` 的调用前钩子使用；`tools/middleware` 提供日志、缓存、限流工具中间件。

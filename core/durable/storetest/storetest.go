@@ -37,6 +37,8 @@ type Leases struct {
 	Expire func(t *testing.T, s durable.Store, id string)
 	// Crash 使 s 停止全部续约且不释放任何租约，模拟进程崩溃。
 	Crash func(t *testing.T, s durable.Store)
+	// NoLossCancel 为真表示锁来自会话锁，租约丢失时不取消 Lock 返回的 ctx。
+	NoLossCancel bool
 }
 
 // blockedWait 是判定 Lock 处于等待状态所用的时长。
@@ -97,6 +99,12 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b durable.Store), opts Opt
 			{"过期未接管时仍可写入", testExpiredNotTaken},
 			{"批量写入按租约全部拒绝", testSaveAllFencing},
 		}
+		if !l.NoLossCancel {
+			leaseCases = append(leaseCases, struct {
+				name string
+				run  func(*testing.T, *Leases, durable.Store, durable.Store)
+			}{"丢失租约后取消锁ctx", testLossCancelsContext})
+		}
 		for _, c := range leaseCases {
 			t.Run(c.name, func(t *testing.T) {
 				a, b := newPair(t)
@@ -110,7 +118,7 @@ func lock(t *testing.T, s durable.Store, id string) func() {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	unlock, err := s.Lock(ctx, id)
+	_, unlock, err := s.Lock(ctx, id)
 	require.NoError(t, err)
 	return func() { require.NoError(t, unlock()) }
 }
@@ -120,7 +128,7 @@ func requireBlocked(t *testing.T, s durable.Store, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), blockedWait)
 	defer cancel()
 	start := time.Now()
-	unlock, err := s.Lock(ctx, id)
+	_, unlock, err := s.Lock(ctx, id)
 	if err == nil {
 		_ = unlock()
 	}
@@ -154,7 +162,7 @@ func testMutualExclusion(t *testing.T, a, b durable.Store) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		u, err := b.Lock(ctx, "run")
+		_, u, err := b.Lock(ctx, "run")
 		if err == nil {
 			err = u()
 		}
@@ -217,7 +225,7 @@ func testNotExist(t *testing.T, a, _ durable.Store) {
 
 func testSaveAfterCancel(t *testing.T, a, b durable.Store) {
 	ctx, cancel := context.WithCancel(context.Background())
-	unlock, err := a.Lock(ctx, "run")
+	_, unlock, err := a.Lock(ctx, "run")
 	require.NoError(t, err)
 	cancel()
 	snap := &durable.Snapshot{Version: "v1", RunID: "run", Data: json.RawMessage(`{"v":"v1"}`)}
@@ -363,7 +371,7 @@ func requireRemoved(t *testing.T, s durable.Store) {
 	defer cancel()
 	_, err := s.Load(ctx, "run")
 	require.ErrorIs(t, err, durable.ErrScopeRemoved)
-	unlock, err := s.Lock(ctx, "run")
+	_, unlock, err := s.Lock(ctx, "run")
 	if err == nil {
 		_ = unlock()
 	}
@@ -436,7 +444,7 @@ func lockWithin(t *testing.T, s durable.Store, id string, within time.Duration) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
-	unlock, err := s.Lock(ctx, id)
+	_, unlock, err := s.Lock(ctx, id)
 	require.NoError(t, err)
 	return func() { require.NoError(t, unlock()) }
 }
@@ -446,7 +454,7 @@ func snapshot(version string) *durable.Snapshot {
 }
 
 func testCrashTakeover(t *testing.T, l *Leases, a, b durable.Store) {
-	_, err := a.Lock(context.Background(), "run")
+	_, _, err := a.Lock(context.Background(), "run")
 	require.NoError(t, err)
 	require.NoError(t, a.Save(context.Background(), "run", snapshot("v1")))
 	l.Crash(t, a)
@@ -459,8 +467,11 @@ func testCrashTakeover(t *testing.T, l *Leases, a, b durable.Store) {
 }
 
 func testRenewal(t *testing.T, l *Leases, a, b durable.Store) {
-	unlock := lock(t, a, "run")
+	ctx, unlockA, err := a.Lock(context.Background(), "run")
+	require.NoError(t, err)
+	unlock := func() { require.NoError(t, unlockA()) }
 	time.Sleep(2 * l.TTL)
+	require.NoError(t, ctx.Err(), "续约正常时锁 ctx 保持有效")
 	requireBlocked(t, b, "run")
 	require.NoError(t, a.Save(context.Background(), "run", snapshot("v1")))
 	unlock()
@@ -468,7 +479,7 @@ func testRenewal(t *testing.T, l *Leases, a, b durable.Store) {
 }
 
 func testFencing(t *testing.T, l *Leases, a, b durable.Store) {
-	unlockA, err := a.Lock(context.Background(), "run")
+	_, unlockA, err := a.Lock(context.Background(), "run")
 	require.NoError(t, err)
 	l.Expire(t, a, "run")
 	unlockB := lockWithin(t, b, "run", 5*time.Second)
@@ -483,7 +494,7 @@ func testFencing(t *testing.T, l *Leases, a, b durable.Store) {
 
 // testSameProcessFencing：G1 失去租约后，同实例的 G2 在 G1 解锁前不能获得锁，G1 也不能借用别人的令牌写入。
 func testSameProcessFencing(t *testing.T, l *Leases, a, b durable.Store) {
-	unlockG1, err := a.Lock(context.Background(), "run")
+	_, unlockG1, err := a.Lock(context.Background(), "run")
 	require.NoError(t, err)
 	l.Expire(t, a, "run")
 	lockWithin(t, b, "run", 5*time.Second)()
@@ -503,6 +514,21 @@ func testExpiredNotTaken(t *testing.T, l *Leases, a, b durable.Store) {
 	require.NoError(t, a.Save(context.Background(), "run", snapshot("v1")))
 	unlock()
 	requireVersion(t, b, "run", "v1")
+}
+
+func testLossCancelsContext(t *testing.T, l *Leases, a, b durable.Store) {
+	ctx, unlockA, err := a.Lock(context.Background(), "run")
+	require.NoError(t, err)
+	l.Expire(t, a, "run")
+	unlockB := lockWithin(t, b, "run", 5*time.Second)
+	defer unlockB()
+	select {
+	case <-ctx.Done():
+		require.ErrorIs(t, context.Cause(ctx), durable.ErrLeaseLost)
+	case <-time.After(l.TTL):
+		t.Fatal("租约被接管后旧持有者的 ctx 未取消")
+	}
+	require.NoError(t, unlockA())
 }
 
 // versioned 构造 requireVersion 能识别的快照。
