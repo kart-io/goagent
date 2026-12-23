@@ -4,11 +4,11 @@
 set -euo pipefail
 
 base=${1:?缺少 BASE_REF}
-# 按标题数量判断：正文提及或修改旧标题不算新增条目。
+# 按 [Unreleased] 段内的标题数量判断：正文提及、修改旧标题、补记到已发布版本都不算新增条目。
 count() {
 	local log
 	log="$(git show "$1:CHANGELOG.md")" || exit 1
-	grep -cE '^#{2,4} +(破坏性变更|[Bb]reaking [Cc]hange)' <<<"$log" || true
+	awk '/^## /{unreleased = /\[Unreleased\]/} unreleased && /^###(#)? +(破坏性变更|[Bb]reaking [Cc]hange)/{n++} END{print n+0}' <<<"$log"
 }
 before="$(count "$base")"
 after="$(count HEAD)"

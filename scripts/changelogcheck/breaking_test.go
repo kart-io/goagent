@@ -27,6 +27,7 @@ func TestBreakingChangelogCheck(t *testing.T) {
 		{name: "正文提到破坏性变更", files: map[string]string{"CHANGELOG.md": baseLog + "- 与破坏性变更无关\n"}},
 		{name: "只改旧标题措辞", files: map[string]string{"CHANGELOG.md": strings.Replace(baseLog, "历史条目", "历史条目修订", 1)}},
 		{name: "只删除破坏性变更条目", files: map[string]string{"CHANGELOG.md": "# Changelog\n"}},
+		{name: "条目写在已发布版本下", files: map[string]string{"CHANGELOG.md": baseLog + "\n## [0.1.0]\n\n### 破坏性变更：补记\n"}},
 		{name: "其他文件出现破坏性变更字样", files: map[string]string{"README.md": "破坏性变更\n"}},
 		{name: "新增中文条目", files: map[string]string{"CHANGELOG.md": baseLog + "\n### 破坏性变更（`x`）：说明\n"}, wantOK: true},
 		{name: "新增英文条目", files: map[string]string{"CHANGELOG.md": baseLog + "\n### Breaking change (stable package x): why\n"}, wantOK: true},

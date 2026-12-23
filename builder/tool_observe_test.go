@@ -42,6 +42,15 @@ func dispatchedLookup(t *testing.T) []interfaces.Tool {
 	return d.Tools()
 }
 
+// selfEmittingTool 是自称会自行发事件的裸工具。
+type selfEmittingTool struct{ interfaces.Tool }
+
+func (t selfEmittingTool) Descriptor() interfaces.ToolMetadata {
+	meta := interfaces.DescribeTool(t.Tool)
+	meta.EmitsEvents = true
+	return meta
+}
+
 // WithTools 的工具与 Dispatcher 派发的工具一样发出 tool 生命周期事件，且每次调用只记一次。
 func TestToolCallsEmitLifecycleEventsOnce(t *testing.T) {
 	plain := func(fn func() (*interfaces.ToolOutput, error)) func(*testing.T) []interfaces.Tool {
@@ -66,6 +75,11 @@ func TestToolCallsEmitLifecycleEventsOnce(t *testing.T) {
 		{"普通工具 panic", plain(func() (*interfaces.ToolOutput, error) {
 			panic("工具崩溃")
 		}), []string{"tool_start", "tool_error"}, "panic", true},
+		{"裸工具自称发事件仍由 builder 记录", func(t *testing.T) []interfaces.Tool {
+			return []interfaces.Tool{selfEmittingTool{plain(func() (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Result: "ok", Success: true}, nil
+			})(t)[0]}}
+		}, []string{"tool_start", "tool_end"}, "", true},
 		{"Dispatcher 工具经 WithTools 传入", dispatchedLookup, []string{"tool_start", "tool_end"}, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

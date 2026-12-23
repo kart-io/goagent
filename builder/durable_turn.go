@@ -278,7 +278,7 @@ func validateDurableTurn(turn *llm.StreamChunk, tools []interfaces.Tool, allowEm
 			}
 			return agentErrors.Newf(agentErrors.KindInternal, "模型返回的工具 %q 参数不是 JSON 对象", name)
 		}
-		// 工具会把参数错误作为结果交还模型时，回合照常提交。
+		// 工具会把参数错误作为结果交还模型时，回合照常提交。这里只决定是否预校验，不涉及授权，取工具自报即可。
 		if !interfaces.DescribeTool(byName[call.Function.Name]).ReturnArgErrors {
 			if err := known[call.Function.Name].Validate(args); err != nil {
 				return fmt.Errorf("model returned invalid arguments for %q: %w", call.Function.Name, err)

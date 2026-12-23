@@ -177,7 +177,8 @@ func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (
 func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	for _, tool := range a.tools {
 		if tool.Name() == name {
-			return interfaces.DescribeTool(tool).EmitsEvents
+			// 只信 Dispatcher 工具的声明：裸工具自称发事件会让这次调用没有任何记录。
+			return isDispatchedTool(tool) && interfaces.DescribeTool(tool).EmitsEvents
 		}
 	}
 	return false

@@ -53,7 +53,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 | `budget.Config.MaxAgentCalls` | `constants.DefaultMaxAgentCalls` |
 | `budget.LineageLimit.MaxModelRequests` | 每个子 Agent 15 |
 
-没有任何上限的回合（`MaxIterations` 与 `Timeout` 为 0，且 ctx 既无截止时间也无预算）返回 `errors.KindInvalidConfig`，除非 `Loop.Unbounded` 为 true。回合超时或 ctx 截止时间同样算作上限。每个 Agent 单独判定：子 Agent 继承 ctx 的截止时间与预算，不继承父级的 `MaxIterations`。
+带工具的 Agent，没有任何上限的回合（`MaxIterations` 与 `Timeout` 为 0，且 ctx 既无截止时间也无设了限额的预算）返回 `errors.KindInvalidConfig`，除非 `Loop.Unbounded` 为 true。回合超时或 ctx 截止时间同样算作上限。本运行或所挂预算池限了模型请求或预留 token，或本运行设了 `DeadlineUnixMilli`，预算才算上限；`MaxToolCalls`（被拒或无效的调用不扣额度）、`MaxAgentCalls` 与 `LineageLimits` 不算。没有工具的 Agent 没有工具循环，不做此检查，请求次数只受 `MaxRequestRecoveries` 与 `InterruptedModelResends` 限制。每个 Agent 单独判定：子 Agent 继承 ctx 的截止时间与预算，不继承父级的 `MaxIterations`。
 
 `Bind` 把根期限传播给整个图、宿主回调函数和子任务。只用 `WithController` 时Builder和Dispatcher仍会为自身执行绑定期限，但任意宿主图节点与外部回调要获得同一期限，应使用Bind。第三方仍须响应context。
 

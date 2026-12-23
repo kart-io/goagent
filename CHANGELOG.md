@@ -11,15 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Event.HostConfirmed`（日志字段 `host_confirmed`）表示该工具的治理元数据来自宿主 `MetadataOverride`（放宽或收紧均算），而非工具自报，供审计追溯治理依据。工具自行发出的事件不带该字段。
 
+### 修复（`builder`）：裸工具自称发事件不再关掉审计记录
+
+- 问题：裸工具在元数据里声明 `EmitsEvents` 时，builder 不为它发 tool 事件，而它并未经过 Dispatcher，这次调用没有任何记录。
+- 修复：只采信 Dispatcher 工具的 `EmitsEvents`。自行发事件的裸工具现在会多出一组 builder 事件。自写包装器包住 Dispatcher 工具而未实现 `TransparentWrapper` 时同样按裸工具处理，同一次调用会记两组事件；改用 `middleware.Wrap` 或实现该接口。
+
 ### 破坏性变更（`builder`）：没有任何上限的回合须显式声明
 
-- `MaxIterations` 与 `Timeout` 为 0、且 ctx 既无截止时间也无预算时，回合入口返回 `errors.KindInvalidConfig`，不再只记告警；没有工具的 Agent 同样适用。
+- `MaxIterations` 与 `Timeout` 为 0、且 ctx 既无截止时间也无设了限额的预算时，带工具的 Agent 在回合入口返回 `errors.KindInvalidConfig`，不再只记告警。没有工具的 Agent 不进入工具循环，请求次数只受 `MaxRequestRecoveries` 与 `InterruptedModelResends` 限制，不受影响。
+- 预算算作上限的条件：本运行或所挂预算池的 `MaxModelRequests` 或 `MaxReservedTokens` 非零，或设了 `DeadlineUnixMilli`。`MaxToolCalls`（被拒或无效的调用不扣额度）、`MaxAgentCalls` 与 `LineageLimits` 不算。新增 `budget.Controller.Bounded()` 返回该判定。
 - 每个 Agent 单独判定：ctx 的截止时间和预算会传给子 Agent，父级的 `MaxIterations` 不继承。零值 `Loop` 的子 Agent 在只设了 `MaxIterations` 的父级下会在委派时失败。
-- 迁移：设置 `Loop.MaxIterations` 或 `Loop.Timeout`，传入带截止时间或预算的 ctx；确需不限时设 `Loop.Unbounded: true`。
+- 迁移：设置 `Loop.MaxIterations` 或 `Loop.Timeout`，传入带截止时间或设了限额预算的 ctx；确需不限时设 `Loop.Unbounded: true`。
 
 ### 破坏性变更（`core/budget`）：按 Agent 分支限额
 
-- `Config.LineageLimits` 与 `LineageLimit` 在根账本内按 AgentID 路径前缀限制模型请求、预留 token 与 Agent 调用数；超限返回 `ErrLineageBudgetExceeded`，计入 `IsBudgetStop`。
+- `Config.LineageLimits` 与 `LineageLimit` 在根账本内按 AgentID 路径前缀限制模型请求、预留 token 与 Agent 调用数；超限返回 `ErrLineageBudgetExceeded`，计入 `IsBudgetStop`：子 Agent 撞到分支限额会结束整个运行，不会交还模型。
+- `Controller.Configuration()` 返回的 `LineageLimits` 是副本，修改它不影响控制器。
 - 破坏性：`budget.Config` 含切片字段后不可比较，内嵌它的 `management.Task` 同样如此；用 `==` 或用作 map 键的代码改用 `reflect.DeepEqual` 或 `Config.RootKey`。
 - 分支 token 限额要求根 `MaxReservedTokens` 大于 0。首版不限制工具调用。
 - 配置了 `LineageLimits` 的运行无法打开旧账本；未配置的运行不受影响。
@@ -27,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 破坏性变更（`tools`、`builder`、`interfaces`）：工具的只读与并发声明须经宿主确认
 
 - 裸工具（未经 `Dispatcher.Tools()`）必须在新增的 `builder.Spec.ToolOverrides` 中确认 `ReadOnly`，否则 `Build` 失败；有副作用的工具改经 Dispatcher 接入。内置的只读工具（`read_context_result`、召回与记忆工具等）裸用时同样需要确认。
+- 新增 `tools.MetadataOverride.Validate()`，拒绝无法识别的 `Danger`。
 - 覆盖值整体替换工具自报的 `Danger`、`ReadOnly`、`PermissionScope`、`UntrustedOutput`、`ConcurrentSafe`。`MetadataOverride` 新增 `ConcurrentSafe`，`Danger` 必填；返回外部内容的工具须设 `UntrustedOutput`。
 - Dispatcher 对没有覆盖项的本地工具不再采信自报的 `ReadOnly` 与 `ConcurrentSafe`。未确认时，污点后的调用转入审批，中断后的调用交宿主处理而不自动重试，同一轮不并发。迁移：在 `DispatchConfig.MetadataOverrides` 中确认。
 - `tools.InvokeUngoverned` 最后一个参数改为 `MetadataOverride`；删除 `tools.UngovernedPolicy`、`builder.LoopConfig.AllowTaintedUngovernedCalls`、`interfaces.ToolMetadata.DurableCalls`。
@@ -43,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 破坏性变更（`core/durable`）：租约丢失会取消持锁方的 context
 
-- `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 把它并入返回错误。
+- `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 经新增的 `durable.JoinLeaseLost` 把它并入返回错误。
+- 一致性套件 `storetest.Leases` 新增 `NoLossCancel`，租约丢失时不取消 `Lock` 返回 ctx 的实现（锁来自会话锁）设为 true。
 - 迁移：实现方在锁不会丢失时原样返回传入的 ctx；调用方持锁期间改用返回的 ctx。完成记录仍须用 `context.WithoutCancel` 写入。
 - `leasestore.Backend.RenewLeases` 改为返回 `(lost []Lease, err error)`，自定义后端须报告已不归自己的租约。
 - `leasestore.Config.OpTimeout` 默认值改为 `min(3s, (LeaseTTL-2*RenewInterval)/2)`；`OpTimeout >= LeaseTTL-2*RenewInterval` 的配置（含 `RenewInterval >= LeaseTTL/2`）现在被 `New` 拒绝，以保证单次续租失败不会丢锁。
@@ -53,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 修复（`core/budget`）：超过 `MaxAgentCalls` 按预算停止处理
 
 - 新增哨兵 `ErrAgentCallLimit`，并纳入 `IsBudgetStop`。
-- 行为变化：此前 handoff 与工具循环可能把该错误当作普通失败交还模型，现在会结束运行；management 任务记为 `budget_exhausted`。
+- 行为变化（分支限额的 `ErrLineageBudgetExceeded` 同样适用）：此前 handoff 与工具循环可能把该错误当作普通失败交还模型，现在会结束运行；management 任务记为 `budget_exhausted`。
 - 单条调用链深度超过上限原先报 `KindInvalidInput`，现在同样返回该哨兵。
 
 ### 新增（`media/image`）：内置 MiniMax、OpenAI 兼容与 Google Imagen 文生图提供方

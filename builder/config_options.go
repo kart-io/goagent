@@ -75,8 +75,9 @@ type LoopConfig struct {
 	// final answer request. 0 means unlimited; negative values are rejected.
 	MaxIterations int
 	// Unbounded declares that turns may run without any limit. It must be true
-	// when MaxIterations and Timeout are 0 and the context carries neither a
-	// deadline nor a budget; otherwise the turn fails before the first request.
+	// for an agent with tools when MaxIterations and Timeout are 0 and the
+	// context carries neither a deadline nor a budget with a limit (see
+	// budget.Controller.Bounded); otherwise the turn fails before the first request.
 	// It is not written to the durable configuration.
 	Unbounded bool `json:"-"`
 	// Timeout bounds one turn, including the wait for the execution gate.

@@ -58,15 +58,16 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 }
 
 // checkBounded 要求无任何上限的回合显式声明：限额由调用方配置，三者皆缺时模型反复调用工具不会被任何机制终止。
+// 无工具的回合只发一次模型请求，不在此列。
 func (a *ConfigurableAgent) checkBounded(ctx context.Context) error {
-	if a.config.Unbounded || a.config.MaxIterations > 0 {
+	if len(a.tools) == 0 || a.config.Unbounded || a.config.MaxIterations > 0 {
 		return nil
 	}
 	if _, ok := ctx.Deadline(); ok {
 		return nil
 	}
-	if _, ok := budget.FromContext(ctx); ok {
+	if c, ok := budget.FromContext(ctx); ok && c.Bounded() {
 		return nil
 	}
-	return agentErrors.Newf(agentErrors.KindInvalidConfig, "Agent 回合没有任何上限：请设置 MaxIterations 或 Timeout，让 ctx 带截止时间或预算，或显式设置 LoopConfig.Unbounded")
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, "Agent 回合没有任何上限：请设置 MaxIterations 或 Timeout，让 ctx 带截止时间或设了限额的预算，或显式设置 LoopConfig.Unbounded")
 }

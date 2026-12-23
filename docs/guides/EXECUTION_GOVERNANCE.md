@@ -53,7 +53,7 @@ Zero keeps meaning unlimited; GoAgent applies none of these values for you. Star
 | `budget.Config.MaxAgentCalls` | `constants.DefaultMaxAgentCalls` |
 | `budget.LineageLimit.MaxModelRequests` | 15 per child agent |
 
-A turn with no limit at all (`MaxIterations` and `Timeout` are 0, and the context has neither a deadline nor a budget) fails with `errors.KindInvalidConfig` unless `Loop.Unbounded` is true. A turn timeout or a context deadline also counts as a limit. Each agent is checked on its own: a child agent inherits the context deadline and budget but not the parent's `MaxIterations`.
+For an agent with tools, a turn with no limit at all (`MaxIterations` and `Timeout` are 0, and the context has neither a deadline nor a budget with a limit) fails with `errors.KindInvalidConfig` unless `Loop.Unbounded` is true. A turn timeout or a context deadline also counts as a limit. A budget counts when the run or its pool limits model requests or reserved tokens, or the run sets `DeadlineUnixMilli`; `MaxToolCalls` (rejected or invalid calls consume none), `MaxAgentCalls` and `LineageLimits` do not. An agent without tools has no tool loop, so it is not checked: its requests are limited by `MaxRequestRecoveries` and `InterruptedModelResends`. Each agent is checked on its own: a child agent inherits the context deadline and budget but not the parent's `MaxIterations`.
 
 `Bind` propagates the root deadline to the entire graph, host callback functions, and subtasks. With only `WithController`, the Builder and Dispatcher still bind the deadline for their own execution, but for arbitrary host graph nodes and external callbacks to get the same deadline, use Bind. Third parties must still honor the context.
 

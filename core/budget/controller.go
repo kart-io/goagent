@@ -181,6 +181,19 @@ func (c *Controller) Configuration() Config {
 	return config
 }
 
+// Bounded reports whether a limit on the run or its pool eventually stops a
+// model loop: model requests, reserved tokens or a deadline. MaxToolCalls,
+// MaxAgentCalls and LineageLimits do not count, because a loop can keep going
+// on rejected or invalid tool calls, without calling a sub-agent or without
+// matching a branch.
+func (c *Controller) Bounded() bool {
+	if c.config.MaxModelRequests > 0 || c.config.MaxReservedTokens > 0 || c.config.DeadlineUnixMilli > 0 {
+		return true
+	}
+	p := c.pool
+	return p != nil && (p.config.MaxModelRequests > 0 || p.config.MaxReservedTokens > 0)
+}
+
 type contextKey struct{}
 
 // WithController shares one controller with child model and tool invocations.
