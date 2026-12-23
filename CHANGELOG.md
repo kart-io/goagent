@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 修复（`builder`）：裸工具自称发事件不再关掉审计记录
 
 - 问题：裸工具在元数据里声明 `EmitsEvents` 时，builder 不为它发 tool 事件，而它并未经过 Dispatcher，这次调用没有任何记录。
-- 修复：只采信 Dispatcher 工具的 `EmitsEvents`。自行发事件的裸工具现在会多出一组 builder 事件。自写包装器包住 Dispatcher 工具而未实现 `TransparentWrapper` 时同样按裸工具处理，同一次调用会记两组事件；改用 `middleware.Wrap` 或实现该接口。
+- 修复：只采信 Dispatcher 工具的 `EmitsEvents`。自行发事件的裸工具现在会多出一组 builder 事件。自写包装器包住 Dispatcher 工具而未实现 `TransparentWrapper` 时同样按裸工具处理，同一次调用会记两组事件；改用 `middleware.Wrap`。
 
 ### 破坏性变更（`builder`）：没有任何上限的回合须显式声明
 
