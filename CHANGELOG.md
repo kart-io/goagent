@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`management`）：遗留的命令不再卡住整个命令队列
+
+命令指向的记录已不存在时（例如宿主直接改过存储），工作器每轮都停在这条命令上，之后的命令永远不执行。现在会话命令转入 `attention`、任务记录缺失的 `applying` 命令转为 `conflict`，队列继续处理，并通过 `Config.Report` 上报一次（`session_apply` / `recover`）。所属会话已删除的命令无法再重置，会保留在存储里。
+
+已知边界：`commands` 中无法解码的文档仍会让整轮 poll 失败。
+
 ### 新增（`core/observe`）：tool 事件记录宿主确认
 
 - `Event.HostConfirmed`（日志字段 `host_confirmed`）表示该工具的治理元数据来自宿主 `MetadataOverride`（放宽或收紧均算），而非工具自报，供审计追溯治理依据。工具自行发出的事件不带该字段。
