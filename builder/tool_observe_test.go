@@ -54,17 +54,19 @@ func TestToolCallsEmitLifecycleEventsOnce(t *testing.T) {
 		tools func(*testing.T) []interfaces.Tool
 		want  []string
 		kind  string
+		// 裸工具的治理元数据来自宿主确认；Dispatcher 未登记覆盖项时只有工具自报。
+		confirmed bool
 	}{
 		{"普通工具成功", plain(func() (*interfaces.ToolOutput, error) {
 			return &interfaces.ToolOutput{Result: "ok", Success: true}, nil
-		}), []string{"tool_start", "tool_end"}, ""},
+		}), []string{"tool_start", "tool_end"}, "", true},
 		{"普通工具失败", plain(func() (*interfaces.ToolOutput, error) {
 			return nil, errors.New("下游不可用")
-		}), []string{"tool_start", "tool_error"}, "execution"},
+		}), []string{"tool_start", "tool_error"}, "execution", true},
 		{"普通工具 panic", plain(func() (*interfaces.ToolOutput, error) {
 			panic("工具崩溃")
-		}), []string{"tool_start", "tool_error"}, "panic"},
-		{"Dispatcher 工具经 WithTools 传入", dispatchedLookup, []string{"tool_start", "tool_end"}, ""},
+		}), []string{"tool_start", "tool_error"}, "panic", true},
+		{"Dispatcher 工具经 WithTools 传入", dispatchedLookup, []string{"tool_start", "tool_end"}, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := nativeModel(
@@ -83,6 +85,7 @@ func TestToolCallsEmitLifecycleEventsOnce(t *testing.T) {
 			for _, e := range sink.events {
 				types = append(types, e.Type)
 				require.Equal(t, "agent/lookup", e.Path)
+				require.Equal(t, tc.confirmed, e.HostConfirmed, e.Type)
 			}
 			require.Equal(t, tc.want, types)
 			require.Equal(t, tc.kind, sink.events[len(sink.events)-1].ErrorKind)

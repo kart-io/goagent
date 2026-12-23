@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增（`core/observe`）：tool 事件记录宿主确认
+
+- `Event.HostConfirmed`（日志字段 `host_confirmed`）表示该工具的治理元数据来自宿主 `MetadataOverride`（放宽或收紧均算），而非工具自报，供审计追溯治理依据。工具自行发出的事件不带该字段。
+
 ### 破坏性变更（`builder`）：没有任何上限的回合须显式声明
 
 - `MaxIterations` 与 `Timeout` 为 0、且 ctx 既无截止时间也无预算时，回合入口返回 `errors.KindInvalidConfig`，不再只记告警；没有工具的 Agent 同样适用。

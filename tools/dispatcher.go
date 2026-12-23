@@ -176,8 +176,10 @@ type dispatchEntry struct {
 	policy      *durable.OperationPolicy
 	timeout     time.Duration
 	metadata    interfaces.ToolMetadata
-	binding     ToolBinding
-	writeback   *writebackEntry
+	// hostConfirmed 在构造时与 metadata 一并固化，之后改宿主的覆盖表不影响它。
+	hostConfirmed bool
+	binding       ToolBinding
+	writeback     *writebackEntry
 }
 
 // Dispatcher snapshots a Registry and provides one execution path for native
@@ -251,6 +253,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		}
 		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
 		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
+		_, entry.hostConfirmed = cfg.MetadataOverrides[name]
 		if meta.Timeout > 0 {
 			entry.timeout = meta.Timeout
 		} else if meta.Timeout < 0 {
@@ -406,7 +409,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err != nil {
 		return nil, err
 	}
-	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey})
+	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey, HostConfirmed: entry.hostConfirmed})
 	releaseAdmission, err := d.acquireSlot(ctx, d.admissionSlots)
 	if err != nil {
 		return nil, err

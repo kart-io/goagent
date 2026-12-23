@@ -158,7 +158,9 @@ func (a *ConfigurableAgent) invokeToolCall(ctx context.Context, call ToolCall) (
 	if a.emitsToolEvents(call.Name) {
 		return a.callTool(ctx, call)
 	}
-	ctx, end := observe.Start(ctx, observe.Event{Type: "tool", Path: call.Name})
+	// Build 要求裸工具经宿主确认只读，且不接受已派发工具的覆盖项。
+	_, confirmed := a.toolOverrides[call.Name]
+	ctx, end := observe.Start(ctx, observe.Event{Type: "tool", Path: call.Name, HostConfirmed: confirmed})
 	// 不 recover：panic 照常上抛并保留原始调用栈，事件按 panic 类别结束。
 	returned := false
 	defer func() {

@@ -146,6 +146,7 @@ func eventAttrs(e Event) []any {
 	add(slog.String("error_kind", e.ErrorKind), e.ErrorKind != "")
 	add(slog.Bool("replayed", true), e.Replayed)
 	add(slog.Bool("cached", true), e.Cached)
+	add(slog.Bool("host_confirmed", true), e.HostConfirmed)
 	add(slog.Uint64("dropped", e.Dropped), e.Dropped > 0)
 	add(slog.String("trace_id", e.TraceID), e.TraceID != "")
 	add(slog.String("span_id", e.SpanID), e.SpanID != "")

@@ -79,3 +79,41 @@ func TestDispatcherRetryCausality(t *testing.T) {
 		})
 	}
 }
+
+// 审计要能区分放宽治理的依据：宿主登记的覆盖项，还是只有工具自报。
+func TestToolEventsRecordHostConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]MetadataOverride
+		// late 在构造之后才写进宿主的 map，不影响已生效的元数据。
+		late bool
+		want bool
+	}{
+		{"宿主登记覆盖项", map[string]MetadataOverride{"lookup": {Danger: interfaces.DangerLow, ReadOnly: true}}, false, true},
+		{"只收紧的覆盖项", map[string]MetadataOverride{"lookup": {Danger: interfaces.DangerHigh}}, false, true},
+		{"只有工具自报", nil, false, false},
+		{"构造后才登记", map[string]MetadataOverride{}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := NewBaseTool("lookup", "t", idSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
+			})
+			d := argDispatcher(t, DispatchConfig{MetadataOverrides: tc.overrides}, tool)
+			if tc.late {
+				tc.overrides["lookup"] = MetadataOverride{Danger: interfaces.DangerLow, ReadOnly: true}
+			}
+			sink := &eventSink{}
+			ctx := observe.WithObserver(journalCtx(t), sink)
+			// 第二次由日志回放交付，回放事件带同样的结论。
+			for range 2 {
+				_, err := d.Invoke(ctx, ToolRequest{Name: "lookup", Input: callInput("a", "c1")})
+				require.NoError(t, err)
+			}
+			require.Len(t, sink.events, 4)
+			require.Equal(t, "tool_replayed", sink.events[3].Type)
+			for _, e := range sink.events {
+				require.Equal(t, tc.want, e.HostConfirmed, e.Type)
+			}
+		})
+	}
+}

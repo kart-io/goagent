@@ -41,7 +41,7 @@ func run(ctx context.Context, logger logging.Logger) error {
 | Identifier | Description |
 |---|---|
 | `Observer` | `Observe(context.Context, Event)`; must support concurrent calls and return promptly |
-| `Event` | Identities (`RunID`, `OperationKey`, `VisitID`, `EventID`, trace/span IDs), `Type`, `Path`, `ErrorKind`, timing, `Replayed`, `Cached`, optional `Agent` and `Usage` |
+| `Event` | Identities (`RunID`, `OperationKey`, `VisitID`, `EventID`, trace/span IDs), `Type`, `Path`, `ErrorKind`, timing, `Replayed`, `Cached`, `HostConfirmed` (a host `MetadataOverride` supplied the tool's governance metadata), optional `Agent` and `Usage` |
 | `WithObserver(ctx, o)` / `AddObserver(ctx, o)` | Binds a sink / binds one in addition to the existing sink |
 | `NewAsyncObserver(sink, capacity, workers)` | Bounded-queue adapter that never blocks the producer |
 | `NewLogObserver(l)` / `AddLogObserver(ctx, l)` | Writes each event to a `logging.Logger` as one structured record / idempotently binds one in addition to existing observers without duplicating across nested scopes or agents |
