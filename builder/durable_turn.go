@@ -300,7 +300,7 @@ func (a *ConfigurableAgent) scopeDurableExecution(ctx context.Context) (context.
 			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable tools require llm.ToolStreamClient; legacy tool selection is not journaled")
 		}
 		for _, tool := range a.tools {
-			if !interfaces.DescribeTool(tool).DurableCalls {
+			if !isDispatchedTool(tool) {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable tool %q requires a journaled adapter such as Dispatcher.Tools", tool.Name())
 			}
 		}

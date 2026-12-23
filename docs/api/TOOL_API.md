@@ -32,14 +32,13 @@ type Tool interface {
 | 字段 | 作用 |
 |---|---|
 | `ReturnArgErrors` | 参数错误作为结果交还模型改正，宿主不预先拒绝 |
-| `ConcurrentSafe` | 允许同一轮多个调用并发；还需 Builder `Loop.ParallelToolCalls >= 2` |
-| `DurableCalls` | `Invoke` 按 `ToolInput.CallID` 记日志并回放已完成结果 |
+| `ConcurrentSafe` | 允许同一轮多个调用并发（须宿主在覆盖项中确认）；还需 Builder `Loop.ParallelToolCalls >= 2` |
 | `EmitsEvents` | `Invoke` 自行发出工具观测事件，Builder 不重复记录 |
 | `Interruptible` | 可在执行中途调用 `durable.Await`，须同时声明 `IntentVersion` |
 | `IntentVersion` | 持久意图版本；改变会拒绝旧版本的日志记录 |
 | `Timeout` | 经 Dispatcher 调用时替代默认单次超时 |
 
-`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，并声明 `DurableCalls`、`EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
+`tools.Dispatcher.Tools()` 返回的工具转发注册工具的元数据，按 `ToolInput.CallID` 记日志并回放已完成结果，声明 `EmitsEvents`，开启 `ReturnArgumentErrors` 时声明 `ReturnArgErrors`。基于 `tools.BaseTool` 的工具用 `WithMetadata` 声明。
 
 ### ToolInput / ToolOutput
 

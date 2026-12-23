@@ -195,7 +195,7 @@ func TestDispatcherRemoteMetadataOverride(t *testing.T) {
 			name: "远程登记按登记值", meta: selfReported, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs"}},
 			want: interfaces.ToolMetadata{Remote: true, Danger: interfaces.DangerLow, ReadOnly: true, PermissionScope: "read:docs", IntentVersion: "v1"},
 		},
-		{name: "本地工具保留自报值", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, want: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}},
+		{name: "本地工具不采信放宽性自报", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, want: interfaces.ToolMetadata{}, asked: 1},
 		{
 			name: "本地工具登记也替换", meta: interfaces.ToolMetadata{Danger: interfaces.DangerLow, ReadOnly: true}, overrides: map[string]MetadataOverride{"remote": {Danger: interfaces.DangerHigh}},
 			want: interfaces.ToolMetadata{Danger: interfaces.DangerHigh}, asked: 1,

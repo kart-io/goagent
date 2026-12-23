@@ -13,6 +13,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -131,6 +133,8 @@ OpenAI 兼容 Provider 改为发送 `tools` 并解析 `tool_calls`，保留旧 `
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerSafe, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,

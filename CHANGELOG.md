@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`tools`、`builder`、`interfaces`）：工具的只读与并发声明须经宿主确认
+
+- 裸工具（未经 `Dispatcher.Tools()`）必须在新增的 `builder.Spec.ToolOverrides` 中确认 `ReadOnly`，否则 `Build` 失败；有副作用的工具改经 Dispatcher 接入。内置的只读工具（`read_context_result`、召回与记忆工具等）裸用时同样需要确认。
+- 覆盖值整体替换工具自报的 `Danger`、`ReadOnly`、`PermissionScope`、`UntrustedOutput`、`ConcurrentSafe`。`MetadataOverride` 新增 `ConcurrentSafe`，`Danger` 必填；返回外部内容的工具须设 `UntrustedOutput`。
+- Dispatcher 对没有覆盖项的本地工具不再采信自报的 `ReadOnly` 与 `ConcurrentSafe`。未确认时，污点后的调用转入审批，中断后的调用交宿主处理而不自动重试，同一轮不并发。迁移：在 `DispatchConfig.MetadataOverrides` 中确认。
+- `tools.InvokeUngoverned` 最后一个参数改为 `MetadataOverride`；删除 `tools.UngovernedPolicy`、`builder.LoopConfig.AllowTaintedUngovernedCalls`、`interfaces.ToolMetadata.DurableCalls`。
+- 持久 Agent 只接受 Dispatcher 返回的工具（可经 `middleware.Wrap` 包装）；自行声明日志能力的适配器与第三方包装器不再通过。
+- 插件贡献的工具不能自行授权，由宿主在组装后填写覆盖项或使用 `plugin.Dispatch`。
+- 本地工具自报的 `Danger` 只保留 `high` 与 `critical`。设了 `AuthorityScope.MaxRiskLevel` 时，自报 `safe`、`low`、`medium` 而没有覆盖项的工具会被拒绝；在 `MetadataOverrides` 中确认等级。
+- `read_context_result`、召回与记忆检索等内置工具读取的是不可信内容，覆盖项须带 `UntrustedOutput: true`，否则污点会被清除。
+
 ### 破坏性变更（`core/durable`）：租约丢失会取消持锁方的 context
 
 - `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 把它并入返回错误。

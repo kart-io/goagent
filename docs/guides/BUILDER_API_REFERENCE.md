@@ -35,7 +35,7 @@ The following fields apply only to native tool streaming: the client implements 
 
 | Field / Helper | Description |
 |---|---|
-| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential; negative values are rejected. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` (such as the `Dispatcher`'s tools) |
+| `Loop.ParallelToolCalls` (`int`) | Concurrency limit for tool calls within one round; default 0 means sequential; negative values are rejected. Calls run concurrently only when every tool declares `ToolMetadata.ConcurrentSafe` as confirmed by the host (`DispatchConfig.MetadataOverrides` or `Spec.ToolOverrides`) |
 | `Loop.ReturnDirectTools` (`[]string`) | A single terminal tool's result is used directly as the answer, skipping the summarization request; the tool name must be registered uniquely |
 | `Loop.EmptyAnswerRetries` (`int`) | Number of re-asks when the model returns an empty answer; default 0, negative values are rejected, and each re-ask consumes one iteration |
 | `Context.Offloads` (`[]*contextpolicy.Offload`) | Replaces oversized tool results with references read back page by page through a read tool; `offload` must also be registered as a tool, see [Context Governance](CONTEXT_POLICY.md) |
@@ -67,6 +67,8 @@ return builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "You are a customer support assistant",
     Tools:        []interfaces.Tool{searchTool, offload}, // offload is itself a read tool and must be registered too
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        12,
         ParallelToolCalls:    4,

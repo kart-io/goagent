@@ -235,7 +235,7 @@ func TestModelRetryInToolLoop(t *testing.T) {
 		answerTurn("三十天", 1),
 	), steps: []error{nil, unavailable(502, 0)}}
 	lookup := &countingEventTool{MockTool: NewMockTool("lookup", "30")}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup}, Loop: LoopConfig{MaxIterations: 2, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{lookup}, Loop: LoopConfig{MaxIterations: 2, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: RetryTransient(1, noWait)}}}}))
 	require.NoError(t, err)
 	c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 3})
 	require.NoError(t, err)

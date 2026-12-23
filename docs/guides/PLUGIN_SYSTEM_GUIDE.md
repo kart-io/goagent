@@ -37,6 +37,8 @@ if err != nil { return err }
 agent, err := builder.Build(ctx, spec)
 ```
 
+Bare tools contributed by a plugin cannot authorize themselves: the host confirms read-only ones by name in `hostSpec.ToolOverrides` (for example `lookup_order`), and tools with side effects go through a Dispatcher with `plugin.Dispatch`.
+
 Rules (the code is authoritative):
 
 - Plugin names are unique within a Host: non-empty, no leading or trailing whitespace, and no `/`, `@`, or `.` (`.` is the resource namespace separator, and a dot in the name would let the prefix protection be bypassed); versions are non-empty, have no leading or trailing whitespace, and contain no `/`. `NewHost` reports all name, version, duplicate-name, and unregistered-dependency problems at once; only after these pass does it check for dependency cycles.
@@ -69,7 +71,18 @@ mcpTools, err := remote.Tools(ctx, session)
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: mcpTools})
+// remote tools have unknown side effects, so they go through a Dispatcher
+registry := tools.NewRegistry()
+for _, t := range mcpTools {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+if err != nil {
+    return err
+}
+agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: d.Tools()})
 ```
 
 For the HTTP transport and behavior notes, see [Official MCP client adapter](PRIORITY_CAPABILITIES.md#official-mcp-client-adapter).

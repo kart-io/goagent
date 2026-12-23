@@ -54,6 +54,7 @@ func TestComposeOnly(t *testing.T) {
 		Client: model, Loop: builder.LoopConfig{MaxIterations: 4},
 	}, Only("orders"))
 	require.NoError(t, err)
+	confirmBare(&spec)
 	agent, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "订单 A1 呢")
@@ -94,6 +95,7 @@ func TestComposeRejectsConflictsWithoutMutatingHostSpec(t *testing.T) {
 			h := startedHost(t, good, contributing("bad", tc.bad))
 			model := newModel(answer("答"))
 			hostSpec := builder.Spec{Client: model, Tools: []interfaces.Tool{toolNamed("host_tool", nil)}}
+			confirmBare(&hostSpec)
 			_, err := Compose(context.Background(), h, hostSpec)
 			require.ErrorContains(t, err, tc.want)
 
@@ -136,6 +138,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 
 	spec, err := Compose(context.Background(), h, builder.Spec{Client: newModel(failing(down), failing(down), answer("恢复"))})
 	require.NoError(t, err)
+	confirmBare(&spec)
 	agent, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
@@ -146,6 +149,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 
 	spec, err = Compose(context.Background(), h, builder.Spec{Client: newModel(failing(down), failing(down), failing(down))})
 	require.NoError(t, err)
+	confirmBare(&spec)
 	agent, err = builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -157,6 +161,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 1, hostSpec.Loop.MaxRequestRecoveries)
+	confirmBare(&hostSpec)
 	agent, err = builder.Build(context.Background(), hostSpec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")

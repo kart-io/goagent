@@ -525,7 +525,11 @@ func (a *ConfigurableAgent) concurrentCalls(calls []ToolCall) bool {
 		if i < 0 {
 			return false
 		}
-		if !interfaces.DescribeTool(a.tools[i]).ConcurrentSafe {
+		safe := a.toolOverrides[call.Name].ConcurrentSafe
+		if isDispatchedTool(a.tools[i]) {
+			safe = interfaces.DescribeTool(a.tools[i]).ConcurrentSafe
+		}
+		if !safe {
 			return false
 		}
 	}

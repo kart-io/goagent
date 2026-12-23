@@ -16,12 +16,14 @@ import (
 	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
+	toolmw "github.com/kart-io/goagent/tools/middleware"
 )
 
 // ConfigurableAgent is a built agent with its full configuration.
 type ConfigurableAgent struct {
 	llmClient       llm.Client
 	tools           []interfaces.Tool
+	toolOverrides   map[string]tools.MetadataOverride
 	systemPrompt    string
 	state           *state.UnifiedState
 	chain           *middleware.MiddlewareChain
@@ -181,25 +183,18 @@ func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 	return false
 }
 
-// isDispatchedTool 判断工具（或其 Unwrap 链内层）是否由 tools.Dispatcher 包装，
-// 防止外部工具通过公开的 ToolMetadata.DurableCalls 绕过根预算扣减，同时兼容 middleware.Wrap 包装。
+// isDispatchedTool 判断工具是否由 tools.Dispatcher 治理。只穿透 middleware.Wrap：
+// 其他包装器可以在 Invoke 里绕过内层工具，Unwrap 不能证明调用会经过 Dispatcher。
 func isDispatchedTool(tool interfaces.Tool) bool {
-	type unwrapper interface{ Unwrap() interfaces.Tool }
-	cur := tool
-	for range 16 {
-		if cur == nil {
-			return false
+	for {
+		wrapped, ok := tool.(*toolmw.WrappedTool)
+		if !ok || wrapped == nil {
+			break
 		}
-		if _, ok := cur.(execscope.DispatchedTool); ok {
-			return true
-		}
-		u, ok := cur.(unwrapper)
-		if !ok {
-			return false
-		}
-		cur = u.Unwrap()
+		tool = wrapped.Unwrap()
 	}
-	return false
+	_, ok := tool.(execscope.DispatchedTool)
+	return ok
 }
 
 // callTool 保留工具状态，供直接返回路径校验成功标志。
@@ -207,8 +202,7 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 	// 查找工具
 	for _, tool := range a.tools {
 		if tool.Name() == call.Name {
-			// 未经 Dispatcher 包装的直连工具一律经 InvokeUngoverned 检查并扣减根预算，
-			// 不信任工具公开自报的 DurableCalls 标记。
+			// 未经 Dispatcher 包装的直连工具一律经 InvokeUngoverned 检查并扣减根预算。
 			dispatched := isDispatchedTool(tool)
 			// 创建工具输入
 			toolInput := &interfaces.ToolInput{
@@ -221,7 +215,7 @@ func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*inter
 			if dispatched {
 				output, err = tool.Invoke(ctx, toolInput)
 			} else {
-				output, err = tools.InvokeUngoverned(ctx, tool, toolInput, tools.UngovernedPolicy{AllowAfterTaint: a.config.AllowTaintedUngovernedCalls})
+				output, err = tools.InvokeUngoverned(ctx, tool, toolInput, a.toolOverrides[call.Name])
 			}
 			if err != nil {
 				return nil, err

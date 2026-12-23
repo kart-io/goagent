@@ -26,42 +26,51 @@ func (t *declaredTool) Descriptor() interfaces.ToolMetadata {
 	return interfaces.ToolMetadata{ConcurrentSafe: t.concurrent}
 }
 
-// 包装只转述内层工具的声明：未声明的工具不再因经过 Dispatcher 就被当作可并发。
-func TestDispatchedToolConcurrencyFollowsInner(t *testing.T) {
-	plain := func() *dispatchTestTool {
-		return &dispatchTestTool{name: "tool", schema: `{"type":"object"}`, run: func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-			return &interfaces.ToolOutput{Success: true}, nil
-		}}
-	}
+// 可并发只认宿主确认：内层工具自报不足以让 Dispatcher 声明可并发。
+func TestDispatchedToolConcurrencyNeedsConfirmation(t *testing.T) {
+	declared := &declaredTool{dispatchTestTool: &dispatchTestTool{name: "tool", schema: `{"type":"object"}`, run: func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return &interfaces.ToolOutput{Success: true}, nil
+	}}, concurrent: true}
 	for _, tc := range []struct {
-		name string
-		tool interfaces.Tool
-		want bool
+		name      string
+		overrides map[string]tools.MetadataOverride
+		want      bool
 	}{
-		{"声明可并发", &declaredTool{dispatchTestTool: plain(), concurrent: true}, true},
-		{"声明不可并发", &declaredTool{dispatchTestTool: plain(), concurrent: false}, false},
-		{"未声明", plain(), false},
+		{"宿主确认可并发", concurrentOverrides("tool"), true},
+		{"仅工具自报", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wrapped := newTestDispatcher(t, tc.tool, tools.DispatchConfig{}).Tools()
+			wrapped := newTestDispatcher(t, declared, tools.DispatchConfig{MetadataOverrides: tc.overrides}).Tools()
 			require.Len(t, wrapped, 1)
 			require.Equal(t, tc.want, interfaces.DescribeTool(wrapped[0]).ConcurrentSafe)
 		})
 	}
 }
 
-// 子流程是否有副作用由宿主决定：RunnableTool 按配置声明，宿主无法再包一层而不丢掉超时与持久策略。
-func TestRunnableToolConcurrencyFollowsConfig(t *testing.T) {
+func concurrentOverrides(names ...string) map[string]tools.MetadataOverride {
+	overrides := map[string]tools.MetadataOverride{}
+	for _, name := range names {
+		overrides[name] = tools.MetadataOverride{ReadOnly: true, ConcurrentSafe: true, Danger: interfaces.DangerLow}
+	}
+	return overrides
+}
+
+// RunnableTool 的可并发同样由 Dispatcher 的元数据覆盖确认。
+func TestRunnableToolConcurrencyNeedsConfirmation(t *testing.T) {
 	run := core.NewRunnableFunc(func(_ context.Context, in string) (string, error) { return in, nil })
-	for _, concurrent := range []bool{true, false} {
+	for _, confirmed := range []bool{true, false} {
 		tool, err := tools.NewRunnableTool(run, tools.RunnableToolConfig[string, string]{
-			Name: "sub", ArgsSchema: `{"type":"object"}`, Version: "v1", ConcurrentCalls: concurrent,
+			Name: "sub", ArgsSchema: `{"type":"object"}`, Version: "v1", ConcurrentCalls: true,
 			Decode: func(map[string]any) (string, error) { return "x", nil },
 			Encode: func(s string) (any, error) { return s, nil },
 		})
 		require.NoError(t, err)
-		wrapped := newTestDispatcher(t, tool, tools.DispatchConfig{}).Tools()
-		require.Equal(t, concurrent, interfaces.DescribeTool(wrapped[0]).ConcurrentSafe)
+		var cfg tools.DispatchConfig
+		if confirmed {
+			cfg.MetadataOverrides = concurrentOverrides("sub")
+		}
+		wrapped := newTestDispatcher(t, tool, cfg).Tools()
+		require.Equal(t, confirmed, interfaces.DescribeTool(wrapped[0]).ConcurrentSafe)
 	}
 }
 
@@ -109,7 +118,7 @@ func TestParallelRoundWithUndeclaredToolRunsSerially(t *testing.T) {
 				require.NoError(t, registry.Register(rec.tool("write", nil)))
 				calls = append(calls, "write")
 			}
-			d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+			d, err := tools.NewDispatcher(registry, tools.DispatchConfig{MetadataOverrides: concurrentOverrides("read_a", "read_b")})
 			require.NoError(t, err)
 			round := mocks.ToolCallReply("并发轮次")
 			for _, name := range calls {

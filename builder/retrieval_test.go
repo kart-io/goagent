@@ -157,7 +157,7 @@ func TestRetrievalEmptyEvidenceAndTools(t *testing.T) {
 		if withTools {
 			spec.Tools = []interfaces.Tool{NewMockTool("lookup", "result")}
 		}
-		agent, err := Build(context.Background(), spec)
+		agent, err := Build(context.Background(), allowBare(spec))
 		require.NoError(t, err)
 		var out *AgentOutput
 		var prompt string
@@ -339,14 +339,14 @@ func TestRetrievalEvidenceSurvivesMessageReplacement(t *testing.T) {
 	replace := func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Messages: append(slices.Clone(f.Messages), llm.UserMessage("压缩后的补充"))}, nil
 	}
-	agent, err := Build(context.Background(), Spec{
+	agent, err := Build(context.Background(), allowBare(Spec{
 		Client: model, Tools: []interfaces.Tool{plainTool()},
 		Retriever: documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 			return []*interfaces.Document{{ID: "doc", PageContent: "证据"}}, nil
 		}),
 		Loop:  LoopConfig{MaxRequestRecoveries: 1},
 		Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("replace", ""), Hook: replace}}},
-	})
+	}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)

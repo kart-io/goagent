@@ -108,7 +108,7 @@ func TestToolContractFailsAfterOneCorrection(t *testing.T) {
 	a, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tools.NewBaseTool("unused", "未调用", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		t.Fatal("不应执行工具")
 		return nil, nil
-	})}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
+	})}, ToolOverrides: map[string]tools.MetadataOverride{"unused": {ReadOnly: true, Danger: interfaces.DangerLow}}, Loop: builder.LoopConfig{MaxIterations: 5}, Hooks: builder.HooksConfig{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "tool-contract"}, Hook: contract.Stop}}}})
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "只输出回执")
 	require.Error(t, err)

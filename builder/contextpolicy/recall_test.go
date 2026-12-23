@@ -120,7 +120,7 @@ func TestIntArg(t *testing.T) {
 	}
 }
 
-// 运行读过不可信来源后，recall_history 仍可不经审批直接调用，且不新增污点。
+// 运行读过不可信来源后，经宿主确认只读的 recall_history 仍可不经审批直接调用，且不新增污点。
 func TestRecallToolRunsAfterTaint(t *testing.T) {
 	store := session.NewMemoryStore()
 	archivedSession(t, store, "s1")
@@ -129,7 +129,7 @@ func TestRecallToolRunsAfterTaint(t *testing.T) {
 	u := state.NewUnifiedState(state.GoalAnchor{})
 	u.AddTaint("source:memory")
 	ctx := state.WithUnifiedState(tools.WithSessionID(context.Background(), "s1"), u)
-	out, err := tools.InvokeUngoverned(ctx, r, &interfaces.ToolInput{Args: map[string]any{"query": "苹果"}}, tools.UngovernedPolicy{})
+	out, err := tools.InvokeUngoverned(ctx, r, &interfaces.ToolInput{Args: map[string]any{"query": "苹果"}}, tools.MetadataOverride{ReadOnly: true})
 	require.NoError(t, err)
 	require.True(t, out.Success)
 	require.Equal(t, []string{"source:memory"}, u.TaintedBy())

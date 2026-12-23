@@ -93,6 +93,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       model,
     SystemPrompt: promptSelectedByHost,
     Tools:        []interfaces.Tool{tool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{tool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
 })
 ```
 

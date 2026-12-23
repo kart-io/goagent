@@ -55,7 +55,7 @@ client, err := remote.Connect(ctx, "https://agent.example", authenticatedHTTPCli
 if err != nil { return err }
 defer client.Destroy()
 tool, err := remote.Tool(client, "remote_agent", "调用远端 Agent")
-// 将 tool 通过 builder.Spec{Tools: []interfaces.Tool{tool}} 传入；也可直接用 client 的流式、查询、取消接口。
+// 将 tool 注册进 tools.Dispatcher，把 d.Tools() 传给 builder.Spec（远端 Agent 可能有副作用）；也可直接用 client 的流式、查询、取消接口。
 ```
 
 此处 remote 为 `github.com/kart-io/goagent/a2a/remote`。工具 action 为 send/get/cancel；send 需要 input，可带 task_id 接续任务。模型不能指定消息 ID 与 contextId。contextId 按工具名与会话 ID（`tools.SessionIDFrom`）派生，同一会话的发送落在同一远端对话；消息 ID 另加 `ToolInput.ExecutionKey` 与 `ToolInput.CallID` 派生，同一调用重试复用原 ID。没有持久日志、缺执行键或 CallID 时每次调用随机生成，宿主重试会再发一次。get、cancel 与带 task_id 的 send 只能操作 contextId 属于本会话的任务，其他任务按不存在拒绝；上下文没有会话 ID 时拒绝调用。工具调用成功只说明协议请求成功，宿主/模型仍须检查返回 Task 的业务状态。默认 durable 策略 MaxAttempts=1，防止未知外部效果被自动重复执行。`Connect` 只跟随同源重定向：重定向后的请求仍带 principal 头，307/308 还会重发带 principal 元数据的请求体，所以跨源重定向直接让请求失败。宿主 `http.Client` 上设置的 `CheckRedirect` 对同源重定向照常生效。

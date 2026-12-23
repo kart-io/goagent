@@ -35,7 +35,7 @@
 
 | 字段 / 辅助函数 | 说明 |
 |---|---|
-| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序，负数被拒绝。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`（如 `Dispatcher` 的工具）时才并发 |
+| `Loop.ParallelToolCalls`（`int`） | 同一轮工具调用并发上限；默认 0 按顺序，负数被拒绝。只有每个工具都声明 `ToolMetadata.ConcurrentSafe`且经宿主确认（`DispatchConfig.MetadataOverrides` 或 `Spec.ToolOverrides`）时才并发 |
 | `Loop.ReturnDirectTools`（`[]string`） | 单个终态工具的结果直接作为答案，省去总结请求；工具名须唯一注册 |
 | `Loop.EmptyAnswerRetries`（`int`） | 模型返回空回答时重问次数；默认 0，负数被拒绝，每次重问占用一次迭代额度 |
 | `Context.Offloads`（`[]*contextpolicy.Offload`） | 超长工具结果换成引用，经读取工具分页读回；`offload` 须同时注册为工具，见[上下文治理](CONTEXT_POLICY_CN.md) |
@@ -67,6 +67,8 @@ return builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你是一个客服助手",
     Tools:        []interfaces.Tool{searchTool, offload}, // offload 本身是读取工具，须一起注册
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        12,
         ParallelToolCalls:    4,

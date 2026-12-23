@@ -70,7 +70,7 @@ func TestInvalidSecondToolPlanBlocksWholeRound(t *testing.T) {
 
 func TestDurableLoopRejectsUnjournaledToolsBeforeModelRequest(t *testing.T) {
 	model := nativeModel()
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("write", "receipt")}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("write", "receipt")}}))
 	require.NoError(t, err)
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)

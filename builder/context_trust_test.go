@@ -272,7 +272,7 @@ func TestTaintedRunAllowsReadOnlyTool(t *testing.T) {
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(f.tool("read", interfaces.ToolMetadata{ReadOnly: true}, nil)))
 	approvals := 0
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Approver: tools.ApproverFunc(func(context.Context, tools.ApprovalRequest) (tools.ApprovalResult, error) {
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{"read": {ReadOnly: true, Danger: interfaces.DangerLow}}, Pipeline: &tools.Pipeline{Approver: tools.ApproverFunc(func(context.Context, tools.ApprovalRequest) (tools.ApprovalResult, error) {
 		approvals++
 		return tools.ApprovalResult{Outcome: tools.ApprovalRejected}, nil
 	})}})

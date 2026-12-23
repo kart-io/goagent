@@ -29,11 +29,11 @@ func TestRunPreStepPreservesMessageKind(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			hookRuns := 0
-			agent, err := Build(context.Background(), Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+			agent, err := Build(context.Background(), allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 				hookRuns++
 				s.Messages = []llm.Message{anchor, summary, llm.UserMessage("问")}
 				return PreStepResult{}, nil
-			}}}}})
+			}}}}}))
 			require.NoError(t, err)
 
 			ctx := context.Background()

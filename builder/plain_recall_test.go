@@ -163,7 +163,7 @@ func TestPlainRecallModeCannotSwitchToNativeOnResume(t *testing.T) {
 	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, client, nil))
 	offered, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
-	a, err := Build(context.Background(), Spec{Client: client, Tools: offered, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Context: ContextConfig{SessionLog: log}})
+	a, err := Build(context.Background(), allowBare(Spec{Client: client, Tools: offered, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Context: ContextConfig{SessionLog: log}}))
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "one"), journal), plainQuery)
 	require.ErrorContains(t, err, "纯聊天轮次")

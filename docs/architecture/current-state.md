@@ -63,11 +63,11 @@ flowchart TD
 
 裸工具指没有注册到 `tools.Dispatcher`、直接交给 Agent 的工具。审计时，`builder/configurable_agent.go:220` 扣除工具预算后直接调用它。下面三条是审计时的状态，审计之后的变化见本节末段。
 
-- **有的**：每轮把工具交给模型之前，`tools/exposure.go:43` 会按 `AuthorityScope` 过滤所有工具，裸工具也不例外；模型请求未提供的工具会被拒绝。持久执行时，没有声明 `DurableCalls` 的工具会在请求模型之前被拒绝（`builder/durable_turn.go:303`，测试 `builder/durable_turn_test.go:71`），所以下面的缺口主要出现在非持久执行中。
+- **有的**：每轮把工具交给模型之前，`tools/exposure.go:43` 会按 `AuthorityScope` 过滤所有工具，裸工具也不例外；模型请求未提供的工具会被拒绝。持久执行时，不是经 Dispatcher 返回的工具会在请求模型之前被拒绝（`builder/durable_turn.go:303`，测试 `builder/durable_turn_test.go:71`），所以下面的缺口主要出现在非持久执行中。
 - **没有的**：依赖参数的授权、审批、写回核验，以及“给出工具之后、真正调用之前”权限过期或被吊销的复查。
 - **污点不生效**：只有 Dispatcher 会记录污点，裸工具声明的 `UntrustedOutput` 会被忽略，后续高风险操作也就不会因为它的输出而要求审批。
 
-审计之后，`callTool` 改为经 `tools.InvokeUngoverned` 调用裸工具，补上了调用时的 `AuthorityScope` 复查（含过期）和污点：不可信结果留下污点，有污点后非只读裸工具默认被拒，宿主可用 `Loop.AllowTaintedUngovernedCalls` 放行。吊销、依赖参数的授权、审批和写回核验仍只有 Dispatcher 提供。设计见 [BARE_TOOL_CALL_GUARD.md](../design/BARE_TOOL_CALL_GUARD.md)。
+审计之后，`callTool` 改为经 `tools.InvokeUngoverned` 调用裸工具，补上了调用时的 `AuthorityScope` 复查（含过期）和污点：不可信结果留下污点，有污点后非只读裸工具被拒。现在裸工具还必须经 `Spec.ToolOverrides` 由宿主确认只读，否则构建失败，污点放行开关已删除。吊销、依赖参数的授权、审批和写回核验仍只有 Dispatcher 提供。设计见 [BARE_TOOL_CALL_GUARD.md](../design/BARE_TOOL_CALL_GUARD.md)。
 
 另外，交给模型之前的检查分两种：`AuthorityScope` 约束对所有工具生效；授权 Provider 只对 `Dispatcher.Tools()` 直接返回的工具生效，被 `middleware.Wrap` 包装过的会跳过，留到调用时再查。
 
@@ -122,7 +122,7 @@ flowchart TD
 ### 建议顺序
 
 1. 图拓扑成员隔离（`IsolatedStep` 已实现，见 `CHANGELOG.md`）。这是权限问题，已有设计，改动局限在实验包 `multiagent`。
-2. 裸工具。先用测试固定当前行为（调用时不查权限、污点声明被忽略），再决定补检查还是在文档中要求使用 Dispatcher。审计之后已补调用时的作用域复查和污点检查（`tools.InvokeUngoverned`）；禁止裸工具登记为后续破坏性变更。
+2. 裸工具。先用测试固定当前行为（调用时不查权限、污点声明被忽略），再决定补检查还是在文档中要求使用 Dispatcher。审计之后已补调用时的作用域复查和污点检查（`tools.InvokeUngoverned`）；未经宿主确认只读的裸工具已在构建期拒绝。
 3. 任务级工作区，先写设计文档。（计划执行与压缩各保留哪一套已在审计后定下：计划执行只留 harness `planning`，压缩合并到 `contextpolicy`。）
 
 ## 文档与代码不符

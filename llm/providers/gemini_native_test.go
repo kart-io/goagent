@@ -93,7 +93,7 @@ func TestGeminiAsRunnableToolContract(t *testing.T) {
 			})
 			spec := builder.Spec{
 				Client: p,
-				Tools:  []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 3},
+				Tools:  []interfaces.Tool{tool}, ToolOverrides: map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}, Loop: builder.LoopConfig{MaxIterations: 3},
 			}
 			if mode == "direct" {
 				spec.Loop.ReturnDirectTools = []string{"lookup"}
@@ -292,7 +292,7 @@ func TestGeminiStreamDropsEmptyPartsFromNativeState(t *testing.T) {
 	tool := tools.NewBaseTool("lookup", "lookup", `{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true, Result: "42"}, nil
 	})
-	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 3}})
+	a, err := builder.Build(context.Background(), builder.Spec{Client: p, Tools: []interfaces.Tool{tool}, ToolOverrides: map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}, Loop: builder.LoopConfig{MaxIterations: 3}})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

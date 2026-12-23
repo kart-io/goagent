@@ -52,6 +52,8 @@ func main() {
 agent, err := builder.Build(ctx, builder.Spec{
     Client:    client,
     Tools:     []interfaces.Tool{lookupTool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
     Retriever: retriever,
     Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
     Loop:      builder.LoopConfig{MaxIterations: 8},

@@ -55,8 +55,9 @@ type DurableCallPolicyProvider interface {
 // means constants.DefaultRunnableToolMaxDepth and UnlimitedRunnableDepth removes the cap.
 // ConcurrentCalls declares that calls may run in the same parallel round as
 // other concurrent tools (interfaces.ToolMetadata.ConcurrentSafe). Only the host knows
-// whether the subflow has side effects, so it defaults to false and the
-// Dispatcher runs such a round serially.
+// whether the subflow has side effects, so it defaults to false. A tool run
+// through the Dispatcher also needs ConcurrentSafe in MetadataOverrides,
+// otherwise such a round runs serially.
 type RunnableToolConfig[I, O any] struct {
 	Name, Description, ArgsSchema, Version string
 	Decode                                 func(map[string]any) (I, error)

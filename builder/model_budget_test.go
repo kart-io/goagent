@@ -18,7 +18,7 @@ func TestHostTokenEstimatorControlsNativeRequests(t *testing.T) {
 	for _, estimated := range []bool{false, true} {
 		t.Run(map[bool]string{false: "缺少估计", true: "保守预留"}[estimated], func(t *testing.T) {
 			model := nativeModel([]*llm.StreamChunk{{Delta: "答案", Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 3}}})
-			spec := Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}}
+			spec := allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}})
 			if estimated {
 				spec.Model.TokenEstimator = func(context.Context, *llm.CompletionRequest, []interfaces.Tool) (int, error) { return 6, nil }
 			}

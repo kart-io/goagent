@@ -16,6 +16,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
+	"github.com/kart-io/goagent/tools"
 )
 
 func contractProvider(t *testing.T, name, endpoint string) llm.ToolStreamClient {
@@ -110,7 +111,7 @@ func TestNativeProvidersShareToolCompletionContract(t *testing.T) {
 				tool := &contractTool{}
 				spec := builder.Spec{
 					Client: client,
-					Tools:  []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 2},
+					Tools:  []interfaces.Tool{tool}, ToolOverrides: map[string]tools.MetadataOverride{tool.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}}, Loop: builder.LoopConfig{MaxIterations: 2},
 				}
 				if mode == "direct" {
 					spec.Loop.ReturnDirectTools = []string{"lookup"}

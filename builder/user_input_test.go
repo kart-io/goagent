@@ -68,7 +68,7 @@ func TestUserInputRecordsImageRefsInSessionLog(t *testing.T) {
 func TestUserInputReachesNativeToolLoop(t *testing.T) {
 	store := session.NewMemoryStore()
 	model := mocks.NewScriptedClient(mocks.TextReply("好", "好"))
-	agent, err := Build(context.Background(), Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: store}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Images: &ImageConfig{Resolve: resolveTo(dataURL).resolve, Policy: ImagePolicy{}}, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: store}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "看图", Images: []llm.ImagePart{testImage}})
 	require.NoError(t, err)

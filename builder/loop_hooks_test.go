@@ -140,10 +140,10 @@ func TestHandleSteerDuringTool(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(callTool("c1", "lookup"), answer("答"))
 	var inputs []int
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{blockingTool(started, release)}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{blockingTool(started, release)}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 		inputs = append(inputs, s.Inputs)
 		return PreStepResult{}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "问题")
 	<-started
@@ -163,7 +163,7 @@ func TestHandleSteerDuringTool(t *testing.T) {
 func TestHandleSteerWakesStopping(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("初稿")), answer("终稿"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "写一段话")
 	<-started
@@ -177,7 +177,7 @@ func TestHandleSteerWakesStopping(t *testing.T) {
 func TestHandleInjectDoesNotWake(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("完成")))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	<-started
@@ -196,7 +196,7 @@ func TestHandleRedirect(t *testing.T) {
 		<-ctx.Done()
 	}}
 	model := newScriptModel(slow, answer("关于 B 的回答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "介绍一下")
 	<-streamed
@@ -209,7 +209,7 @@ func TestHandleRedirect(t *testing.T) {
 func TestHandleFollowup(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("一")), answer("二"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "第一问")
 	<-started
@@ -223,7 +223,7 @@ func TestHandleFollowup(t *testing.T) {
 func TestHandleInterrupt(t *testing.T) {
 	started := make(chan struct{})
 	model := newScriptModel(gated(started, make(chan struct{}), answer("不会到达")))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	<-started
@@ -250,7 +250,7 @@ func TestTurnStopping(t *testing.T) {
 		}
 		return "", nil
 	}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: hook}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: hook}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "写")
 	require.NoError(t, err)
@@ -263,7 +263,7 @@ func TestTurnStopping(t *testing.T) {
 
 	// 没有剩余额度时不再续跑。
 	model = newScriptModel(answer("唯一"))
-	agent, err = Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 1}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) { return "继续", nil }}}}})
+	agent, err = Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 1}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) { return "继续", nil }}}}}))
 	require.NoError(t, err)
 	out, err = agent.AsRunnable().Invoke(context.Background(), "写")
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestTurnStopping(t *testing.T) {
 func TestTurnStoppingReservesToolStep(t *testing.T) {
 	model := newScriptModel(answer("草稿"))
 	called := false
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) { called = true; return "去跑测试", nil }}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) { called = true; return "去跑测试", nil }}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "写")
 	require.NoError(t, err)
@@ -286,12 +286,12 @@ func TestTurnStoppingReservesToolStep(t *testing.T) {
 
 	// 续跑后的下一步仍提供工具，模型可以调用。
 	model = newScriptModel(answer("草稿"), callTool("c1", "lookup"), answer("定稿"))
-	agent, err = Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(_ context.Context, s *Stopping) (string, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(_ context.Context, s *Stopping) (string, error) {
 		if s.Blocked == 0 {
 			return "去跑测试", nil
 		}
 		return "", nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	out, err = agent.AsRunnable().Invoke(context.Background(), "写")
 	require.NoError(t, err)
@@ -303,13 +303,13 @@ func TestTurnStoppingBlockedExcludesSteer(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("初稿")), answer("改稿"), answer("终稿"))
 	var seen []Stopping
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(_ context.Context, s *Stopping) (string, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 5}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(_ context.Context, s *Stopping) (string, error) {
 		seen = append(seen, *s)
 		if s.Blocked == 0 {
 			return "先验证", nil
 		}
 		return "", nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "写")
 	<-started
@@ -325,16 +325,16 @@ func TestPreStep(t *testing.T) {
 		s.Messages = append(s.Messages, llm.UserMessage("（已压缩历史）"))
 		return PreStepResult{}, nil
 	}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: rewrite}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: rewrite}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
 	require.Equal(t, llm.UserMessage("（已压缩历史）"), lastMessages(model.request(0), 1)[0])
 
 	halted := newScriptModel()
-	agent, err = Build(context.Background(), Spec{Client: halted, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(context.Context, *Step) (PreStepResult, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: halted, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(context.Context, *Step) (PreStepResult, error) {
 		return PreStepResult{Halt: true, Answer: "输入被拒绝"}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -349,7 +349,7 @@ func TestRequestHooks(t *testing.T) {
 		r.Request.Temperature = 0.3
 		return nil
 	}
-	agent, err := Build(context.Background(), Spec{Client: primary, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: route}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: primary, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: route}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -369,7 +369,7 @@ func TestRequestErrorRecovery(t *testing.T) {
 		}
 		return RequestErrorDecision{Action: RequestRetry, Messages: f.Messages[len(f.Messages)-1:]}, nil
 	}
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "系统", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: compress}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "系统", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: compress}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -380,17 +380,17 @@ func TestRequestErrorRecovery(t *testing.T) {
 	// 回退到另一个客户端；超过恢复次数后以原错误失败。
 	down := &llm.ProviderError{StatusCode: 503, Err: errors.New("unavailable")}
 	backup := newScriptModel(answer("备用"))
-	agent, err = Build(context.Background(), Spec{Client: newScriptModel(failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Client: backup}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	out, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
 	require.Equal(t, "备用", out.Result)
 
-	agent, err = Build(context.Background(), Spec{Client: newScriptModel(failing(down), failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(context.Context, *RequestFailure) (RequestErrorDecision, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down), failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(context.Context, *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.ErrorIs(t, err, down)
@@ -400,10 +400,10 @@ func TestRequestErrorRecovery(t *testing.T) {
 func TestPromptPrefixStable(t *testing.T) {
 	model := newScriptModel(callTool("c1", "lookup"), answer("答"))
 	var step atomic.Int32
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{PromptSections: []PromptSection{{Name: "rules", Order: 1, Text: func(PromptScope) string { return "规则：简洁" }}, {Name: "identity", Order: 0, Text: func(PromptScope) string { return "身份：编码助手" }}}, PromptContexts: []PromptContext{{Name: "step", Text: func(s PromptScope) string {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "你是助手", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{PromptSections: []PromptSection{{Name: "rules", Order: 1, Text: func(PromptScope) string { return "规则：简洁" }}, {Name: "identity", Order: 0, Text: func(PromptScope) string { return "身份：编码助手" }}}, PromptContexts: []PromptContext{{Name: "step", Text: func(s PromptScope) string {
 		step.Add(1)
 		return "当前步骤 " + string(rune('0'+s.Step))
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -428,7 +428,7 @@ func TestLoopHooksDurableReplay(t *testing.T) {
 	build := func(model *scriptModel) *ConfigurableAgent {
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), Spec{
+		agent, err := Build(context.Background(), allowBare(Spec{
 			Client: model, Tools: dispatched, Identity: IdentityConfig{DurableScope: "hooks"}, Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "n", Text: func(PromptScope) string {
 				return "第 " + string(rune('0'+contexts.Add(1))) + " 次计算"
 			}}}}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{{Spec: testSpec("stopping", ""), Hook: func(context.Context, *Stopping) (string, error) {
@@ -437,7 +437,7 @@ func TestLoopHooksDurableReplay(t *testing.T) {
 				}
 				return "", nil
 			}}}},
-		})
+		}))
 		require.NoError(t, err)
 		return agent
 	}
@@ -461,7 +461,7 @@ func TestPromptScopeFinalAndDeadline(t *testing.T) {
 	model := newScriptModel(callTool("c1", "lookup"), answer("答"))
 	var scopes []PromptScope
 	var finals []bool
-	agent, err := Build(context.Background(), Spec{
+	agent, err := Build(context.Background(), allowBare(Spec{
 		Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2, Timeout: time.Minute}, Context: ContextConfig{PromptContexts: []PromptContext{{Name: "budget", Text: func(s PromptScope) string {
 			scopes = append(scopes, s)
 			if s.Final {
@@ -472,7 +472,7 @@ func TestPromptScopeFinalAndDeadline(t *testing.T) {
 			finals = append(finals, r.Final)
 			return nil
 		}}}},
-	})
+	}))
 	require.NoError(t, err)
 	before := time.Now()
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -512,7 +512,7 @@ func TestSamplingParamsDeferToClientUnlessSet(t *testing.T) {
 				spec.Tools = []interfaces.Tool{plainTool()}
 			}
 			configure(&spec)
-			agent, err := Build(context.Background(), spec)
+			agent, err := Build(context.Background(), allowBare(spec))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 			require.NoError(t, err)

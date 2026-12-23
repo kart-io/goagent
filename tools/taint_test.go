@@ -42,6 +42,9 @@ func newTaintFixture(t *testing.T, cfg DispatchConfig, fetchMeta interfaces.Tool
 		return &interfaces.ToolOutput{Success: true, Result: "ran"}, nil
 	})
 	cfg.ReturnArgumentErrors = true
+	if cfg.MetadataOverrides == nil {
+		cfg.MetadataOverrides = map[string]MetadataOverride{"read": {ReadOnly: true, Danger: interfaces.DangerLow}}
+	}
 	f.d = argDispatcher(t, cfg, fetch, read, run)
 	return f
 }

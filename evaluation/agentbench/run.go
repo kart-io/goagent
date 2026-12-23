@@ -17,6 +17,7 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
+	"github.com/kart-io/goagent/tools"
 )
 
 // Case uses fixed Evidence or Lookup.Orders; neither means a task without tools.
@@ -247,6 +248,7 @@ func runGoAgent(ctx context.Context, baseURL string, cfg Config, c Case, t *look
 	}
 	if hasLookupTool(c) {
 		spec.Tools = []interfaces.Tool{t}
+		spec.ToolOverrides = map[string]tools.MetadataOverride{t.Name(): {ReadOnly: true, Danger: interfaces.DangerLow}}
 		if cfg.DirectTools {
 			spec.Loop.ReturnDirectTools = []string{t.Name()}
 		}

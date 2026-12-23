@@ -11,13 +11,14 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/tools"
 )
 
 // 公开的 Mock 必须能直接交给 Builder，包括配置了工具的场景。
 func TestMockLLMClientWorksWithBuilder(t *testing.T) {
 	client := mocks.NewMockLLMClient()
 	client.SetResponses(llm.CompletionResponse{Content: "预设回答", TokensUsed: 3})
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: []interfaces.Tool{mocks.NewMockTool("lookup", "查询")}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: []interfaces.Tool{mocks.NewMockTool("lookup", "查询")}, ToolOverrides: map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)

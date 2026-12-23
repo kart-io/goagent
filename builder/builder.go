@@ -33,10 +33,12 @@ func (s *DefaultInputSerializer) Serialize(input interface{}) (string, error) {
 // specBuilder 是 Build 内部的构建状态载体。
 type specBuilder struct {
 	// 核心组件
-	llmClient    llm.Client
-	dispatcher   *tools.Dispatcher
-	tools        []interfaces.Tool
-	systemPrompt string
+	llmClient  llm.Client
+	dispatcher *tools.Dispatcher
+	tools      []interfaces.Tool
+	// toolOverrides 是宿主对裸工具治理元数据的确认。
+	toolOverrides map[string]tools.MetadataOverride
+	systemPrompt  string
 
 	state *state.UnifiedState
 
@@ -95,6 +97,31 @@ func validateToolset(toolset []interfaces.Tool) []error {
 	return errs
 }
 
+// validateToolGovernance 要求裸工具经宿主确认只读：写工具需要 Dispatcher 的权限、审批与台账。
+func validateToolGovernance(toolset []interfaces.Tool, overrides map[string]tools.MetadataOverride) []error {
+	var errs []error
+	bare := make(map[string]bool, len(toolset))
+	for _, tool := range toolset {
+		if isNilValue(tool) || isDispatchedTool(tool) {
+			continue
+		}
+		name := tool.Name()
+		bare[name] = true
+		if !overrides[name].ReadOnly {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig,
+				"裸工具 %q 未经宿主确认只读：在 Spec.ToolOverrides 中确认，或改由 tools.Dispatcher 治理", name))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		if !bare[name] {
+			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "Spec.ToolOverrides %q 没有对应的裸工具", name))
+		} else if err := overrides[name].Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
 // build constructs and initializes the agent using the host context,
 // collecting all configuration problems and returning them together.
 func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
@@ -114,6 +141,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		toolset = b.dispatcher.Tools()
 	}
 	errs = append(errs, validateToolset(toolset)...)
+	errs = append(errs, validateToolGovernance(toolset, b.toolOverrides)...)
 	for _, validate := range b.config.OutputValidators {
 		if validate == nil {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终输出验收器不能为nil"))
@@ -221,6 +249,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		initialState:    initialState,
 		llmClient:       b.llmClient,
 		tools:           slices.Clone(toolset),
+		toolOverrides:   b.toolOverrides,
 		systemPrompt:    b.systemPrompt,
 		state:           b.state,
 		chain:           chain,

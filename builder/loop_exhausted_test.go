@@ -122,13 +122,13 @@ func TestLoopExhaustedErrorAttempts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			spec := Spec{
+			spec := allowBare(Spec{
 				Client: nativeModel(tt.turns...),
 				Tools:  attemptTools(t, tt.concurrent), Loop: LoopConfig{
 					ToolErrorFeedback: true,
 					MaxIterations:     tt.max,
 				},
-			}
+			})
 			if tt.concurrent {
 				spec.Loop.ParallelToolCalls = 4
 			}
@@ -188,7 +188,7 @@ func TestPreStepStop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(callsTurn(nativeCall("1", "lookup", `{}`)), []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}})
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) { return tt.hook(s), nil }}}}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", ""), Hook: func(_ context.Context, s *Step) (PreStepResult, error) { return tt.hook(s), nil }}}}}))
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "go")
 			got := result{requests: len(model.requests)}
@@ -217,13 +217,13 @@ func TestPreStepStopReplays(t *testing.T) {
 		toolCalls++
 		return &interfaces.ToolOutput{Success: true, Result: "found"}, nil
 	})
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, lookup), Identity: IdentityConfig{DurableScope: "stop"}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", "v1"), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched(t, lookup), Identity: IdentityConfig{DurableScope: "stop"}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("guard", "v1"), Hook: func(_ context.Context, s *Step) (PreStepResult, error) {
 		hooks++
 		if s.Index == 1 {
 			return PreStepResult{Stop: "重复调用"}, nil
 		}
 		return PreStepResult{}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	_, first := agent.AsRunnable().Invoke(ctx, "go")
 	var want *LoopExhaustedError
@@ -395,10 +395,10 @@ func TestPreStepStopHooks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(callsTurn(nativeCall("1", "refuse", `{}`)), []*llm.StreamChunk{{Delta: "完成"}, {Done: true, FinishReason: "stop"}})
-			spec := Spec{
+			spec := allowBare(Spec{
 				Client: model,
 				Tools:  attemptTools(t, false), Loop: LoopConfig{MaxIterations: 4},
-			}
+			})
 			runs := map[string]int{}
 			for _, h := range tt.hooks {
 				spec.Hooks.PreStep = append(spec.Hooks.PreStep, HookRule[PreStepHook]{
@@ -436,7 +436,7 @@ func TestLoopExhaustedErrorReplaysAttempts(t *testing.T) {
 		callsTurn(nativeCall("1", "refuse", `{}`), nativeCall("2", "lookup", `{"id":""}`), nativeCall("3", "ghost", `{}`)),
 		callsTurn(nativeCall("4", "ok", `{}`)),
 	)
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: attemptTools(t, false), Identity: IdentityConfig{DurableScope: "exhaust"}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 2}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: attemptTools(t, false), Identity: IdentityConfig{DurableScope: "exhaust"}, Loop: LoopConfig{ToolErrorFeedback: true, MaxIterations: 2}}))
 	require.NoError(t, err)
 	_, first := agent.AsRunnable().Invoke(ctx, "go")
 	var want *LoopExhaustedError

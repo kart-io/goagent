@@ -53,7 +53,7 @@ func TestDurableTextOnlyReplaysWithoutModelRequest(t *testing.T) {
 // 配置工具时要求原生工具流，在构建期拒绝而不是执行时才失败。
 func TestBuildRejectsClientsWithoutRequiredStreaming(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient()}
-	_, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "value")}})
+	_, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "value")}}))
 	require.ErrorContains(t, err, "llm.ToolStreamClient")
 }
 

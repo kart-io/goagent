@@ -36,9 +36,27 @@ mem, err := memory.New(memory.Config{
 })
 go mem.Run(ctx, func(err error) { log.Println(err) }) // 不运行 Worker 时改用 go mem.RunMaintenance(ctx, time.Minute, onError)
 
+// 记忆工具含写操作，须经 Dispatcher 接入
+registry := tools.NewRegistry()
+for _, t := range mem.Tools() {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+    MetadataOverrides: map[string]tools.MetadataOverride{
+        "memory_search":  {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true},
+        "memory_save":    {Danger: interfaces.DangerLow},
+        "memory_replace": {Danger: interfaces.DangerLow},
+        "memory_forget":  {Danger: interfaces.DangerLow},
+    },
+})
+if err != nil {
+    return err
+}
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Tools:  mem.Tools(),
+    Tools:  d.Tools(),
     Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,

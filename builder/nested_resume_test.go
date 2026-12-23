@@ -66,10 +66,12 @@ func refundToolWith(t *testing.T, graph *workflow.DurableGraph[refundState], nam
 func dispatcherFor(t *testing.T, ts ...interfaces.Tool) *tools.Dispatcher {
 	t.Helper()
 	reg := tools.NewRegistry()
+	overrides := map[string]tools.MetadataOverride{}
 	for _, tool := range ts {
 		require.NoError(t, reg.Register(tool))
+		overrides[tool.Name()] = selfReported(tool)
 	}
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: overrides})
 	require.NoError(t, err)
 	return d
 }

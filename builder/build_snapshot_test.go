@@ -16,11 +16,11 @@ func TestBuiltAgentKeepsItsConfigurationAndSession(t *testing.T) {
 	ctx := context.Background()
 	model := newScriptModel(answer("原会话回答"), answer("新会话回答"))
 	log := session.NewMemoryStore()
-	spec := Spec{
+	spec := allowBare(Spec{
 		Client:   model,
 		Tools:    []interfaces.Tool{plainTool()},
 		Metadata: map[string]any{"owner": "original"}, Identity: IdentityConfig{SessionID: "original"}, Model: ModelConfig{MaxTokens: 10}, Context: ContextConfig{SessionLog: log},
-	}
+	})
 	original, err := Build(ctx, spec)
 	require.NoError(t, err)
 
@@ -57,7 +57,7 @@ func sessionMessages(t *testing.T, log session.Store, id string) []llm.Message {
 
 func TestBuiltAgentDoesNotAcquireLaterBuilderHooks(t *testing.T) {
 	model := newScriptModel(answer("正常回答"))
-	spec := Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}
+	spec := allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}})
 	agent, err := Build(context.Background(), spec)
 	require.NoError(t, err)
 	later := errors.New("后续构建专用钩子")

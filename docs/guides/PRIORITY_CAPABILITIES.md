@@ -67,7 +67,7 @@ session, err := remote.Connect(ctx, &mcp.StreamableClientTransport{
 if err != nil { return err }
 defer session.Close()
 tools, err := remote.Tools(ctx, session)
-// builder.Build(ctx, builder.Spec{Client: client, Tools: tools})
+// register them in a tools.Dispatcher and pass d.Tools() to the builder: remote tools cannot be used bare
 ```
 
 `remote` is `github.com/kart-io/goagent/mcp/remote`; `mcp` is `github.com/modelcontextprotocol/go-sdk/mcp`. The official SDK v1.8.0 handles protocol negotiation, transport, pagination, and cancellation; you can also pass a `CommandTransport` to use stdio. Both HTTP and real subprocess stdio have interoperability tests. Tools keep the full CallToolResult (including structured content and other content blocks), and IsError is converted to a Go error (`remote.WithToolErrorsAsRejected()` changes this to a rejection result handed back to the model). `remote.WithToolName` renames or filters tools, and `remote.WithDurablePolicy` sets the operation policy for durable calls through the Dispatcher. Authentication, request size limits, and the HTTPClient are configured by the SDK transport. When interactive input is required, `*remote.InputRequiredError` is returned by default, and its `Continue` can be used to resume on the SDK session; with `remote.WithInputHandler` the host collects input, and `remote.WithDurableInput` pauses with `durable.Await` in a durable run (see the [MCP README](../../mcp/README.md)). The adapter layer does not approve input requests automatically. The tool list is a snapshot of this discovery; re-read it after it changes.

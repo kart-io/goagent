@@ -236,10 +236,10 @@ func TestModelCacheRun(t *testing.T) {
 					change(&spec)
 				}
 				model := newCacheModel(spec.identity, textTurn("答案"))
-				s := Spec{
+				s := allowBare(Spec{
 					Client: model,
 					Tools:  spec.tools, Identity: IdentityConfig{SessionID: spec.session}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf(spec.scope), TagKey: testTagKey}},
-				}
+				})
 				if spec.temp != nil {
 					s.Model.Temperature = *spec.temp
 					s.Model.TemperatureSet = true
@@ -277,7 +277,7 @@ func TestModelCacheRunHitOutput(t *testing.T) {
 	run := func() result {
 		model := newCacheModel("dep", textTurn("完整的答案"))
 		log := session.NewMemoryStore()
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Context: ContextConfig{SessionLog: log}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Context: ContextConfig{SessionLog: log}}))
 		require.NoError(t, err)
 		stream, err := agent.ExecuteStream(context.Background(), "问题")
 		require.NoError(t, err)
@@ -467,7 +467,7 @@ func TestModelCacheRunNotCached(t *testing.T) {
 			if tc.feedback {
 				spec.Loop.ToolErrorFeedback = true
 			}
-			agent, err := Build(context.Background(), spec)
+			agent, err := Build(context.Background(), allowBare(spec))
 			require.NoError(t, err)
 			_, _ = agent.AsRunnable().Invoke(ctx, "问题")
 			require.Equal(t, tc.sets, c.sets.Load())
@@ -496,7 +496,7 @@ func TestModelCacheRunCorruptEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCountingCache()
 			model := newCacheModel("dep", textTurn("答案"), textTurn("答案"), textTurn("多余"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}}))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 			require.NoError(t, err)
@@ -522,7 +522,7 @@ func TestModelCacheRunNonBytesValue(t *testing.T) {
 	ctx := context.Background()
 	c := newCountingCache()
 	model := newCacheModel("dep", textTurn("答案"), textTurn("答案"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "问题")
 	require.NoError(t, err)
@@ -539,7 +539,7 @@ func TestModelCacheRunNonBytesValue(t *testing.T) {
 // memoryAgent 构造带长期记忆与模型缓存的 Agent；log 为空时用新的会话日志，使历史与之前的执行相同。
 func memoryAgent(t *testing.T, m *memory.Memory, mc ModelCache, model *cacheModel, ts ...interfaces.Tool) *ConfigurableAgent {
 	t.Helper()
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: append([]interfaces.Tool{plainTool()}, ts...), Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Context: ContextConfig{SessionLog: session.NewMemoryStore(), LongTermMemory: m}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: append([]interfaces.Tool{plainTool()}, ts...), Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Context: ContextConfig{SessionLog: session.NewMemoryStore(), LongTermMemory: m}}))
 	require.NoError(t, err)
 	return agent
 }
@@ -703,7 +703,7 @@ func TestModelCacheSharedAcrossAgents(t *testing.T) {
 			calls := 0
 			for _, id := range []string{"dep", tc.second} {
 				model := newCacheModel(id, textTurn("答案"))
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}})
+				agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}}))
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 				require.NoError(t, err)
@@ -731,10 +731,10 @@ func TestModelCacheDefaultSessionID(t *testing.T) {
 			var sessionID string
 			var sessions []string
 			for _, scope := range tc.scopes {
-				agent, err := Build(context.Background(), Spec{
+				agent, err := Build(context.Background(), allowBare(Spec{
 					Client: model,
 					Tools:  []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: sessionID}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf(scope), TagKey: testTagKey}},
-				})
+				}))
 				require.NoError(t, err)
 				if sessionID == "" {
 					sessionID = agent.config.SessionID
@@ -783,7 +783,7 @@ func TestModelCacheForgetErasesAcrossSessions(t *testing.T) {
 
 			for _, id := range tc.sessions {
 				model := newCacheModel("dep", textTurn("答案"))
-				agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: id}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Context: ContextConfig{SessionLog: session.NewMemoryStore(), LongTermMemory: m}})
+				agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: id}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Context: ContextConfig{SessionLog: session.NewMemoryStore(), LongTermMemory: m}}))
 				require.NoError(t, err)
 				_, err = agent.AsRunnable().Invoke(ctx, "问题")
 				require.NoError(t, err)
@@ -824,7 +824,7 @@ func TestModelCacheBackendErrors(t *testing.T) {
 			c := newCountingCache()
 			c.getErr, c.setErr = tc.get, tc.set
 			model := newCacheModel("dep", textTurn("答案"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}}))
 			require.NoError(t, err)
 			sink := &cacheSink{}
 			out, err := agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问题")
@@ -842,7 +842,7 @@ func TestModelCacheBackendErrors(t *testing.T) {
 func TestModelCacheObserve(t *testing.T) {
 	ctx := memory.WithNamespace(context.Background(), "t1", "alice")
 	newAgent := func(t *testing.T, c *countingCache, model *cacheModel) *ConfigurableAgent {
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}}))
 		require.NoError(t, err)
 		return agent
 	}
@@ -912,7 +912,7 @@ func TestModelCacheToolCallIDs(t *testing.T) {
 			return textTurn("完成"), nil
 		}
 	}
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{lookup}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Context: ContextConfig{SessionLog: log}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{lookup}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Context: ContextConfig{SessionLog: log}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "查一下")
 	require.Error(t, err, "第一轮在第二步失败并中止")
@@ -964,7 +964,7 @@ func TestModelCacheReplannedClient(t *testing.T) {
 	switchClient := func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Client: backup}, nil
 	}
-	agent, err := Build(context.Background(), Spec{Client: primary, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: switchClient}}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: primary, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: switchClient}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -977,7 +977,7 @@ func TestModelCacheReplannedClient(t *testing.T) {
 	require.Equal(t, "主模型的答案", out.Result)
 	require.Equal(t, 2, primary.calls())
 
-	again, err := Build(context.Background(), Spec{Client: backup, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}})
+	again, err := Build(context.Background(), allowBare(Spec{Client: backup, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: func() *ModelCache { v := mc; return &v }()}}))
 	require.NoError(t, err)
 	out, err = again.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -1017,10 +1017,10 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 		}
 	}
 	build := func(t *testing.T, model, backup *cacheModel, mc *ModelCache) *ConfigurableAgent {
-		spec := Spec{
+		spec := allowBare(Spec{
 			Client: model,
 			Tools:  []interfaces.Tool{schemaTool(`{"type":"object"}`)}, Identity: IdentityConfig{SessionID: "s"},
-		}
+		})
 		if backup != nil {
 			spec.Loop.MaxRequestRecoveries = 1
 			spec.Hooks.RequestErrorHooks = append(spec.Hooks.RequestErrorHooks, HookRule[RequestErrorHook]{
@@ -1032,7 +1032,7 @@ func TestModelCacheRunCallAccounting(t *testing.T) {
 			mcCopy := *mc
 			spec.Model.ModelCache = &mcCopy
 		}
-		agent, err := Build(context.Background(), spec)
+		agent, err := Build(context.Background(), allowBare(spec))
 		require.NoError(t, err)
 		return agent
 	}

@@ -43,7 +43,7 @@ func contextTools(t *testing.T, notes map[string][]string, concurrent bool) []in
 	}
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tool))
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: contextPipeline(notes)})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: contextPipeline(notes), MetadataOverrides: map[string]tools.MetadataOverride{"lookup": selfReported(tool)}})
 	require.NoError(t, err)
 	return d.Tools()
 }
@@ -67,7 +67,7 @@ func TestPipelineCarriesSession(t *testing.T) {
 		session = c.SessionID
 		return tools.PreDecision{}, nil
 	}}}}
-	agent, err := Build(context.Background(), Spec{Client: answerModel(nativeCall("c1", "lookup", "{}")), Tools: pipelineTools(t, p), Identity: IdentityConfig{SessionID: "sess-1"}, Loop: LoopConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: answerModel(nativeCall("c1", "lookup", "{}")), Tools: pipelineTools(t, p), Identity: IdentityConfig{SessionID: "sess-1"}, Loop: LoopConfig{MaxIterations: 3}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestToolAdditionalContext(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := answerModel(nativeCall("c1", "lookup", `{"k":"c1"}`), nativeCall("c2", "lookup", `{"k":"c2"}`))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: contextTools(t, tt.notes, tt.parallel), Loop: LoopConfig{MaxIterations: 3, ParallelToolCalls: map[bool]int{true: 2}[tt.parallel]}, Context: ContextConfig{TrustedSources: tt.trusted}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: contextTools(t, tt.notes, tt.parallel), Loop: LoopConfig{MaxIterations: 3, ParallelToolCalls: map[bool]int{true: 2}[tt.parallel]}, Context: ContextConfig{TrustedSources: tt.trusted}}))
 			require.NoError(t, err)
 			out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 			require.NoError(t, err)
@@ -145,7 +145,7 @@ func TestToolAdditionalContext(t *testing.T) {
 // return_direct 的答案只取工具正文，附加上下文仍打污点。
 func TestReturnDirectExcludesAdditionalContext(t *testing.T) {
 	model := answerModel(nativeCall("c1", "lookup", `{"k":"c1"}`))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, contextPipeline(map[string][]string{"c1": {"lint passed"}})), Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: pipelineTools(t, contextPipeline(map[string][]string{"c1": {"lint passed"}})), Loop: LoopConfig{MaxIterations: 1, ReturnDirectTools: []string{"lookup"}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -160,7 +160,7 @@ func TestOffloadIncludesAdditionalContext(t *testing.T) {
 	offload := newOffload(t, contextpolicy.OffloadConfig{Store: store, MaxToolResultRunes: 10, KeepRecentToolRounds: 1})
 	notes := map[string][]string{"a": {"lint passed"}}
 	model := nativeModel(toolCalls(nativeCall("a", "lookup", `{"k":"a"}`)), toolCalls(nativeCall("b", "lookup", `{"k":"b"}`)), finalAnswer("答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: append(pipelineTools(t, contextPipeline(notes)), offload), Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}, TrustedSources: []ContextSource{ContextSourceToolContext}}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: append(pipelineTools(t, contextPipeline(notes)), offload), Loop: LoopConfig{MaxIterations: 4}, Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}, TrustedSources: []ContextSource{ContextSourceToolContext}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -178,7 +178,7 @@ func TestPipelineStopAbortsRun(t *testing.T) {
 		return tools.PreDecision{Kind: tools.PreStop, Feedback: "budget exhausted"}, nil
 	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "question")
 	var stop *tools.StopError
@@ -192,7 +192,7 @@ func TestPipelineDenyContinuesRun(t *testing.T) {
 		return tools.PreDecision{Kind: tools.PreDeny, Feedback: "use search instead"}, nil
 	}}}}
 	model := answerModel(nativeCall("c1", "lookup", "{}"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}})
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: pipelineTools(t, p), Loop: LoopConfig{MaxIterations: 3}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "question")
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestReplayedToolKeepsAdditionalContextTaint(t *testing.T) {
 		return tools.PostDecision{AdditionalContext: []string{"lint passed"}}, nil
 	}}}}
 	run := func(model *nativeEventModel) *ConfigurableAgent {
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: pipelineTools(t, pipeline), Identity: IdentityConfig{DurableScope: "replay"}, Loop: LoopConfig{MaxIterations: 3}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: pipelineTools(t, pipeline), Identity: IdentityConfig{DurableScope: "replay"}, Loop: LoopConfig{MaxIterations: 3}}))
 		require.NoError(t, err)
 		out, err := agent.AsRunnable().Invoke(ctx, "question")
 		require.NoError(t, err)

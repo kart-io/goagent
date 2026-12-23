@@ -114,7 +114,7 @@ func TestBuildAcceptsBoundarySpecValues(t *testing.T) {
 		{"未设置温度时忽略其值", Spec{Model: ModelConfig{Temperature: 9}}},
 		{"自定义格式带提示词", Spec{Output: OutputConfig{OutputFormat: OutputFormatCustom, CustomOutputPrompt: "用 YAML"}}},
 		{"各已知格式", Spec{Output: OutputConfig{OutputFormat: OutputFormatJSON}}},
-		{"不同名工具", Spec{Tools: []interfaces.Tool{stubTool{name: "a"}, stubTool{name: "b"}}}},
+		{"不同名工具", allowBare(Spec{Tools: []interfaces.Tool{stubTool{name: "a"}, stubTool{name: "b"}}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

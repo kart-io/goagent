@@ -33,10 +33,17 @@ const (
 // except Client is optional. Build validates the complete Spec at once and
 // returns all configuration problems joined together.
 type Spec struct {
-	Client          llm.Client
-	SystemPrompt    string
-	Tools           []interfaces.Tool
-	Dispatcher      *tools.Dispatcher
+	Client       llm.Client
+	SystemPrompt string
+	Tools        []interfaces.Tool
+	Dispatcher   *tools.Dispatcher
+	// ToolOverrides confirms, by tool name, the governance metadata of bare
+	// tools in Tools (those no tools.Dispatcher governs). Only an override can
+	// make a tool ReadOnly or ConcurrentSafe, and Build fails for a bare tool
+	// that no override confirms ReadOnly: register such a tool in a
+	// Dispatcher instead. An override replaces the tool's claims as a whole, so
+	// set UntrustedOutput when its results come from outside the host.
+	ToolOverrides   map[string]tools.MetadataOverride
 	State           *state.UnifiedState
 	Middleware      []middleware.Middleware
 	Retriever       interfaces.DocumentRetriever
@@ -151,6 +158,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		llmClient:       spec.Client,
 		dispatcher:      spec.Dispatcher,
 		tools:           slices.Clone(spec.Tools),
+		toolOverrides:   maps.Clone(spec.ToolOverrides),
 		systemPrompt:    spec.SystemPrompt,
 		state:           spec.State,
 		middlewares:     slices.Clone(spec.Middleware),

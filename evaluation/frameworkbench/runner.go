@@ -125,6 +125,7 @@ func newGoAgent(scenario string) (*Runner, error) {
 			c.tool.Add(1)
 			return "30", nil
 		})}
+		spec.ToolOverrides = map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}
 	}
 	agent, err := builder.Build(ctx, spec)
 	if err != nil {

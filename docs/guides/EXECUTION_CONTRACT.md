@@ -13,6 +13,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -131,6 +133,8 @@ A terminal tool can use `Loop.ReturnDirectTools` to save one model request:
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerSafe, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,

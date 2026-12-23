@@ -30,7 +30,7 @@ func TestParallelDeliverFailureStopsRound(t *testing.T) {
 	})
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(concurrentBase{tool}))
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MaxConcurrency: 3, OnResult: func(_ context.Context, r tools.DispatchResult) error {
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MaxConcurrency: 3, MetadataOverrides: map[string]tools.MetadataOverride{"probe": {ReadOnly: true, Danger: interfaces.DangerLow, ConcurrentSafe: true}}, OnResult: func(_ context.Context, r tools.DispatchResult) error {
 		id := r.Args["id"].(string)
 		sink.add("on_result(" + id + ")")
 		if id == "1" {

@@ -54,7 +54,7 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 					spec.Tools = []interfaces.Tool{NewMockTool("lookup", "合成查询")}
 				}
 				tc.configure(&spec)
-				_, err := Build(context.Background(), spec)
+				_, err := Build(context.Background(), allowBare(spec))
 				if mode == "完整工具流" {
 					require.NoError(t, err)
 				} else {

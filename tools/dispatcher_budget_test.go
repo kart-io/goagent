@@ -72,7 +72,7 @@ func TestDispatcherToolBudgetBoundsExecutionsAcrossRestart(t *testing.T) {
 			run := func(ctx context.Context) error {
 				controller, err := budget.NewDurable(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 1, MaxToolCalls: tc.max}, store)
 				require.NoError(t, err)
-				dispatcher, err := NewDispatcher(reg, DispatchConfig{})
+				dispatcher, err := NewDispatcher(reg, DispatchConfig{MetadataOverrides: map[string]MetadataOverride{"send": {ReadOnly: true, Danger: interfaces.DangerLow}}})
 				require.NoError(t, err)
 				ctx = durable.WithJournal(durable.WithExecutionKey(budget.WithController(ctx, controller), "parent"), store)
 				_, err = dispatcher.Invoke(ctx, ToolRequest{Name: "send", Input: &interfaces.ToolInput{CallID: "one", Args: map[string]any{}}})
@@ -90,6 +90,11 @@ func TestDispatcherToolBudgetBoundsExecutionsAcrossRestart(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.wantCalls, calls)
+			if tc.wantErr == nil {
+				// 额度已用尽：回放若重复扣减会报预算错误。
+				require.NoError(t, run(context.Background()))
+				require.Equal(t, tc.wantCalls, calls)
+			}
 			controller, err := budget.NewDurable(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 1, MaxToolCalls: tc.max}, store)
 			require.NoError(t, err)
 			snap, err := controller.Snapshot(context.Background())

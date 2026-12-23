@@ -99,6 +99,9 @@ func TestBuilderExplicitZeroOverridesProvider(t *testing.T) {
 					return &interfaces.ToolOutput{Success: true}, nil
 				})}
 			}
+			if len(spec.Tools) > 0 {
+				spec.ToolOverrides = map[string]tools.MetadataOverride{"noop": {ReadOnly: true, Danger: interfaces.DangerLow}}
+			}
 			agent, err := builder.Build(context.Background(), spec)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

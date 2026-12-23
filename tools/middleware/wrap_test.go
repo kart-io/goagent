@@ -450,7 +450,7 @@ func TestWrappedToolForwardsDescriptor(t *testing.T) {
 	run := func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil }
 	full := interfaces.ToolMetadata{
 		Version: "v2", IntentVersion: "i1", ReadOnly: true, Idempotent: true, ConcurrentSafe: true,
-		RequiresFreshState: true, EmitsEvents: true, DurableCalls: true, ReturnArgErrors: true,
+		RequiresFreshState: true, EmitsEvents: true, ReturnArgErrors: true,
 		Interruptible: true, Danger: interfaces.DangerHigh, PermissionScope: "refund",
 		RollbackStrategy: "compensate", Timeout: time.Minute,
 	}

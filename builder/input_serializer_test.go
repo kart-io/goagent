@@ -34,7 +34,7 @@ func TestInputSerializerAppliesToStreamingEntries(t *testing.T) {
 	})
 	t.Run("原生工具流", func(t *testing.T) {
 		model := nativeModel(answer)
-		agent, err := Build(context.Background(), Spec{Client: model, InputSerializer: maskingSerializer{}, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, InputSerializer: maskingSerializer{}, Tools: []interfaces.Tool{NewMockTool("lookup", "x")}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(context.Background(), "user@example.com")
 		require.NoError(t, err)

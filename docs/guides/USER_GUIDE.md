@@ -26,7 +26,7 @@ To connect a real model see the [Quickstart](QUICKSTART.md), [LLM API](../api/LL
 
 ## Tools and Business Effects
 
-Tools implement interfaces.Tool; their Invoke input is *interfaces.ToolInput, not a bare map. Arguments are declared by ArgsSchema and the result is *interfaces.ToolOutput. Register tools with the Builder via Dispatcher.Tools() to get validation, call identity, and the durable replay path; bare tool calls are not written to the operation log automatically. Bare tools still get a call-time AuthorityScope check and taint tracking: once the run has read an untrusted result, a bare tool that is not ReadOnly is denied unless Loop.AllowTaintedUngovernedCalls is set.
+Tools implement interfaces.Tool; their Invoke input is *interfaces.ToolInput, not a bare map. Arguments are declared by ArgsSchema and the result is *interfaces.ToolOutput. Register tools with the Builder via Dispatcher.Tools() to get validation, call identity, and the durable replay path; bare tool calls are not written to the operation log automatically. A bare tool needs the host to confirm it is read-only in `Spec.ToolOverrides` (keyed by tool name, `Danger` required), otherwise `Build` fails; a tool with side effects must go through the Dispatcher. The confirmation replaces the tool's self-reported `Danger`, `ReadOnly`, `PermissionScope`, `UntrustedOutput` and `ConcurrentSafe`, so set `UntrustedOutput` for tools that return external content. Bare tools still get a call-time AuthorityScope check, root budget charging and taint tracking. The Dispatcher also ignores self-reported `ReadOnly` and `ConcurrentSafe`: confirm them in `DispatchConfig.MetadataOverrides`.
 
 Tool failures, argument rejections the model can revise, approval waits, and unsupported business cases must be handled separately. ReturnArgumentErrors applies only to a specific path of model-issued calls; it is not a dialog-management feature that automatically asks the user. See [Tool API](../api/TOOL_API.md).
 
@@ -129,6 +129,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "You can look up the weather and do calculations",
     Tools:        []interfaces.Tool{weatherTool, calculator},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{"get_weather": {Danger: interfaces.DangerSafe, ReadOnly: true}, "calculator": {Danger: interfaces.DangerSafe, ReadOnly: true}},
 })
 if err != nil {
     return err
@@ -154,6 +156,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
+    // host confirms read-only; tools with side effects go through a Dispatcher
+    ToolOverrides: map[string]tools.MetadataOverride{"recall_history": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
     Identity: builder.IdentityConfig{
         SessionID: "session-001",
     },
@@ -179,9 +183,27 @@ mem, err := memory.New(memory.Config{
 })
 go mem.Run(ctx, nil) // Asynchronously processes extraction tasks registered at the end of each turn; run mem.RunMaintenance if no Worker runs
 
+// memory tools write, so they go through a Dispatcher
+registry := tools.NewRegistry()
+for _, t := range mem.Tools() {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+    MetadataOverrides: map[string]tools.MetadataOverride{
+        "memory_search":  {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true},
+        "memory_save":    {Danger: interfaces.DangerLow},
+        "memory_replace": {Danger: interfaces.DangerLow},
+        "memory_forget":  {Danger: interfaces.DangerLow},
+    },
+})
+if err != nil {
+    return err
+}
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Tools:  mem.Tools(), // Optional: memory_search, memory_save, memory_replace, memory_forget
+    Tools:  d.Tools(), // Optional: memory_search, memory_save, memory_replace, memory_forget
     Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,

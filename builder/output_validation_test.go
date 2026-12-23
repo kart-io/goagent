@@ -66,7 +66,7 @@ func TestOutputValidatorRejectsEveryAnswerSource(t *testing.T) {
 				return rejection
 			}}
 			spec.ErrorHandler = func(error) error { return nil }
-			a, err := Build(context.Background(), spec)
+			a, err := Build(context.Background(), allowBare(spec))
 			require.NoError(t, err)
 			stream, err := a.AsRunnable().Stream(context.Background(), "核验")
 			require.NoError(t, err)

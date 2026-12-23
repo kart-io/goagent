@@ -46,14 +46,14 @@ func keepFilter(keep ...string) ToolFilterHook {
 func TestToolFilterNarrowsEachStep(t *testing.T) {
 	model := nativeModel(toolCalls(nativeCall("1", "search", "{}")), finalAnswer("答案"))
 	var steps []int
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", "结果"), NewMockTool("calculator", "")}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("by-step", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", "结果"), NewMockTool("calculator", "")}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: testSpec("by-step", ""), Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
 		steps = append(steps, s.Step)
 		require.Equal(t, []string{"search", "calculator"}, toolNames(s.Tools))
 		if s.Step == 0 {
 			return ToolFilterResult{Keep: []string{"search"}}, nil
 		}
 		return ToolFilterResult{Keep: []string{"calculator"}}, nil
-	}}}}})
+	}}}}}))
 	require.NoError(t, err)
 	sink := &filterSink{}
 	out, err := agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "查")
@@ -70,10 +70,10 @@ func TestToolFilterNarrowsEachStep(t *testing.T) {
 func TestToolFilterChainsInPriorityOrder(t *testing.T) {
 	model := nativeModel(finalAnswer("答案"))
 	var seen []string
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("a", ""), NewMockTool("b", ""), NewMockTool("c", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tools.HookSpec{Name: "second", Priority: 1}, Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("a", ""), NewMockTool("b", ""), NewMockTool("c", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tools.HookSpec{Name: "second", Priority: 1}, Hook: func(_ context.Context, s *ToolSelection) (ToolFilterResult, error) {
 		seen = toolNames(s.Tools)
 		return ToolFilterResult{Keep: []string{}}, nil
-	}}, {Spec: tools.HookSpec{Name: "pass"}, Hook: func(context.Context, *ToolSelection) (ToolFilterResult, error) { return ToolFilterResult{}, nil }}, {Spec: tools.HookSpec{Name: "first", Priority: -1}, Hook: keepFilter("a", "b")}}}})
+	}}, {Spec: tools.HookSpec{Name: "pass"}, Hook: func(context.Context, *ToolSelection) (ToolFilterResult, error) { return ToolFilterResult{}, nil }}, {Spec: tools.HookSpec{Name: "first", Priority: -1}, Hook: keepFilter("a", "b")}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestToolFilterModesAndFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			model := nativeModel(finalAnswer("答案"))
-			agent, err := Build(context.Background(), Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tt.spec, Hook: tt.hook}}}})
+			agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("search", ""), NewMockTool("calculator", "")}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: tt.spec, Hook: tt.hook}}}}))
 			require.NoError(t, err)
 			sink := &filterSink{}
 			_, err = agent.AsRunnable().Invoke(observe.WithObserver(context.Background(), sink), "问")
@@ -146,7 +146,7 @@ func TestToolFilterReplaysFromJournal(t *testing.T) {
 	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "filter"), store)
 	run := func(spec tools.HookSpec, hook ToolFilterHook) (*nativeEventModel, error) {
 		model := nativeModel(finalAnswer("答案"))
-		agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", "")), Identity: IdentityConfig{DurableScope: "filter"}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: spec, Hook: hook}}}})
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched(t, NewMockTool("search", ""), NewMockTool("calculator", "")), Identity: IdentityConfig{DurableScope: "filter"}, Hooks: HooksConfig{ToolFilters: []HookRule[ToolFilterHook]{{Spec: spec, Hook: hook}}}}))
 		require.NoError(t, err)
 		_, err = agent.AsRunnable().Invoke(ctx, "问")
 		return model, err

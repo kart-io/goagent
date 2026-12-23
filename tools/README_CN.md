@@ -109,6 +109,8 @@ if err != nil {
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  append(d.Tools(), spillStore.ReadTool()),
+    // ReadTool 是裸工具，由宿主确认只读
+    ToolOverrides: map[string]tools.MetadataOverride{spillStore.ReadTool().Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
 })
 
 // 宿主直接调用

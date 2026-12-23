@@ -26,7 +26,7 @@ go run ./examples/workflow
 
 ## 工具与业务效果
 
-工具实现 interfaces.Tool，其 Invoke 输入是 *interfaces.ToolInput，不是裸 map。参数由 ArgsSchema 声明，结果为 *interfaces.ToolOutput。使用 Dispatcher.Tools() 注册到 Builder，获得校验、调用身份和持久回放路径；裸工具调用不会自动写入操作日志。裸工具在调用时仍会复查 AuthorityScope 并跟踪污点：本次运行读到过不可信结果后，非 ReadOnly 的裸工具会被拒绝，除非设置 Loop.AllowTaintedUngovernedCalls。
+工具实现 interfaces.Tool，其 Invoke 输入是 *interfaces.ToolInput，不是裸 map。参数由 ArgsSchema 声明，结果为 *interfaces.ToolOutput。使用 Dispatcher.Tools() 注册到 Builder，获得校验、调用身份和持久回放路径；裸工具调用不会自动写入操作日志。裸工具必须由宿主在 `Spec.ToolOverrides`（键为工具名，`Danger` 必填）中确认只读，否则 `Build` 失败；有副作用的工具必须经 Dispatcher 接入。确认值整体替换工具自报的 `Danger`、`ReadOnly`、`PermissionScope`、`UntrustedOutput` 与 `ConcurrentSafe`，返回外部内容的工具要设 `UntrustedOutput`。裸工具在调用时仍会复查 AuthorityScope、扣减根预算并跟踪污点。Dispatcher 同样不采信自报的 `ReadOnly` 与 `ConcurrentSafe`：在 `DispatchConfig.MetadataOverrides` 中确认。
 
 工具失败、模型可修订的参数拒绝、审批等待和业务不支持要分别处理。ReturnArgumentErrors 只作用于模型调用的特定路径，不是自动询问用户的对话管理功能。详见 [Tool API](../api/TOOL_API.md)。
 
@@ -129,6 +129,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:       client,
     SystemPrompt: "你可以查询天气和做计算",
     Tools:        []interfaces.Tool{weatherTool, calculator},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{"get_weather": {Danger: interfaces.DangerSafe, ReadOnly: true}, "calculator": {Danger: interfaces.DangerSafe, ReadOnly: true}},
 })
 if err != nil {
     return err
@@ -154,6 +156,8 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
+    // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
+    ToolOverrides: map[string]tools.MetadataOverride{"recall_history": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
     Identity: builder.IdentityConfig{
         SessionID: "session-001",
     },
@@ -179,9 +183,27 @@ mem, err := memory.New(memory.Config{
 })
 go mem.Run(ctx, nil) // 异步处理每轮结束登记的抽取任务；不运行 Worker 时须运行 mem.RunMaintenance
 
+// 记忆工具含写操作，须经 Dispatcher 接入
+registry := tools.NewRegistry()
+for _, t := range mem.Tools() {
+    if err := registry.Register(t); err != nil {
+        return err
+    }
+}
+d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+    MetadataOverrides: map[string]tools.MetadataOverride{
+        "memory_search":  {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true},
+        "memory_save":    {Danger: interfaces.DangerLow},
+        "memory_replace": {Danger: interfaces.DangerLow},
+        "memory_forget":  {Danger: interfaces.DangerLow},
+    },
+})
+if err != nil {
+    return err
+}
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Tools:  mem.Tools(), // 可选：memory_search、memory_save、memory_replace、memory_forget
+    Tools:  d.Tools(), // 可选：memory_search、memory_save、memory_replace、memory_forget
     Context: builder.ContextConfig{
         SessionLog:     sessions,
         LongTermMemory: mem,
