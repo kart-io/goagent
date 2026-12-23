@@ -30,7 +30,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 **v1.0 之前（Clean Break）**
 
 1. 删除或不兼容修改一步到位：同一提交更新仓库内全部调用方、测试与文档。不加 `// Deprecated:` 标记、包装或别名，也没有缓冲期。
-2. PR 加 `breaking-change` 标签，CHANGELOG 写“破坏性变更（稳定包 X）”，含迁移步骤与原因。
+2. PR 加 `breaking-change` 标签，CHANGELOG 写“破坏性变更（稳定包 X）”，含迁移步骤与原因。带标签而未新增以“破坏性变更”或 `Breaking change` 开头的标题时 CI 失败。
 3. 稳定包被删除的导出名登记到 `scripts/apicheck/retired_api.go`，防止回流。
 
 **v1.0 起**
