@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools.InvokeUngoverned` 最后一个参数改为 `MetadataOverride`；删除 `tools.UngovernedPolicy`、`builder.LoopConfig.AllowTaintedUngovernedCalls`、`interfaces.ToolMetadata.DurableCalls`。
 - 持久 Agent 只接受 Dispatcher 返回的工具（可经 `middleware.Wrap` 包装）；自行声明日志能力的适配器与第三方包装器不再通过。
 - 插件贡献的工具不能自行授权，由宿主在组装后填写覆盖项或使用 `plugin.Dispatch`。
-- 本地工具自报的 `Danger` 只保留 `high` 与 `critical`。设了 `AuthorityScope.MaxRiskLevel` 时，自报 `safe`、`low`、`medium` 而没有覆盖项的工具会被拒绝；在 `MetadataOverrides` 中确认等级。
+- `tools.AuthorizeExposure` 新增第三个参数 `confirmed map[string]MetadataOverride`：裸工具在展示阶段与调用时按同一份元数据裁决，builder 传入 `Spec.ToolOverrides`。Dispatcher 工具（含经中间件包装的）不受它影响。迁移：直接调用方传入覆盖表或 `nil`。
+- 未确认的工具只有自报 `DangerLow` 视为放宽并清除（与未声明等价）；自报中危及以上、或无法识别的等级保留，仍受 `MaxRiskLevel` 约束。空值按 `low` 处理；要按更高等级限制某个工具，在覆盖项中确认。
 - `read_context_result`、召回与记忆检索等内置工具读取的是不可信内容，覆盖项须带 `UntrustedOutput: true`，否则污点会被清除。
 
 ### 破坏性变更（`tools/middleware`）：结果缓存只用于宿主列出的工具

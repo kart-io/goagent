@@ -8,3 +8,4 @@
 codec/json.RawMessage  alias     # core/durable、core/session、workflow、mcp/remote、llm 的签名
 codec/json.Number      alias     # tools/toolargs.Compare、IsInteger
 codec/json.Decoder     alias     # llm.LLMOptions.UnmarshalJSONFrom
+internal/execscope.DispatchedToken  identity  # tools/middleware.WrappedTool 的透传标记方法，外部无法构造或命名

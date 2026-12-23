@@ -297,7 +297,7 @@ func TestTaintReachesExposureAuthorization(t *testing.T) {
 	})
 	f := newTaintFixture(t, DispatchConfig{Authorization: provider}, interfaces.ToolMetadata{})
 	ctx, _ := taintedCtx("source:mail")
-	_, _, err := AuthorizeExposure(ctx, f.d.Tools())
+	_, _, err := AuthorizeExposure(ctx, f.d.Tools(), nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"source:mail"}, got)
 }

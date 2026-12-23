@@ -48,7 +48,7 @@ func TestSelfReportedRelaxationNeedsConfirmation(t *testing.T) {
 	}
 }
 
-// 低于高危的 Danger 是放宽声明，未确认时回到未声明。
+// 未声明按低危处理：只有自报低危回到未声明，其余等级都是收紧声明。
 func TestGovernedMetadataKeepsOnlyTightening(t *testing.T) {
 	type meta = interfaces.ToolMetadata
 	tests := []struct {
@@ -57,7 +57,8 @@ func TestGovernedMetadataKeepsOnlyTightening(t *testing.T) {
 		want meta
 	}{
 		{name: "自报低危不采信", self: meta{Danger: interfaces.DangerLow}},
-		{name: "自报中危不采信", self: meta{Danger: interfaces.DangerMedium}},
+		{name: "自报中危保留", self: meta{Danger: interfaces.DangerMedium}, want: meta{Danger: interfaces.DangerMedium}},
+		{name: "无法识别的等级保留", self: meta{Danger: "extreme"}, want: meta{Danger: "extreme"}},
 		{name: "自报高危保留", self: meta{Danger: interfaces.DangerHigh}, want: meta{Danger: interfaces.DangerHigh}},
 		{name: "自报严重保留", self: meta{Danger: interfaces.DangerCritical}, want: meta{Danger: interfaces.DangerCritical}},
 	}

@@ -25,12 +25,7 @@ import (
 // labeling it.
 func InvokeUngoverned(ctx context.Context, t interfaces.Tool, in *interfaces.ToolInput, confirmed MetadataOverride) (*interfaces.ToolOutput, error) {
 	name := t.Name()
-	// 零值表示宿主没有确认：不能当作覆盖表项，否则会清掉工具自报的 UntrustedOutput。
-	var overrides map[string]MetadataOverride
-	if confirmed != (MetadataOverride{}) {
-		overrides = map[string]MetadataOverride{name: confirmed}
-	}
-	entry := dispatchEntry{name: name, metadata: governedMetadata(interfaces.DescribeTool(t), overrides, name)}
+	entry := dispatchEntry{name: name, metadata: bareMetadata(interfaces.DescribeTool(t), confirmed, name)}
 	if denied, reason := checkAuthorityScope(ctx, name, entry.metadata); denied {
 		return nil, authDenied(name, "工具 %q 被授权作用域拒绝：%s", name, reason)
 	}
@@ -52,4 +47,13 @@ func InvokeUngoverned(ctx context.Context, t interfaces.Tool, in *interfaces.Too
 		return labeled, nil
 	}
 	return out, nil
+}
+
+// bareMetadata 合并裸工具的元数据。零值表示宿主没有确认：不能当作覆盖表项，否则会清掉工具自报的 UntrustedOutput。
+func bareMetadata(meta interfaces.ToolMetadata, confirmed MetadataOverride, name string) interfaces.ToolMetadata {
+	var overrides map[string]MetadataOverride
+	if confirmed != (MetadataOverride{}) {
+		overrides = map[string]MetadataOverride{name: confirmed}
+	}
+	return governedMetadata(meta, overrides, name)
 }

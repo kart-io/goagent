@@ -192,7 +192,7 @@ func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bo
 		var denied []tools.ExposureDenial
 		if authorize {
 			var err error
-			if offered, denied, err = tools.AuthorizeExposure(ctx, offered); err != nil {
+			if offered, denied, err = tools.AuthorizeExposure(ctx, offered, a.toolOverrides); err != nil {
 				return toolSelection{}, err
 			}
 			for _, d := range denied {

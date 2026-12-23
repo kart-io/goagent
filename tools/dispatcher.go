@@ -299,7 +299,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 }
 
 // governedMetadata 合并宿主登记值与自报元数据：收紧治理的自报值保留，放宽的
-// （只读、可并发、低于高危的风险等级）只认登记值；远程工具未登记时按最严处理。
+// （只读、可并发、低危的风险等级）只认登记值；远程工具未登记时按最严处理。
 func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
 	if o, ok := overrides[name]; ok {
 		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = o.Danger, o.ReadOnly, o.PermissionScope, o.UntrustedOutput
@@ -307,8 +307,8 @@ func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]Metadat
 		return meta
 	}
 	meta.ReadOnly, meta.ConcurrentSafe = false, false
-	// 未声明等级在设了风险上限时一律拒绝，是最严的默认值。
-	if meta.Danger != interfaces.DangerHigh && meta.Danger != interfaces.DangerCritical {
+	// 未声明按低危处理，所以只有自报低危是放宽声明。
+	if meta.Danger == interfaces.DangerLow {
 		meta.Danger = ""
 	}
 	if meta.Remote {

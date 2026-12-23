@@ -84,7 +84,7 @@ flowchart TD
 
 要点：
 
-- 元数据取 `interfaces.DescribeTool(t)` 再经 `governedMetadata`。`AuthorizeExposure` 对裸工具只取 `DescribeTool`，两者对 `Remote` 工具的风险等级不同，见第 8 节。
+- 元数据取 `interfaces.DescribeTool(t)` 再经 `governedMetadata`。`AuthorizeExposure` 对裸工具做同样的合并，见第 8 节。
 - `Remote` 工具按 Dispatcher 的默认规则处理：直接调用现有的 `governedMetadata(meta, nil, name)`（`tools/dispatcher.go:290`），视为 `DangerHigh`、非只读、`UntrustedOutput`。
 - 拒绝返回 `KindPermissionDenied`，与 Dispatcher 的 `authDenied` 相同。之后的处理沿用现有路径：开了 `ToolErrorFeedback` 就作为拒绝结果喂回模型（`builder/tool_events.go:575`），否则中止本轮。
 - 污点只记在 ctx 绑定的 `UnifiedState` 上；没有绑定就不跟踪，与 `runTaint` 相同。
@@ -151,6 +151,6 @@ flowchart TD
 1. **失败结果不吸收工具自带的 `trust` 标签**：Dispatcher 会把 `Success=false` 的结果转成错误，不会走到污点吸收；裸工具的失败结果原样交给模型。实现只在 `labelUntrusted` 真正打过标签时才吸收污点，否则失败结果自带的 `trust=untrusted` 也会留下污点。
 2. **不可信结果返回打过标签的副本**：与 Dispatcher 一致，加 `trust=untrusted`、`tool=名称`，工具返回的原始对象不修改。
 3. **预算移到检查之后扣**：原设计让 builder 先扣预算再调用 `InvokeUngoverned`，复审发现被拒的调用也会消耗额度，开了 `ToolErrorFeedback` 时模型反复重试会耗尽工具配额。改为 `InvokeUngoverned` 在检查通过后自己扣，builder 删掉原来的预留。
-4. **交给模型前与调用时的元数据不同**：`AuthorizeExposure` 对裸工具只用 `DescribeTool`，没有套 `governedMetadata`，因为它同样处理被 `middleware.Wrap` 包装的 Dispatcher 工具，再套一次会让 `MetadataOverride` 失效。结果是作用域设了 `MaxRiskLevel` 时，自报低风险的 `Remote` 裸工具仍会展示给模型，调用时才被拒。这是从严方向的不一致，不影响安全。
+4. **交给模型前与调用时用同一份元数据**：`AuthorizeExposure` 接收宿主确认表，对裸工具套用 `governedMetadata`。经 `middleware.Wrap` 包装的 Dispatcher 工具按 `execscope.IsDispatched`（只穿透 `middleware.Wrap`）识别出来后跳过，避免冲掉 Dispatcher 的 `MetadataOverride`。
 5. **自定义包装须实现 `Unwrap`**：`isDispatchedTool` 沿 `Unwrap` 链识别 Dispatcher 工具。宿主自写的包装如果不实现 `Unwrap`，里面的 Dispatcher 工具会被当成裸工具：多扣一次预算，元数据为零值（非只读），有污点后被直接拒绝而不是进入审批。`middleware.Wrap` 实现了 `Unwrap`。另外，`middleware.Wrap` 不带中间件时原样返回工具，测试里的包装须至少给一个中间件。
 6. **同一批并行调用受执行顺序影响**：先执行完的不可信工具留下污点后，同批后执行的非只读裸工具会被拒。这与 Dispatcher 在调用时检查污点的语义一致，第 5 节“多个裸工具并发”的测试因此只用只读工具。需要稳定结果的宿主应改用 Dispatcher。

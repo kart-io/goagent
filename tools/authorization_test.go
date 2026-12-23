@@ -283,7 +283,7 @@ func TestAuthorizeExposure(t *testing.T) {
 			ts := append(d.Tools(), local)
 			require.Equal(t, tt.provider != nil, ExposureAuthorized(ts))
 
-			kept, denials, err := AuthorizeExposure(context.Background(), ts)
+			kept, denials, err := AuthorizeExposure(context.Background(), ts, nil)
 			if tt.err != "" {
 				require.Nil(t, kept)
 				require.ErrorContains(t, err, tt.err)
@@ -317,7 +317,7 @@ func TestAuthorizationLayersShareProvider(t *testing.T) {
 	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "u1"}, interfaces.AuthorityScope{MaxRiskLevel: interfaces.DangerHigh})
 	require.NoError(t, err)
 
-	_, _, err = AuthorizeExposure(ctx, d.Tools())
+	_, _, err = AuthorizeExposure(ctx, d.Tools(), nil)
 	require.NoError(t, err)
 	_, err = modelCall(ctx, d, "remote", &interfaces.ToolInput{Args: map[string]any{}})
 	require.NoError(t, err)

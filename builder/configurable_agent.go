@@ -16,7 +16,6 @@ import (
 	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
-	toolmw "github.com/kart-io/goagent/tools/middleware"
 )
 
 // ConfigurableAgent is a built agent with its full configuration.
@@ -184,17 +183,7 @@ func (a *ConfigurableAgent) emitsToolEvents(name string) bool {
 
 // isDispatchedTool 判断工具是否由 tools.Dispatcher 治理。只穿透 middleware.Wrap：
 // 其他包装器可以在 Invoke 里绕过内层工具，Unwrap 不能证明调用会经过 Dispatcher。
-func isDispatchedTool(tool interfaces.Tool) bool {
-	for {
-		wrapped, ok := tool.(*toolmw.WrappedTool)
-		if !ok || wrapped == nil {
-			break
-		}
-		tool = wrapped.Unwrap()
-	}
-	_, ok := tool.(execscope.DispatchedTool)
-	return ok
-}
+func isDispatchedTool(tool interfaces.Tool) bool { return execscope.IsDispatched(tool) }
 
 // callTool 保留工具状态，供直接返回路径校验成功标志。
 func (a *ConfigurableAgent) callTool(ctx context.Context, call ToolCall) (*interfaces.ToolOutput, error) {
