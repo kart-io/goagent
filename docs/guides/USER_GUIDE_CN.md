@@ -131,7 +131,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "你可以查询天气和做计算",
     Tools:        []interfaces.Tool{weatherTool, calculator},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{"get_weather": {Danger: interfaces.DangerSafe, ReadOnly: true}, "calculator": {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{"get_weather": {Danger: interfaces.DangerLow, ReadOnly: true}, "calculator": {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 if err != nil {
     return err
@@ -159,7 +159,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{"recall_history": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{"recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Identity: builder.IdentityConfig{
         SessionID: "session-001",
     },
@@ -194,7 +194,7 @@ for _, t := range mem.Tools() {
 }
 d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
     MetadataOverrides: map[string]tools.MetadataOverride{
-        "memory_search":  {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true},
+        "memory_search":  {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true},
         "memory_save":    {Danger: interfaces.DangerLow},
         "memory_replace": {Danger: interfaces.DangerLow},
         "memory_forget":  {Danger: interfaces.DangerLow},

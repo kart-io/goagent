@@ -18,7 +18,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "You are a professional data analyst",
     Tools:        []interfaces.Tool{calculatorTool, searchTool},
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}, searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}, searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Middleware:   []middleware.Middleware{middleware.NewTimingMiddleware()},
     Identity: builder.IdentityConfig{
         SessionID: "session-001",

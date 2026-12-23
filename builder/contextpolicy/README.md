@@ -34,7 +34,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload is also the read_context_result tool
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Compaction: compaction,
     Context: builder.ContextConfig{
         Offloads:   []*contextpolicy.Offload{offload},

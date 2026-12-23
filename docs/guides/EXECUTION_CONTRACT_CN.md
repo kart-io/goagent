@@ -15,7 +15,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -135,7 +135,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
@@ -180,6 +180,12 @@ agent, err := builder.Build(ctx, builder.Spec{
 新增预算限制、只读运行诊断、两阶段工具准入及有界异步观察。
 
 接口与迁移细节见 [扩展契约](EXTENSION_CONTRACT_CN.md) 和 [执行治理指南](EXECUTION_GOVERNANCE_CN.md)。旧同步入口已删除，完整结果统一通过 `AsRunnable().Invoke` 收集，迁移见[快速入门](QUICKSTART_CN.md#旧接口迁移)。
+
+## 结果未知与租约隔离
+
+租约隔离只保护持久记录：丢失租约的一方不能覆盖它。它不能阻止外部副作用发生两次，持久执行也不是 exactly-once。
+
+调用可能生效也可能没生效时（如请求发出后超时），返回包装了 `durable.ErrEffectUnknown` 的错误。处理这类记录用 `OperationPolicy.Reconcile`：按派生的执行键查询副作用；查到则直接记为完成、不再执行，返回错误则记录不变。只有副作用可以安全重复时才设 `RetryInterrupted`。
 
 ## 最终结果验收
 

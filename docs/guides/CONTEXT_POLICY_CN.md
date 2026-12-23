@@ -18,7 +18,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{searchTool, offload}, // 读取工具即 offload 本身；持久运行与其他工具一起经 Dispatcher
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations: 12,
     },
@@ -64,7 +64,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "recall_history": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Compaction: compaction,
     Context: builder.ContextConfig{
         SessionLog: sessions,

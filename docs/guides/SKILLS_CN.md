@@ -95,7 +95,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: promptSelectedByHost,
     Tools:        []interfaces.Tool{tool},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{tool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{tool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 ```
 

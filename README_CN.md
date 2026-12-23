@@ -157,7 +157,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "你可以查询天气。",
     Tools:        []interfaces.Tool{weather},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{weather.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{weather.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        6, // 包含最终回答
         MaxRequestRecoveries: 3,

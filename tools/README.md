@@ -111,7 +111,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  append(d.Tools(), spillStore.ReadTool()),
     // ReadTool is bare, so the host confirms it read-only
-    ToolOverrides: map[string]tools.MetadataOverride{spillStore.ReadTool().Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{spillStore.ReadTool().Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
 })
 
 // Direct call by the host

@@ -49,7 +49,7 @@ flowchart TD
 | Builder 循环 + Dispatcher 工具 | 是 | 是 | 是 | 是 | 是 |
 | Builder 循环 + 裸工具 | 交给模型前和调用时检查 `AuthorityScope`（调用时检查为审计后新增） | 是 | 否 | 是（审计后新增） | 是 |
 | `HandoffTools`，注册到 Dispatcher | 是，并收窄成员权限 | 是 | 是 | 是 | 是 |
-| `HandoffTools`，直接交给 Agent | 同裸工具，但仍收窄成员权限 | 是 | 否 | 是（审计后新增） | 是 |
+| `HandoffTools`，直接交给 Agent | 不支持：它不是只读工具，`Build` 要求裸工具确认 `ReadOnly`，须注册到 Dispatcher | — | — | — | — |
 | Graph / DurableGraph 节点 | 看宿主 | 看宿主 | 仅 DurableGraph 的 `ApprovalNodes` | 看宿主 | 是 |
 | `Sequential` / `Loop` / `RouterSupervisor` / `ParallelStep` | 不收窄 | 看成员 | 仅用 DurableGraph 运行时的 `ApprovalNodes` | 看成员 | 底层图有事件 |
 

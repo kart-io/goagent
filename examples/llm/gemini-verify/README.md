@@ -54,7 +54,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{lookupTool},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop:   builder.LoopConfig{MaxIterations: 3},
 })
 if err != nil { return err }

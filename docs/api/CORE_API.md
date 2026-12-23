@@ -85,7 +85,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "你是一个有帮助的助手",
     Tools:        []interfaces.Tool{calculatorTool},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
-    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{calculatorTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop:         builder.LoopConfig{MaxIterations: 5, MaxRequestRecoveries: 3},
     Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{

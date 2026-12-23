@@ -69,7 +69,7 @@ return builder.Build(ctx, builder.Spec{
     SystemPrompt: "You are a customer support assistant",
     Tools:        []interfaces.Tool{searchTool, offload}, // offload is itself a read tool and must be registered too
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{searchTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}, "read_context_result": {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        12,
         ParallelToolCalls:    4,

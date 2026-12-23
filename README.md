@@ -157,7 +157,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     SystemPrompt: "You can look up the weather.",
     Tools:        []interfaces.Tool{weather},
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{weather.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{weather.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         MaxIterations:        6, // includes the final answer
         MaxRequestRecoveries: 3,

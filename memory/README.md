@@ -45,7 +45,7 @@ for _, t := range mem.Tools() {
 }
 d, err := tools.NewDispatcher(registry, tools.DispatchConfig{
     MetadataOverrides: map[string]tools.MetadataOverride{
-        "memory_search":  {Danger: interfaces.DangerSafe, ReadOnly: true, UntrustedOutput: true},
+        "memory_search":  {Danger: interfaces.DangerLow, ReadOnly: true, UntrustedOutput: true},
         "memory_save":    {Danger: interfaces.DangerLow},
         "memory_replace": {Danger: interfaces.DangerLow},
         "memory_forget":  {Danger: interfaces.DangerLow},

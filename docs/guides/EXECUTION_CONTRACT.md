@@ -15,7 +15,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{lookupTool.Name(): {Danger: interfaces.DangerLow, ReadOnly: true}},
 })
 if err != nil { return err }
 runnable := agent.AsRunnable()
@@ -135,7 +135,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Tools:  []interfaces.Tool{orderStatusTool},
     // host confirms read-only; tools with side effects go through a Dispatcher
-    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerSafe, ReadOnly: true}},
+    ToolOverrides: map[string]tools.MetadataOverride{"order_status": {Danger: interfaces.DangerLow, ReadOnly: true}},
     Loop: builder.LoopConfig{
         ReturnDirectTools: []string{"order_status"},
         MaxIterations:     1,
@@ -180,6 +180,12 @@ The root budget applies to all execution entries of the Builder.
 Adds budget limits, read-only run diagnostics, two-phase tool admission and bounded asynchronous observation.
 
 For interfaces and migration details see the [Extension Contract](EXTENSION_CONTRACT.md) and the [Execution Governance guide](EXECUTION_GOVERNANCE.md). The old synchronous entry has been removed; full results are collected uniformly through `AsRunnable().Invoke`; for migration see the [Quickstart](QUICKSTART.md#migrating-from-legacy-apis).
+
+## Unknown Effects and Fencing
+
+Lease fencing protects the stored durable records only: a holder that lost its lease cannot overwrite them. It does not stop an external side effect from happening twice, and durable execution is not exactly-once.
+
+Return `durable.ErrEffectUnknown` (wrapped) when a call may or may not have taken effect, for example a timeout after the request was sent. To resolve such a record, set `OperationPolicy.Reconcile` to look the effect up by the derived execution key: when it reports found, the record is completed without running again; when it returns an error, the record is unchanged. Set `RetryInterrupted` only if the effect is safe to repeat.
 
 ## Final Result Acceptance
 
