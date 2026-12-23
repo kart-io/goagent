@@ -25,7 +25,7 @@ The first function in the list is the outermost. The old `ToolMiddleware/BaseToo
 ```go
 wrapped := middleware.Wrap(tool,
     middleware.Logging(),
-    middleware.Caching(),
+    middleware.Caching(middleware.WithReadOnlyTools(tool.Name())),
     middleware.RateLimit(middleware.WithQPS(10)),
 )
 ```

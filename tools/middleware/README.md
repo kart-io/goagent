@@ -17,6 +17,7 @@ import (
 
 cachingMW := middleware.NewCachingMiddleware(
     middleware.WithTTL(10*time.Minute),
+    middleware.WithReadOnlyTools(myTool.Name()),
     middleware.WithCacheMaxEntries(1000),
 )
 
@@ -55,7 +56,7 @@ func Audit(log func(string, ...any)) middleware.ToolMiddlewareFunc {
 | `Logging(opts...)`, `NewLoggingMiddleware` | Logs tool name, CallerID, TraceID, duration and errors |
 | `WithContextLogger`, `WithInputLogging`, `WithOutputLogging`, `WithMaxArgBytes` | Logging options |
 | `Caching(opts...)`, `NewCachingMiddleware` | Caches successful results; `GetStats()` returns hits and misses |
-| `WithResultCache`, `WithTTL`, `WithCacheMaxEntries`, `WithCacheKeyFunc`, `WithCacheContextLogger` | Caching options |
+| `WithResultCache`, `WithTTL`, `WithCacheMaxEntries`, `WithReadOnlyTools`, `WithCacheKeyFunc`, `WithCacheContextLogger` | Caching options |
 | `ResultCache` | Result store interface; any `cache.Cache` satisfies it |
 | `RateLimit(opts...)`, `NewRateLimitMiddleware` | Token bucket limit; `GetStats()` returns allowed and rejected counts |
 | `WithQPS`, `WithBurst`, `WithPerToolRateLimit`, `WithRateLimitKey`, `WithWaitTimeout`, `WithRateLimitContextLogger` | Rate limit options |
@@ -65,7 +66,7 @@ func Audit(log func(string, ...any)) middleware.ToolMiddlewareFunc {
 - `Wrap` with no middleware returns the original tool. A nil middleware, or one that returns a nil invoker, panics with an `errors.KindInvalidConfig` error at assembly time.
 - `WrappedTool` forwards the original tool's `Descriptor()` (`interfaces.ToolMetadata`) unchanged. Behavioral interfaces such as `DurablePolicyProvider` and `ValidatableTool` are not forwarded.
 - Logging: without `WithContextLogger`, records go to `logging.Default()` (`slog.Default()`); passing nil disables logging. Arguments and results are not logged unless enabled; serialized arguments are truncated at 1024 bytes by default. Errors and outputs pass through unchanged, except that the logged error text has URL query strings and credentials redacted and a non-nil output gets `Metadata["execution_time"]` (milliseconds).
-- Caching: only tools whose own `interfaces.DescribeTool` metadata declares `ReadOnly` are cached (read once in `Wrap`; Dispatcher registration overrides are not seen); other tools, and calls with neither a session ID nor a `CallerID`, always run and count neither hits nor misses. Only results with `err == nil` and `Success == true` are stored. Without a store, a built-in in-memory cache is used; `TTL` 0 means no expiry and `MaxEntries` 0 means no cap, so set a cap when keys come from model input. Keys are scoped by the session ID from `tools.WithSessionID` and by `ToolInput.CallerID`; the default key ignores arguments starting with `__`. A hit returns a copy with `Metadata["cache_hit"]` and `Metadata["cached"]` set to true, without calling inner layers. `ResultCache` values are `*interfaces.ToolOutput` copies, so the store must be in-process.
+- Caching: only tools the host lists by name in `WithReadOnlyTools` are cached (a tool's own `ReadOnly` metadata is not trusted); other tools, and calls with neither a session ID nor a `CallerID`, always run and count neither hits nor misses. Only results with `err == nil` and `Success == true` are stored. Without a store, a built-in in-memory cache is used; `TTL` 0 means no expiry and `MaxEntries` 0 means no cap, so set a cap when keys come from model input. Keys are scoped by the session ID from `tools.WithSessionID` and by `ToolInput.CallerID`; the default key ignores arguments starting with `__`. A hit returns a copy with `Metadata["cache_hit"]` and `Metadata["cached"]` set to true, without calling inner layers. `ResultCache` values are `*interfaces.ToolOutput` copies, so the store must be in-process.
 - RateLimit: defaults are 10 QPS, burst 20, one global limiter, and no waiting. Rejections return a retryable error with kind `errors.KindRateLimited`. `WithWaitTimeout(d)` with `d > 0` waits up to `d` for a token; if the caller's context ends while waiting, the caller's context error is returned and the call is not counted as rejected. `WithRateLimitKey(key)` gives each caller key (for example the Principal subject or tenant from ctx) its own bucket, and combined with `WithPerToolRateLimit` one bucket per caller and tool; calls with an empty key share one bucket. Buckets that have fully refilled are reclaimed, so memory grows with the keys seen within one refill window (`Burst/QPS`), not with all keys ever seen; with a very low QPS that window is long.
 - Put caching outside rate limiting so cache hits do not consume quota.
 

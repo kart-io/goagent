@@ -85,6 +85,7 @@ defer c.Close()
 cachedTool := middleware.Wrap(originalTool, middleware.Caching(
     middleware.WithResultCache(c),
     middleware.WithTTL(10*time.Minute),
+    middleware.WithReadOnlyTools(originalTool.Name()),
 ))
 result, err := cachedTool.Invoke(ctx, input)
 ```

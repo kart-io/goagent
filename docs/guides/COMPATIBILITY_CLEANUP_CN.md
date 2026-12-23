@@ -25,7 +25,7 @@ func Wrap(tool interfaces.Tool, middlewares ...ToolMiddlewareFunc) interfaces.To
 ```go
 wrapped := middleware.Wrap(tool,
     middleware.Logging(),
-    middleware.Caching(),
+    middleware.Caching(middleware.WithReadOnlyTools(tool.Name())),
     middleware.RateLimit(middleware.WithQPS(10)),
 )
 ```

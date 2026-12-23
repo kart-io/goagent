@@ -14,7 +14,7 @@ import (
 func TestDesignMiddlewareObjectUsesWrap(t *testing.T) {
 	tool := &mockToolForWrapper{name: "cache_object"}
 	ctx := tools.WithSessionID(context.Background(), "s")
-	wrapped := middleware.Wrap(tool, middleware.NewCachingMiddleware().Wrap)
+	wrapped := middleware.Wrap(tool, middleware.NewCachingMiddleware(middleware.WithReadOnlyTools("cache_object")).Wrap)
 	in := &interfaces.ToolInput{Args: map[string]any{"value": "同一请求"}}
 	_, err := wrapped.Invoke(ctx, in)
 	require.NoError(t, err)

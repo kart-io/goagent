@@ -13,7 +13,7 @@ import (
 //
 //	wrapped := middleware.Wrap(tool,
 //	    middleware.Logging(),
-//	    middleware.Caching(middleware.WithTTL(5*time.Minute)),
+//	    middleware.Caching(middleware.WithTTL(5*time.Minute), middleware.WithReadOnlyTools(tool.Name())),
 //	    middleware.RateLimit(middleware.WithQPS(10)),
 //	)
 type WrappedTool struct {

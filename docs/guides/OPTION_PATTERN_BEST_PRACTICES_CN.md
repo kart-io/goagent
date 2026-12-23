@@ -21,6 +21,7 @@ client, err := providers.NewOpenAIWithOptions(
 
 cached := middleware.NewCachingMiddleware(
     middleware.WithTTL(10*time.Minute),
+    middleware.WithReadOnlyTools("search"),
 )
 ```
 

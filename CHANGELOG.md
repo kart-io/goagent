@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 本地工具自报的 `Danger` 只保留 `high` 与 `critical`。设了 `AuthorityScope.MaxRiskLevel` 时，自报 `safe`、`low`、`medium` 而没有覆盖项的工具会被拒绝；在 `MetadataOverrides` 中确认等级。
 - `read_context_result`、召回与记忆检索等内置工具读取的是不可信内容，覆盖项须带 `UntrustedOutput: true`，否则污点会被清除。
 
+### 破坏性变更（`tools/middleware`）：结果缓存只用于宿主列出的工具
+
+- `Caching` 不再按工具自报的 `ReadOnly` 决定是否缓存；新增 `WithReadOnlyTools(names...)` 与 `CachingConfig.ReadOnlyTools`。未列出的工具每次都执行。
+- 迁移：把原先依赖缓存的只读工具名传给 `WithReadOnlyTools`。
+
 ### 破坏性变更（`core/durable`）：租约丢失会取消持锁方的 context
 
 - `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 把它并入返回错误。

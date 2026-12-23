@@ -21,7 +21,7 @@ func TestCachingZeroTTLAndCapacityAreUnlimited(t *testing.T) {
 		{"显式上限", []CachingOption{WithCacheMaxEntries(5)}, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewCachingMiddleware(tc.opts...)
+			m := NewCachingMiddleware(append(tc.opts, WithReadOnlyTools("test_tool", "lookup"))...)
 			require.Zero(t, m.config.TTL, "旧默认 5 分钟")
 			wrapped := m.Wrap(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				return &interfaces.ToolOutput{Success: true, Result: "r"}, nil

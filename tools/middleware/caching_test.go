@@ -21,7 +21,7 @@ func TestCachingMiddleware_Basic(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware()
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"))
 
 	callCount := 0
 	invoker := func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -65,7 +65,7 @@ func TestCachingMiddleware_DifferentArgs(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware()
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"))
 
 	callCount := 0
 	invoker := func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -110,7 +110,7 @@ func TestCachingMiddleware_OnlySuccessIsCached(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware()
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"))
 
 	callCount := 0
 	invoker := func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -154,8 +154,8 @@ func TestCachingMiddleware_TTL(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware(
-		WithTTL(50 * time.Millisecond), // 50ms TTL
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"),
+		WithTTL(50*time.Millisecond), // 50ms TTL
 	)
 
 	callCount := 0
@@ -201,7 +201,7 @@ func TestCachingMiddleware_CustomCache(t *testing.T) {
 
 	customCache := cache.NewSimpleCache(5 * time.Minute)
 	t.Cleanup(customCache.Close)
-	middleware := NewCachingMiddleware(
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"),
 		WithResultCache(customCache),
 	)
 
@@ -242,7 +242,7 @@ func TestCachingStoreSelection(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			require.NoError(t, store.Clear(cacheCtx()))
 			calls := 0
-			wrapped := NewCachingMiddleware(c.opts...).Wrap(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			wrapped := NewCachingMiddleware(append(c.opts, WithReadOnlyTools("test_tool", "lookup"))...).Wrap(newReadOnlyMockTool(), func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				calls++
 				return &interfaces.ToolOutput{Result: "r", Success: true}, nil
 			})
@@ -267,7 +267,7 @@ func TestCachingMiddleware_CustomKeyFunc(t *testing.T) {
 		return "custom_key"
 	}
 
-	middleware := NewCachingMiddleware(
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"),
 		WithCacheKeyFunc(customKeyFunc),
 	)
 
@@ -358,7 +358,7 @@ func TestCachingMiddleware_Concurrent(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware()
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"))
 
 	var callCount int
 	var mu sync.Mutex
@@ -409,7 +409,7 @@ func TestCachingMiddleware_CacheHitDoesNotCallNext(t *testing.T) {
 	ctx := cacheCtx()
 	tool := newReadOnlyMockTool()
 
-	middleware := NewCachingMiddleware()
+	middleware := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"))
 
 	callCount := 0
 	invoker := func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -450,7 +450,7 @@ func TestCachingMiddleware_ExactArgumentsDoNotCollide(t *testing.T) {
 	invoker := func(_ context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true, Result: input.Args["id"]}, nil
 	}
-	wrapped := NewCachingMiddleware().Wrap(newReadOnlyMockTool(), invoker)
+	wrapped := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup")).Wrap(newReadOnlyMockTool(), invoker)
 	for _, id := range []string{"9007199254740992", "9007199254740993"} {
 		args, ok := toolargs.Parse(`{"id":` + id + `}`)
 		require.True(t, ok)
@@ -468,7 +468,7 @@ func TestCachingIsolatesSessionsAndCallers(t *testing.T) {
 		calls++
 		return &interfaces.ToolOutput{Success: true, Result: in.CallerID}, nil
 	}
-	invoke := NewCachingMiddleware().Wrap(tool, next)
+	invoke := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup")).Wrap(tool, next)
 	run := func(session, caller string) {
 		ctx := tools.WithSessionID(context.Background(), session)
 		_, err := invoke(ctx, &interfaces.ToolInput{CallerID: caller, Args: map[string]any{"q": "同一参数"}})
@@ -492,7 +492,7 @@ func TestCachingIsolatesTenantsSubjectsAndDelegationChains(t *testing.T) {
 		p, _ := interfaces.PrincipalFrom(ctx)
 		return &interfaces.ToolOutput{Success: true, Result: p.TenantID + "/" + p.Subject + "/" + strings.Join(p.DelegationChain, ">")}, nil
 	}
-	invoke := NewCachingMiddleware().Wrap(tool, next)
+	invoke := NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup")).Wrap(tool, next)
 
 	alice := interfaces.Principal{TenantID: "t1", Subject: "alice"}
 	steps := []struct {

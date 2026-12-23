@@ -89,7 +89,7 @@ func TestCleanupFunctionalMiddlewareErrorBoundaries(t *testing.T) {
 func TestCleanupLoggingCacheAndRateLimitCompose(t *testing.T) {
 	tool := &mockToolForWrapper{name: "实际组合"}
 	ctx := tools.WithSessionID(context.Background(), "组合会话")
-	caching := middleware.NewCachingMiddleware()
+	caching := middleware.NewCachingMiddleware(middleware.WithReadOnlyTools("实际组合"))
 	limit := middleware.NewRateLimitMiddleware(middleware.WithQPS(0), middleware.WithBurst(1))
 	wrapped := middleware.Wrap(tool, middleware.Logging(middleware.WithContextLogger(nil)), caching.Wrap, limit.Wrap)
 	input := &interfaces.ToolInput{Args: map[string]interface{}{"value": "甲"}}
@@ -180,7 +180,7 @@ func TestWrap_SingleFunctionalMiddleware(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 使用缓存中间件
-	cachingMW := middleware.Caching()
+	cachingMW := middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup"))
 	wrapped := middleware.Wrap(tool, cachingMW)
 
 	input := &interfaces.ToolInput{
@@ -208,7 +208,7 @@ func TestWrap_MultipleFunctionalMiddleware(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 应用多个中间件：缓存 + 限流
-	cachingMW := middleware.Caching()
+	cachingMW := middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup"))
 	rateLimitMW := middleware.RateLimit(
 		middleware.WithQPS(10),
 		middleware.WithBurst(5),
@@ -248,7 +248,7 @@ func TestWrap_StatefulWrap(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 使用接口式中间件
-	cachingMW := middleware.NewCachingMiddleware()
+	cachingMW := middleware.NewCachingMiddleware(middleware.WithReadOnlyTools("test_tool", "lookup"))
 
 	// 创建一个包装器，将 CachingMiddleware.Wrap 转换为接口
 	wrapped := middleware.Wrap(tool, cachingMW.Wrap)
@@ -272,7 +272,7 @@ func TestWrap_StatefulWrap(t *testing.T) {
 // TestWrap_ToolMetadata 测试工具元数据保留
 func TestWrap_ToolMetadata(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
-	wrapped := middleware.Wrap(tool, middleware.Caching())
+	wrapped := middleware.Wrap(tool, middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup")))
 
 	// 验证工具元数据
 	assert.Equal(t, "test_tool", wrapped.Name())
@@ -283,7 +283,7 @@ func TestWrap_ToolMetadata(t *testing.T) {
 // TestWrap_Unwrap 测试 Unwrap 方法
 func TestWrap_Unwrap(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
-	wrapped := middleware.Wrap(tool, middleware.Caching())
+	wrapped := middleware.Wrap(tool, middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup")))
 
 	// 尝试类型断言获取原始工具
 	if mw, ok := wrapped.(*middleware.WrappedTool); ok {
@@ -301,7 +301,7 @@ func TestWrap_CachingEffectiveness(t *testing.T) {
 
 	wrapped := middleware.Wrap(
 		tool,
-		middleware.Caching(
+		middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup"),
 			middleware.WithTTL(1*time.Second),
 		),
 	)
@@ -363,7 +363,7 @@ func TestWrap_Concurrent(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
 	wrapped := middleware.Wrap(
 		tool,
-		middleware.Caching( // LRU cache is thread-safe
+		middleware.Caching(middleware.WithReadOnlyTools("test_tool", "lookup"), // LRU cache is thread-safe
 			middleware.WithTTL(1*time.Minute),
 		),
 		middleware.RateLimit(
@@ -419,7 +419,7 @@ func TestWrap_MixedTypes(t *testing.T) {
 	tool := &mockToolForWrapper{name: "test_tool"}
 
 	// 混合使用函数式中间件
-	cachingMW := middleware.NewCachingMiddleware()
+	cachingMW := middleware.NewCachingMiddleware(middleware.WithReadOnlyTools("test_tool", "lookup"))
 	rateLimitMW := middleware.RateLimit(middleware.WithQPS(10), middleware.WithBurst(5))
 
 	wrapped := middleware.Wrap(

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,9 @@ type ResultCache interface {
 
 // CachingConfig is the caching middleware configuration.
 type CachingConfig struct {
+	// ReadOnlyTools names the tools the host confirms as read-only; only their
+	// results are cached. A tool's own ReadOnly claim is ignored.
+	ReadOnlyTools []string `json:"read_only_tools,omitempty"`
 	// Store holds cached results; when nil a built-in in-memory cache is used.
 	Store ResultCache `json:"-"`
 	// TTL is how long a cached result stays valid; 0 means it never expires
@@ -48,6 +52,14 @@ type CachingConfig struct {
 
 // CachingOption is a caching middleware option.
 type CachingOption func(*CachingConfig)
+
+// WithReadOnlyTools confirms tools as cacheable; see
+// CachingConfig.ReadOnlyTools.
+func WithReadOnlyTools(names ...string) CachingOption {
+	return func(cfg *CachingConfig) {
+		cfg.ReadOnlyTools = append(cfg.ReadOnlyTools, names...)
+	}
+}
 
 // WithResultCache sets the result store; see CachingConfig.Store.
 func WithResultCache(c ResultCache) CachingOption {
@@ -97,8 +109,8 @@ type cachingStats struct {
 // successful tool execution results, using a configurable TTL (time to live)
 // and cache key generation function.
 //
-// Only tools whose interfaces.ToolMetadata declares ReadOnly are cached; other
-// tools are passed through, since replaying a write's result would skip the
+// Only tools listed in CachingConfig.ReadOnlyTools are cached; other tools are
+// passed through, since replaying a write's result would skip the
 // write. A call with neither a session ID (tools.WithSessionID) nor a
 // ToolInput.CallerID is also passed through: its caller cannot be told apart,
 // so its result must not be shared. Pass-through calls count neither hits nor
@@ -107,6 +119,7 @@ type cachingStats struct {
 // Example:
 //
 //	cachingMW := Caching(
+//	    WithReadOnlyTools("lookup_order"),
 //	    WithResultCache(myCache),
 //	    WithTTL(10 * time.Minute),
 //	)
@@ -149,7 +162,7 @@ func NewCachingMiddleware(opts ...CachingOption) *CachingMiddleware {
 // It returns a new ToolInvoker that returns the cached result directly on a
 // cache hit without calling the actual tool, avoiding unnecessary computation.
 func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInvoker {
-	if !interfaces.DescribeTool(tool).ReadOnly {
+	if !slices.Contains(m.config.ReadOnlyTools, tool.Name()) {
 		return next
 	}
 	return func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {

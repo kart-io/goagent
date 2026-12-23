@@ -44,7 +44,7 @@ func TestContextLoggerOptions(t *testing.T) {
 		{
 			name: "缓存",
 			build: func(l *slog.Logger) ToolInvoker {
-				return NewCachingMiddleware(WithCacheContextLogger(l)).Wrap(newReadOnlyMockTool(), succeed)
+				return NewCachingMiddleware(WithReadOnlyTools("test_tool", "lookup"), WithCacheContextLogger(l)).Wrap(newReadOnlyMockTool(), succeed)
 			},
 			want: []string{"level=DEBUG msg=工具缓存未命中 tool=test_tool", "level=DEBUG msg=工具缓存命中 tool=test_tool"},
 		},

@@ -29,7 +29,7 @@ func newReadOnlyMockTool() *describedMockTool {
 // cacheCtx 带会话 ID，使调用具备缓存作用域。
 func cacheCtx() context.Context { return tools.WithSessionID(context.Background(), "cache-session") }
 
-// 缓存只服务声明只读、且能确定作用域（会话或调用者）的调用；写工具和无主调用每次都真正执行。
+// 缓存只服务宿主确认只读、且能确定作用域（会话或调用者）的调用；写工具和无主调用每次都真正执行。
 func TestCachingSkipsWritesAndUnscopedCalls(t *testing.T) {
 	readOnly := &describedMockTool{mockTool: mockTool{name: "lookup"}, meta: interfaces.ToolMetadata{ReadOnly: true}}
 	cases := []struct {
@@ -42,13 +42,14 @@ func TestCachingSkipsWritesAndUnscopedCalls(t *testing.T) {
 		{name: "只读且有会话命中缓存", tool: readOnly, session: "s1", calls: 1},
 		{name: "只读且有调用者命中缓存", tool: readOnly, caller: "alice", calls: 1},
 		{name: "无会话无调用者不缓存", tool: readOnly, calls: 2},
-		{name: "未声明只读不缓存", tool: &mockTool{name: "update"}, session: "s1", calls: 2},
+		{name: "宿主未确认不缓存", tool: &mockTool{name: "update"}, session: "s1", calls: 2},
+		{name: "仅自报只读不缓存", tool: &describedMockTool{mockTool: mockTool{name: "claimed"}, meta: interfaces.ToolMetadata{ReadOnly: true}}, session: "s1", calls: 2},
 		{name: "幂等写工具也不缓存", tool: &describedMockTool{mockTool: mockTool{name: "upsert"}, meta: interfaces.ToolMetadata{Idempotent: true}}, session: "s1", calls: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			invoke := NewCachingMiddleware().Wrap(tc.tool, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			invoke := NewCachingMiddleware(WithReadOnlyTools("lookup")).Wrap(tc.tool, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 				calls++
 				return &interfaces.ToolOutput{Success: true, Result: "r"}, nil
 			})
