@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-23
+
 ### 修复（`management`）：遗留的命令不再卡住整个命令队列
 
 命令指向的记录已不存在时（例如宿主直接改过存储），工作器每轮都停在这条命令上，之后的命令永远不执行。现在会话命令转入 `attention`、任务记录缺失的 `applying` 命令转为 `conflict`，队列继续处理，并通过 `Config.Report` 上报一次（`session_apply` / `recover`）。所属会话已删除的命令无法再重置，会保留在存储里。
@@ -2887,7 +2889,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.79.2...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.80.0...HEAD
+[0.80.0]: https://github.com/kart-io/goagent/compare/v0.79.2...v0.80.0
 [0.79.2]: https://github.com/kart-io/goagent/compare/v0.79.1...v0.79.2
 [0.79.1]: https://github.com/kart-io/goagent/compare/v0.79.0...v0.79.1
 [0.79.0]: https://github.com/kart-io/goagent/compare/v0.78.0...v0.79.0
