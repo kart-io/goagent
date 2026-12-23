@@ -53,16 +53,16 @@ type checkedScope struct {
 	ns    string
 }
 
-func (s *checkedScope) Lock(ctx context.Context, id string) (func() error, error) {
-	unlock, err := s.Store.Lock(ctx, id)
+func (s *checkedScope) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
+	ctx, unlock, err := s.Store.Lock(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	k := s.ns + "|" + id
 	s.owner.mu.Lock()
 	s.owner.held[k]++
 	s.owner.mu.Unlock()
-	return func() error {
+	return ctx, func() error {
 		s.owner.mu.Lock()
 		s.owner.held[k]--
 		s.owner.unlocked++

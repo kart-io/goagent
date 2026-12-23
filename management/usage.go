@@ -18,11 +18,11 @@ type usageSnapshot struct {
 	snapshots map[string]*durable.Snapshot
 }
 
-func (s *usageSnapshot) Lock(context.Context, string) (func() error, error) {
+func (s *usageSnapshot) Lock(ctx context.Context, _ string) (context.Context, func() error, error) {
 	if err := s.ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() error { return nil }, nil
+	return ctx, func() error { return nil }, nil
 }
 
 func cloneUsageSnapshot(snapshot *durable.Snapshot) *durable.Snapshot {

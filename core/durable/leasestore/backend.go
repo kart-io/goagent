@@ -68,8 +68,11 @@ type Backend interface {
 	ReleaseLease(ctx context.Context, l Lease) error
 
 	// RenewLeases extends the leases whose token still matches to now+ttl and
-	// ignores the rest. The batch need not be atomic.
-	RenewLeases(ctx context.Context, leases []Lease, ttl time.Duration) error
+	// returns the others, including leases that no longer exist, in lost. An
+	// expired lease whose token still matches is extended, not lost. A non-nil
+	// error means the outcome is unknown and lost is ignored; the batch need
+	// not be atomic.
+	RenewLeases(ctx context.Context, leases []Lease, ttl time.Duration) (lost []Lease, err error)
 
 	// DeleteExpiredLeases deletes leases expired for longer than grace.
 	DeleteExpiredLeases(ctx context.Context, grace time.Duration) error

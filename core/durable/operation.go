@@ -289,10 +289,11 @@ func InspectOperation(ctx context.Context, id string) (record *OperationRecord, 
 	if store == nil || key == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "operation journal, parent key and ID required")
 	}
-	unlock, err := store.Lock(ctx, OperationStorageID(key))
+	lockCtx, unlock, err := store.Lock(ctx, OperationStorageID(key))
 	if err != nil {
 		return nil, err
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	return loadOperation(ctx, store, key, id)
 }
@@ -346,30 +347,35 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		return nil, err
 	}
 	key := ChildKey(ExecutionKey(ctx), id)
-	childCtx := ctx
-	if key != "" {
-		childCtx = WithExecutionKey(ctx, key)
-	}
 	store := JournalStore(ctx)
 	if store != nil && ExecutionKey(ctx) == "" {
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "durable: 已绑定 Journal Store 但缺少 ExecutionKey（请使用 execution.Scope.Bind 或 durable.WithExecutionKey）")
 	}
 	replayOnly, _ := ctx.Value(replayOnlyContext{}).(bool)
-	childCtx = context.WithValue(childCtx, waitableContext{}, policy.Resumable && store != nil && key != "")
-	childCtx = context.WithValue(childCtx, interruptHostContext{}, false)
+	// 执行体的 ctx 必须在拿到锁之后从锁 ctx 派生，否则收不到租约丢失的取消。
+	childOf := func(base context.Context) context.Context {
+		if key != "" {
+			base = WithExecutionKey(base, key)
+		}
+		base = context.WithValue(base, waitableContext{}, policy.Resumable && store != nil && key != "")
+		return context.WithValue(base, interruptHostContext{}, false)
+	}
 	if store == nil || key == "" {
 		if replayOnly {
 			return nil, ErrReplayOnly
 		}
-		value, e := run(childCtx)
+		value, e := run(childOf(ctx))
 		return &OperationRecord{ID: id, Key: key, Value: value, Attempts: 1}, e
 	}
 	storageID := OperationStorageID(key)
-	unlock, err := store.Lock(ctx, storageID)
+	lockCtx, unlock, err := store.Lock(ctx, storageID)
 	if err != nil {
 		return nil, err
 	}
+	ctx = lockCtx
+	childCtx := childOf(ctx)
 	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() { err = JoinLeaseLost(lockCtx, err) }()
 	inputHash := digest(string(input))
 	record, err = loadOperation(ctx, store, key, id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -459,6 +465,10 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	save := func(saveCtx context.Context) error { return saveOperation(saveCtx, store, storageID, record) }
 	if err = save(ctx); err != nil {
 		return record, err
+	}
+	// 写 pending 期间丢了租约就不能再执行副作用。
+	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
+		return record, context.Cause(ctx)
 	}
 	value, callErr := invokeOperation(context.WithValue(childCtx, attemptContext{}, record.Attempts), run)
 	// run 已成功返回时效果已经生效：照常记为 completed 以便恢复时回放，同时把取消告知调用方。

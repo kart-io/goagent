@@ -68,11 +68,11 @@ func TestRestartApprovalAndIdempotentRetry(t *testing.T) {
 func TestLockCancellationAndCorruption(t *testing.T) {
 	store, err := NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	unlock, err := store.Lock(context.Background(), "run")
+	_, unlock, err := store.Lock(context.Background(), "run")
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err = store.Lock(ctx, "run")
+	_, _, err = store.Lock(ctx, "run")
 	require.Error(t, err)
 	require.NoError(t, unlock())
 	require.NoError(t, os.WriteFile(store.path("run"), []byte(`{broken`), 0o600))

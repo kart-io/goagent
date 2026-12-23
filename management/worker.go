@@ -741,10 +741,11 @@ func loadOutcome(ctx context.Context, j durable.Store, t Task, versionHash strin
 
 func saveOutcome(ctx context.Context, j durable.Store, t Task, v Version, result RunResult) (err error) {
 	id := outcomeID(t)
-	unlock, e := j.Lock(ctx, id)
+	lockCtx, unlock, e := j.Lock(ctx, id)
 	if e != nil {
 		return e
 	}
+	ctx = lockCtx
 	defer func() { err = errors.Join(err, unlock()) }()
 	raw, e := encode(struct {
 		TaskID, VersionHash, InputHash string

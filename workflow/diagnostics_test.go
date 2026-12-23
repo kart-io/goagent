@@ -57,7 +57,7 @@ func TestGraphDiagnoseAmbiguityAndCompletion(t *testing.T) {
 
 type graphDiagnosticReadOnly struct{ durable.Store }
 
-func (graphDiagnosticReadOnly) Lock(context.Context, string) (func() error, error) {
+func (graphDiagnosticReadOnly) Lock(context.Context, string) (context.Context, func() error, error) {
 	panic("diagnostic lock")
 }
 

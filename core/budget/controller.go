@@ -214,10 +214,11 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 	}
 	if c.store != nil {
 		id := c.storageID()
-		unlock, e := c.store.Lock(ctx, id)
+		lockCtx, unlock, e := c.store.Lock(ctx, id)
 		if e != nil {
 			return e
 		}
+		ctx = lockCtx
 		defer func() { err = errors.Join(err, unlock()) }()
 		s, e := c.store.Load(ctx, id)
 		if errors.Is(e, os.ErrNotExist) {

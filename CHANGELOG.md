@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`core/durable`）：租约丢失会取消持锁方的 context
+
+- `Store.Lock` 改为返回 `(context.Context, func() error, error)`。确认丢失租约或本地有效期耗尽时，返回的 ctx 以 `ErrLeaseLost` 为原因取消；`Runner.Run`、`durable.Do` 与 `DurableGraph` 把它并入返回错误。
+- 迁移：实现方在锁不会丢失时原样返回传入的 ctx；调用方持锁期间改用返回的 ctx。完成记录仍须用 `context.WithoutCancel` 写入。
+- `leasestore.Backend.RenewLeases` 改为返回 `(lost []Lease, err error)`，自定义后端须报告已不归自己的租约。
+- `leasestore.Config.OpTimeout` 默认值改为 `min(3s, (LeaseTTL-2*RenewInterval)/2)`；`OpTimeout >= LeaseTTL-2*RenewInterval` 的配置（含 `RenewInterval >= LeaseTTL/2`）现在被 `New` 拒绝，以保证单次续租失败不会丢锁。
+- 下游：`goagent-contrib` 的 `durable/pgstore`、`durable/gormstore` 须随本版本一起迁移。
+- 范围：取消只传到配合 ctx 的执行体；忽略取消的代码仍会跑完当前步骤，其结果写入被 fencing 拒绝。`core/session` 的会话锁不在本次范围。
+
 ### 修复（`core/budget`）：超过 `MaxAgentCalls` 按预算停止处理
 
 - 新增哨兵 `ErrAgentCallLimit`，并纳入 `IsBudgetStop`。

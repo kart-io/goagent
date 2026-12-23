@@ -48,8 +48,8 @@ type hookQueryFailure struct {
 	panics bool
 }
 
-func (s hookQueryFailure) Lock(context.Context, string) (func() error, error) {
-	return func() error { return nil }, nil
+func (s hookQueryFailure) Lock(ctx context.Context, _ string) (context.Context, func() error, error) {
+	return ctx, func() error { return nil }, nil
 }
 
 func (s hookQueryFailure) Load(context.Context, string) (*durable.Snapshot, error) {

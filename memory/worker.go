@@ -59,10 +59,11 @@ func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 	if m.cfg.Model == nil || m.cfg.Sessions == nil {
 		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
 	}
-	unlock, err := m.cfg.Durable.Lock(ctx, workerID)
+	lockCtx, unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 	if err != nil {
 		return 0, err
 	}
+	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	errs := []error{m.Maintain(ctx)}
 	entries, err := m.queued(ctx)

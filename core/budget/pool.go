@@ -156,10 +156,11 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 	r := poolRecord{Key: p.memory.Key, Frozen: p.memory.Frozen, Reason: p.memory.Reason, Runs: maps.Clone(p.memory.Runs)}
 	id := p.storageID()
 	if p.store != nil {
-		unlock, e := p.store.Lock(ctx, id)
+		lockCtx, unlock, e := p.store.Lock(ctx, id)
 		if e != nil {
 			return e
 		}
+		ctx = lockCtx
 		defer func() { err = errors.Join(err, unlock()) }()
 		s, e := p.store.Load(ctx, id)
 		switch {

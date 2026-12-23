@@ -74,7 +74,13 @@ type Snapshot struct {
 // checked in a generic environment; it does not cover long-held locks, release
 // after process exit, or ErrLeaseLost.
 type Store interface {
-	Lock(context.Context, string) (func() error, error)
+	// Lock blocks until id is held or ctx ends. The returned context derives
+	// from ctx and is canceled with cause ErrLeaseLost once the lock is known
+	// to be lost or can no longer be assumed held; run all work done under the
+	// lock with it. Do not use it after unlock, which may cancel it.
+	// Implementations whose locks cannot be lost return a context that is
+	// never canceled that way.
+	Lock(ctx context.Context, id string) (context.Context, func() error, error)
 	Load(context.Context, string) (*Snapshot, error)
 	Save(context.Context, string, *Snapshot) error
 	SaveAll(context.Context, ...Write) error
@@ -140,6 +146,16 @@ type Runner struct {
 	BeforeApprove func(ctx context.Context, id string, snap *Snapshot) error
 }
 
+// JoinLeaseLost adds ErrLeaseLost to err when lockCtx, the context returned by
+// Store.Lock, was canceled because the lease was lost. It keeps that case
+// distinguishable from a cancellation by the caller.
+func JoinLeaseLost(lockCtx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(lockCtx), ErrLeaseLost) && !errors.Is(err, ErrLeaseLost) {
+		return errors.Join(err, ErrLeaseLost)
+	}
+	return err
+}
+
 // Run starts or resumes a run. Initial data is used only for a new run. To resume
 // an approval wait, pass the exact waiting Snapshot.Key after authorization by
 // the host application. The key binds approval to that run, plan and step; it
@@ -161,15 +177,17 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		descriptor += fmt.Sprintf("\x00%s:%t", step.Name, step.RequireApproval)
 	}
 	plan := digest(descriptor)
-	unlock, err := r.Store.Lock(ctx, id)
+	lockCtx, unlock, err := r.Store.Lock(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	ctx = lockCtx
 	defer func() {
 		if e := unlock(); e != nil {
 			err = errors.Join(err, e)
 		}
 	}()
+	defer func() { err = JoinLeaseLost(lockCtx, err) }()
 	snapshot, err = r.Store.Load(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		if approvalKey != "" {

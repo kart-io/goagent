@@ -35,10 +35,11 @@ func (m *Memory) switchScope(ctx context.Context, ns []string, at time.Time) err
 		ids = append(ids, deletionsID(ns))
 	}
 	for _, id := range ids {
-		unlock, err := st.Lock(ctx, id)
+		lockCtx, unlock, err := st.Lock(ctx, id)
 		if err != nil {
 			return err
 		}
+		ctx = lockCtx
 		defer func() { _ = unlock() }()
 	}
 	meta, err := m.loadMeta(ctx, ns)

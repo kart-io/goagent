@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/durable/leasestore"
 	"github.com/kart-io/goagent/core/durable/leasestore/backendtest"
@@ -72,13 +75,16 @@ func (m *memBackend) verify(l leasestore.Lease, ttl time.Duration) error {
 	return nil
 }
 
-func (m *memBackend) RenewLeases(_ context.Context, leases []leasestore.Lease, ttl time.Duration) error {
+func (m *memBackend) RenewLeases(_ context.Context, leases []leasestore.Lease, ttl time.Duration) ([]leasestore.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var lost []leasestore.Lease
 	for _, l := range leases {
-		_ = m.verify(l, ttl)
+		if m.verify(l, ttl) != nil {
+			lost = append(lost, l)
+		}
 	}
-	return nil
+	return lost, nil
 }
 
 func (m *memBackend) DeleteExpiredLeases(_ context.Context, grace time.Duration) error {
@@ -249,4 +255,38 @@ func TestConformance(t *testing.T) {
 		m := newMemBackend()
 		return backendtest.Backends{Backend: m, Session: m, Expire: m.expire}
 	})
+}
+
+// 副作用执行期间租约过期并被接管：原持有者的完成记录被拒，记录保持 pending，接管者据此恢复。
+func TestDoLosesLeaseBeforeCompletion(t *testing.T) {
+	backend := newMemBackend()
+	open := func(owner string) *leasestore.Store {
+		s, err := leasestore.New(leasestore.Config{Backend: backend, Owner: owner, LeaseTTL: time.Minute})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
+		return s
+	}
+	a, b := open("a"), open("b")
+	doOn := func(s durable.Store, run func() error) (*durable.OperationRecord, error) {
+		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "node"), s)
+		return durable.Do(ctx, "charge", json.RawMessage(`{}`), durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
+			return json.RawMessage(`{}`), run()
+		})
+	}
+
+	_, err := doOn(a, func() error {
+		id := durable.OperationStorageID(durable.ChildKey("node", "charge"))
+		backend.expire(t, "", id)
+		_, unlock, err := b.Lock(context.Background(), id)
+		require.NoError(t, err)
+		return unlock()
+	})
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
+
+	record, _ := doOn(b, func() error {
+		t.Fatal("结果未确认的操作不能被自动重做")
+		return nil
+	})
+	require.NotNil(t, record)
+	require.Equal(t, "pending", record.Status)
 }

@@ -172,9 +172,9 @@ func TestDurableScopeRejectsLegacyUnscopedCheckpoint(t *testing.T) {
 
 type blockedScopeStore struct{ durable.Store }
 
-func (s blockedScopeStore) Lock(ctx context.Context, _ string) (func() error, error) {
+func (s blockedScopeStore) Lock(ctx context.Context, _ string) (context.Context, func() error, error) {
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return nil, nil, ctx.Err()
 }
 
 func TestDurableScopeInspectionUsesAgentTimeout(t *testing.T) {

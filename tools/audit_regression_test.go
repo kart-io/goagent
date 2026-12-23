@@ -58,8 +58,8 @@ type failingGrantStore struct {
 	durable.Store
 }
 
-func (failingGrantStore) Lock(context.Context, string) (func() error, error) {
-	return nil, errors.New("grant store unavailable")
+func (failingGrantStore) Lock(context.Context, string) (context.Context, func() error, error) {
+	return nil, nil, errors.New("grant store unavailable")
 }
 
 func TestAddGrantsFailClosedWhenStoreFails(t *testing.T) {

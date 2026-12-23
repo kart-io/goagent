@@ -20,7 +20,7 @@ func (s *panicOnceAccessStore) Scope(name string) durable.Store {
 	return &panicOnceAccessStore{Store: s.Scoped.Scope(name), Scoped: s.Scoped, panicOnce: s.panicOnce}
 }
 
-func (s *panicOnceAccessStore) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *panicOnceAccessStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	if s.panicOnce.Swap(false) {
 		panic("simulated access store panic")
 	}

@@ -67,7 +67,7 @@ if err := ctx.Err(); err != nil { return err }
 | `workflow.Graph[T].CompileDurable` | 节点及并行分支检查点、条件分支、循环预算、审批和重启恢复；AsRunnable 统一入口 | 节点内部调用栈恢复、持久化流事件重放、自动调度续跑 |
 | `core/durable` | 已注册顺序步骤的持久化、审批、进程重启恢复 | 自动保存任意 Agent 调用栈、自动恢复 workflow 图 |
 
-`core/durable` 经 `durable.Store` 持久化：主模块的 `durable.FileStore` 面向单机本地文件系统，多实例共享运行用 goagent-contrib 的 [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore)（租约锁，持有者崩溃后其他实例可接管）。步骤按至少一次语义执行；外部写操作需要服务端幂等。`CompileDurable` 通过同一 Store 保存状态和节点位置；拓扑变化拒绝旧检查点，函数或状态结构变化须提升版本。业务写入须使用 `workflow.DurableKey(ctx)` 或业务请求 ID 去重，宿主负责审批授权。详见 [workflow 恢复契约](../../workflow/README_CN.md#节点边界的持久化恢复)。
+`core/durable` 经 `durable.Store` 持久化：主模块的 `durable.FileStore` 面向单机本地文件系统，多实例共享运行用 goagent-contrib 的 [`durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore)（租约锁，持有者崩溃后其他实例可接管）。`Store.Lock` 返回的 ctx 在租约丢失时以 `durable.ErrLeaseLost` 取消；不响应取消的代码仍会跑完当前步骤，但写入会被拒绝。步骤按至少一次语义执行；外部写操作需要服务端幂等。`CompileDurable` 通过同一 Store 保存状态和节点位置；拓扑变化拒绝旧检查点，函数或状态结构变化须提升版本。业务写入须使用 `workflow.DurableKey(ctx)` 或业务请求 ID 去重，宿主负责审批授权。详见 [workflow 恢复契约](../../workflow/README_CN.md#节点边界的持久化恢复)。
 
 ## 可选上下文治理
 
