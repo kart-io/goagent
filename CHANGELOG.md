@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增（`media/image`）：内置 MiniMax、OpenAI 兼容与 Google Imagen 文生图提供方
+
+- 内容：`image.Generate` 按名称分发到已注册的提供方，可用 `image.Register` 增加或替换。默认端点、模型与超时在 `constants`（`OpenAIImageBaseURL`、`MiniMaxImageBaseURL`、各提供方默认模型与 `DefaultImageGenerationTimeout`），Google 端点复用 `GeminiBaseURL`。
+- 分层：`media` 位于导入分层第 2 层。
+
 ## [0.79.2] - 2026-12-19
 
 ### 修复（`builder`）：Request 钩子增删或移动消息时，召回记录被遗忘后的持久恢复不再误报意图冲突

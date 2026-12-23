@@ -3,18 +3,13 @@ package image
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-)
 
-const (
-	// DefaultOpenAIBase is the default OpenAI API root.
-	DefaultOpenAIBase = "https://api.openai.com"
-	// DefaultOpenAIModel is the default OpenAI image model.
-	DefaultOpenAIModel = "gpt-image-1"
+	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 )
 
 type openAIRequest struct {
@@ -39,17 +34,17 @@ type openAIResponse struct {
 type OpenAIProvider struct{}
 
 func (OpenAIProvider) Name() string         { return "openai" }
-func (OpenAIProvider) DefaultBase() string  { return DefaultOpenAIBase }
-func (OpenAIProvider) DefaultModel() string { return DefaultOpenAIModel }
+func (OpenAIProvider) DefaultBase() string  { return constants.OpenAIImageBaseURL }
+func (OpenAIProvider) DefaultModel() string { return constants.OpenAIImageDefaultModel }
 
 func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([][]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
 	if base == "" {
-		base = DefaultOpenAIBase
+		base = constants.OpenAIImageBaseURL
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = DefaultOpenAIModel
+		model = constants.OpenAIImageDefaultModel
 	}
 	size := strings.TrimSpace(req.Size)
 	if size == "" {
@@ -83,7 +78,7 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	if err != nil {
 		return nil, fmt.Errorf("调用 OpenAI 兼容生图接口失败: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 	if err != nil {

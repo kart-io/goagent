@@ -7,19 +7,18 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/kart-io/goagent/constants"
 )
 
 const (
-	// DefaultTimeout is used when Config.HTTPClient is nil.
-	DefaultTimeout = 60 * time.Second
 	// MaxResponseBytes caps upstream response reads to guard memory.
 	MaxResponseBytes = 40 << 20
 	// MaxErrorBytes truncates non-200 upstream error bodies.
 	MaxErrorBytes = 512
 )
 
-var defaultHTTPClient = &http.Client{Timeout: DefaultTimeout}
+var defaultHTTPClient = &http.Client{Timeout: constants.DefaultImageGenerationTimeout}
 
 // Config holds provider connection credentials and optional HTTP client.
 type Config struct {
