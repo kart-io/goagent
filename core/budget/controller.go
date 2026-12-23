@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"sync"
 	"time"
 
@@ -32,14 +33,17 @@ const ledgerFormat = "goagent-model-budget"
 // The configuration is persisted with a durable ledger and must not change for
 // the lifetime of RootKey, so a ledger written while 0 was filled with a
 // default must keep passing that default explicitly.
+//
+// LineageLimits adds per-branch limits on top of these root limits.
 type Config struct {
 	RootKey, Version   string
 	MaxModelRequests   int
-	MaxReservedTokens  int    `json:",omitzero"`
-	MaxToolCalls       int    `json:",omitzero"`
-	DeadlineUnixMilli  int64  `json:",omitzero"`
-	TokenPolicyVersion string `json:",omitempty"`
-	MaxAgentCalls      int    `json:",omitzero"`
+	MaxReservedTokens  int            `json:",omitzero"`
+	MaxToolCalls       int            `json:",omitzero"`
+	DeadlineUnixMilli  int64          `json:",omitzero"`
+	TokenPolicyVersion string         `json:",omitempty"`
+	MaxAgentCalls      int            `json:",omitzero"`
+	LineageLimits      []LineageLimit `json:",omitempty"`
 }
 
 // Snapshot distinguishes conservative reservations from known token evidence.
@@ -123,6 +127,10 @@ func newController(config Config, opts []Option) (*Controller, error) {
 	if config.MaxAgentCalls < 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "negative agent call limit")
 	}
+	if err := validateLimits(config); err != nil {
+		return nil, err
+	}
+	config.LineageLimits = cloneLimits(config.LineageLimits)
 	var o options
 	for _, opt := range opts {
 		if opt != nil {
@@ -167,7 +175,11 @@ func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller
 func (c *Controller) IsDurable() bool { return c != nil && c.store != nil }
 
 // Configuration returns a value copy for model intent identity.
-func (c *Controller) Configuration() Config { return c.config }
+func (c *Controller) Configuration() Config {
+	config := c.config
+	config.LineageLimits = cloneLimits(config.LineageLimits)
+	return config
+}
 
 type contextKey struct{}
 
@@ -239,7 +251,7 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 	if l.Parent != c.memory.Parent {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "运行账本挂接的预算池 %q 与本次 %q 不同，不能换池、去池或在池键轮换后续跑", l.Parent, c.memory.Parent)
 	}
-	if l.Config != c.config || l.Entries == nil || exceeds(len(l.Entries), c.config.MaxModelRequests) {
+	if !reflect.DeepEqual(l.Config, c.config) || l.Entries == nil || exceeds(len(l.Entries), c.config.MaxModelRequests) {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "budget configuration or record changed")
 	}
 	for key, item := range l.Entries {

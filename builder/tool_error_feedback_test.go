@@ -85,9 +85,10 @@ func TestToolErrorFeedbackInvalidArguments(t *testing.T) {
 
 func TestToolErrorFeedbackKeepsFatalErrors(t *testing.T) {
 	for name, fatal := range map[string]error{
-		"budget": budgetpkg.ErrModelBudgetExceeded,
-		"pool":   budgetpkg.ErrPoolBudgetExceeded,
-		"frozen": budgetpkg.ErrBudgetFrozen,
+		"budget":  budgetpkg.ErrModelBudgetExceeded,
+		"lineage": budgetpkg.ErrLineageBudgetExceeded,
+		"pool":    budgetpkg.ErrPoolBudgetExceeded,
+		"frozen":  budgetpkg.ErrBudgetFrozen,
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0

@@ -73,6 +73,9 @@ func (c *Controller) register(l *ledger, chain []usage.Owner) error {
 	if exceeds(len(l.AgentCalls)+added, c.config.MaxAgentCalls) {
 		return ErrAgentCallLimit
 	}
+	if err := c.checkLineageCalls(l, chain); err != nil {
+		return err
+	}
 	if l.AgentCalls == nil {
 		l.AgentCalls = map[string]usage.Owner{}
 	}
@@ -109,6 +112,9 @@ func (c *Controller) ReserveAttributed(ctx context.Context, key string, tokens i
 		}
 		if _, ok := l.Entries[key]; ok {
 			return ErrReservationExists
+		}
+		if err := c.checkLineageReservation(l, lineage, tokens); err != nil {
+			return err
 		}
 		if exceeds(len(l.Entries)+1, c.config.MaxModelRequests) {
 			return ErrModelBudgetExceeded

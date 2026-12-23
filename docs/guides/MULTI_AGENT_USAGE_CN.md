@@ -15,6 +15,7 @@ controller, err := budget.New(budget.Config{
 // 检查 err；需要跨进程恢复时使用 NewDurable(config, hostStore)。
 ctx := budget.WithController(hostCtx, controller)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         AgentID: "coordinator",
@@ -26,6 +27,8 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 MaxAgentCalls 约束保存的调用节点数量，包括零模型调用的中间 Agent；为0时不限制，负值拒绝；在途账本按 DefaultMaxAgentCalls=1000 写入的须继续显式传 1000，否则配置变化被拒绝。同一逻辑调用恢复不重复占槽。同名角色可以有多个不同调用键。根 RunID 由 Scope 或 Controller.RootKey 确定，已有父身份/观察根不一致时在发请求前拒绝。
 
+需要限制某一条分支而非整个运行时，用 `budget.Config.LineageLimits` 按 AgentID 路径前缀设置，见[执行治理](EXECUTION_GOVERNANCE_CN.md)。
+
 不经统一入口的隐藏 SDK 请求不会自动计量。ModelInvoking=true 是可信宿主声明，不是模型调用探测器。完整钩子覆盖 ExecuteStream、AsRunnable 和 Start，即 Builder 的全部执行入口。
 
 ## 观察钩子
@@ -34,6 +37,7 @@ MaxAgentCalls 约束保存的调用节点数量，包括零模型调用的中间
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {
@@ -150,6 +154,7 @@ go run ./agent-usage
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         UsageHook: func(ctx context.Context, e budget.UsageEvent) {

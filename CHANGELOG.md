@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`core/budget`）：按 Agent 分支限额
+
+- `Config.LineageLimits` 与 `LineageLimit` 在根账本内按 AgentID 路径前缀限制模型请求、预留 token 与 Agent 调用数；超限返回 `ErrLineageBudgetExceeded`，计入 `IsBudgetStop`。
+- 破坏性：`budget.Config` 含切片字段后不可比较，内嵌它的 `management.Task` 同样如此；用 `==` 或用作 map 键的代码改用 `reflect.DeepEqual` 或 `Config.RootKey`。
+- 分支 token 限额要求根 `MaxReservedTokens` 大于 0。首版不限制工具调用。
+- 配置了 `LineageLimits` 的运行无法打开旧账本；未配置的运行不受影响。
+
 ### 破坏性变更（`tools`、`builder`、`interfaces`）：工具的只读与并发声明须经宿主确认
 
 - 裸工具（未经 `Dispatcher.Tools()`）必须在新增的 `builder.Spec.ToolOverrides` 中确认 `ReadOnly`，否则 `Build` 失败；有副作用的工具改经 Dispatcher 接入。内置的只读工具（`read_context_result`、召回与记忆工具等）裸用时同样需要确认。

@@ -53,12 +53,12 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 
 | 标识符 | 说明 |
 |---|---|
-| `Config` | 宿主提供的策略：`RootKey`、`Version`、`MaxModelRequests`、`MaxReservedTokens`、`TokenPolicyVersion`、`MaxToolCalls`、`MaxAgentCalls`、`DeadlineUnixMilli` |
+| `Config` | 宿主提供的策略：`RootKey`、`Version`、`MaxModelRequests`、`MaxReservedTokens`、`TokenPolicyVersion`、`MaxToolCalls`、`MaxAgentCalls`、`LineageLimits`、`DeadlineUnixMilli` |
 | `New(Config, ...Option)` / `NewDurable(Config, durable.Store, ...Option)` | 内存控制器 / 持久化到稳定根记录的控制器 |
 | `WithParent(*Pool)` | 把控制器挂到共享预算池 |
 | `PoolConfig` / `NewPool` / `NewDurablePool` | 多次运行（如同一租户）共享的预算：`Key` 加累计的请求、Token、工具调用与 Agent 调用限额 |
 | `Pool.Freeze(ctx, reason)` / `Unfreeze` / `Snapshot` | 冻结开关 / 解冻 / 所挂运行的合计用量 |
-| `IsBudgetStop(err)` | 判断运行预算耗尽、池额度用完或池已冻结 |
+| `IsBudgetStop(err)` | 判断是否为 run、分支或共享池额度耗尽，或共享池被冻结 |
 | `Bind(ctx, c)` | 绑定根预算及其绝对截止时间，并把截止时间传播到图节点和子任务 |
 | `WithController(ctx, c)` / `FromContext(ctx)` | 与子模型调用、子工具调用共享控制器 / 读回控制器 |
 | `Controller.Reserve`、`ReserveEstimated`、`ReserveAttributed` | 在网络调用前准入一次模型请求；带估算的形式同时预留宿主的 Token 估算值 |
@@ -73,6 +73,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 ## 行为说明
 
 - 所有限额由调用方决定：0 表示不限制。`New` 拒绝空的 `RootKey` 或 `Version`、负数限额，以及设置了 `MaxReservedTokens > 0` 却没有 `TokenPolicyVersion` 的配置。
+- 分支限额在同一本根账本内约束多 Agent 运行的某一条分支。`Config.LineageLimits` 是 `budget.LineageLimit` 列表：`Prefix` 是从根开始的 AgentID 路径，与 `usage.Lineage(ctx)` 比对；`MaxModelRequests`、`MaxReservedTokens`、`MaxAgentCalls` 约束该前缀下的全部调用（0 表示不限）。`MaxAgentCalls` 按子树内的 Agent 节点计数，包含前缀节点本身。兄弟分支互不影响，但根限额仍约束所有分支。超过分支限额返回 `budget.ErrLineageBudgetExceeded`，且不入账。分支设置 `MaxReservedTokens` 时，根必须同时设置 `MaxReservedTokens`。工具调用没有分支限额，不带 lineage 的调用不受分支限额约束，`Controller.Remaining` 也不计入分支限额。未设置 `IdentityConfig.AgentID` 的 Agent 在路径中记为 `anonymous`；匹配不到任何调用的前缀不起限制作用。
 - 配置随持久账本保存，在 `RootKey` 的整个生命周期内不得改变。
 - 超出请求数或工具调用次数限额时准入返回 `budget.ErrModelBudgetExceeded`；重复使用键返回 `budget.ErrReservationExists`。超过 `DeadlineUnixMilli` 后准入返回包装了 `context.DeadlineExceeded` 的错误。
 - 设置了 `MaxReservedTokens` 时，`Reserve` 返回 `budget.ErrTokenEstimateRequired`，应改用 `ReserveEstimated`。预留从不退还，无论实际用量更少、调用被取消还是进程崩溃。

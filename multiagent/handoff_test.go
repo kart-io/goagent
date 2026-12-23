@@ -378,6 +378,7 @@ func TestHandoffMemberFailurePropagation(t *testing.T) {
 		{"panic 上抛", context.Background(), agentErrors.NewPanicError("member", "x"), true},
 		{"包装的 panic 上抛", context.Background(), errors.Join(errors.New("a"), agentErrors.NewPanicError("member", "x")), true},
 		{"模型预算耗尽", context.Background(), budget.ErrModelBudgetExceeded, true},
+		{"分支预算耗尽", context.Background(), budget.ErrLineageBudgetExceeded, true},
 		{"预算池冻结", context.Background(), fmt.Errorf("w: %w", budget.ErrBudgetFrozen), true},
 		{"持久操作需介入", context.Background(), durable.ErrOperationAttention, true},
 		{"需要审批", context.Background(), durable.ErrApprovalRequired, true},
