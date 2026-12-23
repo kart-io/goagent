@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`core/budget`）：超过 `MaxAgentCalls` 按预算停止处理
+
+- 新增哨兵 `ErrAgentCallLimit`，并纳入 `IsBudgetStop`。
+- 行为变化：此前 handoff 与工具循环可能把该错误当作普通失败交还模型，现在会结束运行；management 任务记为 `budget_exhausted`。
+- 单条调用链深度超过上限原先报 `KindInvalidInput`，现在同样返回该哨兵。
+
 ### 新增（`media/image`）：内置 MiniMax、OpenAI 兼容与 Google Imagen 文生图提供方
 
 - 内容：`image.Generate` 按名称分发到已注册的提供方，可用 `image.Register` 增加或替换。默认端点、模型与超时在 `constants`（`OpenAIImageBaseURL`、`MiniMaxImageBaseURL`、各提供方默认模型与 `DefaultImageGenerationTimeout`），Google 端点复用 `GeminiBaseURL`。

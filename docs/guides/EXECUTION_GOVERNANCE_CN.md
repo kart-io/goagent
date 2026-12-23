@@ -35,7 +35,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 
 根预算在子调用间共享；独立子任务配额和金额定价由宿主基于业务分配，本版不引入价格表或假定模型费率。工具计数以实际经过Dispatcher调用边界为准，嵌套工具边界各自计数，绕过Dispatcher的函数不自动计数。
 
-跨运行的额度（如租户额度）用 `budget.Pool`：以 `NewPool` 或 `NewDurablePool` 创建，在每次运行的 `New`/`NewDurable` 中传 `budget.WithParent(pool)`。运行与池都有余量才准入，超出池限额报 `budget.ErrPoolBudgetExceeded`。`Pool.Freeze(ctx, reason)` 是冻结开关：之后凡有消耗的预留都报 `budget.ErrBudgetFrozen`，已在跑的运行在下一次模型请求或工具调用时停止；`Unfreeze` 恢复准入。池限额是累计额度，从不退还；按日或按月计额时按时间窗口轮换 `PoolConfig.Key`。`budget.IsBudgetStop` 覆盖这三种预算停止；management 任务记录的 `ErrorKind` 为 `budget_exhausted` 或 `budget_frozen`。
+跨运行的额度（如租户额度）用 `budget.Pool`：以 `NewPool` 或 `NewDurablePool` 创建，在每次运行的 `New`/`NewDurable` 中传 `budget.WithParent(pool)`。运行与池都有余量才准入，超出池限额报 `budget.ErrPoolBudgetExceeded`。`Pool.Freeze(ctx, reason)` 是冻结开关：之后凡有消耗的预留都报 `budget.ErrBudgetFrozen`，已在跑的运行在下一次模型请求或工具调用时停止；`Unfreeze` 恢复准入。池限额是累计额度，从不退还；按日或按月计额时按时间窗口轮换 `PoolConfig.Key`。超过 `MaxAgentCalls` 报 `budget.ErrAgentCallLimit`。`budget.IsBudgetStop` 覆盖这四种预算停止；management 任务记录的 `ErrorKind` 为 `budget_exhausted` 或 `budget_frozen`。
 
 `Bind` 把根期限传播给整个图、宿主回调函数和子任务。只用 `WithController` 时Builder和Dispatcher仍会为自身执行绑定期限，但任意宿主图节点与外部回调要获得同一期限，应使用Bind。第三方仍须响应context。
 

@@ -49,8 +49,11 @@ func validOwner(o usage.Owner) bool {
 }
 
 func (c *Controller) register(l *ledger, chain []usage.Owner) error {
-	if len(chain) == 0 || exceeds(len(chain), c.config.MaxAgentCalls) {
+	if len(chain) == 0 {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid attribution lineage")
+	}
+	if exceeds(len(chain), c.config.MaxAgentCalls) {
+		return ErrAgentCallLimit
 	}
 	seen := map[string]bool{}
 	added := 0
@@ -68,7 +71,7 @@ func (c *Controller) register(l *ledger, chain []usage.Owner) error {
 		}
 	}
 	if exceeds(len(l.AgentCalls)+added, c.config.MaxAgentCalls) {
-		return agentErrors.Newf(agentErrors.KindRateLimited, "agent call limit exceeded")
+		return ErrAgentCallLimit
 	}
 	if l.AgentCalls == nil {
 		l.AgentCalls = map[string]usage.Owner{}

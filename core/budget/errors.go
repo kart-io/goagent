@@ -9,6 +9,8 @@ import (
 var (
 	// ErrModelBudgetExceeded reports that the root model/tool request budget is exhausted.
 	ErrModelBudgetExceeded = agentErrors.New(agentErrors.KindRateLimited, "root model request budget exceeded")
+	// ErrAgentCallLimit reports that a lineage would exceed MaxAgentCalls.
+	ErrAgentCallLimit = agentErrors.New(agentErrors.KindRateLimited, "Agent 调用数超过上限")
 	// ErrPoolBudgetExceeded reports that a reservation would exceed the shared budget pool.
 	ErrPoolBudgetExceeded = agentErrors.New(agentErrors.KindRateLimited, "共享预算池额度已用完")
 	// ErrBudgetFrozen reports that the shared budget pool is frozen and admits no new reservation.
@@ -25,5 +27,5 @@ var (
 // IsBudgetStop reports whether err carries a budget stop signal that must end
 // the run instead of being handed back to the model.
 func IsBudgetStop(err error) bool {
-	return errors.Is(err, ErrModelBudgetExceeded) || errors.Is(err, ErrPoolBudgetExceeded) || errors.Is(err, ErrBudgetFrozen)
+	return errors.Is(err, ErrModelBudgetExceeded) || errors.Is(err, ErrAgentCallLimit) || errors.Is(err, ErrPoolBudgetExceeded) || errors.Is(err, ErrBudgetFrozen)
 }
