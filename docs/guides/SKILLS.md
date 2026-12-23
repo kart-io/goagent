@@ -90,6 +90,7 @@ Operations that take a context check for cancellation between scan steps and bef
 ```go
 tool := skilltool.New(catalog)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       model,
     SystemPrompt: promptSelectedByHost,
     Tools:        []interfaces.Tool{tool},

@@ -23,6 +23,7 @@ if err != nil { return err }
 runCtx, cancel := budget.Bind(ctx, controller)
 defer cancel()
 agent, err := builder.Build(runCtx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Dispatcher: dispatcher,
     Model:      builder.ModelConfig{TokenEstimator: hostEstimate},
@@ -38,6 +39,21 @@ agent, err := builder.Build(runCtx, builder.Spec{
 跨运行的额度（如租户额度）用 `budget.Pool`：以 `NewPool` 或 `NewDurablePool` 创建，在每次运行的 `New`/`NewDurable` 中传 `budget.WithParent(pool)`。运行与池都有余量才准入，超出池限额报 `budget.ErrPoolBudgetExceeded`。`Pool.Freeze(ctx, reason)` 是冻结开关：之后凡有消耗的预留都报 `budget.ErrBudgetFrozen`，已在跑的运行在下一次模型请求或工具调用时停止；`Unfreeze` 恢复准入。池限额是累计额度，从不退还；按日或按月计额时按时间窗口轮换 `PoolConfig.Key`。超过 `MaxAgentCalls` 报 `budget.ErrAgentCallLimit`。`budget.IsBudgetStop` 覆盖这五种预算停止；management 任务记录的 `ErrorKind` 为 `budget_exhausted` 或 `budget_frozen`。
 
 分支限额在同一本根账本内约束多 Agent 运行的某一条分支。`Config.LineageLimits` 是 `budget.LineageLimit` 列表：`Prefix` 是从根开始的 AgentID 路径，与 `usage.Lineage(ctx)` 比对；`MaxModelRequests`、`MaxReservedTokens`、`MaxAgentCalls` 约束该前缀下的全部调用（0 表示不限）。`MaxAgentCalls` 按子树内的 Agent 节点计数，包含前缀节点本身。兄弟分支互不影响，但根限额仍约束所有分支。超过分支限额返回 `budget.ErrLineageBudgetExceeded`，且不入账。分支设置 `MaxReservedTokens` 时，根必须同时设置 `MaxReservedTokens`。工具调用没有分支限额，不带 lineage 的调用不受分支限额约束，`Controller.Remaining` 也不计入分支限额。未设置 `IdentityConfig.AgentID` 的 Agent 在路径中记为 `anonymous`；匹配不到任何调用的前缀不起限制作用。
+
+### 生产建议值
+
+零值仍表示不限，GoAgent 不会替宿主套用这些值。可以从它们起步，再按 `Controller.Attribution` 的数据调整。
+
+| 字段 | 起步值 |
+|---|---|
+| `Loop.MaxIterations` | 10 |
+| `Loop.Timeout` | 5 分钟 |
+| `budget.Config.MaxModelRequests` | 50 |
+| `budget.Config.MaxToolCalls` | 100 |
+| `budget.Config.MaxAgentCalls` | `constants.DefaultMaxAgentCalls` |
+| `budget.LineageLimit.MaxModelRequests` | 每个子 Agent 15 |
+
+没有任何上限的回合（`MaxIterations` 与 `Timeout` 为 0，且 ctx 既无截止时间也无预算）返回 `errors.KindInvalidConfig`，除非 `Loop.Unbounded` 为 true。回合超时或 ctx 截止时间同样算作上限。每个 Agent 单独判定：子 Agent 继承 ctx 的截止时间与预算，不继承父级的 `MaxIterations`。
 
 `Bind` 把根期限传播给整个图、宿主回调函数和子任务。只用 `WithController` 时Builder和Dispatcher仍会为自身执行绑定期限，但任意宿主图节点与外部回调要获得同一期限，应使用Bind。第三方仍须响应context。
 

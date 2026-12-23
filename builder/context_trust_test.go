@@ -168,6 +168,7 @@ func TestContextSourceTaint(t *testing.T) {
 					spec.Tools = dispatcherFor(t, plainTool()).Tools()
 				}
 				spec.Identity = IdentityConfig{SessionID: "s"}
+				spec.Loop.Unbounded = true
 				agent, err := Build(ctx, spec)
 				require.NoError(t, err)
 				_, err = agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")
@@ -192,6 +193,7 @@ func TestContextTaintPersistsAcrossTurns(t *testing.T) {
 			log := session.NewMemoryStore()
 			build := func() *ConfigurableAgent {
 				agent, err := Build(context.Background(), Spec{
+					Loop:      LoopConfig{Unbounded: true},
 					Client:    plainSessionClient{mocks.NewScriptedClient(mocks.TextReply("第一次", "好"), mocks.TextReply("第二次", "好"))},
 					Retriever: retriever,
 					Retrieval: RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},
@@ -251,6 +253,7 @@ func TestReplayedTurnKeepsContextTaint(t *testing.T) {
 			spec.Identity = IdentityConfig{SessionID: "s", DurableScope: "replay"}
 			spec.Context.SessionLog = log
 			run := func() *ConfigurableAgent {
+				spec.Loop.Unbounded = true
 				agent, err := Build(context.Background(), spec)
 				require.NoError(t, err)
 				_, err = agent.AsRunnable().Invoke(ctx, "推荐一杯咖啡")
@@ -314,6 +317,7 @@ func TestRetrievedEvidenceStaysInItsTurn(t *testing.T) {
 	})
 	model := mocks.NewScriptedClient(mocks.TextReply("一", "回答一"), mocks.TextReply("二", "回答二"))
 	agent, err := Build(ctx, Spec{
+		Loop:      LoopConfig{Unbounded: true},
 		Client:    model,
 		Retriever: retriever,
 		Retrieval: RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},

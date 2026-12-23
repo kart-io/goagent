@@ -28,7 +28,7 @@ func journalContextForTest(t *testing.T) context.Context {
 
 func TestDurableAgentRequiresExplicitScope(t *testing.T) {
 	model := nativeModel([]*llm.StreamChunk{{Done: true, FinishReason: "stop", Content: "answer"}})
-	agent, err := Build(context.Background(), Spec{Client: model})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(journalContextForTest(t), "question")
 	require.ErrorContains(t, err, "DurableScope")
@@ -37,7 +37,7 @@ func TestDurableAgentRequiresExplicitScope(t *testing.T) {
 
 func TestDurableTextOnlyReplaysWithoutModelRequest(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "answer"}, {Done: true, FinishReason: "stop", Usage: &llm.Usage{TotalTokens: 11}}}}
-	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 	require.NoError(t, err)
 	ctx := journalContextForTest(t)
 	first, err := agent.AsRunnable().Invoke(ctx, "question")
@@ -135,7 +135,7 @@ func TestDurableScopesIsolateAgentResultsToolsAndRecovery(t *testing.T) {
 
 func TestDurableTextFailureRetainsUsageAndStopsRetry(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Done: true, FinishReason: "length", Usage: &llm.Usage{TotalTokens: 17}}}}
-	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 	require.NoError(t, err)
 	ctx := journalContextForTest(t)
 	_, err = agent.AsRunnable().Invoke(ctx, "question")
@@ -161,7 +161,7 @@ func TestDurableScopeRejectsLegacyUnscopedCheckpoint(t *testing.T) {
 			_, err := durable.Do(ctx, id, json.RawMessage(`{}`), durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
 			require.NoError(t, err)
 			model := nativeModel()
-			agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
+			agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{DurableScope: "answer"}})
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "question")
 			require.ErrorContains(t, err, "unscoped checkpoint")

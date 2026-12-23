@@ -46,7 +46,7 @@ func RetryTransient(retries int, backoff func(retry int) time.Duration) RequestE
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
-    Loop:   builder.LoopConfig{MaxRequestRecoveries: 3},
+    Loop:   builder.LoopConfig{MaxIterations: 10, MaxRequestRecoveries: 3},
     Hooks: builder.HooksConfig{
         RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{{
             Spec: tools.HookSpec{Name: "retry-transient"},

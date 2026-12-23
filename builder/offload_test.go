@@ -289,6 +289,7 @@ func TestIdentifiedPreStepIntent(t *testing.T) {
 	ctx, _ := durableOffloadContext(t, "identity")
 	run := func(hooks ...HookRule[PreStepHook]) error {
 		agent, err := Build(context.Background(), allowBare(Spec{
+			Loop:   LoopConfig{Unbounded: true},
 			Client: nativeModel(finalAnswer("answer")),
 			Tools:  dispatched(t, NewMockTool("lookup", "x")), Identity: IdentityConfig{DurableScope: "pre"}, Hooks: HooksConfig{PreStep: hooks},
 		}))

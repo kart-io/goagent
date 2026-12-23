@@ -32,7 +32,7 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: d.Tools()})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 - `Connect` 通过任意 SDK `mcp.Transport`（如 `StreamableClientTransport`、`CommandTransport`）协商会话，调用方负责 `Close`；会话须在工具使用期间保持打开。认证与传输限制在 SDK transport 上配置。

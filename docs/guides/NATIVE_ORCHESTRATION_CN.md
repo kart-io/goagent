@@ -208,12 +208,14 @@ DEEPSEEK_MODEL=deepseek-flash bash scripts/business_tool_loop_live.sh deepseek /
 
 ```go
 author, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "author"},
 })
 // 检查 err 后构造另一组件：
 reviewer, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "reviewer"},

@@ -34,7 +34,7 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: d.Tools()})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 远端工具要求输入且未配置处理器时，调用以可保存的检查点失败：

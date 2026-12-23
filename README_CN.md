@@ -216,6 +216,7 @@ agent, err := builder.Build(ctx, builder.Spec{
     Loop:         builder.LoopConfig{MaxIterations: 10, Timeout: 5 * time.Minute},
 })
 rag, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever, // interfaces.DocumentRetriever
     Retrieval: builder.RetrievalConfig{MaxDocuments: 4, MaxContextRunes: 12000},

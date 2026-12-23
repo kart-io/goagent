@@ -147,7 +147,7 @@ func TestCompactionRecoverRespectsEmittedOutput(t *testing.T) {
 				failed = append([]*llm.StreamChunk{{Delta: "半句"}}, failed...)
 			}
 			model := &flakyModel{nativeEventModel: nativeModel(answerTurn("第一答", 1), failed, answerTurn("压缩后", 1))}
-			agent, err := Build(ctx, allowBare(Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxRequestRecoveries: 1, ReplayablePartialOutput: tc.replayable}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}}))
+			agent, err := Build(ctx, allowBare(Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 1, ReplayablePartialOutput: tc.replayable}, Context: ContextConfig{SessionLog: session.NewMemoryStore()}}))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(ctx, "第一问")
 			require.NoError(t, err)

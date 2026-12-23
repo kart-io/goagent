@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`builder`）：没有任何上限的回合须显式声明
+
+- `MaxIterations` 与 `Timeout` 为 0、且 ctx 既无截止时间也无预算时，回合入口返回 `errors.KindInvalidConfig`，不再只记告警；没有工具的 Agent 同样适用。
+- 每个 Agent 单独判定：ctx 的截止时间和预算会传给子 Agent，父级的 `MaxIterations` 不继承。零值 `Loop` 的子 Agent 在只设了 `MaxIterations` 的父级下会在委派时失败。
+- 迁移：设置 `Loop.MaxIterations` 或 `Loop.Timeout`，传入带截止时间或预算的 ctx；确需不限时设 `Loop.Unbounded: true`。
+
 ### 破坏性变更（`core/budget`）：按 Agent 分支限额
 
 - `Config.LineageLimits` 与 `LineageLimit` 在根账本内按 AgentID 路径前缀限制模型请求、预留 token 与 Agent 调用数；超限返回 `ErrLineageBudgetExceeded`，计入 `IsBudgetStop`。

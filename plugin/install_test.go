@@ -99,6 +99,7 @@ func TestComposeRejectsConflictsWithoutMutatingHostSpec(t *testing.T) {
 			_, err := Compose(context.Background(), h, hostSpec)
 			require.ErrorContains(t, err, tc.want)
 
+			hostSpec.Loop.Unbounded = true
 			agent, err := builder.Build(context.Background(), hostSpec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -139,6 +140,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 	spec, err := Compose(context.Background(), h, builder.Spec{Client: newModel(failing(down), failing(down), answer("恢复"))})
 	require.NoError(t, err)
 	confirmBare(&spec)
+	spec.Loop.Unbounded = true
 	agent, err := builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
@@ -150,6 +152,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 	spec, err = Compose(context.Background(), h, builder.Spec{Client: newModel(failing(down), failing(down), failing(down))})
 	require.NoError(t, err)
 	confirmBare(&spec)
+	spec.Loop.Unbounded = true
 	agent, err = builder.Build(context.Background(), spec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
@@ -162,6 +165,7 @@ func TestComposeMergesRequestErrorsAndHostPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, hostSpec.Loop.MaxRequestRecoveries)
 	confirmBare(&hostSpec)
+	hostSpec.Loop.Unbounded = true
 	agent, err = builder.Build(context.Background(), hostSpec)
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")

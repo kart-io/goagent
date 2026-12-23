@@ -10,6 +10,7 @@ Builder 通过 `AsRunnable()` 接入相同契约：
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},

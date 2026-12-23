@@ -149,7 +149,7 @@ func runPanicCase(name string) error {
 			ErrorHandler: panicErrorHandler, Loop: LoopConfig{MaxIterations: 3},
 		})
 	case "execute_sync_middleware":
-		agent, err := Build(context.Background(), Spec{Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
+		agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: NewMockLLMClient("ok"), Middleware: []middleware.Middleware{panicMiddleware{}}})
 		if err != nil {
 			return err
 		}
@@ -165,6 +165,7 @@ func runPanicCase(name string) error {
 	default:
 		return fmt.Errorf("unknown case %q", name)
 	}
+	spec.Loop.Unbounded = true
 	agent, err := Build(context.Background(), spec)
 	if err != nil {
 		return err
@@ -275,6 +276,7 @@ func TestExecutePanicReachesErrorHandler(t *testing.T) {
 			var handled []error
 			s := tc.spec()
 			s.ErrorHandler = func(err error) error { handled = append(handled, err); return err }
+			s.Loop.Unbounded = true
 			agent, err := Build(context.Background(), s)
 			if err != nil {
 				t.Fatal(err)
@@ -362,7 +364,9 @@ func TestSyncEntryPanicReturnsPanicError(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agent, err := Build(context.Background(), tc.spec())
+			spec := tc.spec()
+			spec.Loop.Unbounded = true
+			agent, err := Build(context.Background(), spec)
 			if err != nil {
 				t.Fatal(err)
 			}

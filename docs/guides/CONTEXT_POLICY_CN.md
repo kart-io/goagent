@@ -60,6 +60,7 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
     // 宿主确认只读；有副作用的工具改经 Dispatcher 接入
@@ -86,6 +87,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Hooks: builder.HooksConfig{
         PreStep: []builder.HookRule[builder.PreStepHook]{

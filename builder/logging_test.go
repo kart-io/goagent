@@ -29,7 +29,7 @@ func TestWithLoggerRecordsRunLifecycle(t *testing.T) {
 	var buf bytes.Buffer
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "ok"}, {Done: true, FinishReason: "stop"}}}
 	model.chunks[0].Delta = "模型答复正文"
-	agent, err := Build(context.Background(), Spec{Client: model, Identity: IdentityConfig{Logger: debugLogger(&buf)}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Identity: IdentityConfig{Logger: debugLogger(&buf)}})
 	require.NoError(t, err)
 	sink := &orderedSink{}
 	runToEnd(t, agent, observe.WithObserver(context.Background(), sink))
@@ -50,7 +50,7 @@ func TestWithoutLoggerDoesNotLogRun(t *testing.T) {
 	slog.SetDefault(debugLogger(&buf))
 
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "ok"}, {Done: true, FinishReason: "stop"}}}
-	agent, err := Build(context.Background(), Spec{Client: model})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	runToEnd(t, agent, context.Background())
 	require.Empty(t, buf.String())

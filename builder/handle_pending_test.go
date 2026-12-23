@@ -74,7 +74,7 @@ func TestHandlePendingInputsAtIterationLimit(t *testing.T) {
 func TestHandlePendingInputsAfterInterrupt(t *testing.T) {
 	started := make(chan struct{})
 	model := newScriptModel(gated(started, make(chan struct{}), answer("unused")))
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started
@@ -100,7 +100,7 @@ func TestHandlePendingInputsAfterInterrupt(t *testing.T) {
 func TestHandlePendingInputsSnapshotAndConsumption(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	model := newScriptModel(gated(started, release, answer("one")), answer("two"))
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "first")
 	<-started

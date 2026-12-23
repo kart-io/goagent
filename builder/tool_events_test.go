@@ -158,7 +158,7 @@ func TestNativeToolLoopRejectsIncompleteCalls(t *testing.T) {
 
 func TestPlainStreamDoesNotDuplicateSystemPrompt(t *testing.T) {
 	model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "答案"}, {Done: true}}}
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "唯一指令"})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, SystemPrompt: "唯一指令"})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestCompactStreamPreservesHistoryAndOriginalQuestion(t *testing.T) {
 	ctx := context.Background()
 	log := session.NewMemoryStore()
 	old := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "旧答案"}, {Done: true}}}
-	first, err := Build(context.Background(), Spec{Client: old, Identity: IdentityConfig{SessionID: "history"}, Context: ContextConfig{SessionLog: log}})
+	first, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: old, Identity: IdentityConfig{SessionID: "history"}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	_, err = first.AsRunnable().Invoke(ctx, "旧问题")
 	require.NoError(t, err)
@@ -234,7 +234,7 @@ func TestCompactStreamPreservesHistoryAndOriginalQuestion(t *testing.T) {
 	r := documentRetrieverFunc(func(context.Context, string) ([]*interfaces.Document, error) {
 		return []*interfaces.Document{{ID: "ref", PageContent: "检索证据"}}, nil
 	})
-	agent, err := Build(context.Background(), Spec{Client: model, SystemPrompt: "规则", Retriever: r, Identity: IdentityConfig{SessionID: "history"}, Context: ContextConfig{SessionLog: log}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, SystemPrompt: "规则", Retriever: r, Identity: IdentityConfig{SessionID: "history"}, Context: ContextConfig{SessionLog: log}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "新问题")
 	require.NoError(t, err)

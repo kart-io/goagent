@@ -62,6 +62,7 @@ mc := builder.ModelCache{
     TagKey: tagKey,           // 标签摘要的 HMAC 密钥；使用标签时至少 32 字节
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Model: builder.ModelConfig{
         ModelCache: &mc,

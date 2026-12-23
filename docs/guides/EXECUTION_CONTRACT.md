@@ -10,6 +10,7 @@ The Builder joins the same contract through `AsRunnable()`:
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Tools:     []interfaces.Tool{lookupTool},

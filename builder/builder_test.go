@@ -230,7 +230,7 @@ func TestAgentBuilder_BuildWithoutLLMClient(t *testing.T) {
 func TestConfigurableAgent_Execute(t *testing.T) {
 	llmClient := NewMockLLMClient("Agent response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "You are helpful"})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "You are helpful"})
 	require.NoError(t, err)
 
 	output, err := agent.AsRunnable().Invoke(context.Background(), "Test input")
@@ -484,7 +484,7 @@ func TestAgentBuilder_Build_WithVerboseConfig(t *testing.T) {
 func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 	llmClient := NewMockLLMClient("Test response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test"})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "Test"})
 
 	require.NoError(t, err)
 
@@ -498,7 +498,7 @@ func TestConfigurableAgent_Execute_UpdatesState(t *testing.T) {
 func TestConfigurableAgent_Execute_WithMetadata(t *testing.T) {
 	llmClient := NewMockLLMClient("response")
 
-	agent, err := Build(context.Background(), Spec{Client: llmClient, SystemPrompt: "Test", Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: llmClient, SystemPrompt: "Test", Metadata: map[string]any{"key1": "value1", "key2": "value2"}})
 
 	require.NoError(t, err)
 

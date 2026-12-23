@@ -21,7 +21,7 @@ import (
 func TestUsageHookWithoutObserverOrBudget(t *testing.T) {
 	var events []budget.UsageEvent
 	model := nativeModel(answerTurn("ok", 7))
-	a, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "solo", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }}}))
+	a, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{AgentID: "solo", UsageHook: func(_ context.Context, e budget.UsageEvent) { events = append(events, e); panic("metrics panic") }}}))
 	require.NoError(t, err)
 	out, err := a.AsRunnable().Invoke(context.Background(), "task")
 	require.NoError(t, err)

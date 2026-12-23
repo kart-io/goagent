@@ -208,12 +208,14 @@ Each logical Agent call in the same node must have a distinct scope that is stab
 
 ```go
 author, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "author"},
 })
 // After checking err, build the other component:
 reviewer, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  dispatcher.Tools(),
     Identity: builder.IdentityConfig{DurableScope: "reviewer"},

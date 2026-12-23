@@ -49,7 +49,7 @@ if err != nil {
 }
 
 // 2. Build the agent
-agent, err := builder.Build(ctx, builder.Spec{Client: client})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client})
 if err != nil {
     return err
 }
@@ -126,6 +126,7 @@ apiTool := http.NewAPITool("https://api.example.com", 30*time.Second, nil)
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     SystemPrompt: "You can look up the weather and do calculations",
     Tools:        []interfaces.Tool{weatherTool, calculator},
@@ -153,6 +154,7 @@ recall, err := contextpolicy.NewRecallTool(sessions)
 // check err
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
@@ -202,6 +204,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  d.Tools(), // Optional: memory_search, memory_save, memory_replace, memory_forget
     Context: builder.ContextConfig{
@@ -226,6 +229,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         SessionID: "session-001",
@@ -250,6 +254,7 @@ Multi-step tasks that must resume after a process restart use `core/durable`; se
 import "github.com/kart-io/goagent/core/middleware"
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
@@ -273,6 +278,7 @@ import (
 // tenantUser is the host's own function that extracts the "tenant/user" identity from the authenticated request context, returning false when unavailable.
 // tagKey is a []byte of at least 32 bytes; in production read it from secret management, never hard-code it.
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Model: builder.ModelConfig{
         ModelCache: &builder.ModelCache{
@@ -363,6 +369,7 @@ if err != nil {
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     ErrorHandler: func(err error) error {
         log.Printf("Agent error: %v", err)
@@ -377,6 +384,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Loop: builder.LoopConfig{
+        MaxIterations: 10,
         MaxRequestRecoveries: 3,
     },
     Hooks: builder.HooksConfig{
@@ -413,6 +421,6 @@ import "github.com/kart-io/goagent/testing/mocks"
 mockClient := mocks.NewMockLLMClient()
 mockClient.SetResponses(llm.CompletionResponse{Content: "Canned answer"})
 
-agent, err := builder.Build(ctx, builder.Spec{Client: mockClient})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: mockClient})
 // MockLLMClient implements llm.ToolStreamClient and can be called directly via AsRunnable.
 ```

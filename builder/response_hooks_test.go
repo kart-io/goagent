@@ -273,7 +273,7 @@ func TestResponseHooksRerunOnDurableResume(t *testing.T) {
 	dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 	require.NoError(t, err)
 	model := newScriptModel(answer("答"))
-	agent, err := Build(context.Background(), Spec{Client: model, Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "agent"}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), hook)}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: dispatcher.Tools(), Identity: IdentityConfig{DurableScope: "agent"}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), hook)}})
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(ctx, "问")
 	require.ErrorIs(t, err, rejected)
@@ -289,7 +289,7 @@ func TestResponseHooksRerunOnDurableResume(t *testing.T) {
 func TestResponseHooksModelCache(t *testing.T) {
 	newAgent := func(t *testing.T, c *countingCache, model *cacheModel, rule HookRule[ResponseHook]) *ConfigurableAgent {
 		t.Helper()
-		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rule}}}))
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rule}}}))
 		require.NoError(t, err)
 		return agent
 	}
@@ -453,7 +453,7 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	t.Run("钩子执行中 ctx 被取消", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		agent, err := Build(context.Background(), allowBare(Spec{Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(ctx context.Context, _ *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(ctx context.Context, _ *ModelResponse) error {
 			cancel()
 			return ctx.Err()
 		})}}))
@@ -465,7 +465,7 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	})
 
 	t.Run("钩子返回包装的取消错误而 ctx 未结束", func(t *testing.T) {
-		agent, err := Build(context.Background(), allowBare(Spec{Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: newScriptModel(answer("答")), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
 			return fmt.Errorf("下游调用: %w", context.Canceled)
 		})}}))
 		require.NoError(t, err)
@@ -478,7 +478,7 @@ func TestResponseHooksFailOpenStopsOnCancellation(t *testing.T) {
 	t.Run("钩子自身超时而 ctx 未结束", func(t *testing.T) {
 		c := newCountingCache()
 		model := newCacheModel("dep", textTurn("答案"))
-		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Model: ModelConfig{ModelCache: &ModelCache{Cache: c, TTL: time.Hour, Scope: scopeOf("u1"), TagKey: testTagKey}}, Hooks: HooksConfig{ResponseHooks: responseRule(failOpen, func(context.Context, *ModelResponse) error {
 			return context.DeadlineExceeded
 		})}}))
 		require.NoError(t, err)

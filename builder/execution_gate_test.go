@@ -62,7 +62,7 @@ func (m *stallOnceModel) CompleteStream(ctx context.Context, r *llm.CompletionRe
 
 func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 	model := &stallOnceModel{eventModel: &eventModel{MockLLMClient: NewMockLLMClient("sync"), stall: true, started: make(chan struct{})}}
-	agent, err := Build(context.Background(), Spec{Client: model})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: model})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

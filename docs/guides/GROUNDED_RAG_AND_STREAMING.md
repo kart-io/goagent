@@ -8,6 +8,7 @@ goagent can plug retrieval components (the keyword, vector, hybrid, and rerankin
 
 ```go
 spec := builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     SystemPrompt: "根据参考文档回答问题。",
     Retriever:    retriever,
@@ -42,6 +43,7 @@ Behavior:
 
 ```go
 spec := builder.Spec{
+    Loop:      builder.LoopConfig{MaxIterations: 10},
     Client:    client,
     Retriever: retriever,
     Retrieval: builder.RetrievalConfig{

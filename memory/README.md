@@ -55,6 +55,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  d.Tools(),
     Context: builder.ContextConfig{

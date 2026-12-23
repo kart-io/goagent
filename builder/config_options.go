@@ -74,6 +74,11 @@ type LoopConfig struct {
 	// MaxIterations limits the number of model rounds per turn, including the
 	// final answer request. 0 means unlimited; negative values are rejected.
 	MaxIterations int
+	// Unbounded declares that turns may run without any limit. It must be true
+	// when MaxIterations and Timeout are 0 and the context carries neither a
+	// deadline nor a budget; otherwise the turn fails before the first request.
+	// It is not written to the durable configuration.
+	Unbounded bool `json:"-"`
 	// Timeout bounds one turn, including the wait for the execution gate.
 	// 0 means no turn timeout; negative values are rejected.
 	Timeout time.Duration

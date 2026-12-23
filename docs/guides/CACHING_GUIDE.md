@@ -62,6 +62,7 @@ mc := builder.ModelCache{
     TagKey: tagKey,           // HMAC key for tag digests; at least 32 bytes when tags are used
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Model: builder.ModelConfig{
         ModelCache: &mc,

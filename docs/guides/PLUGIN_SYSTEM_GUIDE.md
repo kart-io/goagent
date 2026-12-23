@@ -29,6 +29,7 @@ if err := host.Start(ctx); err != nil { return err }
 defer host.Stop(context.Background())
 
 hostSpec := builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{DurableScope: "support"},
 }
@@ -82,7 +83,7 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: d.Tools()})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 For the HTTP transport and behavior notes, see [Official MCP client adapter](PRIORITY_CAPABILITIES.md#official-mcp-client-adapter).

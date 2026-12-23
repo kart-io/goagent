@@ -18,7 +18,7 @@ import (
 func TestMockLLMClientWorksWithBuilder(t *testing.T) {
 	client := mocks.NewMockLLMClient()
 	client.SetResponses(llm.CompletionResponse{Content: "预设回答", TokensUsed: 3})
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: client, Tools: []interfaces.Tool{mocks.NewMockTool("lookup", "查询")}, ToolOverrides: map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Loop: builder.LoopConfig{Unbounded: true}, Client: client, Tools: []interfaces.Tool{mocks.NewMockTool("lookup", "查询")}, ToolOverrides: map[string]tools.MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}}})
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问题")
 	require.NoError(t, err)

@@ -113,6 +113,7 @@ func TestPluginResponseHooksGuardAgent(t *testing.T) {
 			}, tt.opts...)
 			require.NoError(t, err)
 			confirmBare(&spec)
+			spec.Loop.Unbounded = true
 			agent, err := builder.Build(context.Background(), spec)
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")

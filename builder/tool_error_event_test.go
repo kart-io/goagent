@@ -44,7 +44,7 @@ func TestStreamToolFailureEventCarriesTool(t *testing.T) {
 	}
 	t.Run("非工具失败不带工具名", func(t *testing.T) {
 		model := nativeModel([]*llm.StreamChunk{{Delta: "partial"}})
-		a, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "ok")}}))
+		a, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{NewMockTool("lookup", "ok")}}))
 		require.NoError(t, err)
 		events, err := a.ExecuteStream(context.Background(), "q")
 		require.NoError(t, err)

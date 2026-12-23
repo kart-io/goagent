@@ -85,6 +85,7 @@ func newAgent(t *testing.T, model *scriptedModel, calls *atomic.Int32) *builder.
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	require.NoError(t, err)
 	agent, err := builder.Build(context.Background(), builder.Spec{
+		Loop:       builder.LoopConfig{MaxIterations: 10},
 		Client:     model,
 		Dispatcher: d,
 		Identity:   builder.IdentityConfig{DurableScope: "test"},

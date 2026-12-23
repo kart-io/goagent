@@ -52,7 +52,7 @@ func replies(answers ...string) *mocks.ScriptedClient {
 
 func newCounterAgent(t *testing.T, store session.Store, answers ...string) *ConfigurableAgent {
 	t.Helper()
-	agent, err := Build(context.Background(), Spec{Client: replies(answers...), Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: replies(answers...), Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
 	require.NoError(t, err)
 	return agent
 }
@@ -133,7 +133,7 @@ func TestSessionStateRestoresInPlace(t *testing.T) {
 		mocks.ToolCallReply("t1", mocks.ToolCall("c1", "probe", `{}`)),
 		mocks.TextReply("t2", "完成"),
 	)
-	second, err := Build(context.Background(), allowBare(Spec{Client: client, Tools: []interfaces.Tool{probe}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
+	second, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Tools: []interfaces.Tool{probe}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
 	require.NoError(t, err)
 	mechanical := second.GetState().Mechanical
 	runTurn(t, second, "a")
@@ -185,7 +185,7 @@ func TestSessionStateDiscardsAbortedTurn(t *testing.T) {
 		}},
 		mocks.TextReply("t3", "三"),
 	)
-	agent, err := Build(context.Background(), allowBare(Spec{Client: client, Tools: []interfaces.Tool{newBumpTool()}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Tools: []interfaces.Tool{newBumpTool()}, Identity: IdentityConfig{SessionID: "a"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
 	require.NoError(t, err)
 	setCount(t, agent.GetState().Mechanical, 1)
 	runTurn(t, agent, "a")
@@ -211,7 +211,7 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 		)
 		dispatched, err := dispatcherTools(tools.DispatchConfig{}, newBumpTool())
 		require.NoError(t, err)
-		agent, err := Build(context.Background(), allowBare(Spec{Client: client, Tools: dispatched, Identity: IdentityConfig{SessionID: "a", DurableScope: "replay"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
+		agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Tools: dispatched, Identity: IdentityConfig{SessionID: "a", DurableScope: "replay"}, Context: ContextConfig{SessionLog: store, SessionState: true}}))
 		require.NoError(t, err)
 		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run-1"), session.DurableStore(store, "a"))
 		_, err = agent.AsRunnable().Invoke(ctx, "改")
@@ -224,7 +224,7 @@ func TestSessionStateAfterCompletedReplay(t *testing.T) {
 
 // 宿主已在 ctx 绑定状态时拒绝执行，不静默替换成 Agent 自己的状态，绑定的就是 Agent 自己的状态也一样。
 func TestExecuteRejectsHostBoundState(t *testing.T) {
-	agent, err := Build(context.Background(), Spec{Client: replies("不会到达")})
+	agent, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: replies("不会到达")})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
@@ -268,10 +268,10 @@ func TestNestedAgentPropagatesTaint(t *testing.T) {
 			require.NoError(t, reg.Register(fetch))
 			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{"fetch": selfReported(fetch)}})
 			require.NoError(t, err)
-			inner, err := Build(context.Background(), Spec{Client: mocks.NewScriptedClient(tc.replies...), Dispatcher: d})
+			inner, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: mocks.NewScriptedClient(tc.replies...), Dispatcher: d})
 			require.NoError(t, err)
 
-			outer, err := Build(context.Background(), allowBare(Spec{Client: mocks.NewScriptedClient(
+			outer, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: mocks.NewScriptedClient(
 				mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 				mocks.TextReply("o2", "外层完成"),
 			), Tools: []interfaces.Tool{&delegateTool{name: "delegate", inner: inner}}, ToolOverrides: map[string]tools.MetadataOverride{"delegate": {ReadOnly: true, Danger: interfaces.DangerLow}}}))
@@ -294,7 +294,7 @@ func TestNestedAgentPropagatesTaint(t *testing.T) {
 // 嵌套 Agent 的工具读写嵌套 Agent 自己的机械状态，返回外层后外层工具仍看到外层状态。
 func TestNestedAgentShadowsOuterMechanicalState(t *testing.T) {
 	var innerSeen, outerSeen *state.MechanicalState
-	inner, err := Build(context.Background(), allowBare(Spec{Client: mocks.NewScriptedClient(
+	inner, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("i1", mocks.ToolCall("c1", "inner_probe", `{}`)),
 		mocks.TextReply("i2", "内层完成"),
 	), Tools: []interfaces.Tool{&mechanicalTool{name: "inner_probe", run: func(m *state.MechanicalState) (string, error) {
@@ -308,7 +308,7 @@ func TestNestedAgentShadowsOuterMechanicalState(t *testing.T) {
 		outerSeen = m
 		return "ok", nil
 	}}
-	outer, err := Build(context.Background(), allowBare(Spec{Client: mocks.NewScriptedClient(
+	outer, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: mocks.NewScriptedClient(
 		mocks.ToolCallReply("o1", mocks.ToolCall("c1", "delegate", `{}`)),
 		mocks.ToolCallReply("o2", mocks.ToolCall("c2", "outer_probe", `{}`)),
 		mocks.TextReply("o3", "外层完成"),

@@ -87,6 +87,7 @@ func imageAgent(t *testing.T, model llm.Client, store session.Store, r *imageRes
 	for _, c := range configure {
 		c(&spec)
 	}
+	spec.Loop.Unbounded = true
 	agent, err := Build(context.Background(), allowBare(spec))
 	require.NoError(t, err)
 	return agent

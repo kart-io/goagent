@@ -49,7 +49,7 @@ if err != nil {
 }
 
 // 2. 构建 Agent
-agent, err := builder.Build(ctx, builder.Spec{Client: client})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client})
 if err != nil {
     return err
 }
@@ -126,6 +126,7 @@ apiTool := http.NewAPITool("https://api.example.com", 30*time.Second, nil)
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:         builder.LoopConfig{MaxIterations: 10},
     Client:       client,
     SystemPrompt: "你可以查询天气和做计算",
     Tools:        []interfaces.Tool{weatherTool, calculator},
@@ -153,6 +154,7 @@ recall, err := contextpolicy.NewRecallTool(sessions)
 // 检查 err
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Compaction: compaction,
     Tools:      []interfaces.Tool{recall},
@@ -202,6 +204,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  d.Tools(), // 可选：memory_search、memory_save、memory_replace、memory_forget
     Context: builder.ContextConfig{
@@ -226,6 +229,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Identity: builder.IdentityConfig{
         SessionID: "session-001",
@@ -250,6 +254,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 import "github.com/kart-io/goagent/core/middleware"
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Middleware: []middleware.Middleware{
         middleware.NewLoggingMiddleware(func(msg string) { log.Println(msg) }),
@@ -273,6 +278,7 @@ import (
 // tenantUser 是宿主自己的函数，从已认证的请求上下文取出"租户/用户"身份，取不到时返回 false；
 // tagKey 是至少 32 字节的 []byte，生产环境从密钥管理读取，不写进代码。
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Model: builder.ModelConfig{
         ModelCache: &builder.ModelCache{
@@ -363,6 +369,7 @@ if err != nil {
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     ErrorHandler: func(err error) error {
         log.Printf("Agent 错误: %v", err)
@@ -377,6 +384,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 agent, err := builder.Build(ctx, builder.Spec{
     Client: client,
     Loop: builder.LoopConfig{
+        MaxIterations: 10,
         MaxRequestRecoveries: 3,
     },
     Hooks: builder.HooksConfig{
@@ -413,6 +421,6 @@ import "github.com/kart-io/goagent/testing/mocks"
 mockClient := mocks.NewMockLLMClient()
 mockClient.SetResponses(llm.CompletionResponse{Content: "预设回答"})
 
-agent, err := builder.Build(ctx, builder.Spec{Client: mockClient})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: mockClient})
 // MockLLMClient 实现 llm.ToolStreamClient，可直接经 AsRunnable 调用。
 ```

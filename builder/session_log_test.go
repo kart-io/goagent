@@ -358,7 +358,7 @@ func TestSessionLogCompletedReplayCannotCreateOperations(t *testing.T) {
 				})
 				dispatched, e := dispatcherTools(tools.DispatchConfig{}, tool)
 				require.NoError(t, e)
-				agent, e := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: scope}, Context: ContextConfig{SessionLog: sessions}}))
+				agent, e := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: scope}, Context: ContextConfig{SessionLog: sessions}}))
 				require.NoError(t, e)
 				ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), journal)
 				_, e = agent.AsRunnable().Invoke(ctx, "查")

@@ -223,7 +223,7 @@ func TestHandleFollowup(t *testing.T) {
 func TestHandleInterrupt(t *testing.T) {
 	started := make(chan struct{})
 	model := newScriptModel(gated(started, make(chan struct{}), answer("不会到达")))
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}}))
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	<-started
@@ -325,14 +325,14 @@ func TestPreStep(t *testing.T) {
 		s.Messages = append(s.Messages, llm.UserMessage("（已压缩历史）"))
 		return PreStepResult{}, nil
 	}
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: rewrite}}}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: rewrite}}}}))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
 	require.Equal(t, llm.UserMessage("（已压缩历史）"), lastMessages(model.request(0), 1)[0])
 
 	halted := newScriptModel()
-	agent, err = Build(context.Background(), allowBare(Spec{Client: halted, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(context.Context, *Step) (PreStepResult, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: halted, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{PreStep: []HookRule[PreStepHook]{{Spec: testSpec("pre", ""), Hook: func(context.Context, *Step) (PreStepResult, error) {
 		return PreStepResult{Halt: true, Answer: "输入被拒绝"}, nil
 	}}}}}))
 	require.NoError(t, err)
@@ -349,7 +349,7 @@ func TestRequestHooks(t *testing.T) {
 		r.Request.Temperature = 0.3
 		return nil
 	}
-	agent, err := Build(context.Background(), allowBare(Spec{Client: primary, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: route}}}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: primary, Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: route}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -369,7 +369,7 @@ func TestRequestErrorRecovery(t *testing.T) {
 		}
 		return RequestErrorDecision{Action: RequestRetry, Messages: f.Messages[len(f.Messages)-1:]}, nil
 	}
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "系统", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: compress}}}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, SystemPrompt: "系统", Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: compress}}}}))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), "问")
 	require.NoError(t, err)
@@ -380,7 +380,7 @@ func TestRequestErrorRecovery(t *testing.T) {
 	// 回退到另一个客户端；超过恢复次数后以原错误失败。
 	down := &llm.ProviderError{StatusCode: 503, Err: errors.New("unavailable")}
 	backup := newScriptModel(answer("备用"))
-	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry, Client: backup}, nil
 	}}}}}))
 	require.NoError(t, err)
@@ -388,7 +388,7 @@ func TestRequestErrorRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "备用", out.Result)
 
-	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down), failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(context.Context, *RequestFailure) (RequestErrorDecision, error) {
+	agent, err = Build(context.Background(), allowBare(Spec{Client: newScriptModel(failing(down), failing(down)), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{Unbounded: true, MaxRequestRecoveries: 1}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{{Spec: testSpec("recover", ""), Hook: func(context.Context, *RequestFailure) (RequestErrorDecision, error) {
 		return RequestErrorDecision{Action: RequestRetry}, nil
 	}}}}}))
 	require.NoError(t, err)
@@ -512,6 +512,7 @@ func TestSamplingParamsDeferToClientUnlessSet(t *testing.T) {
 				spec.Tools = []interfaces.Tool{plainTool()}
 			}
 			configure(&spec)
+			spec.Loop.Unbounded = true
 			agent, err := Build(context.Background(), allowBare(spec))
 			require.NoError(t, err)
 			_, err = agent.AsRunnable().Invoke(context.Background(), "问")

@@ -21,7 +21,7 @@ type answerState struct {
 
 func TestBuilderAgentRunsInsideTypedWorkflow(t *testing.T) {
 	client := mocks.NewScriptedClient(mocks.TextReply("answer", "This is a mock streaming response from the LLM."))
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: client})
+	agent, err := builder.Build(context.Background(), builder.Spec{Loop: builder.LoopConfig{Unbounded: true}, Client: client})
 	require.NoError(t, err)
 	node, err := workflow.Adapt(agent.AsRunnable(), func(state answerState) (any, error) { return state.Question, nil }, func(state answerState, out *builder.AgentOutput) (answerState, error) {
 		state.Answer = out.Result.(string)

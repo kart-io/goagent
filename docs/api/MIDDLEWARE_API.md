@@ -109,6 +109,7 @@ requireInput := middleware.NewMiddlewareFunc("require_input",
 )
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Middleware: []middleware.Middleware{requireInput, newAuditMiddleware(record)},
 })

@@ -30,6 +30,7 @@ if err != nil {
     return err
 }
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, offload, recall}, // offload is also the read_context_result tool
     // host confirms read-only; tools with side effects go through a Dispatcher

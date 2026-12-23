@@ -60,6 +60,7 @@ compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
 })
 recall, err := contextpolicy.NewRecallTool(sessions)
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Tools:      []interfaces.Tool{searchTool, recall},
     // host confirms read-only; tools with side effects go through a Dispatcher
@@ -86,6 +87,7 @@ Write other rewrites directly as a PreStep:
 
 ```go
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Hooks: builder.HooksConfig{
         PreStep: []builder.HookRule[builder.PreStepHook]{

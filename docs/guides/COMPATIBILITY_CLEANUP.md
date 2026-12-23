@@ -53,6 +53,7 @@ Legacy `WithMemory`, `WithMaxConversationHistory`, `WithMemoryFailurePolicy`, `M
 sessions := session.NewMemoryStore() // or session.NewFileStore(dir)
 compaction, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 100000, Model: summaryClient})
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:       builder.LoopConfig{MaxIterations: 10},
     Client:     client,
     Compaction: compaction,
     Identity: builder.IdentityConfig{

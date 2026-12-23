@@ -107,6 +107,7 @@ if err != nil {
 }
 
 agent, err := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: client,
     Tools:  append(d.Tools(), spillStore.ReadTool()),
     // ReadTool 是裸工具，由宿主确认只读

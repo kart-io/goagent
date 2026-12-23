@@ -49,7 +49,7 @@ func schemaAgent(t *testing.T, st session.Store, steps ...step) (*ConfigurableAg
 	model := newScriptModel(steps...)
 	dispatched, err := dispatcherTools(tools.DispatchConfig{}, plainTool())
 	require.NoError(t, err)
-	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "schema"}, Context: ContextConfig{SessionLog: st}}))
+	agent, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: model, Tools: dispatched, Identity: IdentityConfig{SessionID: "s", DurableScope: "schema"}, Context: ContextConfig{SessionLog: st}}))
 	require.NoError(t, err)
 	return agent, model
 }

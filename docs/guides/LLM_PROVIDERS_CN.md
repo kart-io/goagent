@@ -103,7 +103,7 @@ client, err := createClient(os.Getenv("LLM_PROVIDER"))
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client})
 ```
 
 上例中 API Key 从各自的环境变量读取。原生工具循环要求客户端实现 `ToolStreamClient`，选择提供商时先查 [能力矩阵](PROVIDER_CAPABILITIES_CN.md)。

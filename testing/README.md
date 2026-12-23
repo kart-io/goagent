@@ -411,6 +411,7 @@ h := agenttest.New(t,
     agenttest.WithBudget(budget.Config{MaxModelRequests: 4}),
 )
 spec := execution.ConfigureSpec(builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: model,
     Tools:  tools,
 }, h.Scope())
@@ -434,6 +435,7 @@ rp := &replay.Replayer{Source: store, SessionID: "s", Live: replay.Kind("tool")}
 turns, _ := rp.Turns(ctx)                                                         // 日志中已结束的持久运行
 ctx, log, report, _ := rp.Prepare(ctx, turns[0])
 agent, _ := builder.Build(ctx, builder.Spec{
+    Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: model,
     Tools:  tools,
     Identity: builder.IdentityConfig{

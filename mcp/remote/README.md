@@ -34,7 +34,7 @@ d, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
 if err != nil {
     return err
 }
-agent, err := builder.Build(ctx, builder.Spec{Client: client, Tools: d.Tools()})
+agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterations: 10}, Client: client, Tools: d.Tools()})
 ```
 
 When a remote tool asks for input and no handler is configured, the call fails with a saveable checkpoint:
