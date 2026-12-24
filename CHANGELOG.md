@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-24
+
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数
 
 - 签名改为 `Sync(ctx, messages, tools, taint []string)`，无污点传 `nil`。
@@ -2907,7 +2909,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.80.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.81.0...HEAD
+[0.81.0]: https://github.com/kart-io/goagent/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/kart-io/goagent/compare/v0.79.2...v0.80.0
 [0.79.2]: https://github.com/kart-io/goagent/compare/v0.79.1...v0.79.2
 [0.79.1]: https://github.com/kart-io/goagent/compare/v0.79.0...v0.79.1
