@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -89,6 +90,17 @@ func (p HandoffPacket) Clone() HandoffPacket {
 	out.NextRequired = slices.Clone(p.NextRequired)
 	out.Visited = slices.Clone(p.Visited)
 	return out
+}
+
+// String encodes the handoff packet as JSON so default input serializers
+// (which format inputs with fmt.Sprintf) hand structured field names to
+// member models instead of raw Go struct syntax.
+func (p HandoffPacket) String() string {
+	data, err := json.Marshal(p, json.NoEscapeHTML)
+	if err != nil {
+		return fmt.Sprintf("HandoffPacket(handoff_id=%q, to_role=%q, objective=%q)", p.HandoffID, p.ToRole, p.Goal.Objective)
+	}
+	return string(data)
 }
 
 // HandoffPacketFromLoopExhausted converts a builder.LoopExhaustedError into a

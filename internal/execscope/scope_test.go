@@ -2,6 +2,8 @@ package execscope
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,5 +53,33 @@ func TestFallbackSystemClock(t *testing.T) {
 	ctx := With(context.Background(), stubView{clk: nil})
 	if Clock(ctx) == nil {
 		t.Fatal("expected non-nil fallback clock")
+	}
+}
+
+func TestTaintRecorderChainingAndIsolation(t *testing.T) {
+	// 无 recorder 时静默忽略。
+	RecordTaint(context.Background(), "tool:ignored")
+
+	outerCtx, outer := WithTaintRecorder(context.Background())
+	sibACtx, sibA := WithTaintRecorder(outerCtx)
+	sibBCtx, sibB := WithTaintRecorder(outerCtx)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		RecordTaint(sibACtx, "tool:a", " ", "tool:a", "source:web")
+	})
+	wg.Go(func() {
+		RecordTaint(sibBCtx, "source:mail")
+	})
+	wg.Wait()
+
+	if !slices.Equal(sibA.Labels(), []string{"source:web", "tool:a"}) {
+		t.Fatalf("unexpected sibA labels: %v", sibA.Labels())
+	}
+	if !slices.Equal(sibB.Labels(), []string{"source:mail"}) {
+		t.Fatalf("unexpected sibB labels: %v", sibB.Labels())
+	}
+	if !slices.Equal(outer.Labels(), []string{"source:mail", "source:web", "tool:a"}) {
+		t.Fatalf("unexpected outer labels: %v", outer.Labels())
 	}
 }

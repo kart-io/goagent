@@ -472,31 +472,33 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	}
 	ectx, ecancel := withCallDeadline(ctx, deadline)
 	defer ecancel()
-	runOnce := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, error) {
+	runOnce := func(callCtx context.Context, admitted *admission) (*interfaces.ToolOutput, []string, error) {
 		if err := callCtx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if argResult != nil {
-			return argResult, nil
+			return argResult, nil, nil
 		}
 		if admitted == nil {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: journaled call is no longer completed", req.Name)
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: journaled call is no longer completed", req.Name)
 		}
-		result, e := d.execute(callCtx, admitted, settled, recoverArgs)
+		recCtx, rec := execscope.WithTaintRecorder(callCtx)
+		result, e := d.execute(recCtx, admitted, settled, recoverArgs)
 		if admitted.rejected == nil {
 			result = labelUntrusted(admitted.entry, result)
 		}
-		return result, e
+		return result, rec.Labels(), e
 	}
+	var extraTaints []string
 	if input.CallID == "" {
-		out, err = runOnce(ectx, admitted)
+		out, extraTaints, err = runOnce(ectx, admitted)
 	} else {
-		out, writeback, replayed, err = d.invokeDurable(ctx, ectx, ms, entry, input, admitted, argResult, recoverArgs, releaseWriteback, emit, runOnce)
+		out, writeback, replayed, extraTaints, err = d.invokeDurable(ctx, ectx, ms, entry, input, admitted, argResult, recoverArgs, releaseWriteback, emit, runOnce)
 	}
 	if err != nil {
 		return nil, err
 	}
-	absorbTaint(ctx, out)
+	absorbTaints(ctx, out, extraTaints)
 	result := DispatchResult{Name: req.Name, CallID: input.CallID, ExecutionKey: input.ExecutionKey, Args: input.Args, Output: out, Replayed: replayed, Writeback: writeback}
 	if err = d.deliverOrDefer(caller, resultCtx, deferred, result, emit, endTool, &handedOff); err != nil {
 		return nil, err

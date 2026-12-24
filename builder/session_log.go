@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -55,6 +56,9 @@ func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, 
 	if err := json.Unmarshal(data, a.state); err != nil {
 		return fmt.Errorf("恢复会话状态：%w", err)
 	}
+	if restored := a.state.TaintedBy(); len(restored) > 0 {
+		execscope.RecordTaint(ctx, restored...)
+	}
 	if outer, _ := ctx.Value(outerTaintKey{}).(*state.UnifiedState); outer != nil && outer != a.state {
 		a.state.AddTaint(outer.TaintedBy()...)
 	}
@@ -63,12 +67,13 @@ func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, 
 }
 
 // absorbSessionTaint 把日志记录的污点并入当前状态：历史来自日志，污点不能只依赖状态恢复。
-func (a *ConfigurableAgent) absorbSessionTaint(events []session.Event) error {
+func (a *ConfigurableAgent) absorbSessionTaint(ctx context.Context, events []session.Event) error {
 	taint, err := session.Taint(events)
 	if err != nil {
 		return err
 	}
 	a.state.AddTaint(taint...)
+	execscope.RecordTaint(ctx, taint...)
 	return nil
 }
 
@@ -194,7 +199,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			if err := a.restoreSessionState(ctx, id, events[:start]); err != nil {
 				return ctx, nil, nil, err
 			}
-			if err := a.absorbSessionTaint(events[:start+1]); err != nil {
+			if err := a.absorbSessionTaint(ctx, events[:start+1]); err != nil {
 				return ctx, nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
@@ -226,7 +231,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				return ctx, nil, nil, err
 			}
 			// 本轮开始时的污点可能来自已中止的轮次，只记在本轮的 turn/start 上。
-			if err := a.absorbSessionTaint(append(before, open)); err != nil {
+			if err := a.absorbSessionTaint(ctx, append(before, open)); err != nil {
 				return ctx, nil, nil, err
 			}
 			a.bindSessionTurn(turn, id)
@@ -255,7 +260,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return ctx, nil, nil, err
 	}
-	if err := a.absorbSessionTaint(rec.Events()); err != nil {
+	if err := a.absorbSessionTaint(ctx, rec.Events()); err != nil {
 		return ctx, nil, nil, err
 	}
 	if ctx, turn.memory, err = a.turnMemory(ctx, nil); err != nil {

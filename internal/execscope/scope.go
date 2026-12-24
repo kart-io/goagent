@@ -5,6 +5,9 @@ package execscope
 
 import (
 	"context"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/kart-io/goagent/interfaces"
@@ -78,4 +81,52 @@ func IsDispatched(tool interfaces.Tool) bool {
 	}
 	_, ok := tool.(DispatchedTool)
 	return ok
+}
+
+type taintRecorderKey struct{}
+
+// TaintRecorder collects taint labels emitted during one nested tool or agent
+// execution without cross-talk between concurrent sibling calls.
+type TaintRecorder struct {
+	mu     sync.Mutex
+	labels []string
+	parent *TaintRecorder
+}
+
+// WithTaintRecorder attaches a fresh TaintRecorder to ctx, chaining to any
+// outer recorder so grandchild taints propagate upward as well.
+func WithTaintRecorder(ctx context.Context) (context.Context, *TaintRecorder) {
+	parent, _ := ctx.Value(taintRecorderKey{}).(*TaintRecorder)
+	r := &TaintRecorder{parent: parent}
+	return context.WithValue(ctx, taintRecorderKey{}, r), r
+}
+
+// RecordTaint records untrusted source labels into every active TaintRecorder
+// attached to ctx (innermost to outermost).
+func RecordTaint(ctx context.Context, labels ...string) {
+	r, _ := ctx.Value(taintRecorderKey{}).(*TaintRecorder)
+	for ; r != nil; r = r.parent {
+		r.add(labels...)
+	}
+}
+
+func (r *TaintRecorder) add(labels ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, l := range labels {
+		if l = strings.TrimSpace(l); l != "" && !slices.Contains(r.labels, l) {
+			r.labels = append(r.labels, l)
+		}
+	}
+	slices.Sort(r.labels)
+}
+
+// Labels returns a sorted copy of the recorded taint labels, or nil when empty.
+func (r *TaintRecorder) Labels() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.labels) == 0 {
+		return nil
+	}
+	return slices.Clone(r.labels)
 }

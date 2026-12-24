@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -80,7 +81,7 @@ func (a *ConfigurableAgent) hydrateRecall(ctx context.Context, s json.RawMessage
 	slot := recallSlot{text: freshText, snapshot: s, refs: refs}
 	// 重放时 digest 按记录的引用计算：原执行采用过条目，即使条目已删除也照样打污点。
 	if freshText != "" || freshDigest != "" {
-		a.taintContext(ContextSourceMemory)
+		a.taintContext(ctx, ContextSourceMemory)
 	}
 	if freshDigest != "" {
 		slot.placeholder = m.RecallPrefix() + freshDigest
@@ -145,8 +146,10 @@ func withPlainRecall(messages []llm.Message, text string) []llm.Message {
 }
 
 // taintContext 把非可信来源记为本次运行的污点：之后调用非只读工具需要审批。
-func (a *ConfigurableAgent) taintContext(src ContextSource) {
+func (a *ConfigurableAgent) taintContext(ctx context.Context, src ContextSource) {
 	if !slices.Contains(a.config.TrustedSources, src) {
-		a.state.AddTaint("source:" + string(src))
+		label := "source:" + string(src)
+		a.state.AddTaint(label)
+		execscope.RecordTaint(ctx, label)
 	}
 }

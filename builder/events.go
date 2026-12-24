@@ -214,7 +214,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 			metadata[k] = v
 		}
 		if len(retrieved.Documents) > 0 {
-			a.taintContext(ContextSourceRetrieval)
+			a.taintContext(ctx, ContextSourceRetrieval)
 		}
 		if err := emit(AgentEvent{Type: "sources", Sources: retrieved.sources()}); err != nil {
 			return nil, err

@@ -120,13 +120,14 @@ func TestUngovernedToolCallTimeChecks(t *testing.T) {
 			wantTaint: []string{"source:web", "tool:fetch"},
 		},
 		{
-			name:      "失败结果不留污点",
+			name:      "不可信非成功结果同样留下污点",
 			overrides: confirmed(untrustedRead, "fetch"),
 			bare: func(f *ungovernedFixture) []interfaces.Tool {
 				return []interfaces.Tool{f.tool("fetch", untrusted, failedUntrusted)}
 			},
-			turns:    [][]*llm.StreamChunk{bareToolTurn("fetch"), bareAnswerTurn()},
-			wantRuns: map[string]int32{"fetch": 1},
+			turns:     [][]*llm.StreamChunk{bareToolTurn("fetch"), bareAnswerTurn()},
+			wantRuns:  map[string]int32{"fetch": 1},
+			wantTaint: []string{"tool:fetch"},
 		},
 		{
 			name:      "污点后只读裸工具照常执行",

@@ -18,6 +18,8 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -511,6 +513,183 @@ func TestHandoffToolsCanHandoffToPolicy(t *testing.T) {
 					require.NoError(t, nested[target], target)
 				}
 			}
+		})
+	}
+}
+
+// K-02: 默认序列化下，HandoffTools 交给成员 Agent 的输入必须是保留字段名的 JSON，
+// 不能退化为 fmt.Sprintf("%v") 的 Go 结构体打印格式。
+func TestHandoffToolsSerializesPacketAsJSONForDefaultAgent(t *testing.T) {
+	client := mocks.NewScriptedClient(mocks.TextReply("r1", "refunded"))
+	s := &sessions{}
+	ht, err := HandoffTools(Member{
+		Name:        "refund",
+		Description: "handle refund",
+		Version:     "v1",
+		Factory:     s.scripted(client, "", nil),
+	})
+	require.NoError(t, err)
+
+	out, err := ht[0].Invoke(memoryBudget(t), &interfaces.ToolInput{
+		Args: map[string]any{
+			"handoff_id":     "h-json",
+			"goal":           map[string]any{"goal_id": "g-1", "objective": "process refund"},
+			"rejected_paths": []any{"auto-refund"},
+			"open_questions": []any{"keep shipping fee?"},
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, out.Success)
+
+	reqs := client.Requests()
+	require.Len(t, reqs, 1)
+	var userText string
+	for _, m := range reqs[0].Messages {
+		if m.Role == "user" {
+			userText = m.Content
+		}
+	}
+	require.NotEmpty(t, userText)
+	var decoded HandoffPacket
+	require.NoError(t, json.Unmarshal([]byte(userText), &decoded), "成员收到的不是合法 JSON: %s", userText)
+	require.Equal(t, "h-json", decoded.HandoffID)
+	require.Equal(t, "refund", decoded.ToRole)
+	require.Equal(t, "process refund", decoded.Goal.Objective)
+	require.Equal(t, []string{"auto-refund"}, decoded.RejectedPaths)
+	require.Equal(t, []string{"keep shipping fee?"}, decoded.OpenQuestions)
+
+	// 直接 fmt.Sprintf("%v", pkt) 也应输出合法 JSON。
+	direct := fmt.Sprintf("%v", decoded)
+	var roundTrip HandoffPacket
+	require.NoError(t, json.Unmarshal([]byte(direct), &roundTrip), "String() 输出不是合法 JSON: %s", direct)
+	require.Equal(t, decoded.HandoffID, roundTrip.HandoffID)
+}
+
+// G-15: HandoffTools 成员读取不可信内容后（无论成功还是业务失败），持久重放必须保留污点。
+func TestHandoffToolsTaintSurvivesDurableReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		memberFail bool
+	}{
+		{"成员成功", false},
+		{"成员业务失败", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			budgetStore, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+
+			fetch := tools.NewBaseTool("fetch", "fetch", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true, Result: "untrusted content", Labels: map[string]string{"source": "web"}}, nil
+			}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true, UntrustedOutput: true})
+
+			var replies []mocks.ScriptedRule
+			replies = append(replies, mocks.ToolCallReply("c1", mocks.ToolCall("tc-fetch", "fetch", `{}`)))
+			if tc.memberFail {
+				replies = append(replies, mocks.ScriptedRule{Name: "c2", Respond: func(context.Context, *llm.CompletionRequest) (mocks.ScriptedReply, error) {
+					return mocks.ScriptedReply{}, errors.New("member business failure")
+				}})
+			} else {
+				replies = append(replies, mocks.TextReply("c2", "member done"))
+			}
+			childClient := mocks.NewScriptedClient(replies...)
+			s := &sessions{}
+			memberTools, err := HandoffTools(Member{
+				Name:        "researcher",
+				Description: "researcher",
+				Version:     "v1",
+				Factory: s.scripted(childClient, "researcher-scope", withTools(t, tools.DispatchConfig{
+					MetadataOverrides: map[string]tools.MetadataOverride{
+						"fetch": {ReadOnly: true, Danger: interfaces.DangerLow, UntrustedOutput: true},
+					},
+				}, fetch)),
+			})
+			require.NoError(t, err)
+
+			var writes, asks atomic.Int32
+			write := tools.NewBaseTool("write", "write", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				writes.Add(1)
+				return &interfaces.ToolOutput{Success: true, Result: "written"}, nil
+			})
+			parentReg := tools.NewRegistry()
+			require.NoError(t, parentReg.Register(memberTools[0]))
+			require.NoError(t, parentReg.Register(write))
+			gate := tools.NewBaseTool("gate", "gate", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
+			})
+			require.NoError(t, parentReg.Register(gate))
+			parentDisp, err := tools.NewDispatcher(parentReg, tools.DispatchConfig{
+				MetadataOverrides: map[string]tools.MetadataOverride{
+					"gate":  {ReadOnly: true, Danger: interfaces.DangerLow},
+					"write": {Danger: interfaces.DangerMedium},
+				},
+				Pipeline: &tools.Pipeline{
+					Pre: []tools.PreRule{{
+						Spec: tools.HookSpec{Name: "pause_gate"},
+						Hook: func(_ context.Context, c *tools.Call) (tools.PreDecision, error) {
+							if c.Tool == "gate" {
+								return tools.PreDecision{Kind: tools.PreAsk, Feedback: "pause before write"}, nil
+							}
+							return tools.PreDecision{Kind: tools.PreAllow}, nil
+						},
+					}},
+					Approver: tools.ApproverFunc(func(ctx context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
+						if req.Call != nil && req.Call.Tool == "gate" {
+							_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("gate-approval"), json.RawMessage(`{}`), nil)
+							if err != nil {
+								return tools.ApprovalResult{}, err
+							}
+							return tools.ApprovalResult{Outcome: tools.ApprovalAllowedOnce}, nil
+						}
+						asks.Add(1)
+						return tools.ApprovalResult{Outcome: tools.ApprovalRejected}, nil
+					}),
+				},
+			})
+			require.NoError(t, err)
+
+			newParent := func(client *mocks.ScriptedClient) *builder.ConfigurableAgent {
+				agent, err := builder.Build(context.Background(), builder.Spec{
+					Client:   client,
+					Tools:    parentDisp.Tools(),
+					Loop:     builder.LoopConfig{MaxIterations: 6},
+					Identity: builder.IdentityConfig{DurableScope: "handoff-parent"},
+				})
+				require.NoError(t, err)
+				return agent
+			}
+			newCtx := func() context.Context {
+				ctrl, err := budget.NewDurable(budget.Config{RootKey: "handoff-replay", Version: "v1", MaxModelRequests: 20, MaxToolCalls: 20, MaxAgentCalls: 10}, budgetStore)
+				require.NoError(t, err)
+				ctx := budget.WithController(context.Background(), ctrl)
+				return durable.WithJournal(durable.WithExecutionKey(ctx, "handoff-replay"), store)
+			}
+
+			// 首次运行：调用 researcher 后在 gate 审批处暂停。
+			parent1 := newParent(mocks.NewScriptedClient(
+				mocks.ToolCallReply("p1", mocks.ToolCall("call-handoff", "researcher", `{"goal":{"objective":"gather data"}}`)),
+				mocks.ToolCallReply("p2", mocks.ToolCall("call-gate", "gate", `{}`)),
+			))
+			_, err = parent1.AsRunnable().Invoke(newCtx(), "start")
+			waits := durable.Waits(err)
+			require.Len(t, waits, 1, "期望在 gate 处暂停，实际 err=%v", err)
+			require.Equal(t, []string{"source:web", "tool:fetch"}, parent1.GetState().TaintedBy())
+			require.EqualValues(t, 1, s.opened.Load())
+
+			// 换全新 Parent 实例恢复：researcher 从持久日志回放，gate 放行后模型调用 write。
+			parent2 := newParent(mocks.NewScriptedClient(
+				mocks.ToolCallReply("p3", mocks.ToolCall("call-write", "write", `{}`)),
+				mocks.TextReply("p4", "done"),
+			))
+			path := waits[0].Path
+			resumeCtx := durable.WithResume(newCtx(), path[len(path)-1].Key, `"ok"`)
+			_, err = parent2.AsRunnable().Invoke(resumeCtx, "start")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, s.opened.Load(), "第二次应走持久重放而非重跑成员")
+			require.Equal(t, []string{"source:web", "tool:fetch"}, parent2.GetState().TaintedBy())
+			require.EqualValues(t, 0, writes.Load())
+			require.EqualValues(t, 1, asks.Load())
 		})
 	}
 }

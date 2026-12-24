@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,12 +68,29 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "context 已绑定状态，Agent 使用 Spec.State 提供的状态")
 	}
 	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
-	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回。
+	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回，
+	// 并同步记入本层调用的 TaintRecorder 以便持久工具重放时完整恢复。
+	var inherited []string
+	preChild := a.state.TaintedBy()
 	if outer != nil && outer != a.state {
 		ctx = context.WithValue(ctx, outerTaintKey{}, outer)
-		a.state.AddTaint(outer.TaintedBy()...)
-		defer func() { outer.AddTaint(a.state.TaintedBy()...) }()
+		inherited = outer.TaintedBy()
+		a.state.AddTaint(inherited...)
 	}
+	defer func() {
+		taint := a.state.TaintedBy()
+		if outer != nil && outer != a.state {
+			outer.AddTaint(taint...)
+		}
+		if len(preChild) > 0 {
+			execscope.RecordTaint(ctx, preChild...)
+		}
+		for _, label := range taint {
+			if !slices.Contains(inherited, label) {
+				execscope.RecordTaint(ctx, label)
+			}
+		}
+	}()
 
 	// 创建请求
 	request := &middleware.MiddlewareRequest{

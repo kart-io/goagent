@@ -57,32 +57,34 @@ type journaledOutput struct {
 	Cells []state.StateCell `json:"goagent_cells,omitempty"`
 	// Writeback 是写回门禁的结论，回放时原样返回。
 	Writeback *WritebackOutcome `json:"goagent_writeback,omitempty"`
+	// Taints 是嵌套执行（如子 Agent 或 HandoffTools）产生的污点来源集合，回放时据此恢复父级污点。
+	Taints []string `json:"goagent_taints,omitempty"`
 }
 
-func encodeJournaledOutput(out *interfaces.ToolOutput, wb *WritebackOutcome, cells ...state.StateCell) (json.RawMessage, error) {
+func encodeJournaledOutput(out *interfaces.ToolOutput, wb *WritebackOutcome, taints []string, cells ...state.StateCell) (json.RawMessage, error) {
 	_, rejected := RejectedResult(out)
-	return json.Marshal(journaledOutput{ToolOutput: out, Rejected: rejected, Cells: cells, Writeback: wb})
+	return json.Marshal(journaledOutput{ToolOutput: out, Rejected: rejected, Cells: cells, Writeback: wb, Taints: taints})
 }
 
 // decodeJournaledOutput 解码日志中的工具结果，数字为 json.Number。
-func decodeJournaledOutput(data json.RawMessage) (*interfaces.ToolOutput, []state.StateCell, *WritebackOutcome, error) {
+func decodeJournaledOutput(data json.RawMessage) (*interfaces.ToolOutput, []state.StateCell, *WritebackOutcome, []string, error) {
 	var j journaledOutput
 	if err := json.Unmarshal(data, &j, json.UseNumber); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if !j.Rejected {
-		return j.ToolOutput, j.Cells, j.Writeback, nil
+		return j.ToolOutput, j.Cells, j.Writeback, j.Taints, nil
 	}
 	if j.ToolOutput == nil || j.Success || j.Error != "" {
-		return nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
+		return nil, nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
 	}
 	m, _ := j.Result.(map[string]any)
 	message, ok := m["message"].(string)
 	if !ok {
-		return nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
+		return nil, nil, nil, nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid journaled rejected tool result")
 	}
 	j.Result = rejection{message: message, data: m["data"]}
-	return j.ToolOutput, nil, j.Writeback, nil
+	return j.ToolOutput, nil, j.Writeback, j.Taints, nil
 }
 
 // ReconcilableTool is implemented by tools that cannot be idempotent but can

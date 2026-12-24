@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`tools`、`builder`、`multiagent`）：不可信拒绝结果打污点、子 Agent 重放保留污点与交接 JSON 序列化
+
+- **不可信工具非成功与拒绝结果打污点（G-02）**：不可信或远端工具已执行后返回的结果（含 `tools.Rejected`、参数错误、裸工具非成功结果与 `Reconcile` 找回的拒绝结果）同样打上 `trust=untrusted` 标签并记录污点，防止远端错误文本绕过污点审批；框架准入阶段直接拒绝的调用未执行工具，不产生污点。
+- **子 Agent 工具结果持久重放保留污点（G-15）**：嵌套 Agent 与 `HandoffTools` 执行期间产生的污点来源集合按调用独立收集，随工具结果持久化到操作日志，换实例恢复重放时完整还原到父级状态（含成员业务失败路径与多层嵌套，并发兄弟互不串染）。
+- **`HandoffPacket` 默认序列化为 JSON（K-02）**：`HandoffPacket` 实现 `String() string` 输出保留字段名的 JSON，避免默认 `DefaultInputSerializer` 退化为 Go 结构体打印格式。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

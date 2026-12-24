@@ -323,7 +323,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		// 附加上下文与工具结果同属一条 tool 消息、同等信任，offload 时一起落盘。
 		if len(output.AdditionalContext) > 0 {
 			content += "\n\n" + additionalContextMessage(output.AdditionalContext)
-			s.agent.taintContext(ContextSourceToolContext)
+			s.agent.taintContext(ctx, ContextSourceToolContext)
 		}
 		s.messages = append(s.messages, llm.Message{Role: "tool", Content: content, ToolCallID: turn.ToolCalls[i].ID})
 		s.slog.toolResult(turn.ToolCalls[i].ID, call.Name, output.Success)

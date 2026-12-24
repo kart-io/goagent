@@ -14,9 +14,9 @@ import (
 // call-time checks a Dispatcher would apply without an Authorization provider
 // or approver: the AuthorityScope bound to ctx is re-checked (including
 // expiry), a tool that is not ReadOnly is denied with KindPermissionDenied
-// once the UnifiedState bound to ctx is tainted, and a successful untrusted
-// result taints that state and carries the same trust labels a Dispatcher
-// adds. Metadata comes from interfaces.DescribeTool governed by confirmed, as
+// once the UnifiedState bound to ctx is tainted, and any returned untrusted
+// result (including non-success or rejected outputs that reach the model)
+// taints that state and carries the same trust labels a Dispatcher adds. Metadata comes from interfaces.DescribeTool governed by confirmed, as
 // a Dispatcher governs it by a MetadataOverride; the zero value confirms
 // nothing, so the tool is not ReadOnly, and a Remote tool is also high danger
 // and untrusted. Like a Dispatcher, it
@@ -41,7 +41,7 @@ func InvokeUngoverned(ctx context.Context, t interfaces.Tool, in *interfaces.Too
 	if err != nil {
 		return nil, err
 	}
-	// 失败结果原样返回给调用方（Dispatcher 会把它转成错误），不得因工具自带的 trust 标签留下污点。
+	// 工具返回的非 nil 结果会进入上层或模型上下文，不可信来源（含非成功与拒绝结果）须一并打标签并吸收污点。
 	if labeled := labelUntrusted(entry, out); labeled != out {
 		absorbTaint(ctx, labeled)
 		return labeled, nil

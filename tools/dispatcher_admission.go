@@ -238,13 +238,14 @@ func authDenied(tool, format string, args ...any) *agentErrors.Error {
 	return agentErrors.Newf(agentErrors.KindPermissionDenied, format, args...)
 }
 
-// labelUntrusted 给不可信工具的成功结果标上 trust=untrusted 与执行的工具名；结果自带 trust=untrusted 时同样补上工具名。
-// 结果是工具所有，改在副本上。
+// labelUntrusted 给不可信工具的结果（含业务拒绝与非成功结果）标上 trust=untrusted 与执行的工具名；
+// 结果自带 trust=untrusted 时同样补上工具名。结果是工具所有，改在副本上。
+// 准入/审批阶段由框架生成的拒绝结果由调用方跳过本函数，不产生污点。
 func labelUntrusted(entry dispatchEntry, out *interfaces.ToolOutput) *interfaces.ToolOutput {
-	if out == nil || !out.Success || out.Error != "" {
-		return out
+	if out == nil {
+		return nil
 	}
-	if _, rejected := RejectedResult(out); rejected || (!entry.metadata.UntrustedOutput && out.Labels[labelTrust] != trustUntrusted) {
+	if !entry.metadata.UntrustedOutput && out.Labels[labelTrust] != trustUntrusted {
 		return out
 	}
 	copied := *out
@@ -267,12 +268,28 @@ func runTaint(ctx context.Context) []string {
 
 // absorbTaint 把不可信结果的来源记入绑定的 UnifiedState。首次执行与日志回放都经过这里，恢复后污点不丢。
 func absorbTaint(ctx context.Context, out *interfaces.ToolOutput) {
-	u, ok := state.UnifiedStateFrom(ctx)
-	if !ok || out == nil || out.Labels[labelTrust] != trustUntrusted {
+	absorbTaints(ctx, out, nil)
+}
+
+// absorbTaints 把结果标签与嵌套执行传播的污点集合一并记入当前 UnifiedState 与外层 TaintRecorder。
+func absorbTaints(ctx context.Context, out *interfaces.ToolOutput, extra []string) {
+	var labels []string
+	if out != nil && out.Labels[labelTrust] == trustUntrusted {
+		labels = append(labels, "tool:"+out.Labels[labelTool])
+		if source := strings.TrimSpace(out.Labels[labelSource]); source != "" {
+			labels = append(labels, "source:"+source)
+		}
+	}
+	for _, label := range extra {
+		if label = strings.TrimSpace(label); label != "" {
+			labels = append(labels, label)
+		}
+	}
+	if len(labels) == 0 {
 		return
 	}
-	u.AddTaint("tool:" + out.Labels[labelTool])
-	if source := strings.TrimSpace(out.Labels[labelSource]); source != "" {
-		u.AddTaint("source:" + source)
+	if u, ok := state.UnifiedStateFrom(ctx); ok {
+		u.AddTaint(labels...)
 	}
+	execscope.RecordTaint(ctx, labels...)
 }

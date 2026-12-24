@@ -71,7 +71,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			if e != nil {
 				return nil, false, e
 			}
-			data, e := encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
+			data, e := encodeJournaledOutput(result, wb, nil, append(cells, wbCells...)...)
 			return data, e == nil, e
 		}
 	}
@@ -79,7 +79,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 	if resolution, listed := reconciliationFor(ctx, durable.ExecutionKey(ctx), "tool/"+input.CallID); listed {
 		policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
 			if resolution == "not_applied" {
-				data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil), nil)
+				data, e := encodeJournaledOutput(Rejected(reconciledNotApplied, nil), nil, nil)
 				return data, e == nil, e
 			}
 			result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
@@ -93,7 +93,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			if e != nil {
 				return nil, false, e
 			}
-			data, e := encodeJournaledOutput(result, wb, wbCells...)
+			data, e := encodeJournaledOutput(result, wb, nil, wbCells...)
 			return data, e == nil, e
 		}
 	}
@@ -110,18 +110,18 @@ func (d *Dispatcher) invokeDurable(
 	recoverArgs bool,
 	releaseWriteback func(),
 	emit func(*core.StreamEvent) error,
-	runOnce func(context.Context, *admission) (*interfaces.ToolOutput, error),
-) (*interfaces.ToolOutput, *WritebackOutcome, bool, error) {
+	runOnce func(context.Context, *admission) (*interfaces.ToolOutput, []string, error),
+) (*interfaces.ToolOutput, *WritebackOutcome, bool, []string, error) {
 	intent, err := toolIntent(entry, input.CallerID, intentArgs(entry, input.Args))
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 	// 与 durable 日志的 InputHash 同值，事件可直接关联到日志条目。
 	sum := sha256.Sum256(intent)
 	observe.SetIntentID(ctx, hex.EncodeToString(sum[:]))
 	policy, err := d.buildDurablePolicy(ctx, ms, entry, input, admitted, argResult)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 	record, err := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
@@ -130,7 +130,7 @@ func (d *Dispatcher) invokeDurable(
 			return nil, decideErr
 		}
 		if decision != nil && decision.noop != nil {
-			return encodeJournaledOutput(noopOutput(decision.noop), decision.noop)
+			return encodeJournaledOutput(noopOutput(decision.noop), decision.noop, nil)
 		}
 		a := admitted
 		if decision != nil && decision.blocked != nil {
@@ -138,7 +138,7 @@ func (d *Dispatcher) invokeDurable(
 			blocked.rejected = blockedOutput(admitted.entry.name, decision.blocked)
 			a = &blocked
 		}
-		result, invokeErr := runOnce(callCtx, a)
+		result, taints, invokeErr := runOnce(callCtx, a)
 		if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
 			return nil, invokeErr
 		}
@@ -151,22 +151,22 @@ func (d *Dispatcher) invokeDurable(
 		if wbErr != nil {
 			return nil, wbErr
 		}
-		return encodeJournaledOutput(result, wb, append(cells, wbCells...)...)
+		return encodeJournaledOutput(result, wb, taints, append(cells, wbCells...)...)
 	})
 	if err != nil {
 		// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
 		// 避免并发或后续同幂等键调用看不到回执而重复执行。
 		if record != nil && record.Status == "completed" {
-			_, lateCells, _, decodeErr := decodeJournaledOutput(record.Value)
+			_, lateCells, _, _, decodeErr := decodeJournaledOutput(record.Value)
 			if decodeErr == nil {
 				decodeErr = applyJournaledCells(ctx, entry.name, lateCells)
 			}
 			err = errors.Join(err, decodeErr)
 		}
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 	// Journaled outputs use a JSON boundary on fresh and replayed calls alike.
-	out, cells, writeback, err := decodeJournaledOutput(record.Value)
+	out, cells, writeback, taints, err := decodeJournaledOutput(record.Value)
 	if err == nil {
 		err = applyJournaledCells(ctx, entry.name, cells)
 	}
@@ -180,7 +180,7 @@ func (d *Dispatcher) invokeDurable(
 	if record.Replayed && err == nil {
 		err = emit(&core.StreamEvent{Type: "tool_replayed", Tool: entry.name})
 	}
-	return out, writeback, record.Replayed, err
+	return out, writeback, record.Replayed, taints, err
 }
 
 // applyJournaledCells 把日志记录的单元写回 ctx 的机械状态；替代工具的写回单元可能落在原工具未绑定状态的调用上，统一取 ctx 的机械状态。
