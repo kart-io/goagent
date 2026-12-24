@@ -1,6 +1,6 @@
 # R0-2 检索证据隔离与不可信入口污点
 
-来源：`docs/reviews/GOAGENT_ARCHITECTURE_AUDIT.md` 的 CE-1、CE-2、G-1 与路线图 R0-2。验收用例已在分支 `test/r0-1-context-trust` 上（`builder/context_trust_test.go`），当前在 master 上按预期失败。
+来源：旧架构审计（基线 v0.77.1，原 `docs/reviews/GOAGENT_ARCHITECTURE_AUDIT.md`，见 git 历史） 的 CE-1、CE-2、G-1 与路线图 R0-2。验收用例已在分支 `test/r0-1-context-trust` 上（`builder/context_trust_test.go`），当前在 master 上按预期失败。
 
 ## 1. 要解决的问题
 

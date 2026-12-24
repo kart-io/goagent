@@ -39,6 +39,8 @@ ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.Durable
 
 `DeriveMessages(events)` 是模型历史的唯一来源：按顺序取消息，`session/rewind` 与中止的轮次撤销其区间内的事件，`history/rewrite` 在其余事件上替换消息。
 
+`turn/start` 与消息事件带 `taint`，即写入时运行已有的不可信内容来源。`Recorder.Sync` 以参数接收它，`session.Taint(events)` 返回未撤销事件上的并集。
+
 ## 记录方式
 
 Builder 在每次模型请求前把实际发送的对话（不含 system 与运行上下文）与日志推导的结果比较：新增的消息逐条记录，被 PreStep、压缩等改写的历史记为一条 `history/rewrite`。因此每次请求都能由 `system + DeriveMessages + 运行上下文` 重建，记录与具体的改写方式无关。

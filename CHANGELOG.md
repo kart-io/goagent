@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数
+
+- 签名改为 `Sync(ctx, messages, tools, taint []string)`，无污点传 `nil`。
+- `TurnStart`、`MessageData` 新增 `Taint` 字段（JSON `taint`，空时省略）；新增 `session.Taint(events)`，返回未撤销事件上的污点并集。
+
+### 修复（`builder`）：只靠会话日志重放历史时污点丢失
+
+- 问题：只配 `SessionLog`、未开 `Context.SessionState` 时，换一个 Agent 实例后历史中的不可信内容仍在请求里，污点为空，非只读工具不经审批执行。
+- 修复：污点写进 `turn/start` 与消息事件，Builder 使用历史前并入当前状态。
+
+行为变化：
+
+- 此类会话在新实例上调用非 `ReadOnly` 工具会发起审批，没有 `Approver` 时被拒绝。
+- 清除污点需要开新会话并换新实例，或回退到打污点之前并换新实例。未开启 `SessionState` 时，仍在运行的旧实例保留内存中的污点，并写进之后的事件。
+- 多个会话共用一个 Agent 时，互相传染的污点现在会写进各自的日志，换实例也清不掉。
+- 日志中的污点不按当前 `TrustedSources` 过滤。
+- 旧会话以及旧版本写入的事件不带污点，不补记。
+
 ## [0.80.0] - 2026-12-23
 
 ### 修复（`management`）：遗留的命令不再卡住整个命令队列

@@ -39,6 +39,8 @@ Event identifiers all use `SessionEvent*` from `github.com/kart-io/goagent/const
 
 `DeriveMessages(events)` is the single source of model history: it takes messages in order, `session/rewind` and aborted turns undo the events within their ranges, and `history/rewrite` replaces messages over the remaining events.
 
+`turn/start` and the message events carry `taint`, the sources of untrusted content the run had when they were written. `Recorder.Sync` takes it as an argument, and `session.Taint(events)` returns the union over the events that have not been undone.
+
 ## How Recording Works
 
 Before each model request, the Builder compares the conversation actually sent (excluding the system prompt and run context) with the result derived from the log: new messages are recorded one by one, and history rewritten by PreStep, compression, and so on is recorded as a single `history/rewrite`. Therefore every request can be rebuilt from `system + DeriveMessages + run context`, and recording is independent of the specific rewrite method.

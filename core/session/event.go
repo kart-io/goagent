@@ -54,6 +54,9 @@ type TurnStart struct {
 	Memory json.RawMessage `json:"memory,omitempty"`
 	// RecallMode identifies the plain-chat recall protocol chosen at turn start.
 	RecallMode string `json:"recall_mode,omitempty"`
+	// Taint is the taint of the run when the turn started, including what was
+	// restored from earlier turns.
+	Taint []string `json:"taint,omitzero"`
 }
 
 // TurnEnd is the data of turn/end.
@@ -75,6 +78,8 @@ type MessageData struct {
 	Tool    *ToolMeta   `json:"tool,omitzero"`
 	// Kind is persisted here because llm.Message does not serialize it.
 	Kind llm.Kind `json:"kind,omitzero"`
+	// Taint is the taint of the run when the message was recorded.
+	Taint []string `json:"taint,omitzero"`
 }
 
 // entry 把消息数据还原为带 Kind 的条目。
@@ -260,6 +265,36 @@ func LastState(events []Event) (state json.RawMessage, seq int64, err error) {
 // Active returns the events not undone by session/rewind or aborted turn/end
 // events.
 func Active(events []Event) []Event { return activeEvents(events) }
+
+// Taint returns the union of the taint recorded on the turn/start and message
+// events that are still active, sorted and without duplicates.
+func Taint(events []Event) ([]string, error) {
+	var taint []string
+	for _, ev := range activeEvents(events) {
+		var err error
+		switch ev.Type {
+		case constants.SessionEventTurnStart:
+			var d TurnStart
+			err = json.Unmarshal(ev.Data, &d)
+			taint = append(taint, d.Taint...)
+		case constants.SessionEventUserMessage, constants.SessionEventAssistantMessage, constants.SessionEventToolResult:
+			var d MessageData
+			err = json.Unmarshal(ev.Data, &d)
+			taint = append(taint, d.Taint...)
+		case constants.SessionEventHistoryRewrite:
+			var d RewriteData
+			err = json.Unmarshal(ev.Data, &d)
+			for _, m := range d.Messages {
+				taint = append(taint, m.Taint...)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("解码会话事件 %d: %w", ev.Seq, err)
+		}
+	}
+	slices.Sort(taint)
+	return slices.Compact(taint), nil
+}
 
 // activeEvents 去掉被 session/rewind 与中止的 turn/end 撤销的事件。
 // 退回恢复到序号 Start-1 时的视图，因此退回到更早的退回之前会让那次退回失效；中止的轮次只删去本轮事件。

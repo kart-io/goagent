@@ -1,6 +1,6 @@
 # R1-1：消息带外 Kind 与会话日志 schema 版本
 
-状态：已按独立复审意见修订，owner 已于 2026-12-18 定稿待决问题（第 12 节）。来源：`docs/reviews/GOAGENT_ARCHITECTURE_AUDIT.md` 的 R1-1、R2-5 与第 17 章决策。分支 `feat/r1-1-message-kind`，基线 v0.78.0。
+状态：已按独立复审意见修订，owner 已于 2026-12-18 定稿待决问题（第 12 节）。来源：旧架构审计（基线 v0.77.1，原 `docs/reviews/GOAGENT_ARCHITECTURE_AUDIT.md`，见 git 历史） 的 R1-1、R2-5 与第 17 章决策。分支 `feat/r1-1-message-kind`，基线 v0.78.0。
 
 ## 1. 问题与目标
 

@@ -53,7 +53,7 @@ func BenchmarkSessionHistory(b *testing.B) {
 						if err != nil {
 							b.Fatal(err)
 						}
-						if err = r.Sync(ctx, messages, nil); err != nil {
+						if err = r.Sync(ctx, messages, nil, nil); err != nil {
 							b.Fatal(err)
 						}
 						return store, r
@@ -73,7 +73,7 @@ func BenchmarkSessionHistory(b *testing.B) {
 								b.Fatal("历史读取不完整", err)
 							}
 						} else {
-							if err := r.Sync(ctx, changed, nil); err != nil {
+							if err := r.Sync(ctx, changed, nil, nil); err != nil {
 								b.Fatal(err)
 							}
 						}

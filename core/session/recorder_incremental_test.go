@@ -54,7 +54,7 @@ type incrementalStep struct {
 func syncStep(items ...string) incrementalStep {
 	return incrementalStep{"Sync " + strings.Join(items, ","), func(g *incrementalRig) {
 		g.t.Helper()
-		require.NoError(g.t, g.live.Sync(g.ctx, conv(items...), nil))
+		require.NoError(g.t, g.live.Sync(g.ctx, conv(items...), nil, nil))
 	}}
 }
 
@@ -192,7 +192,7 @@ func TestRecorderIncrementalViewMatchesReopen(t *testing.T) {
 
 					// 缓存若与日志脱节，Sync 会把当前历史当作变更再写一次。
 					before := live.Seq()
-					require.NoError(t, live.Sync(ctx, replayed, nil), step.name)
+					require.NoError(t, live.Sync(ctx, replayed, nil, nil), step.name)
 					require.Equal(t, before, live.Seq(), "%s：同一历史不应追加事件", step.name)
 					for label, r := range map[string]*Recorder{"live": live, "reopened": reopened} {
 						ok, err := r.Replayed(0, replayed)

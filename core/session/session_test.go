@@ -181,14 +181,14 @@ func TestDerive(t *testing.T) {
 	convo := []llm.Message{
 		llm.UserMessage("问题"), {Role: "assistant", ToolCalls: []llm.ToolCall{call}}, {Role: "tool", ToolCallID: "c1", Content: "结果"},
 	}
-	require.NoError(t, r.Sync(ctx, convo, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}}))
+	require.NoError(t, r.Sync(ctx, convo, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}}, nil))
 	require.EqualValues(t, 3, r.Seq())
-	require.NoError(t, r.Sync(ctx, convo, nil), "an unchanged conversation appends nothing")
+	require.NoError(t, r.Sync(ctx, convo, nil, nil), "an unchanged conversation appends nothing")
 	require.EqualValues(t, 3, r.Seq())
 
 	// 压缩：前两条替换为一条摘要，之后追加新消息。
 	compacted := []llm.Message{llm.UserMessage("[摘要] 查过 x"), convo[2], {Role: "assistant", Content: "答"}}
-	require.NoError(t, r.Sync(ctx, compacted, nil))
+	require.NoError(t, r.Sync(ctx, compacted, nil, nil))
 	events, err := s.Read(ctx, "s", 0)
 	require.NoError(t, err)
 	require.Equal(t, constants.SessionEventHistoryRewrite, events[3].Type)
@@ -199,7 +199,7 @@ func TestDerive(t *testing.T) {
 
 	// 改写落在上次改写的中间时，从那次改写开始整体替换。
 	again := []llm.Message{compacted[0], {Role: "tool", ToolCallID: "c1", Content: "截断的结果"}, compacted[2]}
-	require.NoError(t, r.Sync(ctx, again, nil))
+	require.NoError(t, r.Sync(ctx, again, nil, nil))
 	events, _ = s.Read(ctx, "s", 0)
 	got, _ = DeriveMessages(events)
 	require.Equal(t, again, got)
@@ -222,18 +222,18 @@ func TestRecorderToleratesSnapshots(t *testing.T) {
 	s := NewMemoryStore()
 	r, _, err := OpenRecorder(ctx, s, "s")
 	require.NoError(t, err)
-	require.NoError(t, r.Sync(ctx, []llm.Message{llm.UserMessage("一")}, nil))
+	require.NoError(t, r.Sync(ctx, []llm.Message{llm.UserMessage("一")}, nil, nil))
 	ds := DurableStore(s, "s")
 	require.NoError(t, ds.Save(ctx, "op", &durable.Snapshot{Version: "v", RunID: "op"}))
-	require.NoError(t, r.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}}, nil), "durable snapshots in between are skipped")
+	require.NoError(t, r.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}}, nil, nil), "durable snapshots in between are skipped")
 	snap, err := ds.Load(ctx, "op")
 	require.NoError(t, err)
 	require.Equal(t, "v", snap.Version)
 
 	other, _, err := OpenRecorder(ctx, s, "s")
 	require.NoError(t, err)
-	require.NoError(t, other.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("他人")}, nil))
-	err = r.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("我")}, nil)
+	require.NoError(t, other.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("他人")}, nil, nil))
+	err = r.Sync(ctx, []llm.Message{llm.UserMessage("一"), {Role: "assistant", Content: "二"}, llm.UserMessage("我")}, nil, nil)
 	require.ErrorIs(t, err, ErrSessionConflict, "messages from another writer are a conflict")
 	_, err = ds.Load(ctx, "missing")
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -258,7 +258,7 @@ func TestExport(t *testing.T) {
 		llm.UserMessage("顺便说明来源"),
 		{Role: "assistant", Content: "a 是 A，b 没查到"},
 	}
-	require.NoError(t, r.Sync(ctx, convo, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}, "c2": {Name: "lookup"}}))
+	require.NoError(t, r.Sync(ctx, convo, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}, "c2": {Name: "lookup"}}, nil))
 	end, err := NewEvent(constants.SessionEventTurnEnd, TurnEnd{Answer: "a 是 A，b 没查到"})
 	require.NoError(t, err)
 	_, err = r.Append(ctx, end)
@@ -423,9 +423,9 @@ func TestArchived(t *testing.T) {
 			rec, _, err := OpenRecorder(ctx, s, "s")
 			require.NoError(t, err)
 			original := []llm.Message{llm.UserMessage("m1"), {Role: "assistant", Content: "a1"}, llm.UserMessage("m2")}
-			require.NoError(t, rec.Sync(ctx, original, nil))
+			require.NoError(t, rec.Sync(ctx, original, nil, nil))
 			before := rec.Seq()
-			require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.UserMessage("m2")}, nil))
+			require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.UserMessage("m2")}, nil, nil))
 			if tt.rewind {
 				_, err = Rewind(ctx, s, "s", before, rec.Seq())
 				require.NoError(t, err)
@@ -465,12 +465,12 @@ func TestSyncInvalidUTF8IsNotARewrite(t *testing.T) {
 			s := NewMemoryStore()
 			r, _, err := OpenRecorder(ctx, s, "s")
 			require.NoError(t, err)
-			require.NoError(t, r.Sync(ctx, convo, nil))
+			require.NoError(t, r.Sync(ctx, convo, nil, nil))
 			seq := r.Seq()
 			if open != nil {
 				r = open(s)
 			}
-			require.NoError(t, r.Sync(ctx, convo, nil))
+			require.NoError(t, r.Sync(ctx, convo, nil, nil))
 			require.Equal(t, seq, r.Seq(), "未改动的会话不追加事件")
 			ok, err := r.Replayed(0, convo)
 			require.NoError(t, err)
@@ -478,7 +478,7 @@ func TestSyncInvalidUTF8IsNotARewrite(t *testing.T) {
 
 			changed := slices.Clone(convo)
 			changed[2].Content = "二进制\xff输出"
-			require.NoError(t, r.Sync(ctx, changed, nil))
+			require.NoError(t, r.Sync(ctx, changed, nil, nil))
 			require.Greater(t, r.Seq(), seq, "真实改动仍记为改写")
 		})
 	}
