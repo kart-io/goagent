@@ -387,7 +387,7 @@ func appendTurnAt(t *testing.T, s session.Store, id string, at time.Time, aborte
 	from := rec.Seq()
 	derived, err := session.DeriveMessages(rec.Events())
 	require.NoError(t, err)
-	require.NoError(t, rec.Sync(ctx, append(derived, msgs...), nil))
+	require.NoError(t, rec.Sync(ctx, append(derived, msgs...), nil, nil))
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Aborted: aborted})
 	require.NoError(t, err)
 	if aborted {

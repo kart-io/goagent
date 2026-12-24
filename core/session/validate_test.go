@@ -51,14 +51,14 @@ func validLog(t *testing.T) []Event {
 	tc.Function.Name, tc.Function.Arguments = "lookup", "{}"
 	call := llm.Message{Role: constants.RoleAssistant, ToolCalls: []llm.ToolCall{tc}}
 	history := []llm.Message{llm.UserMessage("一"), call, {Role: constants.RoleTool, ToolCallID: "c1", Content: "结果"}, llm.AssistantMessage("答")}
-	require.NoError(t, rec.Sync(ctx, history, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}}))
+	require.NoError(t, rec.Sync(ctx, history, map[string]ToolMeta{"c1": {Name: "lookup", Success: true}}, nil))
 	require.NoError(t, DurableStore(store, "s").Save(ctx, "op", &durable.Snapshot{Data: json.RawMessage(`{}`)}))
-	require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.AssistantMessage("答")}, nil))
+	require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.AssistantMessage("答")}, nil, nil))
 	end(TurnEnd{Answer: "答"}, nil)
 
 	turn("二")
 	open := rec.Seq()
-	require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.AssistantMessage("答"), llm.UserMessage("二")}, nil))
+	require.NoError(t, rec.Sync(ctx, []llm.Message{llm.UserMessage("摘要"), llm.AssistantMessage("答"), llm.UserMessage("二")}, nil, nil))
 	end(TurnEnd{Aborted: true}, &Surface{Start: open, End: rec.Seq()})
 
 	_, err = Rewind(ctx, store, "s", open-1, rec.Seq())

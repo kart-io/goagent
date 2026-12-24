@@ -101,20 +101,20 @@ func TestRecorderSyncWriteFailure(t *testing.T) {
 				fs := &faultyStore{Store: newStore()}
 				r, _, err := OpenRecorder(ctx, fs, "s")
 				require.NoError(t, err)
-				require.NoError(t, r.Sync(ctx, conversation("一"), nil))
+				require.NoError(t, r.Sync(ctx, conversation("一"), nil, nil))
 
 				fs.appendFails, fs.lose = 1, tt.lose
-				err = r.Sync(ctx, conversation("一", "二", "三"), nil)
+				err = r.Sync(ctx, conversation("一", "二", "三"), nil, nil)
 				require.ErrorIs(t, err, errInjected)
 				require.EqualValues(t, 1, r.Seq(), "失败后 Seq 不得前进")
 				require.Len(t, r.Events(), 1, "失败后内存视图不得包含未确认的事件")
 
-				err = r.Sync(ctx, conversation("一", "二", "三"), nil)
+				err = r.Sync(ctx, conversation("一", "二", "三"), nil, nil)
 				if tt.wantErr != nil {
 					require.ErrorIs(t, err, tt.wantErr, "不改变 CAS 冲突契约")
 					r, _, err = OpenRecorder(ctx, fs, "s")
 					require.NoError(t, err)
-					require.NoError(t, r.Sync(ctx, conversation("一", "二", "三"), nil), "重开后同步是幂等的")
+					require.NoError(t, r.Sync(ctx, conversation("一", "二", "三"), nil, nil), "重开后同步是幂等的")
 				} else {
 					require.NoError(t, err)
 				}
@@ -135,15 +135,15 @@ func TestRecorderConflictReadFailure(t *testing.T) {
 			require.NoError(t, err)
 			b, _, err := OpenRecorder(ctx, fs, "s")
 			require.NoError(t, err)
-			require.NoError(t, a.Sync(ctx, conversation("一"), nil))
+			require.NoError(t, a.Sync(ctx, conversation("一"), nil, nil))
 
 			fs.readFails = 1
-			err = b.Sync(ctx, conversation("二"), nil)
+			err = b.Sync(ctx, conversation("二"), nil, nil)
 			require.ErrorIs(t, err, errInjected)
 			require.Zero(t, b.Seq())
 			require.Empty(t, b.Events())
 
-			err = b.Sync(ctx, conversation("二"), nil)
+			err = b.Sync(ctx, conversation("二"), nil, nil)
 			require.ErrorIs(t, err, ErrSessionConflict, "他人写入了非快照事件，冲突契约不变")
 			require.Equal(t, conversation("一"), storedMessages(t, fs, "s"))
 		})
@@ -171,7 +171,7 @@ func TestRecorderConcurrentWritesWithFailure(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					errs[i] = r.Sync(ctx, conversation("甲"), nil)
+					errs[i] = r.Sync(ctx, conversation("甲"), nil, nil)
 				}()
 			}
 			wg.Wait()
@@ -200,7 +200,7 @@ func TestRecorderConcurrentWritesWithFailure(t *testing.T) {
 				}
 				r, _, err = OpenRecorder(ctx, fs, "s")
 				require.NoError(t, err)
-				require.NoError(t, r.Sync(ctx, conversation("甲"), nil), "失败方重开后同步是幂等的")
+				require.NoError(t, r.Sync(ctx, conversation("甲"), nil, nil), "失败方重开后同步是幂等的")
 			}
 			require.Equal(t, conversation("甲"), storedMessages(t, fs, "s"))
 		})

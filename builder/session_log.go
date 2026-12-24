@@ -62,6 +62,16 @@ func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, 
 	return nil
 }
 
+// absorbSessionTaint 把日志记录的污点并入当前状态：历史来自日志，污点不能只依赖状态恢复。
+func (a *ConfigurableAgent) absorbSessionTaint(events []session.Event) error {
+	taint, err := session.Taint(events)
+	if err != nil {
+		return err
+	}
+	a.state.AddTaint(taint...)
+	return nil
+}
+
 // bindSessionTurn 记录轮次结束时编码状态，写入后把当前状态绑定到该条 turn/end。
 func (a *ConfigurableAgent) bindSessionTurn(turn *sessionTurn, id string) {
 	if !a.config.SessionState {
@@ -94,6 +104,8 @@ type sessionTurn struct {
 	// memory 是本轮的长期记忆绑定；未配置长期记忆时为 nil。
 	memory     *turnMemoryBinding
 	recallMode string
+	// taint 返回运行当前的污点，随消息记入日志。
+	taint func() []string
 	// turnImages 是本轮之前各轮输入的图片，给出 TurnAge 的轮次边界。
 	turnImages [][]llm.ImagePart
 }
@@ -160,7 +172,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if durable.HasJournal(ctx) {
 		key, _ = ctx.Value(hostExecutionKey{}).(string)
 	}
-	turn := &sessionTurn{rec: rec, tools: map[string]session.ToolMeta{}}
+	turn := &sessionTurn{rec: rec, tools: map[string]session.ToolMeta{}, taint: a.state.TaintedBy}
 	events := rec.Events()
 	if key != "" {
 		start, err := completedSessionTurn(events, key, input, images)
@@ -180,6 +192,9 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				turn.ended = a.memoryJob(id, turn.start, false, turn.memory.raw)
 			}
 			if err := a.restoreSessionState(ctx, id, events[:start]); err != nil {
+				return ctx, nil, nil, err
+			}
+			if err := a.absorbSessionTaint(events[:start+1]); err != nil {
 				return ctx, nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
@@ -210,6 +225,10 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			if err := a.restoreSessionState(ctx, id, before); err != nil {
 				return ctx, nil, nil, err
 			}
+			// 本轮开始时的污点可能来自已中止的轮次，只记在本轮的 turn/start 上。
+			if err := a.absorbSessionTaint(append(before, open)); err != nil {
+				return ctx, nil, nil, err
+			}
 			a.bindSessionTurn(turn, id)
 			history, err := turn.deriveHistory(before)
 			turn.resumed, turn.start = open.Seq, open.Seq
@@ -236,6 +255,9 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return ctx, nil, nil, err
 	}
+	if err := a.absorbSessionTaint(rec.Events()); err != nil {
+		return ctx, nil, nil, err
+	}
 	if ctx, turn.memory, err = a.turnMemory(ctx, nil); err != nil {
 		return ctx, nil, nil, err
 	}
@@ -254,7 +276,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			turn.recallMode = plainMemoryMode
 		}
 	}
-	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, RecallMode: turn.recallMode})
+	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, RecallMode: turn.recallMode, Taint: a.state.TaintedBy()})
 	if err != nil {
 		return ctx, nil, nil, err
 	}
@@ -355,7 +377,7 @@ func (t *sessionTurn) sync(ctx context.Context, messages []llm.Message) error {
 		}
 		t.resumed = 0
 	}
-	return t.rec.Sync(ctx, messages, t.tools)
+	return t.rec.Sync(ctx, messages, t.tools, t.taint())
 }
 
 func (t *sessionTurn) toolResult(id, name string, success bool) {

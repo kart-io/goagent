@@ -308,7 +308,7 @@ func appendSession(ctx context.Context, sessions session.Store, s Session) (int6
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := rec.Sync(ctx, append(derived, s.Turns...), nil); err != nil {
+	if err := rec.Sync(ctx, append(derived, s.Turns...), nil, nil); err != nil {
 		return 0, 0, err
 	}
 	end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{})

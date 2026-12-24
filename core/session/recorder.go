@@ -161,8 +161,9 @@ func (r *Recorder) SyncTools(ctx context.Context, tools []ToolDefinition) error 
 
 // Sync makes the conversation derived from the journal equal to messages
 // (excluding system). tools gives tool result information keyed by tool call
-// ID.
-func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[string]ToolMeta) error {
+// ID. taint is the run's current taint and is recorded on every message event
+// written; a change in taint alone writes nothing.
+func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[string]ToolMeta, taint []string) error {
 	entries, err := r.currentEntries()
 	if err != nil {
 		return err
@@ -172,7 +173,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 		p++
 	}
 	data := func(m llm.Message) MessageData {
-		d := MessageData{Message: m, Kind: m.Kind}
+		d := MessageData{Message: m, Kind: m.Kind, Taint: taint}
 		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
 			d.Tool = &meta
 		}
