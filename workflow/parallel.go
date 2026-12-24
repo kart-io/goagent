@@ -8,6 +8,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Branch is one named function inside an explicit parallel fork/join.
@@ -74,12 +75,20 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 		}
 		inputs[i] = config.Clone(in)
 	}
+	baseTaint := execscope.InheritedTaint(ctx)
 	emit := stickyEmit(func(e *core.StreamEvent) error { return emitChunk(core.StreamChunk[T]{Event: e}) })
 	results := make([]BranchResult[T], len(inputs))
+	branchTaints := make([][]string, len(inputs))
 	ran := make([]bool, len(inputs))
 	var waits []error
-	run := func(ctx context.Context, index int) (T, error) {
+	type branchOutput struct {
+		value T
+		taint []string
+	}
+	run := func(ctx context.Context, index int) (branchOutput, error) {
 		branch := config.Branches[index]
+		// 每个分支从同一份只读基线出发、持独立 recorder，运行期互不串染污点。
+		bCtx, bRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, baseTaint))
 		// StreamRunnable's synchronous Invoke protects the worker from user panics.
 		var runErr error
 		runner := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, in T, done func(core.StreamChunk[T]) error) error {
@@ -90,26 +99,28 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 			}
 			return done(core.StreamChunk[T]{Done: true, Data: out})
 		})
-		branchCtx, endBranch := observe.Start(ctx, observe.Event{Type: "branch", Path: branch.Name})
+		branchCtx, endBranch := observe.Start(bCtx, observe.Event{Type: "branch", Path: branch.Name})
 		out, err := runner.Invoke(branchCtx, inputs[index])
 		if runErr != nil {
 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
 			err = runErr
 		}
 		endBranch(err, false)
-		return out, err
+		return branchOutput{value: out, taint: bRec.Labels()}, err
 	}
 	started := func(index int) error {
 		return emit(&core.StreamEvent{Type: "branch_start", Step: config.Branches[index].Name})
 	}
-	finished := func(index int, out T, err error, kind branchKind) error {
+	finished := func(index int, out branchOutput, err error, kind branchKind) error {
 		name := config.Branches[index].Name
 		ran[index] = true
 		switch kind {
 		case branchSucceeded:
-			results[index] = BranchResult[T]{Index: index, Value: out}
+			results[index] = BranchResult[T]{Index: index, Value: out.value}
+			branchTaints[index] = out.taint
 		case branchFailed:
 			results[index] = failedResult[T](index, name, err, 1)
+			branchTaints[index] = out.taint
 		case branchWaiting:
 			// 暂停不是结束，与持久路径一致，不发 branch_end。
 			waits = append(waits, branchError(name, err))
@@ -136,12 +147,18 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 			results[i] = canceledResult[T](i, branch.Name, 1)
 		}
 	}
+	collected := execscope.MergeTaint(append([][]string{baseTaint}, branchTaints...)...)
 	switch {
 	case t.succeeded():
-		return config.Merge(ctx, in, results)
+		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
+		merged, err := config.Merge(mergeCtx, in, results)
+		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
+		return merged, err
 	case len(waits) > 0 && !t.unreachable():
+		execscope.RecordTaint(ctx, collected...)
 		return result, errors.Join(waits...)
 	default:
+		execscope.RecordTaint(ctx, collected...)
 		return result, failureError(results, nil)
 	}
 }

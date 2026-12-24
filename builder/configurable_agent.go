@@ -68,13 +68,16 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "context 已绑定状态，Agent 使用 Spec.State 提供的状态")
 	}
 	ctx = context.WithValue(state.WithUnifiedState(ctx, a.state), agentStateKey{}, a.state)
-	// 嵌套 Agent 读到的不可信内容同样进入外层上下文：开始时继承外层污点，结束时（含失败）把自己的污点交回，
-	// 并同步记入本层调用的 TaintRecorder 以便持久工具重放时完整恢复。
-	var inherited []string
-	preChild := a.state.TaintedBy()
+	// 嵌套 Agent 与图节点 Agent 读到的不可信内容同样进入外层运行上下文：
+	// 开始时继承外层 Agent 与图基线污点，结束时（含失败）交回新增污点并记入本层 TaintRecorder。
+	var outerTaint []string
 	if outer != nil && outer != a.state {
 		ctx = context.WithValue(ctx, outerTaintKey{}, outer)
-		inherited = outer.TaintedBy()
+		outerTaint = outer.TaintedBy()
+	}
+	inherited := execscope.MergeTaint(outerTaint, execscope.InheritedTaint(ctx))
+	preChild := a.state.TaintedBy()
+	if len(inherited) > 0 {
 		a.state.AddTaint(inherited...)
 	}
 	defer func() {

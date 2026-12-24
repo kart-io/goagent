@@ -8,8 +8,18 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
+
+func entryTaint(ctx context.Context) []string {
+	var stateTaint []string
+	if u, ok := state.UnifiedStateFrom(ctx); ok {
+		stateTaint = u.TaintedBy()
+	}
+	return execscope.MergeTaint(stateTaint, execscope.CurrentTaint(ctx))
+}
 
 func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChunk[T]) error) (graphErr error) {
 	observed := observe.Enabled(ctx)
@@ -21,6 +31,7 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 		}
 		finish(graphErr, false)
 	}()
+	taint := entryTaint(ctx)
 	name := g.entry
 	for step := 0; step < g.config.MaxSteps; step++ {
 		if err := ctx.Err(); err != nil {
@@ -40,12 +51,13 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}
 			return emit(chunk)
 		}
+		stepCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, taint))
 		var next T
 		var err error
 		if !observed {
-			next, err = g.nodes[name](ctx, state, forward)
+			next, err = g.nodes[name](stepCtx, state, forward)
 		} else {
-			nodeCtx, endNode := observe.Start(ctx, observe.Event{Type: "node", Path: name})
+			nodeCtx, endNode := observe.Start(stepCtx, observe.Event{Type: "node", Path: name})
 			next, err = func() (next T, nodeErr error) {
 				defer func() {
 					if v := recover(); v != nil {
@@ -58,15 +70,17 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}()
 		}
 		if err != nil {
+			execscope.RecordTaint(ctx, rec.Labels()...)
 			return fmt.Errorf("node %q: %w", name, err)
 		}
+		taint = execscope.MergeTaint(taint, rec.Labels())
 		state = next
 		if err := emit(core.StreamChunk[T]{Event: &core.StreamEvent{Type: "node_end", Step: name}}); err != nil {
 			return err
 		}
 		target := g.edges[name]
 		if branch, ok := g.branches[name]; ok {
-			target, err = branch.choose(ctx, state)
+			target, err = branch.choose(execscope.WithInheritedTaint(ctx, taint), state)
 			if err != nil {
 				return fmt.Errorf("branch %q: %w", name, err)
 			}
@@ -75,6 +89,7 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}
 		}
 		if target == constants.WorkflowEnd {
+			execscope.RecordTaint(ctx, taint...)
 			return emit(core.StreamChunk[T]{Done: true, Data: state})
 		}
 		name = target

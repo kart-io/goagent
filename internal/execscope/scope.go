@@ -132,6 +132,68 @@ func (r *TaintRecorder) Labels() []string {
 	return slices.Clone(r.labels)
 }
 
+type inheritedTaintKey struct{}
+
+// MergeTaint returns a sorted, deduplicated union of all non-empty taint labels.
+func MergeTaint(sets ...[]string) []string {
+	var out []string
+	for _, set := range sets {
+		for _, l := range set {
+			if l = strings.TrimSpace(l); l != "" && !slices.Contains(out, l) {
+				out = append(out, l)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
+// WithInheritedTaint attaches a read-only run-level taint baseline to ctx,
+// unioning with any baseline already present on ctx.
+func WithInheritedTaint(ctx context.Context, labels []string) context.Context {
+	merged := MergeTaint(InheritedTaint(ctx), labels)
+	if len(merged) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, inheritedTaintKey{}, merged)
+}
+
+// InheritedTaint returns a sorted copy of the read-only taint baseline bound to ctx.
+func InheritedTaint(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	labels, _ := ctx.Value(inheritedTaintKey{}).([]string)
+	if len(labels) == 0 {
+		return nil
+	}
+	return slices.Clone(labels)
+}
+
+// WithIsolatedTaintRecorder attaches a fresh TaintRecorder to ctx that does not
+// automatically chain to any outer recorder. Used by graph nodes and parallel
+// branches so sibling executions never cross-contaminate before merge/commit.
+func WithIsolatedTaintRecorder(ctx context.Context) (context.Context, *TaintRecorder) {
+	r := &TaintRecorder{}
+	return context.WithValue(ctx, taintRecorderKey{}, r), r
+}
+
+// CurrentTaint returns the sorted union of the read-only taint baseline and any
+// taint recorded in the active TaintRecorder bound to ctx.
+func CurrentTaint(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	var recorded []string
+	if r, _ := ctx.Value(taintRecorderKey{}).(*TaintRecorder); r != nil {
+		recorded = r.Labels()
+	}
+	return MergeTaint(InheritedTaint(ctx), recorded)
+}
+
 type sessionIDKey struct{}
 
 // WithSessionID binds the session ID to ctx so both lower layers (such as

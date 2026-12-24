@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Gemini 空响应/空流/断流归类为可重试网络错误（K-18）**：`llm/providers/gemini.go` 三处 `io.ErrUnexpectedEOF` 改经 `geminiProviderError` 包装，使 `llm.ClassifyError` 识别为可重试的 `ReasonNetwork`。
 - **工具、Builder 与 Workflow 的 panic 统一触发 `core.WithPanicHook`（O-05）**：各包恢复 panic 时经 `internal/execscope` 通知上下文绑定的 `PanicHook`，不再静默漏报。
 
+### 新增与修复（`workflow`、`builder`、`tools`、`multiagent`）：运行级污点跨图步骤与检查点传递（G-03）
+
+- **跨步骤与全拓扑污点传递**：`workflow.Graph` 与 `workflow.DurableGraph`（覆盖 `Sequential`、`Loop`、`RouterSupervisor`、`IsolatedStep`、`ParallelStep` 与直接调 `Dispatcher` 的节点）通过运行级污点上下文跨步骤传递污点；并行兄弟分支运行期互不串染，汇聚时保守并入成功与落定失败分支的污点（忽略被取消分支）。
+- **持久检查点与迁移保留污点**：持久图检查点与并行分支检查点持久化污点集合，审批暂停、中断恢复、并行重试、检查点迁移与嵌套持久子图（`AsChildRunnable`）重放均不丢污点；`workflow.GraphSnapshot[T]` 新增只读字段 `Taint []string` 供审批 UI 与 `WithBeforeApprove` 检查。旧版无 `taint` 字段的检查点向前兼容恢复。
+- **行为变化**：图编排中上游步骤读取不可信内容后，下游步骤调用非只读工具将发起污点审批（无 `Approver` 时被拒并退回模型）。设计见 `docs/design/GRAPH_TAINT_G03.md`。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

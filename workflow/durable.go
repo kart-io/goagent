@@ -102,6 +102,9 @@ type GraphSnapshot[T any] struct {
 	// Interrupts are the interrupts waiting for human input in the middle of node
 	// execution, sorted by Key; empty while waiting for approval.
 	Interrupts []InterruptPoint
+	// Taint lists the sorted run-level untrusted source labels accumulated up to
+	// this checkpoint. Read-only snapshot copy for approval UI and BeforeApprove.
+	Taint []string
 }
 
 type graphState[T any] struct {
@@ -113,6 +116,8 @@ type graphState[T any] struct {
 	// KeyPlan records the original plan digest when a mid-node paused checkpoint
 	// is upgraded via MigrationCompatible while preserving its execution Key.
 	KeyPlan string `json:"key_plan,omitempty"`
+	// Taint persists the run-level untrusted source labels across checkpoints.
+	Taint []string `json:"taint,omitempty"`
 }
 
 // DurableKey identifies this node/branch visit across retries. External effect
@@ -185,7 +190,7 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 }
 
 func publicGraphSnapshot[T any](s *durable.Snapshot, state graphState[T]) *GraphSnapshot[T] {
-	return &GraphSnapshot[T]{State: state.State, Node: state.Node, Steps: s.Next, Routing: state.Routing, Key: s.Key, Waiting: s.Waiting, Done: state.Node == constants.WorkflowEnd, Interrupts: slices.Clone(state.Interrupts)}
+	return &GraphSnapshot[T]{State: state.State, Node: state.Node, Steps: s.Next, Routing: state.Routing, Key: s.Key, Waiting: s.Waiting, Done: state.Node == constants.WorkflowEnd, Interrupts: slices.Clone(state.Interrupts), Taint: slices.Clone(state.Taint)}
 }
 
 // Run holds the Store's run lock until completion, failure or approval wait.
@@ -251,7 +256,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		if approvalKey != "" {
 			return nil, agentErrors.Newf(agentErrors.KindNotFound, "cannot approve a run that does not exist")
 		}
-		data, e := json.Marshal(graphState[T]{Node: d.graph.entry, State: initial})
+		data, e := json.Marshal(graphState[T]{Node: d.graph.entry, State: initial, Taint: entryTaint(ctx)})
 		if e != nil {
 			return nil, e
 		}
@@ -435,7 +440,10 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			returned = &out
 			return done(core.StreamChunk[T]{Done: true, Data: out})
 		})
-		nodeCtx, endNode := observe.Start(durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(ctx, intent.Key), store)), observe.Event{Type: "node", Path: nodeName, OperationKey: intent.Key})
+		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
+		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(ctx, intent.Key), store))
+		taintCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
+		nodeCtx, endNode := observe.Start(taintCtx, observe.Event{Type: "node", Path: nodeName, OperationKey: intent.Key})
 		output, e := runner.Invoke(nodeCtx, input.State)
 		endNode(e, false)
 		late := ctx.Err()
@@ -448,6 +456,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				waiting.Waiting = true
 				paused := state
 				paused.Interrupts = points
+				paused.Taint = execscope.MergeTaint(nodeTaint, rec.Labels())
 				if err = save(waiting, paused); err != nil {
 					return result, err
 				}
@@ -463,6 +472,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				}
 				return result, durable.ErrApprovalRequired
 			}
+			execscope.RecordTaint(ctx, rec.Labels()...)
 			return result, fmt.Errorf("node %q: %w", state.Node, e)
 		}
 		next := *checkpoint
@@ -472,7 +482,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		next.Waiting = false
 		// 节点已返回，副作用已经生效：调用方此时取消也要记下结果，否则恢复时会重跑节点。
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
-		err = saveWith(saveCtx, next, graphState[T]{Node: state.Node, Routing: true, State: output})
+		err = saveWith(saveCtx, next, graphState[T]{Node: state.Node, Routing: true, State: output, Taint: execscope.MergeTaint(nodeTaint, rec.Labels())})
 		cancel()
 		if err != nil || late != nil {
 			return result, errors.Join(err, late)
@@ -481,6 +491,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			return result, err
 		}
 	}
+	execscope.RecordTaint(ctx, state.Taint...)
 	return result, nil
 }
 

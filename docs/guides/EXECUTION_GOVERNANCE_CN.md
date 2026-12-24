@@ -82,7 +82,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 - 不可信上下文进入请求时，Builder 同样给运行打污点：检索证据非空时加 `source:retrieval`，长期记忆召回正文非空时加 `source:memory`，调用后钩子给工具结果追加 `AdditionalContext` 时加 `source:tool-context`（附加段并入该调用的 tool 消息，`return_direct` 的答案不含它）。检索和记忆从记录重放已完成轮次时也一样，召回的记忆条目此后被删除也照打；结果为空不加。宿主信任的来源列在 `Context.TrustedSources` 中，不打污点。
 - `AuthRequest.TaintedBy` 在 Layer 1 与 Layer 2 都把污点集合交给授权提供方，宿主要更严的规则（例如直接拒绝）在那里判断。
 - 污点随 `UnifiedState` 存在，不在两次运行之间清空（不可信内容仍留在会话历史里）。它随 `Context.SessionState` 持久化，只配会话日志时也会持久化：`turn/start` 与消息事件带污点集合，Builder 使用历史前先并入状态，因此同一日志上的新 Agent 实例一开始就带污点。清除污点要开新会话并换新实例，或回退到打污点之前并换新实例继续。未开启 `Context.SessionState` 时，仍在运行的旧实例保留内存中的污点，并会写进之后的事件；开启时状态随日志回退，旧实例上的污点也一并清掉。从日志还原的污点不按当前 `Context.TrustedSources` 过滤；记录污点之前写下的会话不带污点。污点记在状态上，多个会话共用一个 Agent 也就共用污点，每个会话应使用各自的 Agent。
-- Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。单独使用 Dispatcher 而 ctx 未绑定 `UnifiedState` 时不跟踪污点；`Spec.Tools` 给的工具完全不经 Dispatcher，需要污点治理时用 `Spec.Dispatcher`。
+- Builder 每次执行用 `state.WithUnifiedState` 绑定自己的状态。嵌套 Agent 开始时继承外层 Agent 的污点，返回时（含失败）把自己的污点交回。在 `workflow.Graph` 与 `workflow.DurableGraph`（含全部 `multiagent` 拓扑）中，污点作为运行级上下文跨节点传递并随持久检查点（`GraphSnapshot.Taint`）与并行分支检查点落盘，审批暂停、中断恢复与迁移均保留污点；并行兄弟分支从同一只读基线出发、运行期互不串染，汇合时再合并（落定失败分支保守并入，被取消分支忽略）。图节点直接调用 `Dispatcher` 同样读写运行级污点。脱离图与 Builder 单独使用 Dispatcher 且未绑定 `UnifiedState` 时不跟踪污点；裸 `Spec.Tools` 不经 Dispatcher，需要污点治理时使用 `Spec.Dispatcher` 或 `Dispatcher.Tools()`。
 
 ## 结构写回门禁
 

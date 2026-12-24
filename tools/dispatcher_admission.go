@@ -263,12 +263,13 @@ func labelUntrusted(entry dispatchEntry, out *interfaces.ToolOutput) *interfaces
 	return &copied
 }
 
-// runTaint 返回 ctx 绑定的 UnifiedState 的污点；未绑定时不跟踪污点。
+// runTaint 返回 ctx 上绑定的 UnifiedState 与运行级污点上下文（图节点基线及本节点已记录污点）的并集。
 func runTaint(ctx context.Context) []string {
+	var stateTaint []string
 	if u, ok := state.UnifiedStateFrom(ctx); ok {
-		return u.TaintedBy()
+		stateTaint = u.TaintedBy()
 	}
-	return nil
+	return execscope.MergeTaint(stateTaint, execscope.CurrentTaint(ctx))
 }
 
 // absorbTaint 把不可信结果的来源记入绑定的 UnifiedState。首次执行与日志回放都经过这里，恢复后污点不丢。

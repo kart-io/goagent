@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -11,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Inputs are frozen before dispatch. Outputs and Failures are committed
@@ -20,17 +22,24 @@ import (
 // new attempt that keeps Outputs and reruns everything else. Only the
 // coordinator saves.
 type parallelCheckpoint struct {
-	Inputs   map[string]json.RawMessage      `json:"inputs"`
-	Outputs  map[string]json.RawMessage      `json:"outputs"`
-	Failures map[string]core.FailureArtifact `json:"failures,omitempty"`
-	Attempt  int                             `json:"attempt"`
-	Failed   bool                            `json:"failed,omitempty"`
+	Inputs       map[string]json.RawMessage      `json:"inputs"`
+	Outputs      map[string]json.RawMessage      `json:"outputs"`
+	Failures     map[string]core.FailureArtifact `json:"failures,omitempty"`
+	BranchTaints map[string][]string             `json:"branch_taints,omitempty"`
+	Attempt      int                             `json:"attempt"`
+	Failed       bool                            `json:"failed,omitempty"`
 }
 
 func (cp *parallelCheckpoint) clone() *parallelCheckpoint {
 	next := *cp
 	next.Outputs = maps.Clone(cp.Outputs)
 	next.Failures = maps.Clone(cp.Failures)
+	if len(cp.BranchTaints) > 0 {
+		next.BranchTaints = make(map[string][]string, len(cp.BranchTaints))
+		for k, v := range cp.BranchTaints {
+			next.BranchTaints[k] = slices.Clone(v)
+		}
+	}
 	return &next
 }
 
@@ -76,6 +85,11 @@ func validateParallelStructure[T any](cfg ParallelConfig[T], cp *parallelCheckpo
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid checkpoint failure for branch %q", name)
 		}
 	}
+	for name := range cp.BranchTaints {
+		if !allowed[name] {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid checkpoint taint for branch %q", name)
+		}
+	}
 	return nil
 }
 
@@ -101,8 +115,14 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		return result, err
 	}
 	if cp.Failed {
-		// 上一次尝试未达成完成条件：保留成功分支，失败与被取消的分支在新尝试中重跑。
+		// 上一次尝试未达成完成条件：保留成功分支及其污点，失败与被取消的分支在新尝试中重跑。
 		next := cp.clone()
+		for name := range next.Failures {
+			delete(next.BranchTaints, name)
+		}
+		if len(next.BranchTaints) == 0 {
+			next.BranchTaints = nil
+		}
 		next.Failures, next.Failed = nil, false
 		next.Attempt++
 		if err = save(ctx, next); err != nil {
@@ -120,12 +140,19 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 			pending = append(pending, i)
 		}
 	}
+	baseTaint := execscope.InheritedTaint(ctx)
 	emit := stickyEmit(emitEvent)
 	inputs := cp.Inputs
 	live := map[int]error{}
 	var waits []error
-	run := func(workCtx context.Context, i int) (json.RawMessage, error) {
+	type durableBranchOut struct {
+		data  json.RawMessage
+		taint []string
+	}
+	run := func(workCtx context.Context, i int) (durableBranchOut, error) {
 		b := cfg.Branches[i]
+		// 每个分支持独立 recorder 与只读入站基线，运行期互不串染污点。
+		bCtx, bRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(workCtx, baseTaint))
 		// Use a source runner for panic/cancellation handling, just like normal nodes.
 		var runErr error
 		// 分支成功后 ctx 才结束时，流式执行层会丢弃结果；在这里留下结果以便照常落盘。
@@ -150,7 +177,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		})
 		key := graphDigest([]string{DurableKey(ctx), "branch", b.Name})
 		var zero T
-		branchCtx, endBranch := observe.Start(durable.WithExecutionKey(workCtx, key), observe.Event{Type: "branch", Path: b.Name, OperationKey: key})
+		branchCtx, endBranch := observe.Start(durable.WithExecutionKey(bCtx, key), observe.Event{Type: "branch", Path: b.Name, OperationKey: key})
 		out, e := runner.Invoke(branchCtx, zero)
 		switch {
 		case runErr != nil:
@@ -162,19 +189,29 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 			out, e = returned, nil
 		}
 		endBranch(e, false)
-		return out, e
+		return durableBranchOut{data: out, taint: bRec.Labels()}, e
 	}
 	started := func(i int) error {
 		return emit(&core.StreamEvent{Type: "branch_start", Step: cfg.Branches[i].Name})
 	}
 	// 已落定的分支副作用已经生效：兄弟分支失败或调用方取消后也要记下结果，否则恢复时会重跑。
-	finished := func(i int, data json.RawMessage, e error, kind branchKind) error {
+	finished := func(i int, out durableBranchOut, e error, kind branchKind) error {
 		name := cfg.Branches[i].Name
 		var r BranchResult[T]
 		next := cp.clone()
+		recordBranchTaint := func() {
+			if len(out.taint) == 0 {
+				return
+			}
+			if next.BranchTaints == nil {
+				next.BranchTaints = map[string][]string{}
+			}
+			next.BranchTaints[name] = slices.Clone(out.taint)
+		}
 		switch kind {
 		case branchSucceeded:
-			next.Outputs[name] = data
+			next.Outputs[name] = out.data
+			recordBranchTaint()
 		case branchFailed:
 			r = failedResult[T](i, name, e, cp.Attempt)
 			live[i] = r.Err
@@ -182,6 +219,7 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 				next.Failures = map[string]core.FailureArtifact{}
 			}
 			next.Failures[name] = *r.Failure
+			recordBranchTaint()
 		case branchWaiting:
 			// 等待不是失败：不计入成败，不落盘，等全部结束后汇总。
 			waits = append(waits, branchError(name, e))
@@ -205,24 +243,36 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		return result, err
 	}
 	results := make([]BranchResult[T], len(cfg.Branches))
+	taintSets := [][]string{baseTaint}
 	for i, b := range cfg.Branches {
 		if data, ok := cp.Outputs[b.Name]; ok {
 			results[i] = BranchResult[T]{Index: i}
 			if err = json.Unmarshal(data, &results[i].Value); err != nil {
 				return result, err
 			}
+			if bt := cp.BranchTaints[b.Name]; len(bt) > 0 {
+				taintSets = append(taintSets, bt)
+			}
 		} else if failure, ok := cp.Failures[b.Name]; ok {
 			// Merge 一律看工件重建的错误，首次运行与恢复后一致。
 			results[i] = BranchResult[T]{Index: i, Err: branchError(b.Name, failure.Err()), Failure: &failure}
+			if bt := cp.BranchTaints[b.Name]; len(bt) > 0 {
+				taintSets = append(taintSets, bt)
+			}
 		} else {
 			results[i] = canceledResult[T](i, b.Name, cp.Attempt)
 		}
 	}
+	collected := execscope.MergeTaint(taintSets...)
 	switch {
 	case t.succeeded():
 		// Merge may repeat if it fails or its output checkpoint is lost. It must be pure.
-		return cfg.Merge(ctx, input, results)
+		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
+		merged, err := cfg.Merge(mergeCtx, input, results)
+		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
+		return merged, err
 	case len(waits) > 0 && !t.unreachable():
+		execscope.RecordTaint(ctx, collected...)
 		return result, errors.Join(waits...)
 	}
 	next := cp.clone()
@@ -230,5 +280,6 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	if err = save(ctx, next); err != nil {
 		return result, err
 	}
+	execscope.RecordTaint(ctx, collected...)
 	return result, failureError(results, live)
 }

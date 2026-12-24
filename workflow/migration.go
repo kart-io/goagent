@@ -233,6 +233,7 @@ func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string
 		Routing:    meta.Routing,
 		State:      upgradedVal,
 		Interrupts: slices.Clone(meta.Interrupts),
+		Taint:      slices.Clone(meta.Taint),
 	}
 	if cp.Key != "" {
 		if meta.KeyPlan != "" {
