@@ -11,8 +11,8 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type pendingApproval struct {
@@ -110,7 +110,7 @@ func isContextError(err error) bool {
 func callApprover(ctx context.Context, a Approver, req ApprovalRequest) (res ApprovalResult, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的审批回调", req.Call.Tool), v)
+			err = execscope.RecoverPanicError(ctx, "tools.Pipeline", fmt.Sprintf("工具 %q 的审批回调", req.Call.Tool), v)
 		}
 	}()
 	return a.Approve(ctx, req)

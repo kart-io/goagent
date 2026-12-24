@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -87,11 +88,38 @@ func (b *specBuilder) validateHooks() error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	if b.dispatcher != nil {
-		specs = append(specs, b.dispatcher.HookSpecs()...)
+	seen := map[*tools.Dispatcher]bool{}
+	addDispatcher := func(d *tools.Dispatcher) {
+		if d == nil || seen[d] {
+			return
+		}
+		seen[d] = true
+		specs = append(specs, d.HookSpecs()...)
+	}
+	addDispatcher(b.dispatcher)
+	for _, tool := range b.tools {
+		addDispatcher(dispatcherOf(tool))
 	}
 	_, err := tools.BuildHookGraph(specs)
 	return err
+}
+
+type dispatchedOwner interface {
+	GoAgentDispatcher(execscope.DispatchedToken) *tools.Dispatcher
+}
+
+func dispatcherOf(tool interfaces.Tool) *tools.Dispatcher {
+	for {
+		w, ok := tool.(execscope.TransparentWrapper)
+		if !ok {
+			break
+		}
+		tool = w.GoAgentTransparentUnwrap(execscope.DispatchedToken{})
+	}
+	if owned, ok := tool.(dispatchedOwner); ok {
+		return owned.GoAgentDispatcher(execscope.DispatchedToken{})
+	}
+	return nil
 }
 
 // sortedRules 返回按 Priority 稳定排序的副本，同优先级保持注册顺序。
@@ -118,7 +146,7 @@ func hookIntent[H any](rules []HookRule[H], authorization bool) (json.RawMessage
 // runRule 执行一个钩子并把 panic 转为错误。声明 FailOpen 的钩子失败时（上下文取消除外）记录 hook_fail_open 并返回 false，
 // 调用方当作该钩子未执行。
 func runRule(ctx context.Context, kind string, spec tools.HookSpec, fn func() error) (bool, error) {
-	err := callHook(kind, fn)
+	err := callHook(ctx, kind, fn)
 	if err == nil {
 		return true, nil
 	}

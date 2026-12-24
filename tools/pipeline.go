@@ -341,7 +341,7 @@ func (p *Pipeline) around(ctx context.Context, call *Call, body func(context.Con
 		next = func(c context.Context) (out *interfaces.ToolOutput, err error) {
 			defer func() {
 				if v := recover(); v != nil {
-					out, err = nil, agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的执行包装", call.Tool), v)
+					out, err = nil, execscope.RecoverPanicError(c, "tools.Pipeline", fmt.Sprintf("工具 %q 的执行包装", call.Tool), v)
 				}
 			}()
 			return wrap(c, call, inner)
@@ -477,7 +477,7 @@ func emitHook(ctx context.Context, typ string, spec HookSpec, kind string) {
 func callPre(ctx context.Context, hook PreHook, call *Call) (d PreDecision, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的调用前钩子", call.Tool), v)
+			err = execscope.RecoverPanicError(ctx, "tools.Pipeline", fmt.Sprintf("工具 %q 的调用前钩子", call.Tool), v)
 		}
 	}()
 	return hook(ctx, call)
@@ -486,7 +486,7 @@ func callPre(ctx context.Context, hook PreHook, call *Call) (d PreDecision, err 
 func callGuard(ctx context.Context, guard Guard, call *Call) (reason string, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的守卫", call.Tool), v)
+			err = execscope.RecoverPanicError(ctx, "tools.Pipeline", fmt.Sprintf("工具 %q 的守卫", call.Tool), v)
 		}
 	}()
 	return guard(ctx, call), nil
@@ -495,7 +495,7 @@ func callGuard(ctx context.Context, guard Guard, call *Call) (reason string, err
 func callPost(ctx context.Context, hook PostHook, call *Call, out *interfaces.ToolOutput) (d PostDecision, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的调用后钩子", call.Tool), v)
+			err = execscope.RecoverPanicError(ctx, "tools.Pipeline", fmt.Sprintf("工具 %q 的调用后钩子", call.Tool), v)
 		}
 	}()
 	return hook(ctx, call, out)

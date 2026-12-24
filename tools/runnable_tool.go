@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
 
@@ -169,7 +170,7 @@ func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolI
 	defer func() {
 		if v := recover(); v != nil {
 			out = nil
-			err = errors.Join(err, agentErrors.NewPanicError("Runnable 工具", v))
+			err = errors.Join(err, execscope.RecoverPanicError(ctx, "tools.RunnableTool", "Runnable 工具", v))
 		}
 	}()
 	ctx, err = enterRunnable(ctx, t.config.MaxDepth, t.config.ModelInvoking)

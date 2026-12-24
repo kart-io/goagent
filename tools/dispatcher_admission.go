@@ -179,8 +179,13 @@ func checkAuthorityScope(ctx context.Context, toolName string, meta interfaces.T
 	if !scope.AllowsTool(toolName) {
 		return true, fmt.Sprintf("授权作用域不允许调用工具 %q", toolName)
 	}
-	if !scope.AllowsDanger(meta.Danger) {
-		return true, fmt.Sprintf("工具 %q 风险等级 %q 超出授权上限 %q", toolName, meta.Danger, scope.MaxRiskLevel)
+	danger := meta.Danger
+	if danger == "" && !meta.ReadOnly {
+		// 设了风险上限时，未确认风险等级的非只读工具按高危裁决，防止漏登记工具绕过 MaxRiskLevel=low。
+		danger = interfaces.DangerHigh
+	}
+	if !scope.AllowsDanger(danger) {
+		return true, fmt.Sprintf("工具 %q 风险等级 %q 超出授权上限 %q", toolName, danger, scope.MaxRiskLevel)
 	}
 	return false, ""
 }
@@ -218,7 +223,7 @@ func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *
 func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[string]any, taint []string) (res interfaces.AuthResult, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			res, err = interfaces.AuthResult{}, agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的授权回调", entry.name), v)
+			res, err = interfaces.AuthResult{}, execscope.RecoverPanicError(ctx, "tools.Dispatcher", fmt.Sprintf("工具 %q 的授权回调", entry.name), v)
 		}
 	}()
 	principal, _ := interfaces.PrincipalFrom(ctx)

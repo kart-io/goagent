@@ -11,6 +11,7 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // execute 执行已准入的调用：Around 包住工具，PostHook 处理成功与拒绝结果。
@@ -65,6 +66,10 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 
 // runTool 调用工具本身并校验结果。
 func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input interfaces.ToolInput, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
+	// 审批等待、排队或 Around 钩子期间授权作用域可能已过期，执行与预留预算前必须复查。
+	if denied, reason := checkAuthorityScope(callCtx, entry.name, entry.metadata); denied {
+		return nil, authDenied(entry.name, "工具 %q 被授权作用域拒绝：%s", entry.name, reason)
+	}
 	if controller, ok := budget.FromContext(callCtx); ok {
 		if e := controller.ReserveTool(callCtx, uuid.NewString()); e != nil {
 			return nil, e
@@ -129,7 +134,7 @@ func (d *Dispatcher) deliverResult(ctx context.Context, result DispatchResult, e
 		err := func() (e error) {
 			defer func() {
 				if v := recover(); v != nil {
-					e = agentErrors.NewPanicError(fmt.Sprintf("工具 %q 的结果回调", result.Name), v)
+					e = execscope.RecoverPanicError(ctx, "tools.Dispatcher", fmt.Sprintf("工具 %q 的结果回调", result.Name), v)
 				}
 			}()
 			return d.config.OnResult(ctx, result)

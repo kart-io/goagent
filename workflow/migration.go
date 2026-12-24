@@ -10,6 +10,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // MigrationKind distinguishes compatible micro-tweaks from breaking topology
@@ -268,7 +269,7 @@ func (d *DurableGraph[T]) migrateCheckpoint(ctx context.Context, store durable.S
 func invokeTransformState[T any](ctx context.Context, fn func(context.Context, json.RawMessage) (T, error), raw json.RawMessage) (out T, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = agentErrors.NewPanicError("workflow checkpoint state migration", r)
+			err = execscope.RecoverPanicError(ctx, "workflow", "workflow checkpoint state migration", r)
 		}
 	}()
 	return fn(ctx, raw)

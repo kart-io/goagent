@@ -152,7 +152,7 @@ var geminiPolicyFinish = map[genai.FinishReason]bool{
 // in the Google GenAI SDK, rather than a pointer type assertion on a legacy Part.
 func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.StreamChunk, error) {
 	if resp == nil {
-		return nil, io.ErrUnexpectedEOF
+		return nil, geminiProviderError(io.ErrUnexpectedEOF)
 	}
 	chunk := &agentllm.StreamChunk{ResponseModel: resp.ModelVersion}
 	if u := resp.UsageMetadata; u != nil {
@@ -248,7 +248,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 		}
 		watch.stop()
 		if err == nil {
-			return nil, io.ErrUnexpectedEOF
+			return nil, geminiProviderError(io.ErrUnexpectedEOF)
 		}
 		return nil, geminiProviderError(err)
 	}
@@ -344,7 +344,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 		total.ReasoningContent = totalReasoning.String()
 		if total.FinishReason != "stop" && total.FinishReason != "tool_calls" {
 			total.ToolCalls = nil
-			total.Error = io.ErrUnexpectedEOF
+			total.Error = geminiProviderError(io.ErrUnexpectedEOF)
 		} else {
 			total.FinishReason = "stop"
 			if len(total.ToolCalls) > 0 {

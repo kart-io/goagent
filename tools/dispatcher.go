@@ -376,7 +376,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	defer func() {
 		if v := recover(); v != nil {
 			out = nil
-			err = agentErrors.NewPanicError(fmt.Sprintf("工具 %q", req.Name), v)
+			err = execscope.RecoverPanicError(ctx, "tools.Dispatcher", fmt.Sprintf("工具 %q", req.Name), v)
 		}
 	}()
 	if d == nil {
@@ -648,6 +648,10 @@ func (t *dispatchedTool) Name() string        { return t.entry.name }
 func (t *dispatchedTool) Description() string { return t.entry.description }
 func (t *dispatchedTool) ArgsSchema() string  { return t.entry.modelSchema }
 func (t *dispatchedTool) GoAgentDispatchedTool(execscope.DispatchedToken) {
+}
+
+func (t *dispatchedTool) GoAgentDispatcher(execscope.DispatchedToken) *Dispatcher {
+	return t.d
 }
 
 func (t *dispatchedTool) Invoke(ctx context.Context, in *interfaces.ToolInput) (*interfaces.ToolOutput, error) {

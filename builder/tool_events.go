@@ -556,7 +556,7 @@ func invokeConcurrently(ctx context.Context, calls []ToolCall, limit int, invoke
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			defer recoverPanic(fmt.Sprintf("工具 %q", call.Name), &results[i].err)
+			defer recoverPanic(callCtx, fmt.Sprintf("工具 %q", call.Name), &results[i].err)
 			output, err := invoke(callCtx, call)
 			results[i] = toolCallResult{output: output, err: err}
 		}()

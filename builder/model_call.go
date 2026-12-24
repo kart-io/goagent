@@ -128,7 +128,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 			resultErr = errors.Join(resultErr, recordUsage(lastAttempted, lastTurn, false))
 		}
 	}()
-	defer recoverPanic("模型调用", &resultErr)
+	defer recoverPanic(ctx, "模型调用", &resultErr)
 	reserve := func(callCtx context.Context, n int) error {
 		if metered {
 			return reserveModelBudget(callCtx, c, attemptKey(n))

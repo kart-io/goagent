@@ -448,7 +448,7 @@ func (a *ConfigurableAgent) checkResponse(ctx context.Context, round int, final 
 			}
 			continue
 		}
-		if err := callHook("Response", fn); err != nil && !failOpenSkips(ctx, rule.Spec, err) {
+		if err := callHook(ctx, "Response", fn); err != nil && !failOpenSkips(ctx, rule.Spec, err) {
 			return err
 		}
 	}
@@ -456,8 +456,8 @@ func (a *ConfigurableAgent) checkResponse(ctx context.Context, round int, final 
 }
 
 // callHook 把钩子的 panic 转为错误。
-func callHook(name string, fn func() error) (err error) {
-	defer recoverPanic(name+" 钩子", &err)
+func callHook(ctx context.Context, name string, fn func() error) (err error) {
+	defer recoverPanic(ctx, name+" 钩子", &err)
 	return fn()
 }
 

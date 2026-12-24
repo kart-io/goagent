@@ -12,7 +12,7 @@ import (
 type OutputValidator func(context.Context, *AgentOutput) error
 
 func (a *ConfigurableAgent) validateOutput(ctx context.Context, out *AgentOutput) (err error) {
-	defer recoverPanic("最终输出验收", &err)
+	defer recoverPanic(ctx, "最终输出验收", &err)
 	if err = ctx.Err(); err != nil {
 		return err
 	}

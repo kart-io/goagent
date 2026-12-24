@@ -4,6 +4,7 @@ import (
 	"context"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // PanicReport describes one recovered panic delivered to a PanicHook.
@@ -21,21 +22,22 @@ type PanicReport struct {
 // the hook is not recovered.
 type PanicHook func(ctx context.Context, r PanicReport)
 
-type panicHookKey struct{}
-
 // WithPanicHook returns a context whose recovered panics are reported to h.
 // It replaces any hook already on ctx; a nil h clears it.
 func WithPanicHook(ctx context.Context, h PanicHook) context.Context {
-	return context.WithValue(ctx, panicHookKey{}, h)
+	if h == nil {
+		return execscope.WithPanicReporter(ctx, nil)
+	}
+	return execscope.WithPanicReporter(ctx, func(c context.Context, component, operation string, value any, stack []byte) {
+		h(c, PanicReport{Component: component, Operation: operation, Value: value, Stack: stack})
+	})
 }
 
 // panicToError 把恢复到的 panic 转为错误并通知 ctx 上的 hook；必须在 defer 的 recover 处调用，调用栈才指向 panic 发生处。
 // 错误文本不含 panic 值与调用栈（它们会流入日志与模型），经 errors.As 取 *agentErrors.PanicError 读取。
 func panicToError(ctx context.Context, component, operation string, recovered any) error {
 	cause := agentErrors.NewPanicError(component+"."+operation, recovered)
-	if hook, _ := ctx.Value(panicHookKey{}).(PanicHook); hook != nil {
-		hook(ctx, PanicReport{Component: component, Operation: operation, Value: cause.Value, Stack: cause.Stack})
-	}
+	execscope.ReportPanic(ctx, component, operation, cause)
 	return agentErrors.Wrap(cause, agentErrors.KindInternal, "panic 已恢复")
 }
 

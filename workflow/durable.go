@@ -19,6 +19,7 @@ import (
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // DurableConfig binds the graph to a host-controlled schema/code version.
@@ -221,7 +222,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	defer func() { endGraph(err, false) }()
 	defer func() {
 		if r := recover(); r != nil {
-			err = agentErrors.NewPanicError("durable graph storage or serialization", r)
+			err = execscope.RecoverPanicError(ctx, "workflow", "durable graph storage or serialization", r)
 		}
 	}()
 	emit := func(event *core.StreamEvent) error {
@@ -486,7 +487,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 func (d *DurableGraph[T]) checkBeforeApprove(ctx context.Context, id string, checkpoint *durable.Snapshot) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = agentErrors.NewPanicError("批准前置校验", r)
+			err = execscope.RecoverPanicError(ctx, "workflow", "批准前置校验", r)
 		}
 	}()
 	// 重新解码出独立副本，避免钩子修改的状态随后续 Save 写入检查点。
@@ -632,7 +633,7 @@ func (d *DurableGraph[T]) validateContinuationMetadata(id string, cp *durable.Sn
 func (d *DurableGraph[T]) route(ctx context.Context, name string, state T) (target string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = agentErrors.NewPanicError(fmt.Sprintf("branch %q", name), r)
+			err = execscope.RecoverPanicError(ctx, "workflow", fmt.Sprintf("branch %q", name), r)
 		}
 	}()
 	target = d.graph.edges[name]

@@ -9,6 +9,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // BranchResult is the outcome of one parallel branch. Index is the branch's
@@ -131,7 +132,7 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 					// 只负责把分支 panic 转成该分支的错误，使 worker 存活并继续排空 jobs；调用方不再各自兜底。
 					defer func() {
 						if p := recover(); p != nil {
-							runErr = agentErrors.NewPanicError("workflow.branch", p)
+							runErr = execscope.RecoverPanicError(workCtx, "workflow", "workflow.branch", p)
 						}
 					}()
 					return run(workCtx, i)

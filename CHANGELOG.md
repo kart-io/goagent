@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **持久图不再覆盖父级根 RunID（D-02）**：`workflow.DurableGraph` 按 `observe.RunIDFromContext` → `usage.FromContext(ctx).RunID` → `budget.FromContext(ctx).Configuration().RootKey` → 图运行 ID 顺序确定根 RunID，修复持久子图内嵌 Agent 或顶层持久图带根预算时误报 `agent observation root conflict` / `agent budget root conflict` 的问题。
 - **工作区文件观察与检查点按会话隔离（H-01）**：`harness/env.Observed` 与 `harness/env.Checkpointed` 改按 ctx 会话 ID（经 `tools.WithSessionID` / `execution.Scope` 绑定）分别记录读取版本与修改前快照，防止多会话共享装配下 `WriteFile` 丢失更新或 `Revert` 误撤其他会话改动；新增 `Observed.ForgetSession` 与 `Checkpointed.ChangesFor`。
 
+### 修复（`tools`、`builder`、`workflow`、`llm/providers`）：审批后复查过期、未知风险上限收紧、插件钩子冲突校验、Gemini 断流重试与统一 PanicHook 上报
+
+- **审批等待后复查 `AuthorityScope` 过期（G-04）**：`tools.Dispatcher` 在执行工具与预留工具预算前再次校验 `AuthorityScope`，审批等待或排队期间过期将直接以 `KindPermissionDenied` 拒绝且不消耗额度。
+- **未确认风险等级的非只读工具受 `MaxRiskLevel` 保守约束（G-06）**：设置 `AuthorityScope.MaxRiskLevel` 时，未登记风险等级的非只读工具按 `DangerHigh` 裁决，不再放行通过 `MaxRiskLevel=low/medium`；需放行的低危工具须在 `MetadataOverrides` / `ToolOverrides` 中显式确认。
+- **经 `plugin.Dispatch` 或 `Spec.Tools` 装配的 Dispatcher 钩子纳入冲突校验（K-12）**：`builder.Build` 自动从所有已治理工具提取对应 `Dispatcher.HookSpecs()` 并入钩子图校验，与 `Spec.Dispatcher` 行为一致。
+- **Gemini 空响应/空流/断流归类为可重试网络错误（K-18）**：`llm/providers/gemini.go` 三处 `io.ErrUnexpectedEOF` 改经 `geminiProviderError` 包装，使 `llm.ClassifyError` 识别为可重试的 `ReasonNetwork`。
+- **工具、Builder 与 Workflow 的 panic 统一触发 `core.WithPanicHook`（O-05）**：各包恢复 panic 时经 `internal/execscope` 通知上下文绑定的 `PanicHook`，不再静默漏报。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

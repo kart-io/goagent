@@ -38,7 +38,11 @@ func TestAuthorityScopeEnforcedWithoutProvider(t *testing.T) {
 	reg := NewRegistry()
 	require.NoError(t, reg.Register(mkTool("read", interfaces.DangerLow)))
 	require.NoError(t, reg.Register(mkTool("shell", interfaces.DangerHigh)))
-	d, err := NewDispatcher(reg, DispatchConfig{})
+	d, err := NewDispatcher(reg, DispatchConfig{
+		MetadataOverrides: map[string]MetadataOverride{
+			"read": {ReadOnly: true, Danger: interfaces.DangerLow},
+		},
+	})
 	require.NoError(t, err)
 
 	now := time.Unix(1000, 0)

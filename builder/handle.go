@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -311,7 +312,7 @@ func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string, 
 	var callbackErr error
 	for ev := range events {
 		if onEvent != nil && callbackErr == nil {
-			if pErr := invokeEventCallback(onEvent, ev); pErr != nil {
+			if pErr := invokeEventCallback(ctx, onEvent, ev); pErr != nil {
 				callbackErr = pErr
 				cancelTurn(pErr)
 			}
@@ -334,10 +335,10 @@ func (a *ConfigurableAgent) invokeHandleTurn(ctx context.Context, input string, 
 	return result.output, nil
 }
 
-func invokeEventCallback(onEvent func(AgentEvent), ev AgentEvent) (err error) {
+func invokeEventCallback(ctx context.Context, onEvent func(AgentEvent), ev AgentEvent) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			err = agentErrors.NewPanicError("builder.StartWithEvents.onEvent", p)
+			err = execscope.RecoverPanicError(ctx, "builder", "builder.StartWithEvents.onEvent", p)
 		}
 	}()
 	onEvent(ev)
@@ -350,7 +351,7 @@ func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (
 	defer func() {
 		if p := recover(); p != nil {
 			h.inbox.mu.Lock()
-			h.out, h.err = nil, agentErrors.NewPanicError("builder.Handle.run", p)
+			h.out, h.err = nil, execscope.RecoverPanicError(ctx, "builder", "builder.Handle.run", p)
 			h.inbox.done = true
 			h.inbox.mu.Unlock()
 		}

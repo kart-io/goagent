@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -152,4 +153,33 @@ func SessionID(ctx context.Context) string {
 		return view.SessionID()
 	}
 	return ""
+}
+
+type panicReporterKey struct{}
+
+// PanicReporter observes recovered panics attached via core.WithPanicHook.
+type PanicReporter func(ctx context.Context, component, operation string, value any, stack []byte)
+
+// WithPanicReporter binds a panic reporter to ctx; nil clears any inherited reporter.
+func WithPanicReporter(ctx context.Context, r PanicReporter) context.Context {
+	return context.WithValue(ctx, panicReporterKey{}, r)
+}
+
+// ReportPanic notifies any PanicReporter bound to ctx with the recovered PanicError.
+func ReportPanic(ctx context.Context, component, operation string, pe *agentErrors.PanicError) {
+	if ctx == nil || pe == nil {
+		return
+	}
+	if r, _ := ctx.Value(panicReporterKey{}).(PanicReporter); r != nil {
+		r(ctx, component, operation, pe.Value, pe.Stack)
+	}
+}
+
+// RecoverPanicError wraps recovered as *agentErrors.PanicError and reports it
+// to any PanicHook bound on ctx. Must be called inside the defer recover site
+// so the captured stack points at the panic origin.
+func RecoverPanicError(ctx context.Context, component, operation string, recovered any) *agentErrors.PanicError {
+	pe := agentErrors.NewPanicError(operation, recovered)
+	ReportPanic(ctx, component, operation, pe)
+	return pe
 }

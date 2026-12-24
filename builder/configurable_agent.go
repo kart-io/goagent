@@ -109,7 +109,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 	// 通过中间件链执行；链内（中间件、模型、工具）的 panic 转为 *agentErrors.PanicError，
 	// 与普通错误一样经过 errorHandler、OnError 与观测。
 	response, err := func() (response *middleware.MiddlewareResponse, err error) {
-		defer recoverPanic("Agent 执行", &err)
+		defer recoverPanic(ctx, "Agent 执行", &err)
 		return chain.Execute(ctx, request)
 	}()
 	if err != nil {
@@ -135,7 +135,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 // handleError 让错误经过 errorHandler。
 // errorHandler 自身 panic 时直接返回 *PanicError，避免递归。
 func (a *ConfigurableAgent) handleError(ctx context.Context, err error) (handled error) {
-	defer recoverPanic("Agent 错误处理回调", &handled)
+	defer recoverPanic(ctx, "Agent 错误处理回调", &handled)
 	if a.errorHandler != nil {
 		err = a.errorHandler(err)
 	}

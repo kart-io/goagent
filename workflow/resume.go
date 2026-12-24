@@ -7,6 +7,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // ResumeRequest responds to one persisted approval/input gate. Key is the
@@ -81,7 +82,7 @@ func WithResume(ctx context.Context, operationKey string, req ResumeRequest) (co
 func (d *DurableGraph[T]) applyResume(ctx context.Context, id string, cp *durable.Snapshot, input json.RawMessage) (next durable.Snapshot, state graphState[T], err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = agentErrors.NewPanicError("workflow resume handler", r)
+			err = execscope.RecoverPanicError(ctx, "workflow", "workflow resume handler", r)
 		}
 	}()
 	if d.resumeHandler == nil {

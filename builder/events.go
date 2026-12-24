@@ -58,7 +58,7 @@ type streamResult struct {
 
 func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}, result *streamResult) (_ <-chan AgentEvent, err error) {
 	// 同步阶段也会调用宿主代码（如 scopeDurableExecution 中的工具与持久存储），panic 时转为错误返回。
-	defer recoverPanic("Agent 流式执行启动", &err)
+	defer recoverPanic(ctx, "Agent 流式执行启动", &err)
 	// 每次执行只拥有自己打开的日志轮次；工具子调用和 Handle 都不能继承父轮次的写入权。
 	ctx = context.WithValue(ctx, sessionLogKey{}, (*sessionTurn)(nil))
 	if a.config.UsageHook != nil {
@@ -120,7 +120,7 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 		var mu sync.Mutex
 		var running []string
 		output, err := func() (output *AgentOutput, err error) {
-			defer recoverPanic("Agent 流式执行", &err)
+			defer recoverPanic(ctx, "Agent 流式执行", &err)
 			chain := a.chain.WithHandler(func(runCtx context.Context, request *middleware.MiddlewareRequest) (*middleware.MiddlewareResponse, error) {
 				mu.Lock()
 				running = nil
