@@ -14,8 +14,10 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
+	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -194,9 +196,27 @@ func (d *DurableGraph[T]) Run(ctx context.Context, id string, initial T, approva
 	return d.run(ctx, d.store, id, initial, approvalKey, nil, func(core.StreamChunk[*GraphSnapshot[T]]) error { return nil })
 }
 
+// resolveGraphRunID 选择持久图使用的根 RunID：优先保留上下文已有的观测 RunID、
+// 父 Agent 用量上下文的 RunID 或根预算的 RootKey，避免子图派生执行键覆盖根 RunID
+// 导致节点内 Agent 报根冲突；顶层独立运行时退回图运行 ID。
+func resolveGraphRunID(ctx context.Context, graphID string) string {
+	if runID := observe.RunIDFromContext(ctx); runID != "" {
+		return runID
+	}
+	if inv, ok := usage.FromContext(ctx); ok && inv.RunID != "" {
+		return inv.RunID
+	}
+	if ctrl, ok := budget.FromContext(ctx); ok {
+		if root := ctrl.Configuration().RootKey; root != "" {
+			return root
+		}
+	}
+	return graphID
+}
+
 // run 把检查点与节点内持久操作都记在 store 中：独立运行时是 DurableConfig.Store，嵌套运行时是父操作日志的 Store。
 func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id string, initial T, approvalKey string, resumeInput json.RawMessage, emitChunk func(core.StreamChunk[*GraphSnapshot[T]]) error) (result *GraphSnapshot[T], err error) {
-	ctx = observe.WithRunID(ctx, id)
+	ctx = observe.WithRunID(ctx, resolveGraphRunID(ctx, id))
 	ctx, endGraph := observe.Start(ctx, observe.Event{Type: "graph", Path: "graph"})
 	defer func() { endGraph(err, false) }()
 	defer func() {

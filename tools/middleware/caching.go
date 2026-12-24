@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/core/logging"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/internal/snapshot"
 	"github.com/kart-io/goagent/tools"
 )
@@ -161,7 +162,14 @@ func NewCachingMiddleware(opts ...CachingOption) *CachingMiddleware {
 //
 // It returns a new ToolInvoker that returns the cached result directly on a
 // cache hit without calling the actual tool, avoiding unnecessary computation.
+// Wrapping a tool already governed by tools.Dispatcher panics with
+// errors.KindInvalidConfig because cache hits would bypass authorization,
+// revocation, taint approval, budget and audit; wrap the raw tool first and
+// register the cached tool with the Dispatcher instead.
 func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInvoker {
+	if execscope.IsDispatched(tool) {
+		panic(agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 已由 Dispatcher 治理，不能在外层包装缓存中间件（请先缓存工具再注册进 Dispatcher）", tool.Name()))
+	}
 	if !slices.Contains(m.config.ReadOnlyTools, tool.Name()) {
 		return next
 	}

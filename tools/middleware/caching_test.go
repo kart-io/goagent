@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/cache"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/tools/toolargs"
@@ -519,4 +520,97 @@ func TestCachingIsolatesTenantsSubjectsAndDelegationChains(t *testing.T) {
 			require.Equal(t, s.principal.TenantID+"/"+s.principal.Subject+"/"+strings.Join(s.principal.DelegationChain, ">"), out.Result, "结果必须属于调用方自己的身份")
 		})
 	}
+}
+
+// G-01: 缓存中间件不得包在 Dispatcher 治理后的工具外层，否则缓存命中会绕过授权、撤销、污点与预算；
+// 正确顺序是先缓存裸工具再注册进 Dispatcher。
+func TestCachingRejectsDispatchedTool(t *testing.T) {
+	raw := tools.NewBaseTool("lookup", "lookup", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return &interfaces.ToolOutput{Success: true, Result: "secret"}, nil
+	}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
+
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(raw))
+	disp, err := tools.NewDispatcher(reg, tools.DispatchConfig{
+		MetadataOverrides: map[string]tools.MetadataOverride{
+			"lookup": {ReadOnly: true, Danger: interfaces.DangerLow},
+		},
+	})
+	require.NoError(t, err)
+	dispatched := disp.Tools()[0]
+
+	requireInvalidConfigPanic := func(t *testing.T, fn func()) {
+		t.Helper()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			fn()
+		}()
+		require.NotNil(t, recovered, "期望拒绝在 Dispatcher 工具外层装配缓存")
+		err, ok := recovered.(error)
+		require.True(t, ok, "期望 panic 携带 error，实际 %T", recovered)
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "期望 KindInvalidConfig，实际 %v", err)
+	}
+
+	t.Run("直接包裹Dispatcher工具被拒", func(t *testing.T) {
+		requireInvalidConfigPanic(t, func() {
+			Wrap(dispatched, Caching(WithReadOnlyTools("lookup")))
+		})
+	})
+
+	t.Run("未列入ReadOnlyTools同样在装配期被拒", func(t *testing.T) {
+		requireInvalidConfigPanic(t, func() {
+			Wrap(dispatched, Caching())
+		})
+	})
+
+	t.Run("穿透透明包装层包裹Dispatcher工具同样被拒", func(t *testing.T) {
+		logged := Wrap(dispatched, Logging())
+		requireInvalidConfigPanic(t, func() {
+			Wrap(logged, Caching(WithReadOnlyTools("lookup")))
+		})
+	})
+
+	t.Run("先缓存再注册进Dispatcher时撤权仍生效", func(t *testing.T) {
+		var rawCalls, authCalls int
+		inner := tools.NewBaseTool("lookup", "lookup", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			rawCalls++
+			return &interfaces.ToolOutput{Success: true, Result: "secret"}, nil
+		}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
+		cached := Wrap(inner, Caching(WithReadOnlyTools("lookup")))
+
+		allow := true
+		r := tools.NewRegistry()
+		require.NoError(t, r.Register(cached))
+		d, err := tools.NewDispatcher(r, tools.DispatchConfig{
+			MetadataOverrides: map[string]tools.MetadataOverride{
+				"lookup": {ReadOnly: true, Danger: interfaces.DangerLow},
+			},
+			Authorization: interfaces.AuthorizationFunc(func(context.Context, interfaces.AuthRequest) (interfaces.AuthResult, error) {
+				authCalls++
+				if allow {
+					return interfaces.AuthResult{Decision: interfaces.AuthAllow}, nil
+				}
+				return interfaces.AuthResult{Decision: interfaces.AuthDeny, Reason: "revoked"}, nil
+			}),
+		})
+		require.NoError(t, err)
+		governed := d.Tools()[0]
+
+		ctx := cacheCtx()
+		out1, err := governed.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+		require.NoError(t, err)
+		require.Equal(t, "secret", out1.Result)
+
+		out2, err := governed.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+		require.NoError(t, err)
+		require.Equal(t, true, out2.Metadata["cache_hit"])
+		require.Equal(t, 1, rawCalls, "第二次调用应命中内层缓存")
+		require.Equal(t, 2, authCalls, "缓存命中前仍必须经 Dispatcher 授权")
+
+		allow = false
+		_, err = governed.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), "撤权后必须被拦截，实际 %v", err)
+		require.Equal(t, 3, authCalls)
+	})
 }

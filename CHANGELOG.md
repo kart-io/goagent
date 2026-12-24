@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **子 Agent 工具结果持久重放保留污点（G-15）**：嵌套 Agent 与 `HandoffTools` 执行期间产生的污点来源集合按调用独立收集，随工具结果持久化到操作日志，换实例恢复重放时完整还原到父级状态（含成员业务失败路径与多层嵌套，并发兄弟互不串染）。
 - **`HandoffPacket` 默认序列化为 JSON（K-02）**：`HandoffPacket` 实现 `String() string` 输出保留字段名的 JSON，避免默认 `DefaultInputSerializer` 退化为 Go 结构体打印格式。
 
+### 修复（`tools/middleware`、`workflow`、`harness/env`）：禁止缓存包在 Dispatcher 外层、修复持久图根 RunID 冲突与会话级文件观察隔离
+
+- **禁止在 Dispatcher 工具外层装配缓存中间件（G-01）**：`middleware.CachingMiddleware.Wrap` 检测到被包装工具由 `tools.Dispatcher` 治理（含穿透透明包装层）时在装配期以 `errors.KindInvalidConfig` panic，防止缓存命中绕过授权、撤销、污点审批与预算。迁移：先用 `middleware.Caching` 包装原始工具，再注册进 `Dispatcher`。
+- **持久图不再覆盖父级根 RunID（D-02）**：`workflow.DurableGraph` 按 `observe.RunIDFromContext` → `usage.FromContext(ctx).RunID` → `budget.FromContext(ctx).Configuration().RootKey` → 图运行 ID 顺序确定根 RunID，修复持久子图内嵌 Agent 或顶层持久图带根预算时误报 `agent observation root conflict` / `agent budget root conflict` 的问题。
+- **工作区文件观察与检查点按会话隔离（H-01）**：`harness/env.Observed` 与 `harness/env.Checkpointed` 改按 ctx 会话 ID（经 `tools.WithSessionID` / `execution.Scope` 绑定）分别记录读取版本与修改前快照，防止多会话共享装配下 `WriteFile` 丢失更新或 `Revert` 误撤其他会话改动；新增 `Observed.ForgetSession` 与 `Checkpointed.ChangesFor`。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

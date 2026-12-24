@@ -508,27 +508,15 @@ func nonEmpty(s, fallback string) string {
 	return fallback
 }
 
-// sessionKey 承载 Pipeline 会话级授权使用的会话 ID。
-type sessionKey struct{}
-
 // WithSessionID declares the session that calls in ctx belong to; session-level
 // approvals only apply within the same session. The Builder sets it via
 // SessionID.
 func WithSessionID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, sessionKey{}, id)
+	return execscope.WithSessionID(ctx, id)
 }
 
 // SessionIDFrom returns the session ID set by WithSessionID or the bound
 // execution Scope.
 func SessionIDFrom(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if id, _ := ctx.Value(sessionKey{}).(string); id != "" {
-		return id
-	}
-	if view, ok := execscope.Find[interface{ SessionID() string }](ctx); ok {
-		return view.SessionID()
-	}
-	return ""
+	return execscope.SessionID(ctx)
 }

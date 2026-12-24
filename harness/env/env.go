@@ -2,7 +2,7 @@
 // file system and command execution, with local and Docker implementations.
 // Some callers depend on the concrete types: tools/spill uses *LocalFS, and the
 // harness and contrib modules use the concrete executors. The package imports
-// internal/processgroup.
+// internal/execscope and internal/processgroup.
 //
 // 路径一律是相对工作区根目录、以 / 分隔的路径；实现负责把它限定在工作区内。
 package env

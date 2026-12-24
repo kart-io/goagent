@@ -130,3 +130,26 @@ func (r *TaintRecorder) Labels() []string {
 	}
 	return slices.Clone(r.labels)
 }
+
+type sessionIDKey struct{}
+
+// WithSessionID binds the session ID to ctx so both lower layers (such as
+// harness/env) and higher layers (tools.SessionIDFrom) observe the same session.
+func WithSessionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionIDKey{}, id)
+}
+
+// SessionID returns the session ID set by WithSessionID or the bound execution
+// scope view, or "" when unbound.
+func SessionID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, _ := ctx.Value(sessionIDKey{}).(string); id != "" {
+		return id
+	}
+	if view, ok := Find[interface{ SessionID() string }](ctx); ok {
+		return view.SessionID()
+	}
+	return ""
+}

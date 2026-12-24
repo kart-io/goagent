@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 func newLocal(t *testing.T) *LocalFS {
@@ -415,4 +417,47 @@ func TestCheckpointedRemoveCreated(t *testing.T) {
 	require.Equal(t, []Change{{Path: "old.txt"}}, c.Changes())
 	require.NoError(t, c.Revert(ctx))
 	require.Equal(t, "old", get(t, l, "old.txt"))
+}
+
+func TestObservedAndCheckpointedSessionHelpers(t *testing.T) {
+	l := newLocal(t)
+	put(t, l, "shared.txt", "v0")
+	c := NewCheckpointed(l)
+	o := NewObserved(c)
+
+	ctxA := execscope.WithSessionID(context.Background(), "A")
+	ctxB := execscope.WithSessionID(context.Background(), "B")
+
+	_, _, err := o.ReadFile(ctxA, "shared.txt")
+	require.NoError(t, err)
+	_, err = o.WriteFile(ctxA, "shared.txt", []byte("vA"), WriteIntent{})
+	require.NoError(t, err)
+
+	_, _, err = o.ReadFile(ctxB, "shared.txt")
+	require.NoError(t, err)
+	_, err = o.WriteFile(ctxB, "shared.txt", []byte("vB"), WriteIntent{})
+	require.NoError(t, err)
+	_, err = o.WriteFile(ctxB, "b_only.txt", []byte("b"), WriteIntent{})
+	require.NoError(t, err)
+
+	require.Equal(t, []Change{{Path: "shared.txt"}}, c.ChangesFor(ctxA))
+	require.Equal(t, []Change{{Path: "b_only.txt", Created: true}, {Path: "shared.txt"}}, c.ChangesFor(ctxB))
+	require.Equal(t, []Change{{Path: "b_only.txt", Created: true}, {Path: "shared.txt"}}, c.Changes())
+
+	// 会话 B 回滚后，shared.txt 恢复到会话 B 改动前的 vA（保留会话 A 的修改），b_only.txt 被删除。
+	require.NoError(t, c.Revert(ctxB))
+	require.Equal(t, "vA", get(t, l, "shared.txt"))
+	_, err = os.Stat(filepath.Join(l.Root(), "b_only.txt"))
+	require.True(t, os.IsNotExist(err))
+	require.Empty(t, c.ChangesFor(ctxB))
+	require.Equal(t, []Change{{Path: "shared.txt"}}, c.ChangesFor(ctxA))
+
+	// ForgetSession 只清除指定会话的观察记录，不影响另一会话。
+	_, _, err = o.ReadFile(ctxB, "shared.txt")
+	require.NoError(t, err)
+	o.ForgetSession(ctxA)
+	_, err = o.WriteFile(ctxA, "shared.txt", []byte("vA2"), WriteIntent{})
+	require.ErrorIs(t, err, ErrNotObserved)
+	_, err = o.WriteFile(ctxB, "shared.txt", []byte("vB2"), WriteIntent{})
+	require.NoError(t, err)
 }

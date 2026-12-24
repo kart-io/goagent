@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"sort"
 	"sync"
+
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Change 是经 Checkpointed 改动过的一个文件。
@@ -23,22 +25,25 @@ type original struct {
 }
 
 // Checkpointed 在每个文件首次被写入或删除前保存原始状态，可列出改动并回滚。
-// 只记录经它写入的改动；命令对文件的修改不在记录内。
+// 只记录经它写入的改动；命令对文件的修改不在记录内。记录按 ctx 中的会话 ID 隔离，
+// 未绑定会话 ID 的调用共享默认桶。
 type Checkpointed struct {
 	FileSystem
 	mu        sync.Mutex
-	originals map[string]original
+	originals map[string]map[string]original
 }
 
 // NewCheckpointed 包装 base。
 func NewCheckpointed(base FileSystem) *Checkpointed {
-	return &Checkpointed{FileSystem: base, originals: map[string]original{}}
+	return &Checkpointed{FileSystem: base, originals: map[string]map[string]original{}}
 }
 
 // snapshot 读取文件当前状态，调用方须持有 mu。
-func (c *Checkpointed) snapshot(ctx context.Context, rel string) (original, bool, error) {
-	if _, ok := c.originals[rel]; ok {
-		return original{}, false, nil
+func (c *Checkpointed) snapshot(ctx context.Context, session, rel string) (original, bool, error) {
+	if bucket := c.originals[session]; bucket != nil {
+		if _, ok := bucket[rel]; ok {
+			return original{}, false, nil
+		}
 	}
 	info, err := c.Stat(ctx, rel)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -57,15 +62,36 @@ func (c *Checkpointed) snapshot(ctx context.Context, rel string) (original, bool
 	return original{existed: true, content: data, perm: info.Mode.Perm()}, true, nil
 }
 
-// WriteFile 写入成功后记录首次修改前的状态；写入失败不留记录。
+func (c *Checkpointed) setOriginal(session, rel string, o original) {
+	bucket := c.originals[session]
+	if bucket == nil {
+		bucket = map[string]original{}
+		c.originals[session] = bucket
+	}
+	bucket[rel] = o
+}
+
+func (c *Checkpointed) deleteOriginal(session, rel string) {
+	bucket := c.originals[session]
+	if bucket == nil {
+		return
+	}
+	delete(bucket, rel)
+	if len(bucket) == 0 {
+		delete(c.originals, session)
+	}
+}
+
+// WriteFile 写入成功后记录当前会话首次修改前的状态；写入失败不留记录。
 func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, intent WriteIntent) (Version, error) {
 	rel, err := c.Resolve(p)
 	if err != nil {
 		return "", err
 	}
+	session := execscope.SessionID(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	o, record, err := c.snapshot(ctx, rel)
+	o, record, err := c.snapshot(ctx, session, rel)
 	if err != nil {
 		return "", err
 	}
@@ -74,21 +100,22 @@ func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, int
 		return "", err
 	}
 	if record {
-		c.originals[rel] = o
+		c.setOriginal(session, rel, o)
 	}
 	return v, nil
 }
 
-// Remove 删除成功后记录原始状态；文件原本不存在时删除即复原，记录随之清除。
+// Remove 删除成功后记录当前会话的原始状态；文件原本不存在时删除即复原，记录随之清除。
 // 被删除的符号链接回滚时恢复为普通文件。
 func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 	rel, err := entryPath(c, p)
 	if err != nil {
 		return err
 	}
+	session := execscope.SessionID(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	o, record, err := c.snapshot(ctx, rel)
+	o, record, err := c.snapshot(ctx, session, rel)
 	if err != nil {
 		return err
 	}
@@ -96,36 +123,59 @@ func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 		return err
 	}
 	if record {
-		c.originals[rel] = o
+		c.setOriginal(session, rel, o)
 	}
-	if !c.originals[rel].existed {
-		delete(c.originals, rel)
+	if bucket := c.originals[session]; bucket != nil && !bucket[rel].existed {
+		c.deleteOriginal(session, rel)
 	}
 	return nil
 }
 
-// Changes 返回改动过的文件，按路径排序。
+// Changes 返回所有会话改动过的文件并集，按路径排序；按会话查询请使用 ChangesFor。
 func (c *Checkpointed) Changes() []Change {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]Change, 0, len(c.originals))
-	for rel, o := range c.originals {
+	merged := map[string]bool{}
+	for _, bucket := range c.originals {
+		for rel, o := range bucket {
+			merged[rel] = merged[rel] || !o.existed
+		}
+	}
+	out := make([]Change, 0, len(merged))
+	for rel, created := range merged {
+		out = append(out, Change{Path: rel, Created: created})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// ChangesFor 返回当前会话改动过的文件，按路径排序。
+func (c *Checkpointed) ChangesFor(ctx context.Context) []Change {
+	session := execscope.SessionID(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	bucket := c.originals[session]
+	out := make([]Change, 0, len(bucket))
+	for rel, o := range bucket {
 		out = append(out, Change{Path: rel, Created: !o.existed})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
 }
 
-// Revert 把文件恢复到首次修改前的状态：原有文件写回原内容与权限位，新建的文件被删除；不传 paths 时回滚全部。
+// Revert 把当前会话修改过的文件恢复到该会话首次修改前的状态：原有文件写回原内容与权限位，
+// 新建的文件被删除；不传 paths 时回滚当前会话全部改动。
 // 路径解析与越界检查由底层 FileSystem 负责。单个文件失败不影响其余文件，失败的文件保留在 Changes 中。
 // 回滚绕过外层的 Observed，之后修改这些文件须重新读取。
 func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
+	session := execscope.SessionID(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	bucket := c.originals[session]
 	var errs []error
 	targets := map[string]bool{}
 	if len(paths) == 0 {
-		for rel := range c.originals {
+		for rel := range bucket {
 			targets[rel] = true
 		}
 	}
@@ -135,14 +185,14 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			continue
 		}
-		if _, ok := c.originals[rel]; !ok {
+		if _, ok := bucket[rel]; !ok {
 			errs = append(errs, fmt.Errorf("%s has no recorded changes", rel))
 			continue
 		}
 		targets[rel] = true
 	}
 	for rel := range targets {
-		o := c.originals[rel]
+		o := bucket[rel]
 		var err error
 		if o.existed {
 			_, err = c.FileSystem.WriteFile(ctx, rel, o.content, WriteIntent{Perm: o.perm})
@@ -153,7 +203,7 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 			errs = append(errs, fmt.Errorf("revert %s: %w", rel, err))
 			continue
 		}
-		delete(c.originals, rel)
+		c.deleteOriginal(session, rel)
 	}
 	return errors.Join(errs...)
 }
