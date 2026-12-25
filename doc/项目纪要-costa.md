@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-26-2026 00:13:48] examples#11 已合并｜背景：用户明确要求合并｜结论：squash 合并（`bfccf682`，CI 全绿）；审计文档 H-10 回写为部分修复（planning 已有外部消费方，preset 仍无）；H-10 的 preset 部分待补｜来源：用户
 - [12-26-2026 00:02:44] H-10 已提 PR（未合并）｜背景：用户要求 examples 依赖 harness v0.1.0｜结论：examples#11（go.mod 加 goagent-harness v0.1.0；新增 orchestration/harness-planning，离线、不调模型，覆盖 planning 的计划确认门/证据引用/持久续接，3 个测试，变异检查已验证；本地 GOWORK=off 全量 race 测试、vet、lint 通过）；未走 preset（需真实模型与沙箱），该部分仍待补；合并后回写审计文档 H-10；临时工作树新增 examples-h10、harness-cl｜来源：用户
 - [12-25-2026 23:41:33] harness CHANGELOG 归入 v0.1.0｜背景：用户答「需要」｜结论：harness#20 已按用户许可 squash 合并（CI 全绿），CHANGELOG 与 v0.1.0 tag 已对齐；文档同步完成｜来源：用户
 - [12-25-2026 23:40:40] harness 首个 tag v0.1.0 已打｜背景：用户明确要求执行首个 tag，H-10、H-07 兼容检查都等它｜结论：在 origin/main `17411c7`（CI 全绿）上打附注 tag `v0.1.0` 并推送，proxy.golang.org 已可解析；`check_api_compat.sh` 以 v0.1.0 为基线跑通（无不兼容变更），H-07 检查从此生效；版本号用 v0.1.0（pre-1.0，依赖 goagent v0.79.1）；harness CHANGELOG「未发布」未改写为 v0.1.0 节（需 PR 合并，未获许可）；H-10（examples 改依赖 harness tag）仍未做｜来源：用户
