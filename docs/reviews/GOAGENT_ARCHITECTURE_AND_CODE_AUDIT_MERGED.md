@@ -556,7 +556,7 @@ flowchart TD
 - 破坏性 API：是（若改构造参数）
 
 #### G-12 LineageLimits 前缀不匹配时静默无限
-- 级别/状态/类别：P3 · 已确认（读码）· 演进建议
+- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：已缓解（`e2d2043e`：新增 `Controller.UnmatchedLineage`，宿主在运行结束时查询；框架不自动告警，按分支的工具次数上限仍无）**
 - 模块：`core/budget/lineage.go:56-58`
 - 代码证据：按 AgentID 路径前缀匹配；无归属请求链为空
 - 设计预期：文档已声明前缀无匹配即不限制
@@ -652,7 +652,7 @@ flowchart TD
 - 破坏性 API：可能（审批读取方）
 
 #### G-22 只靠会话日志重放历史时污点丢失
-- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷
+- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷；**当前代码状态：已修复（`5ef2b891`，污点随会话日志持久化，见 `docs/design/SESSION_TAINT_G22.md`）**
 - 修复状态（2026-12-24）：已在分支 `fix/g22-session-taint` 修复；下列证据描述的是 `v0.80.0`。设计见 `docs/design/SESSION_TAINT_G22.md`
 - 模块：`core/session`、`builder`
 - 代码证据：`builder/session_log.go:33` 在未开 `SessionState` 时不恢复状态；`builder/long_term_memory.go:49-55` 的 `deriveHistory` 只从日志还原消息和图片，不吸收污点
@@ -825,7 +825,7 @@ flowchart TD
 - 破坏性 API：可能（取得接管代次或需改接口；池记录格式须升版本）
 
 #### D-10 嵌套子图 ApprovalNodes 审批时父快照不记录等待
-- 级别/状态/类别：P3 · 已确认（复现）· 接口设计问题
+- 级别/状态/类别：P3 · 已确认（复现）· 接口设计问题；**当前代码状态：已文档化边界（`e2d2043e`：人工介入指南写明以 `WaitError` 为准）**
 - 模块：`workflow/durable_runnable.go:126`、`workflow/durable.go:425`、`workflow/interrupt.go:28`
 - 代码证据：子图须在 Resumable 操作内运行；父图只把中断类等待记入快照
 - 设计预期：父快照能反映子图在等审批
@@ -1349,7 +1349,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-03 局部测试覆盖低
-- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足
+- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（`e2d2043e`：`internal/execscope` 31.1%→96.7% 并加门禁；harness `sshsandbox`、`eval/swebench` 仍低）**
 - 模块：harness `sshsandbox`（11.5%）、`eval/swebench`（19.9%）、goagent `internal/execscope`（40.0%）
 - 代码证据：`go test -cover` 输出
 - 设计预期：安全边界代码有直接测试
