@@ -33,21 +33,28 @@ type DurableConfig struct {
 	Store         durable.Store     `json:"-"`
 	Version       string            `json:"version"`
 	ApprovalNodes []string          `json:"approval_nodes"`
+	// MaxNodeAttempts bounds how many times a single node may start before
+	// completing across crashes or failures. Zero means unlimited; negative
+	// values are rejected by CompileDurable. Resuming an active interrupt does
+	// not consume an attempt. When exceeded, Run stops with an error wrapping
+	// durable.ErrOperationAttention (D-06).
+	MaxNodeAttempts int `json:"max_node_attempts,omitzero"`
 }
 
 // DurableGraph resumes at node boundaries. Branch routing is checkpointed
 // separately from successful node output. Parallel branches checkpoint their
 // individual results; recovery runs only branches without a committed result.
 type DurableGraph[T any] struct {
-	graph         *compiled[T]
-	store         durable.Store
-	version, plan string
-	stateVersion  string
-	components    map[string]string
-	approvals     map[string]bool
-	beforeApprove func(context.Context, string, *GraphSnapshot[T]) error
-	resumeHandler func(context.Context, string, *GraphSnapshot[T], json.RawMessage) (T, error)
-	migration     MigrationPolicy[T]
+	graph           *compiled[T]
+	store           durable.Store
+	version, plan   string
+	stateVersion    string
+	components      map[string]string
+	approvals       map[string]bool
+	maxNodeAttempts int
+	beforeApprove   func(context.Context, string, *GraphSnapshot[T]) error
+	resumeHandler   func(context.Context, string, *GraphSnapshot[T], json.RawMessage) (T, error)
+	migration       MigrationPolicy[T]
 }
 
 // DurableOption configures durable graph behavior that depends on the state
@@ -118,6 +125,8 @@ type graphState[T any] struct {
 	KeyPlan string `json:"key_plan,omitempty"`
 	// Taint persists the run-level untrusted source labels across checkpoints.
 	Taint []string `json:"taint,omitempty"`
+	// NodeAttempts counts how many times the current node started without completing (D-06).
+	NodeAttempts int `json:"node_attempts,omitzero"`
 }
 
 // DurableKey identifies this node/branch visit across retries. External effect
@@ -134,6 +143,9 @@ func graphDigest(value any) string {
 func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts ...DurableOption[T]) (*DurableGraph[T], error) {
 	if cfg.Store == nil || cfg.Version == "" {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "durable graph requires store and version")
+	}
+	if cfg.MaxNodeAttempts < 0 {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "max node attempts must not be negative")
 	}
 	if strings.TrimSpace(cfg.StateVersion) != cfg.StateVersion {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "状态版本不能含首尾空白")
@@ -177,7 +189,7 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 		StateVersion string              `json:",omitempty"`
 		Components   map[string]string   `json:",omitempty"`
 	}{GraphFormatVersion, cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, cfg.StateVersion, components}
-	d := &DurableGraph[T]{graph: graph, store: cfg.Store, version: cfg.Version, plan: graphDigest(descriptor), stateVersion: cfg.StateVersion, components: components, approvals: approvals}
+	d := &DurableGraph[T]{graph: graph, store: cfg.Store, version: cfg.Version, plan: graphDigest(descriptor), stateVersion: cfg.StateVersion, components: components, approvals: approvals, maxNodeAttempts: cfg.MaxNodeAttempts}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(d)
@@ -223,7 +235,8 @@ func resolveGraphRunID(ctx context.Context, graphID string) string {
 // run 把检查点与节点内持久操作都记在 store 中：独立运行时是 DurableConfig.Store，嵌套运行时是父操作日志的 Store。
 func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id string, initial T, approvalKey string, resumeInput json.RawMessage, emitChunk func(core.StreamChunk[*GraphSnapshot[T]]) error) (result *GraphSnapshot[T], err error) {
 	ctx = observe.WithRunID(ctx, resolveGraphRunID(ctx, id))
-	ctx, endGraph := observe.Start(ctx, observe.Event{Type: "graph", Path: "graph"})
+	ctx = observe.WithWorkflowID(ctx, id)
+	ctx, endGraph := observe.Start(ctx, observe.Event{Type: "graph", Path: "graph", WorkflowID: id})
 	defer func() { endGraph(err, false) }()
 	defer func() {
 		if r := recover(); r != nil {
@@ -251,6 +264,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	}()
 	// 租约丢失时补上 ErrLeaseLost，调用方才能和自己取消区分开。
 	defer func() { err = durable.JoinLeaseLost(lockCtx, err) }()
+	var resumeTraceParent, resumeTraceState string
 	checkpoint, err := store.Load(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		if approvalKey != "" {
@@ -260,12 +274,16 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		if e != nil {
 			return nil, e
 		}
-		checkpoint = &durable.Snapshot{Version: d.version, Plan: d.plan, RunID: id, Data: data}
+		tp, ts := observe.TraceParentFromContext(ctx)
+		checkpoint = &durable.Snapshot{Version: d.version, Plan: d.plan, RunID: id, Data: data, TraceParent: tp, TraceState: ts}
 		if err = store.Save(ctx, id, checkpoint); err != nil {
 			return nil, err
 		}
 	} else if err != nil {
 		return nil, err
+	} else if checkpoint != nil && checkpoint.TraceParent != "" {
+		resumeTraceParent, resumeTraceState = checkpoint.TraceParent, checkpoint.TraceState
+		observe.AddRemoteSpanLink(ctx, resumeTraceParent, resumeTraceState)
 	}
 	if checkpoint != nil && (checkpoint.Version != d.version || checkpoint.Plan != d.plan) {
 		migrated, merr := d.migrateCheckpoint(ctx, store, id, checkpoint)
@@ -284,6 +302,9 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	// Save using fresh snapshots; failed writes leave the last acknowledged state.
 	// commit 保存快照，调用方保证 next.Data 是 nextState 的编码；save 用于状态变化后，先编码 nextState。
 	commitWith := func(saveCtx context.Context, next durable.Snapshot, nextState graphState[T]) error {
+		if tp, ts := observe.TraceParentFromContext(ctx); tp != "" {
+			next.TraceParent, next.TraceState = tp, ts
+		}
 		if e := store.Save(saveCtx, id, &next); e != nil {
 			return e
 		}
@@ -387,8 +408,19 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				return result, durable.ErrApprovalRequired
 			}
 		}
-		if err = commit(intent, state); err != nil {
-			return result, err
+		if d.maxNodeAttempts > 0 && answered == "" {
+			if state.NodeAttempts >= d.maxNodeAttempts {
+				return result, fmt.Errorf("node %q exceeded max attempts (%d): %w", state.Node, d.maxNodeAttempts, durable.ErrOperationAttention)
+			}
+			nextState := state
+			nextState.NodeAttempts++
+			if err = save(intent, nextState); err != nil {
+				return result, err
+			}
+		} else {
+			if err = commit(intent, state); err != nil {
+				return result, err
+			}
 		}
 		// Decode afresh to prevent mutable node inputs from modifying checkpoint data
 		// or the state returned on a failed execution.
@@ -443,6 +475,10 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
 		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(ctx, intent.Key), store))
 		taintCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
+		if resumeTraceParent != "" {
+			taintCtx = observe.WithRemoteSpanLink(taintCtx, resumeTraceParent, resumeTraceState)
+			resumeTraceParent, resumeTraceState = "", ""
+		}
 		nodeCtx, endNode := observe.Start(taintCtx, observe.Event{Type: "node", Path: nodeName, OperationKey: intent.Key})
 		output, e := runner.Invoke(nodeCtx, input.State)
 		endNode(e, false)
@@ -475,6 +511,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			execscope.RecordTaint(ctx, rec.Labels()...)
 			return result, fmt.Errorf("node %q: %w", state.Node, e)
 		}
+		answered = ""
 		next := *checkpoint
 		next.Next++
 		next.Key = ""

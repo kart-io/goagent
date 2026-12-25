@@ -17,5 +17,6 @@ func snapshotAgentConfig(config *agentConfig) *agentConfig {
 	copy.TurnStopping = sortedRules(config.TurnStopping)
 	copy.PromptSections = slices.Clone(config.PromptSections)
 	copy.PromptContexts = slices.Clone(config.PromptContexts)
+	copy.TrustedSources = slices.Clone(config.TrustedSources)
 	return &copy
 }

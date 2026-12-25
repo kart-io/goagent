@@ -14,8 +14,9 @@ import (
 	"github.com/kart-io/goagent/store"
 )
 
-// Store is a thread-safe in-memory implementation of store.Store. Its
-// operations never block, so they do not consult ctx.
+// Store is a thread-safe in-memory implementation of store.Store. Write
+// operations check ctx.Err() before mutating state so canceled contexts do not
+// commit writes.
 //
 // Suitable for:
 //   - Development and testing
@@ -71,6 +72,9 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value i
 
 // PutWithMetadata 原子合并元数据、替换记录并维护索引；输入均由存储取得独立所有权。
 func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key string, value interface{}, metadata map[string]interface{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	input, err := snapshot.Clone(&store.Value{Value: value, Namespace: namespace, Metadata: metadata})
 	if err != nil {
 		return agentErrors.Wrap(err, agentErrors.KindInternal, "存储写入快照失败")
@@ -139,6 +143,9 @@ func copyValue(value *store.Value) (*store.Value, error) {
 
 // Delete removes a value by namespace and key.
 func (s *Store) Delete(ctx context.Context, namespace []string, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -221,6 +228,9 @@ func (s *Store) List(ctx context.Context, namespace []string) ([]string, error) 
 
 // Clear removes all values within a namespace.
 func (s *Store) Clear(ctx context.Context, namespace []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

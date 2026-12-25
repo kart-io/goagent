@@ -78,7 +78,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 	require.NoError(t, err)
 	defer session.Close()
 
-	adapted, err := Tools(ctx, session, WithDelegationRole("hop-2"))
+	adapted, err := Tools(ctx, session, WithDelegationRole("hop-2"), WithPrincipalPropagation())
 	require.NoError(t, err)
 	require.Len(t, adapted, 1)
 

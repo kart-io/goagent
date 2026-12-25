@@ -169,6 +169,9 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	if b.retriever != nil && isNilValue(b.retriever) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retriever", "retriever must not be a typed nil"))
 	}
+	if b.retriever != nil && b.retrievalConfig.RequireTenantFilter && b.retrievalConfig.Filter == nil {
+		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retrieval", "require_tenant_filter is enabled but retrieval filter is nil"))
+	}
 	if b.retrievalConfig.Filter != nil {
 		if _, ok := b.retriever.(interfaces.RequestRetriever); !ok {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "retrieval", "retrieval filter requires an interfaces.RequestRetriever"))

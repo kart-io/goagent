@@ -78,7 +78,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 
 ## 行为说明
 
-- 步骤至少执行一次。调用步骤前先保存位置与键；外部效果已发生、下一个检查点尚未保存时崩溃，重启后以相同 `Key` 重跑该步骤，外部写入必须按它去重。
+- 步骤至少执行一次。调用步骤前先保存位置与键；外部效果已发生、下一个检查点尚未保存时崩溃，重启后以相同 `Key` 重跑该步骤，外部写入必须按它去重。配置 `Runner.MaxStepAttempts`（> 0）可限制崩溃步骤的启动次数，超限停在 `ErrOperationAttention`。检查点持久化 W3C `TraceParent`/`TraceState`，恢复时将新 span 链接回原 trace。
 - `Run` 要求非空的 `id`、`Version`、`Store`，步骤名非空且唯一。计划（版本加步骤名与审批标志）不一致的检查点会被拒绝，因此修改步骤需要新的 `Version`。
 - `initial` 只用于新运行，必须是合法 JSON（为空即 `null`）；步骤输出也必须是合法 JSON。
 - `RequireApproval` 的步骤保存 `Waiting` 并返回 `ErrApprovalRequired`。续跑需要精确的 `Snapshot.Key`，它把审批绑定到该运行、计划和步骤，是幂等键而非认证凭据；授权由宿主负责。

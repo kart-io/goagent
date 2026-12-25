@@ -26,9 +26,11 @@ type InputRequiredError struct {
 	Requests       mcp.InputRequestMap `json:"requests"`
 	DelegationRole string              `json:"delegation_role,omitempty"`
 	// PrincipalFiltered records that the tool had WithPrincipalFilter; a
-	// restored checkpoint without the filter then continues without any
-	// Principal.
+	// restored checkpoint without the filter continues without any Principal.
 	PrincipalFiltered bool `json:"principal_filtered,omitempty"`
+	// PropagatePrincipal records that the tool opted in to full Principal
+	// propagation via WithPrincipalPropagation.
+	PropagatePrincipal bool `json:"propagate_principal,omitempty"`
 
 	filter principalFilter
 }
@@ -43,19 +45,20 @@ func (e *InputRequiredError) Unwrap() error {
 	return agentErrors.Newf(agentErrors.KindInternal, "MCP 需要输入续接")
 }
 
-func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRole string, filter principalFilter) (*InputRequiredError, error) {
+func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRole string, filter principalFilter, propagateFull bool) (*InputRequiredError, error) {
 	args, err := json.Marshal(r.Arguments)
 	if err != nil {
 		return nil, err
 	}
 	return &InputRequiredError{
-		Name:              r.Name,
-		Arguments:         args,
-		RequestState:      result.RequestState,
-		Requests:          result.InputRequests,
-		DelegationRole:    delegationRole,
-		PrincipalFiltered: filter != nil,
-		filter:            filter,
+		Name:               r.Name,
+		Arguments:          args,
+		RequestState:       result.RequestState,
+		Requests:           result.InputRequests,
+		DelegationRole:     delegationRole,
+		PrincipalFiltered:  filter != nil && !propagateFull,
+		PropagatePrincipal: propagateFull,
+		filter:             filter,
 	}, nil
 }
 
@@ -71,10 +74,11 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 		return nil, err
 	}
 	filter := e.filter
-	if filter == nil && e.PrincipalFiltered {
-		filter = omitPrincipal
+	if filter == nil && e.PropagatePrincipal && !e.PrincipalFiltered {
+		filter = allowFullPrincipal
 	}
 	attachPrincipalMeta(ctx, r, e.DelegationRole, filter)
+	attachTraceMeta(ctx, r)
 	result, err := s.CallTool(ctx, r)
 	if err != nil {
 		return nil, err
@@ -83,7 +87,7 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果")
 	}
 	if result.NeedsInput() {
-		next, err := pendingCall(r, result, e.DelegationRole, filter)
+		next, err := pendingCall(r, result, e.DelegationRole, filter, e.PropagatePrincipal)
 		if err != nil {
 			return nil, err
 		}

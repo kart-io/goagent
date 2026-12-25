@@ -28,6 +28,10 @@ type RetrievalConfig struct {
 	// interfaces.RequestRetriever; returning empty conditions is an error, so a
 	// missing tenant cannot retrieve all data.
 	Filter func(ctx context.Context, query string) (map[string]any, error) `json:"-"`
+	// RequireTenantFilter asserts at Build time that Filter is configured
+	// whenever a Retriever is attached, preventing multi-tenant deployments
+	// from accidentally running unfiltered retrieval (G-18).
+	RequireTenantFilter bool `json:"require_tenant_filter,omitzero"`
 }
 
 // RetrievalSource identifies a numbered reference included in the model input.

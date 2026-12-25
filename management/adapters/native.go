@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
@@ -25,6 +26,10 @@ type NativeFactory struct {
 	// Observe 可选：Run 对每个收到的事件先调用它再折叠结果；Inspect 的只读重放不调用。
 	// 钩子不影响任务结果，panic 会被忽略。
 	Observe func(ctx context.Context, task mg.Task, ev builder.AgentEvent)
+	// RedactApprovalArgs 可选：显式开启审批等待点持久化脱敏后的工具参数。
+	// 为 nil 时（默认），审批等待 info 仅持久化 intent_hash、tool 与 reason，不落盘原始 arguments（G-21）；
+	// 非 nil 时将脱敏函数返回的非 nil map 写入 info["arguments"]。
+	RedactApprovalArgs func(tool string, args map[string]any) map[string]any
 }
 
 func (f NativeFactory) Validate(ctx context.Context, v mg.Version) (mg.Capabilities, error) {
@@ -35,7 +40,7 @@ func (f NativeFactory) Validate(ctx context.Context, v mg.Version) (mg.Capabilit
 }
 
 func (f NativeFactory) Build(ctx context.Context, v mg.Version, r mg.Resources) (mg.Binding, error) {
-	spec, cleanup, err := f.BuildAgent(ctx, v, r, approver{r: r})
+	spec, cleanup, err := f.BuildAgent(ctx, v, r, approver{r: r, redactArgs: f.RedactApprovalArgs})
 	binding := mg.Binding{Cleanup: cleanup}
 	if err != nil {
 		return binding, err
@@ -199,7 +204,10 @@ func (n *native) Inspect(ctx context.Context, spec mg.RunSpec) (mg.RunEvidence, 
 	return mg.RunEvidence{State: "completed", Result: result}, nil
 }
 
-type approver struct{ r mg.Resources }
+type approver struct {
+	r          mg.Resources
+	redactArgs func(tool string, args map[string]any) map[string]any
+}
 
 func hash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
@@ -214,7 +222,18 @@ func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools
 		return tools.ApprovalResult{}, err
 	}
 	intentHash := hash(intent)
-	info := map[string]any{"kind": "approval", "intent_hash": intentHash, "tool": req.Call.Tool, "reason": req.Reason, "arguments": req.Call.Args}
+	info := map[string]any{"kind": "approval", "intent_hash": intentHash, "tool": req.Call.Tool, "reason": req.Reason}
+	if req.PolicyID != "" {
+		info["policy_id"] = req.PolicyID
+	}
+	if req.PolicyVersion != "" {
+		info["policy_version"] = req.PolicyVersion
+	}
+	if a.redactArgs != nil {
+		if redacted := a.redactArgs(req.Call.Tool, maps.Clone(req.Call.Args)); redacted != nil {
+			info["arguments"] = redacted
+		}
+	}
 	raw, err := durable.Await(durable.AllowInterrupt(ctx), durable.WaitToken[json.RawMessage]("management/approval/"+req.Call.CallID), info, func(raw json.RawMessage) error {
 		var answer mg.ApprovalAnswer
 		if json.Unmarshal(raw, &answer) != nil || answer.IntentHash != intentHash || (answer.Decision != "approve" && answer.Decision != "reject") {

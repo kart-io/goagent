@@ -60,7 +60,7 @@ func stripPrincipal(p interfaces.Principal) (interfaces.Principal, bool) {
 	return interfaces.Principal{Subject: p.Subject, DelegationChain: p.DelegationChain}, true
 }
 
-// 过滤器决定外发的 Principal，进程内续接的每一轮都经过过滤。
+// 默认不外发 Principal；通过 WithPrincipalPropagation 或 WithPrincipalFilter 显式开启，进程内续接每一轮都经过同一策略（G-08）。
 func TestPrincipalFilterControlsOutboundPrincipal(t *testing.T) {
 	answer := func(context.Context, *InputRequiredError) (mcp.InputResponseMap, error) { return inputAnswer(), nil }
 	tests := []struct {
@@ -68,7 +68,8 @@ func TestPrincipalFilterControlsOutboundPrincipal(t *testing.T) {
 		opts []Option
 		want *interfaces.Principal
 	}{
-		{"默认外发完整 Principal", nil, &interfaces.Principal{Subject: "bob", TenantID: "t1", Roles: []string{"ops"}, DelegationChain: []string{"hop"}}},
+		{"默认不外发 Principal", nil, nil},
+		{"显式开启后外发完整 Principal", []Option{WithPrincipalPropagation()}, &interfaces.Principal{Subject: "bob", TenantID: "t1", Roles: []string{"ops"}, DelegationChain: []string{"hop"}}},
 		{"过滤器在委托之后裁剪字段", []Option{WithPrincipalFilter(stripPrincipal)}, &interfaces.Principal{Subject: "bob", DelegationChain: []string{"hop"}}},
 		{"过滤器返回 false 时不外发", []Option{WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool) { return interfaces.Principal{}, false })}, nil},
 		{"过滤结果无效时不外发", []Option{WithPrincipalFilter(func(interfaces.Principal) (interfaces.Principal, bool) {
@@ -96,14 +97,15 @@ func TestPrincipalFilterControlsOutboundPrincipal(t *testing.T) {
 	}
 }
 
-// 序列化保存的续接点丢失过滤器：配置过过滤器的工具恢复后不外发 Principal，未配置的照常外发。
+// 序列化保存的续接点丢失过滤器：默认与配置过过滤器的工具恢复后都不外发 Principal，仅 WithPrincipalPropagation 恢复后继续外发。
 func TestRestoredContinuationHonorsPrincipalFilter(t *testing.T) {
 	tests := []struct {
 		name   string
 		opts   []Option
 		sendOK bool
 	}{
-		{"未配置过滤器照常外发", nil, true},
+		{"默认不外发", nil, false},
+		{"显式开启完整外发恢复后照常外发", []Option{WithPrincipalPropagation()}, true},
 		{"配置过过滤器恢复后不外发", []Option{WithPrincipalFilter(stripPrincipal)}, false},
 	}
 	for _, tt := range tests {

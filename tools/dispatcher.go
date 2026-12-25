@@ -436,7 +436,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if err != nil {
 		return nil, err
 	}
-	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey, HostConfirmed: entry.hostConfirmed})
+	ctx, endTool = observe.Start(ctx, observe.Event{Type: "tool", Path: req.Name, OperationKey: input.ExecutionKey, CallID: input.CallID, HostConfirmed: entry.hostConfirmed})
 	releaseAdmission, err := d.acquireSlot(ctx, d.admissionSlots)
 	if err != nil {
 		return nil, err

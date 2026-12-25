@@ -52,7 +52,7 @@ func TestInputContinuationKeepsDelegationRole(t *testing.T) {
 		{
 			name: "宿主输入处理器内部续接",
 			run: func(t *testing.T, s *mcp.ClientSession) {
-				adapted, err := Tools(ctx, s, WithDelegationRole("hop-2"), WithInputHandler(func(context.Context, *InputRequiredError) (mcp.InputResponseMap, error) {
+				adapted, err := Tools(ctx, s, WithDelegationRole("hop-2"), WithPrincipalPropagation(), WithInputHandler(func(context.Context, *InputRequiredError) (mcp.InputResponseMap, error) {
 					return answer(), nil
 				}, 3))
 				require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestInputContinuationKeepsDelegationRole(t *testing.T) {
 		{
 			name: "检查点序列化后在新连接上续接",
 			run: func(t *testing.T, s *mcp.ClientSession) {
-				adapted, err := Tools(ctx, s, WithDelegationRole("hop-2"))
+				adapted, err := Tools(ctx, s, WithDelegationRole("hop-2"), WithPrincipalPropagation())
 				require.NoError(t, err)
 				_, err = adapted[0].Invoke(authCtx, &interfaces.ToolInput{Args: map[string]any{}})
 				var pending *InputRequiredError

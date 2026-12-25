@@ -126,10 +126,15 @@ type nativeHarness struct {
 }
 
 func newNativeHarness(t *testing.T, model llm.Client, toolset []interfaces.Tool, parallel int, ask bool) *nativeHarness {
+	return newNativeHarnessWithRedactor(t, model, toolset, parallel, ask, nil)
+}
+
+func newNativeHarnessWithRedactor(t *testing.T, model llm.Client, toolset []interfaces.Tool, parallel int, ask bool, redact func(string, map[string]any) map[string]any) *nativeHarness {
 	t.Helper()
 	h := &nativeHarness{t: t, ctx: context.Background(), actor: mg.Actor{TenantID: "tenant", Subject: "operator"}, sessions: session.NewMemoryStore(), reader: &fixedReconciliations{}}
 	factory := NativeFactory{
-		Check: func(context.Context, mg.Version) error { return nil },
+		Check:              func(context.Context, mg.Version) error { return nil },
+		RedactApprovalArgs: redact,
 		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (builder.Spec, func(context.Context) error, error) {
 			reg := tools.NewRegistry()
 			for _, tool := range toolset {
@@ -534,20 +539,41 @@ func TestFollowupTurnIgnoresPreviousTurnRecords(t *testing.T) {
 	require.ErrorIs(t, err, mg.ErrManagementConflict)
 }
 
+// G-21：审批等待信息默认仅持久化 intent_hash（不含原始工具参数），
+// 仅在宿主显式配置 RedactApprovalArgs 脱敏函数时记录脱敏后的 arguments。
 func TestApprovalInfoCarriesArguments(t *testing.T) {
-	model := mocks.NewScriptedClient(writeRound("write"))
-	write := writeTool{newFakeTool("write", true, false, effectUnknownOnce)}
-	h := newNativeHarness(t, model, []interfaces.Tool{write}, 1, true)
-	task := h.wait(h.submit("task").ID, mg.WaitingApproval)
-	require.Len(t, task.Waits, 1)
-	var info struct {
-		Tool      string         `json:"tool"`
-		Arguments map[string]any `json:"arguments"`
-	}
-	require.NoError(t, json.Unmarshal(task.Waits[0].Info, &info))
-	require.Equal(t, "write", info.Tool)
-	require.Equal(t, map[string]any{"target": "A1"}, info.Arguments)
-	require.True(t, strings.Contains(string(task.Waits[0].Info), `"arguments"`))
+	t.Run("默认仅存 intent_hash 不落盘 arguments", func(t *testing.T) {
+		model := mocks.NewScriptedClient(writeRound("write"))
+		write := writeTool{newFakeTool("write", true, false, effectUnknownOnce)}
+		h := newNativeHarness(t, model, []interfaces.Tool{write}, 1, true)
+		task := h.wait(h.submit("task").ID, mg.WaitingApproval)
+		require.Len(t, task.Waits, 1)
+		var info map[string]any
+		require.NoError(t, json.Unmarshal(task.Waits[0].Info, &info))
+		require.Equal(t, "write", info["tool"])
+		require.NotEmpty(t, info["intent_hash"])
+		_, hasArgs := info["arguments"]
+		require.False(t, hasArgs, "默认不得在审批等待点持久化原始工具参数")
+	})
+
+	t.Run("显式提供脱敏函数时持久化脱敏后的 arguments", func(t *testing.T) {
+		model := mocks.NewScriptedClient(writeRound("write"))
+		write := writeTool{newFakeTool("write", true, false, effectUnknownOnce)}
+		h := newNativeHarnessWithRedactor(t, model, []interfaces.Tool{write}, 1, true, func(tool string, args map[string]any) map[string]any {
+			return map[string]any{"target": "[REDACTED:" + args["target"].(string) + "]"}
+		})
+		task := h.wait(h.submit("task").ID, mg.WaitingApproval)
+		require.Len(t, task.Waits, 1)
+		var info struct {
+			Tool       string         `json:"tool"`
+			IntentHash string         `json:"intent_hash"`
+			Arguments  map[string]any `json:"arguments"`
+		}
+		require.NoError(t, json.Unmarshal(task.Waits[0].Info, &info))
+		require.Equal(t, "write", info.Tool)
+		require.NotEmpty(t, info.IntentHash)
+		require.Equal(t, map[string]any{"target": "[REDACTED:A1]"}, info.Arguments)
+	})
 }
 
 // 放弃核对：Attention 任务取消后保留原因与未决操作，会话接受新任务，新任务看不到被取消的轮次。

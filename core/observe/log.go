@@ -140,6 +140,9 @@ func eventAttrs(e Event) []any {
 		}
 	}
 	add(slog.String("run_id", e.RunID), e.RunID != "")
+	add(slog.String("session_id", e.SessionID), e.SessionID != "")
+	add(slog.String("workflow_id", e.WorkflowID), e.WorkflowID != "")
+	add(slog.String("call_id", e.CallID), e.CallID != "")
 	add(slog.String("path", e.Path), e.Path != "")
 	add(slog.String("operation_key", e.OperationKey), e.OperationKey != "")
 	add(slog.Duration("duration", e.Duration), e.Duration > 0)

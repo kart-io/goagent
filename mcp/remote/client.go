@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
@@ -17,11 +19,16 @@ import (
 	"github.com/kart-io/goagent/tools"
 )
 
-// PrincipalMetaKey is the MCP _meta key used to propagate the trusted caller
-// Principal and its DelegationChain to remote MCP servers.
+// PrincipalMetaKey is the MCP _meta key used to propagate the caller
+// Principal and its DelegationChain to remote MCP servers when explicitly
+// enabled via WithPrincipalPropagation or WithPrincipalFilter.
 const PrincipalMetaKey = "goagent.principal"
 
 // PrincipalFromMeta extracts a propagated Principal from MCP request _meta.
+//
+// Security note: _meta is unsigned client-supplied JSON. Servers MUST only
+// trust the extracted Principal when the MCP transport itself authenticates
+// the caller (for example, mTLS or an authenticated internal gateway) (G-08).
 func PrincipalFromMeta(meta mcp.Meta) (interfaces.Principal, bool) {
 	if len(meta) == 0 {
 		return interfaces.Principal{}, false
@@ -44,16 +51,60 @@ func PrincipalFromMeta(meta mcp.Meta) (interfaces.Principal, bool) {
 	return p, true
 }
 
-// principalFilter 决定外发的 Principal，见 WithPrincipalFilter。
+// principalFilter 决定外发的 Principal，见 WithPrincipalFilter 与 WithPrincipalPropagation。
 type principalFilter = func(interfaces.Principal) (interfaces.Principal, bool)
 
-// omitPrincipal 用于恢复后丢失过滤器的续接点：不知道原过滤规则时宁可不外发。
-func omitPrincipal(interfaces.Principal) (interfaces.Principal, bool) {
-	return interfaces.Principal{}, false
+func allowFullPrincipal(p interfaces.Principal) (interfaces.Principal, bool) {
+	return p, p.Valid()
 }
 
+// TraceParentMetaKey and TraceStateMetaKey are the W3C Trace Context keys
+// injected into MCP CallTool _meta when ctx carries a valid SpanContext (O-01).
+const (
+	TraceParentMetaKey = "traceparent"
+	TraceStateMetaKey  = "tracestate"
+)
+
+// ExtractTraceContext extracts a W3C Trace Context from MCP request _meta into
+// ctx. Returns ctx unchanged when traceparent is absent or invalid (O-01).
+func ExtractTraceContext(ctx context.Context, meta mcp.Meta) context.Context {
+	if len(meta) == 0 {
+		return ctx
+	}
+	tp, _ := meta[TraceParentMetaKey].(string)
+	if tp == "" {
+		return ctx
+	}
+	carrier := propagation.MapCarrier{TraceParentMetaKey: tp}
+	if ts, _ := meta[TraceStateMetaKey].(string); ts != "" {
+		carrier[TraceStateMetaKey] = ts
+	}
+	return propagation.TraceContext{}.Extract(ctx, carrier)
+}
+
+func attachTraceMeta(ctx context.Context, req *mcp.CallToolParams) {
+	if req == nil || ctx == nil || !trace.SpanContextFromContext(ctx).IsValid() {
+		return
+	}
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	tp := carrier[TraceParentMetaKey]
+	if tp == "" {
+		return
+	}
+	if req.Meta == nil {
+		req.Meta = mcp.Meta{}
+	}
+	req.Meta[TraceParentMetaKey] = tp
+	if ts := carrier[TraceStateMetaKey]; ts != "" {
+		req.Meta[TraceStateMetaKey] = ts
+	}
+}
+
+// attachPrincipalMeta 仅在宿主显式提供 filter（经 WithPrincipalPropagation 或 WithPrincipalFilter）时
+// 才把 Principal 附到 CallTool _meta；默认不外发（G-08）。
 func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegationRole string, filter principalFilter) {
-	if req == nil {
+	if req == nil || filter == nil {
 		return
 	}
 	p, ok := interfaces.PrincipalFrom(ctx)
@@ -63,10 +114,8 @@ func attachPrincipalMeta(ctx context.Context, req *mcp.CallToolParams, delegatio
 	if delegationRole != "" {
 		p = p.Delegate(delegationRole)
 	}
-	if filter != nil {
-		if p, ok = filter(p.Clone()); !ok || !p.Valid() {
-			return
-		}
+	if p, ok = filter(p.Clone()); !ok || !p.Valid() {
+		return
 	}
 	if req.Meta == nil {
 		req.Meta = mcp.Meta{}
@@ -104,24 +153,40 @@ func ConnectWithOptions(ctx context.Context, transport mcp.Transport, options *m
 type Option func(*options)
 
 type options struct {
-	name           func(string) (string, bool)
-	rejectToolErrs bool
-	policy         *durable.OperationPolicy
-	inputHandler   InputHandler
-	maxInputRounds int
-	durableInput   *string
-	delegationRole string
-	filter         principalFilter
+	name               func(string) (string, bool)
+	rejectToolErrs     bool
+	policy             *durable.OperationPolicy
+	inputHandler       InputHandler
+	maxInputRounds     int
+	durableInput       *string
+	delegationRole     string
+	filter             principalFilter
+	propagatePrincipal bool
 }
 
-// WithPrincipalFilter decides which caller Principal is attached to CallTool
-// _meta. filter receives a copy of the Principal after WithDelegationRole is
-// applied and returns the Principal to send; returning false or a Principal
-// without a subject sends none. Without this option the full Principal is
-// sent. The filter is not serialized with an InputRequiredError: a restored
-// checkpoint from a filtered tool continues without any Principal.
+// WithPrincipalPropagation opts in to attaching the full caller Principal
+// (after WithDelegationRole is applied) to CallTool _meta. By default no
+// Principal is sent to remote MCP servers; enable this only when the transport
+// authenticates the caller to a trusted MCP server (G-08).
+func WithPrincipalPropagation() Option {
+	return func(o *options) {
+		o.propagatePrincipal = true
+		o.filter = allowFullPrincipal
+	}
+}
+
+// WithPrincipalFilter opts in to attaching a filtered caller Principal to
+// CallTool _meta. filter receives a copy of the Principal after
+// WithDelegationRole is applied and returns the Principal to send; returning
+// false or a Principal without a subject sends none. Without this option (or
+// WithPrincipalPropagation), no Principal is sent. The filter is not
+// serialized with an InputRequiredError: a restored checkpoint from a filtered
+// tool continues without any Principal.
 func WithPrincipalFilter(filter func(interfaces.Principal) (interfaces.Principal, bool)) Option {
-	return func(o *options) { o.filter = filter }
+	return func(o *options) {
+		o.propagatePrincipal = false
+		o.filter = filter
+	}
 }
 
 // WithDelegationRole appends role to the caller Principal's DelegationChain
@@ -206,7 +271,7 @@ func Tools(ctx context.Context, session *mcp.ClientSession, opts ...Option) ([]i
 		if err != nil {
 			return nil, fmt.Errorf("MCP tool schema %s: %w", tool.Name, err)
 		}
-		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds, delegationRole: o.delegationRole, filter: o.filter}
+		rt := &remoteTool{session: session, name: name, remoteName: tool.Name, description: tool.Description, schema: string(schema), rejectToolErrs: o.rejectToolErrs, inputHandler: o.inputHandler, maxInputRounds: o.maxInputRounds, delegationRole: o.delegationRole, filter: o.filter, propagatePrincipal: o.propagatePrincipal}
 		if o.durableInput != nil {
 			rt.durableInput = *o.durableInput
 		}
@@ -228,6 +293,7 @@ type remoteTool struct {
 	durableInput                          string
 	delegationRole                        string
 	filter                                principalFilter
+	propagatePrincipal                    bool
 }
 
 // maxInputRounds 限制单次调用的连续输入轮数。
@@ -260,6 +326,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 	}
 	request := &mcp.CallToolParams{Name: t.remoteName, Arguments: input.Args}
 	attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
+	attachTraceMeta(ctx, request)
 	if t.durableInput != "" && durable.CanWait(ctx) {
 		result, err := t.invokeDurable(ctx, request)
 		if err != nil {
@@ -272,7 +339,7 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, err
 	}
 	if result.NeedsInput() {
-		pending, err := pendingCall(request, result, t.delegationRole, t.filter)
+		pending, err := pendingCall(request, result, t.delegationRole, t.filter, t.propagatePrincipal)
 		if err != nil {
 			return nil, err
 		}
@@ -342,7 +409,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		if step >= maxInputRounds {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s 输入轮数超过 %d", t.name, maxInputRounds)
 		}
-		pending, e := pendingCall(request, result, t.delegationRole, t.filter)
+		pending, e := pendingCall(request, result, t.delegationRole, t.filter, t.propagatePrincipal)
 		if e != nil {
 			return nil, e
 		}
@@ -364,6 +431,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return nil, e
 		}
 		attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
+		attachTraceMeta(ctx, request)
 		result, err = call(step+1, request)
 	}
 	return result, err

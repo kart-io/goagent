@@ -78,7 +78,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 
 ## Behavior Notes
 
-- Steps run at least once. The step position and key are saved before `Run` is called, and a crash after an external effect but before the next checkpoint repeats the step with the same `Key`; external writes must deduplicate by it.
+- Steps run at least once. The step position and key are saved before `Run` is called, and a crash after an external effect but before the next checkpoint repeats the step with the same `Key`; external writes must deduplicate by it. Set `Runner.MaxStepAttempts` (> 0) to cap how many times a crashing step can start before stopping with `ErrOperationAttention`. Checkpoints persist W3C `TraceParent`/`TraceState` and link resumed spans back to the prior trace.
 - `Run` requires a non-empty `id`, `Version` and `Store`, and unique, non-empty step names. A checkpoint whose plan (version plus step names and approval flags) differs is rejected, so changing steps requires a new `Version`.
 - `initial` is used only for a new run and must be valid JSON (empty means `null`); step outputs must be valid JSON.
 - A step with `RequireApproval` saves `Waiting` and returns `ErrApprovalRequired`. Resuming requires the exact `Snapshot.Key`; it binds the approval to that run, plan and step and is an idempotency key, not an authentication secret. Authorization is the host's job.

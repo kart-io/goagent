@@ -41,12 +41,14 @@ func run(ctx context.Context, logger logging.Logger) error {
 | 标识符 | 说明 |
 |---|---|
 | `Observer` | `Observe(context.Context, Event)`；必须支持并发调用并及时返回 |
-| `Event` | 身份（`RunID`、`OperationKey`、`VisitID`、`EventID`、trace/span ID）、`Type`、`Path`、`ErrorKind`、时间、`Replayed`、`Cached`、`HostConfirmed`（工具治理元数据来自宿主 `MetadataOverride`）、`PolicyID`/`PolicyVersion`（单次授权策略来源），以及可选的 `Agent` 与 `Usage` |
+| `Event` | 身份（`RunID`、`SessionID`、`WorkflowID`、`CallID`、`OperationKey`、`VisitID`、`EventID`、trace/span ID）、`Type`、`Path`、`ErrorKind`、时间、`Replayed`、`Cached`、`HostConfirmed`（工具治理元数据来自宿主 `MetadataOverride`）、`PolicyID`/`PolicyVersion`（单次授权策略来源），以及可选的 `Agent` 与 `Usage` |
 | `WithObserver(ctx, o)` / `AddObserver(ctx, o)` | 绑定一个 sink / 在已有 sink 之外再绑定一个 |
 | `NewAsyncObserver(sink, capacity, workers)` | 有界队列适配器，不阻塞生产方 |
 | `NewLogObserver(l)` / `AddLogObserver(ctx, l)` | 把每个事件作为一条结构化记录写入 `logging.Logger` / 幂等追加日志观察者并与既有观察者并存，嵌套 Scope 或 Agent 不会重复记录 |
 | `WithTracer(ctx, t)` / `TracerFromContext(ctx)` | 注入已有 tracer 而不设置全局 Provider / 读取它（默认 noop） |
 | `WithRunID(ctx, id)` / `RunIDFromContext(ctx)` | 绑定 / 读取业务运行身份 |
+| `WithWorkflowID(ctx, id)` / `WorkflowIDFromContext(ctx)` | 绑定 / 读取逻辑工作流/图 ID 而不覆盖根 `RunID` |
+| `TraceParentFromContext(ctx)` / `ExtractTraceContext` / `WithRemoteSpanLink` / `AddRemoteSpanLink` | 序列化/还原 W3C `traceparent`/`tracestate` 并在持久检查点恢复时挂载 Span Link |
 | `Start(ctx, e)` | 开始一个生命周期及其 span；返回子 context 与 `end(err, replayed)` 函数 |
 | `Emit(ctx, e)` | 发送不创建 span 的独立事件 |
 | `Enabled(ctx)`、`MarkCached(ctx)`、`SetPolicy(ctx, id, ver)`、`ErrorKind(err)` | 是否配置了 sink 或 tracer；把当前生命周期标为命中缓存；记录单次授权策略来源；有界错误类别 |

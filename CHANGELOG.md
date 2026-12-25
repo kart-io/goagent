@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 行为变更与新增（`mcp/remote`、`a2a/remote`、`builder`、`management/adapters`、`core/observe`、`core/durable`、`workflow`、`store/memory`）：Phase 3 治理、追踪与崩溃上限收尾（G-08、G-13、G-18、G-20、G-21、O-01、O-02、D-06、D-11）
+
+- **MCP 默认不向远端外发 `Principal`（G-08，默认行为收紧）**：`mcp/remote.Tools` 默认不再将调用方 `Principal` 写入 CallTool `_meta`；需透传时由宿主显式启用 `WithPrincipalPropagation()` 或 `WithPrincipalFilter(fn)`。`PrincipalFromMeta` 文档明确标注 `_meta` 为未签名 JSON，仅在传输层已认证调用方时可信。
+- **审批等待信息默认仅持久化 `intent_hash`（G-21，默认行为收紧）**：`management/adapters.NativeFactory` 的审批等待点 `Info` 默认不再持久化原始 `arguments`，仅记录 `kind`、`intent_hash`、`tool`、`reason`（及策略来源 `policy_id`/`policy_version`）；新增 `NativeFactory.RedactApprovalArgs` 供宿主显式开启并写入脱敏后的参数正文。
+- **检索租户过滤强制开关（G-18）**：`builder.RetrievalConfig` 新增 `RequireTenantFilter bool`；启用且挂载 `Retriever` 时若未提供 `Filter`，`builder.Build` 以 `errors.KindInvalidConfig` 失败。
+- **跨协议 W3C Trace 传播与检查点 Span Link（O-01）**：`mcp/remote`（`_meta`）与 `a2a/remote`（HTTP 头）出站自动注入 `traceparent`/`tracestate` 并提供 `ExtractTraceContext`；`core/durable.Snapshot` 持久化 `TraceParent`/`TraceState`，`core/durable.Runner` 与 `workflow.DurableGraph` 恢复检查点时自动为新 span 挂载指向原 trace 的 Span Link；`core/observe` 新增 `TraceParentFromContext`、`ExtractTraceContext`、`WithRemoteSpanLink`、`AddRemoteSpanLink`。
+- **事件与 span 补齐关联字段（O-02）**：`core/observe.Event`、`NewLogObserver` 与 OTel span 属性新增 `SessionID`（自动取自执行域会话）、`WorkflowID`（`observe.WithWorkflowID`，持久图与子图保留根 `RunID` 同时独立记录图运行 ID）与 `CallID`（`tools.Dispatcher` 工具调用填充）。
+- **步骤与节点崩溃尝试上限（D-06）**：`core/durable.Runner` 新增 `MaxStepAttempts`（`Snapshot.StepAttempts`）、`workflow.DurableConfig` 新增 `MaxNodeAttempts`（`graphState.NodeAttempts`，中断等待恢复不消耗次数），超限时停在 `durable.ErrOperationAttention` 防止毒消息无限重跑。
+- **P3 细节加固（G-13、G-20、D-11）**：`builder` 配置快照克隆 `TrustedSources` 防止构建后外部改写；`builder/contextpolicy.Compaction` 渲染对话记录时转义默认及自定义 `Prompts` 的开闭标记防止记录区段被提前闭合；`store/memory.Store` 的 `Put`/`PutWithMetadata`/`Delete`/`Clear` 写入前检查 `ctx.Err()`。
+
 ### 修复与新增（`tools`、`core/observe`、`builder`）：非只读审批隔离、会话授权撤销代际与级联、默认授权兜底策略、单次策略来源追溯及宿主持久策略覆盖（G-05、G-07、G-09、G-16、G-17、G-19）
 
 - **非只读调用不跨调用合并审批（G-05）**：`Pipeline` 审批合并键对非 `ReadOnly` 工具纳入 `CallID`（无 `CallID` 时不合并），杜绝同会话并发的两个相同写调用共享一次 `ApprovalAllowedOnce`；宿主确认 `ReadOnly: true` 的只读调用仍可合并审批。

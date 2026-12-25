@@ -11,6 +11,10 @@ import (
 	"os"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -33,14 +37,17 @@ type StepInput struct {
 
 // Snapshot is the persisted continuation, not an in-memory waiter/channel.
 type Snapshot struct {
-	Version  string          `json:"version"`
-	Plan     string          `json:"plan"`
-	RunID    string          `json:"run_id"`
-	Next     int             `json:"next"`
-	Data     json.RawMessage `json:"data"`
-	Waiting  bool            `json:"waiting"`
-	Approved bool            `json:"approved"`
-	Key      string          `json:"key,omitempty"`
+	Version      string          `json:"version"`
+	Plan         string          `json:"plan"`
+	RunID        string          `json:"run_id"`
+	Next         int             `json:"next"`
+	Data         json.RawMessage `json:"data"`
+	Waiting      bool            `json:"waiting"`
+	Approved     bool            `json:"approved"`
+	Key          string          `json:"key,omitempty"`
+	StepAttempts int             `json:"step_attempts,omitzero"`
+	TraceParent  string          `json:"traceparent,omitempty"`
+	TraceState   string          `json:"tracestate,omitempty"`
 }
 
 // Store locks a run for the whole execution and saves snapshots atomically.
@@ -139,6 +146,11 @@ type Runner struct {
 	Store   Store
 	Version string
 	Steps   []Step
+	// MaxStepAttempts bounds how many times a single step may start before
+	// completing (for example across process crashes or poison errors). Zero
+	// means unlimited; negative values are rejected. When exceeded, Run stops
+	// and returns an error wrapping ErrOperationAttention (D-06).
+	MaxStepAttempts int
 	// BeforeApprove is called inside the run lock before an approval takes
 	// effect, to check whether external data changed during the pause.
 	// Returning an error or panicking rejects this approval without modifying
@@ -163,6 +175,9 @@ func JoinLeaseLost(lockCtx context.Context, err error) error {
 func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, approvalKey string) (snapshot *Snapshot, err error) {
 	if id == "" || r.Version == "" || r.Store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "run ID, version and store are required")
+	}
+	if r.MaxStepAttempts < 0 {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "max step attempts must not be negative")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -200,11 +215,14 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "initial data must be valid JSON")
 		}
 		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: append(json.RawMessage(nil), initial...)}
+		stampSnapshotTrace(ctx, snapshot)
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
 			return nil, err
 		}
 	} else if err != nil {
 		return nil, err
+	} else {
+		linkSnapshotTrace(ctx, snapshot)
 	}
 	if snapshot.Plan != plan || snapshot.Version != r.Version || snapshot.RunID != id || snapshot.Next < 0 || snapshot.Next > len(r.Steps) || !json.Valid(snapshot.Data) {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match this versioned plan or is corrupt")
@@ -230,12 +248,20 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 				approvalKey = ""
 			} else {
 				snapshot.Waiting = true
+				stampSnapshotTrace(ctx, snapshot)
 				if err = r.Store.Save(ctx, id, snapshot); err != nil {
 					return snapshot, err
 				}
 				return snapshot, ErrApprovalRequired
 			}
 		}
+		if r.MaxStepAttempts > 0 && snapshot.StepAttempts >= r.MaxStepAttempts {
+			return snapshot, fmt.Errorf("step %q exceeded max attempts (%d): %w", step.Name, r.MaxStepAttempts, ErrOperationAttention)
+		}
+		if r.MaxStepAttempts > 0 {
+			snapshot.StepAttempts++
+		}
+		stampSnapshotTrace(ctx, snapshot)
 		// Persist intent before execution. On a failed/ambiguous effect this exact
 		// position, approval and key are reused, while committed steps are skipped.
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
@@ -254,6 +280,8 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		next.Key = ""
 		next.Approved = false
 		next.Waiting = false
+		next.StepAttempts = 0
+		stampSnapshotTrace(ctx, &next)
 		// 步骤已返回，副作用已经生效：调用方此时取消也要记下结果，否则恢复时会重跑步骤。
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
 		err = r.Store.Save(saveCtx, id, &next)
@@ -280,3 +308,36 @@ func (r *Runner) checkBeforeApprove(ctx context.Context, id string, snapshot *Sn
 	return nil
 }
 func digest(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:]) }
+
+func stampSnapshotTrace(ctx context.Context, snap *Snapshot) {
+	if snap == nil || !trace.SpanContextFromContext(ctx).IsValid() {
+		return
+	}
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	if tp := carrier["traceparent"]; tp != "" {
+		snap.TraceParent = tp
+		snap.TraceState = carrier["tracestate"]
+	}
+}
+
+func linkSnapshotTrace(ctx context.Context, snap *Snapshot) {
+	if snap == nil || snap.TraceParent == "" {
+		return
+	}
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	carrier := propagation.MapCarrier{"traceparent": snap.TraceParent}
+	if snap.TraceState != "" {
+		carrier["tracestate"] = snap.TraceState
+	}
+	remote := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(), carrier))
+	if remote.IsValid() {
+		span.AddLink(trace.Link{
+			SpanContext: remote,
+			Attributes:  []attribute.KeyValue{attribute.String("goagent.link_kind", "resume")},
+		})
+	}
+}

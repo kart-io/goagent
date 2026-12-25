@@ -46,6 +46,9 @@ type Event struct {
 	Principal                                   *interfaces.Principal `json:",omitzero"`
 	Versions                                    *ComponentVersions    `json:",omitzero"`
 	RunID, OperationKey, VisitID, EventID, Type string
+	SessionID                                   string `json:",omitzero"`
+	WorkflowID                                  string `json:",omitzero"`
+	CallID                                      string `json:",omitzero"`
 	TraceID, SpanID, ParentSpanID               string
 	Path, ErrorKind                             string
 	IntentID, ApprovalID, OutcomeKey            string
@@ -206,6 +209,16 @@ func enrichEventFromContext(ctx context.Context, e *Event) {
 			e.OutcomeKey = k
 		}
 	}
+	if e.SessionID == "" {
+		if sid := execscope.SessionID(ctx); sid != "" {
+			e.SessionID = sid
+		}
+	}
+	if e.WorkflowID == "" {
+		if wid := WorkflowIDFromContext(ctx); wid != "" {
+			e.WorkflowID = wid
+		}
+	}
 }
 
 // Emit delivers a standalone read-only event without creating a lifecycle span.
@@ -358,7 +371,25 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 	e.At = execscope.Now(ctx)
 	kind := e.Type
 	parent := trace.SpanContextFromContext(ctx)
-	ctx, span := TracerFromContext(ctx).Start(ctx, kind, trace.WithAttributes(attribute.String("goagent.run_id", e.RunID), attribute.String("goagent.path", e.Path)))
+	attrs := []attribute.KeyValue{
+		attribute.String("goagent.run_id", e.RunID),
+		attribute.String("goagent.path", e.Path),
+	}
+	if e.SessionID != "" {
+		attrs = append(attrs, attribute.String("goagent.session_id", e.SessionID))
+	}
+	if e.WorkflowID != "" {
+		attrs = append(attrs, attribute.String("goagent.workflow_id", e.WorkflowID))
+	}
+	if e.CallID != "" {
+		attrs = append(attrs, attribute.String("goagent.call_id", e.CallID))
+	}
+	spanOpts := []trace.SpanStartOption{trace.WithAttributes(attrs...)}
+	if nextCtx, link, ok := consumeSpanLink(ctx); ok {
+		ctx = nextCtx
+		spanOpts = append(spanOpts, trace.WithLinks(link))
+	}
+	ctx, span := TracerFromContext(ctx).Start(ctx, kind, spanOpts...)
 	current := span.SpanContext()
 	if current.IsValid() {
 		e.TraceID = current.TraceID().String()

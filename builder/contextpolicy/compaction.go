@@ -525,19 +525,20 @@ func KeepUserMessages(span []llm.Message, limit int, estimate func(llm.Message) 
 
 // renderTranscript 把消息写成纯文本交给摘要模型，不依赖提供方对工具调用消息的支持。
 // limit 是单条消息的字数上限，0 = 不截断。
+// 渲染前转义开闭标记，防止不可信消息或工具参数提前关闭对话记录区段（G-20）。
 func (c *Compaction) renderTranscript(messages []llm.Message, limit int) string {
 	clip := func(s string) string {
 		if limit > 0 {
-			return truncateRunes(s, limit)
+			s = truncateRunes(s, limit)
 		}
-		return s
+		return c.escapeTranscriptMarkers(s)
 	}
 	var sb strings.Builder
 	for _, m := range messages {
 		content := m.Content
-		// 旧摘要不截断，否则多次压缩逐级失真。
+		// 旧摘要不截断，否则多次压缩逐级失真，但同样转义开闭标记。
 		if IsSummary(m) {
-			content = SummaryPrefix + c.summaryBody(content)
+			content = c.escapeTranscriptMarkers(SummaryPrefix + c.summaryBody(content))
 		} else {
 			content = clip(content)
 		}
@@ -545,16 +546,58 @@ func (c *Compaction) renderTranscript(messages []llm.Message, limit int) string 
 			if img.Ref == "" {
 				content += "\n[图片]"
 			} else {
-				content += "\n[图片 " + img.Ref + "]"
+				content += "\n[图片 " + c.escapeTranscriptMarkers(img.Ref) + "]"
 			}
 		}
 		fmt.Fprintf(&sb, "[%s]\n%s\n", m.Role, content)
 		for _, tc := range m.ToolCalls {
-			fmt.Fprintf(&sb, "调用工具 %s：%s\n", tc.Function.Name, clip(tc.Function.Arguments))
+			fmt.Fprintf(&sb, "调用工具 %s：%s\n", c.escapeTranscriptMarkers(tc.Function.Name), clip(tc.Function.Arguments))
 		}
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+func (c *Compaction) transcriptMarkers() []string {
+	candidates := []string{
+		strings.TrimSpace(c.transcriptOpen()),
+		strings.TrimSpace(strings.SplitN(c.transcriptClose(), "\n", 2)[0]),
+		strings.TrimSpace(c.transcriptClose()),
+	}
+	var markers []string
+	for _, m := range candidates {
+		if m != "" && !slices.Contains(markers, m) {
+			markers = append(markers, m)
+		}
+	}
+	return markers
+}
+
+// escapeTranscriptMarkers 破坏文本中与开闭标记完全匹配的子串，确保不可信正文无法闭合记录区段。
+func (c *Compaction) escapeTranscriptMarkers(s string) string {
+	for _, marker := range c.transcriptMarkers() {
+		if !strings.Contains(s, marker) {
+			continue
+		}
+		escaped := escapeMarker(marker)
+		s = strings.ReplaceAll(s, marker, escaped)
+	}
+	return s
+}
+
+func escapeMarker(marker string) string {
+	if strings.Contains(marker, "<") || strings.Contains(marker, ">") {
+		escaped := strings.ReplaceAll(marker, "<", "&lt;")
+		escaped = strings.ReplaceAll(escaped, ">", "&gt;")
+		if escaped != marker {
+			return escaped
+		}
+	}
+	r := []rune(marker)
+	if len(r) == 0 {
+		return marker
+	}
+	return string(r[0]) + "\\" + string(r[1:])
 }
 
 func truncateRunes(s string, n int) string {

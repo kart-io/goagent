@@ -15,6 +15,8 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -90,6 +92,15 @@ func PrincipalFromHeader(h http.Header) (interfaces.Principal, bool) {
 	return p, true
 }
 
+// ExtractTraceContext extracts a W3C Trace Context from inbound HTTP headers
+// into ctx. Returns ctx unchanged when traceparent is absent or invalid (O-01).
+func ExtractTraceContext(ctx context.Context, h http.Header) context.Context {
+	if len(h) == 0 || strings.TrimSpace(h.Get("traceparent")) == "" {
+		return ctx
+	}
+	return propagation.TraceContext{}.Extract(ctx, propagation.HeaderCarrier(h))
+}
+
 type principalTransport struct {
 	base http.RoundTripper
 }
@@ -99,15 +110,26 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if p, ok := outboundPrincipal(req.Context()); ok && req.Header.Get(PrincipalHeader) == "" {
-		if data, err := json.Marshal(p); err == nil {
-			cloned := req.Clone(req.Context())
+	var cloned *http.Request
+	ensureClone := func() *http.Request {
+		if cloned == nil {
+			cloned = req.Clone(req.Context())
 			if cloned.Header == nil {
 				cloned.Header = make(http.Header)
 			}
-			cloned.Header.Set(PrincipalHeader, string(data))
-			return base.RoundTrip(cloned)
 		}
+		return cloned
+	}
+	if p, ok := outboundPrincipal(req.Context()); ok && req.Header.Get(PrincipalHeader) == "" {
+		if data, err := json.Marshal(p); err == nil {
+			ensureClone().Header.Set(PrincipalHeader, string(data))
+		}
+	}
+	if req.Header.Get("traceparent") == "" && trace.SpanContextFromContext(req.Context()).IsValid() {
+		propagation.TraceContext{}.Inject(req.Context(), propagation.HeaderCarrier(ensureClone().Header))
+	}
+	if cloned != nil {
+		return base.RoundTrip(cloned)
 	}
 	return base.RoundTrip(req)
 }
