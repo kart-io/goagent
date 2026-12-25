@@ -80,7 +80,7 @@ func BenchmarkModelCacheVersion(b *testing.B) {
 				build := func(model *cacheModel) *ConfigurableAgent {
 					spec := allowBare(Spec{
 						Client: model,
-						Tools:  []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: session.NewMemoryStore()},
+						Tools:  []interfaces.Tool{plainTool()}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: session.NewMemoryStore()},
 					})
 					if withMemory {
 						mcCopy := mc
