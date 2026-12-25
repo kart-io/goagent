@@ -279,7 +279,7 @@ Repository settings cannot be changed from the workflows. Recommended rule for `
 
 ### Notes on other gates
 
-- `pr.yml` gosec runs with `-no-fail` and a pinned version: findings are uploaded as SARIF but do not block. Turn it into a blocking gate once the existing finding is fixed.
+- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). Branch protection that requires the check is a repository setting and is not configured (audit E-04).
 - `nightly.yml` runs `gotestsum --rerun-fails`; tests that only pass after a rerun are listed in the step summary and `rerun-report.txt`, and a data race aborts the rerun. It also runs `make test-docker`.
 
 ---

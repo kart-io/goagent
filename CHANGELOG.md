@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### gosec 成为阻断门禁（E-04）
+
+- `pr.yml` 的 gosec 去掉 `-no-fail`：有告警即步骤失败，SARIF 仍上传（`if: always()`）。既有的唯一告警（`llm/providers/openai_stream.go` 的 G104）已处理：`strings.Builder.WriteString` 不会失败，显式丢弃返回值。分支保护（必过检查）属仓库设置，未配置。
+
 ### 分支限额未匹配前缀可查询（G-12）、`internal/execscope` 补测试（E-03）与文档（D-10）
 
 - 新增 `budget.Controller.UnmatchedLineage(ctx)`：返回 `Config.LineageLimits` 中没有任何已登记 Agent 调用匹配的前缀，供宿主在运行结束时发现拼写错误的 AgentID（此前无匹配的前缀静默不限制）。仅新增 API，不改变限额行为。

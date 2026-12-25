@@ -233,7 +233,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 					call.ID = delta.ID
 				}
 				call.Function.Name = appendToolName(call.Function.Name, delta.Function.Name, declared)
-				callArgs[i].WriteString(delta.Function.Arguments)
+				_, _ = callArgs[i].WriteString(delta.Function.Arguments) // Builder 的写入不会失败
 			}
 			content.WriteString(choice.Delta.Content)
 			if choice.FinishReason != "" {
