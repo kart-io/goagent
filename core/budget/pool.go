@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"os"
@@ -66,10 +67,11 @@ type poolUsage struct {
 }
 
 type poolRecord struct {
-	Key    string
-	Frozen bool                 `json:",omitzero"`
-	Reason string               `json:",omitempty"`
-	Runs   map[string]poolUsage `json:",omitempty"`
+	Key          string
+	Frozen       bool                 `json:",omitzero"`
+	Reason       string               `json:",omitempty"`
+	Runs         map[string]poolUsage `json:",omitempty"`
+	RunRevisions map[string]uint64    `json:",omitempty"`
 }
 
 // NewPool creates an in-memory pool; only in-memory controllers can attach to it.
@@ -153,7 +155,13 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	r := poolRecord{Key: p.memory.Key, Frozen: p.memory.Frozen, Reason: p.memory.Reason, Runs: maps.Clone(p.memory.Runs)}
+	r := poolRecord{
+		Key:          p.memory.Key,
+		Frozen:       p.memory.Frozen,
+		Reason:       p.memory.Reason,
+		Runs:         maps.Clone(p.memory.Runs),
+		RunRevisions: maps.Clone(p.memory.RunRevisions),
+	}
 	id := p.storageID()
 	if p.store != nil {
 		lockCtx, unlock, e := p.store.Lock(ctx, id)
@@ -212,6 +220,11 @@ func (r *poolRecord) validate(key string) error {
 		}
 		t = t.add(u)
 	}
+	for root := range r.RunRevisions {
+		if root == "" {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池版本记录")
+		}
+	}
 	return nil
 }
 
@@ -226,40 +239,119 @@ func (r *poolRecord) total() (t poolUsage) {
 	return t
 }
 
-// settle 把运行 root 的用量覆盖为 after。before 是本次事务改账本前的运行用量：
-// 任一维度增长即为新的消耗，须通过冻结与限额检查；未增长的维度不受调低后的限额影响。
-// 记录里该运行的旧值可能因崩溃多算一次，覆盖即纠正。
-func (p *Pool) settle(ctx context.Context, root string, before, after poolUsage) error {
-	return p.transaction(ctx, func(r *poolRecord) (bool, error) {
-		grew := [4]bool{after.Requests > before.Requests, after.Tokens > before.Tokens, after.Tools > before.Tools, after.Agents > before.Agents}
-		if grew != [4]bool{} {
-			if r.Frozen {
-				return false, ErrBudgetFrozen
+func (p *Pool) applySettle(r *poolRecord, root string, before, after poolUsage, rev uint64) (bool, error) {
+	curRev := r.RunRevisions[root]
+	if rev > 0 && rev < curRev {
+		return false, fmt.Errorf("%w：运行 %q 的预算池写入版本过期（%d < %d）", durable.ErrLeaseLost, root, rev, curRev)
+	}
+	target := after
+	if rev > 0 && rev == curRev {
+		// 同版本重试（池已写、账本未存崩溃）或同版本旧写入竞争：逐维取较大值，
+		// 既不阻断崩溃恢复，也绝不允许旧写入把池用量拉低。
+		old := r.Runs[root]
+		target = poolUsage{
+			Requests: max(old.Requests, after.Requests),
+			Tokens:   max(old.Tokens, after.Tokens),
+			Tools:    max(old.Tools, after.Tools),
+			Agents:   max(old.Agents, after.Agents),
+		}
+	}
+	grew := [4]bool{after.Requests > before.Requests, after.Tokens > before.Tokens, after.Tools > before.Tools, after.Agents > before.Agents}
+	if grew != [4]bool{} {
+		if r.Frozen {
+			return false, ErrBudgetFrozen
+		}
+		t := r.total()
+		old := r.Runs[root]
+		sum := [4]int{t.Requests - old.Requests, t.Tokens - old.Tokens, t.Tools - old.Tools, t.Agents - old.Agents}
+		add := [4]int{target.Requests, target.Tokens, target.Tools, target.Agents}
+		limit := [4]int{p.config.MaxModelRequests, p.config.MaxReservedTokens, p.config.MaxToolCalls, p.config.MaxAgentCalls}
+		for i := range grew {
+			if grew[i] && (add[i] > math.MaxInt-sum[i] || exceeds(sum[i]+add[i], limit[i])) {
+				return false, ErrPoolBudgetExceeded
 			}
-			t := r.total()
-			old := r.Runs[root]
-			sum := [4]int{t.Requests - old.Requests, t.Tokens - old.Tokens, t.Tools - old.Tools, t.Agents - old.Agents}
-			add := [4]int{after.Requests, after.Tokens, after.Tools, after.Agents}
-			limit := [4]int{p.config.MaxModelRequests, p.config.MaxReservedTokens, p.config.MaxToolCalls, p.config.MaxAgentCalls}
-			for i := range grew {
-				if grew[i] && (add[i] > math.MaxInt-sum[i] || exceeds(sum[i]+add[i], limit[i])) {
-					return false, ErrPoolBudgetExceeded
-				}
-			}
 		}
-		if r.Runs[root] == after {
-			return false, nil
-		}
-		if after == (poolUsage{}) {
-			delete(r.Runs, root)
-			return true, nil
-		}
+	}
+	changed := r.Runs[root] != target || rev > curRev
+	if !changed {
+		return false, nil
+	}
+	if target == (poolUsage{}) {
+		delete(r.Runs, root)
+	} else {
 		if r.Runs == nil {
 			r.Runs = map[string]poolUsage{}
 		}
-		r.Runs[root] = after
-		return true, nil
+		r.Runs[root] = target
+	}
+	if rev > curRev {
+		if r.RunRevisions == nil {
+			r.RunRevisions = map[string]uint64{}
+		}
+		r.RunRevisions[root] = rev
+	}
+	return true, nil
+}
+
+// settle 把运行 root 的用量覆盖为 after，并按单调版本 rev 拒绝旧执行者的迟到覆盖（D-09）。
+func (p *Pool) settle(ctx context.Context, root string, before, after poolUsage, rev uint64) error {
+	return p.transaction(ctx, func(r *poolRecord) (bool, error) {
+		return p.applySettle(r, root, before, after, rev)
 	})
+}
+
+// settleWithRunLedger 在同 Store 下持池锁，与调用方已持有的运行锁一起通过 SaveAll 原子提交两份快照。
+func (p *Pool) settleWithRunLedger(ctx context.Context, root string, before, after poolUsage, rev uint64, runID string, runData []byte) (err error) {
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := p.storageID()
+	lockCtx, unlock, e := p.store.Lock(ctx, id)
+	if e != nil {
+		return e
+	}
+	ctx = lockCtx
+	defer func() { err = errors.Join(err, unlock()) }()
+	s, e := p.store.Load(ctx, id)
+	var r poolRecord
+	switch {
+	case errors.Is(e, os.ErrNotExist):
+		r = poolRecord{Key: p.config.Key}
+	case e != nil:
+		return e
+	case s == nil || s.RunID != id || s.Version != poolFormat:
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池记录")
+	default:
+		if json.Unmarshal(s.Data, &r) != nil {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "无效的预算池记录")
+		}
+	}
+	if err = r.validate(p.config.Key); err != nil {
+		return err
+	}
+	poolChanged, err := p.applySettle(&r, root, before, after, rev)
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	runSnap := &durable.Snapshot{RunID: runID, Version: ledgerFormat, Data: runData}
+	if poolChanged {
+		poolData, e := json.Marshal(r)
+		if e != nil {
+			return e
+		}
+		poolSnap := &durable.Snapshot{RunID: id, Version: poolFormat, Data: poolData}
+		if e = p.store.SaveAll(ctx, durable.Write{ID: runID, Snapshot: runSnap}, durable.Write{ID: id, Snapshot: poolSnap}); e != nil {
+			return e
+		}
+		p.memory = r
+		return nil
+	}
+	return p.store.Save(ctx, runID, runSnap)
 }
 
 // remaining 返回池还能接纳的模型请求数；run 是该运行账本当前的请求数，替换池里可能多算的旧值。

@@ -252,8 +252,8 @@ func TestDispatcherArgumentErrorJournal(t *testing.T) {
 		}
 		return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
 	})
-	on := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true}, tool)
-	off := argDispatcher(t, DispatchConfig{}, tool)
+	on := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true, MetadataOverrides: map[string]MetadataOverride{"op": {ReadOnly: true, Danger: interfaces.DangerLow}}}, tool)
+	off := argDispatcher(t, DispatchConfig{MetadataOverrides: map[string]MetadataOverride{"op": {ReadOnly: true, Danger: interfaces.DangerLow}}}, tool)
 	in := func(id, callID string) *interfaces.ToolInput {
 		return &interfaces.ToolInput{CallID: callID, Args: map[string]any{"id": id}}
 	}

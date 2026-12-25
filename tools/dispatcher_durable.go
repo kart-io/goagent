@@ -17,15 +17,18 @@ import (
 )
 
 func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, admitted *admission, argResult *interfaces.ToolOutput) (durable.OperationPolicy, error) {
-	// 仅显式声明 ReadOnly 的工具默认允许中断后自动重跑；可变/写工具默认 Fail-Closed，
-	// 需通过 DurablePolicyProvider 显式声明幂等重试或通过 ReconcilableTool 核对副作用。
+	// 仅显式声明 ReadOnly 的工具默认允许失败或中断后自动重跑；可变/写工具默认 Fail-Closed，
+	// 需通过 DurablePolicyProvider 显式声明幂等重试或通过 ReconcilableTool 核对副作用（D-04）。
+	readOnly := d.describe(entry).ReadOnly
 	policy := durable.OperationPolicy{
 		MaxAttempts:      d.config.MaxAttempts,
-		RetryFailed:      true,
-		RetryInterrupted: d.describe(entry).ReadOnly,
+		RetryFailed:      readOnly,
+		RetryInterrupted: readOnly,
 	}
+	explicitPolicy := false
 	if entry.policy != nil {
 		policy = *entry.policy
+		explicitPolicy = true
 	}
 	if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
 		if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
@@ -33,6 +36,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
 			}
 			policy = callPolicy
+			explicitPolicy = true
 		}
 	}
 	if argResult != nil {
@@ -46,6 +50,10 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		reconcileInput = admitted.input
 	}
 	if r, ok := unwrapToolAs[ReconcilableTool](reconcileEntry.tool); ok {
+		// 工具实现了 ReconcilableTool 且未显式关闭重试时，先对账；仅在对账确认未生效后允许重跑。
+		if !explicitPolicy {
+			policy.RetryFailed = true
+		}
 		toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
 			lookup := reconcileInput
 			result, found, e := r.Reconcile(callCtx, &lookup)

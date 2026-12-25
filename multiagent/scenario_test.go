@@ -709,10 +709,10 @@ func TestScenarioRefundApproval(t *testing.T) {
 		require.ErrorIs(t, err, errRefundAckLost)
 		require.Equal(t, 1, rc.desk.ledger.refunds())
 		r := inspectAt(t, rc.e, rc.desk.nodeKey.Load().(string), "refund/execute")
-		require.Equal(t, "failed", r.Status, "记录为 failed，Reconcile 不会被调用")
+		require.Equal(t, "failed", r.Status, "记录为 failed，D-04 恢复时仍先经 Reconcile 对账")
 		require.Equal(t, "execution", r.FailureKind)
 
-		// 退款后订单事实可能变化（如退款更新订单版本）；重跑若先比对订单或重新批准，会把已完成的退款误报为需重新申请。
+		// 退款后订单事实可能变化（如退款更新订单版本）；重跑先经 Reconcile 查回执补记完成，不再重复执行退款。
 		rc.desk.ledger.changeOrder()
 		rc.e.restart()
 		snap, err := rc.graph(t).Run(rc.e.ctx(), rc.e.id, testConversation{}, "")
@@ -721,11 +721,11 @@ func TestScenarioRefundApproval(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "已退款："+receipt, lastOutput(snap.State, "refund"), "返回原回执")
 		require.Equal(t, 1, rc.desk.ledger.refunds(), "不重复退款")
-		require.EqualValues(t, 2, rc.desk.executions.Load(), "RetryFailed 让执行操作重跑一次")
+		require.EqualValues(t, 1, rc.desk.executions.Load(), "Reconcile 查到回执直接补记完成，不重跑")
 		r = inspectAt(t, rc.e, rc.desk.nodeKey.Load().(string), "refund/execute")
 		require.Equal(t, "completed", r.Status)
-		require.Equal(t, 2, r.Attempts)
-		require.False(t, r.Reconciled)
+		require.Equal(t, 1, r.Attempts)
+		require.True(t, r.Reconciled)
 	})
 	t.Run("登记记录停在 pending 时按申请与判定补记", func(t *testing.T) {
 		rc := newRefundCase(t, "refund-register-reconcile", 80000, 50000, false)

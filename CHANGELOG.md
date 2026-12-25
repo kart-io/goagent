@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`core/durable`、`tools`、`core/budget`）：普通失败先查回执、写工具默认 fail-closed 与预算池原子提交及修订号 fencing（D-04、D-09）
+
+- **普通失败记录在重试前先调 `Reconcile`（D-04）**：`durable.Do` 对 `status == "failed"` 且 `failure_kind != "not_resumable"` 的可恢复失败记录，同样在重试前先执行 `OperationPolicy.Reconcile`，避免外部副作用已落盘但执行返回业务/传输错误时重复执行。
+- **持久运行中写工具默认 fail-closed（D-04）**：`tools.Dispatcher` 的默认持久策略仅对宿主确认 `ReadOnly: true` 的只读工具启用 `RetryFailed: true`；未实现 `DurablePolicyProvider` 或 `ReconcilableTool` 的写工具（含未确认只读的本地工具）默认 `RetryFailed: false`、`RetryInterrupted: false`，失败恢复交由宿主介入。实现 `ReconcilableTool` 且未自定义 `DurablePolicyProvider` 的写工具保持 `RetryFailed: true`，恢复时先查回执、仅在确认未落盘时重试。
+- **预算池与运行账本同库原子提交与跨库修订号 fencing（D-09）**：`budget.Controller` 账本引入单调递增的 `Revision` 字段；当控制器与父 `Pool` 共用同一 `durable.Store` 时，两者通过 `SaveAll` 在单次事务中原子写入并联合校验租约；分属不同 `Store` 时，`Pool` 记录按运行维度的 `RunRevisions`，以 `durable.ErrLeaseLost` 拒绝旧持有者过期快照覆盖并在同修订号写入时按维度保守取 `max`，杜绝租约切换竞态导致预算池用量少计。
+
 ### 修复（`tools`、`builder`、`multiagent`）：不可信拒绝结果打污点、子 Agent 重放保留污点与交接 JSON 序列化
 
 - **不可信工具非成功与拒绝结果打污点（G-02）**：不可信或远端工具已执行后返回的结果（含 `tools.Rejected`、参数错误、裸工具非成功结果与 `Reconcile` 找回的拒绝结果）同样打上 `trust=untrusted` 标签并记录污点，防止远端错误文本绕过污点审批；框架准入阶段直接拒绝的调用未执行工具，不产生污点。

@@ -259,11 +259,10 @@ func TestDurablePoolCorrectsOverCountAfterCrash(t *testing.T) {
 	c, err := NewDurable(rc, store, WithParent(pool))
 	require.NoError(t, err)
 
-	broken, err := NewDurablePool(pc, runSaveFails{store})
+	broken, err := NewDurablePool(pc, store)
 	require.NoError(t, err)
-	cb, err := NewDurable(rc, store, WithParent(broken))
+	cb, err := NewDurable(rc, runSaveFails{store}, WithParent(broken))
 	require.NoError(t, err)
-	cb.store = runSaveFails{store}
 	require.ErrorContains(t, cb.Reserve(ctx, "lost"), "run save failed")
 	ps, err := pool.Snapshot(ctx)
 	require.NoError(t, err)

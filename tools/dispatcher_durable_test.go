@@ -35,7 +35,9 @@ func TestDispatcherMultipleEffectsAndRecovery(t *testing.T) {
 		}
 		return &interfaces.ToolOutput{Success: true, Result: seen[in.ExecutionKey]}, nil
 	})))
-	d, err := NewDispatcher(reg, DispatchConfig{})
+	d, err := NewDispatcher(reg, DispatchConfig{
+		MetadataOverrides: map[string]MetadataOverride{"write": {ReadOnly: true, Danger: interfaces.DangerLow}},
+	})
 	require.NoError(t, err)
 	req := func(id string) ToolRequest {
 		return ToolRequest{Name: "write", Input: &interfaces.ToolInput{CallID: id, Args: map[string]any{"id": id}}}

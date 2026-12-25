@@ -45,7 +45,10 @@ func TestDispatcherRetryCausality(t *testing.T) {
 				}
 				return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
 			})
-			d := argDispatcher(t, DispatchConfig{MaxAttempts: 2}, tool)
+			d := argDispatcher(t, DispatchConfig{
+				MaxAttempts:       2,
+				MetadataOverrides: map[string]MetadataOverride{"lookup": {ReadOnly: true, Danger: interfaces.DangerLow}},
+			}, tool)
 			sink := &eventSink{}
 			ctx := observe.WithTracer(observe.WithObserver(journalCtx(t), sink), sdktrace.NewTracerProvider().Tracer("test"))
 			for range tc.replayed {

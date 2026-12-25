@@ -422,7 +422,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		// nested 的外层没有中断：它停下是因为内层操作需要宿主处理，再次进入只回放内层记录。
 		nested := record.Status == "pending" && record.FailureKind == nestedAttentionKind
 		interrupted := record.Interrupted()
-		if interrupted && policy.Reconcile != nil {
+		canReconcile := interrupted || (record.Status == "failed" && record.FailureKind != "not_resumable")
+		if canReconcile && policy.Reconcile != nil {
 			value, found, e := reconcileOperation(childCtx, policy.Reconcile)
 			if e != nil {
 				return record, e

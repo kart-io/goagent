@@ -112,7 +112,9 @@ func TestDispatchConfigDefaultMaxAttemptsStillThree(t *testing.T) {
 		calls.Add(1)
 		return nil, errors.New("boom")
 	})
-	d := dispatcherWith(t, DispatchConfig{}, tool)
+	d := dispatcherWith(t, DispatchConfig{
+		MetadataOverrides: map[string]MetadataOverride{"flaky": {ReadOnly: true, Danger: interfaces.DangerLow}},
+	}, tool)
 	req := ToolRequest{Name: "flaky", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{}}}
 	for range 4 {
 		_, err := d.Invoke(ctx, req)

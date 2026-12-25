@@ -64,6 +64,8 @@ type ledger struct {
 	Tools      map[string]bool        `json:",omitempty"`
 	// Parent 是挂接的预算池键；恢复时换池或去掉池都会被拒绝，运行不能借此逃出租户额度。
 	Parent string `json:",omitempty"`
+	// Revision 单调递增，作为预算池写入的接管代次围栏（D-09）。
+	Revision uint64 `json:",omitzero"`
 }
 
 // Controller is safe for concurrent use. Durable controllers coordinate via Store locks.
@@ -300,13 +302,29 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	// 先写池后写运行：两次写之间崩溃只会让池多算，该运行下一次写事务按账本覆盖纠正。
+	if write {
+		l.Revision++
+	}
+	// 同 Store 时将运行账本与共享池通过 SaveAll 原子提交并同时校验两把锁；
+	// 跨 Store 时先带单调 Revision 围栏写池再写账本，旧执行者迟到写入无法令池少算（D-09）。
 	if write && c.pool != nil {
 		after, e := ledgerUsage(&l)
 		if e != nil {
 			return e
 		}
-		if e = c.pool.settle(ctx, c.config.RootKey, before, after); e != nil {
+		if c.store != nil && sameStore(c.store, c.pool.store) {
+			data, e := json.Marshal(l)
+			if e != nil {
+				return e
+			}
+			id := c.storageID()
+			if e = c.pool.settleWithRunLedger(ctx, c.config.RootKey, before, after, l.Revision, id, data); e != nil {
+				return e
+			}
+			c.memory = l
+			return nil
+		}
+		if e = c.pool.settle(ctx, c.config.RootKey, before, after, l.Revision); e != nil {
 			return e
 		}
 	}
@@ -324,6 +342,17 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 		c.memory = l
 	}
 	return nil
+}
+
+func sameStore(a, b durable.Store) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
 }
 
 // Reserve persists admission before a network call. Reusing an uncertain key is rejected.

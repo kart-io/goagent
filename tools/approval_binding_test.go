@@ -35,7 +35,10 @@ func TestApprovalIsNotReusedAcrossResume(t *testing.T) {
 			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 		}),
 	}
-	d := argDispatcher(t, DispatchConfig{Pipeline: p}, tool)
+	d := argDispatcher(t, DispatchConfig{
+		Pipeline:          p,
+		MetadataOverrides: map[string]MetadataOverride{"run": {ReadOnly: true, Danger: interfaces.DangerLow}},
+	}, tool)
 	invoke := func(cmd string) error {
 		_, err := d.Invoke(ctx, ToolRequest{Name: "run", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"cmd": cmd}}})
 		return err

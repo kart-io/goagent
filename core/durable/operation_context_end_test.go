@@ -98,6 +98,9 @@ func TestOperationContextEndIsInterruptedWhateverRunReturned(t *testing.T) {
 				want := rerun
 				if r.kind != "execution" {
 					want = p.onInterrupted
+				} else if p.onInterrupted == reconciled {
+					// D-04: 普通失败若配置了 Reconcile 且对账确认已生效，直接补记完成，不再重跑。
+					want = reconciled
 				}
 				record, err = Do(base, "charge", json.RawMessage(`{}`), p.policy, func(context.Context) (json.RawMessage, error) {
 					calls++
