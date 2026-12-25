@@ -87,7 +87,7 @@ for chunk := range chunks {
 if err := ctx.Err(); err != nil { return err }
 ```
 
-Events also include sources, step, and usage. usage is a cumulative snapshot; do not sum it repeatedly. A Builder's memory and state belong to a single session; all Builder execution entry points serialize execution for that session, queueing time counts toward Timeout, and cross-session concurrency should use separate Builders.
+Events also include sources, step, and usage. usage is a cumulative snapshot; do not sum it repeatedly. Each `ConfigurableAgent` instance is bound to a single session for life (switching sessions returns `errors.KindConflict`); concurrent calls on a busy instance fail immediately with `errors.KindConflict` instead of queueing. Create separate instances for concurrent or cross-session execution.
 
 ## Migrating from Legacy APIs
 

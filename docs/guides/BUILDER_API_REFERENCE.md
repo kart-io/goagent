@@ -22,7 +22,7 @@ State is kept in process only; `Build` neither loads nor saves state. For sessio
 | `Spec.Dispatcher` (`*tools.Dispatcher`) | none | Unified tool dispatcher (mutually exclusive with `Spec.Tools`) |
 | `Loop.MaxIterations` (`int`) | 0 (unlimited) | Upper bound on model requests, including the final answer; 0 means unlimited, negative values are rejected. Running out returns `*builder.LoopExhaustedError` (`errors.KindRateLimited`) |
 | `Loop.Unbounded` (`bool`) | false | Must be true for an agent with tools to run a turn with no limit: `MaxIterations` and `Timeout` are 0 and the context has neither a deadline nor a budget with a limit (`Controller.Bounded`). Otherwise the turn fails with `errors.KindInvalidConfig` |
-| `Loop.Timeout` (`time.Duration`) | 0 (unlimited) | Timeout per execution; time spent waiting for the session serialization lock also counts |
+| `Loop.Timeout` (`time.Duration`) | 0 (unlimited) | Timeout per execution (concurrent calls on a busy instance fail fast with `errors.KindConflict` instead of queueing) |
 | `Model.MaxTokens` (`int`) | unset, uses client config | Maximum model output tokens; negative values are rejected |
 | `Model.Temperature` (`float64`) + `Model.TemperatureSet` (`bool`) | unset, uses client config | Sampling temperature; set `TemperatureSet: true` to send explicitly (supports `0`); the Spec value takes precedence over the client config; values outside [0, 2] are rejected |
 | `Output.OutputFormat` (`OutputFormat`) | `OutputFormatDefault` | Appends format instructions after the system prompt: `OutputFormatPlainText`, `OutputFormatMarkdown`, `OutputFormatJSON`; other values are rejected |

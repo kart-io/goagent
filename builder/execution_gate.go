@@ -20,7 +20,8 @@ func persistTimeoutFrom(ctx context.Context) time.Duration {
 }
 
 // beginExecution protects a whole session turn, including middleware and
-// hooks. Queueing consumes the same timeout budget as execution.
+// hooks. A ConfigurableAgent instance is bound to a single session for life
+// and rejects concurrent calls immediately instead of queueing.
 func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context, func(), error) {
 	var cancel context.CancelFunc
 	if a.config.Timeout > 0 {
@@ -50,11 +51,19 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 			cancel()
 			return ctx, nil, err
 		}
-		return ctx, func() { cancel(); <-a.executionGate }, nil
-	case <-ctx.Done():
+	default:
 		cancel()
-		return ctx, nil, ctx.Err()
+		return ctx, nil, agentErrors.Newf(agentErrors.KindConflict, "Agent 实例正在执行中，不能并发复用（并发请创建独立实例）")
 	}
+	sessionID := a.sessionLogID(ctx)
+	if a.boundSession == "" {
+		a.boundSession = sessionID
+	} else if a.boundSession != sessionID {
+		<-a.executionGate
+		cancel()
+		return ctx, nil, agentErrors.Newf(agentErrors.KindConflict, "Agent 实例已绑定会话 %q，不能切换到会话 %q（跨会话请创建独立实例）", a.boundSession, sessionID)
+	}
+	return ctx, func() { cancel(); <-a.executionGate }, nil
 }
 
 // checkBounded 要求无任何上限的回合显式声明：限额由调用方配置，三者皆缺时模型反复调用工具不会被任何机制终止。

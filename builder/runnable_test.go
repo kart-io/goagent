@@ -5,11 +5,11 @@ import (
 	"errors"
 	"io"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -48,10 +48,9 @@ func TestBuilderRunnableErrorsAndSharedGate(t *testing.T) {
 	_, err = a.AsRunnable().Invoke(context.Background(), "问题")
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	a.executionGate <- struct{}{}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	_, err = a.AsRunnable().Invoke(ctx, "排队")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = a.AsRunnable().Invoke(context.Background(), "忙时拒绝")
+	require.Error(t, err)
+	require.Equal(t, agentErrors.KindConflict, agentErrors.KindOf(err), "%v", err)
 	<-a.executionGate
 	model.chunks = []*llm.StreamChunk{{Delta: "正常", Done: true}}
 	_, err = a.AsRunnable().Invoke(context.Background(), "重试")

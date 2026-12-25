@@ -54,7 +54,7 @@ output, err := agent.AsRunnable().Invoke(ctx, "分析这些数据……")
 | `ExecuteStream` | `llm.Client` | 同一事件源的通道形式（`sources`、`step`、`text`、`usage`、`error`、`done`） |
 | `Start` | `llm.Client`（配置工具时须实现 `llm.ToolStreamClient`） | 后台运行，返回 `*Handle` |
 
-所有入口按会话串行执行，排队等待计入 Timeout；跨会话并发应创建独立 Agent。
+每个 `ConfigurableAgent` 实例终身绑定单一会话（切换会话返回 `errors.KindConflict`），实例忙时并发调用立即返回 `errors.KindConflict` 而不排队；跨会话或并发执行应创建独立 Agent。
 
 `Build(ctx, spec)` 为生成的 Agent 保存配置快照，后续修改 `Spec` 的字段、工具列表、钩子列表和顶层元数据不会追溯修改已有 Agent。客户端、状态、存储、记忆、钩子函数及元数据中的业务对象仍按引用共享；跨会话应构建独立 Agent，并按需提供独立状态。
 
@@ -94,7 +94,7 @@ pending := h.PendingInputs()   // 独立快照：仍在队列、尚未被执行�
 
 设置 `Context.SessionLog` 把会话记入 [`core/session`](../core/session/README_CN.md) 的事件日志：模型历史从日志推导（不再读取记忆），每次模型请求前记录与日志不同的对话，PreStep 等对历史的改写记为 `history/rewrite`，因此每次请求都能由日志重建。持久运行可用 `session.DurableStore(store, id)` 作为 durable 日志，操作快照与对话位于同一份日志；`session.BuildTrajectory` 把日志导出为训练轨迹。支持普通流式聊天与原生工具循环；纯聊天无需配置占位工具。
 
-同时设置 `Context.SessionState: true` 时状态随会话日志跨进程恢复：每轮结束把状态编码进 `turn/end`，下一轮开始时若日志中的状态不是当前状态对应的那条（新进程、换了会话或退回过），就用它替换当前状态，没有记录的会话从构建时的状态开始。状态原地恢复，`GetState` 返回的 `*state.UnifiedState` 与工具在 context 中看到的机械状态始终是同一个对象；恢复出的单元值是通用 JSON 类型（数字为 float64）。
+同时设置 `Context.SessionState: true` 时状态随会话日志跨进程恢复：每轮结束把状态编码进 `turn/end`，下一轮开始时若日志中的状态不是当前状态对应的那条（新进程或已退回），就用它替换当前状态，没有记录的会话从构建时的状态开始。状态原地恢复，`GetState` 返回的 `*state.UnifiedState` 与工具在 context 中看到的机械状态始终是同一个对象；恢复出的单元值是通用 JSON 类型（数字为 float64）。
 
 每个 Agent 只写入自己显式配置的日志；工具中调用的子 Agent 和 Handle 不继承父轮次的日志写入权。子 Agent 需要独立日志且共享同一个 Store 时，宿主应通过 `tools.WithSessionID(ctx, childID)` 为子调用绑定独立会话身份。
 

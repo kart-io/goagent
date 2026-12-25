@@ -22,7 +22,7 @@
 | `Spec.Dispatcher`（`*tools.Dispatcher`） | 无 | 统一工具派发器（与 `Spec.Tools` 互斥） |
 | `Loop.MaxIterations`（`int`） | 0（不限） | 模型请求上限，包含最终回答；0 表示不限，负数被拒绝。用尽时返回 `*builder.LoopExhaustedError`（`errors.KindRateLimited`） |
 | `Loop.Unbounded` (`bool`) | false | 带工具的 Agent 运行没有任何上限的回合（`MaxIterations` 与 `Timeout` 为 0，且 ctx 既无截止时间也无设了限额的预算，见 `Controller.Bounded`）时必须为 true，否则回合返回 `errors.KindInvalidConfig` |
-| `Loop.Timeout`（`time.Duration`） | 0（不限） | 单次执行超时，排队等待会话串行锁也计入 |
+| `Loop.Timeout`（`time.Duration`） | 0（不限） | 单次执行超时（实例忙时并发调用立即返回 `errors.KindConflict` 而不排队） |
 | `Model.MaxTokens`（`int`） | 未设置，沿用客户端配置 | 模型最大输出 Token；负数被拒绝 |
 | `Model.Temperature`（`float64`）+ `Model.TemperatureSet`（`bool`） | 未设置，沿用客户端配置 | 采样温度，设置 `TemperatureSet: true` 显式发送（支持 `0`）；Spec 中的值优先于客户端配置；超出 [0, 2] 被拒绝 |
 | `Output.OutputFormat`（`OutputFormat`） | `OutputFormatDefault` | 在系统提示词后追加格式说明：`OutputFormatPlainText`、`OutputFormatMarkdown`、`OutputFormatJSON`；其他值被拒绝 |

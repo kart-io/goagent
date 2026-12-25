@@ -80,19 +80,25 @@ func TestSessionStateRestoresAcrossProcesses(t *testing.T) {
 	require.Equal(t, 3, count(t, second))
 }
 
-// 同一 Agent 服务多个会话时状态按会话隔离，没有记录的会话从构建时的状态开始。
+// 一个 Agent 实例终身绑定单一会话，切换会话报错；不同会话使用各自实例共享同一日志存储时状态完全隔离。
 func TestSessionStateFollowsSession(t *testing.T) {
 	store := session.NewMemoryStore()
-	agent := newCounterAgent(t, store, "1", "2", "3")
-	setCount(t, agent.GetState().Mechanical, 5)
-	runTurn(t, agent, "a")
+	agentA := newCounterAgent(t, store, "1", "3")
+	setCount(t, agentA.GetState().Mechanical, 5)
+	runTurn(t, agentA, "a")
 
-	runTurn(t, agent, "b")
-	require.Equal(t, 0, count(t, agent), "会话 b 不应继承会话 a 的状态")
-	setCount(t, agent.GetState().Mechanical, 7)
+	_, err := agentA.AsRunnable().Invoke(tools.WithSessionID(context.Background(), "b"), "hi")
+	require.Error(t, err)
+	require.Equal(t, agentErrors.KindConflict, agentErrors.KindOf(err), "%v", err)
 
-	runTurn(t, agent, "a")
-	require.Equal(t, 5, count(t, agent))
+	agentB, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Client: replies("2"), Identity: IdentityConfig{SessionID: "b"}, Context: ContextConfig{SessionLog: store, SessionState: true}})
+	require.NoError(t, err)
+	runTurn(t, agentB, "b")
+	require.Equal(t, 0, count(t, agentB), "会话 b 不应继承会话 a 的状态")
+	setCount(t, agentB.GetState().Mechanical, 7)
+
+	runTurn(t, agentA, "a")
+	require.Equal(t, 5, count(t, agentA))
 }
 
 // 退回会话后状态随之退回到被保留的最后一轮。

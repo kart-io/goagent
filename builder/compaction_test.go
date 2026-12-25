@@ -15,7 +15,6 @@ import (
 	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
-	"github.com/kart-io/goagent/tools"
 )
 
 func callToolWith(id, name, args string) step {
@@ -58,7 +57,9 @@ func TestCompactionAcrossSessionTurnsAndRecall(t *testing.T) {
 	require.Equal(t, "tool", result.Role)
 	require.Contains(t, result.Content, "秘密编号是 42")
 
-	_, err = agent.AsRunnable().Invoke(tools.WithSessionID(ctx, "other"), "编号是多少")
+	otherAgent, err := Build(context.Background(), allowBare(Spec{Client: model, Compaction: c, Tools: []interfaces.Tool{recall}, Identity: IdentityConfig{SessionID: "other"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: log}}))
+	require.NoError(t, err)
+	_, err = otherAgent.AsRunnable().Invoke(ctx, "编号是多少")
 	require.NoError(t, err)
 	other := lastMessages(model.request(5), 1)[0]
 	require.NotContains(t, other.Content, "秘密编号", "不能读到其他会话的原文")

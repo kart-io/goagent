@@ -87,7 +87,7 @@ for chunk := range chunks {
 if err := ctx.Err(); err != nil { return err }
 ```
 
-事件还包含 sources、step、usage。usage 是累计快照，不要重复求和。一个 Builder 的记忆和状态属于同一会话；所有 Builder 执行入口会串行化该会话的执行，排队计入 Timeout，跨会话并发应创建独立 Builder。
+事件还包含 sources、step、usage。usage 是累计快照，不要重复求和。一个 `ConfigurableAgent` 实例终身绑定单一会话，切换会话直接返回 `errors.KindConflict`；实例忙时并发调用立即返回 `errors.KindConflict` 而不排队。跨会话或并发执行请创建独立实例。
 
 ## 旧接口迁移
 

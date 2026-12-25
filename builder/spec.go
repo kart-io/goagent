@@ -86,9 +86,11 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 			cfg.Logger = view.Logger()
 		}
 	}
+	boundSession := cfg.SessionID
 	if cfg.SessionID == "" {
 		if sid := tools.SessionIDFrom(ctx); sid != "" {
 			cfg.SessionID = sid
+			boundSession = sid
 		} else {
 			cfg.SessionID = "session-" + uuid.NewString()
 		}
@@ -165,6 +167,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		retriever:       spec.Retriever,
 		retrievalConfig: spec.Retrieval,
 		config:          cfg,
+		boundSession:    boundSession,
 		errorHandler:    spec.ErrorHandler,
 		inputSerializer: serializer,
 		metadata:        maps.Clone(spec.Metadata),

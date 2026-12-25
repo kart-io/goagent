@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/middleware"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -38,11 +39,13 @@ func TestAllExecutionEntriesShareSessionGate(t *testing.T) {
 				}
 			}
 			agent.executionGate <- struct{}{}
-			require.ErrorIs(t, invoke(), context.DeadlineExceeded, "configured timeout must include queueing")
-			require.Nil(t, model.request, "waiting must not call provider")
+			err = invoke()
+			require.Error(t, err)
+			require.Equal(t, agentErrors.KindConflict, agentErrors.KindOf(err), "忙时必须立即报冲突，不排队等待超时：%v", err)
+			require.Nil(t, model.request, "忙时拒绝不能调用模型")
 			<-agent.executionGate
 			agent.config.Timeout = time.Second
-			require.NoError(t, invoke(), "timeout must not consume the next turn's permit")
+			require.NoError(t, invoke(), "忙时拒绝不能消耗下一轮的执行许可")
 		})
 	}
 }
@@ -73,10 +76,9 @@ func TestDirectEventStreamBlocksOtherSessionEntriesUntilCanceled(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stream did not start")
 	}
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer waitCancel()
-	_, err = agent.AsRunnable().Invoke(waitCtx, "second")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = agent.AsRunnable().Invoke(context.Background(), "second")
+	require.Error(t, err)
+	require.Equal(t, agentErrors.KindConflict, agentErrors.KindOf(err), "%v", err)
 	cancel()
 	for range events {
 	}

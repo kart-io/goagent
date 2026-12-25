@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **零工具 `TurnStopping` 额度预留对齐**：零工具模式下 `TurnStopping` 续跑只需预留 1 步修订回答额度（有工具模式仍保留 2 步以容许一次工具调用与最终回答）。
 - **记忆召回重试同步刷新**：统一循环在 `RequestError` 原样重试前按已采纳引用重新还原长期记忆，确保重试期间被 `Forget` 的记录不再发给模型。
 
+### 行为变更（`builder`）：Agent 实例终身绑定单一会话且忙时直接报错（K-15）
+
+- **终身会话绑定**：`ConfigurableAgent` 在构建时显式配置 `Identity.SessionID`（或从构建 `ctx` 继承会话 ID）即终身锁定该会话；未显式配置时在首次执行时锁定。后续调用传入不同会话 ID 直接返回 `errors.KindConflict`，杜绝跨会话串用进程内状态与污点。
+- **忙时快速失败不排队**：实例正在执行轮次时，`Invoke`、`Stream`、`ExecuteStream`、`Start`/`StartWithEvents` 的并发调用不再排队等待 `executionGate`（也不消耗 `Loop.Timeout`），而是立即返回 `errors.KindConflict`。跨会话或并发执行请为每次会话/并发分支构建独立实例。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

@@ -559,11 +559,12 @@ func TestResponseHooksConcurrentRuns(t *testing.T) {
 		}
 		return rejected
 	}}
-	agent, err := Build(context.Background(), allowBare(Spec{Client: newCacheModel("", turns...), Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rewrite, guard}}}))
-	require.NoError(t, err)
+	sharedModel := newCacheModel("", turns...)
 	var wg sync.WaitGroup
 	errs := make([]error, n)
 	for i := range n {
+		agent, err := Build(context.Background(), allowBare(Spec{Client: sharedModel, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 2}, Hooks: HooksConfig{ResponseHooks: []HookRule[ResponseHook]{rewrite, guard}}}))
+		require.NoError(t, err)
 		wg.Go(func() {
 			_, errs[i] = agent.AsRunnable().Invoke(context.Background(), "问")
 		})

@@ -50,7 +50,8 @@ type specBuilder struct {
 	retrievalConfig RetrievalConfig
 
 	// 配置
-	config *agentConfig
+	config       *agentConfig
+	boundSession string
 
 	// 错误处理
 	errorHandler func(error) error
@@ -246,6 +247,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	// 创建 Agent
 	agent := &ConfigurableAgent{
 		executionGate:   make(chan struct{}, 1),
+		boundSession:    b.boundSession,
 		initialState:    initialState,
 		llmClient:       b.llmClient,
 		tools:           slices.Clone(toolset),
