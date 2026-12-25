@@ -42,7 +42,7 @@ func sessionLockFixture(t *testing.T) (*mt.Fixture, mg.Session, *retryRuntime, f
 	se, err := f.Service.GetSession(context.Background(), f.Actor, se.ID)
 	require.NoError(t, err, "读取会话失败")
 	// 模拟崩溃进程尚未过期的执行租约。
-	unlock, err := f.Sessions.Lock(context.Background(), se.LogID, "management/execution")
+	_, unlock, err := f.Sessions.Lock(context.Background(), se.LogID, "management/execution")
 	require.NoError(t, err, "占用执行锁失败")
 	t.Cleanup(func() { _ = unlock() })
 	return f, se, runtime, unlock
@@ -111,8 +111,8 @@ type failingLockSessions struct {
 	*session.MemoryStore
 }
 
-func (failingLockSessions) Lock(context.Context, string, string) (func() error, error) {
-	return nil, fs.ErrPermission
+func (failingLockSessions) Lock(context.Context, string, string) (context.Context, func() error, error) {
+	return nil, nil, fs.ErrPermission
 }
 
 func TestSessionLockOtherErrorStillFails(t *testing.T) {

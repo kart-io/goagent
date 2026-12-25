@@ -39,14 +39,17 @@ import (
 //   - Lock locks a name within a session with the same semantics as
 //     durable.Store.Lock (waits until acquired, is not reentrant, is released
 //     within bounded time after the holder exits, and returns an error wrapping
-//     durable.ErrLockUnavailable when ctx ends); DurableStore uses it to
-//     implement the durable.Store lock.
+//     durable.ErrLockUnavailable when ctx ends). The returned lockCtx is
+//     derived from ctx and is canceled with cause durable.ErrLeaseLost if a
+//     lease-backed lock is lost before unlock; passing lockCtx (or any context
+//     derived from it) to Append/AppendAll fences conversation and snapshot
+//     writes on that lease. DurableStore delegates directly to Lock.
 type Store interface {
 	Append(ctx context.Context, id string, expected int64, events ...Event) (last int64, err error)
 	Read(ctx context.Context, id string, after int64) ([]Event, error)
 	List(ctx context.Context) ([]string, error)
 	Fork(ctx context.Context, src, dst string, upTo int64) error
-	Lock(ctx context.Context, id, name string) (unlock func() error, err error)
+	Lock(ctx context.Context, id, name string) (lockCtx context.Context, unlock func() error, err error)
 }
 
 // BatchAppender is an optional Store capability: AppendAll commits appends to
@@ -251,7 +254,7 @@ func (s *MemoryStore) Fork(ctx context.Context, src, dst string, upTo int64) err
 }
 
 // Lock implements Store.
-func (s *MemoryStore) Lock(ctx context.Context, id, name string) (func() error, error) {
+func (s *MemoryStore) Lock(ctx context.Context, id, name string) (context.Context, func() error, error) {
 	key := id + "\x00" + name
 	for {
 		s.mu.Lock()
@@ -261,7 +264,7 @@ func (s *MemoryStore) Lock(ctx context.Context, id, name string) (func() error, 
 			s.locks[key] = ch
 			s.mu.Unlock()
 			var once sync.Once
-			return func() error {
+			return ctx, func() error {
 				once.Do(func() {
 					s.mu.Lock()
 					delete(s.locks, key)
@@ -275,7 +278,7 @@ func (s *MemoryStore) Lock(ctx context.Context, id, name string) (func() error, 
 		select {
 		case <-held:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
+			return nil, nil, fmt.Errorf("%w: %w", durable.ErrLockUnavailable, ctx.Err())
 		}
 	}
 }

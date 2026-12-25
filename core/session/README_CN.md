@@ -55,13 +55,13 @@ Builder 在每次模型请求前把实际发送的对话（不含 system 与运�
 
 ## 存储
 
-`Store` 提供 `Append`（按期望序号做比较并交换）、`Read`、`List`、`Fork`、`Lock`：
+`Store` 提供 `Append`（按期望序号做比较并交换）、`Read`、`List`、`Fork`、`Lock(ctx, id, name) (lockCtx, unlock, err)`：
 
 - `FileStore`：每个会话一个 JSONL 文件，每行是一次 `Append` 的全部事件，写入中崩溃留下的不完整行在读取时忽略、下次追加前截掉；追加在会话级 flock 内完成并 fsync。
 - `MemoryStore`：进程内实现，用于测试。
-- PostgreSQL：[goagent-contrib 的 `durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) 提供 `SessionStore`，锁为租约，追加快照时校验持有者。
+- PostgreSQL / 租约后端：[goagent-contrib 的 `durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) 与 `leasestore.SessionStore` 以租约实现 `Lock`，租约丢失时以 `durable.ErrLeaseLost` 取消返回的 `lockCtx`，并在 `Append`/`AppendAll` 中统一校验所持租约令牌（同时覆盖对话事件与持久快照的 fencing）。
 
-自行实现 `Store` 时用 `sessiontest.Run` 验证契约，传入同一后端上的两个实例模拟两个进程；以租约实现 `Lock` 的后端经 `Options.Leases` 另跑接管与写入隔离用例。
+自行实现 `Store` 时用 `sessiontest.Run` 验证契约，传入同一后端上的两个实例模拟两个进程；以租约实现 `Lock` 的后端经 `Options.Leases` 另跑接管、租约丢失取消与对话/快照 fencing 用例。
 
 事件使用独立所有权：`Append/AppendAll` 返回后调用方可以复用输入的 `Data` 与 `Surface`；修改 `Read` 的返回值不会改变日志或 `Fork` 的源与分支。`Recorder.Append`、`OpenRecorder` 和 `Recorder.Events` 返回的事件也与记录器内部状态隔离；修改已有返回值不会形成一次日志更新。自定义 Store 应保持相同约定，不能让内存与文件后端产生不同恢复结果。
 

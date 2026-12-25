@@ -55,13 +55,13 @@ New input, later turns, and sessions that were aborted or rewound use a new exec
 
 ## Storage
 
-`Store` provides `Append` (compare-and-swap on the expected sequence number), `Read`, `List`, `Fork`, and `Lock`:
+`Store` provides `Append` (compare-and-swap on the expected sequence number), `Read`, `List`, `Fork`, and `Lock(ctx, id, name) (lockCtx, unlock, err)`:
 
 - `FileStore`: one JSONL file per session, each line holding all events of one `Append`; an incomplete line left by a crash during writing is ignored on read and truncated before the next append; appends are done inside a session-level flock and fsynced.
 - `MemoryStore`: in-process implementation, for tests.
-- PostgreSQL: [`durable/pgstore` in goagent-contrib](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) provides a `SessionStore` whose lock is a lease, and the holder is verified when appending snapshots.
+- PostgreSQL / Lease-backed stores: [`durable/pgstore` in goagent-contrib](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) and `leasestore.SessionStore` implement `Lock` with leases, cancel `lockCtx` with `durable.ErrLeaseLost` upon lease loss, and verify the held lease token on `Append`/`AppendAll` (fencing both conversation events and boundary snapshots).
 
-When implementing your own `Store`, verify the contract with `sessiontest.Run`, passing two instances on the same backend to simulate two processes; backends that implement `Lock` with leases additionally run the takeover and write-isolation cases via `Options.Leases`.
+When implementing your own `Store`, verify the contract with `sessiontest.Run`, passing two instances on the same backend to simulate two processes; backends that implement `Lock` with leases additionally run the takeover, lease-loss cancellation, and conversation/snapshot fencing cases via `Options.Leases`.
 
 Events have independent ownership: after `Append/AppendAll` returns, the caller may reuse the input `Data` and `Surface`; modifying the values returned by `Read` does not change the log or the source and branch of a `Fork`. Events returned by `Recorder.Append`, `OpenRecorder`, and `Recorder.Events` are likewise isolated from the recorder's internal state; modifying an existing return value does not constitute a log update. Custom Stores should keep the same conventions so that in-memory and file backends cannot produce different recovery results.
 

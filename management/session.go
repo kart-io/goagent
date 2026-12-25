@@ -394,10 +394,11 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		if e != nil {
 			return e
 		}
-		unlock, e := s.cfg.Sessions.Lock(ctx, source.LogID, "management/execution")
+		lockCtx, unlock, e := s.cfg.Sessions.Lock(ctx, source.LogID, "management/execution")
 		if e != nil {
 			return e
 		}
+		ctx = lockCtx
 		defer func() { err = errors.Join(err, unlock()) }()
 		source, e = read[Session](ctx, s.cfg.Store, "sessions", c.TenantID, se.ParentID)
 		if e != nil {

@@ -183,11 +183,7 @@ type overlay struct {
 }
 
 func (o *overlay) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
-	unlock, err := o.locks.Lock(ctx, "replay", id)
-	if err != nil {
-		return nil, nil, err
-	}
-	return ctx, unlock, nil
+	return o.locks.Lock(ctx, "replay", id)
 }
 
 // boundary 解析记录的快照；持久操作的快照中是 durable.OperationRecord。

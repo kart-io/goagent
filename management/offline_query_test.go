@@ -322,9 +322,9 @@ func (s *offlineQueryLog) Fork(context.Context, string, string, int64) error {
 	return errors.New("查询禁止分叉日志")
 }
 
-func (s *offlineQueryLog) Lock(context.Context, string, string) (func() error, error) {
+func (s *offlineQueryLog) Lock(context.Context, string, string) (context.Context, func() error, error) {
 	s.locks++
-	return nil, errors.New("查询禁止获取执行锁")
+	return nil, nil, errors.New("查询禁止获取执行锁")
 }
 
 type offlineQueryStore struct {

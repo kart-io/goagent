@@ -38,13 +38,9 @@ type durableStore struct {
 	snaps map[string]json.RawMessage
 }
 
-// Lock 原样返回 ctx：session.Store 的锁不报告丢失，丢失只能由写入被拒发现。
+// Lock 直接委托给底层 session.Store.Lock，透传随租约丢失取消的 lockCtx 与 fencing 上下文。
 func (s *durableStore) Lock(ctx context.Context, name string) (context.Context, func() error, error) {
-	unlock, err := s.store.Lock(ctx, s.id, DurableLockName(name))
-	if err != nil {
-		return nil, nil, err
-	}
-	return ctx, unlock, nil
+	return s.store.Lock(ctx, s.id, DurableLockName(name))
 }
 
 // refresh 读入上次之后的快照事件；调用方持有 s.mu。

@@ -137,8 +137,13 @@ func ignoreNotExist(err error) error {
 }
 
 // Lock implements Store.
-func (s *FileStore) Lock(ctx context.Context, id, name string) (func() error, error) {
-	return lockFile(ctx, filepath.Join(s.dir, digest(id)+"."+digest(name)+".lock"))
+func (s *FileStore) Lock(ctx context.Context, id, name string) (context.Context, func() error, error) {
+	unlock, err := lockFile(ctx, filepath.Join(s.dir, digest(id)+"."+digest(name)+".lock"))
+	if err != nil {
+		return nil, nil, err
+	}
+	// flock 不会丢失，原样返回 ctx。
+	return ctx, unlock, nil
 }
 
 // scan 读取文件中 start 偏移之后的完整行，start 为 0 时校验文件头。

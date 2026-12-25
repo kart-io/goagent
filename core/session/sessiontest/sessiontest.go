@@ -107,8 +107,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 				return st
 			}
 			leases = &storetest.Leases{
-				NoLossCancel: true,
-				TTL:          l.TTL,
+				TTL: l.TTL,
 				Expire: func(t *testing.T, s durable.Store, id string) {
 					l.Expire(t, find(t, s), durableSession, session.DurableLockName(id))
 				},
@@ -124,6 +123,23 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 			return da, db
 		}, storetest.Options{Leases: leases})
 	})
+	if l := opts.Leases; l != nil {
+		t.Run("会话锁租约与对话Fencing", func(t *testing.T) {
+			for _, c := range []struct {
+				name string
+				run  func(*testing.T, *Leases, session.Store, session.Store)
+			}{
+				{"会话锁丢失取消lockCtx", testSessionLockLossCancelsContext},
+				{"接管后旧持有者追加对话事件被拒", testSessionConversationFencing},
+				{"同进程旧持有者令牌不放行对话追加", testSessionSameProcessConversationFencing},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					a, b := newPair(t)
+					c.run(t, l, a, b)
+				})
+			}
+		})
+	}
 }
 
 func user(t *testing.T, text string) session.Event {
@@ -398,7 +414,7 @@ func lock(t *testing.T, s session.Store, id, name string) func() {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	unlock, err := s.Lock(ctx, id, name)
+	_, unlock, err := s.Lock(ctx, id, name)
 	require.NoError(t, err)
 	return func() { require.NoError(t, unlock()) }
 }
@@ -407,7 +423,7 @@ func requireBlocked(t *testing.T, s session.Store, id, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	unlock, err := s.Lock(ctx, id, name)
+	_, unlock, err := s.Lock(ctx, id, name)
 	if err == nil {
 		_ = unlock()
 	}
@@ -423,6 +439,76 @@ func testLock(t *testing.T, a, b session.Store) {
 	lock(t, b, "t", "x")()
 	unlock()
 	lock(t, b, "s", "x")()
+}
+
+func testSessionLockLossCancelsContext(t *testing.T, l *Leases, a, b session.Store) {
+	ctxA, unlockA, err := a.Lock(context.Background(), "s", "writer")
+	require.NoError(t, err)
+	l.Expire(t, a, "s", "writer")
+	lockCtxB, cancelB := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelB()
+	_, unlockB, err := b.Lock(lockCtxB, "s", "writer")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, unlockB()) }()
+	select {
+	case <-ctxA.Done():
+		require.ErrorIs(t, context.Cause(ctxA), durable.ErrLeaseLost)
+	case <-time.After(l.TTL):
+		t.Fatal("会话锁被接管后旧持有者的 lockCtx 未取消")
+	}
+	require.NoError(t, unlockA())
+}
+
+func testSessionConversationFencing(t *testing.T, l *Leases, a, b session.Store) {
+	ctxA, unlockA, err := a.Lock(context.Background(), "s", "writer")
+	require.NoError(t, err)
+	recA, _, err := session.OpenRecorder(ctxA, a, "s")
+	require.NoError(t, err)
+
+	l.Expire(t, a, "s", "writer")
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWait()
+	ctxB, unlockB, err := b.Lock(waitCtx, "s", "writer")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, unlockB()) }()
+	recB, _, err := session.OpenRecorder(ctxB, b, "s")
+	require.NoError(t, err)
+
+	// 旧持有者在新持有者写入之前抢先追加（即使脱离取消），仍必须因令牌失效被拒。
+	_, err = recA.Append(context.WithoutCancel(ctxA), user(t, "stale"))
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
+
+	_, err = recB.Append(ctxB, user(t, "fresh"))
+	require.NoError(t, err)
+	require.NoError(t, unlockA())
+
+	events := read(t, b, "s", 0)
+	require.Len(t, events, 1)
+	require.Contains(t, string(events[0].Data), "fresh")
+	require.NotContains(t, string(events[0].Data), "stale")
+}
+
+func testSessionSameProcessConversationFencing(t *testing.T, l *Leases, a, b session.Store) {
+	ctx1, unlock1, err := a.Lock(context.Background(), "s", "writer")
+	require.NoError(t, err)
+	l.Expire(t, a, "s", "writer")
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelWait()
+	_, unlockB, err := b.Lock(waitCtx, "s", "writer")
+	require.NoError(t, err)
+	require.NoError(t, unlockB())
+
+	requireBlocked(t, a, "s", "writer")
+	_, err = a.Append(context.WithoutCancel(ctx1), "s", 0, user(t, "stale"))
+	require.ErrorIs(t, err, durable.ErrLeaseLost)
+	require.NoError(t, unlock1())
+
+	ctx2, unlock2, err := a.Lock(context.Background(), "s", "writer")
+	require.NoError(t, err)
+	_, err = a.Append(ctx2, "s", 0, user(t, "fresh"))
+	require.NoError(t, err)
+	require.NoError(t, unlock2())
+	require.Len(t, read(t, b, "s", 0), 1)
 }
 
 func testAppendAll(t *testing.T, ba session.BatchAppender, a, b session.Store) {

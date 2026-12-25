@@ -55,9 +55,9 @@ func RunHistoryConformance(t *testing.T, newReader func(t *testing.T) (mg.Histor
 	// turn/end 带遮蔽区间；读取方必须原样返回，否则调用方判断不了哪些事件被撤销。
 	events[3].Surface = &session.Surface{Start: 1, End: 3}
 	// 快照事件受持久运行锁保护，写入时必须持有对应的锁。
-	unlock, err := sessions.Lock(ctx, id, session.DurableLockName(""))
+	lockCtx, unlock, err := sessions.Lock(ctx, id, session.DurableLockName(""))
 	require.NoError(t, err)
-	last, err := sessions.Append(ctx, id, 0, events...)
+	last, err := sessions.Append(lockCtx, id, 0, events...)
 	require.NoError(t, err)
 	require.NoError(t, unlock())
 	require.EqualValues(t, len(types), last)

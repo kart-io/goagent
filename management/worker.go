@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -798,10 +799,14 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			w.report("finish", e)
 		}
 	}()
-	inspectionCtx, inspectionCancel := w.persistCtx(ctx)
-	defer inspectionCancel()
-	var err error
-	unlock, err = w.s.cfg.Sessions.Lock(inspectionCtx, se.LogID, "management/execution")
+	acquireCtx, acquireCancel := context.WithCancel(ctx)
+	defer acquireCancel()
+	acquireTimer := time.AfterFunc(w.s.cfg.Limits.PersistTimeout, acquireCancel)
+	lockCtx, lockUnlock, err := w.s.cfg.Sessions.Lock(acquireCtx, se.LogID, "management/execution")
+	if !acquireTimer.Stop() && err == nil {
+		_ = lockUnlock()
+		err = fmt.Errorf("%w: %w", durable.ErrLockUnavailable, context.DeadlineExceeded)
+	}
 	if err != nil {
 		runErr = err
 		// 崩溃进程的租约过期前锁不可用；此时尚未执行任何步骤，按阻塞重排而非终结任务。
@@ -810,6 +815,10 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		}
 		return
 	}
+	unlock = lockUnlock
+	ctx = lockCtx
+	inspectionCtx, inspectionCancel := w.persistCtx(ctx)
+	defer inspectionCancel()
 	cached, err := loadOutcome(inspectionCtx, j, t, v.ConfigHash)
 	if err == nil && (cached.Outcome == "completed" || cached.Outcome == "failed" || cached.Outcome == "canceled") {
 		result = cached

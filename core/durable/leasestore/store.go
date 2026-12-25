@@ -194,7 +194,8 @@ func lockUnavailable(ctx context.Context) error {
 // release through OnError and still returns nil; the lease then blocks this ID,
 // in this process too, until it expires after LeaseTTL.
 func (s *Store) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
-	return s.lock(ctx, "", id, true)
+	lockCtx, _, unlock, err := s.lockLease(ctx, "", id)
+	return lockCtx, unlock, err
 }
 
 // Load implements durable.Store.
@@ -236,8 +237,8 @@ func (s *Store) leaveGate(k string, g *gate, held bool) {
 	}
 }
 
-// lock 的 bound 为 true 时返回随租约取消的 ctx，否则原样返回 ctx。
-func (s *Store) lock(ctx context.Context, ns, id string, bound bool) (context.Context, func() error, error) {
+// lockLease 获取租约并返回随租约丢失取消的 lockCtx、本次租约令牌与解锁函数。
+func (s *Store) lockLease(ctx context.Context, ns, id string) (context.Context, Lease, func() error, error) {
 	s.mu.Lock()
 	closed := s.closed
 	if !closed {
@@ -245,38 +246,38 @@ func (s *Store) lock(ctx context.Context, ns, id string, bound bool) (context.Co
 	}
 	s.mu.Unlock()
 	if closed {
-		return nil, nil, ErrClosed
+		return nil, Lease{}, nil, ErrClosed
 	}
-	lockCtx, unlock, err := s.acquire(ctx, ns, id, bound)
+	lockCtx, l, unlock, err := s.acquire(ctx, ns, id)
 	if err != nil {
 		s.holders.Done()
 	}
 	// 嵌套加锁时 ctx 可能来自已丢失的外层锁。
-	return lockCtx, unlock, durable.JoinLeaseLost(ctx, err)
+	return lockCtx, l, unlock, durable.JoinLeaseLost(ctx, err)
 }
 
-func (s *Store) acquire(ctx context.Context, ns, id string, bound bool) (context.Context, func() error, error) {
+func (s *Store) acquire(ctx context.Context, ns, id string) (context.Context, Lease, func() error, error) {
 	k := key(ns, id)
 	g := s.enterGate(k)
 	select {
 	case g.sem <- struct{}{}:
 	case <-s.closing:
 		s.leaveGate(k, g, false)
-		return nil, nil, ErrClosed
+		return nil, Lease{}, nil, ErrClosed
 	case <-ctx.Done():
 		s.leaveGate(k, g, false)
-		return nil, nil, lockUnavailable(ctx)
+		return nil, Lease{}, nil, lockUnavailable(ctx)
 	}
 	for {
 		select {
 		case <-s.closing:
 			s.leaveGate(k, g, true)
-			return nil, nil, ErrClosed
+			return nil, Lease{}, nil, ErrClosed
 		default:
 		}
 		if ctx.Err() != nil {
 			s.leaveGate(k, g, true)
-			return nil, nil, lockUnavailable(ctx)
+			return nil, Lease{}, nil, lockUnavailable(ctx)
 		}
 		l := Lease{NS: ns, ID: id, Token: crand.Text()}
 		start := time.Now()
@@ -284,9 +285,9 @@ func (s *Store) acquire(ctx context.Context, ns, id string, bound bool) (context
 		if err != nil {
 			s.leaveGate(k, g, true)
 			if ctx.Err() != nil {
-				return nil, nil, lockUnavailable(ctx)
+				return nil, Lease{}, nil, lockUnavailable(ctx)
 			}
-			return nil, nil, err
+			return nil, Lease{}, nil, err
 		}
 		if ok {
 			h := &hold{lease: l, renew: true}
@@ -298,19 +299,17 @@ func (s *Store) acquire(ctx context.Context, ns, id string, bound bool) (context
 				s.release(l)
 				s.leaveGate(k, g, true)
 				if closed {
-					return nil, nil, ErrClosed
+					return nil, Lease{}, nil, ErrClosed
 				}
-				return nil, nil, lockUnavailable(ctx)
+				return nil, Lease{}, nil, lockUnavailable(ctx)
 			}
-			lockCtx := ctx
-			if bound {
-				lockCtx, h.cancel = context.WithCancelCause(ctx)
-				h.deadline = start.Add(s.validity())
-				h.timer = time.AfterFunc(time.Until(h.deadline), func() { s.expire(k, h) })
-			}
+			lockCtx, cancel := context.WithCancelCause(ctx)
+			h.cancel = cancel
+			h.deadline = start.Add(s.validity())
+			h.timer = time.AfterFunc(time.Until(h.deadline), func() { s.expire(k, h) })
 			s.owners[k] = h
 			s.mu.Unlock()
-			return lockCtx, s.unlocker(k, g, h), nil
+			return lockCtx, l, s.unlocker(k, g, h), nil
 		}
 		// #nosec G404 -- 轮询抖动，与安全无关
 		wait := s.cfg.PollInterval + rand.N(s.cfg.PollInterval+1)
@@ -318,10 +317,10 @@ func (s *Store) acquire(ctx context.Context, ns, id string, bound bool) (context
 		case <-time.After(wait):
 		case <-s.closing:
 			s.leaveGate(k, g, true)
-			return nil, nil, ErrClosed
+			return nil, Lease{}, nil, ErrClosed
 		case <-ctx.Done():
 			s.leaveGate(k, g, true)
-			return nil, nil, lockUnavailable(ctx)
+			return nil, Lease{}, nil, lockUnavailable(ctx)
 		}
 	}
 }
@@ -495,6 +494,29 @@ func (s *Store) saveAll(ctx context.Context, ns string, writes []durable.Write) 
 	return err
 }
 
+// finishFences 在带租约校验的写操作返回后，按结果同步推后本地有效期或立即取消已丢失租约。
+func (s *Store) finishFences(leases []Lease, start time.Time, err error) {
+	if len(leases) == 0 {
+		return
+	}
+	lost := errors.Is(err, durable.ErrLeaseLost)
+	if err != nil && !lost {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range leases {
+		k, h, ok := s.ownedLocked(l)
+		switch {
+		case !ok:
+		case lost:
+			s.loseLocked(k, h, false)
+		default:
+			s.extendLocked(h, start)
+		}
+	}
+}
+
 // scope 是 Store 的作用域，与根 Store 共享进程内闸门、持有表与续约。
 type scope struct {
 	root *Store
@@ -506,7 +528,8 @@ type scope struct {
 func (s *Store) Scope(name string) durable.Store { return &scope{root: s, ns: ScopeNS(name)} }
 
 func (c *scope) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
-	return c.root.lock(ctx, c.ns, id, true)
+	lockCtx, _, unlock, err := c.root.lockLease(ctx, c.ns, id)
+	return lockCtx, unlock, err
 }
 
 func (c *scope) Load(ctx context.Context, id string) (*durable.Snapshot, error) {

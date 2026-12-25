@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`multiagent.AgentStep` 显式要求 `IsolationPolicy`（G-11，`multiagent` 实验包）**：签名由 `AgentStep(name, agent, in, out)` 调整为 `AgentStep(name, agent, policy IsolationPolicy, in, out)`。即使传入零值 `IsolationPolicy{}`，每次节点访问仍经 `IsolateMember` 将节点名追加到 `Principal.DelegationChain`（与 `HandoffTools` 保持一致）；继续叠加 `IsolatedStep` 计算动态 `scopeOf` 时不会重复追加委托链。
 - **补充治理与拓扑边界文档（G-11、K-03、K-04）**：在 `docs/guides/MULTI_AGENT_PATTERNS{,_CN}.md` 增加 `AgentStep` 与 `HandoffTools` 治理差异表，并在 `workflow/README{,_CN}.md` 与 `docs/guides/AGENT_COMPOSITION{,_CN}.md` 明确持久并行 Agent 分支终态模型失败的恢复边界（K-03）及 `Handle` 仅作用于直接运行的 `ConfigurableAgent`（K-04）。
 
+### 破坏性变更（`core/session`、`core/durable/leasestore`、`core/durable/storetest`、`management`）：会话锁返回可取消 `lockCtx` 与对话事件 fencing（D-05、D-01、D-03）
+
+- **`core/session.Store.Lock` 签名升级（D-05）**：由 `Lock(ctx, id, name) (unlock func() error, err error)` 改为 `Lock(ctx, id, name) (lockCtx context.Context, unlock func() error, err error)`，与 `durable.Store.Lock` 语义完全对齐；`MemoryStore`、`FileStore`、`leasestore.SessionStore` 及 `management` / `testing/replay` 调用点同步更新。迁移：接收三返回值并向下游传递 `lockCtx`。
+- **会话锁丢失取消旧执行者并删除 `NoLossCancel`（D-01）**：`leasestore.SessionStore.Lock` 统一登记本地有效期并在租约丢失时以 `durable.ErrLeaseLost` 取消 `lockCtx`，`session.DurableStore.Lock` 直接透传该 `lockCtx`；删除 `storetest.Leases.NoLossCancel`，会话支撑的 `DurableStore` 与原生 `durable.Store` 运行完全相同的租约丢失一致性套件。`management.Worker` 获取 `"management/execution"` 会话锁时以 `PersistTimeout` 限制等待获取时长，但令 `lockCtx` 跟随任务生命周期并在丢租约时取消运行。
+- **对话事件写入带租约 token fencing（D-03）**：`leasestore.SessionStore.Lock` 将所持租约令牌绑定到 `lockCtx`，`Append` / `AppendAll` 自动校验并把会话租约并入 `EventBatch.Fences` 随后端事务原子校验；租约被接管后，旧持有者经 `Recorder.Append` 或 `Store.Append` 抢先写入对话事件（即使使用 `context.WithoutCancel(lockCtx)`）均返回 `durable.ErrLeaseLost`，不再污染会话历史或使新持有者遇到 `ErrSessionConflict`。`sessiontest.Run` 新增三项会话租约与对话 fencing 一致性用例。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

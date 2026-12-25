@@ -37,8 +37,6 @@ type Leases struct {
 	Expire func(t *testing.T, s durable.Store, id string)
 	// Crash 使 s 停止全部续约且不释放任何租约，模拟进程崩溃。
 	Crash func(t *testing.T, s durable.Store)
-	// NoLossCancel 为真表示锁来自会话锁，租约丢失时不取消 Lock 返回的 ctx。
-	NoLossCancel bool
 }
 
 // blockedWait 是判定 Lock 处于等待状态所用的时长。
@@ -98,12 +96,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b durable.Store), opts Opt
 			{"同进程旧持有者不放行新持有者", testSameProcessFencing},
 			{"过期未接管时仍可写入", testExpiredNotTaken},
 			{"批量写入按租约全部拒绝", testSaveAllFencing},
-		}
-		if !l.NoLossCancel {
-			leaseCases = append(leaseCases, struct {
-				name string
-				run  func(*testing.T, *Leases, durable.Store, durable.Store)
-			}{"丢失租约后取消锁ctx", testLossCancelsContext})
+			{"丢失租约后取消锁ctx", testLossCancelsContext},
 		}
 		for _, c := range leaseCases {
 			t.Run(c.name, func(t *testing.T) {
