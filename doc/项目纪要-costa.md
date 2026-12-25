@@ -10,6 +10,9 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-25-2026 18:40:20] H-08/H-07 处理方式｜背景：用户要求按 H-08→H-07→H-13→H-02 顺序处理，代码在姊妹仓库｜结论：在各仓库临时工作树建分支并开 PR（不合并）：contrib#38（go.mod tidy + GOWORK=off CI 作业）、harness#13（check_api_compat.sh + CI；首个 tag 属发版决定，未打）｜来源：AI
+- [12-25-2026 18:40:20] H-13 设计｜背景：linter 撤销无法区分 linter 自改与外部写入，现有测试 TestLinterUndoEdgeCases 约定 linter 自改后失败也要撤销｜结论：可配置，默认保守（内容与写入时不一致则不覆盖、拒绝并保留改动记录），新增 WithLinterRewrites 选项保留原无条件撤销行为｜来源：用户
+- [12-25-2026 18:40:20] H-02 设计｜背景：结束前验证门禁取自进程内 Changes()，重启后为空｜结论：把写类改动记录持久化（Checkpointed 的 Changes），重启后恢复；不改用 git status；命令造成的改动仍不覆盖（已声明限制）｜来源：用户
 - [12-25-2026 18:35:24] H-02~H-13 复核结论｜背景：H-02~H-13 的代码在 goagent-harness/contrib/examples（本机副本均落后，已 fetch，以 origin 最新提交为准：harness 35f8383、contrib f2ef3ea、examples 12993b3）｜结论：12 项在最新代码中全部仍成立，无一已修；H-08 本次 GOWORK=off 实测 integration/distributedmemory 与 management 两个模块报 go.mod 需更新（审计只记了前者）；这些问题不在本仓库，修复需在姊妹仓库做｜来源：AI
 - [12-25-2026 18:18:21] issue #72 修复｜背景：推送后 CI 覆盖率门禁失败（core/observe 90.9%<94%、mcp/remote 84.9%<85%），夜间构建基准失败（builder BenchmarkModelCacheVersion 缺 MaxIterations，自 12-24 起在远端旧提交上已失败）｜结论：补 trace/SetPolicy/Meta 单测、基准加 MaxIterations:3；教训：推送前须在本地跑覆盖率门禁（scripts/coveragecheck）与 `go test -bench` 冒烟，仅跑 race 测试不够｜来源：AI
 - [12-25-2026 16:09:51] 一致性核对口径｜背景：审计文档是 v0.80.0 快照（无任何状态标记），未推送提交按其 ID 逐项修复｜结论：以 CHANGELOG 声明 + 代码符号抽查 + verify_imports/vet/gofmt/race 测试做核对；文档回写需用户确认后再做｜来源：AI
