@@ -13,6 +13,9 @@ import (
 )
 
 // 嵌入接口只用来构造类型，测试不会调用其方法。
+// nilCtx 是函数明确容忍的 nil 上下文；用变量而不是字面量 nil，避免触发 SA1012。
+var nilCtx context.Context
+
 type plainTool struct{ interfaces.Tool }
 
 type dispatchedTool struct{ interfaces.Tool }
@@ -29,8 +32,8 @@ func (w wrapperTool) GoAgentTransparentUnwrap(DispatchedToken) interfaces.Tool {
 func TestWithIgnoresNilInputs(t *testing.T) {
 	base := context.Background()
 	require.Equal(t, base, With(base, nil))
-	require.Nil(t, With(nil, struct{}{}))
-	_, ok := Find[interface{ RunID() string }](nil)
+	require.Nil(t, With(nilCtx, struct{}{}))
+	_, ok := Find[interface{ RunID() string }](nilCtx)
 	require.False(t, ok)
 	_, ok = Find[interface{ RunID() string }](base)
 	require.False(t, ok)
@@ -51,7 +54,7 @@ func TestMergeTaintSortsDedupsAndTrims(t *testing.T) {
 }
 
 func TestInheritedTaintUnionsAndCopies(t *testing.T) {
-	require.Nil(t, InheritedTaint(nil))
+	require.Nil(t, InheritedTaint(nilCtx))
 	base := context.Background()
 	require.Nil(t, InheritedTaint(base))
 	require.Equal(t, base, WithInheritedTaint(base, nil), "空标签不应新建上下文层")
@@ -65,7 +68,7 @@ func TestInheritedTaintUnionsAndCopies(t *testing.T) {
 }
 
 func TestCurrentTaintCombinesBaselineAndRecorder(t *testing.T) {
-	require.Nil(t, CurrentTaint(nil))
+	require.Nil(t, CurrentTaint(nilCtx))
 	require.Nil(t, CurrentTaint(context.Background()))
 
 	ctx := WithInheritedTaint(context.Background(), []string{"基线"})
@@ -110,7 +113,7 @@ type sessionView struct{ id string }
 func (s sessionView) SessionID() string { return s.id }
 
 func TestSessionIDPrefersExplicitBinding(t *testing.T) {
-	require.Empty(t, SessionID(nil))
+	require.Empty(t, SessionID(nilCtx))
 	require.Empty(t, SessionID(context.Background()))
 
 	withView := With(context.Background(), sessionView{id: "来自视图"})
@@ -141,7 +144,7 @@ func TestReportPanicReachesReporter(t *testing.T) {
 
 	// 没有上报器、nil ctx、nil 错误都不报也不 panic。
 	ReportPanic(context.Background(), "a", "b", pe)
-	ReportPanic(nil, "a", "b", pe)
+	ReportPanic(nilCtx, "a", "b", pe)
 	ReportPanic(ctx, "a", "b", nil)
 	require.Len(t, got, 1)
 
