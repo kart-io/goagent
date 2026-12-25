@@ -87,6 +87,7 @@
       background-image:
         radial-gradient(ellipse 80% 45% at 50% -10%, var(--accent-blue-soft), transparent 70%);
       background-repeat: no-repeat;
+      overflow-x: clip;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -271,6 +272,7 @@
       background: var(--bg-code);
       border: 1px solid var(--border-hairline);
       color: var(--accent-blue);
+      overflow-wrap: anywhere;
     }
 
     .section-head {
@@ -446,14 +448,14 @@
     }
 
     .diagram-scroll {
-      overflow-x: auto;
+      overflow: visible;
       padding-block: 6px;
     }
 
     .arch-svg {
       display: block;
       inline-size: 100%;
-      min-inline-size: 720px;
+      max-inline-size: 100%;
       block-size: auto;
     }
 
@@ -600,9 +602,8 @@
        9. Responsive Tables (modern-web-guidance compliant)
        ============================================================ */
     .table-wrapper {
-      overflow: auto;
+      overflow: clip;
       max-inline-size: 100%;
-      max-block-size: min(560px, 80vh);
       container-type: inline-size;
       border: 1px solid var(--border-hairline);
       border-radius: var(--radius-md);
@@ -632,37 +633,29 @@
       border-block-end: 1px solid var(--border-hairline);
     }
 
-    thead {
-      position: sticky;
-      inset-block-start: 0;
-      z-index: 2;
-    }
-
     thead th {
       background: var(--bg-subtle);
       color: var(--text-primary);
       font-weight: 700;
-      padding: 12px 16px;
+      padding: 12px 14px;
       border-block-end: 1px solid var(--border-strong);
-      white-space: nowrap;
+      text-wrap: balance;
     }
 
     tbody th,
     tbody td {
-      padding: 13px 16px;
+      padding: 13px 14px;
       border-block-end: 1px solid var(--border-hairline);
       vertical-align: top;
       color: var(--text-secondary);
+      overflow-wrap: break-word;
     }
 
     tbody th {
-      position: sticky;
-      inset-inline-start: 0;
-      z-index: 1;
       background: var(--bg-surface);
       color: var(--text-primary);
       font-weight: 700;
-      white-space: nowrap;
+      min-inline-size: 112px;
     }
 
     tbody tr:last-child th,
@@ -734,7 +727,7 @@
       color: var(--text-primary);
     }
 
-    @container (width < 640px) {
+    @container (width < 760px) {
       table, thead, tbody, tr, th, td {
         display: block;
       }
@@ -751,11 +744,9 @@
       }
 
       tbody th {
-        position: sticky;
-        inset-block-start: 0;
-        z-index: 2;
         background: var(--bg-subtle);
         white-space: normal;
+        min-inline-size: 0;
         border-block-end: 1px solid var(--border-hairline);
       }
 
@@ -1005,6 +996,7 @@
 
       <nav class="nav-links" aria-label="页面导航">
         <a href="#architecture">总体架构</a>
+        <a href="#flows">使用流程</a>
         <a href="#philosophy">设计思想</a>
         <a href="#problems">解决的问题</a>
         <a href="#comparison">框架对比</a>
@@ -1191,12 +1183,93 @@
         </div>
       </div>
 
-      <!-- 1.2 Four-Repo Ecosystem Table -->
+      <!-- 1.2 Four-Repo Ecosystem Diagram & Table -->
       <div class="panel">
-        <h3 class="panel-title">四仓库生态边界（单向依赖：Examples 示例 → Harness 装配 / Contrib 适配 → GoAgent 内核）</h3>
+        <h3 class="panel-title">四仓库生态依赖拓扑与边界</h3>
         <p class="panel-sub">
-          核心原则是<strong>机制进内核、策略进 Harness（策略装配层）、三方后端进 Contrib（生态适配层）、场景进 Examples（示例层）</strong>。<code>goagent</code> 绝对不反向导入任何兄弟仓库或数据库驱动（如 Postgres 驱动 <code>pgx</code>）。
+          核心原则是<strong>机制进内核、策略进 Harness（策略装配层）、三方后端进 Contrib（生态适配层）、场景进 Examples（示例层）</strong>。依赖严格单向流动，<code>goagent</code> 绝对不反向导入任何兄弟仓库或数据库驱动（如 Postgres 驱动 <code>pgx</code>）。
         </p>
+
+        <div class="diagram-scroll" style="margin-block-end: 18px;">
+          <svg class="arch-svg" viewBox="0 0 960 256" role="img" aria-label="GoAgent 四仓库生态单向依赖架构图">
+            <defs>
+              <marker id="arrow-repo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+              </marker>
+            </defs>
+
+            <!-- goagent-examples -->
+            <g>
+              <rect x="16" y="54" width="196" height="148" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-amber)" stroke-width="1.6" />
+              <text x="114" y="82" text-anchor="middle" font-size="13" font-weight="750" fill="var(--accent-amber)">goagent-examples</text>
+              <text x="114" y="102" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">业务示例与评测层</text>
+              <text x="114" y="128" text-anchor="middle" font-size="11" fill="var(--text-secondary)">· DevOps / 客服 / 退款恢复</text>
+              <text x="114" y="148" text-anchor="middle" font-size="11" fill="var(--text-secondary)">· 真实大模型评测脚本</text>
+              <text x="114" y="168" text-anchor="middle" font-size="11" fill="var(--text-secondary)">· 评测任务集与历史基线</text>
+              <text x="114" y="190" text-anchor="middle" font-size="10" fill="var(--text-muted)">消费者（不沉淀内核机制）</text>
+            </g>
+
+            <!-- goagent-harness -->
+            <g>
+              <rect x="278" y="16" width="256" height="102" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-violet)" stroke-width="1.6" />
+              <text x="406" y="42" text-anchor="middle" font-size="13" font-weight="750" fill="var(--accent-violet)">goagent-harness</text>
+              <text x="406" y="61" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">策略模板与产品装配层</text>
+              <text x="406" y="82" text-anchor="middle" font-size="11" fill="var(--text-secondary)">preset · planning · loopdetect · 编码工具</text>
+              <text x="406" y="101" text-anchor="middle" font-size="11" fill="var(--text-secondary)">托管沙箱（Sandbox）· 会话提权 · 副作用队列</text>
+            </g>
+
+            <!-- goagent-contrib -->
+            <g>
+              <rect x="278" y="138" width="256" height="102" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-emerald)" stroke-width="1.6" />
+              <text x="406" y="164" text-anchor="middle" font-size="13" font-weight="750" fill="var(--accent-emerald)">goagent-contrib</text>
+              <text x="406" y="183" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-primary)">外部后端与协议适配（每后端一模块）</text>
+              <text x="406" y="204" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Postgres pgstore · pgvector · Qdrant</text>
+              <text x="406" y="223" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Redis 缓存 · 检索器 · 文档加载器 · 数据库工具</text>
+            </g>
+
+            <!-- goagent Kernel -->
+            <g>
+              <rect x="602" y="16" width="342" height="224" rx="12" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="2" />
+              <text x="773" y="44" text-anchor="middle" font-size="14" font-weight="800" fill="var(--accent-blue)">goagent（核心执行内核 Kernel）</text>
+              <text x="773" y="65" text-anchor="middle" font-size="11.5" fill="var(--text-secondary)">24 个稳定核心包 + 孵化实验区（memory / management）</text>
+
+              <rect x="620" y="80" width="146" height="44" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)" />
+              <text x="693" y="99" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">builder &amp; execution</text>
+              <text x="693" y="115" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">声明式装配 · 原生循环</text>
+
+              <rect x="780" y="80" width="146" height="44" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)" />
+              <text x="853" y="99" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">tools.Dispatcher</text>
+              <text x="853" y="115" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">授权 · 污点 · 管线准入</text>
+
+              <rect x="620" y="134" width="146" height="44" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)" />
+              <text x="693" y="153" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">core/durable &amp; session</text>
+              <text x="693" y="169" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">账本回放 · 租约栅栏</text>
+
+              <rect x="780" y="134" width="146" height="44" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)" />
+              <text x="853" y="153" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text-primary)">workflow &amp; budget</text>
+              <text x="853" y="169" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">持久图 · HITL · 根预算</text>
+
+              <rect x="620" y="192" width="306" height="32" rx="7" fill="var(--accent-rose-soft)" stroke="var(--accent-rose)" stroke-width="1" />
+              <text x="773" y="212" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent-rose)">apicheck AST 门禁：严禁反向导入兄弟仓及 pgx 驱动</text>
+            </g>
+
+            <!-- Dependency Arrows -->
+            <g stroke="var(--text-secondary)" stroke-width="1.6" fill="none" color="var(--text-secondary)" marker-end="url(#arrow-repo)">
+              <!-- examples -> harness -->
+              <path d="M 212 96 L 275 68" />
+              <!-- examples -> contrib -->
+              <path d="M 212 158 L 275 186" />
+              <!-- examples -> goagent (straight through gap) -->
+              <path d="M 212 128 L 598 128" stroke-dasharray="4 3" />
+              <!-- harness -> goagent -->
+              <path d="M 534 68 L 598 92" />
+              <!-- contrib -> goagent -->
+              <path d="M 534 188 L 598 162" />
+            </g>
+            <text x="566" y="122" text-anchor="middle" font-size="10" fill="var(--text-muted)">单向依赖</text>
+          </svg>
+        </div>
+
         <div tabindex="0" role="region" aria-labelledby="repo-table-caption" class="table-wrapper">
           <table class="repo-table">
             <caption id="repo-table-caption">GoAgent 四仓库职责与边界对照表</caption>
@@ -1296,10 +1369,241 @@
       </div>
     </section>
 
-    <!-- ==================== 2. DESIGN PHILOSOPHIES ==================== -->
+    <!-- ==================== 2. USAGE & EXECUTION FLOWS ==================== -->
+    <section id="flows" aria-labelledby="flows-heading">
+      <div class="section-head">
+        <div class="section-kicker">02 · 使用与运行流程（Usage &amp; Execution Flows）</div>
+        <h2 class="section-title" id="flows-heading">从宿主接入到生产容错的全过程流程图</h2>
+        <p class="section-desc">
+          下面两张流程图分别展示：<strong>① 开发者如何从零装配并运行一次完整的 Agent 工具循环</strong>，以及<strong>② 生产遇到人工审批挂起、进程 OOM 崩溃或多实例接管时的恢复与防脑裂时序</strong>。
+        </p>
+      </div>
+
+      <!-- Flow 1: Host Integration & Main Loop -->
+      <div class="panel">
+        <h3 class="panel-title">流程图 ① · 宿主接入、构建校验与原生工具循环全流程</h3>
+        <p class="panel-sub">
+          上半区为<strong>宿主启动/请求装配期</strong>（资源注入与构建校验一次完成）；下半区为<strong>运行期统一主循环</strong>（<code>Invoke</code> / <code>Stream</code> / <code>Handle</code> 同源执行，所有工具经 <code>Dispatcher</code> 受控调度）。
+        </p>
+        <div class="diagram-scroll">
+          <svg class="arch-svg" viewBox="0 0 980 442" role="img" aria-label="宿主接入与 Agent 原生工具循环全流程图">
+            <defs>
+              <marker id="arrow-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+              </marker>
+            </defs>
+
+            <!-- Stage 1 Container -->
+            <rect x="12" y="12" width="956" height="120" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.2" />
+            <text x="28" y="34" font-size="12" font-weight="750" fill="var(--accent-blue)">阶段一 · 宿主装配与构建期（Host Setup &amp; Build）</text>
+
+            <!-- Step 1 -->
+            <rect x="26" y="48" width="206" height="68" rx="9" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.5" />
+            <text x="129" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">1. 宿主创建并绑定资源</text>
+            <text x="129" y="90" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">Store / Budget / Clock</text>
+            <text x="129" y="106" text-anchor="middle" font-size="10.5" fill="var(--accent-blue)">→ execution.NewScope</text>
+
+            <!-- Step 2 -->
+            <rect x="266" y="48" width="212" height="68" rx="9" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="372" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">2. 注册工具与治理策略</text>
+            <text x="372" y="90" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">tools.Registry → Dispatcher</text>
+            <text x="372" y="106" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">配置授权 / 审批 / 风险覆写</text>
+
+            <!-- Step 3 -->
+            <rect x="512" y="48" width="206" height="68" rx="9" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="615" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">3. 声明式装配 Spec</text>
+            <text x="615" y="90" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">ConfigureSpec + builder.Build</text>
+            <text x="615" y="106" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">挂载 Offload / Compaction</text>
+
+            <!-- Step 4 -->
+            <rect x="752" y="48" width="202" height="68" rx="9" fill="var(--bg-surface)" stroke="var(--accent-rose)" stroke-width="1.5" />
+            <text x="853" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-rose)">4. 构建期防呆强校验</text>
+            <text x="853" y="90" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">钩子冲突 · 裸工具只读确认</text>
+            <text x="853" y="106" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">禁缓存包在 Dispatcher 外</text>
+
+            <!-- Stage 2 Container -->
+            <rect x="12" y="154" width="956" height="274" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-violet)" stroke-width="1.2" />
+            <text x="28" y="177" font-size="12" font-weight="750" fill="var(--accent-violet)">阶段二 · 运行期统一执行循环（Invoke / Stream / Handle 同源执行）</text>
+
+            <!-- Step 5 -->
+            <rect x="26" y="200" width="186" height="74" rx="9" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.5" />
+            <text x="119" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">5. 步前治理 PreStep</text>
+            <text x="119" y="240" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">记忆召回 · 结果卸载 Offload</text>
+            <text x="119" y="257" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">锚点压缩 · RequestBudget</text>
+
+            <!-- Step 6 -->
+            <rect x="246" y="200" width="188" height="74" rx="9" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.5" />
+            <text x="340" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">6. 请求大模型（LLM）</text>
+            <text x="340" y="240" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">durable.Do 记账 model/turn/N</text>
+            <text x="340" y="257" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">瞬时失败 → RequestError 重试</text>
+
+            <!-- Decision -->
+            <rect x="468" y="202" width="136" height="70" rx="35" fill="var(--accent-amber-soft)" stroke="var(--accent-amber)" stroke-width="1.8" />
+            <text x="536" y="232" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-amber)">响应是否包含</text>
+            <text x="536" y="250" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-amber)">工具调用？</text>
+
+            <!-- Step 9 (No branch) -->
+            <rect x="644" y="200" width="144" height="74" rx="9" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="716" y="222" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">9. 停止检查钩子</text>
+            <text x="716" y="240" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">TurnStopping 验收</text>
+            <text x="716" y="257" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">不达标可触发续跑</text>
+
+            <!-- Step 10 (Final output) -->
+            <rect x="818" y="200" width="136" height="74" rx="9" fill="var(--accent-emerald-soft)" stroke="var(--accent-emerald)" stroke-width="1.8" />
+            <text x="886" y="222" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-emerald)">10. 落盘与输出</text>
+            <text x="886" y="240" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">同步 SessionLog 污点</text>
+            <text x="886" y="257" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">返回 AgentOutput</text>
+
+            <!-- Step 7 (Yes branch - Tool Execution) -->
+            <rect x="404" y="324" width="264" height="84" rx="9" fill="var(--bg-surface)" stroke="var(--accent-amber)" stroke-width="1.8" />
+            <text x="536" y="346" text-anchor="middle" font-size="12" font-weight="750" fill="var(--accent-amber)">7. 工具治理管线（Dispatcher / Pipeline）</text>
+            <text x="536" y="365" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">Schema 校验 → Authorization + AuthorityScope</text>
+            <text x="536" y="382" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">污点强制审批 · Guard 护栏 · 预算预留 · durable.Do</text>
+            <text x="536" y="399" text-anchor="middle" font-size="10" fill="var(--text-muted)">（只读且声明并发安全的工具支持同轮并行调用）</text>
+
+            <!-- Step 8 (Result + Taint propagation) -->
+            <rect x="114" y="324" width="234" height="84" rx="9" fill="var(--bg-surface)" stroke="var(--accent-rose)" stroke-width="1.5" />
+            <text x="231" y="346" text-anchor="middle" font-size="12" font-weight="750" fill="var(--accent-rose)">8. 结果回填与污点标记</text>
+            <text x="231" y="365" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">远端/不可信结果（含报错文本）</text>
+            <text x="231" y="382" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">一律打 trust=untrusted 污点并入上下文</text>
+            <text x="231" y="399" text-anchor="middle" font-size="10" fill="var(--text-muted)">受 MaxIterations 轮次上限硬约束</text>
+
+            <!-- Arrows -->
+            <g stroke="var(--text-secondary)" stroke-width="1.6" fill="none" color="var(--text-secondary)" marker-end="url(#arrow-flow)">
+              <!-- Stage 1 -->
+              <path d="M 232 82 L 263 82" />
+              <path d="M 478 82 L 509 82" />
+              <path d="M 718 82 L 749 82" />
+              <!-- Stage 1 -> Stage 2 -->
+              <path d="M 853 116 L 853 142 L 119 142 L 119 197" stroke="var(--accent-blue)" />
+              <!-- Stage 2 main line -->
+              <path d="M 212 237 L 243 237" />
+              <path d="M 434 237 L 465 237" />
+              <!-- No -> Step 9 -> Step 10 -->
+              <path d="M 604 237 L 641 237" stroke="var(--accent-emerald)" />
+              <path d="M 788 237 L 815 237" stroke="var(--accent-emerald)" />
+              <!-- Yes -> Step 7 -> Step 8 -> back to Step 5 -->
+              <path d="M 536 272 L 536 321" stroke="var(--accent-amber)" />
+              <path d="M 404 366 L 351 366" stroke="var(--accent-amber)" />
+              <path d="M 114 366 L 62 366 L 62 277" stroke="var(--accent-rose)" />
+            </g>
+
+            <!-- Branch Labels -->
+            <text x="622" y="229" text-anchor="middle" font-size="11" font-weight="700" fill="var(--accent-emerald)">否</text>
+            <text x="550" y="302" text-anchor="start" font-size="11" font-weight="700" fill="var(--accent-amber)">是（有工具调用）</text>
+            <text x="48" y="324" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-rose)" transform="rotate(-90 48 324)">进入下一轮</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Flow 2: Durable Recovery, HITL & Multi-Instance Fencing -->
+      <div class="panel">
+        <h3 class="panel-title">流程图 ② · 持久恢复、人工审批（HITL）与多实例防脑裂时序流程</h3>
+        <p class="panel-sub">
+          展示生产最关键的<strong>跨进程暂停与故障恢复路径</strong>：实例 A 遇到人工审批挂起或中途崩溃后，实例 B 如何安全接管、拦截旧实例抢写、回放已完成步骤，并对结果未知的写工具执行外部对账（<code>Reconcile</code>）。
+        </p>
+        <div class="diagram-scroll">
+          <svg class="arch-svg" viewBox="0 0 980 406" role="img" aria-label="持久恢复、人工审批与多实例防脑裂流程图">
+            <defs>
+              <marker id="arrow-durable" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+              </marker>
+            </defs>
+
+            <!-- Column 1: Instance A -->
+            <rect x="14" y="14" width="286" height="378" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-blue)" stroke-width="1.4" />
+            <text x="157" y="40" text-anchor="middle" font-size="13" font-weight="750" fill="var(--accent-blue)">实例 A · 首次运行与挂起 / 崩溃</text>
+
+            <rect x="30" y="58" width="254" height="54" rx="8" fill="var(--bg-surface)" stroke="var(--border-strong)" />
+            <text x="157" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">A1. 获取租约 lockCtx</text>
+            <text x="157" y="99" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">leasestore 绑定执行键与会话锁</text>
+
+            <rect x="30" y="132" width="254" height="56" rx="8" fill="var(--bg-surface)" stroke="var(--accent-emerald)" stroke-width="1.3" />
+            <text x="157" y="155" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">A2. 步骤 1：模型回合完成</text>
+            <text x="157" y="174" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">记入账本 status=completed + 污点</text>
+
+            <rect x="30" y="208" width="254" height="58" rx="8" fill="var(--bg-surface)" stroke="var(--accent-amber)" stroke-width="1.4" />
+            <text x="157" y="231" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">A3. 步骤 2：高危写工具 / 审批门</text>
+            <text x="157" y="250" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">先写 pending + 派生确定性 ExecutionKey</text>
+
+            <rect x="30" y="286" width="254" height="86" rx="8" fill="var(--accent-rose-soft)" stroke="var(--accent-rose)" stroke-width="1.6" />
+            <text x="157" y="309" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-rose)">A4. 人工审批挂起 或 OOM 崩溃</text>
+            <text x="157" y="329" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">· 审批：保存 WaitToken 快照后安全退出</text>
+            <text x="157" y="347" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">· 崩溃：操作停在 Interrupted（结果未知）</text>
+            <text x="157" y="363" text-anchor="middle" font-size="10" fill="var(--text-secondary)">（进程释放内存，不长期阻塞协程）</text>
+
+            <!-- Column 2: Storage & Lease Arbitration -->
+            <rect x="346" y="14" width="288" height="378" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.4" />
+            <text x="490" y="40" text-anchor="middle" font-size="13" font-weight="750" fill="var(--text-primary)">持久存储与租约仲裁（PG / FileStore）</text>
+
+            <rect x="362" y="64" width="256" height="74" rx="8" fill="var(--bg-surface)" stroke="var(--accent-emerald)" stroke-width="1.4" />
+            <text x="490" y="88" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-emerald)">持久账本 &amp; 检查点快照</text>
+            <text x="490" y="107" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">保存已完成步骤 JSON · 污点集合</text>
+            <text x="490" y="124" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">保存 W3C TraceParent 与审批哈希</text>
+
+            <rect x="362" y="162" width="256" height="92" rx="8" fill="var(--accent-rose-soft)" stroke="var(--accent-rose)" stroke-width="1.6" />
+            <text x="490" y="185" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-rose)">双层防脑裂（旧实例 A 复活抢写）</text>
+            <text x="490" y="205" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">① 丢租约立即取消旧 lockCtx 止损</text>
+            <text x="490" y="224" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">② EventBatch.Fences 事务原子拒收</text>
+            <text x="490" y="242" text-anchor="middle" font-size="10" fill="var(--text-secondary)">旧实例返回 ErrLeaseLost，绝不污染日志</text>
+
+            <rect x="362" y="278" width="256" height="86" rx="8" fill="var(--accent-blue-soft)" stroke="var(--accent-blue)" stroke-width="1.6" />
+            <text x="490" y="302" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-blue)">人工审批输入 / 触发重跑</text>
+            <text x="490" y="322" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">宿主校验审批人决策与编辑内容</text>
+            <text x="490" y="340" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">携带同一 RunKey 调 Resume 续跑</text>
+            <text x="490" y="356" text-anchor="middle" font-size="10" fill="var(--text-secondary)">（可由集群内任意健康实例接管）</text>
+
+            <!-- Column 3: Instance B -->
+            <rect x="680" y="14" width="286" height="378" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-emerald)" stroke-width="1.4" />
+            <text x="823" y="40" text-anchor="middle" font-size="13" font-weight="750" fill="var(--accent-emerald)">实例 B · 跨进程接管与安全续跑</text>
+
+            <rect x="696" y="58" width="254" height="56" rx="8" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.4" />
+            <text x="823" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">B1. 拿新租约 &amp; 复查权限</text>
+            <text x="823" y="99" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">复查 AuthorityScope 过期 · 挂 Span Link</text>
+
+            <rect x="696" y="132" width="254" height="56" rx="8" fill="var(--bg-surface)" stroke="var(--accent-emerald)" stroke-width="1.4" />
+            <text x="823" y="155" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-emerald)">B2. 步骤 1 直接回放（零重跑）</text>
+            <text x="823" y="174" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">命中 completed 账本，直接复原结果与污点</text>
+
+            <rect x="696" y="206" width="254" height="78" rx="8" fill="var(--bg-surface)" stroke="var(--accent-amber)" stroke-width="1.6" />
+            <text x="823" y="228" text-anchor="middle" font-size="12" font-weight="750" fill="var(--accent-amber)">B3. 步骤 2 状态判定与对账</text>
+            <text x="823" y="247" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">· 已实现 Reconcile：先查外部回执</text>
+            <text x="823" y="264" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">· 未实现对账写工具：默认 fail-closed</text>
+            <text x="823" y="279" text-anchor="middle" font-size="10" fill="var(--text-muted)">超 MaxStepAttempts 停 ErrOperationAttention</text>
+
+            <rect x="696" y="302" width="254" height="70" rx="8" fill="var(--accent-emerald-soft)" stroke="var(--accent-emerald)" stroke-width="1.8" />
+            <text x="823" y="326" text-anchor="middle" font-size="12" font-weight="800" fill="var(--accent-emerald)">B4. 零重复副作用完成终态</text>
+            <text x="823" y="346" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">外部已成则补记完成 · 未发生再安全重试</text>
+            <text x="823" y="362" text-anchor="middle" font-size="10.5" fill="var(--text-primary)">最终输出结构化结果并记录完整审计链</text>
+
+            <!-- Connectors -->
+            <g stroke="var(--text-secondary)" stroke-width="1.5" fill="none" color="var(--text-secondary)" marker-end="url(#arrow-durable)">
+              <!-- Instance A internal -->
+              <path d="M 157 112 L 157 129" />
+              <path d="M 157 188 L 157 205" />
+              <path d="M 157 266 L 157 283" />
+              <!-- Instance A -> Storage -->
+              <path d="M 284 160 L 359 108" stroke="var(--accent-emerald)" stroke-dasharray="4 3" />
+              <path d="M 284 328 L 359 320" stroke="var(--accent-blue)" />
+              <!-- Stale A write blocked -->
+              <path d="M 284 236 L 359 210" stroke="var(--accent-rose)" stroke-dasharray="3 3" />
+              <!-- Storage -> Instance B -->
+              <path d="M 618 100 L 693 156" stroke="var(--accent-emerald)" stroke-dasharray="4 3" />
+              <path d="M 618 320 L 652 320 L 652 86 L 693 86" stroke="var(--accent-blue)" />
+              <!-- Instance B internal -->
+              <path d="M 823 114 L 823 129" />
+              <path d="M 823 188 L 823 203" />
+              <path d="M 823 284 L 823 299" stroke="var(--accent-emerald)" />
+            </g>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. DESIGN PHILOSOPHIES ==================== -->
     <section id="philosophy" aria-labelledby="phil-heading">
       <div class="section-head">
-        <div class="section-kicker">02 · 设计思想（Design Philosophies）</div>
+        <div class="section-kicker">03 · 设计思想（Design Philosophies）</div>
         <h2 class="section-title" id="phil-heading">核心设计思想与架构取舍</h2>
         <p class="section-desc">
           GoAgent 的所有 API（对外编程接口）与边界都围绕 8 条工程哲学收敛——每条思想背后都有明确放弃的东西，避免框架滑向“什么都做但生产不可控”的泥潭。
@@ -1397,10 +1701,10 @@
       </div>
     </section>
 
-    <!-- ==================== 3. PROBLEMS & SOLUTIONS ==================== -->
+    <!-- ==================== 4. PROBLEMS & SOLUTIONS ==================== -->
     <section id="problems" aria-labelledby="prob-heading">
       <div class="section-head">
-        <div class="section-kicker">03 · 解决的痛点（Problems Solved）</div>
+        <div class="section-kicker">04 · 解决的痛点（Problems Solved）</div>
         <h2 class="section-title" id="prob-heading">为了解决什么生产问题</h2>
         <p class="section-desc">
           以下 6 类问题是 AI Agent 从玩具走向生产 Go 服务时最致命的工程挑战，也是 GoAgent 每项核心机制（尤其是 v0.80→v0.82 深度审计加固）的直接靶点。
@@ -1498,10 +1802,10 @@
       </div>
     </section>
 
-    <!-- ==================== 4. COMPARISON ==================== -->
+    <!-- ==================== 5. COMPARISON ==================== -->
     <section id="comparison" aria-labelledby="cmp-heading">
       <div class="section-head">
-        <div class="section-kicker">04 · 框架横向对比（Comparison &amp; Trade-offs）</div>
+        <div class="section-kicker">05 · 框架横向对比（Comparison &amp; Trade-offs）</div>
         <h2 class="section-title" id="cmp-heading">对比主流框架的优缺点与选型边界</h2>
         <p class="section-desc">
           没有“通吃一切”的 Agent 框架。下面将 GoAgent 与 Go 生态主流框架（字节 <strong>Eino</strong>）、Python 事实标准（<strong>LangGraph</strong>）及开箱应用框架（<strong>OpenAI Agents SDK / Google ADK / CrewAI</strong>）做客观横向对比，明确各自的优势区间与短板。
@@ -1597,10 +1901,10 @@
       </div>
     </section>
 
-    <!-- ==================== 5. ROADMAP ==================== -->
+    <!-- ==================== 6. ROADMAP ==================== -->
     <section id="roadmap" aria-labelledby="road-heading">
       <div class="section-head">
-        <div class="section-kicker">05 · 演进规划（Roadmap &amp; Evolution）</div>
+        <div class="section-kicker">06 · 演进规划（Roadmap &amp; Evolution）</div>
         <h2 class="section-title" id="road-heading">演进现状与后期规划</h2>
         <p class="section-desc">
           基于当前 <code>v0.82.0+</code> 基线，GoAgent 已跨过内核重构与大规模审计修复期，接下来围绕 <strong>v1.0 稳定冻结 → 生态协同发布 → 实验模块收敛</strong> 三步推进，同时严守边界克制。
