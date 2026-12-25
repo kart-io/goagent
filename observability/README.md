@@ -1,12 +1,13 @@
 # observability 可观测性
 
-基于 OpenTelemetry 的追踪与指标，以及基于 Prometheus 客户端的全局指标。包含三组相互独立的能力：
+基于 OpenTelemetry 的追踪与指标，以及基于 Prometheus 客户端的指标。包含四组相互独立的能力：
 
 | 能力 | 入口 | Tracer / 注册表 |
 |---|---|---|
 | Provider 追踪与 OTel 指标 | `TelemetryProvider`、`AgentTracer`、`AgentMetrics` | 追踪用 Provider 自有的 TracerProvider；指标用宿主安装的全局 MeterProvider |
 | 包级追踪函数与分布式传播 | `StartAgentSpan` 等函数、`DistributedTracer`、`CrossServiceTracer` | OTel 全局 TracerProvider 与 propagator |
-| Prometheus 指标 | `GetMetrics`、`RecordAgentExecution` 等函数 | Prometheus 默认注册表（`promauto`） |
+| Prometheus 指标（手动记录） | `GetMetrics`、`RecordAgentExecution` 等函数 | Prometheus 默认注册表（`promauto`）；内核不调用，由宿主自行记录 |
+| Prometheus 指标（来自执行事件） | `NewObserverMetrics` | 宿主传入的 `prometheus.Registerer` |
 
 `NewTelemetryProvider` 不会设置 OTel 全局 TracerProvider 与 MeterProvider；需要包级函数的 span 也导出时，由宿主调用 `otel.SetTracerProvider`。
 
@@ -97,7 +98,30 @@ headers := carrier.GetMetadata() // 随消息发送
 
 属性构造：`AgentAttributes`、`ToolAttributes`、`LLMAttributes`、`MemoryAttributes`、`ErrorAttributes`。
 
-## Prometheus 指标
+## 来自执行事件的 Prometheus 指标
+
+`ObserverMetrics` 是 `observe.Observer`：把内核已经发出的执行事件汇总成 Prometheus 指标，不需要在业务代码里手动记录。注册表由宿主提供，不使用默认注册表。
+
+```go
+reg := prometheus.NewRegistry()
+metrics, err := observability.NewObserverMetrics(reg)
+if err != nil { /* 同一注册表上重复创建等 */ }
+ctx = observe.WithObserver(ctx, metrics) // 或放在 observe.AsyncObserver 之后
+http.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+```
+
+| 指标 | 标签 | 含义 |
+|---|---|---|
+| `goagent_calls_total` | `kind`（agent、tool、model）、`name`、`outcome` | 已结束的生命周期；`outcome` 为 ok、replayed、waiting、canceled、deadline、attention、panic、error |
+| `goagent_call_duration_seconds` | `kind`、`name` | 耗时直方图；重放的生命周期不计时 |
+| `goagent_inflight` | `kind` | 已开始未结束的生命周期 |
+| `goagent_model_tokens_total` | `provider`、`model`、`type`（prompt、completion、cached、reasoning） | 提供方报告的 token；重放、无效证据和提供方没报告的字段不计 |
+| `goagent_events_total` | `type` | 其余事件（缓存命中、工具被过滤、钩子失败放行等）按类型计数 |
+| `goagent_events_dropped_total` | 无 | 上游异步观察者报告丢失的事件数 |
+
+`name` 对 agent 是 `AgentID`（未设置为 `anonymous`），对 tool 是事件路径的最后一段，model 没有稳定名字用 `-`。运行、会话和调用的标识永远不作标签。每个标签最多 128 个不同的值、每个值最多 128 字节，超出的值合并为 `other`，错误或模型返回的名字不会让序列数无限增长。只读事件的有界字段，不含输入、输出和供应方错误原文。
+
+## Prometheus 指标（手动记录）
 
 ```go
 observability.RecordAgentExecution("search-agent", "search-service", "success", time.Since(start))
@@ -119,7 +143,8 @@ observability/
 ├── agent_metrics.go        # AgentMetrics（OTel）
 ├── tracing.go              # 包级追踪函数
 ├── tracing_distributed.go  # DistributedTracer、CrossServiceTracer、载体
-├── metrics.go              # Prometheus 指标
+├── metrics.go              # Prometheus 指标（手动记录）
+├── observer_metrics.go     # ObserverMetrics：来自执行事件的 Prometheus 指标
 ```
 
 ## 扩展阅读

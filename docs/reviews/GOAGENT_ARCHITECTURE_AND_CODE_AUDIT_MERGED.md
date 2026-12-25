@@ -911,7 +911,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### O-04 内置指标未接入执行路径
-- 级别/状态/类别：P3 · 疑点（按引用搜索）· 功能尚未实现
+- 级别/状态/类别：P3 · 疑点（按引用搜索）· 功能尚未实现；**当前代码状态：已修复（新增 `observability.ObserverMetrics`，基于 `observe.Observer` 汇总执行事件；旧的手动记录函数 `GetMetrics` 等保留且仍无内核调用方）**
 - 模块：`observability/metrics.go`
 - 代码证据：包外没有调用方；非测试代码没有导入 `observability/`，全仓只有 `codec/tags_test.go` 导入，内核不导出指标（`telemetry.go:205-209` 已声明）
 - 设计预期：执行指标可直接采集

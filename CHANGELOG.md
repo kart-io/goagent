@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 基于 `observe.Observer` 的 Prometheus 指标（O-04）
+
+- 新增 `observability.ObserverMetrics` 与 `NewObserverMetrics(prometheus.Registerer)`：把已有的执行事件汇总成 `goagent_calls_total`、`goagent_call_duration_seconds`、`goagent_inflight`、`goagent_model_tokens_total`、`goagent_events_total`、`goagent_events_dropped_total`。注册表由宿主提供，重复注册返回错误；标签值有界（每个标签最多 128 个值，超出合并为 `other`），不含运行、会话与调用标识。仅新增 API。
+- `GetMetrics` 与 `Record*` 函数保持不变：内核仍不调用它们，由宿主手动记录。
+
 ### gosec 成为阻断门禁（E-04）
 
 - `pr.yml` 的 gosec 去掉 `-no-fail`：有告警即步骤失败，SARIF 仍上传（`if: always()`）。既有的唯一告警（`llm/providers/openai_stream.go` 的 G104）已处理：`strings.Builder.WriteString` 不会失败，显式丢弃返回值。分支保护（必过检查）属仓库设置，未配置。
