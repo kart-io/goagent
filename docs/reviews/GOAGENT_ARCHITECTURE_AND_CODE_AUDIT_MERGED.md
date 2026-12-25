@@ -1179,7 +1179,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-02 结束前验证依赖内存改动记录
-- 级别/状态/类别：P2 · 已确认（读码）· 实现错误
+- 级别/状态/类别：P2 · 已确认（读码）· 实现错误；**当前代码状态：已修复（goagent-harness `0ef5e79c`，PR #16：`ChangeJournal` 持久化改动记录；重启前的改动不可 `Revert`，已声明）**
 - 模块：harness `preset/verifystop.go:52`、goagent `harness/env/checkpoint.go:26,30`
 - 代码证据：无改动记录即放行。命令改动不记录、次数用尽后按模型答复结束是类型注释与 README 已声明的限制
 - 设计预期：任务的改动在结束前经过验证
@@ -1239,7 +1239,7 @@ flowchart TD
 - 破坏性 API：视方案
 
 #### H-07 harness 无兼容检查与发布
-- 级别/状态/类别：P2 · 已确认 · 测试覆盖不足
+- 级别/状态/类别：P2 · 已确认 · 测试覆盖不足；**当前代码状态：已修复但未生效（goagent-harness `b5a8edf0`，PR #13：`scripts/check_api_compat.sh` 与 CI 作业；仓库尚无 tag，检查会跳过，待首个 tag 后生效）**
 - 模块：harness CI
 - 代码证据：`ci.yml` 无兼容与发布步骤；远端无 tag；contrib 钉伪版本
 - 设计预期：可被下游稳定依赖
@@ -1251,7 +1251,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-08 contrib CI 以 go.work 覆盖版本，发布组合未测试
-- 级别/状态/类别：P2 · 已确认（含本地实跑）· 测试覆盖不足
+- 级别/状态/类别：P2 · 已确认（含本地实跑）· 测试覆盖不足；**当前代码状态：已修复（goagent-contrib `8255c466`，PR #38：`go mod tidy` 与 `GOWORK=off` 独立编译作业；另发现 `management` 同样受影响，一并修复）**
 - 模块：contrib CI、`integration/distributedmemory`
 - 代码证据：`ci.yml:78-99` 检出固定 core 提交并 `go work use` 全部模块
 - 设计预期：使用者按各模块 `go.mod` 能编译
@@ -1311,7 +1311,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-13 linter 撤销无条件覆盖不经 editMu 的写入
-- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（goagent-harness `7847f5e8`，PR #14：条件撤销，`WithLinterRewrites` 保留旧行为；新建文件的核对到删除之间仍有极小窗口）**
 - 模块：harness `tools/coding`
 - 代码证据：`tools/coding/file_tools.go` 的 `write`：linter 失败后经底层 `w.cp` 写回旧内容或删除新建文件，不带版本条件；`workspace.go:39` 的 `editMu` 只覆盖写文件类工具与 `Revert`
 - 设计预期：撤销只撤本次写入与 linter 的改动
