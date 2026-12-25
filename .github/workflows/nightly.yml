@@ -78,8 +78,8 @@ jobs:
 
       - name: Run benchmarks
         run: |
-          go test -bench=. -benchmem -run=^$ ./... > benchmark_results.txt
-          cat benchmark_results.txt
+          set -o pipefail
+          go test -bench=. -benchmem -run=^$ ./... 2>&1 | tee benchmark_results.txt
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v4
