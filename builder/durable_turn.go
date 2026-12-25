@@ -184,8 +184,15 @@ func readJournaledTurn(ctx context.Context, round int, client llm.Client, req *l
 	ctx = withModelMetadata(ctx, client, req)
 	ctx = withTokenRequest(ctx, req, tools)
 	invoke := func(callCtx context.Context, emit func(AgentEvent) error) (*llm.StreamChunk, error) {
+		current := req
+		if recall.refresh != nil {
+			var err error
+			if current, err = recall.refresh(callCtx, current); err != nil {
+				return nil, err
+			}
+		}
 		// 图片只在真实发送的副本中解析：意图与缓存键已由 req 中的引用算出，回放不会走到这里。
-		sent, err := resolveImages(callCtx, req)
+		sent, err := resolveImages(callCtx, current)
 		if err != nil {
 			return nil, err
 		}

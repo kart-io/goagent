@@ -55,10 +55,10 @@ func TestBuildRejectsUnavailableLoopFeatures(t *testing.T) {
 				}
 				tc.configure(&spec)
 				_, err := Build(context.Background(), allowBare(spec))
-				if mode == "完整工具流" {
-					require.NoError(t, err)
-				} else {
+				if tc.name == "RequestHook" && mode == "无原生接口" {
 					require.ErrorContains(t, err, tc.name)
+				} else {
+					require.NoError(t, err)
 				}
 			})
 		}

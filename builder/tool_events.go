@@ -133,6 +133,9 @@ func (s *toolLoopState) selectTools(ctx context.Context, round int, final bool) 
 	if !final {
 		return selected, nil
 	}
+	if len(s.agent.tools) == 0 {
+		return nil, nil
+	}
 	var directOnly []interfaces.Tool
 	for _, tool := range selected {
 		if slices.Contains(s.agent.config.ReturnDirectTools, tool.Name()) {
@@ -160,7 +163,12 @@ func (s *toolLoopState) handleFinalAnswer(ctx context.Context, round int, turn *
 	}
 	next := ""
 	if !wake && len(s.agent.config.TurnStopping) > 0 {
-		if s.agent.config.reachedIterations(round + 2) {
+		// 有工具时续跑后至少保留一步带工具与一步最终回答；零工具时只需保留一步修订回答。
+		reserve := 1
+		if len(s.agent.tools) > 0 {
+			reserve = 2
+		}
+		if s.agent.config.reachedIterations(round + reserve) {
 			s.metadata["turn_stopping_skipped"] = true
 		} else if next, err = s.agent.runTurnStopping(ctx, &Stopping{
 			Step: round, Answer: turn.Content,
@@ -354,8 +362,8 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 	return nil, false, nil
 }
 
-// runToolEvents 每轮直接选择工具或输出答案，MaxIterations 包含最终答案请求。
-func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.ToolStreamClient, messages, evidence []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
+// runToolEvents 统一执行零工具对话与工具循环，MaxIterations 包含最终答案请求。
+func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middleware.MiddlewareRequest, input string, client llm.Client, messages, evidence []llm.Message, metadata map[string]interface{}, emit func(AgentEvent) error) (response *middleware.MiddlewareResponse, err error) {
 	// 会话级审批授权按会话隔离；宿主已声明会话时沿用宿主的值。
 	if tools.SessionIDFrom(ctx) == "" && a.config.SessionID != "" {
 		ctx = tools.WithSessionID(ctx, a.config.SessionID)

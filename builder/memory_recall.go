@@ -2,16 +2,12 @@ package builder
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
-	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 )
@@ -19,7 +15,7 @@ import (
 // recallSlot 是一步请求中的召回消息：实际请求带正文，持久意图中换成由日志子集决定的占位消息，
 // 使意图只由日志决定，恢复时引用被删除、召回消息消失也不改变意图。
 type recallSlot struct {
-	// snapshot 与 refs 固定本步采用的引用，纯聊天实际发送前按它们重新还原。
+	// snapshot 与 refs 固定本步采用的引用，实际发送前按它们重新核对，RequestError 重试期间删除的条目不再发送。
 	snapshot json.RawMessage
 	refs     json.RawMessage
 	// text 是插入请求的召回消息正文，为空时请求中没有召回消息。
@@ -28,12 +24,17 @@ type recallSlot struct {
 	placeholder string
 	// index 是召回消息在组装后请求中的位置；Request 钩子之后可能偏移，只作首选位置。
 	index int
+	// refresh 在每次实际发送前按 refs 重新还原召回内容，不修改用于意图哈希的原始请求。
+	refresh func(context.Context, *llm.CompletionRequest) (*llm.CompletionRequest, error)
 }
 
 // snapshotRecall 在 PreStep 之前以本轮输入（末尾 inputs 条消息）召回；持久运行中只把引用记入 memory/recall。
 func (a *ConfigurableAgent) snapshotRecall(ctx context.Context, messages []llm.Message, inputs int) (json.RawMessage, error) {
 	m := a.config.LongTermMemory
 	if m == nil || inputs <= 0 {
+		return nil, nil
+	}
+	if slog := sessionTurnFrom(ctx); slog != nil && slog.memory == nil {
 		return nil, nil
 	}
 	var query []string
@@ -115,34 +116,38 @@ func recallIntent(msgs []llm.Message, slot recallSlot) []llm.Message {
 	return out
 }
 
-// plainRecallSlot 核对新协议的操作顺序；首次请求先记召回引用，恢复时只还原该快照。
-func (a *ConfigurableAgent) plainRecallSlot(ctx context.Context, messages []llm.Message) (recallSlot, error) {
-	if durable.HasJournal(ctx) {
-		if _, err := durable.InspectOperation(ctx, "memory/recall"); errors.Is(err, os.ErrNotExist) {
-			for _, id := range []string{"memory/use/0", "model/answer/0"} {
-				if _, err := durable.InspectOperation(ctx, id); err == nil {
-					return recallSlot{}, agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次已记录 %s，却缺少 memory/recall", id)
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return recallSlot{}, err
-				}
-			}
-		} else if err != nil {
-			return recallSlot{}, err
+// refreshRecall 返回在每次实际发送前核对已采用引用的函数：RequestError 重试期间被遗忘的记忆不再发给模型。
+func (a *ConfigurableAgent) refreshRecall(slot recallSlot) func(context.Context, *llm.CompletionRequest) (*llm.CompletionRequest, error) {
+	m := a.config.LongTermMemory
+	if m == nil || len(slot.refs) == 0 || slot.text == "" {
+		return nil
+	}
+	return func(callCtx context.Context, req *llm.CompletionRequest) (*llm.CompletionRequest, error) {
+		text, _, _, err := m.HydrateRecall(callCtx, slot.snapshot, slot.refs)
+		if err != nil {
+			return nil, fmt.Errorf("还原长期记忆: %w", err)
 		}
+		if text == "" && slot.placeholder != "" {
+			text = m.RecallPrefix()
+		}
+		if text == slot.text {
+			return req, nil
+		}
+		msgs := slices.Clone(req.Messages)
+		isRecall := func(msg llm.Message) bool { return msg.Role == constants.RoleUser && msg.Content == slot.text }
+		i := min(slot.index, len(msgs))
+		if i == len(msgs) || !isRecall(msgs[i]) {
+			for i = len(msgs) - 1; i >= 0 && !isRecall(msgs[i]); i-- {
+			}
+		}
+		if i < 0 {
+			return req, nil
+		}
+		msgs[i].Content = text
+		current := *req
+		current.Messages = msgs
+		return &current, nil
 	}
-	snapshot, err := a.snapshotRecall(ctx, messages, 1)
-	if err != nil {
-		return recallSlot{}, err
-	}
-	return a.hydrateRecall(ctx, snapshot, 0)
-}
-
-// withPlainRecall 为一次请求追加低信任消息，不修改会话历史。
-func withPlainRecall(messages []llm.Message, text string) []llm.Message {
-	if text == "" {
-		return messages
-	}
-	return append(slices.Clone(messages), llm.UserMessage(text))
 }
 
 // taintContext 把非可信来源记为本次运行的污点：之后调用非只读工具需要审批。

@@ -50,9 +50,9 @@ Output formats: `OutputFormatPlainText`, `OutputFormatMarkdown`, and `OutputForm
 
 | Entry point | Client requirement | Behavior |
 |---|---|---|
-| `AsRunnable().Invoke/Stream` | `llm.Client` | Recommended entry point; uses the native tool loop when tools are configured and the client implements `llm.ToolStreamClient` |
+| `AsRunnable().Invoke/Stream` | `llm.Client` | Recommended entry point; runs the unified agent loop (tool calls require `llm.ToolStreamClient`) |
 | `ExecuteStream` | `llm.Client` | Channel form of the same event source (`sources`, `step`, `text`, `usage`, `error`, `done`) |
-| `Start` | `llm.ToolStreamClient` with tools configured | Runs in the background and returns a `*Handle` |
+| `Start` | `llm.Client` (`llm.ToolStreamClient` if tools are configured) | Runs in the background and returns a `*Handle` |
 
 All entry points execute serially per session, and time spent waiting in the queue counts toward Timeout; for concurrency across sessions, create separate Agents.
 
@@ -60,7 +60,7 @@ All entry points execute serially per session, and time spent waiting in the que
 
 ## In-Run Interaction and Loop Extension Points
 
-The following capabilities apply only to the native tool stream (`llm.ToolStreamClient` with tools configured).
+The following capabilities apply to all agents (including zero-tool chat) through the unified agent loop. Only `Hooks.RequestHooks` requires `llm.ToolStreamClient` (because `ModelRequest.Client` is typed `llm.ToolStreamClient`); `Context.Offloads` and `Loop.ReturnDirectTools` require their respective tools to be registered.
 
 ```go
 h := agent.Start(ctx, "Fix the login page styles")

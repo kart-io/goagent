@@ -143,9 +143,10 @@ func TestTurnMigrationPriorIntentsMatchesLegacyRecordWithoutFingerprint(t *testi
 	legacyIntent, err := json.Marshal(struct {
 		Provider string
 		Request  *llm.CompletionRequest
-	}{string(model.Provider()), oldReq})
+		Tools    []ToolIntentDefinition
+	}{string(model.Provider()), oldReq, []ToolIntentDefinition{}})
 	require.NoError(t, err)
-	_, err = durable.Do(ctx, "model/answer/0", legacyIntent, durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
+	_, err = durable.Do(ctx, "model/turn/0", legacyIntent, durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
 		return json.Marshal(savedTurn{StreamChunk: llm.StreamChunk{Done: true, FinishReason: "stop", Content: "legacy-answer"}})
 	})
 	require.NoError(t, err)
@@ -158,7 +159,7 @@ func TestTurnMigrationPriorIntentsMatchesLegacyRecordWithoutFingerprint(t *testi
 		},
 	}
 	// Declarative AllowPromptWording alone cannot verify a legacy record without fingerprint -> fails closed.
-	_, err = readPlainModelTurn(withTurnMigration(ctx, &TurnMigrationPolicy{AllowPromptWording: true}), "model/answer/0", model, newReq, emit)
+	_, err = readJournaledTurn(withTurnMigration(ctx, &TurnMigrationPolicy{AllowPromptWording: true}), 0, model, newReq, nil, false, false, recallSlot{}, nil, emit)
 	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 
 	// PriorIntents maps new prompt back to old prompt -> matches stored InputHash and replays.
@@ -170,13 +171,13 @@ func TestTurnMigrationPriorIntentsMatchesLegacyRecordWithoutFingerprint(t *testi
 			},
 		},
 	})
-	turn, err := readPlainModelTurn(migCtx, "model/answer/0", model, newReq, emit)
+	turn, err := readJournaledTurn(migCtx, 0, model, newReq, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-answer", turn.Content)
 	require.Empty(t, model.requests)
 
 	// Once upgraded, subsequent resumes succeed even without migration policy.
-	turn2, err := readPlainModelTurn(ctx, "model/answer/0", model, newReq, emit)
+	turn2, err := readJournaledTurn(ctx, 0, model, newReq, nil, false, false, recallSlot{}, nil, emit)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-answer", turn2.Content)
 }

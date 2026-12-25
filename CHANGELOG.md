@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **持久检查点与迁移保留污点**：持久图检查点与并行分支检查点持久化污点集合，审批暂停、中断恢复、并行重试、检查点迁移与嵌套持久子图（`AsChildRunnable`）重放均不丢污点；`workflow.GraphSnapshot[T]` 新增只读字段 `Taint []string` 供审批 UI 与 `WithBeforeApprove` 检查。旧版无 `taint` 字段的检查点向前兼容恢复。
 - **行为变化**：图编排中上游步骤读取不可信内容后，下游步骤调用非只读工具将发起污点审批（无 `Approver` 时被拒并退回模型）。设计见 `docs/design/GRAPH_TAINT_G03.md`。
 
+### 修复与改进（`builder`）：纯对话路径并入统一执行循环（K-01）
+
+- **零工具 Agent 支持上下文压缩、循环扩展点与 `Handle`**：移除独立的纯对话分支，零工具对话与有工具循环统一执行同一路径（持久操作键统一为 `model/turn/<round>`）。零工具 Agent 现可直接配置 `Spec.Compaction`（含上下文超长自动压缩重试）、`PreStep`、`ResponseHooks`、`TurnStopping`、`PromptSections`、`PromptContexts` 以及 `Start`/`StartWithEvents`（`Handle`）。
+- **客户端能力约束收窄**：仅依赖 `ModelRequest.Client` 签名的 `RequestHooks` 以及配置工具/`ReturnDirectTools`/`Offloads` 要求 `llm.ToolStreamClient`；其余循环扩展点与压缩对普通 `llm.Client` 同样生效。
+- **零工具 `TurnStopping` 额度预留对齐**：零工具模式下 `TurnStopping` 续跑只需预留 1 步修订回答额度（有工具模式仍保留 2 步以容许一次工具调用与最终回答）。
+- **记忆召回重试同步刷新**：统一循环在 `RequestError` 原样重试前按已采纳引用重新还原长期记忆，确保重试期间被 `Forget` 的记录不再发给模型。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

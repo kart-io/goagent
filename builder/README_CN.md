@@ -50,9 +50,9 @@ output, err := agent.AsRunnable().Invoke(ctx, "分析这些数据……")
 
 | 入口 | 客户端要求 | 行为 |
 |---|---|---|
-| `AsRunnable().Invoke/Stream` | `llm.Client` | 推荐入口；配置了工具且实现 `llm.ToolStreamClient` 时走原生工具循环 |
+| `AsRunnable().Invoke/Stream` | `llm.Client` | 推荐入口；零工具对话与工具循环共用统一执行循环（配置工具时须实现 `llm.ToolStreamClient`） |
 | `ExecuteStream` | `llm.Client` | 同一事件源的通道形式（`sources`、`step`、`text`、`usage`、`error`、`done`） |
-| `Start` | `llm.ToolStreamClient` 且配置了工具 | 后台运行，返回 `*Handle` |
+| `Start` | `llm.Client`（配置工具时须实现 `llm.ToolStreamClient`） | 后台运行，返回 `*Handle` |
 
 所有入口按会话串行执行，排队等待计入 Timeout；跨会话并发应创建独立 Agent。
 
@@ -60,7 +60,7 @@ output, err := agent.AsRunnable().Invoke(ctx, "分析这些数据……")
 
 ## 运行中交互与循环扩展点
 
-以下能力只作用于原生工具流（`llm.ToolStreamClient` 且配置了工具）。
+以下能力通过统一执行循环作用于所有 Agent（含零工具对话）。仅 `Hooks.RequestHooks` 因 `ModelRequest.Client` 类型约束要求客户端实现 `llm.ToolStreamClient`；`Context.Offloads` 与 `Loop.ReturnDirectTools` 仍要求注册对应工具。
 
 ```go
 h := agent.Start(ctx, "修复登录页的样式")

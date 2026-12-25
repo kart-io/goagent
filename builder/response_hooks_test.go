@@ -238,7 +238,6 @@ func TestResponseHooksBuildValidation(t *testing.T) {
 		spec    Spec
 		wantErr string
 	}{
-		{"纯文本路径不支持", Spec{Client: newScriptModel(), Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), ok)}}, "ResponseHook需要ToolStreamClient"},
 		{"钩子为 nil", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(testSpec("guard", ""), nil)}}), `post_model 阶段的钩子 "guard" 为 nil`},
 		{"不支持 monitor 模式", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", Mode: tools.HookMonitor}, ok)}}), `stage post_model does not support mode "monitor"`},
 		{"不支持 FailClosed", allowBare(Spec{Client: newScriptModel(), Tools: []interfaces.Tool{plainTool()}, Hooks: HooksConfig{ResponseHooks: responseRule(tools.HookSpec{Name: "guard", FailurePolicy: tools.FailClosed}, ok)}}), `stage post_model does not support failure policy "fail_closed"`},

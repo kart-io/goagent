@@ -53,7 +53,7 @@ func TestBuilderRunnableErrorsAndSharedGate(t *testing.T) {
 	_, err = a.AsRunnable().Invoke(ctx, "排队")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	<-a.executionGate
-	model.chunks = []*llm.StreamChunk{{Done: true}}
+	model.chunks = []*llm.StreamChunk{{Delta: "正常", Done: true}}
 	_, err = a.AsRunnable().Invoke(context.Background(), "重试")
 	require.NoError(t, err)
 	model.chunks = []*llm.StreamChunk{{Error: errors.New("上游失败")}}

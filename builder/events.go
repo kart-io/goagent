@@ -2,12 +2,10 @@ package builder
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
 
-	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/middleware"
@@ -227,75 +225,7 @@ func (a *ConfigurableAgent) runEvents(ctx context.Context, request *middleware.M
 	if err != nil {
 		return nil, err
 	}
-	if native := nativeToolLoop(client, len(a.tools)); native != nil {
-		return a.runToolEvents(ctx, request, input, native, messages, evidence, metadata, emit)
-	}
-	// 纯聊天沿用原模型操作键；日志与工具循环共用轮次协议，不添加占位工具。
-	slog := sessionTurnFrom(ctx)
-	if err := slog.begin(ctx, messages, nil); err != nil {
-		return nil, fmt.Errorf("会话日志: %w", err)
-	}
-	if err := slog.sync(ctx, messages); err != nil {
-		return nil, fmt.Errorf("会话日志: %w", err)
-	}
-	attempt := 0
-	ctx = withTurnMigration(withInterruptedModelResend(withRequestRecovery(ctx, a.requestRecovery(0, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration)
-	before, counted := modelCacheCounts(ctx)
-	var temp float64
-	if a.config.TemperatureSet {
-		temp = a.config.Temperature
-	}
-	req := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: slices.Concat(messages, evidence), MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
-	var turn *llm.StreamChunk
-	if slog != nil && slog.recallMode == plainMemoryMode {
-		slot, e := a.plainRecallSlot(ctx, messages)
-		if e != nil {
-			return nil, e
-		}
-		slot.index = len(messages)
-		req.Messages = slices.Concat(withPlainRecall(messages, slot.text), evidence)
-		intentReq := *req
-		// 从未注入正文的会话消息组成意图，保留用户自己发送的同文消息；证据来自记录，照常进入意图。
-		intentReq.Messages = slices.Concat(recallIntent(messages, recallSlot{index: slot.index, placeholder: slot.placeholder}), evidence)
-		// 每次实际发送重新核对已采用的引用，RequestError 重试期间可发生删除。
-		currentRequest := func(callCtx context.Context) (*llm.CompletionRequest, error) {
-			text, _, _, err := a.config.LongTermMemory.HydrateRecall(callCtx, slot.snapshot, slot.refs)
-			if err != nil {
-				return nil, fmt.Errorf("还原长期记忆: %w", err)
-			}
-			current := *req
-			current.Messages = slices.Concat(withPlainRecall(messages, text), evidence)
-			return &current, nil
-		}
-		turn, err = readPlainModelTurnWithIntent(ctx, "model/answer/0", client, req, &intentReq, currentRequest, emit)
-	} else {
-		turn, err = readPlainModelTurn(ctx, "model/answer/0", client, req, emit)
-	}
-	if replan := (*replanRequest)(nil); errors.As(err, &replan) {
-		return nil, fmt.Errorf("RequestError 替换消息或客户端只作用于原生工具流：%w", replan.err)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	usage := &interfaces.TokenUsage{}
-	if turn.Usage != nil {
-		copy := turn.Usage.Tokens()
-		usage.Add(&copy)
-	}
-	after, _ := modelCacheCounts(ctx)
-	metadata["answer_usage_reported"] = answerUsageReported(turn, counted && after.cachedSince(before))
-	if counted {
-		metadata["model_cache_hits"] = after.hits
-	}
-
-	if slog != nil {
-		final := llm.Message{Role: constants.RoleAssistant, Content: turn.Content, ReasoningContent: turn.ReasoningContent, ProviderState: turn.ProviderState}
-		if err := slog.end(ctx, append(slices.Clone(messages), final), turn.Content, usage); err != nil {
-			return nil, fmt.Errorf("会话日志: %w", err)
-		}
-	}
-	return a.finishEvents(ctx, request, input, turn.Content, usage, metadata, emit)
+	return a.runToolEvents(ctx, request, input, client, messages, evidence, metadata, emit)
 }
 
 // answerUsageReported 判断最终回答的用量是否已报告：完全来自缓存的回合不是真实调用，没有用量可报告，视为已报告。

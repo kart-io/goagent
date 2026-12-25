@@ -57,7 +57,7 @@ func TestPlainRecallUsesReferencesAndDropsForgotten(t *testing.T) {
 				client = plainSessionClient{model}
 			}
 			require.NoError(t, runPlainRecall(t, ns, "one", log, journal, client, m))
-			require.Equal(t, "plain-memory/1", plainMode(t, log))
+			require.Empty(t, plainMode(t, log))
 			msg, ok := recallIn(model.Requests()[0].Messages)
 			require.True(t, ok)
 			require.Contains(t, msg.Content, "美式咖啡")
@@ -80,7 +80,7 @@ func TestPlainNoneCannotUpgrade(t *testing.T) {
 	ctx := context.Background()
 	model := mocks.NewScriptedClient(mocks.TextReply("首次", "好"))
 	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, model, nil))
-	require.Equal(t, "plain-none/1", plainMode(t, log))
+	require.Empty(t, plainMode(t, log))
 	m, _ := newTestMemory(t, memory.WithNamespace(ctx, "t", "alice"), "美式咖啡")
 	require.NoError(t, runPlainRecall(t, ctx, "one", log, journal, model, m))
 	require.Len(t, model.Requests(), 1)
@@ -109,14 +109,15 @@ func TestNewPlainRecallProtocolMissingRecordCannotFallback(t *testing.T) {
 	journal := session.DurableStore(log, "s")
 	model := mocks.NewScriptedClient(mocks.TextReply("首次", "好"))
 	require.NoError(t, runPlainRecall(t, ns, "one", log, journal, model, m))
-	for _, other := range []string{"model/answer/0", "memory/use/0"} {
+	for _, other := range []string{"model/turn/0", "memory/use/0"} {
 		broken := missingPlainOp{journal, map[string]error{plainOp("memory/recall"): os.ErrNotExist, plainOp(other): os.ErrNotExist}}
 		err := runPlainRecall(t, ns, "one", log, broken, model, m)
-		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
+		require.Error(t, err)
 	}
 	cause := errors.New("读取失败")
 	require.ErrorIs(t, runPlainRecall(t, ns, "one", log, missingPlainOp{journal, map[string]error{plainOp("memory/recall"): cause}}, model, m), cause)
-	require.Error(t, runPlainRecall(t, ns, "one", log, journal, model, nil))
+	err := runPlainRecall(t, ns, "one", log, journal, model, nil)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 	require.Len(t, model.Requests(), 1)
 }
 
@@ -137,7 +138,7 @@ func TestPlainRecallInterruptedTurnHydratesRecordedRefs(t *testing.T) {
 	require.NoError(t, err)
 	resumed := mocks.NewScriptedClient(mocks.TextReply("恢复", "好"))
 	require.NoError(t, runPlainRecall(t, ns, "one", log, journal, resumed, m))
-	require.Equal(t, []llm.Message{llm.UserMessage(plainQuery)}, resumed.Requests()[0].Messages)
+	require.Equal(t, []llm.Message{llm.UserMessage(plainQuery), llm.UserMessage(memory.RecallPrefix)}, resumed.Requests()[0].Messages)
 }
 
 func TestPlainNoneRecoveryPreservesUserHistory(t *testing.T) {
@@ -166,7 +167,7 @@ func TestPlainRecallModeCannotSwitchToNativeOnResume(t *testing.T) {
 	a, err := Build(context.Background(), allowBare(Spec{Loop: LoopConfig{Unbounded: true}, Client: client, Tools: offered, Identity: IdentityConfig{SessionID: "s", DurableScope: "plain"}, Context: ContextConfig{SessionLog: log}}))
 	require.NoError(t, err)
 	_, err = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "one"), journal), plainQuery)
-	require.ErrorContains(t, err, "纯聊天轮次")
+	require.ErrorIs(t, err, durable.ErrOperationIntentChanged)
 	require.Len(t, client.Requests(), 1)
 }
 
@@ -197,7 +198,7 @@ func TestPlainRecallRetryHydratesAfterForget(t *testing.T) {
 			first, ok := recallIn(requests[0].Messages)
 			require.True(t, ok)
 			require.Contains(t, first.Content, "美式咖啡")
-			require.Equal(t, []llm.Message{llm.UserMessage(plainQuery)}, requests[1].Messages)
+			require.Equal(t, []llm.Message{llm.UserMessage(plainQuery), llm.UserMessage(memory.RecallPrefix)}, requests[1].Messages)
 			if journaled {
 				_, err = a.AsRunnable().Invoke(ctx, plainQuery)
 				require.NoError(t, err)

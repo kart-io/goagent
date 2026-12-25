@@ -79,7 +79,7 @@ func TestBuilderRunnableCancellationJoinsJournalCompletion(t *testing.T) {
 				require.ErrorIs(t, result, context.Canceled)
 				require.Empty(t, agent.executionGate, "Runnable completion releases session ownership")
 				opCtx := durable.WithExecutionKey(base, durable.ChildKey("root", "agent/member"))
-				record, err := durable.InspectOperation(opCtx, "model/answer/0")
+				record, err := durable.InspectOperation(opCtx, "model/turn/0")
 				require.NoError(t, err)
 				require.Equal(t, "failed", record.Status)
 				require.Equal(t, "canceled", record.FailureKind)

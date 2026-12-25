@@ -258,12 +258,12 @@ type Handle struct {
 }
 
 // Start runs the agent in the background and returns a handle through which the
-// host can add input while it runs. It supports only the native tool stream
-// (llm.ToolStreamClient with tools configured). In a durable run, input counts
-// as accepted only after it is written to the durable inbox; if the write
-// fails, the input method returns an error. Calling Start again with the same
-// execution key restores unclaimed input and continues Followup rounds by the
-// recorded batches; the host need not rebuild it and should not resubmit.
+// host can add input while it runs. It supports both zero-tool chat and native
+// tool loops. In a durable run, input counts as accepted only after it is
+// written to the durable inbox; if the write fails, the input method returns an
+// error. Calling Start again with the same execution key restores unclaimed
+// input and continues Followup rounds by the recorded batches; the host need
+// not rebuild it and should not resubmit.
 func (a *ConfigurableAgent) Start(ctx context.Context, input string) *Handle {
 	return a.StartWithEvents(ctx, input, nil)
 }
@@ -282,8 +282,11 @@ func (a *ConfigurableAgent) StartWithEvents(ctx context.Context, input string, o
 		cancel(nil)
 		return h
 	}
-	if _, ok := a.llmClient.(llm.ToolStreamClient); !ok || len(a.tools) == 0 {
-		return fail(agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "native_tool_stream", "Handle 需要原生工具流：llm.ToolStreamClient 且配置了工具"))
+	if a.llmClient == nil {
+		return fail(agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "llm_client", "LLM client is required"))
+	}
+	if _, ok := a.llmClient.(llm.ToolStreamClient); len(a.tools) > 0 && !ok {
+		return fail(agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "llm_client", "configured tools require llm.ToolStreamClient"))
 	}
 	box, entries, err := durable.OpenInbox(ctx)
 	if err != nil {

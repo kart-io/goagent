@@ -17,10 +17,10 @@ import (
 	toolspkg "github.com/kart-io/goagent/tools"
 )
 
-// 循环扩展点只作用于原生工具流（llm.ToolStreamClient 且配置了工具）。持久运行中，PreStep、TurnStopping、
-// 提示词段落与上下文、收件箱的输入按步骤记入日志，恢复时回放记录而不重新计算；Request 钩子须是确定性的；
-// RequestError 钩子在同一条回合记录内原样重试，替换消息或客户端只在非持久运行中生效。
-// 例外：RequestError 的原样重试也作用于没有工具的流式回答。
+// 循环扩展点统一作用于所有 Agent（含零工具对话）；RequestHook 因 ModelRequest.Client 类型约束需要
+// llm.ToolStreamClient。持久运行中，PreStep、TurnStopping、提示词段落与上下文、收件箱的输入按步骤记入日志，
+// 恢复时回放记录而不重新计算；Request 钩子须是确定性的；RequestError 钩子在同一条回合记录内原样重试，
+// 替换消息或客户端只在非持久运行中生效。
 
 // Step is the state before one model request.
 type Step struct {
@@ -469,7 +469,7 @@ type redirection struct {
 
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
-func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.ToolStreamClient, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
+func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
 	slot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err
@@ -503,12 +503,20 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	if a.config.TemperatureSet {
 		temp = a.config.Temperature
 	}
-	buildModelReq := func(curClient llm.ToolStreamClient, curMsgs []llm.Message) (*ModelRequest, error) {
+	buildModelReq := func(curClient llm.Client, curMsgs []llm.Message) (llm.Client, *llm.CompletionRequest, error) {
 		reqMessages, err := withContext(curMsgs)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		req := &ModelRequest{Step: round, Final: final, Client: curClient, Request: &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}, Tools: tools}
+		compReq := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
+		if len(a.config.RequestHooks) == 0 {
+			return curClient, compReq, nil
+		}
+		native, ok := curClient.(llm.ToolStreamClient)
+		if !ok {
+			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "RequestHook需要ToolStreamClient")
+		}
+		req := &ModelRequest{Step: round, Final: final, Client: native, Request: compReq, Tools: tools}
 		for _, rule := range a.config.RequestHooks {
 			saved := *req
 			var savedReq llm.CompletionRequest
@@ -520,21 +528,22 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			}
 			ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !ok {
 				*req = saved
 			}
 		}
 		if req.Client == nil || req.Request == nil {
-			return nil, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
+			return nil, nil, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
 		}
-		return req, nil
+		return req.Client, req.Request, nil
 	}
-	req, err := buildModelReq(client, messages)
+	curClient, curReq, err := buildModelReq(client, messages)
 	if err != nil {
 		return nil, nil, messages, err
 	}
+	slot.refresh = a.refreshRecall(slot)
 	var check func(*llm.StreamChunk) error
 	if len(a.config.ResponseHooks) > 0 {
 		check = func(turn *llm.StreamChunk) error { return a.checkResponse(ctx, round, final, turn, false) }
@@ -553,7 +562,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, req.Client, req.Request, tools, allowEmpty, a.config.ToolErrorFeedback, slot, check, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, slot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()
@@ -575,7 +584,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			return nil, nil, messages, err
 		}
 		decision := replan.decision
-		nextClient := req.Client
+		nextClient := curClient
 		if decision.Messages != nil {
 			messages = decision.Messages
 		}
@@ -583,9 +592,10 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			nextClient = decision.Client
 		}
 		if decision.Messages != nil || decision.Client != nil {
-			if req, err = buildModelReq(nextClient, messages); err != nil {
+			if curClient, curReq, err = buildModelReq(nextClient, messages); err != nil {
 				return nil, nil, messages, err
 			}
+			slot.refresh = a.refreshRecall(slot)
 		}
 		if decision.Delay > 0 {
 			timer := time.NewTimer(decision.Delay)

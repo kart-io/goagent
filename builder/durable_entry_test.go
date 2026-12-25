@@ -147,7 +147,7 @@ func TestDurableTextFailureRetainsUsageAndStopsRetry(t *testing.T) {
 	require.Nil(t, model.request, "no new request for persisted failure")
 	scoped, err := agent.scopeDurableExecution(ctx)
 	require.NoError(t, err)
-	record, err := durable.InspectOperation(scoped, "model/answer/0")
+	record, err := durable.InspectOperation(scoped, "model/turn/0")
 	require.NoError(t, err)
 	var saved llm.StreamChunk
 	require.NoError(t, json.Unmarshal(record.Value, &saved))

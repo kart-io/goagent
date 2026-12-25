@@ -110,38 +110,22 @@ type sessionTurn struct {
 	start int64
 	ended func(ctx context.Context, end int64) error
 	// memory 是本轮的长期记忆绑定；未配置长期记忆时为 nil。
-	memory     *turnMemoryBinding
-	recallMode string
+	memory *turnMemoryBinding
 	// taint 返回运行当前的污点，随消息记入日志。
 	taint func() []string
 	// turnImages 是本轮之前各轮输入的图片，给出 TurnAge 的轮次边界。
 	turnImages [][]llm.ImagePart
 }
 
-const (
-	plainMemoryMode = "plain-memory/1"
-	plainNoneMode   = "plain-none/1"
-)
-
 func (a *ConfigurableAgent) restoreTurnMemory(ctx context.Context, turn *sessionTurn, start session.TurnStart) (context.Context, error) {
-	turn.recallMode = start.RecallMode
-	native := nativeToolLoop(a.llmClient, len(a.tools)) != nil
-	if start.RecallMode != "" && native {
-		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "已开始的纯聊天轮次不能切换为原生工具循环")
+	if start.RecallMode != "" {
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "已开始的纯聊天轮次不能切换为统一循环（recall_mode=%q）", start.RecallMode)
 	}
-	switch start.RecallMode {
-	case plainNoneMode:
+	if len(start.Memory) == 0 {
 		return ctx, nil
-	case plainMemoryMode:
-		if a.config.LongTermMemory == nil || len(start.Memory) == 0 {
-			return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "纯聊天轮次缺少长期记忆配置或绑定")
-		}
-	case "":
-		if len(start.Memory) == 0 && !native {
-			return ctx, nil
-		}
-	default:
-		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "未知的纯聊天召回模式 %q", start.RecallMode)
+	}
+	if a.config.LongTermMemory == nil {
+		return ctx, agentErrors.Newf(agentErrors.KindInvalidInput, "轮次缺少长期记忆配置")
 	}
 	boundCtx, binding, err := a.turnMemory(ctx, start.Memory)
 	if err != nil {
@@ -278,13 +262,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if err != nil {
 		return ctx, nil, nil, err
 	}
-	if nativeToolLoop(a.llmClient, len(a.tools)) == nil {
-		turn.recallMode = plainNoneMode
-		if turn.memory != nil {
-			turn.recallMode = plainMemoryMode
-		}
-	}
-	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, RecallMode: turn.recallMode, Taint: a.state.TaintedBy()})
+	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, Taint: a.state.TaintedBy()})
 	if err != nil {
 		return ctx, nil, nil, err
 	}

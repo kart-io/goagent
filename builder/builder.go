@@ -155,7 +155,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "llm_client", "configured tools require llm.ToolStreamClient"))
 	}
 	if b.llmClient != nil {
-		if err := b.validateLoopCapabilities(toolset); err != nil {
+		if err := b.validateLoopCapabilities(); err != nil {
 			errs = append(errs, err)
 		}
 	}

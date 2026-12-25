@@ -232,10 +232,11 @@ func TestHandleInterrupt(t *testing.T) {
 	_, err = h.Wait(context.Background())
 	require.ErrorIs(t, err, boom)
 
-	noTools, err := Build(context.Background(), Spec{Client: newScriptModel()})
+	noTools, err := Build(context.Background(), Spec{Client: newScriptModel(answer("无工具也支持"))})
 	require.NoError(t, err)
-	_, err = noTools.Start(context.Background(), "x").Wait(context.Background())
-	require.ErrorContains(t, err, "原生工具流")
+	out, err := noTools.Start(context.Background(), "x").Wait(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "无工具也支持", out.Result)
 }
 
 func TestTurnStopping(t *testing.T) {
