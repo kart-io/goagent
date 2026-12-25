@@ -175,7 +175,7 @@ type caseFile struct {
 func TestScenarioPipeline(t *testing.T) {
 	build := func(t *testing.T, verdict string) *workflow.Graph[caseFile] {
 		var s sessions
-		extract, err := AgentStep("extract", s.scripted(mocks.NewScriptedClient(mocks.TextReply("抽取", `{"order_id":"A1","type":"refund"}`)), "extract", nil),
+		extract, err := AgentStep("extract", s.scripted(mocks.NewScriptedClient(mocks.TextReply("抽取", `{"order_id":"A1","type":"refund"}`)), "extract", nil), IsolationPolicy{},
 			func(c caseFile) (any, error) { return c.Ticket, nil },
 			func(c caseFile, o *builder.AgentOutput) (caseFile, error) {
 				var fields struct {
@@ -188,14 +188,14 @@ func TestScenarioPipeline(t *testing.T) {
 				return c, nil
 			})
 		require.NoError(t, err)
-		answer, err := AgentStep("answer", s.scripted(mocks.NewScriptedClient(mocks.ScriptedRule{Name: "回答", Match: mocks.RequestContains("订单 A1"), Reply: mocks.ScriptedReply{Text: "A1 已退款"}}), "answer", nil),
+		answer, err := AgentStep("answer", s.scripted(mocks.NewScriptedClient(mocks.ScriptedRule{Name: "回答", Match: mocks.RequestContains("订单 A1"), Reply: mocks.ScriptedReply{Text: "A1 已退款"}}), "answer", nil), IsolationPolicy{},
 			func(c caseFile) (any, error) { return "订单 " + c.OrderID + "：" + c.Ticket, nil },
 			func(c caseFile, o *builder.AgentOutput) (caseFile, error) {
 				c.Answer = o.Result.(string)
 				return c, nil
 			})
 		require.NoError(t, err)
-		compliance, err := AgentStep("compliance", s.scripted(mocks.NewScriptedClient(mocks.ScriptedRule{Name: "合规", Match: mocks.RequestContains("A1", "A1 已退款"), Reply: mocks.ScriptedReply{Text: verdict}}), "compliance", nil),
+		compliance, err := AgentStep("compliance", s.scripted(mocks.NewScriptedClient(mocks.ScriptedRule{Name: "合规", Match: mocks.RequestContains("A1", "A1 已退款"), Reply: mocks.ScriptedReply{Text: verdict}}), "compliance", nil), IsolationPolicy{},
 			func(c caseFile) (any, error) { return c.OrderID + "\n" + c.Answer, nil },
 			func(c caseFile, o *builder.AgentOutput) (caseFile, error) {
 				if o.Result != "PASS" {

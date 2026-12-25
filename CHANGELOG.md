@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **终身会话绑定**：`ConfigurableAgent` 在构建时显式配置 `Identity.SessionID`（或从构建 `ctx` 继承会话 ID）即终身锁定该会话；未显式配置时在首次执行时锁定。后续调用传入不同会话 ID 直接返回 `errors.KindConflict`，杜绝跨会话串用进程内状态与污点。
 - **忙时快速失败不排队**：实例正在执行轮次时，`Invoke`、`Stream`、`ExecuteStream`、`Start`/`StartWithEvents` 的并发调用不再排队等待 `executionGate`（也不消耗 `Loop.Timeout`），而是立即返回 `errors.KindConflict`。跨会话或并发执行请为每次会话/并发分支构建独立实例。
 
+### 破坏性变更与文档补充（`multiagent`、`workflow`、`docs`）：`AgentStep` 显式隔离策略（G-11）与持久并行/Handle 边界说明（K-03、K-04）
+
+- **`multiagent.AgentStep` 显式要求 `IsolationPolicy`（G-11，`multiagent` 实验包）**：签名由 `AgentStep(name, agent, in, out)` 调整为 `AgentStep(name, agent, policy IsolationPolicy, in, out)`。即使传入零值 `IsolationPolicy{}`，每次节点访问仍经 `IsolateMember` 将节点名追加到 `Principal.DelegationChain`（与 `HandoffTools` 保持一致）；继续叠加 `IsolatedStep` 计算动态 `scopeOf` 时不会重复追加委托链。
+- **补充治理与拓扑边界文档（G-11、K-03、K-04）**：在 `docs/guides/MULTI_AGENT_PATTERNS{,_CN}.md` 增加 `AgentStep` 与 `HandoffTools` 治理差异表，并在 `workflow/README{,_CN}.md` 与 `docs/guides/AGENT_COMPOSITION{,_CN}.md` 明确持久并行 Agent 分支终态模型失败的恢复边界（K-03）及 `Handle` 仅作用于直接运行的 `ConfigurableAgent`（K-04）。
+
 ## [0.81.0] - 2026-12-24
 
 ### 破坏性变更（`core/session`）：`Recorder.Sync` 增加污点参数

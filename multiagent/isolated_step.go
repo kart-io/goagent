@@ -30,6 +30,7 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 		return Step[T]{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "IsolatedStep 不能包装 ParallelStep %q，请分别包装各分支", step.Name)
 	}
 	name := step.Name
+	appendChain := !step.isolated
 	policy.RoleScope = policy.RoleScope.Clone()
 	run, mode := step.Run, core.StreamModeSteps
 	if capability, ok := run.(core.StreamCapability); ok {
@@ -42,13 +43,14 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 				return fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
 			}
 		}
-		childCtx, cleanup, err := IsolateMember(ctx, name, policy, delegated)
+		childCtx, cleanup, err := isolateMember(ctx, name, policy, delegated, appendChain)
 		if err != nil {
 			return err
 		}
 		defer func() { err = errors.Join(err, cleanup(ctx)) }()
 		return forwardStream(childCtx, run, in, emit)
 	})
+	step.isolated = true
 	return step, nil
 }
 

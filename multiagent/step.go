@@ -29,6 +29,7 @@ type Step[T any] struct {
 	Run      core.Runnable[T, T]
 	Meta     StepMeta
 	parallel *parallelSpec[T]
+	isolated bool
 }
 
 // WithMeta returns a copy of the step with topology-reduction metadata attached.
@@ -66,11 +67,13 @@ type parallelSpec[T any] struct {
 // 并行分支与并发运行会同时调用它，实现必须并发安全。
 type AgentFactory func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error)
 
-// AgentStep 把 Agent 接成一步：in 从状态取任务输入，out 把输出写回状态。
+// AgentStep 把 Agent 接成一步：policy 显式声明成员隔离策略（零值表示不额外收窄权限，但仍经 IsolateMember
+// 将节点名追加到 Principal.DelegationChain，与 HandoffTools 保持一致）；in 从状态取任务输入，out 把输出写回状态。
+// 需要按图状态动态收窄权限时，可继续用 IsolatedStep 叠加 scopeOf（不会重复追加委托链）。
 // in 返回 error 时在发出模型请求前失败，可用于拒绝不完整的状态；
 // out 返回 error 时该步失败，可用于把“合规检查不通过”变成节点错误。
 // in 与 out 必须是纯函数：in 的结果进入模型请求意图，out 会随节点重入再次执行。
-func AgentStep[T any](name string, agent AgentFactory,
+func AgentStep[T any](name string, agent AgentFactory, policy IsolationPolicy,
 	in func(T) (any, error), out func(T, *builder.AgentOutput) (T, error),
 ) (Step[T], error) {
 	if !validName(name) {
@@ -83,7 +86,7 @@ func AgentStep[T any](name string, agent AgentFactory,
 	if err != nil {
 		return Step[T]{}, err
 	}
-	return Step[T]{Name: name, Run: run}, nil
+	return IsolatedStep(Step[T]{Name: name, Run: run}, policy, nil)
 }
 
 // sessionRunnable 把每次返回新会话的 Factory 包装成固定的 Runnable，供 workflow.Adapt 使用。

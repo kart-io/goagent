@@ -42,6 +42,8 @@ go test ./tools -run '^ExampleNewRunnableTool_workflow$' -v
 
 ## Handle 的输入与完成边界
 
+> **拓扑边界（K-04）**：`Handle`（`Start`/`StartWithEvents` 与 `Steer`/`Inject`/`Redirect`/`Followup`）仅作用于直接运行的 `*builder.ConfigurableAgent`（包含零工具对话与有工具循环）。经 `workflow.Graph`、`multiagent` 图模式（`Sequential`、`Loop`、`RouterSupervisor`、`ParallelStep`）或 `HandoffTools` 编排的成员均通过 `core.Runnable` 执行，不支持运行中 `Handle` 纠偏；图编排场景的人工介入请使用 `ApprovalNodes`、`durable.Await` 或 `WithResumeHandler`（`graph.Resume`）。
+
 | 方法 | 领取时机 | 可能保留未领取输入的情况 |
 | --- | --- | --- |
 | Steer | 下一步；结束检查时可唤醒有剩余额度的循环 | 最后一轮、结束检查之后到达、失败或取消 |

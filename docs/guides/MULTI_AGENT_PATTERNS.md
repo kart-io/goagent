@@ -69,8 +69,21 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 ## Structured Handoff (C4) and Isolation (C5)
 
 - **`HandoffPacket`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
-- **`IsolationPolicy` and `IsolateMember`**: `Member` embeds `IsolationPolicy` (`RoleScope`, `IsolateEnv`, `RevokeGrants`), and `IsolatedStep` takes the same type. `IsolateMember(ctx, name, policy, delegated)` narrows authority to `ParentScope ∩ RoleScope ∩ delegated`, appends `name` to `Principal.DelegationChain`, runs optional `IsolateEnv`, and revokes temporary grants (`RevokeGrants`) on exit or failure.
-- **`IsolatedStep`**: applies the same isolation to a graph node. Steps otherwise run with the caller's full authority. See [Isolating graph nodes](#isolating-graph-nodes).
+- **`IsolationPolicy` and `IsolateMember`**: `Member` embeds `IsolationPolicy` (`RoleScope`, `IsolateEnv`, `RevokeGrants`), and `AgentStep` and `IsolatedStep` use the same type. `AgentStep(name, factory, policy, in, out)` requires callers to supply `policy` explicitly (the zero value `IsolationPolicy{}` adds no scope restriction, yet still runs `IsolateMember` to append `name` to `Principal.DelegationChain`), and can be layered with `IsolatedStep` for dynamic per-state `scopeOf` without duplicating the delegation chain entry.
+- **`IsolatedStep`**: applies the same isolation to custom non-Agent steps or adds dynamic `scopeOf(state)` on top of `AgentStep`. Unwrapped custom `Step.Run` nodes run with the caller's full authority. See [Isolating graph nodes](#isolating-graph-nodes).
+
+### Governance Comparison: `AgentStep` vs `HandoffTools`
+
+| Dimension | `AgentStep` (graph node path) | `HandoffTools` (tool delegation path) |
+|---|---|---|
+| `IsolationPolicy` | Explicit parameter required at construction (zero value allowed); always runs `IsolateMember` | Embedded on `Member`; always runs `IsolateMember` |
+| `Principal.DelegationChain` | Appends node name automatically (consistent with `HandoffTools`) | Appends member name automatically |
+| `AuthorityScope` narrowing | `ParentScope ∩ RoleScope` (plus `∩ scopeOf(state)` when layered with `IsolatedStep`) | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
+| Root budget requirement | Optional unless bound by host (durable model runs require a durable root budget) | Registered as `ModelInvoking: true`; root budget is mandatory on invocation |
+| Taint propagation | Propagated across graph steps and checkpoints via run-level taint context | Persisted with tool results and absorbed back into parent agent state |
+| Session isolation | `AgentFactory` creates a fresh instance per node visit | Fresh isolated member session per call; parent history never inherited |
+| Node approval & waits | Supports `ApprovalNodes`, `durable.Await`, and `graph.Resume` | Member calls are tool calls, not graph nodes (`ApprovalNodes` does not apply) |
+| In-run `Handle` control (K-04) | Not supported (graphs invoke members via `core.Runnable`; use `ApprovalNodes` / `durable.Await`) | Not supported (delegation invokes members via `core.Runnable`) |
 
 ### Isolating graph nodes
 
@@ -107,6 +120,8 @@ review, err := multiagent.IsolatedStep(reviewStep, multiagent.IsolationPolicy{
 | The model returned another error | failed (`execution`) | Rejected | Rejected |
 
 "Rejected" means the node fails with `*durable.OperationError` (`errors.Is(err, durable.ErrOperationAttention)`) and the same run ID cannot continue. The 3 counts durable attempts, not requests: within each attempt, `HooksConfig.RequestErrorHooks` may still retry as is, so one turn sends at most `3 × (1 + maxRecoveries)` requests (`TestModelResendWithRequestRetries` in `builder/model_resend_test.go`). When the model client wraps a timeout as a cancellation, the timeout is also recorded as canceled and may be resent. Resending may cause duplicate charges; the switch must stay the same for the entire lifetime of a run, otherwise recovery reports a policy change. For the deadline and execution classification see `core/durable/operation_test.go`.
+
+**Agent branch model failures in durable parallel nodes (K-03)**: `ParallelStep` / `AddParallel` keeps the same branch execution key when re-running failed branches under the same `runID`. Because terminal model errors (such as HTTP 503 recorded as `failed/execution`) are never auto-resent on rerun (to avoid silent double-billing), re-running the same `runID` after an Agent branch records a model failure keeps returning `durable.ErrOperationAttention` even if sibling branches succeeded. Mitigations: configure `Hooks.RequestErrorHooks` (e.g., `builder.RetryTransient`) with `Loop.MaxRequestRecoveries` for in-turn transient retries; use `ParallelConfig.Completion` (e.g., `MinSuccess`) when partial branch results are acceptable; or start a new `runID` with a fresh root budget.
 
 **Budget**:
 

@@ -41,7 +41,7 @@ func runOne(t *testing.T, s Step[ticket], in ticket) (ticket, error) {
 
 func TestAgentStepOpensAndClosesSessionPerExecution(t *testing.T) {
 	var s sessions
-	step, err := AgentStep("answer", s.fake(func(_ context.Context, in any) (any, error) { return "答：" + in.(string), nil }), askText, keepAnswer)
+	step, err := AgentStep("answer", s.fake(func(_ context.Context, in any) (any, error) { return "答：" + in.(string), nil }), IsolationPolicy{}, askText, keepAnswer)
 	require.NoError(t, err)
 	out, err := runOne(t, step, ticket{Text: "退款"})
 	require.NoError(t, err)
@@ -56,12 +56,14 @@ func TestAgentStepValidation(t *testing.T) {
 	var s sessions
 	agent := s.fake(func(context.Context, any) (any, error) { return "", nil })
 	for name, build := range map[string]func() (Step[ticket], error){
-		"空名称":      func() (Step[ticket], error) { return AgentStep("", agent, askText, keepAnswer) },
-		"首尾空白":     func() (Step[ticket], error) { return AgentStep(" a", agent, askText, keepAnswer) },
-		"保留名":      func() (Step[ticket], error) { return AgentStep(constants.WorkflowEnd, agent, askText, keepAnswer) },
-		"agent 为空": func() (Step[ticket], error) { return AgentStep("a", nil, askText, keepAnswer) },
-		"in 为空":    func() (Step[ticket], error) { return AgentStep[ticket]("a", agent, nil, keepAnswer) },
-		"out 为空":   func() (Step[ticket], error) { return AgentStep("a", agent, askText, nil) },
+		"空名称":  func() (Step[ticket], error) { return AgentStep("", agent, IsolationPolicy{}, askText, keepAnswer) },
+		"首尾空白": func() (Step[ticket], error) { return AgentStep(" a", agent, IsolationPolicy{}, askText, keepAnswer) },
+		"保留名": func() (Step[ticket], error) {
+			return AgentStep(constants.WorkflowEnd, agent, IsolationPolicy{}, askText, keepAnswer)
+		},
+		"agent 为空": func() (Step[ticket], error) { return AgentStep("a", nil, IsolationPolicy{}, askText, keepAnswer) },
+		"in 为空":    func() (Step[ticket], error) { return AgentStep[ticket]("a", agent, IsolationPolicy{}, nil, keepAnswer) },
+		"out 为空":   func() (Step[ticket], error) { return AgentStep("a", agent, IsolationPolicy{}, askText, nil) },
 	} {
 		_, err := build()
 		require.Error(t, err, name)
@@ -73,7 +75,7 @@ func TestAgentStepFactoryErrorStillCloses(t *testing.T) {
 	factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		return tools.OwnedRunnable[any, *builder.AgentOutput]{Close: func(context.Context) error { closed++; return nil }}, errors.New("会话创建失败")
 	}
-	step, err := AgentStep("answer", factory, askText, keepAnswer)
+	step, err := AgentStep("answer", factory, IsolationPolicy{}, askText, keepAnswer)
 	require.NoError(t, err)
 	_, err = runOne(t, step, ticket{Text: "q"})
 	require.ErrorContains(t, err, "会话创建失败")
@@ -90,7 +92,7 @@ func TestAgentStepRejectsIncompleteSessions(t *testing.T) {
 		"返回 nil, nil": {Runnable: nilAnswer, Close: closeOK},
 	} {
 		factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) { return owned, nil }
-		step, err := AgentStep("answer", factory, askText, keepAnswer)
+		step, err := AgentStep("answer", factory, IsolationPolicy{}, askText, keepAnswer)
 		require.NoError(t, err)
 		_, err = runOne(t, step, ticket{Text: "q"})
 		require.Error(t, err, name)
@@ -105,7 +107,7 @@ func TestAgentStepJoinsExecutionAndCloseErrors(t *testing.T) {
 			Close:    func(context.Context) error { return errors.New("关闭失败") },
 		}, nil
 	}
-	step, err := AgentStep("answer", factory, askText, keepAnswer)
+	step, err := AgentStep("answer", factory, IsolationPolicy{}, askText, keepAnswer)
 	require.NoError(t, err)
 	_, err = runOne(t, step, ticket{Text: "q"})
 	require.ErrorContains(t, err, "模型失败")
@@ -117,7 +119,7 @@ func TestAgentStepOutErrorNamesNode(t *testing.T) {
 	reject := func(ticket, *builder.AgentOutput) (ticket, error) {
 		return ticket{}, errors.New("合规检查不通过")
 	}
-	step, err := AgentStep("compliance", s.fake(func(context.Context, any) (any, error) { return "含敏感词", nil }), askText, reject)
+	step, err := AgentStep("compliance", s.fake(func(context.Context, any) (any, error) { return "含敏感词", nil }), IsolationPolicy{}, askText, reject)
 	require.NoError(t, err)
 	_, err = runOne(t, step, ticket{Text: "q"})
 	require.ErrorContains(t, err, `node "compliance"`)
@@ -133,7 +135,7 @@ func TestAgentStepInErrorSendsNoModelRequest(t *testing.T) {
 		}
 		return t.Text, nil
 	}
-	step, err := AgentStep("extract", s.scripted(client, "", nil), needOrder, keepAnswer)
+	step, err := AgentStep("extract", s.scripted(client, "", nil), IsolationPolicy{}, needOrder, keepAnswer)
 	require.NoError(t, err)
 	_, err = runOne(t, step, ticket{})
 	require.ErrorContains(t, err, "缺少工单内容")
@@ -144,7 +146,7 @@ func TestAgentStepInErrorSendsNoModelRequest(t *testing.T) {
 func TestAgentStepWithRealBuilder(t *testing.T) {
 	client := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "回答", Match: mocks.RequestContains("订单 A1"), Reply: mocks.ScriptedReply{Text: "已查询"}})
 	var s sessions
-	step, err := AgentStep("answer", s.scripted(client, "", nil), askText, keepAnswer)
+	step, err := AgentStep("answer", s.scripted(client, "", nil), IsolationPolicy{}, askText, keepAnswer)
 	require.NoError(t, err)
 	out, err := runOne(t, step, ticket{Text: "订单 A1"})
 	require.NoError(t, err)

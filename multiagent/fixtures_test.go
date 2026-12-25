@@ -158,7 +158,7 @@ func testStep(name string, agent AgentFactory, render func(testConversation) any
 		c.Turns = append(slices.Clip(c.Turns), testTurn{Agent: name, Output: text})
 		return c, nil
 	}
-	return AgentStep(name, agent, in, out)
+	return AgentStep(name, agent, IsolationPolicy{}, in, out)
 }
 
 func testCloneConversation(c testConversation) testConversation {

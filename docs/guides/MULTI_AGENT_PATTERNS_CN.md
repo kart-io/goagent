@@ -69,8 +69,21 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 ## 结构化交接（C4）与隔离（C5）
 
 - **`HandoffPacket`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
-- **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`IsolatedStep` 也使用同一类型。`IsolateMember(ctx, name, policy, delegated)` 把权限按 `ParentScope ∩ RoleScope ∩ delegated` 收缩，并追加 `Principal.DelegationChain`，支持 `IsolateEnv` 注入隔离环境，退出或失败时自动执行 `RevokeGrants` 与清理回调。
-- **`IsolatedStep`**：对图节点做同样的隔离。没有包装的 Step 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
+- **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`AgentStep` 与 `IsolatedStep` 使用同一类型。`AgentStep(name, factory, policy, in, out)` 强制调用方显式给出 `policy`（零值 `IsolationPolicy{}` 不额外收窄权限，但仍经 `IsolateMember` 把节点名追加到 `Principal.DelegationChain`），并支持继续叠加 `IsolatedStep` 做按状态动态收窄 `scopeOf`（不重复追加委托链）。
+- **`IsolatedStep`**：用于自定义非 Agent 节点，或为 `AgentStep` 叠加按状态计算的动态 `scopeOf`。没有包装的自定义 `Step.Run` 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
+
+### `AgentStep` 与 `HandoffTools` 治理差异
+
+| 维度 | `AgentStep`（图节点路径） | `HandoffTools`（工具委派路径） |
+|---|---|---|
+| `IsolationPolicy` | 构造时显式必填（允许零值），自动经 `IsolateMember` 执行 | `Member` 内嵌字段，自动经 `IsolateMember` 执行 |
+| `Principal.DelegationChain` | 自动追加节点名（与 `HandoffTools` 一致） | 自动追加成员名 |
+| `AuthorityScope` 收窄 | `ParentScope ∩ RoleScope`（叠加 `IsolatedStep` 时再交 `scopeOf(state)`） | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
+| 根预算要求 | 按宿主是否在 `ctx` 绑定预算（持久模型运行要求持久根预算） | 注册为 `ModelInvoking: true` 模型工具，调用时强制要求根预算 |
+| 污点传播 | 经运行级污点上下文跨图步骤与检查点传递（并行分支收敛并入） | 随工具结果持久化并归并回父 Agent 状态 |
+| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例 | 每次委派开启隔离会话，不继承父对话历史 |
+| 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
+| 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
 
 ### 隔离图节点
 
@@ -107,6 +120,8 @@ review, err := multiagent.IsolatedStep(reviewStep, multiagent.IsolationPolicy{
 | 模型返回其他错误 | failed（`execution`） | 拒绝 | 拒绝 |
 
 “拒绝”指节点以 `*durable.OperationError` 失败（`errors.Is(err, durable.ErrOperationAttention)`），同一运行 ID 无法继续。3 次是持久尝试次数，不是请求次数：每次尝试内 `HooksConfig.RequestErrorHooks` 还可原样重试，同一回合最多发出 `3 × (1 + maxRecoveries)` 个请求（`builder/model_resend_test.go` 的 `TestModelResendWithRequestRetries`）。模型客户端把超时包装成取消时，超时也会记为 canceled 并可能被重发。重发可能重复计费；开关在运行的整个生命周期内必须一致，否则恢复时报策略变更。deadline 与 execution 的分类见 `core/durable/operation_test.go`。
+
+**持久并行中的 Agent 分支模型失败（K-03）**：`ParallelStep` / `AddParallel` 重跑失败分支时分支执行键保持不变。若某 Agent 分支在模型调用中记录了终态失败（如上游返回 503，记为 `failed/execution`），内核不会在后续重跑同一 `runID` 时自动重发模型请求，因此即使兄弟分支已成功，同一 `runID` 再次运行仍会返回 `durable.ErrOperationAttention`。应对方式：对瞬时 429/5xx 错误在 Agent 上配置 `Hooks.RequestErrorHooks`（如 `builder.RetryTransient`）与 `Loop.MaxRequestRecoveries` 做回合内重试；若业务允许部分分支失败，配置 `ParallelConfig.Completion`（如 `MinSuccess`）并在 `Merge` 中处理失败分支；否则更换新的 `runID` 与新根预算重新发起运行。
 
 **预算**：
 

@@ -42,6 +42,8 @@ These mechanisms do not provide background task leases, durable message delivery
 
 ## Handle Input and Completion Boundaries
 
+> **Topology boundary (K-04)**: `Handle` (`Start`/`StartWithEvents` with `Steer`/`Inject`/`Redirect`/`Followup`) applies only to a directly running `*builder.ConfigurableAgent` (both zero-tool chat and tool loops). Members orchestrated through `workflow.Graph`, `multiagent` graph patterns (`Sequential`, `Loop`, `RouterSupervisor`, `ParallelStep`), or `HandoffTools` execute through `core.Runnable` and do not support mid-run `Handle` steering; for human intervention in graph topologies use `ApprovalNodes`, `durable.Await`, or `WithResumeHandler` (`graph.Resume`).
+
 | Method | When it is picked up | When unclaimed input may remain |
 | --- | --- | --- |
 | Steer | Next step; at the end check it can wake a loop that has remaining budget | Last round, arrival after the end check, failure, or cancellation |

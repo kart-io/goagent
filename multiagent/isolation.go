@@ -28,6 +28,10 @@ type IsolationPolicy struct {
 //   - The returned cleanup function revokes temporary session grants
 //     (policy.RevokeGrants) and tears down the isolated environment on exit or failure.
 func IsolateMember(ctx context.Context, name string, policy IsolationPolicy, delegated interfaces.AuthorityScope) (childCtx context.Context, cleanup func(context.Context) error, err error) {
+	return isolateMember(ctx, name, policy, delegated, true)
+}
+
+func isolateMember(ctx context.Context, name string, policy IsolationPolicy, delegated interfaces.AuthorityScope, appendChain bool) (childCtx context.Context, cleanup func(context.Context) error, err error) {
 	parentScope, hasParentScope := interfaces.AuthorityScopeFrom(ctx)
 	narrowed := policy.RoleScope.Clone()
 	if hasParentScope {
@@ -38,7 +42,11 @@ func IsolateMember(ctx context.Context, name string, policy IsolationPolicy, del
 	childCtx = ctx
 	parentPrincipal, hasPrincipal := interfaces.PrincipalFrom(ctx)
 	if hasPrincipal && parentPrincipal.Valid() {
-		childCtx, err = interfaces.BindAuthority(childCtx, parentPrincipal.Delegate(name), narrowed)
+		nextPrincipal := parentPrincipal
+		if appendChain {
+			nextPrincipal = parentPrincipal.Delegate(name)
+		}
+		childCtx, err = interfaces.BindAuthority(childCtx, nextPrincipal, narrowed)
 		if err != nil {
 			return nil, nil, err
 		}

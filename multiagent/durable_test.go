@@ -22,7 +22,7 @@ import (
 
 func agentGraph(t *testing.T, factory AgentFactory) *workflow.Graph[ticket] {
 	t.Helper()
-	step, err := AgentStep("answer", factory, askText, keepAnswer)
+	step, err := AgentStep("answer", factory, IsolationPolicy{}, askText, keepAnswer)
 	require.NoError(t, err)
 	g, err := Sequential(workflow.Config{}, step)
 	require.NoError(t, err)

@@ -77,14 +77,14 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 		reader, err := AgentStep("reader", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("r1", mocks.ToolCall("c1", "fetch", `{}`)),
 			mocks.TextReply("r2", "read ok"),
-		), readDisp, "reader"), func(s string) (any, error) { return s, nil }, func(s string, out *builder.AgentOutput) (string, error) {
+		), readDisp, "reader"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, out *builder.AgentOutput) (string, error) {
 			return s + "|" + out.Result.(string), nil
 		})
 		require.NoError(t, err)
 		writer, err := AgentStep("writer", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("w1", mocks.ToolCall("c2", "write", `{}`)),
 			mocks.TextReply("w2", "write done"),
-		), writeDisp, "writer"), func(s string) (any, error) { return s, nil }, func(s string, out *builder.AgentOutput) (string, error) {
+		), writeDisp, "writer"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, out *builder.AgentOutput) (string, error) {
 			return s + "|" + out.Result.(string), nil
 		})
 		require.NoError(t, err)
@@ -133,7 +133,7 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 			})
 			require.NoError(t, err)
 			return d
-		}(), "loop"), func(n int) (any, error) { return "go", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
+		}(), "loop"), IsolationPolicy{}, func(n int) (any, error) { return "go", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
 			return n + 1, nil
 		})
 		require.NoError(t, err)
@@ -160,14 +160,14 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 			mocks.ToolCallReply("s1", mocks.ToolCall("c1", "fetch", `{}`)),
 			mocks.TextReply("s2", "route to writer"),
 			mocks.TextReply("s3", "done"),
-		), readDisp, "sup"), func(n int) (any, error) { return "triage", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
+		), readDisp, "sup"), IsolationPolicy{}, func(n int) (any, error) { return "triage", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
 			return n + 1, nil
 		})
 		require.NoError(t, err)
 		writer, err := AgentStep("writer", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("w1", mocks.ToolCall("c2", "write", `{}`)),
 			mocks.TextReply("w2", "finished"),
-		), writeDisp, "writer"), func(n int) (any, error) { return "write", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
+		), writeDisp, "writer"), IsolationPolicy{}, func(n int) (any, error) { return "write", nil }, func(n int, _ *builder.AgentOutput) (int, error) {
 			return n + 1, nil
 		})
 		require.NoError(t, err)
@@ -198,14 +198,14 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 		reader, err := AgentStep("reader", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("r1", mocks.ToolCall("c1", "fetch", `{}`)),
 			mocks.TextReply("r2", "read ok"),
-		), readDisp, "reader"), func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
+		), readDisp, "reader"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
 			return s + ":r", nil
 		})
 		require.NoError(t, err)
 		writer, err := AgentStep("writer", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("w1", mocks.ToolCall("c2", "write", `{}`)),
 			mocks.TextReply("w2", "write done"),
-		), writeDisp, "writer"), func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
+		), writeDisp, "writer"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
 			return s + ":w", nil
 		})
 		require.NoError(t, err)
@@ -236,13 +236,13 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 		b1, err := AgentStep("reader", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("r1", mocks.ToolCall("c1", "fetch", `{}`)),
 			mocks.TextReply("r2", "read"),
-		), readDisp, "reader"), func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
+		), readDisp, "reader"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
 			return s + ":r", nil
 		})
 		require.NoError(t, err)
 		b2, err := AgentStep("clean", newAgentFactory(mocks.NewScriptedClient(
 			mocks.TextReply("c1", "clean"),
-		), readDisp, "clean"), func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
+		), readDisp, "clean"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
 			return s + ":c", nil
 		})
 		require.NoError(t, err)
@@ -257,7 +257,7 @@ func TestMultiAgentTopologyTaintMatrix(t *testing.T) {
 		writer, err := AgentStep("writer", newAgentFactory(mocks.NewScriptedClient(
 			mocks.ToolCallReply("w1", mocks.ToolCall("c2", "write", `{}`)),
 			mocks.TextReply("w2", "done"),
-		), writeDisp, "writer"), func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
+		), writeDisp, "writer"), IsolationPolicy{}, func(s string) (any, error) { return s, nil }, func(s string, _ *builder.AgentOutput) (string, error) {
 			return s + ":w", nil
 		})
 		require.NoError(t, err)

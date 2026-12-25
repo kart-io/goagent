@@ -135,7 +135,7 @@ func TestTopologyCompactionMatrix(t *testing.T) {
 		step, err := AgentStep("worker", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, client, log, "s-seq", "seq")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		g, err := Sequential(workflow.Config{}, step)
 		require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestTopologyCompactionMatrix(t *testing.T) {
 		step, err := AgentStep("worker", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, client, log, "s-loop", "loop")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		g, err := Loop(workflow.Config{}, LoopConfig[string]{
 			Steps:         []Step[string]{step},
@@ -177,12 +177,12 @@ func TestTopologyCompactionMatrix(t *testing.T) {
 		supervisor, err := AgentStep("supervisor", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, supClient, supLog, "s-router-sup", "router-sup")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		member, err := AgentStep("worker", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, memClient, memLog, "s-router-mem", "router-mem")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		g, err := RouterSupervisor(workflow.Config{}, RouterConfig[string]{
 			Supervisor: supervisor,
@@ -213,12 +213,12 @@ func TestTopologyCompactionMatrix(t *testing.T) {
 		stepA, err := AgentStep("a", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, clientA, logA, "s-par-a", "par-a")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		stepB, err := AgentStep("b", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 			a := newZeroToolCompacting(t, clientB, logB, "s-par-b", "par-b")
 			return owned(a), nil
-		}, strInput, strOutput)
+		}, IsolationPolicy{}, strInput, strOutput)
 		require.NoError(t, err)
 		par, err := ParallelStep("fanout", ParallelConfig[string]{
 			Steps: []Step[string]{stepA, stepB},
@@ -312,7 +312,7 @@ func TestTopologyCompactionMatrix(t *testing.T) {
 			step, err := AgentStep("worker", func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 				a := newZeroToolCompacting(t, c, log, "s-durable", "durable-worker")
 				return owned(a), nil
-			}, strInput, strOutput)
+			}, IsolationPolicy{}, strInput, strOutput)
 			require.NoError(t, err)
 			g, err := Sequential(workflow.Config{}, step)
 			require.NoError(t, err)

@@ -146,7 +146,7 @@ func routeByFirstLine(members ...multiagent.Step[conversation]) (func(context.Co
 }
 
 func textStep(name string, factory multiagent.AgentFactory) (multiagent.Step[conversation], error) {
-	return multiagent.AgentStep(name, factory,
+	return multiagent.AgentStep(name, factory, multiagent.IsolationPolicy{},
 		func(c conversation) (any, error) {
 			var b strings.Builder
 			b.WriteString(c.Input)
