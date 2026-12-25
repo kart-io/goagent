@@ -39,39 +39,44 @@ func TestFileStoreDeleteRemovesLockFile(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// 锁文件被删并由新持有者重建后，原等锁者须等新持有者释放；复核本身由 TestLockCurrent 覆盖。
+// 锁文件被删并由新持有者重建后，原等锁者不得与新持有者同时持锁；复核本身由 TestLockCurrent 覆盖。
+// 断言只依赖互斥不变量而不依赖 B 打开锁文件的时机：B 若晚于 Remove 才打开，会合法地在新文件上
+// 先拿到锁，此时 C 等 B 释放即可，不构成失败。
 func TestLockFileWaiterOnRemovedFileRetries(t *testing.T) {
-	// 高负载下 B 可能晚于 Remove 才打开锁文件，进而在新文件上先拿到锁并使 C 永久等待；
-	// 带超时让该时序以失败而非 10 分钟挂起暴露。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "x.jsonl.lock")
+	const hold = 150 * time.Millisecond
+
+	var holders atomic.Int32
+	critical := func(unlock func() error) {
+		assert.EqualValues(t, 1, holders.Add(1), "同一时刻只能有一个持有者")
+		time.Sleep(hold)
+		holders.Add(-1)
+		assert.NoError(t, unlock())
+	}
 
 	unlockA, err := lockFile(ctx, path)
 	require.NoError(t, err)
-	bDone := make(chan func() error, 1)
+	bDone := make(chan struct{})
 	go func() {
+		defer close(bDone)
 		unlock, err := lockFile(ctx, path)
-		assert.NoError(t, err)
-		bDone <- unlock
+		if assert.NoError(t, err) {
+			critical(unlock)
+		}
 	}()
-	time.Sleep(50 * time.Millisecond) // 让 B 打开旧文件并进入轮询
+	time.Sleep(50 * time.Millisecond) // 让 B 通常先打开旧文件并进入轮询
 
 	require.NoError(t, os.Remove(path))
 	unlockC, err := lockFile(ctx, path)
 	require.NoError(t, err)
 	require.NoError(t, unlockA())
+	critical(unlockC)
 
 	select {
 	case <-bDone:
-		t.Fatal("C 持有新锁文件时 B 不应拿到锁")
-	case <-time.After(100 * time.Millisecond):
-	}
-	require.NoError(t, unlockC())
-	select {
-	case unlockB := <-bDone:
-		require.NoError(t, unlockB())
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("C 释放后 B 应拿到锁")
 	}
 }
