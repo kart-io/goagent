@@ -1,0 +1,1777 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <title>GoAgent 架构全景 · 设计思想、核心解法与演进规划</title>
+  <style>
+    /* ============================================================
+       1. Color Scheme & Design Tokens (modern light-dark() driven)
+       ============================================================ */
+    :root {
+      color-scheme: light dark;
+
+      &:has(> head > meta[name="color-scheme"][content="dark"]) {
+        color-scheme: dark;
+      }
+      &:has(> head > meta[name="color-scheme"][content="light"]) {
+        color-scheme: light;
+      }
+
+      --bg-canvas: light-dark(#f6f8fb, #0b101b);
+      --bg-surface: light-dark(#ffffff, #121a2b);
+      --bg-subtle: light-dark(#eef2f7, #192338);
+      --bg-code: light-dark(#f1f5f9, #0e1524);
+      --bg-header: light-dark(rgba(246, 248, 251, 0.86), rgba(11, 16, 27, 0.86));
+
+      --text-primary: light-dark(#0f172a, #f1f5f9);
+      --text-secondary: light-dark(#475569, #94a3b8);
+      --text-muted: light-dark(#64748b, #64748b);
+
+      --border-hairline: light-dark(#e2e8f0, #1f2d45);
+      --border-strong: light-dark(#cbd5e1, #334155);
+
+      --accent-blue: light-dark(#0284c7, #38bdf8);
+      --accent-blue-soft: light-dark(#e0f2fe, rgba(56, 189, 248, 0.14));
+      --accent-emerald: light-dark(#059669, #34d399);
+      --accent-emerald-soft: light-dark(#d1fae5, rgba(52, 211, 153, 0.14));
+      --accent-violet: light-dark(#7c3aed, #a78bfa);
+      --accent-violet-soft: light-dark(#ede9fe, rgba(167, 139, 250, 0.14));
+      --accent-amber: light-dark(#d97706, #fbbf24);
+      --accent-amber-soft: light-dark(#fef3c7, rgba(251, 191, 36, 0.14));
+      --accent-rose: light-dark(#e11d48, #fb7185);
+      --accent-rose-soft: light-dark(#ffe4e6, rgba(251, 113, 133, 0.14));
+
+      --shadow-sm: light-dark(0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(0, 0, 0, 0.35));
+      --shadow-md: light-dark(0 8px 24px -8px rgba(15, 23, 42, 0.08), 0 12px 28px -8px rgba(0, 0, 0, 0.45));
+
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Inter", "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, Menlo, Consolas, monospace;
+
+      --max-w: 1180px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 76px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 15.5px;
+      line-height: 1.7;
+      color: var(--text-primary);
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(ellipse 80% 45% at 50% -10%, var(--accent-blue-soft), transparent 70%);
+      background-repeat: no-repeat;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ============================================================
+       2. Scroll Progress Indicator (Progressive Enhancement)
+       ============================================================ */
+    #scroll-progress {
+      position: fixed;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      inline-size: 100%;
+      block-size: 3px;
+      background: linear-gradient(90deg, var(--accent-blue), var(--accent-violet), var(--accent-emerald));
+      transform-origin: 0 50%;
+      transform: scaleX(0);
+      z-index: 100;
+      pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @supports (animation-timeline: scroll()) {
+        @keyframes grow-progress {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+
+        #scroll-progress {
+          animation: grow-progress auto linear;
+          animation-timeline: scroll(root block);
+        }
+      }
+    }
+
+    /* ============================================================
+       3. Sticky Header & Theme Toggle
+       ============================================================ */
+    .site-header {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 50;
+      background: var(--bg-header);
+      backdrop-filter: blur(12px);
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    .header-inner {
+      max-inline-size: var(--max-w);
+      margin-inline: auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--text-primary);
+      text-decoration: none;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark {
+      inline-size: 28px;
+      block-size: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent-blue), var(--accent-violet));
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .brand-badge {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-blue-soft);
+      color: var(--accent-blue);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 8px;
+      transition: color 0.15s, background-color 0.15s;
+    }
+
+    .nav-links a:hover,
+    .nav-links a:focus-visible {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+      outline: none;
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--accent-blue);
+    }
+
+    /* Non-color branching for toggle button state without JS classes */
+    .theme-toggle .label-to-light { display: none; }
+    .theme-toggle .label-to-dark { display: inline-flex; align-items: center; gap: 6px; }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-toggle .label-to-dark {
+        display: none;
+      }
+      :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-toggle .label-to-light {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .label-to-dark {
+      display: none;
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .label-to-light {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* ============================================================
+       4. Main Container & Typography
+       ============================================================ */
+    main {
+      max-inline-size: var(--max-w);
+      margin-inline: auto;
+      padding: 36px 24px 80px;
+    }
+
+    section {
+      margin-block-end: 68px;
+    }
+
+    h1, h2, h3, h4 {
+      margin: 0;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-hairline);
+      color: var(--accent-blue);
+    }
+
+    .section-head {
+      margin-block-end: 24px;
+    }
+
+    .section-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent-blue);
+      margin-block-end: 8px;
+    }
+
+    .section-title {
+      font-size: clamp(24px, 3vw, 31px);
+      font-weight: 800;
+      margin-block-end: 8px;
+    }
+
+    .section-desc {
+      margin: 0;
+      color: var(--text-secondary);
+      max-inline-size: 74ch;
+      font-size: 15.5px;
+    }
+
+    /* ============================================================
+       5. Hero Section
+       ============================================================ */
+    .hero {
+      padding: 36px 32px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      box-shadow: var(--shadow-md);
+      margin-block-end: 56px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      inset-block-start: -80px;
+      inset-inline-end: -80px;
+      inline-size: 280px;
+      block-size: 280px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--accent-violet-soft), transparent 70%);
+      pointer-events: none;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent-emerald);
+      background: var(--accent-emerald-soft);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-block-end: 16px;
+    }
+
+    .hero h1 {
+      font-size: clamp(28px, 4.2vw, 42px);
+      font-weight: 850;
+      margin-block-end: 14px;
+      max-inline-size: 24ch;
+    }
+
+    .hero-lead {
+      font-size: 17px;
+      color: var(--text-secondary);
+      max-inline-size: 68ch;
+      margin: 0 0 28px;
+    }
+
+    .hero-lead strong {
+      color: var(--text-primary);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin-block-end: 24px;
+    }
+
+    .kpi-card {
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .kpi-value {
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--text-primary);
+      line-height: 1.2;
+    }
+
+    .kpi-label {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-block-start: 4px;
+    }
+
+    .adoption-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      padding-block-start: 20px;
+      border-block-start: 1px solid var(--border-hairline);
+    }
+
+    .adoption-item {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    .adoption-tag {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--accent-blue-soft);
+      color: var(--accent-blue);
+      margin-block-start: 2px;
+    }
+
+    /* ============================================================
+       6. Diagram Panels & Cards
+       ============================================================ */
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+      margin-block-end: 22px;
+    }
+
+    .panel-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin-block-end: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .panel-sub {
+      margin: 0 0 18px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .diagram-scroll {
+      overflow-x: auto;
+      padding-block: 6px;
+    }
+
+    .arch-svg {
+      display: block;
+      inline-size: 100%;
+      min-inline-size: 720px;
+      block-size: auto;
+    }
+
+    /* Rule pills */
+    .rule-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-block-start: 18px;
+    }
+
+    .rule-step {
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      font-size: 13.5px;
+    }
+
+    .rule-step strong {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--accent-blue);
+      margin-block-end: 4px;
+    }
+
+    /* ============================================================
+       7. 8-Layer Architecture Stack
+       ============================================================ */
+    .layer-stack {
+      display: grid;
+      gap: 8px;
+    }
+
+    .layer-row {
+      display: grid;
+      grid-template-columns: 74px 1fr auto;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      border-inline-start: 4px solid var(--layer-color, var(--accent-blue));
+    }
+
+    @media (max-width: 680px) {
+      .layer-row {
+        grid-template-columns: 1fr;
+        gap: 6px;
+      }
+    }
+
+    .layer-num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--layer-color, var(--accent-blue));
+    }
+
+    .layer-pkgs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .layer-pkgs code {
+      font-size: 12.5px;
+      color: var(--text-primary);
+    }
+
+    .layer-role {
+      font-size: 13px;
+      color: var(--text-secondary);
+      text-align: end;
+    }
+
+    @media (max-width: 680px) {
+      .layer-role { text-align: start; }
+    }
+
+    /* ============================================================
+       8. Design Philosophy Cards
+       ============================================================ */
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .card-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--badge-bg, var(--accent-blue-soft));
+      color: var(--badge-fg, var(--accent-blue));
+    }
+
+    .card h3 {
+      font-size: 16.5px;
+      font-weight: 750;
+    }
+
+    .card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .card-tradeoff {
+      margin-block-start: auto;
+      padding-block-start: 10px;
+      border-block-start: 1px dashed var(--border-hairline);
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .card-tradeoff strong {
+      color: var(--text-primary);
+    }
+
+    /* ============================================================
+       9. Responsive Tables (modern-web-guidance compliant)
+       ============================================================ */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(560px, 80vh);
+      container-type: inline-size;
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+    }
+
+    .table-wrapper:focus-visible {
+      outline: 2px solid var(--accent-blue);
+      outline-offset: 2px;
+    }
+
+    table {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 14px;
+      text-align: start;
+    }
+
+    caption {
+      text-align: start;
+      padding: 14px 18px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+    }
+
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-weight: 700;
+      padding: 12px 16px;
+      border-block-end: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    tbody th,
+    tbody td {
+      padding: 13px 16px;
+      border-block-end: 1px solid var(--border-hairline);
+      vertical-align: top;
+      color: var(--text-secondary);
+    }
+
+    tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    tbody tr:last-child th,
+    tbody tr:last-child td {
+      border-block-end: 0;
+    }
+
+    .repo-table {
+      --label-2: "职责定位";
+      --label-3: "核心内容";
+      --label-4: "明确不负责";
+    }
+
+    .problem-table {
+      --label-2: "典型生产痛点";
+      --label-3: "GoAgent 运行时解法";
+      --label-4: "关键保障机制";
+    }
+
+    .compare-table {
+      --label-2: "GoAgent（Go 执行内核）";
+      --label-3: "Eino（字节 · Go 编排框架）";
+      --label-4: "LangGraph（Python / JS）";
+      --label-5: "OpenAI SDK / ADK / CrewAI";
+    }
+
+    .compare-table td:nth-child(2) {
+      background: light-dark(rgba(2, 132, 199, 0.04), rgba(56, 189, 248, 0.06));
+      color: var(--text-primary);
+    }
+
+    .pros-cons-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-block-start: 20px;
+    }
+
+    .pc-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-inline-start: 4px solid var(--pc-color, var(--accent-emerald));
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .pc-card h3 {
+      font-size: 16.5px;
+      font-weight: 750;
+      margin-block-end: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pc-card ul {
+      margin: 0;
+      padding-inline-start: 18px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .pc-card li {
+      margin-block-end: 9px;
+    }
+
+    .pc-card li strong {
+      color: var(--text-primary);
+    }
+
+    @container (width < 640px) {
+      table, thead, tbody, tr, th, td {
+        display: block;
+      }
+
+      thead {
+        display: none;
+      }
+
+      tbody tr {
+        margin: 12px;
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-sm);
+        overflow: hidden;
+      }
+
+      tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--bg-subtle);
+        white-space: normal;
+        border-block-end: 1px solid var(--border-hairline);
+      }
+
+      tbody td {
+        padding: 10px 14px;
+      }
+
+      tbody td:nth-child(2)::before {
+        content: var(--label-2) "：";
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+      tbody td:nth-child(3)::before {
+        content: var(--label-3) "：";
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+      tbody td:nth-child(4)::before {
+        content: var(--label-4) "：";
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+      tbody td:nth-child(5)::before {
+        content: var(--label-5) "：";
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+    }
+
+    /* ============================================================
+       10. Native Accordion (<details> + ::details-content)
+       ============================================================ */
+    .accordion {
+      display: grid;
+      gap: 10px;
+      margin-block-start: 20px;
+    }
+
+    .accordion details {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .accordion summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 16px 20px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text-primary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .accordion summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .accordion summary:hover {
+      background: var(--bg-subtle);
+    }
+
+    .accordion summary::before {
+      content: "";
+      inline-size: 1.05em;
+      block-size: 1.05em;
+      flex-shrink: 0;
+      background-color: var(--accent-blue);
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") no-repeat center / contain;
+      rotate: -90deg;
+    }
+
+    .accordion details[open] > summary::before {
+      rotate: 0deg;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .accordion summary::before {
+        transition: rotate 0.2s ease;
+      }
+    }
+
+    .accordion details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    .accordion details:not([open])::details-content {
+      block-size: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .accordion details::details-content {
+        transition: block-size 0.28s ease-in-out, content-visibility 0.28s ease-in-out;
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .accordion-body {
+      padding: 0 20px 18px 44px;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+    }
+
+    .accordion-body ul {
+      margin: 8px 0 0;
+      padding-inline-start: 18px;
+    }
+
+    .accordion-body li {
+      margin-block-end: 6px;
+    }
+
+    .pill {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      vertical-align: middle;
+    }
+
+    .pill-done { background: var(--accent-emerald-soft); color: var(--accent-emerald); }
+    .pill-now { background: var(--accent-blue-soft); color: var(--accent-blue); }
+    .pill-next { background: var(--accent-violet-soft); color: var(--accent-violet); }
+    .pill-non { background: var(--accent-rose-soft); color: var(--accent-rose); }
+
+    /* ============================================================
+       11. Roadmap Timeline
+       ============================================================ */
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+
+    .phase-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-block-start: 4px solid var(--phase-color, var(--accent-blue));
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .phase-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-block-end: 12px;
+    }
+
+    .phase-card h3 {
+      font-size: 16.5px;
+      font-weight: 750;
+    }
+
+    .phase-card ul {
+      margin: 0;
+      padding-inline-start: 18px;
+      color: var(--text-secondary);
+      font-size: 14px;
+    }
+
+    .phase-card li {
+      margin-block-end: 8px;
+    }
+
+    .phase-card li strong {
+      color: var(--text-primary);
+    }
+
+    /* ============================================================
+       11b. Glossary Grid
+       ============================================================ */
+    .glossary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 12px;
+      margin: 0;
+    }
+
+    .glossary-item {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .glossary-item dt {
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--text-primary);
+      margin-block-end: 4px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .glossary-item dt code {
+      font-size: 12.5px;
+    }
+
+    .glossary-item dd {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    /* ============================================================
+       12. Footer & Print
+       ============================================================ */
+    footer {
+      border-block-start: 1px solid var(--border-hairline);
+      padding: 28px 24px 48px;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+
+    @media print {
+      #scroll-progress, .site-header .theme-toggle, .nav-links { display: none; }
+      .hero, .panel, .card, .phase-card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div id="scroll-progress"></div>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="#top" class="brand">
+        <span class="brand-mark">GA</span>
+        <span>GoAgent</span>
+        <span class="brand-badge">v0.82 → v1.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#architecture">总体架构</a>
+        <a href="#philosophy">设计思想</a>
+        <a href="#problems">解决的问题</a>
+        <a href="#comparison">框架对比</a>
+        <a href="#roadmap">后期规划</a>
+        <a href="#glossary">术语速查</a>
+      </nav>
+
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="切换明暗主题">
+        <span class="label-to-dark">🌙 深色模式</span>
+        <span class="label-to-light">☀️ 浅色模式</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ==================== HERO ==================== -->
+    <section class="hero" aria-labelledby="hero-heading">
+      <span class="hero-eyebrow">● 生产级 Go Agent 执行内核 · Execution Kernel</span>
+      <h1 id="hero-heading">面向生产 Go 服务的 Agent 执行内核</h1>
+      <p class="hero-lead">
+        <code>github.com/kart-io/goagent</code> 不是靠提示词（Prompt）赌概率的演示框架，而是一套将
+        <strong>崩溃可恢复（Durable，持久执行）</strong>、<strong>人工审批挂起（HITL，人在回路）</strong>、
+        <strong>运行时硬治理（预算 / 授权 / 污点）</strong> 与 <strong>可观测性（OTel，OpenTelemetry 开放遥测）</strong>
+        下沉到执行面的 Go Agent（智能体）内核，服务于需要真实落地的生产系统。
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-value">24 个稳定包</div>
+          <div class="kpi-label">稳定执行内核包（v1.0 向后兼容承诺面）</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">8 层 · 0 违规</div>
+          <div class="kpi-label">AST（抽象语法树）强制单向导入分层</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">80k / 117k 行</div>
+          <div class="kpi-label">主仓生产代码 / 自动化测试（全量 <code>-race</code> 竞态检测）</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-value">4 仓协同</div>
+          <div class="kpi-label">内核 / Harness（装配层）/ Contrib（生态适配）/ Examples（示例）</div>
+        </div>
+      </div>
+
+      <div class="adoption-strip" aria-label="渐进式采用路径">
+        <div class="adoption-item">
+          <span class="adoption-tag">L1</span>
+          <div><strong>原生工具循环</strong>：仅需 <code>builder</code>（构建器）+ <code>llm/providers</code>（模型接入层），15 行跑通有界循环，无外部依赖。</div>
+        </div>
+        <div class="adoption-item">
+          <span class="adoption-tag">L2</span>
+          <div><strong>持久恢复 &amp; 人在回路（HITL）</strong>：接入 <code>core/durable</code>（持久执行）与 <code>workflow</code>（工作流图），崩溃不重放副作用、审批跨进程续跑。</div>
+        </div>
+        <div class="adoption-item">
+          <span class="adoption-tag">L3</span>
+          <div><strong>生产全治理</strong>：叠加 <code>execution.Scope</code>（执行作用域）、<code>tools.Dispatcher</code>（工具调度器）、<code>core/budget</code>（根预算）、OTel 遥测与 Postgres 租约后端。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 1. ARCHITECTURE ==================== -->
+    <section id="architecture" aria-labelledby="arch-heading">
+      <div class="section-head">
+        <div class="section-kicker">01 · 系统架构（System Architecture）</div>
+        <h2 class="section-title" id="arch-heading">总体架构全景</h2>
+        <p class="section-desc">
+          GoAgent 从生态边界、运行时执行链路、代码分层三个维度控制复杂度：对外用四仓库隔离“机制、策略与外部存储”，对内用统一执行面和 8 层 AST（抽象语法树）边界守住内核纯度。
+        </p>
+      </div>
+
+      <!-- 1.1 Execution Flow SVG -->
+      <div class="panel">
+        <h3 class="panel-title">核心运行时执行与治理链路</h3>
+        <p class="panel-sub">
+          宿主通过 <code>execution.Scope</code>（执行作用域）一次性注入运行身份、会话、预算、可控时钟与观察者；无论经单 Agent 工具循环还是 <code>workflow.DurableGraph</code>（持久化工作流图），所有工具调用统一收口到 <code>tools.Dispatcher / Pipeline</code>（工具调度器与治理管线）。
+        </p>
+        <div class="diagram-scroll">
+          <svg class="arch-svg" viewBox="0 0 980 390" role="img" aria-label="GoAgent 核心运行时执行与治理链路架构图">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+              </marker>
+            </defs>
+
+            <!-- Host Layer -->
+            <g color="var(--text-secondary)">
+              <rect x="16" y="20" width="160" height="350" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+              <text x="96" y="48" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-primary)">宿主服务 (Host)</text>
+              <text x="96" y="68" text-anchor="middle" font-size="11" fill="var(--text-secondary)">拥有所有外部资源</text>
+
+              <rect x="30" y="90" width="132" height="58" rx="8" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.5" />
+              <text x="96" y="114" text-anchor="middle" font-size="12" font-weight="700" fill="var(--accent-blue)">execution.Scope</text>
+              <text x="96" y="133" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">运行ID · 会话 · 时钟</text>
+
+              <rect x="30" y="164" width="132" height="54" rx="8" fill="var(--bg-surface)" stroke="var(--border-strong)" />
+              <text x="96" y="187" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">core/budget</text>
+              <text x="96" y="205" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">根请求 / Token / 期限</text>
+
+              <rect x="30" y="234" width="132" height="54" rx="8" fill="var(--bg-surface)" stroke="var(--border-strong)" />
+              <text x="96" y="257" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">AuthorityScope</text>
+              <text x="96" y="275" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">主体身份 · 权限边界</text>
+
+              <rect x="30" y="304" width="132" height="50" rx="8" fill="var(--bg-surface)" stroke="var(--border-strong)" />
+              <text x="96" y="326" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">Handle 运行期收件箱</text>
+              <text x="96" y="343" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">纠偏 · 注入 · 中断</text>
+            </g>
+
+            <!-- Orchestration & Agent Loop -->
+            <g>
+              <rect x="220" y="20" width="270" height="225" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-violet)" stroke-width="1.5" />
+              <text x="355" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent-violet)">执行与编排面（Execution Plane）</text>
+
+              <rect x="236" y="64" width="238" height="74" rx="9" fill="var(--bg-surface)" stroke="var(--accent-blue)" stroke-width="1.5" />
+              <text x="355" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">builder.ConfigurableAgent</text>
+              <text x="355" y="106" text-anchor="middle" font-size="11" fill="var(--text-secondary)">AsRunnable（同步调用 / 流式同源）</text>
+              <text x="355" y="124" text-anchor="middle" font-size="10.5" fill="var(--accent-blue)">步前钩子 · 卸载 · 压缩 · 请求预算</text>
+
+              <rect x="236" y="152" width="238" height="76" rx="9" fill="var(--bg-surface)" stroke="var(--accent-violet)" stroke-width="1.5" />
+              <text x="355" y="176" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">DurableGraph 持久图 &amp; multiagent</text>
+              <text x="355" y="194" text-anchor="middle" font-size="11" fill="var(--text-secondary)">分支 · 并行汇聚 · 有界回环 · 节点审批</text>
+              <text x="355" y="212" text-anchor="middle" font-size="10.5" fill="var(--accent-violet)">顺序 / 循环 / 路由 / Handoff 交接</text>
+            </g>
+
+            <!-- Model & Tool Governance -->
+            <g>
+              <rect x="536" y="20" width="215" height="95" rx="12" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.5" />
+              <text x="643" y="48" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">llm/providers（模型接入层）</text>
+              <text x="643" y="68" text-anchor="middle" font-size="11" fill="var(--text-secondary)">OpenAI · Anthropic · Gemini</text>
+              <text x="643" y="86" text-anchor="middle" font-size="11" fill="var(--text-secondary)">DeepSeek · Kimi · Ollama</text>
+              <text x="643" y="103" text-anchor="middle" font-size="10" fill="var(--accent-blue)">原生工具流式调用 · 响应检查钩子</text>
+
+              <rect x="536" y="132" width="215" height="113" rx="12" fill="var(--bg-surface)" stroke="var(--accent-amber)" stroke-width="1.8" />
+              <text x="643" y="156" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--accent-amber)">Dispatcher 调度器 / Pipeline 管线</text>
+              <text x="643" y="176" text-anchor="middle" font-size="11" fill="var(--text-secondary)">① 参数结构（Schema）校验与过滤</text>
+              <text x="643" y="194" text-anchor="middle" font-size="11" fill="var(--text-secondary)">② 授权策略 + 权限边界校验</text>
+              <text x="643" y="212" text-anchor="middle" font-size="11" fill="var(--text-secondary)">③ 污点审批 · 护栏（Guard）· 预算</text>
+              <text x="643" y="230" text-anchor="middle" font-size="11" fill="var(--text-secondary)">④ durable.Do 记账 &amp; 外部对账</text>
+            </g>
+
+            <!-- External Capabilities -->
+            <g>
+              <rect x="795" y="132" width="168" height="113" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+              <text x="879" y="158" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text-primary)">工具与协议扩展</text>
+              <text x="879" y="181" text-anchor="middle" font-size="11" fill="var(--text-secondary)">函数工具 / 内置工具</text>
+              <text x="879" y="200" text-anchor="middle" font-size="11" fill="var(--text-secondary)">MCP 远程工具协议</text>
+              <text x="879" y="219" text-anchor="middle" font-size="11" fill="var(--text-secondary)">A2A 跨代理协议 / 子代理</text>
+              <text x="879" y="236" text-anchor="middle" font-size="10" fill="var(--accent-rose)">远端结果与报错全打污点</text>
+            </g>
+
+            <!-- Durable, Session & Observe Substrate -->
+            <g>
+              <rect x="220" y="274" width="743" height="96" rx="12" fill="var(--bg-subtle)" stroke="var(--accent-emerald)" stroke-width="1.5" />
+              <text x="591" y="298" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent-emerald)">持久化、状态与观测底座（Durable &amp; Observability）</text>
+
+              <rect x="236" y="310" width="225" height="48" rx="8" fill="var(--bg-surface)" stroke="var(--border-hairline)" />
+              <text x="348" y="331" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">core/durable + leasestore</text>
+              <text x="348" y="348" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">本地文件 / PG 租约 · 栅栏防脑裂</text>
+
+              <rect x="479" y="310" width="225" height="48" rx="8" fill="var(--bg-surface)" stroke="var(--border-hairline)" />
+              <text x="591" y="331" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">core/session + memory</text>
+              <text x="591" y="348" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">追加写会话日志 · 回放 · 长期记忆</text>
+
+              <rect x="722" y="310" width="225" height="48" rx="8" fill="var(--bg-surface)" stroke="var(--border-hairline)" />
+              <text x="834" y="331" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text-primary)">core/observe → OTel 遥测</text>
+              <text x="834" y="348" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">只读事件 · 链路追踪 · 检查点关联</text>
+            </g>
+
+            <!-- Connectors -->
+            <g stroke="var(--text-secondary)" stroke-width="1.6" fill="none" marker-end="url(#arrow)">
+              <path d="M 176 118 L 234 102" />
+              <path d="M 176 190 L 234 190" />
+              <path d="M 474 88 L 534 70" />
+              <path d="M 474 114 L 534 166" />
+              <path d="M 474 192 L 534 192" />
+              <path d="M 751 188 L 793 188" />
+            </g>
+            <g stroke="var(--accent-emerald)" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow)">
+              <path d="M 355 245 L 355 308" />
+              <path d="M 643 245 L 600 308" />
+              <path d="M 700 245 L 820 308" />
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- 1.2 Four-Repo Ecosystem Table -->
+      <div class="panel">
+        <h3 class="panel-title">四仓库生态边界（单向依赖：Examples 示例 → Harness 装配 / Contrib 适配 → GoAgent 内核）</h3>
+        <p class="panel-sub">
+          核心原则是<strong>机制进内核、策略进 Harness（策略装配层）、三方后端进 Contrib（生态适配层）、场景进 Examples（示例层）</strong>。<code>goagent</code> 绝对不反向导入任何兄弟仓库或数据库驱动（如 Postgres 驱动 <code>pgx</code>）。
+        </p>
+        <div tabindex="0" role="region" aria-labelledby="repo-table-caption" class="table-wrapper">
+          <table class="repo-table">
+            <caption id="repo-table-caption">GoAgent 四仓库职责与边界对照表</caption>
+            <thead>
+              <tr>
+                <th>仓库</th>
+                <th>职责定位</th>
+                <th>核心内容</th>
+                <th>明确不负责</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th><code>goagent</code></th>
+                <td>执行内核（Kernel）</td>
+                <td>24 个稳定核心包（<code>builder</code> 构建器 / <code>core/*</code> 核心底座 / <code>tools</code> 工具治理 / <code>workflow</code> 工作流 / <code>execution</code> 执行域 / <code>mcp/remote</code> 远程 MCP 等）及孵化中实验模块（<code>memory</code> 记忆 / <code>management</code> 管控 / <code>multiagent</code> 多智能体）</td>
+                <td>默认产品策略、第三方数据库驱动、具体业务示范代码</td>
+              </tr>
+              <tr>
+                <th><code>goagent-harness</code></th>
+                <td>策略与产品装配层（Harness）</td>
+                <td><code>preset</code>（预设装配：规划模式 <code>planning</code>、死循环检测 <code>loopdetect</code>、压缩策略、子代理角色模板）、持久化沙箱（Sandbox）、会话提权、外部副作用队列、编码工具、SWE-bench（软件工程基准）评测运行器</td>
+                <td>重写内核状态机、另起平行审批或预算机制</td>
+              </tr>
+              <tr>
+                <th><code>goagent-contrib</code></th>
+                <td>外部后端与协议适配（Contrib）</td>
+                <td>每后端一个独立 Go 模块（Module）：Postgres 持久存储 <code>durable/pgstore</code>、向量检索 <code>pgvector</code> / Qdrant、Redis 缓存、检索器与文档加载器、实用工具包</td>
+                <td>通用执行语义与业务逻辑</td>
+              </tr>
+              <tr>
+                <th><code>goagent-examples</code></th>
+                <td>业务示例与实模基线（Examples）</td>
+                <td>端到端业务案例（DevOps 运维、客服、退款恢复、内容审核等）、真实大模型评测脚本与历史基线数据</td>
+                <td>可复用内核机制</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="rule-bar" aria-label="新需求归属四步判定法">
+          <div class="rule-step"><strong>判定 1 → contrib（外部适配）</strong>凡依赖第三方存储/协议/外部服务，按后端独立建模块实现内核接口。</div>
+          <div class="rule-step"><strong>判定 2 → examples（业务示例）</strong>属于具体业务场景演示、任务集或真实模型评测数据。</div>
+          <div class="rule-step"><strong>判定 3 → harness（策略装配）</strong>属于默认值、规则模板或产品组件，宿主换掉也不破坏正确性。</div>
+          <div class="rule-step"><strong>判定 4 → goagent（执行内核）</strong>必须由运行时强制执行，或换一种非编码智能体形态同样需要。</div>
+        </div>
+      </div>
+
+      <!-- 1.3 8-Layer Import Architecture -->
+      <div class="panel">
+        <h3 class="panel-title">8 层严格单向导入边界（由 <code>scripts/apicheck</code> 抽象语法树 AST 门禁强制检查）</h3>
+        <p class="panel-sub">
+          非测试代码只能导入同层或更低层；全局统一经 <code>codec/json</code> 与 <code>codec/yaml</code> 编解码，禁止在 <code>codec/</code> 外直接引入标准库或第三方 JSON/YAML 库，持续集成（CI）任一违规即失败。
+        </p>
+        <div class="layer-stack">
+          <div class="layer-row" style="--layer-color: var(--accent-rose);">
+            <span class="layer-num">L7 顶层</span>
+            <div class="layer-pkgs"><code>management</code><code>testing</code><code>scripts</code><code>cmd</code><code>examples</code></div>
+            <span class="layer-role">管理服务、测试替身、检查脚本与示例入口</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-violet);">
+            <span class="layer-num">L6 装配</span>
+            <div class="layer-pkgs"><code>execution</code><code>multiagent</code><code>plugin</code><code>evaluation</code></div>
+            <span class="layer-role">宿主执行域、多智能体预置模式、能力插件与离线评测</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-blue);">
+            <span class="layer-num">L5 协议</span>
+            <div class="layer-pkgs"><code>builder</code><code>a2a</code><code>mcp</code><code>devtools</code></div>
+            <span class="layer-role">声明式构建器与原生工具循环、跨代理/工具远端协议接入</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-blue);">
+            <span class="layer-num">L4 引擎</span>
+            <div class="layer-pkgs"><code>tools</code><code>workflow</code><code>memory</code><code>observability</code></div>
+            <span class="layer-role">统一工具治理、类型化工作流图、长期记忆、OpenTelemetry 遥测桥接</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-emerald);">
+            <span class="layer-num">L3 核心</span>
+            <div class="layer-pkgs"><code>core</code></div>
+            <span class="layer-role">统一可执行契约 <code>Runnable[I,O]</code>（可运行单元）、流式封装与崩溃捕获钩子（<code>PanicHook</code>）</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-emerald);">
+            <span class="layer-num">L2 基座</span>
+            <div class="layer-pkgs"><code>llm</code><code>store</code><code>core/durable</code><code>core/session</code><code>core/budget</code><code>core/observe</code><code>core/middleware</code><code>core/taskspace</code><code>harness/env</code><code>revision</code></div>
+            <span class="layer-role">持久化账本、会话日志、根预算、只读观测、大模型协议与执行环境抽象</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--accent-amber);">
+            <span class="layer-num">L1 支撑</span>
+            <div class="layer-pkgs"><code>internal/execscope</code><code>utils/httpclient</code><code>cache</code><code>skills</code><code>core/state</code><code>core/usage</code><code>tools/toolargs</code></div>
+            <span class="layer-role">可控时钟、状态结构、连接池 HTTP 客户端、技能目录解析与用量统计</span>
+          </div>
+          <div class="layer-row" style="--layer-color: var(--text-secondary);">
+            <span class="layer-num">L0 叶子</span>
+            <div class="layer-pkgs"><code>constants</code><code>errors</code><code>interfaces</code><code>codec</code><code>core/logging</code></div>
+            <span class="layer-role">零业务耦合基础契约：协议常量、统一错误行为接口、编解码层（Codec）与日志接口</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2. DESIGN PHILOSOPHIES ==================== -->
+    <section id="philosophy" aria-labelledby="phil-heading">
+      <div class="section-head">
+        <div class="section-kicker">02 · 设计思想（Design Philosophies）</div>
+        <h2 class="section-title" id="phil-heading">核心设计思想与架构取舍</h2>
+        <p class="section-desc">
+          GoAgent 的所有 API（对外编程接口）与边界都围绕 8 条工程哲学收敛——每条思想背后都有明确放弃的东西，避免框架滑向“什么都做但生产不可控”的泥潭。
+        </p>
+      </div>
+
+      <div class="cards-grid">
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-rose-soft); --badge-fg: var(--accent-rose);">思想 01</span>
+          </div>
+          <h3>运行时硬约束，不靠提示词赌概率（Fail-Closed 失败关闭）</h3>
+          <p>
+            随着上下文增长，系统提示词（System Prompt）会被稀释甚至被外部注入覆盖。因此权限边界（<code>AuthorityScope</code>）、污点审批、根预算截断与写工具恢复全部下沉到确定性 Go 代码中执行，<strong>默认失败关闭（fail-closed，异常或未授权一律拒绝）</strong>。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>宁可配置缺失时在构建期或调用期显式拒绝，也绝不静默放行高危写操作。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-blue-soft); --badge-fg: var(--accent-blue);">思想 02</span>
+          </div>
+          <h3>显式持久，不序列化闭包与调用栈</h3>
+          <p>
+            <code>core/durable</code> 不尝试黑魔法式地冻结 Go 协程（goroutine）或序列化匿名函数闭包，而是用显式带版本的具名操作（模型回合 <code>model/turn/N</code>、工具调用 <code>tool/&lt;CallID&gt;</code>）记账，重启时按同一执行键确定性重跑并回放已完成记录。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>要求宿主为步骤命名并维护计划版本，换来跨进程、跨版本可审计、可迁移的恢复语义。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-emerald-soft); --badge-fg: var(--accent-emerald);">思想 03</span>
+          </div>
+          <h3>宿主拥有资源（Host Owns Resources）</h3>
+          <p>
+            存储（<code>durable.Store</code> / <code>session.Store</code>）、预算控制器（<code>budget.Controller</code>）、执行作用域（<code>execution.Scope</code>）与时钟（<code>Clock</code>）全部由宿主创建、注入并关闭。内核绝不隐式建库、不持有全局可变单例状态。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>放弃一行“黑盒自动建库”的演示爽感，换来多租户隔离、无资源泄漏和天然可测试性。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-violet-soft); --badge-fg: var(--accent-violet);">思想 04</span>
+          </div>
+          <h3>单一执行源 &amp; 单一工具路径</h3>
+          <p>
+            <code>agent.AsRunnable()</code> 的同步调用（<code>Invoke</code>）与流式输出（<code>Stream</code>）共享同一条 <code>ExecuteStream</code> 执行源（零工具对话也已并入同一循环）；工具治理统一经 <code>tools.Dispatcher / Pipeline</code>（调度器与管线），防止换入口就绕过安全策略。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>消除双路径分叉，装配期甚至直接禁止缓存中间件包在调度器外层（防绕过授权）。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-amber-soft); --badge-fg: var(--accent-amber);">思想 05</span>
+          </div>
+          <h3>机制与策略分离 · 认知与拓扑正交</h3>
+          <p>
+            内核只提供强制机制与扩展点（步前钩子 <code>PreStep</code>、工具过滤 <code>ToolFilters</code>、错包重试 <code>RequestError</code>、回合停止 <code>TurnStopping</code>），具体策略留给 <code>harness</code> 或宿主；单智能体认知能力与 <code>workflow</code> / <code>multiagent</code> 编排拓扑解耦组合。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>不提供写死的“万能产品智能体”，让不同行业宿主能自由拼装链式 / 路由 / 并行 / 层级委派拓扑。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-blue-soft); --badge-fg: var(--accent-blue);">思想 06</span>
+          </div>
+          <h3>观察与拦截解耦 · 模型可见即已记录</h3>
+          <p>
+            <code>core/observe</code>（观测层）严格只读，绝不充当账本或修改流程；拦截与改写全部归属钩子（Hooks）、工具管线（Pipeline）与中间件（Middleware）。配置会话日志（<code>SessionLog</code>）后，每次模型请求都可由日志完整重放与审计。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>避免观测系统故障反过来影响业务主链路，同时保证事后排障与合规回溯有据可查。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-emerald-soft); --badge-fg: var(--accent-emerald);">思想 07</span>
+          </div>
+          <h3>处处有界（Bounded by Default）</h3>
+          <p>
+            生产智能体最怕失控死循环与账单爆炸：循环轮次（<code>MaxIterations</code>）、图最大步数、工具并发与排队上限、请求级上下文预算（<code>RequestBudget</code>）、根级费用与期限预算（<code>core/budget</code>）全部显式封顶。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>无上限配置必须显式声明，默认即防呆，把最坏情况的爆炸半径锁在可控范围内。</div>
+        </article>
+
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num" style="--badge-bg: var(--accent-rose-soft); --badge-fg: var(--accent-rose);">思想 08</span>
+          </div>
+          <h3>零兼容债务（Clean Break 断代升级）+ 机械化门禁</h3>
+          <p>
+            v1.0 之前不留过渡别名或废弃标记（<code>Deprecated</code>）包装层，破坏性变更一步到位并在退役清单（<code>retired_api.go</code>）登记防回流；靠 AST 检查器（<code>apicheck</code>）、时钟门禁（<code>clock_guard</code>）、接口差异比对（<code>apidiff</code>）、覆盖率与安全扫描（<code>gosec</code>）把规矩写进 CI。
+          </p>
+          <div class="card-tradeoff"><strong>核心取舍：</strong>短期需要四仓同步升级成本，长期换来 v1.0 冻结时极度干净的 API 表面与确定性测试。</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== 3. PROBLEMS & SOLUTIONS ==================== -->
+    <section id="problems" aria-labelledby="prob-heading">
+      <div class="section-head">
+        <div class="section-kicker">03 · 解决的痛点（Problems Solved）</div>
+        <h2 class="section-title" id="prob-heading">为了解决什么生产问题</h2>
+        <p class="section-desc">
+          以下 6 类问题是 AI Agent 从玩具走向生产 Go 服务时最致命的工程挑战，也是 GoAgent 每项核心机制（尤其是 v0.80→v0.82 深度审计加固）的直接靶点。
+        </p>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="problem-table-caption" class="table-wrapper">
+        <table class="problem-table">
+          <caption id="problem-table-caption">生产痛点与 GoAgent 运行时机制映射表</caption>
+          <thead>
+            <tr>
+              <th>问题域</th>
+              <th>典型生产痛点</th>
+              <th>GoAgent 运行时解法</th>
+              <th>关键保障机制</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>崩溃与重复副作用</th>
+              <td>多轮工具循环中途内存溢出（OOM）或发版重启，重跑导致重复扣款、重复发通知或重复调模型烧钱</td>
+              <td><code>core/durable</code> 具名账本回放 + 确定性幂等键（<code>ExecutionKey</code>）；写工具默认失败关闭（<code>fail-closed</code>）</td>
+              <td>可对账工具（<code>ReconcilableTool</code>）恢复前先查外部回执；最大尝试上限（<code>MaxStepAttempts</code>）防毒消息死循环；非只读缺调用编号（<code>CallID</code>）直接拒绝</td>
+            </tr>
+            <tr>
+              <th>多实例并发脑裂</th>
+              <td>多副本部署下旧实例垃圾回收（GC）卡顿丢租约，恢复后抢写覆盖新实例会话历史或少计预算池</td>
+              <td>分布式租约存储（<code>leasestore</code>）双层防脑裂：本地主动取消 + 存储层事务原子栅栏校验（Fencing）</td>
+              <td>加锁返回可取消上下文（<code>lockCtx</code>）；批量写入携带租约栅栏（<code>EventBatch.Fences</code>）原子拦截过期写入；预算池修订号（<code>Revision</code>）防过期覆盖</td>
+            </tr>
+            <tr>
+              <th>提示词注入与越权</th>
+              <td>远端工具/网页返回藏匿恶意指令（Prompt Injection），诱导模型调高危写工具；或跨图、缓存命中绕过审批</td>
+              <td>工具调度器与治理管线（<code>tools.Dispatcher / Pipeline</code>）统一裁决 + 全链路污点传播（Taint）</td>
+              <td>远端正常结果与报错均打污点；带污点调非只读强制审批；跨图检查点、子代理重放与会话日志全保污点；禁止缓存包在调度器外层</td>
+            </tr>
+            <tr>
+              <th>人工审批长等待</th>
+              <td>高危操作需等人工审核几小时甚至几天，不能长期占着协程内存，且可能跨进程恢复</td>
+              <td>持久化等待（<code>durable.Await[T]</code> / 等待令牌 <code>WaitToken[T]</code>）与持久图续跑（<code>DurableGraph.Resume</code>）</td>
+              <td>进程可安全退出、审批后由任意实例续跑；审批等待后自动复查权限边界（<code>AuthorityScope</code>）是否过期；默认仅落盘意图哈希（<code>intent_hash</code>）防敏感参数泄漏</td>
+            </tr>
+            <tr>
+              <th>上下文爆炸与费用失控</th>
+              <td>单次工具吐出几百 KB 日志或多轮对话无限膨胀，打爆模型窗口且压着压着忘掉最初目标</td>
+              <td>上下文治理（<code>contextpolicy</code>）三层纵深防御 + 根级预算控制器（<code>core/budget</code>）限额</td>
+              <td>结果卸载（<code>Offload</code>）存引用并分页读回；历史压缩（<code>Compaction</code>）原样保护目标锚点（<code>GoalAnchor</code>）+ 回查工具（<code>RecallTool</code>）；请求级预算（<code>RequestBudget</code>）按优先级硬裁剪</td>
+            </tr>
+            <tr>
+              <th>架构腐化与测试抖动</th>
+              <td>大型 Go 项目随迭代出现循环引用、隐藏全局状态、依赖真时钟导致 CI 测试偶发抖动（Flaky）</td>
+              <td>机械化 AST 门禁 + 确定性可控时钟注入 + 接口契约自动比对</td>
+              <td><code>apicheck</code> 锁死 8 层边界与编解码统一；<code>clock_guard</code> 禁裸调 <code>time.Now()</code>；接口差异比对（<code>apidiff</code>）+ 暴露检查（<code>exposurecheck</code>）+ 安全扫描（<code>gosec</code>）阻断</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Interactive Deep-Dive Accordions -->
+      <div class="accordion" aria-label="核心机制深度拆解">
+        <details>
+          <summary>深度拆解 1：写工具崩溃在“外部已执行、本地未落盘”的不确定窗口怎么办？</summary>
+          <div class="accordion-body">
+            这是分布式持久执行最难的 <strong>外部副作用结果未知（Effect Unknown / 中断态 <code>Interrupted</code>）</strong> 场景。GoAgent 采用三层递进兜底：
+            <ul>
+              <li><strong>执行前先记账与派生幂等键</strong>：进入工具前先写入待完成占位记录（<code>pending</code>），派生重启不变的确定性幂等键（<code>ExecutionKey</code>）透传给下游接口去重。</li>
+              <li><strong>写工具默认失败关闭（fail-closed）</strong>：<code>tools.Dispatcher</code> 仅对宿主显式确认只读（<code>ReadOnly: true</code>）的工具默认开启失败重试（<code>RetryFailed</code>）；未提供对账能力的写工具默认不自动重试，交由宿主人工处置。</li>
+              <li><strong>先对账查回执（Reconcile）再决策</strong>：实现可对账接口（<code>ReconcilableTool</code>）的写工具在恢复时（包括可恢复失败与中断记录），先拿幂等键向外部查询回执——确认已落盘则直接补记完成继续跑，确认未发生才安全重试；超过最大尝试次数（<code>MaxStepAttempts</code>）停在需人工介入错误（<code>ErrOperationAttention</code>）。</li>
+            </ul>
+          </div>
+        </details>
+
+        <details>
+          <summary>深度拆解 2：为什么跨工作流、子代理与缓存场景曾出现安全治理盲区？如何堵死？</summary>
+          <div class="accordion-body">
+            在 v0.80.0 全面架构审计中，最典型的结构性隐患是<strong>“单路径测试全绿，跨组件组合失效”</strong>。v0.82.0 已全部系统性堵死：
+            <ul>
+              <li><strong>禁止缓存绕过治理（审计项 G-01）</strong>：缓存中间件（<code>CachingMiddleware.Wrap</code>）若检测到被包工具已受 <code>Dispatcher</code> 治理，直接在装配期触发恐慌（panic）阻断，强制要求先缓存原始工具再注册进调度器。</li>
+              <li><strong>远端报错也打污点（审计项 G-02）</strong>：不可信工具即使返回拒绝或参数错误文本，同样标记为不可信来源（<code>trust=untrusted</code>），封死借报错内容做提示词注入的旁路。</li>
+              <li><strong>全拓扑污点保真（审计项 G-03 / G-15 / G-22）</strong>：运行级污点随工作流图（<code>workflow.Graph</code>）跨步传递并落入检查点（并行分支运行期隔离、汇聚保守并集）；子代理污点随工具结果落入持久账本；会话记录器（<code>session.Recorder.Sync</code>）随会话日志持久化污点。</li>
+            </ul>
+          </div>
+        </details>
+
+        <details>
+          <summary>深度拆解 3：为什么持久运行不做请求报错（RequestError）阶段的事后就地压缩？</summary>
+          <div class="accordion-body">
+            在长上下文治理中，<code>contextpolicy</code> 明确区分非持久与持久语义：
+            <ul>
+              <li><strong>非持久运行</strong>：请求触及上下文上限报错时，允许错误恢复逻辑（<code>Recover</code>）就地强制压缩最近交互后重试。</li>
+              <li><strong>持久运行（<code>durable.HasJournal(ctx)</code>）</strong>：为保证同一执行键在不同实例重放时的<strong>输入意图完全确定</strong>，请求报错阶段不就地改写历史；必须通过确定性的步前钩子（<code>PreStep</code>）做预防性压缩（结果卸载 <code>Offload</code> + 历史压缩 <code>Compaction</code>，且卸载归约产出逐字节确定）以及请求级预算（<code>RequestBudget</code>）硬裁剪兜底。</li>
+            </ul>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ==================== 4. COMPARISON ==================== -->
+    <section id="comparison" aria-labelledby="cmp-heading">
+      <div class="section-head">
+        <div class="section-kicker">04 · 框架横向对比（Comparison &amp; Trade-offs）</div>
+        <h2 class="section-title" id="cmp-heading">对比主流框架的优缺点与选型边界</h2>
+        <p class="section-desc">
+          没有“通吃一切”的 Agent 框架。下面将 GoAgent 与 Go 生态主流框架（字节 <strong>Eino</strong>）、Python 事实标准（<strong>LangGraph</strong>）及开箱应用框架（<strong>OpenAI Agents SDK / Google ADK / CrewAI</strong>）做客观横向对比，明确各自的优势区间与短板。
+        </p>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="compare-table-caption" class="table-wrapper">
+        <table class="compare-table">
+          <caption id="compare-table-caption">GoAgent 与主流 Agent 框架多维度对比矩阵</caption>
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>GoAgent（Go 执行内核）</th>
+              <th>Eino（字节 · Go 编排框架）</th>
+              <th>LangGraph（Python / JS）</th>
+              <th>OpenAI SDK / ADK / CrewAI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>核心定位与上手速度</th>
+              <td><strong>生产级执行内核</strong>；显式 <code>Spec</code> 与宿主装配，前期样板代码偏多，强调长期可控</td>
+              <td><strong>Go 通用 LLM/Agent 编排框架</strong>；组件抽象清晰，Graph/Chain 流式拼装体验顺滑</td>
+              <td><strong>有状态图编排标杆</strong>；Python 生态最强，教程、模板与原型验证速度极快</td>
+              <td><strong>开箱即用应用框架</strong>；几行代码即可跑通多角色协作或任务交接，上手门槛最低</td>
+            </tr>
+            <tr>
+              <th>持久执行与副作用安全</th>
+              <td><strong>内核一等公民</strong>：<code>durable.Do</code> 具名账本 + 写工具默认 <code>fail-closed</code> + <code>Reconcile</code> 外部查回执</td>
+              <td>支持图中断与检查点恢复，外部写操作幂等与对账策略主要由宿主业务自行实现</td>
+              <td>Checkpointer（检查点）与时间旅行调试非常成熟，写副作用防重需开发者自行结合幂等键设计</td>
+              <td>偏轻量会话/状态持久化，长任务崩溃不重放副作用与外部对账能力较弱</td>
+            </tr>
+            <tr>
+              <th>多实例防脑裂（一致性）</th>
+              <td><strong>内建双层防线</strong>：<code>leasestore</code> 丢租约取消 <code>lockCtx</code> + 数据库事务 <code>Fencing</code> 原子拦截</td>
+              <td>框架层聚焦单次图执行与编排，多副本会话锁与防脑裂通常交由外围微服务治理</td>
+              <td>LangGraph Platform 商业版提供托管调度，自建开源部署需自行补齐分布式锁与栅栏</td>
+              <td>通常假设单请求或由上层业务队列调度，较少内置租约防脑裂原语</td>
+            </tr>
+            <tr>
+              <th>运行时安全与防注入</th>
+              <td><strong>默认严苛</strong>：统一 <code>Dispatcher/Pipeline</code>、全链路污点传播（含远端报错）、审批后复查过期</td>
+              <td>提供 Callback / 中间件扩展点，安全拦截、污点追踪与权限收窄需业务自行拼装</td>
+              <td>依赖护栏节点与人工中断节点，无内置跨图/跨子代理的运行时污点传播不变量</td>
+              <td>提供基础输入输出护栏（Guardrails），深度权限收窄与防绕过机制需自行扩展</td>
+            </tr>
+            <tr>
+              <th>长上下文与成本控制</th>
+              <td><strong>三层纵深</strong>：<code>Offload</code> 卸载分页回读 + <code>Compaction</code> 护目标锚点 + <code>RequestBudget</code> / 根预算</td>
+              <td>灵活支持自定义消息裁剪与中间件，默认不强制绑定根预算与结果卸载存储</td>
+              <td>支持消息摘要节点与状态归约器（Reducer），成本与 Token 限额多在外部网关或回调处理</td>
+              <td>偏模型厂商原生上下文管理，细粒度根预算池与确定性结果卸载支持有限</td>
+            </tr>
+            <tr>
+              <th>生态与可视化调试</th>
+              <td><strong>早期精简</strong>：四仓解耦干净，但第三方社区插件少，仅提供 OTel 遥测与轻量 <code>devtools</code> 报告</td>
+              <td><strong>Go 生态领先</strong>：CloudWeGo 社区活跃，国内大模型、向量库与 ADK 组件丰富</td>
+              <td><strong>行业最成熟</strong>：LangSmith 追踪、LangGraph Studio 可视化画布与海量社区集成</td>
+              <td>官方文档、厂商新特性（如原生工具/实时流）首发适配最快，社区案例极多</td>
+            </tr>
+            <tr>
+              <th>最适合的落地场景</th>
+              <td>对<strong>资金、写操作、合规审计、高并发稳定性</strong>要求极高的 Go 生产核心微服务</td>
+              <td>标准 Go 微服务快速构建 LLM 工作流、RAG 与多步 Agent，兼顾开发效率与社区生态</td>
+              <td>AI 团队以 Python 为主、需要快速探索复杂图工作流并依赖可视化调试平台的业务</td>
+              <td>POC 原型验证、快速上线轻量助手，或深度绑定单一模型厂商生态的应用</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pros-cons-grid" aria-label="GoAgent 优缺点客观评估">
+        <article class="pc-card" style="--pc-color: var(--accent-emerald);">
+          <h3><span class="pill pill-done">优势</span> GoAgent 真正领先的地方</h3>
+          <ul>
+            <li><strong>生产级“故障兜底”内建，不是事后补丁</strong>：崩溃重放不重复写、写工具默认失败关闭（<code>fail-closed</code>）+ 外部对账（<code>Reconcile</code>）、多实例租约栅栏（Fencing），把分布式系统最难的脏活留在内核解决。</li>
+            <li><strong>安全不依赖提示词</strong>：全链路污点传播（覆盖远端报错、工作流检查点、子代理重放与会话日志）+ 装配期防缓存绕过，能真正抵御复杂链路里的提示词注入。</li>
+            <li><strong>Go 原生工程洁癖与高可靠性</strong>：强类型、低延迟高并发、零 Python 跨语言运维栈；靠 8 层 AST 门禁、可控时钟与全量 <code>-race</code> 测试守住大型代码库长期不腐化。</li>
+            <li><strong>低侵入、渐进式接入</strong>：宿主拥有全部存储与预算资源，不强迫上整套平台；可从 15 行工具循环（L1）平滑演进到全治理生产服务（L3）。</li>
+          </ul>
+        </article>
+
+        <article class="pc-card" style="--pc-color: var(--accent-amber);">
+          <h3><span class="pill pill-non">短板</span> 客观不足与不适合的场景</h3>
+          <ul>
+            <li><strong>前期接入成本高于“三行 Demo”框架</strong>：因为拒绝隐式状态和魔法默认项，宿主需要显式组装 <code>Spec</code>、<code>Scope</code>、步骤名与版本，快速做一次性演示不如 CrewAI / LangGraph 顺手。</li>
+            <li><strong>社区生态与可视化工具偏薄弱</strong>：相比 LangGraph（LangSmith + Studio）和字节 Eino，现成的第三方业务插件、开箱可视化编排/调试界面和社区案例明显更少。</li>
+            <li><strong>主仓依赖体积与跨仓升级摩擦</strong>：虽然按包编译较轻，但主仓 <code>go.mod</code> 仍聚合了多家 LLM SDK 与 OTel/gRPC；且 v1.0 前坚持零兼容断代升级（Clean Break），下游四仓升级需要锁步配合。</li>
+            <li><strong>不面向算法研发与原生多模态场景</strong>：定位是纯工程化 Go 后端内核，不适合以 Python 数据科学为主的团队，也不涵盖音视频实时多模态融合。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== 5. ROADMAP ==================== -->
+    <section id="roadmap" aria-labelledby="road-heading">
+      <div class="section-head">
+        <div class="section-kicker">05 · 演进规划（Roadmap &amp; Evolution）</div>
+        <h2 class="section-title" id="road-heading">演进现状与后期规划</h2>
+        <p class="section-desc">
+          基于当前 <code>v0.82.0+</code> 基线，GoAgent 已跨过内核重构与大规模审计修复期，接下来围绕 <strong>v1.0 稳定冻结 → 生态协同发布 → 实验模块收敛</strong> 三步推进，同时严守边界克制。
+        </p>
+      </div>
+
+      <div class="roadmap-grid">
+        <article class="phase-card" style="--phase-color: var(--accent-emerald);">
+          <div class="phase-header">
+            <h3>已完成基线（v0.80 → v0.82）</h3>
+            <span class="pill pill-done">已完成</span>
+          </div>
+          <ul>
+            <li><strong>v1.0 稳定面收缩</strong>：收敛并锁定 24 个稳定包清单、传递暴露登记表与第三方类型暴露规则。</li>
+            <li><strong>深度审计高危项（P1）全清零</strong>：打通全链路污点传播、多实例会话锁取消（<code>lockCtx</code>）与栅栏校验（<code>Fencing</code>）、写工具失败关闭与外部对账（<code>Reconcile</code>）、缓存绕过阻断。</li>
+            <li><strong>上下文与观测加固</strong>：落地请求级预算（<code>RequestBudget</code>）、跨协议 MCP/A2A 的 W3C 链路追踪传播与检查点跨链关联（Span Link）。</li>
+            <li><strong>安全与质量门禁升级</strong>：静态安全扫描（<code>gosec</code>）升级为代码评审（PR）阻断门禁并清零告警，补齐核心包高覆盖率门禁。</li>
+          </ul>
+        </article>
+
+        <article class="phase-card" style="--phase-color: var(--accent-blue);">
+          <div class="phase-header">
+            <h3>近期冲刺（v1.0.0 正式发布）</h3>
+            <span class="pill pill-now">近期冲刺</span>
+          </div>
+          <ul>
+            <li><strong>Harness 规划闭环合入与首版打标</strong>：合并 <code>harness</code> 计划人工确认门（<code>confirm_plan</code>）、宿主修订稿与受控返工能力（状态结构 <code>planning-state-v2</code>），发布 <code>goagent-harness</code> 首个正式版本标签（tag）。</li>
+            <li><strong>跨仓协同与契约对齐</strong>：确保 <code>contrib</code> 多模块脱离本地工作区独立编译（<code>GOWORK=off</code>）与 <code>harness</code> 兼容检查持续全绿，完成审计文档剩余状态同步。</li>
+            <li><strong>长尾边缘项（P3）与竞态根治</strong>：根治锁文件回收并发测试竞态等剩余边缘问题，验证夜间性能基准（Benchmark）持续稳定。</li>
+            <li><strong>冻结 <code>v1.0.0</code></strong>：正式开启 24 个稳定包的 v1 向后兼容承诺周期。</li>
+          </ul>
+        </article>
+
+        <article class="phase-card" style="--phase-color: var(--accent-violet);">
+          <div class="phase-header">
+            <h3>中期演进（v1.x 能力深化）</h3>
+            <span class="pill pill-next">中期演进</span>
+          </div>
+          <ul>
+            <li><strong>大型实验模块收敛决策</strong>：推进长期记忆（<code>memory</code>：跨记录整理、可观测、私有/共享命名空间隔离）与管控服务（<code>management</code>：后台执行器 Worker 槽位租约化）的接口收敛，决定在主仓升稳或独立分仓。</li>
+            <li><strong>渐进承诺与凭证治理（G3 / X3）</strong>：在内核授权提供方（<code>AuthorizationProvider</code>）判定点之上，协同 <code>harness</code>/<code>contrib</code> 补齐授权档位晋级与短时凭证机制。</li>
+            <li><strong>多智能体与技能生态增强</strong>：收敛 <code>multiagent</code> 预置拓扑与按能力发现；统一 Harness 技能加载、会话检索与技能候选发布流程。</li>
+            <li><strong>轻量化依赖演进</strong>：评估将非核心重型外围模块与主仓 <code>go.mod</code> 进一步解耦，降低下游依赖图体积。</li>
+          </ul>
+        </article>
+
+        <article class="phase-card" style="--phase-color: var(--accent-rose);">
+          <div class="phase-header">
+            <h3>长期克制（明确不做什么）</h3>
+            <span class="pill pill-non">明确不做</span>
+          </div>
+          <ul>
+            <li><strong>不吞并外部存储驱动</strong>：PG / Redis / Qdrant 等后端永远留在 <code>goagent-contrib</code>，主仓保持零数据库驱动绑定。</li>
+            <li><strong>不固化产品形态与提示词</strong>：不把编码智能体角色模板、默认提示词库、持久化沙箱托管拉入内核，始终留在 <code>harness</code> 或宿主。</li>
+            <li><strong>不另起第二套运行时</strong>：不在内核新增独立的计划器（Planner）/ 调度器（Scheduler）或第二套图引擎，复用持久化工作流图演进。</li>
+            <li><strong>v1 内零兼容妥协</strong>：绝不通过临时兼容垫片破坏 8 层单向边界，确需破坏性演进则走清晰的 <code>/v2</code> 主版本路径。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== 5. GLOSSARY ==================== -->
+    <section id="glossary" aria-labelledby="gloss-heading">
+      <div class="section-head">
+        <div class="section-kicker">附录 · 核心专业术语中英对照（Glossary）</div>
+        <h2 class="section-title" id="gloss-heading">关键术语速查</h2>
+        <p class="section-desc">
+          汇总页面与代码库中高频出现的架构、分布式系统与安全治理专业词汇，方便快速查阅或汇报口述。
+        </p>
+      </div>
+
+      <dl class="glossary-grid">
+        <div class="glossary-item">
+          <dt><code>Execution Kernel</code> 执行内核</dt>
+          <dd>只沉淀运行时必须强制执行的底层机制与契约（恢复、审批、预算、安全），不绑定具体业务策略。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Durable Execution</code> 持久执行</dt>
+          <dd>把每一步模型回合与工具调用记入持久化账本，进程崩溃重启后直接回放已完成步骤，不重复执行副作用。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>HITL</code> 人在回路（Human-in-the-Loop）</dt>
+          <dd>高危节点或工具暂停执行并落盘，允许进程退出；人工审批输入后再由任意实例恢复续跑。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Fail-Closed</code> 失败关闭</dt>
+          <dd>安全默认原则：当配置缺失、策略未命中、审批不可用或写结果未知时一律拒绝或挂起，绝不静默放行。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Reconcile</code> 外部对账 / 查回执</dt>
+          <dd>写工具在不确定是否已执行成功时，先凭确定性幂等键向外部系统查询回执，确认未落盘才允许安全重试。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Lease &amp; Fencing Token</code> 租约与栅栏令牌</dt>
+          <dd>多实例防脑裂机制：租约过期先主动取消旧实例上下文，再把令牌传入数据库事务原子拒绝过期旧写入。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Taint</code> 污点标记与传播</dt>
+          <dd>对来自外部/远端不可信工具的输出（含报错文本）打标记；带污点的运行调用非只读工具时强制要求审批。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>AuthorityScope</code> 权限边界</dt>
+          <dd>运行时绑定的主体身份、允许风险上限、有效期与委托链，子智能体只能收窄而不能扩大权限。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Dispatcher / Pipeline</code> 调度器与治理管线</dt>
+          <dd>所有工具调用的唯一入口，串联参数结构校验、授权、污点审批、护栏（Guard）、预算预留与持久记账。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Offload</code> 超长结果卸载</dt>
+          <dd>把超长工具输出移出模型上下文并存入证据存储，仅保留轻量引用，供模型按需分页读回。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Compaction &amp; GoalAnchor</code> 压缩与目标锚点</dt>
+          <dd>对话过长时压缩早期历史但原样保留核心目标锚点，配合 <code>RecallTool</code> 可随时从日志取回原始记录。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>Clean Break</code> 零兼容断代升级</dt>
+          <dd>v1.0 冻结前不留废弃别名与兼容垫片，修改旧接口时同步迁移全仓调用方与文档，保持架构纯净。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>AST / apicheck</code> 抽象语法树静态门禁</dt>
+          <dd>通过解析 Go 源码语法树自动检查 8 层单向导入、编解码统一、禁用裸 <code>time.Now()</code> 与退役符号防回流。</dd>
+        </div>
+        <div class="glossary-item">
+          <dt><code>MCP / A2A</code> 远程工具与跨代理协议</dt>
+          <dd>MCP（Model Context Protocol）用于接入外部工具服务；A2A（Agent-to-Agent）用于跨智能体远程协作。</dd>
+        </div>
+      </dl>
+    </section>
+  </main>
+
+  <footer>
+    <p>GoAgent 架构全景文档 · 基于 <code>github.com/kart-io/goagent</code>（v0.82.0+ 基线）生成 · 纯离线单文件 HTML</p>
+  </footer>
+
+  <script>
+    (function () {
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      const btn = document.getElementById("theme-toggle");
+      if (!meta || !btn) return;
+
+      const systemScheme = () =>
+        window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+
+      const renderedScheme = () => {
+        const current = meta.content;
+        return current === "light" || current === "dark" ? current : systemScheme();
+      };
+
+      const apply = (value) => {
+        meta.content = value === "light" || value === "dark" ? value : "light dark";
+      };
+
+      btn.addEventListener("click", () => {
+        const target = renderedScheme() === "dark" ? "light" : "dark";
+        if (target === systemScheme()) {
+          apply("light dark");
+          try { localStorage.removeItem("color-scheme"); } catch (_) {}
+        } else {
+          apply(target);
+          try { localStorage.setItem("color-scheme", target); } catch (_) {}
+        }
+      });
+
+      window.addEventListener("storage", (event) => {
+        if (event.key === "color-scheme") {
+          apply(event.newValue);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
