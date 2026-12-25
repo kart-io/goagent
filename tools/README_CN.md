@@ -121,8 +121,8 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 ```
 
 - `Tools()` 返回供 `builder.Spec.Tools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
-- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `tools.ErrDispatcherBusy`）、`Authorization`（Layer 1 宿主授权，拒绝即中止）、`MetadataOverrides`、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
-- `Pipeline` 依次执行 `Pre`（`PreHook` 裁决 `PreAllow`、`PreDeny`、`PreAsk`、`PreStop` 或 `PreSubstitute`）→ `Approver` 审批 → `Guards` → `Around`（计入超时）→ 工具 → `Post`（替换结果或追加上下文）。准入阶段（Pre、审批、Guard）在操作日志之外，不计入 `Timeout`。会话级批准用 `tools.WithSessionID(ctx, id)` 区分会话，`Grants`/`RevokeGrants`/`PruneGrants` 管理已授予的批准。
+- `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `tools.ErrDispatcherBusy`）、`Authorization`（Layer 1 / Layer 2 宿主授权，拒绝即中止；未配置时由 `DefaultAuthorizationProvider()` 兜底，对 `DangerHigh`/`DangerCritical` 与未确认远程工具要求审批）、`MetadataOverrides`（含可选 `DurablePolicy` 覆盖第三方工具的重试与对账策略）、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
+- `Pipeline` 依次执行 `Pre`（`PreHook` 裁决 `PreAllow`、`PreDeny`、`PreAsk`、`PreStop` 或 `PreSubstitute`）→ `Approver` 审批 → `Guards` → `Around`（计入超时）→ 工具 → `Post`（替换结果或追加上下文）。准入阶段（Pre、审批、Guard）在操作日志之外，不计入 `Timeout`。并发审批合并仅作用于宿主确认 `ReadOnly` 的只读调用（非只读调用按 `CallID` 隔离，无 `CallID` 不合并）。会话级批准用 `tools.WithSessionID(ctx, id)` 区分会话，`Grants`/`RevokeGrants`/`PruneGrants` 管理已授予的批准（`RevokeGrants` 按委派链前缀级联撤销，并在配置 `GrantStore` 时递增持久撤销代际）。
 - 工具在 `interfaces.ToolMetadata` 中声明 `Timeout`、`IntentVersion`、`ConcurrentSafe`、`Interruptible` 等能力（经 `BaseTool.WithMetadata` 或 `Descriptor()`），并可实现 `DurablePolicyProvider`（持久运行中的操作策略）或 `ReconcilableTool`（重试前核对外部回执）等行为接口。在持久运行中，非只读工具（含未在 `MetadataOverrides` 中由宿主确认 `ReadOnly: true` 的本地工具）默认按 fail-closed 处理（`RetryFailed: false`、`RetryInterrupted: false`），除非实现 `ReconcilableTool` 或 `DurablePolicyProvider`。
 
 ### 写回门禁

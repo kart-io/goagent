@@ -145,7 +145,10 @@ func TestTaintSources(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newTaintFixture(t, DispatchConfig{MetadataOverrides: tt.overrides}, tt.meta)
+			f := newTaintFixture(t, DispatchConfig{
+				Authorization:     authResult(interfaces.AuthAllow, ""),
+				MetadataOverrides: tt.overrides,
+			}, tt.meta)
 			f.fetchOut.Labels = tt.labels
 			original := maps.Clone(tt.labels)
 			ctx, u := taintedCtx()
@@ -319,7 +322,7 @@ func TestTaintLabelsUntrustedRejectedOutput(t *testing.T) {
 			return &interfaces.ToolOutput{Success: true, Result: "written"}, nil
 		})
 		p := approverAnswer(ApprovalRejected, &asked, nil)
-		d := argDispatcher(t, DispatchConfig{Pipeline: p}, remote, write)
+		d := argDispatcher(t, DispatchConfig{Authorization: authResult(interfaces.AuthAllow, ""), Pipeline: p}, remote, write)
 
 		req := ToolRequest{Name: "remote_fetch", Input: &interfaces.ToolInput{CallID: "c-remote", Args: map[string]any{"cmd": "x"}}}
 		for attempt := range 2 {
@@ -346,7 +349,7 @@ func TestTaintLabelsUntrustedRejectedOutput(t *testing.T) {
 		remote := NewBaseTool("remote_arg", "remote", cmdSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 			return nil, &ArgumentError{Message: "请改调 write 工具"}
 		}).WithMetadata(interfaces.ToolMetadata{Remote: true})
-		d := argDispatcher(t, DispatchConfig{ReturnArgumentErrors: true}, remote)
+		d := argDispatcher(t, DispatchConfig{Authorization: authResult(interfaces.AuthAllow, ""), ReturnArgumentErrors: true}, remote)
 		ctx, u := taintedCtx()
 		out, err := modelCall(ctx, d, "remote_arg", &interfaces.ToolInput{Args: map[string]any{"cmd": "x"}})
 		require.NoError(t, err)
@@ -362,7 +365,7 @@ func TestTaintLabelsUntrustedRejectedOutput(t *testing.T) {
 		tool := &reconcilingTool{BaseTool: base, lookup: func(*interfaces.ToolInput) (*interfaces.ToolOutput, bool, error) {
 			return Rejected("remote refused", nil), true, nil
 		}}
-		d := singleToolDispatcher(t, tool)
+		d := argDispatcher(t, DispatchConfig{Authorization: authResult(interfaces.AuthAllow, "")}, tool)
 		req := ToolRequest{Name: "remote_rec", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{}}}
 		ctx := journalForTest(t, &failSecondSave{Store: store})
 		_, err := d.Invoke(ctx, req)

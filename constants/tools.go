@@ -60,3 +60,11 @@ const CalculatorMaxNesting = 64
 // ShellMetachars is the shared set of shell metacharacters rejected by both
 // tools/policy and tools/shell to prevent command injection.
 const ShellMetachars = ";&|`$()<>\n\r'\"\\"
+
+// DefaultAuthorizationPolicyID and DefaultAuthorizationPolicyVersion identify
+// the built-in conservative fallback authorization policy applied when
+// DispatchConfig.Authorization is nil.
+const (
+	DefaultAuthorizationPolicyID      = "goagent.default_authorization"
+	DefaultAuthorizationPolicyVersion = "v1"
+)

@@ -68,7 +68,7 @@ func AuthorizeExposure(ctx context.Context, ts []interfaces.Tool, confirmed map[
 			denials = append(denials, ExposureDenial{Tool: name, Reason: reason, PolicyID: "authority_scope"})
 			continue
 		}
-		if !isDispatched || dt.d.config.Authorization == nil {
+		if !isDispatched {
 			kept = append(kept, t)
 			continue
 		}

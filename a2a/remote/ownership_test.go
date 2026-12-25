@@ -315,7 +315,11 @@ func TestDurableResumeRequiresStableSession(t *testing.T) {
 	require.NoError(t, err)
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(tool))
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{
+		MetadataOverrides: map[string]tools.MetadataOverride{
+			"remote_agent": {Danger: interfaces.DangerMedium, UntrustedOutput: true},
+		},
+	})
 	require.NoError(t, err)
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)

@@ -22,7 +22,11 @@ func TestDurableInputPausesAndResumesWithoutResendingInitialCall(t *testing.T) {
 	require.NoError(t, err)
 	reg := tools.NewRegistry()
 	require.NoError(t, reg.Register(adapted[0]))
-	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{
+		MetadataOverrides: map[string]tools.MetadataOverride{
+			"review": {Danger: interfaces.DangerMedium, UntrustedOutput: true},
+		},
+	})
 	require.NoError(t, err)
 	store, err := durable.NewFileStore(t.TempDir())
 	require.NoError(t, err)

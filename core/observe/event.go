@@ -60,6 +60,8 @@ type Event struct {
 	// supplied the tool's governance metadata instead of its self-declaration.
 	// Events a tool emits itself do not carry it.
 	HostConfirmed bool   `json:",omitzero"`
+	PolicyID      string `json:",omitzero"`
+	PolicyVersion string `json:",omitzero"`
 	Dropped       uint64 `json:",omitzero"`
 }
 
@@ -300,10 +302,26 @@ func SetIntentID(ctx context.Context, id string) {
 	}
 }
 
+// SetPolicy records the authorizing policy ID and version on the most recently
+// started lifecycle that ctx belongs to, so its end event carries PolicyID and
+// PolicyVersion. It does nothing when observation is disabled.
+func SetPolicy(ctx context.Context, policyID, policyVersion string) {
+	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
+		if policyID != "" {
+			m.policyID.Store(&policyID)
+		}
+		if policyVersion != "" {
+			m.policyVersion.Store(&policyVersion)
+		}
+	}
+}
+
 // marks 承载生命周期开始后才确定、要写进结束事件的标注。
 type marks struct {
-	cached atomic.Bool
-	intent atomic.Pointer[string]
+	cached        atomic.Bool
+	intent        atomic.Pointer[string]
+	policyID      atomic.Pointer[string]
+	policyVersion atomic.Pointer[string]
 }
 
 // Start propagates the actual OTel child context; end must be called exactly once.
@@ -363,6 +381,12 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 			e.Cached = m.cached.Load()
 			if id := m.intent.Load(); id != nil {
 				e.IntentID = *id
+			}
+			if id := m.policyID.Load(); id != nil {
+				e.PolicyID = *id
+			}
+			if ver := m.policyVersion.Load(); ver != nil {
+				e.PolicyVersion = *ver
 			}
 			e.Type = kind + SuffixEnd
 			if replayed {

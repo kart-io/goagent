@@ -26,17 +26,30 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		RetryInterrupted: readOnly,
 	}
 	explicitPolicy := false
-	if entry.policy != nil {
-		policy = *entry.policy
+	if entry.durableOverride != nil {
+		// 宿主在 MetadataOverrides 中声明的持久策略优先于工具自声明（G-07）。
+		if entry.durableOverride.MaxAttempts > 0 {
+			policy.MaxAttempts = entry.durableOverride.MaxAttempts
+		}
+		policy.RetryFailed = entry.durableOverride.RetryFailed
+		policy.RetryInterrupted = entry.durableOverride.RetryInterrupted
+		if entry.metadata.Interruptible {
+			policy.Resumable = true
+		}
 		explicitPolicy = true
-	}
-	if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
-		if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
-			if callPolicy.MaxAttempts < 1 {
-				return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
-			}
-			policy = callPolicy
+	} else {
+		if entry.policy != nil {
+			policy = *entry.policy
 			explicitPolicy = true
+		}
+		if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
+			if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
+				if callPolicy.MaxAttempts < 1 {
+					return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
+				}
+				policy = callPolicy
+				explicitPolicy = true
+			}
 		}
 	}
 	if argResult != nil {
@@ -49,38 +62,41 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		reconcileEntry = admitted.entry
 		reconcileInput = admitted.input
 	}
-	if r, ok := unwrapToolAs[ReconcilableTool](reconcileEntry.tool); ok {
-		// 工具实现了 ReconcilableTool 且未显式关闭重试时，先对账；仅在对账确认未生效后允许重跑。
-		if !explicitPolicy {
-			policy.RetryFailed = true
-		}
-		toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
-			lookup := reconcileInput
-			result, found, e := r.Reconcile(callCtx, &lookup)
-			if e != nil || !found {
-				return nil, false, e
+	disableToolReconcile := reconcileEntry.durableOverride != nil && reconcileEntry.durableOverride.DisableReconcile
+	if !disableToolReconcile {
+		if r, ok := unwrapToolAs[ReconcilableTool](reconcileEntry.tool); ok {
+			// 工具实现了 ReconcilableTool 且未显式关闭重试时，先对账；仅在对账确认未生效后允许重跑。
+			if !explicitPolicy {
+				policy.RetryFailed = true
 			}
-			result = labelUntrusted(reconcileEntry, result)
-			if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-				return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool %q reconciled an unsuccessful result", reconcileEntry.name)
+			toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
+				lookup := reconcileInput
+				result, found, e := r.Reconcile(callCtx, &lookup)
+				if e != nil || !found {
+					return nil, false, e
+				}
+				result = labelUntrusted(reconcileEntry, result)
+				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
+					return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool %q reconciled an unsuccessful result", reconcileEntry.name)
+				}
+				return result, true, nil
 			}
-			return result, true, nil
-		}
-		policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
-			result, found, e := toolReconcile(callCtx)
-			if e != nil || !found {
-				return nil, false, e
+			policy.Reconcile = func(callCtx context.Context) (json.RawMessage, bool, error) {
+				result, found, e := toolReconcile(callCtx)
+				if e != nil || !found {
+					return nil, false, e
+				}
+				cells, e := produceCells(callCtx, ms, admitted, input.CallID, result)
+				if e != nil {
+					return nil, false, e
+				}
+				wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
+				if e != nil {
+					return nil, false, e
+				}
+				data, e := encodeJournaledOutput(result, wb, nil, append(cells, wbCells...)...)
+				return data, e == nil, e
 			}
-			cells, e := produceCells(callCtx, ms, admitted, input.CallID, result)
-			if e != nil {
-				return nil, false, e
-			}
-			wb, wbCells, e := reconciledWriteback(callCtx, admitted, input.CallID, result)
-			if e != nil {
-				return nil, false, e
-			}
-			data, e := encodeJournaledOutput(result, wb, nil, append(cells, wbCells...)...)
-			return data, e == nil, e
 		}
 	}
 	// 宿主核对结论替换工具自己的核对：结论已由人确认，不能再退回 attention。

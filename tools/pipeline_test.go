@@ -212,7 +212,7 @@ func TestPipelineApprovalTiming(t *testing.T) {
 	require.Zero(t, f.calls.Load())
 }
 
-// 同一会话中相同的并发审批请求只询问一次。
+// 同一会话中相同的并发只读审批请求只询问一次（非只读调用的隔离由 G-05 专项测试验证）。
 func TestPipelineCoalescesApprovals(t *testing.T) {
 	var asked atomic.Int32
 	release := make(chan struct{})
@@ -221,7 +221,10 @@ func TestPipelineCoalescesApprovals(t *testing.T) {
 		<-release
 		return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
 	})}
-	f := newPipelineFixture(t, p, DispatchConfig{MaxConcurrency: 4})
+	f := newPipelineFixture(t, p, DispatchConfig{
+		MaxConcurrency:    4,
+		MetadataOverrides: map[string]MetadataOverride{"run": {Danger: interfaces.DangerLow, ReadOnly: true}},
+	})
 	ctx := WithSessionID(context.Background(), "s")
 	var wg sync.WaitGroup
 	for range 3 {

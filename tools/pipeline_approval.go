@@ -23,11 +23,15 @@ type pendingApproval struct {
 
 // approve 向审批人请求确认。同一会话、同一主体（租户与 Subject）中工具、参数与提出 Ask 的钩子（hooks）
 // 都相同的并发请求只询问一次；没有会话 ID 时无法区分运行，不合并。
-func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks string) (ApprovalResult, error) {
+// 非只读调用按 CallID 区分调用身份：无 CallID 时不合并，有 CallID 时纳入合并键，防止一次 AllowedOnce 放行多个并发写调用（G-05）。
+func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks string, readOnly bool) (ApprovalResult, error) {
 	if p.Approver == nil {
 		return ApprovalResult{Outcome: ApprovalUnavailable}, nil
 	}
 	if req.Call.SessionID == "" {
+		return p.askApprover(ctx, req)
+	}
+	if !readOnly && req.Call.CallID == "" {
 		return p.askApprover(ctx, req)
 	}
 	// encoding/json 按键排序，相同参数得到相同的合并键；整体编码为数组，各字段之间不会拼接碰撞。
@@ -36,7 +40,11 @@ func (p *Pipeline) approve(ctx context.Context, req ApprovalRequest, hooks strin
 		return ApprovalResult{}, err
 	}
 	principal, _ := interfaces.PrincipalFrom(ctx)
-	data, err := json.Marshal([]any{principal.TenantID, principal.Subject, principal.DelegationChain, req.Call.SessionID, req.Call.Tool, hooks, json.RawMessage(args)})
+	keyParts := []any{principal.TenantID, principal.Subject, principal.DelegationChain, req.Call.SessionID, req.Call.Tool, hooks, json.RawMessage(args)}
+	if !readOnly {
+		keyParts = append(keyParts, req.Call.CallID)
+	}
+	data, err := json.Marshal(keyParts)
 	if err != nil {
 		return ApprovalResult{}, err
 	}
@@ -118,11 +126,14 @@ func callApprover(ctx context.Context, a Approver, req ApprovalRequest) (res App
 
 // ask 把全部 Ask 合并为一次审批：每个钩子都已有匹配的会话授权时直接放行，否则询问审批人。
 // 只有每个钩子都给出 Grant 时才提供"本会话允许"。返回 nil, nil 表示放行。
-func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage) (*interfaces.ToolOutput, error) {
-	if ok, err := p.granted(ctx, call, asks); ok || err != nil {
+func (p *Pipeline) ask(ctx context.Context, call *Call, readOnly bool, asks []hookAsk, approval json.RawMessage) (*interfaces.ToolOutput, error) {
+	localGen := p.revokeGeneration()
+	ok, storeGen, err := p.granted(ctx, call, asks)
+	if ok || err != nil {
 		return nil, err
 	}
 	var reasons []string
+	var policyID, policyVersion string
 	grants := make(combinedGrant, 0, len(asks))
 	for _, a := range asks {
 		if a.decision.Feedback != "" {
@@ -130,6 +141,10 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval
 		}
 		if a.decision.Grant != nil {
 			grants = append(grants, a.decision.Grant)
+		}
+		if a.policyID != "" && (policyID == "" || a.hook == authorizationAsk) {
+			policyID = a.policyID
+			policyVersion = a.policyVersion
 		}
 	}
 	var grant SessionGrant
@@ -140,7 +155,14 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval
 	default:
 		grant = grants
 	}
-	res, replayed, err := p.journaledApprove(ctx, call, asks, approval, ApprovalRequest{Call: call, Reason: strings.Join(reasons, "; "), Grant: grant})
+	req := ApprovalRequest{
+		Call:          call,
+		Reason:        strings.Join(reasons, "; "),
+		PolicyID:      policyID,
+		PolicyVersion: policyVersion,
+		Grant:         grant,
+	}
+	res, replayed, err := p.journaledApprove(ctx, call, readOnly, asks, approval, req)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +170,7 @@ func (p *Pipeline) ask(ctx context.Context, call *Call, asks []hookAsk, approval
 	case ApprovalAllowedSession:
 		// 回放的答复不再登记，否则吊销后的恢复会复活授权并重置有效期；登记前崩溃只会让下次调用重新询问。
 		if grant != nil && call.SessionID != "" && !replayed {
-			return nil, p.addGrants(ctx, call.SessionID, asks)
+			return nil, p.addGrantsAt(ctx, call.SessionID, asks, localGen, storeGen)
 		}
 		return nil, nil
 	case ApprovalAllowedOnce:
@@ -207,7 +229,7 @@ func signalOf(err error) approvalSignal {
 // journaledApprove 在运行日志中记录审批答复：操作键绑定 CallID 与审批意图，同一调用恢复后回放答复，不再询问；
 // 意图（参数、绑定单元、提出 Ask 的钩子、主体）变化时得到新的操作键，重新询问。审批人可在其中调用 durable.Await 异步等待。
 // replayed 报告答复来自日志回放。
-func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hookAsk, approval json.RawMessage, req ApprovalRequest) (res ApprovalResult, replayed bool, err error) {
+func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, readOnly bool, asks []hookAsk, approval json.RawMessage, req ApprovalRequest) (res ApprovalResult, replayed bool, err error) {
 	hooks := make([]string, len(asks))
 	for i, a := range asks {
 		hooks[i] = a.hook
@@ -215,7 +237,7 @@ func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hook
 	slices.Sort(hooks)
 	mergeKey := strings.Join(hooks, "\x00")
 	if p.Approver == nil || call.CallID == "" || len(approval) == 0 || !durable.HasJournal(ctx) {
-		res, err = settleApproval(p.approve(ctx, req, mergeKey))
+		res, err = settleApproval(p.approve(ctx, req, mergeKey, readOnly))
 		return res, false, err
 	}
 	intent, err := json.Marshal(struct {
@@ -229,12 +251,18 @@ func (p *Pipeline) journaledApprove(ctx context.Context, call *Call, asks []hook
 	id := "approval/" + call.CallID + "/" + hex.EncodeToString(sum[:8])
 	policy := durable.OperationPolicy{MaxAttempts: approvalAttempts, Resumable: true, RetryFailed: true, RetryInterrupted: true}
 	rec, err := durable.Do(ctx, id, intent, policy, func(ctx context.Context) (json.RawMessage, error) {
-		res, err := p.approve(ctx, req, mergeKey)
+		res, err := p.approve(ctx, req, mergeKey, readOnly)
 		if err != nil {
 			return nil, err
 		}
 		if res.Outcome == ApprovalUnavailable {
 			return nil, errApprovalUnavailable
+		}
+		if res.PolicyID == "" {
+			res.PolicyID = req.PolicyID
+		}
+		if res.PolicyVersion == "" {
+			res.PolicyVersion = req.PolicyVersion
 		}
 		return json.Marshal(res)
 	})

@@ -149,18 +149,23 @@ const (
 
 // ApprovalRequest is a call awaiting confirmation, passed to the Approver.
 type ApprovalRequest struct {
-	Call   *Call
-	Reason string
+	Call          *Call
+	Reason        string
+	PolicyID      string
+	PolicyVersion string
 	// Grant, when non-nil, lets the approval UI offer "allow for this session"
 	// and show Grant.Describe().
 	Grant SessionGrant
 }
 
 // ApprovalResult is the approver's answer; Feedback is passed to the model on
-// denial.
+// denial. PolicyID and PolicyVersion record the authorizing policy provenance
+// when the approval decision is journaled.
 type ApprovalResult struct {
-	Outcome  ApprovalOutcome
-	Feedback string
+	Outcome       ApprovalOutcome
+	Feedback      string
+	PolicyID      string `json:",omitempty"`
+	PolicyVersion string `json:",omitempty"`
 }
 
 // Approver is implemented by the host (command-line prompt, IM card, etc.).
@@ -267,13 +272,15 @@ const taintAsk = " taint"
 
 // hookAsk 是名为 hook 的 PreHook 给出的 Ask。
 type hookAsk struct {
-	hook     string
-	decision PreDecision
+	hook          string
+	decision      PreDecision
+	policyID      string
+	policyVersion string
 }
 
 // gate 执行全部 PreHook 并聚合裁决，再执行 Guard。返回非 nil 的 out 表示调用不执行（拒绝），返回 sub 表示改为执行替代调用。
 // extra 是授权提供方与污点检查的 Ask，与钩子的 Ask 合并询问。approval 是审批意图，非空时审批答复写入运行日志。
-func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, extra []hookAsk, approval json.RawMessage) (out *interfaces.ToolOutput, sub *Substitution, err error) {
+func (p *Pipeline) gate(ctx context.Context, call *Call, readOnly, allowSubstitute bool, extra []hookAsk, approval json.RawMessage) (out *interfaces.ToolOutput, sub *Substitution, err error) {
 	var (
 		stop   *StopError
 		denied []string
@@ -317,7 +324,7 @@ func (p *Pipeline) gate(ctx context.Context, call *Call, allowSubstitute bool, e
 		}
 		return nil, subs[0], nil
 	case len(asks) > 0:
-		if out, err = p.ask(ctx, call, asks, approval); out != nil || err != nil {
+		if out, err = p.ask(ctx, call, readOnly, asks, approval); out != nil || err != nil {
 			return out, nil, err
 		}
 	}

@@ -119,24 +119,44 @@ type DispatchConfig struct {
 	Pipeline *Pipeline `json:"-"`
 }
 
+// DurablePolicyOverride lets the host override a tool's durable retry and
+// reconciliation policy in MetadataOverride, taking precedence over
+// DurablePolicyProvider, DurableCallPolicyProvider, and ReconcilableTool.
+// MaxAttempts == 0 inherits DispatchConfig.MaxAttempts; negative values are
+// rejected by Validate.
+type DurablePolicyOverride struct {
+	MaxAttempts      int  `json:"max_attempts,omitzero"`
+	RetryFailed      bool `json:"retry_failed,omitzero"`
+	RetryInterrupted bool `json:"retry_interrupted,omitzero"`
+	DisableReconcile bool `json:"disable_reconcile,omitzero"`
+}
+
 // MetadataOverride is the host's registered governance metadata for one tool.
 // It replaces the tool's self-reported values as a whole. ReadOnly,
 // ConcurrentSafe and a Danger below DangerHigh take effect only through an
 // override: a tool's own claim is ignored. An override is also the only way to
 // clear a self-reported UntrustedOutput, and leaving UntrustedOutput false
 // clears it, so keep it true when confirming a tool that reads untrusted data.
+//
+// In-process Go tools are linked into the host binary and their
+// DurablePolicyProvider/ReconcilableTool implementations are trusted by default;
+// set DurablePolicy to override or tighten third-party tool recovery behavior.
 type MetadataOverride struct {
 	Danger          interfaces.DangerLevel `json:"danger_level"`
 	ReadOnly        bool                   `json:"read_only,omitzero"`
 	PermissionScope string                 `json:"permission_scope,omitempty"`
 	UntrustedOutput bool                   `json:"untrusted_output,omitzero"`
 	ConcurrentSafe  bool                   `json:"concurrent_safe,omitzero"`
+	DurablePolicy   *DurablePolicyOverride `json:"durable_policy,omitempty"`
 }
 
-// Validate reports an invalid Danger level.
+// Validate reports an invalid Danger level or invalid DurablePolicy override.
 func (o MetadataOverride) Validate() error {
 	if !slices.Contains(dangerLevels, o.Danger) {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "覆盖风险等级 %q 无效", o.Danger)
+	}
+	if o.DurablePolicy != nil && o.DurablePolicy.MaxAttempts < 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidConfig, "覆盖持久尝试上限 %d 不能为负", o.DurablePolicy.MaxAttempts)
 	}
 	return nil
 }
@@ -170,12 +190,13 @@ type dispatchEntry struct {
 	tool                      interfaces.Tool
 	name, description, schema string
 	// modelSchema 是模型可见的 schema：去掉了输入绑定字段；日志意图与参数校验仍用 schema。
-	modelSchema string
-	resolved    *toolargs.Schema
-	version     string
-	policy      *durable.OperationPolicy
-	timeout     time.Duration
-	metadata    interfaces.ToolMetadata
+	modelSchema     string
+	resolved        *toolargs.Schema
+	version         string
+	policy          *durable.OperationPolicy
+	durableOverride *DurablePolicyOverride
+	timeout         time.Duration
+	metadata        interfaces.ToolMetadata
 	// hostConfirmed 在构造时与 metadata 一并固化，之后改宿主的覆盖表不影响它。
 	hostConfirmed bool
 	binding       ToolBinding
@@ -253,7 +274,13 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		}
 		meta := governedMetadata(interfaces.DescribeTool(tool), cfg.MetadataOverrides, name)
 		entry := dispatchEntry{tool: tool, name: name, description: tool.Description(), schema: raw, modelSchema: raw, resolved: resolved, timeout: cfg.Timeout, metadata: meta}
-		_, entry.hostConfirmed = cfg.MetadataOverrides[name]
+		if ov, ok := cfg.MetadataOverrides[name]; ok {
+			entry.hostConfirmed = true
+			if ov.DurablePolicy != nil {
+				cp := *ov.DurablePolicy
+				entry.durableOverride = &cp
+			}
+		}
 		if meta.Timeout > 0 {
 			entry.timeout = meta.Timeout
 		} else if meta.Timeout < 0 {

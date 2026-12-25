@@ -137,7 +137,7 @@ func TestRevokeGrantsOnlyAffectsCallerScope(t *testing.T) {
 	}{
 		{"不同租户同主体名", alice, interfaces.Principal{TenantID: "tenant-b", Subject: "alice"}},
 		{"同租户不同主体", alice, interfaces.Principal{TenantID: "tenant-a", Subject: "bob"}},
-		{"同主体不同委托链", alice, alice.Delegate("sub-agent")},
+		{"同主体兄弟委托链", alice.Delegate("sub-a"), alice.Delegate("sub-b")},
 	}
 	paths := []struct {
 		name       string

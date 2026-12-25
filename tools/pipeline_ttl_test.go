@@ -19,7 +19,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	for i := 0; i < 2; i++ {
-		out, _, err := p.gate(context.Background(), call, true, nil, nil)
+		out, _, err := p.gate(context.Background(), call, true, true, nil, nil)
 		require.NoError(t, err)
 		require.Nil(t, out)
 	}
@@ -36,7 +36,7 @@ func TestPipelineGrantTTLExpiresAndPrunes(t *testing.T) {
 	require.Equal(t, 1, p.PruneGrants(context.Background()))
 	_, ok := p.grants.Load(grantStorageID("", "s"))
 	require.False(t, ok)
-	out, _, err := p.gate(context.Background(), call, true, nil, nil)
+	out, _, err := p.gate(context.Background(), call, true, true, nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 2, approvals.Load())
@@ -50,14 +50,14 @@ func TestPipelineExpiredGrantRequiresApprovalBeforePrune(t *testing.T) {
 	})}
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
-	_, _, err := p.gate(context.Background(), call, true, nil, nil)
+	_, _, err := p.gate(context.Background(), call, true, true, nil, nil)
 	require.NoError(t, err)
 	v, _ := p.grants.Load(grantStorageID("", "s"))
 	set := v.(*grantSet)
 	set.mu.Lock()
 	set.grants[0].expiresAt = time.Now().Add(-time.Second)
 	set.mu.Unlock()
-	out, _, err := p.gate(context.Background(), call, true, nil, nil)
+	out, _, err := p.gate(context.Background(), call, true, true, nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 2, approvals.Load())
@@ -78,7 +78,7 @@ func TestPipelineZeroTTLAndInflightApprovalSurvivePrune(t *testing.T) {
 	require.NoError(t, p.prepare())
 	call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
 	done := make(chan error, 1)
-	go func() { _, _, err := p.gate(context.Background(), call, true, nil, nil); done <- err }()
+	go func() { _, _, err := p.gate(context.Background(), call, true, true, nil, nil); done <- err }()
 	<-entered
 	require.Zero(t, p.PruneGrants(context.Background()))
 	var pending int
@@ -88,7 +88,7 @@ func TestPipelineZeroTTLAndInflightApprovalSurvivePrune(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Zero(t, p.PruneGrants(context.Background()))
 	require.Len(t, listGrants(t, p, "s"), 1)
-	out, _, err := p.gate(context.Background(), call, true, nil, nil)
+	out, _, err := p.gate(context.Background(), call, true, true, nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, out)
 	require.EqualValues(t, 1, approvals.Load())
@@ -112,7 +112,7 @@ func TestPipelinePruneGrantsUsesExecutionClock(t *testing.T) {
 			require.NoError(t, p.prepare())
 			ctx := execscope.With(context.Background(), clockView{clk: fixedClock{now: tt.clockNow}})
 			call := &Call{Tool: "run", SessionID: "s", Args: map[string]any{"cmd": "go test"}}
-			_, _, err := p.gate(ctx, call, true, nil, nil)
+			_, _, err := p.gate(ctx, call, true, true, nil, nil)
 			require.NoError(t, err)
 			// 授权到期时间固定在墙钟之前：墙钟判断会清除它，执行域时钟（落后时）不会。
 			v, _ := p.grants.Load(grantStorageID("", "s"))

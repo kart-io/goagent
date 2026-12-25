@@ -224,7 +224,7 @@ func (a *ConfigurableAgent) filterTools(ctx context.Context, round int, final bo
 				return toolSelection{}, err
 			}
 			for _, d := range denied {
-				observe.Emit(ctx, observe.Event{Type: "tool_filtered", Path: "authorization/" + d.Tool, ErrorKind: "tool_filtered"})
+				observe.Emit(ctx, observe.Event{Type: "tool_filtered", Path: "authorization/" + d.Tool, ErrorKind: "tool_filtered", PolicyID: d.PolicyID, PolicyVersion: d.PolicyVersion})
 			}
 			narrowed = narrowed || len(denied) > 0
 		}

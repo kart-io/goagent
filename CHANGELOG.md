@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复与新增（`tools`、`core/observe`、`builder`）：非只读审批隔离、会话授权撤销代际与级联、默认授权兜底策略、单次策略来源追溯及宿主持久策略覆盖（G-05、G-07、G-09、G-16、G-17、G-19）
+
+- **非只读调用不跨调用合并审批（G-05）**：`Pipeline` 审批合并键对非 `ReadOnly` 工具纳入 `CallID`（无 `CallID` 时不合并），杜绝同会话并发的两个相同写调用共享一次 `ApprovalAllowedOnce`；宿主确认 `ReadOnly: true` 的只读调用仍可合并审批。
+- **会话授权跨实例一致、父级撤销级联子委派链与撤销代际防竞态复活（G-09、G-16）**：配置 `Pipeline.GrantStore` 时，可持久化授权的命中校验以 `GrantStore` 为准，另一实例撤销后立即失效；`RevokeGrants` 与 `Grants` 按委派链前缀匹配，撤销父主体同步清除其子委派链授权（不影响父链与兄弟链）；授权存储记录升级为 `goagent-grants-v2`（兼容平滑读取 `v1`），引入单调递增的 `RevokeGen`，`RevokeGrants` 在存储锁内总是递增落盘、`addGrants` 校验代际一致后才写入，杜绝审批与撤销并发时授权复活。
+- **未配置授权策略时启用默认兜底策略（G-17）**：新增 `tools.DefaultAuthorizationProvider()`（策略 ID `goagent.default_authorization`，版本 `v1`），在 `DispatchConfig.Authorization == nil` 时自动兜底：对 `DangerHigh`、`DangerCritical`（含未登记的远端工具）返回 `AuthAsk`（无审批人即拒绝），未知风险等级返回 `AuthDeny`，其余返回 `AuthAllow`。宿主提供 `DispatchConfig.Authorization` 可整体替换默认策略；污点审批保持为内核不变量。
+- **单次授权策略 ID 与版本记入事件与审批记录（G-19）**：`observe.Event` 新增 `PolicyID` / `PolicyVersion`（及 `observe.SetPolicy`、`NewLogObserver` 日志字段），`tools.ApprovalRequest` / `tools.ApprovalResult` 新增 `PolicyID` / `PolicyVersion`，单次 `Allow`/`Ask`/`Deny`、`AuthorityScope` 拒绝与 Layer 1 `tool_filtered` 事件及持久审批记录均保留策略来源。
+- **宿主覆盖工具持久重试与对账策略（G-07）**：`tools.MetadataOverride` 新增可选字段 `DurablePolicy *DurablePolicyOverride`（`MaxAttempts`、`RetryFailed`、`RetryInterrupted`、`DisableReconcile`），优先于工具自声明的 `DurablePolicyProvider`、`DurableCallPolicyProvider` 与 `ReconcilableTool`（宿主 `WithReconciliation` 仍优先生效）。
+
 ### 修复（`core/durable`、`tools`、`core/budget`）：普通失败先查回执、写工具默认 fail-closed 与预算池原子提交及修订号 fencing（D-04、D-09）
 
 - **普通失败记录在重试前先调 `Reconcile`（D-04）**：`durable.Do` 对 `status == "failed"` 且 `failure_kind != "not_resumable"` 的可恢复失败记录，同样在重试前先执行 `OperationPolicy.Reconcile`，避免外部副作用已落盘但执行返回业务/传输错误时重复执行。

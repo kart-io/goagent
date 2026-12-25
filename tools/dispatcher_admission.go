@@ -8,11 +8,51 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
+	shared "github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
 )
+
+// DefaultAuthorizationProvider returns the built-in conservative fallback
+// authorization policy used whenever DispatchConfig.Authorization is nil:
+//   - DangerHigh and DangerCritical (including unconfirmed Remote tools) -> AuthAsk
+//   - empty, DangerLow, and DangerMedium -> AuthAllow
+//   - unknown non-empty DangerLevel -> AuthDeny (fail-closed)
+//
+// Providing DispatchConfig.Authorization replaces this fallback wholesale.
+// Taint approval for non-ReadOnly tools remains a kernel invariant regardless
+// of the authorization provider's verdict.
+func DefaultAuthorizationProvider() interfaces.AuthorizationProvider {
+	return defaultAuthorizationProvider
+}
+
+var defaultAuthorizationProvider = interfaces.AuthorizationFunc(func(_ context.Context, req interfaces.AuthRequest) (interfaces.AuthResult, error) {
+	switch req.Meta.Danger {
+	case "", interfaces.DangerLow, interfaces.DangerMedium:
+		return interfaces.AuthResult{
+			Decision:      interfaces.AuthAllow,
+			PolicyID:      shared.DefaultAuthorizationPolicyID,
+			PolicyVersion: shared.DefaultAuthorizationPolicyVersion,
+		}, nil
+	case interfaces.DangerHigh, interfaces.DangerCritical:
+		return interfaces.AuthResult{
+			Decision:      interfaces.AuthAsk,
+			Reason:        fmt.Sprintf("工具 %q 风险等级为 %s，默认授权策略要求审批", req.Tool, req.Meta.Danger),
+			PolicyID:      shared.DefaultAuthorizationPolicyID,
+			PolicyVersion: shared.DefaultAuthorizationPolicyVersion,
+		}, nil
+	default:
+		return interfaces.AuthResult{
+			Decision:      interfaces.AuthDeny,
+			Reason:        fmt.Sprintf("工具 %q 风险等级 %q 未知，默认授权策略拒绝执行", req.Tool, req.Meta.Danger),
+			PolicyID:      shared.DefaultAuthorizationPolicyID,
+			PolicyVersion: shared.DefaultAuthorizationPolicyVersion,
+		}, nil
+	}
+})
 
 const (
 	labelTrust     = "trust"
@@ -99,7 +139,7 @@ func (d *Dispatcher) admit(ctx context.Context, entry dispatchEntry, input inter
 		if err != nil {
 			return nil, nil, err
 		}
-		rejected, sub, err := p.gate(ctx, a.call, allowSubstitution, asks, approval)
+		rejected, sub, err := p.gate(ctx, a.call, a.entry.metadata.ReadOnly, allowSubstitution, asks, approval)
 		resume()
 		return rejected, sub, err
 	}
@@ -192,25 +232,35 @@ func checkAuthorityScope(ctx context.Context, toolName string, meta interfaces.T
 
 // authorize 是 Layer 2：按调用参数裁决，拒绝中止调用。返回的 Ask 都不带 Grant，审批人不会看到"本会话允许"。
 // 读过不可信来源后，非只读工具另有一个污点 Ask，授权提供方放行也不能取消它。
+// 当 DispatchConfig.Authorization 未配置时，使用 DefaultAuthorizationProvider() 兜底；
+// 策略 ID 与版本记录到当前观测生命周期事件及审批请求中（G-17、G-19）。
 func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *interfaces.ToolInput) ([]hookAsk, error) {
 	if denied, reason := checkAuthorityScope(ctx, entry.name, entry.metadata); denied {
+		observe.SetPolicy(ctx, "authority_scope", "")
 		return nil, authDenied(entry.name, "工具 %q 被授权作用域拒绝：%s", entry.name, reason)
 	}
 	var asks []hookAsk
 	taint := runTaint(ctx)
 	if len(taint) > 0 && !entry.metadata.ReadOnly {
-		asks = append(asks, hookAsk{hook: taintAsk, decision: PreDecision{Kind: PreAsk, Feedback: fmt.Sprintf("读取过不可信来源（%s）后调用非只读工具 %s", strings.Join(taint, "、"), entry.name)}})
-	}
-	if d.config.Authorization == nil {
-		return asks, nil
+		asks = append(asks, hookAsk{
+			hook:     taintAsk,
+			decision: PreDecision{Kind: PreAsk, Feedback: fmt.Sprintf("读取过不可信来源（%s）后调用非只读工具 %s", strings.Join(taint, "、"), entry.name)},
+			policyID: "taint",
+		})
 	}
 	res, err := d.decide(ctx, entry, input.Args, taint)
 	if err != nil {
 		return nil, err
 	}
+	observe.SetPolicy(ctx, res.PolicyID, res.PolicyVersion)
 	switch res.Decision {
 	case interfaces.AuthAsk:
-		return append(asks, hookAsk{hook: authorizationAsk, decision: PreDecision{Kind: PreAsk, Feedback: res.Reason}}), nil
+		return append(asks, hookAsk{
+			hook:          authorizationAsk,
+			decision:      PreDecision{Kind: PreAsk, Feedback: res.Reason},
+			policyID:      res.PolicyID,
+			policyVersion: res.PolicyVersion,
+		}), nil
 	case interfaces.AuthDeny:
 		e := authDenied(entry.name, "工具 %q 被授权策略拒绝：%s", entry.name, nonEmpty(res.Reason, "未给出原因"))
 		return nil, e
@@ -218,7 +268,15 @@ func (d *Dispatcher) authorize(ctx context.Context, entry dispatchEntry, input *
 	return asks, nil
 }
 
-// decide 向 DispatchConfig.Authorization 请求裁决，失败一律关闭：出错与未知裁决返回 ACCESS_DENIED，panic 返回 PanicError，
+func (d *Dispatcher) effectiveAuthorization() interfaces.AuthorizationProvider {
+	if d.config.Authorization != nil {
+		return d.config.Authorization
+	}
+	return defaultAuthorizationProvider
+}
+
+// decide 向 DispatchConfig.Authorization（未配置时回退到 DefaultAuthorizationProvider）请求裁决，
+// 失败一律关闭：出错与未知裁决返回 ACCESS_DENIED，panic 返回 PanicError，
 // 成功时裁决必为 Allow、Ask 或 Deny 之一。Layer 1 与 Layer 2 共用它，保证同一提供方、同一请求形状。
 func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[string]any, taint []string) (res interfaces.AuthResult, err error) {
 	defer func() {
@@ -228,7 +286,7 @@ func (d *Dispatcher) decide(ctx context.Context, entry dispatchEntry, args map[s
 	}()
 	principal, _ := interfaces.PrincipalFrom(ctx)
 	scope, _ := interfaces.AuthorityScopeFrom(ctx)
-	res, err = d.config.Authorization.AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args, TaintedBy: taint})
+	res, err = d.effectiveAuthorization().AuthorizeTool(ctx, interfaces.AuthRequest{Principal: principal, Scope: scope, Tool: entry.name, Meta: entry.metadata, Args: args, TaintedBy: taint})
 	if err != nil {
 		return interfaces.AuthResult{}, agentErrors.Wrapf(err, agentErrors.KindPermissionDenied, "工具 %q 授权失败", entry.name)
 	}

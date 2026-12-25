@@ -112,7 +112,7 @@ agent, err := builder.Build(runCtx, builder.Spec{
 
 `Pipeline.GrantTTL` 设置新会话授权自批准起的有效期，<=0保持不过期。过期授权即使尚未清理也不再生效；`Grants`过滤过期项；宿主定期调用 `PruneGrants(ctx)` 回收过期授权和空会话，返回删除的授权条数。`RevokeGrants(ctx, sessionID)`显式撤销；清理不修改在途审批。
 
-授权按 `HookSpec.Name` 记录，钩子改名会使其授权失效。设置 `Pipeline.GrantStore` 后，会话授权还会按会话存入其中，连同主体、Grant 摘要与过期时间；重启后只在钩子给出摘要相同的 Grant 且主体与租户一致时放行，不调用 `Matches`。没有主体或 Grant 无法编码为非空 JSON 的授权只留在内存；`PruneGrants(ctx)` 只回收内存。运行带持久日志时，每次调用的审批答复记为 `approval/<CallID>/<意图哈希前缀>`：恢复时回放答复，不再询问；参数、绑定单元、提出 Ask 的钩子或主体任一变化都会重新询问。Approver 可调用 `durable.Await[T]` 暂停运行，此时 `ApprovalTimeout` 不起作用。无人可答与审批超时不入日志，恢复后重新询问；回放的"允许本会话"只放行本次调用，不登记授权。`GrantStore` 读写失败或记录无法解析时调用失败；`RevokeGrants` 直接覆盖记录，可清除损坏的记录。PreHook 与 Guard 在恢复时会重跑，须保持幂等。
+授权按 `HookSpec.Name` 记录，钩子改名会使其授权失效。设置 `Pipeline.GrantStore` 后，会话授权以 `goagent-grants-v2` 格式按会话落盘（平滑兼容读取旧版 `v1`），连同单调递增的撤销代际（`revoke_gen`）、主体、Grant 摘要与过期时间；命中校验以 `GrantStore` 为准，另一实例撤销后立即失效，且 `addGrants` 在存储锁内比对撤销代际，防止与 `RevokeGrants` 并发的审批复活授权。`RevokeGrants` 按委派链前缀匹配：撤销父主体会级联清除其子委派链授权，而撤销子链不影响父链与兄弟链。没有主体或 Grant 无法编码为非空 JSON 的授权只留在内存；`PruneGrants(ctx)` 只回收内存。运行带持久日志时，每次调用的审批答复连同 `PolicyID`/`PolicyVersion` 记为 `approval/<CallID>/<意图哈希前缀>`：恢复时回放答复，不再询问；参数、绑定单元、提出 Ask 的钩子或主体任一变化都会重新询问。Approver 可调用 `durable.Await[T]` 暂停运行，此时 `ApprovalTimeout` 不起作用。无人可答与审批超时不入日志，恢复后重新询问；回放的"允许本会话"只放行本次调用，不登记授权。`GrantStore` 读写失败或记录无法解析时调用失败；`RevokeGrants` 直接覆盖记录，可清除损坏的记录。PreHook 与 Guard 在恢复时会重跑，须保持幂等。
 
 ## 持久运行的只读报告
 
