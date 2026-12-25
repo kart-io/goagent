@@ -393,6 +393,10 @@ flowchart TD
 
 ## 10. 问题与风险清单
 
+### 10.0 当前代码修复状态（2026-12-25 补注）
+
+本文是 v0.80.0 快照（goagent `1d4c0d17`）时点的审计结论，下文各条目的“实际实现”“风险矩阵”均描述快照时点。master 后续 15 个提交已处理其中 57 项，各条目“级别/状态/类别”行末追加了“当前代码状态”。未带该标注的条目在当前代码中仍未处理。风险矩阵（10.1）保留快照时点的等级，不随修复改写。
+
 ### 10.1 风险矩阵
 
 | 维度 | 当前设计 | 实现情况 | 主要问题 | 风险等级 |
@@ -418,7 +422,7 @@ flowchart TD
 ### 10.2 Governance 与 Tool System
 
 #### G-01 Dispatcher 工具外层的缓存使授权、撤销、预算失效
-- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷
+- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷；**当前代码状态：已修复（`06a4a78a`，见 CHANGELOG 对应条目）**
 - 模块：`internal/execscope`、`tools/middleware`、`builder`
 - 代码证据：`internal/execscope/scope.go:61-66`（`TransparentWrapper` 声明必调内层）；`tools/middleware/wrap.go:92-93`（无条件实现）；`caching.go:191-198`（命中不调内层）；`builder/configurable_agent.go:189,207`
 - 设计预期：包装过的 Dispatcher 工具仍由 Dispatcher 对每次调用授权（`tools/exposure.go` 文档）
@@ -431,7 +435,7 @@ flowchart TD
 - 破坏性 API：签名不变；原来可装配的组合会在装配时被拒绝
 
 #### G-02 远端工具的拒绝文本进入模型但不产生污点
-- 级别/状态/类别：P1 · 已确认（桩工具复现，未经真实 MCP 客户端；依赖 `WithToolErrorsAsRejected`）· 安全与治理缺陷
+- 级别/状态/类别：P1 · 已确认（桩工具复现，未经真实 MCP 客户端；依赖 `WithToolErrorsAsRejected`）· 安全与治理缺陷；**当前代码状态：已修复（`0732452c`，见 CHANGELOG 对应条目）**
 - 模块：`tools`、`mcp/remote`、harness `preset`
 - 代码证据：`tools/dispatcher_admission.go` `labelUntrusted`（对失败与 `RejectedResult` 直接返回）；`mcp/remote/client.go:375`；`harness/preset/mcp.go:158`（默认开启 `WithToolErrorsAsRejected`）
 - 设计预期：未登记的远端工具按不可信处理
@@ -443,7 +447,7 @@ flowchart TD
 - 破坏性 API：否（行为收紧）
 
 #### G-03 图编排相邻步骤默认不传污点
-- 级别/状态/类别：P1 · 已确认（复现）· 架构设计缺陷
+- 级别/状态/类别：P1 · 已确认（复现）· 架构设计缺陷；**当前代码状态：已修复（`a43ff72e`，见 CHANGELOG 对应条目）**
 - 模块：`builder`、`workflow`、`multiagent`
 - 代码证据：`builder/configurable_agent.go:62-77`（污点只经外层 Agent 状态传递；宿主预绑定状态被拒）；`multiagent/step.go` 与 `workflow` 不持有污点
 - 设计预期：读取不可信内容后，下游写操作需审批
@@ -456,7 +460,7 @@ flowchart TD
 - 破坏性 API：否（收紧后现有流程会新增审批）
 
 #### G-04 AuthorityScope 过期在审批等待后不复查
-- 级别/状态/类别：P2 · 已确认（复现）· 安全与治理缺陷
+- 级别/状态/类别：P2 · 已确认（复现）· 安全与治理缺陷；**当前代码状态：已修复（`522e088d`，见 CHANGELOG 对应条目）**
 - 模块：`tools`
 - 代码证据：`dispatcher_admission.go` `checkAuthorityScope` 只由授权阶段调用（`dispatcher.go:442`），之后才等待审批
 - 设计预期：过期授权不能执行
@@ -468,7 +472,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-05 一次单次审批放行两次并发的相同写调用
-- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools/pipeline_approval.go:33-70`
 - 代码证据：合并键含租户、主体、委派链、会话、工具、钩子、参数，不含 CallID
 - 设计预期：`AllowedOnce` 放行一次执行
@@ -480,7 +484,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-06 未登记危险等级的工具可通过 MaxRiskLevel=low
-- 级别/状态/类别：P2 · 已确认（复现）· 安全与治理缺陷
+- 级别/状态/类别：P2 · 已确认（复现）· 安全与治理缺陷；**当前代码状态：已修复（`522e088d`，见 CHANGELOG 对应条目）**
 - 模块：`tools`、`interfaces`
 - 代码证据：`tools/dispatcher.go:306-321` 清空自报 low；`interfaces/authority.go:186-189` 把空值当 low
 - 设计预期：风险上限对未知工具保守
@@ -492,7 +496,7 @@ flowchart TD
 - 破坏性 API：否（行为收紧，需补登记）
 
 #### G-07 工具自声明的持久重试与对账策略无需宿主确认
-- 级别/状态/类别：P2 · 已确认（读码）· 接口设计问题
+- 级别/状态/类别：P2 · 已确认（读码）· 接口设计问题；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools/dispatcher_durable.go:19-49`
 - 代码证据：工具的 `DurablePolicyProvider`、`ReconcilableTool` 可覆盖默认策略
 - 设计预期：影响治理的声明由宿主确认
@@ -504,7 +508,7 @@ flowchart TD
 - 破坏性 API：取决于方案
 
 #### G-08 默认向 MCP 服务发送完整 Principal，接收辅助函数不验证来源
-- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷
+- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`mcp/remote/client.go:20-25,55`
 - 代码证据：`attachPrincipalMeta` 默认附带；过滤器可选；`PrincipalFromMeta` 解析未签名数据并称为可信调用方
 - 设计预期：身份按需外发，接收端可验证
@@ -516,7 +520,7 @@ flowchart TD
 - 破坏性 API：是（默认值）
 
 #### G-09 会话级授权撤销不完整
-- 级别/状态/类别：P2 · 疑点 · 并发与一致性问题
+- 级别/状态/类别：P2 · 疑点 · 并发与一致性问题；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools/pipeline_grants.go:87-91,245-258`
 - 代码证据：内存命中直接放行不查 `GrantStore`；撤销过滤要求委派链完全相等
 - 设计预期：撤销后立即失效
@@ -528,7 +532,7 @@ flowchart TD
 - 破坏性 API：可能（`GrantStore` 契约）
 
 #### G-10 自定义 Validate 在授权之前执行
-- 级别/状态/类别：P3 · 已确认（读码）· 接口设计问题
+- 级别/状态/类别：P3 · 已确认（读码）· 接口设计问题；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`tools/dispatcher.go:541-560,442`
 - 代码证据：`Validate` 持有入参指针，先于授权运行
 - 设计预期：被拒调用不执行工具侧代码
@@ -540,7 +544,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-11 AgentStep 与 HandoffTools 的成员治理不一致
-- 级别/状态/类别：P2 · 已确认（读码）· 抽象边界不合理
+- 级别/状态/类别：P2 · 已确认（读码）· 抽象边界不合理；**当前代码状态：已修复（`2a5ca431`，见 CHANGELOG 对应条目）**
 - 模块：`multiagent`
 - 代码证据：`handoff_tools.go` 对成员调用 `IsolateMember` 并注册 `ModelInvoking: true`；`step.go` 直接调用
 - 设计预期：同属多 Agent 的两条路径治理一致或差异可见
@@ -564,7 +568,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-13 其他治理细节
-- 级别/状态/类别：P3 · 已确认（复现或读码）· 接口与文档
+- 级别/状态/类别：P3 · 已确认（复现或读码）· 接口与文档；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`tools`、`multiagent`、`interfaces`、`builder`
 - 代码证据：`builder/config_snapshot.go` 未克隆 `TrustedSources`，构造后改原切片会改变 Agent 配置（复现）；`tools/validator.go:429`（公开的 `ValidateAndInvoke` 不经治理）；`multiagent/isolation.go:27-30`（注释称退出撤销授权，实际仅在宿主提供 `RevokeGrants` 时）；`AuthorityScope.ResourceScopes` 仅 writeback 与宿主 provider 消费
 - 设计预期：名称与注释和行为一致
@@ -576,7 +580,7 @@ flowchart TD
 - 破坏性 API：改名则是
 
 #### G-14 无 Principal 时成员委派链为空
-- 级别/状态/类别：P3 · 已确认（读码）· 接口与文档
+- 级别/状态/类别：P3 · 已确认（读码）· 接口与文档；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`multiagent`
 - 代码证据：`multiagent/isolation.go:41-55`：ctx 无有效 Principal 时，收窄后的 Scope 非零则绑定只有 `Subject` 的主体，为零则什么都不绑定；两种情况 `DelegationChain` 都为空
 - 设计预期：成员身份可从委派链区分
@@ -588,7 +592,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-17 未配置授权策略时没有兜底策略
-- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷
+- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools`
 - 代码证据：`tools/dispatcher_admission.go:190-207`（`Authorization == nil` 时只剩 Scope 与污点询问）
 - 设计预期：宿主未提供策略时仍有保守的默认裁决（2026-12-18 决定：默认策略只作兜底，宿主可整体替换）
@@ -600,7 +604,7 @@ flowchart TD
 - 破坏性 API：否（默认行为收紧）
 
 #### G-18 检索租户过滤是可选项，没有强制断言
-- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷
+- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`builder`
 - 代码证据：`builder/retrieval.go:26-30`（`RetrievalConfig.Filter` 可为 nil）
 - 设计预期：多租户装配下缺少租户条件应当失败
@@ -612,7 +616,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-19 单次授权结果不记策略 ID 与版本
-- 级别/状态/类别：P2 · 已确认（读码）· 可观测性问题
+- 级别/状态/类别：P2 · 已确认（读码）· 可观测性问题；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools`
 - 代码证据：`tools/dispatcher_admission.go`（`authorize`）；授权提供方返回的策略 ID、版本只在 `tools/exposure.go:80` 保留
 - 设计预期：事后能查出某次放行或拒绝依据哪个版本的策略
@@ -624,7 +628,7 @@ flowchart TD
 - 破坏性 API：否（字段新增）
 
 #### G-20 压缩时对话记录不转义结束标记
-- 级别/状态/类别：P3 · 已确认（读码）· 安全与治理缺陷
+- 级别/状态/类别：P3 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`builder/contextpolicy`
 - 代码证据：`compaction.go:122`（`transcriptClose`）与 `renderTranscript`（消息内容原样拼接）
 - 设计预期：消息内容不能结束记录区段
@@ -636,7 +640,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-21 审批等待信息持久化完整工具参数
-- 级别/状态/类别：P3 · 已确认（读码）· 安全与治理缺陷
+- 级别/状态/类别：P3 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`management/adapters`
 - 代码证据：`management/adapters/native.go:217`（`arguments` 写入 Await info）
 - 设计预期：持久记录中的敏感内容默认脱敏（2026-12-18 决定：请求体默认只记 hash）
@@ -661,7 +665,7 @@ flowchart TD
 - 破坏性 API：待定
 
 #### G-23 AuthorityBindingError 被归类为系统故障
-- 级别/状态/类别：P3 · 已确认（复现） · 实现错误
+- 级别/状态/类别：P3 · 已确认（复现） · 实现错误；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`interfaces`、`errors`
 - 代码证据：`interfaces/authority.go:251-261` 只实现 `Error()`
 - 设计预期：身份绑定不符归为调用方错误
@@ -673,7 +677,7 @@ flowchart TD
 - 破坏性 API：否（分类结果改变）
 
 #### G-24 CallID 为空时同一节点内的多次写调用共用幂等键
-- 级别/状态/类别：P3 · 已确认（读码） · 并发与一致性问题
+- 级别/状态/类别：P3 · 已确认（读码） · 并发与一致性问题；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`tools`
 - 代码证据：`tools/dispatcher.go:491-494` 在无 CallID 时不记日志，`ExecutionKey` 保持父键
 - 设计预期：每次写调用有各自的幂等键
@@ -687,7 +691,7 @@ flowchart TD
 ### 10.3 Durable Execution
 
 #### G-15 子 Agent 工具结果持久重放后丢污点
-- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷
+- 级别/状态/类别：P1 · 已确认（复现）· 安全与治理缺陷；**当前代码状态：已修复（`0732452c`，见 CHANGELOG 对应条目）**
 - 模块：`tools/runnable_tool.go:227`、`builder/configurable_agent.go:73-74`、`tools/dispatcher_admission.go:269`
 - 代码证据：返回值不带 `Labels`；子污点只经内存中的外层状态传给父级；`absorbTaint` 在首次执行与日志回放时只认结果上的不可信标签
 - 设计预期：恢复后污点与中断前一致（`absorbTaint` 注释）
@@ -699,7 +703,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### G-16 撤销授权与并发新增授权竞态
-- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（`c2159785`，见 CHANGELOG 对应条目）**
 - 模块：`tools/pipeline_grants.go`（`RevokeGrants` 在锁外调用 `GrantStore.Load`）
 - 代码证据：`Load` 返回不存在即直接返回；写存储路径 `updateGrants` 不检查撤销代际（读码）
 - 设计预期：撤销返回成功后授权不再生效
@@ -711,7 +715,7 @@ flowchart TD
 - 破坏性 API：可能（`GrantStore` 契约）
 
 #### D-01 会话锁实现的 durable.Store 丢租约不取消旧执行者
-- 级别/状态/类别：P1 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P1 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（`86013763`，见 CHANGELOG 对应条目）**
 - 模块：`core/session`、`core/durable/leasestore`、`management`
 - 代码证据：`core/session/durable.go:41-43`（原样返回 ctx，注释已说明）；`leasestore/session.go:51-55`；`leasestore/store.go:610`（无 cancel 的持有者忽略丢失）；`management/worker.go:775`
 - 设计预期：`durable.Store.Lock` 返回可取消 ctx；`session/store.go:39-42` 称语义相同
@@ -724,7 +728,7 @@ flowchart TD
 - 破坏性 API：是
 
 #### D-02 持久图节点内的 Agent 因根 RunID 冲突失败
-- 级别/状态/类别：P1 · 已确认（端到端复现）· 实现错误
+- 级别/状态/类别：P1 · 已确认（端到端复现）· 实现错误；**当前代码状态：已修复（`06a4a78a`，见 CHANGELOG 对应条目）**
 - 模块：`workflow`、`builder`
 - 代码证据：`workflow/durable.go:199`（`observe.WithRunID` 无条件覆盖）；`durable_runnable.go:122` 读取执行键，子图 ID 由 `core/durable/operation.go` 的 `ChildKey` 派生；`builder/agent_usage.go:34-46`
 - 设计预期：`AsChildRunnable` 支持嵌套组合
@@ -737,7 +741,7 @@ flowchart TD
 - 破坏性 API：否（子图事件的 run_id 值会变）
 
 #### D-03 旧持有者仍能追加会话事件
-- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P2 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（`86013763`，见 CHANGELOG 对应条目）**
 - 模块：`core/session/recorder.go:100`
 - 代码证据：追加只做预期序号 CAS，不带持有者 token
 - 设计预期：fencing 覆盖所有写
@@ -749,7 +753,7 @@ flowchart TD
 - 破坏性 API：是
 
 #### D-04 写工具返回普通错误后重跑不经 Reconcile
-- 级别/状态/类别：P2 · 已确认（复现到 `durable.Do` 层，未经 Dispatcher）· 实现错误
+- 级别/状态/类别：P2 · 已确认（复现到 `durable.Do` 层，未经 Dispatcher）· 实现错误；**当前代码状态：已修复（`3f5d4d45`，见 CHANGELOG 对应条目）**
 - 模块：`tools/dispatcher_durable.go:20-26`、`core/durable/operation.go:451`
 - 代码证据：默认 `RetryFailed: true`、最多 3 次；Reconcile 只用于中断记录
 - 设计预期：注释称写工具默认 fail-closed
@@ -761,7 +765,7 @@ flowchart TD
 - 破坏性 API：否（行为变更）
 
 #### D-05 session.Store.Lock 无法表达锁丢失
-- 级别/状态/类别：P2 · 已确认 · 接口设计问题
+- 级别/状态/类别：P2 · 已确认 · 接口设计问题；**当前代码状态：已修复（`86013763`，见 CHANGELOG 对应条目）**
 - 模块：`core/session/store.go:39-49`
 - 代码证据：签名为 `(unlock func() error, err error)`
 - 设计预期：与 `durable.Store.Lock` 语义一致
@@ -773,7 +777,7 @@ flowchart TD
 - 破坏性 API：是
 
 #### D-06 图节点与 Runner 步骤崩溃后无限次重跑
-- 级别/状态/类别：P3 · 已确认（读码）· 演进建议
+- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`core/durable/runner.go:236-266`、`workflow`
 - 代码证据：恢复时无尝试上限与对账
 - 设计预期：at-least-once（已声明）
@@ -797,7 +801,7 @@ flowchart TD
 - 破坏性 API：视方案
 
 #### D-08 持久化边角
-- 级别/状态/类别：P3 · 疑点 · 实现错误
+- 级别/状态/类别：P3 · 疑点 · 实现错误；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`core/durable/file_store.go:49,365,458`、`core/session/file.go:81`
 - 代码证据：`MkdirAll` 后未 fsync 父目录；会话无锁读
 - 设计预期：掉电后记录可恢复
@@ -809,7 +813,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-09 旧执行者迟到写入使预算共享池少算
-- 级别/状态/类别：P2 · 已确认（复现，需特定时序）· 并发与一致性问题
+- 级别/状态/类别：P2 · 已确认（复现，需特定时序）· 并发与一致性问题；**当前代码状态：已修复（`3f5d4d45`，见 CHANGELOG 对应条目）**
 - 模块：`core/budget/controller.go:305-321`、`core/budget/pool.go:232`
 - 代码证据：`transaction` 先 `pool.settle` 再 `store.Save`；`settle` 按运行写绝对值，账本写入被拒时池已更新
 - 设计预期：注释声明两次写之间失败只会让池多算
@@ -833,7 +837,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-11 内存 Store 写入忽略 ctx
-- 级别/状态/类别：P3 · 已确认（读码）· 实现错误
+- 级别/状态/类别：P3 · 已确认（读码）· 实现错误；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`store/memory`
 - 代码证据：`store/memory/memory.go:73`（`PutWithMetadata` 接收 ctx 但不检查）
 - 设计预期：已取消的 ctx 不再产生写入
@@ -845,7 +849,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-12 taskspace 提交用无超时的 WithoutCancel
-- 级别/状态/类别：P3 · 已确认（读码） · 错误处理
+- 级别/状态/类别：P3 · 已确认（读码） · 错误处理；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`core/taskspace`、`core/durable/leasestore`
 - 代码证据：`core/taskspace/store.go:301,304`；leasestore `saveAll` 把 ctx 直接传给 `Backend.SaveSnapshots`
 - 设计预期：脱离取消后仍有超时上限，同 `core/durable/runner.go:258`
@@ -857,7 +861,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-13 删除会话后命名锁文件残留
-- 级别/状态/类别：P3 · 已确认（复现） · 资源清理
+- 级别/状态/类别：P3 · 已确认（复现） · 资源清理；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`core/session`
 - 代码证据：`core/session/file.go:141` 创建 `<会话>.<名称>.lock`，`Delete`（420 起）只删数据文件与 `<会话>.lock`
 - 设计预期：删会话清掉其锁文件
@@ -871,7 +875,7 @@ flowchart TD
 ### 10.4 Observability
 
 #### O-01 MCP 与 A2A 不传 trace 上下文，检查点也不保存
-- 级别/状态/类别：P2 · 已确认 · 功能尚未实现
+- 级别/状态/类别：P2 · 已确认 · 功能尚未实现；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`mcp/remote`、`a2a/remote`、`core/durable`
 - 代码证据：`mcp/remote/client.go:22,55` 的 `_meta` 只有 Principal；`a2a/remote/client.go:93-102` 只加主体头；`management/types.go:140` 只存 TraceID
 - 设计预期：请求到外部服务可串起一条链
@@ -883,7 +887,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### O-02 事件与 span 缺关联字段
-- 级别/状态/类别：P2 · 已确认（复现子图 RunID）· 架构设计缺陷
+- 级别/状态/类别：P2 · 已确认（复现子图 RunID）· 架构设计缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
 - 模块：`core/observe`、`workflow`
 - 代码证据：`core/observe/event.go:43` 无 SessionID、WorkflowID、工具 CallID，CallID 只折进 OperationKey 哈希；span 只有 `goagent.run_id`、`goagent.path`
 - 设计预期：可从会话或模型 tool_call 反查执行
@@ -895,7 +899,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### O-03 TelemetryProvider 与 DistributedTracer 接不起来
-- 级别/状态/类别：P3 · 已确认（读码；复现用的是原生 SDK provider）· 接口设计问题
+- 级别/状态/类别：P3 · 已确认（读码；复现用的是原生 SDK provider）· 接口设计问题；**当前代码状态：已修复（`459dfb1e`，见 CHANGELOG 对应条目）**
 - 模块：`observability`
 - 代码证据：`telemetry.go:198` 只暴露 Tracer；`tracing_distributed.go:23-34` 只用全局对象且不装传播器
 - 设计预期：全局 provider 由宿主决定（有测试的有意设计）
@@ -919,7 +923,7 @@ flowchart TD
 - 破坏性 API：删除则是
 
 #### O-05 工具 panic 不触发 `WithPanicHook`
-- 级别/状态/类别：P2 · 已确认（Dispatcher 路径复现，其余 recover 处仅读码）· 实现错误
+- 级别/状态/类别：P2 · 已确认（Dispatcher 路径复现，其余 recover 处仅读码）· 实现错误；**当前代码状态：已修复（`522e088d`，见 CHANGELOG 对应条目）**
 - 模块：`core/panic_handler.go:28-39`、`tools/dispatcher_execute.go:131` 等 recover 处
 - 代码证据：hook 只在 `core` 的 `panicToError` 中调用
 - 设计预期：宿主挂接的 panic 上报覆盖工具执行
@@ -933,7 +937,7 @@ flowchart TD
 ### 10.5 Runtime、认知与拓扑
 
 #### K-01 上下文压缩与循环扩展点只对带工具的循环有效
-- 级别/状态/类别：P2 · 已确认（复现）· 架构设计缺陷
+- 级别/状态/类别：P2 · 已确认（复现）· 架构设计缺陷；**当前代码状态：已修复（`21e95e73`，见 CHANGELOG 对应条目）**
 - 模块：`builder`
 - 代码证据：`builder/spec.go:99-125`、`loop_hooks.go:20`、`builder.go:199-202`
 - 设计预期：扩展点限定工具流是声明过的；但压缩与是否有工具无关
@@ -945,7 +949,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-02 HandoffTools 交给成员的输入是结构体打印结果
-- 级别/状态/类别：P2 · 已确认（复现）· 实现错误
+- 级别/状态/类别：P2 · 已确认（复现）· 实现错误；**当前代码状态：已修复（`0732452c`，见 CHANGELOG 对应条目）**
 - 模块：`multiagent`、`builder`
 - 代码证据：`handoff_tools.go:200` 直接传 `HandoffPacket`；`builder.go:28-30` 默认序列化是 `fmt.Sprintf("%v")`
 - 设计预期：类型化交接契约
@@ -957,7 +961,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-03 持久并行中 Agent 分支无法靠重跑恢复
-- 级别/状态/类别：P2 · 已确认（复现）· 抽象边界不合理
+- 级别/状态/类别：P2 · 已确认（复现）· 抽象边界不合理；**当前代码状态：已文档化边界（行为未改）（`2a5ca431`，见 CHANGELOG 对应条目）**
 - 模块：`workflow`、`builder`
 - 代码证据：`workflow/durable_parallel.go:103-111,151`（重跑时分支执行键不变）；`builder/model_call.go:295-301`
 - 设计预期：保留成功分支、重跑失败分支；单节点模型失败不续跑是声明过的
@@ -969,7 +973,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-04 运行中控制只支持直接运行的 Agent
-- 级别/状态/类别：P2 · 已确认（读码）· 抽象边界不合理
+- 级别/状态/类别：P2 · 已确认（读码）· 抽象边界不合理；**当前代码状态：已文档化边界（行为未改）（`2a5ca431`，见 CHANGELOG 对应条目）**
 - 模块：`builder`、`multiagent`
 - 代码证据：`builder/handle.go:266`、`runnable.go:18`、`multiagent/step.go:73`
 - 设计预期：控制能力与拓扑无关
@@ -993,7 +997,7 @@ flowchart TD
 - 破坏性 API：是（届时）
 
 #### K-06 LongTermMemory 接口按单一实现定形
-- 级别/状态/类别：P3 · 已确认 · 演进建议
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：已修复（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`interfaces/long_term_memory.go:29-55`、`memory/record.go:19-33,178`
 - 代码证据：含快照与回填、缓存版本、擦除时限；记录种类是封闭集合
 - 设计预期：接口标明 experimental，第二实现后冻结
@@ -1005,7 +1009,7 @@ flowchart TD
 - 破坏性 API：是
 
 #### K-07 记忆按命名空间单一状态块存储
-- 级别/状态/类别：P3 · 待验证 · 演进建议
+- 级别/状态/类别：P3 · 待验证 · 演进建议；**当前代码状态：已文档化边界（容量/语义已写明，行为未改）（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`memory/memory.go:52-60,619`
 - 代码证据：`MaxStateBytes` 默认 8MiB（宿主可改），状态按块增量提交，读取后整体解压缓存并在进程内排序
 - 设计预期：长期记忆容量可预期
@@ -1017,7 +1021,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-08 同一节点内两次使用同一 DurableScope
-- 级别/状态/类别：P3 · 部分复现 · 接口设计问题
+- 级别/状态/类别：P3 · 部分复现 · 接口设计问题；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`builder/durable_turn.go:322`、`config_options.go:57-59`
 - 代码证据：键由父键与 scope 组成
 - 设计预期：同级唯一（注释要求）
@@ -1041,7 +1045,7 @@ flowchart TD
 - 破坏性 API：是（模块路径，届时）
 
 #### K-10 会话回退与记忆无联动
-- 级别/状态/类别：P3 · 已确认 · 演进建议
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：已修复（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`core/session`、`memory`
 - 代码证据：`memory/README.md:76` 要求宿主调用 `Rewound`
 - 设计预期：已声明由宿主负责
@@ -1053,7 +1057,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-11 持久运行不做超限后的压缩恢复
-- 级别/状态/类别：P3 · 已确认（读码）· 功能尚未实现
+- 级别/状态/类别：P3 · 已确认（读码）· 功能尚未实现；**当前代码状态：已文档化边界（容量/语义已写明，行为未改）（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`builder/spec.go:116`
 - 代码证据：有日志时放弃替换消息
 - 设计预期：持久模式不允许替换消息（README 已说明）
@@ -1065,7 +1069,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-12 经 `plugin.Dispatch` 构建时漏检钩子名冲突
-- 级别/状态/类别：P2 · 已确认（复现）· 实现错误
+- 级别/状态/类别：P2 · 已确认（复现）· 实现错误；**当前代码状态：已修复（`522e088d`，见 CHANGELOG 对应条目）**
 - 模块：`plugin/install.go`、`builder/hooks.go:92-96`
 - 代码证据：`plugin.Dispatch` 把工具换成 Dispatcher 工具但不设 `Spec.Dispatcher`；`validateHooks` 只在后者非空时并入管道钩子
 - 设计预期：循环钩子与管道钩子合成一张图，名字唯一、写入不冲突
@@ -1077,7 +1081,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-13 插件工具与 `NewGovernedSpec` 不能组合
-- 级别/状态/类别：P3 · 已确认（复现）· 接口设计问题
+- 级别/状态/类别：P3 · 已确认（复现）· 接口设计问题；**当前代码状态：已文档化边界（容量/语义已写明，行为未改）（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`plugin/install.go`、`execution/governed.go`
 - 代码证据：`Compose` 把插件工具写进 `Spec.Tools`，治理装配使用 `Spec.Dispatcher`
 - 设计预期：插件可装进治理装配
@@ -1089,7 +1093,7 @@ flowchart TD
 - 破坏性 API：可能
 
 #### K-14 缓存的 HTTP 客户端可被共享修改
-- 级别/状态/类别：P3 · 已确认（`-race` 复现）· 并发与一致性问题
+- 级别/状态/类别：P3 · 已确认（`-race` 复现）· 并发与一致性问题；**当前代码状态：已修复（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`utils/httpclient`（`GetOrCreateClient`）
 - 代码证据：相同配置返回同一指针，客户端带 `SetHeader` 等修改方法；FIFO 淘汰时不关闭空闲连接（读码）
 - 设计预期：缓存对象不被调用方互相影响
@@ -1101,7 +1105,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-15 Agent 实例可以切换会话
-- 级别/状态/类别：P2 · 已确认（读码）· 接口设计问题
+- 级别/状态/类别：P2 · 已确认（读码）· 接口设计问题；**当前代码状态：已修复（`e6664c03`，见 CHANGELOG 对应条目）**
 - 模块：`builder`
 - 代码证据：`builder/session_log.go:32` 起（`restoreSessionState` 换会话时载入另一份状态）
 - 设计预期：一个 `ConfigurableAgent` 实例终身绑定一个会话，换会话报错，忙时直接报错（2026-12-18 决定）；`QUICKSTART_CN.md:90` 要求跨会话并发时另建 Builder
@@ -1113,7 +1117,7 @@ flowchart TD
 - 破坏性 API：是（行为，`QUICKSTART_CN.md:90` 及英文版同步改）
 
 #### K-16 没有请求级上下文预算
-- 级别/状态/类别：P2 · 已确认（读码）· 架构设计缺陷
+- 级别/状态/类别：P2 · 已确认（读码）· 架构设计缺陷；**当前代码状态：已修复（`05d918a0`，见 CHANGELOG 对应条目）**
 - 模块：`builder/contextpolicy`
 - 代码证据：`offload.go:308-320`（恢复上限按 `len/3` 估算，只管卸载内容）；`EstimateTokens` 同一算法
 - 设计预期：提示段、记忆、检索、历史与工具结果在同一请求预算内分配
@@ -1137,7 +1141,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-18 Gemini 断流与空流不重试
-- 级别/状态/类别：P2 · 已确认（分类差异复现，触发路径读码） · 实现错误
+- 级别/状态/类别：P2 · 已确认（分类差异复现，触发路径读码） · 实现错误；**当前代码状态：已修复（`522e088d`，见 CHANGELOG 对应条目）**
 - 模块：`llm/providers/gemini.go`
 - 代码证据：`:155,251,347` 返回裸 `io.ErrUnexpectedEOF`
 - 设计预期：与 `openai_stream.go` 一致，归为可重试的网络错误
@@ -1149,7 +1153,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-19 零值 ProviderError 调用 Error 会 panic
-- 级别/状态/类别：P3 · 已确认（复现） · 实现错误
+- 级别/状态/类别：P3 · 已确认（复现） · 实现错误；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`llm/provider_error.go`
 - 代码证据：`:37`
 - 设计预期：导出类型的零值可安全使用
@@ -1163,7 +1167,7 @@ flowchart TD
 ### 10.6 Harness 与 Workspace
 
 #### H-01 同一装配内多会话共享观察状态，整文件写丢失更新
-- 级别/状态/类别：P1 · 已确认（复现）· 并发与一致性问题
+- 级别/状态/类别：P1 · 已确认（复现）· 并发与一致性问题；**当前代码状态：已修复（`06a4a78a`，见 CHANGELOG 对应条目）**
 - 模块：goagent `harness/env`、harness `tools/coding`
 - 代码证据：`harness/env/observed.go:13-16,54-60`（按路径记录版本，不分会话）；`tools/coding/workspace.go:96-100`；`file_tools.go:133`
 - 设计预期：`tools/coding/README.md:69` 读后被外部改动则拒绝写
@@ -1321,7 +1325,7 @@ flowchart TD
 ### 10.7 工程与文档
 
 #### E-01 兼容检查脚本的提示与稳定性政策矛盾
-- 级别/状态/类别：P3 · 已确认 · 文档与实现不一致
+- 级别/状态/类别：P3 · 已确认 · 文档与实现不一致；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`scripts/check_api_compat.sh`、`scripts/stable-packages.txt`
 - 代码证据：失败信息要求“须先弃用”，清单注释要求弃用期
 - 设计预期：`docs/API_STABILITY.md` 规定 v1.0 前直接删除
@@ -1333,7 +1337,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-02 文档与代码不一致
-- 级别/状态/类别：P3 · 已确认 · 文档与实现不一致
+- 级别/状态/类别：P3 · 已确认 · 文档与实现不一致；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：goagent、harness 文档
 - 代码证据：`API_STABILITY.md:49` 称类型为 `*memory.Memory`，代码是 `interfaces.LongTermMemory`（`builder/config_options.go:143`）；`multiagent/handoff.go:21-30` 描述 MaxHops 升级，`handoff_tools.go:168` 置 0 且无强制点；harness `README.md:11` 写 v0.60.2 伪版本，`go.mod` 为 v0.80.0；`BUILDER_API_REFERENCE.md:133` 及中文版同样写成 `*memory.Memory`；`NATIVE_ORCHESTRATION.md:66` 及中文版引用不存在的 `WithModelMessage`（实为 `errors.MarkModelArgument`）；`API_STABILITY.md:91-95` 勾选了稳定包英文 godoc，`interfaces/tool.go` 仍有中文注释；清单称 `VectorStore` 已标单实现，`interfaces/store.go:10-20` 无标注且列了两个实现；`ARCHITECTURE.md:108` 基线停在 `2e565b2c`，包表缺 `agenttest`、`llmtest`、`hitlbench`、`frameworkbench`；`AGENTS.md:20` 时钟守卫列 5 个目录，`scripts/apicheck/clock_guard.go` 为 10 个
 - 设计预期：文档描述现状
@@ -1381,7 +1385,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-06 MarkModelArgument 原地修改错误值
-- 级别/状态/类别：P3 · 已确认（读码） · 接口设计问题
+- 级别/状态/类别：P3 · 已确认（读码） · 接口设计问题；**当前代码状态：已修复（`a87ee1ff`，见 CHANGELOG 对应条目）**
 - 模块：`errors`
 - 代码证据：`errors/error.go:89-110`，godoc 写明标记传入的 `e`
 - 设计预期：标记不影响共享的哨兵错误
@@ -1541,6 +1545,17 @@ goagent `1d4c0d17`：
 | examples | 根模块与 3 个子模块的 vet、test 通过 |
 
 并入项的复现（快照副本，`GOWORK=off`，`taskset -c 2,3,6-27`）：G-15、G-16、D-09、D-10、O-05、K-12、K-13、K-14 及 G-13 的 `TrustedSources` 均重跑通过；K-14 加 `-race` 按预期失败并报数据竞争。G-22 在 `git archive HEAD` 导出的副本里另写测试复现：两组对照通过，只配 `SessionLog` 的新实例一组失败。
+
+### 13.1 当前代码复核（2026-12-25，master `d45b91bb`）
+
+| 命令 | 结果 |
+|---|---|
+| `bash scripts/verify_imports.sh` | 0 findings |
+| `go vet ./...`、`gofmt -l .` | 通过 |
+| `go test -race -count=1 ./...` | 82 个包全部通过，无 FAIL、panic、DATA RACE |
+| `bash scripts/check_api_compat.sh` | 报告 6 项不兼容变更，均为 CHANGELOG 已声明项：`session.Store.Lock` 签名（D-05，`Store`/`FileStore`/`MemoryStore`）、`LongTermMemory` 移除 `EraseWithin`/`ErasesOnDelete`/`NamespaceCacheVersions`（K-06）；无未声明变更 |
+
+此前一次全量运行中 `core/session` 的 `TestLockFileWaiterOnRemovedFileRetries` 曾超时 10 分钟，单测与整包重跑均不能复现。推断原因是测试用 `time.Sleep(50ms)` 假设 B 已打开旧锁文件，高负载下 B 晚于 `os.Remove` 才打开时会在新文件上先拿到锁，C 无超时地永久等待。该测试已改为带 10 秒超时的 ctx，使该时序以失败而非挂起暴露；竞态本身未消除。
 
 ## 14. 尚未验证的风险
 

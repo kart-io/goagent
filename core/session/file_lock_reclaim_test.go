@@ -41,7 +41,10 @@ func TestFileStoreDeleteRemovesLockFile(t *testing.T) {
 
 // 锁文件被删并由新持有者重建后，原等锁者须等新持有者释放；复核本身由 TestLockCurrent 覆盖。
 func TestLockFileWaiterOnRemovedFileRetries(t *testing.T) {
-	ctx := context.Background()
+	// 高负载下 B 可能晚于 Remove 才打开锁文件，进而在新文件上先拿到锁并使 C 永久等待；
+	// 带超时让该时序以失败而非 10 分钟挂起暴露。
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	path := filepath.Join(t.TempDir(), "x.jsonl.lock")
 
 	unlockA, err := lockFile(ctx, path)
