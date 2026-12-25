@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-25-2026 23:04:07] harness#19、contrib#39 已合并｜背景：用户答「需要」｜结论：squash 合并（`17411c75`、`67677dd1`），审计文档 H-09/H-11/H-12 已回写；剩余待决：H-10（等首个 harness tag）、O-04（实现或删除）、首个 harness tag、master 分支保护、清理分支与工作树｜来源：用户
 - [12-25-2026 23:03:09] 其余 P3 条目处理｜背景：用户要求处理审计文档其余 P3 项｜结论：已开 PR 未合并——harness#19（H-11 文档、H-12 审批附 ArgsBytes/ArgsDigest，CI 绿）、contrib#39（H-09 全部 18 个模块升到 goagent v0.82.1，适配 Store.Lock 新签名，并把联调作业固定的 goagent 提交从 v0.80.0 改为 v0.82.1，CI 全绿）；未做——H-10（examples 依赖 harness，而 harness 无 tag，待首个 tag）、O-04（实现 Observer 指标或删除未接入部分，需用户选；删除是破坏性）、K-05/K-09/K-17/D-07/E-05（按审计结论出现需求再做，不排期）；合并后回写审计文档 H-09/H-11/H-12；临时工作树新增 harness-h11、contrib-h09｜来源：AI
 - [12-25-2026 22:46:04] harness#18 已合并｜背景：用户明确要求合并｜结论：squash 合并（`37a5d70c`），H-03/H-04/H-05 已回写审计文档；状态版本升 planning-state-v2，升级前须跑完在途持久运行｜来源：用户
 - [12-25-2026 21:56:35] E-04 选项 2 已落地｜背景：gosec 全量扫描 41 条，其中仅 1 条受控（openai_stream.go G104），其余在被忽略的本地 `.claude/`，CI 不扫｜结论：修掉该条并去掉 -no-fail，上传 SARIF 步骤加 if: always()；本地 `gosec -exclude-dir=.claude` 修复前 1 条、修复后 0；分支保护未配置；gosec 仅在 PR 工作流运行，master 推送不会验证，下个 PR 首次验证｜来源：用户

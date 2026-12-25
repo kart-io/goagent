@@ -1263,7 +1263,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-09 版本漂移
-- 级别/状态/类别：P3 · 已确认 · 演进建议
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：已修复（goagent-contrib `67677dd1`，PR #39：全部 18 个模块升到 goagent v0.82.1，联调作业同步；examples 与 harness 的版本组合未涉及）**
 - 模块：contrib、examples、harness `integration/postgres`
 - 代码证据：goagent 版本分别为 v0.79.1、v0.75.0、v0.79.2
 - 设计预期：随核心发版升级
@@ -1287,7 +1287,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-11 前台子 Agent 中断后不可续跑
-- 级别/状态/类别：P3 · 已确认（读码）· 演进建议
+- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：已文档化边界（goagent-harness `17411c75`，PR #19：README 写明前台委派中断后整体重跑，长任务用后台）**
 - 模块：harness `preset/subagent.go:214-218`
 - 代码证据：只有后台链路声明持久策略
 - 设计预期：失败即拒绝
@@ -1299,7 +1299,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-12 后台审批只展示截断参数
-- 级别/状态/类别：P3 · 疑点 · 安全与治理缺陷
+- 级别/状态/类别：P3 · 疑点 · 安全与治理缺陷；**当前代码状态：已缓解（goagent-harness `17411c75`，PR #19：`Approval` 附 `ArgsBytes`、`ArgsDigest`，README 要求未见全文不批准大参数写操作；未提供取全文的途径）**
 - 模块：harness `preset/subagent.go` `deferredApprover`
 - 代码证据：参数截到 4KB，只置截断标记
 - 设计预期：审批人看到被批准的全部内容
