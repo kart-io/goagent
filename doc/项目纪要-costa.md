@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-25-2026 23:41:33] harness CHANGELOG 归入 v0.1.0｜背景：用户答「需要」｜结论：已开 harness#20（只改 CHANGELOG，未合并，等用户许可）；合并后文档同步完成｜来源：用户
 - [12-25-2026 23:40:40] harness 首个 tag v0.1.0 已打｜背景：用户明确要求执行首个 tag，H-10、H-07 兼容检查都等它｜结论：在 origin/main `17411c7`（CI 全绿）上打附注 tag `v0.1.0` 并推送，proxy.golang.org 已可解析；`check_api_compat.sh` 以 v0.1.0 为基线跑通（无不兼容变更），H-07 检查从此生效；版本号用 v0.1.0（pre-1.0，依赖 goagent v0.79.1）；harness CHANGELOG「未发布」未改写为 v0.1.0 节（需 PR 合并，未获许可）；H-10（examples 改依赖 harness tag）仍未做｜来源：用户
 - [12-25-2026 23:09:24] O-04 采用「实现 Observer 指标」｜背景：用户选择实现而非删除｜结论：新增 `observability.ObserverMetrics`（宿主提供 Registerer，有界标签，仅新增 API）；旧的 `GetMetrics`/`Record*` 保留（删除是破坏性且用户未要求），README 已标明区别；go.mod 因测试读取指标直接依赖 `prometheus/client_model`（原为间接）；未用 testutil（会引入 godebug 新依赖）｜来源：用户
 - [12-25-2026 23:04:07] harness#19、contrib#39 已合并｜背景：用户答「需要」｜结论：squash 合并（`17411c75`、`67677dd1`），审计文档 H-09/H-11/H-12 已回写；剩余待决：H-10（等首个 harness tag）、O-04（实现或删除）、首个 harness tag、master 分支保护、清理分支与工作树｜来源：用户
