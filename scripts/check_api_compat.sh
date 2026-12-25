@@ -48,5 +48,5 @@ if [ "${ALLOW_BREAKING:-0}" = "1" ]; then
   echo "ALLOW_BREAKING=1：已声明破坏性变更，仅报告。"
   exit 0
 fi
-echo "稳定包的破坏性变更须先弃用（见 docs/API_STABILITY.md）；确需破坏时给 PR 加 breaking-change 标签并在 CHANGELOG 写迁移说明。" >&2
+echo "稳定包出现不兼容 API 变更（见 docs/API_STABILITY.md）：v1.0 前破坏性变更须一步到位、给 PR 加 breaking-change 标签并在 CHANGELOG 写迁移说明；v1.0 后不得在 v1 内破坏。" >&2
 exit 1

@@ -380,6 +380,8 @@ func nilTool(tool interfaces.Tool) bool {
 // Invoke performs schema and custom validation, optional authorization, bounded
 // execution and strict result checking. Caller-owned Args must not be mutated
 // concurrently; the underlying tool receives the original Go value types.
+// Tools implementing interfaces.ValidatableTool must keep Validate pure (no IO
+// or side effects), as validation runs before authorization (G-10).
 func (d *Dispatcher) Invoke(ctx context.Context, req ToolRequest) (out *interfaces.ToolOutput, err error) {
 	return d.invoke(ctx, req, func(*core.StreamEvent) error { return nil }, false)
 }

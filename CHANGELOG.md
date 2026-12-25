@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复与文档对齐（`llm`、`errors`、`scripts`、`docs`）：零值 `ProviderError` 防 panic、`MarkModelArgument` 不原地修改哨兵与文档/脚本一致性（K-19、E-06、E-01、E-02、G-10、G-14、K-08）
+
+- **零值与 nil `llm.ProviderError` 调用 `Error()` / `Unwrap()` 不再 panic（K-19）**：`ProviderError.Error()` 在 `e == nil || e.Err == nil` 时返回 `"provider error"`，`Unwrap()` 在 `e == nil` 时返回 `nil`。
+- **`errors.MarkModelArgument` 返回浅副本不原地修改共享哨兵（E-06）**：包级 `errors.MarkModelArgument(err)` 与 `(*errors.Error).MarkModelArgument()` 均返回 `ModelVisible = true` 的浅副本，避免污染共享哨兵错误或引发数据竞争。
+- **脚本与文档一致性对齐（E-01、E-02、G-10、G-14、K-08）**：同步 `scripts/check_api_compat.sh` 与 `scripts/stable-packages.txt` 的稳定性策略提示，修正 `docs/API_STABILITY{,_CN}.md`、`docs/guides/BUILDER_API_REFERENCE{,_CN}.md`、`docs/guides/NATIVE_ORCHESTRATION{,_CN}.md` 与 `AGENTS.md` 中的过期引用，并在 `tools.Dispatcher.Invoke`、`multiagent.IsolateMember` 与 `builder.IdentityConfig.DurableScope` 补全契约注释。
+
 ### 修复与改进（`interfaces`、`tools`、`core/durable`、`core/session`、`core/taskspace`、`observability`）：P3 边界项加固（G-23、G-24、D-08、D-12、D-13、O-03）
 
 - **`AuthorityBindingError` 归类为权限拒绝且非系统故障（G-23）**：`interfaces.AuthorityBindingError` 实现 `errors.Kinded`（`KindPermissionDenied`）与 `errors.Fault`（`false`），避免直接调用 `BindAuthority` 或 `multiagent` 隔离返回该错误时误计为 `internal` 系统故障。

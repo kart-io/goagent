@@ -63,7 +63,7 @@ The Dispatcher freezes tool names, descriptions and Schemas at construction; lat
 By default any tool error aborts the Agent. With `DispatchConfig{ReturnArgumentErrors: true}`, model calls made through `Dispatcher.Tools()` that hit the following errors instead return a result with `Success=false`, an empty `Error` and `Result={"error":"invalid_arguments","message":...}`, so the model can correct them in the next turn:
 
 - Schema validation failures;
-- `*tools.ArgumentError` returned by a custom `Validate` or by the tool's `Invoke` (may be wrapped with `%w`; with `errors.Join` it counts only if every branch is an argument error), including `ValidationError` returned by built-in tools and errors implementing `errors.ModelVisible` (such as `*errors.Error` with `WithModelMessage(...)`). `Message` is shown to the model as is; `Err` is not shown;
+- `*tools.ArgumentError` returned by a custom `Validate` or by the tool's `Invoke` (may be wrapped with `%w`; with `errors.Join` it counts only if every branch is an argument error), including `ValidationError` returned by built-in tools and errors implementing `errors.ModelVisible` (such as `*errors.Error` marked with `errors.MarkModelArgument`). `Message` is shown to the model as is; `Err` is not shown;
 - Schema errors of `NewRunnableTool`/`NewRunnableToolFactory`, and `*tools.ArgumentError` returned by `Decode`; in that case no child session is created. Other `Decode` errors still abort;
 - An argument-error result returned by another Dispatcher tool registered directly into this Dispatcher that has the option enabled itself is passed through unchanged. Results of the same shape returned by other tools are still treated as failures and abort.
 

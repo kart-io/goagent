@@ -83,9 +83,10 @@ func Wrapf(err error, kind Kind, format string, args ...any) error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...), Err: err}
 }
 
-// MarkModelArgument marks an *Error returned as an error interface so its
-// Message can be returned verbatim to the model for argument correction.
-// Returns nil when err is nil.
+// MarkModelArgument returns a copy of an *Error returned as an error interface
+// marked so its Message can be returned verbatim to the model for argument
+// correction, without mutating shared sentinel errors (E-06). Returns nil when
+// err is nil.
 func MarkModelArgument(err error) error {
 	if err == nil {
 		return nil
@@ -94,19 +95,22 @@ func MarkModelArgument(err error) error {
 		if e == nil {
 			return nil
 		}
-		e.ModelVisible = true
+		return e.MarkModelArgument()
 	}
 	return err
 }
 
-// MarkModelArgument marks e so its Message can be returned verbatim to the
-// model for argument correction. Message must not contain internal details.
+// MarkModelArgument returns a shallow copy of e marked so its Message can be
+// returned verbatim to the model for argument correction, leaving the original
+// error (including shared sentinels) untouched (E-06). Message must not contain
+// internal details.
 func (e *Error) MarkModelArgument() *Error {
 	if e == nil {
 		return nil
 	}
-	e.ModelVisible = true
-	return e
+	cp := *e
+	cp.ModelVisible = true
+	return &cp
 }
 
 // ModelArgumentMessage implements ModelVisible.

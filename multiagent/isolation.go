@@ -23,10 +23,13 @@ type IsolationPolicy struct {
 
 // IsolateMember derives an isolated execution context for the member name (C5):
 //   - AuthorityScope is narrowed to ParentScope ∩ policy.RoleScope ∩ delegated.
-//   - Principal delegates to name (appending name to DelegationChain).
+//   - Principal delegates to name (appending name to DelegationChain) when ctx
+//     carries a valid Principal; hosts that rely on DelegationChain for
+//     per-member audit or grant isolation must bind a valid Principal on ctx (G-14).
 //   - Optional policy.IsolateEnv injects an isolated workspace/environment view.
-//   - The returned cleanup function revokes temporary session grants
-//     (policy.RevokeGrants) and tears down the isolated environment on exit or failure.
+//   - The returned cleanup function revokes temporary session grants when
+//     policy.RevokeGrants is supplied and tears down the isolated environment
+//     on exit or failure.
 func IsolateMember(ctx context.Context, name string, policy IsolationPolicy, delegated interfaces.AuthorityScope) (childCtx context.Context, cleanup func(context.Context) error, err error) {
 	return isolateMember(ctx, name, policy, delegated, true)
 }

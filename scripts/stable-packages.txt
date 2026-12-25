@@ -1,5 +1,5 @@
 # v1 兼容承诺覆盖的包（相对模块根的导入路径，精确匹配，不含子包）。
-# 这些包的导出 API 破坏性变更须先经弃用期，见 docs/API_STABILITY.md。
+# v1.0 前破坏性变更须一步到位、带 breaking-change 标签并在 CHANGELOG 写迁移说明；v1.0 后不得在 v1 内破坏，见 docs/API_STABILITY.md。
 # 增删条目即改变兼容承诺，需在 CHANGELOG 中说明。
 builder
 builder/contextpolicy

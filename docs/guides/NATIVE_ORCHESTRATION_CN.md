@@ -63,7 +63,7 @@ Dispatcher 构造时冻结工具名、描述与 Schema，Registry 后续增删�
 默认任何工具错误都会中止 Agent。设置 `DispatchConfig{ReturnArgumentErrors: true}` 后，经 `Dispatcher.Tools()` 发起的模型调用遇到以下错误时，改为返回 `Success=false`、`Error` 为空、`Result={"error":"invalid_arguments","message":...}` 的结果，由模型在下一轮改正：
 
 - Schema 校验失败；
-- 自定义 `Validate` 或工具 `Invoke` 返回的 `*tools.ArgumentError`（可被 `%w` 包装；`errors.Join` 只有每个分支都是参数错误才算），包括内置工具 `ValidationError` 的返回值与实现 `errors.ModelVisible` 接口的错误（如调用了 `WithModelMessage(...)` 的 `*errors.Error`）。`Message` 原样展示给模型，`Err` 不展示；
+- 自定义 `Validate` 或工具 `Invoke` 返回的 `*tools.ArgumentError`（可被 `%w` 包装；`errors.Join` 只有每个分支都是参数错误才算），包括内置工具 `ValidationError` 的返回值与实现 `errors.ModelVisible` 接口的错误（如经 `errors.MarkModelArgument` 标记的 `*errors.Error`）。`Message` 原样展示给模型，`Err` 不展示；
 - `NewRunnableTool`/`NewRunnableToolFactory` 的 Schema 错误，以及 `Decode` 返回的 `*tools.ArgumentError`，此时不会创建子会话。`Decode` 的其他错误仍然中止；
 - 直接注册进本 Dispatcher、且自身开启该选项的另一个 Dispatcher 工具交还的参数错误结果，原样透传。其他工具返回同形状的结果仍按失败中止。
 

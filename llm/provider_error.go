@@ -33,11 +33,22 @@ type ProviderError struct {
 	Err            error
 }
 
-// Error implements the error interface.
-func (e *ProviderError) Error() string { return e.Err.Error() }
+// Error implements the error interface. Zero-value and nil ProviderErrors are
+// safe to format without panicking (K-19).
+func (e *ProviderError) Error() string {
+	if e == nil || e.Err == nil {
+		return "provider error"
+	}
+	return e.Err.Error()
+}
 
 // Unwrap returns the underlying provider error.
-func (e *ProviderError) Unwrap() error { return e.Err }
+func (e *ProviderError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // statusKinds is the only HTTP status to Kind mapping; 5xx is KindUnavailable
 // and any other unlisted status is KindInternal. 402 (payment required) is

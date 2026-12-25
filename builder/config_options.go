@@ -55,7 +55,9 @@ type IdentityConfig struct {
 	// supplied in the request context via execution.Scope or tools.WithSessionID takes precedence.
 	SessionID string
 	// DurableScope identifies one logical Agent invocation within a durable node.
-	// It must be unique among siblings and stable across restarts.
+	// It must be unique among siblings and stable across restarts: invoking the
+	// same DurableScope twice inside one durable node replays the first result
+	// when inputs match and fails with conflict when inputs differ (K-08).
 	DurableScope string
 	// TurnMigration declares which non-structural intent differences are
 	// accepted when replaying already-completed durable model turns.
