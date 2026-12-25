@@ -42,8 +42,13 @@ func (p Principal) Delegate(role string) Principal {
 // AuthorityScope defines the bounded capability and resource envelope for an
 // agent run or delegated handoff.
 type AuthorityScope struct {
-	AllowedTools   []string          `json:"allowed_tools,omitempty"`
-	DeniedTools    []string          `json:"denied_tools,omitempty"`
+	AllowedTools []string `json:"allowed_tools,omitempty"`
+	DeniedTools  []string `json:"denied_tools,omitempty"`
+	// ResourceScopes maps host-defined resource scope keys to permitted values.
+	// Within the kernel it is enforced by the Dispatcher writeback gate
+	// (ScopeKey/ScopePath) and forwarded to host Authorization providers;
+	// ordinary tools without writeback rules or host policy checks do not
+	// automatically enforce it.
 	ResourceScopes map[string]string `json:"resource_scopes,omitempty"`
 	MaxRiskLevel   DangerLevel       `json:"max_risk_level,omitempty"`
 	ExpiresAtUnix  int64             `json:"expires_at_unix,omitzero"`

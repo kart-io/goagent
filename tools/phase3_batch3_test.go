@@ -158,6 +158,27 @@ func TestG09GrantRevocationTakesEffectAcrossInstances(t *testing.T) {
 	require.EqualValues(t, 2, askedA.asked.Load(), "另一实例撤销后，本实例必须立即失效并重新询问")
 }
 
+// G-09：配置 GrantStore 时，无 Subject 的纯内存会话授权不落盘但仍有效放行，Grants() 必须完整展示以保持审计视图一致。
+func TestG09GrantsIncludesSubjectlessMemoryGrantWithGrantStore(t *testing.T) {
+	store := session.DurableStore(session.NewMemoryStore(), "grants")
+	rule := PreRule{Spec: HookSpec{Name: "a"}, Hook: askGrant(prefixGrant("go "))}
+	pipe, proc, asked := grantProcess(t, store, 0, rule)
+
+	ctx := WithSessionID(context.Background(), "s1")
+	_, err := proc.call(ctx, "go test")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, asked.asked.Load())
+
+	grants, err := pipe.Grants(ctx, "s1")
+	require.NoError(t, err)
+	require.Len(t, grants, 1, "配置 GrantStore 时无 Subject 的有效内存授权不得被 Grants() 隐藏")
+
+	// 后续调用继续命中内存授权，与 Grants() 视图一致。
+	_, err = proc.call(ctx, "go vet")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, asked.asked.Load())
+}
+
 // G-09：撤销父主体的会话授权应级联清除其子委派链的授权，但撤销子链不影响父链或兄弟链。
 func TestG09RevokeCascadesToChildDelegationChain(t *testing.T) {
 	bind := func(p interfaces.Principal) context.Context {

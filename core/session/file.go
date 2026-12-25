@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -78,7 +79,7 @@ func NewFileStore(dir string) (*FileStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
+	if err := mkdirAllSync(path); err != nil {
 		return nil, err
 	}
 	return &FileStore{dir: path, cache: map[string]readPos{}}, nil
@@ -419,6 +420,60 @@ func syncDir(dir string) error {
 	}
 	defer func() { _ = d.Close() }()
 	return d.Sync()
+}
+
+// mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
+func mkdirAllSync(dir string) error {
+	clean := filepath.Clean(dir)
+	if info, err := os.Stat(clean); err == nil {
+		if !info.IsDir() {
+			return &os.PathError{Op: "mkdir", Path: clean, Err: syscall.ENOTDIR}
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var missing []string
+	cur := clean
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if !info.IsDir() {
+				return &os.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		target := missing[i]
+		err := os.Mkdir(target, 0o700)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				info, statErr := os.Stat(target)
+				if statErr != nil {
+					return statErr
+				}
+				if !info.IsDir() {
+					return &os.PathError{Op: "mkdir", Path: target, Err: syscall.ENOTDIR}
+				}
+				continue
+			}
+			return err
+		}
+		if err := syncDir(filepath.Dir(target)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Delete implements Deleter. Except on Windows it also removes the session's

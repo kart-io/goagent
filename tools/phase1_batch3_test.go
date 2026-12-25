@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
@@ -50,7 +51,11 @@ func TestAuthorityScopeExpiryRecheckedAfterApprovalWait(t *testing.T) {
 		},
 	}, writeTool)
 
-	ctx := execscope.With(context.Background(), batch3ClockView{
+	var observed []observe.Event
+	ctx := observe.WithObserver(context.Background(), observe.ObserverFunc(func(_ context.Context, e observe.Event) {
+		observed = append(observed, e)
+	}))
+	ctx = execscope.With(ctx, batch3ClockView{
 		clock: interfaces.ClockFunc(func() time.Time { return time.Unix(nowUnix.Load(), 0) }),
 	})
 	ctrl, err := budget.New(budget.Config{RootKey: "g04-run", Version: "v1", MaxToolCalls: 5})
@@ -70,6 +75,10 @@ func TestAuthorityScopeExpiryRecheckedAfterApprovalWait(t *testing.T) {
 	snap, err := ctrl.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 0, snap.ReservedToolCalls, "被拒调用不得消耗工具额度")
+	require.NotEmpty(t, observed)
+	last := observed[len(observed)-1]
+	require.Equal(t, "authority_scope", last.PolicyID, "审批等待后 AuthorityScope 过期拒绝必须将观测事件 PolicyID 更新为 authority_scope")
+	require.Empty(t, last.PolicyVersion, "切换到 authority_scope 后不得残留先前策略版本")
 }
 
 // 持久运行中审批等待期间 AuthorityScope 过期：复查必须在进入 durable.Do 前中止，

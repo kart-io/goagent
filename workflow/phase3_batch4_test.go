@@ -151,4 +151,42 @@ func TestDurableGraphRejectsNegativeNodeAttemptsCheckpoint(t *testing.T) {
 
 	_, err = dg.Run(context.Background(), "wf-neg", "in", "")
 	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "负数 NodeAttempts 必须被当作损坏检查点拒绝: %v", err)
+
+	report, err := dg.Diagnose(context.Background(), "wf-neg")
+	require.NoError(t, err)
+	require.Contains(t, report.Blockers, "invalid_checkpoint", "Diagnose 也必须将负数 NodeAttempts 识别为损坏检查点")
+}
+
+// D-06：兼容迁移（MigrationCompatible）必须保留已累计的 NodeAttempts，防止迁移静默归零崩溃尝试计数。
+func TestDurableGraphCompatibleMigrationPreservesNodeAttempts(t *testing.T) {
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	var v1Runs int
+	g1 := singleNodeStringGraph(t, "step", func(_ context.Context, s string) (string, error) {
+		v1Runs++
+		return "", errors.New("boom-v1")
+	})
+	dg1, err := g1.CompileDurable(context.Background(), DurableConfig{Store: store, Version: "v1", MaxNodeAttempts: 2})
+	require.NoError(t, err)
+
+	_, err = dg1.Run(context.Background(), "wf-mig-attempts", "in", "")
+	require.ErrorContains(t, err, "boom-v1")
+	require.Equal(t, 1, v1Runs)
+
+	var v2Runs int
+	g2 := singleNodeStringGraph(t, "step", func(_ context.Context, s string) (string, error) {
+		v2Runs++
+		return s + "-ok", nil
+	})
+	dg2, err := g2.CompileDurable(context.Background(), DurableConfig{Store: store, Version: "v2", MaxNodeAttempts: 1},
+		WithMigrationPolicy(MigrationPolicy[string]{
+			Rules: []MigrationRule[string]{{FromVersion: "v1", Kind: MigrationCompatible}},
+		}),
+	)
+	require.NoError(t, err)
+
+	_, err = dg2.Run(context.Background(), "wf-mig-attempts", "in", "")
+	require.ErrorIs(t, err, durable.ErrOperationAttention, "兼容迁移保留 NodeAttempts=1 后，MaxNodeAttempts=1 的 v2 必须立即拦截")
+	require.Equal(t, 0, v2Runs, "已达尝试上限时不得重新执行节点")
 }

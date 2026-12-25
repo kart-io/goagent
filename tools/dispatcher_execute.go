@@ -9,6 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
@@ -68,6 +69,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input interfaces.ToolInput, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
 	// 审批等待、排队或 Around 钩子期间授权作用域可能已过期，执行与预留预算前必须复查。
 	if denied, reason := checkAuthorityScope(callCtx, entry.name, entry.metadata); denied {
+		observe.SetPolicy(callCtx, "authority_scope", "")
 		return nil, authDenied(entry.name, "工具 %q 被授权作用域拒绝：%s", entry.name, reason)
 	}
 	if controller, ok := budget.FromContext(callCtx); ok {

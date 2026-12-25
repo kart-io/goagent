@@ -372,8 +372,9 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 		}
 		if g.digest != "" {
 			key := dedupKey(g.hook, g.digest, g.subject, g.delegation)
-			// 配置了 GrantStore 时，可持久化授权以存储为准；已被另一实例撤销的本地缓存条目不得返回（G-09）。
-			if p.GrantStore != nil && !storedActive[key] {
+			// 配置了 GrantStore 时，可持久化授权（含 Subject）以存储为准，已被另一实例撤销的本地缓存条目不得返回；
+			// 无 Subject 的纯内存授权从未落盘 GrantStore，仍会被 granted() 放行，不得在此过滤（G-09）。
+			if p.GrantStore != nil && g.subject != "" && !storedActive[key] {
 				continue
 			}
 			seen[key] = true

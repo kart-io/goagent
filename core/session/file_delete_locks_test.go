@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,4 +40,24 @@ func TestFileStoreDeleteCleansUpNamedLockFiles(t *testing.T) {
 	for _, e := range entries {
 		require.False(t, strings.HasPrefix(e.Name(), prefix), "删除会话后不应残留该会话的锁文件：%s", filepath.Join(dir, e.Name()))
 	}
+}
+
+// D-08：NewFileStore 逐级创建嵌套目录并 fsync 父目录，同时拒绝已存在的普通文件路径。
+func TestNewFileStoreMkdirAllSyncNestedAndRejectsFile(t *testing.T) {
+	base := t.TempDir()
+	deep := filepath.Join(base, "nested", "sessions")
+	_, err := NewFileStore(deep)
+	require.NoError(t, err)
+	info, err := os.Stat(deep)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	_, err = NewFileStore(deep)
+	require.NoError(t, err)
+
+	filePath := filepath.Join(base, "not-a-dir")
+	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600))
+	_, err = NewFileStore(filePath)
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+	_, err = NewFileStore(filepath.Join(filePath, "child"))
+	require.ErrorIs(t, err, syscall.ENOTDIR)
 }

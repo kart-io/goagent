@@ -145,7 +145,7 @@ func (r *Runner) Diagnose(ctx context.Context, id string, refs ...OperationRef) 
 		if cp.Plan != digest(descriptor) {
 			report.Blockers = append(report.Blockers, "plan_mismatch")
 		}
-		if cp.RunID != id || cp.Next < 0 || cp.Next > len(r.Steps) || !json.Valid(cp.Data) {
+		if cp.RunID != id || cp.Next < 0 || cp.Next > len(r.Steps) || cp.StepAttempts < 0 || !json.Valid(cp.Data) {
 			report.Blockers = append(report.Blockers, "invalid_checkpoint")
 		}
 		if len(report.Blockers) == 0 {

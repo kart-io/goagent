@@ -322,8 +322,9 @@ func SetPolicy(ctx context.Context, policyID, policyVersion string) {
 	if m, ok := ctx.Value(cachedKey{}).(*marks); ok {
 		if policyID != "" {
 			m.policyID.Store(&policyID)
-		}
-		if policyVersion != "" {
+			// 切换策略 ID 时同步覆盖版本（含清空），防止残留先前策略的版本号。
+			m.policyVersion.Store(&policyVersion)
+		} else if policyVersion != "" {
 			m.policyVersion.Store(&policyVersion)
 		}
 	}

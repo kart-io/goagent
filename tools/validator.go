@@ -416,8 +416,11 @@ func (v *InputValidator) validateNoExtraArgs(s *schema, args map[string]interfac
 	return nil
 }
 
-// ValidateAndInvoke validates the input and then executes the tool (a
-// convenience method).
+// ValidateAndInvoke validates the input and then calls tool.Invoke directly.
+//
+// WARNING: This helper bypasses tools.Dispatcher governance (authorization,
+// approvals, taint tracking, budgets, writeback gates, and durable replay).
+// Production governed flows must dispatch through tools.Dispatcher.
 func ValidateAndInvoke(ctx context.Context, tool interfaces.Tool, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	validator := NewInputValidator()
 	if err := validator.Validate(ctx, tool, input); err != nil {

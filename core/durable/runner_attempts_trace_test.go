@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -113,14 +114,24 @@ func TestRunnerRejectsNegativeStepAttemptsCheckpoint(t *testing.T) {
 
 	_, err = runner.Run(context.Background(), "run-neg", nil, snap.Key)
 	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "负数 StepAttempts 必须被当作损坏检查点拒绝: %v", err)
+
+	report, err := runner.Diagnose(context.Background(), "run-neg")
+	require.NoError(t, err)
+	require.Contains(t, report.Blockers, "invalid_checkpoint", "Runner.Diagnose 也必须将负数 StepAttempts 识别为损坏检查点")
 }
 
-// D-08：mkdirAllSync 支持逐级创建多层嵌套目录并幂等处理已存在目录。
+// D-08：mkdirAllSync 支持逐级创建多层嵌套目录、幂等处理已存在目录，并拒绝已存在的普通文件路径。
 func TestMkdirAllSyncNestedAndIdempotent(t *testing.T) {
-	deep := filepath.Join(t.TempDir(), "a", "b", "c")
+	base := t.TempDir()
+	deep := filepath.Join(base, "a", "b", "c")
 	require.NoError(t, mkdirAllSync(deep))
 	info, err := os.Stat(deep)
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
 	require.NoError(t, mkdirAllSync(deep))
+
+	filePath := filepath.Join(base, "regular-file")
+	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600))
+	require.ErrorIs(t, mkdirAllSync(filePath), syscall.ENOTDIR)
+	require.ErrorIs(t, mkdirAllSync(filepath.Join(filePath, "child")), syscall.ENOTDIR)
 }

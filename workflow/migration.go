@@ -227,13 +227,18 @@ func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string
 		}
 		nextParallel = cloned
 	}
+	nodeAttempts := meta.NodeAttempts
+	if targetNode != meta.Node {
+		nodeAttempts = 0
+	}
 	nextState := graphState[T]{
-		Parallel:   nextParallel,
-		Node:       targetNode,
-		Routing:    meta.Routing,
-		State:      upgradedVal,
-		Interrupts: slices.Clone(meta.Interrupts),
-		Taint:      slices.Clone(meta.Taint),
+		Parallel:     nextParallel,
+		Node:         targetNode,
+		Routing:      meta.Routing,
+		State:        upgradedVal,
+		Interrupts:   slices.Clone(meta.Interrupts),
+		Taint:        slices.Clone(meta.Taint),
+		NodeAttempts: nodeAttempts,
 	}
 	if cp.Key != "" {
 		if meta.KeyPlan != "" {

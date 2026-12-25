@@ -46,7 +46,7 @@
 - Fallback 不增加步数：Router 的 Fallback 占用一次成员轮数，Loop 的 Fallback 占用下一轮第一步的位置。最后一次判断无效时，配置了 Fallback 返回 `workflow.ErrWorkflowMaxSteps`（与超限同样转人工），没有配置返回 `multiagent.ErrInvalidRoute`。
 - 需要“固定跑 N 轮后正常结束”时，在 T 中记录轮数，由 `Until` 判断。
 
-超限转人工（S8）：持久运行返回 `workflow.ErrWorkflowMaxSteps` 后，检查点停在 `Next == MaxSteps`，同一运行 ID 再 `Run` 仍报错。转人工或重新处理时使用新运行 ID，并为它创建新的根预算：`builder.Build` 要求根预算的 `RootKey` 与持久图的运行 ID 一致（否则报 `agent budget root conflict`），而且原根预算的用量不会因换运行 ID 而重置。
+超限转人工（S8）：持久运行返回 `workflow.ErrWorkflowMaxSteps` 后，检查点停在 `Next == MaxSteps`，同一运行 ID 再 `Run` 仍报错。转人工或重新处理时使用新运行 ID，并为它创建新的根预算：原根预算的用量不会因换运行 ID 而重置（单次运行内，持久图会继承已绑定根预算的 `RootKey` 作为根运行 ID，图内 Agent 不再因两者不同而报根预算冲突）。
 
 ```go
 runID := ticketID + "/human-1"

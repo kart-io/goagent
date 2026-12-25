@@ -611,7 +611,7 @@ func (d *DurableGraph[T]) snapshot(ctx context.Context, store durable.Store, id 
 }
 
 func (d *DurableGraph[T]) validateContinuation(id string, cp *durable.Snapshot, state graphState[T]) error {
-	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts, KeyPlan: state.KeyPlan}); err != nil {
+	if err := d.validateContinuationMetadata(id, cp, graphState[json.RawMessage]{Node: state.Node, Routing: state.Routing, Parallel: state.Parallel, Interrupts: state.Interrupts, KeyPlan: state.KeyPlan, NodeAttempts: state.NodeAttempts}); err != nil {
 		return err
 	}
 	if state.Parallel != nil {
@@ -622,6 +622,9 @@ func (d *DurableGraph[T]) validateContinuation(id string, cp *durable.Snapshot, 
 
 // validateContinuationMetadata 是执行与只读诊断共用的续跑结构校验，不解码业务状态。
 func (d *DurableGraph[T]) validateContinuationMetadata(id string, cp *durable.Snapshot, state graphState[json.RawMessage]) error {
+	if state.NodeAttempts < 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "corrupt graph node attempts")
+	}
 	interrupted := len(state.Interrupts) > 0
 	if state.Parallel != nil {
 		cfg, ok := d.graph.parallel[state.Node]

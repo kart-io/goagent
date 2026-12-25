@@ -46,7 +46,7 @@ The executor counts steps only for nodes, not for routing. After the last allowe
 - Fallback does not add steps: the Router's Fallback takes one member round, and the Loop's Fallback takes the position of the first step of the next iteration. When the last decision is invalid, it returns `workflow.ErrWorkflowMaxSteps` if a Fallback is configured (handed off to a human the same way as an over-limit run), and `multiagent.ErrInvalidRoute` if not.
 - When you need "run exactly N rounds and then end normally", record the round count in T and let `Until` decide.
 
-Hand off to a human when over the limit (S8): after a durable run returns `workflow.ErrWorkflowMaxSteps`, the checkpoint stays at `Next == MaxSteps`, and calling `Run` again with the same run ID still errors. When handing off to a human or reprocessing, use a new run ID and create a new root budget for it: `builder.Build` requires the root budget's `RootKey` to match the durable graph's run ID (otherwise it reports `agent budget root conflict`), and the original root budget's usage is not reset by switching run IDs.
+Hand off to a human when over the limit (S8): after a durable run returns `workflow.ErrWorkflowMaxSteps`, the checkpoint stays at `Next == MaxSteps`, and calling `Run` again with the same run ID still errors. When handing off to a human or reprocessing, use a new run ID and create a fresh root budget for it: the original root budget's usage is not reset by switching run IDs (within a single run, a durable graph inherits the bound root budget's `RootKey` as its root run ID so nested agents do not conflict with it).
 
 ```go
 runID := ticketID + "/human-1"

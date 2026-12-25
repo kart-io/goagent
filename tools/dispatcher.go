@@ -630,6 +630,7 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 	}
 	// 审批等待或排队期间授权作用域可能过期，在进入 durable.Do 前复查，避免写入 failed 持久记录阻碍续约后恢复。
 	if denied, reason := checkAuthorityScope(ctx, admitted.entry.name, admitted.entry.metadata); denied {
+		observe.SetPolicy(ctx, "authority_scope", "")
 		releaseWriteback()
 		releaseExecution()
 		return nil, nil, authDenied(admitted.entry.name, "工具 %q 被授权作用域拒绝：%s", admitted.entry.name, reason)
