@@ -472,17 +472,28 @@ type redirection struct {
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
 func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
-	slot, err := a.hydrateRecall(ctx, recall, round)
+	baseSlot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err
 	}
 	// 采用过的记录全被删除时只发召回标题、不发记录内容：Request 钩子增删消息造成位移后，
 	// 意图仍能按正文找回召回位置。
-	if slot.text == "" && slot.placeholder != "" {
-		slot.text = a.config.LongTermMemory.RecallPrefix()
+	if baseSlot.text == "" && baseSlot.placeholder != "" {
+		baseSlot.text = a.config.LongTermMemory.RecallPrefix()
 	}
-	// 召回、检索证据与运行上下文只进入本步请求，不进入历史：替换消息后重新组装时再次插入。
-	withContext := func(msgs []llm.Message) ([]llm.Message, error) {
+	// 持久运行下记录召回块的估算 Token 数（不含正文），使 Forget 删除记录后回放时的预算裁剪决策保持一致，不触发意图冲突。
+	var recallTokens int
+	if a.config.RequestBudget != nil && baseSlot.text != "" {
+		recallTokens, err = journaled(ctx, fmt.Sprintf("loop/budget_recall/%d", round), func(context.Context) (int, error) {
+			return a.config.RequestBudget.EstimateMessage(llm.UserMessage(baseSlot.text)), nil
+		})
+		if err != nil {
+			return nil, nil, messages, err
+		}
+	}
+	// 召回、检索证据与运行上下文只进入本步请求，不进入历史：替换消息后重新组装时从 baseSlot 重新推导，避免 RequestError 恢复丢失记忆。
+	withContext := func(msgs []llm.Message) ([]llm.Message, recallSlot, error) {
+		attemptSlot := baseSlot
 		var ctxMsg *llm.Message
 		if len(a.config.PromptContexts) > 0 {
 			text, err := journaled(ctx, fmt.Sprintf("loop/context/%d", round), func(context.Context) (string, error) {
@@ -490,7 +501,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 				return a.contextText(PromptScope{SessionID: toolspkg.SessionIDFrom(ctx), Step: round, Final: final, Deadline: deadline}), nil
 			})
 			if err != nil {
-				return nil, err
+				return nil, recallSlot{}, err
 			}
 			if text != "" {
 				m := stepContextMessage(text)
@@ -499,53 +510,54 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 		if a.config.RequestBudget != nil {
 			var memMsg *llm.Message
-			if slot.text != "" {
-				m := llm.UserMessage(slot.text)
+			if attemptSlot.text != "" {
+				m := llm.UserMessage(attemptSlot.text)
 				memMsg = &m
 			}
 			budgeted := a.config.RequestBudget.Apply(contextpolicy.RequestBudgetInput{
 				Messages:      msgs,
 				Memory:        memMsg,
+				MemoryTokens:  recallTokens,
 				Retrieval:     evidence,
 				PromptContext: ctxMsg,
 			})
-			slot.index = budgeted.MemoryIndex
-			slot.text = budgeted.MemoryText
+			attemptSlot.index = budgeted.MemoryIndex
+			attemptSlot.text = budgeted.MemoryText
 			if budgeted.MemoryIndex < 0 {
-				slot.placeholder = ""
+				attemptSlot.placeholder = ""
 			}
 			if len(budgeted.Manifest.Trimmed) > 0 {
 				observe.Emit(ctx, observe.Event{Type: "context_budget_trimmed", Path: "context_budget"})
 			}
-			return budgeted.Messages, nil
+			return budgeted.Messages, attemptSlot, nil
 		}
 		out := slices.Clone(msgs)
-		slot.index = len(out)
-		if slot.text != "" {
-			out = append(out, llm.UserMessage(slot.text))
+		attemptSlot.index = len(out)
+		if attemptSlot.text != "" {
+			out = append(out, llm.UserMessage(attemptSlot.text))
 		}
 		out = append(out, evidence...)
 		if ctxMsg != nil {
 			out = append(out, *ctxMsg)
 		}
-		return out, nil
+		return out, attemptSlot, nil
 	}
 	var temp float64
 	if a.config.TemperatureSet {
 		temp = a.config.Temperature
 	}
-	buildModelReq := func(curClient llm.Client, curMsgs []llm.Message) (llm.Client, *llm.CompletionRequest, error) {
-		reqMessages, err := withContext(curMsgs)
+	buildModelReq := func(curClient llm.Client, curMsgs []llm.Message) (llm.Client, *llm.CompletionRequest, recallSlot, error) {
+		reqMessages, attemptSlot, err := withContext(curMsgs)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, recallSlot{}, err
 		}
 		compReq := &llm.CompletionRequest{Reasoning: a.config.Reasoning.Clone(), Messages: reqMessages, MaxTokens: a.config.MaxTokens, Temperature: temp, TemperatureSet: a.config.TemperatureSet}
 		if len(a.config.RequestHooks) == 0 {
-			return curClient, compReq, nil
+			return curClient, compReq, attemptSlot, nil
 		}
 		native, ok := curClient.(llm.ToolStreamClient)
 		if !ok {
-			return nil, nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "RequestHook需要ToolStreamClient")
+			return nil, nil, recallSlot{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "RequestHook需要ToolStreamClient")
 		}
 		req := &ModelRequest{Step: round, Final: final, Client: native, Request: compReq, Tools: tools}
 		for _, rule := range a.config.RequestHooks {
@@ -559,22 +571,22 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			}
 			ok, err := runRule(ctx, "Request", rule.Spec, func() error { return rule.Hook(ctx, req) })
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, recallSlot{}, err
 			}
 			if !ok {
 				*req = saved
 			}
 		}
 		if req.Client == nil || req.Request == nil {
-			return nil, nil, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
+			return nil, nil, recallSlot{}, agentErrors.Newf(agentErrors.KindInternal, "模型客户端或请求被 Request 钩子清空")
 		}
-		return req.Client, req.Request, nil
+		return req.Client, req.Request, attemptSlot, nil
 	}
-	curClient, curReq, err := buildModelReq(client, messages)
+	curClient, curReq, curSlot, err := buildModelReq(client, messages)
 	if err != nil {
 		return nil, nil, messages, err
 	}
-	slot.refresh = a.refreshRecall(slot)
+	curSlot.refresh = a.refreshRecall(curSlot)
 	var check func(*llm.StreamChunk) error
 	if len(a.config.ResponseHooks) > 0 {
 		check = func(turn *llm.StreamChunk) error { return a.checkResponse(ctx, round, final, turn, false) }
@@ -593,7 +605,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, slot, check, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, curSlot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()
@@ -623,10 +635,10 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			nextClient = decision.Client
 		}
 		if decision.Messages != nil || decision.Client != nil {
-			if curClient, curReq, err = buildModelReq(nextClient, messages); err != nil {
+			if curClient, curReq, curSlot, err = buildModelReq(nextClient, messages); err != nil {
 				return nil, nil, messages, err
 			}
-			slot.refresh = a.refreshRecall(slot)
+			curSlot.refresh = a.refreshRecall(curSlot)
 		}
 		if decision.Delay > 0 {
 			timer := time.NewTimer(decision.Delay)

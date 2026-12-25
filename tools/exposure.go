@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"slices"
 
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
@@ -16,12 +17,20 @@ type ExposureDenial struct {
 	PolicyVersion string `json:"policy_version,omitempty"`
 }
 
-// ExposureAuthorized reports whether AuthorizeExposure consults a provider for
-// any of ts, that is whether ts contains a tool returned by Dispatcher.Tools
-// whose Dispatcher has an Authorization provider.
+// ExposureAuthorized reports whether AuthorizeExposure consults a provider that
+// may deny any of ts: true when ts contains a tool returned by Dispatcher.Tools
+// whose Dispatcher has an Authorization provider, or whose merged Danger level
+// is unrecognized (which DefaultAuthorizationProvider denies fail-closed).
 func ExposureAuthorized(ts []interfaces.Tool) bool {
 	for _, t := range ts {
-		if dt, ok := t.(*dispatchedTool); ok && dt.d.config.Authorization != nil {
+		dt, ok := t.(*dispatchedTool)
+		if !ok {
+			continue
+		}
+		if dt.d.config.Authorization != nil {
+			return true
+		}
+		if dt.entry.metadata.Danger != "" && !slices.Contains(dangerLevels, dt.entry.metadata.Danger) {
 			return true
 		}
 	}

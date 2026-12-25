@@ -100,7 +100,7 @@ type hold struct {
 	lease Lease
 	renew bool // 置 false 后不再续约。
 
-	// 以下只用于 durable 锁；会话锁不返回 ctx，cancel 为 nil，没有本地有效期。
+	// 持久锁与会话锁均通过以下字段追踪本地租约有效期，租约丢失或过期时主动取消派生 ctx。
 	cancel    context.CancelCauseFunc
 	deadline  time.Time // 本地有效期（单调时钟），过期即不再认为持有。
 	timer     *time.Timer

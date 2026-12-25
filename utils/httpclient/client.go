@@ -77,36 +77,21 @@ func DefaultConfig() *Config {
 	}
 }
 
-// NewClient 创建新的 HTTP 客户端
-//
-// 如果 config 为 nil，则使用默认配置
-func NewClient(config *Config) *Client {
+func cloneConfig(config *Config) *Config {
 	if config == nil {
-		config = DefaultConfig()
+		return DefaultConfig()
 	}
-
-	// 创建 resty 客户端
-	restyClient := resty.New().
-		SetTimeout(config.Timeout).
-		SetRetryCount(config.RetryCount).
-		SetRetryWaitTime(config.RetryWaitTime).
-		SetRetryMaxWaitTime(config.RetryMaxWaitTime).
-		SetHeaders(config.Headers).
-		SetLogger(newDefaultRestyLogger()).
-		OnRequestLog(func(l *resty.RequestLog) error { maskSecretHeaders(l.Header); return nil }).
-		OnResponseLog(func(l *resty.ResponseLog) error { maskSecretHeaders(l.Header); return nil }).
-		AddRetryCondition(retryIdempotentOnError)
-
-	// 设置基础 URL
-	if config.BaseURL != "" {
-		restyClient.SetBaseURL(config.BaseURL)
+	cp := *config
+	if config.Headers != nil {
+		cp.Headers = make(map[string]string, len(config.Headers))
+		for k, v := range config.Headers {
+			cp.Headers[k] = v
+		}
 	}
+	return &cp
+}
 
-	// 调试模式
-	if config.Debug {
-		restyClient.SetDebug(true)
-	}
-
+func buildTransport(config *Config) *http.Transport {
 	// 连接池配置优化：提升 LLM API 调用性能
 	// 1. 基于 DefaultTransport 克隆，保留 Proxy、DialContext 等默认行为
 	// 2. 优化连接池参数，减少连接建立开销（10-20ms/次）
@@ -134,24 +119,57 @@ func NewClient(config *Config) *Client {
 	transport.MaxIdleConns = 100
 	// 增加空闲连接超时时间，降低连接重建频率
 	transport.IdleConnTimeout = 90 * time.Second
+	return transport
+}
 
-	if injected := config.HTTPClient; injected != nil {
-		if injected.Transport != nil {
-			restyClient.SetTransport(injected.Transport)
-		} else {
-			restyClient.SetTransport(transport)
-		}
-		if injected.CheckRedirect != nil {
-			restyClient.SetRedirectPolicy(resty.RedirectPolicyFunc(injected.CheckRedirect))
-		}
-	} else {
-		restyClient.SetTransport(transport)
+func newClientWithTransport(config *Config, transport http.RoundTripper) *Client {
+	cfg := cloneConfig(config)
+
+	// 创建 resty 客户端
+	restyClient := resty.New().
+		SetTimeout(cfg.Timeout).
+		SetRetryCount(cfg.RetryCount).
+		SetRetryWaitTime(cfg.RetryWaitTime).
+		SetRetryMaxWaitTime(cfg.RetryMaxWaitTime).
+		SetHeaders(cfg.Headers).
+		SetLogger(newDefaultRestyLogger()).
+		OnRequestLog(func(l *resty.RequestLog) error { maskSecretHeaders(l.Header); return nil }).
+		OnResponseLog(func(l *resty.ResponseLog) error { maskSecretHeaders(l.Header); return nil }).
+		AddRetryCondition(retryIdempotentOnError)
+
+	// 设置基础 URL
+	if cfg.BaseURL != "" {
+		restyClient.SetBaseURL(cfg.BaseURL)
+	}
+
+	// 调试模式
+	if cfg.Debug {
+		restyClient.SetDebug(true)
+	}
+
+	restyClient.SetTransport(transport)
+	if cfg.HTTPClient != nil && cfg.HTTPClient.CheckRedirect != nil {
+		restyClient.SetRedirectPolicy(resty.RedirectPolicyFunc(cfg.HTTPClient.CheckRedirect))
 	}
 
 	return &Client{
 		resty:  restyClient,
-		config: config,
+		config: cfg,
 	}
+}
+
+// NewClient 创建新的 HTTP 客户端
+//
+// 如果 config 为 nil，则使用默认配置
+func NewClient(config *Config) *Client {
+	cfg := cloneConfig(config)
+	var transport http.RoundTripper
+	if cfg.HTTPClient != nil && cfg.HTTPClient.Transport != nil {
+		transport = cfg.HTTPClient.Transport
+	} else {
+		transport = buildTransport(cfg)
+	}
+	return newClientWithTransport(cfg, transport)
 }
 
 // slogRestyLogger 将 resty 内部日志（重试告警、Debug 调试）经 slog 输出，
@@ -326,12 +344,12 @@ var (
 // maxCachedClients 限制缓存的客户端数；键随请求头变化，轮换令牌时不设上限会持续增长。
 const maxCachedClients = 128
 
-// 全局客户端缓存：优化 LLM Provider HTTP 客户端复用
+// 全局连接池缓存：优化 LLM Provider HTTP 连接复用，同时隔离各调用方的 Client 可变状态（K-14）。
 // Key: 基于完整 Config（BaseURL、Headers、超时、重试等）生成的唯一标识
-// Value: 复用的 HTTP 客户端实例；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
+// Value: 复用的 *http.Transport 连接池；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
 var (
 	cacheMu        sync.Mutex
-	clientCache    = map[string]*Client{}
+	clientCache    = map[string]*http.Transport{}
 	cacheOrder     []string
 	cachingEnabled atomic.Bool
 )
@@ -374,8 +392,9 @@ func generateCacheKey(config *Config) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// GetOrCreateClient 获取或创建 HTTP 客户端（带缓存）
-// 对于相同配置的请求，将复用同一客户端实例，减少连接建立开销
+// GetOrCreateClient 获取或创建 HTTP 客户端（复用底层连接池缓存）
+// 相同配置的调用共享同一 *http.Transport 连接池以减少建连开销，同时返回各自独立的 *Client
+// 实例，避免并发 SetHeader/SetDebug 等修改彼此串味或与在途请求发生数据竞争（K-14）。
 func GetOrCreateClient(config *Config) *Client {
 	if config == nil {
 		config = DefaultConfig()
@@ -393,18 +412,18 @@ func GetOrCreateClient(config *Config) *Client {
 	}
 
 	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if client, ok := clientCache[cacheKey]; ok {
-		return client
+	transport, ok := clientCache[cacheKey]
+	if !ok {
+		transport = buildTransport(config)
+		if len(cacheOrder) >= maxCachedClients {
+			delete(clientCache, cacheOrder[0])
+			cacheOrder = cacheOrder[1:]
+		}
+		clientCache[cacheKey] = transport
+		cacheOrder = append(cacheOrder, cacheKey)
 	}
-	client := NewClient(config)
-	if len(cacheOrder) >= maxCachedClients {
-		delete(clientCache, cacheOrder[0])
-		cacheOrder = cacheOrder[1:]
-	}
-	clientCache[cacheKey] = client
-	cacheOrder = append(cacheOrder, cacheKey)
-	return client
+	cacheMu.Unlock()
+	return newClientWithTransport(config, transport)
 }
 
 // SetCachingEnabled 控制是否启用客户端缓存

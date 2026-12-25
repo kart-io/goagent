@@ -98,4 +98,63 @@ func TestRequestBudgetApplyAndManifest(t *testing.T) {
 		require.Empty(t, out.MemoryText)
 		require.Equal(t, []ContextSegment{SegmentMemory}, out.Manifest.Trimmed)
 	})
+
+	t.Run("裁剪普通多轮历史不会留下孤立 assistant 消息", func(t *testing.T) {
+		b, err := NewRequestBudget(RequestBudgetConfig{
+			MaxTokens: 35,
+			Estimate:  runeEstimate,
+		})
+		require.NoError(t, err)
+		out := b.Apply(RequestBudgetInput{
+			Messages: []llm.Message{
+				llm.SystemMessage("系统提示"),
+				llm.UserMessage("第一轮很长的用户问题1234567890"),
+				llm.AssistantMessage("第一轮很长的模型回答1234567890"),
+				llm.UserMessage("第二轮用户问题"),
+				llm.AssistantMessage("第二轮回答"),
+				llm.UserMessage("最新问题"),
+			},
+		})
+		require.Contains(t, out.Manifest.Trimmed, SegmentHistory)
+		require.Equal(t, constants.RoleSystem, out.Messages[0].Role)
+		require.Equal(t, constants.RoleUser, out.Messages[1].Role, "系统提示后首条消息必须是 user，不能留下孤立 assistant")
+		for _, m := range out.Messages {
+			require.NotContains(t, m.Content, "第一轮", "第一轮 user 与 assistant 应作为一个原子轮次同时被裁掉")
+		}
+	})
+
+	t.Run("尾部为工具调用交互时最新轮次保留发起 user 消息", func(t *testing.T) {
+		b, err := NewRequestBudget(RequestBudgetConfig{
+			MaxTokens: 35,
+			Estimate:  runeEstimate,
+		})
+		require.NoError(t, err)
+		out := b.Apply(RequestBudgetInput{
+			Messages: []llm.Message{
+				llm.SystemMessage("系统"),
+				llm.UserMessage("旧轮用户问题12345678901234567890"),
+				llm.AssistantMessage("旧轮模型回答12345678901234567890"),
+				llm.UserMessage("本轮问题"),
+				{
+					Role:    constants.RoleAssistant,
+					Content: "调用工具",
+					ToolCalls: []llm.ToolCall{{
+						ID: "tc-1",
+						Function: struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						}{Name: "lookup", Arguments: `{}`},
+					}},
+				},
+				{Role: constants.RoleTool, ToolCallID: "tc-1", Content: "结果"},
+			},
+		})
+		require.Contains(t, out.Manifest.Trimmed, SegmentHistory)
+		require.Len(t, out.Messages, 4)
+		require.Equal(t, constants.RoleSystem, out.Messages[0].Role)
+		require.Equal(t, constants.RoleUser, out.Messages[1].Role)
+		require.Equal(t, "本轮问题", out.Messages[1].Content)
+		require.Equal(t, constants.RoleAssistant, out.Messages[2].Role)
+		require.Equal(t, constants.RoleTool, out.Messages[3].Role)
+	})
 }

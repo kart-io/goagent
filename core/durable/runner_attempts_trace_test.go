@@ -3,6 +3,8 @@ package durable
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -88,4 +90,37 @@ func TestRunnerPersistsTraceParentAndLinksOnResume(t *testing.T) {
 	require.Len(t, spans, 2)
 	require.Len(t, spans[1].Links, 1)
 	require.Equal(t, span1.SpanContext().TraceID(), spans[1].Links[0].SpanContext.TraceID())
+}
+
+// 损坏检查点中若 StepAttempts 为负数，Runner.Run 必须直接以 KindInvalidInput 拒绝。
+func TestRunnerRejectsNegativeStepAttemptsCheckpoint(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	runner := &Runner{
+		Store:           store,
+		Version:         "v1",
+		MaxStepAttempts: 2,
+		Steps: []Step{{
+			Name:            "s1",
+			RequireApproval: true,
+			Run:             func(context.Context, StepInput) (json.RawMessage, error) { return json.RawMessage(`"ok"`), nil },
+		}},
+	}
+	snap, err := runner.Run(context.Background(), "run-neg", nil, "")
+	require.ErrorIs(t, err, ErrApprovalRequired)
+	snap.StepAttempts = -3
+	require.NoError(t, store.Save(context.Background(), "run-neg", snap))
+
+	_, err = runner.Run(context.Background(), "run-neg", nil, snap.Key)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "负数 StepAttempts 必须被当作损坏检查点拒绝: %v", err)
+}
+
+// D-08：mkdirAllSync 支持逐级创建多层嵌套目录并幂等处理已存在目录。
+func TestMkdirAllSyncNestedAndIdempotent(t *testing.T) {
+	deep := filepath.Join(t.TempDir(), "a", "b", "c")
+	require.NoError(t, mkdirAllSync(deep))
+	info, err := os.Stat(deep)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	require.NoError(t, mkdirAllSync(deep))
 }

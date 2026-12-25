@@ -131,7 +131,7 @@ func TestG05NonReadOnlyApprovalNeverCoalescesDifferentCalls(t *testing.T) {
 func TestG09GrantRevocationTakesEffectAcrossInstances(t *testing.T) {
 	store := session.DurableStore(session.NewMemoryStore(), "grants")
 	rule := PreRule{Spec: HookSpec{Name: "a"}, Hook: askGrant(prefixGrant("go "))}
-	_, procA, askedA := grantProcess(t, store, 0, rule)
+	pipeA, procA, askedA := grantProcess(t, store, 0, rule)
 	pipeB, _, _ := grantProcess(t, store, 0, rule)
 
 	ctx := principalCtx("alice", "t1")
@@ -146,6 +146,11 @@ func TestG09GrantRevocationTakesEffectAcrossInstances(t *testing.T) {
 
 	// 另一实例撤销授权。
 	require.NoError(t, pipeB.RevokeGrants(ctx, "s1"))
+
+	// 实例 A 的 Grants() 列表也不得继续展示已被其他实例撤销的可持久化授权。
+	grantsA, err := pipeA.Grants(ctx, "s1")
+	require.NoError(t, err)
+	require.Empty(t, grantsA, "另一实例撤销后，本实例 Grants() 不得返回过期内存授权")
 
 	// 实例 A 不得继续命中过期的本地内存缓存，必须重新审批。
 	_, err = procA.call(ctx, "go build")
@@ -317,6 +322,18 @@ func TestG17DefaultAuthorizationFallbackPolicy(t *testing.T) {
 		require.EqualValues(t, 1, asked.Load(), "污点审批必须作为内核不变量保持生效")
 		require.EqualValues(t, 1, calls.Load())
 	})
+
+	t.Run("未配置 Authorization 时未知自报风险等级由 ExposureAuthorized 与 AuthorizeExposure 一致拒绝", func(t *testing.T) {
+		var calls atomic.Int32
+		d := argDispatcher(t, DispatchConfig{}, remoteStub("weird_tool", interfaces.ToolMetadata{Danger: interfaces.DangerLevel("extreme")}, &calls))
+		require.True(t, ExposureAuthorized(d.Tools()), "存在未知风险等级工具时 ExposureAuthorized 必须返回 true")
+		kept, denials, err := AuthorizeExposure(context.Background(), d.Tools(), nil)
+		require.NoError(t, err)
+		require.Empty(t, kept)
+		require.Len(t, denials, 1)
+		require.Equal(t, "weird_tool", denials[0].Tool)
+		require.Equal(t, shared.DefaultAuthorizationPolicyID, denials[0].PolicyID)
+	})
 }
 
 // G-16：兼容读取旧版 goagent-grants-v1 记录，写入时自动升级为 v2。
@@ -458,6 +475,8 @@ func TestG07HostDurablePolicyOverrideTakesPrecedence(t *testing.T) {
 		},
 	})
 	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+	require.ErrorContains(t, err, "覆盖持久尝试上限", "checkOverrides 必须保留真实校验错误，不得误报风险等级无效")
+	require.NotContains(t, err.Error(), "风险等级")
 
 	// 宿主覆盖策略：禁止自动重试并禁用工具自带对账。
 	d := argDispatcher(t, DispatchConfig{

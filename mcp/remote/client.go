@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -80,6 +81,15 @@ func ExtractTraceContext(ctx context.Context, meta mcp.Meta) context.Context {
 		carrier[TraceStateMetaKey] = ts
 	}
 	return propagation.TraceContext{}.Extract(ctx, carrier)
+}
+
+func cloneCallParams(req *mcp.CallToolParams) *mcp.CallToolParams {
+	if req == nil {
+		return nil
+	}
+	cp := *req
+	cp.Meta = maps.Clone(req.Meta)
+	return &cp
 }
 
 func attachTraceMeta(ctx context.Context, req *mcp.CallToolParams) {
@@ -326,7 +336,6 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 	}
 	request := &mcp.CallToolParams{Name: t.remoteName, Arguments: input.Args}
 	attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
-	attachTraceMeta(ctx, request)
 	if t.durableInput != "" && durable.CanWait(ctx) {
 		result, err := t.invokeDurable(ctx, request)
 		if err != nil {
@@ -370,7 +379,10 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 }
 
 func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mcp.CallToolResult, error) {
-	result, err := t.session.CallTool(ctx, request)
+	// 出站调用前克隆请求并注入当前 Span 的 W3C Trace Context，不污染调用方用于持久意图哈希的 request（O-01）。
+	outbound := cloneCallParams(request)
+	attachTraceMeta(ctx, outbound)
+	result, err := t.session.CallTool(ctx, outbound)
 	if err != nil {
 		return nil, fmt.Errorf("MCP tool %s: %w", t.name, err)
 	}
@@ -431,7 +443,6 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return nil, e
 		}
 		attachPrincipalMeta(ctx, request, t.delegationRole, t.filter)
-		attachTraceMeta(ctx, request)
 		result, err = call(step+1, request)
 	}
 	return result, err

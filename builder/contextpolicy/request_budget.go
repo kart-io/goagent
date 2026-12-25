@@ -57,8 +57,12 @@ type RequestBudget struct {
 
 // RequestBudgetInput provides the logical sections assembled for one model request.
 type RequestBudgetInput struct {
-	Messages      []llm.Message
-	Memory        *llm.Message
+	Messages []llm.Message
+	Memory   *llm.Message
+	// MemoryTokens optionally overrides the estimated token count of Memory
+	// (e.g. for deterministic durable replay after memory erasure). Zero uses
+	// Estimate(Memory).
+	MemoryTokens  int
 	Retrieval     []llm.Message
 	PromptContext *llm.Message
 }
@@ -121,6 +125,15 @@ func (b *RequestBudget) MaxTokens() int {
 	return b.maxTokens
 }
 
+// EstimateMessage returns the estimated token count of m using the budget's
+// configured estimator (or EstimateTokens when b is nil).
+func (b *RequestBudget) EstimateMessage(m llm.Message) int {
+	if b == nil || b.estimate == nil {
+		return EstimateTokens(m)
+	}
+	return b.estimate(m)
+}
+
 // Apply accounts for every context section and trims lowest-priority sections
 // until the total estimated tokens fit within MaxTokens (or only non-trimmable
 // segments—system, goal anchors, and the latest turn exchange—remain).
@@ -143,11 +156,12 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 		system = []llm.Message{msgs[0]}
 		start = 1
 	}
-	// 末尾至少保留最近一轮不可拆分的输入/工具交互，确保最新输入不被裁掉。
+	// 末尾至少保留最近一轮不可拆分的输入/工具交互（含发起该轮的 user 消息），
+	// 确保最新输入不被裁掉且不留下孤立 assistant/tool 开头。
 	inputStart := len(msgs)
 	if len(msgs) > start {
 		i := len(msgs) - 1
-		for i > start && msgs[i].Role == constants.RoleTool {
+		for i > start && (msgs[i].Role != constants.RoleUser || IsAnchor(msgs[i])) {
 			i--
 		}
 		inputStart = i
@@ -200,13 +214,22 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 		}
 		return b.estimate(*m)
 	}
+	memCost := func(m *llm.Message) int {
+		if m == nil {
+			return 0
+		}
+		if in.MemoryTokens > 0 {
+			return in.MemoryTokens
+		}
+		return b.estimate(*m)
+	}
 
 	before := map[ContextSegment]int{
 		SegmentSystem:        sumSlice(system),
 		SegmentAnchor:        sumSlice(anchors),
 		SegmentHistory:       sumGroups(historyGroups),
 		SegmentInput:         sumSlice(latestInput),
-		SegmentMemory:        sumPtr(memory),
+		SegmentMemory:        memCost(memory),
 		SegmentRetrieval:     sumSlice(retrieval),
 		SegmentPromptContext: sumPtr(promptCtx),
 	}
@@ -229,7 +252,7 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 			markTrimmed(SegmentRetrieval)
 		}
 	}
-	if capVal := b.sectionCaps[SegmentMemory]; capVal > 0 && sumPtr(memory) > capVal {
+	if capVal := b.sectionCaps[SegmentMemory]; capVal > 0 && memCost(memory) > capVal {
 		memory = nil
 		markTrimmed(SegmentMemory)
 	}
@@ -242,7 +265,7 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 
 	currentTotal := func() int {
 		return before[SegmentSystem] + before[SegmentAnchor] + before[SegmentInput] +
-			sumGroups(historyGroups) + sumPtr(memory) + sumSlice(retrieval) + sumPtr(promptCtx)
+			sumGroups(historyGroups) + memCost(memory) + sumSlice(retrieval) + sumPtr(promptCtx)
 	}
 
 	// 2. 总预算超限时按优先级依次裁剪：PromptContext -> Retrieval -> Memory -> 最早的 History 组。
@@ -287,7 +310,7 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 		SegmentAnchor:        before[SegmentAnchor],
 		SegmentHistory:       sumGroups(historyGroups),
 		SegmentInput:         before[SegmentInput],
-		SegmentMemory:        sumPtr(memory),
+		SegmentMemory:        memCost(memory),
 		SegmentRetrieval:     sumSlice(retrieval),
 		SegmentPromptContext: sumPtr(promptCtx),
 	}
@@ -316,7 +339,8 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 	}
 }
 
-// groupHistoryExchanges 将工具结果与前置 assistant 工具调用归为同一原子组，避免裁剪后产生孤立 tool 消息。
+// groupHistoryExchanges 将每个完整对话轮次（从 user 起直到下一条 user 之前的所有 assistant/tool 消息）
+// 归为同一原子组，避免裁剪后产生孤立 assistant 或孤立 tool 消息。
 func groupHistoryExchanges(msgs []llm.Message) [][]llm.Message {
 	if len(msgs) == 0 {
 		return nil
@@ -324,7 +348,7 @@ func groupHistoryExchanges(msgs []llm.Message) [][]llm.Message {
 	var groups [][]llm.Message
 	for i := 0; i < len(msgs); {
 		j := i + 1
-		for j < len(msgs) && msgs[j].Role == constants.RoleTool {
+		for j < len(msgs) && msgs[j].Role != constants.RoleUser {
 			j++
 		}
 		groups = append(groups, msgs[i:j])

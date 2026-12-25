@@ -350,21 +350,38 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 	dedupKey := func(hook, digest, subject string, delegation []string) [4]string {
 		return [4]string{hook, digest, subject, strings.Join(delegation, "\x00")}
 	}
+	var stored []storedGrant
+	var storedActive map[[4]string]bool
+	if p.GrantStore != nil {
+		var err error
+		stored, err = p.loadGrants(ctx, principal.TenantID, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		storedActive = make(map[[4]string]bool, len(stored))
+		for _, g := range stored {
+			if g.expired(now) || !grantMatchesFilter(principal, hasFilter, g.Tenant, g.Subject, g.Delegation) {
+				continue
+			}
+			storedActive[dedupKey(g.Hook, g.Digest, g.Subject, g.Delegation)] = true
+		}
+	}
 	for _, g := range p.grantSnapshot(principal.TenantID, sessionID) {
 		if g.expired(now) || !grantMatchesFilter(principal, hasFilter, g.tenant, g.subject, g.delegation) {
 			continue
 		}
 		if g.digest != "" {
-			seen[dedupKey(g.hook, g.digest, g.subject, g.delegation)] = true
+			key := dedupKey(g.hook, g.digest, g.subject, g.delegation)
+			// 配置了 GrantStore 时，可持久化授权以存储为准；已被另一实例撤销的本地缓存条目不得返回（G-09）。
+			if p.GrantStore != nil && !storedActive[key] {
+				continue
+			}
+			seen[key] = true
 		}
 		out = append(out, g.grant.Describe())
 	}
 	if p.GrantStore == nil {
 		return out, nil
-	}
-	stored, err := p.loadGrants(ctx, principal.TenantID, sessionID)
-	if err != nil {
-		return nil, err
 	}
 	for _, g := range stored {
 		if !grantMatchesFilter(principal, hasFilter, g.Tenant, g.Subject, g.Delegation) {

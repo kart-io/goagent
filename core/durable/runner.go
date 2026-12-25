@@ -224,7 +224,7 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 	} else {
 		linkSnapshotTrace(ctx, snapshot)
 	}
-	if snapshot.Plan != plan || snapshot.Version != r.Version || snapshot.RunID != id || snapshot.Next < 0 || snapshot.Next > len(r.Steps) || !json.Valid(snapshot.Data) {
+	if snapshot.Plan != plan || snapshot.Version != r.Version || snapshot.RunID != id || snapshot.Next < 0 || snapshot.Next > len(r.Steps) || snapshot.StepAttempts < 0 || !json.Valid(snapshot.Data) {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match this versioned plan or is corrupt")
 	}
 	if approvalKey != "" && (!snapshot.Waiting || snapshot.Key != approvalKey) {

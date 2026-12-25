@@ -555,7 +555,7 @@ func (d *DurableGraph[T]) decodeCheckpoint(id string, checkpoint *durable.Snapsh
 			err = agentErrors.NewPanicError("checkpoint decoding", r)
 		}
 	}()
-	if checkpoint == nil || checkpoint.Plan != d.plan || checkpoint.Version != d.version || checkpoint.RunID != id || checkpoint.Next < 0 || checkpoint.Next > d.graph.config.MaxSteps || json.Unmarshal(checkpoint.Data, &state) != nil {
+	if checkpoint == nil || checkpoint.Plan != d.plan || checkpoint.Version != d.version || checkpoint.RunID != id || checkpoint.Next < 0 || checkpoint.Next > d.graph.config.MaxSteps || json.Unmarshal(checkpoint.Data, &state) != nil || state.NodeAttempts < 0 {
 		return state, agentErrors.Newf(agentErrors.KindInvalidInput, "checkpoint does not match versioned graph or is corrupt")
 	}
 	if state.Node != constants.WorkflowEnd && d.graph.nodes[state.Node] == nil {

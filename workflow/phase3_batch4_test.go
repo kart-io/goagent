@@ -131,3 +131,24 @@ func TestDurableGraphTraceLinksAndWorkflowIDCorrelation(t *testing.T) {
 	}
 	require.True(t, linked, "恢复后的图/节点 span 必须包含指向暂停检查点 trace 的 Link")
 }
+
+// 损坏检查点中若 NodeAttempts 为负数，DurableGraph 必须以 KindInvalidInput 拒绝。
+func TestDurableGraphRejectsNegativeNodeAttemptsCheckpoint(t *testing.T) {
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	g := singleNodeStringGraph(t, "step", func(_ context.Context, s string) (string, error) { return s, nil })
+	dg, err := g.CompileDurable(context.Background(), DurableConfig{Store: store, Version: "v1", MaxNodeAttempts: 2})
+	require.NoError(t, err)
+
+	data, err := json.Marshal(graphState[string]{Node: "step", State: "in", NodeAttempts: -2})
+	require.NoError(t, err)
+	require.NoError(t, store.Save(context.Background(), "wf-neg", &durable.Snapshot{
+		Version: "v1",
+		Plan:    dg.plan,
+		RunID:   "wf-neg",
+		Data:    data,
+	}))
+
+	_, err = dg.Run(context.Background(), "wf-neg", "in", "")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "负数 NodeAttempts 必须被当作损坏检查点拒绝: %v", err)
+}

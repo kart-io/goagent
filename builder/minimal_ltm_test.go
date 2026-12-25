@@ -90,6 +90,10 @@ func (m *minimalLTM) HydrateRecall(_ context.Context, snapshot, refs []byte) (st
 		}
 	}
 	if len(adopted) == 0 {
+		if len(refs) > 0 && len(ids) > 0 {
+			sum := sha256.Sum256(refs)
+			return "", refs, hex.EncodeToString(sum[:8]), nil
+		}
 		return "", []byte("[]"), "", nil
 	}
 	adoptedRaw, err := json.Marshal(adopted)

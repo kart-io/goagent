@@ -444,20 +444,53 @@ func writeTombstone(path string) error {
 	return dir.Sync()
 }
 
-// mkdirAllSync 创建目录并在新创建时 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
+// mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
 func mkdirAllSync(dir string) error {
-	if _, err := os.Stat(dir); err == nil {
+	clean := filepath.Clean(dir)
+	if _, err := os.Stat(clean); err == nil {
 		return nil
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	parent, err := os.Open(filepath.Dir(dir))
-	if err != nil {
-		return err
+	var missing []string
+	cur := clean
+	for {
+		_, err := os.Stat(cur)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
 	}
-	defer func() { _ = parent.Close() }()
-	return parent.Sync()
+	for i := len(missing) - 1; i >= 0; i-- {
+		target := missing[i]
+		err := os.Mkdir(target, 0o700)
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err == nil {
+			parent, openErr := os.Open(filepath.Dir(target))
+			if openErr != nil {
+				return openErr
+			}
+			syncErr := parent.Sync()
+			closeErr := parent.Close()
+			if syncErr != nil {
+				return syncErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		}
+	}
+	return nil
 }
 
 // enter 在闸门上持共享锁并确认作用域未删除，返回的函数释放该锁。

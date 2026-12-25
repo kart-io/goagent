@@ -351,16 +351,13 @@ var dangerLevels = []interfaces.DangerLevel{interfaces.DangerLow, interfaces.Dan
 
 func (d *Dispatcher) checkOverrides() error {
 	for _, name := range slices.Sorted(maps.Keys(d.config.MetadataOverrides)) {
-		var err *agentErrors.Error
-		switch o := d.config.MetadataOverrides[name]; {
-		case d.entries[name].tool == nil:
-			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
-		case o.Validate() != nil:
-			err = agentErrors.Newf(agentErrors.KindInvalidConfig, "工具 %q 的覆盖风险等级 %q 无效", name, o.Danger)
-		default:
-			continue
+		o := d.config.MetadataOverrides[name]
+		if d.entries[name].tool == nil {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "元数据覆盖登记了未注册的工具 %q", name)
 		}
-		return err
+		if err := o.Validate(); err != nil {
+			return agentErrors.Wrapf(err, agentErrors.KindInvalidConfig, "工具 %q 元数据覆盖无效", name)
+		}
 	}
 	return nil
 }
@@ -630,6 +627,12 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 		releaseWriteback()
 		releaseExecution()
 		return nil, nil, err
+	}
+	// 审批等待或排队期间授权作用域可能过期，在进入 durable.Do 前复查，避免写入 failed 持久记录阻碍续约后恢复。
+	if denied, reason := checkAuthorityScope(ctx, admitted.entry.name, admitted.entry.metadata); denied {
+		releaseWriteback()
+		releaseExecution()
+		return nil, nil, authDenied(admitted.entry.name, "工具 %q 被授权作用域拒绝：%s", admitted.entry.name, reason)
 	}
 	return releaseExecution, releaseWriteback, nil
 }

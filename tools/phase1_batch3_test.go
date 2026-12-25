@@ -11,6 +11,7 @@ import (
 
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
@@ -69,6 +70,63 @@ func TestAuthorityScopeExpiryRecheckedAfterApprovalWait(t *testing.T) {
 	snap, err := ctrl.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 0, snap.ReservedToolCalls, "被拒调用不得消耗工具额度")
+}
+
+// 持久运行中审批等待期间 AuthorityScope 过期：复查必须在进入 durable.Do 前中止，
+// 不在持久日志中留下 failed 操作记录，宿主续约 AuthorityScope 后可以原 CallID 正常恢复执行。
+func TestAuthorityScopeExpiryDuringApprovalLeavesNoFailedDurableRecord(t *testing.T) {
+	var nowUnix atomic.Int64
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC).Unix()
+	nowUnix.Store(t0)
+
+	var toolRuns atomic.Int32
+	writeTool := NewBaseTool("write", "write", cmdSchema, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		toolRuns.Add(1)
+		return &interfaces.ToolOutput{Success: true, Result: "ok"}, nil
+	})
+	p := &Pipeline{
+		Pre: []PreRule{{
+			Spec: HookSpec{Name: "ask_write"},
+			Hook: decide(PreAsk, "need confirm"),
+		}},
+		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+			nowUnix.Add(20)
+			return ApprovalResult{Outcome: ApprovalAllowedOnce}, nil
+		}),
+	}
+	d := argDispatcher(t, DispatchConfig{
+		Pipeline: p,
+		MetadataOverrides: map[string]MetadataOverride{
+			"write": {Danger: interfaces.DangerLow},
+		},
+	}, writeTool)
+
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	baseCtx := execscope.With(context.Background(), batch3ClockView{
+		clock: interfaces.ClockFunc(func() time.Time { return time.Unix(nowUnix.Load(), 0) }),
+	})
+	baseCtx = durable.WithJournal(durable.WithExecutionKey(baseCtx, "run-scope-exp"), store)
+
+	expiredCtx, err := interfaces.BindAuthority(baseCtx, interfaces.Principal{Subject: "alice"}, interfaces.AuthorityScope{
+		ExpiresAtUnix: t0 + 10,
+	})
+	require.NoError(t, err)
+	req := ToolRequest{Name: "write", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"cmd": "x"}}}
+
+	_, err = d.Invoke(expiredCtx, req)
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindPermissionDenied), "过期后应被拒绝: %v", err)
+	require.EqualValues(t, 0, toolRuns.Load())
+
+	// 宿主续约 AuthorityScope 后以相同 CallID 与 ExecutionKey 恢复：不得被 failed 记录阻断。
+	renewedCtx, err := interfaces.BindAuthority(baseCtx, interfaces.Principal{Subject: "alice"}, interfaces.AuthorityScope{
+		ExpiresAtUnix: nowUnix.Load() + 60,
+	})
+	require.NoError(t, err)
+	out, err := d.Invoke(renewedCtx, req)
+	require.NoError(t, err, "续约后应正常执行，不能因之前写入 failed 记录而报 ErrOperationAttention")
+	require.True(t, out.Success)
+	require.EqualValues(t, 1, toolRuns.Load())
 }
 
 // G-06: 设了 MaxRiskLevel 上限时，未登记风险等级的非只读工具按 high 裁决，不得通过 low/medium 上限。

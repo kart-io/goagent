@@ -226,7 +226,7 @@ func (c *Controller) storageID() string {
 }
 
 func clone(l ledger) ledger {
-	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools), Parent: l.Parent}
+	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools), Parent: l.Parent, Revision: l.Revision}
 }
 
 func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledger) error) (err error) {

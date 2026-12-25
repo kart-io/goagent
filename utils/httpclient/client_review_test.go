@@ -57,9 +57,12 @@ func TestClientCacheIsBounded(t *testing.T) {
 	}
 	require.LessOrEqual(t, GetCacheStats()["cached_clients"], maxCachedClients, "轮换令牌不能让缓存无限增长")
 	again := GetOrCreateClient(&Config{BaseURL: "https://api.example.com", Headers: map[string]string{"Authorization": "Bearer 0"}})
-	require.NotSame(t, first, again, "最早的条目应被淘汰")
+	require.NotSame(t, first.Resty().GetClient().Transport, again.Resty().GetClient().Transport, "最早的连接池条目应被淘汰")
 	latest := &Config{BaseURL: "https://api.example.com", Headers: map[string]string{"Authorization": fmt.Sprintf("Bearer %d", maxCachedClients+10)}}
-	require.Same(t, GetOrCreateClient(latest), GetOrCreateClient(latest), "最近的条目仍然复用")
+	l1 := GetOrCreateClient(latest)
+	l2 := GetOrCreateClient(latest)
+	require.NotSame(t, l1, l2, "每次调用应返回独立的 Client 实例")
+	require.Same(t, l1.Resty().GetClient().Transport, l2.Resty().GetClient().Transport, "最近的连接池条目仍然复用")
 }
 
 func TestSetCachingEnabledConcurrentWithLookup(t *testing.T) {

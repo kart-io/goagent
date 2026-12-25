@@ -51,7 +51,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 | 模式 | 适用 | 冻结内容 |
 |---|---|---|
 | `full` | 调用方实现或赋值的接口、函数类型，以及调用方构造的具名类型 | 底层类型与方法集 |
-| `identity` | 原样透传的不透明句柄，如由 `memory.New` 构造的 `*memory.Memory` | 只保证类型名与所在包不变，方法集随实验包演进 |
+| `identity` | 原样透传的不透明句柄，如 `internal/execscope.DispatchedToken` | 只保证类型名与所在包不变，方法集随实验包演进 |
 | `alias` | 类型别名，如 `codec/json.RawMessage` | 别名指向，永不改变 |
 
 所有此类暴露都登记在 [`scripts/api-exposure.txt`](../scripts/api-exposure.txt)。新增暴露未登记、或已登记条目不再被暴露，检查都会失败。
@@ -62,7 +62,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 | 包 | 符号 | 第三方类型 | 模块（go.mod） |
 |---|---|---|---|
-| `mcp/remote` | `Connect`、`ConnectWithOptions`、`Tools`、`PrincipalFromMeta`、`InputHandler`、`InputRequiredError.Continue` | `mcp.Transport`、`*mcp.ClientSession`、`*mcp.ClientOptions`、`mcp.Meta`、`mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
+| `mcp/remote` | `Connect`、`ConnectWithOptions`、`Tools`、`PrincipalFromMeta`、`ExtractTraceContext`、`InputHandler`、`InputRequiredError.Continue` | `mcp.Transport`、`*mcp.ClientSession`、`*mcp.ClientOptions`、`mcp.Meta`、`mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
 | `execution` | `Config.Tracer`、`Scope.Tracer` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
 | `core/observe` | `WithTracer`、`TracerFromContext` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
 

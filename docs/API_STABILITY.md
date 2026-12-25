@@ -51,7 +51,7 @@ A stable package's exported API sometimes names a type from an experimental pack
 | Mode | Applies to | Frozen |
 |---|---|---|
 | `full` | Interfaces and function types that callers implement or assign; named types they construct | Underlying type and method set |
-| `identity` | Opaque handles passed through unchanged, such as `*memory.Memory` from `memory.New` | Only that the type keeps its name and package; its methods follow the experimental package |
+| `identity` | Opaque handles passed through unchanged, such as `internal/execscope.DispatchedToken` | Only that the type keeps its name and package; its methods follow the experimental package |
 | `alias` | Type aliases, such as `codec/json.RawMessage` | The alias target; it never changes |
 
 Every such exposure is listed in [`scripts/api-exposure.txt`](../scripts/api-exposure.txt). Adding a new exposure without listing it fails the check, and so does a listed entry that is no longer exposed.
@@ -62,7 +62,7 @@ Some stable signatures name a type from a third-party module. These types are ke
 
 | Package | Symbols | Third-party type | Module (go.mod) |
 |---|---|---|---|
-| `mcp/remote` | `Connect`, `ConnectWithOptions`, `Tools`, `PrincipalFromMeta`, `InputHandler`, `InputRequiredError.Continue` | `mcp.Transport`, `*mcp.ClientSession`, `*mcp.ClientOptions`, `mcp.Meta`, `mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
+| `mcp/remote` | `Connect`, `ConnectWithOptions`, `Tools`, `PrincipalFromMeta`, `ExtractTraceContext`, `InputHandler`, `InputRequiredError.Continue` | `mcp.Transport`, `*mcp.ClientSession`, `*mcp.ClientOptions`, `mcp.Meta`, `mcp.InputResponseMap` | `github.com/modelcontextprotocol/go-sdk` v1.8.0 |
 | `execution` | `Config.Tracer`, `Scope.Tracer` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
 | `core/observe` | `WithTracer`, `TracerFromContext` | `trace.Tracer` | `go.opentelemetry.io/otel/trace` v1.47.0 |
 

@@ -40,25 +40,28 @@ func TestClientCaching(t *testing.T) {
 		BaseURL: "https://api.example.com",
 	}
 
-	// 测试相同配置返回相同实例
+	// 测试相同配置共享底层 Transport 连接池且返回独立 Client 实例
 	client1 := httpclient.GetOrCreateClient(config1)
 	client2 := httpclient.GetOrCreateClient(config2)
 
-	if client1 != client2 {
-		t.Error("相同配置应该返回相同的客户端实例")
+	if client1 == client2 {
+		t.Error("相同配置应返回各自独立的 Client 实例以隔离可变状态")
+	}
+	if client1.Resty().GetClient().Transport != client2.Resty().GetClient().Transport {
+		t.Error("相同配置应该共享同一底层 Transport 连接池")
 	}
 
-	// 测试不同配置返回不同实例
+	// 测试不同配置使用不同底层 Transport
 	client3 := httpclient.GetOrCreateClient(config3)
 
-	if client1 == client3 {
-		t.Error("不同配置应该返回不同的客户端实例")
+	if client1.Resty().GetClient().Transport == client3.Resty().GetClient().Transport {
+		t.Error("不同配置应该使用不同的底层 Transport")
 	}
 
 	// 验证缓存统计
 	stats := httpclient.GetCacheStats()
 	if stats["cached_clients"] != 2 {
-		t.Errorf("期望缓存 2 个客户端，实际缓存 %d 个", stats["cached_clients"])
+		t.Errorf("期望缓存 2 个连接池，实际缓存 %d 个", stats["cached_clients"])
 	}
 }
 
@@ -87,18 +90,18 @@ func TestClientCachingConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 
-	// 验证所有 goroutine 获取的是同一个客户端实例
-	firstClient := clients[0]
+	// 验证所有 goroutine 共享同一个底层 Transport 连接池
+	firstTransport := clients[0].Resty().GetClient().Transport
 	for i := 1; i < goroutines; i++ {
-		if clients[i] != firstClient {
-			t.Errorf("并发场景下，第 %d 个客户端实例与第一个不同", i)
+		if clients[i].Resty().GetClient().Transport != firstTransport {
+			t.Errorf("并发场景下，第 %d 个客户端底层 Transport 与第一个不同", i)
 		}
 	}
 
-	// 验证只创建了一个客户端
+	// 验证只缓存了 1 个连接池
 	stats := httpclient.GetCacheStats()
 	if stats["cached_clients"] != 1 {
-		t.Errorf("并发场景下应该只缓存 1 个客户端，实际缓存 %d 个", stats["cached_clients"])
+		t.Errorf("并发场景下应该只缓存 1 个连接池，实际缓存 %d 个", stats["cached_clients"])
 	}
 }
 
@@ -142,8 +145,8 @@ func TestCachingEnabled(t *testing.T) {
 	client1 := httpclient.GetOrCreateClient(config)
 	client2 := httpclient.GetOrCreateClient(config)
 
-	if client1 != client2 {
-		t.Error("启用缓存时，相同配置应该返回相同实例")
+	if client1.Resty().GetClient().Transport != client2.Resty().GetClient().Transport {
+		t.Error("启用缓存时，相同配置应该共享同一底层 Transport")
 	}
 
 	// 禁用缓存
@@ -151,8 +154,8 @@ func TestCachingEnabled(t *testing.T) {
 	client3 := httpclient.GetOrCreateClient(config)
 	client4 := httpclient.GetOrCreateClient(config)
 
-	if client3 == client4 {
-		t.Error("禁用缓存时，每次应该返回新实例")
+	if client3.Resty().GetClient().Transport == client4.Resty().GetClient().Transport {
+		t.Error("禁用缓存时，每次应该创建新的底层 Transport")
 	}
 
 	// 重新启用缓存（为后续测试）
@@ -237,11 +240,11 @@ func TestClientCachingDistinguishesBehaviorFields(t *testing.T) {
 			first := httpclient.GetOrCreateClient(base())
 			cfg := base()
 			mutate(cfg)
-			if httpclient.GetOrCreateClient(cfg) == first {
-				t.Errorf("%s 不同的配置不应复用同一客户端", name)
+			if httpclient.GetOrCreateClient(cfg).Resty().GetClient().Transport == first.Resty().GetClient().Transport {
+				t.Errorf("%s 不同的配置不应复用同一底层 Transport", name)
 			}
-			if httpclient.GetOrCreateClient(base()) != first {
-				t.Error("相同配置应复用同一客户端")
+			if httpclient.GetOrCreateClient(base()).Resty().GetClient().Transport != first.Resty().GetClient().Transport {
+				t.Error("相同配置应复用同一底层 Transport")
 			}
 		})
 	}
