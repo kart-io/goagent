@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 分支限额未匹配前缀可查询（G-12）、`internal/execscope` 补测试（E-03）与文档（D-10）
+
+- 新增 `budget.Controller.UnmatchedLineage(ctx)`：返回 `Config.LineageLimits` 中没有任何已登记 Agent 调用匹配的前缀，供宿主在运行结束时发现拼写错误的 AgentID（此前无匹配的前缀静默不限制）。仅新增 API，不改变限额行为。
+- `internal/execscope` 补直接测试，覆盖率 31.1% → 96.7%，并在 `scripts/coverage-gates.txt` 加门禁 94。
+- 人工介入指南写明：持久图作为子图运行在 `Resumable` 操作内时，`ApprovalNodes` 暂停只以返回的 `WaitError` 告知宿主，父快照 `waiting=false`；`durable.Await` 则记入父快照（D-10）。
+
 ## [0.82.0] - 2026-12-25
 
 ### 修复与文档对齐（`llm`、`errors`、`scripts`、`docs`）：零值 `ProviderError` 防 panic、`MarkModelArgument` 不原地修改哨兵与文档/脚本一致性（K-19、E-06、E-01、E-02、G-10、G-14、K-08）

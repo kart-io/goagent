@@ -104,6 +104,8 @@ if err != nil {
 | `durable.Await[T]` | A node or tool needs one typed input mid-execution |
 | `Handle.Interrupt` | Cancel a running Agent; not a pause |
 
+When a durable graph runs as a child inside a `Resumable` operation, an `ApprovalNodes` pause is reported to the host as the returned `WaitError` and the parent graph snapshot keeps `waiting=false`, whereas a pause from `durable.Await` is recorded in the parent snapshot (`waiting=true`). Hosts that track pending approvals must rely on the `WaitError` (`durable.Waits(err)`), not on the parent snapshot. Resume works in both cases and each side effect runs once.
+
 ## Nesting Inside an Agent Tool
 
 Wrap the durable graph's `AsChildRunnable()` with `tools.NewRunnableToolFactory` and set `RunnableToolConfig.Resumable=true`. When the host receives `builder.ErrAgentWaiting`, it parses `durable.Waits(err)` and the `workflow.ChildContinuation` inside.

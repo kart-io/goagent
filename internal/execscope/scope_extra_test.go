@@ -1,0 +1,159 @@
+package execscope
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
+)
+
+// 嵌入接口只用来构造类型，测试不会调用其方法。
+type plainTool struct{ interfaces.Tool }
+
+type dispatchedTool struct{ interfaces.Tool }
+
+func (dispatchedTool) GoAgentDispatchedTool(DispatchedToken) {}
+
+type wrapperTool struct {
+	interfaces.Tool
+	inner interfaces.Tool
+}
+
+func (w wrapperTool) GoAgentTransparentUnwrap(DispatchedToken) interfaces.Tool { return w.inner }
+
+func TestWithIgnoresNilInputs(t *testing.T) {
+	base := context.Background()
+	require.Equal(t, base, With(base, nil))
+	require.Nil(t, With(nil, struct{}{}))
+	_, ok := Find[interface{ RunID() string }](nil)
+	require.False(t, ok)
+	_, ok = Find[interface{ RunID() string }](base)
+	require.False(t, ok)
+}
+
+func TestIsDispatchedLooksThroughTransparentWrappers(t *testing.T) {
+	require.False(t, IsDispatched(plainTool{}))
+	require.True(t, IsDispatched(dispatchedTool{}))
+	require.True(t, IsDispatched(wrapperTool{inner: wrapperTool{inner: dispatchedTool{}}}))
+	// 透明包装层包着未经分发器的工具时，不能当作已分发。
+	require.False(t, IsDispatched(wrapperTool{inner: plainTool{}}))
+}
+
+func TestMergeTaintSortsDedupsAndTrims(t *testing.T) {
+	require.Nil(t, MergeTaint())
+	require.Nil(t, MergeTaint(nil, []string{"", "  "}))
+	require.Equal(t, []string{"a", "b", "z"}, MergeTaint([]string{"z", " a "}, []string{"b", "a", ""}))
+}
+
+func TestInheritedTaintUnionsAndCopies(t *testing.T) {
+	require.Nil(t, InheritedTaint(nil))
+	base := context.Background()
+	require.Nil(t, InheritedTaint(base))
+	require.Equal(t, base, WithInheritedTaint(base, nil), "空标签不应新建上下文层")
+
+	ctx := WithInheritedTaint(base, []string{"web", "mcp"})
+	ctx = WithInheritedTaint(ctx, []string{"file", "web"})
+	got := InheritedTaint(ctx)
+	require.Equal(t, []string{"file", "mcp", "web"}, got)
+	got[0] = "改动"
+	require.Equal(t, []string{"file", "mcp", "web"}, InheritedTaint(ctx), "返回值是副本")
+}
+
+func TestCurrentTaintCombinesBaselineAndRecorder(t *testing.T) {
+	require.Nil(t, CurrentTaint(nil))
+	require.Nil(t, CurrentTaint(context.Background()))
+
+	ctx := WithInheritedTaint(context.Background(), []string{"基线"})
+	ctx, rec := WithTaintRecorder(ctx)
+	RecordTaint(ctx, "工具输出")
+	require.Equal(t, []string{"基线", "工具输出"}, CurrentTaint(ctx))
+	require.Equal(t, []string{"工具输出"}, rec.Labels())
+}
+
+func TestIsolatedRecorderDoesNotReachOuterRecorder(t *testing.T) {
+	outer, outerRec := WithTaintRecorder(context.Background())
+	chained, chainedRec := WithTaintRecorder(outer)
+	isolated, isolatedRec := WithIsolatedTaintRecorder(outer)
+
+	RecordTaint(chained, "子级")
+	RecordTaint(isolated, "兄弟")
+
+	require.Equal(t, []string{"子级"}, chainedRec.Labels())
+	require.Equal(t, []string{"兄弟"}, isolatedRec.Labels())
+	require.Equal(t, []string{"子级"}, outerRec.Labels(), "隔离的记录器在合并前不污染外层")
+}
+
+func TestRecordTaintWithoutRecorderIsNoop(t *testing.T) {
+	RecordTaint(context.Background(), "x")
+	_, rec := WithTaintRecorder(context.Background())
+	require.Nil(t, rec.Labels())
+}
+
+func TestTaintRecorderConcurrentWrites(t *testing.T) {
+	ctx, rec := WithTaintRecorder(context.Background())
+	var wg sync.WaitGroup
+	for _, l := range []string{"d", "a", "c", "b", "a"} {
+		wg.Go(func() { RecordTaint(ctx, l) })
+	}
+	wg.Wait()
+	require.True(t, slices.IsSorted(rec.Labels()))
+	require.Equal(t, []string{"a", "b", "c", "d"}, rec.Labels())
+}
+
+type sessionView struct{ id string }
+
+func (s sessionView) SessionID() string { return s.id }
+
+func TestSessionIDPrefersExplicitBinding(t *testing.T) {
+	require.Empty(t, SessionID(nil))
+	require.Empty(t, SessionID(context.Background()))
+
+	withView := With(context.Background(), sessionView{id: "来自视图"})
+	require.Equal(t, "来自视图", SessionID(withView))
+	require.Equal(t, "显式", SessionID(WithSessionID(withView, "显式")))
+	// 空的显式绑定回落到视图。
+	require.Equal(t, "来自视图", SessionID(WithSessionID(withView, "")))
+}
+
+func TestReportPanicReachesReporter(t *testing.T) {
+	type call struct {
+		component, operation string
+		value                any
+		stack                []byte
+	}
+	var got []call
+	ctx := WithPanicReporter(context.Background(), func(_ context.Context, component, operation string, value any, stack []byte) {
+		got = append(got, call{component, operation, value, stack})
+	})
+
+	pe := RecoverPanicError(ctx, "工具", "调用", "炸了")
+	require.Equal(t, "炸了", pe.Value)
+	require.Len(t, got, 1)
+	require.Equal(t, "工具", got[0].component)
+	require.Equal(t, "调用", got[0].operation)
+	require.Equal(t, "炸了", got[0].value)
+	require.NotEmpty(t, got[0].stack)
+
+	// 没有上报器、nil ctx、nil 错误都不报也不 panic。
+	ReportPanic(context.Background(), "a", "b", pe)
+	ReportPanic(nil, "a", "b", pe)
+	ReportPanic(ctx, "a", "b", nil)
+	require.Len(t, got, 1)
+
+	// 传入 nil 清除继承的上报器。
+	cleared := WithPanicReporter(ctx, nil)
+	ReportPanic(cleared, "a", "b", agentErrors.NewPanicError("op", "v"))
+	require.Len(t, got, 1)
+}
+
+func TestBuildVersionAndValidation(t *testing.T) {
+	require.NotEmpty(t, BuildVersion())
+	for v, want := range map[string]bool{"": false, "(devel)": false, " v1.0.0": false, "v1.0.0 ": false, "v0.82.0": true} {
+		require.Equal(t, want, validBuildVersion(v), "%q", v)
+	}
+}

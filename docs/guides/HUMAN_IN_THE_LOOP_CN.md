@@ -104,6 +104,8 @@ if err != nil {
 | `durable.Await[T]` | 节点或工具执行中途要一个类型化输入 |
 | `Handle.Interrupt` | 取消正在运行的 Agent，不是暂停 |
 
+持久图作为子图运行在 `Resumable` 操作内时，`ApprovalNodes` 的暂停以返回的 `WaitError` 告知宿主，父图快照仍是 `waiting=false`；`durable.Await` 的暂停则记入父快照（`waiting=true`）。按待办跟踪审批的宿主须以 `WaitError`（`durable.Waits(err)`）为准，不要依赖父快照。两种情况都能续跑，副作用各只执行一次。
+
 ## 嵌套在 Agent 工具中
 
 将持久图的 `AsChildRunnable()` 通过 `tools.NewRunnableToolFactory` 包装，并设置 `RunnableToolConfig.Resumable=true`。宿主收到 `builder.ErrAgentWaiting` 后，解析 `durable.Waits(err)` 和其中的 `workflow.ChildContinuation`。

@@ -73,7 +73,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 ## 行为说明
 
 - 所有限额由调用方决定：0 表示不限制。`New` 拒绝空的 `RootKey` 或 `Version`、负数限额，以及设置了 `MaxReservedTokens > 0` 却没有 `TokenPolicyVersion` 的配置。
-- 分支限额在同一本根账本内约束多 Agent 运行的某一条分支。`Config.LineageLimits` 是 `budget.LineageLimit` 列表：`Prefix` 是从根开始的 AgentID 路径，与 `usage.Lineage(ctx)` 比对；`MaxModelRequests`、`MaxReservedTokens`、`MaxAgentCalls` 约束该前缀下的全部调用（0 表示不限）。`MaxAgentCalls` 按子树内的 Agent 节点计数，包含前缀节点本身。兄弟分支互不影响，但根限额仍约束所有分支。超过分支限额返回 `budget.ErrLineageBudgetExceeded`，且不入账。分支设置 `MaxReservedTokens` 时，根必须同时设置 `MaxReservedTokens`。工具调用没有分支限额，不带 lineage 的调用不受分支限额约束，`Controller.Remaining` 也不计入分支限额。未设置 `IdentityConfig.AgentID` 的 Agent 在路径中记为 `anonymous`；匹配不到任何调用的前缀不起限制作用。
+- 分支限额在同一本根账本内约束多 Agent 运行的某一条分支。`Config.LineageLimits` 是 `budget.LineageLimit` 列表：`Prefix` 是从根开始的 AgentID 路径，与 `usage.Lineage(ctx)` 比对；`MaxModelRequests`、`MaxReservedTokens`、`MaxAgentCalls` 约束该前缀下的全部调用（0 表示不限）。`MaxAgentCalls` 按子树内的 Agent 节点计数，包含前缀节点本身。兄弟分支互不影响，但根限额仍约束所有分支。超过分支限额返回 `budget.ErrLineageBudgetExceeded`，且不入账。分支设置 `MaxReservedTokens` 时，根必须同时设置 `MaxReservedTokens`。工具调用没有分支限额，不带 lineage 的调用不受分支限额约束，`Controller.Remaining` 也不计入分支限额。未设置 `IdentityConfig.AgentID` 的 Agent 在路径中记为 `anonymous`；匹配不到任何调用的前缀不起限制作用，运行结束时可调用 `Controller.UnmatchedLineage` 列出配置了但没有任何已登记调用匹配的前缀（通常是 AgentID 拼写错误）。
 - 配置随持久账本保存，在 `RootKey` 的整个生命周期内不得改变。
 - 超出请求数或工具调用次数限额时准入返回 `budget.ErrModelBudgetExceeded`；重复使用键返回 `budget.ErrReservationExists`。超过 `DeadlineUnixMilli` 后准入返回包装了 `context.DeadlineExceeded` 的错误。
 - 设置了 `MaxReservedTokens` 时，`Reserve` 返回 `budget.ErrTokenEstimateRequired`，应改用 `ReserveEstimated`。预留从不退还，无论实际用量更少、调用被取消还是进程崩溃。

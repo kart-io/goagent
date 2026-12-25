@@ -62,3 +62,4 @@ scripts/compatcheck                不计
 scripts/coveragecheck              不计
 scripts/memeval                    不计
 scripts/stabilitysoak              不计
+internal/execscope 94

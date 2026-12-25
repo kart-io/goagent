@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -65,6 +66,27 @@ func savedChain(calls map[string]usage.Owner, key string) []usage.Owner {
 	}
 	slices.Reverse(chain)
 	return chain
+}
+
+// UnmatchedLineage returns the Config.LineageLimits prefixes that no recorded
+// agent call has matched so far. A prefix that matches nothing limits nothing,
+// so a non-empty result after a run usually means a misspelled agent ID. Hosts
+// call it when a run ends; the result is in Config order and each prefix is a
+// copy.
+func (c *Controller) UnmatchedLineage(ctx context.Context) (out [][]string, err error) {
+	err = c.transaction(ctx, false, func(l *ledger) error {
+		chains := make([][]usage.Owner, 0, len(l.AgentCalls))
+		for key := range l.AgentCalls {
+			chains = append(chains, savedChain(l.AgentCalls, key))
+		}
+		for _, limit := range c.config.LineageLimits {
+			if !slices.ContainsFunc(chains, func(chain []usage.Owner) bool { return hasPrefix(chain, limit.Prefix) }) {
+				out = append(out, slices.Clone(limit.Prefix))
+			}
+		}
+		return nil
+	})
+	return
 }
 
 func lineageExceeded(prefix []string, dimension string, limit int) error {
