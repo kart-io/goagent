@@ -9,7 +9,11 @@ import (
 	"github.com/kart-io/goagent/interfaces"
 )
 
-var _ interfaces.LongTermMemory = (*Memory)(nil)
+var (
+	_ interfaces.LongTermMemory     = (*Memory)(nil)
+	_ interfaces.MemoryCacheErasure = (*Memory)(nil)
+	_ interfaces.RewindableMemory   = (*Memory)(nil)
+)
 
 // RecallPrefix returns the message prefix marking recalled memory blocks.
 func (*Memory) RecallPrefix() string { return RecallPrefix }

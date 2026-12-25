@@ -60,6 +60,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | 删除当前结果作用域的全部证据和引用表 |
 | `Offload.Stats()` | 该实例累计替换为引用的结果数 |
 | `NewCompaction(CompactionConfig)` | 校验配置、填充默认值并返回 `Compaction` |
+| `NewRequestBudget(RequestBudgetConfig)` | 请求级上下文预算：在单次请求组装点对 system、锚点、历史、记忆召回、检索证据与步骤 `PromptContexts` 统一统计并按优先级裁剪（`ContextConfig.RequestBudget`） |
 | `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | 读取会话日志的 `recall_history` 工具；必须与 `Context.SessionLog` 使用同一个 store |
 | `ResultStore` | 证据存储接口：`PutIfAbsent`、`Get`、`Release`、`PruneReleased` |
 | `NewMemoryStore()` | 并发安全的内存 `ResultStore` |
@@ -74,7 +75,7 @@ return offload.Release(ctx)
 - 限额由调用方决定。`CompactionConfig` 与 `RecallConfig` 中 0 表示不限制（`RecallConfig.CacheBytes` 为 0 表示不缓存），负值被拒绝。`CompactionConfig.MaxTokens` 为 0 时从不主动压缩；`KeepTokens` 为 0 时取 `MaxTokens/4`，因此 `MaxTokens` 为 0 时必须设置它。
 - `OffloadConfig.MaxToolResultRunes` 必须为正数。`ReadPageRunes` 为 0 时一页返回剩余全部内容。`ID`、`Version`、`Namespace` 为空时分别默认为 `offload`、`v3`、`results`；切换存储后端时须更换 `Namespace`。
 - `Offload.Reduce` 的结果只取决于对话和配置，同一对话重复调用得到逐字节相同的结果。最后一次请求（`final` 为 true）时引用会还原为原文。`MaxFinalRestoreTokens`（0 表示不限）限制还原总量：最近的结果完整还原，较早的保留首尾、中间换成省略标记，因为这一轮模型已无法再读引用。预算须够每条结果留下一个省略标记。
-- 请求因超出上下文而失败时，Builder 强制压缩一次（`Recover`，只保留最近一次交互）后重试。
+- 非持久运行中请求因超出上下文而失败时，Builder 强制压缩一次（`Recover`，只保留最近一次交互）后重试。持久运行（`durable.HasJournal(ctx)`）为保证重放意图确定性，不执行 `RequestError` 阶段的就地压缩恢复；须通过 `PreStep` 预防性压缩（`MaxTokens` 留足余量）及/或 `RequestBudget` 兜底。
 - 锚点与摘要按 `Message.Kind`（`llm.KindAnchor`、`llm.KindSummary`）识别，不看正文：`IsAnchor`、`IsSummary` 只接受带该 Kind 的 `user` 消息，用户文本即使以锚点或摘要前缀开头也按普通输入处理。这两类消息用 `AnchorMessage`、`SummaryMessage` 构造，前缀常量只用于渲染正文。`Kind` 写入会话日志，不发给 provider。默认的 `Keep` 保留用户原话时跳过 `llm.KindSummary` 的消息。
 - 目标锚点消息不进入压缩区间：不受 `KeepTokens` 限制原样保留，也不交给摘要模型。没有摘要模型时，省略说明逐条列出不同的工具错误（`{"error":...,"message":...}` 形式的结果）：工具名、参数键、错误码与错误信息前 200 字。
 - 两个组件的 `Identity()` 都涵盖 ID、版本和各项限额，并写入持久 journal；配置变更后恢复旧运行会被拒绝。`Keep` 或 `Annotate` 的行为变化时须修改 `CompactionConfig.Version`。

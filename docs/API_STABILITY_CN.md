@@ -92,5 +92,5 @@ bash scripts/check_api_compat.sh v0.55.0    # 与指定版本比较
 - [x] 面向用户的指南有英文版。
 - [x] 稳定包覆盖率持续满足 `scripts/check_coverage.sh` 的门槛。
 - [x] 第三方类型暴露已登记（见上表）。
-- [x] 只有单一实现的稳定接口已在 godoc 标注（`interfaces.LongTermMemory`、`interfaces.VectorStore`）。
+- [x] 只有单一实现的稳定接口已在 godoc 标注（`interfaces.VectorStore`）；`interfaces.LongTermMemory` 已收敛为核心召回/轮次契约并拆出可选接口 `interfaces.MemoryCacheErasure` 与 `interfaces.RewindableMemory`，且由第二个最小实现验证。注：稳定包内不设符号级实验豁免，稳定包内接口的方法集变更统一按上述破坏性变更流程处理。
 - [x] [v1.0 收缩方案](design/V1_API_CONTRACTION_PLAN.md)中的稳定包清单变化已落地（`llm/common` 移入 `llm/internal/common`，`core/durable/migrate` 降为实验性；共 24 个稳定包）。

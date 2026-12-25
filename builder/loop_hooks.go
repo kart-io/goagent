@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/observe"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -481,23 +483,52 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 	}
 	// 召回、检索证据与运行上下文只进入本步请求，不进入历史：替换消息后重新组装时再次插入。
 	withContext := func(msgs []llm.Message) ([]llm.Message, error) {
+		var ctxMsg *llm.Message
+		if len(a.config.PromptContexts) > 0 {
+			text, err := journaled(ctx, fmt.Sprintf("loop/context/%d", round), func(context.Context) (string, error) {
+				deadline, _ := ctx.Deadline()
+				return a.contextText(PromptScope{SessionID: toolspkg.SessionIDFrom(ctx), Step: round, Final: final, Deadline: deadline}), nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if text != "" {
+				m := stepContextMessage(text)
+				ctxMsg = &m
+			}
+		}
+		if a.config.RequestBudget != nil {
+			var memMsg *llm.Message
+			if slot.text != "" {
+				m := llm.UserMessage(slot.text)
+				memMsg = &m
+			}
+			budgeted := a.config.RequestBudget.Apply(contextpolicy.RequestBudgetInput{
+				Messages:      msgs,
+				Memory:        memMsg,
+				Retrieval:     evidence,
+				PromptContext: ctxMsg,
+			})
+			slot.index = budgeted.MemoryIndex
+			slot.text = budgeted.MemoryText
+			if budgeted.MemoryIndex < 0 {
+				slot.placeholder = ""
+			}
+			if len(budgeted.Manifest.Trimmed) > 0 {
+				observe.Emit(ctx, observe.Event{Type: "context_budget_trimmed", Path: "context_budget"})
+			}
+			return budgeted.Messages, nil
+		}
 		out := slices.Clone(msgs)
 		slot.index = len(out)
 		if slot.text != "" {
 			out = append(out, llm.UserMessage(slot.text))
 		}
 		out = append(out, evidence...)
-		if len(a.config.PromptContexts) == 0 {
-			return out, nil
+		if ctxMsg != nil {
+			out = append(out, *ctxMsg)
 		}
-		text, err := journaled(ctx, fmt.Sprintf("loop/context/%d", round), func(context.Context) (string, error) {
-			deadline, _ := ctx.Deadline()
-			return a.contextText(PromptScope{SessionID: toolspkg.SessionIDFrom(ctx), Step: round, Final: final, Deadline: deadline}), nil
-		})
-		if err != nil || text == "" {
-			return out, err
-		}
-		return append(out, stepContextMessage(text)), nil
+		return out, nil
 	}
 	var temp float64
 	if a.config.TemperatureSet {

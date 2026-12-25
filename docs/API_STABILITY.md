@@ -92,5 +92,5 @@ v1.0 is tagged when all of the following hold:
 - [x] User-facing guides have English versions.
 - [x] Stable package coverage stays at or above the thresholds enforced by `scripts/check_coverage.sh`.
 - [x] Third-party type exposure is registered (see above).
-- [x] Stable interfaces with a single implementation are annotated in their godoc (`interfaces.LongTermMemory`, `interfaces.VectorStore`).
+- [x] Stable interfaces with a single implementation are annotated in their godoc (`interfaces.VectorStore`); `interfaces.LongTermMemory` has been narrowed to core recall/turn methods with optional `interfaces.MemoryCacheErasure` and `interfaces.RewindableMemory` validated by a second minimal implementation. Note that there is no symbol-level exemption from `scripts/check_api_compat.sh` inside stable packages: any method-set change on an interface inside a stable package follows the breaking-change rule above.
 - [x] The stable package list changes in the [v1.0 contraction plan](design/V1_API_CONTRACTION_PLAN.md) have landed (`llm/common` moved to `llm/internal/common`, `core/durable/migrate` made experimental; 24 stable packages).

@@ -30,8 +30,10 @@ type MemoryTurnJob struct {
 // adopted reference sets are carried as opaque JSON bytes owned by the backend
 // so builder stays decoupled from any concrete memory implementation.
 //
-// LongTermMemory is experimental: *memory.Memory is its only implementation,
-// and the method set is frozen only once a second implementation exists.
+// Cache-version invalidation and physical erasure windows are split into the
+// optional MemoryCacheErasure interface, and coordinated session rewind into
+// the optional RewindableMemory interface, so minimal memory backends only
+// implement the core recall and turn lifecycle methods (K-06, K-10).
 type LongTermMemory interface {
 	// RecallPrefix returns the message prefix marking recalled memory blocks.
 	RecallPrefix() string
@@ -52,10 +54,25 @@ type LongTermMemory interface {
 	// a stable digest for durable intent placeholders (empty when no refs were
 	// adopted).
 	HydrateRecall(ctx context.Context, snapshot, refs []byte) (text string, adopted []byte, digest string, err error)
+}
+
+// MemoryCacheErasure is an optional interface implemented by LongTermMemory
+// backends that participate in model-cache invalidation and physical erasure
+// guarantees (K-06).
+type MemoryCacheErasure interface {
 	// NamespaceCacheVersions returns the erasure/rewind versions for read.
 	NamespaceCacheVersions(ctx context.Context, read [][]string) ([]MemoryNamespaceVersion, error)
 	// EraseWithin returns the physical erasure window used to validate cache TTL.
 	EraseWithin() time.Duration
 	// ErasesOnDelete reports whether memory deletes trigger cache erasure.
 	ErasesOnDelete() bool
+}
+
+// RewindableMemory is an optional interface implemented by LongTermMemory
+// backends that invalidate or re-extract memories when a session log is
+// rewound (K-10).
+type RewindableMemory interface {
+	// Rewound notifies the memory backend that sessionID was rewound to event
+	// sequence to, so derived memories from masked turns are invalidated.
+	Rewound(ctx context.Context, sessionID string, to int64) error
 }

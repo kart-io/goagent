@@ -1,0 +1,101 @@
+package contextpolicy
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/state"
+	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/llm"
+)
+
+func runeEstimate(m llm.Message) int { return len([]rune(m.Content)) }
+
+// K-16：验证请求级上下文预算的校验、分段上限、总预算优先级裁剪、锚点保留与工具对原子性。
+func TestRequestBudgetApplyAndManifest(t *testing.T) {
+	t.Run("非法配置被拒绝", func(t *testing.T) {
+		_, err := NewRequestBudget(RequestBudgetConfig{MaxTokens: 0})
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+
+		_, err = NewRequestBudget(RequestBudgetConfig{MaxTokens: 100, SectionCaps: map[ContextSegment]int{SegmentSystem: 10}})
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+
+		_, err = NewRequestBudget(RequestBudgetConfig{MaxTokens: 100, SectionCaps: map[ContextSegment]int{SegmentMemory: -1}})
+		require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+	})
+
+	t.Run("按优先级裁剪并保留 system、anchor 与最新输入，不拆散工具调用对", func(t *testing.T) {
+		b, err := NewRequestBudget(RequestBudgetConfig{
+			MaxTokens: 80,
+			Estimate:  runeEstimate,
+		})
+		require.NoError(t, err)
+
+		anchor, err := AnchorMessage(state.GoalAnchor{GoalID: "g1", Objective: "完成任务"})
+		require.NoError(t, err)
+		sys := llm.SystemMessage("系统提示")
+		oldAssistant := llm.Message{
+			Role:    constants.RoleAssistant,
+			Content: "调用旧工具1234567890",
+			ToolCalls: []llm.ToolCall{{
+				ID: "tc-old",
+				Function: struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				}{Name: "lookup", Arguments: `{}`},
+			}},
+		}
+		oldTool := llm.Message{Role: constants.RoleTool, ToolCallID: "tc-old", Content: "旧工具结果1234567890"}
+		latestUser := llm.UserMessage("最新用户问题")
+		mem := llm.UserMessage("长期记忆召回12345678901234567890")
+		ret := llm.UserMessage("检索证据123456789012345678901234567890")
+		pctx := llm.UserMessage("动态步骤上下文12345678901234567890")
+
+		out := b.Apply(RequestBudgetInput{
+			Messages:      []llm.Message{sys, anchor, oldAssistant, oldTool, latestUser},
+			Memory:        &mem,
+			Retrieval:     []llm.Message{ret},
+			PromptContext: &pctx,
+		})
+
+		require.LessOrEqual(t, out.Manifest.TotalAfter, 80)
+		require.Greater(t, out.Manifest.TotalBefore, 80)
+		require.Contains(t, out.Manifest.Trimmed, SegmentPromptContext)
+		require.Contains(t, out.Manifest.Trimmed, SegmentRetrieval)
+		// system、anchor 与最新输入必须全部保留。
+		require.Equal(t, constants.RoleSystem, out.Messages[0].Role)
+		require.True(t, IsAnchor(out.Messages[1]))
+		var foundLatest bool
+		for _, m := range out.Messages {
+			if m.Content == latestUser.Content {
+				foundLatest = true
+			}
+			// 工具调用对要么同时在，要么同时被裁掉，不能只剩孤立 tool 消息。
+			if m.Role == constants.RoleTool {
+				require.Equal(t, "tc-old", m.ToolCallID)
+			}
+		}
+		require.True(t, foundLatest)
+	})
+
+	t.Run("分段上限 SectionCaps 独立生效", func(t *testing.T) {
+		b, err := NewRequestBudget(RequestBudgetConfig{
+			MaxTokens: 1000,
+			Estimate:  runeEstimate,
+			SectionCaps: map[ContextSegment]int{
+				SegmentMemory: 5,
+			},
+		})
+		require.NoError(t, err)
+		mem := llm.UserMessage("超过五个字的记忆内容")
+		out := b.Apply(RequestBudgetInput{
+			Messages: []llm.Message{llm.UserMessage("你好")},
+			Memory:   &mem,
+		})
+		require.Equal(t, -1, out.MemoryIndex)
+		require.Empty(t, out.MemoryText)
+		require.Equal(t, []ContextSegment{SegmentMemory}, out.Manifest.Trimmed)
+	})
+}

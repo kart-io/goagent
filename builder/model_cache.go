@@ -145,10 +145,12 @@ func (b *specBuilder) validateModelCache(ctx context.Context) error {
 	}
 	_, tagged := mc.tagged()
 	m := b.config.LongTermMemory
-	ttlOverErase := func() bool { return m != nil && mc.TTL > m.EraseWithin() }
+	ce, hasCacheErasure := m.(interfaces.MemoryCacheErasure)
+	ttlOverErase := func() bool { return hasCacheErasure && mc.TTL > ce.EraseWithin() }
 	rules := append(mc.rules(), []configRule{
 		{bad: func() bool { return mc.Scope == nil && m == nil }, err: "没有可信的隔离身份：未配置长期记忆时必须提供 Scope"},
-		{bad: func() bool { return mc.Erase == EraseRequired && m != nil && !m.ErasesOnDelete() }, err: "EraseRequired 要求长期记忆配置 OnErase（用 ModelCache.Eraser()）"},
+		{bad: func() bool { return mc.Erase == EraseRequired && m != nil && !hasCacheErasure }, err: "EraseRequired 要求长期记忆实现 MemoryCacheErasure"},
+		{bad: func() bool { return mc.Erase == EraseRequired && hasCacheErasure && !ce.ErasesOnDelete() }, err: "EraseRequired 要求长期记忆配置 OnErase（用 ModelCache.Eraser()）"},
 		{bad: func() bool { return mc.Erase == EraseRequired && ttlOverErase() }, err: "EraseRequired 要求 TTL 不超过 memory.Config.EraseWithin：物理删除失败时残留时长的上限就是 TTL"},
 		{bad: func() bool { return mc.Erase == EraseAuto && !tagged }, warn: "缓存不支持按标签删除，被删内容的物理删除退回 TTL"},
 		{bad: func() bool { return mc.Erase == EraseAuto && ttlOverErase() }, warn: "TTL 超过 memory.Config.EraseWithin，被删内容可能在缓存中残留到 TTL"},
@@ -265,7 +267,11 @@ func (s *modelCacheScope) memoryVersion(ctx context.Context) ([]interfaces.Memor
 	if s.ltm == nil || len(s.read) == 0 {
 		return nil, nil
 	}
-	return s.ltm.NamespaceCacheVersions(ctx, s.read)
+	ce, ok := s.ltm.(interfaces.MemoryCacheErasure)
+	if !ok {
+		return nil, nil
+	}
+	return ce.NamespaceCacheVersions(ctx, s.read)
 }
 
 // cacheableTurn 是写入与命中共用的条件：正常结束、通过 cacheable 校验且不含 ProviderState。

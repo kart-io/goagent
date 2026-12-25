@@ -148,6 +148,10 @@ type ContextConfig struct {
 	// TrustedSources lists context sources whose content does not taint the
 	// run. Empty means every source taints; Build rejects unknown sources.
 	TrustedSources []ContextSource
+	// RequestBudget optionally bounds total estimated tokens across all
+	// assembled request sections (system, anchors, history, memory recall,
+	// retrieval evidence, and step PromptContexts) before each model call (K-16).
+	RequestBudget *contextpolicy.RequestBudget `json:"-"`
 }
 
 // ContextSource names a context source that taints the run when it supplies

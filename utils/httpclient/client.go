@@ -24,6 +24,7 @@ import (
 //
 // 封装 resty.Client，提供统一的配置和实例管理
 type Client struct {
+	mu     sync.RWMutex
 	resty  *resty.Client
 	config *Config
 }
@@ -215,6 +216,8 @@ var urlToken = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+|/[^\s"'<
 //
 //	client.R().SetHeader("key", "value").Get(url)
 func (c *Client) R() *resty.Request {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.resty.R()
 }
 
@@ -227,6 +230,8 @@ func (c *Client) Resty() *resty.Client {
 
 // SetTimeout 设置超时时间
 func (c *Client) SetTimeout(timeout time.Duration) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetTimeout(timeout)
 	c.config.Timeout = timeout
 	return c
@@ -234,6 +239,8 @@ func (c *Client) SetTimeout(timeout time.Duration) *Client {
 
 // SetRetryCount 设置重试次数
 func (c *Client) SetRetryCount(count int) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetRetryCount(count)
 	c.config.RetryCount = count
 	return c
@@ -241,6 +248,8 @@ func (c *Client) SetRetryCount(count int) *Client {
 
 // SetHeader 设置默认请求头
 func (c *Client) SetHeader(key, value string) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetHeader(key, value)
 	if c.config.Headers == nil {
 		c.config.Headers = make(map[string]string)
@@ -251,6 +260,8 @@ func (c *Client) SetHeader(key, value string) *Client {
 
 // SetHeaders 批量设置默认请求头
 func (c *Client) SetHeaders(headers map[string]string) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetHeaders(headers)
 	if c.config.Headers == nil {
 		c.config.Headers = make(map[string]string)
@@ -263,6 +274,8 @@ func (c *Client) SetHeaders(headers map[string]string) *Client {
 
 // SetBaseURL 设置基础 URL
 func (c *Client) SetBaseURL(baseURL string) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetBaseURL(baseURL)
 	c.config.BaseURL = baseURL
 	return c
@@ -270,6 +283,8 @@ func (c *Client) SetBaseURL(baseURL string) *Client {
 
 // SetDebug 设置调试模式
 func (c *Client) SetDebug(debug bool) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.resty.SetDebug(debug)
 	c.config.Debug = debug
 	return c
@@ -277,6 +292,8 @@ func (c *Client) SetDebug(debug bool) *Client {
 
 // Config 返回客户端配置（只读）
 func (c *Client) Config() *Config {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	// 返回副本以避免外部修改
 	configCopy := *c.config
 	if c.config.Headers != nil {

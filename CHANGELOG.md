@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（稳定包 `interfaces`、`builder`、`builder/contextpolicy`、`execution`、`memory`、`utils/httpclient`）：Phase 4 记忆接口收缩、回退联动与请求级上下文预算（K-06、K-07、K-10、K-11、K-13、K-14、K-16）
+
+- **`interfaces.LongTermMemory` 拆分可选接口 `MemoryCacheErasure` 与 `RewindableMemory`（K-06，稳定包 `interfaces` 破坏性变更）**：将 `NamespaceCacheVersions`、`EraseWithin`、`ErasesOnDelete` 从 `interfaces.LongTermMemory` 移入可选接口 `interfaces.MemoryCacheErasure`，并新增可选接口 `interfaces.RewindableMemory`（`Rewound(ctx, sessionID, to) error`）。`*memory.Memory` 同时实现三个接口，现有基于 `*memory.Memory` 的调用方无需修改；自定义记忆后端仅需实现 6 个核心方法即可接入 `builder.Build`（`ModelCache.Erase == EraseRequired` 时按需校验实现 `MemoryCacheErasure`）。迁移：直接调用 `LongTermMemory` 上缓存/擦除方法的调用方改为类型断言 `interfaces.MemoryCacheErasure`。
+- **会话回退与长期记忆联动（K-10）**：`execution` 新增 `RewindSession(ctx, store, mem, sessionID, to, expected)` 与 `Scope.RewindSession(ctx, mem, to, expected)`，先执行 `session.Rewind` 再同步调用 `mem.Rewound`，防止宿主漏调导致被回退轮次的记忆继续召回。
+- **请求级上下文预算（K-16）**：`builder/contextpolicy` 新增 `NewRequestBudget` / `RequestBudget`（支持总 `MaxTokens` 与按段 `SectionCaps`，按 `PromptContext -> Retrieval -> Memory -> 最早 History 原子组` 顺序裁剪，始终保留 system、目标锚点与最新输入，并输出 `ContextManifest`）；`builder.ContextConfig` 新增 `RequestBudget` 接入请求组装点，发生裁剪时发出 `context_budget_trimmed` 事件。
+- **容量压测与文档边界明确（K-07、K-11、K-13）**：在 `memory/README.md` 补充 `TestStateBenchmarkReport` 实测容量边界（默认 `MaxStateBytes=8 MiB` 约承载 5,000 条带图谱记录/命名空间）；在 `builder/contextpolicy/README{,_CN}.md` 明确持久运行不做 `RequestError` 压缩恢复；在 `execution/README{,_CN}.md` 明确插件工具配合 `NewGovernedSpec` 的标准装配方式（先注册进宿主 `Registry`）。
+- **修复缓存 HTTP 客户端并发修改数据竞争（K-14）**：`utils/httpclient.Client` 为 `R`、`Config` 及 `SetHeader`/`SetHeaders`/`SetTimeout`/`SetRetryCount`/`SetBaseURL`/`SetDebug` 加上读写锁保护，消除经 `GetOrCreateClient` 共享客户端并发改头/调试标志时的 `concurrent map writes` 与 `-race` 竞争。
+
 ### 行为变更与新增（`mcp/remote`、`a2a/remote`、`builder`、`management/adapters`、`core/observe`、`core/durable`、`workflow`、`store/memory`）：Phase 3 治理、追踪与崩溃上限收尾（G-08、G-13、G-18、G-20、G-21、O-01、O-02、D-06、D-11）
 
 - **MCP 默认不向远端外发 `Principal`（G-08，默认行为收紧）**：`mcp/remote.Tools` 默认不再将调用方 `Principal` 写入 CallTool `_meta`；需透传时由宿主显式启用 `WithPrincipalPropagation()` 或 `WithPrincipalFilter(fn)`。`PrincipalFromMeta` 文档明确标注 `_meta` 为未签名 JSON，仅在传输层已认证调用方时可信。

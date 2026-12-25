@@ -73,7 +73,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
 | `Forget(ctx, id)` / `Purge(ctx)` | 使一条记录失效 / 删除整个命名空间。记录向量在 `Index` 的 `append(ns, "#"+scope)` 下（实体在其下的 `#entity`），键形如 `ID#实例号.ContentRev#模型摘要`，`scope` 可从 `CacheVersion` 取得，据此核对遗忘后的清理 |
-| `Rewound(ctx, session, to)` | 宿主在 `session.Rewind` 后调用：有消息被遮蔽的轮次整轮失效，来自这些轮次的关系派生与实体名称删除，只被它们取代的旧记录与旧关系恢复；回退点切开一轮时为可见部分补登抽取任务；回退时仍在进行的轮次之后登记会被截断或丢弃 |
+| `Rewound(ctx, session, to)` | 宿主在 `session.Rewind` 后调用（推荐使用 `execution.RewindSession` 或 `Scope.RewindSession` 联动调用以免遗漏）：有消息被遮蔽的轮次整轮失效，来自这些轮次的关系派生与实体名称删除，只被它们取代的旧记录与旧关系恢复；回退点切开一轮时为可见部分补登抽取任务；回退时仍在进行的轮次之后登记会被截断或丢弃 |
 | `Reindex(ctx, force)` | 为缺少当前版本向量的记录与实体补写向量（`force` 时全部重写），删除过期的键；换嵌入模型或升级后运行，不写记录 |
 | `Prune(ctx)` | 按 `Retention` 删除过期、超出容量与超过保留期的失效记录，以及保留期外的已完成任务与回退标记；Worker 处理完一批任务后执行 |
 | `Enqueue` / `Job` / `DroppedJobs` | 登记抽取任务（Builder 在每轮结束登记）/ 查询任务状态，已完成的任务带统计 `Stats`（写入的记录与关系、丢弃的关系、复核不成立而降级的整理决定 `Conflicts`、模型给出不存在的 target 而降级为新增的整理决定 `InvalidTargets`）/ 因作用域切换、遗忘、回退或 state 超限而丢弃的任务数。完成记录按 `Retention.InvalidRetention` 删除，之后回放再次登记同一任务会重新调用模型抽取；登记的轮次之后发生过遗忘的任务仍按遗忘序号丢弃，被遗忘的内容不会学回 |
@@ -125,7 +125,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；失败按 `JobAttempts` 重试后标记 failed；业务拒绝（`KindRejected`，如模型按内容策略拒答）不重试，直接标记 failed。回复不是合法 JSON 时，同一次尝试内把原回复交回模型修正一次，所以每个请求在一次尝试内至多发两次；因截断（`finish_reason` 不是 `stop`）的回复不修正。
 6. 任务存于命名空间的 state，与登记它的作用域绑定：Purge 之后旧作用域的任务随之消失，处理中的任务写回时发现作用域已切换即丢弃；登记之后该命名空间发生过 Forget 的任务也丢弃，不让遗忘的内容被重新抽取。丢弃计入 `DroppedJobs`。
 
-多个 Worker 可以同时运行，同一时刻只有持锁的一个在处理。召回会读取命名空间内的全部记录，命名空间较大时用 `Retention.MaxRecords` 限制规模。
+多个 Worker 可以同时运行，同一时刻只有持锁的一个在处理。每个命名空间的记录、图谱与待处理任务存于单个按块增量提交的状态块中（默认 `MaxStateBytes` 为 8 MiB）。在 `TestStateBenchmarkReport`（真实中文 + UUID，含图谱实体/关系/社区与 3,000 条已完成作业）实测下：单命名空间 5,000 条记录解压后约 7.8–8.5 MiB（落盘 4.5–6.4 MiB），`mutate` p95 约 13.1ms、串行吞吐约 83–84/s、端到端召回热/跨实例/冷 p95 约 0.1–0.6ms / 2.0–2.3ms / 14.9–19.4ms。规模接近或超过约 5,000 条带图谱记录时，应通过 `Retention.MaxRecords` 控制命名空间容量，或按业务需求显式调大 `MaxStateBytes` 与 `StateCacheBytes`。
 
 ## Worker 回复格式
 

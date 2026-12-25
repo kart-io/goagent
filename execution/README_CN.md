@@ -76,6 +76,7 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 | `FromContext(ctx)` / `MustFromContext(ctx)` | 从 `ctx` 读回绑定的 `*Scope` |
 | `Report(ctx, err)` | 向绑定的观测器上报执行错误 |
 | `ConfigureSpec(spec, scope, agentID)` | 在 `builder.Spec` 上设置 `Identity.SessionID`、`Identity.DurableScope`、`Identity.AgentID`；不执行构建 |
+| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | 联动回退 `session.Store` 并同步通知可选的 `interfaces.RewindableMemory`，防止漏调导致已回退轮次的记忆继续被召回 |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | 返回接入 `tools.Dispatcher` 的 `builder.Spec` 和一份 `GovernanceReport` |
 | `GovernanceReport` | 创建时的快照：运行/会话/Agent ID、日志与预算模式、模型/工具额度、根超时与期限、分发治理配置 |
 
@@ -87,7 +88,7 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 - `Bind` 拒绝：nil 或已结束的 context；已绑定 Scope 或日志的 context；执行键、会话 ID、观测 RunID 或预算控制器与 Scope 冲突的 context。每次 `Bind` 使用新的宿主 context。
 - `NewScope` 不要求 `Principal`，但设置了 `Authority` 或 `Principal` 的任一字段而 `Principal.Subject` 为空时报错。`Principal` 有效时，`Bind` 调用 `interfaces.BindAuthority`：宿主 context 尚无绑定时，它成为根绑定；context 已被绑定（例如宿主中间件）时，Scope 的身份和权限必须相同或更窄，否则 `Bind` 返回 `errors.KindPermissionDenied`，其中包装 `*interfaces.AuthorityBindingError`。“更窄”指：主体、租户、环境、Agent 版本不变；角色取子集；委托链只在末尾追加；允许列表不超出父列表；拒绝列表保留父列表全部项；风险上限、过期时间和父级非空的资源范围都不比父级宽。
 - `Timeout > 0` 时追加 `context.WithTimeout`；预算通过 `budget.Bind` 绑定。
-- `NewGovernedSpec` 要求：Scope 带预算、`MaxToolCalls >= 1`、有根期限（Scope 的 `Timeout` 或预算的 `DeadlineUnixMilli`）、`Config.Principal` 有效、`DispatchConfig.Authorization` 非 nil、`MaxAdmissionConcurrency >= 1`、`MaxQueued >= 1`、客户端实现 `llm.ToolStreamClient`、至少注册一个工具。context 不是来自同一 Scope 的 `Bind` 时，模型请求和工具授权都会失败，因此调用方无法在 `context.Background()` 上另建根绑定来替换身份。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了这种新建的根绑定，宿主需要在自己的入口处完成绑定。
+- `NewGovernedSpec` 要求：Scope 带预算、`MaxToolCalls >= 1`、有根期限（Scope 的 `Timeout` 或预算的 `DeadlineUnixMilli`）、`Config.Principal` 有效、`DispatchConfig.Authorization` 非 nil、`MaxAdmissionConcurrency >= 1`、`MaxQueued >= 1`、客户端实现 `llm.ToolStreamClient`、至少注册一个工具。context 不是来自同一 Scope 的 `Bind` 时，模型请求和工具授权都会失败，因此调用方无法在 `context.Background()` 上另建根绑定来替换身份。脱离这套装配单独使用的 `tools.Dispatcher` 识别不了这种新建的根绑定，宿主需要在自己的入口处完成绑定。因 `NewGovernedSpec` 会设置 `Spec.Dispatcher`，不得再对其返回的 `Spec` 用 `plugin.Compose` 追加带工具的插件（`Spec.Tools` 与 `Spec.Dispatcher` 不能混用）；应先把插件工具注册进宿主的 `tools.Registry` 并在 `DispatchConfig.MetadataOverrides` 确认元数据后再调用 `NewGovernedSpec`。
 - 所有校验错误都是 `*errors.Error`，错误类别为 `errors.KindInvalidConfig` 或 `errors.KindInvalidInput`；`Bind` 中的身份与权限冲突使用 `errors.KindPermissionDenied`。
 
 ## 另见
