@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -337,7 +338,7 @@ func TestTaintLabelsUntrustedRejectedOutput(t *testing.T) {
 			require.Equal(t, "remote_fetch", out.Labels[labelTool], "attempt %d", attempt)
 			require.Equal(t, []string{"source:mcp", "tool:remote_fetch"}, u.TaintedBy(), "attempt %d", attempt)
 
-			writeOut, err := modelCall(ctx, d, "write", &interfaces.ToolInput{Args: map[string]any{"cmd": "y"}})
+			writeOut, err := modelCall(ctx, d, "write", &interfaces.ToolInput{CallID: fmt.Sprintf("c-write-%d", attempt), Args: map[string]any{"cmd": "y"}})
 			requireRejected(t, writeOut, err, "the user denied write")
 		}
 		require.EqualValues(t, 1, remoteCalls.Load(), "第二次应从日志回放")

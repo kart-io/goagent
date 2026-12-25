@@ -46,7 +46,7 @@ func NewFileStore(dir string, opts ...FileStoreOption) (*FileStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(path, 0o700); err != nil {
+	if err = mkdirAllSync(path); err != nil {
 		return nil, err
 	}
 	s := &FileStore{dir: path, clock: interfaces.SystemClock()}
@@ -362,7 +362,7 @@ func pruneScope(ctx context.Context, dir, path string, cutoff time.Time) (err er
 func lockGate(ctx context.Context, path string, shared, create bool) (*flock.Flock, error) {
 	flag := os.O_RDONLY
 	if create {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := mkdirAllSync(filepath.Dir(path)); err != nil {
 			return nil, err
 		}
 		flag |= os.O_CREATE
@@ -444,6 +444,22 @@ func writeTombstone(path string) error {
 	return dir.Sync()
 }
 
+// mkdirAllSync 创建目录并在新创建时 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
+func mkdirAllSync(dir string) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	parent, err := os.Open(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	return parent.Sync()
+}
+
 // enter 在闸门上持共享锁并确认作用域未删除，返回的函数释放该锁。
 func (s *fileScope) enter(ctx context.Context) (func() error, error) {
 	gate, err := lockGate(ctx, s.gate, true, true)
@@ -455,7 +471,7 @@ func (s *fileScope) enter(ctx context.Context) (func() error, error) {
 		err = ErrScopeRemoved
 	}
 	if err == nil {
-		err = os.MkdirAll(s.files.dir, 0o700)
+		err = mkdirAllSync(s.files.dir)
 	}
 	if err != nil {
 		return nil, errors.Join(err, gate.Close())

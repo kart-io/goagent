@@ -260,6 +260,14 @@ func (e *AuthorityBindingError) Error() string {
 	return "interfaces: authority binding rejected: " + e.Field + " " + e.Reason
 }
 
+// ErrorKindName classifies authority binding rejection as permission_denied
+// without importing the errors package from Layer 0 interfaces (G-23).
+func (*AuthorityBindingError) ErrorKindName() string { return "permission_denied" }
+
+// IsFault implements errors.Fault, reporting that an authority binding
+// rejection is an expected caller/policy denial rather than a system fault.
+func (*AuthorityBindingError) IsFault() bool { return false }
+
 type authorityBinding struct {
 	principal Principal
 	scope     AuthorityScope

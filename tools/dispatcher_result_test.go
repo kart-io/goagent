@@ -39,10 +39,13 @@ func TestDispatcherOnResultFreshAndReplay(t *testing.T) {
 		return &interfaces.ToolOutput{Success: true, Result: map[string]any{"id": in.Args["id"], "score": 7}}, nil
 	})
 	var results []DispatchResult
-	d := argDispatcher(t, DispatchConfig{OnResult: func(_ context.Context, r DispatchResult) error {
-		results = append(results, r)
-		return nil
-	}}, tool)
+	d := argDispatcher(t, DispatchConfig{
+		MetadataOverrides: map[string]MetadataOverride{"lookup": {Danger: interfaces.DangerLow, ReadOnly: true}},
+		OnResult: func(_ context.Context, r DispatchResult) error {
+			results = append(results, r)
+			return nil
+		},
+	}, tool)
 	for range 2 {
 		out, err := d.Invoke(ctx, ToolRequest{Name: "lookup", Input: callInput("a", "c1")})
 		require.NoError(t, err)

@@ -11,27 +11,51 @@ import (
 )
 
 // DistributedTracer 分布式追踪器
-type DistributedTracer struct{}
+type DistributedTracer struct {
+	tp         trace.TracerProvider
+	propagator propagation.TextMapPropagator
+}
 
-// NewDistributedTracer 创建分布式追踪器
+// NewDistributedTracer 创建分布式追踪器（未显式注入时回落到全局 TracerProvider；
+// 全局 TextMapPropagator 未配置时回落到 W3C TraceContext，避免注入出空头）（O-03）。
 func NewDistributedTracer() *DistributedTracer {
 	return &DistributedTracer{}
 }
 
+// NewDistributedTracerWith creates a DistributedTracer wired directly to tp and
+// propagator (for example TelemetryProvider.TracerProvider() and
+// propagation.TraceContext{}) without requiring global otel registration (O-03).
+func NewDistributedTracerWith(tp trace.TracerProvider, propagator propagation.TextMapPropagator) *DistributedTracer {
+	return &DistributedTracer{tp: tp, propagator: propagator}
+}
+
 // otel 全局对象一旦被显式设置就不再委托，构造时取到的旧值会屏蔽之后安装的实现，所以每次调用时再取。
 func (t *DistributedTracer) tracer() trace.Tracer {
+	if t != nil && t.tp != nil {
+		return t.tp.Tracer("distributed-agent")
+	}
 	return otel.Tracer("distributed-agent")
+}
+
+func (t *DistributedTracer) textMapPropagator() propagation.TextMapPropagator {
+	if t != nil && t.propagator != nil {
+		return t.propagator
+	}
+	if p := otel.GetTextMapPropagator(); p != nil && len(p.Fields()) > 0 {
+		return p
+	}
+	return propagation.TraceContext{}
 }
 
 // InjectContext 注入上下文到 carrier
 func (t *DistributedTracer) InjectContext(ctx context.Context, carrier propagation.TextMapCarrier) error {
-	otel.GetTextMapPropagator().Inject(ctx, carrier)
+	t.textMapPropagator().Inject(ctx, carrier)
 	return nil
 }
 
 // ExtractContext 从 carrier 提取上下文
 func (t *DistributedTracer) ExtractContext(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
-	return otel.GetTextMapPropagator().Extract(ctx, carrier)
+	return t.textMapPropagator().Extract(ctx, carrier)
 }
 
 // StartRemoteSpan 开始远程 Span

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复与改进（`interfaces`、`tools`、`core/durable`、`core/session`、`core/taskspace`、`observability`）：P3 边界项加固（G-23、G-24、D-08、D-12、D-13、O-03）
+
+- **`AuthorityBindingError` 归类为权限拒绝且非系统故障（G-23）**：`interfaces.AuthorityBindingError` 实现 `errors.Kinded`（`KindPermissionDenied`）与 `errors.Fault`（`false`），避免直接调用 `BindAuthority` 或 `multiagent` 隔离返回该错误时误计为 `internal` 系统故障。
+- **持久上下文中非只读工具缺 `CallID` 直接拒绝（G-24）**：`tools.Dispatcher` 在 `durable.HasJournal(ctx)` 为真且工具非只读时，拒绝 `CallID == ""` 的调用（返回 `KindInvalidInput`），避免多次写调用共用同一父执行键导致下游去重吞写。
+- **持久化目录 fsync、提交超时上限与命名锁文件清理（D-08、D-12、D-13）**：`core/durable.FileStore` 新建目录后 `fsync` 父目录；`core/taskspace` 脱离取消后的提交与确认重读套用 `constants.DurableCompletionSaveTimeout`；`core/session.FileStore.Delete` 逐个加锁并清理该会话的命名锁文件（`<digest(id)>.*.lock`）。
+- **`TelemetryProvider` 与 `DistributedTracer` 显式衔接（O-03）**：`TelemetryProvider` 新增 `TracerProvider()` 访问器，`observability` 新增 `NewDistributedTracerWith(tp, propagator)` 支持无全局状态的显式注入，且默认 `DistributedTracer` 在未安装全局 propagator 时回退到 W3C `TraceContext`。
+
 ### 破坏性变更（稳定包 `interfaces`、`builder`、`builder/contextpolicy`、`execution`、`memory`、`utils/httpclient`）：Phase 4 记忆接口收缩、回退联动与请求级上下文预算（K-06、K-07、K-10、K-11、K-13、K-14、K-16）
 
 - **`interfaces.LongTermMemory` 拆分可选接口 `MemoryCacheErasure` 与 `RewindableMemory`（K-06，稳定包 `interfaces` 破坏性变更）**：将 `NamespaceCacheVersions`、`EraseWithin`、`ErasesOnDelete` 从 `interfaces.LongTermMemory` 移入可选接口 `interfaces.MemoryCacheErasure`，并新增可选接口 `interfaces.RewindableMemory`（`Rewound(ctx, sessionID, to) error`）。`*memory.Memory` 同时实现三个接口，现有基于 `*memory.Memory` 的调用方无需修改；自定义记忆后端仅需实现 6 个核心方法即可接入 `builder.Build`（`ModelCache.Erase == EraseRequired` 时按需校验实现 `MemoryCacheErasure`）。迁移：直接调用 `LongTermMemory` 上缓存/擦除方法的调用方改为类型断言 `interfaces.MemoryCacheErasure`。

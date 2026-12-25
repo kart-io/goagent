@@ -113,3 +113,30 @@ func TestDistributedTracerUsesPropagatorInstalledLater(t *testing.T) {
 	require.NoError(t, tr.InjectContext(ctx, carrier))
 	assert.NotEmpty(t, carrier.Get("traceparent"), "构造之后安装的 propagator 也应生效")
 }
+
+// O-03：TelemetryProvider 暴露 TracerProvider()，且 DistributedTracer 支持无全局状态的显式注入与默认 TraceContext 回落。
+func TestDistributedTracerWithInjectedProviderAndDefaultTraceContext(t *testing.T) {
+	// 即使全局未安装 TextMapPropagator，默认 DistributedTracer 也应回退到 W3C TraceContext。
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	provider := &TelemetryProvider{tracerProvider: tp}
+	require.Equal(t, tp, provider.TracerProvider())
+
+	dt := NewDistributedTracerWith(provider.TracerProvider(), nil)
+	ctx, span := provider.GetTracer("caller").Start(context.Background(), "parent")
+	carrier := NewMessageCarrier(nil)
+	require.NoError(t, dt.InjectContext(ctx, carrier))
+	require.NotEmpty(t, carrier.Get("traceparent"), "未安装全局 propagator 时也应注入 traceparent")
+
+	_, child := dt.StartRemoteSpan(context.Background(), "child", carrier)
+	child.End()
+	span.End()
+
+	ended := rec.Ended()
+	require.Len(t, ended, 2)
+	assert.Equal(t, span.SpanContext().TraceID(), ended[0].SpanContext().TraceID())
+	assert.Equal(t, span.SpanContext().SpanID(), ended[0].Parent().SpanID())
+}

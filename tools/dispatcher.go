@@ -518,6 +518,9 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	}
 	var extraTaints []string
 	if input.CallID == "" {
+		if durable.HasJournal(ctx) && ((admitted != nil && !admitted.entry.metadata.ReadOnly) || !entry.metadata.ReadOnly) {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: durable execution of non-read-only tool requires CallID", req.Name)
+		}
 		out, extraTaints, err = runOnce(ectx, admitted)
 	} else {
 		out, writeback, replayed, extraTaints, err = d.invokeDurable(ctx, ectx, ms, entry, input, admitted, argResult, recoverArgs, releaseWriteback, emit, runOnce)
@@ -562,6 +565,9 @@ func (d *Dispatcher) prepareCallInput(ctx context.Context, req ToolRequest) (con
 	// 宿主输入键可以在原 ctx 没有执行键时启用日志，因此也校验最终绑定。
 	if err := checkDurableBudget(ctx, req.Name); err != nil {
 		return ctx, dispatchEntry{}, interfaces.ToolInput{}, err
+	}
+	if input.CallID == "" && durable.HasJournal(ctx) && !entry.metadata.ReadOnly {
+		return ctx, dispatchEntry{}, interfaces.ToolInput{}, agentErrors.Newf(agentErrors.KindInvalidInput, "tool %q: durable execution of non-read-only tool requires CallID", req.Name)
 	}
 	return ctx, entry, input, nil
 }

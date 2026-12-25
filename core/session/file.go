@@ -446,8 +446,35 @@ func (s *FileStore) Delete(ctx context.Context, id string) (err error) {
 	var removeErr error
 	if runtime.GOOS != "windows" {
 		removeErr = ignoreNotExist(os.Remove(s.path(id) + ".lock"))
+		removeErr = errors.Join(removeErr, s.removeNamedLocks(ctx, id))
 	}
 	return errors.Join(removeErr, syncDir(s.dir))
+}
+
+// removeNamedLocks 逐个加锁后清理该会话的所有命名锁文件（<digest(id)>.*.lock），
+// 避免删除会话后目录中长期残留命名锁文件（D-13）。
+func (s *FileStore) removeNamedLocks(ctx context.Context, id string) error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	prefix := digest(id) + "."
+	var removeErr error
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		lockPath := filepath.Join(s.dir, name)
+		unlock, err := lockFile(ctx, lockPath)
+		if err != nil {
+			removeErr = errors.Join(removeErr, err)
+			continue
+		}
+		rmErr := ignoreNotExist(os.Remove(lockPath))
+		removeErr = errors.Join(removeErr, rmErr, unlock())
+	}
+	return removeErr
 }
 
 // List implements Store.

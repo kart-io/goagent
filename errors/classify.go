@@ -149,6 +149,7 @@ func isNilError(err error) bool {
 var (
 	semanticTypes = []reflect.Type{
 		reflect.TypeFor[error](), reflect.TypeFor[Fault](), reflect.TypeFor[Kinded](),
+		reflect.TypeFor[interface{ ErrorKindName() string }](),
 		reflect.TypeFor[Retryable](), reflect.TypeFor[Public](), reflect.TypeFor[ModelVisible](),
 	}
 	embedCache sync.Map // reflect.Type -> [][]int
@@ -242,6 +243,11 @@ func publicNode(err error) bool {
 func nodeKind(err error) (Kind, bool) {
 	if k, ok := err.(Kinded); ok {
 		if kind := k.ErrorKind(); kind != "" {
+			return kind, true
+		}
+	}
+	if k, ok := err.(interface{ ErrorKindName() string }); ok {
+		if kind := Kind(k.ErrorKindName()); kind != "" {
 			return kind, true
 		}
 	}

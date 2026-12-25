@@ -297,11 +297,17 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 		writes = append(writes, durable.Write{ID: w.id, Snapshot: snap})
 	}
 	// 开始提交后不再受调用方取消影响：文件后端在 rename 前才检查 ctx，取消落在提交与应用之间会让调用方无法判断是否已写入。
-	// 因此提交与重读都脱离取消；取消只在获取锁与加载阶段生效。
-	if err := st.SaveAll(context.WithoutCancel(ctx), writes...); err != nil {
+	// 因此提交与重读都脱离取消，同时用 DurableCompletionSaveTimeout 限制上限，防止后端挂起导致永久阻塞（D-12）。
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+	err = st.SaveAll(saveCtx, writes...)
+	saveCancel()
+	if err != nil {
 		// 提交结果可能未知（如连接中断）：重读条目，已写入则视为成功，否则把原错误交给调用方重试。
 		var again entryRecord
-		if _, loadErr := load(context.WithoutCancel(ctx), st, id, &again); loadErr == nil &&
+		loadCtx, loadCancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+		_, loadErr := load(loadCtx, st, id, &again)
+		loadCancel()
+		if loadErr == nil &&
 			again.Entry.Version == result.Version && again.Entry.Digest == digest {
 			return result, nil
 		}

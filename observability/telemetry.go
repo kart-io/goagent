@@ -194,6 +194,16 @@ func (p *TelemetryProvider) createOTLPExporter() (sdktrace.SpanExporter, error) 
 	return exporter, nil
 }
 
+// TracerProvider returns the underlying OpenTelemetry TracerProvider so hosts
+// can install it globally or inject it into DistributedTracer without relying
+// on package globals (O-03). Returns a no-op provider when tracing is disabled.
+func (p *TelemetryProvider) TracerProvider() trace.TracerProvider {
+	if p == nil || p.tracerProvider == nil {
+		return noop.NewTracerProvider()
+	}
+	return p.tracerProvider
+}
+
 // GetTracer 获取 Tracer
 func (p *TelemetryProvider) GetTracer(name string) trace.Tracer {
 	if p.tracerProvider == nil {
