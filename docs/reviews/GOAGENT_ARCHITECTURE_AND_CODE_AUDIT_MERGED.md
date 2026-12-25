@@ -1227,7 +1227,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-06 并行写成员与并发 run 共享一个目录
-- 级别/状态/类别：P2 · 已确认（读码）· 演进建议
+- 级别/状态/类别：P2 · 已确认（读码）· 演进建议；**当前代码状态：已文档化边界（goagent-harness `40f6940c`，PR #17：`planning` README 写明单仓单写 run；任务级 worktree 未实现）**
 - 模块：harness `preset`、`planning`
 - 代码证据：`preset/planning.go:158,208` 要求 Root 相同；`ready.go:205` 资源声明只在本波次比较
 - 设计预期：声明不冲突即可并行
