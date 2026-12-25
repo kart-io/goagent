@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-25
+
 ### 修复与文档对齐（`llm`、`errors`、`scripts`、`docs`）：零值 `ProviderError` 防 panic、`MarkModelArgument` 不原地修改哨兵与文档/脚本一致性（K-19、E-06、E-01、E-02、G-10、G-14、K-08）
 
 - **零值与 nil `llm.ProviderError` 调用 `Error()` / `Unwrap()` 不再 panic（K-19）**：`ProviderError.Error()` 在 `e == nil || e.Err == nil` 时返回 `"provider error"`，`Unwrap()` 在 `e == nil` 时返回 `nil`。
@@ -3003,7 +3005,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.81.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.82.0...HEAD
+[0.82.0]: https://github.com/kart-io/goagent/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/kart-io/goagent/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/kart-io/goagent/compare/v0.79.2...v0.80.0
 [0.79.2]: https://github.com/kart-io/goagent/compare/v0.79.1...v0.79.2
