@@ -16,15 +16,15 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
-// 调用方取消后已落定的分支保留结果；恢复时放宽 Completion，未启动的分支不会再跑。
-// 这是「Completion 不进计划摘要」的直接后果，本测试固定该行为，调整设计时须同步修改。
-func TestDurableParallelRelaxedCompletionSkipsUnstartedBranches(t *testing.T) {
+// 调用方取消后已落定的分支保留结果；恢复时放宽 Completion 默认被拒绝，
+// 宿主以 MigrationCompatible 规则明确放行后，未启动的分支不会再跑。
+func TestDurableParallelRelaxedCompletionNeedsMigrationRule(t *testing.T) {
 	store := newStore(t)
 	calls := map[string]int{}
 	callerCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	build := func(c workflow.Completion) *workflow.DurableGraph[int] {
+	build := func(c workflow.Completion, opts ...workflow.DurableOption[int]) *workflow.DurableGraph[int] {
 		g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
 		require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
 			Branches: []workflow.Branch[int]{
@@ -40,7 +40,7 @@ func TestDurableParallelRelaxedCompletionSkipsUnstartedBranches(t *testing.T) {
 		}))
 		require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
 		require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
-		run, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: store, Version: "v1"})
+		run, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: store, Version: "v1"}, opts...)
 		require.NoError(t, err)
 		return run
 	}
@@ -49,7 +49,17 @@ func TestDurableParallelRelaxedCompletionSkipsUnstartedBranches(t *testing.T) {
 	require.Error(t, err, "分支 b 取消调用方后本次运行必须中断")
 	require.Equal(t, map[string]int{"a": 1, "b": 1}, calls, "c 尚未启动")
 
-	done, err := build(workflow.Completion{Mode: workflow.CompleteAny}).Run(context.Background(), "relax", 999, "")
+	old, err := store.Load(context.Background(), "relax")
+	require.NoError(t, err)
+
+	_, err = build(workflow.Completion{Mode: workflow.CompleteAny}).Run(context.Background(), "relax", 999, "")
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), "未声明迁移规则时拒绝旧检查点")
+	require.Equal(t, map[string]int{"a": 1, "b": 1}, calls)
+
+	allow := workflow.WithMigrationPolicy(workflow.MigrationPolicy[int]{Rules: []workflow.MigrationRule[int]{
+		{FromVersion: "v1", FromPlan: old.Plan, Kind: workflow.MigrationCompatible},
+	}})
+	done, err := build(workflow.Completion{Mode: workflow.CompleteAny}, allow).Run(context.Background(), "relax", 999, "")
 	require.NoError(t, err)
 	require.True(t, done.Done)
 	require.Equal(t, 11, done.State, "只有 a 的已保存结果参与合并")
@@ -265,4 +275,51 @@ func TestDurableGraphMigrationBreakingRefusesParallelCheckpoint(t *testing.T) {
 	cp, err := store.Load(context.Background(), "par-mig")
 	require.NoError(t, err)
 	require.Equal(t, "v1", cp.Version)
+}
+
+func planOf(t *testing.T, c workflow.Completion) string {
+	t.Helper()
+	ctx := context.Background()
+	store := newStore(t)
+	g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
+	require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
+		Branches: []workflow.Branch[int]{
+			{Name: "a", Run: func(_ context.Context, n int) (int, error) { return n, nil }},
+			{Name: "b", Run: func(_ context.Context, n int) (int, error) { return n, nil }},
+		},
+		Clone: func(n int) int { return n }, Merge: sumBranches, Completion: c,
+	}))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
+	require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
+	run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1", ApprovalNodes: []string{"fork"}})
+	require.NoError(t, err)
+	_, err = run.Run(ctx, "plan", 1, "")
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
+	cp, err := store.Load(ctx, "plan")
+	require.NoError(t, err)
+	return cp.Plan
+}
+
+// 零值 Completion 不改变计划摘要，引入该字段前保存的检查点仍可恢复；任何非零策略都会改变摘要。
+func TestDurablePlanCoversNonZeroCompletionOnly(t *testing.T) {
+	// 取自改动前（HEAD）的实现对同一图的计算结果。
+	const legacyDefaultPlan = "2531dca3777c0b13907fbd6efc6cd6aa22dd3e88fa63d00c57c4ec02e4b2c499"
+	zero := planOf(t, workflow.Completion{})
+	require.Equal(t, legacyDefaultPlan, zero, "默认策略的计划摘要必须与引入 Completion 前一致")
+
+	seen := map[string]string{"zero": zero}
+	for name, c := range map[string]workflow.Completion{
+		"any":         {Mode: workflow.CompleteAny},
+		"quorum":      {Mode: workflow.CompleteQuorum, N: 1},
+		"isolate":     {OnBranchError: workflow.BranchIsolate},
+		"any+isolate": {Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate},
+		"quorum2+iso": {Mode: workflow.CompleteQuorum, N: 2, OnBranchError: workflow.BranchIsolate},
+	} {
+		plan := planOf(t, c)
+		for other, p := range seen {
+			require.NotEqual(t, p, plan, "%s 与 %s 的计划摘要不应相同", name, other)
+		}
+		require.Equal(t, plan, planOf(t, c), "同一策略的摘要必须稳定")
+		seen[name] = plan
+	}
 }

@@ -172,9 +172,14 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 		branches[name] = slices.Sorted(maps.Keys(branch.targets))
 	}
 	parallel := map[string][]string{}
+	// 只收录非零值策略：默认策略（全部成功、失败即取消）的摘要与引入本字段前一致，在途运行不受影响。
+	completions := map[string]Completion{}
 	for name, cfg := range graph.parallel {
 		for _, branch := range cfg.Branches {
 			parallel[name] = append(parallel[name], branch.Name)
+		}
+		if cfg.Completion != (Completion{}) {
+			completions[name] = cfg.Completion
 		}
 	}
 	descriptor := struct {
@@ -185,10 +190,11 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 		Edges        map[string]string
 		Branches     map[string][]string
 		Approvals    map[string]bool
-		Parallel     map[string][]string `json:",omitempty"`
-		StateVersion string              `json:",omitempty"`
-		Components   map[string]string   `json:",omitempty"`
-	}{GraphFormatVersion, cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, cfg.StateVersion, components}
+		Parallel     map[string][]string   `json:",omitempty"`
+		Completions  map[string]Completion `json:",omitempty"`
+		StateVersion string                `json:",omitempty"`
+		Components   map[string]string     `json:",omitempty"`
+	}{GraphFormatVersion, cfg.Version, graph.config, slices.Sorted(maps.Keys(graph.nodes)), graph.edges, branches, approvals, parallel, completions, cfg.StateVersion, components}
 	d := &DurableGraph[T]{graph: graph, store: cfg.Store, version: cfg.Version, plan: graphDigest(descriptor), stateVersion: cfg.StateVersion, components: components, approvals: approvals, maxNodeAttempts: cfg.MaxNodeAttempts}
 	for _, opt := range opts {
 		if opt != nil {

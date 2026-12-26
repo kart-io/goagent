@@ -144,7 +144,7 @@ if errors.Is(err, durable.ErrApprovalRequired) {
 // On success snapshot.Done=true, and the final business state is in snapshot.State.
 ```
 
-State must round-trip losslessly through JSON; use named structs to avoid losing concrete types in interface fields. Recovery ignores a new initialState. Changes to node code, state structure, or business policy require bumping `Version`; changes to nodes, edges, candidate routes, execution budgets, and approval configuration automatically cause a plan fingerprint mismatch and old checkpoints are rejected.
+State must round-trip losslessly through JSON; use named structs to avoid losing concrete types in interface fields. Recovery ignores a new initialState. Changes to node code, state structure, or business policy require bumping `Version`; changes to nodes, edges, candidate routes, execution budgets, approval configuration, and a parallel node's non-zero `Completion` automatically cause a plan fingerprint mismatch and old checkpoints are rejected.
 
 The intent is persisted before execution, the output is saved after the node succeeds, and the next route is saved separately. Therefore a routing failure does not re-run an already saved node. Routers must be side-effect free, since they may be replayed after a crash; modifications a Router makes to its input are not saved. `MaxSteps` accumulates across restarts. The approval key is bound to the run, the versioned plan, and the specific node visit, and each loop iteration uses a different key; it is not an authentication credential.
 

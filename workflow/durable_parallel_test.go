@@ -685,27 +685,28 @@ func TestDurableParallelMergeSeesRestoredFailure(t *testing.T) {
 	})
 }
 
-// Completion 不进计划摘要：节点失败后改策略仍可恢复，新尝试按新策略判定已保存的分支结果。
+// Completion 纳入计划摘要：节点失败后改策略默认被拒绝；宿主以 MigrationCompatible 规则放行后，新尝试按新策略判定已保存的分支结果。
 func TestDurableParallelCompletionChangeOnResume(t *testing.T) {
 	isolateAll := workflow.Completion{OnBranchError: workflow.BranchIsolate}
 	tests := []struct {
-		name      string
-		before    workflow.Completion
-		after     workflow.Completion
-		wantCalls map[string]int
-		wantState int
+		name        string
+		before      workflow.Completion
+		after       workflow.Completion
+		callsBefore map[string]int
+		wantCalls   map[string]int
+		wantState   int
 	}{
 		// b 的成功已保存，Any 立即满足；a 不再重跑。
-		{"All 改 Any", isolateAll, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 1, "b": 1}, 12},
+		{"All 改 Any", isolateAll, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 1, "b": 1}, map[string]int{"a": 1, "b": 1}, 12},
 		// FailFast 下 a 失败后 b 被取消且未落盘，改为 Any 后新尝试重跑 a 与 b。
-		{"FailFast 改 Any 隔离", workflow.Completion{}, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 2, "b": 1}, 12},
+		{"FailFast 改 Any 隔离", workflow.Completion{}, workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate}, map[string]int{"a": 1}, map[string]int{"a": 2, "b": 1}, 12},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newStore(t)
 			calls := map[string]int{}
-			build := func(c workflow.Completion) *workflow.DurableGraph[int] {
+			build := func(c workflow.Completion, opts ...workflow.DurableOption[int]) *workflow.DurableGraph[int] {
 				g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 1})
 				require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
 					Branches: []workflow.Branch[int]{
@@ -716,13 +717,25 @@ func TestDurableParallelCompletionChangeOnResume(t *testing.T) {
 				}))
 				require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
 				require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
-				run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
+				run, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"}, opts...)
 				require.NoError(t, err)
 				return run
 			}
 			_, err := build(tt.before).Run(ctx, "completion", 10, "")
 			require.ErrorContains(t, err, "a unavailable")
-			done, err := build(tt.after).Run(ctx, "completion", 999, "")
+			old, err := store.Load(ctx, "completion")
+			require.NoError(t, err)
+
+			// 未声明迁移规则：旧检查点被拒绝，不执行任何分支。
+			_, err = build(tt.after).Run(ctx, "completion", 999, "")
+			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+			require.Equal(t, tt.callsBefore, calls)
+
+			// 宿主声明兼容迁移并固定旧计划摘要后放行。
+			allow := workflow.WithMigrationPolicy(workflow.MigrationPolicy[int]{Rules: []workflow.MigrationRule[int]{
+				{FromVersion: "v1", FromPlan: old.Plan, Kind: workflow.MigrationCompatible},
+			}})
+			done, err := build(tt.after, allow).Run(ctx, "completion", 999, "")
 			require.NoError(t, err)
 			require.True(t, done.Done)
 			require.Equal(t, tt.wantState, done.State)

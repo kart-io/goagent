@@ -24,10 +24,11 @@ type Branch[T any] struct {
 // failure. Merge runs only when the node succeeds, and receives one result per
 // branch in registration order, including failed and canceled ones, so a
 // partial failure must be written into its output by Merge. A durable graph's
-// plan digest covers branch names but not Completion, so changing Completion
-// does not block recovery: a resumed node judges its saved branch results under
-// the new policy and reruns branches that have no saved result, so their
-// external effects must be idempotent.
+// plan digest covers branch names and any non-zero Completion, so changing
+// Completion rejects old checkpoints. A host that accepts judging the saved
+// branch results under the new policy declares a MigrationCompatible rule
+// (pin FromPlan to the old digest); branches without a saved result then rerun,
+// so their external effects must be idempotent.
 type ParallelConfig[T any] struct {
 	Branches   []Branch[T]
 	Clone      func(T) T

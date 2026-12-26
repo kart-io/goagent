@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 并行节点的 `Completion` 纳入计划摘要
+
+- **破坏性（仅限非默认策略的在途运行）**：`workflow.DurableGraph` 的计划摘要现在包含并行节点的非零值 `Completion`。此前修改 `Completion` 不阻止恢复，恢复时会静默按新策略判定已保存的分支结果（例如 `CompleteAll` 改 `CompleteAny` 后，调用方取消时从未启动的分支被直接跳过），与「意图改变时以错误结束」的约定不一致。零值（`CompleteAll` + `BranchFailFast`）不进摘要，默认策略的计划摘要与此前逐字节一致，对应的在途运行不受影响。
+- 迁移：使用非默认 `Completion` 且有在途运行的宿主，升级后这些运行会因计划不匹配被拒绝；用旧版本构造参数跑完，或声明 `MigrationCompatible` 规则（`FromVersion` 为当前版本，`FromPlan` 固定旧摘要，可由 `Manifest` 或 `store.Load` 取得）放行。需要改策略的在途运行同理。无 API 签名变化，`check_api_compat.sh` 通过。
+- 测试：`TestDurableParallelCompletionChangeOnResume` 改为先断言未声明规则时被拒绝、声明规则后按新策略恢复；新增 `TestDurablePlanCoversNonZeroCompletionOnly`，用改动前实现算出的摘要固定「默认策略摘要不变」。
+
 ### 基于 `observe.Observer` 的 Prometheus 指标（O-04）
 
 - 新增 `observability.ObserverMetrics` 与 `NewObserverMetrics(prometheus.Registerer)`：把已有的执行事件汇总成 `goagent_calls_total`、`goagent_call_duration_seconds`、`goagent_inflight`、`goagent_model_tokens_total`、`goagent_events_total`、`goagent_events_dropped_total`。注册表由宿主提供，重复注册返回错误；标签值有界（每个标签最多 128 个值，超出合并为 `other`），不含运行、会话与调用标识。仅新增 API。
