@@ -13,9 +13,13 @@ const maxSharedNamespaces = 4
 
 type sharedKey struct{}
 
-// withSharedNamespaces 把宿主当前授权的只读共享命名空间放进 context，须与 WithNamespace 同用。
+// WithSharedNamespaces adds read-only shared namespaces to ctx for recall; it must be used together with WithNamespace.
+// A turn that reads shared namespaces extracts only user messages, and the model's memory_save, memory_replace and
+// memory_forget calls are rejected; writes, forgets, extraction and access tracking stay on the write namespace.
+// The host owns authorization and passes the current grants on every call; at most four shared namespaces are allowed.
+// 把宿主当前授权的只读共享命名空间放进 context，须与 WithNamespace 同用。
 // 共享命名空间只参与召回：写入、遗忘、抽取与访问追踪只作用于写命名空间。
-func withSharedNamespaces(ctx context.Context, shared ...[]string) context.Context {
+func WithSharedNamespaces(ctx context.Context, shared ...[]string) context.Context {
 	cp := make([][]string, len(shared))
 	for i, ns := range shared {
 		cp[i] = slices.Clone(ns)

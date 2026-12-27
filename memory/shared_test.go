@@ -34,7 +34,7 @@ func TestWithSharedValidates(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMemory(t, Config{})
-			ctx := withSharedNamespaces(WithNamespace(context.Background(), wsW...), tc.shared...)
+			ctx := WithSharedNamespaces(WithNamespace(context.Background(), wsW...), tc.shared...)
 			turn, err := m.Turn(ctx)
 			if tc.ok {
 				require.NoError(t, err)
@@ -56,10 +56,10 @@ func TestEffectiveReadIntersectsCurrentGrant(t *testing.T) {
 		ctx  context.Context
 		want [][]string
 	}{
-		{"授权不变", withSharedNamespaces(base, wsS1, wsS2), [][]string{wsW, wsS1, wsS2}},
-		{"撤销一个", withSharedNamespaces(base, wsS2), [][]string{wsW, wsS2}},
+		{"授权不变", WithSharedNamespaces(base, wsS1, wsS2), [][]string{wsW, wsS1, wsS2}},
+		{"撤销一个", WithSharedNamespaces(base, wsS2), [][]string{wsW, wsS2}},
 		{"全部撤销", base, [][]string{wsW}},
-		{"新增授权不进入已开始的轮次", withSharedNamespaces(base, wsS1, wsS2, []string{"t1", "shared", "new"}), [][]string{wsW, wsS1, wsS2}},
+		{"新增授权不进入已开始的轮次", WithSharedNamespaces(base, wsS1, wsS2, []string{"t1", "shared", "new"}), [][]string{wsW, wsS1, wsS2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestEffectiveReadIntersectsCurrentGrant(t *testing.T) {
 		})
 	}
 	t.Run("持久化读集不含写命名空间时不补回", func(t *testing.T) {
-		got := effectiveRead(withSharedNamespaces(base, wsS1), TurnMemory{Write: wsW, Read: [][]string{wsS1}})
+		got := effectiveRead(WithSharedNamespaces(base, wsS1), TurnMemory{Write: wsW, Read: [][]string{wsS1}})
 		require.Equal(t, [][]string{wsS1}, got)
 	})
 	t.Run("持久化读集含伪造的写命名空间副本不重复", func(t *testing.T) {
@@ -79,11 +79,11 @@ func TestEffectiveReadIntersectsCurrentGrant(t *testing.T) {
 func TestBindTurnRestoreReturnsEffectiveRead(t *testing.T) {
 	m := newMemory(t, Config{})
 	base := WithNamespace(context.Background(), wsW...)
-	_, raw, read, err := m.BindTurn(withSharedNamespaces(base, wsS1, wsS2), nil)
+	_, raw, read, err := m.BindTurn(WithSharedNamespaces(base, wsS1, wsS2), nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]string{wsW, wsS1, wsS2}, read)
 
-	_, got, read, err := m.BindTurn(withSharedNamespaces(base, wsS2), raw)
+	_, got, read, err := m.BindTurn(WithSharedNamespaces(base, wsS2), raw)
 	require.NoError(t, err)
 	require.Equal(t, raw, got, "恢复时返回原样的持久化绑定")
 	require.Equal(t, [][]string{wsW, wsS2}, read, "撤销的共享空间不再进入读集")
@@ -104,7 +104,7 @@ func TestHydrateHonorsCurrentGrant(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, shared.Refs, 1)
 
-	granted := withSharedNamespaces(wctx, wsS1)
+	granted := WithSharedNamespaces(wctx, wsS1)
 	turn, err := m.Turn(granted)
 	require.NoError(t, err)
 	snap := Snapshot{Protocol: RecallProtocol, Identity: m.identity, Turn: turn, Refs: shared.Refs}
@@ -150,7 +150,7 @@ func TestHydrateHonorsCurrentGrant(t *testing.T) {
 
 func TestTurnBindingRoundTripKeepsRead(t *testing.T) {
 	m := newMemory(t, Config{})
-	turn, err := m.Turn(withSharedNamespaces(WithNamespace(context.Background(), wsW...), wsS1))
+	turn, err := m.Turn(WithSharedNamespaces(WithNamespace(context.Background(), wsW...), wsS1))
 	require.NoError(t, err)
 	raw, err := json.Marshal(turn)
 	require.NoError(t, err)

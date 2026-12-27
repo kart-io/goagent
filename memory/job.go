@@ -163,6 +163,9 @@ func (m *Memory) Job(ctx context.Context, key string) (Job, bool, error) {
 // DroppedJobs 返回本实例没有处理就丢弃的任务数（跨越 Purge、没有作用域、state 超限、轮次之后发生了遗忘或回退）。
 func (m *Memory) DroppedJobs() int64 { return m.droppedJobs.Load() }
 
+// SharedReadErrors returns how many shared namespaces were dropped from recall because reading them failed.
+func (m *Memory) SharedReadErrors() int64 { return m.sharedReadErrors.Load() }
+
 // pendingJobs 按登记时间返回 s 中待处理的任务。
 func pendingJobs(s state) []Job {
 	var out []Job

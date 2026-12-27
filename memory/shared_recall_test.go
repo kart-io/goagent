@@ -12,7 +12,7 @@ import (
 )
 
 func sharedCtx(shared ...[]string) context.Context {
-	return withSharedNamespaces(WithNamespace(context.Background(), wsW...), shared...)
+	return WithSharedNamespaces(WithNamespace(context.Background(), wsW...), shared...)
 }
 
 func nsCtx(ns []string) context.Context { return WithNamespace(context.Background(), ns...) }

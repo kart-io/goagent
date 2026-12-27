@@ -215,7 +215,13 @@ func (m *Memory) process(ctx context.Context, j Job) error {
 	if !j.Aborted {
 		source = session.Active(events)
 	}
-	transcript := renderTurn(source, j.From, j.To)
+	// 会话读过共享命名空间之后，抽取只取用户消息：助手复述与工具结果可能带着共享内容，不得进入写命名空间。
+	// 判定用原始事件（含被退回与中止的轮次）并取持久化的读集，授权之后被撤销也不放松。
+	userOnly, err := sessionReadsShared(events, j.To)
+	if err != nil {
+		return err
+	}
+	transcript := renderTurn(source, j.From, j.To, userOnly)
 	if transcript == "" {
 		// 轮次已被退回。
 		return nil
@@ -1009,8 +1015,8 @@ func turnTime(events []session.Event, from int64, fallback time.Time) time.Time 
 // memoryTools 是长期记忆自身的工具：它们的调用与结果是记忆的副本，抽取时跳过，避免被遗忘的内容经此重新学回。
 var memoryTools = []string{constants.ToolMemorySearch, constants.ToolMemorySave, constants.ToolMemoryReplace, constants.ToolMemoryForget}
 
-// renderTurn 把序号区间内的消息事件写成纯文本；跳过记忆工具的调用和结果。
-func renderTurn(events []session.Event, from, to int64) string {
+// renderTurn 把序号区间内的消息事件写成纯文本；跳过记忆工具的调用和结果。userOnly 时只保留用户消息。
+func renderTurn(events []session.Event, from, to int64, userOnly bool) string {
 	var sb strings.Builder
 	skipped := map[string]bool{}
 	for _, ev := range events {
@@ -1020,6 +1026,9 @@ func renderTurn(events []session.Event, from, to int64) string {
 		switch ev.Type {
 		case constants.SessionEventUserMessage, constants.SessionEventAssistantMessage, constants.SessionEventToolResult:
 		default:
+			continue
+		}
+		if userOnly && ev.Type != constants.SessionEventUserMessage {
 			continue
 		}
 		var d session.MessageData
@@ -1042,6 +1051,31 @@ func renderTurn(events []session.Event, from, to int64) string {
 		}
 	}
 	return sb.String()
+}
+
+// sessionReadsShared 报告会话在序号 to 及之前是否有读集含共享命名空间的轮次（持久化的 TurnMemory.Read 多于一个）。
+// 没有记忆绑定的轮次（G0 之前或未启用记忆）不算。
+func sessionReadsShared(events []session.Event, to int64) (bool, error) {
+	for _, ev := range events {
+		if ev.Seq > to || ev.Type != constants.SessionEventTurnStart {
+			continue
+		}
+		var d session.TurnStart
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return false, fmt.Errorf("解码轮次开始事件 %d: %w", ev.Seq, err)
+		}
+		if len(d.Memory) == 0 {
+			continue
+		}
+		var t TurnMemory
+		if err := json.Unmarshal(d.Memory, &t); err != nil {
+			return false, fmt.Errorf("解码轮次 %d 的记忆绑定: %w", ev.Seq, err)
+		}
+		if len(t.Read) > 1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func truncate(s string, n int) string {

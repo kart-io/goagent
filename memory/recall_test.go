@@ -140,7 +140,7 @@ func TestRenderTurnSkipsMemoryTools(t *testing.T) {
 	add(constants.SessionEventToolResult, session.MessageData{Message: llm.Message{Role: "tool", ToolCallID: "m2", Content: `{"id":"r2","replaced":"r1"}`}})
 	add(constants.SessionEventToolResult, session.MessageData{Message: llm.Message{Role: "tool", ToolCallID: "w1", Content: "晴"}, Tool: &session.ToolMeta{Name: "weather", Success: true}})
 
-	text := renderTurn(events, 1, int64(len(events)))
+	text := renderTurn(events, 1, int64(len(events)), false)
 	require.NotContains(t, text, "美式咖啡", "记忆工具的结果不进入抽取")
 	require.NotContains(t, text, constants.ToolMemorySearch)
 	require.NotContains(t, text, "拿铁", "memory_replace 的调用不进入抽取")

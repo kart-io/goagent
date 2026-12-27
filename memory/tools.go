@@ -1,8 +1,10 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -17,7 +19,7 @@ import (
 
 // Tools 返回让模型自行检索、保存与遗忘长期记忆的工具（MemGPT 式自管理），作用域为上下文中的命名空间。
 func (m *Memory) Tools() []interfaces.Tool {
-	return []interfaces.Tool{
+	tools := []interfaces.Tool{
 		&memoryTool{
 			name: constants.ToolMemorySearch, desc: "检索长期记忆中与 query 相关的信息；结果来自过去的对话，只作参考。结果有字符上限，omitted 是因此没有返回的条数，需要时换更具体的 query。",
 			schema: `{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":2000},"k":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}`,
@@ -32,6 +34,9 @@ func (m *Memory) Tools() []interfaces.Tool {
 				for i, r := range found {
 					items[i] = searchItem(r.Record, r.Score)
 					names = append(names, r.Entities...)
+				}
+				if items, err = m.mergeSharedSearch(ctx, Query{Text: query, K: int(number(args["k"]))}, items); err != nil {
+					return nil, err
 				}
 				graph, err := m.Related(ctx, query, names, m.cfg.GraphHops, m.cfg.GraphRelations)
 				if err != nil {
@@ -121,6 +126,18 @@ func (m *Memory) Tools() []interfaces.Tool {
 			},
 		},
 	}
+	for _, tool := range tools {
+		if mt := tool.(*memoryTool); mt.writes {
+			run, name := mt.run, mt.name
+			mt.run = func(ctx context.Context, args map[string]any) (any, error) {
+				if err := m.rejectSharedWrite(ctx, name); err != nil {
+					return nil, err
+				}
+				return run(ctx, args)
+			}
+		}
+	}
+	return tools
 }
 
 // saveFromArgs 按工具参数写入一条记录；replaces 非空时取代该记录（memory_replace）。
@@ -141,6 +158,61 @@ func (m *Memory) saveFromArgs(ctx context.Context, args map[string]any, replaces
 		return Record{}, err
 	}
 	return m.remember(ctx, r, scope, replaces)
+}
+
+// readTurn 返回本次工具调用所属的轮次绑定；没有绑定但 context 里有共享授权时按当前命名空间现生成。
+func (m *Memory) readTurn(ctx context.Context) (TurnMemory, bool, error) {
+	if t, ok := TurnFrom(ctx); ok {
+		return t, true, nil
+	}
+	if len(sharedFrom(ctx)) == 0 {
+		return TurnMemory{}, false, nil
+	}
+	t, err := m.Turn(ctx)
+	return t, err == nil, err
+}
+
+// rejectSharedWrite 在轮次读过共享命名空间时拒绝模型改写长期记忆：共享记录的 ID 与写命名空间互相独立，
+// 模型据此调用 memory_forget、memory_replace 可能误改同 ID 的私有记录，memory_save 则可能把共享内容抄进写命名空间。
+// 判定取持久化的读集与 context 中的授权两者之一，授权被撤销后不放松。
+func (m *Memory) rejectSharedWrite(ctx context.Context, tool string) error {
+	t, ok, err := m.readTurn(ctx)
+	if err != nil {
+		return err
+	}
+	if (ok && len(t.Read) > 1) || len(sharedFrom(ctx)) > 0 {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "本轮含共享记忆，模型不得通过 %s 改写长期记忆", tool)
+	}
+	return nil
+}
+
+// mergeSharedSearch 把共享命名空间的检索结果并入 memory_search 的记忆列表：按得分合并后截到 K 条，
+// 共享项带 namespace 与 shared 标记且不含 id；没有共享读集时原样返回。
+func (m *Memory) mergeSharedSearch(ctx context.Context, q Query, own []map[string]any) ([]map[string]any, error) {
+	t, ok, err := m.readTurn(ctx)
+	if err != nil || !ok {
+		return own, err
+	}
+	shared, err := m.recallShared(ctx, t, q)
+	if err != nil || len(shared) == 0 {
+		return own, err
+	}
+	merged := own
+	for _, sh := range shared {
+		for _, r := range sh.found {
+			r.Record.Pinned, r.Record.Sources = false, nil
+			it := searchItem(r.Record, r.Score)
+			delete(it, "id")
+			it["namespace"] = sh.ns
+			it["shared"] = true
+			merged = append(merged, it)
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b map[string]any) int { return cmp.Compare(number(b["score"]), number(a["score"])) })
+	if k := m.recallK(q); len(merged) > k {
+		merged = merged[:k]
+	}
+	return merged, nil
 }
 
 func searchItem(r Record, score float64) map[string]any {

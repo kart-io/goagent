@@ -116,7 +116,11 @@
 ## 9.1 实施进度
 
 - 第 2 步（授权求交）：已完成，`shared.go`。
-- 第 3 步（多空间召回）：已完成。`recallShared` 各共享空间独立读取、不加载访问追踪；W 与共享候选合并后按得分稳定排序；共享行 `- [共享 类型 ID 时间]`，置顶与来源会话被抹掉；`Hydrate` 读不到共享空间只丢弃其引用并计入 `sharedReadErrors`（未导出，第 4 步一并导出），取消错误照常返回。共享引用只含 record。缓存键端到端复现测试待补（需 builder 层装配，放在第 4 步之后与整体联调一起做）。
+- 第 3 步（多空间召回）：已完成。`recallShared` 各共享空间独立读取、不加载访问追踪；W 与共享候选合并后按得分稳定排序；共享行 `- [共享 类型 ID 时间]`，置顶与来源会话被抹掉；`Hydrate` 读不到共享空间只丢弃其引用并计入 `sharedReadErrors`（第 4 步导出为 `SharedReadErrors()`），取消错误照常返回。共享引用只含 record。缓存键端到端复现测试待补（需 builder 层装配，放在第 4 步之后与整体联调一起做）。
+
+- 第 4 步（抽取与写入守卫）：已完成。`sessionReadsShared` 扫描原始事件（含被退回、中止的轮次）里持久化的 `TurnMemory.Read`，任一轮次读集多于一个即对该任务及之后所有任务 `userOnly`，`renderTurn` 只留用户消息；判定在 `Worker.process`，`cutTurns` 补偿任务与重启重放同样覆盖。`memory_save`/`memory_replace`/`memory_forget` 在持久化读集含共享、或 context 里有共享授权时返回 `KindInvalidInput`；`memory_search` 并入共享结果（带 `namespace`、`shared:true`，不含 `id`，不加载访问追踪、不读图与社区）。`WithSharedNamespaces`、`SharedReadErrors()` 已导出。
+  - 已知残余：同一会话之后不含共享读的轮次里，模型仍可用写工具（工具不知道会话），其写入内容来自该轮自身上下文；会话粘滞只约束抽取输入。
+  - 待核：`history/rewrite` 与 `session/rewind` 后 `turn/start` 事件仍留在原始事件中（按代码推断为追加写，未单独测试）。
 
 ## 10. 实施顺序
 
