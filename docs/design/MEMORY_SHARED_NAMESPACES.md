@@ -1,6 +1,6 @@
 # 长期记忆：共享命名空间（完整方案）设计
 
-日期：2026-12-27；状态：草案，待独立评审，未实施。取代 [MEMORY_ADMIN.md](MEMORY_ADMIN.md) 第 2 节的原设计；该节的独立评审结论（B1–B4）在本文逐条落实。
+日期：2026-12-27；状态：草案，第一轮独立评审（2026-12-27）结论为不能实施，见文末「评审记录」；待修订或改选方案，未实施。取代 [MEMORY_ADMIN.md](MEMORY_ADMIN.md) 第 2 节的原设计；该节的独立评审结论（B1–B4）在本文逐条落实。
 
 前置：[删除优先](MEMORY_GOVERNANCE.md)（Incarnation、作用域 ID、级联、Snapshot/Hydrate）、[G2 派生](MEMORY_G2_DERIVATION.md)、[召回预算](MEMORY_RECALL_BUDGET.md)。
 
@@ -164,3 +164,21 @@
 5. 文档、README、CHANGELOG、基准与评测。
 
 每一步独立可合并，且每步都带对应测试；第 4 步完成前，`WithSharedNamespaces` 不得对外开放（编译期用未导出开关或不提交导出符号），以免出现没有级联保护的共享读取。
+
+## 评审记录
+
+### 2026-12-27 第一轮独立评审：不能进入实施（5 个阻断项）
+
+作者已复核 B1、B2 的代码依据（`interfaces/long_term_memory.go:19` 的 `MemoryTurnJob` 无展示引用；`memory_save` 是不经 Worker 的直接写路径）。
+
+- **B1 `Job.Exposed` 在入队点拿不到。** `EnqueueTurn` 只收到 `Key/Session/From/To/Aborted/Turn`，`Turn` 是轮次开始时的绑定，不含召回引用；引用快照只写入 durable 日志，无 journal 时不落盘；崩溃补登的任务只用 `TurnStart`。非 durable 运行、或发送后记录前崩溃时 `Exposed` 为空，抽取出的记录没有 `Foreign`，I2 被击穿。给 `MemoryTurnJob` 加字段是稳定包 API 变更。
+- **B2 展示发生在 `Snapshot` 之外的路径漏了。** `memory_search` 结果不在 `Snapshot`；模型可用 `memory_save`/`memory_replace` 直接抄写共享内容，不经 Worker，没有 `Foreign` 入口（草案把工具名误写为 `memory_remember`，实为 `memory_save`）。
+- **B3 `MaxForeignRefs=8` 的溢出分支是常态。** `RecallK` 默认 6，再加共享置顶，一轮超 8 条很容易；降为命名空间级依赖后，S 中单条被遗忘不再使 W 副本失效，I2 不成立。
+- **B4 失效判定与现有级联语义不一致。** 现有级联只在源记录被擦除时才擦除下游，superseded 的源保留下游为 idle（`memory/cascade.go:45-58`）。按草案，S 自己的整理或 Replace（superseded、`ContentRev` 变化）及 30 天过期删除会批量擦除 W 的记录。须把 `foreignGone` 映射到 `originOf` 的四种结果。
+- **B5 「不存在按未知」与代码不符，存在不可逆误擦除。** `loadMeta` 缺失返回 `Current="0"`、`ErrScopeRemoved` 返回空视图，均不报错，「不存在」读起来就是「空」；备份恢复、指错存储或副本滞后会让 W 副本被永久擦除；存储整体清空后重建时 scope 回到 `"0"`、Incarnation 重新分配，旧 `Foreign` 可能被误判为存在（ID 复用现状未验证）。
+
+其余：I1 与目标措辞过强（助手复述已进入会话历史，治理文档明确不清理已进入会话日志的副本，`MEMORY_GOVERNANCE.md:704`）；校验遗漏 `Related`、社区摘要、`ExplainSnapshot`、关系与社区引用；校验与发送间有竞态，承诺应写成「S 遗忘完成后此后组装的请求不含该内容」；`Maintain` 需新增登记与轮询机制，`cascadeAll` 为 O(N)；物理擦除时限被削弱；S 在轮次中遗忘不触发整轮丢弃；`memory-recall/3` 须保留 `/2` 的 Hydrate 分支；新增配置字段不加 `json:"-"` 会改变 `Identity` 使在途快照失效；`/5` 建议仅在存在 `Foreign` 时写出；0.8、1/2、8 无依据，应由评测与实测基数分布标定。
+
+### 评审提出的更简单替代（方案 C，未实现，推断）
+
+**对读集含共享空间的轮次，抽取只取用户消息，丢弃助手消息与全部工具结果；这类轮次禁用模型对 W 的直接写入（`memory_save`/`memory_replace`）。** 共享内容无进入 W 的渠道，不需要 `Foreign`、读时校验、`settleForeign`，state 编码不变，B1–B5 的来源问题消失；判据只用已持久化的 `TurnMemory.Read`。代价：这类轮次不再从助手产出中学习，用户当轮所说仍被抽取。
