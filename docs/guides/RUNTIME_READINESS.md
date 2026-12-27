@@ -15,7 +15,7 @@ Checked on: 2026-11-14. Implementation baseline: `54c308f` on master (v0.53.0). 
 | Management service | Agent/versions, Session/Fork, Task, Approval, Worker, Outbox, and queries | Inject storage, authentication and authorization, and the execution factory; start the Worker explicitly |
 | Management Worker | A single active Worker that can run different sessions concurrently | No multi-instance sharding or automatic takeover on heartbeat timeout; confirm the old process has exited before reclaiming the owner |
 | Memory Worker | Mutual exclusion via the `memory/worker` lock on the same storage | Extraction parallelism cannot be increased by adding Worker instances on the same storage; monitor backlog and processing time |
-| Memory management extensions | Paginated listing and shared namespaces are still designs | Do not currently call the designed `Memory.List` or `WithSharedNamespaces`; see [MEMORY_ADMIN](../design/MEMORY_ADMIN.md) |
+| Memory management extensions | `Memory.List` paginated listing is available; shared namespaces are still a design | Do not currently call the designed `WithSharedNamespaces`; see [MEMORY_ADMIN](../design/MEMORY_ADMIN.md) |
 
 The execution gate of `ConfigurableAgent` protects the whole session round, and a single instance executes serially. The host creates instances per session; cross-session concurrency must be verified together with shared resource limits, and throughput cannot be inferred from the existence of the multi-Agent APIs.
 

@@ -72,6 +72,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `RecallBlock(ctx, query)` / `Retrieve(ctx, query)` | 核心记忆在前、召回结果在后的注入文本，不超过 `RecallRunes`；`Retrieve` 另返回写入块中的记录、关系与社区，`Sessions()` 给出它们依据的会话 |
 | `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
+| `List(ctx, ListOptions)` | 管理端分页列表：当前命名空间的记录按 `CreatedAt`、`ID` 降序，可按 `Kinds` 过滤，`IncludeInvalid` 时含失效记录；`Limit` 默认 50、上限 200。返回 `Page{Records, Next}`，`Next` 为空即最后一页。每页读自同一份快照；页间弱一致（翻页期间的新写入可能不出现，已出现的记录不会重复）。游标绑定命名空间、作用域与过滤条件，换空间、换条件或 `Purge` 后使用返回 `KindInvalidInput`。记录带 `Revision`，可直接作为 `Update` 的 `expect`。共享命名空间仍未实现 |
 | `Forget(ctx, id)` / `Purge(ctx)` | 使一条记录失效 / 删除整个命名空间。记录向量在 `Index` 的 `append(ns, "#"+scope)` 下（实体在其下的 `#entity`），键形如 `ID#实例号.ContentRev#模型摘要`，`scope` 可从 `CacheVersion` 取得，据此核对遗忘后的清理 |
 | `Rewound(ctx, session, to)` | 宿主在 `session.Rewind` 后调用（推荐使用 `execution.RewindSession` 或 `Scope.RewindSession` 联动调用以免遗漏）：有消息被遮蔽的轮次整轮失效，来自这些轮次的关系派生与实体名称删除，只被它们取代的旧记录与旧关系恢复；回退点切开一轮时为可见部分补登抽取任务；回退时仍在进行的轮次之后登记会被截断或丢弃 |
 | `Reindex(ctx, force)` | 为缺少当前版本向量的记录与实体补写向量（`force` 时全部重写），删除过期的键；换嵌入模型或升级后运行，不写记录 |

@@ -8,6 +8,10 @@ const (
 	// MaxMemoryRecallK caps a single recall.
 	DefaultMemoryRecallK = 6
 	MaxMemoryRecallK     = 50
+	// DefaultMemoryListLimit is the page size of Memory.List when none is given;
+	// MaxMemoryListLimit caps a single page.
+	DefaultMemoryListLimit = 50
+	MaxMemoryListLimit     = 200
 	// DefaultMemoryRecallRunes caps the runes of the recall block injected into
 	// a request, pinned core memories included.
 	DefaultMemoryRecallRunes = 4000

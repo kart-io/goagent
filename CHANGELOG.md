@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增 `memory.Memory.List`：管理端分页列表
+
+- 新增 `List(ctx, ListOptions) (Page, error)`、`ListOptions`、`Page` 与常量 `DefaultMemoryListLimit`（50）、`MaxMemoryListLimit`（200）：按 `CreatedAt`、`ID` 降序分页列出当前命名空间的记录，支持 `Kinds` 与 `IncludeInvalid` 过滤。每页读自同一份快照；页间弱一致。游标绑定命名空间、作用域、过滤条件与排序版本，错用返回 `KindInvalidInput`。仅新增 API，不改变既有行为；共享命名空间（`WithSharedNamespaces`）仍待实施。设计见 `docs/design/MEMORY_ADMIN.md`。
+
 ### 并行节点的 `Completion` 纳入计划摘要
 
 - **破坏性（仅限非默认策略的在途运行）**：`workflow.DurableGraph` 的计划摘要现在包含并行节点的非零值 `Completion`。此前修改 `Completion` 不阻止恢复，恢复时会静默按新策略判定已保存的分支结果（例如 `CompleteAll` 改 `CompleteAny` 后，调用方取消时从未启动的分支被直接跳过），与「意图改变时以错误结束」的约定不一致。零值（`CompleteAll` + `BranchFailFast`）不进摘要，默认策略的计划摘要与此前逐字节一致，对应的在途运行不受影响。
