@@ -1,6 +1,6 @@
 # 长期记忆：共享命名空间（方案 C）设计
 
-日期：2026-12-27；状态：方案 C 定稿，待实施复核。曾提出的方案 B（跨空间 `Foreign` 来源标注与级联）被第一轮独立评审否决，其记录保留在文末「评审记录」。取代 [MEMORY_ADMIN.md](MEMORY_ADMIN.md) 第 2 节的原设计。
+日期：2026-12-27；状态：方案 C 定稿，第二轮独立复审已并入（会话粘滞已选定），待实施。曾提出的方案 B（跨空间 `Foreign` 来源标注与级联）被第一轮独立评审否决，其记录保留在文末「评审记录」。取代 [MEMORY_ADMIN.md](MEMORY_ADMIN.md) 第 2 节的原设计。
 
 前置：[删除优先](MEMORY_GOVERNANCE.md)、[召回预算](MEMORY_RECALL_BUDGET.md)。
 
@@ -12,7 +12,7 @@
 
 | 路径 | 堵法 |
 |---|---|
-| 抽取读到助手复述、工具结果 | 读集含共享空间的轮次，抽取只取**用户消息**（`Job.UserOnly`） |
+| 抽取读到助手复述、工具结果 | 读集含共享空间的轮次，抽取只取**用户消息**（`Worker.process` 的 `userOnly`） |
 | 模型调用 `memory_save`、`memory_replace` 抄写 | 这类轮次拒绝模型的 `memory_save`、`memory_replace`、`memory_forget` |
 | 其余内容（用户自己说的话） | 本来就不来自共享空间 |
 
@@ -52,19 +52,38 @@
 
 ## 5. 抽取与写入（方案 C 的核心）
 
-- `Job.UserOnly bool`（`json:"user_only,omitzero"`）：`EnqueueTurn` 在 `len(TurnMemory.Read) > 1` 时置真。判据只用已持久化的轮次绑定，不依赖展示追踪，崩溃补登的任务同样正确。`MemoryTurnJob`（稳定包 `interfaces`）**不改**。
-- `renderTurn` 在 `UserOnly` 时只保留 `user` 消息，不输出助手消息、工具调用与工具结果。
+- **判定放在 `Worker.process`，不给 `Job` 加字段**（第二轮复审阻断项 A）：`cutTurns`（`memory/rewind.go:96-121`）自己构造补偿 `Job`，手里没有 `TurnMemory`，在 `EnqueueTurn` 置位会漏掉回退补偿、旧任务与重放。`process` 已读出会话事件，在其中找到 `j.From` 所在 `turn/start`，解码 `TurnStart.Memory` 得到持久化的 `Read`，`len(Read) > 1` 则 `userOnly`。所有入队路径共用这一处；`Job` JSON 不变（`codec/json` 拒绝未知成员，加字段会让回滚后的旧二进制读新状态失败）。
+- **取持久化的 `Read`，不取求交后的有效读集**：授权撤销后守卫与 `userOnly` 不得一起放松，因为历史里已有共享内容。
+- `renderTurn` 在 `userOnly` 时只保留 `user` 消息，不输出助手消息、工具调用与工具结果。
 - 这类轮次的代价：不从助手产出学习；用户当轮所说仍被抽取，W 的删除语义不变。
 - 记忆工具：轮次读集含共享空间时，`memory_save`、`memory_replace`、`memory_forget` 返回 `KindInvalidInput`「本轮含共享记忆，模型不得改写长期记忆」；宿主仍可调用 `Remember`、`Update`、`Forget` API。理由：共享 ID 与 W 的 ID 空间不同，模型看到共享 ID 后调用 `memory_forget`/`memory_replace` 可能误改同 ID 的私有记录（评审 B3），而这类轮次本就不依赖模型直写。
 - `memory_search`：走与召回相同的多空间路径，输出每项带 `namespace` 与 `shared` 字段。
 - `Get`、`Update`、`Forget`、`Pinned`、`List`、`Reindex` 等 API 只作用于 W。
 - 访问追踪：`touch` 只对 W 调用（现状只在 W 路径上调用，多空间路径不得对共享空间调用）。
 
+### 5.1 会话跨轮携带（待用户拍板）
+
+第二轮复审阻断项 B：第 1 轮读集含 S、助手复述了 S 的内容并留在会话历史；第 2 轮读集只含 W，助手复用历史中的内容，`renderTurn` 会把它抽取进 W，I2 被破坏。选项：
+- **B1 会话粘滞（用户已选定）**：`process` 扫描该会话原始事件，出现过读集含共享的 `turn/start` 之后，该会话所有后续轮次 `userOnly`。代价：该会话的助手产出永久不再学习。
+- **B2 仅限单轮**：I2 只承诺含共享的轮次本身，文档写明跨轮残余风险。
+
+**已决：选 B1。** 实现须用原始事件（不经 `session.Active` 过滤）扫描；`turn/start` 在 `history/rewrite` 后是否保留尚**未验证**，实施该步时先确认。
+
 ## 6. 缓存与持久意图
 
 - `BindTurn` 返回有效读集（第 3 节），builder 的缓存键按它取各空间的 `LastForgetSeq`、`LastRewindSeq`。
-- **须先验证的风险**：`Update` 只改正文时不动这两个版本号，须核实缓存键是否因含请求正文而安全；实施第一步先写复现测试，不安全则把共享空间的 `Seq` 并入版本。
-- 不升 `RecallProtocol`；不新增 `Config` 字段；不改 `memory-state-blob` 版本（`Job.UserOnly` 是可选字段）。回滚到旧程序时，在途的含共享轮次任务会按旧逻辑抽取助手消息，故回滚前须让这类任务跑完（CHANGELOG 注明）。
+- 缓存键哈希整个请求（含召回文本），`Hydrate` 在 `ContentRev` 变化时丢弃旧引用，故只改正文的 `Update` 会使键变化（复审静态判断，**未运行验证**）；实施第一步写复现测试：S 的 `Update`、`Forget` 后同请求必须 miss；S 的 `NamespaceCacheVersions` 读取失败时本次缓存关闭。S 的物理擦除（`OnErase` 与读者缓存的 `memoryTag`）跨 `Memory` 实例的接线**未验证**，只承诺逻辑 miss。
+- 不升 `RecallProtocol`；不新增 `Config` 字段；不改 `memory-state-blob` 版本、不改 `Job`。回滚到旧程序时，在途的含共享轮次任务会按旧逻辑抽取助手消息，故回滚前须让这类任务跑完（CHANGELOG 注明）。
+
+## 6.1 其他复审补充
+
+- `Hydrate` 现在读失败即返回错误（`memory/recall.go:383-386`），须改为只丢弃非 W 空间，且不得吞掉 `context.Canceled`、`DeadlineExceeded`。
+- 记忆工具守卫看持久化 `Read`；ctx 无轮次绑定时看 ctx 中的共享集。
+- 共享空间不加载访问追踪（`readRecall` 在 `TrackAccess` 时会加载，须对共享空间跳过，`rankState` 传 nil）。
+- `recordItem` 对共享记录抑制「核心」标记。
+- `Retrieval.Sessions()` 会暴露共享记录的来源会话（属于别的 Agent）；对共享记录过滤。
+- `MaxMemorySharedNamespaces` 放 `memory` 包内未导出，避免 `constants` 稳定包新增符号。
+- 残余风险：宿主把上游输出当 user 消息喂入时，共享内容可经用户消息进入 W，本方案无法判别。
 
 ## 7. 容量与性能
 
@@ -88,20 +107,25 @@
 4. 共享空间读取失败：丢弃并计数，W 召回照常；`Hydrate` 同理；缓存不因失败被当成空。
 5. S 遗忘、Purge、覆盖后：新组装的召回块、`Hydrate` 均不含该内容。
 6. `touch` 不写共享空间（S 的 state 序号与访问记录不变）。
-7. `UserOnly`：含共享轮次只抽取用户消息；助手复述共享偏好后，W 中没有该内容；普通轮次抽取不变；崩溃补登的任务同样 `UserOnly`。
+7. `userOnly`：含共享轮次只抽取用户消息；助手复述共享偏好后，W 中没有该内容；普通轮次抽取不变；崩溃补登、`cutTurns` 回退补偿、aborted 任务同样 `userOnly`；撤销授权后持久化 `Read` 仍含共享的轮次仍 `userOnly`。
 8. 含共享轮次中 `memory_save`、`memory_replace`、`memory_forget` 被拒；`memory_search` 带来源字段；宿主 API 不受影响。
 9. 兼容：`memory-recall/2` 快照恢复；`Identity` 不变；无共享的部署行为不变。
-10. 缓存键：随共享空间遗忘、回退、读取失败变化；`Update` 只改正文的场景（第 6 节的复现测试）。
+10. 回退补偿与跨轮：`cutTurns` 补偿任务 `userOnly`；5.1 选定方案的跨轮携带；`Hydrate` 丢弃失败共享空间且取消错误不被吞；共享空间 ID 与 W 相同时互不影响。
+11. 缓存键：随共享空间遗忘、回退、读取失败变化；`Update` 只改正文的场景（第 6 节的复现测试）。
 
 ## 10. 实施顺序
 
 1. 复现测试：缓存键盲点、授权撤销恢复。
 2. `WithSharedNamespaces`、`effectiveRead`、`Turn`/`BindTurn`/`Hydrate` 改造。
 3. 多空间 `snapshot`、`(ns, ID)` 身份、共享渲染、读取失败策略、`SharedReadErrors`。
-4. `Job.UserOnly`、`renderTurn`、记忆工具拒绝、`memory_search` 多空间。
+4. `userOnly`、`renderTurn`、记忆工具拒绝、`memory_search` 多空间。
 5. README、运行指南、容量规划、CHANGELOG、基准。
 
 每步带测试、独立可合并；第 2 到第 4 步全部完成前，`WithSharedNamespaces` 不得出现在导出 API 中（先用未导出符号开发，第 4 步完成后一并导出），以免出现没有 C 保护的共享读取。
+
+## 第二轮复审（针对方案 C）
+
+结论：有条件可落地。阻断项 A（`cutTurns` 补偿任务绕过抽取过滤，已按 5 节改为在 `process` 判定）、B（会话跨轮携带，见 5.1，待拍板）；重要风险与小问题已并入第 4、5、6.1 节与测试清单。授权求交单点、`W` 其余写入路径、召回协议兼容、`interfaces/` 不需改动等均经复审核实。复审为纯静态阅读，未运行测试。
 
 ## 评审记录
 
