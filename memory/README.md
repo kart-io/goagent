@@ -22,6 +22,23 @@
 
 所有读写都在 `memory.WithNamespace(ctx, ...)` 绑定的命名空间内进行，没有绑定时返回 `errors.KindInvalidInput` 错误。命名空间须由宿主依据可信身份（如租户与用户）给出，不能取自模型或用户输入。
 
+## 共享命名空间
+
+多个 Agent 共用的偏好等内容可放在只读的共享命名空间里，由宿主授权：
+
+```go
+ctx = memory.WithNamespace(ctx, tenant, user, agent)               // 写命名空间 W
+ctx = memory.WithSharedNamespaces(ctx, []string{tenant, user, "shared"}) // 只读，至多 4 个
+```
+
+- **只读**：共享空间只参与召回。写入、`Update`、`Forget`、访问追踪、图谱与抽取只作用于 W；共享记录在召回块里标 `- [共享 …]`，不带置顶与来源会话，`memory_search` 返回的共享项带 `namespace`、`shared:true` 且不含 `id`。身份是（命名空间，ID），同 ID 的 W 与共享记录互不影响。
+- **授权由宿主给**：每次调用都要传当前授权。轮次绑定里持久化的读集与当前授权求交，授权被撤销后恢复的快照不再读到该空间；某个共享空间读失败只丢弃它并计入 `SharedReadErrors()`，取消与超时照常返回错误。
+- **防止共享内容流入 W（方案 C）**：会话里只要有一个轮次读过共享空间，此后该会话的所有抽取任务（含补偿与中止任务）都只取用户消息，不取助手回复与工具结果；这一判定基于持久化的读集，被退回的轮次也计入，授权撤销后不放松。含共享读的轮次里，`memory_save`、`memory_replace`、`memory_forget` 返回 `KindInvalidInput`。宿主 API（`Remember` 等）不受限。
+- **残余风险**：同一会话之后不含共享读的轮次里，模型仍可调用写工具（工具不知道会话）；宿主把上游 Agent 输出当作用户消息送入时，仅用户消息的抽取也拦不住。需要更强隔离时让这类会话从不使用写工具，或不要把含共享内容的会话与可写会话混用。
+- **容量**：每个共享空间使每次召回多读一份状态。`TestSharedRecallBenchmark`（`MEMORY_STATE_BENCH=1`，真实中文 + UUID，含图谱，各 2,000 条）实测完整召回（Snapshot 加 Hydrate）p95：仅私有 热 3.3ms / 冷 17.7ms；私有 + 4 共享 热 4.4ms / 冷 52.0ms（Apple 本机单次，仅作量级参考）。冷读近似按空间数线性增长，按数量与规模规划各空间。
+- **缓存**：缓存键含召回文本，共享空间的 `Update`、`Forget` 会使键变化而未命中；共享空间的物理擦除需宿主自行保证各 `Memory` 实例都已看到，框架只保证逻辑上的未命中。
+- **回退**：回滚到不含此功能的版本前，让仍在途的含共享读的任务先处理完；旧版本不识别「仅用户消息」判定，会把此前读过共享内容的会话按完整对话抽取。
+
 ## 使用
 
 ```go
@@ -72,7 +89,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 | `RecallBlock(ctx, query)` / `Retrieve(ctx, query)` | 核心记忆在前、召回结果在后的注入文本，不超过 `RecallRunes`；`Retrieve` 另返回写入块中的记录、关系与社区，`Sessions()` 给出它们依据的会话 |
 | `Snapshot(ctx, query)` / `Hydrate(ctx, s, refs)` | 召回分两步：`Snapshot` 只返回引用（可写入持久日志），`Hydrate` 按引用还原召回块，丢弃已删除、失效或不在读绑定内的项；宿主绑定的命名空间与快照不同时返回 `memory.ErrMemoryNamespaceChanged` |
 | `Turn(ctx)` / `WithTurn` / `CheckTurn` | 轮次的记忆绑定 `TurnMemory`：轮次内的读写与任务都使用开始时的写命名空间 |
-| `List(ctx, ListOptions)` | 管理端分页列表：当前命名空间的记录按 `CreatedAt`、`ID` 降序，可按 `Kinds` 过滤，`IncludeInvalid` 时含失效记录；`Limit` 默认 50、上限 200。返回 `Page{Records, Next}`，`Next` 为空即最后一页。每页读自同一份快照；页间弱一致（翻页期间的新写入可能不出现，已出现的记录不会重复）。游标绑定命名空间、作用域与过滤条件，换空间、换条件或 `Purge` 后使用返回 `KindInvalidInput`。记录带 `Revision`，可直接作为 `Update` 的 `expect`。共享命名空间仍未实现 |
+| `List(ctx, ListOptions)` | 管理端分页列表：当前命名空间的记录按 `CreatedAt`、`ID` 降序，可按 `Kinds` 过滤，`IncludeInvalid` 时含失效记录；`Limit` 默认 50、上限 200。返回 `Page{Records, Next}`，`Next` 为空即最后一页。每页读自同一份快照；页间弱一致（翻页期间的新写入可能不出现，已出现的记录不会重复）。游标绑定命名空间、作用域与过滤条件，换空间、换条件或 `Purge` 后使用返回 `KindInvalidInput`。记录带 `Revision`，可直接作为 `Update` 的 `expect`。共享命名空间见下文「共享命名空间」 |
 | `Forget(ctx, id)` / `Purge(ctx)` | 使一条记录失效 / 删除整个命名空间。记录向量在 `Index` 的 `append(ns, "#"+scope)` 下（实体在其下的 `#entity`），键形如 `ID#实例号.ContentRev#模型摘要`，`scope` 可从 `CacheVersion` 取得，据此核对遗忘后的清理 |
 | `Rewound(ctx, session, to)` | 宿主在 `session.Rewind` 后调用（推荐使用 `execution.RewindSession` 或 `Scope.RewindSession` 联动调用以免遗漏）：有消息被遮蔽的轮次整轮失效，来自这些轮次的关系派生与实体名称删除，只被它们取代的旧记录与旧关系恢复；回退点切开一轮时为可见部分补登抽取任务；回退时仍在进行的轮次之后登记会被截断或丢弃 |
 | `Reindex(ctx, force)` | 为缺少当前版本向量的记录与实体补写向量（`force` 时全部重写），删除过期的键；换嵌入模型或升级后运行，不写记录 |

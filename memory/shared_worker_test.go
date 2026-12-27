@@ -140,3 +140,20 @@ func TestProcessExtractsOnlyUserMessagesAfterSharedRead(t *testing.T) {
 		})
 	}
 }
+
+// 退回只遮蔽事件、不删除：被退回的含共享读轮次仍使会话保持粘滞。
+func TestSessionReadsSharedSurvivesRewind(t *testing.T) {
+	sessions := session.NewMemoryStore()
+	plain := TurnMemory{Write: wsW, Read: [][]string{wsW}}
+	shared := TurnMemory{Write: wsW, Read: [][]string{wsW, wsS1}}
+	_, to1 := appendTurnMemory(t, sessions, "s", false, plain, llm.UserMessage("第一轮"), llm.Message{Role: "assistant", Content: "好"})
+	_, to2 := appendTurnMemory(t, sessions, "s", false, shared, llm.UserMessage("第二轮"), llm.Message{Role: "assistant", Content: "好"})
+	_, err := session.Rewind(context.Background(), sessions, "s", to1, to2)
+	require.NoError(t, err)
+	_, to3 := appendTurnMemory(t, sessions, "s", false, plain, llm.UserMessage("第三轮"), llm.Message{Role: "assistant", Content: "好"})
+	events, err := sessions.Read(context.Background(), "s", 0)
+	require.NoError(t, err)
+	ok, err := sessionReadsShared(events, to3)
+	require.NoError(t, err)
+	require.True(t, ok, "被退回的共享读轮次仍计入")
+}

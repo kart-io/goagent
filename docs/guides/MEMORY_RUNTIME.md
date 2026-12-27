@@ -51,6 +51,10 @@ All records, graph data and pending jobs of one namespace live in a single state
 - Use one namespace per tenant or user; do not put a whole tenant's memory in one namespace.
 - Recall with `Query.Time` over-fetches only `K*16` vector candidates; when more out-of-window records are more similar than that, in-window records can still be missed.
 
+## Shared namespaces
+
+`memory.WithSharedNamespaces` adds up to four read-only namespaces to recall. The host passes the current grants on every call; a restored snapshot reads only the intersection of its persisted read set and the current grants. Once a session has any turn that read a shared namespace, all later extraction jobs of that session (including compensation and aborted jobs) take user messages only, and `memory_save`, `memory_replace` and `memory_forget` are rejected in turns that read shared namespaces. Residual risk: later turns of the same session that read no shared namespace can still use the write tools. Before rolling back to a version without this feature, let in-flight jobs of sessions that read shared namespaces finish. Capacity: each shared namespace is one more state read per recall (`TestSharedRecallBenchmark`, 2,000 records each: full recall p95 3.3ms hot / 17.7ms cold private-only vs 4.4ms / 52.0ms with 4 shared namespaces, one local run, order of magnitude only); keep to the 4-namespace limit and size each like a private namespace (see Capacity planning).
+
 ## Verification and evaluation
 
 The Harness planning example demonstrates local source processing and durable waits. Integration coverage includes actual nonempty recall, forgetting between requests, separate online/background budgets, unknown write effects and real process restarts. These checks establish execution and recovery contracts. Model answer quality, parallel latency and layout savings require separate live trials; offline results do not establish those benefits.

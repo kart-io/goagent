@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -157,4 +158,28 @@ func TestTurnBindingRoundTripKeepsRead(t *testing.T) {
 	var back TurnMemory
 	require.NoError(t, json.Unmarshal(raw, &back))
 	require.Equal(t, turn, back)
+}
+
+// 共享空间的遗忘改变读集的缓存版本，写命名空间的版本不动；Update 只改正文不改版本（由请求里的召回文本使缓存键变化）。
+func TestCacheVersionCoversSharedNamespaces(t *testing.T) {
+	m := newMemory(t, Config{})
+	_, err := m.Remember(nsCtx(wsS1), Record{ID: "s1", Content: "共享：用户偏好简短回答", Importance: 0.5})
+	require.NoError(t, err)
+	_, err = m.Remember(nsCtx(wsW), Record{ID: "w1", Content: "私有：用户住在上海", Importance: 0.5})
+	require.NoError(t, err)
+	turn, err := m.Turn(sharedCtx(wsS1))
+	require.NoError(t, err)
+
+	before, err := m.CacheVersion(context.Background(), turn.Read)
+	require.NoError(t, err)
+	require.Len(t, before, 2)
+	require.NoError(t, m.Forget(nsCtx(wsS1), "s1"))
+	after, err := m.CacheVersion(context.Background(), turn.Read)
+	require.NoError(t, err)
+	require.NotEqual(t, before, after, "共享空间遗忘使读集版本变化")
+	for i := range before {
+		if slices.Equal(before[i].Namespace, wsW) {
+			require.Equal(t, before[i], after[i], "写命名空间的版本不受影响")
+		}
+	}
 }

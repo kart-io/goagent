@@ -546,3 +546,45 @@ func TestStateStress10k(t *testing.T) {
 		ms(percentile(readLs, 0.5)), ms(percentile(readLs, 0.95)), len(s.Records), s.Seq)
 	t.Logf("注入故障：租约丢失 %d 次（其中确定失败 %d 次），提交前断开 %d 次，写入后报错 %d 次", leaseLost.Load(), len(notAdded)+len(notDeleted), unknown.Load(), lateFail.Load())
 }
+
+// TestSharedRecallBenchmark 衡量共享命名空间的召回开销：1 个私有加 4 个共享命名空间，各 2,000 条（真实中文 + UUID，含图谱），
+// 需要 MEMORY_STATE_BENCH=1。对比只读私有空间的完整召回（Snapshot 加 Hydrate）热读与冷读 p95。
+func TestSharedRecallBenchmark(t *testing.T) {
+	if os.Getenv("MEMORY_STATE_BENCH") != "1" {
+		t.Skip("设置 MEMORY_STATE_BENCH=1 运行共享命名空间基准")
+	}
+	ctx := context.Background()
+	gen := benchDatasets(t)[0].gen
+	dir := benchDir(t)
+	m := benchMemory(t, dir, 0)
+	spaces := [][]string{benchNS}
+	for i := range 4 {
+		spaces = append(spaces, []string{benchNS[0], "shared", fmt.Sprintf("s%d", i)})
+	}
+	for _, ns := range spaces {
+		_, err := m.mutate(ctx, ns, "", benchState(2000, gen))
+		require.NoError(t, err)
+	}
+	_, v, err := m.readView(ctx, benchNS)
+	require.NoError(t, err)
+	q := Query{Text: string([]rune(v.cur.Records["rec-000015"].Content)[:16])}
+	turn := func(mm *Memory, c context.Context) {
+		snap, err := mm.Snapshot(c, q.Text)
+		require.NoError(t, err)
+		_, _, err = mm.Hydrate(WithTurn(c, snap.Turn), snap, snap.Refs)
+		require.NoError(t, err)
+	}
+	own := WithNamespace(ctx, benchNS...)
+	shared := WithSharedNamespaces(own, spaces[1:]...)
+	t.Logf("| 场景 | 热 p95 | 冷（关闭缓存）p95 |")
+	for _, sc := range []struct {
+		name string
+		ctx  context.Context
+	}{{"仅私有 2,000", own}, {"私有 + 4 共享 各 2,000", shared}} {
+		cold := benchMemory(t, dir, -1)
+		turn(m, sc.ctx)
+		hot := timed(30, func() { turn(m, sc.ctx) })
+		coldT := timed(8, func() { turn(cold, sc.ctx) })
+		t.Logf("| %s | %s | %s |", sc.name, ms(percentile(hot, 0.95)), ms(percentile(coldT, 0.95)))
+	}
+}

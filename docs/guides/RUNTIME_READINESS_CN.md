@@ -15,7 +15,7 @@
 | 管理服务 | Agent/版本、Session/Fork、Task、Approval、Worker、Outbox 与查询 | 注入存储、认证授权与执行工厂；显式启动 Worker |
 | 管理 Worker | 单个活动 Worker，可并发执行不同会话 | 不提供多实例分片或心跳超时自动接管；回收 owner 前确认旧进程已退出 |
 | 记忆 Worker | 同一存储上的 `memory/worker` 锁互斥 | 不能靠增加相同存储上的 Worker 实例提升抽取并行度；监测积压与处理时长 |
-| 记忆管理扩展 | `Memory.List` 分页列表已提供；共享命名空间仍是设计 | 当前不要调用设计中的 `WithSharedNamespaces`；详见 [MEMORY_ADMIN](../design/MEMORY_ADMIN.md) |
+| 记忆管理扩展 | `Memory.List` 分页列表与只读共享命名空间（`WithSharedNamespaces`，方案 C）已提供 | 含共享读的会话此后只抽取用户消息，且轮次内模型写工具被拒；残余风险见 [设计](../design/MEMORY_SHARED_NAMESPACES.md) 与 `memory/README.md` |
 
 `ConfigurableAgent` 的执行门保护整个会话轮次，同一实例串行执行。宿主按会话建立实例，跨会话并发能力需要结合共享资源限制验证，不能从多 Agent API 的存在推断吞吐。
 

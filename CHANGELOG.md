@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增只读共享命名空间 `memory.WithSharedNamespaces`（方案 C）
+
+- 新增 `WithSharedNamespaces(ctx, shared ...[]string)` 与 `Memory.SharedReadErrors()`：召回可并入至多 4 个只读共享命名空间，写入、`Update`、`Forget`、访问追踪、图谱与抽取只作用于写命名空间；身份为（命名空间，ID）；共享记录在召回块标 `- [共享 …]`，不带置顶与来源。授权由宿主每次传入，快照恢复时与持久化读集求交；单个共享空间读失败只丢弃它并计数。
+- 含共享读的会话此后的抽取只取用户消息（会话粘滞，含补偿与中止任务）；含共享读的轮次里 `memory_save`、`memory_replace`、`memory_forget` 返回 `KindInvalidInput`；`memory_search` 并入共享项（带 `namespace`、`shared`，不含 `id`）。`memory-recall/2` 快照编码、`MemoryTurnJob`、`Config` 不变，无共享时行为不变。仅新增 API，`check_api_compat.sh` 通过。
+- 残余风险与回退注意见 `memory/README.md`「共享命名空间」。设计见 `docs/design/MEMORY_SHARED_NAMESPACES.md`。
+
 ### 新增 `memory.Memory.List`：管理端分页列表
 
 - 新增 `List(ctx, ListOptions) (Page, error)`、`ListOptions`、`Page` 与常量 `DefaultMemoryListLimit`（50）、`MaxMemoryListLimit`（200）：按 `CreatedAt`、`ID` 降序分页列出当前命名空间的记录，支持 `Kinds` 与 `IncludeInvalid` 过滤。每页读自同一份快照；页间弱一致。游标绑定命名空间、作用域、过滤条件与排序版本，错用返回 `KindInvalidInput`。仅新增 API，不改变既有行为；共享命名空间（`WithSharedNamespaces`）仍待实施。设计见 `docs/design/MEMORY_ADMIN.md`。
