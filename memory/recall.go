@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -197,6 +198,15 @@ func recordItem(ns []string, scope string, r Record) recallItem {
 	}
 }
 
+// sharedRecordItem 生成共享记录的召回项：带「共享」标记，置顶不生效，来源会话不暴露（它们属于别的 Agent）。
+func sharedRecordItem(ns []string, scope string, r Record) recallItem {
+	r.Pinned = false
+	r.Sources = nil
+	it := recordItem(ns, scope, r)
+	it.line = strings.Replace(it.line, "- [", "- [共享 ", 1)
+	return it
+}
+
 // minuteLayout 是事件时间带时分的写法，展示与抽取共用。
 const minuteLayout = "2006-01-02 15:04"
 
@@ -295,19 +305,43 @@ func (m *Memory) snapshot(ctx context.Context, query string, ex *SnapshotExplana
 	pinned := pinnedOf(rv.v.cur)
 	recalled := m.rankState(rv.v.cur, rv.v.idx, q, vector, rv.access)
 	m.touch(t.Write, rv.scope, recalled)
+	// 共享命名空间只读：不加载也不记录访问；读取失败只丢弃该空间。
+	shared, err := m.recallShared(ctx, t, q)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	var items []recallItem
 	seen := map[string]bool{}
 	var names []string
 	for _, r := range pinned {
-		seen[r.ID] = true
+		seen[itemKey(t.Write, r.ID)] = true
 		items = append(items, recordItem(t.Write, rv.scope, r))
 	}
+	type candidate struct {
+		item  recallItem
+		score float64
+	}
+	var cands []candidate
 	for _, r := range recalled {
 		names = append(names, r.Entities...)
-		if !seen[r.ID] {
-			seen[r.ID] = true
-			items = append(items, recordItem(t.Write, rv.scope, r.Record))
+		if k := itemKey(t.Write, r.ID); !seen[k] {
+			seen[k] = true
+			cands = append(cands, candidate{recordItem(t.Write, rv.scope, r.Record), r.Score})
 		}
+	}
+	for _, sh := range shared {
+		for _, r := range sh.found {
+			if k := itemKey(sh.ns, r.ID); !seen[k] {
+				seen[k] = true
+				cands = append(cands, candidate{sharedRecordItem(sh.ns, sh.scope, r.Record), r.Score})
+			}
+		}
+	}
+	if len(shared) > 0 {
+		slices.SortStableFunc(cands, func(a, b candidate) int { return cmp.Compare(b.score, a.score) })
+	}
+	for _, c := range cands {
+		items = append(items, c.item)
 	}
 	graph := m.relatedOf(rv.v.cur, query, names, m.cfg.GraphHops, m.cfg.GraphRelations)
 	for _, c := range graph.Communities {
@@ -318,6 +352,40 @@ func (m *Memory) snapshot(ctx context.Context, query string, ex *SnapshotExplana
 	}
 	s.Refs = m.selectRefs(items, len(pinned), ex)
 	return s, nil
+}
+
+// itemKey 是召回项的身份：命名空间加 ID，同 ID 的记录在不同命名空间里互不相同。
+func itemKey(ns []string, id string) string { return store.NamespaceKey(ns) + "\x00" + id }
+
+type sharedFound struct {
+	ns    []string
+	scope string
+	found []Scored
+}
+
+// recallShared 在本轮有效读集的共享命名空间里各自召回；某个空间读取失败时丢弃它并计数，
+// 取消与超时照常返回错误。
+func (m *Memory) recallShared(ctx context.Context, t TurnMemory, q Query) ([]sharedFound, error) {
+	var out []sharedFound
+	for _, ns := range effectiveRead(ctx, t) {
+		if slices.Equal(ns, t.Write) {
+			continue
+		}
+		scope, v, err := m.readView(ctx, ns)
+		var vector map[string]float64
+		if err == nil {
+			vector, err = m.vectorHits(ctx, ns, scope, v.cur, q)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			m.sharedReadErrors.Add(1)
+			continue
+		}
+		out = append(out, sharedFound{ns: ns, scope: scope, found: m.rankState(v.cur, v.idx, q, vector, nil)})
+	}
+	return out, nil
 }
 
 // selectRefs 只记录引用；正文由 Hydrate 按快照顺序还原。
@@ -368,6 +436,7 @@ func (m *Memory) selectRefs(items []recallItem, pinned int, ex *SnapshotExplanat
 // 已删除或已失效的、作用域已切换或实例号与正文版本已变化的、命名空间不在 s.Turn.Read 内的，以及按当前 RecallRunes 放不下的行。宿主绑定的命名空间与 s.Turn.Write 不同时返回
 // ErrMemoryNamespaceChanged；协议或召回配置与当前不同时召回为空。不更新访问时间。
 func (m *Memory) Hydrate(ctx context.Context, s Snapshot, refs []Ref) (Retrieval, []Ref, error) {
+	write := s.Turn.Write
 	if err := CheckTurn(ctx, s.Turn); err != nil {
 		return Retrieval{}, nil, err
 	}
@@ -391,6 +460,11 @@ func (m *Memory) Hydrate(ctx context.Context, s Snapshot, refs []Ref) (Retrieval
 		if !ok {
 			scope, s, err := m.read(ctx, ref.Namespace)
 			if err != nil {
+				if !slices.Equal(ref.Namespace, write) && ctx.Err() == nil {
+					// 读不到的共享空间只丢弃其引用，下次还原再尝试。
+					m.sharedReadErrors.Add(1)
+					continue
+				}
 				return Retrieval{}, nil, err
 			}
 			st = scoped{scope, s}
@@ -399,7 +473,7 @@ func (m *Memory) Hydrate(ctx context.Context, s Snapshot, refs []Ref) (Retrieval
 		if ref.Scope != st.scope {
 			continue
 		}
-		if item, ok := m.hydrateItem(st.s, ref); ok && item.ref.Incarnation == ref.Incarnation && item.ref.ContentRev == ref.ContentRev {
+		if item, ok := m.hydrateItem(st.s, ref, write); ok && item.ref.Incarnation == ref.Incarnation && item.ref.ContentRev == ref.ContentRev {
 			items = append(items, item)
 		}
 	}
@@ -408,12 +482,20 @@ func (m *Memory) Hydrate(ctx context.Context, s Snapshot, refs []Ref) (Retrieval
 }
 
 // hydrateItem 在作用域 ref.Scope 的 s 中按 ref 找到仍然有效的对象并生成召回行；版本由调用方核对。
-func (m *Memory) hydrateItem(s state, ref Ref) (recallItem, bool) {
+func (m *Memory) hydrateItem(s state, ref Ref, write []string) (recallItem, bool) {
+	shared := !slices.Equal(ref.Namespace, write)
+	switch {
+	case shared && ref.Kind != RefRecord:
+		return recallItem{}, false // 共享命名空间只提供记录
+	}
 	switch ref.Kind {
 	case RefRecord:
 		r, ok := s.Records[ref.ID]
 		if !ok || !r.Valid() {
 			return recallItem{}, false
+		}
+		if shared {
+			return sharedRecordItem(ref.Namespace, ref.Scope, recordKind.clone(r)), true
 		}
 		return recordItem(ref.Namespace, ref.Scope, recordKind.clone(r)), true
 	case RefRelation:

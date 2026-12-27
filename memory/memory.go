@@ -133,6 +133,8 @@ type Memory struct {
 	eraseErrors atomic.Int64
 	// droppedJobs 计数没有处理就丢弃的任务（跨越 Purge、没有作用域、state 超限或登记后发生了遗忘）。
 	droppedJobs atomic.Int64
+	// sharedReadErrors 计数召回时因读取失败被丢弃的共享命名空间（写命名空间读取失败不计，整体失败）。
+	sharedReadErrors atomic.Int64
 	// maintenance 计数 Maintain 的轮次，用于每 ReindexEvery 轮的定期维护。
 	maintenance atomic.Int64
 	access      accessBatcher
