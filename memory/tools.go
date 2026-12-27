@@ -3,6 +3,7 @@ package memory
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"time"
@@ -13,8 +14,10 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Tools 返回让模型自行检索、保存与遗忘长期记忆的工具（MemGPT 式自管理），作用域为上下文中的命名空间。
@@ -183,7 +186,31 @@ func (m *Memory) rejectSharedWrite(ctx context.Context, tool string) error {
 	if (ok && len(t.Read) > 1) || len(sharedFrom(ctx)) > 0 {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "本轮含共享记忆，模型不得通过 %s 改写长期记忆", tool)
 	}
+	sticky, err := m.sessionReadsSharedNow(ctx)
+	if err != nil {
+		return err
+	}
+	if sticky {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "本会话读过共享记忆，模型不得通过 %s 改写长期记忆", tool)
+	}
 	return nil
+}
+
+// sessionReadsSharedNow 判断 ctx 所属会话是否出现过含共享读的轮次（会话粘滞，与抽取共用 sessionReadsShared）。
+// 没有会话标识或没有配置 Sessions 时无从判断，按否处理；会话尚不存在同样按否；读取失败时返回错误，写工具随之被拒（宁拒勿放）。
+func (m *Memory) sessionReadsSharedNow(ctx context.Context) (bool, error) {
+	id := execscope.SessionID(ctx)
+	if id == "" || m.cfg.Sessions == nil {
+		return false, nil
+	}
+	events, err := m.cfg.Sessions.Read(ctx, id, 0)
+	if errors.Is(err, session.ErrSessionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return sessionReadsShared(events, math.MaxInt64)
 }
 
 // mergeSharedSearch 把共享命名空间的检索结果并入 memory_search 的记忆列表：按得分合并后截到 K 条，

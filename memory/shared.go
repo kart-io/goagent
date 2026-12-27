@@ -16,9 +16,9 @@ type sharedKey struct{}
 // WithSharedNamespaces adds read-only shared namespaces to ctx for recall; it must be used together with WithNamespace.
 // A turn that reads shared namespaces extracts only user messages, and the model's memory_save, memory_replace and
 // memory_forget calls are rejected; writes, forgets, extraction and access tracking stay on the write namespace.
+// Host contract the framework cannot check: do not feed upstream agent or tool output into such a session as a user
+// message, because user messages are extracted as the user's own statements.
 // The host owns authorization and passes the current grants on every call; at most four shared namespaces are allowed.
-// 把宿主当前授权的只读共享命名空间放进 context，须与 WithNamespace 同用。
-// 共享命名空间只参与召回：写入、遗忘、抽取与访问追踪只作用于写命名空间。
 func WithSharedNamespaces(ctx context.Context, shared ...[]string) context.Context {
 	cp := make([][]string, len(shared))
 	for i, ns := range shared {

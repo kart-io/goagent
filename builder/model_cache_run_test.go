@@ -1202,3 +1202,26 @@ func TestModelCacheRunSharedNamespace(t *testing.T) {
 	run()
 	require.Equal(t, 3, model.calls(), "共享空间 Forget 之后不命中")
 }
+
+// 共享空间 Forget 之后，读过它的缓存条目被物理删除（标签含每个读命名空间的版本）；没配 OnErase 时只靠版本失效。
+func TestModelCacheRunSharedNamespaceErase(t *testing.T) {
+	wsW, wsS := []string{"t1", "alice"}, []string{"t1", "shared", "prefs"}
+	wCtx := memory.WithNamespace(context.Background(), wsW...)
+	sCtx := memory.WithNamespace(context.Background(), wsS...)
+	ctx := memory.WithSharedNamespaces(wCtx, wsS)
+	c := newCountingCache()
+	mc := ModelCache{Cache: c, TTL: time.Minute, TagKey: testTagKey}
+	m := newModelCacheMemory(t, memory.Config{OnErase: mc.Eraser()})
+	_, err := m.Remember(wCtx, memory.Record{ID: "w1", Content: "用户住在上海", Importance: 0.1})
+	require.NoError(t, err)
+	_, err = m.Remember(sCtx, memory.Record{ID: "s1", Content: "共享偏好：问题回答要简短", Importance: 0.1})
+	require.NoError(t, err)
+
+	model := newCacheModel("dep", textTurn("答案"), textTurn("答案"))
+	_, err = memoryAgent(t, m, mc, model).AsRunnable().Invoke(ctx, "问题")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, c.size())
+
+	require.NoError(t, m.Forget(sCtx, "s1"))
+	require.Zero(t, c.size(), "共享空间的遗忘物理删除了读过它的缓存条目")
+}

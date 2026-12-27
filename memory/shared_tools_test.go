@@ -8,8 +8,11 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
+	"github.com/kart-io/goagent/llm"
 )
 
 // 含共享读的轮次里模型不得改写长期记忆；宿主 API 与没有共享读的轮次不受影响。
@@ -104,4 +107,31 @@ func toStrings(v any) []string {
 		out[i], _ = it.(string)
 	}
 	return out
+}
+
+// 会话粘滞同样约束写工具：会话里出现过含共享读的轮次之后，即使本轮只读私有，模型也不得改写长期记忆。
+func TestWriteToolsRejectedAfterSessionReadShared(t *testing.T) {
+	sessions := session.NewMemoryStore()
+	m := newMemory(t, Config{Sessions: sessions})
+	plain := TurnMemory{Write: wsW, Read: [][]string{wsW}}
+	shared := TurnMemory{Write: wsW, Read: [][]string{wsW, wsS1}}
+	appendTurnMemory(t, sessions, "sticky", false, shared, llm.UserMessage("共享轮"), llm.Message{Role: "assistant", Content: "好"})
+	appendTurnMemory(t, sessions, "sticky", false, plain, llm.UserMessage("私有轮"), llm.Message{Role: "assistant", Content: "好"})
+	appendTurnMemory(t, sessions, "clean", false, plain, llm.UserMessage("私有轮"), llm.Message{Role: "assistant", Content: "好"})
+
+	turn, err := m.Turn(nsCtx(wsW))
+	require.NoError(t, err)
+	args := map[string]any{"content": "用户住在杭州"}
+	call := func(sid string) error {
+		ctx := execscope.WithSessionID(WithTurn(nsCtx(wsW), turn), sid)
+		_, err := memoryToolNamed(m, constants.ToolMemorySave).Invoke(ctx, &interfaces.ToolInput{Args: args})
+		return err
+	}
+	err = call("sticky")
+	require.Error(t, err)
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+	require.NoError(t, call("clean"), "没读过共享记忆的会话照常写入")
+	require.NoError(t, call("not-created-yet"), "尚不存在的会话按没读过处理")
+	_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(WithTurn(nsCtx(wsW), turn), &interfaces.ToolInput{Args: args})
+	require.NoError(t, err, "没有会话标识时无从判断")
 }
