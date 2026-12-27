@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-27-2026 21:13:47] 共享空间残余风险的框架级处理｜背景：用户要求对两项残余风险（上游输出冒充用户消息、未配 OnErase 实例 Forget 后缓存留到 TTL）调研后确定方案并执行；两个只读调研 agent 的结论经代码核对｜结论：①新增 TurnStart.InputOrigin 与 session.WithInputOrigin，multiagent 交接/步骤与 workflow.Adapt 自动标上游，userOnly 抽取整轮丢弃上游轮次，无标记按用户（否决 taint 判据与无标记默认不抽取）；②读路径无版本比较、旧键不可重建，惰性删除不可行，改为 ModelCache.AllowSharedRead（EraseRequired 下共享读轮次默认不缓存）并修 maintainErase 提前注销别的实例登记的擦除；EraseAuto 退回 TTL 仍属宿主责任｜来源：AI（用户授权调研后执行）
 - [12-27-2026 20:56:34] 共享空间残余风险处理｜背景：用户要求处理三项残余风险｜结论：①写工具按会话粘滞拒绝（ctx 会话标识 + Config.Sessions，读失败即拒）；②上游输出冒充用户消息框架无法检测，改为宿主约定写入文档与 godoc，不做误导性的代码拦截（taint 因召回本身即打 source:memory 污点，不能作判据）；③共享 Forget 的缓存物理删除由执行实例 OnErase 完成并有测试，未配 OnErase 退回 TTL｜来源：AI
 - [12-27-2026 19:30:26] 共享空间版本读取失败测试｜背景：缓存键遗留缺口｜结论：memory 层测试证明共享空间版本读失败返回错误、builder 既有路径据此停用缓存；仅跨实例物理擦除联动未覆盖，设计不承诺｜来源：AI
 - [12-27-2026 19:05:48] 共享命名空间缓存键端到端测试｜背景：第 5 步遗留｜结论：builder 层 TestModelCacheRunSharedNamespace 已证实共享 Update/Forget 使模型缓存不命中；共享空间版本读取失败停用缓存与跨实例擦除联动仍未单测｜来源：AI

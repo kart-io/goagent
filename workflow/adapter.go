@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
@@ -39,7 +40,7 @@ func adapt[S, I, O any](runnable core.Runnable[I, O], input func(S) (I, error), 
 		if err != nil {
 			return fmt.Errorf("workflow input mapping: %w", err)
 		}
-		final, err := consumeNode(ctx, runnable, in, func(chunk core.StreamChunk[O]) error {
+		final, err := consumeNode(session.WithInputOrigin(ctx, session.InputOriginUpstream), runnable, in, func(chunk core.StreamChunk[O]) error {
 			if intermediate != nil {
 				mapped, err := intermediate(state, chunk)
 				if err != nil {

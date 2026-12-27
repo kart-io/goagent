@@ -1016,10 +1016,16 @@ func turnTime(events []session.Event, from int64, fallback time.Time) time.Time 
 var memoryTools = []string{constants.ToolMemorySearch, constants.ToolMemorySave, constants.ToolMemoryReplace, constants.ToolMemoryForget}
 
 // renderTurn 把序号区间内的消息事件写成纯文本；跳过记忆工具的调用和结果。userOnly 时只保留用户消息。
+// userOnly 时还丢弃来源标为上游的轮次（TurnStart.InputOrigin）：上游 Agent 或节点的输出不是用户自己的陈述。
 func renderTurn(events []session.Event, from, to int64, userOnly bool) string {
 	var sb strings.Builder
 	skipped := map[string]bool{}
+	upstream := false
 	for _, ev := range events {
+		if ev.Type == constants.SessionEventTurnStart && ev.Seq <= to {
+			var ts session.TurnStart
+			upstream = json.Unmarshal(ev.Data, &ts) == nil && ts.InputOrigin == session.InputOriginUpstream
+		}
 		if ev.Seq < from || ev.Seq > to {
 			continue
 		}
@@ -1028,7 +1034,7 @@ func renderTurn(events []session.Event, from, to int64, userOnly bool) string {
 		default:
 			continue
 		}
-		if userOnly && ev.Type != constants.SessionEventUserMessage {
+		if userOnly && (ev.Type != constants.SessionEventUserMessage || upstream) {
 			continue
 		}
 		var d session.MessageData

@@ -10,6 +10,7 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/session"
 )
 
 type adaptedState struct {
@@ -145,4 +146,26 @@ func TestAdaptStreamMappingFailureCancelsUpstream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("upstream was not canceled")
 	}
+}
+
+// Adapt 把上一节点的输出映射成下游 Runnable 的输入，下游看到的 ctx 标明输入来自上游，而调用方的 ctx 不受影响。
+func TestAdaptMarksInputAsUpstream(t *testing.T) {
+	var seen string
+	source := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, in string, emit func(core.StreamChunk[int]) error) error {
+		seen = session.InputOriginFrom(ctx)
+		return emit(core.StreamChunk[int]{Done: true, Data: len(in)})
+	})
+	adapted, err := Adapt(source, func(state adaptedState) (string, error) { return state.Question, nil }, func(state adaptedState, answer int) (adaptedState, error) { state.Answer = answer; return state, nil })
+	require.NoError(t, err)
+	g := NewGraph[adaptedState]()
+	require.NoError(t, g.AddRunnable("agent", adapted))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "agent"))
+	require.NoError(t, g.AddEdge("agent", constants.WorkflowEnd))
+	compiled, err := g.Compile(context.Background())
+	require.NoError(t, err)
+	caller := context.Background()
+	_, err = compiled.Invoke(caller, adaptedState{Question: "上游产出"})
+	require.NoError(t, err)
+	require.Equal(t, session.InputOriginUpstream, seen)
+	require.Empty(t, session.InputOriginFrom(caller))
 }

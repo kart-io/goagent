@@ -53,7 +53,7 @@ Builder现已支持零工具Agent自动召回。零工具Agent与有工具Agent�
 
 ## 共享命名空间
 
-`memory.WithSharedNamespaces` 为召回追加至多 4 个只读命名空间。宿主每次调用都传当前授权；恢复的快照只读持久化读集与当前授权的交集。会话里只要有一个轮次读过共享空间，此后该会话的所有抽取任务（含补偿与中止任务）都只取用户消息；读过共享空间的轮次里，`memory_save`、`memory_replace`、`memory_forget` 被拒绝。读过共享空间的会话此后的轮次同样受限（会话由 ctx 与 `Config.Sessions` 判定）。框架无法检查的宿主约定：不要把上游 Agent 或工具的输出当作用户消息送入这类会话，否则会被当作用户自己的陈述抽取；写入共享空间的每个实例都应配置 `OnErase`，共享空间的 `Forget` 才会同时物理删除缓存条目。回退到不含此功能的版本前，让读过共享空间的会话的在途任务先处理完。容量：每个共享空间使每次召回多一次状态读取（`TestSharedRecallBenchmark`，各 2,000 条：完整召回 p95 仅私有热 3.3ms / 冷 17.7ms，加 4 个共享空间后 4.4ms / 52.0ms，本机单次，仅作量级参考），数量不超过 4，各空间按私有命名空间同样规划（见容量规划）。
+`memory.WithSharedNamespaces` 为召回追加至多 4 个只读命名空间。宿主每次调用都传当前授权；恢复的快照只读持久化读集与当前授权的交集。会话里只要有一个轮次读过共享空间，此后该会话的所有抽取任务（含补偿与中止任务）都只取用户消息；读过共享空间的轮次里，`memory_save`、`memory_replace`、`memory_forget` 被拒绝。读过共享空间的会话此后的轮次同样受限（会话由 ctx 与 `Config.Sessions` 判定）。轮次开始事件记录 `TurnStart.InputOrigin`：经 multiagent 交接与 `workflow.Adapt` 送入的输入由框架自动标为 `session.InputOriginUpstream`，宿主用 `session.WithInputOrigin` 声明，这类轮次在仅用户抽取时被丢弃；宿主不声明、直接把上游输出当用户输入送入的情形框架无法发现。共享空间的 `Forget` 只由执行它的实例的 `OnErase` 物理删除缓存条目，所以 `EraseRequired` 下读过共享空间的轮次默认不缓存；宿主让所有可写共享空间的实例都配置 `OnErase` 后，设 `ModelCache.AllowSharedRead` 才缓存。回退到不含此功能的版本前，让读过共享空间的会话的在途任务先处理完。容量：每个共享空间使每次召回多一次状态读取（`TestSharedRecallBenchmark`，各 2,000 条：完整召回 p95 仅私有热 3.3ms / 冷 17.7ms，加 4 个共享空间后 4.4ms / 52.0ms，本机单次，仅作量级参考），数量不超过 4，各空间按私有命名空间同样规划（见容量规划）。
 
 ## 验证与评估
 

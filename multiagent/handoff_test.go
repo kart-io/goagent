@@ -12,9 +12,11 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
@@ -692,4 +694,38 @@ func TestHandoffToolsTaintSurvivesDurableReplay(t *testing.T) {
 			require.EqualValues(t, 1, asks.Load())
 		})
 	}
+}
+
+// 交接给成员的输入是上游产出：成员会话的轮次开始事件标明来源为上游，记忆抽取据此不把它当作用户陈述。
+func TestHandoffToolsMarksMemberInputAsUpstream(t *testing.T) {
+	client := mocks.NewScriptedClient(mocks.TextReply("r1", "已退款"))
+	store := session.NewMemoryStore()
+	s := &sessions{}
+	ht, err := HandoffTools(Member{
+		Name: "refund", Description: "handle refund", Version: "v1",
+		Factory: s.scripted(client, "", func(spec *builder.Spec) {
+			spec.Identity.SessionID = "member"
+			spec.Context.SessionLog = store
+		}),
+	})
+	require.NoError(t, err)
+	out, err := ht[0].Invoke(memoryBudget(t), &interfaces.ToolInput{Args: map[string]any{
+		"handoff_id": "h-origin",
+		"goal":       map[string]any{"goal_id": "g-1", "objective": "处理退款"},
+	}})
+	require.NoError(t, err)
+	require.True(t, out.Success)
+
+	events, err := store.Read(context.Background(), "member", 0)
+	require.NoError(t, err)
+	var origins []string
+	for _, ev := range events {
+		if ev.Type != constants.SessionEventTurnStart {
+			continue
+		}
+		var d session.TurnStart
+		require.NoError(t, json.Unmarshal(ev.Data, &d))
+		origins = append(origins, d.InputOrigin)
+	}
+	require.Equal(t, []string{session.InputOriginUpstream}, origins)
 }

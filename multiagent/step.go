@@ -9,6 +9,7 @@ import (
 	"github.com/kart-io/goagent/builder"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
@@ -107,7 +108,7 @@ func sessionRunnable(factory AgentFactory) *core.StreamRunnable[any, *builder.Ag
 		if owned.Close == nil || isNil(owned.Runnable) {
 			return agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "session_factory", "会话需要 Runnable 与 Close")
 		}
-		chunks, err := owned.Runnable.Stream(ctx, input)
+		chunks, err := owned.Runnable.Stream(session.WithInputOrigin(ctx, session.InputOriginUpstream), input)
 		if err != nil {
 			return err
 		}

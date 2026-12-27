@@ -401,3 +401,24 @@ func TestSessionLogCompletedReplayCannotCreateOperations(t *testing.T) {
 		})
 	}
 }
+
+// 轮次开始事件记录输入来源：默认是终端用户（空），宿主或委派路径经 ctx 标为上游。
+func TestSessionLogRecordsInputOrigin(t *testing.T) {
+	store := session.NewMemoryStore()
+	agent, err := Build(context.Background(), allowBare(Spec{Client: newScriptModel(answer("一"), answer("二")), Identity: IdentityConfig{SessionID: "origin"}, Context: ContextConfig{SessionLog: store}}))
+	require.NoError(t, err)
+	_, err = agent.AsRunnable().Invoke(context.Background(), "用户原话")
+	require.NoError(t, err)
+	_, err = agent.AsRunnable().Invoke(session.WithInputOrigin(context.Background(), session.InputOriginUpstream), "上游产出")
+	require.NoError(t, err)
+	var origins []string
+	for _, ev := range sessionEvents(t, store, "origin") {
+		if ev.Type != constants.SessionEventTurnStart {
+			continue
+		}
+		var d session.TurnStart
+		require.NoError(t, json.Unmarshal(ev.Data, &d))
+		origins = append(origins, d.InputOrigin)
+	}
+	require.Equal(t, []string{"", session.InputOriginUpstream}, origins)
+}

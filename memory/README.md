@@ -34,9 +34,9 @@ ctx = memory.WithSharedNamespaces(ctx, []string{tenant, user, "shared"}) // 只�
 - **只读**：共享空间只参与召回。写入、`Update`、`Forget`、访问追踪、图谱与抽取只作用于 W；共享记录在召回块里标 `- [共享 …]`，不带置顶与来源会话，`memory_search` 返回的共享项带 `namespace`、`shared:true` 且不含 `id`。身份是（命名空间，ID），同 ID 的 W 与共享记录互不影响。
 - **授权由宿主给**：每次调用都要传当前授权。轮次绑定里持久化的读集与当前授权求交，授权被撤销后恢复的快照不再读到该空间；某个共享空间读失败只丢弃它并计入 `SharedReadErrors()`，取消与超时照常返回错误。
 - **防止共享内容流入 W（方案 C）**：会话里只要有一个轮次读过共享空间，此后该会话的所有抽取任务（含补偿与中止任务）都只取用户消息，不取助手回复与工具结果；这一判定基于持久化的读集，被退回的轮次也计入，授权撤销后不放松。`memory_save`、`memory_replace`、`memory_forget` 在含共享读的轮次里、以及读过共享空间的会话此后的所有轮次里返回 `KindInvalidInput`（会话由 ctx 里的会话标识与 `Config.Sessions` 判定，读取失败时同样拒绝）。宿主 API（`Remember` 等）不受限。
-- **宿主约定（框架无法检测）**：「用户消息」指终端用户的原话。宿主把上游 Agent 或工具的输出当作用户消息送入读过共享空间的会话时，这些内容会被当作用户陈述抽取进写命名空间，框架无从区分；这类输出须走工具结果或系统通道，不要冒充用户消息。写工具的会话判定要求 ctx 带会话标识且配置了 `Config.Sessions`（Builder 自动提供），否则只按本轮读集判定。
+- **输入来源**：轮次开始事件记录 `TurnStart.InputOrigin`，空表示终端用户；经 `multiagent` 交接与 `workflow.Adapt` 送入的输入由框架自动标为 `session.InputOriginUpstream`，宿主自己把上游输出送入 Agent 时用 `session.WithInputOrigin(ctx, session.InputOriginUpstream)` 声明。读过共享空间的会话，抽取只取用户消息且丢弃来源为上游的整轮。框架无法发现的是宿主不声明来源、直接把上游输出当作用户输入送入：这类输出会被当作用户陈述抽取，须由宿主声明或走工具结果通道。写工具的会话判定要求 ctx 带会话标识且配置了 `Config.Sessions`（Builder 自动提供），否则只按本轮读集判定。
 - **容量**：每个共享空间使每次召回多读一份状态。`TestSharedRecallBenchmark`（`MEMORY_STATE_BENCH=1`，真实中文 + UUID，含图谱，各 2,000 条）实测完整召回（Snapshot 加 Hydrate）p95：仅私有 热 3.3ms / 冷 17.7ms；私有 + 4 共享 热 4.4ms / 冷 52.0ms（Apple 本机单次，仅作量级参考）。冷读近似按空间数线性增长，按数量与规模规划各空间。
-- **缓存**：缓存键含召回文本，共享空间的 `Update`、`Forget` 会使键变化而未命中；共享空间的 `Forget` 由执行它的 `Memory` 实例的 `OnErase`（`ModelCache.Eraser()`）物理删除读过它的缓存条目（缓存条目的标签含每个读命名空间的版本，`TestModelCacheRunSharedNamespaceErase` 覆盖）；执行 `Forget` 的实例没配 `OnErase` 时，只剩逻辑上的未命中，物理删除退回缓存 TTL，宿主应让所有写入共享空间的实例都配置它。
+- **缓存**：缓存键含召回文本，共享空间的 `Update`、`Forget` 会使键变化而未命中；共享空间的 `Forget` 由执行它的 `Memory` 实例的 `OnErase`（`ModelCache.Eraser()`）物理删除读过它的缓存条目（缓存条目的标签含每个读命名空间的版本，`TestModelCacheRunSharedNamespaceErase` 覆盖）；执行 `Forget` 的实例没配 `OnErase` 时，只剩逻辑上的未命中，物理删除退回缓存 TTL。因此 `ModelCache.Erase` 为 `EraseRequired` 时，读过共享空间的轮次默认不缓存；宿主保证所有可写共享空间的实例都配置 `OnErase` 后，设 `ModelCache.AllowSharedRead` 才缓存。没配 `OnErase` 的实例跑维护时不再注销别的实例登记的擦除，到时限后才注销。
 - **回退**：回滚到不含此功能的版本前，让仍在途的含共享读的任务先处理完；旧版本不识别「仅用户消息」判定，会把此前读过共享内容的会话按完整对话抽取。
 
 ## 使用

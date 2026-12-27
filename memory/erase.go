@@ -45,6 +45,10 @@ func (m *Memory) EraseErrors() int64 { return m.eraseErrors.Load() }
 // 注销在 state 锁内核对：期间有新提交延长了 Until 时保留登记。
 func (m *Memory) maintainErase(ctx context.Context, e queueEntry) error {
 	if m.cfg.OnErase == nil {
+		// 本实例不能擦除：别的实例登记的擦除留给配置了 OnErase 的实例重做，到时限后才注销。
+		if m.now().Before(e.Until) {
+			return nil
+		}
 		return m.settle(ctx, e, nil)
 	}
 	start := m.now()

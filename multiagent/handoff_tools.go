@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
@@ -197,7 +198,7 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 				if isNil(owned.Runnable) {
 					return memberOutcome{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "session_factory", "会话需要 Runnable")
 				}
-				agentOut, runErr := owned.Runnable.Invoke(childCtx, pkt)
+				agentOut, runErr := owned.Runnable.Invoke(session.WithInputOrigin(childCtx, session.InputOriginUpstream), pkt)
 				switch {
 				case runErr == nil:
 					if agentOut == nil {

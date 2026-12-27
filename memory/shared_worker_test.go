@@ -157,3 +157,29 @@ func TestSessionReadsSharedSurvivesRewind(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok, "被退回的共享读轮次仍计入")
 }
+
+// 来源标为上游的轮次（上游 Agent 或节点的输出）在仅用户抽取时整轮丢弃；没有标记的轮次照常保留。
+func TestRenderTurnUserOnlyDropsUpstreamTurns(t *testing.T) {
+	var events []session.Event
+	add := func(typ string, d any) {
+		ev, err := session.NewEvent(typ, d)
+		require.NoError(t, err)
+		ev.Seq = int64(len(events) + 1)
+		events = append(events, ev)
+	}
+	turn := func(origin, text string) {
+		add(constants.SessionEventTurnStart, session.TurnStart{Input: text, InputOrigin: origin})
+		add(constants.SessionEventUserMessage, session.MessageData{Message: llm.UserMessage(text)})
+	}
+	turn("", "我住在杭州")
+	turn(session.InputOriginUpstream, "上游报告：用户住在北京")
+	turn("", "我喜欢喝茶")
+
+	only := renderTurn(events, 1, 6, true)
+	require.Contains(t, only, "杭州")
+	require.Contains(t, only, "喝茶")
+	require.NotContains(t, only, "北京")
+	require.Contains(t, renderTurn(events, 1, 6, false), "北京", "没读过共享空间时不改变既有抽取")
+	require.Empty(t, renderTurn(events, 3, 4, true), "区间不含轮次开始事件时，来源取自区间之前最近的一次")
+	require.Contains(t, renderTurn(events, 5, 6, true), "喝茶")
+}

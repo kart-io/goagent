@@ -50,6 +50,12 @@ type ModelCache struct {
 	// TagKey is the HMAC key for tag digests; when tags are used it must be at
 	// least 32 bytes.
 	TagKey []byte
+	// AllowSharedRead lets turns that read shared memory namespaces use the
+	// cache under EraseRequired. A shared Forget deletes entries physically
+	// only through the OnErase of the instance that performed it, so set this
+	// only when every instance that can write the shared namespaces configures
+	// OnErase with Eraser(); otherwise such turns are not cached.
+	AllowSharedRead bool
 }
 
 const minTagKeyLen = 32
@@ -200,6 +206,10 @@ func (a *ConfigurableAgent) modelCacheScope(ctx context.Context) *modelCacheScop
 		// 没有本轮绑定就无法读取记忆版本，删除类操作之后可能取到旧答案：不缓存。
 		turn := sessionTurnFrom(ctx)
 		if turn == nil || turn.memory == nil {
+			return nil
+		}
+		if mc.Erase == EraseRequired && !mc.AllowSharedRead && len(turn.memory.read) > 1 {
+			// 共享空间的遗忘由执行它的实例擦除缓存；该实例没配 OnErase 时条目会残留到 TTL，EraseRequired 不接受。
 			return nil
 		}
 		s.ltm, s.read = m, turn.memory.read

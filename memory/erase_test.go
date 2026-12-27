@@ -389,3 +389,26 @@ func TestRetireKeepsEntryWhenEraseFails(t *testing.T) {
 	require.Equal(t, []eraseCall{{ns: testNS, scope: initialScope}}, f.rec.take(), "下一次清理重试擦除")
 	require.Zero(t, retiring(), "成功后移出 retiring")
 }
+
+// 没配 OnErase 的实例跑维护时，不能注销别的实例登记的擦除：到时限之前留给配置了 OnErase 的实例重做，到时限后才注销。
+func TestMaintainWithoutOnEraseKeepsPeerEntry(t *testing.T) {
+	f := newEraseFixture(t, true)
+	f.remember(t, "a")
+	f.rec.set(-1, nil)
+	require.NoError(t, f.m.Forget(f.ctx, "a"))
+	require.Len(t, f.eraseEntries(t), 1, "立即擦除失败，登记保留")
+
+	peer := newMemory(t, Config{Durable: f.st})
+	peer.now = func() time.Time { return f.now }
+	require.NoError(t, peer.Maintain(f.ctx))
+	require.Len(t, f.eraseEntries(t), 1, "无 OnErase 的实例不注销别人的登记")
+
+	f.rec.set(0, nil)
+	f.rec.take()
+	require.NoError(t, f.m.Maintain(f.ctx))
+	require.Equal(t, []eraseCall{{ns: testNS, scope: initialScope}}, f.rec.take(), "配置了 OnErase 的实例重做擦除")
+
+	f.advance(constants.DefaultMemoryEraseWithin + time.Second)
+	require.NoError(t, peer.Maintain(f.ctx))
+	require.Empty(t, f.eraseEntries(t), "到时限后无 OnErase 的实例可以注销")
+}

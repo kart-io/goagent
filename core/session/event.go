@@ -57,6 +57,9 @@ type TurnStart struct {
 	// Taint is the taint of the run when the turn started, including what was
 	// restored from earlier turns.
 	Taint []string `json:"taint,omitzero"`
+	// InputOrigin records where the turn input came from; "" means the end
+	// user, and InputOriginUpstream marks output of an upstream agent or node.
+	InputOrigin string `json:"input_origin,omitempty"`
 }
 
 // TurnEnd is the data of turn/end.

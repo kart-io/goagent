@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 新增 `WithSharedNamespaces(ctx, shared ...[]string)` 与 `Memory.SharedReadErrors()`：召回可并入至多 4 个只读共享命名空间，写入、`Update`、`Forget`、访问追踪、图谱与抽取只作用于写命名空间；身份为（命名空间，ID）；共享记录在召回块标 `- [共享 …]`，不带置顶与来源。授权由宿主每次传入，快照恢复时与持久化读集求交；单个共享空间读失败只丢弃它并计数。
 - 含共享读的会话此后的抽取只取用户消息（会话粘滞，含补偿与中止任务）；含共享读的轮次、以及读过共享空间的会话此后的轮次里 `memory_save`、`memory_replace`、`memory_forget` 返回 `KindInvalidInput`；`memory_search` 并入共享项（带 `namespace`、`shared`，不含 `id`）。`memory-recall/2` 快照编码、`MemoryTurnJob`、`Config` 不变，无共享时行为不变。仅新增 API，`check_api_compat.sh` 通过。
+- 新增 `session.InputOriginUpstream`、`session.WithInputOrigin`、`session.InputOriginFrom` 与 `TurnStart.InputOrigin`、`builder.ModelCache.AllowSharedRead`：multiagent 交接/步骤与 `workflow.Adapt` 送入的输入自动标为上游，读过共享空间的会话抽取丢弃上游轮次；`EraseRequired` 下读过共享空间的轮次默认不缓存，宿主保证各实例都配 `OnErase` 后可设 `AllowSharedRead`。修复：没配 `OnErase` 的实例跑维护时不再提前注销别的实例登记的擦除。无标记的输入行为不变。
 - 残余风险与回退注意见 `memory/README.md`「共享命名空间」。设计见 `docs/design/MEMORY_SHARED_NAMESPACES.md`。
 
 ### 新增 `memory.Memory.List`：管理端分页列表

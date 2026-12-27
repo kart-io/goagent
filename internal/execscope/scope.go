@@ -194,6 +194,22 @@ func CurrentTaint(ctx context.Context) []string {
 	return MergeTaint(InheritedTaint(ctx), recorded)
 }
 
+type inputOriginKey struct{}
+
+// WithInputOrigin binds the origin of the turn input started under ctx.
+func WithInputOrigin(ctx context.Context, origin string) context.Context {
+	return context.WithValue(ctx, inputOriginKey{}, origin)
+}
+
+// InputOrigin returns the origin bound by WithInputOrigin, or "" when unbound.
+func InputOrigin(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	o, _ := ctx.Value(inputOriginKey{}).(string)
+	return o
+}
+
 type sessionIDKey struct{}
 
 // WithSessionID binds the session ID to ctx so both lower layers (such as

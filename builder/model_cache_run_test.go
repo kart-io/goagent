@@ -1225,3 +1225,34 @@ func TestModelCacheRunSharedNamespaceErase(t *testing.T) {
 	require.NoError(t, m.Forget(sCtx, "s1"))
 	require.Zero(t, c.size(), "共享空间的遗忘物理删除了读过它的缓存条目")
 }
+
+// EraseRequired 下，读过共享空间的轮次默认不缓存（共享遗忘的物理删除取决于别的实例），宿主声明 AllowSharedRead 后才缓存。
+func TestModelCacheRunSharedReadUnderEraseRequired(t *testing.T) {
+	wsW, wsS := []string{"t1", "alice"}, []string{"t1", "shared", "prefs"}
+	for _, tc := range []struct {
+		name  string
+		allow bool
+		size  int
+	}{{"默认不缓存", false, 0}, {"AllowSharedRead 后缓存", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			wCtx := memory.WithNamespace(context.Background(), wsW...)
+			sCtx := memory.WithNamespace(context.Background(), wsS...)
+			ctx := memory.WithSharedNamespaces(wCtx, wsS)
+			c := newCountingCache()
+			mc := ModelCache{Cache: c, TTL: time.Minute, TagKey: testTagKey, Erase: EraseRequired, AllowSharedRead: tc.allow}
+			m := newModelCacheMemory(t, memory.Config{OnErase: mc.Eraser()})
+			_, err := m.Remember(wCtx, memory.Record{ID: "w1", Content: "用户住在上海", Importance: 0.1})
+			require.NoError(t, err)
+			_, err = m.Remember(sCtx, memory.Record{ID: "s1", Content: "共享偏好：问题回答要简短", Importance: 0.1})
+			require.NoError(t, err)
+			_, err = memoryAgent(t, m, mc, newCacheModel("dep", textTurn("答案"))).AsRunnable().Invoke(ctx, "问题")
+			require.NoError(t, err)
+			require.EqualValues(t, tc.size, c.size())
+
+			// 不读共享空间的轮次不受影响。
+			_, err = memoryAgent(t, m, mc, newCacheModel("dep", textTurn("答案"))).AsRunnable().Invoke(wCtx, "另一个问题")
+			require.NoError(t, err)
+			require.EqualValues(t, tc.size+1, c.size())
+		})
+	}
+}

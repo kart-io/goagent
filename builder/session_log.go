@@ -262,7 +262,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	if err != nil {
 		return ctx, nil, nil, err
 	}
-	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, Taint: a.state.TaintedBy()})
+	start, err := session.NewEvent(constants.SessionEventTurnStart, session.TurnStart{Input: input, Images: images, ExecutionKey: key, Memory: binding, Taint: a.state.TaintedBy(), InputOrigin: session.InputOriginFrom(ctx)})
 	if err != nil {
 		return ctx, nil, nil, err
 	}
