@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 测试：goroutine 泄漏检测（审计 E-05 ②）
+
+- `workflow`、`core/durable`、`management`、`builder`、`tools` 五个包新增 `goleak_test.go`，用 `goleak.VerifyTestMain` 在包内测试结束后检查残留 goroutine；`go.mod` 新增 `go.uber.org/goleak v1.3.0`（仅测试使用，不进入生产构建）。
+- 基线探测发现并修复：`builder` 测试里 6 处 `cache.NewSimpleCache` 未关闭（改用 `testSimpleCache`，`t.Cleanup` 关闭）；`tools` 的 `TestAPITool` 访问外网产生的 HTTP/2 保活连接单独忽略。生产代码无改动。
+
 ### 新增请求段清单 `ContextConfig.RecordRequestManifest`（审计 E-05 ①）
 
 - 开启后每个模型步在请求发出前向会话日志写一条 `request/manifest`（`constants.SessionEventRequestManifest`，数据 `session.RequestManifest`）：按连续同源合并的段（system、anchor、summary、history、memory、retrieval、prompt_context），只含消息数、字符数与估算 Token，不含正文；默认关闭，需要会话日志；会话视图与 `Validate` 兼容，持久续写与已完成轮次重放不重复写入；`session.Recorder` 新增 `RecordManifest`。

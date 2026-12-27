@@ -49,7 +49,7 @@ func captureSlog(t *testing.T) *bytes.Buffer {
 }
 
 func TestModelCacheValidation(t *testing.T) {
-	sc := cache.NewSimpleCache(time.Minute)
+	sc := testSimpleCache(t)
 	noErase := func(t *testing.T) *memory.Memory { return newModelCacheMemory(t, memory.Config{}) }
 	withErase := func(within time.Duration) func(*testing.T) *memory.Memory {
 		return func(t *testing.T) *memory.Memory {
@@ -307,7 +307,7 @@ func TestCachedTurnCodec(t *testing.T) {
 
 func TestModelCacheEraserAndDeleteSession(t *testing.T) {
 	ctx := context.Background()
-	sc := cache.NewSimpleCache(time.Minute)
+	sc := testSimpleCache(t)
 	mc := ModelCache{Cache: sc, TTL: time.Minute, Scope: fixedScope, TagKey: testTagKey}
 	nsA, nsB := []string{"t", "a"}, []string{"t", "b"}
 
@@ -344,7 +344,7 @@ func TestModelCacheEraserAndDeleteSession(t *testing.T) {
 // Worker 不经过 Builder 校验：会真正做标签删除时 TagKey 不足必须报错，不能静默落空；不做标签删除时保持空操作。
 func TestModelCacheEraseTagKeyCheck(t *testing.T) {
 	ctx := context.Background()
-	sc := cache.NewSimpleCache(time.Minute)
+	sc := testSimpleCache(t)
 	for _, tt := range []struct {
 		name      string
 		mc        ModelCache
@@ -380,7 +380,7 @@ func TestModelCacheEraseTagKeyCheck(t *testing.T) {
 
 // Validate 供 Worker 启动时自检：只检查与长期记忆无关的规则，文案与 Build 一致。
 func TestModelCacheValidate(t *testing.T) {
-	sc := cache.NewSimpleCache(time.Minute)
+	sc := testSimpleCache(t)
 	valid := ModelCache{Cache: sc, TTL: time.Minute, TagKey: testTagKey}
 	with := func(f func(*ModelCache)) ModelCache { mc := valid; f(&mc); return mc }
 	for _, tt := range []struct {

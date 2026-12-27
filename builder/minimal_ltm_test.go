@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kart-io/goagent/cache"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
@@ -147,7 +146,7 @@ func TestK06SecondMinimalLongTermMemoryImplementation(t *testing.T) {
 		Identity: IdentityConfig{SessionID: "s-mc-req"},
 		Model: ModelConfig{
 			ModelCache: &ModelCache{
-				Cache:  cache.NewSimpleCache(time.Minute),
+				Cache:  testSimpleCache(t),
 				TTL:    time.Minute,
 				TagKey: tagKey,
 				Erase:  EraseRequired,
@@ -166,7 +165,7 @@ func TestK06SecondMinimalLongTermMemoryImplementation(t *testing.T) {
 		Identity: IdentityConfig{SessionID: "s-mc-off"},
 		Model: ModelConfig{
 			ModelCache: &ModelCache{
-				Cache: cache.NewSimpleCache(time.Minute),
+				Cache: testSimpleCache(t),
 				TTL:   time.Minute,
 				Erase: EraseOff,
 			},
