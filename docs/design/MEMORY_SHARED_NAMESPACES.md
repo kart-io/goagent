@@ -123,7 +123,8 @@
   - 已核：`session.Rewind` 只遮蔽、不删除事件，`TestSessionReadsSharedSurvivesRewind` 覆盖；`history/rewrite` 同为追加写。
 - 第 5 步（文档与基准）：已完成。`memory/README.md`「共享命名空间」、`MEMORY_RUNTIME(_CN).md`、`RUNTIME_READINESS(_CN).md`、`CHANGELOG.md`、`MEMORY_ADMIN.md` 状态已同步；`TestSharedRecallBenchmark`（1 私有 + 4 共享各 2,000 条）完整召回 p95：仅私有 热 3.3ms / 冷 17.7ms，含 4 共享 热 4.4ms / 冷 52.0ms。`TestCacheVersionCoversShared` 证明共享空间遗忘改变读集缓存版本。
   - 已补：`builder.TestModelCacheRunSharedNamespace`（真实 Builder + `ModelCache`）运行验证：共享状态不变时命中；共享空间 `Update` 只改正文、`Forget` 之后都不命中（缓存键含召回文本的判断已被运行证实）。
-  - 仍未覆盖：共享空间的 `NamespaceCacheVersions` 读取失败时停用缓存（行为来自 `resolveModelCache` 对错误的统一处理，未针对共享空间单测）；跨 `Memory` 实例的物理擦除联动。
+  - 已补：`TestCacheVersionFailsWhenSharedVersionUnreadable` 证明共享空间版本读不到时 `NamespaceCacheVersions` 返回错误；`resolveModelCache` 对该错误统一不查不写（既有的 `model_cache_read_error` 路径，未再针对共享空间做 builder 层单测）。
+  - 仍未覆盖：跨 `Memory` 实例的物理擦除联动（设计只承诺逻辑上的未命中）。
 
 ## 10. 实施顺序
 

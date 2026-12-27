@@ -196,3 +196,27 @@ func TestSharedReadFailureDropsOnlyThatNamespace(t *testing.T) {
 	_, _, err = m.Hydrate(cctx, s, s.Refs)
 	require.ErrorIs(t, err, context.Canceled, "取消错误不被当作共享空间读取失败吞掉")
 }
+
+// 共享空间的版本读不到时 CacheVersion 返回错误而不是略过它：模型缓存据此停用，不会用一份缺了共享空间版本的键去命中。
+func TestCacheVersionFailsWhenSharedVersionUnreadable(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	_, err := m.Remember(nsCtx(wsW), Record{Content: "私有：用户喜欢咖啡", Importance: 0.5})
+	require.NoError(t, err)
+	_, err = m.Remember(nsCtx(wsS1), Record{Content: "共享：用户喜欢咖啡馆", Importance: 0.5})
+	require.NoError(t, err)
+	turn, err := m.Turn(sharedCtx(wsS1))
+	require.NoError(t, err)
+	_, err = m.NamespaceCacheVersions(context.Background(), turn.Read)
+	require.NoError(t, err)
+
+	bad := store.NamespaceKey(wsS1)
+	st.h.before = func(op, scope, id string) error {
+		if strings.Contains(id, bad) {
+			return errors.New("注入：共享空间版本读取失败")
+		}
+		return nil
+	}
+	_, err = m.NamespaceCacheVersions(context.Background(), turn.Read)
+	require.Error(t, err)
+}
