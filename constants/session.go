@@ -28,4 +28,8 @@ const (
 	// SessionEventBoundarySnapshot stores a durable operation snapshot in its
 	// BoundaryData.
 	SessionEventBoundarySnapshot = "boundary/snapshot"
+	// SessionEventRequestManifest records the per-segment composition of one
+	// model request (metadata only, no content); payload RequestManifest. It is
+	// ignored by the session view and by Rewind-derived history.
+	SessionEventRequestManifest = "request/manifest"
 )

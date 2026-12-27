@@ -492,9 +492,11 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 	}
 	// 召回、检索证据与运行上下文只进入本步请求，不进入历史：替换消息后重新组装时从 baseSlot 重新推导，避免 RequestError 恢复丢失记忆。
+	var ctxText string
 	withContext := func(msgs []llm.Message) ([]llm.Message, recallSlot, error) {
 		attemptSlot := baseSlot
 		var ctxMsg *llm.Message
+		ctxText = ""
 		if len(a.config.PromptContexts) > 0 {
 			text, err := journaled(ctx, fmt.Sprintf("loop/context/%d", round), func(context.Context) (string, error) {
 				deadline, _ := ctx.Deadline()
@@ -506,6 +508,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			if text != "" {
 				m := stepContextMessage(text)
 				ctxMsg = &m
+				ctxText = m.Content
 			}
 		}
 		if a.config.RequestBudget != nil {
@@ -582,8 +585,14 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 		return req.Client, req.Request, attemptSlot, nil
 	}
+	record := func(req *llm.CompletionRequest, slot recallSlot) error {
+		return a.recordRequestManifest(ctx, round, req.Messages, requestSources{memoryIndex: slot.index, memoryText: slot.text, evidence: evidence, promptCtx: ctxText})
+	}
 	curClient, curReq, curSlot, err := buildModelReq(client, messages)
 	if err != nil {
+		return nil, nil, messages, err
+	}
+	if err := record(curReq, curSlot); err != nil {
 		return nil, nil, messages, err
 	}
 	curSlot.refresh = a.refreshRecall(curSlot)
@@ -636,6 +645,9 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 		}
 		if decision.Messages != nil || decision.Client != nil {
 			if curClient, curReq, curSlot, err = buildModelReq(nextClient, messages); err != nil {
+				return nil, nil, messages, err
+			}
+			if err := record(curReq, curSlot); err != nil {
 				return nil, nil, messages, err
 			}
 			curSlot.refresh = a.refreshRecall(curSlot)

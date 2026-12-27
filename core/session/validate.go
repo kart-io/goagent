@@ -74,6 +74,7 @@ var eventRules = map[string]func(*validator, Event) string{
 	constants.SessionEventToolResult:       (*validator).message,
 	constants.SessionEventSystemMessage:    (*validator).message,
 	constants.SessionEventToolDefinitions:  func(_ *validator, ev Event) string { return decode[ToolsData](ev) },
+	constants.SessionEventRequestManifest:  func(_ *validator, ev Event) string { return decode[RequestManifest](ev) },
 	constants.SessionEventHistoryRewrite:   (*validator).rewrite,
 	constants.SessionEventRewind:           (*validator).rewind,
 	constants.SessionEventBoundarySnapshot: (*validator).boundary,

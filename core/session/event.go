@@ -98,6 +98,26 @@ type ToolMeta struct {
 	Success bool   `json:"success"`
 }
 
+// RequestManifest is the data of request/manifest: how one model request was
+// composed. It carries metadata only; message content is never recorded.
+type RequestManifest struct {
+	// Round is the zero-based model step within the turn.
+	Round    int               `json:"round"`
+	Segments []ManifestSegment `json:"segments"`
+}
+
+// ManifestSegment is one run of consecutive messages of the same source.
+type ManifestSegment struct {
+	// Source is system, anchor, summary, history, memory, retrieval or
+	// prompt_context.
+	Source   string `json:"source"`
+	Messages int    `json:"messages"`
+	// Chars is the rune count of the segment's text.
+	Chars int `json:"chars"`
+	// Tokens is the host-side estimate, not provider usage.
+	Tokens int `json:"tokens"`
+}
+
 // ToolsData is the data of tool/definitions.
 type ToolsData struct {
 	Tools []ToolDefinition `json:"tools"`

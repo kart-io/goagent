@@ -1373,7 +1373,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-05 几项可诊断性与测试设施尚未实现
-- 级别/状态/类别：P3 · 演进建议 · 功能尚未实现；**当前代码状态：仍未处理（2026-12-27 核对：请求段清单与记忆信任来源未做，goroutine 泄漏仍只靠 `tools/audit_regression_test.go` 的 `runtime.NumGoroutine`，会话日志仍不压缩；随 K-16 已修复，段清单可排期）**
+- 级别/状态/类别：P3 · 演进建议 · 功能尚未实现；**当前代码状态：部分处理（请求段清单已做：`ContextConfig.RecordRequestManifest`，默认关闭；goroutine 泄漏检测与会话日志压缩按决定不做。2026-12-27 原核对：记忆信任来源未另做，goroutine 泄漏仍只靠 `tools/audit_regression_test.go` 的 `runtime.NumGoroutine`，会话日志仍不压缩；随 K-16 已修复，段清单可排期）**
 - 模块：`builder`、`memory`、测试
 - 代码证据：请求组装不记录段清单；goroutine 泄漏没有专用检测依赖（`tools/audit_regression_test.go:300-307` 用 `runtime.NumGoroutine` 检查）；会话快照不压缩、持续增长（`core/session/durable.go:20-21` 已声明）
 - 设计预期：出问题时能还原请求由哪些段组成

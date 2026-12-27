@@ -141,6 +141,17 @@ func (r *Recorder) SyncSystem(ctx context.Context, system string) error {
 	return err
 }
 
+// RecordManifest appends a request/manifest event. It does not affect the
+// derived conversation.
+func (r *Recorder) RecordManifest(ctx context.Context, m RequestManifest) error {
+	ev, err := NewEvent(constants.SessionEventRequestManifest, m)
+	if err != nil {
+		return err
+	}
+	_, err = r.Append(ctx, ev)
+	return err
+}
+
 // SyncTools records the tool definitions when they differ from the last
 // recorded ones.
 func (r *Recorder) SyncTools(ctx context.Context, tools []ToolDefinition) error {

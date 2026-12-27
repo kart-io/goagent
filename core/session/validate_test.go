@@ -160,3 +160,21 @@ func TestValidateRejectsCorruptLog(t *testing.T) {
 		})
 	}
 }
+
+// request/manifest 是合法类型，不进入会话视图；数据损坏时被校验拒绝。
+func TestRequestManifestEventValidation(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	rec, _, err := OpenRecorder(ctx, store, "m")
+	require.NoError(t, err)
+	require.NoError(t, rec.RecordManifest(ctx, RequestManifest{Round: 1, Segments: []ManifestSegment{{Source: "history", Messages: 2, Chars: 10, Tokens: 7}}}))
+	events, err := store.Read(ctx, "m", 0)
+	require.NoError(t, err)
+	require.NoError(t, Validate(events))
+	msgs, err := DeriveMessages(events)
+	require.NoError(t, err)
+	require.Empty(t, msgs)
+
+	bad := []Event{{Seq: 1, Type: constants.SessionEventRequestManifest, Data: json.RawMessage(`{"round":"一"}`)}}
+	require.Error(t, Validate(bad))
+}

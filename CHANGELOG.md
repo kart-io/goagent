@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增请求段清单 `ContextConfig.RecordRequestManifest`（审计 E-05 ①）
+
+- 开启后每个模型步在请求发出前向会话日志写一条 `request/manifest`（`constants.SessionEventRequestManifest`，数据 `session.RequestManifest`）：按连续同源合并的段（system、anchor、summary、history、memory、retrieval、prompt_context），只含消息数、字符数与估算 Token，不含正文；默认关闭，需要会话日志；会话视图与 `Validate` 兼容，持久续写与已完成轮次重放不重复写入；`session.Recorder` 新增 `RecordManifest`。
+
 ### 新增只读共享命名空间 `memory.WithSharedNamespaces`（方案 C）
 
 - 新增 `WithSharedNamespaces(ctx, shared ...[]string)` 与 `Memory.SharedReadErrors()`：召回可并入至多 4 个只读共享命名空间，写入、`Update`、`Forget`、访问追踪、图谱与抽取只作用于写命名空间；身份为（命名空间，ID）；共享记录在召回块标 `- [共享 …]`，不带置顶与来源。授权由宿主每次传入，快照恢复时与持久化读集求交；单个共享空间读失败只丢弃它并计数。

@@ -35,6 +35,7 @@ Event identifiers all use `SessionEvent*` from `github.com/kart-io/goagent/const
 | `history/rewrite` | A rewrite of existing history (compression, context added by hooks, etc.); `Surface` identifies the replaced range |
 | `session/rewind` | Rewind: undoes all events within the range |
 | `session/schema` | The session log format version, `{"version":1}`; written in the same `Append` as the session's first `turn/start`; hidden from `management` history |
+| `request/manifest` | Per-step composition of one model request (segment source, message count, characters, estimated tokens; no content). Written only when `ContextConfig.RecordRequestManifest` is on; ignored by the session view |
 | `boundary/snapshot` | One snapshot write from `core/durable`, addressed by execution key |
 
 `DeriveMessages(events)` is the single source of model history: it takes messages in order, `session/rewind` and aborted turns undo the events within their ranges, and `history/rewrite` replaces messages over the remaining events.

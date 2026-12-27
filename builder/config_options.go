@@ -154,6 +154,14 @@ type ContextConfig struct {
 	// assembled request sections (system, anchors, history, memory recall,
 	// retrieval evidence, and step PromptContexts) before each model call (K-16).
 	RequestBudget *contextpolicy.RequestBudget `json:"-"`
+	// RecordRequestManifest writes a request/manifest event to the session log
+	// before each model call: per-segment source, message count, character count
+	// and estimated tokens, never content. Off by default; it needs a session
+	// log and adds one event per model step. Segments are classified on the
+	// request after RequestHooks ran; recall, evidence and step context are
+	// recognised by position and text, so hooks that rewrite those messages may
+	// shift them into history. Replayed steps are not recorded twice.
+	RecordRequestManifest bool
 }
 
 // ContextSource names a context source that taints the run when it supplies
