@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 新增请求段清单 `ContextConfig.RecordRequestManifest`（审计 E-05 ①）
 
 - 开启后每个模型步在请求发出前向会话日志写一条 `request/manifest`（`constants.SessionEventRequestManifest`，数据 `session.RequestManifest`）：按连续同源合并的段（system、anchor、summary、history、memory、retrieval、prompt_context），只含消息数、字符数与估算 Token，不含正文；默认关闭，需要会话日志；会话视图与 `Validate` 兼容，持久续写与已完成轮次重放不重复写入；`session.Recorder` 新增 `RecordManifest`。
+- 边界：崩溃发生在某步会话同步之后、清单写入之前时，续写不补记该步（尽力而为）；历史里与检索证据同文的消息会被归为 retrieval，空正文证据不参与匹配；`Chars` 只算正文而 `Tokens` 还含 tool call 与推理；清单事件在管理端历史（`HistoryVisible`）中可见。
 
 ### 新增只读共享命名空间 `memory.WithSharedNamespaces`（方案 C）
 

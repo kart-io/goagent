@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"fmt"
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
@@ -11,7 +12,7 @@ import (
 )
 
 // requestSources 给出请求中各消息的来源标签。召回、检索证据与步骤上下文只在本步请求中存在，按位置与正文识别；
-// 其余按角色与 Kind 归类。
+// 其余按角色与 Kind 归类。正文为空的证据不参与匹配，历史里与证据同文的消息会被归为 retrieval（已知边界）。
 type requestSources struct {
 	memoryIndex int
 	memoryText  string
@@ -33,7 +34,7 @@ func (s requestSources) classify(i int, m llm.Message) string {
 		return "prompt_context"
 	}
 	for _, e := range s.evidence {
-		if e.Content == m.Content {
+		if e.Content != "" && e.Content == m.Content {
 			return "retrieval"
 		}
 	}
@@ -66,5 +67,8 @@ func (a *ConfigurableAgent) recordRequestManifest(ctx context.Context, round int
 	if t == nil || t.completed || t.resumed > 0 {
 		return nil
 	}
-	return t.rec.RecordManifest(ctx, buildRequestManifest(round, msgs, src))
+	if err := t.rec.RecordManifest(ctx, buildRequestManifest(round, msgs, src)); err != nil {
+		return fmt.Errorf("会话日志: %w", err)
+	}
+	return nil
 }

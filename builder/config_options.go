@@ -160,7 +160,14 @@ type ContextConfig struct {
 	// log and adds one event per model step. Segments are classified on the
 	// request after RequestHooks ran; recall, evidence and step context are
 	// recognised by position and text, so hooks that rewrite those messages may
-	// shift them into history. Replayed steps are not recorded twice.
+	// shift them into history, and a history message whose text equals an
+	// evidence item is counted as retrieval. Chars counts message text only,
+	// while Tokens also covers tool calls and reasoning, so a tool-call-only
+	// message shows Chars 0 with Tokens above 0; images are not counted.
+	// Replayed steps are not recorded twice, so a crash between a step's
+	// session sync and its manifest write leaves that step without a manifest
+	// after resume: treat the log as best-effort. A failed write aborts the
+	// step, like any other session log write.
 	RecordRequestManifest bool
 }
 

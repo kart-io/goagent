@@ -114,6 +114,22 @@ func TestBuildRequestManifestClassifiesSegments(t *testing.T) {
 	require.NotNil(t, empty.Segments, "空请求编码为 [] 而不是 null")
 }
 
+// 正文为空的证据不能吞掉历史里同样空正文的消息（如只带 tool call 的助手消息）。
+func TestBuildRequestManifestEmptyEvidenceDoesNotSwallowHistory(t *testing.T) {
+	call := llm.ToolCall{ID: "c1", Type: "function"}
+	call.Function.Name = "lookup"
+	call.Function.Arguments = "{}"
+	msgs := []llm.Message{
+		llm.UserMessage("查一下订单"),
+		{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolCallID: "c1", Content: "已发货"},
+	}
+	m := buildRequestManifest(0, msgs, requestSources{memoryIndex: -1, evidence: []llm.Message{{Role: "user"}}})
+	require.Len(t, m.Segments, 1)
+	require.Equal(t, "history", m.Segments[0].Source)
+	require.Equal(t, 3, m.Segments[0].Messages)
+}
+
 // 持久运行：中断后续写与已完成轮次的重放都不重复写段清单，每个模型步恰好一条。
 func TestRequestManifestNotDuplicatedOnDurableReplay(t *testing.T) {
 	dir := t.TempDir()
