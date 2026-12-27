@@ -31,7 +31,7 @@ func (m *Memory) BindTurn(ctx context.Context, stored []byte) (context.Context, 
 		if err := CheckTurn(ctx, t); err != nil {
 			return ctx, nil, nil, err
 		}
-		return WithTurn(ctx, t), stored, t.Read, nil
+		return WithTurn(ctx, t), stored, effectiveRead(ctx, t), nil
 	}
 	t, err := m.Turn(ctx)
 	if err != nil {

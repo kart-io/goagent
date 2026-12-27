@@ -24,7 +24,7 @@
 
 | 编号 | 不变量 |
 |---|---|
-| I1 | 召回块中出现的任何共享记录，其命名空间在发送时刻位于**有效读集**内；有效读集 = 持久化的 `TurnMemory.Read` ∩ 宿主当前 `WithSharedNamespaces` ∪ {W} |
+| I1 | 召回块中出现的任何共享记录，其命名空间在发送时刻位于**有效读集**内；有效读集 = 持久化的 `TurnMemory.Read` ∩（宿主当前 `WithSharedNamespaces` ∪ {W}） |
 | I2 | 共享记录不会成为 W 的记录来源（上表三条路径） |
 | I3 | `Worker`、`Update`、`Forget`、`touch`、图谱写入只作用于 W |
 | I4 | 召回、工具输出、去重中的记录身份是 `(命名空间, ID)` |
@@ -36,7 +36,7 @@
 设计：
 - 新增 `WithSharedNamespaces(ctx, shared ...[]string)`，须与 `WithNamespace` 同用；校验：每个合法（`ValidateNamespace`）、不等于 W、互不相同、至多 `constants.MaxMemorySharedNamespaces`（4）。
 - `Turn` 把 `Read = [W, S…]` 写入轮次绑定。
-- 新函数 `effectiveRead(ctx, t)` 返回 `t.Read ∩ 当前绑定 ∪ {W}`。`BindTurn`（恢复时返回的读集，供模型缓存键使用）、`Hydrate`、`Snapshot` 三处都经它，没有第二条授权判定。ctx 中没有 `WithSharedNamespaces` 视为空集。
+- 新函数 `effectiveRead(ctx, t)` 返回 `t.Read ∩ (当前授权 ∪ {W})`（保持现有语义：持久化的 `Read` 不含 W 时 W 的引用同样被丢弃）。`BindTurn`（恢复时返回的读集，供模型缓存键使用）、`Hydrate`、`Snapshot` 三处都经它，没有第二条授权判定。ctx 中没有 `WithSharedNamespaces` 视为空集。
 - 持久化的 `Read` 只能缩小有效读集，不能扩大；新增授权不进入已开始的轮次。
 
 ## 4. 召回

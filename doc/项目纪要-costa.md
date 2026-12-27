@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-27-2026 16:10:53] 共享命名空间实施第 2 步完成｜背景：授权求交｜结论：effectiveRead = 持久化 Read ∩（当前授权 ∪ {W}），不无条件补回 W（保持旧测试语义）；withSharedNamespaces 仍未导出，待第 4 步完成后导出；下一步第 3 步多空间召回｜来源：AI
 - [12-27-2026 15:49:22] 方案 C 复审结论与会话粘滞｜背景：新 agent 复审结论为有条件可落地，阻断项 A（cutTurns 补偿任务绕过过滤）、B（会话跨轮携带）｜结论：A 改为在 Worker.process 按持久化 TurnMemory.Read 判定，不给 Job 加字段；B 用户选「会话粘滞」，会话出现过含共享读的轮次后其后所有轮次抽取只取用户消息；设计文档已回写，可开始实施第 1 步｜来源：A 为 AI，B 为用户
 - [12-27-2026 15:31:08] 方案 C 设计先做独立复审｜背景：C 设计文档已定稿、尚无实现代码；用户要求用新会话审核代码与设计文档｜结论：派新 agent 只读复审 MEMORY_SHARED_NAMESPACES.md 对照现有代码，结论回写文档后再开始实施｜来源：用户
 - [12-27-2026 15:30:05] 共享命名空间 C 设计定稿｜背景：用户选 C 后按 C 重写设计文档｜结论：MEMORY_SHARED_NAMESPACES.md 已改写为方案 C（Job.UserOnly 判据取自 TurnMemory.Read、含共享轮次拒绝 memory_save/replace/forget、有效读集求交、(命名空间,ID) 身份、不新增 Config 字段、不改 RecallProtocol/MemoryTurnJob）；实施分 5 步，导出 API 放到第 4 步完成后｜来源：AI（依据评审结论与代码核对）

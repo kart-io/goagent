@@ -86,11 +86,19 @@ func (m *Memory) Turn(ctx context.Context) (TurnMemory, error) {
 	if err := ValidateNamespace(ns); err != nil {
 		return TurnMemory{}, err
 	}
+	shared := sharedFrom(ctx)
+	if err := validateShared(ns, shared); err != nil {
+		return TurnMemory{}, err
+	}
 	scope, s, err := m.read(ctx, ns)
 	if err != nil {
 		return TurnMemory{}, err
 	}
-	return TurnMemory{Write: ns, Read: [][]string{ns}, Scope: scope, Seq: s.Seq}, nil
+	read := [][]string{ns}
+	for _, sn := range shared {
+		read = append(read, slices.Clone(sn))
+	}
+	return TurnMemory{Write: ns, Read: read, Scope: scope, Seq: s.Seq}, nil
 }
 
 // CheckTurn 核对恢复时宿主绑定的命名空间与轮次开始时相同；不同说明宿主的身份解析有误，
@@ -373,8 +381,9 @@ func (m *Memory) Hydrate(ctx context.Context, s Snapshot, refs []Ref) (Retrieval
 		s     state
 	}
 	states := map[string]scoped{}
+	read := effectiveRead(ctx, s.Turn)
 	for _, ref := range refs {
-		if !slices.ContainsFunc(s.Turn.Read, func(ns []string) bool { return slices.Equal(ns, ref.Namespace) }) {
+		if !slices.ContainsFunc(read, func(ns []string) bool { return slices.Equal(ns, ref.Namespace) }) {
 			continue
 		}
 		key := store.NamespaceKey(ref.Namespace)
