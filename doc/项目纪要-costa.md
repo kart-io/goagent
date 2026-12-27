@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-27-2026 15:31:08] 方案 C 设计先做独立复审｜背景：C 设计文档已定稿、尚无实现代码；用户要求用新会话审核代码与设计文档｜结论：派新 agent 只读复审 MEMORY_SHARED_NAMESPACES.md 对照现有代码，结论回写文档后再开始实施｜来源：用户
 - [12-27-2026 15:30:05] 共享命名空间 C 设计定稿｜背景：用户选 C 后按 C 重写设计文档｜结论：MEMORY_SHARED_NAMESPACES.md 已改写为方案 C（Job.UserOnly 判据取自 TurnMemory.Read、含共享轮次拒绝 memory_save/replace/forget、有效读集求交、(命名空间,ID) 身份、不新增 Config 字段、不改 RecallProtocol/MemoryTurnJob）；实施分 5 步，导出 API 放到第 4 步完成后｜来源：AI（依据评审结论与代码核对）
 - [12-27-2026 15:28:55] 共享命名空间改选方案 C｜背景：评审否决 B 草案（5 个阻断项）并提出 C；用户答「C」｜结论：含共享空间的轮次抽取只取用户消息、丢弃助手消息与全部工具结果，并在这类轮次禁用模型对 W 的直接写入（memory_save/memory_replace）；不做 Foreign/读时校验/settleForeign，state 编码不变；仍落实第一轮评审的 B1 授权求交、(命名空间,ID) 身份、touch 只写 W。设计文档按 C 改写后再实施，实施分步带测试｜来源：用户（选 C）
 - [12-27-2026 15:25:17] 共享命名空间方案 B 第一轮评审｜背景：独立 agent 评审 MEMORY_SHARED_NAMESPACES.md 草案，作者复核了入队点与 memory_save 两条依据｜结论：不能实施；5 个阻断项（Exposed 入队点拿不到、memory_search/memory_save 绕过展示追踪、MaxForeignRefs 溢出为常态、失效判定与现有级联语义不一致致过度擦除、「不存在」与「空」混淆致不可逆误擦除）；评审提出更简单的方案 C（含共享空间的轮次只抽取用户消息并禁用模型直写 W）。已写入设计文档「评审记录」。用户此前选 B 时尚未见到这些证据，B 继续修订还是改选 C 待用户决定，决定前不写代码｜来源：AI（评审）/待用户
