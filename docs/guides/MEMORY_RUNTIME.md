@@ -42,6 +42,15 @@ The memory state writer now uses `/4`. It reads real `/2` and `/3` state and pre
 
 Changing layout changes new memory identity. Do not change it inside an in-flight durable run. Background controller configuration is runtime admission policy and does not enter memory identity. Namespace/scope validation still applies to every restored snapshot.
 
+## Capacity planning
+
+All records, graph data and pending jobs of one namespace live in a single state that is decoded whole on every read (`StateCacheBytes` caches the decoded result). `MaxRecords` defaults to 0 (unlimited) and `MaxStateBytes` to 8 MiB; `TestStateBenchmarkReport` in `memory/README.md` measured a single graph-enabled namespace nearing that limit at about 5,000 records.
+
+- Deployments that enable `Graph` (or `Communities`) should set `Retention.MaxRecords` explicitly, no higher than 4,000, so body, graph and completed jobs keep headroom. Beyond it the lowest-scored unpinned records are evicted.
+- Raise `MaxStateBytes` only after evaluating `StateCacheBytes` and decode latency.
+- Use one namespace per tenant or user; do not put a whole tenant's memory in one namespace.
+- Recall with `Query.Time` over-fetches only `K*16` vector candidates; when more out-of-window records are more similar than that, in-window records can still be missed.
+
 ## Verification and evaluation
 
 The Harness planning example demonstrates local source processing and durable waits. Integration coverage includes actual nonempty recall, forgetting between requests, separate online/background budgets, unknown write effects and real process restarts. These checks establish execution and recovery contracts. Model answer quality, parallel latency and layout savings require separate live trials; offline results do not establish those benefits.
