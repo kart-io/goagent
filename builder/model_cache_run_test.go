@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1158,4 +1159,46 @@ func TestModelCacheRunDurableToolReplay(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 共享命名空间进入模型缓存键：相同请求命中；共享空间里的 Update、Forget 之后不命中；撤销授权后同一轮的读集仍受版本约束。
+func TestModelCacheRunSharedNamespace(t *testing.T) {
+	wsW, wsS := []string{"t1", "alice"}, []string{"t1", "shared", "prefs"}
+	wCtx := memory.WithNamespace(context.Background(), wsW...)
+	sCtx := memory.WithNamespace(context.Background(), wsS...)
+	ctx := memory.WithSharedNamespaces(wCtx, wsS)
+
+	c := newCountingCache()
+	mc := ModelCache{Cache: c, TTL: time.Minute, TagKey: testTagKey}
+	m := newModelCacheMemory(t, memory.Config{})
+	_, err := m.Remember(wCtx, memory.Record{ID: "w1", Content: "用户住在上海", Importance: 0.1})
+	require.NoError(t, err)
+	shared, err := m.Remember(sCtx, memory.Record{ID: "s1", Content: "共享偏好：问题回答要简短", Importance: 0.1})
+	require.NoError(t, err)
+
+	model := newCacheModel("dep", textTurn("答案"), textTurn("答案"), textTurn("答案"), textTurn("答案"))
+	run := func() {
+		t.Helper()
+		_, err := memoryAgent(t, m, mc, model).AsRunnable().Invoke(ctx, "问题")
+		require.NoError(t, err)
+	}
+	run()
+	require.Equal(t, 1, model.calls())
+	var seen bool
+	for _, msg := range model.request(0).Messages {
+		seen = seen || strings.Contains(msg.Content, "共享偏好")
+	}
+	require.True(t, seen, "共享记录进入了请求")
+	run()
+	require.Equal(t, 1, model.calls(), "共享状态不变时命中")
+
+	body := "共享偏好：问题回答要详细"
+	_, err = m.Update(sCtx, "s1", shared.Revision, memory.Patch{Content: &body})
+	require.NoError(t, err)
+	run()
+	require.Equal(t, 2, model.calls(), "共享空间 Update 之后不命中")
+
+	require.NoError(t, m.Forget(sCtx, "s1"))
+	run()
+	require.Equal(t, 3, model.calls(), "共享空间 Forget 之后不命中")
 }
