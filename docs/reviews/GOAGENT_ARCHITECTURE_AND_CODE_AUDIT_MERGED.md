@@ -1129,7 +1129,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-17 记忆作业与无 ID 写入的重试会重复
-- 级别/状态/类别：P3 · 已确认（读码与注释声明）· 并发与一致性问题；**当前代码状态：仍未处理（2026-12-27 核对：无 ID 的 `Remember` 仍每次生成新 ID，`memory/README.md:87` 已写明“用同一个 ID 重试才是幂等的”；`TestReplayAfterDoneJobsPruned`（`memory/job_test.go:483`）仍固定完成记录过保留期后的重跑行为，水位判重未做；README 未单独说明作业重跑语义）**
+- 级别/状态/类别：P3 · 已确认（读码与注释声明）· 并发与一致性问题；**当前代码状态：仍未处理（2026-12-27 核对：无 ID 的 `Remember` 仍每次生成新 ID，`memory/README.md:87` 已写明“用同一个 ID 重试才是幂等的”；`TestReplayAfterDoneJobsPruned`（`memory/job_test.go:483`）仍固定完成记录过保留期后的重跑行为，水位判重未做；作业重跑语义已写入 `memory/README.md` 的 `Enqueue` 行，行为未改）**
 - 模块：`memory`
 - 代码证据：`memory/memory.go:311`（ID 留空时重试写出两条，注释已声明）；`:967`（完成记录过保留期删除）；`memory/job_test.go:483-542`
 - 设计预期：重试同一请求最终状态一致
