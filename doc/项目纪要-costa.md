@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-27-2026 15:19:14] 共享命名空间设计评审结论｜背景：独立 agent 对 MEMORY_ADMIN.md 第 2 节只读评审，作者复核了 B1/B3 的代码依据｜结论：设计不能直接实施；阻断项 B1（恢复时授权撤销不生效，Hydrate 用持久化 Read）、B2（复述内容被抽取成私有副本，遗忘不级联）、B3（去重/置顶/工具标识按裸 ID）、B4（touch 写共享空间、注入通道）；已回写 MEMORY_ADMIN.md 末节；是否实施、选完整方案还是「第一期只读召回」待用户决定，决定前不写代码｜来源：AI（评审）/待用户
 - [12-27-2026 15:17:12] 共享命名空间设计交由独立 agent 评审｜背景：用户要求对 MEMORY_ADMIN.md 第 2 节（WithSharedNamespaces）用新会话、专业 agent 审核；我未向它透露自己的结论｜结论：已派出全新的 general-purpose agent，只读评审，产出阻断项与建议项；评审结果出来前不实施共享命名空间，实施与否待用户看完报告后决定｜来源：用户（指令）
 - [12-27-2026 15:02:31] 管理端分页列表落地｜背景：用户答「继续下一步」，承接上轮待定的建议 3；MEMORY_ADMIN.md 含两项功能｜结论：只实施第 1 节分页列表 `Memory.List`（memory/list.go + list_test.go，常量入 constants/memory.go），游标额外绑定排序版本；第 2 节共享命名空间（WithSharedNamespaces）范围大且涉及授权与快照，未做，待用户另行决定；已同步 README、MEMORY_ADMIN、RUNTIME_READINESS_CN、CHANGELOG｜来源：用户（继续）/AI（范围取舍）
 - [12-27-2026 14:22:05] 记忆文档纯聊天召回表述核实｜背景：用户答「继续处理没有完成」；上轮遗留「治理文档称纯聊天不召回」未核实｜结论：已核实（builder/plain_recall_test.go 通过；非测试代码已无 plain-memory/plain-none）：K-01（21e95e73，v0.82.0）把纯聊天并入统一循环，零工具 Agent 经统一循环召回、不再写 RecallMode，升级前未结束的旧纯聊天轮次恢复时被拒；已改 MEMORY_GOVERNANCE.md 两处「不召回」为已解除，并改 MEMORY_RUNTIME(_CN).md 中过时的协议描述；纯文档，未改代码｜来源：AI（依据代码与测试）
