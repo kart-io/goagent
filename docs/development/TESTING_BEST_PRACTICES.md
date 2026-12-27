@@ -149,7 +149,7 @@ func TestDurableRunReplays(t *testing.T) {
 - 等待异步结果用通道或 `require.Eventually` 加超时，不用固定 `time.Sleep`。
 - 只验证取消、截止时间或恢复协议时，优先在 `testing/synctest.Test` 中使用现有 `session.DurableStore(session.NewMemoryStore(), id)`；虚拟时间推进前要确认目标操作已启动，等待同时检查调用提前结束。泡内的 `time.Sleep` 用于推进虚拟时间，不等待真实磁盘或网络。磁盘原子提交与进程恢复继续由 FileStore/后端一致性测试覆盖。
 - 并发相关改动必须在 `-race` 下通过；取消与超时路径要单独覆盖。
-- goroutine 泄漏用 `go.uber.org/goleak` 检测：`workflow`、`core/durable`、`management`、`builder`、`tools` 在各自的 `goleak_test.go` 里用 `goleak.VerifyTestMain`，包内测试全部结束后不允许残留 goroutine。测试里创建的带后台协程的资源（如 `cache.NewSimpleCache`）要在 `t.Cleanup` 中关闭（`builder` 用 `testSimpleCache`）；确属包外原因的残留用 `goleak.IgnoreAnyFunction` 单独忽略并写明理由（`tools` 的外网 HTTP/2 保活连接）。新增会起后台协程的包建议照此加 `goleak_test.go`。
+- goroutine 泄漏用 `go.uber.org/goleak` 检测：`workflow`、`core/durable`、`management`、`builder`、`tools` 在各自的 `goleak_test.go` 里用 `goleak.VerifyTestMain`，包内测试全部结束后不允许残留 goroutine。测试里创建的带后台协程的资源（如 `cache.NewSimpleCache`）要在 `t.Cleanup` 中关闭（`builder` 用 `testSimpleCache`）；确属包外原因的残留用 `goleak.IgnoreAnyFunction` 单独忽略并写明理由；测试不要访问外网，用 `httptest` 本地桩服务。新增会起后台协程的包建议照此加 `goleak_test.go`。
 - 自定义 `durable.Store` / `session.Store` 后端在自己的测试中调用 `storetest.Run` / `sessiontest.Run`。
 - 真实模型或外部服务的测试用环境变量控制（如 `GOAGENT_ENV_DOCKER_IMAGE`），缺少条件时 `t.Skip`；仓库没有 `integration` 构建标签。夜间流水线用 `gotestsum --rerun-fails` 重跑失败用例并在摘要与 `rerun-report.txt` 中列出，被重跑才通过的用例按 flaky 处理，不视为稳定。
 

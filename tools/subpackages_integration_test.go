@@ -2,6 +2,8 @@ package tools_test
 
 import (
 	"context"
+	nethttp "net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -140,7 +142,18 @@ func TestShellTool(t *testing.T) {
 
 // TestAPITool 测试 API 工具
 func TestAPITool(t *testing.T) {
-	tool := http.NewAPITool("https://jsonplaceholder.typicode.com", 10*time.Second, nil)
+	// 本地桩服务代替外网接口，测试不依赖网络，也不留下 HTTP/2 保活连接。
+	srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		if r.Method != nethttp.MethodGet || r.URL.Path != "/posts/1" {
+			nethttp.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":1,"title":"北京今日天气预报"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tool := http.NewAPITool(srv.URL, 10*time.Second, nil)
 
 	ctx := context.Background()
 
@@ -168,6 +181,20 @@ func TestAPITool(t *testing.T) {
 
 		if result["status_code"] != 200 {
 			t.Errorf("Expected status_code 200, got %v", result["status_code"])
+		}
+	})
+
+	t.Run("NotFound", func(t *testing.T) {
+		input := &interfaces.ToolInput{
+			Args: map[string]interface{}{
+				"method": "GET",
+				"url":    "/posts/不存在",
+			},
+		}
+
+		output, _ := tool.Invoke(ctx, input)
+		if output == nil || output.Success {
+			t.Errorf("404 应返回 success=false，实际 %+v", output)
 		}
 	})
 }

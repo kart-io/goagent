@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 测试：goroutine 泄漏检测（审计 E-05 ②）
 
 - `workflow`、`core/durable`、`management`、`builder`、`tools` 五个包新增 `goleak_test.go`，用 `goleak.VerifyTestMain` 在包内测试结束后检查残留 goroutine；`go.mod` 新增 `go.uber.org/goleak v1.3.0`（仅测试使用，不进入生产构建）。
-- 基线探测发现并修复：`builder` 测试里 6 处 `cache.NewSimpleCache` 未关闭（改用 `testSimpleCache`，`t.Cleanup` 关闭）；`tools` 的 `TestAPITool` 访问外网产生的 HTTP/2 保活连接单独忽略。生产代码无改动。
+- 基线探测发现并修复：`builder` 测试里 6 处 `cache.NewSimpleCache` 未关闭（改用 `testSimpleCache`，`t.Cleanup` 关闭）；`tools` 的 `TestAPITool` 原访问外网（产生 HTTP/2 保活连接），改为 `httptest` 本地桩服务并补 404 错误路径，因此不再需要任何 goleak 忽略项。生产代码无改动。
 
 ### 新增请求段清单 `ContextConfig.RecordRequestManifest`（审计 E-05 ①）
 
