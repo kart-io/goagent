@@ -77,4 +77,4 @@
 | 5 | `scripts` | scripts | 审核中 |
 | 5 | `devtools` | devtools | 已复核：P3×2 |
 | 5 | `constants` | constants | 已复核：P3×3 |
-| 5 | `examples` | examples | 审核中 |
+| 5 | `examples` | examples | 已复核：P2×2、P3×2 |
