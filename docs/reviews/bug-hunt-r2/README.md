@@ -92,7 +92,7 @@
 | 4 | `revision` | revision | 已复核：成立 1 条（P3×1）；两轮一致 1、第一轮独有成立 0、否定 0、新增 0 |
 | 4 | `utils` | utils | 已复核：成立 9 条（P2×4、P3×5）；两轮一致 7（其中 6 条标题事先暴露，非独立）、第一轮独有成立 0、否定 0、新增 2 |
 | 5 | `testing` | testing | 审核中 |
-| 5 | `evaluation` | evaluation | 审核中 |
+| 5 | `evaluation` | evaluation | 已复核：成立 9 条（P2×2、P3×7）；两轮一致 4、第一轮独有成立 1、否定 0、新增 4 |
 | 5 | `scripts` | scripts | 审核中 |
 | 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 已复核：成立 15 条（P1×1、P2×2、P3×12）；两轮一致 0、第一轮独有成立 0、否定 0、新增 15 |
 | 5 | `devtools` | devtools | 已复核：成立 2 条（P3×2）；两轮一致 2、第一轮独有成立 0、否定 0、新增 0 |
