@@ -90,7 +90,7 @@
 | 4 | `interfaces` | interfaces | 审核中 |
 | 4 | `observability` | observability | 审核中 |
 | 4 | `revision` | revision | 审核中 |
-| 4 | `utils` | utils | 审核中 |
+| 4 | `utils` | utils | 已复核：成立 9 条（P2×4、P3×5）；两轮一致 7（其中 6 条标题事先暴露，非独立）、第一轮独有成立 0、否定 0、新增 2 |
 | 5 | `testing` | testing | 待审 |
 | 5 | `evaluation` | evaluation | 待审 |
 | 5 | `scripts` | scripts | 待审 |
