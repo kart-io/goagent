@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-28-2026 11:10:03] 修复 master CI 连续失败｜背景：分析发现 d087b20f 起 CI 红 14 次：lint QF1008（memory/tools.go）与 execscope 覆盖率门禁 91.6%<94%（ce87eb90 新增 InputOrigin 未补测试）；本地只跑了 test/vet/fmt，漏了 golangci-lint 与覆盖率门禁｜结论：用户令“开始执行”，已修两处并补测试；教训：提交前除 CLAUDE.md 清单外还必须跑 `golangci-lint run ./...` 与覆盖率门禁（make coverage-check），推送后用 gh run 确认 CI 变绿；E-04 分支保护仍待用户决定｜来源：用户/AI
 - [12-27-2026 23:36:00] TestAPITool 去外网依赖｜背景：E-05② 独立审核指出该测试依赖外网且 tools 需 goleak 忽略项｜结论：改用 httptest 本地桩并补 404 路径，删除 goleak 忽略项；E-04 分支保护是仓库设置，仍待用户拍板，未动｜来源：用户（根据建议执行）
 - [12-27-2026 23:17:30] E-05② 独立审核｜背景：4011d603 引入 goleak，用户要求新会话审核｜结论：派独立 agent 只读审核（只给代码与提交范围，不给我的结论），按审核结果再决定修正范围｜来源：用户
 - [12-27-2026 22:42:01] E-05 ② goroutine 泄漏检测｜背景：用户选“实际做 ②”（引入 goleak）；基线探测 workflow/core/durable/management 干净，builder 有 6 处测试未关 SimpleCache，tools 有外网 HTTP/2 保活连接｜结论：五个包加 goleak.VerifyTestMain（goleak_test.go），builder 用 testSimpleCache 修测试，tools 单独忽略外网读循环并注明理由；变异验证注入泄漏会失败；E-05 标为“已处理”，③ 会话日志压缩按决定推迟（触发条件：日志体积成运维问题且先定回放/Rewind 边界）；其余包暂不加，新增后台协程的包照此加｜来源：用户（选 b）/AI（范围与忽略项）

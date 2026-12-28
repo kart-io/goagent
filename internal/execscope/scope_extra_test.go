@@ -160,3 +160,16 @@ func TestBuildVersionAndValidation(t *testing.T) {
 		require.Equal(t, want, validBuildVersion(v), "%q", v)
 	}
 }
+
+func TestInputOriginBindsAndTreatsNilAsUnbound(t *testing.T) {
+	// 未绑定、nil 上下文都返回空串；绑定后可读回，子上下文可覆盖，不影响父上下文。
+	require.Equal(t, "", InputOrigin(context.Background()))
+	require.Equal(t, "", InputOrigin(nilCtx))
+
+	ctx := WithInputOrigin(context.Background(), "上游工作流输出")
+	require.Equal(t, "上游工作流输出", InputOrigin(ctx))
+
+	child := WithInputOrigin(ctx, "用户消息")
+	require.Equal(t, "用户消息", InputOrigin(child))
+	require.Equal(t, "上游工作流输出", InputOrigin(ctx))
+}

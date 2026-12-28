@@ -227,7 +227,7 @@ func (m *Memory) mergeSharedSearch(ctx context.Context, q Query, own []map[strin
 	merged := own
 	for _, sh := range shared {
 		for _, r := range sh.found {
-			r.Record.Pinned, r.Record.Sources = false, nil
+			r.Pinned, r.Sources = false, nil
 			it := searchItem(r.Record, r.Score)
 			delete(it, "id")
 			it["namespace"] = sh.ns

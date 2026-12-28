@@ -1349,7 +1349,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-03 局部测试覆盖低
-- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（`e2d2043e`：`internal/execscope` 31.1%→96.7% 并加门禁；harness `sshsandbox`、`eval/swebench` 仍低）**
+- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（`e2d2043e`：`internal/execscope` 31.1%→96.7% 并加门禁（`ce87eb90` 新增 `InputOrigin` 未补测试一度回落到 91.6% 使 CI 门禁失败，已补测试恢复到 96.8%）；harness `sshsandbox`、`eval/swebench` 仍低）**
 - 模块：harness `sshsandbox`（11.5%）、`eval/swebench`（19.9%）、goagent `internal/execscope`（40.0%）
 - 代码证据：`go test -cover` 输出
 - 设计预期：安全边界代码有直接测试
