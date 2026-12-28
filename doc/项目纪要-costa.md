@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：
-- ⏸️ 待办：H-10 仅剩 preset 外部消费方示例（需真实模型与沙箱，离线无法做）；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）
+- ⏸️ 待办：examples PR #12（harness-preset，H-10）待用户许可合并，合并后审计文档 H-10 措辞改为已合并；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）
 - ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-28-2026 14:10:00] H-10 剩余部分｜背景：用户令做 H-10 剩余（preset 外部消费方示例），原记录称需真实模型与沙箱｜结论：改用离线脚本模型 + 只读沙箱（read-only + local 执行器，仅 glob/grep/read_file）即可验证 preset 装配与信任契约，无需真实模型/Docker；已在 goagent-examples 开 PR #12（分支 feat/harness-preset-example），含 4 个测试；go.mod 新增 harness preset 传递依赖；yaml 须走 goagent/codec/yaml（formatcheck 规则）；PR 未合并，合并需用户当次许可；go.work 写 go 1.26.0 低于 go.mod 的 1.27.0 导致本地须 GOWORK=off（既有问题，未动）｜来源：用户/AI
 - [12-28-2026 13:35:00] 删除 kart 下脚手架散文件｜背景：kart/ 迁完项目后剩 90 个脚手架文件（module github.com/kart/testproject，无 git 仓库）｜结论：用户明确指示删除，已按名字删净，kart/ 现为空目录｜来源：用户
 - [12-28-2026 13:25:00] kart 目录项目迁移｜背景：用户要求把 github.com/kart/ 里的项目迁到 github.com/kart-io/｜结论：已 mv 14 个目录（adk-demo、k8s-agent、k8s-agent-web、logger、mcp-go、notifyhub、oncall-agent、oncall-agent-wt、sentinel-x、genkit-demo、demo、miniapp、osbuild-demo、osbuild-demo-one）；8 个 git 仓库状态与迁移前一致（k8s-agent 原有 72 项未提交改动保留）；kart/ 下剩余 api/build/cmd/configs/docs/internal/pkg/scripts/third_party 及 go.mod(module github.com/kart/testproject)、Makefile 等是脚手架散文件，非项目，按 AI 判断未迁，待用户决定删除或搬走｜来源：用户/AI
 - [12-28-2026 13:10:00] 同级仓库迁移｜背景：目录迁移后 ../goagent-* 相对路径失效，用户令按建议顺序执行｜结论：goagent-contrib/harness/examples 已 mv 到 kart-io 下，goagent-contrib-management 用 git worktree move，.codex 下两个 worktree 已 repair；各仓 status 正常、goagent go build 通过；H-10 核对后仅剩需真实模型与沙箱的部分，保持现状；纪要过时项（#72 已关闭、待确认栏）已清理｜来源：AI
