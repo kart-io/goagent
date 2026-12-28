@@ -659,3 +659,4 @@ func TestR2BadStorePassesConformance(t *testing.T) {
 - 盲审 02 与根包 `management-02`/`management-r2-07` 是同一问题，按 P2 计在 `management`，本目录不计数。
 - 统一口径后合计 14 条：第一轮 8 条全部成立（两轮一致 6：01、02、03、04、06、07；独有 2：05、08），新增 6 条（r2-03、04、05、06、08、13）。严重度 P1×1（r2-01）、P2×7（第一轮 02、03、04，r2-03、04、05、06）、P3×6（第一轮 05、06、07、08，r2-08、13）。
 - 更正 r2-06 的依据：`docs/guides/PROTOCOL_ADAPTERS_CN.md:77` 只写 `task_respond` 异步提交，并没有写“配合 `task_wait` 等结果”。成立的依据改为同文件 `:75`（`task_wait` 等到完成或人工输入）：该输入已经提交，重复索要或报冲突都不符合这个说明。严重度不变。
+- 补记（来自 revision 移交）：management-sub-08 另有两个已复现的触发条件——声明超过 2000 个技能，以及归档中有仅大小写不同的文件名（macOS 默认文件系统上物化报 `file exists`）。同一问题，不另计数。复现：`/private/tmp/claude-501/s/907756126884/scratchpad/r2/revision/adapters_test.go`。
