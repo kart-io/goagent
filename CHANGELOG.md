@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-28
+
 ### 新增 `workflow.InheritInputOrigin`（设计审核）
 
 - `workflow.Adapt` / `AdaptStream` 把所有节点输入标为上游，入口节点收到的用户原话因此在读过共享空间的会话里不被抽取为记忆。用 `InheritInputOrigin(runnable)` 包装后传入 `Adapt`，该节点沿用图调用方的来源；图本身运行在上游输出上时仍为上游，包括作为子图运行在另一个图的非首步。
@@ -3068,7 +3070,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.82.2...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.83.0...HEAD
+[0.83.0]: https://github.com/kart-io/goagent/compare/v0.82.2...v0.83.0
 [0.82.2]: https://github.com/kart-io/goagent/compare/v0.82.1...v0.82.2
 [0.82.0]: https://github.com/kart-io/goagent/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/kart-io/goagent/compare/v0.80.0...v0.81.0
