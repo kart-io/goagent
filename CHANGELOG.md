@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 行为变更：`a2a/remote` 默认不向远端外发 `Principal`（独立分析，G-08 同类）
+
+- 未设选项时，`a2a/remote.Tool` 不再向对端发送调用方 `Principal`（租户、角色、委派链），`PrincipalHeader` 请求头、请求与消息元数据、请求租户都为空，只设 `WithDelegationRole` 也不发送，与 `mcp/remote` 一致。需要外发时设置新增的 `WithPrincipalPropagation()`（完整外发，等同此前默认）或 `WithPrincipalFilter(fn)`；两者都设置时后者生效。
+- 直接用 `Connect` 返回的客户端发出的请求不再附带请求 ctx 中的 `Principal`；需要时由宿主在传给 `Connect` 的 HTTP client 传输层设置 `PrincipalHeader`。
+- 升级须知：对端按这些字段鉴权或划分租户的部署，须先加上 `WithPrincipalPropagation()`，否则请求可能被拒，或查不到此前按租户创建的任务。外发的 `Principal` 属于持久发送意图，升级前带 `Principal` 且未完成的持久发送，不加该选项恢复时返回 `KindConflict`。本地派生的 `contextId` 与消息 ID 不变。
+
 ### 修复：替代调用沿用原工具的重试策略（独立分析）
 
 - 持久运行中，`PreSubstitute` 替换的调用此前按被替换工具的只读判定、宿主 `DurablePolicy` 与自声明策略决定能否重跑：只读工具换成写工具后，写入已生效但返回错误时，恢复会重复执行写入。现在策略与核对都取自实际执行的替代工具及其参数。

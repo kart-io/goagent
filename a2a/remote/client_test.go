@@ -142,7 +142,7 @@ func TestTwoHopDelegationPropagatesPrincipalAndMetadataOverrides(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = client.Destroy() }()
 
-	remoteTool, err := Tool(client, "remote_agent", "remote peer", WithDelegationRole("hop-2"))
+	remoteTool, err := Tool(client, "remote_agent", "remote peer", WithPrincipalPropagation(), WithDelegationRole("hop-2"))
 	require.NoError(t, err)
 
 	// Two-hop delegation: root user -> hop-1 -> (WithDelegationRole) hop-2.

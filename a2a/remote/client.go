@@ -27,33 +27,32 @@ import (
 )
 
 // PrincipalMetaKey is the A2A request/message metadata key used to propagate
-// the trusted caller Principal and its DelegationChain to remote A2A peers.
+// the caller Principal and its DelegationChain to remote A2A peers when
+// explicitly enabled via WithPrincipalPropagation or WithPrincipalFilter.
 const PrincipalMetaKey = "goagent.principal"
 
 // PrincipalHeader is the HTTP header carrying the JSON-encoded caller
-// Principal on outbound A2A requests created via Connect.
+// Principal on outbound A2A requests created via Connect when explicitly
+// enabled via WithPrincipalPropagation or WithPrincipalFilter.
 const PrincipalHeader = "X-GoAgent-Principal"
 
 type outboundPrincipalKey struct{}
 
-// withOutboundPrincipal 记录本次外发的 Principal；传入无效 Principal 表示不外发，
-// 此时 outboundPrincipal 不再回退到上下文里的调用方 Principal。
+// withOutboundPrincipal 记录本次外发的 Principal；传入无效 Principal 表示不外发。
 func withOutboundPrincipal(ctx context.Context, p interfaces.Principal) context.Context {
 	return context.WithValue(ctx, outboundPrincipalKey{}, p.Clone())
 }
 
+// outboundPrincipal 只返回 withOutboundPrincipal 记录的 Principal，不回退到上下文里的调用方 Principal：
+// 未经宿主显式开启，不外发身份。
 func outboundPrincipal(ctx context.Context) (interfaces.Principal, bool) {
-	if p, ok := ctx.Value(outboundPrincipalKey{}).(interfaces.Principal); ok {
-		return p.Clone(), p.Valid()
-	}
-	if p, ok := interfaces.PrincipalFrom(ctx); ok && p.Valid() {
-		return p.Clone(), true
-	}
-	return interfaces.Principal{}, false
+	p, _ := ctx.Value(outboundPrincipalKey{}).(interfaces.Principal)
+	return p.Clone(), p.Valid()
 }
 
 // PrincipalFromMetadata extracts a propagated Principal from A2A request or
-// message metadata.
+// message metadata. The metadata is unsigned JSON: trust the result only when
+// the transport authenticates the caller.
 func PrincipalFromMetadata(meta map[string]any) (interfaces.Principal, bool) {
 	if len(meta) == 0 {
 		return interfaces.Principal{}, false
@@ -76,7 +75,9 @@ func PrincipalFromMetadata(meta map[string]any) (interfaces.Principal, bool) {
 	return p, true
 }
 
-// PrincipalFromHeader extracts a propagated Principal from HTTP headers.
+// PrincipalFromHeader extracts a propagated Principal from HTTP headers. The
+// header is unsigned JSON: trust the result only when the transport
+// authenticates the caller.
 func PrincipalFromHeader(h http.Header) (interfaces.Principal, bool) {
 	if h == nil {
 		return interfaces.Principal{}, false
@@ -139,7 +140,7 @@ func (t principalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // 只跟随同源重定向，跨源重定向返回 KindInvalidConfig 错误。
 // 只使用 Agent Card 中与发现地址同源的接口：宿主 client 可能带凭证，不能被远端声明的地址引向其他主机；
 // 接口部署在其他源时，由宿主自行校验 Agent Card 后用 a2aclient.NewFromCard 连接。
-// Agent Card 请求不带 Principal；之后直接用返回客户端发出的请求带请求 ctx 中的 Principal。
+// Agent Card 请求与直接用返回客户端发出的请求都不附带 ctx 中的 Principal；后者需要时由宿主在自己的传输层设置 PrincipalHeader。
 func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2aclient.Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" || (u.Scheme != constants.HTTPScheme && u.Scheme != constants.HTTPSScheme) || u.User != nil {
@@ -164,8 +165,7 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		}
 		return nil
 	}
-	// Agent Card 只是能力发现，不把调用方身份发给尚未校验的对端。
-	card, err := agentcard.NewResolver(&httpClient).Resolve(withOutboundPrincipal(ctx, interfaces.Principal{}), endpoint)
+	card, err := agentcard.NewResolver(&httpClient).Resolve(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -236,18 +236,29 @@ type options struct {
 	principalFilter func(interfaces.Principal) (interfaces.Principal, bool)
 }
 
-// WithPrincipalFilter decides which caller Principal is sent to the remote
-// peer, in the HTTP header, request and message metadata, and as the request
-// tenant. filter receives a copy of the Principal after WithDelegationRole is
-// applied and returns the Principal to send; returning false or a Principal
-// without a subject sends none. Without this option the full Principal is
+// WithPrincipalPropagation opts in to sending the full caller Principal (after
+// WithDelegationRole is applied) to the remote peer, in the HTTP header,
+// request and message metadata, and as the request tenant. By default no
+// Principal is sent; enable this only for a trusted peer whose transport
+// authenticates the caller. If WithPrincipalFilter is also set, the last one
+// wins.
+func WithPrincipalPropagation() Option {
+	return WithPrincipalFilter(func(p interfaces.Principal) (interfaces.Principal, bool) { return p, true })
+}
+
+// WithPrincipalFilter opts in to sending a filtered caller Principal to the
+// remote peer, in the same places as WithPrincipalPropagation. filter receives
+// a copy of the Principal after WithDelegationRole is applied and returns the
+// Principal to send; returning false or a Principal without a subject sends
+// none. Without this option (or WithPrincipalPropagation), no Principal is
 // sent.
 func WithPrincipalFilter(filter func(interfaces.Principal) (interfaces.Principal, bool)) Option {
 	return func(o *options) { o.principalFilter = filter }
 }
 
 // WithDelegationRole appends role to the caller Principal's DelegationChain
-// before forwarding the request to the remote A2A peer.
+// before it is sent to the remote A2A peer. It does not by itself send the
+// Principal; see WithPrincipalPropagation and WithPrincipalFilter.
 func WithDelegationRole(role string) Option {
 	return func(o *options) { o.delegationRole = role }
 }
@@ -320,14 +331,12 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 			owner = []string{principal.TenantID, principal.Subject, name, sessionID}
 		}
 		contextID := derivedID("goagent-ctx-", owner...)
-		if hasPrincipal && principal.Valid() {
+		if hasPrincipal && principal.Valid() && o.principalFilter != nil {
 			if o.delegationRole != "" {
 				principal = principal.Delegate(o.delegationRole)
 			}
-			if o.principalFilter != nil {
-				principal, hasPrincipal = o.principalFilter(principal.Clone())
-				hasPrincipal = hasPrincipal && principal.Valid()
-			}
+			principal, hasPrincipal = o.principalFilter(principal.Clone())
+			hasPrincipal = hasPrincipal && principal.Valid()
 		} else {
 			hasPrincipal = false
 		}

@@ -40,7 +40,8 @@ func TestPrincipalFilterControlsOutboundPrincipal(t *testing.T) {
 		want   *interfaces.Principal
 		tenant string
 	}{
-		{"默认外发完整 Principal", nil, &interfaces.Principal{Subject: "alice", TenantID: "tenant-1", Roles: []string{"analyst"}, Environment: "prod", DelegationChain: []string{"hop-1", "hop-2"}}, "tenant-1"},
+		{"默认不外发，仅设委托角色也不外发", nil, nil, ""},
+		{"显式开启后外发完整 Principal", []Option{WithPrincipalPropagation()}, &interfaces.Principal{Subject: "alice", TenantID: "tenant-1", Roles: []string{"analyst"}, Environment: "prod", DelegationChain: []string{"hop-1", "hop-2"}}, "tenant-1"},
 		{"过滤器在委托之后裁剪并改写字段", []Option{WithPrincipalFilter(strip)}, &interfaces.Principal{Subject: "alice", TenantID: "tenant-x"}, "tenant-x"},
 		{"过滤器返回 false 时完全不外发", []Option{WithPrincipalFilter(drop)}, nil, ""},
 		{"过滤结果无效时不外发", []Option{WithPrincipalFilter(invalid)}, nil, ""},
@@ -107,8 +108,8 @@ func TestPrincipalFilterReceivesCopy(t *testing.T) {
 }
 
 // Agent Card 只是能力发现，Connect 不在这次请求里带调用方 Principal；
-// 直接用返回的客户端发请求时，仍发送请求 ctx 中的 Principal。
-func TestConnectOmitsPrincipalOnAgentCard(t *testing.T) {
+// 直接用返回的客户端发请求时，同样不附带 ctx 中的 Principal。
+func TestConnectClientOmitsPrincipal(t *testing.T) {
 	var (
 		server *httptest.Server
 		mu     sync.Mutex
@@ -145,8 +146,7 @@ func TestConnectOmitsPrincipalOnAgentCard(t *testing.T) {
 	require.Nil(t, card, "Agent Card 请求不应带 Principal")
 	rpc, ok := seen["/rpc"]
 	require.True(t, ok, "应发出 RPC 请求")
-	require.NotNil(t, rpc, "直接调用客户端时应带 ctx 中的 Principal")
-	require.Equal(t, "alice", rpc.Subject)
+	require.Nil(t, rpc, "直接调用客户端时不应带 ctx 中的 Principal")
 }
 
 func methodsOf(calls []seenOutbound) []string {
