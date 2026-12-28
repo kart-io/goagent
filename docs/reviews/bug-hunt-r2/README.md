@@ -84,7 +84,7 @@
 | 3 | `media` | media | 已复核：成立 8 条（P1×2、P2×2、P3×4）；两轮一致 5、第一轮独有成立 1、否定 0、新增 2 |
 | 3 | `core/taskspace` | core-taskspace | 已复核：成立 4 条（P2×1、P3×3）；两轮一致 2、第一轮独有成立 1、否定 0、新增 1 |
 | 4 | `memory/memeval`、`memory/memorytest` | memory-sub | 审核中 |
-| 4 | `cache` | cache | 审核中 |
+| 4 | `cache` | cache | 已复核：成立 4 条（P3×4）；两轮一致 3、第一轮独有成立 0、否定 0、新增 1 |
 | 4 | `codec` | codec | 审核中 |
 | 4 | `errors` | errors | 审核中 |
 | 4 | `interfaces` | interfaces | 审核中 |
