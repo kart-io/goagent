@@ -85,6 +85,8 @@ node, err := workflow.Adapt(agent.AsRunnable(),
 
 Input/output conversion errors propagate directly. Adapt waits for a valid node final state and the end of the stream before converting the output, without dropping the final result. Intermediate events such as text, sources, and usage pass through; intermediate Data of different types is not implicitly converted. When parallel branches need to call an Agent, call Invoke on the adapted node inside Branch.Run; in that case the parallel layer provides branch start/end events and does not pass through the branch's internal token events.
 
+Adapt marks node input as upstream output (`session.InputOriginUpstream`) by default, and sessions that read shared memory namespaces do not extract memories from such turns. When an entry node receives the user's own words, pass `workflow.InheritInputOrigin(agent.AsRunnable())` instead to keep the graph caller's origin; it works with `AdaptStream` too. The framework cannot check this declaration: do not use it on nodes whose input includes other nodes' output, including nodes re-entered by a loop. When resuming a durable graph, the host must bind the same origin to the context as in the first run.
+
 ## Execution and Events
 
 Compiled results support Invoke and Stream. Synchronous and streaming execution use the same source. `StreamMode()` is steps; existing text events from nodes pass through, but the state on an edge is always delivered downstream only after the node completes successfully.

@@ -85,6 +85,8 @@ node, err := workflow.Adapt(agent.AsRunnable(),
 
 输入/输出转换错误直接传播。Adapt 等待合法的节点终态和流结束后再转换输出，不丢弃最终结果。中间文本、来源、用量等事件透传；不同类型的中间 Data 不做隐式转换。并行分支需要调用 Agent 时，可在 Branch.Run 中调用已适配节点的 Invoke；这时并行层提供分支起止事件，不透传分支内部 Token 事件。
 
+Adapt 默认把节点输入标为上游输出（`session.InputOriginUpstream`），读过共享记忆空间的会话不会从这类轮次抽取记忆。入口节点直接收到用户原话时，改传 `workflow.InheritInputOrigin(agent.AsRunnable())`，沿用图调用方的来源；`AdaptStream` 同样适用。框架无法核对这一声明：输入含其他节点产出（包括循环再次进入）的节点不要使用；恢复持久图时，宿主须在 ctx 上绑定与首次运行相同的来源。
+
 ## 执行与事件
 
 编译结果支持 Invoke 与 Stream。同步和流式执行使用同一源。`StreamMode()` 为 steps；节点已有文本事件会透传，但边上的状态始终在节点成功完成后才交付给下游。

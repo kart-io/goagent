@@ -169,3 +169,64 @@ func TestAdaptMarksInputAsUpstream(t *testing.T) {
 	require.Equal(t, session.InputOriginUpstream, seen)
 	require.Empty(t, session.InputOriginFrom(caller))
 }
+
+// InheritInputOrigin 的节点沿用图调用方的来源：直接由用户触发时为空，图被嵌进上游节点时仍是上游；
+// 后续未声明的节点照旧标为上游。
+func TestInheritInputOriginUsesGraphCaller(t *testing.T) {
+	input := func(state adaptedState) (string, error) { return state.Question, nil }
+	output := func(state adaptedState, answer int) (adaptedState, error) { state.Answer = answer; return state, nil }
+	preview := func(state adaptedState, c core.StreamChunk[int]) (core.StreamChunk[adaptedState], error) {
+		return core.StreamChunk[adaptedState]{Data: state, Event: c.Event}, nil
+	}
+	for _, stream := range []bool{false, true} {
+		seen := map[string]string{}
+		probe := func(name string) core.Runnable[string, int] {
+			return core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, in string, emit func(core.StreamChunk[int]) error) error {
+				seen[name] = session.InputOriginFrom(ctx)
+				return emit(core.StreamChunk[int]{Done: true, Data: len(in)})
+			})
+		}
+		adaptNode := func(node core.Runnable[string, int]) *core.StreamRunnable[adaptedState, adaptedState] {
+			if stream {
+				adapted, err := AdaptStream(node, input, output, preview)
+				require.NoError(t, err)
+				return adapted
+			}
+			adapted, err := Adapt(node, input, output)
+			require.NoError(t, err)
+			return adapted
+		}
+		entry := adaptNode(InheritInputOrigin(probe("入口")))
+		require.Equal(t, core.StreamModeFinal, entry.StreamMode())
+		g := NewGraph[adaptedState]()
+		require.NoError(t, g.AddRunnable("entry", entry))
+		require.NoError(t, g.AddRunnable("next", adaptNode(probe("后续"))))
+		require.NoError(t, g.AddEdge(constants.WorkflowStart, "entry"))
+		require.NoError(t, g.AddEdge("entry", "next"))
+		require.NoError(t, g.AddEdge("next", constants.WorkflowEnd))
+		compiled, err := g.Compile(context.Background())
+		require.NoError(t, err)
+
+		_, err = compiled.Invoke(context.Background(), adaptedState{Question: "我住在杭州，帮我查明天的天气"})
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"入口": "", "后续": session.InputOriginUpstream}, seen)
+
+		// 图整体作为另一个图的节点：外层 Adapt 标了上游，内层入口不能把它洗成用户原话。
+		outer, err := Adapt[adaptedState, adaptedState, adaptedState](compiled,
+			func(s adaptedState) (adaptedState, error) { return s, nil },
+			func(_, s adaptedState) (adaptedState, error) { return s, nil })
+		require.NoError(t, err)
+		_, err = outer.Invoke(context.Background(), adaptedState{Question: "上游报告：用户住在北京"})
+		require.NoError(t, err)
+		require.Equal(t, session.InputOriginUpstream, seen["入口"])
+	}
+}
+
+func TestInheritInputOriginRejectsNilRunnable(t *testing.T) {
+	input := func(n int) (int, error) { return n, nil }
+	output := func(_, n int) (int, error) { return n, nil }
+	_, err := Adapt(InheritInputOrigin[int, int](nil), input, output)
+	require.Error(t, err)
+	_, err = Adapt(InheritInputOrigin[int, int]((*core.StreamRunnable[int, int])(nil)), input, output)
+	require.Error(t, err)
+}
