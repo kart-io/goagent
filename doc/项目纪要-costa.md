@@ -93,3 +93,4 @@
 
 ## 工作文件集
 - [12-28-2026 15:06:11] PR #74 独立 agent 审核｜背景：用户要求专业 agent 审核当前改动，agent 只读并跑 -race -count=20 通过｜结论：无阻塞项；重要①合成 events_dropped 复用下一个事件的 item.ctx，trace/租户值会错挂到无关请求（已核对 async.go:90/108 属实），建议改用中立 ctx；②sink 对该事件 panic 时增量不补报（既有尽力而为设计，仅文档说明）；小项：缺多 worker 并发测试、ctx 取消路径丢弃不上报、memory/README 改动与本 PR 无关｜待用户决定是否按建议改｜来源：AI
+- [12-28-2026 15:09:52] PR #74 审核问题处理｜背景：用户确认按建议处理独立审核发现｜结论：①events_dropped 改用 context.Background()+execscope.Now(a.ctx)，不再借用后续事件 ctx（变异验证：还原后新测试失败）；②sink panic 不补报仅写入注释；补多 worker 并发测试（上报总和==reported≤Dropped）；README/CHANGELOG 补充‘不带请求 context、取消路径丢弃只见 Dropped()’；memory/README 改动保留并将在 PR 说明解释｜来源：用户/AI
