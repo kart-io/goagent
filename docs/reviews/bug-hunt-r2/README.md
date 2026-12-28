@@ -91,10 +91,10 @@
 | 4 | `observability` | observability | 已复核：成立 16 条（P2×6、P3×10）；两轮一致 10（对应本轮 12 条，第一轮 04、09 各拆成两条）、第一轮独有成立 1、否定 0、新增 3 |
 | 4 | `revision` | revision | 已复核：成立 1 条（P3×1）；两轮一致 1、第一轮独有成立 0、否定 0、新增 0 |
 | 4 | `utils` | utils | 已复核：成立 9 条（P2×4、P3×5）；两轮一致 7（其中 6 条标题事先暴露，非独立）、第一轮独有成立 0、否定 0、新增 2 |
-| 5 | `testing` | testing | 待审 |
-| 5 | `evaluation` | evaluation | 待审 |
-| 5 | `scripts` | scripts | 待审 |
-| 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 待审 |
-| 5 | `devtools` | devtools | 待审 |
-| 5 | `constants` | constants | 待审 |
-| 5 | `examples` | examples | 待审 |
+| 5 | `testing` | testing | 审核中 |
+| 5 | `evaluation` | evaluation | 审核中 |
+| 5 | `scripts` | scripts | 审核中 |
+| 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 审核中 |
+| 5 | `devtools` | devtools | 审核中 |
+| 5 | `constants` | constants | 审核中 |
+| 5 | `examples` | examples | 审核中 |
