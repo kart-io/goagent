@@ -10,6 +10,7 @@
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-28-2026 12:12:29] E-04 分支保护｜背景：用户要求设置 master 保护；当前账号对 kart-io/goagent 仅 WRITE 权限，设置可能因缺 ADMIN 被拒｜结论：选“必过检查+走 PR”：必过 Lint/Test/Build，经 PR 合入，禁强推与删除，不要求审批人数；生效后不能再直接 push master，日常流程改为分支+PR｜执行结果：PUT 接口返回 404（仅 WRITE 权限，GitHub 对无权限者以 404 表示），未生效，需仓库 ADMIN 操作或授权｜来源：用户
 - [12-28-2026 11:10:03] 修复 master CI 连续失败｜背景：分析发现 d087b20f 起 CI 红 14 次：lint QF1008（memory/tools.go）与 execscope 覆盖率门禁 91.6%<94%（ce87eb90 新增 InputOrigin 未补测试）；本地只跑了 test/vet/fmt，漏了 golangci-lint 与覆盖率门禁｜结论：用户令“开始执行”，已修两处并补测试；教训：提交前除 CLAUDE.md 清单外还必须跑 `golangci-lint run ./...` 与覆盖率门禁（make coverage-check），推送后用 gh run 确认 CI 变绿；E-04 分支保护仍待用户决定｜来源：用户/AI
 - [12-27-2026 23:36:00] TestAPITool 去外网依赖｜背景：E-05② 独立审核指出该测试依赖外网且 tools 需 goleak 忽略项｜结论：改用 httptest 本地桩并补 404 路径，删除 goleak 忽略项；E-04 分支保护是仓库设置，仍待用户拍板，未动｜来源：用户（根据建议执行）
 - [12-27-2026 23:17:30] E-05② 独立审核｜背景：4011d603 引入 goleak，用户要求新会话审核｜结论：派独立 agent 只读审核（只给代码与提交范围，不给我的结论），按审核结果再决定修正范围｜来源：用户
