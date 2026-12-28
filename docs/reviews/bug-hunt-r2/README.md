@@ -74,7 +74,7 @@
 | 2 | `management` 的全部子目录 | management-sub | 已复核：成立 14 条（P1×1、P2×7、P3×6）；两轮一致 6、第一轮独有成立 2、否定 0、新增 6 |
 | 2 | `llm`（含子目录） | llm | 审核中 |
 | 2 | `multiagent` | multiagent | 审核中 |
-| 2 | `mcp` | mcp | 审核中 |
+| 2 | `mcp` | mcp | 已复核：成立 9 条（P1×3、P2×3、P3×3）；两轮一致 2、第一轮独有成立 4、否定 0、新增 3 |
 | 3 | `a2a` | a2a | 待审 |
 | 3 | `harness` | harness | 待审 |
 | 3 | `execution` | execution | 待审 |
