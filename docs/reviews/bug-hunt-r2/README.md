@@ -61,12 +61,12 @@
 |---|---|---|---|
 | 1 | `core/durable`（含子目录） | core-durable | 已复核：成立 8 条（P0×1、P1×1、P2×2、P3×4）；两轮一致 2、第一轮独有成立 2、否定 0、新增 4（含第一轮存疑转成立 1） |
 | 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 已复核：成立 12 条（P1×1、P2×7、P3×4）；两轮一致 6、第一轮独有成立 4、否定 0、新增 2 |
-| 1 | `tools`（仅根包） | tools | 审核中 |
-| 1 | `builder`（仅根包） | builder | 审核中 |
+| 1 | `tools`（仅根包） | tools | 已复核：成立 16 条（P1×3、P2×8、P3×5）；两轮一致 8、第一轮独有成立 4、否定 0、新增 4（含第一轮存疑转成立 1） |
+| 1 | `builder`（仅根包） | builder | 已复核：成立 16 条（P0×1、P1×3、P2×3、P3×9）；两轮一致 3、第一轮独有成立 4、否定 0、新增 9（含 `internal` 移交 1） |
 | 1 | `memory`（仅根包） | memory | 审核中 |
 | 1 | `management`（仅根包） | management | 审核中 |
 | 1 | `workflow` | workflow | 已复核：成立 8 条（P0×2、P1×1、P2×2、P3×3）；两轮一致 7、第一轮独有成立 0、否定 0、新增 1 |
-| 1 | `internal` | internal | 审核中 |
+| 1 | `internal` | internal | 已复核：成立 3 条（P0×1、P2×1、P3×1）；两轮一致 2、第一轮独有成立 0、否定 0、新增 1 |
 | 2 | `core/budget` | core-budget | 待审 |
 | 2 | `builder/contextpolicy` | builder-contextpolicy | 待审 |
 | 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 待审 |
