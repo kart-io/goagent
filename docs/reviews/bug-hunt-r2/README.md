@@ -63,18 +63,18 @@
 | 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 已复核：成立 12 条（P1×1、P2×7、P3×4）；两轮一致 6、第一轮独有成立 4、否定 0、新增 2 |
 | 1 | `tools`（仅根包） | tools | 已复核：成立 16 条（P1×3、P2×8、P3×5）；两轮一致 8、第一轮独有成立 4、否定 0、新增 4（含第一轮存疑转成立 1） |
 | 1 | `builder`（仅根包） | builder | 已复核：成立 16 条（P0×1、P1×3、P2×3、P3×9）；两轮一致 3、第一轮独有成立 4、否定 0、新增 9（含 `internal` 移交 1） |
-| 1 | `memory`（仅根包） | memory | 审核中 |
-| 1 | `management`（仅根包） | management | 审核中 |
+| 1 | `memory`（仅根包） | memory | 已复核：成立 11 条（P1×3、P2×6、P3×2）；两轮一致 4、第一轮独有成立 2、否定 0、新增 5（含第一轮存疑转成立 1） |
+| 1 | `management`（仅根包） | management | 已复核：成立 14 条（P1×1、P2×9、P3×4）；两轮一致 5、第一轮独有成立 3、否定 0、新增 5（含第一轮存疑转成立 1） |
 | 1 | `workflow` | workflow | 已复核：成立 8 条（P0×2、P1×1、P2×2、P3×3）；两轮一致 7、第一轮独有成立 0、否定 0、新增 1 |
 | 1 | `internal` | internal | 已复核：成立 3 条（P0×1、P2×1、P3×1）；两轮一致 2、第一轮独有成立 0、否定 0、新增 1 |
-| 2 | `core/budget` | core-budget | 待审 |
-| 2 | `builder/contextpolicy` | builder-contextpolicy | 待审 |
-| 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 待审 |
-| 2 | `tools` 的全部子目录 | tools-sub | 待审 |
-| 2 | `management` 的全部子目录 | management-sub | 待审 |
-| 2 | `llm`（含子目录） | llm | 待审 |
-| 2 | `multiagent` | multiagent | 待审 |
-| 2 | `mcp` | mcp | 待审 |
+| 2 | `core/budget` | core-budget | 审核中 |
+| 2 | `builder/contextpolicy` | builder-contextpolicy | 审核中 |
+| 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 审核中 |
+| 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
+| 2 | `management` 的全部子目录 | management-sub | 审核中 |
+| 2 | `llm`（含子目录） | llm | 审核中 |
+| 2 | `multiagent` | multiagent | 审核中 |
+| 2 | `mcp` | mcp | 审核中 |
 | 3 | `a2a` | a2a | 待审 |
 | 3 | `harness` | harness | 待审 |
 | 3 | `execution` | execution | 待审 |
