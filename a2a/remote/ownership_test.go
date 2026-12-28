@@ -434,3 +434,47 @@ func TestToolRejectsTasksOfOtherPrincipalsInSameSession(t *testing.T) {
 		}
 	}
 }
+
+// 外发的 Principal 属于持久发送意图：暂停后关闭外发再恢复按意图冲突拒绝，设置不变则继续。
+func TestDurableResumeRequiresSamePrincipalPropagation(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		resume   []Option
+		conflict bool
+	}{
+		{"恢复时仍开启外发", []Option{WithPrincipalPropagation()}, false},
+		{"恢复时不再外发", nil, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, server := newFakePeer(t)
+			client, err := Connect(context.Background(), server.URL, server.Client())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Destroy() })
+			store, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			base := principalCtx(t, context.Background(), &interfaces.Principal{TenantID: "t1", Subject: "alice"})
+			ctx := durable.WithJournal(durable.WithExecutionKey(tools.WithSessionID(base, "s1"), "parent"), store)
+			invoke := func(ctx context.Context, opts ...Option) error {
+				tool, err := Tool(client, "remote_agent", "remote peer", append(opts, WithDurableInput("v1"))...)
+				require.NoError(t, err)
+				reg := tools.NewRegistry()
+				require.NoError(t, reg.Register(tool))
+				d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
+					"remote_agent": {Danger: interfaces.DangerMedium, UntrustedOutput: true},
+				}})
+				require.NoError(t, err)
+				_, err = d.Invoke(ctx, tools.ToolRequest{Name: "remote_agent", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"action": "send", "input": "查询订单"}}})
+				return err
+			}
+			waits := durable.Waits(invoke(ctx, WithPrincipalPropagation()))
+			require.Len(t, waits, 1)
+			err = invoke(durable.WithResume(ctx, waits[0].Path[len(waits[0].Path)-1].Key, `"同意"`), tt.resume...)
+			require.Equal(t, tt.conflict, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
+			if tt.conflict {
+				require.Len(t, p.sent(), 1, "冲突后不能再发出消息")
+			} else {
+				require.Len(t, p.sent(), 2, "应把恢复输入发给同一任务")
+			}
+		})
+	}
+}

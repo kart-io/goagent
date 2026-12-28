@@ -508,7 +508,7 @@ flowchart TD
 - 破坏性 API：取决于方案
 
 #### G-08 默认向 MCP 服务发送完整 Principal，接收辅助函数不验证来源
-- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**
+- 级别/状态/类别：P2 · 已确认（读码）· 安全与治理缺陷；**当前代码状态：已修复（`1c013419`，见 CHANGELOG 对应条目）**；`a2a/remote` 同类默认外发于 2026-12-28 另行收紧，见 CHANGELOG `a2a/remote` 条目
 - 模块：`mcp/remote/client.go:20-25,55`
 - 代码证据：`attachPrincipalMeta` 默认附带；过滤器可选；`PrincipalFromMeta` 解析未签名数据并称为可信调用方
 - 设计预期：身份按需外发，接收端可验证

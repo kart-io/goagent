@@ -15,8 +15,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPrincipalTransportHandlesNilRequestHeader(t *testing.T) {
-	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "alice"}, interfaces.AuthorityScope{})
-	require.NoError(t, err)
+	ctx := withOutboundPrincipal(context.Background(), interfaces.Principal{Subject: "alice"})
 
 	var gotHeader string
 	tr := principalTransport{
