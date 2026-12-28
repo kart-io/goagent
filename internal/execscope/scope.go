@@ -194,20 +194,66 @@ func CurrentTaint(ctx context.Context) []string {
 	return MergeTaint(InheritedTaint(ctx), recorded)
 }
 
+// InputOriginUpstream is the value exported as session.InputOriginUpstream.
+const InputOriginUpstream = "upstream"
+
 type inputOriginKey struct{}
+
+// inputOrigin 是绑定在 ctx 上的输入来源。graph 与 later 只由图执行器写入，供图内声明沿用来源的节点
+// 与嵌套图使用，不改变 InputOrigin 的返回值；再次调用 WithInputOrigin 会清掉它们，显式声明优先。
+type inputOrigin struct {
+	origin string
+	graph  string // 所在图的输入来源
+	inStep bool   // graph 有效：ctx 属于图的某一步
+	later  bool   // 该步不是首步，其输入经过前序节点
+}
+
+func inputOriginOf(ctx context.Context) inputOrigin {
+	if ctx == nil {
+		return inputOrigin{}
+	}
+	o, _ := ctx.Value(inputOriginKey{}).(inputOrigin)
+	return o
+}
 
 // WithInputOrigin binds the origin of the turn input started under ctx.
 func WithInputOrigin(ctx context.Context, origin string) context.Context {
-	return context.WithValue(ctx, inputOriginKey{}, origin)
+	return context.WithValue(ctx, inputOriginKey{}, inputOrigin{origin: origin})
+}
+
+// GraphInputOrigin returns the origin of the input of a graph started under
+// ctx: upstream when it runs inside a non-first step of another graph, that
+// graph's own origin when it runs inside the first step.
+func GraphInputOrigin(ctx context.Context) string {
+	o := inputOriginOf(ctx)
+	switch {
+	case o.later:
+		return InputOriginUpstream
+	case o.inStep:
+		return o.graph
+	default:
+		return o.origin
+	}
+}
+
+// WithGraphStep marks ctx as a step of a graph whose own input has origin
+// graph. InputOrigin(ctx) is unchanged.
+func WithGraphStep(ctx context.Context, graph string, later bool) context.Context {
+	return context.WithValue(ctx, inputOriginKey{}, inputOrigin{origin: InputOrigin(ctx), graph: graph, inStep: true, later: later})
+}
+
+// WithInheritedInputOrigin binds the input origin of the graph that ctx is a
+// step of; outside a graph step it keeps the origin already bound.
+func WithInheritedInputOrigin(ctx context.Context) context.Context {
+	if o := inputOriginOf(ctx); o.inStep {
+		return WithInputOrigin(ctx, o.graph)
+	}
+	return ctx
 }
 
 // InputOrigin returns the origin bound by WithInputOrigin, or "" when unbound.
 func InputOrigin(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	o, _ := ctx.Value(inputOriginKey{}).(string)
-	return o
+	return inputOriginOf(ctx).origin
 }
 
 type sessionIDKey struct{}
