@@ -167,7 +167,7 @@
 | `testing/README.md:413-424` | 示例不能编译 | testing-15 |
 | `constants` 的两份 README | 文件清单与实际不符 | constants-03 |
 | observability README | 分布式示例没有结束 span，照抄则不会导出 | observability-11 |
-| `providers/README.md` | Gemini 超时范围与 MiniMax 推理配置的描述过期 | — |
+| `llm/providers/README.md:57,60`、`README_CN.md:57,60` | Gemini 超时范围与 MiniMax 推理配置的描述与代码不符 | — |
 | `tools/dispatcher.go:136` 的 godoc | 自报中危等级的说明与行为不符 | interfaces-01 |
 | `scripts/README.md:27`、`.github/workflows/README.md:340` | 所述手动发版脚本不可用 | scripts-01 |
 
