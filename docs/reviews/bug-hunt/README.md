@@ -42,7 +42,7 @@
 |---|---|---|---|
 | 1 | `core/durable`（含子目录） | core-durable | 审核中 |
 | 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 审核中 |
-| 1 | `core/budget` | core-budget | 审核中 |
+| 1 | `core/budget` | core-budget | 已复核：P2×1、P3×4，存疑 1 |
 | 1 | `tools`（仅根包） | tools | 审核中 |
 | 1 | `builder`（仅根包） | builder | 审核中 |
 | 1 | `memory`（仅根包） | memory | 审核中 |
