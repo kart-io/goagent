@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type queuedEvent struct {
@@ -103,7 +103,7 @@ func (a *AsyncObserver) reportDropped(ctx context.Context) {
 			return
 		}
 		if a.reported.CompareAndSwap(old, cur) {
-			a.deliver(queuedEvent{ctx: ctx, event: Event{Type: "events_dropped", At: time.Now(), Dropped: cur - old}})
+			a.deliver(queuedEvent{ctx: ctx, event: Event{Type: "events_dropped", At: execscope.Now(ctx), Dropped: cur - old}})
 			return
 		}
 	}
