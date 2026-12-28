@@ -94,7 +94,7 @@
 | 5 | `testing` | testing | 审核中 |
 | 5 | `evaluation` | evaluation | 审核中 |
 | 5 | `scripts` | scripts | 审核中 |
-| 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 审核中 |
+| 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 已复核：成立 15 条（P1×1、P2×2、P3×12）；两轮一致 0、第一轮独有成立 0、否定 0、新增 15 |
 | 5 | `devtools` | devtools | 已复核：成立 2 条（P3×2）；两轮一致 2、第一轮独有成立 0、否定 0、新增 0 |
 | 5 | `constants` | constants | 已复核：成立 3 条（P3×3）；两轮一致 3（01 因检索泄漏非独立）、第一轮独有成立 0、否定 0、新增 0 |
 | 5 | `examples` | examples | 已复核：成立 7 条（P2×3、P3×4）；两轮一致 2、第一轮独有成立 2、否定 0、新增 3 |
