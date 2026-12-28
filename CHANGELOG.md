@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复：共享命名空间改为并行读取（设计审核）
+
+- `Snapshot` 与 `memory_search` 并行读取各共享命名空间，此前逐个读取，与设计不符；合并顺序、单个空间失败只丢弃并计数、取消返回错误均不变。读取共享空间时存储、嵌入器或索引 panic 改为返回错误（`errors.As` 可取 `*errors.PanicError`）；读取基础快照时存储 panic 此前在独立协程里使进程崩溃，私有空间也受影响，现同样返回错误。取消前已有共享空间读取失败时，返回的错误同时匹配取消与该失败。配置向量索引时，各共享空间的查询嵌入请求会同时发出，自定义 `Embedder` 与索引须并发安全。无 API 变更。
+
+### CI：CHANGELOG 归档改走 PR
+
+- 发版不再直接向 master 推送归档提交（受分支保护拒绝，v0.82.2 的发布说明因此缺失）：tag 固定指向 CI 通过的提交，归档提交推到 `changelog/<tag>` 分支，由维护者按运行摘要里的链接开 PR；版本段尚未归档时，发布说明取 `[Unreleased]` 段。
+- Lint 作业新增 `scripts/check_changelog_archive.sh`：新增的版本段的标题与条目数须与该 tag 处一致，避免归档 PR 晚合并时新条目混进已发布版本。
+- 修复：tag 已推送、派发发布失败后只重跑失败作业，会再升一个版本或显示成功却没有 Release；现在沿用已有 tag，只补派发与归档。
+
+## [0.82.2] - 2026-12-28
+
 ### 修复：`goagent_events_dropped_total` 恒为 0（代码审核）
 
 - `observe.AsyncObserver` 现在在投递下一个事件前，把尚未上报的丢弃数作为一个 `events_dropped` 事件（`Dropped` 为增量，不带请求 context 值）交给 sink；此前它只累加内部 `Dropped()`，`ObserverMetrics` 放在它后面时 `goagent_events_dropped_total` 永远为 0。发生过丢弃时 sink 会多收到一个 `events_dropped` 事件；最后一个已投递事件之后的丢弃仍只能通过 `Dropped()` 读取。仅新增事件，无 API 变更。
@@ -30,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 新增 `memory.Memory.List`：管理端分页列表
 
-- 新增 `List(ctx, ListOptions) (Page, error)`、`ListOptions`、`Page` 与常量 `DefaultMemoryListLimit`（50）、`MaxMemoryListLimit`（200）：按 `CreatedAt`、`ID` 降序分页列出当前命名空间的记录，支持 `Kinds` 与 `IncludeInvalid` 过滤。每页读自同一份快照；页间弱一致。游标绑定命名空间、作用域、过滤条件与排序版本，错用返回 `KindInvalidInput`。仅新增 API，不改变既有行为；共享命名空间（`WithSharedNamespaces`）仍待实施。设计见 `docs/design/MEMORY_ADMIN.md`。
+- 新增 `List(ctx, ListOptions) (Page, error)`、`ListOptions`、`Page` 与常量 `DefaultMemoryListLimit`（50）、`MaxMemoryListLimit`（200）：按 `CreatedAt`、`ID` 降序分页列出当前命名空间的记录，支持 `Kinds` 与 `IncludeInvalid` 过滤。每页读自同一份快照；页间弱一致。游标绑定命名空间、作用域、过滤条件与排序版本，错用返回 `KindInvalidInput`。仅新增 API，不改变既有行为；共享命名空间的记录不列出。设计见 `docs/design/MEMORY_ADMIN.md`。
 
 ### 并行节点的 `Completion` 纳入计划摘要
 
@@ -45,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### gosec 成为阻断门禁（E-04）
 
-- `pr.yml` 的 gosec 去掉 `-no-fail`：有告警即步骤失败，SARIF 仍上传（`if: always()`）。既有的唯一告警（`llm/providers/openai_stream.go` 的 G104）已处理：`strings.Builder.WriteString` 不会失败，显式丢弃返回值。分支保护（必过检查）属仓库设置，未配置。
+- `pr.yml` 的 gosec 去掉 `-no-fail`：有告警即步骤失败，SARIF 仍上传（`if: always()`）。既有的唯一告警（`llm/providers/openai_stream.go` 的 G104）已处理：`strings.Builder.WriteString` 不会失败，显式丢弃返回值。master 分支保护（必过 `Test`、`Lint`、`Build`）已在仓库设置中配置，gosec 不在必过之列。
 
 ### 分支限额未匹配前缀可查询（G-12）、`internal/execscope` 补测试（E-03）与文档（D-10）
 
@@ -3051,7 +3063,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.82.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.82.2...HEAD
+[0.82.2]: https://github.com/kart-io/goagent/compare/v0.82.1...v0.82.2
 [0.82.0]: https://github.com/kart-io/goagent/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/kart-io/goagent/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/kart-io/goagent/compare/v0.79.2...v0.80.0

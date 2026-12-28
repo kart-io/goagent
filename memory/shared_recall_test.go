@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/store"
 )
 
@@ -219,4 +222,140 @@ func TestCacheVersionFailsWhenSharedVersionUnreadable(t *testing.T) {
 	}
 	_, err = m.NamespaceCacheVersions(context.Background(), turn.Read)
 	require.Error(t, err)
+}
+
+// 各共享空间并行读取：每个空间的首次读取都等到另一个空间也开始读取后才放行，串行实现会等到超时；
+// 结果仍按读集顺序返回，与哪个空间先读完无关。
+func TestRecallSharedReadsInParallel(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	for _, ns := range [][]string{wsS1, wsS2} {
+		_, err := m.Remember(nsCtx(ns), Record{Content: "共享：用户常去杭州的咖啡馆", Importance: 0.5})
+		require.NoError(t, err)
+	}
+	ctx := sharedCtx(wsS1, wsS2)
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+
+	started := map[string]chan struct{}{store.NamespaceKey(wsS1): make(chan struct{}), store.NamespaceKey(wsS2): make(chan struct{})}
+	first, second := store.NamespaceKey(wsS1), store.NamespaceKey(wsS2)
+	var once sync.Map
+	st.h.before = func(op, scope, id string) error {
+		for key, other := range map[string]string{first: second, second: first} {
+			if !strings.Contains(id, key) {
+				continue
+			}
+			if _, seen := once.LoadOrStore(key, true); seen {
+				return nil
+			}
+			close(started[key])
+			select {
+			case <-started[other]:
+			case <-time.After(5 * time.Second):
+				return errors.New("另一个共享空间没有同时开始读取")
+			}
+			if key == first {
+				time.Sleep(20 * time.Millisecond) // 让读集里靠前的空间后读完
+			}
+		}
+		return nil
+	}
+	got, err := m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.NoError(t, err)
+	require.Zero(t, m.SharedReadErrors())
+	require.Len(t, got, 2)
+	require.Equal(t, wsS1, got[0].ns)
+	require.Equal(t, wsS2, got[1].ns)
+}
+
+// 读取途中取消时返回取消错误，不计入共享空间读取失败。
+func TestRecallSharedCancelledMidRead(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	ctx, cancel := context.WithCancel(sharedCtx(wsS1, wsS2))
+	defer cancel()
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	st.h.before = func(op, scope, id string) error {
+		cancel()
+		return ctx.Err()
+	}
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, m.SharedReadErrors())
+}
+
+// 存储、嵌入器等宿主代码在读取共享空间时 panic，应作为错误返回给调用方，不使进程崩溃，也不当作读取失败丢弃。
+func TestRecallSharedPanicReturnsError(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	ctx := sharedCtx(wsS1, wsS2)
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	st.h.before = func(op, scope, id string) error {
+		if strings.Contains(id, store.NamespaceKey(wsS2)) {
+			panic("注入：存储驱动崩溃")
+		}
+		return nil
+	}
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	var pe *agentErrors.PanicError
+	require.ErrorAs(t, err, &pe)
+	require.Zero(t, m.SharedReadErrors())
+}
+
+// 基础快照在 singleflight 的协程里解码，那里的 panic 同样要作为错误返回：私有空间与共享空间都走这条路径。
+func TestBaseDecodePanicReturnsError(t *testing.T) {
+	st := newHookStore(t)
+	writer := manualCompaction(durableMemory(t, st, Config{}))
+	for _, ns := range [][]string{wsW, wsS1} {
+		_, err := writer.mutate(context.Background(), ns, "", addRecord("用户常去杭州的咖啡馆"))
+		require.NoError(t, err)
+		require.NoError(t, writer.compact(context.Background(), ns, true, true))
+	}
+	m := durableMemory(t, st, Config{})
+	ctx := sharedCtx(wsS1)
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	hits := 0
+	st.h.before = func(op, _, id string) error {
+		if op == "load" && strings.HasPrefix(id, "memory/base/") {
+			hits++
+			panic("注入：读取基础快照时存储驱动崩溃")
+		}
+		return nil
+	}
+	var pe *agentErrors.PanicError
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.ErrorAs(t, err, &pe)
+	require.Zero(t, m.SharedReadErrors())
+	// 换新实例：Turn 已把私有空间读进 m 的缓存，不会再读基础快照。
+	_, _, err = durableMemory(t, st, Config{}).read(context.Background(), wsW)
+	require.ErrorAs(t, err, &pe)
+	require.Equal(t, 2, hits)
+}
+
+// 靠前的空间先普通失败、随后调用方取消时，返回的仍是取消错误，调用方据此区分取消与故障。
+func TestRecallSharedCancelledAfterFailure(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	ctx, cancel := context.WithCancel(sharedCtx(wsS1, wsS2))
+	defer cancel()
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	failure := errors.New("注入：磁盘故障")
+	failed := make(chan struct{})
+	st.h.before = func(op, scope, id string) error {
+		if strings.Contains(id, store.NamespaceKey(wsS1)) {
+			close(failed)
+			return failure
+		}
+		<-failed
+		cancel()
+		return ctx.Err()
+	}
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, m.SharedReadErrors())
 }
