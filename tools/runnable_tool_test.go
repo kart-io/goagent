@@ -9,6 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
 )
 
@@ -95,4 +96,24 @@ func TestWaitingOutputIsNotSuccess(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"n": float64(2)}})
 	require.ErrorIs(t, err, ErrToolWorkflowWaiting)
+}
+
+// 工具参数由模型生成，不是终端用户原话：无论调用方的来源是什么，被包装的 Runnable 都看到上游。
+func TestRunnableToolMarksInputUpstream(t *testing.T) {
+	var seen []string
+	run := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, n int, emit func(core.StreamChunk[int]) error) error {
+		seen = append(seen, session.InputOriginFrom(ctx))
+		return emit(core.StreamChunk[int]{Done: true, Data: n})
+	})
+	fixed, err := NewRunnableTool(run, runnableConfig())
+	require.NoError(t, err)
+	owned, err := NewRunnableToolFactory(func(context.Context) (OwnedRunnable[int, int], error) {
+		return OwnedRunnable[int, int]{Runnable: run, Close: func(context.Context) error { return nil }}, nil
+	}, runnableConfig())
+	require.NoError(t, err)
+	for _, tool := range []interfaces.Tool{fixed, owned} {
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"n": float64(1)}})
+		require.NoError(t, err)
+	}
+	require.Equal(t, []string{session.InputOriginUpstream, session.InputOriginUpstream}, seen)
 }

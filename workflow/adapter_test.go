@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 )
 
@@ -229,4 +231,102 @@ func TestInheritInputOriginRejectsNilRunnable(t *testing.T) {
 	require.Error(t, err)
 	_, err = Adapt(InheritInputOrigin[int, int]((*core.StreamRunnable[int, int])(nil)), input, output)
 	require.Error(t, err)
+	_, err = Adapt(InheritInputOrigin(InheritInputOrigin[int, int](nil)), input, output)
+	require.Error(t, err)
+}
+
+func TestInheritInputOriginTwiceEqualsOnce(t *testing.T) {
+	node := InheritInputOrigin[int, int](core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, n int, emit func(core.StreamChunk[int]) error) error {
+		return emit(core.StreamChunk[int]{Done: true, Data: n})
+	}))
+	require.Equal(t, node, InheritInputOrigin(node))
+}
+
+// 图的调用方是另一个图时，来源取决于它排在第几步：首步拿到的是外层图自己的输入，之后的步骤拿到的是
+// 前序节点的产出。子图不经 Adapt 直接 AddRunnable，或由普通节点自己调用，都没有别的地方标上游。
+func TestInheritInputOriginInNestedGraph(t *testing.T) {
+	ctx := context.Background()
+	var seen []string
+	probe := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, in string, emit func(core.StreamChunk[int]) error) error {
+		seen = append(seen, session.InputOriginFrom(ctx))
+		return emit(core.StreamChunk[int]{Done: true, Data: len(in)})
+	})
+	inherit, err := Adapt(InheritInputOrigin[string, int](probe),
+		func(s adaptedState) (string, error) { return s.Question, nil },
+		func(s adaptedState, n int) (adaptedState, error) { s.Answer = n; return s, nil })
+	require.NoError(t, err)
+	var plain []string
+	pass := func(ctx context.Context, s adaptedState) (adaptedState, error) {
+		plain = append(plain, session.InputOriginFrom(ctx))
+		return s, nil
+	}
+	chain := func(nodes ...core.Runnable[adaptedState, adaptedState]) *Graph[adaptedState] {
+		g := NewGraph[adaptedState]()
+		prev := constants.WorkflowStart
+		for i, node := range nodes {
+			name := fmt.Sprintf("n%d", i)
+			require.NoError(t, g.AddRunnable(name, node))
+			require.NoError(t, g.AddEdge(prev, name))
+			prev = name
+		}
+		require.NoError(t, g.AddEdge(prev, constants.WorkflowEnd))
+		return g
+	}
+	passNode := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, s adaptedState, emit func(core.StreamChunk[adaptedState]) error) error {
+		s, err := pass(ctx, s)
+		if err != nil {
+			return err
+		}
+		return emit(core.StreamChunk[adaptedState]{Done: true, Data: s})
+	})
+	sub, err := chain(inherit).Compile(ctx)
+	require.NoError(t, err)
+	declared := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, s adaptedState, emit func(core.StreamChunk[adaptedState]) error) error {
+		out, err := sub.Invoke(session.WithInputOrigin(ctx, ""), s)
+		if err != nil {
+			return err
+		}
+		return emit(core.StreamChunk[adaptedState]{Done: true, Data: out})
+	})
+	deep, err := chain(sub).Compile(ctx)
+	require.NoError(t, err)
+
+	const up = session.InputOriginUpstream
+	cases := []struct {
+		name  string
+		graph *Graph[adaptedState]
+		want  []string
+	}{
+		{"分类后再回答仍沿用", chain(passNode, inherit), []string{""}},
+		{"子图在首步", chain(sub), []string{""}},
+		{"子图在后续步骤", chain(passNode, sub), []string{up}},
+		{"多层子图在后续步骤", chain(passNode, deep), []string{up}},
+		{"同一子图先后两次", chain(sub, sub), []string{"", up}},
+		{"节点显式声明用户来源后调用子图", chain(passNode, declared), []string{""}},
+	}
+	for _, tc := range cases {
+		for _, durableRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/持久=%v", tc.name, durableRun), func(t *testing.T) {
+				seen, plain = nil, nil
+				in := adaptedState{Question: "我住在杭州，帮我查明天的天气"}
+				if durableRun {
+					store, err := durable.NewFileStore(t.TempDir())
+					require.NoError(t, err)
+					run, err := tc.graph.CompileDurable(ctx, DurableConfig{Store: store, Version: "v1"})
+					require.NoError(t, err)
+					_, err = run.Run(ctx, "run", in, "")
+					require.NoError(t, err)
+				} else {
+					run, err := tc.graph.Compile(ctx)
+					require.NoError(t, err)
+					_, err = run.Invoke(ctx, in)
+					require.NoError(t, err)
+				}
+				require.Equal(t, tc.want, seen)
+				for _, origin := range plain {
+					require.Empty(t, origin, "普通节点看到的公开来源不变")
+				}
+			})
+		}
+	}
 }

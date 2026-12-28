@@ -7,6 +7,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // Adapt explicitly maps a Runnable's input and final output to graph state.
@@ -32,14 +33,20 @@ func AdaptStream[S, I, O any](runnable core.Runnable[I, O], input func(S) (I, er
 // InheritInputOrigin declares that a node's input mapping forwards the graph
 // caller's own input unchanged, so Adapt and AdaptStream keep the origin bound
 // to the caller's context instead of marking the input as upstream output. Use
-// it for entry nodes that receive the end user's words; a graph that itself
-// runs on upstream output still reports upstream.
+// it for entry nodes that receive the end user's words. A graph that itself
+// runs on upstream output still reports upstream; this includes a graph run
+// inside a non-first step of another graph, unless that step binds an origin
+// with session.WithInputOrigin before running it.
 //
 // The framework cannot check the declaration: do not use it on a node whose
 // input includes other nodes' output, including one re-entered by a loop. A
 // host resuming a durable graph must bind the same origin again. The wrapper
-// must be passed directly to Adapt or AdaptStream; elsewhere it has no effect.
+// must be passed directly to Adapt or AdaptStream; elsewhere it does not change
+// the origin. Wrapping twice is the same as wrapping once.
 func InheritInputOrigin[I, O any](runnable core.Runnable[I, O]) core.Runnable[I, O] {
+	if wrapped, ok := runnable.(inheritOrigin[I, O]); ok {
+		return wrapped
+	}
 	return inheritOrigin[I, O]{runnable}
 }
 
@@ -62,9 +69,9 @@ func adapt[S, I, O any](runnable core.Runnable[I, O], input func(S) (I, error), 
 		if err != nil {
 			return fmt.Errorf("workflow input mapping: %w", err)
 		}
-		nodeCtx := ctx
-		if !inherit {
-			nodeCtx = session.WithInputOrigin(ctx, session.InputOriginUpstream)
+		nodeCtx := session.WithInputOrigin(ctx, session.InputOriginUpstream)
+		if inherit {
+			nodeCtx = execscope.WithInheritedInputOrigin(ctx)
 		}
 		final, err := consumeNode(nodeCtx, runnable, in, func(chunk core.StreamChunk[O]) error {
 			if intermediate != nil {

@@ -32,6 +32,7 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 		finish(graphErr, false)
 	}()
 	taint := entryTaint(ctx)
+	origin := execscope.GraphInputOrigin(ctx)
 	name := g.entry
 	for step := 0; step < g.config.MaxSteps; step++ {
 		if err := ctx.Err(); err != nil {
@@ -51,7 +52,7 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}
 			return emit(chunk)
 		}
-		stepCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, taint))
+		stepCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(execscope.WithGraphStep(ctx, origin, step > 0), taint))
 		var next T
 		var err error
 		if !observed {

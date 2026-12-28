@@ -173,3 +173,32 @@ func TestInputOriginBindsAndTreatsNilAsUnbound(t *testing.T) {
 	require.Equal(t, "用户消息", InputOrigin(child))
 	require.Equal(t, "上游工作流输出", InputOrigin(ctx))
 }
+
+func TestGraphInputOrigin(t *testing.T) {
+	const up = InputOriginUpstream
+	user := context.Background()
+	first := WithGraphStep(user, "", false)
+	later := WithGraphStep(user, "", true)
+	cases := []struct {
+		name                     string
+		ctx                      context.Context
+		origin, graph, inherited string
+	}{
+		{"图外", user, "", "", ""},
+		{"图外已标上游", WithInputOrigin(user, up), up, up, up},
+		{"首步", first, "", "", ""},
+		{"非首步", later, "", up, ""},
+		{"非首步内子图的首步", WithGraphStep(later, GraphInputOrigin(later), false), "", up, up},
+		{"非首步内显式声明", WithInputOrigin(later, ""), "", "", ""},
+	}
+	for _, tc := range cases {
+		got := []string{InputOrigin(tc.ctx), GraphInputOrigin(tc.ctx), InputOrigin(WithInheritedInputOrigin(tc.ctx))}
+		want := []string{tc.origin, tc.graph, tc.inherited}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: got %q, want %q", tc.name, got, want)
+				break
+			}
+		}
+	}
+}

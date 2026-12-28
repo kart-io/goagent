@@ -479,7 +479,8 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			return done(core.StreamChunk[T]{Done: true, Data: out})
 		})
 		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
-		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(ctx, intent.Key), store))
+		stepCtx := execscope.WithGraphStep(ctx, execscope.GraphInputOrigin(ctx), checkpoint.Next > 0)
+		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(stepCtx, intent.Key), store))
 		taintCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
 		if resumeTraceParent != "" {
 			taintCtx = observe.WithRemoteSpanLink(taintCtx, resumeTraceParent, resumeTraceState)

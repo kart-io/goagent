@@ -217,7 +217,8 @@ func (t *runnableTool[I, O]) Invoke(ctx context.Context, input *interfaces.ToolI
 		}
 		run = owned.Runnable
 	}
-	output, err := run.Invoke(ctx, value)
+	// 参数由模型生成，不是终端用户原话。
+	output, err := run.Invoke(execscope.WithInputOrigin(ctx, execscope.InputOriginUpstream), value)
 	if err != nil {
 		return nil, Settle(ctx, err)
 	}

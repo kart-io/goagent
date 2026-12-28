@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 新增 `workflow.InheritInputOrigin`（设计审核）
 
-- `workflow.Adapt` / `AdaptStream` 把所有节点输入标为上游，入口节点收到的用户原话因此在读过共享空间的会话里不被抽取为记忆。用 `InheritInputOrigin(runnable)` 包装后传入 `Adapt`，该节点沿用图调用方的来源；图本身运行在上游输出上时仍为上游。默认行为不变，仅新增 API。
+- `workflow.Adapt` / `AdaptStream` 把所有节点输入标为上游，入口节点收到的用户原话因此在读过共享空间的会话里不被抽取为记忆。用 `InheritInputOrigin(runnable)` 包装后传入 `Adapt`，该节点沿用图调用方的来源；图本身运行在上游输出上时仍为上游，包括作为子图运行在另一个图的非首步。
+- 行为变化：经 `tools.NewRunnableTool` / `NewRunnableToolFactory` 包装的 Runnable，输入标为 `session.InputOriginUpstream`（参数由模型生成，不是用户原话）；读过共享空间的会话不再从这类轮次抽取记忆。
 
 ### 修复：共享命名空间改为并行读取（设计审核）
 
