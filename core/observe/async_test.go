@@ -2,6 +2,7 @@ package observe
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,6 +111,114 @@ func TestAsyncObserverUsesFixedWorkerLimit(t *testing.T) {
 	require.EqualValues(t, 2, active.Load())
 	close(release)
 	require.NoError(t, a.Close(context.Background()))
-	require.EqualValues(t, 6, calls.Load())
+	require.EqualValues(t, 7, calls.Load()) // 6 个入队事件 + 1 个 events_dropped 上报
 	require.EqualValues(t, 2, maxActive.Load())
+}
+
+func TestAsyncObserverReportsDropsDownstream(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var types []string
+	var dropped uint64
+	sink := asyncSink(func(_ context.Context, e Event) {
+		mu.Lock()
+		types = append(types, e.Type)
+		dropped += e.Dropped
+		first := len(types) == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+		}
+	})
+	a, err := NewAsyncObserver(sink, 1, 1)
+	require.NoError(t, err)
+	a.Observe(context.Background(), Event{Type: "first"})
+	<-entered
+	a.Observe(context.Background(), Event{Type: "queued"})
+	for range 3 {
+		a.Observe(context.Background(), Event{Type: "lost"})
+	}
+	require.EqualValues(t, 3, a.Dropped())
+	close(release)
+	wait, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, a.Close(wait))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"first", "events_dropped", "queued"}, types)
+	require.EqualValues(t, 3, dropped)
+}
+
+type asyncCtxKey struct{}
+
+// events_dropped 不属于任何请求，不能带上恰好排在它后面的事件的 context 值。
+func TestAsyncObserverDropReportCarriesNoRequestValues(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var first bool
+	seen := map[string]any{}
+	sink := asyncSink(func(ctx context.Context, e Event) {
+		mu.Lock()
+		seen[e.Type] = ctx.Value(asyncCtxKey{})
+		isFirst := !first
+		first = true
+		mu.Unlock()
+		if isFirst {
+			close(entered)
+			<-release
+		}
+	})
+	a, err := NewAsyncObserver(sink, 1, 1)
+	require.NoError(t, err)
+	a.Observe(context.Background(), Event{Type: "first"})
+	<-entered
+	tenant := context.WithValue(context.Background(), asyncCtxKey{}, "租户-甲")
+	a.Observe(tenant, Event{Type: "queued"})
+	a.Observe(tenant, Event{Type: "lost"})
+	close(release)
+	wait, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, a.Close(wait))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "租户-甲", seen["queued"])
+	require.Nil(t, seen["events_dropped"])
+}
+
+// 多个 worker 并发上报时，每批丢弃只被领取一次：上报总和等于已领取的 reported，且不超过 Dropped。
+func TestAsyncObserverConcurrentDropReportsAreNotDuplicated(t *testing.T) {
+	var mu sync.Mutex
+	var reported uint64
+	sink := asyncSink(func(_ context.Context, e Event) {
+		if e.Type == "events_dropped" {
+			mu.Lock()
+			reported += e.Dropped
+			mu.Unlock()
+		}
+		time.Sleep(50 * time.Microsecond)
+	})
+	a, err := NewAsyncObserver(sink, 2, 4)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				a.Observe(context.Background(), Event{Type: "load"})
+			}
+		}()
+	}
+	wg.Wait()
+	wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, a.Close(wait))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Positive(t, a.Dropped())
+	require.Equal(t, a.reported.Load(), reported, "上报总和必须等于已领取的增量，不能重复")
+	require.LessOrEqual(t, reported, a.Dropped())
 }
