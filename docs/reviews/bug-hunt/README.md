@@ -73,7 +73,7 @@
 | 4 | `media` | media | 已复核：P1×2、P3×4，存疑 2 |
 | 4 | `utils` | utils | 已复核：P2×3、P3×4 |
 | 5 | `testing` | testing | 审核中 |
-| 5 | `evaluation` | evaluation | 审核中 |
+| 5 | `evaluation` | evaluation | 已复核：P2×2、P3×3 |
 | 5 | `scripts` | scripts | 审核中 |
 | 5 | `devtools` | devtools | 已复核：P3×2 |
 | 5 | `constants` | constants | 已复核：P3×3 |
