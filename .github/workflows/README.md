@@ -277,15 +277,16 @@ Design decisions:
 Repository settings cannot be changed from the workflows. Recommended rule for `master` (Settings > Branches > Branch protection rules, or a ruleset):
 
 - Require a pull request before merging
-- Require status checks to pass before merging, and require branches to be up to date. Required check names (job names of workflow `CI`, `.github/workflows/ci.yml`): `Test`, `Lint`, `Build`
+- Require status checks to pass before merging, and require branches to be up to date. Required check names (job names): `Test`, `Lint`, `Build` from `ci.yml`, plus `Validate PR` (API compatibility) and `Security Scan` (gosec) from `pr.yml`
 - Block force pushes and deletion
 - The release flow needs no bypass entry: it pushes only tags and `changelog/<tag>` branches
+- Add a tag ruleset for `refs/tags/v*` that blocks updates and deletion, so a published version cannot be moved or removed. It does not stop someone with write access from pushing a new `v*` tag; restricting tag creation would also apply to the `GITHUB_TOKEN` push in `auto-tag.yml` unless it can be given a bypass, so test that before enabling it
 - Set "Workflow permissions" to read-only by default (each workflow declares what it needs)
 - Remove the stale workflow registration "Fix release notes" (`fix-release-notes.yml`, no such file on master) from the Actions list
 
 ### Notes on other gates
 
-- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). `master` branch protection requires `Test`, `Lint` and `Build`; the gosec check is not in that list (audit E-04).
+- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). As of 2026-12-28 `master` branch protection requires only `Test`, `Lint` and `Build`; adding `Validate PR` and `Security Scan` as recommended above needs a repository admin.
 - `nightly.yml` runs `gotestsum --rerun-fails`; tests that only pass after a rerun are listed in the step summary and `rerun-report.txt`, and a data race aborts the rerun. It also runs `make test-docker`.
 
 ---
