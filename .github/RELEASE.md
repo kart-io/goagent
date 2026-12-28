@@ -50,7 +50,7 @@ Before creating a release, ensure:
 
 ### 2. Create a Release Tag
 
-> Normal releases are created by `auto-tag.yml` after CI passes on the master tip; see "Release gating" in [workflows/README.md](workflows/README.md). The steps below are the manual path.
+> Normal releases are created by `auto-tag.yml` after CI passes on the master tip; see "Release gating" in [workflows/README.md](workflows/README.md). The steps below are the manual path. The tagged commit must be on `master` and have a successful CI push run, otherwise `release.yml` fails before creating the release.
 
 #### For a Standard Release
 
@@ -89,18 +89,19 @@ git push origin v1.3.0-rc.1
 
 When you push a tag, GitHub Actions automatically:
 
-1. Runs all tests with race detection
-2. Verifies import layering compliance
-3. Builds binaries for multiple platforms:
+1. Verifies that the tagged commit is on `master` and passed CI
+2. Runs all tests with race detection
+3. Verifies import layering compliance
+4. Builds binaries for multiple platforms:
    - Linux (AMD64, ARM64)
    - macOS (AMD64, ARM64)
    - Windows (AMD64)
-4. Generates SHA256 checksums
-5. Creates a GitHub Release with:
+5. Generates SHA256 checksums
+6. Creates a GitHub Release with:
    - Release notes (from CHANGELOG.md or auto-generated)
    - Binary artifacts
    - Checksums file
-6. Publishes to pkg.go.dev
+7. Publishes to pkg.go.dev
 
 ### 4. Monitor the Release
 
@@ -132,13 +133,14 @@ git checkout -b hotfix/v1.2.4
 git add .
 git commit -m "Fix critical bug in agent execution"
 
-# Merge to main
-git checkout main
-git merge hotfix/v1.2.4
+# Open a pull request into master and merge it
+git push -u origin hotfix/v1.2.4
+gh pr create --base master
 
-# Create and push tag
+# After CI has succeeded on the merged master commit, create and push the tag there
+git checkout master
+git pull origin master
 git tag -a v1.2.4 -m "Hotfix v1.2.4 - Fix critical execution bug"
-git push origin main
 git push origin v1.2.4
 
 # Clean up
@@ -263,7 +265,9 @@ Use this checklist for each release:
 
 ### Workflow Failed
 
-If the release workflow fails:
+If only the `Verify Release Commit` job failed because CI was still running, wait for CI to succeed and re-run the failed jobs; no new tag is needed.
+
+If the release workflow fails for any other reason:
 
 1. Check the Actions tab for error details
 2. Fix the issue locally

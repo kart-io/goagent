@@ -11,9 +11,29 @@ permissions:
   contents: write
 
 jobs:
+  # 手推的 tag 不经过 auto-tag.yml，这里再查一次：提交须在 master 上且 CI 已通过。
+  gate:
+    name: Verify Release Commit
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require master commit with successful CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: bash scripts/check_release_commit.sh "$GITHUB_REF_NAME"
+
   release:
     name: Create Release
-    if: github.ref_type == 'tag'
+    needs: gate
     runs-on: ubuntu-latest
 
     steps:
@@ -42,7 +62,7 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      # 发版前的第二道门禁，与 ci.yml 同样带 -race；第一道门禁是 auto-tag.yml 要求的 CI 通过。
+      # 与 ci.yml 同样带 -race，在 gate 要求的 CI 通过之外再测一次。
       - name: Run tests
         run: go test -v -race -timeout 10m ./...
 

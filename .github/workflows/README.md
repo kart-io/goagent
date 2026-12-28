@@ -64,6 +64,7 @@ git push origin master
 **Purpose**: Automated release creation and distribution
 
 **Actions**:
+- Verify that the tagged commit is on `master` and has a successful CI push run (`scripts/check_release_commit.sh`); otherwise fail before testing or creating a release
 - Run full test suite
 - Verify import layering
 - Build binaries for:
@@ -195,7 +196,7 @@ Go to Actions → Nightly Build → Run workflow
    make lint
    ```
 
-3. **Create and push tag manually**:
+3. **Create and push tag manually** (only on a `master` commit whose CI push run has succeeded; otherwise `release.yml` refuses to create the release):
    ```bash
    git tag -a v1.2.3 -m "Release v1.2.3"
    git push origin v1.2.3
@@ -246,7 +247,7 @@ push master ──> CI (Test / Lint / Build)
          tag the CI-verified commit, push tag
                    │
          gh workflow run release.yml --ref <tag>  (-race tests, build, GitHub Release)
-                   │
+                   │      (its gate first re-checks: commit on master, CI push run succeeded)
          push branch changelog/<tag>  ── maintainer opens and merges the PR
 ```
 
@@ -271,6 +272,8 @@ Design decisions:
 | Tag for the calculated version already exists on another commit | job fails with an error, needs manual handling |
 | Manual dispatch | needs master, an ancestor SHA with a successful CI push run; otherwise fails. Bump `none` skips |
 | Calculated bump is `none` (no releasable commits) | skipped, no tag |
+| `v*` tag pushed by hand on a commit outside `master`, or without a successful CI push run | `release.yml` gate fails, no GitHub Release; the tag itself stays |
+| `v*` tag pushed by hand while CI is still running | gate fails; re-run the failed jobs once CI succeeds |
 
 ### Required checks and branch protection (configure by hand)
 
@@ -280,7 +283,7 @@ Repository settings cannot be changed from the workflows. Recommended rule for `
 - Require status checks to pass before merging, and require branches to be up to date. Required check names (job names): `Test`, `Lint`, `Build` from `ci.yml`, plus `Validate PR` (API compatibility) and `Security Scan` (gosec) from `pr.yml`
 - Block force pushes and deletion
 - The release flow needs no bypass entry: it pushes only tags and `changelog/<tag>` branches
-- Add a tag ruleset for `refs/tags/v*` that blocks updates and deletion, so a published version cannot be moved or removed. It does not stop someone with write access from pushing a new `v*` tag; restricting tag creation would also apply to the `GITHUB_TOKEN` push in `auto-tag.yml` unless it can be given a bypass, so test that before enabling it
+- Add a tag ruleset for `refs/tags/v*` that blocks updates and deletion, so a published version cannot be moved or removed. It does not stop someone with write access from pushing a new `v*` tag. The `release.yml` gate then refuses to create the GitHub Release, but the tag remains fetchable as a Go module version, and the gate runs from the tagged commit, so a tag on a commit that predates or edits the gate is not covered. Restricting tag creation would also apply to the `GITHUB_TOKEN` push in `auto-tag.yml` unless it can be given a bypass, so test that before enabling it
 - Set "Workflow permissions" to read-only by default (each workflow declares what it needs)
 - Remove the stale workflow registration "Fix release notes" (`fix-release-notes.yml`, no such file on master) from the Actions list
 
