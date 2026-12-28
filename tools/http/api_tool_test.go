@@ -629,3 +629,48 @@ func TestPublicAddress(t *testing.T) {
 		assert.Equal(t, want, publicAddress(netip.MustParseAddr(addr)), addr)
 	}
 }
+
+// 便捷方法按次传入的请求头必须随请求发出。
+func TestAPITool_ConvenienceMethodsSendHeaders(t *testing.T) {
+	var method, trace string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		method, trace = r.Method, r.Header.Get("X-Request-Id")
+	}))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	ctx := context.Background()
+	headers := map[string]string{"X-Request-Id": "order-20261228"}
+	body := map[string]any{"订单号": "20261228"}
+
+	for want, call := range map[string]func() (*interfaces.ToolOutput, error){
+		http.MethodGet:    func() (*interfaces.ToolOutput, error) { return tool.Get(ctx, "/orders", headers) },
+		http.MethodPost:   func() (*interfaces.ToolOutput, error) { return tool.Post(ctx, "/orders", body, headers) },
+		http.MethodPut:    func() (*interfaces.ToolOutput, error) { return tool.Put(ctx, "/orders", body, headers) },
+		http.MethodDelete: func() (*interfaces.ToolOutput, error) { return tool.Delete(ctx, "/orders", headers) },
+		http.MethodPatch:  func() (*interfaces.ToolOutput, error) { return tool.Patch(ctx, "/orders", body, headers) },
+	} {
+		t.Run(want, func(t *testing.T) {
+			method, trace = "", ""
+			out, err := call()
+			require.NoError(t, err)
+			require.True(t, out.Success)
+			assert.Equal(t, want, method)
+			assert.Equal(t, "order-20261228", trace)
+		})
+	}
+}
+
+// 类型不对的 headers 须报错，不能丢弃后照常发出请求。
+func TestAPITool_RejectsInvalidHeadersType(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+
+	out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{
+		"method": "GET", "url": "/orders", "headers": "X-Request-Id: order-20261228",
+	}})
+	require.Error(t, err)
+	require.False(t, out.Success)
+	require.Zero(t, requests)
+}

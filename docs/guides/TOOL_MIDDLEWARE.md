@@ -93,7 +93,7 @@ dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 
 | Stage | Type | Role |
 |---|---|---|
-| `Pre` | `PreHook` → `PreDecision` | `PreAllow`/`PreDeny` (hand back to the model for revision)/`PreAsk` (hand to the `Approver`)/`PreStop` (terminate the run)/`PreSubstitute` (call a different tool instead); after all run, decisions are aggregated as Stop > Deny > Substitute > Ask > Allow |
+| `Pre` | `PreHook` → `PreDecision` | `PreAllow`/`PreDeny` (hand back to the model for revision)/`PreAsk` (hand to the `Approver`)/`PreStop` (terminate the run)/`PreSubstitute` (call a different tool instead; its own durable retry policy applies); after all run, decisions are aggregated as Stop > Deny > Substitute > Ask > Allow |
 | `Approver` | `Approver`/`ApproverFunc` | Host-implemented human approval; `ApprovalTimeout` 0 (the default) means no timeout, so the wait ends only with the call's context, and `GrantTTL` limits how long session-level grants stay valid |
 | `Guards` | `Guard` | Can only reject; returning a non-empty reason hands a `tools.Rejected` result to the model; approval cannot bypass it |
 | `Around` | `Around` | Wraps tool execution onion-style; counts toward the single-call timeout |
