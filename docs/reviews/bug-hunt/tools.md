@@ -5,8 +5,10 @@
 ## 结论
 
 > 主会话复核（12-28-2026 22:25:16）：11 条均已对照源码，01–10 已重跑复现，成立。03 涉及污点审批，由 P2 上调为 P1；只证明了污点丢失，未复现写工具绕过审批，所以不定 P0。
+>
+> 补记（12-28-2026 22:38:08）：并入 `interfaces` 移交的 1 条，编号 12（P2），已重跑复现；修复前需先定行为。
 
-P0 0 条、P1 3 条、P2 4 条、P3 4 条，另有 1 条存疑。25 个非测试文件全部通读。
+P0 0 条、P1 3 条、P2 5 条、P3 4 条，另有 1 条存疑。25 个非测试文件全部通读。
 
 1. `tools-01`：配置了 `Pipeline` 时，工具“迟到的成功”被丢弃，持久日志记为失败，回执单元不落地。写工具卡在“需宿主处理”，只读工具重跑。
 2. `tools-02`：替代调用成功后，若替代工具的 `MaxAttempts` 与原工具不同，同一 CallID 永远无法回放，持久运行无法恢复。这是 PR #78（`1a93efc8`）只改首次执行、未改回放造成的。
@@ -225,6 +227,18 @@ P0 0 条、P1 3 条、P2 4 条、P3 4 条，另有 1 条存疑。25 个非测试
 - 实际：文档写“没有声明 DurableOperationPolicy 的工具在恢复时重跑失败与中断的调用”。`tools/dispatcher_durable.go:24-30` 按 D-04 只对宿主确认只读的工具默认重跑，`tools/README_CN.md:126` 也是这个口径。
 - 影响：宿主会误以为未声明的写工具能自动重试。
 - 修复方向：更新该注释。
+
+### tools-12 自报中危的未登记工具能通过 `MaxRiskLevel=medium`
+
+- 严重度：P2
+- 证据级别：已复现（经 Dispatcher）；裸工具路径只读码
+- 位置：`tools/dispatcher.go:339-343`、`tools/dispatcher_admission.go:222-229`；裸工具 `tools/ungoverned.go:58` 复用同一函数
+- 触发条件：作用域设 `MaxRiskLevel=medium`，本地非只读工具未在 `MetadataOverrides` 登记，自报 `Danger: medium`。
+- 实际：不声明或自报 `low` 时按高危裁决并被拒绝，自报 `medium` 时执行。
+- 预期：`interfaces/tool.go:64-66` 写明低于高危的自报值会被清除；`CHANGELOG.md:159`（G-06）写明未登记等级的非只读工具不再通过 `low/medium` 上限。
+- 需拍板：`CHANGELOG.md:255` 与 `tools/metadata_trust_test.go:60` 把“保留自报中危”记为有意行为，理由是空值按低危处理；G-06 之后设了上限时空值按高危处理，这个理由在该场景下不再成立。
+- 修复方向：同时清除自报 `medium`（行为收紧，需改测试与 CHANGELOG）；若决定保留，则改两处 godoc。
+- 复现与输出：见 [interfaces.md](interfaces.md) 附录 `TestIfaceHuntSelfReportedMedium`。
 
 ## 存疑
 

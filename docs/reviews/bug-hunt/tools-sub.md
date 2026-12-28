@@ -5,8 +5,10 @@
 ## 结论
 
 > 主会话复核（12-28-2026 22:30:19）：14 条均已重跑复现并对照源码，成立；定级不变。01 维持 P1：`Rule.Command` 的 godoc 已写明拒绝规则可被绕过、不能当作安全边界。另并入 `core-taskspace` 移交的 1 条，编号 15（P2）。补充 05：`division by zero` 在默认配置下同样会中止 Agent 运行（附录 `TestAuditCalcLoop` 的 `1/0` 一行），改成返回计算错误只能让原因明确，要让模型能纠正须改用 `tools.Rejected`。
+>
+> 补记（12-28-2026 22:38:08）：并入 `cache` 移交的 1 条，编号 16（P3），已重跑复现。
 
-P0 0 条、P1 2 条、P2 7 条、P3 6 条，另有 2 条存疑。15 个文件全部通读，15 条发现均已复现（含移交并入的 1 条）。
+P0 0 条、P1 2 条、P2 7 条、P3 7 条，另有 2 条存疑。15 个文件全部通读，16 条发现均已复现（含移交并入的 2 条）。
 
 1. `tools-sub-01`：拒绝或询问规则的首词写成路径（`./deploy.sh`、`/usr/local/bin/deploy`）时永不匹配，同一条命令落到放行规则或 `Default`。
 2. `tools-sub-02`：HTTP 工具按 float64 解码响应，超过 2^53 的整数 ID 被静默改成另一个数后交给模型。
@@ -17,7 +19,7 @@ P0 0 条、P1 2 条、P2 7 条、P3 6 条，另有 2 条存疑。15 个文件全
 |---|---|---|---|
 | `tools/compute/calculator_tool.go` | 398 | 是 | tools-sub-04、tools-sub-05、tools-sub-10 |
 | `tools/http/api_tool.go` | 560 | 是 | tools-sub-02、tools-sub-03、tools-sub-07、tools-sub-09，存疑-1 |
-| `tools/middleware/caching.go` | 359 | 是 | 无 |
+| `tools/middleware/caching.go` | 359 | 是 | tools-sub-16（补记） |
 | `tools/middleware/doc.go` | 3 | 是 | 无 |
 | `tools/middleware/logging.go` | 208 | 是 | 无 |
 | `tools/middleware/middleware.go` | 16 | 是 | 无 |
@@ -245,6 +247,17 @@ P0 0 条、P1 2 条、P2 7 条、P3 6 条，另有 2 条存疑。15 个文件全
 - 预期：作为错误上抛。`tools/rejected.go:12-17` 写明未完成的调用应返回错误。
 - 复现与输出：见 [core-taskspace.md](core-taskspace.md) 的“移交”第 1 条。
 - 修复方向：先用 `errors.Is` 排除这两个错误，或只在带 `current_version` 属性时转成拒绝。
+
+### tools-sub-16 参数含非法 UTF-8 时缓存撞键，返回另一组参数的结果
+
+- 严重度：P3
+- 证据级别：已复现
+- 位置：`tools/middleware/caching.go:292-304`（`defaultCacheKeyFunc`）
+- 触发条件：工具列入 `WithReadOnlyTools`，宿主直接以 Go 值传入仅非法字节不同的参数，如 `a\xe4` 与 `a\xe5`。从 JSON 解码的模型参数已替换非法字节，不受影响。
+- 实际：`json.Marshal` 把两者都写成替换符，键相同；第二次不执行工具，返回第一次的结果。
+- 预期：不同参数不共用缓存。该函数已约定参数无法序列化时返回空键、不缓存。
+- 修复方向：发现非法 UTF-8 时同样返回空键。
+- 复现与输出：见 [cache.md](cache.md) 的“移交”。
 
 ## 存疑
 
