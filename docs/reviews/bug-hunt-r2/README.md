@@ -95,6 +95,6 @@
 | 5 | `evaluation` | evaluation | 审核中 |
 | 5 | `scripts` | scripts | 审核中 |
 | 5 | `.github/workflows`、`Makefile`（第一轮未审） | ci | 审核中 |
-| 5 | `devtools` | devtools | 审核中 |
+| 5 | `devtools` | devtools | 已复核：成立 2 条（P3×2）；两轮一致 2、第一轮独有成立 0、否定 0、新增 0 |
 | 5 | `constants` | constants | 审核中 |
 | 5 | `examples` | examples | 审核中 |
