@@ -285,7 +285,13 @@ func (m *Memory) materialize(ctx context.Context, st durable.Store, ns []string,
 	if e, ok := m.cache.head(key, scope, h.CommitID); ok {
 		return view{cur: e.cur, base: e.base, baseIdx: e.baseIdx, deps: e.deps, ov: e.ov, idx: e.idx}, nil
 	}
-	ch := m.decodes.DoChan(key+"#"+scope+"#"+h.CommitID, func() (any, error) {
+	ch := m.decodes.DoChan(key+"#"+scope+"#"+h.CommitID, func() (_ any, err error) {
+		// 解码在 singleflight 自己的协程里运行，存储 panic 不在此恢复会使进程崩溃，调用方的 recover 接不到。
+		defer func() {
+			if r := recover(); r != nil {
+				err = recoveredPanic(ctx, "读取基础快照", r)
+			}
+		}()
 		// wallclock: 解码耗时统计，测的是真实耗时。
 		start := time.Now()
 		v, err := m.decode(context.WithoutCancel(ctx), st, ns, scope, h)

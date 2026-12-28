@@ -303,3 +303,59 @@ func TestRecallSharedPanicReturnsError(t *testing.T) {
 	require.ErrorAs(t, err, &pe)
 	require.Zero(t, m.SharedReadErrors())
 }
+
+// 基础快照在 singleflight 的协程里解码，那里的 panic 同样要作为错误返回：私有空间与共享空间都走这条路径。
+func TestBaseDecodePanicReturnsError(t *testing.T) {
+	st := newHookStore(t)
+	writer := manualCompaction(durableMemory(t, st, Config{}))
+	for _, ns := range [][]string{wsW, wsS1} {
+		_, err := writer.mutate(context.Background(), ns, "", addRecord("用户常去杭州的咖啡馆"))
+		require.NoError(t, err)
+		require.NoError(t, writer.compact(context.Background(), ns, true, true))
+	}
+	m := durableMemory(t, st, Config{})
+	ctx := sharedCtx(wsS1)
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	hits := 0
+	st.h.before = func(op, _, id string) error {
+		if op == "load" && strings.HasPrefix(id, "memory/base/") {
+			hits++
+			panic("注入：读取基础快照时存储驱动崩溃")
+		}
+		return nil
+	}
+	var pe *agentErrors.PanicError
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.ErrorAs(t, err, &pe)
+	require.Zero(t, m.SharedReadErrors())
+	// 换新实例：Turn 已把私有空间读进 m 的缓存，不会再读基础快照。
+	_, _, err = durableMemory(t, st, Config{}).read(context.Background(), wsW)
+	require.ErrorAs(t, err, &pe)
+	require.Equal(t, 2, hits)
+}
+
+// 靠前的空间先普通失败、随后调用方取消时，返回的仍是取消错误，调用方据此区分取消与故障。
+func TestRecallSharedCancelledAfterFailure(t *testing.T) {
+	st := newHookStore(t)
+	m := newMemory(t, Config{Durable: st})
+	ctx, cancel := context.WithCancel(sharedCtx(wsS1, wsS2))
+	defer cancel()
+	turn, err := m.Turn(ctx)
+	require.NoError(t, err)
+	failure := errors.New("注入：磁盘故障")
+	failed := make(chan struct{})
+	st.h.before = func(op, scope, id string) error {
+		if strings.Contains(id, store.NamespaceKey(wsS1)) {
+			close(failed)
+			return failure
+		}
+		<-failed
+		cancel()
+		return ctx.Err()
+	}
+	_, err = m.recallShared(ctx, turn, Query{Text: "咖啡"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, m.SharedReadErrors())
+}

@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 修复：共享命名空间改为并行读取（设计审核）
 
-- `Snapshot` 与 `memory_search` 并行读取各共享命名空间，此前逐个读取，与设计不符；合并顺序、单个空间失败只丢弃并计数、取消返回错误均不变。读取共享空间时存储、嵌入器或索引 panic 改为返回错误（`errors.As` 可取 `*errors.PanicError`）。配置向量索引时，各共享空间的查询嵌入请求会同时发出，自定义 `Embedder` 与索引须并发安全。无 API 变更。
+- `Snapshot` 与 `memory_search` 并行读取各共享命名空间，此前逐个读取，与设计不符；合并顺序、单个空间失败只丢弃并计数、取消返回错误均不变。读取共享空间时存储、嵌入器或索引 panic 改为返回错误（`errors.As` 可取 `*errors.PanicError`）；读取基础快照时存储 panic 此前在独立协程里使进程崩溃，私有空间也受影响，现同样返回错误。取消前已有共享空间读取失败时，返回的错误同时匹配取消与该失败。配置向量索引时，各共享空间的查询嵌入请求会同时发出，自定义 `Embedder` 与索引须并发安全。无 API 变更。
 
 ### CI：CHANGELOG 归档改走 PR
 
 - 发版不再直接向 master 推送归档提交（受分支保护拒绝，v0.82.2 的发布说明因此缺失）：tag 固定指向 CI 通过的提交，归档提交推到 `changelog/<tag>` 分支，由维护者按运行摘要里的链接开 PR；版本段尚未归档时，发布说明取 `[Unreleased]` 段。
+- Lint 作业新增 `scripts/check_changelog_archive.sh`：新增的版本段的标题与条目数须与该 tag 处一致，避免归档 PR 晚合并时新条目混进已发布版本。
+- 修复：tag 已推送、派发发布失败后只重跑失败作业，会再升一个版本或显示成功却没有 Release；现在沿用已有 tag，只补派发与归档。
 
 ## [0.82.2] - 2026-12-28
 
