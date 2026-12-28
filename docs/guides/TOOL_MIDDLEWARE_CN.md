@@ -93,7 +93,7 @@ dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
 
 | 阶段 | 类型 | 作用 |
 |---|---|---|
-| `Pre` | `PreHook` → `PreDecision` | `PreAllow`/`PreDeny`（交还模型修订）/`PreAsk`（交给 `Approver`）/`PreStop`（终止运行）/`PreSubstitute`（改调另一个工具）；全部执行后按 Stop > Deny > Substitute > Ask > Allow 聚合 |
+| `Pre` | `PreHook` → `PreDecision` | `PreAllow`/`PreDeny`（交还模型修订）/`PreAsk`（交给 `Approver`）/`PreStop`（终止运行）/`PreSubstitute`（改调另一个工具，持久重试策略按替代工具判定）；全部执行后按 Stop > Deny > Substitute > Ask > Allow 聚合 |
 | `Approver` | `Approver`/`ApproverFunc` | 宿主实现的人工审批；`ApprovalTimeout` 为 0（默认）表示不超时，只受调用 ctx 约束，`GrantTTL` 限制会话级授权有效期 |
 | `Guards` | `Guard` | 只能拒绝，返回非空原因即以 `tools.Rejected` 交给模型；审批也无法越过 |
 | `Around` | `Around` | 洋葱式包住工具执行，计入单次超时 |

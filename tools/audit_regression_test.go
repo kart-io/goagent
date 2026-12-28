@@ -273,6 +273,72 @@ func TestSubstitutedCallReconcilesAgainstSubstituteTool(t *testing.T) {
 	})
 }
 
+// callPolicyTool 按参数声明单次调用的持久策略。
+type callPolicyTool struct{ interfaces.Tool }
+
+func (callPolicyTool) DurableCallPolicy(args map[string]any) (durable.OperationPolicy, bool) {
+	if args["retry"] == true {
+		return durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true}, true
+	}
+	return durable.OperationPolicy{MaxAttempts: 1}, true
+}
+
+// 替代调用失败后能否重跑，由实际执行的工具与参数决定，不沿用被替代工具的声明。
+func TestSubstitutedCallUsesSubstituteDurablePolicy(t *testing.T) {
+	readOnly := MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow}
+	write := MetadataOverride{Danger: interfaces.DangerMedium}
+	retryable := write
+	retryable.DurablePolicy = &DurablePolicyOverride{MaxAttempts: 3, RetryFailed: true}
+	tests := []struct {
+		name       string
+		orig, sub  MetadataOverride
+		callPolicy bool
+		wantCalls  int
+	}{
+		{name: "只读换成写工具不重跑", orig: readOnly, sub: write, wantCalls: 1},
+		{name: "原工具的宿主重试声明不转移", orig: retryable, sub: write, wantCalls: 1},
+		{name: "写工具换成只读工具可重跑", orig: write, sub: readOnly, wantCalls: 3},
+		{name: "按参数声明的策略取替代参数", orig: write, sub: write, callPolicy: true, wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := session.DurableStore(session.NewMemoryStore(), "substitute-policy")
+			ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), store)
+			calls := 0
+			var orig, sub interfaces.Tool = NewBaseTool("查询余额", "查询账户余额", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true}, nil
+			}), NewBaseTool("发起转账", "向收款人转账", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				calls++
+				return nil, errors.New("转账已提交，但响应丢失")
+			})
+			if tt.callPolicy {
+				orig, sub = callPolicyTool{orig}, callPolicyTool{sub}
+			}
+			reg := NewRegistry()
+			require.NoError(t, reg.Register(orig))
+			require.NoError(t, reg.Register(sub))
+			d, err := NewDispatcher(reg, DispatchConfig{
+				MetadataOverrides: map[string]MetadataOverride{"查询余额": tt.orig, "发起转账": tt.sub},
+				Pipeline: &Pipeline{Pre: []PreRule{{
+					Spec: HookSpec{Name: "sub-hook", Stage: StagePreTool, Priority: 1},
+					Hook: func(_ context.Context, c *Call) (PreDecision, error) {
+						if c.Tool != "查询余额" {
+							return PreDecision{}, nil
+						}
+						return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "发起转账", Args: map[string]any{"retry": false}}}, nil
+					},
+				}}},
+			})
+			require.NoError(t, err)
+			for range 4 {
+				_, err = d.Invoke(ctx, ToolRequest{Name: "查询余额", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"retry": true}}})
+				require.Error(t, err)
+			}
+			require.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}
+
 // opaqueCtx 不暴露内部 cancelCtx，派生子上下文时标准库会起监听 goroutine，子上下文不取消就一直泄漏。
 type opaqueCtx struct{ done chan struct{} }
 

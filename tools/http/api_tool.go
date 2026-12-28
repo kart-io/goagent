@@ -217,10 +217,16 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 
 	// 解析请求头
 	headers := make(map[string]string)
-	if h, ok := input.Args[shared.FieldHeaders].(map[string]interface{}); ok {
+	switch h := input.Args[shared.FieldHeaders].(type) {
+	case nil:
+	case map[string]string:
+		maps.Copy(headers, h)
+	case map[string]interface{}:
 		for k, v := range h {
 			headers[k] = fmt.Sprint(v)
 		}
+	default:
+		return resp.ValidationError("headers must be an object", "field", shared.FieldHeaders)
 	}
 
 	// 解析请求体

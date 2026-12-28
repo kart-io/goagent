@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复：替代调用沿用原工具的重试策略（独立分析）
+
+- 持久运行中，`PreSubstitute` 替换的调用此前按被替换工具的只读判定、宿主 `DurablePolicy` 与自声明策略决定能否重跑：只读工具换成写工具后，写入已生效但返回错误时，恢复会重复执行写入。现在策略与核对都取自实际执行的替代工具及其参数。
+- 行为变化：替代工具为写工具且未声明重试策略时，失败后不再自动重跑，返回 `durable.ErrOperationAttention` 交宿主处理；替代工具为只读工具时可按默认策略重跑。
+
+### 修复：`APITool` 便捷方法丢弃请求头（独立分析）
+
+- `tools/http` 的 `Get`/`Post`/`Put`/`Delete`/`Patch` 传入的 `headers` 此前不会发出且不报错，现在随请求发送。
+- 行为变化：直接调用 `Invoke` 时，`headers` 不是对象会返回参数错误，此前被忽略后照常发出请求。
+
 ## [0.83.0] - 2026-12-28
 
 ### 新增 `workflow.InheritInputOrigin`（设计审核）

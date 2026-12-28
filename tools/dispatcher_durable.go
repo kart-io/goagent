@@ -17,6 +17,10 @@ import (
 )
 
 func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, admitted *admission, argResult *interfaces.ToolOutput) (durable.OperationPolicy, error) {
+	// 替代调用的策略与核对都取自实际执行的工具与参数，被替代工具的声明不转移。
+	if admitted != nil {
+		entry, input = admitted.entry, admitted.input
+	}
 	// 仅显式声明 ReadOnly 的工具默认允许失败或中断后自动重跑；可变/写工具默认 Fail-Closed，
 	// 需通过 DurablePolicyProvider 显式声明幂等重试或通过 ReconcilableTool 核对副作用（D-04）。
 	readOnly := d.describe(entry).ReadOnly
@@ -56,28 +60,22 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		return policy, nil
 	}
 	var toolReconcile func(context.Context) (*interfaces.ToolOutput, bool, error)
-	reconcileEntry := entry
-	reconcileInput := input
-	if admitted != nil && admitted.rejected == nil {
-		reconcileEntry = admitted.entry
-		reconcileInput = admitted.input
-	}
-	disableToolReconcile := reconcileEntry.durableOverride != nil && reconcileEntry.durableOverride.DisableReconcile
+	disableToolReconcile := entry.durableOverride != nil && entry.durableOverride.DisableReconcile
 	if !disableToolReconcile {
-		if r, ok := unwrapToolAs[ReconcilableTool](reconcileEntry.tool); ok {
+		if r, ok := unwrapToolAs[ReconcilableTool](entry.tool); ok {
 			// 工具实现了 ReconcilableTool 且未显式关闭重试时，先对账；仅在对账确认未生效后允许重跑。
 			if !explicitPolicy {
 				policy.RetryFailed = true
 			}
 			toolReconcile = func(callCtx context.Context) (*interfaces.ToolOutput, bool, error) {
-				lookup := reconcileInput
+				lookup := input
 				result, found, e := r.Reconcile(callCtx, &lookup)
 				if e != nil || !found {
 					return nil, false, e
 				}
-				result = labelUntrusted(reconcileEntry, result)
+				result = labelUntrusted(entry, result)
 				if _, rejected := RejectedResult(result); result == nil || result.Error != "" || (!result.Success && !rejected) {
-					return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool %q reconciled an unsuccessful result", reconcileEntry.name)
+					return nil, false, agentErrors.Newf(agentErrors.KindInternal, "tool %q reconciled an unsuccessful result", entry.name)
 				}
 				return result, true, nil
 			}
