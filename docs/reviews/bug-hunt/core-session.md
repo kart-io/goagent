@@ -242,4 +242,4 @@ WriteShareGPT: human“看图” -> function_call -> observation -> gpt   （“
 ## 移交
 
 - `builder/contextpolicy`：若 01 采用“`Archived` 收集改写内消息”的方案，`recall.go` 按 `Seq` 过滤的 `before`/`next_before` 翻页会在同一 `Seq` 的多条消息之间漏读，须同时修改。
-- `builder`：PreStep 先于日志同步。若工具结果在首次同步前就被压缩掉或换成引用，按 `tool_events.go:430-444` 的顺序，原文不会进入会话日志。未复现，请该目录核实默认保留规则是否排除了这种情况。
+- `builder`：PreStep 先于日志同步。若工具结果在首次同步前就被压缩掉或换成引用，按 `tool_events.go:430-444` 的顺序，原文不会进入会话日志。已由 `builder-contextpolicy.md` 的 01、02 复现，默认保留规则没有排除这种情况。

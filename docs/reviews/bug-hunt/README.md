@@ -48,7 +48,7 @@
 | 1 | `memory`（仅根包） | memory | 已复核：P1×2、P2×4，存疑 2 |
 | 1 | `management`（仅根包） | management | 已复核：P1×1、P2×6、P3×1，存疑 2 |
 | 1 | `workflow` | workflow | 已复核：P0×2、P1×1、P2×2、P3×2 |
-| 2 | `builder/contextpolicy` | builder-contextpolicy | 审核中 |
+| 2 | `builder/contextpolicy` | builder-contextpolicy | 已复核：P1×4、P2×3、P3×2 |
 | 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 已复核：P2×1、P3×3 |
 | 2 | `core/taskspace` | core-taskspace | 已复核：P3×3 |
 | 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
@@ -58,7 +58,7 @@
 | 2 | `multiagent` | multiagent | 审核中 |
 | 3 | `harness` | harness | 审核中 |
 | 3 | `execution` | execution | 审核中 |
-| 3 | `internal` | internal | 待审 |
+| 3 | `internal` | internal | 审核中 |
 | 3 | `mcp` | mcp | 待审 |
 | 3 | `a2a` | a2a | 待审 |
 | 3 | `plugin` | plugin | 待审 |
