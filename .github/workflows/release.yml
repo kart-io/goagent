@@ -72,8 +72,13 @@ jobs:
             ver="${GITHUB_REF_NAME#v}"
             awk -v ver="$ver" 'index($0, "## [" ver "]") == 1 || index($0, "## [v" ver "]") == 1 {flag=1; next} /^## /{flag=0} flag' CHANGELOG.md > release_notes.md
 
+            # 归档在发版后走 PR，tag 处的条目通常还在 Unreleased 段
+            if ! grep -q '[^[:space:]]' release_notes.md; then
+              awk '/^## \[Unreleased\]/{flag=1; next} /^## /{flag=0} flag' CHANGELOG.md > release_notes.md
+            fi
+
             # If no specific notes found, use a default message
-            if [ ! -s release_notes.md ]; then
+            if ! grep -q '[^[:space:]]' release_notes.md; then
               echo "Release ${GITHUB_REF_NAME}" > release_notes.md
               echo "" >> release_notes.md
               echo "See [CHANGELOG.md](CHANGELOG.md) for details." >> release_notes.md

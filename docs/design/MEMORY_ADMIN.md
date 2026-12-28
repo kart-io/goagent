@@ -57,7 +57,7 @@ sequenceDiagram
 
 ## 2. 私有加共享的多命名空间读取
 
-> 本节原设计已被评审否决，替代方案见 [MEMORY_SHARED_NAMESPACES.md](MEMORY_SHARED_NAMESPACES.md)（草案）；以下仅保留作历史。
+> 本节原设计已被评审否决，替代方案见 [MEMORY_SHARED_NAMESPACES.md](MEMORY_SHARED_NAMESPACES.md)（方案 C，已实施）；以下仅保留作历史。
 
 ```go
 // WithSharedNamespaces 追加只读的共享命名空间，如 {租户, 用户} 下多个 Agent 共用的偏好。

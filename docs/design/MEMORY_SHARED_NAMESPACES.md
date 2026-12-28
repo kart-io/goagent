@@ -34,7 +34,7 @@
 现状：`CheckTurn` 只比较 `Write`（`memory/recall.go:98`）；`BindTurn` 恢复时返回已存的 `Read`（`memory/builder_contract.go:34`）；`Hydrate` 用快照里持久化的 `Read`（`memory/recall.go:377`）。
 
 设计：
-- 新增 `WithSharedNamespaces(ctx, shared ...[]string)`，须与 `WithNamespace` 同用；校验：每个合法（`ValidateNamespace`）、不等于 W、互不相同、至多 `constants.MaxMemorySharedNamespaces`（4）。
+- 新增 `WithSharedNamespaces(ctx, shared ...[]string)`，须与 `WithNamespace` 同用；校验：每个合法（`ValidateNamespace`）、不等于 W、互不相同、至多 4 个（`memory` 包内未导出常量 `maxSharedNamespaces`）。
 - `Turn` 把 `Read = [W, S…]` 写入轮次绑定。
 - 新函数 `effectiveRead(ctx, t)` 返回 `t.Read ∩ (当前授权 ∪ {W})`（保持现有语义：持久化的 `Read` 不含 W 时 W 的引用同样被丢弃）。`BindTurn`（恢复时返回的读集，供模型缓存键使用）、`Hydrate`、`Snapshot` 三处都经它，没有第二条授权判定。ctx 中没有 `WithSharedNamespaces` 视为空集。
 - 持久化的 `Read` 只能缩小有效读集，不能扩大；新增授权不进入已开始的轮次。
@@ -44,7 +44,7 @@
 - **身份**：去重 key 为 `NamespaceKey(ns) + "\x00" + ID`（现状 `memory/recall.go:293-296` 为裸 ID）。
 - **渲染**：W 的行格式不变，共享记录行为 `- [共享 类型 ID 时间] 内容`；共享记录的 `Pinned` 不生效（不进入置顶区、不显示「核心」），避免共享置顶挤占私有核心预算。`Ref` 不变，`memory-recall/2`、`Digest` 不变，旧快照照常还原（`Digest` 已含引用里的命名空间，共享集变化而选中的引用不变时内容也不变，意图不变是正确的）。
 - **候选与得分**：每个共享空间各自读一份快照，各自向量与文本召回；相关性同一公式；新近性按 `CreatedAt`（共享记录没有访问追踪）；不加重要度折扣，也不新增配置项（评审指出任何默认值都无依据，且新增 `Config` 字段会改变 `Identity` 使在途快照失效）。合并后按得分统一排序，进入同一个 `RecallRunes` 余额。
-- **读取并发**：各空间并行读取。
+- **读取并发**：先读 W（失败则整体失败，不再读共享空间），再并行读取各共享空间，结果按读集顺序合并；读取共享空间时宿主代码 panic 转为错误返回，不计入读取失败。向量召回时每个空间各发一次查询嵌入，共享空间的这几次请求同时发出。`Hydrate` 按引用顺序逐个空间读取，通常命中刚才的状态缓存。
 - **失败策略**：共享空间读取失败 → 丢弃该空间并计入 `SharedReadErrors()`，不拖垮整次召回；W 读取失败仍整体失败。`Hydrate` 同理：读不到的共享空间，其引用被丢弃。**不会把失败当成「空」缓存**：`BindTurn` 返回的读集仍含该空间，`NamespaceCacheVersions` 读它的版本失败时 builder 关闭本次缓存（现有行为，`builder/model_cache.go`）。
 - **一致性**：各空间不是同一次提交，跨空间弱一致；单个空间内仍是同一次读取。
 - **时间过滤召回**：每空间各自 `K*16` 候选，向量查询量随空间数线性增长；README 的已知限制注明。
@@ -61,7 +61,7 @@
 - `Get`、`Update`、`Forget`、`Pinned`、`List`、`Reindex` 等 API 只作用于 W。
 - 访问追踪：`touch` 只对 W 调用（现状只在 W 路径上调用，多空间路径不得对共享空间调用）。
 
-### 5.1 会话跨轮携带（待用户拍板）
+### 5.1 会话跨轮携带（已决：B1 会话粘滞）
 
 第二轮复审阻断项 B：第 1 轮读集含 S、助手复述了 S 的内容并留在会话历史；第 2 轮读集只含 W，助手复用历史中的内容，`renderTurn` 会把它抽取进 W，I2 被破坏。选项：
 - **B1 会话粘滞（用户已选定）**：`process` 扫描该会话原始事件，出现过读集含共享的 `turn/start` 之后，该会话所有后续轮次 `userOnly`。代价：该会话的助手产出永久不再学习。
@@ -82,12 +82,12 @@
 - 共享空间不加载访问追踪（`readRecall` 在 `TrackAccess` 时会加载，须对共享空间跳过，`rankState` 传 nil）。
 - `recordItem` 对共享记录抑制「核心」标记。
 - `Retrieval.Sessions()` 会暴露共享记录的来源会话（属于别的 Agent）；对共享记录过滤。
-- `MaxMemorySharedNamespaces` 放 `memory` 包内未导出，避免 `constants` 稳定包新增符号。
+- 上限常量 `maxSharedNamespaces` 放 `memory` 包内未导出，避免 `constants` 稳定包新增符号。
 - 残余风险：宿主把上游输出当 user 消息喂入时，共享内容可经用户消息进入 W，本方案无法判别。
 
 ## 7. 容量与性能
 
-每个读集空间一份快照读取，各受 `MaxStateBytes`（8 MiB）；5 个满载空间在 `StateCacheBytes`（64 MiB）下约占 100 MiB（推断，未实测），会冲刷缓存；建议共享空间单独配 `Retention.MaxRecords`，写入容量规划。并行读取使延迟取最慢者。实施后补基准：1 私有 + 4 共享各 2,000 条的召回延迟。
+每个读集空间一份快照读取，各受 `MaxStateBytes`（8 MiB）；5 个满载空间在 `StateCacheBytes`（64 MiB）下约占 100 MiB（推断，未实测），会冲刷缓存；建议共享空间单独配 `Retention.MaxRecords`，写入容量规划。共享空间并行读取，其召回延迟取最慢者，叠加在 W 的读取之后。1 私有 + 4 共享各 2,000 条的实测见 9.1 第 5 步。
 
 ## 8. 风险
 
@@ -116,12 +116,12 @@
 ## 9.1 实施进度
 
 - 第 2 步（授权求交）：已完成，`shared.go`。
-- 第 3 步（多空间召回）：已完成。`recallShared` 各共享空间独立读取、不加载访问追踪；W 与共享候选合并后按得分稳定排序；共享行 `- [共享 类型 ID 时间]`，置顶与来源会话被抹掉；`Hydrate` 读不到共享空间只丢弃其引用并计入 `sharedReadErrors`（第 4 步导出为 `SharedReadErrors()`），取消错误照常返回。共享引用只含 record。缓存键端到端复现测试待补（需 builder 层装配，放在第 4 步之后与整体联调一起做）。
+- 第 3 步（多空间召回）：已完成。`recallShared` 并行读取各共享空间（初版为串行，2026-12-28 按第 4 节改正）、不加载访问追踪；W 与共享候选合并后按得分稳定排序；共享行 `- [共享 类型 ID 时间]`，置顶与来源会话被抹掉；`Hydrate` 读不到共享空间只丢弃其引用并计入 `sharedReadErrors`（第 4 步导出为 `SharedReadErrors()`），取消错误照常返回。共享引用只含 record。缓存键端到端复现测试待补（需 builder 层装配，放在第 4 步之后与整体联调一起做）。
 
 - 第 4 步（抽取与写入守卫）：已完成。`sessionReadsShared` 扫描原始事件（含被退回、中止的轮次）里持久化的 `TurnMemory.Read`，任一轮次读集多于一个即对该任务及之后所有任务 `userOnly`，`renderTurn` 只留用户消息；判定在 `Worker.process`，`cutTurns` 补偿任务与重启重放同样覆盖。`memory_save`/`memory_replace`/`memory_forget` 在持久化读集含共享、或 context 里有共享授权时返回 `KindInvalidInput`；`memory_search` 并入共享结果（带 `namespace`、`shared:true`，不含 `id`，不加载访问追踪、不读图与社区）。`WithSharedNamespaces`、`SharedReadErrors()` 已导出。
   - 残余处理（第 6 步）：写工具同样按会话粘滞拒绝（`sessionReadsSharedNow`，会话取自 ctx 的会话标识与 `Config.Sessions`，读取失败即拒绝，会话不存在或无标识按否）；上游输出冒充用户消息属宿主约定，框架无法检测，已写入文档；共享空间 `Forget` 的缓存物理删除由执行实例的 `OnErase` 完成，`TestModelCacheRunSharedNamespaceErase` 覆盖，实例未配 `OnErase` 时退回 TTL。
   - 已核：`session.Rewind` 只遮蔽、不删除事件，`TestSessionReadsSharedSurvivesRewind` 覆盖；`history/rewrite` 同为追加写。
-- 第 5 步（文档与基准）：已完成。`memory/README.md`「共享命名空间」、`MEMORY_RUNTIME(_CN).md`、`RUNTIME_READINESS(_CN).md`、`CHANGELOG.md`、`MEMORY_ADMIN.md` 状态已同步；`TestSharedRecallBenchmark`（1 私有 + 4 共享各 2,000 条）完整召回 p95：仅私有 热 3.3ms / 冷 17.7ms，含 4 共享 热 4.4ms / 冷 52.0ms。`TestCacheVersionCoversShared` 证明共享空间遗忘改变读集缓存版本。
+- 第 5 步（文档与基准）：已完成。`memory/README.md`「共享命名空间」、`MEMORY_RUNTIME(_CN).md`、`RUNTIME_READINESS(_CN).md`、`CHANGELOG.md`、`MEMORY_ADMIN.md` 状态已同步；`TestSharedRecallBenchmark`（1 私有 + 4 共享各 2,000 条）完整召回 p95：仅私有 热 3.3ms / 冷 17.7ms，含 4 共享 热 4.4ms / 冷 52.0ms（当时共享空间为串行读取）。2026-12-28 改为并行后同机对比：含 4 共享 冷 54.5–67.4ms → 45.2–47.7ms，热 3.4–3.6ms → 3.3–3.4ms；仅私有不变（冷约 18–19ms）。冷读关闭了缓存，`Hydrate` 仍逐个空间重读，故降幅有限。`TestCacheVersionCoversShared` 证明共享空间遗忘改变读集缓存版本。
   - 已补：`builder.TestModelCacheRunSharedNamespace`（真实 Builder + `ModelCache`）运行验证：共享状态不变时命中；共享空间 `Update` 只改正文、`Forget` 之后都不命中（缓存键含召回文本的判断已被运行证实）。
   - 已补：`TestCacheVersionFailsWhenSharedVersionUnreadable` 证明共享空间版本读不到时 `NamespaceCacheVersions` 返回错误；`resolveModelCache` 对该错误统一不查不写（既有的 `model_cache_read_error` 路径，未再针对共享空间做 builder 层单测）。
   - 第 7 步（残余风险的框架级处理，调研后定）：①输入来源——`TurnStart.InputOrigin`（空=终端用户，`session.InputOriginUpstream`=上游），`session.WithInputOrigin(ctx, …)` 经 `internal/execscope` 传递；Builder 在轮次开始写入，multiagent 交接/步骤与 `workflow.Adapt` 自动标上游；`renderTurn` 在 userOnly 时整轮丢弃上游轮次；无标记按用户处理，不改变既有行为。否决：按 taint 判定（召回本身即打 `source:memory`，且只增不减）、无标记默认不抽取（普通字符串输入会让共享会话几乎不抽取）。②缓存物理删除——调研确认读路径无版本比较、版本进了键哈希，旧键无法重建，惰性删除不可行；`ModelCache.AllowSharedRead`：`EraseRequired` 下读过共享空间的轮次默认不缓存；修 `maintainErase` 在无 `OnErase` 的实例上提前注销别的实例登记的擦除（到 `Until` 才注销）。
@@ -139,7 +139,7 @@
 
 ## 第二轮复审（针对方案 C）
 
-结论：有条件可落地。阻断项 A（`cutTurns` 补偿任务绕过抽取过滤，已按 5 节改为在 `process` 判定）、B（会话跨轮携带，见 5.1，待拍板）；重要风险与小问题已并入第 4、5、6.1 节与测试清单。授权求交单点、`W` 其余写入路径、召回协议兼容、`interfaces/` 不需改动等均经复审核实。复审为纯静态阅读，未运行测试。
+结论：有条件可落地。阻断项 A（`cutTurns` 补偿任务绕过抽取过滤，已按 5 节改为在 `process` 判定）、B（会话跨轮携带，见 5.1，已选 B1）；重要风险与小问题已并入第 4、5、6.1 节与测试清单。授权求交单点、`W` 其余写入路径、召回协议兼容、`interfaces/` 不需改动等均经复审核实。复审为纯静态阅读，未运行测试。
 
 ## 评审记录
 

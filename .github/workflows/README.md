@@ -32,12 +32,13 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 
 **Actions**:
 - `gate` job: decide whether to release and which SHA (see "Release gating")
-- `auto-tag` job: analyze commits since last tag, calculate the bump, generate the changelog, finalize `CHANGELOG.md`, create and push the tag, dispatch the release workflow
+- `auto-tag` job: analyze commits since last tag, calculate the bump, generate the tag message, create and push the tag, dispatch the release workflow, push the `CHANGELOG.md` archive branch
 
 **Supported Commit Types**:
 - `feat:` → MINOR version bump (v1.0.0 → v1.1.0)
-- `fix:`, `docs:`, `test:`, etc. → PATCH version bump (v1.0.0 → v1.0.1)
-- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0)
+- `fix:`, `perf:`, `refactor:` → PATCH version bump (v1.0.0 → v1.0.1)
+- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x
+- `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` and non-conventional messages → no release
 
 **Usage (Automatic)**:
 ```bash
@@ -242,16 +243,18 @@ push master ──> CI (Test / Lint / Build)
                    │ no
          auto-tag job (checkout head_sha): bump? ── none ──> end
                    │
-         finalize CHANGELOG (docs-only child commit), tag, push tag
+         tag the CI-verified commit, push tag
                    │
          gh workflow run release.yml --ref <tag>  (-race tests, build, GitHub Release)
+                   │
+         push branch changelog/<tag>  ── maintainer opens and merges the PR
 ```
 
 Design decisions:
 
 - The tag is bound to `workflow_run.head_sha`, the commit CI actually tested, never to "whatever master is now".
 - Stale SHA strategy: skip when `head_sha` is not the master tip. The newer commit has its own CI run, whose success triggers a release covering `last tag..that commit`, so no change is lost and no untested range is tagged.
-- Changelog commit: `CHANGELOG.md` is finalized in a child commit of the CI-verified commit. The job asserts that the diff between the two is exactly `CHANGELOG.md`, so the code tree equals the tested tree. If pushing it to master is rejected (for example by branch protection), the job drops it and tags the CI-verified commit itself; release notes then use the default text.
+- Changelog archive: the tag always points at the CI-verified commit. `master` only accepts pull requests, so after tagging the job commits the finalized `CHANGELOG.md` to branch `changelog/<tag>` and puts a "create PR" link in the run summary; a maintainer opens and merges that PR before the next release, otherwise its entries are repeated in the next release notes. The job does not open the PR itself because PRs created with `GITHUB_TOKEN` trigger no CI and would never get the required checks. Release notes come from the version section, or from `[Unreleased]` at the tag when that section does not exist yet.
 - No loops: pushes made with `GITHUB_TOKEN` trigger no CI and no `workflow_run`. Even with a PAT, a run whose `head_sha` is already contained in a tag is skipped.
 - `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run, otherwise the job fails.
 
@@ -273,13 +276,13 @@ Repository settings cannot be changed from the workflows. Recommended rule for `
 - Require a pull request before merging
 - Require status checks to pass before merging, and require branches to be up to date. Required check names (job names of workflow `CI`, `.github/workflows/ci.yml`): `Test`, `Lint`, `Build`
 - Block force pushes and deletion
-- If the rule also applies to administrators or blocks direct pushes, the changelog bot commit is rejected by design and the release falls back to tagging the CI-verified commit; add the Actions bot to the bypass list if the changelog commit is wanted
+- The release flow needs no bypass entry: it pushes only tags and `changelog/<tag>` branches
 - Set "Workflow permissions" to read-only by default (each workflow declares what it needs)
 - Remove the stale workflow registration "Fix release notes" (`fix-release-notes.yml`, no such file on master) from the Actions list
 
 ### Notes on other gates
 
-- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). Branch protection that requires the check is a repository setting and is not configured (audit E-04).
+- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). `master` branch protection requires `Test`, `Lint` and `Build`; the gosec check is not in that list (audit E-04).
 - `nightly.yml` runs `gotestsum --rerun-fails`; tests that only pass after a rerun are listed in the step summary and `rerun-report.txt`, and a data race aborts the rerun. It also runs `make test-docker`.
 
 ---
