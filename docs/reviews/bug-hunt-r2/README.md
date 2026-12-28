@@ -86,7 +86,7 @@
 | 4 | `memory/memeval`、`memory/memorytest` | memory-sub | 审核中 |
 | 4 | `cache` | cache | 已复核：成立 4 条（P3×4）；两轮一致 3、第一轮独有成立 0、否定 0、新增 1 |
 | 4 | `codec` | codec | 审核中 |
-| 4 | `errors` | errors | 审核中 |
+| 4 | `errors` | errors | 已复核：成立 10 条（P2×5、P3×5）；两轮一致 3（对应本轮 4 条，第一轮 04 拆成 r2-07、r2-08）、第一轮独有成立 1、否定 0、新增 5；r2-01 与 core-r2-03 同根因，不计 |
 | 4 | `interfaces` | interfaces | 审核中 |
 | 4 | `observability` | observability | 审核中 |
 | 4 | `revision` | revision | 已复核：成立 1 条（P3×1）；两轮一致 1、第一轮独有成立 0、否定 0、新增 0 |
