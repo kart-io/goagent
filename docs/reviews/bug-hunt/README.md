@@ -40,22 +40,22 @@
 
 | 批次 | 目录 | 报告名 | 状态 |
 |---|---|---|---|
-| 1 | `core/durable`（含子目录） | core-durable | 审核中 |
-| 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 审核中 |
+| 1 | `core/durable`（含子目录） | core-durable | 已复核：P0×1、P1×1、P2×1、P3×1，存疑 1 |
+| 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 已复核：P1×1、P2×5、P3×4，存疑 1 |
 | 1 | `core/budget` | core-budget | 已复核：P2×1、P3×4，存疑 1 |
-| 1 | `tools`（仅根包） | tools | 已交报告 |
+| 1 | `tools`（仅根包） | tools | 已复核：P1×3、P2×4、P3×4，存疑 1 |
 | 1 | `builder`（仅根包） | builder | 已复核：P2×2、P3×5 |
-| 1 | `memory`（仅根包） | memory | 审核中 |
-| 1 | `management`（仅根包） | management | 审核中 |
-| 1 | `workflow` | workflow | 已交报告 |
+| 1 | `memory`（仅根包） | memory | 已复核：P1×2、P2×4，存疑 2 |
+| 1 | `management`（仅根包） | management | 已复核：P1×1、P2×6、P3×1，存疑 2 |
+| 1 | `workflow` | workflow | 已复核：P0×2、P1×1、P2×2、P3×2 |
 | 2 | `builder/contextpolicy` | builder-contextpolicy | 审核中 |
 | 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 审核中 |
-| 2 | `core/taskspace` | core-taskspace | 待审 |
+| 2 | `core/taskspace` | core-taskspace | 审核中 |
 | 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
 | 2 | `management` 的全部子目录 | management-sub | 审核中 |
-| 2 | `memory/memeval`、`memory/memorytest` | memory-sub | 待审 |
-| 2 | `llm`（含子目录） | llm | 待审 |
-| 2 | `multiagent` | multiagent | 待审 |
+| 2 | `memory/memeval`、`memory/memorytest` | memory-sub | 审核中 |
+| 2 | `llm`（含子目录） | llm | 审核中 |
+| 2 | `multiagent` | multiagent | 审核中 |
 | 3 | `harness` | harness | 待审 |
 | 3 | `execution` | execution | 待审 |
 | 3 | `internal` | internal | 待审 |
