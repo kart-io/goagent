@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：
-- ⏸️ 待办：E-04 待用户决定；H-10（examples 依赖 harness v0.1.0）；审计文档所有条目现均带「当前代码状态」标注（12-27-2026 核对）；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；夜间构建 issue #72 待下次定时运行确认关闭
+- ⏸️ 待办：E-04 已处理（分支保护 12-28-2026 生效）；H-10（examples 依赖 harness v0.1.0）；审计文档所有条目现均带「当前代码状态」标注（12-27-2026 核对）；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；夜间构建 issue #72 待下次定时运行确认关闭
 - ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
 
 ## 决策记录（实时维护）
+- [12-28-2026 12:37:50] E-04 分支保护已生效｜背景：用户指出 kart-io/.envrc 的 GH_TOKEN=$KART_GH_TOKEN 可用｜结论：用该 token（身份 kart-io，admin）PUT 保护规则成功并 GET 核对：必过 Lint/Test/Build、须 PR、禁强推与删除、审批 0、不强制管理员；此后 master 不可直接 push，改分支+PR，合并需用户当次许可；token 只经环境变量使用，未落盘｜来源：用户
 - [12-28-2026 12:30:34] 项目目录迁移｜背景：用户要求把项目迁到 github.com/kart-io 目录，之后用 kart-io 账号 token 测试分支保护｜结论：已 mv 到 /Users/costalong/code/go/src/github.com/kart-io/goagent（git 干净、go build 通过）；GRAPH_TAINT_G03.md 内的绝对路径已改；同级仓库 goagent-contrib/harness/examples 仍在 github.com/kart/ 下，文档里的 ../goagent-* 相对路径现指向不存在位置（未迁移，待用户决定）；token 尚未提供，分支保护仍未设置｜来源：用户
 - [12-28-2026 12:12:29] E-04 分支保护｜背景：用户要求设置 master 保护；当前账号对 kart-io/goagent 仅 WRITE 权限，设置可能因缺 ADMIN 被拒｜结论：选“必过检查+走 PR”：必过 Lint/Test/Build，经 PR 合入，禁强推与删除，不要求审批人数；生效后不能再直接 push master，日常流程改为分支+PR｜执行结果：PUT 接口返回 404（仅 WRITE 权限，GitHub 对无权限者以 404 表示），未生效，需仓库 ADMIN 操作或授权｜来源：用户
 - [12-28-2026 11:10:03] 修复 master CI 连续失败｜背景：分析发现 d087b20f 起 CI 红 14 次：lint QF1008（memory/tools.go）与 execscope 覆盖率门禁 91.6%<94%（ce87eb90 新增 InputOrigin 未补测试）；本地只跑了 test/vet/fmt，漏了 golangci-lint 与覆盖率门禁｜结论：用户令“开始执行”，已修两处并补测试；教训：提交前除 CLAUDE.md 清单外还必须跑 `golangci-lint run ./...` 与覆盖率门禁（make coverage-check），推送后用 gh run 确认 CI 变绿；E-04 分支保护仍待用户决定｜来源：用户/AI
