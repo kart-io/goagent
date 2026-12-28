@@ -79,7 +79,7 @@
 | 3 | `harness` | harness | 审核中 |
 | 3 | `execution` | execution | 审核中 |
 | 3 | `plugin` | plugin | 审核中 |
-| 3 | `skills` | skills | 审核中 |
+| 3 | `skills` | skills | 已复核：成立 6 条（P2×4、P3×2）；两轮一致 5、第一轮独有成立 0、否定 0、新增 1 |
 | 3 | `store` | store | 已复核：成立 3 条（P2×1、P3×2）；两轮一致 3、第一轮独有成立 0、否定 0、新增 0 |
 | 3 | `media` | media | 审核中 |
 | 3 | `core/taskspace` | core-taskspace | 审核中 |
