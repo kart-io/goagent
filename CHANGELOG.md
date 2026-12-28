@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### CI：发布前校验 tag 指向的提交
+
+- `release.yml` 新增 `gate` 作业（`scripts/check_release_commit.sh`）：tag 指向的提交须在 master 上且有 CI 通过的 push 运行，否则不运行后续步骤、不创建 GitHub Release。此前手推 `v*` tag 可绕过 CI 发版。手推 tag 时 CI 未跑完也会失败，待 CI 通过后重跑失败作业即可。
+- 已推送的 tag 不会被撤回，仍可作为 Go 模块版本拉取；校验取自 tag 所在提交，早于本改动或改掉该校验的提交不受约束。
+
 ### 行为变更：`a2a/remote` 默认不向远端外发 `Principal`（独立分析，G-08 同类）
 
 - 未设选项时，`a2a/remote.Tool` 不再向对端发送调用方 `Principal`（租户、角色、委派链），`PrincipalHeader` 请求头、请求与消息元数据、请求租户都为空，只设 `WithDelegationRole` 也不发送，与 `mcp/remote` 一致。需要外发时设置新增的 `WithPrincipalPropagation()`（完整外发，等同此前默认）或 `WithPrincipalFilter(fn)`；两者都设置时后者生效。
