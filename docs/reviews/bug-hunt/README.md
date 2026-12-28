@@ -57,7 +57,7 @@
 | 2 | `llm`（含子目录） | llm | 已复核：P1×1、P2×7、P3×3 |
 | 2 | `multiagent` | multiagent | 已复核：P1×2、P2×1、P3×2 |
 | 3 | `harness` | harness | 审核中 |
-| 3 | `execution` | execution | 审核中 |
+| 3 | `execution` | execution | 已复核：P2×2 |
 | 3 | `internal` | internal | 审核中 |
 | 3 | `mcp` | mcp | 审核中 |
 | 3 | `a2a` | a2a | 审核中 |
