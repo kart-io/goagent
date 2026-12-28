@@ -385,7 +385,9 @@ func (m *Memory) recallShared(ctx context.Context, t TurnMemory, q Query) ([]sha
 			continue
 		}
 		var pe *agentErrors.PanicError
-		if ctx.Err() != nil || errors.As(err, &pe) {
+		if cerr := ctx.Err(); cerr != nil && !errors.Is(err, cerr) {
+			return nil, errors.Join(cerr, err)
+		} else if cerr != nil || errors.As(err, &pe) {
 			return nil, err
 		}
 		m.sharedReadErrors.Add(1)
@@ -397,7 +399,7 @@ func (m *Memory) recallShared(ctx context.Context, t TurnMemory, q Query) ([]sha
 func (m *Memory) recallSharedOne(ctx context.Context, ns []string, q Query) (_ sharedFound, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = agentErrors.Wrap(execscope.RecoverPanicError(ctx, "memory.Memory", "读取共享命名空间", v), agentErrors.KindInternal, "panic 已恢复")
+			err = recoveredPanic(ctx, "读取共享命名空间", v)
 		}
 	}()
 	scope, v, err := m.readView(ctx, ns)
@@ -409,6 +411,11 @@ func (m *Memory) recallSharedOne(ctx context.Context, ns []string, q Query) (_ s
 		return sharedFound{}, err
 	}
 	return sharedFound{ns: ns, scope: scope, found: m.rankState(v.cur, v.idx, q, vector, nil)}, nil
+}
+
+// recoveredPanic 把恢复到的 panic 转为错误并上报；须在发生 panic 的协程的 defer 里调用。
+func recoveredPanic(ctx context.Context, operation string, v any) error {
+	return agentErrors.Wrap(execscope.RecoverPanicError(ctx, "memory.Memory", operation, v), agentErrors.KindInternal, "panic 已恢复")
 }
 
 // selectRefs 只记录引用；正文由 Hydrate 按快照顺序还原。

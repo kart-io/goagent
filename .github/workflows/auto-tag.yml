@@ -135,8 +135,11 @@ jobs:
       - name: Get latest tag
         id: get-latest-tag
         run: |
+          # gate 放行时该提交还没有 tag；这里已有，说明是打完 tag 后失败、只重跑本作业：沿用该 tag 补派发与归档，不再升版。
+          existing_tag=$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n 1)
+          echo "existing_tag=$existing_tag" >> $GITHUB_OUTPUT
           # Get the latest tag, or use v0.0.0 if no tags exist
-          latest_tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          latest_tag=$(git describe --tags --abbrev=0 ${existing_tag:+--exclude "$existing_tag"} 2>/dev/null || echo "v0.0.0")
           echo "latest_tag=$latest_tag" >> $GITHUB_OUTPUT
           echo "Latest tag: $latest_tag"
 
@@ -187,7 +190,15 @@ jobs:
           LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
           AUTO_BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
           MANUAL_BUMP: ${{ inputs.version_bump }}
+          EXISTING_TAG: ${{ steps.get-latest-tag.outputs.existing_tag }}
         run: |
+          if [ -n "$EXISTING_TAG" ]; then
+            echo "提交已有 tag $EXISTING_TAG，只补派发与归档"
+            echo "new_tag=$EXISTING_TAG" >> $GITHUB_OUTPUT
+            echo "should_release=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
           latest_tag="$LATEST_TAG"
           bump_type="$AUTO_BUMP"
           manual_bump="$MANUAL_BUMP"
@@ -315,7 +326,7 @@ jobs:
 
       # tag 固定指向 CI 通过的提交。
       - name: Create and push tag
-        if: steps.calc-version.outputs.should_release == 'true'
+        if: steps.calc-version.outputs.should_release == 'true' && steps.get-latest-tag.outputs.existing_tag == ''
         env:
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
           CI_SHA: ${{ needs.gate.outputs.sha }}
@@ -331,10 +342,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
-        run: gh workflow run release.yml --repo "$REPO" --ref "$NEW_TAG"
+        run: |
+          # 只重跑本作业时 Release 可能已经建好，再派发会覆盖其正文。
+          if gh release view "$NEW_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $NEW_TAG 已存在，不再派发"
+            exit 0
+          fi
+          gh workflow run release.yml --repo "$REPO" --ref "$NEW_TAG"
 
-      # master 只接受 PR，因此把 Unreleased 归入新版本段的提交推到独立分支，由维护者从 Summary 的链接开 PR。
-      # 不由本工作流开 PR：GITHUB_TOKEN 开的 PR 不触发 CI，会一直缺必过检查。
+      # master 拒绝工作流机器人的推送，因此把 Unreleased 归入新版本段的提交推到独立分支，由维护者从 Summary 的链接开 PR。
+      # 不由本工作流开 PR：GITHUB_TOKEN 开的 PR，其 CI 须人工批准才运行，不比人直接开 PR 省事，还要多给 pull-requests 写权限。
       # 此时 tag 已推送、发布已派发，归档失败只告警，不影响本次发版。
       - name: Push CHANGELOG archive branch
         if: steps.calc-version.outputs.should_release == 'true'
@@ -344,6 +361,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           branch="changelog/$NEW_TAG"
+          url="https://github.com/$REPO/compare/master...$branch?expand=1"
+          if [ -n "$(git ls-remote --heads origin "refs/heads/$branch")" ]; then
+            echo "::warning::归档分支 $branch 已存在，不重复推送；尚未合并请开 PR：$url"
+            exit 0
+          fi
           rc=0
           bash scripts/finalize_changelog.sh "$NEW_TAG" "$LATEST_TAG" || rc=$?
           if [ "$rc" -eq 3 ]; then
@@ -354,16 +376,16 @@ jobs:
             git switch -c "$branch" &&
             git commit -m "docs(changelog): 发布 $NEW_TAG" -- CHANGELOG.md &&
             git push origin "refs/heads/$branch"; then
-            url="https://github.com/$REPO/compare/master...$branch?expand=1"
             echo "::warning::CHANGELOG 待归档，请开 PR 并合并：$url"
             {
               echo "## 📝 CHANGELOG 待归档"
               echo ""
-              echo "请在下次发版前[开 PR 并合并]($url)，否则本版条目会混入下一版的发布说明。"
+              echo "请尽快[开 PR 并合并]($url)：拖到下次发版，本版条目会混入下一版的发布说明与版本段；期间新增的条目若被并进本版段，CI 的归档检查会失败。"
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::CHANGELOG 归档分支未推送，请本地运行 scripts/finalize_changelog.sh $NEW_TAG $LATEST_TAG 后开 PR"
+            # 必须从 tag 切分支：在已有新条目的 master 上运行会把它们一并归入本版。
+            echo "::warning::CHANGELOG 归档分支未推送，请本地执行：git fetch --tags && git switch -c $branch $NEW_TAG && bash scripts/finalize_changelog.sh $NEW_TAG $LATEST_TAG && git commit -m 'docs(changelog): 发布 $NEW_TAG' -- CHANGELOG.md && git push origin $branch，然后开 PR：$url"
           fi
 
       - name: Summary

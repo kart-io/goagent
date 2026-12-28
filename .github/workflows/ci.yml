@@ -151,6 +151,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 归档检查需要父提交与 tag
+
+      # 放在必过的 Lint 里；push 也查：归档 PR 的 CI 通过后 master 又加条目时，合并后在这里失败并挡住自动发版。
+      - name: Check CHANGELOG archive
+        run: bash scripts/check_changelog_archive.sh HEAD^1
 
       - name: Set up Go
         uses: actions/setup-go@v6
