@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：
-- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）
+- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；goagent-harness 须适配 Store.Lock 三返回值（否则 go.work 下 harness-preset 构建失败）
 - ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-28-2026 14:45:00] examples 的 go.work 修正与发现｜背景：用户令处理 go.work 写 go 1.26.0 低于 go.mod 1.27.0；go.work 被 .gitignore 忽略，仅本地文件｜结论：已本地执行 go work edit -go=1.27.0（Makefile 的 make work 本就如此，无需改仓库）；修后发现用 go.work 指向本地 goagent（v0.82.1）时 goagent-harness v0.1.0 的 effects 包编译失败（Store.Lock 现返回 3 个值，来自 b5a51ed5/86013763 的破坏性变更；harness 的 go.mod 仍依赖 goagent v0.72.0），harness-preset 示例在 go.work 下构建失败，GOWORK=off（用 goagent v0.79.2）正常，CI 不受影响；harness 需适配新 Lock 签名，尚未处理｜来源：用户/AI
 - [12-28-2026 14:30:00] 合并 examples PR #12｜背景：CI 两个 job 全绿，用户当次明确许可合并｜结论：squash 合并为 4259467 并删除远端分支，本地 main 已同步；审计文档 H-10 措辞已改为已合并｜来源：用户
 - [12-28-2026 14:10:00] H-10 剩余部分｜背景：用户令做 H-10 剩余（preset 外部消费方示例），原记录称需真实模型与沙箱｜结论：改用离线脚本模型 + 只读沙箱（read-only + local 执行器，仅 glob/grep/read_file）即可验证 preset 装配与信任契约，无需真实模型/Docker；已在 goagent-examples 开 PR #12（分支 feat/harness-preset-example），含 4 个测试；go.mod 新增 harness preset 传递依赖；yaml 须走 goagent/codec/yaml（formatcheck 规则）；PR 未合并，合并需用户当次许可；go.work 写 go 1.26.0 低于 go.mod 的 1.27.0 导致本地须 GOWORK=off（既有问题，未动）｜来源：用户/AI
 - [12-28-2026 13:35:00] 删除 kart 下脚手架散文件｜背景：kart/ 迁完项目后剩 90 个脚手架文件（module github.com/kart/testproject，无 git 仓库）｜结论：用户明确指示删除，已按名字删净，kart/ 现为空目录｜来源：用户
