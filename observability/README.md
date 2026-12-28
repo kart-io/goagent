@@ -106,7 +106,7 @@ headers := carrier.GetMetadata() // 随消息发送
 reg := prometheus.NewRegistry()
 metrics, err := observability.NewObserverMetrics(reg)
 if err != nil { /* 同一注册表上重复创建等 */ }
-ctx = observe.WithObserver(ctx, metrics) // 或放在 observe.AsyncObserver 之后
+ctx = observe.WithObserver(ctx, metrics) // 或放在 observe.AsyncObserver 之后（它会把丢弃数作为 events_dropped 事件上报，驱动 goagent_events_dropped_total）
 http.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 ```
 

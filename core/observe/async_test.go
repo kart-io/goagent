@@ -2,6 +2,7 @@ package observe
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,6 +111,42 @@ func TestAsyncObserverUsesFixedWorkerLimit(t *testing.T) {
 	require.EqualValues(t, 2, active.Load())
 	close(release)
 	require.NoError(t, a.Close(context.Background()))
-	require.EqualValues(t, 6, calls.Load())
+	require.EqualValues(t, 7, calls.Load()) // 6 个入队事件 + 1 个 events_dropped 上报
 	require.EqualValues(t, 2, maxActive.Load())
+}
+
+func TestAsyncObserverReportsDropsDownstream(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var types []string
+	var dropped uint64
+	sink := asyncSink(func(_ context.Context, e Event) {
+		mu.Lock()
+		types = append(types, e.Type)
+		dropped += e.Dropped
+		first := len(types) == 1
+		mu.Unlock()
+		if first {
+			close(entered)
+			<-release
+		}
+	})
+	a, err := NewAsyncObserver(sink, 1, 1)
+	require.NoError(t, err)
+	a.Observe(context.Background(), Event{Type: "first"})
+	<-entered
+	a.Observe(context.Background(), Event{Type: "queued"})
+	for range 3 {
+		a.Observe(context.Background(), Event{Type: "lost"})
+	}
+	require.EqualValues(t, 3, a.Dropped())
+	close(release)
+	wait, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, a.Close(wait))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"first", "events_dropped", "queued"}, types)
+	require.EqualValues(t, 3, dropped)
 }

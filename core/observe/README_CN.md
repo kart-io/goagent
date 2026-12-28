@@ -58,7 +58,7 @@ func run(ctx context.Context, logger logging.Logger) error {
 - `Event` 有意不包含原始输入、输出和 Provider 错误消息。`ErrorKind` 只返回类别（`panic`、`canceled`、`deadline`、`waiting`、`attention`、`execution`）；panic 值与调用栈不会进入事件或 span。
 - `Start` 发出 `<Type>_start`；`end` 发出 `<Type>_end`、`<Type>_replayed`、`<Type>_error` 或 `<Type>_waiting`。`end` 必须恰好调用一次。
 - 既无 sink 也无 tracer 时，`Start` 与 `Emit` 不做任何事，`Emit` 不分配内存。投递是尽力而为的。
-- `WithObserver` 隔离 sink 的 panic，但不防护阻塞的 sink。`NewAsyncObserver` 要求 `capacity` 与 `workers` 为正数；多于一个 worker 时 sink 必须支持并发调用。`Dropped()` 统计因队列溢出、`Close` 之后到达、以及 `Close` 的 context 取消时丢弃的待投递事件。
+- `WithObserver` 隔离 sink 的 panic，但不防护阻塞的 sink。`NewAsyncObserver` 要求 `capacity` 与 `workers` 为正数；多于一个 worker 时 sink 必须支持并发调用。`Dropped()` 统计因队列溢出、`Close` 之后到达、以及 `Close` 的 context 取消时丢弃的待投递事件。worker 在投递下一个事件前，还会把尚未上报的丢弃数作为一个 `events_dropped` 事件交给 sink（`Dropped` 字段为自上次上报以来的增量；最后一个已投递事件之后的丢弃只能通过 `Dropped()` 看到），所以发生过丢弃时 sink 会多收到一个事件。
 - 入队的异步事件保留 context 中的值，但不继承调用方的取消信号。`Close` 等待已入队事件投递完毕；sink 不得在自身适配器上调用 `Close`。
 - `NewLogObserver` 的级别：执行失败（`execution` 或 `panic`）为 Error；其他失败、取消和模型重试为 Warn；结束、回放和等待的生命周期为 Info；开始事件与独立事件为 Debug。logger 为 nil 时写入 `logging.Default()`。
 

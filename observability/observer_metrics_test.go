@@ -1,9 +1,11 @@
 package observability
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -232,4 +234,27 @@ func TestObserverMetricsConcurrentObserve(t *testing.T) {
 		total += toFloat64(m.calls.WithLabelValues("tool", fmt.Sprintf("t%d", i), "ok"))
 	}
 	require.Equal(t, 1600.0, total)
+}
+
+func TestObserverMetricsCountsDropsFromAsyncObserver(t *testing.T) {
+	m, _ := newTestObserverMetrics(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	sink := observe.ObserverFunc(func(ctx context.Context, e observe.Event) {
+		m.Observe(ctx, e)
+		once.Do(func() { close(entered); <-release })
+	})
+	a, err := observe.NewAsyncObserver(sink, 1, 1)
+	require.NoError(t, err)
+	a.Observe(t.Context(), observe.Event{Type: "model_cache_hit"})
+	<-entered
+	a.Observe(t.Context(), observe.Event{Type: "model_cache_hit"})
+	for range 4 {
+		a.Observe(t.Context(), observe.Event{Type: "model_cache_hit"})
+	}
+	close(release)
+	require.NoError(t, a.Close(t.Context()))
+	require.EqualValues(t, 4, a.Dropped())
+	require.Equal(t, 4.0, toFloat64(m.dropped))
 }

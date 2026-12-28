@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
 )
@@ -23,7 +24,10 @@ type queuedEvent struct {
 // events to be delivered; when its ctx is canceled it cancels the observer
 // context and drops pending events. Close can be called again to wait for the
 // workers to exit. The observer must not synchronously call Close on its own
-// adapter.
+// adapter. Before delivering an event, a worker also reports drops it has not
+// yet reported to the observer as one "events_dropped" event whose Dropped
+// field is the increase since the last report, so downstream metrics can see the
+// loss. Drops after the last delivered event are visible only through Dropped.
 type AsyncObserver struct {
 	sink      Observer
 	queue     chan queuedEvent
@@ -34,6 +38,7 @@ type AsyncObserver struct {
 	done      chan struct{}
 	remaining atomic.Int32
 	dropped   atomic.Uint64
+	reported  atomic.Uint64
 }
 
 // NewAsyncObserver requires an observer, and both the queue capacity and the
@@ -83,7 +88,24 @@ func (a *AsyncObserver) work() {
 			a.dropped.Add(1)
 			continue
 		}
+		a.reportDropped(item.ctx)
 		a.deliver(item)
+	}
+}
+
+// reportDropped 把尚未上报的丢弃数作为一个 events_dropped 事件交给观察者；
+// 多个 worker 用 CAS 领取增量，同一批丢弃只上报一次。
+func (a *AsyncObserver) reportDropped(ctx context.Context) {
+	for {
+		old := a.reported.Load()
+		cur := a.dropped.Load()
+		if cur <= old {
+			return
+		}
+		if a.reported.CompareAndSwap(old, cur) {
+			a.deliver(queuedEvent{ctx: ctx, event: Event{Type: "events_dropped", At: time.Now(), Dropped: cur - old}})
+			return
+		}
 	}
 }
 
