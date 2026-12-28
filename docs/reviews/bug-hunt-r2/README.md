@@ -71,7 +71,7 @@
 | 2 | `builder/contextpolicy` | builder-contextpolicy | 已复核：成立 14 条（P1×4、P2×4、P3×6）；两轮一致 8、第一轮独有成立 1、否定 0、新增 5 |
 | 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 已复核：成立 8 条（P2×2、P3×6）；两轮一致 3、第一轮独有成立 2、否定 0、新增 3 |
 | 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
-| 2 | `management` 的全部子目录 | management-sub | 审核中 |
+| 2 | `management` 的全部子目录 | management-sub | 已复核：成立 14 条（P1×1、P2×7、P3×6）；两轮一致 6、第一轮独有成立 2、否定 0、新增 6 |
 | 2 | `llm`（含子目录） | llm | 审核中 |
 | 2 | `multiagent` | multiagent | 审核中 |
 | 2 | `mcp` | mcp | 审核中 |
