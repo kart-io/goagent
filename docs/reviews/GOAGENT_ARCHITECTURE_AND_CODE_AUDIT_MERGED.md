@@ -1275,7 +1275,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-10 examples 不覆盖 harness
-- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（examples#11 `bfccf682`：examples 依赖 harness v0.1.0，新增离线示例 orchestration/harness-planning 覆盖 planning；preset 外部消费方示例已补：examples PR #12 `orchestration/harness-preset`，离线脚本模型 + 只读沙箱，覆盖宿主层/项目层合并、收紧免授权、扩权须授权；PR 合并前以 PR 为准；`workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批仍未覆盖）**
+- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（examples#11 `bfccf682`：examples 依赖 harness v0.1.0，新增离线示例 orchestration/harness-planning 覆盖 planning；preset 外部消费方示例已补：examples#12 `4259467`：`orchestration/harness-preset`，离线脚本模型 + 只读沙箱，覆盖宿主层/项目层合并、收紧免授权、扩权须授权；`workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批仍未覆盖）**
 - 模块：examples
 - 代码证据：各 `go.mod` 无 goagent-harness
 - 设计预期：示例是公共 API 的消费方验证
