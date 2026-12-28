@@ -65,7 +65,7 @@
 | 1 | `builder`（仅根包） | builder | 审核中 |
 | 1 | `memory`（仅根包） | memory | 审核中 |
 | 1 | `management`（仅根包） | management | 审核中 |
-| 1 | `workflow` | workflow | 审核中 |
+| 1 | `workflow` | workflow | 已复核：成立 8 条（P0×2、P1×1、P2×2、P3×3）；两轮一致 7、第一轮独有成立 0、否定 0、新增 1 |
 | 1 | `internal` | internal | 审核中 |
 | 2 | `core/budget` | core-budget | 待审 |
 | 2 | `builder/contextpolicy` | builder-contextpolicy | 待审 |
