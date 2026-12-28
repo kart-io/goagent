@@ -68,7 +68,7 @@
 | 1 | `workflow` | workflow | 已复核：成立 8 条（P0×2、P1×1、P2×2、P3×3）；两轮一致 7、第一轮独有成立 0、否定 0、新增 1 |
 | 1 | `internal` | internal | 已复核：成立 3 条（P0×1、P2×1、P3×1）；两轮一致 2、第一轮独有成立 0、否定 0、新增 1 |
 | 2 | `core/budget` | core-budget | 已复核：成立 6 条（P2×1、P3×5）；两轮一致 4、第一轮独有成立 1、否定 0、新增 1（第一轮存疑转成立） |
-| 2 | `builder/contextpolicy` | builder-contextpolicy | 审核中 |
+| 2 | `builder/contextpolicy` | builder-contextpolicy | 已复核：成立 14 条（P1×4、P2×4、P3×6）；两轮一致 8、第一轮独有成立 1、否定 0、新增 5 |
 | 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 已复核：成立 8 条（P2×2、P3×6）；两轮一致 3、第一轮独有成立 2、否定 0、新增 3 |
 | 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
 | 2 | `management` 的全部子目录 | management-sub | 审核中 |
