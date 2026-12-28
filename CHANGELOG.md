@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### CI：发布前校验 tag 指向的提交
 
 - `release.yml` 新增 `gate` 作业（`scripts/check_release_commit.sh`）：tag 指向的提交须在 master 上且有 CI 通过的 push 运行，否则不运行后续步骤、不创建 GitHub Release。此前手推 `v*` tag 可绕过 CI 发版。手推 tag 时 CI 未跑完也会失败，待 CI 通过后重跑失败作业即可。
+- 仓库设置同步收紧：`Validate PR` 与 `Security Scan` 成为合并必过项；`v*` tag 禁止修改与删除，发版出错改为发布下一个补丁版本并用 `retract` 撤回。
 - 已推送的 tag 不会被撤回，仍可作为 Go 模块版本拉取；校验取自 tag 所在提交，早于本改动或改掉该校验的提交不受约束。
 
 ### 行为变更：`a2a/remote` 默认不向远端外发 `Principal`（独立分析，G-08 同类）
