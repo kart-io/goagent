@@ -60,7 +60,7 @@
 | 批次 | 目录 | 报告名 | 状态 |
 |---|---|---|---|
 | 1 | `core/durable`（含子目录） | core-durable | 审核中 |
-| 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 审核中 |
+| 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 已复核：成立 12 条（P1×1、P2×7、P3×4）；两轮一致 6、第一轮独有成立 4、否定 0、新增 2 |
 | 1 | `tools`（仅根包） | tools | 审核中 |
 | 1 | `builder`（仅根包） | builder | 审核中 |
 | 1 | `memory`（仅根包） | memory | 审核中 |
