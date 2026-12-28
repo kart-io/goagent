@@ -55,7 +55,7 @@ flowchart LR
 
 ### 1. 运行级上下文原语（`internal/execscope`，L1 层）
 
-复用阶段一在 [internal/execscope/scope.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/internal/execscope/scope.go) 中引入的 `TaintRecorder`，补充 4 个内部函数（无公共 API 变更，不破坏 8 层导入边界）：
+复用阶段一在 [internal/execscope/scope.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/internal/execscope/scope.go) 中引入的 `TaintRecorder`，补充 4 个内部函数（无公共 API 变更，不破坏 8 层导入边界）：
 
 ```go
 // WithInheritedTaint 在 ctx 上叠加只读的入站污点基线（与已有基线取排序去重并集）。
@@ -81,7 +81,7 @@ func CurrentTaint(ctx context.Context) []string
 
 不修改 `GraphFormatVersion`，不改变 `plan` 摘要，旧检查点反序列化时新字段为零值（空切片/空 map），恢复不受阻断。
 
-1. `graphState[T]`（[workflow/durable.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/durable.go)）：
+1. `graphState[T]`（[workflow/durable.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable.go)）：
    ```go
    type graphState[T any] struct {
        Parallel   *parallelCheckpoint `json:"parallel,omitzero"`
@@ -93,7 +93,7 @@ func CurrentTaint(ctx context.Context) []string
        Taint      []string            `json:"taint,omitempty"`
    }
    ```
-2. `parallelCheckpoint`（[workflow/durable_parallel.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/durable_parallel.go)）：
+2. `parallelCheckpoint`（[workflow/durable_parallel.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable_parallel.go)）：
    ```go
    type parallelCheckpoint struct {
        Inputs       map[string]json.RawMessage      `json:"inputs"`
@@ -106,7 +106,7 @@ func CurrentTaint(ctx context.Context) []string
    ```
    - `parallelCheckpoint.clone()` 深拷贝 `BranchTaints`（每个分支切片独立克隆）。
    - `validateParallelStructure` 校验 `BranchTaints` 的键均属于声明的 `cfg.Branches`。
-3. 检查点迁移（[workflow/migration.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/migration.go)）：
+3. 检查点迁移（[workflow/migration.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/migration.go)）：
    - `checkpointMeta` 补充 `Taint []string `json:"taint,omitempty"``；
    - `buildMigratedCheckpoint` 构造 `nextState` 时原样继承 `slices.Clone(meta.Taint)`，并在并行检查点转换时保留 `BranchTaints`，防止迁移意外洗掉污点。
 4. `GraphSnapshot[T]`（**已确认**）：
@@ -114,7 +114,7 @@ func CurrentTaint(ctx context.Context) []string
 
 ### 3. 执行与持久化生命周期
 
-#### 3.1 非持久图（[workflow/execute.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/execute.go) 与 [workflow/parallel.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/parallel.go)）
+#### 3.1 非持久图（[workflow/execute.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/execute.go) 与 [workflow/parallel.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/parallel.go)）
 
 - 入口：`taint := execscope.CurrentTaint(ctx)`。
 - 每个节点 `name`：
@@ -124,7 +124,7 @@ func CurrentTaint(ctx context.Context) []string
   - 节点成功时：`taint = mergeTaint(taint, rec.Labels())`，供下一节点与路由后继使用。
 - 图结束到达 `WorkflowEnd`：`execscope.RecordTaint(ctx, taint...)` 回传给外层调用方。
 
-#### 3.2 持久图（[workflow/durable.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/durable.go) 与 [workflow/durable_parallel.go](file:///Users/costalong/code/go/src/github.com/kart/goagent/workflow/durable_parallel.go)）
+#### 3.2 持久图（[workflow/durable.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable.go) 与 [workflow/durable_parallel.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable_parallel.go)）
 
 | 阶段 | 行为 |
 |---|---|
