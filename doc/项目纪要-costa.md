@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：
-- ⏸️ 待办：E-04 已处理（分支保护 12-28-2026 生效）；H-10（examples 依赖 harness v0.1.0）；审计文档所有条目现均带「当前代码状态」标注（12-27-2026 核对）；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；夜间构建 issue #72 待下次定时运行确认关闭
-- ❓ 待确认（已回写，12-25-2026）：审计文档 `docs/reviews/GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md` 是否回写「已修复」状态（现状：未推送提交修了约 50 项，文档仍按 v0.80.0 快照描述为未修复）
+- ⏸️ 待办：H-10 仅剩 preset 外部消费方示例（需真实模型与沙箱，离线无法做）；D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）
+- ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-28-2026 13:10:00] 同级仓库迁移｜背景：目录迁移后 ../goagent-* 相对路径失效，用户令按建议顺序执行｜结论：goagent-contrib/harness/examples 已 mv 到 kart-io 下，goagent-contrib-management 用 git worktree move，.codex 下两个 worktree 已 repair；各仓 status 正常、goagent go build 通过；H-10 核对后仅剩需真实模型与沙箱的部分，保持现状；纪要过时项（#72 已关闭、待确认栏）已清理｜来源：AI
 - [12-28-2026 12:37:50] E-04 分支保护已生效｜背景：用户指出 kart-io/.envrc 的 GH_TOKEN=$KART_GH_TOKEN 可用｜结论：用该 token（身份 kart-io，admin）PUT 保护规则成功并 GET 核对：必过 Lint/Test/Build、须 PR、禁强推与删除、审批 0、不强制管理员；此后 master 不可直接 push，改分支+PR，合并需用户当次许可；token 只经环境变量使用，未落盘｜来源：用户
 - [12-28-2026 12:30:34] 项目目录迁移｜背景：用户要求把项目迁到 github.com/kart-io 目录，之后用 kart-io 账号 token 测试分支保护｜结论：已 mv 到 /Users/costalong/code/go/src/github.com/kart-io/goagent（git 干净、go build 通过）；GRAPH_TAINT_G03.md 内的绝对路径已改；同级仓库 goagent-contrib/harness/examples 仍在 github.com/kart/ 下，文档里的 ../goagent-* 相对路径现指向不存在位置（未迁移，待用户决定）；token 尚未提供，分支保护仍未设置｜来源：用户
 - [12-28-2026 12:12:29] E-04 分支保护｜背景：用户要求设置 master 保护；当前账号对 kart-io/goagent 仅 WRITE 权限，设置可能因缺 ADMIN 被拒｜结论：选“必过检查+走 PR”：必过 Lint/Test/Build，经 PR 合入，禁强推与删除，不要求审批人数；生效后不能再直接 push master，日常流程改为分支+PR｜执行结果：PUT 接口返回 404（仅 WRITE 权限，GitHub 对无权限者以 404 表示），未生效，需仓库 ADMIN 操作或授权｜来源：用户
@@ -78,6 +79,6 @@
 - [12-25-2026 16:09:51] 一致性核对口径｜背景：审计文档是 v0.80.0 快照（无任何状态标记），未推送提交按其 ID 逐项修复｜结论：以 CHANGELOG 声明 + 代码符号抽查 + verify_imports/vet/gofmt/race 测试做核对；文档回写需用户确认后再做｜来源：AI
 
 ## 待解决问题
-- 审计文档 §10.1 风险矩阵保留 v0.80.0 快照等级，未随修复改写
+- 审计文档 §10.1 风险矩阵按文档 :398 声明有意保留 v0.80.0 快照等级，不随修复改写（非遗漏）
 
 ## 工作文件集
