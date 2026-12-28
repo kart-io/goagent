@@ -75,6 +75,6 @@
 | 5 | `testing` | testing | 审核中 |
 | 5 | `evaluation` | evaluation | 审核中 |
 | 5 | `scripts` | scripts | 审核中 |
-| 5 | `devtools` | devtools | 审核中 |
+| 5 | `devtools` | devtools | 已复核：P3×2 |
 | 5 | `constants` | constants | 审核中 |
 | 5 | `examples` | examples | 审核中 |
