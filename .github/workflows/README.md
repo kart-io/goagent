@@ -289,7 +289,7 @@ Repository settings cannot be changed from the workflows. Recommended rule for `
 
 ### Notes on other gates
 
-- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). As of 2026-12-28 `master` branch protection requires only `Test`, `Lint` and `Build`; adding `Validate PR` and `Security Scan` as recommended above needs a repository admin.
+- `pr.yml` gosec runs with a pinned version and is a blocking gate: any finding fails the step, and the SARIF is still uploaded to Code Scanning (`if: always()`). As of 2026-12-28 `master` branch protection requires `Test`, `Lint`, `Build`, `Validate PR` and `Security Scan`, without requiring branches to be up to date and without applying to admins. A tag ruleset blocks updating or deleting `v*` tags, with no bypass. Changing these settings needs the repository owner account.
 - `nightly.yml` runs `gotestsum --rerun-fails`; tests that only pass after a rerun are listed in the step summary and `rerun-report.txt`, and a data race aborts the rerun. It also runs `make test-docker`.
 
 ---
@@ -353,13 +353,8 @@ vim CHANGELOG.md
 ### Release Failed
 
 1. Check workflow logs
-2. Delete the tag if needed:
-   ```bash
-   git tag -d v1.2.3
-   git push origin :refs/tags/v1.2.3
-   ```
-3. Fix issues
-4. Create new tag with incremented patch version
+2. Re-run the failed jobs if the failure was transient
+3. Otherwise fix the issue on `master` and release the next patch version; pushed `v*` tags cannot be deleted
 
 ### Coverage Below Threshold
 

@@ -151,15 +151,16 @@ git branch -d hotfix/v1.2.4
 
 If a release has critical issues:
 
-1. Delete the tag locally and remotely:
-   ```bash
-   git tag -d v1.2.3
-   git push origin :refs/tags/v1.2.3
+Published `v*` tags cannot be moved or deleted (tag ruleset), and Go module proxies may keep serving the version anyway. Withdraw it with a new release instead:
+
+1. Fix the issue and add a `retract` directive to `go.mod`, in a pull request into `master`:
+   ```
+   retract v1.2.3 // Reason for the retraction
    ```
 
-2. Delete the GitHub Release from the web interface
+2. Release a new patch version from that commit; the retraction takes effect once that version is published
 
-3. Create a new patched release immediately
+3. Mark the affected GitHub Release as withdrawn in its notes
 
 ## Version Compatibility
 
@@ -227,11 +228,8 @@ git show v1.2.3
 # List tags by pattern
 git tag -l "v1.2.*"
 
-# Delete local tag
+# Delete a local tag that has not been pushed (pushed v* tags cannot be deleted)
 git tag -d v1.2.3
-
-# Delete remote tag
-git push origin :refs/tags/v1.2.3
 
 # Fetch all tags
 git fetch --tags
@@ -270,11 +268,9 @@ If only the `Verify Release Commit` job failed because CI was still running, wai
 If the release workflow fails for any other reason:
 
 1. Check the Actions tab for error details
-2. Fix the issue locally
-3. Delete the tag: `git push origin :refs/tags/v1.2.3`
-4. Increment the patch version
-5. Create a new tag: `git tag -a v1.2.4 -m "Release v1.2.4"`
-6. Push again: `git push origin v1.2.4`
+2. If the failure was transient, re-run the failed jobs
+3. Otherwise merge a fix into `master` and wait for CI to succeed
+4. Release the next patch version; leave the failed tag in place, it cannot be deleted
 
 ### pkg.go.dev Not Updating
 
@@ -289,19 +285,7 @@ If the package doesn't appear on pkg.go.dev:
 
 ### Wrong Tag Pushed
 
-If you pushed the wrong tag:
-
-```bash
-# Delete local and remote tag
-git tag -d v1.2.3
-git push origin :refs/tags/v1.2.3
-
-# Delete the GitHub Release (from web interface)
-
-# Create correct tag
-git tag -a v1.2.3 -m "Correct release message"
-git push origin v1.2.3
-```
+A pushed `v*` tag cannot be moved, deleted or reused. Release the correct commit under the next version, and `retract` the wrong one as described in "Yanking a Release".
 
 ## References
 
