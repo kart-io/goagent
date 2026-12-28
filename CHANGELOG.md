@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 修复：`goagent_events_dropped_total` 恒为 0（代码审核）
 
-- `observe.AsyncObserver` 现在在投递下一个事件前，把尚未上报的丢弃数作为一个 `events_dropped` 事件（`Dropped` 为增量）交给 sink；此前它只累加内部 `Dropped()`，`ObserverMetrics` 放在它后面时 `goagent_events_dropped_total` 永远为 0。发生过丢弃时 sink 会多收到一个 `events_dropped` 事件；最后一个已投递事件之后的丢弃仍只能通过 `Dropped()` 读取。仅新增事件，无 API 变更。
+- `observe.AsyncObserver` 现在在投递下一个事件前，把尚未上报的丢弃数作为一个 `events_dropped` 事件（`Dropped` 为增量，不带请求 context 值）交给 sink；此前它只累加内部 `Dropped()`，`ObserverMetrics` 放在它后面时 `goagent_events_dropped_total` 永远为 0。发生过丢弃时 sink 会多收到一个 `events_dropped` 事件；最后一个已投递事件之后的丢弃仍只能通过 `Dropped()` 读取。仅新增事件，无 API 变更。
 
 ### 测试：goroutine 泄漏检测（审计 E-05 ②）
 
