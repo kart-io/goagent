@@ -73,16 +73,16 @@
 | 2 | `tools` 的全部子目录 | tools-sub | 已复核：成立 26 条（P1×3、P2×9、P3×14）；两轮一致 12、第一轮独有成立 5、否定 0、新增 9 |
 | 2 | `management` 的全部子目录 | management-sub | 已复核：成立 14 条（P1×1、P2×7、P3×6）；两轮一致 6、第一轮独有成立 2、否定 0、新增 6 |
 | 2 | `llm`（含子目录） | llm | 已复核：成立 14 条（P1×1、P2×8、P3×5）；两轮一致 7、第一轮独有成立 2、否定 1、未定 1、新增 5 |
-| 2 | `multiagent` | multiagent | 审核中 |
+| 2 | `multiagent` | multiagent | 已复核：成立 11 条（P1×2、P2×6、P3×3）；两轮一致 0、第一轮独有成立 5、否定 0、新增 6 |
 | 2 | `mcp` | mcp | 已复核：成立 9 条（P1×3、P2×3、P3×3）；两轮一致 2、第一轮独有成立 4、否定 0、新增 3 |
-| 3 | `a2a` | a2a | 待审 |
-| 3 | `harness` | harness | 待审 |
-| 3 | `execution` | execution | 待审 |
-| 3 | `plugin` | plugin | 待审 |
-| 3 | `skills` | skills | 待审 |
-| 3 | `store` | store | 待审 |
-| 3 | `media` | media | 待审 |
-| 3 | `core/taskspace` | core-taskspace | 待审 |
+| 3 | `a2a` | a2a | 审核中 |
+| 3 | `harness` | harness | 审核中 |
+| 3 | `execution` | execution | 审核中 |
+| 3 | `plugin` | plugin | 审核中 |
+| 3 | `skills` | skills | 审核中 |
+| 3 | `store` | store | 审核中 |
+| 3 | `media` | media | 审核中 |
+| 3 | `core/taskspace` | core-taskspace | 审核中 |
 | 4 | `memory/memeval`、`memory/memorytest` | memory-sub | 待审 |
 | 4 | `cache` | cache | 待审 |
 | 4 | `codec` | codec | 待审 |
