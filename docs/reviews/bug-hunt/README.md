@@ -43,16 +43,16 @@
 | 1 | `core/durable`（含子目录） | core-durable | 审核中 |
 | 1 | `core/session`（含子目录）、`core/internal/txnlog` | core-session | 审核中 |
 | 1 | `core/budget` | core-budget | 已复核：P2×1、P3×4，存疑 1 |
-| 1 | `tools`（仅根包） | tools | 审核中 |
-| 1 | `builder`（仅根包） | builder | 审核中 |
+| 1 | `tools`（仅根包） | tools | 已交报告 |
+| 1 | `builder`（仅根包） | builder | 已复核：P2×2、P3×5 |
 | 1 | `memory`（仅根包） | memory | 审核中 |
 | 1 | `management`（仅根包） | management | 审核中 |
-| 1 | `workflow` | workflow | 审核中 |
-| 2 | `builder/contextpolicy` | builder-contextpolicy | 待审 |
-| 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 待审 |
+| 1 | `workflow` | workflow | 已交报告 |
+| 2 | `builder/contextpolicy` | builder-contextpolicy | 审核中 |
+| 2 | `core` 根包及 `flow`、`logging`、`middleware`、`observe`、`state`、`usage` | core | 审核中 |
 | 2 | `core/taskspace` | core-taskspace | 待审 |
-| 2 | `tools` 的全部子目录 | tools-sub | 待审 |
-| 2 | `management` 的全部子目录 | management-sub | 待审 |
+| 2 | `tools` 的全部子目录 | tools-sub | 审核中 |
+| 2 | `management` 的全部子目录 | management-sub | 审核中 |
 | 2 | `memory/memeval`、`memory/memorytest` | memory-sub | 待审 |
 | 2 | `llm`（含子目录） | llm | 待审 |
 | 2 | `multiagent` | multiagent | 待审 |
