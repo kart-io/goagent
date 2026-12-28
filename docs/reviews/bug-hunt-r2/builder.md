@@ -292,3 +292,12 @@ go test -overlay=/private/tmp/claude-501/s/907756126884/scratchpad/r2/builder/ov
 - 实际：后续运行写工具执行 1 次、审批 0 次；读取放在上一节点时，写工具执行 0 次并发起审批。
 - 复现：`TestR2InternalSessionTaintPersist`，文件 `/private/tmp/claude-501/s/907756126884/scratchpad/r2/internal/bd2_test.go`，用同目录 `ov2.json` 注入。
 - 修复方向：两处改读 `CurrentTaint`。只修 `internal-01` 不够：用 `ovfix.json` 试改后，该用例仍失败。
+
+### builder-r2-13 Spec 与 Scope 共用不可比较的 SessionLog 时 Build panic（P3，已复现）
+
+- 来源：`execution` 会话移交，见 [execution.md](execution.md) 的“移交”。主会话补记后，builder 合计 17 条：P0 1、P1 3、P2 3、P3 10，其中第二轮新增 10 条。
+- 位置：`builder/spec.go:77`，用 `cfg.SessionLog != scopeLog` 直接比较接口。
+- 触发条件：会话存储是不可比较的值类型（例如含切片字段的结构体包装），且 Spec 与 Scope 设置同一个存储。指针形式的存储不受影响。
+- 实际：`runtime error: comparing uncomparable type`。预期：正常构建，或返回配置错误。
+- 复现：`TestR2UncomparableSessionLogBuild`，文件 `/private/tmp/claude-501/s/907756126884/scratchpad/r2/execution/r2_test.go`，用同目录 `overlay.json` 注入，在 `./execution/` 运行。
+- 修复方向：比较前判断动态值能否比较；与 `core-budget-05` 一并处理。
