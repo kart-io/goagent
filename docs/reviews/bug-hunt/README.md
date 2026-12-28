@@ -74,7 +74,56 @@
 | 4 | `utils` | utils | 已复核：P2×3、P3×4 |
 | 5 | `testing` | testing | 已复核：P2×7、P3×8 |
 | 5 | `evaluation` | evaluation | 已复核：P2×2、P3×3 |
-| 5 | `scripts` | scripts | 审核中 |
+| 5 | `scripts` | scripts | 已复核：P2×3、P3×2 |
 | 5 | `devtools` | devtools | 已复核：P3×2 |
 | 5 | `constants` | constants | 已复核：P3×3 |
 | 5 | `examples` | examples | 已复核：P2×2、P3×2 |
+
+## 汇总（12-28-2026 22:48:20）
+
+38 份报告全部已复核，共 247 条：P0×4、P1×28、P2×101、P3×114。产品代码未改，修哪些由用户决定。
+
+### P0：不可信内容之后的写操作绕过审批
+
+四条后果相同，都是污点在某条路径上丢失，建议合为一组修复。
+
+| 编号 | 丢失污点的路径 |
+|---|---|
+| internal-01 | 工具内再运行子 Agent，`CurrentTaint` 只看最内层记录器 |
+| core-durable-04 | `durable.Do` 直接回放已完成记录 |
+| workflow-02 | 并行分支等待人工后恢复 |
+| workflow-03 | 嵌套子图的后序节点失败或暂停 |
+
+### P1 分组
+
+| 主题 | 编号 |
+|---|---|
+| 授权、污点与隔离 | tools-03、tools-sub-01、tools-sub-17、builder-contextpolicy-03 |
+| 重复副作用、结果不明被误报 | workflow-01、multiagent-01、multiagent-02、mcp-02、mcp-06、a2a-02、tools-01 |
+| 无法恢复或任务卡死 | core-durable-01、tools-02、a2a-01、management-01、management-sub-01、memory-02 |
+| 数据丢失或损坏 | harness-01、core-session-01、memory-01、builder-contextpolicy-01、builder-contextpolicy-02、builder-contextpolicy-04 |
+| 大整数被改写 | mcp-01、tools-sub-02、llm-08 |
+| 图像生成默认配置不可用 | media-01、media-06 |
+
+### 需要先拍板
+
+- tools-12：未登记工具自报中危时，是清除自报值（行为收紧），还是保留并改 godoc。
+- core-durable-04：旧日志没有污点字段，回放时如何兼容。
+
+### 过期或矛盾的文档（均未改）
+
+- `docs/design/GRAPH_TAINT_G03.md:123,135` 与 `:17,142` 矛盾（workflow-03）
+- `docs/design/TASK_WORKSPACE.md:195`：仍写“不另设提交超时”
+- `docs/guides/CONSTANTS_MIGRATION.md:102` 与 `CONSTANTS_MIGRATION_CN.md:102`：`DefaultModelResendAttempts` 实际不参与校验
+- `cache/README.md:39`、`docs/guides/CACHING_GUIDE.md:16`、`CACHING_GUIDE_CN.md:16`（cache-01）
+- `store/README.md`（store-03）、`testing/README.md:413-424`（testing-15）、`constants` 的两份 README（constants-03）、observability README 的分布式示例（observability-11）
+- `providers/README.md`：Gemini 超时范围与 MiniMax 推理配置
+- `tools/dispatcher.go:136` 的 godoc（interfaces-01）
+- `scripts/README.md:27` 与 `.github/workflows/README.md:340`：所述手动发版脚本不可用（scripts-01）
+
+### 验证边界
+
+- 各报告另有存疑项共 24 条，大多未逐一复核，不计入总数。
+- `.github/workflows` 不在 38 份之内；scripts 报告移交的 2 条只读过代码。
+- 未用真实密钥调用模型；media-01、media-06 对服务端行为的判断依据官方文档。
+- 本次复核只跑了各条复现测试，没有由主会话运行全量测试或 `-race`。
