@@ -10,6 +10,7 @@
 - ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-28-2026 13:25:00] kart 目录项目迁移｜背景：用户要求把 github.com/kart/ 里的项目迁到 github.com/kart-io/｜结论：已 mv 14 个目录（adk-demo、k8s-agent、k8s-agent-web、logger、mcp-go、notifyhub、oncall-agent、oncall-agent-wt、sentinel-x、genkit-demo、demo、miniapp、osbuild-demo、osbuild-demo-one）；8 个 git 仓库状态与迁移前一致（k8s-agent 原有 72 项未提交改动保留）；kart/ 下剩余 api/build/cmd/configs/docs/internal/pkg/scripts/third_party 及 go.mod(module github.com/kart/testproject)、Makefile 等是脚手架散文件，非项目，按 AI 判断未迁，待用户决定删除或搬走｜来源：用户/AI
 - [12-28-2026 13:10:00] 同级仓库迁移｜背景：目录迁移后 ../goagent-* 相对路径失效，用户令按建议顺序执行｜结论：goagent-contrib/harness/examples 已 mv 到 kart-io 下，goagent-contrib-management 用 git worktree move，.codex 下两个 worktree 已 repair；各仓 status 正常、goagent go build 通过；H-10 核对后仅剩需真实模型与沙箱的部分，保持现状；纪要过时项（#72 已关闭、待确认栏）已清理｜来源：AI
 - [12-28-2026 12:37:50] E-04 分支保护已生效｜背景：用户指出 kart-io/.envrc 的 GH_TOKEN=$KART_GH_TOKEN 可用｜结论：用该 token（身份 kart-io，admin）PUT 保护规则成功并 GET 核对：必过 Lint/Test/Build、须 PR、禁强推与删除、审批 0、不强制管理员；此后 master 不可直接 push，改分支+PR，合并需用户当次许可；token 只经环境变量使用，未落盘｜来源：用户
 - [12-28-2026 12:30:34] 项目目录迁移｜背景：用户要求把项目迁到 github.com/kart-io 目录，之后用 kart-io 账号 token 测试分支保护｜结论：已 mv 到 /Users/costalong/code/go/src/github.com/kart-io/goagent（git 干净、go build 通过）；GRAPH_TAINT_G03.md 内的绝对路径已改；同级仓库 goagent-contrib/harness/examples 仍在 github.com/kart/ 下，文档里的 ../goagent-* 相对路径现指向不存在位置（未迁移，待用户决定）；token 尚未提供，分支保护仍未设置｜来源：用户
