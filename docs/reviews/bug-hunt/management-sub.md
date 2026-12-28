@@ -5,8 +5,10 @@
 ## 结论
 
 > 主会话复核（12-28-2026 22:29:00）：7 条均已重跑复现并对照源码，成立；定级不变。
+>
+> 补记（12-28-2026 22:41:49）：并入 `revision` 移交的 1 条，编号 08（P3），已重跑复现。
 
-共 7 条，全部已复现：P0 0 条，P1 1 条，P2 3 条，P3 3 条。没有存疑项。
+共 8 条，全部已复现（含移交并入的 1 条）：P0 0 条，P1 1 条，P2 3 条，P3 4 条。没有存疑项。
 
 最重要的三条：
 
@@ -21,7 +23,7 @@
 | 文件 | 行数 | 是否通读 | 结果 |
 |---|---|---|---|
 | `a2a/handler.go` | 455 | 是 | management-sub-03（调用处） |
-| `adapters/archived.go` | 321 | 是 | 无 |
+| `adapters/archived.go` | 321 | 是 | management-sub-08 |
 | `adapters/graph.go` | 143 | 是 | management-sub-01、05 |
 | `adapters/native.go` | 265 | 是 | management-sub-02 |
 | `adapters/native_reconcile.go` | 141 | 是 | 无 |
@@ -511,6 +513,18 @@ Location=/v1/agents/0523d1d4-.../versions/0523d1d4-...@v2 GET=404
 ```
 
 修复方向：增加单个版本的读取路由，或对该路由不写 `Location`。
+
+### management-sub-08 发布校验放行了确定无法构建的修订
+
+- 严重度：P3
+- 证据级别：已复现；没有启动真实 Worker 观察重试
+- 位置：`management/adapters/archived.go:76-131`（`validateRevision`）、`:179`
+- 触发条件：修订的技能数超过 2000，或某个路径分量超过 255 字节。两者都符合 `revision` 包自身的限制。
+- 实际：`Validate` 通过，`Build` 每次都失败，并包装成 `RetryableBuildError`，任务会按“可重试”等待。
+- 预期：发布时拒绝这类修订。
+- 与“已排除”的关系：测试约定普通校验失败可以重试，这一点不算错；问题在于发布校验没有拦住必定失败的修订。
+- 修复方向：`validateRevision` 增加技能数与路径分量长度检查。
+- 复现与输出：见 [revision.md](revision.md) 的“移交”。
 
 ## 存疑
 

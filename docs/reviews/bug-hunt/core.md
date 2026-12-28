@@ -5,8 +5,10 @@
 ## 结论
 
 > 主会话复核（12-28-2026 22:26:03）：4 条均已重跑复现并对照源码，成立；定级不变。
+>
+> 补记（12-28-2026 22:41:49）：并入 `errors` 移交的 1 条，编号 05（P3），已重跑复现。
 
-P0×0，P1×0，P2×1，P3×3，均已复现。没有存疑项。
+P0×0，P1×0，P2×1，P3×4，均已复现（含移交并入的 1 条）。没有存疑项。
 
 1. **core-01（P2）**：状态单元的“深拷贝”对部分类型有损。宿主写入 `[]map[string]any` 或含 `any` 字段的结构体时，大整数 ID 在进程内就会变成另一个数，经参数绑定传给工具。
 2. 其余三条影响小：流转生成器时混入零值、只有观察者时父子 span ID 相同、异步日志的时间是投递时刻。
@@ -27,7 +29,7 @@ P0×0，P1×0，P2×1，P3×3，均已复现。没有存疑项。
 | `core/flow/source.go` | 38 | 是 | 无 |
 | `core/logging/logging.go` | 86 | 是 | 无 |
 | `core/middleware/doc.go` | 3 | 是 | 无 |
-| `core/middleware/middleware.go` | 496 | 是 | 无 |
+| `core/middleware/middleware.go` | 496 | 是 | core-05 |
 | `core/observe/async.go` | 148 | 是 | 无 |
 | `core/observe/context.go` | 15 | 是 | 无 |
 | `core/observe/event.go` | 439 | 是 | core-03 |
@@ -114,6 +116,17 @@ Max difference between ...22:24:25.780267 and ...22:24:26.082381 allowed is 100m
 ```
 
 - 修复方向：`slog.NewRecord` 用 `e.At`，为零时再取当前时间。不暴露 `Handler()` 的日志器无法指定时间，需另加属性。
+
+### core-05 日志中间件只脱敏第一个地址，其余地址的密钥写入日志
+
+- 严重度：P3
+- 证据级别：已复现（脱敏函数的输出）；写入日志一步为读码确认
+- 位置：`core/middleware/middleware.go:376-390`（`LoggingMiddleware.OnError`）
+- 触发条件：错误由 `errors.Join` 合并了两个以上 `*url.Error`
+- 实际：`RedactURLError` 只处理第一个，第二个地址的 query 原样输出，如 `key=SECOND`。
+- 预期：该方法的 godoc 写明会去除错误中地址的凭据、query 与 fragment。
+- 修复方向：随 errors-03 修正 `RedactURLError`，逐个分支脱敏。
+- 复现与输出：见 [errors.md](errors.md)。
 
 ## 存疑
 

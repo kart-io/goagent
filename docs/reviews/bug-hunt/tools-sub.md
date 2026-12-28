@@ -7,18 +7,21 @@
 > 主会话复核（12-28-2026 22:30:19）：14 条均已重跑复现并对照源码，成立；定级不变。01 维持 P1：`Rule.Command` 的 godoc 已写明拒绝规则可被绕过、不能当作安全边界。另并入 `core-taskspace` 移交的 1 条，编号 15（P2）。补充 05：`division by zero` 在默认配置下同样会中止 Agent 运行（附录 `TestAuditCalcLoop` 的 `1/0` 一行），改成返回计算错误只能让原因明确，要让模型能纠正须改用 `tools.Rejected`。
 >
 > 补记（12-28-2026 22:38:08）：并入 `cache` 移交的 1 条，编号 16（P3），已重跑复现。
+>
+> 补记（12-28-2026 22:41:49）：并入 `utils` 移交的 1 条，编号 17（P1），已重跑复现。
 
-P0 0 条、P1 2 条、P2 7 条、P3 7 条，另有 2 条存疑。15 个文件全部通读，16 条发现均已复现（含移交并入的 2 条）。
+P0 0 条、P1 3 条、P2 7 条、P3 7 条，另有 2 条存疑。15 个文件全部通读，17 条发现均已复现（含移交并入的 3 条）。
 
 1. `tools-sub-01`：拒绝或询问规则的首词写成路径（`./deploy.sh`、`/usr/local/bin/deploy`）时永不匹配，同一条命令落到放行规则或 `Default`。
 2. `tools-sub-02`：HTTP 工具按 float64 解码响应，超过 2^53 的整数 ID 被静默改成另一个数后交给模型。
+3. `tools-sub-17`：同一个 `APITool` 实例的多次调用共用 cookie，一个会话的登录态会带到另一个会话的请求里。
 
 ## 逐文件记录
 
 | 文件 | 行数 | 是否通读 | 结果 |
 |---|---|---|---|
 | `tools/compute/calculator_tool.go` | 398 | 是 | tools-sub-04、tools-sub-05、tools-sub-10 |
-| `tools/http/api_tool.go` | 560 | 是 | tools-sub-02、tools-sub-03、tools-sub-07、tools-sub-09，存疑-1 |
+| `tools/http/api_tool.go` | 560 | 是 | tools-sub-02、tools-sub-03、tools-sub-07、tools-sub-09、tools-sub-17，存疑-1 |
 | `tools/middleware/caching.go` | 359 | 是 | tools-sub-16（补记） |
 | `tools/middleware/doc.go` | 3 | 是 | 无 |
 | `tools/middleware/logging.go` | 208 | 是 | 无 |
@@ -258,6 +261,22 @@ P0 0 条、P1 2 条、P2 7 条、P3 7 条，另有 2 条存疑。15 个文件全
 - 预期：不同参数不共用缓存。该函数已约定参数无法序列化时返回空键、不缓存。
 - 修复方向：发现非法 UTF-8 时同样返回空键。
 - 复现与输出：见 [cache.md](cache.md) 的“移交”。
+
+### tools-sub-17 `APITool` 跨调用共用 cookie，登录态串到其他会话
+
+- 严重度：P1（工具实例通常由多个会话共用；需要目标服务用 `Set-Cookie` 维持登录态）
+- 证据级别：已复现（同一实例连续两次调用；没有搭建两个会话的 Agent）
+- 位置：`tools/http/api_tool.go:105`；`utils/httpclient/client.go:129` 的 `resty.New()` 自带 cookie jar
+- 触发条件：同一工具实例先后服务两个会话，前一个会话的响应带 `Set-Cookie`
+- 实际：后一次请求自动带上前一次的 cookie，服务端按前一个会话的身份处理。
+- 预期：不同会话互不影响。源码、README 与指南都没有说明会保留 cookie。
+- 复现：先请求返回 `Set-Cookie: sid=session-a` 的 `/login`，再请求回显 `Cookie` 头的 `/x`
+
+```text
+body:sid=session-a
+```
+
+- 修复方向：`APITool` 关闭 cookie jar；需要保持登录态的宿主自行配置 `Cookie` 请求头。
 
 ## 存疑
 
