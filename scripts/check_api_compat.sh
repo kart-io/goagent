@@ -18,16 +18,30 @@ git worktree add --quiet --detach "$work/base" "$BASE"
 go run "$APIDIFF" -m -w "$work/head.exp" "$MODULE"
 go run "$APIDIFF" -m -incompatible "$work/base.exp" "$work/head.exp" >"$work/diff.txt"
 
-# 行格式：- ./<包路径>.<标识符>: <变更>；根包为 - ./.<标识符>
-grep -v '^\s*#' "$STABLE" | sed '/^\s*$/d' >"$work/stable.txt"
-awk -v list="$work/stable.txt" '
+# 稳定包取基线与当前清单的并集，删清单行不能绕过检查；早于清单的基线只用当前清单。
+packages() { sed -E '/^[[:space:]]*(#|$)/d' "$1" | sort -u; }
+packages "$STABLE" >"$work/stable.txt"
+: >"$work/breaking.txt"
+if [ -f "$work/base/$STABLE" ]; then
+  packages "$work/base/$STABLE" >"$work/base-stable.txt"
+  comm -23 "$work/base-stable.txt" "$work/stable.txt" |
+    sed 's|.*|- ./&: 移出稳定包清单，不再受兼容承诺保护|' >"$work/breaking.txt"
+  cat "$work/base-stable.txt" >>"$work/stable.txt"
+fi
+
+# 行格式：- ./<包路径>.<标识符>: <变更>；根包为 - ./.<标识符>；整包删除为 - package <完整路径>: removed
+awk -v list="$work/stable.txt" -v module="$MODULE" '
   BEGIN { while ((getline p < list) > 0) stable[p] = 1 }
   /^- \.\// {
     sym = substr($2, 3); sub(/:$/, "", sym)
     n = split(sym, parts, "/"); last = parts[n]; dot = index(last, ".")
     pkg = (n > 1 ? substr(sym, 1, length(sym) - length(last)) : "") substr(last, 1, dot - 1)
     if (pkg in stable) print
-  }' "$work/diff.txt" >"$work/breaking.txt"
+  }
+  /^- package .*: removed$/ {
+    pkg = $3; sub(/:$/, "", pkg)
+    if (substr(pkg, length(module) + 2) in stable) print
+  }' "$work/diff.txt" >>"$work/breaking.txt"
 
 # apidiff 逐包比较，看不到传递暴露的实验类型变化、别名改指向与标准库类型互换，由 exposurecheck 补上。
 # 登记表与源码不一致时直接失败，不受 ALLOW_BREAKING 影响。
