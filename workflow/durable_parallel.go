@@ -168,8 +168,6 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		bCtx, bRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(workCtx, baseTaint))
 		// Use a source runner for panic/cancellation handling, just like normal nodes.
 		var runErr error
-		// 分支成功后 ctx 才结束时，流式执行层会丢弃结果；在这里留下结果以便照常落盘。
-		var returned json.RawMessage
 		runner := core.NewStreamRunnable(core.StreamModeFinal, func(ctx context.Context, _ T, done func(core.StreamChunk[json.RawMessage]) error) error {
 			var in T
 			if runErr = json.Unmarshal(inputs[b.Name], &in); runErr != nil {
@@ -185,7 +183,6 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 				runErr = e
 				return e
 			}
-			returned = data
 			return done(core.StreamChunk[json.RawMessage]{Done: true, Data: data})
 		})
 		key := graphDigest([]string{DurableKey(ctx), "branch", b.Name})
@@ -196,10 +193,10 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		case runErr != nil:
 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
 			e = runErr
-		case e != nil && returned != nil && (ctx.Err() != nil || (cfg.Completion.Mode == CompleteAll && workCtx.Err() != nil) || errors.Is(context.Cause(workCtx), errBranchUnreachable)):
-			// 吸收调用方取消，以及兄弟失败使目标不可达触发的取消，避免已生效分支被丢弃并在重试时重复执行；
-			// CompleteAny/CompleteQuorum 已够数引起的取消仍按中止处理，保持 Completion 约定。
-			out, e = returned, nil
+		case e == nil && workCtx.Err() != nil && ctx.Err() == nil && cfg.Completion.Mode != CompleteAll && !errors.Is(context.Cause(workCtx), errBranchUnreachable):
+			// CompleteAny/CompleteQuorum 已够数引起的取消按中止处理，保持 Completion 约定。调用方取消，以及兄弟失败
+			// 使目标不可达触发的取消，仍保留已成功的结果，避免已生效的分支在重试时重复执行。
+			out, e = nil, workCtx.Err()
 		}
 		endBranch(e, false)
 		return durableBranchOut{data: out, taint: bRec.Labels()}, e

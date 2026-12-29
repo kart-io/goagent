@@ -54,9 +54,9 @@ for chunk := range chunks {
 if err := ctx.Err(); err != nil { return err }
 ```
 
-A standard stream ends with one `Done=true` chunk: `Error != nil` means failure, and only a chunk without an error means success. On cancellation the channel closes and the terminal chunk is sent on a best-effort basis; `ctx.Err()` is authoritative. If you stop reading early, you must cancel the context.
+A standard stream ends with one `Done=true` chunk: `Error != nil` means failure, and only a chunk without an error means success. A `StreamRunnable` delivers the terminal chunk even on cancellation; when the execution had already completed, that chunk carries the successful result, so judge the outcome by the terminal chunk rather than by `ctx.Err()`. Callers that must not continue after cancellation check their own context. For other streams, such as `ExecuteStream` and graph event streams, the terminal chunk is still best effort on cancellation; without one, `ctx.Err()` is authoritative. If you stop reading early, you must cancel the context.
 
-`NewStreamRunnable` binds an execution source explicitly and provides Invoke and Stream from that one source. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
+`NewStreamRunnable` binds an execution source explicitly and provides Invoke and Stream from that one source. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; after cancellation emit rejects intermediate chunks but still accepts the final one, which a completed source should submit as usual; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
 
 The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share one serial execution gate: a new call on a busy instance fails immediately with `errors.KindConflict` instead of queueing. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
 

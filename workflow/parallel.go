@@ -113,6 +113,9 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 		if runErr != nil {
 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
 			err = runErr
+		} else if err == nil {
+			// 取消后才返回的分支按中止归类，不计入 Completion。
+			err = ctx.Err()
 		}
 		endBranch(err, false)
 		return branchOutput{value: out, taint: bRec.Labels()}, err

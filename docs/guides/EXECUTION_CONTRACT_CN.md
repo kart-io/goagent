@@ -54,9 +54,9 @@ for chunk := range chunks {
 if err := ctx.Err(); err != nil { return err }
 ```
 
-标准流以一个 `Done=true` 块终止：`Error != nil` 表示失败，只有无错误才表示成功。取消时通道关闭，终止块尽力发送，以 `ctx.Err()` 为准。提前停止读取必须取消 context。
+标准流以一个 `Done=true` 块终止：`Error != nil` 表示失败，只有无错误才表示成功。`StreamRunnable` 在取消时也保证送达终止块；执行已经完成后才取消的，终止块带成功结果，因此以终止块而非 `ctx.Err()` 判断成败。需要“取消后不再继续”的调用方自查自己的 context。其他流（如 `ExecuteStream`、图的事件流）在取消时终止块仍为尽力发送，没有收到终止块时以 `ctx.Err()` 为准。提前停止读取必须取消 context。
 
-`NewStreamRunnable` 显式绑定执行源，从该执行源提供 Invoke 与 Stream。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止和终止后出错都不会产生成功块。
+`NewStreamRunnable` 显式绑定执行源，从该执行源提供 Invoke 与 Stream。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；取消后 emit 拒绝中间块但仍接受最终块，已经完成的执行源应照常提交它；缺少最终块、重复终止和终止后出错都不会产生成功块。
 
 同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享同一个串行执行门：实例忙时新的调用立即返回 `errors.KindConflict`，不排队。跨会话并发应创建独立 Builder。工具或 Builder 钩子不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。配置变更仍应由调用方安排在执行前后。
 

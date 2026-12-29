@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core"
+	"github.com/kart-io/goagent/core/middleware"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
@@ -58,4 +59,44 @@ func TestBuilderRunnableErrorsAndSharedGate(t *testing.T) {
 	model.chunks = []*llm.StreamChunk{{Error: errors.New("上游失败")}}
 	_, err = a.AsRunnable().Invoke(context.Background(), "问题")
 	require.ErrorContains(t, err, "上游失败")
+}
+
+// 执行已经完成后才取消时，AsRunnable 仍返回输出；取消早于完成时仍返回取消错误。
+func TestBuilderRunnableKeepsOutputOnLateCancel(t *testing.T) {
+	run := func(ctx context.Context, m middleware.Middleware, stream bool) (*AgentOutput, error) {
+		model := &eventModel{MockLLMClient: NewMockLLMClient(), chunks: []*llm.StreamChunk{{Delta: "退款已受理"}, {Done: true, Usage: &llm.Usage{TotalTokens: 3}}}}
+		a, err := Build(context.Background(), Spec{Loop: LoopConfig{Unbounded: true}, Middleware: []middleware.Middleware{m}, Client: model})
+		require.NoError(t, err)
+		if !stream {
+			return a.AsRunnable().Invoke(ctx, "申请退款")
+		}
+		chunks, err := a.AsRunnable().Stream(ctx, "申请退款")
+		require.NoError(t, err)
+		var last core.StreamChunk[*AgentOutput]
+		for chunk := range chunks {
+			last = chunk
+		}
+		require.True(t, last.Done)
+		return last.Data, last.Error
+	}
+	for name, stream := range map[string]bool{"Invoke": false, "Stream": true} {
+		t.Run(name, func(t *testing.T) {
+			for range 20 { // 事件通道与取消同时就绪时由 select 随机选择
+				ctx, cancel := context.WithCancel(context.Background())
+				out, err := run(ctx, middleware.NewMiddlewareFunc("收尾后取消", nil, func(_ context.Context, r *middleware.MiddlewareResponse) (*middleware.MiddlewareResponse, error) {
+					cancel()
+					return r, nil
+				}, nil), stream)
+				require.NoError(t, err)
+				require.Equal(t, "退款已受理", out.Result)
+
+				ctx, cancel = context.WithCancel(context.Background())
+				_, err = run(ctx, middleware.NewMiddlewareFunc("执行前取消", func(_ context.Context, r *middleware.MiddlewareRequest) (*middleware.MiddlewareRequest, error) {
+					cancel()
+					return r, nil
+				}, nil, nil), stream)
+				require.ErrorIs(t, err, context.Canceled)
+			}
+		})
+	}
 }

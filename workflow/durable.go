@@ -450,8 +450,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		}
 		node := d.graph.nodes[state.Node]
 		nodeName := state.Node
-		// 节点本身成功但随后 ctx 结束时，流式执行层会丢弃结果；在这里留下结果以便照常记入检查点。
-		var returned *T
 		runner := core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, in T, done func(core.StreamChunk[T]) error) error {
 			var out T
 			var e error
@@ -486,7 +484,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			if e != nil {
 				return e
 			}
-			returned = &out
 			return done(core.StreamChunk[T]{Done: true, Data: out})
 		})
 		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
@@ -501,10 +498,8 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		nodeCtx, endNode := observe.Start(taintCtx, observe.Event{Type: "node", Path: nodeName, OperationKey: intent.Key})
 		output, e := runner.Invoke(nodeCtx, input.State)
 		endNode(e, false)
+		// 节点成功后 ctx 才结束时，结果仍记入检查点，再返回取消错误。
 		late := ctx.Err()
-		if e != nil && returned != nil && late != nil {
-			output, e = *returned, nil
-		}
 		if e != nil {
 			if points, ok := interruptPoints(durable.Waits(e)); ok && ctx.Err() == nil {
 				waiting := *checkpoint

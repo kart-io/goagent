@@ -129,7 +129,10 @@ func sessionRunnable(factory AgentFactory) *core.StreamRunnable[any, *builder.Ag
 			case chunk.Done && chunk.Data == nil:
 				failure = agentErrors.New(agentErrors.KindInternal, "会话没有返回输出")
 			default:
-				failure = emit(chunk)
+				// 中间块因取消发不出去时继续读：会话可能已经完成，最终块仍要提交。
+				if err := emit(chunk); err != nil && (chunk.Done || ctx.Err() == nil) {
+					failure = err
+				}
 			}
 		}
 		return failure

@@ -3,12 +3,17 @@ package multiagent
 import (
 	"context"
 	"errors"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/state"
@@ -426,4 +431,22 @@ func TestHandoffToolsRejectsUnknownDelegatedScopeFields(t *testing.T) {
 		AllowedTools: []string{"查询订单"}, DeniedTools: []string{"退款"}, ResourceScopes: map[string]string{"租户": "华东"},
 		MaxRiskLevel: interfaces.DangerLow, ExpiresAtUnix: 4102444800,
 	}}, scopes)
+}
+
+// 模型只能从 schema 得知可用字段；三处字段须一致。
+func TestHandoffSchemaListsDelegatedScopeFields(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]any `json:"properties"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(handoffArgsSchema), &schema))
+	listed := slices.Sorted(maps.Keys(schema.Properties["delegated_scope"].Properties))
+	require.Equal(t, slices.Sorted(slices.Values(delegatedScopeFields)), listed)
+	scope := reflect.TypeFor[interfaces.AuthorityScope]()
+	require.Equal(t, scope.NumField(), len(listed))
+	for i := range scope.NumField() {
+		name, _, _ := strings.Cut(scope.Field(i).Tag.Get("json"), ",")
+		require.Contains(t, listed, name)
+	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
@@ -522,6 +523,41 @@ func TestIsolatedStepKeepsResultOnLateCancel(t *testing.T) {
 		require.ErrorContains(t, err, "库存服务暂不可用")
 		resume(t, d, &charges)
 	})
+}
+
+// Agent 会话已经完成后才取消时，持久图保存该节点的结果，恢复时不重复调用。
+func TestAgentStepKeepsResultOnLateCancel(t *testing.T) {
+	for _, intermediate := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls atomic.Int32
+		factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+			return tools.OwnedRunnable[any, *builder.AgentOutput]{
+				Runnable: core.NewStreamRunnable(core.StreamModeSteps, func(_ context.Context, _ any, emit func(core.StreamChunk[*builder.AgentOutput]) error) error {
+					calls.Add(1)
+					cancel()
+					if intermediate {
+						_ = emit(core.StreamChunk[*builder.AgentOutput]{Event: &core.StreamEvent{Type: "usage"}})
+					}
+					return emit(core.StreamChunk[*builder.AgentOutput]{Data: &builder.AgentOutput{Result: "退款已受理"}, Done: true})
+				}),
+				Close: func(context.Context) error { return nil },
+			}, nil
+		}
+		step, err := AgentStep("退款", factory, IsolationPolicy{}, askText, keepAnswer)
+		require.NoError(t, err)
+		g, err := Sequential(workflow.Config{}, step)
+		require.NoError(t, err)
+		store, err := durable.NewFileStore(t.TempDir())
+		require.NoError(t, err)
+		d, err := g.CompileDurable(t.Context(), workflow.DurableConfig{Version: "v1", Store: store})
+		require.NoError(t, err)
+		_, err = d.Run(ctx, "订单-1", ticket{Text: "申请退款"}, "")
+		require.ErrorIs(t, err, context.Canceled)
+		snap, err := d.Run(context.Background(), "订单-1", ticket{Text: "申请退款"}, "")
+		require.NoError(t, err)
+		require.Equal(t, "退款已受理", snap.State.Answer)
+		require.EqualValues(t, 1, calls.Load(), "已完成的会话被重复执行")
+	}
 }
 
 // 调用方取消后不再读取时，Stream 仍要结束并留下最终块，不能泄漏 goroutine。

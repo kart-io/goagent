@@ -44,7 +44,7 @@ type Member struct {
 	ConcurrentCalls bool          // 见 tools.RunnableToolConfig.ConcurrentCalls：成员无副作用时才声明，默认同轮串行
 }
 
-const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"}},"required":["objective"]},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object"},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`
+const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"string"},"goal":{"type":"object","properties":{"goal_id":{"type":"string"},"objective":{"type":"string"},"non_goals":{"type":"array","items":{"type":"string"}},"hard_constraints":{"type":"array","items":{"type":"string"}},"acceptance_criteria":{"type":"array","items":{"type":"string"}},"created_at":{"type":"string"}},"required":["objective"]},"artifacts":{"type":"array","items":{"type":"object"}},"decisions":{"type":"array","items":{"type":"object"}},"rejected_paths":{"type":"array","items":{"type":"string"}},"open_questions":{"type":"array","items":{"type":"string"}},"delegated_scope":{"type":"object","description":"进一步收窄成员权限，不能放宽","properties":{"allowed_tools":{"type":"array","items":{"type":"string"}},"denied_tools":{"type":"array","items":{"type":"string"}},"resource_scopes":{"type":"object","additionalProperties":{"type":"string"}},"max_risk_level":{"type":"string","enum":["low","medium","high","critical"]},"expires_at_unix":{"type":"integer"}}},"acceptance_checks":{"type":"array","items":{"type":"string"}},"next_required":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`
 
 // HandoffTools wraps each member as a model-callable tool accepting a
 // structured HandoffPacket (C4). Each invocation opens a fresh isolated member
@@ -129,11 +129,11 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	return out, nil
 }
 
-// delegatedScopeFields 是 delegated_scope 接受的字段，与 interfaces.AuthorityScope 的 JSON 字段一致。
+// delegatedScopeFields 是 delegated_scope 接受的字段，与 handoffArgsSchema 及 interfaces.AuthorityScope 的 JSON 字段一致。
 var delegatedScopeFields = []string{"allowed_tools", "denied_tools", "resource_scopes", "max_risk_level", "expires_at_unix"}
 
 func decodeHandoffPacket(targetRole string, args map[string]any) (HandoffPacket, error) {
-	// 忽略写错的字段等于不收窄权限。在这里而不在 schema 中检查：工具 schema 属于模型请求的持久意图，改动会使在途运行无法恢复。
+	// 忽略写错的字段等于不收窄权限。在这里而不在 schema 中拒绝：这里的错误能告诉模型可用字段。
 	if scope, ok := args["delegated_scope"].(map[string]any); ok {
 		for _, field := range slices.Sorted(maps.Keys(scope)) {
 			if !slices.Contains(delegatedScopeFields, field) {

@@ -39,12 +39,16 @@ type StreamCapability interface{ StreamMode() StreamMode }
 
 // StreamSource must call emit serially and stop emitting before it returns. On
 // success it commits exactly one Done chunk; errors propagate through the
-// return value. Errors from emit must be returned.
+// return value. After ctx ends, emit returns ctx.Err() for intermediate chunks
+// but still accepts the Done chunk: a source whose work has already completed
+// may commit it and return nil. Any other error from emit must be returned.
 type StreamSource[I, O any] func(context.Context, I, func(StreamChunk[O]) error) error
 
 // StreamRunnable provides Invoke and Stream from a single execution source. The final chunk is emitted only after both the source and
 // the final validators succeed, so no successful terminal chunk appears after
-// an error.
+// an error. Once the source has committed its final chunk and returned nil, a
+// later cancellation does not discard the result; callers that must stop on
+// cancellation check their own ctx.
 type StreamRunnable[I, O any] struct {
 	source          StreamSource[I, O]
 	mode            StreamMode
@@ -60,28 +64,27 @@ func NewStreamRunnable[I, O any](mode StreamMode, source StreamSource[I, O]) *St
 // StreamMode returns the streaming granularity declared by this runnable.
 func (r *StreamRunnable[I, O]) StreamMode() StreamMode { return r.mode }
 
-func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(StreamChunk[O]) error) (result O, err error) {
+func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(StreamChunk[O]) error) (final StreamChunk[O], err error) {
 	if err = ctx.Err(); err != nil {
-		return result, err
+		return final, err
 	}
 	if r.source == nil {
-		return result, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
+		return final, agentErrors.Newf(agentErrors.KindInvalidConfig, "流式执行源未配置")
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = panicToError(ctx, "stream_runnable", "run", recovered)
 		}
+		if err != nil {
+			final = StreamChunk[O]{}
+		}
 	}()
-	var final StreamChunk[O]
 	finished := false
+	// 只记执行源违反约定的错误；取消造成的发送失败不记，执行源仍可提交已完成的结果。
 	var emitErr error
 	err = r.source(ctx, input, func(chunk StreamChunk[O]) error {
-		if emitErr != nil {
-			return emitErr
-		}
 		switch {
-		case ctx.Err() != nil:
-			emitErr = ctx.Err()
+		case emitErr != nil:
 		case chunk.Error != nil:
 			emitErr = chunk.Error
 		case finished:
@@ -89,10 +92,24 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 		case chunk.Done:
 			final, finished = chunk, true
 		default:
-			emitErr = send(chunk)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return send(chunk)
 		}
 		return emitErr
 	})
+	if err == nil && emitErr == nil && finished {
+		for _, validate := range r.finalValidators {
+			if validate == nil {
+				return final, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终验收器不能为空")
+			}
+			if err = validate(ctx, final.Data); err != nil {
+				return final, err
+			}
+		}
+		return final, nil
+	}
 	// 只有执行源报错时保留其具体类型，兼容现有调用方。
 	for _, additional := range []error{emitErr, ctx.Err()} {
 		if additional != nil && !errors.Is(err, additional) {
@@ -103,39 +120,23 @@ func (r *StreamRunnable[I, O]) run(ctx context.Context, input I, send func(Strea
 			}
 		}
 	}
-	if err != nil {
-		return result, err
+	if err == nil {
+		err = io.ErrUnexpectedEOF
 	}
-	if !finished {
-		return result, io.ErrUnexpectedEOF
-	}
-	result = final.Data
-	for _, validate := range r.finalValidators {
-		if validate == nil {
-			var zero O
-			return zero, agentErrors.Newf(agentErrors.KindInvalidConfig, "最终验收器不能为空")
-		}
-		if err = validate(ctx, result); err != nil {
-			var zero O
-			return zero, err
-		}
-	}
-	if err = ctx.Err(); err != nil {
-		var zero O
-		return zero, err
-	}
-	err = send(final)
-	return result, err
+	return final, err
 }
 
 // Invoke executes the stream source to completion and returns the final output.
 func (r *StreamRunnable[I, O]) Invoke(ctx context.Context, input I) (O, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	return r.run(ctx, input, func(StreamChunk[O]) error { return nil })
+	final, err := r.run(ctx, input, func(StreamChunk[O]) error { return nil })
+	return final.Data, err
 }
 
 // Stream starts the stream source asynchronously and emits incremental chunks until completion or error.
+// The terminal chunk is delivered even after ctx ends; an unread intermediate
+// chunk may be dropped to make room for it.
 func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan StreamChunk[O], error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -156,9 +157,21 @@ func (r *StreamRunnable[I, O]) Stream(ctx context.Context, input I) (<-chan Stre
 				return ctx.Err()
 			}
 		}
-		if _, err := r.run(ctx, input, send); err != nil {
-			_ = send(StreamChunk[O]{Done: true, Error: err})
+		final, err := r.run(ctx, input, send)
+		if err != nil {
+			final = StreamChunk[O]{Done: true, Error: err}
 		}
+		select {
+		case output <- final:
+			return
+		case <-ctx.Done():
+		}
+		// 调用方可能已不再读取：让出缓冲位给终止块。只有本 goroutine 写入，不会阻塞。
+		select {
+		case <-output:
+		default:
+		}
+		output <- final
 	}()
 	return output, nil
 }
