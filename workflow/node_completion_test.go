@@ -198,3 +198,13 @@ func TestSnapshotMigrationDecodePanicBecomesError(t *testing.T) {
 	var panicErr *agentErrors.PanicError
 	require.ErrorAs(t, err, &panicErr)
 }
+
+func TestNilDurableGraphReturnsInvalidConfig(t *testing.T) {
+	ctx := context.Background()
+	var d *workflow.DurableGraph[string]
+	var err error
+	require.NotPanics(t, func() { _, err = d.Run(ctx, "付款单", "订单", "") })
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+	_, err = d.AsRunnable().Invoke(ctx, workflow.RunRequest[string]{RunID: "付款单"})
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig), "%v", err)
+}

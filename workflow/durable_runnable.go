@@ -32,6 +32,9 @@ type RunRequest[T any] struct {
 // Only a non-preview final snapshot represents the saved continuation.
 func (d *DurableGraph[T]) AsRunnable() *core.StreamRunnable[RunRequest[T], *GraphSnapshot[T]] {
 	return core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, req RunRequest[T], emit func(core.StreamChunk[*GraphSnapshot[T]]) error) error {
+		if d == nil {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
+		}
 		key := req.ApprovalKey
 		var input json.RawMessage
 		if req.Resume != nil {
