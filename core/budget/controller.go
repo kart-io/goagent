@@ -12,7 +12,6 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -73,7 +72,7 @@ type Controller struct {
 	config Config
 	store  durable.Store
 	clock  interfaces.Clock
-	mu     sync.Mutex
+	mu     ctxMutex
 	memory ledger
 	pool   *Pool
 }
@@ -145,7 +144,7 @@ func newController(config Config, opts []Option) (*Controller, error) {
 	if o.clockSet && o.clock == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "时钟不能为 nil")
 	}
-	c := &Controller{config: config, clock: o.clock, pool: o.parent, memory: ledger{Config: config, Entries: map[string]entry{}}}
+	c := &Controller{mu: newCtxMutex(), config: config, clock: o.clock, pool: o.parent, memory: ledger{Config: config, Entries: map[string]entry{}}}
 	if p := c.pool; p != nil {
 		c.memory.Parent = p.config.Key
 		if p.config.MaxReservedTokens > 0 && (config.MaxReservedTokens == 0 || config.TokenPolicyVersion != p.config.TokenPolicyVersion) {
@@ -229,12 +228,30 @@ func clone(l ledger) ledger {
 	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools), Parent: l.Parent, Revision: l.Revision}
 }
 
+// ctxMutex 是等待时响应 ctx 的互斥锁：持有者可能正在等持久锁或慢存储，后来者不能因此失去自己的超时与取消。
+type ctxMutex chan struct{}
+
+func newCtxMutex() ctxMutex { return make(ctxMutex, 1) }
+
+func (m ctxMutex) lock(ctx context.Context) error {
+	select {
+	case m <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m ctxMutex) unlock() { <-m }
+
 func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledger) error) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err = c.mu.lock(ctx); err != nil {
+		return err
+	}
+	defer c.mu.unlock()
 	var l ledger
 	if c.store == nil {
 		l = clone(c.memory)
