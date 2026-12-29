@@ -68,7 +68,7 @@ type RequestRetriever interface {
 
 - `RetrievalRequest`: `Query`, `TopK` (0 uses the retriever's default), `Filter` (every key must equal the document metadata field of the same name; nil means no filter). An implementation that cannot apply a filter must return an error rather than unfiltered results.
 
-- `Document`: `ID`, `PageContent`, `Metadata`, `Embedding`, `Score`; methods `Clone`, `GetMetadata`, `SetMetadata`, `String`.
+- `Document`: `ID`, `PageContent`, `Metadata`, `Embedding`, `Score`; methods `Clone` (copies maps and slices nested in `Metadata`; pointers and structs stay shared), `GetMetadata`, `SetMetadata`, `String`.
 - `RetrievalSource`: `Reference`, `ID`, `Source`, `Score`; identifies the material actually sent to the model, not a verified citation.
 
 ## Other Types

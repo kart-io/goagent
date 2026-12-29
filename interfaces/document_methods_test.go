@@ -88,3 +88,42 @@ func TestDocumentString(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentCloneCopiesNestedMetadata(t *testing.T) {
+	type 作者 struct{ Name string }
+	shared := &作者{Name: "张三"}
+	orig := &Document{Metadata: map[string]interface{}{
+		"tags":    []string{"合同", "归档"},
+		"section": map[string]interface{}{"章节": []interface{}{"总则", map[string]string{"状态": "有效"}}},
+		"author":  shared,
+		"empty":   []string(nil),
+	}}
+	self := map[string]interface{}{}
+	self["self"] = self
+	orig.Metadata["loop"] = self
+
+	c := orig.Clone()
+	c.Metadata["tags"].([]string)[0] = "草稿"
+	section := c.Metadata["section"].(map[string]interface{})["章节"].([]interface{})
+	section[1].(map[string]string)["状态"] = "作废"
+	section[0] = "附则"
+
+	if got := orig.Metadata["tags"].([]string)[0]; got != "合同" {
+		t.Errorf("修改克隆体的标签影响了原文档: %s", got)
+	}
+	origSection := orig.Metadata["section"].(map[string]interface{})["章节"].([]interface{})
+	if origSection[0] != "总则" || origSection[1].(map[string]string)["状态"] != "有效" {
+		t.Errorf("修改克隆体的嵌套元数据影响了原文档: %v", origSection)
+	}
+	if c.Metadata["author"] != interface{}(shared) {
+		t.Error("map 与切片之外的值应保持共享")
+	}
+	if v, ok := c.Metadata["empty"].([]string); !ok || v != nil {
+		t.Errorf("nil 切片应保持类型与 nil: %#v", c.Metadata["empty"])
+	}
+	loop := c.Metadata["loop"].(map[string]interface{})
+	loop["新增"] = true
+	if _, leaked := self["新增"]; leaked || len(loop["self"].(map[string]interface{})) != 2 {
+		t.Error("自引用的 map 应复制为独立的自引用")
+	}
+}

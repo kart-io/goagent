@@ -68,7 +68,7 @@ type RequestRetriever interface {
 
 - `RetrievalRequest`：`Query`、`TopK`（0 使用检索器默认值）、`Filter`（每个键须与文档元数据同名字段相等，nil 表示不过滤）。实现无法执行过滤条件时必须返回错误，不得返回未过滤的结果。
 
-- `Document`：`ID`、`PageContent`、`Metadata`、`Embedding`、`Score`，方法 `Clone`、`GetMetadata`、`SetMetadata`、`String`。
+- `Document`：`ID`、`PageContent`、`Metadata`、`Embedding`、`Score`，方法 `Clone`（复制 `Metadata` 内嵌套的 map 与切片，指针与结构体仍共享）、`GetMetadata`、`SetMetadata`、`String`。
 - `RetrievalSource`：`Reference`、`ID`、`Source`、`Score`，标识实际送入模型的资料，不代表已核验引用。
 
 ## 其他类型
