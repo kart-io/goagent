@@ -64,9 +64,8 @@ func DefaultTelemetryConfig() *TelemetryConfig {
 		TraceEndpoint:   "localhost:4317",
 		TraceSampleRate: 1.0,
 		TraceInsecure:   true,
-		ResourceAttributes: map[string]string{
-			"deployment.environment": "development",
-		},
+		// 不预置 deployment.environment：自定义属性后写，会盖掉宿主改过的 Environment。
+		ResourceAttributes: map[string]string{},
 	}
 }
 
