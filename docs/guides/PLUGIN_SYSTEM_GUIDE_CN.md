@@ -48,6 +48,7 @@ agent, err := builder.Build(ctx, spec)
 - `Compose` 要求 Host 已启动；先调用所选插件的 `Contribute` 并校验（工具、提示词片段、提示词上下文、中间件重名，提示词片段或上下文缺少 Name，循环钩子缺少 `Spec.Name`，nil 钩子），全部通过后才返回合成的 `builder.Spec`，不修改 `hostSpec`。`Only(names...)` 选择插件；`Dispatch(cfg)` 把插件工具统一经一个 Dispatcher 包装，持久运行必须使用。`ExcludeTools`、`RemoveHook`（完整名 `plugin/<插件名>/<钩子名>`）与 `RemoveMiddleware` 从合成结果中去掉所选插件的个别贡献，任一名字未命中（包括空串）都返回 `KindNotFound`。
 - 插件循环钩子改名为 `plugin/<名称>/<Spec.Name>`，版本为 `<插件版本>[/<Spec.Version>]`。PreStep 与 ToolFilter 的日志按执行顺序记录该阶段全部钩子的 `Name@Version`，因此增删或调整含这类钩子的插件、改变 `Only` 选择或注册顺序、升级任一这类插件的版本（含补丁版本）、宿主增删这类钩子，都会使在途持久运行以 `operation intent or attempt policy changed` 失败；须先排空在途运行再做这些变更。
 - 插件与宿主同时提供同一阶段的钩子时：`RequestHooks`、`ResponseHooks` 中插件钩子全部先于宿主钩子，由宿主最后改写；`RequestErrors`、`TurnStopping` 取第一个决定，宿主钩子全部先被询问。这四个阶段里插件钩子的 `Spec.Priority` 只决定插件之间的先后。`PreSteps`、`ToolFilters` 仍按 `Priority` 与宿主混排（相同时插件在前），因为其顺序写入持久意图；宿主钩子须最后执行时要设最大的 `Priority`。宿主中间件排在插件之后：`OnBefore` 最后执行，而 `OnAfter` 逆序，宿主先执行、插件最后处理输出。
+- 宿主的提示词片段或提示词上下文与插件的同名时，宿主的取代插件的；插件之间同名仍报错。
 - 所有插件的 `RequestErrors` 合并后注册一次，恢复次数取各插件 `MaxRecoveries` 的最大值；仅当 `hostSpec.Loop.MaxRequestRecoveries` 为 0 且所选插件提供了 `RequestErrors` 时生效（全为 0 时不恢复）；宿主设置的正值始终优先。
 - `Host` 不可重入：插件不得在 `Start`/`Stop` 中调用同一 Host 的 `Start`/`Stop`（会死锁）。多个 goroutine 可同时对同一 Host 调用 `Compose`，插件的 `Contribute` 须并发安全；`Compose` 不得与 `Host.Stop` 并发。
 

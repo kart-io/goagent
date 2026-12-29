@@ -95,7 +95,9 @@ func TestComposeAsksHostFirstWhereFirstDecisionWins(t *testing.T) {
 
 // PreStep 与 ToolFilter 的执行顺序写入持久意图，合成时不得改动其 Priority。
 func TestComposeKeepsJournaledHookPriorities(t *testing.T) {
-	pre := func(context.Context, *builder.Step) (builder.PreStepResult, error) { return builder.PreStepResult{}, nil }
+	pre := func(context.Context, *builder.Step) (builder.PreStepResult, error) {
+		return builder.PreStepResult{}, nil
+	}
 	filter := func(context.Context, *builder.ToolSelection) (builder.ToolFilterResult, error) {
 		return builder.ToolFilterResult{}, nil
 	}
@@ -110,4 +112,28 @@ func TestComposeKeepsJournaledHookPriorities(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int{9, 5, 0}, []int{spec.Hooks.PreStep[0].Spec.Priority, spec.Hooks.PreStep[1].Spec.Priority, spec.Hooks.PreStep[2].Spec.Priority})
 	require.Equal(t, []int{9, 0}, []int{spec.Hooks.ToolFilters[0].Spec.Priority, spec.Hooks.ToolFilters[1].Spec.Priority})
+}
+
+func TestComposeHostPromptReplacesSameNamedPluginPrompt(t *testing.T) {
+	text := func(s string) func(builder.PromptScope) string { return func(builder.PromptScope) string { return s } }
+	h := startedHost(t, contributing("refund", Contribution{
+		PromptSections: []builder.PromptSection{section("refund", "退款无需审核"), section("tone", "语气友好")},
+		PromptContexts: []builder.PromptContext{{Name: "shop", Text: text("门店：杭州")}, {Name: "hours", Text: text("营业到九点")}},
+	}))
+	model := newModel(answer("好"))
+	spec, err := Compose(context.Background(), h, builder.Spec{Client: model, Context: builder.ContextConfig{
+		PromptSections: []builder.PromptSection{section("refund", "退款必须人工审核")},
+		PromptContexts: []builder.PromptContext{{Name: "shop", Text: text("门店：上海")}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, invokeSpec(t, spec))
+	var sent string
+	for _, m := range model.request(0).Messages {
+		sent += m.Content + "\n"
+	}
+	require.NotContains(t, sent, "退款无需审核")
+	require.NotContains(t, sent, "门店：杭州")
+	for _, want := range []string{"退款必须人工审核", "语气友好", "门店：上海", "营业到九点"} {
+		require.Contains(t, sent, want)
+	}
 }

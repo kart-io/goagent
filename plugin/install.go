@@ -100,6 +100,7 @@ func RemoveMiddleware(names ...string) ComposeOption {
 // PreStep and ToolFilters keep plain Spec.Priority order across plugins and
 // host (ties run plugins first), because that order is part of the durable
 // intent; a host hook that must run last there needs the highest Priority.
+// A host prompt section or context replaces the plugin one of the same name.
 // Host middleware is registered after plugin middleware: its OnBefore runs
 // last, and its OnAfter, which runs in reverse order, runs first.
 func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...ComposeOption) (builder.Spec, error) {
@@ -348,6 +349,13 @@ func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []
 	return out
 }
 
+// withoutHostNamed 去掉与宿主同名的插件片段，由宿主的片段取代。
+func withoutHostNamed[T any](contributed, host []T, name func(T) string) []T {
+	return slices.DeleteFunc(slices.Clone(contributed), func(c T) bool {
+		return slices.ContainsFunc(host, func(h T) bool { return name(h) == name(c) })
+	})
+}
+
 func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map[string]bool) ([]interfaces.Tool, error) {
 	var all []interfaces.Tool
 	for _, c := range cs {
@@ -420,8 +428,8 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 	// 调整会使在途运行无法恢复，因此保持 Priority 原样。
 	out.Middleware = slices.Concat(mws, host.Middleware)
 	out.Context.Offloads = slices.Concat(offloads, host.Context.Offloads)
-	out.Context.PromptSections = slices.Concat(sections, host.Context.PromptSections)
-	out.Context.PromptContexts = slices.Concat(contexts, host.Context.PromptContexts)
+	out.Context.PromptSections = slices.Concat(withoutHostNamed(sections, host.Context.PromptSections, func(s builder.PromptSection) string { return s.Name }), host.Context.PromptSections)
+	out.Context.PromptContexts = slices.Concat(withoutHostNamed(contexts, host.Context.PromptContexts, func(c builder.PromptContext) string { return c.Name }), host.Context.PromptContexts)
 	out.Hooks.PreStep = slices.Concat(preSteps, host.Hooks.PreStep)
 	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
 	out.Hooks.RequestHooks = slices.Concat(yieldToHost(requestHooks, host.Hooks.RequestHooks, true), host.Hooks.RequestHooks)
