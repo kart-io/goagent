@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,4 +252,42 @@ func TestListModelsReportsProviderError(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, providerErr.StatusCode)
 	require.Equal(t, 2*time.Second, providerErr.RetryAfter)
 	require.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
+}
+
+type deadlineTripper struct{ calls atomic.Int32 }
+
+func (d *deadlineTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	d.calls.Add(1)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+// 传输层不是 *http.Transport 时，http.Client 的超时可能以裸的 context.DeadlineExceeded 返回，不能当作调用方取消。
+func TestDeepSeekBareClientTimeoutIsRetryable(t *testing.T) {
+	bare := &url.Error{Op: "Post", URL: "http://模型网关/embeddings", Err: context.DeadlineExceeded}
+
+	err := clientTimeout(context.Background(), bare)
+	pe := &agentllm.ProviderError{Err: err}
+	require.True(t, pe.Retryable())
+	require.Equal(t, agentErrors.KindTimeout, pe.ErrorKind())
+	require.Equal(t, agentllm.ReasonNetwork, agentllm.ClassifyError(pe).Reason)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, bare.Error(), err.Error())
+
+	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+	require.False(t, (&agentllm.ProviderError{Err: clientTimeout(expired, bare)}).Retryable(), "调用方截止时间到期不重试")
+	require.Same(t, io.EOF, clientTimeout(context.Background(), io.EOF), "其他错误原样返回")
+}
+
+func TestDeepSeekEmbedCallerDeadlineIsNotRetried(t *testing.T) {
+	tripper := &deadlineTripper{}
+	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL("http://127.0.0.1:1"), agentllm.WithEmbeddingRetries(3), agentllm.WithHTTPClient(&http.Client{Transport: tripper}))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = client.Embed(ctx, "你好")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, agentllm.ReasonCanceled, agentllm.ClassifyError(err).Reason)
+	require.EqualValues(t, 1, tripper.calls.Load())
 }

@@ -86,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 修复（`llm`、`codec`、`media/image`）
 
-- **断流与超时可重试**：拨号超时、HTTP 客户端超时不再当作取消；Anthropic 流在结束原因之前断开时归为可重试的断流。启用了 `RetryTransient` 或 `WithEmbeddingRetries` 的宿主会看到重试（`llm-r2-01`、`llm-r2-04`）。
+- **断流与超时可重试**：拨号超时、HTTP 客户端超时不再当作取消（含 DeepSeek 向量请求经自定义或共享传输层时偶发的误判）；Anthropic 流在结束原因之前断开时归为可重试的断流。启用了 `RetryTransient` 或 `WithEmbeddingRetries` 的宿主会看到重试（`llm-r2-01`、`llm-r2-04`）。
 - **模型调用**：Gemini 中断的末帧保留文本与结束原因；DeepSeek 收到非 SSE 响应时报告真实原因，`Embed` 接受带尾斜杠的 BaseURL；`ListModels` 失败返回 `*llm.ProviderError`（`llm-r2-08`、`10`、`12`，`llm-11`）。
 - **生图**：空图片与超限响应明确报错，错误正文不再截断半个字符，Google 密钥不随跨主机重定向发出（`media-02`、`03`、`04`、`05`）。
 - **JSON**：`UseNumber` 写入已有指针，`DecodeNext` 保留调用方的解码钩子，`Strict` 能读回 `,string` 时长与时长键（`codec-12`、`07`、`08`）。

@@ -170,7 +170,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint, model string, 
 			SetBody(payload).
 			Post(url)
 		if err != nil {
-			return nil, wrapProviderError(p.ProviderName(), model, &agentllm.ProviderError{Err: err})
+			return nil, wrapProviderError(p.ProviderName(), model, &agentllm.ProviderError{Err: clientTimeout(ctx, err)})
 		}
 
 		if !resp.IsSuccess() {
