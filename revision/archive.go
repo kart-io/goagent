@@ -76,7 +76,7 @@ func mkdirAllSync(dir string) error {
 }
 
 func syncPath(path string) error {
-	dir, err := os.Open(path)
+	dir, err := os.Open(path) // #nosec G304 -- 只打开归档根目录及其上级目录做 fsync
 	if err != nil {
 		return err
 	}
