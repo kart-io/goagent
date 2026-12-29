@@ -206,7 +206,7 @@ func (s slogRestyLogger) log(level slog.Level, format string, v []interface{}) {
 		return
 	}
 	redactRestyArgs(v)
-	msg := urlToken.ReplaceAllStringFunc(fmt.Sprintf(format, v...), agentErrors.RedactURL)
+	msg := redactText(fmt.Sprintf(format, v...))
 	logger.Log(ctx, level, msg, "component", "httpclient")
 }
 
@@ -216,10 +216,18 @@ func redactRestyArgs(v []interface{}) {
 		case error:
 			v[i] = agentErrors.RedactURLError(a)
 		case string:
-			v[i] = urlToken.ReplaceAllStringFunc(a, agentErrors.RedactURL)
+			v[i] = redactText(a)
 		}
 	}
 }
+
+func redactText(s string) string {
+	return urlToken.ReplaceAllStringFunc(requestLine.ReplaceAllString(s, "$1$2"), agentErrors.RedactURL)
+}
+
+// requestLine 匹配 resty 调试日志的请求行 "GET  /v1?key=x  HTTP/1.1"。query 原文可含引号、尖括号和空格，
+// 不能靠字符集判断结尾，须整段删到协议版本之前。
+var requestLine = regexp.MustCompile(`(?m)^(\S+  [^?\n]*)\?.*(  HTTP/\S+)$`)
 
 // maskSecretHeaders 遮蔽 Debug 日志中的凭据头；resty 传入的是请求/响应头的副本，不影响实际请求。
 func maskSecretHeaders(h http.Header) {
@@ -233,7 +241,7 @@ func maskSecretHeaders(h http.Header) {
 	}
 }
 
-// urlToken 匹配文本中的绝对 URL 与带 query 或 fragment 的请求 URI（如 resty 调试日志的 "GET  /v1?key=x  HTTP/1.1"）。
+// urlToken 匹配文本中的绝对 URL 与带 query 或 fragment 的请求 URI。
 var urlToken = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+|/[^\s"'<>]*[?#][^\s"'<>]*`)
 
 // R 返回一个新的请求

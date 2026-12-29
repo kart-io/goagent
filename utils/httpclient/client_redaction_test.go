@@ -73,3 +73,19 @@ func TestDefaultRestyLoggerUsesSlogAndRedactsURL(t *testing.T) {
 		}
 	}
 }
+
+func TestRestyDebugLogRedactsQueryWithSpecialCharacters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	for _, query := range []string{`q="a"&key=APISECRET`, `q=it's&key=APISECRET`, `q=a<b&key=APISECRET`, `q=a b&key=APISECRET`, `q=a?b  c&key=APISECRET`} {
+		c := NewClient(&Config{Timeout: 5 * time.Second, Debug: true})
+		var buf bytes.Buffer
+		c.resty.SetLogger(newSlogRestyLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+		if _, err := c.R().Get(srv.URL + "/v1/models?" + query); err != nil {
+			t.Fatal(err)
+		}
+		if out := buf.String(); strings.Contains(out, "APISECRET") || !strings.Contains(out, "GET  /v1/models  HTTP/1.1") {
+			t.Errorf("query %s 的请求行应只保留路径：%s", query, out)
+		}
+	}
+}
