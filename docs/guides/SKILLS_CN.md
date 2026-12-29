@@ -59,7 +59,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 ## 内存来源、子集与自定义上限
 
 - `skills.DiscoverFS(ctx, fsys, source, opts)` 从通用 `fs.FS`（如 `embed.FS`、`os.Root.FS()`）发现 `<name>/SKILL.md`，
-  `source` 仅用于 `Metadata.Source`。是否跟随符号链接由 `fsys` 决定：`embed.FS` 没有符号链接，`os.Root.FS()` 受根目录约束，
+  `source` 原样用于 `Metadata.Source`，可以是 `embed://builtin` 这样的 URL。是否跟随符号链接由 `fsys` 决定：`embed.FS` 没有符号链接，`os.Root.FS()` 受根目录约束，
   `os.DirFS` 不设边界，传入前由调用方负责。路径仍经同样的斜线相对路径检查；`DiscoverFS` 不持有句柄，`fsys` 归调用方。
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` 与 `Discover` 行为相同，但可调整 `DiscoverOptions` 的防滥用上限：
   `MaxFileBytes`（单个 SKILL.md 与引用文件）、`MaxTotalBytes`（一次发现读取的 SKILL.md 总字节，默认不限）、

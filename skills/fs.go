@@ -13,7 +13,8 @@ import (
 
 // DiscoverFS is Discover for a generic fs.FS whose top-level directories are
 // skills (<name>/SKILL.md), such as an embed.FS or os.Root.FS(). source labels
-// the origin in Metadata.Source ("<source>/<name>/SKILL.md").
+// the origin in Metadata.Source ("<source>/<name>/SKILL.md") and is used
+// verbatim, so it may be a URL such as "embed://builtin".
 //
 // Whether symbolic links are followed is decided by fsys, not by this
 // package: embed.FS has none, os.Root.FS() confines them to the root, while
@@ -42,7 +43,14 @@ type fsSource struct {
 	label string
 }
 
-func (s *fsSource) sourcePath(skill string) string { return path.Join(s.label, skill, ManifestFile) }
+// sourcePath 不用 path.Join 拼接标签：标签可以是 URL，Clean 会把其中的 // 合并。
+func (s *fsSource) sourcePath(skill string) string {
+	label := s.label
+	if label != "" && !strings.HasSuffix(label, "/") {
+		label += "/"
+	}
+	return label + path.Join(skill, ManifestFile)
+}
 
 func (s *fsSource) resolve(name string) (string, error) {
 	full := path.Join(s.dir, name)

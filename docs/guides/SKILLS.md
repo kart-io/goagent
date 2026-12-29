@@ -59,7 +59,7 @@ to update the body, Discover again and close the old Catalog after its existing 
 ## In-Memory Sources, Subsets, and Custom Limits
 
 - `skills.DiscoverFS(ctx, fsys, source, opts)` discovers `<name>/SKILL.md` from a generic `fs.FS` (such as `embed.FS` or `os.Root.FS()`);
-  `source` is only used for `Metadata.Source`. Whether symbolic links are followed is decided by `fsys`: `embed.FS` has no symbolic links, `os.Root.FS()` is confined to the root directory,
+  `source` is used verbatim for `Metadata.Source` and may be a URL such as `embed://builtin`. Whether symbolic links are followed is decided by `fsys`: `embed.FS` has no symbolic links, `os.Root.FS()` is confined to the root directory,
   and `os.DirFS` sets no boundary, which the caller is responsible for before passing it in. Paths still go through the same slash-separated relative path checks; `DiscoverFS` does not hold handles, and `fsys` belongs to the caller.
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` behaves the same as `Discover`, but lets you adjust the anti-abuse limits in `DiscoverOptions`:
   `MaxFileBytes` (a single SKILL.md and referenced files), `MaxTotalBytes` (total SKILL.md bytes read in one discovery, unlimited by default),

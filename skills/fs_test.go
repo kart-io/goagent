@@ -332,3 +332,14 @@ func TestDiscoverFSReadsDirectoriesReturnedInBatches(t *testing.T) {
 	_, err = skills.DiscoverFS(context.Background(), fsys, "内置", skills.DiscoverOptions{MaxFiles: 1})
 	require.ErrorContains(t, err, "entry limit exceeded")
 }
+
+func TestDiscoverFSKeepsSourceLabelVerbatim(t *testing.T) {
+	fsys := fstest.MapFS{"refund/SKILL.md": skillFile("refund", "退款", "正文")}
+	for label, want := range map[string]string{
+		"embed://builtin": "embed://builtin/refund/SKILL.md",
+		"内置/":             "内置/refund/SKILL.md",
+		"":                "refund/SKILL.md",
+	} {
+		require.Equal(t, want, discoverFS(t, fsys, label).List()[0].Source)
+	}
+}
