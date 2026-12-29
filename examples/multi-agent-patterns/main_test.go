@@ -35,7 +35,43 @@ func (w *lockedWriter) String() string {
 	return w.buf.String()
 }
 
-// 示例离线运行：每个场景都应写出完成标记。不能只依赖 ctx 超时，图会等节点关闭流，不响应取消的节点会让调用挂住。
+// demoOutput 是模型回复固定时各场景的完整输出；只看完成标记发现不了评审、合并或审批的结果错误。
+const demoOutput = `  [triage] refund
+  [refund] 已登记退款
+  [triage] logistics
+  [logistics] 已催促承运商
+  [triage] FINISH
+S1 完成
+  [write] 退款已处理。
+  [review] REJECT 缺少到账时间
+  [write] 退款已处理，预计 3 个工作日到账。
+  [review] PASS
+S2 完成
+  [kb] 七天无理由退货
+  [order] A1 已签收
+  [shipping] 签收于 11-01
+  [answer] 可在 11-08 前申请退货
+S3 完成
+  等待审核：{"amount_cents":80000,"order_id":"A1","reason":"金额超过 500 元"}
+  [triage] refund
+  [refund] 已退款，回执 receipt-refund-A1，审核人 finance:li
+  [triage] FINISH
+S5 完成
+  [supervisor] 已为您退回重复扣款，并请按指引重置密码
+S7 完成
+  [triage] 退款（原因：重复扣款）
+  [human] 已转人工，交接上下文含 1 轮记录
+S9 完成
+  [extract] 订单 A1，退款
+  [write] 退款已处理。
+  [review] REJECT 缺少到账时间
+  [write] 退款已处理，3 个工作日到账。
+  [review] PASS
+  [compliance] 合规
+组合流程 完成
+`
+
+// 示例离线运行：每个场景的结果都应与固定输出一致。不能只依赖 ctx 超时，图会等节点关闭流，不响应取消的节点会让调用挂住。
 func TestMultiAgentPatternsDemo(t *testing.T) {
 	out := &lockedWriter{}
 	done := make(chan error, 1)
@@ -46,9 +82,7 @@ func TestMultiAgentPatternsDemo(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("示例未在 30 秒内结束：\n%s", out.String())
 	}
-	for _, marker := range []string{"S1 完成", "S2 完成", "S3 完成", "S5 完成", "S7 完成", "S9 完成", "组合流程 完成"} {
-		require.Contains(t, out.String(), marker+"\n")
-	}
+	require.Equal(t, demoOutput, out.String())
 }
 
 // refundRun 用给定提议执行一次退款成员的持久运行；resume 用同一次运行提交审核输入。
