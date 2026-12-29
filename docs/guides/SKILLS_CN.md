@@ -46,7 +46,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 
 - Discover 只扫描传入的目录句柄中的 `<name>/SKILL.md`，不选择默认目录或解释 `~`。
 - 调用方决定来源顺序。多个目录按参数顺序处理，同名保留第一个；单个目录内按名称排序。
-- 无 SKILL.md 的目录被跳过。格式错误、名字不匹配或不可读的技能使整次发现失败，包含被覆盖的技能。
+- 无 SKILL.md 的目录被跳过；SKILL.md 是悬空链接不算没有，按不可读报错（`DiscoverFS` 需要 `fsys` 实现 `fs.ReadLinkFS` 才能识别）。格式错误、名字不匹配或不可读的技能使整次发现失败，包含被覆盖的技能。
 - 来源目录仅被借用到 Discover 返回；调用方负责关闭。Catalog 自己持有每个已选技能的子目录句柄，失败时清理，成功时由调用方 Close。
 - List 返回独立副本。Close 可重复调用，之后仍可 List 查看元数据，但 Load/ReadReference 返回 `fs.ErrClosed`。未知技能支持 `errors.Is(err, fs.ErrNotExist)`。
 - Source 是发现时的 SKILL.md 路径，仅用于追踪，不能用它重新打开文件代替 Catalog 的受限读取。

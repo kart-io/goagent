@@ -201,3 +201,23 @@ func TestCatalogFileAndTraversalLimits(t *testing.T) {
 	_, err = skills.Discover(context.Background(), openRoot(t, base))
 	require.ErrorContains(t, err, "byte limit")
 }
+
+// SKILL.md 指向不存在的文件是配置错误，不能当成没有 SKILL.md 而让后面来源的同名技能顶替。
+func TestDiscoverRejectsDanglingManifestLink(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	dir := filepath.Join(first, "deploy")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(first, "没有说明的目录"), 0o700))
+	require.NoError(t, os.Symlink("SKILL.v2.md", filepath.Join(dir, skills.ManifestFile)))
+	writeSkill(t, second, "deploy", "旧版发布流程", "正文")
+	a, b := openRoot(t, first), openRoot(t, second)
+
+	_, err := skills.Discover(context.Background(), a, b)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.ErrorContains(t, err, filepath.Join("deploy", skills.ManifestFile))
+	_, err = skills.DiscoverFS(context.Background(), a.FS(), "本地", skills.DiscoverOptions{})
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	require.NoError(t, os.Remove(filepath.Join(dir, skills.ManifestFile)))
+	require.Equal(t, "旧版发布流程", discover(t, a, b).List()[0].Description, "确实没有 SKILL.md 的目录仍被跳过")
+}

@@ -107,6 +107,9 @@ func (o DiscoverOptions) resolve() (l limits, err error) {
 	return l, nil
 }
 
+// errNoSkill 表示目录中确实没有 SKILL.md，该目录被跳过。
+var errNoSkill = agenterrors.New(agenterrors.KindNotFound, "no SKILL.md")
+
 type entry struct {
 	skill Skill
 	src   source
@@ -133,7 +136,8 @@ type Catalog struct {
 
 // Discover 扫描调用方已授权并打开的目录中的 <name>/SKILL.md。
 // 来源顺序由调用方决定，同名时保留第一个；各目录内按名称排序。
-// 不递归发现技能，不跟随技能目录本身的符号链接，无 SKILL.md 的目录被跳过。
+// 不递归发现技能，不跟随技能目录本身的符号链接，无 SKILL.md 的目录被跳过，
+// SKILL.md 是悬空链接时报错。
 // 错误的技能会使整个发现失败（包括被覆盖的技能），并关闭已获取的句柄。
 // roots 仅被借用到函数返回，调用方仍须关闭它们。成功后 Catalog 持有独立的
 // 子目录句柄，必须 Close；目录被重命名或原路径被替换不会重定向后续读取。
@@ -182,7 +186,7 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 				continue
 			}
 			s, dir, err := discoverSkill(parent, child.Name(), l, &totalLeft)
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, errNoSkill) {
 				continue
 			}
 			if err != nil {
@@ -209,6 +213,9 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 
 func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Skill, src source, err error) {
 	src, err = parent.openChild(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Skill{}, nil, errNoSkill // 列出目录之后被删除
+	}
 	if err != nil {
 		return Skill{}, nil, err
 	}
@@ -219,6 +226,13 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 		}
 	}()
 	data, err := src.readFile(ManifestFile, min(l.docBytes, *totalLeft))
+	if errors.Is(err, fs.ErrNotExist) {
+		// 悬空链接同样报不存在，按没有 SKILL.md 跳过会让后面来源的同名技能顶替它。
+		if _, lerr := src.lstat(ManifestFile); errors.Is(lerr, fs.ErrNotExist) {
+			return Skill{}, src, errNoSkill
+		}
+		return Skill{}, src, fmt.Errorf("skill %s is listed but cannot be read: %w", parent.sourcePath(name), err)
+	}
 	if err != nil {
 		return Skill{}, src, err
 	}
@@ -366,6 +380,8 @@ func (c *Catalog) Close() error {
 type source interface {
 	readDir(name string, remaining *int) ([]fs.DirEntry, error)
 	readFile(name string, limit int64) ([]byte, error)
+	// lstat describes name itself without following a symbolic link.
+	lstat(name string) (fs.FileInfo, error)
 	openChild(name string) (source, error)
 	sourcePath(skill string) string
 	close() error
@@ -389,6 +405,10 @@ func (r *rootSource) openChild(name string) (source, error) {
 		return nil, err
 	}
 	return &rootSource{root: child}, nil
+}
+
+func (r *rootSource) lstat(name string) (fs.FileInfo, error) {
+	return r.root.Lstat(filepath.FromSlash(name))
 }
 
 func (r *rootSource) readFile(name string, limit int64) (_ []byte, err error) {

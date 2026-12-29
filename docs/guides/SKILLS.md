@@ -46,7 +46,7 @@ After passing the YAML type and budget checks above, unknown extension fields ar
 
 - Discover only scans `<name>/SKILL.md` in the directory handles passed in; it does not choose default directories or interpret `~`.
 - The caller decides the source order. Multiple directories are processed in argument order and the first one with a given name wins; within a single directory, skills are sorted by name.
-- Directories without a SKILL.md are skipped. A malformed, name-mismatched, or unreadable skill fails the whole discovery, including skills that would be overridden.
+- Directories without a SKILL.md are skipped. A SKILL.md that is a dangling link does not count as missing and is reported as unreadable (`DiscoverFS` can only tell when `fsys` implements `fs.ReadLinkFS`). A malformed, name-mismatched, or unreadable skill fails the whole discovery, including skills that would be overridden.
 - Source directories are only borrowed until Discover returns; the caller is responsible for closing them. The Catalog holds its own subdirectory handle for each selected skill, cleans them up on failure, and on success the caller Closes it.
 - List returns independent copies. Close can be called repeatedly; afterwards List still shows metadata, but Load/ReadReference return `fs.ErrClosed`. Unknown skills support `errors.Is(err, fs.ErrNotExist)`.
 - Source is the SKILL.md path at discovery time and is only for tracing; it must not be used to reopen the file instead of the Catalog's restricted reads.

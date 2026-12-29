@@ -24,6 +24,10 @@ import (
 // the two. The returned Catalog holds no
 // handles beyond fsys itself, which the caller keeps ownership of; Close
 // only marks the Catalog closed.
+//
+// A SKILL.md that is a dangling link is an error, as in Discover, if fsys
+// implements fs.ReadLinkFS; otherwise the directory looks like one without a
+// SKILL.md and is skipped.
 func DiscoverFS(ctx context.Context, fsys fs.FS, source string, opts DiscoverOptions) (*Catalog, error) {
 	if fsys == nil {
 		return nil, agenterrors.New(agenterrors.KindInvalidConfig, "nil skill source fs")
@@ -92,6 +96,14 @@ func (s *fsSource) readFile(name string, limit int64) (_ []byte, err error) {
 		return nil, err
 	}
 	return readLimited(f, info, limit)
+}
+
+func (s *fsSource) lstat(name string) (fs.FileInfo, error) {
+	full, err := s.resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return fs.Lstat(s.fsys, full)
 }
 
 func (s *fsSource) openChild(name string) (source, error) {
