@@ -443,7 +443,7 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 		// 版本不符或已损坏的记录无法按主体局部过滤，直接清空该租户会话记录。旧代际已读不到，
 		// 改以当前时刻的纳秒数为代际：它大于任何逐一递增得到的旧值，审批中的调用据此发现授权已被撤销。
 		// wallclock: 只作为足够大的代际起点，此后仍逐一递增。
-		return p.saveGrantRecord(ctx, id, grantRecord{RevokeGen: uint64(time.Now().UnixNano())}) //nolint:gosec
+		return p.saveGrantRecord(ctx, id, grantRecord{RevokeGen: uint64(time.Now().UnixNano())})
 	}
 	rec.RevokeGen++
 	if hasFilter && (principal.Subject != "" || len(principal.DelegationChain) > 0) {
