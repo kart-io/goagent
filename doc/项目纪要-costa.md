@@ -10,6 +10,7 @@
 - ❓ 待确认：goagent-contrib 适配 v0.85.0（`durable/pgstore` 编译不过）；CHANGELOG 归档分支 `changelog/v0.85.0` 待走 PR 合入 master；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 18:06:42] v0.85.0 后续修复｜背景：用户回复“继续修复”，此前建议先适配 contrib、再处理 CHANGELOG 归档｜结论：先让 goagent-contrib 适配 v0.85.0 并开 PR，再为 `changelog/v0.85.0` 开 PR；两者的合并、打标签仍须用户当次许可｜来源：用户
 - [12-29-2026 17:42:20] PR #87 已合并｜背景：合并前 #86 的 Test 随机失败，查明是 `TestOffloadedResultsSurviveFollowup` 未等第一轮开始就追加消息，属用例竞态，已修（`991a927c`）并等 CI 全绿｜结论：合并提交 `a682b9de`，#85、#86 随之标为已合并；自动发版以 master CI 通过为前提；句柄类用例追加消息前须先门控住当前轮次｜来源：用户许可，AI 执行
 - [12-29-2026 17:21:01] 许可合并 PR #87｜背景：#87 含 #85、#86 全部提交，已说明合并会自动发版｜结论：CI 全部通过后合并 #87，随后关闭 #85、#86；`llm-01` 真实密钥验证与 contrib 适配未获指示，暂不做｜来源：用户（回复“1”）
 - [12-29-2026 17:20:17] 遗留项单开 PR、CI 失败不得先当偶发｜背景：CI 只在目标为 master/develop 的 PR 上运行；#86 的 Test 因覆盖率门禁失败，contracts 因 DeepSeek 超时用例偶发失败，后者查明是产品缺陷（`http.Client` 经包装传输层时双计时器竞争，超时被误判为调用方取消，不重试）｜结论：`fix/deferred` 直接向 master 开 PR，包含 #86 全部提交；推送前本地须加跑 `scripts/check_coverage.sh` 与 `scripts/provider_regression.sh`；偶发失败先查错误链再下结论，不改用例绕过｜来源：AI
