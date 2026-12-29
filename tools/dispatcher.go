@@ -29,10 +29,10 @@ type DispatchConfig struct {
 	// MaxAttempts bounds explicit resume attempts for a journaled CallID.
 	// Default 3. No retries occur inside a single Invoke.
 	// Tools that do not declare a DurableOperationPolicy rerun failed and
-	// interrupted calls on resume; an interrupted call may already have taken
-	// effect, so non-idempotent tools (sending email, placing orders, etc.)
-	// should declare Reconcile, or leave RetryInterrupted unset and let the
-	// host handle them.
+	// interrupted calls on resume only when the host confirms them ReadOnly in
+	// MetadataOverrides; other calls may already have taken effect, so they
+	// fail closed until a ReconcilableTool, a declared policy or the host
+	// settles them.
 	//
 	// The default of 3 is kept rather than becoming "0 = no resume": it is
 	// recorded in each call's journal, so changing it would fail policy checks
