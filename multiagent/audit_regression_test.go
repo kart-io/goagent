@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -352,4 +353,44 @@ func TestHandoffCycleEscalatesToTopLevelCaller(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ht[0].Invoke(memoryBudget(t), &interfaces.ToolInput{Args: args})
 	require.ErrorIs(t, err, ErrHandoffEscalated)
+}
+
+// 吊销授权耗尽自己的时限后，环境清理仍有独立的时限。
+func TestIsolateMemberCleanupStepsHaveOwnDeadline(t *testing.T) {
+	var revokeDeadline, envDeadline time.Time
+	_, cleanup, err := IsolateMember(context.Background(), "refund", IsolationPolicy{
+		IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+			return ctx, func(ctx context.Context) error { envDeadline, _ = ctx.Deadline(); return ctx.Err() }, nil
+		},
+		RevokeGrants: func(ctx context.Context) error {
+			revokeDeadline, _ = ctx.Deadline()
+			time.Sleep(20 * time.Millisecond)
+			return nil
+		},
+	}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	require.NoError(t, cleanup(context.Background()))
+	require.False(t, revokeDeadline.IsZero())
+	require.GreaterOrEqual(t, envDeadline.Sub(revokeDeadline), 20*time.Millisecond, "环境清理沿用了吊销授权剩下的时限")
+}
+
+// IsolateEnv 可能先创建授权再失败，此时仍要吊销，且只作用于成员自己的委托链。
+func TestIsolateMemberRevokesGrantsWhenIsolateEnvFails(t *testing.T) {
+	envErr, revokeErr := errors.New("创建沙箱失败"), errors.New("吊销失败")
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "alice"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	var chains [][]string
+	_, _, err = IsolateMember(ctx, "refund", IsolationPolicy{
+		RevokeGrants: func(ctx context.Context) error {
+			p, _ := interfaces.PrincipalFrom(ctx)
+			chains = append(chains, p.DelegationChain)
+			return revokeErr
+		},
+		IsolateEnv: func(context.Context) (context.Context, func(context.Context) error, error) {
+			return nil, nil, envErr
+		},
+	}, interfaces.AuthorityScope{})
+	require.ErrorIs(t, err, envErr)
+	require.ErrorIs(t, err, revokeErr)
+	require.Equal(t, [][]string{{"refund"}}, chains)
 }
