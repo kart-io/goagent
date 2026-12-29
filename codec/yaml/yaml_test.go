@@ -147,3 +147,14 @@ func TestUnmarshalRejectsDuplicateKeyThroughAlias(t *testing.T) {
 		require.ErrorContains(t, Unmarshal([]byte(src), &v), `"城市" already defined`, src)
 	}
 }
+
+// 仿 1:30、12:30:45 的字符串在 YAML 1.1 读取方中是六十进制数。
+func TestMarshalQuotesSexagesimalStrings(t *testing.T) {
+	in := map[string]string{"a": "12:30:45", "b": "1:30", "c": "-1:30.5", "d": "10:99", "e": "网址:80"}
+	data, err := Marshal(in)
+	require.NoError(t, err)
+	require.Equal(t, "a: \"12:30:45\"\nb: \"1:30\"\nc: \"-1:30.5\"\nd: 10:99\ne: 网址:80\n", string(data))
+	var out map[string]string
+	require.NoError(t, Unmarshal(data, &out))
+	require.Equal(t, in, out)
+}

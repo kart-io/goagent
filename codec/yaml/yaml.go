@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -227,12 +228,15 @@ func jsonNode(r io.Reader) (*yamlv3.Node, error) {
 func stringNode(value string) *yamlv3.Node {
 	n := &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: value}
 	// 编码器会把含制表符的多行文本写成块标量，制表符落在缩进位置后无法再解析；
-	// 不加引号的 << 会被读作合并键；y、no、on 等在 YAML 1.1 读取方（如 PyYAML、yaml.v2）中是布尔值。
-	if strings.Contains(value, "\t") || value == "<<" || yaml11Bool[value] {
+	// 不加引号的 << 会被读作合并键；y、no、on 等在 YAML 1.1 读取方（如 PyYAML、yaml.v2）中是布尔值，
+	// 1:30、12:30:45 是六十进制数。
+	if strings.Contains(value, "\t") || value == "<<" || yaml11Bool[value] || yaml11Base60.MatchString(value) {
 		n.Style = yamlv3.DoubleQuotedStyle
 	}
 	return n
 }
+
+var yaml11Base60 = regexp.MustCompile(`^[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$`)
 
 var yaml11Bool = map[string]bool{}
 
