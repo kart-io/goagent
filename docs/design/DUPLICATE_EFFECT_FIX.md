@@ -1,6 +1,6 @@
 # 重复副作用与回滚越界修复：实现技术方案
 
-状态：**已确认，执行中**（12-29-2026）。补丁已在 v0.84.0（`6b514eb3`）的仓库副本上验证，以 PR 中的代码为准。
+状态：**已实现，待合并**（12-29-2026，PR #85）。补丁已在 v0.84.0（`6b514eb3`）的仓库副本上验证，以 PR 中的代码为准。
 依据：[第二轮合并报告](../reviews/BUG_HUNT_R2_REPORT.md)。覆盖 7 条 P1：`workflow-01`、`tools-01`、`multiagent-02`、`mcp-02`、`mcp-06`、`a2a-02`、`harness-01`。
 
 ## 1. 目标与范围
@@ -67,11 +67,11 @@
 
 一个 PR，每个任务一个提交，并带上 v0.84.0 的 CHANGELOG 归档（不单独开 PR）：
 
-- [ ] 先改第 6 节列出的对应文档
-- [ ] `git apply --include='*_test.go' <补丁>`，确认测试失败（任务 3、4、5 因引用新标识符而编译失败）
-- [ ] `git apply --exclude='*_test.go' <补丁>`，确认测试通过
-- [ ] `go test -race ./...`、`golangci-lint run ./...`、`bash scripts/verify_imports.sh`、`bash scripts/check_api_compat.sh`
-- [ ] 提交并推送
+- [x] 先改第 6 节列出的对应文档
+- [x] `git apply --include='*_test.go' <补丁>`，确认测试失败（任务 3、4、5 因引用新标识符而编译失败）
+- [x] `git apply --exclude='*_test.go' <补丁>`，确认测试通过
+- [x] `go test -race ./...`、`golangci-lint run ./...`、`bash scripts/verify_imports.sh`、`bash scripts/check_api_compat.sh`
+- [x] 提交并推送
 
 合并会触发自动发版，合并前须再次取得许可。因为宿主可见的行为有变化，建议标题用 `fix!:`，发 v0.85.0。
 
@@ -87,7 +87,7 @@
 | 等待人工的任务变多 | 设了 `RetryFailed` 的远端写操作，断线后不再自动重试 | 这是修复目的。对端幂等时由宿主设 `RetryInterrupted`；CHANGELOG 写明 |
 | 对端把确定没执行的失败报成内部错误 | 多一次人工核对 | 宁可多核对，不重复执行；明确拒绝的错误仍可重试 |
 | 迟到成功时 PostHook 在 ctx 结束后运行 | 取消后最多再等 `DurableCompletionSaveTimeout` | 限时执行。跳过它会把未脱敏的结果落盘 |
-| 迟到成功时 PostHook 失败 | 结果不落盘 | 返回错误含 ctx 错误，记为中断，须先核对。由代码推断，未单独测试 |
+| 迟到成功时 PostHook 失败 | 结果不落盘 | 返回错误含 ctx 错误，记为中断，须先核对，不落盘未脱敏的结果；已有测试 |
 | 日志故障时运行停下 | 过去模型可能继续 | 恢复后重新进入内层记录；`management` 首次仍报 `failed/execution`，本次不改 |
 | 不再交还 MCP 旧检查点 | 依赖它重试的宿主取不到 `InputRequiredError` | 仅限结果未知；用户拒绝、未发送、明确拒绝时照旧交还 |
 | `Revert` 核对后、写入前路径又被替换 | 仍可能写到别处 | 与 `LocalFS` 现有限制相同，文档已说明不防并发篡改 |
@@ -120,4 +120,4 @@
 | API 兼容检查 | 稳定包相对 v0.84.0 无不兼容变更 |
 | 依次应用补丁 | 每步之后 `go build ./...` 与相关包 `go vet` 通过 |
 
-未验证：真实 MCP/A2A 服务；A2A 的 gRPC 与 REST 传输（分类由 SDK 源码推断，测试只覆盖 JSON-RPC）；`CancelTask` 的响应丢失；仓库内其他独立 Go 模块。
+未验证：真实 MCP/A2A 服务；A2A 的 gRPC 与 REST 传输（分类由 SDK 源码推断，测试只覆盖 JSON-RPC）；仓库内其他独立 Go 模块。
