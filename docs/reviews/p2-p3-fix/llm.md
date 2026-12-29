@@ -70,7 +70,7 @@
 2. **llm-r2-06（P2，推迟）**：Anthropic SDK 会读取 `ANTHROPIC_CUSTOM_HEADERS`，并把头发给显式配置的第三方端点。
    - 选项 A（建议）：加 `option.WithoutEnvironmentDefaults()`；依赖该环境变量的宿主须改用 `WithCustomHeaders`。实施前要确认它还会关掉哪些环境默认值。
    - 选项 B：补文档，认可 SDK 行为。
-3. **llm-01（不计数）**：空工具结果发给 OpenAI、DeepSeek 时，tool 消息缺 `content` 字段，已在当前代码复现请求体。须对真实服务实测是否返回 400；若是，应按 P1 修。
+3. **llm-01（不计数，已在 PR #89 修复）**：发送前为缺 `content` 的 tool 消息补空字符串，未对真实服务实测。首轮分析：空工具结果发给 OpenAI、DeepSeek 时，tool 消息缺 `content` 字段，已在当前代码复现请求体。须对真实服务实测是否返回 400；若是，应按 P1 修。
 4. **codec-04 残留**：`!!binary` 的内容解码后恰好也是合法 base64 时（如 `YWJjZA==`），解到 `[]byte` 字段仍会再解一次，得到错误字节。完整修复要新增导出符号或让 codec/yaml 直接依赖 json/v2，代价大于问题；已写明 `[]byte` 字段应直接写 base64 字符串。仓库内没有非测试调用方。
 5. **codec-02 残留**：多个嵌入结构体含同名字段时，全部赋值，而 JSON 规则是都忽略；已写进注释。
 6. **无 Done 就关闭的流**：ctx 未结束时 ReadAll 仍视为成功，`llm/stream_writer_test.go` 固定了该用法，未改。

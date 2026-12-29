@@ -13,9 +13,9 @@
 | builder-04 | P3 | 已修 | 执行已成功时，释放临时作用域失败只记警告 | 2d3ea1da | 已完成的执行返回“清理失败” |
 | builder-05 / r2-09 | P3 | 已修 | ReturnDirect 与 Offload 校验识别类型化 nil 工具 | ccf8b468 | Build 空指针 panic |
 | builder-06 / r2-10 | P3 | 已修 | 快照 `ModelCache` 与 `TurnMigration` | 7579f320 | 构建后改配置，已有 Agent 不再写原缓存 |
-| builder-07 | P3 | 推迟 | 修复须改哈希输入 | — | 两种温度配置的 ThresholdHash 相同 |
+| builder-07 | P3 | 已修（后续，PR #89） | 阈值哈希的输入加 `TemperatureSet`，不兼容旧指纹 | 3fdcb192 | 两种温度配置的 ThresholdHash 相同 |
 | builder-r2-05 | P3 | 已修 | FailOpen 钩子出错时丢弃返回值（TurnStopping、RequestError） | 82d8b229 | 模型被多调用一次；应报错却成功 |
-| builder-r2-06 | P3 | 推迟 | 精确修复须改持久记录 | — | 账本 unknown=1，而 usage_complete=true |
+| builder-r2-06 | P3 | 已修（后续，PR #89） | 已有输出的失败尝试与中断后重发记入持久回合记录，`usage_complete=false` | 3fdcb192 | 账本 unknown=1，而 usage_complete=true |
 | builder-r2-08 | P3 | 已修 | 替换请求前先登记失败尝试的用量，出错即停 | fd654031 | “替换消息”子用例应报错，得到 nil |
 | builder-r2-11 | P3 | 改文档 | 更正为“实例忙时立即返回 KindConflict，不排队” | 769849a3（注释折行随 bd3a6cc5） | 文档写 Timeout 含排队时间，与代码和 QUICKSTART 不符 |
 | builder-r2-13 | P3 | 已修 | 不可比较的会话存储类型改报 KindInvalidConfig | 53e2611b | panic: comparing uncomparable type |
@@ -39,14 +39,18 @@
 
 ## 2. 需拍板或推迟
 
-### builder-07：迁移指纹遗漏 `TemperatureSet`
+### builder-07：迁移指纹遗漏 `TemperatureSet`（已在 PR #89 修复）
+
+- 实际改法：用户决定不考虑旧数据，按 A 改。以下为首轮分析。
 
 - 问题：“未设置温度”与“显式 0”指纹相同，只允许改措辞的 `TurnMigration` 会放过这一变化。
 - 选项：A 直接把 `TemperatureSet` 加入阈值哈希，会使升级前已存的指纹全部不匹配；B 另加带版本的指纹字段，旧记录按旧规则比较；C 保持现状。
 - 建议：B，与下一次持久格式变更一起做。
 - 理由：改哈希输入属于停手范围；触发面窄，仅限配置了 `TurnMigration` 且温度在这两种状态间切换。
 
-### builder-r2-06：`usage_complete` 未计失败的重试
+### builder-r2-06：`usage_complete` 未计失败的重试（已在 PR #89 修复）
+
+- 实际改法：按 A 改；没有任何输出的失败（429、连接失败）不影响完整性。以下为首轮分析。
 
 - 问题：失败尝试没有用量报告时，结果仍标 `usage_complete=true`。
 - 选项：A 在持久轮次记录中保存失败尝试的用量状态，恢复时结果一致；B 只要发生重试就标为不完整；C 保持现状，由宿主查根预算账本的 unknown。

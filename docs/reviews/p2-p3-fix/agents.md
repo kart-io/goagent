@@ -11,7 +11,7 @@
 | multiagent-01 | P2 | 已修 | `ErrOperationIntentChanged` 直接上抛，不转成成员失败交给模型 | `062b4342` | 子用例“持久操作意图已变化”失败：`propagates` 返回 false |
 | multiagent-r2-07 | P2 | 已修 | `ErrWaitNotResumable` 直接上抛 | `062b4342` | 子用例“等待不可恢复”失败：`propagates` 返回 false |
 | multiagent-r2-02 | P2 | 已修（有残留，见 2.5） | `IsolatedStep` 的节点已给出最终结果时，之后取消也保留 | `1e49d824` | 三个子用例报“已完成的扣款被重复执行” |
-| multiagent-r2-03 | P2 | 部分修复，其余推迟（见 2.4） | 节点可用 `Identity.SessionID` 声明自己的会话；默认仍沿用图会话，后果写进文档 | `ddd4936a` | `Agent 实例已绑定会话 "会话-退款"，不能切换到会话 "图会话"` |
+| multiagent-r2-03 | P2 | 已修（后续，待合并，见 2.4） | 首轮：节点可用 `Identity.SessionID` 声明自己的会话；后续：默认使用独立会话 | `ddd4936a`，分支 `fix/agent-step-session` | `Agent 实例已绑定会话 "会话-退款"，不能切换到会话 "图会话"` |
 | multiagent-r2-04 | P2 | 已修 | `ErrHandoffEscalated` 逐层上抛 | `5174b701` | `Expected error with "handoff escalated" in chain but got nil` |
 | multiagent-03 | P2 | 已修 | 吊销时把委托链追加到本节点，只清本节点的授权 | `a4f7c646` | 吊销时委托链为 nil，应为 `[analyst]` |
 | multiagent-04 | P3 | 已修 | 解码时拒绝 `delegated_scope` 的未知字段，参数错误列出可用字段；schema 不变 | `844603e9` | 传 `allowedTools` 时返回 nil 错误，成员以未收窄的范围运行 |
@@ -22,7 +22,7 @@
 
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 |---|---|---|---|---|---|
-| mcp-03 | P2 | 推迟（见 2.2） | 只写明 `WithDurableInput` 须经 Dispatcher 调用 | `e15e8c82` | 未改代码。审核复现 `TestBHKeyCollision`：第二次相同调用没有发到远端却报成功 |
+| mcp-03 | P2 | 已修（后续，PR #89，见 2.2） | 每次操作执行按工具名计数，子操作键含调用序号 | `3fdcb192` | 审核复现 `TestBHKeyCollision`：第二次相同调用没有发到远端却报成功 |
 | mcp-r2-01 | P2 | 推迟（见 2.3） | 只写明外发身份变化会使恢复被拒 | `e15e8c82` | 未改代码。见审核报告的复现 |
 | mcp-04 | P2 | 已修 | 响应含空输入请求时返回 `ErrEffectUnknown` | `14b21257` | nil pointer panic |
 | mcp-05（r2-03） | P3 | 已修 | 错误没有文本时，取内嵌资源文本或结构化内容 | `0a5a2e79` | `MCP tool pay: no error message` |
@@ -92,7 +92,9 @@
 - 选项：a) 保留实现，改 `interfaces/tool.go` 与 `tools/dispatcher.go` 两处 godoc；b) 按 godoc 清除。
 - 建议：a。b 改变安全默认值。
 
-### 2.2 mcp-03：持久输入的子操作键只含轮次
+### 2.2 mcp-03：持久输入的子操作键只含轮次（已在 PR #89 修复）
+
+实际改法见 `docs/design/P2_P3_FIX.md` 4.1，不兼容旧键。以下为首轮分析。
 
 - 问题：同一外层操作里直接 `Invoke` 两次，第二次会命中第一次的记录；不同工具会报意图冲突。经 Dispatcher 调用不受影响。
 - 选项：a) 键加工具名与调用 ID，并兼容旧键；b) 检测到同一操作内重复直接 `Invoke` 时报错；c) 保持文档限制（现状）。
@@ -104,7 +106,9 @@
 - 选项：a) 从意图中去掉角色等易变字段，配合 `MigrateIntent`；b) 沿用 A2A 口径，但身份不符时不作废等待，换回原身份后可恢复。
 - 建议：b。它不改哈希输入，但要改等待的失效规则，可能涉及 `core/durable`，未做验证。
 
-### 2.4 multiagent-r2-03：AgentStep 默认是否使用独立会话
+### 2.4 multiagent-r2-03：AgentStep 默认是否使用独立会话（已改，分支 `fix/agent-step-session`，待合并）
+
+用户决定按 a 改，实际改法见 `docs/design/P2_P3_FIX.md` 4.2。影响 1 已由用例证实：只改默认会话时，兄弟节点的写入从拒绝变为允许；加跨节点标记后恢复拒绝。以下为首轮分析。
 
 - 已做：节点可以声明自己的会话。
 - 未做：默认仍共用图会话。改默认有三个影响：
