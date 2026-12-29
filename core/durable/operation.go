@@ -96,7 +96,10 @@ type OperationPolicy struct {
 	// that stops because an inner operation needs host attention keeps the
 	// record pending without consuming an attempt and is always re-entered, so
 	// that the host's conclusion reaches the inner record; the inner records
-	// are journaled under derived keys and replay instead of rerunning.
+	// are journaled under derived keys and replay instead of rerunning. When
+	// that re-entry is itself interrupted, a Resumable operation stays pending
+	// in the same way; any other operation may already have moved past the inner
+	// record to an effect of its own and becomes an ordinary interrupted record.
 	Resumable bool `json:"resumable"`
 	// RetryInterrupted allows rerunning an interrupted operation within
 	// MaxAttempts: one whose record is stuck in pending (process crash), failed
@@ -357,6 +360,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "durable: 已绑定 Journal Store 但缺少 ExecutionKey（请使用 execution.Scope.Bind 或 durable.WithExecutionKey）")
 	}
 	replayOnly, _ := ctx.Value(replayOnlyContext{}).(bool)
+	reentry := false // Resumable 的外层正从内层待处理中重入：全部效果都在内层记录里，再次中断仍可重入。
 	// 执行体的 ctx 必须在拿到锁之后从锁 ctx 派生，否则收不到租约丢失的取消。
 	childOf := func(base context.Context) context.Context {
 		if key != "" {
@@ -467,11 +471,15 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		if record.Status != "waiting" && !nested {
 			record.Attempts++
 		}
+		reentry = nested && policy.Resumable
 	} else {
 		record = &OperationRecord{ID: id, Key: key, InputHash: inputHash, MaxAttempts: policy.MaxAttempts, ParentKey: parentKey}
 		record.Attempts++
 	}
 	record.Status, record.FailureKind, record.Value, record.Continuation = "pending", "ambiguous", json.RawMessage(`null`), nil
+	if reentry {
+		record.FailureKind = nestedAttentionKind
+	}
 	save := func(saveCtx context.Context) error { return saveOperation(saveCtx, store, storageID, record) }
 	if err = save(ctx); err != nil {
 		return record, journalError(ctx, err)
@@ -529,6 +537,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 			next.FailureKind = "effect_unknown"
 			// 只返回分类错误：外层据此判断是内层待处理，而不是把结果未知记到自己身上。
 			callErr = &OperationError{ID: id, Kind: "effect_unknown", ParentKey: parentKey}
+		} else if reentry && next.FailureKind != "execution" {
+			next.Status, next.FailureKind = "pending", nestedAttentionKind
 		}
 	}
 	// Persist cancellation/failure evidence with a bounded independent context.
