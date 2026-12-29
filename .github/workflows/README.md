@@ -63,18 +63,14 @@ git push origin master
 
 **Trigger**: Push tags matching `v*.*.*` (usually triggered by auto-tag workflow)
 
-**Purpose**: Automated release creation and distribution
+**Purpose**: Automated release creation
 
 **Actions**:
 - Verify that the tagged commit is on `master` and has a successful CI push run (`scripts/check_release_commit.sh`); otherwise fail before testing or creating a release
 - Run full test suite
 - Verify import layering
-- Build binaries for:
-  - Linux (AMD64, ARM64)
-  - macOS (AMD64, ARM64/Apple Silicon)
-  - Windows (AMD64)
-- Generate SHA256 checksums
-- Create GitHub Release with binaries and release notes
+- Check that the core packages compile
+- Create GitHub Release with release notes (GoAgent is a library: no binaries or checksums are attached)
 - Ask proxy.golang.org to fetch the module (best effort, `continue-on-error`)
 
 **Usage (Automatic)**:
@@ -176,7 +172,7 @@ Go to Actions → Nightly Build → Run workflow
 3. **Automatic release**:
    - Auto-tag workflow analyzes commits
    - Creates appropriate version tag (v1.x.x)
-   - Release workflow builds and publishes
+   - Release workflow re-runs the tests and creates the GitHub Release
 
 4. **Monitor**:
    - Check [Actions](https://github.com/kart-io/goagent/actions)
@@ -323,7 +319,7 @@ make fmt
 make test
 
 # Verify imports
-./verify_imports.sh
+./scripts/verify_imports.sh
 
 # Run linter, or the read-only combined check (gofmt -l, vet, lint)
 make lint
@@ -375,7 +371,7 @@ go tool cover -html=coverage.out
 Fix the import structure:
 ```bash
 # Check violations
-./verify_imports.sh
+./scripts/verify_imports.sh
 
 # See ARCHITECTURE.md for layer rules
 ```
