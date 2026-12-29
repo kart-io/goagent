@@ -274,3 +274,11 @@ func TestNightlyRerunsOnlyFailedPackages(t *testing.T) {
 		t.Fatalf("gotestsum 参数：\n%s", log)
 	}
 }
+
+func TestNightlyIssueTracksMasterOnly(t *testing.T) {
+	for _, name := range []string{"Notify on failure", "Close issue on success"} {
+		if cond := findStep(t, "nightly.yml", "nightly", name).If; !strings.Contains(cond, "github.ref == 'refs/heads/master'") {
+			t.Errorf("%s 未限定 master：%s", name, cond)
+		}
+	}
+}

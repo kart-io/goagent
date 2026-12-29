@@ -140,8 +140,8 @@ Tests, coverage, import layering, formatting and lint run in `ci.yml`, which als
 - Run full test suite
 - Execute benchmarks
 - Check for dependency updates
-- Upload artifacts (benchmarks, coverage)
-- Create issue on failure
+- Upload artifacts (benchmark results, test report)
+- Open an issue on failure and close it on success (`master` runs only)
 
 **Manual Trigger**:
 Go to Actions → Nightly Build → Run workflow

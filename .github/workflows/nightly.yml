@@ -105,7 +105,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Notify on failure
-        if: failure()
+        # 该 issue 只反映 master；在其他分支手动运行不开也不关。
+        if: failure() && github.ref == 'refs/heads/master'
         uses: actions/github-script@v7
         with:
           script: |
@@ -147,7 +148,7 @@ jobs:
             }
 
       - name: Close issue on success
-        if: success()
+        if: success() && github.ref == 'refs/heads/master'
         uses: actions/github-script@v7
         with:
           script: |
