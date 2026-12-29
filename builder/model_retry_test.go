@@ -280,3 +280,31 @@ func TestRequestErrorInDurableToolLoop(t *testing.T) {
 	require.True(t, errors.As(err, &pe), "原始失败仍可识别")
 	require.Equal(t, 1, model.calls)
 }
+
+// 失败尝试的用量登记出错时停止本步：原样重试与替换消息都不再发出下一次请求。
+func TestRequestErrorStopsWhenUsageRecordFails(t *testing.T) {
+	for name, replan := range map[string]bool{"原样重试": false, "替换消息": true} {
+		t.Run(name, func(t *testing.T) {
+			c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 5})
+			require.NoError(t, err)
+			m := newScriptModel(
+				step{run: func(_ context.Context, send func(*llm.StreamChunk) bool) {
+					send(&llm.StreamChunk{Usage: &llm.Usage{TotalTokens: -1}})
+					send(&llm.StreamChunk{Error: unavailable(503, 0), Done: true})
+				}},
+				answer("不应发出"))
+			hook := HookRule[RequestErrorHook]{Spec: testSpec("恢复决策", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+				d := RequestErrorDecision{Action: RequestRetry}
+				if replan {
+					d.Messages = f.Messages
+				}
+				return d, nil
+			}}
+			a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4, MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{hook}}}))
+			require.NoError(t, err)
+			_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "订单到哪了")
+			require.Error(t, err)
+			require.Equal(t, 1, m.count())
+		})
+	}
+}

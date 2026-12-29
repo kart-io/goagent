@@ -211,10 +211,13 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 				if durable.HasJournal(ctx) {
 					return turn, n - 1, errors.Join(err, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
 				}
-				return turn, n - 1, &replanRequest{decision: decision, err: err}
 			}
+			// 本次尝试的用量先登记：登记失败即停止，原样重试与替换请求一致。
 			if e := recordUsage(n-1, turn, false); e != nil {
 				return turn, n - 1, errors.Join(err, e)
+			}
+			if decision.Messages != nil || decision.Client != nil {
+				return turn, n - 1, &replanRequest{decision: decision, err: err}
 			}
 			if decision.Delay > 0 {
 				timer := time.NewTimer(decision.Delay)
