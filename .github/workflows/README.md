@@ -37,9 +37,9 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 **Supported Commit Types**:
 - `feat:` → MINOR version bump (v1.0.0 → v1.1.0)
 - `fix:`, `perf:`, `refactor:` → PATCH version bump (v1.0.0 → v1.0.1)
-- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x
+- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x. From v2 on, the module path in `go.mod` must already end in the matching `/vN`; otherwise the job fails before tagging, because Go cannot use such a version
 - `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` and non-conventional messages → no release
-- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
+- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` or `### Breaking change` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
 - Only stable tags (`vX.Y.Z`) count as releases and as the base for the next version. A pre-release tag such as `v1.0.0-rc.1` does neither.
 
 **Usage (Automatic)**:
@@ -63,18 +63,14 @@ git push origin master
 
 **Trigger**: Push tags matching `v*.*.*` (usually triggered by auto-tag workflow)
 
-**Purpose**: Automated release creation and distribution
+**Purpose**: Automated release creation
 
 **Actions**:
 - Verify that the tagged commit is on `master` and has a successful CI push run (`scripts/check_release_commit.sh`); otherwise fail before testing or creating a release
 - Run full test suite
 - Verify import layering
-- Build binaries for:
-  - Linux (AMD64, ARM64)
-  - macOS (AMD64, ARM64/Apple Silicon)
-  - Windows (AMD64)
-- Generate SHA256 checksums
-- Create GitHub Release with binaries and release notes
+- Check that the core packages compile
+- Create GitHub Release with release notes (GoAgent is a library: no binaries or checksums are attached)
 - Ask proxy.golang.org to fetch the module (best effort, `continue-on-error`)
 
 **Usage (Automatic)**:
@@ -140,8 +136,8 @@ Tests, coverage, import layering, formatting and lint run in `ci.yml`, which als
 - Run full test suite
 - Execute benchmarks
 - Check for dependency updates
-- Upload artifacts (benchmarks, coverage)
-- Create issue on failure
+- Upload artifacts (benchmark results, test report)
+- Open an issue on failure and close it on success (`master` runs only)
 
 **Manual Trigger**:
 Go to Actions → Nightly Build → Run workflow
@@ -176,7 +172,7 @@ Go to Actions → Nightly Build → Run workflow
 3. **Automatic release**:
    - Auto-tag workflow analyzes commits
    - Creates appropriate version tag (v1.x.x)
-   - Release workflow builds and publishes
+   - Release workflow re-runs the tests and creates the GitHub Release
 
 4. **Monitor**:
    - Check [Actions](https://github.com/kart-io/goagent/actions)
@@ -236,7 +232,7 @@ The following secrets should be configured in repository settings:
 push master ──> CI (Test / Lint / Build)
                    │ completed
                    ▼
-        auto-tag (workflow_run, concurrency group "auto-tag", no cancel)
+        auto-tag (workflow_run, concurrency group "auto-tag", queue: max, no cancel)
                    │
          gate job: success? push? master? same repo?   ── no ──> end (nothing released)
                    │ yes
@@ -258,10 +254,10 @@ Design decisions:
 - The tag is bound to `workflow_run.head_sha`, the commit CI actually tested, never to "whatever master is now".
 - Stale SHA strategy: skip when `head_sha` is not the master tip. The newer commit has its own CI run, whose success triggers a release covering `last tag..that commit`, so no change is lost and no untested range is tagged.
 - Changelog archive: the tag always points at the CI-verified commit. `master` rejects pushes from the workflow bot, so after tagging the job commits the finalized `CHANGELOG.md` to branch `changelog/<tag>` and puts a "create PR" link in the run summary; a maintainer opens and merges that PR promptly. If the next release happens first, its notes repeat the unarchived entries, and its archive files both releases' entries under the newer version. The job does not open the PR itself: CI on PRs created with `GITHUB_TOKEN` waits for manual approval, so it saves no step and needs an extra write permission.
-- Archive check: entries added to `[Unreleased]` after the tag can be merged into the released section without a conflict, which would drop them from the next release notes. The required Lint job runs `scripts/check_changelog_archive.sh` on pull requests and on master pushes: a version section new in the change must have the same headings and number of entries as at its tag (wording may be corrected). If it fails on the archive PR, merge `master` into the branch and move the newer entries back to `[Unreleased]`. If it fails after the merge, fix the section with a follow-up PR: only that push fails, later pushes do not re-check an existing section. Release notes come from the version section, or from `[Unreleased]` at the tag when that section does not exist yet.
+- Archive check: entries added to `[Unreleased]` after the tag can be merged into the released section without a conflict, which would drop them from the next release notes. The required Lint job runs `scripts/check_changelog_archive.sh` on pull requests and on master pushes: a version section new in the change (on a push, all commits of that push) must have the same headings and number of entries as at its tag (wording may be corrected). If it fails on the archive PR, merge `master` into the branch and move the newer entries back to `[Unreleased]`. If it fails after the merge, fix the section with a follow-up PR: only that push fails, later pushes do not re-check an existing section. Release notes come from the version section, or from `[Unreleased]` at the tag when that section does not exist yet.
 - Failure after tagging: "Re-run failed jobs" finds the existing tag on the commit and only dispatches the release and archives the changelog, without bumping again. A full re-run is skipped by the gate; in that case run `gh workflow run release.yml --ref <tag>`.
 - No loops: pushes made with `GITHUB_TOKEN` trigger no CI and no `workflow_run`. Even with a PAT, a run whose `head_sha` is already contained in a stable tag is skipped.
-- `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run, otherwise the job fails.
+- `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run on `master`, otherwise the job fails.
 
 | Scenario | Result |
 |----------|--------|
@@ -270,8 +266,9 @@ Design decisions:
 | CI cancelled | same, no tag |
 | Old commit's CI finishes after a newer push | `head_sha != tip`, skipped; the newer commit's CI releases the whole range |
 | Release dispatch fails after the tag is pushed, failed job re-run | same tag reused: release dispatched, changelog archived, no second version |
-| Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs; the second sees the stable tag containing the SHA and skips |
+| Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs and keeps all of them queued (`queue: max`), so a late run for an old commit cannot replace the pending run for the tip; the second sees the stable tag containing the SHA and skips |
 | Tag for the calculated version already exists on another commit | job fails with an error, needs manual handling |
+| Module path suffix in `go.mod` does not match the calculated major version | job fails before tagging; change the path, or dispatch manually with a smaller bump |
 | Manual dispatch | needs master, an ancestor SHA with a successful CI push run; otherwise fails. Bump `none` skips |
 | Calculated bump is `none` (no releasable commits) | skipped, no tag |
 | Failed job re-run after a newer release already contains the commit | skipped, no lower version is tagged |
@@ -322,7 +319,7 @@ make fmt
 make test
 
 # Verify imports
-./verify_imports.sh
+./scripts/verify_imports.sh
 
 # Run linter, or the read-only combined check (gofmt -l, vet, lint)
 make lint
@@ -374,7 +371,7 @@ go tool cover -html=coverage.out
 Fix the import structure:
 ```bash
 # Check violations
-./verify_imports.sh
+./scripts/verify_imports.sh
 
 # See ARCHITECTURE.md for layer rules
 ```

@@ -22,9 +22,9 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - 创建和命令使用 Idempotency-Key，记录按租户与 Subject 隔离：同一 Subject 内容相同复用原响应，内容不同拒绝；其他 Subject 用相同的键各自执行。修订更新采用 expected_revision。
 - 业务配置版本为不可变记录。发布影响新 Session，已有 Session 和 Fork 继续绑定原版本；这不属于软件旧接口兼容。
 - Agent 停用后拒绝新 Session（包括 Fork）和新 Task；重新启用后可重试先前被拒绝的请求。
-- 任务取消在生产者实际退出后确认。未知外部效果保持 attention，须提供可信核对证据，不能直接重新执行。
+- 任务取消在生产者实际退出后确认。未知外部效果保持 attention，须提供可信核对证据，不能直接重新执行：attention 任务的审批决定与带 `WaitID` 的续跑返回 `ErrManagementConflict`，此前已受理、尚未执行的转为 `conflict`。
 - 每条终态路径（直接取消、认领时取消、取消 Attention、worker 收尾、构建阻塞时取消）都在同一事务内释放会话、作废待决审批，并写恰好一条 `task.<state>` 投递（payload `{"task_id","state"}`）。
-- Attention 任务没有已接纳的恢复命令时可直接取消：转为 `canceled`，保留原 `ErrorKind` 与未决 `Operations`（不替宿主定案），审计记录取消人。已有恢复命令时仍由该命令先核对。模型请求中断引起的 attention 没有 `Operations`，无法核对，只能取消；`mcp/remote` 工具内层的远程调用（`mcp/call/N`，只执行一次）中断后同样产生没有 `Operations` 的 attention，只能取消。被取消的轮次在会话日志中被下一轮整轮遮蔽，后续任务的模型看不到它。
+- Attention 任务没有已接纳的恢复命令时可直接取消：转为 `canceled`，保留原 `ErrorKind` 与未决 `Operations`（不替宿主定案），审计记录取消人。已有恢复命令时仍由该命令先核对；该命令因权限不足、Agent 停用或缺少实现而阻塞（`permission_denied`、`agent_disabled`、`implementation_missing`）时不再等它，直接取消。模型请求中断引起的 attention 没有 `Operations`，无法核对，只能取消；`mcp/remote` 工具内层的远程调用（`mcp/call/N`，只执行一次）中断后同样产生没有 `Operations` 的 attention，只能取消。被取消的轮次在会话日志中被下一轮整轮遮蔽，后续任务的模型看不到它。
 
 ## 原生运行时的核对
 
@@ -34,16 +34,18 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - 宿主核对后以 `ResumeTask{ReconciliationRef}` 续跑。`Reconcile` 要求 `OperationRefs` 恰好覆盖本轮未决的工具调用，否则返回 `ErrManagementConflict`；通过后返回 `absent`，worker 带着结论调用 `Run`。结论对整组统一适用：`applied` 取工具 `Reconcile` 的成功结果，取不到时工具结果为 `operation was verified as applied; output unavailable`；`not_applied` 记为业务拒绝 `operation was not applied; call again if still needed`，不调用工具 `Reconcile`、不重跑。未列入的调用照常按策略执行。需要逐个给结论时，宿主应让写工具串行，使未决调用最多一项。
 - 子智能体（RunnableTool、Supervisor 成员）内层工具未决时，外层调用记录保持 pending、不消耗尝试次数；续跑时无论外层是否 `Resumable` 都重新进入，只回放内层已完成的步骤，核对结论直接作用于内层记录。
 - 运行报错的任务转为 `failed`：`ErrorKind` 为 `execution`；错误链含 `durable.ErrOperationIntentChanged`（版本、插件或宿主工具定义在本轮开始后变了，已完成的操作无法按原意图回放）时为 `intent_changed`，重试同一任务不会成功，只能重新提交。两种情况的原因都经 `Config.Report("run", err)` 交给宿主，任务记录只留 `ErrorKind`。
-- `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次进入 attention 时的未决操作。
-- 审批等待的 `Wait.Info` 带 `arguments`（工具调用参数），供审批人判断。
+- 运行开始前（取会话锁、读结果信封、`Inspect`）遇到暂时故障时不改变任务结果：命令转为 `blocked`（`ErrorKind` 为 `storage_unavailable`），按 `BuildRetryDelay` 重试，同一段持续故障经 `Config.Report("start", err)` 上报一次。权限错误、内容损坏等重试不会好转的错误，以及此前执行尚未核对时的普通构建错误，让任务停在 attention（`ErrorKind` 为 `outcome_unreadable`、`inspection_failed` 或 `start_failed`），原因同样经 `start` 上报；从未执行过的任务遇到确定性取锁错误或普通构建错误仍转为 `failed`。已请求取消的任务不再重试，依赖仍不可用时停在 attention，再次取消即可结束。
+- `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次执行后进入 attention 时的未决操作，那次没有可核对的操作时为空；运行开始前就停在 attention 的，保留原列表。
+- 审批等待的 `Wait.Info` 默认只带 `intent_hash`、`tool`、`reason` 与策略标识，不含工具调用参数；配置 `NativeFactory.RedactApprovalArgs` 后，才把该函数返回的脱敏结果写入 `arguments`，供审批人判断。
 - 审批必须经 DecideApproval；决定和续跑命令原子持久化，普通 ResumeTask 不能绕过审批。
+- 审批决定没有被运行时采纳（校验拒绝，图的 `ResumeHandler` 或 `WithBeforeApprove` 拒绝）时，续跑命令为 `conflict`/`validation_rejected`，任务仍为 `waiting_approval`，等待点带 `Rejected` 与 `Reason`；审批记录回到 `pending` 并记一条 `reopen` 审计，须重新决定。审批记录暂时读不到不算拒绝：命令转为 `blocked`（`storage_unavailable`）自动重试，原决定继续有效。
 - 输入续跑命令记下提交时等待点的纪元（`Command.WaitEpoch`）。回答被接受后运行再次停在同一等待点（ID 相同）时换新纪元，针对上一轮等待、尚未处理的输入命令判为 `conflict`，不会被新一轮等待消费；回答被校验拒绝时仍是同一轮，纪元不变。
 - JSON 使用 codec/json，精确保留数字并拒绝重复键；HTTP DTO 使用 Strict 规则，拒绝未知字段、非法 UTF-8 和不匹配大小写的字段名。
 - 查询只读取已存在的日志/用量证据，未知消耗保留未知；运行汇总不把查询页大小当作总量限制。
 
 ## 删除会话
 
-`Service.DeleteSession(ctx, actor, id)` 删除一个 Session、它的会话日志和会话命令，授权动作为 `session.delete`。删哪些会话由宿主决定，`Prune` 不删会话。以下情况返回 `ErrManagementConflict`：会话还有任务记录（已结束的任务由 `Prune` 在 `TaskRetention` 之后回收）、有待处理命令、或有尚未就绪的分叉；`Config.Sessions` 未实现 `session.Deleter` 时返回 `ErrManagementUnsupported`。
+`Service.DeleteSession(ctx, actor, id)` 删除一个 Session、它的会话日志和会话命令，授权动作为 `session.delete`。删哪些会话由宿主决定，`Prune` 不删会话。以下情况返回 `ErrManagementConflict`：会话还有任务记录（已结束的任务由 `Prune` 在 `TaskRetention` 之后回收）、有待处理命令、或有尚未就绪的分叉（停在 `attention` 的分叉重置后仍要读来源日志，先重置到就绪或删除它）；`Config.Sessions` 未实现 `session.Deleter` 时返回 `ErrManagementUnsupported`。
 
 删除分三步：先把会话标为 `deleting`（此后不再接收任务与分叉），再删日志，最后删管理记录。中途失败时会话停在 `deleting`，再次调用即完成。任务的持久快照按执行键存放，不在本接口范围内。
 
@@ -59,7 +61,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 - 限额类：`MaxPageSize`、`MaxPending`（按租户分页计数，到上限即停）、`ActorPending`（同一 Actor 的未完成任务数，超出时提交返回 `ErrManagementActorBusy`）、`MaxInputBytes`、`MaxOutputBytes`、`IdempotencyRetention`、`TaskRetention`、`AuditRetention`、`DeliveryMaxAttempts`，0 表示不限制或永不清理。保留期在写入时算出 `ExpiresAt`，改配置只影响新行。`PageSize` 为 0 时取 `constants.DefaultManagementPageSize`（50），`DeliveryTimeout` 为 0 时只受 ctx 约束。
 - 槽位分配：`KindWorkers`（`RunnerKind` → 槽数）在 `Workers` 之外为某类任务另留专用槽，该类任务先占专用槽，占满后再占共享槽；别的任务会提交并等待的那类任务（例如工具内部提交的子任务）应配专用槽，否则共享槽被等待方占满时双方都不前进。`ActorWorkers` 限制同一 Actor（租户 + Subject）同时占用的共享槽数，超出的任务留在队列，专用槽不计入；二者为 0 或 nil 表示不启用，负数报错。
-- 必需值：`Workers`、`PollInterval`、`OutboxPollInterval`、`PersistTimeout`、`DeliveryBackoffMax`、`BuildRetryDelay`，0 取同名 `Default*` 常量，负数报错。
+- 必需值：`Workers`、`PollInterval`、`OutboxPollInterval`、`PersistTimeout`、`DeliveryBackoffMax`、`BuildRetryDelay`，0 取同名 `Default*` 常量，负数报错。`PersistTimeout` 约束脱离取消的写入、`Inspect` 和会话锁等待，不约束 `Factory.Build`；执行结果在该时限内重试暂时性写失败，仍未写入时任务停在 attention（`outcome_unconfirmed`）。
 - 任务预算：`Config.DefaultTaskBudget` 与 `SubmitTaskRequest.Budget`（`MaxModelRequests`、`MaxToolCalls`、`MaxAgentCalls`、`Timeout`），0 表示不限，计入幂等哈希并随 Task 以 `management/v2` 持久化；`management/v1` 任务解码时把 `MaxAgentCalls` 补成 1000。远程调用方无法自带预算（httpapi、a2a、mcpserver 都丢弃客户端提交的预算），所以 `DefaultTaskBudget` 为零值时这三个入口构造报错；确需远程任务不限时设置 `Config.UnlimitedRemoteTaskBudget`。自建远程入口应在构造时调用 `Service.ValidateRemoteTaskBudget()`。
 - 入站请求大小（`httpapi`、`a2a`、`mcpserver` 的 `MaxInputBytes`）是防滥用上限：0 取 `constants.DefaultManagementMaxRequestBytes`（1 MiB），`UnlimitedRequestBytes` 显式取消。
 

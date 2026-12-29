@@ -93,7 +93,7 @@ type InvalidReason string
 const (
 	// ReasonSuperseded：被新事实否定或合并，SupersededBy 指向新记录。
 	ReasonSuperseded InvalidReason = "superseded"
-	// ReasonRewound：来源轮次被退回。
+	// ReasonRewound：来源轮次被退回；退回之前已被取代的保留 SupersededBy。
 	ReasonRewound InvalidReason = "rewound"
 	// ReasonExpired：TTL 到期或超出容量被淘汰。
 	ReasonExpired InvalidReason = "expired"

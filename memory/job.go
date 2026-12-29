@@ -43,11 +43,13 @@ type Job struct {
 	BlockedBudgetRootKey string `json:"blocked_budget_root_key,omitempty"`
 	// Scope 与 TurnSeq 取自轮次绑定（TurnMemory.Scope、Seq）：任务只写入登记时的作用域，
 	// 登记之后作用域内发生过遗忘（LastForgetSeq > TurnSeq）或遮蔽本轮消息的回退时丢弃，避免重新学回被遗忘或回退的内容。
-	Scope     string    `json:"scope,omitempty"`
-	TurnSeq   int64     `json:"turn_seq,omitzero"`
-	Status    JobStatus `json:"status"`
-	Attempts  int       `json:"attempts,omitzero"`
-	Error     string    `json:"error,omitempty"`
+	Scope    string    `json:"scope,omitempty"`
+	TurnSeq  int64     `json:"turn_seq,omitzero"`
+	Status   JobStatus `json:"status"`
+	Attempts int       `json:"attempts,omitzero"`
+	Error    string    `json:"error,omitempty"`
+	// RetryAt 之前 Worker 不重试失败过的任务；零值表示可立即处理。
+	RetryAt   time.Time `json:"retry_at,omitzero"`
 	CreatedAt time.Time `json:"created_at"`
 	// Stats 是完成时的写入统计，只有 JobDone 的任务有。
 	Stats JobStats `json:"stats,omitzero"`
@@ -87,7 +89,7 @@ func (m *Memory) Enqueue(ctx context.Context, j Job) error {
 	}
 	ns := slices.Clone(j.Namespace)
 	j.Namespace = ns
-	j.Status, j.Attempts, j.Error, j.CreatedAt = JobPending, 0, "", m.now()
+	j.Status, j.Attempts, j.Error, j.RetryAt, j.CreatedAt = JobPending, 0, "", time.Time{}, m.now()
 	// admit 返回实际登记的任务；原键或截断后的键已登记过时 ok 为 false。
 	admit := func(t *tx) (Job, bool) {
 		known := func(key string) bool {
@@ -130,7 +132,7 @@ func admitted(t *tx, j Job) Job {
 	if t.LastForgetSeq() > j.TurnSeq {
 		return j
 	}
-	cut, ok := markerCut(t.Markers.m, j.Session, j.TurnSeq, j.To)
+	cut, ok := markerCut(t.Markers.m, j.Session, j.TurnSeq, j.From, j.To)
 	switch {
 	case j.TurnSeq < t.MarkerHorizon() || ok && cut < j.From:
 		j.Status, j.Error = JobDropped, errJobStale.Error()
@@ -190,7 +192,12 @@ func hasPending(t *tx) bool {
 	return false
 }
 
-// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数，达到 JobAttempts、错误为 KindRejected 或 ErrSessionSchema 时为 failed；
+// retryDelay 是第 attempts 次失败之后的等待：1 秒起逐次翻倍，最多 5 分钟，避免短暂故障期间连续用完尝试次数。
+func retryDelay(attempts int) time.Duration {
+	return min(time.Second<<min(attempts-1, 9), 5*time.Minute)
+}
+
+// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数并按 retryDelay 延后重试，达到 JobAttempts、错误为 KindRejected 或 ErrSessionSchema 时为 failed；
 // 丢弃的为 dropped 并计入 DroppedJobs。任务已不是待处理（或作用域已切换）时不修改。标记任务结束不受 MaxStateBytes 限制。
 func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 	now := m.now()
@@ -223,6 +230,8 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 			// 业务拒绝（如模型按内容策略拒答）与日志 schema 不符对同一输入重试也不会成功。
 			if cur.Attempts >= m.cfg.JobAttempts || agentErrors.KindOf(result) == agentErrors.KindRejected || errors.Is(result, session.ErrSessionSchema) {
 				cur.Status = JobFailed
+			} else {
+				cur.RetryAt = now.Add(retryDelay(cur.Attempts))
 			}
 		}
 		cur.Error = result.Error()
@@ -257,6 +266,8 @@ const (
 	queueIndex queueReason = "index"
 	// queueErase：Forget 或 Rewound 提交之后等待 OnErase 擦除派生副本，维护重做到 Until。
 	queueErase queueReason = "erase"
+	// queueCompact：基础快照中还有已删除的内容，等待维护在 EraseWithin 到期后压缩并擦除旧槽位；之后没有写入的命名空间只能靠它按时擦除。
+	queueCompact queueReason = "compact"
 )
 
 // queueEntry 是 queue 分片中的一条登记。
@@ -353,8 +364,9 @@ func (m *Memory) queued(ctx context.Context) ([]queueEntry, error) {
 // ---- 维护（设计 4.3）----
 
 // Maintain 执行不需要模型的维护：清理 retiring（含 RetireGrace 到期后的再次清理）；移除非当前作用域的登记；
-// 处理"索引待清理"登记——先在 state 锁内移除登记再执行 Reindex(false)，期间提交的 Forget 会重新登记；
+// 处理"索引待清理"登记——执行 Reindex(false)，成功且期间没有影响索引的提交时在 state 锁内移除，失败时留给下一轮；
 // 处理擦除登记——调用 OnErase，到期且成功后在 state 锁内移除；
+// 处理压缩登记——基础快照中已删除的内容到 EraseWithin 时压缩并擦除旧槽位，擦除完成后移除；
 // 每 ReindexEvery 轮对有登记的命名空间执行 Reindex(false)，并回收超过 MemoryTombstoneRetention 的墓碑。
 // Worker 每轮先调用它；不运行 Worker 的部署须运行 RunMaintenance。各步的错误合并返回，不影响其余步骤。
 func (m *Memory) Maintain(ctx context.Context) error {
@@ -365,7 +377,7 @@ func (m *Memory) Maintain(ctx context.Context) error {
 		return errors.Join(append(errs, err)...)
 	}
 	periodic := m.maintenance.Add(1)%int64(m.cfg.ReindexEvery) == 0
-	reindex := map[string][]string{}
+	reindex, repair := map[string][]string{}, map[string]queueEntry{}
 	for _, e := range entries {
 		scope, err := m.currentScope(ctx, e.Namespace)
 		if err != nil {
@@ -380,18 +392,18 @@ func (m *Memory) Maintain(ctx context.Context) error {
 		case e.Reason == queueDerivations:
 			errs = append(errs, m.settle(ctx, e, hasPendingDerivations))
 		case e.Reason == queueIndex:
-			if m.cfg.Background == nil {
-				if err := m.settle(ctx, e, nil); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-			}
-			reindex[key] = e.Namespace
+			repair[key] = e
 		case e.Reason == queueErase:
 			errs = append(errs, m.maintainErase(ctx, e))
+		case e.Reason == queueCompact:
+			errs = append(errs, m.maintainCompact(ctx, e))
 		case periodic:
 			reindex[key] = e.Namespace
 		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(repair)) {
+		delete(reindex, key)
+		errs = append(errs, m.repairIndex(ctx, repair[key]))
 	}
 	for _, key := range slices.Sorted(maps.Keys(reindex)) {
 		errs = append(errs, m.Reindex(WithNamespace(ctx, reindex[key]...), false))

@@ -3,6 +3,7 @@ package utils
 import (
 	"errors"
 	"io"
+	"slices"
 	"sync"
 )
 
@@ -115,7 +116,8 @@ type MultiCloser struct {
 
 // NewMultiCloser 创建 MultiCloser
 func NewMultiCloser(closers ...io.Closer) *MultiCloser {
-	return &MultiCloser{closers: closers}
+	// 展开传入的切片可能还有余量，直接沿用会让 Add 覆盖其他持有者的元素。
+	return &MultiCloser{closers: slices.Clone(closers)}
 }
 
 // Add 添加 Closer

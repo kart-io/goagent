@@ -116,8 +116,14 @@ jobs:
             echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/$(git describe --tags --abbrev=0 HEAD^)...${GITHUB_REF_NAME}" >> release_notes.md
           fi
 
-          # Release 页面不解析仓库内相对链接，改写为指向该 tag 的完整地址
-          sed -i -E "s#\]\(([^)#:][^):]*)\)#](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/\1)#g" release_notes.md
+          # Release 页面不解析仓库内相对链接，改写为指向该 tag 的完整地址；围栏与行内代码（如 f[T](x)）原样保留。
+          BASE="https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}" perl -0777 -i -pe '
+            s{
+              (?: ^[ \t]*(`{3,}|~{3,})[^\n]*\n .*? (?: ^[ \t]*\1 | \z )
+                | (?<!`)(`+)(?!`) (?: (?!\n[ \t]*\n) . )+? (?<!`)\2(?!`)
+              ) (*SKIP)(*FAIL)
+              | \]\( ([^)\#:\n][^):\n]*) \)
+            }{]($ENV{BASE}/$3)}gmsx' release_notes.md
 
           cat release_notes.md
 

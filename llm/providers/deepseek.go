@@ -85,7 +85,7 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 		)},
 		client:  client,
 		apiKey:  base.Config.APIKey,
-		baseURL: base.Config.BaseURL,
+		baseURL: strings.TrimRight(base.Config.BaseURL, "/"),
 	}
 
 	return provider, nil
@@ -133,7 +133,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "invalid JSON")
 	}
 
-	if len(embedResp.Data) == 0 {
+	if len(embedResp.Data) == 0 || len(embedResp.Data[0].Embedding) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), embedModel, "no embeddings in response")
 	}
 
@@ -170,7 +170,7 @@ func (p *DeepSeekProvider) callAPI(ctx context.Context, endpoint, model string, 
 			SetBody(payload).
 			Post(url)
 		if err != nil {
-			return nil, wrapProviderError(p.ProviderName(), model, &agentllm.ProviderError{Err: err})
+			return nil, wrapProviderError(p.ProviderName(), model, &agentllm.ProviderError{Err: clientTimeout(ctx, err)})
 		}
 
 		if !resp.IsSuccess() {

@@ -67,3 +67,28 @@ func (m *Memory) maintainErase(ctx context.Context, e queueEntry) error {
 		return ok && cur.Until.After(e.Until)
 	})
 }
+
+// maintainCompact 处理当前作用域的压缩登记：head 达到压缩条件时压缩，已删除的内容从两个槽位都擦除之后注销。
+// 没拿到压缩锁或压缩期间又提交了删除时保留登记，由下一轮维护重试。
+func (m *Memory) maintainCompact(ctx context.Context, e queueEntry) error {
+	pending := func(ctx context.Context) (head, bool, error) {
+		h, err := loadHead(ctx, m.scoped(e.Namespace, e.Scope))
+		return h, !h.ErasePending.IsZero() || h.StaleSlot != nil, err
+	}
+	h, erasing, err := pending(ctx)
+	if err != nil {
+		return scopeRemoved(err)
+	}
+	if erasing {
+		if !m.needsCompaction(h) {
+			return nil
+		}
+		if err := m.compact(ctx, e.Namespace, false, false); err != nil {
+			return err
+		}
+	}
+	return m.settle(ctx, e, func(*tx) bool {
+		_, erasing, err := pending(ctx)
+		return err != nil || erasing
+	})
+}

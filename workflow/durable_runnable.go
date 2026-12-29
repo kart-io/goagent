@@ -32,6 +32,9 @@ type RunRequest[T any] struct {
 // Only a non-preview final snapshot represents the saved continuation.
 func (d *DurableGraph[T]) AsRunnable() *core.StreamRunnable[RunRequest[T], *GraphSnapshot[T]] {
 	return core.NewStreamRunnable(core.StreamModeSteps, func(ctx context.Context, req RunRequest[T], emit func(core.StreamChunk[*GraphSnapshot[T]]) error) error {
+		if d == nil {
+			return agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
+		}
 		key := req.ApprovalKey
 		var input json.RawMessage
 		if req.Resume != nil {
@@ -163,7 +166,7 @@ func (d *DurableGraph[T]) AsChildRunnable() *core.RunnableFunc[T, T] {
 		if approvalKey != "" && current != nil && len(current.Interrupts) > 0 && approvalKey == current.Key {
 			if input != nil {
 				// 该键是节点意图键，不能回应中断；没有中断能推进时告知宿主改用 Interrupts[i].Key，而不是静默丢弃输入。
-				ready, err := interruptReady(ctx, store, current.Interrupts)
+				ready, _, err := interruptProgress(ctx, store, current.Interrupts)
 				if err != nil {
 					return zero, err
 				}

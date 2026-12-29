@@ -434,3 +434,26 @@ func BenchmarkStreamClient_CompleteStream(b *testing.B) {
 		}
 	}
 }
+
+// 生产方因取消而关闭通道时，读取方不能把半截内容当成功返回。
+func TestStreamReaderReportsCanceledContextOnClosedStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	closed := func() *StreamReader {
+		stream := make(chan *StreamChunk)
+		close(stream)
+		return NewStreamReader(stream)
+	}
+	// ctx.Done 与已关闭通道同时就绪时 select 随机选择，多次执行才能覆盖两个分支。
+	for range 100 {
+		if _, err := closed().ReadAll(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadAll 错误 = %v", err)
+		}
+		if err := closed().ReadChunks(ctx, func(*StreamChunk) error { return nil }); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadChunks 错误 = %v", err)
+		}
+		if _, err := closed().CollectDeltas(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CollectDeltas 错误 = %v", err)
+		}
+	}
+}

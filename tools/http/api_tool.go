@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/go-resty/resty/v2"
 
-	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -104,6 +104,8 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 	// 创建 HTTP 客户端
 	client := httpclient.NewClient(config)
 	client.Resty().SetResponseBodyLimit(limits.responseBytes)
+	// 工具实例由多个会话与主体共用，保存 Cookie 会把一方的登录态带进另一方的请求。
+	client.Resty().SetCookieJar(nil)
 
 	base, baseErr := parseBaseURL(baseURL)
 	var headerErr error
@@ -152,6 +154,7 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 				},
 				"headers": {
 					"type": "object",
+					"additionalProperties": {"type": "string"},
 					"description": "Request headers (optional)"
 				},
 				"body": {
@@ -223,10 +226,21 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		maps.Copy(headers, h)
 	case map[string]interface{}:
 		for k, v := range h {
-			headers[k] = fmt.Sprint(v)
+			s, ok := v.(string)
+			if !ok {
+				return resp.ValidationError(fmt.Sprintf("header %s must be a string", k), "field", shared.FieldHeaders)
+			}
+			headers[k] = s
 		}
 	default:
 		return resp.ValidationError("headers must be an object", "field", shared.FieldHeaders)
+	}
+
+	// Host 决定反向代理后的虚拟主机，放行会让请求（连同默认凭据）落到 baseURL 以外的站点。
+	for k := range headers {
+		if strings.EqualFold(k, "Host") {
+			return resp.ValidationError("the Host header cannot be set; it always follows the url", "field", shared.FieldHeaders)
+		}
 	}
 
 	// 解析请求体
@@ -236,9 +250,10 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	}
 
 	// 解析超时并应用到 context
-	if timeoutSec, ok := toolargs.Float64(input.Args[shared.FieldTimeout]); ok && timeoutSec > 0 {
+	// 超过 time.Duration 上限的值换算会溢出为负，此时只受工具自身超时约束。
+	if timeoutSec, ok := toolargs.Float64(input.Args[shared.FieldTimeout]); ok && timeoutSec > 0 && timeoutSec < math.MaxInt64/float64(time.Second) {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec*float64(time.Second)))
 		defer cancel()
 	}
 
@@ -247,10 +262,15 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		SetContext(ctx).
 		SetHeaders(headers)
 
-	// 如果有请求体，设置为 JSON
+	// 有请求体且模型未指定类型时按 JSON 发送
 	if body != nil {
-		req.SetBody(body).
-			SetHeader(shared.HeaderContentType, shared.ContentTypeJSON)
+		req.SetBody(body)
+		contentType := req.Header.Get(shared.HeaderContentType)
+		if contentType == "" {
+			req.SetHeader(shared.HeaderContentType, shared.ContentTypeJSON)
+		} else if _, object := body.(map[string]any); object && !resty.IsJSONType(contentType) {
+			return resp.ValidationError(fmt.Sprintf("an object body is sent as JSON, Content-Type %q does not match", contentType), "field", shared.FieldHeaders)
+		}
 	}
 
 	// 执行请求
@@ -283,9 +303,9 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	}
 
 	// 尝试解析 JSON
-	var jsonBody interface{}
 	respBody := httpResp.Body()
-	if err := json.Unmarshal(respBody, &jsonBody); err != nil {
+	jsonBody, err := toolargs.ParseValue(respBody)
+	if err != nil {
 		// 不是 JSON，返回原始文本
 		jsonBody = string(respBody)
 	}
@@ -312,6 +332,9 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		shared.FieldURL:    urlStr,
 	})
 }
+
+// siteLocalIPv6 是已弃用的站点本地段，IsPrivate 不包含它，但仍可能在内网使用。
+var siteLocalIPv6 = netip.MustParsePrefix("fec0::/10")
 
 // reservedIPv4 是 IsGlobalUnicast 放行但不属于公网的 IPv4 段：运营商级 NAT（部分云厂商的元数据服务位于其中，
 // 如 100.100.100.200）、IETF 协议分配、基准测试与保留段。
@@ -352,7 +375,7 @@ var embeddedIPv4 = []struct {
 var opaqueIPv6 = []netip.Prefix{netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2001::/32")}
 
 func publicAddress(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	for _, p := range opaqueIPv6 {
 		if p.Contains(addr) {
 			return false
@@ -365,7 +388,7 @@ func publicAddress(addr netip.Addr) bool {
 			break
 		}
 	}
-	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !slices.ContainsFunc(reservedIPv4, func(p netip.Prefix) bool { return p.Contains(addr) })
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !siteLocalIPv6.Contains(addr) && !slices.ContainsFunc(reservedIPv4, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
 // rejectNonPublic 在建立连接前检查实际拨号的 IP，域名解析到内网同样拒绝。
@@ -511,7 +534,7 @@ func (b *APIToolBuilder) WithTimeout(timeout time.Duration) *APIToolBuilder {
 	return b
 }
 
-// WithHeader 添加默认请求头
+// WithHeader 添加默认请求头。工具不保存响应的 Cookie，需要时用 WithHeader("Cookie", …) 设置
 func (b *APIToolBuilder) WithHeader(key, value string) *APIToolBuilder {
 	b.headers[key] = value
 	return b

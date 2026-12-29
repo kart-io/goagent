@@ -89,7 +89,9 @@ type Row struct {
 	F1             float64
 	// EvidenceRecall 是有证据会话的题中，上下文依据了证据会话的比例。
 	EvidenceRecall float64
-	ContextRunes   float64
+	// EvidenceQuestions 是计入 EvidenceRecall 的题数（有证据会话且不是弃答题）；为 0 时 EvidenceRecall 没有意义，Report 写作 -。
+	EvidenceQuestions int
+	ContextRunes      float64
 }
 
 // Summarize 按 System 与题型汇总，每个 System 另有一行 "all"；System 按首次出现的顺序排列。
@@ -100,7 +102,9 @@ func Summarize(results []Result) []Row {
 		runs               int
 		evidence, hits     int
 	}
-	groups := map[key]map[string]*question{}
+	// 题目 ID 只在 Case 内唯一。
+	type questionKey struct{ caseID, id string }
+	groups := map[key]map[questionKey]*question{}
 	perRun := map[key]map[int][2]int{}
 	var systems []string
 	var keys []key
@@ -114,13 +118,14 @@ func Summarize(results []Result) []Row {
 		}
 		for _, k := range []key{{r.System, typ}, {r.System, "all"}} {
 			if groups[k] == nil {
-				groups[k], perRun[k] = map[string]*question{}, map[int][2]int{}
+				groups[k], perRun[k] = map[questionKey]*question{}, map[int][2]int{}
 				keys = append(keys, k)
 			}
-			q := groups[k][r.QuestionID]
+			id := questionKey{r.CaseID, r.QuestionID}
+			q := groups[k][id]
 			if q == nil {
 				q = &question{}
-				groups[k][r.QuestionID] = q
+				groups[k][id] = q
 			}
 			q.runs++
 			q.f1 += r.F1
@@ -155,14 +160,16 @@ func Summarize(results []Result) []Row {
 	rows := make([]Row, 0, len(keys))
 	for _, k := range keys {
 		row := Row{System: k.system, Type: k.typ, Questions: len(groups[k]), RunMin: 1}
-		evidence, hits := 0, 0
+		evidence, recall := 0, 0.0
 		for _, q := range groups[k] {
 			n := float64(q.runs)
 			row.Accuracy += q.correct / n
 			row.F1 += q.f1 / n
 			row.ContextRunes += q.runes / n
-			evidence += q.evidence
-			hits += q.hits
+			if q.evidence > 0 {
+				evidence++
+				recall += float64(q.hits) / float64(q.evidence)
+			}
 		}
 		correct := row.Accuracy
 		total := float64(row.Questions)
@@ -173,7 +180,7 @@ func Summarize(results []Result) []Row {
 			row.RunMin, row.RunMax = min(row.RunMin, acc), max(row.RunMax, acc)
 		}
 		if evidence > 0 {
-			row.EvidenceRecall = float64(hits) / float64(evidence)
+			row.EvidenceQuestions, row.EvidenceRecall = evidence, recall/float64(evidence)
 		}
 		rows = append(rows, row)
 	}
@@ -201,8 +208,8 @@ type Pair struct {
 // Compare 两两比较各 System（按首次出现的顺序）。
 func Compare(results []Result) []Pair {
 	type key struct {
-		run int
-		id  string
+		run        int
+		caseID, id string
 	}
 	correct := map[string]map[key]bool{}
 	var systems []string
@@ -211,7 +218,7 @@ func Compare(results []Result) []Pair {
 			correct[r.System] = map[key]bool{}
 			systems = append(systems, r.System)
 		}
-		correct[r.System][key{r.Run, r.QuestionID}] = r.Correct
+		correct[r.System][key{r.Run, r.CaseID, r.QuestionID}] = r.Correct
 	}
 	var out []Pair
 	for i, a := range systems {
@@ -255,8 +262,12 @@ func Report(results []Result) string {
 	var sb strings.Builder
 	sb.WriteString("| 方案 | 题型 | 题数 | 准确率 | 95% 区间 | 各轮范围 | F1 | 证据召回 | 平均上下文字符 |\n|---|---|---:|---:|---|---|---:|---:|---:|\n")
 	for _, r := range Summarize(results) {
-		fmt.Fprintf(&sb, "| %s | %s | %d | %.1f%% | %.0f%%–%.0f%% | %.0f%%–%.0f%% | %.3f | %.1f%% | %.0f |\n", r.System, r.Type, r.Questions,
-			100*r.Accuracy, 100*r.Low, 100*r.High, 100*r.RunMin, 100*r.RunMax, r.F1, 100*r.EvidenceRecall, r.ContextRunes)
+		recall := "-"
+		if r.EvidenceQuestions > 0 {
+			recall = fmt.Sprintf("%.1f%%", 100*r.EvidenceRecall)
+		}
+		fmt.Fprintf(&sb, "| %s | %s | %d | %.1f%% | %.0f%%–%.0f%% | %.0f%%–%.0f%% | %.3f | %s | %.0f |\n", r.System, r.Type, r.Questions,
+			100*r.Accuracy, 100*r.Low, 100*r.High, 100*r.RunMin, 100*r.RunMax, r.F1, recall, r.ContextRunes)
 	}
 	sb.WriteString("\n两两比较（同一轮同一道题，A 对 B 错为胜；p < 0.05 才说明差异不太可能来自波动）：\n\n| A | B | A 胜 | A 负 | p 值 |\n|---|---|---:|---:|---:|\n")
 	for _, p := range Compare(results) {

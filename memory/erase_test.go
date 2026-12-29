@@ -144,7 +144,7 @@ func TestOnErase(t *testing.T) {
 			withErase: true,
 			run: func(t *testing.T, f *eraseFixture) {
 				f.remember(t, "a")
-				require.NoError(t, f.m.Rewound(f.ctx, "s", 4))
+				require.NoError(t, f.m.Rewound(f.ctx, "s", 4, rewindEvent))
 				require.Equal(t, []eraseCall{cur}, f.rec.take())
 				require.Equal(t, []queueEntry{{Namespace: testNS, Scope: initialScope, Reason: queueErase, Until: f.now.Add(within)}},
 					f.eraseEntries(t))
@@ -278,7 +278,7 @@ func TestOnErase(t *testing.T) {
 				require.False(t, f.m.ErasesOnDelete())
 				f.remember(t, "a")
 				require.NoError(t, f.m.Forget(f.ctx, "a"))
-				require.NoError(t, f.m.Rewound(f.ctx, "s", 4))
+				require.NoError(t, f.m.Rewound(f.ctx, "s", 4, rewindEvent))
 				require.Empty(t, f.eraseEntries(t))
 				require.NoError(t, f.m.Purge(f.ctx))
 				require.NoError(t, f.m.Maintain(f.ctx))

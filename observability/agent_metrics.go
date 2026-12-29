@@ -2,10 +2,14 @@ package observability
 
 import (
 	"context"
+	"slices"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
+
+// attrOperationType 区分共用 agent.requests.total 与 agent.request.duration 的几类操作。
+const attrOperationType = "operation.type"
 
 // AgentMetrics Agent 指标
 type AgentMetrics struct {
@@ -15,6 +19,7 @@ type AgentMetrics struct {
 	requestsTotal  metric.Int64Counter
 	errorsTotal    metric.Int64Counter
 	toolCallsTotal metric.Int64Counter
+	llmTokensTotal metric.Int64Counter
 
 	// Histograms
 	requestDuration metric.Float64Histogram
@@ -62,11 +67,21 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 		return nil, err
 	}
 
+	m.llmTokensTotal, err = meter.Int64Counter(
+		"agent.llm.tokens.total",
+		metric.WithDescription("Total number of LLM tokens"),
+		metric.WithUnit("{token}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	// 创建 Histograms
 	m.requestDuration, err = meter.Float64Histogram(
 		"agent.request.duration",
 		metric.WithDescription("Agent request duration"),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(durationBuckets...), // SDK 默认桶按毫秒划分
 	)
 	if err != nil {
 		return nil, err
@@ -76,6 +91,7 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 		"agent.tool.duration",
 		metric.WithDescription("Tool call duration"),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(durationBuckets...), // SDK 默认桶按毫秒划分
 	)
 	if err != nil {
 		return nil, err
@@ -94,10 +110,14 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 	return m, nil
 }
 
-// RecordRequest 记录请求
+// RecordRequest counts one operation in agent.requests.total and records its
+// duration in agent.request.duration. RecordAgentExecution, RecordLLMCall,
+// RecordMemoryOperation and RecordChainExecution share both instruments and set
+// the operation.type attribute to agent, llm, memory and chain; direct callers
+// supply their own attributes.
 func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float64, success bool, attrs ...attribute.KeyValue) {
 	// 添加 success 属性
-	attrs = append(attrs, attribute.Bool(AttrSuccess, success))
+	attrs = append(slices.Clip(attrs), attribute.Bool(AttrSuccess, success))
 
 	// 记录计数
 	m.requestsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
@@ -108,7 +128,7 @@ func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float6
 
 // RecordError 记录错误
 func (m *AgentMetrics) RecordError(ctx context.Context, errorType string, attrs ...attribute.KeyValue) {
-	attrs = append(attrs, attribute.String(AttrErrorType, errorType))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrErrorType, errorType))
 	m.errorsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
@@ -134,38 +154,52 @@ func (m *AgentMetrics) IncrementActiveAgents(ctx context.Context, delta int64) {
 // RecordAgentExecution 记录 Agent 执行 (便利方法)
 func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agentType string, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "agent"),
 		attribute.String(AttrAgentName, agentName),
 		attribute.String(AttrAgentType, agentType),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
 
-// RecordLLMCall 记录 LLM 调用
+// RecordLLMCall records one model call and adds tokens to
+// agent.llm.tokens.total; tokens <= 0 means unknown and adds nothing. The
+// count is not an attribute, because every distinct value would create a new
+// time series.
 func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string, tokens int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "llm"),
 		attribute.String(AttrLLMModel, model),
 		attribute.String(AttrLLMProvider, provider),
-		attribute.Int(AttrLLMTokens, tokens),
-		attribute.Bool(AttrSuccess, success),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
+	if tokens > 0 {
+		m.llmTokensTotal.Add(ctx, int64(tokens), metric.WithAttributes(
+			attribute.String(AttrLLMModel, model),
+			attribute.String(AttrLLMProvider, provider),
+			attribute.Bool(AttrSuccess, success),
+		))
+	}
 }
 
-// RecordMemoryOperation 记录内存操作
-func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, size int, durationSeconds float64, success bool) {
+// RecordMemoryOperation records one memory operation. The size is not
+// recorded: as an attribute, every distinct value would create a new time
+// series. Put it on the span with StartMemorySpan.
+func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, _ int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "memory"),
 		attribute.String(AttrMemoryOperation, operation),
 		attribute.String(AttrMemoryType, memoryType),
-		attribute.Int(AttrMemorySize, size),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
 
-// RecordChainExecution 记录链执行
-func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, steps int, durationSeconds float64, success bool) {
+// RecordChainExecution records one chain execution. The step count is not
+// recorded: as an attribute, every distinct value would create a new time
+// series. Put it on the span with StartChainSpan.
+func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, _ int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "chain"),
 		attribute.String(AttrChainName, chainName),
-		attribute.Int(AttrChainSteps, steps),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }

@@ -38,6 +38,8 @@ const ManifestFile = "SKILL.md"
 type DiscoverOptions struct {
 	// MaxFileBytes caps one SKILL.md and one reference file. The defaults are
 	// constants.SkillMaxDocumentBytes and constants.SkillMaxReferenceBytes.
+	// It does not change the cap on expanded frontmatter: the larger of 1 MiB
+	// and, for a cap above 1 MiB, 16 times the frontmatter length.
 	MaxFileBytes int64
 	// MaxTotalBytes caps the SKILL.md bytes read in one discovery. Unlike the
 	// other fields, 0 means no cap (same as Unlimited): no total cap existed
@@ -107,9 +109,13 @@ func (o DiscoverOptions) resolve() (l limits, err error) {
 	return l, nil
 }
 
+// errNoSkill 表示目录中确实没有 SKILL.md，该目录被跳过。
+var errNoSkill = agenterrors.New(agenterrors.KindNotFound, "no SKILL.md")
+
 type entry struct {
-	skill Skill
-	src   source
+	skill    Skill
+	manifest string // 发现时的 SKILL.md 原文，与 Digest 对应
+	src      source
 }
 
 // state is shared by a Catalog and the subsets derived from it by Select, so
@@ -133,7 +139,8 @@ type Catalog struct {
 
 // Discover 扫描调用方已授权并打开的目录中的 <name>/SKILL.md。
 // 来源顺序由调用方决定，同名时保留第一个；各目录内按名称排序。
-// 不递归发现技能，不跟随技能目录本身的符号链接，无 SKILL.md 的目录被跳过。
+// 不递归发现技能，不跟随技能目录本身的符号链接，无 SKILL.md 的目录被跳过，
+// SKILL.md 是悬空链接时报错。
 // 错误的技能会使整个发现失败（包括被覆盖的技能），并关闭已获取的句柄。
 // roots 仅被借用到函数返回，调用方仍须关闭它们。成功后 Catalog 持有独立的
 // 子目录句柄，必须 Close；目录被重命名或原路径被替换不会重定向后续读取。
@@ -181,8 +188,8 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 			if !child.IsDir() {
 				continue
 			}
-			s, dir, err := discoverSkill(parent, child.Name(), l, &totalLeft)
-			if errors.Is(err, fs.ErrNotExist) {
+			s, manifest, dir, err := discoverSkill(parent, child.Name(), l, &totalLeft)
+			if errors.Is(err, errNoSkill) {
 				continue
 			}
 			if err != nil {
@@ -194,7 +201,7 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 				}
 				continue
 			}
-			c.entries[s.Metadata.Name] = entry{skill: s, src: dir}
+			c.entries[s.Metadata.Name] = entry{skill: s, manifest: manifest, src: dir}
 			c.order = append(c.order, s.Metadata.Name)
 			if len(c.order) > constants.SkillMaxCount {
 				return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill count limit exceeded")
@@ -207,10 +214,13 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 	return c, nil
 }
 
-func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Skill, src source, err error) {
+func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Skill, manifest string, src source, err error) {
 	src, err = parent.openChild(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Skill{}, "", nil, errNoSkill // 列出目录之后被删除
+	}
 	if err != nil {
-		return Skill{}, nil, err
+		return Skill{}, "", nil, err
 	}
 	defer func() {
 		if err != nil {
@@ -219,19 +229,26 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 		}
 	}()
 	data, err := src.readFile(ManifestFile, min(l.docBytes, *totalLeft))
+	if errors.Is(err, fs.ErrNotExist) {
+		// 悬空链接同样报不存在，按没有 SKILL.md 跳过会让后面来源的同名技能顶替它。
+		if _, lerr := src.lstat(ManifestFile); errors.Is(lerr, fs.ErrNotExist) {
+			return Skill{}, "", src, errNoSkill
+		}
+		return Skill{}, "", src, fmt.Errorf("skill %s is listed but cannot be read: %w", parent.sourcePath(name), err)
+	}
 	if err != nil {
-		return Skill{}, src, err
+		return Skill{}, "", src, err
 	}
 	*totalLeft -= int64(len(data))
 	s, err = parse(data, l.docBytes, l.description)
 	if err != nil {
-		return Skill{}, src, fmt.Errorf("skill %s: %w", parent.sourcePath(name), err)
+		return Skill{}, "", src, fmt.Errorf("skill %s: %w", parent.sourcePath(name), err)
 	}
 	if s.Metadata.Name != name {
-		return Skill{}, src, agenterrors.Newf(agenterrors.KindInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
+		return Skill{}, "", src, agenterrors.Newf(agenterrors.KindInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
 	}
 	s.Metadata.Source = parent.sourcePath(name)
-	return s, src, nil
+	return s, string(data), src, nil
 }
 
 // Select returns a Catalog containing only the named skills, in the parent's
@@ -299,6 +316,7 @@ func (c *Catalog) Load(ctx context.Context, name string) (Skill, error) {
 // ReadReference 读取技能根目录内的普通文件，返回原始字节，不执行脚本。
 // file 使用斜线相对路径（允许 . 和重复分隔符，无 ..、绝对路径或反斜线）；内部相对
 // 符号链接允许，越界链接由 os.Root 拒绝。资源大小限制见 constants。
+// SKILL.md 返回发现时的原文，与 Load 的正文和 Digest 一致。
 func (c *Catalog) ReadReference(ctx context.Context, name, file string) ([]byte, error) {
 	c.st.mu.RLock()
 	defer c.st.mu.RUnlock()
@@ -319,6 +337,9 @@ func (c *Catalog) ReadReference(ctx context.Context, name, file string) ([]byte,
 	clean := path.Clean(file)
 	if !valid || clean == "." || !fs.ValidPath(clean) || !filepath.IsLocal(filepath.FromSlash(clean)) {
 		return nil, &fs.PathError{Op: "read skill reference", Path: file, Err: fs.ErrInvalid}
+	}
+	if clean == ManifestFile {
+		return []byte(e.manifest), nil
 	}
 	data, err := e.src.readFile(clean, c.limits.refBytes)
 	if err != nil {
@@ -366,6 +387,8 @@ func (c *Catalog) Close() error {
 type source interface {
 	readDir(name string, remaining *int) ([]fs.DirEntry, error)
 	readFile(name string, limit int64) ([]byte, error)
+	// lstat describes name itself without following a symbolic link.
+	lstat(name string) (fs.FileInfo, error)
 	openChild(name string) (source, error)
 	sourcePath(skill string) string
 	close() error
@@ -389,6 +412,10 @@ func (r *rootSource) openChild(name string) (source, error) {
 		return nil, err
 	}
 	return &rootSource{root: child}, nil
+}
+
+func (r *rootSource) lstat(name string) (fs.FileInfo, error) {
+	return r.root.Lstat(filepath.FromSlash(name))
 }
 
 func (r *rootSource) readFile(name string, limit int64) (_ []byte, err error) {
@@ -419,9 +446,13 @@ func (r *rootSource) readDir(name string, remaining *int) (_ []fs.DirEntry, err 
 	return takeEntries(entries, remaining)
 }
 
+func errNotRegular() error {
+	return agenterrors.New(agenterrors.KindInvalidInput, "skill content must be a regular file")
+}
+
 func readLimited(f io.Reader, info fs.FileInfo, limit int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
-		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill content must be a regular file")
+		return nil, errNotRegular()
 	}
 	if info.Size() > limit {
 		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill file byte limit exceeded")

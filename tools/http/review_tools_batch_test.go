@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/interfaces"
@@ -41,4 +42,18 @@ func TestAPIToolResponseHeadersAllowList(t *testing.T) {
 	require.Equal(t, "5", headers.Get("Retry-After"))
 	require.Empty(t, headers.Values("Set-Cookie"))
 	require.Empty(t, headers.Values("X-Internal-Token"))
+}
+
+// 带 zone 的地址不属于任何 netip.Prefix，须去掉 zone 再判断，否则内嵌的内网 IPv4 会被放行。
+func TestRejectNonPublicIgnoresZone(t *testing.T) {
+	for _, address := range []string{"[64:ff9b::a9fe:a9fe%lo0]:80", "[2002:7f00:1::%lo0]:80", "[64:ff9b:1::1%lo0]:80", "[2001::1%lo0]:80"} {
+		assert.Error(t, rejectNonPublic("tcp", address, nil), address)
+	}
+	require.NoError(t, rejectNonPublic("tcp", "[2606:4700::1111%lo0]:80", nil))
+}
+
+// fec0::/10 是已弃用的站点本地地址，仍可能在内网使用，IsPrivate 不包含它。
+func TestPublicAddressRejectsSiteLocal(t *testing.T) {
+	require.False(t, publicAddress(netip.MustParseAddr("fec0::1")))
+	require.False(t, publicAddress(netip.MustParseAddr("feff::1")))
 }

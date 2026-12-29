@@ -297,3 +297,50 @@ func TestSimpleCacheMaxEntries(t *testing.T) {
 		t.Fatalf("删除后计数应同步: size=%d", c.GetStats().Size)
 	}
 }
+
+// 淘汰者读到旧条目后该键被覆盖写：仍按键淘汰，全部写入返回后不超过上限。
+func TestSimpleCacheMaxEntriesHoldsUnderOverwrite(t *testing.T) {
+	ctx := context.Background()
+	c := NewSimpleCache(time.Minute, WithoutBackgroundCleanup(), WithMaxEntries(1))
+	if err := c.Set(ctx, "北京", "晴", 0); err != nil {
+		t.Fatal(err)
+	}
+	c.tagMu.Lock() // 固定交错：淘汰停在取锁处
+	done := make(chan error, 1)
+	go func() { done <- c.Set(ctx, "上海", "多云", 0) }()
+	time.Sleep(20 * time.Millisecond)
+	if err := c.Set(ctx, "北京", "雨", 0); err != nil {
+		t.Fatal(err)
+	}
+	c.tagMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if size := c.GetStats().Size; size != 1 {
+		t.Fatalf("写入全部返回后有 %d 个条目，上限 1", size)
+	}
+}
+
+// 并发插入的淘汰者在锁内核对上限，不会各自淘汰一个条目而把缓存清空。
+func TestSimpleCacheMaxEntriesKeepsEntriesUnderConcurrentInsert(t *testing.T) {
+	ctx := context.Background()
+	for range 50 {
+		c := NewSimpleCache(time.Minute, WithoutBackgroundCleanup(), WithMaxEntries(1))
+		_ = c.Set(ctx, "北京", "晴", 0)
+		c.tagMu.Lock()
+		done := make(chan error, 2)
+		for _, city := range []string{"上海", "杭州"} {
+			go func() { done <- c.Set(ctx, city, "多云", 0) }()
+		}
+		time.Sleep(time.Millisecond)
+		c.tagMu.Unlock()
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if size := c.GetStats().Size; size != 1 {
+			t.Fatalf("并发写入两个键后有 %d 个条目，上限 1", size)
+		}
+	}
+}

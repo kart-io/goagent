@@ -58,6 +58,9 @@ func (c *Controller) register(l *ledger, chain []usage.Owner) error {
 	seen := map[string]bool{}
 	added := 0
 	for i, o := range chain {
+		if err := c.checkKeys(o.RunID, o.AgentID, o.AgentCallKey, o.ParentAgentCallKey); err != nil {
+			return err
+		}
 		if !validOwner(o) || o.RunID != c.config.RootKey || seen[o.AgentCallKey] || (i == 0 && o.ParentAgentCallKey != "") || (i > 0 && o.ParentAgentCallKey != chain[i-1].AgentCallKey) {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid attribution owner or lineage")
 		}
@@ -97,6 +100,9 @@ func (c *Controller) RegisterAgent(ctx context.Context, lineage []usage.Owner) e
 func (c *Controller) ReserveAttributed(ctx context.Context, key string, tokens int, lineage []usage.Owner) error {
 	if key == "" || tokens < 0 {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "invalid reservation")
+	}
+	if err := c.checkKeys(key); err != nil {
+		return err
 	}
 	if c.config.MaxReservedTokens > 0 && tokens == 0 {
 		return ErrTokenEstimateRequired

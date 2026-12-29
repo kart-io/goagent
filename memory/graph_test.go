@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -200,7 +201,7 @@ func TestGraphRewoundPurgeAndPrune(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
 
-	require.NoError(t, m.Rewound(ctx, "s", edges[0].Sources[0].From-1))
+	require.NoError(t, m.Rewound(ctx, "s", edges[0].Sources[0].From-1, rewindEvent))
 	edges, err = graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	require.Empty(t, edges, "退回的轮次派生的关系随之删除")
@@ -217,6 +218,110 @@ func TestGraphRewoundPurgeAndPrune(t *testing.T) {
 	edges, err = graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	require.Empty(t, edges)
+}
+
+// 连续取代的记录与关系，一次退回多轮与逐轮退回结果相同：最早的一条恢复；最终取代者没有退回时不恢复。
+func TestRewoundRestoresThroughChain(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	validFacts := func(t *testing.T, m *Memory, ctx context.Context) []string {
+		t.Helper()
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		var facts []string
+		for _, e := range edges {
+			if e.Valid() {
+				facts = append(facts, e.Fact)
+			}
+		}
+		return facts
+	}
+	for _, steps := range [][]int{{2, 1}, {1}} {
+		t.Run(fmt.Sprintf("关系退回到第%v轮", steps), func(t *testing.T) {
+			m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "杭州": relation("杭州"), "北京": relation("北京")})
+			ctx := WithNamespace(context.Background(), "u")
+			var ends []int64
+			for i, city := range []string{"上海", "杭州", "北京"} {
+				runTurn(t, m, sessions, fmt.Sprintf("s/%d", i+1), "我住在"+city)
+				events, err := sessions.Read(ctx, "s", 0)
+				require.NoError(t, err)
+				ends = append(ends, session.LastSeq(events))
+				*now = now.Add(time.Hour)
+			}
+			require.Equal(t, []string{"用户住在北京"}, validFacts(t, m, ctx))
+			for _, n := range steps {
+				require.NoError(t, m.Rewound(ctx, "s", ends[n-1], rewindEvent))
+			}
+			require.Equal(t, []string{"用户住在上海"}, validFacts(t, m, ctx))
+		})
+	}
+
+	records := []struct {
+		name  string
+		last  string // 最后一条取代者所在的会话
+		steps []int64
+		valid []string
+	}{
+		{"逐轮退回", "s", []int64{6, 3}, []string{"a"}},
+		{"一次退回", "s", []int64{3}, []string{"a"}},
+		{"最终取代者在别的会话", "t", []int64{3}, []string{"c"}},
+	}
+	for _, tt := range records {
+		t.Run("记录"+tt.name, func(t *testing.T) {
+			m := newMemory(t, Config{})
+			ctx := WithNamespace(context.Background(), "u")
+			for _, x := range []struct {
+				id, text, old, session string
+				seq                    int64
+			}{{"a", "用户住在上海", "", "s", 1}, {"b", "用户住在杭州", "a", "s", 5}, {"c", "用户住在北京", "b", tt.last, 9}} {
+				_, err := m.remember(ctx, Record{ID: x.id, Content: x.text, Importance: 0.5, Sources: []Source{{Session: x.session, From: x.seq, To: x.seq}}}, "", x.old)
+				require.NoError(t, err)
+			}
+			for _, to := range tt.steps {
+				require.NoError(t, m.Rewound(ctx, "s", to, rewindEvent))
+			}
+			var valid []string
+			for id, r := range stateOf(t, m).Records {
+				if r.Valid() {
+					valid = append(valid, id)
+				}
+			}
+			require.Equal(t, tt.valid, valid)
+		})
+	}
+}
+
+// 中间的关系先随别的会话退回而删除，之后再退回最终取代者，最早的关系仍须恢复。
+func TestRewoundRestoresPastDeletedReplacement(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "杭州": relation("杭州"), "北京": relation("北京")})
+	ctx := WithNamespace(context.Background(), "u")
+	for _, x := range [][2]string{{"甲", "上海"}, {"乙", "杭州"}, {"丙", "北京"}} {
+		from, to := appendTurnAt(t, sessions, x[0], *now, false, llm.UserMessage("我住在"+x[1]), llm.Message{Role: "assistant", Content: "好的"})
+		require.NoError(t, m.Enqueue(ctx, Job{Key: x[0] + "/1", Namespace: []string{"u"}, Session: x[0], Scope: "0", From: from, To: to, TurnSeq: stateOf(t, m).Seq}))
+		_, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+		*now = now.Add(time.Hour)
+	}
+	valid := func() (facts []string) {
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		for _, e := range edges {
+			if e.Valid() {
+				facts = append(facts, e.Fact)
+			}
+		}
+		return facts
+	}
+	require.NoError(t, m.Rewound(ctx, "乙", 0, rewindEvent))
+	require.Equal(t, []string{"用户住在北京"}, valid())
+	require.NoError(t, m.Rewound(ctx, "丙", 0, rewindEvent))
+	require.Equal(t, []string{"用户住在上海"}, valid())
 }
 
 // nameEmbedder 给指定名称固定向量，其余文本取同一默认向量，用来模拟"Acme"与"爱克米"这类翻译名称的向量相近。
@@ -377,7 +482,7 @@ func TestRewoundRestoresSupersededEdge(t *testing.T) {
 	}
 	require.NoError(t, m.applyRelations(ctx, Job{Key: "s/1", Namespace: []string{"u"}, Session: "s", From: 1, To: 3}, day, live("上海"), basisOf(t, m, "上海")))
 	require.NoError(t, m.applyRelations(ctx, Job{Key: "s/2", Namespace: []string{"u"}, Session: "s", From: 4, To: 6}, day.Add(time.Hour), live("北京"), basisOf(t, m, "北京")))
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	edges, err := graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	valid := map[string]bool{}
@@ -517,4 +622,47 @@ func (g testGraph) Communities(ctx context.Context, ns []string) ([]Community, e
 		out = append(out, s.Communities[id])
 	}
 	return out, err
+}
+
+// 实体的原名被遗忘后只剩别名，之后出现同名的另一个对象：判为不同对象时新建实体，不并入占用同一 ID 的旧实体；再次提到时命中新实体。
+func TestEntityReusingForgottenNameStaysSeparate(t *testing.T) {
+	f := newCommitFixture(t, Config{})
+	round := func(key, content, subject, object string) {
+		f.extract = fmt.Sprintf(`{"memories":[{"kind":"fact","content":%q,"importance":0.6}],"relations":[{"from":0,"subject":{"name":%q,"type":"person"},"predicate":"负责","object":{"name":%q,"type":"project"},"fact":%q}]}`, content, subject, object, content)
+		require.Equal(t, JobDone, f.run(key).Status)
+	}
+	people := func() map[string]string {
+		out := map[string]string{}
+		for id, e := range f.state().Entities {
+			if e.Type == "person" {
+				require.Empty(t, e.Aliases)
+				out[e.Name] = id
+			}
+		}
+		return out
+	}
+	round("j1", "王小明负责青鸟", "王小明", "青鸟")
+	first := people()["王小明"]
+	require.NotEmpty(t, first)
+	f.resolve = func(string) string { return `{"resolutions":[{"index":0,"duplicate_of":"` + first + `"}]}` }
+	round("j2", "王小明经理负责白鹭", "王小明经理", "白鹭")
+	for id, r := range f.state().Records {
+		if r.Content == "王小明负责青鸟" {
+			require.NoError(t, f.m.Forget(f.ctx, id))
+		}
+	}
+	require.Equal(t, map[string]string{"王小明经理": first}, people())
+
+	f.resolve = func(string) string { return `{"resolutions":[]}` }
+	round("j3", "王小明负责朱雀", "王小明", "朱雀")
+	got := people()
+	require.Len(t, got, 2, "判为不同对象，应为两个实体")
+	require.Equal(t, first, got["王小明经理"])
+	round("j4", "王小明负责玄武", "王小明", "玄武")
+	require.Equal(t, got, people())
+	for _, e := range f.state().Edges {
+		if e.Fact == "王小明负责朱雀" || e.Fact == "王小明负责玄武" {
+			require.Equal(t, got["王小明"], e.Subject)
+		}
+	}
 }

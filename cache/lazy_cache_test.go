@@ -22,3 +22,25 @@ func TestLazyCleanupReclaimsExpiredEntriesOnWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "新值", value)
 }
+
+// 只有读取时也回收其他到期条目，未命中的读取同样触发。
+func TestLazyCleanupReclaimsExpiredEntriesOnRead(t *testing.T) {
+	ctx := context.Background()
+	for name, read := range map[string]func(c *SimpleCache){
+		"Get": func(c *SimpleCache) { _, _ = c.Get(ctx, "未写入的键") },
+		"Has": func(c *SimpleCache) { _, _ = c.Has(ctx, "未写入的键") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			c := NewSimpleCache(time.Minute, WithoutBackgroundCleanup(), WithClock(func() time.Time { return now }))
+			for _, city := range []string{"北京", "上海", "杭州"} {
+				require.NoError(t, c.Set(ctx, city, "晴", 0))
+			}
+			read(c)
+			require.EqualValues(t, 3, c.GetStats().Size)
+			now = now.Add(time.Hour)
+			read(c)
+			require.Zero(t, c.GetStats().Size)
+		})
+	}
+}

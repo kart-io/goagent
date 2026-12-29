@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -71,6 +72,9 @@ func NewSessionStore(root *Store, backend SessionBackend) (*SessionStore, error)
 func validSessionID(id string) error {
 	if id == "" {
 		return agentErrors.New(agentErrors.KindInvalidInput, "会话 ID 不能为空")
+	}
+	if !utf8.ValidString(id) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "会话 ID 不是合法的 UTF-8：%q", id)
 	}
 	return nil
 }

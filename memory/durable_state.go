@@ -243,11 +243,11 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 		if b.scope != scope {
 			return state{}, head{}, errScopeChanged
 		}
-		if jobStale(v.cur, b.session, b.turnSeq, b.to) {
+		if jobStale(v.cur, b.session, b.turnSeq, b.from, b.to) {
 			return state{}, head{}, errJobStale
 		}
 	}
-	t := newTx(v.cur, v.base, ns)
+	t := newTx(v.cur, ns)
 	t.scope, t.deps, t.ov = scope, v.deps, v.ov
 	if o.beforeSave != nil {
 		if err := o.beforeSave(ctx, t); err != nil {
@@ -281,8 +281,12 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 			fmt.Sprintf("长期记忆的数据量 %d 字节超过上限 %d：调小 Retention.MaxRecords 或缩短保留期", nh.LogicalBytes, limit))
 	}
 	ov := v.ov.merge(t.overlay(nh.Seq))
-	if ov.erasing() && nh.ErasePending.IsZero() {
+	if ov.erasing(v.base) && nh.ErasePending.IsZero() {
 		nh.ErasePending = m.now()
+		// 先登记再提交：之后崩溃或不再有写入时，由维护按时限压缩。登记在 ErasePending 与 StaleSlot 都清除之前不会注销。
+		if err := m.register(ctx, queueEntry{Namespace: ns, Scope: scope, Reason: queueCompact}); err != nil {
+			return state{}, head{}, err
+		}
 	}
 	if nh.Overlay, nh.OverlayBytes, err = encodeOverlay(ov); err != nil {
 		return state{}, head{}, err

@@ -37,8 +37,9 @@ type RequestBudgetConfig struct {
 	// MaxTokens is the total estimated token budget for a single assembled
 	// model request. Must be positive.
 	MaxTokens int `json:"max_tokens"`
-	// Estimate estimates the token count of one message. Defaults to
-	// EstimateTokens when nil.
+	// Estimate estimates the token count of one message without its images.
+	// Defaults to EstimateTokens when nil. constants.DefaultImageTokens is added
+	// on top of it for every image of a message.
 	Estimate func(llm.Message) int `json:"-"`
 	// SectionCaps optionally caps individual trimmable segments
 	// (SegmentHistory, SegmentMemory, SegmentRetrieval, SegmentPromptContext)
@@ -58,7 +59,12 @@ type RequestBudget struct {
 // RequestBudgetInput provides the logical sections assembled for one model request.
 type RequestBudgetInput struct {
 	Messages []llm.Message
-	Memory   *llm.Message
+	// TurnMessages is the number of trailing Messages that belong to the
+	// current turn, starting with the user input that opened it. They are never
+	// trimmed, even when further user messages follow that input. Zero protects
+	// only the messages from the last user message on.
+	TurnMessages int
+	Memory       *llm.Message
 	// MemoryTokens optionally overrides the estimated token count of Memory
 	// (e.g. for deterministic durable replay after memory erasure). Zero uses
 	// Estimate(Memory).
@@ -111,8 +117,9 @@ func NewRequestBudget(cfg RequestBudgetConfig) (*RequestBudget, error) {
 		est = EstimateTokens
 	}
 	return &RequestBudget{
-		maxTokens:   cfg.MaxTokens,
-		estimate:    est,
+		maxTokens: cfg.MaxTokens,
+		// 图片成本只在这里叠加一次，与 Compaction 的口径一致。
+		estimate:    func(m llm.Message) int { return est(m) + len(m.Images)*constants.DefaultImageTokens },
 		sectionCaps: caps,
 	}, nil
 }
@@ -126,7 +133,8 @@ func (b *RequestBudget) MaxTokens() int {
 }
 
 // EstimateMessage returns the estimated token count of m using the budget's
-// configured estimator (or EstimateTokens when b is nil).
+// configured estimator plus the cost of its images (or EstimateTokens when b is
+// nil).
 func (b *RequestBudget) EstimateMessage(m llm.Message) int {
 	if b == nil || b.estimate == nil {
 		return EstimateTokens(m)
@@ -136,7 +144,8 @@ func (b *RequestBudget) EstimateMessage(m llm.Message) int {
 
 // Apply accounts for every context section and trims lowest-priority sections
 // until the total estimated tokens fit within MaxTokens (or only non-trimmable
-// segments—system, goal anchors, and the latest turn exchange—remain).
+// segments—system, goal anchors, and the current turn—remain). The current turn
+// starts at the last user message, or earlier when TurnMessages says so.
 //
 // Trimming order (first trimmed to last trimmed):
 //  1. Per-segment SectionCaps (prompt_context, retrieval, memory, history)
@@ -164,7 +173,8 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 		for i > start && (msgs[i].Role != constants.RoleUser || IsAnchor(msgs[i])) {
 			i--
 		}
-		inputStart = i
+		// 本轮输入之后还可能有 Steer、重问等 user 消息，由调用方给出本轮条数时从本轮输入开始保留。
+		inputStart = max(start, min(i, len(msgs)-in.TurnMessages))
 	}
 	for i := start; i < inputStart; i++ {
 		if IsAnchor(msgs[i]) {

@@ -1,10 +1,13 @@
 package observability
 
 import (
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,6 +24,36 @@ func TestGetMetrics_Singleton(t *testing.T) {
 
 	// Verify it's the same instance
 	assert.Equal(t, m1, m2)
+}
+
+// 默认注册表是进程级状态，冲突场景放在子进程里运行。
+func TestGetMetrics_RepeatsRegistrationConflict(t *testing.T) {
+	const env = "GOAGENT_TEST_METRICS_CONFLICT"
+	if os.Getenv(env) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestGetMetrics_RepeatsRegistrationConflict$", "-test.count=1")
+		cmd.Env = append(os.Environ(), env+"=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return
+	}
+	prometheus.MustRegister(prometheus.NewCounter(prometheus.CounterOpts{Name: "tool_calls_total", Help: "宿主自己的指标"}))
+	for range 2 {
+		require.PanicsWithError(t, conflictMessage(t), func() {
+			RecordToolCall("查询订单", "客服", "success", time.Second)
+		})
+	}
+}
+
+func conflictMessage(t *testing.T) (msg string) {
+	t.Helper()
+	defer func() {
+		err, ok := recover().(error)
+		require.True(t, ok)
+		msg = err.Error()
+		require.Contains(t, msg, "tool_calls_total")
+	}()
+	GetMetrics()
+	return ""
 }
 
 func TestGetMetrics_MultipleGoroutines(t *testing.T) {
@@ -539,4 +572,18 @@ func BenchmarkConcurrentMetricsUpdates(b *testing.B) {
 			RecordAgentExecution("test-agent", "test-service", "success", time.Second)
 		}
 	})
+}
+
+func TestRecordFunctions_AcceptInvalidUTF8Labels(t *testing.T) {
+	const bad = "查询\xff"
+	require.NotPanics(t, func() {
+		RecordAgentExecution(bad, bad, bad, time.Second)
+		RecordAgentError(bad, bad, bad)
+		RecordToolCall(bad, bad, bad, time.Second)
+		RecordToolError(bad, bad, bad)
+		RecordRemoteAgentCall(bad, bad, bad, time.Second)
+		RecordRemoteAgentError(bad, bad, bad)
+		UpdateServiceInstances(bad, 2, 1)
+	})
+	require.Equal(t, 1.0, toFloat64(GetMetrics().ToolCalls.WithLabelValues("查询?", "查询?", "查询?")))
 }

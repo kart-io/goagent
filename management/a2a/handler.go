@@ -256,7 +256,8 @@ func (h *Handler) CancelTask(ctx context.Context, r *api.CancelTaskRequest) (*ap
 	if err != nil {
 		return nil, translate(err)
 	}
-	if t.State != mg.Canceled {
+	// 已接纳但尚未终结（任务仍待核对）时返回当前任务；只有以其他终态结束才算不可取消。
+	if t.State != mg.Canceled && (t.State.Terminal() || !t.CancelRequested) {
 		return nil, api.ErrTaskNotCancelable
 	}
 	return h.project(ctx, a, t, se.ContextID)

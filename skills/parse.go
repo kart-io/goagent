@@ -52,7 +52,11 @@ func Parse(data []byte) (Skill, error) {
 	return parse(data, constants.SkillMaxDocumentBytes, maxDescriptionChars)
 }
 
-const maxDescriptionChars = 1024
+const (
+	maxDescriptionChars = 1024
+	// frontmatterExpansion 是 yaml.DecodeMapping 对不含别名与大指数的文本每字节估算的上界。
+	frontmatterExpansion = 16
+)
 
 func parse(data []byte, maxBytes int64, maxDescription int) (Skill, error) {
 	if int64(len(data)) > maxBytes {
@@ -82,7 +86,10 @@ func parse(data []byte, maxBytes int64, maxDescription int) (Skill, error) {
 	if end < 0 {
 		return Skill{}, agenterrors.New(agenterrors.KindInvalidInput, "frontmatter 未结束")
 	}
-	fields, err := yaml.DecodeMapping(rest[:end], int(min(maxBytes, math.MaxInt32)))
+	// 展开预算与文件上限无关：默认 1 MiB；放开文件上限后只随 frontmatter 自身长度增长，使不含别名的大文档可用
+	// （其每字节估算不超过 frontmatterExpansion），而别名放大仍受约束。
+	budget := max(constants.SkillMaxDocumentBytes, min(maxBytes, int64(end)*frontmatterExpansion))
+	fields, err := yaml.DecodeMapping(rest[:end], int(min(budget, math.MaxInt32)))
 	if err != nil {
 		return Skill{}, agenterrors.Wrap(err, agenterrors.KindInvalidInput, "invalid skill frontmatter")
 	}

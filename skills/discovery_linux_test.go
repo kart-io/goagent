@@ -31,7 +31,7 @@ func TestDiscoverListedDirectoryReplacedByFIFO(t *testing.T) {
 		l, err := DiscoverOptions{}.resolve()
 		require.NoError(t, err)
 		total := l.totalBytes
-		_, retained, err := discoverSkill(&rootSource{root: root}, listed[0].Name(), l, &total)
+		_, _, retained, err := discoverSkill(&rootSource{root: root}, listed[0].Name(), l, &total)
 		if retained != nil {
 			_ = retained.close()
 		}

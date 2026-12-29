@@ -150,7 +150,7 @@ func (m *ObserverMetrics) lifecycle(kind string, p phase, e observe.Event) {
 	name := m.names[kind].value(lifecycleName(kind, e))
 	outcome := outcomeOf(e)
 	m.calls.WithLabelValues(kind, name, outcome).Inc()
-	if outcome != "replayed" {
+	if !e.Replayed && outcome != "replayed" { // 重放也可能以错误结束，此时 outcome 为 error
 		m.duration.WithLabelValues(kind, name).Observe(e.Duration.Seconds())
 	}
 }

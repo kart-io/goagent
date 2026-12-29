@@ -64,7 +64,7 @@ Failed        本轮是否未达成完成条件
 2. **只有协调者写盘**：`finished` 回调由 `coordinate` 串行调用，克隆检查点后修改再赋回，无需额外锁。
 3. **分支执行键**：`graphDigest(节点键, "branch", 分支名)`，分支内的 `durable.Do` 用它派生子键。
 4. **四种落定**：成功写 `Outputs`；失败写 `Failures`；等待不落盘（由分支内操作日志重建，汇总后以 `errors.Join` 返回）；被兄弟取消只发事件、不落盘，可重跑。
-5. **已生效的结果不丢**：保存用 `WithoutCancel`；分支已返回但随后因调用方取消（或 `CompleteAll` 下兄弟失败）被流式层丢弃的结果，用 `returned` 找回并记为成功。`CompleteAny`/`CompleteQuorum` 已够数引起的取消仍按中止处理。
+5. **已生效的结果不丢**：保存用 `WithoutCancel`；分支已返回但随后因调用方取消（或兄弟失败使完成条件不可达）被流式层丢弃的结果，用 `returned` 找回并记为成功。`CompleteAny`/`CompleteQuorum` 已够数引起的取消仍按中止处理。
 6. **两级尝试**：一轮未达标只置 `Failed=true`，下次调用才 `Attempt++`；新一轮保留 `Outputs`，只重跑失败与被取消的分支。
 7. **污点按分支隔离**再合并进 `Merge` 的上下文。
 8. `Merge` 可能重复执行，必须是纯函数。

@@ -101,3 +101,39 @@ func TestDeleteSessionResumesAfterLogFailure(t *testing.T) {
 	_, err = f.Service.GetSession(ctx, f.Actor, se.ID)
 	require.ErrorIs(t, err, mg.ErrManagementNotFound)
 }
+
+func TestDeleteSessionKeepsSourceOfAttentionFork(t *testing.T) {
+	ctx := context.Background()
+	logs := &flakySessions{MemoryStore: session.NewMemoryStore(), err: session.ErrSessionInvalidLog}
+	f := applyRetryFixture(t, logs, nil)
+	f.Sessions = logs.MemoryStore
+	se := forkableSession(t, f, logs)
+	child, err := f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "分叉", SessionID: se.ID, ExpectedRevision: se.Revision})
+	require.NoError(t, err)
+	logs.logID.Store(se.LogID)
+	logs.failures.Store(1)
+	f.StartWorker(t)
+	waitSessionStatus(t, f, child.ID, "attention")
+
+	require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementConflict, "分叉重置后还要读来源日志")
+	require.NoError(t, f.Service.ResetSession(ctx, f.Actor, child.ID))
+	waitSessionStatus(t, f, child.ID, "ready")
+	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, se.ID))
+}
+
+func TestDeleteSessionAllowsOwnAttention(t *testing.T) {
+	ctx := context.Background()
+	logs := &flakySessions{MemoryStore: session.NewMemoryStore(), err: session.ErrSessionInvalidLog}
+	f := applyRetryFixture(t, logs, nil)
+	f.Sessions = logs.MemoryStore
+	se := forkableSession(t, f, logs)
+	child, err := f.Service.ForkSession(ctx, f.Actor, mg.ForkSessionRequest{IdempotencyKey: "分叉", SessionID: se.ID, ExpectedRevision: se.Revision})
+	require.NoError(t, err)
+	logs.logID.Store(se.LogID)
+	logs.failures.Store(1)
+	f.StartWorker(t)
+	waitSessionStatus(t, f, child.ID, "attention")
+
+	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, child.ID), "放弃的分叉应能删除")
+	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), "分叉删除后来源不再被占用")
+}

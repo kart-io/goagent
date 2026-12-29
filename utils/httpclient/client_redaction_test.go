@@ -73,3 +73,42 @@ func TestDefaultRestyLoggerUsesSlogAndRedactsURL(t *testing.T) {
 		}
 	}
 }
+
+func TestRestyDebugLogRedactsQueryWithSpecialCharacters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	for _, query := range []string{`q="a"&key=APISECRET`, `q=it's&key=APISECRET`, `q=a<b&key=APISECRET`, `q=a b&key=APISECRET`, `q=a?b  c&key=APISECRET`} {
+		c := NewClient(&Config{Timeout: 5 * time.Second, Debug: true})
+		var buf bytes.Buffer
+		c.resty.SetLogger(newSlogRestyLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+		if _, err := c.R().Get(srv.URL + "/v1/models?" + query); err != nil {
+			t.Fatal(err)
+		}
+		if out := buf.String(); strings.Contains(out, "APISECRET") || !strings.Contains(out, "GET  /v1/models  HTTP/1.1") {
+			t.Errorf("query %s 的请求行应只保留路径：%s", query, out)
+		}
+	}
+}
+
+func TestRestyRetryLogRedactsUnparsableURL(t *testing.T) {
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://admin:S3cret/x@127.0.0.1/")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	for _, target := range []string{
+		"http://admin:S3cret/x@127.0.0.1/", "http://admin:S3cret%zz@127.0.0.1/", "http://admin:S3cret#x@127.0.0.1/",
+		`http://admin:S3cret"x@127.0.0.1/`, "http://admin:S3 S3cret@127.0.0.1/", redirect.URL,
+	} {
+		c := NewClient(&Config{Timeout: 5 * time.Second, RetryCount: 1, RetryWaitTime: time.Millisecond, RetryMaxWaitTime: time.Millisecond})
+		var buf bytes.Buffer
+		c.resty.SetLogger(newSlogRestyLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+		if _, err := c.R().Get(target); err == nil {
+			t.Fatal("期望 URL 解析失败")
+		}
+		out := buf.String()
+		if strings.Contains(out, "S3cret") || !strings.Contains(out, "invalid URL, Attempt 1") {
+			t.Errorf("url=%s 的日志应脱敏并保留重试次数：%s", target, out)
+		}
+	}
+}

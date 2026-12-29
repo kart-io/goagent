@@ -89,14 +89,15 @@ func NewLocalFS(root string, opts ...LocalFSOption) (*LocalFS, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("workspace root %q is not a directory", root)
 	}
-	l.root = real
+	l.root = diskPath(real)
 	return l, nil
 }
 
 // Root 返回解析符号链接后的根目录。
 func (l *LocalFS) Root() string { return l.root }
 
-// Resolve 实现 FileSystem。已存在的部分会解析符号链接，返回的是真实路径对应的相对路径。
+// Resolve 实现 FileSystem。已存在的部分会解析符号链接，返回的是真实路径对应的相对路径；
+// macOS 大小写不敏感的卷上按磁盘上的大小写返回，同一文件只有一个相对路径。
 func (l *LocalFS) Resolve(p string) (string, error) {
 	_, rel, err := l.abs(p)
 	return rel, err
@@ -121,13 +122,16 @@ func (l *LocalFS) abs(p string) (abs, rel string, err error) {
 	return real, filepath.ToSlash(r), nil
 }
 
+// maxResolveRetries 限制同一条目“解析时不存在、随后又查得到”的重试次数。
+const maxResolveRetries = 100
+
 // evalExisting 解析 p 中已存在的最长前缀的符号链接，再拼回不存在的部分。
 func evalExisting(p string) (string, error) {
 	cur, rest := p, []string(nil)
-	for {
+	for retries := 0; ; {
 		real, err := filepath.EvalSymlinks(cur)
 		if err == nil {
-			return filepath.Join(append([]string{real}, rest...)...), nil
+			return filepath.Join(append([]string{diskPath(real)}, rest...)...), nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
@@ -138,6 +142,10 @@ func evalExisting(p string) (string, error) {
 				return "", fmt.Errorf("%s is a dangling symlink: %w", cur, ErrOutsideWorkspace)
 			}
 			// 另一个写者刚创建了该条目，重新解析，不能误报为悬空链接。
+			// 中间目录查不到而整条路径查得到（如 macOS 的 /.vol/<dev>/<inode>/f）时重试多少次都一样，按无法确认位置拒绝。
+			if retries++; retries > maxResolveRetries {
+				return "", fmt.Errorf("%s cannot be resolved to a real path: %w", cur, ErrOutsideWorkspace)
+			}
 			continue
 		}
 		parent := filepath.Dir(cur)
@@ -147,6 +155,34 @@ func evalExisting(p string) (string, error) {
 		rest = append([]string{filepath.Base(cur)}, rest...)
 		cur = parent
 	}
+}
+
+// diskPath 把已存在的真实路径换成磁盘上登记的大小写：大小写不敏感的卷上 README.md 与 readme.md 是同一文件，
+// 须得到同一个路径，才能共用一把锁和一条记录。父目录中查不到对应条目时原样返回。
+func diskPath(p string) string {
+	parent := filepath.Dir(p)
+	if parent == p || isDiskPath(p) {
+		return p
+	}
+	parent = diskPath(parent)
+	base := filepath.Base(p)
+	if fi, err := os.Lstat(p); err == nil {
+		entries, _ := os.ReadDir(parent) // 读不全时用已读到的条目
+		alias := base
+		for _, e := range entries {
+			if e.Name() == base {
+				alias = base
+				break
+			}
+			if strings.EqualFold(e.Name(), base) {
+				if other, err := os.Lstat(filepath.Join(parent, e.Name())); err == nil && os.SameFile(fi, other) {
+					alias = e.Name()
+				}
+			}
+		}
+		base = alias
+	}
+	return filepath.Join(parent, base)
 }
 
 func versionOf(data []byte) Version {
@@ -356,6 +392,7 @@ func (l *LocalFS) Remove(ctx context.Context, p string) error {
 	if r, err := filepath.Rel(l.root, target); err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 		return ErrOutsideWorkspace
 	}
+	target = diskPath(target)
 	unlock, err := lockLocalMutation(ctx, target)
 	if err != nil {
 		return err
@@ -364,7 +401,7 @@ func (l *LocalFS) Remove(ctx context.Context, p string) error {
 	return os.Remove(target)
 }
 
-// Walk 实现 FileSystem。
+// Walk 实现 FileSystem。path 不存在或不可读时返回错误，其下不可读的条目跳过。
 func (l *LocalFS) Walk(ctx context.Context, p string, fn func(Info) error) error {
 	base, _, err := l.abs(p)
 	if err != nil {
@@ -375,8 +412,11 @@ func (l *LocalFS) Walk(ctx context.Context, p string, fn func(Info) error) error
 			return ctxErr
 		}
 		if err != nil {
-			// 无权限等不可读的条目跳过，不影响其余结果。
-			if d != nil && d.IsDir() && abs != base {
+			// 起点不存在或不可读时整个结果都不可信；其余无权限等不可读的条目跳过，不影响其他结果。
+			if abs == base {
+				return err
+			}
+			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
 			return nil

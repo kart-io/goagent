@@ -5,9 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -34,10 +39,10 @@ type Config struct {
 	// Timeout 请求超时时间
 	Timeout time.Duration
 
-	// RetryCount 重试次数
+	// RetryCount 重试次数，负数按 0 处理
 	RetryCount int
 
-	// RetryWaitTime 重试等待时间
+	// RetryWaitTime 重试等待时间，负数按 0 处理
 	RetryWaitTime time.Duration
 
 	// RetryMaxWaitTime 最大重试等待时间
@@ -124,6 +129,9 @@ func buildTransport(config *Config) *http.Transport {
 
 func newClientWithTransport(config *Config, transport http.RoundTripper) *Client {
 	cfg := cloneConfig(config)
+	// 负的重试次数会让 resty 一次都不发送并返回 (nil, nil)，负的等待时间会让它 panic。
+	cfg.RetryCount = max(cfg.RetryCount, 0)
+	cfg.RetryWaitTime = max(cfg.RetryWaitTime, 0)
 
 	// 创建 resty 客户端
 	restyClient := resty.New().
@@ -198,7 +206,7 @@ func (s slogRestyLogger) log(level slog.Level, format string, v []interface{}) {
 		return
 	}
 	redactRestyArgs(v)
-	msg := urlToken.ReplaceAllStringFunc(fmt.Sprintf(format, v...), agentErrors.RedactURL)
+	msg := redactText(fmt.Sprintf(format, v...))
 	logger.Log(ctx, level, msg, "component", "httpclient")
 }
 
@@ -206,12 +214,25 @@ func redactRestyArgs(v []interface{}) {
 	for i, arg := range v {
 		switch a := arg.(type) {
 		case error:
-			v[i] = agentErrors.RedactURLError(a)
+			v[i] = redactText(agentErrors.RedactURLError(a).Error())
 		case string:
-			v[i] = urlToken.ReplaceAllStringFunc(a, agentErrors.RedactURL)
+			v[i] = redactText(a)
 		}
 	}
 }
+
+func redactText(s string) string {
+	s = parseFailure.ReplaceAllString(s, `parse "[REDACTED]": invalid URL$1`)
+	return urlToken.ReplaceAllStringFunc(requestLine.ReplaceAllString(s, "$1$2"), agentErrors.RedactURL)
+}
+
+// parseFailure 匹配 url.Parse 的错误。无法解析的 URL 分不清哪部分是密码，内层原因还会引用它（invalid port ":密码"），
+// 因此整段替换。resty 的包装错误没有 Unwrap，只能按文本处理；末尾的 ", Attempt N" 由 resty 追加，须保留。
+var parseFailure = regexp.MustCompile(`(?m)parse (?:Location header )?"(?:[^"\\]|\\.)*": .*?(?:(, Attempt \d+)?$)`)
+
+// requestLine 匹配 resty 调试日志的请求行 "GET  /v1?key=x  HTTP/1.1"。query 原文可含引号、尖括号和空格，
+// 不能靠字符集判断结尾，须整段删到协议版本之前。
+var requestLine = regexp.MustCompile(`(?m)^(\S+  [^?\n]*)\?.*(  HTTP/\S+)$`)
 
 // maskSecretHeaders 遮蔽 Debug 日志中的凭据头；resty 传入的是请求/响应头的副本，不影响实际请求。
 func maskSecretHeaders(h http.Header) {
@@ -225,7 +246,7 @@ func maskSecretHeaders(h http.Header) {
 	}
 }
 
-// urlToken 匹配文本中的绝对 URL 与带 query 或 fragment 的请求 URI（如 resty 调试日志的 "GET  /v1?key=x  HTTP/1.1"）。
+// urlToken 匹配文本中的绝对 URL 与带 query 或 fragment 的请求 URI。
 var urlToken = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+|/[^\s"'<>]*[?#][^\s"'<>]*`)
 
 // R 返回一个新的请求
@@ -255,10 +276,11 @@ func (c *Client) SetTimeout(timeout time.Duration) *Client {
 	return c
 }
 
-// SetRetryCount 设置重试次数
+// SetRetryCount 设置重试次数，负数按 0 处理
 func (c *Client) SetRetryCount(count int) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	count = max(count, 0)
 	c.resty.SetRetryCount(count)
 	c.config.RetryCount = count
 	return c
@@ -269,11 +291,17 @@ func (c *Client) SetHeader(key, value string) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resty.SetHeader(key, value)
+	c.recordHeader(key, value)
+	return c
+}
+
+// recordHeader 记录默认请求头；头名不区分大小写，先删去只有大小写不同的旧条目，否则按 Config() 重建时取值不定。
+func (c *Client) recordHeader(key, value string) {
 	if c.config.Headers == nil {
 		c.config.Headers = make(map[string]string)
 	}
+	maps.DeleteFunc(c.config.Headers, func(k, _ string) bool { return strings.EqualFold(k, key) })
 	c.config.Headers[key] = value
-	return c
 }
 
 // SetHeaders 批量设置默认请求头
@@ -281,11 +309,8 @@ func (c *Client) SetHeaders(headers map[string]string) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resty.SetHeaders(headers)
-	if c.config.Headers == nil {
-		c.config.Headers = make(map[string]string)
-	}
 	for k, v := range headers {
-		c.config.Headers[k] = v
+		c.recordHeader(k, v)
 	}
 	return c
 }
@@ -332,8 +357,38 @@ var idempotentMethods = map[string]bool{
 // retryIdempotentOnError 取代 resty 的默认判断：只在网络错误时重试幂等方法。
 // resty 对请求前中间件与限流的错误不返回响应，这里随之不重试，与默认行为一致。
 func retryIdempotentOnError(resp *resty.Response, err error) bool {
-	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method]
+	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method] &&
+		(resp.RawResponse == nil || responseInterrupted(err)) && canReplayBody(resp.Request)
 }
+
+// responseInterrupted 判断已收到响应头后的错误是否为连接中断；解析失败、重定向被拒绝等本地错误重发也不会改变结果。
+func responseInterrupted(err error) bool {
+	var urlErr *url.Error // http.Client 返回响应的同时返回 *url.Error，只发生在重定向失败时
+	if errors.As(err, &urlErr) {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr)
+}
+
+// canReplayBody 判断重试能否再次发出完整正文。resty 不缓冲 io.Reader，首次发送后它已读完，重试会用空正文覆盖远端；
+// multipart 的文件字段同样来自 Reader，而 resty 不暴露这些字段，因此整类不重试。
+func canReplayBody(req *resty.Request) bool {
+	if _, ok := req.Body.(io.Reader); ok && req.Body != http.NoBody {
+		return false
+	}
+	return req.RawRequest == nil || !strings.HasPrefix(req.RawRequest.Header.Get("Content-Type"), "multipart/")
+}
+
+// pooledTransport 包装缓存中的 *http.Transport：resty 的 SetTLSClientConfig、SetProxy 等会就地修改
+// *http.Transport，直接暴露会让一个调用方的设置作用到所有同配置客户端。
+type pooledTransport struct{ transport *http.Transport }
+
+func (p *pooledTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return p.transport.RoundTrip(req)
+}
+
+func (p *pooledTransport) CloseIdleConnections() { p.transport.CloseIdleConnections() }
 
 // 全局默认客户端
 var (
@@ -346,10 +401,10 @@ const maxCachedClients = 128
 
 // 全局连接池缓存：优化 LLM Provider HTTP 连接复用，同时隔离各调用方的 Client 可变状态（K-14）。
 // Key: 基于完整 Config（BaseURL、Headers、超时、重试等）生成的唯一标识
-// Value: 复用的 *http.Transport 连接池；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
+// Value: 复用的连接池；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
 var (
 	cacheMu        sync.Mutex
-	clientCache    = map[string]*http.Transport{}
+	clientCache    = map[string]*pooledTransport{}
 	cacheOrder     []string
 	cachingEnabled atomic.Bool
 )
@@ -393,8 +448,12 @@ func generateCacheKey(config *Config) string {
 }
 
 // GetOrCreateClient 获取或创建 HTTP 客户端（复用底层连接池缓存）
-// 相同配置的调用共享同一 *http.Transport 连接池以减少建连开销，同时返回各自独立的 *Client
+// 相同配置的调用共享同一连接池以减少建连开销，同时返回各自独立的 *Client
 // 实例，避免并发 SetHeader/SetDebug 等修改彼此串味或与在途请求发生数据竞争（K-14）。
+//
+// The shared transport cannot be modified: on a cached client the resty TLS and
+// proxy setters (SetTLSClientConfig, SetProxy, SetRootCertificate, ...) log an
+// error and have no effect. Use NewClient, or Config.HTTPClient, for those.
 func GetOrCreateClient(config *Config) *Client {
 	if config == nil {
 		config = DefaultConfig()
@@ -414,7 +473,7 @@ func GetOrCreateClient(config *Config) *Client {
 	cacheMu.Lock()
 	transport, ok := clientCache[cacheKey]
 	if !ok {
-		transport = buildTransport(config)
+		transport = &pooledTransport{transport: buildTransport(config)}
 		if len(cacheOrder) >= maxCachedClients {
 			delete(clientCache, cacheOrder[0])
 			cacheOrder = cacheOrder[1:]

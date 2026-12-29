@@ -55,9 +55,9 @@ Before creating a release, ensure:
 #### For a Standard Release
 
 ```bash
-# Make sure you're on the main branch
-git checkout main
-git pull origin main
+# Make sure you're on the master branch
+git checkout master
+git pull origin master
 
 # Create and push the tag
 git tag -a v1.2.3 -m "Release v1.2.3
@@ -94,16 +94,9 @@ When you push a tag, GitHub Actions automatically:
 1. Verifies that the tagged commit is on `master` and passed CI
 2. Runs all tests with race detection
 3. Verifies import layering compliance
-4. Builds binaries for multiple platforms:
-   - Linux (AMD64, ARM64)
-   - macOS (AMD64, ARM64)
-   - Windows (AMD64)
-5. Generates SHA256 checksums
-6. Creates a GitHub Release with:
-   - Release notes (from CHANGELOG.md or auto-generated)
-   - Binary artifacts
-   - Checksums file
-7. Publishes to pkg.go.dev
+4. Checks that the core packages compile
+5. Creates a GitHub Release with notes from `CHANGELOG.md`. GoAgent is a library, so no binaries or checksums are attached
+6. Asks proxy.golang.org to fetch the version, after which pkg.go.dev can index it (best effort)
 
 ### 4. Monitor the Release
 
@@ -168,11 +161,7 @@ Published `v*` tags cannot be moved or deleted (tag ruleset), and Go module prox
 
 ### Go Version Support
 
-We officially support the **last 3 major Go versions**. For example, if the latest is Go 1.23:
-- ✅ Go 1.23 (latest)
-- ✅ Go 1.22
-- ✅ Go 1.21
-- ⚠️ Older versions may work but are not tested
+The minimum version is the `go` directive in `go.mod` (currently 1.27.0). CI tests only the version pinned by the `toolchain` directive; older Go versions cannot build the module.
 
 ### Breaking Changes
 

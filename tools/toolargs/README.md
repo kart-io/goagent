@@ -34,6 +34,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 | Identifier | Description |
 |---|---|
 | `Parse(raw)` | Parses a JSON object; keeps precision-losing numbers as `json.Number` |
+| `ParseValue(raw)` | Parses any JSON value (such as an API response) with the same rule; numbers outside the `float64` range are also kept as `json.Number` |
 | `Compile(raw)` / `(*Schema).Validate(args)` | Compiles JSON Schema and validates args, checking `json.Number` values exactly |
 | `Float64(v)` | Reads a `float64` or `json.Number` argument as `float64` |
 | `Compare(n, f)` | Compares a `json.Number` with a schema bound by literal text |

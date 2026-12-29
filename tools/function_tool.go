@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -107,7 +108,7 @@ func (b *FunctionToolBuilder) WithMetadata(meta interfaces.ToolMetadata) *Functi
 	return b
 }
 
-// Build builds the tool.
+// Build builds the tool. Without a schema the tool takes no arguments.
 //
 // Returns an error if the function is not set.
 // This replaces the previous panic behavior with proper error handling.
@@ -116,7 +117,7 @@ func (b *FunctionToolBuilder) Build() (*FunctionTool, error) {
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "function is required")
 	}
 	if b.argsSchema == "" {
-		b.argsSchema = "{}"
+		b.argsSchema = `{"type":"object","properties":{}}`
 	}
 	tool := NewFunctionTool(b.name, b.description, b.argsSchema, b.fn)
 	tool.WithMetadata(b.metadata)
@@ -143,6 +144,7 @@ func (b *FunctionToolBuilder) MustBuild() *FunctionTool {
 //   - 自动推断字段类型
 //   - 解析 description tag 添加字段描述
 //   - 非指针字段自动标记为 required
+//   - 匿名嵌入的结构体按 codec/json 的规则平铺
 func generateJSONSchemaFromStruct(v interface{}) string {
 	// 处理 nil 值
 	if v == nil {
@@ -161,45 +163,7 @@ func generateJSONSchemaFromStruct(v interface{}) string {
 		return `{"type":"object","properties":{}}`
 	}
 
-	// 构建 schema
-	properties := make(map[string]interface{})
-	var required []string
-
-	// 遍历结构体字段
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-
-		// 跳过未导出的字段
-		if !field.IsExported() {
-			continue
-		}
-
-		// 获取 JSON 字段名
-		jsonName := getJSONFieldName(field)
-		if jsonName == "-" {
-			// json:"-" 表示忽略该字段
-			continue
-		}
-
-		// 构建字段属性（递归生成切片 items 与嵌套结构体 properties）
-		prop := buildPropertySchema(field.Type, 0)
-
-		// 添加描述（如果有）
-		if desc := field.Tag.Get("description"); desc != "" {
-			prop["description"] = desc
-		}
-
-		properties[jsonName] = prop
-
-		// 判断是否为必需字段
-		// 1. 显式标记 required:"true"
-		// 2. 非指针类型且没有 omitempty 标记
-		if isRequired := field.Tag.Get("required"); isRequired == "true" {
-			required = append(required, jsonName)
-		} else if field.Type.Kind() != reflect.Pointer && !hasOmitEmpty(field) {
-			required = append(required, jsonName)
-		}
-	}
+	properties, required := structProperties(t, 0)
 
 	// 构建完整 schema
 	schema := map[string]interface{}{
@@ -214,6 +178,90 @@ func generateJSONSchemaFromStruct(v interface{}) string {
 	// 序列化为 JSON
 	data, _ := json.Marshal(schema)
 	return string(data)
+}
+
+// structProperties 返回结构体各字段的 schema 与必填字段名，depth 是字段类型的嵌套深度。
+// 匿名嵌入且无 json 名的结构体与 codec/json 解码一致地平铺：外层同名字段优先；同层重名时取唯一带 json 名的一个，
+// 否则都不可用；经指针嵌入的字段默认可省略。
+func structProperties(t reflect.Type, depth int) (map[string]interface{}, []string) {
+	type embedded struct {
+		t        reflect.Type
+		optional bool
+	}
+	type candidate struct {
+		field    reflect.StructField
+		optional bool
+	}
+	props := make(map[string]interface{})
+	var required []string
+	visited := map[reflect.Type]bool{}
+	seen := map[string]bool{}
+	for level := []embedded{{t: t}}; len(level) > 0; {
+		var next []embedded
+		var names []string
+		found := map[string][]candidate{}
+		for _, e := range level {
+			if visited[e.t] {
+				continue
+			}
+			visited[e.t] = true
+			for i := 0; i < e.t.NumField(); i++ {
+				field := e.t.Field(i)
+				name := getJSONFieldName(field)
+				if name == "-" {
+					continue
+				}
+				if field.Anonymous && !hasJSONName(field) {
+					ft, isPtr := field.Type, field.Type.Kind() == reflect.Pointer
+					if isPtr {
+						ft = ft.Elem()
+					}
+					if ft.Kind() == reflect.Struct {
+						// 指向未导出类型的嵌入指针无法由解码器赋值，不向模型提供其字段。
+						if !isPtr || field.IsExported() {
+							next = append(next, embedded{ft, e.optional || isPtr})
+						}
+						continue
+					}
+				}
+				if !field.IsExported() || seen[name] {
+					continue
+				}
+				if found[name] == nil {
+					names = append(names, name)
+				}
+				found[name] = append(found[name], candidate{field, e.optional})
+			}
+		}
+		for _, name := range names {
+			seen[name] = true
+			same := found[name]
+			if len(same) > 1 {
+				same = slices.DeleteFunc(same, func(c candidate) bool { return !hasJSONName(c.field) })
+			}
+			if len(same) != 1 {
+				continue
+			}
+			field := same[0].field
+			prop := buildPropertySchema(field.Type, depth)
+			if desc := field.Tag.Get("description"); desc != "" {
+				prop["description"] = desc
+			}
+			props[name] = prop
+			// 显式标记 required:"true"，或非指针且没有 omitempty/omitzero。
+			if field.Tag.Get("required") == "true" || (!same[0].optional && field.Type.Kind() != reflect.Pointer && !hasOmitEmpty(field)) {
+				required = append(required, name)
+			}
+		}
+		level = next
+	}
+	return props, required
+}
+
+// hasJSONName 判断 json tag 是否指定了字段名。
+func hasJSONName(field reflect.StructField) bool {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	return name != ""
 }
 
 // getJSONFieldName 从字段中提取 JSON 字段名
@@ -248,6 +296,10 @@ func buildPropertySchema(t reflect.Type, depth int) map[string]interface{} {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if t.Kind() == reflect.Interface {
+		// any 可为任意 JSON 值，不限定类型。
+		return map[string]interface{}{}
+	}
 	prop := map[string]interface{}{
 		"type": getTypeString(t),
 	}
@@ -263,26 +315,7 @@ func buildPropertySchema(t reflect.Type, depth int) map[string]interface{} {
 			prop["type"] = "string"
 			return prop
 		}
-		nestedProps := make(map[string]interface{})
-		var nestedReq []string
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			name := getJSONFieldName(f)
-			if name == "-" {
-				continue
-			}
-			fp := buildPropertySchema(f.Type, depth+1)
-			if desc := f.Tag.Get("description"); desc != "" {
-				fp["description"] = desc
-			}
-			nestedProps[name] = fp
-			if f.Tag.Get("required") == "true" || (f.Type.Kind() != reflect.Pointer && !hasOmitEmpty(f)) {
-				nestedReq = append(nestedReq, name)
-			}
-		}
+		nestedProps, nestedReq := structProperties(t, depth+1)
 		if len(nestedProps) > 0 {
 			prop["properties"] = nestedProps
 		}

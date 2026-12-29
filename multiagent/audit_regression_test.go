@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -329,4 +330,100 @@ func TestIsolateMemberCleansEnvWhenIsolateEnvFails(t *testing.T) {
 			require.NoError(t, ctxErr)
 		})
 	}
+}
+
+// 成员因交接回环而失败时，升级错误要一直到达顶层调用方，不能被中间成员的委派转成普通失败。
+func TestHandoffCycleEscalatesToTopLevelCaller(t *testing.T) {
+	var ht []interfaces.Tool
+	var err error
+	args := map[string]any{"goal": map[string]any{"objective": "核对订单 42 的退款"}}
+	handTo := func(next int) AgentFactory {
+		return (&sessions{}).fake(func(ctx context.Context, _ any) (any, error) {
+			out, err := ht[next].Invoke(ctx, &interfaces.ToolInput{Args: args})
+			if err != nil {
+				return nil, err
+			}
+			return out.Result, nil
+		})
+	}
+	ht, err = HandoffTools(
+		Member{Name: "refund", Description: "核对退款", Version: "1", Factory: handTo(1)},
+		Member{Name: "logistics", Description: "核对物流", Version: "1", Factory: handTo(0)},
+	)
+	require.NoError(t, err)
+	_, err = ht[0].Invoke(memoryBudget(t), &interfaces.ToolInput{Args: args})
+	require.ErrorIs(t, err, ErrHandoffEscalated)
+}
+
+// 吊销授权耗尽自己的时限后，环境清理仍有独立的时限。
+func TestIsolateMemberCleanupStepsHaveOwnDeadline(t *testing.T) {
+	var revokeDeadline, envDeadline time.Time
+	_, cleanup, err := IsolateMember(context.Background(), "refund", IsolationPolicy{
+		IsolateEnv: func(ctx context.Context) (context.Context, func(context.Context) error, error) {
+			return ctx, func(ctx context.Context) error { envDeadline, _ = ctx.Deadline(); return ctx.Err() }, nil
+		},
+		RevokeGrants: func(ctx context.Context) error {
+			revokeDeadline, _ = ctx.Deadline()
+			time.Sleep(20 * time.Millisecond)
+			return nil
+		},
+	}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	require.NoError(t, cleanup(context.Background()))
+	require.False(t, revokeDeadline.IsZero())
+	require.GreaterOrEqual(t, envDeadline.Sub(revokeDeadline), 20*time.Millisecond, "环境清理沿用了吊销授权剩下的时限")
+}
+
+// IsolateEnv 可能先创建授权再失败，此时仍要吊销，且只作用于成员自己的委托链。
+func TestIsolateMemberRevokesGrantsWhenIsolateEnvFails(t *testing.T) {
+	envErr, revokeErr := errors.New("创建沙箱失败"), errors.New("吊销失败")
+	ctx, err := interfaces.BindAuthority(context.Background(), interfaces.Principal{Subject: "alice"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	var chains [][]string
+	_, _, err = IsolateMember(ctx, "refund", IsolationPolicy{
+		RevokeGrants: func(ctx context.Context) error {
+			p, _ := interfaces.PrincipalFrom(ctx)
+			chains = append(chains, p.DelegationChain)
+			return revokeErr
+		},
+		IsolateEnv: func(context.Context) (context.Context, func(context.Context) error, error) {
+			return nil, nil, envErr
+		},
+	}, interfaces.AuthorityScope{})
+	require.ErrorIs(t, err, envErr)
+	require.ErrorIs(t, err, revokeErr)
+	require.Equal(t, [][]string{{"refund"}}, chains)
+}
+
+// 委托范围里的未知字段若被忽略，等于没有收窄权限；须作为参数错误交还模型。
+func TestHandoffToolsRejectsUnknownDelegatedScopeFields(t *testing.T) {
+	var scopes []interfaces.AuthorityScope
+	s := &sessions{}
+	tool := refundTool(t, s.fake(func(ctx context.Context, _ any) (any, error) {
+		scope, _ := interfaces.AuthorityScopeFrom(ctx)
+		scopes = append(scopes, scope)
+		return "已核对", nil
+	}), IsolationPolicy{})
+	call := func(scope map[string]any) error {
+		_, err := tool.Invoke(memoryBudget(t), &interfaces.ToolInput{Args: map[string]any{
+			"goal": map[string]any{"objective": "核对订单 42"}, "delegated_scope": scope,
+		}})
+		return err
+	}
+	for _, field := range []string{"allowedTools", "tools", "最高风险"} {
+		var argErr *tools.ArgumentError
+		require.ErrorAs(t, call(map[string]any{field: []any{"查询订单"}}), &argErr, field)
+		require.Contains(t, argErr.Message, field)
+		require.Contains(t, argErr.Message, "allowed_tools", "应告诉模型可用的字段")
+	}
+	require.Empty(t, scopes, "字段名写错时不应启动成员")
+
+	require.NoError(t, call(map[string]any{
+		"allowed_tools": []any{"查询订单"}, "denied_tools": []any{"退款"}, "resource_scopes": map[string]any{"租户": "华东"},
+		"max_risk_level": "low", "expires_at_unix": 4102444800,
+	}))
+	require.Equal(t, []interfaces.AuthorityScope{{
+		AllowedTools: []string{"查询订单"}, DeniedTools: []string{"退款"}, ResourceScopes: map[string]string{"租户": "华东"},
+		MaxRiskLevel: interfaces.DangerLow, ExpiresAtUnix: 4102444800,
+	}}, scopes)
 }

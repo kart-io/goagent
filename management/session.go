@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 )
 
@@ -220,7 +222,8 @@ func (s *Service) ForkSession(ctx context.Context, a Actor, r ForkSessionRequest
 // DeleteSession removes a Session together with its session log and its
 // session commands. It refuses with ErrManagementConflict while the Session
 // still has a task record (Prune removes finished ones after TaskRetention), a
-// pending command or a fork that is not ready yet, and with
+// pending command or a fork that is not ready yet, including one in
+// "attention" (reset or delete that fork first), and with
 // ErrManagementUnsupported when Config.Sessions is not a session.Deleter.
 //
 // The Session is first marked "deleting", which stops new tasks and forks;
@@ -245,12 +248,16 @@ func (s *Service) DeleteSession(ctx context.Context, a Actor, id string) error {
 		}); err != nil {
 			return err
 		}
-		// 未完成的分叉还要读本会话的日志；待处理命令数量很小，逐条核对。
-		if err = each(ctx, tx, "commands", a.TenantID, Query{Statuses: []string{"pending", "blocked"}}, func(c Command) (bool, error) {
+		// 未就绪的分叉还要读本会话的日志，停在 attention 的分叉重置后也会再读；这几类命令数量很小，逐条核对。
+		if err = each(ctx, tx, "commands", a.TenantID, Query{Statuses: []string{"pending", "blocked", "attention"}}, func(c Command) (bool, error) {
 			if c.SessionID == id {
-				busy = true
+				// 本会话停在 attention 的命令不再推进，随会话删除。
+				busy = c.State != "attention"
 			} else if c.Kind == "fork" {
 				child, e := read[Session](ctx, tx, "sessions", a.TenantID, c.SessionID)
+				if errors.Is(e, ErrManagementNotFound) {
+					return false, nil
+				}
 				if e != nil {
 					return false, e
 				}
@@ -394,7 +401,21 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		if e != nil {
 			return e
 		}
-		lockCtx, unlock, e := s.cfg.Sessions.Lock(ctx, source.LogID, "management/execution")
+		// 命令由 worker 串行处理：源会话正在执行时直接退回重试，其余情形限时取锁（例如崩溃进程的租约未过期），
+		// 否则取消送不到运行中的任务，其他命令也无法处理。
+		if source.ActiveTaskID != "" {
+			return ErrManagementBusy
+		}
+		acquireCtx, acquireCancel := context.WithCancel(ctx)
+		defer acquireCancel()
+		acquireTimer := time.AfterFunc(s.cfg.Limits.PersistTimeout, acquireCancel)
+		lockCtx, unlock, e := s.cfg.Sessions.Lock(acquireCtx, source.LogID, "management/execution")
+		if !acquireTimer.Stop() && ctx.Err() == nil {
+			if e == nil {
+				e = unlock()
+			}
+			return errors.Join(durable.ErrLockUnavailable, context.DeadlineExceeded, e)
+		}
 		if e != nil {
 			return e
 		}

@@ -201,3 +201,34 @@ func TestCompactionAnnotateNotCalledOnDurableReplay(t *testing.T) {
 	require.Zero(t, replayed.count(), "重放不请求模型")
 	require.Equal(t, 1, annotations, "重放不调用 Annotate")
 }
+
+// 每轮都压缩时，每轮的用户原文都在对话里或能由 recall_history 取回。
+func TestEveryCompactedInputIsRecallable(t *testing.T) {
+	ctx, log := context.Background(), session.NewMemoryStore()
+	c, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{MaxTokens: 100, KeepTokens: 40, Estimate: func(m llm.Message) int { return len([]rune(m.Content)) }})
+	require.NoError(t, err)
+	inputs := []string{"一", "二", "三", "四", "五", "六"}
+	var steps []step
+	for _, x := range inputs {
+		steps = append(steps, answer("回答"+x+strings.Repeat("答", 25)))
+	}
+	agent, err := Build(ctx, allowBare(Spec{Client: newScriptModel(steps...), Compaction: c, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 3}, Context: ContextConfig{SessionLog: log}}))
+	require.NoError(t, err)
+	for _, x := range inputs {
+		_, err = agent.AsRunnable().Invoke(ctx, "输入"+x+strings.Repeat("问", 25))
+		require.NoError(t, err)
+	}
+	events, err := log.Read(ctx, "s", 0)
+	require.NoError(t, err)
+	entries, err := session.Archived(events)
+	require.NoError(t, err)
+	live, err := session.Derive(events)
+	require.NoError(t, err)
+	var all strings.Builder
+	for _, e := range append(entries, live...) {
+		all.WriteString(e.Message.Content + "\n")
+	}
+	for _, x := range inputs {
+		require.Contains(t, all.String(), "输入"+x+"问")
+	}
+}

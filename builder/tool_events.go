@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -71,10 +72,15 @@ type toolLoopState struct {
 	cachedRounds int
 	inputs       int
 	recall       json.RawMessage
+	// originals 是本轮被 Offload 换成引用的工具结果原文，以 SHA256 为键。
+	originals map[string]string
+	// question 是开启本轮的用户输入，请求预算据此保留整轮消息；没有时为零值。
+	question llm.Message
 }
 
-// finish 结束本轮：记下对话供 Handle 的 Followup 续接。
+// finish 结束本轮：记下对话供 Handle 的 Followup 续接。引用只在本轮的结果作用域内可读，记录前换回原文。
 func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Message) (*middleware.MiddlewareResponse, error) {
+	s.restoreOriginals()
 	if err := s.slog.end(ctx, append(slices.Clone(s.messages), final), answer, s.usage); err != nil {
 		return nil, fmt.Errorf("会话日志: %w", err)
 	}
@@ -278,6 +284,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			}
 		}
 		if err := parallelFailure(results); err != nil {
+			reportFailedTool(ctx, calls[failedCall(results)].Name)
 			return nil, false, err
 		}
 	}
@@ -371,8 +378,14 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 	ctx, release := a.offloadScope(ctx)
 	if release != nil {
 		defer func() {
-			if e := release(ctx); e != nil {
-				response, err = nil, errors.Join(err, e)
+			e := release(ctx)
+			switch {
+			case e == nil:
+			case err != nil:
+				err = errors.Join(err, e)
+			default:
+				// 本轮已经完成并记入会话日志，清理失败不能把答案变成错误，否则宿主会重跑已完成的一轮。
+				logging.OrDefault(a.config.Logger).WarnContext(ctx, "释放外置结果的临时作用域失败", "error", e)
 			}
 		}()
 	}
@@ -391,6 +404,9 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		usage:    &interfaces.TokenUsage{},
 		// inputs 是尚未交给 PreStep 的用户输入条数，起始为轮次输入。
 		inputs: 1,
+	}
+	if n := len(messages); n > 0 && messages[n-1].Role == constants.RoleUser {
+		loop.question = messages[n-1]
 	}
 	if len(a.config.PromptSections) > 0 {
 		sections, err := journaled(ctx, "loop/sections", func(context.Context) (string, error) {
@@ -427,11 +443,21 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 				return nil, err
 			}
 		}
+		// 先记原文再让 PreStep 改写：否则刚返回的工具结果可能只以摘要或引用的形式进入日志，无法取回。
+		if err := loop.slog.sync(ctx, loop.messages); err != nil {
+			return nil, fmt.Errorf("会话日志: %w", err)
+		}
+		// PreStep 可以就地改写消息，先留下改写前的一份供查找被外置的原文。
+		var original []llm.Message
+		if len(a.config.Offloads) > 0 {
+			original = slices.Clone(loop.messages)
+		}
 		pre, err := a.runPreStep(ctx, round, loop.inputs, final, loop.messages)
 		if err != nil {
 			return nil, err
 		}
 		loop.messages = pre.Messages
+		loop.keepOriginals(original)
 		a.trackOffloads(ctx, loop.messages)
 		loop.inputs = 0
 		if pre.Result.Halt {
@@ -447,7 +473,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
 		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
+		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, loop.question, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
 		if err != nil {
 			return nil, err
 		}

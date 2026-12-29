@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,4 +100,30 @@ func TestAsRunnableUsesNativeDirectPipeline(t *testing.T) {
 	require.Equal(t, true, out.Metadata["after"])
 	require.Equal(t, 1, out.Metadata["model_calls"])
 	require.Equal(t, 1, tool.calls)
+}
+
+// 收到终态事件时执行权已经释放，立即发起下一次执行不会报忙。
+func TestExecutionGateReleasedBeforeTerminalEvent(t *testing.T) {
+	for _, reply := range []step{answer("你好"), failing(errors.New("上游拒绝"))} {
+		conflicts := 0
+		for range 300 {
+			a, err := Build(context.Background(), Spec{Client: newScriptModel(reply, answer("再见"))})
+			require.NoError(t, err)
+			events, err := a.ExecuteStream(context.Background(), "你好")
+			require.NoError(t, err)
+			for e := range events {
+				if e.Type == "done" || e.Type == "error" {
+					break
+				}
+			}
+			next, err := a.ExecuteStream(context.Background(), "再见")
+			if err != nil {
+				conflicts++
+				continue
+			}
+			for range next {
+			}
+		}
+		require.Zero(t, conflicts)
+	}
 }

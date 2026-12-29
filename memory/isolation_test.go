@@ -62,7 +62,7 @@ func TestReturnedStatesAreImmutable(t *testing.T) {
 			_, _ = m.Update(ctx, id, r.Revision, Patch{Content: &content, Keywords: &[]string{"更新"}})
 		},
 		func(i int) { _ = m.Forget(ctx, fmt.Sprintf("r%02d", (i*7)%16)) },
-		func(i int) { require.NoError(t, m.Rewound(ctx, "s", int64(14-i%4))) },
+		func(i int) { require.NoError(t, m.Rewound(ctx, "s", int64(14-i%4), rewindEvent)) },
 		func(int) { require.NoError(t, m.Prune(ctx)) },
 		func(int) { require.NoError(t, m.RefreshCommunities(ctx)) },
 		func(int) {

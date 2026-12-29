@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"math"
 	"net/mail"
+	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -152,7 +154,7 @@ type schema struct {
 
 // property 表示属性定义
 type property struct {
-	Type        string        `json:"type"`
+	Type        typeNames     `json:"type"`
 	Description string        `json:"description"`
 	Format      string        `json:"format"`
 	Enum        []interface{} `json:"enum"`
@@ -160,6 +162,24 @@ type property struct {
 	Maximum     *float64      `json:"maximum"`
 	MinLength   *int          `json:"minLength"`
 	MaxLength   *int          `json:"maxLength"`
+}
+
+// typeNames 是属性允许的类型；JSON Schema 中 type 可为单个名称或名称数组。
+type typeNames []string
+
+// UnmarshalJSON 接受字符串或字符串数组。
+func (n *typeNames) UnmarshalJSON(data []byte) error {
+	var one string
+	if json.Unmarshal(data, &one) == nil {
+		*n = typeNames{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*n = many
+	return nil
 }
 
 // parseSchema 解析 JSON Schema
@@ -195,18 +215,13 @@ func (v *InputValidator) parseSchema(schemaStr string) (*schema, error) {
 	// 2. 验证属性类型
 	validTypes := map[string]bool{
 		"string": true, "number": true, "integer": true,
-		"boolean": true, "object": true, "array": true, "": true,
+		"boolean": true, "object": true, "array": true, "null": true, "": true,
 	}
 	for propName, prop := range s.Properties {
-		if !validTypes[prop.Type] {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid property type for %q", propName)
-		}
-	}
-
-	// 3. 验证 required 字段存在于 properties 中
-	for _, required := range s.Required {
-		if _, exists := s.Properties[required]; !exists {
-			return nil, agentErrors.New(agentErrors.KindInvalidInput, "required field not found in properties")
+		for _, typ := range prop.Type {
+			if !validTypes[typ] {
+				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "invalid property type for %q", propName)
+			}
 		}
 	}
 
@@ -250,7 +265,27 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 		return nil // nil 值跳过类型检查
 	}
 
-	switch prop.Type {
+	// 值非 nil 时 null 不可能匹配，排除后可空类型仍能给出具体原因。
+	types := slices.DeleteFunc(slices.Clone(prop.Type), func(typ string) bool { return typ == "null" })
+	switch {
+	case len(types) == 1:
+		return v.validateAs(types[0], value, prop)
+	case len(types) > 1:
+		for _, typ := range types {
+			if v.validateAs(typ, value, prop) == nil {
+				return nil
+			}
+		}
+		return agentErrors.New(agentErrors.KindInvalidInput, "parameter matches none of its declared types")
+	case len(prop.Type) > 0:
+		return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be null")
+	}
+	return v.validateAs("", value, prop)
+}
+
+// validateAs 按单个类型验证非 nil 值；typ 为空表示不限类型。
+func (v *InputValidator) validateAs(typ string, value interface{}, prop property) error {
+	switch typ {
 	case "string":
 		if _, ok := value.(string); !ok {
 			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be string")
@@ -274,24 +309,8 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 		}
 
 	case "number", "integer":
-		var num float64
-		switch val := value.(type) {
-		case float64:
-			num = val
-		case float32:
-			num = float64(val)
-		case int:
-			num = float64(val)
-		case int64:
-			num = float64(val)
-		case int32:
-			num = float64(val)
-		case json.Number:
-			var ok bool
-			if num, ok = toolargs.Float64(val); !ok {
-				return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be number")
-			}
-		default:
+		num, ok := numberValue(value)
+		if !ok {
 			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be number")
 		}
 
@@ -311,7 +330,7 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 		}
 
 		// 对于 integer 类型，验证是否为整数
-		if prop.Type == "integer" && ((isExact && !toolargs.IsInteger(exact)) || (!isExact && num != float64(int(num)))) {
+		if typ == "integer" && ((isExact && !toolargs.IsInteger(exact)) || (!isExact && (math.IsInf(num, 0) || num != math.Trunc(num)))) {
 			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be integer")
 		}
 
@@ -321,15 +340,13 @@ func (v *InputValidator) validateType(key string, value interface{}, prop proper
 		}
 
 	case "array":
-		switch value.(type) {
-		case []interface{}, []string, []int, []float64, []bool:
-			// 有效的数组类型
-		default:
+		// []byte 编码为 JSON 字符串，不是数组。
+		if t := reflect.TypeOf(value); (t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || (t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8) {
 			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be array")
 		}
 
 	case "object":
-		if _, ok := value.(map[string]interface{}); !ok {
+		if t := reflect.TypeOf(value); t.Kind() != reflect.Map || t.Key().Kind() != reflect.String {
 			return agentErrors.New(agentErrors.KindInvalidInput, "parameter must be object")
 		}
 	}
@@ -393,15 +410,13 @@ func enumForm(v interface{}) interface{} {
 
 // numberValue 把 JSON 解码或调用方直接构造的数值统一成 float64。
 func numberValue(v interface{}) (float64, bool) {
-	switch n := v.(type) {
-	case float32:
-		return float64(n), true
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case int32:
-		return float64(n), true
+	switch rv := reflect.ValueOf(v); {
+	case rv.CanInt():
+		return float64(rv.Int()), true
+	case rv.CanUint():
+		return float64(rv.Uint()), true
+	case rv.CanFloat():
+		return rv.Float(), true
 	}
 	return toolargs.Float64(v)
 }
@@ -409,7 +424,7 @@ func numberValue(v interface{}) (float64, bool) {
 // validateNoExtraArgs 验证是否有未定义的参数
 func (v *InputValidator) validateNoExtraArgs(s *schema, args map[string]interface{}) error {
 	for key := range args {
-		if _, exists := s.Properties[key]; !exists {
+		if _, exists := s.Properties[key]; !exists && !slices.Contains(s.Required, key) {
 			return agentErrors.New(agentErrors.KindInvalidInput, "unexpected parameter not defined in schema")
 		}
 	}
@@ -442,12 +457,12 @@ func validateFormat(value, format string) error {
 			return agentErrors.New(agentErrors.KindInvalidInput, "invalid email format")
 		}
 	case "uri", "url":
-		if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
+		if u, err := url.Parse(value); err != nil || !u.IsAbs() {
 			return agentErrors.New(agentErrors.KindInvalidInput, "invalid URL format")
 		}
 	case "uuid":
 		// 简单的 UUID 格式验证
-		if matched, _ := regexp.MatchString(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, value); !matched {
+		if matched, _ := regexp.MatchString(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, value); !matched {
 			return agentErrors.New(agentErrors.KindInvalidInput, "invalid UUID format")
 		}
 	}

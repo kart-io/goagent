@@ -231,7 +231,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	err = cmd.Run()
 	duration := time.Since(startTime) // wallclock: 测量子进程执行真实墙钟耗时。
 
-	exitCode := 0
+	exitCode := -1 // 命令没有启动
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
 	}
@@ -263,7 +263,7 @@ func (s *ShellTool) run(ctx context.Context, input *interfaces.ToolInput) (*inte
 	if !success {
 		// 命令执行失败但有输出，返回部分结果
 		errorMsg := fmt.Sprintf("command failed with exit code %d", exitCode)
-		if err != nil && exitCode == 0 {
+		if err != nil && (exitCode == 0 || cmd.ProcessState == nil) {
 			errorMsg = err.Error()
 		}
 		return resp.ExecutionError(errorMsg, result, err)
@@ -281,11 +281,16 @@ func (s *ShellTool) resolveWorkDir(workDir string) (string, error) {
 	if s.rootDir == "" {
 		return workDir, nil
 	}
+	// 相对根目录先取绝对路径，否则无法与绝对的 work_dir 比较。
+	root, err := filepath.Abs(s.rootDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve root dir: %w", err)
+	}
 	dir := workDir
 	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(s.rootDir, dir)
+		dir = filepath.Join(root, dir)
 	}
-	root, err := filepath.EvalSymlinks(s.rootDir)
+	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve root dir: %w", err)
 	}

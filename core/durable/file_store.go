@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -91,6 +92,11 @@ func (s *FileStore) Load(ctx context.Context, id string) (*Snapshot, error) {
 	if err := s.recover(ctx); err != nil {
 		return nil, err
 	}
+	return s.read(id)
+}
+
+// read 直接读取 id 的快照，不前滚。
+func (s *FileStore) read(id string) (*Snapshot, error) {
 	data, err := os.ReadFile(s.path(id))
 	if err != nil {
 		return nil, err
@@ -166,6 +172,10 @@ func (s *FileStore) applyTxn(payload []byte) error {
 	var writes []txnWrite
 	if err := json.Unmarshal(payload, &writes); err != nil {
 		return fmt.Errorf("批量写入记录损坏: %w", err)
+	}
+	// 本存储写出的每条记录都有 data；没有的是共用目录的会话存储的提交。
+	if slices.ContainsFunc(writes, func(w txnWrite) bool { return len(w.Data) == 0 }) {
+		return txnlog.ErrForeign
 	}
 	for _, write := range writes {
 		// 提交点已过，应用不再受调用方取消影响。
@@ -541,20 +551,50 @@ func (s *fileScope) Lock(ctx context.Context, id string) (context.Context, func(
 	return lockCtx, func() error { return errors.Join(unlock(), leave()) }, nil
 }
 
-// Load does not lock: Save writes with an atomic rename, so reads always see a
-// complete snapshot. It checks the tombstone before reading so that data left
-// by a RemoveScope crash is unreadable, and rechecks after reading so that a
-// RemoveScope completed during the read also takes effect. It only stats the
-// gate and creates no files.
+// Load does not lock unless a crashed or in-progress SaveAll has to be rolled
+// forward: Save writes with an atomic rename, so reads always see a complete
+// snapshot. It checks the tombstone before reading so that data left by a
+// RemoveScope crash is unreadable, and rechecks after reading so that a
+// RemoveScope completed during the read also takes effect. Rolling forward
+// writes files, so it holds the gate's shared lock to exclude RemoveScope;
+// otherwise Load only stats the gate and creates no files.
 func (s *fileScope) Load(ctx context.Context, id string) (*Snapshot, error) {
 	if err := s.checkRemoved(); err != nil {
 		return nil, err
 	}
-	snapshot, err := s.files.Load(ctx, id)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	pending, err := txnlog.New(s.files.dir).Pending()
+	if err != nil {
+		return nil, err
+	}
+	var snapshot *Snapshot
+	if pending {
+		snapshot, err = s.loadPending(ctx, id)
+	} else {
+		snapshot, err = s.files.read(id)
+	}
 	if removed := s.checkRemoved(); removed != nil {
 		return nil, removed
 	}
 	return snapshot, err
+}
+
+// loadPending 在闸门共享锁内前滚并读取，与 RemoveScope 删除目录互斥。
+func (s *fileScope) loadPending(ctx context.Context, id string) (snapshot *Snapshot, err error) {
+	// 写入方总是先建闸门；此时闸门不存在说明作用域已被 PruneRemoved 回收，按记录不存在处理。
+	gate, err := lockGate(ctx, s.gate, true, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, gate.Close()) }()
+	if removed, err := scopeRemoved(gate); err != nil {
+		return nil, err
+	} else if removed {
+		return nil, ErrScopeRemoved
+	}
+	return s.files.Load(ctx, id)
 }
 
 // checkRemoved 不加锁读取闸门：非空即墓碑，返回 ErrScopeRemoved；闸门不存在视为未删除。

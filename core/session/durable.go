@@ -53,15 +53,15 @@ func (s *durableStore) refresh(ctx context.Context) error {
 		return err
 	}
 	for _, ev := range events {
+		if ev.Type == constants.SessionEventBoundarySnapshot {
+			var d BoundaryData
+			// 损坏的事件不推进 seq，之后每次读取仍会遇到它并报错。
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return fmt.Errorf("事件 %d：%w", ev.Seq, err)
+			}
+			s.snaps[d.ID] = d.Snapshot
+		}
 		s.seq = ev.Seq
-		if ev.Type != constants.SessionEventBoundarySnapshot {
-			continue
-		}
-		var d BoundaryData
-		if err := json.Unmarshal(ev.Data, &d); err != nil {
-			return fmt.Errorf("事件 %d：%w", ev.Seq, err)
-		}
-		s.snaps[d.ID] = d.Snapshot
 	}
 	return nil
 }

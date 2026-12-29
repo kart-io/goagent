@@ -214,6 +214,13 @@ func WithDelegationRole(role string) Option {
 // version (ToolMetadata.IntentVersion) and cannot be combined with
 // WithDurablePolicy. Outside durable runs, WithInputHandler is used, or an
 // InputRequiredError is returned.
+//
+// Call these tools through a Dispatcher: a durable operation may hold only one
+// direct Invoke. A second one replays the first result or fails with
+// durable.ErrOperationIntentChanged. A propagated Principal is part of the
+// journaled intent, so a resume whose Principal differs is refused with
+// durable.ErrOperationIntentChanged; the wait is kept, and resuming with the
+// original Principal continues.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }
@@ -309,6 +316,9 @@ type remoteTool struct {
 // maxInputRounds 限制单次调用的连续输入轮数。
 const maxInputRounds = 64
 
+// maxErrorDetailBytes 限制取自内嵌资源或结构化内容的错误说明长度，它会进入错误与模型上下文。
+const maxErrorDetailBytes = 4096
+
 // Descriptor implements interfaces.DescribedTool. The tool is Remote, and
 // interruptible only with WithDurableInput.
 func (t *remoteTool) Descriptor() interfaces.ToolMetadata {
@@ -363,10 +373,18 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 			if e != nil {
 				return nil, errors.Join(fmt.Errorf("MCP 输入处理失败: %w", e), pending)
 			}
+			// 尚未发送时 ctx 已结束，检查点仍然有效。
+			if err = ctx.Err(); err != nil {
+				return nil, errors.Join(err, pending)
+			}
 			result, e = pending.Continue(ctx, t.session, responses)
 			if e != nil {
 				next, ok := e.(*InputRequiredError)
 				if !ok {
+					// 续接可能已生效：不再交还旧检查点，避免宿主据此重复执行。
+					if interrupted(ctx, e) || errors.Is(e, durable.ErrEffectUnknown) {
+						return nil, e
+					}
 					return nil, errors.Join(e, pending)
 				}
 				pending = next
@@ -382,14 +400,36 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 	// 出站调用前克隆请求并注入当前 Span 的 W3C Trace Context，不污染调用方用于持久意图哈希的 request（O-01）。
 	outbound := cloneCallParams(request)
 	attachTraceMeta(ctx, outbound)
-	result, err := t.session.CallTool(ctx, outbound)
+	result, err := callTool(ctx, t.session, outbound)
 	if err != nil {
-		return nil, fmt.Errorf("MCP tool %s: %w", t.name, err)
+		return nil, callFailure(ctx, fmt.Errorf("MCP tool %s: %w", t.name, err))
 	}
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name)
+		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name))
 	}
 	return result, nil
+}
+
+// callTool 发出调用。远端的畸形响应（如 inputRequests 含 null）会让 SDK 解码 panic，这里转为错误；
+// 远端可能已执行，由调用方按结果未知处理。
+// nil 参数改为不带类型的 nil，由 SDK 发送空对象而不是 null；r 会被修改，但不影响已计算的持久意图。
+func callTool(ctx context.Context, s *mcp.ClientSession, r *mcp.CallToolParams) (result *mcp.CallToolResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			result, err = nil, agentErrors.Newf(agentErrors.KindInternal, "处理 MCP 响应时发生 panic: %v", p)
+		}
+	}()
+	switch args := r.Arguments.(type) {
+	case map[string]any:
+		if args == nil {
+			r.Arguments = nil
+		}
+	case json.RawMessage:
+		if string(args) == "null" {
+			r.Arguments = nil
+		}
+	}
+	return s.CallTool(ctx, r)
 }
 
 // invokeDurable 把每次远端调用记为子操作，输入请求以 durable.Await 等待；恢复时重新进入，
@@ -408,7 +448,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return json.Marshal(result)
 		})
 		if err != nil {
-			return nil, err
+			return nil, innerFailure(err)
 		}
 		var result mcp.CallToolResult
 		if err = json.Unmarshal(record.Value, &result); err != nil {
@@ -426,8 +466,8 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return nil, e
 		}
 		decode := func(raw json.RawMessage) (*mcp.CallToolParams, error) {
-			var responses mcp.InputResponseMap
-			if err := json.Unmarshal(raw, &responses); err != nil {
+			responses, err := decodeResponses(raw)
+			if err != nil {
 				return nil, err
 			}
 			return pending.params(responses)
@@ -448,6 +488,29 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 	return result, err
 }
 
+// decodeResponses 解码宿主恢复时提供的输入。SDK 把表单内容的数字解成 float64，这里按原文重新取一遍，
+// 避免大整数被改成另一个值后发给远端。
+func decodeResponses(raw json.RawMessage) (mcp.InputResponseMap, error) {
+	var responses mcp.InputResponseMap
+	if err := json.Unmarshal(raw, &responses); err != nil {
+		return nil, err
+	}
+	for id, response := range responses {
+		result, ok := response.(*mcp.ElicitResult)
+		if !ok || len(result.Content) == 0 {
+			continue
+		}
+		var exact map[string]struct {
+			Content map[string]any `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &exact, json.UseNumber); err != nil {
+			return nil, err
+		}
+		result.Content = exact[id].Content
+	}
+	return responses, nil
+}
+
 func (t *remoteTool) output(result *mcp.CallToolResult) (*interfaces.ToolOutput, error) {
 	if result.IsError {
 		if t.rejectToolErrs {
@@ -459,19 +522,37 @@ func (t *remoteTool) output(result *mcp.CallToolResult) (*interfaces.ToolOutput,
 	return &interfaces.ToolOutput{Result: result, Success: true}, nil
 }
 
-// errorText 取错误结果的说明：服务端以文本内容返回错误信息，GetError 只在客户端侧设置时非空。
+// errorText 取错误结果的说明：GetError 只在客户端侧设置时非空，服务端通常以文本内容返回错误信息；
+// 没有文本时依次取内嵌资源的文本与结构化内容的 JSON。
 func errorText(result *mcp.CallToolResult) string {
 	if err := result.GetError(); err != nil {
 		return err.Error()
 	}
-	var parts []string
+	var texts, resources []string
 	for _, c := range result.Content {
-		if text, ok := c.(*mcp.TextContent); ok {
-			parts = append(parts, text.Text)
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			texts = append(texts, c.Text)
+		case *mcp.EmbeddedResource:
+			if c.Resource != nil && c.Resource.Text != "" {
+				resources = append(resources, c.Resource.Text)
+			}
 		}
 	}
-	if len(parts) == 0 {
+	if text := strings.Join(texts, "\n"); strings.TrimSpace(text) != "" {
+		return text
+	}
+	detail := strings.Join(resources, "\n")
+	if strings.TrimSpace(detail) == "" && result.StructuredContent != nil {
+		if raw, err := json.Marshal(result.StructuredContent); err == nil {
+			detail = string(raw)
+		}
+	}
+	if detail == "" {
 		return "no error message"
 	}
-	return strings.Join(parts, "\n")
+	if len(detail) > maxErrorDetailBytes {
+		detail = strings.ToValidUTF8(detail[:maxErrorDetailBytes], "") + "..."
+	}
+	return detail
 }

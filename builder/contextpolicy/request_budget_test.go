@@ -158,3 +158,36 @@ func TestRequestBudgetApplyAndManifest(t *testing.T) {
 		require.Equal(t, constants.RoleTool, out.Messages[3].Role)
 	})
 }
+
+// TurnMessages 只会把保留范围向前扩展，越界时止于 system 之后。
+func TestRequestBudgetTurnMessages(t *testing.T) {
+	b, err := NewRequestBudget(RequestBudgetConfig{MaxTokens: 1, Estimate: runeEstimate})
+	require.NoError(t, err)
+	msgs := []llm.Message{
+		llm.SystemMessage("系统提示"), llm.UserMessage("上一轮的问题"), llm.AssistantMessage("上一轮的回答"),
+		llm.UserMessage("本轮的问题"), llm.AssistantMessage("先看一下"), llm.UserMessage("顺便查运费"),
+	}
+	for turn, want := range map[int][]llm.Message{
+		0:  {msgs[0], msgs[5]},
+		-1: {msgs[0], msgs[5]},
+		3:  {msgs[0], msgs[3], msgs[4], msgs[5]},
+		99: msgs,
+	} {
+		require.Equal(t, want, b.Apply(RequestBudgetInput{Messages: msgs, TurnMessages: turn}).Messages, "TurnMessages=%d", turn)
+	}
+}
+
+// 图片占用的 token 远多于文字，预算须计入图片，超限时裁掉较早的带图消息，本轮的图片保留并如实计入清单。
+func TestRequestBudgetCountsImages(t *testing.T) {
+	b, err := NewRequestBudget(RequestBudgetConfig{MaxTokens: 2 * constants.DefaultImageTokens})
+	require.NoError(t, err)
+	old := llm.UserMessage("核对这几张发票")
+	old.Images = make([]llm.ImagePart, 10)
+	now := llm.UserMessage("再看这一张")
+	now.Images = make([]llm.ImagePart, 1)
+	out := b.Apply(RequestBudgetInput{Messages: []llm.Message{old, llm.AssistantMessage("已核对"), now}})
+	require.Equal(t, []llm.Message{now}, out.Messages)
+	require.Equal(t, []ContextSegment{SegmentHistory}, out.Manifest.Trimmed)
+	require.Equal(t, b.EstimateMessage(now), out.Manifest.TotalAfter)
+	require.Equal(t, EstimateTokens(now)+constants.DefaultImageTokens, b.EstimateMessage(now))
+}

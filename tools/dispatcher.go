@@ -29,10 +29,10 @@ type DispatchConfig struct {
 	// MaxAttempts bounds explicit resume attempts for a journaled CallID.
 	// Default 3. No retries occur inside a single Invoke.
 	// Tools that do not declare a DurableOperationPolicy rerun failed and
-	// interrupted calls on resume; an interrupted call may already have taken
-	// effect, so non-idempotent tools (sending email, placing orders, etc.)
-	// should declare Reconcile, or leave RetryInterrupted unset and let the
-	// host handle them.
+	// interrupted calls on resume only when the host confirms them ReadOnly in
+	// MetadataOverrides; other calls may already have taken effect, so they
+	// fail closed until a ReconcilableTool, a declared policy or the host
+	// settles them.
 	//
 	// The default of 3 is kept rather than becoming "0 = no resume": it is
 	// recorded in each call's journal, so changing it would fail policy checks
@@ -53,7 +53,9 @@ type DispatchConfig struct {
 	// previously meant 30 seconds), negative values are rejected. A positive
 	// ToolMetadata.Timeout replaces it, longer or shorter. Validation, authorization, journaling and execution
 	// share the clock; admission and both queueing stages pause it, and waiting
-	// is bounded only by the host and root budget ctx.
+	// is bounded only by the host and root budget ctx. A call replaced through
+	// PreSubstitute runs under the substitute tool's own timeout; the replaced
+	// tool's timeout covers only the validation and authorization before it.
 	Timeout time.Duration `json:"timeout"`
 	// Authorization decides each call after argument validation and before the
 	// journal and pipeline. The request carries the Principal and
@@ -123,7 +125,8 @@ type DispatchConfig struct {
 // reconciliation policy in MetadataOverride, taking precedence over
 // DurablePolicyProvider, DurableCallPolicyProvider, and ReconcilableTool.
 // MaxAttempts == 0 inherits DispatchConfig.MaxAttempts; negative values are
-// rejected by Validate.
+// rejected by Validate. A tool's own Resumable declaration is kept, so an
+// override never makes a subflow's wait unrecoverable.
 type DurablePolicyOverride struct {
 	MaxAttempts      int  `json:"max_attempts,omitzero"`
 	RetryFailed      bool `json:"retry_failed,omitzero"`
@@ -215,6 +218,8 @@ type Dispatcher struct {
 	queueMu        sync.Mutex
 	queued         int
 	writebackLocks keyedLock
+	// immutableCells 是任一输出绑定声明为不可变的单元，构造后只读。
+	immutableCells map[state.CellRef]bool
 }
 
 // NewDispatcher validates cfg and creates a Dispatcher over registry.
@@ -246,7 +251,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		}
 		return nil, errors.Join(errs...)
 	}
-	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg}
+	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg, immutableCells: map[state.CellRef]bool{}}
 	if cfg.MaxConcurrency > 0 {
 		d.slots = make(chan struct{}, cfg.MaxConcurrency)
 	}
@@ -329,7 +334,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 }
 
 // governedMetadata 合并宿主登记值与自报元数据：收紧治理的自报值保留，放宽的
-// （只读、可并发、低危的风险等级）只认登记值；远程工具未登记时按最严处理。
+// （只读、可并发、低于高危的风险等级）只认登记值；远程工具未登记时按最严处理。
 func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]MetadataOverride, name string) interfaces.ToolMetadata {
 	if o, ok := overrides[name]; ok {
 		meta.Danger, meta.ReadOnly, meta.PermissionScope, meta.UntrustedOutput = o.Danger, o.ReadOnly, o.PermissionScope, o.UntrustedOutput
@@ -337,8 +342,8 @@ func governedMetadata(meta interfaces.ToolMetadata, overrides map[string]Metadat
 		return meta
 	}
 	meta.ReadOnly, meta.ConcurrentSafe = false, false
-	// 未声明按低危处理，所以只有自报低危是放宽声明。
-	if meta.Danger == interfaces.DangerLow {
+	// 非只读工具未声明等级时，风险上限按高危裁决，自报低危或中危都会放宽它。
+	if meta.Danger == interfaces.DangerLow || meta.Danger == interfaces.DangerMedium {
 		meta.Danger = ""
 	}
 	if meta.Remote {
@@ -378,7 +383,8 @@ func nilTool(tool interfaces.Tool) bool {
 // execution and strict result checking. Caller-owned Args must not be mutated
 // concurrently; the underlying tool receives the original Go value types.
 // Tools implementing interfaces.ValidatableTool must keep Validate pure (no IO
-// or side effects), as validation runs before authorization (G-10).
+// or side effects), as validation runs before authorization (G-10). A call
+// already completed in the journal replays even if Validate now rejects it.
 func (d *Dispatcher) Invoke(ctx context.Context, req ToolRequest) (out *interfaces.ToolOutput, err error) {
 	return d.invoke(ctx, req, func(*core.StreamEvent) error { return nil }, false)
 }
@@ -444,7 +450,8 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 结果回调使用不含单次超时的 ctx：推迟回调时整轮结束才触发，不应因等待兄弟调用而超时。
 	resultCtx := ctx
 	if controller, ok := budget.FromContext(ctx); ok && controller.Configuration().DeadlineUnixMilli > 0 {
-		resultCtx = caller
+		// 根截止时间不约束回调；只换掉取消与截止，本次调用的值（推迟标记、重入检查、执行键）照常保留。
+		resultCtx = valuesCtx{Context: caller, values: ctx}
 	}
 	// 单次超时约束校验、授权、日志读写与执行，在管线准入阶段（含等待人工审批）暂停计时。
 	var deadline time.Time
@@ -484,12 +491,20 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 		if admitted, err = d.admitCall(ctx, vctx, ms, entry, input, pinned, asks, &deadline); err != nil {
 			return nil, err
 		}
+		if admitted != nil && admitted.substitutedFor != "" {
+			// 执行的是目标工具，执行阶段按它自己的超时计时；此前的校验与授权已消耗原调用的额度。
+			deadline = time.Time{}
+			if timeout := admitted.entry.timeout; timeout > 0 {
+				// wallclock: 替代工具的执行超时按单调墙钟计算。
+				deadline = time.Now().Add(timeout)
+			}
+		}
 	}
 	releaseAdmission()
 	// 在进入 durable.Do 前等待：排队取消不应留下 pending 操作；日志回放和拒绝不占执行槽位。
 	if argResult == nil && admitted != nil && admitted.rejected == nil {
 		var releaseExecution func()
-		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, admitted, &deadline)
+		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, ms, admitted, &deadline)
 		if err != nil {
 			return nil, err
 		}
@@ -586,6 +601,16 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 				if err = entry.resolved.Validate(input.Args); err != nil {
 					return nil, nil, err
 				}
+			} else if done, e := completedCall(vctx, input.CallID); e != nil {
+				return nil, nil, e
+			} else if done != nil {
+				// 自定义校验可能依赖工具自己改变过的外部状态（如删除后文件已不存在），不能挡住已完成调用的回放；
+				// 记录本身就是参数错误结果时沿用本次校验错误。
+				if out, _, _, _, e := decodeJournaledOutput(done.Value); e != nil {
+					return nil, nil, e
+				} else if _, isArg := argumentResultMessage(out); !isArg {
+					err = nil
+				}
 			}
 		}
 	}
@@ -598,7 +623,7 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 	return pinned, nil, nil
 }
 
-func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *admission, deadline *time.Time) (func(), func(), error) {
+func (d *Dispatcher) acquireExecutionResources(ctx context.Context, ms *state.MechanicalState, admitted *admission, deadline *time.Time) (func(), func(), error) {
 	resume, err := pauseClock(deadline)
 	if err != nil {
 		return nil, nil, err
@@ -609,12 +634,24 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 		return nil, nil, err
 	}
 	releaseWriteback := func() {}
+	keys := d.outputLockKeys(ms, admitted)
 	if w != nil {
-		unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
+		keys = append(keys, w.lockKeys()...)
+	}
+	if len(keys) > 0 {
+		unlock, lockErr := d.writebackLocks.lock(ctx, keys)
 		if lockErr != nil {
 			return nil, nil, lockErr
 		}
 		releaseWriteback = unlock
+	}
+	if admitted.substitutedFor == "" {
+		// 准入之后可能已有并发调用写入不可变单元，持锁后复查，避免产生副作用后才写不进单元。
+		if conflict := immutableConflict(ms, admitted.entry); conflict != "" {
+			admitted.rejected = Rejected(conflict, nil)
+			resume()
+			return func() {}, releaseWriteback, nil
+		}
 	}
 	releaseExecution, err := d.acquireSlot(ctx, d.slots)
 	if err != nil {
@@ -722,6 +759,14 @@ func withCallDeadline(ctx context.Context, deadline time.Time) (context.Context,
 	}
 	return context.WithDeadline(ctx, deadline)
 }
+
+// valuesCtx 的取消与截止取自内嵌的 Context，值取自 values。
+type valuesCtx struct {
+	context.Context
+	values context.Context
+}
+
+func (c valuesCtx) Value(key any) any { return c.values.Value(key) }
 
 // pauseClock 暂停单次超时计时，resume 按剩余时长顺延；零值截止时间不计时。
 func pauseClock(deadline *time.Time) (resume func(), err error) {

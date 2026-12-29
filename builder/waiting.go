@@ -1,8 +1,10 @@
 package builder
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -44,6 +46,30 @@ func (e *WaitingError) Unwrap() []error {
 		errs[i] = w
 	}
 	return errs
+}
+
+// failedToolKey 携带上报失败工具名的函数：并发批次整批提前返回时没有 tool_end，只有这里知道是哪个调用失败。
+// 每次流式执行安装自己的，嵌套 Agent 不会改写外层的。
+type failedToolKey struct{}
+
+func reportFailedTool(ctx context.Context, name string) {
+	if report, ok := ctx.Value(failedToolKey{}).(func(string)); ok {
+		report(name)
+	}
+}
+
+// failedCall 返回 parallelFailure 所返回错误对应的调用下标：第一个真正的失败，全部是等待时为第一个等待。
+func failedCall(results []toolCallResult) int {
+	first := 0
+	for i := len(results) - 1; i >= 0; i-- {
+		if results[i].err != nil && durable.Waits(results[i].err) != nil {
+			first = i
+		}
+	}
+	if i := slices.IndexFunc(results, func(r toolCallResult) bool { return r.err != nil && durable.Waits(r.err) == nil }); i >= 0 {
+		return i
+	}
+	return first
 }
 
 // parallelFailure 汇总同一轮并发调用的失败，按以下顺序返回：

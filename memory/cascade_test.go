@@ -212,7 +212,7 @@ func TestErasedSupersededRecordNotRestored(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, g.m.Forget(g.ctx, a.ID))
-	require.NoError(t, g.m.Rewound(g.ctx, "s", 4))
+	require.NoError(t, g.m.Rewound(g.ctx, "s", 4, rewindEvent))
 	s := g.state()
 	require.Equal(t, ReasonSuperseded, s.Records[b.ID].InvalidReason, "擦除过的记录不恢复")
 	raw, err := json.Marshal(s)
@@ -515,7 +515,7 @@ func TestCascadeProperty(t *testing.T) {
 					_, err := g.m.Update(g.ctx, r.ID, r.Revision, Patch{Content: &content})
 					require.NoError(t, err)
 				case op < 9:
-					require.NoError(t, g.m.Rewound(g.ctx, "s", int64(rng.IntN(step+1)*10)))
+					require.NoError(t, g.m.Rewound(g.ctx, "s", int64(rng.IntN(step+1)*10), rewindEvent))
 				default:
 					require.NoError(t, g.m.Prune(g.ctx))
 				}

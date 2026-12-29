@@ -217,6 +217,9 @@ func publicGraphSnapshot[T any](s *durable.Snapshot, state graphState[T]) *Graph
 // Effects are at least once if a process dies after the effect but before Save.
 // Routers must be pure; they may repeat after a crash before routing is saved.
 func (d *DurableGraph[T]) Run(ctx context.Context, id string, initial T, approvalKey string) (*GraphSnapshot[T], error) {
+	if d == nil {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "compiled durable graph and run ID are required")
+	}
 	return d.run(ctx, d.store, id, initial, approvalKey, nil, func(core.StreamChunk[*GraphSnapshot[T]]) error { return nil })
 }
 
@@ -338,9 +341,9 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 	}
 	save := func(next durable.Snapshot, nextState graphState[T]) error { return saveWith(ctx, next, nextState) }
 	// 中断等待恢复期间检查点保持等待：重新执行中途崩溃时仍可按“已回应”规则恢复。
-	answered := ""
+	answered, answering := "", false
 	if len(state.Interrupts) > 0 {
-		if ctx, answered, err = d.prepareInterruptResume(ctx, store, state.Interrupts, approvalKey, resumeInput); err != nil {
+		if ctx, answered, answering, err = d.prepareInterruptResume(ctx, store, state.Interrupts, approvalKey, resumeInput); err != nil {
 			return result, err
 		}
 		approvalKey = ""
@@ -422,7 +425,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				return result, durable.ErrApprovalRequired
 			}
 		}
-		if d.maxNodeAttempts > 0 && answered == "" {
+		if d.maxNodeAttempts > 0 && !answering {
 			if state.NodeAttempts >= d.maxNodeAttempts {
 				return result, fmt.Errorf("node %q exceeded max attempts (%d): %w", state.Node, d.maxNodeAttempts, durable.ErrOperationAttention)
 			}
@@ -526,7 +529,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			}
 			return result, fmt.Errorf("node %q: %w", state.Node, e)
 		}
-		answered = ""
+		answered, answering = "", false
 		next := *checkpoint
 		next.Next++
 		next.Key = ""

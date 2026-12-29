@@ -203,6 +203,11 @@ func check(ctx context.Context, p *providers.GeminiProvider, method string) (r r
 		r.Error = err.Error()
 		return r
 	}
+	// 这两项同时验证用量；上游未返回时不能算通过。
+	if (method == "CompleteStream" || method == "StreamWithContext") && (r.Usage == nil || r.Usage.TotalTokens == 0) {
+		r.Error = "missing usage"
+		return r
+	}
 	if method == "CompleteToolsStream" {
 		if len(r.ToolCalls) != 1 || r.ToolCalls[0].Function.Name != "lookup" || r.ToolCalls[0].ID == "" {
 			r.Error = "expected one lookup call with an ID"

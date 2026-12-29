@@ -3,6 +3,7 @@ package interfaces
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -103,10 +104,16 @@ type Document struct {
 	Score float64 `json:"score,omitzero"`
 }
 
-// Clone creates a deep copy of the document.
+// Clone copies the document, including maps and slices nested in Metadata.
+// Pointers, structs and other values in Metadata are shared with the original.
+// Metadata and Embedding are never nil in the copy.
 func (d *Document) Clone() *Document {
-	metadata := make(map[string]interface{})
+	seen := make(map[containerID]reflect.Value)
+	metadata := make(map[string]interface{}, len(d.Metadata))
 	for k, v := range d.Metadata {
+		if v != nil {
+			v = cloneContainer(reflect.ValueOf(v), seen).Interface()
+		}
 		metadata[k] = v
 	}
 
@@ -120,6 +127,53 @@ func (d *Document) Clone() *Document {
 		Embedding:   embedding,
 		Score:       d.Score,
 	}
+}
+
+// containerID 标识一个已复制的 map 或切片，使自引用的元数据能够终止。
+type containerID struct {
+	typ reflect.Type
+	ptr uintptr
+	len int
+}
+
+// cloneContainer 递归复制 map 与切片，其他值原样返回。
+func cloneContainer(v reflect.Value, seen map[containerID]reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		return cloneContainer(v.Elem(), seen)
+	case reflect.Map, reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+	default:
+		return v
+	}
+
+	id := containerID{typ: v.Type(), ptr: v.Pointer(), len: v.Len()}
+	if out, ok := seen[id]; ok {
+		return out
+	}
+	if v.Kind() == reflect.Map {
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		seen[id] = out
+		for iter := v.MapRange(); iter.Next(); {
+			out.SetMapIndex(iter.Key(), cloneContainer(iter.Value(), seen))
+		}
+		return out
+	}
+	out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+	seen[id] = out
+	reflect.Copy(out, v)
+	switch v.Type().Elem().Kind() {
+	case reflect.Interface, reflect.Map, reflect.Slice:
+		for i := range v.Len() {
+			out.Index(i).Set(cloneContainer(v.Index(i), seen))
+		}
+	}
+	return out
 }
 
 // GetMetadata retrieves a metadata value by key.

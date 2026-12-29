@@ -81,7 +81,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 | `AuthorityScope` 收窄 | `ParentScope ∩ RoleScope`（叠加 `IsolatedStep` 时再交 `scopeOf(state)`） | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | 根预算要求 | 按宿主是否在 `ctx` 绑定预算（持久模型运行要求持久根预算） | 注册为 `ModelInvoking: true` 模型工具，调用时强制要求根预算 |
 | 污点传播 | 经运行级污点上下文跨图步骤与检查点传递（并行分支收敛并入） | 随工具结果持久化并归并回父 Agent 状态 |
-| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例 | 每次委派开启隔离会话，不继承父对话历史 |
+| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例；`ctx` 已带会话 ID（如 `execution.Scope`）时，未声明会话的节点沿用该会话，绑定会话日志后会看到前面节点的对话，并行分支会写冲突，须为各节点设置不同的 `Identity.SessionID` | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
 | 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
 | 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
 
@@ -174,7 +174,7 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 `ApprovalNodes` 的审批发生在节点执行之前，只适合“是否进入某流程”这类粗粒度门禁。要审批 Agent 决定的具体动作（退款金额与订单），在节点内按“提议 → 登记 → 审核 → 执行”分段：
 
-1. 调用退款 Agent 得到结构化提议，Agent 的工具只读。申请 ID 应取自工单：示例用 `"refund-"+订单号` 只为演示，同一订单的第二笔合法退款会因申请 ID 相同而被 `Register` 拒绝。
+1. 调用退款 Agent 得到结构化提议，Agent 的工具只读。申请 ID 应取自工单：示例用 `"refund-"+订单号` 只为演示，同一订单的第二笔合法退款会因申请 ID 相同而出错：金额不同时被登记拒绝，金额相同时被当作重复提交而返回原申请。
 2. `durable.Do(ctx, "refund/register", intent, policy, run)` 登记申请并计算争议判定。意图只含申请 ID 与提议，不含规则阈值或时间；登记与判定在同一事务内写入（经 `refund.Service.OnRegister` 钩子：仅在新插入申请时、同一事务内调用，出错整体回滚）；`Reconcile` 只有在申请与判定都存在时才补记完成，避免以零值“无争议”补记而绕过审核。判定由业务规则决定，Agent 只能把“无争议”升级为“有争议”。判定随操作记录固定，等待期间规则阈值或订单事实变化也不会翻转。登记按申请 ID 幂等（`refund.Service.Register` 遇到同一意图返回已有申请、不再调用钩子），策略设 `MaxAttempts: 3, RetryInterrupted: true`：记录停在 pending 且未核对到、或因取消或超时而失败时允许重跑；重跑读不到判定时报错，不以零值放行。
 3. 有争议时 `durable.Await(ctx, durable.WaitToken[ReviewDecision]("refund-review"), info, validate)`。info 含订单号、金额、判定理由与解析审核人所需的提交人；输入为 `{"approved": bool, "note": string, "approver": string, "reason": string}`，`approver` 由宿主认证后填入，批准时必须非空；`reason` 可选，超时输入为 `{"approved": false, "reason": "timeout"}`，validate 严格解码、拒绝未知字段。拒绝时不执行退款，把“人工拒绝”写回状态。
 4. `durable.Do(ctx, "refund/execute", ...)` 的策略设 `MaxAttempts: 3, RetryFailed: true`，并提供按回执核对的 `Reconcile`。`Reconcile` 在记录被中断（停在 pending 或因取消、超时而失败）时先行核对，查到回执即补记完成、不再执行 run；退款已提交而调用返回其他错误时记录为 failed，默认策略下 failed 是终态，续跑只会得到操作错误，`RetryFailed` 才让续跑在尝试次数内重跑 run。run 先按申请 ID 查回执，已有回执直接返回；否则批准并退款。`refund.Service.Approve` 校验有效期与订单事实，重跑时若先比对订单或 `Approve`，退款后订单变化或审批过期会把已完成的退款误报为失败。`refund.Service.Refund` 自身也先返回已提交回执，再在同一事务内检查累计额度，是第二道防线。审核期间订单事实变化时，把“订单已变化，需重新申请”作为业务结果写回状态，而不是节点错误。执行操作也提供按回执核对的 `Reconcile`。
@@ -189,7 +189,16 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 
 ## HandoffTools
 
-每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，调用方角色与已访问链只取自嵌套 `HandoffTools` 调用形成的上下文链，不取模型参数，schema 拒绝 `from_role`、`visited` 与 `max_hops`。顶层调用没有调用方，`CanHandoffTo` 不约束 Supervisor 模型；嵌套调用校验调用方的 `CanHandoffTo`（不通过返 `ErrHandoffDenied`；nil 表示不限制，非 nil 的空切片表示禁止全部交接），成员已在链中即升级（返 `ErrHandoffEscalated`），交接深度因此不超过成员数。`CanHandoffTo` 中出现本集合以外的成员名时，`HandoffTools` 返回 `KindInvalidConfig`。链按 `HandoffTools` 集合隔离，成员内另建的一套从顶层起算。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，调用方角色与已访问链只取自嵌套 `HandoffTools` 调用形成的上下文链，不取模型参数，schema 拒绝 `from_role`、`visited` 与 `max_hops`；`delegated_scope` 只接受 `allowed_tools`、`denied_tools`、`resource_scopes`、`max_risk_level`、`expires_at_unix`，其他字段按参数错误拒绝。顶层调用没有调用方，`CanHandoffTo` 不约束 Supervisor 模型；嵌套调用校验调用方的 `CanHandoffTo`（不通过返 `ErrHandoffDenied`；nil 表示不限制，非 nil 的空切片表示禁止全部交接），成员已在链中即升级（返 `ErrHandoffEscalated`），交接深度因此不超过成员数。`CanHandoffTo` 中出现本集合以外的成员名时，`HandoffTools` 返回 `KindInvalidConfig`。链按 `HandoffTools` 集合隔离，成员内另建的一套从顶层起算。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、持久操作意图已变化（`ErrOperationIntentChanged`）、等待不可恢复（`ErrWaitNotResumable`）、交接回环升级（`ErrHandoffEscalated`）、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+
+### 成员会话
+
+- 每次委派有自己的会话 ID（前缀 `handoff-`）。持久运行中由工具调用的执行键派生，恢复时沿用同一会话；否则随机生成。成员设了 `Identity.SessionID` 时改用该会话，并跨委派保留历史。
+- 工厂每次调用应返回新的 Agent。复用未设 `Identity.SessionID` 的实例时，它仍绑定在第一次委派的会话上，下一次委派报会话冲突。
+- 缓存、溢写结果、A2A `contextId`、会话级审批授权与观测的 `SessionID` 都按成员会话区分；父会话批准过的授权不适用于成员。
+- `env.Checkpointed` 按最外层委派方的会话归集改动，父 Agent 可列出并回滚成员的改动。`env.Observed` 按成员会话判断：成员须自己读过文件才能修改。
+- 共享记忆的限制随委派传递：任一委派方会话读过共享命名空间时，成员的记忆写工具被拒绝，抽取只取用户消息。前提是父子使用同一个 `memory.Config.Sessions` 存储。
+- 配置了会话日志时，每次委派都会多出一个会话，由宿主清理。
 
 宿主把返回的工具注册到 Supervisor Agent 的 Dispatcher，再经 `Dispatcher.Tools()` 交给 Agent。参数不合法时持久运行默认拒绝整个模型回合；要把参数错误交还模型改正，在 Supervisor 的 Dispatcher 上开启 `ReturnArgumentErrors`。用量归属与成员身份见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。
 

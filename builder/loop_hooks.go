@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -399,13 +400,15 @@ func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopp
 	return journaled(ctx, fmt.Sprintf("loop/stopping/%d", stopping.Step), func(ctx context.Context) (string, error) {
 		for _, rule := range a.config.TurnStopping {
 			var next string
-			if _, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
+			ok, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
 				next, e = rule.Hook(ctx, stopping)
 				return
-			}); err != nil {
+			})
+			if err != nil {
 				return "", err
 			}
-			if strings.TrimSpace(next) != "" {
+			// 按 FailOpen 跳过的钩子视为没有意见，它随错误返回的内容不采用。
+			if ok && strings.TrimSpace(next) != "" {
 				return next, nil
 			}
 		}
@@ -426,10 +429,11 @@ func (a *ConfigurableAgent) requestRecovery(step int, messages *[]llm.Message, a
 		failure := &RequestFailure{Step: step, Attempt: *attempt, Err: err, Class: llm.ClassifyError(err), Messages: *messages, Emitted: emitted && !a.config.ReplayablePartialOutput}
 		for _, rule := range a.config.RequestErrorHooks {
 			var d RequestErrorDecision
-			if _, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return }); herr != nil {
+			ok, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return })
+			if herr != nil {
 				return nil, herr
 			}
-			if d.Action == RequestRetry {
+			if ok && d.Action == RequestRetry {
 				*attempt++
 				return &d, nil
 			}
@@ -469,9 +473,23 @@ type redirection struct {
 	messages []string
 }
 
+// turnMessages 返回 msgs 末尾从本轮输入 question 开始的消息条数。历史可能已被 PreStep 或恢复改写，因此按内容从末尾查找；
+// 输入已被改写或并入摘要时返回 0，由预算按最后一条 user 消息处理。
+func turnMessages(msgs []llm.Message, question llm.Message) int {
+	if question.Role == "" {
+		return 0
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if m := msgs[i]; m.Role == question.Role && m.Kind == question.Kind && m.Content == question.Content && reflect.DeepEqual(m.Images, question.Images) {
+			return len(msgs) - i
+		}
+	}
+	return 0
+}
+
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
-func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
+func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, question llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
 	baseSlot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err
@@ -517,8 +535,9 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 				m := llm.UserMessage(attemptSlot.text)
 				memMsg = &m
 			}
-			budgeted := a.config.RequestBudget.Apply(contextpolicy.RequestBudgetInput{
+			budgeted := applyRequestBudget(ctx, a.config.RequestBudget, contextpolicy.RequestBudgetInput{
 				Messages:      msgs,
+				TurnMessages:  turnMessages(msgs, question),
 				Memory:        memMsg,
 				MemoryTokens:  recallTokens,
 				Retrieval:     evidence,
@@ -611,10 +630,21 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			}
 			return emit(e)
 		}
+		recovery := a.requestRecovery(round, &messages, &attempt)
+		if ask := recovery; ask != nil {
+			recovery = func(ctx context.Context, emitted bool, err error) (*RequestErrorDecision, error) {
+				d, e := ask(ctx, emitted, err)
+				if d != nil {
+					// 决定重试即作废本次尝试已流出的文本，Redirect 只保留被它取消的那次请求的文本。
+					partial.Reset()
+				}
+				return d, e
+			}
+		}
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, curSlot, check, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, recovery), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, curSlot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()

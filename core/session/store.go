@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -13,6 +14,8 @@ import (
 )
 
 // Store persists session journals. Implementations must satisfy:
+//   - Session IDs are non-empty valid UTF-8; Append, AppendAll and the
+//     destination of Fork reject any other ID without writing.
 //   - After Append/AppendAll returns the caller may reuse the events; values
 //     returned by Read, and the source and branch of Fork, are isolated from
 //     each other, including Data and Surface.
@@ -93,6 +96,10 @@ func ValidateBatches(batches []AppendBatch) error {
 func validID(id string) error {
 	if id == "" {
 		return agentErrors.New(agentErrors.KindInvalidInput, "会话 ID 不能为空")
+	}
+	// JSON 编码会替换非法字节，使文件头或批量记录里的 ID 变成另一个会话。
+	if !utf8.ValidString(id) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "会话 ID 不是合法的 UTF-8：%q", id)
 	}
 	return nil
 }

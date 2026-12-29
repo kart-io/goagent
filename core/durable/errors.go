@@ -23,4 +23,10 @@ var (
 	ErrScopeRemoved = agentErrors.New(agentErrors.KindConflict, "持久作用域已删除，拒绝读写")
 	// ErrEffectUnknown reports that a side effect's outcome could not be determined.
 	ErrEffectUnknown = agentErrors.New(agentErrors.KindInternal, "durable operation effect is unknown")
+	// ErrJournalUnavailable reports that Do could not read or write an
+	// operation's journal record, so whether the operation took effect may be
+	// unrecorded. Callers must stop and resume through the journal instead of
+	// issuing the work again under a new key. An enclosing operation stays
+	// pending and re-enters on resume.
+	ErrJournalUnavailable = agentErrors.New(agentErrors.KindUnavailable, "durable operation journal is unavailable")
 )

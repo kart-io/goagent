@@ -15,7 +15,7 @@ import (
 
 type failingRewindMem struct{ err error }
 
-func (f failingRewindMem) Rewound(context.Context, string, int64) error { return f.err }
+func (f failingRewindMem) Rewound(context.Context, string, int64, int64) error { return f.err }
 
 // K-10：execution.RewindSession 与 Scope.RewindSession 同步回退会话日志并通知长期记忆失效对应轮次记录。
 func TestRewindSessionCoordinatesSessionLogAndMemory(t *testing.T) {

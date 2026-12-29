@@ -2,7 +2,9 @@ package replay
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +40,12 @@ func TestSameJSON(t *testing.T) {
 		{"true 与 false 不同", `true`, `false`, false},
 		{"超大指数文本相同即一致", `1e999999999`, `1e999999999`, true},
 		{"超大指数不同时快速判为分歧", `1e999999999`, `2e999999999`, false},
+		{"超大指数的不同写法一致", `[1e2000000,1e-2000000,-1.50E+3000000]`, `[10e1999999,0.1e-1999999,-15e2999999]`, true},
+		{"零带任意指数仍是零", `[0e2000000,-0.00e-5]`, `[0,0]`, true},
+		{"符号不同是分歧", `-1.5`, `1.5`, false},
+		{"只差数量级是分歧", `1.5`, `15`, false},
+		{"超出 int64 的指数只与相同文本一致", `[1e99999999999999999999]`, `[1e99999999999999999999]`, true},
+		{"指数相加溢出时不与小指数混同", `10e9223372036854775807`, `1e-9223372036854775808`, false},
 		{"不同值", `"x"`, `"y"`, false},
 		{"非法 JSON 视为分歧", `{`, `{`, false},
 	}
@@ -45,6 +53,21 @@ func TestSameJSON(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, sameJSON(json.RawMessage(tc.a), json.RawMessage(tc.b)))
 		})
+	}
+}
+
+// 短文本的极端指数不得换来大量计算：旧实现每个数字约需十毫秒以上，这里共十万个。
+func TestSameJSONExtremeExponentsAreCheap(t *testing.T) {
+	list := func(item string) json.RawMessage {
+		return json.RawMessage("[" + strings.Repeat(item+",", 100_000) + "0]")
+	}
+	done := make(chan bool, 1)
+	go func() { done <- sameJSON(list("1e-999999"), list("10e-1000000")) }()
+	select {
+	case same := <-done:
+		require.True(t, same)
+	case <-time.After(30 * time.Second):
+		t.Fatal("比较极端指数耗时过长")
 	}
 }
 

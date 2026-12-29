@@ -1,6 +1,7 @@
 package contextpolicy
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
@@ -18,6 +21,7 @@ type summaryModel struct {
 	reply    string
 	err      error
 	failures int
+	finish   string // 空表示 stop
 	requests []*llm.CompletionRequest
 }
 
@@ -29,7 +33,7 @@ func (m *summaryModel) CompleteStream(_ context.Context, req *llm.CompletionRequ
 	}
 	ch := make(chan *llm.StreamChunk, 2)
 	ch <- &llm.StreamChunk{Delta: m.reply, Content: m.reply}
-	ch <- &llm.StreamChunk{Done: true, Content: m.reply, FinishReason: "stop"}
+	ch <- &llm.StreamChunk{Done: true, Content: m.reply, FinishReason: cmp.Or(m.finish, constants.FinishReasonStop)}
 	close(ch)
 	return ch, nil
 }
@@ -338,6 +342,8 @@ func TestCompactionKeepsGoalAnchor(t *testing.T) {
 
 // 无摘要模型时，省略说明保留工具错误的错误码、调用参数键与错误信息（路径、行号、数值），相同错误合并计数。
 func TestOmittedKeepsErrorSignatures(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20})
+	require.NoError(t, err)
 	call := func(id string) llm.Message {
 		m := toolRound(id, "deploy")
 		m.ToolCalls[0].Function.Arguments = `{"replicas":3,"path":"/srv/app.yaml"}`
@@ -355,12 +361,12 @@ func TestOmittedKeepsErrorSignatures(t *testing.T) {
 		toolRound("c4", "lookup"),
 		{Role: "tool", ToolCallID: "c4", Content: `{"ok":true}`},
 	}
-	text := omitted(span, nil)
+	text := c.omitted(span, nil)
 	for _, want := range []string{"deploy", "invalid_arguments", "path、replicas", "config.go:42: replicas 3 超过上限 2", "2 次", "refund", "rejected", "金额 900 超过审批额度"} {
 		require.Contains(t, text, want)
 	}
 	require.Equal(t, 1, strings.Count(text, "config.go:42"), "相同错误只列一次")
-	require.Equal(t, text, omitted(span, nil))
+	require.Equal(t, text, c.omitted(span, nil))
 }
 
 func TestCompactionCustomPrompts(t *testing.T) {
@@ -506,4 +512,140 @@ func TestCompactionSkipsSpanOfOnlySummaries(t *testing.T) {
 func TestKeepUserMessagesSkipsSummaryKind(t *testing.T) {
 	span := []llm.Message{llm.UserMessage("任务"), SummaryMessage("旧摘要"), llm.UserMessage("追问")}
 	require.Equal(t, []llm.Message{span[0], span[2]}, KeepUserMessages(span, 1000, lengthEstimate, nil))
+}
+
+// 工具结果之后只跟着用户消息时模型还没读过它：发起它的调用起都保留；没有工具结果时边界不变。
+func TestCompactionKeepsUnreadToolResults(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	old := []llm.Message{llm.UserMessage("旧问题"), {Role: "assistant", Content: strings.Repeat("旧", 120)}, llm.UserMessage("查订单"), {Role: "assistant", Content: "好"}}
+	unread := []llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}},
+		{Role: "tool", ToolCallID: "a", Content: strings.Repeat("据", 60)},
+		{Role: "tool", ToolCallID: "b", Content: "订单号A42"},
+		llm.UserMessage("[工具附加上下文]"), llm.UserMessage("顺便查运费"),
+	}
+	in := append(append([]llm.Message{}, old...), unread...)
+
+	out, err := c.Reduce(context.Background(), in, 1)
+	require.NoError(t, err)
+	require.True(t, IsSummary(out[0]))
+	require.Equal(t, unread, out[len(out)-len(unread):])
+
+	out, changed, err := c.Recover(context.Background(), in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, unread, out[len(out)-len(unread):])
+
+	out, changed, err = c.Recover(context.Background(), append(append([]llm.Message{}, old...), llm.UserMessage("新问题")))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, llm.UserMessage("新问题"), out[len(out)-1])
+	require.NotContains(t, out, old[3], "没有未读结果时只保留最后一条")
+}
+
+// 被长度上限截断或被内容策略拦截的摘要不完整，不能替换原文，按摘要失败写省略说明，且不重试。
+func TestCompactionRejectsIncompleteSummary(t *testing.T) {
+	for _, finish := range []string{constants.FinishReasonLength, constants.FinishReasonContentFilter} {
+		t.Run(finish, func(t *testing.T) {
+			model := &summaryModel{reply: "订单已核对，尚未完成的", finish: finish}
+			c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate})
+			require.NoError(t, err)
+			out, changed, err := c.Recover(context.Background(), longConversation())
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Contains(t, out[1].Content, "摘要生成失败")
+			require.NotContains(t, out[1].Content, model.reply)
+			require.Len(t, model.requests, 1)
+		})
+	}
+}
+
+// failingLedger 在 fail 打开后让账本写入失败。
+type failingLedger struct {
+	durable.Store
+	fail bool
+}
+
+func (s *failingLedger) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
+	if s.fail {
+		return agentErrors.New(agentErrors.KindUnavailable, "账本写入失败")
+	}
+	return s.Store.Save(ctx, id, snap)
+}
+
+func (s *failingLedger) SaveAll(ctx context.Context, writes ...durable.Write) error {
+	if s.fail {
+		return agentErrors.New(agentErrors.KindUnavailable, "账本写入失败")
+	}
+	return s.Store.SaveAll(ctx, writes...)
+}
+
+// ledgerBreaker 在收到摘要请求时让账本开始失败，模拟预留成功、记账失败。
+type ledgerBreaker struct {
+	*summaryModel
+	ledger *failingLedger
+}
+
+func (m ledgerBreaker) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
+	m.ledger.fail = true
+	return m.summaryModel.CompleteStream(ctx, req)
+}
+
+// 摘要请求的用量没能写入账本时上报错误：不降级为省略说明，也不因错误可重试而再发一次请求。
+func TestCompactionReportsLedgerFailure(t *testing.T) {
+	base, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ledger := &failingLedger{Store: base}
+	ctrl, err := budget.NewDurable(budget.Config{RootKey: "订单核对", Version: "v1", MaxModelRequests: 10}, ledger)
+	require.NoError(t, err)
+	model := &summaryModel{reply: "订单已核对"}
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: ledgerBreaker{model, ledger}, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	_, _, err = c.Recover(budget.WithController(context.Background(), ctrl), longConversation())
+	require.ErrorContains(t, err, "账本写入失败")
+	require.Equal(t, agentErrors.KindUnavailable, agentErrors.KindOf(err))
+	require.Len(t, model.requests, 1)
+}
+
+// 自定义附注标记时，省略说明同样去掉旧摘要的附注，过时的附注不会随多次压缩越积越多。
+func TestOmittedDropsNoteWithCustomMark(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{
+		MaxTokens: 100, KeepTokens: 20, Prompts: &CompactionPrompts{AnnotationMark: "\n\n[备注]\n"},
+		Keep:     func([]llm.Message, int) []llm.Message { return nil },
+		Annotate: func(context.Context, []llm.Message) string { return "当前计划：核对发票" },
+	})
+	require.NoError(t, err)
+	msgs := []llm.Message{llm.UserMessage("核对三月发票"), llm.AssistantMessage("已开始"), llm.UserMessage("继续")}
+	for range 3 {
+		var changed bool
+		msgs, changed, err = c.Recover(context.Background(), msgs)
+		require.NoError(t, err)
+		require.True(t, changed)
+		msgs = append(msgs, llm.AssistantMessage("已核对一批"), llm.UserMessage("继续"))
+	}
+	require.Equal(t, 1, strings.Count(msgs[0].Content, "当前计划"), msgs[0].Content)
+}
+
+// 摘要正文自带附注标记时，下一次压缩仍保留标记之后的正文，附注照常去掉。
+func TestCompactionKeepsBodyAfterEmbeddedMark(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{
+		MaxTokens: 100, KeepTokens: 20,
+		Keep:     func([]llm.Message, int) []llm.Message { return nil },
+		Annotate: func(context.Context, []llm.Message) string { return "待办：核对发票" },
+	})
+	require.NoError(t, err)
+	msgs := []llm.Message{
+		llm.UserMessage("核对三月发票"),
+		toolRound("c1", "fetch"), {Role: "tool", ToolCallID: "c1", Content: `{"error":"bad","message":"读取失败\n\n[附注]\n发票缺页"}`},
+		toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: `{"error":"quota","message":"额度用完"}`},
+		llm.AssistantMessage("两次读取都失败"), llm.UserMessage("继续"),
+	}
+	msgs, _, err = c.Recover(context.Background(), msgs)
+	require.NoError(t, err)
+	require.Contains(t, SummaryBody(msgs[0].Content), "额度用完")
+	msgs, _, err = c.Recover(context.Background(), append(msgs, llm.AssistantMessage("已核对"), llm.UserMessage("再查四月")))
+	require.NoError(t, err)
+	require.Contains(t, msgs[0].Content, "额度用完", "旧摘要应完整接在后面")
+	require.Equal(t, 1, strings.Count(msgs[0].Content, "待办：核对发票"))
 }

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,6 +104,10 @@ const locomoDate = "3:04 pm on 2 January, 2006"
 // locomoTypes 是 LOCOMO 类别编号的含义（以官方评测代码为准，与论文的叙述顺序不同）。
 var locomoTypes = map[int]string{1: "multi-hop", 2: "temporal", 3: "open-domain", 4: "single-hop", 5: "adversarial"}
 
+// locomoEvidence 匹配证据中的一处引用，如 "D2:8" 即 session_2 的第 8 句。数据中另有一条写多处（"D8:6; D9:17"）、
+// 多一个冒号（"D:11:26"）与补零（"D08:6"）的写法。
+var locomoEvidence = regexp.MustCompile(`D:?(\d+):\d+`)
+
 // LoadLoCoMo 读取 LOCOMO 的 locomo10.json：每段对话成为一个 Case。speaker_a 记为 user、speaker_b 记为 assistant，
 // 内容前加说话人姓名，因为问题按姓名提问。第 5 类（对抗题）没有答案，记为应当弃答。
 func LoadLoCoMo(r io.Reader) ([]Case, error) {
@@ -159,9 +164,14 @@ func LoadLoCoMo(r io.Reader) ([]Case, error) {
 		for i, q := range item.QA {
 			var evidence []string
 			for _, e := range q.Evidence {
-				// 证据形如 "D2:8"，即 session_2 的第 8 句。
-				if d, _, ok := strings.Cut(strings.TrimPrefix(e, "D"), ":"); ok && !slices.Contains(evidence, "session_"+d) {
-					evidence = append(evidence, "session_"+d)
+				for _, ref := range locomoEvidence.FindAllStringSubmatch(e, -1) {
+					n, err := strconv.Atoi(ref[1])
+					if err != nil {
+						return nil, invalid("LOCOMO %s 的证据 %q 无法解析", item.SampleID, e)
+					}
+					if id := "session_" + strconv.Itoa(n); !slices.Contains(evidence, id) {
+						evidence = append(evidence, id)
+					}
 				}
 			}
 			c.Questions = append(c.Questions, Question{
@@ -223,7 +233,8 @@ func Sample(cases []Case, n int) []Case {
 			quota[t] = max(quota[t], 1)
 		}
 		assigned += quota[t]
-		rest = append(rest, remainder{t, exact - float64(int(exact))})
+		// 靠保底进到 1 的题型已多得名额，余数为负，排在最后。
+		rest = append(rest, remainder{t, exact - float64(quota[t])})
 	}
 	slices.SortStableFunc(rest, func(a, b remainder) int { return cmp.Compare(b.frac, a.frac) })
 	for i := 0; assigned < n; i = (i + 1) % len(rest) {

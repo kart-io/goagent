@@ -211,6 +211,11 @@ def validate(scenario,result):
     for key,value in expected.items():
         if result[key]!=value:raise ValueError(f"contract failure {scenario} {key}: {result[key]!r} != {value!r}")
 
+def peak_rss_bytes():
+    # ru_maxrss 在 macOS 上以字节计，在 Linux 等系统上以 KiB 计。
+    value=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return value if platform.system()=="Darwin" else value*1024
+
 async def measure(framework,scenario,samples,warmup):
     runner=make_runner(framework,scenario);durations=[];firsts=[];result=None
     try:
@@ -225,7 +230,7 @@ async def measure(framework,scenario,samples,warmup):
             finally:await runner.cleanup()
     finally:await runner.close()
     versions={p:importlib.metadata.version(p) for p in ("langgraph","langchain","openai-agents","google-adk")}
-    return dict(framework=framework,scenario=scenario,asyncio_debug=asyncio.get_running_loop().get_debug(),runtime=platform.python_version(),versions=versions,durations_ns=durations,first_ns=firsts,contract=result,peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return dict(framework=framework,scenario=scenario,asyncio_debug=asyncio.get_running_loop().get_debug(),runtime=platform.python_version(),versions=versions,durations_ns=durations,first_ns=firsts,contract=result,peak_rss_bytes=peak_rss_bytes())
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("--framework",required=True);parser.add_argument("--scenario",required=True);parser.add_argument("--samples",type=int,default=400);parser.add_argument("--warmup",type=int,default=50)

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -211,8 +212,9 @@ func (c *Compaction) summaryBody(content string) string {
 func (c *Compaction) Identity() string { return c.identity }
 
 // Reduce compacts the conversation when it exceeds MaxTokens; inputs is the
-// number of inputs newly received this step at the end, and those messages are
-// always kept verbatim.
+// number of inputs newly received this step at the end. Those messages are
+// always kept verbatim, as are tool results the model has not read yet (results
+// followed only by user messages) together with the calls that produced them.
 func (c *Compaction) Reduce(ctx context.Context, messages []llm.Message, inputs int) ([]llm.Message, error) {
 	if c.config.MaxTokens == 0 || c.estimate(messages) <= c.config.MaxTokens {
 		return messages, nil
@@ -221,7 +223,8 @@ func (c *Compaction) Reduce(ctx context.Context, messages []llm.Message, inputs 
 	return out, err
 }
 
-// Recover compacts, keeping only the most recent exchange, when a request has
+// Recover compacts, keeping only the most recent exchange (including tool
+// results the model has not read yet), when a request has
 // already exceeded the context; changed is false when there is nothing to
 // compact.
 func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out []llm.Message, changed bool, err error) {
@@ -229,13 +232,13 @@ func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out [
 }
 
 // compact 把 system 之后、保留区之前的消息替换为一条摘要。保留区从非 tool 消息开始，不拆开 assistant 的工具调用与其结果；
-// 末尾 inputs 条消息（至少一条）总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
+// 末尾 inputs 条消息（至少一条）与模型尚未读过的工具结果总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
 func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs, keep int) ([]llm.Message, bool, error) {
 	head := 0
 	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		head = 1
 	}
-	limit := len(messages) - max(inputs, 1)
+	limit := unreadStart(messages, head, len(messages)-max(inputs, 1))
 	cut, tail := -1, c.estimate(messages[max(limit, 0):])
 	for i := limit; i > head; i-- {
 		if i < limit {
@@ -273,16 +276,18 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		return messages, false, nil
 	}
 	summary, err := c.summarize(ctx, span)
-	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明。
-	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && agentErrors.IsRetryable(err) {
+	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明；记账失败不重试。
+	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && !errors.As(err, new(*ledgerError)) && agentErrors.IsRetryable(err) {
 		summary, err = c.summarize(ctx, span)
 	}
 	if err != nil {
-		if ctx.Err() != nil || budget.IsBudgetStop(err) {
+		if ctx.Err() != nil || budget.IsBudgetStop(err) || errors.As(err, new(*ledgerError)) {
 			return nil, false, err
 		}
-		summary = omitted(span, err)
+		summary = c.omitted(span, err)
 	}
+	// 读回摘要时以第一个附注标记为界，正文（模型输出、工具错误原文）自带标记时先拆开，否则其后的内容在下次压缩时丢失。
+	summary = breakMarkers(summary, c.annotationMark())
 	if c.config.Annotate != nil {
 		if note := c.config.Annotate(ctx, span); note != "" {
 			summary += c.annotationMark() + note
@@ -295,11 +300,34 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	return append(out, messages[cut:]...), true, nil
 }
 
+// unreadStart 把保留区起点 limit 提前到尚未读过的工具调用：limit 之前只隔着用户消息（Steer、工具附加上下文）就是工具结果时，
+// 模型还没有在这些结果之后回答过，返回发起它们的 assistant 的位置；否则返回 limit。
+func unreadStart(messages []llm.Message, head, limit int) int {
+	i := limit - 1
+	for i >= head && messages[i].Role == constants.RoleUser {
+		i--
+	}
+	if i < head || messages[i].Role != constants.RoleTool {
+		return limit
+	}
+	for i >= head && messages[i].Role == constants.RoleTool {
+		i--
+	}
+	return max(i, head)
+}
+
+// ledgerError 是预算账本读写失败。它不是摘要失败：降级为省略说明会让账本少记用量而无人知晓，所以交给调用方；
+// 账本状态不明时也不再发出新的摘要请求。
+type ledgerError struct{ err error }
+
+func (e *ledgerError) Error() string { return "摘要请求记账失败: " + e.err.Error() }
+func (e *ledgerError) Unwrap() error { return e.err }
+
 // summarize 请求摘要模型；没有模型时返回省略说明。要求摘要不超过 KeepTokens/2：
 // 不设上限的摘要随多次压缩变长，压缩后的历史贴近 MaxTokens，每加一条消息就再压缩一次。
 func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string, error) {
 	if c.config.Model == nil {
-		return omitted(span, nil), nil
+		return c.omitted(span, nil), nil
 	}
 	msgs := []llm.Message{
 		llm.SystemMessage(strings.TrimSpace(c.systemPrompt() + "\n" + c.config.Instructions)),
@@ -314,7 +342,7 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 			estimate = c.estimate(msgs) + summaryOutputTokens
 		}
 		if err := ctrl.ReserveEstimated(ctx, key, estimate); err != nil {
-			return "", err
+			return "", &ledgerError{err}
 		}
 	}
 	resp, err := llm.Chat(ctx, c.config.Model, msgs)
@@ -323,10 +351,16 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 		if resp != nil {
 			u = resp.Usage
 		}
-		err = errors.Join(err, ctrl.RecordUsage(ctx, key, u))
+		if recordErr := ctrl.RecordUsage(ctx, key, u); recordErr != nil {
+			return "", &ledgerError{errors.Join(err, recordErr)}
+		}
 	}
 	if err != nil {
 		return "", err
+	}
+	// 没写完或被拦截的正文不能当作完整摘要：缺失的部分会随原文一起从对话中消失。
+	if resp.FinishReason == constants.FinishReasonLength || resp.FinishReason == constants.FinishReasonContentFilter {
+		return "", agentErrors.Newf(agentErrors.KindInternal, "摘要模型的回复不完整（finish_reason=%s）", resp.FinishReason)
 	}
 	summary := strings.TrimSpace(resp.Content)
 	if summary == "" {
@@ -345,7 +379,7 @@ func (c *Compaction) estimate(messages []llm.Message) int {
 
 // omitted 说明省略了什么，模型据此知道需要时用 recall_history 取回；区间里的旧摘要原样接在后面，不因省略丢失。
 // 工具错误单独列出错误码、参数键与错误信息：没有摘要模型时，这是避免重蹈覆辙的唯一线索。
-func omitted(span []llm.Message, cause error) string {
+func (c *Compaction) omitted(span []llm.Message, cause error) string {
 	var names, earlier []string
 	counts := map[string]int{}
 	calls := map[string]llm.ToolCall{}
@@ -353,7 +387,7 @@ func omitted(span []llm.Message, cause error) string {
 	failed := map[string]int{}
 	for _, m := range span {
 		if IsSummary(m) {
-			earlier = append(earlier, SummaryBody(m.Content))
+			earlier = append(earlier, c.summaryBody(m.Content))
 		}
 		for _, tc := range m.ToolCalls {
 			calls[tc.ID] = tc
@@ -481,7 +515,8 @@ func SummaryMessage(body string) llm.Message {
 }
 
 // SummaryBody returns the body of a summary message, without the prefix and
-// note.
+// note. It recognizes only the default annotation mark, so a note written with
+// CompactionPrompts.AnnotationMark stays in the result.
 func SummaryBody(content string) string {
 	content = strings.TrimPrefix(content, SummaryPrefix)
 	if i := strings.Index(content, annotationMark); i >= 0 {
@@ -574,30 +609,34 @@ func (c *Compaction) transcriptMarkers() []string {
 }
 
 // escapeTranscriptMarkers 破坏文本中与开闭标记完全匹配的子串，确保不可信正文无法闭合记录区段。
+// 含尖括号的标记先换成实体，仍有残留（重复字符重新拼出标记等）时由 breakMarkers 处理。
 func (c *Compaction) escapeTranscriptMarkers(s string) string {
-	for _, marker := range c.transcriptMarkers() {
-		if !strings.Contains(s, marker) {
-			continue
-		}
-		escaped := escapeMarker(marker)
-		s = strings.ReplaceAll(s, marker, escaped)
+	markers := c.transcriptMarkers()
+	for _, marker := range markers {
+		s = strings.ReplaceAll(s, marker, strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(marker))
 	}
-	return s
+	return breakMarkers(s, markers...)
 }
 
-func escapeMarker(marker string) string {
-	if strings.Contains(marker, "<") || strings.Contains(marker, ">") {
-		escaped := strings.ReplaceAll(marker, "<", "&lt;")
-		escaped = strings.ReplaceAll(escaped, ">", "&gt;")
-		if escaped != marker {
-			return escaped
+// breakMarkers 在每处标记的第一个字符后插入分隔符，直到 s 不含任何标记；单字符标记无处可插，直接换成分隔符。
+// 分隔符不出现在任何标记里，插入后不会拼出新的标记，因此必定结束。
+func breakMarkers(s string, markers ...string) string {
+	sep := '\\'
+	for slices.ContainsFunc(markers, func(m string) bool { return strings.ContainsRune(m, sep) }) {
+		sep++
+	}
+	for _, marker := range markers {
+		_, n := utf8.DecodeRuneInString(marker)
+		broken := marker[:n] + string(sep) + marker[n:]
+		if n == len(marker) {
+			broken = string(sep)
+		}
+		// 一次替换不处理相互重叠的匹配（如 ```` 里的两个 ```），所以重复到没有为止。
+		for strings.Contains(s, marker) {
+			s = strings.ReplaceAll(s, marker, broken)
 		}
 	}
-	r := []rune(marker)
-	if len(r) == 0 {
-		return marker
-	}
-	return string(r[0]) + "\\" + string(r[1:])
+	return s
 }
 
 func truncateRunes(s string, n int) string {

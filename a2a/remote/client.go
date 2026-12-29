@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 
@@ -170,6 +172,9 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		return nil, err
 	}
 	card.SupportedInterfaces = slices.DeleteFunc(card.SupportedInterfaces, func(i *a2a.AgentInterface) bool {
+		if i == nil {
+			return true
+		}
 		target, err := url.Parse(i.URL)
 		return err != nil || !sameOrigin(target, u)
 	})
@@ -268,14 +273,17 @@ func WithDelegationRole(role string) Option {
 // waits for input the run pauses with durable.Await and the Continuation Info
 // is the task JSON. The host resumes with any JSON, which is sent as the next
 // message to the same task with an ID derived from the first message ID;
-// completed sends are replayed, not resent. version is the durable intent
+// completed sends are replayed, not resent, and the ownership of task_id is
+// checked only before the first send. version is the durable intent
 // version (ToolMetadata.IntentVersion) and must not be empty; the tool then no
 // longer declares a durable policy. Outside a durable run send still returns
 // the waiting task. A durable send requires ToolInput.CallID and
 // ToolInput.ExecutionKey (the Dispatcher supplies both) and otherwise fails
 // with KindInvalidConfig. The message ID and contextId are recorded in the
 // send intent, so the session ID must stay the same across resumes: resuming
-// under another session ID fails with KindConflict.
+// under another session ID, or with another propagated Principal, fails with
+// KindConflict. The wait is kept, and resuming with the original values
+// continues.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }
@@ -351,10 +359,10 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				req.Tenant = principal.TenantID
 			}
 			task, err := client.GetTask(ctx, req)
-			if err != nil {
+			if err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
 				return nil, err
 			}
-			if task == nil || task.ContextID != contextID {
+			if err != nil || task == nil || task.ContextID != contextID {
 				return nil, agentErrors.Newf(agentErrors.KindNotFound, "A2A 任务不存在或不属于当前会话")
 			}
 			return task, nil
@@ -378,6 +386,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				req.SetMeta(PrincipalMetaKey, principal)
 			}
 			result, err = client.CancelTask(ctx, req)
+			err = callFailure(ctx, err)
 		case constants.A2AActionBySend:
 			if len(args.Input) == 0 {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要 input")
@@ -393,7 +402,16 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				// 没有可重试的调用身份，每次调用都是新消息。
 				messageID = "goagent-msg-" + rand.Text()
 			}
-			if args.TaskID != "" {
+			// 首次发送一旦记账，归属已核对过，意图也绑定了 contextId；恢复时再查远端只会让一次网络失败丢掉人工输入。
+			sent := false
+			if durableSend && args.TaskID != "" {
+				_, e := durable.InspectOperation(ctx, sendOperation(0))
+				if e != nil && !errors.Is(e, os.ErrNotExist) {
+					return nil, e
+				}
+				sent = e == nil
+			}
+			if args.TaskID != "" && !sent {
 				if _, err = ownedTask(); err != nil {
 					return nil, err
 				}
@@ -414,7 +432,8 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 					req.SetMeta(PrincipalMetaKey, principal)
 					msg.SetMeta(PrincipalMetaKey, principal)
 				}
-				return client.SendMessage(ctx, req)
+				result, err := client.SendMessage(ctx, req)
+				return result, callFailure(ctx, err)
 			}
 			if durableSend {
 				result, err = sendDurable(ctx, send, messageID, contextID, a2a.TaskID(args.TaskID), args.Input)
@@ -447,6 +466,8 @@ func derivedID(prefix string, parts ...string) string {
 
 type sendFunc func(ctx context.Context, messageID, contextID string, taskID a2a.TaskID, input json.RawMessage) (a2a.SendMessageResult, error)
 
+func sendOperation(step int) string { return fmt.Sprintf("a2a/send/%d", step) }
+
 // sendDurable 把每次发送记为子操作，任务等待输入时以 durable.Await 暂停；恢复时重新进入，
 // 已完成的发送与已收到的输入从日志回放。发送结果未知时（MaxAttempts 1）交由宿主处理，不盲目重发。
 // 返回最后一次发送结果的 JSON。
@@ -466,7 +487,7 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
 		if err != nil {
 			return nil, err
 		}
-		record, err := durable.Do(ctx, fmt.Sprintf("a2a/send/%d", step), intent, durable.OperationPolicy{MaxAttempts: 1}, func(ctx context.Context) (json.RawMessage, error) {
+		record, err := durable.Do(ctx, sendOperation(step), intent, durable.OperationPolicy{MaxAttempts: 1}, func(ctx context.Context) (json.RawMessage, error) {
 			result, err := send(ctx, messageID, contextID, taskID, input)
 			if err != nil {
 				return nil, err
@@ -474,7 +495,7 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
 			return json.Marshal(result)
 		})
 		if err != nil {
-			return nil, err
+			return nil, innerFailure(err)
 		}
 		var task struct {
 			ID        a2a.TaskID     `json:"id"`

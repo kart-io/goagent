@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
@@ -171,6 +172,54 @@ func (a *ConfigurableAgent) checkImageInput(images []llm.ImagePart) error {
 	return nil
 }
 
+// attachedImages 按策略算出每条消息的各张图是否随请求发送，并返回各消息的 TurnAge。
+func attachedImages(ctx context.Context, policy ImagePolicy, messages []llm.Message) ([][]bool, []int) {
+	run, _ := ctx.Value(imageConfigKey{}).(imageRun)
+	ages := imageAges(messages, run.turns)
+	// 从最新往前决定附带：先按轮次，再按张数上限保留最新的。
+	attach := make([][]bool, len(messages))
+	attached := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		attach[i] = make([]bool, len(messages[i].Images))
+		for j := len(attach[i]) - 1; j >= 0; j-- {
+			if policy.KeepRecentTurns > 0 && ages[i] > policy.KeepRecentTurns {
+				continue
+			}
+			if policy.MaxImagesPerRequest > 0 && attached >= policy.MaxImagesPerRequest {
+				continue
+			}
+			attach[i][j] = true
+			attached++
+		}
+	}
+	return attach, ages
+}
+
+// applyRequestBudget 执行请求预算。预算按 Images 的长度计图片成本，策略不发送的图不应占用预算，
+// 所以计算时把 Images 缩到实际发送的张数，裁剪后按容量恢复，请求意图与历史里的图片不变。
+func applyRequestBudget(ctx context.Context, b *contextpolicy.RequestBudget, in contextpolicy.RequestBudgetInput) contextpolicy.RequestBudgetOutput {
+	c := imageConfigFrom(ctx)
+	if c == nil {
+		return b.Apply(in)
+	}
+	attach, _ := attachedImages(ctx, c.policy, in.Messages)
+	in.Messages = slices.Clone(in.Messages)
+	for i, m := range in.Messages {
+		sent := 0
+		for _, ok := range attach[i] {
+			if ok {
+				sent++
+			}
+		}
+		in.Messages[i].Images = slices.Clip(m.Images)[:sent]
+	}
+	out := b.Apply(in)
+	for i, m := range out.Messages {
+		out.Messages[i].Images = m.Images[:cap(m.Images)]
+	}
+	return out
+}
+
 // resolveImages 返回本次真实发送的请求：按策略降级旧图，其余经解析器填入 URL。
 // 只改副本（浅拷贝请求、克隆消息切片、为改动的消息新建 Images），req 与历史保持引用不变；
 // 意图与缓存键在调用前已由未解析的 req 算出。
@@ -189,26 +238,8 @@ func resolveImages(ctx context.Context, req *llm.CompletionRequest) (*llm.Comple
 		}
 		return req, nil
 	}
-	policy := c.policy
-	run, _ := ctx.Value(imageConfigKey{}).(imageRun)
-	ages := imageAges(req.Messages, run.turns)
-	// 从最新往前决定附带：先按轮次，再按张数上限保留最新的。
-	attach := make([][]bool, len(req.Messages))
-	attached := 0
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		attach[i] = make([]bool, len(req.Messages[i].Images))
-		for j := len(attach[i]) - 1; j >= 0; j-- {
-			if policy.KeepRecentTurns > 0 && ages[i] > policy.KeepRecentTurns {
-				continue
-			}
-			if policy.MaxImagesPerRequest > 0 && attached >= policy.MaxImagesPerRequest {
-				continue
-			}
-			attach[i][j] = true
-			attached++
-		}
-	}
-	placeholder := policy.Placeholder
+	attach, ages := attachedImages(ctx, c.policy, req.Messages)
+	placeholder := c.policy.Placeholder
 	if placeholder == nil {
 		placeholder = func(p llm.ImagePart, reason string) string { return fmt.Sprintf("[图片 %s：%s]", p.Ref, reason) }
 	}

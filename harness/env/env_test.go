@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -149,6 +150,25 @@ func TestLocalFSWalk(t *testing.T) {
 	require.ErrorIs(t, l.Walk(cctx, ".", func(Info) error { return nil }), context.Canceled)
 }
 
+// 起点不存在或不可读须报错，不能与“没有匹配”混淆；其下不可读的目录仍然跳过。
+func TestLocalFSWalkReportsUnreadableStart(t *testing.T) {
+	l := newLocal(t)
+	ignore := func(Info) error { return nil }
+	require.ErrorIs(t, l.Walk(t.Context(), "没有/这个目录", ignore), fs.ErrNotExist)
+	if os.Getuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	put(t, l, "私有/笔记.txt", "内容")
+	put(t, l, "公开.txt", "内容")
+	private := filepath.Join(l.Root(), "私有")
+	require.NoError(t, os.Chmod(private, 0))
+	t.Cleanup(func() { _ = os.Chmod(private, 0o700) })
+	require.ErrorIs(t, l.Walk(t.Context(), "私有", ignore), fs.ErrPermission)
+	var seen []string
+	require.NoError(t, l.Walk(t.Context(), ".", func(i Info) error { seen = append(seen, i.Path); return nil }))
+	require.Equal(t, []string{".", "公开.txt", "私有"}, seen)
+}
+
 func TestObservedRequiresFreshRead(t *testing.T) {
 	ctx := context.Background()
 	l := newLocal(t)
@@ -191,6 +211,44 @@ func TestObservedRequiresFreshRead(t *testing.T) {
 
 	require.NoError(t, o.Remove(ctx, "new.txt"))
 	_, err = o.WriteFile(ctx, "new.txt", []byte("again"), WriteIntent{})
+	require.NoError(t, err)
+}
+
+// Forget 与 ForgetSession 接受与 ReadFile 相同的路径写法。
+func TestObservedForgetNormalizesPaths(t *testing.T) {
+	ctx := execscope.WithSessionID(t.Context(), "会话甲")
+	l := newLocal(t)
+	put(t, l, "笔记.txt", "v0")
+	require.NoError(t, os.Symlink("笔记.txt", filepath.Join(l.Root(), "链接")))
+	for _, p := range []string{"笔记.txt", "./笔记.txt", filepath.Join(l.Root(), "笔记.txt"), "链接"} {
+		for name, forget := range map[string]func(*Observed){
+			"Forget":        func(o *Observed) { o.Forget(p) },
+			"ForgetSession": func(o *Observed) { o.ForgetSession(ctx, p) },
+		} {
+			o := NewObserved(l)
+			_, _, err := o.ReadFile(ctx, "笔记.txt")
+			require.NoError(t, err)
+			forget(o)
+			_, err = o.WriteFile(ctx, "笔记.txt", []byte("v1"), WriteIntent{})
+			require.ErrorIs(t, err, ErrNotObserved, "%s(%s)", name, p)
+		}
+	}
+}
+
+// 读过的文件被移走后，依据旧内容的写入不能把旧路径重新创建出来。
+func TestObservedRejectsWriteAfterFileMoved(t *testing.T) {
+	l := newLocal(t)
+	o := NewObserved(l)
+	put(t, l, "草稿.txt", "v0")
+	_, _, err := o.ReadFile(t.Context(), "草稿.txt")
+	require.NoError(t, err)
+	old := filepath.Join(l.Root(), "草稿.txt")
+	require.NoError(t, os.Rename(old, filepath.Join(l.Root(), "定稿.txt")))
+	_, err = o.WriteFile(t.Context(), "草稿.txt", []byte("基于 v0 的编辑"), WriteIntent{})
+	require.ErrorIs(t, err, ErrStale)
+	require.NoFileExists(t, old)
+	// 已得知文件不在，确要新建时可以再次写入。
+	_, err = o.WriteFile(t.Context(), "草稿.txt", []byte("新内容"), WriteIntent{})
 	require.NoError(t, err)
 }
 
@@ -258,6 +316,77 @@ func TestCheckpointedEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "secret", string(data))
 	require.Equal(t, []Change{{Path: "a.txt"}}, c.Changes())
+}
+
+// 接受改动后不能再回滚，只影响指定路径与当前会话，文件内容不变。
+func TestCheckpointedForgetSession(t *testing.T) {
+	l := newLocal(t)
+	c := NewCheckpointed(l)
+	first := execscope.WithSessionID(t.Context(), "会话甲")
+	second := execscope.WithSessionID(t.Context(), "会话乙")
+	for _, ctx := range []context.Context{first, second} {
+		for _, p := range []string{"周报.md", "日报.md"} {
+			_, err := c.WriteFile(ctx, p, []byte("内容"), WriteIntent{})
+			require.NoError(t, err)
+		}
+	}
+	c.ForgetSession(first, "./周报.md", "没有记录.md")
+	require.Equal(t, []Change{{Path: "日报.md", Created: true}}, c.ChangesFor(first))
+	require.ErrorContains(t, c.Revert(first, "周报.md"), "no recorded changes")
+	require.Equal(t, "内容", get(t, l, "周报.md"))
+	c.ForgetSession(first)
+	require.Empty(t, c.ChangesFor(first))
+	require.NotContains(t, c.originals, "会话甲")
+	require.Len(t, c.ChangesFor(second), 2)
+}
+
+// faultFS 让一次写入在发布前或发布后报错。
+type faultFS struct {
+	*LocalFS
+	publish bool
+	err     error
+}
+
+func (f *faultFS) WriteFile(ctx context.Context, p string, data []byte, intent WriteIntent) (Version, error) {
+	if f.err == nil {
+		return f.LocalFS.WriteFile(ctx, p, data, intent)
+	}
+	if f.publish {
+		if _, err := f.LocalFS.WriteFile(ctx, p, data, intent); err != nil {
+			return "", err
+		}
+	}
+	return "", f.err
+}
+
+func TestCheckpointedKeepsOriginalWhenWriteFailsAfterPublish(t *testing.T) {
+	ctx := t.Context()
+	l := newLocal(t)
+	f := &faultFS{LocalFS: l}
+	c := NewCheckpointed(f)
+	put(t, l, "合同.txt", "原文")
+
+	// 发布前失败：文件没有改动，不留记录。
+	f.err = errors.New("磁盘已满")
+	for _, p := range []string{"合同.txt", "新建.txt"} {
+		_, err := c.WriteFile(ctx, p, []byte("改动"), WriteIntent{})
+		require.ErrorContains(t, err, "磁盘已满")
+	}
+	require.Empty(t, c.Changes())
+
+	// 发布后失败：内容已改，须保留最初的原文。
+	f.publish, f.err = true, errors.New("目录同步失败")
+	for _, p := range []string{"合同.txt", "新建.txt"} {
+		_, err := c.WriteFile(ctx, p, []byte("第一次改动"), WriteIntent{})
+		require.ErrorContains(t, err, "目录同步失败")
+	}
+	require.Equal(t, []Change{{Path: "合同.txt"}, {Path: "新建.txt", Created: true}}, c.Changes())
+	f.err = nil
+	_, err := c.WriteFile(ctx, "合同.txt", []byte("第二次改动"), WriteIntent{})
+	require.NoError(t, err)
+	require.NoError(t, c.Revert(ctx))
+	require.Equal(t, "原文", get(t, l, "合同.txt"))
+	require.NoFileExists(t, filepath.Join(l.Root(), "新建.txt"))
 }
 
 func TestObservedOverCheckpointed(t *testing.T) {

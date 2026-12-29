@@ -2,6 +2,7 @@ package skills_test
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -269,4 +270,76 @@ func TestCatalogPromptSkipsHiddenAndSorts(t *testing.T) {
 	empty, err := c.Select()
 	require.NoError(t, err)
 	require.Empty(t, empty.Prompt())
+}
+
+// 别名展开预算不随 MaxFileBytes 一起收紧或放开；不含别名的大 frontmatter 不受其限制。
+func TestDiscoverOptionsKeepAliasBudgetIndependentOfFileLimit(t *testing.T) {
+	discover := func(frontmatter string, limit int64) error {
+		c, err := skills.DiscoverFS(context.Background(), fstest.MapFS{
+			"demo/SKILL.md": {Data: []byte("---\nname: demo\ndescription: 退款\n" + frontmatter + "---\n正文")},
+		}, "内置", skills.DiscoverOptions{MaxFileBytes: limit})
+		if err == nil {
+			require.NoError(t, c.Close())
+		}
+		return err
+	}
+	require.NoError(t, discover("metadata: {note: "+strings.Repeat("x", 700)+"}\n", 4096))
+
+	var aliases strings.Builder
+	aliases.WriteString("metadata:\n  base: &x " + strings.Repeat("x", 65536) + "\n")
+	for i := range 256 {
+		fmt.Fprintf(&aliases, "  ref%d: *x\n", i)
+	}
+	for _, limit := range []int64{0, 8 << 20, skills.Unlimited} {
+		require.ErrorContains(t, discover(aliases.String(), limit), "expanded", "上限 %d", limit)
+	}
+
+	plain := "metadata:\n"
+	for i := range 20 {
+		plain += fmt.Sprintf("  part%d: %s\n", i, strings.Repeat("x", 100_000))
+	}
+	require.NoError(t, discover(plain, skills.Unlimited))
+}
+
+// smallBatchFS 的 ReadDir(n) 每次只返回一项，符合 fs.ReadDirFile “至多 n 项”的约定。
+type smallBatchFS struct{ fs.FS }
+
+type smallBatchDir struct{ fs.ReadDirFile }
+
+func (s smallBatchFS) Open(name string) (fs.File, error) {
+	f, err := s.FS.Open(name)
+	if d, ok := f.(fs.ReadDirFile); ok && err == nil {
+		return smallBatchDir{d}, nil
+	}
+	return f, err
+}
+
+func (d smallBatchDir) ReadDir(n int) ([]fs.DirEntry, error) { return d.ReadDirFile.ReadDir(min(n, 1)) }
+
+func TestDiscoverFSReadsDirectoriesReturnedInBatches(t *testing.T) {
+	fsys := smallBatchFS{fstest.MapFS{
+		"order/SKILL.md":  skillFile("order", "查订单", "正文"),
+		"order/字段.md":     {Data: []byte("字段")},
+		"order/状态.md":     {Data: []byte("状态")},
+		"refund/SKILL.md": skillFile("refund", "退款", "正文"),
+	}}
+	c := discoverFS(t, fsys, "内置")
+	require.Len(t, c.List(), 2)
+	s, err := c.Load(context.Background(), "order")
+	require.NoError(t, err)
+	require.Equal(t, []string{"字段.md", "状态.md"}, s.Files)
+
+	_, err = skills.DiscoverFS(context.Background(), fsys, "内置", skills.DiscoverOptions{MaxFiles: 1})
+	require.ErrorContains(t, err, "entry limit exceeded")
+}
+
+func TestDiscoverFSKeepsSourceLabelVerbatim(t *testing.T) {
+	fsys := fstest.MapFS{"refund/SKILL.md": skillFile("refund", "退款", "正文")}
+	for label, want := range map[string]string{
+		"embed://builtin": "embed://builtin/refund/SKILL.md",
+		"内置/":             "内置/refund/SKILL.md",
+		"":                "refund/SKILL.md",
+	} {
+		require.Equal(t, want, discoverFS(t, fsys, label).List()[0].Source)
+	}
 }

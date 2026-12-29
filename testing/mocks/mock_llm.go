@@ -1,13 +1,16 @@
 package mocks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -61,7 +64,10 @@ func (m *MockLLMClient) SetFunctionCallMode(enabled bool) {
 	m.functionCallsMode = enabled
 }
 
-// SetFunctionResponse sets a response for a specific function
+// SetFunctionResponse sets the response of a function. In function call mode the
+// reply that names the function then carries it on a second line, "Function
+// result: ...", as is for a string and as JSON otherwise. The mode only ever
+// calls "calculator" and "search".
 func (m *MockLLMClient) SetFunctionResponse(functionName string, response interface{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,7 +80,7 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 	defer m.mu.Unlock()
 
 	// Store request for inspection
-	m.requestHistory = append(m.requestHistory, *req)
+	m.requestHistory = append(m.requestHistory, copyRequest(req))
 
 	// Check if error mode
 	if m.shouldError {
@@ -87,14 +93,14 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 		for _, msg := range req.Messages {
 			if strings.Contains(msg.Content, "calculate") {
 				return &llm.CompletionResponse{
-					Content:    "Function call: calculator(expression='2 + 2')",
+					Content:    m.functionCall("calculator", "expression='2 + 2'"),
 					Model:      "mock-model",
 					TokensUsed: 10,
 				}, nil
 			}
 			if strings.Contains(msg.Content, "search") {
 				return &llm.CompletionResponse{
-					Content:    "Function call: search(query='test query')",
+					Content:    m.functionCall("search", "query='test query'"),
 					Model:      "mock-model",
 					TokensUsed: 8,
 				}, nil
@@ -117,13 +123,36 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 	}, nil
 }
 
-// CompleteStream 把 Complete 的结果作为一个增量块和一个终止块返回，供 Builder 等流式入口使用。
+// functionCall 拼出函数调用回复，设置过该函数的响应时附在第二行；调用方须持锁。
+func (m *MockLLMClient) functionCall(name, args string) string {
+	call := fmt.Sprintf("Function call: %s(%s)", name, args)
+	response, ok := m.functionResponses[name]
+	if !ok {
+		return call
+	}
+	text, ok := response.(string)
+	if !ok {
+		if data, err := json.Marshal(response); err == nil {
+			text = string(data)
+		} else {
+			text = fmt.Sprint(response)
+		}
+	}
+	return call + "\nFunction result: " + text
+}
+
+// CompleteStream 把 Complete 的结果作为一个增量块和一个终止块返回，供 Builder 等流式入口使用；
+// 结束原因、模型与用量明细随终止块给出。
 func (m *MockLLMClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	response, err := m.Complete(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return streamChunks(ctx, []string{response.Content}, response.TokensUsed), nil
+	return streamChunks(ctx, []string{response.Content}, llm.StreamChunk{
+		FinishReason:  cmp.Or(response.FinishReason, "stop"),
+		ResponseModel: cmp.Or(response.ResponseModel, response.Model),
+		Usage:         streamUsage(response),
+	}), nil
 }
 
 // CompleteToolsStream 不发起工具调用，直接给出回答。
@@ -136,11 +165,11 @@ func (m *MockLLMClient) Provider() shared.Provider {
 	return shared.ProviderCustom
 }
 
-// GetRequestHistory returns a copy of the history of requests made
+// GetRequestHistory returns a deep copy of the requests made
 func (m *MockLLMClient) GetRequestHistory() []llm.CompletionRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.requestHistory)
+	return copyRequests(m.requestHistory)
 }
 
 // Reset resets the mock client state
@@ -170,6 +199,14 @@ func NewMockStreamingLLMClient() *MockStreamingLLMClient {
 	}
 }
 
+// Reset resets the mock client state, including the chunks to stream
+func (m *MockStreamingLLMClient) Reset() {
+	m.MockLLMClient.Reset()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.streamChunks = nil
+}
+
 // SetStreamChunks sets the chunks to stream
 func (m *MockStreamingLLMClient) SetStreamChunks(chunks ...string) {
 	m.mu.Lock()
@@ -180,14 +217,14 @@ func (m *MockStreamingLLMClient) SetStreamChunks(chunks ...string) {
 // CompleteStream 依次返回 SetStreamChunks 设置的增量，最后一个块为终止块。
 func (m *MockStreamingLLMClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	m.mu.Lock()
-	m.requestHistory = append(m.requestHistory, *req)
+	m.requestHistory = append(m.requestHistory, copyRequest(req))
 	shouldError, message := m.shouldError, m.errorMessage
 	chunks := slices.Clone(m.streamChunks)
 	m.mu.Unlock()
 	if shouldError {
 		return nil, fmt.Errorf("%s", message)
 	}
-	return streamChunks(ctx, chunks, 0), nil
+	return streamChunks(ctx, chunks, llm.StreamChunk{FinishReason: "stop", Usage: &llm.Usage{}}), nil
 }
 
 // CompleteToolsStream 不发起工具调用，直接流式回答。
@@ -195,8 +232,31 @@ func (m *MockStreamingLLMClient) CompleteToolsStream(ctx context.Context, req *l
 	return m.CompleteStream(ctx, req)
 }
 
-// streamChunks 逐个发送增量，最后发送带完整内容的成功终止块。
-func streamChunks(ctx context.Context, deltas []string, totalTokens int) <-chan *llm.StreamChunk {
+// streamUsage 转换回复的用量；没有明细时只有 TokensUsed 给出的总数。
+func streamUsage(response *llm.CompletionResponse) *llm.Usage {
+	u := response.Usage
+	if u == nil {
+		return &llm.Usage{TotalTokens: response.TokensUsed}
+	}
+	fields := usage.BasicFields
+	if u.CachedTokens != 0 {
+		fields |= usage.Cached
+	}
+	if u.ReasoningTokens != 0 {
+		fields |= usage.Reasoning
+	}
+	if u.ToolUsePromptTokens != 0 {
+		fields |= usage.ToolUsePrompt
+	}
+	return &llm.Usage{
+		PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens,
+		CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens, ToolUsePromptTokens: u.ToolUsePromptTokens,
+		KnownFields: &fields,
+	}
+}
+
+// streamChunks 逐个发送增量，最后发送补全了完整内容的成功终止块 final。
+func streamChunks(ctx context.Context, deltas []string, final llm.StreamChunk) <-chan *llm.StreamChunk {
 	ch := make(chan *llm.StreamChunk)
 	go func() {
 		defer close(ch)
@@ -209,9 +269,10 @@ func streamChunks(ctx context.Context, deltas []string, totalTokens int) <-chan 
 			case ch <- &llm.StreamChunk{Delta: delta, Content: content.String(), Index: i}:
 			}
 		}
+		final.Content, final.Index, final.Done = content.String(), len(deltas), true
 		select {
 		case <-ctx.Done():
-		case ch <- &llm.StreamChunk{Content: content.String(), Index: len(deltas), FinishReason: "stop", Done: true, Usage: &llm.Usage{TotalTokens: totalTokens}}:
+		case ch <- &final:
 		}
 	}()
 	return ch

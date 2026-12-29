@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,9 +88,21 @@ func RemoveMiddleware(names ...string) ComposeOption {
 }
 
 // Compose merges selected plugin contributions from h with hostSpec into a new
-// declarative builder.Spec without mutating hostSpec. Precedence is strictly
-// deterministic: plugin contributions apply in Host dependency order, followed
-// by hostSpec so explicit host settings always take precedence.
+// declarative builder.Spec without mutating hostSpec. Plugin contributions
+// apply in Host dependency order and explicit host settings take precedence:
+//
+//   - RequestHooks and ResponseHooks: every plugin hook runs before every host
+//     hook, so the host has the last word.
+//   - RequestErrorHooks and TurnStopping, where the first decision wins: every
+//     host hook runs before every plugin hook.
+//
+// In those stages Spec.Priority orders plugin hooks only among themselves.
+// PreStep and ToolFilters keep plain Spec.Priority order across plugins and
+// host (ties run plugins first), because that order is part of the durable
+// intent; a host hook that must run last there needs the highest Priority.
+// A host prompt section or context replaces the plugin one of the same name.
+// Host middleware is registered after plugin middleware: its OnBefore runs
+// last, and its OnAfter, which runs in reverse order, runs first.
 func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...ComposeOption) (builder.Spec, error) {
 	if h == nil {
 		return builder.Spec{}, agentErrors.New(agentErrors.KindInvalidInput, "plugin.Compose 需要非 nil 的 Host")
@@ -175,7 +188,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)))
 		}
 		for j, t := range c.Tools {
-			if t == nil {
+			if isNil(t) {
 				bad("第 %d 个工具为 nil", j)
 				continue
 			}
@@ -202,7 +215,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 			claim("提示词上下文", s.Name, name)
 		}
 		for j, m := range c.Middleware {
-			if m == nil {
+			if isNil(m) {
 				bad("第 %d 个中间件为 nil", j)
 				continue
 			}
@@ -273,7 +286,7 @@ func hookRules[F any](bad func(string, ...any), kind string, rules []builder.Hoo
 		if strings.TrimSpace(r.Spec.Name) == "" {
 			bad("第 %d 个 %s 钩子缺少 Spec.Name", j, kind)
 		}
-		if isNilFunc(r.Hook) {
+		if isNil(r.Hook) {
 			bad("第 %d 个 %s 钩子为 nil", j, kind)
 		}
 	}
@@ -297,10 +310,36 @@ func pluginRules[F any](p Plugin, rules []builder.HookRule[F]) []builder.HookRul
 	return out
 }
 
-// isNilFunc 判断函数类型的值是否为 nil；钩子都是函数类型，装进 any 后不能直接与 nil 比较。
-func isNilFunc[F any](f F) bool {
-	v := reflect.ValueOf(f)
-	return v.Kind() == reflect.Func && v.IsNil()
+// isNil 识别 nil 接口以及装在接口里的 nil 指针与 nil 函数；后两者直接与 nil 比较为假。
+func isNil(value any) bool {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer, reflect.Func:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// yieldToHost 按 Priority 稳定排序插件钩子，再把越过宿主钩子的 Priority 收到边界：hostLast 时不高于宿主的最小值，
+// 否则不低于宿主的最大值。builder 按 Priority 稳定排序，边界上的先后由拼接顺序决定。
+func yieldToHost[F any](rules, host []builder.HookRule[F], hostLast bool) []builder.HookRule[F] {
+	if len(rules) == 0 || len(host) == 0 {
+		return rules
+	}
+	byPriority := func(a, b builder.HookRule[F]) int { return cmp.Compare(a.Spec.Priority, b.Spec.Priority) }
+	out := slices.Clone(rules)
+	slices.SortStableFunc(out, byPriority)
+	for i := range out {
+		if hostLast {
+			out[i].Spec.Priority = min(out[i].Spec.Priority, slices.MinFunc(host, byPriority).Spec.Priority)
+		} else {
+			out[i].Spec.Priority = max(out[i].Spec.Priority, slices.MaxFunc(host, byPriority).Spec.Priority)
+		}
+	}
+	return out
 }
 
 func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []builder.HookRule[F] {
@@ -315,6 +354,13 @@ func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []
 		out = append(out, r)
 	}
 	return out
+}
+
+// withoutHostNamed 去掉与宿主同名的插件片段，由宿主的片段取代。
+func withoutHostNamed[T any](contributed, host []T, name func(T) string) []T {
+	return slices.DeleteFunc(slices.Clone(contributed), func(c T) bool {
+		return slices.ContainsFunc(host, func(h T) bool { return name(h) == name(c) })
+	})
 }
 
 func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map[string]bool) ([]interfaces.Tool, error) {
@@ -346,6 +392,9 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map
 func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks, removedMiddleware map[string]bool) builder.Spec {
 	out := host
 	out.Tools = slices.Concat(toolset, host.Tools)
+	// 复制映射：调用方会在合成结果上确认只读工具，共用底层映射会把确认带给同一宿主 Spec 的其他 Agent。
+	out.ToolOverrides = maps.Clone(host.ToolOverrides)
+	out.Metadata = maps.Clone(host.Metadata)
 
 	var (
 		sections      []builder.PromptSection
@@ -372,6 +421,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		if len(filteredErrs) > 0 {
 			requestErrors = append(requestErrors, filteredErrs...)
 			hasRecoveries = true
+			maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 		}
 		responseHooks = append(responseHooks, filterRules(pluginRules(p, c.ResponseHooks), removedHooks)...)
 		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
@@ -382,20 +432,20 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 			}
 			mws = append(mws, mw)
 		}
-		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
 
-	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
+	// 后执行者生效的阶段宿主在后，取第一个决定的阶段宿主在前。PreStep 与 ToolFilters 的执行顺序写入持久意图，
+	// 调整会使在途运行无法恢复，因此保持 Priority 原样。
 	out.Middleware = slices.Concat(mws, host.Middleware)
 	out.Context.Offloads = slices.Concat(offloads, host.Context.Offloads)
-	out.Context.PromptSections = slices.Concat(sections, host.Context.PromptSections)
-	out.Context.PromptContexts = slices.Concat(contexts, host.Context.PromptContexts)
+	out.Context.PromptSections = slices.Concat(withoutHostNamed(sections, host.Context.PromptSections, func(s builder.PromptSection) string { return s.Name }), host.Context.PromptSections)
+	out.Context.PromptContexts = slices.Concat(withoutHostNamed(contexts, host.Context.PromptContexts, func(c builder.PromptContext) string { return c.Name }), host.Context.PromptContexts)
 	out.Hooks.PreStep = slices.Concat(preSteps, host.Hooks.PreStep)
 	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
-	out.Hooks.RequestHooks = slices.Concat(requestHooks, host.Hooks.RequestHooks)
-	out.Hooks.RequestErrorHooks = slices.Concat(requestErrors, host.Hooks.RequestErrorHooks)
-	out.Hooks.ResponseHooks = slices.Concat(responseHooks, host.Hooks.ResponseHooks)
-	out.Hooks.TurnStopping = slices.Concat(turnStopping, host.Hooks.TurnStopping)
+	out.Hooks.RequestHooks = slices.Concat(yieldToHost(requestHooks, host.Hooks.RequestHooks, true), host.Hooks.RequestHooks)
+	out.Hooks.RequestErrorHooks = slices.Concat(host.Hooks.RequestErrorHooks, yieldToHost(requestErrors, host.Hooks.RequestErrorHooks, false))
+	out.Hooks.ResponseHooks = slices.Concat(yieldToHost(responseHooks, host.Hooks.ResponseHooks, true), host.Hooks.ResponseHooks)
+	out.Hooks.TurnStopping = slices.Concat(host.Hooks.TurnStopping, yieldToHost(turnStopping, host.Hooks.TurnStopping, false))
 
 	if host.Loop.MaxRequestRecoveries == 0 && hasRecoveries {
 		out.Loop.MaxRequestRecoveries = maxRecoveries

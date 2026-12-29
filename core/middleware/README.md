@@ -58,7 +58,7 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 | `NewMiddlewareChain(handler)` | Mutable chain; `Use` appends, `Execute` runs, `WithHandler` snapshots the middleware with another handler |
 | `NewBaseMiddleware(name)` | No-op implementation to embed in custom middleware |
 | `NewMiddlewareFunc(name, before, after, onError)` | Middleware built from functions |
-| `RequestFromContext(ctx)` | Request whose execution failed, for use in `OnError` |
+| `RequestFromContext(ctx)` | Request being executed, for use in `OnAfter` and `OnError` |
 | `NewLoggingMiddleware(logger)` | Logs request, response and error lines: payload type and length, metadata keys and duration, never input, output or metadata values; only URLs in error text are redacted, the rest is logged as is; metadata keys must not carry sensitive data |
 | `NewStructuredLoggingMiddleware(logger)` | Writes structured records via `logging.Logger` (or `logging.Default()` when nil) with `ctx` propagated: Info for requests/responses, Error for errors; applies the same payload summary and URL redaction rules |
 | `NewTimingMiddleware()` | Records durations; `GetTimings`, `GetAverageLatency` |
@@ -66,8 +66,9 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 ## Behavior Notes
 
 - Order: `OnBefore` runs in registration order, the handler runs, then `OnAfter` runs in reverse order.
-- An `OnBefore` error goes to that middleware's `OnError`. If `OnError` returns nil the chain continues with the request it received; otherwise the error is also passed to the earlier middleware's `OnError` and `Execute` returns it.
+- An `OnBefore` error goes to that middleware's `OnError`. If `OnError` returns nil the chain continues with the request that `OnBefore` returned alongside the error, or with the request it received when it returned none; otherwise the error is also passed to the earlier middleware's `OnError` and `Execute` returns it.
 - A handler error is passed to each middleware's `OnError` in order until one returns nil (suppressed). When the handler returns a nil response (for example after a suppressed error), an empty response carrying the request `State` is used.
+- Calling `Execute` with a nil request returns `errors.KindInvalidInput` before any middleware runs.
 - Returning a nil request or response without an error fails the chain with `errors.KindInternal`.
 - `Execute` fills `Duration` with the handler time when the handler left it zero.
 - `MiddlewareChain.Use` is copy-on-write; `Execute` reads the middleware list without locking. Middleware instances are shared across executions (including `WithHandler` clones), so their own state must be concurrency-safe.

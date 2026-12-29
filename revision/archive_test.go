@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +27,28 @@ func openTestArchive(t *testing.T, dir string) *FileArchive {
 	require.NoError(t, err, "打开归档目录应成功")
 	t.Cleanup(func() { require.NoError(t, a.Close(), "关闭归档应可重复调用") })
 	return a
+}
+
+func TestOpenReportsUnsyncedParentDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("需要目录读权限生效")
+	}
+	parent := filepath.Join(t.TempDir(), "归档")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	// 可创建子目录但不能打开父目录做同步。
+	require.NoError(t, os.Chmod(parent, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	dir := filepath.Join(parent, "修订", "对象")
+	for range 2 {
+		_, err := Open(dir)
+		require.ErrorIs(t, err, fs.ErrPermission, "父目录无法同步时应报错，重试也不能跳过")
+	}
+	require.NoError(t, os.Chmod(parent, 0o700))
+	openTestArchive(t, dir)
+	file := filepath.Join(parent, "文件")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err := Open(filepath.Join(file, "对象"))
+	require.ErrorIs(t, err, syscall.ENOTDIR)
 }
 
 func TestFileArchiveReopenPreservesOriginalBytes(t *testing.T) {

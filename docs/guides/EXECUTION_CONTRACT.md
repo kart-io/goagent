@@ -58,7 +58,7 @@ A standard stream ends with one `Done=true` chunk: `Error != nil` means failure,
 
 `NewStreamRunnable` binds an execution source explicitly and provides Invoke and Stream from that one source. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
 
-The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
+The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share one serial execution gate: a new call on a busy instance fails immediately with `errors.KindConflict` instead of queueing. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
 
 `Runnable` has only `Invoke` and `Stream`; there is no `Pipe`. For general orchestration use the new [workflow.Graph[T]](../../workflow/README.md), which supports conditional branches, explicit parallel Clone/Merge and bounded loops; it still does not provide cross-node chunk-by-chunk Transform.
 
@@ -186,6 +186,10 @@ For interfaces and migration details see the [Extension Contract](EXTENSION_CONT
 Lease fencing protects the stored durable records only: a holder that lost its lease cannot overwrite them. It does not stop an external side effect from happening twice, and durable execution is not exactly-once.
 
 Return `durable.ErrEffectUnknown` (wrapped) when a call may or may not have taken effect, for example a timeout after the request was sent. To resolve such a record, set `OperationPolicy.Reconcile` to look the effect up by the derived execution key: when it reports found, the record is completed without running again; when it returns an error, the record is unchanged. Set `RetryInterrupted` only if the effect is safe to repeat.
+
+`mcp/remote` and `a2a/remote` follow this rule for calls that may change remote state (MCP tool calls, A2A send and cancel). A failed connection attempt or an explicit protocol rejection (such as invalid parameters or an unknown method) is a known failure, which `RetryFailed` may retry. A dropped connection, a gateway 5xx, a remote internal error or an unreadable response is an unknown effect.
+
+An error matching `durable.ErrJournalUnavailable` means an operation record could not be read or written, so an effect may have happened without being recorded. Stop and resume the run; do not issue the work again under a new key. An enclosing operation stays pending, and handoff tools return this error instead of reporting a member failure to the model.
 
 ## Final Result Acceptance
 

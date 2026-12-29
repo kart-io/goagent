@@ -37,9 +37,11 @@ type Rule struct {
 	// starts with these words, such as "go test". Allow rules require an
 	// identical first word, and commands containing shell control characters,
 	// quotes or backslashes do not match allow rules. Deny and ask rules
-	// compare the file name of the first word, so /usr/bin/git push matches
-	// "git push"; when a command contains the characters above and cannot be
-	// judged, the rule decides at least Ask and hands it to the approver.
+	// compare the first word both as written and by its file name, so
+	// /usr/bin/git push matches "git push"; a rule that itself names a path
+	// only matches that spelling. When a command contains the characters above
+	// and cannot be judged, the rule does not count as a match, but the final
+	// verdict is at least Ask; a stricter Default still applies.
 	// An allow rule allows all arguments of that command (go test -exec can
 	// run any program, and the test code itself is written by the model); deny
 	// rules can still be bypassed with env rm, sh -c, script files and the
@@ -106,7 +108,7 @@ func commandLine(args map[string]any, commandArg, argsArg string) (words []strin
 // Decide returns the verdict for the call.
 func (p *Policy) Decide(call *tools.Call) Decision {
 	words, unsafe, hasCommand := commandLine(call.Args, p.commandArg(), p.argsArg())
-	decision, matched := Allow, false
+	decision, matched, unjudged := Allow, false, false
 	for _, r := range p.Rules {
 		if r.Tool != "*" && r.Tool != call.Tool {
 			continue
@@ -123,7 +125,8 @@ func (p *Policy) Decide(call *tools.Call) Decision {
 			case restrictedPrefix(words, r.Command):
 				// 已命中限制前缀的规则（尤其是 Deny）即使含元字符也保留原裁决，不得降级为 Ask。
 			case unsafe:
-				d = Ask
+				unjudged = true
+				continue
 			default:
 				continue
 			}
@@ -133,7 +136,11 @@ func (p *Policy) Decide(call *tools.Call) Decision {
 		}
 	}
 	if !matched {
-		return p.Default
+		decision = p.Default
+	}
+	// 无法判断不算匹配：只把结果收紧到至少 Ask，不能让 Default 的 Deny 失效。
+	if unjudged && strictness(decision) < strictness(Ask) {
+		return Ask
 	}
 	return decision
 }
@@ -230,8 +237,12 @@ func unsafeCommand(command string) bool {
 	return strings.ContainsAny(command, constants.ShellMetachars)
 }
 
-// restrictedPrefix 供拒绝与询问规则使用：首词取文件名，带路径调用同一程序也算匹配。
+// restrictedPrefix 供拒绝与询问规则使用：原词匹配，或首词取文件名后匹配（带路径调用同一程序也算）。
+// 只比较文件名会让自身带路径的规则永不命中。
 func restrictedPrefix(words []string, prefix string) bool {
+	if wordsHavePrefix(words, prefix) {
+		return true
+	}
 	if len(words) > 0 {
 		words = append([]string{path.Base(words[0])}, words[1:]...)
 	}

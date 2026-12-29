@@ -29,7 +29,8 @@ import (
 //
 // MaxEntries bounds the entries of one task; 0 means unlimited. A write that
 // would create an entry past the bound fails with KindRejected; rewrites of
-// existing entries and host writes with Put.System set are not affected.
+// existing entries and host writes with Put.System set are not affected, and
+// entries under a class's SystemKeys do not count toward the bound.
 type Config struct {
 	LedgerSize int
 	MaxEntries int
@@ -81,6 +82,17 @@ type manifestEntry struct {
 	Digest  string `json:"digest"`
 	Seq     int64  `json:"seq"`
 	Bytes   int    `json:"bytes"`
+}
+
+// countUserEntries 返回计入 MaxEntries 的条目数，系统键条目只有宿主能写，不计入。
+func (m manifest) countUserEntries() (n int) {
+	for ck := range m.Entries {
+		class, key, _ := strings.Cut(ck, "/")
+		if !isSystemKey(classes[Class(class)], key) {
+			n++
+		}
+	}
+	return n
 }
 
 type entryRecord struct {
@@ -169,6 +181,9 @@ func (s *space) Recall(ctx context.Context, c Class, key, writeKey string) (Resu
 	if err := CheckKey(key); err != nil {
 		return Result{}, false, err
 	}
+	if err := checkWriteKey(writeKey); err != nil {
+		return Result{}, false, err
+	}
 	st, err := s.scope(ctx)
 	if err != nil {
 		return Result{}, false, err
@@ -248,8 +263,10 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 	if isSystemKey(spec, p.Key) && !p.System {
 		return Result{}, agentErrors.Newf(agentErrors.KindPermissionDenied, "%s/%s 只能由宿主写入", p.Class, p.Key)
 	}
-	if !exists && !p.System && s.cfg.MaxEntries > 0 && len(m.Entries) >= s.cfg.MaxEntries {
-		return Result{}, agentErrors.Newf(agentErrors.KindRejected, "任务工作区已有 %d 个条目，达到上限，不能再新建 %s/%s", len(m.Entries), p.Class, p.Key)
+	if !exists && !p.System && s.cfg.MaxEntries > 0 {
+		if n := m.countUserEntries(); n >= s.cfg.MaxEntries {
+			return Result{}, agentErrors.Newf(agentErrors.KindRejected, "任务工作区已有 %d 个条目，达到上限，不能再新建 %s/%s", n, p.Class, p.Key)
+		}
 	}
 	digest, err := digestOf(p)
 	if err != nil {
@@ -302,13 +319,23 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 	err = st.SaveAll(saveCtx, writes...)
 	saveCancel()
 	if err != nil {
-		// 提交结果可能未知（如连接中断）：重读条目，已写入则视为成功，否则把原错误交给调用方重试。
+		// 提交结果可能未知（如连接中断）：重读条目，确认是本次写入则视为成功，否则把原错误交给调用方重试。
 		var again entryRecord
 		loadCtx, loadCancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
 		_, loadErr := load(loadCtx, st, id, &again)
 		loadCancel()
-		if loadErr == nil &&
-			again.Entry.Version == result.Version && again.Entry.Digest == digest {
+		if loadErr != nil {
+			return Result{}, err
+		}
+		// 租约可能已被接管，版本与内容相同也可能是别人写的：有 WriteKey 时只认账本；
+		// 没有时无从区分，失锁一律按未写入报告。
+		if p.WriteKey != "" {
+			if res, ok := again.recall(p.Class, p.Key, p.WriteKey); ok {
+				return res, nil
+			}
+			return Result{}, err
+		}
+		if !errors.Is(err, durable.ErrLeaseLost) && again.Entry.Version == result.Version && again.Entry.Digest == digest {
 			return result, nil
 		}
 		return Result{}, err

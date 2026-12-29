@@ -536,3 +536,44 @@ func TestJobIndexRepairRegisteredWhenCanceled(t *testing.T) {
 	require.Len(t, indexKeys(base, []string{"u"}), 1)
 	requireQueueEmpty(t, f.m)
 }
+
+// 先判为重复（noop）的候选依据是已有记录；同一轮后面的候选合并取代该记录后，关系的依据随之转到合并后的记录。
+func TestNoopRelationFollowsMergedRecord(t *testing.T) {
+	f := newCommitFixture(t, Config{})
+	f.remember("x", "用户住在上海")
+	f.extract = `{"memories":[{"kind":"fact","content":"用户在上海居住","importance":0.8},{"kind":"fact","content":"用户住在上海浦东","importance":0.6}],
+	"relations":[{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"上海","type":"place"},"fact":"用户住在上海"}]}`
+	f.reconcile = func(user string) string {
+		if strings.Contains(user, "新信息：用户住在上海浦东") {
+			return `{"op":"update","target":"x","content":"用户住在上海浦东"}`
+		}
+		return `{"op":"noop","target":"x"}`
+	}
+	f.run("j1")
+	s := f.state()
+	require.Equal(t, []string{"用户住在上海浦东"}, validContents(s))
+	require.Len(t, s.Edges, 1)
+	for _, e := range s.Edges {
+		require.True(t, e.Valid(), "依据的内容仍在合并后的记录中：%s", e.InvalidReason)
+	}
+}
+
+// 判为重复的已有记录在同一轮被否定时，依据它的关系不成立。
+func TestNoopRelationDroppedWhenRecordInvalidated(t *testing.T) {
+	f := newCommitFixture(t, Config{})
+	f.remember("x", "用户住在上海")
+	f.extract = `{"memories":[{"kind":"fact","content":"用户在上海居住","importance":0.8},{"kind":"fact","content":"用户搬到了北京","importance":0.6}],
+	"relations":[{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"上海","type":"place"},"fact":"用户住在上海"}]}`
+	f.reconcile = func(user string) string {
+		if strings.Contains(user, "新信息：用户搬到了北京") {
+			return `{"op":"invalidate","target":"x"}`
+		}
+		return `{"op":"noop","target":"x"}`
+	}
+	f.run("j1")
+	s := f.state()
+	require.Equal(t, []string{"用户搬到了北京"}, validContents(s))
+	for _, e := range s.Edges {
+		require.False(t, e.Valid())
+	}
+}

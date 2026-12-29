@@ -254,3 +254,17 @@ func TestDecodeMappingByteBudgets(t *testing.T) {
 	_, err = DecodeMapping([]byte("a: b"), int(^uint(0)>>1))
 	require.NoError(t, err, "budget arithmetic must not overflow at MaxInt")
 }
+
+// 指数过大、下溢为 0 的数字保留原文；上溢的写法 yaml 识别为字符串，提交号之类的文本不受影响。
+func TestUnmarshalKeepsUnderflowText(t *testing.T) {
+	src := []byte("tiny: 1e-2000000\ncommit: 1234e567\nzero: 0e-2000000\n")
+	var v map[string]any
+	require.NoError(t, Unmarshal(src, &v, json.UseNumber))
+	require.Equal(t, json.Number("1e-2000000"), v["tiny"])
+	require.Equal(t, "1234e567", v["commit"])
+	require.Contains(t, []any{json.Number("0"), json.Number("0e-2000000")}, v["zero"])
+
+	out, err := DecodeMapping([]byte("commit: 1234e567\n"), 4096)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"commit": "1234e567"}, out)
+}

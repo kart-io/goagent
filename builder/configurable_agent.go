@@ -38,6 +38,7 @@ type ConfigurableAgent struct {
 	// boundSession 是实例终身绑定的会话 ID；构建时显式配置或从构建 ctx 继承时立即锁定，
 	// 否则在首次执行时锁定。只在 executionGate 内读写。
 	boundSession string
+	sessionFrom  sessionSource
 	// initialState 是构建时状态的编码；stateSession/stateSeq 是当前状态对应的会话与 turn/end 序号。
 	// 进行中的轮次 stateSeq 为 -1，stateBase/stateBaseSeq 是它开始前的状态与对应序号，用于撤回失败轮次的修改。
 	// 这些字段只在 executionGate 内读写。
@@ -46,6 +47,8 @@ type ConfigurableAgent struct {
 	stateSeq     int64
 	stateBase    json.RawMessage
 	stateBaseSeq int64
+	// learnedTurn 是本实例最近成功登记长期记忆任务的轮次的 turn/start 序号，只在 executionGate 内读写。
+	learnedTurn int64
 }
 
 // agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。

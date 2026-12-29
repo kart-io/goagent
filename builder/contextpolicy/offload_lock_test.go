@@ -124,7 +124,7 @@ func TestOffloadReleaseWaitsForReduceOfSameScope(t *testing.T) {
 	out := <-reduced
 	require.NoError(t, <-released)
 
-	_, ref, ok := parse("exec", out[1].Content)
+	_, ref, ok := parse("exec", out[1])
 	require.True(t, ok)
 	_, err = store.ResultStore.Get(ctx, ref)
 	require.Error(t, err, "Release 之后证据不应残留")

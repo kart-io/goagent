@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/tools"
@@ -359,3 +361,104 @@ func TestRecallIntentLocatesRecall(t *testing.T) {
 		})
 	}
 }
+
+// flakyLTM 的前 fails 次登记失败。
+type flakyLTM struct {
+	*minimalLTM
+	fails int
+}
+
+func (m *flakyLTM) EnqueueTurn(ctx context.Context, job interfaces.MemoryTurnJob) error {
+	if m.fails > 0 {
+		m.fails--
+		return errors.New("记忆队列不可用")
+	}
+	return m.minimalLTM.EnqueueTurn(ctx, job)
+}
+
+// 轮次已写 turn/end 而登记失败时，下一轮补登；已登记的不重复，过期或被退回的不补，补登失败不挡住新一轮。
+func TestLongTermMemoryBackfillsLostEnqueue(t *testing.T) {
+	run := func(t *testing.T, log session.Store, ltm interfaces.LongTermMemory, inputs ...string) []error {
+		t.Helper()
+		var steps []step
+		for range inputs {
+			steps = append(steps, answer("好的"))
+		}
+		a, err := Build(context.Background(), Spec{Client: newScriptModel(steps...), Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log, LongTermMemory: ltm}})
+		require.NoError(t, err)
+		var errs []error
+		for _, input := range inputs {
+			_, err := a.AsRunnable().Invoke(context.Background(), input)
+			errs = append(errs, err)
+		}
+		return errs
+	}
+	starts := func(t *testing.T, log session.Store) (seqs []int64) {
+		t.Helper()
+		for _, ev := range sessionEvents(t, log, "s") {
+			if ev.Type == constants.SessionEventTurnStart {
+				seqs = append(seqs, ev.Seq)
+			}
+		}
+		return seqs
+	}
+	from := func(ltm *minimalLTM) (seqs []int64) {
+		for _, job := range ltm.enqueued {
+			seqs = append(seqs, job.From)
+		}
+		return seqs
+	}
+	t.Run("同一实例", func(t *testing.T) {
+		log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 1}
+		errs := run(t, log, ltm, "记住：我对花生过敏", "你好", "再见")
+		require.ErrorContains(t, errs[0], "记忆队列不可用")
+		require.NoError(t, errs[1])
+		require.NoError(t, errs[2])
+		require.Equal(t, starts(t, log), from(ltm.minimalLTM), "三轮各登记一次")
+		require.False(t, ltm.enqueued[0].Aborted)
+	})
+	t.Run("重启后的实例", func(t *testing.T) {
+		log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 1}
+		require.Error(t, run(t, log, ltm, "记住：我对花生过敏")[0])
+		require.NoError(t, run(t, log, ltm, "你好")[0])
+		require.Equal(t, starts(t, log), from(ltm.minimalLTM))
+	})
+	t.Run("补登仍失败", func(t *testing.T) {
+		log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 2}
+		errs := run(t, log, ltm, "记住：我对花生过敏", "你好")
+		require.Error(t, errs[0])
+		require.NoError(t, errs[1])
+		require.Equal(t, starts(t, log)[1:], from(ltm.minimalLTM))
+	})
+	t.Run("过期或已退回", func(t *testing.T) {
+		for name, prepare := range map[string]func(context.Context, *testing.T, session.Store) context.Context{
+			"过期": func(ctx context.Context, _ *testing.T, _ session.Store) context.Context {
+				return execscope.With(ctx, laterClock{})
+			},
+			"已退回": func(ctx context.Context, t *testing.T, log session.Store) context.Context {
+				t.Helper()
+				events := sessionEvents(t, log, "s")
+				_, err := session.Rewind(ctx, log, "s", 0, events[len(events)-1].Seq)
+				require.NoError(t, err)
+				return ctx
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 1}
+				require.Error(t, run(t, log, ltm, "记住：我对花生过敏")[0])
+				ctx := prepare(context.Background(), t, log)
+				a, err := Build(context.Background(), Spec{Client: newScriptModel(answer("好的")), Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: log, LongTermMemory: ltm}})
+				require.NoError(t, err)
+				_, err = a.AsRunnable().Invoke(ctx, "你好")
+				require.NoError(t, err)
+				require.Len(t, ltm.enqueued, 1, "只登记新的一轮")
+			})
+		}
+	})
+}
+
+// laterClock 是比当前晚两天的作用域时钟。
+type laterClock struct{}
+
+func (laterClock) Clock() interfaces.Clock { return laterClock{} }
+func (laterClock) Now() time.Time          { return time.Now().Add(48 * time.Hour) }

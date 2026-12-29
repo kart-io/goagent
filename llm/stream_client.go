@@ -106,7 +106,8 @@ func NewStreamReader(stream <-chan *StreamChunk) *StreamReader {
 	}
 }
 
-// ReadAll reads all content.
+// ReadAll reads all content. If the stream closes after ctx ended, it returns the
+// content read so far with ctx.Err().
 func (r *StreamReader) ReadAll(ctx context.Context) (string, error) {
 	var content string
 	var deltaBuf strings.Builder
@@ -120,11 +121,11 @@ func (r *StreamReader) ReadAll(ctx context.Context) (string, error) {
 			return content, ctx.Err()
 		case chunk, ok := <-r.stream:
 			if !ok {
-				// 流已关闭
+				// 流已关闭；内置 Provider 在取消时也会不带终止块地关闭，须报告 ctx 的错误。
 				if content == "" {
-					return deltaBuf.String(), nil
+					return deltaBuf.String(), ctx.Err()
 				}
-				return content, nil
+				return content, ctx.Err()
 			}
 
 			if chunk.Error != nil {
@@ -159,7 +160,7 @@ func (r *StreamReader) ReadChunks(ctx context.Context, handler func(*StreamChunk
 		case chunk, ok := <-r.stream:
 			if !ok {
 				// 流已关闭
-				return nil
+				return ctx.Err()
 			}
 
 			if chunk.Error != nil {
@@ -187,7 +188,7 @@ func (r *StreamReader) CollectDeltas(ctx context.Context) ([]string, error) {
 			return deltas, ctx.Err()
 		case chunk, ok := <-r.stream:
 			if !ok {
-				return deltas, nil
+				return deltas, ctx.Err()
 			}
 
 			if chunk.Error != nil {

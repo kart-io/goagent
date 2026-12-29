@@ -13,7 +13,7 @@ GoAgent 不默认缓存任何模型答案或工具结果。需要缓存时按缓
 ## 通用键值缓存
 
 ```go
-c := cache.NewSimpleCache(5 * time.Minute) // ttl <= 0 时取 5 分钟
+c := cache.NewSimpleCache(5 * time.Minute) // 0 表示不过期，负数按 0 处理
 defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // ttl <= 0 时使用构造时的 TTL
@@ -24,7 +24,7 @@ if errors.Is(err, cache.ErrCacheMiss) {
 stats := c.GetStats() // Hits、Misses、Size、HitRate
 ```
 
-`cache.NewCacheKeyGenerator(prefix)` 对带长度前缀的各段求 SHA256 生成键（`GenerateKey(prompt, params)` 在参数无法序列化时返回错误；`GenerateKeySimple(parts...)`）。`cache.NewCacheFromConfig(cfg)` 在 `Enabled=false` 时返回 `NoOpCache`，否则返回以 `DefaultTTL` 构造的 `SimpleCache`。`CacheConfig` 只包含实际生效的 `Enabled` 和 `DefaultTTL`；原 `Type`、`MaxSize`、`CleanupInterval` 字段已删除，严格配置解码会拒绝对应旧键。
+`cache.NewCacheKeyGenerator(prefix)` 对带长度前缀的各段求 SHA256 生成键（`GenerateKey(prompt, params)` 在参数无法序列化或含非法 UTF-8 时返回错误；`GenerateKeySimple(parts...)`）。`cache.NewCacheFromConfig(cfg)` 在 `Enabled=false` 时返回 `NoOpCache`，否则返回以 `DefaultTTL` 构造的 `SimpleCache`。`CacheConfig` 只包含实际生效的 `Enabled` 和 `DefaultTTL`；原 `Type`、`MaxSize`、`CleanupInterval` 字段已删除，严格配置解码会拒绝对应旧键。
 
 `InMemoryCache`、`LRUCache`、`MultiTierCache` 及其构造器已经删除，不保留兼容别名：
 
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits、Misses、Size、HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | 仅需 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要容量和 LRU 语义时注入明确实现这些契约的 `cache.Cache` |
 | `cache.NewMultiTierCache(tiers...)` | 仅需单层 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要多层语义时显式组合并实现 `cache.Cache` |
 
-`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
+`SimpleCache` 可用 `cache.WithMaxEntries(n)` 限制条目数，但淘汰顺序不是 LRU，也不提供多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
 
 ## 工具结果缓存
 
@@ -72,7 +72,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 `Scope` 返回可信的隔离身份（租户、用户），返回 `false` 或空串时本次不查也不写。会话 ID 不能当隔离依据：它由调用方任意设置，缺省时共享同一个 Agent 的所有用户取到同一个值。配置了长期记忆时 `Scope` 可以省略，默认取 `memory.WithNamespace` 绑定的命名空间；否则必填。
 
-键是下列内容的 SHA-256：隔离身份、会话 ID、客户端身份与解析后的模型名、完整请求（含召回块、采样参数）、规范化后的工具定义、长期记忆的版本。任何一项变化都不命中。客户端可以实现 `CacheIdentity() string` 声明自己的身份（base URL、部署名等），内置提供商都声明了由提供商、base URL 与配置的模型名组成的身份，指向不同端点的同名模型不会共用条目（未配置模型名时为空，按下面的规则回退）。嵌入内置提供商却路由到其他后端的类型会继承这个身份，应自行声明；没有声明时用提供商加模型名（请求的 `Model`，为空时取客户端的 `ModelName()`），两者都取不到时本次不查也不写，没有错误或事件。
+键是下列内容的 SHA-256：隔离身份、会话 ID、客户端身份与解析后的模型名、完整请求（含召回块、采样参数）、规范化后的工具定义、长期记忆的版本。任何一项变化都不命中。客户端构造时设置、会改变回答的默认值（系统提示词、响应格式、温度、top-p、输出上限、推理配置）以摘要计入内置提供商的身份，默认值不同的客户端不会共用条目。自定义请求头不计入：它会改变回答时（例如用来选择租户或后端），不要共用同一个缓存，或各自声明不同的身份。客户端可以实现 `CacheIdentity() string` 声明自己的身份（base URL、部署名等），内置提供商都声明了由提供商、base URL、配置的模型名与上述默认值组成的身份，指向不同端点的同名模型不会共用条目（未配置模型名时为空，按下面的规则回退）。嵌入内置提供商却路由到其他后端的类型会继承这个身份，应自行声明；没有声明时用提供商加模型名（请求的 `Model`，为空时取客户端的 `ModelName()`），两者都取不到时本次不查也不写，没有错误或事件。
 
 ### 适用场景
 

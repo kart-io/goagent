@@ -84,7 +84,7 @@ Without a namespace, all reads and writes return an error; a space shared by all
 
 ## Generic Cache
 
-`cache.InMemoryCache/LRUCache/MultiTierCache`, the three corresponding constructors, and the dedicated `CacheEntry` have been removed. Use `cache.NewSimpleCache` when only TTL is needed; use `cache.NewNoOpCache` to disable caching. SimpleCache has no capacity, LRU, or multi-tier backfill contract, so you cannot claim that replacing the constructors keeps those capabilities.
+`cache.InMemoryCache/LRUCache/MultiTierCache`, the three corresponding constructors, and the dedicated `CacheEntry` have been removed. Use `cache.NewSimpleCache` when only TTL is needed; use `cache.NewNoOpCache` to disable caching. SimpleCache can cap the number of entries with `cache.WithMaxEntries` but has no LRU or multi-tier backfill contract, so you cannot claim that replacing the constructors keeps those capabilities.
 
 `cache.CacheConfig` keeps only the effective `Enabled/DefaultTTL` and removes `Type/MaxSize/CleanupInterval`. Remove `type/max_size/cleanup_interval` from config files; strict decoding rejects these old keys. Hosts that need capacity or multi-tier semantics must explicitly inject a `cache.Cache` that implements the corresponding contract; see the [Caching Guide](CACHING_GUIDE.md).
 

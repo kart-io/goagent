@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
@@ -205,4 +206,144 @@ func TestChangedInputWithoutCut(t *testing.T) {
 	require.ErrorContains(t, err, "operation intent or attempt policy changed")
 	results := report.Results()
 	require.Equal(t, "model/turn/0", results[len(results)-1].ID)
+}
+
+// 工具内部允许重试的持久操作失败、工具降级返回：重放返回记录的失败，不再执行，也不算分歧。
+func TestRecordedFailureIsReplayedWithoutRetry(t *testing.T) {
+	var inner atomic.Int32
+	degraded := func(value string) interfaces.Tool {
+		return tools.NewBaseTool("lookup", "查询", `{"type":"object","properties":{"q":{"type":"string"}}}`,
+			func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				_, err := durable.Do(ctx, "warehouse/query", json.RawMessage(`{}`), durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true},
+					func(context.Context) (json.RawMessage, error) {
+						inner.Add(1)
+						return nil, errors.New("库存服务超时")
+					})
+				if err == nil {
+					return nil, errors.New("库存查询应失败")
+				}
+				return &interfaces.ToolOutput{Success: true, Result: value}, nil
+			})
+	}
+	src := session.NewMemoryStore()
+	ctx := durable.WithJournal(durable.WithExecutionKey(t.Context(), "run-1"), session.DurableStore(src, "s"))
+	_, err := agent(t, &model{turns: []*llm.StreamChunk{call("c1"), say("库存未知")}}, degraded("库存未知"), src).AsRunnable().Invoke(ctx, "查 x")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, inner.Load())
+
+	m := &model{}
+	answer, report, _ := replayTurn(t, &replay.Replayer{Source: src, SessionID: "s", Live: replay.Kind("tool")}, m, degraded("库存未知"))
+	require.Equal(t, "库存未知", answer)
+	require.EqualValues(t, 1, inner.Load(), "未选中的失败操作不应实跑")
+	require.Zero(t, m.calls)
+	_, diverged := report.Diverged()
+	require.False(t, diverged)
+
+	// 实跑后以同样方式失败，与记录一致。
+	all := func(b replay.Boundary) bool { return b.Kind != "model" }
+	_, report, _ = replayTurn(t, &replay.Replayer{Source: src, SessionID: "s", Live: all}, m, degraded("库存未知"))
+	require.EqualValues(t, 2, inner.Load())
+	require.Zero(t, m.calls)
+	_, diverged = report.Diverged()
+	require.False(t, diverged)
+}
+
+// 实跑先失败算分歧；重试后与记录一致则分歧消除，之后的边界恢复回放。Cut 命中后不恢复。
+func TestRetryMatchingRecordResumesReplay(t *testing.T) {
+	src := session.NewMemoryStore()
+	do := func(ctx context.Context, id string, err error) (runs int, _ error) {
+		_, e := durable.Do(ctx, id, json.RawMessage(`1`), durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true},
+			func(context.Context) (json.RawMessage, error) { runs++; return json.RawMessage(`"已发货"`), err })
+		return runs, e
+	}
+	ctx := durable.WithJournal(durable.WithExecutionKey(t.Context(), "run-1"), session.DurableStore(src, "s"))
+	for _, id := range []string{"tool/发货", "tool/通知"} {
+		_, err := do(ctx, id, nil)
+		require.NoError(t, err)
+	}
+	first := func(b replay.Boundary) bool { return b.ID == "tool/发货" }
+	for name, tc := range map[string]struct {
+		rp       *replay.Replayer
+		wantRuns int
+	}{
+		"单独实跑": {&replay.Replayer{Source: src, SessionID: "s", Live: first}, 0},
+		"切开":   {&replay.Replayer{Source: src, SessionID: "s", Cut: first}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rctx, _, report, err := tc.rp.Prepare(t.Context(), replay.Turn{Seq: 1, ExecutionKey: "run-1"})
+			require.NoError(t, err)
+			_, err = do(rctx, "tool/发货", errors.New("网络中断"))
+			require.Error(t, err)
+			_, diverged := report.Diverged()
+			require.True(t, diverged)
+			_, err = do(rctx, "tool/发货", nil)
+			require.NoError(t, err)
+			_, diverged = report.Diverged()
+			require.False(t, diverged)
+			runs, err := do(rctx, "tool/通知", nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantRuns, runs)
+		})
+	}
+}
+
+// 带图片的轮次：Turn 给出记录的图片，未改动的 Agent 用它重放时全部边界回放。
+func TestReplayTurnWithImages(t *testing.T) {
+	src := session.NewMemoryStore()
+	var runs atomic.Int32
+	images := []llm.ImagePart{{URL: "https://example.com/cat.png"}}
+	ctx := durable.WithJournal(durable.WithExecutionKey(t.Context(), "run-1"), session.DurableStore(src, "s"))
+	_, err := agent(t, &model{turns: []*llm.StreamChunk{say("一只猫")}}, lookup("42", &runs), src).AsRunnable().Invoke(ctx, builder.UserInput{Text: "图里是什么", Images: images})
+	require.NoError(t, err)
+
+	rp := &replay.Replayer{Source: src, SessionID: "s"}
+	turns, err := rp.Turns(t.Context())
+	require.NoError(t, err)
+	require.Len(t, turns, 1)
+	require.Equal(t, images, turns[0].Images)
+	rctx, log, _, err := rp.Prepare(t.Context(), turns[0])
+	require.NoError(t, err)
+	m := &model{}
+	out, err := agent(t, m, lookup("42", &runs), log).AsRunnable().Invoke(rctx, builder.UserInput{Text: turns[0].Input, Images: turns[0].Images})
+	require.NoError(t, err)
+	require.Equal(t, "一只猫", out.Result)
+	require.Zero(t, m.calls)
+}
+
+// 重放日志记下的输入来源与原日志相同，不受调用方 ctx 已绑定的来源影响。
+func TestReplayKeepsInputOrigin(t *testing.T) {
+	origin := func(s session.Store) string {
+		events, err := s.Read(t.Context(), "s", 0)
+		require.NoError(t, err)
+		for _, ev := range events {
+			if ev.Type == shared.SessionEventTurnStart {
+				var d session.TurnStart
+				require.NoError(t, json.Unmarshal(ev.Data, &d))
+				return d.InputOrigin
+			}
+		}
+		t.Fatal("日志中没有 turn/start")
+		return ""
+	}
+	for _, want := range []string{session.InputOriginUpstream, ""} {
+		src := session.NewMemoryStore()
+		var runs atomic.Int32
+		ctx := durable.WithJournal(durable.WithExecutionKey(session.WithInputOrigin(t.Context(), want), "run-1"), session.DurableStore(src, "s"))
+		_, err := agent(t, &model{turns: []*llm.StreamChunk{say("好的")}}, lookup("42", &runs), src).AsRunnable().Invoke(ctx, "上游输出")
+		require.NoError(t, err)
+		require.Equal(t, want, origin(src))
+
+		rp := &replay.Replayer{Source: src, SessionID: "s"}
+		turns, err := rp.Turns(t.Context())
+		require.NoError(t, err)
+		other := session.InputOriginUpstream
+		if want == other {
+			other = ""
+		}
+		rctx, log, _, err := rp.Prepare(session.WithInputOrigin(t.Context(), other), turns[0])
+		require.NoError(t, err)
+		_, err = agent(t, &model{}, lookup("42", &runs), log).AsRunnable().Invoke(rctx, turns[0].Input)
+		require.NoError(t, err)
+		require.Equal(t, want, origin(log))
+	}
 }

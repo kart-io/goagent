@@ -81,12 +81,12 @@ func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key str
 	}
 	storeValue := input.(*store.Value)
 	nsKey := namespaceToKey(namespace)
-	now := s.clock.Now()
-	storeValue.Updated = now
 	storeValue.Key = key
-	storeValue.Created = now
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 持锁后读时钟：时间戳的先后与提交顺序一致。
+	now := s.clock.Now()
+	storeValue.Updated, storeValue.Created = now, now
 	if s.data[nsKey] == nil {
 		s.data[nsKey] = make(map[string]*store.Value)
 	}
@@ -374,14 +374,12 @@ func (s *Store) searchWithIndex(nsKey string, filter map[string]interface{}) []*
 
 	// Find the smallest candidate set by checking index for first filter key
 	var candidates map[*store.Value]struct{}
-	var firstKey string
 
 	for filterKey, filterValue := range filter {
 		if s.index[nsKey][filterKey] != nil && s.index[nsKey][filterKey][filterValue] != nil {
 			candidateSet := s.index[nsKey][filterKey][filterValue]
 			if candidates == nil || len(candidateSet) < len(candidates) {
 				candidates = candidateSet
-				firstKey = filterKey
 			}
 		} else {
 			// If any filter key has no matches, return empty result
@@ -410,18 +408,8 @@ func (s *Store) searchWithIndex(nsKey string, filter map[string]interface{}) []*
 		if s.data[nsKey][value.Key] != value {
 			continue
 		}
-		// Check if value matches all other filter criteria
-		allMatch := true
-		for filterKey, filterValue := range filter {
-			if filterKey == firstKey {
-				continue // Already verified
-			}
-			if !reflect.DeepEqual(value.Metadata[filterKey], filterValue) {
-				allMatch = false
-				break
-			}
-		}
-		if allMatch {
+		// 与扫描路径同一判断：缺少字段不等于字段值为 nil。
+		if matchesFilter(value, filter) {
 			results = append(results, value)
 		}
 	}

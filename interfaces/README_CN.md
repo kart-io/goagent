@@ -26,7 +26,7 @@ type Tool interface {
 
 | 可选接口 | 方法 | 含义 |
 |---|---|---|
-| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验 |
+| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验，仅经 Dispatcher 调用时执行 |
 | `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力；经 `DescribeTool(tool)` 读取，未实现时为零值 |
 
 `ToolMetadata` 的能力字段包括 `ReturnArgErrors`（参数错误作为结果交还模型改正）、`ConcurrentSafe`（允许同一轮多个调用并发执行）、`EmitsEvents`、`Interruptible`、`IntentVersion` 与 `Timeout`。
@@ -48,7 +48,7 @@ type ToolOutput struct {
     Error             string
     Metadata          map[string]interface{}
     AdditionalContext []string          // Builder 并入该调用的 tool 消息，并打 source:tool-context 污点
-    Labels            map[string]string // 预留，目前不传播
+    Labels            map[string]string // trust=untrusted 会使本次运行带污点；Dispatcher 设置 trust 与 tool，source 由工具自带
 }
 ```
 
@@ -68,7 +68,7 @@ type RequestRetriever interface {
 
 - `RetrievalRequest`：`Query`、`TopK`（0 使用检索器默认值）、`Filter`（每个键须与文档元数据同名字段相等，nil 表示不过滤）。实现无法执行过滤条件时必须返回错误，不得返回未过滤的结果。
 
-- `Document`：`ID`、`PageContent`、`Metadata`、`Embedding`、`Score`，方法 `Clone`、`GetMetadata`、`SetMetadata`、`String`。
+- `Document`：`ID`、`PageContent`、`Metadata`、`Embedding`、`Score`，方法 `Clone`（复制 `Metadata` 内嵌套的 map 与切片，指针与结构体仍共享）、`GetMetadata`、`SetMetadata`、`String`。
 - `RetrievalSource`：`Reference`、`ID`、`Source`、`Score`，标识实际送入模型的资料，不代表已核验引用。
 
 ## 其他类型

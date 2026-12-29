@@ -16,7 +16,10 @@ import (
 //
 // If session.Rewind succeeds and mem.Rewound fails, the returned sequence is
 // the newly appended rewind event sequence together with the wrapped memory
-// error so the host can retry mem.Rewound safely (Rewound is idempotent).
+// error. The host must then retry mem.Rewound(ctx, sessionID, to, seq) with the
+// returned sequence until it succeeds; memories of the masked turns stay
+// recallable until then. The session may append new turns in between: Rewound
+// does not affect turns that started after seq.
 func RewindSession(ctx context.Context, store session.Store, mem interfaces.RewindableMemory, sessionID string, to, expected int64) (int64, error) {
 	if store == nil || typedNil(store) {
 		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: RewindSession 需要有效的 SessionLog")
@@ -26,7 +29,7 @@ func RewindSession(ctx context.Context, store session.Store, mem interfaces.Rewi
 		return 0, err
 	}
 	if mem != nil && !typedNil(mem) {
-		if err := mem.Rewound(ctx, sessionID, to); err != nil {
+		if err := mem.Rewound(ctx, sessionID, to, seq); err != nil {
 			return seq, fmt.Errorf("execution: 会话已回退至序号 %d，但通知长期记忆失败: %w", seq, err)
 		}
 	}

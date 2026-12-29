@@ -201,11 +201,18 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	var stop atomic.Bool
 	var after []string
 	errs := make(chan error, 1)
+	writing, cancel := context.WithCancel(ctx)
+	// 用例提前失败时也停下写协程并等它退出，之后才清理后端。
+	t.Cleanup(func() {
+		cancel()
+		for range errs {
+		}
+	})
 	go func() {
 		defer close(errs)
-		for i := 0; !stop.Load() || len(after) < 5; i++ {
+		for i := 0; writing.Err() == nil && (!stop.Load() || len(after) < 5); i++ {
 			started := purges.Load()
-			r, err := b.Remember(ctx, record(fmt.Sprintf("w%d", i), "进行中的写入"))
+			r, err := b.Remember(writing, record(fmt.Sprintf("w%d", i), "进行中的写入"))
 			switch {
 			case err != nil && !agentErrors.IsKind(err, agentErrors.KindConflict):
 				errs <- err

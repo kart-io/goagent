@@ -27,6 +27,24 @@ func wrapProviderError(provider, model string, cause *agentllm.ProviderError) *a
 	}
 }
 
+// clientTimeout 把 http.Client.Timeout 到期产生的裸 context.DeadlineExceeded 标成网络超时。
+// 传输层不是 *http.Transport 时，标准库用两个计时器执行同一个超时，先到的若是 ctx，错误就与调用方截止时间到期无法区分；
+// 调用方的 ctx 仍有效时，到期的只能是客户端超时。
+func clientTimeout(ctx context.Context, err error) error {
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return clientTimeoutError{message: err.Error()}
+	}
+	return err
+}
+
+// clientTimeoutError 与标准库的客户端超时错误一致：匹配 context.DeadlineExceeded，但错误树中没有该值本身。
+type clientTimeoutError struct{ message string }
+
+func (e clientTimeoutError) Error() string      { return e.message }
+func (clientTimeoutError) Timeout() bool        { return true }
+func (clientTimeoutError) Temporary() bool      { return true }
+func (clientTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
+
 type retryAfterKey struct{}
 
 // withRetryAfterSlot 让 retryAfterDoer 把本次请求的 Retry-After 写回调用方；go-openai 的错误类型不带响应头。

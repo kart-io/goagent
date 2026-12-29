@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const hungChildEnv = "GOAGENT_PANICTEST_HUNG_CHILD"
+const (
+	hungChildEnv    = "GOAGENT_PANICTEST_HUNG_CHILD"
+	crashedChildEnv = "GOAGENT_PANICTEST_CRASHED_CHILD"
+)
 
 // TestHungChildHelper 是 TestCombinedOutputKillsHungChild 的子进程入口：打印标记后一直阻塞，模拟死锁的子进程。
 func TestHungChildHelper(t *testing.T) {
@@ -65,4 +68,32 @@ func TestChildTimeoutWithinTestDeadline(t *testing.T) {
 
 func TestRunChildSurvives(t *testing.T) {
 	Run(t, func(t *testing.T) {})
+}
+
+// 子进程恢复并打印了 panic 不算崩溃，只看退出码与存活标记。
+func TestRunAcceptsRecoveredPanicInOutput(t *testing.T) {
+	Run(t, func(*testing.T) {
+		defer func() { fmt.Printf("已恢复 panic: %v\n", recover()) }()
+		panic("库存不足")
+	})
+}
+
+// 不调用 Run 的子进程入口：fn 之外的 goroutine 发生未恢复的 panic，进程必然以非零码退出。
+func TestCrashedChildHelper(t *testing.T) {
+	if os.Getenv(crashedChildEnv) == "" {
+		t.Skip("仅作为子进程运行")
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); panic("库存不足") }()
+	<-done
+	select {}
+}
+
+func TestUnrecoveredPanicExitsNonZero(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashedChildHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), crashedChildEnv+"=1")
+	out, err := CombinedOutput(cmd, ChildTimeout(t, time.Minute))
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("未恢复的 panic 应让子进程以非零码退出：%v\n%s", err, out)
+	}
 }

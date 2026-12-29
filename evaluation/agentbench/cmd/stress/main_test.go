@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -132,5 +133,28 @@ func TestProviderCLIReportsParameterFailures(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestManifestRecordsRepositoryStateBeforeWritingOutputs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=测试", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "初始提交"}} {
+		output, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, string(output))
+	}
+	for _, tt := range []struct {
+		out   string
+		dirty bool
+	}{{"第一次", false}, {"第二次", true}} { // 第一次的输出留在仓库里，第二次确实有未提交内容
+		require.NoError(t, run([]string{"-model", "demo", "-count", "12", "-out", tt.out}))
+		data, err := os.ReadFile(filepath.Join(tt.out, "manifest.json"))
+		require.NoError(t, err)
+		var manifest struct {
+			Dirty    bool   `json:"goagent_dirty"`
+			Revision string `json:"goagent_revision"`
+		}
+		require.NoError(t, json.Unmarshal(data, &manifest))
+		require.NotEmpty(t, manifest.Revision)
+		require.Equal(t, tt.dirty, manifest.Dirty, tt.out)
 	}
 }

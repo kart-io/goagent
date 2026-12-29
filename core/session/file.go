@@ -178,6 +178,32 @@ func scan(r io.Reader, start int64, id string) (events []Event, tail, end int64,
 	}
 }
 
+// stableTail 返回 r 中 [start, size) 的一致内容。读取不加锁，末尾不完整的行可能同时被另一写入者截断重写，
+// 分次读取会把新旧内容拼成一行：以换行结尾时其中都是不再变化的完整行，否则反复读取直到两次相同。
+func stableTail(r io.ReaderAt, start, size int64) (io.Reader, error) {
+	section := io.NewSectionReader(r, start, size-start)
+	if size <= start {
+		return section, nil
+	}
+	var last [1]byte
+	if n, err := r.ReadAt(last[:], size-1); n == 1 && last[0] == '\n' {
+		return section, nil
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	var prev []byte
+	for first := true; ; first = false {
+		cur, err := io.ReadAll(io.NewSectionReader(r, start, size-start))
+		if err != nil {
+			return nil, err
+		}
+		if !first && bytes.Equal(cur, prev) {
+			return bytes.NewReader(cur), nil
+		}
+		prev = cur
+	}
+}
+
 // load 读取会话中序号大于 after 的事件，返回最后序号与文件中完整内容的结束偏移。
 func (s *FileStore) load(id string, after int64) (events []Event, last, end int64, err error) {
 	f, err := os.Open(s.path(id))
@@ -199,12 +225,15 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 			start = pos.tail
 		}
 	}
-	if start > 0 {
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return nil, 0, 0, err
-		}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	all, tail, end, err := scan(f, start, id)
+	r, err := stableTail(f, start, info.Size())
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	all, tail, end, err := scan(r, start, id)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -214,6 +243,10 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 	}
 	if len(all) > 0 {
 		last = all[len(all)-1].Seq
+	}
+	// 没有任何完整批次却不止文件头：首次追加失败或崩溃的残余，会话从未建立。只有完整文件头的是 Fork 出的空会话。
+	if last == 0 && (end == 0 || end < info.Size()) {
+		return nil, 0, 0, ErrSessionNotFound
 	}
 	if tail < 0 {
 		tail = pos.tail
@@ -295,10 +328,8 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		return cur, nil
 	}
 	var buf bytes.Buffer
-	// 没有完整文件头的现存空文件或半截首行，属于首次写入的崩溃窗口。
-	// end 为 0 时重新初始化，并同步目录以覆盖尚未持久化的创建操作。
-	initialize := created || end == 0
-	if initialize {
+	// 首次写入的残余也按不存在处理：从头重写文件，并同步目录以覆盖尚未持久化的创建操作。
+	if created {
 		header, _ := json.Marshal(fileHeader{Session: id, Version: fileVersion})
 		buf.Write(append(header, '\n'))
 	}
@@ -325,7 +356,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		_ = f.Truncate(end)
 		return 0, err
 	}
-	if initialize {
+	if created {
 		if err := syncDir(s.dir); err != nil {
 			return 0, err
 		}
@@ -343,9 +374,19 @@ func (s *FileStore) recover(ctx context.Context) error {
 // applyTxn 应用提交的批次。提交可能已部分应用，序号已到达的会话跳过。
 // 前滚时不取会话锁：提交存在期间，其他写入者都会先在 recover 中等待提交日志锁。
 func (s *FileStore) applyTxn(payload []byte) error {
-	var batches []AppendBatch
+	var batches []struct {
+		ID       string
+		Expected *int64
+		Events   []Event
+	}
 	if err := json.Unmarshal(payload, &batches); err != nil {
 		return fmt.Errorf("批量追加记录损坏: %w", err)
+	}
+	for _, batch := range batches {
+		// 本存储写出的每条记录都有 Expected；没有的是共用目录的 durable.FileStore 的提交。
+		if batch.Expected == nil {
+			return txnlog.ErrForeign
+		}
 	}
 	for _, batch := range batches {
 		if len(batch.Events) == 0 {
@@ -355,10 +396,10 @@ func (s *FileStore) applyTxn(payload []byte) error {
 		if err != nil && !errors.Is(err, ErrSessionNotFound) {
 			return err
 		}
-		if cur >= batch.Expected+int64(len(batch.Events)) {
+		if cur >= *batch.Expected+int64(len(batch.Events)) {
 			continue
 		}
-		if _, err := s.appendLocked(context.Background(), batch.ID, batch.Expected, batch.Events); err != nil {
+		if _, err := s.appendLocked(context.Background(), batch.ID, *batch.Expected, batch.Events); err != nil {
 			return err
 		}
 	}
@@ -550,13 +591,27 @@ func (s *FileStore) List(ctx context.Context) ([]string, error) {
 			continue
 		}
 		f, err := os.Open(filepath.Join(s.dir, e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			// 列目录之后被 Delete 删除。
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		line, err := bufio.NewReader(f).ReadBytes('\n')
+		br := bufio.NewReader(f)
+		line, err := br.ReadBytes('\n')
+		var batch []byte
+		var batchErr error
+		if err == nil {
+			batch, batchErr = br.ReadBytes('\n')
+		}
 		_ = f.Close()
 		var h fileHeader
 		if err != nil || json.Unmarshal(line, &h) != nil || h.Version != fileVersion {
+			continue
+		}
+		// 与 load 一致：文件头之后只有半截批次的会话从未建立。
+		if batchErr != nil && len(batch) > 0 {
 			continue
 		}
 		ids = append(ids, h.Session)
@@ -579,9 +634,9 @@ func (s *FileStore) Fork(ctx context.Context, src, dst string, upTo int64) (err 
 	if err := s.recover(ctx); err != nil {
 		return err
 	}
-	if _, err := os.Stat(s.path(dst)); err == nil {
+	if _, _, _, err := s.load(dst, 1<<62); err == nil {
 		return ErrSessionExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if !errors.Is(err, ErrSessionNotFound) {
 		return err
 	}
 	events, err := s.Read(ctx, src, 0)

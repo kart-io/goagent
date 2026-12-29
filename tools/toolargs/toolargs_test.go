@@ -1,7 +1,10 @@
 package toolargs
 
 import (
+	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -129,4 +132,40 @@ func TestFloat64AcceptsJSONNumbers(t *testing.T) {
 	require.Equal(t, 2.5, f)
 	_, ok = Float64("1")
 	require.False(t, ok)
+}
+
+// ParseValue 接受任意 JSON 值；超出 float64 范围的数字保留原文，不因此丢弃整个值。
+func TestParseValueKeepsLossyNumbers(t *testing.T) {
+	v, err := ParseValue([]byte(`[{"订单号":9007199254740993,"数量":2},1e400,"备注",null]`))
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"订单号": json.Number("9007199254740993"), "数量": 2.0}, json.Number("1e400"), "备注", nil}, v)
+
+	v, err = ParseValue([]byte(`9007199254740993`))
+	require.NoError(t, err)
+	require.Equal(t, json.Number("9007199254740993"), v)
+
+	_, err = ParseValue([]byte(`{"a":`))
+	require.Error(t, err)
+}
+
+// 1e-1000000 若展开成精确有理数，每个数字约耗 10 毫秒且不可取消；一次调用可带上千个。
+func TestExtremeExponentsStayCheap(t *testing.T) {
+	start := time.Now()
+	args, ok := Parse(`{"比例":[` + strings.TrimSuffix(strings.Repeat("1e-1000000,", 500), ",") + `]}`)
+	require.True(t, ok)
+	require.Equal(t, json.Number("1e-1000000"), args["比例"].([]any)[0], "舍入成 0 会丢信息，保留原文")
+	for range 500 {
+		tiny, huge := json.Number("1e-1000000"), json.Number("-1e1000000")
+		require.Equal(t, 1, Compare(tiny, 0))
+		require.Equal(t, -1, Compare(tiny, 5e-324))
+		require.Equal(t, -1, Compare("-1e-1000000", 0))
+		require.Equal(t, -1, Compare(huge, -math.MaxFloat64))
+		require.False(t, IsInteger(tiny))
+		require.True(t, IsInteger(huge))
+		require.True(t, IsInteger("0e-1000000"))
+	}
+	require.Less(t, time.Since(start), 2*time.Second)
+
+	s := resolve(t, `{"type":"object","properties":{"比例":{"type":"number","exclusiveMaximum":0}}}`)
+	require.Error(t, s.Validate(map[string]any{"比例": json.Number("1e-1000000")}))
 }

@@ -20,10 +20,10 @@
 其他脚本：
 
 - `check_coverage.sh [PROFILE] [SUMMARY_MD]`：默认读取 `coverage/coverage.out`；CI 或自定义文件可显式传入路径。由 `scripts/coveragecheck` 按语句数加权，逐条检查 `coverage-gates.txt` 中的门槛（`*` 为整体，`.go` 结尾为单文件，其余为精确包路径，不混入子包；百分比写 `-` 表示目标不得含可执行语句，写 `不计` 表示该包移出整体分母、只报告不判定，稳定包不能不计）；`stable-packages.txt` 中的稳定包缺门槛、门槛目标缺数据都会失败。传入 `SUMMARY_MD` 时另写出 Markdown 表，供 PR 评论使用。`make coverage` 生成报告并执行门禁，`make coverage-check PROFILE=文件` 只检查已有 profile。
-- `check_api_compat.sh [BASE_REF]`：用固定版本的 `golang.org/x/exp/cmd/apidiff` 比较 BASE_REF（默认最近 tag）与工作区的导出 API，`stable-packages.txt` 所列稳定包出现不兼容变更即失败；`ALLOW_BREAKING=1` 只报告。PR 流水线中由 `breaking-change` 标签设置。同一脚本还运行 `exposurecheck`，按 `api-exposure.txt` 检查稳定包导出 API 传递暴露的非稳定类型：未登记或登记过期即失败（不受 `ALLOW_BREAKING` 影响），并报告 apidiff 看不到的实验接口新增方法、实验函数类型改签名、别名改指向与标准库类型互换。见 [API 稳定性政策](../docs/API_STABILITY_CN.md)。
+- `check_api_compat.sh [BASE_REF]`：用固定版本的 `golang.org/x/exp/cmd/apidiff` 比较 BASE_REF（默认最近 tag）与工作区的导出 API，`stable-packages.txt` 所列稳定包出现不兼容变更即失败（以基线与当前清单的并集为准，删清单行或整包也算不兼容）；`ALLOW_BREAKING=1` 只报告。PR 流水线中由 `breaking-change` 标签设置。同一脚本还运行 `exposurecheck`，按 `api-exposure.txt` 检查稳定包导出 API 传递暴露的非稳定类型：未登记或登记过期即失败（不受 `ALLOW_BREAKING` 影响），并报告 apidiff 看不到的实验接口新增方法、实验函数类型改签名、别名改指向与标准库类型互换。见 [API 稳定性政策](../docs/API_STABILITY_CN.md)。
 - `check_breaking_changelog.sh BASE_REF`：BASE_REF 到 `HEAD` 之间 `CHANGELOG.md` 未新增以“破坏性变更”或 `Breaking change` 开头的标题即失败。PR 流水线仅在带 `breaking-change` 标签时运行；`changelogcheck/` 是它与 `.github/CODEOWNERS` 覆盖范围的测试。
 - `exposurecheck/`：上述检查的实现，独立模块（依赖 `golang.org/x/tools/go/packages`，不进入主模块依赖图）；`make test-exposurecheck` 运行其测试并校验仓库登记表。
 - `check_release_commit.sh TAG`：TAG 指向的提交不在 `origin/master` 上，或没有 CI 通过的 push 运行时失败；`release.yml` 在测试与创建 Release 之前运行。需要 `gh` 与环境变量 `REPO`（`owner/name`），测试在 `changelogcheck/`。
-- `create_release.sh <version> [alpha|beta|rc]`：创建并推送发布 tag。
+- `create_release.sh <version> [alpha|beta|rc]`：创建并推送发布 tag。`HEAD` 须已在 `origin/master` 上；推送失败时删除刚建的本地 tag，可直接重跑。测试在 `changelogcheck/`。
 - `finalize_changelog.sh NEW_TAG PREV_TAG [DATE]`：把 `CHANGELOG.md` 的 `[Unreleased]` 条目归入 `## [x.y.z] - 日期` 并补比较链接；版本段已存在或 Unreleased 为空时不改文件（退出码 3）。`auto-tag.yml` 在 CI 通过后发版时调用：改动只含 `CHANGELOG.md`，提交落在已通过 CI 的提交之后，平时只需往 Unreleased 写条目。
-- `verify_all_examples.sh`：以 5 秒超时逐个运行 `examples/` 下的 `package main` 程序并写出结果日志。
+- `verify_all_examples.sh`：以 5 秒超时逐个运行 `examples/` 下的 `package main` 程序并写出结果日志，需要 `timeout` 或 `gtimeout`，缺少时直接失败。

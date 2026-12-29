@@ -101,6 +101,9 @@ func run(args []string) error {
 		return err
 	}
 	cfg := bench.Config{Provider: *provider, APIKey: apiKey, BaseURL: endpoint, Timeout: *timeout, Budget: evaluation.Budget{Model: *model, MaxCalls: *maxCalls, MaxOutputTokens: *maxTokens, ObservedTokens: *tokenStop, Temperature: 0.2}}
+	// 先查仓库状态再建输出目录，否则输出落在仓库内时总会记为有未提交改动。
+	revision, _ := exec.Command("git", "rev-parse", "HEAD").Output()
+	status, statusErr := exec.Command("git", "status", "--porcelain").Output()
 	if err := os.Mkdir(*out, 0o700); err != nil {
 		return err
 	}
@@ -112,8 +115,6 @@ func run(args []string) error {
 		return err
 	}
 	digest := sha256.Sum256(data)
-	revision, _ := exec.Command("git", "rev-parse", "HEAD").Output()
-	status, statusErr := exec.Command("git", "status", "--porcelain").Output()
 	manifest := map[string]any{"seed": *seed, "cases": len(cases), "planned_runs": len(jobs), "maximum_upstream_requests": len(jobs) * cfg.Budget.MaxCalls, "repeats": *repeats, "workers": *workers, "live": *live, "config": cfg, "dataset_sha256": hex.EncodeToString(digest[:]), "goagent_revision": strings.TrimSpace(string(revision)), "goagent_dirty": statusErr != nil || len(status) > 0, "timestamp": time.Now().UTC(), "limitations": "固定模板合成数据，样本相关；无业务生产数据；默认与直返只在适用类别配对；失败不重试筛选；未知用量单列；并发延迟受负载影响，不做速度排名；最大请求数不等于金额上限"}
 	manifest["mode"] = *mode
 	manifest["prompt_version"] = "task-semantics-v2"

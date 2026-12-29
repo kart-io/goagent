@@ -175,3 +175,10 @@ func TestDeepSeekRecoversDSMLToolCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDSMLCallsKeepsNumberText(t *testing.T) {
+	raw := strings.Replace(leakedSave, ">true</", ">{\"订单号\":9007199254740993,\"单价\":0.10}</", 1)
+	calls, ok := parseDSMLCalls(strings.TrimSpace(raw), []interfaces.Tool{NewMockTool("memory_save", "")})
+	require.True(t, ok)
+	require.Contains(t, calls[0].Function.Arguments, `9007199254740993`)
+}

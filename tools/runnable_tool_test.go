@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
@@ -116,4 +117,32 @@ func TestRunnableToolMarksInputUpstream(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Equal(t, []string{session.InputOriginUpstream, session.InputOriginUpstream}, seen)
+}
+
+// 宿主只覆盖重试口径；子流程等待能否被记录与重入由工具声明，不因覆盖而丢失。
+func TestDurableOverrideKeepsResumable(t *testing.T) {
+	for _, override := range []*DurablePolicyOverride{nil, {MaxAttempts: 3}} {
+		calls := 0
+		child := core.NewRunnableFunc(func(ctx context.Context, order string) (string, error) {
+			calls++
+			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("主管审批"), json.RawMessage(`{"question":"是否退款？"}`), nil)
+			return order + string(raw), err
+		})
+		tool, err := NewRunnableTool(child, RunnableToolConfig[string, string]{
+			Name: "退款流程", Description: "发起退款并等待审批", ArgsSchema: `{"type":"object"}`, Version: "v1", Resumable: true, MaxAttempts: 3,
+			Decode: func(map[string]any) (string, error) { return "订单-1", nil }, Encode: func(s string) (any, error) { return s, nil },
+		})
+		require.NoError(t, err)
+		d := dispatcherWith(t, DispatchConfig{MetadataOverrides: map[string]MetadataOverride{"退款流程": {Danger: interfaces.DangerMedium, DurablePolicy: override}}}, tool)
+		ctx := interruptCtx(t)
+		req := ToolRequest{Name: "退款流程", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{}}}
+		for range 2 {
+			_, err = d.Invoke(ctx, req)
+			require.NotNil(t, durable.Waits(err), "覆盖：%+v，错误：%v", override, err)
+		}
+		require.Equal(t, 2, calls)
+		record, err := durable.InspectOperation(ctx, "tool/c1")
+		require.NoError(t, err)
+		require.Equal(t, "waiting", record.Status)
+	}
 }

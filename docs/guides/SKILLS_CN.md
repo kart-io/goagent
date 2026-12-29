@@ -46,12 +46,12 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 
 - Discover 只扫描传入的目录句柄中的 `<name>/SKILL.md`，不选择默认目录或解释 `~`。
 - 调用方决定来源顺序。多个目录按参数顺序处理，同名保留第一个；单个目录内按名称排序。
-- 无 SKILL.md 的目录被跳过。格式错误、名字不匹配或不可读的技能使整次发现失败，包含被覆盖的技能。
+- 无 SKILL.md 的目录被跳过；SKILL.md 是悬空链接不算没有，按不可读报错（`DiscoverFS` 需要 `fsys` 实现 `fs.ReadLinkFS` 才能识别）。格式错误、名字不匹配或不可读的技能使整次发现失败，包含被覆盖的技能。
 - 来源目录仅被借用到 Discover 返回；调用方负责关闭。Catalog 自己持有每个已选技能的子目录句柄，失败时清理，成功时由调用方 Close。
 - List 返回独立副本。Close 可重复调用，之后仍可 List 查看元数据，但 Load/ReadReference 返回 `fs.ErrClosed`。未知技能支持 `errors.Is(err, fs.ErrNotExist)`。
 - Source 是发现时的 SKILL.md 路径，仅用于追踪，不能用它重新打开文件代替 Catalog 的受限读取。
 
-元数据和正文是发现时的快照，资源列表和资源内容按需读取。`Version` 来自作者声明的
+元数据和正文是发现时的快照，`ReadReference` 读取 `SKILL.md` 也返回发现时的原文；资源列表和资源内容按需读取。`Version` 来自作者声明的
 `metadata.version`，`Digest` 是原始 SKILL.md 全文的 SHA-256，包含 frontmatter、BOM 与换行差异。
 摘要不包含资源文件，不代表整包签名或不可变版本。需要整包一致性时，宿主应提供不可变目录或另行校验资源；
 需要更新正文时应重新 Discover 并在旧使用者结束后关闭旧 Catalog。
@@ -59,7 +59,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 ## 内存来源、子集与自定义上限
 
 - `skills.DiscoverFS(ctx, fsys, source, opts)` 从通用 `fs.FS`（如 `embed.FS`、`os.Root.FS()`）发现 `<name>/SKILL.md`，
-  `source` 仅用于 `Metadata.Source`。是否跟随符号链接由 `fsys` 决定：`embed.FS` 没有符号链接，`os.Root.FS()` 受根目录约束，
+  `source` 原样用于 `Metadata.Source`，可以是 `embed://builtin` 这样的 URL。是否跟随符号链接由 `fsys` 决定：`embed.FS` 没有符号链接，`os.Root.FS()` 受根目录约束，
   `os.DirFS` 不设边界，传入前由调用方负责。路径仍经同样的斜线相对路径检查；`DiscoverFS` 不持有句柄，`fsys` 归调用方。
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` 与 `Discover` 行为相同，但可调整 `DiscoverOptions` 的防滥用上限：
   `MaxFileBytes`（单个 SKILL.md 与引用文件）、`MaxTotalBytes`（一次发现读取的 SKILL.md 总字节，默认不限）、
@@ -76,9 +76,9 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 资源路径使用斜线相对路径；兼容 `./references/a.md`、`references/./a.md` 和重复斜线。
 在归一化之前拒绝任何 `..` 分量、绝对路径、反斜线和空路径，文件参数不接受末尾 `/` 或 `/.`。
 内部文件链接可读，越界链接被拒绝；发现时不跟随技能目录链接，资源枚举不递归跟随目录链接。
-读取只允许普通文件；FIFO 不会等待写入者。受限根目录不等于沙箱：目录内已有的硬链接、挂载及来源授权由宿主管理。
+读取只允许普通文件；FIFO 不会等待写入者（`DiscoverFS` 在打开前检查类型，检查与打开之间被替换的情况由 `fsys` 的提供方负责）。受限根目录不等于沙箱：目录内已有的硬链接、挂载及来源授权由宿主管理。
 
-资源上限位于 `constants`：SKILL.md 最大 1 MiB，frontmatter 展开后的 JSON 大小保守估算最多 1 MiB，
+资源上限位于 `constants`：SKILL.md 最大 1 MiB，frontmatter 展开后的 JSON 大小保守估算最多 1 MiB（不随 `MaxFileBytes` 收紧；`MaxFileBytes` 高于 1 MiB 或不限时，取 1 MiB 与 frontmatter 长度 16 倍的较大者，且不超过 `MaxFileBytes`），
 单个引用文件最大 4 MiB，发现扫描和每次资源枚举
 分别最多 10000 条目，最多 2000 个选中技能，资源枚举深度最多 32 层。超限返回错误，不静默截断。
 每个选中技能持续持有一个子目录句柄，实际容量还受进程句柄上限约束；更新时新旧 Catalog 并存也会占用额外资源。

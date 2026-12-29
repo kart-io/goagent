@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/internal/execscope"
@@ -122,6 +123,43 @@ func TestBuildAcceptsBoundarySpecValues(t *testing.T) {
 			spec.Client = newScriptModel()
 			_, err := Build(context.Background(), spec)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// valueStore 是含切片字段的值类型会话存储，不能用 == 比较。
+type valueStore struct {
+	session.Store
+	tags []string
+}
+
+type sessionLogView struct{ log session.Store }
+
+func (v sessionLogView) SessionLog() session.Store { return v.log }
+
+// Spec 与执行作用域都给出会话存储时：同一指针可用，不同的报冲突，不可比较的值类型报配置错误而不是 panic。
+func TestBuildComparesSessionLogWithScope(t *testing.T) {
+	log := session.NewMemoryStore()
+	value := valueStore{Store: log, tags: []string{"订单"}}
+	for name, tc := range map[string]struct {
+		scope, spec session.Store
+		want        string
+	}{
+		"同一指针":    {log, log, ""},
+		"不同存储":    {log, session.NewMemoryStore(), "冲突"},
+		"不可比较的值":  {value, value, "不可比较"},
+		"只由作用域提供": {value, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := execscope.With(context.Background(), sessionLogView{tc.scope})
+			require.NotPanics(t, func() {
+				_, err := Build(ctx, Spec{Client: newScriptModel(), Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{SessionLog: tc.spec}})
+				if tc.want == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.want)
+			})
 		})
 	}
 }

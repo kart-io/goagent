@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -118,7 +119,8 @@ type Summary struct {
 // the current version (0 for an absent entry); an identical rewrite of an
 // immutable entry succeeds without checking it. WriteKey identifies a retry
 // of the same logical write: a write whose key is still in the entry's recent
-// ledger returns the earlier result instead of writing again. At most 16 Refs
+// ledger returns the earlier result instead of writing again; it must be valid
+// UTF-8. At most 16 Refs
 // with locators of at most 1024 bytes are accepted. Supersedes names the
 // corrected entry of the same class as key@version; only its form is checked,
 // not that the target exists. System may only be set by host code, never
@@ -294,15 +296,23 @@ const (
 )
 
 // CheckKey reports whether key is a valid entry key: 1 to 256 bytes of UTF-8
-// without control characters, not starting or ending with "/" and without
+// without control characters (C0, DEL and C1), not starting or ending with "/" and without
 // "//". Hosts call it to reject a key before an approval or other step that
 // precedes the write. The error is of kind KindInvalidInput.
 func CheckKey(key string) error {
 	bad := key == "" || len(key) > maxKeyBytes || !utf8.ValidString(key) ||
 		strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || strings.Contains(key, "//") ||
-		strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
+		strings.ContainsFunc(key, unicode.IsControl)
 	if bad {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "键 %q 无效：须为 1-%d 字节的 UTF-8，不含控制字符，不以 / 开头或结尾，不含 //", key, maxKeyBytes)
+	}
+	return nil
+}
+
+// checkWriteKey 拒绝非法 UTF-8：写入 JSON 后会变成替换字符，重试时账本永远对不上。
+func checkWriteKey(key string) error {
+	if !utf8.ValidString(key) {
+		return agentErrors.New(agentErrors.KindInvalidInput, "WriteKey 须为 UTF-8")
 	}
 	return nil
 }
@@ -317,6 +327,9 @@ func checkPut(p Put) (ClassSpec, error) {
 	}
 	if !utf8.ValidString(p.Body) {
 		return spec, agentErrors.New(agentErrors.KindInvalidInput, "正文须为 UTF-8")
+	}
+	if err := checkWriteKey(p.WriteKey); err != nil {
+		return spec, err
 	}
 	if len(p.Body) > spec.MaxBody {
 		return spec, agentErrors.Newf(agentErrors.KindInvalidInput, "%s 正文 %d 字节，超过上限 %d", p.Class, len(p.Body), spec.MaxBody)

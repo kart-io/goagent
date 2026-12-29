@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/tools/toolargs"
 )
 
 // TestNewAPITool tests API tool creation
@@ -673,4 +674,84 @@ func TestAPITool_RejectsInvalidHeadersType(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, out.Success)
 	require.Zero(t, requests)
+}
+
+// 响应中的雪花 ID 等大整数须原样交给模型；float64 能精确表示的数字类型不变。
+func TestAPIToolKeepsLargeIntegers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"订单号":9007199254740993,"数量":3}`))
+	}))
+	defer server.Close()
+	output, err := NewAPITool(server.URL, 5*time.Second, nil).Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"method": "GET", "url": "/orders"}})
+	require.NoError(t, err)
+	result, ok := output.Result.(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, map[string]any{"订单号": json.Number("9007199254740993"), "数量": 3.0}, result["body"])
+}
+
+// Host 头决定反向代理后的虚拟主机，模型改写它会让 baseURL 的凭据送到同一地址上的其他站点。
+func TestAPITool_RejectsHostHeader(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, map[string]string{"Authorization": "Bearer 订单系统"})
+	for _, headers := range []any{map[string]any{"Host": "other.example.com"}, map[string]any{"hOST": "other.example.com"}, map[string]string{"host": "other.example.com"}} {
+		out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"url": "/orders", "headers": headers}})
+		if assert.Error(t, err) {
+			assert.False(t, out.Success)
+		}
+	}
+	require.Zero(t, requests)
+}
+
+// 长账号会被格式化成科学计数法、null 会变成 "<nil>"，这类值须退回给模型改成字符串。
+func TestAPITool_RejectsNonStringHeaderValues(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	schema, err := toolargs.Compile(tool.ArgsSchema())
+	require.NoError(t, err)
+	for _, value := range []any{12345678.0, nil, true} {
+		args := map[string]any{"url": "/orders", "headers": map[string]any{"X-Account": value}}
+		assert.Error(t, schema.Validate(args), "%v", value)
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: args})
+		assert.ErrorContains(t, err, "X-Account", "%v", value)
+	}
+	require.Zero(t, requests)
+	require.NoError(t, schema.Validate(map[string]any{"url": "/orders", "headers": map[string]any{"X-Account": "12345678"}}))
+}
+
+// 小数秒不能截成 0，超出 time.Duration 的值不能溢出成负数，两者都会让请求立即超时。
+func TestAPITool_TimeoutArgumentConversion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	for _, timeout := range []float64{0.9, 1e10, 1e300} {
+		out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"url": "/orders", "timeout": timeout}})
+		if assert.NoError(t, err, "%v", timeout) {
+			assert.True(t, out.Success)
+		}
+	}
+}
+
+// merge-patch 等 JSON 变体由服务端按 Content-Type 区分语义，不能静默改成 application/json；
+// 对象请求体只会按 JSON 编码，其他类型须报错而不是发出类型与内容不符的请求。
+func TestAPITool_KeepsRequestedContentType(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Content-Type"))
+	}))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	patch := func(headers map[string]any) error {
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{
+			"method": "PATCH", "url": "/orders/1", "body": map[string]any{"备注": "加急"}, "headers": headers,
+		}})
+		return err
+	}
+	require.NoError(t, patch(map[string]any{"content-type": "application/merge-patch+json"}))
+	require.NoError(t, patch(nil))
+	assert.ErrorContains(t, patch(map[string]any{"Content-Type": "application/x-www-form-urlencoded"}), "JSON")
+	require.Equal(t, []string{"application/merge-patch+json", "application/json"}, got)
 }

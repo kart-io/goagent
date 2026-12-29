@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
@@ -228,7 +229,7 @@ func TestAdvancedCalculatorTool_Creation(t *testing.T) {
 
 // TestAdvancedCalculatorTool_BasicOperations tests basic operations
 func TestAdvancedCalculatorTool_BasicOperations(t *testing.T) {
-	ops := CalculatorOperations{Add: true, Subtract: true, Multiply: true, Divide: true}
+	ops := CalculatorOperations{Add: true, Subtract: true, Multiply: true, Divide: true, Power: true}
 	calc := NewAdvancedCalculatorTool(ops)
 	ctx := context.Background()
 
@@ -334,7 +335,7 @@ func TestAdvancedCalculatorTool_OperandConversion(t *testing.T) {
 
 // TestAdvancedCalculatorTool_ErrorCases tests error handling
 func TestAdvancedCalculatorTool_ErrorCases(t *testing.T) {
-	ops := CalculatorOperations{Add: true, Divide: true, Sqrt: true}
+	ops := CalculatorOperations{Add: true, Divide: true, Power: true, Sqrt: true}
 	calc := NewAdvancedCalculatorTool(ops)
 	ctx := context.Background()
 
@@ -508,6 +509,9 @@ func TestEvaluateExpressionEdgeCases(t *testing.T) {
 		{expr: "(2+3))", err: "mismatched parentheses"},
 		{expr: "2+", err: "invalid number"},
 		{expr: "2(3)", err: "invalid number"},
+		{expr: "2 3 + 1", err: "invalid number"},
+		{expr: "1 . 5", err: "invalid number"},
+		{expr: "2 ^ - 1 + ( 1 ) ", want: 1.5},
 		{expr: strings.Repeat("(", 100) + "1" + strings.Repeat(")", 100), err: "nesting too deep"},
 	}
 	for _, tt := range tests {
@@ -525,4 +529,56 @@ func TestEvaluateExpressionEdgeCases(t *testing.T) {
 			assert.InDelta(t, tt.want, got, 1e-9)
 		})
 	}
+}
+
+// 溢出或无定义的结果不是数字，且 JSON 无法编码，不能当作成功返回。
+func TestCalculatorsRejectNonFiniteResults(t *testing.T) {
+	calc, adv := NewCalculatorTool(), NewAdvancedCalculatorTool(CalculatorOperations{Add: true, Power: true, Sqrt: true})
+	for _, expr := range []string{"9^999", "0^(-1)", "(-8)^(1/3)"} {
+		out, err := calc.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"expression": expr}})
+		if assert.ErrorContains(t, err, "finite", expr) {
+			assert.False(t, out.Success, expr)
+		}
+	}
+	for _, tt := range []struct {
+		operation string
+		operands  []any
+	}{{"sqrt", []any{-1.0}}, {"power", []any{9.0, 999.0}}, {"ln", []any{0.0}}} {
+		out, err := adv.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": tt.operation, "operands": tt.operands}})
+		if assert.ErrorContains(t, err, "finite", tt.operation) {
+			assert.False(t, out.Success, tt.operation)
+		}
+	}
+	for _, operand := range []any{"NaN", "Inf", math.Inf(1)} {
+		out, err := adv.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": "add", "operands": []any{operand}}})
+		if assert.ErrorContains(t, err, "invalid operand") {
+			assert.False(t, out.Success)
+		}
+	}
+}
+
+// 未开放的操作既不出现在参数 Schema 中，也不会执行；没有对应开关的函数始终可用。
+func TestAdvancedCalculatorTool_OnlyRunsEnabledOperations(t *testing.T) {
+	calc := NewAdvancedCalculatorTool(CalculatorOperations{Add: true})
+	var schema struct {
+		Properties struct {
+			Operation struct {
+				Enum []string `json:"enum"`
+			} `json:"operation"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(calc.ArgsSchema()), &schema))
+	assert.Equal(t, []string{"add", "sin", "cos", "tan", "log", "ln"}, schema.Properties.Operation.Enum)
+
+	for operation, operands := range map[string][]any{
+		"subtract": {2.0, 1.0}, "multiply": {2.0, 1.0}, "divide": {2.0, 1.0}, "power": {2.0, 10.0}, "sqrt": {4.0}, "abs": {-1.0},
+	} {
+		out, err := calc.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": operation, "operands": operands}})
+		if assert.ErrorContains(t, err, "not enabled", operation) {
+			assert.False(t, out.Success, operation)
+		}
+	}
+	out, err := calc.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": "cos", "operands": []any{0.0}}})
+	require.NoError(t, err)
+	assert.InDelta(t, 1.0, out.Result, 1e-9)
 }

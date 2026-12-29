@@ -4,13 +4,15 @@ package llmtest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/tools/toolargs"
 )
 
 // ToolStreamFixtures supplies fresh clients configured for each contract case.
@@ -22,8 +24,11 @@ type ToolStreamFixtures struct {
 }
 
 // RunToolStreamClientContract verifies core streaming invariants expected by
-// GoAgent's native tool loop: single terminal done chunk, non-empty content or
-// tool calls, and clean channel closure.
+// GoAgent's native tool loop: a single terminal Done chunk, non-empty content or
+// tool calls, and clean channel closure. Tool calls must appear only in the Done
+// chunk, with unique IDs and arguments that parse as a JSON object. After the
+// context is canceled the producer must exit and close the channel even though
+// nobody reads from it; the check waits one second before reading.
 func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 	t.Helper()
 
@@ -77,16 +82,8 @@ func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 				t.Fatalf("CompleteToolsStream failed: %v", err)
 			}
 			cancel()
-			closed := make(chan struct{})
-			go func() {
-				for range ch {
-				}
-				close(closed)
-			}()
-			select {
-			case <-closed:
-			case <-time.After(3 * time.Second):
-				t.Fatal("stream channel did not close promptly after context cancellation")
+			if err := checkCanceledStream(ch, time.Second, 3*time.Second); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -101,36 +98,69 @@ func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 			if err != nil {
 				t.Fatalf("CompleteToolsStream failed: %v", err)
 			}
-			doneCount := 0
-			sawDone := false
-			var calls []llm.ToolCall
-			for chunk := range ch {
-				if sawDone {
-					t.Fatalf("received chunk after terminal Done chunk: %+v", chunk)
-				}
-				if chunk.Error != nil {
-					t.Fatalf("unexpected chunk error: %v", chunk.Error)
-				}
-				calls = append(calls, chunk.ToolCalls...)
-				if chunk.Done {
-					doneCount++
-					sawDone = true
-				}
-			}
-			if doneCount != 1 {
-				t.Fatalf("expected exactly 1 terminal Done chunk, got %d", doneCount)
-			}
-			if len(calls) == 0 {
-				t.Fatal("expected at least one tool call")
-			}
-			for _, c := range calls {
-				if c.ID == "" || c.Function.Name == "" {
-					t.Fatalf("tool call missing ID or Name: %+v", c)
-				}
-				if c.Function.Arguments != "" && !json.Valid([]byte(c.Function.Arguments)) {
-					t.Fatalf("tool call arguments are not valid JSON: %q", c.Function.Arguments)
-				}
+			if err := checkToolCallStream(ch); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
+}
+
+// checkCanceledStream 在 ctx 取消后调用：先停止读取 grace，此间遵守约定的生产方应已退出，通道里最多剩下缓冲的块；
+// 再读到更多块说明生产方仍阻塞在发送上，调用方停止读取时会泄漏 goroutine。
+func checkCanceledStream(ch <-chan *llm.StreamChunk, grace, limit time.Duration) error {
+	time.Sleep(grace)
+	timeout := time.After(limit)
+	for n := 0; ; n++ {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				continue
+			}
+			if n > cap(ch) {
+				return errors.New("stream producer kept blocking on send after context cancellation and leaks when the caller stops reading")
+			}
+			return nil
+		case <-timeout:
+			return errors.New("stream channel did not close promptly after context cancellation")
+		}
+	}
+}
+
+// checkToolCallStream 按原生工具循环的要求检查：完整调用只在成功的终止块中，ID 唯一，参数可解析为 JSON 对象。
+func checkToolCallStream(ch <-chan *llm.StreamChunk) error {
+	var done *llm.StreamChunk
+	for chunk := range ch {
+		if done != nil {
+			return fmt.Errorf("received chunk after terminal Done chunk: %+v", chunk)
+		}
+		if chunk.Error != nil {
+			return fmt.Errorf("unexpected chunk error: %w", chunk.Error)
+		}
+		if chunk.Done {
+			done = chunk
+		} else if len(chunk.ToolCalls) > 0 {
+			return fmt.Errorf("tool calls must only appear in the terminal Done chunk: %+v", chunk.ToolCalls)
+		}
+	}
+	if done == nil {
+		return errors.New("expected exactly 1 terminal Done chunk, got 0")
+	}
+	if len(done.ToolCalls) == 0 {
+		return errors.New("expected at least one tool call")
+	}
+	ids := map[string]bool{}
+	for _, c := range done.ToolCalls {
+		if c.ID == "" || c.Function.Name == "" {
+			return fmt.Errorf("tool call missing ID or Name: %+v", c)
+		}
+		if ids[c.ID] {
+			return fmt.Errorf("duplicate tool call ID: %q", c.ID)
+		}
+		ids[c.ID] = true
+		// 与工具循环用同一解析，契约放行的参数 Agent 一定接受。
+		if _, ok := toolargs.Parse(c.Function.Arguments); !ok {
+			return fmt.Errorf("tool call arguments are not a JSON object: %q", c.Function.Arguments)
+		}
+	}
+	return nil
 }

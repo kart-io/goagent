@@ -176,7 +176,12 @@ func (d *DurableGraph[T]) canMigrateMetadata(id string, cp *durable.Snapshot) bo
 	return err == nil
 }
 
-func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string, cp *durable.Snapshot) (*durable.Snapshot, error) {
+func (d *DurableGraph[T]) buildMigratedCheckpoint(ctx context.Context, id string, cp *durable.Snapshot) (migrated *durable.Snapshot, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			migrated, err = nil, execscope.RecoverPanicError(ctx, "workflow", "workflow checkpoint state migration", r)
+		}
+	}()
 	rule := d.matchMigrationRule(cp)
 	if rule == nil {
 		return nil, nil

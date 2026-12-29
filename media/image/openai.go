@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -29,8 +28,10 @@ type openAIResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// OpenAIProvider implements OpenAI-compatible /v1/images/generations
-// (works with OpenAI, SiliconFlow, Volcengine Ark compatible endpoints, etc.).
+// OpenAIProvider implements the OpenAI-compatible images API. The path
+// /v1/images/generations is always appended to Config.APIBase, so services that
+// use another path, such as Volcengine Ark (/api/v3/images/generations), are not
+// supported.
 type OpenAIProvider struct{}
 
 func (OpenAIProvider) Name() string         { return "openai" }
@@ -56,11 +57,14 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	}
 
 	payload := openAIRequest{
-		Model:          model,
-		Prompt:         req.Prompt,
-		N:              count,
-		Size:           size,
-		ResponseFormat: "b64_json",
+		Model:  model,
+		Prompt: req.Prompt,
+		N:      count,
+		Size:   size,
+	}
+	// gpt-image 系列固定返回 base64，并拒绝 response_format；其他模型默认返回 URL，须显式要求 base64。
+	if !strings.HasPrefix(model, "gpt-image") && !strings.HasPrefix(model, "chatgpt-image") {
+		payload.ResponseFormat = "b64_json"
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -80,12 +84,12 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	respBody, err := readResponse(resp)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
+		return nil, upstreamError(resp.StatusCode, string(respBody), fmt.Errorf("生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody)))
 	}
 	var parsed openAIResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {

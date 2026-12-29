@@ -31,6 +31,22 @@ func (m *Meter) Measurements() evaluation.Measurements {
 	return m.measurements
 }
 
+// record 用 next 取代同一请求先前报告的 prev；first 表示该请求首次报告用量。
+func (m *Meter) record(prev, next interfaces.TokenUsage, first bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u := &m.measurements.Usage
+	u.PromptTokens += next.PromptTokens - prev.PromptTokens
+	u.CompletionTokens += next.CompletionTokens - prev.CompletionTokens
+	u.TotalTokens += next.TotalTokens - prev.TotalTokens
+	u.CachedTokens += next.CachedTokens - prev.CachedTokens
+	u.ReasoningTokens += next.ReasoningTokens - prev.ReasoningTokens
+	u.ToolUsePromptTokens += next.ToolUsePromptTokens - prev.ToolUsePromptTokens
+	if first {
+		m.measurements.UsageReports++
+	}
+}
+
 func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" {
 		http.Error(w, "仅支持聊天补全", http.StatusNotFound)
@@ -41,18 +57,35 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请求读取失败", http.StatusBadRequest)
 		return
 	}
-	var body map[string]any
+	// 值保持原始字节：解码成 any 会把超过 2^53 的整数舍入。
+	var body map[string]json.RawMessage
 	if json.Unmarshal(data, &body) != nil || body == nil {
 		http.Error(w, "请求必须为 JSON 对象", http.StatusBadRequest)
 		return
 	}
 	// 统一模型和生成预算，调用方提示词与工具协议保留原样。
-	body["model"] = m.Budget.Model
-	body["max_tokens"] = m.Budget.MaxOutputTokens
-	delete(body, "max_completion_tokens")
-	body["temperature"] = m.Budget.Temperature
-	if body["stream"] == true {
-		body["stream_options"] = map[string]any{"include_usage": true}
+	overrides := map[string]any{"model": m.Budget.Model}
+	present := func(field string) bool { return len(body[field]) > 0 && string(body[field]) != "null" }
+	if present("max_completion_tokens") {
+		// 推理模型只接受 max_completion_tokens，且拒绝 temperature：保留调用方的字段，不补写它没发的温度。
+		overrides["max_completion_tokens"] = m.Budget.MaxOutputTokens
+		delete(body, "max_tokens")
+		if present("temperature") {
+			overrides["temperature"] = m.Budget.Temperature
+		}
+	} else {
+		overrides["max_tokens"] = m.Budget.MaxOutputTokens
+		delete(body, "max_completion_tokens")
+		overrides["temperature"] = m.Budget.Temperature
+	}
+	if string(body["stream"]) == "true" {
+		overrides["stream_options"] = map[string]any{"include_usage": true}
+	}
+	for field, value := range overrides {
+		if body[field], err = json.Marshal(value); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	data, err = json.Marshal(body)
 	if err != nil {
@@ -91,21 +124,28 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = response.Body.Close() }()
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.WriteHeader(response.StatusCode)
-	var usage *interfaces.TokenUsage
-	defer func() {
-		if usage != nil {
-			m.mu.Lock()
-			m.measurements.Usage.Add(usage)
-			m.measurements.UsageReports++
-			m.mu.Unlock()
-		}
-	}()
+	reported := false
+	before := interfaces.TokenUsage{}
+	// 在转发之前入账：SDK 读到 [DONE] 就会发下一个请求，不会等上游关闭连接。
+	// 每个请求只计一次，后到的用量取代先到的。
 	capture := func(data []byte) {
 		var envelope struct {
-			Usage *interfaces.TokenUsage `json:"usage"`
+			Usage *struct {
+				interfaces.TokenUsage
+				Prompt struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				Completion struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
+			} `json:"usage"`
 		}
 		if json.Unmarshal(data, &envelope) == nil && envelope.Usage != nil {
-			usage = envelope.Usage
+			usage := envelope.Usage.TokenUsage
+			usage.CachedTokens = max(usage.CachedTokens, envelope.Usage.Prompt.CachedTokens)
+			usage.ReasoningTokens = max(usage.ReasoningTokens, envelope.Usage.Completion.ReasoningTokens)
+			m.record(before, usage, !reported)
+			before, reported = usage, true
 		}
 	}
 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {

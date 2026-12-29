@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
@@ -62,7 +63,9 @@ type Snapshot struct {
 //     exits, the lock must be released within bounded time.
 //   - Save is called only while the caller holds the lock for that ID, and may
 //     also be called with a WithoutCancel ctx after the Lock ctx is canceled.
-//     Save is atomic and durable and stores every Snapshot field verbatim. When
+//     Save is atomic and durable and stores every Snapshot field verbatim: in
+//     Data only insignificant whitespace may change, not key order or number
+//     text, because operation intents are hashed over these bytes. When
 //     the holder has lost the lock, the implementation may refuse the write and
 //     return ErrLeaseLost.
 //   - Load needs no lock and reads the complete snapshot of the most recent
@@ -72,10 +75,11 @@ type Snapshot struct {
 //   - SaveAll writes snapshots for several IDs as one atomic write: either all
 //     are visible or none are, including after a crash. The caller must hold
 //     the lock for every ID and is responsible for acquiring multiple locks in
-//     a consistent order. Duplicate IDs or nil snapshots are rejected without
-//     writing; empty writes do nothing. On errors with an unknown commit
-//     outcome (such as a dropped connection), the caller must Load again to
-//     find out. SaveAll on a scoped view covers only IDs in that scope.
+//     a consistent order. Duplicate IDs, IDs that are not valid UTF-8 and nil
+//     snapshots are rejected without writing; empty writes do nothing. On
+//     errors with an unknown commit outcome (such as a dropped connection), the
+//     caller must Load again to find out. SaveAll on a scoped view covers only
+//     IDs in that scope.
 //
 // core/durable/storetest verifies the parts of this contract that can be
 // checked in a generic environment; it does not cover long-held locks, release
@@ -106,6 +110,10 @@ func ValidateWrites(writes []Write) error {
 	for _, write := range writes {
 		if write.ID == "" || write.Snapshot == nil {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入需要 ID 和快照")
+		}
+		// 实现可能以 JSON 或数据库文本保存 ID，非法 UTF-8 会被替换成另一个 ID。
+		if !utf8.ValidString(write.ID) {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入的 ID 不是合法 UTF-8：%q", write.ID)
 		}
 		if seen[write.ID] {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入的 ID 重复：%q", write.ID)
@@ -214,7 +222,10 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if !json.Valid(initial) {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "initial data must be valid JSON")
 		}
-		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: append(json.RawMessage(nil), initial...)}
+		if initial, err = storedForm(initial); err != nil {
+			return nil, err
+		}
+		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: initial}
 		stampSnapshotTrace(ctx, snapshot)
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
 			return nil, err
@@ -267,6 +278,10 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
 			return snapshot, err
 		}
+		// 保存意图期间丢了租约就不能再执行副作用，与 Do 一致。
+		if errors.Is(context.Cause(ctx), ErrLeaseLost) {
+			return snapshot, context.Cause(ctx)
+		}
 		output, e := step.Run(WithJournal(WithExecutionKey(ctx, snapshot.Key), r.Store), StepInput{Data: append(json.RawMessage(nil), snapshot.Data...), Key: snapshot.Key})
 		if e != nil {
 			return snapshot, e
@@ -274,8 +289,11 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if !json.Valid(output) {
 			return snapshot, agentErrors.Newf(agentErrors.KindInternal, "step %s returned invalid JSON", step.Name)
 		}
+		if output, e = storedForm(output); e != nil {
+			return snapshot, e
+		}
 		next := *snapshot
-		next.Data = append(json.RawMessage(nil), output...)
+		next.Data = output
 		next.Next++
 		next.Key = ""
 		next.Approved = false

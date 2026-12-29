@@ -218,7 +218,7 @@ func (m *Memory) resolveEntities(ctx context.Context, ns []string, scope string,
 		return resolvedEnds{}, err
 	}
 	for i, p := range pending {
-		fresh := Entity{ID: stableID(append(slices.Clone(ns), p.ref.Type, normalizeName(p.ref.Name))...), Namespace: ns, Name: p.ref.Name, Type: p.ref.Type, CreatedAt: m.now()}
+		fresh := Entity{ID: freshEntityID(ns, p.ref, known), Namespace: ns, Name: p.ref.Name, Type: p.ref.Type, CreatedAt: m.now()}
 		fresh.mergeAliases(p.ref.Aliases...)
 		if p.vector != nil {
 			out.vectors[fresh.ID] = p.vector
@@ -245,6 +245,17 @@ func (m *Memory) resolveEntities(ctx context.Context, ns []string, scope string,
 		}
 	}
 	return out, nil
+}
+
+// freshEntityID 返回按引用新建的实体 ID，由命名空间、类型与规范化名称决定。该 ID 已属于 known 中的实体时
+// （它的这个名称已被遗忘，只剩别名）在后面加序号，否则提交时会并入那个判为不同的实体。
+func freshEntityID(ns []string, ref entityRef, known []Entity) string {
+	parts := append(slices.Clone(ns), ref.Type, normalizeName(ref.Name))
+	id := stableID(parts...)
+	for n := 2; slices.ContainsFunc(known, func(e Entity) bool { return e.ID == id }); n++ {
+		id = stableID(append(slices.Clone(parts), strconv.Itoa(n))...)
+	}
+	return id
 }
 
 // entityCandidates 为每个未匹配的引用找同类型中最相似的至多 EntityCandidates 个实体：

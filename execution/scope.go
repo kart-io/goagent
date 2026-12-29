@@ -105,35 +105,40 @@ func NewScope(config Config) (*Scope, error) {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 绑定日志时必须使用持久预算（请改用 budget.NewDurable）"))
 		}
 	}
+	if config.Clock == nil {
+		config.Clock = interfaces.SystemClock()
+	}
+	created := config.Budget
+	if config.Budget == nil && config.BudgetConfig != nil {
+		var err error
+		if created, err = newBudget(config); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if err := joinValidationErrors(errs); err != nil {
 		return nil, err
 	}
+	config.Budget = created
 	config.Principal = config.Principal.Clone()
 	config.Authority = config.Authority.Clone()
 	if config.SessionID == "" {
 		config.SessionID = config.RunID
 	}
-	if config.Clock == nil {
-		config.Clock = interfaces.SystemClock()
-	}
-	if config.Budget == nil && config.BudgetConfig != nil {
-		bcfg := *config.BudgetConfig
-		if bcfg.RootKey == "" {
-			bcfg.RootKey = config.RunID
-		} else if bcfg.RootKey != config.RunID {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID")
-		}
-		var err error
-		if config.Journal != nil {
-			config.Budget, err = budget.NewDurable(bcfg, config.Journal, budget.WithClock(config.Clock))
-		} else {
-			config.Budget, err = budget.New(bcfg, budget.WithClock(config.Clock))
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
 	return &Scope{config: config, valid: true}, nil
+}
+
+// newBudget 由 BudgetConfig 创建控制器，不访问存储。
+func newBudget(config Config) (*budget.Controller, error) {
+	bcfg := *config.BudgetConfig
+	if bcfg.RootKey == "" {
+		bcfg.RootKey = config.RunID
+	} else if bcfg.RootKey != config.RunID {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID")
+	}
+	if config.Journal != nil {
+		return budget.NewDurable(bcfg, config.Journal, budget.WithClock(config.Clock))
+	}
+	return budget.New(bcfg, budget.WithClock(config.Clock))
 }
 
 // Clock returns the scope's instance-level clock.
@@ -263,7 +268,8 @@ func MustFromContext(ctx context.Context) *Scope {
 
 // Bind binds the root execution key; graphs and agents still derive their own
 // durable keys. With a valid Principal it also binds the identity and authority;
-// if ctx already carries a binding, the Scope's must be within it. The returned cancel only cancels the derived context and does
+// if ctx already carries a binding, the Scope's must be within it. A configured
+// Observer, Tracer or UsageHook replaces the one bound to ctx. The returned cancel only cancels the derived context and does
 // not close the host's journal or observation resources.
 func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if s == nil || !s.valid {
@@ -285,7 +291,8 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	if key := durable.ExecutionKey(ctx); key != "" && key != s.config.RunID {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 执行键冲突"))
 	}
-	if id := tools.SessionIDFrom(ctx); id != "" && id != s.config.SessionID {
+	// 委派时生成的默认会话让位给成员自己的 Scope。
+	if id := tools.SessionIDFrom(ctx); id != "" && id != s.config.SessionID && !execscope.SessionPending(ctx) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 会话身份冲突"))
 	}
 	if id := observe.RunIDFromContext(ctx); id != "" && id != s.config.RunID {
@@ -305,14 +312,17 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 		ctx = bound
 	}
 	ctx = context.WithValue(ctx, scopeKey{}, s)
-	ctx = execscope.With(ctx, s)
+	ctx = execscope.With(execscope.ClaimSession(ctx, s.config.SessionID), s)
 	ctx = observe.WithRunID(ctx, s.config.RunID)
-	// 若外层 ctx 已单独绑定 Observer/Tracer，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
+	// 若外层 ctx 已单独绑定 Observer/Tracer/UsageHook，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
 	if s.config.Observer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithObserver(ctx, s.config.Observer)
 	}
 	if s.config.Tracer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithTracer(ctx, s.config.Tracer)
+	}
+	if s.config.UsageHook != nil {
+		ctx = budget.WithUsageHook(ctx, s.config.UsageHook)
 	}
 	if s.config.Logger != nil {
 		ctx = observe.AddLogObserver(ctx, s.config.Logger)

@@ -121,7 +121,7 @@ type StreamChunk struct {
 }
 ```
 
-- 内置结构化流的终止块 `FinishReason` 为 `stop` 或 `tool_calls`；流中错误放在 `Error` 中。
+- 内置结构化流成功结束时，终止块 `FinishReason` 为 `stop` 或 `tool_calls`；流中错误放在 `Error` 中。OpenAI 兼容端点与 DeepSeek 的纯文本回复被截断或拦截时 `Error` 为空，`FinishReason` 为 `length` 或 `content_filter`；此时若已收到工具调用则返回错误，不带 `ToolCalls`。
 - 不能执行尚未完成的工具参数分片，只使用无错误的 `Done` 块里的 `ToolCalls`。
 - 提前停止读取时必须取消 ctx，否则 goroutine 与连接不会释放。
 
@@ -184,7 +184,7 @@ type ClassifiedError struct {
 | `WithReasoning` | 推理配置（`usage.ReasoningConfig`），请求的 `Reasoning` 未设置时使用 |
 | `WithStreamIdleTimeout`、`WithStreamTimeout` | 流式响应的空闲间隔上限与总时长上限 |
 | `WithTimeout(time.Duration)` | 按整秒保存，正数向上取整；语义见 [最佳实践](../guides/PROVIDER_BEST_PRACTICES_CN.md#超时配置) |
-| `WithCustomHeaders` | 附加到所有内置 Provider 的请求，覆盖 SDK 设置的同名头 |
+| `WithCustomHeaders` | 附加到所有内置 Provider 的请求，覆盖 SDK 设置的同名头；其中的 `Authorization` 不随跨主机重定向发出 |
 | `WithProvider` | 由构造函数自行设置，通常不需要 |
 
 模型调用的重试应在 Builder 层用 `Hooks.RequestErrorHooks` + `RetryTransient` 配置。DeepSeek 的非流式 `Embed` 调用默认不重试，可通过 `llm.WithEmbeddingRetries(n)` 配置重试次数；OpenAI、Gemini 与 Anthropic 不做隐式重试。

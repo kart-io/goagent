@@ -12,8 +12,9 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"sync"
+	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -73,7 +74,7 @@ type Controller struct {
 	config Config
 	store  durable.Store
 	clock  interfaces.Clock
-	mu     sync.Mutex
+	mu     ctxMutex
 	memory ledger
 	pool   *Pool
 }
@@ -89,7 +90,8 @@ type options struct {
 }
 
 // WithClock supplies an instance-level clock for deadline evaluation. When
-// omitted, interfaces.SystemClock() is used.
+// omitted, the clock of the execution scope in the call's context is used, or
+// interfaces.SystemClock() without one.
 func WithClock(clock interfaces.Clock) Option {
 	return func(o *options) { o.clock, o.clockSet = clock, true }
 }
@@ -145,7 +147,7 @@ func newController(config Config, opts []Option) (*Controller, error) {
 	if o.clockSet && o.clock == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "时钟不能为 nil")
 	}
-	c := &Controller{config: config, clock: o.clock, pool: o.parent, memory: ledger{Config: config, Entries: map[string]entry{}}}
+	c := &Controller{mu: newCtxMutex(), config: config, clock: o.clock, pool: o.parent, memory: ledger{Config: config, Entries: map[string]entry{}}}
 	if p := c.pool; p != nil {
 		c.memory.Parent = p.config.Key
 		if p.config.MaxReservedTokens > 0 && (config.MaxReservedTokens == 0 || config.TokenPolicyVersion != p.config.TokenPolicyVersion) {
@@ -158,9 +160,14 @@ func newController(config Config, opts []Option) (*Controller, error) {
 // NewDurable binds an immutable budget policy to a stable root record without
 // accessing the store; store validation and persistence run under the caller's
 // context on the first budget operation (such as Reserve, Snapshot, or Attribution).
+// Config strings and later reservation, tool and owner keys must be valid UTF-8,
+// because the ledger is stored as JSON.
 func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "budget store required")
+	}
+	if !validText(config.RootKey, config.Version, config.TokenPolicyVersion) || slices.ContainsFunc(config.LineageLimits, func(l LineageLimit) bool { return !validText(l.Prefix...) }) {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算的 RootKey、版本与分支路径须为合法 UTF-8")
 	}
 	c, err := newController(config, opts)
 	if err != nil {
@@ -171,6 +178,19 @@ func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller
 	}
 	c.store = store
 	return c, nil
+}
+
+// validText 判断各字符串能否原样存入 JSON 账本：非法 UTF-8 会变成替换字符，不同的键因此合并。
+func validText(values ...string) bool {
+	return !slices.ContainsFunc(values, func(s string) bool { return !utf8.ValidString(s) })
+}
+
+// checkKeys 只约束持久账本；内存账本以原文为键，不受影响。
+func (c *Controller) checkKeys(keys ...string) error {
+	if c.store != nil && !validText(keys...) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "持久预算的键须为合法 UTF-8：%q", keys)
+	}
+	return nil
 }
 
 // IsDurable reports whether admission is persisted across processes.
@@ -229,12 +249,30 @@ func clone(l ledger) ledger {
 	return ledger{Config: l.Config, Entries: maps.Clone(l.Entries), AgentCalls: maps.Clone(l.AgentCalls), Tools: maps.Clone(l.Tools), Parent: l.Parent, Revision: l.Revision}
 }
 
+// ctxMutex 是等待时响应 ctx 的互斥锁：持有者可能正在等持久锁或慢存储，后来者不能因此失去自己的超时与取消。
+type ctxMutex chan struct{}
+
+func newCtxMutex() ctxMutex { return make(ctxMutex, 1) }
+
+func (m ctxMutex) lock(ctx context.Context) error {
+	select {
+	case m <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m ctxMutex) unlock() { <-m }
+
 func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledger) error) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err = c.mu.lock(ctx); err != nil {
+		return err
+	}
+	defer c.mu.unlock()
 	var l ledger
 	if c.store == nil {
 		l = clone(c.memory)
@@ -246,7 +284,7 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 			return e
 		}
 		ctx = lockCtx
-		defer func() { err = errors.Join(err, unlock()) }()
+		defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 		s, e := c.store.Load(ctx, id)
 		if errors.Is(e, os.ErrNotExist) {
 			l = ledger{Config: c.config, Entries: map[string]entry{}, Parent: c.memory.Parent}
@@ -348,8 +386,8 @@ func sameStore(a, b durable.Store) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb || !ta.Comparable() {
+	// 按值判断：包装器可能内嵌含 map 等不可比较值的 Store，只看类型会在比较时 panic。
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
 		return false
 	}
 	return a == b
@@ -446,6 +484,9 @@ func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 	if key == "" {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "工具执行键必填")
 	}
+	if err := c.checkKeys(key); err != nil {
+		return err
+	}
 	return c.transaction(ctx, true, func(l *ledger) error {
 		if err := c.checkDeadline(ctx); err != nil {
 			return err
@@ -477,10 +518,13 @@ func Bind(ctx context.Context, c *Controller) (context.Context, context.CancelFu
 	ctx = WithController(ctx, c)
 	if c != nil && c.config.DeadlineUnixMilli > 0 {
 		deadline := time.UnixMilli(c.config.DeadlineUnixMilli)
-		if c.clock == nil {
+		before := time.Now() // wallclock: 判断时钟是否就是墙钟。
+		now := c.nowFrom(ctx)
+		after := time.Now() // wallclock: 同上。
+		if !now.Before(before) && !now.After(after) {
+			// 与墙钟一致时保留准确的截止时间，不经剩余时长换算。
 			return context.WithDeadline(ctx, deadline)
 		}
-		now := c.clock.Now()
 		if !now.Before(deadline) {
 			// wallclock: 立即构造已过期的 context.DeadlineExceeded。
 			return context.WithDeadline(ctx, time.Now().Add(-time.Nanosecond))

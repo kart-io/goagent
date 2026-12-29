@@ -538,7 +538,49 @@ func TestWorkerRetriesThenFails(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, j.Status)
 		require.Contains(t, j.Error, "JSON")
+		m.now = func() time.Time { return j.RetryAt }
 	}
+}
+
+// 失败的任务延后重试：短暂故障期间反复轮询不消耗尝试次数，登记保留，到期后处理。
+func TestWorkerBacksOffFailedJob(t *testing.T) {
+	sessions := session.NewMemoryStore()
+	now, calls, down := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), 0, true
+	m := newMemory(t, Config{Sessions: sessions, JobAttempts: 3, Now: func() time.Time { return now }, Model: &scriptedModel{reply: func(string, string) (string, error) {
+		calls++
+		if down {
+			return "", errors.New("模型服务暂时不可用")
+		}
+		return `{"memories":[]}`, nil
+	}}})
+	ctx := WithNamespace(context.Background(), "u")
+	from, to := appendTurn(t, sessions, "s", false, llm.UserMessage("我搬到杭州了"), llm.Message{Role: "assistant", Content: "记下了"})
+	require.NoError(t, m.Enqueue(ctx, Job{Key: "k", Namespace: []string{"u"}, Session: "s", Scope: "0", From: from, To: to}))
+	for attempt, wait := range []time.Duration{time.Second, 2 * time.Second} {
+		n, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		used := calls
+		for range 5 {
+			n, err = m.ProcessPending(ctx)
+			require.NoError(t, err)
+			require.Zero(t, n)
+		}
+		require.Equal(t, used, calls, "未到重试时间不调用模型")
+		j, _, err := m.Job(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, JobPending, j.Status)
+		require.Equal(t, attempt+1, j.Attempts)
+		require.True(t, now.Add(wait).Equal(j.RetryAt))
+		now = j.RetryAt
+	}
+	down = false
+	_, err := m.ProcessPending(ctx)
+	require.NoError(t, err)
+	j, _, err := m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobDone, j.Status)
+	require.Equal(t, 5*time.Minute, retryDelay(100))
 }
 
 func TestReflectionAfterThreshold(t *testing.T) {
@@ -586,7 +628,7 @@ func TestRewoundInvalidatesLaterRecords(t *testing.T) {
 		_, err := m.Remember(ctx, r)
 		require.NoError(t, err)
 	}
-	require.NoError(t, m.Rewound(ctx, "s", 5))
+	require.NoError(t, m.Rewound(ctx, "s", 5, rewindEvent))
 	for id, valid := range map[string]bool{"early": true, "late": false, "other": true, "merged": false} {
 		r, err := m.Get(ctx, id)
 		require.NoError(t, err)
@@ -635,7 +677,7 @@ func TestRewoundRestoresMergedPredecessor(t *testing.T) {
 	require.Equal(t, []string{"用户住在上海浦东"}, contents(found))
 	require.Equal(t, []Source{{Session: "s", From: first, To: firstTo, Job: "s/1"}, {Session: "s", From: second, To: secondTo, Job: "s/2"}}, found[0].Sources)
 
-	require.NoError(t, m.Rewound(ctx, "s", second-1))
+	require.NoError(t, m.Rewound(ctx, "s", second-1, rewindEvent))
 	found, err = m.Recall(ctx, Query{Text: "住在"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"用户住在上海"}, contents(found), "回退较新的轮次后恢复旧记录")
@@ -686,4 +728,26 @@ func listRecords(ctx context.Context, m *Memory, ns []string) ([]Record, error) 
 		out = append(out, s.Records[id])
 	}
 	return out, err
+}
+
+// 第一次回复不合法、修正后合法时，结果只来自修正后的回复；调用方预设的默认值保留。
+func TestChatJSONRepairDiscardsPartialReply(t *testing.T) {
+	replies := []string{
+		`{"memories":[{"kind":"skill","content":"用户会骑车","importance":0.9,"keywords":["骑车"]},{"kind":"fact","content":5}],"op":"update"}`,
+		`{"memories":[{"kind":"fact","content":"用户住在上海"}]}`,
+	}
+	model := &scriptedModel{reply: func(string, string) (string, error) {
+		r := replies[0]
+		replies = replies[1:]
+		return r, nil
+	}}
+	m := newMemory(t, Config{Model: model, Sessions: session.NewMemoryStore()})
+	type reply struct {
+		Memories []candidate `json:"memories"`
+		Op       string      `json:"op"`
+	}
+	out := reply{Op: opAdd}
+	require.NoError(t, m.chatJSON(context.Background(), "系统", "用户", &out))
+	require.Empty(t, replies)
+	require.Equal(t, reply{Memories: []candidate{{Kind: KindFact, Content: "用户住在上海"}}, Op: opAdd}, out)
 }

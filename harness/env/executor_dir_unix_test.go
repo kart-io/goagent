@@ -67,6 +67,25 @@ func TestExecutorDirStaysInWorkspace(t *testing.T) {
 	}
 }
 
+// 工作目录不存在或是文件时两种执行器都报错，且不调用 docker：docker -w 会在宿主机工作区里创建该目录。
+func TestExecutorRejectsMissingDir(t *testing.T) {
+	l := newLocal(t)
+	put(t, l, "说明.txt", "内容")
+	docker, argsFile := recordingDocker(t)
+	require.NoError(t, os.Remove(argsFile))
+	for _, dir := range []string{"没有/这个目录", "说明.txt"} {
+		for _, e := range []Executor{
+			LocalExecutor{Root: l.Root()},
+			DockerExecutor{Root: l.Root(), Image: "fake", Docker: docker},
+		} {
+			_, err := e.Run(t.Context(), Command{Argv: []string{"pwd"}, Dir: dir})
+			require.Error(t, err, "%T %s", e, dir)
+		}
+	}
+	require.NoFileExists(t, argsFile)
+	require.NoDirExists(t, filepath.Join(l.Root(), "没有"))
+}
+
 // docker -v 用冒号分隔字段，根目录含冒号会被拆错；相对根目录会被当作命名卷。
 func TestDockerExecutorRejectsAmbiguousRoot(t *testing.T) {
 	base := t.TempDir()

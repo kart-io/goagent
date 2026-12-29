@@ -313,12 +313,27 @@ func parallelLookup(ctx context.Context, w io.Writer, k *kit) error {
 // 真实业务使用 goagent-examples/workflow/refund.Service 与带事务的存储，见客服编排案例。
 type refundBook struct {
 	mu       sync.Mutex
-	verdicts map[string]bool
+	requests map[string]refundRequest
 	receipts map[string]string
 }
 
+// refundRequest 是已登记的申请：金额是申请意图的一部分，Disputed 是登记时固定的争议判定。
+type refundRequest struct {
+	AmountCents int64
+	Disputed    bool
+}
+
+// verdict 返回同一意图已登记的判定；申请 ID 相同而金额不同时报错，不沿用旧判定。调用方持有 mu。
+func (b *refundBook) verdict(id string, amountCents int64) (disputed, found bool, err error) {
+	r, ok := b.requests[id]
+	if ok && r.AmountCents != amountCents {
+		return false, false, fmt.Errorf("申请 %s 已按 %d 分登记，不能改为 %d 分", id, r.AmountCents, amountCents)
+	}
+	return r.Disputed, ok, nil
+}
+
 type reviewInput struct {
-	Approved bool   `json:"approved"`
+	Approved *bool  `json:"approved"` // 必填；指针用于区分缺失与 false
 	Note     string `json:"note"`
 	Approver string `json:"approver"`
 	Reason   string `json:"reason,omitempty"`
@@ -353,18 +368,26 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 		if err := json.Unmarshal([]byte(text), &p); err != nil {
 			return c, err
 		}
-		// 演示用订单号派生申请 ID；真实业务的申请 ID 应取自工单，否则同一订单的第二笔合法退款会被 Register 拒绝。
+		if p.OrderID == "" || p.AmountCents <= 0 { // 缺字段会解码为零值，不能当作“无争议”自动退款
+			return c, fmt.Errorf("退款提议需要订单号和大于 0 的金额，实际为 %s", text)
+		}
+		// 演示用订单号派生申请 ID；真实业务的申请 ID 应取自工单，否则同一订单的第二笔合法退款
+		// 金额不同会被登记拒绝，金额相同会被当作重复提交而返回原回执。
 		id := "refund-" + p.OrderID
 		intent, _ := json.Marshal(map[string]any{"request_id": id, "proposal": p})
-		// 登记按申请 ID 幂等，中断后可安全重跑；已有判定保持不变。
-		reg, err := durable.Do(ctx, "refund/register", intent, durable.OperationPolicy{MaxAttempts: 3, RetryInterrupted: true, Reconcile: b.lookupVerdict(id)}, func(context.Context) (json.RawMessage, error) {
+		// 同一意图（申请 ID 与金额都相同）的登记幂等，中断后可安全重跑；已有判定保持不变。
+		reg, err := durable.Do(ctx, "refund/register", intent, durable.OperationPolicy{MaxAttempts: 3, RetryInterrupted: true, Reconcile: b.lookupVerdict(id, p.AmountCents)}, func(context.Context) (json.RawMessage, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if v, ok := b.verdicts[id]; ok {
-				return json.Marshal(v)
+			disputed, found, err := b.verdict(id, p.AmountCents)
+			if err != nil {
+				return nil, err
 			}
-			b.verdicts[id] = p.AmountCents > 50000 // 规则：超过 500 元有争议
-			return json.Marshal(b.verdicts[id])
+			if !found {
+				disputed = p.AmountCents > 50000 // 规则：超过 500 元有争议
+				b.requests[id] = refundRequest{AmountCents: p.AmountCents, Disputed: disputed}
+			}
+			return json.Marshal(disputed)
 		})
 		if err != nil {
 			return c, err
@@ -374,7 +397,7 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"}
 			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, func(raw json.RawMessage) error {
 				var in reviewInput
-				if json.Unmarshal(raw, &in) != nil || (in.Approved && in.Approver == "") {
+				if json.Unmarshal(raw, &in, json.Strict) != nil || in.Approved == nil || (*in.Approved && in.Approver == "") {
 					return errors.New("审核输入需要 approved，批准时需要 approver")
 				}
 				return nil
@@ -383,11 +406,13 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 				return c, err
 			}
 			var in reviewInput
-			_ = json.Unmarshal(raw, &in)
+			if err := json.Unmarshal(raw, &in, json.Strict); err != nil {
+				return c, err
+			}
 			switch {
-			case !in.Approved && in.Reason == "timeout":
+			case !*in.Approved && in.Reason == "timeout":
 				return answer("审核超时，按拒绝处理")
-			case !in.Approved:
+			case !*in.Approved:
 				return answer("人工拒绝：" + in.Note)
 			}
 			approver = in.Approver
@@ -410,13 +435,13 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 	})}
 }
 
-func (b *refundBook) lookupVerdict(id string) func(context.Context) (json.RawMessage, bool, error) {
+func (b *refundBook) lookupVerdict(id string, amountCents int64) func(context.Context) (json.RawMessage, bool, error) {
 	return func(context.Context) (json.RawMessage, bool, error) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		v, ok := b.verdicts[id]
-		if !ok {
-			return nil, false, nil
+		v, ok, err := b.verdict(id, amountCents)
+		if err != nil || !ok {
+			return nil, false, err
 		}
 		data, err := json.Marshal(v)
 		return data, err == nil, err
@@ -442,7 +467,7 @@ func refundApproval(ctx context.Context, w io.Writer, k *kit) error {
 	if err != nil {
 		return err
 	}
-	book := &refundBook{verdicts: map[string]bool{}, receipts: map[string]string{}}
+	book := &refundBook{requests: map[string]refundRequest{}, receipts: map[string]string{}}
 	refundAgent, err := k.agent(mocks.NewScriptedClient(reply("提议", `{"order_id":"A1","amount_cents":80000}`)), "refund")
 	if err != nil {
 		return err

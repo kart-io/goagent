@@ -81,6 +81,12 @@ func (c *HTTPCarrier) Get(key string) string {
 	return c.headers.Get(key)
 }
 
+// Values returns every value of key, so propagators that accept repeated
+// headers, such as baggage, read all of them (propagation.ValuesGetter).
+func (c *HTTPCarrier) Values(key string) []string {
+	return c.headers.Values(key)
+}
+
 // Set 设置值
 func (c *HTTPCarrier) Set(key string, value string) {
 	c.headers.Set(key, value)
@@ -146,24 +152,30 @@ func NewCrossServiceTracer(serviceName string) *CrossServiceTracer {
 	}
 }
 
-// TraceHTTPRequest 追踪 HTTP 请求
+// TraceHTTPRequest starts a client span for req and injects the trace context
+// into its headers. The caller must end the returned span.
 func (t *CrossServiceTracer) TraceHTTPRequest(ctx context.Context, req *http.Request) (context.Context, trace.Span) {
 	// 先建 span 再注入，下游的父 span 才是本次请求而不是调用方。
 	ctx, span := t.tracer.tracer().Start(ctx, "http.request",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("service.name", t.serviceName)))
+	if req.Header == nil { // http.Client 接受 Header 为 nil 的请求
+		req.Header = make(http.Header)
+	}
 	_ = t.tracer.InjectContext(ctx, NewHTTPCarrier(req.Header))
 	return ctx, span
 }
 
-// TraceHTTPResponse 追踪 HTTP 响应
+// TraceHTTPResponse records the status code of resp on the span in ctx. It does
+// not end the span.
 func (t *CrossServiceTracer) TraceHTTPResponse(ctx context.Context, resp *http.Response) error {
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
 	return nil
 }
 
-// TraceMessage 追踪消息（NATS/Kafka 等）
+// TraceMessage starts a producer span for a message sent to topic and returns a
+// carrier whose metadata must travel with it. The caller must end the span.
 func (t *CrossServiceTracer) TraceMessage(ctx context.Context, topic string, message []byte) (context.Context, trace.Span, *MessageCarrier) {
 	ctx, span := t.tracer.tracer().Start(ctx, "message.send",
 		trace.WithSpanKind(trace.SpanKindProducer),

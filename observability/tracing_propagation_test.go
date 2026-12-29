@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -139,4 +140,47 @@ func TestDistributedTracerWithInjectedProviderAndDefaultTraceContext(t *testing.
 	require.Len(t, ended, 2)
 	assert.Equal(t, span.SpanContext().TraceID(), ended[0].SpanContext().TraceID())
 	assert.Equal(t, span.SpanContext().SpanID(), ended[0].Parent().SpanID())
+}
+
+func TestTelemetryProvider_FollowsUpstreamSamplingDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rate        float64
+		traceparent string
+		want        bool
+	}{
+		{"上游未采样时本地也不采样", 1, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00", false},
+		{"上游已采样时本地不按比例丢弃", 0, "00-ffffffffffffffffffffffffffffffff-00f067aa0ba902b7-01", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultTelemetryConfig()
+			cfg.TraceExporter = "noop"
+			cfg.TraceSampleRate = tc.rate
+			provider, err := NewTelemetryProvider(cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+			headers := http.Header{"Traceparent": {tc.traceparent}}
+			_, span := NewDistributedTracerWith(provider.TracerProvider(), propagation.TraceContext{}).
+				StartRemoteSpan(context.Background(), "订单服务.接收", NewHTTPCarrier(headers))
+			defer span.End()
+			require.Equal(t, tc.want, span.SpanContext().IsSampled())
+		})
+	}
+}
+
+func TestCrossServiceTracer_TraceHTTPRequestWithNilHeader(t *testing.T) {
+	recorder := installGlobals(t)
+	req := &http.Request{Method: http.MethodGet}
+	_, span := NewCrossServiceTracer("网关").TraceHTTPRequest(context.Background(), req)
+	span.End()
+	require.Len(t, recorder.Ended(), 1)
+	require.Contains(t, req.Header.Get("traceparent"), span.SpanContext().TraceID().String())
+}
+
+func TestHTTPCarrier_ReadsRepeatedBaggageHeaders(t *testing.T) {
+	headers := http.Header{"Baggage": {"tenant=jia", "region=huadong"}}
+	ctx := NewDistributedTracerWith(nil, propagation.Baggage{}).ExtractContext(context.Background(), NewHTTPCarrier(headers))
+	got := baggage.FromContext(ctx)
+	require.Equal(t, "jia", got.Member("tenant").Value())
+	require.Equal(t, "huadong", got.Member("region").Value())
 }

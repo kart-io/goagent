@@ -3,16 +3,21 @@ package image
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/llm"
 )
 
 const (
-	// MaxResponseBytes caps upstream response reads to guard memory.
+	// MaxResponseBytes caps upstream response reads to guard memory; a larger
+	// successful response is an error.
 	MaxResponseBytes = 40 << 20
 	// MaxErrorBytes truncates non-200 upstream error bodies.
 	MaxErrorBytes = 512
@@ -43,7 +48,9 @@ type Request struct {
 	Size        string // e.g. "1024x1024" (OpenAI-compatible)
 }
 
-// Provider generates raster image byte slices from a text prompt.
+// Provider generates raster image byte slices from a text prompt. The built-in
+// providers return a *llm.ProviderError with the status code for upstream HTTP
+// failures; use errors.KindOf and errors.IsRetryable to classify any failure.
 type Provider interface {
 	Name() string
 	DefaultBase() string
@@ -104,20 +111,52 @@ func Generate(ctx context.Context, providerName string, cfg Config, req Request)
 	return p.Generate(ctx, cfg, req)
 }
 
-// TruncateError trims and bounds upstream HTTP error payloads.
+// readResponse 读取响应正文；成功响应超过上限时明确报错，不把截断的正文交给 JSON 解析。
+// 失败响应只取上限以内的部分，供拼错误信息。
+func readResponse(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > MaxResponseBytes && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("生图响应超过 %d 字节上限", MaxResponseBytes)
+	}
+	return body, nil
+}
+
+// upstreamError 给上游失败附上 HTTP 状态码，类别与可重试性由 llm.ProviderError 统一判断。
+// 额度耗尽和 Gemini 的密钥无效分别以 429、400 返回，须看正文区分。
+func upstreamError(status int, detail string, err error) error {
+	if strings.Contains(detail, "API_KEY_INVALID") {
+		status = http.StatusUnauthorized
+	}
+	return &llm.ProviderError{StatusCode: status, QuotaExhausted: strings.Contains(detail, "insufficient_quota"), Err: err}
+}
+
+// TruncateError trims and bounds upstream HTTP error payloads, cutting at a
+// UTF-8 character boundary.
 func TruncateError(b []byte) string {
 	s := strings.TrimSpace(string(b))
 	if len(s) > MaxErrorBytes {
-		return s[:MaxErrorBytes] + "...(truncated)"
+		cut := MaxErrorBytes
+		for cut > MaxErrorBytes-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut] + "...(truncated)"
 	}
 	return s
 }
 
-// DecodeBase64Image decodes raw base64 or data-URI encoded image payloads.
+// DecodeBase64Image decodes raw base64 or data-URI encoded image payloads. A
+// payload that decodes to zero bytes is an error.
 func DecodeBase64Image(encoded string) ([]byte, error) {
 	raw := strings.TrimSpace(encoded)
 	if idx := strings.Index(raw, ","); idx >= 0 && strings.HasPrefix(raw, "data:") {
 		raw = raw[idx+1:]
 	}
-	return base64.StdEncoding.DecodeString(raw)
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err == nil && len(decoded) == 0 {
+		return nil, errors.New("图片数据为空")
+	}
+	return decoded, err
 }

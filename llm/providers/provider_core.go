@@ -21,7 +21,8 @@ func (c providerCore) ModelName() string { return c.base.ModelName() }
 func (c providerCore) ProviderName() string { return c.base.ProviderName() }
 
 // CacheIdentity identifies the deployment for response caches: provider, base
-// URL and configured model. It is empty when no model is configured.
+// URL, configured model and a digest of the configured client-level defaults
+// that change the answer. It is empty when no model is configured.
 func (c providerCore) CacheIdentity() string { return c.base.CacheIdentity() }
 
 // HasCapability reports whether the provider supports capability.

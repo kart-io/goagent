@@ -74,7 +74,7 @@ GoAgent 正在走向 v1.0。本文说明哪些包有兼容承诺、v1.0 前后�
 
 ## 强制执行
 
-`scripts/check_api_compat.sh` 用 Go 团队的 [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) 比较工作区与最近发布 tag 的导出 API，稳定包出现不兼容变更即失败。每个 PR 都会运行；PR 带 `breaking-change` 标签时只报告不失败。
+`scripts/check_api_compat.sh` 用 Go 团队的 [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff) 比较工作区与最近发布 tag 的导出 API，稳定包出现不兼容变更即失败。每个 PR 都会运行；PR 带 `breaking-change` 标签时只报告不失败。任一版本清单列出的包都按稳定包检查，从 `stable-packages.txt` 删行本身也报为不兼容。
 
 ```bash
 bash scripts/check_api_compat.sh            # 与最近的 tag 比较

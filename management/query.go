@@ -79,6 +79,28 @@ func (s *Service) GetCommand(ctx context.Context, a Actor, id string) (Command, 
 	return c, nil
 }
 
+// AcceptedResume reports whether the task has an accepted resume command that
+// has not settled yet. The task keeps showing its old waits until then, so
+// callers must not ask for the same answer again. held is true when every such
+// command is blocked until the host changes the permission, agent state or
+// implementation; otherwise the Worker continues on its own.
+func (s *Service) AcceptedResume(ctx context.Context, a Actor, taskID string) (accepted, held bool, err error) {
+	t, err := s.GetTask(ctx, a, taskID)
+	if err != nil {
+		return false, false, err
+	}
+	held = true
+	err = each(ctx, s.cfg.Store, "commands", a.TenantID, Query{TaskID: t.ID, Statuses: []string{"pending", "applying", "blocked"}}, func(c Command) (bool, error) {
+		if c.Kind != "resume" {
+			return false, nil
+		}
+		accepted = true
+		held = c.State == "blocked" && awaitsHost(c.ErrorKind)
+		return !held, nil
+	})
+	return accepted, accepted && held, err
+}
+
 func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, action string, q Query) (out Page[T], err error) {
 	out.Items = []T{}
 	if err = ValidateActor(a); err != nil {
@@ -144,7 +166,8 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 			if errors.Is(err, ErrManagementNotFound) {
 				continue
 			}
-			return out, ErrManagementForbidden
+			// 原样返回，授权服务故障才不会被当成无权访问；与单项读取一致。
+			return out, err
 		}
 		out.Items = append(out.Items, value)
 	}
@@ -250,6 +273,10 @@ func (s *Service) ListRuns(ctx context.Context, a Actor, q Query) (Page[Run], er
 	}
 	for _, t := range ts.Items {
 		r, e := s.GetRun(ctx, a, t.ID)
+		if errors.Is(e, ErrManagementNotFound) {
+			// 列出之后被 Prune 回收的任务已不存在，跳过它，不让整页失败。
+			continue
+		}
 		if e != nil {
 			return out, e
 		}

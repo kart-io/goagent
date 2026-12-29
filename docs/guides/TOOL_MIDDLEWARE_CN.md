@@ -36,7 +36,7 @@ output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a
 ```
 
 `middleware.Wrap(tool, middlewares ...middleware.ToolMiddlewareFunc)` 按洋葱模型包装，第一个函数在最外层。`Logging`、`Caching`、`RateLimit` 返回同一种强类型函数；需要保留对象以读取统计时显式传 `NewCachingMiddleware(...).Wrap` 或 `NewRateLimitMiddleware(...).Wrap`。对象或其他任意类型不能作为参数通过编译；中间件函数为 nil 或返回 nil 调用器时，`Wrap` 以 `errors.KindInvalidConfig` 错误 panic。
-不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.DescribedTool`（`Descriptor()` 原样转发原工具的 `ToolMetadata`，含 `Timeout`、`ConcurrentSafe`、`ReturnArgErrors`、`Interruptible`、`IntentVersion`），**不转发**原工具的行为接口（如 `DurablePolicyProvider`、`interfaces.ValidatableTool`、`tools.ReconcilableTool`），Dispatcher 也不会调用 `Unwrap`；依赖这些行为的工具不要先包装再注册。
+不传中间件时返回原工具。包装结果是 `*middleware.WrappedTool`，实现 `interfaces.Tool`、`Unwrap()` 与 `interfaces.DescribedTool`（`Descriptor()` 原样转发原工具的 `ToolMetadata`，含 `Timeout`、`ConcurrentSafe`、`ReturnArgErrors`、`Interruptible`、`IntentVersion`），自身不实现原工具的行为接口（`DurablePolicyProvider`、`DurableCallPolicyProvider`、`interfaces.ValidatableTool`、`tools.ReconcilableTool`）。Dispatcher 与 `InputValidator` 会沿 `Unwrap()` 找到这些接口并直接调用原工具：包装不会去掉这些行为，这些调用也不经过中间件。
 
 ### 内置中间件
 
@@ -45,7 +45,7 @@ output, err := wrapped.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"a
 **Caching**：`Caching(opts...)`（或 `NewCachingMiddleware(opts...).Wrap`，后者的 `GetStats()` 返回命中/未命中次数）。
 
 - 默认缓存 `cache.NewSimpleCache(TTL, cache.WithoutBackgroundCleanup(), cache.WithMaxEntries(MaxEntries))`（无后台协程）。TTL 与容量属于调用方策略：0 表示不过期、不限条目；要保持 v0.60 之前的默认请传 `WithTTL(5*time.Minute)` 与 `WithCacheMaxEntries(constants.DefaultMiddlewareCacheCapacity)`；键按 `tools.WithSessionID` 的会话与 `ToolInput.CallerID` 隔离，`WithCacheKeyFunc` 只决定作用域内的键；选项 `WithResultCache(middleware.ResultCache)`、`WithTTL`、`WithCacheMaxEntries`、`WithCacheKeyFunc(func(toolName string, args map[string]any) string)`、`WithCacheContextLogger`。
-- 默认键 `tool:<name>:<sha256(参数JSON) 的完整十六进制摘要>`，忽略 `__` 开头的参数；键前自动加会话与 CallerID 的哈希前缀。
+- 默认键 `tool:<name>:<sha256(参数JSON) 的完整十六进制摘要>`，忽略 `__` 开头的参数；参数无法序列化或含非法 UTF-8 的调用不缓存；键前自动加会话与 CallerID 的哈希前缀。
 - 只缓存宿主在 `WithReadOnlyTools` 中按名称列出的工具；工具自报的 `ReadOnly` 不采信，因为命中会跳过工具。其他工具的调用直接透传；既无会话 ID 也无 `CallerID` 的调用同样不走缓存。透传的调用不计入命中或未命中。
 - 只缓存 `err == nil` 且 `Success=true` 的结果（不含 `__` 开头的元数据）。命中时不调用内层，返回副本并设置 `Metadata["cache_hit"]=true`、`Metadata["cached"]=true`；未命中且写入时设置 `cache_hit=false`、`cache_stored=true`。
 

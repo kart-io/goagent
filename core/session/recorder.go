@@ -130,10 +130,11 @@ func (r *Recorder) Append(ctx context.Context, events ...Event) ([]Event, error)
 // SyncSystem records the system prompt when it differs from the last recorded
 // one.
 func (r *Recorder) SyncSystem(ctx context.Context, system string) error {
-	if system == r.system {
+	msg := llm.SystemMessage(system)
+	if sameMessage(llm.SystemMessage(r.system), msg) {
 		return nil
 	}
-	ev, err := NewEvent(constants.SessionEventSystemMessage, MessageData{Message: llm.SystemMessage(system)})
+	ev, err := NewEvent(constants.SessionEventSystemMessage, MessageData{Message: msg})
 	if err != nil {
 		return err
 	}
@@ -172,7 +173,7 @@ func (r *Recorder) SyncTools(ctx context.Context, tools []ToolDefinition) error 
 
 // Sync makes the conversation derived from the journal equal to messages
 // (excluding system). tools gives tool result information keyed by tool call
-// ID. taint is the run's current taint and is recorded on every message event
+// ID; results it omits keep the information already recorded for that ID. taint is the run's current taint and is recorded on every message event
 // written; a change in taint alone writes nothing.
 func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[string]ToolMeta, taint []string) error {
 	entries, err := r.currentEntries()
@@ -183,48 +184,98 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	for p < len(entries) && p < len(messages) && sameMessage(entries[p].Message, messages[p]) {
 		p++
 	}
+	// 改写会带上往轮保留下来的工具结果，而 tools 通常只有本轮的，缺的沿用日志里的记录。
+	recorded := map[string]*ToolMeta{}
+	for _, e := range entries {
+		if e.Tool != nil {
+			recorded[e.Message.ToolCallID] = e.Tool
+		}
+	}
 	data := func(m llm.Message) MessageData {
 		d := MessageData{Message: m, Kind: m.Kind, Taint: taint}
-		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
+		if m.Role != constants.RoleTool {
+			return d
+		}
+		if meta, ok := tools[m.ToolCallID]; ok {
 			d.Tool = &meta
+		} else {
+			d.Tool = recorded[m.ToolCallID]
 		}
 		return d
 	}
 	var events []Event
+	tail := p // messages[tail:] 是日志里没有的新消息，逐条记成独立事件
 	if p < len(entries) {
 		// 改写从被改写的第一条消息所在事件开始，替代消息包含该事件中未改动的部分。
-		start := p
-		for start > 0 && entries[start-1].Seq == entries[p].Seq {
-			start--
-		}
-		rewrite := RewriteData{}
-		for _, m := range messages[start:] {
+		start, surface := rewriteRange(entries, p)
+		// 新消息不能只存在于改写里：再次被改写后 Archived 取不回它的原文。
+		tail = start + newTail(entries[start:], messages[start:])
+		rewrite := RewriteData{Messages: []MessageData{}}
+		for _, m := range messages[start:tail] {
 			rewrite.Messages = append(rewrite.Messages, data(m))
 		}
 		ev, err := NewEvent(constants.SessionEventHistoryRewrite, rewrite)
 		if err != nil {
 			return err
 		}
-		ev.Surface = &Surface{Start: entries[start].Seq, End: entries[len(entries)-1].Seq}
+		ev.Surface = &surface
 		events = append(events, ev)
-	} else {
-		for _, m := range messages[p:] {
-			typ := constants.SessionEventUserMessage
-			switch m.Role {
-			case constants.RoleAssistant:
-				typ = constants.SessionEventAssistantMessage
-			case constants.RoleTool:
-				typ = constants.SessionEventToolResult
-			}
-			ev, err := NewEvent(typ, data(m))
-			if err != nil {
-				return err
-			}
-			events = append(events, ev)
+	}
+	for _, m := range messages[tail:] {
+		typ := constants.SessionEventUserMessage
+		switch m.Role {
+		case constants.RoleAssistant:
+			typ = constants.SessionEventAssistantMessage
+		case constants.RoleTool:
+			typ = constants.SessionEventToolResult
 		}
+		ev, err := NewEvent(typ, data(m))
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
 	}
 	_, err = r.Append(ctx, events...)
 	return err
+}
+
+// rewriteRange 返回从 entries[p] 起改写时的起始位置与替换区间：区间恰好覆盖 entries[start:]。
+// 日志里有只覆盖前段的改写时，条目序号不随位置递增，所以取序号的最小与最大值，并向前扩到更早的条目都不在区间内。
+func rewriteRange(entries []Entry, p int) (start int, surface Surface) {
+	start = p
+	for {
+		surface = Surface{Start: entries[start].Seq, End: entries[start].Seq}
+		for _, e := range entries[start:] {
+			surface.Start, surface.End = min(surface.Start, e.Seq), max(surface.End, e.Seq)
+		}
+		i := slices.IndexFunc(entries[:start], func(e Entry) bool { return surface.covers(e.Seq) })
+		if i < 0 {
+			return start, surface
+		}
+		start = i
+	}
+}
+
+// newTail 返回 messages 中新增尾部的起点：最后一条保留的消息（按序与 entries 相同）或框架生成的消息（Kind 非空，如摘要）之后。
+// 两者都没有时无法区分改写与新增，按位置对应，超出 entries 条数的才算新增。
+func newTail(entries []Entry, messages []llm.Message) int {
+	tail, next := 0, 0
+	for i, m := range messages {
+		if m.Kind != llm.KindNone {
+			tail = i + 1
+			continue
+		}
+		for j := next; j < len(entries); j++ {
+			if sameMessage(entries[j].Message, m) {
+				tail, next = i+1, j+1
+				break
+			}
+		}
+	}
+	if tail == 0 {
+		return min(len(entries), len(messages))
+	}
+	return tail
 }
 
 // Replayed reports whether messages equals the conversation derived from the

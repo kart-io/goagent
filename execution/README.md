@@ -74,9 +74,9 @@ The full example, including rebuild and replay, is in [examples/execution-govern
 | `Scope.Bind(ctx)` | Returns a derived context carrying session, execution key, journal, run ID, observer, tracer, timeout, budget, and (when `Principal` is set) the authority binding, plus its cancel function |
 | `Scope.RunID()` / `Scope.SessionID()` | Root run identity (for a graph `RunRequest`) and host session identity |
 | `FromContext(ctx)` / `MustFromContext(ctx)` | Read back the `*Scope` bound to `ctx` |
-| `Report(ctx, err)` | Report an execution error to the bound observer/telemetry |
+| `Report(ctx, err)` | Hand an execution error to the bound Scope's `Config.Errors.Report`; without it nothing is reported, and the `Observer` receives no event |
 | `ConfigureSpec(spec, scope, agentID)` | Sets `Identity.SessionID`, `Identity.DurableScope`, and `Identity.AgentID` on a `builder.Spec`; does not build |
-| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | Rewinds `session.Store` and notifies an optional `interfaces.RewindableMemory` in one coordinated call |
+| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | Rewinds `session.Store` and notifies an optional `interfaces.RewindableMemory` in one coordinated call; if only the notification fails, retry `mem.Rewound(ctx, sessionID, to, seq)` with the returned sequence until it succeeds; the session may append new turns meanwhile and their memories are unaffected, but memories of the rewound turns stay recallable until the retry succeeds |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | Returns a `builder.Spec` wired with a `tools.Dispatcher`, plus a `GovernanceReport` |
 | `GovernanceReport` | Snapshot of run/session/agent IDs, journal and budget mode, model/tool limits, root timeout and deadline, and dispatch governance at creation time |
 

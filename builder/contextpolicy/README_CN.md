@@ -60,7 +60,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | 删除当前结果作用域的全部证据和引用表 |
 | `Offload.Stats()` | 该实例累计替换为引用的结果数 |
 | `NewCompaction(CompactionConfig)` | 校验配置、填充默认值并返回 `Compaction` |
-| `NewRequestBudget(RequestBudgetConfig)` | 请求级上下文预算：在单次请求组装点对 system、锚点、历史、记忆召回、检索证据与步骤 `PromptContexts` 统一统计并按优先级裁剪（`ContextConfig.RequestBudget`） |
+| `NewRequestBudget(RequestBudgetConfig)` | 请求级上下文预算：在单次请求组装点对 system、锚点、历史、记忆召回、检索证据与步骤 `PromptContexts` 统一统计并按优先级裁剪，system、锚点与本轮全部消息（从本轮输入起，含其后的 Steer 与重问）不裁剪；每张图片在 `Estimate` 之外按 `constants.DefaultImageTokens`（1500）计入（`ContextConfig.RequestBudget`） |
 | `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | 读取会话日志的 `recall_history` 工具；必须与 `Context.SessionLog` 使用同一个 store |
 | `ResultStore` | 证据存储接口：`PutIfAbsent`、`Get`、`Release`、`PruneReleased` |
 | `NewMemoryStore()` | 并发安全的内存 `ResultStore` |
@@ -79,7 +79,7 @@ return offload.Release(ctx)
 - 锚点与摘要按 `Message.Kind`（`llm.KindAnchor`、`llm.KindSummary`）识别，不看正文：`IsAnchor`、`IsSummary` 只接受带该 Kind 的 `user` 消息，用户文本即使以锚点或摘要前缀开头也按普通输入处理。这两类消息用 `AnchorMessage`、`SummaryMessage` 构造，前缀常量只用于渲染正文。`Kind` 写入会话日志，不发给 provider。默认的 `Keep` 保留用户原话时跳过 `llm.KindSummary` 的消息。
 - 目标锚点消息不进入压缩区间：不受 `KeepTokens` 限制原样保留，也不交给摘要模型。没有摘要模型时，省略说明逐条列出不同的工具错误（`{"error":...,"message":...}` 形式的结果）：工具名、参数键、错误码与错误信息前 200 字。
 - 两个组件的 `Identity()` 都涵盖 ID、版本和各项限额，并写入持久 journal；配置变更后恢复旧运行会被拒绝。`Keep` 或 `Annotate` 的行为变化时须修改 `CompactionConfig.Version`。
-- 一个 `Offload` 由多个执行并发共享，引用表按结果作用域隔离。非持久执行的临时作用域在执行结束时释放；通过 `WithResultScope` 提供的作用域（包括持久运行）由宿主释放，释放后不得复用该运行键。
+- 一个 `Offload` 由多个执行并发共享，引用表按结果作用域隔离。非持久执行的临时作用域不与嵌套 Agent 共用，在执行结束时释放；通过 `WithResultScope` 提供的作用域（包括持久运行）由宿主释放，释放后不得复用该运行键。
 - `ResultStore` 从不以不同证据覆盖同一逻辑键。`Release` 之后，该运行键迟到的读写返回 `contextpolicy.ErrResultScopeReleased`，直到 `PruneReleased` 回收墓碑；其 `olderThan` 应大于最长的重试或恢复窗口，并定期调用。
 - 只有底层存储实现了 `durable.Scoped`（如 `durable.FileStore`）时，`NewDurableResultStore` 才能按运行整体释放；否则 `Release` 与 `PruneReleased` 返回错误。
 - `RecallTool` 从请求上下文取得会话 ID（`tools.WithSessionID`，Builder 默认填充），因此只能读取当前会话。

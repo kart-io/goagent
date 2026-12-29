@@ -32,14 +32,16 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `ServiceName` / `ServiceVersion` / `Environment` | `agent-service` / `1.0.0` / `development` | 写入 resource |
+| `ServiceName` / `ServiceVersion` / `Environment` | `agent-service` / goagent 模块的版本（取不到时为 `dev`） / `development` | 写入 resource；`ServiceVersion` 应设为宿主服务自己的版本。`ResourceAttributes` 中的同名键优先于这三项 |
 | `TraceEnabled` | true | |
 | `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出，`noop` 不导出；其他取值（含 `stdout`）返回 `KindInvalidConfig` 错误 |
 | `TraceEndpoint` | `localhost:4317` | |
-| `TraceSampleRate` | 1.0 | |
+| `TraceSampleRate` | 1.0 | 只决定根 span；有父 span（含上游服务传入的）时沿用父级的采样决定 |
 | `TraceInsecure` | true | 为 true 时 OTLP 走明文 gRPC；为 false 时走 TLS，按系统证书池校验。自行构造配置或从配置文件加载时未写该字段即为 TLS，连明文 collector 须写 `trace_insecure: true` |
 
-方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。
+方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。`Shutdown` 只在首次调用时执行；重复或并发的调用等它完成（或自己的 ctx 到期）并返回同一结果。
+
+导出前，span 文本中的非法 UTF-8 替换为 `?`，避免一个坏值让整批 span 导出失败。宿主自行安装的 TracerProvider 不经过这一步。
 
 `TelemetryProvider` 只导出追踪，不创建 MeterProvider：`GetMeter` 取全局 MeterProvider 的 Meter。宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`AgentMetrics` 的数据由它导出；未安装时为 no-op。
 
@@ -74,6 +76,12 @@ metrics.IncrementActiveAgents(ctx, 1)
 
 另有 `RecordAgentExecution`、`RecordToolCall`、`RecordChainExecution`、`RecordError`。
 
+Agent 执行、模型、记忆和链调用共用 `agent.requests.total` 与 `agent.request.duration`，用标签 `operation.type`（`agent`、`llm`、`memory`、`chain`）区分；直接调用 `RecordRequest` 时不带该标签。
+
+`RecordLLMCall` 的 token 数累加到计数器 `agent.llm.tokens.total`（标签 `llm.model`、`llm.provider`、`success`；不大于 0 时不记）。token 数、记忆大小与链步数不作标签，否则每个不同的数值都会新增一条时间序列；后两者不进入指标，需要时记在 `StartMemorySpan`、`StartChainSpan` 的 span 上。
+
+两个耗时直方图以秒为单位，桶边界为 0.01 到 120 秒，宿主可用 MeterProvider 的 View 覆盖。
+
 ## 包级追踪与分布式传播
 
 ```go
@@ -84,15 +92,19 @@ observability.RecordError(span, err)
 
 // 跨服务：HTTP 头与消息元数据
 cst := observability.NewCrossServiceTracer("api-gateway")
-ctx, span = cst.TraceHTTPRequest(ctx, req) // 把追踪上下文注入 req.Header
+httpCtx, httpSpan := cst.TraceHTTPRequest(ctx, req) // 把追踪上下文注入 req.Header
 resp, err := http.DefaultClient.Do(req)
 if err == nil {
-    _ = cst.TraceHTTPResponse(ctx, resp)
+    _ = cst.TraceHTTPResponse(httpCtx, resp) // 只记录状态码
 }
+httpSpan.End()
 
-ctx, msgSpan, carrier := cst.TraceMessage(ctx, "orders.created", payload)
+_, msgSpan, carrier := cst.TraceMessage(ctx, "orders.created", payload)
 headers := carrier.GetMetadata() // 随消息发送
+msgSpan.End()
 ```
+
+`TraceHTTPRequest` 与 `TraceMessage` 返回的 span 由调用方结束，未结束的 span 不会导出。
 
 其余函数：`StartToolSpan`、`StartRemoteAgentSpan`、`AddAttributes`。`DistributedTracer`（`NewDistributedTracer()`）提供 `InjectContext`、`ExtractContext`、`StartRemoteSpan`，载体可用 `NewHTTPCarrier(http.Header)` 或 `NewMessageCarrier(map[string]string)`。
 
@@ -132,13 +144,14 @@ observability.IncrementConcurrentExecutions()
 defer observability.DecrementConcurrentExecutions()
 ```
 
-指标在首次 `GetMetrics()` 时注册到 Prometheus 默认注册表，由宿主通过 `promhttp` 暴露：`agent_executions_total`、`agent_execution_duration_seconds`、`agent_errors_total`、`tool_calls_total`、`tool_call_duration_seconds`、`tool_errors_total`、`remote_agent_calls_total`、`remote_agent_call_duration_seconds`、`remote_agent_errors_total`、`service_instances_total`、`healthy_instances_total`、`concurrent_executions`。其余函数：`RecordAgentError`、`RecordToolError`、`RecordRemoteAgentCall`、`RecordRemoteAgentError`。
+指标在首次 `GetMetrics()` 时注册到 Prometheus 默认注册表，由宿主通过 `promhttp` 暴露：`agent_executions_total`、`agent_execution_duration_seconds`、`agent_errors_total`、`tool_calls_total`、`tool_call_duration_seconds`、`tool_errors_total`、`remote_agent_calls_total`、`remote_agent_call_duration_seconds`、`remote_agent_errors_total`、`service_instances_total`、`healthy_instances_total`、`concurrent_executions`。宿主已在默认注册表上占用其中某个名字时，每次调用都以注册错误 panic；应在启动时先调用一次 `GetMetrics()`，尽早暴露冲突。标签值中的非法 UTF-8 替换为 `?`。其余函数：`RecordAgentError`、`RecordToolError`、`RecordRemoteAgentCall`、`RecordRemoteAgentError`。
 
 ## 代码结构
 
 ```text
 observability/
 ├── telemetry.go            # TelemetryProvider
+├── utf8_exporter.go        # 导出前替换非法 UTF-8
 ├── tracer.go               # AgentTracer
 ├── agent_metrics.go        # AgentMetrics（OTel）
 ├── tracing.go              # 包级追踪函数

@@ -110,3 +110,76 @@ func TestUnmarshalPreservesNumberPrecision(t *testing.T) {
 	require.Equal(t, 1000, ints.B)
 	require.Equal(t, 0.1, ints.C)
 }
+
+// 键按原文作字符串只作用于键本身：锚点在键上时，值处的别名仍按原类型解码；别名作键时取其目标的原文。
+func TestAliasedKeysUseSourceTextWithoutChangingValues(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src  string
+		want map[string]any
+	}{
+		"键上的锚点在值处引用": {"端口: {&p 8080: 网页}\n默认: *p\n", map[string]any{"端口": map[string]any{"8080": "网页"}, "默认": json.Number("8080")}},
+		"键上的大整数在值处引用": {"订单: {&n 123456789012345678901: 已发货}\n最新: *n\n", map[string]any{
+			"订单": map[string]any{"123456789012345678901": "已发货"}, "最新": json.Number("123456789012345678901"),
+		}},
+		"键上的日期在值处引用": {"排班: {&d 2026-11-05: 张三}\n首日: *d\n", map[string]any{"排班": map[string]any{"2026-11-05": "张三"}, "首日": "2026-11-05"}},
+		"大整数别名作键": {"编号: &n 123456789012345678901\n状态: {*n : 已发货}\n", map[string]any{
+			"编号": json.Number("123456789012345678901"), "状态": map[string]any{"123456789012345678901": "已发货"},
+		}},
+		"布尔别名作键": {"开关: &b true\n说明: {*b : 已开启}\n", map[string]any{"开关": true, "说明": map[string]any{"true": "已开启"}}},
+		"合并键不受影响": {"基础: &m {1.5: 甲}\n合并: {<<: *m, 乙: 丙}\n", map[string]any{
+			"基础": map[string]any{"1.5": "甲"}, "合并": map[string]any{"1.5": "甲", "乙": "丙"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got map[string]any
+			require.NoError(t, Unmarshal([]byte(tc.src), &got, json.UseNumber))
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	var v any
+	require.Error(t, Unmarshal([]byte("a: &s [1]\nb: {*s : 序列}\n"), &v), "别名指向序列时不能作键")
+}
+
+func TestUnmarshalRejectsDuplicateKeyThroughAlias(t *testing.T) {
+	for _, src := range []string{"姓名: &k 城市\n*k : 北京\n城市: 上海\n", "a: &x 城市\nb: &y 城市\nc: {*x : 北京, *y : 上海}\n"} {
+		var v map[string]any
+		require.ErrorContains(t, Unmarshal([]byte(src), &v), `"城市" already defined`, src)
+	}
+}
+
+// !!binary 的内容不是 UTF-8 文本时无法经 JSON 保持原字节，须报错而不是替换成 U+FFFD。
+func TestUnmarshalRejectsNonTextBinary(t *testing.T) {
+	for _, src := range []string{"令牌: !!binary /w==\n", "列表: [!!binary /w==]\n", "甲: &b !!binary /w==\n乙: *b\n"} {
+		var v map[string]any
+		require.ErrorContains(t, Unmarshal([]byte(src), &v), "!!binary", src)
+	}
+	var v map[string]any
+	require.NoError(t, Unmarshal([]byte("说明: !!binary 5a6i5pyN\n"), &v))
+	require.Equal(t, "客服", v["说明"], "UTF-8 文本照常解码")
+	require.Error(t, Unmarshal([]byte("说明: !!binary '***'\n"), &v), "非法 base64 报错")
+
+	var raw struct {
+		Data []byte `json:"data"`
+	}
+	require.NoError(t, Unmarshal([]byte("data: /w==\n"), &raw), "[]byte 字段直接写 base64 文本")
+	require.Equal(t, []byte{0xff}, raw.Data)
+}
+
+// 仿 1:30、12:30:45 的字符串在 YAML 1.1 读取方中是六十进制数。
+func TestMarshalQuotesSexagesimalStrings(t *testing.T) {
+	in := map[string]string{"a": "12:30:45", "b": "1:30", "c": "-1:30.5", "d": "10:99", "e": "网址:80"}
+	data, err := Marshal(in)
+	require.NoError(t, err)
+	require.Equal(t, "a: \"12:30:45\"\nb: \"1:30\"\nc: \"-1:30.5\"\nd: 10:99\ne: 网址:80\n", string(data))
+	var out map[string]string
+	require.NoError(t, Unmarshal(data, &out))
+	require.Equal(t, in, out)
+}
+
+// 与底层库和 Kubernetes 一致，前导零整数按 YAML 1.1 八进制读取，文件权限 mode: 0755 得到 493。
+func TestUnmarshalReadsLeadingZeroAsOctal(t *testing.T) {
+	var v map[string]int
+	require.NoError(t, Unmarshal([]byte("a: 0755\nb: 0o755\nc: 0800\n"), &v))
+	require.Equal(t, map[string]int{"a": 493, "b": 493, "c": 800}, v)
+}

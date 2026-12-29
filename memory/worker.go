@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -28,7 +29,8 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
-// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
+// 本轮有任务取得进展时立即开始下一轮，否则（没有任务，或都因预算池冻结保持待处理）等待轮次间隔。
+// 单个任务的失败记入任务，延后到 Job.RetryAt 再按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -38,12 +40,12 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
-		n, err := m.ProcessPending(ctx)
+		_, progressed, err := m.processPending(ctx)
 		if err != nil && onError != nil && ctx.Err() == nil {
 			onError(err)
 		}
 		wait := constants.DefaultMemoryWorkerInterval
-		if n > 0 && err == nil {
+		if progressed && err == nil {
 			wait = 0
 		}
 		timer.Reset(wait)
@@ -51,37 +53,43 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 }
 
 // ProcessPending 执行一轮 Worker（设计 4.3）：持 memory/worker 锁，先 Maintain，再按 queue 分片中的登记逐个作用域处理待处理的任务，
-// 返回本轮取出的待处理任务数，含被丢弃（dropped）与处理失败的任务。任务自身的失败记入任务，不作为返回错误；每个任务之后保存心跳，失去锁时结束本轮并返回 ErrLeaseLost。
+// 返回本轮取出的待处理任务数（未到 RetryAt 的不取出），含被丢弃（dropped）与处理失败的任务。任务自身的失败记入任务，不作为返回错误；每个任务之后保存心跳，失去锁时结束本轮并返回 ErrLeaseLost。
 // 任务提交之后写向量索引失败时任务仍算完成，错误随本轮返回，缺失的向量登记由维护补齐。
 // 没有待处理任务的登记在 state 锁内移除。
 func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
+	n, _, err := m.processPending(ctx)
+	return n, err
+}
+
+// processPending 实现 ProcessPending，并报告本轮是否有任务取得进展：预算池冻结的任务原样保持待处理，立即再来一轮只会空转。
+func (m *Memory) processPending(ctx context.Context) (n int, progressed bool, _ error) {
 	ctx = m.maintenanceParent(ctx)
 	if m.cfg.Model == nil || m.cfg.Sessions == nil {
-		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
+		return 0, false, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
 	}
 	lockCtx, unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	errs := []error{m.Maintain(ctx)}
 	entries, err := m.queued(ctx)
 	if err != nil {
-		return 0, errors.Join(append(errs, err)...)
+		return 0, false, errors.Join(append(errs, err)...)
 	}
-	n := 0
 	for _, e := range entries {
 		if e.Reason != queueJobs {
 			continue
 		}
-		k, err := m.processEntry(ctx, e)
+		k, moved, err := m.processEntry(ctx, e)
 		n += k
+		progressed = progressed || moved
 		if err == nil {
 			continue
 		}
 		if ctx.Err() != nil || errors.Is(err, errRoundOver) {
-			return n, errors.Join(append(errs, err)...)
+			return n, progressed, errors.Join(append(errs, err)...)
 		}
 		errs = append(errs, err)
 	}
@@ -94,7 +102,7 @@ func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 			}
 		}
 	}
-	return n, errors.Join(errs...)
+	return n, progressed, errors.Join(errs...)
 }
 
 // errRoundOver 包装心跳失败：无法确认仍持有 Worker 锁，结束本轮，以免与接管者重复调用模型。
@@ -104,44 +112,46 @@ const errRoundOver = sentinel("长期记忆 Worker 心跳失败，结束本轮")
 const errIndexAfterCommit = sentinel("抽取任务已提交，写入向量索引失败，已登记由维护补齐")
 
 // processEntry 处理一条任务登记：作用域已不是当前的直接移除登记；否则依次处理待处理的任务，最后在 state 锁内移除已没有任务的登记。
-func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
+// 返回处理的任务数，以及其中是否有任务不是因预算池冻结而原样保留。
+func (m *Memory) processEntry(ctx context.Context, e queueEntry) (_ int, progressed bool, _ error) {
 	scope, s, err := m.read(ctx, e.Namespace)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if scope != e.Scope {
-		return 0, m.unregister(ctx, e)
+		return 0, false, m.unregister(ctx, e)
 	}
-	jobs := pendingJobs(s)
-	if b := m.cfg.Background; b != nil {
-		jobs = slices.DeleteFunc(jobs, func(j Job) bool {
-			return j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey && !jobStale(s, j.Session, j.TurnSeq, j.To)
-		})
-	}
+	now := m.now()
+	jobs := slices.DeleteFunc(pendingJobs(s), func(j Job) bool {
+		b := m.cfg.Background
+		waiting := j.RetryAt.After(now) || b != nil && j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey
+		return waiting && !jobStale(s, j.Session, j.TurnSeq, j.From, j.To)
+	})
 	var errs []error
 	for i, j := range jobs {
 		if err := ctx.Err(); err != nil {
-			return i, errors.Join(append(errs, err)...)
+			return i, progressed, errors.Join(append(errs, err)...)
 		}
 		var result error = errJobStale
-		if !jobStale(s, j.Session, j.TurnSeq, j.To) {
+		if !jobStale(s, j.Session, j.TurnSeq, j.From, j.To) {
 			result = m.processInScope(ctx, j)
 		}
 		if isSentinel(result, errIndexAfterCommit) {
 			errs = append(errs, result)
 		}
 		if result != nil && ctx.Err() != nil {
-			return i, errors.Join(append(errs, ctx.Err())...)
+			return i, progressed, errors.Join(append(errs, ctx.Err())...)
 		}
 		if err := m.finishJob(ctx, j, result); err != nil {
-			return i, errors.Join(append(errs, err)...)
+			return i, progressed, errors.Join(append(errs, err)...)
 		}
+		progressed = progressed || !errors.Is(result, errBackgroundFrozen)
 		snap, err := encodeSnapshot(workerID, workerBeat{At: m.now()})
 		if err == nil {
 			err = m.cfg.Durable.Save(context.WithoutCancel(ctx), workerID, snap)
 		}
 		if err != nil {
-			return i + 1, errors.Join(append(errs, fmt.Errorf("%w：%w", errRoundOver, err))...)
+			return i + 1, progressed, errors.Join(append(errs, fmt.Errorf("%w：%w", errRoundOver, err))...)
 		}
 	}
 	if len(jobs) > 0 && m.cfg.Background != nil {
@@ -149,7 +159,7 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 	} else if len(jobs) > 0 {
 		errs = append(errs, m.maintainNamespace(ctx, e.Namespace))
 	}
-	return len(jobs), errors.Join(append(errs, m.settle(ctx, e, hasPending))...)
+	return len(jobs), progressed, errors.Join(append(errs, m.settle(ctx, e, hasPending))...)
 }
 
 // maintainNamespace 是处理完一批任务之后的命名空间维护：社区、反思与 Prune（设计 6.4）。它们不属于某个任务，
@@ -166,6 +176,7 @@ type jobBinding struct {
 	scope   string
 	session string
 	turnSeq int64
+	from    int64
 	to      int64
 }
 
@@ -184,7 +195,7 @@ func (m *Memory) processInScope(ctx context.Context, j Job) error {
 	if meta.Current != j.Scope {
 		return errScopeChanged
 	}
-	return m.process(context.WithValue(m.maintenanceContext(ctx, j.Namespace, j.Scope), jobKey{}, jobBinding{scope: j.Scope, session: j.Session, turnSeq: j.TurnSeq, to: j.To}), j)
+	return m.process(context.WithValue(m.maintenanceContext(ctx, j.Namespace, j.Scope), jobKey{}, jobBinding{scope: j.Scope, session: j.Session, turnSeq: j.TurnSeq, from: j.From, to: j.To}), j)
 }
 
 // jobScope 返回 Worker 正在处理的任务的作用域；不在任务中时为空（不限定作用域）。
@@ -760,6 +771,12 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 		w.removed = append(w.removed, cur)
 		if s.transfer {
 			transferOrigins(t, refOf(cur), refs[s.by])
+			// 判为与该记录重复的候选，依据随内容一起转到合并后的记录。
+			for i, ref := range existing {
+				if ref.ID == s.target {
+					existing[i] = refs[s.by]
+				}
+			}
 		}
 	}
 	out := map[int]RecordRef{}
@@ -1059,7 +1076,8 @@ func renderTurn(events []session.Event, from, to int64, userOnly bool) string {
 	return sb.String()
 }
 
-// sessionReadsShared 报告会话在序号 to 及之前是否有读集含共享命名空间的轮次（持久化的 TurnMemory.Read 多于一个）。
+// sessionReadsShared 报告会话在序号 to 及之前是否有读集含共享命名空间的轮次（持久化的 TurnMemory.Read 多于一个），
+// 或委派方的会话读过（SharedParent）。
 // 没有记忆绑定的轮次（G0 之前或未启用记忆）不算。
 func sessionReadsShared(events []session.Event, to int64) (bool, error) {
 	for _, ev := range events {
@@ -1077,7 +1095,7 @@ func sessionReadsShared(events []session.Event, to int64) (bool, error) {
 		if err := json.Unmarshal(d.Memory, &t); err != nil {
 			return false, fmt.Errorf("解码轮次 %d 的记忆绑定: %w", ev.Seq, err)
 		}
-		if len(t.Read) > 1 {
+		if len(t.Read) > 1 || t.SharedParent {
 			return true, nil
 		}
 	}
@@ -1097,8 +1115,12 @@ func stableID(parts ...string) string {
 
 // chatJSON 请求模型并解析回复中的 JSON 对象（容忍代码块包裹与前后说明）。回复不是合法 JSON 时，把原回复与解析错误
 // 交回模型修正一次：温度为 0 时重试同一请求会得到同样的错误输出，修正请求的输入不同。被截断的回复不修正。
+// 解析失败的回复可能已写入 out 的部分字段，修正前把 out 恢复为调用方传入时的值。
 func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) error {
 	msgs := []llm.Message{llm.SystemMessage(system), llm.UserMessage(user)}
+	dst := reflect.ValueOf(out).Elem()
+	initial := reflect.New(dst.Type()).Elem()
+	initial.Set(dst)
 	for attempt := 0; ; attempt++ {
 		resp, err := m.backgroundChat(ctx, msgs)
 		if err != nil {
@@ -1114,6 +1136,7 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 		if err == nil || attempt == constants.MemoryJSONRepairAttempts {
 			return err
 		}
+		dst.Set(initial)
 		msgs = append(msgs, llm.Message{Role: constants.RoleAssistant, Content: resp.Content},
 			llm.UserMessage("上面的回复不是合法 JSON（"+err.Error()+"）。按原要求重新输出完整、合法的 JSON，只输出 JSON。"))
 	}

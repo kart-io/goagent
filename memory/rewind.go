@@ -10,26 +10,33 @@ import (
 
 // 回退标记与任务丢弃，设计见 docs/design/MEMORY_G2_DERIVATION.md 第 4、5 节。
 
-// rewindMarker 是一次回退：会话 Session 中序号 To 之后的消息在提交 Seq 时被遮蔽。
+// rewindMarker 是一次回退：会话 Session 中序号 To 之后、回退事件 Event 之前的消息被遮蔽，记忆在提交 Seq 时得知。
+// Seq 是记忆自己的提交序号，Event 是会话事件序号；通知可能重试，Seq 可以晚于 Event 之后开始的轮次。
 // 登记早于它、含被遮蔽消息的任务据此丢弃，包括回退时仍在进行、之后才登记的轮次。
 type rewindMarker struct {
 	Session string    `json:"session"`
 	To      int64     `json:"to"`
+	Event   int64     `json:"event"`
 	Seq     int64     `json:"seq"`
 	At      time.Time `json:"at"`
 }
 
 func (m rewindMarker) key() string { return m.Session + "\x00" + strconv.FormatInt(m.Seq, 10) }
 
-// rewound 报告是否有来源轮次在会话 sessionID 中有消息位于序号 to 之后，即这一轮有消息被遮蔽。
-func rewound(sources []Source, sessionID string, to int64) bool {
-	return slices.ContainsFunc(sources, func(s Source) bool { return s.Session == sessionID && max(s.From, s.To) > to })
+// masked 报告从 from 开始、到 to 结束的轮次是否有消息被本次回退遮蔽；回退事件之后才开始的轮次不受影响。
+func (m rewindMarker) masked(session string, from, to int64) bool {
+	return m.Session == session && from < m.Event && max(from, to) > m.To
 }
 
-// markerCut 返回提交 turnSeq 之后、遮蔽了会话 session 中序号 to 之前消息的回退标记里最小的 To；没有时 ok 为 false。
-func markerCut(markers map[string]rewindMarker, session string, turnSeq, to int64) (cut int64, ok bool) {
+// rewound 报告是否有来源轮次有消息被回退 mk 遮蔽。
+func rewound(sources []Source, mk rewindMarker) bool {
+	return slices.ContainsFunc(sources, func(s Source) bool { return mk.masked(s.Session, s.From, s.To) })
+}
+
+// markerCut 返回提交 turnSeq 之后、遮蔽了会话 session 中轮次 [from, to] 的消息的回退标记里最小的 To；没有时 ok 为 false。
+func markerCut(markers map[string]rewindMarker, session string, turnSeq, from, to int64) (cut int64, ok bool) {
 	for _, m := range markers {
-		if m.Session == session && m.Seq > turnSeq && to > m.To && (!ok || m.To < cut) {
+		if m.Seq > turnSeq && m.masked(session, from, to) && (!ok || m.To < cut) {
 			cut, ok = m.To, true
 		}
 	}
@@ -37,11 +44,11 @@ func markerCut(markers map[string]rewindMarker, session string, turnSeq, to int6
 }
 
 // jobStale 报告任务是否应当丢弃：登记之后发生了遗忘或遮蔽它的回退；TurnSeq 早于 MarkerHorizon 时相关标记可能已被回收，保守起见也丢弃。
-func jobStale(s state, session string, turnSeq, to int64) bool {
+func jobStale(s state, session string, turnSeq, from, to int64) bool {
 	if s.LastForgetSeq > turnSeq || turnSeq < s.MarkerHorizon {
 		return true
 	}
-	_, cut := markerCut(s.Markers, session, turnSeq, to)
+	_, cut := markerCut(s.Markers, session, turnSeq, from, to)
 	return cut
 }
 

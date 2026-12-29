@@ -49,8 +49,8 @@ const (
 	MemoryPageRankTolerance      = 1e-9
 	// DefaultMemoryCommunityMinSize is the minimum entities per community;
 	// DefaultMemoryCommunityFacts is the recent relations used for a summary;
-	// DefaultMemoryCommunityHubDegree is the relation count from which an entity
-	// is a hub excluded from communities; MemoryLabelPropagationRounds caps label
+	// DefaultMemoryCommunityHubDegree is the relation count above which an
+	// entity is a hub excluded from communities; MemoryLabelPropagationRounds caps label
 	// propagation rounds.
 	DefaultMemoryCommunityMinSize   = 3
 	DefaultMemoryCommunityFacts     = 40

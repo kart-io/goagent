@@ -13,7 +13,9 @@ import (
 )
 
 // DecodeMapping decodes one untrusted YAML mapping with string keys at every
-// depth. Null and boolean values retain their types; numbers use json.Number.
+// depth. Null and boolean values retain their types; numbers use json.Number,
+// except that plain scalars beyond the float64 range, such as 1e400, resolve to
+// strings, and integers with a leading zero are octal, as in Unmarshal.
 // maxBytes must be positive and bounds both the input and a conservative estimate
 // of the expanded JSON tree: 6*len(Value)+16 per scalar, plus 16 per container or
 // alias dereference. Float exponents additionally cost 6*abs(exponent), bounding

@@ -265,3 +265,17 @@ func TestCloseWithError_RealWorldUsage(t *testing.T) {
 		}
 	})
 }
+
+func TestNewMultiCloser_DoesNotShareCallerSlice(t *testing.T) {
+	orders, users := &mockCloser{}, &mockCloser{}
+	base := make([]io.Closer, 0, 4)
+	first, second := NewMultiCloser(base...), NewMultiCloser(base...)
+	first.Add(orders)
+	second.Add(users)
+	if err := errors.Join(first.Close(), second.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if !orders.closed || !users.closed {
+		t.Fatalf("订单库连接已关闭=%v，用户库连接已关闭=%v，期望都关闭", orders.closed, users.closed)
+	}
+}

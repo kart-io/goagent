@@ -74,9 +74,9 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 | `Scope.Bind(ctx)` | 返回携带会话、执行键、日志、运行 ID、观测器、Tracer、超时、预算以及（设置了 `Principal` 时）身份与权限绑定的派生 context 及其 cancel 函数 |
 | `Scope.RunID()` / `Scope.SessionID()` | 根运行身份（供图的 `RunRequest` 使用）与宿主会话身份 |
 | `FromContext(ctx)` / `MustFromContext(ctx)` | 从 `ctx` 读回绑定的 `*Scope` |
-| `Report(ctx, err)` | 向绑定的观测器上报执行错误 |
+| `Report(ctx, err)` | 把执行错误交给所绑定 Scope 的 `Config.Errors.Report`；未配置时不上报，`Observer` 也不会收到事件 |
 | `ConfigureSpec(spec, scope, agentID)` | 在 `builder.Spec` 上设置 `Identity.SessionID`、`Identity.DurableScope`、`Identity.AgentID`；不执行构建 |
-| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | 联动回退 `session.Store` 并同步通知可选的 `interfaces.RewindableMemory`，防止漏调导致已回退轮次的记忆继续被召回 |
+| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | 联动回退 `session.Store` 并同步通知可选的 `interfaces.RewindableMemory`，防止漏调导致已回退轮次的记忆继续被召回；仅通知失败时，用返回的序号重试 `mem.Rewound(ctx, sessionID, to, seq)` 直到成功；其间会话可以写入新轮次，它们的记忆不受影响，但成功之前被回退轮次的记忆仍会被召回 |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | 返回接入 `tools.Dispatcher` 的 `builder.Spec` 和一份 `GovernanceReport` |
 | `GovernanceReport` | 创建时的快照：运行/会话/Agent ID、日志与预算模式、模型/工具额度、根超时与期限、分发治理配置 |
 

@@ -45,6 +45,8 @@ type LongTermMemory interface {
 	// the serialized binding JSON, and the turn's read namespaces.
 	BindTurn(ctx context.Context, stored []byte) (boundCtx context.Context, binding []byte, readNamespaces [][]string, err error)
 	// EnqueueTurn schedules asynchronous memory extraction for a finished turn.
+	// It must be idempotent by job.Key: a turn may be enqueued again on replay or
+	// before the next turn starts.
 	EnqueueTurn(ctx context.Context, job MemoryTurnJob) error
 	// SnapshotRecall captures durable recall references for query without text.
 	SnapshotRecall(ctx context.Context, query string) ([]byte, error)
@@ -73,6 +75,9 @@ type MemoryCacheErasure interface {
 // rewound (K-10).
 type RewindableMemory interface {
 	// Rewound notifies the memory backend that sessionID was rewound to event
-	// sequence to, so derived memories from masked turns are invalidated.
-	Rewound(ctx context.Context, sessionID string, to int64) error
+	// sequence to by the rewind event with sequence seq (as returned by
+	// session.Rewind), so memories derived from masked turns are invalidated.
+	// Turns that started after seq are not affected, so a failed call can be
+	// retried with the same arguments even after the session appended new turns.
+	Rewound(ctx context.Context, sessionID string, to, seq int64) error
 }

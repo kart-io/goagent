@@ -174,3 +174,34 @@ func TestClassifierBoundsDiamondJoin(t *testing.T) {
 	}
 	require.Equal(t, "internal error", errors.PublicMessage(diamond))
 }
+
+type (
+	baseError       = errors.Error
+	pointerEmbed    struct{ *baseError }
+	NestedEmbed     struct{ *baseError }
+	nestedPointer   struct{ *NestedEmbed }
+	interfaceEmbed  struct{ errors.Fault }
+	errorFieldEmbed struct{ error }
+)
+
+func (e *interfaceEmbed) Error() string { return "缺少故障声明" }
+
+func TestClassifyPointerToNilEmbed(t *testing.T) {
+	for name, err := range map[string]error{
+		"指针指向嵌入 nil *Error 的结构体": &pointerEmbed{},
+		"嵌入指针再嵌入 nil *Error":     nestedPointer{&NestedEmbed{}},
+		"两层都是指针":                 &nestedPointer{&NestedEmbed{}},
+		"指针指向嵌入 nil 接口的结构体":      &interfaceEmbed{},
+		"嵌入接口装着 typed-nil":       &errorFieldEmbed{(*errors.Error)(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !errors.IsFault(err) || errors.KindOf(err) != errors.KindInternal || errors.PublicMessage(err) != "internal error" {
+				t.Errorf("kind=%s fault=%v public=%q，应为 internal 故障", errors.KindOf(err), errors.IsFault(err), errors.PublicMessage(err))
+			}
+		})
+	}
+	valid := &nestedPointer{&NestedEmbed{errors.New(errors.KindNotFound, "订单不存在")}}
+	if errors.IsFault(valid) || errors.KindOf(valid) != errors.KindNotFound {
+		t.Errorf("嵌入值非 nil 时应保持原分类，得到 %s", errors.KindOf(valid))
+	}
+}

@@ -96,7 +96,7 @@ Setting `Context.SessionLog` records the session in the event log of [`core/sess
 
 Setting `Context.SessionState: true` restores state across processes along with the session log: at the end of each turn the state is encoded into `turn/end`, and at the start of the next turn, if the state in the log is not the record corresponding to the current state (new process or rewound session), it replaces the current state; sessions with no record start from the state given at build time. The state is restored in place, so the `*state.UnifiedState` returned by `GetState` and the mechanical state tools see in the context stay the same object; restored cell values are generic JSON types (numbers become float64).
 
-Each Agent writes only to the log it was explicitly configured with; sub-Agents and Handles called from tools do not inherit write access to the parent turn's log. When a sub-Agent needs its own log while sharing the same Store, the host should bind a separate session identity for the child call with `tools.WithSessionID(ctx, childID)`.
+Each Agent writes only to the log it was explicitly configured with; sub-Agents and Handles called from tools do not inherit write access to the parent turn's log. When a sub-Agent needs its own log while sharing the same Store, the host should bind a separate session identity for the child call with `tools.WithSessionID(ctx, childID)`. `multiagent.HandoffTools` does this for each delegation.
 
 ## Code Layout
 

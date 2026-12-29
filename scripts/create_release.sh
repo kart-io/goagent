@@ -60,8 +60,7 @@ else
     if [ -z "$EXISTING_TAGS" ]; then
         PRERELEASE_NUM=1
     else
-        PRERELEASE_NUM=$(echo "$EXISTING_TAGS" | grep -oP "${TYPE}.\K\d+" | head -1)
-        PRERELEASE_NUM=$((PRERELEASE_NUM + 1))
+        PRERELEASE_NUM=$((${EXISTING_TAGS##*.} + 1))
     fi
     TAG="v${VERSION}-${TYPE}.${PRERELEASE_NUM}"
 fi
@@ -72,10 +71,10 @@ echo
 # Pre-flight checks
 print_info "Running pre-flight checks..."
 
-# Check if on main branch (for releases)
+# Check if on master branch (for releases)
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if [ "$TYPE" = "release" ] && [ "$CURRENT_BRANCH" != "main" ]; then
-    print_warning "Not on main branch (current: ${CURRENT_BRANCH})"
+if [ "$TYPE" = "release" ] && [ "$CURRENT_BRANCH" != "master" ]; then
+    print_warning "Not on master branch (current: ${CURRENT_BRANCH})"
     read -p "Continue anyway? (y/N) " -n 1 -r
     echo
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then
@@ -97,6 +96,14 @@ print_info "Pulling latest changes..."
 git pull origin "$CURRENT_BRANCH"
 print_success "Up to date with origin"
 
+# release.yml 只接受 master 上的提交；tag 推送后不能删改，须在打 tag 前拦下。
+git fetch -q --no-tags origin master
+if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+    print_error "HEAD is not on origin/master; push or merge it first"
+    exit 1
+fi
+print_success "HEAD is on origin/master"
+
 # Run tests
 print_info "Running tests..."
 if ! make test > /dev/null 2>&1; then
@@ -112,8 +119,9 @@ fi
 
 # Verify import layering
 print_info "Verifying import layering..."
-if ! ./verify_imports.sh > /dev/null 2>&1; then
+if ! LAYERING_OUTPUT=$(./scripts/verify_imports.sh 2>&1); then
     print_error "Import layering verification failed"
+    echo "$LAYERING_OUTPUT"
     exit 1
 fi
 print_success "Import layering verified"
@@ -162,14 +170,20 @@ fi
 
 # Create tag
 print_info "Creating tag ${TAG}..."
-git tag -a "$TAG" -m "Release ${TAG}
+# 默认的清理方式会删掉 # 开头的标题行
+git tag -a "$TAG" --cleanup=whitespace -m "Release ${TAG}
 
 ${RELEASE_NOTES}"
 print_success "Tag created locally"
 
 # Push tag
 print_info "Pushing tag to origin..."
-git push origin "$TAG"
+if ! git push origin "$TAG"; then
+    # 删掉刚建的本地 tag，否则重跑会被“tag 已存在”挡住。
+    git tag -d "$TAG"
+    print_error "Failed to push ${TAG}; local tag removed, rerun after fixing the cause"
+    exit 1
+fi
 print_success "Tag pushed to origin"
 
 echo

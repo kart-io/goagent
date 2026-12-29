@@ -183,7 +183,7 @@ func TestRewoundRestoresOnlyRewoundSuperseders(t *testing.T) {
 	require.NoError(t, err)
 	before := stateOf(t, m)
 
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	s := stateOf(t, m)
 	require.Equal(t, before.Seq+1, s.Seq, "一次提交")
 	reasons := map[string]InvalidReason{}
@@ -193,7 +193,7 @@ func TestRewoundRestoresOnlyRewoundSuperseders(t *testing.T) {
 	require.Equal(t, map[string]InvalidReason{"old": "", "new": ReasonRewound, "old2": ReasonSuperseded, "forgot": ReasonForgotten, "keep": ""}, reasons)
 	require.Equal(t, before.Records["old"].Revision+1, s.Records["old"].Revision)
 
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	again := stateOf(t, m)
 	require.Equal(t, s.Seq+1, again.Seq, "没有其他变化时也提交，写入回退标记")
 	require.Len(t, again.Markers, 2)
@@ -402,4 +402,41 @@ func countValid(s state) int {
 		}
 	}
 	return n
+}
+
+// 甲、乙、丙三个会话依次否定同一事实：无论按什么顺序退回，已退回会话的记录都不会复活，未退回的最早记录在取代者全部退回后恢复。
+func TestRewoundNeverRevivesEarlierRewoundRecord(t *testing.T) {
+	ctx := WithNamespace(context.Background(), "u")
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, steps := range map[string][]struct {
+		session string
+		valid   []string
+	}{
+		"先退回中间的会话": {{"乙", []string{"住在北京"}}, {"丙", []string{"住在上海"}}},
+		"从后往前退回":   {{"丙", []string{"住在杭州"}}, {"乙", []string{"住在上海"}}},
+		"先退回最早的会话": {{"甲", []string{"住在北京"}}, {"丙", []string{"住在杭州"}}, {"乙", nil}},
+		"最早的最后退回":  {{"乙", []string{"住在北京"}}, {"甲", []string{"住在北京"}}, {"丙", nil}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMemory(t, Config{})
+			_, err := m.mutate(ctx, []string{"u"}, "", func(t *tx) error {
+				chain := []Record{{ID: "a", Content: "住在上海"}, {ID: "b", Content: "住在杭州"}, {ID: "c", Content: "住在北京"}}
+				for i, r := range chain {
+					r.Kind, r.Namespace, r.CreatedAt, r.ValidFrom = KindFact, []string{"u"}, day, day
+					r.Sources = []Source{{Session: []string{"甲", "乙", "丙"}[i], From: 1, To: 2}}
+					createRecord(t, r)
+				}
+				for i, r := range chain[:2] {
+					old, _ := t.Records.Get(r.ID)
+					t.Records.Put(r.ID, old.invalidated(day, ReasonSuperseded, chain[i+1].ID))
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			for _, s := range steps {
+				require.NoError(t, m.Rewound(ctx, s.session, 0, rewindEvent))
+				require.Equal(t, s.valid, validContents(stateOf(t, m)), "退回会话%s之后", s.session)
+			}
+		})
+	}
 }

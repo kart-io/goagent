@@ -2,9 +2,11 @@ package contextpolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,8 +54,9 @@ type OffloadConfig struct {
 // tools.
 //
 // One instance is shared concurrently by multiple executions, with reference
-// tables separated by result scope. References carry the evidence key and
-// digest, so the reference table can be rebuilt from the conversation: when a
+// tables separated by result scope. References are identified by
+// llm.KindContextResult, never by their text, so tool output cannot forge one.
+// They carry the evidence key and digest, so the reference table can be rebuilt from the conversation: when a
 // durable run resumes, the PreStep result is replayed and the Builder calls
 // Track with the replayed conversation, so reads are unaffected. Evidence is
 // retained until Release is called for that scope: temporary scopes generated
@@ -158,13 +161,28 @@ func (p *Offload) runLock(run string) *sync.RWMutex {
 	return &p.runLocks[h&255]
 }
 
-// parse 识别引用，返回其别名与证据的 Ref。
-func parse(run, content string) (string, Ref, bool) {
+// parse 识别引用，返回其别名与证据的 Ref。只认 Reduce 设置的带外标识：工具正文不可信，可能伪造同样的 JSON。
+func parse(run string, m llm.Message) (string, Ref, bool) {
 	var r reference
-	if !strings.HasPrefix(content, `{"context_result"`) || json.Unmarshal([]byte(content), &r) != nil || r.ReadTool != constants.ToolReadContextResult || r.Alias == "" || r.Stored.Key == "" {
+	if m.Role != constants.RoleTool || m.Kind != llm.KindContextResult || json.Unmarshal([]byte(m.Content), &r) != nil || r.ReadTool != constants.ToolReadContextResult || r.Alias == "" || r.Stored.Key == "" {
 		return "", Ref{}, false
 	}
 	return r.Alias, Ref{RunKey: run, Key: r.Stored.Key, SHA256: r.Stored.SHA256, Version: resultVersion}, true
+}
+
+// ReferenceSHA256 returns the hex SHA-256 of the original text when m is a
+// reference written by Offload; ok is false for any other message.
+func ReferenceSHA256(m llm.Message) (sum string, ok bool) {
+	_, ref, ok := parse("", m)
+	return ref.SHA256, ok
+}
+
+// releasedNote 是证据已释放时代替原文交给模型的说明。
+const releasedNote = "（该工具结果的原文已释放，无法读取；需要时请重新调用工具。）"
+
+// released 判断证据是否已随作用域释放（墓碑回收后表现为不存在）：引用留在历史里而证据已删属于正常生命周期，不应让执行失败。
+func released(err error) bool {
+	return errors.Is(err, ErrResultScopeReleased) || errors.Is(err, os.ErrNotExist)
 }
 
 // track 从对话中的引用重建 run 的引用表；调用方持有 p.mu。
@@ -175,10 +193,7 @@ func (p *Offload) track(run string, messages []llm.Message) map[string]Ref {
 		p.tables[run] = table
 	}
 	for _, m := range messages {
-		if m.Role != "tool" {
-			continue
-		}
-		if alias, ref, ok := parse(run, m.Content); ok {
+		if alias, ref, ok := parse(run, m); ok {
 			table[alias] = ref
 		}
 	}
@@ -198,9 +213,10 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // Reduce returns the rewritten conversation: oversized tool results are written
 // to the store and replaced with references; when final is true (the last
 // request, after which the model can no longer read), references are restored
-// to the originals within MaxFinalRestoreTokens. The result depends only on the conversation and
-// configuration, so repeated calls with the same conversation yield
-// byte-identical results.
+// to the originals within MaxFinalRestoreTokens. An alias is never reassigned to
+// other evidence while the reference table of the scope is held, even after
+// compaction dropped the reference; repeated calls with the same conversation
+// yield byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -224,7 +240,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 		return out, nil
 	}
-	nextIdx := nextAliasIndex(run, out)
+	p.Track(ctx, out)
 	total := 0
 	for _, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
@@ -244,23 +260,21 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if m.Role != "tool" || name == "" || name == constants.ToolReadContextResult || round > total-p.config.KeepRecentToolRounds || slices.Contains(p.config.ExcludeTools, name) || utf8.RuneCountInString(m.Content) <= p.config.MaxToolResultRunes {
 			continue
 		}
-		if _, _, ok := parse(run, m.Content); ok {
+		if _, _, ok := parse(run, m); ok {
 			continue
 		}
-		logical, _ := json.Marshal([]string{durable.ExecutionKey(ctx), p.nonce, strconv.Itoa(round), m.ToolCallID})
-		ref := NewRef(run, p.identity, string(logical), []byte(m.Content))
-		if err := p.config.Store.PutIfAbsent(ctx, ref, []byte(m.Content)); err != nil {
+		ref, err := p.put(ctx, run, round, m)
+		if err != nil {
 			return nil, err
 		}
-		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有最大编号递增，避免压缩删掉旧引用后发生冲突或跨重启漂移。
-		r := reference{Alias: "r" + strconv.Itoa(nextIdx), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
-		nextIdx++
+		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名见 alias。
+		r := reference{Alias: p.alias(run, ref), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
 		r.Stored.Key, r.Stored.SHA256 = ref.Key, ref.SHA256
 		b, err := json.Marshal(r)
 		if err != nil {
 			return nil, err
 		}
-		out[i].Content = string(b)
+		out[i].Content, out[i].Kind = string(b), llm.KindContextResult
 		offloaded++
 	}
 	p.mu.Lock()
@@ -270,19 +284,40 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	return out, nil
 }
 
-// nextAliasIndex 返回 out 中已有 offload 别名 "rN" 的最大编号加一，保证只依赖对话内容且永不撞名。
-func nextAliasIndex(run string, messages []llm.Message) int {
-	maxIdx := 0
-	for _, m := range messages {
-		alias, _, ok := parse(run, m.Content)
-		if !ok || len(alias) < 2 || alias[0] != 'r' {
-			continue
+// put 写入第 round 轮工具结果的原文。压缩删掉较早轮次后轮次重新计数，服务商又复用调用 ID 时，
+// 不同结果会落到同一逻辑键；此时改用带内容摘要的键。原键不变，进行中的持久运行仍能对上已写入的证据。
+func (p *Offload) put(ctx context.Context, run string, round int, m llm.Message) (Ref, error) {
+	logical := []string{durable.ExecutionKey(ctx), p.nonce, strconv.Itoa(round), m.ToolCallID}
+	data := []byte(m.Content)
+	key, _ := json.Marshal(logical)
+	ref := NewRef(run, p.identity, string(key), data)
+	err := p.config.Store.PutIfAbsent(ctx, ref, data)
+	// 作用域已释放同属 KindConflict，换键也不能写。
+	if err == nil || !agentErrors.IsKind(err, agentErrors.KindConflict) || errors.Is(err, ErrResultScopeReleased) {
+		return ref, err
+	}
+	key, _ = json.Marshal(append(logical, ref.SHA256))
+	ref = NewRef(run, p.identity, string(key), data)
+	return ref, p.config.Store.PutIfAbsent(ctx, ref, data)
+}
+
+// alias 为 ref 取别名并登记：同一证据沿用原别名，重复改写同一对话时结果不变；新证据取引用表中 "rN" 的最大编号加一。
+// 只看当前对话不够：压缩删光旧引用后会重新从 r1 编号，摘要或旧的读取调用里的 r1 就指向了另一份证据。
+func (p *Offload) alias(run string, ref Ref) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	table, maxIdx := p.track(run, nil), 0
+	for alias, old := range table {
+		if old == ref {
+			return alias
 		}
-		if n, err := strconv.Atoi(alias[1:]); err == nil && n > maxIdx {
-			maxIdx = n
+		if n, err := strconv.Atoi(strings.TrimPrefix(alias, "r")); err == nil {
+			maxIdx = max(maxIdx, n)
 		}
 	}
-	return maxIdx + 1
+	alias := "r" + strconv.Itoa(maxIdx+1)
+	table[alias] = ref
+	return alias
 }
 
 // restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；
@@ -290,7 +325,7 @@ func nextAliasIndex(run string, messages []llm.Message) int {
 func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
 	var refs []int
 	for i, m := range out {
-		if _, _, ok := parse(run, m.Content); ok && m.Role == constants.RoleTool {
+		if _, _, ok := parse(run, m); ok {
 			refs = append(refs, i)
 		}
 	}
@@ -298,8 +333,11 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 	minTokens := make([]int, len(refs))
 	remMin := 0
 	for k, i := range refs {
-		_, ref, _ := parse(run, out[i].Content)
+		_, ref, _ := parse(run, out[i])
 		data, err := p.config.Store.Get(ctx, ref)
+		if released(err) {
+			data, err = []byte(releasedNote), nil
+		}
 		if err != nil {
 			return err
 		}
@@ -318,7 +356,7 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 			}
 			left = max(left-len(text)/3, 0)
 		}
-		out[refs[k]].Content = text
+		out[refs[k]].Content, out[refs[k]].Kind = text, llm.KindNone
 	}
 	return nil
 }
@@ -370,8 +408,9 @@ func (p *Offload) ArgsSchema() string {
 }
 
 // Invoke reads offloaded evidence by alias key from rune offset, one page of
-// ReadPageRunes at a time; unknown keys and bad offsets return a successful
-// result describing the error so the model can correct its arguments.
+// ReadPageRunes at a time; unknown keys, bad offsets, and evidence already
+// released return a successful result describing the error so the model can
+// correct its arguments or call the original tool again.
 func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if input == nil || input.Args == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "evidence reader arguments required")
@@ -391,6 +430,13 @@ func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*int
 		return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
 	}
 	data, err := p.config.Store.Get(ctx, ref)
+	if released(err) {
+		b, err := json.Marshal(map[string]any{"error": "context_result released", "message": releasedNote})
+		if err != nil {
+			return nil, err
+		}
+		return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -260,10 +260,61 @@ func InputOrigin(ctx context.Context) string {
 
 type sessionIDKey struct{}
 
+// sessionBinding 是 ctx 绑定的会话。parents 从最外层起列出委派方的会话，委派方没有会话时含空串。
+type sessionBinding struct {
+	id string
+	// pending 表示 id 只是委派时生成的默认值，成员开始执行前可换成自己声明的会话。
+	pending bool
+	parents []string
+}
+
+func sessionOf(ctx context.Context) sessionBinding {
+	if ctx == nil {
+		return sessionBinding{}
+	}
+	b, _ := ctx.Value(sessionIDKey{}).(sessionBinding)
+	return b
+}
+
 // WithSessionID binds the session ID to ctx so both lower layers (such as
 // harness/env) and higher layers (tools.SessionIDFrom) observe the same session.
+// The session is independent: it drops the delegating sessions of ctx.
 func WithSessionID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, sessionIDKey{}, id)
+	return context.WithValue(ctx, sessionIDKey{}, sessionBinding{id: id})
+}
+
+// WithDelegatedSession binds id as the default session of a delegated member
+// and records the current session of ctx as its parent.
+func WithDelegatedSession(ctx context.Context, id string) context.Context {
+	parents := append(slices.Clone(sessionOf(ctx).parents), SessionID(ctx))
+	return context.WithValue(ctx, sessionIDKey{}, sessionBinding{id: id, pending: true, parents: parents})
+}
+
+// SessionPending reports whether the session of ctx is still the default bound
+// by WithDelegatedSession, which the member may replace with ClaimSession.
+func SessionPending(ctx context.Context) bool { return sessionOf(ctx).pending }
+
+// ClaimSession settles a pending session on id, keeping its parents. It returns
+// ctx unchanged when the session is not pending.
+func ClaimSession(ctx context.Context, id string) context.Context {
+	b := sessionOf(ctx)
+	if !b.pending {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionIDKey{}, sessionBinding{id: id, parents: b.parents})
+}
+
+// ParentSessions returns the sessions that delegated to the session of ctx,
+// outermost first; an entry is "" when that caller had no session.
+func ParentSessions(ctx context.Context) []string { return slices.Clone(sessionOf(ctx).parents) }
+
+// RootSession returns the outermost delegating session of ctx, or its own
+// session outside a delegation.
+func RootSession(ctx context.Context) string {
+	if parents := sessionOf(ctx).parents; len(parents) > 0 {
+		return parents[0]
+	}
+	return SessionID(ctx)
 }
 
 // SessionID returns the session ID set by WithSessionID or the bound execution
@@ -272,7 +323,7 @@ func SessionID(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	if id, _ := ctx.Value(sessionIDKey{}).(string); id != "" {
+	if id := sessionOf(ctx).id; id != "" {
 		return id
 	}
 	if view, ok := Find[interface{ SessionID() string }](ctx); ok {

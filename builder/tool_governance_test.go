@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
@@ -69,6 +70,24 @@ func TestBareToolConcurrencyNeedsConfirmation(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, agent.concurrentCalls([]ToolCall{{ID: "1", Name: "a"}, {ID: "2", Name: "b"}}))
+		})
+	}
+}
+
+// 类型化 nil 的工具与 nil 一样报配置错误；ReturnDirectTools 与 Offloads 的校验不得解引用它。
+func TestBuildRejectsTypedNilTool(t *testing.T) {
+	offload := newOffload(t, contextpolicy.OffloadConfig{Store: contextpolicy.NewMemoryStore(), MaxToolResultRunes: 3})
+	for name, spec := range map[string]Spec{
+		"只有工具": {},
+		"直接返回": {Loop: LoopConfig{ReturnDirectTools: []string{"查订单"}}},
+		"结果外置": {Context: ContextConfig{Offloads: []*contextpolicy.Offload{offload}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec.Client, spec.Tools, spec.Loop.MaxIterations = nativeModel(finalAnswer("答案")), []interfaces.Tool{(*tools.BaseTool)(nil)}, 2
+			require.NotPanics(t, func() {
+				_, err := Build(context.Background(), spec)
+				require.ErrorContains(t, err, "第 0 个工具不能为 nil")
+			})
 		})
 	}
 }

@@ -258,3 +258,14 @@ func TestObserverMetricsCountsDropsFromAsyncObserver(t *testing.T) {
 	require.EqualValues(t, 4, a.Dropped())
 	require.Equal(t, 4.0, toFloat64(m.dropped))
 }
+
+func TestObserverMetrics_ReplayedErrorIsNotTimed(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewObserverMetrics(reg)
+	require.NoError(t, err)
+	_, end := observe.Start(observe.WithObserver(context.Background(), m), observe.Event{Type: "tool", Path: "退款"})
+	end(errors.New("结果回调失败"), true)
+	require.Equal(t, 1.0, toFloat64(m.calls.WithLabelValues("tool", "退款", "error")))
+	n, _ := histogramCount(t, reg, "goagent_call_duration_seconds", map[string]string{"kind": "tool"})
+	require.Zero(t, n)
+}

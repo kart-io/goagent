@@ -241,9 +241,9 @@ flowchart TB
 
 ## 4. 回退
 
-`Rewound(session, to)` 在一次 `mutate` 中：
+`Rewound(session, to, seq)` 在一次 `mutate` 中（`seq` 是 `session.Rewind` 返回的回退事件序号）：
 
-**回退的判定**：来源 `s` 被回退，当且仅当 `s.Session == session && s.To > to`，即这一轮有任何消息被遮蔽。`rewound`（`record.go:78`）由 `s.From > to` 改为此条件，记录、派生、名称来源共用。
+**回退的判定**：来源 `s` 被回退，当且仅当 `s.Session == session && s.From < seq && s.To > to`，即这一轮有任何消息被遮蔽。`s.From < seq` 排除回退之后开始的轮次：通知失败后，会话可以先写入新轮次，再用相同参数重试。`rewound`（`record.go:78`）由 `s.From > to` 改为此条件，记录、派生、名称来源共用。
 
 原条件只看轮次起点，漏掉回退点切开轮次的情况。`session.Rewind`（`core/session/recorder.go:215`）允许 `to` 取任意序号；"重新生成回答"时 `to` 是用户消息的序号，被遮蔽的助手回复与工具结果都在同一轮里。按原条件，这一轮已写入的记录保持有效，被遮蔽回复中的事实留在记忆里，重新生成的回答还会再抽取一遍。
 
@@ -255,21 +255,22 @@ flowchart TB
    - 同一次提交在 `beforeSave` 中 `register(queueJobs)`，与 `Enqueue` 相同。键已存在于 `Jobs` 或 `DoneJobs` 时跳过。
    - 多次回退自然递归：再回退到 `to' < to` 时，补登任务产出的来源 `{From, to}` 又被切开，再补登 `{From, to'}`；回退到 `From` 之前则整轮失效，不再补登。
    - Worker 处理补登任务时照常用 `session.Active` 读取，被遮蔽的消息本来就不在 `[From, to]` 内。记录 ID 由任务键决定，重做不重复。
-4. 记录：与 G1 相同。来源被回退的有效记录改为 rewound；替代者的原因是 rewound 的 superseded 记录恢复。
+4. 记录：与 G1 相同。来源被回退的有效记录改为 rewound；已是 superseded 的也改为 rewound（保留 `SupersededBy` 与失效时间），之后退回取代者时不会复活。替代者的原因是 rewound 的 superseded 记录恢复；替代者被退回前自己又被取代时，沿 `SupersededBy` 看最终的取代者，因此以任意顺序逐轮退回结果相同。
 5. 删除 `Source` 被回退的派生与名称来源（I5）。被回退轮次的措辞因此不会留下，包括 `noop` 映射到旧记录时产生的派生。
 6. `settle`。
 7. superseded 关系的恢复（I4）：替代者属于 V 但在第 6 步之后无效，就恢复这条关系，再运行一次 `settle` 核对它自己的派生。
    - 本次调用中只发生了回退，所以"替代者在本次调用中失效"等价于"因回退而失效"。替代者此前因遗忘而失效时，它不在 V 中，不会恢复。
    - 已有同三元组的有效关系时不恢复，避免出现两条相同的有效关系（S3）。
+   - 不恢复、但它的取代者（自己也已被取代）在本次回退中删除时，把 `SupersededBy` 改指沿取代关系仍存在的下一个。否则引用悬空，之后退回最终取代者时无法恢复，逐轮退回的结果会与一次退回不同。
 8. 恢复的记录重写向量，失效的删除向量。实体改名的重新嵌入，与第 3 节相同。
 
 ## 5. 回退标记与任务丢弃
 
-- **判定范围**：`j.To > m.To`，与第 4 节的回退判定一致。Worker 在回退前读完对话、回退后才提交时，读到的可能包含被遮蔽的消息，所以切开的轮次整轮丢弃，由第 4 节第 3 步补登的任务重新学习可见部分。
+- **判定范围**：`j.From < m.Event && j.To > m.To`（`m.Event` 是回退事件序号），与第 4 节的回退判定一致。Worker 在回退前读完对话、回退后才提交时，读到的可能包含被遮蔽的消息，所以切开的轮次整轮丢弃，由第 4 节第 3 步补登的任务重新学习可见部分。
 - **为什么还需要标记**：复审建议去掉标记，只在 `Rewound` 中把 pending 任务置为 dropped。这只覆盖已登记的任务；回退发生时仍在进行、之后才登记的轮次（`TurnSeq` 早于回退，`To > to`）没有任务可置。所以两者都做：未登记的由标记在登记与提交时拦截；已登记的同样会被标记拦截，直接置为 dropped（第 4 节第 2 步）是为了让 `Job` 的状态立即可见，并计入 `DroppedJobs`。
 - **登记**：`Enqueue` 也做下面的判定。命中的标记全部满足 `m.To < j.From` 时整轮被回退，登记为 dropped；否则（有标记切开本轮）把 `To` 截到命中标记中最小的 `m.To`，键改为 `会话/From/To`，`TurnSeq` 取本次提交的 `Seq`，按截断后的任务登记。
 - **判定**：`jobBinding` 增加 `session`、`from`。`mutateOnce` 的任务核对增加两项，满足任一项就返回 `errJobStale`：
-  - 存在标记 `m`：`m.Session == j.Session && m.Seq > j.TurnSeq && j.To > m.To`。
+  - 存在标记 `m`：`m.Session == j.Session && m.Seq > j.TurnSeq && j.From < m.Event && j.To > m.To`。`m.Seq` 是记忆得知回退时的提交序号，重试时可能晚于新轮次的 `TurnSeq`，所以还要比较会话序号。
   - `j.TurnSeq < MarkerHorizon`。
 - **预检**：Worker 读取任务时先做同样的判断，免去模型调用。
 - **回收**：`Prune` 删除 `At` 超过 `InvalidRetention` 的标记，并把 `MarkerHorizon` 推进到被删除标记的最大 `Seq`。
@@ -322,7 +323,7 @@ flowchart TB
    | add | 创建新记录 | 新记录 |
    | update | 创建合并记录，`MergedFrom` 与 `Sources` 都取全部展示候选的并集（`Sources` 再加本轮，按 `(Session, From, To)` 去重）：任一展示候选的轮次被回退，合并记录随之 rewound（复审 I4）；目标 superseded；目标的派生与名称来源各追加一条指向新记录的副本，沿用原陈述、`At` 与 `Source`（B2、S2） | 新记录 |
    | invalidate | 创建新记录；目标 superseded；不转移 | 新记录 |
-   | noop | 不写 | 目标的当前版本 |
+   | noop | 不写 | 目标的当前版本；同一轮后面的 update 取代了目标时为合并后的新记录（invalidate 不转移） |
 
 4. **关系**：
    - 实体：

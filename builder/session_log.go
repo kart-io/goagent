@@ -167,7 +167,7 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 	turn := &sessionTurn{rec: rec, tools: map[string]session.ToolMeta{}, taint: a.state.TaintedBy}
 	events := rec.Events()
 	if key != "" {
-		start, err := completedSessionTurn(events, key, input, images)
+		start, err := completedSessionTurn(events, key, handleRunFrom(ctx, key), input, images)
 		if err != nil {
 			return ctx, nil, nil, err
 		}
@@ -190,7 +190,12 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				return ctx, nil, nil, err
 			}
 			// 重放期间状态从本轮开始前出发，结束后取本轮记录的状态，与原执行结束时一致。
-			turn.replayed = func() error { return a.restoreSessionState(ctx, id, events) }
+			// 日志里可能已有同一 Handle 的后续轮次，它们的状态不属于本轮。
+			ended := events
+			if i := slices.IndexFunc(events[start:], func(ev session.Event) bool { return ev.Type == constants.SessionEventTurnEnd }); i >= 0 {
+				ended = events[:start+i+1]
+			}
+			turn.replayed = func() error { return a.restoreSessionState(ctx, id, ended) }
 			history, err := turn.deriveHistory(events[:start])
 			return ctx, turn, history, err
 		}
@@ -229,6 +234,9 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			}
 			return ctx, turn, history, err
 		}
+		if err := a.backfillMemoryJob(ctx, id, events); err != nil {
+			return ctx, nil, nil, err
+		}
 		end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Aborted: true})
 		if err != nil {
 			return ctx, nil, nil, err
@@ -243,6 +251,8 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				return ctx, nil, nil, err
 			}
 		}
+	} else if err := a.backfillMemoryJob(ctx, id, events); err != nil {
+		return ctx, nil, nil, err
 	}
 	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return ctx, nil, nil, err
@@ -286,8 +296,9 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 }
 
 // completedSessionTurn 仅恢复当前最后一轮；退回或后续新轮次之后须使用新的执行键。
-func completedSessionTurn(events []session.Event, key, input string, images []llm.ImagePart) (int, error) {
-	laterTurn := false
+// 同一 Handle 在本轮之后依次执行的 Followup 轮次属于同一次运行，不算后续新轮次。
+func completedSessionTurn(events []session.Event, key string, run handleRun, input string, images []llm.ImagePart) (int, error) {
+	var later []string // 本轮之后各轮的执行键，由新到旧
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Type != constants.SessionEventTurnStart {
 			continue
@@ -297,10 +308,14 @@ func completedSessionTurn(events []session.Event, key, input string, images []ll
 			return -1, err
 		}
 		if start.ExecutionKey != key {
-			laterTurn = true
+			later = append(later, start.ExecutionKey)
 			continue
 		}
-		if start.Input != input || !slices.Equal(start.Images, images) || laterTurn {
+		foreign := false
+		for n, k := range later {
+			foreign = foreign || k != run.key(run.turn+len(later)-n)
+		}
+		if start.Input != input || !slices.Equal(start.Images, images) || foreign {
 			return -1, agentErrors.Newf(agentErrors.KindConflict, "执行键已绑定其他输入或历史轮次，须使用新的执行键")
 		}
 		for _, ev := range events[i+1:] {

@@ -77,6 +77,8 @@ type OperationPolicy struct {
 	// It applies only to ordinary failures with a known outcome; interrupted
 	// records (crash, cancellation, timeout) are rerun only after Reconcile
 	// confirms the effect did not take place or RetryInterrupted is declared.
+	// When run returns nil but its value cannot be stored as JSON, the effect
+	// has taken place, so the record fails as effect_unknown (interrupted).
 	// A failure is recorded as interrupted by cancellation or timeout when
 	// run's error wraps the context error, or when ctx has already ended as run
 	// returns, whatever run returned.
@@ -96,7 +98,13 @@ type OperationPolicy struct {
 	// that stops because an inner operation needs host attention keeps the
 	// record pending without consuming an attempt and is always re-entered, so
 	// that the host's conclusion reaches the inner record; the inner records
-	// are journaled under derived keys and replay instead of rerunning.
+	// are journaled under derived keys and replay instead of rerunning. When
+	// that re-entry is itself interrupted, a Resumable operation stays pending
+	// in the same way; any other operation may already have moved past the inner
+	// record to an effect of its own and becomes an ordinary interrupted record.
+	// A Resumable operation also stays pending when an inner operation refuses
+	// replay with ErrOperationIntentChanged: the inner records are unchanged, so
+	// re-entering with the original intent continues from them.
 	Resumable bool `json:"resumable"`
 	// RetryInterrupted allows rerunning an interrupted operation within
 	// MaxAttempts: one whose record is stuck in pending (process crash), failed
@@ -357,6 +365,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "durable: 已绑定 Journal Store 但缺少 ExecutionKey（请使用 execution.Scope.Bind 或 durable.WithExecutionKey）")
 	}
 	replayOnly, _ := ctx.Value(replayOnlyContext{}).(bool)
+	reentry := false // Resumable 的外层正从内层待处理中重入：全部效果都在内层记录里，再次中断仍可重入。
 	// 执行体的 ctx 必须在拿到锁之后从锁 ctx 派生，否则收不到租约丢失的取消。
 	childOf := func(base context.Context) context.Context {
 		if key != "" {
@@ -385,7 +394,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	inputHash := digest(string(input))
 	record, err = loadOperation(ctx, store, key, id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, journalError(ctx, err)
 	}
 	if replayOnly && (err != nil || record.Status != "completed") {
 		return nil, ErrReplayOnly
@@ -444,7 +453,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				err := saveOperation(saveCtx, store, storageID, &next)
 				cancelSave()
 				if err != nil {
-					return record, err
+					return record, journalError(context.WithoutCancel(ctx), err)
 				}
 				return &next, nil
 			}
@@ -467,14 +476,18 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		if record.Status != "waiting" && !nested {
 			record.Attempts++
 		}
+		reentry = nested && policy.Resumable
 	} else {
 		record = &OperationRecord{ID: id, Key: key, InputHash: inputHash, MaxAttempts: policy.MaxAttempts, ParentKey: parentKey}
 		record.Attempts++
 	}
 	record.Status, record.FailureKind, record.Value, record.Continuation = "pending", "ambiguous", json.RawMessage(`null`), nil
+	if reentry {
+		record.FailureKind = nestedAttentionKind
+	}
 	save := func(saveCtx context.Context) error { return saveOperation(saveCtx, store, storageID, record) }
 	if err = save(ctx); err != nil {
-		return record, err
+		return record, journalError(ctx, err)
 	}
 	// 写 pending 期间丢了租约就不能再执行副作用。
 	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
@@ -486,9 +499,18 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if len(value) == 0 {
 		value = json.RawMessage(`null`)
 	}
+	var outputErr error
 	if !json.Valid(value) {
-		value = json.RawMessage(`null`)
-		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON"))
+		value, outputErr = json.RawMessage(`null`), agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON")
+	}
+	if value, err = storedForm(value); err != nil {
+		value, outputErr = json.RawMessage(`null`), err
+	}
+	if outputErr != nil {
+		if callErr == nil {
+			outputErr = &unstorableOutput{outputErr}
+		}
+		callErr = errors.Join(callErr, outputErr)
 	}
 	next := *record
 	next.Value, next.Status, next.FailureKind = value, "completed", ""
@@ -510,8 +532,12 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				}
 			}
 		}
-	} else if errors.Is(callErr, ErrOperationAttention) && !errors.Is(callErr, ErrEffectUnknown) {
-		// 内层操作需要宿主处理：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
+	} else if (errors.Is(callErr, ErrOperationAttention) || errors.Is(callErr, ErrJournalUnavailable)) && !errors.Is(callErr, ErrEffectUnknown) {
+		// 内层操作需要宿主处理，或内层日志读写失败、结果可能没有记下：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
+		next.Status, next.FailureKind = "pending", nestedAttentionKind
+	} else if policy.Resumable && errors.Is(callErr, ErrOperationIntentChanged) && !errors.Is(callErr, ErrEffectUnknown) {
+		// 内层因意图不同拒绝回放时没有执行也没有改动记录；外层记为失败会让内层的等待与已完成步骤作废，换回原意图也无法继续。
+		// 非 Resumable 的外层可能在内层之外还有自己的副作用，仍按失败处理。
 		next.Status, next.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
 		next.Status, next.FailureKind = "failed", "execution"
@@ -525,7 +551,14 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		if errors.Is(callErr, ErrEffectUnknown) {
 			next.FailureKind = "effect_unknown"
 			// 只返回分类错误：外层据此判断是内层待处理，而不是把结果未知记到自己身上。
+			var output *unstorableOutput
+			unstorable := errors.As(callErr, &output)
 			callErr = &OperationError{ID: id, Kind: "effect_unknown", ParentKey: parentKey}
+			if unstorable {
+				callErr = errors.Join(callErr, output.error)
+			}
+		} else if reentry && next.FailureKind != "execution" {
+			next.Status, next.FailureKind = "pending", nestedAttentionKind
 		}
 	}
 	// Persist cancellation/failure evidence with a bounded independent context.
@@ -536,7 +569,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	}
 	if saveErr := saveOperation(saveCtx, store, storageID, &next); saveErr != nil {
 		// 终态落盘失败时保留此前已持久化的 pending 记录，避免调用方误认为已完成。
-		return record, errors.Join(callErr, saveErr)
+		return record, errors.Join(callErr, journalError(context.WithoutCancel(ctx), saveErr))
 	}
 	return &next, callErr
 }
@@ -601,6 +634,28 @@ func saveOperation(ctx context.Context, store Store, storageID string, record *O
 	return store.Save(ctx, storageID, &Snapshot{RunID: storageID, Version: operationVersion, Data: data})
 }
 
+// journalError 标记日志读写失败；ctx 已结束时原样返回，外层仍按取消或超时记录。
+func journalError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &journalFailure{err}
+}
+
+// journalFailure 让错误匹配 ErrJournalUnavailable，但不改变底层错误的文本与分类。
+type journalFailure struct{ error }
+
+func (e *journalFailure) Unwrap() error { return e.error }
+
+func (e *journalFailure) Is(target error) bool { return target == ErrJournalUnavailable }
+
+// unstorableOutput 表示执行体已成功返回但结果无法保存：效果已经发生，记为结果未知，而不是可按 RetryFailed 重跑的失败。
+type unstorableOutput struct{ error }
+
+func (e *unstorableOutput) Unwrap() error { return e.error }
+
+func (e *unstorableOutput) Is(target error) bool { return target == ErrEffectUnknown }
+
 func reconcileOperation(ctx context.Context, reconcile func(context.Context) (json.RawMessage, bool, error)) (value json.RawMessage, found bool, err error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -615,8 +670,17 @@ func reconcileOperation(ctx context.Context, reconcile func(context.Context) (js
 		if !json.Valid(value) {
 			return nil, false, agentErrors.Newf(agentErrors.KindInternal, "reconciled output is not JSON")
 		}
+		if value, err = storedForm(value); err != nil {
+			return nil, false, err
+		}
 	}
 	return value, found, err
+}
+
+// storedForm 返回 raw 的副本，字节与落盘后读回的一致（压缩空白、转义 <>&，键序与数字写法不变）。
+// 首次执行与恢复须看到相同字节，否则以它为输入的操作会因意图摘要不同而无法回放。
+func storedForm(raw json.RawMessage) (json.RawMessage, error) {
+	return json.Marshal(raw)
 }
 
 func invokeOperation(ctx context.Context, run func(context.Context) (json.RawMessage, error)) (value json.RawMessage, err error) {

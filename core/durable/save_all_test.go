@@ -12,6 +12,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/internal/txnlog"
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 const saveAllCrashExit = 88
@@ -111,4 +112,14 @@ func mustNewFileStore(t *testing.T, dir string) *FileStore {
 	store, err := NewFileStore(dir)
 	require.NoError(t, err)
 	return store
+}
+
+// 提交日志以 JSON 保存 ID，非法 UTF-8 会被替换成另一个 ID；须在写入前拒绝而不是写错位置。
+func TestSaveAllRejectsInvalidUTF8ID(t *testing.T) {
+	store, err := NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	err = store.SaveAll(context.Background(), Write{ID: "订单-1", Snapshot: &Snapshot{Version: "新"}}, Write{ID: "订单\xff", Snapshot: &Snapshot{Version: "新"}})
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+	_, err = store.Load(context.Background(), "订单-1")
+	require.ErrorIs(t, err, os.ErrNotExist, "拒绝时不能留下部分写入")
 }

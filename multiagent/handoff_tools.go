@@ -2,10 +2,16 @@ package multiagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
@@ -16,6 +22,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -44,11 +51,20 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // session (C5): parent conversation history is never inherited, authority is
 // narrowed to ParentScope ∩ Member.RoleScope ∩ DelegatedScope with DelegationChain
 // appended, and temporary grants/environment handles are revoked on exit or failure.
+//
+// Each call binds its own default session ID, derived from the execution key in
+// a durable call and random otherwise. A session declared by the member
+// (Identity.SessionID or its own execution.Scope) or bound in IsolateEnv with
+// tools.WithSessionID takes precedence. The session log, tool grants, tool cache
+// and events of the member therefore belong to that session, not the caller's.
+// The host removes member session logs it no longer needs.
+//
 // It returns KindInvalidConfig when a CanHandoffTo entry names no member of the set.
 //
 // The caller role and visited chain are derived from the context chain built by
 // nested HandoffTools calls, never from model arguments: the schema rejects
-// from_role, visited and max_hops. A top-level call has no caller, so
+// from_role, visited and max_hops. A delegated_scope field outside
+// interfaces.AuthorityScope is an argument error. A top-level call has no caller, so
 // CanHandoffTo does not restrict the supervising model; nested calls enforce
 // the caller's CanHandoffTo and escalate any repeated member, which bounds
 // handoff depth by the number of members. The chain is scoped to one
@@ -58,7 +74,10 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // the call returns {"output": null, "failure": FailureArtifact} so the caller
 // can choose another member or escalate; its message is errors.PublicMessage
 // of the member's error, never err.Error(). Infrastructure/wait/budget errors
-// are propagated as Go errors.
+// are propagated as Go errors, including durable.ErrOperationIntentChanged and
+// durable.ErrWaitNotResumable: both need a host fix, and another attempt by the
+// model could repeat effects the member has already committed. A member run that
+// fails with ErrHandoffEscalated is propagated too, through every outer member.
 func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	if len(members) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "members", "HandoffTools 需要至少一个成员")
@@ -110,7 +129,18 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	return out, nil
 }
 
+// delegatedScopeFields 是 delegated_scope 接受的字段，与 interfaces.AuthorityScope 的 JSON 字段一致。
+var delegatedScopeFields = []string{"allowed_tools", "denied_tools", "resource_scopes", "max_risk_level", "expires_at_unix"}
+
 func decodeHandoffPacket(targetRole string, args map[string]any) (HandoffPacket, error) {
+	// 忽略写错的字段等于不收窄权限。在这里而不在 schema 中检查：工具 schema 属于模型请求的持久意图，改动会使在途运行无法恢复。
+	if scope, ok := args["delegated_scope"].(map[string]any); ok {
+		for _, field := range slices.Sorted(maps.Keys(scope)) {
+			if !slices.Contains(delegatedScopeFields, field) {
+				return HandoffPacket{}, &tools.ArgumentError{Message: fmt.Sprintf("delegated_scope 不支持字段 %q，可用字段：%s", field, strings.Join(delegatedScopeFields, ", "))}
+			}
+		}
+	}
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return HandoffPacket{}, &tools.ArgumentError{Message: "无法编码交接参数"}
@@ -135,15 +165,19 @@ type memberOutcome struct {
 	Failure *core.FailureArtifact
 }
 
-// propagatedSentinels 列出成员失败时仍须上抛的宿主/持久基础设施信号，交给模型无从处理。
+// propagatedSentinels 列出成员失败时仍须上抛、不能交给模型处理的信号。
 var propagatedSentinels = []error{
 	durable.ErrOperationAttention,
+	durable.ErrOperationIntentChanged,
+	durable.ErrWaitNotResumable,
 	durable.ErrApprovalRequired,
+	durable.ErrJournalUnavailable,
 	durable.ErrLockUnavailable,
 	durable.ErrLeaseLost,
 	durable.ErrScopeRemoved,
 	builder.ErrAgentWaiting,
 	tools.ErrToolWorkflowWaiting,
+	ErrHandoffEscalated, // 回环须交给人或上级处理，转成失败后模型会当作可重试的限流
 }
 
 func propagates(ctx context.Context, err error) bool {
@@ -176,7 +210,7 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				childCtx, cleanup, isoErr := IsolateMember(callCtx, member.Name, member.IsolationPolicy, pkt.DelegatedScope)
+				childCtx, cleanup, isoErr := IsolateMember(withMemberSession(callCtx, member.Name), member.Name, member.IsolationPolicy, pkt.DelegatedScope)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
 				}
@@ -214,6 +248,16 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 			Close: func(context.Context) error { return nil },
 		}, nil
 	}
+}
+
+// withMemberSession 为一次委派绑定独立的默认会话。持久调用由执行键算出，恢复后不变；其余每次新建。
+func withMemberSession(ctx context.Context, member string) context.Context {
+	id := uuid.NewString()
+	if durable.HasJournal(ctx) {
+		sum := sha256.Sum256([]byte(durable.ExecutionKey(ctx) + "\x00" + member))
+		id = hex.EncodeToString(sum[:16])
+	}
+	return execscope.WithDelegatedSession(ctx, "handoff-"+id)
 }
 
 // handoffChainKey 非零大小，保证每个工具集取到不同的指针。

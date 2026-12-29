@@ -156,7 +156,15 @@ jobs:
 
       # 放在必过的 Lint 里；push 也查：归档 PR 的 CI 通过后 master 又加条目时，合并后在这里失败并挡住自动发版。
       - name: Check CHANGELOG archive
-        run: bash scripts/check_changelog_archive.sh HEAD^1
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          # push 可能一次带多个提交，须与推送前比较；新分支或强推时该提交不可用，退回第一父提交。
+          base='HEAD^1'
+          if [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+            base="$BEFORE"
+          fi
+          bash scripts/check_changelog_archive.sh "$base"
 
       - name: Set up Go
         uses: actions/setup-go@v6

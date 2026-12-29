@@ -7,6 +7,403 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`mcp/remote`、`a2a/remote`、`core/durable`、`multiagent`、`tools`、`workflow`、`harness/env`）：结果未知时不再自动重做，回滚不再写到别处
+
+- **远端调用区分“已知失败”与“结果未知”**（`mcp-06`、`a2a-02`）：MCP 工具调用、A2A 发送与取消在连接中断、网关 5xx、远端内部错误或响应无法解析时，返回包装了 `durable.ErrEffectUnknown` 的错误，持久运行记为 `effect_unknown`。此前记为普通失败，`RetryFailed` 会重发可能已生效的请求。连接未建立或被远端明确拒绝时仍可重试。
+- **MCP 续接结果未知时不再返回旧检查点**（`mcp-02`）：使用 `WithInputHandler` 时，答复已发出但结果未知，错误中不再包含 `*InputRequiredError`，避免宿主据此重复提交。发送前取消、回调失败、达到轮数上限或被明确拒绝时照旧返回。
+- **新增 `durable.ErrJournalUnavailable`**（`multiagent-02`）：操作记录读写失败时，错误匹配它，外层操作保持待处理。交接工具直接返回该错误，不再当作成员失败交给模型，避免模型换新键重复委派。
+- **取消时保留已成功的工具结果**（`tools-01`）：配置了 `Pipeline` 时，工具成功但调用已被取消或超时，结果仍经过 PostHook 并写入回执与记录，恢复时回放。调用仍返回 context 错误，最多多等 5 秒。
+- **并行节点保留已成功的分支**（`workflow-01`）：兄弟失败使完成条件不可达时，已成功的分支结果会保存，下一次尝试不再重跑。
+- **`Checkpointed.Revert` 拒绝被改道的路径**（`harness-01`）：文件或其父目录后来被换成符号链接时，报错并保留记录，其余文件照常回滚。此前会改写或删除链接指向的其他文件。
+
+升级须知：
+
+- 非只读的 MCP/A2A 工具设了 `RetryFailed` 时，断线后会停在 `durable.ErrOperationAttention`，须核对后用 `tools.WithReconciliation` 定案。确认远端幂等的，用 `MetadataOverrides` 的 `DurablePolicy.RetryInterrupted` 允许重试。宿主确认 `ReadOnly` 的工具默认仍自动重试。
+- 依赖错误中的 `*InputRequiredError` 重试 MCP 续接的宿主，取不到它时须先向远端核对。
+- 操作记录与检查点格式不变；升级前已记为普通失败的调用不追溯。
+
+### 破坏性变更（`multiagent`、`builder`、`builder/contextpolicy`、`tools/http`、`tools/policy`、`management`、`memory`）：会话、证据与凭据不再串用
+
+- **每次交接使用独立的成员会话**（`multiagent-r2-01`）：`HandoffTools` 为每次委派绑定自己的会话 ID，持久运行中恢复时不变。此前成员沿用父会话 ID，多次委派会互相看到历史，成员自设的 `Identity.SessionID` 则报冲突；现在可以自设。共享记忆的写入限制随委派传给成员。
+- **嵌套 Agent 不再共用外层的临时卸载作用域**（`builder-r2-03`）：非持久执行时，内层结束会释放外层仍在使用的证据。持久执行键与 `WithResultScope` 指定的作用域照旧沿用。
+- **卸载引用改由 `llm.KindContextResult` 识别**（`builder-contextpolicy-03`）：此前按正文识别，工具输出可仿造引用，读到或改写其他证据。
+- **工具内用 `Start` 运行的子 Agent 不再继承父 Agent 的历史**（`builder-r2-01`）。
+- **API 工具不再保存 cookie**（`tools-sub-17`）：此前各会话共用一个 cookie jar，一个会话的登录态会带到另一个会话。
+- **带路径的拒绝、询问规则现在生效**（`tools-sub-01`）：如规则写 `/usr/bin/git push`。此前只比较命令的文件名，这类规则永不命中。
+- **管理会话的 fork 限时等待锁**（`management-01`）：有任务在运行时返回 `ErrManagementBusy`；取锁超过 `PersistTimeout` 时返回 `ErrLockUnavailable`。此前会一直占住工作协程。
+
+升级须知：
+
+- 交接成员的工厂须每次返回新 Agent；复用未设 `Identity.SessionID` 的实例，第二次委派会报会话冲突。
+- 父会话批准过的会话级授权不再适用于成员；观测、缓存、溢写结果与 A2A `contextId` 改按成员会话区分。
+- 配置了会话日志时，每次委派新增一个会话（前缀 `handoff-`），由宿主清理。
+- 需要 cookie 的接口用 `WithHeader("Cookie", …)` 显式设置。
+- 旧日志里的卸载引用没有类型标记，恢复后不再识别；升级前先让使用结果卸载的运行结束。
+
+### 破坏性变更（`media/image`、`builder`、`builder/contextpolicy`、`core/durable`、`core/session`、`memory`、`tools`、`a2a/remote`、`mcp/remote`、`llm`、`management`）：长对话不丢内容，恢复与首次执行一致
+
+- **Google 生图改用 `generateContent`**（`media-06`）：Imagen 的 `:predict` 接口已关停。常量 `ImagenDefaultModel` 改为 `GeminiImageDefaultModel`；`Count` 大于 1 时逐次请求。
+- **`gpt-image` 系列不再发送 `response_format`**（`media-01`）：该系列不接受此参数，此前请求必失败。
+- **PreStep 之前先把原文写入会话日志**（`builder-contextpolicy-02`）：此前刚返回的工具结果可能只以摘要形式入日志。压缩也不再压掉模型还没读过的工具结果，如工具执行期间收到 Steer。
+- **轮次结束时，卸载引用换回原文**（`builder-contextpolicy-01`）：此前会话历史只留引用，证据随执行释放后，下一轮读取或最后一次请求会失败。证据已释放时改为返回说明，不再中止执行。
+- **请求预算保留整轮消息**（`builder-contextpolicy-04`）：此前 Steer 或空回答重问后，本轮问题与工具结果可能被裁掉。`RequestBudgetInput` 新增 `TurnMessages`，零值为原行为。
+- **改写会话历史时，新消息记为独立事件**（`core-session-01`）：此前只写进 `history/rewrite`，再次压缩后 `recall_history` 取不回。
+- **带会话日志的持久 `Followup` 可用原执行键恢复**（`builder-r2-02`）：此前报会话冲突。
+- **持久步骤首次返回落盘形式的 JSON**（`core-durable-01`）：空白压缩、`<>&` 转义，键序与数字写法不变。此前与恢复时的字节不同，下游可能报意图变化。
+- **已完成的工具调用回放时不再比对 `MaxAttempts`**（`tools-02`）：此前经替代工具完成的调用无法回放。
+- **A2A 持久发送恢复时不再查询远端任务归属**（`a2a-01`）：此前远端清理任务后，已完成的发送无法恢复。
+- **大整数保留原文**（`tools-sub-02`、`llm-08`、`mcp-01`）：HTTP 工具响应、DeepSeek 正文工具调用、MCP 恢复输入中超过 2^53 的整数不再舍入。新增 `toolargs.ParseValue`。
+- **记忆抽取任务失败后按间隔重试**（`memory-02`）：从 1 秒起翻倍，最多 5 分钟，时间记在新字段 `Job.RetryAt`。此前故障几秒内就用完次数。
+- **一次退回多轮时恢复最早的记录与关系**（`memory-01`）：此前连续取代的记录都不恢复。
+- **遗忘后不再有写入的命名空间也按时擦除**（`memory-r2-02`）：由 `Maintain` 在 `EraseWithin` 到期后压缩。此前旧内容会一直留在基础快照中。
+- **图构建失败可以重试**（`management-sub-01`）：此前被当作已执行。
+
+升级须知：
+
+- 升级前跑完未完成的持久运行。旧版本记录的带会话日志的轮次，用新版本恢复或重放可能报历史不一致或意图变化。
+- 脱敏不能依赖 PreStep，须在工具返回前处理。使用结果卸载时，会话日志会随轮次记录原文，体积变大。
+- 使用 Google 生图时，把模型换成 Gemini 图像模型。
+- 依赖会话日志事件顺序或序号的宿主须核对：消息事件会出现在 `history/rewrite` 之前或之后，不再只在其中。
+- 直接循环调用 `ProcessPending` 的宿主，须等到 `RetryAt` 才能取到失败的任务。
+- 对 HTTP 工具响应中的数字做 `float64` 断言的宿主，须同时处理 `json.Number`。
+- 自行实现 `durable.Store` 的宿主须重跑 `storetest`：现在要求保留 JSON 的键序与数字写法。
+
+### 破坏性变更（`llm`、`codec`、`media/image`）：残缺、被拒与越界的结果不再当作成功
+
+- **残缺工具调用改为错误**（`llm-r2-07`）：OpenAI 兼容端点与 DeepSeek 因 `length` 或 `content_filter` 中断且已有工具调用时，终止块带 `Error`，不再带 `ToolCalls`。纯文本回复不变。
+- **模型拒答返回错误**（`llm-r2-05`）：OpenAI 兼容端点返回 `refusal` 时得到 `KindRejected`，此前是成功的空回答。
+- **取消后的流读取返回错误**（`llm-04`）：`ReadAll`、`ReadChunks`、`CollectDeltas` 在流因 ctx 结束而关闭时返回 ctx 错误及已读内容，此前可能返回成功。
+- **空向量报错**（`llm-r2-11`）：OpenAI 兼容端点与 DeepSeek 返回空向量时不再当作成功。
+- **自定义请求头不随跨主机重定向发出**（`llm-r2-03`）：OpenAI 兼容端点、DeepSeek、Anthropic 的 `WithCustomHeaders` 只发往配置的主机及其子域名。此前网关令牌会发给跳转后的主机。
+- **`codec.Convert` 更严格**（`codec-01`、`codec-02`）：整数越界报错，不再回绕；没有 json 名的嵌入结构体字段会被赋值，不再丢弃。
+- **YAML 解码更严格**（`codec-04`、`codec-06`）：非 UTF-8 的 `!!binary` 与经别名重复的键报错。
+- **生图失败可分类**（`media-r2-02`）：HTTP 失败返回 `*llm.ProviderError`，MiniMax 业务码映射为错误类别，可识别限流与暂时不可用。
+
+升级须知：
+
+- 网关会跳转到其他主机且依赖自定义头的，把 `WithBaseURL` 直接设为最终地址。
+- 按错误文本匹配生图失败的宿主，改用 `errors.As` 取 `*llm.ProviderError` 或用 `errors.KindOf`。
+
+### 修复（`llm`、`codec`、`media/image`）
+
+- **断流与超时可重试**：拨号超时、HTTP 客户端超时不再当作取消（含 DeepSeek 向量请求经自定义或共享传输层时偶发的误判）；Anthropic 流在结束原因之前断开时归为可重试的断流。启用了 `RetryTransient` 或 `WithEmbeddingRetries` 的宿主会看到重试（`llm-r2-01`、`llm-r2-04`）。
+- **模型调用**：Gemini 中断的末帧保留文本与结束原因；DeepSeek 收到非 SSE 响应时报告真实原因，`Embed` 接受带尾斜杠的 BaseURL；`ListModels` 失败返回 `*llm.ProviderError`（`llm-r2-08`、`10`、`12`，`llm-11`）。
+- **生图**：空图片与超限响应明确报错，错误正文不再截断半个字符，Google 密钥不随跨主机重定向发出（`media-02`、`03`、`04`、`05`）。
+- **JSON**：`UseNumber` 写入已有指针，`DecodeNext` 保留调用方的解码钩子，`Strict` 能读回 `,string` 时长与时长键（`codec-12`、`07`、`08`）。
+- **YAML**：锚点与别名键不再改变值或泄漏内部标记，下溢数字保留原文，`12:30:45` 这类字符串输出时加引号（`codec-03`、`05`、`10`，`codec-r2-07`）。
+- **`codec.Convert`**：对 map 指针与 `map[any]any` 同样跳过 `json:"-"` 字段（`codec-11`）。
+
+### 破坏性变更（`core/durable`、`core/session`、`core/taskspace`、`core/budget`、`core/middleware`、`core`）：含糊的标识与配置直接报错
+
+- **输出无法保存时记为结果未知**（`core-durable-r2-02`）：操作已成功但输出不能编码为 JSON 时，返回 `durable.ErrOperationAttention` 并记 `effect_unknown`，不再被 `RetryFailed` 重做。
+- **拒绝含非法 UTF-8 的标识**（`core-durable-r2-05`、`core-session-03`、`core-taskspace-r2-03`、`core-budget-04`）：快照 ID、会话 ID、`WriteKey`，以及持久预算的 `RootKey`、池键、预留键、工具键和 Agent 归属。此前不同的标识会被存成同一个，造成串写或绕过限额。
+- **`leasestore.New` 拒绝过短的租期**（`core-durable-03`）：租期须容纳一次等满 `OpTimeout` 的续约。
+- **任务工作区键拒绝全部控制字符**（`core-taskspace-03`）：包括 U+0080 至 U+009F。
+- **首次写入中断的会话视为不存在**（`core-session-07`）：`Read` 返回 `ErrSessionNotFound`，`List` 不列出，可以作为 `Fork` 目标。
+- **`WriteOpenAI` 导出图片**（`core-session-10`）：输出 `image_url` 内容块；图片只有 `Ref` 而没有 URL 时返回 `KindInvalidInput`。
+- **中间件链先拒绝空请求**（`core-r2-05`）：不运行任何中间件即返回 `KindInvalidInput`，此前内置中间件会 panic。
+- **`FromChannel` 不再产出增量事件块**（`core-02`）。
+
+升级须知：
+
+- 使用 `leasestore` 时，若启动报租期配置错误，加长 `LeaseTTL`，或缩短 `OpTimeout`、`RenewInterval`。
+- 标识来自外部字节流时，先转成合法 UTF-8 再传入。
+- 自行实现会话 Store 的宿主须重跑 `sessiontest`，它新增了非法 UTF-8 会话 ID 的用例。
+- 依赖 `RetryFailed` 重做“输出无法编码”的操作时，改为核对副作用后定案。
+
+### 修复（`core` 及子包）
+
+- `Resumable` 的外层操作恢复途中再次中断后，仍可继续恢复（`core-durable-02`）。
+- 保存执行意图时丢失租约，不再执行该步骤（`core-durable-r2-03`）；读取快照时的前滚不再与删除作用域冲突（`core-durable-S1`）。
+- 会话与持久快照共用目录时，不再丢失对方已提交的数据（`core-session-05`）。
+- 会话快照损坏时持续报错，不再返回旧内容（`core-session-02`）；并发删除不再使 `List` 失败（`core-session-04`）；与写入并发的读取不再返回拼接出的事件（`core-session-r2-06`）。
+- 改写会话历史保留工具统计（`core-session-06`），不再重复或丢失消息（`core-session-09`）；含非法 UTF-8 的系统提示词不再重复写入（`core-session-08`）。
+- 任务工作区不再把对方的写入当成自己的成功（`core-taskspace-01`）；`MaxEntries` 不计系统键（`core-taskspace-02`）。
+- 等待预算锁时响应取消与超时（`core-budget-01`）；租约丢失时返回 `durable.ErrLeaseLost`（`core-budget-r2-05`）；`Bind` 遵循执行作用域的时钟（`core-budget-03`）；Store 包装器内含 map 时不再 panic（`core-budget-05`）。
+- 机械状态单元的复制保留大整数、未导出字段与原类型（`core-01`）。
+- 日志中间件脱敏错误中的每个 URL（`core-05`）；响应被替换时计时仍有记录（`core-r2-06`）。
+- 事件日志使用事件发生时间（`core-04`）；未启用追踪时不再把自身记为父 span（`core-03`）；空路径不再带尾部斜杠（`core-r2-08`）。
+
+### 破坏性变更（`tools`、`tools/compute`、`tools/http`、`tools/policy`、`tools/shell`、`tools/search`）：工具行为与声明一致
+
+- **并发调用不再覆盖不可变单元**（`tools-05`）：产出不可变单元的调用在同一会话内串行，后到的在执行前被拒绝。此前会先产生副作用再报错，恢复时也一直失败。只在同一个 `Dispatcher` 内有效，多个 `Dispatcher` 共用同一机械状态时仍可能争用。
+- **替代调用使用目标工具的超时**（`tools-06`）：此前沿用被替换工具的截止时间，目标声明的超时不生效。
+- **已完成的调用回放时不受自定义 `Validate` 影响**（`tools-r2-05`）：如删除文件后，校验因文件不存在而失败，此前无法恢复。
+- **宿主覆盖持久策略时保留 `Resumable`**（`tools-r2-04`）：此前覆盖重试次数会让子流程的等待无法恢复。
+- **宿主确认已生效时补记输出单元**（`tools-04`）：仅限工具能取回真实结果时。
+- **根预算有截止时间时，`OnResult` 的 ctx 保留本次调用的值**（`tools-08`）：此前回调内子 Dispatcher 的结果会静默丢失，重入检查失效。
+- **撤销损坏的授权记录后，审批中的授权不再写回**（`tools` 存疑-1）。
+- **由结构体生成的 Schema 平铺匿名嵌入字段，`any` 字段不限类型**（`tools-07`、`tools-10`）：此前按 Schema 传入的嵌入字段会静默变成零值。
+- **未设 Schema 的 `FunctionToolBuilder` 工具可以注册**（`tools-r2-09`）。
+- **`InputValidator` 接受合法的 Schema 与取值**（`tools-09`）：联合类型、大写 UUID、非 HTTP 的 URI、未声明的必填项、无符号整数等。
+- **计算器对溢出、无定义和空格隔开的数字返回错误**（`tools-sub-05`、`tools-sub-10`）：此前返回 `Inf`、`NaN` 或拼出的数。
+- **高级计算器只提供 `CalculatorOperations` 开放的操作**（`tools-sub-04`）。
+- **HTTP 工具收紧请求参数**（`tools-sub-03`、`tools-sub-07`、`tools-sub-09`、`tools-sub-r2-14`）：拒绝模型指定的 `Host` 与非字符串请求头值；保留模型指定的 JSON 类 `Content-Type`；`timeout` 支持小数。
+- **非公网检查拒绝带 zone 的内网地址与 `fec0::/10`**（`tools-sub-r2-05`、`tools-sub` 存疑-1）。
+- **权限策略对无法判断的命令不再比 `Default` 更宽松**（`tools-sub-r2-06`）：`Default` 为 `Deny` 时仍拒绝。
+- **聚合搜索结果稳定**（`tools-sub-11`、`tools-sub-12`、`tools-sub-r2-08`）：同分按引擎配置顺序；只在全部引擎出错时失败；无 URL 的结果不再合并。
+- **工作区写入遇到租约丢失或作用域删除时返回错误**（`tools-sub-15`）；无效键在崩溃恢复后得到拒绝，不再一直报错（`tools-sub-08`）。
+- **Shell 工具在命令未启动时 `exit_code` 为 -1**（`tools-sub-14`）；相对根目录也接受目录内的绝对 `work_dir`（`tools-sub-r2-18`）。
+- **修复极端指数占用大量 CPU**（`tools-sub-06`）、**并发清理落盘文件中止**（`tools-sub-13`）、**含非法 UTF-8 的参数命中他人缓存**（`tools-sub-16`）与**缓存中间件遇 nil 输入 panic**（`tools-sub-r2-19`）。
+
+升级须知：
+
+- 零值 `CalculatorOperations{}` 只剩 sin、cos、tan、log、ln；需要的操作须逐项开启。
+- 需要自定义 `Host` 的宿主用 `WithHeader` 设置。
+- 被替换工具的超时不再约束替代工具；需要限时的，在替代工具或 `DispatchConfig.Timeout` 上声明。
+- 声明了 `ConcurrentSafe` 且产出不可变单元的工具，同一会话内不再并行执行。
+- 以 `exit_code == 0` 判断命令成功的代码不受影响；依赖“未启动为 0”的须改。
+- 持久记录与授权记录的格式不变。
+
+### 破坏性变更（`multiagent`、`a2a/remote`）：交接失败与权限字段写错时不再含糊
+
+行为变化：
+
+- **交接工具上抛更多错误**（`multiagent-01`、`multiagent-r2-04`、`multiagent-r2-07`）：`durable.ErrOperationIntentChanged`、`durable.ErrWaitNotResumable` 与 `ErrHandoffEscalated` 直接返回，不再作为成员失败交给模型。
+- **交接工具拒绝 `delegated_scope` 的未知字段**（`multiagent-04`）：返回参数错误。此前忽略写错的字段，成员得不到预期的权限限制。
+- **A2A 任务不存在时返回 `not_found`**（`a2a-r2-03`）：此前为 `internal`，可据此判断他人的任务是否存在。
+
+升级须知：
+
+- 叠加使用 `IsolatedStep` 时，`RevokeGrants` 回调收到的委托链末尾多了本节点名；按委托链匹配授权的宿主须核对。
+- `IsolateEnv` 失败时也会调用 `RevokeGrants`，回调须能处理环境未建成的情况。
+- 自行处理 `ErrHandoffEscalated` 的宿主须在顶层调用处接收。
+
+### 修复（`errors`、`interfaces`、`internal/snapshot`、`revision`、`mcp/remote`、`a2a/remote`、`workflow`、`multiagent`）
+
+- **地址脱敏覆盖更多写法**（`errors-01`、`errors-02`、`errors-04`、`errors-r2-02`）：`RedactURL` 正确处理含逗号、邮箱、引号与空格的地址和 DSN。此前部分密码或 query 会留在输出中。
+- **`RedactURLError` 脱敏整棵错误树**（`errors-03`、`errors-r2-04`、`errors-r2-05`、`errors-r2-10`）：包括嵌套的 `*url.Error`、`errors.Join` 的各分支、`*Error.Message` 与 URL 解析错误，并保留 Kind 与其他分支。
+- **分类器识别指向 nil 嵌入值的指针**（`errors-r2-09`）：此前会误判或 panic。
+- **`Document.Clone` 复制嵌套元数据**（`interfaces-02`）。
+- **复制大块字节数据不再放大内存**（`internal-02`）：此前复制 1 MB 约分配 259 MB。
+- **快照协议支持值接收者**（`internal-r2-04`）：嵌入的 nil 协议字段返回错误，不再 panic。
+- **归档目录新建后同步父目录**（`revision-01`）：避免掉电后丢失整个归档。
+- **Agent Card 接口列表含 null 时不再崩溃**（`a2a-03`）。
+- **远端 MCP 返回空输入请求时不再 panic**（`mcp-04`）：改为返回 `durable.ErrEffectUnknown`。
+- **MCP 的 nil 参数按空对象发送**（`mcp` 空参数）：此前发出 `null`，TypeScript SDK 的服务端会拒绝。
+- **MCP 错误没有文本时给出说明**（`mcp-05`）：取内嵌资源文本或结构化内容。
+- **取消前已完成的图节点结果会保存**（`workflow-05`、`multiagent-r2-02`）：恢复时不再重跑 `AddRunnable` 与 `IsolatedStep` 节点。经 `core.StreamRunnable` 运行的节点除外，包括 `AgentStep`。
+- **无键续跑回应中断不再消耗 `MaxNodeAttempts`**（`workflow-04`）。
+- **持久图的两处 panic 改为返回错误**（`workflow-07`、`workflow-r2-07`）：nil `*DurableGraph`，以及 `Snapshot` 中的宿主解码 panic。
+- **`IsolatedStep` 只吊销本节点的授权**（`multiagent-03`）：此前叠加使用时会撤销父级与兄弟节点的授权。
+- **吊销授权与环境清理各自限时**（`multiagent-05`、`multiagent-r2-05`）：`IsolateEnv` 失败时也会吊销。
+- **`AgentStep` 的节点可以声明自己的会话**（`multiagent-r2-03`）：在 `Identity.SessionID` 中设置，此前报会话冲突。
+
+### 破坏性变更（`harness/env`、`plugin`、`skills`、`execution`、`evaluation`）：执行失败如实返回，宿主设置优先
+
+行为变化：
+
+- **docker 自身失败时返回错误**（`harness-06`、`harness-10`）：镜像拉取失败、网络不存在、守护进程失联等情况此前记为命令的退出码。退出码现在取自容器状态，命令输出不再影响它。
+- **DockerExecutor 用 `Argv[0]` 覆盖镜像的 ENTRYPOINT**（`harness-07`）：此前命令会作为参数传给镜像自带的入口程序。
+- **删除容器时一并删除匿名卷，删除失败返回含容器名的错误**（`harness-08`、`harness-15`）：命令已正常结束时，`Result` 仍然有效。
+- **工作目录不存在或不是目录时返回错误**（`harness-09`）：此前 docker 会在工作区里创建该目录。
+- **读过的文件被移走或删除后，写入返回 `ErrStale`**（`harness-r2-12`）：此前会重新创建。
+- **`LocalFS.Walk` 的起点不存在或不可读时返回错误**（`harness-12`）：此前当作空目录。
+- **Compose 中宿主的钩子优先于插件**（`plugin-01`、`plugin-02`）：恢复与停止钩子由宿主先决定，请求与回复钩子由宿主最后处理。插件的 `Priority` 只在插件之间有效。PreStep、ToolFilter 的顺序不变。
+- **宿主的同名提示词片段与上下文取代插件的**（`plugin-r2-02`）：此前两段都会发给模型。
+- **SKILL.md 是悬空链接时，发现返回错误**（`skills-02`）：此前跳过该目录，后面来源的同名技能会顶替它。
+- **`DiscoverFS` 的来源标签原样写入 `Metadata.Source`**（`skills-05`）：可以使用 `embed://builtin` 这类 URL。
+- **`ReadReference` 读取 `SKILL.md` 时返回发现时的原文**（`skills-r2-05`）：与 `Digest` 一致。
+- **Scope 配置的 `UsageHook` 覆盖外层 ctx 的钩子**（`execution-r2-01`）：此前外层已绑定或已清除时，Scope 的钩子静默失效。
+- **评测 `Meter` 保留请求使用的输出上限字段**（`evaluation-02`）：请求带 `max_completion_tokens` 时写回同一字段，不补写温度，推理模型可以评测。
+
+升级须知：
+
+- 容器不再带 `--rm`，由执行器删除。宿主进程崩溃时，已退出的容器会残留，按 `goagent-env-` 前缀清理。
+- 依赖镜像 ENTRYPOINT 的宿主，须把入口程序写进 `Argv`。
+- 宿主的恢复钩子先作决定后，插件的同类钩子不再被询问，仅作观察用的插件钩子可能收不到回调。
+- 插件与宿主钩子改写同一请求字段时，最终请求可能变化；升级前先让使用这类插件的在途持久运行结束。
+- `DiscoverFS` 的标签不再清理，`./技能` 会原样出现在 `Source` 中。
+- 评测端点收到 `max_completion_tokens` 时须支持该字段，否则输出上限不生效。此前 `Meter` 会改写成 `max_tokens`。
+
+### 修复（`harness/env`、`plugin`、`skills`、`execution`、`evaluation`）
+
+- **回滚**：写入发布后才报错时保留记录（`harness-03`）；原文件位置变成目录后仍可回滚（`harness-05`）；经链接改过目标再删链接时，恢复首次修改前的内容（`harness-r2-13`）；可以删除悬空、指向外部或目录的链接（`harness-11`）。
+- **路径解析**：大小写不敏感的卷上，同一文件只用一把写入锁和一条回滚记录（`harness-04`）；目录在解析中途消失时不再无限重试（`harness-02`）；`Observed.Forget` 接受非规范路径（`harness-r2-11`）。
+- **新增 `Checkpointed.ForgetSession`**（`harness-14`）：接受改动并释放保存的原始内容。
+- **插件合成**：不再改写宿主的 `ToolOverrides`、`Metadata`（`plugin-04`）；带类型的 nil 工具或中间件返回校验错误，不再 panic（`plugin-05`）；恢复钩子被移除的插件不再影响 `MaxRecoveries`（`plugin-03`）。
+- **技能发现**：命名管道不再使 `DiscoverFS` 阻塞（`skills-01`）；目录分批返回时不再漏掉技能（`skills-04`）；调整 `MaxFileBytes` 不再改变 frontmatter 展开的基础上限（`skills-03`）。
+- **`NewScope` 一次报告全部配置错误**（`execution-r2-03`）。
+- **评测**：`BudgetClient` 的温度 0 生效（`evaluation-01`）；用量在转发前入账（`evaluation-03`）；标准答案的首尾空白不再导致误判（`evaluation-04`）；大整数原样转发（`evaluation-r2-04`）；计入缓存与推理 Token（`evaluation-r2-05`）；`goagent_dirty` 不再受自身输出影响（`evaluation-r2-06`）；框架对比在超时或输出无效时保留失败记录（`evaluation-05`）；Linux 上的 `peak_rss_bytes` 换算为字节（`evaluation-r2-08`）。
+
+### 破坏性变更（`builder`、`builder/contextpolicy`）：预算计入图片，不完整的摘要不再采用
+
+行为变化：
+
+- **请求预算计入图片**（`builder-contextpolicy-07`）：`RequestBudget` 按 `constants.DefaultImageTokens` 计每张会发送的图片。此前图片不占预算，请求可能超限。
+- **不完整的压缩摘要不再采用**（`builder-contextpolicy-06`）：摘要因长度或内容过滤中断时，改写省略说明。
+- **压缩记账失败会返回错误**（`builder-contextpolicy-r2-13`）：预算预留或用量登记失败，此前当作摘要失败处理，账本少记而无人知晓。
+- **上一轮的长期记忆任务会补登**（`builder-02`）：登记失败或进程提前退出时，下一轮开始前按同一任务键再登记。只补 24 小时内结束的最近一轮，补登失败只记警告。
+- **释放外置结果的临时作用域失败时，不再丢弃已完成的答案**（`builder-04`）：只记警告日志。
+- **FailOpen 钩子出错时丢弃其返回值**（`builder-r2-05`）：适用于 `TurnStopping` 与 `RequestError`。此前仍会按随错误返回的内容续跑或重试。
+- **`recall_history` 返回工具调用**（`builder-contextpolicy-09`）：结果新增 `tool_calls`，关键词也匹配调用名与参数。
+
+升级须知：
+
+- 带图且超出 `RequestBudget` 的在途持久运行，升级后裁剪结果可能不同，恢复时会报意图冲突；升级前先让它们结束。
+- 自定义 `RequestBudgetConfig.Estimate` 已计入图片的，请去掉这部分，避免重复计算。
+- 自定义 `LongTermMemory` 的 `EnqueueTurn` 须按 `Key` 幂等，否则重建 Agent 后可能重复抽取上一轮。
+
+### 修复（`builder`、`builder/contextpolicy`）
+
+- **并发工具批次失败或等待时，`error` 事件的 `Tool` 是真正失败或等待的工具**（`builder-01`）。
+- **收到 `done` 或 `error` 事件后可立即发起下一次执行**（`builder-03`）：此前偶发 `KindConflict`。
+- **`Redirect` 保留的文本不再混入重试作废的片段**（`builder-r2-04`）。
+- **`RequestError` 替换消息或客户端前先登记失败尝试的用量**（`builder-r2-08`）：登记失败即停止。
+- **带类型的 nil 工具、不可比较的会话存储类型不再使 `Build` panic**（`builder-05`、`builder-r2-13`）：返回配置错误。
+- **构建后修改 `ModelCache`、`TurnMigration` 不再影响已有 Agent**（`builder-06`）。
+- **模型跨轮复用工具调用 ID 时，外置结果不再因冲突中止**（`builder-contextpolicy-05`）。
+- **压缩删掉旧引用后，新的外置别名不再与旧别名重复**（`builder-contextpolicy-r2-04`）：宿主提供作用域、又在新进程仅凭压缩后的对话重建时除外。
+- **摘要的附注与分隔标记**（`builder-contextpolicy-08`、`r2-08`、`r2-10`）：自定义标记、正文自带的标记、由重复字符组成的标记都能正确处理，压缩不再累积附注或丢内容。
+
+### 破坏性变更（`memory`、`memory/memeval`、`memory/memorytest`、`cache`、`store/memory`）：退回的内容不再复活，索引修补不再丢失
+
+行为变化：
+
+- **退回会话时，已被取代的记录也记为 `rewound`**（`memory-r2-05`）：保留 `SupersededBy`。此前先退回中间的会话、再退回后面的会话，会使已退回的内容重新生效。
+- **单个对象无法嵌入时，`Reindex` 继续处理其余对象**（`memory-05`）：最后返回合并的错误，带对象 ID。预算、权限、配置与可重试的错误仍立即停止。
+- **`Maintain` 修补索引失败时保留登记**（`memory-r2-04`）：下一轮重做。此前失败后不再修补。
+- **缓存键生成拒绝非法 UTF-8 的参数**（`cache-r2-02`）：返回 `KindInvalidInput`。此前不同参数可能得到同一个键。
+- **内存存储的多字段过滤要求字段存在**（`store-r2-01`）：此前缺少该字段的条目会匹配值为 nil 的条件。
+- **评测拒绝重名的方案**（`memory-sub-04`）：`Runner.Run` 返回 `KindInvalidInput`；汇总与比较按对话和题目 ID 区分题目。
+- **评测的证据召回先按题平均**（`memory-sub-r2-06`、`memory-sub-r2-07`）：新增 `Row.EvidenceQuestions`；没有可计入的题目时报告显示 `-`。
+- **`memorytest.RunIndex` 新增用例**（`memory-sub-r2-04`）：先过滤再截断、命名空间隔离、负余弦。
+
+升级须知：
+
+- 持续无法嵌入的对象会使每轮维护重试一次并返回错误，按错误中的对象 ID 处理。
+- 自定义 `Index` 可能不通过新用例，升级后先运行 `memorytest.RunIndex`。
+- 证据召回、抽样名额与 LOCOMO 证据解析都有更正，新旧评测结果不能直接比较。
+- 升级前已退回的记录不追溯改标。
+
+### 修复（`memory`、`memory/memeval`、`cache`、`store/memory`）
+
+- **压缩期间删除或遗忘的内容按 `EraseWithin` 擦除**（`memory-r2-03`）：此前会留在新的基础快照中，且没有登记。
+- **预算池冻结时 `Memory.Run` 不再空转**（`memory-r2-07`）。
+- **同一轮中先判重、后合并的记忆不再丢失关系**（`memory-r2-08`）。
+- **记忆模型修正 JSON 时不再混入上一次回复的字段**（`memory-r2-09`）。
+- **原名被遗忘的实体不再吸收之后出现的同名对象**（`memory-r2-10`）。
+- **评测灌入在任务丢弃或没有进展时报错**（`memory-sub-r2-01` 至 `03`）：此前会一直循环，或漏掉重复会话 ID 的内容。
+- **评测的抽样、LOCOMO 证据解析、原文基线依据与取消时的错误**（`memory-sub-05`、`memory-sub-r2-05`、`08`、`09`）。
+- **`SimpleCache` 并发写入时不超过上限，也不多淘汰**（`cache-r2-03`）；惰性模式读取时也回收到期条目（`cache-r2-04`）。
+- **内存存储的时间戳先后与提交顺序一致**（`store-r2-02`）。
+
+### 破坏性变更（`management` 及其子包）：暂时故障不再误判任务，attention 任务不能绕过核对
+
+行为变化：
+
+- **attention 任务拒绝旧等待点的续跑与审批**（`management-r2-02`）：`ResumeTask`（带等待点）与 `DecideApproval` 返回 `ErrManagementConflict`，已排队的这类命令转为 `conflict`。此前会绕过核对重新执行。
+- **来源会话在分叉停于 attention 时不能删除**（`management-07`）：`DeleteSession` 返回 `ErrManagementConflict`。
+- **归档修订在保存与发布时检查能否构建**（`management-sub-08`）：技能超过 2000 个，或任一级文件名、目录名超过 255 字节，返回 `ErrManagementInvalid`。
+- **保存版本的 HTTP 响应不再带 `Location`**（`management-sub-07`）：该地址从来没有对应的读取接口。
+- **`storetest` 检查更严**（`management-sub-04`）：`RunListConformance` 增加过滤条件、时间边界、可见范围与错误类型检查；`RunInsertConformance` 增加 CAS、Delete 的修订比较与 `ErrManagementNotFound` 检查。
+
+升级须知：
+
+- 已发布且超出上述归档限制的修订，任务启动时由反复重试改为 `implementation_missing` 阻塞；需发布新修订。macOS 上按字符计长的非 ASCII 长文件名原可构建，现在按字节计也会被拒绝。
+- 自定义 `management.Store` 升级后，一致性套件可能出现新的失败，应修正 Store。
+- 持久格式、哈希输入与默认鉴权、审批要求不变。
+
+### 修复（`management` 及其子包）
+
+- **暂时故障改为重试**（`management-04`、`management-05`、`management-r2-05`、`management-02`、`management-sub-r2-03`）：运行开始前读日志、取锁、构建失败，保存结果失败，以及读不到审批记录时会重试，不再把任务判为失败或待核对。
+- **构建不再受 `PersistTimeout` 限制**（`management-06`）。
+- **`Cleanup` 回调 panic 不再覆盖任务结果**（`management-r2-06`）：单独上报。
+- **可以取消恢复命令被阻塞的 attention 任务**（`management-03`）。
+- **未被采纳的图审批回到待决定**（`management-sub-r2-04`、`management-sub-r2-05`）：图的 `ResumeHandler` 或 `WithBeforeApprove` 拒绝后需重新决定，不会自动重放。此前任务卡死或失败。
+- **图任务拒绝一个输入时不再影响其他并行等待点**（`management-sub-05`）。
+- **已接纳的回答不再报成冲突或被重复索要**（`management-sub-03`、`management-sub-r2-06`）：新增 `Service.AcceptedResume` 供协议适配使用。
+- **A2A 取消已接纳而任务未结束时返回当前任务**（`management-sub-r2-08`），不再答不可取消。
+- **旧版 MCP 客户端人工输入轮数超限时返回真实原因**（`management-sub-06`）。
+- **脱敏函数拿到参数的深拷贝**（`management-sub-02`）：原地修改嵌套字段不再改到实际执行的参数。
+- **任务与运行视图**：排队时间计入阻塞后的等待（`management-08`）；不再显示上一次的未决操作（`management-r2-08`）；列表原样返回授权器错误（`management-r2-10`），并跳过列出后被回收的任务（`management-r2-11`）。
+
+### 破坏性变更（`observability`、`utils/httpclient`、`testing`）：监控数据准确，HTTP 请求不再误重发，Mock 与真实实现一致
+
+行为变化：
+
+- **采样沿用上游决定**（`observability-r2-07`）：`SampleRate` 只作用于根 span。此前上游未采样时，本服务仍可能采样，留下残缺的链路。
+- **耗时直方图改用秒级桶**（`observability-08`）：边界为 0.01 至 120 秒。此前用默认边界，秒级耗时几乎都落在同一个桶。
+- **请求类指标新增标签 `operation.type`**（`observability-r2-12`）：取值为 `agent`、`llm`、`memory`、`chain`。直接调用 `RecordRequest` 时不带。
+- **缓存的 HTTP 客户端不能再就地修改传输层**（`utils-r2-01`）：在其 `Resty()` 上设置 TLS、代理或根证书只记录错误日志，不生效。此前一处关闭证书校验或设置代理，会影响共用该客户端的其他调用方。
+- **部分请求不再重试**（`utils-r2-02`、`utils-r2-03`）：正文为 `io.Reader` 或 multipart 时不重试，此前会用空正文重发；已收到响应后的本地失败也不再重发。读取响应正文时连接中断仍会重试。
+- **重放返回记录中的失败**（`testing-r2-01`）：不再重试或真实执行，并按状态、失败分类和值判断分歧；重试后与记录一致时恢复回放。
+- **`llmtest` 契约变严**（`testing-r2-04`、`testing-r2-05`）：工具调用只能出现在终止块，ID 唯一，参数为 JSON 对象；取消后先停止读取，再检查通道是否关闭。
+- **`MockStore` 与真实存储一致**（`testing-r2-06`、`07`、`09`、`10`）：保存快照、支持元数据过滤、命名空间不再混淆、不存在时返回 not_found、已取消的写入失败、不可复制的值报错。新增 `PutWithMetadata`。
+- **Mock 的函数响应生效，`Reset` 清除自定义函数与流式分块**（`testing-r2-14`）。
+
+升级须知：
+
+- 按旧桶边界写的分位数查询需要核对；按全部标签精确匹配请求指标的查询需要加上 `operation.type`。
+- 需要自定义传输层时，用 `httpclient.NewClient` 或 `Config.HTTPClient`。对缓存客户端做 `Transport.(*http.Transport)` 断言不再成立。
+- 需要重试的上传，请传 `[]byte` 或字符串正文。
+- 重放带图片的轮次，输入须用 `builder.UserInput{Text, Images}`。`replay.Turn` 新增 `Images` 切片，不能再用 `==` 比较。
+- 自研 Provider 升级后可能首次通不过 `llmtest`，请按报错修正 Provider。
+- `Reset` 之后仍要使用自定义函数的测试，须重新设置。
+- `MockStore.Search` 把 `prefix`、`limit` 作为保留键。`ScriptedRule` 的 `Match` 不得向同一客户端发请求。
+
+### 修复（`observability`、`utils`、`testing`、`devtools`）
+
+- `DefaultTelemetryConfig` 不再用 `development` 覆盖 `Environment`（`observability-r2-01`）。
+- 并发或重复调用 `Shutdown` 会等首次完成并返回同一结果，不再丢失 span（`observability-r2-03`）。
+- span 与手动指标标签中的非法 UTF-8 替换为 `?`，不再整批丢失或 panic（`observability-r2-04`、`r2-11`）。
+- 记录指标时不再改写调用方的属性切片（`observability-r2-06`）。
+- 以错误结束的重放不再计入耗时（`observability-r2-08`）。
+- 指标注册冲突后，`GetMetrics` 每次都报告原因（`observability-r2-10`）。
+- `RecordError(nil)` 与 Header 为 nil 的请求不再 panic；新增 `HTTPCarrier.Values`，读取重复的 baggage 头（`observability-r2-13` 至 `r2-15`）。
+- 负的重试次数与等待时间按 0 处理，不再漏发请求或 panic（`utils-r2-04`、`r2-08`）。
+- `NewMultiCloser` 复制切片；`Config().Headers` 不再保留大小写不同的重复项（`utils-r2-05`、`r2-07`）。
+- 调试与重试日志不再泄漏 query 或无法解析的 URL 中的凭据（`utils-r2-06`、`r2-09`）。
+- 重放恢复图片与输入来源，比较数字时不再展开极端指数（`testing-r2-02`、`r2-03`）。
+- `MockLLMClient` 流式保留结束原因、模型与用量明细；请求历史为深拷贝；`ScriptedClient` 的增量块带累计内容（`testing-r2-08`、`r2-11`、`testing-12`）。
+- `ScriptedClient` 的匹配函数和 `MockToolExecutor` 的自定义函数内可读取 Mock 状态，不再死锁（`testing-r2-12`、`r2-13`）。
+- `panictest` 不再把已恢复并打印的 panic 判为崩溃（`testing-r2-15`）。
+- `devtools.Recorder` 的 Writer panic 后，丢失的事件计入 `Dropped`；丢失的上游汇总事件按所带数量计入（`devtools-r2-01`、`r2-02`）。
+- 示例：`gemini-verify` 缺少流式用量时失败；`anthropic` 六个示例共用同一端点，失败时非零退出；`multi-agent-patterns` 拒绝无效的退款提议、同一申请改金额和缺少 `approved` 的审核输入（`examples-*`）。
+
+### 破坏性变更（`tools`、`observability`、`llm/providers`）：自报中危不再采信，指标标签不含逐次数值，缓存区分客户端默认值
+
+- **未登记工具自报的中危不再采信**（`tools-12`、`interfaces-r2-02`）：与自报低危一样回到“未声明”，非只读工具按高危裁决。此前自报中危可以通过 `MaxRiskLevel=medium` 的权限范围。默认授权对中危与未声明都放行，不受影响。
+- **`AgentMetrics` 不再把数值当标签**（`observability-r2-02`）：请求计数与耗时去掉 `llm.tokens`、`memory.size`、`chain.steps` 标签，它们使每次调用都新增一条时间序列。token 数改由新计数器 `agent.llm.tokens.total` 累计。
+- **模型缓存区分客户端默认值**（`llm-r2-02`）：内置提供商的 `CacheIdentity` 计入系统提示词、响应格式、温度、top-p、输出上限与推理配置的摘要。此前端点与模型相同、默认值不同的客户端会命中彼此的回答。没有配置这些默认值时身份不变。
+- **Anthropic 只认宿主配置**（`llm-r2-06`）：不再经 SDK 读取进程环境中的 `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS` 等变量。`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL` 照旧生效。
+
+升级须知：
+
+- 在 `MaxRiskLevel` 低于高危的范围内使用的工具，须用 `DispatchConfig.MetadataOverrides`（裸工具用 `Spec.ToolOverrides`）登记等级。
+- 按上述三个标签聚合的看板与告警须改用 `agent.llm.tokens.total` 或 span 属性。
+- 配置了上述默认值的客户端，已有缓存条目不再命中，由 TTL 清理。
+- 依赖 `ANTHROPIC_CUSTOM_HEADERS` 的宿主改用 `llm.WithCustomHeaders`。
+
+### 破坏性变更（`interfaces`、`memory`、`execution`）：回退通知可在新轮次之后重试
+
+- **`RewindableMemory.Rewound` 与 `Memory.Rewound` 增加参数 `seq`**（`execution-r2-02`）：即 `session.Rewind`、`execution.RewindSession` 返回的回退事件序号。只作废在它之前开始的轮次。此前通知失败、会话又写入新轮次后再重试，会把新轮次的记忆与待处理任务一并作废。`seq` 不大于 `to` 时返回 `KindInvalidInput`。
+
+升级须知：
+
+- 直接调用 `Rewound` 的宿主传入 `session.Rewind` 的返回值；自定义实现须增加该参数，并忽略 `seq` 之后开始的轮次。
+- 升级前写入的回退标记没有回退事件序号，不再拦截任务。升级前先处理完待处理的抽取任务，并等进行中的轮次结束。
+
+### 修复（`core/durable`、`mcp/remote`、`a2a/remote`、`memory`）
+
+- **恢复被拒绝后等待不再作废**（`mcp-r2-01`）：等待输入期间调用者的角色、会话 ID 或外发设置变了，恢复仍以 `durable.ErrOperationIntentChanged` 拒绝且不发送；换回原值后可以继续。此前第一次拒绝就把外层工具调用记为失败，人工输入与已完成的远端调用全部作废。规则在 `durable.Do`：`Resumable` 的操作遇到内层因意图不同拒绝回放时保持待处理，不计尝试；其他操作仍记为失败。
+- **逐轮退回与一次退回的关系一致**：中间的取代者先随别的轮次退回而删除时，更早的关系改指仍存在的取代者，之后退回最终取代者时可以恢复。此前它一直保持失效。
+
+### 修复（发版与开发流程）
+
+- **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
+- **发布说明**：tag 说明保留 Markdown 标题；Release 正文不再把代码中的 `f[T](x)` 改成链接（`ci-r2-07`、`ci-r2-08`）。
+- **`scripts/create_release.sh`**：可在本仓库使用，此前因脚本路径与主分支名错误无法运行；拒绝未推送到 `origin/master` 的提交；推送失败后可直接重跑（`scripts-r2-01`、`04`、`05`、`06`）。
+- **API 兼容检查**：把包移出稳定包清单也算不兼容，不能再借此绕过检查（`scripts-r2-02`）。
+- **其他检查**：归档检查覆盖一次推送的全部提交；nightly 只重跑失败的包，失败 issue 只由 `master` 的运行开关；示例验证不再把未运行或 panic 的示例记为通过；缺少比较链接时归档脚本说明原因（`ci-r2-09`、`10`、`13`，`scripts-r2-03`，`scripts-05`）。
+
+升级须知（贡献者）：
+
+- `make lint`、`make lint-fix`、`make security` 使用与 CI 相同的固定版本，会替换 `$(go env GOPATH)/bin` 中版本不同的工具；可用 `GOLANGCI_LINT_VERSION`、`GOSEC_VERSION` 指定。
+- `scripts/verify_all_examples.sh` 需要 `timeout` 或 `gtimeout`，都没有时直接失败。
+
+## [0.84.0] - 2026-12-29
+
 ### CI：发布前校验 tag 指向的提交
 
 - `release.yml` 新增 `gate` 作业（`scripts/check_release_commit.sh`）：tag 指向的提交须在 master 上且有 CI 通过的 push 运行，否则不运行后续步骤、不创建 GitHub Release。此前手推 `v*` tag 可绕过 CI 发版。手推 tag 时 CI 未跑完也会失败，待 CI 通过后重跑失败作业即可。
@@ -3114,7 +3511,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.83.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.84.0...HEAD
+[0.84.0]: https://github.com/kart-io/goagent/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/kart-io/goagent/compare/v0.82.2...v0.83.0
 [0.82.2]: https://github.com/kart-io/goagent/compare/v0.82.1...v0.82.2
 [0.82.0]: https://github.com/kart-io/goagent/compare/v0.81.0...v0.82.0

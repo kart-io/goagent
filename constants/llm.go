@@ -78,7 +78,7 @@ const (
 	// accounts use https://api.minimaxi.com or https://api.minimax.cn.
 	MiniMaxImageBaseURL      = "https://api.minimax.io"
 	MiniMaxImageDefaultModel = "image-01"
-	ImagenDefaultModel       = "imagen-3.0-generate-002"
+	GeminiImageDefaultModel  = "gemini-nano-banana-3"
 )
 
 // Common LLM finish reasons and tool call types.

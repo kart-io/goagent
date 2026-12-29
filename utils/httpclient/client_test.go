@@ -299,3 +299,19 @@ func TestClient_MethodChaining(t *testing.T) {
 		t.Error("Method chaining failed for SetBaseURL")
 	}
 }
+
+func TestSetHeader_ReplacesNameDifferingOnlyInCase(t *testing.T) {
+	for name, set := range map[string]func(*Client){
+		"SetHeader":  func(c *Client) { c.SetHeader("X-Api-Key", "新密钥") },
+		"SetHeaders": func(c *Client) { c.SetHeaders(map[string]string{"X-Api-Key": "新密钥"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := NewClient(&Config{Headers: map[string]string{"x-api-key": "旧密钥"}})
+			set(client)
+			got := client.Config().Headers
+			if len(got) != 1 || got["X-Api-Key"] != "新密钥" {
+				t.Fatalf("Config().Headers = %v，期望只有新密钥", got)
+			}
+		})
+	}
+}

@@ -17,7 +17,8 @@ type IsolationPolicy struct {
 	// and returns the member's context and an optional cleanup.
 	IsolateEnv func(context.Context) (context.Context, func(context.Context) error, error)
 	// RevokeGrants revokes temporary session grants or handles created for one
-	// invocation; it runs on exit or failure.
+	// invocation; it runs on exit or failure, including a failed IsolateEnv. It
+	// and the environment cleanup each get their own time limit.
 	RevokeGrants func(context.Context) error
 }
 
@@ -64,33 +65,54 @@ func isolateMember(ctx context.Context, name string, policy IsolationPolicy, del
 		}
 	}
 
+	revoke := policy.RevokeGrants
+	if revoke != nil && !appendChain {
+		revoke = func(ctx context.Context) error {
+			ctx, err := delegateAuthority(ctx, name)
+			if err != nil {
+				return err
+			}
+			return policy.RevokeGrants(ctx)
+		}
+	}
+	memberCtx := childCtx
 	var envCleanup func(context.Context) error
 	if policy.IsolateEnv != nil {
-		childCtx, envCleanup, err = policy.IsolateEnv(childCtx)
+		childCtx, envCleanup, err = policy.IsolateEnv(memberCtx)
 		if err != nil {
-			if envCleanup != nil {
-				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shared.DefaultSessionCleanupTimeout)
-				defer cancel()
-				err = errors.Join(err, envCleanup(cleanCtx))
-			}
-			return nil, nil, err
+			// IsolateEnv 可能在失败前已创建授权或环境；它返回的 ctx 此时不可用。
+			return nil, nil, errors.Join(err, releaseIsolation(memberCtx, revoke, envCleanup))
 		}
 	}
+	return childCtx, func(context.Context) error {
+		return releaseIsolation(childCtx, revoke, envCleanup)
+	}, nil
+}
 
-	cleanup = func(_ context.Context) error {
-		// 基于 childCtx 派生清理上下文，保留子 Agent 的 DelegationChain，避免吊销时误伤父 Agent 授权。
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(childCtx), shared.DefaultSessionCleanupTimeout)
-		defer cancel()
-		var errs error
-		if policy.RevokeGrants != nil {
-			errs = errors.Join(errs, policy.RevokeGrants(cleanCtx))
-		}
-		if envCleanup != nil {
-			errs = errors.Join(errs, envCleanup(cleanCtx))
-		}
-		return errs
+// delegateAuthority 把 name 追加到委托链，权限范围不变。叠加隔离时执行 ctx 的委托链由内层追加，
+// 外层吊销授权须自行补上，否则会撤销父 Agent 与兄弟节点的授权。
+func delegateAuthority(ctx context.Context, name string) (context.Context, error) {
+	principal, ok := interfaces.PrincipalFrom(ctx)
+	if !ok || !principal.Valid() {
+		return ctx, nil
 	}
-	return childCtx, cleanup, nil
+	scope, _ := interfaces.AuthorityScopeFrom(ctx)
+	return interfaces.BindAuthority(ctx, principal.Delegate(name), scope)
+}
+
+// releaseIsolation 先吊销授权再拆除环境。两步各有时限，前一步超时、出错或 panic 都不影响后一步。
+// ctx 须带子 Agent 的 DelegationChain，避免吊销时误伤父 Agent 的授权。
+func releaseIsolation(ctx context.Context, revoke, envCleanup func(context.Context) error) (err error) {
+	bounded := func(step func(context.Context) error) error {
+		if step == nil {
+			return nil
+		}
+		stepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shared.DefaultSessionCleanupTimeout)
+		defer cancel()
+		return step(stepCtx)
+	}
+	defer func() { err = errors.Join(err, bounded(envCleanup)) }()
+	return bounded(revoke)
 }
 
 func isZeroAuthorityScope(s interfaces.AuthorityScope) bool {

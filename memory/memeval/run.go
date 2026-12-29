@@ -16,6 +16,7 @@ import (
 // Runner 对每个 System 灌入每个 Case 的历史，再逐题取上下文、作答与评分；整个过程重复 Repeats 次。
 // 同一 System 在不同轮次重新抽取记忆，因而重复可以反映抽取与召回的波动。
 type Runner struct {
+	// Systems 的 Name 不能重复：结果与汇总以名称区分方案。
 	Systems []System
 	// Answerer 根据上下文作答；Judge 判定回答是否正确（LongMemEval 的官方判定提示词）。
 	Answerer, Judge llm.Client
@@ -56,8 +57,16 @@ type Result struct {
 }
 
 // Run 返回全部结果，按轮次、System、Case 与题目的顺序排列。某个组合出错时记下错误、保留它已完成的题目，
-// 其余组合照常运行：一次评测要几个小时，个别对话失败不应作废全部结果。返回的错误合并了所有失败组合。
+// 其余组合照常运行：一次评测要几个小时，个别对话失败不应作废全部结果。返回的错误合并了所有失败组合，ctx 结束时另含 ctx.Err()。
+// Systems 中有重名时不运行，返回 KindInvalidInput。
 func (r Runner) Run(ctx context.Context, cases []Case) ([]Result, error) {
+	names := map[string]bool{}
+	for _, sys := range r.Systems {
+		if names[sys.Name()] {
+			return nil, invalid("评测方案重名：%s", sys.Name())
+		}
+		names[sys.Name()] = true
+	}
 	var (
 		mu   sync.Mutex
 		out  []Result
@@ -102,10 +111,7 @@ func (r Runner) Run(ctx context.Context, cases []Case) ([]Result, error) {
 		}
 		return slices.Compare(a.order[:], b.order[:])
 	})
-	if err := ctx.Err(); err != nil {
-		return out, err
-	}
-	return out, errors.Join(errs...)
+	return out, errors.Join(ctx.Err(), errors.Join(errs...))
 }
 
 func (r Runner) runCase(ctx context.Context, sys System, c Case, emit func(int, Result)) error {

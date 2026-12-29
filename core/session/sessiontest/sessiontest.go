@@ -53,6 +53,7 @@ func Run(t *testing.T, newPair func(t *testing.T) (a, b session.Store), opts Opt
 		{"分叉", testFork},
 		{"按字节序列出", testList},
 		{"拒绝空会话ID", testEmptyID},
+		{"拒绝非法UTF-8会话ID", testInvalidUTF8ID},
 		{"锁", testLock},
 	}
 	for _, c := range cases {
@@ -408,6 +409,19 @@ func testEmptyID(t *testing.T, a, _ session.Store) {
 	_, err = a.Append(ctx, "s", 0, user(t, "一"))
 	require.NoError(t, err)
 	require.Error(t, a.Fork(ctx, "s", "", 0))
+}
+
+// 非法 UTF-8 的 ID 经 JSON 或数据库编码后会变成另一个 ID，须在写入前拒绝。
+func testInvalidUTF8ID(t *testing.T, a, _ session.Store) {
+	ctx := context.Background()
+	_, err := a.Append(ctx, "订单\xff", 0, user(t, "一"))
+	require.Error(t, err)
+	_, err = a.Append(ctx, "s", 0, user(t, "一"))
+	require.NoError(t, err)
+	require.Error(t, a.Fork(ctx, "s", "订单\xff", 0))
+	ids, err := a.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"s"}, ids)
 }
 
 func lock(t *testing.T, s session.Store, id, name string) func() {

@@ -134,3 +134,35 @@ func TestRecallToolRunsAfterTaint(t *testing.T) {
 	require.True(t, out.Success)
 	require.Equal(t, []string{"source:memory"}, u.TaintedBy())
 }
+
+// 助手消息的工具调用随原文一起取回，query 也按调用名与参数匹配；参数同样受 MaxRunes 限制。
+func TestRecallToolReturnsToolCalls(t *testing.T) {
+	store := session.NewMemoryStore()
+	event := func(typ string, data any) session.Event {
+		e, err := session.NewEvent(typ, data)
+		require.NoError(t, err)
+		return e
+	}
+	call := toolRound("c1", "query_order")
+	call.ToolCalls[0].Function.Arguments = `{"订单号":"DD-2026"}`
+	rewrite := event(constants.SessionEventHistoryRewrite, session.RewriteData{Messages: []session.MessageData{{Message: SummaryMessage("已查询订单")}}})
+	rewrite.Surface = &session.Surface{Start: 1, End: 3}
+	_, err := store.Append(context.Background(), "s1", 0,
+		event(constants.SessionEventUserMessage, session.MessageData{Message: llm.UserMessage("查一下发货情况")}),
+		event(constants.SessionEventAssistantMessage, session.MessageData{Message: call}),
+		event(constants.SessionEventToolResult, session.MessageData{Message: llm.Message{Role: "tool", ToolCallID: "c1", Content: "已发货"}}),
+		rewrite)
+	require.NoError(t, err)
+	ctx := tools.WithSessionID(context.Background(), "s1")
+	invoke := func(maxRunes int, query string) string {
+		r, err := NewRecallToolConfig(store, RecallConfig{MaxRunes: maxRunes})
+		require.NoError(t, err)
+		out, err := r.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"query": query}})
+		require.NoError(t, err)
+		return out.Result.(string)
+	}
+	want := `{"messages":[{"seq":2,"role":"assistant","content":"","tool_calls":[{"name":"query_order","arguments":"{\"订单号\":\"DD-2026\"}"}]}],"next_before":0}`
+	require.JSONEq(t, want, invoke(0, "DD-2026"))
+	require.JSONEq(t, want, invoke(0, "query_order"))
+	require.Contains(t, invoke(4, "DD-2026"), `订单…（已截断）`)
+}

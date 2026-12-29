@@ -187,7 +187,7 @@ func (h *server) invoke(ctx context.Context, a mg.Actor, req *mcp.CallToolReques
 			return out, err
 		}
 		if round >= 64 {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "人工输入轮数超限，请通过 task_get 查询并继续任务")
+			return nil, errTooManyRounds
 		}
 		responses := mcp.InputResponseMap{}
 		for id, request := range out.InputRequests {
@@ -246,9 +246,13 @@ func complete(v any) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{StructuredContent: v, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil
 }
 
+var errTooManyRounds = agentErrors.New(agentErrors.KindInvalidInput, "人工输入轮数超限，请通过 task_get 查询并继续任务")
+
 func toolError(err error) *mcp.CallToolResult {
 	msg := "依赖暂不可用"
 	switch {
+	case errors.Is(err, errTooManyRounds):
+		msg = "人工输入轮数超限，请通过 task_get 查询并继续任务"
 	case errors.Is(err, mg.ErrManagementUnauthenticated):
 		msg = "需要认证"
 	case errors.Is(err, mg.ErrManagementForbidden):
@@ -338,6 +342,12 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 		return nil, err
 	}
 	if t.State != mg.WaitingApproval && t.State != mg.WaitingInput {
+		return h.result(ctx, a, t)
+	}
+	// 回答已接纳、等宿主解除阻塞时不再索要同一输入，返回当前任务。
+	if accepted, _, err := h.service.Management.AcceptedResume(ctx, a, t.ID); err != nil {
+		return nil, err
+	} else if accepted {
 		return h.result(ctx, a, t)
 	}
 	v, err := h.service.Describe(ctx, a, t)

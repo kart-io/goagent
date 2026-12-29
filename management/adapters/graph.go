@@ -27,7 +27,11 @@ func (f GraphFactory[T]) Validate(ctx context.Context, v mg.Version) (mg.Capabil
 
 func (f GraphFactory[T]) Build(ctx context.Context, v mg.Version, r mg.Resources) (mg.Binding, error) {
 	g, cleanup, err := f.BuildGraph(ctx, v, r)
-	return mg.Binding{Runtime: &graph[T]{g: g, initial: f.Initial, r: r}, Cleanup: cleanup}, err
+	if err != nil {
+		// 不带 Runtime：worker 据此确认任务没有执行过，可以重试构建。
+		return mg.Binding{Cleanup: cleanup}, err
+	}
+	return mg.Binding{Runtime: &graph[T]{g: g, initial: f.Initial, r: r}, Cleanup: cleanup}, nil
 }
 
 type graph[T any] struct {
@@ -60,6 +64,7 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 	if err != nil {
 		return mg.RunResult{}, err
 	}
+	answered := ""
 	saved, err := g.g.Snapshot(ctx, spec.Task.RunID)
 	var snap *workflow.GraphSnapshot[T]
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -93,6 +98,7 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 					return mg.RunResult{}, mg.ErrManagementForbidden
 				}
 			}
+			answered = key
 			snap, err = g.g.Resume(ctx, spec.Task.RunID, workflow.ResumeRequest{Key: key, Input: json.RawMessage(input)})
 		} else {
 			snap = saved
@@ -101,13 +107,18 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 		snap, err = g.g.Run(ctx, spec.Task.RunID, initial, "")
 	}
 	var rejected *workflow.ResumeRejectedError
-	if errors.As(err, &rejected) {
+	var notApproved *workflow.ApprovalRejectedError
+	if errors.As(err, &rejected) || errors.As(err, &notApproved) {
 		current, e := g.g.Snapshot(ctx, spec.Task.RunID)
 		if e != nil {
 			return mg.RunResult{}, e
 		}
 		result, e := g.result(current)
 		for i := range result.Waits {
+			// 只有本次回答的等待点被拒绝，其他等待点保持检查点里的状态。
+			if result.Waits[i].Key != answered {
+				continue
+			}
 			result.Waits[i].Rejected = true
 			if result.Waits[i].Reason == "" {
 				result.Waits[i].Reason = "validation_rejected"

@@ -68,11 +68,11 @@ sequenceDiagram
 | `SetError(should, msg)` | 配置错误返回 |
 | `GetInvokeCount()` | 获取调用次数 |
 | `GetLastInput()` | 获取最后输入 |
-| `Reset()` | 重置状态 |
+| `Reset()` | 重置状态，恢复默认执行函数 |
 
 ### 2. MockLLMClient LLM Mock
 
-实现 `llm.ToolStreamClient`，可直接传给 Builder；`Complete` 是脚本化响应的来源，`CompleteStream` / `CompleteToolsStream` 把它的结果作为一个增量块返回，不发起工具调用；需要完整响应时用 `llm.Complete` 收集流。
+实现 `llm.ToolStreamClient`，可直接传给 Builder；`Complete` 是脚本化响应的来源，`CompleteStream` / `CompleteToolsStream` 把它的结果作为一个增量块返回，终止块保留结束原因、模型与用量明细，不发起工具调用；需要完整响应时用 `llm.Complete` 收集流。
 
 **核心功能**：
 
@@ -82,8 +82,8 @@ sequenceDiagram
 | `SetResponses(responses...)` | 设置预定义响应序列 |
 | `SetError(should, msg)` | 配置错误返回 |
 | `SetFunctionCallMode(enabled)` | 启用函数调用模式 |
-| `SetFunctionResponse(name, resp)` | 设置函数响应 |
-| `GetRequestHistory()` | 获取请求历史 |
+| `SetFunctionResponse(name, resp)` | 设置函数响应；函数调用模式下附在调用该函数的回复里（只会调用 `calculator` 与 `search`） |
+| `GetRequestHistory()` | 获取请求历史的深拷贝 |
 | `Reset()` | 重置状态 |
 
 ### 3. MockStreamingLLMClient 流式 Mock
@@ -98,7 +98,7 @@ sequenceDiagram
 
 ### 4. MockStore 存储 Mock
 
-**实现接口**：`store.Store`
+**实现接口**：`store.Store`、`store.MetadataWriter`。数据存放在 `store/memory` 中，快照、命名空间、元数据过滤、not_found 错误与已取消写入的行为和真实存储一致。
 
 **核心功能**：
 
@@ -106,7 +106,8 @@ sequenceDiagram
 |------|------|
 | `Put/Get/Delete` | 基础存储操作 |
 | `List(namespace)` | 列出键 |
-| `Search(namespace, filter)` | 搜索（支持 prefix） |
+| `PutWithMetadata(namespace, key, value, metadata)` | 写入并合并元数据 |
+| `Search(namespace, filter)` | 按元数据过滤；保留键 `prefix`（键前缀）与 `limit`（条数上限）不参与元数据匹配 |
 | `Clear(namespace)` | 清空命名空间 |
 | `Size/Namespaces` | 统计信息 |
 | `SetError(should, msg)` | 配置错误 |
@@ -134,7 +135,7 @@ sequenceDiagram
 | `SetParallelResults(results...)` | 设置并行结果 |
 | `SetError(should, msg)` | 配置错误返回 |
 | `GetExecuteCalls()` | 获取执行次数 |
-| `Reset()` | 重置状态 |
+| `Reset()` | 重置状态，清除自定义执行函数 |
 
 ## 断言与辅助
 
@@ -209,7 +210,7 @@ func TestFunctionCalling(t *testing.T) {
         "result": 42,
     })
 
-    // 当消息包含 "calculate" 时，自动返回函数调用响应
+    // 当消息包含 "calculate" 时，自动返回函数调用文本，并附上 {"result":42}
 }
 ```
 
@@ -410,18 +411,18 @@ h := agenttest.New(t,
     agenttest.WithDurable(),
     agenttest.WithBudget(budget.Config{MaxModelRequests: 4}),
 )
-spec := execution.ConfigureSpec(builder.Spec{
+spec := h.ConfigureSpec(builder.Spec{
     Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: model,
     Tools:  tools,
-}, h.Scope())
+}, "assistant") // 写入会话 ID、Agent ID 与 Harness 的会话存储
 agent, err := builder.Build(h.Context(), spec)
 require.NoError(t, err)
 
 _, err = agent.AsRunnable().Invoke(h.Context(), "hello")
 require.NoError(t, err)
 h.AssertNothingReported()
-h.AssertEventType("run_end")
+h.AssertEventType("agent_end")
 ```
 
 常用选项与断言方法：`WithRunID`、`WithSessionID`、`WithTimeout`、`WithBudget`、`WithDurable`、`WithPrincipal`；`Context()`、`Scope()`、`Clock()`、`Budget()`、`SessionStore()`、`Journal()`；`Events()`、`AssertEvent`、`AssertEventType`、`AssertNoEventType`；`Reported()`、`AssertNothingReported`、`AssertReported`。
@@ -446,14 +447,15 @@ agent, _ := builder.Build(ctx, builder.Spec{
         SessionLog: log,
     },
 }) // 与记录时相同的会话 ID 与 DurableScope
-out, _ := agent.AsRunnable().Invoke(ctx, turns[0].Input)
+out, _ := agent.AsRunnable().Invoke(ctx, builder.UserInput{Text: turns[0].Input, Images: turns[0].Images})
 if res, ok := report.Diverged(); ok {
     t.Errorf("%s 的结果变了：记录 %s，现在 %s", res.ID, res.Recorded, res.Value)
 }
 ```
 
 - `Cut`：选中的第一个边界及其之后全部实跑，如 `replay.ModelTurn(1)` 用新模型或新提示词重跑第二次请求之后的部分。
-- `Live`：选中的边界单独实跑，结果与记录一致时之后继续回放，如 `replay.Kind("tool")` 检查改过的工具是否仍给出相同结果。
+- `Live`：选中的边界单独实跑，结果与记录一致时之后继续回放，如 `replay.Kind("tool")` 检查改过的工具是否仍给出相同结果。实跑先失败、重试后与记录一致的，也恢复回放。
+- 记录为失败的操作回放时返回记录的失败，不按 `RetryFailed` 再次执行；实跑时以相同分类失败与记录一致，不算分歧。操作声明了 `Reconcile` 时，核对函数仍会在回放中调用。
 - `Prepare` 返回的 `log` 是该轮开始前的会话副本，历史与记录时相同；重放产生的对话也记在其中，可与原日志比较。
 - 改动影响到被回放的边界的输入时（如改了提示词而没有从那里切开），durable 报告 `operation intent or attempt policy changed`；顺序执行时 `report.Results()` 的最后一项就是出错的边界（同一回合并行的工具调用除外），应从那里切开。
 

@@ -196,9 +196,9 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 		case runErr != nil:
 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
 			e = runErr
-		case e != nil && returned != nil && (ctx.Err() != nil || (cfg.Completion.Mode == CompleteAll && workCtx.Err() != nil)):
-			// 吸收调用方取消，以及 CompleteAll 下兄弟失败触发的取消窗口，避免已生效分支被丢弃并在重试时重复执行；
-			// CompleteFirst/CompleteCount 已够数引起的取消仍按中止处理，保持 Completion 约定。
+		case e != nil && returned != nil && (ctx.Err() != nil || (cfg.Completion.Mode == CompleteAll && workCtx.Err() != nil) || errors.Is(context.Cause(workCtx), errBranchUnreachable)):
+			// 吸收调用方取消，以及兄弟失败使目标不可达触发的取消，避免已生效分支被丢弃并在重试时重复执行；
+			// CompleteAny/CompleteQuorum 已够数引起的取消仍按中止处理，保持 Completion 约定。
 			out, e = returned, nil
 		}
 		endBranch(e, false)

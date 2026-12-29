@@ -11,7 +11,8 @@ import (
 // 增量提交的修改接口，设计见 docs/design/MEMORY_G1_INCREMENTAL.md 3.3：修改函数只能经 tx 读写，读到的是值的拷贝，
 // 写入是整体替换并记入变更集；变更集按键合并进 head 的覆盖层。
 
-// change 是一个键的最后一次变更：值或删除（墓碑）。Erase 表示旧内容须从基础快照中物理擦除（第 6 节）。
+// change 是一个键的最后一次变更：值或删除（墓碑）。Erase 表示旧内容不得留在基础快照中（第 6 节）：基础快照含有这个键时须物理擦除。
+// 不论当时的基础快照是否含有它都置位：正在进行的压缩可能已把旧内容写进新的基础快照。
 type change[T any] struct {
 	Seq     int64
 	Deleted bool
@@ -30,7 +31,6 @@ type kind[T any] struct {
 type table[T any] struct {
 	k       kind[T]
 	m       map[string]T
-	base    map[string]T // 基础快照中的同类对象，用于判断删除是否需要擦除
 	changes map[string]change[T]
 	t       *tx
 }
@@ -67,7 +67,7 @@ func (tb *table[T]) Put(key string, v T) {
 	tb.changes[key] = change[T]{Value: v, Erase: c.Erase}
 }
 
-// Delete 删除 key；基础快照中有它时，这次删除需要物理擦除。
+// Delete 删除 key；基础快照中的旧内容须物理擦除。
 func (tb *table[T]) Delete(key string) {
 	old, ok := tb.m[key]
 	if !ok {
@@ -75,19 +75,18 @@ func (tb *table[T]) Delete(key string) {
 	}
 	tb.t.logical -= tb.k.size(key, old)
 	delete(tb.m, key)
-	_, inBase := tb.base[key]
-	tb.changes[key] = change[T]{Deleted: true, Erase: inBase}
+	tb.changes[key] = change[T]{Deleted: true, Erase: true}
 }
 
 // MarkErasure 表示 key 在基础快照中的旧内容须物理擦除（例如遗忘：记录保留但内容不再可用）。
 func (tb *table[T]) MarkErasure(key string) {
-	if _, inBase := tb.base[key]; !inBase {
-		return
-	}
 	c, ok := tb.changes[key]
 	if !ok {
 		v, exists := tb.m[key]
-		c = change[T]{Value: v, Deleted: !exists}
+		if !exists {
+			return // 删除它的那次变更已经置位
+		}
+		c = change[T]{Value: v}
 	}
 	c.Erase = true
 	tb.changes[key] = c
@@ -114,19 +113,19 @@ type tx struct {
 	err         error
 }
 
-// newTx 在 cur 的工作副本上开始一次修改；base 是 cur 所依据的基础快照。
-func newTx(cur, base state, ns []string) *tx {
+// newTx 在 cur 的工作副本上开始一次修改。
+func newTx(cur state, ns []string) *tx {
 	w := cur.clone()
 	t := &tx{ns: ns, scalars: cur.scalars(), orig: cur.scalars()}
-	t.Records = &table[Record]{k: recordKind, m: w.Records, base: base.Records, changes: map[string]change[Record]{}, t: t}
-	t.Entities = &table[Entity]{k: entityKind, m: w.Entities, base: base.Entities, changes: map[string]change[Entity]{}, t: t}
-	t.Edges = &table[Edge]{k: edgeKind, m: w.Edges, base: base.Edges, changes: map[string]change[Edge]{}, t: t}
-	t.Communities = &table[Community]{k: communityKind, m: w.Communities, base: base.Communities, changes: map[string]change[Community]{}, t: t}
-	t.Jobs = &table[Job]{k: jobKind, m: w.Jobs, base: base.Jobs, changes: map[string]change[Job]{}, t: t}
-	t.DoneJobs = &table[time.Time]{k: doneKind, m: w.DoneJobs, base: base.DoneJobs, changes: map[string]change[time.Time]{}, t: t}
-	t.Markers = &table[rewindMarker]{k: markerKind, m: w.Markers, base: base.Markers, changes: map[string]change[rewindMarker]{}, t: t}
-	t.Derivations = &table[DerivationWork]{k: derivationKind, m: w.Derivations, base: base.Derivations, changes: map[string]change[DerivationWork]{}, t: t}
-	t.Finished = &table[JobStats]{k: finishedKind, m: w.Finished, base: base.Finished, changes: map[string]change[JobStats]{}, t: t}
+	t.Records = &table[Record]{k: recordKind, m: w.Records, changes: map[string]change[Record]{}, t: t}
+	t.Entities = &table[Entity]{k: entityKind, m: w.Entities, changes: map[string]change[Entity]{}, t: t}
+	t.Edges = &table[Edge]{k: edgeKind, m: w.Edges, changes: map[string]change[Edge]{}, t: t}
+	t.Communities = &table[Community]{k: communityKind, m: w.Communities, changes: map[string]change[Community]{}, t: t}
+	t.Jobs = &table[Job]{k: jobKind, m: w.Jobs, changes: map[string]change[Job]{}, t: t}
+	t.DoneJobs = &table[time.Time]{k: doneKind, m: w.DoneJobs, changes: map[string]change[time.Time]{}, t: t}
+	t.Markers = &table[rewindMarker]{k: markerKind, m: w.Markers, changes: map[string]change[rewindMarker]{}, t: t}
+	t.Derivations = &table[DerivationWork]{k: derivationKind, m: w.Derivations, changes: map[string]change[DerivationWork]{}, t: t}
+	t.Finished = &table[JobStats]{k: finishedKind, m: w.Finished, changes: map[string]change[JobStats]{}, t: t}
 	return t
 }
 
@@ -324,7 +323,7 @@ var doneKind = kind[time.Time]{
 var markerKind = kind[rewindMarker]{
 	clone:     func(m rewindMarker) rewindMarker { return m },
 	normalize: func(*rewindMarker, []string) bool { return true },
-	size:      func(k string, m rewindMarker) int { return 40 + len(k) + len(m.Session) },
+	size:      func(k string, m rewindMarker) int { return 56 + len(k) + len(m.Session) },
 }
 
 var finishedKind = kind[JobStats]{

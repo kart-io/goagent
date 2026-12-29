@@ -99,6 +99,19 @@ func TestNewTelemetryProvider_WithResourceAttributes(t *testing.T) {
 	assert.NotNil(t, provider.resource)
 }
 
+// 按 README 从默认配置只改 Environment 时，导出的资源应随之变化。
+func TestTelemetryProvider_EnvironmentFromDefaultConfig(t *testing.T) {
+	cfg := DefaultTelemetryConfig()
+	cfg.TraceExporter = "noop"
+	cfg.Environment = "production"
+	provider, err := NewTelemetryProvider(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	env, ok := provider.resource.Set().Value("deployment.environment")
+	require.True(t, ok)
+	require.Equal(t, "production", env.AsString())
+}
+
 // TestNewTelemetryProvider_EmptyResourceAttributes tests with empty map
 func TestNewTelemetryProvider_EmptyResourceAttributes(t *testing.T) {
 	config := &TelemetryConfig{

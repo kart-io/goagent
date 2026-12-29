@@ -37,16 +37,16 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		}
 		policy.RetryFailed = entry.durableOverride.RetryFailed
 		policy.RetryInterrupted = entry.durableOverride.RetryInterrupted
-		if entry.metadata.Interruptible {
-			policy.Resumable = true
-		}
+		// 可恢复是工具对自身副作用记录方式的声明，不是重试口径；可中断工具的 entry.policy 同样为 Resumable。
+		policy.Resumable = entry.policy != nil && entry.policy.Resumable
 		explicitPolicy = true
 	} else {
 		if entry.policy != nil {
 			policy = *entry.policy
 			explicitPolicy = true
 		}
-		if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
+		if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil && admitted != nil {
+			// admitted 为 nil 是回放已完成的调用：尝试上限沿用记录，不必再按参数求策略。
 			if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
 				if callPolicy.MaxAttempts < 1 {
 					return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
@@ -105,9 +105,14 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 				return data, e == nil, e
 			}
 			result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
+			var cells []state.StateCell
 			if toolReconcile != nil {
 				if found, ok, e := toolReconcile(callCtx); e == nil && ok && found.Success {
+					// 只有取回真实结果时才有输出单元；说明文字不是工具结果，不能从中取值。
 					result = found
+					if cells, e = produceCells(callCtx, ms, admitted, input.CallID, result); e != nil {
+						return nil, false, e
+					}
 				}
 			}
 			// 宿主确认已生效：写回目标照样记下回执，缺撤销句柄时判为 APPLIED_WITH_WARNINGS。
@@ -115,7 +120,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			if e != nil {
 				return nil, false, e
 			}
-			data, e := encodeJournaledOutput(result, wb, nil, wbCells...)
+			data, e := encodeJournaledOutput(result, wb, nil, append(cells, wbCells...)...)
 			return data, e == nil, e
 		}
 	}
@@ -144,6 +149,16 @@ func (d *Dispatcher) invokeDurable(
 	policy, err := d.buildDurablePolicy(ctx, ms, entry, input, admitted, argResult)
 	if err != nil {
 		return nil, nil, false, nil, err
+	}
+	if admitted == nil && argResult == nil {
+		// 已完成的调用跳过准入，此时不知道当初是否换了替代工具：上限沿用记录，否则按原工具的上限比对会拒绝回放。
+		done, e := completedCall(ectx, input.CallID)
+		if e != nil {
+			return nil, nil, false, nil, e
+		}
+		if done != nil {
+			policy.MaxAttempts = done.MaxAttempts
+		}
 	}
 	record, err := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
@@ -258,17 +273,17 @@ func approvalIntent(ctx context.Context, entry dispatchEntry, input interfaces.T
 	}{tool, pins, principal.Subject, principal.TenantID, principal.DelegationChain})
 }
 
-// journalCompleted 报告 CallID 在日志中是否已有完成记录。
-func journalCompleted(ctx context.Context, callID string) (bool, error) {
+// completedCall 返回 CallID 在日志中的完成记录，没有则为 nil。
+func completedCall(ctx context.Context, callID string) (*durable.OperationRecord, error) {
 	if callID == "" || !durable.HasJournal(ctx) || durable.ExecutionKey(ctx) == "" {
-		return false, nil
+		return nil, nil
 	}
 	record, err := durable.InspectOperation(ctx, "tool/"+callID)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
-	if err != nil {
-		return false, err
+	if err != nil || record.Status != "completed" {
+		return nil, err
 	}
-	return record.Status == "completed", nil
+	return record, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -53,7 +54,8 @@ type RecallConfig struct {
 	// MaxLimit caps the number of messages the model may ask for in one call;
 	// a call without limit still returns constants.DefaultRecallHistoryLimit.
 	MaxLimit int
-	// MaxRunes truncates each returned message, marking the cut.
+	// MaxRunes truncates the content and the arguments of each tool call of a
+	// returned message separately, marking the cut.
 	MaxRunes int
 	// CacheBytes caps the event Data, summed over all sessions, kept between
 	// calls so that a call reads only the events appended since the previous
@@ -117,13 +119,28 @@ func (r *RecallTool) ArgsSchema() string {
 }
 
 type recalled struct {
-	Seq     int64  `json:"seq"`
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Tool    string `json:"tool,omitempty"`
+	Seq       int64          `json:"seq"`
+	Role      string         `json:"role"`
+	Content   string         `json:"content"`
+	Tool      string         `json:"tool,omitempty"`
+	ToolCalls []recalledCall `json:"tool_calls,omitempty"`
 }
 
-// Invoke fetches matching messages from the most recent backward, returning
+// recalledCall 是助手消息发起的一次工具调用；只带正文的话，正文为空的调用消息什么也取不回来。
+type recalledCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// matches 判断消息正文、工具调用名或参数是否含 query。
+func matches(m llm.Message, query string) bool {
+	return strings.Contains(m.Content, query) || slices.ContainsFunc(m.ToolCalls, func(tc llm.ToolCall) bool {
+		return strings.Contains(tc.Function.Name, query) || strings.Contains(tc.Function.Arguments, query)
+	})
+}
+
+// Invoke fetches messages whose content, tool call name or tool call arguments
+// contain query, from the most recent backward, returning
 // results in ascending sequence order; next_before of 0 means there are no
 // earlier matches.
 func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
@@ -151,16 +168,16 @@ func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 	next := int64(0)
 	for i := len(archived) - 1; i >= 0; i-- {
 		e := archived[i]
-		if (before > 0 && e.Seq >= before) || (query != "" && !strings.Contains(e.Message.Content, query)) {
+		if (before > 0 && e.Seq >= before) || (query != "" && !matches(e.Message, query)) {
 			continue
 		}
 		if int64(len(out)) == limit {
 			next = out[len(out)-1].Seq
 			break
 		}
-		item := recalled{Seq: e.Seq, Role: e.Message.Role, Content: e.Message.Content}
-		if r.config.MaxRunes > 0 {
-			item.Content = truncateRunes(item.Content, r.config.MaxRunes)
+		item := recalled{Seq: e.Seq, Role: e.Message.Role, Content: r.clip(e.Message.Content)}
+		for _, tc := range e.Message.ToolCalls {
+			item.ToolCalls = append(item.ToolCalls, recalledCall{Name: tc.Function.Name, Arguments: r.clip(tc.Function.Arguments)})
 		}
 		if e.Tool != nil {
 			item.Tool = e.Tool.Name
@@ -173,6 +190,13 @@ func (r *RecallTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 		return nil, err
 	}
 	return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
+}
+
+func (r *RecallTool) clip(s string) string {
+	if r.config.MaxRunes > 0 {
+		return truncateRunes(s, r.config.MaxRunes)
+	}
+	return s
 }
 
 // archived 返回会话的已归档消息。有缓存时只读缓存末事件及其后的事件：末事件对得上就接上新增部分，

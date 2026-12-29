@@ -13,7 +13,7 @@ GoAgent does not cache any model answer or tool result by default. When you need
 ## Generic Key-Value Cache
 
 ```go
-c := cache.NewSimpleCache(5 * time.Minute) // 5 minutes when ttl <= 0
+c := cache.NewSimpleCache(5 * time.Minute) // 0 means entries never expire; negative values are treated as 0
 defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // uses the TTL given at construction when ttl <= 0
@@ -24,7 +24,7 @@ if errors.Is(err, cache.ErrCacheMiss) {
 stats := c.GetStats() // Hits, Misses, Size, HitRate
 ```
 
-`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 over length-prefixed parts (`GenerateKey(prompt, params)` returns an error when params cannot be encoded; `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
+`cache.NewCacheKeyGenerator(prefix)` generates keys with SHA256 over length-prefixed parts (`GenerateKey(prompt, params)` returns an error when params cannot be encoded or contain invalid UTF-8; `GenerateKeySimple(parts...)`). `cache.NewCacheFromConfig(cfg)` returns `NoOpCache` when `Enabled=false`, otherwise a `SimpleCache` constructed with `DefaultTTL`. `CacheConfig` contains only the fields that actually take effect, `Enabled` and `DefaultTTL`; the former `Type`, `MaxSize`, and `CleanupInterval` fields have been removed, and strict config decoding rejects the corresponding old keys.
 
 `InMemoryCache`, `LRUCache`, `MultiTierCache`, and their constructors have been removed, with no compatibility aliases:
 
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits, Misses, Size, HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | When only TTL is needed, use `cache.NewSimpleCache(ttl)`; when you need capacity and LRU semantics, inject a `cache.Cache` that explicitly implements those contracts |
 | `cache.NewMultiTierCache(tiers...)` | When only a single TTL tier is needed, use `cache.NewSimpleCache(ttl)`; when you need multi-tier semantics, compose them explicitly and implement `cache.Cache` |
 
-`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
+`SimpleCache` can cap the number of entries with `cache.WithMaxEntries(n)`, but its eviction order is not LRU and it provides no multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
 
 ## Tool Result Caching
 
@@ -72,7 +72,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 `Scope` returns a trusted isolation identity (tenant, user); when it returns `false` or an empty string, this call neither reads nor writes the cache. The session ID cannot serve as the basis for isolation: the caller sets it arbitrarily, and when it is omitted, all users sharing the same Agent get the same value. When long-term memory is configured, `Scope` can be omitted and defaults to the namespace bound by `memory.WithNamespace`; otherwise it is required.
 
-The key is the SHA-256 of: the isolation identity, the session ID, the client identity and resolved model name, the full request (including recalled blocks and sampling parameters), the normalized tool definitions, and the long-term memory version. A change in any of them is a miss. A client can implement `CacheIdentity() string` to declare its own identity (base URL, deployment name, etc.); every built-in provider declares one made of the provider, the base URL and the configured model, so the same model name behind different endpoints never shares entries (it is empty when no model is configured, which falls back to the rule below). A type that embeds a built-in provider but routes to other backends inherits this identity and should declare its own. Without a declaration, the provider plus model name is used (the request's `Model`, or the client's `ModelName()` when it is empty). When neither can be obtained, this call neither reads nor writes the cache, with no error or event.
+The key is the SHA-256 of: the isolation identity, the session ID, the client identity and resolved model name, the full request (including recalled blocks and sampling parameters), the normalized tool definitions, and the long-term memory version. A change in any of them is a miss. Defaults set when a client is constructed that change the answer (system prompt, response format, temperature, top-p, max tokens, reasoning) are part of a built-in provider's identity as a digest, so clients with different defaults do not share entries. Custom headers are not: if they change the answer (for example by selecting a tenant or a backend), do not share a cache, or declare different identities. A client can implement `CacheIdentity() string` to declare its own identity (base URL, deployment name, etc.); every built-in provider declares one made of the provider, the base URL, the configured model and those defaults, so the same model name behind different endpoints never shares entries (it is empty when no model is configured, which falls back to the rule below). A type that embeds a built-in provider but routes to other backends inherits this identity and should declare its own. Without a declaration, the provider plus model name is used (the request's `Model`, or the client's `ModelName()` when it is empty). When neither can be obtained, this call neither reads nor writes the cache, with no error or event.
 
 ### When It Applies
 

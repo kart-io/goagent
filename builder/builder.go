@@ -52,6 +52,7 @@ type specBuilder struct {
 	// 配置
 	config       *agentConfig
 	boundSession string
+	sessionFrom  sessionSource
 
 	// 错误处理
 	errorHandler func(error) error
@@ -190,7 +191,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 			for _, name := range b.config.ReturnDirectTools {
 				matches := 0
 				for _, tool := range toolset {
-					if tool != nil && tool.Name() == name {
+					if !isNilValue(tool) && tool.Name() == name {
 						matches++
 					}
 				}
@@ -251,6 +252,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 	agent := &ConfigurableAgent{
 		executionGate:   make(chan struct{}, 1),
 		boundSession:    b.boundSession,
+		sessionFrom:     b.sessionFrom,
 		initialState:    initialState,
 		llmClient:       b.llmClient,
 		tools:           slices.Clone(toolset),

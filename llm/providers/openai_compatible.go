@@ -54,9 +54,11 @@ func NewOllamaWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, error
 
 // ListModels returns the model IDs listed by the /models endpoint.
 func (p *OpenAIProvider) ListModels(ctx context.Context) ([]string, error) {
+	ctx, retryAfter := withRetryAfterSlot(ctx)
 	list, err := p.client.ListModels(ctx)
 	if err != nil {
-		return nil, err
+		// 该请求不针对某个模型，错误里标端点名。
+		return nil, wrapProviderError(p.ProviderName(), "models", openAIProviderError(err, *retryAfter, p.quotaMarkers))
 	}
 	ids := make([]string, 0, len(list.Models))
 	for _, m := range list.Models {

@@ -198,14 +198,19 @@ func testRoundTrip(t *testing.T, a, b durable.Store) {
 	save(t, b, "run", "v2")
 	requireVersion(t, a, "run", "v2")
 
-	full := &durable.Snapshot{Version: "v3", Plan: "plan", RunID: "run", Next: 2, Data: json.RawMessage(`{"k":[1,2]}`), Waiting: true, Approved: true, Key: "key"}
+	full := &durable.Snapshot{Version: "v3", Plan: "plan", RunID: "run", Next: 2, Data: json.RawMessage(`{"k":[1,2.50],"b":"甲", "a":[ ]}`), Waiting: true, Approved: true, Key: "key"}
 	unlock := lock(t, a, "run")
 	require.NoError(t, a.Save(context.Background(), "run", full))
 	unlock()
 	got, err := b.Load(context.Background(), "run")
 	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.JSONEq(t, string(full.Data), string(got.Data))
+	// 操作意图按这些字节取摘要：键序与数字写法不变，只有空白可被压缩；以 jsonb 等规范化格式保存的后端不满足。
+	wantData, err := json.Compact(full.Data)
+	require.NoError(t, err)
+	gotData, err := json.Compact(got.Data)
+	require.NoError(t, err)
+	require.Equal(t, string(wantData), string(gotData))
 	want, loaded := *full, *got
 	want.Data, loaded.Data = nil, nil
 	require.Equal(t, want, loaded, "Snapshot 的全部字段须原样往返")

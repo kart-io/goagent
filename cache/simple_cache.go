@@ -141,6 +141,7 @@ func NewSimpleCache(ttl time.Duration, opts ...SimpleCacheOption) *SimpleCache {
 
 // Get 获取缓存值
 func (c *SimpleCache) Get(ctx context.Context, key string) (interface{}, error) {
+	c.cleanupLazily()
 	v, ok := c.data.Load(key)
 	if !ok {
 		c.misses.Add(1)
@@ -220,12 +221,18 @@ func (c *SimpleCache) afterInsert(key string, loaded bool) {
 	if !loaded && c.size.Add(1) > c.maxEntries && c.maxEntries > 0 {
 		c.evict(key)
 	}
-	if c.lazy {
-		now := c.now()
-		due := c.nextCleanup.Load()
-		if now.UnixNano() >= due && c.nextCleanup.CompareAndSwap(due, now.Add(c.cleanupInterval()).UnixNano()) {
-			c.cleanupExpired()
-		}
+	c.cleanupLazily()
+}
+
+// cleanupLazily 在惰性模式下由读写驱动清理，每个清理间隔至多扫描一次。
+func (c *SimpleCache) cleanupLazily() {
+	if !c.lazy {
+		return
+	}
+	now := c.now()
+	due := c.nextCleanup.Load()
+	if now.UnixNano() >= due && c.nextCleanup.CompareAndSwap(due, now.Add(c.cleanupInterval()).UnixNano()) {
+		c.cleanupExpired()
 	}
 }
 
@@ -252,6 +259,7 @@ func (c *SimpleCache) Clear(ctx context.Context) error {
 
 // Has 检查键是否存在
 func (c *SimpleCache) Has(ctx context.Context, key string) (bool, error) {
+	c.cleanupLazily()
 	v, ok := c.data.Load(key)
 	if !ok {
 		return false, nil
@@ -342,13 +350,28 @@ func (c *SimpleCache) remove(key, value interface{}) {
 // evict 在条目数超过上限时先回收过期条目，仍超出则淘汰除 keep 外的条目。
 func (c *SimpleCache) evict(keep string) {
 	c.cleanupExpired()
-	c.data.Range(func(key, value interface{}) bool {
+	c.data.Range(func(key, _ interface{}) bool {
 		if c.size.Load() <= c.maxEntries {
 			return false
 		}
 		if key != keep {
-			c.remove(key, value)
+			c.evictOne(key.(string))
 		}
 		return true
 	})
+}
+
+// evictOne 在锁内核对仍超过上限后删除 key 的当前条目。按键而不是按遍历读到的旧条目删除：该键被并发覆盖后仍要淘汰，
+// 覆盖写不再检查上限，放过它会一直超限；锁内核对使并发的淘汰者不会多删。
+func (c *SimpleCache) evictOne(key string) {
+	c.tagMu.Lock()
+	defer c.tagMu.Unlock()
+
+	if c.size.Load() <= c.maxEntries {
+		return
+	}
+	if v, ok := c.data.LoadAndDelete(key); ok {
+		c.size.Add(-1)
+		c.untag(key, v.(*cacheEntry).tags)
+	}
 }

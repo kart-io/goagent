@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
@@ -29,6 +28,7 @@ type NativeFactory struct {
 	// RedactApprovalArgs 可选：显式开启审批等待点持久化脱敏后的工具参数。
 	// 为 nil 时（默认），审批等待 info 仅持久化 intent_hash、tool 与 reason，不落盘原始 arguments（G-21）；
 	// 非 nil 时将脱敏函数返回的非 nil map 写入 info["arguments"]。
+	// args 是独立副本，函数可以原地修改，包括嵌套的对象和数组，不影响实际执行的参数。
 	RedactApprovalArgs func(tool string, args map[string]any) map[string]any
 }
 
@@ -204,6 +204,32 @@ func (n *native) Inspect(ctx context.Context, spec mg.RunSpec) (mg.RunEvidence, 
 	return mg.RunEvidence{State: "completed", Result: result}, nil
 }
 
+// cloneArgs 递归复制参数中的对象与数组，脱敏函数原地修改嵌套字段时不会改到将要执行的参数。
+func cloneArgs(args map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	return cloneArg(args).(map[string]any)
+}
+
+func cloneArg(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = cloneArg(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = cloneArg(item)
+		}
+		return out
+	}
+	return v
+}
+
 type approver struct {
 	r          mg.Resources
 	redactArgs func(tool string, args map[string]any) map[string]any
@@ -230,7 +256,7 @@ func (a approver) Approve(ctx context.Context, req tools.ApprovalRequest) (tools
 		info["policy_version"] = req.PolicyVersion
 	}
 	if a.redactArgs != nil {
-		if redacted := a.redactArgs(req.Call.Tool, maps.Clone(req.Call.Args)); redacted != nil {
+		if redacted := a.redactArgs(req.Call.Tool, cloneArgs(req.Call.Args)); redacted != nil {
 			info["arguments"] = redacted
 		}
 	}

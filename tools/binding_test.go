@@ -2,7 +2,10 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,5 +305,111 @@ func TestRequiresFreshStateRecheck(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, out.Success)
 		})
+	}
+}
+
+// 宿主核对结论为已生效且工具能取回真实结果时，与工具自己对账一样记下输出单元；取不回结果时没有单元可记。
+func TestHostReconciliationRecordsOutputCells(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		host, found, has bool
+	}{
+		{"工具自己对账", false, true, true},
+		{"宿主确认且结果可取回", true, true, true},
+		{"宿主确认但结果取不回", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewRegistry()
+			require.NoError(t, reg.Register(orderReconciler{NewBaseTool("create_order", "创建订单", `{"type":"object","properties":{}}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return nil, errors.New("订单已提交，但响应丢失")
+			}), tc.found}))
+			d, err := NewDispatcher(reg, DispatchConfig{Bindings: map[string]ToolBinding{"create_order": {Outputs: []OutputBinding{{Path: "receipt.id", Cell: orderCell}}}}})
+			require.NoError(t, err)
+			ms := state.NewMechanicalState()
+			ctx := state.WithMechanicalState(journalCtx(t), ms)
+			req := ToolRequest{Name: "create_order", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{}}}
+			_, err = d.Invoke(ctx, req)
+			require.Error(t, err)
+			if tc.host {
+				ctx = WithReconciliation(ctx, Reconciliation{Resolution: "applied", Operations: []durable.OperationRef{{ParentKey: "exec", ID: "tool/c1"}}})
+			}
+			_, err = d.Invoke(ctx, req)
+			require.NoError(t, err)
+			cell, ok := ms.GetCell(orderCell)
+			require.Equal(t, tc.has, ok)
+			if ok {
+				require.Equal(t, "ord-20261229", cell.Value)
+			}
+		})
+	}
+}
+
+type orderReconciler struct {
+	interfaces.Tool
+	found bool
+}
+
+func (r orderReconciler) Reconcile(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, bool, error) {
+	return &interfaces.ToolOutput{Success: true, Result: map[string]any{"receipt": map[string]any{"id": "ord-20261229"}}}, r.found, nil
+}
+
+// 并发安全的工具同时产出同一不可变单元：后到的调用等先到的写入单元后在执行前被拒，不留下第二次副作用；
+// 不同会话的机械状态互不等待。两条日志记录都能在空状态上按序回放。
+func TestImmutableOutputSerializesConcurrentCalls(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		var runs atomic.Int32
+		entered, release := make(chan struct{}, 2), make(chan struct{})
+		tool := NewBaseTool("create_order", "创建订单", `{"type":"object","properties":{}}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			runs.Add(1)
+			entered <- struct{}{}
+			<-release
+			return &interfaces.ToolOutput{Success: true, Result: map[string]any{"id": "ord-20261229"}}, nil
+		})
+		d := dispatcherWith(t, DispatchConfig{
+			MetadataOverrides: map[string]MetadataOverride{"create_order": {ConcurrentSafe: true, Danger: interfaces.DangerLow}},
+			Bindings:          map[string]ToolBinding{"create_order": {Outputs: []OutputBinding{{Path: "id", Cell: orderCell, Immutable: true}}}},
+		}, tool)
+		base, ms := journalCtx(t), state.NewMechanicalState()
+		other := ms
+		if !shared {
+			other = state.NewMechanicalState()
+		}
+		var outs [2]*interfaces.ToolOutput
+		var errs [2]error
+		call := func(ctx context.Context, id string) (*interfaces.ToolOutput, error) {
+			return d.Invoke(ctx, ToolRequest{Name: "create_order", Input: &interfaces.ToolInput{CallID: id, Args: map[string]any{}}})
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() { outs[0], errs[0] = call(state.WithMechanicalState(base, ms), "c1") })
+		<-entered
+		wg.Go(func() { outs[1], errs[1] = call(state.WithMechanicalState(base, other), "c2") })
+		if shared {
+			// 给第二个调用进入工具的机会；正确实现下它一直在等待。
+			select {
+			case <-entered:
+			case <-time.After(100 * time.Millisecond):
+			}
+		} else {
+			<-entered
+		}
+		close(release)
+		wg.Wait()
+		require.NoError(t, errs[0])
+		require.NoError(t, errs[1])
+		if !shared {
+			require.EqualValues(t, 2, runs.Load())
+			continue
+		}
+		require.EqualValues(t, 1, runs.Load())
+		reason, rejected := RejectedResult(outs[1])
+		require.True(t, rejected)
+		require.Contains(t, reason, "immutable")
+
+		resumed := state.WithMechanicalState(base, state.NewMechanicalState())
+		for _, id := range []string{"c1", "c2"} {
+			_, err := call(resumed, id)
+			require.NoError(t, err)
+		}
+		require.EqualValues(t, 1, runs.Load())
 	}
 }

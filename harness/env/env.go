@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -56,7 +58,8 @@ type WriteIntent struct {
 // 条件检查与写入须相对于参与实现所声明协调协议的写者原子执行；各实现须说明协调范围，
 // 不应据此推断对绕过接口的外部写者也具有 CAS 保证。LocalFS 的具体范围见其文档。
 type FileSystem interface {
-	// Resolve 把相对路径或工作区内的绝对路径规范为相对路径。
+	// Resolve 把相对路径或工作区内的绝对路径规范为相对路径。同一文件应得到同一结果，
+	// Observed 与 Checkpointed 以它作为记录的键。
 	Resolve(path string) (string, error)
 	Stat(ctx context.Context, path string) (Info, error)
 	ReadFile(ctx context.Context, path string) ([]byte, Version, error)
@@ -84,7 +87,8 @@ type Capabilities struct {
 type Command struct {
 	// Argv 是可执行文件及其参数，不经 shell 解析；需要 shell 语法时传 {"sh", "-c", script}。
 	Argv []string
-	// Dir 是工作区内的相对目录，空串表示根目录；经 .. 或符号链接落到工作区之外时执行器返回 ErrOutsideWorkspace。
+	// Dir 是工作区内的相对目录，空串表示根目录；经 .. 或符号链接落到工作区之外时执行器返回 ErrOutsideWorkspace；
+	// 目录不存在或不是目录时返回错误，不会创建它。
 	Dir string
 }
 
@@ -104,14 +108,62 @@ type Executor interface {
 }
 
 // entryPath 只解析 p 的父目录、保留最后一段，使符号链接本身而不是其目标成为删除对象。
-func entryPath(f FileSystem, p string) (string, error) {
+// 大小写不敏感的卷上最后一段取磁盘上的名称，与 Resolve 对同一条目给出的路径一致。
+func entryPath(ctx context.Context, f FileSystem, p string) (string, error) {
 	clean := filepath.Clean(filepath.FromSlash(p))
 	dir, err := f.Resolve(filepath.Dir(clean))
 	if err != nil {
 		return "", err
 	}
-	if dir == "." {
-		return filepath.Base(clean), nil
+	rel := path.Join(dir, filepath.Base(clean))
+	// 解析结果不变，说明条目不存在，或既不是链接也不是别名；否则到父目录里确认它的名称。
+	if at, err := f.Resolve(rel); err == nil && at == rel {
+		return rel, nil
 	}
-	return dir + "/" + filepath.Base(clean), nil
+	if info, ok := lookupEntry(ctx, f, rel); ok {
+		return info.Path, nil
+	}
+	return rel, nil
+}
+
+// lookupEntry 在父目录中查找 rel 的条目本身，不跟随链接；名称完全相同的优先，其次是只差大小写的。
+// 调用方须已确认 rel 存在，否则区分大小写的卷上只差大小写的是另一个文件。
+func lookupEntry(ctx context.Context, f FileSystem, rel string) (found Info, ok bool) {
+	dir := path.Dir(rel)
+	err := f.Walk(ctx, dir, func(i Info) error {
+		switch {
+		case i.Path == dir:
+			return nil
+		case i.Path == rel:
+			found, ok = i, true
+			return fs.SkipAll
+		case strings.EqualFold(i.Path, rel):
+			found, ok = i, true
+		}
+		if i.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return found, ok && err == nil
+}
+
+// sameEntry 报告 rel 现在解析成的 at 是否仍是同一条目：完全相同，或只是磁盘上的大小写变了。
+// 第一处不同的那一段若仍按 rel 的写法存在，就是链接改了道，不是大小写变化。
+func sameEntry(ctx context.Context, f FileSystem, rel, at string) bool {
+	if at == rel {
+		return true
+	}
+	if !strings.EqualFold(at, rel) {
+		return false
+	}
+	want, got := strings.Split(rel, "/"), strings.Split(at, "/")
+	for i := range want {
+		if i >= len(got) || want[i] != got[i] {
+			prefix := strings.Join(want[:i+1], "/")
+			info, ok := lookupEntry(ctx, f, prefix)
+			return ok && info.Path != prefix
+		}
+	}
+	return false
 }

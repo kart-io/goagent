@@ -9,6 +9,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"reflect"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -28,9 +30,10 @@ var Strict = jsonv2.JoinOptions(
 	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(decodeDurationString)),
 )
 
-// UseNumber 使解码到 any 的数字保留为 Number 原文（等价于 v1 的 Decoder.UseNumber），大整数不经 float64 丢精度。
+// UseNumber 使解码到 any 的数字保留为 Number 原文（同 v1 的 Decoder.UseNumber），大整数不经 float64 丢精度；
+// any 中已有的非空指针照常写入其目标。只对 any 生效：type X any 这类命名空接口仍得到 float64。
 var UseNumber = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
-	if dec.PeekKind() != '0' {
+	if dec.PeekKind() != '0' || pointsElsewhere(v) {
 		return errors.ErrUnsupported
 	}
 	val, err := dec.ReadValue()
@@ -40,6 +43,12 @@ var UseNumber = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsont
 	*v = Number(val)
 	return nil
 }))
+
+// pointsElsewhere 报告 *v 是否为指向其他值的非空指针；指向自身时按默认规则解码会无限递归，与 v1 一样直接覆盖。
+func pointsElsewhere(v *any) bool {
+	p := reflect.ValueOf(*v)
+	return p.Kind() == reflect.Pointer && !p.IsNil() && *v != any(v)
+}
 
 // Option 是编解码选项，由本包的 Strict、UseNumber、Indent 等提供。
 type Option = jsonv2.Options
@@ -122,10 +131,18 @@ func Decode(r io.Reader, v any, opts ...Option) error {
 	return jsonv2.UnmarshalRead(r, v, withStable(joinUnmarshalers(opts))...)
 }
 
-// DecodeNext 从 dec 读取下一个 JSON 值解码到 v，沿用 dec 上的选项（opts 优先），time.Duration
+// DecodeNext 从 dec 读取下一个 JSON 值解码到 v，沿用 dec 上的选项与解码钩子（opts 优先），time.Duration
 // 缺省按整数纳秒。供实现 UnmarshalJSONFrom 的类型使用，调用方的选项（如 Strict）由此传入自定义解码。
 func DecodeNext(dec *Decoder, v any, opts ...Option) error {
-	return jsonv2.UnmarshalDecode(dec, v, append([]Option{jsonv1.FormatDurationAsNano(true)}, joinUnmarshalers(opts)...)...)
+	joined := append([]Option{jsonv1.FormatDurationAsNano(true)}, joinUnmarshalers(opts)...)
+	own, ok := jsonv2.GetOption(jsonv2.JoinOptions(joined...), jsonv2.WithUnmarshalers)
+	if ok && own != nil {
+		// opts 中的钩子会整体替换 dec 上的钩子（如 Strict 的时长、UseNumber），须合并后再传。
+		if outer, ok := jsonv2.GetOption(dec.Options(), jsonv2.WithUnmarshalers); ok && outer != nil {
+			joined = append(joined, jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(own, outer)))
+		}
+	}
+	return jsonv2.UnmarshalDecode(dec, v, joined...)
 }
 
 // NewDecoder 返回按默认规则读取 r 的 Decoder。
@@ -166,14 +183,25 @@ func joinUnmarshalers(opts []Option) []Option {
 	return append(opts[:len(opts):len(opts)], jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(hooks...)))
 }
 
-// decodeDurationString 解析 Go 时长字符串；数字交回默认的整数纳秒解码。
+// decodeDurationString 解析 Go 时长字符串；数字交回默认的整数纳秒解码。",string" 字段与 map 键按规则编码成
+// 带引号的整数纳秒，须能读回；其他位置的 "30" 缺少单位，仍报错。
 func decodeDurationString(dec *jsontext.Decoder, d *time.Duration) error {
 	if dec.PeekKind() != '"' {
 		return errors.ErrUnsupported
 	}
+	quoted, _ := jsonv2.GetOption(dec.Options(), jsonv2.StringifyNumbers)
+	if kind, n := dec.StackIndex(dec.StackDepth()); kind == '{' && n%2 == 0 {
+		quoted = true
+	}
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return err
+	}
+	if quoted {
+		if nanos, err := strconv.ParseInt(tok.String(), 10, 64); err == nil {
+			*d = time.Duration(nanos)
+			return nil
+		}
 	}
 	parsed, err := time.ParseDuration(tok.String())
 	if err != nil {

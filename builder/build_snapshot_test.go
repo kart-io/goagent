@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -75,4 +76,27 @@ func TestBuiltAgentDoesNotAcquireLaterBuilderHooks(t *testing.T) {
 	require.NoError(t, err)
 	_, err = next.AsRunnable().Invoke(context.Background(), "新配置输入")
 	require.ErrorIs(t, err, later)
+}
+
+// Build 之后修改 Spec 指向的模型缓存与轮次迁移配置，不影响已有 Agent。
+func TestBuildSnapshotsPointerConfigs(t *testing.T) {
+	first, second := newCountingCache(), newCountingCache()
+	migration := &TurnMigrationPolicy{PriorIntents: []func(TurnIntent) TurnIntent{func(i TurnIntent) TurnIntent { return i }}}
+	spec := Spec{
+		Client:   newCacheModel("dep", textTurn("答案")),
+		Identity: IdentityConfig{SessionID: "s", TurnMigration: migration},
+		Loop:     LoopConfig{MaxIterations: 2},
+		Model:    ModelConfig{ModelCache: &ModelCache{Cache: first, TTL: time.Hour, Scope: scopeOf("租户甲"), TagKey: testTagKey}},
+	}
+	a, err := Build(context.Background(), spec)
+	require.NoError(t, err)
+
+	spec.Model.ModelCache.Cache, spec.Model.ModelCache.Scope = second, scopeOf("租户乙")
+	migration.AllowPromptWording, migration.PriorIntents[0] = true, nil
+	_, err = a.AsRunnable().Invoke(context.Background(), "问题")
+	require.NoError(t, err)
+	require.Zero(t, second.sets.Load(), "已有 Agent 仍写入构建时的缓存")
+	require.NotZero(t, first.sets.Load())
+	require.False(t, a.config.TurnMigration.AllowPromptWording)
+	require.NotNil(t, a.config.TurnMigration.PriorIntents[0])
 }

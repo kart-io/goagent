@@ -27,9 +27,10 @@ on:
         type: string
 
 # 同一时刻只允许一个发版流程，运行中的不取消，避免打断正在推送的 tag。
-# 排队中的旧运行会被新运行顶替，被顶替无害：每次运行都重新取 master 最新提交判断是否发版。
+# 全部排队而不是只留最后一个：每次运行只判断触发它的提交，旧提交的运行（含随后被 if 排除的）若顶替最新提交的运行，最新提交就不会发版。
 concurrency:
   group: auto-tag
+  queue: max
   cancel-in-progress: false
 
 permissions:
@@ -97,8 +98,8 @@ jobs:
             fi
             sha=$(git rev-parse --verify "${sha}^{commit}")
             git merge-base --is-ancestor "$sha" "$tip" || { echo "::error::$sha 不在 master 上"; exit 1; }
-            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success&per_page=1" --jq '.total_count')
-            [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 CI 通过的 push 运行，拒绝发版"; exit 1; }
+            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=master&event=push&status=success&per_page=1" --jq '.total_count')
+            [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 master 上 CI 通过的 push 运行，拒绝发版"; exit 1; }
           fi
 
           # 已有正式 tag 包含该提交即视为已发版（覆盖重复触发、CI 重跑，以及 tag 打在其后的 changelog 提交上的情况）；预发布 tag 不算。
@@ -185,8 +186,9 @@ jobs:
           elif echo "$commits" | grep -qE "^(fix|perf|refactor)${scope}:"; then
             bump_type="patch"
             echo "Found fixes/performance/refactoring - will bump PATCH version"
+            # 标题写法与 scripts/check_breaking_changelog.sh 接受的一致。
             # 标题漏写 ! 时以 CHANGELOG 为准：上个 tag 之后新增了破坏性变更条目，不能按 patch 发。
-            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+###+ 破坏性变更'; then
+            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+####? +(破坏性变更|[Bb]reaking [Cc]hange)'; then
               bump_type="major"
               echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
             fi
@@ -208,6 +210,7 @@ jobs:
           if [ -n "$EXISTING_TAG" ]; then
             echo "提交已有 tag $EXISTING_TAG，只补派发与归档"
             echo "new_tag=$EXISTING_TAG" >> $GITHUB_OUTPUT
+            echo "bump_type=沿用已有 tag" >> $GITHUB_OUTPUT
             echo "should_release=true" >> $GITHUB_OUTPUT
             exit 0
           fi
@@ -274,6 +277,15 @@ jobs:
 
           new_tag="v${major}.${minor}.${patch}"
 
+          # go 命令要求 v2 及以上版本的模块路径以 /vN 结尾；路径不符的 tag 无法使用，且推送后不能删除。
+          module=$(awk '$1 == "module" {print $2; exit}' go.mod)
+          suffix=""
+          [ "$major" -lt 2 ] || suffix="/v$major"
+          if [ "$(grep -oE '/v[0-9]+$' <<< "$module")" != "$suffix" ]; then
+            echo "::error::go.mod 的模块路径 $module 与 $new_tag 不符：v2 及以上须以 /vN 结尾，v0、v1 不带后缀。请先改模块路径，或手动派发并指定较小的升版类型"
+            exit 1
+          fi
+
           # gate 已确认没有 tag 包含该提交；新版本号仍已存在说明 tag 落在别的分支上，须人工处理，不覆盖也不静默跳过。
           if git rev-parse -q --verify "refs/tags/$new_tag" >/dev/null; then
             echo "::error::Tag $new_tag 已存在但不包含 $(git rev-parse --short HEAD)，请人工核查"
@@ -282,6 +294,7 @@ jobs:
 
           echo "New version: $new_tag"
           echo "new_tag=$new_tag" >> $GITHUB_OUTPUT
+          echo "bump_type=$bump_type" >> $GITHUB_OUTPUT
           echo "should_release=true" >> $GITHUB_OUTPUT
 
       - name: Generate changelog
@@ -351,7 +364,8 @@ jobs:
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
           CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          git tag -a "$NEW_TAG" -F changelog.md "$CI_SHA"
+          # 默认的清理方式会删掉 # 开头的标题行。
+          git tag -a "$NEW_TAG" --cleanup=whitespace -F changelog.md "$CI_SHA"
           git push origin "refs/tags/$NEW_TAG"
           echo "✅ Created and pushed tag: $NEW_TAG at $CI_SHA"
 
@@ -413,7 +427,7 @@ jobs:
         env:
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
           LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
-          BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
+          BUMP: ${{ steps.calc-version.outputs.bump_type }}
           REPO: ${{ github.repository }}
           CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |

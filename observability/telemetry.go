@@ -31,7 +31,10 @@ type TelemetryProvider struct {
 	resource       *resource.Resource
 	// grpcConn 是 OTLP 导出器使用的连接。WithGRPCConn 传入的连接不归导出器所有，由 Shutdown 关闭。
 	grpcConn *grpc.ClientConn
-	connMu   sync.Mutex
+
+	shutdownMu   sync.Mutex
+	shutdownDone chan struct{} // 首次 Shutdown 时创建，完成后关闭
+	shutdownErr  error         // shutdownDone 关闭后只读
 }
 
 // TelemetryConfig 配置
@@ -41,10 +44,12 @@ type TelemetryConfig struct {
 	Environment    string `json:"environment"`
 
 	// Trace
-	TraceEnabled    bool    `json:"trace_enabled"`
-	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "noop"
-	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
-	TraceSampleRate float64 `json:"trace_sample_rate"` // 0.0 to 1.0
+	TraceEnabled  bool   `json:"trace_enabled"`
+	TraceExporter string `json:"trace_exporter"` // "otlp", "noop"
+	TraceEndpoint string `json:"trace_endpoint"` // OTLP endpoint
+	// TraceSampleRate is the fraction (0.0 to 1.0) of root spans to sample.
+	// Spans with a parent, local or remote, follow the parent's decision.
+	TraceSampleRate float64 `json:"trace_sample_rate"`
 	// TraceInsecure sends OTLP traces over plaintext gRPC. When false the
 	// exporter uses TLS verified against the system certificate pool.
 	TraceInsecure bool `json:"trace_insecure"`
@@ -64,9 +69,8 @@ func DefaultTelemetryConfig() *TelemetryConfig {
 		TraceEndpoint:   "localhost:4317",
 		TraceSampleRate: 1.0,
 		TraceInsecure:   true,
-		ResourceAttributes: map[string]string{
-			"deployment.environment": "development",
-		},
+		// 不预置 deployment.environment：自定义属性后写，会盖掉宿主改过的 Environment。
+		ResourceAttributes: map[string]string{},
 	}
 }
 
@@ -156,8 +160,9 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithSampler(sampler),
+		sdktrace.WithBatcher(utf8Exporter{exporter}),
+		// 有上游时沿用其采样决定，否则跨服务链路会残缺；采样率只决定根 span。
+		sdktrace.WithSampler(sdktrace.ParentBased(sampler)),
 	)
 
 	return tracerProvider, nil
@@ -219,8 +224,30 @@ func (p *TelemetryProvider) GetMeter(name string) metric.Meter {
 	return otel.GetMeterProvider().Meter(name)
 }
 
-// Shutdown 关闭
+// Shutdown exports the remaining spans and closes the exporter connection.
+// Only the first call does the work, bounded by its ctx. Later calls, including
+// concurrent ones, wait for it or for their own ctx and return its result.
 func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
+	p.shutdownMu.Lock()
+	if done := p.shutdownDone; done != nil {
+		p.shutdownMu.Unlock()
+		select {
+		case <-done:
+			return p.shutdownErr
+		case <-ctx.Done():
+			return agentErrors.Wrap(ctx.Err(), agentErrors.KindInternal, "failed to wait for telemetry shutdown")
+		}
+	}
+	done := make(chan struct{})
+	p.shutdownDone = done
+	p.shutdownMu.Unlock()
+
+	defer close(done)
+	p.shutdownErr = p.shutdown(ctx)
+	return p.shutdownErr
+}
+
+func (p *TelemetryProvider) shutdown(ctx context.Context) error {
 	var err error
 
 	if p.tracerProvider != nil {
@@ -230,12 +257,8 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 	}
 
 	// 连接最后关闭：tracer provider 关闭时还要经它导出剩余的 span。
-	p.connMu.Lock()
-	conn := p.grpcConn
-	p.grpcConn = nil
-	p.connMu.Unlock()
-	if conn != nil {
-		if closeErr := conn.Close(); closeErr != nil {
+	if p.grpcConn != nil {
+		if closeErr := p.grpcConn.Close(); closeErr != nil {
 			err = stderrors.Join(err, agentErrors.Wrap(closeErr, agentErrors.KindInternal, "failed to close OTLP gRPC connection"))
 		}
 	}

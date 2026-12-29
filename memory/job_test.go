@@ -388,6 +388,7 @@ func TestWorkerRedoAfterCrashBeforeCommit(t *testing.T) {
 	require.Empty(t, s.Records)
 
 	st.h.before = nil
+	m.now = func() time.Time { return j.RetryAt }
 	_, err = m.ProcessPending(ctx)
 	require.NoError(t, err)
 	_, s, err = m.read(ctx, ns)

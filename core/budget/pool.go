@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"sync"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -52,7 +51,7 @@ type PoolSnapshot struct {
 type Pool struct {
 	config PoolConfig
 	store  durable.Store
-	mu     sync.Mutex
+	mu     ctxMutex
 	memory poolRecord
 	// roots 只用于内存池：内存账本各自独立，同一 RootKey 的两个运行会在池里互相覆盖用量。
 	roots map[string]bool
@@ -79,7 +78,7 @@ func NewPool(config PoolConfig) (*Pool, error) {
 	if config.Key == "" || config.MaxModelRequests < 0 || config.MaxReservedTokens < 0 || config.MaxToolCalls < 0 || config.MaxAgentCalls < 0 || (config.MaxReservedTokens > 0 && config.TokenPolicyVersion == "") {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "预算池需要 Key 与非负限额，限 Token 时需要 TokenPolicyVersion")
 	}
-	return &Pool{config: config, memory: poolRecord{Key: config.Key}}, nil
+	return &Pool{mu: newCtxMutex(), config: config, memory: poolRecord{Key: config.Key}}, nil
 }
 
 // NewDurablePool creates a pool persisted in store without accessing the store;
@@ -88,6 +87,9 @@ func NewPool(config PoolConfig) (*Pool, error) {
 func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池需要 Store")
+	}
+	if !validText(config.Key) {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池的 Key 须为合法 UTF-8")
 	}
 	p, err := NewPool(config)
 	if err != nil {
@@ -130,8 +132,9 @@ func (p *Pool) Snapshot(ctx context.Context) (out PoolSnapshot, err error) {
 
 // claim 登记内存运行的 RootKey，同一内存池内不得重复。
 func (p *Pool) claim(root string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	// 只用于内存池，持锁者不做 I/O，不需要 ctx。
+	p.mu <- struct{}{}
+	defer p.mu.unlock()
 	if p.roots[root] {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "RootKey %q 已挂接到该内存预算池", root)
 	}
@@ -153,8 +156,10 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if err = p.mu.lock(ctx); err != nil {
+		return err
+	}
+	defer p.mu.unlock()
 	r := poolRecord{
 		Key:          p.memory.Key,
 		Frozen:       p.memory.Frozen,
@@ -169,7 +174,7 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 			return e
 		}
 		ctx = lockCtx
-		defer func() { err = errors.Join(err, unlock()) }()
+		defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 		s, e := p.store.Load(ctx, id)
 		switch {
 		case errors.Is(e, os.ErrNotExist):
@@ -305,15 +310,17 @@ func (p *Pool) settleWithRunLedger(ctx context.Context, root string, before, aft
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if err = p.mu.lock(ctx); err != nil {
+		return err
+	}
+	defer p.mu.unlock()
 	id := p.storageID()
 	lockCtx, unlock, e := p.store.Lock(ctx, id)
 	if e != nil {
 		return e
 	}
 	ctx = lockCtx
-	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 	s, e := p.store.Load(ctx, id)
 	var r poolRecord
 	switch {

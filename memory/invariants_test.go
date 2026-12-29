@@ -66,7 +66,7 @@ func checkInvariants(t *testing.T, ns []string, s state) {
 		}
 	}
 	// 级联重算只取决于当前状态：已提交的状态上再运行一次不产生写入。
-	settled := newTx(s, s, ns)
+	settled := newTx(s, ns)
 	cascadeAll(settled, time.Now())
 	require.False(t, settled.changed(), "级联重算已收敛")
 	for id, c := range s.Communities {

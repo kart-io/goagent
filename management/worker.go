@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -620,7 +622,8 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 			}
 			found := c.WaitID == "" && c.ReconciliationRef != "" && (task.State == Attention || task.RecoveryNeeded)
 			for _, point := range task.Waits {
-				if point.ID != c.WaitID {
+				// 命令受理后任务可能因另一等待点转入 Attention，此时只认核对证据。
+				if point.ID != c.WaitID || task.State == Attention {
 					continue
 				}
 				found = true
@@ -743,7 +746,7 @@ func loadOutcome(ctx context.Context, j durable.Store, t Task, versionHash strin
 		Result                         RunResult
 	}
 	if e = json.Unmarshal(snap.Data, &envelope); e != nil {
-		return RunResult{}, e
+		return RunResult{}, fmt.Errorf("%w: %w", ErrManagementConflict, e)
 	}
 	if envelope.TaskID != t.ID || envelope.InputHash != t.InputHash || envelope.VersionHash != versionHash {
 		return RunResult{}, ErrManagementConflict
@@ -769,11 +772,74 @@ func saveOutcome(ctx context.Context, j durable.Store, t Task, v Version, result
 	return j.Save(ctx, id, &durable.Snapshot{Version: "management/outcome/v1", RunID: t.ID, Data: raw})
 }
 
+// persistOutcome 在 PersistTimeout 内重试暂时性写失败：执行已经结束，丢了结果只能人工核对。
+func (w *Worker) persistOutcome(ctx context.Context, j durable.Store, t Task, v Version, result RunResult) error {
+	ctx, cancel := w.persistCtx(ctx)
+	defer cancel()
+	for delay := 10 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		err := saveOutcome(ctx, j, t, v, result)
+		if err == nil || !dependencyRetryable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+		}
+	}
+}
+
+// dependencyRetryable 报告依赖失败能否靠重试恢复。未分类的 I/O 错误按暂时故障处理；
+// 权限、内容损坏与归属冲突重试不会好转。
+func dependencyRetryable(err error) bool {
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, ErrManagementConflict) {
+		return false
+	}
+	switch agentErrors.KindOf(err) {
+	case agentErrors.KindInternal, agentErrors.KindUnavailable, agentErrors.KindTimeout, agentErrors.KindRateLimited:
+		var panicked *agentErrors.PanicError
+		return !errors.As(err, &panicked)
+	default:
+		return false
+	}
+}
+
+// approvalUnread 报告本次运行是否只因读不到审批记录 readErr 而停下：所回答的审批点被记为拒绝，或运行直接返回该错误。
+func approvalUnread(c Command, result RunResult, runErr, readErr error) bool {
+	if errors.Is(runErr, durable.ErrOperationAttention) {
+		return false
+	}
+	for _, point := range result.Waits {
+		if point.ID == c.WaitID {
+			return point.Kind == "approval" && point.Rejected
+		}
+	}
+	return errors.Is(runErr, readErr)
+}
+
 func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Session, v Version, attempt Attempt, inputs map[string]string, claim buildClaim) {
 	result := RunResult{}
 	var runErr error
 	blockKind := ""
+	inspected := false
 	var unlock func() error
+	// 运行前的依赖失败没有执行任何步骤：可恢复的按阻塞重排原命令，其余交 finish。
+	// 已请求取消的任务不再重排，否则依赖持续故障时取消永远不能完成。
+	unready := func(err error) bool {
+		runErr = err
+		if parent.Err() != nil {
+			return true
+		}
+		if ctx.Err() == nil && (t.CancelRequested || !dependencyRetryable(err)) {
+			return false
+		}
+		blockKind = "storage_unavailable"
+		// 同一段持续故障只上报一次；取消引起的中断不是故障。
+		if ctx.Err() == nil && c.ErrorKind != blockKind {
+			w.report("start", err)
+		}
+		return true
+	}
 	j := session.DurableStore(w.s.cfg.Sessions, se.LogID)
 	defer func() {
 		if p := recover(); p != nil {
@@ -795,6 +861,13 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			}
 			return
 		}
+		if !inspected && result.Outcome == "" && parent.Err() == nil {
+			w.report("start", runErr)
+			// 此前的执行尚未核对，不能把它写成执行失败。
+			if !canCancelWithoutInspection(claim.state, claim.recoveryNeeded) {
+				result = RunResult{Outcome: "attention", ErrorKind: "start_failed"}
+			}
+		}
 		if e := w.finish(doneCtx, c, t, attempt, result, runErr, parent.Err() != nil); e != nil {
 			w.report("finish", e)
 		}
@@ -812,21 +885,25 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		// 崩溃进程的租约过期前锁不可用；此时尚未执行任何步骤，按阻塞重排而非终结任务。
 		if errors.Is(err, durable.ErrLockUnavailable) && parent.Err() == nil {
 			blockKind = "session_locked"
+			return
 		}
+		unready(err)
 		return
 	}
 	unlock = lockUnlock
 	ctx = lockCtx
-	inspectionCtx, inspectionCancel := w.persistCtx(ctx)
-	defer inspectionCancel()
-	cached, err := loadOutcome(inspectionCtx, j, t, v.ConfigHash)
+	loadCtx, loadCancel := w.persistCtx(ctx)
+	cached, err := loadOutcome(loadCtx, j, t, v.ConfigHash)
+	loadCancel()
 	if err == nil && (cached.Outcome == "completed" || cached.Outcome == "failed" || cached.Outcome == "canceled") {
 		result = cached
 		return
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		runErr = err
-		result.Outcome = "attention"
+		if !unready(err) {
+			w.report("start", err)
+			result = RunResult{Outcome: "attention", ErrorKind: "outcome_unreadable"}
+		}
 		return
 	}
 	controller, err := budget.NewDurable(t.Budget, j)
@@ -844,49 +921,60 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		runErr = err
 		return
 	}
-	inspectBound, inspectCancel, err := readScope.Bind(inspectionCtx)
+	// 构建时长由宿主决定，不套用 PersistTimeout；取消与关闭照常打断它。
+	buildBound, buildCancel, err := readScope.Bind(ctx)
 	if err != nil {
-		runErr = err
+		unready(err)
 		return
 	}
-	defer inspectCancel()
+	defer buildCancel()
+	var approvalErr atomic.Pointer[error]
 	resources := Resources{Task: t, Session: se, Scope: scope, Journal: j, Budget: controller, Sessions: w.s.cfg.Sessions, ApprovalReader: func(ctx context.Context, id string) (Approval, error) {
-		return read[Approval](ctx, w.s.cfg.Store, "approvals", t.TenantID, id)
+		ap, err := read[Approval](ctx, w.s.cfg.Store, "approvals", t.TenantID, id)
+		if err != nil && (ctx.Err() != nil || dependencyRetryable(err)) {
+			approvalErr.Store(&err)
+		}
+		return ap, err
 	}}
-	binding, err := w.s.cfg.Factories[v.RunnerKind].Build(inspectBound, v, resources)
+	binding, err := w.s.cfg.Factories[v.RunnerKind].Build(buildBound, v, resources)
 	if err != nil {
 		var cleanupErr error
 		if binding.Cleanup != nil {
-			cleanCtx, cancel := w.persistCtx(ctx)
-			cleanupErr = binding.Cleanup(cleanCtx)
-			cancel()
-			w.report("cleanup", cleanupErr)
+			cleanupErr = w.cleanup(ctx, binding.Cleanup)
 		}
 		runErr = errors.Join(err, cleanupErr)
 		var retryable *RetryableBuildError
-		if binding.Runtime == nil && cleanupErr == nil && errors.As(err, &retryable) && retryable != nil {
+		interrupted := ctx.Err() != nil && parent.Err() == nil
+		if binding.Runtime == nil && cleanupErr == nil && (interrupted || errors.As(err, &retryable) && retryable != nil) {
 			blockKind = "build_unavailable"
 		}
 		return
 	}
 	if binding.Cleanup != nil {
-		defer func() {
-			cleanCtx, cancel := w.persistCtx(ctx)
-			defer cancel()
-			w.report("cleanup", binding.Cleanup(cleanCtx))
-		}()
+		defer func() { _ = w.cleanup(ctx, binding.Cleanup) }()
 	}
 	if binding.Runtime == nil {
 		runErr = ErrManagementInvalid
 		return
 	}
 	spec := RunSpec{Task: t, ResumeInputs: inputs}
-	evidence, err := binding.Runtime.Inspect(inspectBound, spec)
+	inspectionCtx, inspectionCancel := w.persistCtx(ctx)
+	defer inspectionCancel()
+	inspectBound, inspectCancel, err := readScope.Bind(inspectionCtx)
 	if err != nil {
-		runErr = err
-		result.Outcome = "attention"
+		unready(err)
 		return
 	}
+	defer inspectCancel()
+	evidence, err := binding.Runtime.Inspect(inspectBound, spec)
+	if err != nil {
+		if !unready(err) {
+			w.report("start", err)
+			result = RunResult{Outcome: "attention", ErrorKind: "inspection_failed"}
+		}
+		return
+	}
+	inspected = true
 	if evidence.State == "completed" {
 		result = evidence.Result
 		runErr = w.confirmOutcome(ctx, j, t, v, &result)
@@ -907,7 +995,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	}
 	bound, cancel, err := scope.Bind(ctx)
 	if err != nil {
-		runErr = err
+		unready(err)
 		return
 	}
 	defer cancel()
@@ -949,6 +1037,13 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		return
 	}
 	result, runErr = binding.Runtime.Run(bound, spec)
+	// 审批记录暂时读不到时校验没有结论：运行时会把它当成拒绝或执行失败。决定仍然有效，
+	// 按阻塞重排同一命令，不落结果。
+	if e := approvalErr.Load(); e != nil && approvalUnread(c, result, runErr, *e) {
+		result = RunResult{}
+		unready(*e)
+		return
+	}
 	if runErr != nil {
 		if waits := durable.Waits(runErr); waits != nil {
 			result.Outcome = "waiting"
@@ -990,14 +1085,29 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
 	if result.Outcome != "interrupted" {
-		persist, cancel := w.persistCtx(ctx)
-		defer cancel()
-		if e := saveOutcome(persist, j, t, v, result); e != nil {
+		if e := w.persistOutcome(ctx, j, t, v, result); e != nil {
 			result.Outcome = "attention"
 			result.ErrorKind = "outcome_unconfirmed"
 			runErr = e
 		}
 	}
+	// 执行后进入 attention 时以本次结果为准：没有未决操作也要覆盖上一次的列表。
+	if result.Outcome == "attention" && result.Operations == nil {
+		result.Operations = []durable.OperationRef{}
+	}
+}
+
+// cleanup 执行宿主清理并上报失败；panic 与返回错误同样处理，不改变已经得到的任务结果。
+func (w *Worker) cleanup(ctx context.Context, fn func(context.Context) error) (err error) {
+	ctx, cancel := w.persistCtx(ctx)
+	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			err = agentErrors.NewPanicError("management.cleanup", p)
+		}
+		w.report("cleanup", err)
+	}()
+	return fn(ctx)
 }
 
 func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v Version, result *RunResult) error {
@@ -1014,9 +1124,7 @@ func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v 
 	if result.FinishedAt.IsZero() {
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
-	persist, cancel := w.persistCtx(ctx)
-	defer cancel()
-	if e := saveOutcome(persist, j, t, v, *result); e != nil {
+	if e := w.persistOutcome(ctx, j, t, v, *result); e != nil {
 		result.Outcome = "attention"
 		result.ErrorKind = "outcome_unconfirmed"
 		return e
@@ -1057,6 +1165,36 @@ func WaitPoints(waits []*durable.WaitError) []WaitPoint {
 		out = append(out, WaitPoint{ID: id, Kind: kind, Key: key, InterruptID: c.ID, IntentHash: hash, Info: c.Info, Rejected: c.Rejected, Reason: c.Reason})
 	}
 	return out
+}
+
+// reopenApproval 让没有被采纳的决定可以重新作出：审批点仍在等待，而决定的续跑命令已经结束，
+// 不重置的话既不能再次决定，也没有命令能继续任务。原决定留在审计记录里。
+func (w *Worker) reopenApproval(ctx context.Context, tx Tx, c Command, ap Approval, point WaitPoint) error {
+	if ap.State != "approved" && ap.State != "rejected" {
+		return nil
+	}
+	if ap.CommandID == c.ID {
+		if !point.Rejected {
+			return nil
+		}
+	} else {
+		cmd, err := read[Command](ctx, tx, "commands", ap.TenantID, ap.CommandID)
+		if err != nil {
+			return err
+		}
+		if cmd.State != "conflict" {
+			return nil
+		}
+	}
+	old := ap.Revision
+	ap.Wait, ap.State = point, "pending"
+	ap.Decision, ap.Reason, ap.DecidedAt, ap.Actor = "", "", nil, Actor{}
+	ap.CommandID, ap.CommandState = "", ""
+	ap.Revision++
+	if err := update(ctx, tx, "approvals", ap, old); err != nil {
+		return err
+	}
+	return w.s.audit(ctx, tx, c.Actor, "approvals", ap.ID, "reopen", point.Reason)
 }
 
 func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt Attempt, result RunResult, runErr error, stopping bool) error {
@@ -1124,6 +1262,8 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 								return e
 							}
 						} else if e != nil {
+							return e
+						} else if e = w.reopenApproval(ctx, tx, c, ap, *point); e != nil {
 							return e
 						}
 					}

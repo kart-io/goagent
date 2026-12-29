@@ -188,7 +188,8 @@ func WithHTTPClient(c *http.Client) ClientOption {
 	return func(o *LLMOptions) { o.HTTPClient = c }
 }
 
-// WithCustomHeaders sets custom HTTP headers.
+// WithCustomHeaders sets custom HTTP headers. An Authorization header set here is
+// not forwarded when the server redirects to another host.
 func WithCustomHeaders(headers map[string]string) ClientOption {
 	return func(c *LLMOptions) {
 		if c.CustomHeaders == nil {

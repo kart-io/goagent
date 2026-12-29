@@ -280,3 +280,59 @@ func TestRequestErrorInDurableToolLoop(t *testing.T) {
 	require.True(t, errors.As(err, &pe), "原始失败仍可识别")
 	require.Equal(t, 1, model.calls)
 }
+
+// 失败尝试的用量登记出错时停止本步：原样重试与替换消息都不再发出下一次请求。
+func TestRequestErrorStopsWhenUsageRecordFails(t *testing.T) {
+	for name, replan := range map[string]bool{"原样重试": false, "替换消息": true} {
+		t.Run(name, func(t *testing.T) {
+			c, err := budget.New(budget.Config{RootKey: "root", Version: "v1", MaxModelRequests: 5})
+			require.NoError(t, err)
+			m := newScriptModel(
+				step{run: func(_ context.Context, send func(*llm.StreamChunk) bool) {
+					send(&llm.StreamChunk{Usage: &llm.Usage{TotalTokens: -1}})
+					send(&llm.StreamChunk{Error: unavailable(503, 0), Done: true})
+				}},
+				answer("不应发出"))
+			hook := HookRule[RequestErrorHook]{Spec: testSpec("恢复决策", ""), Hook: func(_ context.Context, f *RequestFailure) (RequestErrorDecision, error) {
+				d := RequestErrorDecision{Action: RequestRetry}
+				if replan {
+					d.Messages = f.Messages
+				}
+				return d, nil
+			}}
+			a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4, MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{hook}}}))
+			require.NoError(t, err)
+			_, err = a.AsRunnable().Invoke(budget.WithController(context.Background(), c), "订单到哪了")
+			require.Error(t, err)
+			require.Equal(t, 1, m.count())
+		})
+	}
+}
+
+// 重试作废的片段不进入 Redirect 保留的文本：只保留被取消的那次请求已流出的内容。
+func TestRedirectKeepsOnlyCurrentAttemptText(t *testing.T) {
+	seen := make(chan struct{})
+	m := newScriptModel(
+		step{run: func(_ context.Context, send func(*llm.StreamChunk) bool) {
+			send(&llm.StreamChunk{Delta: "作废片段"})
+			send(&llm.StreamChunk{Error: unavailable(503, 0), Done: true})
+		}},
+		step{run: func(ctx context.Context, send func(*llm.StreamChunk) bool) {
+			send(&llm.StreamChunk{Delta: "有效片段"})
+			close(seen)
+			<-ctx.Done()
+		}},
+		answer("完成"),
+	)
+	hook := HookRule[RequestErrorHook]{Spec: testSpec("重试", ""), Hook: RetryTransient(2, noWait)}
+	a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4, MaxRequestRecoveries: 2, ReplayablePartialOutput: true}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{hook}}}))
+	require.NoError(t, err)
+	h := a.Start(context.Background(), "写周报")
+	<-seen
+	// 等有效片段经事件循环写入已流出的文本。
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, h.Redirect(context.Background(), "只写三条"))
+	waitAnswer(t, h)
+	msgs := lastMessages(m.request(2), 2)
+	require.Equal(t, "有效片段", msgs[0].Content)
+}

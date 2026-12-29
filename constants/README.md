@@ -21,6 +21,8 @@
 | `memory.go` | Memory defaults and long-term memory tool names |
 | `revisions.go` | Size and count limits of agent revision archives |
 | `management.go` | Required management limit defaults and the adapter inbound request cap |
+| `a2a.go` | A2A remote task action names |
+| `taskspace.go` | The task workspace write ledger default |
 | `skills.go` | The `load_skill` tool name and skill resource limits |
 | `doc.go` | Package documentation |
 
@@ -31,7 +33,7 @@ cleanupTimeout := shared.DefaultSessionCleanupTimeout // time.Duration
 role := shared.RoleAssistant
 ```
 
-Error codes, categories, messages and error context fields live in [`errors/`](../errors/README.md). HTTP protocol values such as methods and headers stay here.
+Error kinds and safe messages live in [`errors/`](../errors/README.md). HTTP protocol values such as methods and headers stay here.
 
 The former forwarding entries in `interfaces`, `llm/constants`, `llm/common`, `llm`, `tools`, `store`, `parsers` and `core` are gone, and so is the `llm/constants` package, with no compatibility aliases. Use this package directly and `errors` for errors.
 

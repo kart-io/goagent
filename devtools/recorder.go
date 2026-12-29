@@ -26,6 +26,7 @@ type RecorderConfig struct {
 
 // RecorderStats reports written and dropped events independently of business output.
 // Dropped counts events rejected by the queue or the event limit and events lost to a Writer failure.
+// An upstream "events_dropped" summary lost this way counts as the number it carries.
 type RecorderStats struct{ Recorded, Dropped uint64 }
 
 // Recorder is a nonblocking Observer. A custom Writer must eventually return.
@@ -79,42 +80,51 @@ func (r *Recorder) Observe(_ context.Context, e observe.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.accepted >= r.max {
-		r.dropped.Add(1)
+		r.dropped.Add(lost(e))
 		return
 	}
 	select {
 	case r.queue <- e:
 		r.accepted++
 	default:
-		r.dropped.Add(1)
+		r.dropped.Add(lost(e))
 	}
+}
+
+// lost 返回丢失 e 时应计入的事件数：汇总事件自身不是业务事件，按它携带的上游丢弃数计。
+func lost(e observe.Event) uint64 {
+	return max(e.Dropped, 1)
 }
 
 func (r *Recorder) write() {
 	defer close(r.done)
-	// 关闭自有文件排在 panic 恢复之后执行，panic 时也不泄漏句柄。
 	defer func() {
 		if r.owned != nil {
 			r.err = errors.Join(r.err, r.owned.Close())
 		}
 	}()
-	// 宿主提供的 Writer 在本 goroutine 中 panic 时，转为错误后由 Close 返回；之后的事件不再写出。
-	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &r.err)
 	for e := range r.queue {
 		if r.err != nil {
-			r.dropped.Add(1)
+			r.dropped.Add(lost(e))
 			continue
 		}
-		if err := json.Encode(r.writer, e); err != nil {
+		if err := r.encode(e); err != nil {
 			r.err = err
-			r.dropped.Add(1)
+			r.dropped.Add(lost(e))
 		} else {
 			r.written.Add(1)
 		}
 	}
 	if n := r.dropped.Load(); n > 0 && r.err == nil {
-		r.err = json.Encode(r.writer, observe.Event{Type: "events_dropped", Dropped: n})
+		r.err = r.encode(observe.Event{Type: "events_dropped", Dropped: n})
 	}
+}
+
+// encode 写出一个事件。宿主提供的 Writer 在本 goroutine 中 panic 时转为错误，按写入失败处理：
+// 由 Close 返回，之后的事件不再写出但继续计入 Dropped。
+func (r *Recorder) encode(e observe.Event) (err error) {
+	defer core.RecoverPanic(context.Background(), "devtools_recorder", "write", &err)
+	return json.Encode(r.writer, e)
 }
 
 // Close drains already accepted events or returns ctx.Err. It cannot abort a stuck Writer.

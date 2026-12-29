@@ -30,12 +30,6 @@ func NewMockTool(name, description string) *MockTool {
 		name:        name,
 		description: description,
 		schema:      `{"type": "object"}`,
-		invokeFunc: func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-			return &interfaces.ToolOutput{
-				Result:  fmt.Sprintf("Mock result from %s", name),
-				Success: true,
-			}, nil
-		},
 	}
 }
 
@@ -114,10 +108,11 @@ func (m *MockTool) GetLastInput() *interfaces.ToolInput {
 	return m.lastInput
 }
 
-// Reset resets the tool state
+// Reset resets the tool state and drops the custom invoke function
 func (m *MockTool) Reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.invokeFunc = nil
 	m.invokeCount = 0
 	m.lastInput = nil
 	m.shouldError = false
@@ -200,25 +195,27 @@ func NewMockToolExecutor() *MockToolExecutor {
 // ExecuteParallel executes tools in parallel
 func (e *MockToolExecutor) ExecuteParallel(ctx context.Context, toolList []interfaces.Tool, inputs []map[string]interface{}) ([]interface{}, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	e.executeCalls++
 	e.lastTools = toolList
 	e.lastInputs = inputs
+	shouldError, message := e.shouldError, e.errorMessage
+	executeFunc, parallelResults := e.executeFunc, e.parallelResults
+	e.mu.Unlock()
 
-	if e.shouldError {
-		return nil, fmt.Errorf("%s", e.errorMessage)
+	if shouldError {
+		return nil, fmt.Errorf("%s", message)
 	}
 
-	if e.executeFunc != nil {
-		return e.executeFunc(ctx, toolList, inputs)
+	// 回调可能读取调用次数，不得在持锁时调用。
+	if executeFunc != nil {
+		return executeFunc(ctx, toolList, inputs)
 	}
 
 	// Return mock results
 	results := make([]interface{}, len(toolList))
 	for i := range toolList {
-		if i < len(e.parallelResults) {
-			results[i] = e.parallelResults[i]
+		if i < len(parallelResults) {
+			results[i] = parallelResults[i]
 		} else {
 			results[i] = fmt.Sprintf("Result from %s", toolList[i].Name())
 		}
@@ -256,10 +253,11 @@ func (e *MockToolExecutor) GetExecuteCalls() int {
 	return e.executeCalls
 }
 
-// Reset resets the executor state
+// Reset resets the executor state and drops the custom execute function
 func (e *MockToolExecutor) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.executeFunc = nil
 	e.executeCalls = 0
 	e.lastTools = nil
 	e.lastInputs = nil

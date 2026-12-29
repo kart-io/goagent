@@ -24,13 +24,13 @@ For HTTP, prefer `NewHTTPHandler`: it uses the official SDK's stateless Streamab
 | A2A `messageId` / MCP `message_id` | Idempotency key isolated per Actor and Agent; the same key with different content is rejected |
 | A2A `metadata.goagent` / MCP structuredContent | Public TaskView: revision, input, result, wait and approval identities |
 
-Clients must generate a stable and distinct message_id (at most 256 bytes) for each new message; network retries reuse the original ID and original input. A normal reply carries `expected_revision`, `wait_id`, and `input`; an approval reply carries `approval_id`, `approval_revision`, `decision` (approve/reject), and an optional reason. Approval identities come from TaskView.approvals; normal input cannot be used as an approval.
+Clients must generate a stable and distinct message_id (at most 256 bytes) for each new message; network retries reuse the original ID and original input. A normal reply carries `expected_revision`, `wait_id`, and `input`; an approval reply carries `approval_id`, `approval_revision`, `decision` (approve/reject), and an optional reason. A submitted reply is durably accepted: a temporarily blocked resume command is not reported as a failure. If it retries on its own (dependency outage, retryable build error), waiting continues; if it needs the host (Agent disabled, missing permission or implementation), the current task is returned. When input fails validation the task stays at the same wait; read the new revision before replying again. Approval identities come from TaskView.approvals; normal input cannot be used as an approval.
 
 queued → A2A submitted, running/canceling → working, waiting_input/waiting_approval/attention → input-required, succeeded → completed, canceled → canceled, other failures → failed. attention means the host needs to check an unknown effect; it must not be rerun as a normal wait for input.
 
 ## A2A
 
-Uses the JSON-RPC/SSE and protocol types of the official `a2a-go/v2 v2.7.0`, providing Agent Card, SendMessage, SendStreamingMessage, GetTask, CancelTask, and SubscribeToTask.
+Uses the JSON-RPC/SSE and protocol types of the official `a2a-go/v2 v2.9.0`, providing Agent Card, SendMessage, SendStreamingMessage, GetTask, CancelTask, and SubscribeToTask.
 
 The initial message uses the user role, a messageId, and one text/plain Text part or application/json Data part. To reply to an existing task, keep taskId/contextId, use a new messageId, and put the following object in a single Data part:
 
@@ -44,7 +44,7 @@ For approval, use:
 {"approval_id":"审批ID","approval_revision":1,"decision":"approve","reason":"用户已确认"}
 ```
 
-By default, SendMessage waits until completion or a wait for input; `returnImmediately=true` returns after a new task is admitted or a resume command starts applying. A streaming reply first sends a full Task snapshot, then state/result events; a resume does not wait for the executor to finish before sending the first event. Status message IDs are stable within the same wait revision, and a new revision uses a new ID. Disconnecting a subscription or an HTTP timeout does not cancel the background task; cancellation requires an explicit CancelTask call. Subscribing to a terminal task returns UnsupportedOperation; use GetTask to read the result.
+By default, SendMessage waits until completion or a wait for input; `returnImmediately=true` returns after a new task is admitted or a resume command starts applying. A streaming reply first sends a full Task snapshot, then state/result events; a resume does not wait for the executor to finish before sending the first event. Status message IDs are stable within the same wait revision, and a new revision uses a new ID. Disconnecting a subscription or an HTTP timeout does not cancel the background task; cancellation requires an explicit CancelTask call. When a cancellation is accepted but the task still awaits verification, the current, non-terminal task is returned; TaskNotCancelable is returned only when the task ended in another terminal state. Subscribing to a terminal task returns UnsupportedOperation; use GetTask to read the result.
 
 Streaming updates come from polling durable state (100ms by default), not from a model token stream, and do not promise to replay every intermediate revision. Push notifications, file/multi-part input, extended Cards, message history, and ListTasks currently return explicit not-supported errors. The management Store has no ordering contract by state update time as A2A requires, so ListTasks is not faked with creation-time ordering; task lists can still be queried through the management HTTP API. When capacity is full or a dependency is temporarily unavailable (`ErrManagementBusy`, `ErrManagementActorBusy`, `ErrManagementUnavailable`), A2A returns the implementation-defined server error (JSON-RPC `-32000`, `a2a.ErrServerError`) with `retryable: "true"` in the ErrorInfo metadata; clients can retry later. Other unclassified failures remain `a2a.ErrInternalError`.
 
@@ -72,7 +72,7 @@ Uses the official `modelcontextprotocol/go-sdk v1.8.0`. These are MCP tools, not
 | --- | --- | --- |
 | Tool name in Config.Agents | message_id, input, optional session_id | Submits a task and returns the current TaskView |
 | task_get | task_id | Reads state, result, waits/approvals |
-| task_wait | task_id | Waits until completion or human input; returns a TaskView or InputRequiredResult |
+| task_wait | task_id | Waits until completion or human input; returns a TaskView or InputRequiredResult. While an accepted reply has not been applied yet it keeps waiting instead of asking again; if that reply needs the host, it returns the still-waiting TaskView |
 | task_cancel | task_id, message_id, expected_revision, optional reason | Admits the cancellation; canceling does not mean the producer has exited |
 | task_respond | task_id, response | Submits normal input/approval asynchronously; returns task_id and command_id |
 

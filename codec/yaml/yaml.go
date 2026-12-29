@@ -1,14 +1,18 @@
-// Package yaml 是 goagent 统一的 YAML 编解码入口，按 YAML 1.2 解析，经 JSON 共用 json 标签与编解码规则。
+// Package yaml 是 goagent 统一的 YAML 编解码入口，按 YAML 1.2 解析（前导零整数例外，见 Unmarshal），经 JSON 共用 json 标签与编解码规则。
 package yaml
 
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 
@@ -43,6 +47,8 @@ func Marshal(v any, opts ...json.Option) ([]byte, error) {
 
 // Unmarshal 把 data 转为 JSON 后按 json 标签解码到 v，opts 作用于 JSON 阶段（配置文件传 json.Strict）。
 // 只有 true、false 是布尔值，y、no、on 等仍是字符串；只接受一个文档，空文档视为未配置并保留 v 的原值。
+// 与 Kubernetes 一致，前导零整数按 YAML 1.1 八进制读取（0755 是 493，0o755 相同），十进制请去掉前导零。
+// !!binary 解码为文本，内容不是 UTF-8 时报错；[]byte 字段与 JSON 一样直接写 base64 字符串，不要加 !!binary。
 func Unmarshal(data []byte, v any, opts ...json.Option) error {
 	doc, err := yamlToJSON(data)
 	if err != nil {
@@ -54,7 +60,7 @@ func Unmarshal(data []byte, v any, opts ...json.Option) error {
 	return json.Unmarshal(doc, v, opts...)
 }
 
-// yamlToJSON 只接受一个 YAML 文档，空文档返回 nil；重复键由 yaml 解析报错，
+// yamlToJSON 只接受一个 YAML 文档，空文档返回 nil；重复键（含经别名写出的）由 yaml 解析报错，
 // 序列等非标量键无法作为对象成员名而报错。
 func yamlToJSON(data []byte) ([]byte, error) {
 	dec := yamlv3.NewDecoder(bytes.NewReader(data))
@@ -70,7 +76,12 @@ func yamlToJSON(data []byte) ([]byte, error) {
 		return nil, errors.New("只能包含一个 YAML 文档")
 	}
 	var nums exactNumbers
-	keepScalarText(&doc, &nums)
+	// 先处理全部键再处理其余标量：别名作键时取的是目标的原文，而 nums.keep 会改写目标。
+	for _, n := range append(textKeys(&doc), &doc) {
+		if err := keepScalarText(n, &nums); err != nil {
+			return nil, err
+		}
+	}
 	var v any
 	if err := doc.Decode(&v); err != nil {
 		return nil, err
@@ -84,23 +95,55 @@ func yamlToJSON(data []byte) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// keepScalarText 让隐式识别的时间戳、映射的标量键与 float64 表示不了的数字保持原文：解到 any 时 yaml 会把
-// 2026-11-05 转成 time.Time，把 true、1.5 键转成非字符串键，把数字转成 float64；Kubernetes 同样把标量键转为字符串。
-func keepScalarText(n *yamlv3.Node, nums *exactNumbers) {
+// textKeys 把映射的标量键（含指向标量的别名）换成内容为原文的字符串键：解到 any 时 yaml 会把 true、1.5 键转成
+// 非字符串键，Kubernetes 同样把标量键转为字符串。换成副本而不改原节点，锚点在键上时值处的别名仍按原类型解码；
+// 别名键换成实际文本后，与普通键重复时由 yaml 的重复键检查报错。返回被换下的带锚点原节点。
+func textKeys(n *yamlv3.Node) (anchored []*yamlv3.Node) {
+	for i, c := range n.Content {
+		if n.Kind != yamlv3.MappingNode || i%2 != 0 {
+			anchored = append(anchored, textKeys(c)...)
+			continue
+		}
+		target := c
+		if c.Kind == yamlv3.AliasNode {
+			target = c.Alias
+		} else if c.ShortTag() == "!!merge" {
+			continue
+		}
+		if target.Kind != yamlv3.ScalarNode {
+			anchored = append(anchored, textKeys(c)...)
+			continue
+		}
+		if c.Anchor != "" {
+			anchored = append(anchored, c)
+		}
+		n.Content[i] = &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: target.Value, Line: c.Line, Column: c.Column}
+	}
+	return anchored
+}
+
+// keepScalarText 让隐式识别的时间戳与 float64 表示不了的数字保持原文：解到 any 时 yaml 会把
+// 2026-11-05 转成 time.Time，把数字转成 float64。!!binary 的内容不是 UTF-8 文本时报错，JSON 编码会替换非法字节。
+func keepScalarText(n *yamlv3.Node, nums *exactNumbers) error {
 	if n.Kind == yamlv3.ScalarNode {
 		switch n.ShortTag() {
 		case "!!timestamp":
 			n.Tag = "!!str"
 		case "!!float":
 			nums.keep(n)
+		case "!!binary":
+			// 非法 base64 由 yaml 解码报错。
+			if raw, err := base64.StdEncoding.DecodeString(n.Value); err == nil && !utf8.Valid(raw) {
+				return fmt.Errorf("第 %d 行：!!binary 的内容不是 UTF-8 文本；[]byte 字段请直接写 base64 字符串", n.Line)
+			}
 		}
 	}
-	for i, c := range n.Content {
-		if n.Kind == yamlv3.MappingNode && i%2 == 0 && c.Kind == yamlv3.ScalarNode && c.ShortTag() != "!!merge" {
-			c.Tag = "!!str"
+	for _, c := range n.Content {
+		if err := keepScalarText(c, nums); err != nil {
+			return err
 		}
-		keepScalarText(c, nums)
 	}
+	return nil
 }
 
 // exactNumbers 把 float64 会丢精度的数字（超出 uint64 的整数在 yaml 中也按浮点数识别）暂存为带随机前缀的
@@ -145,13 +188,12 @@ func lossyNumberText(value string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	exact, ok := new(big.Rat).SetString(plain)
-	if !ok {
-		return "", false
-	}
-	shortest, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
-	if exact.Cmp(shortest) == 0 {
-		return "", false
+	// Rat 拒绝指数过大的数字，此时 f 已下溢为 0，同样保留原文。
+	if exact, ok := new(big.Rat).SetString(plain); ok {
+		shortest, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+		if exact.Cmp(shortest) == 0 {
+			return "", false
+		}
 	}
 	text := jsonNumberText(plain)
 	if !json.Valid([]byte(text)) {
@@ -200,12 +242,15 @@ func jsonNode(r io.Reader) (*yamlv3.Node, error) {
 func stringNode(value string) *yamlv3.Node {
 	n := &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: value}
 	// 编码器会把含制表符的多行文本写成块标量，制表符落在缩进位置后无法再解析；
-	// 不加引号的 << 会被读作合并键；y、no、on 等在 YAML 1.1 读取方（如 PyYAML、yaml.v2）中是布尔值。
-	if strings.Contains(value, "\t") || value == "<<" || yaml11Bool[value] {
+	// 不加引号的 << 会被读作合并键；y、no、on 等在 YAML 1.1 读取方（如 PyYAML、yaml.v2）中是布尔值，
+	// 1:30、12:30:45 是六十进制数。
+	if strings.Contains(value, "\t") || value == "<<" || yaml11Bool[value] || yaml11Base60.MatchString(value) {
 		n.Style = yamlv3.DoubleQuotedStyle
 	}
 	return n
 }
+
+var yaml11Base60 = regexp.MustCompile(`^[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?$`)
 
 var yaml11Bool = map[string]bool{}
 

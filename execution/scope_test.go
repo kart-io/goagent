@@ -406,3 +406,22 @@ func TestScopeBindAttachesLogObserverWithoutDuplicates(t *testing.T) {
 	require.Equal(t, 1, strings.Count(buf.String(), "msg=node_end"))
 	require.Contains(t, buf.String(), "run_id=run-log-bind")
 }
+
+// BudgetConfig 的问题与其他配置错误一起报出，宿主不必逐个修了再试。
+func TestNewScopeReportsBudgetConfigWithOtherErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cfg  budget.Config
+		want string
+	}{
+		{"RootKey 不符", budget.Config{RootKey: "订单-2", Version: "v1"}, "RootKey 必须等于 RunID"},
+		{"缺少版本", budget.Config{}, "version"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := execution.NewScope(execution.Config{RunID: "订单-1", Timeout: -1, BudgetConfig: &tt.cfg})
+			require.ErrorContains(t, err, "Timeout 不能为负数")
+			require.ErrorContains(t, err, tt.want)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidConfig))
+		})
+	}
+}

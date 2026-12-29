@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -66,6 +67,9 @@ func (c *CalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (
 	if err != nil {
 		return resp.ExecutionError("calculation failed", nil, err)
 	}
+	if !finite(result) {
+		return resp.ExecutionError(errNotFinite, nil, nil)
+	}
 
 	return resp.Success(result, map[string]interface{}{
 		"expression": expression,
@@ -73,15 +77,20 @@ func (c *CalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (
 	})
 }
 
+// errNotFinite 用于溢出与无定义的结果：它们不是数字，也无法编码为 JSON，返回成功会让整个回合失败。
+const errNotFinite = "result is not a finite number (overflow or undefined)"
+
+func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+
 // evaluateExpression 计算数学表达式：递归下降一次扫描，耗时与表达式长度成正比。
 // 优先级：括号 > 幂（右结合）> 一元负号 > 乘除 > 加减。
 func evaluateExpression(expr string) (float64, error) {
-	p := &exprParser{src: strings.ReplaceAll(expr, " ", "")}
+	p := &exprParser{src: expr}
 	v, err := p.sum()
 	if err != nil {
 		return 0, err
 	}
-	if p.pos < len(p.src) {
+	if p.skipSpaces(); p.pos < len(p.src) {
 		if p.src[p.pos] == ')' {
 			return 0, calcError("mismatched parentheses", p.src)
 		}
@@ -100,7 +109,15 @@ func calcError(msg, expr string) error {
 	return agentErrors.New(agentErrors.KindInternal, msg)
 }
 
+// skipSpaces 只在记号之间跳过空格，数字内部的空格仍是语法错误，"2 3" 不会读成 23。
+func (p *exprParser) skipSpaces() {
+	for p.pos < len(p.src) && p.src[p.pos] == ' ' {
+		p.pos++
+	}
+}
+
 func (p *exprParser) accept(c byte) bool {
+	p.skipSpaces()
 	if p.pos < len(p.src) && p.src[p.pos] == c {
 		p.pos++
 		return true
@@ -217,7 +234,9 @@ func (p *exprParser) enter() error {
 
 func (p *exprParser) leave() { p.depth-- }
 
-// CalculatorOperations 支持的计算操作类型
+// CalculatorOperations selects the operations AdvancedCalculatorTool offers;
+// an operation left false is absent from the schema and rejected when called.
+// sin, cos, tan, log and ln have no switch and are always available.
 type CalculatorOperations struct {
 	Add      bool // 加法
 	Subtract bool // 减法
@@ -228,12 +247,29 @@ type CalculatorOperations struct {
 	Abs      bool // 绝对值
 }
 
+// names 按固定顺序列出可用操作。
+func (o CalculatorOperations) names() []string {
+	var names []string
+	for _, op := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"add", o.Add}, {"subtract", o.Subtract}, {"multiply", o.Multiply}, {"divide", o.Divide},
+		{"power", o.Power}, {"sqrt", o.Sqrt}, {"abs", o.Abs},
+	} {
+		if op.enabled {
+			names = append(names, op.name)
+		}
+	}
+	return append(names, "sin", "cos", "tan", "log", "ln")
+}
+
 // AdvancedCalculatorTool 高级计算器工具
 //
 // 支持更多数学函数
 type AdvancedCalculatorTool struct {
 	*tools.BaseTool
-	operations CalculatorOperations
+	operations []string
 }
 
 // Descriptor implements interfaces.DescribedTool: the operations have no side
@@ -245,18 +281,18 @@ func (c *AdvancedCalculatorTool) Descriptor() interfaces.ToolMetadata {
 // NewAdvancedCalculatorTool 创建高级计算器工具
 func NewAdvancedCalculatorTool(operations CalculatorOperations) *AdvancedCalculatorTool {
 	tool := &AdvancedCalculatorTool{
-		operations: operations,
+		operations: operations.names(),
 	}
 
 	tool.BaseTool = tools.NewBaseTool(
 		"advanced_calculator",
-		"Performs advanced mathematical calculations including sqrt, abs, sin, cos, tan, log, etc.",
+		"Performs advanced mathematical calculations: "+strings.Join(tool.operations, ", "),
 		`{
 			"type": "object",
 			"properties": {
 				"operation": {
 					"type": "string",
-					"enum": ["add", "subtract", "multiply", "divide", "power", "sqrt", "abs", "sin", "cos", "tan", "log", "ln"],
+					"enum": ["`+strings.Join(tool.operations, `", "`)+`"],
 					"description": "Mathematical operation to perform"
 				},
 				"operands": {
@@ -281,6 +317,10 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 	operation, ok := input.Args["operation"].(string)
 	if !ok {
 		return resp.ValidationError("operation is required", "field", "operation")
+	}
+
+	if known := (CalculatorOperations{true, true, true, true, true, true, true}).names(); slices.Contains(known, operation) && !slices.Contains(a.operations, operation) {
+		return resp.ValidationError(fmt.Sprintf("operation %s is not enabled", operation), "operation", operation)
 	}
 
 	operands, ok := input.Args["operands"].([]interface{})
@@ -310,6 +350,9 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 			nums[i] = f
 		default:
 			return resp.ValidationError(fmt.Sprintf("invalid operand type: %T", v), "type", fmt.Sprintf("%T", v), "index", i)
+		}
+		if !finite(nums[i]) {
+			return resp.ValidationError(fmt.Sprintf("invalid operand: %v", op), "operand", fmt.Sprint(op), "index", i)
 		}
 	}
 
@@ -388,6 +431,10 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 		result = math.Log(nums[0])
 	default:
 		return resp.ValidationError(fmt.Sprintf("unknown operation: %s", operation), "operation", operation)
+	}
+
+	if !finite(result) {
+		return resp.ExecutionError(errNotFinite, nil, nil)
 	}
 
 	return resp.Success(result, map[string]interface{}{

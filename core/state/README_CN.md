@@ -68,7 +68,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 
 ## 行为说明
 
-- 两个平面由 `sync.RWMutex` 保护，可并发使用；读取方法返回深拷贝。
+- 两个平面由 `sync.RWMutex` 保护，可并发使用；读取方法返回深拷贝。`MechanicalState` 按原类型复制单元的值，不改变数值与类型；通道、函数等无法复制的值，以及仅由未导出字段引用的数据，可能与原值共享。
 - `SetCell` 要求 `Scope`、`Key`、`ProducerTool`、`CallID` 非空，`CapturedAt` 为零时自动填充；拒绝覆盖 `Immutable` 单元，也拒绝低于已存版本的正版本号。
 - `RequireFresh` 在单元缺失、版本低于 `minVersion` 或已过 `ValidUntil` 时返回错误。
 - `UnifiedState.UnmarshalJSON` 先校验全部输入，出错时状态保持不变。机械平面原地恢复，此前取得的指针（包括通过 `WithMechanicalState` 绑定的）都能看到恢复后的单元。恢复出的值是通用 JSON 类型（数字为 `float64`，对象为 map）。未知成员（例如旧版本写入的 `workspace` 字段）被忽略。

@@ -12,9 +12,10 @@ import (
 // Invoke collects the final result of ExecuteStream, so tools, retrieval,
 // middleware, and usage follow the same path. It requires a StreamClient;
 // buffered models can declare their actual streaming capability. The state and
-// memory of one Builder belong to one session, so the adapter executes
-// serially, and waiting can be canceled. Completion joins the event producer,
-// including cancellation evidence and cleanup, before releasing its resources.
+// memory of one Builder belong to one session, so a call made while the agent
+// is busy fails immediately with errors.KindConflict. Completion joins the
+// event producer, including cancellation evidence and cleanup, before releasing
+// its resources.
 func (a *ConfigurableAgent) AsRunnable() *core.StreamRunnable[any, *AgentOutput] {
 	mode := core.StreamModeTokens
 	if capability, ok := a.llmClient.(core.StreamCapability); ok {

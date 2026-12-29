@@ -594,3 +594,38 @@ func TestJournaledRecomputesInterruptedLoopStep(t *testing.T) {
 func testSpec(name, version string) tools.HookSpec {
 	return tools.HookSpec{Name: name, Version: version}
 }
+
+// FailOpen 钩子出错时按没有意见处理，随错误返回的续跑文本或重试决定不采用。
+func TestFailOpenHookResultDiscarded(t *testing.T) {
+	failOpen := func(name string) tools.HookSpec {
+		s := testSpec(name, "")
+		s.FailurePolicy = tools.FailOpen
+		return s
+	}
+	t.Run("TurnStopping", func(t *testing.T) {
+		m := newScriptModel(answer("订单已签收"), answer("被迫续跑"))
+		hook := HookRule[TurnStoppingHook]{Spec: failOpen("答案检查"), Hook: func(_ context.Context, s *Stopping) (string, error) {
+			if s.Step == 0 {
+				return "请继续", errors.New("检查器故障")
+			}
+			return "", nil
+		}}
+		a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4}, Hooks: HooksConfig{TurnStopping: []HookRule[TurnStoppingHook]{hook}}}))
+		require.NoError(t, err)
+		out, err := a.AsRunnable().Invoke(context.Background(), "订单到哪了")
+		require.NoError(t, err)
+		require.Equal(t, 1, m.count())
+		require.Equal(t, "订单已签收", out.Result)
+	})
+	t.Run("RequestError", func(t *testing.T) {
+		m := newScriptModel(failing(errors.New("请求格式错误")), answer("不应重试"))
+		hook := HookRule[RequestErrorHook]{Spec: failOpen("恢复决策"), Hook: func(context.Context, *RequestFailure) (RequestErrorDecision, error) {
+			return RequestErrorDecision{Action: RequestRetry}, errors.New("决策器故障")
+		}}
+		a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4, MaxRequestRecoveries: 2}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{hook}}}))
+		require.NoError(t, err)
+		_, err = a.AsRunnable().Invoke(context.Background(), "订单到哪了")
+		require.ErrorContains(t, err, "请求格式错误")
+		require.Equal(t, 1, m.count())
+	})
+}

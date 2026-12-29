@@ -24,7 +24,7 @@
 | `work_dir` | string，可选 | 工作目录 |
 | `timeout` | float64 或 int，可选 | 超时秒数，float64 可含小数 |
 
-`output.Result` 是 `map[string]interface{}`：`command`、`args`（`[]string`）、`output`、`exit_code`、`duration`、`truncated`。成功时 `output.Metadata` 含 `work_dir` 与 `timeout`。
+`output.Result` 是 `map[string]interface{}`：`command`、`args`（`[]string`）、`output`、`exit_code`、`duration`、`truncated`。命令未启动或被信号终止时 `exit_code` 为 -1。成功时 `output.Metadata` 含 `work_dir` 与 `timeout`。
 
 ## 使用
 

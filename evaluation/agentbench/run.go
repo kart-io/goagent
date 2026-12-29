@@ -210,7 +210,7 @@ func RunWithExecutor(parent context.Context, c Case, config Config, framework st
 	result.ToolCalls = toolCalls
 	result.Measurements = meter.Measurements()
 	result.UsageComplete = result.Measurements.Calls > 0 && result.Measurements.Calls == result.Measurements.UsageReports
-	result.Success = runErr == nil && result.Answer == c.Answer && (!hasLookupTool(c) || result.ToolCalls > 0)
+	result.Success = runErr == nil && result.Answer == strings.TrimSpace(c.Answer) && (!hasLookupTool(c) || result.ToolCalls > 0)
 	if runErr != nil {
 		result.Error = runErr.Error()
 	}

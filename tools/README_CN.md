@@ -21,10 +21,10 @@ type Tool interface {
 
 | 子包 | 内容 |
 |---|---|
-| `tools/compute` | `CalculatorTool`（参数 `expression`，支持 `+ - * / ^` 与括号）、`AdvancedCalculatorTool`（参数 `operation`、`operands`，由 `CalculatorOperations` 选择开放的操作） |
+| `tools/compute` | `CalculatorTool`（参数 `expression`，支持 `+ - * / ^` 与括号）、`AdvancedCalculatorTool`（参数 `operation`、`operands`，由 `CalculatorOperations` 选择开放 add、subtract、multiply、divide、power、sqrt、abs 中的哪些；sin、cos、tan、log、ln 始终开放） |
 | `tools/search` | `SearchTool` 与 `SearchEngine` 接口；引擎有 `MockSearchEngine` 与 `AggregatedSearchEngine`；真实搜索服务由调用方实现 `SearchEngine` |
 | `tools/shell` | 命令白名单 Shell 工具，见 [tools/shell](shell/README.md) |
-| `tools/http` | `APITool`：参数 `method`、`url`、`headers`、`body`、`timeout`；另有 `Get`/`Post`/`Put`/`Delete`/`Patch` 便捷方法与 `NewAPIToolBuilder` |
+| `tools/http` | `APITool`：参数 `method`、`url`、`headers`、`body`、`timeout`（`headers` 的值须为字符串，`Host` 被拒绝）；另有 `Get`/`Post`/`Put`/`Delete`/`Patch` 便捷方法与 `NewAPIToolBuilder` |
 | `tools/middleware` | 单个工具的包装中间件（日志、缓存、限流），见 [工具中间件](../docs/guides/TOOL_MIDDLEWARE_CN.md) |
 | `tools/policy` | 按工具名与命令前缀裁决的权限规则，作为 `Pipeline` 的 PreHook |
 | `tools/spill` | 把超长结果写入宿主目录并以 `read_spill` 工具分段读取，作为 `Pipeline` 的 PostHook |
@@ -123,7 +123,7 @@ out, err := d.Invoke(ctx, tools.ToolRequest{Name: "calculator", Input: &interfac
 - `Tools()` 返回供 `builder.Spec.Tools` 使用的包装工具；`AsRunnable()` 返回 `*core.StreamRunnable[ToolRequest, *interfaces.ToolOutput]`；单次 `Invoke` 内不重试。
 - `DispatchConfig` 另有 `MaxAttempts`（持久日志中同一 CallID 的恢复尝试上限，默认 3）、`MaxAdmissionConcurrency`、`MaxQueued`（超出返回 `tools.ErrDispatcherBusy`）、`Authorization`（Layer 1 / Layer 2 宿主授权，拒绝即中止；未配置时由 `DefaultAuthorizationProvider()` 兜底，对 `DangerHigh`/`DangerCritical` 与未确认远程工具要求审批）、`MetadataOverrides`（含可选 `DurablePolicy` 覆盖第三方工具的重试与对账策略）、`Bindings`（从状态 Cell 填参数、把结果记为 Cell）、`Writeback`（见下文）、`OnResult`（每次得到结果后同步回调，回放也触发）。
 - `Pipeline` 依次执行 `Pre`（`PreHook` 裁决 `PreAllow`、`PreDeny`、`PreAsk`、`PreStop` 或 `PreSubstitute`）→ `Approver` 审批 → `Guards` → `Around`（计入超时）→ 工具 → `Post`（替换结果或追加上下文）。准入阶段（Pre、审批、Guard）在操作日志之外，不计入 `Timeout`。并发审批合并仅作用于宿主确认 `ReadOnly` 的只读调用（非只读调用按 `CallID` 隔离，无 `CallID` 不合并）。会话级批准用 `tools.WithSessionID(ctx, id)` 区分会话，`Grants`/`RevokeGrants`/`PruneGrants` 管理已授予的批准（`RevokeGrants` 按委派链前缀级联撤销，并在配置 `GrantStore` 时递增持久撤销代际）。
-- 工具在 `interfaces.ToolMetadata` 中声明 `Timeout`、`IntentVersion`、`ConcurrentSafe`、`Interruptible` 等能力（经 `BaseTool.WithMetadata` 或 `Descriptor()`），并可实现 `DurablePolicyProvider`（持久运行中的操作策略）或 `ReconcilableTool`（重试前核对外部回执）等行为接口。在持久运行中，非只读工具（含未在 `MetadataOverrides` 中由宿主确认 `ReadOnly: true` 的本地工具）默认按 fail-closed 处理（`RetryFailed: false`、`RetryInterrupted: false`），除非实现 `ReconcilableTool` 或 `DurablePolicyProvider`。经 `PreSubstitute` 替换的调用，持久策略与核对都取自实际执行的替代工具及其参数，被替换工具的声明不转移。
+- 工具在 `interfaces.ToolMetadata` 中声明 `Timeout`、`IntentVersion`、`ConcurrentSafe`、`Interruptible` 等能力（经 `BaseTool.WithMetadata` 或 `Descriptor()`），并可实现 `DurablePolicyProvider`（持久运行中的操作策略）或 `ReconcilableTool`（重试前核对外部回执）等行为接口。在持久运行中，非只读工具（含未在 `MetadataOverrides` 中由宿主确认 `ReadOnly: true` 的本地工具）默认按 fail-closed 处理（`RetryFailed: false`、`RetryInterrupted: false`），除非实现 `ReconcilableTool` 或 `DurablePolicyProvider`。经 `PreSubstitute` 替换的调用，持久策略、核对与执行超时都取自实际执行的替代工具及其参数，被替换工具的声明不转移。工具已成功而调用已被取消或超时时，结果仍经过 PostHook（可能负责脱敏）并保存，调用返回 context 错误；此时钩子使用脱离取消的 context，最长 5 秒。
 
 ### 写回门禁
 

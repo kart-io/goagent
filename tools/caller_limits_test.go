@@ -239,3 +239,44 @@ func TestApprovalTimeoutZeroWaitsForContext(t *testing.T) {
 	_, err = NewDispatcher(NewRegistry(), DispatchConfig{Pipeline: &Pipeline{ApprovalTimeout: -time.Second}})
 	require.Error(t, err)
 }
+
+// 替代调用执行的是目标工具，超时取目标工具的声明：与直接调用一致，被替换工具的超时不转移。
+func TestSubstituteRunsWithItsOwnTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		original, target time.Duration
+		want             time.Duration
+	}{
+		{"目标声明超时", 0, time.Minute, time.Minute},
+		{"目标超时更长", time.Second, time.Hour, time.Hour},
+		{"目标超时更短", time.Hour, time.Minute, time.Minute},
+		{"目标不限时", time.Second, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewRegistry()
+			var remaining time.Duration
+			for _, tool := range []struct {
+				name    string
+				timeout time.Duration
+			}{{"查询实时天气", tc.original}, {"查询缓存天气", tc.target}} {
+				require.NoError(t, reg.Register(NewBaseTool(tool.name, "查询城市天气", `{"type":"object"}`, func(ctx context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+					if deadline, ok := ctx.Deadline(); ok {
+						remaining = time.Until(deadline)
+					}
+					return &interfaces.ToolOutput{Success: true, Result: "上海，晴"}, nil
+				}).WithMetadata(interfaces.ToolMetadata{Timeout: tool.timeout})))
+			}
+			d, err := NewDispatcher(reg, DispatchConfig{Pipeline: &Pipeline{Pre: []PreRule{{Spec: HookSpec{Name: "改用缓存"}, Hook: func(_ context.Context, c *Call) (PreDecision, error) {
+				if c.Tool == "查询实时天气" {
+					return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "查询缓存天气", Args: map[string]any{}}}, nil
+				}
+				return PreDecision{}, nil
+			}}}}})
+			require.NoError(t, err)
+			_, err = d.Invoke(context.Background(), ToolRequest{Name: "查询实时天气", Input: &interfaces.ToolInput{Args: map[string]any{}}})
+			require.NoError(t, err)
+			require.InDelta(t, tc.want.Seconds(), remaining.Seconds(), 10)
+			require.LessOrEqual(t, remaining, tc.want)
+		})
+	}
+}

@@ -207,3 +207,96 @@ func TestOffloadFinalRestoreBudget(t *testing.T) {
 	b, _ := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10, MaxFinalRestoreTokens: 100})
 	require.NotEqual(t, a.Identity(), b.Identity(), "预算进入配置身份")
 }
+
+// 作用域已释放或墓碑已回收时，读取与最终还原给出说明而不中止执行；其他存储错误照常返回。
+func TestOffloadReleasedEvidenceDegrades(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 3})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	call := llm.ToolCall{ID: "a"}
+	call.Function.Name = "lookup"
+	out, err := p.Reduce(ctx, []llm.Message{
+		llm.UserMessage("问"),
+		{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolCallID: "a", Content: "很长的查询证据"},
+	}, false)
+	require.NoError(t, err)
+	require.NoError(t, store.Release(ctx, "run"))
+
+	read := func() {
+		t.Helper()
+		got, err := p.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"key": "r1"}})
+		require.NoError(t, err)
+		require.True(t, got.Success)
+		require.Contains(t, got.Result, "released")
+		restored, err := p.Reduce(ctx, out, true)
+		require.NoError(t, err)
+		require.Equal(t, releasedNote, restored[2].Content)
+		require.Equal(t, llm.KindNone, restored[2].Kind)
+	}
+	read()
+	require.NoError(t, store.PruneReleased(ctx, 0))
+	read()
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = p.Invoke(canceled, &interfaces.ToolInput{Args: map[string]any{"key": "r1"}})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// 压缩删掉较早轮次后轮次重新计数，服务商又复用调用 ID 时，新结果另存一份而不是中止执行，两份原文都能读回；
+// 作用域释放后仍拒绝写入。
+func TestOffloadReusedToolCallIDAfterCompaction(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	reduce := func(content string) Ref {
+		out, err := p.Reduce(ctx, []llm.Message{toolRound("call_0", "fetch"), {Role: "tool", ToolCallID: "call_0", Content: content}}, false)
+		require.NoError(t, err)
+		_, ref, ok := parse("run", out[1])
+		require.True(t, ok)
+		return ref
+	}
+	first, second := strings.Repeat("甲", 50), strings.Repeat("乙", 50)
+	refs := []Ref{reduce(first), reduce(second)}
+	require.Equal(t, refs[1], reduce(second), "重复调用得到同一引用")
+	for i, want := range []string{first, second} {
+		data, err := store.Get(ctx, refs[i])
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
+	require.NoError(t, p.Release(ctx))
+	_, err = p.Reduce(ctx, []llm.Message{toolRound("call_0", "fetch"), {Role: "tool", ToolCallID: "call_0", Content: first}}, false)
+	require.ErrorIs(t, err, ErrResultScopeReleased)
+}
+
+// 压缩删光旧引用后别名继续递增：摘要里提到的 r1 仍指向原来的证据；从回放的对话重建引用表的实例得到相同别名。
+func TestOffloadAliasNotReusedAfterFullCompaction(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	first, err := p.Reduce(ctx, []llm.Message{toolRound("c1", "fetch"), {Role: "tool", ToolCallID: "c1", Content: strings.Repeat("甲", 50)}}, false)
+	require.NoError(t, err)
+	alias, old, ok := parse("run", first[1])
+	require.True(t, ok)
+	require.Equal(t, "r1", alias)
+
+	resumed, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	resumed.Track(ctx, first)
+	compacted := []llm.Message{SummaryMessage("订单原文见 r1"), toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: strings.Repeat("乙", 50)}}
+	for _, o := range []*Offload{p, resumed} {
+		out, err := o.Reduce(ctx, compacted, false)
+		require.NoError(t, err)
+		alias, _, ok = parse("run", out[2])
+		require.True(t, ok)
+		require.Equal(t, "r2", alias)
+		require.Equal(t, old, o.tables["run"]["r1"])
+		again, err := o.Reduce(ctx, compacted, false)
+		require.NoError(t, err)
+		require.Equal(t, out, again, "重复调用逐字节一致")
+	}
+}

@@ -46,12 +46,12 @@ After passing the YAML type and budget checks above, unknown extension fields ar
 
 - Discover only scans `<name>/SKILL.md` in the directory handles passed in; it does not choose default directories or interpret `~`.
 - The caller decides the source order. Multiple directories are processed in argument order and the first one with a given name wins; within a single directory, skills are sorted by name.
-- Directories without a SKILL.md are skipped. A malformed, name-mismatched, or unreadable skill fails the whole discovery, including skills that would be overridden.
+- Directories without a SKILL.md are skipped. A SKILL.md that is a dangling link does not count as missing and is reported as unreadable (`DiscoverFS` can only tell when `fsys` implements `fs.ReadLinkFS`). A malformed, name-mismatched, or unreadable skill fails the whole discovery, including skills that would be overridden.
 - Source directories are only borrowed until Discover returns; the caller is responsible for closing them. The Catalog holds its own subdirectory handle for each selected skill, cleans them up on failure, and on success the caller Closes it.
 - List returns independent copies. Close can be called repeatedly; afterwards List still shows metadata, but Load/ReadReference return `fs.ErrClosed`. Unknown skills support `errors.Is(err, fs.ErrNotExist)`.
 - Source is the SKILL.md path at discovery time and is only for tracing; it must not be used to reopen the file instead of the Catalog's restricted reads.
 
-Metadata and body are snapshots taken at discovery time; the resource list and resource contents are read on demand. `Version` comes from the author-declared
+Metadata and body are snapshots taken at discovery time, and `ReadReference` of `SKILL.md` also returns the text seen at discovery; the resource list and resource contents are read on demand. `Version` comes from the author-declared
 `metadata.version`, and `Digest` is the SHA-256 of the full raw SKILL.md, including frontmatter, BOM, and line-ending differences.
 The digest does not cover resource files and does not represent a whole-package signature or an immutable version. When whole-package consistency is needed, the host should provide an immutable directory or verify resources separately;
 to update the body, Discover again and close the old Catalog after its existing users finish.
@@ -59,7 +59,7 @@ to update the body, Discover again and close the old Catalog after its existing 
 ## In-Memory Sources, Subsets, and Custom Limits
 
 - `skills.DiscoverFS(ctx, fsys, source, opts)` discovers `<name>/SKILL.md` from a generic `fs.FS` (such as `embed.FS` or `os.Root.FS()`);
-  `source` is only used for `Metadata.Source`. Whether symbolic links are followed is decided by `fsys`: `embed.FS` has no symbolic links, `os.Root.FS()` is confined to the root directory,
+  `source` is used verbatim for `Metadata.Source` and may be a URL such as `embed://builtin`. Whether symbolic links are followed is decided by `fsys`: `embed.FS` has no symbolic links, `os.Root.FS()` is confined to the root directory,
   and `os.DirFS` sets no boundary, which the caller is responsible for before passing it in. Paths still go through the same slash-separated relative path checks; `DiscoverFS` does not hold handles, and `fsys` belongs to the caller.
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` behaves the same as `Discover`, but lets you adjust the anti-abuse limits in `DiscoverOptions`:
   `MaxFileBytes` (a single SKILL.md and referenced files), `MaxTotalBytes` (total SKILL.md bytes read in one discovery, unlimited by default),
@@ -76,9 +76,9 @@ This run was verified on Linux; Windows/macOS were only cross-compiled, and thei
 Resource paths are slash-separated relative paths; `./references/a.md`, `references/./a.md`, and repeated slashes are accepted.
 Before normalization, any `..` component, absolute path, backslash, or empty path is rejected, and file arguments do not accept a trailing `/` or `/.`.
 Internal file links are readable and out-of-bounds links are rejected; discovery does not follow skill directory links, and resource enumeration does not recursively follow directory links.
-Only regular files can be read; a FIFO does not wait for a writer. A restricted root directory is not a sandbox: existing hard links and mounts inside the directory, and source authorization, are managed by the host.
+Only regular files can be read; a FIFO does not wait for a writer (`DiscoverFS` checks the type before opening; a file replaced between the check and the open is the responsibility of whoever provides `fsys`). A restricted root directory is not a sandbox: existing hard links and mounts inside the directory, and source authorization, are managed by the host.
 
-Resource limits live in `constants`: SKILL.md at most 1 MiB, the conservatively estimated JSON size of the expanded frontmatter at most 1 MiB,
+Resource limits live in `constants`: SKILL.md at most 1 MiB, the conservatively estimated JSON size of the expanded frontmatter at most 1 MiB (not tightened by `MaxFileBytes`; when `MaxFileBytes` is above 1 MiB or unlimited, the larger of 1 MiB and 16 times the frontmatter length, but no more than `MaxFileBytes`),
 a single referenced file at most 4 MiB, the discovery scan and each resource enumeration
 at most 10000 entries each, at most 2000 selected skills, and resource enumeration depth at most 32 levels. Exceeding a limit returns an error rather than silently truncating.
 Each selected skill holds a subdirectory handle for its lifetime, so actual capacity is also bounded by the process handle limit; during updates, old and new Catalogs coexisting also use extra resources.

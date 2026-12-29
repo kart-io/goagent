@@ -150,3 +150,44 @@ func TestDispatcherRejectsVolatileJournalBudgetBeforeRecording(t *testing.T) {
 		})
 	}
 }
+
+// 根预算是否带截止时间不影响结果回调的 ctx：推迟与执行键只属于外层调用，重入同一 Dispatcher 都被拒绝，截止时间不带给回调。
+func TestResultCallbackContextSameWithRootDeadline(t *testing.T) {
+	for _, withDeadline := range []bool{false, true} {
+		cfg := budget.Config{RootKey: "root", Version: "v1", MaxToolCalls: 100}
+		if withDeadline {
+			cfg.DeadlineUnixMilli = time.Now().Add(time.Hour).UnixMilli()
+		}
+		controller, err := budget.New(cfg)
+		require.NoError(t, err)
+		var callbacks []string
+		tool := func(name string) interfaces.Tool {
+			return NewBaseTool(name, name, `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+				return &interfaces.ToolOutput{Success: true, Result: "完成"}, nil
+			})
+		}
+		audit := dispatcherWith(t, DispatchConfig{OnResult: func(_ context.Context, r DispatchResult) error {
+			callbacks = append(callbacks, r.Name)
+			return nil
+		}}, tool("记录审计"))
+		var d *Dispatcher
+		d = dispatcherWith(t, DispatchConfig{OnResult: func(ctx context.Context, r DispatchResult) error {
+			callbacks = append(callbacks, r.Name)
+			_, bounded := ctx.Deadline()
+			require.False(t, bounded)
+			require.Equal(t, "宿主执行键", durable.ExecutionKey(ctx))
+			_, err := audit.Invoke(ctx, ToolRequest{Name: "记录审计", Input: &interfaces.ToolInput{Args: map[string]any{}}})
+			require.NoError(t, err)
+			_, err = d.Invoke(ctx, ToolRequest{Name: "查询订单", Input: &interfaces.ToolInput{Args: map[string]any{}}})
+			require.Error(t, err, "重入同一 Dispatcher")
+			return nil
+		}}, tool("查询订单"))
+		ctx, deliver := DeferResults(budget.WithController(context.Background(), controller))
+		_, err = d.Invoke(ctx, ToolRequest{Name: "查询订单", Input: &interfaces.ToolInput{CallID: "c1", ExecutionKey: "宿主执行键", Args: map[string]any{}}})
+		require.NoError(t, err)
+		require.NoError(t, deliver())
+		require.Equal(t, []string{"查询订单", "记录审计"}, callbacks, "根截止时间：%v", withDeadline)
+		require.NoError(t, deliver(), "回调内的调用不得再次推迟")
+		require.Len(t, callbacks, 2)
+	}
+}

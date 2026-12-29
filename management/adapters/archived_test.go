@@ -433,7 +433,7 @@ func TestArchivedMaterializationFailureCleansPartialTree(t *testing.T) {
 	factory, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{snapshot.Definition.Runtime: loader})
 	require.NoError(t, err, "构造适配器失败")
 	_, err = factory.Validate(context.Background(), archivedVersion(snapshot))
-	require.NoError(t, err, "校验不得分配本机文件")
+	require.ErrorIs(t, err, mg.ErrManagementInvalid, "发布校验应拒绝必定无法物化的文件名")
 	archivedEmptyTemp(t, temporary)
 	binding, err := factory.Build(context.Background(), archivedVersion(snapshot), mg.Resources{})
 	require.Error(t, err, "名称超限时构建应失败")

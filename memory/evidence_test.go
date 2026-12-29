@@ -242,7 +242,7 @@ func TestStaleRefsDoNotBlockMaintenance(t *testing.T) {
 	content = "用户是支付方向的资深工程师"
 	_, err = g.m.Update(g.ctx, o.ID, o.Revision, Patch{Content: &content})
 	require.NoError(t, err)
-	require.NoError(t, g.m.Rewound(g.ctx, "s", 5))
+	require.NoError(t, g.m.Rewound(g.ctx, "s", 5, rewindEvent))
 	require.NoError(t, g.m.Prune(g.ctx))
 
 	s := g.state()
@@ -366,7 +366,7 @@ func TestRewoundEvidenceInvalidatesObservation(t *testing.T) {
 			unrelated := g.record(observation("用户在上海生活", evidence(Supports, early)...))
 			merged := g.record(Record{Content: "用户打算搬去杭州西湖区", MergedFrom: []RecordRef{refOf(late)}})
 
-			require.NoError(t, g.m.Rewound(g.ctx, "s", 5))
+			require.NoError(t, g.m.Rewound(g.ctx, "s", 5, rewindEvent))
 			s := g.state()
 			require.Equal(t, ReasonRewound, s.Records[late.ID].InvalidReason)
 			got := s.Records[o.ID]

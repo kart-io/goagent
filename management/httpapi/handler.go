@@ -171,6 +171,7 @@ func (h *Handler) problem(w http.ResponseWriter, err error) {
 	_ = json.Encode(w, map[string]any{"error": map[string]any{"code": code, "message": message, "request_id": w.Header().Get("X-Request-ID")}})
 }
 
+// post 注册一个变更路由。locationPrefix 是可按 ID 读取所返回资源的路径前缀；没有对应读取路由（如单个版本）时留空，不发 Location。
 func post[T any](h *Handler, pattern string, status int, locationPrefix string, call func(context.Context, mg.Actor, *http.Request, T) (any, error)) {
 	h.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		a, err := h.cfg.ActorFromRequest(r)
@@ -200,15 +201,8 @@ func post[T any](h *Handler, pattern string, status int, locationPrefix string, 
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(raw, &meta)
-		if meta.ID != "" {
-			switch status {
-			case 202:
-				if locationPrefix != "" {
-					w.Header().Set("Location", locationPrefix+meta.ID)
-				}
-			case 201:
-				w.Header().Set("Location", strings.TrimSuffix(r.URL.Path, "/")+"/"+meta.ID)
-			}
+		if meta.ID != "" && locationPrefix != "" {
+			w.Header().Set("Location", locationPrefix+meta.ID)
 		}
 		h.write(w, status, out)
 	})
@@ -264,7 +258,7 @@ func (h *Handler) get(pattern string, fn func(context.Context, mg.Actor, *http.R
 }
 
 func (h *Handler) register() {
-	post(h, Routes[0], 201, "", func(c context.Context, a mg.Actor, r *http.Request, in mg.RegisterAgentRequest) (any, error) {
+	post(h, Routes[0], 201, "/v1/agents/", func(c context.Context, a mg.Actor, r *http.Request, in mg.RegisterAgentRequest) (any, error) {
 		in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 		return h.s.RegisterAgent(c, a, in)
 	})

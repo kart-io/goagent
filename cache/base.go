@@ -1,12 +1,14 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -62,11 +64,17 @@ func NewCacheKeyGenerator(prefix string) *CacheKeyGenerator {
 
 // GenerateKey 生成缓存键
 //
-// 根据提示和参数生成唯一的缓存键；参数无法序列化时返回 KindInvalidInput。
+// 根据提示和参数生成唯一的缓存键；参数无法序列化或含非法 UTF-8 时返回 KindInvalidInput。
 func (g *CacheKeyGenerator) GenerateKey(prompt string, params map[string]interface{}) (string, error) {
 	paramsJSON, err := json.Marshal(params)
 	if err != nil {
 		return "", agentErrors.Wrap(err, agentErrors.KindInvalidInput, "缓存键参数无法序列化")
+	}
+	// 默认编码把每个非法字节替换成 U+FFFD，不同参数会得到同一个键。结果含替换字符时再按 Strict 核对原值是否合法，合法参数的键不变。
+	if bytes.Contains(paramsJSON, []byte(`\ufffd`)) || bytes.ContainsRune(paramsJSON, utf8.RuneError) {
+		if _, err := json.Marshal(params, json.Strict); err != nil {
+			return "", agentErrors.Wrap(err, agentErrors.KindInvalidInput, "缓存键参数含非法 UTF-8")
+		}
 	}
 	return g.hash(prompt, string(paramsJSON)), nil
 }

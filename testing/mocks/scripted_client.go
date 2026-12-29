@@ -31,8 +31,10 @@ type ScriptedRule struct {
 
 // ScriptedClient 按顺序消费规则：每次请求取下一条未用的规则，断言不成立或规则已用完时返回错误（严格模式），
 // 测试据此发现意外的重放。请求历史深拷贝保存。可并发调用，但同一实例的请求按到达顺序消费规则，
-// 并行分支应各用独立实例。
+// 并行分支应各用独立实例。Match 可以读取 Calls、Hits 等状态，但不得向同一实例发起请求。
 type ScriptedClient struct {
+	// order 让请求逐个匹配规则，匹配期间不持有 mu，Match 因此可以读取客户端状态；先取 order 再取 mu。
+	order    sync.Mutex
 	mu       sync.Mutex
 	rules    []ScriptedRule
 	next     int
@@ -93,30 +95,39 @@ func (c *ScriptedClient) CompleteToolsStream(ctx context.Context, req *llm.Compl
 	if req == nil {
 		return nil, fmt.Errorf("ScriptedClient: 请求为 nil")
 	}
-	c.mu.Lock()
-	c.requests = append(c.requests, copyRequest(req))
-	call := len(c.requests)
-	if c.next >= len(c.rules) {
-		c.mu.Unlock()
-		return nil, fmt.Errorf("ScriptedClient: 第 %d 次请求没有可用规则", call)
+	rule, err := c.takeRule(req)
+	if err != nil {
+		return nil, err
 	}
-	index := c.next
-	rule := c.rules[index]
-	if rule.Match != nil && !rule.Match(req) {
-		c.mu.Unlock()
-		return nil, fmt.Errorf("ScriptedClient: 第 %d 次请求不满足规则 %d（%s）的断言", call, index, rule.Name)
-	}
-	c.next++
-	c.hits[index]++
-	c.mu.Unlock()
 	reply := rule.Reply
 	if rule.Respond != nil {
-		var err error
 		if reply, err = rule.Respond(ctx, req); err != nil {
 			return nil, err
 		}
 	}
 	return replyStream(ctx, reply), nil
+}
+
+// takeRule 记录请求并取走下一条规则；Match 发生 panic 或 Goexit 时规则不被消费，锁照常释放。
+func (c *ScriptedClient) takeRule(req *llm.CompletionRequest) (ScriptedRule, error) {
+	c.order.Lock()
+	defer c.order.Unlock()
+	c.mu.Lock()
+	c.requests = append(c.requests, copyRequest(req))
+	call, index := len(c.requests), c.next
+	c.mu.Unlock()
+	if index >= len(c.rules) {
+		return ScriptedRule{}, fmt.Errorf("ScriptedClient: 第 %d 次请求没有可用规则", call)
+	}
+	rule := c.rules[index]
+	if rule.Match != nil && !rule.Match(req) {
+		return ScriptedRule{}, fmt.Errorf("ScriptedClient: 第 %d 次请求不满足规则 %d（%s）的断言", call, index, rule.Name)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.next++
+	c.hits[index]++
+	return rule, nil
 }
 
 func replyStream(ctx context.Context, reply ScriptedReply) <-chan *llm.StreamChunk {
@@ -126,7 +137,7 @@ func replyStream(ctx context.Context, reply ScriptedReply) <-chan *llm.StreamChu
 	case len(reply.ToolCalls) > 0:
 		chunks = []*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: slices.Clone(reply.ToolCalls), Usage: usage}}
 	case reply.Text != "":
-		chunks = []*llm.StreamChunk{{Delta: reply.Text}, {Done: true, FinishReason: "stop", Content: reply.Text, Usage: usage}}
+		chunks = []*llm.StreamChunk{{Delta: reply.Text, Content: reply.Text}, {Done: true, FinishReason: "stop", Content: reply.Text, Usage: usage}}
 	}
 	out := make(chan *llm.StreamChunk)
 	go func() {
@@ -148,6 +159,7 @@ func copyRequest(req *llm.CompletionRequest) llm.CompletionRequest {
 	out.Messages = make([]llm.Message, len(req.Messages))
 	for i, m := range req.Messages {
 		m.ToolCalls = slices.Clone(m.ToolCalls)
+		m.Images = slices.Clone(m.Images)
 		if m.ProviderState != nil {
 			state := *m.ProviderState
 			state.Data = slices.Clone(state.Data)
@@ -158,6 +170,14 @@ func copyRequest(req *llm.CompletionRequest) llm.CompletionRequest {
 	if req.Reasoning != nil {
 		reasoning := *req.Reasoning
 		out.Reasoning = &reasoning
+	}
+	return out
+}
+
+func copyRequests(requests []llm.CompletionRequest) []llm.CompletionRequest {
+	out := make([]llm.CompletionRequest, len(requests))
+	for i := range requests {
+		out[i] = copyRequest(&requests[i])
 	}
 	return out
 }
@@ -187,9 +207,5 @@ func (c *ScriptedClient) Remaining() int {
 func (c *ScriptedClient) Requests() []llm.CompletionRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]llm.CompletionRequest, len(c.requests))
-	for i := range c.requests {
-		out[i] = copyRequest(&c.requests[i])
-	}
-	return out
+	return copyRequests(c.requests)
 }

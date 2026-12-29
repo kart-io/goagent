@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -137,14 +139,15 @@ func (c *MiddlewareChain) Use(middleware ...Middleware) *MiddlewareChain {
 
 type requestContextKey struct{}
 
-// RequestFromContext returns the request whose execution failed. OnError has no
+// RequestFromContext returns the request being executed. OnAfter and OnError have no
 // request parameter, so middleware keeping per-request state in Metadata reads it here.
 func RequestFromContext(ctx context.Context) (*MiddlewareRequest, bool) {
 	request, ok := ctx.Value(requestContextKey{}).(*MiddlewareRequest)
 	return request, ok
 }
 
-// Execute runs the request through the middleware chain
+// Execute runs the request through the middleware chain. A nil request returns
+// errors.KindInvalidInput before any middleware runs.
 // The hot path is zero-copy: it reads the immutable slice directly without
 // locking or copying.
 func (c *MiddlewareChain) Execute(ctx context.Context, request *MiddlewareRequest) (*MiddlewareResponse, error) {
@@ -153,6 +156,9 @@ func (c *MiddlewareChain) Execute(ctx context.Context, request *MiddlewareReques
 
 // executeMiddleware 为各链共用错误恢复与请求关联。
 func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler Handler, middlewares []Middleware, after bool) (*MiddlewareResponse, error) {
+	if request == nil {
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
+	}
 	for i, mw := range middlewares {
 		entered := request
 		next, err := mw.OnBefore(ctx, request)
@@ -172,9 +178,6 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空请求", mw.Name())
 		}
 		request = next
-	}
-	if request == nil {
-		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
 	}
 	ctx = context.WithValue(ctx, requestContextKey{}, request)
 	start := execscope.Now(ctx)
@@ -373,11 +376,24 @@ func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareRes
 	return response, nil
 }
 
-// OnError logs the error with URL credentials, query and fragment removed by
-// errors.RedactURLError, and returns the original error unchanged. Only URLs
+// urlInText 匹配错误文本中的绝对 URL。
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+// redactError 去除错误文本中每个 URL 的凭据、query 与 fragment；RedactURLError 只认 url.Error 持有的 URL，不处理普通文本。
+func redactError(err error) error {
+	redacted := agentErrors.RedactURLError(err)
+	text := redacted.Error()
+	if safe := urlInText.ReplaceAllStringFunc(text, agentErrors.RedactURL); safe != text {
+		return errors.New(safe)
+	}
+	return redacted
+}
+
+// OnError logs the error with credentials, query and fragment removed from
+// every URL in its text, and returns the original error unchanged. Only URLs
 // are redacted: other error text is logged as is.
 func (m *LoggingMiddleware) OnError(ctx context.Context, err error) error {
-	redacted := agentErrors.RedactURLError(err)
+	redacted := redactError(err)
 	switch {
 	case m.structured:
 		m.slogLogger.ErrorContext(ctx, "middleware error", "middleware", m.Name(), "error", redacted)
@@ -451,6 +467,11 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 	} else if startTime, ok := response.Metadata["timing_start"].(time.Time); ok {
 		// 回退：从元数据中获取开始时间（直接调用 OnAfter 的场景）
 		duration = execscope.Now(ctx).Sub(startTime)
+	} else if request, ok := RequestFromContext(ctx); ok {
+		// 内层中间件换掉了响应：开始时间仍在请求元数据中。
+		if startTime, ok := request.Metadata["timing_start"].(time.Time); ok {
+			duration = execscope.Now(ctx).Sub(startTime)
+		}
 	}
 
 	if duration > 0 {
