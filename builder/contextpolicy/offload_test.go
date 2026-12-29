@@ -244,3 +244,30 @@ func TestOffloadReleasedEvidenceDegrades(t *testing.T) {
 	_, err = p.Invoke(canceled, &interfaces.ToolInput{Args: map[string]any{"key": "r1"}})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// 压缩删掉较早轮次后轮次重新计数，服务商又复用调用 ID 时，新结果另存一份而不是中止执行，两份原文都能读回；
+// 作用域释放后仍拒绝写入。
+func TestOffloadReusedToolCallIDAfterCompaction(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	reduce := func(content string) Ref {
+		out, err := p.Reduce(ctx, []llm.Message{toolRound("call_0", "fetch"), {Role: "tool", ToolCallID: "call_0", Content: content}}, false)
+		require.NoError(t, err)
+		_, ref, ok := parse("run", out[1])
+		require.True(t, ok)
+		return ref
+	}
+	first, second := strings.Repeat("甲", 50), strings.Repeat("乙", 50)
+	refs := []Ref{reduce(first), reduce(second)}
+	require.Equal(t, refs[1], reduce(second), "重复调用得到同一引用")
+	for i, want := range []string{first, second} {
+		data, err := store.Get(ctx, refs[i])
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
+	require.NoError(t, p.Release(ctx))
+	_, err = p.Reduce(ctx, []llm.Message{toolRound("call_0", "fetch"), {Role: "tool", ToolCallID: "call_0", Content: first}}, false)
+	require.ErrorIs(t, err, ErrResultScopeReleased)
+}

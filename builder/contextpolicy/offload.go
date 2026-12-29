@@ -261,9 +261,8 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if _, _, ok := parse(run, m); ok {
 			continue
 		}
-		logical, _ := json.Marshal([]string{durable.ExecutionKey(ctx), p.nonce, strconv.Itoa(round), m.ToolCallID})
-		ref := NewRef(run, p.identity, string(logical), []byte(m.Content))
-		if err := p.config.Store.PutIfAbsent(ctx, ref, []byte(m.Content)); err != nil {
+		ref, err := p.put(ctx, run, round, m)
+		if err != nil {
 			return nil, err
 		}
 		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有最大编号递增，避免压缩删掉旧引用后发生冲突或跨重启漂移。
@@ -282,6 +281,23 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 	p.offloaded += int64(offloaded)
 	p.mu.Unlock()
 	return out, nil
+}
+
+// put 写入第 round 轮工具结果的原文。压缩删掉较早轮次后轮次重新计数，服务商又复用调用 ID 时，
+// 不同结果会落到同一逻辑键；此时改用带内容摘要的键。原键不变，进行中的持久运行仍能对上已写入的证据。
+func (p *Offload) put(ctx context.Context, run string, round int, m llm.Message) (Ref, error) {
+	logical := []string{durable.ExecutionKey(ctx), p.nonce, strconv.Itoa(round), m.ToolCallID}
+	data := []byte(m.Content)
+	key, _ := json.Marshal(logical)
+	ref := NewRef(run, p.identity, string(key), data)
+	err := p.config.Store.PutIfAbsent(ctx, ref, data)
+	// 作用域已释放同属 KindConflict，换键也不能写。
+	if err == nil || !agentErrors.IsKind(err, agentErrors.KindConflict) || errors.Is(err, ErrResultScopeReleased) {
+		return ref, err
+	}
+	key, _ = json.Marshal(append(logical, ref.SHA256))
+	ref = NewRef(run, p.identity, string(key), data)
+	return ref, p.config.Store.PutIfAbsent(ctx, ref, data)
 }
 
 // nextAliasIndex 返回 out 中已有 offload 别名 "rN" 的最大编号加一，保证只依赖对话内容且永不撞名。

@@ -23,7 +23,8 @@ const resultVersion = "goagent-context-result-v1"
 // Ref identifies one immutable result within a host-owned run.
 type Ref struct{ RunKey, Key, SHA256, Version string }
 
-// ResultStore never overwrites a logical key with different evidence.
+// ResultStore never overwrites a logical key with different evidence:
+// PutIfAbsent then returns a KindConflict error.
 //
 // Release deletes all evidence written by one run (Ref.RunKey) and also
 // succeeds when the run does not exist. After release the run key cannot be
