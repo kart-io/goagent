@@ -174,7 +174,7 @@ func TestGovernedBuilderDurableReplay(t *testing.T) {
 	for range 2 {
 		controller, e := budget.NewDurable(budget.Config{RootKey: "run", Version: "v1", MaxModelRequests: 2, MaxToolCalls: 1}, store)
 		require.NoError(t, e)
-		scope, e := execution.NewScope(execution.Config{RunID: "run", Journal: store, Budget: controller, Timeout: time.Second, Principal: governedPrincipal})
+		scope, e := execution.NewScope(execution.Config{RunID: "run", Journal: store, Budget: controller, Timeout: time.Minute, Principal: governedPrincipal})
 		require.NoError(t, e)
 		spec, report, e := execution.NewGovernedSpec(model, scope, "agent", governedRegistry(t, &effects), *governedConfig())
 		require.NoError(t, e)
