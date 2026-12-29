@@ -115,7 +115,7 @@ flowchart TD
 
 - **决策 4 的出入**：未传 contextId 时没有用随机值，而是按调用方与消息 ID 派生。随机值会让同一消息的重试落进另一个新会话，`protocol.Start` 的幂等键虽相同，但会话不同，取不回原任务。派生值同样只属于该调用方，每个 A2A 会话仍有 owner。
 - **MCP 用例改写**：`protocol/integration_test.go` 原用例经 A2A 接续 MCP 建立的任务，现改为断言 A2A `tasks/get` 对该任务返回 `ErrTaskNotFound`，审批视图改由 `Describe` 取得。
-- **存储契约**：`storetest.RunInsertConformance` 覆盖并发重复 Insert 只有一个赢家、顺序重复 Insert 冲突、不同租户同 ID 互不冲突；memstore 已接入。contrib `management/pgstore` 暂未接入：contrib 的 `durable/pgstore` 引用了本仓库已删除的错误哨兵（`ErrScopeRemoved` 等），对当前 goagent 编译不过，待 contrib 升级 goagent 时一并接入，测试结束清理 `DELETE FROM mg_outbox WHERE tenant_id LIKE 'storetest-insert%'`。
+- **存储契约**：`storetest.RunInsertConformance` 覆盖并发重复 Insert 只有一个赢家、顺序重复 Insert 冲突、不同租户同 ID 互不冲突，以及 CAS、Delete 修订号过期或行不存在时返回 `ErrManagementConflict`、Get 不存在返回 `ErrManagementNotFound`；memstore 已接入。contrib `management/pgstore` 暂未接入：contrib 的 `durable/pgstore` 引用了本仓库已删除的错误哨兵（`ErrScopeRemoved` 等），对当前 goagent 编译不过，待 contrib 升级 goagent 时一并接入，测试结束清理 `DELETE FROM mg_outbox WHERE tenant_id LIKE 'storetest-insert%'`。
 - **测试**：`management/context_session_test.go`（并发创建、键推导与拼接歧义、拒绝路径、任务归属、拒绝型 Authorizer 下不泄露存在性），`management/protocol/a2a_context_session_test.go`（A2A 端到端矩阵，含删除后重建）。
 - **复审后补充**：
   - 任务级校验加上提交者（决策 2 已采纳并补全）：同租户其他主体经 HTTP API 往调用方的 `a2a.` 会话里 `SubmitTask` 的任务，经 A2A 不可见（先写用例在旧实现上跑红）。
