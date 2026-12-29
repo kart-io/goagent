@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -250,13 +251,13 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 
 	// 按引擎配置顺序放置结果，不受各引擎返回先后影响
 	byEngine := make([][]SearchResult, len(a.engines))
-	var errors []error
+	var failures []error
 
 	for range a.engines {
 		select {
 		case r := <-done:
 			if r.err != nil {
-				errors = append(errors, r.err)
+				failures = append(failures, r.err)
 			} else {
 				byEngine[r.index] = r.results
 			}
@@ -272,8 +273,8 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 	allResults := slices.Concat(byEngine...)
 
 	// 如果所有引擎都失败，返回错误
-	if len(allResults) == 0 && len(errors) > 0 {
-		return nil, agentErrors.New(agentErrors.KindInternal, "all search engines failed")
+	if len(failures) == len(a.engines) {
+		return nil, agentErrors.Wrap(errors.Join(failures...), agentErrors.KindInternal, "all search engines failed")
 	}
 
 	// 先按分数降序排序再去重，确保相同 URL 保留更高分结果；同分时保持引擎配置与返回顺序

@@ -4,6 +4,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/stretchr/testify/require"
 	"testing"
@@ -533,4 +534,17 @@ func TestAggregatedSearchKeepsEngineOrderOnTies(t *testing.T) {
 	got, err := engine.Search(context.Background(), "退货政策", 30)
 	require.NoError(t, err)
 	require.Equal(t, append(first, second[:10]...), got)
+}
+
+// 有引擎正常返回 0 条时是“没有结果”；全部失败时须能从错误中看出原因。
+func TestAggregatedSearchPartialFailure(t *testing.T) {
+	down, limited := errors.New("服务不可用"), errors.New("配额用尽")
+	got, err := NewAggregatedSearchEngine(listEngine{}, listEngine{err: down}).Search(context.Background(), "退货政策", 5)
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	_, err = NewAggregatedSearchEngine(listEngine{err: down}, listEngine{err: limited}).Search(context.Background(), "退货政策", 5)
+	require.ErrorIs(t, err, down)
+	require.ErrorIs(t, err, limited)
+	require.ErrorContains(t, err, "all search engines failed")
 }
