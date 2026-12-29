@@ -108,7 +108,7 @@ func (b *FunctionToolBuilder) WithMetadata(meta interfaces.ToolMetadata) *Functi
 	return b
 }
 
-// Build builds the tool.
+// Build builds the tool. Without a schema the tool takes no arguments.
 //
 // Returns an error if the function is not set.
 // This replaces the previous panic behavior with proper error handling.
@@ -117,7 +117,7 @@ func (b *FunctionToolBuilder) Build() (*FunctionTool, error) {
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "function is required")
 	}
 	if b.argsSchema == "" {
-		b.argsSchema = "{}"
+		b.argsSchema = `{"type":"object","properties":{}}`
 	}
 	tool := NewFunctionTool(b.name, b.description, b.argsSchema, b.fn)
 	tool.WithMetadata(b.metadata)

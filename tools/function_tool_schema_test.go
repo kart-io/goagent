@@ -139,3 +139,15 @@ func TestStructSchemaLeavesInterfaceFieldsUntyped(t *testing.T) {
 		require.NoError(t, err, "%v", value)
 	}
 }
+
+// 未设 Schema 的工具按无参数处理，能通过 Dispatcher 的 Schema 检查。
+func TestFunctionToolBuilderWithoutSchemaIsDispatchable(t *testing.T) {
+	tool := NewFunctionToolBuilder("查询时间").WithFunction(func(context.Context, map[string]any) (any, error) { return "十点整", nil }).MustBuild()
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(tool))
+	d, err := NewDispatcher(reg, DispatchConfig{})
+	require.NoError(t, err)
+	out, err := d.Invoke(context.Background(), ToolRequest{Name: "查询时间", Input: &interfaces.ToolInput{Args: map[string]any{}}})
+	require.NoError(t, err)
+	require.Equal(t, "十点整", out.Result)
+}
