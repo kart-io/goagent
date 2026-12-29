@@ -9,7 +9,7 @@
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 | --- | --- | --- | --- | --- | --- |
 | r2-01（01） | P2 | 已修 | 默认资源属性改为空，`Environment` 生效 | e7e08aec | expected "production" actual "development" |
-| r2-02（04） | P2 | 推迟 | 须删除指标标签，见第 2 节 | – | 2000 条序列后进入 overflow；客服序列 expected 1 actual 0 |
+| r2-02（04） | P2 | 已修（后续，v0.85.0） | 删除三个标签，另加 token 计数器 | – | 2000 条序列后进入 overflow；客服序列 expected 1 actual 0 |
 | r2-03（02） | P2 | 已修 | 并发或重复 Shutdown 等首次完成并返回同一结果 | f5f4ebb9 | span 丢失，两次都返回 nil |
 | r2-04 | P2 | 已修 | 导出前把 span 中的非法 UTF-8 换成 `?` | ebaddfe4 | `string field contains invalid UTF-8`，整批未收到 |
 | r2-06（05） | P2 | 已修 | 追加属性前截断切片容量 | 7fc866aa | DATA RACE；调用方元素被改写 |
@@ -92,7 +92,7 @@ r2-01 有一处遗留：操作声明了 `Reconcile` 时，回放仍会调用宿�
 
 ## 2. 需拍板或推迟
 
-**observability-r2-02：指标标签取值无上限。** `llm.tokens`、`memory.size`、`chain.steps` 把每次的数值当标签，序列数超过 SDK 上限后，新的 Agent 会并入 overflow。
+**observability-r2-02：指标标签取值无上限。（已按 A 修复，v0.85.0）** `llm.tokens`、`memory.size`、`chain.steps` 把每次的数值当标签，序列数超过 SDK 上限后，新的 Agent 会并入 overflow。
 
 | 选项 | 影响 |
 | --- | --- |

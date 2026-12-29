@@ -9,11 +9,11 @@
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 |---|---|---|---|---|---|
 | llm-r2-01 | P2 | 已修 | 区分网络超时与 ctx 到期，前者归为可重试 | 63caa3da | 拨号超时四家均得 `Reason:"canceled" Retryable:false`；DeepSeek Embed 重试 expected 2 actual 1 |
-| llm-r2-02（=llm-02） | P2 | 推迟 | 会改持久缓存键；只补了现状说明 | 30079405（仅文档） | 系统提示不同的两个客户端结果 `[甲 甲]`，模型只调用 1 次 |
+| llm-r2-02（=llm-02） | P2 | 已修（后续，v0.85.0） | `CacheIdentity` 计入客户端默认值摘要 | 30079405（仅文档） | 系统提示不同的两个客户端结果 `[甲 甲]`，模型只调用 1 次 |
 | llm-r2-03（=llm-07） | P2 | 已修 | 重定向离开配置主机（或其子域）后不再重设自定义头 | 7c50a96a | 三家跨主机后收到 `Bearer 网关令牌` |
 | llm-r2-04（=llm-03） | P2 | 已修 | 无结束原因即断开时，返回包装 `io.ErrUnexpectedEOF` 的可重试错误 | 017b7523 | 错误链上没有 `unexpected EOF` |
 | llm-r2-05 | P2 | 已修 | 累积 `refusal`，结束时返回 KindRejected | 28c8cf4d | expected "rejected"，actual "" |
-| llm-r2-06 | P2 | 推迟 | 按修复方案第 2 节规则停手 | 无 | 发往显式端点的请求带 `X-Corp-Token="corp-secret"` |
+| llm-r2-06 | P2 | 已修（后续，v0.85.0） | 不再经 SDK 读取进程环境中的头与令牌 | 无 | 发往显式端点的请求带 `X-Corp-Token="corp-secret"` |
 | llm-r2-07（=llm-06） | P2 | 已修 | `length`/`content_filter` 且已有工具调用时返回错误，不带 ToolCalls | ff3afe55 | 无错误的终止块带残缺参数 `{"路径":"/tmp/a` |
 | llm-04 | P2 | 已修 | 流关闭时 ReadAll/ReadChunks/CollectDeltas 返回 `ctx.Err()` | 343d4a8e | 取消后 ReadAll 错误为 nil（随机，约半数） |
 | llm-r2-08 | P3 | 已修 | 非 STOP 末帧先并入文本再报错；策略拦截仍不返回文本 | 04eb0fb5 | expected "前半后半"，actual "前半" |
@@ -63,11 +63,11 @@
 
 ## 2. 需拍板或推迟
 
-1. **llm-r2-02（P2，推迟）**：客户端级默认值（系统提示、响应格式、温度等）不进缓存键，端点与模型相同的客户端共用缓存时会串答案。
+1. **llm-r2-02（P2，已在 v0.85.0 修复，以下为首轮分析）**：客户端级默认值（系统提示、响应格式、温度等）不进缓存键，端点与模型相同的客户端共用缓存时会串答案。
    - 选项 A（建议）：仅在配置了非零默认值时，把其摘要追加到 `CacheIdentity`；未配置者的键不变，已配置者升级后旧缓存一次性不命中。
    - 选项 B：维持现状，依赖文档。
    - 理由：它是持久缓存键 SHA-256 的输入，命中停手规则。两份缓存指南与 godoc 已写明限制。
-2. **llm-r2-06（P2，推迟）**：Anthropic SDK 会读取 `ANTHROPIC_CUSTOM_HEADERS`，并把头发给显式配置的第三方端点。
+2. **llm-r2-06（P2，已在 v0.85.0 修复，以下为首轮分析）**：Anthropic SDK 会读取 `ANTHROPIC_CUSTOM_HEADERS`，并把头发给显式配置的第三方端点。
    - 选项 A（建议）：加 `option.WithoutEnvironmentDefaults()`；依赖该环境变量的宿主须改用 `WithCustomHeaders`。实施前要确认它还会关掉哪些环境默认值。
    - 选项 B：补文档，认可 SDK 行为。
 3. **llm-01（不计数，已在 PR #89 修复）**：发送前为缺 `content` 的 tool 消息补空字符串，未对真实服务实测。首轮分析：空工具结果发给 OpenAI、DeepSeek 时，tool 消息缺 `content` 字段，已在当前代码复现请求体。须对真实服务实测是否返回 400；若是，应按 P1 修。

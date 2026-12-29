@@ -10,8 +10,8 @@
 |---|---|---|---|---|---|
 | multiagent-01 | P2 | 已修 | `ErrOperationIntentChanged` 直接上抛，不转成成员失败交给模型 | `062b4342` | 子用例“持久操作意图已变化”失败：`propagates` 返回 false |
 | multiagent-r2-07 | P2 | 已修 | `ErrWaitNotResumable` 直接上抛 | `062b4342` | 子用例“等待不可恢复”失败：`propagates` 返回 false |
-| multiagent-r2-02 | P2 | 已修（有残留，见 2.5） | `IsolatedStep` 的节点已给出最终结果时，之后取消也保留 | `1e49d824` | 三个子用例报“已完成的扣款被重复执行” |
-| multiagent-r2-03 | P2 | 已修（后续，待合并，见 2.4） | 首轮：节点可用 `Identity.SessionID` 声明自己的会话；后续：默认使用独立会话 | `ddd4936a`，分支 `fix/agent-step-session` | `Agent 实例已绑定会话 "会话-退款"，不能切换到会话 "图会话"` |
+| multiagent-r2-02 | P2 | 已修（残留见 2.5，已处理） | `IsolatedStep` 的节点已给出最终结果时，之后取消也保留 | `1e49d824` | 三个子用例报“已完成的扣款被重复执行” |
+| multiagent-r2-03 | P2 | 已修（后续，PR #90，见 2.4） | 首轮：节点可用 `Identity.SessionID` 声明自己的会话；后续：默认使用独立会话 | `ddd4936a`，分支 `fix/agent-step-session` | `Agent 实例已绑定会话 "会话-退款"，不能切换到会话 "图会话"` |
 | multiagent-r2-04 | P2 | 已修 | `ErrHandoffEscalated` 逐层上抛 | `5174b701` | `Expected error with "handoff escalated" in chain but got nil` |
 | multiagent-03 | P2 | 已修 | 吊销时把委托链追加到本节点，只清本节点的授权 | `a4f7c646` | 吊销时委托链为 nil，应为 `[analyst]` |
 | multiagent-04 | P3 | 已修 | 解码时拒绝 `delegated_scope` 的未知字段，参数错误列出可用字段；schema 不变 | `844603e9` | 传 `allowedTools` 时返回 nil 错误，成员以未收窄的范围运行 |
@@ -23,7 +23,7 @@
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 |---|---|---|---|---|---|
 | mcp-03 | P2 | 已修（后续，PR #89，见 2.2） | 每次操作执行按工具名计数，子操作键含调用序号 | `3fdcb192` | 审核复现 `TestBHKeyCollision`：第二次相同调用没有发到远端却报成功 |
-| mcp-r2-01 | P2 | 推迟（见 2.3） | 只写明外发身份变化会使恢复被拒 | `e15e8c82` | 未改代码。见审核报告的复现 |
+| mcp-r2-01 | P2 | 已修（后续，v0.85.0，见 2.3） | 恢复被拒后等待保持待处理，换回原值可继续 | `e15e8c82` | 未改代码。见审核报告的复现 |
 | mcp-04 | P2 | 已修 | 响应含空输入请求时返回 `ErrEffectUnknown` | `14b21257` | nil pointer panic |
 | mcp-05（r2-03） | P3 | 已修 | 错误没有文本时，取内嵌资源文本或结构化内容 | `0a5a2e79` | `MCP tool pay: no error message` |
 | mcp 空参数（第一轮存疑 2） | P3 | 已修 | nil 参数按 `{}` 发送 | `90470740` | 请求体为 `"arguments":null` |
@@ -41,7 +41,7 @@
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 |---|---|---|---|---|---|
 | workflow-04（r2-02） | P2 | 已修 | 无键续跑回应中断时，不消耗 `MaxNodeAttempts` | `8a71c1b7` | `node "ask" exceeded max attempts (1)` |
-| workflow-05（r2-03） | P2 | 已修（有残留，见 2.5） | `AddRunnable` 节点在取消前完成的结果会保存 | `82f28543` | 节点执行次数期望 1、实际 2 |
+| workflow-05（r2-03） | P2 | 已修（残留见 2.5，已处理） | `AddRunnable` 节点在取消前完成的结果会保存 | `82f28543` | 节点执行次数期望 1、实际 2 |
 | workflow-06（r2-06） | P3 | 已被前批修掉 | `8d5383af` 已修，已有 `TestDurableRouterSeesTaint` | 无 | 复现 `TestR2DurableRouterTaint` 在基线上已通过 |
 | workflow-07（r2-08） | P3 | 已修 | nil `*DurableGraph` 返回 `KindInvalidConfig` | `96b6be27` | 空指针 panic |
 | workflow-r2-07 | P3 | 已修 | `Snapshot` 中宿主解码 panic 转为 `PanicError` | `fe9f0eb9` | panic “旧订单格式无法解码” |
@@ -57,7 +57,7 @@
 
 | 编号 | 级别 | 结果 | 改法 | 提交 | 修复前的失败证据 |
 |---|---|---|---|---|---|
-| interfaces-01（r2-02） | P3 | 推迟（见 2.1） | 按修复方案第 2 节规则停手，未改 | 无 | 未改代码 |
+| interfaces-01（r2-02） | P3 | 已修（后续，v0.85.0，见 2.1） | 与 `tools-12` 一起改：自报中危回到“未声明” | 见 CHANGELOG 0.85.0 | 首轮未改代码 |
 | interfaces-02（r2-01） | P2 | 已修 | `Document.Clone` 复制嵌套的 map 与切片 | `23655ffa` | “修改克隆体的标签影响了原文档: 草稿” |
 | interfaces-r2-03 | P3 | 改文档 | 更正 `ToolOutput.Labels` 与 `Validate` 的说明 | `bf0432d5` | 纯文档 |
 
@@ -86,7 +86,7 @@
 
 ## 2. 需拍板或推迟
 
-### 2.1 interfaces-01（r2-02）：未确认的自报 `DangerMedium` 是否清除
+### 2.1 interfaces-01（r2-02）：未确认的自报 `DangerMedium` 是否清除（已按 b 修复，v0.85.0）
 
 - 问题：godoc 说会清除，实际保留，并参与风险上限裁决。与 `tools-12` 是同一个决定。
 - 选项：a) 保留实现，改 `interfaces/tool.go` 与 `tools/dispatcher.go` 两处 godoc；b) 按 godoc 清除。
@@ -100,13 +100,13 @@
 - 选项：a) 键加工具名与调用 ID，并兼容旧键；b) 检测到同一操作内重复直接 `Invoke` 时报错；c) 保持文档限制（现状）。
 - 建议：先保持 c；要修时选 a，须读旧键。只换键会使在途运行重发远端调用。
 
-### 2.3 mcp-r2-01：外发身份变化后恢复被拒，等待永久作废
+### 2.3 mcp-r2-01：外发身份变化后恢复被拒，等待永久作废（已按 b 修复，v0.85.0）
 
 - 问题：外发身份计入 MCP 意图哈希。A2A 已决定计入，MCP 没有定过。
 - 选项：a) 从意图中去掉角色等易变字段，配合 `MigrateIntent`；b) 沿用 A2A 口径，但身份不符时不作废等待，换回原身份后可恢复。
 - 建议：b。它不改哈希输入，但要改等待的失效规则，可能涉及 `core/durable`，未做验证。
 
-### 2.4 multiagent-r2-03：AgentStep 默认是否使用独立会话（已改，PR #90，待合并）
+### 2.4 multiagent-r2-03：AgentStep 默认是否使用独立会话（已改，PR #90，v0.87.0）
 
 用户决定按 a 改，实际改法见 `docs/design/P2_P3_FIX.md` 4.2。影响 1 已由用例证实：只改默认会话时，兄弟节点的写入从拒绝变为允许；加跨节点标记后恢复拒绝。以下为首轮分析。
 
@@ -118,11 +118,15 @@
 - 选项：a) 默认派生独立会话，先让 `memory` 识别兄弟会话；b) 由宿主声明（现状）；c) `AgentStep` 增加显式选项。
 - 建议：先保持 b；要改默认时，与 `memory` 的改动一起做 a。
 
-### 2.5 workflow-05 与 multiagent-r2-02 的残留
+### 2.5 workflow-05 与 multiagent-r2-02 的残留（已处理，分支 `fix/stream-final`）
+
+实际改法见 `docs/design/P2_P3_FIX.md` 4.3。以下为首轮分析。
 
 - 问题：经 `core.StreamRunnable`（含 `Adapt`）运行的节点，完成后遇到取消仍会丢结果，恢复时会重跑；`AgentStep` 也经过这一层。位置是 `core/stream_runnable.go` 的 `run`，属 core 组。core 组报告没有提到它。
 - 建议：由 core 组另修，做法可参照 `multiagent/isolated_step.go` 的 `collectStream`。
 
-### 2.6 可选后续
+### 2.6 可选后续（已处理，分支 `fix/stream-final`）
+
+schema 已列出字段；未知字段仍由解码拒绝，因为那里的错误能列出可用字段。以下为首轮分析。
 
 `HandoffTools` 的 schema 没有列出 `delegated_scope` 的字段，模型要传错一次才知道可用字段。写进 schema 会改变工具定义，使在途持久运行报 `ErrOperationIntentChanged`，因此没有做。

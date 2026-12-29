@@ -127,9 +127,9 @@
 - 同一图会话多次运行时，节点不再自动看到上次运行的对话，会话级授权、工具结果缓存与落盘的大结果也不再跨节点共享：需要时由宿主声明 `Identity.SessionID`，写入 CHANGELOG 破坏性变更。
 - 上次运行读过共享空间、本次撤销授权后，限制不再因图会话相同而延续：本次节点看不到上次对话；宿主自己把上次输出放进图状态时，须继续传授权。
 
-### 4.3 取消与已完成结果、outbox 读错误、数字比较（分支 `fix/stream-final`）
+### 4.3 取消与已完成结果、outbox 读错误、交接工具 schema（分支 `fix/stream-final`）
 
-问题一：`core.StreamRunnable` 的执行源已经给出最终块、副作用已生效，此时 `ctx` 结束，结果会被换成取消错误；持久图恢复时会重跑节点。workflow 与 multiagent 各自绕过了一次，`AgentStep`、Builder 的 `AsRunnable`、Dispatcher 的 `AsRunnable` 仍受影响。
+问题一：`core.StreamRunnable` 的执行源已经给出最终块、副作用已生效，此时 `ctx` 结束，结果会被换成取消错误；持久图恢复时会重跑节点。workflow 与 multiagent 各自绕过了一次，`AgentStep`、Builder 的 `AsRunnable` 仍受影响。
 
 规则：执行源给出唯一最终块并返回 nil，就是成功，之后的取消不改变结果；没有最终块时，取消仍返回 `ctx.Err()`。
 
@@ -137,15 +137,17 @@
 |---|---|---|
 | `core/stream_runnable.go` | 取消后仍接受最终块；中间块因取消发送失败不作废后面的最终块；终止块在取消后让出缓冲位再写，保证送达 | 执行源返回错误时保留其类型并附上取消原因；重复最终块、最终块后再发事件仍是错误；校验器出错即失败 |
 | `multiagent/isolated_step.go` | 删除自建的 `isolatedRunnable`，改用 `core.NewStreamRunnable` | 清理在节点流关闭之后执行；无人读取时不阻塞 |
-| `multiagent/step.go`、`workflow/execute.go` | 中间块因取消发送失败时继续读到流关闭，接受其后的最终块 | 其他发送错误照旧立即失败 |
+| `multiagent/step.go`、`workflow/execute.go` | 中间块因取消发送失败时继续读到流关闭，接受其后的最终块。按 `emit` 所用的 ctx 或错误类型判断，不看派生 ctx：父 ctx 先标记取消，派生 ctx 稍后 | 其他发送错误照旧立即失败；调用方未取消时不掩盖 `emit` 的失败 |
 | `workflow/durable.go`、`durable_parallel.go` | 删除各自留存结果的变量 | 持久并行中，够数引起的取消仍按中止处理 |
 | `workflow/parallel.go` | 分支返回时工作 `ctx` 已结束，仍按取消归类 | `CompleteAny`、`CompleteQuorum` 的分支归类不变 |
-| `builder/runnable.go` | 取消后读尽事件，取内部的权威结果；已成功则返回 | 配置了输出校验器时，未经校验的结果不放行；`Handle` 不变，仍以取消为准 |
-| `tools/dispatcher.go` 的 `AsRunnable` | 工具已执行、只是 `tool_end` 因取消发不出去时，仍返回结果 | `OnResult` 失败仍失败；Builder 使用的包装工具不变 |
+| `builder/runnable.go` | 取消后读尽事件，取内部的权威结果；已成功则返回。没有输出校验器时，校验步骤不再检查 ctx | 配置了输出校验器时，未经校验的结果不放行；`Handle` 不变，仍以取消为准 |
+| `tools/dispatcher.go` 的 `AsRunnable` | 不改 | v0.85.0 的契约（`tools-01`）：结果写入记录，调用仍返回 context 错误 |
 
-问题二：`OutboxDispatcher.Run` 遇到一次存储读错误就退出，此后不再投递；同一循环里的保存错误会上报并退避重试，`Worker` 的读错误也只上报。改为上报（kind `outbox_poll`）后按退避重试；启动认领失败、槽位被接管（`ErrManagementOwner`）仍返回。
+问题二：`OutboxDispatcher.Run` 遇到一次存储读错误就退出，此后不再投递；同一循环里的保存错误会上报并退避重试，`Worker` 的读错误也只上报。改为上报（kind `outbox_poll`）后按退避重试；启动认领失败、槽位被接管（`ErrManagementOwner`）仍返回。读取失败与结果保存失败分开计数，取较大者退避，避免一方成功清零另一方。
 
-问题三：`evaluation/agentbench` 用 `big.Rat` 解析模型给出的数字，`1e-1000000` 这类短文本会触发巨量运算。把 `testing/replay` 的文本归一化移到 `internal/jsonnum`，两处共用。
+问题三：`HandoffTools` 的 schema 没有列出 `delegated_scope` 的字段。已决定不兼容在途旧数据，直接补进 schema；未知字段仍由解码拒绝，保留“可用字段”提示。工具定义改变，写入 CHANGELOG。
+
+撤回：原计划改 `agentbench` 与 `testing/replay` 的数字比较。实测 `big.Rat.SetString` 自带指数上限，最坏约 14ms，不是真实缺陷。
 
 风险与缓解：
 

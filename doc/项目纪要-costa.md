@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：分支 `fix/stream-final` 处理剩余残留项，见 `P2_P3_FIX.md` 4.3；#89、#90 已合并，自动发版待核实。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：分支 `fix/stream-final` 处理剩余残留项，见 `P2_P3_FIX.md` 4.3；#89、#90 已合并，分别对应 v0.86.0、v0.87.0。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 21:27:19] 残留项改法调整｜背景：实施 4.3 时核实了三项｜结论：agentbench 数字比较不改（实测最坏约 14ms）；`tools.Dispatcher.AsRunnable` 不改（v0.85.0 已写明取消仍返回 context 错误）；`HandoffTools` schema 补 `delegated_scope` 字段（已决定不兼容旧数据）。判断取消须用 `emit` 所用的 ctx 或错误类型，不用派生 ctx｜来源：AI
 - [12-29-2026 21:12:52] 残留项改法｜背景：最终块之后遇取消会丢结果并使持久图重跑节点；outbox 遇一次读错误就退出；agentbench 数字比较可被极端指数拖垮｜结论：执行源给出唯一最终块并返回 nil 即成功，之后的取消不改变结果，`Handle` 与够数取消的并行归类除外；outbox 读错误上报后退避重试；数字比较改用共用的文本归一化。见 docs/design/P2_P3_FIX.md 4.3。#90 已合并（`cfa5bb7c`）｜来源：AI（合并由用户许可）
 - [12-29-2026 21:03:55] 许可合并 #90，并继续处理未解决的问题｜背景：#90 是 `multiagent-r2-03` 的修复，已说明合并会再次自动发版｜结论：#90 的 CI 全部通过后合并；随后处理各分报告中的残留项；contrib 打标签前仍须先列版本号确认｜来源：用户
 - [12-29-2026 21:02:51] #89 已合并，PR B 为 #90｜背景：用户许可 #89 在 CI 通过后合并｜结论：#89（`mcp-03`、`builder-07`、`builder-r2-06`、`llm-01`）合并提交 `9b88078f`；`multiagent-r2-03` 开 PR #90，合并须用户另行许可；升级前须完成或取消在途持久运行｜来源：用户许可，AI 执行

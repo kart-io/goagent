@@ -52,4 +52,4 @@
 - 非 attention 任务的恢复命令因宿主原因阻塞时，取消仍会等待；A2A 此时返回当前任务。
 - 尚未核对的执行遇普通构建错误时停在 attention/start_failed，不自动重试。
 - MCP 的回答已接纳、但等宿主处理时，返回的 TaskView 没有字段说明“已接纳”。
-- 第二轮测试 `TestR2OutboxExitsOnReadBlip` 仍失败，它不在合并清单内，未处理。
+- 第二轮测试 `TestR2OutboxExitsOnReadBlip` 指出的问题已处理（分支 `fix/stream-final`）：读错误上报后按退避重试。

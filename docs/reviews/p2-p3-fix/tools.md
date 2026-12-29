@@ -15,7 +15,7 @@
 | tools-06 | P2 | 已修 | 替代调用的执行阶段按目标工具自己的超时重新计时 | 96e014d0 | 目标声明 60 秒，实际无截止时间；目标 1 小时，实际只剩 1 秒 |
 | tools-07 / r2-08（内嵌部分） | P2 | 已修 | 匿名嵌入字段按 `codec/json` 的规则平铺（外层优先、同层重名抵消、指针嵌入可省略） | 5b530b2b | Schema 要求嵌套对象 `auditArgs` 等，缺平铺字段 |
 | tools-08 / r2-07 | P2 | 已修 | 回调 ctx 的取消与截止取自调用方，值取自本次调用 | 95b6dd7d | 根预算带截止时间时，回调里执行键为空 |
-| tools-12 | P2 | **推迟** | 需拍板，见第 2 节 | 无 | 审核复现：自报 medium 执行 1 次 |
+| tools-12 | P2 | 已修（后续，v0.85.0） | 自报中危不再采信，须由宿主登记 | 无 | 审核复现：自报 medium 执行 1 次 |
 | tools-09 / r2-10 | P3 | 已修 | 支持联合类型、未声明的必填项、大写 UUID、任意协议 URI、全部整数类型、超 int64 整数、任意元素类型的切片与字符串键映射 | dafca7cb | 联合类型等用例报 schema parsing failed |
 | tools-10 / r2-08（any 部分） | P3 | 已修 | 接口类型字段不写 `type` | 4c367558 | 传非字符串值被 Schema 拒绝 |
 | tools-11 | P3 | 改文档 | 订正 `MaxAttempts` godoc：默认只有宿主确认 `ReadOnly` 的工具恢复时重跑 | 7928e349 | 不适用 |
@@ -64,4 +64,4 @@
 **仍存疑，未改**
 
 - `168.63.129.16`（Azure 平台地址）是公网段地址，是否由 `RestrictPublic` 拒绝属于策略选择。
-- `testing/replay/replay.go:341` 与 `evaluation/agentbench` 也用 `big.Rat.SetString` 解析数字，有同类极端指数开销；属别组目录。
+- `testing/replay/replay.go:341` 与 `evaluation/agentbench` 也用 `big.Rat.SetString` 解析数字，属别组目录。后续实测：`big.Rat.SetString` 自带指数上限，最坏约 14ms，不是真实缺陷，不改。
