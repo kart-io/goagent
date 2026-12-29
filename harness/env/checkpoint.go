@@ -108,7 +108,7 @@ func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, int
 // Remove 删除成功后记录当前会话的原始状态；文件原本不存在时删除即复原，记录随之清除。
 // 被删除的符号链接回滚时恢复为普通文件。
 func (c *Checkpointed) Remove(ctx context.Context, p string) error {
-	rel, err := entryPath(c, p)
+	rel, err := entryPath(ctx, c, p)
 	if err != nil {
 		return err
 	}
@@ -164,15 +164,15 @@ func (c *Checkpointed) ChangesFor(ctx context.Context) []Change {
 }
 
 // unmoved 确认记录的位置没有被后来的符号链接改道：删除只看父目录，写回还要看条目本身。
-func (c *Checkpointed) unmoved(rel string, write bool) error {
-	at, err := entryPath(c, rel)
-	if err == nil && at == rel && write {
+func (c *Checkpointed) unmoved(ctx context.Context, rel string, write bool) error {
+	at, err := entryPath(ctx, c, rel)
+	if err == nil && write && sameEntry(ctx, c, rel, at) {
 		at, err = c.Resolve(rel)
 	}
 	if err != nil {
 		return err
 	}
-	if at != rel {
+	if !sameEntry(ctx, c, rel, at) {
 		return fmt.Errorf("now resolves to %s through a symbolic link", at)
 	}
 	return nil
@@ -196,8 +196,13 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 		}
 	}
 	for _, p := range paths {
+		// Changes 给出的路径直接可用：文件此后可能只改了大小写，重新解析会得到另一个写法。
+		if _, ok := bucket[p]; ok {
+			targets[p] = true
+			continue
+		}
 		// 先按条目自身的位置查找：文件被换成链接后，Resolve 得到的是链接目标，不是要回滚的文件。
-		rel, err := entryPath(c, p)
+		rel, err := entryPath(ctx, c, p)
 		if _, ok := bucket[rel]; err == nil && !ok {
 			rel, err = c.Resolve(p)
 		}
@@ -213,7 +218,7 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 	}
 	for rel := range targets {
 		o := bucket[rel]
-		err := c.unmoved(rel, o.existed)
+		err := c.unmoved(ctx, rel, o.existed)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("revert %s: %w", rel, err))
 			continue

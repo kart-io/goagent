@@ -94,7 +94,7 @@ func (o *Observed) WriteFile(ctx context.Context, p string, data []byte, intent 
 
 // Remove 删除并清除各会话对该路径的观察记录。
 func (o *Observed) Remove(ctx context.Context, p string) error {
-	rel, err := entryPath(o, p)
+	rel, err := entryPath(ctx, o, p)
 	if err != nil {
 		return err
 	}
