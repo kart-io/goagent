@@ -28,8 +28,10 @@ type openAIResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// OpenAIProvider implements OpenAI-compatible /v1/images/generations
-// (works with OpenAI, SiliconFlow, Volcengine Ark compatible endpoints, etc.).
+// OpenAIProvider implements the OpenAI-compatible images API. The path
+// /v1/images/generations is always appended to Config.APIBase, so services that
+// use another path, such as Volcengine Ark (/api/v3/images/generations), are not
+// supported.
 type OpenAIProvider struct{}
 
 func (OpenAIProvider) Name() string         { return "openai" }
