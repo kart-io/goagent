@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -287,4 +288,46 @@ func TestReindexAfterEmbedModelChange(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Greater(t, got[0].Relevance, 0.5, "召回按 m2 的向量命中")
 	checkIndex(t, m2, x, []string{"u"})
+}
+
+// limitedEmbedder 拒绝超过长度上限的文本；down 非空时一律返回它。
+type limitedEmbedder struct {
+	bigramEmbedder
+	down  error
+	calls int
+}
+
+func (e *limitedEmbedder) Embed(ctx context.Context, s string) ([]float32, error) {
+	e.calls++
+	if e.down != nil {
+		return nil, e.down
+	}
+	if len([]rune(s)) > 20 {
+		return nil, errors.New("输入超过模型长度上限")
+	}
+	return e.bigramEmbedder.Embed(ctx, s)
+}
+
+// 一个对象无法嵌入时，其余记录与实体照常补齐，错误指明是哪个对象；服务整体不可用时立即停止。
+func TestReindexContinuesPastUnembeddableObject(t *testing.T) {
+	st, base := newHookStore(t), NewMemoryIndex()
+	ctx := WithNamespace(context.Background(), testNS...)
+	plain := durableMemory(t, st, Config{})
+	for id, content := range map[string]string{"a-长文": "这是一条超过嵌入模型输入长度上限的很长很长很长的记忆正文", "m": "用户喜欢咖啡", "z": "用户住在上海"} {
+		_, err := plain.Remember(ctx, Record{ID: id, Content: content, Importance: .5})
+		require.NoError(t, err)
+	}
+	_, err := plain.mutate(ctx, testNS, "", func(t *tx) error {
+		t.Entities.Put("e", Entity{ID: "e", Name: "张三", Type: "person", Incarnation: 1, ContentRev: 1})
+		return nil
+	})
+	require.NoError(t, err)
+	emb := &limitedEmbedder{down: agentErrors.New(agentErrors.KindUnavailable, "嵌入服务不可用")}
+	m := durableMemory(t, st, Config{Index: base, Embedder: emb, EmbedModel: "v1"})
+	require.ErrorIs(t, m.Reindex(ctx, false), emb.down)
+	require.Equal(t, 1, emb.calls, "服务不可用时不逐个重试")
+
+	emb.down = nil
+	require.ErrorContains(t, m.Reindex(ctx, false), "a-长文")
+	require.Len(t, indexKeys(base, testNS), 3, "其余两条记录与实体已补齐")
 }

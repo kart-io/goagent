@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 // indexKey 是索引中的版本化键 ID#实例号.ContentRev#模型摘要（设计 4.4）：对象重建、正文修改或换嵌入模型之后，
@@ -218,6 +220,8 @@ func (m *Memory) vectorHits(ctx context.Context, ns []string, scope string, s st
 // Reindex 重建当前作用域的向量索引（设计 4.2）：为没有可采用键（force 时为全部）的有效记录与实体在锁外嵌入，
 // 写入版本化键并复核，过期键在嵌入前清除。启用后台预算时，每次嵌入前持久登记请求序号。
 // 与并发写入交错时不采用旧键，也不删除别人刚写的当前键。
+// 单个对象无法嵌入（如正文超过模型的输入上限）时继续处理其余对象，最后合并返回各对象的错误，错误带对象 ID；
+// ctx 结束、预算耗尽、服务不可用或写索引失败时立即停止。
 func (m *Memory) Reindex(ctx context.Context, force bool) error {
 	ns, err := requireNamespace(ctx)
 	if err != nil {
@@ -254,8 +258,12 @@ func (m *Memory) Reindex(ctx context.Context, force bool) error {
 			return err
 		}
 	}
+	var failed []error // 单个对象的失败：其余对象照常补齐，登记保留到全部成功
 	for _, sp := range indexSpaces {
-		if err := m.reindex(ctx, ns, scope, s, sp, force, blocked); err != nil {
+		skipped, err := m.reindex(ctx, ns, scope, s, sp, force, blocked)
+		failed = append(failed, skipped...)
+		if err != nil {
+			err = errors.Join(append(failed, err)...)
 			if errors.Is(err, errBackgroundBudget) && !blocked {
 				recordErr := editJSON(ctx, m.cfg.Durable, queueID(ns), func(q *queueState) bool {
 					entry, ok := q.Entries[e.key()]
@@ -270,6 +278,9 @@ func (m *Memory) Reindex(ctx context.Context, force bool) error {
 			}
 			return err
 		}
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...)
 	}
 	if m.cfg.Background != nil {
 		return m.settle(ctx, e, func(t *tx) bool {
@@ -309,11 +320,12 @@ func activeRecordKey(r Record) indexKey {
 	return recordKey(r)
 }
 
-func (m *Memory) reindex(ctx context.Context, ns []string, scope string, s state, sp indexSpace, force, blocked bool) error {
+// reindex 补齐 sp 中的向量。单个对象无法嵌入时跳过它、计入 skipped 并继续；err 表示继续也不会成功，已停止。
+func (m *Memory) reindex(ctx context.Context, ns []string, scope string, s state, sp indexSpace, force, blocked bool) (skipped []error, err error) {
 	ins := sp.namespace(ns, scope)
 	listed, err := m.cfg.Index.IDs(ctx, ins)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	have := map[string]bool{}
 	for _, raw := range listed {
@@ -326,17 +338,28 @@ func (m *Memory) reindex(ctx context.Context, ns []string, scope string, s state
 			continue
 		}
 		if blocked {
-			return errBackgroundBudget
+			return skipped, errBackgroundBudget
 		}
 		vec, err := m.embed(ctx, o.text)
 		if err != nil {
-			return err
+			err = fmt.Errorf("%q：%w", o.key.ID, err)
+			if ctx.Err() != nil || stopsEmbedding(err) {
+				return skipped, err
+			}
+			skipped = append(skipped, err)
+			continue
 		}
 		if err := m.writeIndex(ctx, ns, scope, sp, []indexKey{o.key}, [][]float32{vec}); err != nil {
-			return err
+			return skipped, err
 		}
 	}
-	return nil
+	return skipped, nil
+}
+
+// stopsEmbedding 报告嵌入失败是否与具体对象无关：预算、作用域、鉴权、配置或服务不可用，换一个对象同样会失败。
+func stopsEmbedding(err error) bool {
+	return errors.Is(err, errBackgroundBudget) || errors.Is(err, errBackgroundFrozen) || isSentinel(err, errScopeChanged) ||
+		agentErrors.IsKind(err, agentErrors.KindPermissionDenied) || agentErrors.IsKind(err, agentErrors.KindInvalidConfig) || agentErrors.IsRetryable(err)
 }
 
 func (m *Memory) cleanIndex(ctx context.Context, ns []string, scope string, sp indexSpace) error {

@@ -989,7 +989,7 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 - 索引按作用域划分：记录在 `ns + "#scope"`，实体名称向量在其下的 `"#entity"` 子命名空间。
 - `writeIndex`：提交后写键，再 `read` 复核，作用域已不是写入时的作用域或对象已不是所写版本时删除刚写的键。Remember、Update、Rewound（恢复的记录）、Worker 派生、新建实体都经过它。`dropIndex` 删除确认过期的键：Update 的旧 `ContentRev`、Forget、Rewound、Prune 与 Worker 失效的记录。
 - 召回（`Recall`、`Snapshot`）先 `read`，再在该作用域检索，只采用当前模型写入、对象有效且实例号与 `ContentRev` 一致的键。实体只比较实例号：向量只取决于名称，名称在实例内不变，键固定取创建时的 `ContentRev`（1）。
-- `Reindex(force)`：`read` → `IDs` → 锁外嵌入没有可采用键（force 时全部）的有效记录与实体 → `writeIndex` → 再 `read`，删除列出的键中仍不可采用的（无法解析、其他模型、对象不存在、失效或版本已变）。不写 state。
+- `Reindex(force)`：`read` → `IDs` → 锁外嵌入没有可采用键（force 时全部）的有效记录与实体 → `writeIndex` → 再 `read`，删除列出的键中仍不可采用的（无法解析、其他模型、对象不存在、失效或版本已变）。不写 state。单个对象嵌入失败时跳过它继续，最后返回带对象 ID 的错误；ctx 结束、预算耗尽、服务不可用或写索引失败时停止。
 - retire：`RemoveScope` → 对记录与实体两个命名空间 `Clear`；`Config.RetireGrace`（默认 10 分钟，`json:"-"`）。条目加入超过 `RetireGrace` 之后的那次清理才移出 retiring，宽限期内每次清理都重做，清掉提交后才写入的迟到向量。`scopeRecordIDs` 删除。
 - 删除 `Entity.Vector`、`Entity.EmbedModel`、`Record.EmbedModel`；实体判重的向量候选改为检索实体子命名空间（k 取已知实体数，与原先逐个点积一致）。
 - `tx` 记下所在作用域，供 `expectScope` 为空的修改（Rewound、Worker 派生）把索引写到同一作用域。
