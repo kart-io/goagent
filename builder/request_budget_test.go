@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
@@ -211,4 +212,43 @@ func TestBuilderRequestBudgetDurableReplayAfterForgetKeepsStableIntent(t *testin
 	out, err := agent.AsRunnable().Invoke(resumeCtx, "topic")
 	require.NoError(t, err, "Forget 删除记忆后回放不得触发 ErrOperationIntentChanged")
 	require.Equal(t, "完成", out.Result)
+}
+
+// 本轮问题之后又出现 user 消息（空回答重问、Steer）时，预算仍保留问题与模型未读的工具结果，只裁更早的历史。
+func TestBuilderRequestBudgetKeepsWholeTurn(t *testing.T) {
+	budget, err := contextpolicy.NewRequestBudget(contextpolicy.RequestBudgetConfig{MaxTokens: 60, Estimate: runeCount})
+	require.NoError(t, err)
+	const question = "请查询订单A42的状态"
+
+	t.Run("空回答重问", func(t *testing.T) {
+		m := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer(""), finalAnswer("完成"))
+		ag, err := Build(context.Background(), allowBare(Spec{
+			Client: m, Tools: []interfaces.Tool{NewMockTool("lookup", strings.Repeat("据", 45))},
+			Loop: LoopConfig{MaxIterations: 5, EmptyAnswerRetries: 1}, Context: ContextConfig{RequestBudget: budget},
+		}))
+		require.NoError(t, err)
+		_, err = ag.AsRunnable().Invoke(context.Background(), question)
+		require.NoError(t, err)
+		require.Len(t, m.requests, 3)
+		require.True(t, requestContains(m, 2, question))
+		require.True(t, requestContains(m, 2, "据据"))
+	})
+
+	t.Run("工具执行期间Steer", func(t *testing.T) {
+		log := session.NewMemoryStore()
+		spec := func(m *nativeEventModel) Spec {
+			return Spec{Client: m, Identity: IdentityConfig{SessionID: "s"}, Context: ContextConfig{RequestBudget: budget, SessionLog: log}}
+		}
+		ag, err := Build(context.Background(), allowBare(spec(nativeModel(finalAnswer("上一轮的回答")))))
+		require.NoError(t, err)
+		_, err = ag.AsRunnable().Invoke(context.Background(), "上一轮的问题")
+		require.NoError(t, err)
+
+		m := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("完成"))
+		runSteered(t, spec(m), strings.Repeat("据", 55), question)
+		for _, text := range []string{question, "据据", "顺便查运费"} {
+			require.True(t, requestContains(m, 1, text), text)
+		}
+		require.False(t, requestContains(m, 1, "上一轮的问题"), "更早的历史照常裁剪")
+	})
 }

@@ -73,6 +73,8 @@ type toolLoopState struct {
 	recall       json.RawMessage
 	// originals 是本轮被 Offload 换成引用的工具结果原文，以 SHA256 为键。
 	originals map[string]string
+	// question 是开启本轮的用户输入，请求预算据此保留整轮消息；没有时为零值。
+	question llm.Message
 }
 
 // finish 结束本轮：记下对话供 Handle 的 Followup 续接。引用只在本轮的结果作用域内可读，记录前换回原文。
@@ -395,6 +397,9 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// inputs 是尚未交给 PreStep 的用户输入条数，起始为轮次输入。
 		inputs: 1,
 	}
+	if n := len(messages); n > 0 && messages[n-1].Role == constants.RoleUser {
+		loop.question = messages[n-1]
+	}
 	if len(a.config.PromptSections) > 0 {
 		sections, err := journaled(ctx, "loop/sections", func(context.Context) (string, error) {
 			return a.sectionText(PromptScope{SessionID: tools.SessionIDFrom(ctx)}), nil
@@ -460,7 +465,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
 		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
+		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, loop.question, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
 		if err != nil {
 			return nil, err
 		}

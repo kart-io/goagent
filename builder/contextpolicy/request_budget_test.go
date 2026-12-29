@@ -158,3 +158,21 @@ func TestRequestBudgetApplyAndManifest(t *testing.T) {
 		require.Equal(t, constants.RoleTool, out.Messages[3].Role)
 	})
 }
+
+// TurnMessages 只会把保留范围向前扩展，越界时止于 system 之后。
+func TestRequestBudgetTurnMessages(t *testing.T) {
+	b, err := NewRequestBudget(RequestBudgetConfig{MaxTokens: 1, Estimate: runeEstimate})
+	require.NoError(t, err)
+	msgs := []llm.Message{
+		llm.SystemMessage("系统提示"), llm.UserMessage("上一轮的问题"), llm.AssistantMessage("上一轮的回答"),
+		llm.UserMessage("本轮的问题"), llm.AssistantMessage("先看一下"), llm.UserMessage("顺便查运费"),
+	}
+	for turn, want := range map[int][]llm.Message{
+		0:  {msgs[0], msgs[5]},
+		-1: {msgs[0], msgs[5]},
+		3:  {msgs[0], msgs[3], msgs[4], msgs[5]},
+		99: msgs,
+	} {
+		require.Equal(t, want, b.Apply(RequestBudgetInput{Messages: msgs, TurnMessages: turn}).Messages, "TurnMessages=%d", turn)
+	}
+}

@@ -58,7 +58,12 @@ type RequestBudget struct {
 // RequestBudgetInput provides the logical sections assembled for one model request.
 type RequestBudgetInput struct {
 	Messages []llm.Message
-	Memory   *llm.Message
+	// TurnMessages is the number of trailing Messages that belong to the
+	// current turn, starting with the user input that opened it. They are never
+	// trimmed, even when further user messages follow that input. Zero protects
+	// only the messages from the last user message on.
+	TurnMessages int
+	Memory       *llm.Message
 	// MemoryTokens optionally overrides the estimated token count of Memory
 	// (e.g. for deterministic durable replay after memory erasure). Zero uses
 	// Estimate(Memory).
@@ -136,7 +141,8 @@ func (b *RequestBudget) EstimateMessage(m llm.Message) int {
 
 // Apply accounts for every context section and trims lowest-priority sections
 // until the total estimated tokens fit within MaxTokens (or only non-trimmable
-// segments—system, goal anchors, and the latest turn exchange—remain).
+// segments—system, goal anchors, and the current turn—remain). The current turn
+// starts at the last user message, or earlier when TurnMessages says so.
 //
 // Trimming order (first trimmed to last trimmed):
 //  1. Per-segment SectionCaps (prompt_context, retrieval, memory, history)
@@ -164,7 +170,8 @@ func (b *RequestBudget) Apply(in RequestBudgetInput) RequestBudgetOutput {
 		for i > start && (msgs[i].Role != constants.RoleUser || IsAnchor(msgs[i])) {
 			i--
 		}
-		inputStart = i
+		// 本轮输入之后还可能有 Steer、重问等 user 消息，由调用方给出本轮条数时从本轮输入开始保留。
+		inputStart = max(start, min(i, len(msgs)-in.TurnMessages))
 	}
 	for i := start; i < inputStart; i++ {
 		if IsAnchor(msgs[i]) {

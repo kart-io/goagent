@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -469,9 +470,23 @@ type redirection struct {
 	messages []string
 }
 
+// turnMessages 返回 msgs 末尾从本轮输入 question 开始的消息条数。历史可能已被 PreStep 或恢复改写，因此按内容从末尾查找；
+// 输入已被改写或并入摘要时返回 0，由预算按最后一条 user 消息处理。
+func turnMessages(msgs []llm.Message, question llm.Message) int {
+	if question.Role == "" {
+		return 0
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if m := msgs[i]; m.Role == question.Role && m.Kind == question.Kind && m.Content == question.Content && reflect.DeepEqual(m.Images, question.Images) {
+			return len(msgs) - i
+		}
+	}
+	return 0
+}
+
 // requestTurn 组装并发送本步的模型请求：附加运行上下文、执行 Request 钩子；失败时按 RequestError 钩子恢复，
 // 原样重试在模型操作内进行，替换消息或客户端时在这里重新组装，替换的消息作为新的历史返回。被 Redirect 取消时返回 redirection。
-func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
+func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round int, client llm.Client, messages []llm.Message, question llm.Message, tools []interfaces.Tool, final, allowEmpty bool, recall json.RawMessage, evidence []llm.Message, emit func(AgentEvent) error) (*llm.StreamChunk, *redirection, []llm.Message, error) {
 	baseSlot, err := a.hydrateRecall(ctx, recall, round)
 	if err != nil {
 		return nil, nil, messages, err
@@ -519,6 +534,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			}
 			budgeted := a.config.RequestBudget.Apply(contextpolicy.RequestBudgetInput{
 				Messages:      msgs,
+				TurnMessages:  turnMessages(msgs, question),
 				Memory:        memMsg,
 				MemoryTokens:  recallTokens,
 				Retrieval:     evidence,
