@@ -36,7 +36,7 @@ import (
 ```
 
 ```go
-c := cache.NewSimpleCache(5 * time.Minute) // ttl <= 0 时取 5 分钟
+c := cache.NewSimpleCache(5 * time.Minute) // 0 表示不过期，负数按 0 处理
 defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // ttl <= 0 时使用构造时的默认 TTL

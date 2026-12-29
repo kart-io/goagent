@@ -13,7 +13,7 @@ GoAgent does not cache any model answer or tool result by default. When you need
 ## Generic Key-Value Cache
 
 ```go
-c := cache.NewSimpleCache(5 * time.Minute) // 5 minutes when ttl <= 0
+c := cache.NewSimpleCache(5 * time.Minute) // 0 means entries never expire; negative values are treated as 0
 defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // uses the TTL given at construction when ttl <= 0
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits, Misses, Size, HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | When only TTL is needed, use `cache.NewSimpleCache(ttl)`; when you need capacity and LRU semantics, inject a `cache.Cache` that explicitly implements those contracts |
 | `cache.NewMultiTierCache(tiers...)` | When only a single TTL tier is needed, use `cache.NewSimpleCache(ttl)`; when you need multi-tier semantics, compose them explicitly and implement `cache.Cache` |
 
-`SimpleCache` provides no capacity limit, LRU, or multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
+`SimpleCache` can cap the number of entries with `cache.WithMaxEntries(n)`, but its eviction order is not LRU and it provides no multi-tier backfill semantics, so you cannot mechanically replace the constructors above and still claim those policies are kept. `NoOpCache.Get` returns `cache.ErrCacheDisabled`, and `Set` stores nothing. For other interface cleanup, see the [Compatibility Entry Point Migration Guide](COMPATIBILITY_CLEANUP.md).
 
 ## Tool Result Caching
 

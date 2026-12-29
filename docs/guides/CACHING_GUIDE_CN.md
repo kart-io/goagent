@@ -13,7 +13,7 @@ GoAgent 不默认缓存任何模型答案或工具结果。需要缓存时按缓
 ## 通用键值缓存
 
 ```go
-c := cache.NewSimpleCache(5 * time.Minute) // ttl <= 0 时取 5 分钟
+c := cache.NewSimpleCache(5 * time.Minute) // 0 表示不过期，负数按 0 处理
 defer c.Close()
 
 _ = c.Set(ctx, "key", "value", 10*time.Minute) // ttl <= 0 时使用构造时的 TTL
@@ -34,7 +34,7 @@ stats := c.GetStats() // Hits、Misses、Size、HitRate
 | `cache.NewLRUCache(maxSize, ttl, cleanup)` | 仅需 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要容量和 LRU 语义时注入明确实现这些契约的 `cache.Cache` |
 | `cache.NewMultiTierCache(tiers...)` | 仅需单层 TTL 时改用 `cache.NewSimpleCache(ttl)`；需要多层语义时显式组合并实现 `cache.Cache` |
 
-`SimpleCache` 不提供容量限制、LRU 或多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
+`SimpleCache` 可用 `cache.WithMaxEntries(n)` 限制条目数，但淘汰顺序不是 LRU，也不提供多级回填语义，不能把上述构造器机械替换后仍宣称保留这些策略。`NoOpCache.Get` 返回 `cache.ErrCacheDisabled`，`Set` 不存储。其它接口清理见[兼容入口迁移指南](COMPATIBILITY_CLEANUP_CN.md)。
 
 ## 工具结果缓存
 

@@ -84,7 +84,7 @@ found, err := mem.Recall(ctx, memory.Query{Text: query, K: 5})
 
 ## 通用缓存
 
-`cache.InMemoryCache/LRUCache/MultiTierCache`、三个对应构造器及专属 `CacheEntry` 已删除。仅需要 TTL 时使用 `cache.NewSimpleCache`；禁用缓存使用 `cache.NewNoOpCache`。SimpleCache 没有容量、LRU 或多级回填契约，不能宣称构造器替换保留了这些能力。
+`cache.InMemoryCache/LRUCache/MultiTierCache`、三个对应构造器及专属 `CacheEntry` 已删除。仅需要 TTL 时使用 `cache.NewSimpleCache`；禁用缓存使用 `cache.NewNoOpCache`。SimpleCache 可用 `cache.WithMaxEntries` 限制条目数，但没有 LRU 或多级回填契约，不能宣称构造器替换保留了这些能力。
 
 `cache.CacheConfig` 仅保留实际生效的 `Enabled/DefaultTTL`，删除 `Type/MaxSize/CleanupInterval`。配置文件删除 `type/max_size/cleanup_interval`，严格解码会拒绝这些旧键。需要容量或多级语义的宿主须显式注入实现相应契约的 `cache.Cache`，见[缓存指南](CACHING_GUIDE_CN.md)。
 
