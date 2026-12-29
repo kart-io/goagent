@@ -322,7 +322,7 @@ flowchart TB
    | add | 创建新记录 | 新记录 |
    | update | 创建合并记录，`MergedFrom` 与 `Sources` 都取全部展示候选的并集（`Sources` 再加本轮，按 `(Session, From, To)` 去重）：任一展示候选的轮次被回退，合并记录随之 rewound（复审 I4）；目标 superseded；目标的派生与名称来源各追加一条指向新记录的副本，沿用原陈述、`At` 与 `Source`（B2、S2） | 新记录 |
    | invalidate | 创建新记录；目标 superseded；不转移 | 新记录 |
-   | noop | 不写 | 目标的当前版本 |
+   | noop | 不写 | 目标的当前版本；同一轮后面的 update 取代了目标时为合并后的新记录（invalidate 不转移） |
 
 4. **关系**：
    - 实体：

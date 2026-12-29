@@ -769,6 +769,12 @@ func (m *Memory) applyDecisions(t *tx, j Job, p *jobPlan, now time.Time, w *jobW
 		w.removed = append(w.removed, cur)
 		if s.transfer {
 			transferOrigins(t, refOf(cur), refs[s.by])
+			// 判为与该记录重复的候选，依据随内容一起转到合并后的记录。
+			for i, ref := range existing {
+				if ref.ID == s.target {
+					existing[i] = refs[s.by]
+				}
+			}
 		}
 	}
 	out := map[int]RecordRef{}
