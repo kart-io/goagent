@@ -6,8 +6,10 @@ package toolargs
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,7 +87,7 @@ func Float64(v any) (float64, bool) {
 // Compare compares n with the decimal bound f from the schema by its literal
 // text and returns -1, 0 or 1; it returns 0 when n is not a valid number.
 func Compare(n json.Number, f float64) int {
-	x, ok := new(big.Rat).SetString(string(n))
+	x, ok := numberRat(string(n))
 	if !ok {
 		return 0
 	}
@@ -95,9 +97,11 @@ func Compare(n json.Number, f float64) int {
 // IsInteger reports, by its literal text, whether n is an integer:
 // 1.0000000000000001 rounds to 1 as a float64 but is not an integer.
 func IsInteger(n json.Number) bool {
-	x, ok := new(big.Rat).SetString(string(n))
+	x, ok := numberRat(string(n))
 	return ok && x.IsInt()
 }
+
+var validNumber = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
 // Schema is a compiled JSON Schema used for exact argument validation.
 type Schema struct {
@@ -203,7 +207,7 @@ func checkExact(root, s *jsonschema.Schema, v any, path string) error {
 }
 
 func checkNumber(s *jsonschema.Schema, n json.Number, path string) error {
-	x, ok := new(big.Rat).SetString(string(n))
+	x, ok := numberRat(string(n))
 	if !ok {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "validating %s: invalid number %s", path, n)
 	}
@@ -238,6 +242,30 @@ func checkNumber(s *jsonschema.Schema, n json.Number, path string) error {
 		}
 	}
 	return nil
+}
+
+// numberRat 把数字原文转成有理数。超出 float64 范围的数以 ±1e400 或 ±1e-400 代替：
+// 它们与任何 float64 边界的大小关系不变，而展开 1e-1000000 这类指数要耗上毫秒级 CPU。
+func numberRat(text string) (*big.Rat, bool) {
+	f, _ := strconv.ParseFloat(text, 64)
+	mantissa, _, _ := strings.Cut(strings.ToLower(text), "e")
+	limit := ""
+	switch {
+	case math.IsInf(f, 0):
+		limit = "1e400"
+	case f == 0 && strings.ContainsAny(mantissa, "123456789"):
+		limit = "1e-400"
+	}
+	if limit != "" {
+		if !validNumber.MatchString(text) {
+			return nil, false
+		}
+		if text[0] == '-' {
+			limit = "-" + limit
+		}
+		text = limit
+	}
+	return new(big.Rat).SetString(text)
 }
 
 // schemaRat 按 schema 作者写下的十进制值比较：0.1 取 1/10，而不是 float64 0.1 的二进制近似值。
@@ -380,7 +408,7 @@ func hasNumber(v any) bool {
 
 // exactFloat 报告 f 的最短十进制表示是否与 text 数值相等，即解成 float64 不丢信息。
 func exactFloat(text string, f float64) bool {
-	want, ok := new(big.Rat).SetString(text)
+	want, ok := numberRat(text)
 	if !ok {
 		return false
 	}
