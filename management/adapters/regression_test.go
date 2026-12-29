@@ -2,8 +2,11 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -78,5 +81,41 @@ func TestReviewGraphInputValidation(t *testing.T) {
 	result, e := adapter.Run(ctx, spec)
 	if e != nil || result.Outcome != "waiting" || len(result.Waits) != 1 || !result.Waits[0].Rejected {
 		t.Fatalf("validation must preserve rejected wait, got outcome=%q waits=%+v err=%v", result.Outcome, result.Waits, e)
+	}
+}
+
+// 并行分支各自等待输入时，只回答甲且被校验拒绝，乙的等待点不能标为被拒绝。
+func TestGraphRejectsOnlyAnsweredWait(t *testing.T) {
+	ctx := context.Background()
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ask := func(name string) workflow.Branch[int] {
+		return workflow.Branch[int]{Name: name, Run: func(ctx context.Context, n int) (int, error) {
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("金额"), json.RawMessage(`{"分支":"`+name+`"}`), func(json.RawMessage) error { return errors.New("金额必须为正数") })
+			return n, err
+		}}
+	}
+	g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 2})
+	require.NoError(t, g.AddParallel("并行", workflow.ParallelConfig[int]{
+		Branches: []workflow.Branch[int]{ask("甲"), ask("乙")},
+		Clone:    func(n int) int { return n },
+		Merge:    func(_ context.Context, n int, _ []workflow.BranchResult[int]) (int, error) { return n, nil },
+	}))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "并行"))
+	require.NoError(t, g.AddEdge("并行", constants.WorkflowEnd))
+	compiled, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
+	require.NoError(t, err)
+	adapter := graph[int]{g: compiled, initial: func(json.RawMessage) (int, error) { return 0, nil }}
+	spec := mg.RunSpec{Task: mg.Task{Meta: mg.Meta{ID: "任务"}, RunID: "任务", Input: []byte(`0`)}}
+	first, err := adapter.Run(ctx, spec)
+	require.NoError(t, err)
+	require.Len(t, first.Waits, 2)
+	answered := first.Waits[1].ID
+	spec.ResumeInputs = map[string]string{first.Waits[1].Key: `-1`}
+	result, err := adapter.Run(ctx, spec)
+	require.NoError(t, err)
+	require.Len(t, result.Waits, 2)
+	for _, point := range result.Waits {
+		require.Equal(t, point.ID == answered, point.Rejected, string(point.Info))
 	}
 }

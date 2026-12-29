@@ -64,6 +64,7 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 	if err != nil {
 		return mg.RunResult{}, err
 	}
+	answered := ""
 	saved, err := g.g.Snapshot(ctx, spec.Task.RunID)
 	var snap *workflow.GraphSnapshot[T]
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -97,6 +98,7 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 					return mg.RunResult{}, mg.ErrManagementForbidden
 				}
 			}
+			answered = key
 			snap, err = g.g.Resume(ctx, spec.Task.RunID, workflow.ResumeRequest{Key: key, Input: json.RawMessage(input)})
 		} else {
 			snap = saved
@@ -112,6 +114,10 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 		}
 		result, e := g.result(current)
 		for i := range result.Waits {
+			// 只有本次回答的等待点被拒绝，其他等待点保持检查点里的状态。
+			if result.Waits[i].Key != answered {
+				continue
+			}
 			result.Waits[i].Rejected = true
 			if result.Waits[i].Reason == "" {
 				result.Waits[i].Reason = "validation_rejected"
