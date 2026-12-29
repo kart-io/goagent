@@ -46,7 +46,7 @@ class FailureRetentionTest(unittest.TestCase):
         directory=tempfile.TemporaryDirectory();self.addCleanup(directory.cleanup)
         out=Path(directory.name)/"out"
         argv=["run_comparison.py","--out",str(out),"--go-runner","runner","--samples","1","--repeats","1"]
-        with patch.object(sys,"argv",argv),patch.object(run_comparison,"command_output",return_value="x"),patch.object(run_comparison.subprocess,"run",fake_run):
+        with patch.object(sys,"argv",argv),patch.object(run_comparison,"command_output",return_value="x"),patch.object(run_comparison.platform,"platform",return_value="测试平台"),patch.object(run_comparison.subprocess,"run",fake_run):
             with self.assertRaises(Exception) as raised:run_comparison.main()
         return out,json.loads((out/"failure.json").read_text()),raised.exception
     def test_nonzero_exit(self):
