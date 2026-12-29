@@ -166,3 +166,12 @@ func TestTelemetryProvider_FollowsUpstreamSamplingDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestCrossServiceTracer_TraceHTTPRequestWithNilHeader(t *testing.T) {
+	recorder := installGlobals(t)
+	req := &http.Request{Method: http.MethodGet}
+	_, span := NewCrossServiceTracer("网关").TraceHTTPRequest(context.Background(), req)
+	span.End()
+	require.Len(t, recorder.Ended(), 1)
+	require.Contains(t, req.Header.Get("traceparent"), span.SpanContext().TraceID().String())
+}

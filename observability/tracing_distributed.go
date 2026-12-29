@@ -152,6 +152,9 @@ func (t *CrossServiceTracer) TraceHTTPRequest(ctx context.Context, req *http.Req
 	ctx, span := t.tracer.tracer().Start(ctx, "http.request",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("service.name", t.serviceName)))
+	if req.Header == nil { // http.Client 接受 Header 为 nil 的请求
+		req.Header = make(http.Header)
+	}
 	_ = t.tracer.InjectContext(ctx, NewHTTPCarrier(req.Header))
 	return ctx, span
 }
