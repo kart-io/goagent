@@ -214,6 +214,27 @@ func TestObservedRequiresFreshRead(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Forget 与 ForgetSession 接受与 ReadFile 相同的路径写法。
+func TestObservedForgetNormalizesPaths(t *testing.T) {
+	ctx := execscope.WithSessionID(t.Context(), "会话甲")
+	l := newLocal(t)
+	put(t, l, "笔记.txt", "v0")
+	require.NoError(t, os.Symlink("笔记.txt", filepath.Join(l.Root(), "链接")))
+	for _, p := range []string{"笔记.txt", "./笔记.txt", filepath.Join(l.Root(), "笔记.txt"), "链接"} {
+		for name, forget := range map[string]func(*Observed){
+			"Forget":        func(o *Observed) { o.Forget(p) },
+			"ForgetSession": func(o *Observed) { o.ForgetSession(ctx, p) },
+		} {
+			o := NewObserved(l)
+			_, _, err := o.ReadFile(ctx, "笔记.txt")
+			require.NoError(t, err)
+			forget(o)
+			_, err = o.WriteFile(ctx, "笔记.txt", []byte("v1"), WriteIntent{})
+			require.ErrorIs(t, err, ErrNotObserved, "%s(%s)", name, p)
+		}
+	}
+}
+
 func TestCheckpointedRevert(t *testing.T) {
 	ctx := context.Background()
 	l := newLocal(t)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"sync"
 
 	"github.com/kart-io/goagent/internal/execscope"
@@ -105,35 +106,45 @@ func (o *Observed) Remove(ctx context.Context, p string) error {
 	return nil
 }
 
-// Forget 清除各会话对指定路径的观察记录，之后修改须重新读取。
+// Forget 清除各会话对指定路径的观察记录，之后修改须重新读取。路径的写法与 ReadFile 相同。
 func (o *Observed) Forget(paths ...string) {
+	paths = o.keys(paths)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for session, bucket := range o.seen {
-		for _, p := range paths {
-			delete(bucket, p)
-		}
-		if len(bucket) == 0 {
-			delete(o.seen, session)
-		}
+	for session := range o.seen {
+		o.forget(session, paths...)
 	}
 }
 
 // ForgetSession 清除当前会话对指定路径的观察记录；不传 paths 时清除当前会话的全部记录。
 func (o *Observed) ForgetSession(ctx context.Context, paths ...string) {
 	session := execscope.SessionID(ctx)
+	keys := o.keys(paths)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(paths) == 0 {
 		delete(o.seen, session)
 		return
 	}
-	bucket := o.seen[session]
-	if bucket == nil {
-		return
-	}
+	o.forget(session, keys...)
+}
+
+// keys 把路径换成观察记录的键，并保留原写法：文件被换成链接后，解析得到的是目标而不是原来的键。
+func (o *Observed) keys(paths []string) []string {
+	out := slices.Clone(paths)
 	for _, p := range paths {
-		delete(bucket, p)
+		if rel, err := o.Resolve(p); err == nil && rel != p {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// forget 要求调用方持有 mu。
+func (o *Observed) forget(session string, keys ...string) {
+	bucket := o.seen[session]
+	for _, key := range keys {
+		delete(bucket, key)
 	}
 	if len(bucket) == 0 {
 		delete(o.seen, session)
