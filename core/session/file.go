@@ -550,6 +550,10 @@ func (s *FileStore) List(ctx context.Context) ([]string, error) {
 			continue
 		}
 		f, err := os.Open(filepath.Join(s.dir, e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			// 列目录之后被 Delete 删除。
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
