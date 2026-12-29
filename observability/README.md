@@ -41,6 +41,8 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 
 方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。`Shutdown` 只在首次调用时执行；重复或并发的调用等它完成（或自己的 ctx 到期）并返回同一结果。
 
+导出前，span 文本中的非法 UTF-8 替换为 `?`，避免一个坏值让整批 span 导出失败。宿主自行安装的 TracerProvider 不经过这一步。
+
 `TelemetryProvider` 只导出追踪，不创建 MeterProvider：`GetMeter` 取全局 MeterProvider 的 Meter。宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`AgentMetrics` 的数据由它导出；未安装时为 no-op。
 
 ## AgentTracer
@@ -139,6 +141,7 @@ defer observability.DecrementConcurrentExecutions()
 ```text
 observability/
 ├── telemetry.go            # TelemetryProvider
+├── utf8_exporter.go        # 导出前替换非法 UTF-8
 ├── tracer.go               # AgentTracer
 ├── agent_metrics.go        # AgentMetrics（OTel）
 ├── tracing.go              # 包级追踪函数

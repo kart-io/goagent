@@ -160,7 +160,7 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
-		sdktrace.WithBatcher(exporter),
+		sdktrace.WithBatcher(utf8Exporter{exporter}),
 		// 有上游时沿用其采样决定，否则跨服务链路会残缺；采样率只决定根 span。
 		sdktrace.WithSampler(sdktrace.ParentBased(sampler)),
 	)
