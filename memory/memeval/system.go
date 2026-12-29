@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kart-io/goagent/constants"
@@ -118,6 +119,10 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 		}
 		cfg.Now = func() time.Time { return last }
 	}
+	// 时钟可能是固定的，等不到失败任务的 RetryAt：重试前把偏移调到那一刻，会话处理完归零。
+	var skew atomic.Int64
+	base := cfg.Now
+	cfg.Now = func() time.Time { return base().Add(time.Duration(skew.Load())) }
 	ingested, done := false, ""
 	switch {
 	case cfg.Durable == nil:
@@ -176,6 +181,7 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 				if err := sleep(ctx, chatBackoff(j.Attempts)); err != nil {
 					return nil, err
 				}
+				skew.Store(int64(max(0, j.RetryAt.Sub(base()))))
 			}
 			if _, err := mem.ProcessPending(ctx); err != nil {
 				return nil, err
@@ -184,6 +190,7 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 				return nil, err
 			}
 		}
+		skew.Store(0)
 		if j.Status != memory.JobDone {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "会话 %s 抽取失败：%s", s.ID, j.Error)
 		}

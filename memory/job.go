@@ -43,11 +43,13 @@ type Job struct {
 	BlockedBudgetRootKey string `json:"blocked_budget_root_key,omitempty"`
 	// Scope 与 TurnSeq 取自轮次绑定（TurnMemory.Scope、Seq）：任务只写入登记时的作用域，
 	// 登记之后作用域内发生过遗忘（LastForgetSeq > TurnSeq）或遮蔽本轮消息的回退时丢弃，避免重新学回被遗忘或回退的内容。
-	Scope     string    `json:"scope,omitempty"`
-	TurnSeq   int64     `json:"turn_seq,omitzero"`
-	Status    JobStatus `json:"status"`
-	Attempts  int       `json:"attempts,omitzero"`
-	Error     string    `json:"error,omitempty"`
+	Scope    string    `json:"scope,omitempty"`
+	TurnSeq  int64     `json:"turn_seq,omitzero"`
+	Status   JobStatus `json:"status"`
+	Attempts int       `json:"attempts,omitzero"`
+	Error    string    `json:"error,omitempty"`
+	// RetryAt 之前 Worker 不重试失败过的任务；零值表示可立即处理。
+	RetryAt   time.Time `json:"retry_at,omitzero"`
 	CreatedAt time.Time `json:"created_at"`
 	// Stats 是完成时的写入统计，只有 JobDone 的任务有。
 	Stats JobStats `json:"stats,omitzero"`
@@ -87,7 +89,7 @@ func (m *Memory) Enqueue(ctx context.Context, j Job) error {
 	}
 	ns := slices.Clone(j.Namespace)
 	j.Namespace = ns
-	j.Status, j.Attempts, j.Error, j.CreatedAt = JobPending, 0, "", m.now()
+	j.Status, j.Attempts, j.Error, j.RetryAt, j.CreatedAt = JobPending, 0, "", time.Time{}, m.now()
 	// admit 返回实际登记的任务；原键或截断后的键已登记过时 ok 为 false。
 	admit := func(t *tx) (Job, bool) {
 		known := func(key string) bool {
@@ -190,7 +192,12 @@ func hasPending(t *tx) bool {
 	return false
 }
 
-// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数，达到 JobAttempts、错误为 KindRejected 或 ErrSessionSchema 时为 failed；
+// retryDelay 是第 attempts 次失败之后的等待：1 秒起逐次翻倍，最多 5 分钟，避免短暂故障期间连续用完尝试次数。
+func retryDelay(attempts int) time.Duration {
+	return min(time.Second<<min(attempts-1, 9), 5*time.Minute)
+}
+
+// finishJob 在锁内读取任务并按处理结果更新状态：完成的移入 DoneJobs；预算池冻结的保持待处理且不计次数；失败的计入尝试次数并按 retryDelay 延后重试，达到 JobAttempts、错误为 KindRejected 或 ErrSessionSchema 时为 failed；
 // 丢弃的为 dropped 并计入 DroppedJobs。任务已不是待处理（或作用域已切换）时不修改。标记任务结束不受 MaxStateBytes 限制。
 func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 	now := m.now()
@@ -223,6 +230,8 @@ func (m *Memory) finishJob(ctx context.Context, j Job, result error) error {
 			// 业务拒绝（如模型按内容策略拒答）与日志 schema 不符对同一输入重试也不会成功。
 			if cur.Attempts >= m.cfg.JobAttempts || agentErrors.KindOf(result) == agentErrors.KindRejected || errors.Is(result, session.ErrSessionSchema) {
 				cur.Status = JobFailed
+			} else {
+				cur.RetryAt = now.Add(retryDelay(cur.Attempts))
 			}
 		}
 		cur.Error = result.Error()

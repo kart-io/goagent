@@ -538,7 +538,49 @@ func TestWorkerRetriesThenFails(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, j.Status)
 		require.Contains(t, j.Error, "JSON")
+		m.now = func() time.Time { return j.RetryAt }
 	}
+}
+
+// 失败的任务延后重试：短暂故障期间反复轮询不消耗尝试次数，登记保留，到期后处理。
+func TestWorkerBacksOffFailedJob(t *testing.T) {
+	sessions := session.NewMemoryStore()
+	now, calls, down := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), 0, true
+	m := newMemory(t, Config{Sessions: sessions, JobAttempts: 3, Now: func() time.Time { return now }, Model: &scriptedModel{reply: func(string, string) (string, error) {
+		calls++
+		if down {
+			return "", errors.New("模型服务暂时不可用")
+		}
+		return `{"memories":[]}`, nil
+	}}})
+	ctx := WithNamespace(context.Background(), "u")
+	from, to := appendTurn(t, sessions, "s", false, llm.UserMessage("我搬到杭州了"), llm.Message{Role: "assistant", Content: "记下了"})
+	require.NoError(t, m.Enqueue(ctx, Job{Key: "k", Namespace: []string{"u"}, Session: "s", Scope: "0", From: from, To: to}))
+	for attempt, wait := range []time.Duration{time.Second, 2 * time.Second} {
+		n, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		used := calls
+		for range 5 {
+			n, err = m.ProcessPending(ctx)
+			require.NoError(t, err)
+			require.Zero(t, n)
+		}
+		require.Equal(t, used, calls, "未到重试时间不调用模型")
+		j, _, err := m.Job(ctx, "k")
+		require.NoError(t, err)
+		require.Equal(t, JobPending, j.Status)
+		require.Equal(t, attempt+1, j.Attempts)
+		require.True(t, now.Add(wait).Equal(j.RetryAt))
+		now = j.RetryAt
+	}
+	down = false
+	_, err := m.ProcessPending(ctx)
+	require.NoError(t, err)
+	j, _, err := m.Job(ctx, "k")
+	require.NoError(t, err)
+	require.Equal(t, JobDone, j.Status)
+	require.Equal(t, 5*time.Minute, retryDelay(100))
 }
 
 func TestReflectionAfterThreshold(t *testing.T) {

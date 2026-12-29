@@ -28,7 +28,7 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
-// 单个任务的失败记入任务并按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
+// 单个任务的失败记入任务，延后到 Job.RetryAt 再按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -51,7 +51,7 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 }
 
 // ProcessPending 执行一轮 Worker（设计 4.3）：持 memory/worker 锁，先 Maintain，再按 queue 分片中的登记逐个作用域处理待处理的任务，
-// 返回本轮取出的待处理任务数，含被丢弃（dropped）与处理失败的任务。任务自身的失败记入任务，不作为返回错误；每个任务之后保存心跳，失去锁时结束本轮并返回 ErrLeaseLost。
+// 返回本轮取出的待处理任务数（未到 RetryAt 的不取出），含被丢弃（dropped）与处理失败的任务。任务自身的失败记入任务，不作为返回错误；每个任务之后保存心跳，失去锁时结束本轮并返回 ErrLeaseLost。
 // 任务提交之后写向量索引失败时任务仍算完成，错误随本轮返回，缺失的向量登记由维护补齐。
 // 没有待处理任务的登记在 state 锁内移除。
 func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
@@ -112,12 +112,12 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 	if scope != e.Scope {
 		return 0, m.unregister(ctx, e)
 	}
-	jobs := pendingJobs(s)
-	if b := m.cfg.Background; b != nil {
-		jobs = slices.DeleteFunc(jobs, func(j Job) bool {
-			return j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey && !jobStale(s, j.Session, j.TurnSeq, j.To)
-		})
-	}
+	now := m.now()
+	jobs := slices.DeleteFunc(pendingJobs(s), func(j Job) bool {
+		b := m.cfg.Background
+		waiting := j.RetryAt.After(now) || b != nil && j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey
+		return waiting && !jobStale(s, j.Session, j.TurnSeq, j.To)
+	})
 	var errs []error
 	for i, j := range jobs {
 		if err := ctx.Err(); err != nil {
