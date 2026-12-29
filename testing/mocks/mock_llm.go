@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
@@ -63,7 +64,10 @@ func (m *MockLLMClient) SetFunctionCallMode(enabled bool) {
 	m.functionCallsMode = enabled
 }
 
-// SetFunctionResponse sets a response for a specific function
+// SetFunctionResponse sets the response of a function. In function call mode the
+// reply that names the function then carries it on a second line, "Function
+// result: ...", as is for a string and as JSON otherwise. The mode only ever
+// calls "calculator" and "search".
 func (m *MockLLMClient) SetFunctionResponse(functionName string, response interface{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -89,14 +93,14 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 		for _, msg := range req.Messages {
 			if strings.Contains(msg.Content, "calculate") {
 				return &llm.CompletionResponse{
-					Content:    "Function call: calculator(expression='2 + 2')",
+					Content:    m.functionCall("calculator", "expression='2 + 2'"),
 					Model:      "mock-model",
 					TokensUsed: 10,
 				}, nil
 			}
 			if strings.Contains(msg.Content, "search") {
 				return &llm.CompletionResponse{
-					Content:    "Function call: search(query='test query')",
+					Content:    m.functionCall("search", "query='test query'"),
 					Model:      "mock-model",
 					TokensUsed: 8,
 				}, nil
@@ -117,6 +121,24 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 		Model:      "mock-model",
 		TokensUsed: 5,
 	}, nil
+}
+
+// functionCall 拼出函数调用回复，设置过该函数的响应时附在第二行；调用方须持锁。
+func (m *MockLLMClient) functionCall(name, args string) string {
+	call := fmt.Sprintf("Function call: %s(%s)", name, args)
+	response, ok := m.functionResponses[name]
+	if !ok {
+		return call
+	}
+	text, ok := response.(string)
+	if !ok {
+		if data, err := json.Marshal(response); err == nil {
+			text = string(data)
+		} else {
+			text = fmt.Sprint(response)
+		}
+	}
+	return call + "\nFunction result: " + text
 }
 
 // CompleteStream 把 Complete 的结果作为一个增量块和一个终止块返回，供 Builder 等流式入口使用；
@@ -175,6 +197,14 @@ func NewMockStreamingLLMClient() *MockStreamingLLMClient {
 		MockLLMClient: NewMockLLMClient(),
 		streamChunks:  []string{},
 	}
+}
+
+// Reset resets the mock client state, including the chunks to stream
+func (m *MockStreamingLLMClient) Reset() {
+	m.MockLLMClient.Reset()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.streamChunks = nil
 }
 
 // SetStreamChunks sets the chunks to stream

@@ -111,3 +111,34 @@ func TestMockLLMClientHistoryIsIndependent(t *testing.T) {
 		})
 	}
 }
+
+func TestMockLLMClientFunctionResponseAppearsInReply(t *testing.T) {
+	client := mocks.NewMockLLMClient()
+	client.SetFunctionCallMode(true)
+	client.SetFunctionResponse("calculator", map[string]interface{}{"result": 42})
+	client.SetFunctionResponse("search", "找到 3 件商品")
+	got, err := client.Complete(t.Context(), &llm.CompletionRequest{Messages: []llm.Message{llm.UserMessage("calculate 6*7")}})
+	require.NoError(t, err)
+	require.Contains(t, got.Content, "Function call: calculator(")
+	require.Contains(t, got.Content, `{"result":42}`)
+	got, err = client.Complete(t.Context(), &llm.CompletionRequest{Messages: []llm.Message{llm.UserMessage("search 雨伞")}})
+	require.NoError(t, err)
+	require.Contains(t, got.Content, "找到 3 件商品")
+
+	client.Reset()
+	client.SetFunctionCallMode(true)
+	got, err = client.Complete(t.Context(), &llm.CompletionRequest{Messages: []llm.Message{llm.UserMessage("calculate 2+2")}})
+	require.NoError(t, err)
+	require.Equal(t, "Function call: calculator(expression='2 + 2')", got.Content)
+}
+
+func TestMockStreamingLLMClientResetClearsChunks(t *testing.T) {
+	client := mocks.NewMockStreamingLLMClient()
+	client.SetStreamChunks("上个用例的回答")
+	client.SetError(true, "上个用例的错误")
+	client.Reset()
+	got, err := llm.Complete(t.Context(), client, &llm.CompletionRequest{})
+	require.NoError(t, err)
+	require.Empty(t, got.Content)
+	require.Len(t, client.GetRequestHistory(), 1)
+}

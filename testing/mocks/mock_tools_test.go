@@ -27,3 +27,24 @@ func TestMockToolExecutorCallbackCanReadCallCount(t *testing.T) {
 		require.Equal(t, []interface{}{"有货"}, got)
 	})
 }
+
+// Reset 之后不再执行上个用例设置的函数。
+func TestMockToolResetRestoresDefaultBehavior(t *testing.T) {
+	tool := NewMockTool("库存查询", "查询库存")
+	tool.SetInvokeFunc(func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return nil, errors.New("上个用例的函数")
+	})
+	tool.Reset()
+	out, err := tool.Invoke(t.Context(), &interfaces.ToolInput{})
+	require.NoError(t, err)
+	require.Equal(t, "Mock result from 库存查询", out.Result)
+
+	e := NewMockToolExecutor()
+	e.SetExecuteFunc(func(context.Context, []interfaces.Tool, []map[string]interface{}) ([]interface{}, error) {
+		return nil, errors.New("上个用例的函数")
+	})
+	e.Reset()
+	got, err := e.ExecuteParallel(t.Context(), []interfaces.Tool{tool}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []interface{}{"Result from 库存查询"}, got)
+}
