@@ -235,6 +235,23 @@ func TestObservedForgetNormalizesPaths(t *testing.T) {
 	}
 }
 
+// 读过的文件被移走后，依据旧内容的写入不能把旧路径重新创建出来。
+func TestObservedRejectsWriteAfterFileMoved(t *testing.T) {
+	l := newLocal(t)
+	o := NewObserved(l)
+	put(t, l, "草稿.txt", "v0")
+	_, _, err := o.ReadFile(t.Context(), "草稿.txt")
+	require.NoError(t, err)
+	old := filepath.Join(l.Root(), "草稿.txt")
+	require.NoError(t, os.Rename(old, filepath.Join(l.Root(), "定稿.txt")))
+	_, err = o.WriteFile(t.Context(), "草稿.txt", []byte("基于 v0 的编辑"), WriteIntent{})
+	require.ErrorIs(t, err, ErrStale)
+	require.NoFileExists(t, old)
+	// 已得知文件不在，确要新建时可以再次写入。
+	_, err = o.WriteFile(t.Context(), "草稿.txt", []byte("新内容"), WriteIntent{})
+	require.NoError(t, err)
+}
+
 func TestCheckpointedRevert(t *testing.T) {
 	ctx := context.Background()
 	l := newLocal(t)

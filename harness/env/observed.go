@@ -81,6 +81,11 @@ func (o *Observed) WriteFile(ctx context.Context, p string, data []byte, intent 
 		}
 		intent = WriteIntent{IfVersion: v, Perm: intent.Perm}
 	case errors.Is(err, fs.ErrNotExist):
+		// 读过之后文件被移走或删除，写入依据的内容已不在；清除记录后再写按新建处理。
+		if _, ok := o.getSeen(session, rel); ok {
+			o.ForgetSession(ctx, rel)
+			return "", ErrStale
+		}
 		intent = WriteIntent{CreateIfAbsent: true, Perm: intent.Perm}
 	default:
 		return "", err
