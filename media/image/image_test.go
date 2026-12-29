@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/constants"
 )
 
 func TestMiniMaxAndOpenAIProviders(t *testing.T) {
@@ -48,23 +49,77 @@ func TestMiniMaxAndOpenAIProviders(t *testing.T) {
 		t.Fatalf("openai_compat Generate failed: len=%d err=%v", len(imgs), err)
 	}
 
+	gCalls := 0
 	gSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1beta/models/imagen-3.0-generate-002:predict" || r.Header.Get("x-goog-api-key") != "g-key" {
+		if r.URL.Path != "/v1beta/models/"+constants.GeminiImageDefaultModel+":generateContent" || r.Header.Get("x-goog-api-key") != "g-key" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_ = json.Encode(w, map[string]any{
-			"predictions": []map[string]any{{"bytesBase64Encoded": encoded, "mimeType": "image/png"}},
-		})
+		var body struct {
+			Contents []struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"contents"`
+			GenerationConfig struct {
+				ResponseModalities []string `json:"responseModalities"`
+				ImageConfig        struct {
+					AspectRatio string `json:"aspectRatio"`
+				} `json:"imageConfig"`
+			} `json:"generationConfig"`
+		}
+		if json.Decode(r.Body, &body) != nil || len(body.Contents) != 1 || body.Contents[0].Parts[0].Text != "恐龙" ||
+			len(body.GenerationConfig.ResponseModalities) != 1 || body.GenerationConfig.ResponseModalities[0] != "IMAGE" ||
+			body.GenerationConfig.ImageConfig.AspectRatio != "16:9" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		gCalls++
+		_ = json.Encode(w, map[string]any{"candidates": []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{
+			{"thought": true, "inlineData": map[string]any{"mimeType": "image/png", "data": base64.StdEncoding.EncodeToString([]byte("草稿"))}},
+			{"text": "已生成"},
+			{"inlineData": map[string]any{"mimeType": "image/png", "data": encoded}},
+		}}}}})
 	}))
 	defer gSrv.Close()
 
-	imgs, err = Generate(context.Background(), "google", Config{APIBase: gSrv.URL, APIKey: "g-key"}, Request{Prompt: "dino", Count: 1})
-	if err != nil || len(imgs) != 1 || string(imgs[0]) != string(sample) {
+	imgs, err = Generate(context.Background(), "google", Config{APIBase: gSrv.URL, APIKey: "g-key"}, Request{Prompt: "恐龙", Count: 2, AspectRatio: "16:9"})
+	if err != nil || gCalls != 2 || len(imgs) != 2 || string(imgs[0]) != string(sample) {
 		t.Fatalf("google Generate failed: len=%d err=%v", len(imgs), err)
 	}
 
 	if got := TruncateError([]byte(strings.Repeat("a", MaxErrorBytes+100))); !strings.HasSuffix(got, "...(truncated)") {
 		t.Fatalf("expected truncated error suffix, got %q", got)
+	}
+}
+
+// gpt-image 系列固定返回 base64，并拒绝 response_format；其他模型仍须显式要求 base64。
+func TestOpenAIResponseFormatByModel(t *testing.T) {
+	for model, want := range map[string]any{"": nil, "gpt-image-1-mini": nil, "chatgpt-image-latest": nil, "dall-e-3": "b64_json", "Kwai-Kolors/Kolors": "b64_json"} {
+		var body map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.Decode(r.Body, &body)
+			_ = json.Encode(w, map[string]any{"data": []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString([]byte("图"))}}})
+		}))
+		_, err := Generate(context.Background(), "openai", Config{APIBase: srv.URL, APIKey: "k", Model: model}, Request{Prompt: "猫"})
+		srv.Close()
+		if err != nil || body["response_format"] != want {
+			t.Fatalf("model %q: response_format=%v err=%v", model, body["response_format"], err)
+		}
+	}
+}
+
+func TestGoogleReportsBlockedPrompt(t *testing.T) {
+	for reply, want := range map[string]string{
+		`{"promptFeedback":{"blockReason":"SAFETY"}}`:                                  "SAFETY",
+		`{"candidates":[{"finishReason":"IMAGE_SAFETY","content":{"parts":[]}}]}`:      "IMAGE_SAFETY",
+		`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"无图"}]}}]}`: "未返回图片数据",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) }))
+		_, err := Generate(context.Background(), "google", Config{APIBase: srv.URL, APIKey: "k"}, Request{Prompt: "猫"})
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("reply %s: err=%v", reply, err)
+		}
 	}
 }

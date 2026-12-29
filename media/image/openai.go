@@ -56,11 +56,14 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	}
 
 	payload := openAIRequest{
-		Model:          model,
-		Prompt:         req.Prompt,
-		N:              count,
-		Size:           size,
-		ResponseFormat: "b64_json",
+		Model:  model,
+		Prompt: req.Prompt,
+		N:      count,
+		Size:   size,
+	}
+	// gpt-image 系列固定返回 base64，并拒绝 response_format；其他模型默认返回 URL，须显式要求 base64。
+	if !strings.HasPrefix(model, "gpt-image") && !strings.HasPrefix(model, "chatgpt-image") {
+		payload.ResponseFormat = "b64_json"
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
