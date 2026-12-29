@@ -171,28 +171,13 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := mem.Enqueue(ctx, memory.Job{Key: s.ID, Namespace: ns, Session: s.ID, From: from, To: to, Scope: turn.Scope, TurnSeq: turn.Seq}); err != nil {
-			return nil, err
-		}
-		// 按时间顺序逐个处理，使后面的会话能更新或否定前面的记忆；失败的任务退避后按 JobAttempts 重试，直到完成或标记失败。
-		var j memory.Job
-		for j.Status != memory.JobDone && j.Status != memory.JobFailed {
-			if j.Attempts > 0 {
-				if err := sleep(ctx, chatBackoff(j.Attempts)); err != nil {
-					return nil, err
-				}
-				skew.Store(int64(max(0, j.RetryAt.Sub(base()))))
-			}
-			if _, err := mem.ProcessPending(ctx); err != nil {
-				return nil, err
-			}
-			if j, _, err = mem.Job(memory.WithNamespace(ctx, ns...), s.ID); err != nil {
-				return nil, err
-			}
-		}
+		// 会话 ID 可能重复，与 Builder 一样以会话和序号区间作任务键。
+		job := memory.Job{Key: fmt.Sprintf("%s/%d/%d", s.ID, from, to), Namespace: ns, Session: s.ID, From: from, To: to, Scope: turn.Scope, TurnSeq: turn.Seq}
+		// 按时间顺序逐个处理，使后面的会话能更新或否定前面的记忆。
+		err = processJob(ctx, mem, job, func(retryAt time.Time) { skew.Store(int64(max(0, retryAt.Sub(base())))) })
 		skew.Store(0)
-		if j.Status != memory.JobDone {
-			return nil, agentErrors.Newf(agentErrors.KindInternal, "会话 %s 抽取失败：%s", s.ID, j.Error)
+		if err != nil {
+			return nil, fmt.Errorf("会话 %s：%w", s.ID, err)
 		}
 	}
 	if done != "" {
@@ -201,6 +186,55 @@ func (m *Memory) Ingest(ctx context.Context, c Case) (_ Retriever, err error) {
 		}
 	}
 	return memoryCase{mem: mem, ns: ns}, nil
+}
+
+// processJob 登记 job 并处理到完成。失败的任务退避后按 JobAttempts 重试，重试前用 advance 把时钟调到 RetryAt。
+// 不计入任务的错误（反思、社区、维护、取锁等）最多尝试 chatAttempts 次。任务被丢弃，或处理一轮后既没有完成、
+// 也没有记下失败（如后台预算耗尽、预算池冻结）时返回错误：再等下去也不会完成。
+func processJob(ctx context.Context, mem *memory.Memory, job memory.Job, advance func(time.Time)) error {
+	if err := mem.Enqueue(ctx, job); err != nil {
+		return err
+	}
+	key, attempts, failures := job.Key, 0, 0
+	for {
+		_, roundErr := mem.ProcessPending(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		j, ok, err := mem.Job(memory.WithNamespace(ctx, job.Namespace...), job.Key)
+		switch {
+		case err != nil:
+			return errors.Join(err, roundErr)
+		case !ok || j.Status == memory.JobDropped:
+			return errors.Join(agentErrors.Newf(agentErrors.KindInternal, "抽取任务被丢弃（如记忆数据达到 MaxStateBytes）"), roundErr)
+		case j.Status == memory.JobFailed:
+			return agentErrors.Newf(agentErrors.KindInternal, "抽取失败：%s", j.Error)
+		case j.Status == memory.JobDone && roundErr == nil:
+			return nil
+		case j.Attempts > attempts:
+			attempts = j.Attempts
+			if err := sleep(ctx, chatBackoff(attempts)); err != nil {
+				return err
+			}
+			advance(j.RetryAt)
+			continue
+		case roundErr == nil:
+			return agentErrors.Newf(agentErrors.KindInternal, "抽取任务没有进展：%s", cmp.Or(j.Error, "后台预算耗尽或预算池已冻结"))
+		}
+		if failures++; failures == chatAttempts {
+			return roundErr
+		}
+		if err := sleep(ctx, chatBackoff(failures)); err != nil {
+			return err
+		}
+		if j.Status == memory.JobDone {
+			// 反思与社区只在处理过任务的一轮中执行：为没有消息的轮次结束事件登记一个任务，不请求模型即完成，使它们重做。
+			job.Key, job.From, attempts = fmt.Sprintf("%s/maintain/%d", key, failures), job.To, 0
+			if err := mem.Enqueue(ctx, job); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // completeSuffix 接在存储目录名后，是灌入完成的标记文件：灌到一半的存储不能拿来召回。
