@@ -18,5 +18,15 @@ func snapshotAgentConfig(config *agentConfig) *agentConfig {
 	copy.PromptSections = slices.Clone(config.PromptSections)
 	copy.PromptContexts = slices.Clone(config.PromptContexts)
 	copy.TrustedSources = slices.Clone(config.TrustedSources)
+	if config.ModelCache != nil {
+		cache := *config.ModelCache
+		cache.TagKey = slices.Clone(cache.TagKey)
+		copy.ModelCache = &cache
+	}
+	if config.TurnMigration != nil {
+		migration := *config.TurnMigration
+		migration.PriorIntents = slices.Clone(migration.PriorIntents)
+		copy.TurnMigration = &migration
+	}
 	return &copy
 }
