@@ -181,6 +181,9 @@ func (s *space) Recall(ctx context.Context, c Class, key, writeKey string) (Resu
 	if err := CheckKey(key); err != nil {
 		return Result{}, false, err
 	}
+	if err := checkWriteKey(writeKey); err != nil {
+		return Result{}, false, err
+	}
 	st, err := s.scope(ctx)
 	if err != nil {
 		return Result{}, false, err

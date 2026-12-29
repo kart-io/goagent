@@ -26,3 +26,13 @@ func TestCheckKeyRejectsC1ControlCharacters(t *testing.T) {
 		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(taskspace.CheckKey(key)), "%q", key)
 	}
 }
+
+// 非法 UTF-8 的 WriteKey 存成 JSON 后会改变，登记了也认不出重试。
+func TestWriteKeyMustBeUTF8(t *testing.T) {
+	s := newSpace(t, newChecked(t), taskspace.Config{})
+	ctx := taskCtx("重试")
+	_, err := s.Write(ctx, taskspace.Put{Class: taskspace.ClassNote, Key: "进度", Body: "第一条", WriteKey: "call-\xff"})
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+	_, _, err = s.Recall(ctx, taskspace.ClassNote, "进度", "call-\xff")
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
+}
