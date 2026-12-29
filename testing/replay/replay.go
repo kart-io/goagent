@@ -6,8 +6,8 @@ package replay
 import (
 	"context"
 	"fmt"
-	"math/big"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -365,12 +365,7 @@ func equalJSON(x, y any) bool {
 		if !ok {
 			return false
 		}
-		if xv == yv {
-			return true
-		}
-		xr, okx := new(big.Rat).SetString(string(xv))
-		yr, oky := new(big.Rat).SetString(string(yv))
-		return okx && oky && xr.Cmp(yr) == 0
+		return canonicalNumber(string(xv)) == canonicalNumber(string(yv))
 	case map[string]any:
 		yv, ok := y.(map[string]any)
 		if !ok || len(xv) != len(yv) {
@@ -397,6 +392,35 @@ func equalJSON(x, y any) bool {
 	default:
 		return x == y
 	}
+}
+
+// canonicalNumber 把 JSON 数字化为“符号 + 有效数字 + e + 十进制指数”，值相等则结果相同。只处理文本、不展开指数，
+// 否则 1e-1000000 这样的短文本就要做百万位运算。指数超出 int64 时原样返回，只与相同文本相等。
+func canonicalNumber(s string) string {
+	mantissa, sign := s, ""
+	if strings.HasPrefix(s, "-") {
+		mantissa, sign = s[1:], "-"
+	}
+	var exp int64
+	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+		n, err := strconv.ParseInt(mantissa[i+1:], 10, 64)
+		if err != nil {
+			return s
+		}
+		mantissa, exp = mantissa[:i], n
+	}
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	digits := whole + frac
+	significant := strings.TrimRight(digits, "0")
+	shift := int64(len(digits) - len(significant) - len(frac))
+	significant = strings.TrimLeft(significant, "0")
+	if significant == "" {
+		return "0"
+	}
+	if sum := exp + shift; (sum > exp) == (shift > 0) {
+		return sign + significant + "e" + strconv.FormatInt(sum, 10)
+	}
+	return s
 }
 
 // ModelTurn 选中第 n 次模型请求（model/turn/n）。
