@@ -173,13 +173,12 @@ func lossyNumberText(value string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	exact, ok := new(big.Rat).SetString(plain)
-	if !ok {
-		return "", false
-	}
-	shortest, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
-	if exact.Cmp(shortest) == 0 {
-		return "", false
+	// Rat 拒绝指数过大的数字，此时 f 已下溢为 0，同样保留原文。
+	if exact, ok := new(big.Rat).SetString(plain); ok {
+		shortest, _ := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+		if exact.Cmp(shortest) == 0 {
+			return "", false
+		}
 	}
 	text := jsonNumberText(plain)
 	if !json.Valid([]byte(text)) {
