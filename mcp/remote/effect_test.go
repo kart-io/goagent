@@ -150,6 +150,26 @@ func TestMalformedInputRequestReturnsError(t *testing.T) {
 	require.ErrorIs(t, err, durable.ErrEffectUnknown)
 }
 
+// nil 参数按空对象发送，续接同样如此；null 会被按规范校验的服务端拒绝。
+func TestNilArgsSentAsObject(t *testing.T) {
+	ctx, s, bodies := rawServer(t, `{"content":[],"resultType":"input_required","requestState":"s","inputRequests":{}}`)
+	got, err := Tools(ctx, s)
+	require.NoError(t, err)
+	_, err = got[0].Invoke(ctx, &interfaces.ToolInput{})
+	var pending *InputRequiredError
+	require.ErrorAs(t, err, &pending)
+	_, err = pending.Continue(ctx, s, nil)
+	require.ErrorAs(t, err, &pending)
+	restored := &InputRequiredError{Name: "pay", Arguments: json.RawMessage(`null`), RequestState: "s"}
+	_, err = restored.Continue(ctx, s, nil)
+	require.ErrorAs(t, err, &pending)
+	calls := bodies()
+	require.Len(t, calls, 3)
+	for _, body := range calls {
+		require.Contains(t, body, `"arguments":{}`)
+	}
+}
+
 // rawServer 对 tools/call 固定返回 result，不经 SDK 服务端校验；第三个返回值给出收到的 tools/call 请求体。
 func rawServer(t *testing.T, result string) (context.Context, *mcp.ClientSession, func() []string) {
 	t.Helper()

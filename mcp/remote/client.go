@@ -402,12 +402,23 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 
 // callTool 发出调用。远端的畸形响应（如 inputRequests 含 null）会让 SDK 解码 panic，这里转为错误；
 // 远端可能已执行，由调用方按结果未知处理。
+// nil 参数改为不带类型的 nil，由 SDK 发送空对象而不是 null；r 会被修改，但不影响已计算的持久意图。
 func callTool(ctx context.Context, s *mcp.ClientSession, r *mcp.CallToolParams) (result *mcp.CallToolResult, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			result, err = nil, agentErrors.Newf(agentErrors.KindInternal, "处理 MCP 响应时发生 panic: %v", p)
 		}
 	}()
+	switch args := r.Arguments.(type) {
+	case map[string]any:
+		if args == nil {
+			r.Arguments = nil
+		}
+	case json.RawMessage:
+		if string(args) == "null" {
+			r.Arguments = nil
+		}
+	}
 	return s.CallTool(ctx, r)
 }
 
