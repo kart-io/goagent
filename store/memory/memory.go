@@ -81,12 +81,12 @@ func (s *Store) PutWithMetadata(ctx context.Context, namespace []string, key str
 	}
 	storeValue := input.(*store.Value)
 	nsKey := namespaceToKey(namespace)
-	now := s.clock.Now()
-	storeValue.Updated = now
 	storeValue.Key = key
-	storeValue.Created = now
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 持锁后读时钟：时间戳的先后与提交顺序一致。
+	now := s.clock.Now()
+	storeValue.Updated, storeValue.Created = now, now
 	if s.data[nsKey] == nil {
 		s.data[nsKey] = make(map[string]*store.Value)
 	}
