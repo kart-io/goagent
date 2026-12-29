@@ -368,6 +368,9 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 		if err := json.Unmarshal([]byte(text), &p); err != nil {
 			return c, err
 		}
+		if p.OrderID == "" || p.AmountCents <= 0 { // 缺字段会解码为零值，不能当作“无争议”自动退款
+			return c, fmt.Errorf("退款提议需要订单号和大于 0 的金额，实际为 %s", text)
+		}
 		// 演示用订单号派生申请 ID；真实业务的申请 ID 应取自工单，否则同一订单的第二笔合法退款
 		// 金额不同会被登记拒绝，金额相同会被当作重复提交而返回原回执。
 		id := "refund-" + p.OrderID

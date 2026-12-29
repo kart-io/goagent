@@ -117,4 +117,16 @@ func TestRefundRepeatsSameProposal(t *testing.T) {
 	}
 }
 
+func TestRefundRejectsInvalidProposal(t *testing.T) {
+	for _, proposal := range []string{`{}`, `{"order_id":"A1"}`, `{"order_id":"A1","amount_cents":0}`, `{"order_id":"A1","amount_cents":-80000}`, `{"amount_cents":1000}`} {
+		t.Run(proposal, func(t *testing.T) {
+			book := newRefundBook()
+			_, err := newRefundRun(t, book, "工单-1", proposal).start()
+			require.ErrorContains(t, err, "退款提议需要订单号和大于 0 的金额")
+			require.Empty(t, book.requests)
+			require.Empty(t, book.receipts)
+		})
+	}
+}
+
 // 无效的审核输入应被拒绝并保持等待，随后的有效输入仍能续跑。
