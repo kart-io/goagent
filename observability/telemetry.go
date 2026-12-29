@@ -44,9 +44,9 @@ type TelemetryConfig struct {
 	Environment    string `json:"environment"`
 
 	// Trace
-	TraceEnabled    bool    `json:"trace_enabled"`
-	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "noop"
-	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
+	TraceEnabled  bool   `json:"trace_enabled"`
+	TraceExporter string `json:"trace_exporter"` // "otlp", "noop"
+	TraceEndpoint string `json:"trace_endpoint"` // OTLP endpoint
 	// TraceSampleRate is the fraction (0.0 to 1.0) of root spans to sample.
 	// Spans with a parent, local or remote, follow the parent's decision.
 	TraceSampleRate float64 `json:"trace_sample_rate"`

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"slices"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -97,7 +98,7 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 // RecordRequest 记录请求
 func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float64, success bool, attrs ...attribute.KeyValue) {
 	// 添加 success 属性
-	attrs = append(attrs, attribute.Bool(AttrSuccess, success))
+	attrs = append(slices.Clip(attrs), attribute.Bool(AttrSuccess, success))
 
 	// 记录计数
 	m.requestsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
@@ -108,7 +109,7 @@ func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float6
 
 // RecordError 记录错误
 func (m *AgentMetrics) RecordError(ctx context.Context, errorType string, attrs ...attribute.KeyValue) {
-	attrs = append(attrs, attribute.String(AttrErrorType, errorType))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrErrorType, errorType))
 	m.errorsTotal.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 

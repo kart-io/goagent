@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"slices"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -57,31 +58,31 @@ func (t *AgentTracer) SetStatus(ctx context.Context, code codes.Code, descriptio
 
 // StartAgentSpan 启动 Agent 执行 span
 func (t *AgentTracer) StartAgentSpan(ctx context.Context, agentName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String(AttrAgentName, agentName))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrAgentName, agentName))
 	return t.StartSpan(ctx, SpanAgentExecute, trace.WithAttributes(attrs...))
 }
 
 // StartToolSpan 启动工具调用 span
 func (t *AgentTracer) StartToolSpan(ctx context.Context, toolName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String(AttrToolName, toolName))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrToolName, toolName))
 	return t.StartSpan(ctx, SpanToolCall, trace.WithAttributes(attrs...))
 }
 
 // StartLLMSpan 启动 LLM 调用 span
 func (t *AgentTracer) StartLLMSpan(ctx context.Context, model string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String(AttrLLMModel, model))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrLLMModel, model))
 	return t.StartSpan(ctx, SpanLLMCall, trace.WithAttributes(attrs...))
 }
 
 // StartMemorySpan 启动内存操作 span
 func (t *AgentTracer) StartMemorySpan(ctx context.Context, operation string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String(AttrMemoryOperation, operation))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrMemoryOperation, operation))
 	return t.StartSpan(ctx, SpanMemoryAccess, trace.WithAttributes(attrs...))
 }
 
 // StartChainSpan 启动链执行 span
 func (t *AgentTracer) StartChainSpan(ctx context.Context, chainName string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	attrs = append(attrs, attribute.String(AttrChainName, chainName))
+	attrs = append(slices.Clip(attrs), attribute.String(AttrChainName, chainName))
 	return t.StartSpan(ctx, SpanChainExecute, trace.WithAttributes(attrs...))
 }
 
