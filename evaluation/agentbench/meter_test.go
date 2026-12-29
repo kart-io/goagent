@@ -134,3 +134,9 @@ func TestAnswerComparisonIgnoresSurroundingSpaceOnBothSides(t *testing.T) {
 	require.Empty(t, result.Error)
 	require.True(t, result.Success)
 }
+
+func TestMeterForwardsOtherFieldsVerbatim(t *testing.T) {
+	budget := evaluation.Budget{Model: "评测模型", MaxCalls: 1, MaxOutputTokens: 64}
+	forwarded, _ := postThroughMeter(t, budget, `{"tools":[{"enum":[9007199254740993,1.10]}]}`, `{}`)
+	require.Contains(t, forwarded, `"tools":[{"enum":[9007199254740993,1.10]}]`)
+}

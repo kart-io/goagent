@@ -57,27 +57,35 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请求读取失败", http.StatusBadRequest)
 		return
 	}
-	var body map[string]any
+	// 值保持原始字节：解码成 any 会把超过 2^53 的整数舍入。
+	var body map[string]json.RawMessage
 	if json.Unmarshal(data, &body) != nil || body == nil {
 		http.Error(w, "请求必须为 JSON 对象", http.StatusBadRequest)
 		return
 	}
 	// 统一模型和生成预算，调用方提示词与工具协议保留原样。
-	body["model"] = m.Budget.Model
-	if body["max_completion_tokens"] != nil {
+	overrides := map[string]any{"model": m.Budget.Model}
+	present := func(field string) bool { return len(body[field]) > 0 && string(body[field]) != "null" }
+	if present("max_completion_tokens") {
 		// 推理模型只接受 max_completion_tokens，且拒绝 temperature：保留调用方的字段，不补写它没发的温度。
-		body["max_completion_tokens"] = m.Budget.MaxOutputTokens
+		overrides["max_completion_tokens"] = m.Budget.MaxOutputTokens
 		delete(body, "max_tokens")
-		if body["temperature"] != nil {
-			body["temperature"] = m.Budget.Temperature
+		if present("temperature") {
+			overrides["temperature"] = m.Budget.Temperature
 		}
 	} else {
-		body["max_tokens"] = m.Budget.MaxOutputTokens
+		overrides["max_tokens"] = m.Budget.MaxOutputTokens
 		delete(body, "max_completion_tokens")
-		body["temperature"] = m.Budget.Temperature
+		overrides["temperature"] = m.Budget.Temperature
 	}
-	if body["stream"] == true {
-		body["stream_options"] = map[string]any{"include_usage": true}
+	if string(body["stream"]) == "true" {
+		overrides["stream_options"] = map[string]any{"include_usage": true}
+	}
+	for field, value := range overrides {
+		if body[field], err = json.Marshal(value); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	data, err = json.Marshal(body)
 	if err != nil {
