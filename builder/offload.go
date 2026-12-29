@@ -37,15 +37,26 @@ func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 	return nil
 }
 
+// tempScopeKey 记下 Builder 为非持久执行生成的临时结果作用域，用来与宿主负责释放的作用域区分。
+type tempScopeKey struct{}
+
 // offloadScope 补齐结果作用域，返回的 release 在执行结束时释放本次生成的临时作用域；无需释放时为 nil。
+// 外层 Agent 的临时作用域不沿用，否则嵌套执行的证据会互相冲突，且子 Agent 用另一个 Offload 时无人释放。
+// 宿主指定的作用域与持久执行键都由宿主释放，嵌套执行沿用，宿主释放一次即可清掉全部证据。
 func (a *ConfigurableAgent) offloadScope(ctx context.Context) (context.Context, func(context.Context) error) {
-	if len(a.config.Offloads) == 0 || contextpolicy.ResultScope(ctx) != "" {
+	if len(a.config.Offloads) == 0 {
 		return ctx, nil
+	}
+	if scope := contextpolicy.ResultScope(ctx); scope != "" {
+		if temp, _ := ctx.Value(tempScopeKey{}).(string); temp != scope {
+			return ctx, nil
+		}
 	}
 	if key := durable.ExecutionKey(ctx); key != "" && durable.HasJournal(ctx) {
 		return contextpolicy.WithResultScope(ctx, key), nil
 	}
-	ctx = contextpolicy.WithResultScope(ctx, uuid.NewString())
+	scope := uuid.NewString()
+	ctx = context.WithValue(contextpolicy.WithResultScope(ctx, scope), tempScopeKey{}, scope)
 	return ctx, func(ctx context.Context) error {
 		// 不受执行取消影响，回收在超时或取消后同样进行。
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.config.persistTimeout())

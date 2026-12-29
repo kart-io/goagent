@@ -362,10 +362,8 @@ func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (
 	parentKey := durable.ExecutionKey(ctx)
 	var history []llm.Message
 	for turn := 0; ; turn++ {
-		turnCtx := context.WithValue(ctx, inboxKey{}, h.inbox)
-		if history != nil {
-			turnCtx = context.WithValue(turnCtx, historyKey{}, history)
-		}
+		// 首轮也绑定（空）历史：在工具内启动时 ctx 带着父 Agent 的对话，子 Agent 不得继承。
+		turnCtx := context.WithValue(context.WithValue(ctx, inboxKey{}, h.inbox), historyKey{}, history)
 		if turn > 0 && durable.HasJournal(ctx) {
 			turnCtx = durable.WithExecutionKey(turnCtx, durable.ChildKey(parentKey, fmt.Sprintf("followup/%d", turn)))
 		}
