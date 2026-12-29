@@ -62,7 +62,7 @@ func TestSameJSONExtremeExponentsAreCheap(t *testing.T) {
 		return json.RawMessage("[" + strings.Repeat(item+",", 100_000) + "0]")
 	}
 	done := make(chan bool, 1)
-	go func() { done <- sameJSON(list("1e-1000000"), list("10e-1000001")) }()
+	go func() { done <- sameJSON(list("1e-999999"), list("10e-1000000")) }()
 	select {
 	case same := <-done:
 		require.True(t, same)
