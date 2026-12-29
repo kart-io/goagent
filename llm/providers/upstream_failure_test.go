@@ -230,3 +230,21 @@ func TestDeepSeekEmbedTrimsBaseURLSlash(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/v1/embeddings", <-path)
 }
+
+func TestListModelsReportsProviderError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"message":"请求过于频繁"}}`)
+	}))
+	defer server.Close()
+	client, err := NewOpenAIWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL))
+	require.NoError(t, err)
+	_, err = client.ListModels(context.Background())
+	var providerErr *agentllm.ProviderError
+	require.ErrorAs(t, err, &providerErr)
+	require.Equal(t, http.StatusTooManyRequests, providerErr.StatusCode)
+	require.Equal(t, 2*time.Second, providerErr.RetryAfter)
+	require.Equal(t, agentErrors.KindRateLimited, agentErrors.KindOf(err))
+}
