@@ -205,6 +205,47 @@ func TestClonePreservesNamedPointerAliases(t *testing.T) {
 	})
 }
 
+func TestCloneScalarSliceCost(t *testing.T) {
+	data := make([]byte, 1<<20)
+	data[1<<19] = 7
+	result := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := Clone(data)
+			if err != nil || out.([]byte)[1<<19] != 7 {
+				b.Fatalf("Clone: %v", err)
+			}
+		}
+	})
+	if got := result.AllocedBytesPerOp(); got > 2<<20 {
+		t.Fatalf("复制 1 MB 数据分配了 %d 字节，应与数据大小相当", got)
+	}
+}
+
+func TestClonePreservesScalarSliceElementAliases(t *testing.T) {
+	type 价格 float64
+	type 报价单 struct {
+		Prices  []价格
+		Current *价格
+		Last    *价格
+		Outside *价格
+	}
+	outside := 价格(1)
+	in := &报价单{Prices: []价格{10, 20, 30}, Outside: &outside}
+	in.Current, in.Last = &in.Prices[1], &in.Prices[2]
+	cloned, err := Clone(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := cloned.(*报价单)
+	if out.Current != &out.Prices[1] || out.Last != &out.Prices[2] {
+		t.Error("指向切片元素的指针应指向副本的对应元素")
+	}
+	if out.Current == in.Current || out.Outside == in.Outside || *out.Outside != 1 {
+		t.Error("副本不应与原值共享指针")
+	}
+}
+
 type 金额 struct{ Cents int }
 
 func (m 金额) CloneSnapshot() (any, error) { return m, nil }
