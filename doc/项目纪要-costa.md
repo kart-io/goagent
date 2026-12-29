@@ -10,6 +10,7 @@
 - ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 14:26:33] 第 5 批 P1（17 条）的技术口径｜背景：方案 `docs/design/P1_REST_FIX.md`，分支 `fix/p1-rest` 基于 `fix/isolation`｜结论：①记忆任务失败后按 1 秒起翻倍退避，上限 5 分钟；②PreStep 之前先写会话日志，防丢失优先，脱敏不能依赖 PreStep；③轮次结束时把卸载引用换回原文；④Google 图片改用 `generateContent`，默认模型换新，属破坏性变更；⑤同一 Handle 的连续 followup 不算冲突，其他键仍算｜来源：AI
 - [12-29-2026 14:18:07] 第四批修法的两处取舍｜背景：修 `builder-r2-03`、`multiagent-r2-01` 时发现原方案会漏掉两种情形｜结论：①嵌套 Agent 只是不沿用外层的临时卸载作用域，持久执行键与宿主指定的作用域照旧沿用，否则宿主按运行键释放会漏掉子 Agent 的证据；②委派方读过共享记忆的限制写进成员的轮次绑定（`TurnMemory.SharedParent`），否则后台抽取任务拿不到委派关系，会绕过限制｜来源：AI
 - [12-29-2026 13:58:44] 第 4 批 P1（隔离类 7 条）的技术口径｜背景：方案 `docs/design/SESSION_ISOLATION_FIX.md`，分支 `fix/isolation` 基于 `fix/duplicate-effect`｜结论：①交接成员每次委派用独立的默认会话 ID，持久运行由执行键算出，成员或宿主显式指定的优先；②记忆粘滞检查父会话链，`Checkpointed` 按根会话记录，避免隔离后被绕过或漏回滚；③卸载引用改用带外 `llm.Kind` 识别，旧日志中的引用不再识别；④API 工具不再保存 cookie｜来源：AI
 - [12-29-2026 13:53:44] PR #85 暂不合并，继续处理剩余问题｜背景：7 条 P1 已实现且 CI 通过，合并会发 v0.85.0｜结论：#85 保持打开、不发版；接着处理剩余 354 条，先做 24 条 P1，后续改动基于 `fix/duplicate-effect`，仍须先查清关联逻辑｜来源：用户
