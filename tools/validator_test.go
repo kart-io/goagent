@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -881,9 +882,9 @@ func TestInputValidator_ParseSchemaValidation(t *testing.T) {
 				},
 				"required": ["name", "age"]
 			}`,
-			args:    map[string]interface{}{},
+			args:    map[string]interface{}{"name": "王芳"},
 			wantErr: true,
-			errMsg:  "required field not found in properties",
+			errMsg:  "required parameter is missing: age",
 		},
 		{
 			name: "multiple invalid property types",
@@ -906,7 +907,7 @@ func TestInputValidator_ParseSchemaValidation(t *testing.T) {
 			}`,
 			args:    map[string]interface{}{},
 			wantErr: true,
-			errMsg:  "required field not found in properties",
+			errMsg:  "required parameter is missing: missing_field",
 		},
 	}
 
@@ -1233,5 +1234,46 @@ func TestInputValidator_JSONNumberUsesExactValue(t *testing.T) {
 		} else {
 			require.NoError(t, err, raw)
 		}
+	}
+}
+
+// InputValidator 与 Dispatcher 使用的 JSON Schema 校验一致：合法的 Schema 写法与取值不得误拒。
+func TestInputValidatorAcceptsWhatSchemaAllows(t *testing.T) {
+	property := func(s string) string { return `{"type":"object","properties":{"x":` + s + `}}` }
+	for _, tt := range []struct {
+		name, schema string
+		value        any
+		wantErr      string
+	}{
+		{"联合类型", property(`{"type":["string","null"]}`), "上海", ""},
+		{"联合类型的空值", property(`{"type":["string","null"]}`), nil, ""},
+		{"联合类型之一", property(`{"type":["string","integer"]}`), 3, ""},
+		{"不在联合类型内", property(`{"type":["string","integer"]}`), true, "none of its declared types"},
+		{"可空类型仍查长度", property(`{"type":["string","null"],"minLength":3}`), "上海", "at least minimum"},
+		{"联合类型含未知类型", property(`{"type":["string","文本"]}`), "上海", "invalid property type"},
+		{"只允许空值", property(`{"type":"null"}`), "上海", "must be null"},
+		{"必填参数未声明属性", `{"type":"object","properties":{},"required":["x"]}`, "上海", ""},
+		{"大写 UUID", property(`{"type":"string","format":"uuid"}`), "550E8400-E29B-41D4-A716-446655440000", ""},
+		{"非 HTTP 的 URI", property(`{"type":"string","format":"uri"}`), "ftp://files.example.cn/合同.docx", ""},
+		{"缺少协议的 URI", property(`{"type":"string","format":"uri"}`), "files.example.cn/a", "invalid URL"},
+		{"超出 int64 的整数", property(`{"type":"integer"}`), 1e20, ""},
+		{"无穷大不是整数", property(`{"type":"integer"}`), math.Inf(1), "must be integer"},
+		{"小数不是整数", property(`{"type":"integer"}`), 1.5, "must be integer"},
+		{"无符号整数", property(`{"type":"integer","maximum":5,"enum":[3]}`), uint(3), ""},
+		{"无符号整数超上限", property(`{"type":"integer","maximum":5}`), uint8(6), "<= maximum"},
+		{"对象数组", property(`{"type":"array"}`), []map[string]any{{"城市": "上海"}}, ""},
+		{"字符串不是数组", property(`{"type":"array"}`), "上海", "must be array"},
+		{"字符串映射", property(`{"type":"object"}`), map[string]string{"城市": "上海"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, v := range []*InputValidator{NewInputValidator(), NewStrictInputValidator()} {
+				err := v.Validate(context.Background(), NewBaseTool("查询", "查询", tt.schema, nil), &interfaces.ToolInput{Args: map[string]any{"x": tt.value}})
+				if tt.wantErr == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, tt.wantErr)
+				}
+			}
+		})
 	}
 }
