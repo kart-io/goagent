@@ -3,6 +3,8 @@ package management_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,6 +58,7 @@ func TestCleanupPanicKeepsTaskOutcome(t *testing.T) {
 type faultySessions struct {
 	*session.MemoryStore
 	locks, appends atomic.Int32
+	appendErr      error // 为 nil 时是暂时性错误
 }
 
 func (s *faultySessions) Lock(ctx context.Context, id, name string) (context.Context, func() error, error) {
@@ -67,6 +70,9 @@ func (s *faultySessions) Lock(ctx context.Context, id, name string) (context.Con
 
 func (s *faultySessions) Append(ctx context.Context, id string, expected int64, evs ...session.Event) (int64, error) {
 	if s.appends.Add(-1) >= 0 {
+		if s.appendErr != nil {
+			return 0, s.appendErr
+		}
 		return 0, errors.New("数据库连接中断")
 	}
 	return s.MemoryStore.Append(ctx, id, expected, evs...)
@@ -273,6 +279,56 @@ func TestOutcomeSaveRetriesTransientFailure(t *testing.T) {
 	require.JSONEq(t, `{"订单":"已退款"}`, string(cur.Result))
 }
 
+// 结果已知而会话日志一直写不进时，任务仍以真实结果结束；重试不会好转的错误才交宿主核对。
+func TestOutcomeSurvivesUnwritableJournal(t *testing.T) {
+	completed := mg.RunResult{Outcome: "completed", Output: []byte(`{"订单":"已退款"}`)}
+	for _, tc := range []struct {
+		name      string
+		appendErr error
+		inspected bool // 结果来自 Inspect 的完成证据
+		want      mg.TaskState
+		errorKind string
+	}{
+		{name: "执行后写失败", want: mg.Succeeded},
+		{name: "完成证据写失败", inspected: true, want: mg.Succeeded},
+		{name: "没有写权限", appendErr: fs.ErrPermission, want: mg.Attention, errorKind: "outcome_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := &reports{}
+			logs := &faultySessions{MemoryStore: session.NewMemoryStore(), appendErr: tc.appendErr}
+			f := applyRetryFixture(t, logs, rep)
+			f.Sessions = logs.MemoryStore
+			withConfig(t, f, func(c *mg.Config) {
+				c.Sessions, c.Report = logs, rep.add
+				c.Limits = mg.DefaultLimits()
+				c.Limits.PersistTimeout = 200 * time.Millisecond
+				if tc.inspected {
+					c.Factories = map[string]mg.Factory{"offline": inspectFactory{f.Factory, func() (mg.RunEvidence, error) {
+						logs.appends.Store(1 << 30)
+						return mg.RunEvidence{State: "completed", Result: completed}, nil
+					}}}
+				}
+			})
+			se := f.ReadySession(t)
+			f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+				logs.appends.Store(1 << 30)
+				return completed, nil
+			}
+			task, err := submit(t, f, se, "退款", nil)
+			require.NoError(t, err)
+			f.StartWorker(t)
+			cur := waitSettled(t, f, task.ID)
+			require.Equal(t, tc.want, cur.State, cur.ErrorKind)
+			require.Equal(t, tc.errorKind, cur.ErrorKind)
+			require.Empty(t, cur.ResultRef, "没有写入信封时不能给出引用")
+			if tc.want == mg.Succeeded {
+				require.JSONEq(t, `{"订单":"已退款"}`, string(cur.Result))
+				require.Equal(t, 1, rep.count("outcome"), "写失败的原因要交给宿主")
+			}
+		})
+	}
+}
+
 // 任务第二次停在 attention 且没有未决操作时，不能继续展示上一次的操作列表。
 func TestAttentionReplacesPreviousOperations(t *testing.T) {
 	ctx := context.Background()
@@ -375,4 +431,135 @@ func TestAttentionRejectsWaitPointResume(t *testing.T) {
 	_, err = f.Service.DecideApproval(ctx, f.Actor, mg.DecisionRequest{IdempotencyKey: "批准", ApprovalID: aps.Items[0].ID, ExpectedRevision: aps.Items[0].Revision, Decision: "approve"})
 	require.ErrorIs(t, err, mg.ErrManagementConflict)
 	require.Equal(t, int32(2), runs.Load(), "没有核对证据不得重新执行")
+}
+
+// absentReconciler 接受宿主的核对并让任务继续执行。
+type absentReconciler struct{ *retryRuntime }
+
+func (absentReconciler) Reconcile(context.Context, mg.RunSpec, mg.Reconciliation) (mg.RunEvidence, error) {
+	return mg.RunEvidence{State: "absent"}, nil
+}
+
+// reconcileWith 写入核对记录并以它续跑任务。
+func reconcileWith(t *testing.T, f *mt.Fixture, rec *retryReconciliations, task mg.Task, ops []durable.OperationRef) error {
+	t.Helper()
+	vs, err := f.Service.ListVersions(context.Background(), f.Actor, mg.Query{AgentID: task.AgentID})
+	require.NoError(t, err)
+	rec.mu.Lock()
+	rec.record = mg.Reconciliation{ID: "回执", TenantID: f.Actor.TenantID, TaskID: task.ID, VersionHash: vs.Items[0].ConfigHash, EvidenceHash: "h", Resolution: "not_applied", VerifiedBy: "复核人", VerifiedAt: time.Now(), OperationRefs: ops}
+	rec.mu.Unlock()
+	_, err = f.Service.ResumeTask(context.Background(), f.Actor, mg.ResumeTaskRequest{IdempotencyKey: fmt.Sprintf("核对-%d-%d", task.Revision, len(ops)), TaskID: task.ID, ExpectedRevision: task.Revision, ReconciliationRef: "回执"})
+	return err
+}
+
+// 运行前就停下的任务没有未决操作：宿主修好原因后以空列表核对继续，不是只能取消。
+func TestReconcileAttentionWithoutOperations(t *testing.T) {
+	ctx := context.Background()
+	var healthy atomic.Bool
+	healthy.Store(true)
+	runtime := absentReconciler{&retryRuntime{}}
+	factory := &retryFactory{build: func(context.Context, mg.Resources) (mg.Binding, error) {
+		if !healthy.Load() {
+			return mg.Binding{}, errors.New("依赖连接失败")
+		}
+		return mg.Binding{Runtime: runtime}, nil
+	}}
+	rec := &retryReconciliations{}
+	f, se := retryFixture(t, factory, "", func(c *mg.Config) { c.Reconciliations = rec })
+	w := f.StartWorker(t)
+	retryReady(t, f, se.ID)
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, w.Shutdown(stop))
+	task := offlineExecutionSubmit(t, f, se, "扣款")
+	task.State = mg.Running // 旧 Worker 执行中崩溃留下的状态
+	task.Revision++
+	require.NoError(t, f.Store.Put(ctx, "tasks", task))
+	healthy.Store(false)
+	f.StartWorker(t)
+	cur := waitSettled(t, f, task.ID)
+	require.Equal(t, "start_failed", cur.ErrorKind)
+	require.Empty(t, cur.Operations)
+	healthy.Store(true)
+
+	require.ErrorIs(t, reconcileWith(t, f, rec, cur, []durable.OperationRef{{ParentKey: "p", ID: "扣款"}}), mg.ErrManagementConflict, "不能核对任务没有列出的操作")
+	require.NoError(t, reconcileWith(t, f, rec, cur, nil))
+	offlineExecutionWaitTask(t, f, task.ID, mg.Succeeded)
+	require.Equal(t, int32(1), runtime.runs.Load())
+}
+
+// 审批续跑在采纳决定前停在 attention：核对后任务回到审批点，必须能重新决定。
+func TestReconcileReopensUnadoptedApproval(t *testing.T) {
+	ctx := context.Background()
+	var broken atomic.Bool
+	runtime := absentReconciler{&retryRuntime{kind: "approval"}}
+	runtime.inspect = func(context.Context, mg.RunSpec) (mg.RunEvidence, error) {
+		if broken.Load() {
+			return mg.RunEvidence{}, fs.ErrPermission
+		}
+		return mg.RunEvidence{State: "absent"}, nil
+	}
+	factory := &retryFactory{build: func(context.Context, mg.Resources) (mg.Binding, error) { return mg.Binding{Runtime: runtime}, nil }}
+	rec := &retryReconciliations{}
+	f, se := retryFixture(t, factory, "", func(c *mg.Config) { c.Reconciliations = rec })
+	f.StartWorker(t)
+	retryReady(t, f, se.ID)
+	task := offlineExecutionSubmit(t, f, se, "付款")
+	offlineExecutionWaitTask(t, f, task.ID, mg.WaitingApproval)
+	approve := func(key string) {
+		t.Helper()
+		aps, err := f.Service.ListApprovals(ctx, f.Actor, mg.Query{TaskID: task.ID})
+		require.NoError(t, err)
+		require.Len(t, aps.Items, 1)
+		require.Equal(t, "pending", aps.Items[0].State)
+		_, err = f.Service.DecideApproval(ctx, f.Actor, mg.DecisionRequest{IdempotencyKey: key, ApprovalID: aps.Items[0].ID, ExpectedRevision: aps.Items[0].Revision, Decision: "approve"})
+		require.NoError(t, err)
+	}
+	broken.Store(true)
+	approve("批准")
+	att := offlineExecutionWaitTask(t, f, task.ID, mg.Attention)
+	require.Equal(t, "inspection_failed", att.ErrorKind)
+	broken.Store(false)
+
+	require.NoError(t, reconcileWith(t, f, rec, att, nil))
+	offlineExecutionWaitTask(t, f, task.ID, mg.WaitingApproval)
+	approve("再次批准")
+	offlineExecutionWaitTask(t, f, task.ID, mg.Succeeded)
+}
+
+// 待恢复任务的续跑命令在等宿主恢复权限：取消直接生效。
+func TestCancelRecoveryBehindForbiddenResume(t *testing.T) {
+	ctx := context.Background()
+	f := mt.NewFixture(t)
+	policy := &offlineExecutionResumePolicy{}
+	withConfig(t, f, func(c *mg.Config) { c.Authorizer = policy })
+	se := f.ReadySession(t)
+	f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+		return mg.RunResult{Outcome: "waiting", Waits: []mg.WaitPoint{{ID: "金额", Key: "amount", Kind: "input", IntentHash: "h", Info: []byte(`{}`)}}}, nil
+	}
+	w := f.StartWorker(t)
+	task := offlineExecutionSubmit(t, f, se, "扣款任务")
+	cur := offlineExecutionWaitTask(t, f, task.ID, mg.WaitingInput)
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, w.Shutdown(stop))
+	cmd, err := f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "回答", TaskID: task.ID, ExpectedRevision: cur.Revision, WaitID: "金额", Input: []byte(`"50元"`)})
+	require.NoError(t, err)
+	cur.State, cur.RecoveryNeeded = mg.Queued, true // 续跑执行中崩溃、已交还恢复
+	cur.Revision++
+	require.NoError(t, f.Store.Put(ctx, "tasks", cur))
+	cancelTask := func(key string) (mg.Task, error) {
+		return f.Service.CancelTask(ctx, f.Actor, mg.CancelTaskRequest{IdempotencyKey: key, TaskID: task.ID, ExpectedRevision: cur.Revision})
+	}
+	policy.denied.Store(true)
+	f.StartWorker(t)
+	offlineExecutionWaitCommand(t, f, cmd.ID, "blocked")
+
+	got, err := cancelTask("停止")
+	require.NoError(t, err)
+	require.Equal(t, mg.Canceled, got.State)
+	offlineExecutionWaitCommand(t, f, cmd.ID, "applied")
+	se, err = f.Service.GetSession(ctx, f.Actor, se.ID)
+	require.NoError(t, err)
+	require.Empty(t, se.ActiveTaskID, "取消后会话要能接下一个任务")
 }

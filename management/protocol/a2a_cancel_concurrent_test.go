@@ -2,7 +2,9 @@ package protocol_test
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,10 +67,34 @@ type errUnexpectedState api.TaskState
 
 func (s errUnexpectedState) Error() string { return "取消后状态为 " + string(s) }
 
-// 待恢复任务的取消要等恢复命令核对，命令又在等宿主：取消已接纳，应返回当前任务而不是“不可取消”。
+// brokenInspectFactory 在 down 为 true 时无法读取执行证据。
+type brokenInspectFactory struct {
+	*managementtest.Factory
+	down atomic.Bool
+}
+
+func (f *brokenInspectFactory) Build(context.Context, mg.Version, mg.Resources) (mg.Binding, error) {
+	return mg.Binding{Runtime: f}, nil
+}
+
+func (f *brokenInspectFactory) Inspect(ctx context.Context, spec mg.RunSpec) (mg.RunEvidence, error) {
+	if f.down.Load() {
+		return mg.RunEvidence{}, errors.New("归档存储暂不可用")
+	}
+	return f.Factory.Inspect(ctx, spec)
+}
+
+// 待恢复任务的取消要等恢复命令核对，命令因依赖故障无法完成核对：取消已接纳，应返回当前任务而不是“不可取消”。
 func TestA2ACancelAcceptedBeforeTaskEnds(t *testing.T) {
 	ctx := testContext(t)
 	f := managementtest.NewFixture(t)
+	cfg := f.Config()
+	broken := &brokenInspectFactory{Factory: f.Factory}
+	cfg.Factories = map[string]mg.Factory{"offline": broken}
+	cfg.Limits.BuildRetryDelay = 20 * time.Millisecond
+	var err error
+	f.Service, err = mg.New(cfg)
+	require.NoError(t, err)
 	e, v, _ := pausedRefund(t, ctx, f, "input")
 	d, err := f.Store.Get(ctx, "tasks", f.Actor.TenantID, v.ID)
 	require.NoError(t, err)
@@ -76,10 +102,7 @@ func TestA2ACancelAcceptedBeforeTaskEnds(t *testing.T) {
 	require.NoError(t, json.Unmarshal(d.Data, &task))
 	task.RecoveryNeeded = true
 	require.NoError(t, f.Store.Put(ctx, "tasks", task))
-	ag, err := f.Service.GetAgent(ctx, f.Actor, v.AgentID)
-	require.NoError(t, err)
-	_, err = f.Service.SetAgentEnabled(ctx, f.Actor, mg.SetEnabledRequest{IdempotencyKey: "停用", AgentID: ag.ID, ExpectedRevision: ag.Revision, Enabled: false})
-	require.NoError(t, err)
+	broken.down.Store(true)
 	f.StartWorker(t)
 	cmd, err := f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "回答", TaskID: v.ID, ExpectedRevision: task.Revision, WaitID: "wait", Input: []byte(`"同意"`)})
 	require.NoError(t, err)

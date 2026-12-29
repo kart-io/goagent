@@ -22,7 +22,7 @@ HTTP 首选 `NewHTTPHandler`：使用官方 SDK 的无状态 Streamable HTTP，�
 | A2A `taskId` / MCP `task_id` | Task.ID，可跨入口查询、回复或取消 |
 | A2A `contextId` / MCP `session_id` | Session.ID；缺省时经同一个 Worker 准备新会话 |
 | A2A `messageId` / MCP `message_id` | 按 Actor 与 Agent 隔离的幂等键；同键不同内容拒绝 |
-| A2A `metadata.goagent` / MCP structuredContent | 公开 TaskView：修订、输入、结果、等待与审批身份 |
+| A2A `metadata.goagent` / MCP structuredContent | 公开 TaskView：修订、输入、结果、等待与审批身份；`resume_accepted` 为 true 表示已有回答在等待处理，不要重复提交 |
 
 客户端必须为每条新消息生成稳定且不同的 message_id（最多256字节），网络重试复用原 ID 和原输入。普通回复携带 `expected_revision`、`wait_id` 和 `input`；审批回复携带 `approval_id`、`approval_revision`、`decision`（approve/reject）及可选 reason。回答提交后即持久接纳：恢复命令暂时被阻塞时不报失败，会自动重试的（依赖故障、可重试的构建失败）继续等待结果，要等宿主处理的（Agent 停用、权限不足、缺少实现）返回当前任务；输入未通过校验时任务仍停在原等待点，须重新读取修订后再回答。审批身份从 TaskView.approvals 获取，不能将普通输入当作审批。
 

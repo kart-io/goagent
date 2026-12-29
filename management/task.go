@@ -102,15 +102,17 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 		if t.Revision != r.ExpectedRevision {
 			return t, ErrManagementConflict
 		}
-		continuing := false
+		// held：已接纳的命令全部在等宿主处理。
+		continuing, held := false, false
 		if t.State != Running && t.State != Canceling && !canCancelWithoutInspection(t.State, t.RecoveryNeeded) {
 			e = each(ctx, tx, "commands", t.TenantID, Query{TaskID: t.ID, Statuses: []string{"pending", "blocked", "applying"}}, func(command Command) (bool, error) {
 				if command.Kind != "start" && command.Kind != "resume" {
 					return false, nil
 				}
-				// 等宿主改变权限、停用状态或实现才能继续的命令不会替 Attention 完成核对，
+				// 等宿主改变权限、停用状态或实现才能继续的命令不会完成核对，
 				// 不能让取消一直等它；任务终结后它在下一轮自行结束。
-				if t.State == Attention && command.State == "blocked" && awaitsHost(command.ErrorKind) {
+				if command.State == "blocked" && awaitsHost(command.ErrorKind) {
+					held = true
 					return false, nil
 				}
 				continuing = true
@@ -121,14 +123,14 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 			}
 			// 未知结果只能由已接纳的恢复命令核对；待恢复任务没有命令时拒绝取消，
 			// 否则 CancelRequested 会封死公开 ResumeTask 入口。Attention 另行处理。
-			if !continuing && t.State != Attention {
+			if !continuing && !held && t.State != Attention {
 				return t, ErrManagementConflict
 			}
 		}
 		old := t.Revision
 		t.Revision++
 		t.CancelRequested = true
-		if t.State == Attention && !continuing {
+		if !continuing && (held || t.State == Attention) {
 			// 放弃核对：ErrorKind 与未决 Operations 原样保留，不替宿主定案；被取消的轮次在会话中整轮遮蔽。
 			if e = s.finishTerminal(ctx, tx, &t, Canceled); e != nil {
 				return t, e
@@ -311,8 +313,10 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 	})
 }
 
+// sameOperations 报告两份操作列表是否一致，不计顺序。两边都为空也算一致：
+// 任务没有列出未决操作时，宿主以空列表的核对记录确认可以继续。
 func sameOperations(a, b []durable.OperationRef) bool {
-	if len(a) == 0 || len(a) != len(b) {
+	if len(a) != len(b) {
 		return false
 	}
 	set := map[durable.OperationRef]int{}

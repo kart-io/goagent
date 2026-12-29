@@ -107,6 +107,9 @@ func toolOperations(err error) []durable.OperationRef {
 // task's current turn and returns absent, so that the worker resumes Run with
 // spec.Reconciliation and the Dispatcher settles the listed calls with the
 // host's conclusion. It never reports completed: the turn still has to finish.
+// An empty OperationRefs means the task stopped without listing any operation;
+// calls still unresolved then settle by their own policy or stop the task in
+// attention again, listed in Task.Operations.
 func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconciliation) (mg.RunEvidence, error) {
 	if rec.Resolution != resolutionApplied && rec.Resolution != resolutionNotApplied {
 		return mg.RunEvidence{}, mg.ErrManagementConflict
@@ -117,6 +120,9 @@ func (n *native) Reconcile(ctx context.Context, spec mg.RunSpec, rec mg.Reconcil
 	}
 	if completed {
 		return mg.RunEvidence{}, mg.ErrManagementConflict
+	}
+	if len(rec.OperationRefs) == 0 {
+		return mg.RunEvidence{State: "absent"}, nil
 	}
 	listed := map[string]bool{}
 	for _, ref := range rec.OperationRefs {

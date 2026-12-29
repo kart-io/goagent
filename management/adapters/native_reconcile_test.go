@@ -2,6 +2,8 @@ package adapters
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,6 +124,7 @@ type nativeHarness struct {
 	version  mg.Version
 	se       mg.Session
 	reader   *fixedReconciliations
+	broken   atomic.Bool // 为 true 时构建智能体失败
 	stop     func()
 }
 
@@ -136,6 +139,9 @@ func newNativeHarnessWithRedactor(t *testing.T, model llm.Client, toolset []inte
 		Check:              func(context.Context, mg.Version) error { return nil },
 		RedactApprovalArgs: redact,
 		BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, approver tools.Approver) (builder.Spec, func(context.Context) error, error) {
+			if h.broken.Load() {
+				return builder.Spec{}, nil, errors.New("依赖连接失败")
+			}
 			reg := tools.NewRegistry()
 			for _, tool := range toolset {
 				if err := reg.Register(tool); err != nil {
@@ -252,7 +258,7 @@ func (h *nativeHarness) resolve(task mg.Task, resolution string) {
 	h.reader.mu.Lock()
 	h.reader.record = mg.Reconciliation{ID: "proof-" + task.ID, TenantID: h.actor.TenantID, TaskID: task.ID, VersionHash: h.version.ConfigHash, EvidenceHash: "evidence", Resolution: resolution, VerifiedBy: h.actor.Subject, VerifiedAt: time.Now(), OperationRefs: task.Operations}
 	h.reader.mu.Unlock()
-	_, err := h.svc.ResumeTask(h.ctx, h.actor, mg.ResumeTaskRequest{IdempotencyKey: "resolve-" + task.ID, TaskID: task.ID, ExpectedRevision: task.Revision, ReconciliationRef: "proof-" + task.ID})
+	_, err := h.svc.ResumeTask(h.ctx, h.actor, mg.ResumeTaskRequest{IdempotencyKey: fmt.Sprintf("resolve-%s-%d", task.ID, task.Revision), TaskID: task.ID, ExpectedRevision: task.Revision, ReconciliationRef: "proof-" + task.ID})
 	require.NoError(h.t, err)
 }
 
@@ -500,6 +506,84 @@ func TestNativeReconcileRejectsPartialOperations(t *testing.T) {
 	evidence, err := n.Reconcile(h.ctx, spec, mg.Reconciliation{Resolution: "applied", OperationRefs: []durable.OperationRef{task.Operations[1], task.Operations[0]}})
 	require.NoError(t, err)
 	require.Equal(t, "absent", evidence.State)
+}
+
+// 崩溃后又构建失败的任务没有列出未决操作：空列表核对只让任务继续，写工具不重跑，
+// 而是列进 Operations 等宿主再次核对。
+func TestEmptyReconcileDoesNotRerunInterruptedWrite(t *testing.T) {
+	model := mocks.NewScriptedClient(writeRound("write"), mocks.TextReply("结束", "完成"))
+	started := make(chan struct{})
+	write := writeTool{newFakeTool("write", true, false, blockUntilCrash(started))}
+	h := newNativeHarness(t, model, []interfaces.Tool{write}, 1, false)
+	task := h.submit("task")
+	<-started
+	h.crash(task.ID, func() { h.broken.Store(true) })
+	task = h.wait(task.ID, mg.Attention)
+	require.Equal(t, "start_failed", task.ErrorKind)
+	require.Empty(t, task.Operations)
+
+	h.broken.Store(false)
+	h.resolve(task, "applied")
+	require.Eventually(t, func() bool { task = h.task(task.ID); return task.ErrorKind == "unknown_effect" }, 5*time.Second, 5*time.Millisecond)
+	require.Equal(t, mg.Attention, task.State)
+	require.Len(t, task.Operations, 1)
+	require.Equal(t, int32(1), write.calls.Load())
+
+	h.resolve(task, "not_applied")
+	h.wait(task.ID, mg.Succeeded)
+	require.Contains(t, toolResult(t, model, "call-write"), "operation was not applied")
+	require.Equal(t, int32(1), write.calls.Load(), "两次核对都不能重跑写工具")
+}
+
+// 工具内层只执行一次的调用（如 mcp/call）和模型请求中断后没有可核对的操作：
+// 空列表核对后再次停在 attention，不重复执行。
+func TestEmptyReconcileKeepsInnerCallOnce(t *testing.T) {
+	reconcile := func(t *testing.T, h *nativeHarness, task mg.Task) {
+		t.Helper()
+		task = h.wait(task.ID, mg.Attention)
+		require.Equal(t, "unknown_effect", task.ErrorKind)
+		require.Empty(t, task.Operations)
+		h.resolve(task, "not_applied")
+		require.Eventually(t, func() bool {
+			cur := h.task(task.ID)
+			return cur.State == mg.Attention && cur.Revision > task.Revision+1
+		}, 5*time.Second, 5*time.Millisecond)
+		require.Equal(t, "unknown_effect", h.task(task.ID).ErrorKind)
+	}
+	t.Run("工具内层调用", func(t *testing.T) {
+		started := make(chan struct{})
+		var inner atomic.Int32
+		remote := newFakeTool("remote", false, false, func(ctx context.Context, _ int) (*interfaces.ToolOutput, error) {
+			_, err := durable.Do(ctx, "mcp/call/0/0/remote", []byte(`{}`), durable.OperationPolicy{MaxAttempts: 1}, func(ctx context.Context) (json.RawMessage, error) {
+				if inner.Add(1) == 1 {
+					close(started)
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+			return nil, err
+		})
+		h := newNativeHarness(t, mocks.NewScriptedClient(writeRound("remote")), []interfaces.Tool{remote}, 1, false)
+		task := h.submit("task")
+		<-started
+		h.crash(task.ID, nil)
+		reconcile(t, h, task)
+		require.Equal(t, int32(1), inner.Load())
+	})
+	t.Run("模型请求", func(t *testing.T) {
+		started := make(chan struct{})
+		model := mocks.NewScriptedClient(mocks.ScriptedRule{Name: "中断", Respond: func(ctx context.Context, _ *llm.CompletionRequest) (mocks.ScriptedReply, error) {
+			close(started)
+			<-ctx.Done()
+			return mocks.ScriptedReply{}, ctx.Err()
+		}})
+		h := newNativeHarness(t, model, nil, 1, false)
+		task := h.submit("task")
+		<-started
+		h.crash(task.ID, nil)
+		reconcile(t, h, task)
+		require.Equal(t, 1, model.Calls())
+	})
 }
 
 // 上一轮遗留的中断记录不属于本任务：既不计入未决集合，也不能被本任务核对。

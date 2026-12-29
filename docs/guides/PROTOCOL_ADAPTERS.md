@@ -22,7 +22,7 @@ For HTTP, prefer `NewHTTPHandler`: it uses the official SDK's stateless Streamab
 | A2A `taskId` / MCP `task_id` | Task.ID; can be queried, replied to, or canceled across entry points |
 | A2A `contextId` / MCP `session_id` | Session.ID; when omitted, a new session is prepared through the same Worker |
 | A2A `messageId` / MCP `message_id` | Idempotency key isolated per Actor and Agent; the same key with different content is rejected |
-| A2A `metadata.goagent` / MCP structuredContent | Public TaskView: revision, input, result, wait and approval identities |
+| A2A `metadata.goagent` / MCP structuredContent | Public TaskView: revision, input, result, wait and approval identities; `resume_accepted: true` means a reply is already accepted and still being processed, so do not submit another |
 
 Clients must generate a stable and distinct message_id (at most 256 bytes) for each new message; network retries reuse the original ID and original input. A normal reply carries `expected_revision`, `wait_id`, and `input`; an approval reply carries `approval_id`, `approval_revision`, `decision` (approve/reject), and an optional reason. A submitted reply is durably accepted: a temporarily blocked resume command is not reported as a failure. If it retries on its own (dependency outage, retryable build error), waiting continues; if it needs the host (Agent disabled, missing permission or implementation), the current task is returned. When input fails validation the task stays at the same wait; read the new revision before replying again. Approval identities come from TaskView.approvals; normal input cannot be used as an approval.
 
