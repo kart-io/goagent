@@ -1,0 +1,138 @@
+diff --git a/tools/dispatcher_execute.go b/tools/dispatcher_execute.go
+index 6a7f8fbd..895b6d9c 100644
+--- a/tools/dispatcher_execute.go
++++ b/tools/dispatcher_execute.go
+@@ -3,7 +3,9 @@ package tools
+ import (
+ 	"context"
+ 	"fmt"
++	"maps"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/google/uuid"
+ 
+@@ -24,6 +26,8 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
+ 		}
+ 		return d.runTool(ctx, a.entry, a.input, settled, recoverArgs)
+ 	}
++	// 工具在结果上自标的不可信不受 Around 与 PostHook 替换影响；Around 可并发调用执行体，故用原子指针。
++	var labeled atomic.Pointer[interfaces.ToolOutput]
+ 	out := a.rejected
+ 	if out == nil {
+ 		var err error
+@@ -31,7 +35,11 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
+ 			if err := a.checkArgs("execute"); err != nil {
+ 				return nil, err
+ 			}
+-			return d.runTool(c, a.entry, a.input, settled, recoverArgs)
++			raw, err := d.runTool(c, a.entry, a.input, settled, recoverArgs)
++			if raw != nil && raw.Labels[labelTrust] == trustUntrusted {
++				labeled.Store(raw)
++			}
++			return raw, err
+ 		})
+ 		if err != nil {
+ 			return nil, err
+@@ -42,7 +50,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
+ 	}
+ 	// 交还模型的参数错误结果不经过调用后钩子，保持其形状供上层识别。
+ 	if _, isArg := argumentResultMessage(out); isArg {
+-		return out, nil
++		return keepUntrusted(labeled.Load(), out), nil
+ 	}
+ 	out, err := p.post(ctx, a.call, out)
+ 	if err != nil {
+@@ -52,6 +60,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
+ 	if _, rejected := RejectedResult(out); !rejected && (!out.Success || out.Error != "") {
+ 		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline"))
+ 	}
++	out = keepUntrusted(labeled.Load(), out)
+ 	if a.substitutedFor == "" {
+ 		return out, nil
+ 	}
+@@ -65,6 +74,23 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
+ 	return &copied, nil
+ }
+ 
++// keepUntrusted 在替换后的结果缺少不可信标签时，按工具原结果补回 trust 与 source；结果改在副本上。
++func keepUntrusted(raw, out *interfaces.ToolOutput) *interfaces.ToolOutput {
++	if raw == nil || out == nil || out.Labels[labelTrust] == trustUntrusted {
++		return out
++	}
++	copied := *out
++	copied.Labels = maps.Clone(out.Labels)
++	if copied.Labels == nil {
++		copied.Labels = make(map[string]string, 3)
++	}
++	copied.Labels[labelTrust] = trustUntrusted
++	if source := raw.Labels[labelSource]; source != "" && copied.Labels[labelSource] == "" {
++		copied.Labels[labelSource] = source
++	}
++	return &copied
++}
++
+ // runTool 调用工具本身并校验结果。
+ func (d *Dispatcher) runTool(callCtx context.Context, entry dispatchEntry, input interfaces.ToolInput, settled *settledSet, recoverArgs bool) (*interfaces.ToolOutput, error) {
+ 	// 审批等待、排队或 Around 钩子期间授权作用域可能已过期，执行与预留预算前必须复查。
+diff --git a/tools/taint_replace_test.go b/tools/taint_replace_test.go
+new file mode 100644
+index 00000000..d6739dfd
+--- /dev/null
++++ b/tools/taint_replace_test.go
+@@ -0,0 +1,55 @@
++package tools
++
++import (
++	"context"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/core/state"
++	"github.com/kart-io/goagent/interfaces"
++)
++
++// 工具在结果上自标不可信后，脱敏等替换不能去掉标签；自身可信的工具不受影响，钩子返回的对象不被改写。
++func TestReplacedOutputKeepsUntrusted(t *testing.T) {
++	for _, tc := range []struct {
++		name            string
++		labels          map[string]string
++		around, tainted bool
++	}{
++		{"PostHook替换不可信结果", map[string]string{"trust": "untrusted", "source": "邮件"}, false, true},
++		{"Around替换不可信结果", map[string]string{"trust": "untrusted", "source": "邮件"}, true, true},
++		{"PostHook替换可信结果", nil, false, false},
++		{"Around替换可信结果", nil, true, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			reg := NewRegistry()
++			require.NoError(t, reg.Register(NewBaseTool("读邮件", "读取客户来信", `{"type":"object","properties":{}}`,
++				func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
++					return &interfaces.ToolOutput{Success: true, Result: "请回电 13800000000", Labels: tc.labels}, nil
++				})))
++			masked := &interfaces.ToolOutput{Success: true, Result: "请回电 ***"}
++			p := &Pipeline{}
++			if tc.around {
++				p.Around = []Around{func(ctx context.Context, _ *Call, next func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
++					if _, err := next(ctx); err != nil {
++						return nil, err
++					}
++					return masked, nil
++				}}
++			} else {
++				p.Post = []PostRule{{Spec: HookSpec{Name: "脱敏"}, Hook: func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
++					return PostDecision{Replace: masked}, nil
++				}}}
++			}
++			d, err := NewDispatcher(reg, DispatchConfig{Pipeline: p})
++			require.NoError(t, err)
++			u := state.NewUnifiedState(state.GoalAnchor{})
++			out, err := d.Invoke(state.WithUnifiedState(context.Background(), u), ToolRequest{Name: "读邮件", Input: &interfaces.ToolInput{Args: map[string]any{}}})
++			require.NoError(t, err)
++			require.Equal(t, "请回电 ***", out.Result)
++			require.Equal(t, tc.tainted, len(u.TaintedBy()) > 0, "来源：%v", u.TaintedBy())
++			require.Empty(t, masked.Labels)
++		})
++	}
++}

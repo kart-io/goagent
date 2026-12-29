@@ -1,0 +1,562 @@
+diff --git a/workflow/durable.go b/workflow/durable.go
+index 40c432e6..6a0a6a9a 100644
+--- a/workflow/durable.go
++++ b/workflow/durable.go
+@@ -305,6 +305,14 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
+ 		return nil, err
+ 	}
+ 	result = publicGraphSnapshot(checkpoint, state)
++	// 任何返回路径（含暂停、节点失败、路由失败与步数上限）都把累计污点交回外层。
++	var rec *execscope.TaintRecorder
++	defer func() {
++		execscope.RecordTaint(ctx, state.Taint...)
++		if rec != nil {
++			execscope.RecordTaint(ctx, rec.Labels()...)
++		}
++	}()
+ 	// Save using fresh snapshots; failed writes leave the last acknowledged state.
+ 	// commit 保存快照，调用方保证 next.Data 是 nextState 的编码；save 用于状态变化后，先编码 nextState。
+ 	commitWith := func(saveCtx context.Context, next durable.Snapshot, nextState graphState[T]) error {
+@@ -376,7 +384,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
+ 			if err = json.Unmarshal(checkpoint.Data, &routingInput); err != nil {
+ 				return result, err
+ 			}
+-			target, e := d.route(ctx, state.Node, routingInput.State)
++			target, e := d.route(execscope.WithInheritedTaint(ctx, state.Taint), state.Node, routingInput.State)
+ 			if e != nil {
+ 				return result, e
+ 			}
+@@ -481,7 +489,8 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
+ 		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
+ 		stepCtx := execscope.WithGraphStep(ctx, execscope.GraphInputOrigin(ctx), checkpoint.Next > 0)
+ 		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(stepCtx, intent.Key), store))
+-		taintCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
++		var taintCtx context.Context
++		taintCtx, rec = execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
+ 		if resumeTraceParent != "" {
+ 			taintCtx = observe.WithRemoteSpanLink(taintCtx, resumeTraceParent, resumeTraceState)
+ 			resumeTraceParent, resumeTraceState = "", ""
+@@ -515,7 +524,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
+ 				}
+ 				return result, durable.ErrApprovalRequired
+ 			}
+-			execscope.RecordTaint(ctx, rec.Labels()...)
+ 			return result, fmt.Errorf("node %q: %w", state.Node, e)
+ 		}
+ 		answered = ""
+@@ -535,7 +543,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
+ 			return result, err
+ 		}
+ 	}
+-	execscope.RecordTaint(ctx, state.Taint...)
+ 	return result, nil
+ }
+ 
+diff --git a/workflow/durable_parallel.go b/workflow/durable_parallel.go
+index 0eb22154..dc11aee2 100644
+--- a/workflow/durable_parallel.go
++++ b/workflow/durable_parallel.go
+@@ -145,6 +145,19 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
+ 	inputs := cp.Inputs
+ 	live := map[int]error{}
+ 	var waits []error
++	// 未汇合就返回（等待、失败、取消、落盘失败）时，已落定与等待分支的污点仍须交回外层；
++	// 等待分支恢复时靠它还原，被取消的分支按约定忽略。
++	var settledTaint []string
++	merged := false
++	defer func() {
++		if merged {
++			return
++		}
++		for _, bt := range cp.BranchTaints {
++			settledTaint = execscope.MergeTaint(settledTaint, bt)
++		}
++		execscope.RecordTaint(ctx, execscope.MergeTaint(baseTaint, settledTaint)...)
++	}()
+ 	type durableBranchOut struct {
+ 		data  json.RawMessage
+ 		taint []string
+@@ -198,6 +211,9 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
+ 	finished := func(i int, out durableBranchOut, e error, kind branchKind) error {
+ 		name := cfg.Branches[i].Name
+ 		var r BranchResult[T]
++		if kind != branchAborted {
++			settledTaint = execscope.MergeTaint(settledTaint, out.taint)
++		}
+ 		next := cp.clone()
+ 		recordBranchTaint := func() {
+ 			if len(out.taint) == 0 {
+@@ -268,11 +284,11 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
+ 	case t.succeeded():
+ 		// Merge may repeat if it fails or its output checkpoint is lost. It must be pure.
+ 		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
+-		merged, err := cfg.Merge(mergeCtx, input, results)
++		out, err := cfg.Merge(mergeCtx, input, results)
++		merged = true
+ 		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
+-		return merged, err
++		return out, err
+ 	case len(waits) > 0 && !t.unreachable():
+-		execscope.RecordTaint(ctx, collected...)
+ 		return result, errors.Join(waits...)
+ 	}
+ 	next := cp.clone()
+@@ -280,6 +296,5 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
+ 	if err = save(ctx, next); err != nil {
+ 		return result, err
+ 	}
+-	execscope.RecordTaint(ctx, collected...)
+ 	return result, failureError(results, live)
+ }
+diff --git a/workflow/execute.go b/workflow/execute.go
+index 67a2af1c..9b015394 100644
+--- a/workflow/execute.go
++++ b/workflow/execute.go
+@@ -32,6 +32,14 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
+ 		finish(graphErr, false)
+ 	}()
+ 	taint := entryTaint(ctx)
++	// 任何返回路径（含节点失败、路由失败、步数上限与 panic）都把累计污点交回外层。
++	var rec *execscope.TaintRecorder
++	defer func() {
++		if rec != nil {
++			taint = execscope.MergeTaint(taint, rec.Labels())
++		}
++		execscope.RecordTaint(ctx, taint...)
++	}()
+ 	origin := execscope.GraphInputOrigin(ctx)
+ 	name := g.entry
+ 	for step := 0; step < g.config.MaxSteps; step++ {
+@@ -52,7 +60,8 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
+ 			}
+ 			return emit(chunk)
+ 		}
+-		stepCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(execscope.WithGraphStep(ctx, origin, step > 0), taint))
++		var stepCtx context.Context
++		stepCtx, rec = execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(execscope.WithGraphStep(ctx, origin, step > 0), taint))
+ 		var next T
+ 		var err error
+ 		if !observed {
+@@ -71,7 +80,6 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
+ 			}()
+ 		}
+ 		if err != nil {
+-			execscope.RecordTaint(ctx, rec.Labels()...)
+ 			return fmt.Errorf("node %q: %w", name, err)
+ 		}
+ 		taint = execscope.MergeTaint(taint, rec.Labels())
+@@ -90,7 +98,6 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
+ 			}
+ 		}
+ 		if target == constants.WorkflowEnd {
+-			execscope.RecordTaint(ctx, taint...)
+ 			return emit(core.StreamChunk[T]{Done: true, Data: state})
+ 		}
+ 		name = target
+diff --git a/workflow/parallel.go b/workflow/parallel.go
+index 17688a46..27e58dfd 100644
+--- a/workflow/parallel.go
++++ b/workflow/parallel.go
+@@ -82,6 +82,14 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
+ 	branchTaints := make([][]string, len(inputs))
+ 	ran := make([]bool, len(inputs))
+ 	var waits []error
++	// 未汇合就返回（等待、失败、取消）时，已落定与等待分支的污点仍须交回外层；被取消的分支按约定忽略。
++	var settledTaint []string
++	merged := false
++	defer func() {
++		if !merged {
++			execscope.RecordTaint(ctx, execscope.MergeTaint(baseTaint, settledTaint)...)
++		}
++	}()
+ 	type branchOutput struct {
+ 		value T
+ 		taint []string
+@@ -115,6 +123,9 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
+ 	finished := func(index int, out branchOutput, err error, kind branchKind) error {
+ 		name := config.Branches[index].Name
+ 		ran[index] = true
++		if kind != branchAborted {
++			settledTaint = execscope.MergeTaint(settledTaint, out.taint)
++		}
+ 		switch kind {
+ 		case branchSucceeded:
+ 			results[index] = BranchResult[T]{Index: index, Value: out.value}
+@@ -152,14 +163,13 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
+ 	switch {
+ 	case t.succeeded():
+ 		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
+-		merged, err := config.Merge(mergeCtx, in, results)
++		out, err := config.Merge(mergeCtx, in, results)
++		merged = true
+ 		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
+-		return merged, err
++		return out, err
+ 	case len(waits) > 0 && !t.unreachable():
+-		execscope.RecordTaint(ctx, collected...)
+ 		return result, errors.Join(waits...)
+ 	default:
+-		execscope.RecordTaint(ctx, collected...)
+ 		return result, failureError(results, nil)
+ 	}
+ }
+diff --git a/workflow/taint_boundary_test.go b/workflow/taint_boundary_test.go
+new file mode 100644
+index 00000000..d486ee09
+--- /dev/null
++++ b/workflow/taint_boundary_test.go
+@@ -0,0 +1,112 @@
++package workflow_test
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/codec/json"
++	"github.com/kart-io/goagent/constants"
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/internal/execscope"
++	"github.com/kart-io/goagent/workflow"
++)
++
++func boundaryFork(t *testing.T, branches map[string]workflow.Node[int], order ...string) *workflow.Graph[int] {
++	t.Helper()
++	list := make([]workflow.Branch[int], 0, len(order))
++	for _, n := range order {
++		list = append(list, workflow.Branch[int]{Name: n, Run: branches[n]})
++	}
++	g := workflow.NewGraph[int]()
++	require.NoError(t, g.AddParallel("查询", workflow.ParallelConfig[int]{Branches: list, Clone: func(n int) int { return n }, Merge: sumBranches}))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, "查询"))
++	require.NoError(t, g.AddEdge("查询", constants.WorkflowEnd))
++	return g
++}
++
++// 没读过不可信内容的图，无论失败、暂停还是正常结束都不产生来源（不会多问审批）。
++func TestCleanGraphReportsNoTaint(t *testing.T) {
++	for name, node := range map[string]workflow.Node[int]{
++		"成功": func(_ context.Context, n int) (int, error) { return n, nil },
++		"失败": func(_ context.Context, n int) (int, error) { return n, errors.New("订单不存在") },
++		"暂停": func(ctx context.Context, n int) (int, error) {
++			_, err := durable.Await[string](ctx, durable.WaitToken[string]("确认"), "确认退款", nil)
++			return n, err
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			g := boundaryFork(t, map[string]workflow.Node[int]{"甲": node, "乙": func(_ context.Context, n int) (int, error) { return n, nil }}, "甲", "乙")
++			d, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++			require.NoError(t, err)
++			ctx, rec := execscope.WithIsolatedTaintRecorder(context.Background())
++			snap, _ := d.Run(ctx, "r", 1, "")
++			require.NotNil(t, snap)
++			require.Empty(t, snap.Taint)
++			require.Empty(t, rec.Labels())
++
++			r, err := g.Compile(context.Background())
++			require.NoError(t, err)
++			ctx, rec = execscope.WithIsolatedTaintRecorder(context.Background())
++			_, _ = r.Invoke(ctx, 1)
++			require.Empty(t, rec.Labels())
++		})
++	}
++}
++
++// 分支读过不可信内容后等待：兄弟分支在同一次运行里仍看不到它；恢复后能正常结束，来源保留。
++func TestWaitingBranchTaintSurvivesResume(t *testing.T) {
++	var sibling []string
++	read := make(chan struct{}, 1)
++	g := boundaryFork(t, map[string]workflow.Node[int]{
++		"等待": func(ctx context.Context, n int) (int, error) {
++			if execscope.CurrentTaint(ctx) == nil {
++				execscope.RecordTaint(ctx, "source:网页")
++				read <- struct{}{}
++			}
++			_, err := durable.Await[string](ctx, durable.WaitToken[string]("确认"), "确认退款", nil)
++			return n, err
++		},
++		"兄弟": func(ctx context.Context, n int) (int, error) {
++			<-read
++			sibling = execscope.CurrentTaint(ctx)
++			return n, nil
++		},
++	}, "等待", "兄弟")
++	d, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++	require.NoError(t, err)
++	snap, err := d.Run(context.Background(), "r", 1, "")
++	require.ErrorIs(t, err, durable.ErrApprovalRequired)
++	require.Empty(t, sibling)
++	require.Equal(t, []string{"source:网页"}, snap.Taint)
++
++	snap, err = d.Resume(context.Background(), "r", workflow.ResumeRequest{Key: snap.Interrupts[0].Key, Input: json.RawMessage(`"同意"`)})
++	require.NoError(t, err)
++	require.Equal(t, []string{"source:网页"}, snap.Taint)
++}
++
++// 内存图节点 panic 时，此前与当前节点读到的来源都交回外层。
++func TestGraphPanicReportsTaint(t *testing.T) {
++	g := workflow.NewGraph[int]()
++	require.NoError(t, g.AddNode("读取", func(ctx context.Context, n int) (int, error) {
++		execscope.RecordTaint(ctx, "source:网页")
++		return n, nil
++	}))
++	require.NoError(t, g.AddNode("解析", func(ctx context.Context, n int) (int, error) {
++		execscope.RecordTaint(ctx, "source:邮件")
++		panic("格式异常")
++	}))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, "读取"))
++	require.NoError(t, g.AddEdge("读取", "解析"))
++	require.NoError(t, g.AddEdge("解析", constants.WorkflowEnd))
++	r, err := g.Compile(context.Background())
++	require.NoError(t, err)
++	ctx, rec := execscope.WithIsolatedTaintRecorder(context.Background())
++	func() {
++		defer func() { _ = recover() }()
++		_, _ = r.Invoke(ctx, 1)
++	}()
++	require.Equal(t, []string{"source:网页", "source:邮件"}, rec.Labels())
++}
+diff --git a/workflow/taint_failure_test.go b/workflow/taint_failure_test.go
+new file mode 100644
+index 00000000..b42bd984
+--- /dev/null
++++ b/workflow/taint_failure_test.go
+@@ -0,0 +1,236 @@
++package workflow_test
++
++import (
++	"context"
++	"errors"
++	"github.com/kart-io/goagent/codec/json"
++	"sync/atomic"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/constants"
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/interfaces"
++	"github.com/kart-io/goagent/internal/execscope"
++	"github.com/kart-io/goagent/tools"
++	"github.com/kart-io/goagent/workflow"
++)
++
++func r2One(t *testing.T, name string, fn workflow.Node[string]) *workflow.Graph[string] {
++	g := workflow.NewGraph[string]()
++	require.NoError(t, g.AddNode(name, fn))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, name))
++	require.NoError(t, g.AddEdge(name, constants.WorkflowEnd))
++	return g
++}
++
++// 02 子图失败时此前步骤的污点丢失，外层吞掉错误后写工具免审批
++func TestR2FailedSubgraphDropsTaint(t *testing.T) {
++	for _, mode := range []string{"同一节点读后失败(对照)", "前一节点读后一节点失败", "前一节点读后路由失败", "MaxSteps"} {
++		t.Run(mode, func(t *testing.T) {
++			ctx := context.Background()
++			var writes, asks atomic.Int32
++			d := newWorkflowTaintDispatcher(t, &writes, &asks)
++			fetch := func(ctx context.Context) error {
++				_, err := d.Invoke(ctx, tools.ToolRequest{Name: "fetch", Input: &interfaces.ToolInput{Args: map[string]any{}}})
++				return err
++			}
++			cfg := workflow.Config{}
++			if mode == "MaxSteps" {
++				cfg.MaxSteps = 1
++			}
++			child := workflow.NewGraph[string](cfg)
++			require.NoError(t, child.AddNode("read", func(ctx context.Context, s string) (string, error) {
++				if err := fetch(ctx); err != nil {
++					return s, err
++				}
++				if mode == "同一节点读后失败(对照)" {
++					return s, errors.New("解析失败")
++				}
++				return s, nil
++			}))
++			require.NoError(t, child.AddNode("parse", func(_ context.Context, s string) (string, error) {
++				return s, errors.New("解析失败：" + "网页内容")
++			}))
++			require.NoError(t, child.AddEdge(constants.WorkflowStart, "read"))
++			if mode == "前一节点读后路由失败" {
++				require.NoError(t, child.AddBranch("read", func(context.Context, string) (string, error) { return "", errors.New("路由失败") }, "parse"))
++			} else {
++				require.NoError(t, child.AddEdge("read", "parse"))
++			}
++			require.NoError(t, child.AddEdge("parse", constants.WorkflowEnd))
++			cr, err := child.Compile(ctx)
++			require.NoError(t, err)
++
++			outer := workflow.NewGraph[string]()
++			require.NoError(t, outer.AddNode("sub", func(ctx context.Context, s string) (string, error) {
++				_, err := cr.Invoke(ctx, s)
++				require.Error(t, err)
++				return "降级：" + err.Error(), nil
++			}))
++			require.NoError(t, outer.AddNode("write", func(ctx context.Context, s string) (string, error) {
++				_, err := d.Invoke(ctx, tools.ToolRequest{Name: "write", Input: &interfaces.ToolInput{Args: map[string]any{}}})
++				return s, err
++			}))
++			require.NoError(t, outer.AddEdge(constants.WorkflowStart, "sub"))
++			require.NoError(t, outer.AddEdge("sub", "write"))
++			require.NoError(t, outer.AddEdge("write", constants.WorkflowEnd))
++			or, err := outer.Compile(ctx)
++			require.NoError(t, err)
++			_, err = or.Invoke(ctx, "x")
++			require.NoError(t, err)
++			require.EqualValues(t, 1, asks.Load(), "写工具应因子图污点要求审批；writes=%d", writes.Load())
++		})
++	}
++}
++
++// 02b 失败的并行分支内含子图：README 承诺失败分支污点并入
++func TestR2FailedBranchSubgraphTaint(t *testing.T) {
++	ctx := context.Background()
++	child := workflow.NewGraph[int]()
++	require.NoError(t, child.AddNode("read", func(ctx context.Context, n int) (int, error) { execscope.RecordTaint(ctx, "web"); return n, nil }))
++	require.NoError(t, child.AddNode("bad", func(_ context.Context, n int) (int, error) { return n, errors.New("失败") }))
++	require.NoError(t, child.AddEdge(constants.WorkflowStart, "read"))
++	require.NoError(t, child.AddEdge("read", "bad"))
++	require.NoError(t, child.AddEdge("bad", constants.WorkflowEnd))
++	cr, err := child.Compile(ctx)
++	require.NoError(t, err)
++	failed := make(chan struct{})
++	g := workflow.NewGraph[int]()
++	require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
++		Branches: []workflow.Branch[int]{
++			{Name: "sub", Run: func(ctx context.Context, n int) (int, error) { defer close(failed); return cr.Invoke(ctx, n) }},
++			{Name: "ok", Run: func(_ context.Context, n int) (int, error) { <-failed; return n, nil }},
++		},
++		Clone: func(n int) int { return n }, Merge: sumBranches,
++		Completion: workflow.Completion{Mode: workflow.CompleteAny, OnBranchError: workflow.BranchIsolate},
++	}))
++	var seen []string
++	require.NoError(t, g.AddNode("after", func(ctx context.Context, n int) (int, error) { seen = execscope.InheritedTaint(ctx); return n, nil }))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
++	require.NoError(t, g.AddEdge("fork", "after"))
++	require.NoError(t, g.AddEdge("after", constants.WorkflowEnd))
++	r, err := g.Compile(ctx)
++	require.NoError(t, err)
++	_, err = r.Invoke(ctx, 1)
++	require.NoError(t, err)
++	require.Equal(t, []string{"web"}, seen)
++}
++
++// 02c 持久图失败时同样丢失已落盘污点
++func TestR2DurableFailedGraphTaint(t *testing.T) {
++	g := workflow.NewGraph[string]()
++	require.NoError(t, g.AddNode("read", func(ctx context.Context, s string) (string, error) { execscope.RecordTaint(ctx, "web"); return s, nil }))
++	require.NoError(t, g.AddNode("bad", func(_ context.Context, s string) (string, error) { return s, errors.New("失败") }))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, "read"))
++	require.NoError(t, g.AddEdge("read", "bad"))
++	require.NoError(t, g.AddEdge("bad", constants.WorkflowEnd))
++	d, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++	require.NoError(t, err)
++	ctx, rec := execscope.WithIsolatedTaintRecorder(context.Background())
++	snap, err := d.Run(ctx, "r", "x", "")
++	require.Error(t, err)
++	require.Equal(t, []string{"web"}, snap.Taint)
++	require.Equal(t, []string{"web"}, rec.Labels(), "父 recorder 应收到已落盘污点")
++}
++
++// 03 等待分支污点不进入暂停快照
++func TestR2WaitingBranchTaint(t *testing.T) {
++	ctx := context.Background()
++	wait := func(ctx context.Context, n int) (int, error) {
++		execscope.RecordTaint(ctx, "web")
++		_, err := durable.Await[string](ctx, durable.WaitToken[string]("confirm"), "确认", nil)
++		return n, err
++	}
++	t.Run("普通节点(对照)", func(t *testing.T) {
++		g := workflow.NewGraph[int]()
++		require.NoError(t, g.AddNode("n", wait))
++		require.NoError(t, g.AddEdge(constants.WorkflowStart, "n"))
++		require.NoError(t, g.AddEdge("n", constants.WorkflowEnd))
++		d, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++		require.NoError(t, err)
++		s, err := d.Run(ctx, "r", 1, "")
++		require.ErrorIs(t, err, durable.ErrApprovalRequired)
++		require.Equal(t, []string{"web"}, s.Taint)
++	})
++	t.Run("并行分支", func(t *testing.T) {
++		g := workflow.NewGraph[int]()
++		require.NoError(t, g.AddParallel("n", workflow.ParallelConfig[int]{Branches: []workflow.Branch[int]{{Name: "a", Run: wait}, {Name: "b", Run: func(_ context.Context, n int) (int, error) { return n, nil }}}, Clone: func(n int) int { return n }, Merge: sumBranches}))
++		require.NoError(t, g.AddEdge(constants.WorkflowStart, "n"))
++		require.NoError(t, g.AddEdge("n", constants.WorkflowEnd))
++		d, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++		require.NoError(t, err)
++		s, err := d.Run(ctx, "r", 1, "")
++		require.ErrorIs(t, err, durable.ErrApprovalRequired)
++		require.Len(t, s.Interrupts, 1)
++		require.Equal(t, []string{"web"}, s.Taint)
++	})
++}
++
++// 06 持久图路由函数看不到继承污点
++func TestR2DurableRouterTaint(t *testing.T) {
++	build := func(seen *[]string) *workflow.Graph[string] {
++		g := workflow.NewGraph[string]()
++		require.NoError(t, g.AddNode("read", func(ctx context.Context, s string) (string, error) { execscope.RecordTaint(ctx, "web"); return s, nil }))
++		require.NoError(t, g.AddEdge(constants.WorkflowStart, "read"))
++		require.NoError(t, g.AddBranch("read", func(ctx context.Context, _ string) (string, error) {
++			*seen = execscope.InheritedTaint(ctx)
++			return constants.WorkflowEnd, nil
++		}, constants.WorkflowEnd))
++		return g
++	}
++	t.Run("Compile(对照)", func(t *testing.T) {
++		var seen []string
++		r, err := build(&seen).Compile(context.Background())
++		require.NoError(t, err)
++		_, err = r.Invoke(context.Background(), "x")
++		require.NoError(t, err)
++		require.Equal(t, []string{"web"}, seen)
++	})
++	t.Run("CompileDurable", func(t *testing.T) {
++		var seen []string
++		d, err := build(&seen).CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++		require.NoError(t, err)
++		_, err = d.Run(context.Background(), "r", "x", "")
++		require.NoError(t, err)
++		require.Equal(t, []string{"web"}, seen)
++	})
++}
++
++// 02d 子图暂停时，子图已落盘的污点不进入父图快照
++func TestR2PausedChildGraphTaint(t *testing.T) {
++	ctx := context.Background()
++	store := newStore(t)
++	cg := workflow.NewGraph[int]()
++	require.NoError(t, cg.AddNode("read", func(ctx context.Context, n int) (int, error) { execscope.RecordTaint(ctx, "web"); return n, nil }))
++	require.NoError(t, cg.AddNode("ask", func(ctx context.Context, n int) (int, error) {
++		_, err := durable.Await[string](ctx, durable.WaitToken[string]("confirm"), "确认", nil)
++		return n, err
++	}))
++	require.NoError(t, cg.AddEdge(constants.WorkflowStart, "read"))
++	require.NoError(t, cg.AddEdge("read", "ask"))
++	require.NoError(t, cg.AddEdge("ask", constants.WorkflowEnd))
++	child, err := cg.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
++	require.NoError(t, err)
++	pg := workflow.NewGraph[int]()
++	require.NoError(t, pg.AddNode("sub", func(ctx context.Context, n int) (int, error) {
++		rec, err := durable.Do(ctx, "child", json.RawMessage(`{}`), durable.OperationPolicy{MaxAttempts: 3, Resumable: true}, func(ctx context.Context) (json.RawMessage, error) {
++			out, err := child.AsChildRunnable().Invoke(ctx, n)
++			if err != nil {
++				return nil, err
++			}
++			return json.Marshal(out)
++		})
++		_ = rec
++		return n, err
++	}))
++	require.NoError(t, pg.AddEdge(constants.WorkflowStart, "sub"))
++	require.NoError(t, pg.AddEdge("sub", constants.WorkflowEnd))
++	parent, err := pg.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
++	require.NoError(t, err)
++	snap, err := parent.Run(ctx, "p", 1, "")
++	require.ErrorIs(t, err, durable.ErrApprovalRequired)
++	require.Len(t, snap.Interrupts, 1)
++	require.Equal(t, []string{"web"}, snap.Taint)
++}

@@ -1,0 +1,228 @@
+diff --git a/core/durable/operation.go b/core/durable/operation.go
+index dc492487..aad45060 100644
+--- a/core/durable/operation.go
++++ b/core/durable/operation.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/kart-io/goagent/codec/json"
+ 	"github.com/kart-io/goagent/constants"
++	"github.com/kart-io/goagent/core/state"
+ 	agentErrors "github.com/kart-io/goagent/errors"
+ 	"github.com/kart-io/goagent/internal/execscope"
+ )
+@@ -139,7 +140,11 @@ type OperationRecord struct {
+ 	// the ctx passed to Do); together with ID it forms the OperationRef a host
+ 	// reconciles. Records written before it existed leave it empty.
+ 	ParentKey string `json:"parent_key,omitempty"`
+-	Replayed  bool   `json:"-"`
++	// Taints is the set of untrusted sources recorded while the operation ran,
++	// restored whenever the record is loaded by Do. Records written before it
++	// existed leave it empty and restore nothing.
++	Taints   []string `json:"taints,omitempty"`
++	Replayed bool     `json:"-"`
+ }
+ 
+ // OperationRecord status values and schema version constants.
+@@ -373,7 +378,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 		return nil, err
+ 	}
+ 	ctx = lockCtx
+-	childCtx := childOf(ctx)
++	// 执行、核对与意图迁移期间读到的不可信来源随记录保存；recorder 链到外层，首次执行时外层照常即时可见。
++	childCtx, rec := execscope.WithTaintRecorder(childOf(ctx))
+ 	defer func() { err = errors.Join(err, unlock()) }()
+ 	defer func() { err = JoinLeaseLost(lockCtx, err) }()
+ 	inputHash := digest(string(input))
+@@ -387,6 +393,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 	parentKey := ExecutionKey(ctx)
+ 	if err == nil {
+ 		record.ParentKey = parentKey
++		// 回放、失败返回与续跑都经过这里：此前尝试的来源先还原，再决定是否执行。
++		restoreTaint(childCtx, record.Taints)
+ 		if record.MaxAttempts != policy.MaxAttempts {
+ 			return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
+ 		}
+@@ -431,6 +439,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 			if found {
+ 				next := *record
+ 				next.Status, next.FailureKind, next.Value, next.Reconciled, next.Replayed = "completed", "", value, true, true
++				next.Taints = rec.Labels()
+ 				saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+ 				err := saveOperation(saveCtx, store, storageID, &next)
+ 				cancelSave()
+@@ -483,6 +492,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 	}
+ 	next := *record
+ 	next.Value, next.Status, next.FailureKind = value, "completed", ""
++	next.Taints = rec.Labels()
+ 	if waits := Waits(callErr); waits != nil && !policy.Resumable {
+ 		next.Status, next.FailureKind = "failed", "not_resumable"
+ 		callErr = fmt.Errorf("%w：操作 %q 收到 %v", ErrWaitNotResumable, id, callErr)
+@@ -553,6 +563,17 @@ func (r *OperationRecord) Interrupted() bool {
+ 	return false
+ }
+ 
++// restoreTaint 把记录中的来源还原到 ctx 绑定的 UnifiedState 与 recorder 链，与 Dispatcher 吸收结果污点的去处一致。
++func restoreTaint(ctx context.Context, taints []string) {
++	if len(taints) == 0 {
++		return
++	}
++	if u, ok := state.UnifiedStateFrom(ctx); ok {
++		u.AddTaint(taints...)
++	}
++	execscope.RecordTaint(ctx, taints...)
++}
++
+ type interruptKind struct {
+ 	cause error
+ 	kind  string
+diff --git a/core/durable/taint_replay_test.go b/core/durable/taint_replay_test.go
+new file mode 100644
+index 00000000..01d542f8
+--- /dev/null
++++ b/core/durable/taint_replay_test.go
+@@ -0,0 +1,76 @@
++package durable_test
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/codec/json"
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/core/state"
++	"github.com/kart-io/goagent/internal/execscope"
++)
++
++func taintBase(t *testing.T) (*durable.FileStore, context.Context) {
++	t.Helper()
++	store, err := durable.NewFileStore(t.TempDir())
++	require.NoError(t, err)
++	return store, durable.WithJournal(durable.WithExecutionKey(context.Background(), "退款运行"), store)
++}
++
++func taintDo(ctx context.Context, policy durable.OperationPolicy, label string, runErr error) (*durable.OperationRecord, error) {
++	return durable.Do(ctx, "读取工单", json.RawMessage(`{}`), policy, func(ctx context.Context) (json.RawMessage, error) {
++		if label != "" {
++			execscope.RecordTaint(ctx, label)
++		}
++		return json.RawMessage(`"已读取"`), runErr
++	})
++}
++
++// 回放与首次执行对外层的影响一致：recorder 与 UnifiedState 都得到来源。
++func TestDoReplayRestoresTaint(t *testing.T) {
++	_, base := taintBase(t)
++	first, rec := execscope.WithIsolatedTaintRecorder(base)
++	_, err := taintDo(first, durable.OperationPolicy{}, "source:网页", nil)
++	require.NoError(t, err)
++	require.Equal(t, []string{"source:网页"}, rec.Labels())
++
++	u := state.NewUnifiedState(state.GoalAnchor{})
++	replay, rec := execscope.WithIsolatedTaintRecorder(state.WithUnifiedState(base, u))
++	record, err := taintDo(replay, durable.OperationPolicy{}, "不应再执行", nil)
++	require.NoError(t, err)
++	require.True(t, record.Replayed)
++	require.Equal(t, []string{"source:网页"}, rec.Labels())
++	require.Equal(t, []string{"source:网页"}, u.TaintedBy())
++}
++
++// 失败的尝试读过的来源不因重试成功而消失。
++func TestDoRetryKeepsEarlierTaint(t *testing.T) {
++	_, base := taintBase(t)
++	policy := durable.OperationPolicy{MaxAttempts: 2, RetryFailed: true}
++	_, err := taintDo(base, policy, "source:网页", errors.New("解析失败"))
++	require.Error(t, err)
++	record, err := taintDo(base, policy, "source:邮件", nil)
++	require.NoError(t, err)
++	require.Equal(t, []string{"source:网页", "source:邮件"}, record.Taints)
++}
++
++// 没读过不可信内容的操作：记录里没有 taints 字段，外层既有来源也不写进本操作，回放后仍无来源。
++func TestDoCleanOperationStaysClean(t *testing.T) {
++	_, base := taintBase(t)
++	outer, _ := execscope.WithIsolatedTaintRecorder(base)
++	execscope.RecordTaint(outer, "source:外层")
++	record, err := taintDo(outer, durable.OperationPolicy{}, "", nil)
++	require.NoError(t, err)
++	raw, err := json.Marshal(record)
++	require.NoError(t, err)
++	require.NotContains(t, string(raw), "taints")
++
++	replay, rec := execscope.WithIsolatedTaintRecorder(base)
++	record, err = taintDo(replay, durable.OperationPolicy{}, "", nil)
++	require.NoError(t, err)
++	require.True(t, record.Replayed)
++	require.Empty(t, rec.Labels())
++}
+diff --git a/workflow/taint_operation_test.go b/workflow/taint_operation_test.go
+new file mode 100644
+index 00000000..a8a2459c
+--- /dev/null
++++ b/workflow/taint_operation_test.go
+@@ -0,0 +1,62 @@
++package workflow_test
++
++import (
++	"context"
++	"errors"
++	"sync/atomic"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/codec/json"
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/interfaces"
++	"github.com/kart-io/goagent/tools"
++	"github.com/kart-io/goagent/workflow"
++)
++
++func r2Call(d *tools.Dispatcher, ctx context.Context, name string) error {
++	_, err := d.Invoke(ctx, tools.ToolRequest{Name: name, Input: &interfaces.ToolInput{CallID: "c-" + name, Args: map[string]any{}}})
++	return err
++}
++
++// 核实第一轮 core-durable-04；对照组不包 Do，靠 Dispatcher 自己的日志回放。
++func TestR2P2DoReplayTaint(t *testing.T) {
++	for _, tc := range []struct {
++		name       string
++		wrap, fail bool
++	}{{"包Do且不失败", true, false}, {"不包Do且重跑", false, true}, {"包Do且重跑", true, true}} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx := context.Background()
++			var writes, asks, runs atomic.Int32
++			d := newWorkflowTaintDispatcher(t, &writes, &asks)
++			r, err := oneNode(t, func(ctx context.Context, n int) (int, error) {
++				var err error
++				if tc.wrap {
++					_, err = durable.Do(ctx, "load", json.RawMessage(`{}`), durable.OperationPolicy{}, func(ctx context.Context) (json.RawMessage, error) {
++						return json.RawMessage(`1`), r2Call(d, ctx, "fetch")
++					})
++				} else {
++					err = r2Call(d, ctx, "fetch")
++				}
++				if err != nil {
++					return n, err
++				}
++				if runs.Add(1) == 1 && tc.fail {
++					return n, errors.New("临时失败")
++				}
++				_ = r2Call(d, ctx, "write")
++				return n, nil
++			}).CompileDurable(ctx, workflow.DurableConfig{Store: newStore(t), Version: "v1"})
++			require.NoError(t, err)
++			_, err = r.Run(ctx, "r", 1, "")
++			if tc.fail {
++				require.Error(t, err)
++				_, err = r.Run(ctx, "r", 1, "")
++			}
++			require.NoError(t, err)
++			t.Logf("writes=%d asks=%d", writes.Load(), asks.Load())
++			require.EqualValues(t, 0, writes.Load(), "写工具应先审批")
++		})
++	}
++}
