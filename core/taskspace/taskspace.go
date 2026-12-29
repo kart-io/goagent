@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -294,13 +295,13 @@ const (
 )
 
 // CheckKey reports whether key is a valid entry key: 1 to 256 bytes of UTF-8
-// without control characters, not starting or ending with "/" and without
+// without control characters (C0, DEL and C1), not starting or ending with "/" and without
 // "//". Hosts call it to reject a key before an approval or other step that
 // precedes the write. The error is of kind KindInvalidInput.
 func CheckKey(key string) error {
 	bad := key == "" || len(key) > maxKeyBytes || !utf8.ValidString(key) ||
 		strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || strings.Contains(key, "//") ||
-		strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
+		strings.ContainsFunc(key, unicode.IsControl)
 	if bad {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "键 %q 无效：须为 1-%d 字节的 UTF-8，不含控制字符，不以 / 开头或结尾，不含 //", key, maxKeyBytes)
 	}

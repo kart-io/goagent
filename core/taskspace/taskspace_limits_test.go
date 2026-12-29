@@ -20,3 +20,9 @@ func TestMaxEntriesIgnoresSystemEntries(t *testing.T) {
 	_, err = s.Write(ctx, taskspace.Put{Class: taskspace.ClassNote, Key: "结论", Body: "第二条"})
 	require.Equal(t, agentErrors.KindRejected, agentErrors.KindOf(err))
 }
+
+func TestCheckKeyRejectsC1ControlCharacters(t *testing.T) {
+	for _, key := range []string{"进度\u0085", "进度\u009b31m"} {
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(taskspace.CheckKey(key)), "%q", key)
+	}
+}
