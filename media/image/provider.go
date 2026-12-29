@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/constants"
 )
@@ -105,11 +106,16 @@ func Generate(ctx context.Context, providerName string, cfg Config, req Request)
 	return p.Generate(ctx, cfg, req)
 }
 
-// TruncateError trims and bounds upstream HTTP error payloads.
+// TruncateError trims and bounds upstream HTTP error payloads, cutting at a
+// UTF-8 character boundary.
 func TruncateError(b []byte) string {
 	s := strings.TrimSpace(string(b))
 	if len(s) > MaxErrorBytes {
-		return s[:MaxErrorBytes] + "...(truncated)"
+		cut := MaxErrorBytes
+		for cut > MaxErrorBytes-utf8.UTFMax && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut] + "...(truncated)"
 	}
 	return s
 }

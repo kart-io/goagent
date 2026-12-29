@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -137,5 +138,12 @@ func TestGenerateRejectsEmptyImage(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: images=%q err=nil", provider, images)
 		}
+	}
+}
+
+func TestTruncateErrorKeepsValidUTF8(t *testing.T) {
+	got := TruncateError([]byte(strings.Repeat("错", MaxErrorBytes)))
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "错...(truncated)") {
+		t.Fatalf("got %q", got)
 	}
 }
