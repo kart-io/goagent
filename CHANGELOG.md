@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-29
+
 ### 破坏性变更（`mcp/remote`、`a2a/remote`、`core/durable`、`multiagent`、`tools`、`workflow`、`harness/env`）：结果未知时不再自动重做，回滚不再写到别处
 
 - **远端调用区分“已知失败”与“结果未知”**（`mcp-06`、`a2a-02`）：MCP 工具调用、A2A 发送与取消在连接中断、网关 5xx、远端内部错误或响应无法解析时，返回包装了 `durable.ErrEffectUnknown` 的错误，持久运行记为 `effect_unknown`。此前记为普通失败，`RetryFailed` 会重发可能已生效的请求。连接未建立或被远端明确拒绝时仍可重试。
@@ -3511,7 +3513,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.84.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.85.0...HEAD
+[0.85.0]: https://github.com/kart-io/goagent/compare/v0.84.0...v0.85.0
 [0.84.0]: https://github.com/kart-io/goagent/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/kart-io/goagent/compare/v0.82.2...v0.83.0
 [0.82.2]: https://github.com/kart-io/goagent/compare/v0.82.1...v0.82.2
