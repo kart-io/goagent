@@ -100,7 +100,9 @@ func Summarize(results []Result) []Row {
 		runs               int
 		evidence, hits     int
 	}
-	groups := map[key]map[string]*question{}
+	// 题目 ID 只在 Case 内唯一。
+	type questionKey struct{ caseID, id string }
+	groups := map[key]map[questionKey]*question{}
 	perRun := map[key]map[int][2]int{}
 	var systems []string
 	var keys []key
@@ -114,13 +116,14 @@ func Summarize(results []Result) []Row {
 		}
 		for _, k := range []key{{r.System, typ}, {r.System, "all"}} {
 			if groups[k] == nil {
-				groups[k], perRun[k] = map[string]*question{}, map[int][2]int{}
+				groups[k], perRun[k] = map[questionKey]*question{}, map[int][2]int{}
 				keys = append(keys, k)
 			}
-			q := groups[k][r.QuestionID]
+			id := questionKey{r.CaseID, r.QuestionID}
+			q := groups[k][id]
 			if q == nil {
 				q = &question{}
-				groups[k][r.QuestionID] = q
+				groups[k][id] = q
 			}
 			q.runs++
 			q.f1 += r.F1
@@ -201,8 +204,8 @@ type Pair struct {
 // Compare 两两比较各 System（按首次出现的顺序）。
 func Compare(results []Result) []Pair {
 	type key struct {
-		run int
-		id  string
+		run        int
+		caseID, id string
 	}
 	correct := map[string]map[key]bool{}
 	var systems []string
@@ -211,7 +214,7 @@ func Compare(results []Result) []Pair {
 			correct[r.System] = map[key]bool{}
 			systems = append(systems, r.System)
 		}
-		correct[r.System][key{r.Run, r.QuestionID}] = r.Correct
+		correct[r.System][key{r.Run, r.CaseID, r.QuestionID}] = r.Correct
 	}
 	var out []Pair
 	for i, a := range systems {

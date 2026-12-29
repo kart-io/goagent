@@ -167,7 +167,7 @@ type Record struct {
 - 数据：LongMemEval 读 `longmemeval_oracle.json`、`longmemeval_s_cleaned.json` 等（HF `xiaowu0162/longmemeval-cleaned`），每题自带历史，ID 含 `_abs` 的是弃答题；LOCOMO 读 `locomo10.json`，类别编号以官方评测代码为准（1 多跳、2 时间、3 开放域、4 单跳、5 对抗），第 5 类按弃答评分。
 - 抽样：`-sample N` 按题型分层抽题，各题型名额与题数成正比（题数足够时每类至少一道），题型内按数据集顺序等间隔抽取，使题目分散在各段对话中；被抽中题目的对话仍完整灌入。
 - 评分：判定用 LongMemEval 官方按题型的提示词（原文照录），回答含 yes 即正确；LOCOMO 另算官方的词级 F1（未做 Porter 词干化，略偏低），作答要求日期写成 "7 May 2023" 的格式以与标准答案一致；证据召回率是召回块所依据的会话（`Retrieval.Sessions`：记录的全部来源与关系的来源）中含答案所在会话的比例。
-- 统计：`-repeats K` 重复整个评测，每轮重新抽取记忆。准确率以题目为单位（各轮先平均），给出 95% Wilson 区间与各轮范围；两两比较按同一轮同一道题配对，用双侧精确符号检验给出 p 值，p ≥ 0.05 的差异不作结论。
+- 统计：`-repeats K` 重复整个评测，每轮重新抽取记忆。准确率与证据召回率以题目为单位（各轮先平均，题目按对话与题目 ID 区分；同一次评测的方案不能重名），给出 95% Wilson 区间与各轮范围；两两比较按同一轮同一道题配对，用双侧精确符号检验给出 p 值，p ≥ 0.05 的差异不作结论。
 - 运行：`go run ./scripts/memeval -format locomo -data locomo10.json -sample 200 -repeats 2 -concurrency 8 -chat deepseek -judge openai:gpt-4o-2024-08-06 -embed gemini:gemini-embedding-001 -out docs/evaluation/<日期>-memory/locomo.md -results locomo.jsonl`。长期记忆方案每个会话有一次抽取和若干次整理调用，`longmemeval_s` 每题约 50 个会话，先用较小的 `-sample` 估算费用。官方判定模型是 gpt-4o-2024-08-06，换用其他模型时结果只在本仓库内可比。
 - 结果存入 `docs/evaluation/`。2026-11-10-memory：LOCOMO 分层抽样 200 题 × 2 轮、gpt-4o 判定，准确率 recent 25.0%、memory 46.5%、graph 53.0%、community 54.8%；memory 显著好于 recent，graph 显著好于 memory（p = 0.013），community 与 graph 无显著差异（p = 0.48），因此社区摘要默认关闭。
 

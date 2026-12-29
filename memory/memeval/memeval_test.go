@@ -422,11 +422,16 @@ func TestSummarizeRepeatsAndCompare(t *testing.T) {
 }
 
 // 并发与重复运行时结果按轮次、方案、对话与题目排序；每轮重新灌入。
+// shortRecent 与 Recent 同时参评，方案名须不同。
+type shortRecent struct{ Recent }
+
+func (shortRecent) Name() string { return "short" }
+
 func TestRunnerRepeatsConcurrently(t *testing.T) {
 	cases, err := LoadLongMemEval(strings.NewReader(longMemEvalFixture))
 	require.NoError(t, err)
 	model := fakeModel{reply: func(string, string) string { return "no" }}
-	results, err := Runner{Systems: []System{Recent{}, Recent{Runes: 10}}, Answerer: model, Judge: model, Repeats: 2, Concurrency: 3}.Run(context.Background(), cases)
+	results, err := Runner{Systems: []System{Recent{}, shortRecent{Recent{Runes: 10}}}, Answerer: model, Judge: model, Repeats: 2, Concurrency: 3}.Run(context.Background(), cases)
 	require.NoError(t, err)
 	var got []string
 	for _, r := range results {
