@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,10 +66,23 @@ func TestOffloadedResultsSurviveFollowup(t *testing.T) {
 	o := newOffload(t, contextpolicy.OffloadConfig{Store: contextpolicy.NewMemoryStore(), MaxToolResultRunes: 3})
 	m := nativeModel(toolCalls(nativeCall("a", "lookup", "{}")), finalAnswer("第一轮完成"),
 		toolCalls(nativeCall("r", constants.ToolReadContextResult, `{"key":"r1"}`)), finalAnswer("完成"))
-	ag, err := Build(ctx, offloadSpec(m, nil, o, offloadedText))
+	// 第一轮停在首次请求前，追加的消息必在本轮结束前入队；句柄结束后按约定拒收。
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	spec := offloadSpec(m, nil, o, offloadedText)
+	spec.Hooks.RequestHooks = []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: func(context.Context, *ModelRequest) error {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return nil
+	}}}
+	ag, err := Build(ctx, spec)
 	require.NoError(t, err)
 	h := ag.Start(ctx, "第一问")
+	<-started
 	require.NoError(t, h.Followup(ctx, "第二问"))
+	close(release)
 	_, err = h.Wait(ctx)
 	require.NoError(t, err)
 	require.True(t, requestContains(m, 3, offloadedText))
