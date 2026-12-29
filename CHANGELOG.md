@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-12-29
+
 ### 破坏性变更（`mcp/remote`、`builder`）：同一操作内的多次远端调用各自执行，用量缺失如实报告
 
 - **同一持久操作内可多次直接调用 MCP 工具**（`mcp-03`）：使用 `WithDurableInput` 时，每次调用各有日志记录。此前第二次同参调用不发请求，直接返回第一次的结果；参数不同则报 `ErrOperationIntentChanged`。失败后同参再调仍返回已记录的失败，不重发；换参数则是新的调用。同一远端工具的并发直接调用改为报错，须各自包一层 `durable.Do` 或经 Dispatcher 调用。
@@ -3538,7 +3540,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.85.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.87.0...HEAD
+[0.87.0]: https://github.com/kart-io/goagent/compare/v0.86.0...v0.87.0
 [0.85.0]: https://github.com/kart-io/goagent/compare/v0.84.0...v0.85.0
 [0.84.0]: https://github.com/kart-io/goagent/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/kart-io/goagent/compare/v0.82.2...v0.83.0
