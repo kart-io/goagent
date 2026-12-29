@@ -206,10 +206,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	tail := p // messages[tail:] 是日志里没有的新消息，逐条记成独立事件
 	if p < len(entries) {
 		// 改写从被改写的第一条消息所在事件开始，替代消息包含该事件中未改动的部分。
-		start := p
-		for start > 0 && entries[start-1].Seq == entries[p].Seq {
-			start--
-		}
+		start, surface := rewriteRange(entries, p)
 		// 新消息不能只存在于改写里：再次被改写后 Archived 取不回它的原文。
 		tail = start + newTail(entries[start:], messages[start:])
 		rewrite := RewriteData{Messages: []MessageData{}}
@@ -220,7 +217,7 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 		if err != nil {
 			return err
 		}
-		ev.Surface = &Surface{Start: entries[start].Seq, End: entries[len(entries)-1].Seq}
+		ev.Surface = &surface
 		events = append(events, ev)
 	}
 	for _, m := range messages[tail:] {
@@ -239,6 +236,23 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	}
 	_, err = r.Append(ctx, events...)
 	return err
+}
+
+// rewriteRange 返回从 entries[p] 起改写时的起始位置与替换区间：区间恰好覆盖 entries[start:]。
+// 日志里有只覆盖前段的改写时，条目序号不随位置递增，所以取序号的最小与最大值，并向前扩到更早的条目都不在区间内。
+func rewriteRange(entries []Entry, p int) (start int, surface Surface) {
+	start = p
+	for {
+		surface = Surface{Start: entries[start].Seq, End: entries[start].Seq}
+		for _, e := range entries[start:] {
+			surface.Start, surface.End = min(surface.Start, e.Seq), max(surface.End, e.Seq)
+		}
+		i := slices.IndexFunc(entries[:start], func(e Entry) bool { return surface.covers(e.Seq) })
+		if i < 0 {
+			return start, surface
+		}
+		start = i
+	}
 }
 
 // newTail 返回 messages 中新增尾部的起点：最后一条保留的消息（按序与 entries 相同）或框架生成的消息（Kind 非空，如摘要）之后。
