@@ -286,3 +286,26 @@ func TestRetryMatchingRecordResumesReplay(t *testing.T) {
 		})
 	}
 }
+
+// 带图片的轮次：Turn 给出记录的图片，未改动的 Agent 用它重放时全部边界回放。
+func TestReplayTurnWithImages(t *testing.T) {
+	src := session.NewMemoryStore()
+	var runs atomic.Int32
+	images := []llm.ImagePart{{URL: "https://example.com/cat.png"}}
+	ctx := durable.WithJournal(durable.WithExecutionKey(t.Context(), "run-1"), session.DurableStore(src, "s"))
+	_, err := agent(t, &model{turns: []*llm.StreamChunk{say("一只猫")}}, lookup("42", &runs), src).AsRunnable().Invoke(ctx, builder.UserInput{Text: "图里是什么", Images: images})
+	require.NoError(t, err)
+
+	rp := &replay.Replayer{Source: src, SessionID: "s"}
+	turns, err := rp.Turns(t.Context())
+	require.NoError(t, err)
+	require.Len(t, turns, 1)
+	require.Equal(t, images, turns[0].Images)
+	rctx, log, _, err := rp.Prepare(t.Context(), turns[0])
+	require.NoError(t, err)
+	m := &model{}
+	out, err := agent(t, m, lookup("42", &runs), log).AsRunnable().Invoke(rctx, builder.UserInput{Text: turns[0].Input, Images: turns[0].Images})
+	require.NoError(t, err)
+	require.Equal(t, "一只猫", out.Result)
+	require.Zero(t, m.calls)
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/llm"
 )
 
 // Boundary 是一个记录过的持久操作。
@@ -90,8 +91,10 @@ func (r *Report) entry(id string, b Boundary, mode Mode) *Result {
 // Turn 是日志中一轮已结束的持久运行。
 type Turn struct {
 	// Seq 是 turn/start 事件的序号。
-	Seq          int64
-	Input        string
+	Seq   int64
+	Input string
+	// Images 是随输入记录的图片引用，与 Input 共同标识该轮；重放时须一并传入。
+	Images       []llm.ImagePart
 	ExecutionKey string
 }
 
@@ -122,7 +125,7 @@ func (rp *Replayer) Turns(ctx context.Context) ([]Turn, error) {
 			}
 			open = nil
 			if d.ExecutionKey != "" {
-				open = &Turn{Seq: ev.Seq, Input: d.Input, ExecutionKey: d.ExecutionKey}
+				open = &Turn{Seq: ev.Seq, Input: d.Input, Images: d.Images, ExecutionKey: d.ExecutionKey}
 			}
 		case constants.SessionEventTurnEnd:
 			var d session.TurnEnd
@@ -137,7 +140,7 @@ func (rp *Replayer) Turns(ctx context.Context) ([]Turn, error) {
 
 // Prepare 为重放一轮做准备，返回：带该轮执行键与重放用 durable 日志的 ctx；该轮开始前的会话（内存副本，交给
 // builder.ContextConfig.SessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
-// 用同一 DurableScope、同一会话 ID 构造 Agent，以 turn.Input 调用。
+// 用同一 DurableScope、同一会话 ID 构造 Agent，以 builder.UserInput{Text: turn.Input, Images: turn.Images} 调用。
 func (rp *Replayer) Prepare(ctx context.Context, turn Turn) (context.Context, session.Store, *Report, error) {
 	events, err := rp.Source.Read(ctx, rp.SessionID, 0)
 	if err != nil {
