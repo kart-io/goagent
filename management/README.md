@@ -43,7 +43,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 删除会话
 
-`Service.DeleteSession(ctx, actor, id)` 删除一个 Session、它的会话日志和会话命令，授权动作为 `session.delete`。删哪些会话由宿主决定，`Prune` 不删会话。以下情况返回 `ErrManagementConflict`：会话还有任务记录（已结束的任务由 `Prune` 在 `TaskRetention` 之后回收）、有待处理命令、或有尚未就绪的分叉；`Config.Sessions` 未实现 `session.Deleter` 时返回 `ErrManagementUnsupported`。
+`Service.DeleteSession(ctx, actor, id)` 删除一个 Session、它的会话日志和会话命令，授权动作为 `session.delete`。删哪些会话由宿主决定，`Prune` 不删会话。以下情况返回 `ErrManagementConflict`：会话还有任务记录（已结束的任务由 `Prune` 在 `TaskRetention` 之后回收）、有待处理命令、或有尚未就绪的分叉（停在 `attention` 的分叉重置后仍要读来源日志，先重置到就绪或删除它）；`Config.Sessions` 未实现 `session.Deleter` 时返回 `ErrManagementUnsupported`。
 
 删除分三步：先把会话标为 `deleting`（此后不再接收任务与分叉），再删日志，最后删管理记录。中途失败时会话停在 `deleting`，再次调用即完成。任务的持久快照按执行键存放，不在本接口范围内。
 
