@@ -288,6 +288,9 @@ func (p *OpenAIProvider) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		if d.Index < 0 || d.Index >= len(texts) || out[d.Index] != nil {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), string(model), fmt.Sprintf("invalid or duplicate embedding index %d", d.Index))
 		}
+		if len(d.Embedding) == 0 {
+			return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), string(model), fmt.Sprintf("empty embedding at index %d", d.Index))
+		}
 		out[d.Index] = d.Embedding
 	}
 	return out, nil

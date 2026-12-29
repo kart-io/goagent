@@ -202,3 +202,17 @@ func TestDeepSeekStreamRejectsNonSSEBody(t *testing.T) {
 	require.ErrorContains(t, last.Error, "SSE")
 	require.False(t, agentllm.ClassifyError(last.Error).Retryable)
 }
+
+func TestEmptyEmbeddingIsRejected(t *testing.T) {
+	for _, vector := range []string{"null", "[]"} {
+		server := respondingServer(t, "application/json", `{"data":[{"index":0,"embedding":`+vector+`},{"index":0,"embedding":[1,2]}]}`)
+		openaiClient, err := NewOpenAIWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL))
+		require.NoError(t, err)
+		_, err = openaiClient.EmbedBatch(context.Background(), []string{"一", "二"})
+		require.Error(t, err, vector)
+		deepseekClient, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL))
+		require.NoError(t, err)
+		_, err = deepseekClient.Embed(context.Background(), "一")
+		require.Error(t, err, vector)
+	}
+}

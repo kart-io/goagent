@@ -133,7 +133,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 		return nil, agentErrors.Wrap(err, agentErrors.KindInternal, "invalid JSON")
 	}
 
-	if len(embedResp.Data) == 0 {
+	if len(embedResp.Data) == 0 || len(embedResp.Data[0].Embedding) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInternal, "LLM response error (%s/%s): %s", p.ProviderName(), embedModel, "no embeddings in response")
 	}
 
