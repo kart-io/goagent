@@ -56,6 +56,12 @@ func (l *Log) pending() ([]os.DirEntry, error) {
 	return entries, err
 }
 
+// Pending 不加锁报告是否可能有待前滚的提交；调用方在写入前需要其他互斥时先用它判断。
+func (l *Log) Pending() (bool, error) {
+	entries, err := l.pending()
+	return len(entries) > 0, err
+}
+
 // Recover 前滚崩溃留下的提交。apply 须幂等：提交可能已部分或全部应用。
 func (l *Log) Recover(ctx context.Context, apply func([]byte) error) (err error) {
 	entries, err := l.pending()

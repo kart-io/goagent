@@ -77,9 +77,9 @@ type Snapshot struct {
 //     the lock for every ID and is responsible for acquiring multiple locks in
 //     a consistent order. Duplicate IDs, IDs that are not valid UTF-8 and nil
 //     snapshots are rejected without writing; empty writes do nothing. On
-//     errors with an unknown commit
-//     outcome (such as a dropped connection), the caller must Load again to
-//     find out. SaveAll on a scoped view covers only IDs in that scope.
+//     errors with an unknown commit outcome (such as a dropped connection), the
+//     caller must Load again to find out. SaveAll on a scoped view covers only
+//     IDs in that scope.
 //
 // core/durable/storetest verifies the parts of this contract that can be
 // checked in a generic environment; it does not cover long-held locks, release
