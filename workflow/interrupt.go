@@ -52,54 +52,56 @@ func interruptPoints(waits []*durable.WaitError) ([]InterruptPoint, bool) {
 	return points, len(points) > 0
 }
 
-// prepareInterruptResume 决定中断等待的图是否重新执行节点，返回注入输入后的 ctx 与本次回应的键。
+// prepareInterruptResume 决定中断等待的图是否重新执行节点，返回注入输入后的 ctx、本次回应的键，
+// 以及本次是否在回应活动中断。无键续跑时键为空，但 ctx 带有未回应中断的输入仍算回应；已回应后的重跑不算。
 // 不需要执行时返回 durable.ErrApprovalRequired；拒绝时检查点不变。
-func (d *DurableGraph[T]) prepareInterruptResume(ctx context.Context, store durable.Store, points []InterruptPoint, key string, input json.RawMessage) (context.Context, string, error) {
+func (d *DurableGraph[T]) prepareInterruptResume(ctx context.Context, store durable.Store, points []InterruptPoint, key string, input json.RawMessage) (resumed context.Context, answeredKey string, answering bool, err error) {
 	if key == "" {
 		if input != nil {
-			return ctx, "", &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "人工输入需要中断键")}
+			return ctx, "", false, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "人工输入需要中断键")}
 		}
-		ready, err := interruptReady(ctx, store, points)
+		ready, answering, err := interruptProgress(ctx, store, points)
 		if err != nil || ready {
-			return ctx, "", err
+			return ctx, "", answering, err
 		}
-		return ctx, "", durable.ErrApprovalRequired
+		return ctx, "", false, durable.ErrApprovalRequired
 	}
 	i := slices.IndexFunc(points, func(p InterruptPoint) bool { return p.Key == key })
 	if i < 0 {
-		return ctx, "", ErrApprovalMismatch
+		return ctx, "", false, ErrApprovalMismatch
 	}
 	recorded, answered, err := durable.InterruptAnswer(ctx, store, key, points[i].ID)
 	if err != nil {
-		return ctx, "", err
+		return ctx, "", false, err
 	}
 	if answered {
 		if input != nil && !sameJSON(input, recorded) {
-			return ctx, "", &ResumeRejectedError{Err: ErrInterruptAnswered}
+			return ctx, "", false, &ResumeRejectedError{Err: ErrInterruptAnswered}
 		}
-		return ctx, "", nil
+		return ctx, "", false, nil
 	}
 	if input == nil {
-		return ctx, "", &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "中断 %q 需要输入", points[i].ID)}
+		return ctx, "", false, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "中断 %q 需要输入", points[i].ID)}
 	}
 	if !json.Valid(input) {
-		return ctx, "", &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "中断输入必须是合法 JSON")}
+		return ctx, "", false, &ResumeRejectedError{Err: agentErrors.Newf(agentErrors.KindInvalidInput, "中断输入必须是合法 JSON")}
 	}
-	return durable.WithResume(ctx, key, string(input)), key, nil
+	return durable.WithResume(ctx, key, string(input)), key, true, nil
 }
 
-// interruptReady 判断不带回应键时节点能否推进：ctx 中带有某处中断的输入，或某处中断已回应。
-func interruptReady(ctx context.Context, store durable.Store, points []InterruptPoint) (bool, error) {
+// interruptProgress 判断不带回应键时节点能否推进（ready）：ctx 中带有某处中断的输入，或某处中断已回应。
+// answering 表示 ctx 带有某处尚未回应的中断的输入。
+func interruptProgress(ctx context.Context, store durable.Store, points []InterruptPoint) (ready, answering bool, err error) {
 	for _, p := range points {
-		if _, ok := durable.ResumeInputFor(ctx, p.Key); ok {
-			return true, nil
-		}
+		_, supplied := durable.ResumeInputFor(ctx, p.Key)
 		_, answered, err := durable.InterruptAnswer(ctx, store, p.Key, p.ID)
-		if err != nil || answered {
-			return answered, err
+		if err != nil {
+			return false, false, err
 		}
+		ready = ready || supplied || answered
+		answering = answering || supplied && !answered
 	}
-	return false, nil
+	return ready, answering, nil
 }
 
 // waitCause 汇总等待携带的进程内诊断（如 validate 的 panic），没有时返回 nil。

@@ -163,7 +163,7 @@ func (d *DurableGraph[T]) AsChildRunnable() *core.RunnableFunc[T, T] {
 		if approvalKey != "" && current != nil && len(current.Interrupts) > 0 && approvalKey == current.Key {
 			if input != nil {
 				// 该键是节点意图键，不能回应中断；没有中断能推进时告知宿主改用 Interrupts[i].Key，而不是静默丢弃输入。
-				ready, err := interruptReady(ctx, store, current.Interrupts)
+				ready, _, err := interruptProgress(ctx, store, current.Interrupts)
 				if err != nil {
 					return zero, err
 				}
