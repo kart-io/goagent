@@ -385,6 +385,9 @@ func collectTools(cs []Contribution, dispatch *tools.DispatchConfig, exclude map
 func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset []interfaces.Tool, removedHooks, removedMiddleware map[string]bool) builder.Spec {
 	out := host
 	out.Tools = slices.Concat(toolset, host.Tools)
+	// 复制映射：调用方会在合成结果上确认只读工具，共用底层映射会把确认带给同一宿主 Spec 的其他 Agent。
+	out.ToolOverrides = maps.Clone(host.ToolOverrides)
+	out.Metadata = maps.Clone(host.Metadata)
 
 	var (
 		sections      []builder.PromptSection

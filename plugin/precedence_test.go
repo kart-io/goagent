@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
@@ -150,4 +151,26 @@ func TestComposeIgnoresMaxRecoveriesOfRemovedHooks(t *testing.T) {
 	spec, err := Compose(context.Background(), h, builder.Spec{}, RemoveHook("plugin/refund/retry"))
 	require.NoError(t, err)
 	require.Equal(t, 1, spec.Loop.MaxRequestRecoveries)
+}
+
+// 两个 Agent 共用同一个宿主 Spec 时，对其中一个的只读确认不得传给另一个。
+func TestComposeResultDoesNotShareHostMaps(t *testing.T) {
+	compose := func(host builder.Spec, name string) builder.Spec {
+		h := startedHost(t, contributing(name, Contribution{Tools: []interfaces.Tool{toolNamed("lookup", nil)}}))
+		spec, err := Compose(context.Background(), h, host)
+		require.NoError(t, err)
+		return spec
+	}
+	host := builder.Spec{
+		Client: newModel(), Loop: builder.LoopConfig{MaxIterations: 1},
+		ToolOverrides: map[string]tools.MetadataOverride{}, Metadata: map[string]any{"租户": "杭州门店"},
+	}
+	orders, refund := compose(host, "orders"), compose(host, "refund")
+	orders.ToolOverrides["lookup"] = tools.MetadataOverride{ReadOnly: true, Danger: interfaces.DangerLow}
+	orders.Metadata["用途"] = "订单"
+
+	require.Empty(t, host.ToolOverrides)
+	require.Equal(t, map[string]any{"租户": "杭州门店"}, host.Metadata)
+	_, err := builder.Build(context.Background(), refund)
+	require.ErrorContains(t, err, "未经宿主确认只读")
 }
