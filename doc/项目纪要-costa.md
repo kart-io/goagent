@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：存疑清单（`P2_P3_FIX.md` 4.4）已随 #93 以 squash 合并（`f4b8e565`），含 #91 的 v0.88.0 已于 12-29-2026 发布；更新日志归档 PR #94 待许可合并；contrib 在分支 `chore/goagent-v0.88.0` 升级到 v0.88.0，之后列版本号给用户确认再打标签；#92 已合并；#89、#90 已合并，分别对应 v0.86.0、v0.87.0。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：goagent 收尾七项（`P2_P3_FIX.md` 4.5），分支 `fix/goagent-finish`（从 `efb0bed8` 拉出），改完开一个 PR，合并另请许可。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已发布并归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 23:14:39] goagent 收尾七项的取舍｜背景：用户要求 goagent 全部完成后再给 contrib 打标签｜结论：五项修复（发版判定、结果信封写失败、无 Operations 的核对、待恢复任务的取消、`resume_accepted`）；两项维持现状：未声明可重试的构建错误不自动重试，K-17 不做水位判重（会让等待超过保留期的轮次静默丢失记忆）。方案见 `docs/design/P2_P3_FIX.md` 4.5，分支 `fix/goagent-finish`｜来源：AI
 - [12-29-2026 23:08:15] 许可合并 #94 与 contrib #41，contrib 标签继续推迟｜背景：v0.88.0 已发布，contrib 已升级并列出各模块拟定版本号｜结论：两个 PR 在 CI 通过后合并；goagent 问题全部完成之前不给 contrib 打标签，也不做第 2、3 批依赖 PR；届时按最新 goagent 版本重新升级并重列版本号；`tools/search` 是否首次发布未答复｜来源：用户
 - [12-29-2026 22:33:37] 许可 squash 合并 #93｜背景：存疑清单已改完并开 #93，合并后预计自动发布 v0.88.0｜结论：CI 通过后用 squash 合并并保留约定格式标题；随后单独开 PR 归档更新日志（合并另请许可），再列 contrib 各模块版本号给用户确认｜来源：用户
 - [12-29-2026 22:24:36] #91 不单独归档，修复 PR 用 squash 合并｜背景：#91 以合并提交合入，标题不是约定格式，自动发版（运行 52539484801）判为无需发版，最新仍是 v0.87.0｜结论：#91 的条目随 `fix/doubts` 一起进 v0.88.0；以后需要发版的 PR 用 squash 合并，提交标题用约定格式（如 `fix(core)!: …`）｜来源：AI
