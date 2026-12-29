@@ -428,9 +428,11 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 			}
 			if err != nil {
 				e.Type = kind + SuffixError
-				span.SetStatus(codes.Error, e.ErrorKind)
 				if e.ErrorKind == ErrorKindWaiting {
+					// 等待审批或输入是正常的控制流，span 不计为失败。
 					e.Type = kind + SuffixWaiting
+				} else {
+					span.SetStatus(codes.Error, e.ErrorKind)
 				}
 			}
 			e.EventID = sc.invocation + "/" + strconv.FormatUint(sc.seq.Add(1), 10)

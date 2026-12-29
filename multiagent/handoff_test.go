@@ -82,7 +82,7 @@ func TestHandoffPacketFromLoopExhausted(t *testing.T) {
 	require.Equal(t, scope, pkt.DelegatedScope)
 	require.Len(t, pkt.RejectedPaths, 2)
 	require.Contains(t, pkt.RejectedPaths[0], "write")
-	require.Equal(t, []string{"repeated identical failure"}, pkt.OpenQuestions)
+	require.Equal(t, []string{"repeated identical failure", "permission denied"}, pkt.OpenQuestions)
 }
 
 func TestHandoffToolsIsolationNarrowingAndRevocation(t *testing.T) {
@@ -295,6 +295,20 @@ func TestHandoffPacketFromLoopExhaustedBranches(t *testing.T) {
 			nil,
 		},
 		{
+			"停止原因与最后失败都保留",
+			&builder.LoopExhaustedError{Reason: "重复失败", LastFailure: "库存接口超时"},
+			"重复失败",
+			[]string{"重复失败", "库存接口超时"},
+			nil,
+		},
+		{
+			"二者相同时不重复",
+			&builder.LoopExhaustedError{Reason: "库存接口超时", LastFailure: "库存接口超时"},
+			"库存接口超时",
+			[]string{"库存接口超时"},
+			nil,
+		},
+		{
 			"尝试记录按有无 Code 与 Args 拼接",
 			&builder.LoopExhaustedError{
 				Reason: "stop",
@@ -394,6 +408,8 @@ func TestHandoffMemberFailurePropagation(t *testing.T) {
 		{"持久操作意图已变化", context.Background(), fmt.Errorf("w: %w", durable.ErrOperationIntentChanged), true},
 		{"交接回环升级", context.Background(), fmt.Errorf("w: %w", ErrHandoffEscalated), true},
 		{"交接被拒绝交给模型", context.Background(), fmt.Errorf("w: %w", ErrHandoffDenied), false},
+		{"只读重放缺少记录", context.Background(), fmt.Errorf("w: %w", durable.ErrReplayOnly), true},
+		{"Dispatcher 重入", context.Background(), fmt.Errorf("w: %w", tools.ErrDispatcherReentry), true},
 		{"等待不可恢复", context.Background(), fmt.Errorf("w: %w", durable.ErrWaitNotResumable), true},
 	}
 	for _, tt := range tests {

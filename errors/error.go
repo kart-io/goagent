@@ -260,11 +260,31 @@ func IsRetryable(err error) bool {
 }
 
 // ModelMessage extracts a sanitized argument error message safe to hand back to
-// an LLM via ModelVisible.
+// an LLM via ModelVisible. The outermost ModelVisible of each branch of the
+// error tree decides that branch; the first visible message is returned.
 func ModelMessage(err error) (string, bool) {
-	var m ModelVisible
-	if errors.As(err, &m) && m != nil {
+	nodes := 0
+	return modelMessage(err, 0, &nodes)
+}
+
+func modelMessage(err error, depth int, nodes *int) (string, bool) {
+	*nodes++
+	if depth >= maxClassifyDepth || *nodes > maxClassifyNodes || isNilError(err) {
+		return "", false
+	}
+	m, ok := err.(ModelVisible)
+	if !ok {
+		if as, has := err.(interface{ As(any) bool }); has {
+			ok = as.As(&m) && m != nil
+		}
+	}
+	if ok {
 		return m.ModelArgumentMessage()
+	}
+	for _, child := range unwrapAll(err) {
+		if msg, visible := modelMessage(child, depth+1, nodes); visible {
+			return msg, true
+		}
 	}
 	return "", false
 }

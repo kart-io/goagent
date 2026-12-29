@@ -141,12 +141,14 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 	return output, nil
 }
 
-// handleError 让错误经过 errorHandler。
+// handleError 让错误经过 errorHandler；它返回 nil 时保留原错误，否则调用方会得到没有输出的“成功”。
 // errorHandler 自身 panic 时直接返回 *PanicError，避免递归。
 func (a *ConfigurableAgent) handleError(ctx context.Context, err error) (handled error) {
 	defer recoverPanic(ctx, "Agent 错误处理回调", &handled)
 	if a.errorHandler != nil {
-		err = a.errorHandler(err)
+		if replaced := a.errorHandler(err); replaced != nil {
+			return replaced
+		}
 	}
 	return err
 }

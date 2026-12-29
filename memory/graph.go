@@ -69,15 +69,17 @@ const maxOrigins = 256
 // 至少一条派生成立、两端实体存活时有效，否则失效（underived）；派生全部删除时关系删除。Fact 是成立派生中最新的陈述，Sources 是派生的轮次，二者都是物化值。
 // 与新事实矛盾的边写入 InvalidAt（superseded）并以 SupersededBy 指向新边，不删除，因而可追溯某一时刻成立的关系。
 type Edge struct {
-	ID           string    `json:"id"`
-	Namespace    []string  `json:"namespace"`
-	Subject      string    `json:"subject"`
-	Predicate    string    `json:"predicate"`
-	Object       string    `json:"object"`
-	Fact         string    `json:"fact"`
-	ValidFrom    time.Time `json:"valid_from"`
-	InvalidAt    time.Time `json:"invalid_at,omitzero"`
-	SupersededBy string    `json:"superseded_by,omitempty"`
+	ID        string    `json:"id"`
+	Namespace []string  `json:"namespace"`
+	Subject   string    `json:"subject"`
+	Predicate string    `json:"predicate"`
+	Object    string    `json:"object"`
+	Fact      string    `json:"fact"`
+	ValidFrom time.Time `json:"valid_from"`
+	InvalidAt time.Time `json:"invalid_at,omitzero"`
+	// InvalidatedAt 是写入失效状态的处理时间，保留期从它算起；InvalidAt 是对话时间，导入旧对话时可能早已超过保留期。
+	InvalidatedAt time.Time `json:"invalidated_at,omitzero"`
+	SupersededBy  string    `json:"superseded_by,omitempty"`
 	// InvalidReason 只有 superseded 与 underived。
 	InvalidReason InvalidReason `json:"invalid_reason,omitempty"`
 	Sources       []Source      `json:"sources,omitempty"`
@@ -481,7 +483,7 @@ func writeRelations(t *tx, j Job, at, now time.Time, rels []relation, refs map[i
 			superseded = slices.DeleteFunc(superseded, func(k string) bool {
 				old := t.Edges.m[k]
 				if old.ValidFrom.After(at) {
-					edge.InvalidAt, edge.SupersededBy, edge.InvalidReason = old.ValidFrom, old.ID, ReasonSuperseded
+					edge.InvalidAt, edge.InvalidatedAt, edge.SupersededBy, edge.InvalidReason = old.ValidFrom, now, old.ID, ReasonSuperseded
 					return true
 				}
 				return false
@@ -506,7 +508,7 @@ func writeRelations(t *tx, j Job, at, now time.Time, rels []relation, refs map[i
 		}
 		for _, k := range superseded {
 			old, _ := t.Edges.Get(k)
-			old.InvalidAt, old.SupersededBy, old.InvalidReason = at, id, ReasonSuperseded
+			old.InvalidAt, old.InvalidatedAt, old.SupersededBy, old.InvalidReason = at, now, id, ReasonSuperseded
 			old.Revision++
 			t.Edges.Put(k, old)
 			delete(valid, [3]string{old.Subject, old.Predicate, old.Object})

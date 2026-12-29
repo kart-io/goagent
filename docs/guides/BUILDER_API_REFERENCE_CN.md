@@ -202,7 +202,7 @@ events, err := agent.ExecuteStream(ctx, builder.UserInput{
 |---|---|
 | `Spec.Middleware`（`[]middleware.Middleware`） | `core/middleware` 中间件链，如 `NewLoggingMiddleware`、`NewTimingMiddleware` |
 | `Identity.UsageHook`（`budget.UsageHook`） | 按次只读接收模型用量；只读执行事件经调用 ctx 上的 `observe.WithObserver(ctx, observer)` 获取 |
-| `Spec.ErrorHandler`（`func(error) error`） | 包装或替换执行错误 |
+| `Spec.ErrorHandler`（`func(error) error`） | 包装或替换执行错误；返回 nil 时保留原错误 |
 | `Spec.Metadata`（`map[string]any`） | Agent 元数据 |
 
 ## ConfigurableAgent

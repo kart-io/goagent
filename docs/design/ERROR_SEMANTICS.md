@@ -86,7 +86,7 @@ flowchart TD
 |---|---|---|
 | `Error()` | 本进程诊断：日志、`execution.Report`、宿主代码 | 框架不把它交给模型或外部 |
 | `PublicMessage(err)` | 外部调用方与模型 | 唯一安全文本，见下 |
-| `ModelMessage(err)` | 参数纠错 | 不变，仍只取 `ModelVisible` |
+| `ModelMessage(err)` | 参数纠错 | 仍只取 `ModelVisible`；每条分支由最外层的 `ModelVisible` 节点决定，依次返回首个可见文本 |
 
 `PublicMessage`：
 

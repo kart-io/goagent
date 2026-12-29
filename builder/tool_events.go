@@ -90,9 +90,7 @@ func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Mes
 		if len(transcript) > 0 && transcript[0].Role == constants.RoleSystem {
 			transcript = transcript[1:]
 		}
-		s.box.mu.Lock()
-		s.box.transcript = append(transcript, final)
-		s.box.mu.Unlock()
+		s.box.record(append(transcript, final))
 	}
 	return s.agent.finishEvents(ctx, s.request, s.input, answer, s.usage, s.metadata, s.emit)
 }

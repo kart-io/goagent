@@ -201,6 +201,7 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	var stop atomic.Bool
 	var after []string
 	errs := make(chan error, 1)
+	wrote := make(chan struct{})
 	writing, cancel := context.WithCancel(ctx)
 	// 用例提前失败时也停下写协程并等它退出，之后才清理后端。
 	t.Cleanup(func() {
@@ -213,6 +214,9 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 		for i := 0; writing.Err() == nil && (!stop.Load() || len(after) < 5); i++ {
 			started := purges.Load()
 			r, err := b.Remember(writing, record(fmt.Sprintf("w%d", i), "进行中的写入"))
+			if i == 0 {
+				close(wrote)
+			}
 			switch {
 			case err != nil && !agentErrors.IsKind(err, agentErrors.KindConflict):
 				errs <- err
@@ -222,6 +226,7 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 			}
 		}
 	}()
+	<-wrote // 写协程尚未开始时清空，用例就没有验证“进行中”的写入。
 	for range 2 {
 		require.NoError(t, a.Purge(ctx))
 		purges.Add(1)

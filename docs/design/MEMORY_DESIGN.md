@@ -129,7 +129,7 @@ type Record struct {
 
 - 衰减只影响排序（MemoryBank 遗忘曲线）。
 - 删除只有三种：TTL 到期、命名空间容量超限时淘汰得分最低的有效记录、按命名空间整体删除（合规）。
-- 失效记录保留 `InvalidRetention` 后清理。
+- 失效记录与关系保留 `InvalidRetention` 后清理。关系从处理时间 `InvalidatedAt` 算起，而不是对话时间 `InvalidAt`：导入旧对话时，被取代的关系仍保留完整的一段时间。
 
 ## 4. 第三阶段：时序知识图谱
 

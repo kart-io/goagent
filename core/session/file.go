@@ -358,6 +358,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 	}
 	if created {
 		if err := syncDir(s.dir); err != nil {
+			_ = f.Truncate(end)
 			return 0, err
 		}
 	}

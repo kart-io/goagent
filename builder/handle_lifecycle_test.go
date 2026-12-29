@@ -11,6 +11,7 @@ import (
 
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -149,4 +150,32 @@ func TestHandleInterruptWaitsForOwnedCleanup(t *testing.T) {
 	require.Empty(t, agent.executionGate, "execution scope released before Handle completion")
 	require.Equal(t, []PendingInput{{Kind: "followup", Text: "second"}}, h.PendingInputs())
 	require.Equal(t, 1, model.count())
+}
+
+// 中间件吞掉失败的轮次不会走到正常结尾，后续轮次仍须看到用户那一轮说过什么。
+func TestFollowupSeesInputOfRecoveredTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	recovered := middleware.NewMiddlewareFunc("兜底", nil, nil, func(context.Context, error) error {
+		close(started)
+		<-release
+		return nil
+	})
+	model := newScriptModel(step{fail: errors.New("上游不可用")}, answer("订单 1024 已发货"))
+	agent, err := Build(context.Background(), allowBare(Spec{Client: model, Middleware: []middleware.Middleware{recovered}}))
+	require.NoError(t, err)
+	h := agent.Start(context.Background(), "我的订单号是 1024")
+	<-started
+	require.NoError(t, h.Followup(context.Background(), "发货了吗"))
+	close(release)
+	require.Equal(t, "订单 1024 已发货", waitAnswer(t, h).Result)
+	require.Contains(t, requestText(model.request(1)), "我的订单号是 1024")
+}
+
+func TestErrorHandlerCannotClearError(t *testing.T) {
+	boom := errors.New("上游不可用")
+	agent, err := Build(context.Background(), allowBare(Spec{Client: newScriptModel(step{fail: boom}), ErrorHandler: func(error) error { return nil }}))
+	require.NoError(t, err)
+	out, err := agent.AsRunnable().Invoke(context.Background(), "查询订单")
+	require.ErrorIs(t, err, boom)
+	require.Nil(t, out)
 }

@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/builder"
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 func TestNewHostValidates(t *testing.T) {
@@ -119,4 +122,14 @@ func TestProvideOnlyDuringOwnStart(t *testing.T) {
 	require.NoError(t, h.Start(context.Background()))
 	require.ErrorContains(t, leaked.Provide("a.late", 1), "只能在 Start 中")
 	require.NoError(t, h.Stop(context.Background()))
+}
+
+func TestComposeTurnsContributePanicIntoError(t *testing.T) {
+	h, err := NewHost(&testPlugin{name: "坏插件", version: "1", contribute: func(context.Context, *Env) (Contribution, error) { panic("空指针") }})
+	require.NoError(t, err)
+	require.NoError(t, h.Start(context.Background()))
+	_, err = Compose(context.Background(), h, builder.Spec{})
+	var panicErr *agentErrors.PanicError
+	require.ErrorAs(t, err, &panicErr)
+	require.ErrorContains(t, err, "坏插件")
 }

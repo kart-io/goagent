@@ -400,9 +400,9 @@ func cascadeEdges(t *tx, now time.Time, all bool, out *cascaded) {
 		}
 		switch valid := edgeHolds(t, e); {
 		case valid && !e.InvalidAt.IsZero():
-			e.InvalidAt, e.InvalidReason = time.Time{}, ""
+			e.InvalidAt, e.InvalidatedAt, e.InvalidReason = time.Time{}, time.Time{}, ""
 		case !valid && e.InvalidAt.IsZero():
-			e.InvalidAt, e.InvalidReason = now, ReasonUnderived
+			e.InvalidAt, e.InvalidatedAt, e.InvalidReason = now, now, ReasonUnderived
 		}
 		e.Revision++
 		t.Edges.Put(id, e)
