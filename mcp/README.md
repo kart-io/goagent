@@ -45,7 +45,7 @@ agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterat
 
 ## 人工输入与审批续接
 
-没有配置输入处理器时，`NeedsInput` 返回可用 `errors.As` 提取的 `*remote.InputRequiredError`，包含原工具名、原始参数、requestState 和输入请求；可 JSON 序列化保存。调用 `pending.Continue(ctx, session, responses)` 继续；若又需输入，再次返回新的检查点。是否允许新连接恢复由远端服务决定。
+没有配置输入处理器时，`NeedsInput` 返回可用 `errors.As` 提取的 `*remote.InputRequiredError`，包含原工具名、原始参数、requestState 和输入请求；可 JSON 序列化保存。调用 `pending.Continue(ctx, session, responses)` 继续；若又需输入，再次返回新的检查点。是否允许新连接恢复由远端服务决定；在新会话上续接前先调用 `remote.Tools` 列出工具，否则参数带 `x-mcp-header` 标注的服务端会因缺少 `Mcp-Param-*` 头而拒绝。
 
 ```go
 var pending *remote.InputRequiredError

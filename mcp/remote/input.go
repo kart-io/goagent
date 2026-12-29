@@ -66,6 +66,10 @@ func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRo
 // answer every request in e with a matching response type. If the remote side
 // asks for more input, it returns a new *InputRequiredError.
 //
+// List tools on a reconnected session (see Tools) before calling Continue: the
+// SDK derives Mcp-Param-* headers from the listed schema, and servers that
+// annotate parameters with x-mcp-header reject calls without them.
+//
 // An error matching durable.ErrEffectUnknown, or a context error, means the
 // request may already have taken effect: check with the remote side before
 // calling Continue on e again.

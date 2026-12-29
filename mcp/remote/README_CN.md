@@ -72,7 +72,7 @@ if errors.As(err, &pending) {
 - 工具列表是 `Tools` 调用时的快照；服务端变更后重新列出。
 - 认证、请求大小限制与 HTTP 客户端在 SDK transport 上配置，不在本包。
 - `Connect` 声明 form elicitation 能力，并在选项未设置时关闭 SDK 的多轮往返，使新协议的输入请求交给本适配层。适配层不会自动批准或猜测输入。
-- `Continue` 要求每个待处理请求都有一个类型匹配的响应；elicitation 响应的 action 必须是 `accept`、`decline` 或 `cancel`。重连后的会话能否续接由服务端决定。
+- `Continue` 要求每个待处理请求都有一个类型匹配的响应；elicitation 响应的 action 必须是 `accept`、`decline` 或 `cancel`。重连后的会话能否续接由服务端决定。在重连后的会话上须先调用 `Tools`（或 `session.ListTools`）：SDK 依据列出的 schema 生成 `Mcp-Param-*` 头，参数带 `x-mcp-header` 标注的服务端会拒绝缺少该头的续接。
 - 使用 `WithInputHandler` 时，用尽 `maxRounds`、回调出错、答复发送前被取消或被远端明确拒绝，返回的错误中仍包含 `*InputRequiredError`。答复已发送但结果未知（连接中断、远端内部错误、发送后取消）时不再包含它，须先向远端核对再调用。
 - `WithDurableInput` 以 `MaxAttempts: 1` 把每次远端调用记入日志，恢复时回放已完成的调用，并接受 `mcp.InputResponseMap` 的 JSON 作为恢复值。它要求非空版本，不能与 `WithDurablePolicy` 同用；context 不能持久等待（`durable.CanWait` 为 false）时，输入请求按上文方式处理。
 - 默认**不**向远端 MCP 服务外发调用方 Principal；需显式通过 `WithPrincipalPropagation()`（外发完整 Principal）或 `WithPrincipalFilter`（在 `WithDelegationRole` 后裁剪）开启。`_meta` 为未签名 JSON，服务端调用 `PrincipalFromMeta` 仅在传输层已认证调用方（如 mTLS 或已认证内部网关）时可信。过滤函数不随 `InputRequiredError` 保存：带过滤的工具产生的检查点从 JSON 恢复后，`Continue` 不附带任何 Principal。
