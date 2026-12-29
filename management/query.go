@@ -144,7 +144,8 @@ func listAuthorized[T any](s *Service, ctx context.Context, a Actor, kind, actio
 			if errors.Is(err, ErrManagementNotFound) {
 				continue
 			}
-			return out, ErrManagementForbidden
+			// 原样返回，授权服务故障才不会被当成无权访问；与单项读取一致。
+			return out, err
 		}
 		out.Items = append(out.Items, value)
 	}
@@ -250,6 +251,10 @@ func (s *Service) ListRuns(ctx context.Context, a Actor, q Query) (Page[Run], er
 	}
 	for _, t := range ts.Items {
 		r, e := s.GetRun(ctx, a, t.ID)
+		if errors.Is(e, ErrManagementNotFound) {
+			// 列出之后被 Prune 回收的任务已不存在，跳过它，不让整页失败。
+			continue
+		}
 		if e != nil {
 			return out, e
 		}
