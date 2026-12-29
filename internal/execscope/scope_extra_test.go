@@ -202,3 +202,54 @@ func TestGraphInputOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegatedSessionKeepsParentsUntilRebound(t *testing.T) {
+	if got := ParentSessions(nilContext); got != nil {
+		t.Fatalf("nil context 不应有委派方会话，得到 %v", got)
+	}
+	outer := WithSessionID(context.Background(), "客服主会话")
+	if SessionPending(outer) || RootSession(outer) != "客服主会话" || len(ParentSessions(outer)) != 0 {
+		t.Fatal("未委派时根会话应是自身，且没有委派方")
+	}
+	if ClaimSession(outer, "改名") != outer {
+		t.Fatal("已确定的会话不能被改名")
+	}
+
+	member := WithDelegatedSession(outer, "退款成员默认会话")
+	if !SessionPending(member) || SessionID(member) != "退款成员默认会话" {
+		t.Fatal("委派产生的会话应为待定的默认值")
+	}
+	claimed := ClaimSession(member, "退款成员会话")
+	if SessionPending(claimed) || SessionID(claimed) != "退款成员会话" {
+		t.Fatal("声明后会话应确定为成员自己的会话")
+	}
+
+	nested := WithDelegatedSession(claimed, "复核成员会话")
+	want := []string{"客服主会话", "退款成员会话"}
+	if got := ParentSessions(nested); !slices.Equal(got, want) {
+		t.Fatalf("委派方会话 = %v，应为 %v", got, want)
+	}
+	if RootSession(nested) != "客服主会话" {
+		t.Fatalf("根会话 = %q", RootSession(nested))
+	}
+	// 返回值是副本，改动不得影响 ctx。
+	ParentSessions(nested)[0] = "篡改"
+	if RootSession(nested) != "客服主会话" {
+		t.Fatal("修改返回的切片影响了 ctx 中的会话")
+	}
+
+	independent := WithSessionID(nested, "独立会话")
+	if len(ParentSessions(independent)) != 0 || RootSession(independent) != "独立会话" {
+		t.Fatal("重新绑定的会话应与委派方脱离")
+	}
+}
+
+func TestDelegatedSessionRecordsMissingCaller(t *testing.T) {
+	member := WithDelegatedSession(context.Background(), "成员会话")
+	if got := ParentSessions(member); !slices.Equal(got, []string{""}) {
+		t.Fatalf("委派方没有会话时应记空串，得到 %q", got)
+	}
+	if RootSession(member) != "" {
+		t.Fatalf("根会话 = %q，应为空", RootSession(member))
+	}
+}
