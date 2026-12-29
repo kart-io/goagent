@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.87.0] - 2026-12-29
 
+### 破坏性变更（`mcp/remote`、`builder`）：同一操作内的多次远端调用各自执行，用量缺失如实报告
+
+- **同一持久操作内可多次直接调用 MCP 工具**（`mcp-03`）：使用 `WithDurableInput` 时，每次调用各有日志记录。此前第二次同参调用不发请求，直接返回第一次的结果；参数不同则报 `ErrOperationIntentChanged`。失败后同参再调仍返回已记录的失败，不重发；换参数则是新的调用。同一远端工具的并发直接调用改为报错，须各自包一层 `durable.Do` 或经 Dispatcher 调用。
+- **`usage_complete` 计入失败尝试的消耗**（`builder-r2-06`）：已有输出的失败尝试被重试或替换，或中断后重发请求时，值为 false。此前为 true，而累计用量少算了这部分。没有任何输出的失败（如 429、连接失败）不影响。
+- **回合迁移区分“未设置温度”与“显式 0”**（`builder-07`）：两者之间的变化须由 `AllowThresholdRelaxation` 放行。此前只放行措辞也会通过。
+
+升级须知：
+
+- 升级前先完成或取消在途的持久运行。`WithDurableInput` 的日志键已改变，旧记录不会被识别，恢复在途运行会**重新发送已完成的远端调用**。
+- 仅靠指纹放行迁移的在途回合，恢复时须同时设置 `AllowThresholdRelaxation`，或用 `PriorIntents` 给出旧意图。
+
 ### 破坏性变更（`multiagent`、`memory`）：图节点默认使用独立会话
 
 - **`AgentStep` 每次节点访问使用独立会话**（`multiagent-r2-03`）：`ctx` 已带会话 ID（如 `execution.Scope`）时生效，恢复时不变。此前节点沿用图会话，绑定会话日志后，后面的节点会看到前面节点的对话，并行分支会因写冲突失败。节点自己设置的 `Identity.SessionID` 仍优先。
@@ -36,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 依赖节点沿用图会话来保留多轮对话的宿主，须为该节点设置 `Identity.SessionID`。
 - 会话级审批授权、工具结果缓存、溢写结果、A2A `contextId` 与 `env.Observed` 不再跨节点共用；会话日志中每次节点访问多出一个会话，由宿主清理。
+
+### 修复
+
+- **空的工具结果保留 `content` 字段**（`llm-01`）：OpenAI、DeepSeek 及 OpenAI 兼容客户端发送空文本的 tool 消息时，此前丢失该字段，不符合接口要求，严格的服务可能拒绝请求。未对真实服务实测。
 
 ## [0.86.0] - 2026-12-29
 
