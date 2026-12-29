@@ -446,7 +446,7 @@ agent, _ := builder.Build(ctx, builder.Spec{
         SessionLog: log,
     },
 }) // 与记录时相同的会话 ID 与 DurableScope
-out, _ := agent.AsRunnable().Invoke(ctx, turns[0].Input)
+out, _ := agent.AsRunnable().Invoke(ctx, builder.UserInput{Text: turns[0].Input, Images: turns[0].Images})
 if res, ok := report.Diverged(); ok {
     t.Errorf("%s 的结果变了：记录 %s，现在 %s", res.ID, res.Recorded, res.Value)
 }
