@@ -99,7 +99,7 @@ custom := shared.Provider("offline-demo")
 | `memory.EmbedderProviderLocal` | 已删除（记忆系统重写，见 COMPATIBILITY_CLEANUP） |
 | `memory.EmbedderProviderMock` | 已删除（记忆系统重写，见 COMPATIBILITY_CLEANUP） |
 
-上述常量保留原来的具名/无类型状态和值。时间值仍为 `time.Duration`，不能改成整数秒；`BudgetUnlimited` 仍用 `math.MaxInt` 随目标架构求值。`DefaultModelResendAttempts` 和 `DefaultInterruptAttempts` 会参与持久操作策略校验，默认数字没有变化；不需要改写既有日志。
+上述常量保留原来的具名/无类型状态和值。时间值仍为 `time.Duration`，不能改成整数秒；`BudgetUnlimited` 仍用 `math.MaxInt` 随目标架构求值。`DefaultInterruptAttempts` 会参与持久操作策略校验，值没有变化，不需要改写既有日志。`DefaultModelResendAttempts` 只是旧默认值：宿主不设置 `LoopConfig.InterruptedModelResends` 时不重发被打断的模型回合，参与校验的是 `InterruptedModelResends + 1`；续跑按旧默认值记录的运行时传 `DefaultModelResendAttempts - 1`。
 
 续跑原因属于正常的等待协议，使用 `InterruptReason*`、`WorkflowReject*` 和 `ContinuationKindInterrupt`，不作为业务错误码迁入 `errors`。会话事件数据结构、图构造器、预算控制器及具名领域枚举保持在原包。
 

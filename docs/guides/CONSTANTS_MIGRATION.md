@@ -99,7 +99,7 @@ The 47 original declarations and compatibility aliases below have all been remov
 | `memory.EmbedderProviderLocal` | Deleted (memory system rewritten, see COMPATIBILITY_CLEANUP) |
 | `memory.EmbedderProviderMock` | Deleted (memory system rewritten, see COMPATIBILITY_CLEANUP) |
 
-The constants above keep their original named/untyped status and values. Time values are still `time.Duration` and must not be changed to integer seconds; `BudgetUnlimited` still uses `math.MaxInt`, evaluated for the target architecture. `DefaultModelResendAttempts` and `DefaultInterruptAttempts` take part in durable operation policy validation, and their default numbers have not changed; existing logs do not need to be rewritten.
+The constants above keep their original named/untyped status and values. Time values are still `time.Duration` and must not be changed to integer seconds; `BudgetUnlimited` still uses `math.MaxInt`, evaluated for the target architecture. `DefaultInterruptAttempts` takes part in durable operation policy validation and its value has not changed; existing logs do not need to be rewritten. `DefaultModelResendAttempts` is only the former default: interrupted model turns are not resent unless the host sets `LoopConfig.InterruptedModelResends`, and validation uses `InterruptedModelResends + 1`. Pass `DefaultModelResendAttempts - 1` to resume runs recorded under the old default.
 
 Continuation reasons belong to the normal waiting protocol. They use `InterruptReason*`, `WorkflowReject*`, and `ContinuationKindInterrupt`, and are not moved into `errors` as business error codes. Session event data structures, the graph builder, the budget controller, and named domain enums stay in their original packages.
 
