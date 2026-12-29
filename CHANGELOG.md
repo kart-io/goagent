@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-12-29
+
 ### 破坏性变更（`core`、`builder`、`multiagent`、`workflow`）：执行完成后才取消，不再丢弃结果
 
 - **已经完成的执行返回成功结果**：`core.StreamRunnable`、`ConfigurableAgent.AsRunnable`、`AgentStep` 和图节点在执行完成后、结果交付前被取消时，返回该结果。此前返回 context 错误，结果被丢弃，持久图恢复时会重跑已完成的节点，重复其副作用。未完成的执行照旧返回 context 错误。
@@ -3612,7 +3614,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.87.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.88.0...HEAD
+[0.88.0]: https://github.com/kart-io/goagent/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/kart-io/goagent/compare/v0.86.0...v0.87.0
 [0.86.0]: https://github.com/kart-io/goagent/compare/v0.85.0...v0.86.0
 [0.85.0]: https://github.com/kart-io/goagent/compare/v0.84.0...v0.85.0
