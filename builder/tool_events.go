@@ -427,6 +427,10 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 				return nil, err
 			}
 		}
+		// 先记原文再让 PreStep 改写：否则刚返回的工具结果可能只以摘要或引用的形式进入日志，无法取回。
+		if err := loop.slog.sync(ctx, loop.messages); err != nil {
+			return nil, fmt.Errorf("会话日志: %w", err)
+		}
 		pre, err := a.runPreStep(ctx, round, loop.inputs, final, loop.messages)
 		if err != nil {
 			return nil, err

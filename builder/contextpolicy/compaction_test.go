@@ -507,3 +507,33 @@ func TestKeepUserMessagesSkipsSummaryKind(t *testing.T) {
 	span := []llm.Message{llm.UserMessage("任务"), SummaryMessage("旧摘要"), llm.UserMessage("追问")}
 	require.Equal(t, []llm.Message{span[0], span[2]}, KeepUserMessages(span, 1000, lengthEstimate, nil))
 }
+
+// 工具结果之后只跟着用户消息时模型还没读过它：发起它的调用起都保留；没有工具结果时边界不变。
+func TestCompactionKeepsUnreadToolResults(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	old := []llm.Message{llm.UserMessage("旧问题"), {Role: "assistant", Content: strings.Repeat("旧", 120)}, llm.UserMessage("查订单"), {Role: "assistant", Content: "好"}}
+	unread := []llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}},
+		{Role: "tool", ToolCallID: "a", Content: strings.Repeat("据", 60)},
+		{Role: "tool", ToolCallID: "b", Content: "订单号A42"},
+		llm.UserMessage("[工具附加上下文]"), llm.UserMessage("顺便查运费"),
+	}
+	in := append(append([]llm.Message{}, old...), unread...)
+
+	out, err := c.Reduce(context.Background(), in, 1)
+	require.NoError(t, err)
+	require.True(t, IsSummary(out[0]))
+	require.Equal(t, unread, out[len(out)-len(unread):])
+
+	out, changed, err := c.Recover(context.Background(), in)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, unread, out[len(out)-len(unread):])
+
+	out, changed, err = c.Recover(context.Background(), append(append([]llm.Message{}, old...), llm.UserMessage("新问题")))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, llm.UserMessage("新问题"), out[len(out)-1])
+	require.NotContains(t, out, old[3], "没有未读结果时只保留最后一条")
+}

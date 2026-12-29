@@ -211,8 +211,9 @@ func (c *Compaction) summaryBody(content string) string {
 func (c *Compaction) Identity() string { return c.identity }
 
 // Reduce compacts the conversation when it exceeds MaxTokens; inputs is the
-// number of inputs newly received this step at the end, and those messages are
-// always kept verbatim.
+// number of inputs newly received this step at the end. Those messages are
+// always kept verbatim, as are tool results the model has not read yet (results
+// followed only by user messages) together with the calls that produced them.
 func (c *Compaction) Reduce(ctx context.Context, messages []llm.Message, inputs int) ([]llm.Message, error) {
 	if c.config.MaxTokens == 0 || c.estimate(messages) <= c.config.MaxTokens {
 		return messages, nil
@@ -221,7 +222,8 @@ func (c *Compaction) Reduce(ctx context.Context, messages []llm.Message, inputs 
 	return out, err
 }
 
-// Recover compacts, keeping only the most recent exchange, when a request has
+// Recover compacts, keeping only the most recent exchange (including tool
+// results the model has not read yet), when a request has
 // already exceeded the context; changed is false when there is nothing to
 // compact.
 func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out []llm.Message, changed bool, err error) {
@@ -229,13 +231,13 @@ func (c *Compaction) Recover(ctx context.Context, messages []llm.Message) (out [
 }
 
 // compact 把 system 之后、保留区之前的消息替换为一条摘要。保留区从非 tool 消息开始，不拆开 assistant 的工具调用与其结果；
-// 末尾 inputs 条消息（至少一条）总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
+// 末尾 inputs 条消息（至少一条）与模型尚未读过的工具结果总在保留区内。区间里只有旧摘要与原样保留的消息时原样返回。
 func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs, keep int) ([]llm.Message, bool, error) {
 	head := 0
 	if len(messages) > 0 && messages[0].Role == constants.RoleSystem {
 		head = 1
 	}
-	limit := len(messages) - max(inputs, 1)
+	limit := unreadStart(messages, head, len(messages)-max(inputs, 1))
 	cut, tail := -1, c.estimate(messages[max(limit, 0):])
 	for i := limit; i > head; i-- {
 		if i < limit {
@@ -293,6 +295,22 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 	out = append(out, anchors...)
 	out = append(out, kept...)
 	return append(out, messages[cut:]...), true, nil
+}
+
+// unreadStart 把保留区起点 limit 提前到尚未读过的工具调用：limit 之前只隔着用户消息（Steer、工具附加上下文）就是工具结果时，
+// 模型还没有在这些结果之后回答过，返回发起它们的 assistant 的位置；否则返回 limit。
+func unreadStart(messages []llm.Message, head, limit int) int {
+	i := limit - 1
+	for i >= head && messages[i].Role == constants.RoleUser {
+		i--
+	}
+	if i < head || messages[i].Role != constants.RoleTool {
+		return limit
+	}
+	for i >= head && messages[i].Role == constants.RoleTool {
+		i--
+	}
+	return max(i, head)
 }
 
 // summarize 请求摘要模型；没有模型时返回省略说明。要求摘要不超过 KeepTokens/2：

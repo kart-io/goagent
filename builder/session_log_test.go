@@ -73,7 +73,8 @@ func TestSessionLogRebuildsRequests(t *testing.T) {
 	require.Equal(t, []string{
 		constants.SessionEventSchema, constants.SessionEventTurnStart, constants.SessionEventSystemMessage, constants.SessionEventToolDefinitions, constants.SessionEventUserMessage,
 		constants.SessionEventAssistantMessage, constants.SessionEventToolResult,
-		// 第三步前的压缩连同第二次调用及其结果一起记为改写。
+		// 第二次调用及其结果在第三步的 PreStep 之前先记原文，随后的压缩记为改写。
+		constants.SessionEventAssistantMessage, constants.SessionEventToolResult,
 		constants.SessionEventHistoryRewrite, constants.SessionEventAssistantMessage, constants.SessionEventTurnEnd,
 	}, eventTypes(events))
 
