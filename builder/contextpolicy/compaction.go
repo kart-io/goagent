@@ -286,6 +286,8 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		}
 		summary = c.omitted(span, err)
 	}
+	// 读回摘要时以第一个附注标记为界，正文（模型输出、工具错误原文）自带标记时先拆开，否则其后的内容在下次压缩时丢失。
+	summary = breakMarkers(summary, c.annotationMark())
 	if c.config.Annotate != nil {
 		if note := c.config.Annotate(ctx, span); note != "" {
 			summary += c.annotationMark() + note

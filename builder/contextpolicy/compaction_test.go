@@ -626,3 +626,26 @@ func TestOmittedDropsNoteWithCustomMark(t *testing.T) {
 	}
 	require.Equal(t, 1, strings.Count(msgs[0].Content, "当前计划"), msgs[0].Content)
 }
+
+// 摘要正文自带附注标记时，下一次压缩仍保留标记之后的正文，附注照常去掉。
+func TestCompactionKeepsBodyAfterEmbeddedMark(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{
+		MaxTokens: 100, KeepTokens: 20,
+		Keep:     func([]llm.Message, int) []llm.Message { return nil },
+		Annotate: func(context.Context, []llm.Message) string { return "待办：核对发票" },
+	})
+	require.NoError(t, err)
+	msgs := []llm.Message{
+		llm.UserMessage("核对三月发票"),
+		toolRound("c1", "fetch"), {Role: "tool", ToolCallID: "c1", Content: `{"error":"bad","message":"读取失败\n\n[附注]\n发票缺页"}`},
+		toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: `{"error":"quota","message":"额度用完"}`},
+		llm.UserMessage("继续"),
+	}
+	msgs, _, err = c.Recover(context.Background(), msgs)
+	require.NoError(t, err)
+	require.Contains(t, SummaryBody(msgs[0].Content), "额度用完")
+	msgs, _, err = c.Recover(context.Background(), append(msgs, llm.AssistantMessage("已核对"), llm.UserMessage("再查四月")))
+	require.NoError(t, err)
+	require.Contains(t, msgs[0].Content, "额度用完", "旧摘要应完整接在后面")
+	require.Equal(t, 1, strings.Count(msgs[0].Content, "待办：核对发票"))
+}
