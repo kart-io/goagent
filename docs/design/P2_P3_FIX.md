@@ -44,4 +44,34 @@
 
 ## 4. 结果
 
-各组完成后在此记录：编号、改法、需拍板或推迟的条目。
+逐条的编号、改法、提交与修复前的失败证据见 `docs/reviews/p2-p3-fix/<组>.md`。
+
+| 组 | 条数 | 已修 | 改文档 | 已被前批修掉 | 部分修复 | 推迟 |
+|---|---|---|---|---|---|---|
+| [ci](../reviews/p2-p3-fix/ci.md) | 21 | 19 | 1 | 1 | 0 | 0 |
+| [core](../reviews/p2-p3-fix/core.md) | 35 | 33 | 2 | 0 | 0 | 0 |
+| [tools](../reviews/p2-p3-fix/tools.md) | 36 | 32 | 3 | 0 | 0 | 1 |
+| [llm](../reviews/p2-p3-fix/llm.md) | 35 | 28 | 5 | 0 | 0 | 2 |
+| [harness](../reviews/p2-p3-fix/harness.md) | 41 | 39 | 2 | 0 | 0 | 0 |
+| [agents](../reviews/p2-p3-fix/agents.md) | 38 | 31 | 2 | 1 | 1 | 3 |
+| [builder](../reviews/p2-p3-fix/builder.md) | 23 | 19 | 2 | 0 | 0 | 2 |
+| [memory](../reviews/p2-p3-fix/memory.md) | 27 | 25 | 2 | 0 | 0 | 0 |
+| [management](../reviews/p2-p3-fix/management.md) | 26 | 25 | 1 | 0 | 0 | 0 |
+| [support](../reviews/p2-p3-fix/support.md) | 51 | 47 | 3 | 0 | 0 | 1 |
+| 合计 | 333 | 298 | 23 | 2 | 1 | 9 |
+
+合计比标题的 330 条多 3 条：标题按 `BUG_HUNT_R2_REPORT.md` 的汇总数，本表按各组合并两轮分报告后的实际条目计，差异未逐条追溯。
+
+推迟与部分修复的条目：
+
+| 编号 | 未改的原因 | 建议 |
+|---|---|---|
+| `llm-r2-02` | 改持久缓存键 | 仅在配置了非零默认值时把摘要追加进 `CacheIdentity` |
+| `llm-r2-06` | 改安全默认值 | 用 `option.WithoutEnvironmentDefaults()`，先确认影响范围 |
+| `tools-12`、`interfaces-01`（`interfaces-r2-02`） | 改安全默认值；两条是同一个决定 | 未登记工具自报中危时不采信，按高危处理（agents 组建议保留实现、只改 godoc，需统一） |
+| `mcp-03` | 换键会使在途运行重发远端调用 | 先保持文档限制 |
+| `mcp-r2-01` | 须改等待的失效规则 | 身份不符时不作废等待 |
+| `multiagent-r2-03`（部分修复） | 改默认会话会影响共享空间写入判断 | 保持由宿主声明 |
+| `builder-07`、`builder-r2-06` | 改哈希输入或持久记录 | 与下次持久格式变更一起做 |
+| `observability-r2-02` | 删除监控标签 | 删除 `llm.tokens`、`memory.size`、`chain.steps`，另加 token 计数器 |
+| `execution-r2-02`（已改文档） | 根因须改 `interfaces`、`memory` 公开接口 | 回退通知带上界 |
