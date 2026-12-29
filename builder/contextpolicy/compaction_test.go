@@ -639,7 +639,7 @@ func TestCompactionKeepsBodyAfterEmbeddedMark(t *testing.T) {
 		llm.UserMessage("核对三月发票"),
 		toolRound("c1", "fetch"), {Role: "tool", ToolCallID: "c1", Content: `{"error":"bad","message":"读取失败\n\n[附注]\n发票缺页"}`},
 		toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: `{"error":"quota","message":"额度用完"}`},
-		llm.UserMessage("继续"),
+		llm.AssistantMessage("两次读取都失败"), llm.UserMessage("继续"),
 	}
 	msgs, _, err = c.Recover(context.Background(), msgs)
 	require.NoError(t, err)
