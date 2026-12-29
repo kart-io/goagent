@@ -147,3 +147,13 @@ func TestTruncateErrorKeepsValidUTF8(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestGenerateReportsOversizedResponse(t *testing.T) {
+	reply := `{"data":[{"b64_json":"` + strings.Repeat("A", MaxResponseBytes) + `"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) }))
+	defer srv.Close()
+	_, err := Generate(context.Background(), "openai", Config{APIBase: srv.URL, APIKey: "k"}, Request{Prompt: "一只猫"})
+	if err == nil || !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("err=%v", err)
+	}
+}

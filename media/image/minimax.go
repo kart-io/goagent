@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -80,7 +79,7 @@ func (MiniMaxProvider) Generate(ctx context.Context, cfg Config, req Request) ([
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	respBody, err := readResponse(resp)
 	if err != nil {
 		return nil, err
 	}

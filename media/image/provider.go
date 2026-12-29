@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +15,8 @@ import (
 )
 
 const (
-	// MaxResponseBytes caps upstream response reads to guard memory.
+	// MaxResponseBytes caps upstream response reads to guard memory; a larger
+	// successful response is an error.
 	MaxResponseBytes = 40 << 20
 	// MaxErrorBytes truncates non-200 upstream error bodies.
 	MaxErrorBytes = 512
@@ -104,6 +106,19 @@ func Generate(ctx context.Context, providerName string, cfg Config, req Request)
 		req.Count = 1
 	}
 	return p.Generate(ctx, cfg, req)
+}
+
+// readResponse 读取响应正文；成功响应超过上限时明确报错，不把截断的正文交给 JSON 解析。
+// 失败响应只取上限以内的部分，供拼错误信息。
+func readResponse(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > MaxResponseBytes && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("生图响应超过 %d 字节上限", MaxResponseBytes)
+	}
+	return body, nil
 }
 
 // TruncateError trims and bounds upstream HTTP error payloads, cutting at a

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -110,7 +109,7 @@ func generateGeminiImages(ctx context.Context, cfg Config, endpoint string, body
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	respBody, err := readResponse(resp)
 	if err != nil {
 		return nil, err
 	}
