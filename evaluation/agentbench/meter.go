@@ -48,9 +48,18 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// 统一模型和生成预算，调用方提示词与工具协议保留原样。
 	body["model"] = m.Budget.Model
-	body["max_tokens"] = m.Budget.MaxOutputTokens
-	delete(body, "max_completion_tokens")
-	body["temperature"] = m.Budget.Temperature
+	if body["max_completion_tokens"] != nil {
+		// 推理模型只接受 max_completion_tokens，且拒绝 temperature：保留调用方的字段，不补写它没发的温度。
+		body["max_completion_tokens"] = m.Budget.MaxOutputTokens
+		delete(body, "max_tokens")
+		if body["temperature"] != nil {
+			body["temperature"] = m.Budget.Temperature
+		}
+	} else {
+		body["max_tokens"] = m.Budget.MaxOutputTokens
+		delete(body, "max_completion_tokens")
+		body["temperature"] = m.Budget.Temperature
+	}
 	if body["stream"] == true {
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
