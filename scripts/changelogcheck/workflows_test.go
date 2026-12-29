@@ -228,3 +228,35 @@ func TestReleaseNotesRewriteOnlyMarkdownLinks(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// 一次推送多个提交时，须检查整次推送新增的版本段，而不只是最后一个提交。
+func TestCIArchiveCheckCoversWholePush(t *testing.T) {
+	r := newWorkflowRepo(t)
+	script, err := os.ReadFile("../check_changelog_archive.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(r.dir, "CHANGELOG.md")
+	r.write(filepath.Join(r.dir, "scripts/check_changelog_archive.sh"), string(script))
+	r.write(log, "## [Unreleased]\n\n- 修正订单查询\n")
+	r.commit("发版")
+	r.git("tag", "v0.2.0")
+	before := r.git("rev-parse", "HEAD")
+	r.write(log, "## [Unreleased]\n\n## [0.2.0] - 2026-12-29\n\n- 修正订单查询\n- 发版后才合并的条目\n")
+	r.commit("归档")
+	run := func(before string) error {
+		_, _, err := r.step("ci.yml", "lint", "Check CHANGELOG archive", "BEFORE="+before)
+		return err
+	}
+	if run("") == nil {
+		t.Fatal("PR 须与第一父提交比较")
+	}
+	r.commit("无关改动")
+	if run(before) == nil {
+		t.Fatal("漏检同一次推送中较早的提交")
+	}
+	// 新分支的 before 全零，强推后的 before 可能不在本地：退回第一父提交。
+	if err := run(strings.Repeat("0", 40)); err != nil {
+		t.Fatalf("before 不可用时应退回 HEAD^1：%v", err)
+	}
+}
