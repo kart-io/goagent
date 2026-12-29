@@ -1,0 +1,173 @@
+package changelogcheck_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kart-io/goagent/codec/yaml"
+)
+
+type workflowStep struct {
+	Name string `json:"name"`
+	If   string `json:"if"`
+	Run  string `json:"run"`
+}
+
+type workflow struct {
+	Concurrency struct {
+		Group string `json:"group"`
+		Queue string `json:"queue"`
+	} `json:"concurrency"`
+	Jobs map[string]struct {
+		Steps []workflowStep `json:"steps"`
+	} `json:"jobs"`
+}
+
+func loadWorkflow(t *testing.T, name string) workflow {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../.github/workflows", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w workflow
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func findStep(t *testing.T, file, job, name string) workflowStep {
+	t.Helper()
+	for _, s := range loadWorkflow(t, file).Jobs[job].Steps {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("%s 的 %s 作业没有步骤 %q", file, job, name)
+	return workflowStep{}
+}
+
+// workflowRepo 在临时仓库里按 Actions 的默认 shell（bash -e）执行工作流步骤，远端是本地裸仓库。
+type workflowRepo struct {
+	*releaseFixture
+	bin string
+}
+
+func newWorkflowRepo(t *testing.T) *workflowRepo {
+	t.Helper()
+	root := t.TempDir()
+	r := &workflowRepo{bin: filepath.Join(root, "bin")}
+	r.releaseFixture = &releaseFixture{t: t, origin: filepath.Join(root, "origin.git"), dir: filepath.Join(root, "work")}
+	r.env = append(os.Environ(),
+		"PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=发布者", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=发布者", "GIT_COMMITTER_EMAIL=t@example.invalid",
+		"GITHUB_REPOSITORY=kart-io/goagent", "REPO=kart-io/goagent")
+	r.write(filepath.Join(r.dir, "go.mod"), "module github.com/kart-io/goagent\n\ngo 1.27.0\n")
+	r.write(filepath.Join(r.dir, "CHANGELOG.md"), "## [Unreleased]\n")
+	r.git("init", "-q", "-b", "master")
+	r.commit("首个提交")
+	r.git("init", "-q", "--bare", r.origin)
+	r.git("remote", "add", "origin", r.origin)
+	r.git("push", "-q", "origin", "master")
+	return r
+}
+
+func (r *workflowRepo) commit(message string) {
+	r.t.Helper()
+	r.git("add", "-A")
+	r.git("commit", "-q", "--allow-empty", "-m", message)
+}
+
+// step 执行一个步骤，返回它写入 GITHUB_OUTPUT 的键值、合并输出与错误。
+func (r *workflowRepo) step(file, job, name string, env ...string) (map[string]string, string, error) {
+	r.t.Helper()
+	output := filepath.Join(r.t.TempDir(), "output")
+	r.write(output, "")
+	cmd := exec.Command("bash", "-e", "-c", findStep(r.t, file, job, name).Run)
+	cmd.Dir = r.dir
+	cmd.Env = append(append(append([]string{}, r.env...), "GITHUB_OUTPUT="+output, "GITHUB_STEP_SUMMARY="+output+".md"), env...)
+	log, err := cmd.CombinedOutput()
+	data, readErr := os.ReadFile(output)
+	if readErr != nil {
+		r.t.Fatal(readErr)
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			values[k] = v
+		}
+	}
+	return values, string(log), err
+}
+
+func (r *workflowRepo) nextVersion(manual string) (map[string]string, string, error) {
+	r.t.Helper()
+	const file, job = "auto-tag.yml", "auto-tag"
+	tags, log, err := r.step(file, job, "Get latest tag")
+	if err != nil {
+		r.t.Fatalf("%v\n%s", err, log)
+	}
+	bump, log, err := r.step(file, job, "Analyze commits since last tag", "LATEST_TAG="+tags["latest_tag"])
+	if err != nil {
+		r.t.Fatalf("%v\n%s", err, log)
+	}
+	return r.step(file, job, "Calculate new version", "LATEST_TAG="+tags["latest_tag"], "EXISTING_TAG="+tags["existing_tag"],
+		"RELEASED_BY="+tags["released_by"], "AUTO_BUMP="+bump["bump_type"], "MANUAL_BUMP="+manual)
+}
+
+func TestAutoTagVersion(t *testing.T) {
+	cases := []struct {
+		name, from, commit, manual string
+		changelog, gomod           string // 随提交写入的内容；空表示不改
+		wantTag, wantBump, wantErr string
+	}{
+		{name: "修复按 patch", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", wantTag: "v0.3.2", wantBump: "patch"},
+		{name: "中文破坏性变更标题", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", changelog: "### 破坏性变更（`memory`）：改召回顺序\n", wantTag: "v0.4.0", wantBump: "minor"},
+		{name: "0.x 的感叹号标题", from: "v0.3.1", commit: "feat(memory)!: 改召回接口", wantTag: "v0.4.0", wantBump: "minor"},
+		{name: "手动指定类型", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "minor", wantTag: "v0.4.0", wantBump: "minor"},
+		{name: "手动进入 v1", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "major", wantTag: "v1.0.0", wantBump: "major"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWorkflowRepo(t)
+			r.git("tag", tc.from)
+			if tc.changelog != "" {
+				r.write(filepath.Join(r.dir, "CHANGELOG.md"), "## [Unreleased]\n\n"+tc.changelog)
+			}
+			if tc.gomod != "" {
+				r.write(filepath.Join(r.dir, "go.mod"), tc.gomod)
+			}
+			r.commit(tc.commit)
+			got, log, err := r.nextVersion(tc.manual)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(log, tc.wantErr) || got["new_tag"] != "" {
+					t.Fatalf("应因 %q 失败：%v %v\n%s", tc.wantErr, got, err, log)
+				}
+				return
+			}
+			if err != nil || got["new_tag"] != tc.wantTag || got["bump_type"] != tc.wantBump {
+				t.Fatalf("want %s/%s, got %v, err=%v\n%s", tc.wantTag, tc.wantBump, got, err, log)
+			}
+		})
+	}
+}
+
+// 只重跑失败作业时不经过 gate；提交已随更高版本发布的，不能再打更低的版本。
+func TestAutoTagRerunSkipsCommitReleasedLater(t *testing.T) {
+	r := newWorkflowRepo(t)
+	r.git("tag", "v0.3.0")
+	r.commit("fix(memory): 修正召回顺序")
+	older := r.git("rev-parse", "HEAD")
+	r.commit("feat(tools): 新增订单查询")
+	r.git("tag", "v0.4.0")
+	r.git("checkout", "-q", older)
+	got, log, err := r.nextVersion("")
+	if err != nil || got["should_release"] != "false" || got["new_tag"] != "" {
+		t.Fatalf("不应再发版：%v, err=%v\n%s", got, err, log)
+	}
+}

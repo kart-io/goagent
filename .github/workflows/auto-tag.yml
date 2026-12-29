@@ -208,6 +208,7 @@ jobs:
           if [ -n "$EXISTING_TAG" ]; then
             echo "提交已有 tag $EXISTING_TAG，只补派发与归档"
             echo "new_tag=$EXISTING_TAG" >> $GITHUB_OUTPUT
+            echo "bump_type=沿用已有 tag" >> $GITHUB_OUTPUT
             echo "should_release=true" >> $GITHUB_OUTPUT
             exit 0
           fi
@@ -282,6 +283,7 @@ jobs:
 
           echo "New version: $new_tag"
           echo "new_tag=$new_tag" >> $GITHUB_OUTPUT
+          echo "bump_type=$bump_type" >> $GITHUB_OUTPUT
           echo "should_release=true" >> $GITHUB_OUTPUT
 
       - name: Generate changelog
@@ -413,7 +415,7 @@ jobs:
         env:
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
           LATEST_TAG: ${{ steps.get-latest-tag.outputs.latest_tag }}
-          BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
+          BUMP: ${{ steps.calc-version.outputs.bump_type }}
           REPO: ${{ github.repository }}
           CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |
