@@ -342,13 +342,28 @@ func (c *SimpleCache) remove(key, value interface{}) {
 // evict 在条目数超过上限时先回收过期条目，仍超出则淘汰除 keep 外的条目。
 func (c *SimpleCache) evict(keep string) {
 	c.cleanupExpired()
-	c.data.Range(func(key, value interface{}) bool {
+	c.data.Range(func(key, _ interface{}) bool {
 		if c.size.Load() <= c.maxEntries {
 			return false
 		}
 		if key != keep {
-			c.remove(key, value)
+			c.evictOne(key.(string))
 		}
 		return true
 	})
+}
+
+// evictOne 在锁内核对仍超过上限后删除 key 的当前条目。按键而不是按遍历读到的旧条目删除：该键被并发覆盖后仍要淘汰，
+// 覆盖写不再检查上限，放过它会一直超限；锁内核对使并发的淘汰者不会多删。
+func (c *SimpleCache) evictOne(key string) {
+	c.tagMu.Lock()
+	defer c.tagMu.Unlock()
+
+	if c.size.Load() <= c.maxEntries {
+		return
+	}
+	if v, ok := c.data.LoadAndDelete(key); ok {
+		c.size.Add(-1)
+		c.untag(key, v.(*cacheEntry).tags)
+	}
 }
