@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 变更（`management`）：停下的任务有核对出口，已知结果不再因日志写失败而作废
+
+- **没有 `Operations` 的 attention 可以核对续跑**：核对记录的 `OperationRefs` 与 `Task.Operations` 都为空时视为一致，任务继续执行。此前只能取消。仍未决的写工具不会重跑，而是列入 `Task.Operations` 再次停在 attention；模型请求与 `mcp/call` 中断的任务会再次停在 attention，仍只能取消。
+- **结果信封持续写不进时照常提交结果**：暂时性写失败超过 `PersistTimeout` 后，任务以真实结果结束，`ResultRef` 为空，原因经 `Config.Report("outcome", err)` 上报。此前停在 attention（`outcome_unconfirmed`）；权限错误等不可重试的失败仍是如此。
+- **待恢复任务可以直接取消**：续跑命令因权限、Agent 停用或缺少实现而阻塞时，取消立即生效。此前一直等到宿主处理该命令。
+- **核对续跑会重开未采纳的审批**：任务回到已决定但尚未采纳的审批点时，审批回到 `pending`，可重新决定。
+- **`TaskView` 新增 `resume_accepted`**（A2A `metadata.goagent`、MCP structuredContent）：已有回答在等待处理时为 true，调用方不要重复提交。
+
+升级须知：
+
+- 依赖 `ResultRef` 的宿主须处理成功任务的 `ResultRef` 为空的情况，此时读取 `Task.Result`。
+- 自定义 `Reconciler` 可能收到 `OperationRefs` 为空的核对记录，须自行确认能否继续。
+
+### 修复（CI）
+
+- **自动打标签识别标题不合约定格式的提交**：合并提交与中文标题按它新增的更新日志条目判定版本级别。此前这类提交不触发发版。
+
 ## [0.88.0] - 2026-12-29
 
 ### 破坏性变更（`core`、`builder`、`multiagent`、`workflow`）：执行完成后才取消，不再丢弃结果

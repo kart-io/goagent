@@ -810,6 +810,23 @@ func (w *Worker) persistOutcome(ctx context.Context, j durable.Store, t Task, v 
 	}
 }
 
+// settleOutcome 保存结果信封。执行已经结束、结果已知，存储暂时写不进时上报原因，
+// 仍以该结果提交任务，此时 t.ResultRef 为空；重试不会好转的错误说明日志不可信，停在 attention。
+func (w *Worker) settleOutcome(ctx context.Context, j durable.Store, t *Task, v Version, result *RunResult) error {
+	err := w.persistOutcome(ctx, j, *t, v, *result)
+	switch {
+	case err == nil:
+		t.ResultRef = outcomeID(*t)
+	case dependencyRetryable(err):
+		w.report("outcome", err)
+	default:
+		result.Outcome = "attention"
+		result.ErrorKind = "outcome_unconfirmed"
+		return err
+	}
+	return nil
+}
+
 // dependencyRetryable 报告依赖失败能否靠重试恢复。未分类的 I/O 错误按暂时故障处理；
 // 权限、内容损坏与归属冲突重试不会好转。
 func dependencyRetryable(err error) bool {
@@ -918,6 +935,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	loadCancel()
 	if err == nil && (cached.Outcome == "completed" || cached.Outcome == "failed" || cached.Outcome == "canceled") {
 		result = cached
+		t.ResultRef = outcomeID(t)
 		return
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -998,7 +1016,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	inspected = true
 	if evidence.State == "completed" {
 		result = evidence.Result
-		runErr = w.confirmOutcome(ctx, j, t, v, &result)
+		runErr = w.confirmOutcome(ctx, j, &t, v, &result)
 		return
 	}
 	if evidence.State != "absent" && evidence.State != "waiting" && (c.ReconciliationRef == "" || t.CancelRequested) {
@@ -1045,7 +1063,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		}
 		if evidence.State == "completed" {
 			result = evidence.Result
-			runErr = w.confirmOutcome(ctx, j, t, v, &result)
+			runErr = w.confirmOutcome(ctx, j, &t, v, &result)
 			return
 		}
 	}
@@ -1106,9 +1124,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
 	if result.Outcome != "interrupted" {
-		if e := w.persistOutcome(ctx, j, t, v, result); e != nil {
-			result.Outcome = "attention"
-			result.ErrorKind = "outcome_unconfirmed"
+		if e := w.settleOutcome(ctx, j, &t, v, &result); e != nil {
 			runErr = e
 		}
 	}
@@ -1131,7 +1147,7 @@ func (w *Worker) cleanup(ctx context.Context, fn func(context.Context) error) (e
 	return fn(ctx)
 }
 
-func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v Version, result *RunResult) error {
+func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t *Task, v Version, result *RunResult) error {
 	if result.Outcome != "completed" || !json.Valid(result.Output) {
 		result.Outcome = "attention"
 		result.ErrorKind = "invalid_completion_evidence"
@@ -1145,12 +1161,7 @@ func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v 
 	if result.FinishedAt.IsZero() {
 		result.FinishedAt = w.s.cfg.Now().UTC()
 	}
-	if e := w.persistOutcome(ctx, j, t, v, *result); e != nil {
-		result.Outcome = "attention"
-		result.ErrorKind = "outcome_unconfirmed"
-		return e
-	}
-	return nil
+	return w.settleOutcome(ctx, j, t, v, result)
 }
 
 func WaitPoints(waits []*durable.WaitError) []WaitPoint {
@@ -1203,7 +1214,8 @@ func (w *Worker) reopenApproval(ctx context.Context, tx Tx, c Command, ap Approv
 		if err != nil {
 			return err
 		}
-		if cmd.State != "conflict" {
+		// 审批续跑已执行、任务随后停在 attention 时，核对续跑又停在这里说明决定没有被采纳。
+		if cmd.State != "conflict" && (c.ReconciliationRef == "" || cmd.State != "applied") {
 			return nil
 		}
 	}
@@ -1250,7 +1262,7 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 		case "completed":
 			t.State = Succeeded
 			t.Result = result.Output
-			t.ResultRef = outcomeID(t)
+			t.ResultRef = original.ResultRef
 			t.Waits = nil
 		case "waiting":
 			if len(result.Waits) == 0 {

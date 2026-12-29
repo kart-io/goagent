@@ -261,6 +261,8 @@ type TaskView struct {
 	ErrorKind string          `json:"error_kind,omitempty"`
 	Waits     []Wait          `json:"waits,omitempty"`
 	Approvals []ApprovalView  `json:"approvals,omitempty"`
+	// ResumeAccepted 表示已接纳的回答尚未处理完，它所回答的等待点仍会列出，不要重复提交；只由 Describe 填充。
+	ResumeAccepted bool `json:"resume_accepted,omitempty"`
 }
 type ApprovalView struct {
 	ID       string `json:"id"`
@@ -270,8 +272,12 @@ type ApprovalView struct {
 
 func (s *Service) Describe(ctx context.Context, a mg.Actor, t mg.Task) (TaskView, error) {
 	v := View(t)
-	if t.State != mg.WaitingApproval {
+	if t.State != mg.WaitingInput && t.State != mg.WaitingApproval {
 		return v, nil
+	}
+	var err error
+	if v.ResumeAccepted, _, err = s.Management.AcceptedResume(ctx, a, t.ID); err != nil || t.State != mg.WaitingApproval {
+		return v, err
 	}
 	q := mg.Query{TaskID: t.ID, Statuses: []string{"pending"}}
 	for {

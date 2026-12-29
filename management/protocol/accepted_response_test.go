@@ -111,10 +111,13 @@ func TestResponseBlockedByHostIsAccepted(t *testing.T) {
 	out, err := e.a2a.SendMessage(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, api.TaskStateInputRequired, out.(*api.Task).Status.State)
+	require.False(t, v.ResumeAccepted, "还没有回答")
+	require.True(t, view(t, out.(*api.Task).Metadata["goagent"]).ResumeAccepted, "调用方要能看出回答已接纳")
 
 	res := call(t, ctx, e.mcp, "task_wait", map[string]any{"task_id": v.ID})
 	require.False(t, res.NeedsInput())
 	require.Equal(t, mg.WaitingInput, view(t, res.StructuredContent).State)
+	require.True(t, view(t, res.StructuredContent).ResumeAccepted)
 
 	setEnabled("启用", true)
 	require.Eventually(t, func() bool {
