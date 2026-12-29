@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,6 +95,21 @@ func TestLeaseLossSurfacesFromRunnerAndDo(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrLeaseLost)
 		require.Zero(t, calls)
+	})
+
+	t.Run("Runner/保存执行意图后丢失则不执行步骤", func(t *testing.T) {
+		revocable := newRevocableStore(t)
+		steps := 0
+		r := &Runner{Version: "v1", Store: revocable, Steps: []Step{{Name: "扣款", Run: func(context.Context, StepInput) (json.RawMessage, error) {
+			steps++
+			return nil, errors.New("网络断开")
+		}}}}
+		_, err := r.Run(context.Background(), "run", nil, "")
+		require.ErrorContains(t, err, "网络断开")
+		r.Store = &revokeOnSave{revocable}
+		_, err = r.Run(context.Background(), "run", nil, "")
+		require.ErrorIs(t, err, ErrLeaseLost)
+		require.Equal(t, 1, steps, "保存意图期间丢了租约就不能再执行步骤")
 	})
 
 	t.Run("Runner/调用方取消不算丢失租约", func(t *testing.T) {

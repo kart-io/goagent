@@ -272,6 +272,10 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
 			return snapshot, err
 		}
+		// 保存意图期间丢了租约就不能再执行副作用，与 Do 一致。
+		if errors.Is(context.Cause(ctx), ErrLeaseLost) {
+			return snapshot, context.Cause(ctx)
+		}
 		output, e := step.Run(WithJournal(WithExecutionKey(ctx, snapshot.Key), r.Store), StepInput{Data: append(json.RawMessage(nil), snapshot.Data...), Key: snapshot.Key})
 		if e != nil {
 			return snapshot, e
