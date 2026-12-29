@@ -1,6 +1,7 @@
 package contextpolicy
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ type summaryModel struct {
 	reply    string
 	err      error
 	failures int
+	finish   string // 空表示 stop
 	requests []*llm.CompletionRequest
 }
 
@@ -29,7 +31,7 @@ func (m *summaryModel) CompleteStream(_ context.Context, req *llm.CompletionRequ
 	}
 	ch := make(chan *llm.StreamChunk, 2)
 	ch <- &llm.StreamChunk{Delta: m.reply, Content: m.reply}
-	ch <- &llm.StreamChunk{Done: true, Content: m.reply, FinishReason: "stop"}
+	ch <- &llm.StreamChunk{Done: true, Content: m.reply, FinishReason: cmp.Or(m.finish, constants.FinishReasonStop)}
 	close(ch)
 	return ch, nil
 }
@@ -536,4 +538,21 @@ func TestCompactionKeepsUnreadToolResults(t *testing.T) {
 	require.True(t, changed)
 	require.Equal(t, llm.UserMessage("新问题"), out[len(out)-1])
 	require.NotContains(t, out, old[3], "没有未读结果时只保留最后一条")
+}
+
+// 被长度上限截断或被内容策略拦截的摘要不完整，不能替换原文，按摘要失败写省略说明，且不重试。
+func TestCompactionRejectsIncompleteSummary(t *testing.T) {
+	for _, finish := range []string{constants.FinishReasonLength, constants.FinishReasonContentFilter} {
+		t.Run(finish, func(t *testing.T) {
+			model := &summaryModel{reply: "订单已核对，尚未完成的", finish: finish}
+			c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate})
+			require.NoError(t, err)
+			out, changed, err := c.Recover(context.Background(), longConversation())
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Contains(t, out[1].Content, "摘要生成失败")
+			require.NotContains(t, out[1].Content, model.reply)
+			require.Len(t, model.requests, 1)
+		})
+	}
 }
