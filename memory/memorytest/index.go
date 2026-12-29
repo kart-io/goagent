@@ -30,6 +30,10 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) memory.Index) {
 		{"非法命名空间", testIndexInvalidNamespace},
 		{"删除", testIndexDelete},
 		{"空命名空间", testIndexEmptyNamespace},
+		{"先过滤再取k个", testIndexFilterBeforeLimit},
+		{"各命名空间的同ID互不影响", testIndexSameIDAcrossNamespaces},
+		{"命名空间组件含分隔符", testIndexNamespaceSeparator},
+		{"负余弦", testIndexNegativeCosine},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -205,4 +209,56 @@ func testIndexEmptyNamespace(t *testing.T, ctx context.Context, x memory.Index) 
 	hits, err := x.Search(ctx, indexNS, []float32{1, 0}, 5)
 	require.NoError(t, err)
 	require.Empty(t, hits)
+}
+
+// 其他命名空间与其他维度的向量不占用 k 个名额。
+func testIndexFilterBeforeLimit(t *testing.T, ctx context.Context, x memory.Index) {
+	require.NoError(t, x.Upsert(ctx, []string{"t", "bob"}, "a", []float32{1, 0}))
+	upsertAll(t, ctx, x, map[string][]float32{"b": {1, 0, 0}, "c": {1, 1}})
+	hits, err := x.Search(ctx, indexNS, []float32{1, 0}, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"c"}, hitIDs(hits))
+}
+
+// 键在命名空间内唯一：另一命名空间写入或删除同一 ID，不影响本命名空间的向量。
+func testIndexSameIDAcrossNamespaces(t *testing.T, ctx context.Context, x memory.Index) {
+	bob := []string{"t", "bob"}
+	require.NoError(t, x.Upsert(ctx, indexNS, "same", []float32{1, 0}))
+	require.NoError(t, x.Upsert(ctx, bob, "same", []float32{0, 1}))
+	check := func(msg string) {
+		t.Helper()
+		hits, err := x.Search(ctx, indexNS, []float32{1, 0}, 5)
+		require.NoError(t, err)
+		require.Equal(t, []string{"same"}, hitIDs(hits), msg)
+		require.InDelta(t, 1, hits[0].Score, 1e-5, msg)
+	}
+	check("另一命名空间写入之后")
+	require.NoError(t, x.Delete(ctx, bob, "same"))
+	check("另一命名空间删除之后")
+	ids, err := x.IDs(ctx, bob)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+}
+
+// 组件可以含斜杠等字符（只禁止 NUL）：拼接后相同的两个命名空间仍是两个。
+func testIndexNamespaceSeparator(t *testing.T, ctx context.Context, x memory.Index) {
+	for _, joined := range []string{"t/alice", "t:alice", "t.alice", "t,alice"} {
+		ns := []string{joined}
+		require.NoError(t, x.Upsert(ctx, ns, "a", []float32{1, 0}), joined)
+		hits, err := x.Search(ctx, indexNS, []float32{1, 0}, 5)
+		require.NoError(t, err, joined)
+		require.Empty(t, hits, joined)
+		ids, err := x.IDs(ctx, indexNS)
+		require.NoError(t, err, joined)
+		require.Empty(t, ids, joined)
+	}
+}
+
+// 负的相似度照常返回，由调用方决定是否采用。
+func testIndexNegativeCosine(t *testing.T, ctx context.Context, x memory.Index) {
+	require.NoError(t, x.Upsert(ctx, indexNS, "a", []float32{-1, 0}))
+	hits, err := x.Search(ctx, indexNS, []float32{1, 0}, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, hitIDs(hits))
+	require.InDelta(t, -1, hits[0].Score, 1e-5)
 }
