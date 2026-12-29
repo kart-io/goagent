@@ -364,7 +364,7 @@ func (m *Memory) queued(ctx context.Context) ([]queueEntry, error) {
 // ---- 维护（设计 4.3）----
 
 // Maintain 执行不需要模型的维护：清理 retiring（含 RetireGrace 到期后的再次清理）；移除非当前作用域的登记；
-// 处理"索引待清理"登记——先在 state 锁内移除登记再执行 Reindex(false)，期间提交的 Forget 会重新登记；
+// 处理"索引待清理"登记——执行 Reindex(false)，成功且期间没有影响索引的提交时在 state 锁内移除，失败时留给下一轮；
 // 处理擦除登记——调用 OnErase，到期且成功后在 state 锁内移除；
 // 处理压缩登记——基础快照中已删除的内容到 EraseWithin 时压缩并擦除旧槽位，擦除完成后移除；
 // 每 ReindexEvery 轮对有登记的命名空间执行 Reindex(false)，并回收超过 MemoryTombstoneRetention 的墓碑。
@@ -377,7 +377,7 @@ func (m *Memory) Maintain(ctx context.Context) error {
 		return errors.Join(append(errs, err)...)
 	}
 	periodic := m.maintenance.Add(1)%int64(m.cfg.ReindexEvery) == 0
-	reindex := map[string][]string{}
+	reindex, repair := map[string][]string{}, map[string]queueEntry{}
 	for _, e := range entries {
 		scope, err := m.currentScope(ctx, e.Namespace)
 		if err != nil {
@@ -392,13 +392,7 @@ func (m *Memory) Maintain(ctx context.Context) error {
 		case e.Reason == queueDerivations:
 			errs = append(errs, m.settle(ctx, e, hasPendingDerivations))
 		case e.Reason == queueIndex:
-			if m.cfg.Background == nil {
-				if err := m.settle(ctx, e, nil); err != nil {
-					errs = append(errs, err)
-					continue
-				}
-			}
-			reindex[key] = e.Namespace
+			repair[key] = e
 		case e.Reason == queueErase:
 			errs = append(errs, m.maintainErase(ctx, e))
 		case e.Reason == queueCompact:
@@ -406,6 +400,10 @@ func (m *Memory) Maintain(ctx context.Context) error {
 		case periodic:
 			reindex[key] = e.Namespace
 		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(repair)) {
+		delete(reindex, key)
+		errs = append(errs, m.repairIndex(ctx, repair[key]))
 	}
 	for _, key := range slices.Sorted(maps.Keys(reindex)) {
 		errs = append(errs, m.Reindex(WithNamespace(ctx, reindex[key]...), false))

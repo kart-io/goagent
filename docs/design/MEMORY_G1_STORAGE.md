@@ -368,7 +368,7 @@ func (m *Memory) read(ctx, ns []string) (scope string, s state, err error)
 - `Memory.Maintain(ctx)` 执行不需要模型的维护：
   - 清理 retiring。
   - `RetireGrace` 之后再执行一次 `Index.Clear`。
-  - 处理"索引待清理"登记：**先**在 state 锁内移除登记，**再**执行 `Reindex(false)`。这样，Reindex 期间新提交的 Forget 会重新登记，残留不会被漏掉。当前作用域的这类登记与任务登记一样，只能在持有 state 锁时移除。
+  - 处理"索引待清理"登记：**先**执行 `Reindex(false)`，成功后**再**在 state 锁内移除登记；期间有新的遗忘、回退或索引对象变化时保留登记，因此残留不会被漏掉，修补失败或中途崩溃也由下一轮重做。当前作用域的这类登记与任务登记一样，只能在持有 state 锁时移除。
   - 每 `ReindexEvery` 轮，对有登记的命名空间执行 `Reindex(false)`。
 - `Memory.RunMaintenance(ctx, interval, onError)` 循环调用 `Maintain`。
 - `Run`（Worker）每轮先调用 `Maintain`，再处理任务。
@@ -1022,7 +1022,7 @@ export GOAGENT_PGSTORE_DSN='postgres://postgres:test@127.0.0.1:55432/postgres?ss
 - queue 分片：16 个 `memory/queue/<fnv32(命名空间)%16>`，登记为 `{命名空间, 作用域, 原因}`，原因为 `jobs` 或 `index`。登记先无锁 Load，缺失时在分片锁内写入；加锁顺序为 Worker 锁 → state 锁 → 分片锁。
 - `Enqueue`：没有作用域时丢弃；`mutate(expectScope)` 的 `beforeSave` 登记，`fn` 写入任务；遇到 `ErrScopeChanged` 或超过 `MaxStateBytes`（`errStateFull`）时丢弃、计数并返回 nil。`DroppedJobs()` 公开。
 - `Forget` 在配置了 Index 时由 `beforeSave` 登记"索引待清理"。
-- `Maintain`：清理 retiring；逐个登记处理——作用域已不是当前作用域时无锁移除；索引登记先在 state 锁内移除，再 `Reindex(false)`；每 `ReindexEvery`（默认 30）轮对有登记的命名空间执行 `Reindex(false)` 与 `PruneRemoved(MemoryTombstoneRetention)`（24 小时）。`RunMaintenance(ctx, interval, onError)` 循环调用它。
+- `Maintain`：清理 retiring；逐个登记处理——作用域已不是当前作用域时无锁移除；索引登记在 `Reindex(false)` 成功、且期间没有影响索引的提交时才在 state 锁内移除；每 `ReindexEvery`（默认 30）轮对有登记的命名空间执行 `Reindex(false)` 与 `PruneRemoved(MemoryTombstoneRetention)`（24 小时）。`RunMaintenance(ctx, interval, onError)` 循环调用它。
 - Worker（`ProcessPending`）：锁 `memory/worker` → `Maintain` → 逐个任务登记处理。处理前 `LastForgetSeq > TurnSeq` 的任务丢弃。处理中的任务以 `jobBinding{作用域, TurnSeq}` 放入上下文，任务内的每次 `mutate` 在锁内核对作用域与 `LastForgetSeq`，不符时返回 `errScopeChanged` / `errJobStale`，任务记为丢弃。每个任务后保存心跳，失败（如 `ErrLeaseLost`）时结束本轮。没有待处理任务时在 state 锁内移除登记（`settle`）。
 - `Prune` 删除超过 `InvalidRetention` 的 `DoneJobs` 与已结束的 `Jobs`。
 - 调用方：builder 测试、memorytest、memeval（`Configure` 去掉 store 参数）、scripts/memeval。

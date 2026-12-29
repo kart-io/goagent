@@ -283,11 +283,32 @@ func (m *Memory) Reindex(ctx context.Context, force bool) error {
 		return errors.Join(failed...)
 	}
 	if m.cfg.Background != nil {
-		return m.settle(ctx, e, func(t *tx) bool {
-			return t.scalars.LastForgetSeq != s.LastForgetSeq || t.scalars.LastRewindSeq != s.LastRewindSeq || !sameIndexInputs(s, t.working())
-		})
+		return m.settle(ctx, e, indexChangedSince(s))
 	}
 	return nil
+}
+
+// repairIndex 处理索引修补登记 e：Reindex(false) 成功之后才移除登记，失败或中途崩溃时留给下一轮维护；期间有影响索引的提交时也保留。
+func (m *Memory) repairIndex(ctx context.Context, e queueEntry) error {
+	ctx = WithNamespace(ctx, e.Namespace...)
+	if m.cfg.Background != nil {
+		return m.Reindex(ctx, false) // 自行登记与移除
+	}
+	_, s, err := m.read(ctx, e.Namespace)
+	if err != nil {
+		return err
+	}
+	if err := m.Reindex(ctx, false); err != nil {
+		return err
+	}
+	return m.settle(ctx, e, indexChangedSince(s))
+}
+
+// indexChangedSince 返回 settle 的保留条件：s 之后有遗忘、回退或索引对象的变化，本轮修补可能没有覆盖。
+func indexChangedSince(s state) func(*tx) bool {
+	return func(t *tx) bool {
+		return t.scalars.LastForgetSeq != s.LastForgetSeq || t.scalars.LastRewindSeq != s.LastRewindSeq || !sameIndexInputs(s, t.working())
+	}
 }
 
 // 只比较索引采用的版本；预算序号和访问统计不影响本轮修补结算。

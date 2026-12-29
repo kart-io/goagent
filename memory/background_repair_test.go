@@ -231,3 +231,28 @@ func TestBackgroundDeadlineRetainsUsageAfterBufferedDelta(t *testing.T) {
 	require.Equal(t, 8, got.Tokens.TotalTokens)
 	require.Empty(t, stream)
 }
+
+// 维护的索引修补失败一次后登记仍在，索引恢复后由下一轮维护补完；没有配置后台预算时同样如此。
+func TestMaintainKeepsIndexRepairAfterFailure(t *testing.T) {
+	base := NewMemoryIndex()
+	var fail atomic.Bool
+	idx := hookIndex{Index: base, before: func(op string, _ []string, _ string) error {
+		if fail.Load() && op == "delete" {
+			return errors.New("索引不可用")
+		}
+		return nil
+	}}
+	m := durableMemory(t, newHookStore(t), Config{Index: idx, Embedder: bigramEmbedder{}})
+	ctx := WithNamespace(context.Background(), testNS...)
+	_, err := m.Remember(ctx, Record{ID: "x", Content: "用户的身份证号", Importance: 0.5})
+	require.NoError(t, err)
+	fail.Store(true)
+	require.Error(t, m.Forget(ctx, "x"))
+	require.Error(t, m.Maintain(ctx))
+	require.True(t, indexQueued(t, m), "修补失败时保留登记")
+
+	fail.Store(false)
+	require.NoError(t, m.Maintain(ctx))
+	require.Empty(t, indexKeys(base, testNS), "被遗忘记录的向量已删除")
+	require.False(t, indexQueued(t, m))
+}
