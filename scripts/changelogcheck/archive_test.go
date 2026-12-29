@@ -78,3 +78,23 @@ func TestChangelogArchiveCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalizeChangelogExplainsMissingCompareLink(t *testing.T) {
+	script, err := os.ReadFile("../finalize_changelog.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"scripts/finalize_changelog.sh": string(script), "CHANGELOG.md": "## [Unreleased]\n\n- 修正订单查询\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.Command("bash", filepath.Join(dir, "scripts/finalize_changelog.sh"), "v0.2.0", "v0.1.0").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "找不到 [Unreleased] 比较链接") {
+		t.Fatalf("应说明缺少比较链接：%v\n%s", err, out)
+	}
+}

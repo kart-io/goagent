@@ -22,7 +22,7 @@ if [ -z "${body//[[:space:]]/}" ]; then
 	exit 3
 fi
 
-repo_url=$(grep -m1 -oE '^\[Unreleased\]: https://[^ ]+/compare/' "$file" | sed -E 's|^\[Unreleased\]: ||; s|/compare/$||')
+repo_url=$(grep -m1 -oE '^\[Unreleased\]: https://[^ ]+/compare/' "$file" | sed -E 's|^\[Unreleased\]: ||; s|/compare/$||') || true # 无匹配时由下面的检查说明原因
 if [ -z "$repo_url" ]; then
 	echo "找不到 [Unreleased] 比较链接" >&2
 	exit 1
