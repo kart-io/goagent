@@ -4,12 +4,15 @@ package yaml
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 
@@ -44,6 +47,7 @@ func Marshal(v any, opts ...json.Option) ([]byte, error) {
 
 // Unmarshal 把 data 转为 JSON 后按 json 标签解码到 v，opts 作用于 JSON 阶段（配置文件传 json.Strict）。
 // 只有 true、false 是布尔值，y、no、on 等仍是字符串；只接受一个文档，空文档视为未配置并保留 v 的原值。
+// !!binary 解码为文本，内容不是 UTF-8 时报错；[]byte 字段与 JSON 一样直接写 base64 字符串，不要加 !!binary。
 func Unmarshal(data []byte, v any, opts ...json.Option) error {
 	doc, err := yamlToJSON(data)
 	if err != nil {
@@ -72,10 +76,11 @@ func yamlToJSON(data []byte) ([]byte, error) {
 	}
 	var nums exactNumbers
 	// 先处理全部键再处理其余标量：别名作键时取的是目标的原文，而 nums.keep 会改写目标。
-	for _, anchored := range textKeys(&doc) {
-		keepScalarText(anchored, &nums)
+	for _, n := range append(textKeys(&doc), &doc) {
+		if err := keepScalarText(n, &nums); err != nil {
+			return nil, err
+		}
 	}
-	keepScalarText(&doc, &nums)
 	var v any
 	if err := doc.Decode(&v); err != nil {
 		return nil, err
@@ -117,19 +122,27 @@ func textKeys(n *yamlv3.Node) (anchored []*yamlv3.Node) {
 }
 
 // keepScalarText 让隐式识别的时间戳与 float64 表示不了的数字保持原文：解到 any 时 yaml 会把
-// 2026-11-05 转成 time.Time，把数字转成 float64。
-func keepScalarText(n *yamlv3.Node, nums *exactNumbers) {
+// 2026-11-05 转成 time.Time，把数字转成 float64。!!binary 的内容不是 UTF-8 文本时报错，JSON 编码会替换非法字节。
+func keepScalarText(n *yamlv3.Node, nums *exactNumbers) error {
 	if n.Kind == yamlv3.ScalarNode {
 		switch n.ShortTag() {
 		case "!!timestamp":
 			n.Tag = "!!str"
 		case "!!float":
 			nums.keep(n)
+		case "!!binary":
+			// 非法 base64 由 yaml 解码报错。
+			if raw, err := base64.StdEncoding.DecodeString(n.Value); err == nil && !utf8.Valid(raw) {
+				return fmt.Errorf("第 %d 行：!!binary 的内容不是 UTF-8 文本；[]byte 字段请直接写 base64 字符串", n.Line)
+			}
 		}
 	}
 	for _, c := range n.Content {
-		keepScalarText(c, nums)
+		if err := keepScalarText(c, nums); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // exactNumbers 把 float64 会丢精度的数字（超出 uint64 的整数在 yaml 中也按浮点数识别）暂存为带随机前缀的

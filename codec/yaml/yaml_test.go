@@ -148,6 +148,24 @@ func TestUnmarshalRejectsDuplicateKeyThroughAlias(t *testing.T) {
 	}
 }
 
+// !!binary 的内容不是 UTF-8 文本时无法经 JSON 保持原字节，须报错而不是替换成 U+FFFD。
+func TestUnmarshalRejectsNonTextBinary(t *testing.T) {
+	for _, src := range []string{"令牌: !!binary /w==\n", "列表: [!!binary /w==]\n", "甲: &b !!binary /w==\n乙: *b\n"} {
+		var v map[string]any
+		require.ErrorContains(t, Unmarshal([]byte(src), &v), "!!binary", src)
+	}
+	var v map[string]any
+	require.NoError(t, Unmarshal([]byte("说明: !!binary 5a6i5pyN\n"), &v))
+	require.Equal(t, "客服", v["说明"], "UTF-8 文本照常解码")
+	require.Error(t, Unmarshal([]byte("说明: !!binary '***'\n"), &v), "非法 base64 报错")
+
+	var raw struct {
+		Data []byte `json:"data"`
+	}
+	require.NoError(t, Unmarshal([]byte("data: /w==\n"), &raw), "[]byte 字段直接写 base64 文本")
+	require.Equal(t, []byte{0xff}, raw.Data)
+}
+
 // 仿 1:30、12:30:45 的字符串在 YAML 1.1 读取方中是六十进制数。
 func TestMarshalQuotesSexagesimalStrings(t *testing.T) {
 	in := map[string]string{"a": "12:30:45", "b": "1:30", "c": "-1:30.5", "d": "10:99", "e": "网址:80"}
