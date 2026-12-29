@@ -57,6 +57,7 @@ func nativeClients(t *testing.T, opts ...agentllm.ClientOption) map[string]agent
 	return map[string]agentllm.ToolStreamClient{"openai": openaiClient, "deepseek": deepseekClient, "anthropic": anthropicClient, "gemini": geminiClient}
 }
 
+// 拨号超时与调用方的截止时间无关，应当可重试。
 func TestDialTimeoutIsRetryable(t *testing.T) {
 	httpClient := &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: time.Nanosecond}).DialContext}}
 	for name, client := range nativeClients(t, agentllm.WithBaseURL("http://127.0.0.1:9"), agentllm.WithHTTPClient(httpClient)) {
@@ -70,6 +71,7 @@ func TestDialTimeoutIsRetryable(t *testing.T) {
 	}
 }
 
+// 调用方自己的截止时间到期仍按取消处理。
 func TestCallerDeadlineIsNotRetryable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -103,6 +105,7 @@ func TestDeepSeekEmbedRetriesClientTimeout(t *testing.T) {
 	require.EqualValues(t, 2, requests.Load())
 }
 
+// 自定义请求头可能是网关凭据：同主机重定向照常携带，跨主机时不得发出。
 func TestCustomAuthorizationStaysOnConfiguredHost(t *testing.T) {
 	for _, name := range []string{"openai", "deepseek", "anthropic", "gemini"} {
 		for _, sameHost := range []bool{true, false} {
@@ -162,6 +165,7 @@ func TestOpenAIRefusalIsRejected(t *testing.T) {
 	require.Equal(t, 5, last.Usage.TotalTokens)
 }
 
+// 参数可能只写了一半，不能放进无错误的终止块。
 func TestTruncatedToolCallsAreNotReturned(t *testing.T) {
 	for finish, kind := range map[string]agentErrors.Kind{"length": agentErrors.KindInternal, "content_filter": agentErrors.KindRejected} {
 		server := respondingServer(t, "text/event-stream", `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"mock","arguments":"{\"路径\":\"/tmp/a"}}]}}]}`+"\n\n"+
