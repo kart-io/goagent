@@ -221,6 +221,15 @@ func enrichEventFromContext(ctx context.Context, e *Event) {
 	}
 }
 
+// scopedPath 把 path 接在外层生命周期的路径之后；path 为空时即外层路径。
+func scopedPath(ctx context.Context, path string) string {
+	prefix, _ := ctx.Value(pathKey{}).(string)
+	if prefix == "" || path == "" {
+		return prefix + path
+	}
+	return prefix + "/" + path
+}
+
 // Emit delivers a standalone read-only event without creating a lifecycle span.
 // Disabled observation performs no allocation. Delivery is best effort.
 func Emit(ctx context.Context, e Event) {
@@ -238,13 +247,7 @@ func Emit(ctx context.Context, e Event) {
 		e.Agent = &in
 	}
 	enrichEventFromContext(ctx, &e)
-	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
-		if e.Path == "" {
-			e.Path = prefix
-		} else {
-			e.Path = prefix + "/" + e.Path
-		}
-	}
+	e.Path = scopedPath(ctx, e.Path)
 	if e.OperationKey == "" {
 		e.OperationKey = durable.ExecutionKey(ctx)
 	}
@@ -359,9 +362,7 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 		sc = ctx.Value(scopeKey{}).(*scope)
 	}
 	e.RunID = sc.id
-	if prefix, _ := ctx.Value(pathKey{}).(string); prefix != "" {
-		e.Path = prefix + "/" + e.Path
-	}
+	e.Path = scopedPath(ctx, e.Path)
 	m := new(marks)
 	ctx = context.WithValue(context.WithValue(ctx, pathKey{}, e.Path), cachedKey{}, m)
 	if e.OperationKey == "" {

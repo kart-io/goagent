@@ -43,3 +43,16 @@ func TestLogObserverRecordsEventTime(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec))
 	require.WithinDuration(t, time.Now(), rec.Time, time.Minute)
 }
+
+func TestEmptyPathInheritsPrefix(t *testing.T) {
+	var got []Event
+	ctx := WithObserver(context.Background(), ObserverFunc(func(_ context.Context, e Event) { got = append(got, e) }))
+	ctx, end := Start(ctx, Event{Type: "agent", Path: "客服"})
+	Emit(ctx, Event{Type: "note"})
+	_, endStep := Start(ctx, Event{Type: "step"})
+	endStep(nil, false)
+	end(nil, false)
+	for _, e := range got {
+		require.Equal(t, "客服", e.Path, e.Type)
+	}
+}
