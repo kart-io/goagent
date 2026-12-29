@@ -93,6 +93,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **YAML**：锚点与别名键不再改变值或泄漏内部标记，下溢数字保留原文，`12:30:45` 这类字符串输出时加引号（`codec-03`、`05`、`10`，`codec-r2-07`）。
 - **`codec.Convert`**：对 map 指针与 `map[any]any` 同样跳过 `json:"-"` 字段（`codec-11`）。
 
+### 破坏性变更（`core/durable`、`core/session`、`core/taskspace`、`core/budget`、`core/middleware`、`core`）：含糊的标识与配置直接报错
+
+- **输出无法保存时记为结果未知**（`core-durable-r2-02`）：操作已成功但输出不能编码为 JSON 时，返回 `durable.ErrOperationAttention` 并记 `effect_unknown`，不再被 `RetryFailed` 重做。
+- **拒绝含非法 UTF-8 的标识**（`core-durable-r2-05`、`core-session-03`、`core-taskspace-r2-03`、`core-budget-04`）：快照 ID、会话 ID、`WriteKey`，以及持久预算的 `RootKey`、池键、预留键、工具键和 Agent 归属。此前不同的标识会被存成同一个，造成串写或绕过限额。
+- **`leasestore.New` 拒绝过短的租期**（`core-durable-03`）：租期须容纳一次等满 `OpTimeout` 的续约。
+- **任务工作区键拒绝全部控制字符**（`core-taskspace-03`）：包括 U+0080 至 U+009F。
+- **首次写入中断的会话视为不存在**（`core-session-07`）：`Read` 返回 `ErrSessionNotFound`，`List` 不列出，可以作为 `Fork` 目标。
+- **`WriteOpenAI` 导出图片**（`core-session-10`）：输出 `image_url` 内容块；图片只有 `Ref` 而没有 URL 时返回 `KindInvalidInput`。
+- **中间件链先拒绝空请求**（`core-r2-05`）：不运行任何中间件即返回 `KindInvalidInput`，此前内置中间件会 panic。
+- **`FromChannel` 不再产出增量事件块**（`core-02`）。
+
+升级须知：
+
+- 使用 `leasestore` 时，若启动报租期配置错误，加长 `LeaseTTL`，或缩短 `OpTimeout`、`RenewInterval`。
+- 标识来自外部字节流时，先转成合法 UTF-8 再传入。
+- 自行实现会话 Store 的宿主须重跑 `sessiontest`，它新增了非法 UTF-8 会话 ID 的用例。
+- 依赖 `RetryFailed` 重做“输出无法编码”的操作时，改为核对副作用后定案。
+
+### 修复（`core` 及子包）
+
+- `Resumable` 的外层操作恢复途中再次中断后，仍可继续恢复（`core-durable-02`）。
+- 保存执行意图时丢失租约，不再执行该步骤（`core-durable-r2-03`）；读取快照时的前滚不再与删除作用域冲突（`core-durable-S1`）。
+- 会话与持久快照共用目录时，不再丢失对方已提交的数据（`core-session-05`）。
+- 会话快照损坏时持续报错，不再返回旧内容（`core-session-02`）；并发删除不再使 `List` 失败（`core-session-04`）；与写入并发的读取不再返回拼接出的事件（`core-session-r2-06`）。
+- 改写会话历史保留工具统计（`core-session-06`），不再重复或丢失消息（`core-session-09`）；含非法 UTF-8 的系统提示词不再重复写入（`core-session-08`）。
+- 任务工作区不再把对方的写入当成自己的成功（`core-taskspace-01`）；`MaxEntries` 不计系统键（`core-taskspace-02`）。
+- 等待预算锁时响应取消与超时（`core-budget-01`）；租约丢失时返回 `durable.ErrLeaseLost`（`core-budget-r2-05`）；`Bind` 遵循执行作用域的时钟（`core-budget-03`）；Store 包装器内含 map 时不再 panic（`core-budget-05`）。
+- 机械状态单元的复制保留大整数、未导出字段与原类型（`core-01`）。
+- 日志中间件脱敏错误中的每个 URL（`core-05`）；响应被替换时计时仍有记录（`core-r2-06`）。
+- 事件日志使用事件发生时间（`core-04`）；未启用追踪时不再把自身记为父 span（`core-03`）；空路径不再带尾部斜杠（`core-r2-08`）。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
