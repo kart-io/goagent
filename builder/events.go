@@ -39,6 +39,7 @@ type AgentEvent struct {
 // running the configured middleware and output validators.
 // Cancel ctx when abandoning the stream; cancellation closes it promptly. On
 // cancellation an error event is best-effort, and ctx.Err() is authoritative.
+// The agent is free for the next execution once done or error is received.
 // A cached middleware response may produce only done, with no model deltas.
 func (a *ConfigurableAgent) ExecuteStream(ctx context.Context, input interface{}) (_ <-chan AgentEvent, err error) {
 	// 工具里运行的子 Agent 继承父 Agent 的 ctx，但父 Handle 的输入和对话不属于它；Handle 自己的轮次走 executeStream。
@@ -101,6 +102,8 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 	started = true
 	go func() {
 		defer close(events)
+		// 终态事件发出前就释放执行权：调用方收到 done/error 即可能发起下一次执行；defer 只兜底 panic。
+		release := sync.OnceFunc(release)
 		defer release()
 		ctx, endAgent := observe.Start(ctx, observe.Event{Type: "agent", Path: "agent"})
 		emit := func(e AgentEvent) error {
@@ -160,6 +163,7 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 		if result != nil {
 			result.output, result.err = output, err
 		}
+		release()
 		if err != nil {
 			failed := AgentEvent{Type: "error", Error: err, Message: agentErrors.PublicMessage(err)}
 			mu.Lock()
