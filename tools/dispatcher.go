@@ -53,7 +53,9 @@ type DispatchConfig struct {
 	// previously meant 30 seconds), negative values are rejected. A positive
 	// ToolMetadata.Timeout replaces it, longer or shorter. Validation, authorization, journaling and execution
 	// share the clock; admission and both queueing stages pause it, and waiting
-	// is bounded only by the host and root budget ctx.
+	// is bounded only by the host and root budget ctx. A call replaced through
+	// PreSubstitute runs under the substitute tool's own timeout; the replaced
+	// tool's timeout covers only the validation and authorization before it.
 	Timeout time.Duration `json:"timeout"`
 	// Authorization decides each call after argument validation and before the
 	// journal and pipeline. The request carries the Principal and
@@ -487,6 +489,14 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	if argResult == nil {
 		if admitted, err = d.admitCall(ctx, vctx, ms, entry, input, pinned, asks, &deadline); err != nil {
 			return nil, err
+		}
+		if admitted != nil && admitted.substitutedFor != "" {
+			// 执行的是目标工具，执行阶段按它自己的超时计时；此前的校验与授权已消耗原调用的额度。
+			deadline = time.Time{}
+			if timeout := admitted.entry.timeout; timeout > 0 {
+				// wallclock: 替代工具的执行超时按单调墙钟计算。
+				deadline = time.Now().Add(timeout)
+			}
 		}
 	}
 	releaseAdmission()
