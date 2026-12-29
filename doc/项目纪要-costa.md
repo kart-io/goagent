@@ -7,9 +7,10 @@
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`；第四批（会话与证据隔离，7 条 P1）已在分支 `fix/isolation`（基于 `fix/duplicate-effect`）实现并推送，未开 PR，方案见 `docs/design/SESSION_ISOLATION_FIX.md`；第五批 17 条 P1 已在分支 `fix/p1-rest`（基于 `fix/isolation`）实现，未开 PR，方案见 `docs/design/P1_REST_FIX.md`；（已推送，全量 `-race` 通过）；P2/P3 正按 `docs/design/P2_P3_FIX.md` 分组修，全部完成后一起开 PR。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；`execution-r2-02` 回退通知要不要带上界（建议带，须改 `interfaces` 与 `memory` 公开接口）；`builder-07`、`builder-r2-06`（建议与下次持久格式变更一起做）；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；`execution-r2-02` 回退通知要不要带上界（建议带，须改 `interfaces` 与 `memory` 公开接口）；`builder-07`、`builder-r2-06`（建议与下次持久格式变更一起做）；记忆退回顺序导致最早关系不恢复是否修复（建议修，约 10 行）；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 16:13:43] memory、management 组 P2/P3 取舍｜背景：memory 27 条、management 26 条均已处理，无整条推迟，代码差异已全部复核｜结论：① 仅大小写不同的归档文件名保持可发布，只在文档说明 macOS、Windows 上无法构建，一律拒绝会误伤 Linux 上可用的修订；② 先退回中间会话再退回最后会话时最早关系不恢复，不在本批清单内，本批不改，建议另开提交修复，待用户拍板；③ 升级前已退回的记忆不追溯改标，宿主自行处理｜来源：AI
 - [12-29-2026 16:10:15] builder 组 P2/P3 的取舍｜背景：23 条已处理并合入本地 `fix/p2-p3`（修 19、改文档 2、推迟 2）｜结论：①长期记忆只补登 24 小时内结束的最近一轮，补登失败只记警告，不挡住会话；②`builder-07`（迁移指纹遗漏 `TemperatureSet`）、`builder-r2-06`（`usage_complete` 未计失败重试）要改哈希输入或持久格式，推迟；③`EnqueueTurn` 契约写明须按 `Key` 幂等｜来源：AI
 - [12-29-2026 16:05:19] harness 组 P2/P3 的取舍｜背景：41 条已处理，待合入 `fix/p2-p3`｜结论：①插件合成时，请求、回复钩子由宿主最后处理，恢复、停止钩子由宿主先决定；PreStep、ToolFilter 的次序写入持久意图，保持不变；②docker 自身失败返回错误，不再当作命令退出码，容器不带 `--rm`，由执行器删除；③`execution-r2-02` 本批只改文档（须在写入新轮次前重试成功），根因待用户拍板｜来源：AI
 - [12-29-2026 15:50:38] 禁止按名称或模式结束进程｜背景：12-29-2026 15:15:55 子 Agent 执行 `pkill -f 'cat' -u $USER -n`，macOS 把模式后的选项也当匹配词，误杀了用户的多个程序｜结论：主会话与子 Agent 一律不用 `pkill`/`killall`，只用 `kill <PID>` 结束自己启动且核对过的进程，已写入子 Agent 共同要求｜来源：AI
