@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -373,11 +375,24 @@ func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareRes
 	return response, nil
 }
 
-// OnError logs the error with URL credentials, query and fragment removed by
-// errors.RedactURLError, and returns the original error unchanged. Only URLs
+// urlInText 匹配错误文本中的绝对 URL。
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+// redactError 去除错误文本中每个 URL 的凭据、query 与 fragment；RedactURLError 只处理链中第一个 url.Error。
+func redactError(err error) error {
+	redacted := agentErrors.RedactURLError(err)
+	text := redacted.Error()
+	if safe := urlInText.ReplaceAllStringFunc(text, agentErrors.RedactURL); safe != text {
+		return errors.New(safe)
+	}
+	return redacted
+}
+
+// OnError logs the error with credentials, query and fragment removed from
+// every URL in its text, and returns the original error unchanged. Only URLs
 // are redacted: other error text is logged as is.
 func (m *LoggingMiddleware) OnError(ctx context.Context, err error) error {
-	redacted := agentErrors.RedactURLError(err)
+	redacted := redactError(err)
 	switch {
 	case m.structured:
 		m.slogLogger.ErrorContext(ctx, "middleware error", "middleware", m.Name(), "error", redacted)

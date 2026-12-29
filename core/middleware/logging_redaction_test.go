@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"testing"
@@ -120,5 +122,28 @@ func TestLoggingMiddlewareOmitsPayloads(t *testing.T) {
 				assert.NotContains(t, all, s)
 			}
 		})
+	}
+}
+
+// 错误链中每个 URL 的凭据与查询参数都不进日志，不只第一个。
+func TestLoggingRedactsEveryURLInError(t *testing.T) {
+	err := errors.Join(
+		&url.Error{Op: "Get", URL: "https://a.example.com/v1?key=secret-a", Err: errors.New("超时")},
+		&url.Error{Op: "Get", URL: "https://user:secret-b@b.example.com/v1", Err: errors.New("超时")},
+		errors.New("回退地址 https://c.example.com/v1?key=secret-c 不可用"),
+	)
+	var plain strings.Builder
+	var structured, text bytes.Buffer
+	for _, m := range []*LoggingMiddleware{
+		NewLoggingMiddleware(func(s string) { plain.WriteString(s) }),
+		NewStructuredLoggingMiddleware(slog.New(slog.NewTextHandler(&structured, nil))),
+		{BaseMiddleware: NewBaseMiddleware("logging"), slogLogger: slog.New(slog.NewTextHandler(&text, nil))},
+	} {
+		require.Equal(t, err, m.OnError(context.Background(), err))
+	}
+	for _, out := range []string{plain.String(), structured.String(), text.String()} {
+		require.NotContains(t, out, "secret-")
+		require.Contains(t, out, "https://b.example.com/v1")
+		require.Contains(t, out, "超时")
 	}
 }
