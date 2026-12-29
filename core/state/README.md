@@ -68,7 +68,7 @@ cell, err := m.RequireFresh(order, 1, time.Now())
 
 ## Behavior Notes
 
-- Both planes are guarded by `sync.RWMutex` and safe for concurrent use. Getters return deep copies.
+- Both planes are guarded by `sync.RWMutex` and safe for concurrent use. Getters return deep copies. `MechanicalState` copies cell values without changing their numbers or types; values that cannot be copied, such as channels and functions, and data referenced only by unexported fields may stay shared.
 - `SetCell` requires `Scope`, `Key`, `ProducerTool` and `CallID`, fills a zero `CapturedAt`, refuses to overwrite an `Immutable` cell, and refuses a positive version lower than the stored one.
 - `RequireFresh` fails when the cell is missing, its version is below `minVersion`, or `ValidUntil` has passed.
 - `UnifiedState.UnmarshalJSON` validates the whole input first and leaves the state unchanged on error. It restores the mechanical plane in place, so pointers taken earlier (including one bound with `WithMechanicalState`) see the restored cells. Restored values are generic JSON types (numbers as `float64`, objects as maps). Unknown members, such as the `workspace` field written by earlier versions, are ignored.
