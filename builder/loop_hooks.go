@@ -630,10 +630,21 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 			}
 			return emit(e)
 		}
+		recovery := a.requestRecovery(round, &messages, &attempt)
+		if ask := recovery; ask != nil {
+			recovery = func(ctx context.Context, emitted bool, err error) (*RequestErrorDecision, error) {
+				d, e := ask(ctx, emitted, err)
+				if d != nil {
+					// 决定重试即作废本次尝试已流出的文本，Redirect 只保留被它取消的那次请求的文本。
+					partial.Reset()
+				}
+				return d, e
+			}
+		}
 		if redirectable {
 			box.beginModel(cancel)
 		}
-		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, a.requestRecovery(round, &messages, &attempt)), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, curSlot, check, stepEmit)
+		turn, err := readJournaledTurn(withTurnMigration(withInterruptedModelResend(withRequestRecovery(turnCtx, recovery), a.config.InterruptedModelResends), a.config.TurnMigration), round, curClient, curReq, tools, allowEmpty, a.config.ToolErrorFeedback, curSlot, check, stepEmit)
 		var redirects []string
 		if redirectable {
 			redirects = box.endModel()

@@ -308,3 +308,31 @@ func TestRequestErrorStopsWhenUsageRecordFails(t *testing.T) {
 		})
 	}
 }
+
+// 重试作废的片段不进入 Redirect 保留的文本：只保留被取消的那次请求已流出的内容。
+func TestRedirectKeepsOnlyCurrentAttemptText(t *testing.T) {
+	seen := make(chan struct{})
+	m := newScriptModel(
+		step{run: func(_ context.Context, send func(*llm.StreamChunk) bool) {
+			send(&llm.StreamChunk{Delta: "作废片段"})
+			send(&llm.StreamChunk{Error: unavailable(503, 0), Done: true})
+		}},
+		step{run: func(ctx context.Context, send func(*llm.StreamChunk) bool) {
+			send(&llm.StreamChunk{Delta: "有效片段"})
+			close(seen)
+			<-ctx.Done()
+		}},
+		answer("完成"),
+	)
+	hook := HookRule[RequestErrorHook]{Spec: testSpec("重试", ""), Hook: RetryTransient(2, noWait)}
+	a, err := Build(context.Background(), allowBare(Spec{Client: m, Tools: []interfaces.Tool{plainTool()}, Loop: LoopConfig{MaxIterations: 4, MaxRequestRecoveries: 2, ReplayablePartialOutput: true}, Hooks: HooksConfig{RequestErrorHooks: []HookRule[RequestErrorHook]{hook}}}))
+	require.NoError(t, err)
+	h := a.Start(context.Background(), "写周报")
+	<-seen
+	// 等有效片段经事件循环写入已流出的文本。
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, h.Redirect(context.Background(), "只写三条"))
+	waitAnswer(t, h)
+	msgs := lastMessages(m.request(2), 2)
+	require.Equal(t, "有效片段", msgs[0].Content)
+}
