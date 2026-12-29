@@ -90,7 +90,7 @@ func parseDSMLCalls(text string, tools []interfaces.Tool) ([]agentllm.ToolCall, 
 				continue
 			}
 			var value any
-			if json.Unmarshal([]byte(param[3]), &value) != nil {
+			if json.Unmarshal([]byte(param[3]), &value, json.UseNumber) != nil {
 				return nil, false
 			}
 			args[param[1]] = value
