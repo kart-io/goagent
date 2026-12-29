@@ -450,7 +450,8 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 结果回调使用不含单次超时的 ctx：推迟回调时整轮结束才触发，不应因等待兄弟调用而超时。
 	resultCtx := ctx
 	if controller, ok := budget.FromContext(ctx); ok && controller.Configuration().DeadlineUnixMilli > 0 {
-		resultCtx = caller
+		// 根截止时间不约束回调；只换掉取消与截止，本次调用的值（推迟标记、重入检查、执行键）照常保留。
+		resultCtx = valuesCtx{Context: caller, values: ctx}
 	}
 	// 单次超时约束校验、授权、日志读写与执行，在管线准入阶段（含等待人工审批）暂停计时。
 	var deadline time.Time
@@ -758,6 +759,14 @@ func withCallDeadline(ctx context.Context, deadline time.Time) (context.Context,
 	}
 	return context.WithDeadline(ctx, deadline)
 }
+
+// valuesCtx 的取消与截止取自内嵌的 Context，值取自 values。
+type valuesCtx struct {
+	context.Context
+	values context.Context
+}
+
+func (c valuesCtx) Value(key any) any { return c.values.Value(key) }
 
 // pauseClock 暂停单次超时计时，resume 按剩余时长顺延；零值截止时间不计时。
 func pauseClock(deadline *time.Time) (resume func(), err error) {
