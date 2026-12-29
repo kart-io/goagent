@@ -10,6 +10,7 @@ import (
 )
 
 // Budget fixes the model, temperature, call ceiling and per-call output ceiling.
+// A zero Temperature is sent as 0, not as "use the client default".
 // ObservedTokens stops subsequent calls after the reported usage reaches it.
 // Input tokenization and provider-hidden tokens are unknown before a request,
 // so ObservedTokens is NOT a hard billing cap; the last call may overshoot it.
@@ -53,6 +54,7 @@ func (c *BudgetClient) CompleteStream(ctx context.Context, req *llm.CompletionRe
 	request := *req
 	request.Model = c.Budget.Model
 	request.Temperature = c.Budget.Temperature
+	request.TemperatureSet = true
 	request.MaxTokens = c.Budget.MaxOutputTokens
 	c.metrics.Calls++
 	upstream, err := c.Client.CompleteStream(ctx, &request)

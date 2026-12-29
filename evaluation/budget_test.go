@@ -37,3 +37,12 @@ func TestBudgetStopsCallsAndMeasuresActualUsage(t *testing.T) {
 	require.Equal(t, 10, c.Measurements().Usage.TotalTokens)
 	require.Equal(t, 0.000012, EstimatedCost(c.Measurements().Usage, 1, 2))
 }
+
+func TestBudgetZeroTemperatureOverridesClientDefault(t *testing.T) {
+	m := &budgetMock{}
+	c := &BudgetClient{Client: m, Budget: Budget{Model: "same-model", MaxCalls: 1, MaxOutputTokens: 50}}
+	_, err := llm.Chat(context.Background(), c, nil)
+	require.NoError(t, err)
+	require.Zero(t, m.requests[0].Temperature)
+	require.True(t, m.requests[0].TemperatureSet, "预算温度 0 须显式发送，否则供应商客户端会用自己的默认温度")
+}
