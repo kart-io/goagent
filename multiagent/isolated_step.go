@@ -46,9 +46,9 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 				return final, fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
 			}
 		}
-		if id := execscope.SessionID(ctx); declareSession && id != "" {
-			// 默认仍沿用调用方会话；标为待定后，节点 Agent 自己声明的会话优先，不再报会话冲突。
-			ctx = execscope.WithDelegatedSession(ctx, id)
+		if declareSession && execscope.SessionID(ctx) != "" {
+			// 不沿用图会话，否则节点会看到前面节点的对话，并行分支会写冲突；节点 Agent 自己声明的会话优先。
+			ctx = withOwnSession(ctx, "step-", name)
 		}
 		childCtx, cleanup, err := isolateMember(ctx, name, policy, delegated, appendChain)
 		if err != nil {

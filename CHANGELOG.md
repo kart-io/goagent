@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 升级前先完成或取消在途的持久运行。`WithDurableInput` 的日志键已改变，旧记录不会被识别，恢复在途运行会**重新发送已完成的远端调用**。
 - 仅靠指纹放行迁移的在途回合，恢复时须同时设置 `AllowThresholdRelaxation`，或用 `PriorIntents` 给出旧意图。
 
+### 破坏性变更（`multiagent`、`memory`）：图节点默认使用独立会话
+
+- **`AgentStep` 每次节点访问使用独立会话**（`multiagent-r2-03`）：`ctx` 已带会话 ID（如 `execution.Scope`）时生效，恢复时不变。此前节点沿用图会话，绑定会话日志后，后面的节点会看到前面节点的对话，并行分支会因写冲突失败。节点自己设置的 `Identity.SessionID` 仍优先。
+- **共享记忆的写入限制跨图节点传递**：任一前序节点获得过共享命名空间后，后续节点的 `memory_save`、`memory_replace`、`memory_forget` 被拒绝，抽取只取用户消息，恢复后仍有效。此前只在共用会话时有效。
+
+升级须知：
+
+- 依赖节点沿用图会话来保留多轮对话的宿主，须为该节点设置 `Identity.SessionID`。
+- 会话级审批授权、工具结果缓存、溢写结果、A2A `contextId` 与 `env.Observed` 不再跨节点共用；会话日志中每次节点访问多出一个会话，由宿主清理。
+
 ### 修复
 
 - **空的工具结果保留 `content` 字段**（`llm-01`）：OpenAI、DeepSeek 及 OpenAI 兼容客户端发送空文本的 tool 消息时，此前丢失该字段，不符合接口要求，严格的服务可能拒绝请求。未对真实服务实测。

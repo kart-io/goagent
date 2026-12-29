@@ -132,6 +132,27 @@ func (r *TaintRecorder) Labels() []string {
 	return slices.Clone(r.labels)
 }
 
+// internalTaintPrefix 开头的标签只在运行内部传递，不是不可信来源。
+const internalTaintPrefix = "goagent/internal:"
+
+// SharedMemoryTaint marks a run whose agent was granted a shared memory
+// namespace. It travels with taint labels across graph steps, checkpoints and
+// durable records so later agents keep the write restriction; PublicTaint
+// removes it wherever taint leaves the runtime.
+const SharedMemoryTaint = internalTaintPrefix + "shared-memory"
+
+// PublicTaint returns labels without the runtime's internal markers, or nil
+// when none remain.
+func PublicTaint(labels []string) []string {
+	var out []string
+	for _, l := range labels {
+		if !strings.HasPrefix(l, internalTaintPrefix) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 type inheritedTaintKey struct{}
 
 // MergeTaint returns a sorted, deduplicated union of all non-empty taint labels.

@@ -70,7 +70,7 @@ type TurnMemory struct {
 	// G0 记录的绑定没有这两项。
 	Scope string `json:"scope,omitzero"`
 	Seq   int64  `json:"seq,omitzero"`
-	// SharedParent 表示委派方的会话读过共享命名空间，本会话随之受同样的限制。
+	// SharedParent 表示委派方的会话或所在图的前序节点读过共享命名空间，本会话随之受同样的限制。
 	SharedParent bool `json:"shared_parent,omitzero"`
 }
 
@@ -110,8 +110,21 @@ func (m *Memory) Turn(ctx context.Context) (TurnMemory, error) {
 	if err != nil {
 		return TurnMemory{}, err
 	}
-	return TurnMemory{Write: ns, Read: read, Scope: scope, Seq: s.Seq, SharedParent: sharedParent}, nil
+	t := TurnMemory{Write: ns, Read: read, Scope: scope, Seq: s.Seq, SharedParent: sharedParent}
+	markSharedRead(ctx, t)
+	return t, nil
 }
+
+// markSharedRead 把“读过共享命名空间”记入运行级标记。图的后续节点会话互相独立，
+// 但输入可能带着本轮读到的共享内容，须据此继续限制写入。
+func markSharedRead(ctx context.Context, t TurnMemory) {
+	if t.readsShared() {
+		execscope.RecordTaint(ctx, execscope.SharedMemoryTaint)
+	}
+}
+
+// readsShared 报告本轮或上游是否读过共享命名空间。
+func (t TurnMemory) readsShared() bool { return len(t.Read) > 1 || t.SharedParent }
 
 // CheckTurn 核对恢复时宿主绑定的命名空间与轮次开始时相同；不同说明宿主的身份解析有误，
 // 继续执行会把原命名空间的引用解析成另一个命名空间里同 ID 的记录。

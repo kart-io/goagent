@@ -210,7 +210,7 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				childCtx, cleanup, isoErr := IsolateMember(withMemberSession(callCtx, member.Name), member.Name, member.IsolationPolicy, pkt.DelegatedScope)
+				childCtx, cleanup, isoErr := IsolateMember(withOwnSession(callCtx, "handoff-", member.Name), member.Name, member.IsolationPolicy, pkt.DelegatedScope)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
 				}
@@ -250,14 +250,15 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 	}
 }
 
-// withMemberSession 为一次委派绑定独立的默认会话。持久调用由执行键算出，恢复后不变；其余每次新建。
-func withMemberSession(ctx context.Context, member string) context.Context {
+// withOwnSession 为一次委派或节点访问绑定独立的默认会话，会话 ID 以 prefix 开头。
+// 持久调用由执行键与名称算出，重试与恢复后不变；其余每次新建。
+func withOwnSession(ctx context.Context, prefix, name string) context.Context {
 	id := uuid.NewString()
 	if durable.HasJournal(ctx) {
-		sum := sha256.Sum256([]byte(durable.ExecutionKey(ctx) + "\x00" + member))
+		sum := sha256.Sum256([]byte(durable.ExecutionKey(ctx) + "\x00" + name))
 		id = hex.EncodeToString(sum[:16])
 	}
-	return execscope.WithDelegatedSession(ctx, "handoff-"+id)
+	return execscope.WithDelegatedSession(ctx, prefix+id)
 }
 
 // handoffChainKey 非零大小，保证每个工具集取到不同的指针。

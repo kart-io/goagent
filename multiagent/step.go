@@ -68,9 +68,8 @@ type parallelSpec[T any] struct {
 // AgentFactory 为每次节点执行新建一个 Agent 会话，避免循环与重复调用共享可变记忆。
 // 并行分支与并发运行会同时调用它，实现必须并发安全。
 //
-// ctx 已带会话 ID 时（如在 execution.Scope 中运行图），没有声明会话的 AgentStep 节点沿用该会话：绑定了会话日志时，
-// 后面的节点会看到前面节点的对话，并行分支会因并发写日志而失败。需要隔离时给每个节点设置各自的
-// Identity.SessionID；循环节点每次访问要各用一个会话时，用 workflow.DurableKey(ctx) 或随机值派生。
+// ctx 已带会话 ID 时（如在 execution.Scope 中运行图），AgentStep 的每次节点访问使用独立会话：持久图中由执行键与
+// 节点名算出，重试与恢复后不变，其余每次新建。需要跨访问保留对话时设置 Identity.SessionID，并行分支不能共用。
 type AgentFactory func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error)
 
 // AgentStep 把 Agent 接成一步：policy 显式声明成员隔离策略（零值表示不额外收窄权限，但仍经 IsolateMember

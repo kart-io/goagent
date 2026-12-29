@@ -81,9 +81,18 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 | `AuthorityScope` 收窄 | `ParentScope ∩ RoleScope`（叠加 `IsolatedStep` 时再交 `scopeOf(state)`） | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | 根预算要求 | 按宿主是否在 `ctx` 绑定预算（持久模型运行要求持久根预算） | 注册为 `ModelInvoking: true` 模型工具，调用时强制要求根预算 |
 | 污点传播 | 经运行级污点上下文跨图步骤与检查点传递（并行分支收敛并入） | 随工具结果持久化并归并回父 Agent 状态 |
-| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例；`ctx` 已带会话 ID（如 `execution.Scope`）时，未声明会话的节点沿用该会话，绑定会话日志后会看到前面节点的对话，并行分支会写冲突，须为各节点设置不同的 `Identity.SessionID` | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
+| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例；`ctx` 已带会话 ID（如 `execution.Scope`）时，每次节点访问使用独立会话，看不到前面节点的对话（见[节点会话](#节点会话)） | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
 | 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
 | 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
+
+### 节点会话
+
+`ctx` 已带会话 ID 时，`AgentStep` 的每次节点访问有自己的会话 ID（前缀 `step-`）。持久图中由执行键与节点名派生，重试与恢复时不变；否则随机生成。`ctx` 没有会话 ID 时不生成。
+
+- 节点之间只经图状态传递内容。节点要跨循环或跨运行保留对话时，设置 `Identity.SessionID`；并行分支不能共用同一个会话。
+- 缓存、溢写结果、A2A `contextId`、会话级审批授权与 `env.Observed` 都按节点会话区分。`env.Checkpointed` 仍按图会话归集改动。
+- 前面的节点获得过共享记忆命名空间时，后面节点的记忆写工具被拒绝，抽取只取用户消息。该限制随图状态保存，恢复后仍有效；宿主把一次运行的输出送入另一次运行时，须自己继续传入共享授权。
+- 配置了会话日志时，每次节点访问都会多出一个会话，由宿主清理。
 
 ### 隔离图节点
 

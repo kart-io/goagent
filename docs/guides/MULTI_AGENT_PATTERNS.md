@@ -81,9 +81,18 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 | `AuthorityScope` narrowing | `ParentScope ∩ RoleScope` (plus `∩ scopeOf(state)` when layered with `IsolatedStep`) | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | Root budget requirement | Optional unless bound by host (durable model runs require a durable root budget) | Registered as `ModelInvoking: true`; root budget is mandatory on invocation |
 | Taint propagation | Propagated across graph steps and checkpoints via run-level taint context | Persisted with tool results and absorbed back into parent agent state |
-| Session isolation | `AgentFactory` creates a fresh instance per node visit. When `ctx` already carries a session ID (for example from `execution.Scope`), nodes that declare no session share it: with a session log bound, later nodes see earlier nodes' conversation and parallel branches conflict on writes, so give each node its own `Identity.SessionID` | Each delegation has its own member session; parent history never inherited (see [Member sessions](#member-sessions)) |
+| Session isolation | `AgentFactory` creates a fresh instance per node visit. When `ctx` already carries a session ID (for example from `execution.Scope`), each node visit gets its own session and does not see earlier nodes' conversation (see [Node sessions](#node-sessions)) | Each delegation has its own member session; parent history never inherited (see [Member sessions](#member-sessions)) |
 | Node approval & waits | Supports `ApprovalNodes`, `durable.Await`, and `graph.Resume` | Member calls are tool calls, not graph nodes (`ApprovalNodes` does not apply) |
 | In-run `Handle` control (K-04) | Not supported (graphs invoke members via `core.Runnable`; use `ApprovalNodes` / `durable.Await`) | Not supported (delegation invokes members via `core.Runnable`) |
+
+### Node sessions
+
+When `ctx` already carries a session ID, each visit to an `AgentStep` node gets its own session ID (`step-` prefix). In a durable graph it is derived from the execution key and the node name, so retries and resumes keep it; otherwise it is random. Without a session ID in `ctx`, none is created.
+
+- Nodes exchange content only through the graph state. To keep a node's conversation across loops or runs, set `Identity.SessionID`; parallel branches cannot share one session.
+- Caches, spilled results, the A2A `contextId`, session-scoped approvals and `env.Observed` follow the node session. `env.Checkpointed` still groups changes by the graph's session.
+- Once a node has been granted a shared memory namespace, later nodes' memory write tools are rejected and their extraction uses user messages only. The restriction is saved with the graph state and survives a resume. A host that feeds one run's output into another run must keep passing the shared grants itself.
+- With a session log, every node visit leaves one more session. The host cleans them up.
 
 ### Isolating graph nodes
 

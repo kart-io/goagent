@@ -125,6 +125,7 @@
   - 已补：`builder.TestModelCacheRunSharedNamespace`（真实 Builder + `ModelCache`）运行验证：共享状态不变时命中；共享空间 `Update` 只改正文、`Forget` 之后都不命中（缓存键含召回文本的判断已被运行证实）。
   - 已补：`TestCacheVersionFailsWhenSharedVersionUnreadable` 证明共享空间版本读不到时 `NamespaceCacheVersions` 返回错误；`resolveModelCache` 对该错误统一不查不写（既有的 `model_cache_read_error` 路径，未再针对共享空间做 builder 层单测）。
   - 第 7 步（残余风险的框架级处理，调研后定）：①输入来源——`TurnStart.InputOrigin`（空=终端用户，`session.InputOriginUpstream`=上游），`session.WithInputOrigin(ctx, …)` 经 `internal/execscope` 传递；Builder 在轮次开始写入，multiagent 交接/步骤、`workflow.Adapt` 与 `tools.NewRunnableTool` 自动标上游；`renderTurn` 在 userOnly 时整轮丢弃上游轮次；无标记按用户处理，不改变既有行为。`workflow.InheritInputOrigin` 让直接转发图输入的入口节点沿用图调用方的来源（不是强制标为用户，图嵌在上游节点里时仍为上游；图执行器在 ctx 内部记下图的输入来源与是否首步，子图运行在外层图的非首步时按上游处理，普通节点看到的公开来源不变）。否决“首步之后一律标上游”：后续节点常仍转发用户原话，如先分类再回答；默认仍标上游，`multiagent.AgentStep` 不提供该声明。否决：按 taint 判定（召回本身即打 `source:memory`，且只增不减）、无标记默认不抽取（普通字符串输入会让共享会话几乎不抽取）。②缓存物理删除——调研确认读路径无版本比较、版本进了键哈希，旧键无法重建，惰性删除不可行；`ModelCache.AllowSharedRead`：`EraseRequired` 下读过共享空间的轮次默认不缓存；修 `maintainErase` 在无 `OnErase` 的实例上提前注销别的实例登记的擦除（到 `Until` 才注销）。
+  - 第 8 步（2026-12-29，图节点独立会话）：`AgentStep` 默认使用独立会话后，会话粘滞无法覆盖兄弟节点。含共享读的轮次在运行级污点记录器写入内部标记 `execscope.SharedMemoryTaint`，随图步骤、并行合并与检查点传递；后续节点据此拒绝写工具，并置 `TurnMemory.SharedParent` 供抽取判定。标记不进入 `UnifiedState`、授权请求与图快照。
   - 仍不由框架保证：宿主不声明来源、直接把上游输出当用户输入送入，或对含上游输出的节点误用 `InheritInputOrigin`；`EraseAuto` 下执行 `Forget` 的实例没配 `OnErase`（退回 TTL，构造时已有告警）。
 
 ## 10. 实施顺序
