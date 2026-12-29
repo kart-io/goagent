@@ -411,6 +411,7 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		if len(filteredErrs) > 0 {
 			requestErrors = append(requestErrors, filteredErrs...)
 			hasRecoveries = true
+			maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 		}
 		responseHooks = append(responseHooks, filterRules(pluginRules(p, c.ResponseHooks), removedHooks)...)
 		turnStopping = append(turnStopping, filterRules(pluginRules(p, c.TurnStopping), removedHooks)...)
@@ -421,7 +422,6 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 			}
 			mws = append(mws, mw)
 		}
-		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
 
 	// 后执行者生效的阶段宿主在后，取第一个决定的阶段宿主在前。PreStep 与 ToolFilters 的执行顺序写入持久意图，

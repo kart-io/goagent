@@ -137,3 +137,17 @@ func TestComposeHostPromptReplacesSameNamedPluginPrompt(t *testing.T) {
 		require.Contains(t, sent, want)
 	}
 }
+
+func TestComposeIgnoresMaxRecoveriesOfRemovedHooks(t *testing.T) {
+	retry := func(context.Context, *builder.RequestFailure) (builder.RequestErrorDecision, error) {
+		return builder.RequestErrorDecision{Action: builder.RequestRetry}, nil
+	}
+	rules := []builder.HookRule[builder.RequestErrorHook]{hookRule[builder.RequestErrorHook]("retry", 0, retry)}
+	h := startedHost(t,
+		contributing("orders", Contribution{MaxRecoveries: 1, RequestErrors: rules}),
+		contributing("refund", Contribution{MaxRecoveries: 5, RequestErrors: rules}),
+		contributing("report", Contribution{MaxRecoveries: 7}))
+	spec, err := Compose(context.Background(), h, builder.Spec{}, RemoveHook("plugin/refund/retry"))
+	require.NoError(t, err)
+	require.Equal(t, 1, spec.Loop.MaxRequestRecoveries)
+}

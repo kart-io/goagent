@@ -49,7 +49,8 @@ type Contribution struct {
 	ToolFilters    []builder.HookRule[builder.ToolFilterHook]
 	RequestHooks   []builder.HookRule[builder.RequestHook]
 	RequestErrors  []builder.HookRule[builder.RequestErrorHook]
-	// MaxRecoveries 只对 RequestErrors 生效，是首次请求之后的重试次数；所选插件取最大值，全为 0 时不恢复。
+	// MaxRecoveries 只对 RequestErrors 生效，是首次请求之后的重试次数；取仍有 RequestErrors（未被 RemoveHook 全部去掉）的
+	// 所选插件的最大值，全为 0 时不恢复。
 	// 若宿主 Spec 已显式设置 MaxRequestRecoveries（>0），宿主值始终优先。
 	MaxRecoveries int
 	ResponseHooks []builder.HookRule[builder.ResponseHook]
