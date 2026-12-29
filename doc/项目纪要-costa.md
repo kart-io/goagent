@@ -10,6 +10,7 @@
 - ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 15:40:53] core 组 P2/P3 的四处取舍｜背景：合入 35 条修复，方案 `docs/design/P2_P3_FIX.md`｜结论：①未声明 `Resumable` 的外层操作再次中断仍交宿主处理，不自动重入；②UTF-8 校验只用于持久预算，内存预算不变；③状态单元里只由未导出字段引用的数据可能与原值共享，不改为拒绝写入；④常用类型的空切片、空 map 复制后仍为空值而不是 null｜来源：AI
 - [12-29-2026 15:05:28] P2/P3（330 条）的做法｜背景：用户要求继续处理剩余问题，PR #85 暂不合并｜结论：按 `docs/design/P2_P3_FIX.md` 分 10 组在独立工作树 `p2/<组>` 上修，复核后合入 `fix/p2-p3`（基于 `fix/p1-rest`）；要移除公开符号、改持久格式、改安全默认值的条目不自行改，列给用户拍板；`CHANGELOG.md` 只在合入时统一写｜来源：用户/AI
 - [12-29-2026 15:03:16] 卸载引用换回原文的边界｜背景：修 `builder-contextpolicy-01`，轮次结束后引用所在作用域已释放｜结论：原文取自本轮内存，不读存储；被 `MaxFinalRestoreTokens` 截断的保持截断，先被其他 PreStep 改过正文的保留引用，读到已释放证据时返回说明；代价是会话日志随轮次记录原文、体积变大。`fix/p1-rest` 开 PR 时须加 `breaking-change` 标签（`ImagenDefaultModel` 改名）｜来源：AI
 - [12-29-2026 14:26:33] 第 5 批 P1（17 条）的技术口径｜背景：方案 `docs/design/P1_REST_FIX.md`，分支 `fix/p1-rest` 基于 `fix/isolation`｜结论：①记忆任务失败后按 1 秒起翻倍退避，上限 5 分钟；②PreStep 之前先写会话日志，防丢失优先，脱敏不能依赖 PreStep；③轮次结束时把卸载引用换回原文；④Google 图片改用 `generateContent`，默认模型换新，属破坏性变更；⑤同一 Handle 的连续 followup 不算冲突，其他键仍算｜来源：AI
