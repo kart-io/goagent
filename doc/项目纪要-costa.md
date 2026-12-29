@@ -7,9 +7,10 @@
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`；第四批（会话与证据隔离，7 条 P1）已在分支 `fix/isolation`（基于 `fix/duplicate-effect`）实现并推送，未开 PR，方案见 `docs/design/SESSION_ISOLATION_FIX.md`；第五批 17 条 P1 已在分支 `fix/p1-rest`（基于 `fix/isolation`）实现，未开 PR，方案见 `docs/design/P1_REST_FIX.md`；（已推送，全量 `-race` 通过）；P2/P3 正按 `docs/design/P2_P3_FIX.md` 分组修，全部完成后一起开 PR。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；`execution-r2-02` 回退通知要不要带上界（建议带，须改 `interfaces` 与 `memory` 公开接口）；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 16:05:19] harness 组 P2/P3 的取舍｜背景：41 条已处理，待合入 `fix/p2-p3`｜结论：①插件合成时，请求、回复钩子由宿主最后处理，恢复、停止钩子由宿主先决定；PreStep、ToolFilter 的次序写入持久意图，保持不变；②docker 自身失败返回错误，不再当作命令退出码，容器不带 `--rm`，由执行器删除；③`execution-r2-02` 本批只改文档（须在写入新轮次前重试成功），根因待用户拍板｜来源：AI
 - [12-29-2026 15:50:38] 禁止按名称或模式结束进程｜背景：12-29-2026 15:15:55 子 Agent 执行 `pkill -f 'cat' -u $USER -n`，macOS 把模式后的选项也当匹配词，误杀了用户的多个程序｜结论：主会话与子 Agent 一律不用 `pkill`/`killall`，只用 `kill <PID>` 结束自己启动且核对过的进程，已写入子 Agent 共同要求｜来源：AI
 - [12-29-2026 15:40:53] core 组 P2/P3 的四处取舍｜背景：合入 35 条修复，方案 `docs/design/P2_P3_FIX.md`｜结论：①未声明 `Resumable` 的外层操作再次中断仍交宿主处理，不自动重入；②UTF-8 校验只用于持久预算，内存预算不变；③状态单元里只由未导出字段引用的数据可能与原值共享，不改为拒绝写入；④常用类型的空切片、空 map 复制后仍为空值而不是 null｜来源：AI
 - [12-29-2026 15:05:28] P2/P3（330 条）的做法｜背景：用户要求继续处理剩余问题，PR #85 暂不合并｜结论：按 `docs/design/P2_P3_FIX.md` 分 10 组在独立工作树 `p2/<组>` 上修，复核后合入 `fix/p2-p3`（基于 `fix/p1-rest`）；要移除公开符号、改持久格式、改安全默认值的条目不自行改，列给用户拍板；`CHANGELOG.md` 只在合入时统一写｜来源：用户/AI
