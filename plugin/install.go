@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,9 +88,20 @@ func RemoveMiddleware(names ...string) ComposeOption {
 }
 
 // Compose merges selected plugin contributions from h with hostSpec into a new
-// declarative builder.Spec without mutating hostSpec. Precedence is strictly
-// deterministic: plugin contributions apply in Host dependency order, followed
-// by hostSpec so explicit host settings always take precedence.
+// declarative builder.Spec without mutating hostSpec. Plugin contributions
+// apply in Host dependency order and explicit host settings take precedence:
+//
+//   - RequestHooks and ResponseHooks: every plugin hook runs before every host
+//     hook, so the host has the last word.
+//   - RequestErrorHooks and TurnStopping, where the first decision wins: every
+//     host hook runs before every plugin hook.
+//
+// In those stages Spec.Priority orders plugin hooks only among themselves.
+// PreStep and ToolFilters keep plain Spec.Priority order across plugins and
+// host (ties run plugins first), because that order is part of the durable
+// intent; a host hook that must run last there needs the highest Priority.
+// Host middleware is registered after plugin middleware: its OnBefore runs
+// last, and its OnAfter, which runs in reverse order, runs first.
 func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...ComposeOption) (builder.Spec, error) {
 	if h == nil {
 		return builder.Spec{}, agentErrors.New(agentErrors.KindInvalidInput, "plugin.Compose 需要非 nil 的 Host")
@@ -303,6 +315,25 @@ func isNilFunc[F any](f F) bool {
 	return v.Kind() == reflect.Func && v.IsNil()
 }
 
+// yieldToHost 按 Priority 稳定排序插件钩子，再把越过宿主钩子的 Priority 收到边界：hostLast 时不高于宿主的最小值，
+// 否则不低于宿主的最大值。builder 按 Priority 稳定排序，边界上的先后由拼接顺序决定。
+func yieldToHost[F any](rules, host []builder.HookRule[F], hostLast bool) []builder.HookRule[F] {
+	if len(rules) == 0 || len(host) == 0 {
+		return rules
+	}
+	byPriority := func(a, b builder.HookRule[F]) int { return cmp.Compare(a.Spec.Priority, b.Spec.Priority) }
+	out := slices.Clone(rules)
+	slices.SortStableFunc(out, byPriority)
+	for i := range out {
+		if hostLast {
+			out[i].Spec.Priority = min(out[i].Spec.Priority, slices.MinFunc(host, byPriority).Spec.Priority)
+		} else {
+			out[i].Spec.Priority = max(out[i].Spec.Priority, slices.MaxFunc(host, byPriority).Spec.Priority)
+		}
+	}
+	return out
+}
+
 func filterRules[F any](rules []builder.HookRule[F], removed map[string]bool) []builder.HookRule[F] {
 	if len(removed) == 0 || len(rules) == 0 {
 		return rules
@@ -385,17 +416,18 @@ func mergeSpec(host builder.Spec, selected []Plugin, cs []Contribution, toolset 
 		maxRecoveries = max(maxRecoveries, c.MaxRecoveries)
 	}
 
-	// 插件贡献在前，宿主显式配置在后，保证宿主永远拥有最终覆盖权。
+	// 后执行者生效的阶段宿主在后，取第一个决定的阶段宿主在前。PreStep 与 ToolFilters 的执行顺序写入持久意图，
+	// 调整会使在途运行无法恢复，因此保持 Priority 原样。
 	out.Middleware = slices.Concat(mws, host.Middleware)
 	out.Context.Offloads = slices.Concat(offloads, host.Context.Offloads)
 	out.Context.PromptSections = slices.Concat(sections, host.Context.PromptSections)
 	out.Context.PromptContexts = slices.Concat(contexts, host.Context.PromptContexts)
 	out.Hooks.PreStep = slices.Concat(preSteps, host.Hooks.PreStep)
 	out.Hooks.ToolFilters = slices.Concat(toolFilters, host.Hooks.ToolFilters)
-	out.Hooks.RequestHooks = slices.Concat(requestHooks, host.Hooks.RequestHooks)
-	out.Hooks.RequestErrorHooks = slices.Concat(requestErrors, host.Hooks.RequestErrorHooks)
-	out.Hooks.ResponseHooks = slices.Concat(responseHooks, host.Hooks.ResponseHooks)
-	out.Hooks.TurnStopping = slices.Concat(turnStopping, host.Hooks.TurnStopping)
+	out.Hooks.RequestHooks = slices.Concat(yieldToHost(requestHooks, host.Hooks.RequestHooks, true), host.Hooks.RequestHooks)
+	out.Hooks.RequestErrorHooks = slices.Concat(host.Hooks.RequestErrorHooks, yieldToHost(requestErrors, host.Hooks.RequestErrorHooks, false))
+	out.Hooks.ResponseHooks = slices.Concat(yieldToHost(responseHooks, host.Hooks.ResponseHooks, true), host.Hooks.ResponseHooks)
+	out.Hooks.TurnStopping = slices.Concat(host.Hooks.TurnStopping, yieldToHost(turnStopping, host.Hooks.TurnStopping, false))
 
 	if host.Loop.MaxRequestRecoveries == 0 && hasRecoveries {
 		out.Loop.MaxRequestRecoveries = maxRecoveries
