@@ -208,3 +208,23 @@ func TestAutoTagKeepsNoteHeadings(t *testing.T) {
 		t.Fatalf("tag 说明丢失标题：\n%s", note)
 	}
 }
+
+func TestReleaseNotesRewriteOnlyMarkdownLinks(t *testing.T) {
+	r := newWorkflowRepo(t)
+	const base = "https://github.com/kart-io/goagent/blob/v0.2.0/"
+	body := "- `builder.NewAgentBuilder[S](client)` 见[迁移](docs/a.md)与[`Agent`](docs/b.md)\n" +
+		"- ``m[`k`](a)``、[外链](https://example.com/x)、[锚点](#升级)\n" +
+		"- 单个 ` 不影响[后文](docs/c.md)\n\n```go\nrun[S](client)\n```\n\n[文末](docs/d.md)\n"
+	want := strings.NewReplacer("](docs/", "]("+base+"docs/").Replace(body)
+	r.write(filepath.Join(r.dir, "CHANGELOG.md"), "## [0.2.0] - 2026-12-29\n\n"+body)
+	if _, log, err := r.step("release.yml", "release", "Extract release notes", "GITHUB_REF_NAME=v0.2.0"); err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	got, err := os.ReadFile(filepath.Join(r.dir, "release_notes.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != strings.TrimSpace(want) {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
