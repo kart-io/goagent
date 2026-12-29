@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-29
+
 ### CI：发布前校验 tag 指向的提交
 
 - `release.yml` 新增 `gate` 作业（`scripts/check_release_commit.sh`）：tag 指向的提交须在 master 上且有 CI 通过的 push 运行，否则不运行后续步骤、不创建 GitHub Release。此前手推 `v*` tag 可绕过 CI 发版。手推 tag 时 CI 未跑完也会失败，待 CI 通过后重跑失败作业即可。
@@ -3114,7 +3116,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.83.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.84.0...HEAD
+[0.84.0]: https://github.com/kart-io/goagent/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/kart-io/goagent/compare/v0.82.2...v0.83.0
 [0.82.2]: https://github.com/kart-io/goagent/compare/v0.82.1...v0.82.2
 [0.82.0]: https://github.com/kart-io/goagent/compare/v0.81.0...v0.82.0
