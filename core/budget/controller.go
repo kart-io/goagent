@@ -520,7 +520,8 @@ func Bind(ctx context.Context, c *Controller) (context.Context, context.CancelFu
 		deadline := time.UnixMilli(c.config.DeadlineUnixMilli)
 		before := time.Now() // wallclock: 判断时钟是否就是墙钟。
 		now := c.nowFrom(ctx)
-		if !now.Before(before) && !now.After(time.Now()) {
+		after := time.Now() // wallclock: 同上。
+		if !now.Before(before) && !now.After(after) {
 			// 与墙钟一致时保留准确的截止时间，不经剩余时长换算。
 			return context.WithDeadline(ctx, deadline)
 		}
