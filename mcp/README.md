@@ -37,6 +37,7 @@ agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{MaxIterat
 
 - `Connect` 通过任意 SDK `mcp.Transport`（如 `StreamableClientTransport`、`CommandTransport`）协商会话，调用方负责 `Close`；会话须在工具使用期间保持打开。认证与传输限制在 SDK transport 上配置。
 - `Tools` 分页列出全部远端工具。工具结果以完整的 `*mcp.CallToolResult` 作为 `ToolOutput.Result` 返回。
+- `structuredContent` 与远端输入 Schema 由官方 SDK 解码，超过 2^53 的整数会舍入成 `float64`，适配层取不到原文。远端应把这类 ID 以字符串返回，或同时放在文本内容里。工具参数与恢复时填写的表单内容不受影响。
 - 远端返回错误结果（`IsError`）时默认作为 Go error 中止运行；`WithToolErrorsAsRejected()` 改为以 `tools.Rejected` 交给模型。连接与协议错误始终是 Go error。
 - `WithToolName` 决定暴露给模型的名称，返回 false 时跳过该工具。
 - `WithDurablePolicy(p)` 为工具声明持久运行中的操作策略（`tools.DurablePolicyProvider`），如 `MaxAttempts: 1` 使中断的调用在恢复时不被重跑。

@@ -1,6 +1,11 @@
 package remote
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -81,4 +86,50 @@ func TestDurableInputConflictsWithDurablePolicy(t *testing.T) {
 	require.Error(t, err)
 	_, err = Tools(ctx, s, WithDurableInput(""))
 	require.Error(t, err)
+}
+
+type bodyRecorder struct {
+	mu     sync.Mutex
+	bodies []string
+}
+
+func (r *bodyRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		r.mu.Lock()
+		r.bodies = append(r.bodies, string(raw))
+		r.mu.Unlock()
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// 宿主恢复时填写的大整数须原样发给远端，不能经 float64 舍入成另一个订单号。
+func TestDurableInputKeepsLargeIntegers(t *testing.T) {
+	ctx, endpoint, _ := inputServer(t, false)
+	rec := &bodyRecorder{}
+	s, err := Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: rec}})
+	require.NoError(t, err)
+	defer s.Close()
+	adapted, err := Tools(ctx, s, WithDurableInput("v1"))
+	require.NoError(t, err)
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(adapted[0]))
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{"review": {Danger: interfaces.DangerMedium, UntrustedOutput: true}}})
+	require.NoError(t, err)
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	runCtx := durable.WithJournal(durable.WithExecutionKey(ctx, "parent"), store)
+	req := tools.ToolRequest{Name: "review", Input: &interfaces.ToolInput{CallID: "c1", Args: inputArgs().Args}}
+	_, err = d.Invoke(runCtx, req)
+	waits := durable.Waits(err)
+	require.Len(t, waits, 1, "%v", err)
+	key := waits[0].Path[len(waits[0].Path)-1].Key
+	_, _ = d.Invoke(durable.WithResume(runCtx, key, `{"answer":{"action":"accept","content":{"订单号":9007199254740993}}}`), req)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.Contains(t, strings.Join(rec.bodies, "\n"), `"订单号":9007199254740993`)
 }

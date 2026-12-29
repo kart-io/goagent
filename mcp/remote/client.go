@@ -434,8 +434,8 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return nil, e
 		}
 		decode := func(raw json.RawMessage) (*mcp.CallToolParams, error) {
-			var responses mcp.InputResponseMap
-			if err := json.Unmarshal(raw, &responses); err != nil {
+			responses, err := decodeResponses(raw)
+			if err != nil {
 				return nil, err
 			}
 			return pending.params(responses)
@@ -454,6 +454,29 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 		result, err = call(step+1, request)
 	}
 	return result, err
+}
+
+// decodeResponses 解码宿主恢复时提供的输入。SDK 把表单内容的数字解成 float64，这里按原文重新取一遍，
+// 避免大整数被改成另一个值后发给远端。
+func decodeResponses(raw json.RawMessage) (mcp.InputResponseMap, error) {
+	var responses mcp.InputResponseMap
+	if err := json.Unmarshal(raw, &responses); err != nil {
+		return nil, err
+	}
+	for id, response := range responses {
+		result, ok := response.(*mcp.ElicitResult)
+		if !ok || len(result.Content) == 0 {
+			continue
+		}
+		var exact map[string]struct {
+			Content map[string]any `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &exact, json.UseNumber); err != nil {
+			return nil, err
+		}
+		result.Content = exact[id].Content
+	}
+	return responses, nil
 }
 
 func (t *remoteTool) output(result *mcp.CallToolResult) (*interfaces.ToolOutput, error) {
