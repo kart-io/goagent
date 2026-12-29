@@ -104,6 +104,8 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 	// 创建 HTTP 客户端
 	client := httpclient.NewClient(config)
 	client.Resty().SetResponseBodyLimit(limits.responseBytes)
+	// 工具实例由多个会话与主体共用，保存 Cookie 会把一方的登录态带进另一方的请求。
+	client.Resty().SetCookieJar(nil)
 
 	base, baseErr := parseBaseURL(baseURL)
 	var headerErr error
@@ -511,7 +513,7 @@ func (b *APIToolBuilder) WithTimeout(timeout time.Duration) *APIToolBuilder {
 	return b
 }
 
-// WithHeader 添加默认请求头
+// WithHeader 添加默认请求头。工具不保存响应的 Cookie，需要时用 WithHeader("Cookie", …) 设置
 func (b *APIToolBuilder) WithHeader(key, value string) *APIToolBuilder {
 	b.headers[key] = value
 	return b
