@@ -66,3 +66,18 @@ func TestCachingSkipsInvalidUTF8Args(t *testing.T) {
 	require.Empty(t, defaultCacheKeyFunc("查询", map[string]any{"条件": []any{map[string]any{"订单\xe5": 1}}}))
 	require.NotEmpty(t, defaultCacheKeyFunc("查询", map[string]any{"q": "订单"}))
 }
+
+func TestCachingPassesNilInputThrough(t *testing.T) {
+	calls := 0
+	next := func(_ context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		calls++
+		require.Nil(t, input)
+		return &interfaces.ToolOutput{Success: true}, nil
+	}
+	wrapped := Caching(WithReadOnlyTools("test_tool"))(newReadOnlyMockTool(), next)
+	require.NotPanics(t, func() {
+		_, err := wrapped(context.Background(), nil)
+		require.NoError(t, err)
+	})
+	require.Equal(t, 1, calls)
+}

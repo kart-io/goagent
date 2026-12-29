@@ -175,6 +175,9 @@ func (m *CachingMiddleware) Wrap(tool interfaces.Tool, next ToolInvoker) ToolInv
 		return next
 	}
 	return func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		if input == nil {
+			return next(ctx, input)
+		}
 		key := m.config.KeyFunc(tool.Name(), input.Args)
 		if key == "" {
 			return next(ctx, input)
