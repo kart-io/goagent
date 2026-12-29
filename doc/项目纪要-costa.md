@@ -5,7 +5,7 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`；第四批（会话与证据隔离，7 条 P1）已在分支 `fix/isolation`（基于 `fix/duplicate-effect`）实现并推送，未开 PR，方案见 `docs/design/SESSION_ISOLATION_FIX.md`；第五批 17 条 P1 已在分支 `fix/p1-rest`（基于 `fix/isolation`）实现，未开 PR，方案见 `docs/design/P1_REST_FIX.md`；接着按目录处理 P2/P3，全部完成后一起开 PR。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
+- ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`；第四批（会话与证据隔离，7 条 P1）已在分支 `fix/isolation`（基于 `fix/duplicate-effect`）实现并推送，未开 PR，方案见 `docs/design/SESSION_ISOLATION_FIX.md`；第五批 17 条 P1 已在分支 `fix/p1-rest`（基于 `fix/isolation`）实现，未开 PR，方案见 `docs/design/P1_REST_FIX.md`；（已推送，全量 `-race` 通过）；P2/P3 正按 `docs/design/P2_P3_FIX.md` 分组修，全部完成后一起开 PR。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
