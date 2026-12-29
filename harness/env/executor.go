@@ -254,7 +254,7 @@ func validateDockerOptions(e DockerExecutor) error {
 }
 
 // workDir 解析工作区根目录与 Command.Dir 的符号链接，返回真实根目录和其下的相对目录；
-// 经 .. 或符号链接落到根目录之外时返回 ErrOutsideWorkspace。
+// 经 .. 或符号链接落到根目录之外时返回 ErrOutsideWorkspace，目录不存在或不是目录时返回错误。
 func workDir(root, dir string) (realRoot, rel string, err error) {
 	// 空根目录会被 filepath.Abs 当成当前目录，宿主进程的工作目录不应被当作工作区。
 	if root == "" {
@@ -267,8 +267,19 @@ func workDir(root, dir string) (realRoot, rel string, err error) {
 	if dir == "" {
 		return l.Root(), ".", nil
 	}
-	_, rel, err = l.abs(dir)
-	return l.Root(), rel, err
+	abs, rel, err := l.abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	// 不存在的目录交给 docker -w 会在宿主机工作区里被创建出来。
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", "", err
+	}
+	if !info.IsDir() {
+		return "", "", fmt.Errorf("working directory %q is not a directory", dir)
+	}
+	return l.Root(), rel, nil
 }
 
 // createTimeout 限制不随 ctx 取消的 docker create。镜像已在本地，创建通常一两秒内完成。

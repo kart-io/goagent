@@ -87,7 +87,8 @@ type Capabilities struct {
 type Command struct {
 	// Argv 是可执行文件及其参数，不经 shell 解析；需要 shell 语法时传 {"sh", "-c", script}。
 	Argv []string
-	// Dir 是工作区内的相对目录，空串表示根目录；经 .. 或符号链接落到工作区之外时执行器返回 ErrOutsideWorkspace。
+	// Dir 是工作区内的相对目录，空串表示根目录；经 .. 或符号链接落到工作区之外时执行器返回 ErrOutsideWorkspace；
+	// 目录不存在或不是目录时返回错误，不会创建它。
 	Dir string
 }
 
