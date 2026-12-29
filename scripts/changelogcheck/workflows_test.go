@@ -128,6 +128,7 @@ func TestAutoTagVersion(t *testing.T) {
 	}{
 		{name: "修复按 patch", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", wantTag: "v0.3.2", wantBump: "patch"},
 		{name: "中文破坏性变更标题", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", changelog: "### 破坏性变更（`memory`）：改召回顺序\n", wantTag: "v0.4.0", wantBump: "minor"},
+		{name: "英文破坏性变更标题", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", changelog: "### Breaking change (memory): recall order\n", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "0.x 的感叹号标题", from: "v0.3.1", commit: "feat(memory)!: 改召回接口", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动指定类型", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "minor", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动进入 v1", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "major", wantTag: "v1.0.0", wantBump: "major"},

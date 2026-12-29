@@ -185,8 +185,9 @@ jobs:
           elif echo "$commits" | grep -qE "^(fix|perf|refactor)${scope}:"; then
             bump_type="patch"
             echo "Found fixes/performance/refactoring - will bump PATCH version"
+            # 标题写法与 scripts/check_breaking_changelog.sh 接受的一致。
             # 标题漏写 ! 时以 CHANGELOG 为准：上个 tag 之后新增了破坏性变更条目，不能按 patch 发。
-            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+###+ 破坏性变更'; then
+            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+####? +(破坏性变更|[Bb]reaking [Cc]hange)'; then
               bump_type="major"
               echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
             fi

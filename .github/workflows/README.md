@@ -39,7 +39,7 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 - `fix:`, `perf:`, `refactor:` → PATCH version bump (v1.0.0 → v1.0.1)
 - `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x
 - `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` and non-conventional messages → no release
-- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
+- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` or `### Breaking change` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
 - Only stable tags (`vX.Y.Z`) count as releases and as the base for the next version. A pre-release tag such as `v1.0.0-rc.1` does neither.
 
 **Usage (Automatic)**:
