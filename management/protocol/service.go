@@ -143,6 +143,8 @@ func (s *Service) Respond(ctx context.Context, a mg.Actor, agent, id string, r R
 }
 
 // WaitCommand 等待命令开始应用；running 与 applying 在同一事务中发布，不等待整轮执行结束。
+// blocked 的命令已经接纳，稍后仍会执行；validation_rejected 表示已应用但输入未通过校验，
+// 两者都返回 nil，由调用方重读任务。
 func (s *Service) WaitCommand(ctx context.Context, a mg.Actor, id string) error {
 	for {
 		c, err := s.Management.GetCommand(ctx, a, id)
@@ -150,10 +152,13 @@ func (s *Service) WaitCommand(ctx context.Context, a mg.Actor, id string) error 
 			return err
 		}
 		switch c.State {
-		case "applying", "applied":
+		case "applying", "applied", "blocked":
 			return nil
 		case "pending":
 		default:
+			if c.ErrorKind == "validation_rejected" {
+				return nil
+			}
 			return mg.ErrManagementConflict
 		}
 		if err = s.pause(ctx); err != nil {
@@ -168,6 +173,7 @@ func Paused(t mg.Task) bool {
 
 // Watch 每次读取都经过授权；只观测持久状态，不因断开订阅取消任务。
 // 重连从当前完整快照开始，快于轮询的中间修订可能合并。
+// 任务停在等待点但已有会自动继续的恢复命令时，等待点已被回答，继续观测而不结束。
 func (s *Service) Watch(ctx context.Context, a mg.Actor, agent, id string) iter.Seq2[mg.Task, error] {
 	return func(yield func(mg.Task, error) bool) {
 		var revision int64
@@ -184,7 +190,14 @@ func (s *Service) Watch(ctx context.Context, a mg.Actor, agent, id string) iter.
 				revision = t.Revision
 			}
 			if Paused(t) {
-				return
+				settled, err := s.settled(ctx, a, t)
+				if err != nil {
+					yield(mg.Task{}, err)
+					return
+				}
+				if settled {
+					return
+				}
 			}
 			if err = s.pause(ctx); err != nil {
 				yield(mg.Task{}, err)
@@ -192,6 +205,19 @@ func (s *Service) Watch(ctx context.Context, a mg.Actor, agent, id string) iter.
 			}
 		}
 	}
+}
+
+// settled 报告暂停的任务是否不会自己继续。先查命令再重读任务：命令在两次读取之间结束时任务修订已变，须再看一轮。
+func (s *Service) settled(ctx context.Context, a mg.Actor, t mg.Task) (bool, error) {
+	if t.State.Terminal() {
+		return true, nil
+	}
+	accepted, held, err := s.Management.AcceptedResume(ctx, a, t.ID)
+	if err != nil || accepted {
+		return held, err
+	}
+	now, err := s.Management.GetTask(ctx, a, t.ID)
+	return now.Revision == t.Revision, err
 }
 
 func (s *Service) Wait(ctx context.Context, a mg.Actor, agent, id string) (mg.Task, error) {

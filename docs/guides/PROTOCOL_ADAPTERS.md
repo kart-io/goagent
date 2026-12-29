@@ -24,7 +24,7 @@ For HTTP, prefer `NewHTTPHandler`: it uses the official SDK's stateless Streamab
 | A2A `messageId` / MCP `message_id` | Idempotency key isolated per Actor and Agent; the same key with different content is rejected |
 | A2A `metadata.goagent` / MCP structuredContent | Public TaskView: revision, input, result, wait and approval identities |
 
-Clients must generate a stable and distinct message_id (at most 256 bytes) for each new message; network retries reuse the original ID and original input. A normal reply carries `expected_revision`, `wait_id`, and `input`; an approval reply carries `approval_id`, `approval_revision`, `decision` (approve/reject), and an optional reason. Approval identities come from TaskView.approvals; normal input cannot be used as an approval.
+Clients must generate a stable and distinct message_id (at most 256 bytes) for each new message; network retries reuse the original ID and original input. A normal reply carries `expected_revision`, `wait_id`, and `input`; an approval reply carries `approval_id`, `approval_revision`, `decision` (approve/reject), and an optional reason. A submitted reply is durably accepted: a temporarily blocked resume command is not reported as a failure. If it retries on its own (dependency outage, retryable build error), waiting continues; if it needs the host (Agent disabled, missing permission or implementation), the current task is returned. When input fails validation the task stays at the same wait; read the new revision before replying again. Approval identities come from TaskView.approvals; normal input cannot be used as an approval.
 
 queued → A2A submitted, running/canceling → working, waiting_input/waiting_approval/attention → input-required, succeeded → completed, canceled → canceled, other failures → failed. attention means the host needs to check an unknown effect; it must not be rerun as a normal wait for input.
 
@@ -72,7 +72,7 @@ Uses the official `modelcontextprotocol/go-sdk v1.8.0`. These are MCP tools, not
 | --- | --- | --- |
 | Tool name in Config.Agents | message_id, input, optional session_id | Submits a task and returns the current TaskView |
 | task_get | task_id | Reads state, result, waits/approvals |
-| task_wait | task_id | Waits until completion or human input; returns a TaskView or InputRequiredResult |
+| task_wait | task_id | Waits until completion or human input; returns a TaskView or InputRequiredResult. While an accepted reply has not been applied yet it keeps waiting instead of asking again; if that reply needs the host, it returns the still-waiting TaskView |
 | task_cancel | task_id, message_id, expected_revision, optional reason | Admits the cancellation; canceling does not mean the producer has exited |
 | task_respond | task_id, response | Submits normal input/approval asynchronously; returns task_id and command_id |
 

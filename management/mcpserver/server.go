@@ -340,6 +340,12 @@ func (h *server) wait(ctx context.Context, a mg.Actor, req *mcp.CallToolRequest,
 	if t.State != mg.WaitingApproval && t.State != mg.WaitingInput {
 		return h.result(ctx, a, t)
 	}
+	// 回答已接纳、等宿主解除阻塞时不再索要同一输入，返回当前任务。
+	if accepted, _, err := h.service.Management.AcceptedResume(ctx, a, t.ID); err != nil {
+		return nil, err
+	} else if accepted {
+		return h.result(ctx, a, t)
+	}
 	v, err := h.service.Describe(ctx, a, t)
 	if err != nil {
 		return nil, err

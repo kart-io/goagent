@@ -24,7 +24,7 @@ HTTP 首选 `NewHTTPHandler`：使用官方 SDK 的无状态 Streamable HTTP，�
 | A2A `messageId` / MCP `message_id` | 按 Actor 与 Agent 隔离的幂等键；同键不同内容拒绝 |
 | A2A `metadata.goagent` / MCP structuredContent | 公开 TaskView：修订、输入、结果、等待与审批身份 |
 
-客户端必须为每条新消息生成稳定且不同的 message_id（最多256字节），网络重试复用原 ID 和原输入。普通回复携带 `expected_revision`、`wait_id` 和 `input`；审批回复携带 `approval_id`、`approval_revision`、`decision`（approve/reject）及可选 reason。审批身份从 TaskView.approvals 获取，不能将普通输入当作审批。
+客户端必须为每条新消息生成稳定且不同的 message_id（最多256字节），网络重试复用原 ID 和原输入。普通回复携带 `expected_revision`、`wait_id` 和 `input`；审批回复携带 `approval_id`、`approval_revision`、`decision`（approve/reject）及可选 reason。回答提交后即持久接纳：恢复命令暂时被阻塞时不报失败，会自动重试的（依赖故障、可重试的构建失败）继续等待结果，要等宿主处理的（Agent 停用、权限不足、缺少实现）返回当前任务；输入未通过校验时任务仍停在原等待点，须重新读取修订后再回答。审批身份从 TaskView.approvals 获取，不能将普通输入当作审批。
 
 queued → A2A submitted，running/canceling → working，waiting_input/waiting_approval/attention → input-required，succeeded → completed，canceled → canceled，其他失败 → failed。attention 表示需要宿主核对未知效果，不能直接当作普通等待输入重跑。
 
@@ -72,7 +72,7 @@ tool, err := remote.Tool(client, "remote_agent", "调用远端 Agent")
 | --- | --- | --- |
 | Config.Agents 中的工具名 | message_id、input、可选 session_id | 提交任务，返回当前 TaskView |
 | task_get | task_id | 读取状态、结果、等待/审批 |
-| task_wait | task_id | 等到完成或人工输入，返回 TaskView 或 InputRequiredResult |
+| task_wait | task_id | 等到完成或人工输入，返回 TaskView 或 InputRequiredResult；已有回答尚未应用时继续等待，不重复索要，回答要等宿主处理时返回仍在等待的 TaskView |
 | task_cancel | task_id、message_id、expected_revision、可选 reason | 接纳取消；canceling 不代表生产者已退出 |
 | task_respond | task_id、response | 异步提交普通输入/审批，返回 task_id 与 command_id |
 
