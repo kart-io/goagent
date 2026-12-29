@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,4 +79,36 @@ func TestDeepSeekEmbedRetriesClientTimeout(t *testing.T) {
 	_, err = client.Embed(context.Background(), "你好")
 	require.Error(t, err)
 	require.EqualValues(t, 2, requests.Load())
+}
+
+func TestCustomAuthorizationStaysOnConfiguredHost(t *testing.T) {
+	for _, name := range []string{"openai", "deepseek", "anthropic", "gemini"} {
+		for _, sameHost := range []bool{true, false} {
+			t.Run(name+map[bool]string{true: "/同主机", false: "/跨主机"}[sameHost], func(t *testing.T) {
+				got := make(chan http.Header, 1)
+				var server *httptest.Server
+				server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("moved") == "" {
+						target := server.URL
+						if !sameHost {
+							target = strings.Replace(target, "127.0.0.1", "localhost", 1)
+						}
+						http.Redirect(w, r, target+r.URL.Path+"?moved=1", http.StatusTemporaryRedirect)
+						return
+					}
+					got <- r.Header.Clone()
+					w.WriteHeader(http.StatusBadRequest)
+				}))
+				defer server.Close()
+				client := nativeClients(t, agentllm.WithBaseURL(server.URL), agentllm.WithCustomHeaders(map[string]string{"Authorization": "Bearer 网关令牌"}))[name]
+				_, err := client.CompleteStream(context.Background(), greeting())
+				require.Error(t, err)
+				want := ""
+				if sameHost {
+					want = "Bearer 网关令牌"
+				}
+				require.Equal(t, want, (<-got).Get("Authorization"))
+			})
+		}
+	}
 }

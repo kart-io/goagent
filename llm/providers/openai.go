@@ -148,7 +148,7 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 
 // responseHeaderTimeoutClient 把超时用作拿到响应头的时限：非流式请求在生成完毕后才返回响应头，因而整体受限；
 // 流式请求的响应头随首块到达，之后的读取只受 ctx 控制，长回复不会被截断。
-// headers 来自 WithCustomHeaders，覆盖 SDK 设置的同名头。
+// headers 来自 WithCustomHeaders，覆盖 SDK 设置的同名头，不随跨主机重定向发出。
 // injected 来自 WithHTTPClient：其 Transport 取代 http.DefaultTransport，CheckRedirect 原样沿用。
 func responseHeaderTimeoutClient(timeout time.Duration, headers map[string]string, injected *http.Client) *http.Client {
 	t := headerTimeoutTransport{timeout: timeout, headers: headers}
@@ -177,7 +177,7 @@ func (t headerTimeoutTransport) roundTripper() http.RoundTripper {
 }
 
 func (t headerTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if len(t.headers) > 0 {
+	if len(t.headers) > 0 && onConfiguredHost(req) {
 		req = req.Clone(req.Context())
 		for key, value := range t.headers {
 			req.Header.Set(key, value)
@@ -202,6 +202,19 @@ func (t headerTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, er
 	}
 	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	return resp, nil
+}
+
+// onConfiguredHost 判断本跳是否仍发往最初请求的主机或其子域名，与标准库保留敏感头的条件一致。
+// 自定义头可能是网关凭据，跨主机重定向后不能重新加上；找不到最初请求时按已离开处理。
+func onConfiguredHost(req *http.Request) bool {
+	first := req
+	for first.Response != nil {
+		if first = first.Response.Request; first == nil {
+			return false
+		}
+	}
+	host, origin := strings.ToLower(req.URL.Hostname()), strings.ToLower(first.URL.Hostname())
+	return host == origin || strings.HasSuffix(host, "."+origin)
 }
 
 type cancelOnCloseBody struct {
