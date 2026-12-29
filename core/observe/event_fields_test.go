@@ -1,11 +1,16 @@
 package observe
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/kart-io/goagent/codec/json"
 )
 
 // 未启用追踪时 Start 不新建 span，事件沿用宿主 span，不把它记成自己的父级。
@@ -21,4 +26,20 @@ func TestStartWithoutNewSpanHasNoParent(t *testing.T) {
 		require.Equal(t, host.SpanContext().SpanID().String(), e.SpanID)
 		require.Empty(t, e.ParentSpanID)
 	}
+}
+
+// 异步投递时，日志时间是事件发生的时间，不是处理的时间。
+func TestLogObserverRecordsEventTime(t *testing.T) {
+	var buf bytes.Buffer
+	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	log := NewLogObserver(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	log.Observe(context.Background(), Event{Type: "tool_start", At: at})
+	var rec struct{ Time time.Time }
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec))
+	require.True(t, at.Equal(rec.Time), rec.Time)
+
+	buf.Reset()
+	log.Observe(context.Background(), Event{Type: "tool_start"})
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec))
+	require.WithinDuration(t, time.Now(), rec.Time, time.Minute)
 }

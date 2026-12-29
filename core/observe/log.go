@@ -10,7 +10,8 @@ import (
 )
 
 // NewLogObserver returns an Observer that writes every event to l as one
-// structured record whose message is the event type. Events carry no raw
+// structured record whose message is the event type. Loggers that expose an
+// slog.Handler get the event's At as the record time. Events carry no raw
 // inputs, outputs or provider error text, so neither do the records.
 //
 // Levels: failed executions (error kind "execution" or "panic") are Error;
@@ -126,7 +127,12 @@ func (o logObserver) Observe(ctx context.Context, e Event) {
 	if !handler.Enabled(ctx, level) {
 		return
 	}
-	r := slog.NewRecord(execscope.Now(ctx), level, e.Type, 0)
+	// 异步投递时处理晚于发生，记录事件自身的时间。
+	at := e.At
+	if at.IsZero() {
+		at = execscope.Now(ctx)
+	}
+	r := slog.NewRecord(at, level, e.Type, 0)
 	r.Add(eventAttrs(e)...)
 	_ = handler.Handle(ctx, r)
 }
