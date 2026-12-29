@@ -85,6 +85,8 @@ git tag -a v1.3.0-rc.1 -m "Release v1.3.0-rc.1 - Final testing"
 git push origin v1.3.0-rc.1
 ```
 
+Pre-release tags do not affect automatic versioning: `auto-tag.yml` computes the next version from the last stable `vX.Y.Z` tag, and can still release the same commit as stable.
+
 ### 3. Automated Release Process
 
 When you push a tag, GitHub Actions automatically:

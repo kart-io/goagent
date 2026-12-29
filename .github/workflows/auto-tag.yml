@@ -101,9 +101,11 @@ jobs:
             [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 CI 通过的 push 运行，拒绝发版"; exit 1; }
           fi
 
-          # 已有 tag 包含该提交即视为已发版（覆盖重复触发、CI 重跑，以及 tag 打在其后的 changelog 提交上的情况）。
-          if [ -n "$(git tag --contains "$sha")" ]; then
-            skip "提交 ${sha:0:8} 已被 tag $(git tag --contains "$sha" | head -1) 包含，无需重复发版。"
+          # 已有正式 tag 包含该提交即视为已发版（覆盖重复触发、CI 重跑，以及 tag 打在其后的 changelog 提交上的情况）；预发布 tag 不算。
+          # 本步骤启用了 pipefail：没有正式 tag 时 grep 返回 1，必须兜住，否则正常发版会被拦下。
+          released=$(git tag --contains "$sha" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ -n "$released" ]; then
+            skip "提交 ${sha:0:8} 已被 tag $released 包含，无需重复发版。"
           fi
 
           echo "proceed=true" >> "$GITHUB_OUTPUT"
@@ -136,10 +138,15 @@ jobs:
         id: get-latest-tag
         run: |
           # gate 放行时该提交还没有 tag；这里已有，说明是打完 tag 后失败、只重跑本作业：沿用该 tag 补派发与归档，不再升版。
-          existing_tag=$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n 1)
+          # 预发布 tag（v1.0.0-rc.1）既不算已发版，也不作为升版基线。
+          stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          existing_tag=$(git tag --points-at HEAD --sort=-v:refname | grep -E "$stable" | head -n 1)
           echo "existing_tag=$existing_tag" >> $GITHUB_OUTPUT
+          # 只重跑本作业时不再经过 gate：其间更新的提交可能已发版并包含本提交，此时不能再打更低的版本。
+          released_by=$(git tag --contains HEAD | grep -E "$stable" | head -n 1)
+          echo "released_by=$released_by" >> $GITHUB_OUTPUT
           # Get the latest tag, or use v0.0.0 if no tags exist
-          latest_tag=$(git describe --tags --abbrev=0 ${existing_tag:+--exclude "$existing_tag"} 2>/dev/null || echo "v0.0.0")
+          latest_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' ${existing_tag:+--exclude "$existing_tag"} 2>/dev/null || echo "v0.0.0")
           echo "latest_tag=$latest_tag" >> $GITHUB_OUTPUT
           echo "Latest tag: $latest_tag"
 
@@ -178,6 +185,11 @@ jobs:
           elif echo "$commits" | grep -qE "^(fix|perf|refactor)${scope}:"; then
             bump_type="patch"
             echo "Found fixes/performance/refactoring - will bump PATCH version"
+            # 标题漏写 ! 时以 CHANGELOG 为准：上个 tag 之后新增了破坏性变更条目，不能按 patch 发。
+            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+###+ 破坏性变更'; then
+              bump_type="major"
+              echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
+            fi
           else
             echo "Only docs/test/chore/ci/style/build or non-conventional commits - no version bump needed"
           fi
@@ -191,11 +203,19 @@ jobs:
           AUTO_BUMP: ${{ steps.analyze-commits.outputs.bump_type }}
           MANUAL_BUMP: ${{ inputs.version_bump }}
           EXISTING_TAG: ${{ steps.get-latest-tag.outputs.existing_tag }}
+          RELEASED_BY: ${{ steps.get-latest-tag.outputs.released_by }}
         run: |
           if [ -n "$EXISTING_TAG" ]; then
             echo "提交已有 tag $EXISTING_TAG，只补派发与归档"
             echo "new_tag=$EXISTING_TAG" >> $GITHUB_OUTPUT
             echo "should_release=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if [ -n "$RELEASED_BY" ]; then
+            echo "::notice::该提交已随 $RELEASED_BY 发布，不再打 tag"
+            echo "new_tag=" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> $GITHUB_OUTPUT
             exit 0
           fi
 

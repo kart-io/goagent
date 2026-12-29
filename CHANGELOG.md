@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 仓库设置同步收紧：`Validate PR` 与 `Security Scan` 成为合并必过项；`v*` tag 禁止修改与删除，发版出错改为发布下一个补丁版本并用 `retract` 撤回。
 - 已推送的 tag 不会被撤回，仍可作为 Go 模块版本拉取；校验取自 tag 所在提交，早于本改动或改掉该校验的提交不受约束。
 
+### CI：自动发版只以正式版本为基线（独立分析）
+
+- 预发布 tag（如 `v1.0.0-rc.1`）不再被当作已发版，也不再作为升版基线。此前推送后，下一次自动发版会得到 `v1.0.1`，同一提交也无法转为正式版。
+- 自上个 tag 起 `CHANGELOG.md` 新增 `### 破坏性变更` 条目、而提交标题只有 `fix:` 一类时，不再按补丁版本发布。
+- 重跑失败的发版作业时，若该提交已随更高版本发布，不再补打更低的版本。
+
 ### 行为变更：`a2a/remote` 默认不向远端外发 `Principal`（独立分析，G-08 同类）
 
 - 未设选项时，`a2a/remote.Tool` 不再向对端发送调用方 `Principal`（租户、角色、委派链），`PrincipalHeader` 请求头、请求与消息元数据、请求租户都为空，只设 `WithDelegationRole` 也不发送，与 `mcp/remote` 一致。需要外发时设置新增的 `WithPrincipalPropagation()`（完整外发，等同此前默认）或 `WithPrincipalFilter(fn)`；两者都设置时后者生效。
