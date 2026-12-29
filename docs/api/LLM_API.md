@@ -121,7 +121,7 @@ type StreamChunk struct {
 }
 ```
 
-- 内置结构化流的终止块 `FinishReason` 为 `stop` 或 `tool_calls`；流中错误放在 `Error` 中。
+- 内置结构化流成功结束时，终止块 `FinishReason` 为 `stop` 或 `tool_calls`；流中错误放在 `Error` 中。OpenAI 兼容端点与 DeepSeek 的纯文本回复被截断或拦截时 `Error` 为空，`FinishReason` 为 `length` 或 `content_filter`；此时若已收到工具调用则返回错误，不带 `ToolCalls`。
 - 不能执行尚未完成的工具参数分片，只使用无错误的 `Done` 块里的 `ToolCalls`。
 - 提前停止读取时必须取消 ctx，否则 goroutine 与连接不会释放。
 

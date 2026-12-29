@@ -172,6 +172,13 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(io.ErrUnexpectedEOF, 0, p.quotaMarkers))
 				} else if refusal.Len() > 0 {
 					terminal.Error = agentErrors.Newf(agentErrors.KindRejected, "%s: request refused: %s", p.ProviderName(), refusal.String())
+				} else if len(order) > 0 && (finishReason == shared.FinishReasonLength || finishReason == shared.FinishReasonContentFilter) {
+					// 工具参数可能只写了一半，不能交给调用方执行。
+					kind := agentErrors.KindInternal
+					if finishReason == shared.FinishReasonContentFilter {
+						kind = agentErrors.KindRejected
+					}
+					terminal.Error = agentErrors.Newf(kind, "%s: incomplete tool calls (finish_reason=%q)", p.ProviderName(), finishReason)
 				} else {
 					for _, index := range order {
 						call := calls[index]

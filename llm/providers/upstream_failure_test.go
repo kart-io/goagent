@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/interfaces"
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
@@ -159,4 +160,22 @@ func TestOpenAIRefusalIsRejected(t *testing.T) {
 	require.ErrorContains(t, last.Error, "抱歉，无法协助")
 	require.False(t, agentErrors.IsRetryable(last.Error))
 	require.Equal(t, 5, last.Usage.TotalTokens)
+}
+
+func TestTruncatedToolCallsAreNotReturned(t *testing.T) {
+	for finish, kind := range map[string]agentErrors.Kind{"length": agentErrors.KindInternal, "content_filter": agentErrors.KindRejected} {
+		server := respondingServer(t, "text/event-stream", `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"mock","arguments":"{\"路径\":\"/tmp/a"}}]}}]}`+"\n\n"+
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"`+finish+`"}]}`+"\n\ndata: [DONE]\n\n")
+		for _, name := range []string{"openai", "deepseek"} {
+			t.Run(name+"/"+finish, func(t *testing.T) {
+				chunks, err := nativeClients(t, agentllm.WithBaseURL(server.URL))[name].CompleteToolsStream(context.Background(), greeting(), []interfaces.Tool{&MockTool{}})
+				require.NoError(t, err)
+				last := terminalChunk(t, chunks)
+				require.Empty(t, last.ToolCalls)
+				require.Error(t, last.Error)
+				require.Equal(t, kind, agentErrors.KindOf(last.Error))
+				require.Equal(t, finish, last.FinishReason)
+			})
+		}
+	}
 }
