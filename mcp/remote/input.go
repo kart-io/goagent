@@ -83,7 +83,7 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 	}
 	attachPrincipalMeta(ctx, r, e.DelegationRole, filter)
 	attachTraceMeta(ctx, r)
-	result, err := s.CallTool(ctx, r)
+	result, err := callTool(ctx, s, r)
 	if err != nil {
 		return nil, callFailure(ctx, err)
 	}

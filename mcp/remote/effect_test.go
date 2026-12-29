@@ -2,10 +2,12 @@ package remote
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
@@ -133,4 +136,60 @@ func TestCallFailureKeepsDefiniteFailures(t *testing.T) {
 	require.ErrorIs(t, callFailure(ctx, io.EOF), durable.ErrEffectUnknown)
 	cancel()
 	require.Equal(t, io.EOF, callFailure(ctx, io.EOF), "ctx 结束由 durable.Do 记为中断")
+}
+
+// 远端的输入请求含 null 时 SDK 解码会 panic；裸工具与续接都应得到结果未知的错误。
+func TestMalformedInputRequestReturnsError(t *testing.T) {
+	ctx, s, _ := rawServer(t, `{"content":[],"resultType":"input_required","requestState":"s","inputRequests":{"审批":null}}`)
+	got, err := Tools(ctx, s)
+	require.NoError(t, err)
+	_, err = got[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+	require.ErrorIs(t, err, durable.ErrEffectUnknown)
+	pending := &InputRequiredError{Name: "pay", Arguments: json.RawMessage(`{}`), RequestState: "s"}
+	_, err = pending.Continue(ctx, s, nil)
+	require.ErrorIs(t, err, durable.ErrEffectUnknown)
+}
+
+// rawServer 对 tools/call 固定返回 result，不经 SDK 服务端校验；第三个返回值给出收到的 tools/call 请求体。
+func rawServer(t *testing.T, result string) (context.Context, *mcp.ClientSession, func() []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	rec := &bodyRecorder{}
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &m)
+		if len(m.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		out := `"error":{"code":-32601,"message":"不支持"}`
+		switch m.Method {
+		case "initialize":
+			out = `"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"付款","version":"1"}}`
+		case "tools/list":
+			out = `"result":{"tools":[{"name":"pay","inputSchema":{"type":"object"}}]}`
+		case "tools/call":
+			out = `"result":` + result
+		}
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,%s}`, m.ID, out)
+	}))
+	t.Cleanup(h.Close)
+	s, err := Connect(ctx, &mcp.StreamableClientTransport{Endpoint: h.URL, HTTPClient: &http.Client{Transport: rec}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	return ctx, s, func() []string {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(rec.bodies), func(b string) bool { return !strings.Contains(b, `"tools/call"`) })
+	}
 }

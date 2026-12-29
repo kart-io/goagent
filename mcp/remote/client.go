@@ -390,7 +390,7 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 	// 出站调用前克隆请求并注入当前 Span 的 W3C Trace Context，不污染调用方用于持久意图哈希的 request（O-01）。
 	outbound := cloneCallParams(request)
 	attachTraceMeta(ctx, outbound)
-	result, err := t.session.CallTool(ctx, outbound)
+	result, err := callTool(ctx, t.session, outbound)
 	if err != nil {
 		return nil, callFailure(ctx, fmt.Errorf("MCP tool %s: %w", t.name, err))
 	}
@@ -398,6 +398,17 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name))
 	}
 	return result, nil
+}
+
+// callTool 发出调用。远端的畸形响应（如 inputRequests 含 null）会让 SDK 解码 panic，这里转为错误；
+// 远端可能已执行，由调用方按结果未知处理。
+func callTool(ctx context.Context, s *mcp.ClientSession, r *mcp.CallToolParams) (result *mcp.CallToolResult, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			result, err = nil, agentErrors.Newf(agentErrors.KindInternal, "处理 MCP 响应时发生 panic: %v", p)
+		}
+	}()
+	return s.CallTool(ctx, r)
 }
 
 // invokeDurable 把每次远端调用记为子操作，输入请求以 durable.Await 等待；恢复时重新进入，
