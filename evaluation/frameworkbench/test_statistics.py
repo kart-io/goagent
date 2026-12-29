@@ -1,3 +1,5 @@
+import json
+import subprocess
 import unittest
 from run_comparison import summarize, percentile
 
@@ -24,3 +26,35 @@ class EnvironmentTest(unittest.TestCase):
             self.assertNotIn("PYTHONASYNCIODEBUG",result)
             self.assertNotIn("GOROOT",result)
             self.assertEqual(result["GOMAXPROCS"],"4")
+
+class FailureRetentionTest(unittest.TestCase):
+    def run_main(self,fake_run):
+        import sys,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import run_comparison
+        directory=tempfile.TemporaryDirectory();self.addCleanup(directory.cleanup)
+        out=Path(directory.name)/"out"
+        argv=["run_comparison.py","--out",str(out),"--go-runner","runner","--samples","1","--repeats","1"]
+        with patch.object(sys,"argv",argv),patch.object(run_comparison,"command_output",return_value="x"),patch.object(run_comparison.subprocess,"run",fake_run):
+            with self.assertRaises(Exception) as raised:run_comparison.main()
+        return out,json.loads((out/"failure.json").read_text()),raised.exception
+    def test_nonzero_exit(self):
+        out,failure,_=self.run_main(lambda cmd,**k:subprocess.CompletedProcess(cmd,3,"","初始化失败"))
+        self.assertEqual(failure["exit_code"],3)
+        self.assertEqual((out/failure["stderr_file"]).read_text(),"初始化失败")
+    def test_timeout_keeps_partial_output(self):
+        def run(cmd,**k):raise subprocess.TimeoutExpired(cmd,k["timeout"],output="半行结果".encode(),stderr="仍在预热".encode())
+        out,failure,error=self.run_main(run)
+        self.assertIsInstance(error,subprocess.TimeoutExpired)
+        self.assertIsNone(failure["exit_code"])
+        self.assertIn("timed out",failure["error"])
+        self.assertEqual((out/failure["stdout_file"]).read_text(),"半行结果")
+        self.assertEqual((out/failure["stderr_file"]).read_text(),"仍在预热")
+    def test_invalid_output(self):
+        for stdout in ("不是 JSON","[]",'{"asyncio_debug":false,"durations_ns":[]}'):
+            with self.subTest(stdout=stdout):
+                out,failure,_=self.run_main(lambda cmd,**k:subprocess.CompletedProcess(cmd,0,stdout,"警告"))
+                self.assertEqual(failure["exit_code"],0)
+                self.assertTrue(failure["framework"] and failure["scenario"] and failure["error"])
+                self.assertEqual((out/failure["stdout_file"]).read_text(),stdout)

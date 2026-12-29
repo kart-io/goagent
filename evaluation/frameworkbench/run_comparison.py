@@ -33,6 +33,10 @@ def summarize(rows):
 def command_output(cmd,env):
     return subprocess.check_output(cmd,cwd=ROOT,env=env,text=True).strip()
 
+def as_text(data):
+    # TimeoutExpired 携带的部分输出即使 text=True 也可能是 bytes 或 None。
+    return data.decode(errors="replace") if isinstance(data,bytes) else data or ""
+
 def benchmark_env():
     env=os.environ.copy()
     env.pop("GOROOT",None)
@@ -72,16 +76,25 @@ def main():
             cmd=[str(args.go_runner.resolve())] if framework in ("goagent","eino") else [sys.executable,str(HERE/"python_runner.py")]
             cmd += ["--framework",framework,"--scenario",scenario,"--samples",str(args.samples),"--warmup",str(args.warmup)]
             started=time.monotonic()
-            result=subprocess.run(cmd,cwd=HERE,env=env,text=True,capture_output=True,timeout=120)
             stem=f"{repeat}-{framework}-{scenario}"
+            def retain_failure(error,exit_code,stdout,stderr):
+                (out/f"{stem}.stdout.log").write_text(as_text(stdout));(out/f"{stem}.stderr.log").write_text(as_text(stderr))
+                failure=dict(repeat=repeat,framework=framework,scenario=scenario,exit_code=exit_code,error=error,stdout_file=f"{stem}.stdout.log",stderr_file=f"{stem}.stderr.log")
+                (out/"failure.json").write_text(json.dumps(failure,indent=2)+"\n")
+                return failure
+            try:result=subprocess.run(cmd,cwd=HERE,env=env,text=True,capture_output=True,timeout=120)
+            except subprocess.TimeoutExpired as error:
+                retain_failure(str(error),None,error.stdout,error.stderr);raise
             (out/f"{stem}.stderr.log").write_text(result.stderr)
             if result.returncode:
-                failure=dict(repeat=repeat,framework=framework,scenario=scenario,exit_code=result.returncode,stderr_file=f"{stem}.stderr.log")
-                (out/"failure.json").write_text(json.dumps(failure,indent=2)+"\n")
+                failure=retain_failure("nonzero exit",result.returncode,result.stdout,result.stderr)
                 raise RuntimeError(f"benchmark failed: {failure}")
-            row=json.loads(result.stdout);row.update(repeat=repeat,wall_seconds=time.monotonic()-started)
-            if framework not in ("goagent","eino") and row.get("asyncio_debug") is not False:raise ValueError("asyncio debug enabled")
-            if len(row["durations_ns"])!=args.samples:raise ValueError("missing samples")
+            try:
+                row=json.loads(result.stdout);row.update(repeat=repeat,wall_seconds=time.monotonic()-started)
+                if framework not in ("goagent","eino") and row.get("asyncio_debug") is not False:raise ValueError("asyncio debug enabled")
+                if len(row["durations_ns"])!=args.samples:raise ValueError("missing samples")
+            except Exception as error:
+                retain_failure(f"invalid output: {error!r}",result.returncode,result.stdout,result.stderr);raise
             rows.append(row);raw.write(json.dumps(row)+"\n");raw.flush()
             print(f"{index+1}/{len(jobs)} {framework}/{scenario}: p50={statistics.median(row['durations_ns'])/1000:.1f} us",flush=True)
     summary=summarize(rows)
