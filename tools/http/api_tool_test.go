@@ -687,3 +687,18 @@ func TestAPIToolKeepsLargeIntegers(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, map[string]any{"订单号": json.Number("9007199254740993"), "数量": 3.0}, result["body"])
 }
+
+// Host 头决定反向代理后的虚拟主机，模型改写它会让 baseURL 的凭据送到同一地址上的其他站点。
+func TestAPITool_RejectsHostHeader(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, map[string]string{"Authorization": "Bearer 订单系统"})
+	for _, headers := range []any{map[string]any{"Host": "other.example.com"}, map[string]any{"hOST": "other.example.com"}, map[string]string{"host": "other.example.com"}} {
+		out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"url": "/orders", "headers": headers}})
+		if assert.Error(t, err) {
+			assert.False(t, out.Success)
+		}
+	}
+	require.Zero(t, requests)
+}

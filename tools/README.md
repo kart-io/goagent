@@ -24,7 +24,7 @@ The main fields of `interfaces.ToolInput` are `Args map[string]interface{}`, `Ca
 | `tools/compute` | `CalculatorTool` (argument `expression`, supports `+ - * / ^` and parentheses), `AdvancedCalculatorTool` (arguments `operation`, `operands`; `CalculatorOperations` selects which of add, subtract, multiply, divide, power, sqrt and abs are available; sin, cos, tan, log and ln always are) |
 | `tools/search` | `SearchTool` and the `SearchEngine` interface; engines include `MockSearchEngine` and `AggregatedSearchEngine`; callers implement `SearchEngine` for a real search service |
 | `tools/shell` | Shell tool with a command allowlist; see [tools/shell](shell/README.md) |
-| `tools/http` | `APITool`: arguments `method`, `url`, `headers`, `body`, `timeout`; also `Get`/`Post`/`Put`/`Delete`/`Patch` convenience methods and `NewAPIToolBuilder` |
+| `tools/http` | `APITool`: arguments `method`, `url`, `headers`, `body`, `timeout` (`Host` in `headers` is rejected); also `Get`/`Post`/`Put`/`Delete`/`Patch` convenience methods and `NewAPIToolBuilder` |
 | `tools/middleware` | Wrapping middleware for a single tool (logging, caching, rate limiting); see [Tool Middleware](../docs/guides/TOOL_MIDDLEWARE.md) |
 | `tools/policy` | Permission rules decided by tool name and command prefix, used as a `Pipeline` PreHook |
 | `tools/spill` | Writes oversized results to a host directory and reads them in segments with the `read_spill` tool, used as a `Pipeline` PostHook |

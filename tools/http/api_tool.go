@@ -230,6 +230,13 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		return resp.ValidationError("headers must be an object", "field", shared.FieldHeaders)
 	}
 
+	// Host 决定反向代理后的虚拟主机，放行会让请求（连同默认凭据）落到 baseURL 以外的站点。
+	for k := range headers {
+		if strings.EqualFold(k, "Host") {
+			return resp.ValidationError("the Host header cannot be set; it always follows the url", "field", shared.FieldHeaders)
+		}
+	}
+
 	// 解析请求体
 	var body interface{}
 	if b, ok := input.Args[shared.FieldBody]; ok {
