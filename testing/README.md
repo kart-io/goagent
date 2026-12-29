@@ -98,7 +98,7 @@ sequenceDiagram
 
 ### 4. MockStore 存储 Mock
 
-**实现接口**：`store.Store`
+**实现接口**：`store.Store`、`store.MetadataWriter`。数据存放在 `store/memory` 中，快照、命名空间、元数据过滤、not_found 错误与已取消写入的行为和真实存储一致。
 
 **核心功能**：
 
@@ -106,7 +106,8 @@ sequenceDiagram
 |------|------|
 | `Put/Get/Delete` | 基础存储操作 |
 | `List(namespace)` | 列出键 |
-| `Search(namespace, filter)` | 搜索（支持 prefix） |
+| `PutWithMetadata(namespace, key, value, metadata)` | 写入并合并元数据 |
+| `Search(namespace, filter)` | 按元数据过滤；保留键 `prefix`（键前缀）与 `limit`（条数上限）不参与元数据匹配 |
 | `Clear(namespace)` | 清空命名空间 |
 | `Size/Namespaces` | 统计信息 |
 | `SetError(should, msg)` | 配置错误 |
