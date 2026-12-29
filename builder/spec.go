@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/google/uuid"
@@ -74,9 +75,13 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 	var specErrs []error
 	if view, ok := execscope.Find[interface{ SessionLog() session.Store }](ctx); ok {
 		if scopeLog := view.SessionLog(); scopeLog != nil {
-			if cfg.SessionLog != nil && cfg.SessionLog != scopeLog {
+			switch {
+			case cfg.SessionLog != nil && !reflect.ValueOf(cfg.SessionLog).Comparable():
+				// 含切片等字段的值类型用 == 比较会 panic，也无法证明与作用域的存储是同一个。
+				specErrs = append(specErrs, agentErrors.Newf(agentErrors.KindInvalidConfig, "builder: Spec.Context.SessionLog 的类型 %T 不可比较，无法确认与 execution.Scope.SessionLog 相同：请改用指针，或不设置 Spec.Context.SessionLog", cfg.SessionLog))
+			case cfg.SessionLog != nil && cfg.SessionLog != scopeLog:
 				specErrs = append(specErrs, agentErrors.New(agentErrors.KindInvalidConfig, "builder: Spec.Context.SessionLog 与 execution.Scope.SessionLog 冲突"))
-			} else {
+			default:
 				cfg.SessionLog = scopeLog
 			}
 		}
