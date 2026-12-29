@@ -25,3 +25,13 @@ func TestDurableStoreKeepsReportingCorruptSnapshot(t *testing.T) {
 	}
 	require.ErrorContains(t, d.Save(ctx, "退款", &durable.Snapshot{Version: "v", RunID: "退款"}), "事件 2")
 }
+
+// 快照名经 JSON 编码，非法 UTF-8 会被替换成另一个名字，须在写入前拒绝。
+func TestDurableStoreRejectsInvalidUTF8Name(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	d := DurableStore(s, "订单会话")
+	require.Error(t, d.Save(ctx, "退款\xff", &durable.Snapshot{Version: "v", RunID: "退款"}))
+	_, err := s.Read(ctx, "订单会话", 0)
+	require.ErrorIs(t, err, ErrSessionNotFound)
+}
