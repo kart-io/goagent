@@ -124,6 +124,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		defer func() { _ = stream.Close() }()
 		var content strings.Builder
 		var reasoning strings.Builder
+		var refusal strings.Builder
 		var usage *agentllm.Usage
 		var finishReason string
 		var responseModel string
@@ -169,6 +170,8 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				} else if finishReason == "" {
 					// 连接在结束帧前关闭：包成 ProviderError，ClassifyError 才能判为可重试。
 					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(io.ErrUnexpectedEOF, 0, p.quotaMarkers))
+				} else if refusal.Len() > 0 {
+					terminal.Error = agentErrors.Newf(agentErrors.KindRejected, "%s: request refused: %s", p.ProviderName(), refusal.String())
 				} else {
 					for _, index := range order {
 						call := calls[index]
@@ -200,6 +203,7 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 			choice := response.Choices[0]
 			choice.FinishReason = openai.FinishReason(normalizeFinishReason(string(choice.FinishReason)))
 			reasoning.WriteString(choice.Delta.ReasoningContent)
+			refusal.WriteString(choice.Delta.Refusal)
 			if choice.Delta.FunctionCall != nil {
 				fail(agentErrors.Newf(agentErrors.KindInternal, "原生工具流需要 tool_calls 响应，服务返回了旧 function_call 协议"))
 				return

@@ -147,3 +147,16 @@ func TestAnthropicTruncatedStreamIsRetryable(t *testing.T) {
 	require.Equal(t, 7, last.Usage.PromptTokens)
 	require.Empty(t, last.ToolCalls)
 }
+
+func TestOpenAIRefusalIsRejected(t *testing.T) {
+	server := respondingServer(t, "text/event-stream", `data: {"choices":[{"index":0,"delta":{"role":"assistant","refusal":"抱歉，"}}]}`+"\n\n"+
+		`data: {"choices":[{"index":0,"delta":{"refusal":"无法协助"},"finish_reason":"stop"}]}`+"\n\n"+
+		`data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`+"\n\ndata: [DONE]\n\n")
+	chunks, err := nativeClients(t, agentllm.WithBaseURL(server.URL))["openai"].CompleteStream(context.Background(), greeting())
+	require.NoError(t, err)
+	last := terminalChunk(t, chunks)
+	require.Equal(t, agentErrors.KindRejected, agentErrors.KindOf(last.Error))
+	require.ErrorContains(t, last.Error, "抱歉，无法协助")
+	require.False(t, agentErrors.IsRetryable(last.Error))
+	require.Equal(t, 5, last.Usage.TotalTokens)
+}
