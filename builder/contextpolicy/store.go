@@ -49,8 +49,9 @@ type scopeKey struct{}
 
 // WithResultScope supplies trusted run ownership, never model arguments.
 // When the host provides the scope, the host is responsible for reclaiming it:
-// after the run ends and will no longer resume, call ResultStore.Release with
-// the same run key, and do not reuse that run key afterward.
+// after the run ends and will no longer resume, call Offload.Release with a
+// context carrying the same run key, and do not reuse that run key afterward.
+// ResultStore.Release alone leaves the reference table held by the Offload.
 func WithResultScope(ctx context.Context, runKey string) context.Context {
 	return context.WithValue(ctx, scopeKey{}, runKey)
 }
