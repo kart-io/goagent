@@ -68,6 +68,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 对 HTTP 工具响应中的数字做 `float64` 断言的宿主，须同时处理 `json.Number`。
 - 自行实现 `durable.Store` 的宿主须重跑 `storetest`：现在要求保留 JSON 的键序与数字写法。
 
+### 破坏性变更（`llm`、`codec`、`media/image`）：残缺、被拒与越界的结果不再当作成功
+
+- **残缺工具调用改为错误**（`llm-r2-07`）：OpenAI 兼容端点与 DeepSeek 因 `length` 或 `content_filter` 中断且已有工具调用时，终止块带 `Error`，不再带 `ToolCalls`。纯文本回复不变。
+- **模型拒答返回错误**（`llm-r2-05`）：OpenAI 兼容端点返回 `refusal` 时得到 `KindRejected`，此前是成功的空回答。
+- **取消后的流读取返回错误**（`llm-04`）：`ReadAll`、`ReadChunks`、`CollectDeltas` 在流因 ctx 结束而关闭时返回 ctx 错误及已读内容，此前可能返回成功。
+- **空向量报错**（`llm-r2-11`）：OpenAI 兼容端点与 DeepSeek 返回空向量时不再当作成功。
+- **自定义请求头不随跨主机重定向发出**（`llm-r2-03`）：OpenAI 兼容端点、DeepSeek、Anthropic 的 `WithCustomHeaders` 只发往配置的主机及其子域名。此前网关令牌会发给跳转后的主机。
+- **`codec.Convert` 更严格**（`codec-01`、`codec-02`）：整数越界报错，不再回绕；没有 json 名的嵌入结构体字段会被赋值，不再丢弃。
+- **YAML 解码更严格**（`codec-04`、`codec-06`）：非 UTF-8 的 `!!binary` 与经别名重复的键报错。
+- **生图失败可分类**（`media-r2-02`）：HTTP 失败返回 `*llm.ProviderError`，MiniMax 业务码映射为错误类别，可识别限流与暂时不可用。
+
+升级须知：
+
+- 网关会跳转到其他主机且依赖自定义头的，把 `WithBaseURL` 直接设为最终地址。
+- 按错误文本匹配生图失败的宿主，改用 `errors.As` 取 `*llm.ProviderError` 或用 `errors.KindOf`。
+
+### 修复（`llm`、`codec`、`media/image`）
+
+- **断流与超时可重试**：拨号超时、HTTP 客户端超时不再当作取消；Anthropic 流在结束原因之前断开时归为可重试的断流。启用了 `RetryTransient` 或 `WithEmbeddingRetries` 的宿主会看到重试（`llm-r2-01`、`llm-r2-04`）。
+- **模型调用**：Gemini 中断的末帧保留文本与结束原因；DeepSeek 收到非 SSE 响应时报告真实原因，`Embed` 接受带尾斜杠的 BaseURL；`ListModels` 失败返回 `*llm.ProviderError`（`llm-r2-08`、`10`、`12`，`llm-11`）。
+- **生图**：空图片与超限响应明确报错，错误正文不再截断半个字符，Google 密钥不随跨主机重定向发出（`media-02`、`03`、`04`、`05`）。
+- **JSON**：`UseNumber` 写入已有指针，`DecodeNext` 保留调用方的解码钩子，`Strict` 能读回 `,string` 时长与时长键（`codec-12`、`07`、`08`）。
+- **YAML**：锚点与别名键不再改变值或泄漏内部标记，下溢数字保留原文，`12:30:45` 这类字符串输出时加引号（`codec-03`、`05`、`10`，`codec-r2-07`）。
+- **`codec.Convert`**：对 map 指针与 `map[any]any` 同样跳过 `json:"-"` 字段（`codec-11`）。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
