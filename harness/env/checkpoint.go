@@ -24,6 +24,8 @@ type original struct {
 	existed bool
 	content []byte
 	perm    fs.FileMode
+	// unreadable 表示被删除的是读不到目标内容的链接，无法还原。
+	unreadable bool
 }
 
 // Checkpointed 在每个文件首次被写入或删除前保存原始状态，可列出改动并回滚。
@@ -49,7 +51,7 @@ func (c *Checkpointed) snapshot(ctx context.Context, session, rel string) (origi
 	}
 	// rel 是链接而目标已改动过时，用目标登记的原始内容，不能把改动后的内容当成原文。
 	if target, err := c.Resolve(rel); err == nil && target != rel {
-		if o, ok := c.originals[session][target]; ok && o.existed {
+		if o, ok := c.originals[session][target]; ok && o.existed && !o.unreadable {
 			return o, true, nil
 		}
 	}
@@ -138,7 +140,8 @@ func (c *Checkpointed) mayHaveWritten(ctx context.Context, rel string, o origina
 }
 
 // Remove 删除成功后记录当前会话的原始状态；文件原本不存在时删除即复原，记录随之清除。
-// 被删除的符号链接回滚时恢复为普通文件。
+// 被删除的符号链接回滚时恢复为普通文件；目标悬空、在工作区外或不是可读普通文件的链接照样删除，
+// 但只登记为改动，Revert 对它返回错误。
 func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 	rel, err := entryPath(ctx, c, p)
 	if err != nil {
@@ -149,7 +152,10 @@ func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 	defer c.mu.Unlock()
 	o, record, err := c.snapshot(ctx, session, rel)
 	if err != nil {
-		return err
+		if info, ok := lookupEntry(ctx, c, rel); !ok || info.Mode&fs.ModeSymlink == 0 {
+			return err
+		}
+		o, record = original{existed: true, unreadable: true}, true
 	}
 	if err := c.FileSystem.Remove(ctx, rel); err != nil {
 		return err
@@ -287,6 +293,10 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 	})
 	for _, rel := range order {
 		o := bucket[rel]
+		if o.unreadable {
+			errs = append(errs, fmt.Errorf("revert %s: it was a symbolic link whose target could not be read; recreate it manually", rel))
+			continue
+		}
 		err := c.unmoved(ctx, rel, o.existed)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("revert %s: %w", rel, err))

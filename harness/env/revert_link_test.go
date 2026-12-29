@@ -102,3 +102,37 @@ func TestRevertRestoresRemovedLinkWithOriginalContent(t *testing.T) {
 	require.Equal(t, "初稿", get(t, l, "正文.txt"))
 	require.Equal(t, "初稿", get(t, l, "最新"))
 }
+
+// 目标读不到的链接也能删除：只删链接本身，改动仍列出，回滚如实报错且不影响其他文件。
+func TestCheckpointedRemovesUnreadableLinks(t *testing.T) {
+	ctx := t.Context()
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "外部.txt"), []byte("外部数据"), 0o600))
+	for name, target := range map[string]string{"悬空": "不存在", "指向外部": filepath.Join(outside, "外部.txt"), "指向目录": "目录"} {
+		t.Run(name, func(t *testing.T) {
+			l := newLocal(t)
+			c := NewCheckpointed(l)
+			put(t, l, "目录/a.txt", "保留")
+			put(t, l, "正文.txt", "初稿")
+			link := filepath.Join(l.Root(), "链接")
+			require.NoError(t, os.Symlink(target, link))
+			require.NoError(t, c.Remove(ctx, "链接"))
+			_, err := os.Lstat(link)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.Equal(t, "保留", get(t, l, "目录/a.txt"))
+
+			_, err = c.WriteFile(ctx, "正文.txt", []byte("改稿"), WriteIntent{})
+			require.NoError(t, err)
+			require.ErrorContains(t, c.Revert(ctx), "链接")
+			require.Equal(t, "初稿", get(t, l, "正文.txt"))
+			require.Equal(t, []Change{{Path: "链接"}}, c.Changes())
+		})
+	}
+	data, err := os.ReadFile(filepath.Join(outside, "外部.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "外部数据", string(data))
+
+	l := newLocal(t)
+	put(t, l, "目录/a.txt", "保留")
+	require.Error(t, NewCheckpointed(l).Remove(ctx, "目录"), "目录本身仍不能删除")
+}
