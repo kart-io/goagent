@@ -37,7 +37,7 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 **Supported Commit Types**:
 - `feat:` → MINOR version bump (v1.0.0 → v1.1.0)
 - `fix:`, `perf:`, `refactor:` → PATCH version bump (v1.0.0 → v1.0.1)
-- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x
+- `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x. From v2 on, the module path in `go.mod` must already end in the matching `/vN`; otherwise the job fails before tagging, because Go cannot use such a version
 - `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` and non-conventional messages → no release
 - When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` or `### Breaking change` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
 - Only stable tags (`vX.Y.Z`) count as releases and as the base for the next version. A pre-release tag such as `v1.0.0-rc.1` does neither.
@@ -272,6 +272,7 @@ Design decisions:
 | Release dispatch fails after the tag is pushed, failed job re-run | same tag reused: release dispatched, changelog archived, no second version |
 | Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs; the second sees the stable tag containing the SHA and skips |
 | Tag for the calculated version already exists on another commit | job fails with an error, needs manual handling |
+| Module path suffix in `go.mod` does not match the calculated major version | job fails before tagging; change the path, or dispatch manually with a smaller bump |
 | Manual dispatch | needs master, an ancestor SHA with a successful CI push run; otherwise fails. Bump `none` skips |
 | Calculated bump is `none` (no releasable commits) | skipped, no tag |
 | Failed job re-run after a newer release already contains the commit | skipped, no lower version is tagged |

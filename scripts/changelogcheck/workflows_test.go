@@ -121,6 +121,7 @@ func (r *workflowRepo) nextVersion(manual string) (map[string]string, string, er
 }
 
 func TestAutoTagVersion(t *testing.T) {
+	const v2Module = "module github.com/kart-io/goagent/v2\n"
 	cases := []struct {
 		name, from, commit, manual string
 		changelog, gomod           string // 随提交写入的内容；空表示不改
@@ -132,6 +133,9 @@ func TestAutoTagVersion(t *testing.T) {
 		{name: "0.x 的感叹号标题", from: "v0.3.1", commit: "feat(memory)!: 改召回接口", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动指定类型", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "minor", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动进入 v1", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "major", wantTag: "v1.0.0", wantBump: "major"},
+		{name: "升 v2 但模块路径未改", from: "v1.3.1", commit: "feat(memory)!: 改召回接口", wantErr: "go.mod"},
+		{name: "升 v2 且模块路径已改", from: "v1.3.1", commit: "feat(memory)!: 改召回接口", gomod: v2Module, wantTag: "v2.0.0", wantBump: "major"},
+		{name: "模块路径已改但仍是 v1", from: "v1.3.1", commit: "feat(memory): 新增召回接口", gomod: v2Module, wantErr: "go.mod"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

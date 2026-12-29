@@ -276,6 +276,15 @@ jobs:
 
           new_tag="v${major}.${minor}.${patch}"
 
+          # go 命令要求 v2 及以上版本的模块路径以 /vN 结尾；路径不符的 tag 无法使用，且推送后不能删除。
+          module=$(awk '$1 == "module" {print $2; exit}' go.mod)
+          suffix=""
+          [ "$major" -lt 2 ] || suffix="/v$major"
+          if [ "$(grep -oE '/v[0-9]+$' <<< "$module")" != "$suffix" ]; then
+            echo "::error::go.mod 的模块路径 $module 与 $new_tag 不符：v2 及以上须以 /vN 结尾，v0、v1 不带后缀。请先改模块路径，或手动派发并指定较小的升版类型"
+            exit 1
+          fi
+
           # gate 已确认没有 tag 包含该提交；新版本号仍已存在说明 tag 落在别的分支上，须人工处理，不覆盖也不静默跳过。
           if git rev-parse -q --verify "refs/tags/$new_tag" >/dev/null; then
             echo "::error::Tag $new_tag 已存在但不包含 $(git rev-parse --short HEAD)，请人工核查"
