@@ -296,6 +296,10 @@ func buildPropertySchema(t reflect.Type, depth int) map[string]interface{} {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if t.Kind() == reflect.Interface {
+		// any 可为任意 JSON 值，不限定类型。
+		return map[string]interface{}{}
+	}
 	prop := map[string]interface{}{
 		"type": getTypeString(t),
 	}

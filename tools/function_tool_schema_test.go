@@ -124,3 +124,18 @@ func TestStructSchemaFlattensEmbeddedFields(t *testing.T) {
 	require.Equal(t, 5, got.Limit)
 	require.Equal(t, "王芳", got.Operator)
 }
+
+// any 字段接受任意 JSON 值，Schema 不写 type。
+func TestStructSchemaLeavesInterfaceFieldsUntyped(t *testing.T) {
+	type attribute struct {
+		Value  any   `json:"value" description:"属性值"`
+		Values []any `json:"values,omitempty"`
+	}
+	tool := NewFunctionToolBuilder("设置属性").WithArgsSchemaFromStruct(attribute{}).
+		WithFunction(func(_ context.Context, args map[string]any) (any, error) { return args["value"], nil }).MustBuild()
+	d := dispatcherWith(t, DispatchConfig{}, tool)
+	for _, value := range []any{"上海", 3, true, map[string]any{"城市": "上海"}, []any{"浦东", 1}} {
+		_, err := d.Invoke(context.Background(), ToolRequest{Name: "设置属性", Input: &interfaces.ToolInput{Args: map[string]any{"value": value, "values": []any{value}}}})
+		require.NoError(t, err, "%v", value)
+	}
+}
