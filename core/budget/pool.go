@@ -171,7 +171,7 @@ func (p *Pool) transaction(ctx context.Context, fn func(*poolRecord) (bool, erro
 			return e
 		}
 		ctx = lockCtx
-		defer func() { err = errors.Join(err, unlock()) }()
+		defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 		s, e := p.store.Load(ctx, id)
 		switch {
 		case errors.Is(e, os.ErrNotExist):
@@ -317,7 +317,7 @@ func (p *Pool) settleWithRunLedger(ctx context.Context, root string, before, aft
 		return e
 	}
 	ctx = lockCtx
-	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 	s, e := p.store.Load(ctx, id)
 	var r poolRecord
 	switch {

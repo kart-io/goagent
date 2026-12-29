@@ -263,7 +263,7 @@ func (c *Controller) transaction(ctx context.Context, write bool, fn func(*ledge
 			return e
 		}
 		ctx = lockCtx
-		defer func() { err = errors.Join(err, unlock()) }()
+		defer func() { err = durable.JoinLeaseLost(lockCtx, errors.Join(err, unlock())) }()
 		s, e := c.store.Load(ctx, id)
 		if errors.Is(e, os.ErrNotExist) {
 			l = ledger{Config: c.config, Entries: map[string]entry{}, Parent: c.memory.Parent}
