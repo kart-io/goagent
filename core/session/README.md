@@ -87,7 +87,7 @@ traj.WriteShareGPT(w) // {"conversations": [...], "system": "...", "tools": "...
 traj.Stats            // call count and failure count per tool
 ```
 
-What is exported is the conversation the model finally saw (after compression and rewinds). ShareGPT requires the user side and model side to alternate: multiple tool calls or results in the same turn are merged into a JSON array, and a user message immediately following tool results (input appended during the run) is attached after the observation.
+What is exported is the conversation the model finally saw (after compression and rewinds). ShareGPT requires the user side and model side to alternate: multiple tool calls or results in the same turn are merged into a JSON array, and a user message immediately following tool results (input appended during the run) is attached after the observation. Text the assistant wrote beside tool calls and message images are left out of ShareGPT; use `WriteOpenAI` to keep them. `WriteOpenAI` writes images as `image_url` content parts and returns an error for an image that has only a `Ref` and no `URL`, so resolve references into `traj.Messages` first.
 
 ## Testing
 

@@ -83,9 +83,37 @@ func BuildTrajectory(events []Event) (*Trajectory, error) {
 
 type openAIMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"` // 字符串；带图片时为内容块数组
 	ToolCalls  []llm.ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+type openAIPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+}
+
+type openAIImageURL struct {
+	URL string `json:"url"`
+}
+
+// openAIContent 返回消息的 content；只有引用、没有地址的图片无法写入训练文件。
+func openAIContent(m llm.Message) (any, error) {
+	if len(m.Images) == 0 {
+		return m.Content, nil
+	}
+	var parts []openAIPart
+	if m.Content != "" {
+		parts = append(parts, openAIPart{Type: "text", Text: m.Content})
+	}
+	for _, img := range m.Images {
+		if img.URL == "" {
+			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "图片 %q 没有地址，无法导出", img.Ref)
+		}
+		parts = append(parts, openAIPart{Type: "image_url", ImageURL: &openAIImageURL{URL: img.URL}})
+	}
+	return parts, nil
 }
 
 type openAITool struct {
@@ -94,7 +122,9 @@ type openAITool struct {
 }
 
 // WriteOpenAI writes one line of JSON in the OpenAI fine-tuning format:
-// {"messages": [...], "tools": [...]}.
+// {"messages": [...], "tools": [...]}. Images become image_url content parts;
+// an image that only has a Ref is an error, so resolve references into
+// t.Messages first.
 func (t *Trajectory) WriteOpenAI(w io.Writer) error {
 	var line struct {
 		Messages []openAIMessage `json:"messages"`
@@ -104,7 +134,11 @@ func (t *Trajectory) WriteOpenAI(w io.Writer) error {
 		line.Messages = append(line.Messages, openAIMessage{Role: constants.RoleSystem, Content: t.System})
 	}
 	for _, m := range t.Messages {
-		line.Messages = append(line.Messages, openAIMessage{Role: m.Role, Content: m.Content, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID})
+		content, err := openAIContent(m)
+		if err != nil {
+			return err
+		}
+		line.Messages = append(line.Messages, openAIMessage{Role: m.Role, Content: content, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID})
 	}
 	for _, d := range t.Tools {
 		line.Tools = append(line.Tools, openAITool{Type: "function", Function: d})
@@ -127,7 +161,9 @@ func userSide(from string) bool { return from == "human" || from == "observation
 // tool calls or results in the same round are merged into a JSON array. To
 // satisfy the alternation requirement, consecutive user-side messages are
 // merged into one: a user message immediately following tool results (input
-// appended during the run) is attached after the observation.
+// appended during the run) is attached after the observation. A function_call
+// turn holds only the calls, so text the assistant wrote beside them is left
+// out, and so are images; use WriteOpenAI to keep both.
 func (t *Trajectory) WriteShareGPT(w io.Writer) error {
 	var turns []shareGPTTurn
 	add := func(from, value string) {

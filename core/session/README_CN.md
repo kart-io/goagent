@@ -86,7 +86,7 @@ traj.WriteShareGPT(w) // {"conversations": [...], "system": "...", "tools": "...
 traj.Stats            // 每个工具的调用次数与失败次数
 ```
 
-导出的是模型最终看到的对话（压缩与退回之后）。ShareGPT 要求用户侧与模型侧交替：同一回合的多个工具调用或结果合并为 JSON 数组，工具结果之后紧接的用户消息（运行中追加的输入）附在 observation 之后。
+导出的是模型最终看到的对话（压缩与退回之后）。ShareGPT 要求用户侧与模型侧交替：同一回合的多个工具调用或结果合并为 JSON 数组，工具结果之后紧接的用户消息（运行中追加的输入）附在 observation 之后；助手在工具调用旁写的正文与消息中的图片不导出，需要保留时用 `WriteOpenAI`。`WriteOpenAI` 把图片写成 `image_url` 内容块，只有 `Ref`、没有 `URL` 的图片返回错误，须先把引用解析到 `traj.Messages`。
 
 ## 测试
 
