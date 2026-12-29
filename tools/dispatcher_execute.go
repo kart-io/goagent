@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/observe"
@@ -29,6 +31,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	// 工具在结果上自标的不可信不受 Around 与 PostHook 替换影响；Around 可并发调用执行体，故用原子指针。
 	var labeled atomic.Pointer[interfaces.ToolOutput]
 	out := a.rejected
+	var late error
 	if out == nil {
 		var err error
 		out, err = p.around(ctx, a.call, func(c context.Context) (*interfaces.ToolOutput, error) {
@@ -42,7 +45,14 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 			return raw, err
 		})
 		if err != nil {
-			return nil, err
+			if out == nil || !out.Success || out.Error != "" || ctx.Err() == nil || !isContextError(err) {
+				return nil, err
+			}
+			// 迟到的成功：工具已生效，结果与 ctx 错误一并返回。PostHook 可能负责脱敏，不能跳过，改用不随 ctx 结束的限时 ctx。
+			late = err
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shared.DurableCompletionSaveTimeout)
+			defer cancel()
 		}
 		if out == nil {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q returned nil output", a.entry.name)
@@ -54,15 +64,15 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	}
 	out, err := p.post(ctx, a.call, out)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(late, err)
 	}
 	// Around 与 PostHook 给出的结果同样只能是成功或拒绝。
 	if _, rejected := RejectedResult(out); !rejected && (!out.Success || out.Error != "") {
-		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline"))
+		return nil, errors.Join(late, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline")))
 	}
 	out = keepUntrusted(labeled.Load(), out)
 	if a.substitutedFor == "" {
-		return out, nil
+		return out, late
 	}
 	copied := *out
 	copied.Metadata = make(map[string]any, len(out.Metadata)+2)
@@ -71,7 +81,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	}
 	copied.Metadata["substituted_for"] = a.substitutedFor
 	copied.Metadata["substitute"] = a.entry.name
-	return &copied, nil
+	return &copied, late
 }
 
 // keepUntrusted 在替换后的结果缺少不可信标签时，按工具原结果补回 trust 与 source；结果改在副本上。
