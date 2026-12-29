@@ -88,7 +88,8 @@ type options struct {
 }
 
 // WithClock supplies an instance-level clock for deadline evaluation. When
-// omitted, interfaces.SystemClock() is used.
+// omitted, the clock of the execution scope in the call's context is used, or
+// interfaces.SystemClock() without one.
 func WithClock(clock interfaces.Clock) Option {
 	return func(o *options) { o.clock, o.clockSet = clock, true }
 }
@@ -494,10 +495,12 @@ func Bind(ctx context.Context, c *Controller) (context.Context, context.CancelFu
 	ctx = WithController(ctx, c)
 	if c != nil && c.config.DeadlineUnixMilli > 0 {
 		deadline := time.UnixMilli(c.config.DeadlineUnixMilli)
-		if c.clock == nil {
+		before := time.Now() // wallclock: 判断时钟是否就是墙钟。
+		now := c.nowFrom(ctx)
+		if !now.Before(before) && !now.After(time.Now()) {
+			// 与墙钟一致时保留准确的截止时间，不经剩余时长换算。
 			return context.WithDeadline(ctx, deadline)
 		}
-		now := c.clock.Now()
 		if !now.Before(deadline) {
 			// wallclock: 立即构造已过期的 context.DeadlineExceeded。
 			return context.WithDeadline(ctx, time.Now().Add(-time.Nanosecond))
