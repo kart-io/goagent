@@ -38,6 +38,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次执行后进入 attention 时的未决操作，那次没有可核对的操作时为空；运行开始前就停在 attention 的，保留原列表。
 - 审批等待的 `Wait.Info` 带 `arguments`（工具调用参数），供审批人判断。
 - 审批必须经 DecideApproval；决定和续跑命令原子持久化，普通 ResumeTask 不能绕过审批。
+- 审批决定没有被运行时采纳（校验拒绝，图的 `ResumeHandler` 或 `WithBeforeApprove` 拒绝）时，续跑命令为 `conflict`/`validation_rejected`，任务仍为 `waiting_approval`，等待点带 `Rejected` 与 `Reason`；审批记录回到 `pending` 并记一条 `reopen` 审计，须重新决定。
 - 输入续跑命令记下提交时等待点的纪元（`Command.WaitEpoch`）。回答被接受后运行再次停在同一等待点（ID 相同）时换新纪元，针对上一轮等待、尚未处理的输入命令判为 `conflict`，不会被新一轮等待消费；回答被校验拒绝时仍是同一轮，纪元不变。
 - JSON 使用 codec/json，精确保留数字并拒绝重复键；HTTP DTO 使用 Strict 规则，拒绝未知字段、非法 UTF-8 和不匹配大小写的字段名。
 - 查询只读取已存在的日志/用量证据，未知消耗保留未知；运行汇总不把查询页大小当作总量限制。

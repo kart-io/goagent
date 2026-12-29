@@ -1141,6 +1141,36 @@ func WaitPoints(waits []*durable.WaitError) []WaitPoint {
 	return out
 }
 
+// reopenApproval 让没有被采纳的决定可以重新作出：审批点仍在等待，而决定的续跑命令已经结束，
+// 不重置的话既不能再次决定，也没有命令能继续任务。原决定留在审计记录里。
+func (w *Worker) reopenApproval(ctx context.Context, tx Tx, c Command, ap Approval, point WaitPoint) error {
+	if ap.State != "approved" && ap.State != "rejected" {
+		return nil
+	}
+	if ap.CommandID == c.ID {
+		if !point.Rejected {
+			return nil
+		}
+	} else {
+		cmd, err := read[Command](ctx, tx, "commands", ap.TenantID, ap.CommandID)
+		if err != nil {
+			return err
+		}
+		if cmd.State != "conflict" {
+			return nil
+		}
+	}
+	old := ap.Revision
+	ap.Wait, ap.State = point, "pending"
+	ap.Decision, ap.Reason, ap.DecidedAt, ap.Actor = "", "", nil, Actor{}
+	ap.CommandID, ap.CommandState = "", ""
+	ap.Revision++
+	if err := update(ctx, tx, "approvals", ap, old); err != nil {
+		return err
+	}
+	return w.s.audit(ctx, tx, c.Actor, "approvals", ap.ID, "reopen", point.Reason)
+}
+
 func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt Attempt, result RunResult, runErr error, stopping bool) error {
 	if result.FinishedAt.IsZero() {
 		result.FinishedAt = w.s.cfg.Now().UTC()
@@ -1206,6 +1236,8 @@ func (w *Worker) finish(ctx context.Context, c Command, original Task, attempt A
 								return e
 							}
 						} else if e != nil {
+							return e
+						} else if e = w.reopenApproval(ctx, tx, c, ap, *point); e != nil {
 							return e
 						}
 					}

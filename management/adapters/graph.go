@@ -107,7 +107,8 @@ func (g *graph[T]) Run(ctx context.Context, spec mg.RunSpec) (mg.RunResult, erro
 		snap, err = g.g.Run(ctx, spec.Task.RunID, initial, "")
 	}
 	var rejected *workflow.ResumeRejectedError
-	if errors.As(err, &rejected) {
+	var notApproved *workflow.ApprovalRejectedError
+	if errors.As(err, &rejected) || errors.As(err, &notApproved) {
 		current, e := g.g.Snapshot(ctx, spec.Task.RunID)
 		if e != nil {
 			return mg.RunResult{}, e
