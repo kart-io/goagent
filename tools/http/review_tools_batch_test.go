@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"github.com/stretchr/testify/assert"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -41,4 +42,12 @@ func TestAPIToolResponseHeadersAllowList(t *testing.T) {
 	require.Equal(t, "5", headers.Get("Retry-After"))
 	require.Empty(t, headers.Values("Set-Cookie"))
 	require.Empty(t, headers.Values("X-Internal-Token"))
+}
+
+// 带 zone 的地址不属于任何 netip.Prefix，须去掉 zone 再判断，否则内嵌的内网 IPv4 会被放行。
+func TestRejectNonPublicIgnoresZone(t *testing.T) {
+	for _, address := range []string{"[64:ff9b::a9fe:a9fe%lo0]:80", "[2002:7f00:1::%lo0]:80", "[64:ff9b:1::1%lo0]:80", "[2001::1%lo0]:80"} {
+		assert.Error(t, rejectNonPublic("tcp", address, nil), address)
+	}
+	require.NoError(t, rejectNonPublic("tcp", "[2606:4700::1111%lo0]:80", nil))
 }

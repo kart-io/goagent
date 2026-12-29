@@ -367,7 +367,7 @@ var embeddedIPv4 = []struct {
 var opaqueIPv6 = []netip.Prefix{netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2001::/32")}
 
 func publicAddress(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	for _, p := range opaqueIPv6 {
 		if p.Contains(addr) {
 			return false
