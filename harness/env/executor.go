@@ -123,8 +123,9 @@ func (e DockerExecutor) Capabilities() Capabilities {
 	return Capabilities{Container: true, Network: e.Network != "" && e.Network != "none", ReadOnlyRoot: e.ReadOnly}
 }
 
-// Run 实现 Executor。先创建再启动容器，结束时强制删除，ctx 何时结束都不会留下容器。
-func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
+// Run 实现 Executor。先创建再启动容器，结束时强制删除，ctx 何时结束都会尝试删除容器；
+// 删除失败时返回的 error 含容器名，即使命令已正常结束，此时 Result 仍是命令的结果。
+func (e DockerExecutor) Run(ctx context.Context, cmd Command) (res Result, err error) {
 	if len(cmd.Argv) == 0 {
 		return Result{}, errors.New("empty command")
 	}
@@ -208,14 +209,18 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 		// -v 连同镜像 VOLUME 声明的匿名卷一起删除。
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(rmCtx, docker, "rm", "-fv", name).Run() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
+		out, rmErr := exec.CommandContext(rmCtx, docker, "rm", "-fv", name).CombinedOutput() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
+		// 创建失败时容器本就不存在，新旧版本的 docker 对此返回码不同。
+		if rmErr != nil && !strings.Contains(strings.ToLower(string(out)), "no such container") {
+			err = errors.Join(err, fmt.Errorf("remove container %s: %w: %s", name, rmErr, bytes.TrimSpace(out)))
+		}
 	}()
-	if res, err := createContainer(ctx, docker, e.Image, args); err != nil || res.ExitCode != 0 {
+	if res, err = createContainer(ctx, docker, e.Image, args); err != nil || res.ExitCode != 0 {
 		return res, err
 	}
 	c := exec.CommandContext(ctx, docker, "start", "-a", name) // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	c.WaitDelay = time.Second
-	res, err := runExec(ctx, c, maxOutput)
+	res, err = runExec(ctx, c, maxOutput)
 	if err == nil && res.ExitCode != 0 {
 		if code, ok := startFailureCode(res.Output); ok {
 			res.ExitCode = code

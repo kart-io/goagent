@@ -47,7 +47,8 @@ start)
   flood) printf '0123456789%.0s' {1..20}; rm -f "$state/$name"; exit 0 ;;
   *) sleep 30 ;;
   esac ;;
-rm) echo "$2" > ` + dir + `/rm_flags; rm -f "$state/$3" ;;
+rm) [ -n "$FAKE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_RM_FAILS" >&2; exit 1; }
+  echo "$2" > ` + dir + `/rm_flags; rm -f "$state/$3" ;;
 image) exit 1 ;;
 pull) touch ` + dir + `/pulled ;;
 esac
@@ -91,6 +92,30 @@ func TestDockerExecutorTimeoutLeavesNoContainer(t *testing.T) {
 			require.Equal(t, "-fv\n", string(flags), "镜像声明的匿名卷须一并删除")
 		})
 	}
+}
+
+// 容器删不掉时须报告容器名，原来的错误与命令结果都保留；创建失败本就没有容器，不算清理失败。
+func TestDockerExecutorReportsRemovalFailure(t *testing.T) {
+	docker, state := fakeDocker(t, "0")
+	e := DockerExecutor{Root: t.TempDir(), Image: "fake", Docker: docker}
+	t.Setenv("FAKE_RM_FAILS", "守护进程繁忙")
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+	_, err := e.Run(ctx, Command{Argv: []string{"sleep", "60"}})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	left := remaining(t, state)
+	require.Len(t, left, 1)
+	require.ErrorContains(t, err, left[0])
+	require.ErrorContains(t, err, "守护进程繁忙")
+
+	t.Setenv("FAKE_START", "flood")
+	res, err := e.Run(t.Context(), Command{Argv: []string{"x"}})
+	require.ErrorContains(t, err, "remove container goagent-env-")
+	require.NotEmpty(t, res.Output)
+
+	t.Setenv("FAKE_RM_FAILS", "No such container: x")
+	_, err = e.Run(t.Context(), Command{Argv: []string{"x"}})
+	require.NoError(t, err)
 }
 
 // 容器没能启动时，退出码与 docker run 一致：找不到命令 127，不可执行 126。
