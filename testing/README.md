@@ -411,18 +411,18 @@ h := agenttest.New(t,
     agenttest.WithDurable(),
     agenttest.WithBudget(budget.Config{MaxModelRequests: 4}),
 )
-spec := execution.ConfigureSpec(builder.Spec{
+spec := h.ConfigureSpec(builder.Spec{
     Loop:   builder.LoopConfig{MaxIterations: 10},
     Client: model,
     Tools:  tools,
-}, h.Scope())
+}, "assistant") // 写入会话 ID、Agent ID 与 Harness 的会话存储
 agent, err := builder.Build(h.Context(), spec)
 require.NoError(t, err)
 
 _, err = agent.AsRunnable().Invoke(h.Context(), "hello")
 require.NoError(t, err)
 h.AssertNothingReported()
-h.AssertEventType("run_end")
+h.AssertEventType("agent_end")
 ```
 
 常用选项与断言方法：`WithRunID`、`WithSessionID`、`WithTimeout`、`WithBudget`、`WithDurable`、`WithPrincipal`；`Context()`、`Scope()`、`Clock()`、`Budget()`、`SessionStore()`、`Journal()`；`Events()`、`AssertEvent`、`AssertEventType`、`AssertNoEventType`；`Reported()`、`AssertNothingReported`、`AssertReported`。
