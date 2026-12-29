@@ -621,7 +621,8 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 			}
 			found := c.WaitID == "" && c.ReconciliationRef != "" && (task.State == Attention || task.RecoveryNeeded)
 			for _, point := range task.Waits {
-				if point.ID != c.WaitID {
+				// 命令受理后任务可能因另一等待点转入 Attention，此时只认核对证据。
+				if point.ID != c.WaitID || task.State == Attention {
 					continue
 				}
 				found = true

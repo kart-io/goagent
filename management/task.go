@@ -207,7 +207,7 @@ func (s *Service) DecideApproval(ctx context.Context, a Actor, r DecisionRequest
 		if e != nil {
 			return ap, e
 		}
-		if t.State.Terminal() || t.CancelRequested {
+		if t.State.Terminal() || t.CancelRequested || t.State == Attention {
 			return ap, ErrManagementConflict
 		}
 		found := false
@@ -283,6 +283,10 @@ func (s *Service) ResumeTask(ctx context.Context, a Actor, r ResumeTaskRequest) 
 			}
 			reconciliationHash = rec.EvidenceHash
 		} else {
+			// Attention 保留的等待点属于上一轮；回答它会绕过核对直接重新执行。
+			if t.State == Attention {
+				return Command{}, ErrManagementConflict
+			}
 			found := false
 			for _, w := range t.Waits {
 				if w.ID == r.WaitID {

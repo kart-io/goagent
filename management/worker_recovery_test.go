@@ -332,3 +332,47 @@ func TestCancelAttentionBehindForbiddenResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, se.ActiveTaskID, "取消后会话要能接下一个任务")
 }
+
+// attention 保留的等待点不能用来绕过核对：新续跑被拒绝，先前受理的也不再执行。
+func TestAttentionRejectsWaitPointResume(t *testing.T) {
+	ctx := context.Background()
+	f := mt.NewFixture(t)
+	se := f.ReadySession(t)
+	var runs atomic.Int32
+	f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+		if runs.Add(1) == 1 {
+			return mg.RunResult{Outcome: "waiting", Waits: []mg.WaitPoint{
+				{ID: "金额", Key: "amount", Kind: "input", IntentHash: "h1", Info: []byte(`{}`)},
+				{ID: "备注", Key: "memo", Kind: "input", IntentHash: "h2", Info: []byte(`{}`)},
+				{ID: "付款", Key: "pay", Kind: "approval", IntentHash: "h3", Info: []byte(`{}`)},
+			}}, nil
+		}
+		return mg.RunResult{Operations: []durable.OperationRef{{ParentKey: "p", ID: "tool/pay"}}}, durable.ErrOperationAttention
+	}
+	task, err := submit(t, f, se, "付款", nil)
+	require.NoError(t, err)
+	w := f.StartWorker(t)
+	cur := offlineExecutionWaitTask(t, f, task.ID, mg.WaitingApproval)
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, w.Shutdown(stop))
+	var cmds []mg.Command
+	for _, wait := range []string{"金额", "备注"} {
+		cmd, e := f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: wait, TaskID: task.ID, ExpectedRevision: cur.Revision, WaitID: wait, Input: []byte(`"50元"`)})
+		require.NoError(t, e)
+		cmds = append(cmds, cmd)
+	}
+	f.StartWorker(t)
+	att := offlineExecutionWaitTask(t, f, task.ID, mg.Attention)
+	offlineExecutionWaitCommand(t, f, cmds[0].ID, "applied")
+	offlineExecutionWaitCommand(t, f, cmds[1].ID, "conflict")
+
+	_, err = f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "再次续跑", TaskID: task.ID, ExpectedRevision: att.Revision, WaitID: "金额", Input: []byte(`"50元"`)})
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
+	aps, err := f.Service.ListApprovals(ctx, f.Actor, mg.Query{TaskID: task.ID})
+	require.NoError(t, err)
+	require.Len(t, aps.Items, 1)
+	_, err = f.Service.DecideApproval(ctx, f.Actor, mg.DecisionRequest{IdempotencyKey: "批准", ApprovalID: aps.Items[0].ID, ExpectedRevision: aps.Items[0].Revision, Decision: "approve"})
+	require.ErrorIs(t, err, mg.ErrManagementConflict)
+	require.Equal(t, int32(2), runs.Load(), "没有核对证据不得重新执行")
+}
