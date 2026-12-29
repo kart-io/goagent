@@ -173,6 +173,21 @@ func TestDockerExecutorHardeningArgs(t *testing.T) {
 	require.NotContains(t, args2, "--tmpfs\n")
 }
 
+// 镜像可能自带 ENTRYPOINT，Argv[0] 须作为入口传入，镜像名之后只有参数。
+func TestDockerExecutorOverridesEntrypoint(t *testing.T) {
+	docker, _ := fakeDocker(t, "0")
+	t.Setenv("FAKE_START", "flood")
+	e := DockerExecutor{Root: t.TempDir(), Image: "带入口的镜像", Docker: docker}
+	_, err := e.Run(t.Context(), Command{Argv: []string{"sh", "-c", "echo 你好"}})
+	require.NoError(t, err)
+	args, err := os.ReadFile(filepath.Join(filepath.Dir(docker), "create_args"))
+	require.NoError(t, err)
+	require.Contains(t, string(args), "\n--entrypoint=sh\n带入口的镜像\n-c\necho 你好\n")
+
+	_, err = e.Run(t.Context(), Command{Argv: []string{"", "rm"}})
+	require.Error(t, err)
+}
+
 func TestDockerExecutorRejectsInvalidOptions(t *testing.T) {
 	root := t.TempDir()
 	for name, e := range map[string]DockerExecutor{

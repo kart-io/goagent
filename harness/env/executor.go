@@ -92,7 +92,7 @@ func (e LocalExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 type DockerExecutor struct {
 	// Root 是挂载进容器的宿主机工作区目录。
 	Root string
-	// Image 是容器镜像，需包含要执行的命令（如 git、go）。
+	// Image 是容器镜像，需包含要执行的命令（如 git、go）；镜像自带的 ENTRYPOINT 与 CMD 不参与执行。
 	Image string
 	// Network 是 docker --network 的取值，空串表示 "none"。
 	Network string
@@ -127,6 +127,10 @@ func (e DockerExecutor) Capabilities() Capabilities {
 func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if len(cmd.Argv) == 0 {
 		return Result{}, errors.New("empty command")
+	}
+	// docker 把空的 --entrypoint 当作清除入口，会改为执行 Argv[1]。
+	if cmd.Argv[0] == "" {
+		return Result{}, errors.New("command name is empty")
 	}
 	if e.Image == "" {
 		return Result{}, errors.New("docker executor image is required")
@@ -196,8 +200,9 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	if uid, gid := os.Getuid(), os.Getgid(); uid >= 0 && gid >= 0 {
 		args = append(args, "--user", strconv.Itoa(uid)+":"+strconv.Itoa(gid))
 	}
-	args = append(args, e.Image)
-	args = append(args, cmd.Argv...)
+	// 镜像自带的 ENTRYPOINT 会把 Argv 当成它的参数，显式覆盖才能执行 Argv[0]。
+	args = append(args, "--entrypoint="+cmd.Argv[0], e.Image)
+	args = append(args, cmd.Argv[1:]...)
 
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
