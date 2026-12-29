@@ -111,7 +111,8 @@ func ToChannel[T any](ctx context.Context, gen Generator[T], bufferSize int) <-c
 	return ch
 }
 
-// FromChannel converts a channel into a Generator.
+// FromChannel converts a channel into a Generator. Chunks that only carry an
+// Event (neither Done nor Error) hold no Data and are skipped.
 //
 // Parameters:
 //   - ch - the input channel
@@ -128,6 +129,9 @@ func ToChannel[T any](ctx context.Context, gen Generator[T], bufferSize int) <-c
 func FromChannel[T any](ch <-chan StreamChunk[T]) Generator[T] {
 	return func(yield func(T, error) bool) {
 		for event := range ch {
+			if event.Event != nil && !event.Done && event.Error == nil {
+				continue
+			}
 			if !yield(event.Data, event.Error) {
 				return
 			}
