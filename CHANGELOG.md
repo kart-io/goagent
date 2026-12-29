@@ -318,6 +318,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **脱敏函数拿到参数的深拷贝**（`management-sub-02`）：原地修改嵌套字段不再改到实际执行的参数。
 - **任务与运行视图**：排队时间计入阻塞后的等待（`management-08`）；不再显示上一次的未决操作（`management-r2-08`）；列表原样返回授权器错误（`management-r2-10`），并跳过列出后被回收的任务（`management-r2-11`）。
 
+### 破坏性变更（`observability`、`utils/httpclient`、`testing`）：监控数据准确，HTTP 请求不再误重发，Mock 与真实实现一致
+
+行为变化：
+
+- **采样沿用上游决定**（`observability-r2-07`）：`SampleRate` 只作用于根 span。此前上游未采样时，本服务仍可能采样，留下残缺的链路。
+- **耗时直方图改用秒级桶**（`observability-08`）：边界为 0.01 至 120 秒。此前用默认边界，秒级耗时几乎都落在同一个桶。
+- **请求类指标新增标签 `operation.type`**（`observability-r2-12`）：取值为 `agent`、`llm`、`memory`、`chain`。直接调用 `RecordRequest` 时不带。
+- **缓存的 HTTP 客户端不能再就地修改传输层**（`utils-r2-01`）：在其 `Resty()` 上设置 TLS、代理或根证书只记录错误日志，不生效。此前一处关闭证书校验或设置代理，会影响共用该客户端的其他调用方。
+- **部分请求不再重试**（`utils-r2-02`、`utils-r2-03`）：正文为 `io.Reader` 或 multipart 时不重试，此前会用空正文重发；已收到响应后的本地失败也不再重发。读取响应正文时连接中断仍会重试。
+- **重放返回记录中的失败**（`testing-r2-01`）：不再重试或真实执行，并按状态、失败分类和值判断分歧；重试后与记录一致时恢复回放。
+- **`llmtest` 契约变严**（`testing-r2-04`、`testing-r2-05`）：工具调用只能出现在终止块，ID 唯一，参数为 JSON 对象；取消后先停止读取，再检查通道是否关闭。
+- **`MockStore` 与真实存储一致**（`testing-r2-06`、`07`、`09`、`10`）：保存快照、支持元数据过滤、命名空间不再混淆、不存在时返回 not_found、已取消的写入失败、不可复制的值报错。新增 `PutWithMetadata`。
+- **Mock 的函数响应生效，`Reset` 清除自定义函数与流式分块**（`testing-r2-14`）。
+
+升级须知：
+
+- 按旧桶边界写的分位数查询需要核对；按全部标签精确匹配请求指标的查询需要加上 `operation.type`。
+- 需要自定义传输层时，用 `httpclient.NewClient` 或 `Config.HTTPClient`。对缓存客户端做 `Transport.(*http.Transport)` 断言不再成立。
+- 需要重试的上传，请传 `[]byte` 或字符串正文。
+- 重放带图片的轮次，输入须用 `builder.UserInput{Text, Images}`。`replay.Turn` 新增 `Images` 切片，不能再用 `==` 比较。
+- 自研 Provider 升级后可能首次通不过 `llmtest`，请按报错修正 Provider。
+- `Reset` 之后仍要使用自定义函数的测试，须重新设置。
+- `MockStore.Search` 把 `prefix`、`limit` 作为保留键。`ScriptedRule` 的 `Match` 不得向同一客户端发请求。
+
+### 修复（`observability`、`utils`、`testing`、`devtools`）
+
+- `DefaultTelemetryConfig` 不再用 `development` 覆盖 `Environment`（`observability-r2-01`）。
+- 并发或重复调用 `Shutdown` 会等首次完成并返回同一结果，不再丢失 span（`observability-r2-03`）。
+- span 与手动指标标签中的非法 UTF-8 替换为 `?`，不再整批丢失或 panic（`observability-r2-04`、`r2-11`）。
+- 记录指标时不再改写调用方的属性切片（`observability-r2-06`）。
+- 以错误结束的重放不再计入耗时（`observability-r2-08`）。
+- 指标注册冲突后，`GetMetrics` 每次都报告原因（`observability-r2-10`）。
+- `RecordError(nil)` 与 Header 为 nil 的请求不再 panic；新增 `HTTPCarrier.Values`，读取重复的 baggage 头（`observability-r2-13` 至 `r2-15`）。
+- 负的重试次数与等待时间按 0 处理，不再漏发请求或 panic（`utils-r2-04`、`r2-08`）。
+- `NewMultiCloser` 复制切片；`Config().Headers` 不再保留大小写不同的重复项（`utils-r2-05`、`r2-07`）。
+- 调试与重试日志不再泄漏 query 或无法解析的 URL 中的凭据（`utils-r2-06`、`r2-09`）。
+- 重放恢复图片与输入来源，比较数字时不再展开极端指数（`testing-r2-02`、`r2-03`）。
+- `MockLLMClient` 流式保留结束原因、模型与用量明细；请求历史为深拷贝；`ScriptedClient` 的增量块带累计内容（`testing-r2-08`、`r2-11`、`testing-12`）。
+- `ScriptedClient` 的匹配函数和 `MockToolExecutor` 的自定义函数内可读取 Mock 状态，不再死锁（`testing-r2-12`、`r2-13`）。
+- `panictest` 不再把已恢复并打印的 panic 判为崩溃（`testing-r2-15`）。
+- `devtools.Recorder` 的 Writer panic 后，丢失的事件计入 `Dropped`；丢失的上游汇总事件按所带数量计入（`devtools-r2-01`、`r2-02`）。
+- 示例：`gemini-verify` 缺少流式用量时失败；`anthropic` 六个示例共用同一端点，失败时非零退出；`multi-agent-patterns` 拒绝无效的退款提议、同一申请改金额和缺少 `approved` 的审核输入（`examples-*`）。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
