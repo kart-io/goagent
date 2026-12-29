@@ -28,6 +28,7 @@ type workerBeat struct {
 }
 
 // Run 循环执行 Worker 轮次（ProcessPending），直到 ctx 结束。多个实例共用存储时由 memory/worker 锁互斥，同一时刻只有一个在处理。
+// 本轮有任务取得进展时立即开始下一轮，否则（没有任务，或都因预算池冻结保持待处理）等待轮次间隔。
 // 单个任务的失败记入任务，延后到 Job.RetryAt 再按 JobAttempts 重试（KindRejected 与 ErrSessionSchema 不重试）；轮次的错误（维护失败、失去锁等）调用 onError（可为 nil）后等待下一轮。
 func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 	timer := time.NewTimer(0)
@@ -38,12 +39,12 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
-		n, err := m.ProcessPending(ctx)
+		_, progressed, err := m.processPending(ctx)
 		if err != nil && onError != nil && ctx.Err() == nil {
 			onError(err)
 		}
 		wait := constants.DefaultMemoryWorkerInterval
-		if n > 0 && err == nil {
+		if progressed && err == nil {
 			wait = 0
 		}
 		timer.Reset(wait)
@@ -55,33 +56,39 @@ func (m *Memory) Run(ctx context.Context, onError func(error)) error {
 // 任务提交之后写向量索引失败时任务仍算完成，错误随本轮返回，缺失的向量登记由维护补齐。
 // 没有待处理任务的登记在 state 锁内移除。
 func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
+	n, _, err := m.processPending(ctx)
+	return n, err
+}
+
+// processPending 实现 ProcessPending，并报告本轮是否有任务取得进展：预算池冻结的任务原样保持待处理，立即再来一轮只会空转。
+func (m *Memory) processPending(ctx context.Context) (n int, progressed bool, _ error) {
 	ctx = m.maintenanceParent(ctx)
 	if m.cfg.Model == nil || m.cfg.Sessions == nil {
-		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
+		return 0, false, agentErrors.Newf(agentErrors.KindInvalidConfig, "抽取需要 Model 与 Sessions")
 	}
 	lockCtx, unlock, err := m.cfg.Durable.Lock(ctx, workerID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	ctx = lockCtx
 	defer func() { _ = unlock() }()
 	errs := []error{m.Maintain(ctx)}
 	entries, err := m.queued(ctx)
 	if err != nil {
-		return 0, errors.Join(append(errs, err)...)
+		return 0, false, errors.Join(append(errs, err)...)
 	}
-	n := 0
 	for _, e := range entries {
 		if e.Reason != queueJobs {
 			continue
 		}
-		k, err := m.processEntry(ctx, e)
+		k, moved, err := m.processEntry(ctx, e)
 		n += k
+		progressed = progressed || moved
 		if err == nil {
 			continue
 		}
 		if ctx.Err() != nil || errors.Is(err, errRoundOver) {
-			return n, errors.Join(append(errs, err)...)
+			return n, progressed, errors.Join(append(errs, err)...)
 		}
 		errs = append(errs, err)
 	}
@@ -94,7 +101,7 @@ func (m *Memory) ProcessPending(ctx context.Context) (int, error) {
 			}
 		}
 	}
-	return n, errors.Join(errs...)
+	return n, progressed, errors.Join(errs...)
 }
 
 // errRoundOver 包装心跳失败：无法确认仍持有 Worker 锁，结束本轮，以免与接管者重复调用模型。
@@ -104,13 +111,14 @@ const errRoundOver = sentinel("长期记忆 Worker 心跳失败，结束本轮")
 const errIndexAfterCommit = sentinel("抽取任务已提交，写入向量索引失败，已登记由维护补齐")
 
 // processEntry 处理一条任务登记：作用域已不是当前的直接移除登记；否则依次处理待处理的任务，最后在 state 锁内移除已没有任务的登记。
-func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
+// 返回处理的任务数，以及其中是否有任务不是因预算池冻结而原样保留。
+func (m *Memory) processEntry(ctx context.Context, e queueEntry) (_ int, progressed bool, _ error) {
 	scope, s, err := m.read(ctx, e.Namespace)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if scope != e.Scope {
-		return 0, m.unregister(ctx, e)
+		return 0, false, m.unregister(ctx, e)
 	}
 	now := m.now()
 	jobs := slices.DeleteFunc(pendingJobs(s), func(j Job) bool {
@@ -121,7 +129,7 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 	var errs []error
 	for i, j := range jobs {
 		if err := ctx.Err(); err != nil {
-			return i, errors.Join(append(errs, err)...)
+			return i, progressed, errors.Join(append(errs, err)...)
 		}
 		var result error = errJobStale
 		if !jobStale(s, j.Session, j.TurnSeq, j.To) {
@@ -131,17 +139,18 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 			errs = append(errs, result)
 		}
 		if result != nil && ctx.Err() != nil {
-			return i, errors.Join(append(errs, ctx.Err())...)
+			return i, progressed, errors.Join(append(errs, ctx.Err())...)
 		}
 		if err := m.finishJob(ctx, j, result); err != nil {
-			return i, errors.Join(append(errs, err)...)
+			return i, progressed, errors.Join(append(errs, err)...)
 		}
+		progressed = progressed || !errors.Is(result, errBackgroundFrozen)
 		snap, err := encodeSnapshot(workerID, workerBeat{At: m.now()})
 		if err == nil {
 			err = m.cfg.Durable.Save(context.WithoutCancel(ctx), workerID, snap)
 		}
 		if err != nil {
-			return i + 1, errors.Join(append(errs, fmt.Errorf("%w：%w", errRoundOver, err))...)
+			return i + 1, progressed, errors.Join(append(errs, fmt.Errorf("%w：%w", errRoundOver, err))...)
 		}
 	}
 	if len(jobs) > 0 && m.cfg.Background != nil {
@@ -149,7 +158,7 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (int, error) {
 	} else if len(jobs) > 0 {
 		errs = append(errs, m.maintainNamespace(ctx, e.Namespace))
 	}
-	return len(jobs), errors.Join(append(errs, m.settle(ctx, e, hasPending))...)
+	return len(jobs), progressed, errors.Join(append(errs, m.settle(ctx, e, hasPending))...)
 }
 
 // maintainNamespace 是处理完一批任务之后的命名空间维护：社区、反思与 Prune（设计 6.4）。它们不属于某个任务，
