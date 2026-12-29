@@ -33,6 +33,10 @@ func TestConnectOnlyUsesSameOriginInterfaces(t *testing.T) {
 				a2a.NewAgentInterface(server.URL+"/rpc", a2a.TransportProtocolJSONRPC),
 			}
 		}, true},
+		{"接口为 null", func() []*a2a.AgentInterface { return []*a2a.AgentInterface{nil} }, false},
+		{"null 与同源并存", func() []*a2a.AgentInterface {
+			return []*a2a.AgentInterface{nil, a2a.NewAgentInterface(server.URL+"/rpc", a2a.TransportProtocolJSONRPC)}
+		}, true},
 		{"协议不同", func() []*a2a.AgentInterface {
 			return []*a2a.AgentInterface{a2a.NewAgentInterface("https"+server.URL[len("http"):]+"/rpc", a2a.TransportProtocolJSONRPC)}
 		}, false},

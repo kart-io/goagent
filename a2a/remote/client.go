@@ -172,6 +172,9 @@ func Connect(ctx context.Context, endpoint string, client *http.Client) (*a2acli
 		return nil, err
 	}
 	card.SupportedInterfaces = slices.DeleteFunc(card.SupportedInterfaces, func(i *a2a.AgentInterface) bool {
+		if i == nil {
+			return true
+		}
 		target, err := url.Parse(i.URL)
 		return err != nil || !sameOrigin(target, u)
 	})
