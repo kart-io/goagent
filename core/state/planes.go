@@ -119,7 +119,9 @@ func (c StateCell) IsFresh(now time.Time) bool {
 	return now.Before(c.Provenance.ValidUntil)
 }
 
-// Clone returns a deep copy of the state cell.
+// Clone returns a deep copy of the state cell that keeps every value and type
+// unchanged. Values that cannot be copied, such as channels and functions, and
+// data referenced only by unexported fields may stay shared with the original.
 func (c StateCell) Clone() StateCell {
 	c.Value = deepCopyValue(c.Value)
 	return c
