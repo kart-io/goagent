@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -1113,8 +1114,12 @@ func stableID(parts ...string) string {
 
 // chatJSON 请求模型并解析回复中的 JSON 对象（容忍代码块包裹与前后说明）。回复不是合法 JSON 时，把原回复与解析错误
 // 交回模型修正一次：温度为 0 时重试同一请求会得到同样的错误输出，修正请求的输入不同。被截断的回复不修正。
+// 解析失败的回复可能已写入 out 的部分字段，修正前把 out 恢复为调用方传入时的值。
 func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) error {
 	msgs := []llm.Message{llm.SystemMessage(system), llm.UserMessage(user)}
+	dst := reflect.ValueOf(out).Elem()
+	initial := reflect.New(dst.Type()).Elem()
+	initial.Set(dst)
 	for attempt := 0; ; attempt++ {
 		resp, err := m.backgroundChat(ctx, msgs)
 		if err != nil {
@@ -1130,6 +1135,7 @@ func (m *Memory) chatJSON(ctx context.Context, system, user string, out any) err
 		if err == nil || attempt == constants.MemoryJSONRepairAttempts {
 			return err
 		}
+		dst.Set(initial)
 		msgs = append(msgs, llm.Message{Role: constants.RoleAssistant, Content: resp.Content},
 			llm.UserMessage("上面的回复不是合法 JSON（"+err.Error()+"）。按原要求重新输出完整、合法的 JSON，只输出 JSON。"))
 	}

@@ -729,3 +729,25 @@ func listRecords(ctx context.Context, m *Memory, ns []string) ([]Record, error) 
 	}
 	return out, err
 }
+
+// 第一次回复不合法、修正后合法时，结果只来自修正后的回复；调用方预设的默认值保留。
+func TestChatJSONRepairDiscardsPartialReply(t *testing.T) {
+	replies := []string{
+		`{"memories":[{"kind":"skill","content":"用户会骑车","importance":0.9,"keywords":["骑车"]},{"kind":"fact","content":5}],"op":"update"}`,
+		`{"memories":[{"kind":"fact","content":"用户住在上海"}]}`,
+	}
+	model := &scriptedModel{reply: func(string, string) (string, error) {
+		r := replies[0]
+		replies = replies[1:]
+		return r, nil
+	}}
+	m := newMemory(t, Config{Model: model, Sessions: session.NewMemoryStore()})
+	type reply struct {
+		Memories []candidate `json:"memories"`
+		Op       string      `json:"op"`
+	}
+	out := reply{Op: opAdd}
+	require.NoError(t, m.chatJSON(context.Background(), "系统", "用户", &out))
+	require.Empty(t, replies)
+	require.Equal(t, reply{Memories: []candidate{{Kind: KindFact, Content: "用户住在上海"}}, Op: opAdd}, out)
+}
