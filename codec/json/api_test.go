@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -117,6 +118,48 @@ func TestDecoderAliasSatisfiesUnmarshalerFrom(t *testing.T) {
 	var f fromDecoder
 	require.NoError(t, Unmarshal([]byte(`{"n":2}`), &f))
 	require.Equal(t, 20, f.N, "签名使用 codec.Decoder 的 UnmarshalJSONFrom 会被调用")
+}
+
+type orderWithNumbers struct {
+	Timeout time.Duration
+	Extra   any
+}
+
+func (o *orderWithNumbers) UnmarshalJSONFrom(dec *Decoder) error {
+	return decodeOrder(dec, &o.Timeout, &o.Extra, UseNumber)
+}
+
+type strictOrder struct {
+	Timeout time.Duration
+	Extra   any
+}
+
+func (o *strictOrder) UnmarshalJSONFrom(dec *Decoder) error {
+	return decodeOrder(dec, &o.Timeout, &o.Extra, Strict)
+}
+
+func decodeOrder(dec *Decoder, timeout *time.Duration, extra *any, opts ...Option) error {
+	var raw struct {
+		Timeout time.Duration `json:"超时"`
+		Extra   any           `json:"订单号"`
+	}
+	if err := DecodeNext(dec, &raw, opts...); err != nil {
+		return err
+	}
+	*timeout, *extra = raw.Timeout, raw.Extra
+	return nil
+}
+
+// 调用方与自定义解码各带一个解码钩子时两者都生效。
+func TestDecodeNextKeepsCallerHooks(t *testing.T) {
+	src := []byte(`{"超时":"30s","订单号":9007199254740993}`)
+	var inner orderWithNumbers
+	require.NoError(t, Unmarshal(src, &inner, Strict))
+	require.Equal(t, orderWithNumbers{30 * time.Second, Number("9007199254740993")}, inner)
+
+	var outer strictOrder
+	require.NoError(t, Unmarshal(src, &outer, UseNumber))
+	require.Equal(t, strictOrder{30 * time.Second, Number("9007199254740993")}, outer)
 }
 
 func TestCompactJSON(t *testing.T) {

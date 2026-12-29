@@ -130,10 +130,18 @@ func Decode(r io.Reader, v any, opts ...Option) error {
 	return jsonv2.UnmarshalRead(r, v, withStable(joinUnmarshalers(opts))...)
 }
 
-// DecodeNext 从 dec 读取下一个 JSON 值解码到 v，沿用 dec 上的选项（opts 优先），time.Duration
+// DecodeNext 从 dec 读取下一个 JSON 值解码到 v，沿用 dec 上的选项与解码钩子（opts 优先），time.Duration
 // 缺省按整数纳秒。供实现 UnmarshalJSONFrom 的类型使用，调用方的选项（如 Strict）由此传入自定义解码。
 func DecodeNext(dec *Decoder, v any, opts ...Option) error {
-	return jsonv2.UnmarshalDecode(dec, v, append([]Option{jsonv1.FormatDurationAsNano(true)}, joinUnmarshalers(opts)...)...)
+	joined := append([]Option{jsonv1.FormatDurationAsNano(true)}, joinUnmarshalers(opts)...)
+	own, ok := jsonv2.GetOption(jsonv2.JoinOptions(joined...), jsonv2.WithUnmarshalers)
+	if ok && own != nil {
+		// opts 中的钩子会整体替换 dec 上的钩子（如 Strict 的时长、UseNumber），须合并后再传。
+		if outer, ok := jsonv2.GetOption(dec.Options(), jsonv2.WithUnmarshalers); ok && outer != nil {
+			joined = append(joined, jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(own, outer)))
+		}
+	}
+	return jsonv2.UnmarshalDecode(dec, v, joined...)
 }
 
 // NewDecoder 返回按默认规则读取 r 的 Decoder。
