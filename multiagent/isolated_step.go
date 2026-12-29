@@ -39,7 +39,7 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 	if capability, ok := run.(core.StreamCapability); ok {
 		mode = capability.StreamMode()
 	}
-	step.Run = &isolatedRunnable[T]{mode: mode, visit: func(ctx context.Context, in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
+	visit := func(ctx context.Context, in T, emit func(core.StreamChunk[T]) error) (final core.StreamChunk[T], err error) {
 		var delegated interfaces.AuthorityScope
 		if scopeOf != nil {
 			if delegated, err = scopeOf(in); err != nil {
@@ -56,73 +56,22 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 		}
 		defer func() { err = errors.Join(err, cleanup(ctx)) }()
 		return collectStream(childCtx, run, in, emit)
-	}}
+	}
+	step.Run = core.NewStreamRunnable(mode, func(ctx context.Context, in T, emit func(core.StreamChunk[T]) error) error {
+		// 清理结束后才提交最终块。
+		final, err := visit(ctx, in, emit)
+		if err != nil {
+			return err
+		}
+		return emit(final)
+	})
 	step.isolated = true
 	return step, nil
 }
 
-// isolatedRunnable 执行一次隔离访问，清理结束后才给出最终块。它不用 core.StreamRunnable：
-// 后者在 ctx 结束后丢弃结果，而节点的副作用此时已经生效，丢弃会让持久图恢复时重跑节点。
-type isolatedRunnable[T any] struct {
-	mode  core.StreamMode
-	visit func(context.Context, T, func(core.StreamChunk[T])) (core.StreamChunk[T], error)
-}
-
-func (r *isolatedRunnable[T]) StreamMode() core.StreamMode { return r.mode }
-
-func (r *isolatedRunnable[T]) run(ctx context.Context, in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
-	if err = ctx.Err(); err != nil {
-		return final, err
-	}
-	_, err = core.CallSafely(ctx, "multiagent", "isolated_step", func() (err error) {
-		final, err = r.visit(ctx, in, emit)
-		return err
-	})
-	if err != nil {
-		return core.StreamChunk[T]{}, err
-	}
-	return final, nil
-}
-
-func (r *isolatedRunnable[T]) Invoke(ctx context.Context, in T) (T, error) {
-	final, err := r.run(ctx, in, func(core.StreamChunk[T]) {})
-	return final.Data, err
-}
-
-func (r *isolatedRunnable[T]) Stream(ctx context.Context, in T) (<-chan core.StreamChunk[T], error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	output := make(chan core.StreamChunk[T], 1)
-	go func() {
-		defer close(output)
-		final, err := r.run(ctx, in, func(chunk core.StreamChunk[T]) {
-			select {
-			case output <- chunk:
-			case <-ctx.Done():
-			}
-		})
-		if err != nil {
-			final = core.StreamChunk[T]{Done: true, Error: err}
-		}
-		select {
-		case output <- final:
-			return
-		case <-ctx.Done():
-		}
-		// 调用方可能已不再读取：让出缓冲位给最终块。只有本 goroutine 写入，不会阻塞。
-		select {
-		case <-output:
-		default:
-		}
-		output <- final
-	}()
-	return output, nil
-}
-
 // collectStream 转发 run 的中间块并返回最终块。出错后取消节点并读到流关闭，保证调用方的清理在节点结束之后执行；
 // 节点已给出唯一且无错误的最终块时，即使 ctx 已结束也照常返回。
-func collectStream[T any](ctx context.Context, run core.Runnable[T, T], in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
+func collectStream[T any](ctx context.Context, run core.Runnable[T, T], in T, emit func(core.StreamChunk[T]) error) (final core.StreamChunk[T], err error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	chunks, err := run.Stream(runCtx, in)
@@ -143,7 +92,8 @@ func collectStream[T any](ctx context.Context, run core.Runnable[T, T], in T, em
 		case chunk.Done:
 			final = chunk
 		default:
-			emit(chunk)
+			// 只会因 ctx 结束失败；节点可能已完成，继续读取其最终块。
+			_ = emit(chunk)
 		}
 		if err != nil {
 			cancel()

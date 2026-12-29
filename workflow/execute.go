@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -126,22 +127,25 @@ func consumeNode[I, O any](ctx context.Context, node core.Runnable[I, O], state 
 		}
 	}()
 	finished := false
+	// 取消后节点可能已经完成、副作用已生效：取尽剩余块，只有不多不少一个最终块且无错误时才返回结果。
+	drain := func(cause error) (O, error) {
+		for chunk := range chunks {
+			if chunk.Error != nil || finished {
+				return result, cause
+			}
+			if chunk.Done {
+				result, finished = chunk.Data, true
+			}
+		}
+		if finished && ctx.Err() != nil {
+			return result, nil
+		}
+		return result, cause
+	}
 	for {
 		select {
 		case <-nodeCtx.Done():
-			// 节点可能已经完成、副作用已生效：取尽剩余块，只有不多不少一个最终块且无错误时才返回结果。
-			for chunk := range chunks {
-				if chunk.Error != nil || finished {
-					return result, nodeCtx.Err()
-				}
-				if chunk.Done {
-					result, finished = chunk.Data, true
-				}
-			}
-			if finished {
-				return result, nil
-			}
-			return result, nodeCtx.Err()
+			return drain(nodeCtx.Err())
 		case chunk, ok := <-chunks:
 			if !ok {
 				if !finished {
@@ -164,6 +168,11 @@ func consumeNode[I, O any](ctx context.Context, node core.Runnable[I, O], state 
 				continue
 			}
 			if err := emit(chunk); err != nil {
+				// emit 使用外层 ctx，它先于 nodeCtx 标记取消，所以按错误类型判断，不看 nodeCtx。
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					cancel()
+					return drain(err)
+				}
 				return result, err
 			}
 		}

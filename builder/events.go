@@ -42,9 +42,13 @@ type AgentEvent struct {
 // The agent is free for the next execution once done or error is received.
 // A cached middleware response may produce only done, with no model deltas.
 func (a *ConfigurableAgent) ExecuteStream(ctx context.Context, input interface{}) (_ <-chan AgentEvent, err error) {
-	// 工具里运行的子 Agent 继承父 Agent 的 ctx，但父 Handle 的输入和对话不属于它；Handle 自己的轮次走 executeStream。
-	ctx = context.WithValue(context.WithValue(ctx, inboxKey{}, (*inbox)(nil)), historyKey{}, nil)
-	return a.executeStream(ctx, input, nil)
+	return a.executeStream(detachHandle(ctx), input, nil)
+}
+
+// detachHandle 去掉 ctx 里外层 Handle 的输入和对话：工具里运行的子 Agent 继承父 Agent 的 ctx，但它们不属于子 Agent。
+// Handle 自己的轮次直接走 executeStream。
+func detachHandle(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(ctx, inboxKey{}, (*inbox)(nil)), historyKey{}, nil)
 }
 
 // streamResult carries a turn's authoritative outcome to its owning Handle.

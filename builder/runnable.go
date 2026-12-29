@@ -25,26 +25,43 @@ func (a *ConfigurableAgent) AsRunnable() *core.StreamRunnable[any, *AgentOutput]
 		}
 	}
 	r := core.NewStreamRunnable(mode, func(ctx context.Context, input any, emit func(core.StreamChunk[*AgentOutput]) error) error {
+		callerCtx := ctx
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		events, err := a.ExecuteStream(ctx, input)
+		var result streamResult
+		events, err := a.executeStream(detachHandle(ctx), input, &result)
 		if err != nil {
 			return err
 		}
 		// The adapter owns this producer. Cancel when a consumer abandons it
 		// and join it before returning: even after cancellation it may still
 		// be persisting evidence or cleaning up tools using the caller's store.
-		defer func() {
+		join := func() {
 			cancel()
 			for range events {
 			}
-		}()
+		}
+		defer join()
+		// canceled 在取消后等执行收尾并读取权威结果：已经完成的执行仍提交输出，终态事件此时可能发不出来。
+		canceled := func(cause error) error {
+			join()
+			if result.err != nil {
+				return result.err
+			}
+			if result.output == nil {
+				return cause
+			}
+			return emit(core.StreamChunk[*AgentOutput]{Data: result.output, Done: true, Event: &core.StreamEvent{Type: "done"}})
+		}
 		for {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return canceled(ctx.Err())
 			case event, ok := <-events:
 				if !ok {
+					if err := ctx.Err(); err != nil {
+						return canceled(err)
+					}
 					return io.ErrUnexpectedEOF
 				}
 				if event.Error != nil {
@@ -61,6 +78,10 @@ func (a *ConfigurableAgent) AsRunnable() *core.StreamRunnable[any, *AgentOutput]
 					return agentErrors.Newf(agentErrors.KindInternal, "最终事件缺少输出")
 				}
 				if err := emit(chunk); err != nil {
+					// emit 看的是 callerCtx，它先于派生的 ctx 标记取消。
+					if callerCtx.Err() != nil {
+						return canceled(err)
+					}
 					return err
 				}
 				if chunk.Done {

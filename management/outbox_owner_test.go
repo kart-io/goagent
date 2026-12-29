@@ -199,3 +199,59 @@ func TestOutboxSaveDoesNotOverwriteAdvancedDelivery(t *testing.T) {
 		})
 	}
 }
+
+// blipStore 在 failing 期间让列表读取失败，模拟存储短暂不可用。
+type blipStore struct {
+	lockedStore
+	failing atomic.Bool
+}
+
+func (s *blipStore) List(ctx context.Context, k string, q Selection) ([]Document, error) {
+	if k == "outbox" && s.failing.Load() {
+		return nil, errors.New("存储暂时不可用")
+	}
+	return s.lockedStore.List(ctx, k, q)
+}
+
+// 读取短暂失败时投递器上报并重试，恢复后继续投递，不能退出。
+func TestOutboxRunSurvivesReadFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := &blipStore{lockedStore: lockedStore{reviewStore: reviewStore{}}}
+	st.failing.Store(true)
+	require.NoError(t, insert(ctx, st, "outbox", Delivery{Meta: Meta{ID: "d1", TenantID: "t1", Revision: 1, CreatedAt: time.Now().UTC()}, Kind: "task", State: "pending"}))
+	limits := DefaultLimits()
+	limits.OutboxPollInterval = 5 * time.Millisecond
+	limits.DeliveryBackoffMax = 5 * time.Millisecond
+	reported, delivered := make(chan string, 100), make(chan struct{}, 1)
+	d := NewOutboxDispatcher(&Service{cfg: Config{
+		Store: st, Now: time.Now, Limits: limits,
+		Delivery: acceptFunc(func(context.Context, Delivery) error { delivered <- struct{}{}; return nil }),
+		Report: func(kind string, _ error) {
+			select {
+			case reported <- kind:
+			default:
+			}
+		},
+	}})
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	select {
+	case kind := <-reported:
+		require.Equal(t, "outbox_poll", kind)
+	case err := <-done:
+		t.Fatalf("读取失败后投递器退出：%v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("读取失败未上报")
+	}
+	st.failing.Store(false)
+	select {
+	case <-delivered:
+	case err := <-done:
+		t.Fatalf("读取失败后投递器退出：%v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("读取恢复后未继续投递")
+	}
+	cancel()
+	require.NoError(t, <-done)
+}

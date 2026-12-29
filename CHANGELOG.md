@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`core`、`builder`、`multiagent`、`workflow`）：执行完成后才取消，不再丢弃结果
+
+- **已经完成的执行返回成功结果**：`core.StreamRunnable`、`ConfigurableAgent.AsRunnable`、`AgentStep` 和图节点在执行完成后、结果交付前被取消时，返回该结果。此前返回 context 错误，结果被丢弃，持久图恢复时会重跑已完成的节点，重复其副作用。未完成的执行照旧返回 context 错误。
+- **`StreamRunnable.Stream` 保证送达终止块**：缓冲已满且无人读取时，会丢弃一个未读的中间块来放入终止块。此前取消时终止块可能丢失。
+
+升级须知：
+
+- 不要用 `ctx.Err()` 判断 `StreamRunnable` 的成败，以终止块或 `Invoke` 的返回值为准。取消后不应继续的调用方，须自查自己的 context。
+- 自定义执行源在取消后仍可提交最终块；中间块的 `emit` 照旧返回 context 错误。
+
+### 变更
+
+- **交接工具的 schema 列出 `delegated_scope` 的字段**：此前模型传错一次才知道可用字段。工具定义因此改变，升级前先完成或取消使用 `HandoffTools` 的在途持久运行，否则恢复时报 `ErrOperationIntentChanged`。
+
+### 修复
+
+- **投递器读取失败后重试**：`OutboxDispatcher.Run` 读取投递记录失败时，经 `Config.Report`（kind `outbox_poll`）上报并按退避重试。此前一次数据库瞬断就会让投递器退出。失去执行宿主归属（`ErrManagementOwner`）时仍返回错误。
+
 ## [0.87.0] - 2026-12-29
 
 ### 破坏性变更（`mcp/remote`、`builder`）：同一操作内的多次远端调用各自执行，用量缺失如实报告

@@ -40,18 +40,25 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 	}()
 	tick := time.NewTicker(d.s.cfg.Limits.OutboxPollInterval)
 	defer tick.Stop()
-	// saveFailures 统计连续的结果保存失败：单条失败不让投递器退出，按退避等待后整轮重试。
-	saveFailures := 0
+	// 分别统计连续的读取失败与结果保存失败：单次失败不让投递器退出，按退避等待后整轮重试。
+	pollFailures, saveFailures := 0, 0
 	for {
-		if e := d.owns(ctx, d.s.cfg.Store); e != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return e
+		var items []Delivery
+		e := d.owns(ctx, d.s.cfg.Store)
+		if e == nil {
+			items, e = all[Delivery](ctx, d.s.cfg.Store, "outbox", "", Query{Statuses: []string{"pending", "applying"}})
 		}
-		items, e := all[Delivery](ctx, d.s.cfg.Store, "outbox", "", Query{Statuses: []string{"pending", "applying"}})
-		if e != nil && ctx.Err() == nil {
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case errors.Is(e, ErrManagementOwner):
 			return e
+		case e != nil:
+			d.owner.report("outbox_poll", e)
+			pollFailures++
+			items = nil
+		default:
+			pollFailures = 0
 		}
 		for _, item := range items {
 			if ctx.Err() != nil {
@@ -133,8 +140,8 @@ func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 			}
 		}
 		wait, stop := tick.C, func() bool { return false }
-		if saveFailures > 0 {
-			timer := time.NewTimer(redeliveryDelay(saveFailures-1, d.s.cfg.Limits.DeliveryBackoffMax))
+		if failures := max(pollFailures, saveFailures); failures > 0 {
+			timer := time.NewTimer(redeliveryDelay(failures-1, d.s.cfg.Limits.DeliveryBackoffMax))
 			wait, stop = timer.C, timer.Stop
 		}
 		select {
