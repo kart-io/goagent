@@ -261,7 +261,7 @@ Design decisions:
 - Archive check: entries added to `[Unreleased]` after the tag can be merged into the released section without a conflict, which would drop them from the next release notes. The required Lint job runs `scripts/check_changelog_archive.sh` on pull requests and on master pushes: a version section new in the change must have the same headings and number of entries as at its tag (wording may be corrected). If it fails on the archive PR, merge `master` into the branch and move the newer entries back to `[Unreleased]`. If it fails after the merge, fix the section with a follow-up PR: only that push fails, later pushes do not re-check an existing section. Release notes come from the version section, or from `[Unreleased]` at the tag when that section does not exist yet.
 - Failure after tagging: "Re-run failed jobs" finds the existing tag on the commit and only dispatches the release and archives the changelog, without bumping again. A full re-run is skipped by the gate; in that case run `gh workflow run release.yml --ref <tag>`.
 - No loops: pushes made with `GITHUB_TOKEN` trigger no CI and no `workflow_run`. Even with a PAT, a run whose `head_sha` is already contained in a stable tag is skipped.
-- `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run, otherwise the job fails.
+- `workflow_dispatch` is a rescue path only. It must run on `master`, the SHA (input, or the latest successful CI push run on master) must be an ancestor of the master tip and have a successful CI push run on `master`, otherwise the job fails.
 
 | Scenario | Result |
 |----------|--------|

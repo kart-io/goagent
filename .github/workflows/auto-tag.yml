@@ -97,8 +97,8 @@ jobs:
             fi
             sha=$(git rev-parse --verify "${sha}^{commit}")
             git merge-base --is-ancestor "$sha" "$tip" || { echo "::error::$sha 不在 master 上"; exit 1; }
-            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success&per_page=1" --jq '.total_count')
-            [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 CI 通过的 push 运行，拒绝发版"; exit 1; }
+            ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=master&event=push&status=success&per_page=1" --jq '.total_count')
+            [ "$ok" -ge 1 ] || { echo "::error::$sha 没有 master 上 CI 通过的 push 运行，拒绝发版"; exit 1; }
           fi
 
           # 已有正式 tag 包含该提交即视为已发版（覆盖重复触发、CI 重跑，以及 tag 打在其后的 changelog 提交上的情况）；预发布 tag 不算。

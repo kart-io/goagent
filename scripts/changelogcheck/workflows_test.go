@@ -176,3 +176,14 @@ func TestAutoTagRerunSkipsCommitReleasedLater(t *testing.T) {
 		t.Fatalf("不应再发版：%v, err=%v\n%s", got, err, log)
 	}
 }
+
+func TestAutoTagGateRequiresCIOnMaster(t *testing.T) {
+	r := newWorkflowRepo(t)
+	sha := r.git("rev-parse", "HEAD")
+	// 该提交只在 develop 上跑过 CI：查询限定 master 时没有记录。
+	r.write(filepath.Join(r.bin, "gh"), "#!/bin/sh\ncase \"$*\" in *branch=master*) echo 0 ;; *) echo 1 ;; esac\n")
+	got, log, err := r.step("auto-tag.yml", "gate", "Resolve and verify release commit", "EVENT=workflow_dispatch", "INPUT_SHA="+sha)
+	if err == nil || got["proceed"] == "true" {
+		t.Fatalf("应拒绝没有 master CI 记录的提交：%v\n%s", got, log)
+	}
+}
