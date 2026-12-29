@@ -98,3 +98,25 @@ func TestRetrySkipsRequestsThatGotAResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestNegativeRetrySettingsActAsZero(t *testing.T) {
+	negative := fastRetryConfig()
+	negative.RetryCount = -1
+	wait := fastRetryConfig()
+	wait.RetryWaitTime = -time.Second
+	for name, client := range map[string]*Client{
+		"配置的重试次数": NewClient(negative),
+		"设置的重试次数": NewClient(fastRetryConfig()).SetRetryCount(-1),
+		"等待时间":    NewClient(wait),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				resp, err := client.R().Get("http://127.0.0.1:1/")
+				require.Error(t, err, "请求必须发出并报告连接失败")
+				require.NotNil(t, resp)
+			})
+			require.GreaterOrEqual(t, client.Config().RetryCount, 0)
+			require.GreaterOrEqual(t, client.Config().RetryWaitTime, time.Duration(0))
+		})
+	}
+}

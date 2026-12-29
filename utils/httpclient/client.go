@@ -38,10 +38,10 @@ type Config struct {
 	// Timeout 请求超时时间
 	Timeout time.Duration
 
-	// RetryCount 重试次数
+	// RetryCount 重试次数，负数按 0 处理
 	RetryCount int
 
-	// RetryWaitTime 重试等待时间
+	// RetryWaitTime 重试等待时间，负数按 0 处理
 	RetryWaitTime time.Duration
 
 	// RetryMaxWaitTime 最大重试等待时间
@@ -128,6 +128,9 @@ func buildTransport(config *Config) *http.Transport {
 
 func newClientWithTransport(config *Config, transport http.RoundTripper) *Client {
 	cfg := cloneConfig(config)
+	// 负的重试次数会让 resty 一次都不发送并返回 (nil, nil)，负的等待时间会让它 panic。
+	cfg.RetryCount = max(cfg.RetryCount, 0)
+	cfg.RetryWaitTime = max(cfg.RetryWaitTime, 0)
 
 	// 创建 resty 客户端
 	restyClient := resty.New().
@@ -259,10 +262,11 @@ func (c *Client) SetTimeout(timeout time.Duration) *Client {
 	return c
 }
 
-// SetRetryCount 设置重试次数
+// SetRetryCount 设置重试次数，负数按 0 处理
 func (c *Client) SetRetryCount(count int) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	count = max(count, 0)
 	c.resty.SetRetryCount(count)
 	c.config.RetryCount = count
 	return c
