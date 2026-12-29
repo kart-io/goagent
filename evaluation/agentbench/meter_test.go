@@ -14,6 +14,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/evaluation"
+	"github.com/kart-io/goagent/interfaces"
 )
 
 // postThroughMeter 把 body 经 Meter 发给固定回复 reply 的上游，返回上游收到的请求和计量结果。
@@ -139,4 +140,10 @@ func TestMeterForwardsOtherFieldsVerbatim(t *testing.T) {
 	budget := evaluation.Budget{Model: "评测模型", MaxCalls: 1, MaxOutputTokens: 64}
 	forwarded, _ := postThroughMeter(t, budget, `{"tools":[{"enum":[9007199254740993,1.10]}]}`, `{}`)
 	require.Contains(t, forwarded, `"tools":[{"enum":[9007199254740993,1.10]}]`)
+}
+
+func TestMeterReadsCachedAndReasoningTokenDetails(t *testing.T) {
+	budget := evaluation.Budget{Model: "评测模型", MaxCalls: 1, MaxOutputTokens: 64}
+	_, measured := postThroughMeter(t, budget, `{}`, `{"usage":{"prompt_tokens":30,"completion_tokens":20,"total_tokens":50,"prompt_tokens_details":{"cached_tokens":24},"completion_tokens_details":{"reasoning_tokens":8}}}`)
+	require.Equal(t, interfaces.TokenUsage{PromptTokens: 30, CompletionTokens: 20, TotalTokens: 50, CachedTokens: 24, ReasoningTokens: 8}, measured.Usage)
 }

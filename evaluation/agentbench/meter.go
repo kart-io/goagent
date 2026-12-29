@@ -130,11 +130,22 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 每个请求只计一次，后到的用量取代先到的。
 	capture := func(data []byte) {
 		var envelope struct {
-			Usage *interfaces.TokenUsage `json:"usage"`
+			Usage *struct {
+				interfaces.TokenUsage
+				Prompt struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+				Completion struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
+			} `json:"usage"`
 		}
 		if json.Unmarshal(data, &envelope) == nil && envelope.Usage != nil {
-			m.record(before, *envelope.Usage, !reported)
-			before, reported = *envelope.Usage, true
+			usage := envelope.Usage.TokenUsage
+			usage.CachedTokens = max(usage.CachedTokens, envelope.Usage.Prompt.CachedTokens)
+			usage.ReasoningTokens = max(usage.ReasoningTokens, envelope.Usage.Completion.ReasoningTokens)
+			m.record(before, usage, !reported)
+			before, reported = usage, true
 		}
 	}
 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
