@@ -1,11 +1,14 @@
 package httpclient
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -56,4 +59,27 @@ func TestGetOrCreateClientConcurrentMutationIsRaceFree(t *testing.T) {
 		t.Fatalf("c1 的 SetHeader 泄漏到了 c2 的请求中: %v", k)
 		return false
 	})
+}
+
+func TestGetOrCreateClientIsolatesTransportSettings(t *testing.T) {
+	ClearCache()
+	t.Cleanup(ClearCache)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	cfg := &Config{BaseURL: srv.URL, Timeout: 5 * time.Second}
+	earlier, modified := GetOrCreateClient(cfg), GetOrCreateClient(cfg)
+
+	modified.Resty().SetTLSClientConfig(&tls.Config{InsecureSkipVerify: true}) //nolint:gosec // 验证放宽设置不会波及其他客户端
+	modified.Resty().SetProxy("http://127.0.0.1:1")
+
+	for _, client := range []*Client{earlier, GetOrCreateClient(cfg)} {
+		_, err := client.R().Get("/")
+		var unknown x509.UnknownAuthorityError
+		require.ErrorAs(t, err, &unknown, "其他客户端应仍直连并校验证书")
+	}
+
+	own := NewClient(cfg)
+	own.Resty().SetTLSClientConfig(&tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs})
+	_, err := own.R().Get("/")
+	require.NoError(t, err, "NewClient 仍可自定义 TLS")
 }

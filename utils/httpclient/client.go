@@ -335,6 +335,16 @@ func retryIdempotentOnError(resp *resty.Response, err error) bool {
 	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method]
 }
 
+// pooledTransport 包装缓存中的 *http.Transport：resty 的 SetTLSClientConfig、SetProxy 等会就地修改
+// *http.Transport，直接暴露会让一个调用方的设置作用到所有同配置客户端。
+type pooledTransport struct{ transport *http.Transport }
+
+func (p *pooledTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return p.transport.RoundTrip(req)
+}
+
+func (p *pooledTransport) CloseIdleConnections() { p.transport.CloseIdleConnections() }
+
 // 全局默认客户端
 var (
 	defaultClient *Client
@@ -346,10 +356,10 @@ const maxCachedClients = 128
 
 // 全局连接池缓存：优化 LLM Provider HTTP 连接复用，同时隔离各调用方的 Client 可变状态（K-14）。
 // Key: 基于完整 Config（BaseURL、Headers、超时、重试等）生成的唯一标识
-// Value: 复用的 *http.Transport 连接池；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
+// Value: 复用的连接池；超过 maxCachedClients 时淘汰最早加入的条目，已取得的客户端仍可继续使用。
 var (
 	cacheMu        sync.Mutex
-	clientCache    = map[string]*http.Transport{}
+	clientCache    = map[string]*pooledTransport{}
 	cacheOrder     []string
 	cachingEnabled atomic.Bool
 )
@@ -393,8 +403,12 @@ func generateCacheKey(config *Config) string {
 }
 
 // GetOrCreateClient 获取或创建 HTTP 客户端（复用底层连接池缓存）
-// 相同配置的调用共享同一 *http.Transport 连接池以减少建连开销，同时返回各自独立的 *Client
+// 相同配置的调用共享同一连接池以减少建连开销，同时返回各自独立的 *Client
 // 实例，避免并发 SetHeader/SetDebug 等修改彼此串味或与在途请求发生数据竞争（K-14）。
+//
+// The shared transport cannot be modified: on a cached client the resty TLS and
+// proxy setters (SetTLSClientConfig, SetProxy, SetRootCertificate, ...) log an
+// error and have no effect. Use NewClient, or Config.HTTPClient, for those.
 func GetOrCreateClient(config *Config) *Client {
 	if config == nil {
 		config = DefaultConfig()
@@ -414,7 +428,7 @@ func GetOrCreateClient(config *Config) *Client {
 	cacheMu.Lock()
 	transport, ok := clientCache[cacheKey]
 	if !ok {
-		transport = buildTransport(config)
+		transport = &pooledTransport{transport: buildTransport(config)}
 		if len(cacheOrder) >= maxCachedClients {
 			delete(clientCache, cacheOrder[0])
 			cacheOrder = cacheOrder[1:]

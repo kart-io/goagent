@@ -62,7 +62,7 @@ cfg := client.Config() // 配置副本，修改它不影响客户端
 ## 默认客户端与缓存
 
 - `Default()`：首次调用时以默认配置创建，之后返回同一实例。`SetDefault(c)` 替换它（可在首次 `Default()` 之前调用），`ResetDefault()` 使下次 `Default()` 重新创建；三者均并发安全。
-- `GetOrCreateClient(cfg)`：按 `BaseURL`、`Headers`、超时、重试、`Debug`、`DisableKeepAlive`、`MaxIdleConnsPerHost` 的哈希复用底层 `*http.Transport` 连接池，并为每次调用返回独立的 `*Client` 实例，避免调用方修改默认头或调试开关时彼此串味或触发数据竞争；最多缓存 128 个连接池，超出时淘汰最早加入的（已取得者仍可继续使用）；`SetCachingEnabled(false)` 后每次新建，可与查找并发调用。`ClearCache()` 清空缓存，`GetCacheStats()` 返回 `cached_clients` 与 `enabled`。
+- `GetOrCreateClient(cfg)`：按 `BaseURL`、`Headers`、超时、重试、`Debug`、`DisableKeepAlive`、`MaxIdleConnsPerHost` 的哈希复用底层连接池，并为每次调用返回独立的 `*Client` 实例，避免调用方修改默认头或调试开关时彼此串味或触发数据竞争。共享的传输层不能修改：在缓存客户端上经 `Resty()` 调用 `SetTLSClientConfig`、`SetProxy`、`SetRootCertificate` 等只会记录一条错误日志，不生效；需要自定义 TLS 或代理时改用 `NewClient` 或 `Config.HTTPClient`。最多缓存 128 个连接池，超出时淘汰最早加入的（已取得者仍可继续使用）；`SetCachingEnabled(false)` 后每次新建，可与查找并发调用。`ClearCache()` 清空缓存，`GetCacheStats()` 返回 `cached_clients` 与 `enabled`。
 
 ## 日志脱敏
 
