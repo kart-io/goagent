@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -143,47 +144,47 @@ var defaultMetrics = sync.OnceValue(func() *Metrics {
 // RecordAgentExecution 记录 Agent 执行
 func RecordAgentExecution(agentName, service, status string, duration time.Duration) {
 	m := GetMetrics()
-	m.AgentExecutions.WithLabelValues(agentName, service, status).Inc()
-	m.AgentDuration.WithLabelValues(agentName, service).Observe(duration.Seconds())
+	m.AgentExecutions.WithLabelValues(validLabels(agentName, service, status)...).Inc()
+	m.AgentDuration.WithLabelValues(validLabels(agentName, service)...).Observe(duration.Seconds())
 }
 
 // RecordAgentError 记录 Agent 错误
 func RecordAgentError(agentName, service, errorType string) {
 	m := GetMetrics()
-	m.AgentErrors.WithLabelValues(agentName, service, errorType).Inc()
+	m.AgentErrors.WithLabelValues(validLabels(agentName, service, errorType)...).Inc()
 }
 
 // RecordToolCall 记录工具调用
 func RecordToolCall(toolName, agentName, status string, duration time.Duration) {
 	m := GetMetrics()
-	m.ToolCalls.WithLabelValues(toolName, agentName, status).Inc()
-	m.ToolDuration.WithLabelValues(toolName, agentName).Observe(duration.Seconds())
+	m.ToolCalls.WithLabelValues(validLabels(toolName, agentName, status)...).Inc()
+	m.ToolDuration.WithLabelValues(validLabels(toolName, agentName)...).Observe(duration.Seconds())
 }
 
 // RecordToolError 记录工具错误
 func RecordToolError(toolName, agentName, errorType string) {
 	m := GetMetrics()
-	m.ToolErrors.WithLabelValues(toolName, agentName, errorType).Inc()
+	m.ToolErrors.WithLabelValues(validLabels(toolName, agentName, errorType)...).Inc()
 }
 
 // RecordRemoteAgentCall 记录远程 Agent 调用
 func RecordRemoteAgentCall(service, agentName, status string, duration time.Duration) {
 	m := GetMetrics()
-	m.RemoteAgentCalls.WithLabelValues(service, agentName, status).Inc()
-	m.RemoteAgentDuration.WithLabelValues(service, agentName).Observe(duration.Seconds())
+	m.RemoteAgentCalls.WithLabelValues(validLabels(service, agentName, status)...).Inc()
+	m.RemoteAgentDuration.WithLabelValues(validLabels(service, agentName)...).Observe(duration.Seconds())
 }
 
 // RecordRemoteAgentError 记录远程 Agent 错误
 func RecordRemoteAgentError(service, agentName, errorType string) {
 	m := GetMetrics()
-	m.RemoteAgentErrors.WithLabelValues(service, agentName, errorType).Inc()
+	m.RemoteAgentErrors.WithLabelValues(validLabels(service, agentName, errorType)...).Inc()
 }
 
 // UpdateServiceInstances 更新服务实例数量
 func UpdateServiceInstances(service string, total, healthy int) {
 	m := GetMetrics()
-	m.ServiceInstances.WithLabelValues(service).Set(float64(total))
-	m.HealthyInstances.WithLabelValues(service).Set(float64(healthy))
+	m.ServiceInstances.WithLabelValues(validLabels(service)...).Set(float64(total))
+	m.HealthyInstances.WithLabelValues(validLabels(service)...).Set(float64(healthy))
 }
 
 // IncrementConcurrentExecutions 增加并发执行数
@@ -196,4 +197,12 @@ func IncrementConcurrentExecutions() {
 func DecrementConcurrentExecutions() {
 	m := GetMetrics()
 	m.ConcurrentExecutions.Dec()
+}
+
+// validLabels 替换标签值中的非法 UTF-8；Prometheus 客户端遇到它会 panic，不应影响业务调用。
+func validLabels(values ...string) []string {
+	for i, v := range values {
+		values[i] = strings.ToValidUTF8(v, "?")
+	}
+	return values
 }

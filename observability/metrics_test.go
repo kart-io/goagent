@@ -573,3 +573,17 @@ func BenchmarkConcurrentMetricsUpdates(b *testing.B) {
 		}
 	})
 }
+
+func TestRecordFunctions_AcceptInvalidUTF8Labels(t *testing.T) {
+	const bad = "查询\xff"
+	require.NotPanics(t, func() {
+		RecordAgentExecution(bad, bad, bad, time.Second)
+		RecordAgentError(bad, bad, bad)
+		RecordToolCall(bad, bad, bad, time.Second)
+		RecordToolError(bad, bad, bad)
+		RecordRemoteAgentCall(bad, bad, bad, time.Second)
+		RecordRemoteAgentError(bad, bad, bad)
+		UpdateServiceInstances(bad, 2, 1)
+	})
+	require.Equal(t, 1.0, toFloat64(GetMetrics().ToolCalls.WithLabelValues("查询?", "查询?", "查询?")))
+}
