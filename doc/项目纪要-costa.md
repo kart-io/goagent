@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：`docs/design/TAINT_BOUNDARY_FIX.md` 任务 1 已由 PR #83 合入 master，未触发发版；任务 2–5 在 PR #84（分支 `fix/taint-boundaries`），合并会触发发版，待用户许可并确定版本号（现状会发 v0.83.1，合并标题用 `fix!:` 则发 v0.84.0）。两轮逐目录 Bug 审核均已完成（分支 `audit/per-directory-bug-hunt`，未开 PR，产品代码未改）：合并后 371 条，P0×5、P1×33、P2×144、P3×189；第一轮 247 条中 244 条成立、2 条否定、1 条未定。汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
+- ▶️ 进行中：第三批修复方案 `docs/design/DUPLICATE_EFFECT_FIX.md`（6 个“重复副作用”P1 加 `harness-01`）已写好，补丁在副本验证，产品代码未改，待用户确认。此前 10 条（5 个 P0、`tools-03`、`workflow-r2-06`、`ci-r2-01/02/03`）已由 PR #83、#84 合入并发布 v0.84.0。两轮审核合计 371 条，剩 361 条（P1×31、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：Bug 先修哪些（建议先修 5 个 P0 加 tools-03）、旧日志兼容、tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；修好 ci-r2-01 前不要推送预发布 tag；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：`DUPLICATE_EFFECT_FIX.md` 第 7 节两项；归档分支 `changelog/v0.84.0` 已推送但未开 PR；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 13:16:51] 重复副作用修复的技术口径｜背景：方案 `docs/design/DUPLICATE_EFFECT_FIX.md`，待用户确认｜结论：①MCP/A2A 只有“连接未建立”和“协议明确拒绝”算已知失败，断线、5xx、对端内部错误都算结果未知，等宿主核对；②新增 `durable.ErrJournalUnavailable`，日志故障时停下，不交给模型；③迟到的成功仍执行 PostHook（限时），否则未脱敏的结果会落盘。①②待用户拍板｜来源：AI
 - [12-29-2026 12:53:47] 合并 #84 并继续下一批｜背景：371 条中已处理 10 条，P0 修复都在 #84｜结论：①许可合并 #84，标题用 `fix!:`，发 v0.84.0；②下一批为 6 个“重复副作用”P1（workflow-01、tools-01、multiagent-02、mcp-02、mcp-06、a2a-02）加 `harness-01`，先查清关联逻辑、出方案，确认后再改代码；③之后处理其余 P1，再按目录处理 P2/P3｜来源：用户
 - [12-29-2026 12:17:12] 合并 #84 的版本号｜背景：自 v0.83.0 起除污点修复外，还有已合入未发布的 `a2a/remote` 默认不外发 Principal，两者都会改变宿主行为，但提交标题只有 `fix:`，会按补丁发布｜结论：建议合并标题用 `fix!:`，发 v0.84.0；待用户拍板｜来源：AI
 - [12-29-2026 11:57:37] 修复方案获批｜背景：方案 `docs/design/TAINT_BOUNDARY_FIX.md` 的两个待拍板项｜结论：①不考虑旧数据，框架不做兼容或追溯，由宿主自行处理，CHANGELOG 写明；②按建议执行：先单独合并发版修复，再做 P0、tools-03 与 workflow-r2-06；第二个 PR 合并会触发发版，合并前须再次取得许可｜来源：用户

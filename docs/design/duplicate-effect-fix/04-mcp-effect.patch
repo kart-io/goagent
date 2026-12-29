@@ -1,0 +1,264 @@
+diff --git a/mcp/remote/client.go b/mcp/remote/client.go
+index b036f3e3..bf7d169b 100644
+--- a/mcp/remote/client.go
++++ b/mcp/remote/client.go
+@@ -363,10 +363,18 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
+ 			if e != nil {
+ 				return nil, errors.Join(fmt.Errorf("MCP 输入处理失败: %w", e), pending)
+ 			}
++			// 尚未发送时 ctx 已结束，检查点仍然有效。
++			if err = ctx.Err(); err != nil {
++				return nil, errors.Join(err, pending)
++			}
+ 			result, e = pending.Continue(ctx, t.session, responses)
+ 			if e != nil {
+ 				next, ok := e.(*InputRequiredError)
+ 				if !ok {
++					// 续接可能已生效：不再交还旧检查点，避免宿主据此重复执行。
++					if interrupted(ctx, e) || errors.Is(e, durable.ErrEffectUnknown) {
++						return nil, e
++					}
+ 					return nil, errors.Join(e, pending)
+ 				}
+ 				pending = next
+@@ -384,10 +392,10 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
+ 	attachTraceMeta(ctx, outbound)
+ 	result, err := t.session.CallTool(ctx, outbound)
+ 	if err != nil {
+-		return nil, fmt.Errorf("MCP tool %s: %w", t.name, err)
++		return nil, callFailure(ctx, fmt.Errorf("MCP tool %s: %w", t.name, err))
+ 	}
+ 	if result == nil {
+-		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name)
++		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name))
+ 	}
+ 	return result, nil
+ }
+@@ -408,7 +416,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
+ 			return json.Marshal(result)
+ 		})
+ 		if err != nil {
+-			return nil, err
++			return nil, innerFailure(err)
+ 		}
+ 		var result mcp.CallToolResult
+ 		if err = json.Unmarshal(record.Value, &result); err != nil {
+diff --git a/mcp/remote/effect.go b/mcp/remote/effect.go
+new file mode 100644
+index 00000000..5e035982
+--- /dev/null
++++ b/mcp/remote/effect.go
+@@ -0,0 +1,43 @@
++package remote
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++
++	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
++
++	"github.com/kart-io/goagent/core/durable"
++)
++
++// callFailure 给可能已生效的调用错误加上 durable.ErrEffectUnknown。远端以协议错误码拒绝、连接未建立时确定未执行，原样返回；
++// ctx 已结束的错误也原样返回，由 durable.Do 记为中断，调用方仍能匹配 ctx 错误。
++// SDK 把几乎所有传输错误都标为 “rejected by transport”，不能据此认定未送达。
++func callFailure(ctx context.Context, err error) error {
++	if interrupted(ctx, err) {
++		return err
++	}
++	if rpc, ok := errors.AsType[*jsonrpc.Error](err); ok {
++		switch rpc.Code {
++		case jsonrpc.CodeParseError, jsonrpc.CodeInvalidRequest, jsonrpc.CodeMethodNotFound, jsonrpc.CodeInvalidParams:
++			return err
++		}
++	}
++	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" {
++		return err
++	}
++	return fmt.Errorf("%w: %w", err, durable.ErrEffectUnknown)
++}
++
++func interrupted(ctx context.Context, err error) bool {
++	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
++}
++
++// innerFailure 让工具调用本身也记为结果未知：宿主只能核对工具调用，核对不到它内部的发送记录。
++func innerFailure(err error) error {
++	if op, ok := errors.AsType[*durable.OperationError](err); ok && op.Kind == "effect_unknown" {
++		return fmt.Errorf("%w: %w", err, durable.ErrEffectUnknown)
++	}
++	return err
++}
+diff --git a/mcp/remote/effect_test.go b/mcp/remote/effect_test.go
+new file mode 100644
+index 00000000..ee220d23
+--- /dev/null
++++ b/mcp/remote/effect_test.go
+@@ -0,0 +1,136 @@
++package remote
++
++import (
++	"context"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
++	"github.com/modelcontextprotocol/go-sdk/mcp"
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/interfaces"
++	"github.com/kart-io/goagent/tools"
++)
++
++// lossyServer 启动一个付款服务；drop 返回 true 的 tools/call 请求照常执行，但响应丢失。
++func lossyServer(t *testing.T, handler mcp.ToolHandler, drop func() bool) (context.Context, *mcp.ClientSession) {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	t.Cleanup(cancel)
++	srv := mcp.NewServer(&mcp.Implementation{Name: "付款", Version: "1"}, nil)
++	srv.AddTool(&mcp.Tool{Name: "pay", InputSchema: map[string]any{"type": "object"}}, handler)
++	inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
++	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, _ := io.ReadAll(r.Body)
++		r.Body = io.NopCloser(strings.NewReader(string(body)))
++		rec := httptest.NewRecorder()
++		inner.ServeHTTP(rec, r)
++		if strings.Contains(string(body), `"tools/call"`) && drop() {
++			panic(http.ErrAbortHandler)
++		}
++		for k, v := range rec.Header() {
++			w.Header()[k] = v
++		}
++		w.WriteHeader(rec.Code)
++		_, _ = w.Write(rec.Body.Bytes())
++	}))
++	t.Cleanup(h.Close)
++	s, err := Connect(ctx, &mcp.StreamableClientTransport{Endpoint: h.URL})
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = s.Close() })
++	return ctx, s
++}
++
++// 宿主只允许重试结果已知的失败：响应丢失不得重付，远端明确拒绝仍可重试。
++func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
++	for _, tc := range []struct {
++		name  string
++		opts  []Option
++		code  int64
++		kind  string
++		calls int32
++	}{
++		{"响应丢失", nil, 0, "effect_unknown", 1},
++		{"持久输入响应丢失", []Option{WithDurableInput("v1")}, 0, "effect_unknown", 1},
++		{"参数被拒绝", nil, jsonrpc.CodeInvalidParams, "execution", 2},
++		{"远端内部错误", nil, jsonrpc.CodeInternalError, "effect_unknown", 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var calls atomic.Int32
++			ctx, s := lossyServer(t, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
++				calls.Add(1)
++				if tc.code != 0 {
++					return nil, &jsonrpc.Error{Code: tc.code, Message: "拒绝"}
++				}
++				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "已付款"}}}, nil
++			}, func() bool { return tc.code == 0 && calls.Load() == 1 })
++			got, err := Tools(ctx, s, tc.opts...)
++			require.NoError(t, err)
++			reg := tools.NewRegistry()
++			require.NoError(t, reg.Register(got[0]))
++			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
++				"pay": {Danger: interfaces.DangerMedium, UntrustedOutput: true, DurablePolicy: &tools.DurablePolicyOverride{MaxAttempts: 2, RetryFailed: true}},
++			}})
++			require.NoError(t, err)
++			store, err := durable.NewFileStore(t.TempDir())
++			require.NoError(t, err)
++			ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "p"), store)
++			req := tools.ToolRequest{Name: "pay", Input: &interfaces.ToolInput{CallID: "c", Args: map[string]any{}}}
++			_, err = d.Invoke(ctx, req)
++			require.Error(t, err)
++			record, inspectErr := durable.InspectOperation(ctx, "tool/c")
++			require.NoError(t, inspectErr)
++			require.Equal(t, tc.kind, record.FailureKind)
++			_, err = d.Invoke(ctx, req)
++			require.Error(t, err)
++			require.Equal(t, tc.calls, calls.Load(), "远端执行次数")
++			if tc.kind == "effect_unknown" {
++				out, err := d.Invoke(tools.WithReconciliation(ctx, tools.Reconciliation{Resolution: "applied", Operations: []durable.OperationRef{{ParentKey: "p", ID: "tool/c"}}}), req)
++				require.NoError(t, err, "宿主核对后可以定案")
++				require.True(t, out.Success)
++				require.Equal(t, tc.calls, calls.Load())
++			}
++		})
++	}
++}
++
++// 续接已送达但响应丢失时不再交还旧检查点，宿主按 README 的用法也不会重复付款。
++func TestContinueUnknownOutcomeDropsCheckpoint(t *testing.T) {
++	var paid atomic.Int32
++	ctx, s := lossyServer(t, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
++		if req.Params.RequestState == "" {
++			return &mcp.CallToolResult{RequestState: "s", InputRequests: mcp.InputRequestMap{"answer": &mcp.ElicitParams{Mode: "form", Message: "请确认付款", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}}}}}, nil
++		}
++		paid.Add(1)
++		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "已付款"}}}, nil
++	}, func() bool { return paid.Load() == 1 })
++	got, err := Tools(ctx, s, WithInputHandler(func(context.Context, *InputRequiredError) (mcp.InputResponseMap, error) { return inputAnswer(), nil }, 2))
++	require.NoError(t, err)
++	_, err = got[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
++	require.ErrorIs(t, err, durable.ErrEffectUnknown)
++	var pending *InputRequiredError
++	require.NotErrorAs(t, err, &pending)
++	require.EqualValues(t, 1, paid.Load())
++}
++
++func TestCallFailureKeepsDefiniteFailures(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	addr := l.Addr().String()
++	require.NoError(t, l.Close())
++	_, refused := http.Get("http://" + addr)
++	require.Error(t, refused)
++	require.NotErrorIs(t, callFailure(ctx, refused), durable.ErrEffectUnknown, "连接未建立")
++	require.ErrorIs(t, callFailure(ctx, io.EOF), durable.ErrEffectUnknown)
++	cancel()
++	require.Equal(t, io.EOF, callFailure(ctx, io.EOF), "ctx 结束由 durable.Do 记为中断")
++}
+diff --git a/mcp/remote/input.go b/mcp/remote/input.go
+index d9dff3df..1078e8cb 100644
+--- a/mcp/remote/input.go
++++ b/mcp/remote/input.go
+@@ -65,6 +65,10 @@ func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRo
+ // Continue resends the pending call on session s with responses, which must
+ // answer every request in e with a matching response type. If the remote side
+ // asks for more input, it returns a new *InputRequiredError.
++//
++// An error matching durable.ErrEffectUnknown, or a context error, means the
++// request may already have taken effect: check with the remote side before
++// calling Continue on e again.
+ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession, responses mcp.InputResponseMap) (*mcp.CallToolResult, error) {
+ 	if s == nil {
+ 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 续接参数无效")
+@@ -81,10 +85,10 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
+ 	attachTraceMeta(ctx, r)
+ 	result, err := s.CallTool(ctx, r)
+ 	if err != nil {
+-		return nil, err
++		return nil, callFailure(ctx, err)
+ 	}
+ 	if result == nil {
+-		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果")
++		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果"))
+ 	}
+ 	if result.NeedsInput() {
+ 		next, err := pendingCall(r, result, e.DelegationRole, filter, e.PropagatePrincipal)

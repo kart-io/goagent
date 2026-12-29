@@ -1,0 +1,203 @@
+diff --git a/a2a/remote/client.go b/a2a/remote/client.go
+index c8704fb3..0ff1a293 100644
+--- a/a2a/remote/client.go
++++ b/a2a/remote/client.go
+@@ -378,6 +378,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
+ 				req.SetMeta(PrincipalMetaKey, principal)
+ 			}
+ 			result, err = client.CancelTask(ctx, req)
++			err = callFailure(ctx, err)
+ 		case constants.A2AActionBySend:
+ 			if len(args.Input) == 0 {
+ 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要 input")
+@@ -414,7 +415,8 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
+ 					req.SetMeta(PrincipalMetaKey, principal)
+ 					msg.SetMeta(PrincipalMetaKey, principal)
+ 				}
+-				return client.SendMessage(ctx, req)
++				result, err := client.SendMessage(ctx, req)
++				return result, callFailure(ctx, err)
+ 			}
+ 			if durableSend {
+ 				result, err = sendDurable(ctx, send, messageID, contextID, a2a.TaskID(args.TaskID), args.Input)
+@@ -474,7 +476,7 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
+ 			return json.Marshal(result)
+ 		})
+ 		if err != nil {
+-			return nil, err
++			return nil, innerFailure(err)
+ 		}
+ 		var task struct {
+ 			ID        a2a.TaskID     `json:"id"`
+diff --git a/a2a/remote/effect.go b/a2a/remote/effect.go
+new file mode 100644
+index 00000000..6328e183
+--- /dev/null
++++ b/a2a/remote/effect.go
+@@ -0,0 +1,53 @@
++package remote
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"slices"
++
++	"github.com/a2aproject/a2a-go/v2/a2a"
++
++	"github.com/kart-io/goagent/core/durable"
++)
++
++// rejections 是对端明确拒绝请求的协议错误，收到它们说明请求没有被处理。
++// ErrParseError 不在其中：SDK 也用它表示响应无法解析。
++var rejections = []error{
++	a2a.ErrInvalidRequest,
++	a2a.ErrMethodNotFound,
++	a2a.ErrInvalidParams,
++	a2a.ErrTaskNotFound,
++	a2a.ErrTaskNotCancelable,
++	a2a.ErrPushNotificationNotSupported,
++	a2a.ErrUnsupportedOperation,
++	a2a.ErrUnsupportedContentType,
++	a2a.ErrExtensionSupportRequired,
++	a2a.ErrVersionNotSupported,
++	a2a.ErrUnauthenticated,
++	a2a.ErrUnauthorized,
++}
++
++// callFailure 给可能已生效的调用错误加上 durable.ErrEffectUnknown。对端明确拒绝、连接未建立时确定未执行，原样返回；
++// ctx 已结束的错误也原样返回，由 durable.Do 记为中断，调用方仍能匹配 ctx 错误。
++func callFailure(ctx context.Context, err error) error {
++	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
++		return err
++	}
++	if slices.ContainsFunc(rejections, func(target error) bool { return errors.Is(err, target) }) {
++		return err
++	}
++	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" {
++		return err
++	}
++	return fmt.Errorf("%w: %w", err, durable.ErrEffectUnknown)
++}
++
++// innerFailure 让工具调用本身也记为结果未知：宿主只能核对工具调用，核对不到它内部的发送记录。
++func innerFailure(err error) error {
++	if op, ok := errors.AsType[*durable.OperationError](err); ok && op.Kind == "effect_unknown" {
++		return fmt.Errorf("%w: %w", err, durable.ErrEffectUnknown)
++	}
++	return err
++}
+diff --git a/a2a/remote/effect_test.go b/a2a/remote/effect_test.go
+new file mode 100644
+index 00000000..23925abc
+--- /dev/null
++++ b/a2a/remote/effect_test.go
+@@ -0,0 +1,107 @@
++package remote
++
++import (
++	"context"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++
++	"github.com/a2aproject/a2a-go/v2/a2a"
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/codec/json"
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/interfaces"
++	"github.com/kart-io/goagent/tools"
++)
++
++// 宿主只允许重试结果已知的失败：响应丢失或对端 5xx 不得重发，对端明确拒绝仍可重试。
++func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
++	reject := func(code int) func(http.ResponseWriter, any) {
++		return func(w http.ResponseWriter, id any) {
++			data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": "拒绝"}})
++			w.Header().Set("Content-Type", "application/json")
++			_, _ = w.Write(data)
++		}
++	}
++	lost := func(http.ResponseWriter, any) { panic(http.ErrAbortHandler) }
++	for _, tc := range []struct {
++		name  string
++		opts  []Option
++		reply func(http.ResponseWriter, any)
++		kind  string
++		sent  int32
++	}{
++		{"响应丢失", nil, lost, "effect_unknown", 1},
++		{"持久输入响应丢失", []Option{WithDurableInput("v1")}, lost, "effect_unknown", 1},
++		{"网关错误", nil, func(w http.ResponseWriter, _ any) { w.WriteHeader(http.StatusBadGateway) }, "effect_unknown", 1},
++		{"对端内部错误", nil, reject(-32603), "effect_unknown", 1},
++		{"参数被拒绝", nil, reject(-32602), "execution", 2},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var sent atomic.Int32
++			var server *httptest.Server
++			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.URL.Path == "/.well-known/agent-card.json" {
++					data, _ := json.Marshal(&a2a.AgentCard{Name: "remote", SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(server.URL+"/rpc", a2a.TransportProtocolJSONRPC)}})
++					_, _ = w.Write(data)
++					return
++				}
++				var rpc struct {
++					ID any `json:"id"`
++				}
++				body, _ := io.ReadAll(r.Body)
++				_ = json.Unmarshal(body, &rpc)
++				sent.Add(1)
++				tc.reply(w, rpc.ID)
++			}))
++			t.Cleanup(server.Close)
++			client, err := Connect(t.Context(), server.URL, server.Client())
++			require.NoError(t, err)
++			t.Cleanup(func() { _ = client.Destroy() })
++			tool, err := Tool(client, "refund", "退款服务", tc.opts...)
++			require.NoError(t, err)
++			reg := tools.NewRegistry()
++			require.NoError(t, reg.Register(tool))
++			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
++				"refund": {Danger: interfaces.DangerMedium, UntrustedOutput: true, DurablePolicy: &tools.DurablePolicyOverride{MaxAttempts: 2, RetryFailed: true}},
++			}})
++			require.NoError(t, err)
++			store, err := durable.NewFileStore(t.TempDir())
++			require.NoError(t, err)
++			ctx := tools.WithSessionID(durable.WithJournal(durable.WithExecutionKey(t.Context(), "p"), store), "s1")
++			req := tools.ToolRequest{Name: "refund", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"action": "send", "input": "退款 100 元"}}}
++			_, err = d.Invoke(ctx, req)
++			require.Error(t, err)
++			record, inspectErr := durable.InspectOperation(ctx, "tool/c1")
++			require.NoError(t, inspectErr)
++			require.Equal(t, tc.kind, record.FailureKind)
++			_, err = d.Invoke(ctx, req)
++			require.Error(t, err)
++			require.Equal(t, tc.sent, sent.Load(), "对端收到次数")
++			if tc.kind == "effect_unknown" {
++				out, err := d.Invoke(tools.WithReconciliation(ctx, tools.Reconciliation{Resolution: "applied", Operations: []durable.OperationRef{{ParentKey: "p", ID: "tool/c1"}}}), req)
++				require.NoError(t, err, "宿主核对后可以定案")
++				require.True(t, out.Success)
++				require.Equal(t, tc.sent, sent.Load())
++			}
++		})
++	}
++}
++
++func TestCallFailureKeepsDefiniteFailures(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	addr := l.Addr().String()
++	require.NoError(t, l.Close())
++	_, refused := http.Get("http://" + addr)
++	require.Error(t, refused)
++	require.NotErrorIs(t, callFailure(ctx, refused), durable.ErrEffectUnknown, "连接未建立")
++	require.NoError(t, callFailure(ctx, nil))
++	cancel()
++	require.Equal(t, io.EOF, callFailure(ctx, io.EOF), "ctx 结束由 durable.Do 记为中断")
++}

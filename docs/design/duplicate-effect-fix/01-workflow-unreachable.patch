@@ -1,0 +1,133 @@
+diff --git a/workflow/branch.go b/workflow/branch.go
+index cb8d4ddd..bc891d28 100644
+--- a/workflow/branch.go
++++ b/workflow/branch.go
+@@ -96,6 +96,10 @@ func (t *tally) decided() bool {
+ 	return t.succeeded() || (t.policy == BranchFailFast && t.unreachable())
+ }
+ 
++// errBranchUnreachable 是失败过多、目标不可达时取消其余分支的原因；它匹配 ErrBranchCanceled。
++// 与已够数不同，此后必有新的尝试，已生效的分支结果须保留。
++var errBranchUnreachable = fmt.Errorf("%w：完成条件已不可达", ErrBranchCanceled)
++
+ type branchKind int
+ 
+ const (
+@@ -107,7 +111,8 @@ const (
+ )
+ 
+ // coordinate 以至多 limit 个 worker 运行 pending 中的分支。派发与完成处理都在调用方协程上，
+-// started/finished 串行执行；结果已定时以 ErrBranchCanceled 取消其余分支，回调出错或调用方取消时停止派发。
++// started/finished 串行执行；结果已定时以匹配 ErrBranchCanceled 的原因取消其余分支（不可达时为 errBranchUnreachable），
++// 回调出错或调用方取消时停止派发。
+ // 已启动的 worker 全部结束后才返回（含 panic），返回第一个回调错误。
+ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
+ 	run func(context.Context, int) (R, error),
+@@ -157,9 +162,15 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
+ 			cancel(err)
+ 		}
+ 	}
+-	if t.decided() {
+-		cancel(ErrBranchCanceled)
++	settle := func() {
++		switch {
++		case t.succeeded():
++			cancel(ErrBranchCanceled)
++		case t.decided():
++			cancel(errBranchUnreachable)
++		}
+ 	}
++	settle()
+ 	canceled := workCtx.Done()
+ 	sent, received := 0, 0
+ 	for {
+@@ -189,8 +200,8 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
+ 			if err := finished(d.index, d.out, d.err, kind); err != nil {
+ 				fail(err)
+ 			}
+-			if workCtx.Err() == nil && t.decided() {
+-				cancel(ErrBranchCanceled)
++			if workCtx.Err() == nil {
++				settle()
+ 			}
+ 		case <-canceled:
+ 			// 只用于唤醒循环停止派发；之后不再选择，避免空转。
+diff --git a/workflow/durable_parallel.go b/workflow/durable_parallel.go
+index dc11aee2..dab4d4b3 100644
+--- a/workflow/durable_parallel.go
++++ b/workflow/durable_parallel.go
+@@ -196,9 +196,9 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
+ 		case runErr != nil:
+ 			// Invoke 在 context 已取消时会把取消错误并入，分类须看分支自己的错误。
+ 			e = runErr
+-		case e != nil && returned != nil && (ctx.Err() != nil || (cfg.Completion.Mode == CompleteAll && workCtx.Err() != nil)):
+-			// 吸收调用方取消，以及 CompleteAll 下兄弟失败触发的取消窗口，避免已生效分支被丢弃并在重试时重复执行；
+-			// CompleteFirst/CompleteCount 已够数引起的取消仍按中止处理，保持 Completion 约定。
++		case e != nil && returned != nil && (ctx.Err() != nil || (cfg.Completion.Mode == CompleteAll && workCtx.Err() != nil) || errors.Is(context.Cause(workCtx), errBranchUnreachable)):
++			// 吸收调用方取消，以及兄弟失败使目标不可达触发的取消，避免已生效分支被丢弃并在重试时重复执行；
++			// CompleteAny/CompleteQuorum 已够数引起的取消仍按中止处理，保持 Completion 约定。
+ 			out, e = returned, nil
+ 		}
+ 		endBranch(e, false)
+diff --git a/workflow/durable_parallel_unreachable_test.go b/workflow/durable_parallel_unreachable_test.go
+new file mode 100644
+index 00000000..e1d111e3
+--- /dev/null
++++ b/workflow/durable_parallel_unreachable_test.go
+@@ -0,0 +1,56 @@
++package workflow_test
++
++import (
++	"context"
++	"errors"
++	"sync/atomic"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/constants"
++	"github.com/kart-io/goagent/workflow"
++)
++
++// 失败过多使目标不可达而取消时，已生效的分支结果须落盘，下次运行不得重跑。
++func TestUnreachableQuorumKeepsLateSuccess(t *testing.T) {
++	ctx := context.Background()
++	started := make(chan struct{})
++	var paid atomic.Int32
++	var recovered atomic.Bool
++	fail := func(_ context.Context, n int) (int, error) {
++		if recovered.Load() {
++			return n + 1, nil
++		}
++		<-started
++		return n, errors.New("服务不可用")
++	}
++	g := workflow.NewGraph[int](workflow.Config{MaxConcurrency: 3})
++	require.NoError(t, g.AddParallel("fork", workflow.ParallelConfig[int]{
++		Branches: []workflow.Branch[int]{{Name: "库存", Run: fail}, {Name: "物流", Run: fail}, {Name: "付款", Run: func(ctx context.Context, n int) (int, error) {
++			if paid.Add(1) == 1 {
++				close(started)
++				<-ctx.Done()
++				if !errors.Is(context.Cause(ctx), workflow.ErrBranchCanceled) {
++					return n, errors.New("取消原因须匹配 ErrBranchCanceled")
++				}
++			}
++			return n + 10, nil
++		}}},
++		Clone: func(n int) int { return n }, Merge: sumBranches,
++		Completion: workflow.Completion{Mode: workflow.CompleteQuorum, N: 2},
++	}))
++	require.NoError(t, g.AddEdge(constants.WorkflowStart, "fork"))
++	require.NoError(t, g.AddEdge("fork", constants.WorkflowEnd))
++	store := newStore(t)
++	d, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
++	require.NoError(t, err)
++	_, err = d.Run(ctx, "r", 1, "")
++	require.ErrorContains(t, err, "服务不可用")
++	require.NotErrorIs(t, err, workflow.ErrBranchCanceled)
++	require.Contains(t, loadParallel(t, store, "r").Outputs, "付款")
++	recovered.Store(true)
++	_, err = d.Run(ctx, "r", 1, "")
++	require.NoError(t, err)
++	require.EqualValues(t, 1, paid.Load(), "已生效的分支不得重跑")
++}

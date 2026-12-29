@@ -1,0 +1,232 @@
+diff --git a/core/durable/errors.go b/core/durable/errors.go
+index e6fb9742..21f6e081 100644
+--- a/core/durable/errors.go
++++ b/core/durable/errors.go
+@@ -23,4 +23,10 @@ var (
+ 	ErrScopeRemoved = agentErrors.New(agentErrors.KindConflict, "持久作用域已删除，拒绝读写")
+ 	// ErrEffectUnknown reports that a side effect's outcome could not be determined.
+ 	ErrEffectUnknown = agentErrors.New(agentErrors.KindInternal, "durable operation effect is unknown")
++	// ErrJournalUnavailable reports that Do could not read or write an
++	// operation's journal record, so whether the operation took effect may be
++	// unrecorded. Callers must stop and resume through the journal instead of
++	// issuing the work again under a new key. An enclosing operation stays
++	// pending and re-enters on resume.
++	ErrJournalUnavailable = agentErrors.New(agentErrors.KindUnavailable, "durable operation journal is unavailable")
+ )
+diff --git a/core/durable/journal_failure_test.go b/core/durable/journal_failure_test.go
+new file mode 100644
+index 00000000..dcc843f7
+--- /dev/null
++++ b/core/durable/journal_failure_test.go
+@@ -0,0 +1,70 @@
++package durable_test
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/codec/json"
++	"github.com/kart-io/goagent/core/durable"
++)
++
++type brokenStore struct {
++	durable.Store
++	load, save bool
++}
++
++var errDisk = errors.New("磁盘故障")
++
++func (s *brokenStore) Load(ctx context.Context, id string) (*durable.Snapshot, error) {
++	if s.load {
++		return nil, errDisk
++	}
++	return s.Store.Load(ctx, id)
++}
++
++func (s *brokenStore) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
++	if s.save {
++		return errDisk
++	}
++	return s.Store.Save(ctx, id, snap)
++}
++
++// 内层日志读写失败时，外层不能记成已知失败：保持待处理，恢复后重新进入内层记录。
++func TestJournalFailureKeepsOuterPending(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		fail func(*brokenStore)
++	}{{"写入", func(s *brokenStore) { s.save = true }}, {"读取", func(s *brokenStore) { s.load = true }}} {
++		t.Run(tc.name, func(t *testing.T) {
++			file, err := durable.NewFileStore(t.TempDir())
++			require.NoError(t, err)
++			outer := durable.WithJournal(durable.WithExecutionKey(t.Context(), "run"), file)
++			broken := &brokenStore{Store: file}
++			tc.fail(broken)
++			runs := 0
++			do := func() error {
++				_, err := durable.Do(outer, "outer", json.RawMessage(`{}`), durable.OperationPolicy{}, func(ctx context.Context) (json.RawMessage, error) {
++					_, err := durable.Do(durable.WithJournal(ctx, broken), "inner", json.RawMessage(`{}`), durable.OperationPolicy{}, func(context.Context) (json.RawMessage, error) {
++						runs++
++						return json.RawMessage(`"已付款"`), nil
++					})
++					return json.RawMessage(`null`), err
++				})
++				return err
++			}
++			err = do()
++			require.ErrorIs(t, err, errDisk)
++			require.ErrorIs(t, err, durable.ErrJournalUnavailable)
++			record, err := durable.InspectOperation(outer, "outer")
++			require.NoError(t, err)
++			require.Equal(t, "pending", record.Status)
++			require.Equal(t, "nested_attention", record.FailureKind)
++			broken.load, broken.save = false, false
++			require.NoError(t, do())
++			require.Equal(t, 1, runs)
++		})
++	}
++}
+diff --git a/core/durable/operation.go b/core/durable/operation.go
+index aad45060..f7e3f705 100644
+--- a/core/durable/operation.go
++++ b/core/durable/operation.go
+@@ -385,7 +385,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 	inputHash := digest(string(input))
+ 	record, err = loadOperation(ctx, store, key, id)
+ 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+-		return nil, err
++		return nil, journalError(ctx, err)
+ 	}
+ 	if replayOnly && (err != nil || record.Status != "completed") {
+ 		return nil, ErrReplayOnly
+@@ -444,7 +444,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 				err := saveOperation(saveCtx, store, storageID, &next)
+ 				cancelSave()
+ 				if err != nil {
+-					return record, err
++					return record, journalError(context.WithoutCancel(ctx), err)
+ 				}
+ 				return &next, nil
+ 			}
+@@ -474,7 +474,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 	record.Status, record.FailureKind, record.Value, record.Continuation = "pending", "ambiguous", json.RawMessage(`null`), nil
+ 	save := func(saveCtx context.Context) error { return saveOperation(saveCtx, store, storageID, record) }
+ 	if err = save(ctx); err != nil {
+-		return record, err
++		return record, journalError(ctx, err)
+ 	}
+ 	// 写 pending 期间丢了租约就不能再执行副作用。
+ 	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
+@@ -510,8 +510,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 				}
+ 			}
+ 		}
+-	} else if errors.Is(callErr, ErrOperationAttention) && !errors.Is(callErr, ErrEffectUnknown) {
+-		// 内层操作需要宿主处理：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
++	} else if (errors.Is(callErr, ErrOperationAttention) || errors.Is(callErr, ErrJournalUnavailable)) && !errors.Is(callErr, ErrEffectUnknown) {
++		// 内层操作需要宿主处理，或内层日志读写失败、结果可能没有记下：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
+ 		next.Status, next.FailureKind = "pending", nestedAttentionKind
+ 	} else if callErr != nil {
+ 		next.Status, next.FailureKind = "failed", "execution"
+@@ -536,7 +536,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
+ 	}
+ 	if saveErr := saveOperation(saveCtx, store, storageID, &next); saveErr != nil {
+ 		// 终态落盘失败时保留此前已持久化的 pending 记录，避免调用方误认为已完成。
+-		return record, errors.Join(callErr, saveErr)
++		return record, errors.Join(callErr, journalError(context.WithoutCancel(ctx), saveErr))
+ 	}
+ 	return &next, callErr
+ }
+@@ -601,6 +601,21 @@ func saveOperation(ctx context.Context, store Store, storageID string, record *O
+ 	return store.Save(ctx, storageID, &Snapshot{RunID: storageID, Version: operationVersion, Data: data})
+ }
+ 
++// journalError 标记日志读写失败；ctx 已结束时原样返回，外层仍按取消或超时记录。
++func journalError(ctx context.Context, err error) error {
++	if ctx.Err() != nil {
++		return err
++	}
++	return &journalFailure{err}
++}
++
++// journalFailure 让错误匹配 ErrJournalUnavailable，但不改变底层错误的文本与分类。
++type journalFailure struct{ error }
++
++func (e *journalFailure) Unwrap() error { return e.error }
++
++func (e *journalFailure) Is(target error) bool { return target == ErrJournalUnavailable }
++
+ func reconcileOperation(ctx context.Context, reconcile func(context.Context) (json.RawMessage, bool, error)) (value json.RawMessage, found bool, err error) {
+ 	defer func() {
+ 		if v := recover(); v != nil {
+diff --git a/multiagent/handoff_tools.go b/multiagent/handoff_tools.go
+index 3f2ab4bd..2bd2a219 100644
+--- a/multiagent/handoff_tools.go
++++ b/multiagent/handoff_tools.go
+@@ -139,6 +139,7 @@ type memberOutcome struct {
+ var propagatedSentinels = []error{
+ 	durable.ErrOperationAttention,
+ 	durable.ErrApprovalRequired,
++	durable.ErrJournalUnavailable,
+ 	durable.ErrLockUnavailable,
+ 	durable.ErrLeaseLost,
+ 	durable.ErrScopeRemoved,
+diff --git a/multiagent/journal_failure_test.go b/multiagent/journal_failure_test.go
+new file mode 100644
+index 00000000..bc4cef8e
+--- /dev/null
++++ b/multiagent/journal_failure_test.go
+@@ -0,0 +1,50 @@
++package multiagent
++
++import (
++	"sync/atomic"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/kart-io/goagent/core/durable"
++	"github.com/kart-io/goagent/testing/mocks"
++	"github.com/kart-io/goagent/tools"
++	"github.com/kart-io/goagent/workflow"
++)
++
++// 成员的退款已执行但结果没能落盘：运行须停下，不能当作成员失败交给监督模型重新委派。
++func TestHandoffStopsWhenJournalUnavailable(t *testing.T) {
++	e := newEnv(t, "handoff-journal")
++	var refunds atomic.Int32
++	args := `{"goal":{"objective":"给订单 1001 退款"}}`
++	member := mocks.NewScriptedClient(
++		mocks.ToolCallReply("退款", mocks.ToolCall("m1", "refund", `{}`)), mocks.TextReply("完成", "退款完成"),
++		mocks.ToolCallReply("再次退款", mocks.ToolCall("m1", "refund", `{}`)), mocks.TextReply("完成", "退款完成"),
++	)
++	supervisor := mocks.NewScriptedClient(
++		mocks.ToolCallReply("委派", mocks.ToolCall("s1", "refunder", args)),
++		mocks.ToolCallReply("重新委派", mocks.ToolCall("s2", "refunder", args)),
++		mocks.TextReply("回答", "已处理"),
++	)
++	var s sessions
++	build := func() *workflow.DurableGraph[ticket] {
++		ht, err := HandoffTools(Member{
++			Name: "refunder", Description: "处理退款", Version: "v1",
++			Factory: s.scripted(member, "refunder", withTools(t, tools.DispatchConfig{}, countingTool(t, "refund", "已退款", &refunds))),
++		})
++		require.NoError(t, err)
++		return compile(t, e, agentGraph(t, s.scripted(supervisor, "answer", withTools(t, tools.DispatchConfig{}, ht...))), "v1")
++	}
++	e.fault.arm(false, operationFails("tool/turn/0/call/m1", "completed"))
++	_, err := build().Run(e.ctx(), e.id, ticket{Text: "退款"}, "")
++	require.ErrorIs(t, err, errInjected)
++	require.ErrorIs(t, err, durable.ErrJournalUnavailable)
++	require.Equal(t, 1, e.fault.Hits())
++	require.EqualValues(t, 1, refunds.Load())
++
++	e.restart()
++	_, err = build().Run(e.ctx(), e.id, ticket{Text: "退款"}, "")
++	require.ErrorIs(t, err, durable.ErrOperationAttention, "恢复后进入内层记录，等宿主核对")
++	require.EqualValues(t, 1, refunds.Load(), "不得重复退款")
++	require.Equal(t, 1, supervisor.Calls())
++}
