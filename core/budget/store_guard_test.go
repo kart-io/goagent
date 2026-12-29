@@ -101,3 +101,22 @@ func (s heldStore) Lock(ctx context.Context, id string) (context.Context, func()
 // lostStore 的锁上下文在加锁后即因租约丢失而取消。
 type lostStore struct{ durable.Store }
 
+// labelledStore 的动态类型含 map：静态类型可比较，比较时却会 panic。
+type labelledStore struct {
+	durable.Store
+	labels map[string]string
+}
+
+type tracedStore struct{ durable.Store }
+
+func TestStoreHoldingUncomparableValue(t *testing.T) {
+	s := tracedStore{labelledStore{newFileStore(t), map[string]string{"环境": "生产"}}}
+	pool, err := NewDurablePool(PoolConfig{Key: "租户甲"}, s)
+	require.NoError(t, err)
+	c, err := NewDurable(Config{RootKey: "订单排查", Version: "v1"}, s, WithParent(pool))
+	require.NoError(t, err)
+	require.NoError(t, c.Reserve(context.Background(), "请求"))
+	u, err := pool.Snapshot(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, u.ModelRequests)
+}

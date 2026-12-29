@@ -365,8 +365,8 @@ func sameStore(a, b durable.Store) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb || !ta.Comparable() {
+	// 按值判断：包装器可能内嵌含 map 等不可比较值的 Store，只看类型会在比较时 panic。
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
 		return false
 	}
 	return a == b
