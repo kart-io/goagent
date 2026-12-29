@@ -22,8 +22,9 @@ type reconciliationKey struct{}
 // interrupted calls with r instead of the tool's own Reconcile. Calls whose
 // operation ID ("tool/"+CallID) and parent execution key do not match an entry
 // in r.Operations follow their normal policy. For "applied", the output comes
-// from ReconcilableTool.Reconcile when it finds a successful result, and is a
-// fixed explanation otherwise; for "not_applied", the call is settled as a
+// from ReconcilableTool.Reconcile when it finds a successful result, which also
+// records the tool's output bindings, and is a fixed explanation that records
+// none otherwise; for "not_applied", the call is settled as a
 // Rejected result without calling Reconcile or rerunning the tool.
 func WithReconciliation(ctx context.Context, r Reconciliation) context.Context {
 	return context.WithValue(ctx, reconciliationKey{}, r)

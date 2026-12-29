@@ -105,9 +105,14 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 				return data, e == nil, e
 			}
 			result := &interfaces.ToolOutput{Success: true, Result: reconciledAppliedWithoutOutput}
+			var cells []state.StateCell
 			if toolReconcile != nil {
 				if found, ok, e := toolReconcile(callCtx); e == nil && ok && found.Success {
+					// 只有取回真实结果时才有输出单元；说明文字不是工具结果，不能从中取值。
 					result = found
+					if cells, e = produceCells(callCtx, ms, admitted, input.CallID, result); e != nil {
+						return nil, false, e
+					}
 				}
 			}
 			// 宿主确认已生效：写回目标照样记下回执，缺撤销句柄时判为 APPLIED_WITH_WARNINGS。
@@ -115,7 +120,7 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			if e != nil {
 				return nil, false, e
 			}
-			data, e := encodeJournaledOutput(result, wb, nil, wbCells...)
+			data, e := encodeJournaledOutput(result, wb, nil, append(cells, wbCells...)...)
 			return data, e == nil, e
 		}
 	}
