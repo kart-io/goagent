@@ -82,7 +82,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 - `Estimate` by default estimates tokens as one third of the UTF-8 byte count, which is conservative for English.
 - `Compaction.Identity()` is computed from the ID, Version, and all limits, and enters the durable journal as the PreStep's `Version`; change `Version` when the behavior of `Keep` or `Annotate` changes.
 
-The session log records the compacted conversation as a `history/rewrite` with a `Surface`: the original text remains in the log, `session/rewind` undoes the summary, and durable runs replay the summary on recovery without requesting the model again. `recall_history` retrieves original text in this session that was rewritten away: `query` filters by substring, `before` pages backwards using the previous result's `next_before`, and `limit` defaults to 20 with a maximum of 100. The session ID is taken from the request context; other sessions and undone ranges cannot be read.
+The session log records the compacted conversation as a `history/rewrite` with a `Surface`: the original text remains in the log, `session/rewind` undoes the summary, and durable runs replay the summary on recovery without requesting the model again. `recall_history` retrieves original messages in this session that were rewritten away, including the names and arguments of assistant tool calls (`tool_calls`): `query` filters by substring over the content and the tool calls, `before` pages backwards using the previous result's `next_before`, and `limit` defaults to 20 with a maximum of 100. The session ID is taken from the request context; other sessions and undone ranges cannot be read.
 
 ## Custom Rewrites
 

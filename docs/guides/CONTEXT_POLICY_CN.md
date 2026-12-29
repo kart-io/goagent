@@ -82,7 +82,7 @@ agent, err := builder.Build(ctx, builder.Spec{
 - `Estimate` 默认按 UTF-8 字节数的三分之一估算 token，对英文偏保守。
 - `Compaction.Identity()` 由 ID、Version 与各项限制计算，作为 PreStep 的 `Version` 进入持久日志；`Keep`、`Annotate` 的行为改变时修改 `Version`。
 
-压缩后的对话由会话日志记为带 `Surface` 的 `history/rewrite`：原文仍在日志中，`session/rewind` 撤销摘要，持久运行恢复时回放摘要、不再请求模型。`recall_history` 取回本会话被改写掉的原文：`query` 按子串过滤，`before` 用上次结果的 `next_before` 向前翻页，`limit` 默认 20、最大 100；会话 ID 取自请求上下文，读不到其他会话与已撤销的区间。
+压缩后的对话由会话日志记为带 `Surface` 的 `history/rewrite`：原文仍在日志中，`session/rewind` 撤销摘要，持久运行恢复时回放摘要、不再请求模型。`recall_history` 取回本会话被改写掉的原始消息，助手消息附带工具调用的名称与参数（`tool_calls`）：`query` 按子串过滤正文与工具调用，`before` 用上次结果的 `next_before` 向前翻页，`limit` 默认 20、最大 100；会话 ID 取自请求上下文，读不到其他会话与已撤销的区间。
 
 ## 自定义改写
 
