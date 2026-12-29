@@ -378,9 +378,11 @@ type Limits struct {
 	PollInterval time.Duration
 	// OutboxPollInterval is the OutboxDispatcher poll period (0 = 100ms).
 	OutboxPollInterval time.Duration
-	// PersistTimeout bounds writes detached from cancellation: slot
-	// claim/release, finishing a task, cleanup and the session lock wait
-	// (0 = 5s).
+	// PersistTimeout bounds work detached from cancellation: slot
+	// claim/release, reading and saving the outcome (transient save failures
+	// are retried within it), Inspect, finishing a task and cleanup, plus the
+	// session lock wait (0 = 5s). It does not bound Factory.Build, which only
+	// stops on cancellation or shutdown.
 	PersistTimeout time.Duration
 	// DeliveryTimeout bounds one DeliverySink.Accept call (0 = no timeout).
 	DeliveryTimeout time.Duration
