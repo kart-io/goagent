@@ -207,3 +207,40 @@ func TestOffloadFinalRestoreBudget(t *testing.T) {
 	b, _ := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10, MaxFinalRestoreTokens: 100})
 	require.NotEqual(t, a.Identity(), b.Identity(), "预算进入配置身份")
 }
+
+// 作用域已释放或墓碑已回收时，读取与最终还原给出说明而不中止执行；其他存储错误照常返回。
+func TestOffloadReleasedEvidenceDegrades(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 3})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	call := llm.ToolCall{ID: "a"}
+	call.Function.Name = "lookup"
+	out, err := p.Reduce(ctx, []llm.Message{
+		llm.UserMessage("问"),
+		{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolCallID: "a", Content: "很长的查询证据"},
+	}, false)
+	require.NoError(t, err)
+	require.NoError(t, store.Release(ctx, "run"))
+
+	read := func() {
+		t.Helper()
+		got, err := p.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"key": "r1"}})
+		require.NoError(t, err)
+		require.True(t, got.Success)
+		require.Contains(t, got.Result, "released")
+		restored, err := p.Reduce(ctx, out, true)
+		require.NoError(t, err)
+		require.Equal(t, releasedNote, restored[2].Content)
+		require.Equal(t, llm.KindNone, restored[2].Kind)
+	}
+	read()
+	require.NoError(t, store.PruneReleased(ctx, 0))
+	read()
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = p.Invoke(canceled, &interfaces.ToolInput{Args: map[string]any{"key": "r1"}})
+	require.ErrorIs(t, err, context.Canceled)
+}

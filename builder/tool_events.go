@@ -71,10 +71,13 @@ type toolLoopState struct {
 	cachedRounds int
 	inputs       int
 	recall       json.RawMessage
+	// originals 是本轮被 Offload 换成引用的工具结果原文，以 SHA256 为键。
+	originals map[string]string
 }
 
-// finish 结束本轮：记下对话供 Handle 的 Followup 续接。
+// finish 结束本轮：记下对话供 Handle 的 Followup 续接。引用只在本轮的结果作用域内可读，记录前换回原文。
 func (s *toolLoopState) finish(ctx context.Context, answer string, final llm.Message) (*middleware.MiddlewareResponse, error) {
+	s.restoreOriginals()
 	if err := s.slog.end(ctx, append(slices.Clone(s.messages), final), answer, s.usage); err != nil {
 		return nil, fmt.Errorf("会话日志: %w", err)
 	}
@@ -431,11 +434,17 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		if err := loop.slog.sync(ctx, loop.messages); err != nil {
 			return nil, fmt.Errorf("会话日志: %w", err)
 		}
+		// PreStep 可以就地改写消息，先留下改写前的一份供查找被外置的原文。
+		var original []llm.Message
+		if len(a.config.Offloads) > 0 {
+			original = slices.Clone(loop.messages)
+		}
 		pre, err := a.runPreStep(ctx, round, loop.inputs, final, loop.messages)
 		if err != nil {
 			return nil, err
 		}
 		loop.messages = pre.Messages
+		loop.keepOriginals(original)
 		a.trackOffloads(ctx, loop.messages)
 		loop.inputs = 0
 		if pre.Result.Halt {

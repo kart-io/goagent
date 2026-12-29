@@ -2,7 +2,10 @@ package builder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -73,5 +76,44 @@ func (a *ConfigurableAgent) offloadScope(ctx context.Context) (context.Context, 
 func (a *ConfigurableAgent) trackOffloads(ctx context.Context, messages []llm.Message) {
 	for _, o := range a.config.Offloads {
 		o.Track(ctx, messages)
+	}
+}
+
+// keepOriginals 记下 PreStep 把 before 中哪些工具结果换成了引用。只比对内存中的消息、不读结果存储，持久恢复时结果相同。
+// 在 Offload 之前被其他 PreStep 改过正文的结果与 before 不一致，不记录，引用原样留在历史中。
+func (s *toolLoopState) keepOriginals(before []llm.Message) {
+	if len(before) == 0 {
+		return
+	}
+	for _, m := range s.messages {
+		sum, ok := contextpolicy.ReferenceSHA256(m)
+		if !ok || s.originals[sum] != "" {
+			continue
+		}
+		for _, b := range before {
+			if b.Role != constants.RoleTool || b.Kind != llm.KindNone || b.ToolCallID != m.ToolCallID {
+				continue
+			}
+			if hash := sha256.Sum256([]byte(b.Content)); hex.EncodeToString(hash[:]) == sum {
+				if s.originals == nil {
+					s.originals = map[string]string{}
+				}
+				s.originals[sum] = b.Content
+				break
+			}
+		}
+	}
+}
+
+// restoreOriginals 把对话中的引用换回本轮记下的原文。
+func (s *toolLoopState) restoreOriginals() {
+	if len(s.originals) == 0 {
+		return
+	}
+	s.messages = slices.Clone(s.messages)
+	for i, m := range s.messages {
+		if sum, ok := contextpolicy.ReferenceSHA256(m); ok && s.originals[sum] != "" {
+			s.messages[i].Content, s.messages[i].Kind = s.originals[sum], llm.KindNone
+		}
 	}
 }

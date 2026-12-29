@@ -43,6 +43,8 @@ assistant 的工具调用、reasoning_content、结果角色和 tool_call_id 保
 - 一个 `Offload` 供多次执行并发共享，引用表按结果作用域区分；同一 Agent 只能装一个，读取工具须恰好注册一次（Build 时校验）。
 - 作用域：宿主经 `contextpolicy.WithResultScope` 提供时由宿主在运行不再恢复后调用 `offload.Release`；否则持久执行使用执行键（同样由宿主释放），非持久执行使用临时作用域，执行结束（成功或失败）时释放；嵌套 Agent 不沿用外层的临时作用域。
 - 引用由消息的 `llm.KindContextResult` 识别，不看正文。
+- 引用只在本轮内使用：轮次结束时，会话日志与 Followup 续接的对话中的引用换回本轮记下的原文，下一轮按需重新外置，因此会话日志会随轮次记录原文。被 `MaxFinalRestoreTokens` 截断的结果保持截断；在 Offload 之前被其他 PreStep 改过正文的结果不换回，保留引用。
+- 证据已释放或墓碑已回收时不中止执行：读取返回 `{"error":"context_result released","message":...}`，最后一次请求以说明文字代替原文；摘要不符、越权等其他存储错误照常返回。
 - 证据先写入存储再发出引用；同一逻辑结果内容不同时拒绝，读回时核对摘要。
 - 持久运行要求持久的结果存储与稳定的执行键。恢复时 PreStep 的结果被回放、不重新计算，Builder 用回放的对话重建引用表，读取不受影响。
 - `Offload.Identity()` 由 ID、Version、Namespace 与各项限制计算，作为 PreStep 的 `Version` 进入日志：改了配置再恢复旧运行，在请求模型前以 `intent changed` 失败。`Namespace` 须标识真实的存储后端，切换后端时修改它。

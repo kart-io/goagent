@@ -2,9 +2,11 @@ package contextpolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -167,6 +169,21 @@ func parse(run string, m llm.Message) (string, Ref, bool) {
 	return r.Alias, Ref{RunKey: run, Key: r.Stored.Key, SHA256: r.Stored.SHA256, Version: resultVersion}, true
 }
 
+// ReferenceSHA256 returns the hex SHA-256 of the original text when m is a
+// reference written by Offload; ok is false for any other message.
+func ReferenceSHA256(m llm.Message) (sum string, ok bool) {
+	_, ref, ok := parse("", m)
+	return ref.SHA256, ok
+}
+
+// releasedNote 是证据已释放时代替原文交给模型的说明。
+const releasedNote = "（该工具结果的原文已释放，无法读取；需要时请重新调用工具。）"
+
+// released 判断证据是否已随作用域释放（墓碑回收后表现为不存在）：引用留在历史里而证据已删属于正常生命周期，不应让执行失败。
+func released(err error) bool {
+	return errors.Is(err, ErrResultScopeReleased) || errors.Is(err, os.ErrNotExist)
+}
+
 // track 从对话中的引用重建 run 的引用表；调用方持有 p.mu。
 func (p *Offload) track(run string, messages []llm.Message) map[string]Ref {
 	table := p.tables[run]
@@ -297,6 +314,9 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 	for k, i := range refs {
 		_, ref, _ := parse(run, out[i])
 		data, err := p.config.Store.Get(ctx, ref)
+		if released(err) {
+			data, err = []byte(releasedNote), nil
+		}
 		if err != nil {
 			return err
 		}
@@ -367,8 +387,9 @@ func (p *Offload) ArgsSchema() string {
 }
 
 // Invoke reads offloaded evidence by alias key from rune offset, one page of
-// ReadPageRunes at a time; unknown keys and bad offsets return a successful
-// result describing the error so the model can correct its arguments.
+// ReadPageRunes at a time; unknown keys, bad offsets, and evidence already
+// released return a successful result describing the error so the model can
+// correct its arguments or call the original tool again.
 func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 	if input == nil || input.Args == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "evidence reader arguments required")
@@ -388,6 +409,13 @@ func (p *Offload) Invoke(ctx context.Context, input *interfaces.ToolInput) (*int
 		return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
 	}
 	data, err := p.config.Store.Get(ctx, ref)
+	if released(err) {
+		b, err := json.Marshal(map[string]any{"error": "context_result released", "message": releasedNote})
+		if err != nil {
+			return nil, err
+		}
+		return &interfaces.ToolOutput{Success: true, Result: string(b)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
