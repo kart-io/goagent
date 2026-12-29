@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -174,4 +175,12 @@ func TestCrossServiceTracer_TraceHTTPRequestWithNilHeader(t *testing.T) {
 	span.End()
 	require.Len(t, recorder.Ended(), 1)
 	require.Contains(t, req.Header.Get("traceparent"), span.SpanContext().TraceID().String())
+}
+
+func TestHTTPCarrier_ReadsRepeatedBaggageHeaders(t *testing.T) {
+	headers := http.Header{"Baggage": {"tenant=jia", "region=huadong"}}
+	ctx := NewDistributedTracerWith(nil, propagation.Baggage{}).ExtractContext(context.Background(), NewHTTPCarrier(headers))
+	got := baggage.FromContext(ctx)
+	require.Equal(t, "jia", got.Member("tenant").Value())
+	require.Equal(t, "huadong", got.Member("region").Value())
 }

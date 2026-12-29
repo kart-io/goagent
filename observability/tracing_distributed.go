@@ -81,6 +81,12 @@ func (c *HTTPCarrier) Get(key string) string {
 	return c.headers.Get(key)
 }
 
+// Values returns every value of key, so propagators that accept repeated
+// headers, such as baggage, read all of them (propagation.ValuesGetter).
+func (c *HTTPCarrier) Values(key string) []string {
+	return c.headers.Values(key)
+}
+
 // Set 设置值
 func (c *HTTPCarrier) Set(key string, value string) {
 	c.headers.Set(key, value)
