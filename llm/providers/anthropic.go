@@ -415,6 +415,11 @@ func (p *AnthropicProvider) stream(ctx context.Context, req *agentllm.Completion
 			send(&agentllm.StreamChunk{Done: true, Error: wrap(err), Content: content.String(), Usage: anthropicUsage(&message)})
 			return
 		}
+		if message.StopReason == "" {
+			// 连接在 message_delta 之前关闭：包成 ProviderError，ClassifyError 才能判为可重试。
+			send(&agentllm.StreamChunk{Done: true, Error: wrap(io.ErrUnexpectedEOF), Content: content.String(), Usage: anthropicUsage(&message)})
+			return
+		}
 		terminal, err := anthropicResult(&message)
 		if err != nil {
 			terminal.ProviderState, terminal.Error = nil, err

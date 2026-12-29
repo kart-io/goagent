@@ -17,8 +17,29 @@ import (
 	agentllm "github.com/kart-io/goagent/llm"
 )
 
+func respondingServer(t *testing.T, contentType, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 func greeting() *agentllm.CompletionRequest {
 	return &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("你好")}}
+}
+
+func terminalChunk(t *testing.T, chunks <-chan *agentllm.StreamChunk) *agentllm.StreamChunk {
+	t.Helper()
+	var last *agentllm.StreamChunk
+	for chunk := range chunks {
+		last = chunk
+	}
+	require.NotNil(t, last)
+	require.True(t, last.Done)
+	return last
 }
 
 func nativeClients(t *testing.T, opts ...agentllm.ClientOption) map[string]agentllm.ToolStreamClient {
@@ -111,4 +132,18 @@ func TestCustomAuthorizationStaysOnConfiguredHost(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAnthropicTruncatedStreamIsRetryable(t *testing.T) {
+	server := respondingServer(t, "text/event-stream", "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[],\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n"+
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"半句\"}}\n\n")
+	chunks, err := nativeClients(t, agentllm.WithBaseURL(server.URL))["anthropic"].CompleteStream(context.Background(), greeting())
+	require.NoError(t, err)
+	last := terminalChunk(t, chunks)
+	require.ErrorIs(t, last.Error, io.ErrUnexpectedEOF)
+	require.Equal(t, agentllm.ClassifiedError{Reason: agentllm.ReasonNetwork, Retryable: true}, agentllm.ClassifyError(last.Error))
+	require.Equal(t, "半句", last.Content)
+	require.Equal(t, 7, last.Usage.PromptTokens)
+	require.Empty(t, last.ToolCalls)
 }
