@@ -179,6 +179,7 @@ type overlay struct {
 	saved   map[string]*durable.Snapshot
 	decided map[string]Mode
 	cut     bool // 已切换为全部实跑（Cut 命中或发生分歧）
+	cutHit  bool // Cut 已命中，不因分歧消除而恢复回放
 	report  *Report
 }
 
@@ -186,14 +187,13 @@ func (o *overlay) Lock(ctx context.Context, id string) (context.Context, func() 
 	return o.locks.Lock(ctx, "replay", id)
 }
 
-// boundary 解析记录的快照；持久操作的快照中是 durable.OperationRecord。
-func boundary(id string, raw json.RawMessage) (Boundary, *durable.Snapshot, error) {
-	var snap durable.Snapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return Boundary{}, nil, fmt.Errorf("快照 %s 损坏: %w", id, err)
+// boundary 解析记录的快照；持久操作的快照中是 durable.OperationRecord，其他快照的 rec 为零值。
+func boundary(id string, raw json.RawMessage) (b Boundary, rec durable.OperationRecord, snap *durable.Snapshot, err error) {
+	snap = &durable.Snapshot{}
+	if err := json.Unmarshal(raw, snap); err != nil {
+		return b, rec, nil, fmt.Errorf("快照 %s 损坏: %w", id, err)
 	}
-	b := Boundary{ID: id, Kind: "other", Recorded: snap.Data}
-	var rec durable.OperationRecord
+	b = Boundary{ID: id, Kind: "other", Recorded: snap.Data}
 	if strings.HasPrefix(id, "goagent/operation/") && json.Unmarshal(snap.Data, &rec) == nil && rec.ID != "" {
 		b.ID, b.Key, b.Recorded = rec.ID, rec.Key, rec.Value
 		switch {
@@ -205,7 +205,21 @@ func boundary(id string, raw json.RawMessage) (Boundary, *durable.Snapshot, erro
 			b.Kind = "loop"
 		}
 	}
-	return b, &snap, nil
+	return b, rec, snap, nil
+}
+
+// settleFailed 把失败记录的次数记满，使 durable.Do 返回记录的失败而不按 RetryFailed 再次执行。
+func settleFailed(rec durable.OperationRecord, snap *durable.Snapshot) error {
+	if rec.Status != durable.StatusFailed {
+		return nil
+	}
+	rec.Attempts = rec.MaxAttempts
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	snap.Data = data
+	return nil
 }
 
 func (o *overlay) Load(ctx context.Context, id string) (*durable.Snapshot, error) {
@@ -222,7 +236,7 @@ func (o *overlay) Load(ctx context.Context, id string) (*durable.Snapshot, error
 	if !ok {
 		return nil, fmt.Errorf("快照 %s: %w", id, os.ErrNotExist)
 	}
-	b, snap, err := boundary(id, raw)
+	b, rec, snap, err := boundary(id, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +246,7 @@ func (o *overlay) Load(ctx context.Context, id string) (*durable.Snapshot, error
 		case o.cut:
 			mode = Live
 		case o.rp.Cut != nil && o.rp.Cut(b):
-			o.cut, mode = true, Live
+			o.cut, o.cutHit, mode = true, true, Live
 		case o.rp.Live != nil && o.rp.Live(b):
 			mode = Live
 		default:
@@ -245,6 +259,9 @@ func (o *overlay) Load(ctx context.Context, id string) (*durable.Snapshot, error
 	}
 	if mode == Live {
 		return nil, fmt.Errorf("快照 %s 按重放设置实跑: %w", id, os.ErrNotExist)
+	}
+	if err := settleFailed(rec, snap); err != nil {
+		return nil, err
 	}
 	return snap, nil
 }
@@ -270,7 +287,8 @@ func (o *overlay) SaveAll(ctx context.Context, writes ...durable.Write) error {
 	return nil
 }
 
-// Save 记下写入；实跑的持久操作结束时与记录比较，不同或没有记录即为分歧，之后的边界一律实跑。
+// Save 记下写入；实跑的持久操作结束时与记录比较状态、失败分类与结果，不同或没有记录即为分歧，之后的边界一律实跑。
+// 同一操作重试后与记录一致时，它的分歧消除，没有其他分歧则之后的边界恢复回放。
 func (o *overlay) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -291,16 +309,17 @@ func (o *overlay) prepareSave(id string, snap *durable.Snapshot) (func(), error)
 		return save, nil
 	}
 	b := Boundary{ID: rec.ID, Key: rec.Key, Kind: "other"}
+	diverged := true
 	if raw, ok := o.recorded[id]; ok {
+		var old durable.OperationRecord
 		var err error
-		if b, _, err = boundary(id, raw); err != nil {
+		if b, old, _, err = boundary(id, raw); err != nil {
 			return nil, err
 		}
-	} else if parsed, _, err := boundary(id, mustJSON(snap)); err == nil {
+		diverged = rec.Status != old.Status || rec.FailureKind != old.FailureKind || !sameJSON(rec.Value, b.Recorded)
+	} else if parsed, _, _, err := boundary(id, mustJSON(snap)); err == nil {
 		b.Kind = parsed.Kind
 	}
-	_, had := o.recorded[id]
-	diverged := !had || rec.Status != "completed" || !sameJSON(rec.Value, b.Recorded)
 	return func() {
 		save()
 		o.report.mu.Lock()
@@ -308,8 +327,9 @@ func (o *overlay) prepareSave(id string, snap *durable.Snapshot) (func(), error)
 		res := o.report.entry(id, b, Live)
 		res.Value = rec.Value
 		res.Diverged = diverged
-		if diverged {
-			o.cut = true
+		o.cut = o.cutHit
+		for _, r := range o.report.results {
+			o.cut = o.cut || r.Diverged
 		}
 	}, nil
 }
