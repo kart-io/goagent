@@ -132,7 +132,7 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 	if spec.reasoningSplit {
 		doer = reasoningSplitDoer{next: doer}
 	}
-	clientConfig.HTTPClient = zeroTemperatureDoer{next: doer}
+	clientConfig.HTTPClient = omittedFieldsDoer{next: doer}
 
 	return &OpenAIProvider{
 		providerCore:            providerCore{base: base, caps: common.NewProviderCapabilities(spec.capabilities...)},

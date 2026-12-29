@@ -23,7 +23,7 @@ var _ agentllm.ToolStreamClient = (*DeepSeekProvider)(nil)
 func (p *DeepSeekProvider) nativeStreamProvider() *OpenAIProvider {
 	config := openai.DefaultConfig(p.base.Config.APIKey)
 	config.BaseURL = strings.TrimRight(p.base.Config.BaseURL, "/")
-	config.HTTPClient = zeroTemperatureDoer{next: thinkingDisabledDoer{next: retryAfterDoer{next: nonSSEDoer{next: responseHeaderTimeoutClient(p.base.GetTimeout(), p.base.Config.CustomHeaders, p.base.Config.HTTPClient)}}}}
+	config.HTTPClient = omittedFieldsDoer{next: thinkingDisabledDoer{next: retryAfterDoer{next: nonSSEDoer{next: responseHeaderTimeoutClient(p.base.GetTimeout(), p.base.Config.CustomHeaders, p.base.Config.HTTPClient)}}}}
 	return &OpenAIProvider{providerCore: providerCore{base: p.base}, client: openai.NewClientWithConfig(config), thinkingNoneOnly: true}
 }
 

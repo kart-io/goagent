@@ -24,7 +24,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - Agent 停用后拒绝新 Session（包括 Fork）和新 Task；重新启用后可重试先前被拒绝的请求。
 - 任务取消在生产者实际退出后确认。未知外部效果保持 attention，须提供可信核对证据，不能直接重新执行：attention 任务的审批决定与带 `WaitID` 的续跑返回 `ErrManagementConflict`，此前已受理、尚未执行的转为 `conflict`。
 - 每条终态路径（直接取消、认领时取消、取消 Attention、worker 收尾、构建阻塞时取消）都在同一事务内释放会话、作废待决审批，并写恰好一条 `task.<state>` 投递（payload `{"task_id","state"}`）。
-- Attention 任务没有已接纳的恢复命令时可直接取消：转为 `canceled`，保留原 `ErrorKind` 与未决 `Operations`（不替宿主定案），审计记录取消人。已有恢复命令时仍由该命令先核对；该命令因权限不足、Agent 停用或缺少实现而阻塞（`permission_denied`、`agent_disabled`、`implementation_missing`）时不再等它，直接取消。模型请求中断引起的 attention 没有 `Operations`，无法核对，只能取消；`mcp/remote` 工具内层的远程调用（`mcp/call/N`，只执行一次）中断后同样产生没有 `Operations` 的 attention，只能取消。被取消的轮次在会话日志中被下一轮整轮遮蔽，后续任务的模型看不到它。
+- Attention 任务没有已接纳的恢复命令时可直接取消：转为 `canceled`，保留原 `ErrorKind` 与未决 `Operations`（不替宿主定案），审计记录取消人。已有恢复命令时仍由该命令先核对；该命令因权限不足、Agent 停用或缺少实现而阻塞（`permission_denied`、`agent_disabled`、`implementation_missing`）时不再等它，直接取消。模型请求中断引起的 attention 没有 `Operations`，无法核对，只能取消；`mcp/remote` 工具内层的远程调用（`mcp/call/<序号>/<轮次>/<工具名>`，只执行一次）中断后同样产生没有 `Operations` 的 attention，只能取消。被取消的轮次在会话日志中被下一轮整轮遮蔽，后续任务的模型看不到它。
 
 ## 原生运行时的核对
 

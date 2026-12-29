@@ -32,7 +32,7 @@ func TestZeroTemperatureRedirectPreservesPayload(t *testing.T) {
 	defer server.Close()
 	req, err := http.NewRequestWithContext(withOpenAITemperature(context.Background(), 0), http.MethodPost, server.URL+"/chat/completions", bytes.NewBufferString(`{"model":"x","metadata":{"integer":9007199254740993}}`))
 	require.NoError(t, err)
-	response, err := (zeroTemperatureDoer{next: http.DefaultClient}).Do(req)
+	response, err := (omittedFieldsDoer{next: http.DefaultClient}).Do(req)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	for i := 0; i < 2; i++ {
@@ -56,7 +56,7 @@ func TestZeroTemperatureDoesNotChangeOtherEndpoints(t *testing.T) {
 	defer server.Close()
 	req, err := http.NewRequestWithContext(withOpenAITemperature(context.Background(), 0), http.MethodPost, server.URL+"/embeddings", bytes.NewBufferString(`{"input":"内容"}`))
 	require.NoError(t, err)
-	response, err := (zeroTemperatureDoer{next: http.DefaultClient}).Do(req)
+	response, err := (omittedFieldsDoer{next: http.DefaultClient}).Do(req)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	require.NotContains(t, <-received, "temperature")

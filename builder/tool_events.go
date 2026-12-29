@@ -70,6 +70,7 @@ type toolLoopState struct {
 	attempts     []ToolAttempt
 	emptyRetries int
 	cachedRounds int
+	usageLost    bool // 有回合的消耗未计入 usage
 	inputs       int
 	recall       json.RawMessage
 	// originals 是本轮被 Offload 换成引用的工具结果原文，以 SHA256 为键。
@@ -473,10 +474,12 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		// 重问需要下一轮额度，最后一轮的空回答按原方式报错。
 		allowEmpty := loop.emptyRetries < a.config.EmptyAnswerRetries && !a.config.reachedIterations(round+1)
 		before, counted := modelCacheCounts(ctx)
-		turn, redirected, recovered, err := a.requestTurn(ctx, loop.box, round, client, loop.messages, loop.question, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
+		turnCtx, usageLost := withUsageLost(ctx)
+		turn, redirected, recovered, err := a.requestTurn(turnCtx, loop.box, round, client, loop.messages, loop.question, selectedTools, final, allowEmpty, loop.recall, loop.evidence, emit)
 		if err != nil {
 			return nil, err
 		}
+		loop.usageLost = loop.usageLost || usageLost.Load()
 		after, _ := modelCacheCounts(ctx)
 		turnCached := counted && after.cachedSince(before)
 		if turnCached {
@@ -509,7 +512,7 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 		}
 		metadata["model_calls"] = modelCalls
 		metadata["usage_reports"] = loop.reports
-		metadata["usage_complete"] = loop.reports == modelCalls
+		metadata["usage_complete"] = loop.reports == modelCalls && !loop.usageLost
 		if len(selectedTools) == 0 && len(turn.ToolCalls) > 0 && (final || !a.config.ToolErrorFeedback) {
 			if loop.lastFailure != "" {
 				loop.recordUnrun(round, turn.ToolCalls, agentErrors.KindNotFound)

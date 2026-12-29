@@ -126,12 +126,13 @@ func computeTurnFingerprint(ti TurnIntent, meteredCore, meteredThreshold any) (*
 			}
 		}
 		threshold = struct {
-			Temperature float64
-			MaxTokens   int
-			Stop        []string
-			TopP        float64
-			Budget      any
-		}{ti.Request.Temperature, ti.Request.MaxTokens, ti.Request.Stop, ti.Request.TopP, meteredThreshold}
+			Temperature    float64
+			TemperatureSet bool
+			MaxTokens      int
+			Stop           []string
+			TopP           float64
+			Budget         any
+		}{ti.Request.Temperature, ti.Request.TemperatureSet, ti.Request.MaxTokens, ti.Request.Stop, ti.Request.TopP, meteredThreshold}
 	} else if meteredThreshold != nil {
 		threshold = meteredThreshold
 	}
