@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/multiagent"
+	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/workflow"
 )
 
 // lockedWriter 让示例写入与测试读取共用一把锁，超时分支读取输出时不触发 -race。
@@ -43,3 +50,71 @@ func TestMultiAgentPatternsDemo(t *testing.T) {
 		require.Contains(t, out.String(), marker+"\n")
 	}
 }
+
+// refundRun 用给定提议执行一次退款成员的持久运行；resume 用同一次运行提交审核输入。
+type refundRun struct {
+	ctx context.Context
+	run *workflow.DurableGraph[conversation]
+	id  string
+}
+
+func newRefundRun(t *testing.T, book *refundBook, id, proposal string) *refundRun {
+	t.Helper()
+	k := &kit{dir: t.TempDir()}
+	store, err := durable.NewFileStore(k.dir)
+	require.NoError(t, err)
+	agent, err := k.agent(mocks.NewScriptedClient(reply("提议", proposal)), "refund")
+	require.NoError(t, err)
+	g, err := multiagent.Sequential(workflow.Config{}, book.member(agent))
+	require.NoError(t, err)
+	d, err := g.CompileDurable(t.Context(), workflow.DurableConfig{Store: store, Version: "v1"})
+	require.NoError(t, err)
+	ctx, err := budgetFor(t.Context(), id, store)
+	require.NoError(t, err)
+	return &refundRun{ctx: ctx, run: d, id: id}
+}
+
+func (r *refundRun) start() (*workflow.GraphSnapshot[conversation], error) {
+	return r.run.Run(r.ctx, r.id, conversation{Input: "申请退款"}, "")
+}
+
+func (r *refundRun) resume(key, input string) (*workflow.GraphSnapshot[conversation], error) {
+	return r.run.Resume(r.ctx, r.id, workflow.ResumeRequest{Key: key, Input: json.RawMessage(input)})
+}
+
+func newRefundBook() *refundBook {
+	return &refundBook{requests: map[string]refundRequest{}, receipts: map[string]string{}}
+}
+
+// 同一申请 ID 换了金额不是同一意图：无论首单是否已退款，登记都应拒绝，不能沿用旧判定或旧回执。
+func TestRefundRejectsSecondProposalWithDifferentAmount(t *testing.T) {
+	for name, executed := range map[string]bool{"首单已退款": true, "首单已登记未退款": false} {
+		t.Run(name, func(t *testing.T) {
+			book := newRefundBook()
+			_, err := newRefundRun(t, book, "工单-1", `{"order_id":"A1","amount_cents":1000}`).start()
+			require.NoError(t, err)
+			if !executed {
+				clear(book.receipts)
+			}
+			before := maps.Clone(book.receipts)
+
+			snap, err := newRefundRun(t, book, "工单-2", `{"order_id":"A1","amount_cents":80000}`).start()
+
+			require.ErrorContains(t, err, "已按 1000 分登记")
+			require.Empty(t, snap.State.Turns)
+			require.Equal(t, before, book.receipts)
+		})
+	}
+}
+
+// 相同金额是同一意图，重复提交返回已有回执。
+func TestRefundRepeatsSameProposal(t *testing.T) {
+	book := newRefundBook()
+	for _, id := range []string{"工单-1", "工单-2"} {
+		snap, err := newRefundRun(t, book, id, `{"order_id":"A1","amount_cents":1000}`).start()
+		require.NoError(t, err)
+		require.Equal(t, "已退款，回执 receipt-refund-A1，审核人 rule:auto", snap.State.Turns[0].Output)
+	}
+}
+
+// 无效的审核输入应被拒绝并保持等待，随后的有效输入仍能续跑。
