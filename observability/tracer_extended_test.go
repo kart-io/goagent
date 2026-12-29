@@ -588,3 +588,9 @@ func BenchmarkAgentTracer_Concurrent_SpanOperations(b *testing.B) {
 		}
 	})
 }
+
+func TestAgentTracer_RecordErrorIgnoresNil(t *testing.T) {
+	provider, err := NewTelemetryProvider(&TelemetryConfig{ServiceName: "订单服务"})
+	require.NoError(t, err)
+	require.NotPanics(t, func() { NewAgentTracer(provider, "客服").RecordError(context.Background(), nil) })
+}

@@ -43,8 +43,11 @@ func (t *AgentTracer) SetAttributes(ctx context.Context, attrs ...attribute.KeyV
 	span.SetAttributes(attrs...)
 }
 
-// RecordError 记录错误
+// RecordError records err on the span in ctx and marks the span failed. A nil err is ignored.
 func (t *AgentTracer) RecordError(ctx context.Context, err error, opts ...trace.EventOption) {
+	if err == nil {
+		return
+	}
 	span := trace.SpanFromContext(ctx)
 	span.RecordError(err, opts...)
 	span.SetStatus(codes.Error, err.Error())
