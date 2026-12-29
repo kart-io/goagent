@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +53,48 @@ func TestRetryNeverSendsDrainedBody(t *testing.T) {
 				require.Equal(t, tc.wantHits, hits.Load())
 			}
 			require.Equal(t, hits.Load() == 1, err != nil, "未重试时应返回错误")
+		})
+	}
+}
+
+func TestRetrySkipsRequestsThatGotAResponse(t *testing.T) {
+	invalidJSON := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"编号":`))
+	}
+	refused := errors.New("禁止重定向")
+	cases := map[string]struct {
+		respond http.HandlerFunc
+		client  *http.Client
+		want    int32
+	}{
+		"响应正文不是合法 JSON": {respond: invalidJSON, want: 1},
+		"重定向被策略拒绝": {
+			respond: func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/done", http.StatusSeeOther) },
+			client:  &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return refused }},
+			want:    1,
+		},
+		"读取响应正文时连接中断": {
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				_, _ = w.Write([]byte("部分"))
+			},
+			want: 3,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				tc.respond(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := fastRetryConfig()
+			cfg.HTTPClient = tc.client
+			_, err := NewClient(cfg).R().SetBody("订单").SetResult(&map[string]any{}).Put(srv.URL)
+			require.Error(t, err)
+			require.Equal(t, tc.want, hits.Load())
 		})
 	}
 }

@@ -35,7 +35,7 @@ fmt.Println(string(resp.Body()))
 | 字段 | `DefaultConfig()` 取值 | 说明 |
 |---|---|---|
 | `Timeout` | 30s | 请求超时 |
-| `RetryCount` | 3 | resty 重试次数；只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE，POST、PATCH 与非 2xx 响应不重试；正文是 `io.Reader` 或 multipart 的请求无法重放，也不重试。经 `Resty()` 追加的重试条件与它按“任一为真即重试”叠加 |
+| `RetryCount` | 3 | resty 重试次数；只在网络错误时重试 GET、HEAD、OPTIONS、TRACE、PUT、DELETE，POST、PATCH 与非 2xx 响应不重试；正文是 `io.Reader` 或 multipart 的请求无法重放，也不重试；已收到响应后的本地失败（响应解析出错、重定向被拒绝）不重试。经 `Resty()` 追加的重试条件与它按“任一为真即重试”叠加 |
 | `RetryWaitTime` / `RetryMaxWaitTime` | 1s / 5s | 重试等待 |
 | `BaseURL` | 空 | |
 | `Headers` | 空 map | 默认请求头 |

@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -334,7 +337,17 @@ var idempotentMethods = map[string]bool{
 // resty 对请求前中间件与限流的错误不返回响应，这里随之不重试，与默认行为一致。
 func retryIdempotentOnError(resp *resty.Response, err error) bool {
 	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method] &&
-		canReplayBody(resp.Request)
+		(resp.RawResponse == nil || responseInterrupted(err)) && canReplayBody(resp.Request)
+}
+
+// responseInterrupted 判断已收到响应头后的错误是否为连接中断；解析失败、重定向被拒绝等本地错误重发也不会改变结果。
+func responseInterrupted(err error) bool {
+	var urlErr *url.Error // http.Client 返回响应的同时返回 *url.Error，只发生在重定向失败时
+	if errors.As(err, &urlErr) {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr)
 }
 
 // canReplayBody 判断重试能否再次发出完整正文。resty 不缓冲 io.Reader，首次发送后它已读完，重试会用空正文覆盖远端；
