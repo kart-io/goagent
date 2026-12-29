@@ -33,115 +33,112 @@ type Metrics struct {
 	ConcurrentExecutions prometheus.Gauge
 }
 
-var (
-	metricsInstance *Metrics
-	metricsOnce     sync.Once
-)
+// GetMetrics returns the process-wide metrics, registering them on the default
+// Prometheus registry on first use. If a name is already taken there, every
+// call panics with the registration error; call it once at startup to surface
+// the conflict before any Record function runs.
+func GetMetrics() *Metrics { return defaultMetrics() }
 
-// GetMetrics 获取指标实例
-func GetMetrics() *Metrics {
-	metricsOnce.Do(func() {
-		metricsInstance = &Metrics{
-			// Agent 执行指标
-			AgentExecutions: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "agent_executions_total",
-					Help: "Total number of agent executions",
-				},
-				[]string{"agent_name", "service", "status"},
-			),
-			AgentDuration: promauto.NewHistogramVec(
-				prometheus.HistogramOpts{
-					Name:    "agent_execution_duration_seconds",
-					Help:    "Agent execution duration in seconds",
-					Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60},
-				},
-				[]string{"agent_name", "service"},
-			),
-			AgentErrors: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "agent_errors_total",
-					Help: "Total number of agent execution errors",
-				},
-				[]string{"agent_name", "service", "error_type"},
-			),
+// 用 OnceValue 而非 Once：注册冲突的 panic 被宿主恢复后，后续调用重抛同一原因，而不是返回 nil。
+var defaultMetrics = sync.OnceValue(func() *Metrics {
+	return &Metrics{
+		// Agent 执行指标
+		AgentExecutions: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "agent_executions_total",
+				Help: "Total number of agent executions",
+			},
+			[]string{"agent_name", "service", "status"},
+		),
+		AgentDuration: promauto.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "agent_execution_duration_seconds",
+				Help:    "Agent execution duration in seconds",
+				Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60},
+			},
+			[]string{"agent_name", "service"},
+		),
+		AgentErrors: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "agent_errors_total",
+				Help: "Total number of agent execution errors",
+			},
+			[]string{"agent_name", "service", "error_type"},
+		),
 
-			// 工具调用指标
-			ToolCalls: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "tool_calls_total",
-					Help: "Total number of tool calls",
-				},
-				[]string{"tool_name", "agent_name", "status"},
-			),
-			ToolDuration: promauto.NewHistogramVec(
-				prometheus.HistogramOpts{
-					Name:    "tool_call_duration_seconds",
-					Help:    "Tool call duration in seconds",
-					Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 2, 5},
-				},
-				[]string{"tool_name", "agent_name"},
-			),
-			ToolErrors: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "tool_errors_total",
-					Help: "Total number of tool call errors",
-				},
-				[]string{"tool_name", "agent_name", "error_type"},
-			),
+		// 工具调用指标
+		ToolCalls: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "tool_calls_total",
+				Help: "Total number of tool calls",
+			},
+			[]string{"tool_name", "agent_name", "status"},
+		),
+		ToolDuration: promauto.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "tool_call_duration_seconds",
+				Help:    "Tool call duration in seconds",
+				Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 2, 5},
+			},
+			[]string{"tool_name", "agent_name"},
+		),
+		ToolErrors: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "tool_errors_total",
+				Help: "Total number of tool call errors",
+			},
+			[]string{"tool_name", "agent_name", "error_type"},
+		),
 
-			// 分布式协调指标
-			RemoteAgentCalls: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "remote_agent_calls_total",
-					Help: "Total number of remote agent calls",
-				},
-				[]string{"service", "agent_name", "status"},
-			),
-			RemoteAgentDuration: promauto.NewHistogramVec(
-				prometheus.HistogramOpts{
-					Name:    "remote_agent_call_duration_seconds",
-					Help:    "Remote agent call duration in seconds",
-					Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30},
-				},
-				[]string{"service", "agent_name"},
-			),
-			RemoteAgentErrors: promauto.NewCounterVec(
-				prometheus.CounterOpts{
-					Name: "remote_agent_errors_total",
-					Help: "Total number of remote agent errors",
-				},
-				[]string{"service", "agent_name", "error_type"},
-			),
+		// 分布式协调指标
+		RemoteAgentCalls: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "remote_agent_calls_total",
+				Help: "Total number of remote agent calls",
+			},
+			[]string{"service", "agent_name", "status"},
+		),
+		RemoteAgentDuration: promauto.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "remote_agent_call_duration_seconds",
+				Help:    "Remote agent call duration in seconds",
+				Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30},
+			},
+			[]string{"service", "agent_name"},
+		),
+		RemoteAgentErrors: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "remote_agent_errors_total",
+				Help: "Total number of remote agent errors",
+			},
+			[]string{"service", "agent_name", "error_type"},
+		),
 
-			// 服务实例指标
-			ServiceInstances: promauto.NewGaugeVec(
-				prometheus.GaugeOpts{
-					Name: "service_instances_total",
-					Help: "Total number of registered service instances",
-				},
-				[]string{"service"},
-			),
-			HealthyInstances: promauto.NewGaugeVec(
-				prometheus.GaugeOpts{
-					Name: "healthy_instances_total",
-					Help: "Number of healthy service instances",
-				},
-				[]string{"service"},
-			),
+		// 服务实例指标
+		ServiceInstances: promauto.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name: "service_instances_total",
+				Help: "Total number of registered service instances",
+			},
+			[]string{"service"},
+		),
+		HealthyInstances: promauto.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name: "healthy_instances_total",
+				Help: "Number of healthy service instances",
+			},
+			[]string{"service"},
+		),
 
-			// 并发执行指标
-			ConcurrentExecutions: promauto.NewGauge(
-				prometheus.GaugeOpts{
-					Name: "concurrent_executions",
-					Help: "Current number of concurrent agent executions",
-				},
-			),
-		}
-	})
-
-	return metricsInstance
-}
+		// 并发执行指标
+		ConcurrentExecutions: promauto.NewGauge(
+			prometheus.GaugeOpts{
+				Name: "concurrent_executions",
+				Help: "Current number of concurrent agent executions",
+			},
+		),
+	}
+})
 
 // RecordAgentExecution 记录 Agent 执行
 func RecordAgentExecution(agentName, service, status string, duration time.Duration) {

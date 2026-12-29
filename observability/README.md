@@ -134,7 +134,7 @@ observability.IncrementConcurrentExecutions()
 defer observability.DecrementConcurrentExecutions()
 ```
 
-指标在首次 `GetMetrics()` 时注册到 Prometheus 默认注册表，由宿主通过 `promhttp` 暴露：`agent_executions_total`、`agent_execution_duration_seconds`、`agent_errors_total`、`tool_calls_total`、`tool_call_duration_seconds`、`tool_errors_total`、`remote_agent_calls_total`、`remote_agent_call_duration_seconds`、`remote_agent_errors_total`、`service_instances_total`、`healthy_instances_total`、`concurrent_executions`。其余函数：`RecordAgentError`、`RecordToolError`、`RecordRemoteAgentCall`、`RecordRemoteAgentError`。
+指标在首次 `GetMetrics()` 时注册到 Prometheus 默认注册表，由宿主通过 `promhttp` 暴露：`agent_executions_total`、`agent_execution_duration_seconds`、`agent_errors_total`、`tool_calls_total`、`tool_call_duration_seconds`、`tool_errors_total`、`remote_agent_calls_total`、`remote_agent_call_duration_seconds`、`remote_agent_errors_total`、`service_instances_total`、`healthy_instances_total`、`concurrent_executions`。宿主已在默认注册表上占用其中某个名字时，每次调用都以注册错误 panic；应在启动时先调用一次 `GetMetrics()`，尽早暴露冲突。其余函数：`RecordAgentError`、`RecordToolError`、`RecordRemoteAgentCall`、`RecordRemoteAgentError`。
 
 ## 代码结构
 
