@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/llm"
 )
 
 func TestMiniMaxAndOpenAIProviders(t *testing.T) {
@@ -181,5 +184,45 @@ func TestGoogleKeyStaysOnConfiguredHost(t *testing.T) {
 	_, _ = Generate(context.Background(), "google", Config{APIBase: srv.URL, APIKey: "密钥-1", HTTPClient: client}, Request{Prompt: "一只猫"})
 	if leaked != "" || sameHost != "密钥-1" || hops != 2 {
 		t.Fatalf("leaked=%q sameHost=%q hops=%d", leaked, sameHost, hops)
+	}
+}
+
+func TestUpstreamFailuresCarryKind(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		status   int
+		reply    string
+		kind     agentErrors.Kind
+		retry    bool
+		http     int
+	}{
+		{"openai", 400, `{}`, agentErrors.KindInvalidInput, false, 400},
+		{"openai", 401, `{}`, agentErrors.KindInvalidConfig, false, 401},
+		{"openai", 429, `{}`, agentErrors.KindRateLimited, true, 429},
+		{"openai", 429, `{"error":{"code":"insufficient_quota"}}`, agentErrors.KindRateLimited, false, 429},
+		{"minimax", 503, `{}`, agentErrors.KindUnavailable, true, 503},
+		{"google", 503, `{}`, agentErrors.KindUnavailable, true, 503},
+		{"google", 400, `{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}`, agentErrors.KindInvalidConfig, false, 401},
+		{"google", 200, `{"error":{"code":429,"message":"请求过多"}}`, agentErrors.KindRateLimited, true, 429},
+		{"google", 200, `{"promptFeedback":{"blockReason":"SAFETY"}}`, agentErrors.KindRejected, false, 0},
+		{"minimax", 200, `{"base_resp":{"status_code":1002,"status_msg":"请求频率超限"}}`, agentErrors.KindRateLimited, true, 0},
+		{"minimax", 200, `{"base_resp":{"status_code":1008,"status_msg":"余额不足"}}`, agentErrors.KindRateLimited, false, 0},
+		{"minimax", 200, `{"base_resp":{"status_code":1026,"status_msg":"输入内容涉敏"}}`, agentErrors.KindRejected, false, 0},
+		{"minimax", 200, `{"base_resp":{"status_code":2049,"status_msg":"无效的 API Key"}}`, agentErrors.KindInvalidConfig, false, 0},
+		{"minimax", 200, `{"base_resp":{"status_code":9999,"status_msg":"未知"}}`, agentErrors.KindInternal, false, 0},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.reply))
+		}))
+		_, err := Generate(context.Background(), tc.provider, Config{APIBase: srv.URL, APIKey: "k"}, Request{Prompt: "一只猫"})
+		srv.Close()
+		status := 0
+		if pe, ok := errors.AsType[*llm.ProviderError](err); ok {
+			status = pe.StatusCode
+		}
+		if agentErrors.KindOf(err) != tc.kind || agentErrors.IsRetryable(err) != tc.retry || status != tc.http {
+			t.Errorf("%s HTTP %d %s: kind=%s retryable=%v status=%d err=%v", tc.provider, tc.status, tc.reply, agentErrors.KindOf(err), agentErrors.IsRetryable(err), status, err)
+		}
 	}
 }

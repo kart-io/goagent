@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/llm"
 )
 
 const (
@@ -47,7 +48,9 @@ type Request struct {
 	Size        string // e.g. "1024x1024" (OpenAI-compatible)
 }
 
-// Provider generates raster image byte slices from a text prompt.
+// Provider generates raster image byte slices from a text prompt. The built-in
+// providers return a *llm.ProviderError with the status code for upstream HTTP
+// failures; use errors.KindOf and errors.IsRetryable to classify any failure.
 type Provider interface {
 	Name() string
 	DefaultBase() string
@@ -119,6 +122,15 @@ func readResponse(resp *http.Response) ([]byte, error) {
 		return nil, fmt.Errorf("生图响应超过 %d 字节上限", MaxResponseBytes)
 	}
 	return body, nil
+}
+
+// upstreamError 给上游失败附上 HTTP 状态码，类别与可重试性由 llm.ProviderError 统一判断。
+// 额度耗尽和 Gemini 的密钥无效分别以 429、400 返回，须看正文区分。
+func upstreamError(status int, detail string, err error) error {
+	if strings.Contains(detail, "API_KEY_INVALID") {
+		status = http.StatusUnauthorized
+	}
+	return &llm.ProviderError{StatusCode: status, QuotaExhausted: strings.Contains(detail, "insufficient_quota"), Err: err}
 }
 
 // TruncateError trims and bounds upstream HTTP error payloads, cutting at a

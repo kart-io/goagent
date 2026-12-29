@@ -89,7 +89,7 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
+		return nil, upstreamError(resp.StatusCode, string(respBody), fmt.Errorf("生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody)))
 	}
 	var parsed openAIResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {

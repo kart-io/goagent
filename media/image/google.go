@@ -10,6 +10,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	agentErrors "github.com/kart-io/goagent/errors"
 )
 
 type geminiImageRequest struct {
@@ -134,17 +135,17 @@ func generateGeminiImages(ctx context.Context, cfg Config, endpoint string, body
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("调用 Google 生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody))
+		return nil, upstreamError(resp.StatusCode, string(respBody), fmt.Errorf("调用 Google 生图接口返回 HTTP %d: %s", resp.StatusCode, TruncateError(respBody)))
 	}
 	var parsed geminiImageResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 Google 生图响应失败: %w", err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return nil, fmt.Errorf("调用 Google 生图接口出错 %d: %s", parsed.Error.Code, parsed.Error.Message)
+		return nil, upstreamError(parsed.Error.Code, string(respBody), fmt.Errorf("调用 Google 生图接口出错 %d: %s", parsed.Error.Code, parsed.Error.Message))
 	}
 	if reason := parsed.PromptFeedback.BlockReason; reason != "" {
-		return nil, fmt.Errorf("提示词被 Google 生图接口拦截: %s", reason)
+		return nil, agentErrors.Newf(agentErrors.KindRejected, "提示词被 Google 生图接口拦截: %s", reason)
 	}
 
 	var images [][]byte
