@@ -38,6 +38,10 @@ func (c *classifier) walk(err error, depth int, out []branch) []branch {
 	if depth >= maxClassifyDepth || c.nodes > maxClassifyNodes || isNilError(err) {
 		return append(out, branch{kind: KindInternal, fault: true})
 	}
+	if r, ok := err.(interface{ original() error }); ok && classified(r.original()) {
+		// 脱敏副本只替换文本，分类取自原节点；原节点未分类时沿副本的子错误继续。
+		err = r.original()
+	}
 	if f, ok := declaredFault(err); ok {
 		kind, hasKind := nodeKind(err)
 		if !hasKind {
@@ -226,6 +230,13 @@ func retryOf(err error, kind Kind) bool {
 		}
 	}
 	return kind.DefaultRetryable()
+}
+
+// classified 报告节点自身是否已分类，不看其子错误。
+func classified(err error) bool {
+	_, declared := declaredFault(err)
+	_, kinded := nodeKind(err)
+	return declared || kinded || publicNode(err)
 }
 
 func publicNode(err error) bool {

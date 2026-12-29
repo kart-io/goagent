@@ -156,3 +156,101 @@ func TestRedactURLError(t *testing.T) {
 		}
 	})
 }
+
+// tokenError 是带自身分类与子错误的业务错误。
+type tokenError struct{ cause error }
+
+func (e *tokenError) Error() string   { return "取令牌失败: " + e.cause.Error() }
+func (e *tokenError) Unwrap() error   { return e.cause }
+func (e *tokenError) ErrorKind() Kind { return KindPermissionDenied }
+func (e *tokenError) Timeout() bool   { return true }
+
+func TestRedactURLErrorWholeTree(t *testing.T) {
+	secret := func(host string) *url.Error {
+		return &url.Error{Op: "Get", URL: "https://" + host + "/v1?key=S3CRET" + host, Err: errors.New("连接中断")}
+	}
+	assertSafe := func(t *testing.T, err error) error {
+		t.Helper()
+		got := RedactURLError(err)
+		if strings.Contains(got.Error(), "S3CRET") {
+			t.Errorf("未脱敏: %s", got)
+		}
+		if KindOf(got) != KindOf(err) || IsFault(got) != IsFault(err) || IsRetryable(got) != IsRetryable(err) || PublicMessage(got) != PublicMessage(err) {
+			t.Errorf("分类改变: %s/%v/%v/%q，原为 %s/%v/%v/%q",
+				KindOf(got), IsFault(got), IsRetryable(got), PublicMessage(got), KindOf(err), IsFault(err), IsRetryable(err), PublicMessage(err))
+		}
+		return got
+	}
+
+	t.Run("外层地址干净而内层含密钥", func(t *testing.T) {
+		assertSafe(t, &url.Error{Op: "Get", URL: "https://api.example.com/v1", Err: fmt.Errorf("取令牌: %w", secret("auth"))})
+	})
+	t.Run("内外层都含密钥", func(t *testing.T) {
+		outer := secret("api")
+		outer.Err = &tokenError{secret("auth")}
+		got := assertSafe(t, outer)
+		if te, ok := got.(interface{ Timeout() bool }); !ok || !te.Timeout() {
+			t.Error("Timeout() 应保持")
+		}
+	})
+	t.Run("Join 多个地址", func(t *testing.T) {
+		assertSafe(t, errors.Join(secret("a"), secret("b")))
+	})
+	t.Run("一个地址是另一个的前缀", func(t *testing.T) {
+		short := &url.Error{Op: "Get", URL: "https://h/?k=x", Err: errors.New("超时")}
+		long := &url.Error{Op: "Get", URL: "https://h/?k=xS3CRET", Err: errors.New("超时")}
+		assertSafe(t, fmt.Errorf("%v；%v: %w", short.URL, long.URL, errors.Join(short, long)))
+	})
+	t.Run("Error 的说明里也有地址", func(t *testing.T) {
+		ue := secret("api")
+		assertSafe(t, Wrapf(ue, KindUnavailable, "请求 %s 失败", ue.URL))
+	})
+	t.Run("包装的 Error 保持分类", func(t *testing.T) {
+		assertSafe(t, fmt.Errorf("加载: %w", Wrap(secret("api"), KindPermissionDenied, "无权访问")))
+		assertSafe(t, fmt.Errorf("加载: %w", Wrap(secret("api"), KindUnavailable, "暂不可用")))
+		assertSafe(t, errors.Join(New(KindInternal, "写库失败"), &url.Error{Op: "Get", URL: "https://h/?k=S3CRET", Err: context.Canceled}))
+	})
+	t.Run("自定义错误与其他分支仍可取到", func(t *testing.T) {
+		panicErr := &PanicError{Op: "同步"}
+		custom := &tokenError{secret("api")}
+		got := assertSafe(t, errors.Join(custom, panicErr))
+		var pe *PanicError
+		if !errors.As(got, &pe) || pe != panicErr {
+			t.Error("应能取到其他分支的 *PanicError")
+		}
+		var te *tokenError
+		if !errors.As(got, &te) || te != custom {
+			t.Error("应能取到自定义错误")
+		}
+		var ue *url.Error
+		if !errors.As(got, &ue) || strings.Contains(ue.URL, "S3CRET") {
+			t.Error("取到的 *url.Error 应已脱敏")
+		}
+	})
+	t.Run("解析错误的原因引用了密码", func(t *testing.T) {
+		for _, raw := range []string{"http://user:S3CRET/x@host/path", "http://user:S3CRET x@host/path"} {
+			_, err := url.Parse(raw)
+			if err == nil {
+				t.Fatal("应解析失败")
+			}
+			assertSafe(t, err)
+		}
+	})
+	t.Run("nil 的 url.Error 不触发 panic", func(t *testing.T) {
+		err := fmt.Errorf("请求: %w", (*url.Error)(nil))
+		if RedactURLError(err) != err {
+			t.Error("应原样返回")
+		}
+	})
+	t.Run("自引用的错误能够返回", func(t *testing.T) {
+		loop := &loopError{}
+		if got := RedactURLError(errors.Join(secret("api"), loop)); strings.Contains(got.Error(), "S3CRET") {
+			t.Errorf("未脱敏: %s", got)
+		}
+	})
+}
+
+type loopError struct{}
+
+func (e *loopError) Error() string { return "循环" }
+func (e *loopError) Unwrap() error { return e }

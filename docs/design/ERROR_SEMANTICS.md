@@ -93,7 +93,7 @@ flowchart TD
 - 整体故障：在故障分支的决策节点中取第一个 `Public` 文本，没有则返回 `"internal error"`。不取 `ModelVisible`（它只承诺对模型可见，用于参数纠错），也不从非故障分支取文本，避免故障被 "not found" 一类文案掩盖。
 - 整体非故障：在所有决策节点中依次取 `Public`、可见 `ModelVisible`、`*Error.Message`，都没有则返回 `KindOf(err)` 的名字。`*Error.Message` 只在该节点自身声明非故障时可取：`FaultFlag` 为 false，或无 `FaultFlag` 且自身 Kind 默认非故障。按第 3 条由取消降级的节点不取其任何文本（`Public`、`ModelVisible`、`Message` 都是作者为原 Kind 写的），只返回 `"canceled"`。
 
-离开进程的错误文本只有三类，全部由作者显式声明可公开：`Public` 文本、可见 `ModelVisible` 文本、非故障 Kind 的 `*Error.Message`。这些文本不得拼接 DSN、文件路径、IP、凭据或上游原始响应；需要引用地址时用 `RedactURL`。
+离开进程的错误文本只有三类，全部由作者显式声明可公开：`Public` 文本、可见 `ModelVisible` 文本、非故障 Kind 的 `*Error.Message`。这些文本不得拼接 DSN、文件路径、IP、凭据或上游原始响应；需要引用地址时用 `RedactURL`。日志中的错误先经 `RedactURLError`：它替换整棵错误树中每个 `*url.Error` 的地址以及外围文本里的同一地址，分类结果不变。
 
 框架出口：
 
