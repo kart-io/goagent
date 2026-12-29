@@ -283,6 +283,11 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 	ov := v.ov.merge(t.overlay(nh.Seq))
 	if ov.erasing() && nh.ErasePending.IsZero() {
 		nh.ErasePending = m.now()
+		// 先登记再提交：之后崩溃或不再有写入时，由维护按时限压缩。登记在 ErasePending 与 StaleSlot 都清除之前不会注销，
+		// 所以压缩期间新提交的删除（switchBase 保留的部分）不必重新登记。
+		if err := m.register(ctx, queueEntry{Namespace: ns, Scope: scope, Reason: queueCompact}); err != nil {
+			return state{}, head{}, err
+		}
 	}
 	if nh.Overlay, nh.OverlayBytes, err = encodeOverlay(ov); err != nil {
 		return state{}, head{}, err

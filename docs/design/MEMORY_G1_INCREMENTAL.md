@@ -126,7 +126,7 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 |---|---|---|
 | 覆盖层解压后的字节数 | ≥ 256 KiB，或 ≥ 基础快照 `raw_bytes` 的 5% | head 每次提交都整份重写，覆盖层决定每次提交的开销与 WAL 增量 |
 | 覆盖层的项数 | ≥ 2,000 | 限制还原时的应用开销 |
-| `erase_pending_since` 早于 | `EraseWithin`（默认 5 分钟） | 删除承诺，见第 6 节 |
+| `erase_pending_since` 早于 | `EraseWithin`（默认 5 分钟） | 删除承诺，见第 6 节；之后没有写入时由 `Maintain` 按 `compact` 登记触发 |
 | 硬上限：覆盖层 ≥ 1 MiB | — | 压缩者失效时也不让 head 无限增长：由写入方在锁内同步压缩 |
 
 ### 4.2 后台压缩（常规路径，不阻塞写入方）
@@ -214,6 +214,7 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 | 非活动槽位（更早的基础快照） | 压缩第 5 步写成空的占位快照 | 与上一行同一次压缩 |
 
 - pgstore 的旧行版本、FileStore 被替换的旧文件，与整份重写模型下的处理相同：前者由 vacuum 回收，后者在 rename 时释放。
+- 置 `erase_pending_since` 的提交在写 head 之前先在 queue 登记 `compact`；`Maintain` 对有该登记的命名空间检查压缩条件，到时限时压缩，`erase_pending_since` 与旧槽位标记都清除后在 head 锁内注销。命名空间此后不再有写入时也能按时擦除，前提是运行 Worker 或 `RunMaintenance`。
 - `EraseWithin` 与治理文档的承诺对齐，要写进 `memory_forget` 的说明与运维文档。`RollbackWindow` 的删除日志不受影响。
 
 ## 7. MaxStateBytes 与逻辑大小

@@ -540,3 +540,29 @@ func TestOverlayIntegrity(t *testing.T) {
 		require.True(t, agentErrors.IsKind(err, agentErrors.KindInternal), name)
 	}
 }
+
+// 默认压缩参数：遗忘之后命名空间不再有写入，维护到 EraseWithin 时压缩并擦除基础快照，之后注销登记。
+func TestErasureWithinDeadlineWithoutWrites(t *testing.T) {
+	ctx := WithNamespace(context.Background(), testNS...)
+	now := time.Unix(1_800_000_000, 0)
+	m := durableMemory(t, newHookStore(t), Config{Now: func() time.Time { return now }})
+	for i := range 40 {
+		_, err := m.Remember(ctx, Record{ID: fmt.Sprint("r", i), Content: fmt.Sprintf("第 %d 条，%s", i, distinctBigramText(600)), Importance: 0.5})
+		require.NoError(t, err)
+	}
+	_, err := m.Remember(ctx, Record{ID: "secret", Content: "机密内容甲乙丙", Importance: 0.5})
+	require.NoError(t, err)
+	require.NoError(t, m.compact(ctx, testNS, true, true))
+	require.NoError(t, m.Forget(ctx, "secret"))
+
+	now = now.Add(10 * time.Second)
+	require.NoError(t, m.Maintain(ctx))
+	require.Contains(t, scopeText(t, m), "机密内容甲乙丙", "时限之前不压缩")
+	require.False(t, headOf(t, m).ErasePending.IsZero())
+
+	now = now.Add(m.EraseWithin())
+	require.NoError(t, m.Maintain(ctx))
+	require.NotContains(t, scopeText(t, m), "机密内容甲乙丙")
+	require.NoError(t, m.Maintain(ctx))
+	requireQueueEmpty(t, m)
+}
