@@ -244,6 +244,10 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 	if len(all) > 0 {
 		last = all[len(all)-1].Seq
 	}
+	// 没有任何完整批次却不止文件头：首次追加失败或崩溃的残余，会话从未建立。只有完整文件头的是 Fork 出的空会话。
+	if last == 0 && (end == 0 || end < info.Size()) {
+		return nil, 0, 0, ErrSessionNotFound
+	}
 	if tail < 0 {
 		tail = pos.tail
 		if start == 0 {
@@ -324,10 +328,8 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		return cur, nil
 	}
 	var buf bytes.Buffer
-	// 没有完整文件头的现存空文件或半截首行，属于首次写入的崩溃窗口。
-	// end 为 0 时重新初始化，并同步目录以覆盖尚未持久化的创建操作。
-	initialize := created || end == 0
-	if initialize {
+	// 首次写入的残余也按不存在处理：从头重写文件，并同步目录以覆盖尚未持久化的创建操作。
+	if created {
 		header, _ := json.Marshal(fileHeader{Session: id, Version: fileVersion})
 		buf.Write(append(header, '\n'))
 	}
@@ -354,7 +356,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 		_ = f.Truncate(end)
 		return 0, err
 	}
-	if initialize {
+	if created {
 		if err := syncDir(s.dir); err != nil {
 			return 0, err
 		}
@@ -596,10 +598,20 @@ func (s *FileStore) List(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		line, err := bufio.NewReader(f).ReadBytes('\n')
+		br := bufio.NewReader(f)
+		line, err := br.ReadBytes('\n')
+		var batch []byte
+		var batchErr error
+		if err == nil {
+			batch, batchErr = br.ReadBytes('\n')
+		}
 		_ = f.Close()
 		var h fileHeader
 		if err != nil || json.Unmarshal(line, &h) != nil || h.Version != fileVersion {
+			continue
+		}
+		// 与 load 一致：文件头之后只有半截批次的会话从未建立。
+		if batchErr != nil && len(batch) > 0 {
 			continue
 		}
 		ids = append(ids, h.Session)
@@ -622,9 +634,9 @@ func (s *FileStore) Fork(ctx context.Context, src, dst string, upTo int64) (err 
 	if err := s.recover(ctx); err != nil {
 		return err
 	}
-	if _, err := os.Stat(s.path(dst)); err == nil {
+	if _, _, _, err := s.load(dst, 1<<62); err == nil {
 		return ErrSessionExists
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if !errors.Is(err, ErrSessionNotFound) {
 		return err
 	}
 	events, err := s.Read(ctx, src, 0)

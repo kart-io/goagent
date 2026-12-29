@@ -65,13 +65,13 @@ Builder 在每次模型请求前把实际发送的对话（不含 system 与运�
 
 事件使用独立所有权：`Append/AppendAll` 返回后调用方可以复用输入的 `Data` 与 `Surface`；修改 `Read` 的返回值不会改变日志或 `Fork` 的源与分支。`Recorder.Append`、`OpenRecorder` 和 `Recorder.Events` 返回的事件也与记录器内部状态隔离；修改已有返回值不会形成一次日志更新。自定义 Store 应保持相同约定，不能让内存与文件后端产生不同恢复结果。
 
-首次创建文件时，在完整文件头换行写完之前退出会留下空文件或半截首行；下次非空追加会重建完整文件头、同步文件及目录，再返回成功。完整但非法的文件头仍拒绝读取与追加，不会把损坏数据当空会话覆盖。
+首次追加写完之前失败或退出，会留下空文件、半截文件头，或文件头加半截批次；这样的会话视为不存在：`Read` 返回 `session.ErrSessionNotFound`，`List` 不列出，该 ID 可以作为 `Fork` 的目标。下次非空追加会重建完整文件头、同步文件及目录，再返回成功。完整但非法的文件头仍拒绝读取与追加，不会把损坏数据当空会话覆盖。
 
 `Rewind(ctx, store, id, to, expected)` 以调用方看到的最后序号做比较并交换，其间有新写入时返回 `session.ErrSessionConflict`。被撤销的事件仍保留在日志中；持久操作的快照不受影响。`Fork` 把会话的前缀复制为新会话。
 
 `CheckSchema(events)` 按当前 schema 版本检查一份会话的原始事件（`OpenRecorder` 返回的，不是 `Active` 或 `Derive` 的结果）：`session/schema` 事件的版本不同，或日志含 `turn/start` 却没有 `session/schema` 事件（schema 版本出现之前的日志）时，返回 `session.ErrSessionSchema`。没有 `turn/start` 的日志通过，事件位置不限。Builder 打开会话的每条路径都会调用它，memory worker 读日志前也会调用；不迁移、不补写，调用方须换新会话 ID 或清理旧日志。自己追加 `turn/start` 的代码须在同一次 `Append` 里写入 `session.NewSchemaEvent()`。
 
-`Deleter` 是可选能力：`Delete(ctx, id)` 删除会话及其全部事件，会话不存在时同样成功，由它分叉出的会话是独立副本、不受影响。`MemoryStore` 与 `FileStore` 都实现了它（`FileStore` 保留锁文件）；调用方须确保没有写入方仍在追加。实现了 `Deleter` 的自定义 Store 由 `sessiontest.Run` 一并验证。
+`Deleter` 是可选能力：`Delete(ctx, id)` 删除会话及其全部事件，会话不存在时同样成功，由它分叉出的会话是独立副本、不受影响。`MemoryStore` 与 `FileStore` 都实现了它（`FileStore` 一并删除该会话的锁文件，Windows 上保留）；调用方须确保没有写入方仍在追加。实现了 `Deleter` 的自定义 Store 由 `sessiontest.Run` 一并验证。
 
 `Validate(events)` 校验一份完整日志（即 `Read(ctx, id, 0)` 的结果），返回包装 `session.ErrSessionInvalidLog` 的第一处违例：序号从 1 起连续；已知事件类型能解码，消息角色与事件类型相符；`turn/start` 与 `turn/end` 交替，中止的 `turn/end` 恰好撤销本轮；`Surface` 只出现在 `history/rewrite`、`session/rewind` 与中止的 `turn/end` 上，且只覆盖之前的事件；中止的 `turn/end` 须覆盖本轮其后的全部消息，退回区间止于本事件之前。`session/schema` 的版本须为正整数，且不能带 `Surface`。未知事件类型放行但不能带 `Surface`；止于轮次中途的前缀合法。Builder 不在每轮调用它：Builder 自己写出的日志由测试保证，而对存量日志校验失败会让会话无法使用且无修复手段。手写或导入事件的宿主应在该入口调用，如 `management.ForkSession` 在复制前缀前所做；`sessiontest.Run` 对自定义 Store 读回的每份完整日志执行校验。
 
