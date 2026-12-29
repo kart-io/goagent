@@ -10,6 +10,7 @@
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 20:22:46] mcp-03 改法｜背景：同一持久操作内多次直接调用同一远端工具会命中同一记录，第二次静默回放首次结果｜结论：每次操作执行维护按工具名计数的序号，成功后前进、失败后仅换参才前进、意图被拒不前进、并发直接调用报错；不兼容旧键。不把 CallID 或参数哈希放进键，因为恢复时可能重发。四项改法见 docs/design/P2_P3_FIX.md 4.1｜来源：AI
 - [12-29-2026 20:18:13] 修复 goagent 剩余 5 项｜背景：`mcp-03`、`builder-07`、`builder-r2-06`、`llm-01`、`multiagent-r2-03` 此前暂不改；#40、#88 已合并｜结论：前四项合成一个 PR，直接改持久格式、不兼容旧记录，CI 通过后即合并；`multiagent-r2-03` 改为 `AgentStep` 默认独立会话，与 `memory` 识别兄弟会话一起改，单独开 PR，合并另行许可；`llm-01` 按协议修，不等真实密钥｜来源：用户
 - [12-29-2026 18:25:02] 合并 contrib #40 与 goagent #88，contrib 暂不打标签｜背景：contrib 已适配 v0.85.0，goagent 仍有 `mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06`、`llm-01` 未处理｜结论：两个 PR 在 CI 通过后合并；goagent 的问题全部修复后，contrib 再统一升到最新版并打标签｜来源：用户
 - [12-29-2026 18:14:28] contrib 适配 v0.85.0｜背景：此前记“`durable/pgstore` 编译不过”有误，看的是落后远端 61 个提交的本地检出，远端 master 早已适配该签名｜结论：19 个模块升级后产品代码无需改动，只调整 `tools/practical` 一处断言与 store 配置说明，已开 goagent-contrib PR #40；判断 contrib 兼容性须以 origin/master 为准；真实服务用例本地须自备 Postgres（先装 vector 扩展）、Redis、Qdrant，CI 只有 Postgres 与 MySQL｜来源：AI
