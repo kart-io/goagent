@@ -4,6 +4,7 @@ package shell
 
 import (
 	"context"
+	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -623,4 +624,28 @@ func TestShellTool_RootDirConfinesWorkDir(t *testing.T) {
 			t.Errorf("work_dir %q should be rejected", workDir)
 		}
 	}
+}
+
+// 命令没有启动时没有退出码，写 0 会被模型读成执行成功。
+func TestShellTool_ExitCodeWhenNotStarted(t *testing.T) {
+	tool := NewShellTool([]string{"not-installed-cmd"}, time.Second)
+	out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"command": "not-installed-cmd"}})
+	require.ErrorContains(t, err, "executable file not found")
+	require.False(t, out.Success)
+	require.Equal(t, -1, out.Result.(map[string]any)["exit_code"])
+}
+
+func TestShellTool_RelativeRootDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll("项目/src", 0o755))
+	tool := NewShellToolBuilder().WithAllowedCommands("pwd").WithTimeout(5 * time.Second).WithRootDir("项目").Build()
+	run := func(dir string) error {
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"command": "pwd", "work_dir": dir}})
+		return err
+	}
+	require.NoError(t, run("src"))
+	require.NoError(t, run(filepath.Join(wd, "项目", "src")))
+	require.ErrorContains(t, run(wd), "inside the root dir")
 }
