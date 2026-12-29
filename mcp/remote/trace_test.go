@@ -112,8 +112,8 @@ func TestMCPDurableInputResumeAcrossDifferentTraces(t *testing.T) {
 	require.Len(t, waits, 1, "首次调用应暂停等待输入: %v", err)
 	waitKey := waits[0].Path[len(waits[0].Path)-1].Key
 
-	// 恢复调用在完全不同的 Trace 2 下执行：mcp/call/0 必须命中日志回放（不报 ErrOperationIntentChanged），
-	// 且 mcp/call/1 出站 _meta 携带 Trace 2 的 traceparent。
+	// 恢复调用在完全不同的 Trace 2 下执行：第 0 轮调用 必须命中日志回放（不报 ErrOperationIntentChanged），
+	// 且 第 1 轮调用 出站 _meta 携带 Trace 2 的 traceparent。
 	spanCtx2, span2 := tp.Tracer("test").Start(baseCtx, "mcp-resume")
 	traceID2 := trace.SpanContextFromContext(spanCtx2).TraceID().String()
 	require.NotEqual(t, traceID1, traceID2)
@@ -127,7 +127,7 @@ func TestMCPDurableInputResumeAcrossDifferentTraces(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, traceParents, 2, "mcp/call/0 应从日志回放，总共只发送 2 次远端请求")
+	require.Len(t, traceParents, 2, "第 0 轮调用 应从日志回放，总共只发送 2 次远端请求")
 	require.Contains(t, traceParents[0], traceID1)
 	require.Contains(t, traceParents[1], traceID2)
 }

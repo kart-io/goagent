@@ -74,6 +74,9 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 		for _, call := range msg.ToolCalls {
 			message.ToolCalls = append(message.ToolCalls, openai.ToolCall{ID: call.ID, Type: openai.ToolTypeFunction, Function: openai.FunctionCall{Name: call.Function.Name, Arguments: call.Function.Arguments}})
 		}
+		if msg.Role == openai.ChatMessageRoleTool && msg.Content == "" && len(msg.Images) == 0 {
+			ctx = withEmptyToolContent(ctx)
+		}
 		messages = append(messages, message)
 	}
 	var responseFormat *openai.ChatCompletionResponseFormat

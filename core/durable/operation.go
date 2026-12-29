@@ -372,7 +372,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 			base = WithExecutionKey(base, key)
 		}
 		base = context.WithValue(base, waitableContext{}, policy.Resumable && store != nil && key != "")
-		return context.WithValue(base, interruptHostContext{}, false)
+		return execscope.WithCallSlots(context.WithValue(base, interruptHostContext{}, false))
 	}
 	if store == nil || key == "" {
 		if replayOnly {
@@ -493,7 +493,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
 		return record, context.Cause(ctx)
 	}
-	value, callErr := invokeOperation(context.WithValue(childCtx, attemptContext{}, record.Attempts), run)
+	// 核对回调可能已占用 childCtx 的调用序号，执行体从头编号，恢复前后才一致。
+	value, callErr := invokeOperation(execscope.WithCallSlots(context.WithValue(childCtx, attemptContext{}, record.Attempts)), run)
 	// run 已成功返回时效果已经生效：照常记为 completed 以便恢复时回放，同时把取消告知调用方。
 	late := callErr == nil && ctx.Err() != nil
 	if len(value) == 0 {

@@ -78,9 +78,30 @@ type savedTurn struct {
 	// Cached reports that the turn came from the model call cache: nothing was
 	// reserved, and replay does not charge it.
 	Cached bool `json:"model_cached,omitzero"`
+	// UsageLost 表示本回合还有消耗未计入 Usage：失败的尝试已有输出，或中断前的请求可能已被处理。
+	UsageLost bool `json:"model_usage_lost,omitzero"`
 	// Fingerprint records structural and non-structural intent digests for
 	// declarative TurnMigrationPolicy matching on future resumes.
 	Fingerprint *turnFingerprint `json:"turn_fingerprint,omitzero"`
+}
+
+type usageLostKey struct{}
+
+// withUsageLost 安装标志，记录 ctx 内的模型回合是否有未计入用量的消耗。
+func withUsageLost(ctx context.Context) (context.Context, *atomic.Bool) {
+	lost := new(atomic.Bool)
+	return context.WithValue(ctx, usageLostKey{}, lost), lost
+}
+
+func markUsageLost(ctx context.Context) {
+	if lost, _ := ctx.Value(usageLostKey{}).(*atomic.Bool); lost != nil {
+		lost.Store(true)
+	}
+}
+
+// hasOutput 报告失败尝试是否返回了部分回合；有输出说明服务端已处理请求并产生消耗。
+func hasOutput(turn *llm.StreamChunk) bool {
+	return turn != nil && (turn.Usage != nil || turn.Content != "" || turn.ReasoningContent != "" || len(turn.ToolCalls) > 0)
 }
 
 // modelOperation 执行一次模型回合。cacheable 是写入缓存前的校验，与 cr 一起决定本次能否查找与写入缓存；
@@ -191,6 +212,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		return nil
 	}
 	recovery, _ := ctx.Value(requestRecoveryKey{}).(requestRecovery)
+	usageLost := false
 	// call 按 RequestError 钩子的决定在同一次模型回合操作内原样重试，持久日志仍只有一条回合记录；返回最后一次发出请求的尝试序号。
 	call := func(callCtx context.Context) (*llm.StreamChunk, int, error) {
 		if err := reserve(callCtx, 0); err != nil {
@@ -212,6 +234,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 					return turn, n - 1, errors.Join(err, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "builder", "request_error_recovery", "持久运行中 RequestError 只能原样重试，不能替换消息或客户端"))
 				}
 			}
+			usageLost = usageLost || emitted || hasOutput(turn)
 			// 本次尝试的用量先登记：登记失败即停止，原样重试与替换请求一致。
 			if e := recordUsage(n-1, turn, false); e != nil {
 				return turn, n - 1, errors.Join(err, e)
@@ -242,6 +265,9 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 			return turn, emitCached(turn)
 		}
 		turn, n, err := call(ctx)
+		if usageLost {
+			markUsageLost(ctx)
+		}
 		err = errors.Join(err, recordUsage(n, turn, false))
 		if err == nil {
 			store(turn)
@@ -380,7 +406,7 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 		if turn == nil {
 			return nil, err
 		}
-		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit, Fingerprint: currentFP}
+		saved := savedTurn{StreamChunk: *turn, Attempt: n, Resend: resend, Cached: hit, UsageLost: usageLost || resend > 0, Fingerprint: currentFP}
 		if meta, ok := ctx.Value(modelMetadataKey{}).(modelMetadata); ok {
 			saved.Metadata = &meta
 			saved.EvidenceSource = "provider"
@@ -407,6 +433,9 @@ func modelOperation(ctx context.Context, id string, intent json.RawMessage, migS
 			return nil, errors.Join(opErr, err)
 		}
 		turn, usageAttempt, resend = &saved.StreamChunk, saved.Attempt, saved.Resend
+		if saved.UsageLost {
+			markUsageLost(ctx)
+		}
 		if saved.Metadata != nil {
 			ctx = context.WithValue(ctx, modelMetadataKey{}, *saved.Metadata)
 		}

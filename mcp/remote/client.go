@@ -215,9 +215,14 @@ func WithDelegationRole(role string) Option {
 // WithDurablePolicy. Outside durable runs, WithInputHandler is used, or an
 // InputRequiredError is returned.
 //
-// Call these tools through a Dispatcher: a durable operation may hold only one
-// direct Invoke. A second one replays the first result or fails with
-// durable.ErrOperationIntentChanged. A propagated Principal is part of the
+// A durable operation may Invoke these tools directly several times, one after
+// another; the operation must make its calls in the same order when it is
+// re-entered. After a failed call, repeating it with the same arguments
+// returns the recorded failure instead of resending, while different arguments
+// make a new call. Concurrent direct calls to one remote tool are refused:
+// wrap each in its own durable.Do, or call through a Dispatcher.
+//
+// A propagated Principal is part of the
 // journaled intent, so a resume whose Principal differs is refused with
 // durable.ErrOperationIntentChanged; the wait is kept, and resuming with the
 // original Principal continues.
@@ -434,13 +439,34 @@ func callTool(ctx context.Context, s *mcp.ClientSession, r *mcp.CallToolParams) 
 
 // invokeDurable 把每次远端调用记为子操作，输入请求以 durable.Await 等待；恢复时重新进入，
 // 已完成的调用与已收到的输入从日志回放。远端调用结果未知时（MaxAttempts 1）交由宿主处理，不盲目重发。
-func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+//
+// 同一操作内可以多次调用同一工具：子操作键带调用序号，见 execscope.CallSlots。
+func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolParams) (final *mcp.CallToolResult, finalErr error) {
+	first, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	// 执行键一并计入：操作内绑定了不同执行键的分支各有自己的记录。
+	slot, release, ok := execscope.CallSlotsFrom(ctx).Claim(durable.ChildKey(durable.ExecutionKey(ctx), t.remoteName), string(first))
+	if !ok {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "MCP tool %s: 同一持久操作内不能并发直接调用同一远端工具，请让每次调用各在自己的 durable.Do 中执行", t.name)
+	}
+	outcome := execscope.CallFailed
+	defer func() {
+		switch {
+		case errors.Is(finalErr, durable.ErrOperationIntentChanged):
+			outcome = execscope.CallRefused
+		case finalErr == nil && final != nil && !final.IsError:
+			outcome = execscope.CallSucceeded
+		}
+		release(outcome)
+	}()
 	call := func(step int, request *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 		intent, err := json.Marshal(request)
 		if err != nil {
 			return nil, err
 		}
-		record, err := durable.Do(ctx, fmt.Sprintf("mcp/call/%d", step), intent, durable.OperationPolicy{MaxAttempts: 1}, func(ctx context.Context) (json.RawMessage, error) {
+		record, err := durable.Do(ctx, fmt.Sprintf("mcp/call/%d/%d/%s", slot, step, t.remoteName), intent, durable.OperationPolicy{MaxAttempts: 1}, func(ctx context.Context) (json.RawMessage, error) {
 			result, err := t.call(ctx, request)
 			if err != nil {
 				return nil, err
@@ -472,7 +498,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			}
 			return pending.params(responses)
 		}
-		raw, e := durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("mcp/input/%d", step)), pending, func(raw json.RawMessage) error {
+		raw, e := durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("mcp/input/%d/%d/%s", slot, step, t.remoteName)), pending, func(raw json.RawMessage) error {
 			_, err := decode(raw)
 			return err
 		})
