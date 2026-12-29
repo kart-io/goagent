@@ -194,3 +194,17 @@ func TestAutoTagQueuesAllRuns(t *testing.T) {
 		t.Fatalf("concurrency = %+v", c)
 	}
 }
+
+func TestAutoTagKeepsNoteHeadings(t *testing.T) {
+	r := newWorkflowRepo(t)
+	r.commit("feat(tools): 新增订单查询")
+	sha := r.git("rev-parse", "HEAD")
+	for _, name := range []string{"Generate changelog", "Create and push tag"} {
+		if _, log, err := r.step("auto-tag.yml", "auto-tag", name, "LATEST_TAG=v0.0.0", "NEW_TAG=v0.1.0", "CI_SHA="+sha); err != nil {
+			t.Fatalf("%v\n%s", err, log)
+		}
+	}
+	if note := r.git("tag", "-l", "--format=%(contents)", "v0.1.0"); !strings.Contains(note, "## 🚀 Features") {
+		t.Fatalf("tag 说明丢失标题：\n%s", note)
+	}
+}

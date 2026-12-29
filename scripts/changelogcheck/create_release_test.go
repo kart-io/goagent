@@ -79,6 +79,9 @@ func TestCreateReleasePushesTagFromMaster(t *testing.T) {
 	if got := f.git("ls-remote", "origin", "refs/tags/v1.2.0^{}"); !strings.HasPrefix(got, f.git("rev-parse", "HEAD")) {
 		t.Fatalf("远端 tag 指向 %q", got)
 	}
+	if note := f.git("tag", "-l", "--format=%(contents)", "v1.2.0"); !strings.Contains(note, "### 修复") {
+		t.Fatalf("tag 说明丢失标题：\n%s", note)
+	}
 }
 
 func TestCreateReleaseShowsLayeringFailure(t *testing.T) {

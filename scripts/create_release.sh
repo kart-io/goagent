@@ -170,7 +170,8 @@ fi
 
 # Create tag
 print_info "Creating tag ${TAG}..."
-git tag -a "$TAG" -m "Release ${TAG}
+# 默认的清理方式会删掉 # 开头的标题行
+git tag -a "$TAG" --cleanup=whitespace -m "Release ${TAG}
 
 ${RELEASE_NOTES}"
 print_success "Tag created locally"

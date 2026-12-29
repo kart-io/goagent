@@ -364,7 +364,8 @@ jobs:
           NEW_TAG: ${{ steps.calc-version.outputs.new_tag }}
           CI_SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          git tag -a "$NEW_TAG" -F changelog.md "$CI_SHA"
+          # 默认的清理方式会删掉 # 开头的标题行。
+          git tag -a "$NEW_TAG" --cleanup=whitespace -F changelog.md "$CI_SHA"
           git push origin "refs/tags/$NEW_TAG"
           echo "✅ Created and pushed tag: $NEW_TAG at $CI_SHA"
 
