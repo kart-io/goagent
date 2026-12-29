@@ -76,6 +76,8 @@ metrics.IncrementActiveAgents(ctx, 1)
 
 另有 `RecordAgentExecution`、`RecordToolCall`、`RecordChainExecution`、`RecordError`。
 
+Agent 执行、模型、记忆和链调用共用 `agent.requests.total` 与 `agent.request.duration`，用标签 `operation.type`（`agent`、`llm`、`memory`、`chain`）区分；直接调用 `RecordRequest` 时不带该标签。
+
 两个耗时直方图以秒为单位，桶边界为 0.01 到 120 秒，宿主可用 MeterProvider 的 View 覆盖。
 
 ## 包级追踪与分布式传播

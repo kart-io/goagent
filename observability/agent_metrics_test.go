@@ -295,3 +295,19 @@ func BenchmarkAgentMetrics_RecordToolCall(b *testing.B) {
 		metrics.RecordToolCall(ctx, "calculator", 0.1, true)
 	}
 }
+
+func TestAgentMetrics_OperationTypeSeparatesSharedCounter(t *testing.T) {
+	metrics, collect := newCollectedMetrics(t)
+	ctx := context.Background()
+	metrics.RecordAgentExecution(ctx, "客服", "react", 1, true)
+	metrics.RecordLLMCall(ctx, "qwen-max", "qwen", 100, 0.5, true)
+	metrics.RecordMemoryOperation(ctx, "store", "vector", 10, 0.1, true)
+	metrics.RecordChainExecution(ctx, "检索链", 2, 0.6, true)
+
+	got := map[string]int64{}
+	for _, point := range collect("agent.requests.total").(metricdata.Sum[int64]).DataPoints {
+		operation, _ := point.Attributes.Value("operation.type")
+		got[operation.AsString()] += point.Value
+	}
+	require.Equal(t, map[string]int64{"agent": 1, "llm": 1, "memory": 1, "chain": 1}, got)
+}

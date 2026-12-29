@@ -8,6 +8,9 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
+// attrOperationType 区分共用 agent.requests.total 与 agent.request.duration 的几类操作。
+const attrOperationType = "operation.type"
+
 // AgentMetrics Agent 指标
 type AgentMetrics struct {
 	meter metric.Meter
@@ -97,7 +100,11 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 	return m, nil
 }
 
-// RecordRequest 记录请求
+// RecordRequest counts one operation in agent.requests.total and records its
+// duration in agent.request.duration. RecordAgentExecution, RecordLLMCall,
+// RecordMemoryOperation and RecordChainExecution share both instruments and set
+// the operation.type attribute to agent, llm, memory and chain; direct callers
+// supply their own attributes.
 func (m *AgentMetrics) RecordRequest(ctx context.Context, durationSeconds float64, success bool, attrs ...attribute.KeyValue) {
 	// 添加 success 属性
 	attrs = append(slices.Clip(attrs), attribute.Bool(AttrSuccess, success))
@@ -137,6 +144,7 @@ func (m *AgentMetrics) IncrementActiveAgents(ctx context.Context, delta int64) {
 // RecordAgentExecution 记录 Agent 执行 (便利方法)
 func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agentType string, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "agent"),
 		attribute.String(AttrAgentName, agentName),
 		attribute.String(AttrAgentType, agentType),
 	}
@@ -146,6 +154,7 @@ func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agen
 // RecordLLMCall 记录 LLM 调用
 func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string, tokens int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "llm"),
 		attribute.String(AttrLLMModel, model),
 		attribute.String(AttrLLMProvider, provider),
 		attribute.Int(AttrLLMTokens, tokens),
@@ -157,6 +166,7 @@ func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string
 // RecordMemoryOperation 记录内存操作
 func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, size int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "memory"),
 		attribute.String(AttrMemoryOperation, operation),
 		attribute.String(AttrMemoryType, memoryType),
 		attribute.Int(AttrMemorySize, size),
@@ -167,6 +177,7 @@ func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, mem
 // RecordChainExecution 记录链执行
 func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, steps int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
+		attribute.String(attrOperationType, "chain"),
 		attribute.String(AttrChainName, chainName),
 		attribute.Int(AttrChainSteps, steps),
 	}
