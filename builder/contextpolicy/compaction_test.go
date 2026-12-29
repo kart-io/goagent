@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
@@ -555,4 +557,51 @@ func TestCompactionRejectsIncompleteSummary(t *testing.T) {
 			require.Len(t, model.requests, 1)
 		})
 	}
+}
+
+// failingLedger 在 fail 打开后让账本写入失败。
+type failingLedger struct {
+	durable.Store
+	fail bool
+}
+
+func (s *failingLedger) Save(ctx context.Context, id string, snap *durable.Snapshot) error {
+	if s.fail {
+		return agentErrors.New(agentErrors.KindUnavailable, "账本写入失败")
+	}
+	return s.Store.Save(ctx, id, snap)
+}
+
+func (s *failingLedger) SaveAll(ctx context.Context, writes ...durable.Write) error {
+	if s.fail {
+		return agentErrors.New(agentErrors.KindUnavailable, "账本写入失败")
+	}
+	return s.Store.SaveAll(ctx, writes...)
+}
+
+// ledgerBreaker 在收到摘要请求时让账本开始失败，模拟预留成功、记账失败。
+type ledgerBreaker struct {
+	*summaryModel
+	ledger *failingLedger
+}
+
+func (m ledgerBreaker) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
+	m.ledger.fail = true
+	return m.summaryModel.CompleteStream(ctx, req)
+}
+
+// 摘要请求的用量没能写入账本时上报错误：不降级为省略说明，也不因错误可重试而再发一次请求。
+func TestCompactionReportsLedgerFailure(t *testing.T) {
+	base, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ledger := &failingLedger{Store: base}
+	ctrl, err := budget.NewDurable(budget.Config{RootKey: "订单核对", Version: "v1", MaxModelRequests: 10}, ledger)
+	require.NoError(t, err)
+	model := &summaryModel{reply: "订单已核对"}
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: ledgerBreaker{model, ledger}, Estimate: lengthEstimate})
+	require.NoError(t, err)
+	_, _, err = c.Recover(budget.WithController(context.Background(), ctrl), longConversation())
+	require.ErrorContains(t, err, "账本写入失败")
+	require.Equal(t, agentErrors.KindUnavailable, agentErrors.KindOf(err))
+	require.Len(t, model.requests, 1)
 }

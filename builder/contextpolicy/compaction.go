@@ -275,12 +275,12 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		return messages, false, nil
 	}
 	summary, err := c.summarize(ctx, span)
-	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明。
-	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && agentErrors.IsRetryable(err) {
+	// 限流、网络抖动这类可重试错误再试一次，避免一次抖动就把这段历史永久降级为省略说明；记账失败不重试。
+	if err != nil && ctx.Err() == nil && !budget.IsBudgetStop(err) && !errors.As(err, new(*ledgerError)) && agentErrors.IsRetryable(err) {
 		summary, err = c.summarize(ctx, span)
 	}
 	if err != nil {
-		if ctx.Err() != nil || budget.IsBudgetStop(err) {
+		if ctx.Err() != nil || budget.IsBudgetStop(err) || errors.As(err, new(*ledgerError)) {
 			return nil, false, err
 		}
 		summary = omitted(span, err)
@@ -313,6 +313,13 @@ func unreadStart(messages []llm.Message, head, limit int) int {
 	return max(i, head)
 }
 
+// ledgerError 是预算账本读写失败。它不是摘要失败：降级为省略说明会让账本少记用量而无人知晓，所以交给调用方；
+// 账本状态不明时也不再发出新的摘要请求。
+type ledgerError struct{ err error }
+
+func (e *ledgerError) Error() string { return "摘要请求记账失败: " + e.err.Error() }
+func (e *ledgerError) Unwrap() error { return e.err }
+
 // summarize 请求摘要模型；没有模型时返回省略说明。要求摘要不超过 KeepTokens/2：
 // 不设上限的摘要随多次压缩变长，压缩后的历史贴近 MaxTokens，每加一条消息就再压缩一次。
 func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string, error) {
@@ -332,7 +339,7 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 			estimate = c.estimate(msgs) + summaryOutputTokens
 		}
 		if err := ctrl.ReserveEstimated(ctx, key, estimate); err != nil {
-			return "", err
+			return "", &ledgerError{err}
 		}
 	}
 	resp, err := llm.Chat(ctx, c.config.Model, msgs)
@@ -341,7 +348,9 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 		if resp != nil {
 			u = resp.Usage
 		}
-		err = errors.Join(err, ctrl.RecordUsage(ctx, key, u))
+		if recordErr := ctrl.RecordUsage(ctx, key, u); recordErr != nil {
+			return "", &ledgerError{errors.Join(err, recordErr)}
+		}
 	}
 	if err != nil {
 		return "", err
