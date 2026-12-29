@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：无。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：PR #90（`multiagent-r2-03`）待用户许可合并；#89 已合并，自动发版待核实。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 21:02:51] #89 已合并，PR B 为 #90｜背景：用户许可 #89 在 CI 通过后合并｜结论：#89（`mcp-03`、`builder-07`、`builder-r2-06`、`llm-01`）合并提交 `9b88078f`；`multiagent-r2-03` 开 PR #90，合并须用户另行许可；升级前须完成或取消在途持久运行｜来源：用户许可，AI 执行
 - [12-29-2026 20:47:15] multiagent-r2-03 改法｜背景：AgentStep 改独立会话后，兄弟节点读过共享空间的限制会失效｜结论：仅在 ctx 已带会话 ID 时派生节点会话（方式同 HandoffTools）；共享读取以内部标记随运行级污点通道跨步骤、检查点传递，标记不进入 UnifiedState、授权请求与图快照；不在父会话日志登记兄弟会话，因为并行会写冲突。见 docs/design/P2_P3_FIX.md 4.2｜来源：AI
 - [12-29-2026 20:22:46] mcp-03 改法｜背景：同一持久操作内多次直接调用同一远端工具会命中同一记录，第二次静默回放首次结果｜结论：每次操作执行维护按工具名计数的序号，成功后前进、失败后仅换参才前进、意图被拒不前进、并发直接调用报错；不兼容旧键。不把 CallID 或参数哈希放进键，因为恢复时可能重发。四项改法见 docs/design/P2_P3_FIX.md 4.1｜来源：AI
 - [12-29-2026 20:18:13] 修复 goagent 剩余 5 项｜背景：`mcp-03`、`builder-07`、`builder-r2-06`、`llm-01`、`multiagent-r2-03` 此前暂不改；#40、#88 已合并｜结论：前四项合成一个 PR，直接改持久格式、不兼容旧记录，CI 通过后即合并；`multiagent-r2-03` 改为 `AgentStep` 默认独立会话，与 `memory` 识别兄弟会话一起改，单独开 PR，合并另行许可；`llm-01` 按协议修，不等真实密钥｜来源：用户
