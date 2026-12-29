@@ -71,7 +71,7 @@
 | `tools-12`、`interfaces-01`（`interfaces-r2-02`） | 改安全默认值；两条是同一个决定 | 未登记工具自报中危时不采信，按高危处理（agents 组建议保留实现、只改 godoc，需统一） | 已修：自报低危、中危都不采信 |
 | `mcp-03` | 换键会使在途运行重发远端调用 | 先保持文档限制 | 已改（不兼容旧键，PR #89），见 4.1 |
 | `mcp-r2-01` | 须改等待的失效规则 | 身份不符时不作废等待 | 已修：在 `durable.Do` 中，`Resumable` 操作遇到内层因意图不同拒绝回放时保持待处理；`a2a/remote` 同样受益 |
-| `multiagent-r2-03`（部分修复） | 改默认会话会影响共享空间写入判断 | 保持由宿主声明 | 已改，与 `memory` PR #90，待合并，见 4.2 |
+| `multiagent-r2-03`（部分修复） | 改默认会话会影响共享空间写入判断 | 保持由宿主声明 | 已改，PR #90，见 4.2 |
 | `builder-07`、`builder-r2-06` | 改哈希输入或持久记录 | 与下次持久格式变更一起做 | 已改（不兼容旧指纹，PR #89），见 4.1 |
 | `llm-01` | 未对真实服务实测 | 是 400 时按 P1 修 | 已改（PR #89，未对真实服务实测），见 4.1 |
 | `observability-r2-02` | 删除监控标签 | 删除 `llm.tokens`、`memory.size`、`chain.steps`，另加 token 计数器 | 已修：按建议，计数器为 `agent.llm.tokens.total` |
@@ -126,3 +126,30 @@
 - 标记泄漏到授权与审批：三个公开出口过滤，用例断言 `TaintedBy` 不含标记。
 - 同一图会话多次运行时，节点不再自动看到上次运行的对话，会话级授权、工具结果缓存与落盘的大结果也不再跨节点共享：需要时由宿主声明 `Identity.SessionID`，写入 CHANGELOG 破坏性变更。
 - 上次运行读过共享空间、本次撤销授权后，限制不再因图会话相同而延续：本次节点看不到上次对话；宿主自己把上次输出放进图状态时，须继续传授权。
+
+### 4.3 取消与已完成结果、outbox 读错误、数字比较（分支 `fix/stream-final`）
+
+问题一：`core.StreamRunnable` 的执行源已经给出最终块、副作用已生效，此时 `ctx` 结束，结果会被换成取消错误；持久图恢复时会重跑节点。workflow 与 multiagent 各自绕过了一次，`AgentStep`、Builder 的 `AsRunnable`、Dispatcher 的 `AsRunnable` 仍受影响。
+
+规则：执行源给出唯一最终块并返回 nil，就是成功，之后的取消不改变结果；没有最终块时，取消仍返回 `ctx.Err()`。
+
+| 位置 | 改法 | 不能破坏的既有行为 |
+|---|---|---|
+| `core/stream_runnable.go` | 取消后仍接受最终块；中间块因取消发送失败不作废后面的最终块；终止块在取消后让出缓冲位再写，保证送达 | 执行源返回错误时保留其类型并附上取消原因；重复最终块、最终块后再发事件仍是错误；校验器出错即失败 |
+| `multiagent/isolated_step.go` | 删除自建的 `isolatedRunnable`，改用 `core.NewStreamRunnable` | 清理在节点流关闭之后执行；无人读取时不阻塞 |
+| `multiagent/step.go`、`workflow/execute.go` | 中间块因取消发送失败时继续读到流关闭，接受其后的最终块 | 其他发送错误照旧立即失败 |
+| `workflow/durable.go`、`durable_parallel.go` | 删除各自留存结果的变量 | 持久并行中，够数引起的取消仍按中止处理 |
+| `workflow/parallel.go` | 分支返回时工作 `ctx` 已结束，仍按取消归类 | `CompleteAny`、`CompleteQuorum` 的分支归类不变 |
+| `builder/runnable.go` | 取消后读尽事件，取内部的权威结果；已成功则返回 | 配置了输出校验器时，未经校验的结果不放行；`Handle` 不变，仍以取消为准 |
+| `tools/dispatcher.go` 的 `AsRunnable` | 工具已执行、只是 `tool_end` 因取消发不出去时，仍返回结果 | `OnResult` 失败仍失败；Builder 使用的包装工具不变 |
+
+问题二：`OutboxDispatcher.Run` 遇到一次存储读错误就退出，此后不再投递；同一循环里的保存错误会上报并退避重试，`Worker` 的读错误也只上报。改为上报（kind `outbox_poll`）后按退避重试；启动认领失败、槽位被接管（`ErrManagementOwner`）仍返回。
+
+问题三：`evaluation/agentbench` 用 `big.Rat` 解析模型给出的数字，`1e-1000000` 这类短文本会触发巨量运算。把 `testing/replay` 的文本归一化移到 `internal/jsonnum`，两处共用。
+
+风险与缓解：
+
+- 按 `err` 判断是否取消的调用方，取消后可能收到成功结果：需要停止时应查自己的 `ctx`，写入 CHANGELOG 破坏性变更与执行契约。
+- 并行的够数取消把已完成分支计为成功，改变汇合结果：两个并行入口显式保留原归类，现有用例须不改断言通过。
+- 取消后写终止块阻塞：只有一个写入者，先让出缓冲位，用例覆盖无人读取的情况。
+- 永久性读错误使投递器不再退出，宿主察觉不到：每次失败都上报，README 写明。
