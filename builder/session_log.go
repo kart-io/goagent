@@ -234,6 +234,9 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 			}
 			return ctx, turn, history, err
 		}
+		if err := a.backfillMemoryJob(ctx, id, events); err != nil {
+			return ctx, nil, nil, err
+		}
 		end, err := session.NewEvent(constants.SessionEventTurnEnd, session.TurnEnd{Aborted: true})
 		if err != nil {
 			return ctx, nil, nil, err
@@ -248,6 +251,8 @@ func (a *ConfigurableAgent) openSessionTurn(ctx context.Context, input string, i
 				return ctx, nil, nil, err
 			}
 		}
+	} else if err := a.backfillMemoryJob(ctx, id, events); err != nil {
+		return ctx, nil, nil, err
 	}
 	if err := a.restoreSessionState(ctx, id, rec.Events()); err != nil {
 		return ctx, nil, nil, err
