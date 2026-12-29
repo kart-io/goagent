@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-29
+
 ### 变更（`management`）：停下的任务有核对出口，已知结果不再因日志写失败而作废
 
 - **没有 `Operations` 的 attention 可以核对续跑**：核对记录的 `OperationRefs` 与 `Task.Operations` 都为空时视为一致，任务继续执行。此前只能取消。仍未决的写工具不会重跑，而是列入 `Task.Operations` 再次停在 attention；模型请求与 `mcp/call` 中断的任务会再次停在 attention，仍只能取消。
@@ -3631,7 +3633,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.88.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.0...HEAD
+[0.89.0]: https://github.com/kart-io/goagent/compare/v0.88.0...v0.89.0
 [0.88.0]: https://github.com/kart-io/goagent/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/kart-io/goagent/compare/v0.86.0...v0.87.0
 [0.86.0]: https://github.com/kart-io/goagent/compare/v0.85.0...v0.86.0
