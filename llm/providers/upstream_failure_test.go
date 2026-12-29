@@ -179,3 +179,17 @@ func TestTruncatedToolCallsAreNotReturned(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiIncompleteFinishKeepsLastFrame(t *testing.T) {
+	server := respondingServer(t, "text/event-stream", `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"前半"}]}}]}`+"\n\n"+
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"想法","thought":true},{"text":"后半"},{"functionCall":{"name":"mock","args":{}}}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"totalTokenCount":3}}`+"\n\n")
+	chunks, err := nativeClients(t, agentllm.WithBaseURL(server.URL))["gemini"].CompleteStream(context.Background(), greeting())
+	require.NoError(t, err)
+	last := terminalChunk(t, chunks)
+	require.ErrorContains(t, last.Error, "MAX_TOKENS")
+	require.Equal(t, "前半后半", last.Content)
+	require.Equal(t, "想法", last.ReasoningContent)
+	require.Equal(t, "MAX_TOKENS", last.FinishReason)
+	require.Empty(t, last.ToolCalls)
+	require.Nil(t, last.ProviderState)
+}

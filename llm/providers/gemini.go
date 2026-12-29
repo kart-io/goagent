@@ -173,6 +173,11 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		return chunk, agentErrors.Newf(agentErrors.KindRejected, "gemini: response blocked (finish=%q)", chunk.FinishReason)
 	}
 	if chunk.FinishReason != "" && chunk.FinishReason != "STOP" {
+		// 中断的末帧仍可能带文本，保留给调用方；工具调用与续接状态不完整，不返回。
+		if candidate.Content != nil {
+			chunk.Content, chunk.ReasoningContent = geminiText(candidate.Content.Parts)
+			chunk.Delta = chunk.Content
+		}
 		return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete response (finish=%q)", chunk.FinishReason)
 	}
 	if chunk.FinishReason == "STOP" {
@@ -189,16 +194,10 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 		return chunk, err
 	}
 	chunk.ProviderState = &agentllm.ProviderState{Provider: shared.ProviderGemini, Data: data}
-	var textBuf, thoughtBuf strings.Builder
 	for _, part := range candidate.Content.Parts {
-		if part == nil {
+		if part == nil || part.Thought {
 			continue
 		}
-		if part.Thought {
-			thoughtBuf.WriteString(part.Text)
-			continue
-		}
-		textBuf.WriteString(part.Text)
 		if f := part.FunctionCall; f != nil {
 			if len(f.PartialArgs) > 0 || (f.WillContinue != nil && *f.WillContinue) {
 				return chunk, agentErrors.Newf(agentErrors.KindInternal, "gemini: incomplete function arguments")
@@ -222,13 +221,26 @@ func decodeGeminiResponse(resp *genai.GenerateContentResponse) (*agentllm.Stream
 			chunk.ToolCalls = append(chunk.ToolCalls, call)
 		}
 	}
-	chunk.Content = textBuf.String()
-	chunk.ReasoningContent = thoughtBuf.String()
+	chunk.Content, chunk.ReasoningContent = geminiText(candidate.Content.Parts)
 	if chunk.FinishReason == "stop" && len(chunk.ToolCalls) > 0 {
 		chunk.FinishReason = "tool_calls"
 	}
 	chunk.Delta = chunk.Content
 	return chunk, nil
+}
+
+func geminiText(parts []*genai.Part) (text, thought string) {
+	var textBuf, thoughtBuf strings.Builder
+	for _, part := range parts {
+		switch {
+		case part == nil:
+		case part.Thought:
+			thoughtBuf.WriteString(part.Text)
+		default:
+			textBuf.WriteString(part.Text)
+		}
+	}
+	return textBuf.String(), thoughtBuf.String()
 }
 
 // stream prefetches the first response so initial HTTP failures reach legacy
@@ -305,7 +317,7 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			if chunk != nil && chunk.Usage != nil {
 				total.Usage = mergeSDKUsage(total.Usage, chunk.Usage)
 			}
-			if decodeErr != nil {
+			if chunk == nil {
 				fail(decodeErr)
 				return
 			}
@@ -325,6 +337,10 @@ func (p *GeminiProvider) stream(ctx context.Context, req *agentllm.CompletionReq
 			total.ToolCalls = append(total.ToolCalls, chunk.ToolCalls...)
 			if chunk.Delta != "" && !send(&agentllm.StreamChunk{Delta: chunk.Delta, Content: totalContent.String()}) {
 				fail(ctx.Err())
+				return
+			}
+			if decodeErr != nil {
+				fail(decodeErr)
 				return
 			}
 			resp, err, ok = geminiSDKNext(next)
