@@ -2,6 +2,7 @@ package skills_test
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -269,4 +270,33 @@ func TestCatalogPromptSkipsHiddenAndSorts(t *testing.T) {
 	empty, err := c.Select()
 	require.NoError(t, err)
 	require.Empty(t, empty.Prompt())
+}
+
+// 别名展开预算不随 MaxFileBytes 一起收紧或放开；不含别名的大 frontmatter 不受其限制。
+func TestDiscoverOptionsKeepAliasBudgetIndependentOfFileLimit(t *testing.T) {
+	discover := func(frontmatter string, limit int64) error {
+		c, err := skills.DiscoverFS(context.Background(), fstest.MapFS{
+			"demo/SKILL.md": {Data: []byte("---\nname: demo\ndescription: 退款\n" + frontmatter + "---\n正文")},
+		}, "内置", skills.DiscoverOptions{MaxFileBytes: limit})
+		if err == nil {
+			require.NoError(t, c.Close())
+		}
+		return err
+	}
+	require.NoError(t, discover("metadata: {note: "+strings.Repeat("x", 700)+"}\n", 4096))
+
+	var aliases strings.Builder
+	aliases.WriteString("metadata:\n  base: &x " + strings.Repeat("x", 65536) + "\n")
+	for i := range 256 {
+		fmt.Fprintf(&aliases, "  ref%d: *x\n", i)
+	}
+	for _, limit := range []int64{0, 8 << 20, skills.Unlimited} {
+		require.ErrorContains(t, discover(aliases.String(), limit), "expanded", "上限 %d", limit)
+	}
+
+	plain := "metadata:\n"
+	for i := range 20 {
+		plain += fmt.Sprintf("  part%d: %s\n", i, strings.Repeat("x", 100_000))
+	}
+	require.NoError(t, discover(plain, skills.Unlimited))
 }

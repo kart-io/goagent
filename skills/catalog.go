@@ -38,6 +38,8 @@ const ManifestFile = "SKILL.md"
 type DiscoverOptions struct {
 	// MaxFileBytes caps one SKILL.md and one reference file. The defaults are
 	// constants.SkillMaxDocumentBytes and constants.SkillMaxReferenceBytes.
+	// It does not change the cap on expanded frontmatter: the larger of 1 MiB
+	// and, for a cap above 1 MiB, 16 times the frontmatter length.
 	MaxFileBytes int64
 	// MaxTotalBytes caps the SKILL.md bytes read in one discovery. Unlike the
 	// other fields, 0 means no cap (same as Unlimited): no total cap existed

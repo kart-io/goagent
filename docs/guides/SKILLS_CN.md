@@ -78,7 +78,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 内部文件链接可读，越界链接被拒绝；发现时不跟随技能目录链接，资源枚举不递归跟随目录链接。
 读取只允许普通文件；FIFO 不会等待写入者（`DiscoverFS` 在打开前检查类型，检查与打开之间被替换的情况由 `fsys` 的提供方负责）。受限根目录不等于沙箱：目录内已有的硬链接、挂载及来源授权由宿主管理。
 
-资源上限位于 `constants`：SKILL.md 最大 1 MiB，frontmatter 展开后的 JSON 大小保守估算最多 1 MiB，
+资源上限位于 `constants`：SKILL.md 最大 1 MiB，frontmatter 展开后的 JSON 大小保守估算最多 1 MiB（不随 `MaxFileBytes` 收紧；`MaxFileBytes` 高于 1 MiB 或不限时，取 1 MiB 与 frontmatter 长度 16 倍的较大者，且不超过 `MaxFileBytes`），
 单个引用文件最大 4 MiB，发现扫描和每次资源枚举
 分别最多 10000 条目，最多 2000 个选中技能，资源枚举深度最多 32 层。超限返回错误，不静默截断。
 每个选中技能持续持有一个子目录句柄，实际容量还受进程句柄上限约束；更新时新旧 Catalog 并存也会占用额外资源。

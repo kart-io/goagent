@@ -78,7 +78,7 @@ Before normalization, any `..` component, absolute path, backslash, or empty pat
 Internal file links are readable and out-of-bounds links are rejected; discovery does not follow skill directory links, and resource enumeration does not recursively follow directory links.
 Only regular files can be read; a FIFO does not wait for a writer (`DiscoverFS` checks the type before opening; a file replaced between the check and the open is the responsibility of whoever provides `fsys`). A restricted root directory is not a sandbox: existing hard links and mounts inside the directory, and source authorization, are managed by the host.
 
-Resource limits live in `constants`: SKILL.md at most 1 MiB, the conservatively estimated JSON size of the expanded frontmatter at most 1 MiB,
+Resource limits live in `constants`: SKILL.md at most 1 MiB, the conservatively estimated JSON size of the expanded frontmatter at most 1 MiB (not tightened by `MaxFileBytes`; when `MaxFileBytes` is above 1 MiB or unlimited, the larger of 1 MiB and 16 times the frontmatter length, but no more than `MaxFileBytes`),
 a single referenced file at most 4 MiB, the discovery scan and each resource enumeration
 at most 10000 entries each, at most 2000 selected skills, and resource enumeration depth at most 32 levels. Exceeding a limit returns an error rather than silently truncating.
 Each selected skill holds a subdirectory handle for its lifetime, so actual capacity is also bounded by the process handle limit; during updates, old and new Catalogs coexisting also use extra resources.
