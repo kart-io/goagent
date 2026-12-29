@@ -29,11 +29,18 @@ type Selection struct {
 // Query.Cursor ("<RFC3339Nano CreatedAt>|<ID>") when set. Query.Limit 0 means
 // no limit: the Store returns every matching row and the caller pages with
 // the cursor. A Store must not impose its own cap or default page size;
-// negative limits are invalid. management/storetest checks this contract.
+// negative limits are invalid. Query filters and Visibility both apply;
+// CreatedFrom and CreatedTo are inclusive, and a restricted Visibility without
+// a TenantID is ErrManagementForbidden. Get of a missing row returns
+// ErrManagementNotFound. management/storetest checks this contract.
 type Reader interface {
 	Get(context.Context, string, string, string) (Document, error)
 	List(context.Context, string, Selection) ([]Document, error)
 }
+
+// Tx adds writes to Reader. CAS and Delete fail with ErrManagementConflict
+// unless the row exists with the expected revision; Insert fails with it when
+// the row already exists.
 type Tx interface {
 	Reader
 	Insert(context.Context, Document) error
