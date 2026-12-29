@@ -82,6 +82,14 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 	branchTaints := make([][]string, len(inputs))
 	ran := make([]bool, len(inputs))
 	var waits []error
+	// 未汇合就返回（等待、失败、取消）时，已落定与等待分支的污点仍须交回外层；被取消的分支按约定忽略。
+	var settledTaint []string
+	merged := false
+	defer func() {
+		if !merged {
+			execscope.RecordTaint(ctx, execscope.MergeTaint(baseTaint, settledTaint)...)
+		}
+	}()
 	type branchOutput struct {
 		value T
 		taint []string
@@ -115,6 +123,9 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 	finished := func(index int, out branchOutput, err error, kind branchKind) error {
 		name := config.Branches[index].Name
 		ran[index] = true
+		if kind != branchAborted {
+			settledTaint = execscope.MergeTaint(settledTaint, out.taint)
+		}
 		switch kind {
 		case branchSucceeded:
 			results[index] = BranchResult[T]{Index: index, Value: out.value}
@@ -152,14 +163,13 @@ func runParallel[T any](ctx context.Context, in T, config ParallelConfig[T], lim
 	switch {
 	case t.succeeded():
 		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
-		merged, err := config.Merge(mergeCtx, in, results)
+		out, err := config.Merge(mergeCtx, in, results)
+		merged = true
 		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
-		return merged, err
+		return out, err
 	case len(waits) > 0 && !t.unreachable():
-		execscope.RecordTaint(ctx, collected...)
 		return result, errors.Join(waits...)
 	default:
-		execscope.RecordTaint(ctx, collected...)
 		return result, failureError(results, nil)
 	}
 }

@@ -305,6 +305,14 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		return nil, err
 	}
 	result = publicGraphSnapshot(checkpoint, state)
+	// 任何返回路径（含暂停、节点失败、路由失败与步数上限）都把累计污点交回外层。
+	var rec *execscope.TaintRecorder
+	defer func() {
+		execscope.RecordTaint(ctx, state.Taint...)
+		if rec != nil {
+			execscope.RecordTaint(ctx, rec.Labels()...)
+		}
+	}()
 	// Save using fresh snapshots; failed writes leave the last acknowledged state.
 	// commit 保存快照，调用方保证 next.Data 是 nextState 的编码；save 用于状态变化后，先编码 nextState。
 	commitWith := func(saveCtx context.Context, next durable.Snapshot, nextState graphState[T]) error {
@@ -376,7 +384,7 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			if err = json.Unmarshal(checkpoint.Data, &routingInput); err != nil {
 				return result, err
 			}
-			target, e := d.route(ctx, state.Node, routingInput.State)
+			target, e := d.route(execscope.WithInheritedTaint(ctx, state.Taint), state.Node, routingInput.State)
 			if e != nil {
 				return result, e
 			}
@@ -481,7 +489,8 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 		nodeTaint := execscope.MergeTaint(state.Taint, entryTaint(ctx))
 		stepCtx := execscope.WithGraphStep(ctx, execscope.GraphInputOrigin(ctx), checkpoint.Next > 0)
 		baseNodeCtx := durable.AllowInterrupt(durable.WithJournal(durable.WithExecutionKey(stepCtx, intent.Key), store))
-		taintCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
+		var taintCtx context.Context
+		taintCtx, rec = execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(baseNodeCtx, nodeTaint))
 		if resumeTraceParent != "" {
 			taintCtx = observe.WithRemoteSpanLink(taintCtx, resumeTraceParent, resumeTraceState)
 			resumeTraceParent, resumeTraceState = "", ""
@@ -515,7 +524,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 				}
 				return result, durable.ErrApprovalRequired
 			}
-			execscope.RecordTaint(ctx, rec.Labels()...)
 			return result, fmt.Errorf("node %q: %w", state.Node, e)
 		}
 		answered = ""
@@ -535,7 +543,6 @@ func (d *DurableGraph[T]) run(ctx context.Context, store durable.Store, id strin
 			return result, err
 		}
 	}
-	execscope.RecordTaint(ctx, state.Taint...)
 	return result, nil
 }
 
