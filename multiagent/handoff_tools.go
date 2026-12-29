@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,7 +63,8 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 //
 // The caller role and visited chain are derived from the context chain built by
 // nested HandoffTools calls, never from model arguments: the schema rejects
-// from_role, visited and max_hops. A top-level call has no caller, so
+// from_role, visited and max_hops. A delegated_scope field outside
+// interfaces.AuthorityScope is an argument error. A top-level call has no caller, so
 // CanHandoffTo does not restrict the supervising model; nested calls enforce
 // the caller's CanHandoffTo and escalate any repeated member, which bounds
 // handoff depth by the number of members. The chain is scoped to one
@@ -126,7 +129,18 @@ func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	return out, nil
 }
 
+// delegatedScopeFields 是 delegated_scope 接受的字段，与 interfaces.AuthorityScope 的 JSON 字段一致。
+var delegatedScopeFields = []string{"allowed_tools", "denied_tools", "resource_scopes", "max_risk_level", "expires_at_unix"}
+
 func decodeHandoffPacket(targetRole string, args map[string]any) (HandoffPacket, error) {
+	// 忽略写错的字段等于不收窄权限。在这里而不在 schema 中检查：工具 schema 属于模型请求的持久意图，改动会使在途运行无法恢复。
+	if scope, ok := args["delegated_scope"].(map[string]any); ok {
+		for _, field := range slices.Sorted(maps.Keys(scope)) {
+			if !slices.Contains(delegatedScopeFields, field) {
+				return HandoffPacket{}, &tools.ArgumentError{Message: fmt.Sprintf("delegated_scope 不支持字段 %q，可用字段：%s", field, strings.Join(delegatedScopeFields, ", "))}
+			}
+		}
+	}
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return HandoffPacket{}, &tools.ArgumentError{Message: "无法编码交接参数"}

@@ -394,3 +394,36 @@ func TestIsolateMemberRevokesGrantsWhenIsolateEnvFails(t *testing.T) {
 	require.ErrorIs(t, err, revokeErr)
 	require.Equal(t, [][]string{{"refund"}}, chains)
 }
+
+// 委托范围里的未知字段若被忽略，等于没有收窄权限；须作为参数错误交还模型。
+func TestHandoffToolsRejectsUnknownDelegatedScopeFields(t *testing.T) {
+	var scopes []interfaces.AuthorityScope
+	s := &sessions{}
+	tool := refundTool(t, s.fake(func(ctx context.Context, _ any) (any, error) {
+		scope, _ := interfaces.AuthorityScopeFrom(ctx)
+		scopes = append(scopes, scope)
+		return "已核对", nil
+	}), IsolationPolicy{})
+	call := func(scope map[string]any) error {
+		_, err := tool.Invoke(memoryBudget(t), &interfaces.ToolInput{Args: map[string]any{
+			"goal": map[string]any{"objective": "核对订单 42"}, "delegated_scope": scope,
+		}})
+		return err
+	}
+	for _, field := range []string{"allowedTools", "tools", "最高风险"} {
+		var argErr *tools.ArgumentError
+		require.ErrorAs(t, call(map[string]any{field: []any{"查询订单"}}), &argErr, field)
+		require.Contains(t, argErr.Message, field)
+		require.Contains(t, argErr.Message, "allowed_tools", "应告诉模型可用的字段")
+	}
+	require.Empty(t, scopes, "字段名写错时不应启动成员")
+
+	require.NoError(t, call(map[string]any{
+		"allowed_tools": []any{"查询订单"}, "denied_tools": []any{"退款"}, "resource_scopes": map[string]any{"租户": "华东"},
+		"max_risk_level": "low", "expires_at_unix": 4102444800,
+	}))
+	require.Equal(t, []interfaces.AuthorityScope{{
+		AllowedTools: []string{"查询订单"}, DeniedTools: []string{"退款"}, ResourceScopes: map[string]string{"租户": "华东"},
+		MaxRiskLevel: interfaces.DangerLow, ExpiresAtUnix: 4102444800,
+	}}, scopes)
+}
