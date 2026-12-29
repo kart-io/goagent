@@ -172,7 +172,7 @@ func (r *Recorder) SyncTools(ctx context.Context, tools []ToolDefinition) error 
 
 // Sync makes the conversation derived from the journal equal to messages
 // (excluding system). tools gives tool result information keyed by tool call
-// ID. taint is the run's current taint and is recorded on every message event
+// ID; results it omits keep the information already recorded for that ID. taint is the run's current taint and is recorded on every message event
 // written; a change in taint alone writes nothing.
 func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[string]ToolMeta, taint []string) error {
 	entries, err := r.currentEntries()
@@ -183,10 +183,22 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 	for p < len(entries) && p < len(messages) && sameMessage(entries[p].Message, messages[p]) {
 		p++
 	}
+	// 改写会带上往轮保留下来的工具结果，而 tools 通常只有本轮的，缺的沿用日志里的记录。
+	recorded := map[string]*ToolMeta{}
+	for _, e := range entries {
+		if e.Tool != nil {
+			recorded[e.Message.ToolCallID] = e.Tool
+		}
+	}
 	data := func(m llm.Message) MessageData {
 		d := MessageData{Message: m, Kind: m.Kind, Taint: taint}
-		if meta, ok := tools[m.ToolCallID]; ok && m.Role == constants.RoleTool {
+		if m.Role != constants.RoleTool {
+			return d
+		}
+		if meta, ok := tools[m.ToolCallID]; ok {
 			d.Tool = &meta
+		} else {
+			d.Tool = recorded[m.ToolCallID]
 		}
 		return d
 	}
