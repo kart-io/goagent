@@ -149,6 +149,25 @@ func TestLocalFSWalk(t *testing.T) {
 	require.ErrorIs(t, l.Walk(cctx, ".", func(Info) error { return nil }), context.Canceled)
 }
 
+// 起点不存在或不可读须报错，不能与“没有匹配”混淆；其下不可读的目录仍然跳过。
+func TestLocalFSWalkReportsUnreadableStart(t *testing.T) {
+	l := newLocal(t)
+	ignore := func(Info) error { return nil }
+	require.ErrorIs(t, l.Walk(t.Context(), "没有/这个目录", ignore), fs.ErrNotExist)
+	if os.Getuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	put(t, l, "私有/笔记.txt", "内容")
+	put(t, l, "公开.txt", "内容")
+	private := filepath.Join(l.Root(), "私有")
+	require.NoError(t, os.Chmod(private, 0))
+	t.Cleanup(func() { _ = os.Chmod(private, 0o700) })
+	require.ErrorIs(t, l.Walk(t.Context(), "私有", ignore), fs.ErrPermission)
+	var seen []string
+	require.NoError(t, l.Walk(t.Context(), ".", func(i Info) error { seen = append(seen, i.Path); return nil }))
+	require.Equal(t, []string{".", "公开.txt", "私有"}, seen)
+}
+
 func TestObservedRequiresFreshRead(t *testing.T) {
 	ctx := context.Background()
 	l := newLocal(t)

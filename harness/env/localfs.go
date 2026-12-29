@@ -364,7 +364,7 @@ func (l *LocalFS) Remove(ctx context.Context, p string) error {
 	return os.Remove(target)
 }
 
-// Walk 实现 FileSystem。
+// Walk 实现 FileSystem。path 不存在或不可读时返回错误，其下不可读的条目跳过。
 func (l *LocalFS) Walk(ctx context.Context, p string, fn func(Info) error) error {
 	base, _, err := l.abs(p)
 	if err != nil {
@@ -375,8 +375,11 @@ func (l *LocalFS) Walk(ctx context.Context, p string, fn func(Info) error) error
 			return ctxErr
 		}
 		if err != nil {
-			// 无权限等不可读的条目跳过，不影响其余结果。
-			if d != nil && d.IsDir() && abs != base {
+			// 起点不存在或不可读时整个结果都不可信；其余无权限等不可读的条目跳过，不影响其他结果。
+			if abs == base {
+				return err
+			}
+			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
