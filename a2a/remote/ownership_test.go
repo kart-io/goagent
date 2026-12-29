@@ -524,9 +524,11 @@ func TestDurableResumeRequiresSamePrincipalPropagation(t *testing.T) {
 			require.Equal(t, tt.conflict, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
 			if tt.conflict {
 				require.Len(t, p.sent(), 1, "冲突后不能再发出消息")
-			} else {
-				require.Len(t, p.sent(), 2, "应把恢复输入发给同一任务")
+				// 拒绝不作废等待：恢复原设置后仍可继续。
+				err = invoke(durable.WithResume(ctx, waits[0].Path[len(waits[0].Path)-1].Key, `"同意"`), WithPrincipalPropagation())
+				require.False(t, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
 			}
+			require.Len(t, p.sent(), 2, "应把恢复输入发给同一任务")
 		})
 	}
 }

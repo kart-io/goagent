@@ -375,6 +375,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 配置了上述默认值的客户端，已有缓存条目不再命中，由 TTL 清理。
 - 依赖 `ANTHROPIC_CUSTOM_HEADERS` 的宿主改用 `llm.WithCustomHeaders`。
 
+### 破坏性变更（`interfaces`、`memory`、`execution`）：回退通知可在新轮次之后重试
+
+- **`RewindableMemory.Rewound` 与 `Memory.Rewound` 增加参数 `seq`**（`execution-r2-02`）：即 `session.Rewind`、`execution.RewindSession` 返回的回退事件序号。只作废在它之前开始的轮次。此前通知失败、会话又写入新轮次后再重试，会把新轮次的记忆与待处理任务一并作废。`seq` 不大于 `to` 时返回 `KindInvalidInput`。
+
+升级须知：
+
+- 直接调用 `Rewound` 的宿主传入 `session.Rewind` 的返回值；自定义实现须增加该参数，并忽略 `seq` 之后开始的轮次。
+- 升级前写入的回退标记没有回退事件序号，不再拦截任务。升级前先处理完待处理的抽取任务，并等进行中的轮次结束。
+
+### 修复（`core/durable`、`mcp/remote`、`a2a/remote`、`memory`）
+
+- **恢复被拒绝后等待不再作废**（`mcp-r2-01`）：等待输入期间调用者的角色、会话 ID 或外发设置变了，恢复仍以 `durable.ErrOperationIntentChanged` 拒绝且不发送；换回原值后可以继续。此前第一次拒绝就把外层工具调用记为失败，人工输入与已完成的远端调用全部作废。规则在 `durable.Do`：`Resumable` 的操作遇到内层因意图不同拒绝回放时保持待处理，不计尝试；其他操作仍记为失败。
+- **逐轮退回与一次退回的关系一致**：中间的取代者先随别的轮次退回而删除时，更早的关系改指仍存在的取代者，之后退回最终取代者时可以恢复。此前它一直保持失效。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。

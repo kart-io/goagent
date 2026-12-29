@@ -116,7 +116,7 @@ type Record struct {
 3. 每个候选检索同命名空间、同类别最相似的 `ReconcileCandidates` 条（不更新访问时间），由模型判定 add / update / invalidate / noop（Mem0）。update 与 invalidate 写入新记录，旧记录写 `InvalidAt` 与 `SupersededBy`（Zep），不物理删除。
 4. 中止的轮次只写一条 `reflection` 教训（Reflexion）；未参与反思的有效情景累计重要度达到 `ReflectionThreshold` 时提炼结论并标记这些情景（Generative Agents）。
 5. 记录 ID 由任务 Key 与序号决定，崩溃后重做同一任务覆盖而不是重复；任务失败后等到 `Job.RetryAt` 再试（间隔从 1 秒起每次翻倍、最多 5 分钟），满 `JobAttempts` 次标记 failed，业务拒绝（`KindRejected`，如模型按内容策略拒答）不重试、直接标记 failed，错误记在任务中。
-6. 宿主在 `session.Rewind` 之后调用 `mem.Rewound(ctx, session, to)`：任一来源位于被退回轮次的记录失效，只被这些记录取代的旧记录恢复有效。合并更新的记录带有旧记录与本轮两个来源，回退本轮时合并记录失效、旧记录恢复，较早轮次的事实不会随之丢失。
+6. 宿主在 `session.Rewind` 之后调用 `mem.Rewound(ctx, session, to, seq)`（`seq` 是 `session.Rewind` 的返回值，之后开始的轮次不受影响，失败可重试）：任一来源位于被退回轮次的记录失效，只被这些记录取代的旧记录恢复有效。合并更新的记录带有旧记录与本轮两个来源，回退本轮时合并记录失效、旧记录恢复，较早轮次的事实不会随之丢失。
 
 ### 3.3 召回
 

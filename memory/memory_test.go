@@ -628,7 +628,7 @@ func TestRewoundInvalidatesLaterRecords(t *testing.T) {
 		_, err := m.Remember(ctx, r)
 		require.NoError(t, err)
 	}
-	require.NoError(t, m.Rewound(ctx, "s", 5))
+	require.NoError(t, m.Rewound(ctx, "s", 5, rewindEvent))
 	for id, valid := range map[string]bool{"early": true, "late": false, "other": true, "merged": false} {
 		r, err := m.Get(ctx, id)
 		require.NoError(t, err)
@@ -677,7 +677,7 @@ func TestRewoundRestoresMergedPredecessor(t *testing.T) {
 	require.Equal(t, []string{"用户住在上海浦东"}, contents(found))
 	require.Equal(t, []Source{{Session: "s", From: first, To: firstTo, Job: "s/1"}, {Session: "s", From: second, To: secondTo, Job: "s/2"}}, found[0].Sources)
 
-	require.NoError(t, m.Rewound(ctx, "s", second-1))
+	require.NoError(t, m.Rewound(ctx, "s", second-1, rewindEvent))
 	found, err = m.Recall(ctx, Query{Text: "住在"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"用户住在上海"}, contents(found), "回退较新的轮次后恢复旧记录")

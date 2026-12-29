@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +12,12 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/session"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
+
+// rewindEvent 是不经真实会话回退的测试使用的回退事件序号：晚于测试中的全部轮次。
+const rewindEvent = math.MaxInt64
 
 // rewindFixture 是切开轮次的回退测试的环境：抽取按对话中出现的关键词各产出一条事实。
 type rewindFixture struct {
@@ -92,7 +97,7 @@ func (f *rewindFixture) rewind(to int64) {
 	seq, err := session.Rewind(context.Background(), f.sessions, "s", to, f.last)
 	require.NoError(f.t, err)
 	f.last = seq
-	require.NoError(f.t, f.m.Rewound(f.ctx, "s", to))
+	require.NoError(f.t, f.m.Rewound(f.ctx, "s", to, seq))
 }
 
 func (f *rewindFixture) process() {
@@ -308,28 +313,64 @@ func TestPruneReclaimsMarkers(t *testing.T) {
 	require.Equal(t, JobDropped, f.job("s/1").Status)
 }
 
+// 通知记忆失败后会话已写入新轮次，再用相同参数重试：被退回的轮次失效，新轮次的记忆与未处理的任务都保留。
+func TestRewoundRetryKeepsLaterTurns(t *testing.T) {
+	f := newRewindFixture(t)
+	from, to, _ := f.turn(false, "我住在上海")
+	f.enqueue("s/1", from, to, 0, false)
+	from2, to2, _ := f.turn(false, "北京见")
+	f.enqueue("s/2", from2, to2, 0, false)
+	f.process()
+
+	seq, err := session.Rewind(context.Background(), f.sessions, "s", to, f.last)
+	require.NoError(t, err)
+	f.last = seq
+	// 通知没有送达；新轮次一个已处理，一个还在排队，一个仍在进行、重试之后才登记。
+	turnSeq := stateOf(t, f.m).Seq
+	from3, to3, _ := f.turn(false, "杭州这边")
+	f.enqueue("s/3", from3, to3, turnSeq, false)
+	f.process()
+	from4, to4, _ := f.turn(false, "杭州出差")
+	f.enqueue("s/4", from4, to4, turnSeq, false)
+	from5, to5, _ := f.turn(false, "杭州见")
+
+	for range 2 {
+		require.NoError(t, f.m.Rewound(f.ctx, "s", to, seq))
+		require.Equal(t, []string{"用户住在上海", "用户在杭州出差"}, f.facts())
+	}
+	require.Equal(t, JobPending, f.job("s/4").Status)
+	f.enqueue("s/5", from5, to5, turnSeq, false)
+	f.process()
+	require.Equal(t, JobDone, f.job("s/4").Status)
+	require.Equal(t, JobDone, f.job("s/5").Status)
+
+	require.True(t, agentErrors.IsKind(f.m.Rewound(f.ctx, "s", seq, seq), agentErrors.KindInvalidInput))
+}
+
 // 任务是否因回退标记丢弃：同一会话、标记晚于轮次、轮次有消息被遮蔽才丢弃；TurnSeq 早于 MarkerHorizon 也丢弃。
 func TestJobStale(t *testing.T) {
-	marker := rewindMarker{Session: "s", To: 10, Seq: 5}
+	marker := rewindMarker{Session: "s", To: 10, Event: 20, Seq: 5}
 	tests := []struct {
 		name    string
 		s       state
 		session string
 		turnSeq int64
+		from    int64
 		to      int64
 		want    bool
 	}{
-		{"遮蔽本轮", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 4, 11, true},
-		{"另一会话", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "t", 4, 11, false},
-		{"回退早于轮次", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 5, 11, false},
-		{"回退不覆盖本轮", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 4, 10, false},
-		{"标记已回收", state{MarkerHorizon: 5}, "s", 4, 11, true},
-		{"遗忘", state{LastForgetSeq: 5}, "s", 4, 3, true},
-		{"无事发生", state{}, "s", 4, 11, false},
+		{"遮蔽本轮", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 4, 3, 11, true},
+		{"另一会话", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "t", 4, 3, 11, false},
+		{"回退早于轮次", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 5, 3, 11, false},
+		{"回退不覆盖本轮", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 4, 3, 10, false},
+		{"回退事件之后开始的轮次", state{Markers: map[string]rewindMarker{marker.key(): marker}}, "s", 4, 21, 22, false},
+		{"标记已回收", state{MarkerHorizon: 5}, "s", 4, 3, 11, true},
+		{"遗忘", state{LastForgetSeq: 5}, "s", 4, 3, 3, true},
+		{"无事发生", state{}, "s", 4, 3, 11, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, jobStale(tt.s, tt.session, tt.turnSeq, tt.to))
+			require.Equal(t, tt.want, jobStale(tt.s, tt.session, tt.turnSeq, tt.from, tt.to))
 		})
 	}
 }
@@ -342,7 +383,7 @@ func TestMarkersPersistThroughOverlayAndCompaction(t *testing.T) {
 	ctx := context.Background()
 	st, writer := seedAndCompact(t, 3)
 	reader := durableMemory(t, st, Config{StateCacheBytes: -1})
-	a := rewindMarker{Session: "s", To: 4, Seq: 5, At: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}
+	a := rewindMarker{Session: "s", To: 4, Event: 9, Seq: 5, At: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}
 	b := rewindMarker{Session: "s", To: 2, Seq: 6, At: a.At}
 	put := func(fn func(t *tx)) {
 		t.Helper()

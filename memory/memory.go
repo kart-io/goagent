@@ -772,11 +772,15 @@ func forget(t *tx, r Record, at time.Time) {
 	t.SetLastForgetSeq(t.nextSeq())
 }
 
-// Rewound 使任一来源轮次在会话 sessionID 中有消息位于序号 to 之后（被遮蔽）的记录失效（rewound；已被取代的也改记为 rewound，此后不再恢复），删除这些轮次产生的关系派生与实体名称来源，
+// Rewound 处理会话 sessionID 被回退事件 seq（session.Rewind 的返回值）退回到序号 to：使任一来源轮次有消息位于 to 之后（被遮蔽）的记录失效（rewound；已被取代的也改记为 rewound，此后不再恢复），删除这些轮次产生的关系派生与实体名称来源，
 // 并恢复只被它们取代的旧记录与旧关系（连续取代时沿取代关系看最终的取代者）：退回的轮次不再留下记忆，也不会带走更早轮次的事实。被遗忘的记录不动；取代者是被遗忘而不是被退回的，不恢复。
 // 同时写回退标记，丢弃本会话中含被遮蔽消息的待处理任务（计入 DroppedJobs），并为被 to 切开的轮次补登可见部分 [From, to] 的抽取任务。
 // 恢复的对象经过级联重算核对（设计 docs/design/MEMORY_G2_DERIVATION.md 第 4、5 节）。一次提交，即使没有其他变化也提交；宿主在 session.Rewind 之后调用。
-func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error {
+// 在 seq 之后开始的轮次不受影响，失败时可用相同参数重试，其间会话可以继续写入新轮次。seq 不大于 to 时返回 KindInvalidInput。
+func (m *Memory) Rewound(ctx context.Context, sessionID string, to, seq int64) error {
+	if seq <= to {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "回退事件序号 %d 必须大于回退目标 %d", seq, to)
+	}
 	ns, err := requireNamespace(ctx)
 	if err != nil {
 		return err
@@ -791,11 +795,11 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 		// 在任何删除之前记下有效的关系：删除派生后，替代者可能已不再有效。
 		before := maps.Clone(t.Edges.m)
 		patch := cutTurns(t, sessionID, to, now)
-		mk := rewindMarker{Session: sessionID, To: to, Seq: t.nextSeq(), At: now}
+		mk := rewindMarker{Session: sessionID, To: to, Event: seq, Seq: t.nextSeq(), At: now}
 		t.Markers.Put(mk.key(), mk)
 		t.SetLastRewindSeq(mk.Seq)
 		for _, k := range t.Jobs.Keys() {
-			if j, _ := t.Jobs.Get(k); j.Status == JobPending && rewound([]Source{j.source()}, sessionID, to) {
+			if j, _ := t.Jobs.Get(k); j.Status == JobPending && rewound([]Source{j.source()}, mk) {
 				j.Status, j.Error = JobDropped, errJobStale.Error()
 				t.Jobs.Put(k, j)
 				dropped++
@@ -806,7 +810,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 		}
 		for _, id := range t.Records.Keys() {
 			r, _ := t.Records.Get(id)
-			if !rewound(r.Sources, sessionID, to) {
+			if !rewound(r.Sources, mk) {
 				continue
 			}
 			switch {
@@ -831,7 +835,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 				restored = append(restored, r)
 			}
 		}
-		graph := dropRewoundOrigins(t, sessionID, to)
+		graph := dropRewoundOrigins(t, mk)
 		c = cascade(t, now)
 		// 替代者在本次调用中失效（只可能因回退）时恢复被它取代的关系；已有同三元组的有效关系时不恢复。
 		valid := map[[3]string]bool{}
@@ -842,7 +846,17 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 		}
 		for _, id := range t.Edges.Keys() {
 			e := t.Edges.m[id]
-			if e.InvalidReason != ReasonSuperseded || !edgeReplacementLost(t, before, e.SupersededBy) {
+			if e.InvalidReason != ReasonSuperseded {
+				continue
+			}
+			if !edgeReplacementLost(t, before, e.SupersededBy) {
+				// 中间的取代者随本次回退删除：改指仍存在的下一个，之后退回最终取代者时才能恢复。
+				if next := nextReplacement(t, before, e.SupersededBy); next != e.SupersededBy {
+					e, _ = t.Edges.Get(id)
+					e.SupersededBy = next
+					e.Revision++
+					t.Edges.Put(id, e)
+				}
 				continue
 			}
 			if triple := [3]string{e.Subject, e.Predicate, e.Object}; !valid[triple] {
@@ -922,9 +936,26 @@ func edgeReplacementLost(t *tx, before map[string]Edge, id string) bool {
 	return false
 }
 
+// nextReplacement 返回取代关系 id；它已被取代且在本次回退中删除时，沿 before 里的取代关系返回第一个仍存在的，没有时返回 id 本身。
+func nextReplacement(t *tx, before map[string]Edge, id string) string {
+	next := id
+	for seen := map[string]bool{}; !seen[next]; {
+		seen[next] = true
+		if _, exists := t.Edges.m[next]; exists {
+			return next
+		}
+		was, ok := before[next]
+		if !ok || was.InvalidReason != ReasonSuperseded {
+			return id
+		}
+		next = was.SupersededBy
+	}
+	return id
+}
+
 // dropRewoundOrigins 删除来源轮次被退回的关系派生与实体名称来源，返回涉及的实体；之后的级联据此重算。
-func dropRewoundOrigins(t *tx, sessionID string, to int64) cascaded {
-	hit := func(o Origin) bool { return rewound([]Source{o.Source}, sessionID, to) }
+func dropRewoundOrigins(t *tx, mk rewindMarker) cascaded {
+	hit := func(o Origin) bool { return rewound([]Source{o.Source}, mk) }
 	var changed cascaded
 	for _, id := range t.Edges.Keys() {
 		if !slices.ContainsFunc(t.Edges.m[id].Derivations, func(d Derivation) bool { return hit(d.Origin) }) {

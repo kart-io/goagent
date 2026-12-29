@@ -243,7 +243,7 @@ func (m *Memory) mutateOnce(ctx context.Context, ns []string, expectScope string
 		if b.scope != scope {
 			return state{}, head{}, errScopeChanged
 		}
-		if jobStale(v.cur, b.session, b.turnSeq, b.to) {
+		if jobStale(v.cur, b.session, b.turnSeq, b.from, b.to) {
 			return state{}, head{}, errJobStale
 		}
 	}

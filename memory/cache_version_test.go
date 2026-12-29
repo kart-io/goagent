@@ -56,7 +56,7 @@ func TestCacheVersion(t *testing.T) {
 			name: "Rewound 抬高 LastRewindSeq 而不动 LastForgetSeq",
 			act: func(t *testing.T, m *Memory) {
 				remember(t, m)
-				require.NoError(t, m.Rewound(ctx, "s", 4))
+				require.NoError(t, m.Rewound(ctx, "s", 4, rewindEvent))
 			},
 			check: func(t *testing.T, m *Memory, before, after NamespaceVersion) {
 				require.Greater(t, after.LastRewindSeq, before.LastRewindSeq)
@@ -102,7 +102,7 @@ func TestCacheVersion(t *testing.T) {
 		m := open()
 		remember(t, m)
 		require.NoError(t, m.Forget(ctx, "a"))
-		require.NoError(t, m.Rewound(ctx, "s", 4))
+		require.NoError(t, m.Rewound(ctx, "s", 4, rewindEvent))
 		want := version(t, m)
 		require.NotZero(t, want.LastForgetSeq)
 		require.NotZero(t, want.LastRewindSeq)

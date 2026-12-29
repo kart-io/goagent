@@ -442,7 +442,7 @@ func TestRewoundRestoresOccurred(t *testing.T) {
 	next, err := m.remember(ctx, Record{Content: "用户住在杭州", Importance: 0.5, Sources: []Source{{Session: "s", From: 9}}}, "", old.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, m.Rewound(ctx, "s", 4))
+	require.NoError(t, m.Rewound(ctx, "s", 4, rewindEvent))
 	got, err := m.Get(ctx, old.ID)
 	require.NoError(t, err)
 	require.True(t, got.Valid(), "旧记录恢复")

@@ -183,7 +183,7 @@ func TestRewoundRestoresOnlyRewoundSuperseders(t *testing.T) {
 	require.NoError(t, err)
 	before := stateOf(t, m)
 
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	s := stateOf(t, m)
 	require.Equal(t, before.Seq+1, s.Seq, "一次提交")
 	reasons := map[string]InvalidReason{}
@@ -193,7 +193,7 @@ func TestRewoundRestoresOnlyRewoundSuperseders(t *testing.T) {
 	require.Equal(t, map[string]InvalidReason{"old": "", "new": ReasonRewound, "old2": ReasonSuperseded, "forgot": ReasonForgotten, "keep": ""}, reasons)
 	require.Equal(t, before.Records["old"].Revision+1, s.Records["old"].Revision)
 
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	again := stateOf(t, m)
 	require.Equal(t, s.Seq+1, again.Seq, "没有其他变化时也提交，写入回退标记")
 	require.Len(t, again.Markers, 2)
@@ -434,7 +434,7 @@ func TestRewoundNeverRevivesEarlierRewoundRecord(t *testing.T) {
 			})
 			require.NoError(t, err)
 			for _, s := range steps {
-				require.NoError(t, m.Rewound(ctx, s.session, 0))
+				require.NoError(t, m.Rewound(ctx, s.session, 0, rewindEvent))
 				require.Equal(t, s.valid, validContents(stateOf(t, m)), "退回会话%s之后", s.session)
 			}
 		})

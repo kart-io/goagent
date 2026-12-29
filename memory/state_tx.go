@@ -323,7 +323,7 @@ var doneKind = kind[time.Time]{
 var markerKind = kind[rewindMarker]{
 	clone:     func(m rewindMarker) rewindMarker { return m },
 	normalize: func(*rewindMarker, []string) bool { return true },
-	size:      func(k string, m rewindMarker) int { return 40 + len(k) + len(m.Session) },
+	size:      func(k string, m rewindMarker) int { return 56 + len(k) + len(m.Session) },
 }
 
 var finishedKind = kind[JobStats]{

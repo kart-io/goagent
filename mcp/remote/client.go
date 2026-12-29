@@ -218,7 +218,9 @@ func WithDelegationRole(role string) Option {
 // Call these tools through a Dispatcher: a durable operation may hold only one
 // direct Invoke. A second one replays the first result or fails with
 // durable.ErrOperationIntentChanged. A propagated Principal is part of the
-// journaled intent, so a resume whose Principal differs is refused.
+// journaled intent, so a resume whose Principal differs is refused with
+// durable.ErrOperationIntentChanged; the wait is kept, and resuming with the
+// original Principal continues.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }

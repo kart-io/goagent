@@ -281,7 +281,9 @@ func WithDelegationRole(role string) Option {
 // ToolInput.ExecutionKey (the Dispatcher supplies both) and otherwise fails
 // with KindInvalidConfig. The message ID and contextId are recorded in the
 // send intent, so the session ID must stay the same across resumes: resuming
-// under another session ID fails with KindConflict.
+// under another session ID, or with another propagated Principal, fails with
+// KindConflict. The wait is kept, and resuming with the original values
+// continues.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }

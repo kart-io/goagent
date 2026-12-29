@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -553,7 +554,7 @@ func TestModelCacheRunMemoryErase(t *testing.T) {
 		op   func(ctx context.Context, m *memory.Memory) error
 	}{
 		{"Forget", func(ctx context.Context, m *memory.Memory) error { return m.Forget(ctx, "r1") }},
-		{"Rewound", func(ctx context.Context, m *memory.Memory) error { return m.Rewound(ctx, "s", 0) }},
+		{"Rewound", func(ctx context.Context, m *memory.Memory) error { return m.Rewound(ctx, "s", 0, math.MaxInt64) }},
 		{"Purge", func(ctx context.Context, m *memory.Memory) error { return m.Purge(ctx) }},
 	}
 	for _, tc := range cases {

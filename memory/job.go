@@ -132,7 +132,7 @@ func admitted(t *tx, j Job) Job {
 	if t.LastForgetSeq() > j.TurnSeq {
 		return j
 	}
-	cut, ok := markerCut(t.Markers.m, j.Session, j.TurnSeq, j.To)
+	cut, ok := markerCut(t.Markers.m, j.Session, j.TurnSeq, j.From, j.To)
 	switch {
 	case j.TurnSeq < t.MarkerHorizon() || ok && cut < j.From:
 		j.Status, j.Error = JobDropped, errJobStale.Error()

@@ -125,7 +125,7 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (_ int, progres
 	jobs := slices.DeleteFunc(pendingJobs(s), func(j Job) bool {
 		b := m.cfg.Background
 		waiting := j.RetryAt.After(now) || b != nil && j.BlockedBudgetRootKey == b.Budget.Configuration().RootKey
-		return waiting && !jobStale(s, j.Session, j.TurnSeq, j.To)
+		return waiting && !jobStale(s, j.Session, j.TurnSeq, j.From, j.To)
 	})
 	var errs []error
 	for i, j := range jobs {
@@ -133,7 +133,7 @@ func (m *Memory) processEntry(ctx context.Context, e queueEntry) (_ int, progres
 			return i, progressed, errors.Join(append(errs, err)...)
 		}
 		var result error = errJobStale
-		if !jobStale(s, j.Session, j.TurnSeq, j.To) {
+		if !jobStale(s, j.Session, j.TurnSeq, j.From, j.To) {
 			result = m.processInScope(ctx, j)
 		}
 		if isSentinel(result, errIndexAfterCommit) {
@@ -176,6 +176,7 @@ type jobBinding struct {
 	scope   string
 	session string
 	turnSeq int64
+	from    int64
 	to      int64
 }
 
@@ -194,7 +195,7 @@ func (m *Memory) processInScope(ctx context.Context, j Job) error {
 	if meta.Current != j.Scope {
 		return errScopeChanged
 	}
-	return m.process(context.WithValue(m.maintenanceContext(ctx, j.Namespace, j.Scope), jobKey{}, jobBinding{scope: j.Scope, session: j.Session, turnSeq: j.TurnSeq, to: j.To}), j)
+	return m.process(context.WithValue(m.maintenanceContext(ctx, j.Namespace, j.Scope), jobKey{}, jobBinding{scope: j.Scope, session: j.Session, turnSeq: j.TurnSeq, from: j.From, to: j.To}), j)
 }
 
 // jobScope 返回 Worker 正在处理的任务的作用域；不在任务中时为空（不限定作用域）。

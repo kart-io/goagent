@@ -102,6 +102,9 @@ type OperationPolicy struct {
 	// that re-entry is itself interrupted, a Resumable operation stays pending
 	// in the same way; any other operation may already have moved past the inner
 	// record to an effect of its own and becomes an ordinary interrupted record.
+	// A Resumable operation also stays pending when an inner operation refuses
+	// replay with ErrOperationIntentChanged: the inner records are unchanged, so
+	// re-entering with the original intent continues from them.
 	Resumable bool `json:"resumable"`
 	// RetryInterrupted allows rerunning an interrupted operation within
 	// MaxAttempts: one whose record is stuck in pending (process crash), failed
@@ -531,6 +534,10 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		}
 	} else if (errors.Is(callErr, ErrOperationAttention) || errors.Is(callErr, ErrJournalUnavailable)) && !errors.Is(callErr, ErrEffectUnknown) {
 		// 内层操作需要宿主处理，或内层日志读写失败、结果可能没有记下：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
+		next.Status, next.FailureKind = "pending", nestedAttentionKind
+	} else if policy.Resumable && errors.Is(callErr, ErrOperationIntentChanged) && !errors.Is(callErr, ErrEffectUnknown) {
+		// 内层因意图不同拒绝回放时没有执行也没有改动记录；外层记为失败会让内层的等待与已完成步骤作废，换回原意图也无法继续。
+		// 非 Resumable 的外层可能在内层之外还有自己的副作用，仍按失败处理。
 		next.Status, next.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
 		next.Status, next.FailureKind = "failed", "execution"

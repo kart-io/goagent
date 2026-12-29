@@ -201,7 +201,7 @@ func TestGraphRewoundPurgeAndPrune(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
 
-	require.NoError(t, m.Rewound(ctx, "s", edges[0].Sources[0].From-1))
+	require.NoError(t, m.Rewound(ctx, "s", edges[0].Sources[0].From-1, rewindEvent))
 	edges, err = graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	require.Empty(t, edges, "退回的轮次派生的关系随之删除")
@@ -252,7 +252,7 @@ func TestRewoundRestoresThroughChain(t *testing.T) {
 			}
 			require.Equal(t, []string{"用户住在北京"}, validFacts(t, m, ctx))
 			for _, n := range steps {
-				require.NoError(t, m.Rewound(ctx, "s", ends[n-1]))
+				require.NoError(t, m.Rewound(ctx, "s", ends[n-1], rewindEvent))
 			}
 			require.Equal(t, []string{"用户住在上海"}, validFacts(t, m, ctx))
 		})
@@ -280,7 +280,7 @@ func TestRewoundRestoresThroughChain(t *testing.T) {
 				require.NoError(t, err)
 			}
 			for _, to := range tt.steps {
-				require.NoError(t, m.Rewound(ctx, "s", to))
+				require.NoError(t, m.Rewound(ctx, "s", to, rewindEvent))
 			}
 			var valid []string
 			for id, r := range stateOf(t, m).Records {
@@ -291,6 +291,37 @@ func TestRewoundRestoresThroughChain(t *testing.T) {
 			require.Equal(t, tt.valid, valid)
 		})
 	}
+}
+
+// 中间的关系先随别的会话退回而删除，之后再退回最终取代者，最早的关系仍须恢复。
+func TestRewoundRestoresPastDeletedReplacement(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "杭州": relation("杭州"), "北京": relation("北京")})
+	ctx := WithNamespace(context.Background(), "u")
+	for _, x := range [][2]string{{"甲", "上海"}, {"乙", "杭州"}, {"丙", "北京"}} {
+		from, to := appendTurnAt(t, sessions, x[0], *now, false, llm.UserMessage("我住在"+x[1]), llm.Message{Role: "assistant", Content: "好的"})
+		require.NoError(t, m.Enqueue(ctx, Job{Key: x[0] + "/1", Namespace: []string{"u"}, Session: x[0], Scope: "0", From: from, To: to, TurnSeq: stateOf(t, m).Seq}))
+		_, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+		*now = now.Add(time.Hour)
+	}
+	valid := func() (facts []string) {
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		for _, e := range edges {
+			if e.Valid() {
+				facts = append(facts, e.Fact)
+			}
+		}
+		return facts
+	}
+	require.NoError(t, m.Rewound(ctx, "乙", 0, rewindEvent))
+	require.Equal(t, []string{"用户住在北京"}, valid())
+	require.NoError(t, m.Rewound(ctx, "丙", 0, rewindEvent))
+	require.Equal(t, []string{"用户住在上海"}, valid())
 }
 
 // nameEmbedder 给指定名称固定向量，其余文本取同一默认向量，用来模拟"Acme"与"爱克米"这类翻译名称的向量相近。
@@ -451,7 +482,7 @@ func TestRewoundRestoresSupersededEdge(t *testing.T) {
 	}
 	require.NoError(t, m.applyRelations(ctx, Job{Key: "s/1", Namespace: []string{"u"}, Session: "s", From: 1, To: 3}, day, live("上海"), basisOf(t, m, "上海")))
 	require.NoError(t, m.applyRelations(ctx, Job{Key: "s/2", Namespace: []string{"u"}, Session: "s", From: 4, To: 6}, day.Add(time.Hour), live("北京"), basisOf(t, m, "北京")))
-	require.NoError(t, m.Rewound(ctx, "s", 3))
+	require.NoError(t, m.Rewound(ctx, "s", 3, rewindEvent))
 	edges, err := graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	valid := map[string]bool{}

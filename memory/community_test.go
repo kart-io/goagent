@@ -83,7 +83,7 @@ func TestCommunitiesLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, block, "[主题 工作] 摘要：")
 
-	require.NoError(t, m.Rewound(ctx, "s", 9))
+	require.NoError(t, m.Rewound(ctx, "s", 9, rewindEvent))
 	communities, err = g.Communities(ctx, ns)
 	require.NoError(t, err)
 	require.Len(t, communities, 1, "摘要包含退回的关系的社区被删除")
