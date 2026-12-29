@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
+- ▶️ 进行中：第三批修复（6 个“重复副作用”P1 加 `harness-01`）已实现，PR #85（分支 `fix/duplicate-effect`，含 v0.84.0 归档）CI 已通过，用户决定暂不合并；方案见 `docs/design/DUPLICATE_EFFECT_FIX.md`；第四批（会话与证据隔离，7 条 P1）已在分支 `fix/isolation`（基于 `fix/duplicate-effect`）实现并推送，未开 PR，方案见 `docs/design/SESSION_ISOLATION_FIX.md`；接着做第五批 17 条 P1，再按目录处理 P2/P3。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。合并后两轮 371 条剩 354 条（P1×24、P2/P3×330），汇总见 `docs/reviews/BUG_HUNT_R2_REPORT.md`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 14:18:07] 第四批修法的两处取舍｜背景：修 `builder-r2-03`、`multiagent-r2-01` 时发现原方案会漏掉两种情形｜结论：①嵌套 Agent 只是不沿用外层的临时卸载作用域，持久执行键与宿主指定的作用域照旧沿用，否则宿主按运行键释放会漏掉子 Agent 的证据；②委派方读过共享记忆的限制写进成员的轮次绑定（`TurnMemory.SharedParent`），否则后台抽取任务拿不到委派关系，会绕过限制｜来源：AI
 - [12-29-2026 13:58:44] 第 4 批 P1（隔离类 7 条）的技术口径｜背景：方案 `docs/design/SESSION_ISOLATION_FIX.md`，分支 `fix/isolation` 基于 `fix/duplicate-effect`｜结论：①交接成员每次委派用独立的默认会话 ID，持久运行由执行键算出，成员或宿主显式指定的优先；②记忆粘滞检查父会话链，`Checkpointed` 按根会话记录，避免隔离后被绕过或漏回滚；③卸载引用改用带外 `llm.Kind` 识别，旧日志中的引用不再识别；④API 工具不再保存 cookie｜来源：AI
 - [12-29-2026 13:53:44] PR #85 暂不合并，继续处理剩余问题｜背景：7 条 P1 已实现且 CI 通过，合并会发 v0.85.0｜结论：#85 保持打开、不发版；接着处理剩余 354 条，先做 24 条 P1，后续改动基于 `fix/duplicate-effect`，仍须先查清关联逻辑｜来源：用户
 - [12-29-2026 13:35:58] 重复副作用修复方案获批｜背景：`docs/design/DUPLICATE_EFFECT_FIX.md` 第 7 节两项与 v0.84.0 归档｜结论：①断线、5xx、对端内部错误都按结果未知，停下等核对；②新增 `durable.ErrJournalUnavailable`；③v0.84.0 的 CHANGELOG 归档先补上，不单独开 PR，并入本批修复的同一个 PR。合并会触发发版，合并前仍须再次许可｜来源：用户

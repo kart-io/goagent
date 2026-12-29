@@ -12,7 +12,7 @@
 | `tools-sub-17` | API 工具实例自带 cookie jar，甲会话的登录态会随乙会话的请求发出 | 工具的客户端不保存 cookie | `tools/http/api_tool.go` |
 | `builder-contextpolicy-03` | 只凭正文识别卸载引用，工具返回伪造引用即可劫持别名或令最后一次请求失败 | 引用用带外 `llm.Kind` 标识 | `llm/client.go`、`builder/contextpolicy/offload.go` |
 | `builder-r2-01` | 工具内用 `child.Start` 运行的子 Agent 继承父会话历史 | `Handle` 每轮都绑定自己的历史，首轮为空 | `builder/handle.go` |
-| `builder-r2-03` | 嵌套 Agent 沿用父 Agent 自动生成的结果作用域，结果不释放或互相冲突 | 自动生成的作用域不外传给嵌套 Agent | `builder/offload.go` |
+| `builder-r2-03` | 嵌套 Agent 沿用父 Agent 自动生成的结果作用域，结果不释放或互相冲突 | 非持久执行的临时作用域不外传给嵌套 Agent；持久执行键照旧沿用，否则宿主按运行键释放时会漏掉子 Agent 的证据 | `builder/offload.go` |
 | `multiagent-r2-01` | 交接成员沿用父会话 ID，共用会话日志、记忆、授权与缓存 | 每次委派绑定独立的默认会话 | 见第 3 节 |
 | `management-01` | 分叉命令重试时在会话锁上无限等待，整个 worker 停住 | 源会话忙时直接返回；取锁限时 | `management/session.go` |
 
@@ -22,7 +22,7 @@
 |---|---|---|
 | `llm.Message.Kind` | 不发给模型，不计入请求摘要；会话日志与 PreStep 日志单独保存并还原 | 带外标识在恢复与续接后仍有效 |
 | `historyKey` | 只有 `builder/tool_events.go` 读取；`runEvents` 载入会话日志时会覆盖它 | 首轮写空历史没有其他影响 |
-| `ResultScope` | 宿主可用 `WithResultScope` 指定，也可由 Builder 生成 | 须区分两者：宿主指定的继续沿用 |
+| `ResultScope` | 宿主可用 `WithResultScope` 指定，也可由 Builder 生成 | 须区分两者：由宿主释放的（宿主指定的作用域、持久执行键）继续沿用 |
 | 会话 ID | 审批授权、工具缓存、结果落盘、A2A `contextId`、`Observed`、`Checkpointed`、记忆、会话日志、观测事件共用 | 只改日志 ID 会让工具与日志不一致，须整体切换 |
 | `execution.Scope.Bind` | ctx 会话与 Scope 不同即报错 | 成员自建 Scope 时，委派的默认会话不算冲突 |
 | 记忆粘滞 | 会话读过共享记忆后，模型不得改写长期记忆 | 换会话 ID 会绕过它，须同时检查父会话 |
@@ -34,7 +34,7 @@
 - `HandoffTools` 在 `IsolateMember` 之前绑定派生会话 ID。持久运行由执行键与成员名算出，恢复后不变；非持久运行每次新建。
 - 派生 ID 只是默认值。优先级：成员的 `Identity.SessionID` 或成员 Scope 的会话 ID → `IsolateEnv` 中宿主绑定的 ID → 派生 ID。
 - 成员开始执行时确定会话 ID，工具、日志与缓存都看到同一个值。
-- ctx 同时保存父会话链：记忆粘滞检查链上所有会话；`Checkpointed` 使用根会话。
+- ctx 同时保存父会话链：记忆粘滞检查链上所有会话；结果写入成员的轮次绑定（`TurnMemory.SharedParent`），供脱离 ctx 的后台抽取判定；`Checkpointed` 使用根会话。
 - 图节点的 `IsolateMember` 不变。
 
 ## 4. 风险
@@ -55,3 +55,9 @@
 ## 5. 文档同步
 
 `tools/policy/README(_CN).md`、`tools/http` 说明、`builder/contextpolicy/README(_CN).md`、`builder/README(_CN).md`、`harness/env/README.md`、`docs/guides/` 下的 `MULTI_AGENT_PATTERNS`、`COMPOSABLE_ORCHESTRATION`、`CONTEXT_POLICY`（均双语）、`CHANGELOG.md`。
+
+另有 `memory/README.md` 与 `docs/guides/MEMORY_RUNTIME(_CN).md`（委派沿用共享记忆限制）。
+
+## 6. 验证
+
+分支 `fix/isolation`，每条一个提交（`builder-r2-01` 与 `builder-r2-03` 合为一个）。全量 `go test -race ./...` 82 个包通过，`golangci-lint` 0 问题，导入分层、格式、API 兼容检查通过。未用真实 A2A 服务验证 `contextId` 的变化。
