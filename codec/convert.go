@@ -23,24 +23,27 @@ func Convert(in, out any) error {
 }
 
 // dropDashKey 在 map 解到含 json:"-" 字段的结构体前去掉键 "-"：mapstructure 把标签 "-" 当作字段名。
+// 与 mapstructure 一样接受指向 map 的指针和 map[any]any。
 func dropDashKey(from, to reflect.Value) (any, error) {
-	if from.Kind() != reflect.Map || from.Type().Key().Kind() != reflect.String || !from.MapIndex(reflect.ValueOf("-").Convert(from.Type().Key())).IsValid() {
+	in := indirect(from)
+	if in.Kind() != reflect.Map || to.Kind() != reflect.Struct || !hasDashField(to.Type()) {
 		return from.Interface(), nil
 	}
-	target := to.Type()
-	for target.Kind() == reflect.Pointer {
-		target = target.Elem()
-	}
-	if target.Kind() != reflect.Struct || !hasDashField(target) {
-		return from.Interface(), nil
-	}
-	kept := reflect.MakeMapWithSize(from.Type(), from.Len())
-	for iter := from.MapRange(); iter.Next(); {
-		if iter.Key().String() != "-" {
+	kept := reflect.MakeMapWithSize(in.Type(), in.Len())
+	for iter := in.MapRange(); iter.Next(); {
+		if key := indirect(iter.Key()); key.Kind() != reflect.String || key.String() != "-" {
 			kept.SetMapIndex(iter.Key(), iter.Value())
 		}
 	}
 	return kept.Interface(), nil
+}
+
+// indirect 取指针与接口最终指向的值；空指针、空接口返回零 Value。
+func indirect(v reflect.Value) reflect.Value {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		v = v.Elem()
+	}
+	return v
 }
 
 func hasDashField(t reflect.Type) bool {
