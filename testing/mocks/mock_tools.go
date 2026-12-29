@@ -200,25 +200,27 @@ func NewMockToolExecutor() *MockToolExecutor {
 // ExecuteParallel executes tools in parallel
 func (e *MockToolExecutor) ExecuteParallel(ctx context.Context, toolList []interfaces.Tool, inputs []map[string]interface{}) ([]interface{}, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	e.executeCalls++
 	e.lastTools = toolList
 	e.lastInputs = inputs
+	shouldError, message := e.shouldError, e.errorMessage
+	executeFunc, parallelResults := e.executeFunc, e.parallelResults
+	e.mu.Unlock()
 
-	if e.shouldError {
-		return nil, fmt.Errorf("%s", e.errorMessage)
+	if shouldError {
+		return nil, fmt.Errorf("%s", message)
 	}
 
-	if e.executeFunc != nil {
-		return e.executeFunc(ctx, toolList, inputs)
+	// 回调可能读取调用次数，不得在持锁时调用。
+	if executeFunc != nil {
+		return executeFunc(ctx, toolList, inputs)
 	}
 
 	// Return mock results
 	results := make([]interface{}, len(toolList))
 	for i := range toolList {
-		if i < len(e.parallelResults) {
-			results[i] = e.parallelResults[i]
+		if i < len(parallelResults) {
+			results[i] = parallelResults[i]
 		} else {
 			results[i] = fmt.Sprintf("Result from %s", toolList[i].Name())
 		}
