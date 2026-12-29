@@ -263,7 +263,8 @@ func MustFromContext(ctx context.Context) *Scope {
 
 // Bind binds the root execution key; graphs and agents still derive their own
 // durable keys. With a valid Principal it also binds the identity and authority;
-// if ctx already carries a binding, the Scope's must be within it. The returned cancel only cancels the derived context and does
+// if ctx already carries a binding, the Scope's must be within it. A configured
+// Observer, Tracer or UsageHook replaces the one bound to ctx. The returned cancel only cancels the derived context and does
 // not close the host's journal or observation resources.
 func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if s == nil || !s.valid {
@@ -308,12 +309,15 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	ctx = context.WithValue(ctx, scopeKey{}, s)
 	ctx = execscope.With(execscope.ClaimSession(ctx, s.config.SessionID), s)
 	ctx = observe.WithRunID(ctx, s.config.RunID)
-	// 若外层 ctx 已单独绑定 Observer/Tracer，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
+	// 若外层 ctx 已单独绑定 Observer/Tracer/UsageHook，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
 	if s.config.Observer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithObserver(ctx, s.config.Observer)
 	}
 	if s.config.Tracer != nil && observe.Enabled(ctx) {
 		ctx = observe.WithTracer(ctx, s.config.Tracer)
+	}
+	if s.config.UsageHook != nil {
+		ctx = budget.WithUsageHook(ctx, s.config.UsageHook)
 	}
 	if s.config.Logger != nil {
 		ctx = observe.AddLogObserver(ctx, s.config.Logger)

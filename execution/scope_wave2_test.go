@@ -181,6 +181,39 @@ func TestScopeUsageHookSingleCarrierAndExplicitClear(t *testing.T) {
 	_ = seen
 }
 
+// 外层 ctx 已绑定或清除用量钩子时，Scope 显式配置的钩子生效，与 Observer 一致；未配置时继续沿用外层。
+func TestScopeUsageHookOverridesOuterBinding(t *testing.T) {
+	outer, inner := 0, 0
+	outerHook := func(context.Context, budget.UsageEvent) { outer++ }
+	innerHook := func(context.Context, budget.UsageEvent) { inner++ }
+	for _, tt := range []struct {
+		name                 string
+		ctx                  context.Context
+		hook                 budget.UsageHook
+		wantOuter, wantInner int
+	}{
+		{"外层未绑定", t.Context(), innerHook, 0, 1},
+		{"外层已绑定", budget.WithUsageHook(t.Context(), outerHook), innerHook, 0, 1},
+		{"外层已清除", budget.WithUsageHook(t.Context(), nil), innerHook, 0, 1},
+		{"Scope 未配置", budget.WithUsageHook(t.Context(), outerHook), nil, 1, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			outer, inner = 0, 0
+			scope, err := execution.NewScope(execution.Config{RunID: "订单-1", UsageHook: tt.hook})
+			require.NoError(t, err)
+			ctx, cancel, err := scope.Bind(tt.ctx)
+			require.NoError(t, err)
+			defer cancel()
+			client := mocks.NewScriptedClient(mocks.TextReply("已查到", "stop"))
+			agent, err := builder.Build(ctx, builder.Spec{Loop: builder.LoopConfig{Unbounded: true}, Client: client})
+			require.NoError(t, err)
+			_, err = agent.AsRunnable().Invoke(ctx, "查询订单")
+			require.NoError(t, err)
+			require.Equal(t, []int{tt.wantOuter, tt.wantInner}, []int{outer, inner})
+		})
+	}
+}
+
 // SessionLog 冲突与其他配置错误须一次报出，宿主不必逐个修了再试。
 func TestBuildReportsSessionLogConflictWithOtherErrors(t *testing.T) {
 	scope, err := execution.NewScope(execution.Config{RunID: "run-conflict", SessionLog: session.NewMemoryStore()})
