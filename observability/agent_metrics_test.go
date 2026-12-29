@@ -6,8 +6,56 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
+
+// newCollectedMetrics 安装可读取的全局 MeterProvider；返回的函数按名字取已记录的指标。
+func newCollectedMetrics(t *testing.T) (*AgentMetrics, func(name string) metricdata.Aggregation) {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(metricnoop.NewMeterProvider()) })
+	provider, err := NewTelemetryProvider(&TelemetryConfig{ServiceName: "订单服务"})
+	require.NoError(t, err)
+	metrics, err := NewAgentMetrics(provider, "客服")
+	require.NoError(t, err)
+	return metrics, func(name string) metricdata.Aggregation {
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		for _, scope := range rm.ScopeMetrics {
+			for _, m := range scope.Metrics {
+				if m.Name == name {
+					return m.Data
+				}
+			}
+		}
+		t.Fatalf("没有指标 %s", name)
+		return nil
+	}
+}
+
+func TestAgentMetrics_DurationBucketsDistinguishSeconds(t *testing.T) {
+	metrics, collect := newCollectedMetrics(t)
+	for _, seconds := range []float64{0.01, 0.1, 0.5, 1, 2, 4.9} {
+		metrics.RecordRequest(context.Background(), seconds, true)
+		metrics.RecordToolCall(context.Background(), "查询订单", seconds, true)
+	}
+	for _, name := range []string{"agent.request.duration", "agent.tool.duration"} {
+		points := collect(name).(metricdata.Histogram[float64]).DataPoints
+		require.Len(t, points, 1)
+		used := 0
+		for _, n := range points[0].BucketCounts {
+			if n > 0 {
+				used++
+			}
+		}
+		require.Equal(t, 6, used, "%s 的 6 个时长应落入不同的桶", name)
+	}
+}
 
 func TestNewAgentMetrics(t *testing.T) {
 	provider, err := NewTelemetryProvider(&TelemetryConfig{

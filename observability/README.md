@@ -76,6 +76,8 @@ metrics.IncrementActiveAgents(ctx, 1)
 
 另有 `RecordAgentExecution`、`RecordToolCall`、`RecordChainExecution`、`RecordError`。
 
+两个耗时直方图以秒为单位，桶边界为 0.01 到 120 秒，宿主可用 MeterProvider 的 View 覆盖。
+
 ## 包级追踪与分布式传播
 
 ```go

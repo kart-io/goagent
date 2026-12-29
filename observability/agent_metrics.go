@@ -68,6 +68,7 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 		"agent.request.duration",
 		metric.WithDescription("Agent request duration"),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(durationBuckets...), // SDK 默认桶按毫秒划分
 	)
 	if err != nil {
 		return nil, err
@@ -77,6 +78,7 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 		"agent.tool.duration",
 		metric.WithDescription("Tool call duration"),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(durationBuckets...), // SDK 默认桶按毫秒划分
 	)
 	if err != nil {
 		return nil, err
