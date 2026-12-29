@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -217,6 +218,79 @@ func TestGraphRewoundPurgeAndPrune(t *testing.T) {
 	edges, err = graphOf(m).Edges(ctx, []string{"u"})
 	require.NoError(t, err)
 	require.Empty(t, edges)
+}
+
+// 连续取代的记录与关系，一次退回多轮与逐轮退回结果相同：最早的一条恢复；最终取代者没有退回时不恢复。
+func TestRewoundRestoresThroughChain(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	validFacts := func(t *testing.T, m *Memory, ctx context.Context) []string {
+		t.Helper()
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		var facts []string
+		for _, e := range edges {
+			if e.Valid() {
+				facts = append(facts, e.Fact)
+			}
+		}
+		return facts
+	}
+	for _, steps := range [][]int{{2, 1}, {1}} {
+		t.Run(fmt.Sprintf("关系退回到第%v轮", steps), func(t *testing.T) {
+			m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "杭州": relation("杭州"), "北京": relation("北京")})
+			ctx := WithNamespace(context.Background(), "u")
+			var ends []int64
+			for i, city := range []string{"上海", "杭州", "北京"} {
+				runTurn(t, m, sessions, fmt.Sprintf("s/%d", i+1), "我住在"+city)
+				events, err := sessions.Read(ctx, "s", 0)
+				require.NoError(t, err)
+				ends = append(ends, session.LastSeq(events))
+				*now = now.Add(time.Hour)
+			}
+			require.Equal(t, []string{"用户住在北京"}, validFacts(t, m, ctx))
+			for _, n := range steps {
+				require.NoError(t, m.Rewound(ctx, "s", ends[n-1]))
+			}
+			require.Equal(t, []string{"用户住在上海"}, validFacts(t, m, ctx))
+		})
+	}
+
+	records := []struct {
+		name  string
+		last  string // 最后一条取代者所在的会话
+		steps []int64
+		valid []string
+	}{
+		{"逐轮退回", "s", []int64{6, 3}, []string{"a"}},
+		{"一次退回", "s", []int64{3}, []string{"a"}},
+		{"最终取代者在别的会话", "t", []int64{3}, []string{"c"}},
+	}
+	for _, tt := range records {
+		t.Run("记录"+tt.name, func(t *testing.T) {
+			m := newMemory(t, Config{})
+			ctx := WithNamespace(context.Background(), "u")
+			for _, x := range []struct {
+				id, text, old, session string
+				seq                    int64
+			}{{"a", "用户住在上海", "", "s", 1}, {"b", "用户住在杭州", "a", "s", 5}, {"c", "用户住在北京", "b", tt.last, 9}} {
+				_, err := m.remember(ctx, Record{ID: x.id, Content: x.text, Importance: 0.5, Sources: []Source{{Session: x.session, From: x.seq, To: x.seq}}}, "", x.old)
+				require.NoError(t, err)
+			}
+			for _, to := range tt.steps {
+				require.NoError(t, m.Rewound(ctx, "s", to))
+			}
+			var valid []string
+			for id, r := range stateOf(t, m).Records {
+				if r.Valid() {
+					valid = append(valid, id)
+				}
+			}
+			require.Equal(t, tt.valid, valid)
+		})
+	}
 }
 
 // nameEmbedder 给指定名称固定向量，其余文本取同一默认向量，用来模拟"Acme"与"爱克米"这类翻译名称的向量相近。

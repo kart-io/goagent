@@ -773,7 +773,7 @@ func forget(t *tx, r Record, at time.Time) {
 }
 
 // Rewound 使任一来源轮次在会话 sessionID 中有消息位于序号 to 之后（被遮蔽）的有效记录失效（rewound），删除这些轮次产生的关系派生与实体名称来源，
-// 并恢复只被它们取代的旧记录与旧关系：退回的轮次不再留下记忆，也不会带走更早轮次的事实。被遗忘的记录不动；取代者是被遗忘而不是被退回的，不恢复。
+// 并恢复只被它们取代的旧记录与旧关系（连续取代时沿取代关系看最终的取代者）：退回的轮次不再留下记忆，也不会带走更早轮次的事实。被遗忘的记录不动；取代者是被遗忘而不是被退回的，不恢复。
 // 同时写回退标记，丢弃本会话中含被遮蔽消息的待处理任务（计入 DroppedJobs），并为被 to 切开的轮次补登可见部分 [From, to] 的抽取任务。
 // 恢复的对象经过级联重算核对（设计 docs/design/MEMORY_G2_DERIVATION.md 第 4、5 节）。一次提交，即使没有其他变化也提交；宿主在 session.Rewind 之后调用。
 func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error {
@@ -789,10 +789,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 	_, err = m.mutate(ctx, ns, "", func(t *tx) error {
 		gone, restored, c, scope, dropped = nil, nil, cascaded{}, t.scope, 0
 		// 在任何删除之前记下有效的关系：删除派生后，替代者可能已不再有效。
-		before := map[string]bool{}
-		for id, e := range t.Edges.m {
-			before[id] = e.Valid()
-		}
+		before := maps.Clone(t.Edges.m)
 		patch := cutTurns(t, sessionID, to, now)
 		mk := rewindMarker{Session: sessionID, To: to, Seq: t.nextSeq(), At: now}
 		t.Markers.Put(mk.key(), mk)
@@ -819,7 +816,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 			if r.InvalidReason != ReasonSuperseded || erased(r) || rewound(r.Sources, sessionID, to) {
 				continue
 			}
-			if by, ok := t.Records.Get(r.SupersededBy); ok && by.InvalidReason == ReasonRewound {
+			if replacementRewound(t, r.SupersededBy, sessionID, to) {
 				r.InvalidAt, r.InvalidReason, r.SupersededBy = time.Time{}, "", ""
 				r.Revision++
 				t.Records.Put(id, r)
@@ -837,10 +834,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 		}
 		for _, id := range t.Edges.Keys() {
 			e := t.Edges.m[id]
-			if e.InvalidReason != ReasonSuperseded || !before[e.SupersededBy] {
-				continue
-			}
-			if by, ok := t.Edges.m[e.SupersededBy]; ok && by.Valid() {
+			if e.InvalidReason != ReasonSuperseded || !edgeReplacementLost(t, before, e.SupersededBy) {
 				continue
 			}
 			if triple := [3]string{e.Subject, e.Predicate, e.Object}; !valid[triple] {
@@ -883,6 +877,41 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 		vecs = append(vecs, vec)
 	}
 	return errors.Join(append(errs, m.writeIndex(ctx, ns, scope, recordSpace, keysOf(restored), vecs))...)
+}
+
+// replacementRewound 报告取代者 id 是否已因回退失效。取代者自己又被取代、且来源同样在这次被退回时，沿取代关系看最终的取代者：
+// 一次退回多轮与逐轮退回结果相同。
+func replacementRewound(t *tx, id, sessionID string, to int64) bool {
+	for seen := map[string]bool{}; !seen[id]; {
+		seen[id] = true
+		by, ok := t.Records.m[id]
+		if !ok || by.InvalidReason != ReasonSuperseded {
+			return ok && by.InvalidReason == ReasonRewound
+		}
+		if !rewound(by.Sources, sessionID, to) {
+			return false
+		}
+		id = by.SupersededBy
+	}
+	return false
+}
+
+// edgeReplacementLost 报告取代关系 id 是否在本次回退中失效；before 是回退之前的关系。
+// 取代者自己又被取代、且在本次回退中删除时，沿 before 里的取代关系看最终的取代者。
+func edgeReplacementLost(t *tx, before map[string]Edge, id string) bool {
+	for seen := map[string]bool{}; !seen[id]; {
+		seen[id] = true
+		was, ok := before[id]
+		now, exists := t.Edges.m[id]
+		if !ok || was.Valid() {
+			return ok && !(exists && now.Valid())
+		}
+		if was.InvalidReason != ReasonSuperseded || exists {
+			return false
+		}
+		id = was.SupersededBy
+	}
+	return false
 }
 
 // dropRewoundOrigins 删除来源轮次被退回的关系派生与实体名称来源，返回涉及的实体；之后的级联据此重算。
