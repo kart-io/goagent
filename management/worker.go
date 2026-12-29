@@ -1064,6 +1064,10 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			runErr = e
 		}
 	}
+	// 执行后进入 attention 时以本次结果为准：没有未决操作也要覆盖上一次的列表。
+	if result.Outcome == "attention" && result.Operations == nil {
+		result.Operations = []durable.OperationRef{}
+	}
 }
 
 // cleanup 执行宿主清理并上报失败；panic 与返回错误同样处理，不改变已经得到的任务结果。

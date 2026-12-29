@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 	mg "github.com/kart-io/goagent/management"
 	mt "github.com/kart-io/goagent/management/internal/managementtest"
@@ -270,4 +271,26 @@ func TestOutcomeSaveRetriesTransientFailure(t *testing.T) {
 	cur := waitSettled(t, f, task.ID)
 	require.Equal(t, mg.Succeeded, cur.State, "一次写失败不能丢掉已完成的结果：%s", cur.ErrorKind)
 	require.JSONEq(t, `{"订单":"已退款"}`, string(cur.Result))
+}
+
+// 任务第二次停在 attention 且没有未决操作时，不能继续展示上一次的操作列表。
+func TestAttentionReplacesPreviousOperations(t *testing.T) {
+	ctx := context.Background()
+	f := mt.NewFixture(t)
+	se := f.ReadySession(t)
+	var runs atomic.Int32
+	f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+		runs.Add(1)
+		return mg.RunResult{}, durable.ErrOperationAttention // 模型请求中断，没有可核对的操作
+	}
+	task, err := submit(t, f, se, "付款", nil)
+	require.NoError(t, err)
+	task.Operations = []durable.OperationRef{{ParentKey: "付款", ID: "tool/pay"}}
+	task.Revision++
+	require.NoError(t, f.Store.Put(ctx, "tasks", task))
+	f.StartWorker(t)
+	cur := waitSettled(t, f, task.ID)
+	require.Equal(t, mg.Attention, cur.State)
+	require.Equal(t, int32(1), runs.Load())
+	require.Empty(t, cur.Operations)
 }
