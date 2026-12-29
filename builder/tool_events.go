@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/logging"
 	"github.com/kart-io/goagent/core/middleware"
 	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -377,8 +378,14 @@ func (a *ConfigurableAgent) runToolEvents(ctx context.Context, request *middlewa
 	ctx, release := a.offloadScope(ctx)
 	if release != nil {
 		defer func() {
-			if e := release(ctx); e != nil {
-				response, err = nil, errors.Join(err, e)
+			e := release(ctx)
+			switch {
+			case e == nil:
+			case err != nil:
+				err = errors.Join(err, e)
+			default:
+				// 本轮已经完成并记入会话日志，清理失败不能把答案变成错误，否则宿主会重跑已完成的一轮。
+				logging.OrDefault(a.config.Logger).WarnContext(ctx, "释放外置结果的临时作用域失败", "error", e)
 			}
 		}()
 	}

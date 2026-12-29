@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -313,4 +314,30 @@ func TestIdentifiedPreStepIntent(t *testing.T) {
 		HookRule[PreStepHook]{Spec: testSpec("noop", ""), Hook: noop},
 	)
 	require.ErrorContains(t, err, "intent")
+}
+
+type badReleaseStore struct{ contextpolicy.ResultStore }
+
+func (badReleaseStore) Release(context.Context, string) error { return errors.New("清理失败") }
+
+// 临时作用域释放失败不丢弃已完成的答案；执行本身失败时两个错误都保留。
+func TestOffloadReleaseFailureKeepsAnswer(t *testing.T) {
+	run := func(reply []*llm.StreamChunk) (*AgentOutput, []session.Event, error) {
+		log := session.NewMemoryStore()
+		offload := newOffload(t, contextpolicy.OffloadConfig{Store: badReleaseStore{contextpolicy.NewMemoryStore()}, MaxToolResultRunes: 3})
+		a, err := Build(context.Background(), allowBare(Spec{Client: nativeModel(reply), Tools: []interfaces.Tool{offload}, Identity: IdentityConfig{SessionID: "s"}, Loop: LoopConfig{MaxIterations: 2}, Context: ContextConfig{SessionLog: log, Offloads: []*contextpolicy.Offload{offload}}}))
+		require.NoError(t, err)
+		out, err := a.AsRunnable().Invoke(context.Background(), "订单到哪了")
+		events, e := log.Read(context.Background(), "s", 0)
+		require.NoError(t, e)
+		return out, events, err
+	}
+	out, events, err := run(finalAnswer("订单已签收"))
+	require.NoError(t, err)
+	require.Equal(t, "订单已签收", out.Result)
+	require.Equal(t, constants.SessionEventTurnEnd, events[len(events)-1].Type)
+
+	_, _, err = run([]*llm.StreamChunk{{Error: errors.New("模型失败")}})
+	require.ErrorContains(t, err, "模型失败")
+	require.ErrorContains(t, err, "清理失败")
 }
