@@ -51,7 +51,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 - List 返回独立副本。Close 可重复调用，之后仍可 List 查看元数据，但 Load/ReadReference 返回 `fs.ErrClosed`。未知技能支持 `errors.Is(err, fs.ErrNotExist)`。
 - Source 是发现时的 SKILL.md 路径，仅用于追踪，不能用它重新打开文件代替 Catalog 的受限读取。
 
-元数据和正文是发现时的快照，资源列表和资源内容按需读取。`Version` 来自作者声明的
+元数据和正文是发现时的快照，`ReadReference` 读取 `SKILL.md` 也返回发现时的原文；资源列表和资源内容按需读取。`Version` 来自作者声明的
 `metadata.version`，`Digest` 是原始 SKILL.md 全文的 SHA-256，包含 frontmatter、BOM 与换行差异。
 摘要不包含资源文件，不代表整包签名或不可变版本。需要整包一致性时，宿主应提供不可变目录或另行校验资源；
 需要更新正文时应重新 Discover 并在旧使用者结束后关闭旧 Catalog。

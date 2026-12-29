@@ -2,7 +2,9 @@ package skills_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -220,4 +222,22 @@ func TestDiscoverRejectsDanglingManifestLink(t *testing.T) {
 
 	require.NoError(t, os.Remove(filepath.Join(dir, skills.ManifestFile)))
 	require.Equal(t, "旧版发布流程", discover(t, a, b).List()[0].Description, "确实没有 SKILL.md 的目录仍被跳过")
+}
+
+// SKILL.md 与 Load、Digest 同属发现时的快照，磁盘上的新版本须重新发现才生效。
+func TestReadReferenceServesManifestFromSnapshot(t *testing.T) {
+	base := t.TempDir()
+	dir := writeSkill(t, base, "refund", "退款", "旧流程")
+	want, err := os.ReadFile(filepath.Join(dir, skills.ManifestFile))
+	require.NoError(t, err)
+	c := discover(t, openRoot(t, base))
+	writeSkill(t, base, "refund", "退款", "新流程")
+
+	for _, file := range []string{"SKILL.md", "./SKILL.md"} {
+		data, err := c.ReadReference(context.Background(), "refund", file)
+		require.NoError(t, err)
+		require.Equal(t, string(want), string(data))
+		require.Equal(t, c.List()[0].Digest, fmt.Sprintf("%x", sha256.Sum256(data)))
+		clear(data)
+	}
 }

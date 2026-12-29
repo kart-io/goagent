@@ -113,8 +113,9 @@ func (o DiscoverOptions) resolve() (l limits, err error) {
 var errNoSkill = agenterrors.New(agenterrors.KindNotFound, "no SKILL.md")
 
 type entry struct {
-	skill Skill
-	src   source
+	skill    Skill
+	manifest string // 发现时的 SKILL.md 原文，与 Digest 对应
+	src      source
 }
 
 // state is shared by a Catalog and the subsets derived from it by Select, so
@@ -187,7 +188,7 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 			if !child.IsDir() {
 				continue
 			}
-			s, dir, err := discoverSkill(parent, child.Name(), l, &totalLeft)
+			s, manifest, dir, err := discoverSkill(parent, child.Name(), l, &totalLeft)
 			if errors.Is(err, errNoSkill) {
 				continue
 			}
@@ -200,7 +201,7 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 				}
 				continue
 			}
-			c.entries[s.Metadata.Name] = entry{skill: s, src: dir}
+			c.entries[s.Metadata.Name] = entry{skill: s, manifest: manifest, src: dir}
 			c.order = append(c.order, s.Metadata.Name)
 			if len(c.order) > constants.SkillMaxCount {
 				return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill count limit exceeded")
@@ -213,13 +214,13 @@ func discoverSources(ctx context.Context, opts DiscoverOptions, srcs ...source) 
 	return c, nil
 }
 
-func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Skill, src source, err error) {
+func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Skill, manifest string, src source, err error) {
 	src, err = parent.openChild(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Skill{}, nil, errNoSkill // 列出目录之后被删除
+		return Skill{}, "", nil, errNoSkill // 列出目录之后被删除
 	}
 	if err != nil {
-		return Skill{}, nil, err
+		return Skill{}, "", nil, err
 	}
 	defer func() {
 		if err != nil {
@@ -231,23 +232,23 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 	if errors.Is(err, fs.ErrNotExist) {
 		// 悬空链接同样报不存在，按没有 SKILL.md 跳过会让后面来源的同名技能顶替它。
 		if _, lerr := src.lstat(ManifestFile); errors.Is(lerr, fs.ErrNotExist) {
-			return Skill{}, src, errNoSkill
+			return Skill{}, "", src, errNoSkill
 		}
-		return Skill{}, src, fmt.Errorf("skill %s is listed but cannot be read: %w", parent.sourcePath(name), err)
+		return Skill{}, "", src, fmt.Errorf("skill %s is listed but cannot be read: %w", parent.sourcePath(name), err)
 	}
 	if err != nil {
-		return Skill{}, src, err
+		return Skill{}, "", src, err
 	}
 	*totalLeft -= int64(len(data))
 	s, err = parse(data, l.docBytes, l.description)
 	if err != nil {
-		return Skill{}, src, fmt.Errorf("skill %s: %w", parent.sourcePath(name), err)
+		return Skill{}, "", src, fmt.Errorf("skill %s: %w", parent.sourcePath(name), err)
 	}
 	if s.Metadata.Name != name {
-		return Skill{}, src, agenterrors.Newf(agenterrors.KindInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
+		return Skill{}, "", src, agenterrors.Newf(agenterrors.KindInvalidInput, "skill name %q 与目录名 %q 不一致", s.Metadata.Name, name)
 	}
 	s.Metadata.Source = parent.sourcePath(name)
-	return s, src, nil
+	return s, string(data), src, nil
 }
 
 // Select returns a Catalog containing only the named skills, in the parent's
@@ -315,6 +316,7 @@ func (c *Catalog) Load(ctx context.Context, name string) (Skill, error) {
 // ReadReference 读取技能根目录内的普通文件，返回原始字节，不执行脚本。
 // file 使用斜线相对路径（允许 . 和重复分隔符，无 ..、绝对路径或反斜线）；内部相对
 // 符号链接允许，越界链接由 os.Root 拒绝。资源大小限制见 constants。
+// SKILL.md 返回发现时的原文，与 Load 的正文和 Digest 一致。
 func (c *Catalog) ReadReference(ctx context.Context, name, file string) ([]byte, error) {
 	c.st.mu.RLock()
 	defer c.st.mu.RUnlock()
@@ -335,6 +337,9 @@ func (c *Catalog) ReadReference(ctx context.Context, name, file string) ([]byte,
 	clean := path.Clean(file)
 	if !valid || clean == "." || !fs.ValidPath(clean) || !filepath.IsLocal(filepath.FromSlash(clean)) {
 		return nil, &fs.PathError{Op: "read skill reference", Path: file, Err: fs.ErrInvalid}
+	}
+	if clean == ManifestFile {
+		return []byte(e.manifest), nil
 	}
 	data, err := e.src.readFile(clean, c.limits.refBytes)
 	if err != nil {

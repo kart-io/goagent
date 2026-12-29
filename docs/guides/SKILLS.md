@@ -51,7 +51,7 @@ After passing the YAML type and budget checks above, unknown extension fields ar
 - List returns independent copies. Close can be called repeatedly; afterwards List still shows metadata, but Load/ReadReference return `fs.ErrClosed`. Unknown skills support `errors.Is(err, fs.ErrNotExist)`.
 - Source is the SKILL.md path at discovery time and is only for tracing; it must not be used to reopen the file instead of the Catalog's restricted reads.
 
-Metadata and body are snapshots taken at discovery time; the resource list and resource contents are read on demand. `Version` comes from the author-declared
+Metadata and body are snapshots taken at discovery time, and `ReadReference` of `SKILL.md` also returns the text seen at discovery; the resource list and resource contents are read on demand. `Version` comes from the author-declared
 `metadata.version`, and `Digest` is the SHA-256 of the full raw SKILL.md, including frontmatter, BOM, and line-ending differences.
 The digest does not cover resource files and does not represent a whole-package signature or an immutable version. When whole-package consistency is needed, the host should provide an immutable directory or verify resources separately;
 to update the body, Discover again and close the old Catalog after its existing users finish.
