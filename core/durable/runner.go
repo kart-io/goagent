@@ -62,7 +62,9 @@ type Snapshot struct {
 //     exits, the lock must be released within bounded time.
 //   - Save is called only while the caller holds the lock for that ID, and may
 //     also be called with a WithoutCancel ctx after the Lock ctx is canceled.
-//     Save is atomic and durable and stores every Snapshot field verbatim. When
+//     Save is atomic and durable and stores every Snapshot field verbatim: in
+//     Data only insignificant whitespace may change, not key order or number
+//     text, because operation intents are hashed over these bytes. When
 //     the holder has lost the lock, the implementation may refuse the write and
 //     return ErrLeaseLost.
 //   - Load needs no lock and reads the complete snapshot of the most recent
@@ -214,7 +216,10 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if !json.Valid(initial) {
 			return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "initial data must be valid JSON")
 		}
-		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: append(json.RawMessage(nil), initial...)}
+		if initial, err = storedForm(initial); err != nil {
+			return nil, err
+		}
+		snapshot = &Snapshot{Version: r.Version, Plan: plan, RunID: id, Data: initial}
 		stampSnapshotTrace(ctx, snapshot)
 		if err = r.Store.Save(ctx, id, snapshot); err != nil {
 			return nil, err
@@ -274,8 +279,11 @@ func (r *Runner) Run(ctx context.Context, id string, initial json.RawMessage, ap
 		if !json.Valid(output) {
 			return snapshot, agentErrors.Newf(agentErrors.KindInternal, "step %s returned invalid JSON", step.Name)
 		}
+		if output, e = storedForm(output); e != nil {
+			return snapshot, e
+		}
 		next := *snapshot
-		next.Data = append(json.RawMessage(nil), output...)
+		next.Data = output
 		next.Next++
 		next.Key = ""
 		next.Approved = false

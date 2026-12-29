@@ -490,6 +490,9 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		value = json.RawMessage(`null`)
 		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON"))
 	}
+	if value, err = storedForm(value); err != nil {
+		value, callErr = json.RawMessage(`null`), errors.Join(callErr, err)
+	}
 	next := *record
 	next.Value, next.Status, next.FailureKind = value, "completed", ""
 	next.Taints = rec.Labels()
@@ -630,8 +633,17 @@ func reconcileOperation(ctx context.Context, reconcile func(context.Context) (js
 		if !json.Valid(value) {
 			return nil, false, agentErrors.Newf(agentErrors.KindInternal, "reconciled output is not JSON")
 		}
+		if value, err = storedForm(value); err != nil {
+			return nil, false, err
+		}
 	}
 	return value, found, err
+}
+
+// storedForm 返回 raw 的副本，字节与落盘后读回的一致（压缩空白、转义 <>&，键序与数字写法不变）。
+// 首次执行与恢复须看到相同字节，否则以它为输入的操作会因意图摘要不同而无法回放。
+func storedForm(raw json.RawMessage) (json.RawMessage, error) {
+	return json.Marshal(raw)
 }
 
 func invokeOperation(ctx context.Context, run func(context.Context) (json.RawMessage, error)) (value json.RawMessage, err error) {
