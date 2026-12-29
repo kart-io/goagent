@@ -371,3 +371,53 @@ func TestDispatcherRecoversInterruptedInvalidWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, msgOf(t, out), "/结论")
 }
+
+// lostStore 让前 left 次提交以 err 失败，模拟运行锁失效。
+type lostStore struct {
+	*durable.FileStore
+	err  error
+	left *int
+}
+
+type lostScope struct {
+	durable.Store
+	p lostStore
+}
+
+func (s lostStore) Scope(name string) durable.Store { return lostScope{s.FileStore.Scope(name), s} }
+
+func (s lostScope) SaveAll(ctx context.Context, writes ...durable.Write) error {
+	if *s.p.left > 0 {
+		*s.p.left--
+		return s.p.err
+	}
+	return s.Store.SaveAll(ctx, writes...)
+}
+
+// 锁失效时本进程已无权继续，写成拒绝结果会被日志固定下来，接手的进程恢复后条目永远缺失。
+func TestLostFencingIsNotRejection(t *testing.T) {
+	for name, lost := range map[string]error{"租约丢失": durable.ErrLeaseLost, "作用域已删除": durable.ErrScopeRemoved} {
+		t.Run(name, func(t *testing.T) {
+			journal, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			fs, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			left := 1
+			sp, err := taskspace.New(lostStore{fs, lost, &left}, taskspace.Config{})
+			require.NoError(t, err)
+			ctx := taskCtx(durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), journal))
+			reg := tools.NewRegistry()
+			require.NoError(t, reg.Register(tstools.WriteTool(sp)))
+			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+			require.NoError(t, err)
+
+			req := tools.ToolRequest{Name: constants.ToolWorkspaceWrite, Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"class": "note", "key": "结论", "body": "先核对库存"}}}
+			_, err = d.Invoke(ctx, req)
+			require.ErrorIs(t, err, lost)
+			_, err = d.Invoke(ctx, req)
+			require.NoError(t, err)
+			_, err = sp.Read(ctx, taskspace.ClassNote, "结论")
+			require.NoError(t, err)
+		})
+	}
+}

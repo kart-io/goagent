@@ -269,6 +269,10 @@ func intArg(args map[string]any, name string, def int) (int, bool) {
 
 // reject 把模型可纠正的错误转成拒绝结果，其余错误原样返回由 Dispatcher 处理。
 func reject(err error) (*interfaces.ToolOutput, error) {
+	// 两者的 Kind 也是 Conflict，但表示本进程已失去运行权，不是模型可纠正的版本冲突。
+	if errors.Is(err, durable.ErrLeaseLost) || errors.Is(err, durable.ErrScopeRemoved) {
+		return nil, err
+	}
 	switch agentErrors.KindOf(err) {
 	case agentErrors.KindInvalidInput, agentErrors.KindPermissionDenied, agentErrors.KindNotFound, agentErrors.KindRejected:
 		return tools.Rejected(message(err), nil), nil
