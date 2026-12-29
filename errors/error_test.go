@@ -74,6 +74,17 @@ func TestPanicErrorAndModelMessage(t *testing.T) {
 	require.True(t, strings.Contains(pe.Error(), "panic"))
 }
 
+func TestModelMessageChecksEveryBranch(t *testing.T) {
+	hidden := errors.New(errors.KindConflict, "订单已锁定")
+	visible := errors.New(errors.KindInvalidInput, "缺少收货地址").MarkModelArgument()
+	msg, ok := errors.ModelMessage(fmt.Errorf("校验：%w", stderrors.Join(hidden, visible)))
+	require.True(t, ok, "前一分支没有可见文本时须继续看后续分支")
+	require.Equal(t, "缺少收货地址", msg)
+
+	_, ok = errors.ModelMessage(errors.Wrap(visible, errors.KindInternal, "内部失败"))
+	require.False(t, ok, "同一分支仍由最外层节点决定")
+}
+
 func TestNewfAndWrapfFormatMessage(t *testing.T) {
 	cause := stderrors.New("disk full")
 	require.NoError(t, errors.Wrap(nil, errors.KindInvalidInput, "nil"))

@@ -51,7 +51,7 @@ func TestGemini_NewGeminiWithOptions_DefaultModel(t *testing.T) {
 	)
 
 	require.NoError(t, err)
-	assert.Equal(t, "gemini-2.5-flash", provider.ModelName())
+	assert.Equal(t, shared.GeminiDefaultModel, provider.ModelName())
 }
 
 // TestGemini_NewGeminiWithOptions_CustomParameters 测试自定义参数
@@ -123,7 +123,7 @@ func TestGemini_ModelName(t *testing.T) {
 		{
 			name:     "default model",
 			model:    "",
-			expected: "gemini-2.5-flash",
+			expected: shared.GeminiDefaultModel,
 		},
 	}
 
@@ -387,7 +387,7 @@ func TestGeminiStreaming_DefaultValues(t *testing.T) {
 	require.NoError(t, err)
 
 	// 验证默认值
-	assert.Equal(t, "gemini-2.5-flash", provider.ModelName())
+	assert.Equal(t, shared.GeminiDefaultModel, provider.ModelName())
 	assert.Zero(t, provider.MaxTokens(), "默认不发送 max_tokens")
 }
 
@@ -462,7 +462,7 @@ func TestGemini_Configuration_Comprehensive(t *testing.T) {
 			opts: []agentllm.ClientOption{
 				agentllm.WithAPIKey("test-key"),
 			},
-			expectModel: "gemini-2.5-flash",
+			expectModel: shared.GeminiDefaultModel,
 			expectMaxT:  0,
 			expectTemp:  0,
 		},

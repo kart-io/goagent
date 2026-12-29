@@ -14,6 +14,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	agentllm "github.com/kart-io/goagent/llm"
@@ -119,7 +120,7 @@ func TestDeepSeekProvider_DefaultValues(t *testing.T) {
 	provider, err := NewDeepSeekWithOptions(common.ConfigToOptions(config)...)
 	require.NoError(t, err)
 
-	assert.Equal(t, "deepseek-chat", provider.base.GetModel(""))
+	assert.Equal(t, shared.DeepSeekDefaultModel, provider.base.GetModel(""))
 	assert.Zero(t, provider.base.GetMaxTokens(0))
 	assert.Equal(t, 0.7, provider.base.GetTemperature(0))
 	assert.Equal(t, "https://api.deepseek.com/v1", provider.baseURL)
@@ -187,7 +188,7 @@ func TestDeepSeekProvider_Embed(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second))
+	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second), agentllm.WithEmbeddingModel("deepseek-embedding"))
 	require.NoError(t, err)
 
 	embedding, err := provider.Embed(context.Background(), "test text")
@@ -203,7 +204,6 @@ func TestDeepSeekProvider_EmbedErrorNamesEmbeddingModel(t *testing.T) {
 		opts      []agentllm.ClientOption
 		wantModel string
 	}{
-		{"默认嵌入模型", nil, shared.DeepSeekDefaultEmbeddingModel},
 		{"自定义嵌入模型", []agentllm.ClientOption{agentllm.WithEmbeddingModel("embed-x")}, "embed-x"},
 	}
 	for _, tt := range tests {
@@ -235,6 +235,16 @@ func TestDeepSeekProvider_EmbedErrorNamesEmbeddingModel(t *testing.T) {
 			assert.NotContains(t, err.Error(), "deepseek-chat")
 		})
 	}
+}
+
+// DeepSeek 没有列出任何嵌入模型，未指定时在发送前报错。
+func TestDeepSeekEmbedRequiresModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("不应发出请求") }))
+	defer server.Close()
+	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(server.URL))
+	require.NoError(t, err)
+	_, err = provider.Embed(context.Background(), "退款政策")
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "得到 %v", err)
 }
 
 // TestDeepSeekProvider_CallAPI_HTTPError tests HTTP error handling
@@ -673,7 +683,7 @@ func TestEmbeddingEmptyResponse(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second), agentllm.WithModel("deepseek-chat"), agentllm.WithTemperature(0.7))
+	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second), agentllm.WithEmbeddingModel("自建向量模型"), agentllm.WithTemperature(0.7))
 	require.NoError(t, err)
 
 	_, err = provider.Embed(context.Background(), "test")

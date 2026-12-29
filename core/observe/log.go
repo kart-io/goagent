@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kart-io/goagent/core/logging"
+	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/internal/execscope"
 )
 
@@ -170,15 +171,25 @@ func eventAttrs(e Event) []any {
 		add(slog.String("agent_call_key", a.AgentCallKey), a.AgentCallKey != "")
 	}
 	if u := e.Usage; u != nil {
-		attrs = append(attrs, slog.Group(
-			"usage",
-			slog.String("provider", u.Provider),
-			slog.String("model", u.Model),
-			slog.Int("attempt", u.Attempt),
-			slog.Int("prompt_tokens", u.Tokens.PromptTokens),
-			slog.Int("completion_tokens", u.Tokens.CompletionTokens),
-			slog.Int("total_tokens", u.Tokens.TotalTokens),
-		))
+		group := []any{slog.String("provider", u.Provider), slog.String("model", u.Model), slog.Int("attempt", u.Attempt)}
+		// 未上报的字段是未知而不是 0，不输出。
+		for _, f := range []struct {
+			field usage.Fields
+			name  string
+			n     int
+		}{
+			{usage.Prompt, "prompt_tokens", u.Tokens.PromptTokens},
+			{usage.Completion, "completion_tokens", u.Tokens.CompletionTokens},
+			{usage.Total, "total_tokens", u.Tokens.TotalTokens},
+			{usage.Cached, "cached_tokens", u.Tokens.CachedTokens},
+			{usage.Reasoning, "reasoning_tokens", u.Tokens.ReasoningTokens},
+			{usage.ToolUsePrompt, "tool_use_prompt_tokens", u.Tokens.ToolUsePromptTokens},
+		} {
+			if u.KnownFields&f.field != 0 {
+				group = append(group, slog.Int(f.name, f.n))
+			}
+		}
+		attrs = append(attrs, slog.Group("usage", group...))
 	}
 	return attrs
 }

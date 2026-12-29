@@ -12,6 +12,7 @@ import (
 )
 
 // GraphFactory 的 BuildGraph 必须为所选版本配置明确的批准/拒绝分支及 ResumeHandler。
+// 节点内的中断（包括工具审批）一律呈现为 input 等待，由输入命令答复；需要 approval 等待时，使用图自身的审批节点。
 type GraphFactory[T any] struct {
 	Check      func(context.Context, mg.Version) error
 	BuildGraph func(context.Context, mg.Version, mg.Resources) (*workflow.DurableGraph[T], func(context.Context) error, error)

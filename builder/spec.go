@@ -44,13 +44,16 @@ type Spec struct {
 	// that no override confirms ReadOnly: register such a tool in a
 	// Dispatcher instead. An override replaces the tool's claims as a whole, so
 	// set UntrustedOutput when its results come from outside the host.
-	ToolOverrides   map[string]tools.MetadataOverride
-	State           *state.UnifiedState
-	Middleware      []middleware.Middleware
-	Retriever       interfaces.DocumentRetriever
-	Retrieval       RetrievalConfig
-	Compaction      *contextpolicy.Compaction
-	Images          *ImageConfig
+	ToolOverrides map[string]tools.MetadataOverride
+	State         *state.UnifiedState
+	Middleware    []middleware.Middleware
+	Retriever     interfaces.DocumentRetriever
+	Retrieval     RetrievalConfig
+	Compaction    *contextpolicy.Compaction
+	Images        *ImageConfig
+	// ErrorHandler wraps or replaces an execution error before the run returns
+	// it. It cannot clear one: when it returns nil the original error is kept.
+	// To recover from a failure with an answer, use a middleware instead.
 	ErrorHandler    func(error) error
 	InputSerializer InputSerializer
 	Metadata        map[string]any

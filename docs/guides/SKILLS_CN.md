@@ -64,7 +64,7 @@ frontmatter 是文本元数据，二进制素材应放在附属文件中，避�
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` 与 `Discover` 行为相同，但可调整 `DiscoverOptions` 的防滥用上限：
   `MaxFileBytes`（单个 SKILL.md 与引用文件）、`MaxTotalBytes`（一次发现读取的 SKILL.md 总字节，默认不限）、
   `MaxFiles`（条目数）、`MaxDescription`（描述字符数）、`MaxDepth`（资源目录深度）。0 保持默认，`skills.Unlimited`（-1）不限，其他负数报错。
-- `catalog.Select(names...)` 返回只含所选技能的子目录（未知名称报错）；子目录的 `Load`/`ReadReference` 无法触及其他技能。
+- `catalog.Select(names...)` 返回只含所选技能的子目录（未知名称报错）；子目录的 `Load`/`ReadReference` 无法按名称或路径触及其他技能。由 `fs.FS` 建立的目录把链接交给该文件系统解析，所选技能内的链接仍可能指向其他技能。
   子目录与父目录共享底层句柄，只有父目录的 `Close` 释放它们，子目录的 `Close` 为空操作，父目录关闭后子目录同样返回 `fs.ErrClosed`。
 - `catalog.Prompt()` 按名称排序输出 `name: description` 行，跳过 `DisableModelInvocation` 的技能，空目录返回空串，供宿主注入系统提示词。
 

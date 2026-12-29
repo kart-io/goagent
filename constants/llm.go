@@ -55,25 +55,24 @@ const (
 
 // Provider endpoints and models.
 const (
-	OpenAIBaseURL                 = "https://api.openai.com/v1"
-	AnthropicBaseURL              = "https://api.anthropic.com"
-	AnthropicDefaultModel         = "claude-opus-5-5"
-	GeminiBaseURL                 = "https://generativelanguage.googleapis.com"
-	GeminiDefaultModel            = "gemini-2.5-flash"
-	GeminiDefaultEmbeddingModel   = "gemini-embedding-001"
-	GeminiAPIVersion              = "v1beta"
-	KimiBaseURL                   = "https://api.moonshot.cn/v1"
-	MiniMaxBaseURL                = "https://api.minimaxi.com/v1"
-	SiliconFlowBaseURL            = "https://api.siliconflow.cn/v1"
-	DeepSeekDefaultModel          = "deepseek-chat"
-	DeepSeekDefaultEmbeddingModel = "deepseek-embedding"
-	DeepSeekBaseURL               = "https://api.deepseek.com/v1"
+	OpenAIBaseURL               = "https://api.openai.com/v1"
+	AnthropicBaseURL            = "https://api.anthropic.com"
+	AnthropicDefaultModel       = "claude-opus-5-5"
+	GeminiBaseURL               = "https://generativelanguage.googleapis.com"
+	GeminiDefaultModel          = "gemini-3.5-flash-lite"
+	GeminiDefaultEmbeddingModel = "gemini-embedding-001"
+	GeminiAPIVersion            = "v1beta"
+	KimiBaseURL                 = "https://api.moonshot.cn/v1"
+	MiniMaxBaseURL              = "https://api.minimaxi.com/v1"
+	SiliconFlowBaseURL          = "https://api.siliconflow.cn/v1"
+	DeepSeekDefaultModel        = "deepseek-flash"
+	DeepSeekBaseURL             = "https://api.deepseek.com/v1"
 )
 
 // Image generation endpoints and models. Base URLs exclude the API version path.
 const (
 	OpenAIImageBaseURL      = "https://api.openai.com"
-	OpenAIImageDefaultModel = "gpt-image-1"
+	OpenAIImageDefaultModel = "gpt-image-2.5-flare"
 	// MiniMaxImageBaseURL is the international API root. Mainland China
 	// accounts use https://api.minimaxi.com or https://api.minimax.cn.
 	MiniMaxImageBaseURL      = "https://api.minimax.io"
@@ -104,8 +103,8 @@ const (
 
 // Provider default models.
 const (
-	KimiDefaultModel        = "moonshot-v1-8k"
-	MiniMaxDefaultModel     = "minimax-m2.7"
-	SiliconFlowDefaultModel = "Qwen/Qwen2-7B-Instruct"
+	KimiDefaultModel        = "kimi-k3.2-flash"
+	MiniMaxDefaultModel     = "MiniMax-M3.1-Flash"
+	SiliconFlowDefaultModel = "Qwen/Qwen3.6-35B-A3B"
 	OllamaDefaultModel      = "llama2"
 )

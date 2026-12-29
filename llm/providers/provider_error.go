@@ -96,8 +96,12 @@ var openAIStreamErrorStatuses = map[string]int{
 	"server_error":            http.StatusInternalServerError,
 }
 
-// openAIStreamErrorStatus 先查 code 再查 type：code 更具体，如 type 为 invalid_request_error、code 为 invalid_api_key。
+// openAIStreamErrorStatus 先查 code 再查 type；数字 code 在 400–599 时本身就是状态码（OpenRouter 如此）。
+// code 更具体，如 type 为 invalid_request_error、code 为 invalid_api_key。
 func openAIStreamErrorStatus(e *openai.APIError) int {
+	if code, ok := e.Code.(int); ok && code >= 400 && code < 600 {
+		return code
+	}
 	if code, _ := e.Code.(string); openAIStreamErrorStatuses[code] != 0 {
 		return openAIStreamErrorStatuses[code]
 	}

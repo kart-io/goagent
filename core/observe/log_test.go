@@ -82,8 +82,13 @@ func TestLogObserverWritesUsage(t *testing.T) {
 	var buf bytes.Buffer
 	ev := &usage.ModelEvidence{Provider: "deepseek", Model: "chat", Attempt: 1}
 	ev.Tokens.PromptTokens, ev.Tokens.CompletionTokens, ev.Tokens.TotalTokens = 10, 5, 15
+	ev.KnownFields = usage.BasicFields | usage.Cached
 	NewLogObserver(textLogger(&buf)).Observe(context.Background(), Event{Type: "model_usage", Usage: ev})
-	require.Equal(t, "level=DEBUG msg=model_usage usage.provider=deepseek usage.model=chat usage.attempt=1 usage.prompt_tokens=10 usage.completion_tokens=5 usage.total_tokens=15\n", buf.String())
+	require.Equal(t, "level=DEBUG msg=model_usage usage.provider=deepseek usage.model=chat usage.attempt=1 usage.prompt_tokens=10 usage.completion_tokens=5 usage.total_tokens=15 usage.cached_tokens=0\n", buf.String())
+
+	buf.Reset()
+	NewLogObserver(textLogger(&buf)).Observe(context.Background(), Event{Type: "model_attempt_start", Usage: &usage.ModelEvidence{Provider: "deepseek", Model: "chat", Attempt: 1}})
+	require.Equal(t, "level=DEBUG msg=model_attempt_start usage.provider=deepseek usage.model=chat usage.attempt=1\n", buf.String(), "未上报的用量不能记成 0")
 }
 
 func TestLogObserverWritesHostConfirmation(t *testing.T) {

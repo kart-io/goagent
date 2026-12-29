@@ -202,7 +202,7 @@ Every provider rejects an image without a URL (for example, a `Ref` the resolver
 |---|---|
 | `Spec.Middleware` (`[]middleware.Middleware`) | `core/middleware` middleware chain, e.g. `NewLoggingMiddleware`, `NewTimingMiddleware` |
 | `Identity.UsageHook` (`budget.UsageHook`) | Read-only per-attempt model usage notifications; read-only execution events come from `observe.WithObserver(ctx, observer)` on the call context |
-| `Spec.ErrorHandler` (`func(error) error`) | Wraps or replaces execution errors |
+| `Spec.ErrorHandler` (`func(error) error`) | Wraps or replaces execution errors; returning nil keeps the original error |
 | `Spec.Metadata` (`map[string]any`) | Agent metadata |
 
 ## ConfigurableAgent

@@ -12,7 +12,7 @@ import (
 )
 
 func main() {
-	provider, err := providers.NewKimiWithOptions(llm.WithAPIKey(os.Getenv("KIMI_API_KEY")), llm.WithModel("moonshot-v1-8k"), llm.WithTimeout(60*time.Second), llm.WithMaxTokens(2000))
+	provider, err := providers.NewKimiWithOptions(llm.WithAPIKey(os.Getenv("KIMI_API_KEY")), llm.WithModel("kimi-k3.2-flash"), llm.WithTimeout(60*time.Second), llm.WithMaxTokens(2000))
 	if err != nil {
 		log.Fatalf("Failed to create Kimi provider: %v", err)
 	}
@@ -33,7 +33,7 @@ func main() {
 }
 
 func chatExample() {
-	provider, err := providers.NewKimiWithOptions(llm.WithAPIKey(os.Getenv("KIMI_API_KEY")), llm.WithModel("moonshot-v1-8k"), llm.WithTimeout(60*time.Second), llm.WithMaxTokens(2000))
+	provider, err := providers.NewKimiWithOptions(llm.WithAPIKey(os.Getenv("KIMI_API_KEY")), llm.WithModel("kimi-k3.2-flash"), llm.WithTimeout(60*time.Second), llm.WithMaxTokens(2000))
 	if err != nil {
 		log.Fatalf("Failed to create Kimi provider: %v", err)
 	}

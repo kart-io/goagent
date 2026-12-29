@@ -107,6 +107,8 @@ func WithOutcomeKey(ctx context.Context, key string) context.Context {
 var noTracer = noop.NewTracerProvider().Tracer("goagent")
 
 // WithObserver binds a host sink. Panics are isolated; blocking custom sinks are not.
+// A nil o means unset, not disabled: events still go to the observer of the
+// enclosing execution scope, if any.
 func WithObserver(ctx context.Context, o Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, o)
 }
@@ -428,9 +430,11 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 			}
 			if err != nil {
 				e.Type = kind + SuffixError
-				span.SetStatus(codes.Error, e.ErrorKind)
 				if e.ErrorKind == ErrorKindWaiting {
+					// 等待审批或输入是正常的控制流，span 不计为失败。
 					e.Type = kind + SuffixWaiting
+				} else {
+					span.SetStatus(codes.Error, e.ErrorKind)
 				}
 			}
 			e.EventID = sc.invocation + "/" + strconv.FormatUint(sc.seq.Add(1), 10)

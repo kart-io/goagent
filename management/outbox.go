@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -10,25 +11,30 @@ import (
 
 // OutboxDispatcher 至少一次投递稳定 Delivery.ID；接收端必须据此去重。
 type OutboxDispatcher struct {
-	s     *Service
-	owner *Worker
+	s       *Service
+	owner   *Worker
+	running atomic.Bool
 }
 
 func NewOutboxDispatcher(s *Service) *OutboxDispatcher {
 	w := NewWorker(s)
 	w.slot = "outbox"
-	return &OutboxDispatcher{s, w}
+	return &OutboxDispatcher{s: s, owner: w}
 }
 
+// Run delivers until ctx ends. An instance runs once at a time: a concurrent
+// second call returns ErrManagementConflict; running again after Run returns is
+// allowed.
 func (d *OutboxDispatcher) Run(ctx context.Context) (err error) {
 	if d.s.cfg.Delivery == nil {
 		return ErrManagementUnsupported
 	}
-	// 认领不随 ctx 取消：提交途中被取消时服务端可能已提交，而本端不会进入下方释放，槽位就泄漏了。
-	claim, cancelClaim := d.owner.persistCtx(ctx)
-	err = d.owner.owner(claim, false)
-	cancelClaim()
-	if err != nil {
+	// 属主按实例区分，同一实例并发运行时槽位检查拦不住，会并行投递。
+	if !d.running.CompareAndSwap(false, true) {
+		return ErrManagementConflict
+	}
+	defer d.running.Store(false)
+	if err = d.owner.claim(ctx); err != nil {
 		return err
 	}
 	defer func() {

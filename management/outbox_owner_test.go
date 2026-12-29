@@ -255,3 +255,26 @@ func TestOutboxRunSurvivesReadFailure(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 }
+
+// 属主按实例区分，同一实例并发运行须被拒绝，否则会并行投递；停止后可再次运行。
+func TestOutboxRunRejectsConcurrentRun(t *testing.T) {
+	st := &lockedStore{reviewStore: reviewStore{}}
+	d := NewOutboxDispatcher(&Service{cfg: Config{
+		Store: st, Now: time.Now, Limits: DefaultLimits(),
+		Delivery: acceptFunc(func(context.Context, Delivery) error { return nil }),
+	}})
+	for range 2 {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- d.Run(ctx) }()
+		require.Eventually(t, func() bool {
+			o, err := read[WorkerOwner](context.Background(), st, "workers", "__system", "outbox")
+			return err == nil && o.OwnerID != ""
+		}, 5*time.Second, time.Millisecond)
+		second, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		require.ErrorIs(t, d.Run(second), ErrManagementConflict)
+		stop()
+		cancel()
+		require.NoError(t, <-done)
+	}
+}

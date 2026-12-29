@@ -194,6 +194,15 @@ func startPlugin(ctx context.Context, s Starter, env *Env) (err error) {
 	return s.Start(ctx, env)
 }
 
+func contributePlugin(ctx context.Context, p Plugin, env *Env) (c Contribution, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c, err = Contribution{}, agentErrors.NewPanicError("plugin.Contribute", r)
+		}
+	}()
+	return p.Contribute(ctx, env)
+}
+
 func stopPlugin(ctx context.Context, s Starter) (err error) {
 	defer func() {
 		if p := recover(); p != nil {

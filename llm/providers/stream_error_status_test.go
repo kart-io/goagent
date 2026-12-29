@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,8 +32,9 @@ func TestOpenAIStreamErrorFrameClassifiedByTypeAndCode(t *testing.T) {
 		{"invalid_api_key", `{"error":{"message":"bad key","type":"invalid_request_error","code":"invalid_api_key"}}`, agentErrors.KindInvalidConfig, false, agentllm.ReasonAuth},
 		{"model_not_found", `{"error":{"message":"no model","type":"invalid_request_error","code":"model_not_found"}}`, agentErrors.KindNotFound, false, agentllm.ReasonNotFound},
 		{"invalid_request_error", `{"error":{"message":"bad","type":"invalid_request_error"}}`, agentErrors.KindInvalidInput, false, agentllm.ReasonBadRequest},
-		// 只识别字符串 code；数字 code 落回按 type 查表。
-		{"数字 code", `{"error":{"message":"busy","type":"server_error","code":429}}`, agentErrors.KindUnavailable, true, agentllm.ReasonServer},
+		// OpenRouter 的数字 code 就是状态码；不在 400–599 时落回按 type 查表。
+		{"数字 code", `{"error":{"message":"busy","type":"server_error","code":429}}`, agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
+		{"非状态码的数字 code", `{"error":{"message":"busy","type":"server_error","code":2056}}`, agentErrors.KindUnavailable, true, agentllm.ReasonServer},
 		// 未登记的类型没有状态码，归为内部错误。
 		{"unlisted", `{"error":{"message":"odd","type":"unlisted_error"}}`, agentErrors.KindInternal, false, agentllm.ReasonUnknown},
 	}
@@ -271,6 +273,28 @@ func TestStreamIdleTimeoutExcludesConsumerTime(t *testing.T) {
 			require.NotNil(t, final)
 			require.NoError(t, final.Error)
 			assert.Equal(t, "一二三", final.Content)
+		})
+	}
+}
+
+// 服务排队时会连续发送保活注释，数量不限；SDK 默认在 300 行后报错。
+func TestStreamToleratesManyKeepAliveComments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, strings.Repeat(": keep-alive\n\n", 1000))
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"已发货\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	opts := []agentllm.ClientOption{agentllm.WithAPIKey("test"), agentllm.WithBaseURL(server.URL)}
+	openAI, err := NewOpenAIWithOptions(opts...)
+	require.NoError(t, err)
+	deepSeek, err := NewDeepSeekWithOptions(opts...)
+	require.NoError(t, err)
+	for name, client := range map[string]agentllm.Client{"openai": openAI, "deepseek": deepSeek} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := agentllm.Complete(context.Background(), client, &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("订单到哪了")}})
+			require.NoError(t, err)
+			require.Equal(t, "已发货", resp.Content)
 		})
 	}
 }

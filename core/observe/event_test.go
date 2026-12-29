@@ -241,3 +241,15 @@ func TestObserverAndTracerResolution(t *testing.T) {
 	require.False(t, Enabled(empty))
 	require.Equal(t, noTracer, TracerFromContext(empty))
 }
+
+// 等待审批或输入不是失败，不能让追踪后端把正常运行记成错误。
+func TestWaitingSpanIsNotError(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := trace.NewTracerProvider(trace.WithSyncer(exporter))
+	defer provider.Shutdown(context.Background())
+	sink := &collector{}
+	_, end := Start(WithObserver(WithTracer(context.Background(), provider.Tracer("test")), sink), Event{Type: "node", Path: "审批"})
+	end(durable.ErrApprovalRequired, false)
+	require.Equal(t, "node_waiting", sink.events[1].Type)
+	require.Equal(t, codes.Unset, exporter.GetSpans()[0].Status.Code)
+}

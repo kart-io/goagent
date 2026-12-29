@@ -13,7 +13,7 @@ bash scripts/provider_regression.sh /tmp/provider-contracts.jsonl
 The live entry point specifies the provider, model, and a new output directory explicitly:
 
 ```sh
-GEMINI_MODEL=gemini-2.5-flash GEMINI_EMBEDDING_MODEL=gemini-embedding-001 \
+GEMINI_MODEL=gemini-3.5-flash-lite GEMINI_EMBEDDING_MODEL=gemini-embedding-001 \
   bash scripts/provider_live.sh gemini /tmp/gemini-new-results
 DEEPSEEK_MODEL=deepseek-flash \
   bash scripts/provider_live.sh deepseek /tmp/deepseek-new-results

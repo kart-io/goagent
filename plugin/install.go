@@ -119,7 +119,7 @@ func Compose(ctx context.Context, h *Host, hostSpec builder.Spec, opts ...Compos
 	}
 	contributions := make([]Contribution, len(selected))
 	for i, p := range selected {
-		c, err := p.Contribute(ctx, h.envs[p.Name()])
+		c, err := contributePlugin(ctx, p, h.envs[p.Name()])
 		if err != nil {
 			return builder.Spec{}, fmt.Errorf("插件 %q 贡献失败：%w", p.Name(), err)
 		}

@@ -93,6 +93,8 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 
 // Embed retains a legacy OpenAI-compatible embedding request for custom
 // endpoints. It is not advertised as a verified DeepSeek embedding capability.
+// DeepSeek lists no embedding model, so llm.WithEmbeddingModel is required;
+// without it the call fails with KindInvalidInput before any request is sent.
 func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, error) {
 	// DeepSeek embeddings API
 	type EmbedRequest struct {
@@ -116,7 +118,7 @@ func (p *DeepSeekProvider) Embed(ctx context.Context, text string) ([]float32, e
 
 	embedModel := p.base.Config.EmbeddingModel
 	if embedModel == "" {
-		embedModel = shared.DeepSeekDefaultEmbeddingModel
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "deepseek: embedding model is required, set it with llm.WithEmbeddingModel")
 	}
 	req := EmbedRequest{
 		Model: embedModel,

@@ -8,6 +8,8 @@ func (s *Service) finishTerminal(ctx context.Context, tx Tx, t *Task, state Task
 	now := s.cfg.Now().UTC()
 	t.State = state
 	t.FinishedAt = &now
+	// 终态任务不再接受输入或审批，留着等待点会让查询方以为仍可答复。
+	t.Waits = nil
 	if err := s.releaseSession(ctx, tx, *t); err != nil {
 		return err
 	}

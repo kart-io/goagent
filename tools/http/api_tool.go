@@ -61,7 +61,7 @@ func (l apiLimits) resolve() (apiLimits, error) {
 // 配置 baseURL 时只允许访问该 scheme 与主机（含重定向），默认请求头里的凭据不会发往其他主机；
 // 未配置 baseURL 时请求可能发往模型指定的任意主机，默认请求头只允许 User-Agent、Accept、Accept-Language
 // 与 Accept-Encoding，配置其他默认头或 baseURL 不是带主机的 http(s) 绝对 URL 时每次调用都返回配置错误；
-// 未配置 baseURL 时默认拒绝连接非公网地址（回环、私网、链路本地与云元数据地址），按实际拨号的 IP 判断，
+// 未配置 baseURL 时默认拒绝连接非公网地址（回环、私网、链路本地与云平台内部地址），按实际拨号的 IP 判断，
 // 且不经环境变量中的 HTTP 代理直连，传输层装不上这项检查（如设置了 DialTLSContext）时每次调用返回配置错误；
 // 需要访问内网时用 APIToolBuilder.WithPrivateNetwork。
 type APITool struct {
@@ -337,12 +337,13 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 var siteLocalIPv6 = netip.MustParsePrefix("fec0::/10")
 
 // reservedIPv4 是 IsGlobalUnicast 放行但不属于公网的 IPv4 段：运营商级 NAT（部分云厂商的元数据服务位于其中，
-// 如 100.100.100.200）、IETF 协议分配、基准测试与保留段。
+// 如 100.100.100.200）、IETF 协议分配、基准测试与保留段，以及 Azure 平台通道 168.63.129.16（虽是公网地址，只在虚拟机内可达）。
 var reservedIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("168.63.129.16/32"),
 }
 
 // responseHeaders 是交给模型的响应头白名单，Set-Cookie 等可能携带凭据或内部信息的头不返回。
@@ -554,7 +555,7 @@ func (b *APIToolBuilder) WithAuth(token string) *APIToolBuilder {
 	return b
 }
 
-// WithPrivateNetwork 允许未配置 baseURL 的工具连接内网、回环与云元数据地址，并沿用环境变量中的 HTTP 代理。
+// WithPrivateNetwork 允许未配置 baseURL 的工具连接内网、回环与云平台内部地址，并沿用环境变量中的 HTTP 代理。
 // 模型可借此访问宿主网络内的任意服务，仅在模型输入可信或有其他出口限制时使用。
 func (b *APIToolBuilder) WithPrivateNetwork() *APIToolBuilder {
 	b.privateNetwork = true

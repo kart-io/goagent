@@ -666,3 +666,33 @@ func TestEntityReusingForgottenNameStaysSeparate(t *testing.T) {
 		}
 	}
 }
+
+// 导入旧对话时，被取代关系的失效时间（对话时间）早已超过保留期，仍须从处理时间起保留完整的一段。
+func TestPruneKeepsSupersededEdgeFromProcessingTime(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "杭州": relation("杭州"), "北京": relation("北京")})
+	ctx := WithNamespace(context.Background(), "u")
+	imported := *now
+	// 杭州最早发生却最后处理，写入即失效；上海被北京取代。
+	for i, x := range []struct {
+		city string
+		ago  time.Duration
+	}{{"上海", 48 * time.Hour}, {"北京", 24 * time.Hour}, {"杭州", 72 * time.Hour}} {
+		from, to := appendTurnAt(t, sessions, x.city, imported.Add(-x.ago), false, llm.UserMessage("我住在"+x.city), llm.Message{Role: "assistant", Content: "好的"})
+		require.NoError(t, m.Enqueue(ctx, Job{Key: fmt.Sprintf("%s/%d", x.city, i), Namespace: []string{"u"}, Session: x.city, Scope: "0", From: from, To: to, TurnSeq: stateOf(t, m).Seq}))
+		_, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+	}
+	count := func() int {
+		require.NoError(t, m.Prune(ctx))
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		return len(edges)
+	}
+	require.Equal(t, 3, count(), "刚处理完的失效关系不能立即删除")
+	*now = imported.Add(2 * time.Hour)
+	require.Equal(t, 1, count(), "处理时间超过保留期后删除")
+}

@@ -302,6 +302,7 @@ func TestOfflineExecutionCancel(t *testing.T) {
 			}
 			got := offlineExecutionWaitTask(t, f, task.ID, mg.Canceled)
 			require.NotNil(t, got.FinishedAt)
+			require.Empty(t, got.Waits, "终态任务不再保留等待点")
 			offlineExecutionWaitCommands(t, f, task.ID)
 			if state == mg.Queued {
 				require.Zero(t, calls.Load(), "排队取消不能调用运行时")
@@ -713,19 +714,31 @@ func TestOfflineExecutionDisabledAgentUnblocksOriginalCommand(t *testing.T) {
 type offlineExecutionResumePolicy struct {
 	mg.TenantAuthorizer
 	denied atomic.Bool
+	deny   error
 }
 
 func (p *offlineExecutionResumePolicy) Authorize(ctx context.Context, actor mg.Actor, action string, ref mg.ResourceRef) error {
 	if action == "task.resume" && p.denied.Load() {
+		if p.deny != nil {
+			return p.deny
+		}
 		return mg.ErrManagementForbidden
 	}
 	return p.TenantAuthorizer.Authorize(ctx, actor, action, ref)
 }
 
 func TestOfflineExecutionResumeRechecksPermission(t *testing.T) {
+	// 隐藏资源存在性的授权实现返回 NotFound；两种拒绝都须让命令停在 blocked。
+	for name, deny := range map[string]error{"拒绝": mg.ErrManagementForbidden, "隐藏存在性": mg.ErrManagementNotFound} {
+		t.Run(name, func(t *testing.T) { testResumeRechecksPermission(t, deny) })
+	}
+}
+
+func testResumeRechecksPermission(t *testing.T, deny error) {
+	t.Helper()
 	ctx := context.Background()
 	f := managementtest.NewFixture(t)
-	policy := &offlineExecutionResumePolicy{}
+	policy := &offlineExecutionResumePolicy{deny: deny}
 	cfg := f.Config()
 	cfg.Authorizer = policy
 	var err error

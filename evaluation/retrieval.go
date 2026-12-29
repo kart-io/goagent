@@ -8,8 +8,8 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
-// RetrievalMetrics uses unique retrieved IDs; irrelevant and duplicate results do
-// not increase recall. Empty relevance labels are invalid, not perfect scores.
+// RetrievalMetrics uses unique retrieved IDs: duplicates are dropped before the
+// top-k cut and the rank are computed, and irrelevant results do not increase recall. Empty relevance labels are invalid, not perfect scores.
 type RetrievalMetrics struct {
 	RecallAtK      float64 `json:"recall_at_k"`
 	ReciprocalRank float64 `json:"reciprocal_rank"`
@@ -26,17 +26,20 @@ func ScoreRetrieval(retrieved, relevant []string, k int) (RetrievalMetrics, erro
 	seen := map[string]bool{}
 	hits := 0
 	result := RetrievalMetrics{}
-	for i, id := range retrieved {
-		if i >= k {
+	for _, id := range retrieved {
+		if len(seen) >= k {
 			break
 		}
-		if labels[id] && !seen[id] {
-			hits++
-			if result.ReciprocalRank == 0 {
-				result.ReciprocalRank = 1 / float64(i+1)
-			}
+		if seen[id] {
+			continue
 		}
 		seen[id] = true
+		if labels[id] {
+			hits++
+			if result.ReciprocalRank == 0 {
+				result.ReciprocalRank = 1 / float64(len(seen))
+			}
+		}
 	}
 	result.RecallAtK = float64(hits) / float64(len(labels))
 	return result, nil

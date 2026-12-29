@@ -105,8 +105,8 @@ func (p HandoffPacket) String() string {
 
 // HandoffPacketFromLoopExhausted converts a builder.LoopExhaustedError into a
 // structured HandoffPacket for escalation to a human or supervising role.
-// Tool attempts are mapped to RejectedPaths, and the stop reason / last failure
-// are recorded in OpenQuestions while preserving Goal and DelegatedScope.
+// Tool attempts are mapped to RejectedPaths. EscalationReason is the stop reason,
+// or the last failure without one; both are recorded in OpenQuestions while preserving Goal and DelegatedScope.
 func HandoffPacketFromLoopExhausted(handoffID, fromRole, toRole string, goal state.GoalAnchor, err *builder.LoopExhaustedError, scope interfaces.AuthorityScope) HandoffPacket {
 	pkt := HandoffPacket{
 		HandoffID:      handoffID,
@@ -132,6 +132,9 @@ func HandoffPacketFromLoopExhausted(handoffID, fromRole, toRole string, goal sta
 	if err.Reason != "" {
 		pkt.OpenQuestions = append(pkt.OpenQuestions, err.Reason)
 		pkt.EscalationReason = err.Reason
+		if err.LastFailure != "" && err.LastFailure != err.Reason {
+			pkt.OpenQuestions = append(pkt.OpenQuestions, err.LastFailure)
+		}
 	} else if err.LastFailure != "" {
 		pkt.OpenQuestions = append(pkt.OpenQuestions, err.LastFailure)
 		pkt.EscalationReason = err.LastFailure

@@ -114,7 +114,12 @@ func (f *Fixture) ReadySession(t testing.TB) mg.Session {
 	}()
 	require.Eventually(t, func() bool {
 		se, err = f.Service.GetSession(context.Background(), f.Actor, se.ID)
-		return err == nil && se.Status == "ready"
+		if err != nil || se.Status != "ready" {
+			return false
+		}
+		// 会话先于命令落盘为就绪；此时停止工作器会留下未完成的准备命令，后续删除会话便会冲突。
+		open, err := f.Store.List(context.Background(), "commands", mg.Selection{TenantID: f.Actor.TenantID, Query: mg.Query{SessionID: se.ID, Statuses: []string{"pending", "applying"}}, Visibility: mg.Visibility{All: true}})
+		return err == nil && len(open) == 0
 	}, 5*time.Second, 5*time.Millisecond, "会话应经持久命令完成准备")
 	return se
 }

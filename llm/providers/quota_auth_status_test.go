@@ -55,7 +55,7 @@ func Test欠费与无效密钥的错误分类(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			}))
 			defer server.Close()
-			client, err := newClient[tc.provider](llm.WithAPIKey("test"), llm.WithBaseURL(server.URL))
+			client, err := newClient[tc.provider](llm.WithAPIKey("test"), llm.WithEmbeddingModel("自建向量模型"), llm.WithBaseURL(server.URL))
 			require.NoError(t, err)
 			if tc.embed {
 				_, err = client.(interface {

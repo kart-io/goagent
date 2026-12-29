@@ -13,6 +13,11 @@ var ErrCacheMiss = errors.New("cache miss")
 // cannot hold arbitrary Go values, so the narrow contract exposes misuse at
 // compile time.
 //
+// Byte slices are shared, not copied: an in-process implementation may keep the
+// slice passed to SetBytes and return the same one from GetBytes. Callers must
+// not modify a slice after writing it or after reading it; clone it first. The
+// same applies to the value passed to TaggedCache.SetTagged.
+//
 // Implementations: cache.SimpleCache and cache/redis in goagent-contrib.
 type ByteCache interface {
 	// GetBytes returns ErrCacheMiss when the key is absent.

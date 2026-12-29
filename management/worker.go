@@ -146,6 +146,21 @@ func (w *Worker) owner(ctx context.Context, release bool) error {
 	})
 }
 
+// claim 认领槽位。认领不随 parent 取消；返回错误时事务仍可能已提交，而调用方不会再走到释放，
+// 因此尽力释放一次。释放只认自己的 OwnerID，不影响其他宿主；释放失败不掩盖认领错误。
+func (w *Worker) claim(parent context.Context) error {
+	ctx, cancel := w.persistCtx(parent)
+	err := w.owner(ctx, false)
+	cancel()
+	if err == nil || errors.Is(err, ErrManagementOwner) {
+		return err
+	}
+	cleanup, cancel := w.persistCtx(parent)
+	defer cancel()
+	_ = w.owner(cleanup, true)
+	return err
+}
+
 func (s *Service) RecoverWorkerSlot(ctx context.Context, a Actor, owner string, generation int64, reason string) error {
 	return s.recoverSlot(ctx, a, "default", owner, generation, reason)
 }
@@ -196,11 +211,7 @@ func (w *Worker) Run(parent context.Context) (runErr error) {
 	w.mu.Unlock()
 	defer close(w.done)
 	defer cancel()
-	// 认领不随 parent 取消：提交途中被取消时服务端可能已提交，而本端不会进入下方释放，槽位就泄漏了。
-	claim, cancelClaim := w.persistCtx(parent)
-	err := w.owner(claim, false)
-	cancelClaim()
-	if err != nil {
+	if err := w.claim(parent); err != nil {
 		return err
 	}
 	defer func() {
@@ -487,6 +498,16 @@ func (w *Worker) blockStart(ctx context.Context, c Command, err error) error {
 	return err
 }
 
+// authorizeResume 在消费续跑命令前重查授权。Authorizer 可用 ErrManagementNotFound 隐藏资源是否存在；
+// 此处资源已读到，该错误只能表示拒绝，按无权限处理使命令转为 blocked，否则命令会一直 pending 并在每次轮询时上报。
+func (w *Worker) authorizeResume(ctx context.Context, a Actor, action string, ref ResourceRef) error {
+	err := w.s.cfg.Authorizer.Authorize(ctx, a, action, ref)
+	if errors.Is(err, ErrManagementNotFound) {
+		return ErrManagementForbidden
+	}
+	return err
+}
+
 func (w *Worker) start(ctx context.Context, c Command) error {
 	w.mu.Lock()
 	if w.closing || len(w.live) >= w.capacity() || w.live[c.TaskID] != nil {
@@ -616,7 +637,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		inputs = map[string]string{}
 		if c.Kind == "resume" {
 			if c.ApprovalID == "" {
-				if e = w.s.cfg.Authorizer.Authorize(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID, Owner: se.Owner}); e != nil {
+				if e = w.authorizeResume(ctx, c.Actor, "task.resume", ResourceRef{Type: "tasks", ID: task.ID, AgentID: task.AgentID, SessionID: task.SessionID, TenantID: task.TenantID, Owner: se.Owner}); e != nil {
 					return e
 				}
 			}
@@ -635,7 +656,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 					if ap.Wait.ID != point.ID || ap.Wait.Epoch != point.Epoch || ap.Wait.IntentHash != point.IntentHash || (ap.State != "approved" && ap.State != "rejected") {
 						return ErrManagementConflict
 					}
-					if e = w.s.cfg.Authorizer.Authorize(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID, Owner: se.Owner}); e != nil {
+					if e = w.authorizeResume(ctx, ap.Actor, "approval.decide", ResourceRef{Type: "approvals", ID: ap.ID, TenantID: ap.TenantID, AgentID: task.AgentID, SessionID: task.SessionID, Owner: se.Owner}); e != nil {
 						return e
 					}
 					c.Input, _ = json.Marshal(ApprovalAnswer{ap.ID, ap.Decision, point.IntentHash})

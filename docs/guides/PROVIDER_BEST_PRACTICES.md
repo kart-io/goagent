@@ -44,7 +44,7 @@ func createClient(provider string) (llm.Client, error) {
     case "deepseek":
         return providers.NewDeepSeekWithOptions(
             llm.WithAPIKey(os.Getenv("DEEPSEEK_API_KEY")),
-            llm.WithModel("deepseek-chat"),
+            llm.WithModel("deepseek-flash"),
         )
     default:
         return nil, fmt.Errorf("不支持的 provider：%s", provider)

@@ -67,7 +67,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     results = {"started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "max_model_calls": 3 * len(args.providers),
                "max_output_tokens_per_call": 512, "automatic_retries": 0, "providers": [], "phases": []}
-    defaults = {"gemini": "gemini-2.5-flash", "deepseek": "deepseek-flash"}
+    defaults = {"gemini": "gemini-3.5-flash-lite", "deepseek": "deepseek-flash"}
 
     def save():
         (args.out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n")

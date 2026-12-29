@@ -67,7 +67,7 @@ type inbox struct {
 	// cancelModel 只在模型请求进行中且允许重定向时非空。
 	cancelModel context.CancelCauseFunc
 	done        bool
-	// transcript 是上一轮结束时的对话（不含 system 与运行上下文），供 Followup 续接。
+	// transcript 是上一轮结束时的对话（不含 system 与运行上下文），供 Followup 续接；轮次开始时先记为历史加本轮输入。
 	transcript []llm.Message
 }
 
@@ -77,6 +77,12 @@ type (
 	// handleRunKey 携带当前轮次在 Handle 运行中的位置（handleRun）。
 	handleRunKey struct{}
 )
+
+func (b *inbox) record(transcript []llm.Message) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.transcript = transcript
+}
 
 func inboxFrom(ctx context.Context) *inbox {
 	b, _ := ctx.Value(inboxKey{}).(*inbox)
@@ -394,6 +400,8 @@ func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (
 				turnCtx = durable.WithExecutionKey(turnCtx, run.key(turn))
 			}
 		}
+		// 中间件可能吞掉失败并给出自己的回答，这一轮不会走到 finish；先记下输入，后续轮次才知道用户说过什么。
+		h.inbox.record(append(slices.Clone(history), llm.UserMessage(input)))
 		out, err := invoke(turnCtx, input)
 		h.inbox.mu.Lock()
 		if cause := context.Cause(ctx); cause != nil {

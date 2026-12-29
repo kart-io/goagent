@@ -861,7 +861,7 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to, seq int64) e
 			}
 			if triple := [3]string{e.Subject, e.Predicate, e.Object}; !valid[triple] {
 				e, _ = t.Edges.Get(id)
-				e.InvalidAt, e.InvalidReason, e.SupersededBy = time.Time{}, "", ""
+				e.InvalidAt, e.InvalidatedAt, e.InvalidReason, e.SupersededBy = time.Time{}, time.Time{}, "", ""
 				e.Revision++
 				t.Edges.Put(id, e)
 				valid[triple] = true
@@ -1029,7 +1029,7 @@ func (m *Memory) Prune(ctx context.Context) error {
 			remaining[id] = true
 		}
 		for _, id := range t.Edges.Keys() {
-			if e, _ := t.Edges.Get(id); !e.Valid() && now.Sub(e.InvalidAt) > m.cfg.Retention.InvalidRetention {
+			if e, _ := t.Edges.Get(id); !e.Valid() && now.Sub(e.InvalidatedAt) > m.cfg.Retention.InvalidRetention {
 				t.Edges.Delete(id)
 				changed = true
 			}
