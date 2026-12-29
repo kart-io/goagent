@@ -76,7 +76,7 @@ The full example, including rebuild and replay, is in [examples/execution-govern
 | `FromContext(ctx)` / `MustFromContext(ctx)` | Read back the `*Scope` bound to `ctx` |
 | `Report(ctx, err)` | Hand an execution error to the bound Scope's `Config.Errors.Report`; without it nothing is reported, and the `Observer` receives no event |
 | `ConfigureSpec(spec, scope, agentID)` | Sets `Identity.SessionID`, `Identity.DurableScope`, and `Identity.AgentID` on a `builder.Spec`; does not build |
-| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | Rewinds `session.Store` and notifies an optional `interfaces.RewindableMemory` in one coordinated call |
+| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | Rewinds `session.Store` and notifies an optional `interfaces.RewindableMemory` in one coordinated call; if only the notification fails, retry `mem.Rewound` until it succeeds before the session appends new turns, because a later retry also invalidates the memories of those turns |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | Returns a `builder.Spec` wired with a `tools.Dispatcher`, plus a `GovernanceReport` |
 | `GovernanceReport` | Snapshot of run/session/agent IDs, journal and budget mode, model/tool limits, root timeout and deadline, and dispatch governance at creation time |
 

@@ -76,7 +76,7 @@ fmt.Println(report.MaxToolCalls, report.Dispatch.ToolNames)
 | `FromContext(ctx)` / `MustFromContext(ctx)` | 从 `ctx` 读回绑定的 `*Scope` |
 | `Report(ctx, err)` | 把执行错误交给所绑定 Scope 的 `Config.Errors.Report`；未配置时不上报，`Observer` 也不会收到事件 |
 | `ConfigureSpec(spec, scope, agentID)` | 在 `builder.Spec` 上设置 `Identity.SessionID`、`Identity.DurableScope`、`Identity.AgentID`；不执行构建 |
-| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | 联动回退 `session.Store` 并同步通知可选的 `interfaces.RewindableMemory`，防止漏调导致已回退轮次的记忆继续被召回 |
+| `RewindSession(ctx, store, mem, sessionID, to, expected)` / `Scope.RewindSession` | 联动回退 `session.Store` 并同步通知可选的 `interfaces.RewindableMemory`，防止漏调导致已回退轮次的记忆继续被召回；仅通知失败时，须在会话写入新轮次之前重试 `mem.Rewound` 直到成功，之后再重试会把新轮次的记忆一并作废 |
 | `NewGovernedSpec(client, scope, agentID, registry, cfg)` | 返回接入 `tools.Dispatcher` 的 `builder.Spec` 和一份 `GovernanceReport` |
 | `GovernanceReport` | 创建时的快照：运行/会话/Agent ID、日志与预算模式、模型/工具额度、根超时与期限、分发治理配置 |
 

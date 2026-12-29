@@ -16,7 +16,9 @@ import (
 //
 // If session.Rewind succeeds and mem.Rewound fails, the returned sequence is
 // the newly appended rewind event sequence together with the wrapped memory
-// error so the host can retry mem.Rewound safely (Rewound is idempotent).
+// error. The host must then retry mem.Rewound(ctx, sessionID, to) until it
+// succeeds before the session appends new turns: Rewound invalidates every turn
+// after to, so a retry after new turns also invalidates their memories.
 func RewindSession(ctx context.Context, store session.Store, mem interfaces.RewindableMemory, sessionID string, to, expected int64) (int64, error) {
 	if store == nil || typedNil(store) {
 		return 0, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: RewindSession 需要有效的 SessionLog")
