@@ -392,6 +392,8 @@ func TestHandoffMemberFailurePropagation(t *testing.T) {
 		{"Agent 等待", context.Background(), fmt.Errorf("w: %w", builder.ErrAgentWaiting), true},
 		{"工具工作流等待", context.Background(), tools.ErrToolWorkflowWaiting, true},
 		{"持久操作意图已变化", context.Background(), fmt.Errorf("w: %w", durable.ErrOperationIntentChanged), true},
+		{"交接回环升级", context.Background(), fmt.Errorf("w: %w", ErrHandoffEscalated), true},
+		{"交接被拒绝交给模型", context.Background(), fmt.Errorf("w: %w", ErrHandoffDenied), false},
 		{"等待不可恢复", context.Background(), fmt.Errorf("w: %w", durable.ErrWaitNotResumable), true},
 	}
 	for _, tt := range tests {

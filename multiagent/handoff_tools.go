@@ -73,7 +73,8 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // of the member's error, never err.Error(). Infrastructure/wait/budget errors
 // are propagated as Go errors, including durable.ErrOperationIntentChanged and
 // durable.ErrWaitNotResumable: both need a host fix, and another attempt by the
-// model could repeat effects the member has already committed.
+// model could repeat effects the member has already committed. A member run that
+// fails with ErrHandoffEscalated is propagated too, through every outer member.
 func HandoffTools(members ...Member) ([]interfaces.Tool, error) {
 	if len(members) == 0 {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "%s: %s: %s", "multiagent", "members", "HandoffTools 需要至少一个成员")
@@ -150,7 +151,7 @@ type memberOutcome struct {
 	Failure *core.FailureArtifact
 }
 
-// propagatedSentinels 列出成员失败时仍须上抛的宿主/持久基础设施信号，交给模型无从处理。
+// propagatedSentinels 列出成员失败时仍须上抛、不能交给模型处理的信号。
 var propagatedSentinels = []error{
 	durable.ErrOperationAttention,
 	durable.ErrOperationIntentChanged,
@@ -162,6 +163,7 @@ var propagatedSentinels = []error{
 	durable.ErrScopeRemoved,
 	builder.ErrAgentWaiting,
 	tools.ErrToolWorkflowWaiting,
+	ErrHandoffEscalated, // 回环须交给人或上级处理，转成失败后模型会当作可重试的限流
 }
 
 func propagates(ctx context.Context, err error) bool {

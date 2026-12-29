@@ -330,3 +330,26 @@ func TestIsolateMemberCleansEnvWhenIsolateEnvFails(t *testing.T) {
 		})
 	}
 }
+
+// 成员因交接回环而失败时，升级错误要一直到达顶层调用方，不能被中间成员的委派转成普通失败。
+func TestHandoffCycleEscalatesToTopLevelCaller(t *testing.T) {
+	var ht []interfaces.Tool
+	var err error
+	args := map[string]any{"goal": map[string]any{"objective": "核对订单 42 的退款"}}
+	handTo := func(next int) AgentFactory {
+		return (&sessions{}).fake(func(ctx context.Context, _ any) (any, error) {
+			out, err := ht[next].Invoke(ctx, &interfaces.ToolInput{Args: args})
+			if err != nil {
+				return nil, err
+			}
+			return out.Result, nil
+		})
+	}
+	ht, err = HandoffTools(
+		Member{Name: "refund", Description: "核对退款", Version: "1", Factory: handTo(1)},
+		Member{Name: "logistics", Description: "核对物流", Version: "1", Factory: handTo(0)},
+	)
+	require.NoError(t, err)
+	_, err = ht[0].Invoke(memoryBudget(t), &interfaces.ToolInput{Args: args})
+	require.ErrorIs(t, err, ErrHandoffEscalated)
+}
