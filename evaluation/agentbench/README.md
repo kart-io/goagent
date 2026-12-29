@@ -37,7 +37,7 @@ go run ./cmd/stress -live -provider deepseek -model deepseek-flash \
 
 Provider 配置按名称隔离：默认 `openai` 读取 `OPENAI_API_KEY/BASE_URL/MODEL`；`deepseek` 读取 `DEEPSEEK_API_KEY/BASE_URL/MODEL`，未配置地址时使用官方端点。`gemini-openai` 读取 `GEMINI_API_KEY/BASE_URL/MODEL`，默认地址为 Google 官方 OpenAI 兼容端点 `https://generativelanguage.googleapis.com/v1beta/openai`（自定义地址也须包含兼容路径）。`-model` 覆盖对应 MODEL 环境变量，三组凭据不会交叉回退。
 
-默认每任务最多两次模型请求、每次输出上限 512 Token、已观测用量阈值 8000、超时 45 秒。阈值不等于硬性计费上限，最后一次请求可能超额。请求使用 `max_completion_tokens` 时，输出上限写回同一字段，端点须支持该字段；这类请求没带温度时不补写，因为推理模型会拒绝它。无隐藏重试。成功要求最终输出去除首尾空白后严格匹配；有证据时必须执行工具。调用契约另外要求工具恰好一次，终态直返/无工具一次请求，其余两次请求。
+默认每任务最多两次模型请求、每次输出上限 512 Token、已观测用量阈值 8000、超时 45 秒。阈值不等于硬性计费上限，最后一次请求可能超额。请求使用 `max_completion_tokens` 时，输出上限写回同一字段，端点须支持该字段；这类请求没带温度时不补写，因为推理模型会拒绝它。无隐藏重试。成功要求最终输出与标准答案各自去除首尾空白后严格匹配；有证据时必须执行工具。调用契约另外要求工具恰好一次，终态直返/无工具一次请求，其余两次请求。
 
 输出 `dataset.json`、`manifest.json`、即时追加的 `results.jsonl` 和 `summary.json`。统计按配置和类别列出成功、调用契约、完整用量、全部请求/Token、P50/P95；失败保留在分母。失败或中断返回非零退出码，已完成记录保留。未知用量不补作已知零值。并发延迟不能直接当作纯框架开销。
 

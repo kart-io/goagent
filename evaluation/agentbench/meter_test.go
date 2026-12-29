@@ -124,3 +124,13 @@ func (w *observedWriter) Write(data []byte) (int, error) {
 	}
 	return w.ResponseRecorder.Write(data)
 }
+
+func TestAnswerComparisonIgnoresSurroundingSpaceOnBothSides(t *testing.T) {
+	c := Case{ID: "订单", Question: "原样返回物流状态", Answer: "订单已发货。\n"}
+	result := RunWithExecutor(context.Background(), c, testConfig("http://127.0.0.1:1"), "external", func(_ context.Context, _ string, _ Config, _ Case, _, onFinal func(string)) (int32, error) {
+		onFinal("订单已发货。\n")
+		return 0, nil
+	})
+	require.Empty(t, result.Error)
+	require.True(t, result.Success)
+}
