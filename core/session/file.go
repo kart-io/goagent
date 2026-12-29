@@ -178,6 +178,32 @@ func scan(r io.Reader, start int64, id string) (events []Event, tail, end int64,
 	}
 }
 
+// stableTail 返回 r 中 [start, size) 的一致内容。读取不加锁，末尾不完整的行可能同时被另一写入者截断重写，
+// 分次读取会把新旧内容拼成一行：以换行结尾时其中都是不再变化的完整行，否则反复读取直到两次相同。
+func stableTail(r io.ReaderAt, start, size int64) (io.Reader, error) {
+	section := io.NewSectionReader(r, start, size-start)
+	if size <= start {
+		return section, nil
+	}
+	var last [1]byte
+	if n, err := r.ReadAt(last[:], size-1); n == 1 && last[0] == '\n' {
+		return section, nil
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	var prev []byte
+	for first := true; ; first = false {
+		cur, err := io.ReadAll(io.NewSectionReader(r, start, size-start))
+		if err != nil {
+			return nil, err
+		}
+		if !first && bytes.Equal(cur, prev) {
+			return bytes.NewReader(cur), nil
+		}
+		prev = cur
+	}
+}
+
 // load 读取会话中序号大于 after 的事件，返回最后序号与文件中完整内容的结束偏移。
 func (s *FileStore) load(id string, after int64) (events []Event, last, end int64, err error) {
 	f, err := os.Open(s.path(id))
@@ -199,12 +225,15 @@ func (s *FileStore) load(id string, after int64) (events []Event, last, end int6
 			start = pos.tail
 		}
 	}
-	if start > 0 {
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return nil, 0, 0, err
-		}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	all, tail, end, err := scan(f, start, id)
+	r, err := stableTail(f, start, info.Size())
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	all, tail, end, err := scan(r, start, id)
 	if err != nil {
 		return nil, 0, 0, err
 	}
