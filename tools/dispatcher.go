@@ -123,7 +123,8 @@ type DispatchConfig struct {
 // reconciliation policy in MetadataOverride, taking precedence over
 // DurablePolicyProvider, DurableCallPolicyProvider, and ReconcilableTool.
 // MaxAttempts == 0 inherits DispatchConfig.MaxAttempts; negative values are
-// rejected by Validate.
+// rejected by Validate. A tool's own Resumable declaration is kept, so an
+// override never makes a subflow's wait unrecoverable.
 type DurablePolicyOverride struct {
 	MaxAttempts      int  `json:"max_attempts,omitzero"`
 	RetryFailed      bool `json:"retry_failed,omitzero"`

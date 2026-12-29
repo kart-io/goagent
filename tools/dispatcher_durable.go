@@ -37,9 +37,8 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 		}
 		policy.RetryFailed = entry.durableOverride.RetryFailed
 		policy.RetryInterrupted = entry.durableOverride.RetryInterrupted
-		if entry.metadata.Interruptible {
-			policy.Resumable = true
-		}
+		// 可恢复是工具对自身副作用记录方式的声明，不是重试口径；可中断工具的 entry.policy 同样为 Resumable。
+		policy.Resumable = entry.policy != nil && entry.policy.Resumable
 		explicitPolicy = true
 	} else {
 		if entry.policy != nil {
