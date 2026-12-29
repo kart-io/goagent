@@ -141,6 +141,7 @@ func NewSimpleCache(ttl time.Duration, opts ...SimpleCacheOption) *SimpleCache {
 
 // Get 获取缓存值
 func (c *SimpleCache) Get(ctx context.Context, key string) (interface{}, error) {
+	c.cleanupLazily()
 	v, ok := c.data.Load(key)
 	if !ok {
 		c.misses.Add(1)
@@ -220,12 +221,18 @@ func (c *SimpleCache) afterInsert(key string, loaded bool) {
 	if !loaded && c.size.Add(1) > c.maxEntries && c.maxEntries > 0 {
 		c.evict(key)
 	}
-	if c.lazy {
-		now := c.now()
-		due := c.nextCleanup.Load()
-		if now.UnixNano() >= due && c.nextCleanup.CompareAndSwap(due, now.Add(c.cleanupInterval()).UnixNano()) {
-			c.cleanupExpired()
-		}
+	c.cleanupLazily()
+}
+
+// cleanupLazily 在惰性模式下由读写驱动清理，每个清理间隔至多扫描一次。
+func (c *SimpleCache) cleanupLazily() {
+	if !c.lazy {
+		return
+	}
+	now := c.now()
+	due := c.nextCleanup.Load()
+	if now.UnixNano() >= due && c.nextCleanup.CompareAndSwap(due, now.Add(c.cleanupInterval()).UnixNano()) {
+		c.cleanupExpired()
 	}
 }
 
@@ -252,6 +259,7 @@ func (c *SimpleCache) Clear(ctx context.Context) error {
 
 // Has 检查键是否存在
 func (c *SimpleCache) Has(ctx context.Context, key string) (bool, error) {
+	c.cleanupLazily()
 	v, ok := c.data.Load(key)
 	if !ok {
 		return false, nil
