@@ -89,7 +89,9 @@ type Row struct {
 	F1             float64
 	// EvidenceRecall 是有证据会话的题中，上下文依据了证据会话的比例。
 	EvidenceRecall float64
-	ContextRunes   float64
+	// EvidenceQuestions 是计入 EvidenceRecall 的题数（有证据会话且不是弃答题）；为 0 时 EvidenceRecall 没有意义，Report 写作 -。
+	EvidenceQuestions int
+	ContextRunes      float64
 }
 
 // Summarize 按 System 与题型汇总，每个 System 另有一行 "all"；System 按首次出现的顺序排列。
@@ -178,7 +180,7 @@ func Summarize(results []Result) []Row {
 			row.RunMin, row.RunMax = min(row.RunMin, acc), max(row.RunMax, acc)
 		}
 		if evidence > 0 {
-			row.EvidenceRecall = recall / float64(evidence)
+			row.EvidenceQuestions, row.EvidenceRecall = evidence, recall/float64(evidence)
 		}
 		rows = append(rows, row)
 	}
@@ -260,8 +262,12 @@ func Report(results []Result) string {
 	var sb strings.Builder
 	sb.WriteString("| 方案 | 题型 | 题数 | 准确率 | 95% 区间 | 各轮范围 | F1 | 证据召回 | 平均上下文字符 |\n|---|---|---:|---:|---|---|---:|---:|---:|\n")
 	for _, r := range Summarize(results) {
-		fmt.Fprintf(&sb, "| %s | %s | %d | %.1f%% | %.0f%%–%.0f%% | %.0f%%–%.0f%% | %.3f | %.1f%% | %.0f |\n", r.System, r.Type, r.Questions,
-			100*r.Accuracy, 100*r.Low, 100*r.High, 100*r.RunMin, 100*r.RunMax, r.F1, 100*r.EvidenceRecall, r.ContextRunes)
+		recall := "-"
+		if r.EvidenceQuestions > 0 {
+			recall = fmt.Sprintf("%.1f%%", 100*r.EvidenceRecall)
+		}
+		fmt.Fprintf(&sb, "| %s | %s | %d | %.1f%% | %.0f%%–%.0f%% | %.0f%%–%.0f%% | %.3f | %s | %.0f |\n", r.System, r.Type, r.Questions,
+			100*r.Accuracy, 100*r.Low, 100*r.High, 100*r.RunMin, 100*r.RunMax, r.F1, recall, r.ContextRunes)
 	}
 	sb.WriteString("\n两两比较（同一轮同一道题，A 对 B 错为胜；p < 0.05 才说明差异不太可能来自波动）：\n\n| A | B | A 胜 | A 负 | p 值 |\n|---|---|---:|---:|---:|\n")
 	for _, p := range Compare(results) {
