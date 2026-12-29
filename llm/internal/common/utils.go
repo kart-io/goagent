@@ -45,12 +45,12 @@ func GenerateCallID() string {
 // IsRetryable prefers the provider's recovery information; only when that is
 // missing does it fall back to the existing framework codes.
 func IsRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
 	var providerErr *agentllm.ProviderError
 	if errors.As(err, &providerErr) {
 		return agentllm.ClassifyError(err).Retryable
+	}
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
 	}
 
 	return agentErrors.IsRetryable(err)

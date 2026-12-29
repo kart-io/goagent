@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -95,17 +96,18 @@ func (e *ProviderError) ErrorKind() agentErrors.Kind {
 }
 
 // Retryable reports whether the failure may go away on retry: 429, 5xx, and
-// transient connection errors (network timeouts, connection refused or reset,
-// unexpected connection close, temporary DNS failures). Exhausted quota, other
-// 4xx, cancellation and context deadlines, certificate and TLS errors,
-// nonexistent domains, and protocol or decoding errors are not retryable.
+// transient connection errors (network timeouts, including dial and
+// http.Client timeouts, connection refused or reset, unexpected connection
+// close, temporary DNS failures). Exhausted quota, other 4xx, cancellation and
+// context deadlines, certificate and TLS errors, nonexistent domains, and
+// protocol or decoding errors are not retryable.
 func (e *ProviderError) Retryable() bool {
 	switch {
 	case e.QuotaExhausted:
 		return false
 	case e.StatusCode == 429 || (e.StatusCode >= 500 && e.StatusCode <= 599):
 		return true
-	case e.StatusCode != 0 || errors.Is(e.Err, context.Canceled) || errors.Is(e.Err, context.DeadlineExceeded):
+	case e.StatusCode != 0 || contextEnded(e.Err):
 		return false
 	}
 	// 只按白名单判断：*url.Error 总是实现 net.Error，不能据此认定为连接层的暂时性错误。
@@ -121,6 +123,32 @@ func (e *ProviderError) Retryable() bool {
 		if errors.Is(e.Err, transient) {
 			return true
 		}
+	}
+	return false
+}
+
+// contextEnded 判断 err 是否来自 ctx 取消或到期。标准库的拨号超时与 http.Client.Timeout 错误
+// 也声明自己匹配 context.DeadlineExceeded，但错误树中没有该值本身，它们是网络超时。
+func contextEnded(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	return containsDeadline(err) || !errors.As(err, &netErr) || !netErr.Timeout()
+}
+
+func containsDeadline(err error) bool {
+	if err == context.DeadlineExceeded {
+		return true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		return containsDeadline(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), containsDeadline)
 	}
 	return false
 }
@@ -195,7 +223,7 @@ func ClassifyError(err error) ClassifiedError {
 	switch {
 	case err == nil:
 		return ClassifiedError{Reason: ReasonUnknown}
-	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+	case contextEnded(err):
 		return ClassifiedError{Reason: ReasonCanceled}
 	}
 	var pe *ProviderError
