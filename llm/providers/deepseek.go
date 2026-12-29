@@ -85,7 +85,7 @@ func NewDeepSeekWithOptions(opts ...agentllm.ClientOption) (*DeepSeekProvider, e
 		)},
 		client:  client,
 		apiKey:  base.Config.APIKey,
-		baseURL: base.Config.BaseURL,
+		baseURL: strings.TrimRight(base.Config.BaseURL, "/"),
 	}
 
 	return provider, nil

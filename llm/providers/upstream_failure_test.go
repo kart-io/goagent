@@ -216,3 +216,17 @@ func TestEmptyEmbeddingIsRejected(t *testing.T) {
 		require.Error(t, err, vector)
 	}
 }
+
+func TestDeepSeekEmbedTrimsBaseURLSlash(t *testing.T) {
+	path := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path <- r.URL.Path
+		_, _ = io.WriteString(w, `{"data":[{"embedding":[1]}]}`)
+	}))
+	defer server.Close()
+	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL+"/v1/"))
+	require.NoError(t, err)
+	_, err = client.Embed(context.Background(), "一")
+	require.NoError(t, err)
+	require.Equal(t, "/v1/embeddings", <-path)
+}
