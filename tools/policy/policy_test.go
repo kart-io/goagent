@@ -172,3 +172,21 @@ func TestDecideArgvCommands(t *testing.T) {
 	require.True(t, d.Grant.Matches(argv("git", "log", "--oneline")))
 	require.False(t, d.Grant.Matches(argv("git", "push")), "授权不能从子命令扩大到整个程序")
 }
+
+// 拒绝与询问规则写成带路径的命令时，对同样写法的命令生效。
+func TestRestrictedRuleWithPath(t *testing.T) {
+	for _, command := range []string{"./deploy.sh", "/usr/local/bin/deploy", "scripts/release.sh"} {
+		for _, decision := range []Decision{Deny, Ask} {
+			p := &Policy{Default: Allow, Rules: []Rule{{Tool: "run_command", Command: command, Decision: decision}}}
+			call := func(c string) *tools.Call {
+				return &tools.Call{Tool: "run_command", Args: map[string]any{"command": c}}
+			}
+			if got := p.Decide(call(command + " prod")); got != decision {
+				t.Errorf("规则 %q 裁决为 %d，应为 %d", command, got, decision)
+			}
+			if got := p.Decide(call("ls prod")); got != Allow {
+				t.Errorf("规则 %q 误伤无关命令：%d", command, got)
+			}
+		}
+	}
+}

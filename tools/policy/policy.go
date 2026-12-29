@@ -37,9 +37,11 @@ type Rule struct {
 	// starts with these words, such as "go test". Allow rules require an
 	// identical first word, and commands containing shell control characters,
 	// quotes or backslashes do not match allow rules. Deny and ask rules
-	// compare the file name of the first word, so /usr/bin/git push matches
-	// "git push"; when a command contains the characters above and cannot be
-	// judged, the rule decides at least Ask and hands it to the approver.
+	// compare the first word both as written and by its file name, so
+	// /usr/bin/git push matches "git push"; a rule that itself names a path
+	// only matches that spelling. When a command contains the characters above
+	// and cannot be judged, the rule decides at least Ask and hands it to the
+	// approver.
 	// An allow rule allows all arguments of that command (go test -exec can
 	// run any program, and the test code itself is written by the model); deny
 	// rules can still be bypassed with env rm, sh -c, script files and the
@@ -230,8 +232,12 @@ func unsafeCommand(command string) bool {
 	return strings.ContainsAny(command, constants.ShellMetachars)
 }
 
-// restrictedPrefix 供拒绝与询问规则使用：首词取文件名，带路径调用同一程序也算匹配。
+// restrictedPrefix 供拒绝与询问规则使用：原词匹配，或首词取文件名后匹配（带路径调用同一程序也算）。
+// 只比较文件名会让自身带路径的规则永不命中。
 func restrictedPrefix(words []string, prefix string) bool {
+	if wordsHavePrefix(words, prefix) {
+		return true
+	}
 	if len(words) > 0 {
 		words = append([]string{path.Base(words[0])}, words[1:]...)
 	}
