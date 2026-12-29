@@ -46,10 +46,10 @@
 - 选项：A 保持现状并在文档说明（已做）；B 发布时一律拒绝；C 作为可选校验。
 - 建议 A。Linux 上可以正常构建，发布主机也不一定是构建主机，一律拒绝会误伤可用的修订。
 
-**已知限制（不属于上述 26 条，未改）**
-- 结果在整个 PersistTimeout 内都保存失败时，任务仍停在 attention/outcome_unconfirmed。
-- 没有 Operations 的 attention 任务无法提交核对，只能取消。
-- 非 attention 任务的恢复命令因宿主原因阻塞时，取消仍会等待；A2A 此时返回当前任务。
-- 尚未核对的执行遇普通构建错误时停在 attention/start_failed，不自动重试。
-- MCP 的回答已接纳、但等宿主处理时，返回的 TaskView 没有字段说明“已接纳”。
+**原已知限制（不属于上述 26 条；12-29-2026 在分支 `fix/goagent-finish` 处理，方案见 `docs/design/P2_P3_FIX.md` 4.5）**
+- 结果在整个 PersistTimeout 内都保存失败：已修，暂时性错误照常以真实结果结束，`ResultRef` 为空；权限等错误仍停在 attention/outcome_unconfirmed。
+- 没有 Operations 的 attention 任务无法提交核对：已修，可用空列表核对续跑；模型请求与 `mcp/call` 中断的仍只能取消。
+- 非 attention 任务的恢复命令因宿主原因阻塞时，取消仍会等待：已修，直接取消。命令因可重试的构建失败阻塞时仍等待核对，由既有用例 `TestBuildRetryCancelRacePreservesPriorRecovery`、`TestBuildRetryAttentionCancelStillInspectsCompletedEvidence` 固定。
+- 尚未核对的执行遇普通构建错误时停在 attention/start_failed，不自动重试：维持现状，修好原因后可提交空列表核对。
+- MCP 的回答已接纳、但等宿主处理时，返回的 TaskView 没有字段说明“已接纳”：已修，新增 `resume_accepted`。
 - 第二轮测试 `TestR2OutboxExitsOnReadBlip` 指出的问题已处理（分支 `fix/stream-final`）：读错误上报后按退避重试。
