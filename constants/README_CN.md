@@ -21,6 +21,8 @@
 | `memory.go` | 记忆默认配置与长期记忆工具名 |
 | `revisions.go` | Agent 修订归档的大小与数量上限 |
 | `management.go` | management 必需限额默认值与适配器入站请求上限 |
+| `a2a.go` | A2A 远程任务动作名 |
+| `taskspace.go` | 任务工作区写入记录的默认条数 |
 | `skills.go` | `load_skill` 工具名与技能资源上限 |
 | `doc.go` | 包文档 |
 
@@ -31,7 +33,7 @@ cleanupTimeout := shared.DefaultSessionCleanupTimeout // time.Duration
 role := shared.RoleAssistant
 ```
 
-错误码、错误分类、错误提示及错误上下文字段统一放在 [`errors/`](../errors/README_CN.md)，按 `codes.go`、`sentinels.go`、`llm.go` 管理。HTTP 方法、头等协议约定保留在本目录。
+错误分类与安全提示统一放在 [`errors/`](../errors/README_CN.md)。HTTP 方法、头等协议约定保留在本目录。
 
 原 `interfaces`、`llm/constants`、`llm/common`、`llm`、`tools`、`store`、`parsers`、`core` 的共享常量转发入口已删除；`llm/constants` 包也已删除，不保留兼容别名。调用方直接使用本包，错误入口统一使用 `errors`。
 
