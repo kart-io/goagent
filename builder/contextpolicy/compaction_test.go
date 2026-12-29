@@ -605,3 +605,22 @@ func TestCompactionReportsLedgerFailure(t *testing.T) {
 	require.Equal(t, agentErrors.KindUnavailable, agentErrors.KindOf(err))
 	require.Len(t, model.requests, 1)
 }
+
+// 自定义附注标记时，省略说明同样去掉旧摘要的附注，过时的附注不会随多次压缩越积越多。
+func TestOmittedDropsNoteWithCustomMark(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{
+		MaxTokens: 100, KeepTokens: 20, Prompts: &CompactionPrompts{AnnotationMark: "\n\n[备注]\n"},
+		Keep:     func([]llm.Message, int) []llm.Message { return nil },
+		Annotate: func(context.Context, []llm.Message) string { return "当前计划：核对发票" },
+	})
+	require.NoError(t, err)
+	msgs := []llm.Message{llm.UserMessage("核对三月发票"), llm.AssistantMessage("已开始"), llm.UserMessage("继续")}
+	for range 3 {
+		var changed bool
+		msgs, changed, err = c.Recover(context.Background(), msgs)
+		require.NoError(t, err)
+		require.True(t, changed)
+		msgs = append(msgs, llm.AssistantMessage("已核对一批"), llm.UserMessage("继续"))
+	}
+	require.Equal(t, 1, strings.Count(msgs[0].Content, "当前计划"), msgs[0].Content)
+}

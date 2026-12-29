@@ -283,7 +283,7 @@ func (c *Compaction) compact(ctx context.Context, messages []llm.Message, inputs
 		if ctx.Err() != nil || budget.IsBudgetStop(err) || errors.As(err, new(*ledgerError)) {
 			return nil, false, err
 		}
-		summary = omitted(span, err)
+		summary = c.omitted(span, err)
 	}
 	if c.config.Annotate != nil {
 		if note := c.config.Annotate(ctx, span); note != "" {
@@ -324,7 +324,7 @@ func (e *ledgerError) Unwrap() error { return e.err }
 // 不设上限的摘要随多次压缩变长，压缩后的历史贴近 MaxTokens，每加一条消息就再压缩一次。
 func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string, error) {
 	if c.config.Model == nil {
-		return omitted(span, nil), nil
+		return c.omitted(span, nil), nil
 	}
 	msgs := []llm.Message{
 		llm.SystemMessage(strings.TrimSpace(c.systemPrompt() + "\n" + c.config.Instructions)),
@@ -376,7 +376,7 @@ func (c *Compaction) estimate(messages []llm.Message) int {
 
 // omitted 说明省略了什么，模型据此知道需要时用 recall_history 取回；区间里的旧摘要原样接在后面，不因省略丢失。
 // 工具错误单独列出错误码、参数键与错误信息：没有摘要模型时，这是避免重蹈覆辙的唯一线索。
-func omitted(span []llm.Message, cause error) string {
+func (c *Compaction) omitted(span []llm.Message, cause error) string {
 	var names, earlier []string
 	counts := map[string]int{}
 	calls := map[string]llm.ToolCall{}
@@ -384,7 +384,7 @@ func omitted(span []llm.Message, cause error) string {
 	failed := map[string]int{}
 	for _, m := range span {
 		if IsSummary(m) {
-			earlier = append(earlier, SummaryBody(m.Content))
+			earlier = append(earlier, c.summaryBody(m.Content))
 		}
 		for _, tc := range m.ToolCalls {
 			calls[tc.ID] = tc
@@ -512,7 +512,8 @@ func SummaryMessage(body string) llm.Message {
 }
 
 // SummaryBody returns the body of a summary message, without the prefix and
-// note.
+// note. It recognizes only the default annotation mark, so a note written with
+// CompactionPrompts.AnnotationMark stays in the result.
 func SummaryBody(content string) string {
 	content = strings.TrimPrefix(content, SummaryPrefix)
 	if i := strings.Index(content, annotationMark); i >= 0 {
