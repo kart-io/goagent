@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -224,41 +225,41 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 		return []SearchResult{}, nil
 	}
 
-	resultsChan := make(chan []SearchResult, len(a.engines))
-	errorsChan := make(chan error, len(a.engines))
+	type engineResult struct {
+		index   int
+		results []SearchResult
+		err     error
+	}
+	done := make(chan engineResult, len(a.engines))
 
 	// 并发查询所有搜索引擎
-	for _, engine := range a.engines {
-		go func(e SearchEngine) {
+	for i, engine := range a.engines {
+		go func(i int, e SearchEngine) {
 			// 为每个引擎创建独立超时
 			engineCtx, cancel := context.WithTimeout(ctx, a.engineTimeout)
 			defer cancel()
 
 			var results []SearchResult
 			var err error
-			defer func() {
-				if err != nil {
-					errorsChan <- err
-					return
-				}
-				resultsChan <- results
-			}()
+			defer func() { done <- engineResult{i, results, err} }()
 			// 搜索引擎是宿主代码，panic 作为该引擎的错误
 			defer core.RecoverPanic(engineCtx, "search_tool", "search", &err)
 			results, err = e.Search(engineCtx, query, maxResults)
-		}(engine)
+		}(i, engine)
 	}
 
-	// 收集结果
-	var allResults []SearchResult
+	// 按引擎配置顺序放置结果，不受各引擎返回先后影响
+	byEngine := make([][]SearchResult, len(a.engines))
 	var errors []error
 
-	for i := 0; i < len(a.engines); i++ {
+	for range a.engines {
 		select {
-		case results := <-resultsChan:
-			allResults = append(allResults, results...)
-		case err := <-errorsChan:
-			errors = append(errors, err)
+		case r := <-done:
+			if r.err != nil {
+				errors = append(errors, r.err)
+			} else {
+				byEngine[r.index] = r.results
+			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -268,12 +269,14 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 		return nil, err
 	}
 
+	allResults := slices.Concat(byEngine...)
+
 	// 如果所有引擎都失败，返回错误
 	if len(allResults) == 0 && len(errors) > 0 {
 		return nil, agentErrors.New(agentErrors.KindInternal, "all search engines failed")
 	}
 
-	// 先按分数降序排序再去重，确保相同 URL 保留更高分结果
+	// 先按分数降序排序再去重，确保相同 URL 保留更高分结果；同分时保持引擎配置与返回顺序
 	allResults = sortResultsByScore(allResults)
 	allResults = deduplicateResults(allResults)
 
@@ -300,9 +303,10 @@ func deduplicateResults(results []SearchResult) []SearchResult {
 	return unique
 }
 
-// sortResultsByScore sorts results by score in descending order using efficient sort.Slice
+// sortResultsByScore sorts results by score in descending order, keeping the
+// original order of equal scores
 func sortResultsByScore(results []SearchResult) []SearchResult {
-	sort.Slice(results, func(i, j int) bool {
+	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].Score > results[j].Score
 	})
 	return results

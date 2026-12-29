@@ -4,6 +4,8 @@ package search
 
 import (
 	"context"
+	"fmt"
+	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
 
@@ -505,4 +507,30 @@ func TestAggregatedSearchEngine_NilEnginesAndBounds(t *testing.T) {
 	if len(res) != 1 || res[0].Score != 0.95 || res[0].Title != "High" {
 		t.Fatalf("Expected highest-score deduplicated result, got %+v", res)
 	}
+}
+
+type listEngine struct {
+	results []SearchResult
+	delay   time.Duration
+	err     error
+}
+
+func (e listEngine) Search(context.Context, string, int) ([]SearchResult, error) {
+	time.Sleep(e.delay)
+	return e.results, e.err
+}
+
+// 多数搜索服务不给分数，返回顺序就是相关性排序，打乱后截断会丢掉最相关的结果。
+func TestAggregatedSearchKeepsEngineOrderOnTies(t *testing.T) {
+	list := func(site string, n int) (out []SearchResult) {
+		for i := range n {
+			out = append(out, SearchResult{Title: fmt.Sprintf("%s第%d条", site, i), URL: fmt.Sprintf("https://%s/%d", site, i)})
+		}
+		return out
+	}
+	first, second := list("a", 20), list("b", 20)
+	engine := NewAggregatedSearchEngine(listEngine{results: first, delay: 20 * time.Millisecond}, listEngine{results: second})
+	got, err := engine.Search(context.Background(), "退货政策", 30)
+	require.NoError(t, err)
+	require.Equal(t, append(first, second[:10]...), got)
 }
