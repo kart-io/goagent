@@ -130,3 +130,17 @@ func TestFloat64AcceptsJSONNumbers(t *testing.T) {
 	_, ok = Float64("1")
 	require.False(t, ok)
 }
+
+// ParseValue 接受任意 JSON 值；超出 float64 范围的数字保留原文，不因此丢弃整个值。
+func TestParseValueKeepsLossyNumbers(t *testing.T) {
+	v, err := ParseValue([]byte(`[{"订单号":9007199254740993,"数量":2},1e400,"备注",null]`))
+	require.NoError(t, err)
+	require.Equal(t, []any{map[string]any{"订单号": json.Number("9007199254740993"), "数量": 2.0}, json.Number("1e400"), "备注", nil}, v)
+
+	v, err = ParseValue([]byte(`9007199254740993`))
+	require.NoError(t, err)
+	require.Equal(t, json.Number("9007199254740993"), v)
+
+	_, err = ParseValue([]byte(`{"a":`))
+	require.Error(t, err)
+}

@@ -674,3 +674,16 @@ func TestAPITool_RejectsInvalidHeadersType(t *testing.T) {
 	require.False(t, out.Success)
 	require.Zero(t, requests)
 }
+
+// 响应中的雪花 ID 等大整数须原样交给模型；float64 能精确表示的数字类型不变。
+func TestAPIToolKeepsLargeIntegers(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"订单号":9007199254740993,"数量":3}`))
+	}))
+	defer server.Close()
+	output, err := NewAPITool(server.URL, 5*time.Second, nil).Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"method": "GET", "url": "/orders"}})
+	require.NoError(t, err)
+	result, ok := output.Result.(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, map[string]any{"订单号": json.Number("9007199254740993"), "数量": 3.0}, result["body"])
+}

@@ -34,6 +34,7 @@ if n, ok := toolargs.Float64(args["limit"]); ok {
 | 标识符 | 说明 |
 |---|---|
 | `Parse(raw)` | 解析 JSON 对象，丢精度的数字保留为 `json.Number` |
+| `ParseValue(raw)` | 解析任意 JSON 值（如接口响应），规则同上；超出 `float64` 范围的数字也保留为 `json.Number` |
 | `Compile(raw)` / `(*Schema).Validate(args)` | 编译 JSON Schema 并校验参数，`json.Number` 按原文精确检查 |
 | `Float64(v)` | 把 `float64` 或 `json.Number` 参数读为 `float64` |
 | `Compare(n, f)` | 按原文比较 `json.Number` 与 schema 边界 |

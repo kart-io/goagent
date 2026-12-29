@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-resty/resty/v2"
 
-	"github.com/kart-io/goagent/codec/json"
 	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -285,9 +284,9 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	}
 
 	// 尝试解析 JSON
-	var jsonBody interface{}
 	respBody := httpResp.Body()
-	if err := json.Unmarshal(respBody, &jsonBody); err != nil {
+	jsonBody, err := toolargs.ParseValue(respBody)
+	if err != nil {
 		// 不是 JSON，返回原始文本
 		jsonBody = string(respBody)
 	}

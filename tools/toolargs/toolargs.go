@@ -38,6 +38,19 @@ func Parse(raw string) (map[string]any, bool) {
 	return args, true
 }
 
+// ParseValue parses any JSON value with the same number rule as Parse: only
+// numbers that would lose precision as float64 are kept as json.Number.
+// Numbers outside the float64 range are kept as json.Number too, because the
+// value is data to pass on rather than arguments to act on.
+func ParseValue(raw []byte) (any, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v, json.UseNumber); err != nil {
+		return nil, err
+	}
+	v, _ = restore(v)
+	return v, nil
+}
+
 // floatView 返回把 json.Number 换成 float64 的参数，供只认 float64 的 jsonschema 校验结构；
 // 不含 json.Number 时返回 args 本身。json.Number 底层是字符串，转换失败时不能原样交给 jsonschema，
 // 否则会被当作字符串通过校验。
@@ -282,31 +295,33 @@ func unchecked(path string) error {
 	return agentErrors.Newf(agentErrors.KindInvalidInput, "validating %s: number exceeds float64 precision and the schema here cannot be checked exactly", path)
 }
 
-// restore 把 float64 能精确表示的 json.Number 换回 float64；数字超出 float64 范围时返回 false。
+// restore 把 float64 能精确表示的 json.Number 换回 float64，其余保留原文；有数字超出 float64 范围时返回 false。
 func restore(v any) (any, bool) {
 	switch t := v.(type) {
 	case json.Number:
 		f, err := t.Float64()
 		if err != nil {
-			return nil, false
+			return t, false
 		}
 		if exactFloat(string(t), f) {
 			return f, true
 		}
 	case map[string]any:
+		all := true
 		for k, c := range t {
 			var ok bool
-			if t[k], ok = restore(c); !ok {
-				return nil, false
-			}
+			t[k], ok = restore(c)
+			all = all && ok
 		}
+		return t, all
 	case []any:
+		all := true
 		for i, c := range t {
 			var ok bool
-			if t[i], ok = restore(c); !ok {
-				return nil, false
-			}
+			t[i], ok = restore(c)
+			all = all && ok
 		}
+		return t, all
 	}
 	return v, true
 }
