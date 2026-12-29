@@ -333,7 +333,7 @@ func (b *refundBook) verdict(id string, amountCents int64) (disputed, found bool
 }
 
 type reviewInput struct {
-	Approved bool   `json:"approved"`
+	Approved *bool  `json:"approved"` // 必填；指针用于区分缺失与 false
 	Note     string `json:"note"`
 	Approver string `json:"approver"`
 	Reason   string `json:"reason,omitempty"`
@@ -397,7 +397,7 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 			info := map[string]any{"order_id": p.OrderID, "amount_cents": p.AmountCents, "reason": "金额超过 500 元"}
 			raw, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("refund-review"), info, func(raw json.RawMessage) error {
 				var in reviewInput
-				if json.Unmarshal(raw, &in) != nil || (in.Approved && in.Approver == "") {
+				if json.Unmarshal(raw, &in, json.Strict) != nil || in.Approved == nil || (*in.Approved && in.Approver == "") {
 					return errors.New("审核输入需要 approved，批准时需要 approver")
 				}
 				return nil
@@ -406,11 +406,13 @@ func (b *refundBook) member(agent multiagent.AgentFactory) multiagent.Step[conve
 				return c, err
 			}
 			var in reviewInput
-			_ = json.Unmarshal(raw, &in)
+			if err := json.Unmarshal(raw, &in, json.Strict); err != nil {
+				return c, err
+			}
 			switch {
-			case !in.Approved && in.Reason == "timeout":
+			case !*in.Approved && in.Reason == "timeout":
 				return answer("审核超时，按拒绝处理")
-			case !in.Approved:
+			case !*in.Approved:
 				return answer("人工拒绝：" + in.Note)
 			}
 			approver = in.Approver

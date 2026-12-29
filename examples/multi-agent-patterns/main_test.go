@@ -130,3 +130,22 @@ func TestRefundRejectsInvalidProposal(t *testing.T) {
 }
 
 // 无效的审核输入应被拒绝并保持等待，随后的有效输入仍能续跑。
+func TestRefundReviewInputValidation(t *testing.T) {
+	for _, input := range []string{`{}`, `null`, `{"approved":null}`, `{"approver":"finance:li","aproved":true}`, `{"approved":true}`, `{"approved":false,"备注":"多余字段"}`} {
+		t.Run(input, func(t *testing.T) {
+			book := newRefundBook()
+			run := newRefundRun(t, book, "工单-1", `{"order_id":"A1","amount_cents":80000}`)
+			snap, err := run.start()
+			require.ErrorIs(t, err, durable.ErrApprovalRequired)
+			key := snap.Interrupts[0].Key
+
+			_, err = run.resume(key, input)
+			require.ErrorContains(t, err, "审核输入需要 approved，批准时需要 approver")
+			require.Empty(t, book.receipts)
+
+			snap, err = run.resume(key, `{"approved":false,"reason":"timeout"}`)
+			require.NoError(t, err)
+			require.Equal(t, "审核超时，按拒绝处理", snap.State.Turns[0].Output)
+		})
+	}
+}
