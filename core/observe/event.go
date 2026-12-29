@@ -107,6 +107,8 @@ func WithOutcomeKey(ctx context.Context, key string) context.Context {
 var noTracer = noop.NewTracerProvider().Tracer("goagent")
 
 // WithObserver binds a host sink. Panics are isolated; blocking custom sinks are not.
+// A nil o means unset, not disabled: events still go to the observer of the
+// enclosing execution scope, if any.
 func WithObserver(ctx context.Context, o Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, o)
 }

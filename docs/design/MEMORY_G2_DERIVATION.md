@@ -186,7 +186,7 @@ type jobStats struct {
 
 调用方：`Forget`、`Update`（正文变化时）、`Rewound`、`Prune`、Worker 提交、`reflect` 的提交。返回的 `settled` 列出需要在提交后删除的索引键、需要重新嵌入的实体，以及有没有关系或实体发生变化。
 
-调用方用 `beforeSave` 判断：本次提交会删除或新增向量时，在 queue 分片中登记 `queueIndex`。这条规则从 `Forget` 推广到所有调用 `settle` 的路径，以及创建记录的 Worker 提交。提交后写索引失败或崩溃留下的缺失与残留，由维护执行 `Reindex(false)` 补齐（I13）。
+调用方用 `beforeSave` 判断：本次提交会删除或新增向量时，在 queue 分片中登记 `queueIndex`。这条规则从 `Forget` 推广到所有调用 `settle` 的路径，以及创建记录的 Worker 提交。提交后写索引失败或崩溃留下的缺失与残留，由维护执行 `Reindex(false)` 补齐（I13）。实际登记的路径比这里少，以第 14 节为准。
 
 ### 3.2 过程
 
@@ -475,7 +475,7 @@ flowchart TB
 | I10 `DoneJobs` 改类型会使旧 state 无法解码 | `DoneJobs` 不变，新增 `Finished` 表（2.4） |
 | I11 `Markers` 接入点不全 | 按评审列出的位置补全（2.3） |
 | I12 派生与来源无上限 | 按记录去重，上限 16，`Prune` 清理悬空引用（2.1）；第 3 版取消上限，见第 12 节 |
-| I13 提交后步骤的错误无处记录；`settle` 的索引变化不登记 | 维护步骤用不带任务绑定的 context，错误交给 `onError`；所有 `settle` 路径登记 `queueIndex`（3.1、6.4） |
+| I13 提交后步骤的错误无处记录；`settle` 的索引变化不登记 | 维护步骤用不带任务绑定的 context，错误交给 `onError`；`settle` 的索引变化登记 `queueIndex`（3.1、6.4；实际登记的路径见第 14 节） |
 | I14 实体向量键假设名称不变 | `ContentRev` 只随 `Name` 变化，向量键与采用条件都用它（3.4） |
 | S1 `Valid()` 调用点、`ValidAt` | `ValidAt` 同样要求有派生；调用点在 G2a 逐一修改：`community.go:39,47,118`、`graph.go:336`、`rank.go:55`、`recall.go:295`、`memory.go:624,626,699`；`rank.go:69-80` 的实体名称匹配改为只用存活实体的存活名称 |
 | S2 `Derivation.At` | 取对话时间，转移时沿用（2.1、6.3） |
@@ -547,7 +547,7 @@ flowchart TB
 | 3.4 索引 | `entitySpace.current` 只比较 `Incarnation` 与 `ContentRev`，不要求 `Live` | 不存活的实体仍是判重候选（3.4 第 7 步），需要保留向量；它的关系都已失效，召回中不会出现 |
 | 3.5 指纹 | 指纹与摘要依据还包含事实关系两端（含成员以外的枢纽实体）的名称与版本 | 摘要写入了这些名称，它们改名时摘要同样过时 |
 | 6.3 判重复核 | 锁外解析出的实体在提交时已被删除的，按原 ID 重建；"候选版本变化改为不重复"留到 G2d | 名称只写本任务引用的部分（I8 的主要风险）已经做到；完整复核依赖单次提交 |
-| 提交前日志 | 只有 `Forget` 在 `beforeSave` 登记待删除的索引键；`Update`、`Prune`、Worker 的级联在提交后更新索引 | `beforeSave` 在 `fn` 之前运行，拿不到级联结果；提交后失败时由 `Reindex` 修复，被采用的键始终经过 `current` 核对 |
+| 提交前日志 | 只有 `Forget` 在 `beforeSave` 登记 `queueIndex`；后台维护中的提交在 `fn` 之后、保存之前按实际变化的索引键登记；维护之外的 `Update`、`Prune`、`Rewound` 不预先登记，在提交后更新索引 | `beforeSave` 在 `fn` 之前运行，拿不到级联结果；提交后失败时由 `Reindex` 修复，被采用的键始终经过 `current` 核对 |
 | 第 4 节恢复记录 | 被替代的记录已被擦除（依据被遗忘）时不恢复 | B4：恢复后正文为空，随即又被级联清空，徒增一次写入与嵌入 |
 | 第 8 节性能 | Worker 提交的门槛在 G2d 测量 | 单次提交在 G2d 实现，G2a 的 Worker 仍是多次提交 |
 | 3.5、阶段 4 | 锁内不运行 `syncCommunitiesTx`：级联只删除成员涉及变化的社区（变化的实体、变化关系的两端；改名实体的邻居也算），重新划分与摘要由 Worker 之后的 `syncCommunities` 完成 | 标签传播是全图计算，5k 实体时单次约 100ms，占加锁时长的 85%；删除已足以保证过时摘要不被召回（B1） |

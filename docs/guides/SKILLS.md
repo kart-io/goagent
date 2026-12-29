@@ -64,7 +64,7 @@ to update the body, Discover again and close the old Catalog after its existing 
 - `skills.DiscoverWithOptions(ctx, opts, roots...)` behaves the same as `Discover`, but lets you adjust the anti-abuse limits in `DiscoverOptions`:
   `MaxFileBytes` (a single SKILL.md and referenced files), `MaxTotalBytes` (total SKILL.md bytes read in one discovery, unlimited by default),
   `MaxFiles` (number of entries), `MaxDescription` (description characters), `MaxDepth` (resource directory depth). 0 keeps the default, `skills.Unlimited` (-1) means no limit, and other negative values are an error.
-- `catalog.Select(names...)` returns a sub-catalog containing only the selected skills (unknown names are an error); the sub-catalog's `Load`/`ReadReference` cannot reach other skills.
+- `catalog.Select(names...)` returns a sub-catalog containing only the selected skills (unknown names are an error); the sub-catalog's `Load`/`ReadReference` cannot reach other skills by name or path. A catalog built from an `fs.FS` leaves links to that file system, so a link inside a selected skill may still lead to another one.
   The sub-catalog shares the underlying handles with the parent catalog; only the parent's `Close` releases them, the sub-catalog's `Close` is a no-op, and after the parent is closed the sub-catalog also returns `fs.ErrClosed`.
 - `catalog.Prompt()` outputs `name: description` lines sorted by name, skipping skills with `DisableModelInvocation`, and returns an empty string for an empty catalog, for the host to inject into the system prompt.
 

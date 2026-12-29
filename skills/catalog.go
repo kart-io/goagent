@@ -253,7 +253,11 @@ func discoverSkill(parent source, name string, l limits, totalLeft *int64) (s Sk
 
 // Select returns a Catalog containing only the named skills, in the parent's
 // order; an unknown name is an error wrapping fs.ErrNotExist. Load and
-// ReadReference on the result cannot reach any other skill.
+// ReadReference on the result cannot reach any other skill by name or path.
+// Links are the exception for a catalog built from an fs.FS: they are resolved
+// by that file system, so a link inside a selected skill may still lead to
+// another one. Use an fs.FS without such links when the selection is a
+// security boundary.
 //
 // The result shares the parent's underlying handles. Only the parent
 // releases them: Close on the result is a no-op, and once the parent is

@@ -17,6 +17,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 不要用 `ctx.Err()` 判断 `StreamRunnable` 的成败，以终止块或 `Invoke` 的返回值为准。取消后不应继续的调用方，须自查自己的 context。
 - 自定义执行源在取消后仍可提交最终块；中间块的 `emit` 照旧返回 context 错误。
 
+### 破坏性变更（`constants`、`llm`、`builder`）：更换已停用的默认模型，错误处理器不再吞掉错误
+
+- **默认模型更换**：原默认模型已停用、下线或被上游改道，未指定模型的宿主会受影响。
+
+  | Provider | 原默认 | 新默认 |
+  |---|---|---|
+  | DeepSeek | `deepseek-chat` | `deepseek-flash` |
+  | Kimi | `moonshot-v1-8k` | `kimi-k3.2-flash` |
+  | MiniMax | `minimax-m2.7` | `MiniMax-M3.1-Flash` |
+  | SiliconFlow | `Qwen/Qwen2-7B-Instruct` | `Qwen/Qwen3.6-35B-A3B` |
+  | Gemini | `gemini-2.5-flash` | `gemini-3.5-flash-lite` |
+  | OpenAI 生图 | `gpt-image-1` | `gpt-image-2.5-flare` |
+
+- **删除 `constants.DeepSeekDefaultEmbeddingModel`**：DeepSeek 没有列出嵌入模型。`DeepSeekProvider.Embed` 未指定嵌入模型时，在发送前返回 `KindInvalidInput`。
+- **采样参数固定的模型不再发送 `temperature` 与 `top_p`**：适用于 `kimi-k3*`、`MiniMax-M3.1*`、`MiniMax-M4*`，对它们设置的温度不生效；`kimi-k3*` 的输出上限改用 `max_completion_tokens` 发送。
+- **`ErrorHandler` 返回 nil 时保留原错误**：此前这次运行会以没有输出的“成功”结束。
+
+升级须知：
+
+- 生产环境应显式指定模型。新默认模型的费用、延迟与输出都不同；DeepSeek、Kimi 的默认模型会先思考，`MaxTokens` 过小可能只得到思考内容。新默认值依据官方文档选定，未用真实密钥实测。
+- 使用 DeepSeek 兼容端点做嵌入的宿主，用 `llm.WithEmbeddingModel` 指定模型。
+- 靠 `ErrorHandler` 返回 nil 忽略错误的宿主，改为在调用处处理返回的错误。
+
 ### 变更
 
 - **交接工具的 schema 列出 `delegated_scope` 的字段**：此前模型传错一次才知道可用字段。工具定义因此改变，升级前先完成或取消使用 `HandoffTools` 的在途持久运行，否则恢复时报 `ErrOperationIntentChanged`。
@@ -24,6 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 修复
 
 - **投递器读取失败后重试**：`OutboxDispatcher.Run` 读取投递记录失败时，经 `Config.Report`（kind `outbox_poll`）上报并按退避重试。此前一次数据库瞬断就会让投递器退出。失去执行宿主归属（`ErrManagementOwner`）时仍返回错误。
+- **长时间排队的流不再中断**（`llm`）：OpenAI 兼容客户端此前连续收到 300 行保活注释就报错。现在只受空闲时限与总时限约束，保活注释不延长空闲时限。
+- **流内错误的数字 `code` 按 HTTP 状态码分类**（`llm`）：如 OpenRouter 的 429 现在归为限流，此前按 `type` 归类。
+- **关闭思考只对 MiniMax M3 发送**（`llm`）：M3.1 拒绝该参数，此前对它设置 `none` 会使请求失败。
+- **续跑被授权器以 `ErrManagementNotFound` 拒绝时，命令转为 `blocked`**（`management`）：此前命令一直待处理，每次轮询都重试并上报。
+- **认领槽位失败后释放自己的槽位**（`management`）：此前须等租约到期。同一个 `OutboxDispatcher` 并发第二次 `Run` 返回 `ErrManagementConflict`，任务进入终态时清空等待点。
+- **失败轮次的输入留在历史中**（`builder`）：中间件吞掉失败后，后续轮次能看到该轮的文本输入。
+- **交接包同时记录停止原因与最后一次失败**（`multiagent`）：两者不同时都写入 `OpenQuestions`。委托执行返回的 `ErrReplayOnly`、`ErrDispatcherReentry` 直接上抛，不再作为工具结果交给模型。
+- **关系的保留期从失效处理时间算起**（`memory`）：新增 `Edge.InvalidatedAt`。此前按对话中的失效时间计算，刚被取代的旧关系可能立即被 `Prune` 删除。
+- **首次写入会话时目录同步失败，撤回已写内容**（`core/session`）：与文件同步失败一致，重试不会重复写入。
+- **日志与追踪**（`core/observe`）：用量日志补上缓存与推理 Token；等待审批或输入的 span 不再标为错误。
+- **多分支错误都能给出模型可见文本**（`errors`）：`ModelMessage` 按顺序取首个可见的分支。
+- **插件 `Contribute` 的 panic 转为 `PanicError` 返回**（`plugin`）：此前直接向调用方抛出。
+- **评测**（`evaluation`）：重复的检索结果不再占用名额；`BudgetClient` 等待串行名额时响应取消。
+- **HTTP 工具拒绝 Azure 平台地址 `168.63.129.16`**（`tools/http`）。
 
 ## [0.87.0] - 2026-12-29
 
