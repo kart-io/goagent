@@ -226,6 +226,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`NewScope` 一次报告全部配置错误**（`execution-r2-03`）。
 - **评测**：`BudgetClient` 的温度 0 生效（`evaluation-01`）；用量在转发前入账（`evaluation-03`）；标准答案的首尾空白不再导致误判（`evaluation-04`）；大整数原样转发（`evaluation-r2-04`）；计入缓存与推理 Token（`evaluation-r2-05`）；`goagent_dirty` 不再受自身输出影响（`evaluation-r2-06`）；框架对比在超时或输出无效时保留失败记录（`evaluation-05`）；Linux 上的 `peak_rss_bytes` 换算为字节（`evaluation-r2-08`）。
 
+### 破坏性变更（`builder`、`builder/contextpolicy`）：预算计入图片，不完整的摘要不再采用
+
+行为变化：
+
+- **请求预算计入图片**（`builder-contextpolicy-07`）：`RequestBudget` 按 `constants.DefaultImageTokens` 计每张会发送的图片。此前图片不占预算，请求可能超限。
+- **不完整的压缩摘要不再采用**（`builder-contextpolicy-06`）：摘要因长度或内容过滤中断时，改写省略说明。
+- **压缩记账失败会返回错误**（`builder-contextpolicy-r2-13`）：预算预留或用量登记失败，此前当作摘要失败处理，账本少记而无人知晓。
+- **上一轮的长期记忆任务会补登**（`builder-02`）：登记失败或进程提前退出时，下一轮开始前按同一任务键再登记。只补 24 小时内结束的最近一轮，补登失败只记警告。
+- **释放外置结果的临时作用域失败时，不再丢弃已完成的答案**（`builder-04`）：只记警告日志。
+- **FailOpen 钩子出错时丢弃其返回值**（`builder-r2-05`）：适用于 `TurnStopping` 与 `RequestError`。此前仍会按随错误返回的内容续跑或重试。
+- **`recall_history` 返回工具调用**（`builder-contextpolicy-09`）：结果新增 `tool_calls`，关键词也匹配调用名与参数。
+
+升级须知：
+
+- 带图且超出 `RequestBudget` 的在途持久运行，升级后裁剪结果可能不同，恢复时会报意图冲突；升级前先让它们结束。
+- 自定义 `RequestBudgetConfig.Estimate` 已计入图片的，请去掉这部分，避免重复计算。
+- 自定义 `LongTermMemory` 的 `EnqueueTurn` 须按 `Key` 幂等，否则重建 Agent 后可能重复抽取上一轮。
+
+### 修复（`builder`、`builder/contextpolicy`）
+
+- **并发工具批次失败或等待时，`error` 事件的 `Tool` 是真正失败或等待的工具**（`builder-01`）。
+- **收到 `done` 或 `error` 事件后可立即发起下一次执行**（`builder-03`）：此前偶发 `KindConflict`。
+- **`Redirect` 保留的文本不再混入重试作废的片段**（`builder-r2-04`）。
+- **`RequestError` 替换消息或客户端前先登记失败尝试的用量**（`builder-r2-08`）：登记失败即停止。
+- **带类型的 nil 工具、不可比较的会话存储类型不再使 `Build` panic**（`builder-05`、`builder-r2-13`）：返回配置错误。
+- **构建后修改 `ModelCache`、`TurnMigration` 不再影响已有 Agent**（`builder-06`）。
+- **模型跨轮复用工具调用 ID 时，外置结果不再因冲突中止**（`builder-contextpolicy-05`）。
+- **压缩删掉旧引用后，新的外置别名不再与旧别名重复**（`builder-contextpolicy-r2-04`）：宿主提供作用域、又在新进程仅凭压缩后的对话重建时除外。
+- **摘要的附注与分隔标记**（`builder-contextpolicy-08`、`r2-08`、`r2-10`）：自定义标记、正文自带的标记、由重复字符组成的标记都能正确处理，压缩不再累积附注或丢内容。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。

@@ -45,6 +45,8 @@ type LongTermMemory interface {
 	// the serialized binding JSON, and the turn's read namespaces.
 	BindTurn(ctx context.Context, stored []byte) (boundCtx context.Context, binding []byte, readNamespaces [][]string, err error)
 	// EnqueueTurn schedules asynchronous memory extraction for a finished turn.
+	// It must be idempotent by job.Key: a turn may be enqueued again on replay or
+	// before the next turn starts.
 	EnqueueTurn(ctx context.Context, job MemoryTurnJob) error
 	// SnapshotRecall captures durable recall references for query without text.
 	SnapshotRecall(ctx context.Context, query string) ([]byte, error)
