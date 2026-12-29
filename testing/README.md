@@ -68,11 +68,11 @@ sequenceDiagram
 | `SetError(should, msg)` | 配置错误返回 |
 | `GetInvokeCount()` | 获取调用次数 |
 | `GetLastInput()` | 获取最后输入 |
-| `Reset()` | 重置状态 |
+| `Reset()` | 重置状态，恢复默认执行函数 |
 
 ### 2. MockLLMClient LLM Mock
 
-实现 `llm.ToolStreamClient`，可直接传给 Builder；`Complete` 是脚本化响应的来源，`CompleteStream` / `CompleteToolsStream` 把它的结果作为一个增量块返回，不发起工具调用；需要完整响应时用 `llm.Complete` 收集流。
+实现 `llm.ToolStreamClient`，可直接传给 Builder；`Complete` 是脚本化响应的来源，`CompleteStream` / `CompleteToolsStream` 把它的结果作为一个增量块返回，终止块保留结束原因、模型与用量明细，不发起工具调用；需要完整响应时用 `llm.Complete` 收集流。
 
 **核心功能**：
 
@@ -82,8 +82,8 @@ sequenceDiagram
 | `SetResponses(responses...)` | 设置预定义响应序列 |
 | `SetError(should, msg)` | 配置错误返回 |
 | `SetFunctionCallMode(enabled)` | 启用函数调用模式 |
-| `SetFunctionResponse(name, resp)` | 设置函数响应 |
-| `GetRequestHistory()` | 获取请求历史 |
+| `SetFunctionResponse(name, resp)` | 设置函数响应；函数调用模式下附在调用该函数的回复里（只会调用 `calculator` 与 `search`） |
+| `GetRequestHistory()` | 获取请求历史的深拷贝 |
 | `Reset()` | 重置状态 |
 
 ### 3. MockStreamingLLMClient 流式 Mock
@@ -135,7 +135,7 @@ sequenceDiagram
 | `SetParallelResults(results...)` | 设置并行结果 |
 | `SetError(should, msg)` | 配置错误返回 |
 | `GetExecuteCalls()` | 获取执行次数 |
-| `Reset()` | 重置状态 |
+| `Reset()` | 重置状态，清除自定义执行函数 |
 
 ## 断言与辅助
 
@@ -210,7 +210,7 @@ func TestFunctionCalling(t *testing.T) {
         "result": 42,
     })
 
-    // 当消息包含 "calculate" 时，自动返回函数调用响应
+    // 当消息包含 "calculate" 时，自动返回函数调用文本，并附上 {"result":42}
 }
 ```
 
