@@ -508,6 +508,9 @@ func TestEvaluateExpressionEdgeCases(t *testing.T) {
 		{expr: "(2+3))", err: "mismatched parentheses"},
 		{expr: "2+", err: "invalid number"},
 		{expr: "2(3)", err: "invalid number"},
+		{expr: "2 3 + 1", err: "invalid number"},
+		{expr: "1 . 5", err: "invalid number"},
+		{expr: "2 ^ - 1 + ( 1 ) ", want: 1.5},
 		{expr: strings.Repeat("(", 100) + "1" + strings.Repeat(")", 100), err: "nesting too deep"},
 	}
 	for _, tt := range tests {

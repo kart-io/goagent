@@ -76,12 +76,12 @@ func (c *CalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (
 // evaluateExpression 计算数学表达式：递归下降一次扫描，耗时与表达式长度成正比。
 // 优先级：括号 > 幂（右结合）> 一元负号 > 乘除 > 加减。
 func evaluateExpression(expr string) (float64, error) {
-	p := &exprParser{src: strings.ReplaceAll(expr, " ", "")}
+	p := &exprParser{src: expr}
 	v, err := p.sum()
 	if err != nil {
 		return 0, err
 	}
-	if p.pos < len(p.src) {
+	if p.skipSpaces(); p.pos < len(p.src) {
 		if p.src[p.pos] == ')' {
 			return 0, calcError("mismatched parentheses", p.src)
 		}
@@ -100,7 +100,15 @@ func calcError(msg, expr string) error {
 	return agentErrors.New(agentErrors.KindInternal, msg)
 }
 
+// skipSpaces 只在记号之间跳过空格，数字内部的空格仍是语法错误，"2 3" 不会读成 23。
+func (p *exprParser) skipSpaces() {
+	for p.pos < len(p.src) && p.src[p.pos] == ' ' {
+		p.pos++
+	}
+}
+
 func (p *exprParser) accept(c byte) bool {
+	p.skipSpaces()
 	if p.pos < len(p.src) && p.src[p.pos] == c {
 		p.pos++
 		return true
