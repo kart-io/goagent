@@ -47,6 +47,12 @@ func (c *Checkpointed) snapshot(ctx context.Context, session, rel string) (origi
 			return original{}, false, nil
 		}
 	}
+	// rel 是链接而目标已改动过时，用目标登记的原始内容，不能把改动后的内容当成原文。
+	if target, err := c.Resolve(rel); err == nil && target != rel {
+		if o, ok := c.originals[session][target]; ok && o.existed {
+			return o, true, nil
+		}
+	}
 	info, err := c.Stat(ctx, rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return original{}, true, nil

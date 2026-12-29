@@ -87,3 +87,18 @@ func TestRevertRestoresFileReplacedByDirectory(t *testing.T) {
 		require.Len(t, c.Changes(), 3)
 	})
 }
+
+// 经链接改过目标再删除链接：回滚出的两个文件都是会话首次修改前的内容。
+func TestRevertRestoresRemovedLinkWithOriginalContent(t *testing.T) {
+	ctx := t.Context()
+	l := newLocal(t)
+	c := NewCheckpointed(l)
+	put(t, l, "正文.txt", "初稿")
+	require.NoError(t, os.Symlink("正文.txt", filepath.Join(l.Root(), "最新")))
+	_, err := c.WriteFile(ctx, "最新", []byte("改稿"), WriteIntent{})
+	require.NoError(t, err)
+	require.NoError(t, c.Remove(ctx, "最新"))
+	require.NoError(t, c.Revert(ctx))
+	require.Equal(t, "初稿", get(t, l, "正文.txt"))
+	require.Equal(t, "初稿", get(t, l, "最新"))
+}
