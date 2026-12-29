@@ -124,6 +124,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 日志中间件脱敏错误中的每个 URL（`core-05`）；响应被替换时计时仍有记录（`core-r2-06`）。
 - 事件日志使用事件发生时间（`core-04`）；未启用追踪时不再把自身记为父 span（`core-03`）；空路径不再带尾部斜杠（`core-r2-08`）。
 
+### 破坏性变更（`tools`、`tools/compute`、`tools/http`、`tools/policy`、`tools/shell`、`tools/search`）：工具行为与声明一致
+
+- **并发调用不再覆盖不可变单元**（`tools-05`）：产出不可变单元的调用在同一会话内串行，后到的在执行前被拒绝。此前会先产生副作用再报错，恢复时也一直失败。只在同一个 `Dispatcher` 内有效，多个 `Dispatcher` 共用同一机械状态时仍可能争用。
+- **替代调用使用目标工具的超时**（`tools-06`）：此前沿用被替换工具的截止时间，目标声明的超时不生效。
+- **已完成的调用回放时不受自定义 `Validate` 影响**（`tools-r2-05`）：如删除文件后，校验因文件不存在而失败，此前无法恢复。
+- **宿主覆盖持久策略时保留 `Resumable`**（`tools-r2-04`）：此前覆盖重试次数会让子流程的等待无法恢复。
+- **宿主确认已生效时补记输出单元**（`tools-04`）：仅限工具能取回真实结果时。
+- **根预算有截止时间时，`OnResult` 的 ctx 保留本次调用的值**（`tools-08`）：此前回调内子 Dispatcher 的结果会静默丢失，重入检查失效。
+- **撤销损坏的授权记录后，审批中的授权不再写回**（`tools` 存疑-1）。
+- **由结构体生成的 Schema 平铺匿名嵌入字段，`any` 字段不限类型**（`tools-07`、`tools-10`）：此前按 Schema 传入的嵌入字段会静默变成零值。
+- **未设 Schema 的 `FunctionToolBuilder` 工具可以注册**（`tools-r2-09`）。
+- **`InputValidator` 接受合法的 Schema 与取值**（`tools-09`）：联合类型、大写 UUID、非 HTTP 的 URI、未声明的必填项、无符号整数等。
+- **计算器对溢出、无定义和空格隔开的数字返回错误**（`tools-sub-05`、`tools-sub-10`）：此前返回 `Inf`、`NaN` 或拼出的数。
+- **高级计算器只提供 `CalculatorOperations` 开放的操作**（`tools-sub-04`）。
+- **HTTP 工具收紧请求参数**（`tools-sub-03`、`tools-sub-07`、`tools-sub-09`、`tools-sub-r2-14`）：拒绝模型指定的 `Host` 与非字符串请求头值；保留模型指定的 JSON 类 `Content-Type`；`timeout` 支持小数。
+- **非公网检查拒绝带 zone 的内网地址与 `fec0::/10`**（`tools-sub-r2-05`、`tools-sub` 存疑-1）。
+- **权限策略对无法判断的命令不再比 `Default` 更宽松**（`tools-sub-r2-06`）：`Default` 为 `Deny` 时仍拒绝。
+- **聚合搜索结果稳定**（`tools-sub-11`、`tools-sub-12`、`tools-sub-r2-08`）：同分按引擎配置顺序；只在全部引擎出错时失败；无 URL 的结果不再合并。
+- **工作区写入遇到租约丢失或作用域删除时返回错误**（`tools-sub-15`）；无效键在崩溃恢复后得到拒绝，不再一直报错（`tools-sub-08`）。
+- **Shell 工具在命令未启动时 `exit_code` 为 -1**（`tools-sub-14`）；相对根目录也接受目录内的绝对 `work_dir`（`tools-sub-r2-18`）。
+- **修复极端指数占用大量 CPU**（`tools-sub-06`）、**并发清理落盘文件中止**（`tools-sub-13`）、**含非法 UTF-8 的参数命中他人缓存**（`tools-sub-16`）与**缓存中间件遇 nil 输入 panic**（`tools-sub-r2-19`）。
+
+升级须知：
+
+- 零值 `CalculatorOperations{}` 只剩 sin、cos、tan、log、ln；需要的操作须逐项开启。
+- 需要自定义 `Host` 的宿主用 `WithHeader` 设置。
+- 被替换工具的超时不再约束替代工具；需要限时的，在替代工具或 `DispatchConfig.Timeout` 上声明。
+- 声明了 `ConcurrentSafe` 且产出不可变单元的工具，同一会话内不再并行执行。
+- 以 `exit_code == 0` 判断命令成功的代码不受影响；依赖“未启动为 0”的须改。
+- 持久记录与授权记录的格式不变。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
