@@ -90,15 +90,19 @@ observability.RecordError(span, err)
 
 // 跨服务：HTTP 头与消息元数据
 cst := observability.NewCrossServiceTracer("api-gateway")
-ctx, span = cst.TraceHTTPRequest(ctx, req) // 把追踪上下文注入 req.Header
+httpCtx, httpSpan := cst.TraceHTTPRequest(ctx, req) // 把追踪上下文注入 req.Header
 resp, err := http.DefaultClient.Do(req)
 if err == nil {
-    _ = cst.TraceHTTPResponse(ctx, resp)
+    _ = cst.TraceHTTPResponse(httpCtx, resp) // 只记录状态码
 }
+httpSpan.End()
 
-ctx, msgSpan, carrier := cst.TraceMessage(ctx, "orders.created", payload)
+_, msgSpan, carrier := cst.TraceMessage(ctx, "orders.created", payload)
 headers := carrier.GetMetadata() // 随消息发送
+msgSpan.End()
 ```
+
+`TraceHTTPRequest` 与 `TraceMessage` 返回的 span 由调用方结束，未结束的 span 不会导出。
 
 其余函数：`StartToolSpan`、`StartRemoteAgentSpan`、`AddAttributes`。`DistributedTracer`（`NewDistributedTracer()`）提供 `InjectContext`、`ExtractContext`、`StartRemoteSpan`，载体可用 `NewHTTPCarrier(http.Header)` 或 `NewMessageCarrier(map[string]string)`。
 

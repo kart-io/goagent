@@ -152,7 +152,8 @@ func NewCrossServiceTracer(serviceName string) *CrossServiceTracer {
 	}
 }
 
-// TraceHTTPRequest 追踪 HTTP 请求
+// TraceHTTPRequest starts a client span for req and injects the trace context
+// into its headers. The caller must end the returned span.
 func (t *CrossServiceTracer) TraceHTTPRequest(ctx context.Context, req *http.Request) (context.Context, trace.Span) {
 	// 先建 span 再注入，下游的父 span 才是本次请求而不是调用方。
 	ctx, span := t.tracer.tracer().Start(ctx, "http.request",
@@ -165,14 +166,16 @@ func (t *CrossServiceTracer) TraceHTTPRequest(ctx context.Context, req *http.Req
 	return ctx, span
 }
 
-// TraceHTTPResponse 追踪 HTTP 响应
+// TraceHTTPResponse records the status code of resp on the span in ctx. It does
+// not end the span.
 func (t *CrossServiceTracer) TraceHTTPResponse(ctx context.Context, resp *http.Response) error {
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(attribute.Int("http.status_code", resp.StatusCode))
 	return nil
 }
 
-// TraceMessage 追踪消息（NATS/Kafka 等）
+// TraceMessage starts a producer span for a message sent to topic and returns a
+// carrier whose metadata must travel with it. The caller must end the span.
 func (t *CrossServiceTracer) TraceMessage(ctx context.Context, topic string, message []byte) (context.Context, trace.Span, *MessageCarrier) {
 	ctx, span := t.tracer.tracer().Start(ctx, "message.send",
 		trace.WithSpanKind(trace.SpanKindProducer),
