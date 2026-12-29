@@ -396,7 +396,8 @@ func startEnabled(ctx context.Context, e Event) (context.Context, func(error, bo
 		e.TraceID = current.TraceID().String()
 		e.SpanID = current.SpanID().String()
 	}
-	if parent.IsValid() {
+	// 未启用追踪时 Start 返回宿主自己的 span，它不是本事件的父级。
+	if parent.IsValid() && parent.SpanID() != current.SpanID() {
 		e.ParentSpanID = parent.SpanID().String()
 	}
 	e.Type = kind + SuffixStart
