@@ -98,14 +98,16 @@ func filterSeq[T any](m map[string]change[T], seq int64) map[string]change[T] {
 	return out
 }
 
-// erasing 报告覆盖层中是否有须从基础快照中擦除的变更。
-func (o overlay) erasing() bool {
-	return anyErase(o.Records) || anyErase(o.Entities) || anyErase(o.Edges) || anyErase(o.Communities) || anyErase(o.Jobs) || anyErase(o.DoneJobs) || anyErase(o.Markers) || anyErase(o.Derivations) || anyErase(o.Finished)
+// erasing 报告覆盖层中是否有须从基础快照 base 中擦除的变更；base 不含的键没有可擦除的内容。
+func (o overlay) erasing(base state) bool {
+	return anyErase(o.Records, base.Records) || anyErase(o.Entities, base.Entities) || anyErase(o.Edges, base.Edges) ||
+		anyErase(o.Communities, base.Communities) || anyErase(o.Jobs, base.Jobs) || anyErase(o.DoneJobs, base.DoneJobs) ||
+		anyErase(o.Markers, base.Markers) || anyErase(o.Derivations, base.Derivations) || anyErase(o.Finished, base.Finished)
 }
 
-func anyErase[T any](m map[string]change[T]) bool {
-	for _, c := range m {
-		if c.Erase {
+func anyErase[T any](m map[string]change[T], base map[string]T) bool {
+	for k, c := range m {
+		if _, ok := base[k]; ok && c.Erase {
 			return true
 		}
 	}
@@ -502,8 +504,12 @@ func (m *Memory) switchBase(ctx, commitCtx context.Context, st durable.Store, ns
 		nh.StaleSlot = &old
 	}
 	nh.ErasePending = time.Time{}
-	if kept.erasing() {
+	// 按新基础快照判断：压缩期间删除的内容可能原先只在覆盖层中，写新基础快照时才进入基础快照，那次提交没有登记压缩。
+	if kept.erasing(nb) {
 		nh.ErasePending = m.now()
+		if err := m.register(ctx, queueEntry{Namespace: ns, Scope: scope, Reason: queueCompact}); err != nil {
+			return err
+		}
 	}
 	if nh.Overlay, nh.OverlayBytes, err = encodeOverlay(kept); err != nil {
 		return err

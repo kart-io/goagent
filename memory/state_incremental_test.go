@@ -505,6 +505,76 @@ func TestErasureWithinDeadline(t *testing.T) {
 	}
 }
 
+// 压缩写完新基础快照、切换之前删除只在覆盖层中的内容：新基础快照含有它，仍须按时限擦除，且登记由维护完成。
+func TestErasureDuringCompactionWithinDeadline(t *testing.T) {
+	ctx := WithNamespace(context.Background(), testNS...)
+	const secret = "机密内容甲乙丙"
+	for name, tc := range map[string]struct{ seed, remove func(*tx) }{
+		"遗忘记录": {
+			seed:   func(t *tx) { t.Records.Put("secret", Record{ID: "secret", Content: secret}) },
+			remove: func(t *tx) { r, _ := t.Records.Get("secret"); forget(t, r, time.Unix(1_800_000_000, 0)) },
+		},
+		"删除记录": {
+			seed:   func(t *tx) { t.Records.Put("secret", Record{ID: "secret", Content: secret}) },
+			remove: func(t *tx) { t.Records.Delete("secret") },
+		},
+		"实体去掉被遗忘的名称": {
+			seed: func(t *tx) {
+				t.Entities.Put("e", Entity{ID: "e", Name: "张三", Names: []EntityName{{Name: "张三"}, {Name: secret}}})
+			},
+			remove: func(t *tx) {
+				t.Entities.Put("e", Entity{ID: "e", Name: "张三", Names: []EntityName{{Name: "张三"}}})
+				t.Entities.MarkErasure("e")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newHookStore(t)
+			m := manualCompaction(durableMemory(t, st, Config{}))
+			now := time.Unix(1_800_000_000, 0)
+			m.now = func() time.Time { return now }
+			edit := func(fn func(*tx)) {
+				_, err := m.mutate(ctx, testNS, "", func(t *tx) error { fn(t); return nil })
+				require.NoError(t, err)
+			}
+			edit(tc.seed)
+			fired := false
+			st.h.afterSave = func(_, id string) error {
+				if !fired && (id == baseID(0) || id == baseID(1)) {
+					fired = true
+					edit(tc.remove)
+				}
+				return nil
+			}
+			require.NoError(t, m.compact(ctx, testNS, true, true))
+			require.True(t, fired)
+			require.Contains(t, scopeText(t, m), secret, "新基础快照写于删除之前")
+			require.False(t, headOf(t, m).ErasePending.IsZero())
+
+			now = now.Add(m.eraseWithin)
+			require.NoError(t, m.Maintain(ctx))
+			require.NotContains(t, scopeText(t, m), secret)
+			require.NoError(t, m.Maintain(ctx))
+			requireQueueEmpty(t, m)
+		})
+	}
+}
+
+// 删除从未进入基础快照的内容不需要擦除，不触发压缩。
+func TestDeletingUncompactedContentNeedsNoErasure(t *testing.T) {
+	ctx := context.Background()
+	m := manualCompaction(durableMemory(t, newHookStore(t), Config{}))
+	for _, fn := range []func(*tx) error{
+		addRecord("a"),
+		func(t *tx) error { t.Records.Delete("a"); return nil },
+	} {
+		_, err := m.mutate(ctx, testNS, "", fn)
+		require.NoError(t, err)
+	}
+	require.True(t, headOf(t, m).ErasePending.IsZero())
+	requireQueueEmpty(t, m)
+}
+
 // 覆盖层达到硬上限：写入方在释放 head 锁后同步压缩，head 的覆盖层清空。
 func TestOverlayHardLimitCompactsSynchronously(t *testing.T) {
 	ctx := context.Background()

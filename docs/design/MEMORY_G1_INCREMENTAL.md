@@ -140,7 +140,8 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 4. Lock(memory/head)；Load(head) 得到 H1
    - 作用域已变、或 H1.base ≠ H0.base（不应发生）→ 放弃
    - 新 head = H1 的标量 + 指向新槽位 + H1.overlay 中 seq > H0.seq 的项（即压缩期间新提交的变更，原样保留）
-   - erase_pending_since 按剩余覆盖层重新计算
+   - erase_pending_since 按剩余覆盖层与新基础快照重新计算：压缩期间删除的内容可能原先只在覆盖层中、
+     刚被写进新基础快照；需要擦除时先在 queue 登记 `compact` 再写 head
    - Save(head)；解锁
 5. 擦除旧槽位：把 H0.base.slot 写成空的占位快照（第 6 节）
 6. 解锁 memory/compact
@@ -293,7 +294,7 @@ Load(meta) → Load(head) →（head.commit_id 命中缓存则直接返回）→
 | 写基础快照槽位 | 只持 `memory/compact` 锁 | 另外持该槽位自己的锁，写完即释放；加锁顺序为 `memory/compact` → `memory/base/N` → `memory/head` | 存储契约要求 `Save` 时持有该 ID 的锁。pgstore 会校验，FileStore 不校验，参考模型测试在 pgstore 上发现了这一违规。测试用的 `hookStore` 现在也强制这条契约 |
 | 硬上限时的同步压缩 | 写入方在持有 head 锁时压缩 | 写入方提交、释放 head 锁之后，同步执行一次完整压缩（等待压缩锁） | 写入方从不写槽位，槽位只由持压缩锁者写入，不需要为写入方另设锁顺序 |
 | 旧槽位的擦除 | 压缩第 5 步 | head 增加 `stale_slot` 标记。压缩切换后写占位快照，再在 head 锁内清除标记；标记存在时，任何一次写入之后都会触发压缩，由压缩先完成擦除 | 第 5 步之前崩溃也能在下一次写入时补做 |
-| 擦除标记 | `erase_pending_since` | 另外在覆盖层的每一项上记 `Erase`。删除基础快照中已有的键时自动置位；遗忘这类"保留记录、清空内容"的修改调用 `tx.<表>.MarkErasure(key)` | 压缩时据此重新计算剩余覆盖层是否仍需擦除 |
+| 擦除标记 | `erase_pending_since` | 另外在覆盖层的每一项上记 `Erase`。删除时自动置位（不论基础快照当时是否含有它，覆盖正在写入的新基础快照）；遗忘这类"保留记录、清空内容"的修改调用 `tx.<表>.MarkErasure(key)` | 只有基础快照含有该键才需要擦除；压缩时据此与新基础快照重新计算 |
 | 修改接口 | `tx.Put*`/`Delete*`/`Set*` | 泛型的 `table[T]`：`Get`（返回拷贝，含切片）、`Keys`（按字典序）、`Len`、`Put`（整体替换并规范化）、`Delete`、`MarkErasure`；标量用 `Set*` | 一套实现覆盖六类对象；`Keys` 有序，修改函数的结果与映射遍历顺序无关 |
 | 逻辑大小 | 每个对象单独 gob 编码的长度 | 按字段长度加固定开销计算（`kind.size`），压缩时精确重算，每次提交按变更增减 | 单个对象的 gob 编码会带上类型描述，不能代表它在 state 中的占用，而且慢 |
 
