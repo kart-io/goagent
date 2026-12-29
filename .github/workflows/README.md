@@ -236,7 +236,7 @@ The following secrets should be configured in repository settings:
 push master ──> CI (Test / Lint / Build)
                    │ completed
                    ▼
-        auto-tag (workflow_run, concurrency group "auto-tag", no cancel)
+        auto-tag (workflow_run, concurrency group "auto-tag", queue: max, no cancel)
                    │
          gate job: success? push? master? same repo?   ── no ──> end (nothing released)
                    │ yes
@@ -270,7 +270,7 @@ Design decisions:
 | CI cancelled | same, no tag |
 | Old commit's CI finishes after a newer push | `head_sha != tip`, skipped; the newer commit's CI releases the whole range |
 | Release dispatch fails after the tag is pushed, failed job re-run | same tag reused: release dispatched, changelog archived, no second version |
-| Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs; the second sees the stable tag containing the SHA and skips |
+| Duplicate trigger (re-run of CI, two runs close together) | concurrency group serializes runs and keeps all of them queued (`queue: max`), so a late run for an old commit cannot replace the pending run for the tip; the second sees the stable tag containing the SHA and skips |
 | Tag for the calculated version already exists on another commit | job fails with an error, needs manual handling |
 | Module path suffix in `go.mod` does not match the calculated major version | job fails before tagging; change the path, or dispatch manually with a smaller bump |
 | Manual dispatch | needs master, an ancestor SHA with a successful CI push run; otherwise fails. Bump `none` skips |

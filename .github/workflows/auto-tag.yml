@@ -27,9 +27,10 @@ on:
         type: string
 
 # 同一时刻只允许一个发版流程，运行中的不取消，避免打断正在推送的 tag。
-# 排队中的旧运行会被新运行顶替，被顶替无害：每次运行都重新取 master 最新提交判断是否发版。
+# 全部排队而不是只留最后一个：每次运行只判断触发它的提交，旧提交的运行（含随后被 if 排除的）若顶替最新提交的运行，最新提交就不会发版。
 concurrency:
   group: auto-tag
+  queue: max
   cancel-in-progress: false
 
 permissions:

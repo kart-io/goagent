@@ -187,3 +187,10 @@ func TestAutoTagGateRequiresCIOnMaster(t *testing.T) {
 		t.Fatalf("应拒绝没有 master CI 记录的提交：%v\n%s", got, log)
 	}
 }
+
+// 默认只保留一个排队运行，旧提交的运行会顶替最新提交的运行。
+func TestAutoTagQueuesAllRuns(t *testing.T) {
+	if c := loadWorkflow(t, "auto-tag.yml").Concurrency; c.Group == "" || c.Queue != "max" {
+		t.Fatalf("concurrency = %+v", c)
+	}
+}
