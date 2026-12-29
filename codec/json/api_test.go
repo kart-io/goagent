@@ -37,6 +37,24 @@ func TestUseNumberKeepsNumberText(t *testing.T) {
 	require.Equal(t, `{"big":9007199254740993,"s":"x"}`, string(data), "原文写回")
 }
 
+// any 中已有的非空指针由默认规则写入其目标，与 v1 Decoder.UseNumber 一致。
+func TestUseNumberWritesThroughPointerInAny(t *testing.T) {
+	n := 5
+	var dst any = &n
+	require.NoError(t, Unmarshal([]byte(`1`), &dst, UseNumber))
+	require.Equal(t, 1, n)
+	require.Same(t, &n, dst)
+
+	var nilPtr *int
+	dst = nilPtr
+	require.NoError(t, Unmarshal([]byte(`2`), &dst, UseNumber))
+	require.Equal(t, Number("2"), dst, "空指针没有可写目标，仍保留数字原文")
+
+	dst = &dst
+	require.NoError(t, Unmarshal([]byte(`3`), &dst, UseNumber))
+	require.Equal(t, Number("3"), dst, "指向自身的 any 不会无限递归")
+}
+
 func TestValidJSON(t *testing.T) {
 	require.True(t, Valid([]byte(`{"a":[1,2]}`)))
 	require.False(t, Valid([]byte(`{"a":`)))

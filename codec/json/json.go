@@ -9,6 +9,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -28,9 +29,10 @@ var Strict = jsonv2.JoinOptions(
 	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(decodeDurationString)),
 )
 
-// UseNumber 使解码到 any 的数字保留为 Number 原文（等价于 v1 的 Decoder.UseNumber），大整数不经 float64 丢精度。
+// UseNumber 使解码到 any 的数字保留为 Number 原文（同 v1 的 Decoder.UseNumber），大整数不经 float64 丢精度；
+// any 中已有的非空指针照常写入其目标。只对 any 生效：type X any 这类命名空接口仍得到 float64。
 var UseNumber = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
-	if dec.PeekKind() != '0' {
+	if dec.PeekKind() != '0' || pointsElsewhere(v) {
 		return errors.ErrUnsupported
 	}
 	val, err := dec.ReadValue()
@@ -40,6 +42,12 @@ var UseNumber = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsont
 	*v = Number(val)
 	return nil
 }))
+
+// pointsElsewhere 报告 *v 是否为指向其他值的非空指针；指向自身时按默认规则解码会无限递归，与 v1 一样直接覆盖。
+func pointsElsewhere(v *any) bool {
+	p := reflect.ValueOf(*v)
+	return p.Kind() == reflect.Pointer && !p.IsNil() && *v != any(v)
+}
 
 // Option 是编解码选项，由本包的 Strict、UseNumber、Indent 等提供。
 type Option = jsonv2.Options
