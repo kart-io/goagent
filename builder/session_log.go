@@ -62,7 +62,7 @@ func (a *ConfigurableAgent) restoreSessionState(ctx context.Context, id string, 
 	if outer, _ := ctx.Value(outerTaintKey{}).(*state.UnifiedState); outer != nil && outer != a.state {
 		a.state.AddTaint(outer.TaintedBy()...)
 	}
-	if inherited := execscope.InheritedTaint(ctx); len(inherited) > 0 {
+	if inherited := execscope.CurrentTaint(ctx); len(inherited) > 0 {
 		a.state.AddTaint(inherited...)
 	}
 	a.stateSession, a.stateSeq, a.stateBase = id, seq, nil

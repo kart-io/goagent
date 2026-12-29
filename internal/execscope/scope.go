@@ -181,17 +181,19 @@ func WithIsolatedTaintRecorder(ctx context.Context) (context.Context, *TaintReco
 	return context.WithValue(ctx, taintRecorderKey{}, r), r
 }
 
-// CurrentTaint returns the sorted union of the read-only taint baseline and any
-// taint recorded in the active TaintRecorder bound to ctx.
+// CurrentTaint returns the sorted union of the read-only taint baseline and the
+// taint recorded in the active TaintRecorder and every recorder it chains to.
+// An isolated recorder has no parent, so sibling nodes and branches stay invisible.
 func CurrentTaint(ctx context.Context) []string {
 	if ctx == nil {
 		return nil
 	}
-	var recorded []string
-	if r, _ := ctx.Value(taintRecorderKey{}).(*TaintRecorder); r != nil {
-		recorded = r.Labels()
+	taint := InheritedTaint(ctx)
+	r, _ := ctx.Value(taintRecorderKey{}).(*TaintRecorder)
+	for ; r != nil; r = r.parent {
+		taint = MergeTaint(taint, r.Labels())
 	}
-	return MergeTaint(InheritedTaint(ctx), recorded)
+	return taint
 }
 
 // InputOriginUpstream is the value exported as session.InputOriginUpstream.

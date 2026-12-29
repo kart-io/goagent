@@ -68,7 +68,7 @@ func InheritedTaint(ctx context.Context) []string
 // 供图节点与并行分支使用，避免未提交、失败或并发兄弟分支在运行中途互相传染。
 func WithIsolatedTaintRecorder(ctx context.Context) (context.Context, *TaintRecorder)
 
-// CurrentTaint 返回 ctx 上当前可见的全部运行级污点（InheritedTaint ∪ 当前活跃 TaintRecorder）。
+// CurrentTaint 返回 ctx 上当前可见的全部运行级污点（InheritedTaint ∪ 当前活跃 TaintRecorder 及其外层记录器，到隔离边界为止）。
 func CurrentTaint(ctx context.Context) []string
 ```
 
@@ -147,8 +147,8 @@ func CurrentTaint(ctx context.Context) []string
    - `runTaint(ctx)` 返回 `UnifiedState.TaintedBy()` 与 `execscope.CurrentTaint(ctx)` 的排序去重并集。
    - 如此 `Dispatcher.authorize`、`AuthorizeExposure`、`InvokeUngoverned` 自动同时感知 Agent 污点与图运行级污点。
 2. **`builder/configurable_agent.go` 与 `builder/session_log.go`**：
-   - `ConfigurableAgent.execute` 启动时：`inherited` 为 `outer.TaintedBy()` 与 `execscope.InheritedTaint(ctx)` 的并集，一并写入 `a.state.AddTaint(inherited...)`；退出 `defer` 仅把新增污点（或预置污点）写入 `execscope.RecordTaint`，避免干净节点重复写脏基线。
-   - `restoreSessionState` 还原旧会话快照后，除补回 `outer.TaintedBy()` 外，同样补回 `execscope.InheritedTaint(ctx)`，防止快照覆盖图上游传入的污点。
+   - `ConfigurableAgent.execute` 启动时：`inherited` 为 `outer.TaintedBy()` 与 `execscope.CurrentTaint(ctx)` 的并集（同一节点内先前读到的来源也要继承），一并写入 `a.state.AddTaint(inherited...)`；退出 `defer` 仅把新增污点（或预置污点）写入 `execscope.RecordTaint`，避免干净节点重复写脏基线。
+   - `restoreSessionState` 还原旧会话快照后，除补回 `outer.TaintedBy()` 外，同样补回 `execscope.CurrentTaint(ctx)`，防止快照覆盖图上游或同节点先前传入的污点。
    - 注意：图节点传给 Agent 的 `nodeCtx` **不绑定** `UnifiedState`，不会触发 `builder/configurable_agent.go` 对宿主预绑定状态的拒绝校验。
 3. **`multiagent`**：
    - `Sequential`、`ParallelStep`、`Loop`、`RouterSupervisor`、`IsolatedStep`、`AgentStep` 全部运行在 `workflow.Graph` / `DurableGraph` 之上，无需额外旁路即可统一获得步骤间污点传递与持久恢复。
