@@ -137,7 +137,7 @@ func replyStream(ctx context.Context, reply ScriptedReply) <-chan *llm.StreamChu
 	case len(reply.ToolCalls) > 0:
 		chunks = []*llm.StreamChunk{{Done: true, FinishReason: "tool_calls", ToolCalls: slices.Clone(reply.ToolCalls), Usage: usage}}
 	case reply.Text != "":
-		chunks = []*llm.StreamChunk{{Delta: reply.Text}, {Done: true, FinishReason: "stop", Content: reply.Text, Usage: usage}}
+		chunks = []*llm.StreamChunk{{Delta: reply.Text, Content: reply.Text}, {Done: true, FinishReason: "stop", Content: reply.Text, Usage: usage}}
 	}
 	out := make(chan *llm.StreamChunk)
 	go func() {

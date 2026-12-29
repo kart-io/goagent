@@ -162,3 +162,15 @@ func TestScriptedClientConcurrentRequestsConsumeEachRuleOnce(t *testing.T) {
 		require.Equal(t, 1, c.Hits(i))
 	}
 }
+
+// 每个块的 Content 都是到该块为止的累计全文。
+func TestScriptedClientChunksCarryCumulativeContent(t *testing.T) {
+	ch, err := NewScriptedClient(TextReply("答复", "你好")).CompleteStream(t.Context(), ask("问候"))
+	require.NoError(t, err)
+	count := 0
+	for chunk := range ch {
+		count++
+		require.Equal(t, "你好", chunk.Content)
+	}
+	require.Equal(t, 2, count)
+}
