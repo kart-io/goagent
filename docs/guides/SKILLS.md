@@ -76,7 +76,7 @@ This run was verified on Linux; Windows/macOS were only cross-compiled, and thei
 Resource paths are slash-separated relative paths; `./references/a.md`, `references/./a.md`, and repeated slashes are accepted.
 Before normalization, any `..` component, absolute path, backslash, or empty path is rejected, and file arguments do not accept a trailing `/` or `/.`.
 Internal file links are readable and out-of-bounds links are rejected; discovery does not follow skill directory links, and resource enumeration does not recursively follow directory links.
-Only regular files can be read; a FIFO does not wait for a writer. A restricted root directory is not a sandbox: existing hard links and mounts inside the directory, and source authorization, are managed by the host.
+Only regular files can be read; a FIFO does not wait for a writer (`DiscoverFS` checks the type before opening; a file replaced between the check and the open is the responsibility of whoever provides `fsys`). A restricted root directory is not a sandbox: existing hard links and mounts inside the directory, and source authorization, are managed by the host.
 
 Resource limits live in `constants`: SKILL.md at most 1 MiB, the conservatively estimated JSON size of the expanded frontmatter at most 1 MiB,
 a single referenced file at most 4 MiB, the discovery scan and each resource enumeration

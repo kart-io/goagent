@@ -18,7 +18,10 @@ import (
 // Whether symbolic links are followed is decided by fsys, not by this
 // package: embed.FS has none, os.Root.FS() confines them to the root, while
 // os.DirFS follows them without any boundary. The caller is responsible for
-// passing an fs.FS whose behavior it trusts. The returned Catalog holds no
+// passing an fs.FS whose behavior it trusts. Files are checked with fs.Stat
+// before they are opened, so a FIFO or device is rejected instead of blocking;
+// fs.FS offers no way to close the window in which a file is replaced between
+// the two. The returned Catalog holds no
 // handles beyond fsys itself, which the caller keeps ownership of; Close
 // only marks the Catalog closed.
 func DiscoverFS(ctx context.Context, fsys fs.FS, source string, opts DiscoverOptions) (*Catalog, error) {
@@ -71,12 +74,20 @@ func (s *fsSource) readFile(name string, limit int64) (_ []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// 打开命名管道会一直等待写入者，且 fs.FS 不能指定非阻塞打开，只能先查类型。
+	info, err := fs.Stat(s.fsys, full)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular()
+	}
 	f, err := s.fsys.Open(full)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	info, err := f.Stat()
+	info, err = f.Stat()
 	if err != nil {
 		return nil, err
 	}

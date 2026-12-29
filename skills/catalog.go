@@ -419,9 +419,13 @@ func (r *rootSource) readDir(name string, remaining *int) (_ []fs.DirEntry, err 
 	return takeEntries(entries, remaining)
 }
 
+func errNotRegular() error {
+	return agenterrors.New(agenterrors.KindInvalidInput, "skill content must be a regular file")
+}
+
 func readLimited(f io.Reader, info fs.FileInfo, limit int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
-		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill content must be a regular file")
+		return nil, errNotRegular()
 	}
 	if info.Size() > limit {
 		return nil, agenterrors.New(agenterrors.KindInvalidInput, "skill file byte limit exceeded")
