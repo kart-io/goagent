@@ -121,10 +121,13 @@ func (l *LocalFS) abs(p string) (abs, rel string, err error) {
 	return real, filepath.ToSlash(r), nil
 }
 
+// maxResolveRetries 限制同一条目“解析时不存在、随后又查得到”的重试次数。
+const maxResolveRetries = 100
+
 // evalExisting 解析 p 中已存在的最长前缀的符号链接，再拼回不存在的部分。
 func evalExisting(p string) (string, error) {
 	cur, rest := p, []string(nil)
-	for {
+	for retries := 0; ; {
 		real, err := filepath.EvalSymlinks(cur)
 		if err == nil {
 			return filepath.Join(append([]string{real}, rest...)...), nil
@@ -138,6 +141,10 @@ func evalExisting(p string) (string, error) {
 				return "", fmt.Errorf("%s is a dangling symlink: %w", cur, ErrOutsideWorkspace)
 			}
 			// 另一个写者刚创建了该条目，重新解析，不能误报为悬空链接。
+			// 中间目录查不到而整条路径查得到（如 macOS 的 /.vol/<dev>/<inode>/f）时重试多少次都一样，按无法确认位置拒绝。
+			if retries++; retries > maxResolveRetries {
+				return "", fmt.Errorf("%s cannot be resolved to a real path: %w", cur, ErrOutsideWorkspace)
+			}
 			continue
 		}
 		parent := filepath.Dir(cur)
