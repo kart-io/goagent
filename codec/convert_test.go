@@ -57,3 +57,58 @@ func TestConvertRejectsIntegerOverflow(t *testing.T) {
 	require.Equal(t, uint8(8), *out.P)
 	require.Equal(t, []uint8{1, 3}, out.L)
 }
+
+type BaseTool struct {
+	Name    string `json:"name"`
+	Retries int    `json:"retries"`
+	Secret  string `json:"-"`
+}
+
+type baseLimits struct {
+	Timeout int `json:"timeout"`
+}
+
+type OwnerInfo struct {
+	Owner string `json:"owner"`
+	*OwnerInfo
+}
+
+type NamedBase struct {
+	Region string `json:"region"`
+}
+
+type embeddedConfig struct {
+	BaseTool
+	baseLimits
+	*OwnerInfo
+	NamedBase `json:"base"`
+	Name      string `json:"name"`
+}
+
+// 没有 json 名的嵌入结构体展平，有名的按该名嵌套，与 JSON 解码一致。
+func TestConvertFlattensEmbeddedStructsLikeJSON(t *testing.T) {
+	for _, in := range []map[string]any{
+		{"name": "客服", "retries": 3, "timeout": 30, "owner": "张三", "base": map[string]any{"region": "华东"}, "-": "密钥"},
+		{"name": "客服", "region": "不属于外层"},
+		{"NAME": "客服", "Retries": 2},
+	} {
+		data, err := json.Marshal(in)
+		require.NoError(t, err)
+		var viaJSON, out embeddedConfig
+		require.NoError(t, json.Unmarshal(data, &viaJSON))
+		require.NoError(t, Convert(in, &out))
+		require.Equal(t, viaJSON, out)
+	}
+
+	out := embeddedConfig{BaseTool: BaseTool{Retries: 5}, baseLimits: baseLimits{Timeout: 9}, OwnerInfo: &OwnerInfo{Owner: "李四"}}
+	kept := out.OwnerInfo
+	require.NoError(t, Convert(map[any]any{"retries": "6", "owner": "王五"}, &out))
+	require.Equal(t, 6, out.Retries)
+	require.Equal(t, 9, out.Timeout, "未提供的字段保留原值")
+	require.Same(t, kept, out.OwnerInfo)
+	require.Equal(t, "王五", kept.Owner)
+
+	require.Error(t, Convert(map[string]any{"retries": "三次"}, &out), "嵌入字段的转换错误照常返回")
+	var unexported struct{ *baseLimits }
+	require.Error(t, Convert(map[string]any{"timeout": 1}, &unexported), "未导出类型的空嵌入指针无法赋值，与 JSON 一样报错")
+}
