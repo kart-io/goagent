@@ -83,6 +83,8 @@ func TestComposeRejectsConflictsWithoutMutatingHostSpec(t *testing.T) {
 		{"nil 钩子", Contribution{TurnStopping: []builder.HookRule[builder.TurnStoppingHook]{{Spec: tools.HookSpec{Name: "stop"}}}}, "为 nil"},
 		{"nil 响应钩子", Contribution{ResponseHooks: []builder.HookRule[builder.ResponseHook]{{Spec: tools.HookSpec{Name: "guard"}}}}, "为 nil"},
 		{"nil 工具", Contribution{Tools: []interfaces.Tool{nil}}, "为 nil"},
+		{"带类型的 nil 工具", Contribution{Tools: []interfaces.Tool{(*tools.BaseTool)(nil)}}, "第 0 个工具为 nil"},
+		{"带类型的 nil 中间件", Contribution{Middleware: []middleware.Middleware{(*middleware.BaseMiddleware)(nil)}}, "第 0 个中间件为 nil"},
 		{"负的恢复次数", Contribution{MaxRecoveries: -1}, "MaxRecoveries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

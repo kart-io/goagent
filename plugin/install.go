@@ -188,7 +188,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "插件 %q 贡献无效：%s", name, fmt.Sprintf(format, args...)))
 		}
 		for j, t := range c.Tools {
-			if t == nil {
+			if isNil(t) {
 				bad("第 %d 个工具为 nil", j)
 				continue
 			}
@@ -215,7 +215,7 @@ func validate(selected []Plugin, cs []Contribution) error {
 			claim("提示词上下文", s.Name, name)
 		}
 		for j, m := range c.Middleware {
-			if m == nil {
+			if isNil(m) {
 				bad("第 %d 个中间件为 nil", j)
 				continue
 			}
@@ -286,7 +286,7 @@ func hookRules[F any](bad func(string, ...any), kind string, rules []builder.Hoo
 		if strings.TrimSpace(r.Spec.Name) == "" {
 			bad("第 %d 个 %s 钩子缺少 Spec.Name", j, kind)
 		}
-		if isNilFunc(r.Hook) {
+		if isNil(r.Hook) {
 			bad("第 %d 个 %s 钩子为 nil", j, kind)
 		}
 	}
@@ -310,10 +310,17 @@ func pluginRules[F any](p Plugin, rules []builder.HookRule[F]) []builder.HookRul
 	return out
 }
 
-// isNilFunc 判断函数类型的值是否为 nil；钩子都是函数类型，装进 any 后不能直接与 nil 比较。
-func isNilFunc[F any](f F) bool {
-	v := reflect.ValueOf(f)
-	return v.Kind() == reflect.Func && v.IsNil()
+// isNil 识别 nil 接口以及装在接口里的 nil 指针与 nil 函数；后两者直接与 nil 比较为假。
+func isNil(value any) bool {
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer, reflect.Func:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // yieldToHost 按 Priority 稳定排序插件钩子，再把越过宿主钩子的 Priority 收到边界：hostLast 时不高于宿主的最小值，
