@@ -70,11 +70,11 @@ type AuditArgs struct {
 }
 
 type leftArgs struct {
-	Shared string `json:"shared"`
+	Shared string
 }
 
 type rightArgs struct {
-	Shared string `json:"shared"`
+	Shared string
 }
 
 // 匿名嵌入字段的 Schema 与 codec/json 的解码规则一致：平铺、外层同名优先、同层重名互相抵消，
