@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -159,4 +161,40 @@ func TestDurableRunnableNodeLateErrorAfterCancelIsNotSaved(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, snap.Steps)
 	require.Equal(t, "订单", snap.State)
+}
+
+type legacyOrder struct{ V string }
+
+var legacyOrderPanics atomic.Bool
+
+func (s *legacyOrder) UnmarshalJSON(b []byte) error {
+	if legacyOrderPanics.Load() {
+		panic("旧订单格式无法解码")
+	}
+	type plain legacyOrder
+	return json.Unmarshal(b, (*plain)(s))
+}
+
+func TestSnapshotMigrationDecodePanicBecomesError(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	g := workflow.NewGraph[legacyOrder]()
+	require.NoError(t, g.AddNode("n", func(context.Context, legacyOrder) (legacyOrder, error) {
+		return legacyOrder{}, errors.New("库存不足")
+	}))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "n"))
+	require.NoError(t, g.AddEdge("n", constants.WorkflowEnd))
+	v1, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v1"})
+	require.NoError(t, err)
+	_, err = v1.Run(ctx, "订单一", legacyOrder{V: "茶叶"}, "")
+	require.Error(t, err)
+	v2, err := g.CompileDurable(ctx, workflow.DurableConfig{Store: store, Version: "v2"}, workflow.WithMigrationPolicy(workflow.MigrationPolicy[legacyOrder]{
+		Rules: []workflow.MigrationRule[legacyOrder]{{FromVersion: "v1", Kind: workflow.MigrationCompatible}},
+	}))
+	require.NoError(t, err)
+	legacyOrderPanics.Store(true)
+	defer legacyOrderPanics.Store(false)
+	require.NotPanics(t, func() { _, err = v2.Snapshot(ctx, "订单一") })
+	var panicErr *agentErrors.PanicError
+	require.ErrorAs(t, err, &panicErr)
 }
