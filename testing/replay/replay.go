@@ -138,7 +138,7 @@ func (rp *Replayer) Turns(ctx context.Context) ([]Turn, error) {
 	return turns, nil
 }
 
-// Prepare 为重放一轮做准备，返回：带该轮执行键与重放用 durable 日志的 ctx；该轮开始前的会话（内存副本，交给
+// Prepare 为重放一轮做准备，返回：带该轮执行键、输入来源与重放用 durable 日志的 ctx；该轮开始前的会话（内存副本，交给
 // builder.ContextConfig.SessionLog，使历史与记录时相同，重放产生的对话也记在其中）；以及记录各边界处理的 Report。
 // 用同一 DurableScope、同一会话 ID 构造 Agent，以 builder.UserInput{Text: turn.Input, Images: turn.Images} 调用。
 func (rp *Replayer) Prepare(ctx context.Context, turn Turn) (context.Context, session.Store, *Report, error) {
@@ -151,6 +151,13 @@ func (rp *Replayer) Prepare(ctx context.Context, turn Turn) (context.Context, se
 	for _, ev := range events {
 		if ev.Seq < turn.Seq {
 			before = append(before, ev)
+		}
+		if ev.Seq == turn.Seq && ev.Type == constants.SessionEventTurnStart {
+			var d session.TurnStart
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, nil, nil, fmt.Errorf("事件 %d：%w", ev.Seq, err)
+			}
+			ctx = session.WithInputOrigin(ctx, d.InputOrigin)
 		}
 		if ev.Type == constants.SessionEventBoundarySnapshot {
 			var d session.BoundaryData

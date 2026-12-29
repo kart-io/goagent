@@ -309,3 +309,41 @@ func TestReplayTurnWithImages(t *testing.T) {
 	require.Equal(t, "一只猫", out.Result)
 	require.Zero(t, m.calls)
 }
+
+// 重放日志记下的输入来源与原日志相同，不受调用方 ctx 已绑定的来源影响。
+func TestReplayKeepsInputOrigin(t *testing.T) {
+	origin := func(s session.Store) string {
+		events, err := s.Read(t.Context(), "s", 0)
+		require.NoError(t, err)
+		for _, ev := range events {
+			if ev.Type == shared.SessionEventTurnStart {
+				var d session.TurnStart
+				require.NoError(t, json.Unmarshal(ev.Data, &d))
+				return d.InputOrigin
+			}
+		}
+		t.Fatal("日志中没有 turn/start")
+		return ""
+	}
+	for _, want := range []string{session.InputOriginUpstream, ""} {
+		src := session.NewMemoryStore()
+		var runs atomic.Int32
+		ctx := durable.WithJournal(durable.WithExecutionKey(session.WithInputOrigin(t.Context(), want), "run-1"), session.DurableStore(src, "s"))
+		_, err := agent(t, &model{turns: []*llm.StreamChunk{say("好的")}}, lookup("42", &runs), src).AsRunnable().Invoke(ctx, "上游输出")
+		require.NoError(t, err)
+		require.Equal(t, want, origin(src))
+
+		rp := &replay.Replayer{Source: src, SessionID: "s"}
+		turns, err := rp.Turns(t.Context())
+		require.NoError(t, err)
+		other := session.InputOriginUpstream
+		if want == other {
+			other = ""
+		}
+		rctx, log, _, err := rp.Prepare(session.WithInputOrigin(t.Context(), other), turns[0])
+		require.NoError(t, err)
+		_, err = agent(t, &model{}, lookup("42", &runs), log).AsRunnable().Invoke(rctx, turns[0].Input)
+		require.NoError(t, err)
+		require.Equal(t, want, origin(log))
+	}
+}
