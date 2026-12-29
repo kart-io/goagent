@@ -385,7 +385,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	inputHash := digest(string(input))
 	record, err = loadOperation(ctx, store, key, id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, journalError(ctx, err)
 	}
 	if replayOnly && (err != nil || record.Status != "completed") {
 		return nil, ErrReplayOnly
@@ -444,7 +444,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				err := saveOperation(saveCtx, store, storageID, &next)
 				cancelSave()
 				if err != nil {
-					return record, err
+					return record, journalError(context.WithoutCancel(ctx), err)
 				}
 				return &next, nil
 			}
@@ -474,7 +474,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	record.Status, record.FailureKind, record.Value, record.Continuation = "pending", "ambiguous", json.RawMessage(`null`), nil
 	save := func(saveCtx context.Context) error { return saveOperation(saveCtx, store, storageID, record) }
 	if err = save(ctx); err != nil {
-		return record, err
+		return record, journalError(ctx, err)
 	}
 	// 写 pending 期间丢了租约就不能再执行副作用。
 	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
@@ -510,8 +510,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 				}
 			}
 		}
-	} else if errors.Is(callErr, ErrOperationAttention) && !errors.Is(callErr, ErrEffectUnknown) {
-		// 内层操作需要宿主处理：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
+	} else if (errors.Is(callErr, ErrOperationAttention) || errors.Is(callErr, ErrJournalUnavailable)) && !errors.Is(callErr, ErrEffectUnknown) {
+		// 内层操作需要宿主处理，或内层日志读写失败、结果可能没有记下：外层没有失败也不能算一次尝试，保持 pending 以便恢复时重新进入内层记录。
 		next.Status, next.FailureKind = "pending", nestedAttentionKind
 	} else if callErr != nil {
 		next.Status, next.FailureKind = "failed", "execution"
@@ -536,7 +536,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	}
 	if saveErr := saveOperation(saveCtx, store, storageID, &next); saveErr != nil {
 		// 终态落盘失败时保留此前已持久化的 pending 记录，避免调用方误认为已完成。
-		return record, errors.Join(callErr, saveErr)
+		return record, errors.Join(callErr, journalError(context.WithoutCancel(ctx), saveErr))
 	}
 	return &next, callErr
 }
@@ -600,6 +600,21 @@ func saveOperation(ctx context.Context, store Store, storageID string, record *O
 	}
 	return store.Save(ctx, storageID, &Snapshot{RunID: storageID, Version: operationVersion, Data: data})
 }
+
+// journalError 标记日志读写失败；ctx 已结束时原样返回，外层仍按取消或超时记录。
+func journalError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &journalFailure{err}
+}
+
+// journalFailure 让错误匹配 ErrJournalUnavailable，但不改变底层错误的文本与分类。
+type journalFailure struct{ error }
+
+func (e *journalFailure) Unwrap() error { return e.error }
+
+func (e *journalFailure) Is(target error) bool { return target == ErrJournalUnavailable }
 
 func reconcileOperation(ctx context.Context, reconcile func(context.Context) (json.RawMessage, bool, error)) (value json.RawMessage, found bool, err error) {
 	defer func() {

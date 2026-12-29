@@ -187,6 +187,8 @@ Lease fencing protects the stored durable records only: a holder that lost its l
 
 Return `durable.ErrEffectUnknown` (wrapped) when a call may or may not have taken effect, for example a timeout after the request was sent. To resolve such a record, set `OperationPolicy.Reconcile` to look the effect up by the derived execution key: when it reports found, the record is completed without running again; when it returns an error, the record is unchanged. Set `RetryInterrupted` only if the effect is safe to repeat.
 
+An error matching `durable.ErrJournalUnavailable` means an operation record could not be read or written, so an effect may have happened without being recorded. Stop and resume the run; do not issue the work again under a new key. An enclosing operation stays pending, and handoff tools return this error instead of reporting a member failure to the model.
+
 ## Final Result Acceptance
 
 `Output.OutputValidators` checks the final output after middleware processing, covering plain text, tool direct returns, early termination and replay; it is not affected by TurnStopping's correction budget. Middleware can rewrite the output, so it is validated again before final delivery; on failure no successful terminal state is published; effects that already happened are not rolled back. For signatures, plain-text capability migration and the recovery checklist see the [Acceptance and Governance guide](EXECUTION_ACCEPTANCE.md).

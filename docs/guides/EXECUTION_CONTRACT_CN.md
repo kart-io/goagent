@@ -187,6 +187,8 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 调用可能生效也可能没生效时（如请求发出后超时），返回包装了 `durable.ErrEffectUnknown` 的错误。处理这类记录用 `OperationPolicy.Reconcile`：按派生的执行键查询副作用；查到则直接记为完成、不再执行，返回错误则记录不变。只有副作用可以安全重复时才设 `RetryInterrupted`。
 
+错误匹配 `durable.ErrJournalUnavailable` 表示操作记录读写失败，副作用可能已发生但没有记下。应停下并恢复该运行，不要换新键重做。外层操作保持待处理；交接工具直接返回该错误，不会当作成员失败交给模型。
+
 ## 最终结果验收
 
 `Output.OutputValidators` 在中间件处理之后检查最终输出，覆盖纯文本、工具直返、提前结束和回放；不受TurnStopping的纠正额度影响。中间件可改写输出，因此最终投递前再次验收，失败不发布成功终态；不会回滚已发生的效果。签名、纯文本能力迁移与恢复清单见[验收与治理指南](EXECUTION_ACCEPTANCE_CN.md)。

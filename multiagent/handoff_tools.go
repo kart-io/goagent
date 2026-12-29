@@ -139,6 +139,7 @@ type memberOutcome struct {
 var propagatedSentinels = []error{
 	durable.ErrOperationAttention,
 	durable.ErrApprovalRequired,
+	durable.ErrJournalUnavailable,
 	durable.ErrLockUnavailable,
 	durable.ErrLeaseLost,
 	durable.ErrScopeRemoved,
