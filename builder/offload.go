@@ -30,7 +30,7 @@ func (b *specBuilder) validateOffloads(toolset []interfaces.Tool) error {
 	}
 	readers := 0
 	for _, tool := range toolset {
-		if tool != nil && tool.Name() == constants.ToolReadContextResult {
+		if !isNilValue(tool) && tool.Name() == constants.ToolReadContextResult {
 			readers++
 		}
 	}

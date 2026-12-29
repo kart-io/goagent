@@ -191,7 +191,7 @@ func (b *specBuilder) build(ctx context.Context) (*ConfigurableAgent, error) {
 			for _, name := range b.config.ReturnDirectTools {
 				matches := 0
 				for _, tool := range toolset {
-					if tool != nil && tool.Name() == name {
+					if !isNilValue(tool) && tool.Name() == name {
 						matches++
 					}
 				}
