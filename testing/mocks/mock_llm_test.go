@@ -88,3 +88,26 @@ func TestMockLLMClientStreamReportsUsageFields(t *testing.T) {
 	require.NoError(t, usage.Evidence{Tokens: last.Usage.Tokens(), KnownFields: last.Usage.Fields()}.Validate())
 	require.Equal(t, 2, last.Usage.CachedTokens)
 }
+
+// 调用方复用并改写请求、或改写取回的历史，都不影响已记录的请求。
+func TestMockLLMClientHistoryIsIndependent(t *testing.T) {
+	for name, client := range map[string]interface {
+		llm.Client
+		GetRequestHistory() []llm.CompletionRequest
+	}{"普通": mocks.NewMockLLMClient(), "流式": mocks.NewMockStreamingLLMClient()} {
+		t.Run(name, func(t *testing.T) {
+			message := llm.UserMessage("第一问")
+			message.Images = []llm.ImagePart{{Ref: "发票照片"}}
+			req := &llm.CompletionRequest{Messages: []llm.Message{message}}
+			_, err := llm.Complete(t.Context(), client, req)
+			require.NoError(t, err)
+			req.Messages[0].Content = "第二问"
+			req.Messages[0].Images[0].Ref = "已改"
+			history := client.GetRequestHistory()
+			require.Equal(t, "第一问", history[0].Messages[0].Content)
+			require.Equal(t, "发票照片", history[0].Messages[0].Images[0].Ref)
+			history[0].Messages[0].Content = "改写历史"
+			require.Equal(t, "第一问", client.GetRequestHistory()[0].Messages[0].Content)
+		})
+	}
+}

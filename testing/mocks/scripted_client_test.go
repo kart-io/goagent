@@ -64,12 +64,15 @@ func TestScriptedClientRespondAndDeepCopiedHistory(t *testing.T) {
 		return ScriptedReply{Text: "收到：" + req.Messages[0].Content}, nil
 	}})
 	req := ask("你好")
+	req.Messages[0].Images = []llm.ImagePart{{Ref: "发票照片"}}
 	ch, err := c.CompleteStream(context.Background(), req)
 	require.NoError(t, err)
 	require.Equal(t, "收到：你好", drain(t, ch).Content)
 	req.Messages[0].Content = "被改写"
+	req.Messages[0].Images[0].Ref = "被改写"
 	history := c.Requests()
 	require.Equal(t, "你好", history[0].Messages[0].Content)
+	require.Equal(t, "发票照片", history[0].Messages[0].Images[0].Ref)
 	history[0].Messages[0].Content = "再次改写"
 	require.Equal(t, "你好", c.Requests()[0].Messages[0].Content)
 }

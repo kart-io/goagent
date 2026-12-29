@@ -148,6 +148,7 @@ func copyRequest(req *llm.CompletionRequest) llm.CompletionRequest {
 	out.Messages = make([]llm.Message, len(req.Messages))
 	for i, m := range req.Messages {
 		m.ToolCalls = slices.Clone(m.ToolCalls)
+		m.Images = slices.Clone(m.Images)
 		if m.ProviderState != nil {
 			state := *m.ProviderState
 			state.Data = slices.Clone(state.Data)
@@ -158,6 +159,14 @@ func copyRequest(req *llm.CompletionRequest) llm.CompletionRequest {
 	if req.Reasoning != nil {
 		reasoning := *req.Reasoning
 		out.Reasoning = &reasoning
+	}
+	return out
+}
+
+func copyRequests(requests []llm.CompletionRequest) []llm.CompletionRequest {
+	out := make([]llm.CompletionRequest, len(requests))
+	for i := range requests {
+		out[i] = copyRequest(&requests[i])
 	}
 	return out
 }
@@ -187,9 +196,5 @@ func (c *ScriptedClient) Remaining() int {
 func (c *ScriptedClient) Requests() []llm.CompletionRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]llm.CompletionRequest, len(c.requests))
-	for i := range c.requests {
-		out[i] = copyRequest(&c.requests[i])
-	}
-	return out
+	return copyRequests(c.requests)
 }

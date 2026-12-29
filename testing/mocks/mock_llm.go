@@ -76,7 +76,7 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 	defer m.mu.Unlock()
 
 	// Store request for inspection
-	m.requestHistory = append(m.requestHistory, *req)
+	m.requestHistory = append(m.requestHistory, copyRequest(req))
 
 	// Check if error mode
 	if m.shouldError {
@@ -143,11 +143,11 @@ func (m *MockLLMClient) Provider() shared.Provider {
 	return shared.ProviderCustom
 }
 
-// GetRequestHistory returns a copy of the history of requests made
+// GetRequestHistory returns a deep copy of the requests made
 func (m *MockLLMClient) GetRequestHistory() []llm.CompletionRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.requestHistory)
+	return copyRequests(m.requestHistory)
 }
 
 // Reset resets the mock client state
@@ -187,7 +187,7 @@ func (m *MockStreamingLLMClient) SetStreamChunks(chunks ...string) {
 // CompleteStream 依次返回 SetStreamChunks 设置的增量，最后一个块为终止块。
 func (m *MockStreamingLLMClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	m.mu.Lock()
-	m.requestHistory = append(m.requestHistory, *req)
+	m.requestHistory = append(m.requestHistory, copyRequest(req))
 	shouldError, message := m.shouldError, m.errorMessage
 	chunks := slices.Clone(m.streamChunks)
 	m.mu.Unlock()
