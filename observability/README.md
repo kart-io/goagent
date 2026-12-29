@@ -32,7 +32,7 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `ServiceName` / `ServiceVersion` / `Environment` | `agent-service` / `1.0.0` / `development` | 写入 resource |
+| `ServiceName` / `ServiceVersion` / `Environment` | `agent-service` / goagent 模块的版本（取不到时为 `dev`） / `development` | 写入 resource；`ServiceVersion` 应设为宿主服务自己的版本。`ResourceAttributes` 中的同名键优先于这三项 |
 | `TraceEnabled` | true | |
 | `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出，`noop` 不导出；其他取值（含 `stdout`）返回 `KindInvalidConfig` 错误 |
 | `TraceEndpoint` | `localhost:4317` | |
