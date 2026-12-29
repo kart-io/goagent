@@ -400,13 +400,15 @@ func (a *ConfigurableAgent) runTurnStopping(ctx context.Context, stopping *Stopp
 	return journaled(ctx, fmt.Sprintf("loop/stopping/%d", stopping.Step), func(ctx context.Context) (string, error) {
 		for _, rule := range a.config.TurnStopping {
 			var next string
-			if _, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
+			ok, err := runRule(ctx, "TurnStopping", rule.Spec, func() (e error) {
 				next, e = rule.Hook(ctx, stopping)
 				return
-			}); err != nil {
+			})
+			if err != nil {
 				return "", err
 			}
-			if strings.TrimSpace(next) != "" {
+			// 按 FailOpen 跳过的钩子视为没有意见，它随错误返回的内容不采用。
+			if ok && strings.TrimSpace(next) != "" {
 				return next, nil
 			}
 		}
@@ -427,10 +429,11 @@ func (a *ConfigurableAgent) requestRecovery(step int, messages *[]llm.Message, a
 		failure := &RequestFailure{Step: step, Attempt: *attempt, Err: err, Class: llm.ClassifyError(err), Messages: *messages, Emitted: emitted && !a.config.ReplayablePartialOutput}
 		for _, rule := range a.config.RequestErrorHooks {
 			var d RequestErrorDecision
-			if _, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return }); herr != nil {
+			ok, herr := runRule(ctx, "RequestError", rule.Spec, func() (e error) { d, e = rule.Hook(ctx, failure); return })
+			if herr != nil {
 				return nil, herr
 			}
-			if d.Action == RequestRetry {
+			if ok && d.Action == RequestRetry {
 				*attempt++
 				return &d, nil
 			}
