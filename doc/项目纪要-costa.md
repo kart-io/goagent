@@ -5,9 +5,9 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：两轮审查剩余问题的修复已全部合到分支 `fix/p2-p3` 并开 PR #86（P1 31 条，P2/P3 333 条：修 298、改文档 23、前批已修 2、部分修复 1、推迟 9），本地全量 `-race`、lint 通过，CI 与合并待定；PR #86 包含 #85 的全部提交。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。遗留项已在 `fix/deferred`（基于 `fix/p2-p3`）修完并另开 PR（base master，含 #86 全部提交）
+- ▶️ 进行中：无。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：PR #86 的合并与发版（合并后关闭 #85）；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：goagent-contrib 适配 v0.85.0（`durable/pgstore` 编译不过）；CHANGELOG 归档分支 `changelog/v0.85.0` 待走 PR 合入 master；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
 - [12-29-2026 17:42:20] PR #87 已合并｜背景：合并前 #86 的 Test 随机失败，查明是 `TestOffloadedResultsSurviveFollowup` 未等第一轮开始就追加消息，属用例竞态，已修（`991a927c`）并等 CI 全绿｜结论：合并提交 `a682b9de`，#85、#86 随之标为已合并；自动发版以 master CI 通过为前提；句柄类用例追加消息前须先门控住当前轮次｜来源：用户许可，AI 执行
