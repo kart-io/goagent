@@ -220,7 +220,8 @@ func (b *BaseProvider) MaxTokensValue() int {
 // CacheIdentity identifies the deployment for response caches: provider, base
 // URL (trailing slashes ignored) and configured model, so the same model name
 // behind different endpoints never shares cached responses. The API key is
-// not part of it. It is empty when no model is configured.
+// not part of it, and neither are client-level defaults such as the system
+// prompt or response format. It is empty when no model is configured.
 func (b *BaseProvider) CacheIdentity() string {
 	model := b.ModelName()
 	if model == "" {
