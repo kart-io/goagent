@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -606,30 +607,34 @@ func (c *Compaction) transcriptMarkers() []string {
 }
 
 // escapeTranscriptMarkers 破坏文本中与开闭标记完全匹配的子串，确保不可信正文无法闭合记录区段。
+// 含尖括号的标记先换成实体，仍有残留（重复字符重新拼出标记等）时由 breakMarkers 处理。
 func (c *Compaction) escapeTranscriptMarkers(s string) string {
-	for _, marker := range c.transcriptMarkers() {
-		if !strings.Contains(s, marker) {
-			continue
-		}
-		escaped := escapeMarker(marker)
-		s = strings.ReplaceAll(s, marker, escaped)
+	markers := c.transcriptMarkers()
+	for _, marker := range markers {
+		s = strings.ReplaceAll(s, marker, strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(marker))
 	}
-	return s
+	return breakMarkers(s, markers...)
 }
 
-func escapeMarker(marker string) string {
-	if strings.Contains(marker, "<") || strings.Contains(marker, ">") {
-		escaped := strings.ReplaceAll(marker, "<", "&lt;")
-		escaped = strings.ReplaceAll(escaped, ">", "&gt;")
-		if escaped != marker {
-			return escaped
+// breakMarkers 在每处标记的第一个字符后插入分隔符，直到 s 不含任何标记；单字符标记无处可插，直接换成分隔符。
+// 分隔符不出现在任何标记里，插入后不会拼出新的标记，因此必定结束。
+func breakMarkers(s string, markers ...string) string {
+	sep := '\\'
+	for slices.ContainsFunc(markers, func(m string) bool { return strings.ContainsRune(m, sep) }) {
+		sep++
+	}
+	for _, marker := range markers {
+		_, n := utf8.DecodeRuneInString(marker)
+		broken := marker[:n] + string(sep) + marker[n:]
+		if n == len(marker) {
+			broken = string(sep)
+		}
+		// 一次替换不处理相互重叠的匹配（如 ```` 里的两个 ```），所以重复到没有为止。
+		for strings.Contains(s, marker) {
+			s = strings.ReplaceAll(s, marker, broken)
 		}
 	}
-	r := []rune(marker)
-	if len(r) == 0 {
-		return marker
-	}
-	return string(r[0]) + "\\" + string(r[1:])
+	return s
 }
 
 func truncateRunes(s string, n int) string {
