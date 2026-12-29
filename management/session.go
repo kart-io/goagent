@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
 )
 
@@ -394,7 +396,21 @@ func (s *Service) applySession(ctx context.Context, c Command) (err error) {
 		if e != nil {
 			return e
 		}
-		lockCtx, unlock, e := s.cfg.Sessions.Lock(ctx, source.LogID, "management/execution")
+		// 命令由 worker 串行处理：源会话正在执行时直接退回重试，其余情形限时取锁（例如崩溃进程的租约未过期），
+		// 否则取消送不到运行中的任务，其他命令也无法处理。
+		if source.ActiveTaskID != "" {
+			return ErrManagementBusy
+		}
+		acquireCtx, acquireCancel := context.WithCancel(ctx)
+		defer acquireCancel()
+		acquireTimer := time.AfterFunc(s.cfg.Limits.PersistTimeout, acquireCancel)
+		lockCtx, unlock, e := s.cfg.Sessions.Lock(acquireCtx, source.LogID, "management/execution")
+		if !acquireTimer.Stop() && ctx.Err() == nil {
+			if e == nil {
+				e = unlock()
+			}
+			return errors.Join(durable.ErrLockUnavailable, context.DeadlineExceeded, e)
+		}
 		if e != nil {
 			return e
 		}
