@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/kart-io/goagent/core"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -36,46 +37,116 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 	if capability, ok := run.(core.StreamCapability); ok {
 		mode = capability.StreamMode()
 	}
-	step.Run = core.NewStreamRunnable(mode, func(ctx context.Context, in T, emit func(core.StreamChunk[T]) error) (err error) {
+	step.Run = &isolatedRunnable[T]{mode: mode, visit: func(ctx context.Context, in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
 		var delegated interfaces.AuthorityScope
 		if scopeOf != nil {
 			if delegated, err = scopeOf(in); err != nil {
-				return fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
+				return final, fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
 			}
 		}
 		childCtx, cleanup, err := isolateMember(ctx, name, policy, delegated, appendChain)
 		if err != nil {
-			return err
+			return final, err
 		}
 		defer func() { err = errors.Join(err, cleanup(ctx)) }()
-		return forwardStream(childCtx, run, in, emit)
-	})
+		return collectStream(childCtx, run, in, emit)
+	}}
 	step.isolated = true
 	return step, nil
 }
 
-// forwardStream 转发 run 的流，出错后取消节点并读到流关闭，保证调用方的清理在节点结束之后执行。
-func forwardStream[T any](ctx context.Context, run core.Runnable[T, T], in T, emit func(core.StreamChunk[T]) error) error {
+// isolatedRunnable 执行一次隔离访问，清理结束后才给出最终块。它不用 core.StreamRunnable：
+// 后者在 ctx 结束后丢弃结果，而节点的副作用此时已经生效，丢弃会让持久图恢复时重跑节点。
+type isolatedRunnable[T any] struct {
+	mode  core.StreamMode
+	visit func(context.Context, T, func(core.StreamChunk[T])) (core.StreamChunk[T], error)
+}
+
+func (r *isolatedRunnable[T]) StreamMode() core.StreamMode { return r.mode }
+
+func (r *isolatedRunnable[T]) run(ctx context.Context, in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
+	if err = ctx.Err(); err != nil {
+		return final, err
+	}
+	_, err = core.CallSafely(ctx, "multiagent", "isolated_step", func() (err error) {
+		final, err = r.visit(ctx, in, emit)
+		return err
+	})
+	if err != nil {
+		return core.StreamChunk[T]{}, err
+	}
+	return final, nil
+}
+
+func (r *isolatedRunnable[T]) Invoke(ctx context.Context, in T) (T, error) {
+	final, err := r.run(ctx, in, func(core.StreamChunk[T]) {})
+	return final.Data, err
+}
+
+func (r *isolatedRunnable[T]) Stream(ctx context.Context, in T) (<-chan core.StreamChunk[T], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	output := make(chan core.StreamChunk[T], 1)
+	go func() {
+		defer close(output)
+		final, err := r.run(ctx, in, func(chunk core.StreamChunk[T]) {
+			select {
+			case output <- chunk:
+			case <-ctx.Done():
+			}
+		})
+		if err != nil {
+			final = core.StreamChunk[T]{Done: true, Error: err}
+		}
+		select {
+		case output <- final:
+			return
+		case <-ctx.Done():
+		}
+		// 调用方可能已不再读取：让出缓冲位给最终块。只有本 goroutine 写入，不会阻塞。
+		select {
+		case <-output:
+		default:
+		}
+		output <- final
+	}()
+	return output, nil
+}
+
+// collectStream 转发 run 的中间块并返回最终块。出错后取消节点并读到流关闭，保证调用方的清理在节点结束之后执行；
+// 节点已给出唯一且无错误的最终块时，即使 ctx 已结束也照常返回。
+func collectStream[T any](ctx context.Context, run core.Runnable[T, T], in T, emit func(core.StreamChunk[T])) (final core.StreamChunk[T], err error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	chunks, err := run.Stream(runCtx, in)
 	if err != nil {
-		return err
+		return final, err
 	}
 	if chunks == nil {
-		return agentErrors.New(agentErrors.KindInternal, "节点返回了 nil 流")
+		return final, agentErrors.New(agentErrors.KindInternal, "节点返回了 nil 流")
 	}
-	var failure error
 	for chunk := range chunks {
-		if failure != nil {
+		switch {
+		case err != nil:
 			continue
+		case chunk.Error != nil:
+			err = chunk.Error
+		case final.Done:
+			err = agentErrors.New(agentErrors.KindInternal, "最终块之后不能继续发送事件")
+		case chunk.Done:
+			final = chunk
+		default:
+			emit(chunk)
 		}
-		if failure = chunk.Error; failure == nil {
-			failure = emit(chunk)
-		}
-		if failure != nil {
+		if err != nil {
 			cancel()
 		}
 	}
-	return failure
+	if err == nil && !final.Done {
+		if err = ctx.Err(); err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+	}
+	return final, err
 }
