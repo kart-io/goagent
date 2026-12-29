@@ -734,3 +734,24 @@ func TestAPITool_TimeoutArgumentConversion(t *testing.T) {
 		}
 	}
 }
+
+// merge-patch 等 JSON 变体由服务端按 Content-Type 区分语义，不能静默改成 application/json；
+// 对象请求体只会按 JSON 编码，其他类型须报错而不是发出类型与内容不符的请求。
+func TestAPITool_KeepsRequestedContentType(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Content-Type"))
+	}))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	patch := func(headers map[string]any) error {
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{
+			"method": "PATCH", "url": "/orders/1", "body": map[string]any{"备注": "加急"}, "headers": headers,
+		}})
+		return err
+	}
+	require.NoError(t, patch(map[string]any{"content-type": "application/merge-patch+json"}))
+	require.NoError(t, patch(nil))
+	assert.ErrorContains(t, patch(map[string]any{"Content-Type": "application/x-www-form-urlencoded"}), "JSON")
+	require.Equal(t, []string{"application/merge-patch+json", "application/json"}, got)
+}

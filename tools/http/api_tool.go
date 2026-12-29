@@ -262,10 +262,15 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		SetContext(ctx).
 		SetHeaders(headers)
 
-	// 如果有请求体，设置为 JSON
+	// 有请求体且模型未指定类型时按 JSON 发送
 	if body != nil {
-		req.SetBody(body).
-			SetHeader(shared.HeaderContentType, shared.ContentTypeJSON)
+		req.SetBody(body)
+		contentType := req.Header.Get(shared.HeaderContentType)
+		if contentType == "" {
+			req.SetHeader(shared.HeaderContentType, shared.ContentTypeJSON)
+		} else if _, object := body.(map[string]any); object && !resty.IsJSONType(contentType) {
+			return resp.ValidationError(fmt.Sprintf("an object body is sent as JSON, Content-Type %q does not match", contentType), "field", shared.FieldHeaders)
+		}
 	}
 
 	// 执行请求
