@@ -158,14 +158,16 @@ func Summarize(results []Result) []Row {
 	rows := make([]Row, 0, len(keys))
 	for _, k := range keys {
 		row := Row{System: k.system, Type: k.typ, Questions: len(groups[k]), RunMin: 1}
-		evidence, hits := 0, 0
+		evidence, recall := 0, 0.0
 		for _, q := range groups[k] {
 			n := float64(q.runs)
 			row.Accuracy += q.correct / n
 			row.F1 += q.f1 / n
 			row.ContextRunes += q.runes / n
-			evidence += q.evidence
-			hits += q.hits
+			if q.evidence > 0 {
+				evidence++
+				recall += float64(q.hits) / float64(q.evidence)
+			}
 		}
 		correct := row.Accuracy
 		total := float64(row.Questions)
@@ -176,7 +178,7 @@ func Summarize(results []Result) []Row {
 			row.RunMin, row.RunMax = min(row.RunMin, acc), max(row.RunMax, acc)
 		}
 		if evidence > 0 {
-			row.EvidenceRecall = float64(hits) / float64(evidence)
+			row.EvidenceRecall = recall / float64(evidence)
 		}
 		rows = append(rows, row)
 	}

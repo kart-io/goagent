@@ -9,6 +9,20 @@ import (
 	agentErrors "github.com/kart-io/goagent/errors"
 )
 
+// 各题轮数不同时，证据召回率与准确率一样先按题平均。
+func TestSummarizeEvidenceRecallPerQuestion(t *testing.T) {
+	ev := []string{"s"}
+	row := Summarize([]Result{
+		{Run: 1, System: "a", QuestionID: "q1", Type: "t", Evidence: ev, EvidenceHit: true, Correct: true},
+		{Run: 1, System: "a", QuestionID: "q2", Type: "t", Evidence: ev},
+		{Run: 2, System: "a", QuestionID: "q2", Type: "t", Evidence: ev},
+		{Run: 3, System: "a", QuestionID: "q2", Type: "t", Evidence: ev},
+		{Run: 1, System: "a", QuestionID: "q3", Type: "t"},
+	})[0]
+	require.InDelta(t, 1.0/3, row.Accuracy, 1e-9)
+	require.InDelta(t, 0.5, row.EvidenceRecall, 1e-9)
+}
+
 // 不同 Case 中 ID 相同的题是两道题。
 func TestSummarizeSeparatesCasesWithSameQuestionID(t *testing.T) {
 	rs := []Result{
