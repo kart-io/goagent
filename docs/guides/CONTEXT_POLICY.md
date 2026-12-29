@@ -41,7 +41,8 @@ The last model request (`Step.Final`) no longer provides tools, so the model can
 ### Instances, Scopes, and Recovery
 
 - One `Offload` is shared concurrently by multiple executions, with reference tables separated by result scope; an Agent can have only one, and the read tool must be registered exactly once (validated at Build).
-- Scope: when the host supplies one via `contextpolicy.WithResultScope`, the host calls `offload.Release` after the run will no longer be resumed; otherwise durable executions use the execution key (also released by the host), and non-durable executions use a temporary scope released when execution ends (success or failure).
+- Scope: when the host supplies one via `contextpolicy.WithResultScope`, the host calls `offload.Release` after the run will no longer be resumed; otherwise durable executions use the execution key (also released by the host), and non-durable executions use a temporary scope released when execution ends (success or failure); a nested Agent does not reuse the outer Agent's temporary scope.
+- References are recognized by `llm.KindContextResult` on the message, never by its text.
 - Evidence is written to the store before the reference is emitted; the same logical result with different content is rejected, and the digest is verified on read-back.
 - Durable runs require a durable result store and a stable execution key. On recovery the PreStep results are replayed, not recomputed; the Builder rebuilds the reference table from the replayed conversation, and reads are unaffected.
 - `Offload.Identity()` is computed from the ID, Version, Namespace, and all limits, and enters the journal as the PreStep's `Version`: if you change the configuration and then resume an old run, it fails with `intent changed` before the model is requested. `Namespace` must identify the actual storage backend; change it when switching backends.

@@ -53,6 +53,8 @@ const (
 	KindAnchor Kind = "anchor"
 	// KindSummary is a compaction summary.
 	KindSummary Kind = "summary"
+	// KindContextResult is a reference that replaced an offloaded tool result.
+	KindContextResult Kind = "context_result"
 )
 
 // ImagePart is one image carried by a message.

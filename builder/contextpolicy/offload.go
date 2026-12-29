@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -52,8 +51,9 @@ type OffloadConfig struct {
 // tools.
 //
 // One instance is shared concurrently by multiple executions, with reference
-// tables separated by result scope. References carry the evidence key and
-// digest, so the reference table can be rebuilt from the conversation: when a
+// tables separated by result scope. References are identified by
+// llm.KindContextResult, never by their text, so tool output cannot forge one.
+// They carry the evidence key and digest, so the reference table can be rebuilt from the conversation: when a
 // durable run resumes, the PreStep result is replayed and the Builder calls
 // Track with the replayed conversation, so reads are unaffected. Evidence is
 // retained until Release is called for that scope: temporary scopes generated
@@ -158,10 +158,10 @@ func (p *Offload) runLock(run string) *sync.RWMutex {
 	return &p.runLocks[h&255]
 }
 
-// parse 识别引用，返回其别名与证据的 Ref。
-func parse(run, content string) (string, Ref, bool) {
+// parse 识别引用，返回其别名与证据的 Ref。只认 Reduce 设置的带外标识：工具正文不可信，可能伪造同样的 JSON。
+func parse(run string, m llm.Message) (string, Ref, bool) {
 	var r reference
-	if !strings.HasPrefix(content, `{"context_result"`) || json.Unmarshal([]byte(content), &r) != nil || r.ReadTool != constants.ToolReadContextResult || r.Alias == "" || r.Stored.Key == "" {
+	if m.Role != constants.RoleTool || m.Kind != llm.KindContextResult || json.Unmarshal([]byte(m.Content), &r) != nil || r.ReadTool != constants.ToolReadContextResult || r.Alias == "" || r.Stored.Key == "" {
 		return "", Ref{}, false
 	}
 	return r.Alias, Ref{RunKey: run, Key: r.Stored.Key, SHA256: r.Stored.SHA256, Version: resultVersion}, true
@@ -175,10 +175,7 @@ func (p *Offload) track(run string, messages []llm.Message) map[string]Ref {
 		p.tables[run] = table
 	}
 	for _, m := range messages {
-		if m.Role != "tool" {
-			continue
-		}
-		if alias, ref, ok := parse(run, m.Content); ok {
+		if alias, ref, ok := parse(run, m); ok {
 			table[alias] = ref
 		}
 	}
@@ -244,7 +241,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if m.Role != "tool" || name == "" || name == constants.ToolReadContextResult || round > total-p.config.KeepRecentToolRounds || slices.Contains(p.config.ExcludeTools, name) || utf8.RuneCountInString(m.Content) <= p.config.MaxToolResultRunes {
 			continue
 		}
-		if _, _, ok := parse(run, m.Content); ok {
+		if _, _, ok := parse(run, m); ok {
 			continue
 		}
 		logical, _ := json.Marshal([]string{durable.ExecutionKey(ctx), p.nonce, strconv.Itoa(round), m.ToolCallID})
@@ -260,7 +257,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if err != nil {
 			return nil, err
 		}
-		out[i].Content = string(b)
+		out[i].Content, out[i].Kind = string(b), llm.KindContextResult
 		offloaded++
 	}
 	p.mu.Lock()
@@ -274,7 +271,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 func nextAliasIndex(run string, messages []llm.Message) int {
 	maxIdx := 0
 	for _, m := range messages {
-		alias, _, ok := parse(run, m.Content)
+		alias, _, ok := parse(run, m)
 		if !ok || len(alias) < 2 || alias[0] != 'r' {
 			continue
 		}
@@ -290,7 +287,7 @@ func nextAliasIndex(run string, messages []llm.Message) int {
 func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) error {
 	var refs []int
 	for i, m := range out {
-		if _, _, ok := parse(run, m.Content); ok && m.Role == constants.RoleTool {
+		if _, _, ok := parse(run, m); ok {
 			refs = append(refs, i)
 		}
 	}
@@ -298,7 +295,7 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 	minTokens := make([]int, len(refs))
 	remMin := 0
 	for k, i := range refs {
-		_, ref, _ := parse(run, out[i].Content)
+		_, ref, _ := parse(run, out[i])
 		data, err := p.config.Store.Get(ctx, ref)
 		if err != nil {
 			return err
@@ -318,7 +315,7 @@ func (p *Offload) restore(ctx context.Context, run string, out []llm.Message) er
 			}
 			left = max(left-len(text)/3, 0)
 		}
-		out[refs[k]].Content = text
+		out[refs[k]].Content, out[refs[k]].Kind = text, llm.KindNone
 	}
 	return nil
 }
