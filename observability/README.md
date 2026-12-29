@@ -39,7 +39,7 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 | `TraceSampleRate` | 1.0 | 只决定根 span；有父 span（含上游服务传入的）时沿用父级的采样决定 |
 | `TraceInsecure` | true | 为 true 时 OTLP 走明文 gRPC；为 false 时走 TLS，按系统证书池校验。自行构造配置或从配置文件加载时未写该字段即为 TLS，连明文 collector 须写 `trace_insecure: true` |
 
-方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。
+方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。`Shutdown` 只在首次调用时执行；重复或并发的调用等它完成（或自己的 ctx 到期）并返回同一结果。
 
 `TelemetryProvider` 只导出追踪，不创建 MeterProvider：`GetMeter` 取全局 MeterProvider 的 Meter。宿主用 `otel.SetMeterProvider` 安装自己的 MeterProvider 后，`AgentMetrics` 的数据由它导出；未安装时为 no-op。
 

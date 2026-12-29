@@ -31,7 +31,10 @@ type TelemetryProvider struct {
 	resource       *resource.Resource
 	// grpcConn 是 OTLP 导出器使用的连接。WithGRPCConn 传入的连接不归导出器所有，由 Shutdown 关闭。
 	grpcConn *grpc.ClientConn
-	connMu   sync.Mutex
+
+	shutdownMu   sync.Mutex
+	shutdownDone chan struct{} // 首次 Shutdown 时创建，完成后关闭
+	shutdownErr  error         // shutdownDone 关闭后只读
 }
 
 // TelemetryConfig 配置
@@ -221,8 +224,30 @@ func (p *TelemetryProvider) GetMeter(name string) metric.Meter {
 	return otel.GetMeterProvider().Meter(name)
 }
 
-// Shutdown 关闭
+// Shutdown exports the remaining spans and closes the exporter connection.
+// Only the first call does the work, bounded by its ctx. Later calls, including
+// concurrent ones, wait for it or for their own ctx and return its result.
 func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
+	p.shutdownMu.Lock()
+	if done := p.shutdownDone; done != nil {
+		p.shutdownMu.Unlock()
+		select {
+		case <-done:
+			return p.shutdownErr
+		case <-ctx.Done():
+			return agentErrors.Wrap(ctx.Err(), agentErrors.KindInternal, "failed to wait for telemetry shutdown")
+		}
+	}
+	done := make(chan struct{})
+	p.shutdownDone = done
+	p.shutdownMu.Unlock()
+
+	defer close(done)
+	p.shutdownErr = p.shutdown(ctx)
+	return p.shutdownErr
+}
+
+func (p *TelemetryProvider) shutdown(ctx context.Context) error {
 	var err error
 
 	if p.tracerProvider != nil {
@@ -232,12 +257,8 @@ func (p *TelemetryProvider) Shutdown(ctx context.Context) error {
 	}
 
 	// 连接最后关闭：tracer provider 关闭时还要经它导出剩余的 span。
-	p.connMu.Lock()
-	conn := p.grpcConn
-	p.grpcConn = nil
-	p.connMu.Unlock()
-	if conn != nil {
-		if closeErr := conn.Close(); closeErr != nil {
+	if p.grpcConn != nil {
+		if closeErr := p.grpcConn.Close(); closeErr != nil {
 			err = stderrors.Join(err, agentErrors.Wrap(closeErr, agentErrors.KindInternal, "failed to close OTLP gRPC connection"))
 		}
 	}
