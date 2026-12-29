@@ -208,7 +208,7 @@ func (g *Graph[T]) CompileDurable(ctx context.Context, cfg DurableConfig, opts .
 }
 
 func publicGraphSnapshot[T any](s *durable.Snapshot, state graphState[T]) *GraphSnapshot[T] {
-	return &GraphSnapshot[T]{State: state.State, Node: state.Node, Steps: s.Next, Routing: state.Routing, Key: s.Key, Waiting: s.Waiting, Done: state.Node == constants.WorkflowEnd, Interrupts: slices.Clone(state.Interrupts), Taint: slices.Clone(state.Taint)}
+	return &GraphSnapshot[T]{State: state.State, Node: state.Node, Steps: s.Next, Routing: state.Routing, Key: s.Key, Waiting: s.Waiting, Done: state.Node == constants.WorkflowEnd, Interrupts: slices.Clone(state.Interrupts), Taint: execscope.PublicTaint(state.Taint)}
 }
 
 // Run holds the Store's run lock until completion, failure or approval wait.

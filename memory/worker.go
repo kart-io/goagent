@@ -1095,7 +1095,7 @@ func sessionReadsShared(events []session.Event, to int64) (bool, error) {
 		if err := json.Unmarshal(d.Memory, &t); err != nil {
 			return false, fmt.Errorf("解码轮次 %d 的记忆绑定: %w", ev.Seq, err)
 		}
-		if len(t.Read) > 1 || t.SharedParent {
+		if t.readsShared() {
 			return true, nil
 		}
 	}

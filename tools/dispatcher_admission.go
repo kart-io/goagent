@@ -327,7 +327,7 @@ func runTaint(ctx context.Context) []string {
 	if u, ok := state.UnifiedStateFrom(ctx); ok {
 		stateTaint = u.TaintedBy()
 	}
-	return execscope.MergeTaint(stateTaint, execscope.CurrentTaint(ctx))
+	return execscope.MergeTaint(stateTaint, execscope.PublicTaint(execscope.CurrentTaint(ctx)))
 }
 
 // absorbTaint 把不可信结果的来源记入绑定的 UnifiedState。首次执行与日志回放都经过这里，恢复后污点不丢。

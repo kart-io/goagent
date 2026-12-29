@@ -211,7 +211,7 @@ func TestHandoffMemberScopeAndCheckpoint(t *testing.T) {
 func TestHandoffSessionStableAcrossResume(t *testing.T) {
 	e := newEnv(t, "run-1")
 	at := func(key, member string) string {
-		return tools.SessionIDFrom(withMemberSession(durable.WithJournal(durable.WithExecutionKey(context.Background(), key), e.store), member))
+		return tools.SessionIDFrom(withOwnSession(durable.WithJournal(durable.WithExecutionKey(context.Background(), key), e.store), "handoff-", member))
 	}
 	require.Equal(t, at("调用一", "refund"), at("调用一", "refund"))
 	require.NotEqual(t, at("调用一", "refund"), at("调用二", "refund"))

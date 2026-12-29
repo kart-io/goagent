@@ -157,3 +157,34 @@ func TestWriteToolsRejectedAfterSessionReadShared(t *testing.T) {
 	_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(WithTurn(nsCtx(wsW), turn), &interfaces.ToolInput{Args: args})
 	require.NoError(t, err, "没有会话标识时无从判断")
 }
+
+// 图的前序节点读过共享记忆：后续节点的写工具被拒，绑定也记下限制；恢复的轮次同样把标记交给外层。
+func TestSharedReadCarriesAcrossGraphSteps(t *testing.T) {
+	m := newMemory(t, Config{})
+	args := &interfaces.ToolInput{Args: map[string]any{"content": "用户住在杭州"}}
+
+	first, rec := execscope.WithIsolatedTaintRecorder(WithSharedNamespaces(nsCtx(wsW), wsS1))
+	_, stored, _, err := m.BindTurn(first, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{execscope.SharedMemoryTaint}, rec.Labels())
+	resumed, resumedRec := execscope.WithIsolatedTaintRecorder(nsCtx(wsW))
+	_, _, _, err = m.BindTurn(resumed, stored)
+	require.NoError(t, err)
+	require.Equal(t, rec.Labels(), resumedRec.Labels())
+
+	later := execscope.WithInheritedTaint(nsCtx(wsW), rec.Labels())
+	bound, err := m.Turn(later)
+	require.NoError(t, err)
+	require.True(t, bound.SharedParent)
+	for name, ctx := range map[string]context.Context{"有绑定": WithTurn(later, bound), "无绑定": later} {
+		_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(ctx, args)
+		require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err), name)
+	}
+
+	plain, plainRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(nsCtx(wsW), []string{"source:网页"}))
+	_, _, _, err = m.BindTurn(plain, nil)
+	require.NoError(t, err)
+	require.Empty(t, plainRec.Labels())
+	_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(plain, args)
+	require.NoError(t, err)
+}

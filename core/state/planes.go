@@ -12,6 +12,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // GoalAnchor captures the immutable mission goal, non-goals, hard constraints,
@@ -325,11 +326,11 @@ func UnifiedStateFrom(ctx context.Context) (*UnifiedState, bool) {
 }
 
 // AddTaint adds untrusted source labels to the run-level taint set. Labels
-// are never removed within a run.
+// are never removed within a run. Markers internal to the runtime are ignored.
 func (u *UnifiedState) AddTaint(labels ...string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for _, l := range labels {
+	for _, l := range execscope.PublicTaint(labels) {
 		if l = strings.TrimSpace(l); l != "" && !slices.Contains(u.taintedBy, l) {
 			u.taintedBy = append(u.taintedBy, l)
 		}
