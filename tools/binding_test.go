@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,4 +351,65 @@ type orderReconciler struct {
 
 func (r orderReconciler) Reconcile(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, bool, error) {
 	return &interfaces.ToolOutput{Success: true, Result: map[string]any{"receipt": map[string]any{"id": "ord-20261229"}}}, r.found, nil
+}
+
+// 并发安全的工具同时产出同一不可变单元：后到的调用等先到的写入单元后在执行前被拒，不留下第二次副作用；
+// 不同会话的机械状态互不等待。两条日志记录都能在空状态上按序回放。
+func TestImmutableOutputSerializesConcurrentCalls(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		var runs atomic.Int32
+		entered, release := make(chan struct{}, 2), make(chan struct{})
+		tool := NewBaseTool("create_order", "创建订单", `{"type":"object","properties":{}}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			runs.Add(1)
+			entered <- struct{}{}
+			<-release
+			return &interfaces.ToolOutput{Success: true, Result: map[string]any{"id": "ord-20261229"}}, nil
+		})
+		d := dispatcherWith(t, DispatchConfig{
+			MetadataOverrides: map[string]MetadataOverride{"create_order": {ConcurrentSafe: true, Danger: interfaces.DangerLow}},
+			Bindings:          map[string]ToolBinding{"create_order": {Outputs: []OutputBinding{{Path: "id", Cell: orderCell, Immutable: true}}}},
+		}, tool)
+		base, ms := journalCtx(t), state.NewMechanicalState()
+		other := ms
+		if !shared {
+			other = state.NewMechanicalState()
+		}
+		var outs [2]*interfaces.ToolOutput
+		var errs [2]error
+		call := func(ctx context.Context, id string) (*interfaces.ToolOutput, error) {
+			return d.Invoke(ctx, ToolRequest{Name: "create_order", Input: &interfaces.ToolInput{CallID: id, Args: map[string]any{}}})
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() { outs[0], errs[0] = call(state.WithMechanicalState(base, ms), "c1") })
+		<-entered
+		wg.Go(func() { outs[1], errs[1] = call(state.WithMechanicalState(base, other), "c2") })
+		if shared {
+			// 给第二个调用进入工具的机会；正确实现下它一直在等待。
+			select {
+			case <-entered:
+			case <-time.After(100 * time.Millisecond):
+			}
+		} else {
+			<-entered
+		}
+		close(release)
+		wg.Wait()
+		require.NoError(t, errs[0])
+		require.NoError(t, errs[1])
+		if !shared {
+			require.EqualValues(t, 2, runs.Load())
+			continue
+		}
+		require.EqualValues(t, 1, runs.Load())
+		reason, rejected := RejectedResult(outs[1])
+		require.True(t, rejected)
+		require.Contains(t, reason, "immutable")
+
+		resumed := state.WithMechanicalState(base, state.NewMechanicalState())
+		for _, id := range []string{"c1", "c2"} {
+			_, err := call(resumed, id)
+			require.NoError(t, err)
+		}
+		require.EqualValues(t, 1, runs.Load())
+	}
 }

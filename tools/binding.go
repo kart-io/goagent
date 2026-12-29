@@ -50,7 +50,8 @@ type InputBinding struct {
 // Path is a dot-separated path into the JSON form of ToolOutput.Result; an
 // empty Path records the whole Result. A positive TTL sets the cell's
 // ValidUntil. A call whose output would overwrite an existing immutable cell
-// is rejected before it runs; a missing path records nothing and emits a
+// is rejected before it runs, so calls producing a cell that any binding marks
+// Immutable run one at a time per MechanicalState; a missing path records nothing and emits a
 // state_binding_missing event.
 type OutputBinding struct {
 	Path      string        `json:"path,omitempty"`
@@ -100,6 +101,9 @@ func (d *Dispatcher) checkBindings() error {
 				return bindingError(name, "工具 %q 的输出路径 %q 无效", name, out.Path)
 			}
 			cells = append(cells, out.Cell)
+			if out.Immutable {
+				d.immutableCells[out.Cell] = true
+			}
 		}
 		entry.binding = b
 		if len(fields) > 0 {
@@ -225,6 +229,21 @@ func intentArgs(entry dispatchEntry, args map[string]any) map[string]any {
 		delete(out, b.Field)
 	}
 	return out
+}
+
+// outputLockKeys 是产出可能不可变的单元时须串行的键。含机械状态的地址，不同会话的同名单元互不等待；
+// 替代调用不产出单元。
+func (d *Dispatcher) outputLockKeys(ms *state.MechanicalState, a *admission) []string {
+	if a.substitutedFor != "" {
+		return nil
+	}
+	var keys []string
+	for _, b := range a.entry.binding.Outputs {
+		if d.immutableCells[b.Cell] {
+			keys = append(keys, fmt.Sprintf("cell:%p:%s", ms, b.Cell))
+		}
+	}
+	return keys
 }
 
 // immutableConflict 返回会覆盖已有不可变单元的输出绑定说明；为空表示没有冲突。

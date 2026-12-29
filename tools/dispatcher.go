@@ -216,6 +216,8 @@ type Dispatcher struct {
 	queueMu        sync.Mutex
 	queued         int
 	writebackLocks keyedLock
+	// immutableCells 是任一输出绑定声明为不可变的单元，构造后只读。
+	immutableCells map[state.CellRef]bool
 }
 
 // NewDispatcher validates cfg and creates a Dispatcher over registry.
@@ -247,7 +249,7 @@ func NewDispatcher(registry *Registry, cfg DispatchConfig) (dispatcher *Dispatch
 		}
 		return nil, errors.Join(errs...)
 	}
-	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg}
+	d := &Dispatcher{entries: map[string]dispatchEntry{}, config: cfg, immutableCells: map[state.CellRef]bool{}}
 	if cfg.MaxConcurrency > 0 {
 		d.slots = make(chan struct{}, cfg.MaxConcurrency)
 	}
@@ -491,7 +493,7 @@ func (d *Dispatcher) invoke(ctx context.Context, req ToolRequest, emit func(*cor
 	// 在进入 durable.Do 前等待：排队取消不应留下 pending 操作；日志回放和拒绝不占执行槽位。
 	if argResult == nil && admitted != nil && admitted.rejected == nil {
 		var releaseExecution func()
-		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, admitted, &deadline)
+		releaseExecution, releaseWriteback, err = d.acquireExecutionResources(ctx, ms, admitted, &deadline)
 		if err != nil {
 			return nil, err
 		}
@@ -610,7 +612,7 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 	return pinned, nil, nil
 }
 
-func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *admission, deadline *time.Time) (func(), func(), error) {
+func (d *Dispatcher) acquireExecutionResources(ctx context.Context, ms *state.MechanicalState, admitted *admission, deadline *time.Time) (func(), func(), error) {
 	resume, err := pauseClock(deadline)
 	if err != nil {
 		return nil, nil, err
@@ -621,12 +623,24 @@ func (d *Dispatcher) acquireExecutionResources(ctx context.Context, admitted *ad
 		return nil, nil, err
 	}
 	releaseWriteback := func() {}
+	keys := d.outputLockKeys(ms, admitted)
 	if w != nil {
-		unlock, lockErr := d.writebackLocks.lock(ctx, w.lockKeys())
+		keys = append(keys, w.lockKeys()...)
+	}
+	if len(keys) > 0 {
+		unlock, lockErr := d.writebackLocks.lock(ctx, keys)
 		if lockErr != nil {
 			return nil, nil, lockErr
 		}
 		releaseWriteback = unlock
+	}
+	if admitted.substitutedFor == "" {
+		// 准入之后可能已有并发调用写入不可变单元，持锁后复查，避免产生副作用后才写不进单元。
+		if conflict := immutableConflict(ms, admitted.entry); conflict != "" {
+			admitted.rejected = Rejected(conflict, nil)
+			resume()
+			return func() {}, releaseWriteback, nil
+		}
 	}
 	releaseExecution, err := d.acquireSlot(ctx, d.slots)
 	if err != nil {
