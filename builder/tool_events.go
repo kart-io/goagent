@@ -283,6 +283,7 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 			}
 		}
 		if err := parallelFailure(results); err != nil {
+			reportFailedTool(ctx, calls[failedCall(results)].Name)
 			return nil, false, err
 		}
 	}

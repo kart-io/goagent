@@ -114,15 +114,21 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 		// 链内与回调的 panic 已由 execute 转为错误；这里兜底其余代码：本 goroutine 的 panic 调用方无法 recover，
 		// 转为错误走观测与 error 事件。
 		// running 记录本次处理已发 tool_start 未发 tool_end 的工具：工具失败时不发 tool_end，error 事件据此带上工具名。
-		// 并发调用的结果按调用顺序处理，最早未结束的即失败的那个。
+		// 调用的结果按顺序处理，最早未结束的即失败的那个；并发批次整批提前返回时例外，由 failedTool 指明。
 		var mu sync.Mutex
 		var running []string
+		var failedTool string
 		output, err := func() (output *AgentOutput, err error) {
 			defer recoverPanic(ctx, "Agent 流式执行", &err)
 			chain := a.chain.WithHandler(func(runCtx context.Context, request *middleware.MiddlewareRequest) (*middleware.MiddlewareResponse, error) {
 				mu.Lock()
-				running = nil
+				running, failedTool = nil, ""
 				mu.Unlock()
+				runCtx = context.WithValue(runCtx, failedToolKey{}, func(name string) {
+					mu.Lock()
+					failedTool = name
+					mu.Unlock()
+				})
 				// Respect the configured timeout for sends as well as upstream calls.
 				send := func(e AgentEvent) error {
 					select {
@@ -157,7 +163,7 @@ func (a *ConfigurableAgent) executeStream(ctx context.Context, input interface{}
 		if err != nil {
 			failed := AgentEvent{Type: "error", Error: err, Message: agentErrors.PublicMessage(err)}
 			mu.Lock()
-			if len(running) > 0 {
+			if failed.Tool = failedTool; failed.Tool == "" && len(running) > 0 {
 				failed.Tool = running[0]
 			}
 			mu.Unlock()
