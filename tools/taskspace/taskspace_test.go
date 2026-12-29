@@ -353,3 +353,21 @@ func TestEntryLimitIsRejection(t *testing.T) {
 	msg, _ := rejected(t, w, ctx, map[string]any{"class": "note", "key": "b", "body": "2"})
 	require.Contains(t, msg, "达到上限")
 }
+
+// 无效键的拒绝结果落盘前崩溃时，恢复须重跑得到同样的拒绝，而不是每次都在核对处报错。
+func TestDispatcherRecoversInterruptedInvalidWrite(t *testing.T) {
+	journal, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	ctx := taskCtx(durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), &crashResultSave{Store: journal}))
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(tstools.WriteTool(newSpace(t))))
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
+	require.NoError(t, err)
+
+	req := tools.ToolRequest{Name: constants.ToolWorkspaceWrite, Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"class": "note", "key": "/结论", "body": "先核对库存"}}}
+	_, err = d.Invoke(ctx, req)
+	require.ErrorContains(t, err, "crash")
+	out, err := d.Invoke(ctx, req)
+	require.NoError(t, err)
+	require.Contains(t, msgOf(t, out), "/结论")
+}

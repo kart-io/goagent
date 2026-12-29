@@ -191,8 +191,8 @@ func (t *writeTool) Reconcile(ctx context.Context, input *interfaces.ToolInput) 
 		return nil, false, nil
 	}
 	res, found, err := t.space.Recall(ctx, p.Class, p.Key, key)
-	if agentErrors.IsKind(err, agentErrors.KindPermissionDenied) {
-		// 无权写的键首次调用必然被拒，重跑得到同样的拒绝。
+	if kind := agentErrors.KindOf(err); err != nil && (kind == agentErrors.KindPermissionDenied || kind == agentErrors.KindInvalidInput) {
+		// 无权写或无效的键首次调用必然被拒，重跑得到同样的拒绝。
 		return nil, false, nil
 	}
 	if err != nil || !found {
