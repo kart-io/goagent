@@ -342,6 +342,8 @@ func TestCompactionKeepsGoalAnchor(t *testing.T) {
 
 // 无摘要模型时，省略说明保留工具错误的错误码、调用参数键与错误信息（路径、行号、数值），相同错误合并计数。
 func TestOmittedKeepsErrorSignatures(t *testing.T) {
+	c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20})
+	require.NoError(t, err)
 	call := func(id string) llm.Message {
 		m := toolRound(id, "deploy")
 		m.ToolCalls[0].Function.Arguments = `{"replicas":3,"path":"/srv/app.yaml"}`
@@ -359,12 +361,12 @@ func TestOmittedKeepsErrorSignatures(t *testing.T) {
 		toolRound("c4", "lookup"),
 		{Role: "tool", ToolCallID: "c4", Content: `{"ok":true}`},
 	}
-	text := omitted(span, nil)
+	text := c.omitted(span, nil)
 	for _, want := range []string{"deploy", "invalid_arguments", "path、replicas", "config.go:42: replicas 3 超过上限 2", "2 次", "refund", "rejected", "金额 900 超过审批额度"} {
 		require.Contains(t, text, want)
 	}
 	require.Equal(t, 1, strings.Count(text, "config.go:42"), "相同错误只列一次")
-	require.Equal(t, text, omitted(span, nil))
+	require.Equal(t, text, c.omitted(span, nil))
 }
 
 func TestCompactionCustomPrompts(t *testing.T) {
