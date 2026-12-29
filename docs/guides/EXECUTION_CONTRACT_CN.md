@@ -187,6 +187,8 @@ agent, err := builder.Build(ctx, builder.Spec{
 
 调用可能生效也可能没生效时（如请求发出后超时），返回包装了 `durable.ErrEffectUnknown` 的错误。处理这类记录用 `OperationPolicy.Reconcile`：按派生的执行键查询副作用；查到则直接记为完成、不再执行，返回错误则记录不变。只有副作用可以安全重复时才设 `RetryInterrupted`。
 
+`mcp/remote` 与 `a2a/remote` 对可能改变远端状态的调用（MCP 工具调用、A2A 发送与取消）遵守这一规则：连接未建立，或对端按协议明确拒绝（如参数无效、方法不存在），是已知失败，可由 `RetryFailed` 重试；连接中断、网关 5xx、对端内部错误或响应无法解析，都是结果未知。
+
 错误匹配 `durable.ErrJournalUnavailable` 表示操作记录读写失败，副作用可能已发生但没有记下。应停下并恢复该运行，不要换新键重做。外层操作保持待处理；交接工具直接返回该错误，不会当作成员失败交给模型。
 
 ## 最终结果验收

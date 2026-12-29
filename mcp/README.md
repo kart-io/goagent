@@ -54,7 +54,7 @@ if errors.As(err, &pending) {
 }
 ```
 
-希望在同一工具调用中完成多轮交互时，使用 `remote.WithInputHandler(hostInputHandler, 8)`；宿主回调负责收集响应，最多处理指定轮数（1–64）。达到轮数上限、回调失败或取消时保留检查点；错误链仍可提取取消原因和待处理输入。不会自动批准或猜测人工答案。续接保留原参数和 requestState，最终 `IsError` 仍遵循 `WithToolErrorsAsRejected`。
+希望在同一工具调用中完成多轮交互时，使用 `remote.WithInputHandler(hostInputHandler, 8)`；宿主回调负责收集响应，最多处理指定轮数（1–64）。达到轮数上限、回调失败、续接发送前被取消或被远端明确拒绝时保留检查点；续接已发送但结果未知（连接中断、远端内部错误、发送后取消）时不再返回检查点，须先向远端核对；错误链仍可提取取消原因和待处理输入。不会自动批准或猜测人工答案。续接保留原参数和 requestState，最终 `IsError` 仍遵循 `WithToolErrorsAsRejected`。
 
 在持久运行（`durable.WithJournal` + 执行键，如 management Worker）中，使用 `remote.WithDurableInput("v1")` 把输入请求交给 durable 等待：每次远端调用记入日志，远端要求输入时以 `durable.Await`（配合 `durable.WaitToken[json.RawMessage]`）暂停，`InterruptContinuation.Info` 是 `InputRequiredError` 的 JSON；宿主以 `mcp.InputResponseMap` 的 JSON 恢复（如 `{"answer":{"action":"accept","content":{}}}`），与请求不匹配的输入保持等待。恢复时已完成的远端调用从日志回放，只发送带输入的续接。该选项声明 `ToolMetadata.Interruptible`，不能与 `WithDurablePolicy` 同用；不在持久运行中时沿用上面两种方式。
 

@@ -1,0 +1,136 @@
+package remote
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/tools"
+)
+
+// lossyServer 启动一个付款服务；drop 返回 true 的 tools/call 请求照常执行，但响应丢失。
+func lossyServer(t *testing.T, handler mcp.ToolHandler, drop func() bool) (context.Context, *mcp.ClientSession) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "付款", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{Name: "pay", InputSchema: map[string]any{"type": "object"}}, handler)
+	inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		rec := httptest.NewRecorder()
+		inner.ServeHTTP(rec, r)
+		if strings.Contains(string(body), `"tools/call"`) && drop() {
+			panic(http.ErrAbortHandler)
+		}
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	t.Cleanup(h.Close)
+	s, err := Connect(ctx, &mcp.StreamableClientTransport{Endpoint: h.URL})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	return ctx, s
+}
+
+// 宿主只允许重试结果已知的失败：响应丢失不得重付，远端明确拒绝仍可重试。
+func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opts  []Option
+		code  int64
+		kind  string
+		calls int32
+	}{
+		{"响应丢失", nil, 0, "effect_unknown", 1},
+		{"持久输入响应丢失", []Option{WithDurableInput("v1")}, 0, "effect_unknown", 1},
+		{"参数被拒绝", nil, jsonrpc.CodeInvalidParams, "execution", 2},
+		{"远端内部错误", nil, jsonrpc.CodeInternalError, "effect_unknown", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			ctx, s := lossyServer(t, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				calls.Add(1)
+				if tc.code != 0 {
+					return nil, &jsonrpc.Error{Code: tc.code, Message: "拒绝"}
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "已付款"}}}, nil
+			}, func() bool { return tc.code == 0 && calls.Load() == 1 })
+			got, err := Tools(ctx, s, tc.opts...)
+			require.NoError(t, err)
+			reg := tools.NewRegistry()
+			require.NoError(t, reg.Register(got[0]))
+			d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
+				"pay": {Danger: interfaces.DangerMedium, UntrustedOutput: true, DurablePolicy: &tools.DurablePolicyOverride{MaxAttempts: 2, RetryFailed: true}},
+			}})
+			require.NoError(t, err)
+			store, err := durable.NewFileStore(t.TempDir())
+			require.NoError(t, err)
+			ctx = durable.WithJournal(durable.WithExecutionKey(ctx, "p"), store)
+			req := tools.ToolRequest{Name: "pay", Input: &interfaces.ToolInput{CallID: "c", Args: map[string]any{}}}
+			_, err = d.Invoke(ctx, req)
+			require.Error(t, err)
+			record, inspectErr := durable.InspectOperation(ctx, "tool/c")
+			require.NoError(t, inspectErr)
+			require.Equal(t, tc.kind, record.FailureKind)
+			_, err = d.Invoke(ctx, req)
+			require.Error(t, err)
+			require.Equal(t, tc.calls, calls.Load(), "远端执行次数")
+			if tc.kind == "effect_unknown" {
+				out, err := d.Invoke(tools.WithReconciliation(ctx, tools.Reconciliation{Resolution: "applied", Operations: []durable.OperationRef{{ParentKey: "p", ID: "tool/c"}}}), req)
+				require.NoError(t, err, "宿主核对后可以定案")
+				require.True(t, out.Success)
+				require.Equal(t, tc.calls, calls.Load())
+			}
+		})
+	}
+}
+
+// 续接已送达但响应丢失时不再交还旧检查点，宿主按 README 的用法也不会重复付款。
+func TestContinueUnknownOutcomeDropsCheckpoint(t *testing.T) {
+	var paid atomic.Int32
+	ctx, s := lossyServer(t, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.Params.RequestState == "" {
+			return &mcp.CallToolResult{RequestState: "s", InputRequests: mcp.InputRequestMap{"answer": &mcp.ElicitParams{Mode: "form", Message: "请确认付款", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}}}}}, nil
+		}
+		paid.Add(1)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "已付款"}}}, nil
+	}, func() bool { return paid.Load() == 1 })
+	got, err := Tools(ctx, s, WithInputHandler(func(context.Context, *InputRequiredError) (mcp.InputResponseMap, error) { return inputAnswer(), nil }, 2))
+	require.NoError(t, err)
+	_, err = got[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+	require.ErrorIs(t, err, durable.ErrEffectUnknown)
+	var pending *InputRequiredError
+	require.NotErrorAs(t, err, &pending)
+	require.EqualValues(t, 1, paid.Load())
+}
+
+func TestCallFailureKeepsDefiniteFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	_, refused := http.Get("http://" + addr)
+	require.Error(t, refused)
+	require.NotErrorIs(t, callFailure(ctx, refused), durable.ErrEffectUnknown, "连接未建立")
+	require.ErrorIs(t, callFailure(ctx, io.EOF), durable.ErrEffectUnknown)
+	cancel()
+	require.Equal(t, io.EOF, callFailure(ctx, io.EOF), "ctx 结束由 durable.Do 记为中断")
+}

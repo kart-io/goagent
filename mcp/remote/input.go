@@ -65,6 +65,10 @@ func pendingCall(r *mcp.CallToolParams, result *mcp.CallToolResult, delegationRo
 // Continue resends the pending call on session s with responses, which must
 // answer every request in e with a matching response type. If the remote side
 // asks for more input, it returns a new *InputRequiredError.
+//
+// An error matching durable.ErrEffectUnknown, or a context error, means the
+// request may already have taken effect: check with the remote side before
+// calling Continue on e again.
 func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession, responses mcp.InputResponseMap) (*mcp.CallToolResult, error) {
 	if s == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "MCP 续接参数无效")
@@ -81,10 +85,10 @@ func (e *InputRequiredError) Continue(ctx context.Context, s *mcp.ClientSession,
 	attachTraceMeta(ctx, r)
 	result, err := s.CallTool(ctx, r)
 	if err != nil {
-		return nil, err
+		return nil, callFailure(ctx, err)
 	}
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果")
+		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP 返回空结果"))
 	}
 	if result.NeedsInput() {
 		next, err := pendingCall(r, result, e.DelegationRole, filter, e.PropagatePrincipal)

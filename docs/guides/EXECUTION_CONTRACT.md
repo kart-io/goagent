@@ -187,6 +187,8 @@ Lease fencing protects the stored durable records only: a holder that lost its l
 
 Return `durable.ErrEffectUnknown` (wrapped) when a call may or may not have taken effect, for example a timeout after the request was sent. To resolve such a record, set `OperationPolicy.Reconcile` to look the effect up by the derived execution key: when it reports found, the record is completed without running again; when it returns an error, the record is unchanged. Set `RetryInterrupted` only if the effect is safe to repeat.
 
+`mcp/remote` and `a2a/remote` follow this rule for calls that may change remote state (MCP tool calls, A2A send and cancel). A failed connection attempt or an explicit protocol rejection (such as invalid parameters or an unknown method) is a known failure, which `RetryFailed` may retry. A dropped connection, a gateway 5xx, a remote internal error or an unreadable response is an unknown effect.
+
 An error matching `durable.ErrJournalUnavailable` means an operation record could not be read or written, so an effect may have happened without being recorded. Stop and resume the run; do not issue the work again under a new key. An enclosing operation stays pending, and handoff tools return this error instead of reporting a member failure to the model.
 
 ## Final Result Acceptance

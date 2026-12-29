@@ -363,10 +363,18 @@ func (t *remoteTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*
 			if e != nil {
 				return nil, errors.Join(fmt.Errorf("MCP 输入处理失败: %w", e), pending)
 			}
+			// 尚未发送时 ctx 已结束，检查点仍然有效。
+			if err = ctx.Err(); err != nil {
+				return nil, errors.Join(err, pending)
+			}
 			result, e = pending.Continue(ctx, t.session, responses)
 			if e != nil {
 				next, ok := e.(*InputRequiredError)
 				if !ok {
+					// 续接可能已生效：不再交还旧检查点，避免宿主据此重复执行。
+					if interrupted(ctx, e) || errors.Is(e, durable.ErrEffectUnknown) {
+						return nil, e
+					}
 					return nil, errors.Join(e, pending)
 				}
 				pending = next
@@ -384,10 +392,10 @@ func (t *remoteTool) call(ctx context.Context, request *mcp.CallToolParams) (*mc
 	attachTraceMeta(ctx, outbound)
 	result, err := t.session.CallTool(ctx, outbound)
 	if err != nil {
-		return nil, fmt.Errorf("MCP tool %s: %w", t.name, err)
+		return nil, callFailure(ctx, fmt.Errorf("MCP tool %s: %w", t.name, err))
 	}
 	if result == nil {
-		return nil, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name)
+		return nil, callFailure(ctx, agentErrors.Newf(agentErrors.KindInternal, "MCP tool %s returned nil result", t.name))
 	}
 	return result, nil
 }
@@ -408,7 +416,7 @@ func (t *remoteTool) invokeDurable(ctx context.Context, request *mcp.CallToolPar
 			return json.Marshal(result)
 		})
 		if err != nil {
-			return nil, err
+			return nil, innerFailure(err)
 		}
 		var result mcp.CallToolResult
 		if err = json.Unmarshal(record.Value, &result); err != nil {
