@@ -74,7 +74,7 @@ func newFakePeer(t *testing.T) (*fakePeer, *httptest.Server) {
 		task := func(id, ctxID, state string) map[string]any {
 			return map[string]any{"id": id, "contextId": ctxID, "status": map[string]any{"state": state}}
 		}
-		var result any
+		var result, rpcErr any
 		switch rpc.Method {
 		case "SendMessage":
 			msg := rpc.Params["message"].(map[string]any)
@@ -92,10 +92,18 @@ func newFakePeer(t *testing.T) (*fakePeer, *httptest.Server) {
 			result = map[string]any{"task": task(id, ctxID, "TASK_STATE_INPUT_REQUIRED")}
 		case "GetTask", "CancelTask":
 			id := rpc.Params["id"].(string)
+			if _, ok := p.tasks[id]; !ok {
+				rpcErr = map[string]any{"code": -32001, "message": "task not found"}
+				break
+			}
 			result = task(id, p.tasks[id], "TASK_STATE_INPUT_REQUIRED")
 		}
 		p.mu.Unlock()
-		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+		reply := map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result}
+		if rpcErr != nil {
+			reply = map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": rpcErr}
+		}
+		resp, _ := json.Marshal(reply)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(resp)
 	}))
@@ -194,6 +202,9 @@ func TestToolRejectsTasksOutsideSession(t *testing.T) {
 		{"get", map[string]any{"action": "get", "task_id": "foreign-task"}},
 		{"cancel", map[string]any{"action": "cancel", "task_id": "foreign-task"}},
 		{"接续 send", map[string]any{"action": "send", "task_id": "foreign-task", "input": "approve"}},
+		{"查询不存在的任务", map[string]any{"action": "get", "task_id": "missing-task"}},
+		{"取消不存在的任务", map[string]any{"action": "cancel", "task_id": "missing-task"}},
+		{"接续不存在的任务", map[string]any{"action": "send", "task_id": "missing-task", "input": "approve"}},
 		{"另一会话的任务", map[string]any{"action": "get", "task_id": "OTHER"}},
 	}
 	for _, tt := range tests {
@@ -206,6 +217,7 @@ func TestToolRejectsTasksOutsideSession(t *testing.T) {
 			}
 			_, err := invoke(tools.WithSessionID(context.Background(), "s1"), tool, "c1", tt.args)
 			require.True(t, agentErrors.IsKind(err, agentErrors.KindNotFound), "%v", err)
+			require.EqualError(t, err, "A2A 任务不存在或不属于当前会话", "不能从错误区分任务是否存在")
 			for _, m := range p.methods()[1:] {
 				require.Equal(t, "GetTask", m, "归属校验失败后不能再发出 %s", m)
 			}

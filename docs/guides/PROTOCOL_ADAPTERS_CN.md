@@ -30,7 +30,7 @@ queued → A2A submitted，running/canceling → working，waiting_input/waiting
 
 ## A2A
 
-使用官方 `a2a-go/v2 v2.7.0` 的 JSON-RPC/SSE 与协议类型，提供 Agent Card、SendMessage、SendStreamingMessage、GetTask、CancelTask 和 SubscribeToTask。
+使用官方 `a2a-go/v2 v2.9.0` 的 JSON-RPC/SSE 与协议类型，提供 Agent Card、SendMessage、SendStreamingMessage、GetTask、CancelTask 和 SubscribeToTask。
 
 初次消息使用 user 角色、messageId，以及一个 text/plain Text part 或 application/json Data part。回复原任务时，保留 taskId/contextId，使用新的 messageId，并将以下对象放入单个 Data part：
 

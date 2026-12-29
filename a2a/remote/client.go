@@ -357,10 +357,10 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				req.Tenant = principal.TenantID
 			}
 			task, err := client.GetTask(ctx, req)
-			if err != nil {
+			if err != nil && !errors.Is(err, a2a.ErrTaskNotFound) {
 				return nil, err
 			}
-			if task == nil || task.ContextID != contextID {
+			if err != nil || task == nil || task.ContextID != contextID {
 				return nil, agentErrors.Newf(agentErrors.KindNotFound, "A2A 任务不存在或不属于当前会话")
 			}
 			return task, nil

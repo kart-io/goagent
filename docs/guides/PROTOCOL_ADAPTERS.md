@@ -30,7 +30,7 @@ queued → A2A submitted, running/canceling → working, waiting_input/waiting_a
 
 ## A2A
 
-Uses the JSON-RPC/SSE and protocol types of the official `a2a-go/v2 v2.7.0`, providing Agent Card, SendMessage, SendStreamingMessage, GetTask, CancelTask, and SubscribeToTask.
+Uses the JSON-RPC/SSE and protocol types of the official `a2a-go/v2 v2.9.0`, providing Agent Card, SendMessage, SendStreamingMessage, GetTask, CancelTask, and SubscribeToTask.
 
 The initial message uses the user role, a messageId, and one text/plain Text part or application/json Data part. To reply to an existing task, keep taskId/contextId, use a new messageId, and put the following object in a single Data part:
 
