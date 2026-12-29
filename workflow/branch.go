@@ -96,6 +96,10 @@ func (t *tally) decided() bool {
 	return t.succeeded() || (t.policy == BranchFailFast && t.unreachable())
 }
 
+// errBranchUnreachable 是失败过多、目标不可达时取消其余分支的原因；它匹配 ErrBranchCanceled。
+// 与已够数不同，此后必有新的尝试，已生效的分支结果须保留。
+var errBranchUnreachable = fmt.Errorf("%w：完成条件已不可达", ErrBranchCanceled)
+
 type branchKind int
 
 const (
@@ -107,7 +111,8 @@ const (
 )
 
 // coordinate 以至多 limit 个 worker 运行 pending 中的分支。派发与完成处理都在调用方协程上，
-// started/finished 串行执行；结果已定时以 ErrBranchCanceled 取消其余分支，回调出错或调用方取消时停止派发。
+// started/finished 串行执行；结果已定时以匹配 ErrBranchCanceled 的原因取消其余分支（不可达时为 errBranchUnreachable），
+// 回调出错或调用方取消时停止派发。
 // 已启动的 worker 全部结束后才返回（含 panic），返回第一个回调错误。
 func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 	run func(context.Context, int) (R, error),
@@ -157,9 +162,15 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 			cancel(err)
 		}
 	}
-	if t.decided() {
-		cancel(ErrBranchCanceled)
+	settle := func() {
+		switch {
+		case t.succeeded():
+			cancel(ErrBranchCanceled)
+		case t.decided():
+			cancel(errBranchUnreachable)
+		}
 	}
+	settle()
 	canceled := workCtx.Done()
 	sent, received := 0, 0
 	for {
@@ -189,8 +200,8 @@ func coordinate[R any](ctx context.Context, limit int, pending []int, t *tally,
 			if err := finished(d.index, d.out, d.err, kind); err != nil {
 				fail(err)
 			}
-			if workCtx.Err() == nil && t.decided() {
-				cancel(ErrBranchCanceled)
+			if workCtx.Err() == nil {
+				settle()
 			}
 		case <-canceled:
 			// 只用于唤醒循环停止派发；之后不再选择，避免空转。

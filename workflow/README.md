@@ -127,7 +127,7 @@ Not currently provided: automatic type inference for heterogeneous nodes, a fiel
 
 ## Durable Recovery at Node Boundaries
 
-`CompileDurable` uses the same graph definition and a `core/durable.Store`. It supports sequential nodes, conditional branches, bounded loops, pre-node approval, and single-machine restart recovery. `AddParallel` saves each branch's input, successful result and failure; recovery within the same attempt skips them and joins in registration order. If the node failed, invoking it again starts a new attempt: saved successes are kept, failed and canceled branches rerun, and `Failure.Attempt` increases by one. After recovery a failed branch's `Err` keeps only the code and message, not the original error chain; read `Failure` for details. The in-memory execution and streaming semantics of the original `Compile` are unchanged.
+`CompileDurable` uses the same graph definition and a `core/durable.Store`. It supports sequential nodes, conditional branches, bounded loops, pre-node approval, and single-machine restart recovery. `AddParallel` saves each branch's input, successful result and failure; recovery within the same attempt skips them and joins in registration order. If the node failed, invoking it again starts a new attempt: saved successes are kept (including a branch that had already succeeded when sibling failures made the completion condition unreachable), failed and canceled branches rerun, and `Failure.Attempt` increases by one. After recovery a failed branch's `Err` keeps only the code and message, not the original error chain; read `Failure` for details. The in-memory execution and streaming semantics of the original `Compile` are unchanged.
 
 ```go
 store, err := durable.NewFileStore("./checkpoints")
