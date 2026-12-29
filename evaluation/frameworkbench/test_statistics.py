@@ -27,6 +27,16 @@ class EnvironmentTest(unittest.TestCase):
             self.assertNotIn("GOROOT",result)
             self.assertEqual(result["GOMAXPROCS"],"4")
 
+class PeakRSSTest(unittest.TestCase):
+    def test_maxrss_is_reported_in_bytes_on_every_platform(self):
+        from unittest.mock import patch
+        import python_runner
+        usage=type("Usage",(),{"ru_maxrss":2048})()
+        with patch.object(python_runner.resource,"getrusage",return_value=usage):
+            for name,want in (("Darwin",2048),("Linux",2048*1024)):
+                with self.subTest(platform=name),patch.object(python_runner.platform,"system",return_value=name):
+                    self.assertEqual(python_runner.peak_rss_bytes(),want)
+
 class FailureRetentionTest(unittest.TestCase):
     def run_main(self,fake_run):
         import sys,tempfile
