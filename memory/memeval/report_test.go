@@ -27,3 +27,24 @@ func TestRunnerRejectsDuplicateSystemNames(t *testing.T) {
 	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	require.Empty(t, rs)
 }
+
+// failingSystem 灌入时取消评测并返回 err。
+type failingSystem struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (failingSystem) Name() string { return "failing" }
+
+func (s failingSystem) Ingest(context.Context, Case) (Retriever, error) {
+	s.cancel()
+	return nil, s.err
+}
+
+func TestRunnerKeepsCaseErrorsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	disk := agentErrors.New(agentErrors.KindInternal, "磁盘已满")
+	_, err := Runner{Systems: []System{failingSystem{cancel, disk}}}.Run(ctx, []Case{{ID: "c1"}})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, disk)
+}
