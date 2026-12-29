@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -803,6 +804,19 @@ func dependencyRetryable(err error) bool {
 	}
 }
 
+// approvalUnread 报告本次运行是否只因读不到审批记录 readErr 而停下：所回答的审批点被记为拒绝，或运行直接返回该错误。
+func approvalUnread(c Command, result RunResult, runErr, readErr error) bool {
+	if errors.Is(runErr, durable.ErrOperationAttention) {
+		return false
+	}
+	for _, point := range result.Waits {
+		if point.ID == c.WaitID {
+			return point.Kind == "approval" && point.Rejected
+		}
+	}
+	return errors.Is(runErr, readErr)
+}
+
 func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Session, v Version, attempt Attempt, inputs map[string]string, claim buildClaim) {
 	result := RunResult{}
 	var runErr error
@@ -914,8 +928,13 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		return
 	}
 	defer buildCancel()
+	var approvalErr atomic.Pointer[error]
 	resources := Resources{Task: t, Session: se, Scope: scope, Journal: j, Budget: controller, Sessions: w.s.cfg.Sessions, ApprovalReader: func(ctx context.Context, id string) (Approval, error) {
-		return read[Approval](ctx, w.s.cfg.Store, "approvals", t.TenantID, id)
+		ap, err := read[Approval](ctx, w.s.cfg.Store, "approvals", t.TenantID, id)
+		if err != nil && (ctx.Err() != nil || dependencyRetryable(err)) {
+			approvalErr.Store(&err)
+		}
+		return ap, err
 	}}
 	binding, err := w.s.cfg.Factories[v.RunnerKind].Build(buildBound, v, resources)
 	if err != nil {
@@ -1018,6 +1037,13 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		return
 	}
 	result, runErr = binding.Runtime.Run(bound, spec)
+	// 审批记录暂时读不到时校验没有结论：运行时会把它当成拒绝或执行失败。决定仍然有效，
+	// 按阻塞重排同一命令，不落结果。
+	if e := approvalErr.Load(); e != nil && approvalUnread(c, result, runErr, *e) {
+		result = RunResult{}
+		unready(*e)
+		return
+	}
 	if runErr != nil {
 		if waits := durable.Waits(runErr); waits != nil {
 			result.Outcome = "waiting"

@@ -9,11 +9,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/session"
+	"github.com/kart-io/goagent/interfaces"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/memstore"
+	"github.com/kart-io/goagent/testing/mocks"
+	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -114,6 +118,43 @@ func keepState(_ context.Context, _ string, s *workflow.GraphSnapshot[string], _
 	return s.State, nil
 }
 
+func TestNativeApprovalReadFailureKeepsDecision(t *testing.T) {
+	var effects atomic.Int32
+	model := mocks.NewScriptedClient(mocks.ToolCallReply("申请退款", mocks.ToolCall("c1", "refund", `{}`)), mocks.TextReply("回复", "已退款"))
+	e := startApproval(t, NativeFactory{Check: acceptVersion, BuildAgent: func(_ context.Context, _ mg.Version, _ mg.Resources, ap tools.Approver) (builder.Spec, func(context.Context) error, error) {
+		reg := tools.NewRegistry()
+		if err := reg.Register(tools.NewBaseTool("refund", "退款", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			effects.Add(1)
+			return &interfaces.ToolOutput{Success: true, Result: "回执"}, nil
+		})); err != nil {
+			return builder.Spec{}, nil, err
+		}
+		d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{Approver: ap, Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "ask"}, Hook: func(context.Context, *tools.Call) (tools.PreDecision, error) {
+			return tools.PreDecision{Kind: tools.PreAsk}, nil
+		}}}}})
+		if err != nil {
+			return builder.Spec{}, nil, err
+		}
+		return builder.Spec{Client: model, Tools: d.Tools(), Loop: builder.LoopConfig{MaxIterations: 4}}, nil, nil
+	}})
+	e.until(t, func(x mg.Task) bool { return x.State == mg.WaitingApproval })
+	requireDecisionKept(t, e, &effects)
+}
+
+// requireDecisionKept 在应用决定时让审批记录读取失败一次：决定不能丢，也不需要再次决定。
+func requireDecisionKept(t *testing.T, e *approvalEnv, effects *atomic.Int32) {
+	t.Helper()
+	e.store.armed.Store(true)
+	ap, c := e.decide(t, "批准")
+	require.EqualValues(t, 1, e.store.fired.Load())
+	require.Equal(t, "applied", c.State, c.ErrorKind)
+	e.until(t, func(x mg.Task) bool { return x.State == mg.Succeeded })
+	now, err := e.s.GetApproval(context.Background(), e.actor, ap.ID)
+	require.NoError(t, err)
+	require.Equal(t, "approved", now.State)
+	require.EqualValues(t, 1, effects.Load())
+}
+
 func startPayGraph(t *testing.T, runs *atomic.Int32, opts ...workflow.DurableOption[string]) *approvalEnv {
 	t.Helper()
 	e := startApproval(t, GraphFactory[string]{Check: acceptVersion, Initial: textInput, BuildGraph: func(_ context.Context, _ mg.Version, r mg.Resources) (*workflow.DurableGraph[string], func(context.Context) error, error) {
@@ -121,6 +162,11 @@ func startPayGraph(t *testing.T, runs *atomic.Int32, opts ...workflow.DurableOpt
 	}})
 	e.until(t, func(x mg.Task) bool { return x.State == mg.WaitingApproval })
 	return e
+}
+
+func TestGraphApprovalReadFailureKeepsDecision(t *testing.T) {
+	var runs atomic.Int32
+	requireDecisionKept(t, startPayGraph(t, &runs, workflow.WithResumeHandler(keepState)), &runs)
 }
 
 // 图没有采纳审批决定时任务仍在等待，审批须回到待决定，条件满足后再次批准即可继续。
