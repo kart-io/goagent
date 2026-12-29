@@ -68,6 +68,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 对 HTTP 工具响应中的数字做 `float64` 断言的宿主，须同时处理 `json.Number`。
 - 自行实现 `durable.Store` 的宿主须重跑 `storetest`：现在要求保留 JSON 的键序与数字写法。
 
+### 修复（发版与开发流程）
+
+- **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
+- **发布说明**：tag 说明保留 Markdown 标题；Release 正文不再把代码中的 `f[T](x)` 改成链接（`ci-r2-07`、`ci-r2-08`）。
+- **`scripts/create_release.sh`**：可在本仓库使用，此前因脚本路径与主分支名错误无法运行；拒绝未推送到 `origin/master` 的提交；推送失败后可直接重跑（`scripts-r2-01`、`04`、`05`、`06`）。
+- **API 兼容检查**：把包移出稳定包清单也算不兼容，不能再借此绕过检查（`scripts-r2-02`）。
+- **其他检查**：归档检查覆盖一次推送的全部提交；nightly 只重跑失败的包，失败 issue 只由 `master` 的运行开关；示例验证不再把未运行或 panic 的示例记为通过；缺少比较链接时归档脚本说明原因（`ci-r2-09`、`10`、`13`，`scripts-r2-03`，`scripts-05`）。
+
+升级须知（贡献者）：
+
+- `make lint`、`make lint-fix`、`make security` 使用与 CI 相同的固定版本，会替换 `$(go env GOPATH)/bin` 中版本不同的工具；可用 `GOLANGCI_LINT_VERSION`、`GOSEC_VERSION` 指定。
+- `scripts/verify_all_examples.sh` 需要 `timeout` 或 `gtimeout`，都没有时直接失败。
+
 ## [0.84.0] - 2026-12-29
 
 ### CI：发布前校验 tag 指向的提交
