@@ -11,13 +11,13 @@
 | `management-sub-01` | `management/adapters/graph.go` `Build` | worker 按 `Binding.Runtime != nil` 决定失败后能否重试 | 出错时只返回 `Cleanup`，与 `native.go` 一致 |
 | `core-durable-01` | `core/durable/runner.go`、`operation.go` | 首次返回内存原值，重放返回落盘值，两者字节不同会让下游输入哈希不符 | 首次返回前按 JSON 落盘形态归一化；不改 `inputHash`，不影响无 store 路径 |
 | `tools-02` | `tools/dispatcher_durable.go` | `Do` 先比 `MaxAttempts`，再判断是否已完成 | 已完成的记录回放时沿用记录中的 `MaxAttempts` |
-| `a2a-01` | `a2a/remote/client.go` | 归属检查在日志之外，重放时仍访问远端，任务已被清理就失败 | 持久路径把检查移进首个发送步骤的执行函数；非持久路径不变 |
+| `a2a-01` | `a2a/remote/client.go` | 归属检查在日志之外，重放时仍访问远端，任务已被清理就失败 | 发送前用 `InspectOperation` 查看，已有记录则跳过归属查询（不放进 `Do`，避免查询失败被记成发送失败）；非持久路径不变 |
 | `memory-02` | `memory/job.go`、`worker.go` | 失败任务立即可再取，故障期间几秒内用完次数 | `Job.RetryAt` 退避：1s 起翻倍，上限 5 分钟；未到期不取 |
 | `builder-r2-02` | `builder/session_log.go`、`handle.go` | 同一 Handle 的 `followup/N` 被当成别的轮次 | 按根键和轮号校验后续轮次是否连续；其他键仍算冲突 |
 | `core-session-01` | `core/session/recorder.go` `Sync` | 新消息只写进 `history/rewrite`，下次重写后归档找不到 | 重写只含旧前缀，新增尾部逐条写成消息事件，同批追加 |
 | `memory-01` | `memory/memory.go` `Rewound` | 只看一层 `SupersededBy` | 沿链跳过同样被回滚的中间记录；终点有效或被遗忘则不恢复 |
-| `memory-r2-02` | `memory/state_head.go`、`worker.go` | 命名空间闲置后不再有写入触发压缩 | 遗忘时登记到期压缩任务，`Maintain` 到期执行并确认清除后注销 |
-| `builder-contextpolicy-01` | `builder` 工具循环、`contextpolicy/offload.go` | 会话日志与记忆只存了临时证据的引用 | 轮次结束时把引用换回原文；读到已释放的证据时降级为说明，不中断 |
+| `memory-r2-02` | `memory/state_head.go`、`worker.go` | 命名空间闲置后不再有写入触发压缩 | 遗忘时登记 `compact`（不带到期时间，以 head 状态为准），`Maintain` 到期执行并确认清除后注销 |
+| `builder-contextpolicy-01` | `builder` 工具循环、`contextpolicy/offload.go` | 会话日志与记忆只存了临时证据的引用 | 轮次结束时把引用换回本轮留在内存中的原文，不读存储，持久重放结果确定；先被其他 PreStep 改过正文的保留引用；读到已释放的证据时降级为说明，不中断 |
 | `builder-contextpolicy-02` | `builder/tool_events.go`、`contextpolicy/compaction.go` | 压缩前工具结果未入日志；边界可能把模型没看过的结果压掉 | PreStep 前先同步日志；压缩边界退到该组工具调用之前 |
 | `builder-contextpolicy-04` | `contextpolicy/request_budget.go` | 用最后一条用户消息定位本轮输入，插话后会丢掉原问题 | 增加 `TurnMessages`，由 Builder 给出本轮起点；零值保持现行为 |
 | `mcp-01` | `mcp/remote/client.go` | 持久回放与反问应答经 `float64` 解码 | 用 `UseNumber` 从原始 JSON 重建；SDK 内已丢失的部分写明限制 |
