@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -182,14 +183,25 @@ func joinUnmarshalers(opts []Option) []Option {
 	return append(opts[:len(opts):len(opts)], jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(hooks...)))
 }
 
-// decodeDurationString 解析 Go 时长字符串；数字交回默认的整数纳秒解码。
+// decodeDurationString 解析 Go 时长字符串；数字交回默认的整数纳秒解码。",string" 字段与 map 键按规则编码成
+// 带引号的整数纳秒，须能读回；其他位置的 "30" 缺少单位，仍报错。
 func decodeDurationString(dec *jsontext.Decoder, d *time.Duration) error {
 	if dec.PeekKind() != '"' {
 		return errors.ErrUnsupported
 	}
+	quoted, _ := jsonv2.GetOption(dec.Options(), jsonv2.StringifyNumbers)
+	if kind, n := dec.StackIndex(dec.StackDepth()); kind == '{' && n%2 == 0 {
+		quoted = true
+	}
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return err
+	}
+	if quoted {
+		if nanos, err := strconv.ParseInt(tok.String(), 10, 64); err == nil {
+			*d = time.Duration(nanos)
+			return nil
+		}
 	}
 	parsed, err := time.ParseDuration(tok.String())
 	if err != nil {

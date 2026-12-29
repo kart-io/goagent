@@ -162,6 +162,33 @@ func TestDecodeNextKeepsCallerHooks(t *testing.T) {
 	require.Equal(t, strictOrder{30 * time.Second, Number("9007199254740993")}, outer)
 }
 
+// Strict 能读回本包对 ,string 字段与时长键的编码；普通字段中不带单位的字符串仍报错。
+func TestStrictReadsBackStringifiedDurations(t *testing.T) {
+	type config struct {
+		Timeout time.Duration         `json:"timeout,string"`
+		Limits  map[time.Duration]int `json:"limits"`
+	}
+	in := config{Timeout: 30 * time.Second, Limits: map[time.Duration]int{time.Minute: 5}}
+	data, err := Marshal(in)
+	require.NoError(t, err)
+	var out config
+	require.NoError(t, Unmarshal(data, &out, Strict))
+	require.Equal(t, in, out)
+
+	require.NoError(t, Unmarshal([]byte(`{"timeout":"1m30s","limits":{"2s":1}}`), &out, Strict))
+	require.Equal(t, 90*time.Second, out.Timeout)
+	require.Equal(t, 1, out.Limits[2*time.Second])
+
+	var plain struct {
+		Timeout time.Duration            `json:"timeout"`
+		Steps   map[string]time.Duration `json:"steps"`
+		List    []time.Duration          `json:"list"`
+	}
+	for _, src := range []string{`{"timeout":"30"}`, `{"steps":{"查询":"30"}}`, `{"list":["30"]}`} {
+		require.ErrorContains(t, Unmarshal([]byte(src), &plain, Strict), "missing unit in duration", src)
+	}
+}
+
 func TestCompactJSON(t *testing.T) {
 	in := RawMessage("{ \"b\" : 1,\n \"a\": [1, 2] }")
 	out, err := Compact(in)
