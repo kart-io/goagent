@@ -81,7 +81,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 | `AuthorityScope` 收窄 | `ParentScope ∩ RoleScope`（叠加 `IsolatedStep` 时再交 `scopeOf(state)`） | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | 根预算要求 | 按宿主是否在 `ctx` 绑定预算（持久模型运行要求持久根预算） | 注册为 `ModelInvoking: true` 模型工具，调用时强制要求根预算 |
 | 污点传播 | 经运行级污点上下文跨图步骤与检查点传递（并行分支收敛并入） | 随工具结果持久化并归并回父 Agent 状态 |
-| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例 | 每次委派开启隔离会话，不继承父对话历史 |
+| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例 | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
 | 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
 | 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
 
@@ -190,6 +190,15 @@ _ = g.AddBranch("check", func(_ context.Context, c Case) (string, error) {
 ## HandoffTools
 
 每个成员包装为 `tools.NewRunnableToolFactory`，接收结构化 `HandoffPacket`（`goal.objective` 必填）；每次调用经 `IsolateMember` 收缩权限、追加 `DelegationChain` 并在退出/失败时回收临时授权，调用方角色与已访问链只取自嵌套 `HandoffTools` 调用形成的上下文链，不取模型参数，schema 拒绝 `from_role`、`visited` 与 `max_hops`。顶层调用没有调用方，`CanHandoffTo` 不约束 Supervisor 模型；嵌套调用校验调用方的 `CanHandoffTo`（不通过返 `ErrHandoffDenied`；nil 表示不限制，非 nil 的空切片表示禁止全部交接），成员已在链中即升级（返 `ErrHandoffEscalated`），交接深度因此不超过成员数。`CanHandoffTo` 中出现本集合以外的成员名时，`HandoffTools` 返回 `KindInvalidConfig`。链按 `HandoffTools` 集合隔离，成员内另建的一套从顶层起算。结果为 `{"output": <AgentOutput.Result>}`（字符串原样，其他类型在其中按 JSON 编码）；成员失败时工具仍算成功，返回 `{"output": null, "failure": {"branch", "code", "message", "attempt"}}`，由模型看到失败后决定下一步。等待、审批/关注请求、租约丢失、运行锁不可用、执行范围被撤销、取消、panic、预算耗尽与会话工厂错误不转换，仍让 Supervisor 这一轮失败；`Version` 必填，随成员的行为、提示词或工具集变化而提升；`Timeout` 只在经 Dispatcher 调用时生效，0 继承 Dispatcher 默认；`Resumable` 的前提与 `RunnableToolConfig.Resumable` 相同，成员内所有效果都记在派生键下，只能在带持久日志的调用中使用。
+
+### 成员会话
+
+- 每次委派有自己的会话 ID（前缀 `handoff-`）。持久运行中由工具调用的执行键派生，恢复时沿用同一会话；否则随机生成。成员设了 `Identity.SessionID` 时改用该会话，并跨委派保留历史。
+- 工厂每次调用应返回新的 Agent。复用未设 `Identity.SessionID` 的实例时，它仍绑定在第一次委派的会话上，下一次委派报会话冲突。
+- 缓存、溢写结果、A2A `contextId`、会话级审批授权与观测的 `SessionID` 都按成员会话区分；父会话批准过的授权不适用于成员。
+- `env.Checkpointed` 按最外层委派方的会话归集改动，父 Agent 可列出并回滚成员的改动。`env.Observed` 按成员会话判断：成员须自己读过文件才能修改。
+- 共享记忆的限制随委派传递：任一委派方会话读过共享命名空间时，成员的记忆写工具被拒绝，抽取只取用户消息。前提是父子使用同一个 `memory.Config.Sessions` 存储。
+- 配置了会话日志时，每次委派都会多出一个会话，由宿主清理。
 
 宿主把返回的工具注册到 Supervisor Agent 的 Dispatcher，再经 `Dispatcher.Tools()` 交给 Agent。参数不合法时持久运行默认拒绝整个模型回合；要把参数错误交还模型改正，在 Supervisor 的 Dispatcher 上开启 `ReturnArgumentErrors`。用量归属与成员身份见[多 Agent 用量](MULTI_AGENT_USAGE_CN.md)。
 

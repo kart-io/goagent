@@ -22,6 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 依赖错误中的 `*InputRequiredError` 重试 MCP 续接的宿主，取不到它时须先向远端核对。
 - 操作记录与检查点格式不变；升级前已记为普通失败的调用不追溯。
 
+### 破坏性变更（`multiagent`、`builder`、`builder/contextpolicy`、`tools/http`、`tools/policy`、`management`、`memory`）：会话、证据与凭据不再串用
+
+- **每次交接使用独立的成员会话**（`multiagent-r2-01`）：`HandoffTools` 为每次委派绑定自己的会话 ID，持久运行中恢复时不变。此前成员沿用父会话 ID，多次委派会互相看到历史，成员自设的 `Identity.SessionID` 则报冲突；现在可以自设。共享记忆的写入限制随委派传给成员。
+- **嵌套 Agent 不再共用外层的临时卸载作用域**（`builder-r2-03`）：非持久执行时，内层结束会释放外层仍在使用的证据。持久执行键与 `WithResultScope` 指定的作用域照旧沿用。
+- **卸载引用改由 `llm.KindContextResult` 识别**（`builder-contextpolicy-03`）：此前按正文识别，工具输出可仿造引用，读到或改写其他证据。
+- **工具内用 `Start` 运行的子 Agent 不再继承父 Agent 的历史**（`builder-r2-01`）。
+- **API 工具不再保存 cookie**（`tools-sub-17`）：此前各会话共用一个 cookie jar，一个会话的登录态会带到另一个会话。
+- **带路径的拒绝、询问规则现在生效**（`tools-sub-01`）：如规则写 `/usr/bin/git push`。此前只比较命令的文件名，这类规则永不命中。
+- **管理会话的 fork 限时等待锁**（`management-01`）：有任务在运行时返回 `ErrManagementBusy`；取锁超过 `PersistTimeout` 时返回 `ErrLockUnavailable`。此前会一直占住工作协程。
+
+升级须知：
+
+- 交接成员的工厂须每次返回新 Agent；复用未设 `Identity.SessionID` 的实例，第二次委派会报会话冲突。
+- 父会话批准过的会话级授权不再适用于成员；观测、缓存、溢写结果与 A2A `contextId` 改按成员会话区分。
+- 配置了会话日志时，每次委派新增一个会话（前缀 `handoff-`），由宿主清理。
+- 需要 cookie 的接口用 `WithHeader("Cookie", …)` 显式设置。
+- 旧日志里的卸载引用没有类型标记，恢复后不再识别；升级前先让使用结果卸载的运行结束。
+
 ## [0.84.0] - 2026-12-29
 
 ### CI：发布前校验 tag 指向的提交

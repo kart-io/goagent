@@ -1059,7 +1059,8 @@ func renderTurn(events []session.Event, from, to int64, userOnly bool) string {
 	return sb.String()
 }
 
-// sessionReadsShared 报告会话在序号 to 及之前是否有读集含共享命名空间的轮次（持久化的 TurnMemory.Read 多于一个）。
+// sessionReadsShared 报告会话在序号 to 及之前是否有读集含共享命名空间的轮次（持久化的 TurnMemory.Read 多于一个），
+// 或委派方的会话读过（SharedParent）。
 // 没有记忆绑定的轮次（G0 之前或未启用记忆）不算。
 func sessionReadsShared(events []session.Event, to int64) (bool, error) {
 	for _, ev := range events {
@@ -1077,7 +1078,7 @@ func sessionReadsShared(events []session.Event, to int64) (bool, error) {
 		if err := json.Unmarshal(d.Memory, &t); err != nil {
 			return false, fmt.Errorf("解码轮次 %d 的记忆绑定: %w", ev.Seq, err)
 		}
-		if len(t.Read) > 1 {
+		if len(t.Read) > 1 || t.SharedParent {
 			return true, nil
 		}
 	}

@@ -2,11 +2,13 @@ package builder
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 type persistTimeoutKey struct{}
@@ -17,6 +19,30 @@ func persistTimeoutFrom(ctx context.Context) time.Duration {
 		return d
 	}
 	return constants.DefaultInboxWriteTimeout
+}
+
+// sessionSource 记录 boundSession 的来历，决定成员经委派执行时用自己的会话还是委派生成的默认会话。
+type sessionSource uint8
+
+const (
+	// sessionDefault：未声明会话，取自首次执行或委派生成的默认值。
+	sessionDefault sessionSource = iota
+	// sessionInherited：取自构建 ctx 中宿主绑定的会话。
+	sessionInherited
+	// sessionDeclared：Identity.SessionID 显式声明。
+	sessionDeclared
+)
+
+// delegatedSession 返回经委派执行时应使用的会话：成员自己声明或绑定的会话优先。
+// 用委派方的 ctx 构建的成员只是恰好继承了委派方的会话，不算声明，改用默认会话。
+func (a *ConfigurableAgent) delegatedSession(ctx context.Context) string {
+	switch {
+	case a.sessionFrom == sessionInherited && slices.Contains(execscope.ParentSessions(ctx), a.boundSession):
+		a.boundSession, a.sessionFrom = "", sessionDefault
+	case a.sessionFrom != sessionDefault:
+		return a.boundSession
+	}
+	return a.sessionLogID(ctx)
 }
 
 // beginExecution protects a whole session turn, including middleware and
@@ -56,6 +82,9 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 		return ctx, nil, agentErrors.Newf(agentErrors.KindConflict, "Agent 实例正在执行中，不能并发复用（并发请创建独立实例）")
 	}
 	sessionID := a.sessionLogID(ctx)
+	if execscope.SessionPending(ctx) {
+		sessionID = a.delegatedSession(ctx)
+	}
 	if a.boundSession == "" {
 		a.boundSession = sessionID
 	} else if a.boundSession != sessionID {
@@ -63,7 +92,7 @@ func (a *ConfigurableAgent) beginExecution(ctx context.Context) (context.Context
 		cancel()
 		return ctx, nil, agentErrors.Newf(agentErrors.KindConflict, "Agent 实例已绑定会话 %q，不能切换到会话 %q（跨会话请创建独立实例）", a.boundSession, sessionID)
 	}
-	return ctx, func() { cancel(); <-a.executionGate }, nil
+	return execscope.ClaimSession(ctx, sessionID), func() { cancel(); <-a.executionGate }, nil
 }
 
 // checkBounded 要求无任何上限的回合显式声明：限额由调用方配置，三者皆缺时模型反复调用工具不会被任何机制终止。

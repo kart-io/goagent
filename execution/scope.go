@@ -285,7 +285,8 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 	if key := durable.ExecutionKey(ctx); key != "" && key != s.config.RunID {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 执行键冲突"))
 	}
-	if id := tools.SessionIDFrom(ctx); id != "" && id != s.config.SessionID {
+	// 委派时生成的默认会话让位给成员自己的 Scope。
+	if id := tools.SessionIDFrom(ctx); id != "" && id != s.config.SessionID && !execscope.SessionPending(ctx) {
 		errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidInput, "execution: 会话身份冲突"))
 	}
 	if id := observe.RunIDFromContext(ctx); id != "" && id != s.config.RunID {
@@ -305,7 +306,7 @@ func (s *Scope) Bind(ctx context.Context) (context.Context, context.CancelFunc, 
 		ctx = bound
 	}
 	ctx = context.WithValue(ctx, scopeKey{}, s)
-	ctx = execscope.With(ctx, s)
+	ctx = execscope.With(execscope.ClaimSession(ctx, s.config.SessionID), s)
 	ctx = observe.WithRunID(ctx, s.config.RunID)
 	// 若外层 ctx 已单独绑定 Observer/Tracer，且 Scope 显式覆盖了它们，则覆盖散装键以保持内层优先语义。
 	if s.config.Observer != nil && observe.Enabled(ctx) {

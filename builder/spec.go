@@ -86,13 +86,17 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 			cfg.Logger = view.Logger()
 		}
 	}
-	boundSession := cfg.SessionID
+	boundSession, sessionFrom := cfg.SessionID, sessionDeclared
 	if cfg.SessionID == "" {
 		if sid := tools.SessionIDFrom(ctx); sid != "" {
 			cfg.SessionID = sid
-			boundSession = sid
+			boundSession, sessionFrom = sid, sessionInherited
+			if execscope.SessionPending(ctx) {
+				sessionFrom = sessionDefault
+			}
 		} else {
 			cfg.SessionID = "session-" + uuid.NewString()
+			sessionFrom = sessionDefault
 		}
 	}
 	if spec.Images != nil {
@@ -168,6 +172,7 @@ func Build(ctx context.Context, spec Spec) (*ConfigurableAgent, error) {
 		retrievalConfig: spec.Retrieval,
 		config:          cfg,
 		boundSession:    boundSession,
+		sessionFrom:     sessionFrom,
 		errorHandler:    spec.ErrorHandler,
 		inputSerializer: serializer,
 		metadata:        maps.Clone(spec.Metadata),

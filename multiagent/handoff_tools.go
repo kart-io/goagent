@@ -2,10 +2,14 @@ package multiagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/codec/json"
@@ -16,6 +20,7 @@ import (
 	"github.com/kart-io/goagent/core/session"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -44,6 +49,14 @@ const handoffArgsSchema = `{"type":"object","properties":{"handoff_id":{"type":"
 // session (C5): parent conversation history is never inherited, authority is
 // narrowed to ParentScope ∩ Member.RoleScope ∩ DelegatedScope with DelegationChain
 // appended, and temporary grants/environment handles are revoked on exit or failure.
+//
+// Each call binds its own default session ID, derived from the execution key in
+// a durable call and random otherwise. A session declared by the member
+// (Identity.SessionID or its own execution.Scope) or bound in IsolateEnv with
+// tools.WithSessionID takes precedence. The session log, tool grants, tool cache
+// and events of the member therefore belong to that session, not the caller's.
+// The host removes member session logs it no longer needs.
+//
 // It returns KindInvalidConfig when a CanHandoffTo entry names no member of the set.
 //
 // The caller role and visited chain are derived from the context chain built by
@@ -177,7 +190,7 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 				if slices.Contains(visited, member.Name) {
 					return memberOutcome{}, fmt.Errorf("%w: handoff cycle detected for %s", ErrHandoffEscalated, member.Name)
 				}
-				childCtx, cleanup, isoErr := IsolateMember(callCtx, member.Name, member.IsolationPolicy, pkt.DelegatedScope)
+				childCtx, cleanup, isoErr := IsolateMember(withMemberSession(callCtx, member.Name), member.Name, member.IsolationPolicy, pkt.DelegatedScope)
 				if isoErr != nil {
 					return memberOutcome{}, isoErr
 				}
@@ -215,6 +228,16 @@ func handoffOutcomeFactory(member Member, canHandoff map[string][]string, chainK
 			Close: func(context.Context) error { return nil },
 		}, nil
 	}
+}
+
+// withMemberSession 为一次委派绑定独立的默认会话。持久调用由执行键算出，恢复后不变；其余每次新建。
+func withMemberSession(ctx context.Context, member string) context.Context {
+	id := uuid.NewString()
+	if durable.HasJournal(ctx) {
+		sum := sha256.Sum256([]byte(durable.ExecutionKey(ctx) + "\x00" + member))
+		id = hex.EncodeToString(sum[:16])
+	}
+	return execscope.WithDelegatedSession(ctx, "handoff-"+id)
 }
 
 // handoffChainKey 非零大小，保证每个工具集取到不同的指针。

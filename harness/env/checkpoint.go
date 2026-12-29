@@ -88,7 +88,7 @@ func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, int
 	if err != nil {
 		return "", err
 	}
-	session := execscope.SessionID(ctx)
+	session := execscope.RootSession(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	o, record, err := c.snapshot(ctx, session, rel)
@@ -112,7 +112,7 @@ func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 	if err != nil {
 		return err
 	}
-	session := execscope.SessionID(ctx)
+	session := execscope.RootSession(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	o, record, err := c.snapshot(ctx, session, rel)
@@ -151,7 +151,7 @@ func (c *Checkpointed) Changes() []Change {
 
 // ChangesFor 返回当前会话改动过的文件，按路径排序。
 func (c *Checkpointed) ChangesFor(ctx context.Context) []Change {
-	session := execscope.SessionID(ctx)
+	session := execscope.RootSession(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	bucket := c.originals[session]
@@ -184,7 +184,7 @@ func (c *Checkpointed) unmoved(rel string, write bool) error {
 // 单个文件失败不影响其余文件，失败的文件保留在 Changes 中。
 // 回滚绕过外层的 Observed，之后修改这些文件须重新读取。
 func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
-	session := execscope.SessionID(ctx)
+	session := execscope.RootSession(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	bucket := c.originals[session]

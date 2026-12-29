@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,27 @@ func TestWriteToolsRejectedAfterSessionReadShared(t *testing.T) {
 	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 	require.NoError(t, call("clean"), "没读过共享记忆的会话照常写入")
 	require.NoError(t, call("not-created-yet"), "尚不存在的会话按没读过处理")
+	delegate := func(parent string) error {
+		ctx := execscope.WithSessionID(WithTurn(nsCtx(wsW), turn), parent)
+		// 两层委派，末层成员另用自己的会话。
+		ctx = execscope.ClaimSession(execscope.WithDelegatedSession(execscope.WithDelegatedSession(ctx, "交接一"), "交接二"), "成员会话")
+		_, err := memoryToolNamed(m, constants.ToolMemorySave).Invoke(ctx, &interfaces.ToolInput{Args: args})
+		return err
+	}
+	require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(delegate("sticky")), "交接给成员不能绕过限制")
+	require.NoError(t, delegate("clean"))
+
+	// 成员会话的绑定持久化这一限制：之后不带委派上下文的抽取任务同样只取用户消息。
+	for parent, want := range map[string]bool{"sticky": true, "clean": false} {
+		bound, err := m.Turn(execscope.WithDelegatedSession(execscope.WithSessionID(nsCtx(wsW), parent), "成员-"+parent))
+		require.NoError(t, err)
+		appendTurnMemory(t, sessions, "成员-"+parent, false, bound, llm.UserMessage("核对偏好"), llm.Message{Role: "assistant", Content: "好"})
+		events, err := sessions.Read(context.Background(), "成员-"+parent, 0)
+		require.NoError(t, err)
+		got, err := sessionReadsShared(events, math.MaxInt64)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
 	_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(WithTurn(nsCtx(wsW), turn), &interfaces.ToolInput{Args: args})
 	require.NoError(t, err, "没有会话标识时无从判断")
 }

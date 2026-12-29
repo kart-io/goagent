@@ -197,20 +197,32 @@ func (m *Memory) rejectSharedWrite(ctx context.Context, tool string) error {
 }
 
 // sessionReadsSharedNow 判断 ctx 所属会话是否出现过含共享读的轮次（会话粘滞，与抽取共用 sessionReadsShared）。
+// 委派成员连同委派方的会话一起判断，否则模型可经交接绕过限制。
 // 没有会话标识或没有配置 Sessions 时无从判断，按否处理；会话尚不存在同样按否；读取失败时返回错误，写工具随之被拒（宁拒勿放）。
 func (m *Memory) sessionReadsSharedNow(ctx context.Context) (bool, error) {
-	id := execscope.SessionID(ctx)
-	if id == "" || m.cfg.Sessions == nil {
+	return m.anyReadsShared(ctx, append(execscope.ParentSessions(ctx), execscope.SessionID(ctx)))
+}
+
+func (m *Memory) anyReadsShared(ctx context.Context, ids []string) (bool, error) {
+	if m.cfg.Sessions == nil {
 		return false, nil
 	}
-	events, err := m.cfg.Sessions.Read(ctx, id, 0)
-	if errors.Is(err, session.ErrSessionNotFound) {
-		return false, nil
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		events, err := m.cfg.Sessions.Read(ctx, id, 0)
+		if errors.Is(err, session.ErrSessionNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if shared, err := sessionReadsShared(events, math.MaxInt64); shared || err != nil {
+			return shared, err
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	return sessionReadsShared(events, math.MaxInt64)
+	return false, nil
 }
 
 // mergeSharedSearch 把共享命名空间的检索结果并入 memory_search 的记忆列表：按得分合并后截到 K 条，

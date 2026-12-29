@@ -96,7 +96,7 @@ pending := h.PendingInputs()   // 独立快照：仍在队列、尚未被执行�
 
 同时设置 `Context.SessionState: true` 时状态随会话日志跨进程恢复：每轮结束把状态编码进 `turn/end`，下一轮开始时若日志中的状态不是当前状态对应的那条（新进程或已退回），就用它替换当前状态，没有记录的会话从构建时的状态开始。状态原地恢复，`GetState` 返回的 `*state.UnifiedState` 与工具在 context 中看到的机械状态始终是同一个对象；恢复出的单元值是通用 JSON 类型（数字为 float64）。
 
-每个 Agent 只写入自己显式配置的日志；工具中调用的子 Agent 和 Handle 不继承父轮次的日志写入权。子 Agent 需要独立日志且共享同一个 Store 时，宿主应通过 `tools.WithSessionID(ctx, childID)` 为子调用绑定独立会话身份。
+每个 Agent 只写入自己显式配置的日志；工具中调用的子 Agent 和 Handle 不继承父轮次的日志写入权。子 Agent 需要独立日志且共享同一个 Store 时，宿主应通过 `tools.WithSessionID(ctx, childID)` 为子调用绑定独立会话身份。`multiagent.HandoffTools` 会为每次委派自动绑定。
 
 ## 代码结构
 

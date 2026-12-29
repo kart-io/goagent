@@ -70,6 +70,8 @@ type TurnMemory struct {
 	// G0 记录的绑定没有这两项。
 	Scope string `json:"scope,omitzero"`
 	Seq   int64  `json:"seq,omitzero"`
+	// SharedParent 表示委派方的会话读过共享命名空间，本会话随之受同样的限制。
+	SharedParent bool `json:"shared_parent,omitzero"`
 }
 
 type turnKey struct{}
@@ -103,7 +105,12 @@ func (m *Memory) Turn(ctx context.Context) (TurnMemory, error) {
 	for _, sn := range shared {
 		read = append(read, slices.Clone(sn))
 	}
-	return TurnMemory{Write: ns, Read: read, Scope: scope, Seq: s.Seq}, nil
+	// 成员的输入与回答可能带着委派方读到的共享内容，须随绑定持久化，供之后的抽取任务判断。
+	sharedParent, err := m.anyReadsShared(ctx, execscope.ParentSessions(ctx))
+	if err != nil {
+		return TurnMemory{}, err
+	}
+	return TurnMemory{Write: ns, Read: read, Scope: scope, Seq: s.Seq, SharedParent: sharedParent}, nil
 }
 
 // CheckTurn 核对恢复时宿主绑定的命名空间与轮次开始时相同；不同说明宿主的身份解析有误，
