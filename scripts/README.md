@@ -24,6 +24,6 @@
 - `check_breaking_changelog.sh BASE_REF`：BASE_REF 到 `HEAD` 之间 `CHANGELOG.md` 未新增以“破坏性变更”或 `Breaking change` 开头的标题即失败。PR 流水线仅在带 `breaking-change` 标签时运行；`changelogcheck/` 是它与 `.github/CODEOWNERS` 覆盖范围的测试。
 - `exposurecheck/`：上述检查的实现，独立模块（依赖 `golang.org/x/tools/go/packages`，不进入主模块依赖图）；`make test-exposurecheck` 运行其测试并校验仓库登记表。
 - `check_release_commit.sh TAG`：TAG 指向的提交不在 `origin/master` 上，或没有 CI 通过的 push 运行时失败；`release.yml` 在测试与创建 Release 之前运行。需要 `gh` 与环境变量 `REPO`（`owner/name`），测试在 `changelogcheck/`。
-- `create_release.sh <version> [alpha|beta|rc]`：创建并推送发布 tag。
+- `create_release.sh <version> [alpha|beta|rc]`：创建并推送发布 tag。`HEAD` 须已在 `origin/master` 上；推送失败时删除刚建的本地 tag，可直接重跑。测试在 `changelogcheck/`。
 - `finalize_changelog.sh NEW_TAG PREV_TAG [DATE]`：把 `CHANGELOG.md` 的 `[Unreleased]` 条目归入 `## [x.y.z] - 日期` 并补比较链接；版本段已存在或 Unreleased 为空时不改文件（退出码 3）。`auto-tag.yml` 在 CI 通过后发版时调用：改动只含 `CHANGELOG.md`，提交落在已通过 CI 的提交之后，平时只需往 Unreleased 写条目。
 - `verify_all_examples.sh`：以 5 秒超时逐个运行 `examples/` 下的 `package main` 程序并写出结果日志。
