@@ -335,6 +335,46 @@ func TestDurableResumeRequiresStableSession(t *testing.T) {
 	require.Len(t, p.sent(), 1, "会话变化后不能再发出消息")
 }
 
+// 首次发送已记账后，恢复时不再向对端查询任务归属：对端查不到任务或暂时不可用都不能丢掉人工输入。
+func TestDurableResumeSkipsOwnershipQuery(t *testing.T) {
+	p, server := newFakePeer(t)
+	client, err := Connect(context.Background(), server.URL, server.Client())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Destroy() })
+	tool, err := Tool(client, "remote_agent", "远端代理", WithDurableInput("v1"))
+	require.NoError(t, err)
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(tool))
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
+		"remote_agent": {Danger: interfaces.DangerMedium, UntrustedOutput: true},
+	}})
+	require.NoError(t, err)
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	session := tools.WithSessionID(context.Background(), "s1")
+	_, err = invoke(session, tool, "c0", map[string]any{"action": "send", "input": "起草合同"})
+	require.NoError(t, err)
+	taskID := "task-" + p.sent()[0]["messageId"].(string)
+
+	run := durable.WithJournal(durable.WithExecutionKey(session, "parent"), store)
+	call := func(ctx context.Context, callID, task string) error {
+		_, err := d.Invoke(ctx, tools.ToolRequest{Name: "remote_agent", Input: &interfaces.ToolInput{CallID: callID, Args: map[string]any{"action": "send", "task_id": task, "input": "补充条款"}}})
+		return err
+	}
+	require.Error(t, call(run, "c1", "foreign-task"))
+	require.Len(t, p.sent(), 1, "首次发送前仍须核对归属")
+
+	err = call(run, "c2", taskID)
+	waits := durable.Waits(err)
+	require.Len(t, waits, 1, "%v", err)
+	p.mu.Lock()
+	delete(p.tasks, taskID)
+	p.mu.Unlock()
+	err = call(durable.WithResume(run, waits[0].Path[len(waits[0].Path)-1].Key, `"同意"`), "c2", taskID)
+	require.Len(t, durable.Waits(err), 1, "%v", err)
+	require.Len(t, p.sent(), 3, "人工输入须发出，已完成的发送不重发")
+}
+
 func principalCtx(t *testing.T, base context.Context, p *interfaces.Principal) context.Context {
 	t.Helper()
 	if p == nil {
