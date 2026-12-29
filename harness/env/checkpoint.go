@@ -30,7 +30,7 @@ type original struct {
 
 // Checkpointed 在每个文件首次被写入或删除前保存原始状态，可列出改动并回滚。
 // 只记录经它写入的改动；命令对文件的修改不在记录内。记录按 ctx 中的会话 ID 隔离，
-// 未绑定会话 ID 的调用共享默认桶。
+// 未绑定会话 ID 的调用共享默认桶。原始内容留在内存中，直到回滚或 ForgetSession。
 type Checkpointed struct {
 	FileSystem
 	mu        sync.Mutex
@@ -169,6 +169,41 @@ func (c *Checkpointed) Remove(ctx context.Context, p string) error {
 	return nil
 }
 
+// ForgetSession accepts the current session's changes: it drops the saved
+// originals for paths, or for every path when none are given, so they can no
+// longer be reverted and their memory is released. Files are not touched and
+// paths without a record are ignored. Originals are kept until reverted or
+// forgotten, so long-lived hosts should call it when a session ends.
+func (c *Checkpointed) ForgetSession(ctx context.Context, paths ...string) {
+	session := execscope.RootSession(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(paths) == 0 {
+		delete(c.originals, session)
+		return
+	}
+	for _, p := range paths {
+		if rel, err := c.recorded(ctx, session, p); err == nil {
+			c.deleteOriginal(session, rel)
+		}
+	}
+}
+
+// recorded 找出 p 对应的记录键，没有记录时返回解析后的路径。调用方须持有 mu。
+func (c *Checkpointed) recorded(ctx context.Context, session, p string) (string, error) {
+	bucket := c.originals[session]
+	// Changes 给出的路径直接可用：文件此后可能只改了大小写，重新解析会得到另一个写法。
+	if _, ok := bucket[p]; ok {
+		return p, nil
+	}
+	// 先按条目自身的位置查找：文件被换成链接后，Resolve 得到的是链接目标，不是要回滚的文件。
+	rel, err := entryPath(ctx, c, p)
+	if _, ok := bucket[rel]; err == nil && !ok {
+		rel, err = c.Resolve(p)
+	}
+	return rel, err
+}
+
 // Changes 返回所有会话改动过的文件并集，按路径排序；按会话查询请使用 ChangesFor。
 func (c *Checkpointed) Changes() []Change {
 	c.mu.Lock()
@@ -260,16 +295,7 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 		}
 	}
 	for _, p := range paths {
-		// Changes 给出的路径直接可用：文件此后可能只改了大小写，重新解析会得到另一个写法。
-		if _, ok := bucket[p]; ok {
-			targets[p] = true
-			continue
-		}
-		// 先按条目自身的位置查找：文件被换成链接后，Resolve 得到的是链接目标，不是要回滚的文件。
-		rel, err := entryPath(ctx, c, p)
-		if _, ok := bucket[rel]; err == nil && !ok {
-			rel, err = c.Resolve(p)
-		}
+		rel, err := c.recorded(ctx, session, p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			continue

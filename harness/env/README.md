@@ -12,7 +12,7 @@ Agent 工具访问文件与执行命令的统一接口。工具只依赖接口�
 | 包装器 | 作用 |
 |---|---|
 | `Observed` | 先读后改（按 ctx 会话 ID 隔离）：修改已存在的文件前当前会话必须 `ReadFile` 过，写入以读到的版本为条件（`ErrNotObserved`、`ErrStale`）；`Peek` 读取但不记录，`Forget` 清除全部会话记录，`ForgetSession` 清除当前会话记录；交接成员按自己的会话判断 |
-| `Checkpointed` | 首次写入或删除前按会话保存原状态，`ChangesFor(ctx)` 列出当前会话改动，`Changes()` 列出全部会话改动并集，`Revert(ctx, paths...)` 回滚当前会话改动；交接成员的改动计入最外层委派方的会话 |
+| `Checkpointed` | 首次写入或删除前按会话保存原状态，`ChangesFor(ctx)` 列出当前会话改动，`Changes()` 列出全部会话改动并集，`Revert(ctx, paths...)` 回滚当前会话改动，`ForgetSession(ctx, paths...)` 接受改动并释放保存的原始内容（原始内容一直留在内存中，长期运行的宿主应在会话结束时调用）；交接成员的改动计入最外层委派方的会话 |
 | `ReadOnly(fs)` | 写入与删除返回 `ErrReadOnly`，读取照常 |
 
 ## 约定

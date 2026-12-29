@@ -280,6 +280,28 @@ func TestCheckpointedEdgeCases(t *testing.T) {
 	require.Equal(t, []Change{{Path: "a.txt"}}, c.Changes())
 }
 
+// 接受改动后不能再回滚，只影响指定路径与当前会话，文件内容不变。
+func TestCheckpointedForgetSession(t *testing.T) {
+	l := newLocal(t)
+	c := NewCheckpointed(l)
+	first := execscope.WithSessionID(t.Context(), "会话甲")
+	second := execscope.WithSessionID(t.Context(), "会话乙")
+	for _, ctx := range []context.Context{first, second} {
+		for _, p := range []string{"周报.md", "日报.md"} {
+			_, err := c.WriteFile(ctx, p, []byte("内容"), WriteIntent{})
+			require.NoError(t, err)
+		}
+	}
+	c.ForgetSession(first, "./周报.md", "没有记录.md")
+	require.Equal(t, []Change{{Path: "日报.md", Created: true}}, c.ChangesFor(first))
+	require.ErrorContains(t, c.Revert(first, "周报.md"), "no recorded changes")
+	require.Equal(t, "内容", get(t, l, "周报.md"))
+	c.ForgetSession(first)
+	require.Empty(t, c.ChangesFor(first))
+	require.NotContains(t, c.originals, "会话甲")
+	require.Len(t, c.ChangesFor(second), 2)
+}
+
 // faultFS 让一次写入在发布前或发布后报错。
 type faultFS struct {
 	*LocalFS
