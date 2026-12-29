@@ -10,6 +10,8 @@ import (
 
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/session"
+	hostexec "github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
@@ -180,4 +182,49 @@ func TestAgentStepIsolationPolicyAndLayeredScopeOf(t *testing.T) {
 	require.Equal(t, []string{"read"}, seenAllowed)
 	require.EqualValues(t, 1, envCleaned.Load())
 	require.EqualValues(t, 1, revoked.Load())
+}
+
+// 宿主用 execution.Scope 绑定会话日志时，节点可用 Identity.SessionID 声明自己的会话：互不可见，也不写入图会话。
+func TestAgentStepDeclaresSessionUnderScope(t *testing.T) {
+	declared := func(s *sessions, model *memberModel, name string) Step[string] {
+		step, err := AgentStep(name, s.scripted(model.client(), "", func(spec *builder.Spec) { spec.Identity.SessionID = "会话-" + name }), IsolationPolicy{},
+			func(string) (any, error) { return name + "的任务", nil },
+			func(in string, _ *builder.AgentOutput) (string, error) { return in + name, nil })
+		require.NoError(t, err)
+		return step
+	}
+	for name, build := range map[string]func(a, b Step[string]) (*workflow.Graph[string], error){
+		"顺序": func(a, b Step[string]) (*workflow.Graph[string], error) {
+			return Sequential(workflow.Config{}, a, isolated(t, b, IsolationPolicy{}, nil))
+		},
+		"并行": func(a, b Step[string]) (*workflow.Graph[string], error) {
+			p, err := ParallelStep("并行处理", ParallelConfig[string]{Steps: []Step[string]{a, b}, Clone: func(s string) string { return s },
+				Merge: func(_ context.Context, _ string, r []workflow.BranchResult[string]) (string, error) {
+					return r[0].Value + r[1].Value, nil
+				}})
+			require.NoError(t, err)
+			return Sequential(workflow.Config{MaxConcurrency: 2}, p)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, model, store := &sessions{}, &memberModel{}, session.NewMemoryStore()
+			scope, err := hostexec.NewScope(hostexec.Config{RunID: "run-1", SessionID: "图会话", SessionLog: store,
+				BudgetConfig: &budget.Config{Version: "v1", MaxModelRequests: 20, MaxToolCalls: 20}})
+			require.NoError(t, err)
+			ctx, cancel, err := scope.Bind(context.Background())
+			require.NoError(t, err)
+			defer cancel()
+			g, err := build(declared(s, model, "退款"), declared(s, model, "审计"))
+			out, err := invokeGraph(ctx, t, g, err, "")
+			require.NoError(t, err)
+			require.Equal(t, "退款审计", out)
+			require.ElementsMatch(t, []string{"退款的任务\n", "审计的任务\n"}, model.reqs)
+			for _, id := range []string{"会话-退款", "会话-审计"} {
+				_, err = store.Read(context.Background(), id, 0)
+				require.NoError(t, err)
+			}
+			_, err = store.Read(context.Background(), "图会话", 0)
+			require.ErrorIs(t, err, session.ErrSessionNotFound)
+		})
+	}
 }

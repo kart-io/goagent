@@ -81,7 +81,7 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 | `AuthorityScope` narrowing | `ParentScope ∩ RoleScope` (plus `∩ scopeOf(state)` when layered with `IsolatedStep`) | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | Root budget requirement | Optional unless bound by host (durable model runs require a durable root budget) | Registered as `ModelInvoking: true`; root budget is mandatory on invocation |
 | Taint propagation | Propagated across graph steps and checkpoints via run-level taint context | Persisted with tool results and absorbed back into parent agent state |
-| Session isolation | `AgentFactory` creates a fresh instance per node visit | Each delegation has its own member session; parent history never inherited (see [Member sessions](#member-sessions)) |
+| Session isolation | `AgentFactory` creates a fresh instance per node visit. When `ctx` already carries a session ID (for example from `execution.Scope`), nodes that declare no session share it: with a session log bound, later nodes see earlier nodes' conversation and parallel branches conflict on writes, so give each node its own `Identity.SessionID` | Each delegation has its own member session; parent history never inherited (see [Member sessions](#member-sessions)) |
 | Node approval & waits | Supports `ApprovalNodes`, `durable.Await`, and `graph.Resume` | Member calls are tool calls, not graph nodes (`ApprovalNodes` does not apply) |
 | In-run `Handle` control (K-04) | Not supported (graphs invoke members via `core.Runnable`; use `ApprovalNodes` / `durable.Await`) | Not supported (delegation invokes members via `core.Runnable`) |
 

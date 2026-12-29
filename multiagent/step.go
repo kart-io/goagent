@@ -31,6 +31,7 @@ type Step[T any] struct {
 	Meta     StepMeta
 	parallel *parallelSpec[T]
 	isolated bool
+	agent    bool // 由 AgentStep 创建
 }
 
 // WithMeta returns a copy of the step with topology-reduction metadata attached.
@@ -66,6 +67,10 @@ type parallelSpec[T any] struct {
 
 // AgentFactory 为每次节点执行新建一个 Agent 会话，避免循环与重复调用共享可变记忆。
 // 并行分支与并发运行会同时调用它，实现必须并发安全。
+//
+// ctx 已带会话 ID 时（如在 execution.Scope 中运行图），没有声明会话的 AgentStep 节点沿用该会话：绑定了会话日志时，
+// 后面的节点会看到前面节点的对话，并行分支会因并发写日志而失败。需要隔离时给每个节点设置各自的
+// Identity.SessionID；循环节点每次访问要各用一个会话时，用 workflow.DurableKey(ctx) 或随机值派生。
 type AgentFactory func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error)
 
 // AgentStep 把 Agent 接成一步：policy 显式声明成员隔离策略（零值表示不额外收窄权限，但仍经 IsolateMember
@@ -87,7 +92,7 @@ func AgentStep[T any](name string, agent AgentFactory, policy IsolationPolicy,
 	if err != nil {
 		return Step[T]{}, err
 	}
-	return IsolatedStep(Step[T]{Name: name, Run: run}, policy, nil)
+	return IsolatedStep(Step[T]{Name: name, Run: run, agent: true}, policy, nil)
 }
 
 // sessionRunnable 把每次返回新会话的 Factory 包装成固定的 Runnable，供 workflow.Adapt 使用。

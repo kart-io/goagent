@@ -9,6 +9,7 @@ import (
 	"github.com/kart-io/goagent/core"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/execscope"
 )
 
 // IsolatedStep wraps step so that each visit runs through IsolateMember: the
@@ -32,6 +33,7 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 	}
 	name := step.Name
 	appendChain := !step.isolated
+	declareSession := step.agent && appendChain
 	policy.RoleScope = policy.RoleScope.Clone()
 	run, mode := step.Run, core.StreamModeSteps
 	if capability, ok := run.(core.StreamCapability); ok {
@@ -43,6 +45,10 @@ func IsolatedStep[T any](step Step[T], policy IsolationPolicy, scopeOf func(T) (
 			if delegated, err = scopeOf(in); err != nil {
 				return final, fmt.Errorf("IsolatedStep 计算委托范围: %w", err)
 			}
+		}
+		if id := execscope.SessionID(ctx); declareSession && id != "" {
+			// 默认仍沿用调用方会话；标为待定后，节点 Agent 自己声明的会话优先，不再报会话冲突。
+			ctx = execscope.WithDelegatedSession(ctx, id)
 		}
 		childCtx, cleanup, err := isolateMember(ctx, name, policy, delegated, appendChain)
 		if err != nil {

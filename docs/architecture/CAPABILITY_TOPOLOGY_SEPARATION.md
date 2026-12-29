@@ -94,7 +94,7 @@ flowchart TB
 ### 问题 1：`multiagent` 图拓扑与 `HandoffTools` 存在上下文治理能力漂移
 - **代码位置**：`multiagent/step.go`（`AgentStep`）、`multiagent/isolation.go`（`IsolateMember`）、`multiagent/handoff_tools.go`（`HandoffTools`）、`multiagent/router.go`（`RouterSupervisor`）
 - **表现**：
-  - `AgentStep` 通过 `sessionRunnable` 为每次节点执行新建会话并用纯函数 `in(T)` 做显式输入投影，**对话历史本身是隔离的**；
+  - `AgentStep` 通过 `sessionRunnable` 为每次节点执行新建会话并用纯函数 `in(T)` 做显式输入投影，**对话历史本身是隔离的**（`ctx` 已带会话 ID 时，未声明会话的节点沿用该会话）；
   - 真正随拓扑漂移的是**上下文治理层**：使用 `HandoffTools`（工具嵌套）时自动获得 `AuthorityScope` 交集收窄（`ParentScope ∩ RoleScope ∩ DelegatedScope`）、`Principal.DelegationChain` 委托链、`IsolateEnv` 隔离环境与退出吊销（`RevokeGrants`）；而 `RouterSupervisor` / `Sequential` / `Loop` / `ParallelStep` 等图节点默认完全不经过 `IsolateMember`。
 - **注意边界**：`HandoffTools` 的 `Visited` 防环禁止同一嵌套调用链重入同一成员，但 `RouterSupervisor`（如 `sup → a → sup → a`）和 `Loop` 天然需要多轮重访同一成员，其防失控机制是 `MaxRounds` / `MaxIterations` 计算出的 `MaxSteps` 硬上限，不可把 `Visited` 防环照搬到图拓扑中。
 

@@ -81,7 +81,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 | `AuthorityScope` 收窄 | `ParentScope ∩ RoleScope`（叠加 `IsolatedStep` 时再交 `scopeOf(state)`） | `ParentScope ∩ RoleScope ∩ HandoffPacket.DelegatedScope` |
 | 根预算要求 | 按宿主是否在 `ctx` 绑定预算（持久模型运行要求持久根预算） | 注册为 `ModelInvoking: true` 模型工具，调用时强制要求根预算 |
 | 污点传播 | 经运行级污点上下文跨图步骤与检查点传递（并行分支收敛并入） | 随工具结果持久化并归并回父 Agent 状态 |
-| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例 | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
+| 会话隔离 | `AgentFactory` 每次节点访问新建独立实例；`ctx` 已带会话 ID（如 `execution.Scope`）时，未声明会话的节点沿用该会话，绑定会话日志后会看到前面节点的对话，并行分支会写冲突，须为各节点设置不同的 `Identity.SessionID` | 每次委派使用独立的成员会话，不继承父对话历史（见[成员会话](#成员会话)） |
 | 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
 | 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
 
