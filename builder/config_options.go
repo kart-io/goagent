@@ -82,7 +82,8 @@ type LoopConfig struct {
 	// budget.Controller.Bounded); otherwise the turn fails before the first request.
 	// It is not written to the durable configuration.
 	Unbounded bool `json:"-"`
-	// Timeout bounds one turn, including the wait for the execution gate.
+	// Timeout bounds one turn. A busy agent rejects a new call immediately, so
+	// it never includes queueing time.
 	// 0 means no turn timeout; negative values are rejected.
 	Timeout time.Duration
 	// PersistTimeout bounds persistence operations at turn boundaries.

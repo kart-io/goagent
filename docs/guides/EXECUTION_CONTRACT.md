@@ -58,7 +58,7 @@ A standard stream ends with one `Done=true` chunk: `Error != nil` means failure,
 
 `NewStreamRunnable` binds an execution source explicitly and provides Invoke and Stream from that one source. The execution source must emit serially, submit exactly one final chunk, and propagate emit errors; a missing final chunk, duplicate termination and errors after termination never produce a success chunk.
 
-The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share a cancellable serial execution gate; the configured Timeout includes queueing time. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
+The state and memory of one Builder belong to one session. ExecuteStream, Start and all AsRunnable adapters share one serial execution gate: a new call on a busy instance fails immediately with `errors.KindConflict` instead of queueing. For concurrency across sessions, create separate Builders. Tools or Builder hooks must not re-enter the same session; if events are not fully consumed yet, cancel the original call before starting a new one. Configuration changes must still be scheduled by the caller before or after execution.
 
 `Runnable` has only `Invoke` and `Stream`; there is no `Pipe`. For general orchestration use the new [workflow.Graph[T]](../../workflow/README.md), which supports conditional branches, explicit parallel Clone/Merge and bounded loops; it still does not provide cross-node chunk-by-chunk Transform.
 

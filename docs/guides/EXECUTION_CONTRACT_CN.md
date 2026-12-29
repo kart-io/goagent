@@ -58,7 +58,7 @@ if err := ctx.Err(); err != nil { return err }
 
 `NewStreamRunnable` 显式绑定执行源，从该执行源提供 Invoke 与 Stream。执行源必须串行发送，恰好提交一个最终块，并传播 emit 错误；缺少最终块、重复终止和终止后出错都不会产生成功块。
 
-同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享可取消的串行执行门，配置的 Timeout 包含排队时间。跨会话并发应创建独立 Builder。工具或 Builder 钩子不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。配置变更仍应由调用方安排在执行前后。
+同一 Builder 的状态和记忆属于一个会话。ExecuteStream、Start 及所有 AsRunnable 适配器共享同一个串行执行门：实例忙时新的调用立即返回 `errors.KindConflict`，不排队。跨会话并发应创建独立 Builder。工具或 Builder 钩子不能重入调用同一个会话；尚未消费完事件时应先取消原调用再发起新调用。配置变更仍应由调用方安排在执行前后。
 
 `Runnable` 只有 `Invoke` 与 `Stream`，没有 `Pipe`。通用编排使用新的 [workflow.Graph[T]](../../workflow/README_CN.md)，支持条件分支、显式并行 Clone/Merge 和有界循环；仍不提供跨节点逐块 Transform。
 
