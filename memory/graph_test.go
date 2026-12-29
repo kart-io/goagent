@@ -592,3 +592,46 @@ func (g testGraph) Communities(ctx context.Context, ns []string) ([]Community, e
 	}
 	return out, err
 }
+
+// 实体的原名被遗忘后只剩别名，之后出现同名的另一个对象：判为不同对象时新建实体，不并入占用同一 ID 的旧实体；再次提到时命中新实体。
+func TestEntityReusingForgottenNameStaysSeparate(t *testing.T) {
+	f := newCommitFixture(t, Config{})
+	round := func(key, content, subject, object string) {
+		f.extract = fmt.Sprintf(`{"memories":[{"kind":"fact","content":%q,"importance":0.6}],"relations":[{"from":0,"subject":{"name":%q,"type":"person"},"predicate":"负责","object":{"name":%q,"type":"project"},"fact":%q}]}`, content, subject, object, content)
+		require.Equal(t, JobDone, f.run(key).Status)
+	}
+	people := func() map[string]string {
+		out := map[string]string{}
+		for id, e := range f.state().Entities {
+			if e.Type == "person" {
+				require.Empty(t, e.Aliases)
+				out[e.Name] = id
+			}
+		}
+		return out
+	}
+	round("j1", "王小明负责青鸟", "王小明", "青鸟")
+	first := people()["王小明"]
+	require.NotEmpty(t, first)
+	f.resolve = func(string) string { return `{"resolutions":[{"index":0,"duplicate_of":"` + first + `"}]}` }
+	round("j2", "王小明经理负责白鹭", "王小明经理", "白鹭")
+	for id, r := range f.state().Records {
+		if r.Content == "王小明负责青鸟" {
+			require.NoError(t, f.m.Forget(f.ctx, id))
+		}
+	}
+	require.Equal(t, map[string]string{"王小明经理": first}, people())
+
+	f.resolve = func(string) string { return `{"resolutions":[]}` }
+	round("j3", "王小明负责朱雀", "王小明", "朱雀")
+	got := people()
+	require.Len(t, got, 2, "判为不同对象，应为两个实体")
+	require.Equal(t, first, got["王小明经理"])
+	round("j4", "王小明负责玄武", "王小明", "玄武")
+	require.Equal(t, got, people())
+	for _, e := range f.state().Edges {
+		if e.Fact == "王小明负责朱雀" || e.Fact == "王小明负责玄武" {
+			require.Equal(t, got["王小明"], e.Subject)
+		}
+	}
+}
