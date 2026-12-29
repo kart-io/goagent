@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -202,4 +203,37 @@ func TestClonePreservesNamedPointerAliases(t *testing.T) {
 		require.Equal(t, 9, *copy.Plain)
 		require.Equal(t, 1, integer)
 	})
+}
+
+type 金额 struct{ Cents int }
+
+func (m 金额) CloneSnapshot() (any, error) { return m, nil }
+
+type 标签集 struct{ names map[string]bool }
+
+func (l *标签集) CloneSnapshot() (any, error) { return &标签集{names: maps.Clone(l.names)}, nil }
+
+type cloner interface{ CloneSnapshot() (any, error) }
+
+func TestCloneValueReceiverProtocol(t *testing.T) {
+	in := &金额{Cents: 100}
+	type 订单 struct{ A, B *金额 }
+	cloned, err := Clone(订单{in, in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := cloned.(订单)
+	if out.A == in || out.A.Cents != 100 || out.A != out.B {
+		t.Errorf("应得到保持指针共享关系的独立副本: %+v", out)
+	}
+}
+
+func TestCloneNilEmbeddedProtocolReturnsError(t *testing.T) {
+	type 嵌入指针 struct{ *标签集 }
+	type 嵌入接口 struct{ cloner }
+	for _, in := range []any{嵌入指针{}, &嵌入指针{}, 嵌入接口{}} {
+		if _, err := Clone(in); !agentErrors.IsKind(err, agentErrors.KindInvalidInput) {
+			t.Errorf("%T: err=%v，应为 invalid_input", in, err)
+		}
+	}
 }

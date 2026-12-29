@@ -81,7 +81,7 @@ func cloneReflectInto(v reflect.Value, seen map[cloneVisit]reflect.Value, destin
 	}
 	if v.CanInterface() {
 		if cloner, ok := v.Interface().(Cloner); ok {
-			result, err := cloner.CloneSnapshot()
+			result, err := callCloner(cloner, v)
 			if err != nil {
 				return reflect.Value{}, err
 			}
@@ -240,3 +240,37 @@ func hasMutableState(v reflect.Value) bool {
 func synchronizationType(t reflect.Type) bool {
 	return t.PkgPath() == "sync" || t.PkgPath() == "sync/atomic" || t.PkgPath() == "internal/sync"
 }
+// callCloner 调用快照协议。协议方法经嵌入字段提升而该字段为 nil 时返回错误；其他 panic 原样传出。
+func callCloner(cloner Cloner, v reflect.Value) (result interface{}, err error) {
+	if name, ok := nilEmbeddedCloner(v); ok {
+		defer func() {
+			if recover() != nil {
+				err = agentErrors.Newf(agentErrors.KindInvalidInput, "快照类型 %v 嵌入的 %s 为 nil，需要自行实现 CloneSnapshot", v.Type(), name)
+			}
+		}()
+	}
+	return cloner.CloneSnapshot()
+}
+
+func nilEmbeddedCloner(v reflect.Value) (string, bool) {
+	if v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return "", false
+	}
+	for i := range v.NumField() {
+		f := v.Type().Field(i)
+		if !f.Anonymous || !f.Type.Implements(reflect.TypeFor[Cloner]()) {
+			continue
+		}
+		if (f.Type.Kind() == reflect.Pointer || f.Type.Kind() == reflect.Interface) && v.Field(i).IsNil() {
+			return f.Name, true
+		}
+		if name, ok := nilEmbeddedCloner(v.Field(i)); ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
