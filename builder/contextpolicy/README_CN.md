@@ -60,7 +60,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | 删除当前结果作用域的全部证据和引用表 |
 | `Offload.Stats()` | 该实例累计替换为引用的结果数 |
 | `NewCompaction(CompactionConfig)` | 校验配置、填充默认值并返回 `Compaction` |
-| `NewRequestBudget(RequestBudgetConfig)` | 请求级上下文预算：在单次请求组装点对 system、锚点、历史、记忆召回、检索证据与步骤 `PromptContexts` 统一统计并按优先级裁剪，system、锚点与本轮全部消息（从本轮输入起，含其后的 Steer 与重问）不裁剪（`ContextConfig.RequestBudget`） |
+| `NewRequestBudget(RequestBudgetConfig)` | 请求级上下文预算：在单次请求组装点对 system、锚点、历史、记忆召回、检索证据与步骤 `PromptContexts` 统一统计并按优先级裁剪，system、锚点与本轮全部消息（从本轮输入起，含其后的 Steer 与重问）不裁剪；每张图片在 `Estimate` 之外按 `constants.DefaultImageTokens`（1500）计入（`ContextConfig.RequestBudget`） |
 | `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | 读取会话日志的 `recall_history` 工具；必须与 `Context.SessionLog` 使用同一个 store |
 | `ResultStore` | 证据存储接口：`PutIfAbsent`、`Get`、`Release`、`PruneReleased` |
 | `NewMemoryStore()` | 并发安全的内存 `ResultStore` |

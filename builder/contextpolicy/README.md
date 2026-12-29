@@ -60,7 +60,7 @@ return offload.Release(ctx)
 | `Offload.Release(ctx)` | Deletes all evidence and the reference table of the current result scope |
 | `Offload.Stats()` | Cumulative number of results this instance replaced with references |
 | `NewCompaction(CompactionConfig)` | Validates the configuration, fills in defaults, and returns a `Compaction` |
-| `NewRequestBudget(RequestBudgetConfig)` | Request-level token budget accounting and priority trimming across system, anchors, history, memory recall, retrieval evidence, and step `PromptContexts`; system, anchors, and every message of the current turn (from its opening input, including later Steer and retry messages) are never trimmed (`ContextConfig.RequestBudget`) |
+| `NewRequestBudget(RequestBudgetConfig)` | Request-level token budget accounting and priority trimming across system, anchors, history, memory recall, retrieval evidence, and step `PromptContexts`; system, anchors, and every message of the current turn (from its opening input, including later Steer and retry messages) are never trimmed; each image counts as `constants.DefaultImageTokens` (1500) on top of `Estimate` (`ContextConfig.RequestBudget`) |
 | `NewRecallTool(store)` / `NewRecallToolConfig(store, RecallConfig)` | `recall_history` tool reading the session log; must use the same store as `Context.SessionLog` |
 | `ResultStore` | Evidence store interface: `PutIfAbsent`, `Get`, `Release`, `PruneReleased` |
 | `NewMemoryStore()` | Concurrency-safe in-memory `ResultStore` |

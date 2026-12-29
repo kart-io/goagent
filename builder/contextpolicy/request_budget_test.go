@@ -176,3 +176,18 @@ func TestRequestBudgetTurnMessages(t *testing.T) {
 		require.Equal(t, want, b.Apply(RequestBudgetInput{Messages: msgs, TurnMessages: turn}).Messages, "TurnMessages=%d", turn)
 	}
 }
+
+// 图片占用的 token 远多于文字，预算须计入图片，超限时裁掉较早的带图消息，本轮的图片保留并如实计入清单。
+func TestRequestBudgetCountsImages(t *testing.T) {
+	b, err := NewRequestBudget(RequestBudgetConfig{MaxTokens: 2 * constants.DefaultImageTokens})
+	require.NoError(t, err)
+	old := llm.UserMessage("核对这几张发票")
+	old.Images = make([]llm.ImagePart, 10)
+	now := llm.UserMessage("再看这一张")
+	now.Images = make([]llm.ImagePart, 1)
+	out := b.Apply(RequestBudgetInput{Messages: []llm.Message{old, llm.AssistantMessage("已核对"), now}})
+	require.Equal(t, []llm.Message{now}, out.Messages)
+	require.Equal(t, []ContextSegment{SegmentHistory}, out.Manifest.Trimmed)
+	require.Equal(t, b.EstimateMessage(now), out.Manifest.TotalAfter)
+	require.Equal(t, EstimateTokens(now)+constants.DefaultImageTokens, b.EstimateMessage(now))
+}

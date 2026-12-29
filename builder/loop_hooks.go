@@ -532,7 +532,7 @@ func (a *ConfigurableAgent) requestTurn(ctx context.Context, box *inbox, round i
 				m := llm.UserMessage(attemptSlot.text)
 				memMsg = &m
 			}
-			budgeted := a.config.RequestBudget.Apply(contextpolicy.RequestBudgetInput{
+			budgeted := applyRequestBudget(ctx, a.config.RequestBudget, contextpolicy.RequestBudgetInput{
 				Messages:      msgs,
 				TurnMessages:  turnMessages(msgs, question),
 				Memory:        memMsg,

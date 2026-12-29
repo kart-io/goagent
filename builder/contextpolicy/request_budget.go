@@ -37,8 +37,9 @@ type RequestBudgetConfig struct {
 	// MaxTokens is the total estimated token budget for a single assembled
 	// model request. Must be positive.
 	MaxTokens int `json:"max_tokens"`
-	// Estimate estimates the token count of one message. Defaults to
-	// EstimateTokens when nil.
+	// Estimate estimates the token count of one message without its images.
+	// Defaults to EstimateTokens when nil. constants.DefaultImageTokens is added
+	// on top of it for every image of a message.
 	Estimate func(llm.Message) int `json:"-"`
 	// SectionCaps optionally caps individual trimmable segments
 	// (SegmentHistory, SegmentMemory, SegmentRetrieval, SegmentPromptContext)
@@ -116,8 +117,9 @@ func NewRequestBudget(cfg RequestBudgetConfig) (*RequestBudget, error) {
 		est = EstimateTokens
 	}
 	return &RequestBudget{
-		maxTokens:   cfg.MaxTokens,
-		estimate:    est,
+		maxTokens: cfg.MaxTokens,
+		// 图片成本只在这里叠加一次，与 Compaction 的口径一致。
+		estimate:    func(m llm.Message) int { return est(m) + len(m.Images)*constants.DefaultImageTokens },
 		sectionCaps: caps,
 	}, nil
 }
@@ -131,7 +133,8 @@ func (b *RequestBudget) MaxTokens() int {
 }
 
 // EstimateMessage returns the estimated token count of m using the budget's
-// configured estimator (or EstimateTokens when b is nil).
+// configured estimator plus the cost of its images (or EstimateTokens when b is
+// nil).
 func (b *RequestBudget) EstimateMessage(m llm.Message) int {
 	if b == nil || b.estimate == nil {
 		return EstimateTokens(m)

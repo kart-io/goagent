@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
 	"github.com/kart-io/goagent/core/session"
@@ -251,4 +252,29 @@ func TestBuilderRequestBudgetKeepsWholeTurn(t *testing.T) {
 		}
 		require.False(t, requestContains(m, 1, "上一轮的问题"), "更早的历史照常裁剪")
 	})
+}
+
+// 图片计入请求预算，但按 Spec.Images 策略不会发送的旧图不占用预算：旧轮次的文字不会因此被裁掉，图片引用原样保留。
+func TestRequestBudgetIgnoresImagesPolicyDrops(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy ImagePolicy
+		want   int // 最后一次请求中的用户消息数
+	}{
+		{"旧图降级为占位文字", ImagePolicy{KeepRecentTurns: 1}, 3},
+		{"全部附带则裁掉最早一轮", ImagePolicy{}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rb, err := contextpolicy.NewRequestBudget(contextpolicy.RequestBudgetConfig{MaxTokens: 2*constants.DefaultImageTokens + 500})
+			require.NoError(t, err)
+			model := mocks.NewScriptedClient(mocks.TextReply("一", "已核对"), mocks.TextReply("二", "已核对"), mocks.TextReply("三", "已核对"))
+			store := session.NewMemoryStore()
+			agent := imageAgent(t, model, store, resolveTo(dataURL), tc.policy, func(spec *Spec) { spec.Context.RequestBudget = rb })
+			for i := 1; i <= 3; i++ {
+				_, err := agent.AsRunnable().Invoke(context.Background(), UserInput{Text: "核对发票", Images: []llm.ImagePart{imageRef(i)}})
+				require.NoError(t, err)
+			}
+			require.Len(t, userMessages(model.Requests()[2]), tc.want)
+		})
+	}
 }
