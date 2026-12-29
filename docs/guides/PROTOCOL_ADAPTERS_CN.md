@@ -44,7 +44,7 @@ queued → A2A submitted，running/canceling → working，waiting_input/waiting
 {"approval_id":"审批ID","approval_revision":1,"decision":"approve","reason":"用户已确认"}
 ```
 
-默认 SendMessage 等到完成或等待输入；`returnImmediately=true` 在接纳新任务或恢复命令开始应用后返回。流式回复先给完整 Task 快照，再给状态/结果事件；恢复不等执行器完成才发首事件。同一等待修订的状态消息 ID 稳定，新修订使用新 ID。断开订阅或 HTTP 超时不取消后台任务；取消须显式调用 CancelTask。终态订阅返回 UnsupportedOperation，应使用 GetTask 读取结果。
+默认 SendMessage 等到完成或等待输入；`returnImmediately=true` 在接纳新任务或恢复命令开始应用后返回。流式回复先给完整 Task 快照，再给状态/结果事件；恢复不等执行器完成才发首事件。同一等待修订的状态消息 ID 稳定，新修订使用新 ID。断开订阅或 HTTP 超时不取消后台任务；取消须显式调用 CancelTask；取消已接纳而任务仍待核对时返回当前任务（尚未终结），只有任务以其他终态结束才返回 TaskNotCancelable。终态订阅返回 UnsupportedOperation，应使用 GetTask 读取结果。
 
 流式更新来自持久状态轮询（默认100ms），不是模型 token 流，也不承诺重放每个中间修订。推送通知、文件/多 part 输入、扩展 Card、消息历史及 ListTasks 当前明确返回不支持。管理 Store 没有 A2A 要求的状态更新时间排序契约，因此没有用创建时间排序冒充 ListTasks；任务列表仍可经管理 HTTP 查询。容量已满或依赖暂不可用（`ErrManagementBusy`、`ErrManagementActorBusy`、`ErrManagementUnavailable`）时，A2A 返回实现自定义的服务端错误（JSON-RPC `-32000`，`a2a.ErrServerError`），ErrorInfo 元数据带 `retryable: "true"`，客户端可稍后重试；其他未归类的失败仍为 `a2a.ErrInternalError`。
 

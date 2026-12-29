@@ -4,10 +4,12 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	api "github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/codec/json"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/management/internal/managementtest"
 )
@@ -62,3 +64,34 @@ func TestA2AConcurrentCancelRequestsAllSucceed(t *testing.T) {
 type errUnexpectedState api.TaskState
 
 func (s errUnexpectedState) Error() string { return "取消后状态为 " + string(s) }
+
+// 待恢复任务的取消要等恢复命令核对，命令又在等宿主：取消已接纳，应返回当前任务而不是“不可取消”。
+func TestA2ACancelAcceptedBeforeTaskEnds(t *testing.T) {
+	ctx := testContext(t)
+	f := managementtest.NewFixture(t)
+	e, v, _ := pausedRefund(t, ctx, f, "input")
+	d, err := f.Store.Get(ctx, "tasks", f.Actor.TenantID, v.ID)
+	require.NoError(t, err)
+	var task mg.Task
+	require.NoError(t, json.Unmarshal(d.Data, &task))
+	task.RecoveryNeeded = true
+	require.NoError(t, f.Store.Put(ctx, "tasks", task))
+	ag, err := f.Service.GetAgent(ctx, f.Actor, v.AgentID)
+	require.NoError(t, err)
+	_, err = f.Service.SetAgentEnabled(ctx, f.Actor, mg.SetEnabledRequest{IdempotencyKey: "停用", AgentID: ag.ID, ExpectedRevision: ag.Revision, Enabled: false})
+	require.NoError(t, err)
+	f.StartWorker(t)
+	cmd, err := f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "回答", TaskID: v.ID, ExpectedRevision: task.Revision, WaitID: "wait", Input: []byte(`"同意"`)})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		c, err := f.Service.GetCommand(ctx, f.Actor, cmd.ID)
+		return err == nil && c.State == "blocked"
+	}, 5*time.Second, time.Millisecond)
+
+	out, err := e.a2a.CancelTask(ctx, &api.CancelTaskRequest{ID: api.TaskID(v.ID)})
+	require.NoError(t, err)
+	require.False(t, out.Status.State.Terminal())
+	now, err := f.Service.GetTask(ctx, f.Actor, v.ID)
+	require.NoError(t, err)
+	require.True(t, now.CancelRequested)
+}
