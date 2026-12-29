@@ -37,7 +37,7 @@ jobs:
           # --rerun-fails: 失败测试自动重试（最多2次）；数据竞争不重试
           # --rerun-fails-max-failures: 初次失败超过10个时不重试
           # --rerun-fails-report: 记录被重跑的测试，供下一步汇总
-          # --packages: 显式指定包列表（--rerun-fails 必需）
+          # --packages: 显式指定包列表（--rerun-fails 必需）；不能写在 -- 之后，否则重跑会带上全部包
           # -timeout 30m / -parallel 4 / -count 1: 总超时、并行度、禁用缓存
           gotestsum \
             --format testname \
@@ -51,8 +51,7 @@ jobs:
             -race \
             -timeout 30m \
             -parallel 4 \
-            -count 1 \
-            ./...
+            -count 1
         env:
           GOMAXPROCS: "4"
           # race 检测需要 CGO

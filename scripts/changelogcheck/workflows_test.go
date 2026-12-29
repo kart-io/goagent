@@ -260,3 +260,17 @@ func TestCIArchiveCheckCoversWholePush(t *testing.T) {
 		t.Fatalf("before 不可用时应退回 HEAD^1：%v", err)
 	}
 }
+
+func TestNightlyRerunsOnlyFailedPackages(t *testing.T) {
+	r := newWorkflowRepo(t)
+	r.write(filepath.Join(r.bin, "gotestsum"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+	_, log, err := r.step("nightly.yml", "nightly", "Run all tests")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	_, goArgs, _ := strings.Cut(log, "\n--\n")
+	// -- 之后的包模式会并入重跑命令，使其他包的同名测试也重跑。
+	if !strings.Contains(log, "--packages=./...") || !strings.Contains(goArgs, "-count") || strings.Contains(goArgs, "./...") {
+		t.Fatalf("gotestsum 参数：\n%s", log)
+	}
+}
