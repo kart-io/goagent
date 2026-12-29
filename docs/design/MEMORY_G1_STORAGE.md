@@ -337,7 +337,7 @@ func (m *Memory) read(ctx, ns []string) (scope string, s state, err error)
 | `Remember`（`memory_save`） | 同上，`expectScope = TurnMemory.Scope`；见 4.5 的旧绑定规则 | `ErrScopeChanged` 转为工具错误 |
 | `Update(id, expect, Patch)` | 正文变化时锁外嵌入 → `mutate`：记录有效且 `Revision == expect`，否则 `KindConflict`；`Revision++`；正文变化时 `ContentRev++` → 写索引并复核 | G1 不级联 |
 | `Forget` | 开启删除日志时**先写日志**（4.6）→ `mutate`：已是 forgotten 时直接返回；否则改为 forgotten，`LastForgetSeq = 新 Seq`；`beforeSave` 在 queue 分片中登记"索引待清理"→ 提交后删除这条记录的全部索引键 | 记录不存在时返回 `KindNotFound` |
-| `Rewound` | `mutate`：来源被回退的有效记录改为 rewound；superseded 记录只有在替代者的原因是 rewound 时才恢复（替代者是 forgotten 时不恢复）；forgotten 不动；关系同理；涉及变化关系的社区删除 → 恢复的记录重写向量，失效的删除向量 | — |
+| `Rewound` | `mutate`：来源被回退的有效记录与 superseded 记录改为 rewound（后者保留 `SupersededBy`，之后不再恢复）；superseded 记录只有在替代者的原因是 rewound 时才恢复（替代者是 forgotten 时不恢复）；forgotten 不动；关系同理；涉及变化关系的社区删除 → 恢复的记录重写向量，失效的删除向量 | — |
 | `Prune` | `mutate`：删除超过保留期的失效对象；TTL 到期改为 expired；超出 `MaxRecords` 的改为 expired（`TrackAccess` 关闭时新近性按 `CreatedAt` 计算）；删除超过保留期的 `DoneJobs` → 删除对应索引键；开启 `TrackAccess` 时同时清理 access 中已删除对象的条目；之后单独锁 deletions，删除超过 `RollbackWindow` 的条目 | — |
 | `Reindex(force)` | `read` → 锁外嵌入缺失或过期的有效对象 → 写入版本化键 → 复核 → `IDs` 列出全部键，删除确认过期的键 | 不写 state |
 | 召回（`Snapshot` 等） | `read`，不写 state。`TrackAccess` 开启时异步批量 `mutate(access)`，失败忽略 | — |

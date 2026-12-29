@@ -255,7 +255,7 @@ flowchart TB
    - 同一次提交在 `beforeSave` 中 `register(queueJobs)`，与 `Enqueue` 相同。键已存在于 `Jobs` 或 `DoneJobs` 时跳过。
    - 多次回退自然递归：再回退到 `to' < to` 时，补登任务产出的来源 `{From, to}` 又被切开，再补登 `{From, to'}`；回退到 `From` 之前则整轮失效，不再补登。
    - Worker 处理补登任务时照常用 `session.Active` 读取，被遮蔽的消息本来就不在 `[From, to]` 内。记录 ID 由任务键决定，重做不重复。
-4. 记录：与 G1 相同。来源被回退的有效记录改为 rewound；替代者的原因是 rewound 的 superseded 记录恢复。
+4. 记录：与 G1 相同。来源被回退的有效记录改为 rewound；已是 superseded 的也改为 rewound（保留 `SupersededBy` 与失效时间），之后退回取代者时不会复活。替代者的原因是 rewound 的 superseded 记录恢复；替代者被退回前自己又被取代时，沿 `SupersededBy` 看最终的取代者，因此以任意顺序逐轮退回结果相同。
 5. 删除 `Source` 被回退的派生与名称来源（I5）。被回退轮次的措辞因此不会留下，包括 `noop` 映射到旧记录时产生的派生。
 6. `settle`。
 7. superseded 关系的恢复（I4）：替代者属于 V 但在第 6 步之后无效，就恢复这条关系，再运行一次 `settle` 核对它自己的派生。

@@ -772,7 +772,7 @@ func forget(t *tx, r Record, at time.Time) {
 	t.SetLastForgetSeq(t.nextSeq())
 }
 
-// Rewound 使任一来源轮次在会话 sessionID 中有消息位于序号 to 之后（被遮蔽）的有效记录失效（rewound），删除这些轮次产生的关系派生与实体名称来源，
+// Rewound 使任一来源轮次在会话 sessionID 中有消息位于序号 to 之后（被遮蔽）的记录失效（rewound；已被取代的也改记为 rewound，此后不再恢复），删除这些轮次产生的关系派生与实体名称来源，
 // 并恢复只被它们取代的旧记录与旧关系（连续取代时沿取代关系看最终的取代者）：退回的轮次不再留下记忆，也不会带走更早轮次的事实。被遗忘的记录不动；取代者是被遗忘而不是被退回的，不恢复。
 // 同时写回退标记，丢弃本会话中含被遮蔽消息的待处理任务（计入 DroppedJobs），并为被 to 切开的轮次补登可见部分 [From, to] 的抽取任务。
 // 恢复的对象经过级联重算核对（设计 docs/design/MEMORY_G2_DERIVATION.md 第 4、5 节）。一次提交，即使没有其他变化也提交；宿主在 session.Rewind 之后调用。
@@ -805,18 +805,26 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 			t.Jobs.Put(j.Key, j)
 		}
 		for _, id := range t.Records.Keys() {
-			if r, _ := t.Records.Get(id); r.Valid() && rewound(r.Sources, sessionID, to) {
+			r, _ := t.Records.Get(id)
+			if !rewound(r.Sources, sessionID, to) {
+				continue
+			}
+			switch {
+			case r.Valid():
 				t.Records.Put(id, r.invalidated(now, ReasonRewound, ""))
 				gone = append(gone, r)
+			case r.InvalidReason == ReasonSuperseded:
+				// 已被取代的也记为退回，之后退回取代者时不再恢复；保留 SupersededBy，更早的记录沿它判断能否恢复。
+				t.Records.Put(id, r.invalidated(r.InvalidAt, ReasonRewound, r.SupersededBy))
 			}
 		}
 		for _, id := range t.Records.Keys() {
 			r, _ := t.Records.Get(id)
 			// 依据被遗忘而擦除过的记录不恢复（B4）。
-			if r.InvalidReason != ReasonSuperseded || erased(r) || rewound(r.Sources, sessionID, to) {
+			if r.InvalidReason != ReasonSuperseded || erased(r) {
 				continue
 			}
-			if replacementRewound(t, r.SupersededBy, sessionID, to) {
+			if replacementRewound(t, r.SupersededBy) {
 				r.InvalidAt, r.InvalidReason, r.SupersededBy = time.Time{}, "", ""
 				r.Revision++
 				t.Records.Put(id, r)
@@ -879,17 +887,17 @@ func (m *Memory) Rewound(ctx context.Context, sessionID string, to int64) error 
 	return errors.Join(append(errs, m.writeIndex(ctx, ns, scope, recordSpace, keysOf(restored), vecs))...)
 }
 
-// replacementRewound 报告取代者 id 是否已因回退失效。取代者自己又被取代、且来源同样在这次被退回时，沿取代关系看最终的取代者：
-// 一次退回多轮与逐轮退回结果相同。
-func replacementRewound(t *tx, id, sessionID string, to int64) bool {
+// replacementRewound 报告取代者 id 是否已因回退失效。取代者被退回之前自己又被取代时，沿取代关系看最终的取代者：
+// 一次退回多轮与以任意顺序逐轮退回结果相同。
+func replacementRewound(t *tx, id string) bool {
 	for seen := map[string]bool{}; !seen[id]; {
 		seen[id] = true
 		by, ok := t.Records.m[id]
-		if !ok || by.InvalidReason != ReasonSuperseded {
-			return ok && by.InvalidReason == ReasonRewound
-		}
-		if !rewound(by.Sources, sessionID, to) {
+		if !ok || by.InvalidReason != ReasonRewound {
 			return false
+		}
+		if by.SupersededBy == "" {
+			return true
 		}
 		id = by.SupersededBy
 	}
