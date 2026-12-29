@@ -30,3 +30,16 @@ func TestReviewRecoveredDuration(t *testing.T) {
 		t.Fatal("必须报告一个未结束历史Attempt")
 	}
 }
+
+func TestProjectDurationsCountsBlockedGapAsQueued(t *testing.T) {
+	b := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+	at := func(s int) *time.Time { v := b.Add(time.Duration(s) * time.Second); return &v }
+	r := Run{Task: Task{Meta: Meta{CreatedAt: b}, State: Succeeded, FinishedAt: at(10)}, Attempts: []Attempt{
+		{Meta: Meta{CreatedAt: *at(1)}, Number: 1, Outcome: "blocked", FinishedAt: at(1)},
+		{Meta: Meta{CreatedAt: *at(8)}, Number: 2, Outcome: string(Succeeded), FinishedAt: at(10)},
+	}}
+	projectDurations(&r, *at(20))
+	if r.QueuedMillis != 8000 || r.ExecutionMillis != 2000 || r.ElapsedMillis != 10000 {
+		t.Fatalf("构建阻塞后的 7 秒应计入排队：queued=%d execution=%d elapsed=%d", r.QueuedMillis, r.ExecutionMillis, r.ElapsedMillis)
+	}
+}

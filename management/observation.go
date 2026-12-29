@@ -56,7 +56,8 @@ func projectDurations(run *Run, now time.Time) {
 		switch TaskState(attempt.Outcome) {
 		case WaitingInput, WaitingApproval, Attention:
 			run.WaitingMillis += millisBetween(*attempt.FinishedAt, next)
-		case Queued:
+		case Queued, "blocked":
+			// blocked 是未执行就重排的尝试（见 blockBuild），到下次认领前都在排队。
 			run.QueuedMillis += millisBetween(*attempt.FinishedAt, next)
 		}
 	}
