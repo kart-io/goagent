@@ -85,7 +85,7 @@ func TestOfflineAgentRoutesAndIdempotency(t *testing.T) {
 	require.Equal(t, agent.ID, version.AgentID)
 	require.Equal(t, "v1", version.Version)
 	require.JSONEq(t, `{"key":"业务配置"}`, string(version.Config))
-	require.Equal(t, base+"/versions/"+version.ID, w.Header().Get("Location"))
+	require.Empty(t, w.Header().Get("Location"), "没有读取单个版本的路由，不能返回打不开的地址")
 	w = offlineRequest(t, h, "POST", base+"/publish", `{"version":"v1","expected_revision":1}`, "发布", 200)
 	agent = offlineDecode[mg.Agent](t, w)
 	require.Equal(t, "v1", agent.PublishedVersion)
