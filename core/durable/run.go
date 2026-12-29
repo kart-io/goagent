@@ -124,7 +124,8 @@ func Call[T any](r *Run, id string, input any, fn func(context.Context) (T, erro
 		}
 		data, merr := json.Marshal(val)
 		if merr != nil {
-			return nil, fmt.Errorf("durable.Step %q 编码输出失败: %w", id, merr)
+			// fn 已成功返回，编码失败不能当成可重跑的失败。
+			return nil, &unstorableOutput{fmt.Errorf("durable.Step %q 编码输出失败: %w", id, merr)}
 		}
 		return data, nil
 	})

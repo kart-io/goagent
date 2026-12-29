@@ -77,6 +77,8 @@ type OperationPolicy struct {
 	// It applies only to ordinary failures with a known outcome; interrupted
 	// records (crash, cancellation, timeout) are rerun only after Reconcile
 	// confirms the effect did not take place or RetryInterrupted is declared.
+	// When run returns nil but its value cannot be stored as JSON, the effect
+	// has taken place, so the record fails as effect_unknown (interrupted).
 	// A failure is recorded as interrupted by cancellation or timeout when
 	// run's error wraps the context error, or when ctx has already ended as run
 	// returns, whatever run returned.
@@ -494,12 +496,18 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if len(value) == 0 {
 		value = json.RawMessage(`null`)
 	}
+	var outputErr error
 	if !json.Valid(value) {
-		value = json.RawMessage(`null`)
-		callErr = errors.Join(callErr, agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON"))
+		value, outputErr = json.RawMessage(`null`), agentErrors.Newf(agentErrors.KindInternal, "operation output is not JSON")
 	}
 	if value, err = storedForm(value); err != nil {
-		value, callErr = json.RawMessage(`null`), errors.Join(callErr, err)
+		value, outputErr = json.RawMessage(`null`), err
+	}
+	if outputErr != nil {
+		if callErr == nil {
+			outputErr = &unstorableOutput{outputErr}
+		}
+		callErr = errors.Join(callErr, outputErr)
 	}
 	next := *record
 	next.Value, next.Status, next.FailureKind = value, "completed", ""
@@ -536,7 +544,12 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		if errors.Is(callErr, ErrEffectUnknown) {
 			next.FailureKind = "effect_unknown"
 			// 只返回分类错误：外层据此判断是内层待处理，而不是把结果未知记到自己身上。
+			var output *unstorableOutput
+			unstorable := errors.As(callErr, &output)
 			callErr = &OperationError{ID: id, Kind: "effect_unknown", ParentKey: parentKey}
+			if unstorable {
+				callErr = errors.Join(callErr, output.error)
+			}
 		} else if reentry && next.FailureKind != "execution" {
 			next.Status, next.FailureKind = "pending", nestedAttentionKind
 		}
@@ -628,6 +641,13 @@ type journalFailure struct{ error }
 func (e *journalFailure) Unwrap() error { return e.error }
 
 func (e *journalFailure) Is(target error) bool { return target == ErrJournalUnavailable }
+
+// unstorableOutput 表示执行体已成功返回但结果无法保存：效果已经发生，记为结果未知，而不是可按 RetryFailed 重跑的失败。
+type unstorableOutput struct{ error }
+
+func (e *unstorableOutput) Unwrap() error { return e.error }
+
+func (e *unstorableOutput) Is(target error) bool { return target == ErrEffectUnknown }
 
 func reconcileOperation(ctx context.Context, reconcile func(context.Context) (json.RawMessage, bool, error)) (value json.RawMessage, found bool, err error) {
 	defer func() {

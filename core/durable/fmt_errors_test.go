@@ -32,7 +32,7 @@ func TestFormattedOperationErrorClassification(t *testing.T) {
 		require.ErrorContains(t, err, "invalid durable operation record")
 		require.Zero(t, calls)
 	})
-	t.Run("输出无效记为失败", func(t *testing.T) {
+	t.Run("输出无效记为结果未知", func(t *testing.T) {
 		ctx := operationContext(t)
 		record, err := Do(ctx, "op", json.RawMessage(`{}`), OperationPolicy{}, func(context.Context) (json.RawMessage, error) { return json.RawMessage(`broken`), nil })
 		require.Equal(t, agentErrors.KindInternal, agentErrors.KindOf(err))
@@ -40,6 +40,6 @@ func TestFormattedOperationErrorClassification(t *testing.T) {
 		require.Nil(t, Waits(err))
 		saved, err := InspectOperation(ctx, "op")
 		require.NoError(t, err)
-		require.Equal(t, "execution", saved.FailureKind)
+		require.Equal(t, "effect_unknown", saved.FailureKind)
 	})
 }
