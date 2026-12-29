@@ -904,7 +904,7 @@ func edgeReplacementLost(t *tx, before map[string]Edge, id string) bool {
 		was, ok := before[id]
 		now, exists := t.Edges.m[id]
 		if !ok || was.Valid() {
-			return ok && !(exists && now.Valid())
+			return ok && (!exists || !now.Valid())
 		}
 		if was.InvalidReason != ReasonSuperseded || exists {
 			return false

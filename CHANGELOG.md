@@ -40,6 +40,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 需要 cookie 的接口用 `WithHeader("Cookie", …)` 显式设置。
 - 旧日志里的卸载引用没有类型标记，恢复后不再识别；升级前先让使用结果卸载的运行结束。
 
+### 破坏性变更（`media/image`、`builder`、`builder/contextpolicy`、`core/durable`、`core/session`、`memory`、`tools`、`a2a/remote`、`mcp/remote`、`llm`、`management`）：长对话不丢内容，恢复与首次执行一致
+
+- **Google 生图改用 `generateContent`**（`media-06`）：Imagen 的 `:predict` 接口已关停。常量 `ImagenDefaultModel` 改为 `GeminiImageDefaultModel`；`Count` 大于 1 时逐次请求。
+- **`gpt-image` 系列不再发送 `response_format`**（`media-01`）：该系列不接受此参数，此前请求必失败。
+- **PreStep 之前先把原文写入会话日志**（`builder-contextpolicy-02`）：此前刚返回的工具结果可能只以摘要形式入日志。压缩也不再压掉模型还没读过的工具结果，如工具执行期间收到 Steer。
+- **轮次结束时，卸载引用换回原文**（`builder-contextpolicy-01`）：此前会话历史只留引用，证据随执行释放后，下一轮读取或最后一次请求会失败。证据已释放时改为返回说明，不再中止执行。
+- **请求预算保留整轮消息**（`builder-contextpolicy-04`）：此前 Steer 或空回答重问后，本轮问题与工具结果可能被裁掉。`RequestBudgetInput` 新增 `TurnMessages`，零值为原行为。
+- **改写会话历史时，新消息记为独立事件**（`core-session-01`）：此前只写进 `history/rewrite`，再次压缩后 `recall_history` 取不回。
+- **带会话日志的持久 `Followup` 可用原执行键恢复**（`builder-r2-02`）：此前报会话冲突。
+- **持久步骤首次返回落盘形式的 JSON**（`core-durable-01`）：空白压缩、`<>&` 转义，键序与数字写法不变。此前与恢复时的字节不同，下游可能报意图变化。
+- **已完成的工具调用回放时不再比对 `MaxAttempts`**（`tools-02`）：此前经替代工具完成的调用无法回放。
+- **A2A 持久发送恢复时不再查询远端任务归属**（`a2a-01`）：此前远端清理任务后，已完成的发送无法恢复。
+- **大整数保留原文**（`tools-sub-02`、`llm-08`、`mcp-01`）：HTTP 工具响应、DeepSeek 正文工具调用、MCP 恢复输入中超过 2^53 的整数不再舍入。新增 `toolargs.ParseValue`。
+- **记忆抽取任务失败后按间隔重试**（`memory-02`）：从 1 秒起翻倍，最多 5 分钟，时间记在新字段 `Job.RetryAt`。此前故障几秒内就用完次数。
+- **一次退回多轮时恢复最早的记录与关系**（`memory-01`）：此前连续取代的记录都不恢复。
+- **遗忘后不再有写入的命名空间也按时擦除**（`memory-r2-02`）：由 `Maintain` 在 `EraseWithin` 到期后压缩。此前旧内容会一直留在基础快照中。
+- **图构建失败可以重试**（`management-sub-01`）：此前被当作已执行。
+
+升级须知：
+
+- 升级前跑完未完成的持久运行。旧版本记录的带会话日志的轮次，用新版本恢复或重放可能报历史不一致或意图变化。
+- 脱敏不能依赖 PreStep，须在工具返回前处理。使用结果卸载时，会话日志会随轮次记录原文，体积变大。
+- 使用 Google 生图时，把模型换成 Gemini 图像模型。
+- 依赖会话日志事件顺序或序号的宿主须核对：消息事件会出现在 `history/rewrite` 之前或之后，不再只在其中。
+- 直接循环调用 `ProcessPending` 的宿主，须等到 `RetryAt` 才能取到失败的任务。
+- 对 HTTP 工具响应中的数字做 `float64` 断言的宿主，须同时处理 `json.Number`。
+- 自行实现 `durable.Store` 的宿主须重跑 `storetest`：现在要求保留 JSON 的键序与数字写法。
+
 ## [0.84.0] - 2026-12-29
 
 ### CI：发布前校验 tag 指向的提交
