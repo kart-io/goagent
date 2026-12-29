@@ -214,6 +214,11 @@ func WithDelegationRole(role string) Option {
 // version (ToolMetadata.IntentVersion) and cannot be combined with
 // WithDurablePolicy. Outside durable runs, WithInputHandler is used, or an
 // InputRequiredError is returned.
+//
+// Call these tools through a Dispatcher: a durable operation may hold only one
+// direct Invoke. A second one replays the first result or fails with
+// durable.ErrOperationIntentChanged. A propagated Principal is part of the
+// journaled intent, so a resume whose Principal differs is refused.
 func WithDurableInput(version string) Option {
 	return func(o *options) { o.durableInput = &version }
 }
