@@ -10,6 +10,7 @@
 - ❓ 待确认：`DUPLICATE_EFFECT_FIX.md` 第 7 节两项；归档分支 `changelog/v0.84.0` 已推送但未开 PR；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 13:35:58] 重复副作用修复方案获批｜背景：`docs/design/DUPLICATE_EFFECT_FIX.md` 第 7 节两项与 v0.84.0 归档｜结论：①断线、5xx、对端内部错误都按结果未知，停下等核对；②新增 `durable.ErrJournalUnavailable`；③v0.84.0 的 CHANGELOG 归档先补上，不单独开 PR，并入本批修复的同一个 PR。合并会触发发版，合并前仍须再次许可｜来源：用户
 - [12-29-2026 13:16:51] 重复副作用修复的技术口径｜背景：方案 `docs/design/DUPLICATE_EFFECT_FIX.md`，待用户确认｜结论：①MCP/A2A 只有“连接未建立”和“协议明确拒绝”算已知失败，断线、5xx、对端内部错误都算结果未知，等宿主核对；②新增 `durable.ErrJournalUnavailable`，日志故障时停下，不交给模型；③迟到的成功仍执行 PostHook（限时），否则未脱敏的结果会落盘。①②待用户拍板｜来源：AI
 - [12-29-2026 12:53:47] 合并 #84 并继续下一批｜背景：371 条中已处理 10 条，P0 修复都在 #84｜结论：①许可合并 #84，标题用 `fix!:`，发 v0.84.0；②下一批为 6 个“重复副作用”P1（workflow-01、tools-01、multiagent-02、mcp-02、mcp-06、a2a-02）加 `harness-01`，先查清关联逻辑、出方案，确认后再改代码；③之后处理其余 P1，再按目录处理 P2/P3｜来源：用户
 - [12-29-2026 12:17:12] 合并 #84 的版本号｜背景：自 v0.83.0 起除污点修复外，还有已合入未发布的 `a2a/remote` 默认不外发 Principal，两者都会改变宿主行为，但提交标题只有 `fix:`，会按补丁发布｜结论：建议合并标题用 `fix!:`，发 v0.84.0；待用户拍板｜来源：AI
