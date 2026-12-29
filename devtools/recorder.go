@@ -26,6 +26,7 @@ type RecorderConfig struct {
 
 // RecorderStats reports written and dropped events independently of business output.
 // Dropped counts events rejected by the queue or the event limit and events lost to a Writer failure.
+// An upstream "events_dropped" summary lost this way counts as the number it carries.
 type RecorderStats struct{ Recorded, Dropped uint64 }
 
 // Recorder is a nonblocking Observer. A custom Writer must eventually return.
@@ -79,15 +80,20 @@ func (r *Recorder) Observe(_ context.Context, e observe.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.accepted >= r.max {
-		r.dropped.Add(1)
+		r.dropped.Add(lost(e))
 		return
 	}
 	select {
 	case r.queue <- e:
 		r.accepted++
 	default:
-		r.dropped.Add(1)
+		r.dropped.Add(lost(e))
 	}
+}
+
+// lost 返回丢失 e 时应计入的事件数：汇总事件自身不是业务事件，按它携带的上游丢弃数计。
+func lost(e observe.Event) uint64 {
+	return max(e.Dropped, 1)
 }
 
 func (r *Recorder) write() {
@@ -99,12 +105,12 @@ func (r *Recorder) write() {
 	}()
 	for e := range r.queue {
 		if r.err != nil {
-			r.dropped.Add(1)
+			r.dropped.Add(lost(e))
 			continue
 		}
 		if err := r.encode(e); err != nil {
 			r.err = err
-			r.dropped.Add(1)
+			r.dropped.Add(lost(e))
 		} else {
 			r.written.Add(1)
 		}
