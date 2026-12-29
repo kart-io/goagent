@@ -82,6 +82,10 @@ func (r recentCase) Context(_ context.Context, q Question) (Retrieved, error) {
 			text = text[len(text)-budget:]
 		}
 		budget -= len(text) + 1 // 会话之间的换行
+		if strings.TrimSpace(string(text)) == "" {
+			// 只截到末尾的换行：没有该会话的内容，不算依据。
+			continue
+		}
 		blocks = append(blocks, string(text))
 		ids = append(ids, s.ID)
 	}
