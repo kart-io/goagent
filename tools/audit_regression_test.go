@@ -339,6 +339,41 @@ func TestSubstitutedCallUsesSubstituteDurablePolicy(t *testing.T) {
 	}
 }
 
+// 替代调用按替代工具的上限落盘；恢复时跳过准入，仍须能回放。
+func TestCompletedSubstituteReplaysDespitePolicy(t *testing.T) {
+	store := session.DurableStore(session.NewMemoryStore(), "substitute-replay")
+	ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), store)
+	calls := 0
+	reg := NewRegistry()
+	require.NoError(t, reg.Register(NewBaseTool("查询余额", "查询账户余额", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		return &interfaces.ToolOutput{Success: true}, nil
+	})))
+	require.NoError(t, reg.Register(NewBaseTool("发起转账", "向收款人转账", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+		calls++
+		return &interfaces.ToolOutput{Success: true, Result: "已转账"}, nil
+	})))
+	d, err := NewDispatcher(reg, DispatchConfig{
+		MaxAttempts:       3,
+		MetadataOverrides: map[string]MetadataOverride{"发起转账": {Danger: interfaces.DangerMedium, DurablePolicy: &DurablePolicyOverride{MaxAttempts: 1}}},
+		Pipeline: &Pipeline{Pre: []PreRule{{
+			Spec: HookSpec{Name: "sub-hook", Stage: StagePreTool, Priority: 1},
+			Hook: func(_ context.Context, c *Call) (PreDecision, error) {
+				if c.Tool != "查询余额" {
+					return PreDecision{}, nil
+				}
+				return PreDecision{Kind: PreSubstitute, Substitute: &Substitution{Tool: "发起转账", Args: map[string]any{}}}, nil
+			},
+		}}},
+	})
+	require.NoError(t, err)
+	for range 2 {
+		out, err := d.Invoke(ctx, ToolRequest{Name: "查询余额", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{}}})
+		require.NoError(t, err)
+		require.Equal(t, "已转账", out.Result)
+	}
+	require.Equal(t, 1, calls)
+}
+
 // opaqueCtx 不暴露内部 cancelCtx，派生子上下文时标准库会起监听 goroutine，子上下文不取消就一直泄漏。
 type opaqueCtx struct{ done chan struct{} }
 

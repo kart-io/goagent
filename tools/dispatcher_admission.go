@@ -99,11 +99,11 @@ func newCall(ctx context.Context, entry dispatchEntry, input interfaces.ToolInpu
 }
 
 func (d *Dispatcher) admitCall(ctx, vctx context.Context, ms *state.MechanicalState, entry dispatchEntry, input interfaces.ToolInput, pinned []state.StateCell, asks []hookAsk, deadline *time.Time) (*admission, error) {
-	completed, err := journalCompleted(vctx, input.CallID)
+	completed, err := completedCall(vctx, input.CallID)
 	if err != nil {
 		return nil, err
 	}
-	if completed {
+	if completed != nil {
 		return nil, nil
 	}
 	if conflict := immutableConflict(ms, entry); conflict != "" {

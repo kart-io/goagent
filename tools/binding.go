@@ -180,11 +180,11 @@ func bindInputs(ctx context.Context, ms *state.MechanicalState, entry dispatchEn
 			return nil, &ArgumentError{Message: fmt.Sprintf("tool %q argument %q needs state produced by tool %q", entry.name, b.Field, b.Producer)}
 		}
 		if !cell.IsFresh(now) {
-			completed, err := journalCompleted(ctx, input.CallID)
+			completed, err := completedCall(ctx, input.CallID)
 			if err != nil {
 				return nil, err
 			}
-			if !completed {
+			if completed == nil {
 				return nil, &ArgumentError{Message: fmt.Sprintf("tool %q argument %q needs state that has expired; call the tool that produces it again", entry.name, b.Field)}
 			}
 		}

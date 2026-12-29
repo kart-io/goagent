@@ -145,6 +145,16 @@ func (d *Dispatcher) invokeDurable(
 	if err != nil {
 		return nil, nil, false, nil, err
 	}
+	if admitted == nil && argResult == nil {
+		// 已完成的调用跳过准入，此时不知道当初是否换了替代工具：上限沿用记录，否则按原工具的上限比对会拒绝回放。
+		done, e := completedCall(ectx, input.CallID)
+		if e != nil {
+			return nil, nil, false, nil, e
+		}
+		if done != nil {
+			policy.MaxAttempts = done.MaxAttempts
+		}
+	}
 	record, err := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
 		decision, decideErr := decideWriteback(callCtx, admitted)
@@ -258,17 +268,17 @@ func approvalIntent(ctx context.Context, entry dispatchEntry, input interfaces.T
 	}{tool, pins, principal.Subject, principal.TenantID, principal.DelegationChain})
 }
 
-// journalCompleted 报告 CallID 在日志中是否已有完成记录。
-func journalCompleted(ctx context.Context, callID string) (bool, error) {
+// completedCall 返回 CallID 在日志中的完成记录，没有则为 nil。
+func completedCall(ctx context.Context, callID string) (*durable.OperationRecord, error) {
 	if callID == "" || !durable.HasJournal(ctx) || durable.ExecutionKey(ctx) == "" {
-		return false, nil
+		return nil, nil
 	}
 	record, err := durable.InspectOperation(ctx, "tool/"+callID)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
-	if err != nil {
-		return false, err
+	if err != nil || record.Status != "completed" {
+		return nil, err
 	}
-	return record.Status == "completed", nil
+	return record, nil
 }
