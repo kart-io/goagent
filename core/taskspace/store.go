@@ -302,13 +302,23 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 	err = st.SaveAll(saveCtx, writes...)
 	saveCancel()
 	if err != nil {
-		// 提交结果可能未知（如连接中断）：重读条目，已写入则视为成功，否则把原错误交给调用方重试。
+		// 提交结果可能未知（如连接中断）：重读条目，确认是本次写入则视为成功，否则把原错误交给调用方重试。
 		var again entryRecord
 		loadCtx, loadCancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
 		_, loadErr := load(loadCtx, st, id, &again)
 		loadCancel()
-		if loadErr == nil &&
-			again.Entry.Version == result.Version && again.Entry.Digest == digest {
+		if loadErr != nil {
+			return Result{}, err
+		}
+		// 租约可能已被接管，版本与内容相同也可能是别人写的：有 WriteKey 时只认账本；
+		// 没有时无从区分，失锁一律按未写入报告。
+		if p.WriteKey != "" {
+			if res, ok := again.recall(p.Class, p.Key, p.WriteKey); ok {
+				return res, nil
+			}
+			return Result{}, err
+		}
+		if !errors.Is(err, durable.ErrLeaseLost) && again.Entry.Version == result.Version && again.Entry.Digest == digest {
 			return result, nil
 		}
 		return Result{}, err
