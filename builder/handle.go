@@ -74,6 +74,8 @@ type inbox struct {
 type (
 	inboxKey   struct{}
 	historyKey struct{}
+	// handleRunKey 携带当前轮次在 Handle 运行中的位置（handleRun）。
+	handleRunKey struct{}
 )
 
 func inboxFrom(ctx context.Context) *inbox {
@@ -348,6 +350,27 @@ func invokeEventCallback(ctx context.Context, onEvent func(AgentEvent), ev Agent
 	return nil
 }
 
+// handleRun 是 Handle 一次运行中当前轮次的位置，第 0 轮用宿主的执行键，之后每轮由它派生。
+type handleRun struct {
+	root string
+	turn int
+}
+
+func (r handleRun) key(turn int) string {
+	if turn == 0 {
+		return r.root
+	}
+	return durable.ChildKey(r.root, fmt.Sprintf("followup/%d", turn))
+}
+
+// handleRunFrom 返回执行键 key 所在的 Handle 运行；ctx 里没有或属于外层 Agent 时，key 自己就是第 0 轮。
+func handleRunFrom(ctx context.Context, key string) handleRun {
+	if r, ok := ctx.Value(handleRunKey{}).(handleRun); ok && r.key(r.turn) == key {
+		return r
+	}
+	return handleRun{root: key}
+}
+
 func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (*AgentOutput, error), input string) {
 	defer close(h.done)
 	defer h.cancel(nil)
@@ -364,8 +387,12 @@ func (h *Handle) run(ctx context.Context, invoke func(context.Context, string) (
 	for turn := 0; ; turn++ {
 		// 首轮也绑定（空）历史：在工具内启动时 ctx 带着父 Agent 的对话，子 Agent 不得继承。
 		turnCtx := context.WithValue(context.WithValue(ctx, inboxKey{}, h.inbox), historyKey{}, history)
-		if turn > 0 && durable.HasJournal(ctx) {
-			turnCtx = durable.WithExecutionKey(turnCtx, durable.ChildKey(parentKey, fmt.Sprintf("followup/%d", turn)))
+		if durable.HasJournal(ctx) {
+			run := handleRun{root: parentKey, turn: turn}
+			turnCtx = context.WithValue(turnCtx, handleRunKey{}, run)
+			if turn > 0 {
+				turnCtx = durable.WithExecutionKey(turnCtx, run.key(turn))
+			}
 		}
 		out, err := invoke(turnCtx, input)
 		h.inbox.mu.Lock()

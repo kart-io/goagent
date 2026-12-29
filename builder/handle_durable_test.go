@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/panictest"
 )
@@ -273,4 +275,63 @@ func TestHandleClaimedFollowupBatchResumesAfterRestart(t *testing.T) {
 	replayed := newScriptModel()
 	require.Equal(t, "second", waitAnswer(t, build(replayed, noHook).Start(ctx, "task")).Result)
 	require.Zero(t, replayed.count())
+}
+
+// 会话日志里紧随其后的 Followup 轮次属于同一次运行：中断或全部完成后都能用原执行键恢复；另有别的轮次时仍拒绝。
+func TestDurableFollowupResumeWithSessionLog(t *testing.T) {
+	journal, log := newHandleStore(t, t.TempDir()), session.NewMemoryStore()
+	build := func(m *scriptModel, hook RequestHook) *ConfigurableAgent {
+		a, err := Build(context.Background(), Spec{
+			Client: m, Tools: dispatcherFor(t, plainTool()).Tools(),
+			Identity: IdentityConfig{DurableScope: "handle", SessionID: "s"},
+			Context:  ContextConfig{SessionLog: log}, Loop: LoopConfig{MaxIterations: 2},
+			Hooks: HooksConfig{RequestHooks: []HookRule[RequestHook]{{Spec: testSpec("request", ""), Hook: hook}}},
+		})
+		require.NoError(t, err)
+		return a
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	n := 0
+	var h *Handle
+	h = build(newScriptModel(answer("第一答"), answer("第二答")), func(context.Context, *ModelRequest) error {
+		switch n++; n {
+		case 1:
+			close(started)
+			<-release
+		case 2:
+			return h.Followup(context.Background(), "能否改地址")
+		case 3:
+			return errors.New("第三轮发送前中断")
+		}
+		return nil
+	}).Start(durableHandleContext(t, journal), "查询订单")
+	<-started
+	require.NoError(t, h.Followup(context.Background(), "何时发货"))
+	close(release)
+	_, err := h.Wait(context.Background())
+	require.ErrorContains(t, err, "第三轮发送前中断")
+
+	ok := func(context.Context, *ModelRequest) error { return nil }
+	resume := func(m *scriptModel) (*AgentOutput, error) {
+		return build(m, ok).Start(durableHandleContext(t, journal), "查询订单").Wait(context.Background())
+	}
+	m := newScriptModel(answer("第三答"))
+	out, err := resume(m)
+	require.NoError(t, err)
+	require.Equal(t, "第三答", out.Result)
+	require.Contains(t, requestText(m.request(0)), "第二答")
+	before, err := log.Read(context.Background(), "s", 0)
+	require.NoError(t, err)
+	out, err = resume(newScriptModel())
+	require.NoError(t, err)
+	require.Equal(t, "第三答", out.Result)
+	after, err := log.Read(context.Background(), "s", 0)
+	require.NoError(t, err)
+	require.Len(t, after, len(before), "回放不追加事件")
+
+	other := durable.WithExecutionKey(durableHandleContext(t, journal), "另一次运行")
+	_, err = build(newScriptModel(answer("其他")), ok).Start(other, "其他问题").Wait(context.Background())
+	require.NoError(t, err)
+	_, err = resume(newScriptModel())
+	require.True(t, agentErrors.IsKind(err, agentErrors.KindConflict), "%v", err)
 }
