@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kart-io/goagent/constants"
 	agentErrors "github.com/kart-io/goagent/errors"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/revision"
@@ -60,6 +61,7 @@ func NewArchivedFactory(archive revision.Archive, loaders map[revision.Runtime]R
 }
 
 // ValidateRevision 只校验归档与宿主能力，不创建目录、句柄或运行时。
+// 技能数超过 constants.SkillMaxCount 或任一路径分量超过 255 字节的修订无法构建，返回 ErrManagementInvalid。
 func (f *ArchivedFactory) ValidateRevision(ctx context.Context, v mg.Version) (snapshot revision.AgentRevision, capabilities mg.Capabilities, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -69,7 +71,29 @@ func (f *ArchivedFactory) ValidateRevision(ctx context.Context, v mg.Version) (s
 			snapshot, capabilities = revision.AgentRevision{}, mg.Capabilities{}
 		}
 	}()
-	return f.validateRevision(ctx, v)
+	snapshot, capabilities, err = f.validateRevision(ctx, v)
+	if err == nil {
+		err = buildableRevision(snapshot)
+	}
+	return
+}
+
+// maxArchivedName 是常见 Linux 文件系统的单个文件名字节上限；revision 只限制整条路径。
+const maxArchivedName = 255
+
+// buildableRevision 在保存与发布时拒绝符合归档格式、但物化或发现技能必定失败的修订。
+func buildableRevision(snapshot revision.AgentRevision) error {
+	if n := len(snapshot.Definition.Skills); n > constants.SkillMaxCount {
+		return errors.Join(mg.ErrManagementInvalid, agentErrors.Newf(agentErrors.KindInvalidInput, "归档声明 %d 个技能，超过上限 %d", n, constants.SkillMaxCount))
+	}
+	for name := range snapshot.Files {
+		for part := range strings.SplitSeq(name, "/") {
+			if len(part) > maxArchivedName {
+				return errors.Join(mg.ErrManagementInvalid, agentErrors.Newf(agentErrors.KindInvalidInput, "归档文件名 %.40q… 长 %d 字节，超过上限 %d", part, len(part), maxArchivedName))
+			}
+		}
+	}
+	return nil
 }
 
 // validateRevision 将 panic 交给调用边界处理，避免 Build 将校验 panic 当作普通失败重试。

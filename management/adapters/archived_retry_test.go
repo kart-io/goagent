@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kart-io/goagent/constants"
 	mg "github.com/kart-io/goagent/management"
 	"github.com/kart-io/goagent/revision"
 )
@@ -87,7 +88,11 @@ func TestArchivedRetryMaterializationFailure(t *testing.T) {
 			factory, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{snapshot.Definition.Runtime: loader})
 			require.NoError(t, err, "构造适配器失败")
 			_, err = factory.Validate(context.Background(), archivedVersion(snapshot))
-			require.NoError(t, err, "测试快照应通过校验")
+			if scenario == "partial-tree" {
+				require.ErrorIs(t, err, mg.ErrManagementInvalid, "发布校验应拒绝必定无法物化的文件名")
+			} else {
+				require.NoError(t, err, "测试快照应通过校验")
+			}
 			binding, err := factory.Build(context.Background(), archivedVersion(snapshot), mg.Resources{})
 			var marker *mg.RetryableBuildError
 			require.ErrorAs(t, err, &marker, "物化失败且清理成功应标记可重试")
@@ -204,6 +209,55 @@ func TestArchivedRetryHostBuildBoundary(t *testing.T) {
 			_, readErr = environment.Skills.Load(context.Background(), "declared")
 			require.ErrorIs(t, readErr, fs.ErrClosed, "失败构建应关闭技能目录")
 			archivedEmptyTemp(t, temporary)
+		})
+	}
+}
+
+// 符合归档格式、但必定无法构建的修订在保存与发布时就被拒绝；恰好到上限的可以构建。
+func TestArchivedValidationRejectsUnbuildableRevision(t *testing.T) {
+	withSkills := func(n int) (map[string]string, map[string][]byte) {
+		declared, files := map[string]string{}, map[string][]byte{}
+		for i := range n {
+			name := fmt.Sprintf("skill-%d", i)
+			declared[name] = name
+			files[name+"/SKILL.md"] = []byte("---\nname: " + name + "\ndescription: 报销技能\n---\n")
+		}
+		return declared, files
+	}
+	tooMany, tooManyFiles := withSkills(constants.SkillMaxCount + 1)
+	most, mostFiles := withSkills(constants.SkillMaxCount)
+	for _, tt := range []struct {
+		name   string
+		skills map[string]string
+		files  map[string][]byte
+		valid  bool
+	}{
+		{"技能过多", tooMany, tooManyFiles, false},
+		{"技能数到上限", most, mostFiles, true},
+		{"文件名过长", nil, map[string][]byte{"手册/" + strings.Repeat("x", 256): []byte("报销手册")}, false},
+		{"目录名过长", nil, map[string][]byte{strings.Repeat("x", 256) + "/手册.md": []byte("报销手册")}, false},
+		{"文件名到上限", nil, map[string][]byte{"手册/" + strings.Repeat("x", 255): []byte("报销手册")}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			definition := archivedSnapshot(t, "v1", "1").Definition
+			definition.Skills = tt.skills
+			snapshot, err := revision.Seal(definition, tt.files)
+			require.NoError(t, err, "归档格式应接受该修订")
+			loader := archivedLoader(func(context.Context, RevisionEnvironment, mg.Resources) (mg.Binding, error) {
+				return mg.Binding{Runtime: &archivedTestRuntime{}}, nil
+			})
+			factory, err := NewArchivedFactory(archivedFixed(snapshot), map[revision.Runtime]RevisionLoader{snapshot.Definition.Runtime: loader})
+			require.NoError(t, err)
+			_, err = factory.Validate(context.Background(), archivedVersion(snapshot))
+			if !tt.valid {
+				require.ErrorIs(t, err, mg.ErrManagementInvalid)
+				return
+			}
+			require.NoError(t, err)
+			binding, err := factory.Build(context.Background(), archivedVersion(snapshot), mg.Resources{})
+			require.NoError(t, err, "通过校验的修订应能构建")
+			require.NoError(t, binding.Cleanup(context.Background()))
 		})
 	}
 }
