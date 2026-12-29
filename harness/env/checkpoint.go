@@ -163,9 +163,25 @@ func (c *Checkpointed) ChangesFor(ctx context.Context) []Change {
 	return out
 }
 
+// unmoved 确认记录的位置没有被后来的符号链接改道：删除只看父目录，写回还要看条目本身。
+func (c *Checkpointed) unmoved(rel string, write bool) error {
+	at, err := entryPath(c, rel)
+	if err == nil && at == rel && write {
+		at, err = c.Resolve(rel)
+	}
+	if err != nil {
+		return err
+	}
+	if at != rel {
+		return fmt.Errorf("now resolves to %s through a symbolic link", at)
+	}
+	return nil
+}
+
 // Revert 把当前会话修改过的文件恢复到该会话首次修改前的状态：原有文件写回原内容与权限位，
 // 新建的文件被删除；不传 paths 时回滚当前会话全部改动。
-// 路径解析与越界检查由底层 FileSystem 负责。单个文件失败不影响其余文件，失败的文件保留在 Changes 中。
+// 路径解析与越界检查由底层 FileSystem 负责；文件或其父目录后来被换成符号链接的，报错而不写到别处。
+// 单个文件失败不影响其余文件，失败的文件保留在 Changes 中。
 // 回滚绕过外层的 Observed，之后修改这些文件须重新读取。
 func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 	session := execscope.SessionID(ctx)
@@ -180,7 +196,11 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 		}
 	}
 	for _, p := range paths {
-		rel, err := c.Resolve(p)
+		// 先按条目自身的位置查找：文件被换成链接后，Resolve 得到的是链接目标，不是要回滚的文件。
+		rel, err := entryPath(c, p)
+		if _, ok := bucket[rel]; err == nil && !ok {
+			rel, err = c.Resolve(p)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			continue
@@ -193,7 +213,11 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 	}
 	for rel := range targets {
 		o := bucket[rel]
-		var err error
+		err := c.unmoved(rel, o.existed)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("revert %s: %w", rel, err))
+			continue
+		}
 		if o.existed {
 			_, err = c.FileSystem.WriteFile(ctx, rel, o.content, WriteIntent{Perm: o.perm})
 		} else if err = c.FileSystem.Remove(ctx, rel); errors.Is(err, fs.ErrNotExist) {
