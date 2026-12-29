@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,9 +30,10 @@ type FileArchive struct {
 
 var _ Archive = (*FileArchive)(nil)
 
-// Open 创建或打开归档目录。后续操作始终相对于保留的目录句柄。
+// Open 创建或打开归档目录。新建的每级目录都会同步其父目录，同步失败时返回错误。
+// 后续操作始终相对于保留的目录句柄。
 func Open(dir string) (*FileArchive, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := mkdirAllSync(filepath.Clean(dir)); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
@@ -39,6 +41,46 @@ func Open(dir string) (*FileArchive, error) {
 		return nil, err
 	}
 	return &FileArchive{root: root}, nil
+}
+
+// mkdirAllSync 逐级创建缺失目录并同步其父目录，防止掉电后丢失新建目录及其中已确认写入的归档。
+func mkdirAllSync(dir string) error {
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return &os.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := mkdirAllSync(parent); err != nil {
+			return err
+		}
+	}
+	mkdirErr := os.Mkdir(dir, 0o700)
+	if mkdirErr != nil && !errors.Is(mkdirErr, fs.ErrExist) {
+		return mkdirErr
+	}
+	if err := syncPath(parent); err != nil {
+		if mkdirErr == nil {
+			// 撤回本次创建，否则重试时目录已存在，会跳过同步。
+			err = errors.Join(err, os.Remove(dir))
+		}
+		return fmt.Errorf("同步归档目录的父目录失败：%w", err)
+	}
+	return nil
+}
+
+func syncPath(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 // Put 封存副本并原子发布；相同内容去重，已有损坏对象报错且绝不覆盖。
