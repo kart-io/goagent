@@ -271,3 +271,32 @@ func TestOffloadReusedToolCallIDAfterCompaction(t *testing.T) {
 	_, err = p.Reduce(ctx, []llm.Message{toolRound("call_0", "fetch"), {Role: "tool", ToolCallID: "call_0", Content: first}}, false)
 	require.ErrorIs(t, err, ErrResultScopeReleased)
 }
+
+// 压缩删光旧引用后别名继续递增：摘要里提到的 r1 仍指向原来的证据；从回放的对话重建引用表的实例得到相同别名。
+func TestOffloadAliasNotReusedAfterFullCompaction(t *testing.T) {
+	store := NewMemoryStore()
+	p, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	ctx := WithResultScope(context.Background(), "run")
+	first, err := p.Reduce(ctx, []llm.Message{toolRound("c1", "fetch"), {Role: "tool", ToolCallID: "c1", Content: strings.Repeat("甲", 50)}}, false)
+	require.NoError(t, err)
+	alias, old, ok := parse("run", first[1])
+	require.True(t, ok)
+	require.Equal(t, "r1", alias)
+
+	resumed, err := NewOffload(OffloadConfig{Store: store, MaxToolResultRunes: 10})
+	require.NoError(t, err)
+	resumed.Track(ctx, first)
+	compacted := []llm.Message{SummaryMessage("订单原文见 r1"), toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: strings.Repeat("乙", 50)}}
+	for _, o := range []*Offload{p, resumed} {
+		out, err := o.Reduce(ctx, compacted, false)
+		require.NoError(t, err)
+		alias, _, ok = parse("run", out[2])
+		require.True(t, ok)
+		require.Equal(t, "r2", alias)
+		require.Equal(t, old, o.tables["run"]["r1"])
+		again, err := o.Reduce(ctx, compacted, false)
+		require.NoError(t, err)
+		require.Equal(t, out, again, "重复调用逐字节一致")
+	}
+}

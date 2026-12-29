@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -212,9 +213,10 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // Reduce returns the rewritten conversation: oversized tool results are written
 // to the store and replaced with references; when final is true (the last
 // request, after which the model can no longer read), references are restored
-// to the originals within MaxFinalRestoreTokens. The result depends only on the conversation and
-// configuration, so repeated calls with the same conversation yield
-// byte-identical results.
+// to the originals within MaxFinalRestoreTokens. An alias is never reassigned to
+// other evidence while the reference table of the scope is held, even after
+// compaction dropped the reference; repeated calls with the same conversation
+// yield byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -238,7 +240,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 		return out, nil
 	}
-	nextIdx := nextAliasIndex(run, out)
+	p.Track(ctx, out)
 	total := 0
 	for _, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
@@ -265,9 +267,8 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		if err != nil {
 			return nil, err
 		}
-		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名按对话中已有最大编号递增，避免压缩删掉旧引用后发生冲突或跨重启漂移。
-		r := reference{Alias: "r" + strconv.Itoa(nextIdx), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
-		nextIdx++
+		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名见 alias。
+		r := reference{Alias: p.alias(run, ref), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
 		r.Stored.Key, r.Stored.SHA256 = ref.Key, ref.SHA256
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -300,19 +301,23 @@ func (p *Offload) put(ctx context.Context, run string, round int, m llm.Message)
 	return ref, p.config.Store.PutIfAbsent(ctx, ref, data)
 }
 
-// nextAliasIndex 返回 out 中已有 offload 别名 "rN" 的最大编号加一，保证只依赖对话内容且永不撞名。
-func nextAliasIndex(run string, messages []llm.Message) int {
-	maxIdx := 0
-	for _, m := range messages {
-		alias, _, ok := parse(run, m)
-		if !ok || len(alias) < 2 || alias[0] != 'r' {
-			continue
+// alias 为 ref 取别名并登记：同一证据沿用原别名，重复改写同一对话时结果不变；新证据取引用表中 "rN" 的最大编号加一。
+// 只看当前对话不够：压缩删光旧引用后会重新从 r1 编号，摘要或旧的读取调用里的 r1 就指向了另一份证据。
+func (p *Offload) alias(run string, ref Ref) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	table, maxIdx := p.track(run, nil), 0
+	for alias, old := range table {
+		if old == ref {
+			return alias
 		}
-		if n, err := strconv.Atoi(alias[1:]); err == nil && n > maxIdx {
-			maxIdx = n
+		if n, err := strconv.Atoi(strings.TrimPrefix(alias, "r")); err == nil {
+			maxIdx = max(maxIdx, n)
 		}
 	}
-	return maxIdx + 1
+	alias := "r" + strconv.Itoa(maxIdx+1)
+	table[alias] = ref
+	return alias
 }
 
 // restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；
