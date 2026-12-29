@@ -193,3 +193,12 @@ func TestGeminiIncompleteFinishKeepsLastFrame(t *testing.T) {
 	require.Empty(t, last.ToolCalls)
 	require.Nil(t, last.ProviderState)
 }
+
+func TestDeepSeekStreamRejectsNonSSEBody(t *testing.T) {
+	server := respondingServer(t, "application/json", `{"choices":[{"message":{"content":"好"}}]}`+"\n")
+	chunks, err := nativeClients(t, agentllm.WithBaseURL(server.URL))["deepseek"].CompleteStream(context.Background(), greeting())
+	require.NoError(t, err)
+	last := terminalChunk(t, chunks)
+	require.ErrorContains(t, last.Error, "SSE")
+	require.False(t, agentllm.ClassifyError(last.Error).Retryable)
+}
