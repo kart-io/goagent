@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：两轮审查剩余问题的修复已全部合到分支 `fix/p2-p3` 并开 PR #86（P1 31 条，P2/P3 333 条：修 298、改文档 23、前批已修 2、部分修复 1、推迟 9），本地全量 `-race`、lint 通过，CI 与合并待定；PR #86 包含 #85 的全部提交。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0
+- ▶️ 进行中：两轮审查剩余问题的修复已全部合到分支 `fix/p2-p3` 并开 PR #86（P1 31 条，P2/P3 333 条：修 298、改文档 23、前批已修 2、部分修复 1、推迟 9），本地全量 `-race`、lint 通过，CI 与合并待定；PR #86 包含 #85 的全部提交。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`。此前 10 条已由 PR #83、#84 合入并发布 v0.84.0。遗留项已在 `fix/deferred`（基于 `fix/p2-p3`）修完
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：PR #86 的合并与发版（合并后关闭 #85）；`llm-r2-02`、`mcp-03`、`mcp-r2-01`、`multiagent-r2-03` 的取舍（建议见 `docs/design/P2_P3_FIX.md` 第 4 节）；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；`execution-r2-02` 回退通知要不要带上界（建议带，须改 `interfaces` 与 `memory` 公开接口）；`builder-07`、`builder-r2-06`（建议与下次持久格式变更一起做）；记忆退回顺序导致最早关系不恢复是否修复（建议修，约 10 行）；`observability-r2-02` 是否删除三个无上限指标标签（建议删除并另加 token 计数器）；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：PR #86 的合并与发版（合并后关闭 #85）；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改（理由见 `docs/design/P2_P3_FIX.md` 第 4 节）；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 16:58:08] 遗留项的实现选择｜背景：分支 `fix/deferred` 修遗留项｜结论：① `mcp-r2-01` 改在 `durable.Do`：`Resumable` 操作遇到内层 `ErrOperationIntentChanged` 保持待处理，错误不变；不在 mcp 层包装 `ErrOperationAttention`，否则错误分类变成内部故障、管理层误标 `unknown_effect`；非 `Resumable` 仍记失败，因其可能有自己的副作用；② `Rewound` 增加必填参数 `seq`（回退事件序号），`RewindableMemory` 稳定接口破坏性变更，旧回退标记不兼容；③ 模型缓存身份不计入自定义头；④ 记忆大小、链步数不再进指标｜来源：AI（按建议表执行）
 - [12-29-2026 16:40:42] 遗留项按建议处理｜背景：PR #86 已开，向用户列出遗留项与建议后，用户回复“继续处理剩余”，未提合并｜结论：在分支 `fix/deferred`（基于 `fix/p2-p3`）修 `llm-r2-02`、`llm-r2-06`、`tools-12`（未登记工具自报中危不采信，按高危）与 `interfaces-r2-02`、`observability-r2-02`、`execution-r2-02`、`mcp-r2-01`、记忆退回顺序；`mcp-03`、`multiagent-r2-03`、`builder-07`、`builder-r2-06` 暂不改，`llm-01` 等真实密钥；PR #86 的合并与发版未获许可，不执行｜来源：用户（范围为 AI 按建议表理解）
 - [12-29-2026 16:33:30] 剩余修复统一开 PR｜背景：用户要求“等修复完成之后，一起 PR”，P2/P3 各组已全部合入且最终检查通过｜结论：由 `fix/p2-p3` 向 master 开 PR #86（带 `breaking-change` 标签），包含 #85 全部提交；#85 暂保持打开，合并与发版等用户许可｜来源：用户/AI
 - [12-29-2026 16:22:47] support 组 P2/P3 取舍｜背景：51 条已处理（修 47、改文档 3、推迟 1），产品代码差异已全部复核｜结论：① `observability-r2-02` 推迟：`llm.tokens`、`memory.size`、`chain.steps` 作标签取值无上限，建议删除三标签并另加 token 计数器，属监控契约变更，待用户拍板；② 缓存的 HTTP 客户端不再允许就地改 TLS/代理，需要自定义的用 `NewClient` 或 `Config.HTTPClient`；③ 正文为 `io.Reader` 或 multipart 的请求不重试；④ `MockStore` 改为包装内存存储，行为以真实存储为准｜来源：AI
