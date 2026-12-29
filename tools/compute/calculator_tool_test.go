@@ -529,3 +529,29 @@ func TestEvaluateExpressionEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+// 溢出或无定义的结果不是数字，且 JSON 无法编码，不能当作成功返回。
+func TestCalculatorsRejectNonFiniteResults(t *testing.T) {
+	calc, adv := NewCalculatorTool(), NewAdvancedCalculatorTool(CalculatorOperations{Add: true, Power: true, Sqrt: true})
+	for _, expr := range []string{"9^999", "0^(-1)", "(-8)^(1/3)"} {
+		out, err := calc.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"expression": expr}})
+		if assert.ErrorContains(t, err, "finite", expr) {
+			assert.False(t, out.Success, expr)
+		}
+	}
+	for _, tt := range []struct {
+		operation string
+		operands  []any
+	}{{"sqrt", []any{-1.0}}, {"power", []any{9.0, 999.0}}, {"ln", []any{0.0}}} {
+		out, err := adv.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": tt.operation, "operands": tt.operands}})
+		if assert.ErrorContains(t, err, "finite", tt.operation) {
+			assert.False(t, out.Success, tt.operation)
+		}
+	}
+	for _, operand := range []any{"NaN", "Inf", math.Inf(1)} {
+		out, err := adv.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"operation": "add", "operands": []any{operand}}})
+		if assert.ErrorContains(t, err, "invalid operand") {
+			assert.False(t, out.Success)
+		}
+	}
+}

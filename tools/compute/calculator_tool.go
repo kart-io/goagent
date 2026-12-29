@@ -66,12 +66,20 @@ func (c *CalculatorTool) run(ctx context.Context, input *interfaces.ToolInput) (
 	if err != nil {
 		return resp.ExecutionError("calculation failed", nil, err)
 	}
+	if !finite(result) {
+		return resp.ExecutionError(errNotFinite, nil, nil)
+	}
 
 	return resp.Success(result, map[string]interface{}{
 		"expression": expression,
 		"result":     result,
 	})
 }
+
+// errNotFinite 用于溢出与无定义的结果：它们不是数字，也无法编码为 JSON，返回成功会让整个回合失败。
+const errNotFinite = "result is not a finite number (overflow or undefined)"
+
+func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 // evaluateExpression 计算数学表达式：递归下降一次扫描，耗时与表达式长度成正比。
 // 优先级：括号 > 幂（右结合）> 一元负号 > 乘除 > 加减。
@@ -319,6 +327,9 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 		default:
 			return resp.ValidationError(fmt.Sprintf("invalid operand type: %T", v), "type", fmt.Sprintf("%T", v), "index", i)
 		}
+		if !finite(nums[i]) {
+			return resp.ValidationError(fmt.Sprintf("invalid operand: %v", op), "operand", fmt.Sprint(op), "index", i)
+		}
 	}
 
 	// 执行操作
@@ -396,6 +407,10 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 		result = math.Log(nums[0])
 	default:
 		return resp.ValidationError(fmt.Sprintf("unknown operation: %s", operation), "operation", operation)
+	}
+
+	if !finite(result) {
+		return resp.ExecutionError(errNotFinite, nil, nil)
 	}
 
 	return resp.Success(result, map[string]interface{}{
