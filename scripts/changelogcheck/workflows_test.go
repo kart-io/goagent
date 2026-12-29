@@ -162,6 +162,41 @@ func TestAutoTagVersion(t *testing.T) {
 	}
 }
 
+// 合并提交与中文标题看不出是否要发版，以 [Unreleased] 新增的条目为准。
+func TestAutoTagUntypedTitleUsesChangelog(t *testing.T) {
+	const old = "## [Unreleased]\n\n### 新增\n\n- 订单查询\n"
+	for _, tc := range []struct {
+		name, commit, changelog string
+		wantTag                 string // 空表示不发版
+	}{
+		{name: "新增破坏性变更", commit: "Merge pull request #91 from kart-io/fix/stream-final", changelog: old + "\n### 破坏性变更（`core`）：取消语义\n\n- 说明\n", wantTag: "v0.4.0"},
+		{name: "在原有新增标题下加条目", commit: "补充退款查询", changelog: old + "- 退款查询\n", wantTag: "v0.4.0"},
+		{name: "新增修复条目", commit: "修正召回顺序", changelog: old + "\n### 修复\n\n- 召回顺序\n", wantTag: "v0.3.2"},
+		{name: "归档只移走条目", commit: "归档 v0.3.1 更新日志", changelog: "## [Unreleased]\n\n## [0.3.1] - 2026-12-29\n\n### 新增\n\n- 订单查询\n"},
+		{name: "只改措辞", commit: "润色更新日志", changelog: "## [Unreleased]\n\n### 新增\n\n- 按编号查询订单\n"},
+		{name: "没有改更新日志", commit: "调整注释", changelog: old},
+		{name: "带类型的标题以类型为准", commit: "docs: 补记更新日志", changelog: old + "- 退款查询\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWorkflowRepo(t)
+			path := filepath.Join(r.dir, "CHANGELOG.md")
+			r.write(path, old)
+			r.commit("feat(tools): 新增订单查询")
+			r.git("tag", "v0.3.1")
+			// 分支内的提交不单独判断，只看合入主线的那一个。
+			r.git("checkout", "-q", "-b", "work")
+			r.write(path, tc.changelog)
+			r.commit("分支内提交")
+			r.git("checkout", "-q", "master")
+			r.git("merge", "-q", "--no-ff", "-m", tc.commit, "work")
+			got, log, err := r.nextVersion("")
+			if err != nil || got["new_tag"] != tc.wantTag {
+				t.Fatalf("want %q, got %v, err=%v\n%s", tc.wantTag, got, err, log)
+			}
+		})
+	}
+}
+
 // 只重跑失败作业时不经过 gate；提交已随更高版本发布的，不能再打更低的版本。
 func TestAutoTagRerunSkipsCommitReleasedLater(t *testing.T) {
 	r := newWorkflowRepo(t)

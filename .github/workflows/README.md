@@ -38,8 +38,9 @@ This directory contains GitHub Actions workflows for CI/CD automation.
 - `feat:` → MINOR version bump (v1.0.0 → v1.1.0)
 - `fix:`, `perf:`, `refactor:` → PATCH version bump (v1.0.0 → v1.0.1)
 - `feat!:` or `BREAKING CHANGE:` → MAJOR version bump (v1.0.0 → v2.0.0); MINOR while the version is 0.x. From v2 on, the module path in `go.mod` must already end in the matching `/vN`; otherwise the job fails before tagging, because Go cannot use such a version
-- `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` and non-conventional messages → no release
-- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` or `### Breaking change` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it. This never starts a release by itself.
+- `docs:`, `test:`, `chore:`, `ci:`, `style:`, `build:` → no release
+- Non-conventional titles on the `master` first-parent line, such as merge commits → no release, unless no commit gave a bump and the commit added entries to `[Unreleased]` in `CHANGELOG.md`: a new `### 破坏性变更` or `### Breaking change` heading gives the breaking level, a new entry under `### 新增` or `### Added` gives MINOR, any other new entry gives PATCH. Archiving a released section only moves entries out, so it does not release
+- When the commits alone give PATCH but `CHANGELOG.md` gained a `### 破坏性变更` or `### Breaking change` heading since the last tag, the bump is raised to the breaking level (MAJOR, or MINOR while 0.x). Other headings, such as `### 行为变更`, do not raise it.
 - Only stable tags (`vX.Y.Z`) count as releases and as the base for the next version. A pre-release tag such as `v1.0.0-rc.1` does neither.
 
 **Usage (Automatic)**:

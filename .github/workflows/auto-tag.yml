@@ -193,7 +193,30 @@ jobs:
               echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
             fi
           else
-            echo "Only docs/test/chore/ci/style/build or non-conventional commits - no version bump needed"
+            # 合并提交与中文标题不带类型，看不出是否要发版；它们给 [Unreleased] 新增了条目才发。
+            # 归档提交只移走条目，不会触发；带类型的提交（docs、chore 等）仍以标题为准。
+            # 输出三个计数：破坏性变更标题、新增类条目、全部条目。
+            unreleased() {
+              { git show "$1:CHANGELOG.md" 2>/dev/null || true; } | awk '
+                /^## /{f = /\[Unreleased\]/; next}
+                !f {next}
+                /^####? /{feat = /^####? +(新增|Added)/; if (/^####? +(破坏性变更|[Bb]reaking [Cc]hange)/) major++}
+                /^[-*] /{all++; if (feat) minor++}
+                END{print major+0, minor+0, all+0}'
+            }
+            while read -r sha subject; do
+              if [ -z "$sha" ] || grep -qE "^[a-z]+${scope}!?:" <<< "$subject"; then continue; fi
+              read -r major0 minor0 all0 <<< "$(unreleased "$sha^1")"
+              read -r major1 minor1 all1 <<< "$(unreleased "$sha")"
+              if [ "$major1" -gt "$major0" ]; then
+                bump_type="major"
+              elif [ "$minor1" -gt "$minor0" ] && [ "$bump_type" != "major" ]; then
+                bump_type="minor"
+              elif [ "$all1" -gt "$all0" ] && [ "$bump_type" = "none" ]; then
+                bump_type="patch"
+              fi
+            done <<< "$(git log --first-parent --pretty=format:'%H %s' $range)"
+            echo "No release type in commit titles - bump from new CHANGELOG entries: $bump_type"
           fi
 
           echo "bump_type=$bump_type" >> $GITHUB_OUTPUT
