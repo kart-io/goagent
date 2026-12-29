@@ -139,7 +139,7 @@ func (c *MiddlewareChain) Use(middleware ...Middleware) *MiddlewareChain {
 
 type requestContextKey struct{}
 
-// RequestFromContext returns the request whose execution failed. OnError has no
+// RequestFromContext returns the request being executed. OnAfter and OnError have no
 // request parameter, so middleware keeping per-request state in Metadata reads it here.
 func RequestFromContext(ctx context.Context) (*MiddlewareRequest, bool) {
 	request, ok := ctx.Value(requestContextKey{}).(*MiddlewareRequest)
@@ -467,6 +467,11 @@ func (m *TimingMiddleware) OnAfter(ctx context.Context, response *MiddlewareResp
 	} else if startTime, ok := response.Metadata["timing_start"].(time.Time); ok {
 		// 回退：从元数据中获取开始时间（直接调用 OnAfter 的场景）
 		duration = execscope.Now(ctx).Sub(startTime)
+	} else if request, ok := RequestFromContext(ctx); ok {
+		// 内层中间件换掉了响应：开始时间仍在请求元数据中。
+		if startTime, ok := request.Metadata["timing_start"].(time.Time); ok {
+			duration = execscope.Now(ctx).Sub(startTime)
+		}
 	}
 
 	if duration > 0 {

@@ -58,7 +58,7 @@ fmt.Println(resp.Output, timing.GetAverageLatency())
 | `NewMiddlewareChain(handler)` | 可变链；`Use` 追加，`Execute` 执行，`WithHandler` 以另一个 handler 快照当前中间件 |
 | `NewBaseMiddleware(name)` | 空实现，供自定义中间件嵌入 |
 | `NewMiddlewareFunc(name, before, after, onError)` | 由函数构造的中间件 |
-| `RequestFromContext(ctx)` | 取得执行失败的请求，供 `OnError` 使用 |
+| `RequestFromContext(ctx)` | 取得当前执行的请求，供 `OnAfter` 与 `OnError` 使用 |
 | `NewLoggingMiddleware(logger)` | 记录请求、响应与错误行：只写载荷类型与长度、元数据键和耗时，不写输入、输出与元数据的值；错误文本只脱敏其中的 URL，其余原样记录；元数据键不应携带敏感信息 |
 | `NewStructuredLoggingMiddleware(logger)` | 经 `logging.Logger`（nil 时回退 `logging.Default()`）透传 `ctx` 写入结构化记录：请求/响应为 Info 级别，错误为 Error 级别；遵循同样的载荷摘要与 URL 脱敏规则 |
 | `NewTimingMiddleware()` | 记录耗时；`GetTimings`、`GetAverageLatency` |

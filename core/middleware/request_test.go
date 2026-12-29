@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,4 +18,19 @@ func TestNilRequestIsRejectedBeforeMiddleware(t *testing.T) {
 			require.Equal(t, agentErrors.KindInvalidInput, agentErrors.KindOf(err))
 		})
 	}
+}
+
+// 内层中间件换掉响应、Duration 归零时，计时仍从请求元数据取得开始时间。
+func TestTimingUsesRequestStartWhenDurationMissing(t *testing.T) {
+	ctx, now := newManualClockCtx()
+	m := NewTimingMiddleware()
+	inner := NewMiddlewareFunc("改写响应", nil, func(_ context.Context, r *MiddlewareResponse) (*MiddlewareResponse, error) {
+		return &MiddlewareResponse{Output: r.Output}, nil
+	}, nil)
+	_, err := NewMiddlewareChain(func(context.Context, *MiddlewareRequest) (*MiddlewareResponse, error) {
+		*now = now.Add(time.Second)
+		return &MiddlewareResponse{}, nil
+	}).Use(m, inner).Execute(ctx, &MiddlewareRequest{})
+	require.NoError(t, err)
+	require.Equal(t, time.Second, m.GetAverageLatency())
 }
