@@ -146,7 +146,8 @@ func RequestFromContext(ctx context.Context) (*MiddlewareRequest, bool) {
 	return request, ok
 }
 
-// Execute runs the request through the middleware chain
+// Execute runs the request through the middleware chain. A nil request returns
+// errors.KindInvalidInput before any middleware runs.
 // The hot path is zero-copy: it reads the immutable slice directly without
 // locking or copying.
 func (c *MiddlewareChain) Execute(ctx context.Context, request *MiddlewareRequest) (*MiddlewareResponse, error) {
@@ -155,6 +156,9 @@ func (c *MiddlewareChain) Execute(ctx context.Context, request *MiddlewareReques
 
 // executeMiddleware 为各链共用错误恢复与请求关联。
 func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler Handler, middlewares []Middleware, after bool) (*MiddlewareResponse, error) {
+	if request == nil {
+		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
+	}
 	for i, mw := range middlewares {
 		entered := request
 		next, err := mw.OnBefore(ctx, request)
@@ -174,9 +178,6 @@ func executeMiddleware(ctx context.Context, request *MiddlewareRequest, handler 
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "中间件 %s 返回空请求", mw.Name())
 		}
 		request = next
-	}
-	if request == nil {
-		return nil, agentErrors.New(agentErrors.KindInvalidInput, "中间件请求不能为空")
 	}
 	ctx = context.WithValue(ctx, requestContextKey{}, request)
 	start := execscope.Now(ctx)

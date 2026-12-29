@@ -66,8 +66,9 @@ With the Builder, list them in `Spec.Middleware` (see the User Guide).
 ## Behavior Notes
 
 - Order: `OnBefore` runs in registration order, the handler runs, then `OnAfter` runs in reverse order.
-- An `OnBefore` error goes to that middleware's `OnError`. If `OnError` returns nil the chain continues with the request it received; otherwise the error is also passed to the earlier middleware's `OnError` and `Execute` returns it.
+- An `OnBefore` error goes to that middleware's `OnError`. If `OnError` returns nil the chain continues with the request that `OnBefore` returned alongside the error, or with the request it received when it returned none; otherwise the error is also passed to the earlier middleware's `OnError` and `Execute` returns it.
 - A handler error is passed to each middleware's `OnError` in order until one returns nil (suppressed). When the handler returns a nil response (for example after a suppressed error), an empty response carrying the request `State` is used.
+- Calling `Execute` with a nil request returns `errors.KindInvalidInput` before any middleware runs.
 - Returning a nil request or response without an error fails the chain with `errors.KindInternal`.
 - `Execute` fills `Duration` with the handler time when the handler left it zero.
 - `MiddlewareChain.Use` is copy-on-write; `Execute` reads the middleware list without locking. Middleware instances are shared across executions (including `WithHandler` clones), so their own state must be concurrency-safe.
