@@ -8,6 +8,7 @@ import (
 	"github.com/sashabaranov/go-openai"
 	"github.com/stretchr/testify/require"
 
+	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
 	agentllm "github.com/kart-io/goagent/llm"
@@ -42,6 +43,10 @@ func TestOpenAIReasoningModelRequestFields(t *testing.T) {
 		{name: "gpt-5", model: "gpt-5", message: agentllm.UserMessage("hi"), wantTokens: "max_completion_tokens"},
 		{name: "gpt-6-sol 默认推理", model: openai.GPT6Sol, message: agentllm.UserMessage("hi"), wantTokens: "max_completion_tokens"},
 		{name: "gpt-6.2-sol 指定推理强度", model: openai.GPT6Dot2Sol, message: agentllm.UserMessage("hi"), effort: "high", wantTokens: "max_completion_tokens"},
+		{name: "Kimi K3 采样固定", model: shared.KimiDefaultModel, message: agentllm.UserMessage("hi"), wantTokens: "max_completion_tokens"},
+		{name: "MiniMax M3.1 采样固定", model: shared.MiniMaxDefaultModel, message: agentllm.UserMessage("hi"), wantTokens: "max_tokens"},
+		{name: "MiniMax M4 采样固定", model: "MiniMax-M4", message: agentllm.UserMessage("hi"), wantTokens: "max_tokens"},
+		{name: "MiniMax M3 保留采样", model: "MiniMax-M3", message: agentllm.UserMessage("hi"), wantTokens: "max_tokens", keepSampling: true},
 		{name: "gpt-6-sol 关闭推理保留采样", model: openai.GPT6Sol, message: agentllm.UserMessage("hi"), effort: "none", wantTokens: "max_completion_tokens", keepSampling: true},
 	}
 	for _, tt := range tests {

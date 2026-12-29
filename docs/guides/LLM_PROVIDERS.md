@@ -13,10 +13,10 @@
 |---|---|---|---|---|---|
 | OpenAI | `NewOpenAIWithOptions` | `OPENAI_API_KEY` | `OPENAI_BASE_URL` / `OPENAI_MODEL` | `https://api.openai.com/v1` | `gpt-4-turbo-preview` |
 | Anthropic | `NewAnthropicWithOptions` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` | `https://api.anthropic.com` | `claude-opus-5-5` |
-| Gemini | `NewGeminiWithOptions` | `GEMINI_API_KEY` | `GEMINI_BASE_URL` / `GEMINI_MODEL` | `https://generativelanguage.googleapis.com` | `gemini-2.5-flash` |
-| DeepSeek | `NewDeepSeekWithOptions` | `DEEPSEEK_API_KEY` | `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | `https://api.deepseek.com/v1` | `deepseek-chat` |
-| Kimi | `NewKimiWithOptions` | `KIMI_API_KEY` | `KIMI_BASE_URL` / `KIMI_MODEL` | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
-| SiliconFlow | `NewSiliconFlowWithOptions` | `SILICONFLOW_API_KEY` | `SILICONFLOW_BASE_URL` / `SILICONFLOW_MODEL` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2-7B-Instruct` |
+| Gemini | `NewGeminiWithOptions` | `GEMINI_API_KEY` | `GEMINI_BASE_URL` / `GEMINI_MODEL` | `https://generativelanguage.googleapis.com` | `gemini-3.5-flash-lite` |
+| DeepSeek | `NewDeepSeekWithOptions` | `DEEPSEEK_API_KEY` | `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | `https://api.deepseek.com/v1` | `deepseek-flash` |
+| Kimi | `NewKimiWithOptions` | `KIMI_API_KEY` | `KIMI_BASE_URL` / `KIMI_MODEL` | `https://api.moonshot.cn/v1` | `kimi-k3.2-flash` |
+| SiliconFlow | `NewSiliconFlowWithOptions` | `SILICONFLOW_API_KEY` | `SILICONFLOW_BASE_URL` / `SILICONFLOW_MODEL` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen3.6-35B-A3B` |
 | Ollama | `NewOllamaWithOptions` | Not required | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://localhost:11434/v1` | `llama2` |
 
 Environment variable names and Provider types are defined centrally in `github.com/kart-io/goagent/constants` (e.g. `constants.EnvOpenAIAPIKey`). Default models are only fallbacks; production deployments should explicitly specify a model that is currently available.
@@ -24,9 +24,10 @@ Environment variable names and Provider types are defined centrally in `github.c
 ### Provider Notes
 
 - **Gemini**: Calls the native API through the Google GenAI SDK with API key authentication. Set `GEMINI_BASE_URL` to the native root URL, not the OpenAI-compatible `/v1beta/openai` path. Automatic continuation is disabled: a response that ends with `CONTINUATION` is reported as incomplete instead of triggering another billed request. Specify the embedding model with `llm.WithEmbeddingModel` or `GEMINI_EMBEDDING_MODEL`; the default is `gemini-embedding-001`. The native tool loop keeps signatures in `Message.ProviderState`; if you manage message history yourself, send them back unchanged. See [gemini-verify](../../examples/llm/gemini-verify/README.md) for the verification case.
-- **DeepSeek**: `NewDeepSeekWithOptions` implements structured streaming and native tool streaming directly; `NewDeepSeekStreamingWithOptions` is only a wrapper that embeds it. The old `Embed` method sends a compatible request but does not declare the Embedding capability.
+- **DeepSeek**: `NewDeepSeekWithOptions` implements structured streaming and native tool streaming directly; `NewDeepSeekStreamingWithOptions` is only a wrapper that embeds it. The old `Embed` method sends a compatible request but does not declare the Embedding capability; DeepSeek lists no embedding model, so set one with `llm.WithEmbeddingModel`, otherwise the call fails before sending.
 - **OpenAI**: `WithBaseURL` can point to an OpenAI-compatible endpoint; verify the degree of compatibility yourself. Reasoning models are recognized by model name on every OpenAI-compatible provider: `o1`/`o3`/`o4`/`gpt-5` models and the gpt-6 models listed by go-openai receive `max_completion_tokens` instead of `max_tokens`. `o1`/`o3`/`o4`/`gpt-5` never receive `temperature` or `top_p`; neither do gpt-6 models unless reasoning effort is `none`, so `WithTemperature` and `TopP` have no effect there. Tool calls on gpt-6 with reasoning enabled require the Responses API; such requests fail before being sent and are not retryable.
 - **Anthropic**: Based on the official `anthropic-sdk-go/v2`; supports structured streaming and native tool streaming, and the SDK does no implicit retries. The API version `2026-10-21` sent by the SDK rejects sampling parameters, so `WithTemperature` and `TopP` have no effect on Anthropic. Thinking blocks are kept in `Message.ProviderState` along with the native tool loop; if you manage message history yourself, send them back unchanged. The SDK sends the API key as `Authorization: Bearer`; when going through a proxy or gateway that only accepts `x-api-key`, also send that header with `WithCustomHeaders(map[string]string{"X-Api-Key": key})`. The variables the SDK itself reads, such as `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_CUSTOM_HEADERS`, are ignored; only the GoAgent variables listed in this guide take effect.
+- **Models with fixed sampling**: `kimi-k3*`, `MiniMax-M3.1*`, and `MiniMax-M4*` accept only fixed sampling parameters, so `temperature` and `top_p` are not sent and `WithTemperature` and `TopP` have no effect; `kimi-k3*` receives `max_completion_tokens`. The Kimi and DeepSeek default models think by default, and thinking counts toward the output limit: a small `MaxTokens` may leave only reasoning content.
 - **Kimi, SiliconFlow, Ollama**: Return `*OpenAIProvider` and support structured streaming and native tool streaming over the OpenAI-compatible protocol; `ListModels(ctx)` reads `/models`.
 - **Ollama**: Uses the `/v1` compatible endpoint; a custom `OLLAMA_BASE_URL` must include `/v1`. `NewOllamaWithOptions(llm.WithModel(model))` sets only the model; when no timeout is set, there is no timeout.
 
@@ -35,7 +36,7 @@ Environment variable names and Provider types are defined centrally in `github.c
 ```go
 client, err := providers.NewDeepSeekWithOptions(
     llm.WithAPIKey(os.Getenv("DEEPSEEK_API_KEY")),
-    llm.WithModel("deepseek-chat"),
+    llm.WithModel("deepseek-flash"),
 )
 if err != nil {
     return err
@@ -91,9 +92,9 @@ func createClient(name string) (llm.Client, error) {
     case "openai":
         return providers.NewOpenAIWithOptions(llm.WithModel("gpt-4o"))
     case "gemini":
-        return providers.NewGeminiWithOptions(llm.WithModel("gemini-2.5-flash"))
+        return providers.NewGeminiWithOptions(llm.WithModel("gemini-3.5-flash-lite"))
     case "deepseek":
-        return providers.NewDeepSeekWithOptions(llm.WithModel("deepseek-chat"))
+        return providers.NewDeepSeekWithOptions(llm.WithModel("deepseek-flash"))
     default:
         return nil, fmt.Errorf("unsupported provider: %s", name)
     }

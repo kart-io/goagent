@@ -52,7 +52,7 @@ func TestDeepSeekProvider_EmbedMultipleChunks(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second))
+	provider, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("test-key"), agentllm.WithBaseURL(mockServer.URL), agentllm.WithTimeout(5*time.Second), agentllm.WithEmbeddingModel("自建向量模型"))
 	require.NoError(t, err)
 
 	embedding, err := provider.Embed(context.Background(), "test text")
@@ -158,7 +158,7 @@ func TestGeminiProvider_DefaultModel(t *testing.T) {
 
 	provider, err := NewGeminiWithOptions(common.ConfigToOptions(config)...)
 	require.NoError(t, err)
-	assert.Equal(t, "gemini-2.5-flash", provider.base.GetModel(""))
+	assert.Equal(t, shared.GeminiDefaultModel, provider.base.GetModel(""))
 }
 
 // TestGeminiProvider_ConvertToolsToFunctions tests tool conversion

@@ -97,7 +97,7 @@ func TestDeepSeekEmbed证书失败只请求一次(t *testing.T) {
 	}
 	server.StartTLS()
 	defer server.Close()
-	client, err := providers.NewDeepSeekWithOptions(llm.WithAPIKey("test"), llm.WithBaseURL(server.URL))
+	client, err := providers.NewDeepSeekWithOptions(llm.WithAPIKey("test"), llm.WithEmbeddingModel("自建向量模型"), llm.WithBaseURL(server.URL))
 	require.NoError(t, err)
 	_, err = client.Embed(context.Background(), "q")
 	require.Error(t, err)
@@ -166,7 +166,7 @@ func TestDeepSeek连接中断两种可重试判断一致(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := providers.NewDeepSeekWithOptions(llm.WithAPIKey("test"), llm.WithBaseURL(server.URL))
+	client, err := providers.NewDeepSeekWithOptions(llm.WithAPIKey("test"), llm.WithEmbeddingModel("自建向量模型"), llm.WithBaseURL(server.URL))
 	require.NoError(t, err)
 	_, err = client.Embed(context.Background(), "q")
 	require.Error(t, err)

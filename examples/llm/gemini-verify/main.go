@@ -39,7 +39,7 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("gemini-verify", flag.ContinueOnError)
 	live := flags.Bool("live", false, "调用真实 Gemini；默认仅显示计划")
-	model := flags.String("model", "gemini-2.5-flash", "Gemini 模型")
+	model := flags.String("model", "gemini-3.5-flash-lite", "Gemini 模型")
 	repeats := flags.Int("repeats", 2, "每个方法重复次数（1 到 5）")
 	suite := flags.String("suite", "provider", "provider（直接调用 Provider 方法）或 native（AsRunnable 与 Embedding）")
 	embeddingModel := flags.String("embedding-model", "", "独立 Embedding 模型，默认读取 GEMINI_EMBEDDING_MODEL")

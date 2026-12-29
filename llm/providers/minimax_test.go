@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
+	shared "github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/usage"
 	agentllm "github.com/kart-io/goagent/llm"
 )
@@ -109,7 +110,7 @@ func TestMiniMaxDefaults(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, []string{"https://api.minimaxi.com/v1/chat/completions"}, tripper.urls)
-	require.JSONEq(t, `"minimax-m2.7"`, string(tripper.bodies[0]["model"]))
+	require.JSONEq(t, `"`+shared.MiniMaxDefaultModel+`"`, string(tripper.bodies[0]["model"]))
 	require.True(t, p.HasCapability(agentllm.CapabilityVision))
 	require.True(t, p.HasCapability(agentllm.CapabilityToolStreaming))
 }
@@ -271,4 +272,18 @@ func TestMiniMaxSplitStreamKeepsThinkingOutOfContent(t *testing.T) {
 	require.Equal(t, "1+1等于2。", deltas.String())
 	require.NotContains(t, terminal.Content, "<think>")
 	require.Equal(t, "We need answer in one Chinese sentence.", terminal.ReasoningContent)
+}
+
+// 只有 M3 接受 thinking: disabled；M3.1 与 M4 收到它会报 2013。
+func TestMiniMaxDisablesThinkingOnlyOnM3(t *testing.T) {
+	for model, want := range map[string]bool{"MiniMax-M3": true, "MiniMax-M3-highspeed": true, "MiniMax-M3.1-Flash": false, "MiniMax-M4": false, "MiniMax-M4-Highspeed": false, "minimax-m2.7": false} {
+		t.Run(model, func(t *testing.T) {
+			p, tripper := newCapturedMiniMax(t, agentllm.WithModel(model))
+			sendStream(t, p, noneRequest())
+			require.Len(t, tripper.bodies, 1)
+			_, sent := tripper.bodies[0]["thinking"]
+			require.Equal(t, want, sent)
+			require.NotContains(t, tripper.bodies[0], "reasoning_effort")
+		})
+	}
 }

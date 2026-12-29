@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -98,6 +99,10 @@ var openAICompatibleCapabilities = []agentllm.Capability{
 	agentllm.CapabilityToolCalling,
 }
 
+// unlimitedEmptyMessages 取消 SDK 对连续非数据行的上限（默认 300）：服务排队时会一直发送保活注释，
+// 等待多久由 StreamIdleTimeout 与 StreamTimeout 决定。
+const unlimitedEmptyMessages = math.MaxUint32
+
 func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOption) (*OpenAIProvider, error) {
 	base := common.NewBaseProvider(opts...)
 	base.ApplyProviderDefaults(spec.provider, spec.defaultBaseURL, spec.defaultModel, spec.envBaseURL, spec.envModel)
@@ -133,6 +138,7 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 		doer = reasoningSplitDoer{next: doer}
 	}
 	clientConfig.HTTPClient = omittedFieldsDoer{next: doer}
+	clientConfig.EmptyMessagesLimit = unlimitedEmptyMessages
 
 	return &OpenAIProvider{
 		providerCore:            providerCore{base: base, caps: common.NewProviderCapabilities(spec.capabilities...)},

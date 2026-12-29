@@ -23,8 +23,8 @@ func TestOpenAICompatiblePresetsDefaults(t *testing.T) {
 		baseURL  string
 		model    string
 	}{
-		{"kimi", NewKimiWithOptions, shared.ProviderKimi, shared.KimiBaseURL, "moonshot-v1-8k"},
-		{"siliconflow", NewSiliconFlowWithOptions, shared.ProviderSiliconFlow, shared.SiliconFlowBaseURL, "Qwen/Qwen2-7B-Instruct"},
+		{"kimi", NewKimiWithOptions, shared.ProviderKimi, shared.KimiBaseURL, shared.KimiDefaultModel},
+		{"siliconflow", NewSiliconFlowWithOptions, shared.ProviderSiliconFlow, shared.SiliconFlowBaseURL, shared.SiliconFlowDefaultModel},
 		{"ollama", NewOllamaWithOptions, shared.ProviderOllama, shared.OllamaBaseURL, "llama2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

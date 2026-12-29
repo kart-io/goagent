@@ -141,8 +141,11 @@ func TestProviderWireExplicitZero(t *testing.T) {
 		response string
 		nested   string
 	}{
-		"DeepSeek":    {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewDeepSeekWithOptions(o...) }, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
-		"Kimi":        {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewKimiWithOptions(o...) }, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
+		"DeepSeek": {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewDeepSeekWithOptions(o...) }, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
+		// 默认的 kimi-k3 系列采样参数固定、不发温度，这里用接受温度的型号。
+		"Kimi": {func(o ...llm.ClientOption) (llm.Client, error) {
+			return providers.NewKimiWithOptions(append(o, llm.WithModel("kimi-k2.6"))...)
+		}, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
 		"SiliconFlow": {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewSiliconFlowWithOptions(o...) }, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
 		"Ollama":      {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewOllamaWithOptions(o...) }, `{"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}`, ""},
 		"Gemini":      {func(o ...llm.ClientOption) (llm.Client, error) { return providers.NewGeminiWithOptions(o...) }, `{"candidates":[{"content":{"role":"model","parts":[{"text":"好"}]},"finishReason":"STOP"}]}`, "generationConfig"},

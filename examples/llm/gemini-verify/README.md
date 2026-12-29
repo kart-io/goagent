@@ -10,7 +10,7 @@ go run ./examples/llm/gemini-verify
 
 # 五个方法各运行两次；结果文件必须不存在。
 go run ./examples/llm/gemini-verify -live \
-  -model gemini-2.5-flash -repeats 2 \
+  -model gemini-3.5-flash-lite -repeats 2 \
   -out /tmp/gemini-provider-results.json
 ```
 
@@ -34,7 +34,7 @@ go run ./examples/llm/gemini-verify -live \
 
 ```sh
 go run ./examples/llm/gemini-verify -live -suite native \
-  -model gemini-2.5-flash -embedding-model gemini-embedding-001 \
+  -model gemini-3.5-flash-lite -embedding-model gemini-embedding-001 \
   -repeats 2 -out /tmp/gemini-native-support.json
 ```
 
@@ -46,7 +46,7 @@ Embedding 独立配置优先级为 `llm.WithEmbeddingModel` / `LLMOptions.Embedd
 
 ```go
 client, err := providers.NewGeminiWithOptions(
-    llm.WithModel("gemini-2.5-flash"),
+    llm.WithModel("gemini-3.5-flash-lite"),
     llm.WithEmbeddingModel("gemini-embedding-001"),
 )
 if err != nil { return err }

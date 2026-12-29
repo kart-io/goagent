@@ -17,7 +17,9 @@ import (
 
 // NewMiniMaxWithOptions creates a MiniMax client over the OpenAI-compatible
 // protocol, with vision and native tool streaming. Effort "none" disables
-// thinking on M3 models and is ignored on M2.x, which lack the switch.
+// thinking on M3 models and is ignored on the others: M2.x lacks the switch and
+// M3.1 and M4 reject it. M3.1 and M4 also fix the sampling parameters, so
+// temperature and top_p are not sent to them.
 // Requests with images send max_completion_tokens (the only limit the vision
 // endpoint reads); text-only requests still send max_tokens. Every chat request
 // sets reasoning_split, so thinking arrives as ReasoningContent rather than as
@@ -51,8 +53,10 @@ func NewMiniMaxWithOptions(opts ...agentllm.ClientOption) (*OpenAIProvider, erro
 // minimaxQuotaMarkers 是 MiniMax 套餐用量上限的错误消息片段（错误码 2056）。
 var minimaxQuotaMarkers = []string{"用量上限", "(2056)"}
 
+// isMiniMaxM3 只认 M3 本身及其 -highspeed 之类的变体：M3.1 与 M4 拒绝 thinking: disabled（错误码 2013）。
 func isMiniMaxM3(model string) bool {
-	return strings.Contains(strings.ToLower(model), "m3")
+	_, rest, ok := strings.Cut(strings.ToLower(model), "m3")
+	return ok && (rest == "" || rest[0] == '-')
 }
 
 type thinkingDisabledKey struct{}

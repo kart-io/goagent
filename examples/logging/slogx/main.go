@@ -71,7 +71,7 @@ func run(ctx context.Context, logs io.Writer, apiKey string) (string, error) {
 
 func newClient(apiKey string) (llm.Client, error) {
 	if apiKey != "" {
-		return providers.NewDeepSeekWithOptions(llm.WithAPIKey(apiKey), llm.WithModel("deepseek-chat"), llm.WithMaxTokens(300), llm.WithTimeout(60*time.Second))
+		return providers.NewDeepSeekWithOptions(llm.WithAPIKey(apiKey), llm.WithModel("deepseek-flash"), llm.WithMaxTokens(2000), llm.WithTimeout(60*time.Second))
 	}
 	return mocks.NewScriptedClient(
 		mocks.ToolCallReply("查询订单", mocks.ToolCall("call-1", "lookup_order", `{"order_id":"A1001"}`)),

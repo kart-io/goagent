@@ -99,7 +99,7 @@ func TestDeepSeekEmbedRetriesClientTimeout(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
-	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL), agentllm.WithTimeout(50*time.Millisecond), agentllm.WithEmbeddingRetries(1))
+	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithEmbeddingModel("自建向量模型"), agentllm.WithBaseURL(server.URL), agentllm.WithTimeout(50*time.Millisecond), agentllm.WithEmbeddingRetries(1))
 	require.NoError(t, err)
 	_, err = client.Embed(context.Background(), "你好")
 	require.Error(t, err)
@@ -215,7 +215,7 @@ func TestEmptyEmbeddingIsRejected(t *testing.T) {
 		require.NoError(t, err)
 		_, err = openaiClient.EmbedBatch(context.Background(), []string{"一", "二"})
 		require.Error(t, err, vector)
-		deepseekClient, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL))
+		deepseekClient, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithEmbeddingModel("自建向量模型"), agentllm.WithBaseURL(server.URL))
 		require.NoError(t, err)
 		_, err = deepseekClient.Embed(context.Background(), "一")
 		require.Error(t, err, vector)
@@ -229,7 +229,7 @@ func TestDeepSeekEmbedTrimsBaseURLSlash(t *testing.T) {
 		_, _ = io.WriteString(w, `{"data":[{"embedding":[1]}]}`)
 	}))
 	defer server.Close()
-	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL(server.URL+"/v1/"))
+	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithEmbeddingModel("自建向量模型"), agentllm.WithBaseURL(server.URL+"/v1/"))
 	require.NoError(t, err)
 	_, err = client.Embed(context.Background(), "一")
 	require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestDeepSeekBareClientTimeoutIsRetryable(t *testing.T) {
 
 func TestDeepSeekEmbedCallerDeadlineIsNotRetried(t *testing.T) {
 	tripper := &deadlineTripper{}
-	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithBaseURL("http://127.0.0.1:1"), agentllm.WithEmbeddingRetries(3), agentllm.WithHTTPClient(&http.Client{Transport: tripper}))
+	client, err := NewDeepSeekWithOptions(agentllm.WithAPIKey("k"), agentllm.WithEmbeddingModel("自建向量模型"), agentllm.WithBaseURL("http://127.0.0.1:1"), agentllm.WithEmbeddingRetries(3), agentllm.WithHTTPClient(&http.Client{Transport: tripper}))
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
