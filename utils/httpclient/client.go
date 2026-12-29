@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -332,7 +333,17 @@ var idempotentMethods = map[string]bool{
 // retryIdempotentOnError 取代 resty 的默认判断：只在网络错误时重试幂等方法。
 // resty 对请求前中间件与限流的错误不返回响应，这里随之不重试，与默认行为一致。
 func retryIdempotentOnError(resp *resty.Response, err error) bool {
-	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method]
+	return err != nil && resp != nil && resp.Request != nil && idempotentMethods[resp.Request.Method] &&
+		canReplayBody(resp.Request)
+}
+
+// canReplayBody 判断重试能否再次发出完整正文。resty 不缓冲 io.Reader，首次发送后它已读完，重试会用空正文覆盖远端；
+// multipart 的文件字段同样来自 Reader，而 resty 不暴露这些字段，因此整类不重试。
+func canReplayBody(req *resty.Request) bool {
+	if _, ok := req.Body.(io.Reader); ok && req.Body != http.NoBody {
+		return false
+	}
+	return req.RawRequest == nil || !strings.HasPrefix(req.RawRequest.Header.Get("Content-Type"), "multipart/")
 }
 
 // pooledTransport 包装缓存中的 *http.Transport：resty 的 SetTLSClientConfig、SetProxy 等会就地修改
