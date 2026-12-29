@@ -123,3 +123,19 @@ func TestGoogleReportsBlockedPrompt(t *testing.T) {
 		}
 	}
 }
+
+// 空的 data URI 或空串解码后没有内容，不能当作成功的图片交给调用方。
+func TestGenerateRejectsEmptyImage(t *testing.T) {
+	for provider, reply := range map[string]string{
+		"minimax": `{"data":{"image_base64":["aGk=",""]},"base_resp":{"status_code":0}}`,
+		"openai":  `{"data":[{"b64_json":"data:image/png;base64,"}]}`,
+		"google":  `{"candidates":[{"content":{"parts":[{"inlineData":{"data":"data:image/png;base64,"}}]}}]}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) }))
+		images, err := Generate(context.Background(), provider, Config{APIBase: srv.URL, APIKey: "k"}, Request{Prompt: "一只猫"})
+		srv.Close()
+		if err == nil {
+			t.Errorf("%s: images=%q err=nil", provider, images)
+		}
+	}
+}

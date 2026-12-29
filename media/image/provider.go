@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -113,11 +114,16 @@ func TruncateError(b []byte) string {
 	return s
 }
 
-// DecodeBase64Image decodes raw base64 or data-URI encoded image payloads.
+// DecodeBase64Image decodes raw base64 or data-URI encoded image payloads. A
+// payload that decodes to zero bytes is an error.
 func DecodeBase64Image(encoded string) ([]byte, error) {
 	raw := strings.TrimSpace(encoded)
 	if idx := strings.Index(raw, ","); idx >= 0 && strings.HasPrefix(raw, "data:") {
 		raw = raw[idx+1:]
 	}
-	return base64.StdEncoding.DecodeString(raw)
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err == nil && len(decoded) == 0 {
+		return nil, errors.New("图片数据为空")
+	}
+	return decoded, err
 }
