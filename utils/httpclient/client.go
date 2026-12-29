@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -277,11 +278,17 @@ func (c *Client) SetHeader(key, value string) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resty.SetHeader(key, value)
+	c.recordHeader(key, value)
+	return c
+}
+
+// recordHeader 记录默认请求头；头名不区分大小写，先删去只有大小写不同的旧条目，否则按 Config() 重建时取值不定。
+func (c *Client) recordHeader(key, value string) {
 	if c.config.Headers == nil {
 		c.config.Headers = make(map[string]string)
 	}
+	maps.DeleteFunc(c.config.Headers, func(k, _ string) bool { return strings.EqualFold(k, key) })
 	c.config.Headers[key] = value
-	return c
 }
 
 // SetHeaders 批量设置默认请求头
@@ -289,11 +296,8 @@ func (c *Client) SetHeaders(headers map[string]string) *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resty.SetHeaders(headers)
-	if c.config.Headers == nil {
-		c.config.Headers = make(map[string]string)
-	}
 	for k, v := range headers {
-		c.config.Headers[k] = v
+		c.recordHeader(k, v)
 	}
 	return c
 }
