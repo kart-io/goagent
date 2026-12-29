@@ -106,7 +106,8 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 }
 
 // Node finalization is local: drain until close to detect late errors and
-// duplicate final chunks before scheduling downstream work.
+// duplicate final chunks before scheduling downstream work. A clean final chunk
+// is returned even if ctx has ended; the caller decides how to handle that.
 func consumeNode[I, O any](ctx context.Context, node core.Runnable[I, O], state I, emit func(core.StreamChunk[O]) error) (result O, err error) {
 	nodeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -128,13 +129,25 @@ func consumeNode[I, O any](ctx context.Context, node core.Runnable[I, O], state 
 	for {
 		select {
 		case <-nodeCtx.Done():
+			// 节点可能已经完成、副作用已生效：取尽剩余块，只有不多不少一个最终块且无错误时才返回结果。
+			for chunk := range chunks {
+				if chunk.Error != nil || finished {
+					return result, nodeCtx.Err()
+				}
+				if chunk.Done {
+					result, finished = chunk.Data, true
+				}
+			}
+			if finished {
+				return result, nil
+			}
 			return result, nodeCtx.Err()
 		case chunk, ok := <-chunks:
 			if !ok {
-				if err := nodeCtx.Err(); err != nil {
-					return result, err
-				}
 				if !finished {
+					if err := nodeCtx.Err(); err != nil {
+						return result, err
+					}
 					return result, io.ErrUnexpectedEOF
 				}
 				return result, nil

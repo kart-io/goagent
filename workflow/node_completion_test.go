@@ -9,6 +9,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/workflow"
 )
@@ -84,4 +85,78 @@ func TestRerunAfterAnsweredInterruptStillConsumesNodeAttempt(t *testing.T) {
 	_, err = d.Run(answered, "退款单二", "", "")
 	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, 1, runs)
+}
+
+func TestDurableRunnableNodeKeepsResultWhenCanceledAfterCompletion(t *testing.T) {
+	for range 50 {
+		ctx, cancel := context.WithCancel(context.Background())
+		effects := 0
+		g := workflow.NewGraph[string]()
+		require.NoError(t, g.AddRunnable("pay", core.NewRunnableFunc(func(_ context.Context, s string) (string, error) {
+			effects++
+			cancel()
+			return s + "已付款", nil
+		})))
+		require.NoError(t, g.AddEdge(constants.WorkflowStart, "pay"))
+		require.NoError(t, g.AddEdge("pay", constants.WorkflowEnd))
+		d, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
+		require.NoError(t, err)
+		_, err = d.Run(ctx, "付款单", "订单", "")
+		require.ErrorIs(t, err, context.Canceled)
+		snap, err := d.Run(context.Background(), "付款单", "订单", "")
+		require.NoError(t, err)
+		require.Equal(t, "订单已付款", snap.State)
+		require.Equal(t, 1, effects, "已完成的节点不应重跑")
+	}
+}
+
+func TestGraphStopsAfterRunnableNodeCompletedThenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	next := false
+	g := workflow.NewGraph[string]()
+	require.NoError(t, g.AddRunnable("pay", core.NewRunnableFunc(func(_ context.Context, s string) (string, error) { cancel(); return s, nil })))
+	require.NoError(t, g.AddNode("ship", func(_ context.Context, s string) (string, error) { next = true; return s, nil }))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "pay"))
+	require.NoError(t, g.AddEdge("pay", "ship"))
+	require.NoError(t, g.AddEdge("ship", constants.WorkflowEnd))
+	r, err := g.Compile(context.Background())
+	require.NoError(t, err)
+	_, err = r.Invoke(ctx, "订单")
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, next)
+}
+
+// lateErrorNode 在给出最终块后取消调用方，再报告迟到错误。
+type lateErrorNode struct {
+	core.Runnable[string, string]
+	cancel context.CancelFunc
+}
+
+func (n lateErrorNode) Stream(context.Context, string) (<-chan core.StreamChunk[string], error) {
+	out := make(chan core.StreamChunk[string])
+	go func() {
+		defer close(out)
+		out <- core.StreamChunk[string]{Done: true, Data: "已付款"}
+		n.cancel()
+		out <- core.StreamChunk[string]{Error: errors.New("收尾失败")}
+	}()
+	return out, nil
+}
+
+func TestDurableRunnableNodeLateErrorAfterCancelIsNotSaved(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := workflow.NewGraph[string]()
+	require.NoError(t, g.AddRunnable("pay", lateErrorNode{cancel: cancel}))
+	require.NoError(t, g.AddEdge(constants.WorkflowStart, "pay"))
+	require.NoError(t, g.AddEdge("pay", constants.WorkflowEnd))
+	d, err := g.CompileDurable(context.Background(), workflow.DurableConfig{Store: newStore(t), Version: "v1"})
+	require.NoError(t, err)
+	_, err = d.Run(ctx, "付款单", "订单", "")
+	require.Error(t, err)
+	snap, err := d.Snapshot(context.Background(), "付款单")
+	require.NoError(t, err)
+	require.Zero(t, snap.Steps)
+	require.Equal(t, "订单", snap.State)
 }

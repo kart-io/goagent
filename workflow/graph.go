@@ -75,7 +75,10 @@ func (g *Graph[T]) AddNode(name string, run Node[T]) error {
 }
 
 // AddRunnable registers an existing node. Its intermediate events are forwarded
-// and only its successful final state advances the graph.
+// and only its successful final state advances the graph. A durable graph records
+// that state even if the caller cancels right after the node completes, except
+// for nodes backed by core.StreamRunnable (including those built by Adapt),
+// which drop their own result once ctx ends and therefore rerun on recovery.
 func (g *Graph[T]) AddRunnable(name string, run core.Runnable[T, T]) error {
 	if isNil(run) {
 		return agentErrors.Newf(agentErrors.KindInvalidConfig, "node %q has no runnable", name)
