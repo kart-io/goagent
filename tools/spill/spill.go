@@ -255,7 +255,8 @@ var randomID = func() (string, error) {
 }
 
 // Prune removes spill files whose modification time is more than olderThan
-// ago.
+// ago. Files removed by someone else in the meantime are skipped, so several
+// processes may prune a shared directory at the same time.
 func (s *Store) Prune(olderThan time.Duration) error {
 	// wallclock: 按文件 mtime 清理过期落盘文件。
 	cutoff := time.Now().Add(-olderThan)
@@ -266,18 +267,29 @@ func (s *Store) Prune(olderThan time.Duration) error {
 	}
 	defer func() { _ = root.Close() }()
 	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+		if err != nil {
+			return ignoreRemoved(p, err)
+		}
+		if d.IsDir() {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
-			return err
+			return ignoreRemoved(p, err)
 		}
 		if info.ModTime().Before(cutoff) {
-			return root.Remove(p)
+			return ignoreRemoved(p, root.Remove(p))
 		}
 		return nil
 	})
+}
+
+// ignoreRemoved 忽略遍历期间条目被并发删除的错误；落盘目录自身（"."）消失仍要报告。
+func ignoreRemoved(p string, err error) error {
+	if p != "." && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // ReadTool returns the read_spill tool, which reads only spill files written

@@ -2,10 +2,12 @@ package spill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,4 +163,30 @@ func TestPruneStaysInsideDir(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Stat(target)
 	require.NoError(t, err, "目录外的文件不能被删")
+}
+
+// 多个实例共用落盘目录并各自清理时，文件已被别人删掉即达到目的，不应中止本轮。
+func TestConcurrentPrune(t *testing.T) {
+	old := time.Now().Add(-time.Hour)
+	for range 20 {
+		s, err := New(t.TempDir(), 10)
+		require.NoError(t, err)
+		dir := filepath.Join(s.Dir(), "v1.x")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		for i := range 200 {
+			f := filepath.Join(dir, fmt.Sprintf("查询-%d.txt", i))
+			require.NoError(t, os.WriteFile(f, nil, 0o600))
+			require.NoError(t, os.Chtimes(f, old, old))
+		}
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() { errs[i] = s.Prune(time.Minute) })
+		}
+		wg.Wait()
+		require.NoError(t, errors.Join(errs...))
+		left, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, left)
+	}
 }
