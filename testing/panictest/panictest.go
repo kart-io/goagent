@@ -32,7 +32,8 @@ func Run(t *testing.T, fn func(t *testing.T)) {
 	cmd.Env = append(os.Environ(), childEnv+"="+t.Name())
 	out, err := CombinedOutput(cmd, ChildTimeout(t, defaultChildTimeout))
 	text := string(out)
-	if err != nil || strings.Contains(text, "panic:") || !strings.Contains(text, survivedMarker) {
+	// 未恢复的 panic 必然让子进程以非零码退出；输出里的 "panic:" 也可能来自已恢复后的日志，不能据此判断。
+	if err != nil || !strings.Contains(text, survivedMarker) {
 		t.Fatalf("子进程未正常存活：%v\n%s", err, text)
 	}
 }
