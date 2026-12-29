@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -249,9 +250,10 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	}
 
 	// 解析超时并应用到 context
-	if timeoutSec, ok := toolargs.Float64(input.Args[shared.FieldTimeout]); ok && timeoutSec > 0 {
+	// 超过 time.Duration 上限的值换算会溢出为负，此时只受工具自身超时约束。
+	if timeoutSec, ok := toolargs.Float64(input.Args[shared.FieldTimeout]); ok && timeoutSec > 0 && timeoutSec < math.MaxInt64/float64(time.Second) {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec*float64(time.Second)))
 		defer cancel()
 	}
 

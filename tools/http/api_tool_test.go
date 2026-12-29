@@ -721,3 +721,16 @@ func TestAPITool_RejectsNonStringHeaderValues(t *testing.T) {
 	require.Zero(t, requests)
 	require.NoError(t, schema.Validate(map[string]any{"url": "/orders", "headers": map[string]any{"X-Account": "12345678"}}))
 }
+
+// 小数秒不能截成 0，超出 time.Duration 的值不能溢出成负数，两者都会让请求立即超时。
+func TestAPITool_TimeoutArgumentConversion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	for _, timeout := range []float64{0.9, 1e10, 1e300} {
+		out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"url": "/orders", "timeout": timeout}})
+		if assert.NoError(t, err, "%v", timeout) {
+			assert.True(t, out.Success)
+		}
+	}
+}
