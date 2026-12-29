@@ -1,4 +1,4 @@
-// Package yaml 是 goagent 统一的 YAML 编解码入口，按 YAML 1.2 解析，经 JSON 共用 json 标签与编解码规则。
+// Package yaml 是 goagent 统一的 YAML 编解码入口，按 YAML 1.2 解析（前导零整数例外，见 Unmarshal），经 JSON 共用 json 标签与编解码规则。
 package yaml
 
 import (
@@ -47,6 +47,7 @@ func Marshal(v any, opts ...json.Option) ([]byte, error) {
 
 // Unmarshal 把 data 转为 JSON 后按 json 标签解码到 v，opts 作用于 JSON 阶段（配置文件传 json.Strict）。
 // 只有 true、false 是布尔值，y、no、on 等仍是字符串；只接受一个文档，空文档视为未配置并保留 v 的原值。
+// 与 Kubernetes 一致，前导零整数按 YAML 1.1 八进制读取（0755 是 493，0o755 相同），十进制请去掉前导零。
 // !!binary 解码为文本，内容不是 UTF-8 时报错；[]byte 字段与 JSON 一样直接写 base64 字符串，不要加 !!binary。
 func Unmarshal(data []byte, v any, opts ...json.Option) error {
 	doc, err := yamlToJSON(data)

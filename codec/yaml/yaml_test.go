@@ -176,3 +176,10 @@ func TestMarshalQuotesSexagesimalStrings(t *testing.T) {
 	require.NoError(t, Unmarshal(data, &out))
 	require.Equal(t, in, out)
 }
+
+// 与底层库和 Kubernetes 一致，前导零整数按 YAML 1.1 八进制读取，文件权限 mode: 0755 得到 493。
+func TestUnmarshalReadsLeadingZeroAsOctal(t *testing.T) {
+	var v map[string]int
+	require.NoError(t, Unmarshal([]byte("a: 0755\nb: 0o755\nc: 0800\n"), &v))
+	require.Equal(t, map[string]int{"a": 493, "b": 493, "c": 800}, v)
+}
