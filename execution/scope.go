@@ -105,35 +105,40 @@ func NewScope(config Config) (*Scope, error) {
 			errs = append(errs, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 绑定日志时必须使用持久预算（请改用 budget.NewDurable）"))
 		}
 	}
+	if config.Clock == nil {
+		config.Clock = interfaces.SystemClock()
+	}
+	created := config.Budget
+	if config.Budget == nil && config.BudgetConfig != nil {
+		var err error
+		if created, err = newBudget(config); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if err := joinValidationErrors(errs); err != nil {
 		return nil, err
 	}
+	config.Budget = created
 	config.Principal = config.Principal.Clone()
 	config.Authority = config.Authority.Clone()
 	if config.SessionID == "" {
 		config.SessionID = config.RunID
 	}
-	if config.Clock == nil {
-		config.Clock = interfaces.SystemClock()
-	}
-	if config.Budget == nil && config.BudgetConfig != nil {
-		bcfg := *config.BudgetConfig
-		if bcfg.RootKey == "" {
-			bcfg.RootKey = config.RunID
-		} else if bcfg.RootKey != config.RunID {
-			return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID")
-		}
-		var err error
-		if config.Journal != nil {
-			config.Budget, err = budget.NewDurable(bcfg, config.Journal, budget.WithClock(config.Clock))
-		} else {
-			config.Budget, err = budget.New(bcfg, budget.WithClock(config.Clock))
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
 	return &Scope{config: config, valid: true}, nil
+}
+
+// newBudget 由 BudgetConfig 创建控制器，不访问存储。
+func newBudget(config Config) (*budget.Controller, error) {
+	bcfg := *config.BudgetConfig
+	if bcfg.RootKey == "" {
+		bcfg.RootKey = config.RunID
+	} else if bcfg.RootKey != config.RunID {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "execution: 预算 RootKey 必须等于 RunID")
+	}
+	if config.Journal != nil {
+		return budget.NewDurable(bcfg, config.Journal, budget.WithClock(config.Clock))
+	}
+	return budget.New(bcfg, budget.WithClock(config.Clock))
 }
 
 // Clock returns the scope's instance-level clock.
