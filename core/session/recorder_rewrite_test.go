@@ -67,3 +67,15 @@ func TestSyncAfterMidHistoryRewrite(t *testing.T) {
 		})
 	}
 }
+
+// 日志里的提示词经过 JSON 编码；未改动的提示词不应因含非法 UTF-8 而每轮重复记录。
+func TestSyncSystemInvalidUTF8IsRecordedOnce(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	for range 3 {
+		r, _, err := OpenRecorder(ctx, s, "s")
+		require.NoError(t, err)
+		require.NoError(t, r.SyncSystem(ctx, "你是助手\xe4\xb8"))
+		require.EqualValues(t, 1, r.Seq())
+	}
+}

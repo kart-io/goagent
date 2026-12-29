@@ -130,10 +130,11 @@ func (r *Recorder) Append(ctx context.Context, events ...Event) ([]Event, error)
 // SyncSystem records the system prompt when it differs from the last recorded
 // one.
 func (r *Recorder) SyncSystem(ctx context.Context, system string) error {
-	if system == r.system {
+	msg := llm.SystemMessage(system)
+	if sameMessage(llm.SystemMessage(r.system), msg) {
 		return nil
 	}
-	ev, err := NewEvent(constants.SessionEventSystemMessage, MessageData{Message: llm.SystemMessage(system)})
+	ev, err := NewEvent(constants.SessionEventSystemMessage, MessageData{Message: msg})
 	if err != nil {
 		return err
 	}
