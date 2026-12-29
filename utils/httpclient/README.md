@@ -66,7 +66,7 @@ cfg := client.Config() // 配置副本，修改它不影响客户端
 
 ## 日志脱敏
 
-resty 日志写到 stderr。重试警告与 Debug 日志中的 URL 经 `errors.RedactURL`/`RedactURLError` 去掉 userinfo、query 与 fragment；Debug 日志中的 `Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie` 以及名称含 `key`、`token`、`secret` 的头显示为 `[REDACTED]`，实际请求不受影响。
+resty 日志经 `slog.Default()` 输出，附带 `component=httpclient`；重试警告为 Warn 级别，`Config.Debug` 的内容为 Debug 级别，宿主的 slog 需启用该级别才能看到。日志中的 URL 经 `errors.RedactURL`/`RedactURLError` 去掉 userinfo、query 与 fragment，无法解析的 URL 整段显示为 `[REDACTED]`；Debug 日志中的 `Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie` 以及名称含 `key`、`token`、`secret` 的头显示为 `[REDACTED]`，实际请求不受影响。
 
 ## 测试
 

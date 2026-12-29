@@ -214,7 +214,7 @@ func redactRestyArgs(v []interface{}) {
 	for i, arg := range v {
 		switch a := arg.(type) {
 		case error:
-			v[i] = agentErrors.RedactURLError(a)
+			v[i] = redactText(agentErrors.RedactURLError(a).Error())
 		case string:
 			v[i] = redactText(a)
 		}
@@ -222,8 +222,13 @@ func redactRestyArgs(v []interface{}) {
 }
 
 func redactText(s string) string {
+	s = parseFailure.ReplaceAllString(s, `parse "[REDACTED]": invalid URL$1`)
 	return urlToken.ReplaceAllStringFunc(requestLine.ReplaceAllString(s, "$1$2"), agentErrors.RedactURL)
 }
+
+// parseFailure 匹配 url.Parse 的错误。无法解析的 URL 分不清哪部分是密码，内层原因还会引用它（invalid port ":密码"），
+// 因此整段替换。resty 的包装错误没有 Unwrap，只能按文本处理；末尾的 ", Attempt N" 由 resty 追加，须保留。
+var parseFailure = regexp.MustCompile(`(?m)parse (?:Location header )?"(?:[^"\\]|\\.)*": .*?(?:(, Attempt \d+)?$)`)
 
 // requestLine 匹配 resty 调试日志的请求行 "GET  /v1?key=x  HTTP/1.1"。query 原文可含引号、尖括号和空格，
 // 不能靠字符集判断结尾，须整段删到协议版本之前。
