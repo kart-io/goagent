@@ -378,6 +378,7 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 				req.SetMeta(PrincipalMetaKey, principal)
 			}
 			result, err = client.CancelTask(ctx, req)
+			err = callFailure(ctx, err)
 		case constants.A2AActionBySend:
 			if len(args.Input) == 0 {
 				return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "A2A 发送需要 input")
@@ -414,7 +415,8 @@ func Tool(client *a2aclient.Client, name, description string, opts ...Option) (i
 					req.SetMeta(PrincipalMetaKey, principal)
 					msg.SetMeta(PrincipalMetaKey, principal)
 				}
-				return client.SendMessage(ctx, req)
+				result, err := client.SendMessage(ctx, req)
+				return result, callFailure(ctx, err)
 			}
 			if durableSend {
 				result, err = sendDurable(ctx, send, messageID, contextID, a2a.TaskID(args.TaskID), args.Input)
@@ -474,7 +476,7 @@ func sendDurable(ctx context.Context, send sendFunc, messageID, contextID string
 			return json.Marshal(result)
 		})
 		if err != nil {
-			return nil, err
+			return nil, innerFailure(err)
 		}
 		var task struct {
 			ID        a2a.TaskID     `json:"id"`
