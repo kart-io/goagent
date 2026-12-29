@@ -65,18 +65,39 @@ func isolateMember(ctx context.Context, name string, policy IsolationPolicy, del
 		}
 	}
 
+	revoke := policy.RevokeGrants
+	if revoke != nil && !appendChain {
+		revoke = func(ctx context.Context) error {
+			ctx, err := delegateAuthority(ctx, name)
+			if err != nil {
+				return err
+			}
+			return policy.RevokeGrants(ctx)
+		}
+	}
 	memberCtx := childCtx
 	var envCleanup func(context.Context) error
 	if policy.IsolateEnv != nil {
 		childCtx, envCleanup, err = policy.IsolateEnv(memberCtx)
 		if err != nil {
 			// IsolateEnv 可能在失败前已创建授权或环境；它返回的 ctx 此时不可用。
-			return nil, nil, errors.Join(err, releaseIsolation(memberCtx, policy.RevokeGrants, envCleanup))
+			return nil, nil, errors.Join(err, releaseIsolation(memberCtx, revoke, envCleanup))
 		}
 	}
 	return childCtx, func(context.Context) error {
-		return releaseIsolation(childCtx, policy.RevokeGrants, envCleanup)
+		return releaseIsolation(childCtx, revoke, envCleanup)
 	}, nil
+}
+
+// delegateAuthority 把 name 追加到委托链，权限范围不变。叠加隔离时执行 ctx 的委托链由内层追加，
+// 外层吊销授权须自行补上，否则会撤销父 Agent 与兄弟节点的授权。
+func delegateAuthority(ctx context.Context, name string) (context.Context, error) {
+	principal, ok := interfaces.PrincipalFrom(ctx)
+	if !ok || !principal.Valid() {
+		return ctx, nil
+	}
+	scope, _ := interfaces.AuthorityScopeFrom(ctx)
+	return interfaces.BindAuthority(ctx, principal.Delegate(name), scope)
 }
 
 // releaseIsolation 先吊销授权再拆除环境。两步各有时限，前一步超时、出错或 panic 都不影响后一步。

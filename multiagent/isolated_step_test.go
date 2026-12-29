@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
 )
 
@@ -404,4 +406,57 @@ func TestIsolatedStepDurableWaitWithCleanupError(t *testing.T) {
 	snap, err := d.Run(e.ctx(), e.id, seen{}, "")
 	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, snap.Interrupts, 1, "清理恢复后用同一运行 ID 重跑即可回到暂停")
+}
+
+// toolGrant 是按工具名匹配的会话授权。
+type toolGrant struct{ tool string }
+
+func (g toolGrant) Matches(c *tools.Call) bool { return c.Tool == g.tool }
+func (g toolGrant) Describe() string           { return "允许 " + g.tool }
+
+// 叠加的 IsolatedStep 吊销授权时须带上节点名，否则会连同父级与兄弟节点的会话授权一起撤销。
+func TestIsolatedStepStackedRevocationKeepsParentGrants(t *testing.T) {
+	var asked, deployed atomic.Int32
+	pipe := &tools.Pipeline{
+		Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "确认部署"}, Hook: func(_ context.Context, c *tools.Call) (tools.PreDecision, error) {
+			return tools.PreDecision{Kind: tools.PreAsk, Feedback: "确认部署", Grant: toolGrant{c.Tool}}, nil
+		}}},
+		Approver: tools.ApproverFunc(func(context.Context, tools.ApprovalRequest) (tools.ApprovalResult, error) {
+			asked.Add(1)
+			return tools.ApprovalResult{Outcome: tools.ApprovalAllowedSession}, nil
+		}),
+	}
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(countingTool(t, "deploy", "已部署", &deployed)))
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: pipe})
+	require.NoError(t, err)
+
+	var revoked, ran [][]string
+	chain := func(ctx context.Context) []string {
+		p, _ := interfaces.PrincipalFrom(ctx)
+		return p.DelegationChain
+	}
+	node := Step[record]{Name: "analyst", Run: core.NewRunnableFunc(func(ctx context.Context, r record) (record, error) {
+		ran = append(ran, chain(ctx))
+		return r, nil
+	})}
+	step := isolated(t, isolated(t, node, IsolationPolicy{}, nil), IsolationPolicy{RevokeGrants: func(ctx context.Context) error {
+		revoked = append(revoked, chain(ctx))
+		return pipe.RevokeGrants(ctx, "客户会话")
+	}}, nil)
+
+	ctx, err := interfaces.BindAuthority(tools.WithSessionID(context.Background(), "客户会话"), interfaces.Principal{TenantID: "华东", Subject: "张伟"}, interfaces.AuthorityScope{})
+	require.NoError(t, err)
+	deploy := func() {
+		_, err := d.Tools()[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+		require.NoError(t, err)
+	}
+	deploy()
+	g, err := Sequential(workflow.Config{}, step)
+	_, err = invokeGraph(ctx, t, g, err, record{})
+	require.NoError(t, err)
+	deploy()
+	require.Equal(t, [][]string{{"analyst"}}, ran, "委托链不应重复追加")
+	require.Equal(t, [][]string{{"analyst"}}, revoked)
+	require.EqualValues(t, 1, asked.Load(), "父级的会话授权被节点清理撤销")
 }
