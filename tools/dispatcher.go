@@ -379,7 +379,8 @@ func nilTool(tool interfaces.Tool) bool {
 // execution and strict result checking. Caller-owned Args must not be mutated
 // concurrently; the underlying tool receives the original Go value types.
 // Tools implementing interfaces.ValidatableTool must keep Validate pure (no IO
-// or side effects), as validation runs before authorization (G-10).
+// or side effects), as validation runs before authorization (G-10). A call
+// already completed in the journal replays even if Validate now rejects it.
 func (d *Dispatcher) Invoke(ctx context.Context, req ToolRequest) (out *interfaces.ToolOutput, err error) {
 	return d.invoke(ctx, req, func(*core.StreamEvent) error { return nil }, false)
 }
@@ -586,6 +587,16 @@ func validateAndBindInputs(vctx context.Context, ms *state.MechanicalState, entr
 			if err = custom.Validate(vctx, input); err == nil {
 				if err = entry.resolved.Validate(input.Args); err != nil {
 					return nil, nil, err
+				}
+			} else if done, e := completedCall(vctx, input.CallID); e != nil {
+				return nil, nil, e
+			} else if done != nil {
+				// 自定义校验可能依赖工具自己改变过的外部状态（如删除后文件已不存在），不能挡住已完成调用的回放；
+				// 记录本身就是参数错误结果时沿用本次校验错误。
+				if out, _, _, _, e := decodeJournaledOutput(done.Value); e != nil {
+					return nil, nil, e
+				} else if _, isArg := argumentResultMessage(out); !isArg {
+					err = nil
 				}
 			}
 		}

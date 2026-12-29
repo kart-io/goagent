@@ -117,3 +117,53 @@ func TestDispatcherRejectsNumbersThatOnlyPassAfterRounding(t *testing.T) {
 	require.ErrorAs(t, err, &argErr)
 	require.False(t, executed)
 }
+
+type deleteFileTool struct {
+	interfaces.Tool
+	exists *bool
+}
+
+func (d deleteFileTool) Validate(context.Context, *interfaces.ToolInput) error {
+	if !*d.exists {
+		return &ArgumentError{Message: "文件 合同.docx 不存在"}
+	}
+	return nil
+}
+
+func (deleteFileTool) DurableCallPolicy(map[string]any) (durable.OperationPolicy, bool) {
+	return durable.OperationPolicy{MaxAttempts: 1}, true
+}
+
+// 自定义校验可能依赖工具自己改变过的外部状态；已完成的调用回放日志结果，未完成的调用仍被校验拒绝。
+func TestCompletedCallReplaysDespiteCustomValidation(t *testing.T) {
+	for _, recoverArgs := range []bool{false, true} {
+		exists, calls := true, 0
+		d := dispatcherWith(t, DispatchConfig{ReturnArgumentErrors: recoverArgs}, deleteFileTool{NewBaseTool("删除文件", "删除指定文件", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			exists = false
+			calls++
+			return &interfaces.ToolOutput{Success: true, Result: "已删除"}, nil
+		}), &exists})
+		ctx := journalCtx(t)
+		call := func(id string) (*interfaces.ToolOutput, error) {
+			return d.Tools()[0].Invoke(ctx, &interfaces.ToolInput{CallID: id, Args: map[string]any{}})
+		}
+		for range 2 {
+			out, err := call("c1")
+			require.NoError(t, err, "恢复参数错误：%v", recoverArgs)
+			require.Equal(t, "已删除", out.Result)
+		}
+		// 新调用照常被拒；拒绝结果的回放保持参数错误的形状。
+		for range 2 {
+			out, err := call("c2")
+			if !recoverArgs {
+				var argErr *ArgumentError
+				require.ErrorAs(t, err, &argErr)
+				continue
+			}
+			require.NoError(t, err)
+			_, isArg := argumentResultMessage(out)
+			require.True(t, isArg)
+		}
+		require.Equal(t, 1, calls)
+	}
+}

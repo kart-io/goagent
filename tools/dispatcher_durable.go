@@ -45,7 +45,8 @@ func (d *Dispatcher) buildDurablePolicy(ctx context.Context, ms *state.Mechanica
 			policy = *entry.policy
 			explicitPolicy = true
 		}
-		if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil {
+		if p, ok := unwrapToolAs[DurableCallPolicyProvider](entry.tool); ok && argResult == nil && admitted != nil {
+			// admitted 为 nil 是回放已完成的调用：尝试上限沿用记录，不必再按参数求策略。
 			if callPolicy, declared := p.DurableCallPolicy(input.Args); declared {
 				if callPolicy.MaxAttempts < 1 {
 					return durable.OperationPolicy{}, agentErrors.Newf(agentErrors.KindInvalidConfig, "tool attempt policy required")
