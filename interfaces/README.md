@@ -26,7 +26,7 @@ type Tool interface {
 
 | Optional interface | Method | Meaning |
 |---|---|---|
-| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | Custom validation before execution |
+| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | Custom validation before execution; runs only when the call goes through the Dispatcher |
 | `DescribedTool` | `Descriptor() ToolMetadata` | Declares capabilities as data; read with `DescribeTool(tool)`, zero value when not implemented |
 
 Capability fields of `ToolMetadata` include `ReturnArgErrors` (argument errors are returned to the model as results so it can correct them), `ConcurrentSafe` (multiple calls in the same turn may run concurrently), `EmitsEvents`, `Interruptible`, `IntentVersion` and `Timeout`.
@@ -48,7 +48,7 @@ type ToolOutput struct {
     Error             string
     Metadata          map[string]interface{}
     AdditionalContext []string          // appended by Builder to this call's tool message; taints with source:tool-context
-    Labels            map[string]string // reserved, not propagated yet
+    Labels            map[string]string // trust=untrusted taints the run; the Dispatcher sets trust and tool, source comes from the tool
 }
 ```
 

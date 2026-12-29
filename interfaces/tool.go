@@ -237,9 +237,10 @@ type ToolOutput struct {
 	AdditionalContext []string `json:"additional_context,omitempty"`
 
 	// Labels carries data source and trust labels. A result labeled
-	// trust=untrusted taints the run like a tool with UntrustedOutput, and
-	// source names where it came from; the Dispatcher sets both on results of
-	// untrusted tools. A label cannot mark a result trusted.
+	// trust=untrusted taints the run like a tool with UntrustedOutput. The
+	// Dispatcher sets trust and tool (the tool's name) on every such result;
+	// source is set only by the tool itself, to name where the data came from.
+	// A label cannot mark a result trusted.
 	Labels map[string]string `json:"labels,omitempty"`
 }
 

@@ -26,7 +26,7 @@ type Tool interface {
 
 | 可选接口 | 方法 | 含义 |
 |---|---|---|
-| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验 |
+| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前自定义校验，仅经 Dispatcher 调用时执行 |
 | `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力；经 `DescribeTool(tool)` 读取，未实现时为零值 |
 
 `ToolMetadata` 的能力字段包括 `ReturnArgErrors`（参数错误作为结果交还模型改正）、`ConcurrentSafe`（允许同一轮多个调用并发执行）、`EmitsEvents`、`Interruptible`、`IntentVersion` 与 `Timeout`。
@@ -48,7 +48,7 @@ type ToolOutput struct {
     Error             string
     Metadata          map[string]interface{}
     AdditionalContext []string          // Builder 并入该调用的 tool 消息，并打 source:tool-context 污点
-    Labels            map[string]string // 预留，目前不传播
+    Labels            map[string]string // trust=untrusted 会使本次运行带污点；Dispatcher 设置 trust 与 tool，source 由工具自带
 }
 ```
 

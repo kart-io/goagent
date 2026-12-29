@@ -24,7 +24,7 @@ type Tool interface {
 
 | 接口 | 方法 | 作用 |
 |---|---|---|
-| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前的自定义校验 |
+| `ValidatableTool` | `Validate(ctx, *ToolInput) error` | 执行前的自定义校验，仅经 Dispatcher 调用时执行 |
 | `DescribedTool` | `Descriptor() ToolMetadata` | 以数据声明能力，经 `interfaces.DescribeTool` 读取；未实现时为零值 |
 
 `ToolMetadata` 的能力字段：
