@@ -32,6 +32,7 @@ name=""; prev=""
 for a in "$@"; do [ "$prev" = --name ] && name=$a; prev=$a; done
 case "$1" in
 run|create)
+  [ -n "$FAKE_CREATE_FAILS" ] && { echo "Error response from daemon: unknown or invalid runtime name: x" >&2; exit 1; }
   [ -n "$FAKE_IMAGE_MISSING" ] && [ ! -e ` + dir + `/pulled ] && { echo "Error response from daemon: No such image: x" >&2; exit 1; }
   bash -c "sleep ` + createDelay + `; touch $state/$name" </dev/null >/dev/null 2>&1 &
   while [ ! -e "$state/$name" ]; do sleep 0.02; done
@@ -40,17 +41,25 @@ run|create)
 start)
   name=$3
   [ -e "$state/$name" ] || { echo "Error response from daemon: No such container: $name" >&2; exit 1; }
+  # 状态文件内容即 docker inspect 的结果：是否运行、退出码、启动时间。
+  never=0001-01-01T00:00:00Z; now=2026-12-29T08:00:00Z
   case "$FAKE_START" in
-  missing) echo 'Error response from daemon: failed to create task for container: exec: "x": executable file not found in $PATH' >&2; rm -f "$state/$name"; exit 1 ;;
-  denied) echo 'Error response from daemon: failed to create task for container: exec: "/etc/passwd": permission denied' >&2; rm -f "$state/$name"; exit 1 ;;
-  exit7) echo out; rm -f "$state/$name"; exit 7 ;;
-  flood) printf '0123456789%.0s' {1..20}; rm -f "$state/$name"; exit 0 ;;
+  missing) echo 'Error response from daemon: failed to create task for container: exec: "x": executable file not found in $PATH' >&2; echo "false 127 $never" > "$state/$name"; exit 1 ;;
+  denied) echo 'Error response from daemon: failed to create task for container: exec: "/etc/passwd": permission denied' >&2; echo "false 126 $never" > "$state/$name"; exit 1 ;;
+  nonetwork) echo 'Error response from daemon: failed to set up container networking: network x not found' >&2; echo "false 128 $never" > "$state/$name"; exit 1 ;;
+  spoof) echo 'Error response from daemon: failed to create task for container: executable file not found'; echo "false 1 $now" > "$state/$name"; exit 1 ;;
+  detached) echo 'error during connect: EOF' >&2; echo "true 0 $now" > "$state/$name"; exit 1 ;;
+  gone) echo 'Cannot connect to the Docker daemon' >&2; rm -f "$state/$name"; exit 1 ;;
+  exit7) echo out; echo "false 7 $now" > "$state/$name"; exit 7 ;;
+  flood) printf '0123456789%.0s' {1..20}; exit 0 ;;
   *) sleep 30 ;;
   esac ;;
 rm) [ -n "$FAKE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_RM_FAILS" >&2; exit 1; }
   echo "$2" > ` + dir + `/rm_flags; rm -f "$state/$3" ;;
-image) exit 1 ;;
-pull) touch ` + dir + `/pulled ;;
+inspect) for name in "$@"; do :; done; cat "$state/$name" ;;
+image) [ -n "$FAKE_CREATE_FAILS" ] ; exit ;;
+pull) [ -n "$FAKE_PULL_FAILS" ] && { echo "Error response from daemon: pull access denied" >&2; exit 1; }
+  touch ` + dir + `/pulled ;;
 esac
 `
 	docker = filepath.Join(dir, "docker")
@@ -133,6 +142,44 @@ func TestDockerExecutorStartFailureExitCode(t *testing.T) {
 	}
 }
 
+// 退出码取自容器状态：命令写出与守护进程报错相同的文字不影响它，启动失败的输出被截断也仍能识别。
+func TestDockerExecutorExitCodeIgnoresOutput(t *testing.T) {
+	for mode, want := range map[string]int{"spoof": 1, "missing": 127} {
+		t.Run(mode, func(t *testing.T) {
+			docker, _ := fakeDocker(t, "0")
+			t.Setenv("FAKE_START", mode)
+			e := DockerExecutor{Root: t.TempDir(), Image: "fake", Docker: docker, MaxOutputBytes: 90}
+			res, err := e.Run(t.Context(), Command{Argv: []string{"x"}})
+			require.NoError(t, err)
+			require.Equal(t, want, res.ExitCode, string(res.Output))
+		})
+	}
+}
+
+// 命令没有运行、或 docker 客户端中途断开而结果未知时必须返回 error，不能让调用方当成命令以 1 退出。
+func TestDockerExecutorReportsDockerFailure(t *testing.T) {
+	for name, tc := range map[string]struct{ env, value, want string }{
+		"创建失败":   {"FAKE_CREATE_FAILS", "1", "invalid runtime name"},
+		"拉取失败":   {"FAKE_PULL_FAILS", "1", "pull access denied"},
+		"网络不存在":  {"FAKE_START", "nonetwork", "network x not found"},
+		"客户端断开":  {"FAKE_START", "detached", "still running"},
+		"守护进程失联": {"FAKE_START", "gone", "Cannot connect"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			docker, state := fakeDocker(t, "0")
+			t.Setenv(tc.env, tc.value)
+			if tc.env == "FAKE_PULL_FAILS" {
+				t.Setenv("FAKE_IMAGE_MISSING", "1")
+			}
+			e := DockerExecutor{Root: t.TempDir(), Image: "fake", Docker: docker}
+			res, err := e.Run(t.Context(), Command{Argv: []string{"grep", "订单"}})
+			require.ErrorContains(t, err, tc.want)
+			require.NotEmpty(t, res.Output)
+			require.Empty(t, remaining(t, state))
+		})
+	}
+}
+
 // 镜像不在本地时先拉取再创建；拉取随 ctx 取消，不会留下容器。
 func TestDockerExecutorPullsMissingImage(t *testing.T) {
 	docker, state := fakeDocker(t, "0")
@@ -144,7 +191,7 @@ func TestDockerExecutorPullsMissingImage(t *testing.T) {
 	require.Equal(t, 7, res.ExitCode, string(res.Output))
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(docker), "calls"))
 	require.NoError(t, err)
-	require.Equal(t, "create\nimage\npull\ncreate\nstart\nrm\n", string(calls))
+	require.Equal(t, "create\nimage\npull\ncreate\nstart\ninspect\nrm\n", string(calls))
 	require.Empty(t, remaining(t, state))
 }
 
