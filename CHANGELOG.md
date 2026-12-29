@@ -288,6 +288,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`SimpleCache` 并发写入时不超过上限，也不多淘汰**（`cache-r2-03`）；惰性模式读取时也回收到期条目（`cache-r2-04`）。
 - **内存存储的时间戳先后与提交顺序一致**（`store-r2-02`）。
 
+### 破坏性变更（`management` 及其子包）：暂时故障不再误判任务，attention 任务不能绕过核对
+
+行为变化：
+
+- **attention 任务拒绝旧等待点的续跑与审批**（`management-r2-02`）：`ResumeTask`（带等待点）与 `DecideApproval` 返回 `ErrManagementConflict`，已排队的这类命令转为 `conflict`。此前会绕过核对重新执行。
+- **来源会话在分叉停于 attention 时不能删除**（`management-07`）：`DeleteSession` 返回 `ErrManagementConflict`。
+- **归档修订在保存与发布时检查能否构建**（`management-sub-08`）：技能超过 2000 个，或任一级文件名、目录名超过 255 字节，返回 `ErrManagementInvalid`。
+- **保存版本的 HTTP 响应不再带 `Location`**（`management-sub-07`）：该地址从来没有对应的读取接口。
+- **`storetest` 检查更严**（`management-sub-04`）：`RunListConformance` 增加过滤条件、时间边界、可见范围与错误类型检查；`RunInsertConformance` 增加 CAS、Delete 的修订比较与 `ErrManagementNotFound` 检查。
+
+升级须知：
+
+- 已发布且超出上述归档限制的修订，任务启动时由反复重试改为 `implementation_missing` 阻塞；需发布新修订。macOS 上按字符计长的非 ASCII 长文件名原可构建，现在按字节计也会被拒绝。
+- 自定义 `management.Store` 升级后，一致性套件可能出现新的失败，应修正 Store。
+- 持久格式、哈希输入与默认鉴权、审批要求不变。
+
+### 修复（`management` 及其子包）
+
+- **暂时故障改为重试**（`management-04`、`management-05`、`management-r2-05`、`management-02`、`management-sub-r2-03`）：运行开始前读日志、取锁、构建失败，保存结果失败，以及读不到审批记录时会重试，不再把任务判为失败或待核对。
+- **构建不再受 `PersistTimeout` 限制**（`management-06`）。
+- **`Cleanup` 回调 panic 不再覆盖任务结果**（`management-r2-06`）：单独上报。
+- **可以取消恢复命令被阻塞的 attention 任务**（`management-03`）。
+- **未被采纳的图审批回到待决定**（`management-sub-r2-04`、`management-sub-r2-05`）：图的 `ResumeHandler` 或 `WithBeforeApprove` 拒绝后需重新决定，不会自动重放。此前任务卡死或失败。
+- **图任务拒绝一个输入时不再影响其他并行等待点**（`management-sub-05`）。
+- **已接纳的回答不再报成冲突或被重复索要**（`management-sub-03`、`management-sub-r2-06`）：新增 `Service.AcceptedResume` 供协议适配使用。
+- **A2A 取消已接纳而任务未结束时返回当前任务**（`management-sub-r2-08`），不再答不可取消。
+- **旧版 MCP 客户端人工输入轮数超限时返回真实原因**（`management-sub-06`）。
+- **脱敏函数拿到参数的深拷贝**（`management-sub-02`）：原地修改嵌套字段不再改到实际执行的参数。
+- **任务与运行视图**：排队时间计入阻塞后的等待（`management-08`）；不再显示上一次的未决操作（`management-r2-08`）；列表原样返回授权器错误（`management-r2-10`），并跳过列出后被回收的任务（`management-r2-11`）。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
