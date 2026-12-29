@@ -36,7 +36,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 - 运行报错的任务转为 `failed`：`ErrorKind` 为 `execution`；错误链含 `durable.ErrOperationIntentChanged`（版本、插件或宿主工具定义在本轮开始后变了，已完成的操作无法按原意图回放）时为 `intent_changed`，重试同一任务不会成功，只能重新提交。两种情况的原因都经 `Config.Report("run", err)` 交给宿主，任务记录只留 `ErrorKind`。
 - 运行开始前（取会话锁、读结果信封、`Inspect`）遇到暂时故障时不改变任务结果：命令转为 `blocked`（`ErrorKind` 为 `storage_unavailable`），按 `BuildRetryDelay` 重试，同一段持续故障经 `Config.Report("start", err)` 上报一次。权限错误、内容损坏等重试不会好转的错误，以及此前执行尚未核对时的普通构建错误，让任务停在 attention（`ErrorKind` 为 `outcome_unreadable`、`inspection_failed` 或 `start_failed`），原因同样经 `start` 上报；从未执行过的任务遇到确定性取锁错误或普通构建错误仍转为 `failed`。已请求取消的任务不再重试，依赖仍不可用时停在 attention，再次取消即可结束。
 - `Task.Operations` 是历史记录：核对成功、任务之后成功或被取消都不清空，表示最近一次执行后进入 attention 时的未决操作，那次没有可核对的操作时为空；运行开始前就停在 attention 的，保留原列表。
-- 审批等待的 `Wait.Info` 带 `arguments`（工具调用参数），供审批人判断。
+- 审批等待的 `Wait.Info` 默认只带 `intent_hash`、`tool`、`reason` 与策略标识，不含工具调用参数；配置 `NativeFactory.RedactApprovalArgs` 后，才把该函数返回的脱敏结果写入 `arguments`，供审批人判断。
 - 审批必须经 DecideApproval；决定和续跑命令原子持久化，普通 ResumeTask 不能绕过审批。
 - 审批决定没有被运行时采纳（校验拒绝，图的 `ResumeHandler` 或 `WithBeforeApprove` 拒绝）时，续跑命令为 `conflict`/`validation_rejected`，任务仍为 `waiting_approval`，等待点带 `Rejected` 与 `Reason`；审批记录回到 `pending` 并记一条 `reopen` 审计，须重新决定。审批记录暂时读不到不算拒绝：命令转为 `blocked`（`storage_unavailable`）自动重试，原决定继续有效。
 - 输入续跑命令记下提交时等待点的纪元（`Command.WaitEpoch`）。回答被接受后运行再次停在同一等待点（ID 相同）时换新纪元，针对上一轮等待、尚未处理的输入命令判为 `conflict`，不会被新一轮等待消费；回答被校验拒绝时仍是同一轮，纪元不变。
