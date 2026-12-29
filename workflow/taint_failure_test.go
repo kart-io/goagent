@@ -17,14 +17,6 @@ import (
 	"github.com/kart-io/goagent/workflow"
 )
 
-func r2One(t *testing.T, name string, fn workflow.Node[string]) *workflow.Graph[string] {
-	g := workflow.NewGraph[string]()
-	require.NoError(t, g.AddNode(name, fn))
-	require.NoError(t, g.AddEdge(constants.WorkflowStart, name))
-	require.NoError(t, g.AddEdge(name, constants.WorkflowEnd))
-	return g
-}
-
 // 02 子图失败时此前步骤的污点丢失，外层吞掉错误后写工具免审批
 func TestFailedSubgraphReportsTaint(t *testing.T) {
 	for _, mode := range []string{"同一节点读后失败(对照)", "前一节点读后一节点失败", "前一节点读后路由失败", "MaxSteps"} {
