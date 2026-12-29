@@ -72,3 +72,55 @@ func TestRunEvaluatesReasoningModels(t *testing.T) {
 	result := Run(context.Background(), Case{ID: "算术", Question: "6*7", Answer: "42"}, cfg)
 	require.True(t, result.Success, result.Error)
 }
+
+func TestMeterRecordsUsageBeforeForwardingIt(t *testing.T) {
+	const usage = `{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":20,"total_tokens":50}}`
+	for name, stream := range map[string]bool{"流式": true, "非流式": false} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !stream {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, usage)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				// 有的上游在每一帧都带累计用量，只能按最后一帧计一次。
+				_, _ = fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: %s\n\ndata: [DONE]\n\n", usage)
+				w.(http.Flusher).Flush()
+				<-release // 发完 [DONE] 后仍不关闭连接
+			}))
+			defer upstream.Close()
+			defer close(release)
+			meter := &Meter{Endpoint: upstream.URL, Budget: testConfig(upstream.URL).Budget}
+			var atDelivery evaluation.Measurements
+			writer := &observedWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(data string) {
+				if strings.Contains(data, "[DONE]") || !stream {
+					atDelivery = meter.Measurements()
+				}
+			}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			writer.onDone = cancel
+			meter.ServeHTTP(writer, httptest.NewRequestWithContext(ctx, http.MethodPost, "/chat/completions", strings.NewReader(fmt.Sprintf(`{"stream":%t}`, stream))))
+			require.Equal(t, 50, atDelivery.Usage.TotalTokens, "调用方收到完整响应时用量须已入账")
+			require.Equal(t, 1, atDelivery.UsageReports)
+			require.Equal(t, atDelivery, meter.Measurements())
+		})
+	}
+}
+
+// observedWriter 在每次写出时回调；流结束标记写出后调用 onDone，模拟 SDK 读到 [DONE] 即断开。
+type observedWriter struct {
+	*httptest.ResponseRecorder
+	onWrite func(string)
+	onDone  func()
+}
+
+func (w *observedWriter) Write(data []byte) (int, error) {
+	w.onWrite(string(data))
+	if strings.Contains(string(data), "[DONE]") {
+		w.onDone()
+	}
+	return w.ResponseRecorder.Write(data)
+}

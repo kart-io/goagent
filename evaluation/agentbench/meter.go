@@ -31,6 +31,22 @@ func (m *Meter) Measurements() evaluation.Measurements {
 	return m.measurements
 }
 
+// record 用 next 取代同一请求先前报告的 prev；first 表示该请求首次报告用量。
+func (m *Meter) record(prev, next interfaces.TokenUsage, first bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u := &m.measurements.Usage
+	u.PromptTokens += next.PromptTokens - prev.PromptTokens
+	u.CompletionTokens += next.CompletionTokens - prev.CompletionTokens
+	u.TotalTokens += next.TotalTokens - prev.TotalTokens
+	u.CachedTokens += next.CachedTokens - prev.CachedTokens
+	u.ReasoningTokens += next.ReasoningTokens - prev.ReasoningTokens
+	u.ToolUsePromptTokens += next.ToolUsePromptTokens - prev.ToolUsePromptTokens
+	if first {
+		m.measurements.UsageReports++
+	}
+}
+
 func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" {
 		http.Error(w, "仅支持聊天补全", http.StatusNotFound)
@@ -100,21 +116,17 @@ func (m *Meter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = response.Body.Close() }()
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.WriteHeader(response.StatusCode)
-	var usage *interfaces.TokenUsage
-	defer func() {
-		if usage != nil {
-			m.mu.Lock()
-			m.measurements.Usage.Add(usage)
-			m.measurements.UsageReports++
-			m.mu.Unlock()
-		}
-	}()
+	reported := false
+	before := interfaces.TokenUsage{}
+	// 在转发之前入账：SDK 读到 [DONE] 就会发下一个请求，不会等上游关闭连接。
+	// 每个请求只计一次，后到的用量取代先到的。
 	capture := func(data []byte) {
 		var envelope struct {
 			Usage *interfaces.TokenUsage `json:"usage"`
 		}
 		if json.Unmarshal(data, &envelope) == nil && envelope.Usage != nil {
-			usage = envelope.Usage
+			m.record(before, *envelope.Usage, !reported)
+			before, reported = *envelope.Usage, true
 		}
 	}
 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
