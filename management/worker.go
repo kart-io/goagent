@@ -857,10 +857,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 	if err != nil {
 		var cleanupErr error
 		if binding.Cleanup != nil {
-			cleanCtx, cancel := w.persistCtx(ctx)
-			cleanupErr = binding.Cleanup(cleanCtx)
-			cancel()
-			w.report("cleanup", cleanupErr)
+			cleanupErr = w.cleanup(ctx, binding.Cleanup)
 		}
 		runErr = errors.Join(err, cleanupErr)
 		var retryable *RetryableBuildError
@@ -870,11 +867,7 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 		return
 	}
 	if binding.Cleanup != nil {
-		defer func() {
-			cleanCtx, cancel := w.persistCtx(ctx)
-			defer cancel()
-			w.report("cleanup", binding.Cleanup(cleanCtx))
-		}()
+		defer func() { _ = w.cleanup(ctx, binding.Cleanup) }()
 	}
 	if binding.Runtime == nil {
 		runErr = ErrManagementInvalid
@@ -998,6 +991,19 @@ func (w *Worker) execute(ctx, parent context.Context, c Command, t Task, se Sess
 			runErr = e
 		}
 	}
+}
+
+// cleanup 执行宿主清理并上报失败；panic 与返回错误同样处理，不改变已经得到的任务结果。
+func (w *Worker) cleanup(ctx context.Context, fn func(context.Context) error) (err error) {
+	ctx, cancel := w.persistCtx(ctx)
+	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			err = agentErrors.NewPanicError("management.cleanup", p)
+		}
+		w.report("cleanup", err)
+	}()
+	return fn(ctx)
 }
 
 func (w *Worker) confirmOutcome(ctx context.Context, j durable.Store, t Task, v Version, result *RunResult) error {
