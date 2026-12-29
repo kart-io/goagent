@@ -145,6 +145,19 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	inputs := cp.Inputs
 	live := map[int]error{}
 	var waits []error
+	// 未汇合就返回（等待、失败、取消、落盘失败）时，已落定与等待分支的污点仍须交回外层；
+	// 等待分支恢复时靠它还原，被取消的分支按约定忽略。
+	var settledTaint []string
+	merged := false
+	defer func() {
+		if merged {
+			return
+		}
+		for _, bt := range cp.BranchTaints {
+			settledTaint = execscope.MergeTaint(settledTaint, bt)
+		}
+		execscope.RecordTaint(ctx, execscope.MergeTaint(baseTaint, settledTaint)...)
+	}()
 	type durableBranchOut struct {
 		data  json.RawMessage
 		taint []string
@@ -198,6 +211,9 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	finished := func(i int, out durableBranchOut, e error, kind branchKind) error {
 		name := cfg.Branches[i].Name
 		var r BranchResult[T]
+		if kind != branchAborted {
+			settledTaint = execscope.MergeTaint(settledTaint, out.taint)
+		}
 		next := cp.clone()
 		recordBranchTaint := func() {
 			if len(out.taint) == 0 {
@@ -268,11 +284,11 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	case t.succeeded():
 		// Merge may repeat if it fails or its output checkpoint is lost. It must be pure.
 		mergeCtx, mergeRec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, collected))
-		merged, err := cfg.Merge(mergeCtx, input, results)
+		out, err := cfg.Merge(mergeCtx, input, results)
+		merged = true
 		execscope.RecordTaint(ctx, execscope.MergeTaint(collected, mergeRec.Labels())...)
-		return merged, err
+		return out, err
 	case len(waits) > 0 && !t.unreachable():
-		execscope.RecordTaint(ctx, collected...)
 		return result, errors.Join(waits...)
 	}
 	next := cp.clone()
@@ -280,6 +296,5 @@ func runDurableParallel[T any](ctx context.Context, input T, cfg ParallelConfig[
 	if err = save(ctx, next); err != nil {
 		return result, err
 	}
-	execscope.RecordTaint(ctx, collected...)
 	return result, failureError(results, live)
 }

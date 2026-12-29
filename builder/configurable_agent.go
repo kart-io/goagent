@@ -78,7 +78,7 @@ func (a *ConfigurableAgent) execute(ctx context.Context, input interface{}, chai
 		ctx = context.WithValue(ctx, outerTaintKey{}, outer)
 		outerTaint = outer.TaintedBy()
 	}
-	inherited := execscope.MergeTaint(outerTaint, execscope.InheritedTaint(ctx))
+	inherited := execscope.MergeTaint(outerTaint, execscope.CurrentTaint(ctx))
 	preChild := a.state.TaintedBy()
 	if len(inherited) > 0 {
 		a.state.AddTaint(inherited...)

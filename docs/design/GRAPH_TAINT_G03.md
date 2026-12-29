@@ -68,7 +68,7 @@ func InheritedTaint(ctx context.Context) []string
 // 供图节点与并行分支使用，避免未提交、失败或并发兄弟分支在运行中途互相传染。
 func WithIsolatedTaintRecorder(ctx context.Context) (context.Context, *TaintRecorder)
 
-// CurrentTaint 返回 ctx 上当前可见的全部运行级污点（InheritedTaint ∪ 当前活跃 TaintRecorder）。
+// CurrentTaint 返回 ctx 上当前可见的全部运行级污点（InheritedTaint ∪ 当前活跃 TaintRecorder 及其外层记录器，到隔离边界为止）。
 func CurrentTaint(ctx context.Context) []string
 ```
 
@@ -120,9 +120,9 @@ func CurrentTaint(ctx context.Context) []string
 - 每个节点 `name`：
   - `nodeCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(ctx, taint))`
   - 执行 `g.nodes[name](nodeCtx, state, forward)`；
-  - 节点失败时：若外层存在 recorder（如普通子图在父 Agent 内运行后报错且父级继续处理），把 `rec.Labels()` 上报 `execscope.RecordTaint(ctx, rec.Labels()...)` 后返回错误；
   - 节点成功时：`taint = mergeTaint(taint, rec.Labels())`，供下一节点与路由后继使用。
-- 图结束到达 `WorkflowEnd`：`execscope.RecordTaint(ctx, taint...)` 回传给外层调用方。
+- 任何出口（到达 `WorkflowEnd`、节点或路由失败、超过 `MaxSteps`、事件发送出错、panic）都由同一个 `defer` 上报累计污点：此前各节点的 `taint` 并上当前节点的 `rec.Labels()`。父图可能容忍子图失败并继续，只上报失败节点自己的来源会漏掉前面节点读过的内容。
+- 并行节点未到汇合就返回时，把已落定与等待中分支的污点上报给节点；被取消的 `branchAborted` 分支仍忽略。
 
 #### 3.2 持久图（[workflow/durable.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable.go) 与 [workflow/durable_parallel.go](file:///Users/costalong/code/go/src/github.com/kart-io/goagent/workflow/durable_parallel.go)）
 
@@ -132,12 +132,14 @@ func CurrentTaint(ctx context.Context) []string
 | 节点执行前 | `nodeTaint := mergeTaint(state.Taint, execscope.CurrentTaint(ctx))`，构造 `WithIsolatedTaintRecorder(WithInheritedTaint(baseNodeCtx, nodeTaint))` |
 | 节点成功提交 | `saveWith` 写入 `graphState{Node: state.Node, Routing: true, State: output, Taint: mergeTaint(nodeTaint, rec.Labels())}`，与业务状态原子落盘 |
 | 节点因中断暂停（`interrupt_required`） | `paused.Taint = mergeTaint(nodeTaint, rec.Labels())` 随等待检查点落盘；恢复重入时即使前置操作走日志回放或跨进程，污点也已就位 |
-| 节点失败返回 | 把 `rec.Labels()` 上报外层 `execscope.RecordTaint(ctx, rec.Labels()...)`（当前检查点本身不前进） |
+| 失败或暂停返回 | 由 `defer` 把 `state.Taint ∪ rec.Labels()` 上报外层（失败时当前检查点本身不前进） |
+| 路由函数 | 在 `WithInheritedTaint(ctx, state.Taint)` 下运行，与非持久图一样能看到已有污点 |
+| 并行分支等待人工 | 等待分支的污点并入节点的等待检查点（`paused.Taint`），不改检查点格式；恢复后各分支以它为基线。同一次运行内兄弟分支仍互不可见，等待分支也不计入 `Merge` |
 | 路由提交 / `applyResume` | 保留 `state.Taint` 不变 |
 | 并行分支落定（`finished`） | 每个分支以 `WithIsolatedTaintRecorder` 运行；分支成功（`branchSucceeded`）或落定失败（`branchFailed`）时，将 `branchTaints` 写入 `next.BranchTaints[name]` 并与 `Outputs`/`Failures` 同一次 `save` 原子落盘 |
 | 并行节点重试（`cp.Failed == true`） | 保留成功分支的 `Outputs` 与对应 `BranchTaints`；清除失败分支的 `Failures` 与对应 `BranchTaints`（新 `Attempt` 重跑时重新采集） |
 | 并行汇聚（`Merge`） | 汇总所有在 `Outputs` 和 `Failures` 中有记录的分支污点 `mergedTaint`，在 `WithIsolatedTaintRecorder(WithInheritedTaint(ctx, mergedTaint))` 下运行 `Merge`，并将 `mergedTaint ∪ mergeRec.Labels()` 写回并行节点外层 recorder |
-| 图完成（含已完成图再次 `Run` 重放） | 到达 `WorkflowEnd` 返回前调用 `execscope.RecordTaint(ctx, state.Taint...)`，确保父级 `AsChildRunnable` 重放也能拿到子图污点 |
+| 图完成（含已完成图再次 `Run` 重放） | 同样由出口的 `defer` 上报 `state.Taint`，确保父级 `AsChildRunnable` 重放也能拿到子图污点 |
 
 > **已确认（并行失败分支的污点策略）**：在 `CompleteFirst` / `CompleteCount` 模式下，部分分支失败时节点仍可进入 `Merge`，且 `Merge` 会收到失败分支的 `BranchResult{Err, Failure}`。采用保守策略（fail-closed）：将落定失败分支（`branchFailed`）的污点一并汇入 `Merge`，仅忽略被取消且未产生结果的 `branchAborted` 分支。
 
@@ -147,8 +149,8 @@ func CurrentTaint(ctx context.Context) []string
    - `runTaint(ctx)` 返回 `UnifiedState.TaintedBy()` 与 `execscope.CurrentTaint(ctx)` 的排序去重并集。
    - 如此 `Dispatcher.authorize`、`AuthorizeExposure`、`InvokeUngoverned` 自动同时感知 Agent 污点与图运行级污点。
 2. **`builder/configurable_agent.go` 与 `builder/session_log.go`**：
-   - `ConfigurableAgent.execute` 启动时：`inherited` 为 `outer.TaintedBy()` 与 `execscope.InheritedTaint(ctx)` 的并集，一并写入 `a.state.AddTaint(inherited...)`；退出 `defer` 仅把新增污点（或预置污点）写入 `execscope.RecordTaint`，避免干净节点重复写脏基线。
-   - `restoreSessionState` 还原旧会话快照后，除补回 `outer.TaintedBy()` 外，同样补回 `execscope.InheritedTaint(ctx)`，防止快照覆盖图上游传入的污点。
+   - `ConfigurableAgent.execute` 启动时：`inherited` 为 `outer.TaintedBy()` 与 `execscope.CurrentTaint(ctx)` 的并集（同一节点内先前读到的来源也要继承），一并写入 `a.state.AddTaint(inherited...)`；退出 `defer` 仅把新增污点（或预置污点）写入 `execscope.RecordTaint`，避免干净节点重复写脏基线。
+   - `restoreSessionState` 还原旧会话快照后，除补回 `outer.TaintedBy()` 外，同样补回 `execscope.CurrentTaint(ctx)`，防止快照覆盖图上游或同节点先前传入的污点。
    - 注意：图节点传给 Agent 的 `nodeCtx` **不绑定** `UnifiedState`，不会触发 `builder/configurable_agent.go` 对宿主预绑定状态的拒绝校验。
 3. **`multiagent`**：
    - `Sequential`、`ParallelStep`、`Loop`、`RouterSupervisor`、`IsolatedStep`、`AgentStep` 全部运行在 `workflow.Graph` / `DurableGraph` 之上，无需额外旁路即可统一获得步骤间污点传递与持久恢复。

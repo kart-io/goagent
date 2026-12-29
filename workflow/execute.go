@@ -32,6 +32,14 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 		finish(graphErr, false)
 	}()
 	taint := entryTaint(ctx)
+	// 任何返回路径（含节点失败、路由失败、步数上限与 panic）都把累计污点交回外层。
+	var rec *execscope.TaintRecorder
+	defer func() {
+		if rec != nil {
+			taint = execscope.MergeTaint(taint, rec.Labels())
+		}
+		execscope.RecordTaint(ctx, taint...)
+	}()
 	origin := execscope.GraphInputOrigin(ctx)
 	name := g.entry
 	for step := 0; step < g.config.MaxSteps; step++ {
@@ -52,7 +60,8 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}
 			return emit(chunk)
 		}
-		stepCtx, rec := execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(execscope.WithGraphStep(ctx, origin, step > 0), taint))
+		var stepCtx context.Context
+		stepCtx, rec = execscope.WithIsolatedTaintRecorder(execscope.WithInheritedTaint(execscope.WithGraphStep(ctx, origin, step > 0), taint))
 		var next T
 		var err error
 		if !observed {
@@ -71,7 +80,6 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}()
 		}
 		if err != nil {
-			execscope.RecordTaint(ctx, rec.Labels()...)
 			return fmt.Errorf("node %q: %w", name, err)
 		}
 		taint = execscope.MergeTaint(taint, rec.Labels())
@@ -90,7 +98,6 @@ func (g *compiled[T]) run(ctx context.Context, state T, emit func(core.StreamChu
 			}
 		}
 		if target == constants.WorkflowEnd {
-			execscope.RecordTaint(ctx, taint...)
 			return emit(core.StreamChunk[T]{Done: true, Data: state})
 		}
 		name = target

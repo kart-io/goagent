@@ -44,7 +44,7 @@ Multiple ordinary incoming edges mean different paths can reach the same node; o
 
 Compile copies the graph definition, so compiled results are not affected by later changes to the graph; function closures and Runnable resources still belong to the caller. The Graph Builder does not support concurrent modification. Compiled results can execute concurrently, but node resources and input state must support such use. A Builder Agent with session state should not be shared as multiple independent sessions.
 
-Run-level taint (untrusted tool outputs, retrieval, memory recall, or nested sub-agents) propagates automatically across graph steps and is persisted in durable checkpoints (exposed read-only on `GraphSnapshot.Taint`). Parallel branches execute with isolated taint recorders against the same read-only baseline so sibling branches do not cross-contaminate during concurrent execution; taint from settled branches (both succeeded and failed) is merged before `Merge` and downstream nodes.
+Run-level taint (untrusted tool outputs, retrieval, memory recall, or nested sub-agents) propagates automatically across graph steps and is persisted in durable checkpoints (exposed read-only on `GraphSnapshot.Taint`). Parallel branches execute with isolated taint recorders against the same read-only baseline so sibling branches do not cross-contaminate during concurrent execution; taint from settled branches (both succeeded and failed) is merged before `Merge` and downstream nodes. A graph that returns with a failure or a pause hands its accumulated taint back to the caller as well.
 
 ## Parallelism and State Isolation
 

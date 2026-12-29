@@ -10,6 +10,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/state"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/internal/execscope"
 )
@@ -139,7 +140,11 @@ type OperationRecord struct {
 	// the ctx passed to Do); together with ID it forms the OperationRef a host
 	// reconciles. Records written before it existed leave it empty.
 	ParentKey string `json:"parent_key,omitempty"`
-	Replayed  bool   `json:"-"`
+	// Taints is the set of untrusted sources recorded while the operation ran,
+	// restored whenever the record is loaded by Do. Records written before it
+	// existed leave it empty and restore nothing.
+	Taints   []string `json:"taints,omitempty"`
+	Replayed bool     `json:"-"`
 }
 
 // OperationRecord status values and schema version constants.
@@ -373,7 +378,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 		return nil, err
 	}
 	ctx = lockCtx
-	childCtx := childOf(ctx)
+	// 执行、核对与意图迁移期间读到的不可信来源随记录保存；recorder 链到外层，首次执行时外层照常即时可见。
+	childCtx, rec := execscope.WithTaintRecorder(childOf(ctx))
 	defer func() { err = errors.Join(err, unlock()) }()
 	defer func() { err = JoinLeaseLost(lockCtx, err) }()
 	inputHash := digest(string(input))
@@ -387,6 +393,8 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	parentKey := ExecutionKey(ctx)
 	if err == nil {
 		record.ParentKey = parentKey
+		// 回放、失败返回与续跑都经过这里：此前尝试的来源先还原，再决定是否执行。
+		restoreTaint(childCtx, record.Taints)
 		if record.MaxAttempts != policy.MaxAttempts {
 			return record, agentErrors.Wrap(ErrOperationIntentChanged, agentErrors.KindConflict, "replay refused")
 		}
@@ -431,6 +439,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 			if found {
 				next := *record
 				next.Status, next.FailureKind, next.Value, next.Reconciled, next.Replayed = "completed", "", value, true, true
+				next.Taints = rec.Labels()
 				saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
 				err := saveOperation(saveCtx, store, storageID, &next)
 				cancelSave()
@@ -483,6 +492,7 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	}
 	next := *record
 	next.Value, next.Status, next.FailureKind = value, "completed", ""
+	next.Taints = rec.Labels()
 	if waits := Waits(callErr); waits != nil && !policy.Resumable {
 		next.Status, next.FailureKind = "failed", "not_resumable"
 		callErr = fmt.Errorf("%w：操作 %q 收到 %v", ErrWaitNotResumable, id, callErr)
@@ -551,6 +561,17 @@ func (r *OperationRecord) Interrupted() bool {
 		return r.FailureKind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == r.FailureKind })
 	}
 	return false
+}
+
+// restoreTaint 把记录中的来源还原到 ctx 绑定的 UnifiedState 与 recorder 链，与 Dispatcher 吸收结果污点的去处一致。
+func restoreTaint(ctx context.Context, taints []string) {
+	if len(taints) == 0 {
+		return
+	}
+	if u, ok := state.UnifiedStateFrom(ctx); ok {
+		u.AddTaint(taints...)
+	}
+	execscope.RecordTaint(ctx, taints...)
 }
 
 type interruptKind struct {
