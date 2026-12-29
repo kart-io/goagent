@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -171,6 +172,10 @@ func (s *FileStore) applyTxn(payload []byte) error {
 	var writes []txnWrite
 	if err := json.Unmarshal(payload, &writes); err != nil {
 		return fmt.Errorf("批量写入记录损坏: %w", err)
+	}
+	// 本存储写出的每条记录都有 data；没有的是共用目录的会话存储的提交。
+	if slices.ContainsFunc(writes, func(w txnWrite) bool { return len(w.Data) == 0 }) {
+		return txnlog.ErrForeign
 	}
 	for _, write := range writes {
 		// 提交点已过，应用不再受调用方取消影响。

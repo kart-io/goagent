@@ -24,6 +24,9 @@ var AfterCommit func()
 // BeforeCommit 仅供测试：提交文件 rename 之前调用，用于模拟提交点之前的崩溃。
 var BeforeCommit func()
 
+// ErrForeign 由 apply 返回，表示提交属于共用该目录的另一种存储；提交原样保留，由其所有者前滚。
+var ErrForeign = errors.New("提交属于其他存储")
+
 // Log 是 parent 目录的提交日志。调用方须在读写目标文件前调用 Recover，否则可能读到已提交但未应用的旧内容。
 type Log struct {
 	parent string
@@ -95,7 +98,9 @@ func (l *Log) recoverLocked(apply func([]byte) error) error {
 		if err != nil {
 			return err
 		}
-		if err := apply(payload); err != nil {
+		if err := apply(payload); errors.Is(err, ErrForeign) {
+			continue
+		} else if err != nil {
 			return fmt.Errorf("前滚提交 %s: %w", entry.Name(), err)
 		}
 		if err := l.remove(path); err != nil {

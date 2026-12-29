@@ -343,9 +343,19 @@ func (s *FileStore) recover(ctx context.Context) error {
 // applyTxn 应用提交的批次。提交可能已部分应用，序号已到达的会话跳过。
 // 前滚时不取会话锁：提交存在期间，其他写入者都会先在 recover 中等待提交日志锁。
 func (s *FileStore) applyTxn(payload []byte) error {
-	var batches []AppendBatch
+	var batches []struct {
+		ID       string
+		Expected *int64
+		Events   []Event
+	}
 	if err := json.Unmarshal(payload, &batches); err != nil {
 		return fmt.Errorf("批量追加记录损坏: %w", err)
+	}
+	for _, batch := range batches {
+		// 本存储写出的每条记录都有 Expected；没有的是共用目录的 durable.FileStore 的提交。
+		if batch.Expected == nil {
+			return txnlog.ErrForeign
+		}
 	}
 	for _, batch := range batches {
 		if len(batch.Events) == 0 {
@@ -355,10 +365,10 @@ func (s *FileStore) applyTxn(payload []byte) error {
 		if err != nil && !errors.Is(err, ErrSessionNotFound) {
 			return err
 		}
-		if cur >= batch.Expected+int64(len(batch.Events)) {
+		if cur >= *batch.Expected+int64(len(batch.Events)) {
 			continue
 		}
-		if _, err := s.appendLocked(context.Background(), batch.ID, batch.Expected, batch.Events); err != nil {
+		if _, err := s.appendLocked(context.Background(), batch.ID, *batch.Expected, batch.Events); err != nil {
 			return err
 		}
 	}
