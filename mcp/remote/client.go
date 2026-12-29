@@ -309,6 +309,9 @@ type remoteTool struct {
 // maxInputRounds 限制单次调用的连续输入轮数。
 const maxInputRounds = 64
 
+// maxErrorDetailBytes 限制取自内嵌资源或结构化内容的错误说明长度，它会进入错误与模型上下文。
+const maxErrorDetailBytes = 4096
+
 // Descriptor implements interfaces.DescribedTool. The tool is Remote, and
 // interruptible only with WithDurableInput.
 func (t *remoteTool) Descriptor() interfaces.ToolMetadata {
@@ -512,19 +515,37 @@ func (t *remoteTool) output(result *mcp.CallToolResult) (*interfaces.ToolOutput,
 	return &interfaces.ToolOutput{Result: result, Success: true}, nil
 }
 
-// errorText 取错误结果的说明：服务端以文本内容返回错误信息，GetError 只在客户端侧设置时非空。
+// errorText 取错误结果的说明：GetError 只在客户端侧设置时非空，服务端通常以文本内容返回错误信息；
+// 没有文本时依次取内嵌资源的文本与结构化内容的 JSON。
 func errorText(result *mcp.CallToolResult) string {
 	if err := result.GetError(); err != nil {
 		return err.Error()
 	}
-	var parts []string
+	var texts, resources []string
 	for _, c := range result.Content {
-		if text, ok := c.(*mcp.TextContent); ok {
-			parts = append(parts, text.Text)
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			texts = append(texts, c.Text)
+		case *mcp.EmbeddedResource:
+			if c.Resource != nil && c.Resource.Text != "" {
+				resources = append(resources, c.Resource.Text)
+			}
 		}
 	}
-	if len(parts) == 0 {
+	if text := strings.Join(texts, "\n"); strings.TrimSpace(text) != "" {
+		return text
+	}
+	detail := strings.Join(resources, "\n")
+	if strings.TrimSpace(detail) == "" && result.StructuredContent != nil {
+		if raw, err := json.Marshal(result.StructuredContent); err == nil {
+			detail = string(raw)
+		}
+	}
+	if detail == "" {
 		return "no error message"
 	}
-	return strings.Join(parts, "\n")
+	if len(detail) > maxErrorDetailBytes {
+		detail = strings.ToValidUTF8(detail[:maxErrorDetailBytes], "") + "..."
+	}
+	return detail
 }

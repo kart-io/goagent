@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -168,6 +169,27 @@ func TestNilArgsSentAsObject(t *testing.T) {
 	for _, body := range calls {
 		require.Contains(t, body, `"arguments":{}`)
 	}
+}
+
+// 错误说明不在文本块中时，依次取内嵌资源文本与 structuredContent。
+func TestErrorDetailOutsideText(t *testing.T) {
+	for name, tc := range map[string]struct{ result, want string }{
+		"结构化内容": {`{"content":[],"structuredContent":{"code":"余额不足"},"isError":true}`, `{"code":"余额不足"}`},
+		"内嵌资源":  {`{"content":[{"type":"resource","resource":{"uri":"error://1","text":"账户已冻结"}}],"structuredContent":{"code":1},"isError":true}`, "账户已冻结"},
+		"文本优先":  {`{"content":[{"type":"text","text":"卡号无效"}],"structuredContent":{"code":1},"isError":true}`, "卡号无效"},
+		"没有说明":  {`{"content":[],"isError":true}`, "no error message"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, _ := rawServer(t, tc.result)
+			got, err := Tools(ctx, s)
+			require.NoError(t, err)
+			_, err = got[0].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{}})
+			require.EqualError(t, err, "MCP tool pay: "+tc.want)
+		})
+	}
+	long := errorText(&mcp.CallToolResult{StructuredContent: map[string]any{"说明": strings.Repeat("错", maxErrorDetailBytes)}})
+	require.LessOrEqual(t, len(long), maxErrorDetailBytes+len("..."))
+	require.True(t, utf8.ValidString(long))
 }
 
 // rawServer 对 tools/call 固定返回 result，不经 SDK 服务端校验；第三个返回值给出收到的 tools/call 请求体。
