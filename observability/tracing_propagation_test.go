@@ -140,3 +140,29 @@ func TestDistributedTracerWithInjectedProviderAndDefaultTraceContext(t *testing.
 	assert.Equal(t, span.SpanContext().TraceID(), ended[0].SpanContext().TraceID())
 	assert.Equal(t, span.SpanContext().SpanID(), ended[0].Parent().SpanID())
 }
+
+func TestTelemetryProvider_FollowsUpstreamSamplingDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rate        float64
+		traceparent string
+		want        bool
+	}{
+		{"上游未采样时本地也不采样", 1, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00", false},
+		{"上游已采样时本地不按比例丢弃", 0, "00-ffffffffffffffffffffffffffffffff-00f067aa0ba902b7-01", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultTelemetryConfig()
+			cfg.TraceExporter = "noop"
+			cfg.TraceSampleRate = tc.rate
+			provider, err := NewTelemetryProvider(cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+			headers := http.Header{"Traceparent": {tc.traceparent}}
+			_, span := NewDistributedTracerWith(provider.TracerProvider(), propagation.TraceContext{}).
+				StartRemoteSpan(context.Background(), "订单服务.接收", NewHTTPCarrier(headers))
+			defer span.End()
+			require.Equal(t, tc.want, span.SpanContext().IsSampled())
+		})
+	}
+}

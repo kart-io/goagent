@@ -36,7 +36,7 @@ metrics, err := observability.NewAgentMetrics(provider, "my-agent")
 | `TraceEnabled` | true | |
 | `TraceExporter` | `otlp` | `otlp` 为 OTLP gRPC 导出，`noop` 不导出；其他取值（含 `stdout`）返回 `KindInvalidConfig` 错误 |
 | `TraceEndpoint` | `localhost:4317` | |
-| `TraceSampleRate` | 1.0 | |
+| `TraceSampleRate` | 1.0 | 只决定根 span；有父 span（含上游服务传入的）时沿用父级的采样决定 |
 | `TraceInsecure` | true | 为 true 时 OTLP 走明文 gRPC；为 false 时走 TLS，按系统证书池校验。自行构造配置或从配置文件加载时未写该字段即为 TLS，连明文 collector 须写 `trace_insecure: true` |
 
 方法：`GetTracer(name)`、`GetMeter(name)`、`ForceFlush(ctx)`、`Shutdown(ctx)`。

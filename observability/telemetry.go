@@ -44,7 +44,9 @@ type TelemetryConfig struct {
 	TraceEnabled    bool    `json:"trace_enabled"`
 	TraceExporter   string  `json:"trace_exporter"`    // "otlp", "noop"
 	TraceEndpoint   string  `json:"trace_endpoint"`    // OTLP endpoint
-	TraceSampleRate float64 `json:"trace_sample_rate"` // 0.0 to 1.0
+	// TraceSampleRate is the fraction (0.0 to 1.0) of root spans to sample.
+	// Spans with a parent, local or remote, follow the parent's decision.
+	TraceSampleRate float64 `json:"trace_sample_rate"`
 	// TraceInsecure sends OTLP traces over plaintext gRPC. When false the
 	// exporter uses TLS verified against the system certificate pool.
 	TraceInsecure bool `json:"trace_insecure"`
@@ -156,7 +158,8 @@ func (p *TelemetryProvider) initTracer(res *resource.Resource) (*sdktrace.Tracer
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithBatcher(exporter),
-		sdktrace.WithSampler(sampler),
+		// 有上游时沿用其采样决定，否则跨服务链路会残缺；采样率只决定根 span。
+		sdktrace.WithSampler(sdktrace.ParentBased(sampler)),
 	)
 
 	return tracerProvider, nil
