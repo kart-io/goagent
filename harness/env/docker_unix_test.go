@@ -47,7 +47,7 @@ start)
   flood) printf '0123456789%.0s' {1..20}; rm -f "$state/$name"; exit 0 ;;
   *) sleep 30 ;;
   esac ;;
-rm) rm -f "$state/$3" ;;
+rm) echo "$2" > ` + dir + `/rm_flags; rm -f "$state/$3" ;;
 image) exit 1 ;;
 pull) touch ` + dir + `/pulled ;;
 esac
@@ -86,6 +86,9 @@ func TestDockerExecutorTimeoutLeavesNoContainer(t *testing.T) {
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			time.Sleep(time.Second)
 			require.Empty(t, remaining(t, state), "超时后容器必须删除")
+			flags, err := os.ReadFile(filepath.Join(filepath.Dir(docker), "rm_flags"))
+			require.NoError(t, err)
+			require.Equal(t, "-fv\n", string(flags), "镜像声明的匿名卷须一并删除")
 		})
 	}
 }

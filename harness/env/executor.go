@@ -205,9 +205,10 @@ func (e DockerExecutor) Run(ctx context.Context, cmd Command) (Result, error) {
 	args = append(args, cmd.Argv[1:]...)
 
 	defer func() {
+		// -v 连同镜像 VOLUME 声明的匿名卷一起删除。
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(rmCtx, docker, "rm", "-f", name).Run() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
+		_ = exec.CommandContext(rmCtx, docker, "rm", "-fv", name).Run() // #nosec G204 -- docker 可执行文件由宿主配置，容器名由 containerName 随机生成
 	}()
 	if res, err := createContainer(ctx, docker, e.Image, args); err != nil || res.ExitCode != 0 {
 		return res, err
