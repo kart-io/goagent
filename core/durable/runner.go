@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
@@ -74,8 +75,9 @@ type Snapshot struct {
 //   - SaveAll writes snapshots for several IDs as one atomic write: either all
 //     are visible or none are, including after a crash. The caller must hold
 //     the lock for every ID and is responsible for acquiring multiple locks in
-//     a consistent order. Duplicate IDs or nil snapshots are rejected without
-//     writing; empty writes do nothing. On errors with an unknown commit
+//     a consistent order. Duplicate IDs, IDs that are not valid UTF-8 and nil
+//     snapshots are rejected without writing; empty writes do nothing. On
+//     errors with an unknown commit
 //     outcome (such as a dropped connection), the caller must Load again to
 //     find out. SaveAll on a scoped view covers only IDs in that scope.
 //
@@ -108,6 +110,10 @@ func ValidateWrites(writes []Write) error {
 	for _, write := range writes {
 		if write.ID == "" || write.Snapshot == nil {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入需要 ID 和快照")
+		}
+		// 实现可能以 JSON 或数据库文本保存 ID，非法 UTF-8 会被替换成另一个 ID。
+		if !utf8.ValidString(write.ID) {
+			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入的 ID 不是合法 UTF-8：%q", write.ID)
 		}
 		if seen[write.ID] {
 			return agentErrors.Newf(agentErrors.KindInvalidInput, "批量写入的 ID 重复：%q", write.ID)
