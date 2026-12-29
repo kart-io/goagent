@@ -155,6 +155,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 以 `exit_code == 0` 判断命令成功的代码不受影响；依赖“未启动为 0”的须改。
 - 持久记录与授权记录的格式不变。
 
+### 破坏性变更（`multiagent`、`a2a/remote`）：交接失败与权限字段写错时不再含糊
+
+行为变化：
+
+- **交接工具上抛更多错误**（`multiagent-01`、`multiagent-r2-04`、`multiagent-r2-07`）：`durable.ErrOperationIntentChanged`、`durable.ErrWaitNotResumable` 与 `ErrHandoffEscalated` 直接返回，不再作为成员失败交给模型。
+- **交接工具拒绝 `delegated_scope` 的未知字段**（`multiagent-04`）：返回参数错误。此前忽略写错的字段，成员得不到预期的权限限制。
+- **A2A 任务不存在时返回 `not_found`**（`a2a-r2-03`）：此前为 `internal`，可据此判断他人的任务是否存在。
+
+升级须知：
+
+- 叠加使用 `IsolatedStep` 时，`RevokeGrants` 回调收到的委托链末尾多了本节点名；按委托链匹配授权的宿主须核对。
+- `IsolateEnv` 失败时也会调用 `RevokeGrants`，回调须能处理环境未建成的情况。
+- 自行处理 `ErrHandoffEscalated` 的宿主须在顶层调用处接收。
+
+### 修复（`errors`、`interfaces`、`internal/snapshot`、`revision`、`mcp/remote`、`a2a/remote`、`workflow`、`multiagent`）
+
+- **地址脱敏覆盖更多写法**（`errors-01`、`errors-02`、`errors-04`、`errors-r2-02`）：`RedactURL` 正确处理含逗号、邮箱、引号与空格的地址和 DSN。此前部分密码或 query 会留在输出中。
+- **`RedactURLError` 脱敏整棵错误树**（`errors-03`、`errors-r2-04`、`errors-r2-05`、`errors-r2-10`）：包括嵌套的 `*url.Error`、`errors.Join` 的各分支、`*Error.Message` 与 URL 解析错误，并保留 Kind 与其他分支。
+- **分类器识别指向 nil 嵌入值的指针**（`errors-r2-09`）：此前会误判或 panic。
+- **`Document.Clone` 复制嵌套元数据**（`interfaces-02`）。
+- **复制大块字节数据不再放大内存**（`internal-02`）：此前复制 1 MB 约分配 259 MB。
+- **快照协议支持值接收者**（`internal-r2-04`）：嵌入的 nil 协议字段返回错误，不再 panic。
+- **归档目录新建后同步父目录**（`revision-01`）：避免掉电后丢失整个归档。
+- **Agent Card 接口列表含 null 时不再崩溃**（`a2a-03`）。
+- **远端 MCP 返回空输入请求时不再 panic**（`mcp-04`）：改为返回 `durable.ErrEffectUnknown`。
+- **MCP 的 nil 参数按空对象发送**（`mcp` 空参数）：此前发出 `null`，TypeScript SDK 的服务端会拒绝。
+- **MCP 错误没有文本时给出说明**（`mcp-05`）：取内嵌资源文本或结构化内容。
+- **取消前已完成的图节点结果会保存**（`workflow-05`、`multiagent-r2-02`）：恢复时不再重跑 `AddRunnable` 与 `IsolatedStep` 节点。经 `core.StreamRunnable` 运行的节点除外，包括 `AgentStep`。
+- **无键续跑回应中断不再消耗 `MaxNodeAttempts`**（`workflow-04`）。
+- **持久图的两处 panic 改为返回错误**（`workflow-07`、`workflow-r2-07`）：nil `*DurableGraph`，以及 `Snapshot` 中的宿主解码 panic。
+- **`IsolatedStep` 只吊销本节点的授权**（`multiagent-03`）：此前叠加使用时会撤销父级与兄弟节点的授权。
+- **吊销授权与环境清理各自限时**（`multiagent-05`、`multiagent-r2-05`）：`IsolateEnv` 失败时也会吊销。
+- **`AgentStep` 的节点可以声明自己的会话**（`multiagent-r2-03`）：在 `Identity.SessionID` 中设置，此前报会话冲突。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。

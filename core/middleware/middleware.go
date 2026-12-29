@@ -379,7 +379,7 @@ func (m *LoggingMiddleware) OnAfter(ctx context.Context, response *MiddlewareRes
 // urlInText 匹配错误文本中的绝对 URL。
 var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
 
-// redactError 去除错误文本中每个 URL 的凭据、query 与 fragment；RedactURLError 只处理链中第一个 url.Error。
+// redactError 去除错误文本中每个 URL 的凭据、query 与 fragment；RedactURLError 只认 url.Error 持有的 URL，不处理普通文本。
 func redactError(err error) error {
 	redacted := agentErrors.RedactURLError(err)
 	text := redacted.Error()
