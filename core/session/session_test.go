@@ -203,14 +203,14 @@ func TestDerive(t *testing.T) {
 	events, _ = s.Read(ctx, "s", 0)
 	got, _ = DeriveMessages(events)
 	require.Equal(t, again, got)
-	require.Equal(t, &Surface{Start: 4, End: 4}, events[len(events)-1].Surface)
+	require.Equal(t, &Surface{Start: 4, End: 5}, events[len(events)-1].Surface)
 
-	// 退回到第 4 个事件之后：最后一次改写被遮蔽。
-	_, err = Rewind(ctx, s, "s", 4, 4)
+	// 退回到第 5 个事件之后：最后一次改写被遮蔽。
+	_, err = Rewind(ctx, s, "s", 5, 5)
 	require.ErrorContains(t, err, "须在")
-	_, err = Rewind(ctx, s, "s", 3, 4)
+	_, err = Rewind(ctx, s, "s", 3, 5)
 	require.ErrorIs(t, err, ErrSessionConflict, "a stale view cannot rewind")
-	_, err = Rewind(ctx, s, "s", 4, LastSeq(events))
+	_, err = Rewind(ctx, s, "s", 5, LastSeq(events))
 	require.NoError(t, err)
 	events, _ = s.Read(ctx, "s", 0)
 	got, _ = DeriveMessages(events)
@@ -480,6 +480,46 @@ func TestSyncInvalidUTF8IsNotARewrite(t *testing.T) {
 			changed[2].Content = "二进制\xff输出"
 			require.NoError(t, r.Sync(ctx, changed, nil, nil))
 			require.Greater(t, r.Seq(), seq, "真实改动仍记为改写")
+		})
+	}
+}
+
+// 改写时一并出现的新消息有自己的事件：再次被改写后仍可取回，每次派生结果都与写入的对话一致。
+func TestSyncRecordsNewMessagesBesideRewrite(t *testing.T) {
+	summary := func(text string) llm.Message { return kindMsg(text, llm.KindSummary) }
+	user, asst := llm.UserMessage, llm.AssistantMessage
+	tests := []struct {
+		name  string
+		syncs [][]llm.Message
+		want  []string
+	}{
+		{"摘要后有新消息", [][]llm.Message{{user("甲"), asst("乙")}, {summary("摘要一"), user("丙")}, {summary("摘要二")}}, []string{"甲", "乙", "丙"}},
+		{"保留的消息后有新消息", [][]llm.Message{{user("甲"), asst("乙")}, {summary("摘要一"), asst("乙"), user("丙")}, {summary("摘要二")}}, []string{"甲", "乙", "丙"}},
+		{"摘要没有标识", [][]llm.Message{{user("甲")}, {user("摘要一"), user("丙")}, {user("摘要二")}}, []string{"甲", "丙"}},
+		{"末条改写后有新消息", [][]llm.Message{{user("甲"), asst("乙")}, {user("甲"), asst("乙（截断）"), user("丙")}, {summary("摘要")}}, []string{"甲", "乙", "丙"}},
+		{"全部删除", [][]llm.Message{{user("甲")}, {}}, []string{"甲"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, _, err := OpenRecorder(ctx, NewMemoryStore(), "s")
+			require.NoError(t, err)
+			for _, messages := range tt.syncs {
+				require.NoError(t, r.Sync(ctx, messages, nil, nil))
+				got, err := DeriveMessages(r.Events())
+				require.NoError(t, err)
+				require.Len(t, got, len(messages))
+				for i := range got {
+					require.True(t, sameMessage(got[i], messages[i]))
+				}
+			}
+			archived, err := Archived(r.Events())
+			require.NoError(t, err)
+			var texts []string
+			for _, e := range archived {
+				texts = append(texts, e.Message.Content)
+			}
+			require.Equal(t, tt.want, texts)
 		})
 	}
 }

@@ -191,14 +191,17 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 		return d
 	}
 	var events []Event
+	tail := p // messages[tail:] 是日志里没有的新消息，逐条记成独立事件
 	if p < len(entries) {
 		// 改写从被改写的第一条消息所在事件开始，替代消息包含该事件中未改动的部分。
 		start := p
 		for start > 0 && entries[start-1].Seq == entries[p].Seq {
 			start--
 		}
-		rewrite := RewriteData{}
-		for _, m := range messages[start:] {
+		// 新消息不能只存在于改写里：再次被改写后 Archived 取不回它的原文。
+		tail = start + newTail(entries[start:], messages[start:])
+		rewrite := RewriteData{Messages: []MessageData{}}
+		for _, m := range messages[start:tail] {
 			rewrite.Messages = append(rewrite.Messages, data(m))
 		}
 		ev, err := NewEvent(constants.SessionEventHistoryRewrite, rewrite)
@@ -207,24 +210,45 @@ func (r *Recorder) Sync(ctx context.Context, messages []llm.Message, tools map[s
 		}
 		ev.Surface = &Surface{Start: entries[start].Seq, End: entries[len(entries)-1].Seq}
 		events = append(events, ev)
-	} else {
-		for _, m := range messages[p:] {
-			typ := constants.SessionEventUserMessage
-			switch m.Role {
-			case constants.RoleAssistant:
-				typ = constants.SessionEventAssistantMessage
-			case constants.RoleTool:
-				typ = constants.SessionEventToolResult
-			}
-			ev, err := NewEvent(typ, data(m))
-			if err != nil {
-				return err
-			}
-			events = append(events, ev)
+	}
+	for _, m := range messages[tail:] {
+		typ := constants.SessionEventUserMessage
+		switch m.Role {
+		case constants.RoleAssistant:
+			typ = constants.SessionEventAssistantMessage
+		case constants.RoleTool:
+			typ = constants.SessionEventToolResult
 		}
+		ev, err := NewEvent(typ, data(m))
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
 	}
 	_, err = r.Append(ctx, events...)
 	return err
+}
+
+// newTail 返回 messages 中新增尾部的起点：最后一条保留的消息（按序与 entries 相同）或框架生成的消息（Kind 非空，如摘要）之后。
+// 两者都没有时无法区分改写与新增，按位置对应，超出 entries 条数的才算新增。
+func newTail(entries []Entry, messages []llm.Message) int {
+	tail, next := 0, 0
+	for i, m := range messages {
+		if m.Kind != llm.KindNone {
+			tail = i + 1
+			continue
+		}
+		for j := next; j < len(entries); j++ {
+			if sameMessage(entries[j].Message, m) {
+				tail, next = i+1, j+1
+				break
+			}
+		}
+	}
+	if tail == 0 {
+		return min(len(entries), len(messages))
+	}
+	return tail
 }
 
 // Replayed reports whether messages equals the conversation derived from the
