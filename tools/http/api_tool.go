@@ -328,6 +328,9 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 	})
 }
 
+// siteLocalIPv6 是已弃用的站点本地段，IsPrivate 不包含它，但仍可能在内网使用。
+var siteLocalIPv6 = netip.MustParsePrefix("fec0::/10")
+
 // reservedIPv4 是 IsGlobalUnicast 放行但不属于公网的 IPv4 段：运营商级 NAT（部分云厂商的元数据服务位于其中，
 // 如 100.100.100.200）、IETF 协议分配、基准测试与保留段。
 var reservedIPv4 = []netip.Prefix{
@@ -380,7 +383,7 @@ func publicAddress(addr netip.Addr) bool {
 			break
 		}
 	}
-	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !slices.ContainsFunc(reservedIPv4, func(p netip.Prefix) bool { return p.Contains(addr) })
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() && !siteLocalIPv6.Contains(addr) && !slices.ContainsFunc(reservedIPv4, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
 // rejectNonPublic 在建立连接前检查实际拨号的 IP，域名解析到内网同样拒绝。

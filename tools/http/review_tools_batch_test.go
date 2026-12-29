@@ -51,3 +51,9 @@ func TestRejectNonPublicIgnoresZone(t *testing.T) {
 	}
 	require.NoError(t, rejectNonPublic("tcp", "[2606:4700::1111%lo0]:80", nil))
 }
+
+// fec0::/10 是已弃用的站点本地地址，仍可能在内网使用，IsPrivate 不包含它。
+func TestPublicAddressRejectsSiteLocal(t *testing.T) {
+	require.False(t, publicAddress(netip.MustParseAddr("fec0::1")))
+	require.False(t, publicAddress(netip.MustParseAddr("feff::1")))
+}
