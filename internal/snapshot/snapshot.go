@@ -1,7 +1,6 @@
 package snapshot
 
 import (
-	"cmp"
 	"reflect"
 	"slices"
 	"time"
@@ -41,9 +40,11 @@ type cloneVisit struct {
 // cloneGraph 记录已复制的节点，用于循环引用与指针别名。
 type cloneGraph struct {
 	seen map[cloneVisit]reflect.Value
-	// ranges 是整块复制的标量切片，按起始地址排序；元素不逐个登记，指向元素的指针按地址换算。
-	ranges []scalarRange
+	// pages 按内存页索引整块复制的标量切片；元素不逐个登记，指向元素的指针按地址换算。
+	pages map[uintptr][]scalarRange
 }
+
+const scalarPage = 4096
 
 type scalarRange struct {
 	elem      reflect.Type
@@ -51,27 +52,30 @@ type scalarRange struct {
 	out       reflect.Value
 }
 
+// addRange 把切片登记到它跨越的每一页，代价与数据量成正比。
 func (g *cloneGraph) addRange(v, out reflect.Value) {
 	r := scalarRange{elem: v.Type().Elem(), base: v.Pointer(), out: out}
 	r.end = r.base + uintptr(v.Len())*r.elem.Size()
-	i, _ := slices.BinarySearchFunc(g.ranges, r.base, compareBase)
-	g.ranges = slices.Insert(g.ranges, i, r)
+	if g.pages == nil {
+		g.pages = make(map[uintptr][]scalarRange)
+	}
+	for page := r.base / scalarPage; page <= (r.end-1)/scalarPage; page++ {
+		g.pages[page] = append(g.pages[page], r)
+	}
 }
 
-// element 返回指针在整块复制的切片中对应的新地址。
+// element 返回指针在整块复制的切片中对应的新地址；切片重叠时取最后登记的一个。
 func (g *cloneGraph) element(p cloneVisit) (reflect.Value, bool) {
-	i, _ := slices.BinarySearchFunc(g.ranges, p.ptr+1, compareBase)
-	if i == 0 {
+	if len(g.pages) == 0 || !plainScalar(p.typ.Elem()) {
 		return reflect.Value{}, false
 	}
-	r := g.ranges[i-1]
-	if p.ptr >= r.end || p.typ != reflect.PointerTo(r.elem) {
-		return reflect.Value{}, false
+	for _, r := range slices.Backward(g.pages[p.ptr/scalarPage]) {
+		if p.typ.Elem() == r.elem && p.ptr >= r.base && p.ptr < r.end {
+			return r.out.Index(int((p.ptr - r.base) / r.elem.Size())).Addr(), true
+		}
 	}
-	return r.out.Index(int((p.ptr - r.base) / r.elem.Size())).Addr(), true
+	return reflect.Value{}, false
 }
-
-func compareBase(r scalarRange, base uintptr) int { return cmp.Compare(r.base, base) }
 
 // plainScalar 报告类型的值是否不含指针（string 不可变，视同标量）且没有自定义快照协议。
 func plainScalar(t reflect.Type) bool {
