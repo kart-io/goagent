@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`mcp/remote`、`a2a/remote`、`core/durable`、`multiagent`、`tools`、`workflow`、`harness/env`）：结果未知时不再自动重做，回滚不再写到别处
+
+- **远端调用区分“已知失败”与“结果未知”**（`mcp-06`、`a2a-02`）：MCP 工具调用、A2A 发送与取消在连接中断、网关 5xx、远端内部错误或响应无法解析时，返回包装了 `durable.ErrEffectUnknown` 的错误，持久运行记为 `effect_unknown`。此前记为普通失败，`RetryFailed` 会重发可能已生效的请求。连接未建立或被远端明确拒绝时仍可重试。
+- **MCP 续接结果未知时不再返回旧检查点**（`mcp-02`）：使用 `WithInputHandler` 时，答复已发出但结果未知，错误中不再包含 `*InputRequiredError`，避免宿主据此重复提交。发送前取消、回调失败、达到轮数上限或被明确拒绝时照旧返回。
+- **新增 `durable.ErrJournalUnavailable`**（`multiagent-02`）：操作记录读写失败时，错误匹配它，外层操作保持待处理。交接工具直接返回该错误，不再当作成员失败交给模型，避免模型换新键重复委派。
+- **取消时保留已成功的工具结果**（`tools-01`）：配置了 `Pipeline` 时，工具成功但调用已被取消或超时，结果仍经过 PostHook 并写入回执与记录，恢复时回放。调用仍返回 context 错误，最多多等 5 秒。
+- **并行节点保留已成功的分支**（`workflow-01`）：兄弟失败使完成条件不可达时，已成功的分支结果会保存，下一次尝试不再重跑。
+- **`Checkpointed.Revert` 拒绝被改道的路径**（`harness-01`）：文件或其父目录后来被换成符号链接时，报错并保留记录，其余文件照常回滚。此前会改写或删除链接指向的其他文件。
+
+升级须知：
+
+- 非只读的 MCP/A2A 工具设了 `RetryFailed` 时，断线后会停在 `durable.ErrOperationAttention`，须核对后用 `tools.WithReconciliation` 定案。确认远端幂等的，用 `MetadataOverrides` 的 `DurablePolicy.RetryInterrupted` 允许重试。宿主确认 `ReadOnly` 的工具默认仍自动重试。
+- 依赖错误中的 `*InputRequiredError` 重试 MCP 续接的宿主，取不到它时须先向远端核对。
+- 操作记录与检查点格式不变；升级前已记为普通失败的调用不追溯。
+
 ## [0.84.0] - 2026-12-29
 
 ### CI：发布前校验 tag 指向的提交

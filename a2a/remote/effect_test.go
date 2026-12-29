@@ -39,6 +39,7 @@ func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
 		{"持久输入响应丢失", []Option{WithDurableInput("v1")}, lost, "effect_unknown", 1},
 		{"网关错误", nil, func(w http.ResponseWriter, _ any) { w.WriteHeader(http.StatusBadGateway) }, "effect_unknown", 1},
 		{"对端内部错误", nil, reject(-32603), "effect_unknown", 1},
+		{"取消任务响应丢失", nil, lost, "effect_unknown", 1},
 		{"参数被拒绝", nil, reject(-32602), "execution", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,10 +52,19 @@ func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
 					return
 				}
 				var rpc struct {
-					ID any `json:"id"`
+					ID     any    `json:"id"`
+					Method string `json:"method"`
 				}
 				body, _ := io.ReadAll(r.Body)
 				_ = json.Unmarshal(body, &rpc)
+				if rpc.Method == "GetTask" { // 取消前的归属查询
+					data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": &a2a.Task{
+						ID: "退款任务-1", ContextID: derivedID("goagent-ctx-", "refund", "s1"), Status: a2a.TaskStatus{State: a2a.TaskStateWorking},
+					}})
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(data)
+					return
+				}
 				sent.Add(1)
 				tc.reply(w, rpc.ID)
 			}))
@@ -73,7 +83,11 @@ func TestRetryFailedOnlyForKnownFailures(t *testing.T) {
 			store, err := durable.NewFileStore(t.TempDir())
 			require.NoError(t, err)
 			ctx := tools.WithSessionID(durable.WithJournal(durable.WithExecutionKey(t.Context(), "p"), store), "s1")
-			req := tools.ToolRequest{Name: "refund", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"action": "send", "input": "退款 100 元"}}}
+			args := map[string]any{"action": "send", "input": "退款 100 元"}
+			if tc.name == "取消任务响应丢失" {
+				args = map[string]any{"action": "cancel", "task_id": "退款任务-1"}
+			}
+			req := tools.ToolRequest{Name: "refund", Input: &interfaces.ToolInput{CallID: "c1", Args: args}}
 			_, err = d.Invoke(ctx, req)
 			require.Error(t, err)
 			record, inspectErr := durable.InspectOperation(ctx, "tool/c1")

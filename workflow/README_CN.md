@@ -127,7 +127,7 @@ flowchart LR
 
 ## 节点边界的持久化恢复
 
-`CompileDurable` 使用相同图定义和 `core/durable.Store`。支持串行节点、条件分支、有界循环、节点前审批和单机重启恢复。`AddParallel` 会保存各分支输入、成功结果与失败，同一次尝试内恢复时跳过它们，按注册顺序汇合。节点失败后再次调用开始新的尝试：保留已保存的成功结果，失败与被取消的分支重跑，`Failure.Attempt` 加一。恢复后读到的失败分支 `Err` 只保留错误码与消息，原始错误链已不在，需要细节时读 `Failure`。原 `Compile` 的内存执行和流式语义保持不变。
+`CompileDurable` 使用相同图定义和 `core/durable.Store`。支持串行节点、条件分支、有界循环、节点前审批和单机重启恢复。`AddParallel` 会保存各分支输入、成功结果与失败，同一次尝试内恢复时跳过它们，按注册顺序汇合。节点失败后再次调用开始新的尝试：保留已保存的成功结果（含兄弟失败使完成条件不可达时已经成功的分支），失败与被取消的分支重跑，`Failure.Attempt` 加一。恢复后读到的失败分支 `Err` 只保留错误码与消息，原始错误链已不在，需要细节时读 `Failure`。原 `Compile` 的内存执行和流式语义保持不变。
 
 ```go
 store, err := durable.NewFileStore("./checkpoints")

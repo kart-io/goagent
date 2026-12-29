@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,4 +61,19 @@ func TestLateSuccessWithPipeline(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("脱敏失败", func(t *testing.T) {
+		broken := PostRule{Spec: HookSpec{Name: "脱敏"}, Hook: func(context.Context, *Call, *interfaces.ToolOutput) (PostDecision, error) {
+			return PostDecision{}, errors.New("脱敏服务不可用")
+		}}
+		d, resumed, _, req, runs := run(t, &Pipeline{Post: []PostRule{broken}})
+		record, err := durable.InspectOperation(resumed, "tool/c1")
+		require.NoError(t, err)
+		require.NotEqual(t, "completed", record.Status)
+		require.True(t, record.Interrupted(), "记为中断，等宿主核对")
+		require.NotContains(t, string(record.Value), "13800000000", "未脱敏的结果不落盘")
+		_, err = d.Invoke(resumed, req)
+		require.ErrorIs(t, err, durable.ErrOperationAttention)
+		require.Equal(t, 1, *runs, "不重复创建订单")
+	})
 }
