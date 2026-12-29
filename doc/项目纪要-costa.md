@@ -5,7 +5,7 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：goagent 收尾七项（`P2_P3_FIX.md` 4.5），分支 `fix/goagent-finish`（从 `efb0bed8` 拉出），改完开一个 PR，合并另请许可。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已发布并归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：goagent 收尾七项（`P2_P3_FIX.md` 4.5）已全部处理，开 PR #95（`fix/goagent-finish`，标题 `feat(management)`，预计发 v0.89.0），本地全量检查通过；等 CI 与用户许可后用 squash 合并，发版后单独 PR 归档更新日志，再升级 contrib 并重列版本号。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已发布并归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
