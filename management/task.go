@@ -105,8 +105,16 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 		continuing := false
 		if t.State != Running && t.State != Canceling && !canCancelWithoutInspection(t.State, t.RecoveryNeeded) {
 			e = each(ctx, tx, "commands", t.TenantID, Query{TaskID: t.ID, Statuses: []string{"pending", "blocked", "applying"}}, func(command Command) (bool, error) {
-				continuing = command.Kind == "start" || command.Kind == "resume"
-				return continuing, nil
+				if command.Kind != "start" && command.Kind != "resume" {
+					return false, nil
+				}
+				// 等宿主改变权限、停用状态或实现才能继续的命令不会替 Attention 完成核对，
+				// 不能让取消一直等它；任务终结后它在下一轮自行结束。
+				if t.State == Attention && command.State == "blocked" && awaitsHost(command.ErrorKind) {
+					return false, nil
+				}
+				continuing = true
+				return true, nil
 			})
 			if e != nil {
 				return t, e
@@ -141,6 +149,11 @@ func (s *Service) CancelTask(ctx context.Context, a Actor, r CancelTaskRequest) 
 		}
 		return t, s.audit(ctx, tx, a, "tasks", t.ID, "cancel", r.Reason)
 	})
+}
+
+// awaitsHost 报告阻塞原因是否只有宿主操作才能解除；其他阻塞由 Worker 自动重试。
+func awaitsHost(kind string) bool {
+	return kind == "permission_denied" || kind == "agent_disabled" || kind == "implementation_missing"
 }
 
 func (s *Service) releaseSession(ctx context.Context, tx Tx, t Task) error {

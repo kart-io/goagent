@@ -294,3 +294,41 @@ func TestAttentionReplacesPreviousOperations(t *testing.T) {
 	require.Equal(t, int32(1), runs.Load())
 	require.Empty(t, cur.Operations)
 }
+
+// 恢复命令因提交人失去权限而阻塞时，取消不能一直等它。
+func TestCancelAttentionBehindForbiddenResume(t *testing.T) {
+	ctx := context.Background()
+	f := mt.NewFixture(t)
+	f.Factory.Capabilities.Reconcile = true
+	policy := &offlineExecutionResumePolicy{}
+	rec := &retryReconciliations{}
+	withConfig(t, f, func(c *mg.Config) { c.Authorizer = policy; c.Reconciliations = rec })
+	se := f.ReadySession(t)
+	ops := []durable.OperationRef{{ParentKey: "p", ID: "扣款"}}
+	f.Factory.RunFunc = func(context.Context, mg.RunSpec) (mg.RunResult, error) {
+		return mg.RunResult{Outcome: "attention", Operations: ops}, nil
+	}
+	w := f.StartWorker(t)
+	task := offlineExecutionSubmit(t, f, se, "扣款任务")
+	att := offlineExecutionWaitTask(t, f, task.ID, mg.Attention)
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, w.Shutdown(stop))
+	vs, err := f.Service.ListVersions(ctx, f.Actor, mg.Query{AgentID: se.AgentID})
+	require.NoError(t, err)
+	rec.record = mg.Reconciliation{ID: "回执", TenantID: f.Actor.TenantID, TaskID: task.ID, VersionHash: vs.Items[0].ConfigHash, EvidenceHash: "h", Resolution: "applied", VerifiedBy: "复核人", VerifiedAt: time.Now(), OperationRefs: ops}
+	cmd, err := f.Service.ResumeTask(ctx, f.Actor, mg.ResumeTaskRequest{IdempotencyKey: "核对", TaskID: task.ID, ExpectedRevision: att.Revision, ReconciliationRef: "回执"})
+	require.NoError(t, err)
+	policy.denied.Store(true)
+	f.StartWorker(t)
+	offlineExecutionWaitCommand(t, f, cmd.ID, "blocked")
+
+	got, err := f.Service.CancelTask(ctx, f.Actor, mg.CancelTaskRequest{IdempotencyKey: "停止", TaskID: task.ID, ExpectedRevision: att.Revision})
+	require.NoError(t, err)
+	require.Equal(t, mg.Canceled, got.State)
+	require.Equal(t, ops, got.Operations, "未决操作要保留给宿主核对")
+	offlineExecutionWaitCommand(t, f, cmd.ID, "applied")
+	se, err = f.Service.GetSession(ctx, f.Actor, se.ID)
+	require.NoError(t, err)
+	require.Empty(t, se.ActiveTaskID, "取消后会话要能接下一个任务")
+}
