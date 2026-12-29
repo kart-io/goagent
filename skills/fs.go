@@ -66,9 +66,21 @@ func (s *fsSource) readDir(name string, remaining *int) (_ []fs.DirEntry, err er
 	if !ok {
 		return nil, &fs.PathError{Op: "readdir", Path: full, Err: agenterrors.New(agenterrors.KindInvalidInput, "not a directory")}
 	}
-	entries, err := dir.ReadDir(readDirCount(*remaining))
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+	// ReadDir(n) 可以只返回一部分，须读到 io.EOF、空批次或超出条目上限为止。
+	var entries []fs.DirEntry
+	for count := readDirCount(*remaining); count < 0 || len(entries) < count; {
+		n := count
+		if n > 0 {
+			n -= len(entries)
+		}
+		batch, err := dir.ReadDir(n)
+		entries = append(entries, batch...)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if err != nil || len(batch) == 0 || n < 0 {
+			break
+		}
 	}
 	return takeEntries(entries, remaining)
 }

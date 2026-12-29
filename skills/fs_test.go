@@ -300,3 +300,35 @@ func TestDiscoverOptionsKeepAliasBudgetIndependentOfFileLimit(t *testing.T) {
 	}
 	require.NoError(t, discover(plain, skills.Unlimited))
 }
+
+// smallBatchFS 的 ReadDir(n) 每次只返回一项，符合 fs.ReadDirFile “至多 n 项”的约定。
+type smallBatchFS struct{ fs.FS }
+
+type smallBatchDir struct{ fs.ReadDirFile }
+
+func (s smallBatchFS) Open(name string) (fs.File, error) {
+	f, err := s.FS.Open(name)
+	if d, ok := f.(fs.ReadDirFile); ok && err == nil {
+		return smallBatchDir{d}, nil
+	}
+	return f, err
+}
+
+func (d smallBatchDir) ReadDir(n int) ([]fs.DirEntry, error) { return d.ReadDirFile.ReadDir(min(n, 1)) }
+
+func TestDiscoverFSReadsDirectoriesReturnedInBatches(t *testing.T) {
+	fsys := smallBatchFS{fstest.MapFS{
+		"order/SKILL.md":  skillFile("order", "查订单", "正文"),
+		"order/字段.md":     {Data: []byte("字段")},
+		"order/状态.md":     {Data: []byte("状态")},
+		"refund/SKILL.md": skillFile("refund", "退款", "正文"),
+	}}
+	c := discoverFS(t, fsys, "内置")
+	require.Len(t, c.List(), 2)
+	s, err := c.Load(context.Background(), "order")
+	require.NoError(t, err)
+	require.Equal(t, []string{"字段.md", "状态.md"}, s.Files)
+
+	_, err = skills.DiscoverFS(context.Background(), fsys, "内置", skills.DiscoverOptions{MaxFiles: 1})
+	require.ErrorContains(t, err, "entry limit exceeded")
+}
