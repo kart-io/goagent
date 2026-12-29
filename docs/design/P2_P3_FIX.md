@@ -188,18 +188,21 @@
 | errors | `ModelMessage` | 按分支依次取首个可见文本 | 仍只取 `ModelVisible`；单分支结果不变 |
 | evaluation S1、S2 | `retrieval.go`、`budget.go` | 先去重再算名额与排名；等待串行名额时响应 `ctx` | `BudgetClient` 零值可用；名额仍持有到流结束 |
 | builder 1 | `configurable_agent.go` | `ErrorHandler` 返回 nil 时保留原错误，补 godoc | 返回非 nil 时照旧替换 |
-| builder 4 | `tool_events.go`、`handle.go` | 中间件吞掉失败的轮次后，后续轮次能看到该轮输入 | 成功轮次的历史不变 |
+| builder 4 | `handle.go` | 中间件吞掉失败的轮次后，后续轮次能看到该轮输入（只记文本，图片不写入历史） | 成功轮次的历史不变 |
 | multiagent S-1、S-2 | `handoff.go`、`handoff_tools.go` | 停止原因与最后失败都写入交接包；`ErrReplayOnly`、`ErrDispatcherReentry` 上抛 | 二者相同时不重复 |
 | plugin | `install.go` `Compose` | `Contribute` 的 panic 转为 `PanicError` | 普通错误不变 |
-| mcp | `client.go`、`input.go` | nil 参数发成空对象 | 非 nil 参数原样 |
 | core-session | `session/file.go` | 目录同步失败时截断已写内容，与 `Sync` 失败一致 | 成功路径不变 |
-| memory D2 | `memory.go` `Prune` | 被取代关系的保留期从处理时间算起 | `InvalidAt` 仍为对话时间 |
+| memory D2 | `memory.go` `Prune` | 新增 `Edge.InvalidatedAt`，被取代关系的保留期从处理时间算起 | `InvalidAt` 仍为对话时间 |
 | memory-sub 3 | `memorytest.go` | 清空前确认写入已经开始 | 只加强用例 |
 | tools-sub | `api_tool.go` | 拒绝 168.63.129.16（Azure 平台地址） | 显式配置 `baseURL` 的行为不变 |
 
 **三、只补文档。** `WithObserver(nil)` 表示未设置，会回落到作用域上的观察者；`ByteCache` 切片归属；`Skills.Select` 对 `fs.FS` 内链接的例外；`GraphFactory` 的节点中断一律是输入等待，需要审批应使用图审批；`memeval.Memory` 灌入全部会话；`MEMORY_G2_DERIVATION.md` 第 14 节与正文的矛盾。
 
 **四、维持现状。** 普通记忆任务的重试间隔（memory D1）；builder 3（内置提供方断流时已报错，现有测试依赖宽松行为）；`tools` 撤销代际；LOCOMO 多引用；execution 的 `RewindSession`；apicheck 对测试文件的取舍；fork 触发发版；`processgroup.Kill` 的 EPERM（第二轮终审已撤回）。
+
+核对后移出修复清单：mcp nil 参数发成空对象在提交 `4163554b` 中已修好，`TestNilArgsSentAsObject` 覆盖。
+
+发版：#91 以合并提交合入，提交标题不符合约定格式，自动发版判为无需发版。它的条目仍在 `[Unreleased]`，随本批一起发布，因此本批须用 squash 合并并保留约定格式的标题。
 
 风险与缓解：
 
