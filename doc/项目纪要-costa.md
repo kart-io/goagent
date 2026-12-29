@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：goagent 收尾七项（`P2_P3_FIX.md` 4.5）已全部处理，开 PR #95（`fix/goagent-finish`，标题 `feat(management)`，预计发 v0.89.0），本地全量检查通过；等 CI 与用户许可后用 squash 合并，发版后单独 PR 归档更新日志，再升级 contrib 并重列版本号。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已发布并归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：goagent #95 已合并（`dca96de3`），等自动发布 v0.89.0，之后单独 PR 归档更新日志（合并须另请许可）。D-07、K-05、K-09、会话日志压缩四项已实测，结论与推荐在 `P2_P3_FIX.md` 4.6，待用户定。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-30-2026 00:10:09] 四项推迟项的推荐（待用户确认）｜背景：用户要求先验证再定；探针在 `76e4a2ed` 上实测｜结论：四项都不改产品代码；D-07 补主备接管说明与用例，K-05 补示例与用例，日志补“图快照用独立 Store”说明，K-09 不动｜来源：AI
 - [12-29-2026 23:48:26] 许可合并 #95，四项推迟项要先验证｜背景：收尾七项已处理并开 PR #95；AI 建议 D-07、K-05、K-09、会话日志压缩不做｜结论：#95 在 CI 通过后 squash 合并；四项不直接放弃，先验证问题是否成立、分析有无合适方案，再给用户定｜来源：用户
 - [12-29-2026 23:14:39] goagent 收尾七项的取舍｜背景：用户要求 goagent 全部完成后再给 contrib 打标签｜结论：五项修复（发版判定、结果信封写失败、无 Operations 的核对、待恢复任务的取消、`resume_accepted`）；两项维持现状：未声明可重试的构建错误不自动重试，K-17 不做水位判重（会让等待超过保留期的轮次静默丢失记忆）。方案见 `docs/design/P2_P3_FIX.md` 4.5，分支 `fix/goagent-finish`｜来源：AI
 - [12-29-2026 23:08:15] 许可合并 #94 与 contrib #41，contrib 标签继续推迟｜背景：v0.88.0 已发布，contrib 已升级并列出各模块拟定版本号｜结论：两个 PR 在 CI 通过后合并；goagent 问题全部完成之前不给 contrib 打标签，也不做第 2、3 批依赖 PR；届时按最新 goagent 版本重新升级并重列版本号；`tools/search` 是否首次发布未答复｜来源：用户

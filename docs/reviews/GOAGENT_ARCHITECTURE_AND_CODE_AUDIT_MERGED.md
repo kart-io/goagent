@@ -789,7 +789,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-07 management 单活动 Worker
-- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`management/worker.go:45,148` 仍固定 `default` owner 槽；触发条件是出现水平扩展需求，现无）**
+- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`management/worker.go:45,148` 仍固定 `default` owner 槽；触发条件是出现水平扩展需求，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：宿主已可用 `RecoverWorkerSlot` 自建主备接管，只缺说明；多槽不做）**
 - 模块：`management`
 - 代码证据：固定使用 `default` owner 槽
 - 设计预期：单写者
@@ -985,7 +985,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-05 multiagent 绑定具体 Agent 输出类型
-- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`multiagent/step.go:69,78,95`、`handoff_tools.go:134` 仍绑定 `*builder.AgentOutput`；触发条件是出现第二种 Agent 实现，现无）**
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`multiagent/step.go:69,78,95`、`handoff_tools.go:134` 仍绑定 `*builder.AgentOutput`；触发条件是出现第二种 Agent 实现，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：非 `builder` 构造的 Agent 返回该类型即可接入，不抽接口）**
 - 模块：`multiagent`
 - 代码证据：`step.go:73-75`、`handoff_tools.go`、`handoff.go`
 - 设计预期：当前只有一种 Agent 实现
@@ -1033,7 +1033,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-09 单一模块承载超出 Kernel 的内容
-- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`go.mod` 仍同模块含三家 LLM SDK、MCP、A2A、gRPC；按推荐方向现在不拆，触发条件是出现实际依赖冲突）**
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`go.mod` 仍同模块含三家 LLM SDK、MCP、A2A、gRPC；按推荐方向现在不拆，触发条件是出现实际依赖冲突；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：只用内核的宿主不会编译进 LLM SDK 与 gRPC，不拆）**
 - 模块：goagent `go.mod`
 - 代码证据：三家 LLM SDK、MCP、A2A、gRPC 导出器与 `management`、`evaluation`、`devtools` 同模块；`builder` 实际只编译进 7 个外部模块
 - 设计预期：Kernel 轻量
@@ -1373,7 +1373,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-05 几项可诊断性与测试设施尚未实现
-- 级别/状态/类别：P3 · 演进建议 · 功能尚未实现；**当前代码状态：已处理（请求段清单已做：`ContextConfig.RecordRequestManifest`，默认关闭；goroutine 泄漏检测已做：`workflow`、`core/durable`、`management`、`builder`、`tools` 五个包用 `goleak.VerifyTestMain`，见 `docs/development/TESTING_BEST_PRACTICES.md`；会话日志压缩按决定推迟，触发条件是会话日志体积成为运维问题，且须先定回放与 Rewind 的边界。2026-12-27 原核对：记忆信任来源未另做，goroutine 泄漏仍只靠 `tools/audit_regression_test.go` 的 `runtime.NumGoroutine`，会话日志仍不压缩；随 K-16 已修复，段清单可排期）**
+- 级别/状态/类别：P3 · 演进建议 · 功能尚未实现；**当前代码状态：已处理（请求段清单已做：`ContextConfig.RecordRequestManifest`，默认关闭；goroutine 泄漏检测已做：`workflow`、`core/durable`、`management`、`builder`、`tools` 五个包用 `goleak.VerifyTestMain`，见 `docs/development/TESTING_BEST_PRACTICES.md`；会话日志压缩按决定推迟，触发条件是会话日志体积成为运维问题，且须先定回放与 Rewind 的边界。2026-12-27 原核对：记忆信任来源未另做，goroutine 泄漏仍只靠 `tools/audit_regression_test.go` 的 `runtime.NumGoroutine`，会话日志仍不压缩；随 K-16 已修复，段清单可排期；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：只有状态持续变大的图写入会话日志时体积按平方增长，改用独立 `durable.Store` 可避免，不做压缩）**
 - 模块：`builder`、`memory`、测试
 - 代码证据：请求组装不记录段清单；goroutine 泄漏没有专用检测依赖（`tools/audit_regression_test.go:300-307` 用 `runtime.NumGoroutine` 检查）；会话快照不压缩、持续增长（`core/session/durable.go:20-21` 已声明）
 - 设计预期：出问题时能还原请求由哪些段组成
