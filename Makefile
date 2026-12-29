@@ -11,6 +11,7 @@ GOMOD=$(GOCMD) mod
 GOFMT=gofmt
 GOPATH=$(shell go env GOPATH)
 GOLINT=$(GOPATH)/bin/golangci-lint
+GOSEC=$(GOPATH)/bin/gosec
 GOVET=$(GOCMD) vet
 
 # 开发工具版本固定，与 CI 一致；升级时同步 .github/workflows/ci.yml 与 pr.yml。
@@ -155,8 +156,8 @@ bench:
 ## lint: Run linter
 lint:
 	@echo "$(YELLOW)Running linter...$(NC)"
-	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)" != "2" ]; then \
-		echo "$(RED)golangci-lint v2.x not found. Installing...$(NC)"; \
+	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" != "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then \
+		echo "$(RED)golangci-lint $(GOLANGCI_LINT_VERSION) not found. Installing...$(NC)"; \
 		rm -f $(GOLINT); \
 		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh | sh -s -- -b $(GOPATH)/bin $(GOLANGCI_LINT_VERSION); \
 	fi
@@ -166,8 +167,8 @@ lint:
 ## lint-fix: Run linter with auto-fix
 lint-fix:
 	@echo "$(YELLOW)Running linter with auto-fix...$(NC)"
-	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)" != "2" ]; then \
-		echo "$(RED)golangci-lint v2.x not found. Installing...$(NC)"; \
+	@if [ ! -f "$(GOLINT)" ] || [ "$$($(GOLINT) version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" != "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then \
+		echo "$(RED)golangci-lint $(GOLANGCI_LINT_VERSION) not found. Installing...$(NC)"; \
 		rm -f $(GOLINT); \
 		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh | sh -s -- -b $(GOPATH)/bin $(GOLANGCI_LINT_VERSION); \
 	fi
@@ -243,7 +244,7 @@ proto:
 ## mock: Generate mocks
 mock:
 	@echo "$(YELLOW)Generating mocks...$(NC)"
-	@if command -v mockgen &> /dev/null; then \
+	@if command -v mockgen >/dev/null 2>&1; then \
 		go generate ./...; \
 	else \
 		echo "$(RED)mockgen not found. Install with: go install github.com/golang/mock/mockgen@latest$(NC)"; \
@@ -252,11 +253,12 @@ mock:
 ## security: Run security checks
 security:
 	@echo "$(YELLOW)Running security checks...$(NC)"
-	@if ! command -v gosec &> /dev/null; then \
-		echo "$(RED)gosec not found. Installing...$(NC)"; \
-		go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); \
+	@# go install 装出的 gosec 自报版本为 dev，因此读二进制里的模块版本。
+	@if [ "$$(go version -m $(GOSEC) 2>/dev/null | awk '$$1 == "mod" {print $$3}')" != "$(GOSEC_VERSION)" ]; then \
+		echo "$(RED)gosec $(GOSEC_VERSION) not found. Installing...$(NC)"; \
+		GOBIN=$(GOPATH)/bin go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); \
 	fi
-	gosec ./...
+	$(GOSEC) ./...
 
 ## version: Display the library revision
 version:
