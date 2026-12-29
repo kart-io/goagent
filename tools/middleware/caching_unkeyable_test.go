@@ -59,3 +59,10 @@ func TestCachingSkipsUnkeyableArgs(t *testing.T) {
 		})
 	}
 }
+
+// 非法字节序列化后都变成 U+FFFD，不同参数会得到同一个键并拿到别人的结果。
+func TestCachingSkipsInvalidUTF8Args(t *testing.T) {
+	require.Empty(t, defaultCacheKeyFunc("查询", map[string]any{"q": "订单\xe4"}))
+	require.Empty(t, defaultCacheKeyFunc("查询", map[string]any{"条件": []any{map[string]any{"订单\xe5": 1}}}))
+	require.NotEmpty(t, defaultCacheKeyFunc("查询", map[string]any{"q": "订单"}))
+}

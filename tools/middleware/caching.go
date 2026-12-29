@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -288,7 +289,7 @@ func Caching(opts ...CachingOption) ToolMiddlewareFunc {
 // 格式: tool:<tool_name>:<完整 sha256(args)>
 //
 // 示例格式: tool:calculator:<64个十六进制字符>
-// 参数无法序列化时返回空键，本次调用不缓存。
+// 参数无法序列化或含非法 UTF-8 时返回空键，本次调用不缓存。
 func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	// 过滤掉内部元数据
 	filtered := make(map[string]interface{})
@@ -301,6 +302,10 @@ func defaultCacheKeyFunc(toolName string, args map[string]interface{}) string {
 	// 序列化参数
 	data, err := json.Marshal(filtered)
 	if err != nil {
+		return ""
+	}
+	// 非法 UTF-8 会被替换成 U+FFFD，不同参数得到相同字节；原文本来就含 U+FFFD 时同样不缓存，只损失一次命中。
+	if bytes.Contains(data, []byte(`\ufffd`)) || bytes.Contains(data, []byte("\uFFFD")) {
 		return ""
 	}
 
