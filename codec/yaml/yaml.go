@@ -54,7 +54,7 @@ func Unmarshal(data []byte, v any, opts ...json.Option) error {
 	return json.Unmarshal(doc, v, opts...)
 }
 
-// yamlToJSON 只接受一个 YAML 文档，空文档返回 nil；重复键由 yaml 解析报错，
+// yamlToJSON 只接受一个 YAML 文档，空文档返回 nil；重复键（含经别名写出的）由 yaml 解析报错，
 // 序列等非标量键无法作为对象成员名而报错。
 func yamlToJSON(data []byte) ([]byte, error) {
 	dec := yamlv3.NewDecoder(bytes.NewReader(data))
@@ -70,6 +70,10 @@ func yamlToJSON(data []byte) ([]byte, error) {
 		return nil, errors.New("只能包含一个 YAML 文档")
 	}
 	var nums exactNumbers
+	// 先处理全部键再处理其余标量：别名作键时取的是目标的原文，而 nums.keep 会改写目标。
+	for _, anchored := range textKeys(&doc) {
+		keepScalarText(anchored, &nums)
+	}
 	keepScalarText(&doc, &nums)
 	var v any
 	if err := doc.Decode(&v); err != nil {
@@ -84,8 +88,35 @@ func yamlToJSON(data []byte) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// keepScalarText 让隐式识别的时间戳、映射的标量键与 float64 表示不了的数字保持原文：解到 any 时 yaml 会把
-// 2026-11-05 转成 time.Time，把 true、1.5 键转成非字符串键，把数字转成 float64；Kubernetes 同样把标量键转为字符串。
+// textKeys 把映射的标量键（含指向标量的别名）换成内容为原文的字符串键：解到 any 时 yaml 会把 true、1.5 键转成
+// 非字符串键，Kubernetes 同样把标量键转为字符串。换成副本而不改原节点，锚点在键上时值处的别名仍按原类型解码；
+// 别名键换成实际文本后，与普通键重复时由 yaml 的重复键检查报错。返回被换下的带锚点原节点。
+func textKeys(n *yamlv3.Node) (anchored []*yamlv3.Node) {
+	for i, c := range n.Content {
+		if n.Kind != yamlv3.MappingNode || i%2 != 0 {
+			anchored = append(anchored, textKeys(c)...)
+			continue
+		}
+		target := c
+		if c.Kind == yamlv3.AliasNode {
+			target = c.Alias
+		} else if c.ShortTag() == "!!merge" {
+			continue
+		}
+		if target.Kind != yamlv3.ScalarNode {
+			anchored = append(anchored, textKeys(c)...)
+			continue
+		}
+		if c.Anchor != "" {
+			anchored = append(anchored, c)
+		}
+		n.Content[i] = &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: target.Value, Line: c.Line, Column: c.Column}
+	}
+	return anchored
+}
+
+// keepScalarText 让隐式识别的时间戳与 float64 表示不了的数字保持原文：解到 any 时 yaml 会把
+// 2026-11-05 转成 time.Time，把数字转成 float64。
 func keepScalarText(n *yamlv3.Node, nums *exactNumbers) {
 	if n.Kind == yamlv3.ScalarNode {
 		switch n.ShortTag() {
@@ -95,10 +126,7 @@ func keepScalarText(n *yamlv3.Node, nums *exactNumbers) {
 			nums.keep(n)
 		}
 	}
-	for i, c := range n.Content {
-		if n.Kind == yamlv3.MappingNode && i%2 == 0 && c.Kind == yamlv3.ScalarNode && c.ShortTag() != "!!merge" {
-			c.Tag = "!!str"
-		}
+	for _, c := range n.Content {
 		keepScalarText(c, nums)
 	}
 }
