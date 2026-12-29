@@ -43,7 +43,10 @@ type Config struct {
 	PollInterval time.Duration
 	// OpTimeout bounds internal operations (acquire, release, renew, cleanup);
 	// the default is 3s. 0 selects the default; it cannot mean "no timeout",
-	// because an unbounded backend call would stall renewal and shutdown.
+	// because an unbounded backend call would stall renewal and shutdown. New
+	// requires OpTimeout < LeaseTTL-2*RenewInterval and
+	// 2*OpTimeout < LeaseTTL-RenewInterval, so that a lease survives one failed
+	// or timed-out renewal.
 	OpTimeout time.Duration
 	// ExpiredGrace is how long an expired lease is kept before cleanup; the
 	// default is 10*LeaseTTL. 0 selects the default; it cannot mean "keep
@@ -138,9 +141,9 @@ func New(cfg Config) (*Store, error) {
 	if cfg.LeaseTTL < 0 || cfg.RenewInterval <= 0 || cfg.RenewInterval >= cfg.LeaseTTL || cfg.PollInterval < 0 || cfg.OpTimeout < 0 || cfg.ExpiredGrace < 0 {
 		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore 配置无效：须满足 0 < RenewInterval < LeaseTTL，其余时长非负")
 	}
-	// 本地有效期是 LeaseTTL-OpTimeout，须容得下一次续约失败后的下一次续约。
-	if cfg.OpTimeout >= cfg.LeaseTTL-2*cfg.RenewInterval {
-		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore 配置无效：须满足 OpTimeout < LeaseTTL-2*RenewInterval")
+	// 本地有效期是 LeaseTTL-OpTimeout，须容得下一次续约失败后的下一次续约；失败可能立即返回，也可能等满 OpTimeout。
+	if cfg.OpTimeout >= cfg.LeaseTTL-2*cfg.RenewInterval || 2*cfg.OpTimeout >= cfg.LeaseTTL-cfg.RenewInterval {
+		return nil, agentErrors.New(agentErrors.KindInvalidConfig, "leasestore 配置无效：须满足 OpTimeout < LeaseTTL-2*RenewInterval 且 2*OpTimeout < LeaseTTL-RenewInterval")
 	}
 	if cfg.Owner == "" {
 		host, _ := os.Hostname()

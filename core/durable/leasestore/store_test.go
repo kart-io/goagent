@@ -170,6 +170,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{"负的租约时长", Config{Backend: &stubBackend{}, LeaseTTL: -time.Second}},
 		{"容不下一次续约失败", Config{Backend: &stubBackend{}, LeaseTTL: 30 * time.Second, RenewInterval: 15 * time.Second}},
 		{"后端超时吃掉全部有效期余量", Config{Backend: &stubBackend{}, LeaseTTL: time.Second, RenewInterval: 600 * time.Millisecond, OpTimeout: 400 * time.Millisecond}},
+		{"一次续约超时后来不及再次续约", Config{Backend: &stubBackend{}, LeaseTTL: 3 * time.Second, RenewInterval: 100 * time.Millisecond, OpTimeout: 2700 * time.Millisecond}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
