@@ -48,3 +48,42 @@ func TestRevertRefusesSwappedLink(t *testing.T) {
 		require.Equal(t, []Change{{Path: "dir/new.txt", Created: true}}, c.Changes())
 	})
 }
+
+// 文件删除后原位置变成目录：回滚先删新建的文件和空目录，再写回；目录里有其他内容时不动它们。
+func TestRevertRestoresFileReplacedByDirectory(t *testing.T) {
+	ctx := t.Context()
+	setup := func(t *testing.T) (*LocalFS, *Checkpointed) {
+		l := newLocal(t)
+		c := NewCheckpointed(l)
+		put(t, l, "配置", "原始配置")
+		require.NoError(t, c.Remove(ctx, "配置"))
+		for _, p := range []string{"配置/开发.yaml", "配置/环境/生产.yaml"} {
+			_, err := c.WriteFile(ctx, p, []byte("新配置"), WriteIntent{})
+			require.NoError(t, err)
+		}
+		return l, c
+	}
+	t.Run("目录里只有新建的文件", func(t *testing.T) {
+		l, c := setup(t)
+		require.NoError(t, c.Revert(ctx))
+		require.Equal(t, "原始配置", get(t, l, "配置"))
+		require.Empty(t, c.Changes())
+	})
+	t.Run("目录里有用户的文件", func(t *testing.T) {
+		l, c := setup(t)
+		put(t, l, "配置/笔记.txt", "用户数据")
+		require.ErrorContains(t, c.Revert(ctx), "笔记.txt")
+		require.Equal(t, "用户数据", get(t, l, "配置/笔记.txt"))
+		require.DirExists(t, filepath.Join(l.Root(), "配置/环境"))
+		require.Equal(t, []Change{{Path: "配置"}}, c.Changes())
+		require.NoError(t, os.Remove(filepath.Join(l.Root(), "配置/笔记.txt")))
+		require.NoError(t, c.Revert(ctx))
+		require.Equal(t, "原始配置", get(t, l, "配置"))
+	})
+	t.Run("只回滚原文件", func(t *testing.T) {
+		l, c := setup(t)
+		require.Error(t, c.Revert(ctx, "配置"))
+		require.Equal(t, "新配置", get(t, l, "配置/开发.yaml"))
+		require.Len(t, c.Changes(), 3)
+	})
+}

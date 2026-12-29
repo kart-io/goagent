@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"sync"
 
@@ -203,8 +204,34 @@ func (c *Checkpointed) unmoved(ctx context.Context, rel string, write bool) erro
 	return nil
 }
 
+// clearEmptyDir 删除占住原文件位置的空目录（含嵌套的空目录）；其中还有任何文件或链接时报错，什么都不删。
+func (c *Checkpointed) clearEmptyDir(ctx context.Context, rel string) error {
+	info, err := c.Stat(ctx, rel)
+	if err != nil || !info.IsDir() {
+		return nil // 不存在或不是目录，由随后的写入处理
+	}
+	var dirs []string
+	err = c.Walk(ctx, rel, func(i Info) error {
+		if !i.IsDir() {
+			return fmt.Errorf("%s is now a directory containing %s", rel, i.Path)
+		}
+		dirs = append(dirs, i.Path)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, dir := range slices.Backward(dirs) {
+		if err := c.FileSystem.Remove(ctx, dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Revert 把当前会话修改过的文件恢复到该会话首次修改前的状态：原有文件写回原内容与权限位，
 // 新建的文件被删除；不传 paths 时回滚当前会话全部改动。
+// 原文件的位置变成目录时，先删除其中由本会话新建的文件；目录随之为空才删除并写回，否则报错且保留目录。
 // 路径解析与越界检查由底层 FileSystem 负责；文件或其父目录后来被换成符号链接的，报错而不写到别处。
 // 单个文件失败不影响其余文件，失败的文件保留在 Changes 中。
 // 回滚绕过外层的 Observed，之后修改这些文件须重新读取。
@@ -241,7 +268,18 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 		}
 		targets[rel] = true
 	}
+	// 先删新建的文件再写回原有的：原文件的位置可能已变成目录，里面正是新建的文件。
+	order := make([]string, 0, len(targets))
 	for rel := range targets {
+		order = append(order, rel)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		if a, b := bucket[order[i]].existed, bucket[order[j]].existed; a != b {
+			return !a
+		}
+		return order[i] < order[j]
+	})
+	for _, rel := range order {
 		o := bucket[rel]
 		err := c.unmoved(ctx, rel, o.existed)
 		if err != nil {
@@ -249,7 +287,9 @@ func (c *Checkpointed) Revert(ctx context.Context, paths ...string) error {
 			continue
 		}
 		if o.existed {
-			_, err = c.FileSystem.WriteFile(ctx, rel, o.content, WriteIntent{Perm: o.perm})
+			if err = c.clearEmptyDir(ctx, rel); err == nil {
+				_, err = c.FileSystem.WriteFile(ctx, rel, o.content, WriteIntent{Perm: o.perm})
+			}
 		} else if err = c.FileSystem.Remove(ctx, rel); errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}
