@@ -10,6 +10,7 @@
 - ❓ 待确认：PR #85 的合并与发版；tools-12 口径、`ANTHROPIC_CUSTOM_HEADERS`、llm-01 是否用真实密钥测试，详见 `docs/reviews/BUG_HUNT_R2_REPORT.md` 第 7 节；contrib 标签、提交规范是否接着处理
 
 ## 决策记录（实时维护）
+- [12-29-2026 13:58:44] 第 4 批 P1（隔离类 7 条）的技术口径｜背景：方案 `docs/design/SESSION_ISOLATION_FIX.md`，分支 `fix/isolation` 基于 `fix/duplicate-effect`｜结论：①交接成员每次委派用独立的默认会话 ID，持久运行由执行键算出，成员或宿主显式指定的优先；②记忆粘滞检查父会话链，`Checkpointed` 按根会话记录，避免隔离后被绕过或漏回滚；③卸载引用改用带外 `llm.Kind` 识别，旧日志中的引用不再识别；④API 工具不再保存 cookie｜来源：AI
 - [12-29-2026 13:53:44] PR #85 暂不合并，继续处理剩余问题｜背景：7 条 P1 已实现且 CI 通过，合并会发 v0.85.0｜结论：#85 保持打开、不发版；接着处理剩余 354 条，先做 24 条 P1，后续改动基于 `fix/duplicate-effect`，仍须先查清关联逻辑｜来源：用户
 - [12-29-2026 13:35:58] 重复副作用修复方案获批｜背景：`docs/design/DUPLICATE_EFFECT_FIX.md` 第 7 节两项与 v0.84.0 归档｜结论：①断线、5xx、对端内部错误都按结果未知，停下等核对；②新增 `durable.ErrJournalUnavailable`；③v0.84.0 的 CHANGELOG 归档先补上，不单独开 PR，并入本批修复的同一个 PR。合并会触发发版，合并前仍须再次许可｜来源：用户
 - [12-29-2026 13:16:51] 重复副作用修复的技术口径｜背景：方案 `docs/design/DUPLICATE_EFFECT_FIX.md`，待用户确认｜结论：①MCP/A2A 只有“连接未建立”和“协议明确拒绝”算已知失败，断线、5xx、对端内部错误都算结果未知，等宿主核对；②新增 `durable.ErrJournalUnavailable`，日志故障时停下，不交给模型；③迟到的成功仍执行 PostHook（限时），否则未脱敏的结果会落盘。①②待用户拍板｜来源：AI
