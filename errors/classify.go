@@ -130,19 +130,25 @@ func hasNonNil(errs []error) bool {
 	return false
 }
 
-// isNilError 识别 nil 接口、typed-nil，以及嵌入了 nil 错误语义值的结构体，分类器不调用这类节点的方法：
-// 嵌入的 nil 指针会把 nil 接收者的提升方法（如 *Error 的 IsFault）当作声明。
+// isNilError 识别 nil 接口、typed-nil，以及嵌入了 nil 错误语义值的结构体或指向它的指针，分类器不调用这类
+// 节点的方法：嵌入的 nil 指针会把 nil 接收者的提升方法（如 *Error 的 IsFault）当作声明。
 func isNilError(err error) bool {
-	if err == nil {
+	return err == nil || isNilValue(reflect.ValueOf(err), 0)
+}
+
+func isNilValue(v reflect.Value, depth int) bool {
+	if depth >= maxClassifyDepth {
 		return true
 	}
-	v := reflect.ValueOf(err)
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		return v.IsNil()
+	case reflect.Pointer, reflect.Interface:
+		return v.IsNil() || isNilValue(v.Elem(), depth+1)
+	case reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		// 指针指向的空 map 或切片是正常的零值，只有节点自身为 nil 才算。
+		return depth == 0 && v.IsNil()
 	case reflect.Struct:
 		for _, path := range semanticEmbeds(v.Type()) {
-			if v.FieldByIndex(path).IsNil() {
+			if isNilValue(v.FieldByIndex(path), depth+1) {
 				return true
 			}
 		}

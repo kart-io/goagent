@@ -48,7 +48,7 @@ flowchart TD
 4. 只实现 `Public` 或可见 `ModelVisible` 的节点：非故障，有效 Kind 为 internal，可重试取其 `Retryable` 声明，没有则不可重试。同时带 Kind 的节点按第 3 条判故障，文本仍可取自 `Public`。
 5. 未分类的包装（`%w`、自定义 `Unwrap() error`、`Unwrap() []error`）继续下钻；`nil` 子错误跳过。没有非 nil 子错误的节点按叶子处理。
 6. 叶子：自身是 `context.Canceled`（含自身 `Is` 方法）为 canceled、非故障；自身是 `context.DeadlineExceeded`（含自身 `Is` 方法）为 timeout、故障、可重试；其他为 internal、故障。
-7. 错误树内的子节点为 nil 接口、typed-nil 指针，或嵌入了 nil 错误语义值的结构体值（嵌入字段为实现 `error`、`Fault`、`Kinded`、`Retryable`、`Public`、`ModelVisible` 之一的指针或接口且为 nil，递归检查值类型的嵌入结构体）时按 internal 故障处理，分类器不调用其方法。外层自己重写了相应方法的这类类型同样按 nil 处理，这是保守取舍。顶层 `err == nil` 不属于此列：各函数返回零值，`KindOf` 返回空串。
+7. 错误树内的子节点为 nil 接口、typed-nil 指针，或嵌入了 nil 错误语义值的结构体及指向它的指针（嵌入字段为实现 `error`、`Fault`、`Kinded`、`Retryable`、`Public`、`ModelVisible` 之一的指针或接口且为 nil，递归检查嵌入的结构体、指针与接口所指的值）时按 internal 故障处理，分类器不调用其方法。外层自己重写了相应方法的这类类型同样按 nil 处理，这是保守取舍。顶层 `err == nil` 不属于此列：各函数返回零值，`KindOf` 返回空串。
 8. 遍历按路径展开、不按节点去重：同一节点经多条路径到达时各算一次，叶子也计入节点数。深度上限 64、节点总数上限 4096，超限的节点按 internal 故障处理，宁可保守。已知取舍：钻石形 `Join` 即使只有少数不同节点也可能超限而被判为故障；超过 64 层 `%w` 包装的业务错误同样判为故障。这两种形状在正常代码中罕见，换来的是无需缓存、无需要求节点可比较。
 9. `As` 投影：节点实现 `As(any) bool` 时，分别以 `*Kinded`、`*Fault`、`*Retryable` 为目标探测 Kind、故障声明与可重试声明。投影出的 `*Error` 仅在 `FaultFlag`/`Retry` 非 nil 时算显式声明。
 
