@@ -12,7 +12,9 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -158,9 +160,14 @@ func newController(config Config, opts []Option) (*Controller, error) {
 // NewDurable binds an immutable budget policy to a stable root record without
 // accessing the store; store validation and persistence run under the caller's
 // context on the first budget operation (such as Reserve, Snapshot, or Attribution).
+// Config strings and later reservation, tool and owner keys must be valid UTF-8,
+// because the ledger is stored as JSON.
 func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "budget store required")
+	}
+	if !validText(config.RootKey, config.Version, config.TokenPolicyVersion) || slices.ContainsFunc(config.LineageLimits, func(l LineageLimit) bool { return !validText(l.Prefix...) }) {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算的 RootKey、版本与分支路径须为合法 UTF-8")
 	}
 	c, err := newController(config, opts)
 	if err != nil {
@@ -171,6 +178,19 @@ func NewDurable(config Config, store durable.Store, opts ...Option) (*Controller
 	}
 	c.store = store
 	return c, nil
+}
+
+// validText 判断各字符串能否原样存入 JSON 账本：非法 UTF-8 会变成替换字符，不同的键因此合并。
+func validText(values ...string) bool {
+	return !slices.ContainsFunc(values, func(s string) bool { return !utf8.ValidString(s) })
+}
+
+// checkKeys 只约束持久账本；内存账本以原文为键，不受影响。
+func (c *Controller) checkKeys(keys ...string) error {
+	if c.store != nil && !validText(keys...) {
+		return agentErrors.Newf(agentErrors.KindInvalidInput, "持久预算的键须为合法 UTF-8：%q", keys)
+	}
+	return nil
 }
 
 // IsDurable reports whether admission is persisted across processes.
@@ -463,6 +483,9 @@ func (c *Controller) ReserveTool(ctx context.Context, key string) error {
 	}
 	if key == "" {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "工具执行键必填")
+	}
+	if err := c.checkKeys(key); err != nil {
+		return err
 	}
 	return c.transaction(ctx, true, func(l *ledger) error {
 		if err := c.checkDeadline(ctx); err != nil {

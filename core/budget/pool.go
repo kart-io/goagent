@@ -88,6 +88,9 @@ func NewDurablePool(config PoolConfig, store durable.Store) (*Pool, error) {
 	if store == nil {
 		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池需要 Store")
 	}
+	if !validText(config.Key) {
+		return nil, agentErrors.Newf(agentErrors.KindInvalidConfig, "持久预算池的 Key 须为合法 UTF-8")
+	}
 	p, err := NewPool(config)
 	if err != nil {
 		return nil, err

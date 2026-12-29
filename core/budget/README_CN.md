@@ -78,6 +78,7 @@ ctx = budget.WithUsageHook(ctx, func(ctx context.Context, e budget.UsageEvent) {
 - 超出请求数或工具调用次数限额时准入返回 `budget.ErrModelBudgetExceeded`；重复使用键返回 `budget.ErrReservationExists`。超过 `DeadlineUnixMilli` 后准入返回包装了 `context.DeadlineExceeded` 的错误。
 - 设置了 `MaxReservedTokens` 时，`Reserve` 返回 `budget.ErrTokenEstimateRequired`，应改用 `ReserveEstimated`。预留从不退还，无论实际用量更少、调用被取消还是进程崩溃。
 - `RecordUsage` 要求该键已预留；传 `nil` 登记未知用量。重复登记相同证据是幂等的；改变已知字段会报错。
+- 持久预算的 `RootKey`、池键、预留键、工具键与 Agent 归属须为合法 UTF-8，否则构造返回 `KindInvalidConfig`、准入返回 `KindInvalidInput`；内存预算不作此要求。
 - journal 回放时不应调用 `ReserveTool`；重试是新的执行，应使用新键。在持久 journal 下它要求持久控制器。
 - 挂了 `WithParent` 时，运行与池都有余量才准入。超出池限额返回 `budget.ErrPoolBudgetExceeded`；`Pool.Freeze` 之后，凡有消耗的预留都返回 `budget.ErrBudgetFrozen`，已在跑的运行在下一次预留时停止；为已有预留登记用量不受影响。
 - 池限额是累计额度，从不退还；需要按时间窗口计额时轮换 `PoolConfig.Key`（如租户加日期）。限额不持久化：每个进程按自己打开池时的限额检查，宿主可随时调高或调低；调低只拦截增长的维度。
