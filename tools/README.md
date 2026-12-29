@@ -21,7 +21,7 @@ The main fields of `interfaces.ToolInput` are `Args map[string]interface{}`, `Ca
 
 | Subpackage | Contents |
 |---|---|
-| `tools/compute` | `CalculatorTool` (argument `expression`, supports `+ - * / ^` and parentheses), `AdvancedCalculatorTool` (arguments `operation`, `operands`; `CalculatorOperations` selects which operations are available) |
+| `tools/compute` | `CalculatorTool` (argument `expression`, supports `+ - * / ^` and parentheses), `AdvancedCalculatorTool` (arguments `operation`, `operands`; `CalculatorOperations` selects which of add, subtract, multiply, divide, power, sqrt and abs are available; sin, cos, tan, log and ln always are) |
 | `tools/search` | `SearchTool` and the `SearchEngine` interface; engines include `MockSearchEngine` and `AggregatedSearchEngine`; callers implement `SearchEngine` for a real search service |
 | `tools/shell` | Shell tool with a command allowlist; see [tools/shell](shell/README.md) |
 | `tools/http` | `APITool`: arguments `method`, `url`, `headers`, `body`, `timeout`; also `Get`/`Post`/`Put`/`Delete`/`Patch` convenience methods and `NewAPIToolBuilder` |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -233,7 +234,9 @@ func (p *exprParser) enter() error {
 
 func (p *exprParser) leave() { p.depth-- }
 
-// CalculatorOperations 支持的计算操作类型
+// CalculatorOperations selects the operations AdvancedCalculatorTool offers;
+// an operation left false is absent from the schema and rejected when called.
+// sin, cos, tan, log and ln have no switch and are always available.
 type CalculatorOperations struct {
 	Add      bool // 加法
 	Subtract bool // 减法
@@ -244,12 +247,29 @@ type CalculatorOperations struct {
 	Abs      bool // 绝对值
 }
 
+// names 按固定顺序列出可用操作。
+func (o CalculatorOperations) names() []string {
+	var names []string
+	for _, op := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"add", o.Add}, {"subtract", o.Subtract}, {"multiply", o.Multiply}, {"divide", o.Divide},
+		{"power", o.Power}, {"sqrt", o.Sqrt}, {"abs", o.Abs},
+	} {
+		if op.enabled {
+			names = append(names, op.name)
+		}
+	}
+	return append(names, "sin", "cos", "tan", "log", "ln")
+}
+
 // AdvancedCalculatorTool 高级计算器工具
 //
 // 支持更多数学函数
 type AdvancedCalculatorTool struct {
 	*tools.BaseTool
-	operations CalculatorOperations
+	operations []string
 }
 
 // Descriptor implements interfaces.DescribedTool: the operations have no side
@@ -261,18 +281,18 @@ func (c *AdvancedCalculatorTool) Descriptor() interfaces.ToolMetadata {
 // NewAdvancedCalculatorTool 创建高级计算器工具
 func NewAdvancedCalculatorTool(operations CalculatorOperations) *AdvancedCalculatorTool {
 	tool := &AdvancedCalculatorTool{
-		operations: operations,
+		operations: operations.names(),
 	}
 
 	tool.BaseTool = tools.NewBaseTool(
 		"advanced_calculator",
-		"Performs advanced mathematical calculations including sqrt, abs, sin, cos, tan, log, etc.",
+		"Performs advanced mathematical calculations: "+strings.Join(tool.operations, ", "),
 		`{
 			"type": "object",
 			"properties": {
 				"operation": {
 					"type": "string",
-					"enum": ["add", "subtract", "multiply", "divide", "power", "sqrt", "abs", "sin", "cos", "tan", "log", "ln"],
+					"enum": ["`+strings.Join(tool.operations, `", "`)+`"],
 					"description": "Mathematical operation to perform"
 				},
 				"operands": {
@@ -297,6 +317,10 @@ func (a *AdvancedCalculatorTool) run(ctx context.Context, input *interfaces.Tool
 	operation, ok := input.Args["operation"].(string)
 	if !ok {
 		return resp.ValidationError("operation is required", "field", "operation")
+	}
+
+	if known := (CalculatorOperations{true, true, true, true, true, true, true}).names(); slices.Contains(known, operation) && !slices.Contains(a.operations, operation) {
+		return resp.ValidationError(fmt.Sprintf("operation %s is not enabled", operation), "operation", operation)
 	}
 
 	operands, ok := input.Args["operands"].([]interface{})
