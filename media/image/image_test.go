@@ -157,3 +157,29 @@ func TestGenerateReportsOversizedResponse(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// net/http 只在跨主机重定向时去掉标准的认证头，x-goog-api-key 须自行去掉；宿主注入的客户端及其
+// CheckRedirect 不受影响。
+func TestGoogleKeyStaysOnConfiguredHost(t *testing.T) {
+	var leaked, sameHost string
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("x-goog-api-key")
+	}))
+	defer other.Close()
+	target := other.URL + "/图片"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			sameHost = r.Header.Get("x-goog-api-key")
+			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+			return
+		}
+		http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	hops := 0
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { hops++; return nil }}
+	_, _ = Generate(context.Background(), "google", Config{APIBase: srv.URL, APIKey: "密钥-1", HTTPClient: client}, Request{Prompt: "一只猫"})
+	if leaked != "" || sameHost != "密钥-1" || hops != 2 {
+		t.Fatalf("leaked=%q sameHost=%q hops=%d", leaked, sameHost, hops)
+	}
+}

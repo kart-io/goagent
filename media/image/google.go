@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -95,6 +96,25 @@ func (GoogleProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	return images, nil
 }
 
+// dropGoogleKeyOnRedirect 返回客户端的副本：重定向到其他主机时去掉 x-goog-api-key。net/http 只会去掉
+// 标准的认证头。宿主设置的 CheckRedirect 照常执行，未设置时沿用 net/http 最多 10 次的默认限制。
+func dropGoogleKeyOnRedirect(client *http.Client) *http.Client {
+	out := *client
+	out.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Host != via[0].URL.Host {
+			req.Header.Del("x-goog-api-key")
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("重定向超过 10 次")
+		}
+		return nil
+	}
+	return &out
+}
+
 func generateGeminiImages(ctx context.Context, cfg Config, endpoint string, body []byte) ([][]byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -103,7 +123,7 @@ func generateGeminiImages(ctx context.Context, cfg Config, endpoint string, body
 	httpReq.Header.Set("x-goog-api-key", cfg.APIKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := cfg.client().Do(httpReq)
+	resp, err := dropGoogleKeyOnRedirect(cfg.client()).Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("调用 Google 生图接口失败: %w", err)
 	}
