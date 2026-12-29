@@ -155,3 +155,56 @@
 - 并行的够数取消把已完成分支计为成功，改变汇合结果：两个并行入口显式保留原归类，现有用例须不改断言通过。
 - 取消后写终止块阻塞：只有一个写入者，先让出缓冲位，用例覆盖无人读取的情况。
 - 永久性读错误使投递器不再退出，宿主察觉不到：每次失败都上报，README 写明。
+
+### 4.4 第二轮审查的存疑清单（分支 `fix/doubts`）
+
+存疑项缺的是契约依据。逐条查代码、文档与官方资料后分为三类：修复、只补文档、维持现状。依据为官方资料的，核对日期均为 12-29-2026。
+
+**一、停用的默认模型。** 未显式指定模型的宿主现在会直接失败或被上游改道。
+
+| 常量 | 原值与状态 | 新值 | 随之必须处理的约束 |
+|---|---|---|---|
+| `DeepSeekDefaultModel` | `deepseek-chat`，官方定于 2026-07-24 停用 | `deepseek-flash` | 默认开启思考；`effort=none` 已能关闭；工具循环已回传 `reasoning_content` |
+| `KimiDefaultModel` | `moonshot-v1-8k`，已下线 | `kimi-k3.2-flash` | `kimi-k3` 系列只接受固定采样参数，传其他值报错：不发 `temperature`、`top_p`，上限改发 `max_completion_tokens` |
+| `MiniMaxDefaultModel` | `minimax-m2.7`，2026-11-18 退役 | `MiniMax-M3.1-Flash`（官方给 M2.7 套餐请求指定的去向） | `isMiniMaxM3` 按“包含 m3”判断，会对 M3.1 发送它拒绝的 `thinking: disabled`，须只匹配 M3；M4、M3.1 采样参数固定，不发送 |
+| `SiliconFlowDefaultModel` | `Qwen/Qwen2-7B-Instruct`，2026-03-17 下线 | `Qwen/Qwen3.6-35B-A3B` | 无 |
+| `GeminiDefaultModel` | `gemini-2.5-flash`，2026-12-01 起自动转到 `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite`（与上游现有改道一致） | 无 |
+| `OpenAIImageDefaultModel` | `gpt-image-1`，2026-10-23 关停 | `gpt-image-2.5-flare` | `gpt-image` 前缀已不发 `response_format` |
+| `DeepSeekDefaultEmbeddingModel` | `deepseek-embedding`，官方未列出任何嵌入模型 | 删除常量；`Embed` 未指定模型时在发送前返回 `KindInvalidInput` | 破坏性变更 |
+
+**二、修复。**
+
+| 来源 | 位置 | 改法 | 不能破坏的既有行为 |
+|---|---|---|---|
+| #91 的 CI 偶发失败 | `managementtest/fixture.go` `ReadySession` | 会话就绪后再等 `create_session` 命令离开待处理状态，才停止工作器 | 只改夹具，不改断言 |
+| management S1 | `worker.go` `start` | 续跑时授权返回 `ErrManagementNotFound` 按拒绝处理，命令转 `blocked` | 对外仍不透露资源是否存在；其他错误照旧上报重试 |
+| management S2 | `worker.go`、`outbox.go` 的认领 | 认领返回错误且不是 `ErrManagementOwner` 时，尽力释放自己的槽位 | 释放只作用于自己的 `OwnerID`；仍返回原错误 |
+| management S3 | `outbox.go` `Run` | 同一实例并发第二次 `Run` 返回 `ErrManagementConflict` | 顺序重跑仍允许 |
+| management S4 | `terminal.go` `finishTerminal` | 进入终态时清空 `Waits` | `finish` 中已有的清空不变 |
+| llm A | `openai.go`、`deepseek_stream.go` | 放开 SDK 每次读取 300 个非数据行的上限（DeepSeek 排队时持续发保活注释） | 空闲时限仍只认数据，保活注释不续期，写入 godoc |
+| llm B | `provider_error.go` | 流内错误的数字 `code` 在 400–599 时当作状态码（OpenRouter 即如此） | 字符串 code 的映射不变 |
+| core 1 | `observe/log.go` | 用量日志只输出已知字段，补缓存与推理 Token | 已知为 0 的字段照常输出 |
+| core 2 | `observe/event.go` | 等待审批或输入时 span 不标 Error | 真实失败与 panic 仍为 Error |
+| errors | `ModelMessage` | 按分支依次取首个可见文本 | 仍只取 `ModelVisible`；单分支结果不变 |
+| evaluation S1、S2 | `retrieval.go`、`budget.go` | 先去重再算名额与排名；等待串行名额时响应 `ctx` | `BudgetClient` 零值可用；名额仍持有到流结束 |
+| builder 1 | `configurable_agent.go` | `ErrorHandler` 返回 nil 时保留原错误，补 godoc | 返回非 nil 时照旧替换 |
+| builder 4 | `tool_events.go`、`handle.go` | 中间件吞掉失败的轮次后，后续轮次能看到该轮输入 | 成功轮次的历史不变 |
+| multiagent S-1、S-2 | `handoff.go`、`handoff_tools.go` | 停止原因与最后失败都写入交接包；`ErrReplayOnly`、`ErrDispatcherReentry` 上抛 | 二者相同时不重复 |
+| plugin | `install.go` `Compose` | `Contribute` 的 panic 转为 `PanicError` | 普通错误不变 |
+| mcp | `client.go`、`input.go` | nil 参数发成空对象 | 非 nil 参数原样 |
+| core-session | `session/file.go` | 目录同步失败时截断已写内容，与 `Sync` 失败一致 | 成功路径不变 |
+| memory D2 | `memory.go` `Prune` | 被取代关系的保留期从处理时间算起 | `InvalidAt` 仍为对话时间 |
+| memory-sub 3 | `memorytest.go` | 清空前确认写入已经开始 | 只加强用例 |
+| tools-sub | `api_tool.go` | 拒绝 168.63.129.16（Azure 平台地址） | 显式配置 `baseURL` 的行为不变 |
+
+**三、只补文档。** `WithObserver(nil)` 表示未设置，会回落到作用域上的观察者；`ByteCache` 切片归属；`Skills.Select` 对 `fs.FS` 内链接的例外；`GraphFactory` 的节点中断一律是输入等待，需要审批应使用图审批；`memeval.Memory` 灌入全部会话；`MEMORY_G2_DERIVATION.md` 第 14 节与正文的矛盾。
+
+**四、维持现状。** 普通记忆任务的重试间隔（memory D1）；builder 3（内置提供方断流时已报错，现有测试依赖宽松行为）；`tools` 撤销代际；LOCOMO 多引用；execution 的 `RewindSession`；apicheck 对测试文件的取舍；fork 触发发版；`processgroup.Kill` 的 EPERM（第二轮终审已撤回）。
+
+风险与缓解：
+
+- 换默认模型改变费用、延迟与输出，DeepSeek、Kimi 默认会思考，`max_tokens` 过小可能只剩思考内容：写入 CHANGELOG 破坏性变更，指南写明生产应显式指定模型。未用真实密钥验证。
+- 按模型名省略采样参数会静默丢弃宿主设置的温度：与 OpenAI 推理模型现有做法一致，前缀限定到官方写明“固定”的系列，指南写明。
+- `ErrManagementNotFound` 若来自任务本身已删除，误转 `blocked` 会留下无主命令：只包住两处 `Authorize` 调用，存储层的 NotFound 不受影响。
+- 认领失败后释放可能误放他人的槽位：释放事务自带 `OwnerID` 校验，不匹配即放弃。
+- `ErrorHandler` 返回 nil 的宿主会开始收到错误：此前得到的是没有输出的“成功”，写入 CHANGELOG。
