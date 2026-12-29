@@ -311,3 +311,24 @@ func TestAgentMetrics_OperationTypeSeparatesSharedCounter(t *testing.T) {
 	}
 	require.Equal(t, map[string]int64{"agent": 1, "llm": 1, "memory": 1, "chain": 1}, got)
 }
+
+// 逐次变化的数值不能作标签，否则每次调用都新增一条时间序列；token 数由计数器累计。
+func TestAgentMetricsKeepsMeasurementsOutOfLabels(t *testing.T) {
+	metrics, collect := newCollectedMetrics(t)
+	ctx := context.Background()
+	for i := range 5 {
+		metrics.RecordLLMCall(ctx, "qwen-max", "qwen", 100+i, 0.5, true)
+		metrics.RecordMemoryOperation(ctx, "store", "vector", 10+i, 0.1, true)
+		metrics.RecordChainExecution(ctx, "检索链", 2+i, 0.6, true)
+	}
+	metrics.RecordLLMCall(ctx, "qwen-max", "qwen", 0, 0.5, true)
+	metrics.RecordLLMCall(ctx, "qwen-max", "qwen", -3, 0.5, true)
+
+	require.Len(t, collect("agent.requests.total").(metricdata.Sum[int64]).DataPoints, 3)
+	require.Len(t, collect("agent.request.duration").(metricdata.Histogram[float64]).DataPoints, 3)
+	tokens := collect("agent.llm.tokens.total").(metricdata.Sum[int64]).DataPoints
+	require.Len(t, tokens, 1)
+	require.EqualValues(t, 510, tokens[0].Value)
+	model, _ := tokens[0].Attributes.Value(AttrLLMModel)
+	require.Equal(t, "qwen-max", model.AsString())
+}

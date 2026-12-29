@@ -19,6 +19,7 @@ type AgentMetrics struct {
 	requestsTotal  metric.Int64Counter
 	errorsTotal    metric.Int64Counter
 	toolCallsTotal metric.Int64Counter
+	llmTokensTotal metric.Int64Counter
 
 	// Histograms
 	requestDuration metric.Float64Histogram
@@ -61,6 +62,15 @@ func NewAgentMetrics(provider *TelemetryProvider, name string) (*AgentMetrics, e
 		"agent.tool_calls.total",
 		metric.WithDescription("Total number of tool calls"),
 		metric.WithUnit("{call}"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	m.llmTokensTotal, err = meter.Int64Counter(
+		"agent.llm.tokens.total",
+		metric.WithDescription("Total number of LLM tokens"),
+		metric.WithUnit("{token}"),
 	)
 	if err != nil {
 		return nil, err
@@ -151,35 +161,45 @@ func (m *AgentMetrics) RecordAgentExecution(ctx context.Context, agentName, agen
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
 
-// RecordLLMCall 记录 LLM 调用
+// RecordLLMCall records one model call and adds tokens to
+// agent.llm.tokens.total; tokens <= 0 means unknown and adds nothing. The
+// count is not an attribute, because every distinct value would create a new
+// time series.
 func (m *AgentMetrics) RecordLLMCall(ctx context.Context, model, provider string, tokens int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
 		attribute.String(attrOperationType, "llm"),
 		attribute.String(AttrLLMModel, model),
 		attribute.String(AttrLLMProvider, provider),
-		attribute.Int(AttrLLMTokens, tokens),
-		attribute.Bool(AttrSuccess, success),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
+	if tokens > 0 {
+		m.llmTokensTotal.Add(ctx, int64(tokens), metric.WithAttributes(
+			attribute.String(AttrLLMModel, model),
+			attribute.String(AttrLLMProvider, provider),
+			attribute.Bool(AttrSuccess, success),
+		))
+	}
 }
 
-// RecordMemoryOperation 记录内存操作
-func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, size int, durationSeconds float64, success bool) {
+// RecordMemoryOperation records one memory operation. The size is not
+// recorded: as an attribute, every distinct value would create a new time
+// series. Put it on the span with StartMemorySpan.
+func (m *AgentMetrics) RecordMemoryOperation(ctx context.Context, operation, memoryType string, _ int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
 		attribute.String(attrOperationType, "memory"),
 		attribute.String(AttrMemoryOperation, operation),
 		attribute.String(AttrMemoryType, memoryType),
-		attribute.Int(AttrMemorySize, size),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }
 
-// RecordChainExecution 记录链执行
-func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, steps int, durationSeconds float64, success bool) {
+// RecordChainExecution records one chain execution. The step count is not
+// recorded: as an attribute, every distinct value would create a new time
+// series. Put it on the span with StartChainSpan.
+func (m *AgentMetrics) RecordChainExecution(ctx context.Context, chainName string, _ int, durationSeconds float64, success bool) {
 	attrs := []attribute.KeyValue{
 		attribute.String(attrOperationType, "chain"),
 		attribute.String(AttrChainName, chainName),
-		attribute.Int(AttrChainSteps, steps),
 	}
 	m.RecordRequest(ctx, durationSeconds, success, attrs...)
 }

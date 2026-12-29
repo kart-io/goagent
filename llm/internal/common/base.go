@@ -2,6 +2,8 @@ package common
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	mathrand "math/rand" // #nosec G404 -- 重试退避抖动，与安全无关
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	shared2 "github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/usage"
 	agentErrors "github.com/kart-io/goagent/errors"
 	agentllm "github.com/kart-io/goagent/llm"
 )
@@ -219,15 +222,37 @@ func (b *BaseProvider) MaxTokensValue() int {
 
 // CacheIdentity identifies the deployment for response caches: provider, base
 // URL (trailing slashes ignored) and configured model, so the same model name
-// behind different endpoints never shares cached responses. The API key is
-// not part of it, and neither are client-level defaults such as the system
-// prompt or response format. It is empty when no model is configured.
+// behind different endpoints never shares cached responses. Client-level
+// defaults that change the answer (system prompt, response format,
+// temperature, top-p, max tokens, reasoning) add a digest when any of them is
+// configured. The API key, custom headers and network settings are not part
+// of it. It is empty when no model is configured.
 func (b *BaseProvider) CacheIdentity() string {
 	model := b.ModelName()
 	if model == "" {
 		return ""
 	}
-	return b.ProviderName() + "\x00" + strings.TrimRight(b.Config.BaseURL, "/") + "\x00" + model
+	return b.ProviderName() + "\x00" + strings.TrimRight(b.Config.BaseURL, "/") + "\x00" + model + b.defaultsDigest()
+}
+
+// defaultsDigest 返回影响回答的客户端默认值的摘要；全部为默认时返回空串，身份保持不变。
+func (b *BaseProvider) defaultsDigest() string {
+	c := b.Config
+	var format string
+	if c.ResponseFormat != nil {
+		format = c.ResponseFormat.Type
+	}
+	var reasoning usage.ReasoningConfig
+	if c.Reasoning != nil {
+		reasoning = *c.Reasoning
+	}
+	temperature, topP, maxTokens := b.GetTemperature(0), b.GetTopP(0), b.GetMaxTokens(0)
+	if c.SystemPrompt == "" && format == "" && c.Reasoning == nil && maxTokens == 0 &&
+		temperature == shared2.DefaultTemperature && topP == shared2.DefaultTopP {
+		return ""
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %g %g %d %#v", c.SystemPrompt, format, temperature, topP, maxTokens, reasoning))
+	return "\x00" + hex.EncodeToString(sum[:])
 }
 
 // ProviderName returns the provider name as a string.

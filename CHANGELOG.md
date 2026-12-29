@@ -361,6 +361,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `devtools.Recorder` 的 Writer panic 后，丢失的事件计入 `Dropped`；丢失的上游汇总事件按所带数量计入（`devtools-r2-01`、`r2-02`）。
 - 示例：`gemini-verify` 缺少流式用量时失败；`anthropic` 六个示例共用同一端点，失败时非零退出；`multi-agent-patterns` 拒绝无效的退款提议、同一申请改金额和缺少 `approved` 的审核输入（`examples-*`）。
 
+### 破坏性变更（`tools`、`observability`、`llm/providers`）：自报中危不再采信，指标标签不含逐次数值，缓存区分客户端默认值
+
+- **未登记工具自报的中危不再采信**（`tools-12`、`interfaces-r2-02`）：与自报低危一样回到“未声明”，非只读工具按高危裁决。此前自报中危可以通过 `MaxRiskLevel=medium` 的权限范围。默认授权对中危与未声明都放行，不受影响。
+- **`AgentMetrics` 不再把数值当标签**（`observability-r2-02`）：请求计数与耗时去掉 `llm.tokens`、`memory.size`、`chain.steps` 标签，它们使每次调用都新增一条时间序列。token 数改由新计数器 `agent.llm.tokens.total` 累计。
+- **模型缓存区分客户端默认值**（`llm-r2-02`）：内置提供商的 `CacheIdentity` 计入系统提示词、响应格式、温度、top-p、输出上限与推理配置的摘要。此前端点与模型相同、默认值不同的客户端会命中彼此的回答。没有配置这些默认值时身份不变。
+- **Anthropic 只认宿主配置**（`llm-r2-06`）：不再经 SDK 读取进程环境中的 `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS` 等变量。`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL` 照旧生效。
+
+升级须知：
+
+- 在 `MaxRiskLevel` 低于高危的范围内使用的工具，须用 `DispatchConfig.MetadataOverrides`（裸工具用 `Spec.ToolOverrides`）登记等级。
+- 按上述三个标签聚合的看板与告警须改用 `agent.llm.tokens.total` 或 span 属性。
+- 配置了上述默认值的客户端，已有缓存条目不再命中，由 TTL 清理。
+- 依赖 `ANTHROPIC_CUSTOM_HEADERS` 的宿主改用 `llm.WithCustomHeaders`。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。

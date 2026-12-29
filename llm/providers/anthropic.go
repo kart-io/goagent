@@ -48,7 +48,9 @@ func NewAnthropicWithOptions(opts ...agentllm.ClientOption) (*AnthropicProvider,
 		return nil, agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: response format %q is not supported by the Messages API", format.Type)
 	}
 	// 关闭 SDK 隐式重试：一次调用对应一次上游请求，重试由 Builder 的 RequestError 钩子决定。
+	// SDK 默认还会从进程环境读取凭据与自定义头（ANTHROPIC_AUTH_TOKEN、ANTHROPIC_CUSTOM_HEADERS 等），这里只认宿主配置。
 	client := anthropic.NewClient(
+		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(base.Config.APIKey),
 		option.WithBaseURL(base.Config.BaseURL),
 		option.WithMaxRetries(0),

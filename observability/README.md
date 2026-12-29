@@ -78,6 +78,8 @@ metrics.IncrementActiveAgents(ctx, 1)
 
 Agent 执行、模型、记忆和链调用共用 `agent.requests.total` 与 `agent.request.duration`，用标签 `operation.type`（`agent`、`llm`、`memory`、`chain`）区分；直接调用 `RecordRequest` 时不带该标签。
 
+`RecordLLMCall` 的 token 数累加到计数器 `agent.llm.tokens.total`（标签 `llm.model`、`llm.provider`、`success`；不大于 0 时不记）。token 数、记忆大小与链步数不作标签，否则每个不同的数值都会新增一条时间序列；后两者不进入指标，需要时记在 `StartMemorySpan`、`StartChainSpan` 的 span 上。
+
 两个耗时直方图以秒为单位，桶边界为 0.01 到 120 秒，宿主可用 MeterProvider 的 View 覆盖。
 
 ## 包级追踪与分布式传播
