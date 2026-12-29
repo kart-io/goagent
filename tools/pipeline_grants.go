@@ -440,8 +440,10 @@ func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err erro
 			// 瞬态存储 I/O 错误直接向上返回，避免误清整租户持久授权。
 			return loadErr
 		}
-		// 版本不符或已损坏的记录无法按主体局部过滤，直接以递增代际清空该租户会话记录。
-		return p.saveGrantRecord(ctx, id, grantRecord{RevokeGen: 1})
+		// 版本不符或已损坏的记录无法按主体局部过滤，直接清空该租户会话记录。旧代际已读不到，
+		// 改以当前时刻的纳秒数为代际：它大于任何逐一递增得到的旧值，审批中的调用据此发现授权已被撤销。
+		// wallclock: 只作为足够大的代际起点，此后仍逐一递增。
+		return p.saveGrantRecord(ctx, id, grantRecord{RevokeGen: uint64(time.Now().UnixNano())}) //nolint:gosec
 	}
 	rec.RevokeGen++
 	if hasFilter && (principal.Subject != "" || len(principal.DelegationChain) > 0) {

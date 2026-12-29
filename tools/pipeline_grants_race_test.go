@@ -59,3 +59,32 @@ func TestAddGrantsWithoutRevokeKeepsMemoryGrant(t *testing.T) {
 	require.NoError(t, p.addGrants(ctx, "s1", asks))
 	require.Len(t, p.grantSnapshot("t1", "s1"), 1)
 }
+
+// 记录损坏时读不到旧代际，撤销写回的代际仍须大于此前任何代际，否则撤销前发起的审批会在撤销后把授权落盘。
+func TestRevokingCorruptGrantsInvalidatesPendingApproval(t *testing.T) {
+	for name, data := range map[string]string{"记录完好": "", "记录损坏": `{"revoke_gen":"坏"}`} {
+		t.Run(name, func(t *testing.T) {
+			store := session.DurableStore(session.NewMemoryStore(), "grants")
+			ctx := principalCtx("张三", "t1")
+			rule := PreRule{Spec: HookSpec{Name: "命令确认"}, Hook: askGrant(prefixGrant("go "))}
+			other, fixture, asked := grantProcess(t, store, 0, rule)
+			require.NoError(t, other.RevokeGrants(ctx, "s1"))
+			id := grantStorageID("t1", "s1")
+			p := &Pipeline{Pre: []PreRule{rule}, GrantStore: store, Approver: ApproverFunc(func(context.Context, ApprovalRequest) (ApprovalResult, error) {
+				if data != "" {
+					require.NoError(t, store.Save(ctx, id, &durable.Snapshot{Version: grantStoreVersion, RunID: id, Data: []byte(data)}))
+				}
+				require.NoError(t, other.RevokeGrants(ctx, "s1"))
+				return ApprovalResult{Outcome: ApprovalAllowedSession}, nil
+			})}
+			_, err := newPipelineFixture(t, p, DispatchConfig{}).call(ctx, "go test")
+			require.NoError(t, err)
+			grants, err := other.Grants(ctx, "s1")
+			require.NoError(t, err)
+			require.Empty(t, grants)
+			_, err = fixture.call(ctx, "go build")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, asked.asked.Load(), "撤销后另一实例须重新询问")
+		})
+	}
+}
