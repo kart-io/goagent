@@ -5,7 +5,7 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：#91 已合并（`485ab87f`）但未触发发版，条目随下一批发布；存疑清单已改完，本地全套检查通过，已开 #93（`fix/doubts`），已获许可，CI 通过即 squash 合并；合并发版后先归档更新日志，再升级 contrib（`P2_P3_FIX.md` 4.4）；#92 已合并；#89、#90 已合并，分别对应 v0.86.0、v0.87.0。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：存疑清单（`P2_P3_FIX.md` 4.4）已随 #93 以 squash 合并（`f4b8e565`），含 #91 的 v0.88.0 已于 12-29-2026 发布；更新日志归档 PR #94 待许可合并；contrib 在分支 `chore/goagent-v0.88.0` 升级到 v0.88.0，之后列版本号给用户确认再打标签；#92 已合并；#89、#90 已合并，分别对应 v0.86.0、v0.87.0。两轮审查的修复已随 PR #87（含 #85、#86）合并并发布 v0.85.0（12-29-2026 18:02:50 核对）。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
 
