@@ -1,7 +1,9 @@
 package llmtest
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -46,4 +48,35 @@ func TestCheckToolCallStreamMatchesToolLoop(t *testing.T) {
 			require.ErrorContains(t, checkToolCallStream(tc.ch), tc.want)
 		})
 	}
+}
+
+// 生产方须在取消后自行退出，不能靠调用方继续读取才结束；取消前已进入缓冲的块不算违约。
+func TestCheckCanceledStreamDetectsBlockedProducer(t *testing.T) {
+	produce := func(ctx context.Context, buffer int, honorCancel bool) <-chan *llm.StreamChunk {
+		ch := make(chan *llm.StreamChunk, buffer)
+		go func() {
+			defer close(ch)
+			for _, text := range []string{"你", "好", "！"} {
+				if !honorCancel {
+					ch <- &llm.StreamChunk{Delta: text}
+					continue
+				}
+				select {
+				case ch <- &llm.StreamChunk{Delta: text}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return ch
+	}
+	for _, buffer := range []int{0, 1} {
+		ctx, cancel := context.WithCancel(t.Context())
+		honored, ignored := produce(ctx, buffer, true), produce(ctx, buffer, false)
+		cancel()
+		require.NoError(t, checkCanceledStream(honored, 200*time.Millisecond, 3*time.Second))
+		require.ErrorContains(t, checkCanceledStream(ignored, 0, 3*time.Second), "leaks")
+	}
+	never := make(chan *llm.StreamChunk)
+	require.ErrorContains(t, checkCanceledStream(never, 0, time.Millisecond), "did not close")
 }

@@ -26,7 +26,9 @@ type ToolStreamFixtures struct {
 // RunToolStreamClientContract verifies core streaming invariants expected by
 // GoAgent's native tool loop: a single terminal Done chunk, non-empty content or
 // tool calls, and clean channel closure. Tool calls must appear only in the Done
-// chunk, with unique IDs and arguments that parse as a JSON object.
+// chunk, with unique IDs and arguments that parse as a JSON object. After the
+// context is canceled the producer must exit and close the channel even though
+// nobody reads from it; the check waits one second before reading.
 func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 	t.Helper()
 
@@ -80,16 +82,8 @@ func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 				t.Fatalf("CompleteToolsStream failed: %v", err)
 			}
 			cancel()
-			closed := make(chan struct{})
-			go func() {
-				for range ch {
-				}
-				close(closed)
-			}()
-			select {
-			case <-closed:
-			case <-time.After(3 * time.Second):
-				t.Fatal("stream channel did not close promptly after context cancellation")
+			if err := checkCanceledStream(ch, time.Second, 3*time.Second); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -108,6 +102,27 @@ func RunToolStreamClientContract(t *testing.T, f ToolStreamFixtures) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// checkCanceledStream 在 ctx 取消后调用：先停止读取 grace，此间遵守约定的生产方应已退出，通道里最多剩下缓冲的块；
+// 再读到更多块说明生产方仍阻塞在发送上，调用方停止读取时会泄漏 goroutine。
+func checkCanceledStream(ch <-chan *llm.StreamChunk, grace, limit time.Duration) error {
+	time.Sleep(grace)
+	timeout := time.After(limit)
+	for n := 0; ; n++ {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				continue
+			}
+			if n > cap(ch) {
+				return errors.New("stream producer kept blocking on send after context cancellation and leaks when the caller stops reading")
+			}
+			return nil
+		case <-timeout:
+			return errors.New("stream channel did not close promptly after context cancellation")
+		}
 	}
 }
 
