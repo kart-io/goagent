@@ -27,7 +27,11 @@ func (f GraphFactory[T]) Validate(ctx context.Context, v mg.Version) (mg.Capabil
 
 func (f GraphFactory[T]) Build(ctx context.Context, v mg.Version, r mg.Resources) (mg.Binding, error) {
 	g, cleanup, err := f.BuildGraph(ctx, v, r)
-	return mg.Binding{Runtime: &graph[T]{g: g, initial: f.Initial, r: r}, Cleanup: cleanup}, err
+	if err != nil {
+		// 不带 Runtime：worker 据此确认任务没有执行过，可以重试构建。
+		return mg.Binding{Cleanup: cleanup}, err
+	}
+	return mg.Binding{Runtime: &graph[T]{g: g, initial: f.Initial, r: r}, Cleanup: cleanup}, nil
 }
 
 type graph[T any] struct {
