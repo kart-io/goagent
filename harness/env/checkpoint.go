@@ -1,6 +1,7 @@
 package env
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -82,7 +83,8 @@ func (c *Checkpointed) deleteOriginal(session, rel string) {
 	}
 }
 
-// WriteFile 写入成功后记录当前会话首次修改前的状态；写入失败不留记录。
+// WriteFile 写入后记录当前会话首次修改前的状态；返回错误且文件没有改动时不留记录，
+// 发布后才出错、或无法确认是否已改动时保留记录，仍可回滚。
 func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, intent WriteIntent) (Version, error) {
 	rel, err := c.Resolve(p)
 	if err != nil {
@@ -97,12 +99,35 @@ func (c *Checkpointed) WriteFile(ctx context.Context, p string, data []byte, int
 	}
 	v, err := c.FileSystem.WriteFile(ctx, rel, data, intent)
 	if err != nil {
+		if record && c.mayHaveWritten(ctx, rel, o, err) {
+			c.setOriginal(session, rel, o)
+		}
 		return "", err
 	}
 	if record {
 		c.setOriginal(session, rel, o)
 	}
 	return v, nil
+}
+
+// mayHaveWritten 在写入报错后判断文件是否可能已更新：发布后的持久化确认也会失败，此时新内容已可见。
+func (c *Checkpointed) mayHaveWritten(ctx context.Context, rel string, o original, writeErr error) bool {
+	for _, refused := range []error{ErrExists, ErrStale, ErrOutsideWorkspace, ErrReadOnly} {
+		if errors.Is(writeErr, refused) {
+			return false
+		}
+	}
+	// ctx 可能正是写入失败的原因，核对不随它取消。
+	ctx = context.WithoutCancel(ctx)
+	info, err := c.Stat(ctx, rel)
+	if err != nil {
+		return o.existed || !errors.Is(err, fs.ErrNotExist)
+	}
+	if !o.existed || info.Mode.Perm() != o.perm {
+		return true
+	}
+	data, _, err := c.ReadFile(ctx, rel)
+	return err != nil || !bytes.Equal(data, o.content)
 }
 
 // Remove 删除成功后记录当前会话的原始状态；文件原本不存在时删除即复原，记录随之清除。

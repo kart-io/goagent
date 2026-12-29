@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -277,6 +278,55 @@ func TestCheckpointedEdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "secret", string(data))
 	require.Equal(t, []Change{{Path: "a.txt"}}, c.Changes())
+}
+
+// faultFS 让一次写入在发布前或发布后报错。
+type faultFS struct {
+	*LocalFS
+	publish bool
+	err     error
+}
+
+func (f *faultFS) WriteFile(ctx context.Context, p string, data []byte, intent WriteIntent) (Version, error) {
+	if f.err == nil {
+		return f.LocalFS.WriteFile(ctx, p, data, intent)
+	}
+	if f.publish {
+		if _, err := f.LocalFS.WriteFile(ctx, p, data, intent); err != nil {
+			return "", err
+		}
+	}
+	return "", f.err
+}
+
+func TestCheckpointedKeepsOriginalWhenWriteFailsAfterPublish(t *testing.T) {
+	ctx := t.Context()
+	l := newLocal(t)
+	f := &faultFS{LocalFS: l}
+	c := NewCheckpointed(f)
+	put(t, l, "合同.txt", "原文")
+
+	// 发布前失败：文件没有改动，不留记录。
+	f.err = errors.New("磁盘已满")
+	for _, p := range []string{"合同.txt", "新建.txt"} {
+		_, err := c.WriteFile(ctx, p, []byte("改动"), WriteIntent{})
+		require.ErrorContains(t, err, "磁盘已满")
+	}
+	require.Empty(t, c.Changes())
+
+	// 发布后失败：内容已改，须保留最初的原文。
+	f.publish, f.err = true, errors.New("目录同步失败")
+	for _, p := range []string{"合同.txt", "新建.txt"} {
+		_, err := c.WriteFile(ctx, p, []byte("第一次改动"), WriteIntent{})
+		require.ErrorContains(t, err, "目录同步失败")
+	}
+	require.Equal(t, []Change{{Path: "合同.txt"}, {Path: "新建.txt", Created: true}}, c.Changes())
+	f.err = nil
+	_, err := c.WriteFile(ctx, "合同.txt", []byte("第二次改动"), WriteIntent{})
+	require.NoError(t, err)
+	require.NoError(t, c.Revert(ctx))
+	require.Equal(t, "原文", get(t, l, "合同.txt"))
+	require.NoFileExists(t, filepath.Join(l.Root(), "新建.txt"))
 }
 
 func TestObservedOverCheckpointed(t *testing.T) {
