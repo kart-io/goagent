@@ -189,6 +189,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **吊销授权与环境清理各自限时**（`multiagent-05`、`multiagent-r2-05`）：`IsolateEnv` 失败时也会吊销。
 - **`AgentStep` 的节点可以声明自己的会话**（`multiagent-r2-03`）：在 `Identity.SessionID` 中设置，此前报会话冲突。
 
+### 破坏性变更（`harness/env`、`plugin`、`skills`、`execution`、`evaluation`）：执行失败如实返回，宿主设置优先
+
+行为变化：
+
+- **docker 自身失败时返回错误**（`harness-06`、`harness-10`）：镜像拉取失败、网络不存在、守护进程失联等情况此前记为命令的退出码。退出码现在取自容器状态，命令输出不再影响它。
+- **DockerExecutor 用 `Argv[0]` 覆盖镜像的 ENTRYPOINT**（`harness-07`）：此前命令会作为参数传给镜像自带的入口程序。
+- **删除容器时一并删除匿名卷，删除失败返回含容器名的错误**（`harness-08`、`harness-15`）：命令已正常结束时，`Result` 仍然有效。
+- **工作目录不存在或不是目录时返回错误**（`harness-09`）：此前 docker 会在工作区里创建该目录。
+- **读过的文件被移走或删除后，写入返回 `ErrStale`**（`harness-r2-12`）：此前会重新创建。
+- **`LocalFS.Walk` 的起点不存在或不可读时返回错误**（`harness-12`）：此前当作空目录。
+- **Compose 中宿主的钩子优先于插件**（`plugin-01`、`plugin-02`）：恢复与停止钩子由宿主先决定，请求与回复钩子由宿主最后处理。插件的 `Priority` 只在插件之间有效。PreStep、ToolFilter 的顺序不变。
+- **宿主的同名提示词片段与上下文取代插件的**（`plugin-r2-02`）：此前两段都会发给模型。
+- **SKILL.md 是悬空链接时，发现返回错误**（`skills-02`）：此前跳过该目录，后面来源的同名技能会顶替它。
+- **`DiscoverFS` 的来源标签原样写入 `Metadata.Source`**（`skills-05`）：可以使用 `embed://builtin` 这类 URL。
+- **`ReadReference` 读取 `SKILL.md` 时返回发现时的原文**（`skills-r2-05`）：与 `Digest` 一致。
+- **Scope 配置的 `UsageHook` 覆盖外层 ctx 的钩子**（`execution-r2-01`）：此前外层已绑定或已清除时，Scope 的钩子静默失效。
+- **评测 `Meter` 保留请求使用的输出上限字段**（`evaluation-02`）：请求带 `max_completion_tokens` 时写回同一字段，不补写温度，推理模型可以评测。
+
+升级须知：
+
+- 容器不再带 `--rm`，由执行器删除。宿主进程崩溃时，已退出的容器会残留，按 `goagent-env-` 前缀清理。
+- 依赖镜像 ENTRYPOINT 的宿主，须把入口程序写进 `Argv`。
+- 宿主的恢复钩子先作决定后，插件的同类钩子不再被询问，仅作观察用的插件钩子可能收不到回调。
+- 插件与宿主钩子改写同一请求字段时，最终请求可能变化；升级前先让使用这类插件的在途持久运行结束。
+- `DiscoverFS` 的标签不再清理，`./技能` 会原样出现在 `Source` 中。
+- 评测端点收到 `max_completion_tokens` 时须支持该字段，否则输出上限不生效。此前 `Meter` 会改写成 `max_tokens`。
+
+### 修复（`harness/env`、`plugin`、`skills`、`execution`、`evaluation`）
+
+- **回滚**：写入发布后才报错时保留记录（`harness-03`）；原文件位置变成目录后仍可回滚（`harness-05`）；经链接改过目标再删链接时，恢复首次修改前的内容（`harness-r2-13`）；可以删除悬空、指向外部或目录的链接（`harness-11`）。
+- **路径解析**：大小写不敏感的卷上，同一文件只用一把写入锁和一条回滚记录（`harness-04`）；目录在解析中途消失时不再无限重试（`harness-02`）；`Observed.Forget` 接受非规范路径（`harness-r2-11`）。
+- **新增 `Checkpointed.ForgetSession`**（`harness-14`）：接受改动并释放保存的原始内容。
+- **插件合成**：不再改写宿主的 `ToolOverrides`、`Metadata`（`plugin-04`）；带类型的 nil 工具或中间件返回校验错误，不再 panic（`plugin-05`）；恢复钩子被移除的插件不再影响 `MaxRecoveries`（`plugin-03`）。
+- **技能发现**：命名管道不再使 `DiscoverFS` 阻塞（`skills-01`）；目录分批返回时不再漏掉技能（`skills-04`）；调整 `MaxFileBytes` 不再改变 frontmatter 展开的基础上限（`skills-03`）。
+- **`NewScope` 一次报告全部配置错误**（`execution-r2-03`）。
+- **评测**：`BudgetClient` 的温度 0 生效（`evaluation-01`）；用量在转发前入账（`evaluation-03`）；标准答案的首尾空白不再导致误判（`evaluation-04`）；大整数原样转发（`evaluation-r2-04`）；计入缓存与推理 Token（`evaluation-r2-05`）；`goagent_dirty` 不再受自身输出影响（`evaluation-r2-06`）；框架对比在超时或输出无效时保留失败记录（`evaluation-05`）；Linux 上的 `peak_rss_bytes` 换算为字节（`evaluation-r2-08`）。
+
 ### 修复（发版与开发流程）
 
 - **自动发版**：旧提交迟到的运行不再顶替最新提交的运行；手动派发只认 `master` 上的 CI 记录；`### Breaking change` 标题与中文标题一样提升升版类型；`go.mod` 模块路径与主版本不符时不打 tag；汇总显示实际升版类型（`ci-r2-02`、`04`、`05`、`06`、`14`）。
