@@ -548,3 +548,10 @@ func TestAggregatedSearchPartialFailure(t *testing.T) {
 	require.ErrorIs(t, err, limited)
 	require.ErrorContains(t, err, "all search engines failed")
 }
+
+func TestAggregatedSearchKeepsResultsWithoutURL(t *testing.T) {
+	docs := []SearchResult{{Title: "退货政策"}, {Title: "换货流程"}}
+	got, err := NewAggregatedSearchEngine(listEngine{results: docs}).Search(context.Background(), "退货", 5)
+	require.NoError(t, err)
+	require.Equal(t, docs, got)
+}

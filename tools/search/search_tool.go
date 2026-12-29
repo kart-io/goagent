@@ -289,13 +289,14 @@ func (a *AggregatedSearchEngine) Search(ctx context.Context, query string, maxRe
 	return allResults, nil
 }
 
-// deduplicateResults 去除重复结果
+// deduplicateResults 按 URL 去除重复结果
 func deduplicateResults(results []SearchResult) []SearchResult {
 	seen := make(map[string]bool)
 	unique := make([]SearchResult, 0, len(results))
 
 	for _, result := range results {
-		if !seen[result.URL] {
+		// 没有 URL 的结果（如内部文档）无从判重，全部保留
+		if result.URL == "" || !seen[result.URL] {
 			seen[result.URL] = true
 			unique = append(unique, result)
 		}
