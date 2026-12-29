@@ -153,6 +153,7 @@ func newAPITool(baseURL string, timeout time.Duration, headers map[string]string
 				},
 				"headers": {
 					"type": "object",
+					"additionalProperties": {"type": "string"},
 					"description": "Request headers (optional)"
 				},
 				"body": {
@@ -224,7 +225,11 @@ func (a *APITool) run(ctx context.Context, input *interfaces.ToolInput) (*interf
 		maps.Copy(headers, h)
 	case map[string]interface{}:
 		for k, v := range h {
-			headers[k] = fmt.Sprint(v)
+			s, ok := v.(string)
+			if !ok {
+				return resp.ValidationError(fmt.Sprintf("header %s must be a string", k), "field", shared.FieldHeaders)
+			}
+			headers[k] = s
 		}
 	default:
 		return resp.ValidationError("headers must be an object", "field", shared.FieldHeaders)

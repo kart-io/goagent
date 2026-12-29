@@ -15,6 +15,7 @@ import (
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/tools/toolargs"
 )
 
 // TestNewAPITool tests API tool creation
@@ -701,4 +702,22 @@ func TestAPITool_RejectsHostHeader(t *testing.T) {
 		}
 	}
 	require.Zero(t, requests)
+}
+
+// 长账号会被格式化成科学计数法、null 会变成 "<nil>"，这类值须退回给模型改成字符串。
+func TestAPITool_RejectsNonStringHeaderValues(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+	tool := NewAPITool(server.URL, 5*time.Second, nil)
+	schema, err := toolargs.Compile(tool.ArgsSchema())
+	require.NoError(t, err)
+	for _, value := range []any{12345678.0, nil, true} {
+		args := map[string]any{"url": "/orders", "headers": map[string]any{"X-Account": value}}
+		assert.Error(t, schema.Validate(args), "%v", value)
+		_, err := tool.Invoke(context.Background(), &interfaces.ToolInput{Args: args})
+		assert.ErrorContains(t, err, "X-Account", "%v", value)
+	}
+	require.Zero(t, requests)
+	require.NoError(t, schema.Validate(map[string]any{"url": "/orders", "headers": map[string]any{"X-Account": "12345678"}}))
 }
