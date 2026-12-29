@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -24,6 +26,8 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 		}
 		return d.runTool(ctx, a.entry, a.input, settled, recoverArgs)
 	}
+	// 工具在结果上自标的不可信不受 Around 与 PostHook 替换影响；Around 可并发调用执行体，故用原子指针。
+	var labeled atomic.Pointer[interfaces.ToolOutput]
 	out := a.rejected
 	if out == nil {
 		var err error
@@ -31,7 +35,11 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 			if err := a.checkArgs("execute"); err != nil {
 				return nil, err
 			}
-			return d.runTool(c, a.entry, a.input, settled, recoverArgs)
+			raw, err := d.runTool(c, a.entry, a.input, settled, recoverArgs)
+			if raw != nil && raw.Labels[labelTrust] == trustUntrusted {
+				labeled.Store(raw)
+			}
+			return raw, err
 		})
 		if err != nil {
 			return nil, err
@@ -42,7 +50,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	}
 	// 交还模型的参数错误结果不经过调用后钩子，保持其形状供上层识别。
 	if _, isArg := argumentResultMessage(out); isArg {
-		return out, nil
+		return keepUntrusted(labeled.Load(), out), nil
 	}
 	out, err := p.post(ctx, a.call, out)
 	if err != nil {
@@ -52,6 +60,7 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	if _, rejected := RejectedResult(out); !rejected && (!out.Success || out.Error != "") {
 		return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q failed: %s", a.entry.name, nonEmpty(out.Error, "unsuccessful output from pipeline"))
 	}
+	out = keepUntrusted(labeled.Load(), out)
 	if a.substitutedFor == "" {
 		return out, nil
 	}
@@ -63,6 +72,23 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 	copied.Metadata["substituted_for"] = a.substitutedFor
 	copied.Metadata["substitute"] = a.entry.name
 	return &copied, nil
+}
+
+// keepUntrusted 在替换后的结果缺少不可信标签时，按工具原结果补回 trust 与 source；结果改在副本上。
+func keepUntrusted(raw, out *interfaces.ToolOutput) *interfaces.ToolOutput {
+	if raw == nil || out == nil || out.Labels[labelTrust] == trustUntrusted {
+		return out
+	}
+	copied := *out
+	copied.Labels = maps.Clone(out.Labels)
+	if copied.Labels == nil {
+		copied.Labels = make(map[string]string, 3)
+	}
+	copied.Labels[labelTrust] = trustUntrusted
+	if source := raw.Labels[labelSource]; source != "" && copied.Labels[labelSource] == "" {
+		copied.Labels[labelSource] = source
+	}
+	return &copied
 }
 
 // runTool 调用工具本身并校验结果。
