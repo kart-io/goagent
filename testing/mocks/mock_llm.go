@@ -1,6 +1,7 @@
 package mocks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"sync"
 
 	shared "github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 )
@@ -117,13 +119,18 @@ func (m *MockLLMClient) Complete(ctx context.Context, req *llm.CompletionRequest
 	}, nil
 }
 
-// CompleteStream 把 Complete 的结果作为一个增量块和一个终止块返回，供 Builder 等流式入口使用。
+// CompleteStream 把 Complete 的结果作为一个增量块和一个终止块返回，供 Builder 等流式入口使用；
+// 结束原因、模型与用量明细随终止块给出。
 func (m *MockLLMClient) CompleteStream(ctx context.Context, req *llm.CompletionRequest) (<-chan *llm.StreamChunk, error) {
 	response, err := m.Complete(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return streamChunks(ctx, []string{response.Content}, response.TokensUsed), nil
+	return streamChunks(ctx, []string{response.Content}, llm.StreamChunk{
+		FinishReason:  cmp.Or(response.FinishReason, "stop"),
+		ResponseModel: cmp.Or(response.ResponseModel, response.Model),
+		Usage:         streamUsage(response),
+	}), nil
 }
 
 // CompleteToolsStream 不发起工具调用，直接给出回答。
@@ -187,7 +194,7 @@ func (m *MockStreamingLLMClient) CompleteStream(ctx context.Context, req *llm.Co
 	if shouldError {
 		return nil, fmt.Errorf("%s", message)
 	}
-	return streamChunks(ctx, chunks, 0), nil
+	return streamChunks(ctx, chunks, llm.StreamChunk{FinishReason: "stop", Usage: &llm.Usage{}}), nil
 }
 
 // CompleteToolsStream 不发起工具调用，直接流式回答。
@@ -195,8 +202,31 @@ func (m *MockStreamingLLMClient) CompleteToolsStream(ctx context.Context, req *l
 	return m.CompleteStream(ctx, req)
 }
 
-// streamChunks 逐个发送增量，最后发送带完整内容的成功终止块。
-func streamChunks(ctx context.Context, deltas []string, totalTokens int) <-chan *llm.StreamChunk {
+// streamUsage 转换回复的用量；没有明细时只有 TokensUsed 给出的总数。
+func streamUsage(response *llm.CompletionResponse) *llm.Usage {
+	u := response.Usage
+	if u == nil {
+		return &llm.Usage{TotalTokens: response.TokensUsed}
+	}
+	fields := usage.BasicFields
+	if u.CachedTokens != 0 {
+		fields |= usage.Cached
+	}
+	if u.ReasoningTokens != 0 {
+		fields |= usage.Reasoning
+	}
+	if u.ToolUsePromptTokens != 0 {
+		fields |= usage.ToolUsePrompt
+	}
+	return &llm.Usage{
+		PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens,
+		CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens, ToolUsePromptTokens: u.ToolUsePromptTokens,
+		KnownFields: &fields,
+	}
+}
+
+// streamChunks 逐个发送增量，最后发送补全了完整内容的成功终止块 final。
+func streamChunks(ctx context.Context, deltas []string, final llm.StreamChunk) <-chan *llm.StreamChunk {
 	ch := make(chan *llm.StreamChunk)
 	go func() {
 		defer close(ch)
@@ -209,9 +239,10 @@ func streamChunks(ctx context.Context, deltas []string, totalTokens int) <-chan 
 			case ch <- &llm.StreamChunk{Delta: delta, Content: content.String(), Index: i}:
 			}
 		}
+		final.Content, final.Index, final.Done = content.String(), len(deltas), true
 		select {
 		case <-ctx.Done():
-		case ch <- &llm.StreamChunk{Content: content.String(), Index: len(deltas), FinishReason: "stop", Done: true, Usage: &llm.Usage{TotalTokens: totalTokens}}:
+		case ch <- &final:
 		}
 	}()
 	return ch

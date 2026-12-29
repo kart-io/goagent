@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/core/usage"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -45,4 +46,45 @@ func TestMockStreamingLLMClientEmitsChunksThenDone(t *testing.T) {
 	require.True(t, last.Done)
 	require.Equal(t, "这是流式响应", last.Content)
 	require.Len(t, client.GetRequestHistory(), 1)
+}
+
+// 流式入口与 Complete 给出同一份预设回复：结束原因、模型与用量明细都不能丢。
+func TestMockLLMClientStreamKeepsResponseMetadata(t *testing.T) {
+	client := mocks.NewMockLLMClient()
+	client.SetResponses(
+		llm.CompletionResponse{
+			Content: "被截断的回答", Model: "deepseek-chat", FinishReason: "length",
+			Usage: &interfaces.TokenUsage{PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30, ReasoningTokens: 5},
+		},
+		llm.CompletionResponse{Content: "只有总数", TokensUsed: 7},
+	)
+	got, err := llm.Complete(t.Context(), client, &llm.CompletionRequest{Model: "请求的模型"})
+	require.NoError(t, err)
+	require.Equal(t, "length", got.FinishReason)
+	require.Equal(t, "deepseek-chat", got.ResponseModel)
+	require.Equal(t, 30, got.TokensUsed)
+	require.Equal(t, interfaces.TokenUsage{PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30, ReasoningTokens: 5}, *got.Usage)
+
+	stream, err := client.CompleteStream(t.Context(), &llm.CompletionRequest{})
+	require.NoError(t, err)
+	var last *llm.StreamChunk
+	for chunk := range stream {
+		last = chunk
+	}
+	require.Equal(t, "stop", last.FinishReason)
+	require.Equal(t, 7, last.Usage.TotalTokens)
+}
+
+// 推理等附加用量须标记为已上报，否则预算账本会拒绝这份用量。
+func TestMockLLMClientStreamReportsUsageFields(t *testing.T) {
+	client := mocks.NewMockLLMClient()
+	client.SetResponses(llm.CompletionResponse{Content: "好", Usage: &interfaces.TokenUsage{TotalTokens: 9, CachedTokens: 2, ToolUsePromptTokens: 1}})
+	stream, err := client.CompleteStream(t.Context(), &llm.CompletionRequest{})
+	require.NoError(t, err)
+	var last *llm.StreamChunk
+	for chunk := range stream {
+		last = chunk
+	}
+	require.NoError(t, usage.Evidence{Tokens: last.Usage.Tokens(), KnownFields: last.Usage.Fields()}.Validate())
+	require.Equal(t, 2, last.Usage.CachedTokens)
 }
