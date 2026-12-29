@@ -223,7 +223,8 @@ func Sample(cases []Case, n int) []Case {
 			quota[t] = max(quota[t], 1)
 		}
 		assigned += quota[t]
-		rest = append(rest, remainder{t, exact - float64(int(exact))})
+		// 靠保底进到 1 的题型已多得名额，余数为负，排在最后。
+		rest = append(rest, remainder{t, exact - float64(quota[t])})
 	}
 	slices.SortStableFunc(rest, func(a, b remainder) int { return cmp.Compare(b.frac, a.frac) })
 	for i := 0; assigned < n; i = (i + 1) % len(rest) {
