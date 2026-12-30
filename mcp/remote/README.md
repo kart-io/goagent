@@ -67,7 +67,7 @@ if errors.As(err, &pending) {
 
 ## Behavior Notes
 
-- A successful call returns the complete `*mcp.CallToolResult` (text, images, structured content) as `ToolOutput.Result`.
+- A successful call returns the complete `*mcp.CallToolResult` (text, images, structured content) as `ToolOutput.Result`, except `io.modelcontextprotocol/serverInfo` in `_meta`: the whole result is passed to the model, and server information is available from `session.InitializeResult()`. Other `_meta` entries are kept and also reach the model.
 - A remote error result (`IsError`) is a Go error by default. Connection and protocol errors are always Go errors.
 - The tool list is a snapshot taken by `Tools`; list again after the server changes it.
 - Authentication, request limits, and the HTTP client are configured on the SDK transport, not here.

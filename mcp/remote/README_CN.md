@@ -67,7 +67,7 @@ if errors.As(err, &pending) {
 
 ## 行为说明
 
-- 调用成功时以完整的 `*mcp.CallToolResult`（文本、图片、结构化内容）作为 `ToolOutput.Result` 返回。
+- 调用成功时以完整的 `*mcp.CallToolResult`（文本、图片、结构化内容）作为 `ToolOutput.Result` 返回，只去掉 `_meta` 中的 `io.modelcontextprotocol/serverInfo`：结果会整体交给模型，而服务端信息可从 `session.InitializeResult()` 取得。`_meta` 的其他内容保留，也会进入模型上下文。
 - 远端错误结果（`IsError`）默认是 Go error。连接与协议错误始终是 Go error。
 - 工具列表是 `Tools` 调用时的快照；服务端变更后重新列出。
 - 认证、请求大小限制与 HTTP 客户端在 SDK transport 上配置，不在本包。
