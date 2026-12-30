@@ -19,17 +19,14 @@ flowchart TB
     GO --> CHAIN[execute：core/middleware 链 → runEvents]
     CHAIN --> RET{Retriever?}
     RET -->|是| SRC[检索并发出 sources 事件]
-    RET -->|否| PATH
-    SRC --> PATH{ToolStreamClient 且有工具?}
-    PATH -->|是| LOOP[原生工具循环 runToolEvents]
-    PATH -->|否，无工具| PLAIN[readPlainModelTurn model/answer/0]
+    RET -->|否| LOOP
+    SRC --> LOOP[统一执行循环 runToolEvents<br/>零工具对话与工具循环共用，model/turn/N]
     LOOP --> FIN[finishEvents：usage 事件<br/>（长期记忆任务在会话日志轮次结束时登记）]
-    PLAIN --> FIN
     FIN --> DONE([done 事件])
     CHAIN -->|错误| ERRE([error 事件，带出错工具名])
 ```
 
-会话日志（`Context.SessionLog`）支持普通流式聊天与原生工具循环，纯聊天无需工具；根预算与持久日志不支持旧工具选择路径。
+会话日志（`Context.SessionLog`）、根预算与持久日志对零工具对话和工具循环同样适用；零工具时普通 `llm.Client` 即可，配置了工具则须实现 `ToolStreamClient`。
 
 ## 2. 原生工具循环
 

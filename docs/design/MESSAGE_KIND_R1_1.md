@@ -31,11 +31,11 @@ owner 已定、本文不再讨论的前提：
 | 8 | `compaction.go:502` `KeepUserMessages` | `!IsSummary(m)` | 随 2 |
 | 9 | `compaction.go:541-542` `renderTranscript` | `c.isSummary` | 随 3 |
 | 10 | `builder/memory_recall.go:91-107` `recallIntent` | `m.Content == slot.text` 以正文相等找召回消息 | 先认 `slot.index`，位移时按正文从后往前找，找不到保留正文（见 3.1） |
-| 11 | `builder/contextpolicy/offload.go:162-168` `parse` | 正文前缀 `{"context_result"` 后做 JSON 解析与字段校验 | 保留结构化解析（已采纳推荐，见第 12 节） |
+| 11 | `builder/contextpolicy/offload.go:162-168` `parse` | 正文前缀 `{"context_result"` 后做 JSON 解析与字段校验 | 先认 `KindContextResult` 再解析 JSON（原决定只做结构化解析，已更正，见第 12 节） |
 | 12 | `builder/long_term_memory.go:51-63` `deriveHistory` | 过滤以 `recallPrefix` 开头的 user 消息 | 只删过滤分支，见下 |
 | 13 | `memory/worker.go:1022` `renderTurn` | 跳过以 `RecallPrefix` 开头的事件 | 删除；worker 读日志前做 schema 检查（决定 4b） |
 
-共 13 处：9 处改读 Kind（1-9）、1 处改为位置优先加正文兜底（10）、1 处保留（11）、2 处删分支（12、13）。
+共 13 处：10 处改读 Kind（1-9、11）、1 处改为位置优先加正文兜底（10）、2 处删分支（12、13）。
 
 12 的依据：召回消息与检索证据是请求期消息，不写入会话日志与历史（`builder/loop_hooks.go:446-460`、`builder/events.go:251-267`）。这个过滤只服务于「升级前旧版本把召回块写进历史」的日志，schema 门禁让这类日志在恢复时被拒绝，分支成为死代码。`deriveHistory` 整体不能删：它还处理 `turnImages` 与 memory 为 nil 的情形，只删过滤分支，并清掉孤儿 `turnMemoryBinding.recallPrefix` 及 `long_term_memory.go:48` 的赋值。`builder/long_term_memory_test.go:154` 构造了旧格式历史，随之删除或改写。
 
@@ -54,10 +54,12 @@ const (
     KindNone    Kind = ""        // 普通消息，零值
     KindAnchor  Kind = "anchor"  // 目标锚点
     KindSummary Kind = "summary" // 压缩摘要
+
+    KindContextResult Kind = "context_result" // 离线工具结果引用（后补，见第 12 节）
 )
 ```
 
-只有会进入历史、并被压缩逻辑识别的两种。召回与检索证据是请求期消息，不加 Kind：源码核对结果是 `loop_hooks.go:~452` 的 `slot.index` 恰好指向召回消息；`events.go:~262` 的普通对话路径在 `text` 为空时不做内容匹配；只有 `durable_turn.go:~219` 的 intent 归一化走 `recallIntent` 的内容匹配。实现为 `slot.index` 优先：该位置上的消息正文等于召回正文时就是它，用户原文与召回同文时不会误删；Request 钩子增删消息使位置偏移时，按正文从后往前找（召回在本轮输入之后）；两处都找不到，说明钩子改写了召回，保留正文进入意图，恢复时报意图冲突。R1-3 若需要逐消息的来源再加取值。
+初版只有会进入历史、并被压缩逻辑识别的前两种，离线引用的 `KindContextResult` 为后补。召回与检索证据是请求期消息，不加 Kind：源码核对结果是 `loop_hooks.go:~452` 的 `slot.index` 恰好指向召回消息；`events.go:~262` 的普通对话路径在 `text` 为空时不做内容匹配；只有 `durable_turn.go:~219` 的 intent 归一化走 `recallIntent` 的内容匹配。实现为 `slot.index` 优先：该位置上的消息正文等于召回正文时就是它，用户原文与召回同文时不会误删；Request 钩子增删消息使位置偏移时，按正文从后往前找（召回在本轮输入之后）；两处都找不到，说明钩子改写了召回，保留正文进入意图，恢复时报意图冲突。R1-3 若需要逐消息的来源再加取值。
 
 ### 3.2 放在哪个包
 
@@ -83,7 +85,8 @@ const (
 |---|---|---|
 | 压缩摘要 | `compaction.go:309` | `KindSummary` |
 | 目标锚点 | `compaction.go:452-473` `AnchorMessage` | `KindAnchor` |
-| 其他（用户、助手、工具、系统、召回、证据、离线引用） | 各处 | `KindNone` |
+| 离线引用 | `builder/contextpolicy/offload.go` | `KindContextResult` |
+| 其他（用户、助手、工具、系统、召回、证据） | 各处 | `KindNone` |
 
 新增 `contextpolicy.SummaryMessage(body string) llm.Message`（设置 Kind 并拼渲染前缀），供下游替换手写的 `llm.UserMessage(contextpolicy.SummaryPrefix + ...)`。前缀常量 `SummaryPrefix`、`AnchorPrefix` 保留，仅用于渲染。
 
@@ -272,7 +275,7 @@ flowchart TD
 
 - Kind 放 `llm`，不新建 `core/contextseg`（3.2）。
 - 现在不加 Trust 字段（3.3）。
-- 离线引用不加 Kind，保留 `parse` 的结构化解析：tool 消息正文由框架生成，用户无法伪造 tool 角色；代价是识别仍靠内容，但有 JSON 结构与字段校验兜底。
+- 离线引用用 `llm.KindContextResult` 标识，`parse` 先认 Kind 再解析 JSON（`builder-contextpolicy-03`，提交 `fc202824`）。原决定是不加 Kind、只靠内容识别，理由是用户无法伪造 tool 角色；但工具正文可以来自外部，能伪造引用，因此改掉。
 - 召回与证据不加 Kind，`recallIntent` 先认 `slot.index`，位移时按正文兜底（3.1）。
 - `Fork` 不改任何 Store；`Archived` 判重不改，只加测试。
 

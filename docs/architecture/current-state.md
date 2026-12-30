@@ -38,7 +38,9 @@ flowchart TD
     Plain --> Out
 ```
 
-两条分支使用不同的 durable 记录格式（无工具为 `model/answer/0`，有工具为 `model/turn/N`）。无工具的 Agent 在构建时会拒绝 PreStep、工具过滤、请求与响应钩子、Prompt 分段和压缩（`builder/capabilities.go:20`）。因此，一个只对话、不用工具的 Agent 目前不能使用窗口压缩。
+两条分支使用不同的 durable 记录格式（无工具为 `model/answer/0`，有工具为 `model/turn/N`）。无工具的 Agent 在构建时会拒绝 PreStep、工具过滤、请求与响应钩子、Prompt 分段和压缩（`builder/capabilities.go:20`）。因此，审计时只对话、不用工具的 Agent 不能使用窗口压缩。
+
+审计之后（v0.82，K-01）两条分支已合并：零工具对话也走 `runToolEvents`，记录统一为 `model/turn/N`，压缩与上述扩展点均可使用；只有 `RequestHooks` 要求客户端实现 `ToolStreamClient`。
 
 ## 治理覆盖
 
@@ -57,7 +59,7 @@ flowchart TD
 
 `multiagent.HandoffTools` 返回的是普通工具，不会自动进入 Dispatcher，要由宿主注册。四个仓库里只有 `examples/multi-agent-patterns/main.go` 这样用，它做了注册。
 
-`IsolateMember`（`multiagent/isolation.go:30`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:178` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，图节点可以按需包装；没有包装的节点仍沿用调用方的全部权限。
+`IsolateMember`（`multiagent/isolation.go:30`）负责收窄权限、写委托链和支持吊销，审计时只有 `multiagent/handoff_tools.go:178` 调用它，图拓扑的成员直接沿用调用方的全部权限。[能力模型与执行拓扑分离](CAPABILITY_TOPOLOGY_SEPARATION.md)已经把它列为 P0 并给出方案（`IsolatedStep`）。审计之后已新增 `multiagent.IsolatedStep`，`AgentStep` 也改为必填 `IsolationPolicy` 并经 `IsolateMember` 执行；策略为零值时只追加委托链，不收窄权限。自行构造且未包装的 `Step` 仍沿用调用方的全部权限。
 
 ### 裸工具
 
@@ -113,7 +115,7 @@ flowchart TD
 
 | 计划阶段 | 已有 | 需要补 | 建议不做 |
 |----------|------|--------|----------|
-| P1 Harness | 钩子节点、压缩、落盘、HITL、Skills 加载 | 任务级工作区；Skills 权限生效；零工具 Agent 支持压缩；压缩实现合并 | 新的 Middleware 框架；Skills 组合 |
+| P1 Harness | 钩子节点、压缩、落盘、HITL、Skills 加载 | 任务级工作区；Skills 权限生效；零工具 Agent 支持压缩（审计后已完成）；压缩实现合并（审计后已完成） | 新的 Middleware 框架；Skills 组合 |
 | P2 Cognitive | 提取、检索、更新、遗忘、时间、关系、反思 | 可观察；跨记录整理；私有 + 共享命名空间 | 把各认知能力做成 Engine |
 | P3 Orchestration | 生成、校验、调度、重规划、恢复 | 在 harness `planning` 上补风险等级、步骤预算、退避、旧版计划留存 | 在内核新增 Planner / Scheduler 接口；第二套 Graph |
 | P4 Multi-Agent | 委派、主管、防环、后台任务 | 图拓扑成员隔离；按能力发现；子 Agent 配额 | 多模态 |

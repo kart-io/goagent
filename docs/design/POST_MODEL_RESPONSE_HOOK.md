@@ -1,5 +1,7 @@
 # 模型响应后钩子（ResponseHooks）设计
 
+> 后续变更：v0.82 起零工具对话并入统一执行循环（K-01），ResponseHooks 对零工具 Agent 与普通 `llm.Client` 同样生效。下文“不覆盖纯文本路径”“`Build` 时报错”及 `readPlainModelTurnWithIntent` 的说法不再适用。
+
 ## 背景
 
 488f235d 删除了 `core.Callback`。原先每个回调方法都返回 error，宿主可以在多个位置借它拒绝执行结果。删除之后，各位置的替代入口如下：

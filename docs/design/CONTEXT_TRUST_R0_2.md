@@ -2,6 +2,8 @@
 
 来源：旧架构审计（基线 v0.77.1，原 `docs/reviews/GOAGENT_ARCHITECTURE_AUDIT.md`，见 git 历史） 的 CE-1、CE-2、G-1 与路线图 R0-2。验收用例已在分支 `test/r0-1-context-trust` 上（`builder/context_trust_test.go`），当前在 master 上按预期失败。
 
+> 后续变更：v0.82 起零工具对话并入统一执行循环（K-01），下文“纯聊天”路径及 `withPlainRecall`、`plainMemoryMode`、`plainNoneMode`、`plainRecallSlot` 均已删除，召回与证据统一按“工具流”一栏处理。
+
 ## 1. 要解决的问题
 
 | 问题 | 现状（master） | R0-1 证据 |

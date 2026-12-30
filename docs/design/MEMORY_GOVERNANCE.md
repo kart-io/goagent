@@ -171,7 +171,7 @@ type TurnMemory struct {
 8. **恢复时的重发**：沿用现有策略。已完成的模型操作按意图哈希回放；被中断的模型操作，只有 `InterruptedModelResends` 大于 0 才会重发（`builder/model_call.go`），否则仍按原样报错。删除不会带来新的恢复失败，但也不改变原有的恢复限制。
 9. **抽取跳过记忆工具**：`renderTurn` 按 assistant 消息的 `ToolCalls` 和 `MessageData.Tool.Name`，跳过记忆工具（`memory_search`、`memory_save`、`memory_forget`）的调用和结果。同一条 assistant 消息里的普通正文照常保留。
 10. **遗留的召回块**：G0 起从会话日志推导历史时去掉以 `RecallPrefix` 开头的 user 消息；R1-1 引入会话 schema 版本后，升级前的日志在打开时被拒绝，该过滤已删除。
-11. **只作用于原生工具流**：与现状相同，没有注册工具时请求走 `readPlainModelTurn`，不召回。长期记忆需要召回时，宿主应注册工具（例如 `m.Tools()`）。
+11. **作用于所有 Agent**：初版只作用于原生工具流，没有注册工具时不召回；v0.82 起零工具对话并入统一执行循环（K-01），同样自动召回。
 12. **模型调用缓存**：可与长期记忆同时配置。键含各读命名空间的 `(作用域, LastForgetSeq, LastRewindSeq)`，`Forget`、`Rewound`、`Purge` 之后相同请求不命中；物理删除经 `memory.Config.OnErase`。宿主自定义的缓存需要遵守缓存指南写明的要求。
 
 ### 2.3 API

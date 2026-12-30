@@ -2,7 +2,7 @@
 
 - 基线：master 2e565b2c（v0.76.0）；分支 chore/quality-remediation
 - 性质：只读分析产出，本文档之外未改动任何文件；所有引用以导出 API 为准（并行 agent 正在改 llm/providers、leasestore、tools/pipeline_grants、taskspace 等实现，不影响导出 API）
-- 状态：Proposed，待 owner 决策（见第 9 节）
+- 状态：B0～B5 已实施（提交 `92c2b4c1`，迁移步骤见 CHANGELOG）；下文保留实施前的分析与待决问题原文
 
 ## 0. 结论摘要
 

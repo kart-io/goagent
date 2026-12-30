@@ -62,13 +62,13 @@ flowchart TB
 
 | 认知能力 | 当前包与核心抽象 | 所属导入层 | 当前解耦程度 |
 | --- | --- | --- | --- |
-| **感知（Perception）** | `builder.Spec`（`InputSerializer`、`Images`、`Retriever`、`Context.PromptContexts`）、`skills/`、`tools/skill` | L1 / L4 / L5 | 中：声明式配置已成形，但 `PromptContexts` 被绑定在原生工具循环路径上 |
-| **记忆（Memory）** | 短期：`core/session`、`core/state`、`builder/contextpolicy`；长期：`memory/`（`fact`/`episode`/`reflection`/`skill`/`observation`、双时间轴、时序图谱） | L1 / L2 / L4 | **高**：`memory/` 经 `interfaces.LongTermMemory` 注入，与拓扑完全无关（但 `Spec.Compaction` 在 0 工具纯聊天路径被 `PreStep` 校验连坐拦截） |
+| **感知（Perception）** | `builder.Spec`（`InputSerializer`、`Images`、`Retriever`、`Context.PromptContexts`）、`skills/`、`tools/skill` | L1 / L4 / L5 | **高**：声明式配置已成形，`PromptContexts` 对零工具对话同样生效 |
+| **记忆（Memory）** | 短期：`core/session`、`core/state`、`builder/contextpolicy`；长期：`memory/`（`fact`/`episode`/`reflection`/`skill`/`observation`、双时间轴、时序图谱） | L1 / L2 / L4 | **高**：`memory/` 经 `interfaces.LongTermMemory` 注入，与拓扑完全无关；`Spec.Compaction` 对零工具对话同样生效 |
 | **推理（Reasoning）** | `llm/`（`Client`、`ToolStreamClient`）、`builder.ModelConfig`（`Reasoning`、`ModelCache`）、`builder` 原生工具循环 | L2 / L5 | **高**：单 Agent 推理闭环完善；高层目标拆解（初始计划生成）属业务策略，归宿主或 `goagent-harness` |
 | **行动（Action）** | `interfaces.Tool`、`tools.Registry`、`tools.Dispatcher`、`tools/{compute,http,search,shell}`、`mcp/remote`、`harness/env` | L0 / L2 / L4 / L5 | **高**：`builder` 与 `workflow` 共享同一 `tools.Dispatcher` 执行路径 |
 | **反思（Reflection）** | 离线：`memory/` 异步反思与中止轮次教训；自愈：`RequestErrorHooks` / `ToolErrorFeedback` | L4 / L5 / L6 | — |
 | **协作（Collaboration）** | `multiagent.HandoffPacket`、`HandoffTools`、`a2a/remote` | L5 / L6 | 中：交接契约清晰，但与拓扑构造器混居在 `multiagent` 包内 |
-| **治理（Governance）** | `execution.Scope`、`core/budget`、`core/durable`、`core/observe`、`core/state`（污点与写回门控）、`tools/policy`、`tools.Pipeline`、`multiagent.IsolateMember` | L1 / L2 / L4 / L6 | **高**：横切注入，但图拓扑节点尚未提供与 `HandoffTools` 对等的上下文权限隔离原语 |
+| **治理（Governance）** | `execution.Scope`、`core/budget`、`core/durable`、`core/observe`、`core/state`（污点与写回门控）、`tools/policy`、`tools.Pipeline`、`multiagent.IsolateMember` | L1 / L2 / L4 / L6 | **高**：横切注入；图节点经 `AgentStep` 的 `IsolationPolicy` 或 `IsolatedStep` 获得与 `HandoffTools` 对等的权限隔离 |
 
 ### 2.2 拓扑轴（6 类执行拓扑）
 
@@ -87,11 +87,14 @@ flowchart TB
 
 ---
 
-## 3. 现状诊断：3 处真实耦合点与 1 处边界澄清
+## 3. 诊断记录：跨轴耦合点
 
-经对照实际源码核查，当前实现存在 **3 处真实的跨轴耦合**，以及 **1 处需明确记录的机制/策略边界**：
+经对照实际源码核查，诊断时存在下列跨轴耦合。两者均已解决，以下保留诊断时的原文，现状见各自的状态说明。
 
 ### 问题 1：`multiagent` 图拓扑与 `HandoffTools` 存在上下文治理能力漂移
+
+> 状态：已解决（方案 1）。`AgentStep` 必填 `IsolationPolicy` 并经 `IsolateMember` 执行；零值策略只追加委托链，不收窄权限。
+
 - **代码位置**：`multiagent/step.go`（`AgentStep`）、`multiagent/isolation.go`（`IsolateMember`）、`multiagent/handoff_tools.go`（`HandoffTools`）、`multiagent/router.go`（`RouterSupervisor`）
 - **表现**：
   - `AgentStep` 通过 `sessionRunnable` 为每次节点执行新建会话并用纯函数 `in(T)` 做显式输入投影，**对话历史本身是隔离的**（`ctx` 已带会话 ID 时，每次节点访问绑定独立的默认会话）；
@@ -99,6 +102,9 @@ flowchart TB
 - **注意边界**：`HandoffTools` 的 `Visited` 防环禁止同一嵌套调用链重入同一成员，但 `RouterSupervisor`（如 `sup → a → sup → a`）和 `Loop` 天然需要多轮重访同一成员，其防失控机制是 `MaxRounds` / `MaxIterations` 计算出的 `MaxSteps` 硬上限，不可把 `Visited` 防环照搬到图拓扑中。
 
 ### 问题 2：`builder` 中认知/上下文能力被“原生工具循环”路径拦截，且受稳定包与 Durable Replay 协议约束
+
+> 状态：已解决（v0.82，K-01），做法与下文“禁止直接合并”的判断不同，见方案 2 的状态说明。
+
 - **代码位置**：`builder/capabilities.go`（`validateLoopCapabilities`）、`builder/spec.go`、`builder/handle.go`（`Handle.Start`）、`builder/events.go`、`builder/tool_events.go`、`builder/hooks.go`
 - **表现**：
   - `validateLoopCapabilities` 与 `Handle.Start` 均以 `nativeToolLoop(client, len(tools)) != nil` 一刀切拒绝 0 工具场景下的 `PreStep`、`PromptSections`、`PromptContexts`、`RequestHook`、`ResponseHook`、`TurnStopping`。
@@ -140,6 +146,8 @@ flowchart TB
 
 ### 方案 2（P1，须先出技术 RFC）：解耦 `builder` 0 工具认知钩子与工具循环路径
 
+> 状态：已由 K-01（提交 `21e95e73`，v0.82）解决，但没有采用下面的设计。实际做法是把零工具对话直接并入 `runToolEvents`，操作键统一为 `model/turn/N`；升级前未结束的纯聊天轮次恢复时被拒绝，须先跑完。`PreStep`、`PromptSections`、`PromptContexts`、`ResponseHooks`、`TurnStopping` 与 `Compaction` 对普通 `llm.Client` 生效，只有 `RequestHooks` 要求 `ToolStreamClient`。以下保留原方案供追溯。
+
 - **目标**：在不破坏稳定包 API 与存量 `model/answer/0` Durable Replay 协议的前提下，让 0 工具纯对话/评审/路由 Agent 能够使用提示词组装、压缩与上下文钩子。
 - **设计原则（先 RFC 评审后施工）**：
   1. **保留纯聊天主路径与存量检查点兼容**：不将 0 工具直接合并进 `runToolEvents`。继续保留纯聊天路径的操作键 `model/answer/0` 与无工具意图格式；当未配置新增钩子时，持久日志与存量检查点保持字节级兼容。
@@ -159,6 +167,8 @@ flowchart TB
 ## 5. 实施路线与验收门禁
 
 ### 5.1 修正后的实施优先级
+
+两项均已实施，P1 的实际做法见方案 2 的状态说明。
 
 | 优先级 | 改造项 | 涉及包 | 包稳定性 | 核心前置与收益 |
 | --- | --- | --- | --- | --- |

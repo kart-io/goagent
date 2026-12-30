@@ -36,9 +36,14 @@ spec.Output.OutputValidators = append(spec.Output.OutputValidators, func(ctx con
 
 ## 构建期能力检查与迁移
 
-以下配置要求 `ToolStreamClient` 且工具集合非空，否则 `builder.Build` 在 Agent 初始化与存储访问前报错：`PreStep`、`RequestHooks`、`ResponseHooks`、`TurnStopping`、`PromptSections`、`PromptContexts`。此前有的配置会被忽略，现在统一提前拒绝。`SessionLog` 支持普通流式聊天和原生工具循环，不要求配置工具；纯聊天继续使用原有 `model/answer/0` 持久操作键。
+零工具对话与工具循环共用同一执行循环。`PreStep`、`ResponseHooks`、`TurnStopping`、`PromptSections`、`PromptContexts`、`Compaction` 与 `SessionLog` 不要求配置工具，普通 `llm.Client` 也可使用。以下配置不满足要求时，`builder.Build` 在 Agent 初始化与存储访问前报错：
 
-只检查最终格式的纯文本业务应使用 `Output.OutputValidators`；需要循环干预时配置真实工具流。`RequestErrorHooks` 的原样重试仍支持无工具路径。已有 `Spec.Tools` 用法保持可用，需要统一派发时改为 `Spec.Dispatcher` 并清空 `Spec.Tools`。
+- `RequestHooks` 要求客户端实现 `ToolStreamClient`（`ModelRequest.Client` 的类型所限），不要求配置工具。
+- 配置了工具时，客户端必须实现 `ToolStreamClient`；`Context.Offloads` 与 `Loop.ReturnDirectTools` 还要求注册对应工具。
+
+两种情形的模型操作键统一为 `model/turn/N`。v0.82 之前开始、尚未结束的纯聊天轮次使用旧键 `model/answer/0`，不能在新版本中恢复，须在升级前跑完。
+
+只检查最终格式的纯文本业务应使用 `Output.OutputValidators`；需要让模型续写修订时使用 `TurnStopping`，零工具时 `MaxIterations` 不能设为 1，否则没有修订的余量。`RequestErrorHooks` 在零工具时同样可以原样重试，非持久运行还可替换消息或客户端。已有 `Spec.Tools` 用法保持可用，需要统一派发时改为 `Spec.Dispatcher` 并清空 `Spec.Tools`。
 
 ## 恢复清单和升级前检查
 
