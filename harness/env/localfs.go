@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kart-io/goagent/internal/dirsync"
 )
 
 // LocalFS 是宿主机目录上的 FileSystem。每次操作都重新解析路径并检查仍在工作区内，路径已被换成指向工作区外的
@@ -370,7 +372,7 @@ func publishLocalFile(ctx context.Context, abs string, data []byte, perm fs.File
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return dirsync.Sync(dir)
 }
 
 // Remove 实现 FileSystem。删除的是工作区内的条目本身：路径是符号链接时删除链接。

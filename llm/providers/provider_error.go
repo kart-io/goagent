@@ -94,7 +94,21 @@ var openAIStreamErrorStatuses = map[string]int{
 	"rate_limit_exceeded":     http.StatusTooManyRequests,
 	"insufficient_quota":      http.StatusTooManyRequests,
 	"server_error":            http.StatusInternalServerError,
+	// 以下为 Kimi 的错误类型：https://platform.kimi.com/docs/api/errors
+	"content_filter":               http.StatusBadRequest,
+	"invalid_authentication_error": http.StatusUnauthorized,
+	"incorrect_api_key_error":      http.StatusUnauthorized,
+	"permission_denied_error":      http.StatusForbidden,
+	"resource_not_found_error":     http.StatusNotFound,
+	"engine_overloaded_error":      http.StatusTooManyRequests,
+	"rate_limit_reached_error":     http.StatusTooManyRequests,
+	kimiQuotaError:                 http.StatusTooManyRequests,
+	"unexpected_output":            http.StatusInternalServerError,
+	"server_unavailable":           http.StatusServiceUnavailable,
 }
+
+// kimiQuotaError 是 Kimi 欠费、停用或额度不足时的错误类型，重试无用。
+const kimiQuotaError = "exceeded_current_quota_error"
 
 // openAIStreamErrorStatus 先查 code 再查 type；数字 code 在 400–599 时本身就是状态码（OpenRouter 如此）。
 // code 更具体，如 type 为 invalid_request_error、code 为 invalid_api_key。
@@ -112,7 +126,7 @@ func openAIStreamErrorStatus(e *openai.APIError) int {
 // 消息里的 "exceeded your current quota" 不能作依据，Gemini 的按分钟限流也这样写。
 // 特定提供方可通过 quotaMarkers 补充专有消息片段（如 MiniMax 的 2056）。
 func quotaExhausted(e *openai.APIError, quotaMarkers []string) bool {
-	if code, _ := e.Code.(string); code == "insufficient_quota" || e.Type == "insufficient_quota" {
+	if code, _ := e.Code.(string); code == "insufficient_quota" || e.Type == "insufficient_quota" || e.Type == kimiQuotaError {
 		return true
 	}
 	for _, m := range quotaMarkers {

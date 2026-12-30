@@ -161,7 +161,7 @@ flowchart TD
 - `workflow` 不依赖 `tools`，所以图节点不会自动获得工具治理。
 - `tools → skills` 来自子包 `tools/skill`。
 - `tools → core/taskspace` 来自子包 `tools/taskspace`；`core/taskspace` 只依赖 `core/durable`，不依赖 `core/state`。
-- `harness/env` 导入 `internal/processgroup`，不是无内部依赖的叶子包。
+- `harness/env` 导入 `internal/dirsync` 与 `internal/processgroup`，不是无内部依赖的叶子包。
 - `builder` 的非测试代码不依赖 `memory`，长期记忆由宿主接入。
 
 ## 仓库之间

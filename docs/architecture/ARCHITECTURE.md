@@ -161,7 +161,7 @@ graph TD
 | `codec` | 统一的数据格式编解码入口，与 Kubernetes 一样一种格式一个子包：`codec/json`（`Marshal`、`Unmarshal`、`Encode`、`Strict` 等）、`codec/yaml`（经 JSON 转换，结构体只需 json 标签）；`codec` 提供按名称或扩展名选择的 `Codec` 接口、`ReadFile` 读取配置文件、`Convert` 按 json 标签转换通用值；其余代码不直接使用 JSON/YAML/TOML/XML 库与 mapstructure |
 | `utils`（含 `utils/httpclient`） | 第 1 层通用辅助包：`utils/httpclient` 封装带连接池缓存、幂等重试与 URL/Header 脱敏（经 `slog.Default()`）的 HTTP 客户端 |
 | `internal`（`execscope`、`processgroup`、`snapshot`） | 仅模块内部使用的第 1 层基础设施：低层只读运行视图与确定性时钟（`execscope`）、Unix 进程组隔离清理（`processgroup`）、状态快照辅助（`snapshot`） |
-| `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装）。`LocalExecutor` / `DockerExecutor` 被 goagent-harness 与 goagent-contrib 使用，`tools/spill` 依赖 `LocalFS`；导入 `internal/processgroup` |
+| `harness/env` | 文件系统与命令执行的环境接口（本地、Docker、只读、检查点包装）。`LocalExecutor` / `DockerExecutor` 被 goagent-harness 与 goagent-contrib 使用，`tools/spill` 依赖 `LocalFS`；导入 `internal/dirsync` 与 `internal/processgroup` |
 | `devtools` | 观察事件记录与图报告 |
 | `evaluation/...` | 离线评测：`agentbench`、`executionbench` |
 | `testing/...` | `mocks`、`replay`（会话日志回放回归）、`panictest` |

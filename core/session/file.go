@@ -25,6 +25,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/dirsync"
 )
 
 const fileVersion = "goagent-session-v1"
@@ -461,7 +462,7 @@ func syncDir(dir string) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return dirsync.Sync(d)
 }
 
 // mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。

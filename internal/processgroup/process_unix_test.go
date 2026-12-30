@@ -40,6 +40,47 @@ func TestKillReturnsProcessDone(t *testing.T) {
 	}
 }
 
+// 命令已回收、进程组已空后，系统可能把编号分配给无关进程；Kill 与 Cancel 都不得误杀它。
+func TestKillSparesReusedPID(t *testing.T) {
+	victim := exec.Command("sleep", "30")
+	victim.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := victim.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = victim.Wait(); close(exited) }()
+	defer func() { _ = victim.Process.Kill(); <-exited }()
+
+	cmd := exec.CommandContext(t.Context(), "true")
+	Configure(cmd)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Process.Pid = victim.Process.Pid // 模拟编号被无关进程组长复用
+	for name, kill := range map[string]func() error{"Kill": func() error { return Kill(cmd) }, "Cancel": cmd.Cancel} {
+		if err := kill(); !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("%s = %v，期望 os.ErrProcessDone", name, err)
+		}
+	}
+	select {
+	case <-exited:
+		t.Fatal("无关进程被误杀")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// 命令已回收但同组后台进程仍在时，仍须清理。
+func TestKillCleansBackgroundAfterReap(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 30 >/dev/null 2>&1 &")
+	Configure(cmd)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Kill(cmd); err != nil {
+		t.Fatalf("Kill = %v，期望清理后台进程", err)
+	}
+}
+
 func TestConfigureCancelKillsGrandchild(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

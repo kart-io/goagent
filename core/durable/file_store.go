@@ -17,6 +17,7 @@ import (
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/dirsync"
 )
 
 // FileStoreOption configures a FileStore when created by NewFileStore.
@@ -154,7 +155,7 @@ func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return dirsync.Sync(dir)
 }
 
 // txnWrite 是提交日志中的一项写入。
@@ -452,7 +453,7 @@ func writeTombstone(path string) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return dirsync.Sync(dir)
 }
 
 // mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
@@ -506,7 +507,7 @@ func mkdirAllSync(dir string) error {
 		if openErr != nil {
 			return openErr
 		}
-		syncErr := parent.Sync()
+		syncErr := dirsync.Sync(parent)
 		closeErr := parent.Close()
 		if syncErr != nil {
 			return syncErr

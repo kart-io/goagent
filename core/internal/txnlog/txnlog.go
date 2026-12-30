@@ -14,6 +14,7 @@ import (
 	"github.com/gofrs/flock"
 
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/dirsync"
 )
 
 const commitExt = ".commit"
@@ -179,5 +180,5 @@ func syncDir(dir string) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return dirsync.Sync(d)
 }

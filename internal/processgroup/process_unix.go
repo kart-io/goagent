@@ -4,6 +4,7 @@
 package processgroup
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -17,8 +18,13 @@ func Configure(cmd *exec.Cmd) {
 }
 
 // Kill 清理命令及仍在同一组的后代。尚未启动或进程组不存在时返回 os.ErrProcessDone。
+// 组内还有进程时，系统不会把组编号分配给新进程；命令已回收而该编号又有进程，说明原组已空、
+// 编号已被复用，此时不发信号。
 func Kill(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
+		return os.ErrProcessDone
+	}
+	if errors.Is(cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone) && syscall.Kill(cmd.Process.Pid, 0) != syscall.ESRCH {
 		return os.ErrProcessDone
 	}
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != syscall.ESRCH {

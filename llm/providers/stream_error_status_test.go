@@ -32,6 +32,12 @@ func TestOpenAIStreamErrorFrameClassifiedByTypeAndCode(t *testing.T) {
 		{"invalid_api_key", `{"error":{"message":"bad key","type":"invalid_request_error","code":"invalid_api_key"}}`, agentErrors.KindInvalidConfig, false, agentllm.ReasonAuth},
 		{"model_not_found", `{"error":{"message":"no model","type":"invalid_request_error","code":"model_not_found"}}`, agentErrors.KindNotFound, false, agentllm.ReasonNotFound},
 		{"invalid_request_error", `{"error":{"message":"bad","type":"invalid_request_error"}}`, agentErrors.KindInvalidInput, false, agentllm.ReasonBadRequest},
+		// Kimi 只给 type，没有 code：https://platform.kimi.com/docs/api/errors
+		{"engine_overloaded_error", `{"error":{"message":"The engine is currently overloaded, please try again later","type":"engine_overloaded_error"}}`, agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
+		{"rate_limit_reached_error", `{"error":{"message":"Organization-level RPM limit reached","type":"rate_limit_reached_error"}}`, agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
+		{"exceeded_current_quota_error", `{"error":{"message":"Token quota is insufficient","type":"exceeded_current_quota_error"}}`, agentErrors.KindRateLimited, false, agentllm.ReasonQuota},
+		{"unexpected_output", `{"error":{"message":"内部错误","type":"unexpected_output"}}`, agentErrors.KindUnavailable, true, agentllm.ReasonServer},
+		{"server_unavailable", `{"error":{"message":"暂时不可用","type":"server_unavailable"}}`, agentErrors.KindUnavailable, true, agentllm.ReasonServer},
 		// OpenRouter 的数字 code 就是状态码；不在 400–599 时落回按 type 查表。
 		{"数字 code", `{"error":{"message":"busy","type":"server_error","code":429}}`, agentErrors.KindRateLimited, true, agentllm.ReasonRateLimit},
 		{"非状态码的数字 code", `{"error":{"message":"busy","type":"server_error","code":2056}}`, agentErrors.KindUnavailable, true, agentllm.ReasonServer},
@@ -295,6 +301,25 @@ func TestStreamToleratesManyKeepAliveComments(t *testing.T) {
 			resp, err := agentllm.Complete(context.Background(), client, &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("订单到哪了")}})
 			require.NoError(t, err)
 			require.Equal(t, "已发货", resp.Content)
+		})
+	}
+}
+
+// Kimi 欠费以 HTTP 429 与 exceeded_current_quota_error 返回，重试无用，须与按分钟限流区分。
+func TestKimiQuotaErrorIsNotRetryable(t *testing.T) {
+	for errType, retryable := range map[string]bool{"exceeded_current_quota_error": false, "rate_limit_reached_error": true} {
+		t.Run(errType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprintf(w, `{"error":{"message":"请求被拒绝","type":%q}}`, errType)
+			}))
+			defer server.Close()
+			p, err := NewKimiWithOptions(agentllm.WithAPIKey("test"), agentllm.WithBaseURL(server.URL))
+			require.NoError(t, err)
+			_, err = p.CompleteStream(context.Background(), &agentllm.CompletionRequest{Messages: []agentllm.Message{agentllm.UserMessage("你好")}})
+			require.Error(t, err)
+			assert.Equal(t, retryable, agentErrors.IsRetryable(err))
 		})
 	}
 }

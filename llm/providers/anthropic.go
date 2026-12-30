@@ -193,7 +193,11 @@ func anthropicMessages(messages []agentllm.Message, configuredSystem string) ([]
 				return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: unmatched or duplicate tool response")
 			}
 			delete(pending, msg.ToolCallID)
-			results = append(results, anthropic.NewToolResultBlock(msg.ToolCallID, msg.Content, false))
+			block := anthropic.NewToolResultBlock(msg.ToolCallID, msg.Content, false)
+			if strings.TrimSpace(msg.Content) == "" {
+				block.OfToolResult.Content = nil // 空白 text 块会被拒绝；无输出时官方约定省略 content
+			}
+			results = append(results, block)
 		default:
 			return nil, "", agentErrors.Newf(agentErrors.KindInvalidInput, "anthropic: unsupported message role %q", msg.Role)
 		}
