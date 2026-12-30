@@ -1,5 +1,15 @@
 # GoAgent 逐目录 Bug 审核：第二轮报告与两轮对比
 
+> **修复状态（12-30-2026）**：5 个 P0、33 个 P1 已全部修复，P2/P3 已逐条处理，均已合入 master 并随 v0.89.0 发布。只有 `codec-02`、`codec-04` 留有写明的残余限制。正文保留审核时点（基线 `093f5ff1`）的结论，不随修复改写。
+>
+> | 范围 | PR | 方案与明细 |
+> |---|---|---|
+> | 第 1、2 批：P0、`tools-03`、`ci-r2-01/02/03` | #84 | [TAINT_BOUNDARY_FIX.md](../design/TAINT_BOUNDARY_FIX.md) |
+> | 第 3 批：重复副作用、`harness-01` | #85 | [DUPLICATE_EFFECT_FIX.md](../design/DUPLICATE_EFFECT_FIX.md) |
+> | 第 4、5 批：隔离与其余 P1 | #86 | [SESSION_ISOLATION_FIX.md](../design/SESSION_ISOLATION_FIX.md)、[P1_REST_FIX.md](../design/P1_REST_FIX.md) |
+> | 第 6、7 批：P2/P3 | #86、#87、#89、#90 | [P2_P3_FIX.md](../design/P2_P3_FIX.md)、[逐条明细](p2-p3-fix/) |
+> | 存疑项与已知限制 | #91、#93、#95 | [P2_P3_FIX.md](../design/P2_P3_FIX.md) 4.3–4.5 |
+
 - 日期：2026-12-28
 - 基线：`093f5ff1`（两轮相同；期间产品代码未改）
 - 分支：`audit/per-directory-bug-hunt`（只新增文档）
@@ -8,7 +18,7 @@
 
 ## 1. 结论
 
-两轮合并去重后，共确认 **371 个问题**，均未修复：
+两轮合并去重后，共确认 **371 个问题**（审核时均未修复，现状见文首）：
 
 | 级别 | 含义 | 第一轮 | 两轮合并 |
 |---|---|---|---|
@@ -174,6 +184,8 @@
 
 ## 7. 需要拍板
 
+五项均已决定并处理：第 2 项见 [TAINT_BOUNDARY_FIX.md](../design/TAINT_BOUNDARY_FIX.md) 第 7 节，第 3–5 项见 [P2_P3_FIX.md](../design/P2_P3_FIX.md) 第 4 节。以下为当时的问题。
+
 1. **先修哪些**：建议从第 1 批开始。
 2. **旧日志如何兼容（`core-durable-04`）**：旧记录没有污点字段。~~建议按“不可信”处理，代价是升级后会多出一些审批。~~建议已改为按“没有污点信息”处理，理由见[修复方案](../design/TAINT_BOUNDARY_FIX.md)第 7 节。
 3. **工具自报“中危”是否采信（`tools-12`）**：现在未登记的非只读工具自报中危，就能通过 `MaxRiskLevel=medium`，与接口文档不符，但测试与 CHANGELOG 把它记为有意行为。建议按高危处理，代价是部分现有工具会被拦下。`interfaces-r2-02` 的改法取决于这个决定。
@@ -182,7 +194,7 @@
 
 ## 8. 过期或矛盾的文档
 
-以下均未修改。
+12-30-2026 复核：表中各文档与下列文档均已随修复更正，或改代码后说法已成立。例外是 `MIDDLEWARE_API.md:61`，它本身正确，改的是与它矛盾的 `core/middleware` README。以下为审核时的问题。
 
 | 文档 | 问题 | 相关编号 |
 |---|---|---|

@@ -272,7 +272,7 @@ flowchart TD
 
 - Kind 放 `llm`，不新建 `core/contextseg`（3.2）。
 - 现在不加 Trust 字段（3.3）。
-- 离线引用不加 Kind，保留 `parse` 的结构化解析：tool 消息正文由框架生成，用户无法伪造 tool 角色；代价是识别仍靠内容，但有 JSON 结构与字段校验兜底。
+- 离线引用用 `llm.KindContextResult` 标识，`parse` 先认 Kind 再解析 JSON（`builder-contextpolicy-03`，提交 `fc202824`）。原决定是不加 Kind、只靠内容识别，理由是用户无法伪造 tool 角色；但工具正文可以来自外部，能伪造引用，因此改掉。
 - 召回与证据不加 Kind，`recallIntent` 先认 `slot.index`，位移时按正文兜底（3.1）。
 - `Fork` 不改任何 Store；`Archived` 判重不改，只加测试。
 

@@ -1,6 +1,6 @@
 # GoAgent 逐目录 Bug 审核报告
 
-> 第二轮审核已完成，最新的问题清单、数量与定级见 [BUG_HUNT_R2_REPORT.md](BUG_HUNT_R2_REPORT.md)。本文保留第一轮的原始结论。
+> 第二轮审核已完成，最新的问题清单、数量与定级见 [BUG_HUNT_R2_REPORT.md](BUG_HUNT_R2_REPORT.md)。本文保留第一轮的原始结论；修复状态也见该文文首。
 
 - 日期：2026-12-28
 - 基线：`master` 的 `093f5ff1`（v0.83.0 之后）
