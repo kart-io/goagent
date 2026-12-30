@@ -126,7 +126,7 @@ func generateGeminiImages(ctx context.Context, cfg Config, endpoint string, body
 
 	resp, err := dropGoogleKeyOnRedirect(cfg.client()).Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("调用 Google 生图接口失败: %w", err)
+		return nil, upstreamError(0, "", fmt.Errorf("调用 Google 生图接口失败: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

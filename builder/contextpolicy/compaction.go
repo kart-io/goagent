@@ -360,7 +360,7 @@ func (c *Compaction) summarize(ctx context.Context, span []llm.Message) (string,
 	}
 	// 没写完或被拦截的正文不能当作完整摘要：缺失的部分会随原文一起从对话中消失。
 	switch resp.FinishReason {
-	case constants.FinishReasonLength, constants.FinishReasonContentFilter, constants.FinishReasonInsufficientResource:
+	case constants.FinishReasonLength, constants.FinishReasonContentFilter, constants.FinishReasonInsufficientResource, constants.FinishReasonAborted:
 		return "", agentErrors.Newf(agentErrors.KindInternal, "摘要模型的回复不完整（finish_reason=%s）", resp.FinishReason)
 	}
 	summary := strings.TrimSpace(resp.Content)

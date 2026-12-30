@@ -126,7 +126,7 @@ http.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 |---|---|---|
 | `goagent_calls_total` | `kind`（agent、tool、model）、`name`、`outcome` | 已结束的生命周期；`outcome` 为 ok、replayed、waiting、canceled、deadline、attention、panic、error |
 | `goagent_call_duration_seconds` | `kind`、`name` | 耗时直方图；重放的生命周期不计时 |
-| `goagent_inflight` | `kind` | 已开始未结束的生命周期 |
+| `goagent_inflight` | `kind` | 已开始未结束的生命周期；上游丢弃事件后重新计数，只含之后开始的，丢弃时仍在执行的不计入 |
 | `goagent_model_tokens_total` | `provider`、`model`、`type`（prompt、completion、cached、reasoning） | 提供方报告的 token；重放、无效证据和提供方没报告的字段不计 |
 | `goagent_events_total` | `type` | 其余事件（缓存命中、工具被过滤、钩子失败放行等）按类型计数 |
 | `goagent_events_dropped_total` | 无 | 上游异步观察者报告丢失的事件数 |

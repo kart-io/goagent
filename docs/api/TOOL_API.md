@@ -57,7 +57,7 @@ type ToolOutput struct {
     Error             string
     Metadata          map[string]interface{}
     AdditionalContext []string          // 调用后钩子追加，Builder 并入该调用的 tool 消息并打 source:tool-context 污点
-    Labels            map[string]string // 预留的来源/可信度标签，目前不传播
+    Labels            map[string]string // 来源/可信度标签；trust=untrusted 的结果会给运行打污点，见 EXECUTION_GOVERNANCE
 }
 ```
 
@@ -252,7 +252,7 @@ Schema/自定义验证与宿主检查 → PreHook → 审批 → Guard → Aroun
 - Guards：[]Guard，非空原因即拒绝；人的批准不能覆盖 Guard。
 - Around：[]Around，包装执行；Post：[]PostRule，处理成功及 Rejected，可替换输出、追加上下文。
 - GrantTTL：会话批准有效期，非正值不设过期；Grants(ctx, sid)、RevokeGrants(ctx, sid)、PruneGrants(ctx) 查询和回收范围。
-- GrantStore：durable.Store，非 nil 时会话授权按 HookSpec.Name、Grant 摘要与主体持久化；读写失败时调用失败；nil 时只在内存。
+- GrantStore：durable.Store，非 nil 时会话授权按 HookSpec.Name、Grant 摘要与主体持久化；读写失败时调用失败；nil 时只在内存。没有主体的授权不写入，但仍读取撤销代际，其它实例撤销后随即失效。
 
 参数非法不进入 Pipeline。Pre/Guard 在操作日志之外，恢复时重跑；审批答复按调用记为 `approval/<CallID>/<意图哈希前缀>`，同一意图恢复后回放。准入错误不留下 pending，明确拒绝结果会写日志。completed 回放跳过准入。Approver 可调用 durable.Await 暂停运行。
 

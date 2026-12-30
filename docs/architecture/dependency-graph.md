@@ -1,6 +1,6 @@
 # 依赖图
 
-由 `go list` 从基线 `2e565b2c`（v0.76.0） 的非测试代码得到，不含第三方依赖，也不含 `testing`、`scripts`、`cmd`、`examples`。[ARCHITECTURE.md](ARCHITECTURE.md) 的依赖图已按同一份 `go list` 输出重绘，二者一致。
+由 `go list` 从基线 `2068f6a5`（v0.89.0 之后的 master）的非测试代码得到，不含第三方依赖，也不含 `testing`、`scripts`、`cmd`、`examples`。[ARCHITECTURE.md](ARCHITECTURE.md) 的依赖图已按同一份 `go list` 输出重绘，二者一致。
 
 ## 主要依赖
 
@@ -62,6 +62,7 @@ flowchart TD
     workflow --> core_budget
     workflow --> core_durable
     workflow --> core_observe
+    workflow --> core_session
     workflow --> core
     a2a --> core_durable
     a2a --> tools
@@ -93,7 +94,7 @@ flowchart TD
     execution --> builder
     multiagent --> core_budget
     multiagent --> core_durable
-    multiagent --> core_observe
+    multiagent --> core_session
     multiagent --> core
     multiagent --> tools
     multiagent --> workflow
@@ -123,34 +124,35 @@ flowchart TD
 |----|----|----------|
 | 1 | `cache` | `codec`、`errors`、`interfaces` |
 | 1 | `core/internal` | `errors` |
-| 1 | `core/state` | `codec`、`errors` |
+| 1 | `core/state` | `codec`、`errors`、`internal` |
 | 1 | `core/usage` | `errors`、`interfaces` |
 | 1 | `internal` | `errors`、`interfaces` |
 | 1 | `skills` | `codec`、`constants`、`errors` |
 | 1 | `tools/toolargs` | `codec`、`errors` |
 | 1 | `utils` | `errors` |
 | 2 | `core/budget` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`internal`、`core/durable` |
-| 2 | `core/durable` | `codec`、`constants`、`errors`、`interfaces`、`core/internal`、`internal`、`core/session` |
+| 2 | `core/durable` | `codec`、`constants`、`errors`、`interfaces`、`core/internal`、`internal`、`core/state`、`core/session` |
 | 2 | `core/middleware` | `constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`internal` |
 | 2 | `core/observe` | `core/logging`、`errors`、`interfaces`、`core/usage`、`internal`、`core/durable` |
 | 2 | `core/session` | `codec`、`constants`、`errors`、`interfaces`、`core/internal`、`internal`、`core/durable`、`llm` |
 | 2 | `core/taskspace` | `codec`、`constants`、`errors`、`interfaces`、`core/durable` |
-| 2 | `harness` | `errors`、`internal` |
+| 2 | `harness` | `internal` |
 | 2 | `llm` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`internal`、`utils` |
+| 2 | `media` | `codec`、`constants`、`errors`、`llm` |
 | 2 | `revision` | `codec`、`constants`、`skills` |
 | 2 | `store` | `errors`、`interfaces`、`internal` |
-| 3 | `core` | `codec`、`errors`、`interfaces` |
-| 4 | `memory` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`core/budget`、`core/durable`、`core/session`、`llm`、`store` |
-| 4 | `observability` | `errors`、`internal`、`core/observe` |
+| 3 | `core` | `codec`、`errors`、`interfaces`、`internal` |
+| 4 | `memory` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`internal`、`core/budget`、`core/durable`、`core/session`、`llm`、`store` |
+| 4 | `observability` | `errors`、`internal`、`core/usage`、`core/observe` |
 | 4 | `tools` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`cache`、`core/state`、`internal`、`skills`、`tools/toolargs`、`utils`、`core/budget`、`core/durable`、`core/observe`、`core/taskspace`、`harness`、`core` |
-| 4 | `workflow` | `codec`、`constants`、`errors`、`interfaces`、`core/budget`、`core/durable`、`core/observe`、`core` |
+| 4 | `workflow` | `codec`、`constants`、`errors`、`core/state`、`core/usage`、`internal`、`core/budget`、`core/durable`、`core/observe`、`core/session`、`core` |
 | 5 | `a2a` | `codec`、`constants`、`errors`、`interfaces`、`core/durable`、`tools` |
 | 5 | `builder` | `codec`、`constants`、`core/logging`、`errors`、`interfaces`、`core/state`、`core/usage`、`internal`、`tools/toolargs`、`core/budget`、`core/durable`、`core/middleware`、`core/observe`、`core/session`、`llm`、`core`、`tools` |
 | 5 | `devtools` | `codec`、`errors`、`core/observe`、`core`、`workflow` |
 | 5 | `mcp` | `codec`、`errors`、`interfaces`、`internal`、`core/durable`、`tools` |
 | 6 | `evaluation` | `codec`、`constants`、`errors`、`interfaces`、`core/usage`、`core/budget`、`core/durable`、`llm`、`tools`、`workflow`、`builder` |
 | 6 | `execution` | `core/logging`、`errors`、`interfaces`、`internal`、`core/budget`、`core/durable`、`core/observe`、`core/session`、`llm`、`tools`、`builder` |
-| 6 | `multiagent` | `codec`、`constants`、`errors`、`interfaces`、`core/state`、`core/budget`、`core/durable`、`core/observe`、`core`、`tools`、`workflow`、`builder` |
+| 6 | `multiagent` | `codec`、`constants`、`errors`、`interfaces`、`core/state`、`internal`、`core/budget`、`core/durable`、`core/session`、`core`、`tools`、`workflow`、`builder` |
 | 6 | `plugin` | `errors`、`interfaces`、`core/middleware`、`tools`、`builder` |
 | 7 | `management` | `codec`、`constants`、`errors`、`interfaces`、`internal`、`skills`、`core/budget`、`core/durable`、`core/observe`、`core/session`、`llm`、`revision`、`tools`、`workflow`、`builder`、`execution` |
 
@@ -166,9 +168,9 @@ flowchart TD
 
 | 仓库 | 依赖 goagent 的方式 |
 |------|---------------------|
-| goagent-harness | `go.mod` 锁定 v0.76.0，与基线一致 |
-| goagent-contrib | 每个模块各自声明版本，基线时点均锁定 v0.75.0，仓库内没有 go.work |
-| goagent-examples | `go.mod` 锁定 v0.60.1 |
+| goagent-harness | `go.mod` 锁定 v0.82.1 |
+| goagent-contrib | 每个模块各自声明版本，基线时点均锁定 v0.89.0，仓库内没有 go.work |
+| goagent-examples | `go.mod` 锁定 v0.89.0 |
 
 goagent 不能反向导入前两者，由 `scripts/apicheck` 检查。
 

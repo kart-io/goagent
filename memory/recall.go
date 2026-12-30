@@ -70,7 +70,7 @@ type TurnMemory struct {
 	// G0 记录的绑定没有这两项。
 	Scope string `json:"scope,omitzero"`
 	Seq   int64  `json:"seq,omitzero"`
-	// SharedParent 表示委派方的会话或所在图的前序节点读过共享命名空间，本会话随之受同样的限制。
+	// SharedParent 表示委派方的会话、所在图的前序节点或同一节点内先前的 Agent 读过共享命名空间，本会话随之受同样的限制。
 	SharedParent bool `json:"shared_parent,omitzero"`
 }
 

@@ -39,20 +39,22 @@ func canCancelWithoutInspection(state TaskState, recoveryNeeded bool) bool {
 	return !recoveryNeeded && (state == Queued || state == WaitingInput || state == WaitingApproval)
 }
 
-// nextAttemptNumber 按 Store 的时间/ID 游标分页，历史序号有空洞或超过一页也不重复。
-func nextAttemptNumber(ctx context.Context, reader Reader, task Task) (int, error) {
+// lastAttempt 返回序号最大的尝试，没有时为零值。按 Store 的时间/ID 游标分页，历史序号有空洞或超过一页也不遗漏。
+func lastAttempt(ctx context.Context, reader Reader, task Task) (Attempt, error) {
 	query := Query{TaskID: task.ID, Limit: 200}
-	maximum := 0
+	var latest Attempt
 	for {
 		attempts, err := page[Attempt](ctx, reader, "attempts", task.TenantID, query)
 		if err != nil {
-			return 0, err
+			return Attempt{}, err
 		}
 		for _, attempt := range attempts {
-			maximum = max(maximum, attempt.Number)
+			if attempt.Number > latest.Number {
+				latest = attempt
+			}
 		}
 		if len(attempts) < query.Limit {
-			return maximum + 1, nil
+			return latest, nil
 		}
 		last := attempts[len(attempts)-1]
 		query.Cursor = FormatCursor(last.CreatedAt, last.ID)

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -85,6 +86,50 @@ func TestRevokingCorruptGrantsInvalidatesPendingApproval(t *testing.T) {
 			_, err = fixture.call(ctx, "go build")
 			require.NoError(t, err)
 			require.EqualValues(t, 1, asked.asked.Load(), "撤销后另一实例须重新询问")
+		})
+	}
+}
+
+// opaqueGrant 含未导出字段，序列化为 {}，只留在内存。
+type opaqueGrant struct{ prefix string }
+
+func (g opaqueGrant) Matches(c *Call) bool {
+	s, _ := c.Args["cmd"].(string)
+	return strings.HasPrefix(s, g.prefix)
+}
+func (g opaqueGrant) Describe() string { return g.prefix }
+
+// 只留在内存的授权同样受其他实例的撤销约束：撤销后重新询问，再次允许后恢复放行。
+func TestMemoryOnlyGrantRevokedByAnotherInstance(t *testing.T) {
+	for name, c := range map[string]struct {
+		grant SessionGrant
+		ctx   context.Context
+	}{
+		"Grant 无法编码": {opaqueGrant{"go "}, principalCtx("alice", "t1")},
+		"没有主体":       {prefixGrant("go "), WithSessionID(context.Background(), "s1")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := session.DurableStore(session.NewMemoryStore(), "grants")
+			rule := PreRule{Spec: HookSpec{Name: "a"}, Hook: askGrant(c.grant)}
+			pipeA, procA, asked := grantProcess(t, store, 0, rule)
+			pipeB, _, _ := grantProcess(t, store, 0, rule)
+			call := func(cmd string, want int) {
+				t.Helper()
+				_, err := procA.call(c.ctx, cmd)
+				require.NoError(t, err)
+				require.EqualValues(t, want, asked.asked.Load())
+			}
+			call("go test", 1)
+			call("go vet", 1)
+			require.NoError(t, pipeB.RevokeGrants(c.ctx, "s1"))
+			grants, err := pipeA.Grants(c.ctx, "s1")
+			require.NoError(t, err)
+			require.Empty(t, grants, "已失效的授权不再列出")
+			call("go build", 2)
+			call("go run", 2)
+			grants, err = pipeA.Grants(c.ctx, "s1")
+			require.NoError(t, err)
+			require.Len(t, grants, 1)
 		})
 	}
 }

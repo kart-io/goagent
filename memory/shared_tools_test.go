@@ -188,3 +188,20 @@ func TestSharedReadCarriesAcrossGraphSteps(t *testing.T) {
 	_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(plain, args)
 	require.NoError(t, err)
 }
+
+// 同一图节点内先后运行两个独立会话的 Agent：前者读过共享，后者不能写长期记忆。
+func TestSharedReadBlocksLaterAgentInSameNode(t *testing.T) {
+	m := newMemory(t, Config{Sessions: session.NewMemoryStore()})
+	node, _ := execscope.WithIsolatedTaintRecorder(nsCtx(wsW))
+	save := func(id string) error {
+		ctx := execscope.WithSessionID(node, id)
+		turn, err := m.Turn(ctx)
+		require.NoError(t, err)
+		_, err = memoryToolNamed(m, constants.ToolMemorySave).Invoke(WithTurn(ctx, turn), &interfaces.ToolInput{Args: map[string]any{"content": "用户住在杭州"}})
+		return err
+	}
+	require.NoError(t, save("丙"), "尚未读过共享")
+	_, _, _, err := m.BindTurn(execscope.WithSessionID(WithSharedNamespaces(node, wsS1), "甲"), nil)
+	require.NoError(t, err)
+	require.Error(t, save("乙"))
+}

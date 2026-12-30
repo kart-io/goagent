@@ -327,7 +327,16 @@ func (s *toolLoopState) executeToolBatch(ctx context.Context, round int, turn *l
 		text, isText := output.Result.(string)
 		if !isText {
 			if text, err = toolResultText(output.Result); err != nil {
-				return nil, false, err
+				if _, ok := s.agent.errorFeedback(ctx, err); !ok {
+					return nil, false, err
+				}
+				// 工具已经执行，必须告诉模型，避免它当作没有执行而重复调用。
+				rejected := tools.Rejected(unencodableResultMessage, nil)
+				rejected.AdditionalContext = output.AdditionalContext
+				output, fed = rejected, agentErrors.KindOf(err)
+				if text, err = toolResultText(output.Result); err != nil {
+					return nil, false, err
+				}
 			}
 		}
 		s.attempts = append(s.attempts, ToolAttempt{Round: round, Tool: call.Name, Args: attemptArgs(turn.ToolCalls[i].Function.Arguments), Code: attemptCode(output, invalidCode[i], fed)})
@@ -623,6 +632,8 @@ func (a *ConfigurableAgent) errorFeedback(ctx context.Context, err error) (*inte
 	return tools.Rejected(feedbackMessage(err), nil), true
 }
 
+const unencodableResultMessage = "工具已执行，但返回值无法编码为 JSON，因此没有结果可用。不要为取得结果而重复调用有副作用的工具"
+
 // feedbackMessage 只给模型 Kind、可重试提示与公开文本，不含 err.Error() 原文。
 func feedbackMessage(err error) string {
 	kind := agentErrors.KindOf(err)
@@ -722,7 +733,7 @@ func readToolTurn(ctx context.Context, stream <-chan *llm.StreamChunk, emit func
 				switch chunk.FinishReason {
 				case constants.FinishReasonContentFilter:
 					return partial(), agentErrors.Newf(agentErrors.KindRejected, "模型输出被内容策略拦截：%s", chunk.FinishReason)
-				case constants.FinishReasonLength, constants.FinishReasonInsufficientResource:
+				case constants.FinishReasonLength, constants.FinishReasonInsufficientResource, constants.FinishReasonAborted:
 					return partial(), agentErrors.Newf(agentErrors.KindInternal, "模型输出未完整结束：%s", chunk.FinishReason)
 				}
 				return partial(), nil

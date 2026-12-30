@@ -6,7 +6,7 @@
 
 图起止和路由完成标识统一导入 `github.com/kart-io/goagent/constants`，使用 `WorkflowStart`、`WorkflowEnd` 和 `MultiagentFinish`；原 `workflow.START/END` 与 `multiagent.Finish` 入口已删除。
 
-本包与 v0.17 删除的旧 `multiagent` 同名，但 API 与语义不兼容，旧代码不能直接迁移。设计依据见多 Agent 预置模式设计，离线示例见 [`examples/multi-agent-patterns`](../../examples/multi-agent-patterns/README.md)。`examples/advanced/multi-agent-*` 四个示例演示手写拓扑，本包演示预置模式。
+本包与 v0.17 删除的旧 `multiagent` 同名，但 API 与语义不兼容，旧代码不能直接迁移。设计依据见多 Agent 预置模式设计，离线示例见 [`examples/multi-agent-patterns`](../../examples/multi-agent-patterns/README.md)。`goagent-examples` 仓库的 `advanced/multi-agent-*` 四个示例演示手写拓扑，本包演示预置模式。
 
 ## 选择模式
 
@@ -68,7 +68,7 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 
 ## 结构化交接（C4）与隔离（C5）
 
-- **`HandoffPacket`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
+- **`HandoffPacket`**：承载不可变 `state.GoalAnchor`、`Artifacts`、`Decisions`、`RejectedPaths`、`OpenQuestions`、`DelegatedScope`、`Visited` 与 `MaxHops`（仅供宿主携带：框架不检查它，`HandoffTools` 会清零；`HandoffTools` 靠已访问链阻止回环）。`HandoffPacketFromLoopExhausted` 将 `*builder.LoopExhaustedError` 转为升级交接包。
 - **`IsolationPolicy` 与 `IsolateMember`**：`Member` 内嵌 `IsolationPolicy`（`RoleScope`、`IsolateEnv`、`RevokeGrants`），`AgentStep` 与 `IsolatedStep` 使用同一类型。`AgentStep(name, factory, policy, in, out)` 强制调用方显式给出 `policy`（零值 `IsolationPolicy{}` 不额外收窄权限，但仍经 `IsolateMember` 把节点名追加到 `Principal.DelegationChain`），并支持继续叠加 `IsolatedStep` 做按状态动态收窄 `scopeOf`（不重复追加委托链）。
 - **`IsolatedStep`**：用于自定义非 Agent 节点，或为 `AgentStep` 叠加按状态计算的动态 `scopeOf`。没有包装的自定义 `Step.Run` 沿用调用方的全部权限。见[隔离图节点](#隔离图节点)。
 

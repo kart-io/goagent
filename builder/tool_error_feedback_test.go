@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -159,4 +160,29 @@ func TestToolErrorFeedbackParallel(t *testing.T) {
 	msgs := model.requests[1].Messages
 	require.JSONEq(t, `{"error":"rejected","message":"工具执行失败（internal）：internal error"}`, msgs[len(msgs)-2].Content)
 	require.Contains(t, msgs[len(msgs)-1].Content, "fine")
+}
+
+// 结果无法编码时工具已经执行：开启反馈则告知模型，不中止运行，也不诱导重跑。
+func TestToolErrorFeedbackUnencodableResult(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		ratio := tools.NewBaseTool("ratio", "计算转化率", `{"type":"object","properties":{}}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			return &interfaces.ToolOutput{Success: true, Result: math.NaN()}, nil
+		})
+		loop := LoopConfig{ToolErrorFeedback: true, MaxIterations: 3}
+		if direct {
+			loop.ReturnDirectTools = []string{"ratio"}
+		}
+		model := nativeModel(toolTurn("c1", "ratio", "{}"), textTurn("转化率暂时无法计算"))
+		agent, err := Build(context.Background(), allowBare(Spec{Client: model, Tools: []interfaces.Tool{ratio}, Loop: loop}))
+		require.NoError(t, err)
+		out, err := agent.AsRunnable().Invoke(context.Background(), "计算转化率")
+		require.NoError(t, err)
+		require.Equal(t, "转化率暂时无法计算", out.Result)
+
+		loop.ToolErrorFeedback = false
+		agent, err = Build(context.Background(), allowBare(Spec{Client: nativeModel(toolTurn("c1", "ratio", "{}"), textTurn("完成")), Tools: []interfaces.Tool{ratio}, Loop: loop}))
+		require.NoError(t, err)
+		_, err = agent.AsRunnable().Invoke(context.Background(), "计算转化率")
+		require.Error(t, err)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -215,8 +216,10 @@ func (p *Offload) Track(ctx context.Context, messages []llm.Message) {
 // request, after which the model can no longer read), references are restored
 // to the originals within MaxFinalRestoreTokens. An alias is never reassigned to
 // other evidence while the reference table of the scope is held, even after
-// compaction dropped the reference; repeated calls with the same conversation
-// yield byte-identical results.
+// compaction dropped the reference; an instance that never saw the dropped
+// reference numbers past every alias mentioned in summaries, assistant text,
+// and earlier read calls. Repeated calls with the same conversation yield
+// byte-identical results.
 func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool) ([]llm.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -248,6 +251,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 		}
 	}
 	names := map[string]string{}
+	floor := mentionedAlias(out)
 	round, offloaded := 0, 0
 	for i, m := range out {
 		if m.Role == constants.RoleAssistant && len(m.ToolCalls) > 0 {
@@ -268,7 +272,7 @@ func (p *Offload) Reduce(ctx context.Context, messages []llm.Message, final bool
 			return nil, err
 		}
 		// 模型抄写 64 位哈希会偶发改错字符，因此另给短别名；别名见 alias。
-		r := reference{Alias: p.alias(run, ref), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
+		r := reference{Alias: p.alias(run, ref, floor), Runes: utf8.RuneCountInString(m.Content), ReadTool: constants.ToolReadContextResult}
 		r.Stored.Key, r.Stored.SHA256 = ref.Key, ref.SHA256
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -301,12 +305,13 @@ func (p *Offload) put(ctx context.Context, run string, round int, m llm.Message)
 	return ref, p.config.Store.PutIfAbsent(ctx, ref, data)
 }
 
-// alias 为 ref 取别名并登记：同一证据沿用原别名，重复改写同一对话时结果不变；新证据取引用表中 "rN" 的最大编号加一。
-// 只看当前对话不够：压缩删光旧引用后会重新从 r1 编号，摘要或旧的读取调用里的 r1 就指向了另一份证据。
-func (p *Offload) alias(run string, ref Ref) string {
+// alias 为 ref 取别名并登记：同一证据沿用原别名，重复改写同一对话时结果不变；新证据取引用表与 floor 中 "rN" 的最大编号加一。
+// 只看当前对话中的引用不够：压缩删光旧引用后会重新从 r1 编号，摘要或旧的读取调用里的 r1 就指向了另一份证据；
+// 新实例的引用表同样缺少这些引用，由 floor 补足。
+func (p *Offload) alias(run string, ref Ref, floor int) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	table, maxIdx := p.track(run, nil), 0
+	table, maxIdx := p.track(run, nil), floor
 	for alias, old := range table {
 		if old == ref {
 			return alias
@@ -318,6 +323,33 @@ func (p *Offload) alias(run string, ref Ref) string {
 	alias := "r" + strconv.Itoa(maxIdx+1)
 	table[alias] = ref
 	return alias
+}
+
+// aliasPattern 匹配文本中提到的别名。位数有上限：文本不可信，过大的编号会溢出。
+var aliasPattern = regexp.MustCompile(`\br([0-9]{1,9})\b`)
+
+// mentionedAlias 返回摘要、assistant 正文与读取调用参数中提到的最大别名编号；误认只会跳过一些编号。
+func mentionedAlias(messages []llm.Message) int {
+	highest := 0
+	scan := func(text string) {
+		for _, match := range aliasPattern.FindAllStringSubmatch(text, -1) {
+			if n, err := strconv.Atoi(match[1]); err == nil {
+				highest = max(highest, n)
+			}
+		}
+	}
+	for _, m := range messages {
+		if m.Role != constants.RoleAssistant && !IsSummary(m) {
+			continue
+		}
+		scan(m.Content)
+		for _, call := range m.ToolCalls {
+			if call.Function.Name == constants.ToolReadContextResult {
+				scan(call.Function.Arguments)
+			}
+		}
+	}
+	return highest
 }
 
 // restore 把 out 中的引用就地还原。final 轮读取工具已不可用，超出预算的结果内联首尾原文而不是保留引用；

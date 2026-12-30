@@ -553,9 +553,9 @@ func TestAddGrantsIdempotentAndPrunesExpired(t *testing.T) {
 			return []hookAsk{{hook: "a", decision: PreDecision{Kind: PreAsk, Grant: g}}}
 		}
 		stored := func() []storedGrant {
-			grants, err := p.loadGrants(ctx, "t1", "s1")
+			rec, err := p.loadGrantRecord(ctx, "t1", "s1")
 			require.NoError(t, err)
-			return grants
+			return rec.Grants
 		}
 		require.NoError(t, p.addGrants(ctx, "s1", asks(prefixGrant("go "))))
 		require.NoError(t, p.addGrants(ctx, "s1", asks(prefixGrant("go "))))

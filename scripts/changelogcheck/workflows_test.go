@@ -130,6 +130,7 @@ func TestAutoTagVersion(t *testing.T) {
 		{name: "修复按 patch", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", wantTag: "v0.3.2", wantBump: "patch"},
 		{name: "中文破坏性变更标题", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", changelog: "### 破坏性变更（`memory`）：改召回顺序\n", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "英文破坏性变更标题", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", changelog: "### Breaking change (memory): recall order\n", wantTag: "v0.4.0", wantBump: "minor"},
+		{name: "新功能标题漏写感叹号", from: "v1.3.1", commit: "feat(memory): 改召回接口", changelog: "### 破坏性变更（`memory`）：改召回接口\n", gomod: v2Module, wantTag: "v2.0.0", wantBump: "major"},
 		{name: "0.x 的感叹号标题", from: "v0.3.1", commit: "feat(memory)!: 改召回接口", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动指定类型", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "minor", wantTag: "v0.4.0", wantBump: "minor"},
 		{name: "手动进入 v1", from: "v0.3.1", commit: "fix(memory): 修正召回顺序", manual: "major", wantTag: "v1.0.0", wantBump: "major"},
@@ -194,6 +195,60 @@ func TestAutoTagUntypedTitleUsesChangelog(t *testing.T) {
 				t.Fatalf("want %q, got %v, err=%v\n%s", tc.wantTag, got, err, log)
 			}
 		})
+	}
+}
+
+// 上一版尚未归档时，新的破坏性条目会加在已有标题下，同样要升级。
+func TestAutoTagCountsEntriesUnderExistingBreakingHeading(t *testing.T) {
+	const old = "## [Unreleased]\n\n### 破坏性变更\n\n- 取消语义\n"
+	for _, commit := range []string{"修正召回顺序", "fix(memory): 修正召回顺序"} {
+		r := newWorkflowRepo(t)
+		path := filepath.Join(r.dir, "CHANGELOG.md")
+		r.write(path, old)
+		r.commit("feat(core)!: 改取消语义")
+		r.git("tag", "v0.3.1")
+		r.write(path, old+"- 召回顺序\n")
+		r.commit(commit)
+		// 随后归档移走条目，不能抵消上面的新增。
+		r.write(path, "## [Unreleased]\n\n## [0.3.1] - 2026-12-29\n\n### 破坏性变更\n\n- 取消语义\n- 召回顺序\n")
+		r.commit("docs(changelog): 发布 v0.3.1")
+		got, log, err := r.nextVersion("")
+		if err != nil || got["new_tag"] != "v0.4.0" {
+			t.Fatalf("%s：want v0.4.0, got %v, err=%v\n%s", commit, got, err, log)
+		}
+	}
+}
+
+// 归档分支合并并删除后单独重跑作业，不能再推同名分支。
+func TestAutoTagArchiveRerunAfterMerge(t *testing.T) {
+	const branch = "refs/heads/changelog/v0.2.0"
+	r := newWorkflowRepo(t)
+	script, err := os.ReadFile("../finalize_changelog.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(filepath.Join(r.dir, "scripts", "finalize_changelog.sh"), string(script))
+	r.write(filepath.Join(r.dir, "CHANGELOG.md"), releasedLog)
+	r.commit("feat(memory): 修正召回顺序")
+	r.git("push", "-q", "origin", "master")
+	released := r.git("rev-parse", "HEAD")
+	archive := func() {
+		t.Helper()
+		if _, log, err := r.step("auto-tag.yml", "auto-tag", "Push CHANGELOG archive branch", "NEW_TAG=v0.2.0", "LATEST_TAG=v0.1.0"); err != nil {
+			t.Fatalf("%v\n%s", err, log)
+		}
+	}
+	archive()
+	if r.git("ls-remote", "origin", branch) == "" {
+		t.Fatal("首次运行应推送归档分支")
+	}
+	r.git("push", "-q", "origin", "changelog/v0.2.0:master")
+	r.git("push", "-q", "origin", "--delete", "changelog/v0.2.0")
+	r.git("checkout", "-q", "--detach", released)
+	r.git("branch", "-D", "changelog/v0.2.0")
+	archive()
+	if got := r.git("ls-remote", "origin", branch); got != "" {
+		t.Fatalf("已归档仍推送了分支：%s", got)
 	}
 }
 

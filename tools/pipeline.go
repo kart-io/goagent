@@ -223,8 +223,10 @@ type Pipeline struct {
 	// grant's type, JSON encoding and description; after a restart it allows a
 	// call only when the same hook proposes a grant with the same digest for
 	// the same principal, without calling Matches. Grants that cannot be
-	// encoded to non-empty JSON stay in memory. Renaming a hook invalidates its
-	// grants. Store errors fail the call (fail closed), including a failure to
+	// encoded to non-empty JSON, and grants of calls without a Subject, stay in
+	// memory; every call that asks still reads the store, so any RevokeGrants
+	// on the same tenant and session, from any instance, ends them. Renaming a
+	// hook invalidates its grants. Store errors fail the call (fail closed), including a failure to
 	// record a grant after the approver allowed it; with a journal the retried
 	// call replays the answer without recording the grant, so later calls ask
 	// again.

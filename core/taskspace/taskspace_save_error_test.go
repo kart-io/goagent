@@ -19,9 +19,11 @@ type takenOverStore struct {
 	before func()
 	commit bool
 	err    error
+	lose   context.CancelCauseFunc // 最近一次 Lock 的结束函数，模拟续约发现失锁
 }
 
 func (s *takenOverStore) Lock(ctx context.Context, _ string) (context.Context, func() error, error) {
+	ctx, s.lose = context.WithCancelCause(ctx)
 	return ctx, func() error { return nil }, nil
 }
 
@@ -65,12 +67,14 @@ func TestFailedSaveIsNotCreditedWithAnotherWritersContent(t *testing.T) {
 		err       error
 		writeKey  string
 		otherWins bool // 对方抢先写入相同内容；否则本次写入实际已落盘
+		leaseLost bool // 租约在保存期间丢失，但保存返回的错误不含失锁
 	}{
-		{"失锁且无写入键", durable.ErrLeaseLost, "", true},
-		{"失锁且有写入键", durable.ErrLeaseLost, "call-甲", true},
-		{"结果未知且对方写入", unknown, "call-甲", true},
-		{"结果未知但已落盘", unknown, "call-甲", false},
-		{"结果未知已落盘且无写入键", unknown, "", false},
+		{"失锁且无写入键", durable.ErrLeaseLost, "", true, false},
+		{"失锁且有写入键", durable.ErrLeaseLost, "call-甲", true, false},
+		{"结果未知且对方写入", unknown, "call-甲", true, false},
+		{"结果未知但已落盘", unknown, "call-甲", false, false},
+		{"结果未知已落盘且无写入键", unknown, "", false, false},
+		{"结果未知且租约已丢失", unknown, "", true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fs, err := durable.NewFileStore(t.TempDir())
@@ -82,6 +86,9 @@ func TestFailedSaveIsNotCreditedWithAnotherWritersContent(t *testing.T) {
 				return taskspace.Put{Class: taskspace.ClassNote, Key: "认领/订单库", Body: "已认领", ExpectVersion: ver(0), WriteKey: key}
 			}
 			st.before = func() {
+				if c.leaseLost {
+					st.lose(durable.ErrLeaseLost)
+				}
 				if c.otherWins {
 					_, err := s.Write(ctx, put("call-乙"))
 					require.NoError(t, err)

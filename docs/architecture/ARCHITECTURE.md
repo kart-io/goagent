@@ -47,6 +47,8 @@ graph TD
     contextpolicy --> llm
     contextpolicy --> tools
     contextpolicy --> state
+    contextpolicy --> budget
+    contextpolicy --> session
 
     tools --> core
     tools --> budget
@@ -62,6 +64,7 @@ graph TD
 
     management --> execution
     management --> session
+    management --> durable
     management --> budget
     management --> observe
     management --> revision
@@ -74,15 +77,22 @@ graph TD
     workflow --> durable
     workflow --> observe
     workflow --> budget
+    workflow --> session
+    workflow --> state
 
     multiagent --> workflow
     multiagent --> builder
     multiagent --> tools
     multiagent --> core
     multiagent --> state
+    multiagent --> budget
+    multiagent --> durable
+    multiagent --> session
 
     coremw --> state
     taskspace --> durable
+    durable --> session
+    durable --> state
 
     session --> durable
     session --> llm
@@ -91,9 +101,11 @@ graph TD
 
     providers[llm/providers] --> llm
     providers --> common[llm/internal/common]
+    common --> llm
     mcpremote[mcp/remote] --> tools
     mcpremote --> durable
     a2aremote[a2a/remote] --> tools
+    a2aremote --> durable
     observability --> observe
     devtools --> workflow
     devtools --> observe
@@ -102,10 +114,12 @@ graph TD
     spill --> env[harness/env]
     tooltask[tools/taskspace] --> taskspace
     tooltask --> tools
+    tooltask --> durable
     toolmw[tools/middleware] --> cache
+    toolmw --> tools
 ```
 
-该图由 `go list` 在基线 `2e565b2c` 得到，仅列非测试代码的直接依赖，节点按 `scripts/apicheck` 的分层前缀合并，完整清单见 [依赖图](dependency-graph.md)。`builder` 不依赖 `memory`，`core` 根包不依赖 `core/state`（唯一来源是 `core/middleware`），`execution` 不导入根 `core`。
+该图由 `go list` 在基线 `2068f6a5` 得到，仅列非测试代码的直接依赖，节点按 `scripts/apicheck` 的分层前缀合并，完整清单见 [依赖图](dependency-graph.md)。`builder` 不依赖 `memory`，`core` 根包不依赖 `core/state`（唯一来源是 `core/middleware`），`execution` 不导入根 `core`。
 
 `scripts/apicheck` 强制执行的导入边界见 [导入层级说明](IMPORT_LAYERING.md)。
 

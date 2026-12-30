@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/session"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools/toolargs"
 )
@@ -165,5 +167,36 @@ func TestCompletedCallReplaysDespiteCustomValidation(t *testing.T) {
 			require.True(t, isArg)
 		}
 		require.Equal(t, 1, calls)
+	}
+}
+
+// Around 自设的超时到期而工具已成功：调用方仍在等待，按成功返回并记为 completed，再次调用不重跑。
+func TestAroundTimeoutKeepsLateSuccess(t *testing.T) {
+	for _, policy := range []DurablePolicyOverride{{}, {MaxAttempts: 3, RetryFailed: true}, {MaxAttempts: 3, RetryInterrupted: true}} {
+		store := session.DurableStore(session.NewMemoryStore(), "around")
+		ctx := durable.WithJournal(durable.WithExecutionKey(context.Background(), "run"), store)
+		runs := 0
+		reg := NewRegistry()
+		require.NoError(t, reg.Register(NewBaseTool("create_order", "创建订单", `{"type":"object","properties":{}}`, func(c context.Context, _ *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+			runs++
+			<-c.Done()
+			return &interfaces.ToolOutput{Success: true, Result: "订单-1"}, nil
+		})))
+		p := &Pipeline{Around: []Around{func(c context.Context, _ *Call, next func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
+			c, cancel := context.WithTimeout(c, 20*time.Millisecond)
+			defer cancel()
+			return next(c)
+		}}}
+		d, err := NewDispatcher(reg, DispatchConfig{Pipeline: p, MetadataOverrides: map[string]MetadataOverride{"create_order": {Danger: interfaces.DangerMedium, DurablePolicy: &policy}}})
+		require.NoError(t, err)
+		for range 2 {
+			out, err := d.Invoke(ctx, ToolRequest{Name: "create_order", Input: &interfaces.ToolInput{Args: map[string]any{}, CallID: "c1"}})
+			require.NoError(t, err)
+			require.Equal(t, "订单-1", out.Result)
+		}
+		require.Equal(t, 1, runs)
+		rec, err := durable.InspectOperation(ctx, "tool/c1")
+		require.NoError(t, err)
+		require.Equal(t, "completed", rec.Status)
 	}
 }

@@ -19,16 +19,16 @@ const (
 	HandoffPending HandoffStatus = "pending"
 	// HandoffCompleted indicates the packet was fulfilled by ToRole.
 	HandoffCompleted HandoffStatus = "completed"
-	// HandoffEscalated indicates routing stopped due to a cycle or MaxHops
-	// exhaustion and must be handed to a human or higher authority.
+	// HandoffEscalated indicates routing stopped due to a cycle and
+	// must be handed to a human or higher authority.
 	HandoffEscalated HandoffStatus = "escalated"
 )
 
 var (
 	// ErrHandoffDenied is returned when ToRole is not in FromRole's CanHandoffTo whitelist.
 	ErrHandoffDenied = agentErrors.New(agentErrors.KindPermissionDenied, "handoff target not allowed")
-	// ErrHandoffEscalated is returned when a handoff cycle or MaxHops limit
-	// triggers escalation instead of ordinary failure.
+	// ErrHandoffEscalated is returned when a handoff cycle triggers
+	// escalation instead of ordinary failure.
 	ErrHandoffEscalated = agentErrors.New(agentErrors.KindRateLimited, "handoff escalated")
 )
 
@@ -49,7 +49,7 @@ type Decision struct {
 
 // HandoffPacket is the typed C4 handoff contract between roles. It carries the
 // immutable GoalAnchor, artifacts, decisions, rejected paths, open questions,
-// narrowed authority scope, and loop/hop guards without leaking raw parent
+// narrowed authority scope, and visited chain without leaking raw parent
 // conversation history.
 type HandoffPacket struct {
 	HandoffID        string                    `json:"handoff_id"`
@@ -64,9 +64,11 @@ type HandoffPacket struct {
 	AcceptanceChecks []string                  `json:"acceptance_checks,omitempty"`
 	NextRequired     []string                  `json:"next_required,omitempty"`
 	Visited          []string                  `json:"visited,omitempty"`
-	MaxHops          int                       `json:"max_hops,omitzero"`
-	Status           HandoffStatus             `json:"status,omitempty"`
-	EscalationReason string                    `json:"escalation_reason,omitempty"`
+	// MaxHops is carried for the host. Nothing in this package enforces it, and
+	// HandoffTools clears it; cycles are stopped through the visited chain.
+	MaxHops          int           `json:"max_hops,omitzero"`
+	Status           HandoffStatus `json:"status,omitempty"`
+	EscalationReason string        `json:"escalation_reason,omitempty"`
 }
 
 // Clone returns an independent deep copy of the handoff packet.

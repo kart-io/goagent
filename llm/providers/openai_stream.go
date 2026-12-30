@@ -174,8 +174,8 @@ func (p *OpenAIProvider) completeStream(ctx context.Context, req *agentllm.Compl
 				} else if finishReason == "" {
 					// 连接在结束帧前关闭：包成 ProviderError，ClassifyError 才能判为可重试。
 					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(io.ErrUnexpectedEOF, 0, p.quotaMarkers))
-				} else if finishReason == shared.FinishReasonInsufficientResource {
-					// 服务端资源不足而中断生成，正文与工具参数都可能不完整；与连接提前关闭一样可重试。
+				} else if finishReason == shared.FinishReasonInsufficientResource || finishReason == shared.FinishReasonAborted {
+					// 服务端中断了生成，正文与工具参数都可能不完整；与连接提前关闭一样可重试。
 					terminal.Error = wrapProviderError(p.ProviderName(), model, openAIProviderError(fmt.Errorf("finish_reason=%q: %w", finishReason, io.ErrUnexpectedEOF), 0, p.quotaMarkers))
 				} else if refusal.Len() > 0 {
 					terminal.Error = agentErrors.Newf(agentErrors.KindRejected, "%s: request refused: %s", p.ProviderName(), refusal.String())

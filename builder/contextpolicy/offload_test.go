@@ -300,3 +300,35 @@ func TestOffloadAliasNotReusedAfterFullCompaction(t *testing.T) {
 		require.Equal(t, out, again, "重复调用逐字节一致")
 	}
 }
+
+// 新实例从未见过被压缩掉的引用时，按摘要、正文与旧读取调用中提到的编号继续，不重新从 r1 编号。
+func TestOffloadAliasSkipsMentionedAliases(t *testing.T) {
+	read := toolRound("c0", constants.ToolReadContextResult)
+	read.ToolCalls[0].Function.Arguments = `{"ref":"r4"}`
+	for _, c := range []struct {
+		name  string
+		first llm.Message
+		want  string
+	}{
+		{"摘要", SummaryMessage("订单原文见 r1"), "r2"},
+		{"正文", llm.Message{Role: "assistant", Content: "依据 r3 与 r2 得出结论"}, "r4"},
+		{"读取调用", read, "r5"},
+		{"用户文本不计", llm.UserMessage("请看 r7"), "r1"},
+		{"超大编号不计", SummaryMessage("r99999999999999999999 与 order12"), "r1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := NewOffload(OffloadConfig{Store: NewMemoryStore(), MaxToolResultRunes: 10})
+			require.NoError(t, err)
+			ctx := WithResultScope(context.Background(), "run")
+			messages := []llm.Message{c.first, toolRound("c2", "fetch"), {Role: "tool", ToolCallID: "c2", Content: strings.Repeat("乙", 50)}}
+			out, err := p.Reduce(ctx, messages, false)
+			require.NoError(t, err)
+			alias, _, ok := parse("run", out[2])
+			require.True(t, ok)
+			require.Equal(t, c.want, alias)
+			again, err := p.Reduce(ctx, messages, false)
+			require.NoError(t, err)
+			require.Equal(t, out, again, "重复调用逐字节一致")
+		})
+	}
+}

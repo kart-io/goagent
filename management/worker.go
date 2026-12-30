@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -574,7 +575,7 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 	var task Task
 	var se Session
 	var v Version
-	var attempt Attempt
+	var attempt, previous Attempt
 	var claim buildClaim
 	var inputs map[string]string
 	err = w.s.cfg.Store.WithinTx(ctx, func(tx Tx) error {
@@ -702,11 +703,11 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		if e = update(ctx, tx, "sessions", se, old); e != nil {
 			return e
 		}
-		number, e := nextAttemptNumber(ctx, tx, task)
+		previous, e = lastAttempt(ctx, tx, task)
 		if e != nil {
 			return e
 		}
-		attempt = Attempt{Meta: w.s.meta(task.Actor), TaskID: task.ID, Number: number, WorkerID: w.id}
+		attempt = Attempt{Meta: w.s.meta(task.Actor), TaskID: task.ID, Number: previous.Number + 1, WorkerID: w.id}
 		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 			attempt.TraceID = sc.TraceID().String()
 		}
@@ -742,8 +743,12 @@ func (w *Worker) start(ctx context.Context, c Command) error {
 		}
 		traced, span := tracer.Start(runCtx, "management.task")
 		defer span.End()
-		if sc := span.SpanContext(); sc.IsValid() && attempt.TraceID != sc.TraceID().String() {
+		observe.AddRemoteSpanLink(traced, previous.TraceParent, "")
+		if sc := span.SpanContext(); sc.IsValid() {
 			attempt.TraceID = sc.TraceID().String()
+			carrier := propagation.MapCarrier{}
+			propagation.TraceContext{}.Inject(traced, carrier)
+			attempt.TraceParent = carrier["traceparent"]
 			next := attempt
 			next.Revision++
 			if e := w.s.cfg.Store.WithinTx(traced, func(tx Tx) error { return update(traced, tx, "attempts", next, attempt.Revision) }); e == nil {

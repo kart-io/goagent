@@ -91,6 +91,9 @@ const (
 	// FinishReasonInsufficientResource is returned by DeepSeek when the backend
 	// runs out of resources and interrupts the generation.
 	FinishReasonInsufficientResource = "insufficient_system_resource"
+	// FinishReasonAborted is returned by DeepSeek when the generation was
+	// interrupted.
+	FinishReasonAborted = "aborted"
 )
 
 // Retry settings.

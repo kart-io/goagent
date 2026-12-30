@@ -219,9 +219,10 @@ func TestObserverMetricsConcurrentObserve(t *testing.T) {
 	for i := range 8 {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			for range 200 {
-				m.Observe(t.Context(), observe.Event{Type: "tool_start", Path: "a"})
-				m.Observe(t.Context(), observe.Event{Type: "tool_end", Path: fmt.Sprintf("a/t%d", i%3)})
+			for n := range 200 {
+				visit := fmt.Sprintf("%d-%d", i, n)
+				m.Observe(t.Context(), observe.Event{Type: "tool_start", VisitID: visit, Path: "a"})
+				m.Observe(t.Context(), observe.Event{Type: "tool_end", VisitID: visit, Path: fmt.Sprintf("a/t%d", i%3)})
 			}
 		}()
 	}
@@ -268,4 +269,51 @@ func TestObserverMetrics_ReplayedErrorIsNotTimed(t *testing.T) {
 	require.Equal(t, 1.0, toFloat64(m.calls.WithLabelValues("tool", "退款", "error")))
 	n, _ := histogramCount(t, reg, "goagent_call_duration_seconds", map[string]string{"kind": "tool"})
 	require.Zero(t, n)
+}
+
+// 丢掉的开始或结束事件不能让在途数永久偏离；丢弃上报之后开始的生命周期照常计数。
+func TestObserverMetricsInflightRecoversAfterDrops(t *testing.T) {
+	m, _ := newTestObserverMetrics(t)
+	base := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	send := func(kind, suffix, visit string, startAt, at int) {
+		e := observe.Event{Type: kind + suffix, VisitID: visit, At: base.Add(time.Duration(at) * time.Second)}
+		if suffix != observe.SuffixStart {
+			e.Duration = time.Duration(at-startAt) * time.Second
+		}
+		m.Observe(context.Background(), e)
+	}
+	inflight := func(kind string) float64 { return toFloat64(m.inflight.WithLabelValues(kind)) }
+
+	send("tool", observe.SuffixStart, "查询库存", 1, 1) // 结束事件被丢弃
+	m.Observe(context.Background(), observe.Event{Type: "events_dropped", At: base.Add(5 * time.Second), Dropped: 3})
+	require.Zero(t, inflight("tool"), "结束事件可能已丢失的不再计入")
+
+	send("model", observe.SuffixEnd, "总结", 2, 6) // 开始事件被丢弃
+	require.Zero(t, inflight("model"), "没有对应开始的结束不减")
+	send("tool", observe.SuffixStart, "查询物流", 4, 4) // 丢弃上报时仍在队列中，结束事件已丢失
+	require.Zero(t, inflight("tool"))
+
+	send("tool", observe.SuffixStart, "查询订单", 7, 7)
+	require.Equal(t, 1.0, inflight("tool"))
+	m.Observe(context.Background(), observe.Event{Type: "events_dropped", At: base.Add(6 * time.Second), Dropped: 1})
+	require.Equal(t, 1.0, inflight("tool"), "晚到的丢弃上报不影响之后开始的")
+	send("tool", observe.SuffixEnd, "查询订单", 7, 8)
+	require.Zero(t, inflight("tool"))
+
+	send("tool", observe.SuffixEnd, "退款", 9, 10) // 多个 worker 时结束可能先到
+	send("tool", observe.SuffixStart, "退款", 9, 9)
+	require.Zero(t, inflight("tool"))
+	require.Empty(t, m.running)
+}
+
+// 提供方与模型各自计数，提供方不占模型标签的名额。
+func TestObserverMetricsCountsProviderAndModelLabelsSeparately(t *testing.T) {
+	m, reg := newTestObserverMetrics(t)
+	for i := range maxLabelValues {
+		m.Observe(context.Background(), observe.Event{Type: "model_usage", Usage: &usage.ModelEvidence{
+			Provider: fmt.Sprintf("服务商-%d", i), Model: fmt.Sprintf("模型-%d", i),
+			KnownFields: usage.Prompt, Tokens: interfaces.TokenUsage{PromptTokens: 1},
+		}})
+	}
+	require.Equal(t, maxLabelValues, seriesCount(t, reg, "goagent_model_tokens_total"))
 }

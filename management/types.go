@@ -138,6 +138,9 @@ type Attempt struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Outcome    string     `json:"outcome,omitempty"`
 	TraceID    string     `json:"trace_id,omitempty"`
+	// TraceParent is the W3C traceparent of the attempt's management.task span.
+	// The span of the next attempt links to it.
+	TraceParent string `json:"trace_parent,omitempty"`
 }
 type WaitPoint struct {
 	Rejected    bool            `json:"rejected,omitempty"`

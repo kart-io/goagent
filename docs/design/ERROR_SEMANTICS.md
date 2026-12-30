@@ -101,6 +101,7 @@ flowchart TD
 |---|---|
 | `FailureArtifact.Message`（流式 `branch_end`、检查点、交接工具结果） | `PublicMessage(err)` |
 | `ToolErrorFeedback` 交给模型的工具结果 | `工具执行失败（<KindOf>[，可重试]）：<PublicMessage>` |
+| `ToolErrorFeedback` 遇到无法编码为 JSON 的工具结果 | 固定文本，说明工具已执行、没有结果可用、不要为取得结果重复调用 |
 | `builder.AgentEvent.Message`（JSON 字段 `error`） | `PublicMessage(err)`；`AgentEvent.Error` 仍是原错误，供本进程使用 |
 | `examples/multi-agent-patterns` 写入对话的成员失败 | `PublicMessage(r.Err)`（非 durable 并行拿到的是 live 错误） |
 
