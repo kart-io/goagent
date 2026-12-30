@@ -5,11 +5,12 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97，合并待用户许可；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 升级到 v0.89.0 进行中，之后重列版本号给用户确认再打标签。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97，合并待用户许可；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 已升级到 v0.89.0（分支 `chore/goagent-v0.89.0`，PR 已开），合并与打标签待用户许可。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
 - ❓ 待确认：contrib 各模块版本号与打标签；`tools/search` 是否首发 v0.1.0
 
 ## 决策记录（实时维护）
+- [12-30-2026 10:25:28] contrib 版本号重列（待用户确认）｜背景：上次拟定的 `retrieval v0.10.0` 已存在（依赖 goagent v0.80.0），不能重用｜结论：`retrieval` 改为 v0.11.0，其余沿用各自下一个 minor；分三批，第 2、3 批前各需一个依赖 PR；`integration/distributedmemory` 不打标签｜来源：AI
 - [12-30-2026 10:13:22] 合并 #96、四项按推荐处理、用 MiniMax 实测｜背景：v0.89.0 已发布；四项验证结论见 `P2_P3_FIX.md` 4.6；llm-01 与新默认模型只有文档依据｜结论：#96 在 CI 通过后合并；D-07、K-05、会话日志只补说明、示例与用例，合成一个 PR，不改产品代码，K-09 不动；真实密钥实测使用 MiniMax｜来源：用户
 - [12-30-2026 00:10:09] 四项推迟项的推荐（待用户确认）｜背景：用户要求先验证再定；探针在 `76e4a2ed` 上实测｜结论：四项都不改产品代码；D-07 补主备接管说明与用例，K-05 补示例与用例，日志补“图快照用独立 Store”说明，K-09 不动｜来源：AI
 - [12-29-2026 23:48:26] 许可合并 #95，四项推迟项要先验证｜背景：收尾七项已处理并开 PR #95；AI 建议 D-07、K-05、K-09、会话日志压缩不做｜结论：#95 在 CI 通过后 squash 合并；四项不直接放弃，先验证问题是否成立、分析有无合适方案，再给用户定｜来源：用户
