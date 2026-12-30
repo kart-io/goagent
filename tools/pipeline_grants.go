@@ -33,7 +33,11 @@ type hookGrant struct {
 	tenant     string
 	delegation []string
 	expiresAt  time.Time
+	storeGen   uint64 // 审批开始时 GrantStore 中的撤销代际，未配置时为 0
 }
+
+// memoryOnly 报告授权是否从不写入 GrantStore。其他实例撤销时只能从撤销代际的变化得知。
+func (g hookGrant) memoryOnly() bool { return g.digest == "" || g.subject == "" }
 
 // storedGrant 是持久化的会话授权。恢复后不调用 Matches：只有钩子新提出的 Grant 摘要相同才放行。
 type storedGrant struct {
@@ -85,7 +89,8 @@ func (g storedGrant) expired(now time.Time) bool {
 }
 
 // granted 报告每个提出 Ask 的钩子是否都已有本会话内匹配的授权，并返回从 GrantStore 读取的当前撤销代际。
-// 配置了 GrantStore 时，可持久化的授权以 GrantStore 为准，防止多实例撤销后本实例继续命中过期内存缓存（G-09）。
+// 配置了 GrantStore 时，可持久化的授权以 GrantStore 为准，只在内存的授权在撤销代际变化后失效，
+// 防止多实例撤销后本实例继续命中过期内存缓存（G-09）。
 func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (bool, uint64, error) {
 	if call.SessionID == "" {
 		return false, 0, nil
@@ -94,8 +99,7 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 	grants := p.grantSnapshot(principal.TenantID, call.SessionID)
 	now := execscope.Now(ctx)
 	var rec grantRecord
-	hasStore := ok && p.GrantStore != nil
-	if hasStore {
+	if p.GrantStore != nil {
 		var err error
 		if rec, err = p.loadGrantRecord(ctx, principal.TenantID, call.SessionID); err != nil {
 			return false, 0, err
@@ -111,11 +115,13 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 			if g.expired(now) || g.hook != a.hook || g.subject != principal.Subject || g.tenant != principal.TenantID || !slices.Equal(g.delegation, principal.DelegationChain) || !g.grant.Matches(call) {
 				return false
 			}
-			// 可持久化授权在配置了 GrantStore 时必须仍在存储中，避免另一实例撤销后残留内存命中。
-			if hasStore && g.digest != "" && !hasStored(g.hook, g.digest, g.subject, g.tenant, g.delegation) {
-				return false
+			if p.GrantStore == nil {
+				return true
 			}
-			return true
+			if g.memoryOnly() {
+				return g.storeGen == rec.RevokeGen
+			}
+			return hasStored(g.hook, g.digest, g.subject, g.tenant, g.delegation)
 		}) {
 			continue
 		}
@@ -123,7 +129,7 @@ func (p *Pipeline) granted(ctx context.Context, call *Call, asks []hookAsk) (boo
 		if a.decision.Grant != nil {
 			digest = grantDigest(a.decision.Grant)
 		}
-		if !hasStore || digest == "" {
+		if !ok || p.GrantStore == nil || digest == "" {
 			return false, rec.RevokeGen, nil
 		}
 		if !hasStored(a.hook, digest, principal.Subject, principal.TenantID, principal.DelegationChain) {
@@ -163,14 +169,6 @@ func (p *Pipeline) loadGrantRecord(ctx context.Context, tenantID, sessionID stri
 	default:
 		return grantRecord{}, agentErrors.Newf(agentErrors.KindInvalidInput, "unsupported grant record version %q", snap.Version)
 	}
-}
-
-func (p *Pipeline) loadGrants(ctx context.Context, tenantID, sessionID string) ([]storedGrant, error) {
-	rec, err := p.loadGrantRecord(ctx, tenantID, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return rec.Grants, nil
 }
 
 func (p *Pipeline) saveGrantRecord(ctx context.Context, id string, rec grantRecord) error {
@@ -223,7 +221,7 @@ func (p *Pipeline) grantSnapshot(tenantID, sessionID string) []hookGrant {
 func (p *Pipeline) addGrants(ctx context.Context, sessionID string, asks []hookAsk) error {
 	localGen := p.revokeGeneration()
 	var storeGen uint64
-	if principal, ok := grantPrincipal(ctx); ok && p.GrantStore != nil {
+	if principal, _ := grantPrincipal(ctx); p.GrantStore != nil {
 		rec, err := p.loadGrantRecord(ctx, principal.TenantID, sessionID)
 		if err != nil {
 			return err
@@ -250,6 +248,7 @@ func (p *Pipeline) addGrantsAt(ctx context.Context, sessionID string, asks []hoo
 			tenant:     principal.TenantID,
 			delegation: delegation,
 			expiresAt:  expiresAt,
+			storeGen:   baseStoreGen,
 		}
 	}
 	if ok && p.GrantStore != nil {
@@ -297,6 +296,8 @@ func (p *Pipeline) addMemoryGrants(ctx context.Context, tenantID, sessionID stri
 	defer set.mu.Unlock()
 	now := execscope.Now(ctx)
 	for _, g := range added {
+		// 代际已过期的内存授权不再放行，先清掉，否则下面按摘要去重会挡住新授权。
+		set.grants = slices.DeleteFunc(set.grants, func(old hookGrant) bool { return old.memoryOnly() && old.storeGen < g.storeGen })
 		if g.digest != "" && slices.ContainsFunc(set.grants, func(old hookGrant) bool {
 			return !old.expired(now) && old.hook == g.hook && old.digest == g.digest && old.subject == g.subject && old.tenant == g.tenant && slices.Equal(old.delegation, g.delegation)
 		}) {
@@ -350,16 +351,16 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 	dedupKey := func(hook, digest, subject string, delegation []string) [4]string {
 		return [4]string{hook, digest, subject, strings.Join(delegation, "\x00")}
 	}
-	var stored []storedGrant
+	var rec grantRecord
 	var storedActive map[[4]string]bool
 	if p.GrantStore != nil {
 		var err error
-		stored, err = p.loadGrants(ctx, principal.TenantID, sessionID)
+		rec, err = p.loadGrantRecord(ctx, principal.TenantID, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		storedActive = make(map[[4]string]bool, len(stored))
-		for _, g := range stored {
+		storedActive = make(map[[4]string]bool, len(rec.Grants))
+		for _, g := range rec.Grants {
 			if g.expired(now) || !grantMatchesFilter(principal, hasFilter, g.Tenant, g.Subject, g.Delegation) {
 				continue
 			}
@@ -370,10 +371,13 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 		if g.expired(now) || !grantMatchesFilter(principal, hasFilter, g.tenant, g.subject, g.delegation) {
 			continue
 		}
+		// 其他实例撤销过，只在内存的授权已不再放行。
+		if p.GrantStore != nil && g.memoryOnly() && g.storeGen != rec.RevokeGen {
+			continue
+		}
 		if g.digest != "" {
 			key := dedupKey(g.hook, g.digest, g.subject, g.delegation)
-			// 配置了 GrantStore 时，可持久化授权（含 Subject）以存储为准，已被另一实例撤销的本地缓存条目不得返回；
-			// 无 Subject 的纯内存授权从未落盘 GrantStore，仍会被 granted() 放行，不得在此过滤（G-09）。
+			// 配置了 GrantStore 时，可持久化授权（含 Subject）以存储为准，已被另一实例撤销的本地缓存条目不得返回（G-09）。
 			if p.GrantStore != nil && g.subject != "" && !storedActive[key] {
 				continue
 			}
@@ -384,7 +388,7 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 	if p.GrantStore == nil {
 		return out, nil
 	}
-	for _, g := range stored {
+	for _, g := range rec.Grants {
 		if !grantMatchesFilter(principal, hasFilter, g.Tenant, g.Subject, g.Delegation) {
 			continue
 		}
@@ -401,7 +405,10 @@ func (p *Pipeline) Grants(ctx context.Context, sessionID string) ([]string, erro
 // in GrantStore. When ctx carries a Principal, revocation is scoped to that
 // principal's tenant, subject, and delegation chain; otherwise only un-tenanted
 // grants of the session are cleared. A stored record that cannot be read is
-// cleared whole: none of its grants could be honored anyway.
+// cleared whole: none of its grants could be honored anyway. With GrantStore,
+// grants kept only in memory (no Subject, or not encodable) of the same tenant
+// and session stop applying in every instance whatever the scope of the
+// revocation, so those outside the scope are asked again.
 func (p *Pipeline) RevokeGrants(ctx context.Context, sessionID string) (err error) {
 	principal, ok := interfaces.PrincipalFrom(ctx)
 	hasFilter := ok && (principal.TenantID != "" || principal.Subject != "" || len(principal.DelegationChain) > 0)

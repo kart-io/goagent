@@ -154,7 +154,8 @@ func newOpenAICompatible(spec openAICompatibleSpec, opts ...agentllm.ClientOptio
 
 // responseHeaderTimeoutClient 把超时用作拿到响应头的时限：非流式请求在生成完毕后才返回响应头，因而整体受限；
 // 流式请求的响应头随首块到达，之后的读取只受 ctx 控制，长回复不会被截断。
-// headers 来自 WithCustomHeaders，覆盖 SDK 设置的同名头，不随跨主机重定向发出。
+// headers 来自 WithCustomHeaders，覆盖 SDK 设置的同名头，不随跨主机重定向发出；
+// SDK 用专用头发送的密钥同样去掉，net/http 只会去掉标准的认证头。
 // injected 来自 WithHTTPClient：其 Transport 取代 http.DefaultTransport，CheckRedirect 原样沿用。
 func responseHeaderTimeoutClient(timeout time.Duration, headers map[string]string, injected *http.Client) *http.Client {
 	t := headerTimeoutTransport{timeout: timeout, headers: headers}
@@ -183,11 +184,16 @@ func (t headerTimeoutTransport) roundTripper() http.RoundTripper {
 }
 
 func (t headerTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if len(t.headers) > 0 && onConfiguredHost(req) {
+	configured := onConfiguredHost(req)
+	if len(t.headers) > 0 || !configured {
 		req = req.Clone(req.Context())
+	}
+	if configured {
 		for key, value := range t.headers {
 			req.Header.Set(key, value)
 		}
+	} else {
+		req.Header.Del("X-Goog-Api-Key") // Gemini SDK 的密钥头，标准库重定向时不当作敏感头剥离
 	}
 	if t.timeout <= 0 {
 		return t.roundTripper().RoundTrip(req)

@@ -25,7 +25,34 @@ type openAIResponse struct {
 	} `json:"data"`
 	Error *struct {
 		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"` // 字符串，或等于 HTTP 状态码的数字
 	} `json:"error,omitempty"`
+}
+
+// openAIErrorStatuses 是错误 code 或 type 通常对应的 HTTP 状态码，与 llm/providers 对流内错误的映射一致。
+var openAIErrorStatuses = map[string]int{
+	"invalid_request_error": http.StatusBadRequest,
+	"invalid_api_key":       http.StatusUnauthorized,
+	"model_not_found":       http.StatusNotFound,
+	"rate_limit_exceeded":   http.StatusTooManyRequests,
+	"insufficient_quota":    http.StatusTooManyRequests,
+	"server_error":          http.StatusInternalServerError,
+}
+
+// openAIErrorStatus 推断以 HTTP 200 返回的错误本应使用的状态码，先看更具体的 code；无法识别时为 0。
+func openAIErrorStatus(code any, kind string) int {
+	switch c := code.(type) {
+	case float64:
+		if c >= 400 && c < 600 {
+			return int(c)
+		}
+	case string:
+		if status := openAIErrorStatuses[c]; status != 0 {
+			return status
+		}
+	}
+	return openAIErrorStatuses[kind]
 }
 
 // OpenAIProvider implements the OpenAI-compatible images API. The path
@@ -80,7 +107,7 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 
 	resp, err := cfg.client().Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("调用 OpenAI 兼容生图接口失败: %w", err)
+		return nil, upstreamError(0, "", fmt.Errorf("调用 OpenAI 兼容生图接口失败: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -95,8 +122,10 @@ func (OpenAIProvider) Generate(ctx context.Context, cfg Config, req Request) ([]
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("解析生图响应失败: %w", err)
 	}
-	if parsed.Error != nil && parsed.Error.Message != "" {
-		return nil, fmt.Errorf("生图接口错误: %s", parsed.Error.Message)
+	if e := parsed.Error; e != nil {
+		if status := openAIErrorStatus(e.Code, e.Type); status != 0 || e.Message != "" {
+			return nil, upstreamError(status, fmt.Sprint(e.Code, " ", e.Type), fmt.Errorf("生图接口错误: %s", TruncateError([]byte(e.Message))))
+		}
 	}
 	if len(parsed.Data) == 0 {
 		return nil, fmt.Errorf("生图接口未返回图片数据")

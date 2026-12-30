@@ -77,7 +77,7 @@ type Edge struct {
 	Fact      string    `json:"fact"`
 	ValidFrom time.Time `json:"valid_from"`
 	InvalidAt time.Time `json:"invalid_at,omitzero"`
-	// InvalidatedAt 是写入失效状态的处理时间，保留期从它算起；InvalidAt 是对话时间，导入旧对话时可能早已超过保留期。
+	// InvalidatedAt 是写入失效状态的处理时间，保留期从它算起（旧版本写下的没有此字段，按 InvalidAt 计）；InvalidAt 是对话时间，导入旧对话时可能早已超过保留期。
 	InvalidatedAt time.Time `json:"invalidated_at,omitzero"`
 	SupersededBy  string    `json:"superseded_by,omitempty"`
 	// InvalidReason 只有 superseded 与 underived。

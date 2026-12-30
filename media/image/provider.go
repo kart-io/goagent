@@ -49,8 +49,8 @@ type Request struct {
 }
 
 // Provider generates raster image byte slices from a text prompt. The built-in
-// providers return a *llm.ProviderError with the status code for upstream HTTP
-// failures; use errors.KindOf and errors.IsRetryable to classify any failure.
+// providers return a *llm.ProviderError for upstream HTTP failures, with the
+// status code, and for connection failures, with status 0; use errors.KindOf and errors.IsRetryable to classify any failure.
 type Provider interface {
 	Name() string
 	DefaultBase() string
@@ -116,7 +116,7 @@ func Generate(ctx context.Context, providerName string, cfg Config, req Request)
 func readResponse(resp *http.Response) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, upstreamError(0, "", fmt.Errorf("读取生图响应失败: %w", err))
 	}
 	if len(body) > MaxResponseBytes && resp.StatusCode == http.StatusOK {
 		return nil, fmt.Errorf("生图响应超过 %d 字节上限", MaxResponseBytes)
@@ -124,7 +124,7 @@ func readResponse(resp *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-// upstreamError 给上游失败附上 HTTP 状态码，类别与可重试性由 llm.ProviderError 统一判断。
+// upstreamError 给上游失败附上 HTTP 状态码（没有收到完整响应时为 0），类别与可重试性由 llm.ProviderError 统一判断。
 // 额度耗尽和 Gemini 的密钥无效分别以 429、400 返回，须看正文区分。
 func upstreamError(status int, detail string, err error) error {
 	if strings.Contains(detail, "API_KEY_INVALID") {

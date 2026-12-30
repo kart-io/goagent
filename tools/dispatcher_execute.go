@@ -45,14 +45,17 @@ func (d *Dispatcher) execute(ctx context.Context, a *admission, settled *settled
 			return raw, err
 		})
 		if err != nil {
-			if out == nil || !out.Success || out.Error != "" || ctx.Err() == nil || !isContextError(err) {
+			if out == nil || !out.Success || out.Error != "" || !isContextError(err) {
 				return nil, err
 			}
-			// 迟到的成功：工具已生效，结果与 ctx 错误一并返回。PostHook 可能负责脱敏，不能跳过，改用不随 ctx 结束的限时 ctx。
-			late = err
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shared.DurableCompletionSaveTimeout)
-			defer cancel()
+			// 迟到的成功：工具已生效。只有 Around 自设的超时到期时调用方仍在等待，按普通成功返回；
+			// 否则结果与 ctx 错误一并返回。PostHook 可能负责脱敏，不能跳过，改用不随 ctx 结束的限时 ctx。
+			if ctx.Err() != nil {
+				late = err
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shared.DurableCompletionSaveTimeout)
+				defer cancel()
+			}
 		}
 		if out == nil {
 			return nil, agentErrors.Newf(agentErrors.KindInternal, "tool %q returned nil output", a.entry.name)

@@ -335,7 +335,9 @@ func (s *space) Write(ctx context.Context, p Put) (Result, error) {
 			}
 			return Result{}, err
 		}
-		if !errors.Is(err, durable.ErrLeaseLost) && again.Entry.Version == result.Version && again.Entry.Digest == digest {
+		// 保存超时等错误本身不含失锁，租约可能在此期间丢失，还要看锁 ctx 的结束原因。
+		lost := errors.Is(err, durable.ErrLeaseLost) || errors.Is(context.Cause(ctx), durable.ErrLeaseLost)
+		if !lost && again.Entry.Version == result.Version && again.Entry.Digest == digest {
 			return result, nil
 		}
 		return Result{}, err

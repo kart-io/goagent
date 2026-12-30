@@ -4384,6 +4384,10 @@
                 "trace_id": {
                   "type": "string",
                   "description": "真实OTel TraceID，未配置时省略。"
+                },
+                "trace_parent": {
+                  "type": "string",
+                  "description": "本次尝试management.task span的W3C traceparent，下一次尝试的span以link指向它；未配置时省略。"
                 }
               }
             }

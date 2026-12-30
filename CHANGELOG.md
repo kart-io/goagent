@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复（`tools`、`core/taskspace`、`management`）：执行超时、授权撤销与失锁的边界情形
+
+- **`Around` 自设超时后的迟到成功按成功返回**：工具已生效且调用方的 ctx 未结束时，返回结果，不再连同超时错误丢弃。
+- **只在内存中的授权可被其他实例撤销**：同一 `GrantStore` 上由另一个 `Pipeline` 撤销后，本实例不再沿用内存里的授权。
+- **工作区保存出错且租约已丢失时返回错误**：此前保存超时等错误本身不含失锁信息时，可能误报写入成功。
+- **恢复执行的 trace 连到上一次尝试**：`Attempt` 增加 `TraceParent`（JSON `trace_parent`），续跑的 span 以链接指向上一次尝试的 span。
+
+### 修复（`memory`、`builder`）：共享记忆隔离、关系清理与上下文别名
+
+- **同一节点内先前的 Agent 读过共享记忆后，后续 Agent 不能写用户记忆**：此前只检查图的前序节点与会话。
+- **`Prune` 不再过早删除旧版本写入的失效关系**：这些关系没有 `InvalidatedAt`，改按 `InvalidAt` 计算保留期。此前升级后首次清理就会删除。
+- **卸载结果的短别名不再与摘要或正文提到的编号重复**：其他实例恢复会话时，新别名从已提及的最大编号之后开始。
+- **`ToolErrorFeedback` 遇到无法编码的工具结果时说明工具已执行**：避免模型误以为没有执行而重复调用。
+
+### 修复（`llm/providers`、`media/image`、`observability`）：中断识别、密钥保护、错误分类与指标
+
+- **DeepSeek `finish_reason=aborted` 按可重试错误返回**：与 `insufficient_system_resource` 相同。新增常量 `constants.FinishReasonAborted`。
+- **Gemini 密钥与自定义请求头不随重定向发往其他主机**。
+- **生图网络错误与 HTTP 200 中的错误带错误分类**：可用 `agentErrors.IsRetryable` 判断是否重试。
+- **丢弃事件后 `goagent_inflight` 不再长期偏高**：重新计数，只含丢弃之后开始的生命周期。
+
+升级须知：
+
+- 配置了 `GrantStore` 时，同一租户与会话的任何一次撤销都会使只在内存中的授权（没有 `Subject` 或无法编码）失效，须重新审批；没有 `Subject` 的调用现在也会读取存储。
+- 带有效 span 的管理端执行会多写一次 `Attempt`；按写入次数断言的宿主须相应调整。
+- `goagent_inflight` 在丢弃事件后会暂时偏低，直到当时仍在执行的调用结束。
+
+## [0.89.1] - 2026-12-30
+
 ### 修复（`tools`、`core/durable`）：已生效的操作不再误重跑，找回的结果不再丢失来源
 
 - **工具成功但结果无法记录时按结果未知处理**：结果含 NaN 等无法编码的值，或写回门禁、产物处理失败时，操作记录以 `effect_unknown` 失败，只设 `RetryFailed` 的工具不会重跑。此前记为普通失败，恢复时会重复执行副作用。返回的错误同时含具体原因。
@@ -3650,7 +3679,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.1...HEAD
+[0.89.1]: https://github.com/kart-io/goagent/compare/v0.89.0...v0.89.1
 [0.89.0]: https://github.com/kart-io/goagent/compare/v0.88.0...v0.89.0
 [0.88.0]: https://github.com/kart-io/goagent/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/kart-io/goagent/compare/v0.86.0...v0.87.0

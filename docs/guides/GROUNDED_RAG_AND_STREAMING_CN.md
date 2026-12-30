@@ -100,6 +100,6 @@ for chunk := range chunks {
 }
 ```
 
-`Delta` 是新增文本，`Content` 是累计文本。`finish_reason` 后可能还有用量帧，因此只有终止块标记 `Done=true`。流中读取错误通过 `chunk.Error` 传回；DeepSeek 因资源不足中断生成（`insufficient_system_resource`）同样按可重试错误传回，不当作完整输出。OpenAI 兼容服务（含 DeepSeek）默认发送 `stream_options.include_usage` 以取得用量；拒绝未知字段的严格网关可用 `llm.WithStreamUsage(false)` 关闭，此时流通常不带用量。
+`Delta` 是新增文本，`Content` 是累计文本。`finish_reason` 后可能还有用量帧，因此只有终止块标记 `Done=true`。流中读取错误通过 `chunk.Error` 传回；DeepSeek 中断生成（`insufficient_system_resource`、`aborted`）同样按可重试错误传回，不当作完整输出。OpenAI 兼容服务（含 DeepSeek）默认发送 `stream_options.include_usage` 以取得用量；拒绝未知字段的严格网关可用 `llm.WithStreamUsage(false)` 关闭，此时流通常不带用量。
 
 Agent 级的事件流用 `agent.AsRunnable().Stream` 或 `ExecuteStream`，见[执行契约](EXECUTION_CONTRACT_CN.md)与[事件流](PRIORITY_CAPABILITIES_CN.md#统一事件流)。

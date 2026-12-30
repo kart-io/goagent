@@ -696,3 +696,37 @@ func TestPruneKeepsSupersededEdgeFromProcessingTime(t *testing.T) {
 	*now = imported.Add(2 * time.Hour)
 	require.Equal(t, 1, count(), "处理时间超过保留期后删除")
 }
+
+// 旧版本写下的失效关系没有 InvalidatedAt，保留期按 InvalidAt 计，升级后不能立即删除。
+func TestPruneKeepsRecentEdgeWithoutInvalidatedAt(t *testing.T) {
+	relation := func(city string) string {
+		return `{"memories":[{"kind":"fact","content":"用户住在` + city + `","importance":0.5}],"relations":[
+			{"from":0,"subject":{"name":"用户","type":"person"},"predicate":"住在","object":{"name":"` + city + `","type":"place"},"fact":"用户住在` + city + `","exclusive":true}]}`
+	}
+	m, sessions, now := graphMemory(t, map[string]string{"上海": relation("上海"), "北京": relation("北京")})
+	ctx := WithNamespace(context.Background(), "u")
+	for i, city := range []string{"上海", "北京"} {
+		from, to := appendTurnAt(t, sessions, city, now.Add(time.Duration(i-10)*time.Minute), false, llm.UserMessage("我住在"+city), llm.Message{Role: "assistant", Content: "好的"})
+		require.NoError(t, m.Enqueue(ctx, Job{Key: fmt.Sprint(city), Namespace: []string{"u"}, Session: city, Scope: "0", From: from, To: to, TurnSeq: stateOf(t, m).Seq}))
+		_, err := m.ProcessPending(ctx)
+		require.NoError(t, err)
+	}
+	count := func() int {
+		require.NoError(t, m.Prune(ctx))
+		edges, err := graphOf(m).Edges(ctx, []string{"u"})
+		require.NoError(t, err)
+		return len(edges)
+	}
+	require.Equal(t, 2, count())
+	_, err := m.mutate(ctx, []string{"u"}, "", func(tx *tx) error {
+		for _, id := range tx.Edges.Keys() {
+			if e, _ := tx.Edges.Get(id); !e.Valid() {
+				e.InvalidatedAt = time.Time{}
+				tx.Edges.Put(id, e)
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, count(), "保留期内的旧关系不应因升级被删除")
+}

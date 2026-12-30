@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kart-io/goagent/codec/json"
@@ -200,6 +201,11 @@ func TestUpstreamFailuresCarryKind(t *testing.T) {
 		{"openai", 401, `{}`, agentErrors.KindInvalidConfig, false, 401},
 		{"openai", 429, `{}`, agentErrors.KindRateLimited, true, 429},
 		{"openai", 429, `{"error":{"code":"insufficient_quota"}}`, agentErrors.KindRateLimited, false, 429},
+		{"openai", 200, `{"error":{"code":"rate_limit_exceeded","message":"请求过多"}}`, agentErrors.KindRateLimited, true, 429},
+		{"openai", 200, `{"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"密钥无效"}}`, agentErrors.KindInvalidConfig, false, 401},
+		{"openai", 200, `{"error":{"type":"insufficient_quota","message":"额度用尽"}}`, agentErrors.KindRateLimited, false, 429},
+		{"openai", 200, `{"error":{"code":502,"message":"上游不可用"}}`, agentErrors.KindUnavailable, true, 502},
+		{"openai", 200, `{"error":{"message":"未知"}}`, agentErrors.KindInternal, false, 0},
 		{"minimax", 503, `{}`, agentErrors.KindUnavailable, true, 503},
 		{"google", 503, `{}`, agentErrors.KindUnavailable, true, 503},
 		{"google", 400, `{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}`, agentErrors.KindInvalidConfig, false, 401},
@@ -223,6 +229,36 @@ func TestUpstreamFailuresCarryKind(t *testing.T) {
 		}
 		if agentErrors.KindOf(err) != tc.kind || agentErrors.IsRetryable(err) != tc.retry || status != tc.http {
 			t.Errorf("%s HTTP %d %s: kind=%s retryable=%v status=%d err=%v", tc.provider, tc.status, tc.reply, agentErrors.KindOf(err), agentErrors.IsRetryable(err), status, err)
+		}
+	}
+}
+
+// 连接层的失败没有状态码，仍须区分可重试的网络错误与调用方超时。
+func TestConnectionFailuresAreClassified(t *testing.T) {
+	refused := httptest.NewServer(http.NotFoundHandler())
+	refused.Close()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer broken.Close()
+	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+	for _, provider := range []string{"openai", "google", "minimax"} {
+		for _, tc := range []struct {
+			name, base string
+			ctx        context.Context
+			kind       agentErrors.Kind
+			retry      bool
+		}{
+			{"连接被拒绝", refused.URL, context.Background(), agentErrors.KindInternal, true},
+			{"正文中断", broken.URL, context.Background(), agentErrors.KindInternal, true},
+			{"调用方超时", broken.URL, expired, agentErrors.KindTimeout, false},
+		} {
+			_, err := Generate(tc.ctx, provider, Config{APIBase: tc.base, APIKey: "k"}, Request{Prompt: "一只猫"})
+			if err == nil || agentErrors.KindOf(err) != tc.kind || agentErrors.IsRetryable(err) != tc.retry {
+				t.Errorf("%s %s: kind=%s retryable=%v err=%v", provider, tc.name, agentErrors.KindOf(err), agentErrors.IsRetryable(err), err)
+			}
 		}
 	}
 }

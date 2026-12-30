@@ -211,7 +211,15 @@ func testPurgeInflight(t *testing.T, ctx context.Context, a, b *memory.Memory) {
 	})
 	go func() {
 		defer close(errs)
-		for i := 0; writing.Err() == nil && (!stop.Load() || len(after) < 5); i++ {
+		// 清空结束后写入应当成功；后端一直返回 KindConflict 时报错，不能无限重试。
+		const maxAfterStop = 100
+		for i, tail := 0, 0; writing.Err() == nil && (!stop.Load() || len(after) < 5); i++ {
+			if stop.Load() {
+				if tail++; tail > maxAfterStop {
+					errs <- fmt.Errorf("清空结束后写入 %d 次仍未成功 5 次", maxAfterStop)
+					return
+				}
+			}
 			started := purges.Load()
 			r, err := b.Remember(writing, record(fmt.Sprintf("w%d", i), "进行中的写入"))
 			if i == 0 {

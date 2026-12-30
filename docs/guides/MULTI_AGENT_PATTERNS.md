@@ -6,7 +6,7 @@ The `multiagent` package provides, on top of `workflow`, three graph constructor
 
 Graph start/end and the route-finish marker are all imported from `github.com/kart-io/goagent/constants`, as `WorkflowStart`, `WorkflowEnd`, and `MultiagentFinish`; the old `workflow.START/END` and `multiagent.Finish` entry points have been removed.
 
-This package has the same name as the old `multiagent` removed in v0.17, but its API and semantics are incompatible, and old code cannot be migrated directly. For the design rationale see Multi-Agent Prebuilt Patterns Design; for an offline example see [`examples/multi-agent-patterns`](../../examples/multi-agent-patterns/README.md). The four `examples/advanced/multi-agent-*` examples demonstrate hand-written topologies; this package demonstrates prebuilt patterns.
+This package has the same name as the old `multiagent` removed in v0.17, but its API and semantics are incompatible, and old code cannot be migrated directly. For the design rationale see Multi-Agent Prebuilt Patterns Design; for an offline example see [`examples/multi-agent-patterns`](../../examples/multi-agent-patterns/README.md). The four `advanced/multi-agent-*` examples in the `goagent-examples` repository demonstrate hand-written topologies; this package demonstrates prebuilt patterns.
 
 ## Choosing a Pattern
 
@@ -68,7 +68,7 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 
 ## Structured Handoff (C4) and Isolation (C5)
 
-- **`HandoffPacket`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops`. `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
+- **`HandoffPacket`**: carries the immutable `state.GoalAnchor`, `Artifacts`, `Decisions`, `RejectedPaths`, `OpenQuestions`, `DelegatedScope`, `Visited`, and `MaxHops` (carried for the host only: the framework does not enforce it, and `HandoffTools` clears it; `HandoffTools` stops cycles through the visited chain). `HandoffPacketFromLoopExhausted` converts a `*builder.LoopExhaustedError` into an escalation packet.
 - **`IsolationPolicy` and `IsolateMember`**: `Member` embeds `IsolationPolicy` (`RoleScope`, `IsolateEnv`, `RevokeGrants`), and `AgentStep` and `IsolatedStep` use the same type. `AgentStep(name, factory, policy, in, out)` requires callers to supply `policy` explicitly (the zero value `IsolationPolicy{}` adds no scope restriction, yet still runs `IsolateMember` to append `name` to `Principal.DelegationChain`), and can be layered with `IsolatedStep` for dynamic per-state `scopeOf` without duplicating the delegation chain entry.
 - **`IsolatedStep`**: applies the same isolation to custom non-Agent steps or adds dynamic `scopeOf(state)` on top of `AgentStep`. Unwrapped custom `Step.Run` nodes run with the caller's full authority. See [Isolating graph nodes](#isolating-graph-nodes).
 

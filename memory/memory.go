@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -1029,7 +1030,8 @@ func (m *Memory) Prune(ctx context.Context) error {
 			remaining[id] = true
 		}
 		for _, id := range t.Edges.Keys() {
-			if e, _ := t.Edges.Get(id); !e.Valid() && now.Sub(e.InvalidatedAt) > m.cfg.Retention.InvalidRetention {
+			// 旧版本写下的失效关系没有 InvalidatedAt，只能按 InvalidAt 计。
+			if e, _ := t.Edges.Get(id); !e.Valid() && now.Sub(cmp.Or(e.InvalidatedAt, e.InvalidAt)) > m.cfg.Retention.InvalidRetention {
 				t.Edges.Delete(id)
 				changed = true
 			}

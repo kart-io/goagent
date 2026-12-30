@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -36,9 +37,21 @@ type ObserverMetrics struct {
 	events   *prometheus.CounterVec
 	dropped  prometheus.Counter
 
-	names  map[string]*labelSet // 按生命周期类别（agent、tool、model）分开计数
-	models *labelSet
-	types  *labelSet
+	names     map[string]*labelSet // 按生命周期类别（agent、tool、model）分开计数
+	providers *labelSet
+	models    *labelSet
+	types     *labelSet
+
+	mu        sync.Mutex
+	running   map[string]running // 以 VisitID 为键
+	droppedAt time.Time          // 最近一次上报丢弃的时间
+}
+
+// running 是只收到一端事件的生命周期。异步观察者有多个 worker 时，结束事件可能先于开始事件到达。
+type running struct {
+	kind    string
+	startAt time.Time
+	ended   bool // 先收到结束事件，未计入 inflight
 }
 
 // trackedKinds are the lifecycle kinds with dedicated call metrics; every other
@@ -67,7 +80,7 @@ func NewObserverMetrics(reg prometheus.Registerer) (*ObserverMetrics, error) {
 		}, []string{"kind", "name"}),
 		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "goagent_inflight",
-			Help: "Lifecycles started and not yet finished.",
+			Help: "Lifecycles started and not yet finished; after dropped events only lifecycles started later are counted.",
 		}, []string{"kind"}),
 		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "goagent_model_tokens_total",
@@ -81,9 +94,11 @@ func NewObserverMetrics(reg prometheus.Registerer) (*ObserverMetrics, error) {
 			Name: "goagent_events_dropped_total",
 			Help: "Events reported lost by an upstream asynchronous observer.",
 		}),
-		names:  map[string]*labelSet{},
-		models: newLabelSet(),
-		types:  newLabelSet(),
+		names:     map[string]*labelSet{},
+		providers: newLabelSet(),
+		models:    newLabelSet(),
+		types:     newLabelSet(),
+		running:   map[string]running{},
 	}
 	for _, kind := range trackedKinds {
 		m.names[kind] = newLabelSet()
@@ -112,6 +127,7 @@ func (m *ObserverMetrics) Observe(_ context.Context, e observe.Event) {
 		m.modelUsage(e)
 	case "events_dropped":
 		m.dropped.Add(float64(e.Dropped))
+		m.resetInflight(e.At)
 	}
 	m.events.WithLabelValues(m.types.value(e.Type)).Inc()
 }
@@ -142,16 +158,59 @@ func lifecycle(eventType string) (string, phase, bool) {
 }
 
 func (m *ObserverMetrics) lifecycle(kind string, p phase, e observe.Event) {
+	m.trackInflight(kind, p, e)
 	if p == phaseStart {
-		m.inflight.WithLabelValues(kind).Inc()
 		return
 	}
-	m.inflight.WithLabelValues(kind).Dec()
 	name := m.names[kind].value(lifecycleName(kind, e))
 	outcome := outcomeOf(e)
 	m.calls.WithLabelValues(kind, name, outcome).Inc()
 	if !e.Replayed && outcome != "replayed" { // 重放也可能以错误结束，此时 outcome 为 error
 		m.duration.WithLabelValues(kind, name).Observe(e.Duration.Seconds())
+	}
+}
+
+// trackInflight 按 VisitID 对应开始与结束事件。在最近一次丢弃上报之前开始的不计入：
+// 丢弃先于仍在队列中的事件上报，它们的另一端可能已经丢失。
+func (m *ObserverMetrics) trackInflight(kind string, p phase, e observe.Event) {
+	startAt := e.At
+	if p == phaseEnd {
+		startAt = e.At.Add(-e.Duration)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.running[e.VisitID]; ok && r.ended == (p == phaseStart) {
+		delete(m.running, e.VisitID)
+		if !r.ended {
+			m.inflight.WithLabelValues(kind).Dec()
+		}
+		return
+	}
+	if !m.droppedAt.IsZero() && !startAt.After(m.droppedAt) {
+		return
+	}
+	m.running[e.VisitID] = running{kind: kind, startAt: startAt, ended: p == phaseEnd}
+	if p == phaseStart {
+		m.inflight.WithLabelValues(kind).Inc()
+	}
+}
+
+// resetInflight 在事件丢失后不再计入 at 之前开始的生命周期：无法得知丢的是哪些结束事件，
+// 继续保留会使在途数一直偏高。
+func (m *ObserverMetrics) resetInflight(at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at.After(m.droppedAt) {
+		m.droppedAt = at
+	}
+	for id, r := range m.running {
+		if r.startAt.After(at) {
+			continue
+		}
+		delete(m.running, id)
+		if !r.ended {
+			m.inflight.WithLabelValues(r.kind).Dec()
+		}
 	}
 }
 
@@ -193,7 +252,7 @@ func (m *ObserverMetrics) modelUsage(e observe.Event) {
 		return
 	}
 	t, known := e.Usage.Tokens, e.Usage.KnownFields
-	provider, model := m.models.value(e.Usage.Provider), m.models.value(e.Usage.Model)
+	provider, model := m.providers.value(e.Usage.Provider), m.models.value(e.Usage.Model)
 	for _, c := range []struct {
 		field  usage.Fields
 		name   string

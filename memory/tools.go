@@ -198,14 +198,14 @@ func (m *Memory) rejectSharedWrite(ctx context.Context, tool string) error {
 
 // sessionReadsSharedNow 判断 ctx 所属会话是否出现过含共享读的轮次（会话粘滞，与抽取共用 sessionReadsShared）。
 // 委派成员连同委派方的会话一起判断，否则模型可经交接绕过限制。
-// 图的前序节点读过同样算；此外没有会话标识或没有配置 Sessions 时无从判断，按否处理；会话尚不存在同样按否；读取失败时返回错误，写工具随之被拒（宁拒勿放）。
+// 图的前序节点与同一节点内先前的 Agent 读过同样算；此外没有会话标识或没有配置 Sessions 时无从判断，按否处理；会话尚不存在同样按否；读取失败时返回错误，写工具随之被拒（宁拒勿放）。
 func (m *Memory) sessionReadsSharedNow(ctx context.Context) (bool, error) {
 	return m.anyReadsShared(ctx, append(execscope.ParentSessions(ctx), execscope.SessionID(ctx)))
 }
 
-// anyReadsShared 判断所在图的前序节点或会话 ids 是否读过共享命名空间。
+// anyReadsShared 判断所在图的前序节点、本节点（或本次运行）内先前的 Agent 或会话 ids 是否读过共享命名空间。
 func (m *Memory) anyReadsShared(ctx context.Context, ids []string) (bool, error) {
-	if slices.Contains(execscope.InheritedTaint(ctx), execscope.SharedMemoryTaint) {
+	if slices.Contains(execscope.CurrentTaint(ctx), execscope.SharedMemoryTaint) {
 		return true, nil
 	}
 	if m.cfg.Sessions == nil {

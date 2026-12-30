@@ -177,6 +177,17 @@ jobs:
           scope='(\([^)]+\))?'
           bump_type="none"
 
+          # 输出 [Unreleased] 中的三个计数：破坏性变更的标题与条目、新增类条目、全部条目。
+          # 上一版尚未归档时，新条目会加在已有标题下，只数标题看不出来。
+          unreleased() {
+            { git show "$1:CHANGELOG.md" 2>/dev/null || true; } | awk '
+              /^## /{f = /\[Unreleased\]/; next}
+              !f {next}
+              /^####? /{feat = /^####? +(新增|Added)/; brk = /^####? +(破坏性变更|[Bb]reaking [Cc]hange)/; if (brk) major++}
+              /^[-*] /{all++; if (feat) minor++; if (brk) major++}
+              END{print major+0, minor+0, all+0}'
+          }
+
           if echo "$commits" | grep -qE "^[a-z]+${scope}!:" || echo "$bodies" | grep -qE "^BREAKING[ -]CHANGE:"; then
             bump_type="major"
             echo "Found breaking changes - will bump MAJOR version"
@@ -186,24 +197,9 @@ jobs:
           elif echo "$commits" | grep -qE "^(fix|perf|refactor)${scope}:"; then
             bump_type="patch"
             echo "Found fixes/performance/refactoring - will bump PATCH version"
-            # 标题写法与 scripts/check_breaking_changelog.sh 接受的一致。
-            # 标题漏写 ! 时以 CHANGELOG 为准：上个 tag 之后新增了破坏性变更条目，不能按 patch 发。
-            if git diff "$latest_tag" HEAD -- CHANGELOG.md 2>/dev/null | grep -qE '^\+####? +(破坏性变更|[Bb]reaking [Cc]hange)'; then
-              bump_type="major"
-              echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
-            fi
           else
             # 合并提交与中文标题不带类型，看不出是否要发版；它们给 [Unreleased] 新增了条目才发。
             # 归档提交只移走条目，不会触发；带类型的提交（docs、chore 等）仍以标题为准。
-            # 输出三个计数：破坏性变更标题、新增类条目、全部条目。
-            unreleased() {
-              { git show "$1:CHANGELOG.md" 2>/dev/null || true; } | awk '
-                /^## /{f = /\[Unreleased\]/; next}
-                !f {next}
-                /^####? /{feat = /^####? +(新增|Added)/; if (/^####? +(破坏性变更|[Bb]reaking [Cc]hange)/) major++}
-                /^[-*] /{all++; if (feat) minor++}
-                END{print major+0, minor+0, all+0}'
-            }
             while read -r sha subject; do
               if [ -z "$sha" ] || grep -qE "^[a-z]+${scope}!?:" <<< "$subject"; then continue; fi
               read -r major0 minor0 all0 <<< "$(unreleased "$sha^1")"
@@ -217,6 +213,22 @@ jobs:
               fi
             done <<< "$(git log --first-parent --pretty=format:'%H %s' $range)"
             echo "No release type in commit titles - bump from new CHANGELOG entries: $bump_type"
+          fi
+
+          # 标题写法与 scripts/check_breaking_changelog.sh 接受的一致。
+          # 标题漏写 ! 时以 CHANGELOG 为准：上个 tag 之后新增了破坏性变更条目，不能按 minor 或 patch 发。
+          # 逐个提交比较：其间的归档会移走旧条目，只比较首尾会抵消新增。
+          if [ "$bump_type" = "minor" ] || [ "$bump_type" = "patch" ]; then
+            while read -r sha; do
+              if [ -z "$sha" ]; then continue; fi
+              read -r major0 _ <<< "$(unreleased "$sha^1")"
+              read -r major1 _ <<< "$(unreleased "$sha")"
+              if [ "$major1" -gt "$major0" ]; then
+                bump_type="major"
+                echo "CHANGELOG 新增破坏性变更条目 - will bump MAJOR version"
+                break
+              fi
+            done <<< "$(git log --first-parent --pretty=format:'%H' $range)"
           fi
 
           echo "bump_type=$bump_type" >> $GITHUB_OUTPUT
@@ -421,6 +433,11 @@ jobs:
           url="https://github.com/$REPO/compare/master...$branch?expand=1"
           if [ -n "$(git ls-remote --heads origin "refs/heads/$branch")" ]; then
             echo "::warning::归档分支 $branch 已存在，不重复推送；尚未合并请开 PR：$url"
+            exit 0
+          fi
+          # 分支合并后会被删除；此后单独重跑本作业，检出的仍是旧提交，要看 master 是否已归档。
+          if git fetch -q origin master && git show FETCH_HEAD:CHANGELOG.md | grep -F "## [${NEW_TAG#v}]" >/dev/null; then
+            echo "master 的 CHANGELOG 已有 $NEW_TAG 段，无需归档"
             exit 0
           fi
           rc=0

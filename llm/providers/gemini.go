@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"iter"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -42,15 +41,11 @@ func NewGeminiWithOptions(opts ...agentllm.ClientOption) (*GeminiProvider, error
 	// Explicit backend prevents ambient Vertex settings from changing authentication.
 	// No implicit SDK retries: one provider invocation is one upstream request.
 	attempts := int32(1)
-	headers := http.Header{}
-	for key, value := range base.Config.CustomHeaders {
-		headers.Set(key, value)
-	}
 	// 与 OpenAI/Anthropic/DeepSeek 对齐：WithTimeout 仅限制响应头等待，流式生命周期由 StreamIdleTimeout/StreamTimeout 控制。
-	httpClient := responseHeaderTimeoutClient(base.GetTimeout(), nil, base.Config.HTTPClient)
+	httpClient := responseHeaderTimeoutClient(base.GetTimeout(), base.Config.CustomHeaders, base.Config.HTTPClient)
 	client, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey: base.Config.APIKey, Backend: genai.BackendGeminiAPI, HTTPClient: httpClient,
-		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}, Headers: headers},
+		HTTPOptions: genai.HTTPOptions{BaseURL: base.Config.BaseURL, APIVersion: shared.GeminiAPIVersion, RetryOptions: &genai.HTTPRetryOptions{Attempts: &attempts}},
 	})
 	if err != nil {
 		return nil, agentErrors.Wrapf(err, agentErrors.KindInternal, "agent %s initialization failed", "gemini_provider")
