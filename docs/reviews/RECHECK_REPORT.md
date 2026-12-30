@@ -112,9 +112,9 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 
 - 等发版：contrib `management/harness` 改用 harness 正式版本（H-09）。
 - 维持现状：G-12；第 5 节 3 条限制；空字符串工具参数；27 条有意不改。
-- 代码质量审计 P3 暂缓：ARCH-006、ARCH-010、CONC-001、CONC-002、CONC-104、CONC-003、GO-QUALITY-002、GO-QUALITY-003、GO-QUALITY-006、API-007、API-009、STD-005、STD-007、TEST-002、TEST-003、TEST-004、TEST-005、TEST-008、TEST-009。ARCH-009 只补了测试，`management/worker.go` 未拆分（现 1370 行）。其中只有 CONC-002/104 影响调用方判断：文件已提交、但目录同步失败时返回普通错误，调用方会以为没写入。
-- 硬编码审计未落地：`memory/memeval/run.go:160` 用包含 `yes` 判对错，“not yes”会误判；`evaluation/agentbench/run.go:235` 靠替换中文句子改提示词；`management/retention.go:24` 靠前缀识别操作；`PrincipalMetaKey`、`maxInputRounds` 在 a2a 与 mcp 各有一份；提示词模板只在上下文压缩处可定制。
-- contrib CI 的 Redis Cluster 作业（#48 新增）可能偶发失败：合并后首次运行时 57004 端口的容器启动即退出，日志随 `--rm` 删除。推断是所用端口在 Linux 临时端口范围内、又走 host 网络，被其他连接占用；未证实，未修。
+- 代码质量审计 P3 暂缓：ARCH-006、ARCH-010、CONC-001、CONC-002、CONC-104、CONC-003、GO-QUALITY-002、GO-QUALITY-003、GO-QUALITY-006、API-007、API-009、STD-005、STD-007、TEST-002、TEST-003、TEST-004、TEST-005、TEST-008、TEST-009。ARCH-009 只补了测试，`management/worker.go` 未拆分（现 1370 行）。其中只有 CONC-002/104 影响调用方判断：文件已提交、但目录同步失败时返回普通错误，调用方会以为没写入；已在 [goagent#102](https://github.com/kart-io/goagent/pull/102) 修复（新增 `durable.ErrCommitIncomplete`，待合并）。
+- 硬编码审计未落地：`memory/memeval/run.go:160` 用包含 `yes` 判对错，“not yes”会误判（已在 [goagent#102](https://github.com/kart-io/goagent/pull/102) 改为整词解析，待合并）；`evaluation/agentbench/run.go:235` 靠替换中文句子改提示词；`management/retention.go:24` 靠前缀识别操作；`PrincipalMetaKey`、`maxInputRounds` 在 a2a 与 mcp 各有一份；提示词模板只在上下文压缩处可定制。
+- contrib CI 的 Redis Cluster 作业（#48 新增）可能偶发失败：合并后首次运行时 57004 端口的容器启动即退出，日志随 `--rm` 删除。推断是所用端口在 Linux 临时端口范围内、又走 host 网络，被其他连接占用。本地占用总线端口可复现启动即退出，但 CI 当时的日志已丢失，不能直接证实。已在 [contrib#49](https://github.com/kart-io/goagent-contrib/pull/49) 把端口移到 32768 以下并保留容器日志，CI 通过，待合并。
 - 未验证：真实 Anthropic、Kimi 等云端供应商；真实硬件、macOS、Windows 的掉电；24 小时长稳；pgstore 测试偶发超时一次的原因。
 
 **旧报告中已过时的说法**：`docs/audit/CODE_QUALITY_REMEDIATION_REPORT.md` 称 master 分支保护暂缓，实际已启用（必过 Lint、Test、Build、Validate PR、Security Scan，管理员不受限）；所列下游升级也已完成。`Fix release notes` 工作流文件已不在 master，但注册仍在；仓库默认 workflow 权限因账号权限不足无法查询。
