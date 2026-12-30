@@ -59,7 +59,7 @@ Builder 在每次模型请求前把实际发送的对话（不含 system 与运�
 
 `Store` 提供 `Append`（按期望序号做比较并交换）、`Read`、`List`、`Fork`、`Lock(ctx, id, name) (lockCtx, unlock, err)`：
 
-- `FileStore`：每个会话一个 JSONL 文件，每行是一次 `Append` 的全部事件，写入中崩溃留下的不完整行在读取时忽略、下次追加前截掉；追加在会话级 flock 内完成并 fsync。
+- `FileStore`：每个会话一个 JSONL 文件，每行是一次 `Append` 的全部事件，写入中崩溃留下的不完整行在读取时忽略、下次追加前截掉；追加在会话级 flock 内完成并 fsync。`AppendAll` 或 `Fork` 已生效但后续步骤失败时，错误匹配 `durable.ErrCommitIncomplete`：应重新读取，照原样重试会得到 `ErrSessionConflict` 或 `ErrSessionExists`。
 - `MemoryStore`：进程内实现，用于测试。
 - PostgreSQL / 租约后端：[goagent-contrib 的 `durable/pgstore`](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) 与 `leasestore.SessionStore` 以租约实现 `Lock`，租约丢失时以 `durable.ErrLeaseLost` 取消返回的 `lockCtx`，并在 `Append`/`AppendAll` 中统一校验所持租约令牌（同时覆盖对话事件与持久快照的 fencing）。
 

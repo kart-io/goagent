@@ -123,59 +123,60 @@ func (l *Log) remove(path string) error {
 }
 
 // Commit 持久写入 payload 后调用 apply。提交点之后 apply 失败时提交日志保留，后续 Recover 继续前滚，
-// 错误表示结果尚未全部可见，而不是没有生效。
-func (l *Log) Commit(ctx context.Context, payload []byte, apply func([]byte) error) (err error) {
+// 错误表示结果尚未全部可见，而不是没有生效。committed 报告本次提交是否已过提交点，与 err 无关；
+// 前滚先前的提交失败时为 false。
+func (l *Log) Commit(ctx context.Context, payload []byte, apply func([]byte) error) (committed bool, err error) {
 	unlock, err := l.lock(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
 	if err := l.recoverLocked(apply); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
-		return err
+		return false, err
 	}
 	if err := syncDir(l.parent); err != nil {
-		return err
+		return false, err
 	}
 	tmp, err := os.CreateTemp(l.dir, ".tmp-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
 	if _, err := tmp.Write(payload); err != nil {
 		_ = tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return err
+		return false, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if BeforeCommit != nil {
 		BeforeCommit()
 	}
 	path := name + commitExt
 	if err := osfs.Retry(func() error { return os.Rename(name, path) }); err != nil {
-		return err
+		return false, err
 	}
 	if err := syncDir(l.dir); err != nil {
-		return err
+		return true, err
 	}
 	if AfterCommit != nil {
 		AfterCommit()
 	}
 	if err := apply(payload); err != nil {
-		return fmt.Errorf("已提交但尚未应用完成: %w", err)
+		return true, fmt.Errorf("已提交但尚未应用完成: %w", err)
 	}
-	return l.remove(path)
+	return true, l.remove(path)
 }
 
 func syncDir(dir string) error {

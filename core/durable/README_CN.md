@@ -84,7 +84,7 @@ func charge(ctx context.Context, in durable.StepInput) (json.RawMessage, error) 
 - `RequireApproval` 的步骤保存 `Waiting` 并返回 `ErrApprovalRequired`。续跑需要精确的 `Snapshot.Key`，它把审批绑定到该运行、计划和步骤，是幂等键而非认证凭据；授权由宿主负责。
 - ctx 中没有记账 store 或执行键时，`Do` 直接调用 `run`。有记账时已完成记录直接回放，并还原执行期间读到的不可信来源（`OperationRecord.Taints`）；每个新来源在执行期间就先写进 pending 记录（每个新来源多一次存储写入），进程在最终保存前退出后由 `Reconcile` 找回的结果仍带着它们；`MaxAttempts` 默认为 1，`Do` 在单次调用内从不重试：`RetryFailed` 只允许之后的调用再试一次。配置了 `Reconcile` 时，不仅中断记录，普通可恢复失败记录（`FailureKind != "not_resumable"`）在重试前也会先查回执。中断的记录只有在 `Reconcile` 确认效果未发生，或设置了 `RetryInterrupted` 时才重跑。`run` 的错误包含 ctx 错误，或 `run` 返回时 ctx 已结束，不论 `run` 返回什么错误，都记为取消或超时（中断）。`run` 成功返回但输出无法存为 JSON 时，副作用已经发生，记录以 `effect_unknown` 失败（中断），只设置 `RetryFailed` 不会重跑。操作因内层操作需要宿主处理而停下时保持 pending、不消耗尝试次数，并总能重入；重入期间再次中断的，只有声明 `Resumable` 的操作还能重入，其他操作按中断记录处理。
 - 持久化的操作错误只含类别，不含第三方错误文本。`Await[T]` 校验函数返回的错误文本会被持久化，不得包含敏感信息。
-- `FileStore` 使用操作系统文件锁、fsync 与同目录原子重命名，面向单机本地文件系统，不是分布式租约服务；多实例共享的运行，执行契约指向 goagent-contrib 的 `durable/pgstore`。
+- `FileStore` 使用操作系统文件锁、fsync 与同目录原子重命名，面向单机本地文件系统，不是分布式租约服务；多实例共享的运行，执行契约指向 goagent-contrib 的 `durable/pgstore`。写入已生效但后续步骤（如同步目录）失败时，`Save` 与 `SaveAll` 的错误匹配 `ErrCommitIncomplete`：应重新读取当前状态，不要按未写入处理；掉电后这次写入仍可能丢失。
 - `Store.Lock` 一直等到取得锁或 ctx 结束，不可重入，也没有死锁检测。
 
 ## 子包

@@ -42,8 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LocalFS.Remove` 返回后掉电不再恢复被删文件**：删除后同步所在目录，与 `WriteFile` 一致。
 - **远端 MCP 工具结果不再把服务端信息交给模型**：2026-07-28 协议的服务端在每次结果的 `_meta` 中附带自身名称、版本与图标，内嵌图标可达数 KB，此前每次调用都会进入模型上下文。
 
+### 修复（`core/durable`、`core/session`、`memory/memeval`）：已生效的写入可识别，评测不再误判
+
+- **写入已生效但后续步骤失败时返回 `durable.ErrCommitIncomplete`**：用于 `durable.FileStore` 的 `Save`、`SaveAll` 与 `session.FileStore` 的 `AppendAll`、`Fork`。此前同步目录失败返回普通错误，调用方会以为没有写入。底层错误仍可用 `errors.Is` 判断。
+- **评测按整词解析判定**：`not yes`、`yesterday` 不再算作正确。官方脚本只看是否包含 `yes`，这类回复的得分会与官方不同。
+
 升级须知：
 
+- 收到 `durable.ErrCommitIncomplete` 时重新读取当前状态，不要按未写入处理；掉电后这次写入仍可能丢失。
 - 配置了 `GrantStore` 时，同一租户与会话的任何一次撤销都会使只在内存中的授权（没有 `Subject` 或无法编码）失效，须重新审批；没有 `Subject` 的调用现在也会读取存储。
 - 带有效 span 的管理端执行会多写一次 `Attempt`；按写入次数断言的宿主须相应调整。
 - `goagent_inflight` 在丢弃事件后会暂时偏低，直到当时仍在执行的调用结束。
