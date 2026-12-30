@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97（已合并，`53e2f9a7`，不触发发版）；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 已升级到 goagent v0.89.0（#42–#45 已合并，`1c2f93b8`），18 个模块标签已发布，版本见 12-30-2026 10:25:28 决定与 `docs/design/P2_P3_FIX.md` 4.8。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
-- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib（进行中，PR 合并须用户许可）
+- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib（examples#13，CI 已通过，**待用户许可合并**）
 - ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-30-2026 12:15:39] examples 适配 v0.89.0 的取舍｜背景：升级后裸工具须宿主确认只读、Agent 绑定首个会话、持久工具执行键改为子键｜结论：只读在 `ToolOverrides`/`MetadataOverrides` 登记；跨会话各建 Agent；`business-cases`、`refund-recovery` 的业务幂等键随之改变，旧版中断的运行目录不能用新版续跑（示例数据，不做迁移）；`protocol-agent` 的模型配置错误改为首次调用时报告。examples 的 CI 只跑根模块与 httpagent，protocol-agent、knowledge-assistant 只有本地验证｜来源：AI
 - [12-30-2026 11:54:48] 先更新过期文档，再升级 examples｜背景：核对确认审查问题已修完，但第二轮报告仍写“均未修复”，harness v0.1.1 已发布而 examples 仍用 goagent v0.79.2｜结论：按此顺序执行；报告正文保留审核时点结论，只在文首加修复状态；examples 升级另开 PR，合并另请许可｜来源：用户
 - [12-30-2026 11:22:10] 合并 #97、contrib #42 并发布 contrib 标签｜背景：版本表见下一条，`tools/search` 从未发布且不在 CI 矩阵｜结论：两个 PR 合并；按版本表分三批打标签，第 2、3 批依赖 PR 在 CI 通过后直接合并并打标签；`tools/search` 先用小 PR 加入 CI，通过后首发 v0.1.0｜来源：用户
 - [12-30-2026 10:25:28] contrib 版本号重列（用户已于 11:22:10 确认）｜背景：上次拟定的 `retrieval v0.10.0` 已存在（依赖 goagent v0.80.0），不能重用｜结论：`retrieval` 改为 v0.11.0，其余沿用各自下一个 minor；分三批，第 2、3 批前各需一个依赖 PR；`integration/distributedmemory` 不打标签｜来源：AI
