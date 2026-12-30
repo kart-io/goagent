@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +15,9 @@ import (
 
 // 已打开的读者继续看到完整旧版本，路径上的新读者看到完整新版本。
 func TestLocalFSReplacesWithoutTruncatingReaders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不能替换一直被打开的文件")
+	}
 	l := newLocal(t)
 	put(t, l, "file", "原始内容")
 	f, err := os.Open(filepath.Join(l.Root(), "file"))

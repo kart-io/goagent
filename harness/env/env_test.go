@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -103,12 +104,12 @@ func TestLocalFSWriteIntents(t *testing.T) {
 	require.NoError(t, err)
 	info, err := l.Stat(ctx, "d/a.txt")
 	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o600), info.Mode.Perm())
+	requirePerm(t, 0o600, info)
 	_, err = l.WriteFile(ctx, "d/a.txt", []byte("five"), WriteIntent{Perm: 0o640})
 	require.NoError(t, err)
 	info, err = l.Stat(ctx, "d/a.txt")
 	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o640), info.Mode.Perm())
+	requirePerm(t, 0o640, info)
 
 	_, err = l.WriteFile(ctx, "d", []byte("x"), WriteIntent{})
 	require.ErrorContains(t, err, "directory")
@@ -155,8 +156,8 @@ func TestLocalFSWalkReportsUnreadableStart(t *testing.T) {
 	l := newLocal(t)
 	ignore := func(Info) error { return nil }
 	require.ErrorIs(t, l.Walk(t.Context(), "没有/这个目录", ignore), fs.ErrNotExist)
-	if os.Getuid() == 0 {
-		t.Skip("root 不受目录权限限制")
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("root 与 Windows 不受目录权限位限制")
 	}
 	put(t, l, "私有/笔记.txt", "内容")
 	put(t, l, "公开.txt", "内容")
@@ -279,7 +280,7 @@ func TestCheckpointedRevert(t *testing.T) {
 	require.Equal(t, "v1", get(t, l, "old.txt"))
 	info, err := l.Stat(ctx, "old.txt")
 	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o600), info.Mode.Perm())
+	requirePerm(t, 0o600, info)
 	require.Equal(t, "d1", get(t, l, "del.txt"))
 	_, err = os.Stat(filepath.Join(l.Root(), "dir/new.txt"))
 	require.True(t, os.IsNotExist(err))
@@ -295,7 +296,7 @@ func TestCheckpointedEdgeCases(t *testing.T) {
 	ctx := context.Background()
 	l := newLocal(t)
 	c := NewCheckpointed(l)
-	if os.Getuid() != 0 {
+	if os.Getuid() != 0 && runtime.GOOS != "windows" {
 		ro := filepath.Join(l.Root(), "ro")
 		require.NoError(t, os.Mkdir(ro, 0o555))
 		t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
@@ -414,7 +415,11 @@ func TestLocalExecutor(t *testing.T) {
 	res, err := e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "pwd; exit 3"}, Dir: "sub"})
 	require.NoError(t, err)
 	require.Equal(t, 3, res.ExitCode)
-	require.Equal(t, filepath.Join(root, "sub")+"\n", string(res.Output))
+	if runtime.GOOS == "windows" { // MSYS 的 pwd 输出 /c/… 形式
+		require.True(t, strings.HasSuffix(string(res.Output), "/sub\n"), string(res.Output))
+	} else {
+		require.Equal(t, filepath.Join(root, "sub")+"\n", string(res.Output))
+	}
 
 	res, err = e.Run(context.Background(), Command{Argv: []string{"sh", "-c", "sleep 5 & echo started"}})
 	require.NoError(t, err, "background child holding the pipe is a normal exit")
@@ -589,4 +594,12 @@ func TestObservedAndCheckpointedSessionHelpers(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotObserved)
 	_, err = o.WriteFile(ctxB, "shared.txt", []byte("vB2"), WriteIntent{})
 	require.NoError(t, err)
+}
+
+// requirePerm 核对权限位；Windows 没有这些位。
+func requirePerm(t *testing.T, want fs.FileMode, info Info) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		require.Equal(t, want, info.Mode.Perm())
+	}
 }

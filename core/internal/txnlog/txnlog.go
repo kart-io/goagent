@@ -14,7 +14,7 @@ import (
 	"github.com/gofrs/flock"
 
 	agentErrors "github.com/kart-io/goagent/errors"
-	"github.com/kart-io/goagent/internal/dirsync"
+	"github.com/kart-io/goagent/internal/osfs"
 )
 
 const commitExt = ".commit"
@@ -95,7 +95,11 @@ func (l *Log) recoverLocked(apply func([]byte) error) error {
 			}
 			continue
 		}
-		payload, err := os.ReadFile(path) // #nosec G304 -- 路径由日志目录与其下的条目名拼成
+		var payload []byte
+		err := osfs.Retry(func() (err error) {
+			payload, err = os.ReadFile(path) // #nosec G304 -- 路径由日志目录与其下的条目名拼成
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -112,7 +116,7 @@ func (l *Log) recoverLocked(apply func([]byte) error) error {
 }
 
 func (l *Log) remove(path string) error {
-	if err := os.Remove(path); err != nil {
+	if err := osfs.Retry(func() error { return os.Remove(path) }); err != nil {
 		return err
 	}
 	return syncDir(l.dir)
@@ -159,7 +163,7 @@ func (l *Log) Commit(ctx context.Context, payload []byte, apply func([]byte) err
 		BeforeCommit()
 	}
 	path := name + commitExt
-	if err := os.Rename(name, path); err != nil {
+	if err := osfs.Retry(func() error { return os.Rename(name, path) }); err != nil {
 		return err
 	}
 	if err := syncDir(l.dir); err != nil {
@@ -180,5 +184,5 @@ func syncDir(dir string) error {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return dirsync.Sync(d)
+	return osfs.SyncDir(d)
 }

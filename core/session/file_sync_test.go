@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,9 @@ import (
 
 // 目录同步失败时追加返回错误，已写入的内容必须撤掉，否则调用方重试会遇到自己写下的事件。
 func TestAppendRollsBackWhenDirSyncFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不同步目录，也没有目录权限位")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root 不受目录权限限制")
 	}

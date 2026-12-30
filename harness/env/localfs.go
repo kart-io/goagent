@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/kart-io/goagent/internal/dirsync"
+	"github.com/kart-io/goagent/internal/osfs"
 )
 
 // LocalFS 是宿主机目录上的 FileSystem。每次操作都重新解析路径并检查仍在工作区内，路径已被换成指向工作区外的
@@ -364,7 +364,7 @@ func publishLocalFile(ctx context.Context, abs string, data []byte, perm fs.File
 		}
 		// 目标已发布，此后再报错会让调用方误以为没写成；临时名删不掉时交给 defer 再试。
 		_ = os.Remove(name)
-	} else if err := os.Rename(name, abs); err != nil {
+	} else if err := osfs.Retry(func() error { return os.Rename(name, abs) }); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(abs))
@@ -372,7 +372,7 @@ func publishLocalFile(ctx context.Context, abs string, data []byte, perm fs.File
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dirsync.Sync(dir)
+	return osfs.SyncDir(dir)
 }
 
 // Remove 实现 FileSystem。删除的是工作区内的条目本身：路径是符号链接时删除链接。
@@ -400,7 +400,7 @@ func (l *LocalFS) Remove(ctx context.Context, p string) error {
 		return err
 	}
 	defer unlock()
-	return os.Remove(target)
+	return osfs.Retry(func() error { return os.Remove(target) })
 }
 
 // Walk 实现 FileSystem。path 不存在或不可读时返回错误，其下不可读的条目跳过。

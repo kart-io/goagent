@@ -159,7 +159,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Test
-        run: go test -count=1 ./internal/dirsync ./core/internal/txnlog ./core/durable ./core/session ./revision ./harness/env
+        run: go test -count=1 ./internal/osfs ./core/internal/txnlog ./core/durable ./core/session ./revision ./harness/env
 
   lint:
     name: Lint
