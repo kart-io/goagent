@@ -101,7 +101,7 @@
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §13.1 | P3 | TestLockFileWaiterOnRemovedFileRetries 偶发失败 | 已解决 | core/session 测试改为断言互斥并带 10 秒超时；全量 -race 通过 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-1 | 待确认 | PostgreSQL/MySQL/Redis/Qdrant 集成 | 无法确认 → 已验证（contrib#48，未合并） | contrib CI 用真实 PostgreSQL、MySQL 跑 pgstore/gormstore/management；Redis、pgvector、Qdrant 的外部测试在 CI 跳过，约束禁止启动容器 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-2 | 待确认 | 真实模型与真实 MCP 端到端 | 无法确认 → 已验证（本地 Ollama） | 约束禁止调用真实模型 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-3 | 待确认 | 性能基准与长稳 | 无法确认 → 基准已跑，长稳进行中 | 只有 TestStateBenchmarkReport，无长稳结果 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-3 | 待确认 | 性能基准与长稳 | 无法确认 → 已验证（2 小时） | 基准全部跑完；长稳 2 小时请求与效果都是 37570，未跑 24 小时 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-4 | 待确认 | 掉电持久性故障注入 | 无法确认 → 已验证并修复（goagent#101，未合并） | fsync 代码已在（D-08），无掉电注入证据 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-5 | 待确认 | 并发工具下污点检查与吸收顺序 | 不成立 | 读码：准入检查在 tools/dispatcher_admission.go:243，吸收在执行后 dispatcher.go:545；同批写调用可先通过，但其参数由模型在看到该结果之前生成，下一轮调用必能看到污点 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-6 | P1 | harness 后台子 Agent 重启后 Scope 与污点不恢复 | 未解决 | 实测：background/background.go:73-86 Task 不存主体、范围与污点，:448,734 用管理器或答复者的 ctx 启动。TestRecheckQueuedChildLosesScope：禁止 write_file 的子工作重启后写入成功；TestRecheckScopeLost：等待审批后续跑必失败；TestRecheckStatusInNextRunTaint：重启后父运行查到不可信结果再写文件，不触发审批 |
