@@ -395,7 +395,7 @@ flowchart TD
 
 ### 10.0 当前代码修复状态（2026-12-25 补注）
 
-本文是 v0.80.0 快照（goagent `1d4c0d17`）时点的审计结论，下文各条目的“实际实现”“风险矩阵”均描述快照时点。master 后续 15 个提交已处理其中 57 项，各条目“级别/状态/类别”行末追加了“当前代码状态”。未带该标注的条目在当前代码中仍未处理；2026-12-27 对其余 5 条（D-07、K-05、K-09、K-17、E-05）逐条核对代码，均无变化，已各自标注，均属带触发条件的有意推迟；其中 E-05 后来已处理，只剩会话日志压缩推迟。12-30-2026 现状：D-07、K-05、K-09、K-17 决定维持现状，E-03、H-10 部分完成，其余已修复、已处理、已缓解或写明边界。风险矩阵（10.1）保留快照时点的等级，不随修复改写。
+本文是 v0.80.0 快照（goagent `1d4c0d17`）时点的审计结论，下文各条目的“实际实现”“风险矩阵”均描述快照时点。master 后续 15 个提交已处理其中 57 项，各条目“级别/状态/类别”行末追加了“当前代码状态”。未带该标注的条目在当前代码中仍未处理；2026-12-27 对其余 5 条（D-07、K-05、K-09、K-17、E-05）逐条核对代码，均无变化，已各自标注，均属带触发条件的有意推迟；其中 E-05 后来已处理，只剩会话日志压缩推迟。12-30-2026 现状：D-07、K-05、K-09、K-17 决定维持现状，E-03、H-10 的剩余部分已实现并通过 CI，待合并（goagent-harness#22、goagent-examples#14），其余已修复、已处理、已缓解或写明边界。风险矩阵（10.1）保留快照时点的等级，不随修复改写。
 
 ### 10.1 风险矩阵
 
@@ -1275,7 +1275,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-10 examples 不覆盖 harness
-- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（examples#11 `bfccf682`：examples 依赖 harness v0.1.0，新增离线示例 orchestration/harness-planning 覆盖 planning；preset 外部消费方示例已补：examples#12 `4259467`：`orchestration/harness-preset`，离线脚本模型 + 只读沙箱，覆盖宿主层/项目层合并、收紧免授权、扩权须授权；`workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批仍未覆盖；examples#13 把依赖升到 goagent v0.89.0、harness v0.1.1，已合并 `7aa26964`）**
+- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（examples#11 `bfccf682`：examples 依赖 harness v0.1.0，新增离线示例 orchestration/harness-planning 覆盖 planning；preset 外部消费方示例已补：examples#12 `4259467`：`orchestration/harness-preset`，离线脚本模型 + 只读沙箱，覆盖宿主层/项目层合并、收紧免授权、扩权须授权；`workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批已实现、待合并（examples#14 `81084cf`，native 后端，CI 强制执行；断网、读取限制、Docker 后端与 linter 不在示例范围）；examples#13 把依赖升到 goagent v0.89.0、harness v0.1.1，已合并 `7aa26964`）**
 - 模块：examples
 - 代码证据：各 `go.mod` 无 goagent-harness
 - 设计预期：示例是公共 API 的消费方验证
@@ -1349,7 +1349,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### E-03 局部测试覆盖低
-- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（`e2d2043e`：`internal/execscope` 31.1%→96.7% 并加门禁（`ce87eb90` 新增 `InputOrigin` 未补测试一度回落到 91.6% 使 CI 门禁失败，已补测试恢复到 96.8%）；harness `sshsandbox`、`eval/swebench` 仍低）**
+- 级别/状态/类别：P3 · 已确认 · 测试覆盖不足；**当前代码状态：部分修复（`e2d2043e`：`internal/execscope` 31.1%→96.7% 并加门禁（`ce87eb90` 新增 `InputOrigin` 未补测试一度回落到 91.6% 使 CI 门禁失败，已补测试恢复到 96.8%）；harness 部分已实现、待合并（goagent-harness#22 `a55de77`）：“CI 起 SSH 容器跑契约测试”早已存在于 `integration`，11.5% 只统计了包内单测，合并集成用例的实际覆盖率为 82.3%，补测后 87.7%；`eval/swebench` 19.3%→64.1%，`solve` 需要真实模型与沙箱，未覆盖。补测时发现并修复 3 个缺陷：取消后才打开的 SSH 会话泄漏、中文名未跟踪文件混入评测补丁、检查脚本在 bash 3.2 上语法错误）**
 - 模块：harness `sshsandbox`（11.5%）、`eval/swebench`（19.9%）、goagent `internal/execscope`（40.0%）
 - 代码证据：`go test -cover` 输出
 - 设计预期：安全边界代码有直接测试

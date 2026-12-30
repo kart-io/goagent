@@ -6,10 +6,11 @@
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97（已合并，`53e2f9a7`，不触发发版）；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 已升级到 goagent v0.89.0（#42–#45 已合并，`1c2f93b8`），18 个模块标签已发布，版本见 12-30-2026 10:25:28 决定与 `docs/design/P2_P3_FIX.md` 4.8。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
-- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib已完成（examples#13 已合并，`7aa26964`）；master 过时文档更正已合并（goagent #98，`3ac8cb77`）
-- ❓ 待确认：无
+- ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；E-03、H-10 的剩余部分已实现（goagent-harness#22、goagent-examples#14，CI 通过，待用户许可合并）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib已完成（examples#13 已合并，`7aa26964`）；master 过时文档更正已合并（goagent #98，`3ac8cb77`）
+- ❓ 待确认：是否合并 goagent-harness#22、goagent-examples#14（互不依赖）；#22 的修复要等 harness 发新标签才能被消费方用到
 
 ## 决策记录（实时维护）
+- [12-30-2026 13:16:03] E-03、H-10 的实现取舍｜背景：SSH 契约测试早已在 harness CI，低覆盖率是按包统计的假象；命令沙箱可用离线脚本模型验证，不需要真实模型｜结论：`swebench` 的 `solve` 需真实模型与沙箱，不测；examples 用 native 后端，缺少后端时本机跳过、CI 以 `HARNESS_REQUIRE_SANDBOX=1` 强制执行。本机跑 examples 测试须设 `GOWORK=off`（未入库的 `go.work` 指向审查分支旧代码）；harness 的 Docker 用例需要默认 docker 套接字，且临时目录对守护进程可见｜来源：AI
 - [12-30-2026 12:58:18] 继续完成 E-03、H-10 的剩余部分｜背景：用户要求未完成的继续完成；审计中只有这两项是部分修复｜结论：E-03 补 harness `sshsandbox`、`eval/swebench` 测试；H-10 补 examples 的 `workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批；D-07、K-05、K-09、K-17、会话日志压缩维持已确认的不改；PR 合并另请许可｜来源：用户（范围界定：AI）
 - [12-30-2026 12:56:35] 合并 goagent #98｜背景：master 过时文档更正，CI 全部通过，只改文档｜结论：squash 合并（`3ac8cb77`），`docs:` 标题不触发发版｜来源：用户
 - [12-30-2026 12:42:30] 合并 examples#13，并排查 master 过时文档｜背景：审查收尾剩两项：examples#13 待合并、`MESSAGE_KIND_R1_1.md` 的更正只在审查分支｜结论：#13 squash 合并；第二项扩大为对照 v0.83.0 之后的行为变化排查 master 现行文档，更正另开 PR（goagent #98），合并另请许可；CHANGELOG 0.87.0 与 0.86.0 的重复条目属实际发布内容，按 12-29-2026 21:47:35 的决定保留，不要删｜来源：用户
