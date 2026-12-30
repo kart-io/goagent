@@ -71,7 +71,7 @@ PostgreSQL 参考实现、真实数据库集成测试、退款业务案例位于
 
 ## 已知限制
 
-- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`。Outbox 投递器同样占单槽：槽位经 `RecoverOutboxSlot` 回收并交给其他投递器后，原投递器不再认领新投递并返回 `ErrManagementOwner`；已开始的投递照常保存结果。
+- 单 worker 槽：同一 Store 只允许一个活动 Worker，`Limits.Workers` 只是该进程内的并发数，不是多实例分片；没有心跳超时自动接管，回收须由 `Config.ConfirmWorkerStopped` 确认旧进程停止后调用 `RecoverWorkerSlot`（步骤见[主备接管](#主备接管)）。Outbox 投递器同样占单槽：槽位经 `RecoverOutboxSlot` 回收并交给其他投递器后，原投递器不再认领新投递并返回 `ErrManagementOwner`；已开始的投递照常保存结果。
 - 全局 advisory lock：contrib 的 PostgreSQL Store 在每个管理写事务和迁移中取同一把 `pg_advisory_xact_lock`，所有管理写入串行。多实例部署的分片与锁粒度另行设计，本版本不处理。
 - 持久（journal）模式下 Builder 的 `errorFeedback` 被禁用：工具返回 Go 错误或超时会让任务失败，而不是把错误交给模型。工具的业务失败应作为工具结果返回（如 `tools.Rejected`）。
 - 投递重试按 `DeliveryBackoffMax` 封顶退避；`DeliveryMaxAttempts` 为 0（默认）时不限次数，接收端持续失败的投递会一直重投并阻止对应任务回收。设了上限时，投递尝试次数（含结果未能保存的尝试）到上限后转入终态 `dead`，经 `Config.Report`（kind `outbox_dead`）上报，不再重投，也不再阻止任务回收；没有重新入队接口。`Prune` 回收任务时连同它的 `done`、`dead` 投递记录一起删除。结果保存失败经 `Config.Report`（kind `outbox_save`）上报后按退避整轮重试，接收端 panic 计为一次失败。读取投递记录失败经 `Config.Report`（kind `outbox_poll`）上报后按退避重试，投递器不退出；只有租约归属丢失（`ErrManagementOwner`）才返回错误。
@@ -96,6 +96,33 @@ env -u GOROOT GOTOOLCHAIN=go1.27.4 GOWORK=off go build ./...
 `adapters.NativeFactory` 支持只有 `llm.Client` 的纯聊天 Builder，无需添加占位工具。适配器绑定的会话日志记录完整轮次，重建后可按原执行键回放，Fork 继续绑定原配置版本。循环钩子和 Handle 仍要求原生工具循环。
 
 单个活动 Worker 可按 `Limits.Workers` 并发执行不同会话；这不提供多实例分片或心跳超时自动接管。异常退出后，宿主必须通过 `ConfirmWorkerStopped` 确认旧进程停止，再执行带 owner、generation 和原因的回收。`Shutdown` 超时不代表旧生产者已退出。
+
+### 主备接管
+
+同一 Store 可以部署多个进程，但只有占到槽位的 Worker 在执行；其余进程的 `Worker.Run` 返回 `ErrManagementOwner`，由宿主决定何时重试。主机正常退出会释放槽位，备机直接启动即可；主机崩溃后槽位不会自动释放，由宿主按以下步骤接管：
+
+1. 用自己的机制（进程管理器、Kubernetes 或租约）确认主机已停止，并在 `Config.ConfirmWorkerStopped` 中落实这项检查，未确认时返回错误。
+2. 读取当前属主，再回收并启动备机 Worker：
+
+```go
+doc, err := store.Get(ctx, "workers", "__system", "default")
+if err != nil {
+	return err
+}
+var owner management.WorkerOwner
+if err := json.Unmarshal(doc.Data, &owner); err != nil {
+	return err
+}
+if err := service.RecoverWorkerSlot(ctx, actor, owner.OwnerID, owner.Generation, "主机已确认停止"); err != nil {
+	return err // 属主或代次已变化时返回 ErrManagementConflict，重新读取后再判断
+}
+return management.NewWorker(service).Run(ctx)
+```
+
+- `actor` 须有 `worker.recover` 权限；`json` 为 `github.com/kart-io/goagent/codec/json`。Outbox 投递器的槽位 ID 是 `outbox`，用 `RecoverOutboxSlot` 单独回收。
+- 被中断的任务由备机按正常恢复流程处理：可安全重跑的继续执行，效果未知的停在 `attention` 等待核对。
+- 任务执行期间持有会话执行锁。多机部署时会话 Store 的锁必须跨机有效（如 contrib 的 `durable/pgstore`，锁带租约）；`session.FileStore` 的锁只在本机有效，不能用于跨机主备。主机崩溃后，它持有的租约到期前，备机无法执行同一会话的任务。
+- 误把存活的主机判为停止时，会话执行锁阻止同一任务被同时执行，旧 Worker 随后以 `ErrManagementOwner` 退出。这只是兜底，不能代替第 1 步的确认：主机与存储断连而租约过期时，它已发出的外部操作仍可能生效。
 
 启动恢复每批读取200条 running/canceling 任务和 applying 命令，修改状态后继续读取，直到集合排空，不再截断于10000条；全部批次仍在同一事务内，失败或取消时回滚。数据库必须支持事务内读到自身写入和原子 CAS；超大积压的事务时长、锁等待及恢复目标仍由实际容量测试确定。
 

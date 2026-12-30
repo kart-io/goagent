@@ -13,7 +13,7 @@
 | 长期记忆 | 记录、时序图谱、社区摘要、删除与派生级联、回退、异步抽取 | 可信命名空间、会话日志、durable.Store 与维护任务 |
 | 自动召回 | 仅原生工具流；召回正文不进入会话历史与持久日志 | 纯聊天未注册工具时不自动召回 |
 | 管理服务 | Agent/版本、Session/Fork、Task、Approval、Worker、Outbox 与查询 | 注入存储、认证授权与执行工厂；显式启动 Worker |
-| 管理 Worker | 单个活动 Worker，可并发执行不同会话 | 不提供多实例分片或心跳超时自动接管；回收 owner 前确认旧进程已退出 |
+| 管理 Worker | 单个活动 Worker，可并发执行不同会话 | 不提供多实例分片或心跳超时自动接管；回收 owner 前确认旧进程已退出，步骤见 [management 主备接管](../../management/README.md#主备接管) |
 | 记忆 Worker | 同一存储上的 `memory/worker` 锁互斥 | 不能靠增加相同存储上的 Worker 实例提升抽取并行度；监测积压与处理时长 |
 | 记忆管理扩展 | `Memory.List` 分页列表与只读共享命名空间（`WithSharedNamespaces`，方案 C）已提供 | 含共享读的会话此后只抽取用户消息，且轮次内模型写工具被拒；残余风险见 [设计](../design/MEMORY_SHARED_NAMESPACES.md) 与 `memory/README.md` |
 

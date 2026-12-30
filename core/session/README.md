@@ -23,6 +23,8 @@ agent, _ := builder.Build(ctx, builder.Spec{
 ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.DurableStore(store, sessionID))
 ```
 
+The log is append-only and never compacted, so every snapshot write keeps the older ones. The setup above suits agent sessions. A durable graph that the host runs directly saves its whole state at every step; if the state grows with each round, the log grows with the square of the number of rounds. Give such graphs a separate `durable.Store` (`durable.FileStore` on a single host, contrib's `durable/pgstore` across instances), which keeps only the latest snapshot per ID. Once separated, `store.Fork` no longer carries the graph's progress. Graphs inside management tasks still use the session log, because forking and reconciliation depend on it.
+
 ## Events
 
 Event identifiers all use `SessionEvent*` from `github.com/kart-io/goagent/constants`, for example `constants.SessionEventUserMessage` and `constants.SessionEventBoundarySnapshot`; the former `session.Type*` entry points have been removed. Event structures such as `session.Event` and `MessageData`, and the log behavior, remain in this package.

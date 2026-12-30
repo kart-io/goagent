@@ -85,6 +85,27 @@ After a durable graph commits a node's output, recovery re-runs routing with the
 | Node approval & waits | Supports `ApprovalNodes`, `durable.Await`, and `graph.Resume` | Member calls are tool calls, not graph nodes (`ApprovalNodes` does not apply) |
 | In-run `Handle` control (K-04) | Not supported (graphs invoke members via `core.Runnable`; use `ApprovalNodes` / `durable.Await`) | Not supported (delegation invokes members via `core.Runnable`) |
 
+### Plugging in a custom agent
+
+`AgentFactory` only requires a member to return `*builder.AgentOutput`; it does not have to come from `builder.Build`. Wrap an in-house kernel or another framework's agent, and use the same factory for both `AgentStep` and `HandoffTools`:
+
+```go
+factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+	return tools.OwnedRunnable[any, *builder.AgentOutput]{
+		Runnable: core.NewRunnableFunc(func(ctx context.Context, in any) (*builder.AgentOutput, error) {
+			text, err := kernel.Run(ctx, in) // the host's own kernel
+			if err != nil {
+				return nil, err
+			}
+			return &builder.AgentOutput{Result: text, Timestamp: time.Now()}, nil
+		}),
+		Close: func(context.Context) error { return nil }, // required; return nil when there is nothing to release
+	}, nil
+}
+```
+
+Tool authorization, root budget charging, durable operation records and taint reporting happen inside the Builder's agent. A custom kernel that bypasses them must implement them itself or reuse components such as `tools.Dispatcher`.
+
 ### Node sessions
 
 When `ctx` already carries a session ID, each visit to an `AgentStep` node gets its own session ID (`step-` prefix). In a durable graph it is derived from the execution key and the node name, so retries and resumes keep it; otherwise it is random. Without a session ID in `ctx`, none is created.
