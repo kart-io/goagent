@@ -43,6 +43,9 @@ func TestFileStoreDeleteRemovesLockFile(t *testing.T) {
 // 断言只依赖互斥不变量而不依赖 B 打开锁文件的时机：B 若晚于 Remove 才打开，会合法地在新文件上
 // 先拿到锁，此时 C 等 B 释放即可，不构成失败。
 func TestLockFileWaiterOnRemovedFileRetries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不能删除仍被打开的锁文件，不会出现这种情况")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "x.jsonl.lock")
@@ -82,6 +85,9 @@ func TestLockFileWaiterOnRemovedFileRetries(t *testing.T) {
 }
 
 func TestLockCurrent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不能删除仍被打开的锁文件，不会出现这种情况")
+	}
 	tests := []struct {
 		name   string
 		mutate func(t *testing.T, path string)

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 破坏性变更（`constants`、`llm/providers`）：Ollama 默认模型改为 `llama3.1`
+
+- **`constants.OllamaDefaultModel` 由 `llama2` 改为 `llama3.1`**：`llama2` 不支持工具，此前不指定模型就运行带工具的 Agent 会收到 400。
+- 迁移：先运行 `ollama pull llama3.1`（只装了 `llama3.1:8b` 等其他标签时也需要）；要继续使用 `llama2`，请设置 `OLLAMA_MODEL=llama2` 或 `llm.WithModel("llama2")`。
+
 ### 修复（`tools`、`core/taskspace`、`management`）：执行超时、授权撤销与失锁的边界情形
 
 - **`Around` 自设超时后的迟到成功按成功返回**：工具已生效且调用方的 ctx 未结束时，返回结果，不再连同超时错误丢弃。
@@ -27,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Gemini 密钥与自定义请求头不随重定向发往其他主机**。
 - **生图网络错误与 HTTP 200 中的错误带错误分类**：可用 `agentErrors.IsRetryable` 判断是否重试。
 - **丢弃事件后 `goagent_inflight` 不再长期偏高**：重新计数，只含丢弃之后开始的生命周期。
+
+### 修复（`llm/providers`、`internal/processgroup`、`core`、`revision`、`harness/env`、`mcp/remote`）：Kimi 错误分类、空工具结果、误杀进程与 Windows 文件存储
+
+- **Kimi 欠费不再当作限流重试**：`exceeded_current_quota_error` 按不可重试返回。Kimi 流内的其他错误类型也按文档映射到状态码。
+- **Anthropic 工具结果为空或只有空白时省略 `content`**：此前发送空白文本块，服务端会拒绝整个请求。
+- **命令已回收且进程编号被复用时不再误杀无关进程组**：命令仍有后台进程时照常清理。
+- **Windows 上文件存储可以写入**：系统不支持同步目录，此前写入会报 `Access is denied`。现在跳过这一步，掉电后最近一次新建或改名可能丢失。`durable.FileStore` 的 `RemoveScope` 此前因文件锁一律失败，读写并发时改名、打开与删除会偶发 `Access is denied`，现已修复：后者最多重试 2 秒。`PruneRemoved` 在 Windows 上清空墓碑而不删除，每个已删除的作用域留下一个空文件。
+- **`LocalFS.Remove` 返回后掉电不再恢复被删文件**：删除后同步所在目录，与 `WriteFile` 一致。
+- **远端 MCP 工具结果不再把服务端信息交给模型**：2026-07-28 协议的服务端在每次结果的 `_meta` 中附带自身名称、版本与图标，内嵌图标可达数 KB，此前每次调用都会进入模型上下文。
 
 升级须知：
 

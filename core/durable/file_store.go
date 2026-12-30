@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/internal/osfs"
 )
 
 // FileStoreOption configures a FileStore when created by NewFileStore.
@@ -97,7 +99,11 @@ func (s *FileStore) Load(ctx context.Context, id string) (*Snapshot, error) {
 
 // read 直接读取 id 的快照，不前滚。
 func (s *FileStore) read(id string) (*Snapshot, error) {
-	data, err := os.ReadFile(s.path(id))
+	var data []byte
+	err := osfs.Retry(func() (err error) {
+		data, err = os.ReadFile(s.path(id))
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +152,7 @@ func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err = os.Rename(name, s.path(id)); err != nil {
+	if err = osfs.Retry(func() error { return os.Rename(name, s.path(id)) }); err != nil {
 		return err
 	}
 	dir, err := os.Open(s.dir)
@@ -154,7 +160,7 @@ func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return osfs.SyncDir(dir)
 }
 
 // txnWrite 是提交日志中的一项写入。
@@ -265,7 +271,7 @@ func (s *FileStore) RemoveScope(ctx context.Context, name string) (err error) {
 	if afterTombstone != nil {
 		afterTombstone()
 	}
-	return os.RemoveAll(scope.files.dir)
+	return osfs.Retry(func() error { return os.RemoveAll(scope.files.dir) })
 }
 
 // PruneRemoved implements Scoped: it reclaims removed scopes whose tombstone
@@ -279,7 +285,8 @@ func (s *FileStore) RemoveScope(ctx context.Context, name string) (err error) {
 // than olderThan; a write still in progress past that age fails instead of
 // committing, so olderThan must also exceed the longest snapshot write.
 // Per-ID lock files are kept: deleting one would race with a writer waiting
-// on it.
+// on it. On Windows a reclaimed tombstone is emptied instead of deleted, so an
+// empty gate file remains per removed scope.
 func (s *FileStore) PruneRemoved(ctx context.Context, olderThan time.Duration) error {
 	if olderThan < 0 {
 		return agentErrors.Newf(agentErrors.KindInvalidInput, "墓碑保留时长不能为负：%v", olderThan)
@@ -362,8 +369,12 @@ func pruneScope(ctx context.Context, dir, path string, cutoff time.Time) (err er
 	if err != nil || !expired(info, cutoff) {
 		return err
 	}
-	if err = os.RemoveAll(dir); err != nil {
+	if err = osfs.Retry(func() error { return os.RemoveAll(dir) }); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		// 持锁时闸门打开着，不能删除；先放锁再删会误删别人随后写入的墓碑。清空即视为未删除，空闸门留在原地。
+		return os.Truncate(path, 0)
 	}
 	return os.Remove(path)
 }
@@ -436,7 +447,12 @@ func writeTombstone(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = file.Write(scopeTombstone); err != nil {
+	// Windows 的文件锁是强制的，闸门锁住第 0 字节，另一个句柄只能写它之后；判断墓碑只看文件非空。
+	var offset int64
+	if runtime.GOOS == "windows" {
+		offset = 1
+	}
+	if _, err = file.WriteAt(scopeTombstone, offset); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -452,7 +468,7 @@ func writeTombstone(path string) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return osfs.SyncDir(dir)
 }
 
 // mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
@@ -506,7 +522,7 @@ func mkdirAllSync(dir string) error {
 		if openErr != nil {
 			return openErr
 		}
-		syncErr := parent.Sync()
+		syncErr := osfs.SyncDir(parent)
 		closeErr := parent.Close()
 		if syncErr != nil {
 			return syncErr

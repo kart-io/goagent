@@ -120,7 +120,7 @@ func forbidden(file, path string) bool {
 		// Skills 加载与执行/装配分离，只依赖格式编解码、错误与叶子常量。
 		return dest != "skills" && dest != "codec" && dep != "errors" && dep != "constants"
 	case "revision":
-		return dest != "revision" && dest != "skills" && dest != "codec" && dep != "errors" && dep != "constants"
+		return dest != "revision" && dest != "skills" && dest != "codec" && dep != "errors" && dep != "constants" && dep != "internal/osfs"
 	case "utils":
 		// errors 只可能依赖常量叶子层，utils 依赖它不会成环。
 		return dest != "utils" && dep != "errors" && dest != "codec" && dep != "constants"

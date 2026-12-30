@@ -144,6 +144,23 @@ jobs:
           flags: unittests
           name: codecov-umbrella
 
+  # 只验证文件存储在 Windows 上可用；其余功能在 Windows 上仅做交叉编译，不代表已验证。
+  windows-storage:
+    name: Windows 文件存储
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test -count=1 ./internal/osfs ./core/internal/txnlog ./core/durable ./core/session ./revision ./harness/env
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

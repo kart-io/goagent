@@ -434,7 +434,12 @@ func callTool(ctx context.Context, s *mcp.ClientSession, r *mcp.CallToolParams) 
 			r.Arguments = nil
 		}
 	}
-	return s.CallTool(ctx, r)
+	result, err = s.CallTool(ctx, r)
+	if result != nil {
+		// 服务端每次都附带自身信息，可含数 KB 的内嵌图标；结果会整体交给模型，宿主可从会话的 InitializeResult 取得它。
+		delete(result.Meta, mcp.MetaKeyServerInfo)
+	}
+	return result, err
 }
 
 // invokeDurable 把每次远端调用记为子操作，输入请求以 durable.Await 等待；恢复时重新进入，

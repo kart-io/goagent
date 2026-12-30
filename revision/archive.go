@@ -17,6 +17,7 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/internal/osfs"
 )
 
 // FileArchive 保留目录句柄，以只增不改的 JSON 对象存放全部资源。
@@ -80,7 +81,7 @@ func syncPath(path string) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return errors.Join(osfs.SyncDir(dir), dir.Close())
 }
 
 // Put 封存副本并原子发布；相同内容去重，已有损坏对象报错且绝不覆盖。
@@ -361,7 +362,7 @@ func (a *FileArchive) syncDirectory() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
-	if err := dir.Sync(); err != nil {
+	if err := osfs.SyncDir(dir); err != nil {
 		return fmt.Errorf("同步归档目录失败：%w", err)
 	}
 	return nil

@@ -25,7 +25,7 @@ func TestOpenAICompatiblePresetsDefaults(t *testing.T) {
 	}{
 		{"kimi", NewKimiWithOptions, shared.ProviderKimi, shared.KimiBaseURL, shared.KimiDefaultModel},
 		{"siliconflow", NewSiliconFlowWithOptions, shared.ProviderSiliconFlow, shared.SiliconFlowBaseURL, shared.SiliconFlowDefaultModel},
-		{"ollama", NewOllamaWithOptions, shared.ProviderOllama, shared.OllamaBaseURL, "llama2"},
+		{"ollama", NewOllamaWithOptions, shared.ProviderOllama, shared.OllamaBaseURL, "llama3.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(shared.EnvKimiBaseURL, "")

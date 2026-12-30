@@ -48,6 +48,8 @@ func TestImportRulesUseCurrentModuleAndLayeredExceptions(t *testing.T) {
 		{"core/agent.go", "revision", true},
 		{"revision/archive.go", "skills", false},
 		{"revision/archive.go", "codec/json", false},
+		{"revision/archive.go", "internal/osfs", false},
+		{"revision/archive.go", "internal/snapshot", true},
 		{"revision/archive.go", "builder", true},
 		{"revision/archive.go", "management", true},
 		{"management/types.go", "revision", false},

@@ -113,5 +113,5 @@ const (
 	KimiDefaultModel        = "kimi-k3.2-flash"
 	MiniMaxDefaultModel     = "MiniMax-M3.1-Flash"
 	SiliconFlowDefaultModel = "Qwen/Qwen3.6-35B-A3B"
-	OllamaDefaultModel      = "llama2"
+	OllamaDefaultModel      = "llama3.1"
 )

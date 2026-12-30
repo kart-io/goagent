@@ -25,6 +25,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/internal/txnlog"
 	agentErrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/internal/osfs"
 )
 
 const fileVersion = "goagent-session-v1"
@@ -206,7 +207,7 @@ func stableTail(r io.ReaderAt, start, size int64) (io.Reader, error) {
 
 // load 读取会话中序号大于 after 的事件，返回最后序号与文件中完整内容的结束偏移。
 func (s *FileStore) load(id string, after int64) (events []Event, last, end int64, err error) {
-	f, err := os.Open(s.path(id))
+	f, err := openFile(s.path(id), os.O_RDONLY)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, 0, ErrSessionNotFound
 	}
@@ -339,7 +340,7 @@ func (s *FileStore) appendLocked(ctx context.Context, id string, expected int64,
 	}
 	tail := end + int64(buf.Len())
 	buf.Write(append(batch, '\n'))
-	f, err := os.OpenFile(s.path(id), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := openFile(s.path(id), os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return 0, err
 	}
@@ -455,13 +456,22 @@ func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (last
 	return lasts, nil
 }
 
+// openFile 打开会话文件；Windows 上文件正被删除时重试，之后得到不存在或新文件。
+func openFile(path string, flag int) (f *os.File, err error) {
+	err = osfs.Retry(func() (err error) {
+		f, err = os.OpenFile(path, flag, 0o600) // #nosec G304 -- 路径由存储目录与会话摘要拼成
+		return err
+	})
+	return f, err
+}
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir) // #nosec G304 -- 只打开存储自身的目录做 fsync
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return d.Sync()
+	return osfs.SyncDir(d)
 }
 
 // mkdirAllSync 逐级创建缺失目录并在每级创建后 fsync 其父目录，防止掉电后新建目录项丢失（D-08）。
@@ -533,7 +543,7 @@ func (s *FileStore) Delete(ctx context.Context, id string) (err error) {
 	if err := s.recover(ctx); err != nil {
 		return err
 	}
-	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := osfs.Retry(func() error { return os.Remove(s.path(id)) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	s.mu.Lock()
@@ -591,7 +601,7 @@ func (s *FileStore) List(ctx context.Context) ([]string, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
-		f, err := os.Open(filepath.Join(s.dir, e.Name()))
+		f, err := openFile(filepath.Join(s.dir, e.Name()), os.O_RDONLY)
 		if errors.Is(err, fs.ErrNotExist) {
 			// 列目录之后被 Delete 删除。
 			continue
@@ -672,7 +682,7 @@ func (s *FileStore) Fork(ctx context.Context, src, dst string, upTo int64) (err 
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, s.path(dst)); err != nil {
+	if err := osfs.Retry(func() error { return os.Rename(name, s.path(dst)) }); err != nil {
 		return err
 	}
 	return syncDir(s.dir)

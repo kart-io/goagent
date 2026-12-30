@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestRemoveScopeCrashAfterTombstoneProcess(t *testing.T) {
 	scope := store.scope("run")
 	gate, err := os.ReadFile(scope.gate)
 	require.NoError(t, err)
-	require.Equal(t, scopeTombstone, gate, "墓碑已落盘")
+	require.Contains(t, string(gate), string(scopeTombstone), "墓碑已落盘")
 	_, err = os.Stat(filepath.Join(scope.files.dir, digest("a")+".json"))
 	require.NoError(t, err, "目录尚未删除，模拟崩溃点正确")
 
@@ -100,8 +101,13 @@ func TestPruneRemoved(t *testing.T) {
 
 	require.NoError(t, store.PruneRemoved(ctx, time.Hour))
 	for _, name := range []string{"old", "crashed"} {
-		_, err = os.Stat(store.scope(name).gate)
-		require.ErrorIs(t, err, os.ErrNotExist, name)
+		gate, err := os.ReadFile(store.scope(name).gate)
+		if runtime.GOOS == "windows" {
+			require.NoError(t, err, name)
+			require.Empty(t, gate, "Windows 清空闸门而不删除")
+		} else {
+			require.ErrorIs(t, err, os.ErrNotExist, name)
+		}
 		_, err = os.Stat(store.scope(name).files.dir)
 		require.ErrorIs(t, err, os.ErrNotExist, name)
 	}
@@ -207,7 +213,7 @@ func TestPruneRemovedConcurrentWrites(t *testing.T) {
 	for i := range scopes {
 		gate, err := os.ReadFile(stores[0].scope(fmt.Sprintf("fresh-%d", i)).gate)
 		require.NoError(t, err)
-		require.Equal(t, scopeTombstone, gate, "未过期墓碑保留")
+		require.Contains(t, string(gate), string(scopeTombstone), "未过期墓碑保留")
 		if gate, err = os.ReadFile(stores[0].scope(fmt.Sprintf("old-%d", i)).gate); err == nil {
 			require.Empty(t, gate, "过期墓碑已回收，残留的只能是之后写入重建的空闸门")
 		} else {

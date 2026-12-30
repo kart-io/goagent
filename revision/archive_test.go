@@ -391,6 +391,9 @@ func TestFileArchiveCanceledRequestsDoNotWaitForLock(t *testing.T) {
 }
 
 func TestFileArchiveRetainsOpenedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不能改名仍被打开的目录")
+	}
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "archive")
 	require.NoError(t, os.Mkdir(dir, 0o700))
