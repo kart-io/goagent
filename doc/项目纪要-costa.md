@@ -183,6 +183,7 @@
 - [12-25-2026 18:18:21] issue #72 修复｜背景：推送后 CI 覆盖率门禁失败（core/observe 90.9%<94%、mcp/remote 84.9%<85%），夜间构建基准失败（builder BenchmarkModelCacheVersion 缺 MaxIterations，自 12-24 起在远端旧提交上已失败）｜结论：补 trace/SetPolicy/Meta 单测、基准加 MaxIterations:3；教训：推送前须在本地跑覆盖率门禁（scripts/coveragecheck）与 `go test -bench` 冒烟，仅跑 race 测试不够｜来源：AI
 - [12-25-2026 16:09:51] 一致性核对口径｜背景：审计文档是 v0.80.0 快照（无任何状态标记），未推送提交按其 ID 逐项修复｜结论：以 CHANGELOG 声明 + 代码符号抽查 + verify_imports/vet/gofmt/race 测试做核对；文档回写需用户确认后再做｜来源：AI
 - [12-30-2026 17:03:09] Ollama 默认模型与 PR 合并｜背景：默认 `llama2` 不支持工具，带工具的 Agent 用默认值会收到 400；#101、harness#25、contrib#48 的 CI 已通过｜结论：默认模型改为 `llama3.1`，放入 #101；三个 PR 暂时不合并，等用户另行许可｜来源：用户
+- [12-30-2026 17:18:45] 下个 goagent 版本号改为 v0.90.0｜背景：Ollama 默认模型改变了稳定包 `constants` 的导出值，CI 判为破坏性变更，仓库规定 0.x 的破坏性变更升 minor｜结论：#101 加 `breaking-change` 标签并写迁移说明；发版时 Auto Tag and Release 选 `minor`，不再是 v0.89.2；仍须用户许可才发｜来源：AI
 
 ## 待解决问题
 - 审计文档 §10.1 风险矩阵按文档 :398 声明有意保留 v0.80.0 快照等级，不随修复改写（非遗漏）
