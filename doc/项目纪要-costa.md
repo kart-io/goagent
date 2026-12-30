@@ -5,9 +5,9 @@
 
 ## 当前状态
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
-- ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；归档 PR（`chore/changelog-v0.89.0`）已开，合并待用户许可。D-07、K-05、K-09、会话日志压缩四项已实测，结论与推荐在 `P2_P3_FIX.md` 4.6，待用户定。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
+- ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97，合并待用户许可；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 升级到 v0.89.0 进行中，之后重列版本号给用户确认再打标签。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；H-10 已处理（examples#11、#12 已合并，命令沙箱与审批未覆盖，需真实模型）；harness 发布含 #21 的新 tag 后 examples 升级依赖（待用户许可打 tag）
-- ❓ 待确认：contrib 各模块打标签推迟到 goagent 问题全部修复之后；llm-01 是否用真实密钥测试；contrib 标签、提交规范是否接着处理
+- ❓ 待确认：contrib 各模块版本号与打标签；`tools/search` 是否首发 v0.1.0
 
 ## 决策记录（实时维护）
 - [12-30-2026 10:13:22] 合并 #96、四项按推荐处理、用 MiniMax 实测｜背景：v0.89.0 已发布；四项验证结论见 `P2_P3_FIX.md` 4.6；llm-01 与新默认模型只有文档依据｜结论：#96 在 CI 通过后合并；D-07、K-05、会话日志只补说明、示例与用例，合成一个 PR，不改产品代码，K-09 不动；真实密钥实测使用 MiniMax｜来源：用户

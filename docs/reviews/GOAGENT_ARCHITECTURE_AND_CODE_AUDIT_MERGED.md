@@ -789,7 +789,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### D-07 management 单活动 Worker
-- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`management/worker.go:45,148` 仍固定 `default` owner 槽；触发条件是出现水平扩展需求，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：宿主已可用 `RecoverWorkerSlot` 自建主备接管，只缺说明；多槽不做）**
+- 级别/状态/类别：P3 · 已确认（读码）· 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`management/worker.go:45,148` 仍固定 `default` owner 槽；触发条件是出现水平扩展需求，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：宿主可用 `RecoverWorkerSlot` 自建主备接管，说明与用例见 goagent #97；多槽不做）**
 - 模块：`management`
 - 代码证据：固定使用 `default` owner 槽
 - 设计预期：单写者
@@ -985,7 +985,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### K-05 multiagent 绑定具体 Agent 输出类型
-- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`multiagent/step.go:69,78,95`、`handoff_tools.go:134` 仍绑定 `*builder.AgentOutput`；触发条件是出现第二种 Agent 实现，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：非 `builder` 构造的 Agent 返回该类型即可接入，不抽接口）**
+- 级别/状态/类别：P3 · 已确认 · 演进建议；**当前代码状态：仍未处理（2026-12-27 核对：`multiagent/step.go:69,78,95`、`handoff_tools.go:134` 仍绑定 `*builder.AgentOutput`；触发条件是出现第二种 Agent 实现，现无；12-30-2026 实测复核见 `docs/design/P2_P3_FIX.md` 4.6：非 `builder` 构造的 Agent 返回该类型即可接入，示例与用例见 goagent #97，不抽接口）**
 - 模块：`multiagent`
 - 代码证据：`step.go:73-75`、`handoff_tools.go`、`handoff.go`
 - 设计预期：当前只有一种 Agent 实现

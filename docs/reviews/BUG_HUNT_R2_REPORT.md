@@ -41,7 +41,7 @@
 |---|---|---|
 | [llm-05](bug-hunt-r2/llm.md) | 否定 | `llm/providers/gemini_native_test.go:148-156` 断言必须拒绝其他提供方的状态，是有意设计 |
 | [harness-13](bug-hunt-r2/harness.md) | 否定 | `harness/env/README.md` 已写明替换文件时不保留所有者；可顺手补上“属组” |
-| [llm-01](bug-hunt-r2/llm.md) | 未定 | 请求确实缺少 `content` 字段，但危害取决于上游是否拒绝，需用真实接口测试；若返回 400，应定 P1 |
+| [llm-01](bug-hunt-r2/llm.md) | 未定 | 请求确实缺少 `content` 字段，但危害取决于上游是否拒绝，需用真实接口测试；若返回 400，应定 P1。12-30-2026 复核：已在 goagent #89 修复；MiniMax 实测返回 200，其他供应商未测，见 `docs/design/P2_P3_FIX.md` 4.7 |
 
 **主要定级变化**
 
