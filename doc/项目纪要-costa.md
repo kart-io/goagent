@@ -190,3 +190,4 @@
 - 审计文档 §10.1 风险矩阵按文档 :398 声明有意保留 v0.80.0 快照等级，不随修复改写（非遗漏）
 
 ## 工作文件集
+- [12-30-2026 18:35:13] 修复报告核对后的 3 项｜背景：`RECHECK_REPORT.md` 第 8 节剩余项中，CONC-002/104、memeval 判分误判、contrib Redis Cluster 作业偶发失败建议修复｜结论：三项都修，并更正 master 上 `CODE_QUALITY_REMEDIATION_REPORT.md` 的过时说法；goagent、contrib 各开 PR，标题用 `chore:` 不发版，合并另请许可｜来源：用户
