@@ -10,6 +10,7 @@
 - ❓ 待确认：独立复核（`docs/reviews/RECHECK_REPORT.md`）两批均已合并：goagent#100（`d9a97a2e`，含 v0.89.1 归档）、goagent-harness#24、goagent-contrib#47、goagent-examples#15。goagent 暂不发版：下一个 PR 若也不发版，合并标题须带 `chore:` 等不发版类型；要发版时手动运行 auto-tag 并选 patch 或以上（`auto` 会因 `chore:` 标题判为不发）。harness 标签等 goagent 全部修复完成后再打，之后 contrib `management/harness` 改用正式版本。跑 examples 测试前先清掉 `GEMINI_API_KEY`
 
 ## 决策记录（实时维护）
+- [12-30-2026 15:29:10] 无法确认的 12 条也要验证｜背景：复核报告第 6 节的条目缺少真实供应商、外部存储等环境｜结论：算在“全部修复完成”之内，验证完之前不发版、不打 harness 标签；真实模型测试可以用 MiniMax｜来源：用户
 - [12-30-2026 15:09:14] 合并第二批并归档 v0.89.1，暂不发版｜背景：goagent#100、goagent-harness#24、goagent-contrib#47、goagent-examples#15 的 CI 全部通过；合并 #100 默认会自动发布 v0.89.2｜结论：四个 PR 与 v0.89.1 更新日志归档一起合并，避免再发布版本；harness 标签暂不打，等 goagent 全部修复完成｜来源：用户（“避免又重新发布版本”按 goagent 也不发新版理解：AI）
 - [12-30-2026 14:52:31] 第二批修复的设计取舍｜背景：修复复核报告第 3 节其余 4 项与第 4 节｜结论：G-12 不改，运行中无法区分前缀拼错与分支未执行，由宿主在结束时调用 `UnmatchedLineage`；O-01 新增 `Attempt.TraceParent`，续跑以 link 连到上一次尝试；DeepSeek `aborted` 按可重试错误；H-12 在参数截断时把全文放进 `Approval.FullArgs`，随后台记录与通知保存；各仓库 CI 加 govulncheck 并固定 Go 1.27.5（旧版本标准库有漏洞会失败）｜来源：AI
 - [12-30-2026 14:19:49] 合并第一批并继续第二批｜背景：goagent#99、goagent-harness#23、goagent-contrib#46 的 CI 全部通过｜结论：三个 PR squash 合并，随后修复复核报告第 3 节其余 4 个 P2 与第 4 节 P3、文档；harness、contrib 标签与第二批 PR 的合并另请许可｜来源：用户
