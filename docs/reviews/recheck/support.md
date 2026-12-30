@@ -16,8 +16,8 @@ goagent 基线 `3ac8cb77`。共 154 条（编号 141，存疑 13）：已解决 
 | bug-hunt/llm.md | llm-10 | P3 | DeepSeek `Embed` 在基础地址带尾斜杠时请求双斜杠路径 | 已解决 | llm/providers/deepseek.go:88；TestDeepSeekEmbedTrimsBaseURLSlash；自测路径为 /v1/embeddings |
 | bug-hunt/llm.md | llm-11 | P3 | `ListModels` 的失败没有归类 | 已解决 | llm/providers/openai_compatible.go:61；TestListModelsReportsProviderError |
 | bug-hunt/llm.md | llm-存疑1 | 存疑 | 空字符串工具参数 | 无法确认 → 未复现，保持拒绝 | tools/toolargs/toolargs_test.go:37 有意拒绝空串；缺受支持服务无参工具调用的真实流 |
-| bug-hunt/llm.md | llm-存疑2 | 存疑 | Anthropic 的空工具结果 | 无法确认 → 已修复（goagent#101，未合并） | 仍发空文本块；缺真实 Messages API 的接受或拒绝结果 |
-| bug-hunt/llm.md | llm-存疑3 | 存疑 | Moonshot/Kimi 流内错误类型 | 无法确认 → 已修复（goagent#101，未合并） | llm/providers/provider_error.go:87-105 仍无 engine_overloaded_error、rate_limit_reached_error；缺真实流内错误帧 |
+| bug-hunt/llm.md | llm-存疑2 | 存疑 | Anthropic 的空工具结果 | 无法确认 → 已修复（goagent#101，已合并） | 仍发空文本块；缺真实 Messages API 的接受或拒绝结果 |
+| bug-hunt/llm.md | llm-存疑3 | 存疑 | Moonshot/Kimi 流内错误类型 | 无法确认 → 已修复（goagent#101，已合并） | llm/providers/provider_error.go:87-105 仍无 engine_overloaded_error、rate_limit_reached_error；缺真实流内错误帧 |
 | bug-hunt/media.md | media-01 | P1 | OpenAI 默认模型 `gpt-image-1` 固定带上它不支持的 `response_format` | 已解决 | media/image/openai.go:65-68；TestOpenAIResponseFormatByModel |
 | bug-hunt/media.md | media-02 | P3 | Google 密钥随跨主机重定向发给另一主机 | 已解决 | media/image/google.go:102-117,127；TestGoogleKeyStaysOnConfiguredHost |
 | bug-hunt/media.md | media-03 | P3 | 空图片被当作成功返回 | 已解决 | media/image/provider.go:152-162；TestGenerateRejectsEmptyImage |

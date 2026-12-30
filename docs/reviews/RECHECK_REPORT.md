@@ -17,7 +17,9 @@
 > - G-12 维持现状：分支按运行逐步产生，运行中无法区分“前缀拼错”与“该分支尚未执行”，中途告警会误报；由宿主在运行结束时调用 `UnmatchedLineage`。
 > - H-09 剩余部分：contrib `management/harness` 仍用 harness 伪版本，待 harness 打新标签。
 >
-> 以下正文保留复核时点的结论。
+> **第三批已合并，未发版**：第 6 节“无法确认”的 12 条。
+>
+> 全部报告的最终核对见第 8 节。以下正文保留复核时点的结论。
 
 ## 1. 结论
 
@@ -74,7 +76,7 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 
 ## 6. 无法确认的 12 条：逐条验证
 
-按 12-30-2026 决定纳入修复范围。修复在 goagent#101、goagent-harness#25、goagent-contrib#48，**均未合并**。
+按 12-30-2026 决定纳入修复范围。修复在 goagent#101（`a4d4bd79`）、goagent-harness#25（`80028d74`）、goagent-contrib#48（`bb427778`），**均已于 12-30-2026 合并，未发版**。
 
 | # | 条目 | 状态 | 结论与证据 |
 |---|---|---|---|
@@ -95,3 +97,23 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 ## 7. 复核中的偏差
 
 架构组运行 examples 测试时，`TestGeminiLive` 因环境里有 `GEMINI_API_KEY` 向 Gemini 发出两次请求，均因密钥无效被拒，没有生成内容。
+
+## 8. 全部报告的最终核对（12-30-2026）
+
+按合并后的 goagent `a4d4bd79`、goagent-harness `80028d74`、goagent-contrib `bb427778` 核对。
+
+| 报告 | 结果 |
+|---|---|
+| 架构审计、两轮逐目录 Bug 审核（`docs/reviews/`，共 783 条） | P0、P1、P2 中没有待修的缺陷。复核时的 23 条部分解决、7 条未解决与 12 条无法确认，除下列剩余项外都已修复或验证 |
+| 代码质量审计（`docs/audit/`，v0.76.0，不在 783 条内） | 无 P0/P1；P2 全部标为已修（采信其修复报告，本次未逐条重测）；P3 有 19 个编号暂缓、1 个部分完成 |
+| 硬编码审计（`docs/design/archive/`，不在 783 条内） | 属改进方案。只核对了第 2 节 8 类优先项：大部分已落地；第 3 节逐文件清单未核对 |
+
+**剩余项**
+
+- 等发版：contrib `management/harness` 改用 harness 正式版本（H-09）。
+- 维持现状：G-12；第 5 节 3 条限制；空字符串工具参数；27 条有意不改。
+- 代码质量审计 P3 暂缓：ARCH-006、ARCH-010、CONC-001、CONC-002、CONC-104、CONC-003、GO-QUALITY-002、GO-QUALITY-003、GO-QUALITY-006、API-007、API-009、STD-005、STD-007、TEST-002、TEST-003、TEST-004、TEST-005、TEST-008、TEST-009。ARCH-009 只补了测试，`management/worker.go` 未拆分（现 1370 行）。其中只有 CONC-002/104 影响调用方判断：文件已提交、但目录同步失败时返回普通错误，调用方会以为没写入。
+- 硬编码审计未落地：`memory/memeval/run.go:160` 用包含 `yes` 判对错，“not yes”会误判；`evaluation/agentbench/run.go:235` 靠替换中文句子改提示词；`management/retention.go:24` 靠前缀识别操作；`PrincipalMetaKey`、`maxInputRounds` 在 a2a 与 mcp 各有一份；提示词模板只在上下文压缩处可定制。
+- 未验证：真实 Anthropic、Kimi 等云端供应商；真实硬件、macOS、Windows 的掉电；24 小时长稳；pgstore 测试偶发超时一次的原因。
+
+**旧报告中已过时的说法**：`docs/audit/CODE_QUALITY_REMEDIATION_REPORT.md` 称 master 分支保护暂缓，实际已启用（必过 Lint、Test、Build、Validate PR、Security Scan，管理员不受限）；所列下游升级也已完成。`Fix release notes` 工作流文件已不在 master，但注册仍在；仓库默认 workflow 权限因账号权限不足无法查询。
