@@ -85,6 +85,27 @@ snap, err := graph.Run(budget.WithController(ctx, c), runID, initial, "")
 | 节点级审批与中途中止 | 支持 `ApprovalNodes`、`durable.Await` 与 `graph.Resume` | 成员不是图节点，不走 `ApprovalNodes` |
 | 运行中 `Handle` 控制（K-04） | 不支持（图经 `core.Runnable` 调用成员；人工介入请用 `ApprovalNodes` / `durable.Await`） | 不支持（工具委派经 `core.Runnable` 调用成员） |
 
+### 接入自定义 Agent
+
+`AgentFactory` 只要求成员返回 `*builder.AgentOutput`，不要求它由 `builder.Build` 创建。自研内核或其他框架的 Agent 包一层即可，同一个工厂可用于 `AgentStep` 与 `HandoffTools`：
+
+```go
+factory := func(context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
+	return tools.OwnedRunnable[any, *builder.AgentOutput]{
+		Runnable: core.NewRunnableFunc(func(ctx context.Context, in any) (*builder.AgentOutput, error) {
+			text, err := kernel.Run(ctx, in) // 宿主自己的执行内核
+			if err != nil {
+				return nil, err
+			}
+			return &builder.AgentOutput{Result: text, Timestamp: time.Now()}, nil
+		}),
+		Close: func(context.Context) error { return nil }, // 必填；没有资源时返回 nil
+	}, nil
+}
+```
+
+工具授权、根预算计费、持久操作记录和污点上报由 Builder 的 Agent 在内部完成；自定义内核不经过它们时，须自行实现或复用 `tools.Dispatcher` 等组件。
+
 ### 节点会话
 
 `ctx` 已带会话 ID 时，`AgentStep` 的每次节点访问有自己的会话 ID（前缀 `step-`）。持久图中由执行键与节点名派生，重试与恢复时不变；否则随机生成。`ctx` 没有会话 ID 时不生成。

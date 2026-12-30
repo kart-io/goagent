@@ -23,6 +23,8 @@ agent, _ := builder.Build(ctx, builder.Spec{
 ctx = durable.WithJournal(durable.WithExecutionKey(ctx, runKey), session.DurableStore(store, sessionID))
 ```
 
+日志只追加、不压缩，每次写快照都保留旧快照。上面的写法适合 Agent 会话；宿主直接运行的持久图每步都保存整个状态，状态随轮次增大时日志按轮数的平方增长，应改用独立的 `durable.Store`（单机用 `durable.FileStore`，多实例用 contrib 的 `durable/pgstore`），它只保留每个 ID 的最新快照。分开存放后，`store.Fork` 不再带上图的进度。management 任务中的图仍使用会话日志，分叉与核对依赖它。
+
 ## 事件
 
 事件标识统一使用 `github.com/kart-io/goagent/constants` 中的 `SessionEvent*`，例如 `constants.SessionEventUserMessage`、`constants.SessionEventBoundarySnapshot`；原 `session.Type*` 入口已删除。`session.Event`、`MessageData` 等事件结构及日志行为保持在本包。
