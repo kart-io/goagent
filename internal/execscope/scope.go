@@ -92,6 +92,7 @@ type TaintRecorder struct {
 	mu     sync.Mutex
 	labels []string
 	parent *TaintRecorder
+	onNew  func()
 }
 
 // WithTaintRecorder attaches a fresh TaintRecorder to ctx, chaining to any
@@ -111,15 +112,35 @@ func RecordTaint(ctx context.Context, labels ...string) {
 	}
 }
 
-func (r *TaintRecorder) add(labels ...string) {
+// OnNew registers fn to run after a label not seen before is recorded, before
+// RecordTaint returns. Calls may be concurrent.
+func (r *TaintRecorder) OnNew(fn func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.onNew = fn
+}
+
+func (r *TaintRecorder) add(labels ...string) {
+	if notify := r.merge(labels); notify != nil {
+		notify()
+	}
+}
+
+// merge 加入未记录过的标签；有新增时返回要在锁外调用的 onNew。
+func (r *TaintRecorder) merge(labels []string) func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before := len(r.labels)
 	for _, l := range labels {
 		if l = strings.TrimSpace(l); l != "" && !slices.Contains(r.labels, l) {
 			r.labels = append(r.labels, l)
 		}
 	}
 	slices.Sort(r.labels)
+	if len(r.labels) == before {
+		return nil
+	}
+	return r.onNew
 }
 
 // Labels returns a sorted copy of the recorded taint labels, or nil when empty.

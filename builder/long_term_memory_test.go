@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -429,6 +430,35 @@ func TestLongTermMemoryBackfillsLostEnqueue(t *testing.T) {
 		require.Error(t, errs[0])
 		require.NoError(t, errs[1])
 		require.Equal(t, starts(t, log)[1:], from(ltm.minimalLTM))
+	})
+	t.Run("连续多轮失败后恢复", func(t *testing.T) {
+		// 第一轮登记失败；第二轮补登失败、自身登记也失败；第三轮开始前两轮都要补上。
+		inputs := []string{"记住：我对花生过敏", "记住：我住在杭州", "你好", "再见"}
+		log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 3}
+		errs := run(t, log, ltm, inputs...)
+		require.Error(t, errs[0])
+		require.Error(t, errs[1])
+		require.NoError(t, errs[2])
+		require.NoError(t, errs[3])
+		require.Equal(t, starts(t, log), from(ltm.minimalLTM), "每轮各登记一次，按对话顺序")
+
+		log, ltm = session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 3}
+		for _, input := range inputs[:2] {
+			require.Error(t, run(t, log, ltm, input)[0])
+		}
+		require.NoError(t, run(t, log, ltm, inputs[2])[0])
+		require.Equal(t, starts(t, log), from(ltm.minimalLTM), "每轮换新实例时同样补上")
+	})
+	t.Run("积压超过一次上限时分轮补完", func(t *testing.T) {
+		const outage = memoryBackfillTurns + 2
+		// 首轮只有自身登记失败，之后每轮补登与自身登记各失败一次。
+		log, ltm := session.NewMemoryStore(), &flakyLTM{minimalLTM: newMinimalLTM("租户一", "小林"), fails: 2*outage - 1}
+		inputs := make([]string, outage+2)
+		for i := range inputs {
+			inputs[i] = fmt.Sprintf("第 %d 件事", i+1)
+		}
+		run(t, log, ltm, inputs...)
+		require.ElementsMatch(t, starts(t, log), from(ltm.minimalLTM), "每轮恰好登记一次")
 	})
 	t.Run("过期或已退回", func(t *testing.T) {
 		for name, prepare := range map[string]func(context.Context, *testing.T, session.Store) context.Context{

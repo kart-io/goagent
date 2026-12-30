@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/constants"
@@ -493,8 +494,15 @@ func Do(ctx context.Context, id string, input json.RawMessage, policy OperationP
 	if errors.Is(context.Cause(ctx), ErrLeaseLost) {
 		return record, context.Cause(ctx)
 	}
+	settle := persistTaintOnArrival(ctx, rec, func(saveCtx context.Context, taints []string) {
+		pending := *record
+		pending.Taints = taints
+		// 写失败不影响执行：来源仍在 rec 中，随最终记录再写一次。
+		_ = saveOperation(saveCtx, store, storageID, &pending)
+	})
 	// 核对回调可能已占用 childCtx 的调用序号，执行体从头编号，恢复前后才一致。
 	value, callErr := invokeOperation(execscope.WithCallSlots(context.WithValue(childCtx, attemptContext{}, record.Attempts)), run)
+	settle()
 	// run 已成功返回时效果已经生效：照常记为 completed 以便恢复时回放，同时把取消告知调用方。
 	late := callErr == nil && ctx.Err() != nil
 	if len(value) == 0 {
@@ -595,6 +603,28 @@ func (r *OperationRecord) Interrupted() bool {
 		return r.FailureKind == "effect_unknown" || slices.ContainsFunc(interruptKinds, func(c interruptKind) bool { return c.kind == r.FailureKind })
 	}
 	return false
+}
+
+// persistTaintOnArrival 让 rec 每收到新的不可信来源就先写进 pending 记录，再交还执行体：执行后、最终保存前进程退出时，
+// Reconcile 找回的结果仍带着这些来源。返回的函数在执行体结束后调用，此后不再写，避免覆盖最终记录。
+func persistTaintOnArrival(ctx context.Context, rec *execscope.TaintRecorder, save func(context.Context, []string)) (settle func()) {
+	var mu sync.Mutex
+	settled := false
+	rec.OnNew(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if settled {
+			return
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constants.DurableCompletionSaveTimeout)
+		defer cancel()
+		save(saveCtx, rec.Labels())
+	})
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		settled = true
+	}
 }
 
 // restoreTaint 把记录中的来源还原到 ctx 绑定的 UnifiedState 与 recorder 链，与 Dispatcher 吸收结果污点的去处一致。

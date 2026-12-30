@@ -99,6 +99,6 @@ for chunk := range chunks {
 }
 ```
 
-`Delta` is the new text and `Content` is the accumulated text. A usage frame may follow `finish_reason`, so only the terminal chunk is marked `Done=true`. Read errors in the stream are returned through `chunk.Error`. OpenAI-compatible services (including DeepSeek) send `stream_options.include_usage` by default to obtain usage; strict gateways that reject unknown fields can turn it off with `llm.WithStreamUsage(false)`, in which case the stream usually carries no usage.
+`Delta` is the new text and `Content` is the accumulated text. A usage frame may follow `finish_reason`, so only the terminal chunk is marked `Done=true`. Read errors in the stream are returned through `chunk.Error`; so is a generation DeepSeek interrupts for lack of resources (`insufficient_system_resource`), as a retryable error rather than complete output. OpenAI-compatible services (including DeepSeek) send `stream_options.include_usage` by default to obtain usage; strict gateways that reject unknown fields can turn it off with `llm.WithStreamUsage(false)`, in which case the stream usually carries no usage.
 
 For Agent-level event streams, use `agent.AsRunnable().Stream` or `ExecuteStream`; see [Execution Contract](EXECUTION_CONTRACT.md) and [event stream](PRIORITY_CAPABILITIES.md#unified-event-stream).
