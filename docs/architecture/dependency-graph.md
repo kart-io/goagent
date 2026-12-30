@@ -168,7 +168,7 @@ flowchart TD
 
 | 仓库 | 依赖 goagent 的方式 |
 |------|---------------------|
-| goagent-harness | `go.mod` 锁定 v0.82.1 |
+| goagent-harness | `go.mod` 锁定 v0.89.1 |
 | goagent-contrib | 每个模块各自声明版本，基线时点均锁定 v0.89.0，仓库内没有 go.work |
 | goagent-examples | `go.mod` 锁定 v0.89.0 |
 
