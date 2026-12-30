@@ -36,12 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows 上文件存储可以写入**：系统不支持同步目录，此前写入会报 `Access is denied`。现在跳过这一步，掉电后最近一次新建或改名可能丢失。`durable.FileStore` 的 `RemoveScope` 此前因文件锁一律失败，读写并发时改名、打开与删除会偶发 `Access is denied`，现已修复：后者最多重试 2 秒。`PruneRemoved` 在 Windows 上清空墓碑而不删除，每个已删除的作用域留下一个空文件。
 - **`LocalFS.Remove` 返回后掉电不再恢复被删文件**：删除后同步所在目录，与 `WriteFile` 一致。
 - **远端 MCP 工具结果不再把服务端信息交给模型**：2026-07-28 协议的服务端在每次结果的 `_meta` 中附带自身名称、版本与图标，内嵌图标可达数 KB，此前每次调用都会进入模型上下文。
+- **Ollama 默认模型由 `llama2` 改为 `llama3.1`**：`llama2` 不支持工具，此前不指定模型就运行带工具的 Agent 会收到 400。
 
 升级须知：
 
 - 配置了 `GrantStore` 时，同一租户与会话的任何一次撤销都会使只在内存中的授权（没有 `Subject` 或无法编码）失效，须重新审批；没有 `Subject` 的调用现在也会读取存储。
 - 带有效 span 的管理端执行会多写一次 `Attempt`；按写入次数断言的宿主须相应调整。
 - `goagent_inflight` 在丢弃事件后会暂时偏低，直到当时仍在执行的调用结束。
+- 依赖 Ollama 默认模型的宿主须先运行 `ollama pull llama3.1`；要继续使用 `llama2`，请设置 `OLLAMA_MODEL=llama2` 或 `llm.WithModel("llama2")`。
 
 ## [0.89.1] - 2026-12-30
 
