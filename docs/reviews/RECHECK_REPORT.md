@@ -4,6 +4,13 @@
 - 方法：7 个不带既有结论的新会话分模块逐条对照代码与测试，不采信文档里的修复标注；重点问题由主会话读码或重跑复现测试确认。只读，未改产品代码。
 - 逐条明细：[recheck/](recheck/)（明细中的临时测试路径不入库）。
 
+> **修复状态（12-30-2026 14:08:47）**：第 2 节 2 个 P1 与第 3 节前 7 个 P2 已修复，PR 已开、未合并：
+> - goagent [#99](https://github.com/kart-io/goagent/pull/99)：结果无法编码、`Reconcile` 污点、`insufficient_system_resource`、记忆补登。
+> - goagent-harness [#23](https://github.com/kart-io/goagent-harness/pull/23)：后台子 Agent 身份与污点、钩子脚本授权、变更日志缺记录。
+> - goagent-contrib [#46](https://github.com/kart-io/goagent-contrib/pull/46)：Cookie 与缓存键。
+>
+> 第 3 节其余 4 项与第 4 节未修复，放第二批。以下正文保留复核时点的结论。
+
 ## 1. 结论
 
 **没有全部解决。** 共 783 条，两轮重复报告的同一问题各计一条，存疑、移交与汇总表条目也计入。
