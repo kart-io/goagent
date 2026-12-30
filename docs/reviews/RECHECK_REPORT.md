@@ -72,9 +72,25 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 - `llm-04`：自定义客户端不发结束标记就关闭通道，`StreamReader` 返回已收文本。
 - `codec-04`：少数 `!!binary` 内容会多解码一次。
 
-## 6. 无法确认
+## 6. 无法确认的 12 条：逐条验证
 
-真实供应商行为 4 条（空工具参数、Anthropic 空结果、Kimi 流内错误、默认模型可用性）；外部存储、真实模型、性能与长稳、掉电、harness 沙箱内部实现 5 条；`processgroup.Kill` 编号复用 2 条（同一问题）；Windows 上 `LocalFS` 目录同步 1 条。
+按 12-30-2026 决定纳入修复范围。修复在 goagent#101、goagent-harness#25、goagent-contrib#48，**均未合并**。
+
+| # | 条目 | 状态 | 结论与证据 |
+|---|---|---|---|
+| 1 | Redis、pgvector、Qdrant 集成 | 已验证 | contrib CI 改用真实服务（含 Redis 主从与 Cluster），全部通过；Qdrant 测试原来不能连外部地址，已改（#48） |
+| 2 | 真实模型与真实 MCP | MCP 已验证；模型待测 | 官方 `server-everything` 2.5.1，stdio 与 Streamable HTTP：列工具、文本、图片、结构化内容、参数错误、人工输入续接、超时取消后继续调用、关闭均正常。**新发现并修复**：服务端每次结果 `_meta` 附带的自身信息（含内嵌图标）会进入模型上下文（#101）。真实模型用 MiniMax，等额度 20:00 恢复 |
+| 3 | 性能基准与长稳 | 基准已跑；长稳进行中 | 全部基准能正常跑完（每项 200ms，只证明可运行，没有对比基线）；2 小时长稳运行中 |
+| 4 | 掉电持久性 | 已验证 | Linux 虚拟机上用 dm-log-writes 在每次块写入处截断并重新挂载：ext4（默认、writeback）、xfs、btrfs 共约 10266 个状态，已确认的写入无丢失、无不一致。覆盖 durable、session、revision 文件存储与 LocalFS。**新发现并修复**：`LocalFS.Remove` 删除后不同步目录，掉电后文件会恢复（#101）。未覆盖真实硬件、macOS、Windows |
+| 5 | harness 沙箱内部实现 | 已审查并修复 | 见 #25。升级影响：远端须重装 `sandbox-runner` 并更新 `RunnerSHA256`；Landlock 一律报告 `partial`。未验证 Landlock ABI 6+ 与 amd64 实际执行；SSH 写入是否同步磁盘未核对 |
+| 6 | 空字符串工具参数 | 待测 | 目前有意拒绝空串，等 MiniMax 无参工具的真实输出再定 |
+| 7 | Anthropic 空工具结果 | 已修复 | #101；未用真实 Anthropic 密钥验证 |
+| 8 | Kimi 流内错误类型 | 已修复 | #101；未用真实 Kimi 密钥验证 |
+| 9 | 默认模型可用性 | 已核对文档 | 各默认模型名均能在官方文档或模型页查到；`gemini-embedding-001` 最早 2028-05-14 停用。只证明名称存在，没有逐个用密钥调用 |
+| 10、11 | `processgroup.Kill` 编号复用 | 已修复 | #101 |
+| 12 | Windows 上 LocalFS 目录同步 | 已修复 | #101，新增 Windows CI 作业，另修复 Windows 上文件存储的并发问题 |
+
+其他：contrib pgstore 测试偶发超时一次（`sessiontest.go:478`），随后 6 次通过，原因未查明。
 
 ## 7. 复核中的偏差
 

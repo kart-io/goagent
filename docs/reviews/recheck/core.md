@@ -1,6 +1,6 @@
 # core 组复核明细
 
-共 105 条（两轮同一问题各计一条，含存疑与移交项）：已解决 88，部分解决 4，未解决 1，有意不改 3，不成立 7，无法确认 2。未标“实测”或测试名的为读码。代码路径相对 goagent 仓库（3ac8cb77），tmp-core 在 recheck/ 下。
+共 105 条（两轮同一问题各计一条，含存疑与移交项）：已解决 88，部分解决 4，未解决 1，有意不改 3，不成立 7，无法确认 2。未标“实测”或测试名的为读码。代码路径相对 goagent 仓库（3ac8cb77），tmp-core 在 recheck/ 下。 “无法确认”各条的后续结论见 RECHECK_REPORT 第 6 节，计数仍为复核时的数字。
 
 | 来源文件 | 编号 | 级别 | 标题 | 判定 | 证据 |
 |---|---|---|---|---|---|
@@ -47,7 +47,7 @@
 | bug-hunt/interfaces.md | 移交 | P2 | tools-12 自报 medium 通过 MaxRiskLevel | 已解决 | tools/dispatcher.go:344-351、dispatcher_admission.go:222-228；实测空、low、medium 自报均被拒 |
 | bug-hunt/internal.md | 01 | P0 | CurrentTaint 不含外层污点 | 已解决 | internal/execscope/scope.go:208 CurrentTaint 合并基线与 recorder 链；实测子图、节点内 Agent、嵌套分发三组复现 PASS；builder/taint_graph_test.go |
 | bug-hunt/internal.md | 02 | P2 | 深拷贝 []byte 时间与内存放大 | 已解决 | internal/snapshot/snapshot.go plainScalar 分支整块复制；实测 TestR2InternalBytesCloneCost PASS |
-| bug-hunt/internal.md | 存疑1 | 存疑 | processgroup.Kill 可能误杀复用编号的进程组 | 无法确认 | Wait 之后仍调用 Kill：tools/shell/shell_tool.go:222,250，internal/processgroup/process_unix.go:20-28 直接对 -pid 发 SIGKILL。组内进程全部退出且编号恰在此间隙被新进程组复用才会误杀；没有构造出复用，方案文档只解释了 EPERM，未提编号复用 |
+| bug-hunt/internal.md | 存疑1 | 存疑 | processgroup.Kill 可能误杀复用编号的进程组 | 无法确认 → 已修复（goagent#101，未合并） | Wait 之后仍调用 Kill：tools/shell/shell_tool.go:222,250，internal/processgroup/process_unix.go:20-28 直接对 -pid 发 SIGKILL。组内进程全部退出且编号恰在此间隙被新进程组复用才会误杀；没有构造出复用，方案文档只解释了 EPERM，未提编号复用 |
 | bug-hunt-r2/core.md | r2-01 | P2 | 同 01 | 已解决 | 同 bug-hunt/core.md 01 |
 | bug-hunt-r2/core.md | r2-02 | P2（改列已排除） | OnBefore 返回请求的语义 | 不成立 | 约定行为；README_CN.md:69 与 docs/api/MIDDLEWARE_API.md:61 现已一致 |
 | bug-hunt-r2/core.md | r2-03 | P2 | 同 05 | 已解决 | 同 bug-hunt/core.md 05 |
@@ -107,7 +107,7 @@
 | bug-hunt-r2/internal.md | r2-02 | P2 | 同 02 | 已解决 | 同第一轮 02 |
 | bug-hunt-r2/internal.md | r2-03 | P3（撤回） | macOS 上 Kill 返回 EPERM | 不成立 | 报告内撤回；调用方均另查 ctx 错误（docs/design/P2_P3_FIX.md:201） |
 | bug-hunt-r2/internal.md | r2-04 | P3 | CloneSnapshot 值接收者与嵌入 nil 协议值 | 已解决 | internal/snapshot/snapshot.go callCloner:254、nilEmbeddedCloner:265 及指针补回；旧复现 PASS |
-| bug-hunt-r2/internal.md | 存疑1 | 存疑 | processgroup 编号复用 | 无法确认 | Wait 之后仍调用 Kill：tools/shell/shell_tool.go:222,250，internal/processgroup/process_unix.go:20-28 直接对 -pid 发 SIGKILL。组内进程全部退出且编号恰在此间隙被新进程组复用才会误杀；没有构造出复用，方案文档只解释了 EPERM，未提编号复用 |
+| bug-hunt-r2/internal.md | 存疑1 | 存疑 | processgroup 编号复用 | 无法确认 → 已修复（goagent#101，未合并） | Wait 之后仍调用 Kill：tools/shell/shell_tool.go:222,250，internal/processgroup/process_unix.go:20-28 直接对 -pid 发 SIGKILL。组内进程全部退出且编号恰在此间隙被新进程组复用才会误杀；没有构造出复用，方案文档只解释了 EPERM，未提编号复用 |
 | bug-hunt-r2/internal.md | 移交 | P0 | builder-r2-12 会话不保存节点内污点 | 已解决 | builder/session_log.go、configurable_agent.go 改用 CurrentTaint；实测同节点与跨节点两种情形后续写工具均需审批（tmp-core/goagent/builder/zz_bd2_test.go PASS） |
 
 ## 新发现

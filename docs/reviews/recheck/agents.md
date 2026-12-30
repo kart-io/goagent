@@ -1,6 +1,6 @@
 # agents 组复核明细
 
-共 113 条：已解决 105，部分解决 3，有意不改 2，无法确认 1，不成立 2。两轮重复报告的同一问题各自成行、各自计数。
+共 113 条：已解决 105，部分解决 3，有意不改 2，无法确认 1，不成立 2。两轮重复报告的同一问题各自成行、各自计数。 “无法确认”各条的后续结论见 RECHECK_REPORT 第 6 节，计数仍为复核时的数字。
 代码路径相对 recheck/goagent（提交 3ac8cb77）。“原复现测试通过”指在副本 tmp-agents/g 中运行原报告的复现测试。
 
 | 来源文件 | 编号 | 级别 | 标题 | 判定 | 证据 |
@@ -66,7 +66,7 @@
 | bug-hunt/harness.md | harness-13 | P3 | 覆盖写入改变文件属组，未声明 | 已解决 | 行为不变，harness/env/README.md 已声明覆盖写入不保留属组。代码 harness/env/README.md:23 |
 | bug-hunt/harness.md | harness-14 | P3 | Checkpointed 没有释放会话记录的途径 | 已解决 | 已提供释放入口。代码 harness/env/checkpoint.go:177。测试 TestCheckpointedForgetSession（harness/env/env_test.go:322） |
 | bug-hunt/harness.md | harness-15 | P3 | 删除容器失败时不报告 | 已解决 | 删除失败会报告（本机不允许启动 Docker，读码加假 docker 测试）。代码 harness/env/executor.go:214。测试 TestDockerExecutorReportsRemovalFailure（harness/env/docker_unix_test.go:107） |
-| bug-hunt/harness.md | 存疑-1 | 存疑 | Windows 上每次写入可能都报错 | 无法确认 | 写入末尾无条件 dir.Sync()，没有按系统区分；README 只声明 Unix。缺 Windows 运行证据。代码 harness/env/localfs.go:373 |
+| bug-hunt/harness.md | 存疑-1 | 存疑 | Windows 上每次写入可能都报错 | 无法确认 → 已修复（goagent#101，未合并） | 写入末尾无条件 dir.Sync()，没有按系统区分；README 只声明 Unix。缺 Windows 运行证据。代码 harness/env/localfs.go:373 |
 | bug-hunt/harness.md | 存疑-2 | 存疑 | 跨会话回滚的语义 | 不成立 | 契约就是“恢复到该会话首次修改前的状态”，现状相符。但 CHANGELOG.md:695 仍写“防止 Revert 误撤其他会话改动”，跨会话改同一文件时并不成立，属历史条目措辞偏差。代码 harness/env/checkpoint.go:285 |
 | bug-hunt-r2/harness.md | harness-r2-01 | P1 | `Revert` 跟随工作区内的符号链接，覆盖无关文件 | 已解决 | 回滚前核对路径未被改道，否则报错并保留记录。代码 harness/env/checkpoint.go:240。测试 TestRevertRefusesSwappedLink（harness/env/revert_link_test.go:12） |
 | bug-hunt-r2/harness.md | harness-r2-02 | P2 | 同一文件的大小写别名使 `Revert` 随机恢复成改动后的内容 | 已解决 | 路径统一为磁盘上的实际写法。代码 harness/env/localfs.go:162。测试 TestLocalFSResolvesCaseAliasToDiskName（harness/env/localfs_resolve_unix_test.go:60）、TestLocalFSConditionalWriteAcrossCaseAliases（harness/env/localfs_resolve_unix_test.go:84）、TestCheckpointedTreatsCaseAliasesAsOneFile（harness/env/localfs_resolve_unix_test.go:106） |

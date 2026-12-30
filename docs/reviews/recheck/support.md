@@ -1,6 +1,6 @@
 # support 组逐条复核
 
-goagent 基线 `3ac8cb77`。共 154 条（编号 141，存疑 13）：已解决 139、部分解决 4、未解决 2、有意不改 0、不成立 5、无法确认 4。两轮重复报告的问题各占一行；级别取各报告原值。
+goagent 基线 `3ac8cb77`。共 154 条（编号 141，存疑 13）：已解决 139、部分解决 4、未解决 2、有意不改 0、不成立 5、无法确认 4。两轮重复报告的问题各占一行；级别取各报告原值。 “无法确认”各条的后续结论见 RECHECK_REPORT 第 6 节，计数仍为复核时的数字。
 
 | 来源文件 | 编号 | 级别 | 标题 | 判定 | 证据 |
 |---|---|---|---|---|---|
@@ -15,9 +15,9 @@ goagent 基线 `3ac8cb77`。共 154 条（编号 141，存疑 13）：已解决 
 | bug-hunt/llm.md | llm-09 | P3 | DeepSeek 流式缺少非 SSE 响应识别，配置错误被当成可重试断流 | 已解决 | llm/providers/openai_stream.go:108,169；TestDeepSeekStreamRejectsNonSSEBody |
 | bug-hunt/llm.md | llm-10 | P3 | DeepSeek `Embed` 在基础地址带尾斜杠时请求双斜杠路径 | 已解决 | llm/providers/deepseek.go:88；TestDeepSeekEmbedTrimsBaseURLSlash；自测路径为 /v1/embeddings |
 | bug-hunt/llm.md | llm-11 | P3 | `ListModels` 的失败没有归类 | 已解决 | llm/providers/openai_compatible.go:61；TestListModelsReportsProviderError |
-| bug-hunt/llm.md | llm-存疑1 | 存疑 | 空字符串工具参数 | 无法确认 | tools/toolargs/toolargs_test.go:37 有意拒绝空串；缺受支持服务无参工具调用的真实流 |
-| bug-hunt/llm.md | llm-存疑2 | 存疑 | Anthropic 的空工具结果 | 无法确认 | 仍发空文本块；缺真实 Messages API 的接受或拒绝结果 |
-| bug-hunt/llm.md | llm-存疑3 | 存疑 | Moonshot/Kimi 流内错误类型 | 无法确认 | llm/providers/provider_error.go:87-105 仍无 engine_overloaded_error、rate_limit_reached_error；缺真实流内错误帧 |
+| bug-hunt/llm.md | llm-存疑1 | 存疑 | 空字符串工具参数 | 无法确认 → 待 MiniMax 实测 | tools/toolargs/toolargs_test.go:37 有意拒绝空串；缺受支持服务无参工具调用的真实流 |
+| bug-hunt/llm.md | llm-存疑2 | 存疑 | Anthropic 的空工具结果 | 无法确认 → 已修复（goagent#101，未合并） | 仍发空文本块；缺真实 Messages API 的接受或拒绝结果 |
+| bug-hunt/llm.md | llm-存疑3 | 存疑 | Moonshot/Kimi 流内错误类型 | 无法确认 → 已修复（goagent#101，未合并） | llm/providers/provider_error.go:87-105 仍无 engine_overloaded_error、rate_limit_reached_error；缺真实流内错误帧 |
 | bug-hunt/media.md | media-01 | P1 | OpenAI 默认模型 `gpt-image-1` 固定带上它不支持的 `response_format` | 已解决 | media/image/openai.go:65-68；TestOpenAIResponseFormatByModel |
 | bug-hunt/media.md | media-02 | P3 | Google 密钥随跨主机重定向发给另一主机 | 已解决 | media/image/google.go:102-117,127；TestGoogleKeyStaysOnConfiguredHost |
 | bug-hunt/media.md | media-03 | P3 | 空图片被当作成功返回 | 已解决 | media/image/provider.go:152-162；TestGenerateRejectsEmptyImage |
@@ -136,7 +136,7 @@ goagent 基线 `3ac8cb77`。共 154 条（编号 141，存疑 13）：已解决 
 | bug-hunt-r2/constants.md | constants-r2-03 | P3 | 三组导出常量的 godoc 是别处的说明 | 已解决 | constants/http.go:30-39、a2a.go:3、doc.go:5、README.md:24-25,36、README_CN.md |
 | bug-hunt-r2/constants.md | constants-r2-04 | P3 | 两份 README 的文件表漏列 `a2a.go` 与 `taskspace.go` | 已解决 | constants/http.go:30-39、a2a.go:3、doc.go:5、README.md:24-25,36、README_CN.md |
 | bug-hunt-r2/constants.md | constants-r2-05 | P3 | `ContentTypeOctetStream` 与 `HeaderUserAgent` 没有任何引用 | 不成立 | 第二轮已撤回；retired_api_test.go:78 固定保留 |
-| bug-hunt-r2/constants.md | constants-r2-存疑1 | 存疑 | 默认模型名是否仍可用 | 无法确认 | constants/llm.go:60-109；缺用各家密钥请求 /models 的结果 |
+| bug-hunt-r2/constants.md | constants-r2-存疑1 | 存疑 | 默认模型名是否仍可用 | 无法确认 → 已核对官方文档 | constants/llm.go:60-109；缺用各家密钥请求 /models 的结果 |
 | bug-hunt-r2/errors.md | errors-r2-01 | P2 | 错误链含多个 `*url.Error` 时只脱敏第一个 | 已解决 | errors/redact.go:179-215；TestRedactURLErrorWholeTree |
 | bug-hunt-r2/errors.md | errors-r2-02 | P2 | query 中 `@` 之后出现逗号，剩余 query 原样保留 | 已解决 | errors/redact.go:44-49,57-59 |
 | bug-hunt-r2/errors.md | errors-r2-03 | P2 | userinfo 含逗号时凭据被拆开并保留 | 已解决 | errors/redact.go:20,32-53；TestRedactURL_Bypass |

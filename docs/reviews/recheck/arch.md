@@ -1,6 +1,6 @@
 # arch 组复核明细
 
-共 104 条：已解决 65，部分解决 7，未解决 2，有意不改 16，不成立 9，无法确认 5。另有复核新发现 1 条，不计入。未标“实测”的为读码加仓库现有测试通过；级别为审查文档所标，§14 两条未解决项为本次评定。
+共 104 条：已解决 65，部分解决 7，未解决 2，有意不改 16，不成立 9，无法确认 5。另有复核新发现 1 条，不计入。未标“实测”的为读码加仓库现有测试通过；级别为审查文档所标，§14 两条未解决项为本次评定。 “无法确认”各条的后续结论见 RECHECK_REPORT 第 6 节，计数仍为复核时的数字。
 
 版本：goagent 3ac8cb77、harness 28e5da9、contrib 1c2f93b、examples a63d660。临时测试在 /private/tmp/claude-501/s/058892629833/scratchpad/recheck/tmp-arch/。
 
@@ -99,14 +99,14 @@
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §10.9-3 | — | FailureArtifact 反序列化不脱敏 | 不成立 | Go 1.27 json 调用 UnmarshalJSONFrom |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §10.9-4 | — | taskspace 回退读取未检查 WriteKey | 不成立 | 读码未见可触发路径 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §13.1 | P3 | TestLockFileWaiterOnRemovedFileRetries 偶发失败 | 已解决 | core/session 测试改为断言互斥并带 10 秒超时；全量 -race 通过 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-1 | 待确认 | PostgreSQL/MySQL/Redis/Qdrant 集成 | 无法确认 | contrib CI 用真实 PostgreSQL、MySQL 跑 pgstore/gormstore/management；Redis、pgvector、Qdrant 的外部测试在 CI 跳过，约束禁止启动容器 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-2 | 待确认 | 真实模型与真实 MCP 端到端 | 无法确认 | 约束禁止调用真实模型 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-3 | 待确认 | 性能基准与长稳 | 无法确认 | 只有 TestStateBenchmarkReport，无长稳结果 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-4 | 待确认 | 掉电持久性故障注入 | 无法确认 | fsync 代码已在（D-08），无掉电注入证据 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-1 | 待确认 | PostgreSQL/MySQL/Redis/Qdrant 集成 | 无法确认 → 已验证（contrib#48，未合并） | contrib CI 用真实 PostgreSQL、MySQL 跑 pgstore/gormstore/management；Redis、pgvector、Qdrant 的外部测试在 CI 跳过，约束禁止启动容器 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-2 | 待确认 | 真实模型与真实 MCP 端到端 | 无法确认 → MCP 已验证，模型待测 | 约束禁止调用真实模型 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-3 | 待确认 | 性能基准与长稳 | 无法确认 → 基准已跑，长稳进行中 | 只有 TestStateBenchmarkReport，无长稳结果 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-4 | 待确认 | 掉电持久性故障注入 | 无法确认 → 已验证并修复（goagent#101，未合并） | fsync 代码已在（D-08），无掉电注入证据 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-5 | 待确认 | 并发工具下污点检查与吸收顺序 | 不成立 | 读码：准入检查在 tools/dispatcher_admission.go:243，吸收在执行后 dispatcher.go:545；同批写调用可先通过，但其参数由模型在看到该结果之前生成，下一轮调用必能看到污点 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-6 | P1 | harness 后台子 Agent 重启后 Scope 与污点不恢复 | 未解决 | 实测：background/background.go:73-86 Task 不存主体、范围与污点，:448,734 用管理器或答复者的 ctx 启动。TestRecheckQueuedChildLosesScope：禁止 write_file 的子工作重启后写入成功；TestRecheckScopeLost：等待审批后续跑必失败；TestRecheckStatusInNextRunTaint：重启后父运行查到不可信结果再写文件，不触发审批 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-7 | 待确认 | ACP、httpagent、management 如何绑定 Principal 与 Scope | 不成立 | 读码：三者均不绑定，由宿主在传入 ctx、Factory 或 Runtime 内绑定，未见绕过；文档没有说明须绑定，建议补充 |
-| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-8 | 待确认 | harness hooks、trust、managed sandbox、循环检测、sandbox 内部 | 无法确认 | 已读 hooks、trust、managed_sandbox、loopdetect、executor、policy，发现 NEW-1；landlock、seccomp、supervisor、session、registry、sshsandbox 未读 |
+| GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-8 | 待确认 | harness hooks、trust、managed sandbox、循环检测、sandbox 内部 | 无法确认 → 已审查并修复（harness#25，未合并） | 已读 hooks、trust、managed_sandbox、loopdetect、executor、policy，发现 NEW-1；landlock、seccomp、supervisor、session、registry、sshsandbox 未读 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-9 | 待确认 | 记忆向量索引写入的 fencing | 不成立 | 读码：memory/indexing.go:147-178 键含记录实例号与正文版本，写后重读并删除过期键，召回只采用当前版本，残留由 Maintain/Reindex 清理；不依赖 fencing |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-10 | P3 | govulncheck 只跑 goagent | 未解决 | harness、contrib、examples 的 .github/workflows 中 govulncheck 命中数均为 0 |
 | GOAGENT_ARCHITECTURE_AND_CODE_AUDIT_MERGED.md | §14-11 | — | contrib 迁移分支未提交改动 | 不成立 | 已不适用：contrib 工作区干净，主分支 1c2f93b |
