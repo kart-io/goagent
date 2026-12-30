@@ -57,8 +57,8 @@
 | AfterModel | Implemented | 稳定 | `builder/loop_hooks.go` | `builder/response_hooks_test.go:256` | 只读 |
 | BeforeTool | Implemented | 稳定 | `tools/pipeline.go`、`tools/hookspec.go:68` | `tools/pipeline_hookspec_test.go:43` | — |
 | AfterTool | Implemented | 稳定 | `tools/pipeline.go` | `tools/pipeline_hookspec_test.go:166` | 不能 FailClosed |
-| 按步骤过滤工具 | Implemented | 稳定 | `builder/hooks.go:179` | `builder/tool_filter_test.go:46`、`builder/tool_filter_test.go:122` | 零工具 Agent 不可用 |
-| 窗口压缩 | Implemented | 稳定 / H | `builder/contextpolicy/compaction.go:90`、`H:preset/compaction.go:74` | `builder/compaction_test.go:27`、`H:preset/c_test.go:261` | harness 经 `Keep`、`Annotate` 定制同一实现（审计后合并）；零工具 Agent 不可用 |
+| 按步骤过滤工具 | Implemented | 稳定 | `builder/hooks.go:179` | `builder/tool_filter_test.go:46`、`builder/tool_filter_test.go:122` | — |
+| 窗口压缩 | Implemented | 稳定 / H | `builder/contextpolicy/compaction.go:90`、`H:preset/compaction.go:74` | `builder/compaction_test.go:27`、`H:preset/c_test.go:261` | harness 经 `Keep`、`Annotate` 定制同一实现（审计后合并）；审计时零工具 Agent 不可用，v0.82 起已支持 |
 | 按消息数裁剪历史 | Not Needed | — | — | — | 已由压缩覆盖 |
 | 大结果落盘 | Implemented | 稳定 | `builder/contextpolicy/offload.go:64`、`tools/spill/spill.go:38` | `builder/offload_test.go:65`、`tools/spill/spill_test.go:78` | 两套实现 |
 | 工具输出语义压缩 | Missing | — | — | — | 只有落盘和截断；没有已知需求 |
@@ -96,7 +96,7 @@
 |------|------|------|------|------|
 | 同步委派 | Implemented | `multiagent/handoff_tools.go:61` | `multiagent/handoff_test.go:117` | — |
 | 后台委派 | Implemented（H） | `H:background/background.go:430` | `H:preset/background_test.go:139` | — |
-| 顺序、循环、主管路由 | Implemented | `multiagent/sequential.go:36`、`multiagent/loop.go:23`、`multiagent/router.go:24` | `multiagent/loop_test.go:20`、`multiagent/router_test.go:29` | 默认不做成员隔离，可用审计后新增的 `IsolatedStep` 包装，见 [current-state.md](current-state.md#各执行路径的治理覆盖) |
+| 顺序、循环、主管路由 | Implemented | `multiagent/sequential.go:36`、`multiagent/loop.go:23`、`multiagent/router.go:24` | `multiagent/loop_test.go:20`、`multiagent/router_test.go:29` | 审计时不做成员隔离；审计后 `AgentStep` 必填 `IsolationPolicy` 并经 `IsolateMember`，其他节点可用 `IsolatedStep` 包装，见 [current-state.md](current-state.md#各执行路径的治理覆盖) |
 | 防环与跳数上限 | Implemented | `multiagent/handoff.go:110` | `multiagent/handoff_test.go:62` | — |
 | 成员失败传递与清理 | Implemented | `multiagent/handoff_tools.go:178` | `multiagent/handoff_test.go:412`、`multiagent/audit_regression_test.go:249` | — |
 | 子 Agent 权限收窄 | Implemented | `multiagent/isolation.go:30`、`H:preset/child.go:10` | `multiagent/handoff_test.go:117`、`H:preset/b_test.go:238` | 两套机制；harness 一侧没有委托链记录 |

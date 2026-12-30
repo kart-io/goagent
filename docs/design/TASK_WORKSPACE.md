@@ -1,6 +1,6 @@
 # 任务级工作区（Task Workspace）设计
 
-状态：owner 已裁决，§11 全部按推荐（ADR 0001 5A 第四项）；已按两轮独立复审修订。
+状态：owner 已裁决，§11 全部按推荐（ADR 0001 5A 第四项）；已按两轮独立复审修订。goagent 部分已实现，见 `core/taskspace` 与 `tools/taskspace`。
 
 术语：**工作区任务（SpaceTask）**指宿主给定、用于隔离 Space 的任务标识，与 `background.Task.ID`（调用级键）、planning 的 `Task.ID` 不是一回事。
 

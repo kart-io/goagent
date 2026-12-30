@@ -36,9 +36,14 @@ The report only describes the assembly at creation time: root deadline, root quo
 
 ## Build-Time Capability Checks and Migration
 
-The following configurations require a `ToolStreamClient` and a non-empty tool set; otherwise `builder.Build` fails before agent initialization and storage access: `PreStep`, `RequestHooks`, `ResponseHooks`, `TurnStopping`, `PromptSections`, `PromptContexts`. Some of these were previously ignored; they are now uniformly rejected up front. `SessionLog` supports ordinary streaming chat and native tool loops and does not require tools; plain chat keeps using the existing `model/answer/0` durable operation key.
+Zero-tool chat and tool loops share one execution loop. `PreStep`, `ResponseHooks`, `TurnStopping`, `PromptSections`, `PromptContexts`, `Compaction`, and `SessionLog` do not require tools and also work with a plain `llm.Client`. `builder.Build` fails before agent initialization and storage access when one of these requirements is not met:
 
-Plain-text workloads that only check the final format should use `Output.OutputValidators`; when loop intervention is needed, configure a real tool stream. `RequestErrorHooks` unchanged retries still support the tool-less path. Existing `Spec.Tools` usage keeps working; when unified dispatch is needed, switch to `Spec.Dispatcher` and leave `Spec.Tools` empty.
+- `RequestHooks` requires a client that implements `ToolStreamClient` (because of the type of `ModelRequest.Client`); it does not require tools.
+- When tools are configured, the client must implement `ToolStreamClient`; `Context.Offloads` and `Loop.ReturnDirectTools` also require the corresponding tools to be registered.
+
+Both cases use the model operation key `model/turn/N`. Plain-chat turns started before v0.82 and not yet finished use the old key `model/answer/0` and cannot be resumed by newer versions; finish them before upgrading.
+
+Plain-text workloads that only check the final format should use `Output.OutputValidators`; to have the model continue and revise its answer, use `TurnStopping`, and do not set `MaxIterations` to 1, which leaves no step for the revision. `RequestErrorHooks` can also retry unchanged without tools, and outside durable runs they can replace the messages or the client. Existing `Spec.Tools` usage keeps working; when unified dispatch is needed, switch to `Spec.Dispatcher` and leave `Spec.Tools` empty.
 
 ## Recovery Manifest and Pre-Upgrade Checks
 

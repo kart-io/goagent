@@ -28,7 +28,7 @@
 | `OutputConfig.OutputValidators` / `StreamRunnable.WithFinalValidator` | 只读最终验收，不能追加模型请求 | 错误/取消/panic阻止成功终态，验收器可能多次调用 | 回放重新验收，不回滚已保存历史或外部效果 |
 | `PreStep`、`TurnStopping` | 可改历史、阻止请求或续跑 | 错误中止，续跑受请求预算限制 | 持久执行记录结果，恢复回放 |
 | `RequestHook` | 可调整模型请求或客户端 | 错误中止 | 持久模式须确定，变化须提升宿主版本 |
-| `RequestErrorHook`（`HooksConfig.RequestErrorHooks`；暂时性失败的原样重试用 `builder.RetryTransient`） | 可压缩、回退或重试 | 原生工具流，恢复次数有界；没有工具的流式回答只支持原样重试 | 原样重试在同一条回合记录内，每次尝试各占预算；持久运行中替换消息或客户端以错误结束 |
+| `RequestErrorHook`（`HooksConfig.RequestErrorHooks`；暂时性失败的原样重试用 `builder.RetryTransient`） | 可压缩、回退或重试 | 所有 Agent（含零工具对话），恢复次数有界 | 原样重试在同一条回合记录内，每次尝试各占预算；持久运行中替换消息或客户端以错误结束 |
 | `ResponseHook`（`HooksConfig.ResponseHooks`） | 只读检查每次模型响应，可拒绝、不能修改 | 错误中止；被拒响应不进历史、会话日志与模型缓存，其工具调用不执行，已流出的文本不撤回 | 须确定且无副作用；持久运行恢复时对回放的响应重新执行 |
 | Pipeline Pre/审批/Guard | 可拒绝或声明替代调用 | 模型可修订的拒绝是Rejected，error中止；审批有独立上限 | 准入在操作日志之外，完成操作回放跳过准入 |
 | `Authorization`（`interfaces.AuthorizationProvider`） | 宿主层授权 | 失败即拒绝：出错与未知裁决都拒绝调用，与Pipeline互补 | 不应仅据函数存在推断已授权回放的其他业务效果 |
