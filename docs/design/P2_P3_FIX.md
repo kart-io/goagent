@@ -198,7 +198,7 @@
 
 **三、只补文档。** `WithObserver(nil)` 表示未设置，会回落到作用域上的观察者；`ByteCache` 切片归属；`Skills.Select` 对 `fs.FS` 内链接的例外；`GraphFactory` 的节点中断一律是输入等待，需要审批应使用图审批；`memeval.Memory` 灌入全部会话；`MEMORY_G2_DERIVATION.md` 第 14 节与正文的矛盾。
 
-**四、维持现状。** 普通记忆任务的重试间隔（memory D1）；builder 3（内置提供方断流时已报错，现有测试依赖宽松行为）；`tools` 撤销代际；LOCOMO 多引用；execution 的 `RewindSession`；apicheck 对测试文件的取舍；fork 触发发版；`processgroup.Kill` 的 EPERM（第二轮终审已撤回）。
+**四、维持现状。** 普通记忆任务的重试间隔（memory D1）；builder 3（内置提供方断流时已报错，现有测试依赖宽松行为）；`tools` 撤销代际；LOCOMO 多引用；execution 的 `RewindSession`；apicheck 对测试文件的取舍；fork 触发发版；`processgroup.Kill` 的 EPERM（第二轮终审已撤回）。独立复核更正：memory D1、`tools` 撤销代际、LOCOMO 多引用后来已修复，不再属于维持现状。
 
 核对后移出修复清单：mcp nil 参数发成空对象在提交 `4163554b` 中已修好，`TestNilArgsSentAsObject` 覆盖。
 

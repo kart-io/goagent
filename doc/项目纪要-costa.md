@@ -7,7 +7,7 @@
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97（已合并，`53e2f9a7`，不触发发版）；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 已升级到 goagent v0.89.0（#42–#45 已合并，`1c2f93b8`），18 个模块标签已发布，版本见 12-30-2026 10:25:28 决定与 `docs/design/P2_P3_FIX.md` 4.8。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；E-03、H-10 已完成（goagent-harness#22 `28e5da91`、goagent-examples#14 `a63d6604` 已合并，main CI 通过）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib已完成（examples#13 已合并，`7aa26964`）；master 过时文档更正已合并（goagent #98，`3ac8cb77`）
-- ❓ 待确认：无（harness 新标签暂不打，见最新决策）
+- ❓ 待确认：独立复核已完成（`docs/reviews/RECHECK_REPORT.md`，12-30-2026 13:46:45）：审查问题未全部解决，783 条中 685 条已解决，部分解决 23、未解决 7，另有新发现；是否按报告第 2、3 节开始修复待用户定。复现测试在 scratchpad `recheck/tmp-*`，会话结束可能被清。跑 examples 测试前先清掉 `GEMINI_API_KEY`。harness 新标签暂不打
 
 ## 决策记录（实时维护）
 - [12-30-2026 13:24:46] harness 暂不打标签，先独立复核审查结论｜背景：审计条目均已标为处理完，#22 的修复在 v0.1.1 之后｜结论：不打 v0.1.2；用不带本会话结论的新会话对照最新代码逐条核查审查问题是否全部解决，只读，不改代码｜来源：用户

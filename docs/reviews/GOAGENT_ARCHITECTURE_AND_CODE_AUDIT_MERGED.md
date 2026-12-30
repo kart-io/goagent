@@ -395,6 +395,8 @@ flowchart TD
 
 ### 10.0 当前代码修复状态（2026-12-25 补注）
 
+> **12-30-2026 独立复核更正**：并非全部解决。H-02、G-09、G-12、O-01、H-09、H-12、E-02 仍有残留，§14 的后台子 Agent 身份与污点丢失已确认成立。以 [RECHECK_REPORT.md](RECHECK_REPORT.md) 为准。
+
 本文是 v0.80.0 快照（goagent `1d4c0d17`）时点的审计结论，下文各条目的“实际实现”“风险矩阵”均描述快照时点。master 后续 15 个提交已处理其中 57 项，各条目“级别/状态/类别”行末追加了“当前代码状态”。未带该标注的条目在当前代码中仍未处理；2026-12-27 对其余 5 条（D-07、K-05、K-09、K-17、E-05）逐条核对代码，均无变化，已各自标注，均属带触发条件的有意推迟；其中 E-05 后来已处理，只剩会话日志压缩推迟。12-30-2026 现状：D-07、K-05、K-09、K-17 决定维持现状，其余（含 E-03、H-10，goagent-harness#22、goagent-examples#14 已合并）已修复、已处理、已缓解或写明边界。风险矩阵（10.1）保留快照时点的等级，不随修复改写。
 
 ### 10.1 风险矩阵
@@ -1420,7 +1422,7 @@ flowchart TD
 | `observability` 包级缓存的 tracer 收不到后设置的 provider | 复现中首次设置的 provider 能收到 span；之后再次更换不跟随，属 otel 的通用行为 |
 | `TurnMemory.Read` 未被消费 | `Hydrate` 与 `builder/model_cache.go:203` 使用它 |
 | `FailureArtifact` 缺 v1 `UnmarshalJSON`，反序列化不脱敏 | Go 1.27 的 `encoding/json.Unmarshal` 调用 `UnmarshalJSONFrom`，复现中已脱敏 |
-| taskspace 回退读取未检查 `WriteKey` 会返回错误结果 | 读码未见可触发的路径 |
+| taskspace 回退读取未检查 `WriteKey` 会返回错误结果 | 读码未见可触发的路径（后来已复现并修复，见 core-taskspace-01） |
 
 ## 11. 目标架构
 

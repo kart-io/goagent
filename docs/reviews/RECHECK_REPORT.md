@@ -1,0 +1,66 @@
+# 审查问题独立复核报告（12-30-2026）
+
+- 代码：goagent `3ac8cb77`、goagent-harness `28e5da91`、goagent-contrib `1c2f93b8`、goagent-examples `a63d6604`。
+- 方法：7 个不带既有结论的新会话分模块逐条对照代码与测试，不采信文档里的修复标注；重点问题由主会话读码或重跑复现测试确认。只读，未改产品代码。
+- 逐条明细：[recheck/](recheck/)（明细中的临时测试路径不入库）。
+
+## 1. 结论
+
+**没有全部解决。** 共 783 条，两轮重复报告的同一问题各计一条，存疑、移交与汇总表条目也计入。
+
+| 范围 | 总数 | 已解决 | 部分解决 | 未解决 | 有意不改 | 不成立 | 无法确认 |
+|---|---|---|---|---|---|---|---|
+| [架构审计](recheck/arch.md) | 104 | 65 | 7 | 2 | 16 | 9 | 5 |
+| [core 与运行时](recheck/core.md) | 105 | 88 | 4 | 1 | 3 | 7 | 2 |
+| [llm 与支撑包](recheck/support.md) | 154 | 139 | 4 | 2 | 0 | 5 | 4 |
+| [tools、mcp](recheck/tools.md) | 101 | 95 | 3 | 0 | 1 | 2 | 0 |
+| [builder、多智能体](recheck/agents.md) | 113 | 105 | 3 | 0 | 2 | 2 | 1 |
+| [memory、management](recheck/memmgmt.md) | 91 | 84 | 1 | 0 | 5 | 1 | 0 |
+| [CI、脚本、评测](recheck/infra.md) | 115 | 109 | 1 | 2 | 0 | 3 | 0 |
+| 合计 | 783 | 685 | 23 | 7 | 27 | 29 | 12 |
+
+P0 均判为已解决。级别为复核建议，待用户确认。“确认”列：实测 = 主会话重跑复现；读码 = 主会话读码；未 = 只有复核会话的结论。
+
+## 2. 建议 P1
+
+| 问题 | 位置 | 来源 | 确认 |
+|---|---|---|---|
+| 后台子 Agent 重启或审批续跑后丢失主体、权限范围；重启后结果的污点也丢失。实测父运行禁止的 `write_file` 在重启后写入成功；读过不可信网页的结果不再触发审批；用普通 ctx 答复审批后续跑失败 | harness `background/background.go:73-86、448、734` | 审计 §14 列为未审风险，现确认成立 | 实测 |
+| `api_caller` 跨调用共用 cookie，后一个用户带上前一个的登录态；`web_scraper` 的客户端写法相同（主会话未单独运行） | contrib `tools/practical/api_caller.go:34`、`web_scraper.go:30` | 新发现，tools-sub-17 只修了 goagent | 实测 |
+
+## 3. P2
+
+| 问题 | 位置 | 来源 | 确认 |
+|---|---|---|---|
+| 写工具已成功但结果无法编码（NaN 等），声明 `RetryFailed` 且允许多次尝试时恢复会重复执行 | `tools/dispatcher_durable.go:183-191` | core-durable-r2-02 | 实测 |
+| `Reconcile` 找回结果时丢失执行期间的污点 | `core/durable/operation.go:443-458` | 新发现 | 实测 |
+| 项目钩子授权后，Agent 改写被引用的脚本即可在沙箱外执行，不再要求授权 | harness `preset/trust.go:39`、`hooks.go` | 新发现 | 实测 |
+| `api_caller` 缓存键不含认证与请求头，换用户命中他人响应（缓存默认关闭） | contrib `api_caller.go:442` | 新发现 | 实测 |
+| 流式结束原因 `insufficient_system_resource` 被当作成功，参数恰为合法 JSON 时会执行工具；持久路径会拒绝 | `llm/providers/openai_stream.go:178`、`builder/tool_events.go:721` | 新发现 | 实测 |
+| 写文件后、linter 完成前崩溃，变更日志缺记录，结束前验证被跳过 | harness `tools/coding/file_tools.go:131` | H-02 | 实测 |
+| 记忆后端连续两轮失败时，较早一轮不再补登 | `builder/long_term_memory.go:92` | builder-02 | 读码 |
+| 异步观察丢掉结束事件后 `goagent_inflight` 永久偏高 | `observability/observer_metrics.go:144` | observability-r2-05，修复时漏列 | 读码 |
+| 生图接口 200 正文里的限流错误（OpenAI 兼容接口）与连接失败判为不可重试；MiniMax 限流已归类但仍不可重试 | `media/image/openai.go:98` | media-r2-02 | 实测 |
+| 换实例后压缩删掉的引用编号会重新从 r1 分配 | `builder/contextpolicy/offload.go:205、306` | builder-contextpolicy-r2-04 | 读码 |
+| README 称 `Rewound` 索引失败可用相同参数重试，实际须 `Reindex` | `memory/README.md:94` | memory-r2-06（行为属有意不改，文档不实） | 未 |
+
+## 4. P3 与文档
+
+- **行为（实测）**：Around 自带更短超时时丢弃迟到的成功（tools-01，原 P1）；升级后首次 `Prune` 提前删除旧失效关系（修复引入）；无 Subject 或无法编码的 Grant 不随其他实例撤销（G-09）；同一图节点内可绕过共享记忆写入限制。
+- **行为（读码）**：provider 与 model 共用 128 个标签值（observability-r2-09）；Gemini 未防护跨主机重定向携带 API Key；开启 `ToolErrorFeedback` 后无法编码的结果仍结束回合；失去租约且保存超时时两个写入者可能都报成功（core-taskspace-01）；`memorytest` 持续冲突时不结束（memory-sub-09）；自动发版的升版缺口（ci-r2-02）；harness 仍依赖 goagent v0.82.1（H-09）。
+- **行为（未经主会话复核）**：TraceID 换 Attempt 后断链（O-01）；预算前缀拼错不告警（G-12）；审批取不到完整参数（H-12）；归档分支重跑残留；govulncheck 只在 goagent CI 运行。
+- **文档**：`docs/guides/MULTI_AGENT_PATTERNS{,_CN}.md:9`；`docs/api/TOOL_API.md:60`；`mcp/remote/README{,_CN}.md:77`；harness `README.md:11-12`；`multiagent/handoff.go` 的 `MaxHops` 无任何执行处；`API_STABILITY`、`ARCHITECTURE.md:108`（E-02）。
+
+## 5. 已写明限制，不建议再改
+
+- `mcp-01`：远端结果中超过 2^53 的整数由官方 SDK 解码时舍入。
+- `llm-04`：自定义客户端不发结束标记就关闭通道，`StreamReader` 返回已收文本。
+- `codec-04`：少数 `!!binary` 内容会多解码一次。
+
+## 6. 无法确认
+
+真实供应商行为 4 条（空工具参数、Anthropic 空结果、Kimi 流内错误、默认模型可用性）；外部存储、真实模型、性能与长稳、掉电、harness 沙箱内部实现 5 条；`processgroup.Kill` 编号复用 2 条（同一问题）；Windows 上 `LocalFS` 目录同步 1 条。
+
+## 7. 复核中的偏差
+
+架构组运行 examples 测试时，`TestGeminiLive` 因环境里有 `GEMINI_API_KEY` 向 Gemini 发出两次请求，均因密钥无效被拒，没有生成内容。
