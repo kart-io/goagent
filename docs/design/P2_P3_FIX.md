@@ -289,3 +289,14 @@ OpenAI 兼容端点 `https://api.minimaxi.com/v1`，模型为 v0.89.0 的默认�
 | `scripts/provider_live.sh minimax`（Anthropic 协议） | 通过：请求 2、工具效果 1；重放新增请求 0、新增效果 0 |
 
 结论：`llm-01` 在 MiniMax 上没有危害，修复后的写法也被接受，不升 P1。OpenAI、DeepSeek、Kimi 等是否拒绝缺字段的消息仍未实测，补空字符串的修复保留；其他供应商的新默认模型同样未实测。
+
+### 4.8 contrib 发布（12-30-2026，全部要求 goagent v0.89.0）
+
+| 批次 | 提交 | 标签 |
+|---|---|---|
+| 1 | `a3ecaec6`（#42） | acp v0.9.0、cache/redis v0.8.0、durable/gormstore v0.7.0、durable/pgstore v0.15.0、httpagent v0.8.0、management/harness v0.5.0、memory/pgvector v0.8.0、memory/qdrant v0.8.0、retrieval v0.11.0、tools/database v0.10.0、tools/practical v0.11.0 |
+| 首发 | `ea8b1f4a`（#43，先把模块加入 CI） | tools/search v0.1.0 |
+| 2 | `c285a245`（#44，改用 retrieval v0.11.0、pgstore v0.15.0） | document v0.9.0、management v0.9.0、retrieval/cohere v0.10.0、retrieval/qdrant v0.9.0、retrieval/vertexai v0.9.0 |
+| 3 | `1c2f93b8`（#45，改用 document v0.9.0、retrieval v0.11.0） | document/pdf v0.9.0 |
+
+发布后在独立模块中从 Go 官方代理拉取 18 个版本并编译通过（management 只验证 `management/pgstore` 子包）。`integration/distributedmemory` 不发布。
