@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.89.1] - 2026-12-30
+
 ### 修复（`tools`、`core/durable`）：已生效的操作不再误重跑，找回的结果不再丢失来源
 
 - **工具成功但结果无法记录时按结果未知处理**：结果含 NaN 等无法编码的值，或写回门禁、产物处理失败时，操作记录以 `effect_unknown` 失败，只设 `RetryFailed` 的工具不会重跑。此前记为普通失败，恢复时会重复执行副作用。返回的错误同时含具体原因。
@@ -3677,7 +3679,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.0...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.1...HEAD
+[0.89.1]: https://github.com/kart-io/goagent/compare/v0.89.0...v0.89.1
 [0.89.0]: https://github.com/kart-io/goagent/compare/v0.88.0...v0.89.0
 [0.88.0]: https://github.com/kart-io/goagent/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/kart-io/goagent/compare/v0.86.0...v0.87.0
