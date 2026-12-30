@@ -7,7 +7,7 @@
 - ✅ 已完成：12-25-2026 完成「未推送 15 个提交 vs 审计文档」一致性核对（只读，未改产物）
 - ▶️ 进行中：goagent #95 已合并（`dca96de3`），v0.89.0 已发布；更新日志已归档（#96，`03efff1c`）。D-07、K-05、会话日志的说明与用例在 goagent #97（已合并，`53e2f9a7`，不触发发版）；MiniMax 实测结果在 `P2_P3_FIX.md` 4.7。contrib 已升级到 goagent v0.89.0（#42–#45 已合并，`1c2f93b8`），18 个模块标签已发布，版本见 12-30-2026 10:25:28 决定与 `docs/design/P2_P3_FIX.md` 4.8。#87–#94 与 contrib #41（`9136d748`）均已合并，v0.88.0 已归档。方案见 `docs/design/` 下 `DUPLICATE_EFFECT_FIX.md`、`SESSION_ISOLATION_FIX.md`、`P1_REST_FIX.md`、`P2_P3_FIX.md`，逐条明细见 `docs/reviews/p2-p3-fix/`；这些文档只在分支 `audit/per-directory-bug-hunt`
 - ⏸️ 待办：D-07/K-05/K-09/K-17 属带触发条件的有意推迟；E-05 已处理（③ 日志压缩按决定推迟）；E-04 已处理（12-28-2026 生效）；E-03、H-10 已完成（goagent-harness#22 `28e5da91`、goagent-examples#14 `a63d6604` 已合并，main CI 通过）；`goagent-examples` 升级到 goagent v0.89.0、harness v0.1.1 与最新 contrib已完成（examples#13 已合并，`7aa26964`）；master 过时文档更正已合并（goagent #98，`3ac8cb77`）
-- ❓ 待确认：goagent#101、goagent-harness#25、goagent-contrib#48 等用户许可合并（标题均带 `chore:`，不发版），12 条“无法确认”的进展见 `docs/reviews/RECHECK_REPORT.md` 第 6 节，本地 Ollama 实测已完成，剩长稳结果；Ollama 默认模型 `llama2` 不支持工具，是否改为 `llama3.1` 待用户决定；独立复核（`docs/reviews/RECHECK_REPORT.md`）两批均已合并：goagent#100（`d9a97a2e`，含 v0.89.1 归档）、goagent-harness#24、goagent-contrib#47、goagent-examples#15。goagent 暂不发版：下一个 PR 若也不发版，合并标题须带 `chore:` 等不发版类型；要发版时手动运行 auto-tag 并选 patch 或以上（`auto` 会因 `chore:` 标题判为不发）。harness 标签等 goagent 全部修复完成后再打，之后 contrib `management/harness` 改用正式版本。跑 examples 测试前先清掉 `GEMINI_API_KEY`
+- ❓ 待确认：goagent#101、goagent-harness#25、goagent-contrib#48 等用户许可合并（标题均带 `chore:`，不发版），12 条“无法确认”的进展见 `docs/reviews/RECHECK_REPORT.md` 第 6 节，本地 Ollama 实测已完成，剩长稳结果；Ollama 默认模型改为 `llama3.1`（放入 #101）；独立复核（`docs/reviews/RECHECK_REPORT.md`）两批均已合并：goagent#100（`d9a97a2e`，含 v0.89.1 归档）、goagent-harness#24、goagent-contrib#47、goagent-examples#15。goagent 暂不发版：下一个 PR 若也不发版，合并标题须带 `chore:` 等不发版类型；要发版时手动运行 auto-tag 并选 patch 或以上（`auto` 会因 `chore:` 标题判为不发）。harness 标签等 goagent 全部修复完成后再打，之后 contrib `management/harness` 改用正式版本。跑 examples 测试前先清掉 `GEMINI_API_KEY`
 
 ## 决策记录（实时维护）
 - [12-30-2026 16:50:38] 真实模型测试改用本地 Ollama｜背景：MiniMax 5 小时额度用尽，要等到 20:00｜结论：真实模型与空参数实测改用本地 Ollama 模型，不再等 MiniMax；不用 `glm-4.7:cloud`（云端模型）｜来源：用户
@@ -182,6 +182,7 @@
 - [12-25-2026 18:35:24] H-02~H-13 复核结论｜背景：H-02~H-13 的代码在 goagent-harness/contrib/examples（本机副本均落后，已 fetch，以 origin 最新提交为准：harness 35f8383、contrib f2ef3ea、examples 12993b3）｜结论：12 项在最新代码中全部仍成立，无一已修；H-08 本次 GOWORK=off 实测 integration/distributedmemory 与 management 两个模块报 go.mod 需更新（审计只记了前者）；这些问题不在本仓库，修复需在姊妹仓库做｜来源：AI
 - [12-25-2026 18:18:21] issue #72 修复｜背景：推送后 CI 覆盖率门禁失败（core/observe 90.9%<94%、mcp/remote 84.9%<85%），夜间构建基准失败（builder BenchmarkModelCacheVersion 缺 MaxIterations，自 12-24 起在远端旧提交上已失败）｜结论：补 trace/SetPolicy/Meta 单测、基准加 MaxIterations:3；教训：推送前须在本地跑覆盖率门禁（scripts/coveragecheck）与 `go test -bench` 冒烟，仅跑 race 测试不够｜来源：AI
 - [12-25-2026 16:09:51] 一致性核对口径｜背景：审计文档是 v0.80.0 快照（无任何状态标记），未推送提交按其 ID 逐项修复｜结论：以 CHANGELOG 声明 + 代码符号抽查 + verify_imports/vet/gofmt/race 测试做核对；文档回写需用户确认后再做｜来源：AI
+- [12-30-2026 17:03:09] Ollama 默认模型与 PR 合并｜背景：默认 `llama2` 不支持工具，带工具的 Agent 用默认值会收到 400；#101、harness#25、contrib#48 的 CI 已通过｜结论：默认模型改为 `llama3.1`，放入 #101；三个 PR 暂时不合并，等用户另行许可｜来源：用户
 
 ## 待解决问题
 - 审计文档 §10.1 风险矩阵按文档 :398 声明有意保留 v0.80.0 快照等级，不随修复改写（非遗漏）
