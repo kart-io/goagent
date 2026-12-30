@@ -10,6 +10,7 @@
 - ❓ 待确认：无
 
 ## 决策记录（实时维护）
+- [12-30-2026 12:58:18] 继续完成 E-03、H-10 的剩余部分｜背景：用户要求未完成的继续完成；审计中只有这两项是部分修复｜结论：E-03 补 harness `sshsandbox`、`eval/swebench` 测试；H-10 补 examples 的 `workspace-write` 命令沙箱与 `run_command`/`git_commit` 审批；D-07、K-05、K-09、K-17、会话日志压缩维持已确认的不改；PR 合并另请许可｜来源：用户（范围界定：AI）
 - [12-30-2026 12:56:35] 合并 goagent #98｜背景：master 过时文档更正，CI 全部通过，只改文档｜结论：squash 合并（`3ac8cb77`），`docs:` 标题不触发发版｜来源：用户
 - [12-30-2026 12:42:30] 合并 examples#13，并排查 master 过时文档｜背景：审查收尾剩两项：examples#13 待合并、`MESSAGE_KIND_R1_1.md` 的更正只在审查分支｜结论：#13 squash 合并；第二项扩大为对照 v0.83.0 之后的行为变化排查 master 现行文档，更正另开 PR（goagent #98），合并另请许可；CHANGELOG 0.87.0 与 0.86.0 的重复条目属实际发布内容，按 12-29-2026 21:47:35 的决定保留，不要删｜来源：用户
 - [12-30-2026 12:15:39] examples 适配 v0.89.0 的取舍｜背景：升级后裸工具须宿主确认只读、Agent 绑定首个会话、持久工具执行键改为子键｜结论：只读在 `ToolOverrides`/`MetadataOverrides` 登记；跨会话各建 Agent；`business-cases`、`refund-recovery` 的业务幂等键随之改变，旧版中断的运行目录不能用新版续跑（示例数据，不做迁移）；`protocol-agent` 的模型配置错误改为首次调用时报告。examples 的 CI 只跑根模块与 httpagent，protocol-agent、knowledge-assistant 只有本地验证｜来源：AI
