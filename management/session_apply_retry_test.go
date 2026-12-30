@@ -134,6 +134,16 @@ func waitSessionStatus(t *testing.T, f *mt.Fixture, id, status string) {
 	}, 5*time.Second, 5*time.Millisecond, "会话未进入 %s", status)
 }
 
+// 会话就绪与命令完成是先后两个事务，会话 ready 后命令可能仍短暂为 pending，须等待而非立即断言。
+func waitSessionCommandApplied(t *testing.T, f *mt.Fixture, sessionID string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		cmd := sessionCommand(t, f, sessionID)
+		require.Equal(c, "applied", cmd.State)
+		require.Empty(c, cmd.ErrorKind)
+	}, 5*time.Second, 5*time.Millisecond, "会话命令未完成")
+}
+
 func TestForkWaitsForSourceTaskInsteadOfAttention(t *testing.T) {
 	ctx := context.Background()
 	rep := &reports{}
@@ -156,9 +166,7 @@ func TestForkWaitsForSourceTaskInsteadOfAttention(t *testing.T) {
 
 	setActiveTask(t, f, se.ID, "")
 	waitSessionStatus(t, f, child.ID, "ready")
-	cmd = sessionCommand(t, f, child.ID)
-	require.Equal(t, "applied", cmd.State)
-	require.Empty(t, cmd.ErrorKind)
+	waitSessionCommandApplied(t, f, child.ID)
 }
 
 func TestSessionApplyRetriesTransientError(t *testing.T) {
@@ -178,8 +186,7 @@ func TestSessionApplyRetriesTransientError(t *testing.T) {
 	require.Less(t, logs.failures.Load(), int32(0), "应在多次失败后重试成功")
 	require.True(t, rep.has("session_apply"), "瞬时故障应上报给宿主")
 	require.Equal(t, 1, rep.count("session_apply"), "同一段持续故障只上报一次")
-	cmd := sessionCommand(t, f, child.ID)
-	require.Equal(t, "applied", cmd.State)
+	waitSessionCommandApplied(t, f, child.ID)
 }
 
 func TestResetSessionRequeuesAttention(t *testing.T) {
@@ -209,9 +216,7 @@ func TestResetSessionRequeuesAttention(t *testing.T) {
 	require.NoError(t, f.Sessions.Delete(ctx, se.LogID))
 	require.NoError(t, f.Service.ResetSession(ctx, f.Actor, se.ID))
 	waitSessionStatus(t, f, se.ID, "ready")
-	cmd := sessionCommand(t, f, se.ID)
-	require.Equal(t, "applied", cmd.State)
-	require.Empty(t, cmd.ErrorKind)
+	waitSessionCommandApplied(t, f, se.ID)
 
 	audits := offlineExecutionDocuments(t, f, "audit", mg.Query{})
 	resets := 0

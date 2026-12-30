@@ -118,6 +118,8 @@ func TestDeleteSessionKeepsSourceOfAttentionFork(t *testing.T) {
 	require.ErrorIs(t, f.Service.DeleteSession(ctx, f.Actor, se.ID), mg.ErrManagementConflict, "分叉重置后还要读来源日志")
 	require.NoError(t, f.Service.ResetSession(ctx, f.Actor, child.ID))
 	waitSessionStatus(t, f, child.ID, "ready")
+	// 分叉命令未完成时来源仍被占用。
+	waitSessionCommandApplied(t, f, child.ID)
 	require.NoError(t, f.Service.DeleteSession(ctx, f.Actor, se.ID))
 }
 
