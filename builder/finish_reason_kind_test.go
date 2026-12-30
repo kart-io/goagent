@@ -21,6 +21,7 @@ func TestUnfinishedModelOutputKind(t *testing.T) {
 	}{
 		{constants.FinishReasonContentFilter, agentErrors.KindRejected, "模型输出被内容策略拦截：content_filter"},
 		{constants.FinishReasonLength, agentErrors.KindInternal, "internal error"},
+		{constants.FinishReasonInsufficientResource, agentErrors.KindInternal, "internal error"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.finish, func(t *testing.T) {

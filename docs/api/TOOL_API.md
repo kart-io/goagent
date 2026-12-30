@@ -235,6 +235,8 @@ Get 未找到返回 nil；List/Names 不保证顺序。Dispatcher 快照 Registr
 
 持久调用要求宿主日志、执行键、稳定 CallID 和支持持久调用的入口。completed 回放不重新调用工具，也跳过 Pipeline 准入；Schema/宿主检查与 OnResult 有各自调用契约。首次与回放均经过 JSON 边界，数字解码为 json.Number，不能依赖原 Go 指针类型。
 
+工具已返回成功、但结果无法写入日志时（如含 NaN、写回门禁或产物处理失败），记录以 `effect_unknown` 失败：只设 RetryFailed 不会重跑，返回的错误含具体原因。
+
 pending/failed 不证明外部效果未发生。服务须实现幂等，或由 ReconcilableTool.Reconcile 核对效果；框架不承诺任意工具 exactly-once。见 [执行治理](../guides/EXECUTION_GOVERNANCE.md)和[拒绝/核对源码](../../tools/rejected.go)。
 
 ## Pipeline

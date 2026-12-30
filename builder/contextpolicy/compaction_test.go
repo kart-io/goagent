@@ -546,7 +546,7 @@ func TestCompactionKeepsUnreadToolResults(t *testing.T) {
 
 // 被长度上限截断或被内容策略拦截的摘要不完整，不能替换原文，按摘要失败写省略说明，且不重试。
 func TestCompactionRejectsIncompleteSummary(t *testing.T) {
-	for _, finish := range []string{constants.FinishReasonLength, constants.FinishReasonContentFilter} {
+	for _, finish := range []string{constants.FinishReasonLength, constants.FinishReasonContentFilter, constants.FinishReasonInsufficientResource} {
 		t.Run(finish, func(t *testing.T) {
 			model := &summaryModel{reply: "订单已核对，尚未完成的", finish: finish}
 			c, err := NewCompaction(CompactionConfig{MaxTokens: 100, KeepTokens: 20, Model: model, Estimate: lengthEstimate})

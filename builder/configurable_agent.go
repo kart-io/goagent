@@ -47,8 +47,8 @@ type ConfigurableAgent struct {
 	stateSeq     int64
 	stateBase    json.RawMessage
 	stateBaseSeq int64
-	// learnedTurn 是本实例最近成功登记长期记忆任务的轮次的 turn/start 序号，只在 executionGate 内读写。
-	learnedTurn int64
+	// learnedTurns 是本实例已成功登记长期记忆任务的轮次的 turn/start 序号，只在 executionGate 内读写。
+	learnedTurns map[int64]bool
 }
 
 // agentStateKey 记录 Agent 自己绑定的状态，用来区分外层 Agent 与宿主的绑定。

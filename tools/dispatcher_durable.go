@@ -160,6 +160,7 @@ func (d *Dispatcher) invokeDurable(
 			policy.MaxAttempts = done.MaxAttempts
 		}
 	}
+	var lostResult error // 工具已成功但结果无法记录的原因：Do 只返回分类错误，在这里带给调用方。
 	record, err := durable.Do(ectx, "tool/"+input.CallID, intent, policy, func(callCtx context.Context) (json.RawMessage, error) {
 		// 门禁判定只依赖参数与当前状态，每次执行重新计算，不改写共享的 admitted。
 		decision, decideErr := decideWriteback(callCtx, admitted)
@@ -179,18 +180,31 @@ func (d *Dispatcher) invokeDurable(
 		if invokeErr != nil && (result == nil || callCtx.Err() == nil) {
 			return nil, invokeErr
 		}
+		// 工具已成功时，之后的任何失败都不表示没有执行：记为结果未知，RetryFailed 不能据此重跑。
+		unrecorded := func(e error) error {
+			if result == nil || !result.Success {
+				return e
+			}
+			lostResult = agentErrors.Wrapf(e, agentErrors.KindInternal, "tool %q succeeded but its result cannot be recorded", entry.name)
+			return errors.Join(durable.ErrEffectUnknown, e)
+		}
 		// 迟到的成功：工具已生效，交给 Do 记为已完成并由它告知调用方 ctx 已结束。
 		cells, cellErr := produceCells(callCtx, ms, a, input.CallID, result)
 		if cellErr != nil {
-			return nil, cellErr
+			return nil, unrecorded(cellErr)
 		}
 		wb, wbCells, wbErr := decision.outcome(callCtx, input.CallID, result)
 		if wbErr != nil {
-			return nil, wbErr
+			return nil, unrecorded(wbErr)
 		}
-		return encodeJournaledOutput(result, wb, taints, append(cells, wbCells...)...)
+		data, encodeErr := encodeJournaledOutput(result, wb, taints, append(cells, wbCells...)...)
+		if encodeErr != nil {
+			return nil, unrecorded(encodeErr)
+		}
+		return data, nil
 	})
 	if err != nil {
+		err = errors.Join(err, lostResult)
 		// 迟到的成功已由 durable.Do 落盘为 completed，在释放写回锁前同步应用 Cell，
 		// 避免并发或后续同幂等键调用看不到回执而重复执行。
 		if record != nil && record.Status == "completed" {

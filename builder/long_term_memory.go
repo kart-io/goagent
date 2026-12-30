@@ -78,7 +78,10 @@ func (a *ConfigurableAgent) memoryJob(sessionID string, start int64, aborted boo
 		if err != nil {
 			return fmt.Errorf("登记长期记忆任务: %w", err)
 		}
-		a.learnedTurn = start
+		if a.learnedTurns == nil {
+			a.learnedTurns = map[int64]bool{}
+		}
+		a.learnedTurns[start] = true
 		return nil
 	}
 }
@@ -86,38 +89,62 @@ func (a *ConfigurableAgent) memoryJob(sessionID string, start int64, aborted boo
 // memoryBackfillWindow 限制补登多久以前结束的轮次：任务的去重记录会过期，更早的轮次再登记会重复抽取。
 const memoryBackfillWindow = 24 * time.Hour
 
-// backfillMemoryJob 在新一轮开始前补登最近一个已结束的轮次：turn/end 写入后登记失败或进程退出时，
-// 只有它的执行键重放才会再次登记，非持久执行没有这个机会。本实例已登记过的不再登记。
+// memoryBackfillTurns 限制一次补登的轮次数：新实例不知道哪些轮次登记过，只能从最近的开始逐个重新登记。
+const memoryBackfillTurns = 16
+
+// backfillMemoryJob 在新一轮开始前补登已结束而本实例未登记过的轮次：turn/end 写入后登记失败或进程退出时，
+// 只有它的执行键重放才会再次登记，非持久执行没有这个机会。积压超过一次的上限时，其余的留给之后的轮次。
 // 登记按任务键幂等。补登失败只记警告，不让记忆后端的故障或更换挡住整个会话。
 func (a *ConfigurableAgent) backfillMemoryJob(ctx context.Context, id string, events []session.Event) error {
 	if a.config.LongTermMemory == nil {
 		return nil
 	}
+	type lostTurn struct {
+		start, end int64
+		learn      func(context.Context, int64) error
+	}
+	var lost []lostTurn
+	learned := map[int64]bool{} // 只留时限内的，不随会话增长。
 	var end *session.Event
+scan:
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := &events[i]
 		switch {
 		case ev.Type == constants.SessionEventRewind:
-			return nil // 退回由 RewindableMemory 处理，不恢复被退回的内容。
+			break scan // 退回由 RewindableMemory 处理，不恢复被退回的内容。
 		case ev.Type == constants.SessionEventTurnEnd && end == nil:
 			end = ev
 		case ev.Type == constants.SessionEventTurnStart && end != nil:
-			if ev.Seq == a.learnedTurn || execscope.Now(ctx).Sub(end.Time) > memoryBackfillWindow {
-				return nil
+			ended := end
+			end = nil
+			if execscope.Now(ctx).Sub(ended.Time) > memoryBackfillWindow {
+				break scan
+			}
+			if a.learnedTurns[ev.Seq] {
+				learned[ev.Seq] = true
+				continue
+			}
+			if len(lost) == memoryBackfillTurns {
+				continue
 			}
 			var start session.TurnStart
 			if err := json.Unmarshal(ev.Data, &start); err != nil {
 				return fmt.Errorf("会话日志事件 %d：%w", ev.Seq, err)
 			}
 			var done session.TurnEnd
-			if err := json.Unmarshal(end.Data, &done); err != nil {
-				return fmt.Errorf("会话日志事件 %d：%w", end.Seq, err)
+			if err := json.Unmarshal(ended.Data, &done); err != nil {
+				return fmt.Errorf("会话日志事件 %d：%w", ended.Seq, err)
 			}
 			if learn := a.memoryJob(id, ev.Seq, done.Aborted, start.Memory); learn != nil {
-				if err := learn(ctx, end.Seq); err != nil {
-					logging.OrDefault(a.config.Logger).WarnContext(ctx, "补登上一轮的长期记忆任务失败", "session", id, "turn", ev.Seq, "error", err)
-				}
+				lost = append(lost, lostTurn{ev.Seq, ended.Seq, learn})
 			}
+		}
+	}
+	a.learnedTurns = learned
+	// 从旧到新登记，与对话顺序一致；失败即停，后端不可用时不逐个等待。
+	for _, turn := range slices.Backward(lost) {
+		if err := turn.learn(ctx, turn.end); err != nil {
+			logging.OrDefault(a.config.Logger).WarnContext(ctx, "补登长期记忆任务失败", "session", id, "turn", turn.start, "error", err)
 			return nil
 		}
 	}

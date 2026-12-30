@@ -87,6 +87,10 @@ const (
 	FinishReasonLength        = "length"
 	FinishReasonContentFilter = "content_filter"
 	ToolTypeFunction          = "function"
+
+	// FinishReasonInsufficientResource is returned by DeepSeek when the backend
+	// runs out of resources and interrupts the generation.
+	FinishReasonInsufficientResource = "insufficient_system_resource"
 )
 
 // Retry settings.
