@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-30
+
 ### 破坏性变更（`constants`、`llm/providers`）：Ollama 默认模型改为 `llama3.1`
 
 - **`constants.OllamaDefaultModel` 由 `llama2` 改为 `llama3.1`**：`llama2` 不支持工具，此前不指定模型就运行带工具的 Agent 会收到 400。
@@ -3699,7 +3701,8 @@ Layer 2 授权回调改为与 Layer 1 共用的 provider，能拿到主体、权
 
 ---
 
-[Unreleased]: https://github.com/kart-io/goagent/compare/v0.89.1...HEAD
+[Unreleased]: https://github.com/kart-io/goagent/compare/v0.90.0...HEAD
+[0.90.0]: https://github.com/kart-io/goagent/compare/v0.89.1...v0.90.0
 [0.89.1]: https://github.com/kart-io/goagent/compare/v0.89.0...v0.89.1
 [0.89.0]: https://github.com/kart-io/goagent/compare/v0.88.0...v0.89.0
 [0.88.0]: https://github.com/kart-io/goagent/compare/v0.87.0...v0.88.0
