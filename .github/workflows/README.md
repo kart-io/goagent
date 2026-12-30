@@ -108,7 +108,7 @@ git push origin v1.3.0-rc.1
 **Purpose**: PR validation and feedback
 
 **Actions**:
-- Check stable-package API compatibility; the `breaking-change` label turns failures into a report, and labeling re-runs only this check
+- Check stable-package API compatibility against the target branch, so only changes made by the PR count; the `breaking-change` label turns failures into a report, and labeling re-runs only this check
 - Fail a `breaking-change`-labeled PR that adds no `破坏性变更` / `Breaking change` heading to `CHANGELOG.md`
 - Run security scanner (Gosec)
 
