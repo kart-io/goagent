@@ -4,12 +4,20 @@
 - 方法：7 个不带既有结论的新会话分模块逐条对照代码与测试，不采信文档里的修复标注；重点问题由主会话读码或重跑复现测试确认。只读，未改产品代码。
 - 逐条明细：[recheck/](recheck/)（明细中的临时测试路径不入库）。
 
-> **修复状态（12-30-2026 14:08:47）**：第 2 节 2 个 P1 与第 3 节前 7 个 P2 已修复，PR 已开、未合并：
-> - goagent [#99](https://github.com/kart-io/goagent/pull/99)：结果无法编码、`Reconcile` 污点、`insufficient_system_resource`、记忆补登。
-> - goagent-harness [#23](https://github.com/kart-io/goagent-harness/pull/23)：后台子 Agent 身份与污点、钩子脚本授权、变更日志缺记录。
-> - goagent-contrib [#46](https://github.com/kart-io/goagent-contrib/pull/46)：Cookie 与缓存键。
+> **修复状态（12-30-2026 14:52:31）**
 >
-> 第 3 节其余 4 项与第 4 节未修复，放第二批。以下正文保留复核时点的结论。
+> **第一批已合并**：第 2 节 2 个 P1 与第 3 节前 7 个 P2。goagent [#99](https://github.com/kart-io/goagent/pull/99)（`2068f6a5`，随 v0.89.1 发布）、goagent-harness [#23](https://github.com/kart-io/goagent-harness/pull/23)（`b8115da0`）、goagent-contrib [#46](https://github.com/kart-io/goagent-contrib/pull/46)（`81edc5a6`）。
+>
+> **第二批已修复，PR 未合并**：第 3 节其余 4 项与第 4 节。
+> - goagent [#100](https://github.com/kart-io/goagent/pull/100)：运行时各项、自动发版缺口、归档分支重跑残留、文档。复查时另发现 DeepSeek 的 `aborted` 与 `insufficient_system_resource` 同类，一并按可重试错误处理。
+> - goagent-harness [#24](https://github.com/kart-io/goagent-harness/pull/24)：依赖升级到 goagent v0.89.1（H-09）、`Approval.FullArgs` 携带完整参数（H-12）、README、govulncheck。
+> - goagent-contrib [#47](https://github.com/kart-io/goagent-contrib/pull/47)、goagent-examples [#15](https://github.com/kart-io/goagent-examples/pull/15)：govulncheck。
+>
+> **未改**：
+> - G-12 维持现状：分支按运行逐步产生，运行中无法区分“前缀拼错”与“该分支尚未执行”，中途告警会误报；由宿主在运行结束时调用 `UnmatchedLineage`。
+> - H-09 剩余部分：contrib `management/harness` 仍用 harness 伪版本，待 harness 打新标签。
+>
+> 以下正文保留复核时点的结论。
 
 ## 1. 结论
 
