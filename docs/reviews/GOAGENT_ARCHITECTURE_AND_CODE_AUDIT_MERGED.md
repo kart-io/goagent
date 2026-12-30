@@ -1301,7 +1301,7 @@ flowchart TD
 - 破坏性 API：否
 
 #### H-12 后台审批只展示截断参数
-- 级别/状态/类别：P3 · 疑点 · 安全与治理缺陷；**当前代码状态：已缓解（goagent-harness `17411c75`，PR #19：`Approval` 附 `ArgsBytes`、`ArgsDigest`，README 要求未见全文不批准大参数写操作；goagent-harness#24 新增 `Approval.FullArgs` 携带全文，待合并）**
+- 级别/状态/类别：P3 · 疑点 · 安全与治理缺陷；**当前代码状态：已缓解（goagent-harness `17411c75`，PR #19：`Approval` 附 `ArgsBytes`、`ArgsDigest`，README 要求未见全文不批准大参数写操作；goagent-harness#24 新增 `Approval.FullArgs` 携带全文，已合并 `bcfa79f5`）**
 - 模块：harness `preset/subagent.go` `deferredApprover`
 - 代码证据：参数截到 4KB，只置截断标记
 - 设计预期：审批人看到被批准的全部内容

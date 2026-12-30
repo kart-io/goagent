@@ -8,7 +8,7 @@
 >
 > **第一批已合并**：第 2 节 2 个 P1 与第 3 节前 7 个 P2。goagent [#99](https://github.com/kart-io/goagent/pull/99)（`2068f6a5`，随 v0.89.1 发布）、goagent-harness [#23](https://github.com/kart-io/goagent-harness/pull/23)（`b8115da0`）、goagent-contrib [#46](https://github.com/kart-io/goagent-contrib/pull/46)（`81edc5a6`）。
 >
-> **第二批已修复，PR 未合并**：第 3 节其余 4 项与第 4 节。
+> **第二批已于 12-30-2026 合并，goagent 部分暂未发版**（条目在 CHANGELOG `[Unreleased]`，随下一版发布）：第 3 节其余 4 项与第 4 节。
 > - goagent [#100](https://github.com/kart-io/goagent/pull/100)：运行时各项、自动发版缺口、归档分支重跑残留、文档。复查时另发现 DeepSeek 的 `aborted` 与 `insufficient_system_resource` 同类，一并按可重试错误处理。
 > - goagent-harness [#24](https://github.com/kart-io/goagent-harness/pull/24)：依赖升级到 goagent v0.89.1（H-09）、`Approval.FullArgs` 携带完整参数（H-12）、README、govulncheck。
 > - goagent-contrib [#47](https://github.com/kart-io/goagent-contrib/pull/47)、goagent-examples [#15](https://github.com/kart-io/goagent-examples/pull/15)：govulncheck。
