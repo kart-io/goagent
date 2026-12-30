@@ -74,7 +74,7 @@ A new exported symbol is added to an experimental package by default. It enters 
 
 ## Enforcement
 
-`scripts/check_api_compat.sh` compares the exported API of the working tree with the latest release tag using the Go team's [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff), and fails when a stable package has an incompatible change. It runs on every pull request; the `breaking-change` label turns the failure into a report. A package counts as stable when it is listed in either version, so removing it from `stable-packages.txt` is itself reported as incompatible.
+`scripts/check_api_compat.sh` compares the exported API of the working tree with a given version (the latest release tag by default) using the Go team's [`apidiff`](https://pkg.go.dev/golang.org/x/exp/cmd/apidiff), and fails when a stable package has an incompatible change. It runs on every pull request against the target branch, so only changes made by that pull request count; the `breaking-change` label turns the failure into a report. A package counts as stable when it is listed in either version, so removing it from `stable-packages.txt` is itself reported as incompatible.
 
 ```bash
 bash scripts/check_api_compat.sh            # compare with the latest tag

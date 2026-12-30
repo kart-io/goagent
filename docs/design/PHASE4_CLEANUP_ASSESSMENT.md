@@ -168,7 +168,7 @@ STD-006（稳定包清单与规则）只记录为"待 owner 在 V1 方案第 9 �
 | GO-QUALITY-005 | E | `workflow/durable.go:120` 的摘要与 `session.go:413` 的 `encode` 忽略错误，输入是内部可序列化类型，审计自己也结论"无实际风险" | 不处理 |
 | GO-QUALITY-006 | C | `core/taskspace/store.go:223-229` 在固定两次的循环里 defer，作用域错位但结果正确 | 抽成小函数，顺手做即可 |
 | CONC-001 | B | `pipeline_approval.go:89` 审批回调不响应 ctx 就滞留，要加强就得规定回调必须响应 ctx | 在回调契约里写明并加超时；属契约变更 |
-| CONC-002 / CONC-104 | B | rename 已成功但目录 fsync 失败，调用方拿到普通错误，无法区分"已提交" | 需要新增哨兵错误或返回值，属契约变更；先在文档写明语义 |
+| CONC-002 / CONC-104 | B | rename 已成功但目录 fsync 失败，调用方拿到普通错误，无法区分"已提交" | 需要新增哨兵错误或返回值，属契约变更；先在文档写明语义。2026-12-30 已新增 `durable.ErrCommitIncomplete` |
 | CONC-003 | A | `core/session/file.go` 撕裂尾行含换行时被当作中段损坏 | 先写复现测试，再修扫描；影响恢复路径，需谨慎 |
 | CONC-004 / CONC-005 | E | `.lock` 文件与 `access.go:151` 是设计内行为，审计只要求记录 | 不处理，保留文档说明 |
 | API-007 | C | 稳定包约 125 处 `interface{}`，与 `any` 混用 | 机械替换风险低，但会扩大稳定包 diff；并入 V1 收缩方案一起做，不单独改。`GetMetrics()` 返回 `map[string]interface{}` 属 API 形态，归 V1 方案 |

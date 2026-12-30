@@ -410,7 +410,9 @@ func (s *FileStore) applyTxn(payload []byte) error {
 
 // AppendAll implements BatchAppender: it takes the session locks in byte order and
 // compares all sequence numbers; the batch commits once the commit file is
-// renamed into place.
+// renamed into place. If a step after the commit fails, the error matches
+// durable.ErrCommitIncomplete: read the sessions again instead of retrying,
+// which would report ErrSessionConflict.
 func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (lasts []int64, err error) {
 	if err := ValidateBatches(batches); err != nil {
 		return nil, err
@@ -450,7 +452,11 @@ func (s *FileStore) AppendAll(ctx context.Context, batches ...AppendBatch) (last
 	if err != nil {
 		return nil, err
 	}
-	if err = txnlog.New(s.dir).Commit(ctx, payload, s.applyTxn); err != nil {
+	committed, err := txnlog.New(s.dir).Commit(ctx, payload, s.applyTxn)
+	if err != nil {
+		if committed {
+			err = fmt.Errorf("%w: %w", durable.ErrCommitIncomplete, err)
+		}
 		return nil, err
 	}
 	return lasts, nil
@@ -632,7 +638,9 @@ func (s *FileStore) List(ctx context.Context) ([]string, error) {
 }
 
 // Fork implements Store: it writes a temporary file under dst's session lock
-// and then renames it, so dst either appears complete or does not exist.
+// and then renames it, so dst either appears complete or does not exist. If
+// syncing the directory after the rename fails, dst exists and the error
+// matches durable.ErrCommitIncomplete.
 func (s *FileStore) Fork(ctx context.Context, src, dst string, upTo int64) (err error) {
 	if err := validID(dst); err != nil {
 		return err
@@ -685,5 +693,8 @@ func (s *FileStore) Fork(ctx context.Context, src, dst string, upTo int64) (err 
 	if err := osfs.Retry(func() error { return os.Rename(name, s.path(dst)) }); err != nil {
 		return err
 	}
-	return syncDir(s.dir)
+	if err := syncDir(s.dir); err != nil {
+		return fmt.Errorf("%w: %w", durable.ErrCommitIncomplete, err)
+	}
+	return nil
 }

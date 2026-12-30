@@ -3,6 +3,7 @@
 - 基线：`master` = `origin/master` = `2e565b2c`（v0.76.0）
 - 工作分支：本地 `chore/quality-remediation`，全部改动未提交、未推送，未创建 PR、tag 或 Release，未改动仓库设置
 - 轮次：第一轮只做不需审批的修复并写方案；第二轮按 owner 2026-12-17 的决定实施 CONC-102、V1 API 收缩（B0～B5）与 Phase 4 清理，GitHub 仓库设置暂缓
+- 后续更新：正文记录 2026-12-17 当时的状态；2026-12-30 核对后的变化见第 9 节
 - 依据：`docs/audit/CODE_QUALITY_AUDIT.md`（复审修订版）；每一项都先对照代码核实，再决定是否修改
 
 ## 1. 执行摘要
@@ -45,7 +46,7 @@
 | ARCH-009 | P3 | Partially Fixed | `management/worker_finish_test.go`（新增） | 19 个状态迁移用例 + 所有者栅栏用例通过；4 处变异均被拦下 | 第二轮补齐 `finish` 测试；拆分本身未做 |
 | ARCH-010 | P3 | Deferred | — | — | 保持现状 |
 | CONC-001 | P3 | Deferred | — | — | 涉及契约变更 |
-| CONC-002 / CONC-104 | P3 | Deferred | — | — | 需新增“已提交但目录 fsync 失败”错误类型，属契约变更 |
+| CONC-002 / CONC-104 | P3 | Fixed | `core/durable/{errors,file_store}.go`、`core/internal/txnlog/txnlog.go`、`core/session/file.go` | `core/durable`、`core/session` 的 `commit_incomplete_test.go`，`-race` 通过 | 2026-12-30 补做：新增 `durable.ErrCommitIncomplete` |
 | CONC-003 | P3 | Deferred | — | — | 正常崩溃只会留下无换行的残行，现有逻辑已能处理；对带换行的损坏静默截断可能丢失已确认的数据 |
 | GO-QUALITY-002 | P3 | Deferred | — | — | observer 的 panic 隔离是设计行为，要加日志得先确定输出目标 |
 | GO-QUALITY-003 | P3 | Deferred | — | — | 涉及 10 种响应类型，管理接口调用频率低 |
@@ -182,10 +183,10 @@ provider 嵌入已收口（第三轮）：`OpenAIProvider`、`DeepSeekProvider`�
 
 需要 owner 决定：
 
-1. 3 项 GitHub 仓库设置（见第 4 节），owner 已决定暂缓。`auto-tag` 的 `workflow_run` 门禁要等本分支合入 master 后才生效。
+1. 3 项 GitHub 仓库设置（见第 4 节），owner 当时决定暂缓，现状见第 9 节。`auto-tag` 的 `workflow_run` 门禁要等本分支合入 master 后才生效。
 2. 提交、推送与发版时机。
 
-下游锁步升级（需推送，本轮未做）。第三轮用临时 go.work 把兄弟仓 63 个模块分别接到 HEAD 与工作区跑 `go vet`，由通过变为失败的模块共 9 个，报错符号与下面清单一致，没有清单外的破坏：
+下游锁步升级（需推送，本轮未做；后续已完成，见第 9 节）。第三轮用临时 go.work 把兄弟仓 63 个模块分别接到 HEAD 与工作区跑 `go vet`，由通过变为失败的模块共 9 个，报错符号与下面清单一致，没有清单外的破坏：
 
 - goagent-contrib：`retrieval/retriever.go` 去掉 `*core.BaseRunnable` 嵌入与 `Batch`/`Pipe`/`WithConfig`，`retrieval/runnable_contract_test.go` 相应断言删除；`tools/database` 与 `tools/practical` 下 9 个工具删除 `Batch`/`Pipe`/`WithConfig` 桩及其测试。
   - 编译对比：`retrieval` 及依赖它的 `retrieval/cohere`、`retrieval/qdrant`、`retrieval/vertexai`、`document`、`document/pdf` 报 `core.BaseRunnable`/`NewBaseRunnable`/`NewRunnablePipe`/`RunnableConfig` 未定义；`tools/database`、`tools/practical` 报 `RunnableConfig` 未定义。
@@ -239,3 +240,15 @@ workflow/branch_panic_test.go
 
 - 未执行 `git commit`、`git push`；未创建 PR、tag 或 Release；未改动仓库设置；`go.mod`、`go.sum` 无改动。
 - `docs/reviews/` 在开工前就已存在，本轮未读取、未改动。
+
+## 9. 后续更新（2026-12-30 核对）
+
+| 事项 | 现状 |
+|---|---|
+| CONC-002 / CONC-104 | 已修复：`FileStore` 的写入已生效但后续步骤失败时，错误匹配 `durable.ErrCommitIncomplete` |
+| master 分支保护 | 已启用，必过 Lint、Test、Build、Validate PR、Security Scan，对管理员不强制。是否禁止 force push 因权限不足未能查询 |
+| 仓库默认 workflow 权限 | 因权限不足未能查询；各 workflow 已自行声明最小权限 |
+| “Fix release notes” workflow | 文件已不在 master，注册仍为 active，需 owner 在 GitHub 上停用 |
+| 下游锁步升级 | 已完成：goagent-harness 使用 v0.89.1，goagent-contrib 与 goagent-examples 使用 v0.89.0 |
+
+第 2 节其余标为 Deferred 的 P3 项维持暂缓，ARCH-009 的 `management/worker.go` 拆分仍未做。

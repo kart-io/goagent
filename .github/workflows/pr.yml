@@ -47,7 +47,8 @@ jobs:
       - name: API compatibility (stable packages)
         env:
           ALLOW_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') && '1' || '0' }}
-        run: bash scripts/check_api_compat.sh
+        # 与目标分支比较，只检查本 PR 引入的变更：已合并但未发版的破坏性变更不再让后续 PR 失败。
+        run: bash scripts/check_api_compat.sh HEAD^1
 
   security:
     name: Security Scan

@@ -60,7 +60,7 @@ New input, later turns, and sessions that were aborted or rewound use a new exec
 
 `Store` provides `Append` (compare-and-swap on the expected sequence number), `Read`, `List`, `Fork`, and `Lock(ctx, id, name) (lockCtx, unlock, err)`:
 
-- `FileStore`: one JSONL file per session, each line holding all events of one `Append`; an incomplete line left by a crash during writing is ignored on read and truncated before the next append; appends are done inside a session-level flock and fsynced.
+- `FileStore`: one JSONL file per session, each line holding all events of one `Append`; an incomplete line left by a crash during writing is ignored on read and truncated before the next append; appends are done inside a session-level flock and fsynced. When `AppendAll` or `Fork` took effect but a later step failed, the error matches `durable.ErrCommitIncomplete`: read again, because retrying as is reports `ErrSessionConflict` or `ErrSessionExists`.
 - `MemoryStore`: in-process implementation, for tests.
 - PostgreSQL / Lease-backed stores: [`durable/pgstore` in goagent-contrib](https://github.com/kart-io/goagent-contrib/tree/master/durable/pgstore) and `leasestore.SessionStore` implement `Lock` with leases, cancel `lockCtx` with `durable.ErrLeaseLost` upon lease loss, and verify the held lease token on `Append`/`AppendAll` (fencing both conversation events and boundary snapshots).
 

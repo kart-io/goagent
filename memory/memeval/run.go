@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
@@ -157,8 +159,25 @@ func (r Runner) ask(ctx context.Context, system string, retriever Retriever, c C
 	if err != nil {
 		return Result{}, err
 	}
-	res.Correct = strings.Contains(strings.ToLower(verdict.Content), "yes")
+	res.Correct = verdictCorrect(verdict.Content)
 	return res, nil
+}
+
+// verdictWord 匹配判定中的 yes 或 no，连同紧邻其前的否定词；两者之间只允许空白、引号与强调标记。
+var verdictWord = regexp.MustCompile("(?i)(\\bnot[\\s\"'`“”‘*_]+|n['’]t[\\s\"'`“”‘*_]+)?\\b(yes|no)\\b")
+
+// verdictCorrect 解析 Judge 的回复。提示词要求只答 yes 或 no：以判定词开头时取它，否则取最后一个，
+// 因为先解释再下结论的模型把判定放在末尾。官方脚本只看是否包含 yes，会把 "not yes" 与 "yesterday" 判为正确。
+func verdictCorrect(reply string) bool {
+	found := verdictWord.FindAllStringSubmatchIndex(reply, -1)
+	if len(found) == 0 {
+		return false
+	}
+	m := found[len(found)-1]
+	if strings.IndexFunc(reply, unicode.IsLetter) == found[0][4] {
+		m = found[0]
+	}
+	return m[2] < 0 && strings.EqualFold(reply[m[4]:m[5]], "yes")
 }
 
 // JudgePrompt 返回 LongMemEval 官方评测（src/evaluation/evaluate_qa.py）按题型使用的判定提示词，原文照录以保持可比。

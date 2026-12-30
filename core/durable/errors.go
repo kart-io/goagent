@@ -23,6 +23,11 @@ var (
 	ErrScopeRemoved = agentErrors.New(agentErrors.KindConflict, "持久作用域已删除，拒绝读写")
 	// ErrEffectUnknown reports that a side effect's outcome could not be determined.
 	ErrEffectUnknown = agentErrors.New(agentErrors.KindInternal, "durable operation effect is unknown")
+	// ErrCommitIncomplete reports that a file store write took effect but a
+	// later step failed, such as syncing the directory or applying the batch.
+	// Later reads observe the write, but a power loss may still undo it. Read
+	// the current state again instead of treating the write as not made.
+	ErrCommitIncomplete = agentErrors.New(agentErrors.KindInternal, "写入已生效，但后续步骤失败")
 	// ErrJournalUnavailable reports that Do could not read or write an
 	// operation's journal record, so whether the operation took effect may be
 	// unrecorded. Callers must stop and resume through the journal instead of

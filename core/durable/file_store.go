@@ -115,7 +115,8 @@ func (s *FileStore) read(id string) (*Snapshot, error) {
 }
 
 // Save implements Store by writing a temporary file, fsyncing it, and
-// renaming it over the checkpoint in the same directory.
+// renaming it over the checkpoint in the same directory. If a step after the
+// rename fails, the error matches ErrCommitIncomplete.
 func (s *FileStore) Save(ctx context.Context, id string, snapshot *Snapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -127,40 +128,50 @@ func (s *FileStore) Save(ctx context.Context, id string, snapshot *Snapshot) err
 	if err != nil {
 		return err
 	}
-	return s.replace(ctx, id, data)
+	committed, err := s.replace(ctx, id, data)
+	return commitError(committed, err)
 }
 
-// replace 把 id 的快照原子替换为 data。
-func (s *FileStore) replace(ctx context.Context, id string, data []byte) error {
+// commitError 让已过提交点的失败匹配 ErrCommitIncomplete。只用于本次写入自身的结果：
+// 前滚先前提交时的失败不能经过这里，否则会把没有发生的写入报告为已生效。
+func commitError(committed bool, err error) error {
+	if err == nil || !committed {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrCommitIncomplete, err)
+}
+
+// replace 把 id 的快照原子替换为 data；committed 报告替换是否已生效，与 err 无关。
+func (s *FileStore) replace(ctx context.Context, id string, data []byte) (committed bool, err error) {
 	file, err := os.CreateTemp(s.dir, tempPrefix+"*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	name := file.Name()
 	defer func() { _ = os.Remove(name) }()
 	if _, err = file.Write(data); err != nil {
 		_ = file.Close()
-		return err
+		return false, err
 	}
 	if err = file.Sync(); err != nil {
 		_ = file.Close()
-		return err
+		return false, err
 	}
 	if err = file.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err = ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if err = osfs.Retry(func() error { return os.Rename(name, s.path(id)) }); err != nil {
-		return err
+		return false, err
 	}
 	dir, err := os.Open(s.dir)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer func() { _ = dir.Close() }()
-	return osfs.SyncDir(dir)
+	return true, osfs.SyncDir(dir)
 }
 
 // txnWrite 是提交日志中的一项写入。
@@ -185,7 +196,7 @@ func (s *FileStore) applyTxn(payload []byte) error {
 	}
 	for _, write := range writes {
 		// 提交点已过，应用不再受调用方取消影响。
-		if err := s.replace(context.Background(), write.ID, write.Data); err != nil {
+		if _, err := s.replace(context.Background(), write.ID, write.Data); err != nil {
 			return err
 		}
 	}
@@ -194,7 +205,8 @@ func (s *FileStore) applyTxn(payload []byte) error {
 
 // SaveAll implements Store: the batch commits once the commit file is renamed
 // into place, and if the process crashes while applying it, the next Load or
-// Save rolls it forward.
+// Save rolls it forward. If a step after the commit fails, the error matches
+// ErrCommitIncomplete.
 func (s *FileStore) SaveAll(ctx context.Context, writes ...Write) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -217,7 +229,8 @@ func (s *FileStore) SaveAll(ctx context.Context, writes ...Write) error {
 	if err != nil {
 		return err
 	}
-	return txnlog.New(s.dir).Commit(ctx, payload, s.applyTxn)
+	committed, err := txnlog.New(s.dir).Commit(ctx, payload, s.applyTxn)
+	return commitError(committed, err)
 }
 
 // fileScope 是 FileStore 的作用域：数据位于 scopes/<摘要>/，闸门文件 scopes/<摘要>.gate 位于目录之外。
