@@ -15,9 +15,9 @@
 >
 > **未改**：
 > - G-12 维持现状：分支按运行逐步产生，运行中无法区分“前缀拼错”与“该分支尚未执行”，中途告警会误报；由宿主在运行结束时调用 `UnmatchedLineage`。
-> - H-09 剩余部分：contrib `management/harness` 仍用 harness 伪版本，待 harness 打新标签。
+> - H-09 剩余部分已完成：contrib `management/harness` 改用 harness `v0.1.2`（contrib#50），随 `management/harness/v0.6.0` 发布。
 >
-> **第三批已合并，未发版**：第 6 节“无法确认”的 12 条。
+> **第三批已合并，并随 goagent v0.90.0、harness v0.1.2 发布**：第 6 节“无法确认”的 12 条。
 >
 > 全部报告的最终核对见第 8 节。以下正文保留复核时点的结论。
 
@@ -76,7 +76,7 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 
 ## 6. 无法确认的 12 条：逐条验证
 
-按 12-30-2026 决定纳入修复范围。修复在 goagent#101（`a4d4bd79`）、goagent-harness#25（`80028d74`）、goagent-contrib#48（`bb427778`），**均已于 12-30-2026 合并，未发版**。
+按 12-30-2026 决定纳入修复范围。修复在 goagent#101（`a4d4bd79`）、goagent-harness#25（`80028d74`）、goagent-contrib#48（`bb427778`），**均已于 12-30-2026 合并**，goagent 与 harness 部分随 v0.90.0、v0.1.2 发布。
 
 | # | 条目 | 状态 | 结论与证据 |
 |---|---|---|---|
@@ -110,7 +110,7 @@ P0 均判为已解决。级别为复核建议，待用户确认。“确认”�
 
 **剩余项**
 
-- 等发版：contrib `management/harness` 改用 harness 正式版本（H-09）。
+- H-09 已完成：contrib `management/harness` 已改用 harness `v0.1.2`，标签 `management/harness/v0.6.0` 于 01-01-2027 推送。
 - 维持现状：G-12；第 5 节 3 条限制；空字符串工具参数；27 条有意不改。
 - 代码质量审计 P3 暂缓：ARCH-006、ARCH-010、CONC-001、CONC-002、CONC-104、CONC-003、GO-QUALITY-002、GO-QUALITY-003、GO-QUALITY-006、API-007、API-009、STD-005、STD-007、TEST-002、TEST-003、TEST-004、TEST-005、TEST-008、TEST-009。ARCH-009 只补了测试，`management/worker.go` 未拆分（现 1370 行）。其中只有 CONC-002/104 影响调用方判断：文件已提交、但目录同步失败时返回普通错误，调用方会以为没写入；已在 [goagent#102](https://github.com/kart-io/goagent/pull/102) 修复（新增 `durable.ErrCommitIncomplete`，已合并）。
 - 硬编码审计未落地：`memory/memeval/run.go:160` 用包含 `yes` 判对错，“not yes”会误判（已在 [goagent#102](https://github.com/kart-io/goagent/pull/102) 改为整词解析，已合并）；`evaluation/agentbench/run.go:235` 靠替换中文句子改提示词；`management/retention.go:24` 靠前缀识别操作；`PrincipalMetaKey`、`maxInputRounds` 在 a2a 与 mcp 各有一份；提示词模板只在上下文压缩处可定制。
